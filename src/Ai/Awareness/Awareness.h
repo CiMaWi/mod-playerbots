@@ -190,6 +190,8 @@ struct Store
     AwarenessRules::SelfRiseAct selfRiseAct = AwarenessRules::SelfRiseAct::Wait;
     // AW54 (§3.9): the learned worth's sums, from the prior at each login (AW.40: a new store, no table)
     AwarenessRules::Worth worth;
+    // AT61 (§3.13 rule 2): the fights won against one creature and their seconds, from the login on
+    AwarenessRules::FightTime fightTime;
     // The open fight as the worth reads it (OnFightOpen to OnFightClose): the enemies as each entered, priced at the
     // close (AT4a; the same index as fightEnemies), whether all were creatures, whether anyone stood beside the bot,
     // its health at the start and the lowest an update saw
@@ -213,7 +215,7 @@ struct Store
     std::uint32_t fightRefs = 0;
     // AW17 (§3.10 parts 4, 5): the flight under way (its take to its end; the step runs while it holds, on the bot's
     // map thread), whether this fight had one (FightInput::fled: set at the take, from `fleeing` at the next open), its
-    // clock, the three moments for AW58 (cleared at the end), the pets and guardians it holds passive, and what the end
+    // clock, the two moments for AW58 (cleared at the end), the pets and guardians it holds passive, and what the end
     // row reads: the map, the yards walked from the last place, the health at the take and the lowest since
     bool fleeing = false;
     bool fled = false;
@@ -421,6 +423,10 @@ AwarenessRules::HoldAct HoldOff(PlayerbotAI* botAI, bool left, std::uint32_t loo
 // The bot's learned worth in hundredths (the `target` rows' ref); its start before the store exists
 std::uint32_t WorthHundredths(PlayerbotAI* botAI);
 
+// AT61 (§3.13 rule 2): the bot's own seconds for a fight against one creature (AwarenessRules::FightSecondsOf); their
+// start before the store exists
+float FightSeconds(PlayerbotAI* botAI);
+
 // A creature template's rank as awareness's table reads it: its rank, a dungeon boss's flag as Boss (groups and guilds
 // WS3a: the planner's quest gather rates a quest's kill targets by it). Any thread: the template is read only
 AwarenessRules::Rank RankOf(CreatureTemplate const* creatureTemplate);
@@ -586,8 +592,8 @@ AwarenessRules::FightAnswer const* FightJudgement(PlayerbotAI* botAI);
 bool LeaveWaits(PlayerbotAI* botAI);
 // AW17 (§3.10 part 4): whether a flight is under way, in constant time (the retreat's multiplier)
 bool Fleeing(PlayerbotAI const* botAI);
-// AS12a: the flight's three moments of its last step (the triggers `fleeing`, `fleeing in reach`, `fleeing held` and
-// the gate's get-free rows); all false outside a flight. O(1)
+// AS12a: the flight's two moments of its last step (the triggers `fleeing` and `fleeing in reach`); all false outside
+// a flight. O(1)
 AwarenessRules::FleeMoments Moments(PlayerbotAI const* botAI);
 // AW17, AS11b, the take (the action `retreat`, once per fight): the chasers read and the forecast asked (AS.27); a
 // flight the bot would not live through is not taken (the answer turns stay; a `Retreat refused` row). Taken: the bot

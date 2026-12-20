@@ -13,6 +13,7 @@
 // Build (Git Bash, module root):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /O2 /I src/Bot/Engine tests/combat-record-selftest.cpp
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -184,6 +185,204 @@ void UnitDrops()
     Check(all == 4095 && KeyNumber(all) == static_cast<float>(all), "unit: the facts mask is exact in the row's float");
 }
 
+// CF.173 (2), CF.186, CF.248: the rule's verdict where the damage started, at each edge; the last argument the age of
+// the bot's last decision (-1 none)
+using RuleFn = BreakRule (*)(std::int64_t, std::int64_t, std::int64_t, bool, std::int64_t);
+
+int RuleFails(RuleFn rule, bool report)
+{
+    struct Case
+    {
+        std::int64_t start, controlAge, freeAge;
+        bool timer;
+        std::int64_t decisionAge;
+        BreakRule expect;
+        char const* what;
+    };
+    Case const cases[] = {
+        {1001, 1000, 5000, false, 300, BreakRule::OnItsWay, "started 1 ms before the control landed"},
+        {1000, 1000, 5000, false, 300, BreakRule::FreeEnemy, "started as the control landed, an enemy free"},
+        {500, 1000, 500, false, 300, BreakRule::FreeEnemy, "the free bit on exactly since the start"},
+        {500, 1000, 499, false, 300, BreakRule::NoneFree, "the free bit turned on 1 ms after the start"},
+        {500, 1000, -1, false, 300, BreakRule::NoneFree, "the free bit off"},
+        {0, 3000, -1, true, 5000, BreakRule::NoneFree, "a swing, no enemy free"},
+        {9000, 800, 20000, false, 300, BreakRule::OnItsWay, "a dot older than the control, whatever the bit"},
+        {135, 142, 5000, true, 900, BreakRule::Timer, "an Auto Shot 7 ms after the catch, no decision since"},
+        {0, 800, 5000, true, 1200, BreakRule::Timer, "a swing, no decision since the landing"},
+        {0, 800, 5000, true, 300, BreakRule::FreeEnemy, "a swing, a decision between the landing and the hit"},
+        {0, 5000, 400, true, 1200, BreakRule::Timer, "the free enemy back after the last decision"},
+        {0, 800, 5000, true, -1, BreakRule::FreeEnemy, "no decision stamped"},
+        {0, 800, 5000, true, 800, BreakRule::FreeEnemy, "a decision as the control landed (a tie)"},
+        {0, 5000, 400, true, 400, BreakRule::FreeEnemy, "a decision as the free bit turned on (a tie)"},
+        {250, 2000, 5000, true, 100, BreakRule::FreeEnemy, "a decision during the shot's flight"},
+        {135, 142, 5000, false, 900, BreakRule::FreeEnemy, "a cast 7 ms after the catch is no timer's hit"},
+        {200, 150, 5000, true, 900, BreakRule::OnItsWay, "a shot that left before the landing is on its way"},
+        {50, 100, 10, true, 900, BreakRule::NoneFree, "a timer's hit with no enemy free reads 0"},
+    };
+    int fails = 0;
+    for (Case const& c : cases)
+    {
+        if (rule(c.start, c.controlAge, c.freeAge, c.timer, c.decisionAge) == c.expect)
+            continue;
+        ++fails;
+        if (report)
+            Check(false, std::string("break rule: ") + c.what);
+    }
+    return fails;
+}
+
+// The rule as written but for one change (a mutant)
+enum class Mutant
+{
+    FreeAtHit,
+    StartEqualOnWay,
+    ControlAgeAlone,
+    TieIsTimer,
+    NoStampIsTimer,
+    TimerFirst
+};
+
+template <Mutant M>
+BreakRule MutantRule(std::int64_t start, std::int64_t controlAge, std::int64_t freeAge, bool timer,
+                     std::int64_t decisionAge)
+{
+    if (M == Mutant::TimerFirst && timer && decisionAge > std::min(controlAge, freeAge))
+        return BreakRule::Timer;
+    if (M == Mutant::StartEqualOnWay ? start >= controlAge : start > controlAge)
+        return BreakRule::OnItsWay;
+    if (freeAge < 0 || (M != Mutant::FreeAtHit && freeAge < start))
+        return BreakRule::NoneFree;
+    std::int64_t const refused = M == Mutant::ControlAgeAlone ? controlAge : std::min(controlAge, freeAge);
+    bool const stamped = M == Mutant::NoStampIsTimer || decisionAge >= 0;
+    bool const later = M == Mutant::TieIsTimer ? decisionAge >= refused : decisionAge > refused;
+    return timer && stamped && (later || decisionAge < 0) ? BreakRule::Timer : BreakRule::FreeEnemy;
+}
+
+void BreakRules()
+{
+    Check(RuleFails(RuleAtStart, true) == 0, "break rule: 18 cases at its edges");
+    Check(RuleFails(MutantRule<Mutant::FreeAtHit>, false) > 0, "mutant refused: the free bit read at the hit");
+    Check(RuleFails(MutantRule<Mutant::StartEqualOnWay>, false) > 0,
+          "mutant refused: a start equal to the control's age read as on its way");
+    Check(RuleFails(MutantRule<Mutant::ControlAgeAlone>, false) > 0,
+          "mutant refused: the refusal's start read from the control's age alone");
+    Check(RuleFails(MutantRule<Mutant::TieIsTimer>, false) > 0, "mutant refused: >= for > (a tie read as rule 3)");
+    Check(RuleFails(MutantRule<Mutant::NoStampIsTimer>, false) > 0, "mutant refused: no stamp read as rule 3");
+    Check(RuleFails(MutantRule<Mutant::TimerFirst>, false) > 0, "mutant refused: the timer ahead of on its way");
+    // the timer bit: a swing (0) or an auto-repeat shot; an unknown hit (-1) and a cast are none
+    Check(TimerHit(0, false) && TimerHit(75, true), "a swing and an auto-repeat shot run on a timer");
+    Check(!TimerHit(-1, false) && !TimerHit(133, false), "an unknown hit and a cast run on none");
+    Check(RuleFails([](std::int64_t start, std::int64_t controlAge, std::int64_t freeAge, bool, std::int64_t decision)
+                    { return RuleAtStart(start, controlAge, freeAge, true, decision); }, false) > 0,
+          "mutant refused: rule 3 given to a spell that is not auto-repeat");
+}
+
+// CF.237, CF.185: where a hit's damage started, from its readings (-1: none applies); CF14c6's trap row: the lay 1333
+// ms before the hit, the control 1284 ms old, an enemy free
+using StartFn = std::int64_t (*)(std::int64_t, std::int64_t, std::int64_t, std::int64_t, bool);
+
+int StartFails(StartFn start, bool report)
+{
+    struct Case
+    {
+        std::int64_t lay, aura, sender, direct;
+        bool periodic;
+        std::int64_t expect;
+        char const* what;
+    };
+    Case const cases[] = {
+        {1333, -1, -1, 0, false, 1333, "a laid trap's spring: its lay (CF14c6's row)"},
+        {1333, 400, -1, 0, true, 1333, "a trap zone's tick: its lay, not its aura's age"},
+        {-1, 6140, -1, 0, true, 6140, "a sting's tick: its aura's cast"},
+        {-1, -1, -1, 0, true, 0, "a tick whose aura is gone: unknown, 0"},
+        {-1, -1, 900, 0, false, 900, "a hit an aura sent: that aura's cast"},
+        {-1, -1, -1, 250, false, 250, "a direct hit: its cast and flight"},
+    };
+    int fails = 0;
+    for (Case const& c : cases)
+    {
+        if (start(c.lay, c.aura, c.sender, c.direct, c.periodic) == c.expect)
+            continue;
+        ++fails;
+        if (report)
+            Check(false, std::string("start: ") + c.what);
+    }
+    return fails;
+}
+
+constexpr std::int64_t NoStamp(std::int64_t, std::int64_t aura, std::int64_t sender, std::int64_t direct, bool periodic)
+{
+    return StartFrom(-1, aura, sender, direct, periodic);
+}
+
+constexpr std::int64_t StampAfterAura(std::int64_t lay, std::int64_t aura, std::int64_t sender, std::int64_t direct,
+                                      bool periodic)
+{
+    if (periodic && aura >= 0)
+        return aura;
+    return StartFrom(lay, aura, sender, direct, periodic);
+}
+
+void Starts()
+{
+    Check(StartFails(StartFrom, true) == 0, "start: 6 readings in their order");
+    Check(RuleAtStart(StartFrom(1333, -1, -1, 0, false), 1284, 5000, false, -1) == BreakRule::OnItsWay,
+          "CF14c6's trap row reads rule 2 at its lay");
+    Check(StartFails(NoStamp, false) > 0 &&
+              RuleAtStart(NoStamp(1333, -1, -1, 0, false), 1284, 5000, false, -1) == BreakRule::FreeEnemy,
+          "mutant refused: the trap's hit without its stamp (CF14c6's row reads rule 1)");
+    Check(StartFails(StampAfterAura, false) > 0, "mutant refused: the stamp read after the aura");
+
+    Lays lays{};
+    Check(LayAge(lays, 49064, 5000) == -1 && LayAge(lays, 0, 5000) == -1, "lay: none noted, none read");
+    NoteLay(lays, 49064, 1000);
+    NoteLay(lays, 14309, 1500);
+    NoteLay(lays, 49064, 2000);
+    Check(LayAge(lays, 49064, 3333) == 1333 && LayAge(lays, 14309, 3333) == 1833, "lay: the latest lay per trap spell");
+    NoteLay(lays, 27024, 2100);
+    NoteLay(lays, 13797, 2200);
+    NoteLay(lays, 3355, 2300);
+    Check(LayAge(lays, 14309, 3333) == -1 && LayAge(lays, 49064, 3333) == 1333 && LayAge(lays, 3355, 3333) == 1033,
+          "lay: a fifth trap spell takes the oldest entry");
+    Lays wrap{};
+    NoteLay(wrap, 49064, 4294967000u);
+    Check(LayAge(wrap, 49064, 704) == 1000, "lay: the age across the ms clock's wrap");
+}
+
+// CF.238: the core's dummy tick that sends a hit (SpellAuraEffects.cpp HandlePeriodicDummyAuraTick)
+using DummyFn = bool (*)(std::uint32_t, std::uint32_t, std::uint32_t);
+
+int DummyFails(DummyFn sends)
+{
+    struct Case
+    {
+        std::uint32_t family, flags1, hit;
+        bool expect;
+    };
+    Case const cases[] = {
+        {9, 0x80000000u, 53352, true},  {9, 0x80000001u, 53352, true},  {9, 0x00000001u, 53352, false},
+        {3, 0x80000000u, 53352, false}, {9, 0x80000000u, 53301, false},
+    };
+    int fails = 0;
+    for (Case const& c : cases)
+        fails += sends(c.family, c.flags1, c.hit) != c.expect ? 1 : 0;
+    return fails;
+}
+
+void Dummies()
+{
+    Check(DummyFails(DummySends) == 0, "dummy: Explosive Shot's tick sends 53352, nothing else does");
+    Check(DummyFails([](std::uint32_t family, std::uint32_t, std::uint32_t hit)
+                     { return family == DUMMY_FAMILY_HUNTER && hit == SPELL_EXPLOSIVE_SHOT_TICK; }) > 0,
+          "mutant refused: DummySends without the flag test");
+    Check(DummyFails([](std::uint32_t, std::uint32_t flags1, std::uint32_t hit)
+                     { return (flags1 & DUMMY_FLAGS1_EXPLOSIVE_SHOT) != 0 && hit == SPELL_EXPLOSIVE_SHOT_TICK; }) > 0,
+          "mutant refused: DummySends for another family");
+    Check(AreaBitsWord(true, true) == "held_free" && AreaBitsWord(true, false) == "held" &&
+              AreaBitsWord(false, true) == "free" && AreaBitsWord(false, false) == "none",
+          "area: the gate's two bits as the row's reason");
+}
+
 // The hook's off path: the relaxed load and the branch, timed over many calls
 void OffPath()
 {
@@ -207,6 +406,9 @@ int main()
     Targets();
     Packing();
     UnitDrops();
+    BreakRules();
+    Starts();
+    Dummies();
     OffPath();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;

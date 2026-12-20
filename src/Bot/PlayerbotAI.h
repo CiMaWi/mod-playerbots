@@ -55,6 +55,10 @@ namespace CombatRecord
 {
 struct State;  // CombatRecord.h
 }
+namespace GroupClaims
+{
+class Store;  // GroupClaims.h
+}
 class ReactionEngine;
 class Gameobject;
 class Item;
@@ -821,6 +825,9 @@ public:
     BankMail::BotBankMail& bankMail;
     // A test's constraints (a TestConstraints::Set, `playerbots route constraint`); a reset keeps them; not saved
     uint64 testConstraints{0};
+    // A test's crew (`playerbots route crew`, TestConstraints::ReadsOffer): the console writes it on the world thread,
+    // the bot's map thread and assembly read it; 0 outside a case; a reset keeps it; not saved
+    std::atomic<uint32> testCrew{0};
     // The open fight's tally (CombatTallyState.h; the core's combat edges open and close it, the combat engine's ticks
     // fill it); numbers only
     CombatTally::Fight& fightTally;
@@ -855,6 +862,9 @@ public:
     std::unique_ptr<Awareness::Store> awareness;
     // The steering layer's list, clock and order (Steering.h), at its first entries; not saved
     std::unique_ptr<Steering::Store> steering;
+    // The group's claims (GroupClaims.h, CF.125): the bot's presses that claim a cast or a unit, made at its first such
+    // press; a reader never makes it; not saved
+    std::unique_ptr<GroupClaims::Store> groupClaims;
     std::unordered_set<uint32> countedQuestCompletions;
     void RecordQuestAccepted(uint32 questId);
     void RecordQuestCompleted(uint32 questId);

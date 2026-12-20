@@ -539,10 +539,85 @@ void CheckRates(RecipeIndex const& hand)
     Check(!ParseRates("gain.crafting=2", parsed), "a rates line without every word is refused");
 }
 
+// WPC35: the derived scroll rows. The vellum tier rule (Spell::CheckCast): a vellum of the spell's subclass whose level
+// is at least the spell's BaseLevel, the lowest such tier; a spell that takes no vellum (no item class, or a level
+// above every vellum) gives no row. The rows are made by Finish, never dumped, and a copy of the recipes does not
+// double them. Control: a rule that ignores the level puts a level-35 enchant on the tier-I vellum
+void CheckScrolls()
+{
+    constexpr std::uint32_t VELLUM = 38682;
+    constexpr std::uint32_t VELLUM_II = 37602;
+    constexpr std::uint32_t VELLUM_III = 43145;
+    constexpr std::uint32_t WEAPON_VELLUM = 39349;
+    auto const vellum = [](std::uint32_t id, std::uint32_t subClass, std::uint32_t level)
+    {
+        ItemFact item;
+        item.id = id;
+        item.known = true;
+        item.itemClass = ITEM_CLASS_TRADE_GOODS;
+        item.subClass = subClass;
+        item.itemLevel = level;
+        return item;
+    };
+    std::vector<ItemFact> const items = {vellum(VELLUM, VELLUM_ARMOR, 1), vellum(VELLUM_II, VELLUM_ARMOR, 40),
+                                         vellum(VELLUM_III, VELLUM_ARMOR, 65), vellum(WEAPON_VELLUM, VELLUM_WEAPON, 1)};
+    auto const enchant = [](std::uint32_t spell, std::uint32_t vellumClass, std::uint32_t level)
+    {
+        Recipe recipe;
+        recipe.skill = 333;
+        recipe.spell = spell;
+        recipe.name = "enchant " + std::to_string(spell);
+        recipe.effect = Effect::Enchant;
+        recipe.reagents = {{10940, 1}};
+        recipe.scroll = 40000 + spell;
+        recipe.vellumClass = vellumClass;
+        recipe.vellumLevel = level;
+        return recipe;
+    };
+    std::vector<Recipe> const recipes = {enchant(1, VELLUM_ARMOR, 0),
+                                         enchant(2, VELLUM_ARMOR, 35),
+                                         enchant(3, VELLUM_ARMOR, 60),
+                                         enchant(4, VELLUM_WEAPON, 0),
+                                         enchant(5, 0, 0),
+                                         enchant(6, VELLUM_ARMOR, 70)};
+    Check(VellumFor(recipes[0], items) == VELLUM && VellumFor(recipes[1], items) == VELLUM_II &&
+              VellumFor(recipes[2], items) == VELLUM_III && VellumFor(recipes[3], items) == WEAPON_VELLUM,
+          "vellum tier: the lowest tier at or above the spell's level, of its subclass");
+    Check(!VellumFor(recipes[4], items) && !VellumFor(recipes[5], items),
+          "vellum tier: a spell of no vellum class, or above every vellum, takes none");
+    std::uint32_t naive = 0;  // the lowest vellum of the subclass, its level ignored
+    for (ItemFact const& item : items)
+        if (item.subClass == VELLUM_ARMOR && (!naive || item.itemLevel < 2))
+            naive = item.id;
+    Check(naive != VellumFor(recipes[1], items),
+          "control level_ignored: a level-35 enchant on the tier-I vellum (caught)");
+
+    RecipeIndex const index = RecipeIndex::FromRecords(recipes, {}, {}, items);
+    std::size_t scrolls = 0;
+    for (Recipe const& recipe : index.Recipes())
+        scrolls += IsScrollKey(recipe.spell);
+    Recipe const* second = index.ScrollOf(2);
+    Check(scrolls == 4 && second && second->product == 40002 && second->vellum == VELLUM_II &&
+              second->reagents.size() == 2 && second->reagents.back().item == VELLUM_II && !index.ScrollOf(5) &&
+              index.RecipeOf(2) && index.RecipeOf(2)->effect == Effect::Enchant && index.MadeBy(40002).size() == 1,
+          "scroll rows: four of six enchants, keyed apart from their gear rows, made by the index");
+    RecipeIndex const copy = RecipeIndex::FromRecords(index.Recipes(), {}, {}, items);
+    Check(copy.Recipes().size() == index.Recipes().size() && copy.Records() == index.Records() &&
+              index.Records() == recipes.size() + items.size(),
+          "scroll rows: no record, and a copy of the recipes does not double them");
+    std::string const text = index.Dump("test", "core");
+    RecipeIndex back;
+    std::string error;
+    Check(text.find("\t" + std::to_string(ScrollKey(2)) + "\t") == std::string::npos &&
+              RecipeIndex::Parse(text, back, error) && back.Dump("test", "core") == text && back.ScrollOf(2) &&
+              back.ScrollOf(2)->vellum == VELLUM_II,
+          "scroll rows: not dumped; the enchant's scroll, vellum class and level read back and derive them again");
+}
+
 void CheckDump(RecipeIndex const& index)
 {
     std::string const text = index.Dump("test", "core");
-    Check(text.rfind("# recipe-index-dump v7 module test core core records ", 0) == 0, "dump header");
+    Check(text.rfind("# recipe-index-dump v8 module test core core records ", 0) == 0, "dump header");
     RecipeIndex back;
     std::string error;
     Check(RecipeIndex::Parse(text, back, error), "the dump parses: " + error);
@@ -570,7 +645,8 @@ void CheckDump(RecipeIndex const& index)
         if (line.rfind("#D", 0) == 0 || line.rfind("D\t", 0) == 0)
             continue;
         if (line.rfind("R\t", 0) == 0)
-            line.erase(line.rfind('\t'));
+            for (int column = 0; column < 4; ++column)  // v8's scroll, vellum class and level, v6's abilities
+                line.erase(line.rfind('\t'));
         if (!line.empty() && line[0] != '#')
             ++records;
         body += line + '\n';
@@ -1224,15 +1300,33 @@ void CheckDumpedFixture(std::string const& root)
     Check(ReadFile(root + "/tests/fixtures/recipe-index-dump.txt", text), "the dumped fixture is readable");
     Check(RecipeIndex::Parse(text, index, error), "the dumped fixture parses: " + error);
     std::string const again = index.Dump("x", "y");
-    bool const v7 = text.rfind("# recipe-index-dump v7", 0) == 0;
-    if (v7 || text.rfind("# recipe-index-dump v6", 0) == 0)
+    if (text.rfind("# recipe-index-dump v8", 0) == 0)
     {
-        // past the header line; a v6 fixture (stock rates, WR29) gets the rates line on the way back
-        std::size_t const body = again.find('\n', again.find('\n') + 1);
-        Check(v7 ? again.substr(again.find('\n')) == text.substr(text.find('\n'))
-                 : again.substr(body) == text.substr(text.find('\n')),
+        // past the header line
+        Check(again.substr(again.find('\n')) == text.substr(text.find('\n')),
               "the dumped fixture reads back unchanged");
-        Check(v7 || index.Rates() == ServerRates{}, "a v6 fixture reads at stock rates");
+        // WPC35: every enchant that names a scroll gets its scroll's row, on the lowest vellum tier its level allows
+        std::size_t enchants = 0;
+        std::size_t scrolls = 0;
+        std::size_t lowestTier = 0;
+        std::size_t tierOne = 0;
+        for (Recipe const& recipe : index.Recipes())
+        {
+            enchants += !IsScrollKey(recipe.spell) && recipe.scroll && recipe.vellumClass;
+            if (!IsScrollKey(recipe.spell))
+                continue;
+            ++scrolls;
+            ItemFact const* vellum = index.Item(recipe.vellum);
+            Recipe const* gear = index.RecipeOf(CastSpell(recipe.spell));
+            lowestTier += vellum && gear && vellum->itemLevel >= recipe.vellumLevel &&
+                          VellumFor(*gear, index.Items()) == recipe.vellum;
+            tierOne += vellum && vellum->itemLevel == 1;
+        }
+        Recipe const* bracer = index.ScrollOf(7418);
+        Check(scrolls == enchants && lowestTier == scrolls && bracer && bracer->product == 38679 &&
+                  bracer->vellum == 38682 && index.RecipeOf(7418)->effect == Effect::Enchant,
+              "the fixture's enchants with a scroll each get the scroll's row on the lowest tier they take");
+        std::cout << "dumped fixture: " << scrolls << " scroll rows, " << tierOne << " on the tier-I vellum\n";
         // WR20a: the live drop rows have cloth, leather and meat
         Check(!index.DropsOf(LINEN).empty() && !index.DropsOf(LEATHER).empty() && !index.DropsOf(MEAT).empty(),
               "the fixture's drop rows give linen, light leather and boar meat");
@@ -1247,7 +1341,7 @@ void CheckDumpedFixture(std::string const& root)
     {
         RecipeIndex reread;
         Check(RecipeIndex::Parse(again, reread, error) && reread.Records() == index.Records(),
-              "an older fixture reads back as v7 with the same records");
+              "an older fixture reads back as v8 with the same records");
     }
     std::cout << "dumped fixture: " << text.substr(0, text.find('\n')) << '\n';
     for (ProfessionRules::ProfessionInfo const& profession : ProfessionRules::PROFESSIONS)
@@ -1288,6 +1382,7 @@ int main(int argc, char** argv)
     CheckDrops(index);
     CheckLocked(index);
     CheckClosedPlaces();
+    CheckScrolls();
     if (argc > 1)
         CheckDumpedFixture(argv[1]);
     else

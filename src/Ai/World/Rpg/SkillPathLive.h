@@ -65,8 +65,9 @@ Market::View MarketView();
 // sell price), in copper; 0 without a market or a typical price, or when the vendor pays as much
 std::uint32_t MarketProceeds(Market::View const& market, std::uint32_t item);
 
-// Any thread: what a unit given up is worth, in copper: the path's cost of a material it uses (its cheapest source),
-// else what a vendor pays for it
+// Any thread: what a unit given up is worth, in copper: the path's cost of a material it uses (its cheapest source):
+// the copper the bot pays for it, or its neutral copper (the minutes it takes) where that is more; else what a vendor
+// pays for it
 std::uint32_t MaterialCopperEach(SkillPath::Path const* path, std::uint32_t item);
 
 // The bot's thread, at a craft visit's end with casts made (auction house AH11g, AH.17): a made product's materials'

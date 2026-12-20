@@ -16,9 +16,11 @@
 #include "KillValues.h"
 #include "NewRpgInfo.h"
 #include "NewRpgHelpers.h"
+#include "PerfMonitor.h"
 #include "PlannerBotState.h"
 #include "Playerbots.h"
 #include "QuestFieldExec.h"
+#include "QuestGroupBoard.h"
 #include "ReputationMgr.h"
 #include "ServerFacade.h"
 #include "SharedDefines.h"
@@ -64,7 +66,11 @@ Unit* GrindTargetValue::FindTargetForGrinding(uint32 assistCount, bool& picked)
                    !GET_PLAYERBOT_AI(master)))
         master = nullptr;
 
-    GuidVector attackers = context->GetValue<GuidVector>("attackers")->Get();
+    // Groups and guilds WS18e: out of combat the attackers are a mate's, whose fight is the quest look's there
+    // (QuestGroupAssist::LookOwns)
+    GuidVector attackers;
+    if (!QuestGroupAssist::LookOwns(botAI))
+        attackers = context->GetValue<GuidVector>("attackers")->Get();
     for (ObjectGuid const guid : attackers)
     {
         Unit* unit = botAI->GetUnit(guid);
@@ -135,6 +141,12 @@ Unit* GrindTargetValue::FindTargetForGrinding(uint32 assistCount, bool& picked)
             continue;
         }
 
+        // Logic cost LG4: a count row for the ray (its time stays in `grind target`)
+        if (PerfMonitor::IsEnabled())
+        {
+            static PerformanceData* const rayRow = sPerfMonitor.acquire(PERF_MON_TOTAL, "grind target ray");
+            PerfMonitor::CountCall(rayRow);
+        }
         if (!bot->IsWithinLOSInMap(unit))
         {
             continue;

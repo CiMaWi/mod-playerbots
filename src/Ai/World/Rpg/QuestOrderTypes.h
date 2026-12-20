@@ -90,7 +90,18 @@ enum class QuestOrderEnd : std::uint8_t
     NoEnder = 5,   // WQ19b: at the place the look time passed with an expected hand-in not handed in (its failure row)
     Bags = 6,      // WQ18b: as no_ender, but every such hand-in is one the bags refuse: no failure row, the quest stays
     Danger = 7,    // questing-2 QS16a: as dry, but each target the place showed since its quiet began, awareness left
-    Stall = 8      // questing-4 QU35: the stall net, no progress for STALL_MINUTES (dry there, unreached before it)
+    Stall = 8,     // questing-4 QU35: the stall net, no progress for STALL_MINUTES (dry there, unreached before it)
+    EnderAway = 9  // planner PT5: as no_ender, no living ender at its spawn (respawn pending): no row, held
+};
+
+// Groups-guilds WS18f (WS.65, WS.66; plan 3.12 point 7): what a questing group's stop is: quest work, a service stop
+// (word Way, node 0: each member's errands at its place, QuestOrder::services) or the far stop (a far route's first
+// order, the group's move). A lone route's orders are all Quest
+enum class QuestStopKind : std::uint8_t
+{
+    Quest = 0,
+    Service = 1,
+    Far = 2
 };
 
 // Questing-2 QS16a: awareness's judgement of a candidate target the bot would fight (Awareness::JudgeTarget, the
@@ -137,6 +148,8 @@ constexpr char const* QuestOrderEndName(QuestOrderEnd end)
             return "danger";
         case QuestOrderEnd::Stall:
             return "stall_net";
+        case QuestOrderEnd::EnderAway:
+            return "ender_away";
         default:
             return "done";
     }
@@ -178,16 +191,30 @@ struct QuestOrder
     std::uint32_t crowdBots{0};
     std::uint32_t spawns{0};
     // Groups-guilds WS16d-3 (WS.42): a group member's stop whose fight needs the shared plan lists only for the party
-    // (GroupRoute::MemberRoute::party): the member works it together (QuestFieldExec::KeepByMates, StepsToMate)
+    // (GroupRoute::MemberRoute::party). Every stop of the group is worked around its one spot (WS17f, WS.49:
+    // QuestFieldExec::SpotAnswer); at a party stop a fight waits for the members there (WS.50)
     bool party{false};
+    QuestStopKind stop{QuestStopKind::Quest};  // groups-guilds WS18f
+    // WS18f: a service stop's errands, a bit per WorldTravel::ErrandKind (Goals::ErrandBit): the group's order the
+    // members' union, a member's its own; 0 in a member's order: it waits there
+    std::uint16_t services{0};
+    // WS18g: a service stop's creature entry (the vendor or trainer each member's errand order names); 0 elsewhere
+    std::uint32_t serviceEntry{0};
 };
 
-// Groups-guilds WS16d-3: another member present at a party stop, where it stands (QuestFieldExec::KeepByMates)
-struct PartyMate
+// Planner-2 PT4 (PT.1): a ready quest's hand-in as a far move prices it before its trip (NodeRoute::Detail::
+// FarHandIns): taken, a stop before the trip, or left in the log because it costs more than it pays. Its worth, the
+// minutes its stop adds to the move (the walk there and on to the far place less the walk straight there, plus the
+// visit) and the ender's node; `unpriced`: the bound on the searches left its ender unsearched, so the minutes are
+// only the least the stop could add
+struct FarHandIn
 {
-    float x{0.0f};
-    float y{0.0f};
-    float z{0.0f};
+    std::uint32_t quest{0};
+    std::uint32_t node{0};
+    float worth{0.0f};
+    float minutes{0.0f};
+    bool taken{false};
+    bool unpriced{false};
 };
 
 // Whether a refreshed route's order is the running one: the same word and the same place, which is the node when
@@ -348,6 +375,9 @@ struct QuestOrderRun
     std::uint32_t emptyAt{0};
     std::uint32_t paidSince{0};
     std::uint32_t paidMs{0};
+    // Planner-3 PV6 (PV.2): the time until the empty node's target respawns, within the paid wait's cap (0: none); a
+    // wait begun for it lasts at least this long and outlasts the stay (QuestFieldExec::BeginPaidWait, End)
+    std::uint32_t respawnMs{0};
     // Questing-4 QU55: the test constraint quickorder at the order's start (QuestFieldExec::QuickMs)
     bool quick{false};
     // Planner PN44 (PN.50): the wait's place among the sought entries' spawns (QuestFieldExec::DrawPlace), drawn once

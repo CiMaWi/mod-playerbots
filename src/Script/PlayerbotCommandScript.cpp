@@ -67,12 +67,14 @@
 #include "LabCopies.h"
 #include "LadderMgr.h"
 #include "LightweightPerf.h"
+#include "Loadout.h"
 #include "MailCommands.h"
 #include "MapMgr.h"
 #include "MatchLog.h"
 #include "MatchTrace.h"
 #include "Matchmaker.h"
 #include "Metric.h"
+#include "MoveSplineInit.h"
 #include "NaturalTrace.h"
 #include "NewRpgAction.h"
 #include "ObjectAccessor.h"
@@ -296,6 +298,7 @@ public:
             {"clearevent", HandleRouteClearEventCommand, SEC_GAMEMASTER, Console::Yes},
             {"release", HandleRouteReleaseCommand, SEC_GAMEMASTER, Console::Yes},
             {"constraint", HandleRouteConstraintCommand, SEC_GAMEMASTER, Console::Yes},
+            {"crew", HandleRouteCrewCommand, SEC_GAMEMASTER, Console::Yes},
             {"constraints", HandleRouteConstraintsCommand, SEC_PLAYER, Console::Yes},
             {"aboard", HandleRouteAboardCommand, SEC_GAMEMASTER, Console::Yes},
             {"quest", HandleRouteQuestCommand, SEC_GAMEMASTER, Console::Yes},
@@ -389,6 +392,7 @@ public:
             {"names", CombatNames::HandleNamesCommand, SEC_PLAYER, Console::Yes},
             {"table", SpecTableView::HandleTableCommand, SEC_PLAYER, Console::Yes},
             {"mark", HandleCombatMarkCommand, SEC_PLAYER, Console::Yes},
+            {"step", HandleCombatStepCommand, SEC_GAMEMASTER, Console::Yes},
         };
 
         // Living conversation LC8: what the conversation bridge reads of a bot (LC9 adds facts; learnflight is the
@@ -465,6 +469,7 @@ public:
         static ChatCommandTable playerbotsGroupCommandTable = {
             {"list", GroupPurposeMgr::HandleListCommand, SEC_PLAYER, Console::Yes},
             {"check", GroupPurposeMgr::HandleCheckCommand, SEC_PLAYER, Console::Yes},
+            {"show", QuestGroupBoard::HandleShowCommand, SEC_PLAYER, Console::Yes},
             {"purpose", playerbotsGroupPurposeCommandTable},
         };
 
@@ -520,6 +525,8 @@ public:
             {"aw", playerbotsAwCommandTable},
             {"combat", playerbotsCombatCommandTable},
             {"fixture", Fixture::HandleCommand, SEC_GAMEMASTER, Console::Yes},
+            // Loadouts WLO1b: a bot's talent groups (read only)
+            {"loadout", Loadout::HandleCommand, SEC_GAMEMASTER, Console::Yes},
             {"watch", playerbotsWatchCommandTable},
             // Awareness-3 AT3b: a player's own scene recording (only reads the player and the world)
             {"scene", Scene::HandleCommand, SEC_PLAYER, Console::Yes},
@@ -622,20 +629,22 @@ public:
     // A bot's lag behind its level (strength SG3, StrengthRules.h): each part's lag and level, then each counted slot's
     // item level, lag and weight, and the typical upgrade's price the buy trip reads (SG7). It reads only. SG7, a
     // test's `checkpoint`: a checkpoint's strength choice is due and a plan is asked (Planner::StrengthCheckpoint); it
-    // forces a planner moment, so game masters only. SG8, a test's `age <minutes>`: the earning under way started that
+    // forces a planner moment, so game masters only (WPC29: `session`, the same for the session's choice only). SG8, a
+    // test's `age <minutes>`: the earning under way started that
     // much earlier, so its bound passes without the wait (Planner::StrengthAge); game masters only
     static bool HandleStrengthCommand(ChatHandler* handler, PlayerIdentifier target, Optional<std::string_view> word,
                                       Optional<uint32> minutes)
     {
         bool const age = word && *word == "age";
-        if ((word && *word != "checkpoint" && !age) || (age && !minutes))
+        bool const session = word && *word == "session";
+        if ((word && *word != "checkpoint" && !age && !session) || (age && !minutes))
         {
-            handler->SendErrorMessage("usage: playerbots strength <bot> [checkpoint | age <minutes>]");
+            handler->SendErrorMessage("usage: playerbots strength <bot> [checkpoint | session | age <minutes>]");
             return false;
         }
         if (word && handler->GetSession() && handler->GetSession()->GetSecurity() < SEC_GAMEMASTER)
         {
-            handler->SendErrorMessage("playerbots strength <bot> checkpoint or age: game masters only");
+            handler->SendErrorMessage("playerbots strength <bot> checkpoint, session or age: game masters only");
             return false;
         }
         static constexpr std::array<char const*, Strength::EQUIPMENT_SLOTS> SLOT_NAMES = {
@@ -655,6 +664,12 @@ public:
                 return false;
             }
             handler->PSendSysMessage("{}: the earning started {} minutes earlier", target.GetName(), *minutes);
+            return true;
+        }
+        if (session)  // profession coverage WPC29: a checkpoint's session choice only
+        {
+            Planner::SessionCheckpoint(botAI);
+            handler->PSendSysMessage("{}: session checkpoint set, a plan asked", target.GetName());
             return true;
         }
         if (word)
@@ -1065,6 +1080,19 @@ public:
         return true;
     }
 
+    // `playerbots route crew <bot> <number>` (test-tools-4 TV.8): the bot's test crew, 0 for none; a bot under
+    // constraints reads only its crew's offers (TestConstraints::ReadsOffer). Written at once, as map threads read it
+    // atomically; a relog clears it with the constraints
+    static bool HandleRouteCrewCommand(ChatHandler* handler, PlayerIdentifier target, uint32 crew)
+    {
+        PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
+        if (!botAI)
+            return false;
+        botAI->testCrew.store(crew, std::memory_order_relaxed);
+        handler->PSendSysMessage("ROUTE crew: {} {}", target.GetName(), crew);
+        return true;
+    }
+
     // `playerbots combat mark <bot> <word> <id> <amount>`: a test's mark (combat-foundation CFM3b, MEASURES §1 and §4),
     // the event row Mark (src the word) with the server's time; it changes nothing about the bot. Console commands run
     // on the world thread between map updates, and the row is queued at once, so it is written here
@@ -1085,6 +1113,25 @@ public:
         }
         EventLog::Emit(botAI->GetBot(), EventLog::EventType::Mark, word.c_str(), id, amount);
         handler->PSendSysMessage("COMBAT mark: {} {} {} {}", target.GetName(), word, id, amount);
+        return true;
+    }
+
+    // `playerbots combat step <bot> <yards>`: a test's move (combat-foundation CFD1b), a bare spline along the bot's
+    // facing. A movement generator refuses to move a unit in a cast time, so no other order shows the core's cancel of
+    // a cast for the caster's own move
+    static bool HandleCombatStepCommand(ChatHandler* handler, PlayerIdentifier target, float yards)
+    {
+        PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
+        if (!botAI)
+            return false;
+        Player* const bot = botAI->GetBot();
+        bot->GetMotionMaster()->Clear();
+        Movement::MoveSplineInit init(bot);
+        float const facing = bot->GetOrientation();
+        init.MoveTo(bot->GetPositionX() + yards * std::cos(facing), bot->GetPositionY() + yards * std::sin(facing),
+                    bot->GetPositionZ(), false, false);
+        init.Launch();
+        handler->PSendSysMessage("COMBAT step: {} {} yd", target.GetName(), yards);
         return true;
     }
 

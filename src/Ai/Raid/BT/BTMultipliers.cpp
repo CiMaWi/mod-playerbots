@@ -407,12 +407,13 @@ float GurtoggBloodboilFelRageTargetHoldsAggroMultiplier::GetValueInEncounter(Act
     if (!IsGurtoggFelRageTarget(bot))
         return 1.0f;
 
-    // Feign Death, Fade, Invisibility, Vanish, Cower and Soulshatter are left out: their trigger
-    // is "medium threat", which needs two attackers on the bot, and Gurtogg has no adds.
-    bool const dropsThreat =
-        dynamic_cast<CastIceBlockAction*>(action) ||
-        dynamic_cast<CastDivineShieldAction*>(action) ||
-        dynamic_cast<CastFeintAction*>(action);
+    // The threat drops of the Shed rows (combat foundation CF.256) are held too: their rule fires on an enemy whose
+    // victim is the bot, which a fixated Gurtogg is.
+    bool const dropsThreat = dynamic_cast<CastIceBlockAction*>(action) ||
+                             dynamic_cast<CastDivineShieldAction*>(action) || dynamic_cast<CastFeintAction*>(action) ||
+                             dynamic_cast<CastCowerAction*>(action) || dynamic_cast<CastFeignDeathAction*>(action) ||
+                             dynamic_cast<CastFadeAction*>(action) || dynamic_cast<CastInvisibilityAction*>(action) ||
+                             dynamic_cast<CastVanishAction*>(action) || dynamic_cast<CastSoulshatterAction*>(action);
 
     return dropsThreat ? 0.0f : 1.0f;
 }

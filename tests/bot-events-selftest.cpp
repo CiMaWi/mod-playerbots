@@ -8,9 +8,11 @@
 // after a check, the health bands a group hears of, the wait for energy and the chain of passes. Exit code 1 on a
 // failed check.
 #include <iostream>
+#include <set>
 #include <string>
 
 #include "BotEvents.h"
+#include "BotStepRows.h"
 
 namespace
 {
@@ -121,6 +123,38 @@ int main()
           "cause names");
     // Every kind is urgent, a surprise or foreseen, and no kind is both urgent and a surprise
     Check((URGENT & SURPRISE) == 0, "urgent and surprise are apart");
+
+    // LG3: the step rows. The outcome: cast, then moved, then changed, else none
+    {
+        using namespace BotStepRows;
+        Check(StepOutcome(true, true, true) == Outcome::Cast, "outcome: cast wins over moved and changed");
+        Check(StepOutcome(true, false, true) == Outcome::Moved, "outcome: moved wins over changed");
+        Check(StepOutcome(false, false, true) == Outcome::Changed, "outcome: changed");
+        Check(StepOutcome(false, false, false) == Outcome::None, "outcome: none");
+        Check(StatusIndex(5, false, true) == 5 && StatusIndex(13, false, true) == 13, "status: the rpg word's place");
+        Check(StatusIndex(5, true, true) == STATUS_COMBAT, "status: combat is combat, whatever the rpg status");
+        Check(StatusIndex(5, true, false) == STATUS_DEAD && StatusIndex(0, false, false) == STATUS_DEAD,
+              "status: dead is dead");
+        Check(StatusIndex(-1, false, true) == STATUS_OTHER && StatusIndex(14, false, true) == STATUS_OTHER,
+              "status: outside 0..13 is other");
+        Check(StepIndex(Cause::Fallback, 0, Outcome::None) == 0, "index: the first row");
+        Check(StepIndex(Cause::Hold, STATUS_OTHER, Outcome::Cast) == ROWS - 1, "index: the last row");
+        Check(StepName(StepIndex(Cause::Step, 5, Outcome::None)) == "Scheduler step: step do quest none",
+              "name: step do quest none");
+        Check(StepName(StepIndex(Cause::Event, STATUS_COMBAT, Outcome::Cast)) == "Scheduler step: event combat cast",
+              "name: event combat cast");
+        Check(StepName(StepIndex(Cause::Hold, STATUS_DEAD, Outcome::Moved)) == "Scheduler step: wait dead moved",
+              "name: wait dead moved");
+        Check(StepName(0) == "Scheduler step: regular idle none", "name: the first");
+        std::set<std::string> names;
+        for (std::uint32_t i = 0; i < ROWS; ++i)
+            names.insert(StepName(i));
+        Check(names.size() == ROWS, "every row has its own name");
+        Check(std::string(StatusWord(STATUSES + 5)) == "other" && std::string(StatusWord(11)) == "errands",
+              "status words");
+        Check(std::string(PartWord(PartWalk)) == "walk" && std::string(PartWord(PartCount + 3)) == "other",
+              "poll part words");
+    }
 
     std::cout << "bot-events selftest: " << (checks - failed) << "/" << checks << " checks passed\n";
     return failed ? 1 : 0;

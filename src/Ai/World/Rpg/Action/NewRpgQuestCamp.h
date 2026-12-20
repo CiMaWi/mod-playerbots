@@ -7,6 +7,7 @@
 #ifndef PLAYERBOTS_NEWRPGQUESTCAMP_H
 #define PLAYERBOTS_NEWRPGQUESTCAMP_H
 
+#include <optional>
 #include <vector>
 
 #include "Common.h"
@@ -23,9 +24,42 @@ namespace NewRpgInternal
 {
 inline constexpr uint32 QUEST_SCAN_MS = Planner::QuestFieldExec::SCAN_MS;  // a seek at most this often
 inline constexpr float QUEST_SCAN_YARDS = 150.0f;                          // and at most this far (and within sight)
+// DoQuest::traced's attack bit (NewRpgQuestAttack.cpp; ClearTarget clears it per hold); the walk's bits are
+// NewRpgQuestExec.cpp's
+inline constexpr uint8 TRACED_ATTACK = 1;
 
-void CampTrigger(PlayerbotAI* botAI, Player* bot, Creature* creature, QuestGroupBoard::Trigger cause, uint32& lookMs);
-std::vector<Planner::QuestFieldExec::Mate> PartyMates(Player* bot, Planner::QuestOrder const& order, float range);
+void AskBotsSeen(PlayerbotAI* botAI, Player* bot, Player* tapper, QuestGroupBoard::Trigger cause, uint32& lookMs);
+// Groups-guilds WS19f (WS.74): the sight trigger at a field order's scan that holds nothing, at most every
+// Playerbots.QuestGroup.SightSeconds (`lookMs`, its own stamp); PerfMonitor row `planner qgroup sight`
+void SightLook(PlayerbotAI* botAI, Player* bot, uint32& lookMs);
+// Planner-3 PV7: the spawn trigger, from a bot waiting at its empty node for a known respawn: the nearest bot within
+// SPAWN_YARDS that waits there for a kind its order seeks too is asked (cause spawn)
+inline constexpr float SPAWN_YARDS = 40.0f;
+void SpawnTrigger(PlayerbotAI* botAI, Player* bot, Planner::QuestOrderRun const& run, uint32& lookMs);
+// Groups-guilds WS17f (WS.49): a look of an arrived order at its group's held stop asks the group's spot
+// (QuestGroupBoard::ReadSpot) and keeps its candidates to it (QuestFieldExec::SpotAnswer); none: no group stop, or no
+// field order at a node's point (WS19a: QuestFieldExec::HasPoint), and the look works as any other. The member that
+// set the spot writes it (`QuestGroup spot`, `quest_exec spot`)
+// The wait place of a member whose look reads its group's spot: the spot itself (no spawn of its own to move on from)
+inline constexpr uint32 GROUP_SPOT_PLACE = 0xFFFFFFFF;
+
+// WS19a (WS.71): `moveOn`, the look's own ask (not a second ask after its judgement): a look with nothing at all at
+// the group's idle spot asks the spot to move on (QuestGroupBoard::MoveSpotOn): Next or Wait
+std::optional<Planner::QuestFieldExec::SpotChoice> AskSpot(Player* bot, Planner::QuestOrderRun& run,
+                                                           std::vector<Planner::QuestFieldExec::Candidate>& candidates,
+                                                           uint32 questId, bool moveOn = false);
+// The spot moved to a take of the member's (SpotWord::Move): the board's move and its rows
+void MoveSpot(Player* bot, Planner::QuestOrderRun const& run, float x, float y, float z, uint32 questId);
 }  // namespace NewRpgInternal
+
+namespace Planner
+{
+// Groups-guilds WS19a (WS.71), defined in PlannerService.cpp beside ListedNodes (its own header is widely included):
+// the member's place of its order's held stop, read on its map thread at an empty look at the group's idle spot (not
+// per tick): the nodes of its open needs of the order's field quests (ListedNodes) on its map within PLACE_YARDS of
+// the order's point, at their travel graph points. Returns when the node `left` (the spot's) is back: the soonest
+// return of those needs' spawns there (ListedRespawn) plus QuestAside's margin, else the look time (getMSTime's clock)
+uint32 StopPlace(Player* bot, QuestOrderRun const& run, uint32 left, std::vector<QuestFieldExec::PlaceNode>& place);
+}  // namespace Planner
 
 #endif

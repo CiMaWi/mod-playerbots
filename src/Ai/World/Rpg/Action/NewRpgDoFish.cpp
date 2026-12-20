@@ -29,6 +29,7 @@
 #include "PathGenerator.h"
 #include "PerfMonitor.h"
 #include "PlannerFishing.h"
+#include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
@@ -461,6 +462,12 @@ bool NewRpgDoFishAction::Execute(Event /*event*/)
             Finish(NO_POLE);
             return true;
         }
+    }
+    // Profession coverage WPC29: a session ends at its time or once its lag closed (O(1) without one)
+    if (char const* ended = Planner::SessionEnded(botAI))
+    {
+        Finish(ended);
+        return true;
     }
     // The trip's own ends (FishRules.h): full bags, its time at the water, a water that gives nothing; a fight ends it
     // by OnCombat

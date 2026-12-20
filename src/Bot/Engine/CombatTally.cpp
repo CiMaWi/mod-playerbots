@@ -98,11 +98,14 @@ void Fight::Tick(std::uint32_t nowMs, Share share, std::uint32_t enemies, bool c
         _ticked = true;
         _lastShare = share;
         _lastAtCap = reading.atCap;
+        _lastSwinging = reading.swinging;
     }
     Attribute(nowMs);
 
     _lastShare = share;
     _lastAtCap = reading.atCap;
+    _lastSwinging = reading.swinging;
+    _sums.topRank = std::max(_sums.topRank, reading.rank);
     _sums.lowestHealthPct = std::min(_sums.lowestHealthPct, reading.healthPct);
     _sums.maxEnemies = std::max(_sums.maxEnemies, enemies);
     if (cast)
@@ -118,6 +121,9 @@ std::optional<Summary> Fight::Split(std::uint32_t nowMs, TickReading const& pull
 
     Summary const part = Part(nowMs);
     Restart(nowMs, part.groupSize, pull);
+    // the fight's own facts go on into the next part; its acts start again
+    _sums.topRank = part.topRank;
+    _sums.bigReady = part.bigReady;
     _ticked = false;
     return part;
 }
@@ -161,6 +167,55 @@ void Fight::Attribute(std::uint32_t nowMs)
     _sums.shareMs[static_cast<std::size_t>(_lastShare)] += elapsed;
     if (_lastAtCap)
         _sums.capMs += elapsed;
+    if (_lastSwinging && _lastShare == Share::Idle)
+        _sums.swingMs += elapsed;
     _lastTickMs = nowMs;
+}
+
+void Fight::NoteInterrupt(bool vain)
+{
+    if (!_open)
+        return;
+    ++_sums.interrupts;
+    if (vain)
+        ++_sums.interruptsVain;
+}
+
+void Fight::NoteOwnMoveCut()
+{
+    if (_open)
+        ++_sums.ownMoveCuts;
+}
+
+void Fight::NoteAreaOnControlled()
+{
+    if (_open)
+        ++_sums.areaOnControlled;
+}
+
+void Fight::NoteBigCooldown()
+{
+    if (_open)
+        ++_sums.bigCooldowns;
+}
+
+void Fight::NoteHeal(std::uint32_t landed, std::uint32_t over)
+{
+    if (!_open)
+        return;
+    _sums.healLanded += landed;
+    _sums.healOver += over;
+}
+
+void Fight::NoteRank(std::uint32_t rank)
+{
+    if (_open)
+        _sums.topRank = std::max(_sums.topRank, rank);
+}
+
+void Fight::NoteBigReady()
+{
+    if (_open)
+        _sums.bigReady = true;
 }
 }  // namespace CombatTally

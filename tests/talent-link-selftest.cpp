@@ -10,8 +10,9 @@
 // the check refuses is printed, it does not fail the run: their fixing is a later step's); the fixture of bad links
 // (tests/fixtures/talent-link-bad.txt) must be refused with the named fault kind, or the run fails.
 // Also: argv[3] = a single link to check as "<class> <level> <link>".
-// Global progression GP45: the era rules (src/Mgr/Talent/TalentEraRules.h) over today's links, with a model of the
-// factory's learn (PlayerbotFactory::LearnCapLink) and of Player::LearnTalent; the factory code itself is proven live.
+// Global progression GP45: the link rule (src/Mgr/Talent/TalentEraRules.h) and the era reset over today's links, with a
+// model of the factory's learn (PlayerbotFactory::LearnCapLink) and of Player::LearnTalent; the factory code itself is
+// proven live.
 
 #include <algorithm>
 #include <array>
@@ -287,24 +288,20 @@ void LevelTo(Tabs const& tabs, Bot& bot, SpecLinks const& links, std::uint32_t c
     }
 }
 
-// RandomPlayerbotMgr's login: the era step, a reset only of a group with points (one respec row per bot)
+// RandomPlayerbotMgr's login, the era part of the reset rule per group (LoadoutRules::ResetOf, proven by
+// loadout-reset): a cap above the stamp resets a group with points (one respec row), a player's character is never
+// touched
 void Login(Tabs const& tabs, Bot& bot, SpecLinks const& links, std::uint32_t cap, bool randomBot = true)
 {
-    switch (TalentEraRules::EraStepOf(randomBot, bot.stamp, cap))
+    if (!randomBot)
+        return;
+    if (bot.stamp && bot.stamp < cap && Spent(bot))
     {
-        case TalentEraRules::EraStep::None:
-            return;
-        case TalentEraRules::EraStep::Stamp:
-            break;
-        case TalentEraRules::EraStep::Reset:
-            if (Spent(bot))
-            {
-                Learn(tabs, bot, links, cap);
-                ++bot.respecs;
-            }
-            break;
+        Learn(tabs, bot, links, cap);
+        ++bot.respecs;
     }
-    bot.stamp = cap;
+    if (bot.stamp < cap)
+        bot.stamp = cap;
 }
 
 // Today's path before GP45 (InitTalentsByTemplate): down to the nearest link, then every link on up to 80
@@ -324,8 +321,6 @@ Bot OldPath(Tabs const& tabs, SpecLinks const& links, std::uint32_t level)
 
 void EraRules()
 {
-    using TalentEraRules::EraStep;
-    using TalentEraRules::EraStepOf;
     std::set<std::uint32_t> const caps = {60, 70, 80};
     auto const at = [](std::set<std::uint32_t> const& levels, std::uint32_t cap, std::uint32_t level)
     { return TalentEraRules::LinkLevel(cap, level, 100, [&](std::uint32_t l) { return levels.count(l) != 0; }); };
@@ -339,13 +334,6 @@ void EraRules()
     Expect(at({80}, 60, 35) == 80, "link: a spec with only .80 follows it");
     Expect(at({40}, 60, 35) == 40, "link: a spec with only a link below the cap follows it");
     Expect(at({}, 60, 35) == 0, "link: a spec without links has none");
-
-    Expect(EraStepOf(true, 0, 60) == EraStep::Stamp, "era: a random bot with no mark is stamped, not reset");
-    Expect(EraStepOf(true, 60, 60) == EraStep::None, "era: the same cap does nothing");
-    Expect(EraStepOf(true, 60, 70) == EraStep::Reset, "era: a higher cap resets");
-    Expect(EraStepOf(true, 70, 60) == EraStep::None, "era: a lower cap does nothing");
-    Expect(EraStepOf(false, 0, 60) == EraStep::None, "era: a player's character is not stamped");
-    Expect(EraStepOf(false, 60, 70) == EraStep::None, "era: a player's character is never reset");
 }
 
 // The five cases of GP45's Do over every spec with links at 60, 70 and 80

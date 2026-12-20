@@ -1,0 +1,96 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+// The quest executor's wait at an arrived order's place: it sits the quiet out (questing-2 QS7a) at a drawn place
+// (planner PN44). Split from NewRpgQuestExec.cpp at planner-2's landing (CS13's ceiling)
+
+#include <cmath>
+#include <memory>
+#include <optional>
+#include <string_view>
+
+#include "NewRpgInfo.h"
+#include "NewRpgInternal.h"
+#include "PlannerService.h"
+#include "Player.h"
+#include "PlayerbotAI.h"
+#include "Playerbots.h"
+#include "QuestFieldExec.h"
+#include "Random.h"
+#include "RpgNavMeshSnap.h"
+#include "Timer.h"
+#include "WorldLog.h"
+#include "WorldLogFormat.h"
+
+namespace
+{
+// A quest_exec decision row (world-log.md): ref is the quest. A transition of the executor: its next step in the
+// same check when this one took no time (questing WQ55)
+void Trace(Player* bot, std::string_view choice, std::string_view reason, float value, uint32 questId,
+           WorldLogFormat::Alternatives const& alternatives = {})
+{
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestExec, choice, reason, value, alternatives, questId);
+    if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot))
+        botAI->ChainOn();
+}
+}  // namespace
+
+// Questing-2 QS7a (the user, 2026-11-28): the quiet wait at an arrived order's place is sat out, so a waiting bot is
+// told from a stuck one; once per quiet (QuestFieldExec::SitsDown), its ways out stand it up
+// (NewRpgHelpers::StandFromOrderWait). O(1)
+void NewRpgInternal::SitOut(Player* bot, Planner::QuestOrderRun& run, uint32 questId, float yards)
+{
+    uint32 const now = getMSTime();
+    // Stood up by something else (a cast, a hit): it may sit again once still for a while
+    if (run.sitting && bot->IsStandState())
+        Trace(bot, "stand_up", "other", Planner::QuestFieldExec::StoodUp(run, now, true) / 1000.0f, questId);
+    bool const still = bot->IsStandState() && !bot->isMoving() && !bot->IsInCombat() && !bot->IsMounted() &&
+                       !bot->IsInWater() && !bot->IsFalling() && !bot->IsInFlight() && !bot->GetTransport() &&
+                       !bot->IsNonMeleeSpellCast(true);
+    if (!Planner::QuestFieldExec::SitsDown(run, still, now))
+        return;
+    bot->SetStandState(UNIT_STAND_STATE_SIT);
+    // Planner PN44: the sit at a drawn place lasts a drawn length (MovesOn); the row names where the bot sits and its
+    // yards to the nearest spawn of a sought entry at the node (-1: none), once per sit (a row keeps 3 alternatives)
+    Planner::QuestFieldExec::SatDown(run, now, Planner::QuestFieldExec::SitLengthMs(run, frand(0.0f, 1.0f)));
+    std::shared_ptr<Planner::NodeTargets const> const nodes = Planner::Nodes();
+    float const x = bot->GetPositionX();
+    float const y = bot->GetPositionY();
+    float const spawnYards =
+        Planner::QuestFieldExec::NearestSpawnYards(Planner::QuestFieldExec::ViewOf(nodes.get()), run, x, y);
+    Trace(bot, "sit", "wait", yards, questId, {{"spawn_yd", spawnYards}, {"x", x}, {"y", y}});
+}
+
+// Planner PN44 (PN.50): the wait's next place (QuestFieldExec::DrawPlace) put on the mesh round its spawn; a place the
+// mesh does not carry there (or whose tile is not loaded) is the spawn's own point. None drawn: the node's point. Once
+// at the arrival and once after each sit at a place, never per look
+void NewRpgInternal::DrawWaitPlace(Player* bot, NewRpgInfo::DoQuest& data, bool move)
+{
+    constexpr float SNAP_ACROSS_YARDS = 2.0f;
+    constexpr float SNAP_VERTICAL_YARDS = 8.0f;
+    Planner::QuestOrderRun& run = *data.order;
+    std::shared_ptr<Planner::NodeTargets const> const nodes = Planner::Nodes();
+    std::optional<Planner::QuestFieldExec::WaitPlace> const place = Planner::QuestFieldExec::DrawPlace(
+        Planner::QuestFieldExec::ViewOf(nodes.get()), run, frand(0.0f, 1.0f), frand(0.0f, 1.0f), frand(0.0f, 1.0f));
+    if (!place)
+    {
+        Planner::QuestFieldExec::TakePlace(run, 0, 0.0f, 0.0f, 0.0f);
+        return;
+    }
+    float x = place->at.x;
+    float y = place->at.y;
+    float z = place->at.z;
+    if (NavMeshSnap::Nearest(bot->GetMap(), x, y, z, SNAP_ACROSS_YARDS, SNAP_VERTICAL_YARDS) !=
+        NavMeshSnap::Result::Found)
+    {
+        x = place->spawn.x;
+        y = place->spawn.y;
+        z = place->spawn.z;
+    }
+    Planner::QuestFieldExec::TakePlace(run, place->spot, x, y, z);
+    Trace(bot, "wait_place", move ? "move" : "arrival", bot->GetExactDist2d(x, y), data.questId,
+          {{"x", x}, {"y", y}, {"spawn_yd", std::hypot(x - place->spawn.x, y - place->spawn.y)}});
+}

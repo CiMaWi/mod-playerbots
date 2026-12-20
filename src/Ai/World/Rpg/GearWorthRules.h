@@ -39,12 +39,13 @@ constexpr std::uint32_t LEVEL_CAP = 80;
 struct WorthInput
 {
     float itemScore{0.0f};
-    float wornScore{0.0f};            // the item or items it replaces; <= 0 an empty slot
+    float wornScore{0.0f};            // the item or items it replaces
     float summedScore{0.0f};          // the positive scores of everything the bot would then wear, the item included
     std::uint32_t level{0};           // the bot's
     std::uint32_t itemLevel{0};       // ItemTemplate::ItemLevel
     float earnCopperPerMinute{0.0f};  // the band's e (WorldTravel::SlotRates)
     float hoursPerLevel{0.0f};        // the band's play hours per level
+    bool emptySlot{false};            // nothing is worn in any slot the item replaces
 };
 
 // The band's play hours per level below the cap, as night lab5-20261125-175728 measured them (report.txt
@@ -83,7 +84,8 @@ inline double Gain(WorthInput const& in)
 }
 
 // The hours until the bot outgrows the item: the levels until its item level is OUTGROWN_LEVELS below the bot's,
-// times the band's hours per level, at most CAP_HORIZON_HOURS; CAP_HORIZON_HOURS at the level cap
+// times the band's hours per level, at most CAP_HORIZON_HOURS; CAP_HORIZON_HOURS at the level cap. A piece for an
+// empty slot is worn until a better one is likely, so it counts as one at the bot's own level at least (PV.3)
 inline double HoursWorn(WorthInput const& in)
 {
     if (in.level >= LEVEL_CAP)
@@ -92,7 +94,8 @@ inline double HoursWorn(WorthInput const& in)
         return 0.0;
 
     std::int64_t const levels = std::max<std::int64_t>(
-        0, static_cast<std::int64_t>(in.itemLevel) + OUTGROWN_LEVELS - static_cast<std::int64_t>(in.level));
+        in.emptySlot ? OUTGROWN_LEVELS : 0,
+        static_cast<std::int64_t>(in.itemLevel) + OUTGROWN_LEVELS - static_cast<std::int64_t>(in.level));
     return std::min(static_cast<double>(levels) * static_cast<double>(in.hoursPerLevel), CAP_HORIZON_HOURS);
 }
 
@@ -168,7 +171,8 @@ struct RollInput
     bool hasUse{false};            // "item usage" is anything but none
 };
 
-// Need only for an upgrade that is worth something: one without a gain, or outgrown below the level cap, is greeded
+// Need only for an upgrade that is worth something: one without a gain, or outgrown below the level cap and not for an
+// empty slot, is greeded
 inline RollChoice RollOf(RollInput const& in)
 {
     if (in.upgrade && in.worthCopper > 0)

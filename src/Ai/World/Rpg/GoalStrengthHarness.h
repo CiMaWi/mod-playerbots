@@ -180,14 +180,17 @@ inline std::vector<Check> StrengthChecks()
     Option visit = Made(GoalKind::Errand, TRAINER, 0.1f);
     visit.level = NeedLevel::Pressing;
     visit.strength = true;
-    Ranked const ordered = Fresh({grind, quest, earning, classTrip, visit});
+    Option session = Made(GoalKind::Gather, 10, 0.1f);  // profession coverage WPC29: the session's tier
+    session.session = true;
+    Ranked const ordered = Fresh({grind, quest, session, earning, classTrip, visit});
     std::vector<Tier> tiers;
     for (Option const& option : ordered.options)
         tiers.push_back(TierOf(option));
     Add(checks,
-        "strength (SG6): a strength option ranks after the class quest and before the quest goal; the needs' due trip "
-        "marked as strength stays due",
-        tiers == std::vector<Tier>{Tier::Due, Tier::ClassQuest, Tier::Strength, Tier::Quest, Tier::Interest} &&
+        "strength (SG6): a strength option ranks after the class quest and before the session and the quest goal; the "
+        "needs' due trip marked as strength stays due",
+        tiers == std::vector<Tier>{Tier::Due, Tier::ClassQuest, Tier::Strength, Tier::Session, Tier::Quest,
+                                   Tier::Interest} &&
             std::string(TierWord(Tier::Strength)) == "strength",
         Summary(ordered));
 

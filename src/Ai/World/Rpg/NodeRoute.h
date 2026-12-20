@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <span>
@@ -81,6 +82,22 @@ struct Draw
     std::uint32_t controlPercent{DRAW_CONTROL_PERCENT};  // the control group's share of the guids, 0-100
 };
 
+struct Plan;
+
+// Planner-2 PT4 (PT.1): the far move a build's far routes give, as the goal model picks it (GoalRoute::Build: the
+// moves GoalRoute::PriceMoves prices, Goals::BestFarRoute): the route's index among them and the move's worth per
+// minute, in the routes' worth units. None: no move, so no hand-ins before a trip
+struct FarRate
+{
+    std::size_t route{0};
+    float perMinute{0.0f};
+};
+using FarRater = std::function<std::optional<FarRate>(std::span<Plan const> farRoutes)>;
+
+// Planner-2 PT4: the enders one far move's hand-ins may search from (Detail::FarHandIns), the most promising first;
+// each search is bounded by the trip and the hand-ins' worth over the move's rate. The stops taken are at most as many
+constexpr std::size_t MAX_FAR_HAND_IN_SEARCHES = 8;
+
 // What a route is asked for: the bot at its point and height, the route's tuning values, and what the plan needs to
 // see the log as it will be
 struct Ask
@@ -120,12 +137,21 @@ struct Ask
     // The stop under way (questing-3 QT36b; QT37: the planner job's, GoalRoute::Build), put after work at hand in the
     // tie's order (TieKey); node 0: none
     UnderWay underWay{};
+    // Groups-guilds WS17b (WS.48): the group's held stop (QuestGroupRules::Stop, GroupRoute::Build): while a choice
+    // lists its node it is the first stop, before work at hand and the tie (HeldChoice); node 0: none, every lone route
+    UnderWay held{};
     // Questing-3 QT2 (QT.31, QT.32): a test input, as firstStops is: the far places Build gives a route of their own
     // beside the near route; 0: none, the build of today (no wide search, the needs listed on the route's map only)
     std::size_t farPlaces{0};
     // Questing-3 QT45b (QT.38): the far places picked by the bot's own factors (Detail::FarRoutes); null: by worth per
     // minute of trip and stay, today's pick
     FarPick const* farPick{nullptr};
+    // Planner-2 PT3: sorted: the quests of the far lane's takes (GoalRoute::ListNeeds), whose work the near route's
+    // look ahead leaves out (Detail::LookAhead)
+    std::span<std::uint32_t const> farTakes;
+    // Planner-2 PT4 (PT.1): the far move's rate (FarRater), whose route gets the hand-ins that pay before its trip;
+    // null: no far route gets any (the group's route, the tests of the far lane alone)
+    FarRater const* farRate{nullptr};
     // Questing-4 QU48 (QU.36): the bot's draw among equal new starts in its zone (DrawPick); null: none, today's build
     Draw const* draw{nullptr};
     // Questing-4 QU50 (QU.38): the places that serve the bot's wanted needs; a stop whose order ends within reach of
@@ -157,6 +183,13 @@ struct Plan
     // Questing-3 QT2: the far places' routes (Ask::farPlaces), best first; each begins with its far stop, whose walk
     // is the trip. Their searches are their own, not the plan's
     std::vector<Plan> farRoutes;
+    // Planner-2 PT4 (PT.1): on the far route the move's rate picks only (Ask::farRate, Detail::FarHandIns): the
+    // hand-in stops before its trip in walk order, each order's walk from the stop before (the first's from the bot);
+    // every ready quest the rule priced, those taken first in walk order, then those left by quest; the searches its
+    // enders asked, apart from `searches`
+    std::vector<QuestOrder> handInStops;
+    std::vector<FarHandIn> handIns;
+    std::uint32_t handInSearches{0};
 };
 
 // A candidate as the next stop: its worth per minute of the search's walk and its priced stay
@@ -385,6 +418,26 @@ inline bool IsUnderWay(Choice const& choice, Ask const& ask)
         return false;
     QuestOrderWord const word = choice.candidate.offer->visitOnly ? QuestOrderWord::HandIn : QuestOrderWord::Field;
     return word == ask.underWay.word;
+}
+
+// Groups-guilds WS17b (WS.48): the choice that holds the group's stop: of those at its node the best by value, one of
+// its word first. Null when none is held or no choice lists the node (its work done, its node dry, shut or unreached)
+inline Choice const* HeldChoice(std::span<Choice const> choices, Ask const& ask)
+{
+    if (!ask.held.node)
+        return nullptr;
+    Choice const* atNode = nullptr;
+    for (Choice const& choice : choices)
+    {
+        if (choice.candidate.node != ask.held.node)
+            continue;
+        QuestOrderWord const word = choice.candidate.offer->visitOnly ? QuestOrderWord::HandIn : QuestOrderWord::Field;
+        if (word == ask.held.word)
+            return &choice;
+        if (!atNode)
+            atNode = &choice;
+    }
+    return atNode;
 }
 
 // Planner PN3: where the order of a visit stop can end: the NPCs it visits, per need the usable place nearest the
@@ -632,9 +685,11 @@ inline std::vector<ListedChoice> ListChoices(std::span<Choice const> choices, Ch
         listed.push_back(ListedOf(choices[i], needs, index, ask, &choices[i] == &taken, opening));
     if (static_cast<std::size_t>(&taken - choices.data()) >= shown)
         listed.push_back(ListedOf(taken, needs, index, ask, true, opening));
-    // Questing-3 QT36b: and the stop under way, so the prototype's print reads its value
+    // Questing-3 QT36b: and the stop under way, so the prototype's print reads its value; groups-guilds WS17b: and the
+    // choices at the group's held stop
     for (std::size_t i = shown; i < choices.size(); ++i)
-        if (&choices[i] != &taken && IsUnderWay(choices[i], ask))
+        if (&choices[i] != &taken &&
+            (IsUnderWay(choices[i], ask) || (ask.held.node && choices[i].candidate.node == ask.held.node)))
             listed.push_back(ListedOf(choices[i], needs, index, ask, false, opening));
     return listed;
 }
@@ -715,6 +770,15 @@ struct ComparedRoute
     float minutes{0.0f};
     std::size_t stops{0};
     bool taken{false};
+    std::vector<std::uint32_t> nodes;  // planner-3 PV8: every stop's node in order, the first `node`
+    float walkMinutes{0.0f};           // the first stop's walk
+};
+
+// Planner-3 PV8: the first step's field choice (work on a held quest) with the shortest walk; node 0 for none
+struct NearWork
+{
+    std::uint32_t node{0};
+    float minutes{0.0f};
 };
 
 struct ComparedRoutes
@@ -722,6 +786,7 @@ struct ComparedRoutes
     float commonMinutes{0.0f};  // the shortest route's minutes
     bool atHand{false};         // a hand-in at place was the first stop: one route, no comparison
     std::vector<ComparedRoute> routes;
+    NearWork nearWork;
 };
 
 inline ComparedRoute ComparedOf(Plan const& plan, float commonMinutes, bool taken)
@@ -731,13 +796,33 @@ inline ComparedRoute ComparedOf(Plan const& plan, float commonMinutes, bool take
     {
         route.node = plan.stops.front().order.node;
         route.word = plan.stops.front().order.word;
+        route.walkMinutes = plan.stops.front().order.walkMinutes;
     }
+    for (Route::Stop const& stop : plan.stops)
+        route.nodes.push_back(stop.order.node);
     route.worthAtCommon = WorthAt(plan, commonMinutes);
     route.worth = plan.worth;
     route.minutes = plan.minutes;
     route.stops = plan.stops.size();
     route.taken = taken;
     return route;
+}
+
+// Read before the first stop is taken: a take lists the step's offers again, which the choices point into
+inline NearWork NearWorkOf(std::span<Choice const> choices)
+{
+    NearWork nearest;
+    for (Choice const& choice : choices)
+    {
+        if (choice.candidate.offer->visitOnly)
+            continue;
+        float const minutes = choice.candidate.seconds / QuestFields::SECONDS_PER_MINUTE;
+        if (nearest.node && !(minutes < nearest.minutes))
+            continue;
+        nearest.node = choice.candidate.node;
+        nearest.minutes = minutes;
+    }
+    return nearest;
 }
 
 namespace Detail
@@ -755,12 +840,14 @@ struct Walk
     Offers aheadOffers;
 };
 
-inline std::vector<Need> AheadNeeds(QuestIndex const& index, Route::Ask const& advance, std::span<Need const> needs)
+// The needs the takes open; none of the quests `leftOut` (sorted)
+inline std::vector<Need> AheadNeeds(QuestIndex const& index, Route::Ask const& advance, std::span<Need const> needs,
+                                    std::span<std::uint32_t const> leftOut = {})
 {
     std::vector<Need> ahead;
     for (Need const& need : needs)
     {
-        if (need.kind != NeedKind::Take || !need.left)
+        if (need.kind != NeedKind::Take || !need.left || std::binary_search(leftOut.begin(), leftOut.end(), need.quest))
             continue;
         std::vector<Need> opened = Route::Detail::Opened(index, advance, need.quest, need.members);
         ahead.insert(ahead.end(), std::make_move_iterator(opened.begin()), std::make_move_iterator(opened.end()));
@@ -804,6 +891,8 @@ public:
         if (_meter)
         {
             ++(read ? _meter->remembered : _meter->searches);
+            if (!read)
+                _meter->expanded += costs->expandedNodes;
             _meter->Lap(Meter::SEARCH);
         }
         return *costs;
@@ -866,8 +955,11 @@ inline void LeftByStay(Offer const& stay, std::span<Need const> ahead, std::vect
 // Route::Advance opens them, Walk::ahead, at the nodes this search priced: not its own, none the route used or the
 // memory shuts, on its map within the bound), counting what the stay leaves of each need (LeftByStay), by both stops'
 // count over both stops' minutes. The walk between them is the longer of the straight line at run speed and the
-// search's walk beyond the candidate, neither longer than the walk itself, so no search is made from it
-inline void LookAhead(Walk& walk, std::span<Candidate> candidates, TravelRoute::NodeCosts const& costs, Ask const& ask)
+// search's walk beyond the candidate, neither longer than the walk itself, so no search is made from it. Planner-2
+// PT3: the near route's look (not `farLane`) judges only a near giver, and only by stops within the bound from the
+// bot, as the bounded search prices them (the far lane's first search has no bound)
+inline void LookAhead(Walk& walk, std::span<Candidate> candidates, TravelRoute::NodeCosts const& costs, Ask const& ask,
+                      bool farLane = false)
 {
     if (walk.ahead.needs.empty() ||
         std::none_of(candidates.begin(), candidates.end(), [](Candidate const& one) { return one.offer->takes; }))
@@ -880,7 +972,7 @@ inline void LookAhead(Walk& walk, std::span<Candidate> candidates, TravelRoute::
     std::vector<LeftAhead> left;
     for (Candidate& giver : candidates)
     {
-        if (!giver.offer->takes)
+        if (!giver.offer->takes || (!farLane && !NearNode(giver, ask)))
             continue;
         quests.clear();
         for (NeedCredits const& one : giver.offer->needs)
@@ -897,7 +989,7 @@ inline void LookAhead(Walk& walk, std::span<Candidate> candidates, TravelRoute::
         float best = 0.0f;
         for (Candidate const& field : next)
         {
-            if (field.node == giver.node || field.mapId != giver.mapId ||
+            if (field.node == giver.node || field.mapId != giver.mapId || (!farLane && field.seconds > bound) ||
                 std::find(walk.used.begin(), walk.used.end(), field.node) != walk.used.end() ||
                 std::binary_search(ask.shutNodes.begin(), ask.shutNodes.end(), field.node))
                 continue;
@@ -929,10 +1021,10 @@ inline void LookAhead(Walk& walk, std::span<Candidate> candidates, TravelRoute::
 }
 
 // One step's look from where the route stands: its search, the offers it prices as the bot will find them (a take's
-// one stop ahead: LookAhead), the choices; `priced`, when asked, the candidates the choices came from (the far
-// lane's, FarRoutes)
+// one stop ahead: LookAhead), the choices; `priced`, when asked, the candidates the choices came from as the far lane
+// prices them (FarRoutes): judged ahead by `farWalk`'s look ahead (null: the walk's) over the whole search
 inline std::vector<Choice> Look(Walk& walk, Searches& searches, Ask const& ask, TravelRoute::Failure& failure,
-                                std::vector<Candidate>* priced = nullptr)
+                                std::vector<Candidate>* priced = nullptr, Walk* farWalk = nullptr)
 {
     TravelRoute::NodeCosts const& costs = searches.From(walk.from, walk.plan);
     failure = costs.failure;
@@ -940,11 +1032,13 @@ inline std::vector<Choice> Look(Walk& walk, Searches& searches, Ask const& ask, 
         return {};
     std::vector<Candidate> candidates =
         walk.offers.Priced(walk.log.needs, costs, walk.plan.minutes * QuestFields::SECONDS_PER_MINUTE);
-    LookAhead(walk, candidates, costs, ask);
-    std::vector<Choice> choices = Choices(candidates, ask, walk.used);
     if (priced)
-        *priced = std::move(candidates);
-    return choices;
+    {
+        *priced = candidates;
+        LookAhead(farWalk ? *farWalk : walk, *priced, costs, ask, true);
+    }
+    LookAhead(walk, candidates, costs, ask);
+    return Choices(candidates, ask, walk.used);
 }
 
 // The choice becomes the route's next stop: the log is advanced as the plan expects it, the offers of the needs it
@@ -1093,6 +1187,213 @@ inline std::vector<Plan> FarRoutes(TravelGraph const& graph, Walk const& base, s
     }
     return routes;
 }
+
+// Planner-2 PT4 (PT.1): the hand-ins a far move takes before its trip. On the far route the ask's rate picks
+// (Ask::farRate), a ready quest's ender is a stop when its hand-ins' worth is at least the move's worth per minute
+// times the minutes the stop adds: the walk there from where the bot then is and on to the far place, less the walk
+// from there straight to the far place (never below none), plus the visit. One rule, no radius. The enders are the
+// first search's candidates (`candidates`, the bot's wide search) on the bot's map with hand-ins, neither shut nor the
+// far place; a hand-in the far route makes after the far place is one too (it would walk back for it). The best
+// paying stop is taken first (the most worth beyond its minutes at the rate, ties by node id) and the rest are priced
+// again from there, until none pays. An ender's walks on are its own search's, bounded by the trip and every searched
+// ender's worth over the rate, beyond which no stop pays. At most MAX_FAR_HAND_IN_SEARCHES enders are searched, the
+// most slack first (their worth over the rate less the least their stop adds: the walk there beyond the trip and the
+// visit); a hand-in only at enders beyond them is left unpriced. The routes' searches are neither read nor counted
+struct FarEnder
+{
+    Candidate const* candidate{nullptr};
+    std::vector<NeedCredits> handIns;  // its credits of the ready quests priced
+    float slack{0.0f};
+    std::optional<TravelRoute::NodeCosts> costs;  // its own search; none: unsearched
+};
+
+inline void FarHandIns(TravelGraph const& graph, Walk const& walk, std::span<Candidate const> candidates,
+                       Search const& search, Ask const& ask, std::vector<Plan>& farRoutes)
+{
+    if (!ask.farRate || !*ask.farRate || farRoutes.empty())
+        return;
+    std::optional<FarRate> const rate = (*ask.farRate)(std::span<Plan const>(farRoutes));
+    if (!rate || rate->route >= farRoutes.size() || !(rate->perMinute > 0.0f) || farRoutes[rate->route].stops.empty())
+        return;
+    Plan& chosen = farRoutes[rate->route];
+    QuestOrder const& head = chosen.stops.front().order;
+    std::uint32_t const farIndex = graph.IndexOfId(head.node);
+    if (farIndex == TravelGraph::NO_NODE)
+        return;
+    float const perMinute = rate->perMinute;
+    float const trip = head.walkMinutes;
+    std::vector<Need> const& needs = walk.log.needs;
+    float const floor = std::min(Route::STAY_FLOOR_MINUTES, ask.stayMinutes);
+    auto const worthOf = [&needs](std::span<NeedCredits const> credits)
+    {
+        float worth = 0.0f;
+        for (NeedCredits const& one : credits)
+            worth += one.credits * needs[one.need].worthPerCredit;
+        return worth;
+    };
+    // The visit as Detail::Stay prices hand-ins alone
+    auto const stayOf = [&needs, &ask, floor](std::span<NeedCredits const> credits)
+    {
+        float seconds = 0.0f;
+        for (NeedCredits const& one : credits)
+            seconds += one.credits * needs[one.need].seconds;
+        return std::min(ask.stayMinutes, std::max(floor, seconds / QuestFields::SECONDS_PER_MINUTE));
+    };
+    std::vector<FarEnder> enders;
+    for (Candidate const& candidate : candidates)
+    {
+        if (candidate.mapId != ask.mapId || candidate.node == head.node || !candidate.offer ||
+            !std::isfinite(candidate.seconds) ||
+            std::binary_search(ask.shutNodes.begin(), ask.shutNodes.end(), candidate.node))
+            continue;
+        FarEnder ender;
+        ender.candidate = &candidate;
+        for (NeedCredits const& one : candidate.offer->needs)
+            if (one.need < needs.size() && needs[one.need].kind == NeedKind::HandIn && one.credits > 0.0f)
+                ender.handIns.push_back(one);
+        if (ender.handIns.empty())
+            continue;
+        float const least =
+            std::max(candidate.seconds / QuestFields::SECONDS_PER_MINUTE - trip, 0.0f) + stayOf(ender.handIns);
+        ender.slack = worthOf(ender.handIns) / perMinute - least;
+        enders.push_back(std::move(ender));
+    }
+    if (enders.empty())
+        return;
+    std::sort(enders.begin(), enders.end(), [](FarEnder const& a, FarEnder const& b)
+              { return a.slack != b.slack ? a.slack > b.slack : a.candidate->node < b.candidate->node; });
+    std::size_t const searched = std::min(enders.size(), MAX_FAR_HAND_IN_SEARCHES);
+    float boundMinutes = trip;
+    for (std::size_t i = 0; i < searched; ++i)
+        boundMinutes += worthOf(enders[i].handIns) / perMinute;
+    float const bound = boundMinutes * QuestFields::SECONDS_PER_MINUTE;
+    for (std::size_t i = 0; i < searched; ++i)
+    {
+        Candidate const& at = *enders[i].candidate;
+        enders[i].costs = search(Place{at.mapId, at.x, at.y, at.z}, bound);
+        if (ask.meter)
+            ask.meter->expanded += enders[i].costs->expandedNodes;
+        ++chosen.handInSearches;
+    }
+    std::vector<bool> handedIn(needs.size(), false);
+    auto const rest = [&handedIn](FarEnder const& ender)
+    {
+        std::vector<NeedCredits> left;
+        for (NeedCredits const& one : ender.handIns)
+            if (!handedIn[one.need])
+                left.push_back(one);
+        return left;
+    };
+    auto const secondsAt = [](TravelRoute::NodeCosts const& costs, std::uint32_t at)
+    { return at < costs.seconds.size() ? costs.seconds[at] : TravelRoute::UNREACHED; };
+    // The minutes a stop at the ender adds from `from` (null: the bot), exact when each walk is within the searches'
+    // reach; else the least it adds: a walk beyond the bound read as the bound, the walk on from an unsearched ender
+    // as none
+    struct Added
+    {
+        float minutes{0.0f};
+        bool exact{false};
+    };
+    auto const addedAt = [&](FarEnder const* from, FarEnder const& ender, float stay)
+    {
+        float to = from ? secondsAt(*from->costs, ender.candidate->index) : ender.candidate->seconds;
+        float on = ender.costs ? secondsAt(*ender.costs, farIndex) : 0.0f;
+        float const straight = from ? secondsAt(*from->costs, farIndex) : trip * QuestFields::SECONDS_PER_MINUTE;
+        bool const exact = ender.costs && std::isfinite(to) && std::isfinite(on);
+        to = std::isfinite(to) ? to : bound;
+        on = std::isfinite(on) ? on : bound;
+        return Added{std::max(to + on - straight, 0.0f) / QuestFields::SECONDS_PER_MINUTE + stay, exact};
+    };
+    FarEnder const* from = nullptr;
+    while (chosen.handInStops.size() < searched)
+    {
+        FarEnder const* best = nullptr;
+        float bestGain = 0.0f;
+        float bestMinutes = 0.0f;
+        std::vector<NeedCredits> bestCredits;
+        for (std::size_t i = 0; i < searched; ++i)
+        {
+            std::vector<NeedCredits> left = rest(enders[i]);
+            if (left.empty())
+                continue;
+            float const worth = worthOf(left);
+            Added const added = addedAt(from, enders[i], stayOf(left));
+            if (!added.exact || worth < perMinute * added.minutes)
+                continue;
+            float const gain = worth - perMinute * added.minutes;
+            if (best && (gain < bestGain || (gain == bestGain && enders[i].candidate->node > best->candidate->node)))
+                continue;
+            best = &enders[i];
+            bestGain = gain;
+            bestMinutes = added.minutes;
+            bestCredits = std::move(left);
+        }
+        if (!best)
+            break;
+        Candidate const& at = *best->candidate;
+        QuestOrder order;
+        for (NeedCredits const& one : bestCredits)
+        {
+            Need const& need = needs[one.need];
+            order.expected.push_back(
+                {need.quest, need.objective, Route::Detail::Taken(need, one.credits), need.members});
+            chosen.handIns.push_back(
+                {need.quest, at.node, one.credits * need.worthPerCredit, bestMinutes, true, false});
+            handedIn[one.need] = true;
+        }
+        order.word = QuestOrderWord::HandIn;
+        order.end = QuestOrderEnd::Done;
+        order.mapId = at.mapId;
+        order.x = at.x;
+        order.y = at.y;
+        order.z = at.z;
+        order.cell = FieldCellKeyAt(at.mapId, at.x, at.y);
+        order.allowanceYards = ask.allowanceYards;
+        order.walkMinutes = (from ? secondsAt(*from->costs, at.index) : at.seconds) / QuestFields::SECONDS_PER_MINUTE;
+        order.minutes = stayOf(bestCredits);
+        order.pricedMinutes = order.minutes;
+        order.worthPerMinute = Route::StopValue(worthOf(bestCredits), 0.0f, order.pricedMinutes);
+        order.node = at.node;
+        chosen.handInStops.push_back(std::move(order));
+        from = best;
+    }
+    // Each hand-in left at its best ender from where the last stop leaves the bot, a searched one before another
+    std::size_t const taken = chosen.handIns.size();
+    for (std::uint32_t need = 0; need < needs.size(); ++need)
+    {
+        if (handedIn[need])
+            continue;
+        std::optional<FarHandIn> left;
+        float leftGain = 0.0f;
+        for (FarEnder const& ender : enders)
+        {
+            auto const credit = std::find_if(ender.handIns.begin(), ender.handIns.end(),
+                                             [need](NeedCredits const& one) { return one.need == need; });
+            if (credit == ender.handIns.end())
+                continue;
+            std::vector<NeedCredits> const others = rest(ender);
+            Added const added = addedAt(from, ender, stayOf(others));
+            float const gain = worthOf(others) - perMinute * added.minutes;
+            bool const unpriced = !ender.costs;
+            if (left && (left->unpriced != unpriced
+                             ? unpriced
+                             : gain < leftGain || (gain == leftGain && ender.candidate->node > left->node)))
+                continue;
+            left = FarHandIn{needs[need].quest,
+                             ender.candidate->node,
+                             credit->credits * needs[need].worthPerCredit,
+                             added.minutes,
+                             false,
+                             unpriced};
+            leftGain = gain;
+        }
+        if (left)
+            chosen.handIns.push_back(*left);
+    }
+    std::sort(chosen.handIns.begin() + static_cast<std::ptrdiff_t>(taken), chosen.handIns.end(),
+              [](FarHandIn const& a, FarHandIn const& b)
+              { return a.quest != b.quest ? a.quest < b.quest : a.node < b.node; });
+}
 }  // namespace Detail
 
 // The route. Each step: one search from where the bot then is, the listed offers it prices, the choices by worth per
@@ -1125,11 +1426,26 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, QuestInd
                       Offers(targets, graph, Detail::OfferAskOf(ask)),
                       {},
                       Place{ask.mapId, ask.x, ask.y, ask.z},
-                      Route::Log{Detail::AheadNeeds(index, advance, needs)},
+                      Route::Log{Detail::AheadNeeds(index, advance, needs, ask.farTakes)},
                       Offers(targets, graph, Detail::OfferAskOf(ask))};
     base.offers.List(base.log.needs);
     base.aheadOffers.ShareGround(base.offers);
     base.aheadOffers.List(base.ahead.needs);
+    // Planner-2 PT3: the far lane's walk looks ahead at its takes' work too; the near route's does not, so with the
+    // far lane its stays are priced as without it
+    std::optional<Detail::Walk> farBase;
+    if (ask.farPlaces && !ask.farTakes.empty())
+    {
+        farBase.emplace(Detail::Walk{{},
+                                     base.log,
+                                     base.offers,
+                                     {},
+                                     base.from,
+                                     Route::Log{Detail::AheadNeeds(index, advance, needs)},
+                                     Offers(targets, graph, Detail::OfferAskOf(ask))});
+        farBase->aheadOffers.ShareGround(farBase->offers);
+        farBase->aheadOffers.List(farBase->ahead.needs);
+    }
     std::vector<Detail::Walk> walks;
     std::optional<Detail::Walk> drawnWalk;  // questing-4 QU48: the draw's route from a stop none was begun at
     Detail::Walk* taken = &base;
@@ -1142,7 +1458,8 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, QuestInd
         TravelRoute::Failure failure = TravelRoute::Failure::None;
         // The first step's choices point into the base's offers, which no route begun from a copy changes
         std::vector<Candidate> priced;
-        std::vector<Choice> choices = Detail::Look(base, searches, ask, failure, ask.farPlaces ? &priced : nullptr);
+        std::vector<Choice> choices = Detail::Look(base, searches, ask, failure, ask.farPlaces ? &priced : nullptr,
+                                                   farBase ? &*farBase : nullptr);
         if (failure != TravelRoute::Failure::None)
         {
             Plan failed;
@@ -1153,22 +1470,28 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, QuestInd
         if (ask.farPlaces)
         {
             Meter::Clock::time_point const begun = ask.meter ? Meter::Clock::now() : Meter::Clock::time_point{};
-            farRoutes = Detail::FarRoutes(graph, base, priced, search, index, advance, ask);
+            farRoutes = Detail::FarRoutes(graph, farBase ? *farBase : base, priced, search, index, advance, ask);
+            // Planner-2 PT4 (PT.1): the picked far route's hand-ins before its trip; the near route reads none of it
+            Detail::FarHandIns(graph, farBase ? *farBase : base, priced, search, ask, farRoutes);
             if (ask.meter)
                 ask.meter->farNanos += static_cast<std::uint64_t>(std::max<long long>(
                     std::chrono::duration_cast<std::chrono::nanoseconds>(Meter::Clock::now() - begun).count(), 0));
         }
         if (!choices.empty())
         {
-            Choice const* const atHand = AtHand(choices, base.log.needs, ask);
-            std::size_t const firsts = atHand ? 1 : std::min(choices.size(), std::max<std::size_t>(ask.firstStops, 1));
+            // Groups-guilds WS17b: the group's held stop, then work at hand, is the first stop with no comparison
+            Choice const* const held = HeldChoice(choices, ask);
+            Choice const* const atHand = held ? nullptr : AtHand(choices, base.log.needs, ask);
+            Choice const* const fixed = held ? held : atHand;
+            NearWork const nearWork = ask.meter && ask.meter->compared ? NearWorkOf(choices) : NearWork{};
+            std::size_t const firsts = fixed ? 1 : std::min(choices.size(), std::max<std::size_t>(ask.firstStops, 1));
             // The last first stop of the value order, to tell a first stop the tie brought in
             Choice const lastByValue = choices[firsts - 1];
-            if (!atHand)
+            if (!fixed)
                 Tie(choices, base.log.needs, index, ask);
-            Choice const* first = atHand ? atHand : &choices.front();
+            Choice const* first = fixed ? fixed : &choices.front();
             // Questing-4 QU48 (QU.36): the draw's second pick, after the first stop is settled (DrawPick)
-            if (firsts == 1)
+            if (firsts == 1 && !held)
             {
                 std::size_t const drawn = DrawPick(choices, *first, base.log.needs, index, ask);
                 if (drawn < choices.size())
@@ -1267,12 +1590,13 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, QuestInd
                         compared.routes.push_back(ComparedOf(walk.plan, common, &walk == taken));
                     if (drawnWalk)
                         compared.routes.push_back(ComparedOf(drawnWalk->plan, common, true));
+                    compared.nearWork = nearWork;
                     *ask.meter->compared = std::move(compared);
                 }
             }
             // A first stop the value order would not have built from: the tie's order put it before the best choice
             // by value that the cut left out (an equal key keeps the value order)
-            if (tie == TieWord::None && !atHand && ValueBefore(lastByValue, *first))
+            if (tie == TieWord::None && !fixed && ValueBefore(lastByValue, *first))
             {
                 Choice const* displaced = nullptr;
                 for (std::size_t i = firsts; i < choices.size(); ++i)
@@ -1303,6 +1627,7 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, QuestInd
                     compared.commonMinutes = base.plan.minutes;
                     compared.atHand = atHand != nullptr;
                     compared.routes.push_back(ComparedOf(base.plan, base.plan.minutes, true));
+                    compared.nearWork = nearWork;
                     *ask.meter->compared = std::move(compared);
                 }
             }

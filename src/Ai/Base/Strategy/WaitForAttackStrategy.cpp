@@ -10,6 +10,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "Strategy.h"
+#include "TestConstraints.h"
 
 void WaitForAttackStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
@@ -31,6 +32,10 @@ bool WaitForAttackStrategy::ShouldWait(PlayerbotAI* botAI)
     if (botAI->HasStrategy("wait for attack", BOT_STATE_COMBAT))
     {
         Player* bot = botAI->GetBot();
+        // the pullwait constraint holds the wait whatever group, master and time (CF.118, tests only)
+        if (TestConstraints::PullWaitForced(botAI->testConstraints))
+            return true;
+
         if (bot->GetGroup() && botAI->HasGameClientMaster())
         {
             // Don't wait if the current target is an enemy player
@@ -72,6 +77,7 @@ float WaitForAttackMultiplier::GetValue(Action* action)
     std::string const& actionName = action->getName();
 
     if (actionName != "wait for attack keep safe distance" &&
+        actionName != "avoid aoe" &&
         actionName != "dps assist" &&
         actionName != "set facing" &&
         actionName != "pull my target" &&

@@ -39,8 +39,6 @@ public:
     IcyTouch3sDebuffTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "frost fever", 1, true, .0f, 3000) {}
 };
 
-BUFF_TRIGGER(UnbreakableArmorTrigger, "unbreakable armor");
-
 class PestilenceGlyphTrigger : public SpellTrigger
 {
 public:
@@ -106,18 +104,6 @@ class DeathAndDecayCooldownTrigger : public SpellCooldownTrigger
 public:
     DeathAndDecayCooldownTrigger(PlayerbotAI* botAI) : SpellCooldownTrigger(botAI, "death and decay") {}
     bool IsActive() override;
-};
-
-class ArmyOfTheDeadTrigger : public BoostTrigger
-{
-public:
-    ArmyOfTheDeadTrigger(PlayerbotAI* botAI) : BoostTrigger(botAI, "army of the dead") {}
-};
-
-class HysteriaNoCooldownTrigger : public SpellNoCooldownTrigger
-{
-public:
-    HysteriaNoCooldownTrigger(PlayerbotAI* botAI) : SpellNoCooldownTrigger(botAI, "hysteria") {}
 };
 
 #endif

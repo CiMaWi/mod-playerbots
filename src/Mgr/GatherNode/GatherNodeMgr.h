@@ -11,6 +11,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "GatherMemoryState.h"
 #include "ObjectGuid.h"
 #include "ServerRates.h"
 #include "TravelMgr.h"
@@ -26,9 +27,10 @@ struct GatherNodeSpawn
     WorldPosition pos{};
     uint32 skillId{0};  // SKILL_HERBALISM or SKILL_MINING
     uint32 reqSkillValue{0};
-    uint32 entry{0};        // the gameobject template
-    uint32 respawnSecs{0};  // the spawn's respawn time (spawntimesecs)
-    float share{1.0f};      // how often the spawn point holds a node: its pools' share (GatherRules.h PoolShare)
+    uint32 entry{0};            // the gameobject template
+    uint32 respawnSecs{0};      // the spawn's respawn time (spawntimesecs)
+    float share{1.0f};          // how often the spawn point holds a node: its pools' share (GatherRules.h PoolShare)
+    Gather::PoolLinks pools{};  // its pool chain (PoolMgr), own pool first; a pool's points are alternatives (WPC27b)
     // The place's danger (professions WR13b): the hostile creatures spawned within RISK_YARDS (none: RISK_WIDE_YARDS),
     // their mean level and elite share; none in either: the mean of its zone's spawns that have hostiles near
     float mobLevel{0.0f};
@@ -89,6 +91,13 @@ public:
         return at != _bySpawn.end() ? at->second : nullptr;
     }
 
+    // The spawn points of a pool, at any level of their chains (GatherNodeSpawn::pools); null for none
+    [[nodiscard]] std::vector<ObjectGuid::LowType> const* PoolMembers(uint32 pool) const
+    {
+        auto const members = _poolMembers.find(pool);
+        return members != _poolMembers.end() ? &members->second : nullptr;
+    }
+
     // The expected loot of a gather node's template and of a skinning loot id (professions WR13c), built in Load;
     // null: none
     [[nodiscard]] std::vector<GatherYield> const* NodeYields(uint32 entry) const
@@ -114,6 +123,7 @@ private:
     // planner's circuit) touch only the bot's zone instead of the whole continent.
     std::unordered_map<uint32 /*mapId*/, std::unordered_map<uint32 /*zoneId*/, std::vector<GatherNodeSpawn>>> _nodes;
     std::unordered_map<ObjectGuid::LowType, GatherNodeSpawn const*> _bySpawn;  // into _nodes, built after it
+    std::unordered_map<uint32 /*pool*/, std::vector<ObjectGuid::LowType>> _poolMembers;
     std::unordered_map<uint32 /*entry*/, std::vector<GatherYield>> _nodeYields;
     std::unordered_map<uint32 /*SkinLootId*/, std::vector<GatherYield>> _hideYields;
     Recipes::ServerRates _rates;

@@ -20,12 +20,4 @@ public:
     bool IsActive() override;
 };
 
-class RtiCcTrigger : public HasCcTargetTrigger
-{
-public:
-    RtiCcTrigger(PlayerbotAI* botAI, std::string const name) : HasCcTargetTrigger(botAI, name) {}
-
-    bool IsActive() override;
-};
-
 #endif

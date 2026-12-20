@@ -278,6 +278,13 @@ void GatherNodeMgr::Load()
         node.respawnSecs = static_cast<uint32>(std::abs(goData.spawntimesecs));
         std::vector<Gather::PoolLevel> const chain = PoolChainOf(spawnId);
         node.share = Gather::PoolShare(chain);
+        // The chain's pool ids, own pool first, and the nodes each holds at once: its MaxLimit times the level's below
+        for (uint32 level = 0, pool = sPoolMgr->IsPartOfAPool<GameObject>(spawnId), live = 1;
+             level < chain.size() && pool; ++level, pool = sPoolMgr->IsPartOfAPool<Pool>(pool))
+        {
+            live *= chain[level].maxLimit;
+            node.pools[level] = {pool, live};
+        }
         pooled += chain.empty() ? 0 : 1;
         shares += node.share;
         guarded += FillRisk(node, hostiles) ? 1 : 0;
@@ -311,10 +318,16 @@ void GatherNodeMgr::Load()
             }
         }
     _bySpawn.clear();
+    _poolMembers.clear();
     for (auto const& [mapId, zones] : _nodes)
         for (auto const& [zoneId, spawns] : zones)
             for (GatherNodeSpawn const& spawn : spawns)
+            {
                 _bySpawn[spawn.spawnId] = &spawn;
+                for (Gather::PoolLink const& link : spawn.pools)
+                    if (link.id)
+                        _poolMembers[link.id].push_back(spawn.spawnId);
+            }
     LoadYields();
 
     LOG_INFO("playerbots",

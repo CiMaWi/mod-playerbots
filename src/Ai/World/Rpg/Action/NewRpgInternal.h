@@ -162,6 +162,15 @@ void MarkOrderNeeds(PlayerbotAI* botAI, Planner::QuestOrder const& order);
 // questing WQ18b part 4: whether a ready quest's ender stands elsewhere in the order's field than where the bot stands
 // (QuestFieldExec::EnderElsewhere over the quest index's enders): the test a no_ender end is named by
 std::function<bool(uint32)> OrderEnderElsewhere(Player* bot, Planner::QuestOrder const& order);
+// Planner PT5: the bot's look at `questId`'s ender ended without a hand-in. True when no living ender of the quest
+// stands at its spawn near the bot (dead or despawned, a respawn pending) and this is not the third away in a row
+// (QuestAway::Judge): the quest is then held out of the route and the picks until the respawn time (GivenUpQuests),
+// and the end is `ender_away`, no failure row. False: an ender stands (or none is near), today's no_ender
+bool NoteEnderAway(PlayerbotAI* botAI, uint32 questId);
+// The quiet wait at an arrived order's place (NewRpgQuestSit.cpp): sit it out, once per quiet (questing-2 QS7a), and
+// draw the next place to wait at (planner PN44), at the arrival and after each sit
+void SitOut(Player* bot, Planner::QuestOrderRun& run, uint32 questId, float yards);
+void DrawWaitPlace(Player* bot, NewRpgInfo::DoQuest& data, bool move);
 // Right after a DoQuest start (an order, a pick): ends it at once when the step function refuses the quest or finds
 // no place (QuestExec::EndWord), before any walk or fight; true when it ended
 bool EndQuestAtStart(PlayerbotAI* botAI, Player* bot);
@@ -169,7 +178,8 @@ bool EndQuestAtStart(PlayerbotAI* botAI, Player* bot);
 // (QuestFieldExec::YieldOf, NewRpgTravelAction::Execute); aside: the executor holds a target its engage reaches
 // without the trip (DoQuest::tripCarried), the trip's clocks pause
 bool YieldToOrder(PlayerbotAI* botAI, bool onFoot, bool walking, bool& aside);
-// The quests the bot has given up (QuestLog::Record::givenUp, a failed hand-in too): the picker and planner skip them
+// The quests the bot has given up (QuestLog::Record::givenUp, a failed hand-in too) and those held for an ender that is
+// away (QuestAway::Held, PT5), sorted: the picker and planner skip them
 std::vector<uint32> GivenUpQuests(Player* bot);
 // Questing-2 QS25b (QS.25): the bot's kill values (PlayerbotAI::planner.killValues) built anew from its open needs
 // (LogNeeds' needs, the wide ones included); the order's count calls it at the start and at every recount; bot's thread
@@ -227,7 +237,15 @@ TravelWalk::StepAnswer AskTravelPath(Player* bot, TravelWalk::ProbePoint const& 
 // (GoTo::WalkWithin), none without such a way. Bot's map thread
 std::optional<float> BoundedWalk(Player* bot, TravelWalk::ProbePoint const& from, TravelWalk::ProbePoint const& to,
                                  float boundYards);
-// A walk leg's piece trace (NewRpgRoute.cpp, debug log only): also at a new route's start (NewRpgRouteRequest.cpp)
+// The trip's decision rows and debug traces (NewRpgTripLog.cpp), written by the route follower (NewRpgRoute.cpp): a
+// walk leg's end (WT.23), a graph link's walk (WT58), a fly leg's end (WU10), a refused walk start at the bot's spot
+// (PA17a) and a walk leg's piece trace (WT70g-c, debug log only; also at a new route's start, NewRpgRouteRequest.cpp)
+void LogWalkLeg(Player* bot, HeldTrip const& data, uint32 index, TravelLegs::LegRecord const& record, uint32 nowMs,
+                uint32 elapsedMs, char const* how, bool done);
+void LogWalkLink(Player* bot, HeldTrip const& data, TravelWalk::LinkWalk const& walk, bool done);
+void LogFlyLeg(Player* bot, HeldTrip const& data, uint32 index, TravelLegs::LegRecord const& record, uint32 nowMs,
+               uint32 elapsedMs, uint16 climbs, float peakZ, char const* how, bool done, char const* why = nullptr);
+void LogWalkStart(Player* bot, uint32 tripId);
 void LogWalkPiece(Player* bot, TravelLegs::Trip const& trip, char const* when);
 // A walk leg's leave or join (NewRpgRoute.cpp; pathing PA117c): at each waypoint and at a new route's start
 // (NewRpgRouteRequest.cpp); whether the leg in hand changed

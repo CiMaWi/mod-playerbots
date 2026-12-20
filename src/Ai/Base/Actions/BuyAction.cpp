@@ -12,6 +12,7 @@
 
 #include "AuctionBuyList.h"
 #include "BudgetValues.h"
+#include "BuyPriceRules.h"
 #include "DBCStores.h"
 #include "Event.h"
 #include "EventLog.h"
@@ -209,13 +210,12 @@ bool BuyAction::Execute(Event event)
                     if (honestBags && proto->Class == ITEM_CLASS_CONTAINER &&
                         proto->SubClass == ITEM_SUBCLASS_CONTAINER)
                     {
-                        uint32 const bagPrice =
-                            uint32(floor(proto->BuyPrice * bot->GetReputationPriceDiscount(pCreature)));
+                        uint32 const bagPrice = GoldCharged(tItem, proto, pCreature);
                         // A bag bought earlier that could not be equipped yet would be bought again
                         if (boughtBag || orderedBags ||
                             WorldTravel::CarriesSpareBag(bot, ItemUsageValue::SmallestBagSize(bot)) ||
                             !ShouldBuyVendorBag(botAI, bot, context, proto, bagPrice) ||
-                            !BuyItem(tItems, vendorguid, proto))
+                            !BuyItem(tItems, vendorguid, proto, tItem))
                             break;
 
                         boughtBag = true;
@@ -262,8 +262,7 @@ bool BuyAction::Execute(Event event)
                     if (oldScore > newScore)
                         break;
 
-                    uint32 price = proto->BuyPrice;
-                    price = uint32(floor(price * bot->GetReputationPriceDiscount(pCreature)));
+                    uint32 const price = GoldCharged(tItem, proto, pCreature);
 
                     NeedMoneyFor needMoneyFor = NeedMoneyFor::none;
                     switch (usage)
@@ -299,7 +298,7 @@ bool BuyAction::Execute(Event event)
                     if (AI_VALUE2(uint32, "free money for", uint32(needMoneyFor)) < price)
                         break;
 
-                    if (!BuyItem(tItems, vendorguid, proto))
+                    if (!BuyItem(tItems, vendorguid, proto, tItem))
                         break;
 
                     // Store the best item score per InventoryType
@@ -324,10 +323,17 @@ bool BuyAction::Execute(Event event)
                 if (!proto)
                     continue;
 
-                result |= BuyItem(pCreature->GetVendorItems(), vendorguid, proto);
+                VendorItem const* const chosen = ChooseOffer(pCreature, proto);
+                result |= BuyItem(pCreature->GetVendorItems(), vendorguid, proto, chosen);
 
                 if (!result)
                 {
+                    // A refusal for its cost is a plain false: "Nobody sells" only where the vendor lacks the item
+                    VendorItemData const* const sold = pCreature->GetVendorItems();
+                    if (chosen || (sold && std::any_of(sold->m_items.begin(), sold->m_items.end(),
+                                                       [itemId](VendorItem const* i) { return i->item == itemId; })))
+                        continue;
+
                     std::ostringstream out;
                     out << "Nobody sells " << ChatHelper::FormatItem(proto) << " nearby";
                     botAI->TellMaster(out.str());
@@ -356,7 +362,8 @@ void BuyAction::BuyGearByWorth(Creature* vendor, ObjectGuid vendorguid, VendorIt
         return;
 
     std::vector<GearWorth::Offer> offers;
-    std::vector<ItemTemplate const*> protos;  // the offers' items, in their order
+    std::vector<ItemTemplate const*> protos;     // the offers' items, in their order
+    std::vector<VendorItem const*> chosenItems;  // the vendor's offers they came from, in their order
     // Each purchase changes what is worn and the gold left, so the rule's answers, the worths and the copper
     // weight are read again after it
     while (true)
@@ -364,6 +371,7 @@ void BuyAction::BuyGearByWorth(Creature* vendor, ObjectGuid vendorguid, VendorIt
         std::optional<AuctionRules::CopperWeight> weight;
         offers.clear();
         protos.clear();
+        chosenItems.clear();
         for (VendorItem const* vendorItem : tItems->m_items)
         {
             ItemTemplate const* proto = sObjectMgr->GetItemTemplate(vendorItem->item);
@@ -396,10 +404,11 @@ void BuyAction::BuyGearByWorth(Creature* vendor, ObjectGuid vendorguid, VendorIt
             offer.slot = input->slot;
             offer.slots = input->slots;
             offer.worth = GearWorth::Worth(input->worth);
-            offer.price = uint32(floor(proto->BuyPrice * bot->GetReputationPriceDiscount(vendor)));
+            offer.price = GoldCharged(vendorItem, proto, vendor);
             offer.ceiling = GearWorth::CeilingOf(offer.worth, 0, *weight);
             offers.push_back(offer);
             protos.push_back(proto);
+            chosenItems.push_back(vendorItem);
         }
 
         if (offers.empty())
@@ -423,7 +432,7 @@ void BuyAction::BuyGearByWorth(Creature* vendor, ObjectGuid vendorguid, VendorIt
         }
 
         GearWorth::Offer const& offer = offers[best];
-        if (!BuyItem(tItems, vendorguid, protos[best]))
+        if (!BuyItem(tItems, vendorguid, protos[best], chosenItems[best]))
         {
             visit.failed.push_back(offer.item);
             continue;
@@ -465,19 +474,46 @@ bool BuyAction::CanAfford(VendorItem const* tItem, ItemTemplate const* proto, Cr
     return true;
 }
 
-bool BuyAction::BuyItem(VendorItemData const* tItems, ObjectGuid vendorguid, ItemTemplate const* proto)
+uint32 BuyAction::GoldCharged(VendorItem const* tItem, ItemTemplate const* proto, Creature* vendor) const
 {
-    if (!tItems || !proto)
+    return BuyPriceRules::GoldCharged(proto->BuyPrice, bot->GetReputationPriceDiscount(vendor),
+                                      tItem->ExtendedCost != 0, proto->HasFlag2(ITEM_FLAG2_DONT_IGNORE_BUY_PRICE));
+}
+
+VendorItem const* BuyAction::ChooseOffer(Creature* vendor, ItemTemplate const* proto) const
+{
+    VendorItemData const* const items = vendor->GetVendorItems();
+    if (!items)
+        return nullptr;
+
+    for (VendorItem const* offer : items->m_items)
+    {
+        if (offer->item != proto->ItemId || !CanAfford(offer, proto, vendor))
+            continue;
+
+        if (botAI->HasCheat(BotCheatMask::gold) || bot->GetMoney() >= GoldCharged(offer, proto, vendor))
+            return offer;
+    }
+
+    return nullptr;
+}
+
+bool BuyAction::BuyItem(VendorItemData const* tItems, ObjectGuid vendorguid, ItemTemplate const* proto,
+                        VendorItem const* chosen)
+{
+    if (!tItems || !proto || !chosen)
         return false;
 
     uint32 itemId = proto->ItemId;
     uint32 oldCount = bot->GetItemCount(itemId, false);
 
-    for (uint32 slot = 0; slot < tItems->GetItemCount(); ++slot)
-    {
-        if (tItems->GetItem(slot)->item != itemId)
-            continue;
+    // The slot is the offer's index in the vendor's list, not the first slot with the item id
+    auto const at = std::find(tItems->m_items.begin(), tItems->m_items.end(), chosen);
+    if (at == tItems->m_items.end() || chosen->item != itemId)
+        return false;
 
+    uint32 const slot = uint32(at - tItems->m_items.begin());
+    {
         uint32 botMoney = bot->GetMoney();
         if (botAI->HasCheat(BotCheatMask::gold))
         {
@@ -501,6 +537,4 @@ bool BuyAction::BuyItem(VendorItemData const* tItems, ObjectGuid vendorguid, Ite
 
         return false;
     }
-
-    return false;
 }

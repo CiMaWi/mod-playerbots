@@ -26,16 +26,17 @@ inline constexpr auto MarksmanshipRows = spec::Rows(
     // Flight (awareness AS12b): the move tools, the racials, the hinders
     race::RaceRows, FleeHinderRows,
     // Rotation
-    PetRows, UpkeepRows, UtilityRows, spec::Cooldown("kill command").When(spec::Lacks("kill command")),
+    PetRows, race::RaceCooldownRows, UpkeepRows, UtilityRows,
+    spec::Cooldown("kill command", spec::CooldownUse::Damage).When(spec::Lacks("kill command")),
     spec::Spender("kill shot").When(spec::Trigger("target critical health")),
     spec::Recover("viper sting", spec::ManaTier::Low),
     spec::Renewal("serpent sting", Subject::TargetMine)
         .When(spec::TargetLacks("scorpid sting", spec::Mine), spec::TargetLacks("viper sting", spec::Mine)),
     spec::Renewal("serpent sting on attacker", Subject::Attacker).Instead("serpent sting on attacker"),
     // the old defaults; Arcane Shot's action wants Explosive Shot known (HUNTER-01)
-    spec::Cooldown("kill command"), spec::Spender("kill shot"), spec::Spender("serpent sting"),
-    spec::Spender("chimera shot"), spec::Spender("aimed shot"), spec::Spender("arcane shot"),
-    spec::Spender("steady shot"),
+    spec::Cooldown("kill command", spec::CooldownUse::Damage), spec::Spender("kill shot"),
+    spec::Spender("serpent sting"), spec::Spender("chimera shot"), spec::Spender("aimed shot"),
+    spec::Spender("arcane shot"), spec::Spender("steady shot"),
     // Filler: Auto Shot, then melee where Auto Shot is too close (CF10b: a hunter in melee reach had no filler)
     spec::Filler("auto shot"), spec::Filler("melee"));
 

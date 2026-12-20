@@ -39,6 +39,7 @@
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
 #include "WorldLogStatus.h"
+#include "WorldTravelConfig.h"
 
 static_assert(uint32(RPG_IDLE) == StatusEnd::STATUS_IDLE && uint32(RPG_GO_GRIND) == StatusEnd::STATUS_GO_GRIND &&
                   uint32(RPG_GO_CAMP) == StatusEnd::STATUS_GO_CAMP &&
@@ -159,6 +160,19 @@ void AbortTrip(PlayerbotAI* botAI, HeldTrip const& data, Outcome outcome, Status
                        {{"replans", static_cast<float>(data.trip.replans)}}, data.tripId);
 }
 
+// PT2 (the check givers_passed_per_100_trips): the givers in reach the follower skipped on this trip, one row at its
+// end, only where there were some; the reason is the holder's word, the value the count
+void NoteGiversPassed(PlayerbotAI* botAI, HeldTrip const& data)
+{
+    if (!data.giversSkipped)
+        return;
+    uint32 const holder = botAI->GetTravel().TripHolder();
+    char const* const word =
+        holder == RpgStatus::FOLLOW_HOLDER ? "follow" : WorldLog::NewRpgStatusWord(static_cast<int32>(holder));
+    WorldLog::Decision(botAI->GetBot(), WorldLogFormat::DecisionKind::Trip, "givers", word,
+                       static_cast<float>(data.giversSkipped), {}, data.tripId);
+}
+
 // A trip that ends with its bot in the air lands it, whatever ended it (pathing PA31, the cause of PA30's group A: a
 // trip given up during its fly leg by a status cut, a hold or a switch left the bot hovering, and every route it asked
 // for from there was refused). The trip ends as before; the bot comes down as a player would (Ground::Origin::TripEnd)
@@ -184,6 +198,7 @@ void Change(PlayerbotAI* botAI, NewRpgInfo::RpgData next, Outcome outcome, Statu
         !StatusEnd::TripEndsHolder(travel.TripHolder()) || StatusEnd::CleansUp(travel.TripHolder(), outcome);
     if (HeldTrip const* const trip = travel.Trip(); trip && tripRows)
     {
+        NoteGiversPassed(botAI, *trip);
         if (outcome == Outcome::Arrived)
             ArriveTrip(botAI->GetBot(), *trip);
         else
@@ -218,6 +233,9 @@ void Change(PlayerbotAI* botAI, NewRpgInfo::RpgData next, Outcome outcome, Statu
         else
             Planner::OnOrderFailed(botAI, quest->order->order, outcome, note.source ? note.source : note.word);
     }
+    // Groups-guilds WS18g: an errand trip that was a member's share of its group's service stop ends that route order
+    if (auto const* const errands = std::get_if<NewRpgInfo::Errands>(&info.data))
+        Planner::OnServiceEnd(botAI, outcome, errands->visited);
     if (oldStatus != RPG_IDLE)
         Planner::OnStatusEnd(botAI, outcome, toIdle, note.source ? note.source : note.word);
     char const* const endWord = note.source ? note.source : (note.word ? note.word : StatusEnd::Word(outcome));
@@ -235,6 +253,12 @@ void Change(PlayerbotAI* botAI, NewRpgInfo::RpgData next, Outcome outcome, Statu
         failure.spot = {bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
         botAI->GetTravel().NoteFailure("gather_no_walk", failure, 0);
     }
+    // A gather status given up for danger (a refused way, a way blocked at its third stop, the leaving after a rise):
+    // its zone, the planned circuit's, plans no circuit for the planner's block time (professions WPC27c,
+    // Gather::DangerStall), so the next plan does not build it again from another of its stops
+    if (auto const* gather = std::get_if<NewRpgInfo::DoGather>(&info.data);
+        gather && outcome == StatusEnd::Outcome::Danger)
+        info.gatherStall.Note(gather->span.zone ? gather->span.zone : botAI->GetBot()->GetZoneId(), getMSTime());
     // A planned circuit's span enters the observed rate's tally (professions WPC13b)
     if (auto const* gather = std::get_if<NewRpgInfo::DoGather>(&info.data))
         Planner::NoteGatherSpan(gather->span, gather->spanStartMs);

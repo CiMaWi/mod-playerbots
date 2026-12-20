@@ -200,6 +200,8 @@ void Spec(ChatHandler* handler, Player* bot, std::string const& name)
     PlayerbotFactory::InitTalentsBySpecNo(bot, specNo, true);
     PlayerbotFactory factory(bot, bot->GetLevel());
     factory.InitGlyphs(false);
+    // Loadouts WLO1b: a random bot's second group follows, the PvP premade paired with the new spec
+    factory.InitSecondTalentGroup(true);
     handler->PSendSysMessage("FIXTURE spec {}: ok, {} specno {} spent {} free {}", bot->GetName(),
                              sPlayerbotAIConfig.PremadeSpecName[cls][specNo], specNo, SpentPoints(bot),
                              bot->GetFreeTalentPoints());

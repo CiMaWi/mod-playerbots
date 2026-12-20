@@ -12,6 +12,8 @@
 #include <map>
 #include <vector>
 
+#include "SessionTypes.h"
+
 // The plain result of the skill path (professions plan WR10, PLAN 3.8): the stretches a bot weighed for its
 // professions, the one it takes, and what follows from it (recipes and ranks to buy, materials wanted, crafts for
 // the next stop). State only, so a bot's goals can hold it; the rules are in SkillPathRules.h. Every value is in
@@ -133,7 +135,7 @@ struct Material
     std::uint32_t item{0};
     std::uint32_t used{0};        // units the path uses, held or not
     std::uint32_t wanted{0};      // of them, the units beyond what the bot holds (its Want)
-    std::uint32_t copperEach{0};  // one unit's cost by its cheapest source, in copper
+    std::uint32_t copperEach{0};  // one unit's cost by its cheapest source, copper at the neutral exchange
     std::uint16_t skill{0};       // the profession of the first step that uses it; 0: a use's craft
     std::uint16_t dueSkill{0};    // the skill that step starts at; 0: used now
     std::uint8_t source{0};       // that source's Materials::Kind (0: blocked)
@@ -141,6 +143,9 @@ struct Material
     // Auction house WA7b: a unit's cost by the cheapest source but the auction, in copper, when the auction is the
     // cheapest (the Path buy line's ceiling); 0: another source is the cheapest, or the auction is the only one
     std::uint32_t otherCopperEach{0};
+    // WPC35: of the cheapest source, the copper the bot pays a unit (Materials::Cost::copperPaid: a vendor's or the
+    // auction's price, a made unit's bought inputs); 0 for a unit it gathers or loots
+    std::uint32_t paidCopperEach{0};
 };
 
 // A craft for the next stop, in the order of claims: uses, their intermediates, skill, then sale
@@ -152,6 +157,9 @@ struct Craft
     std::uint32_t source{0};      // a prospect or mill cast's item (spell: the processing spell); 0 = a recipe
     bool forSale{false};          // auction house WA7b: products the bot sells, from what nothing else claims
     std::uint64_t copperEach{0};  // a sale's materials' cost per product unit, the made lot's (AH11g); 0 otherwise
+    // WPC31: a cast of another held profession's next stretch (not the chosen one), from the units it keeps; it rides
+    // on a stop made for the others and adds no worth
+    bool other{false};
 };
 
 // The second main profession when it is due (WR11, PLAN 3.2, 3.3): the person's craft once a stretch of it from its
@@ -183,6 +191,9 @@ struct Path
     // their worth (value units: the uses' worth of the units they make) and the units of upkeep's food they make
     double useWorth{0.0};
     std::uint32_t foodUnits{0};
+    // Profession coverage WPC29: the held professions with their references, lags and dues (SkillPathBridge
+    // FillReferences), what a checkpoint's session reads (Situation::session)
+    std::vector<SessionRules::SkillState> session;
 };
 
 // The path's material of an item, or null: a binary search over the few materials (the item usage's lookup)
@@ -196,10 +207,11 @@ inline Material const* MaterialOf(Path const& path, std::uint32_t item)
 // The queue's net worth (WR14), value units: what its crafts for the bot's own use bring (WR15) plus the chosen
 // stretch's net worth by the share of its craft casts the queue's skill crafts make now (at most all of it; a
 // processing cast is no craft cast); 0 without a queue. A craft for sale adds nothing: it rides on a stop made for the
-// others (WA7b, the last claim)
+// others (WA7b, the last claim); nor does another profession's cast (WPC31)
 inline double QueueWorth(Path const& path)
 {
-    if (std::all_of(path.queue.begin(), path.queue.end(), [](Craft const& craft) { return craft.forSale; }))
+    if (std::all_of(path.queue.begin(), path.queue.end(),
+                    [](Craft const& craft) { return craft.forSale || craft.other; }))
         return 0.0;
     double const uses = path.useWorth > 0.0 ? path.useWorth : 0.0;
     if (path.chosen < 0 || path.chosen >= static_cast<int>(path.weighed.size()))
@@ -211,7 +223,7 @@ inline double QueueWorth(Path const& path)
             planned += step.casts;
     double queued = 0.0;
     for (Craft const& craft : path.queue)
-        if (!craft.source && craft.forSkill)
+        if (!craft.source && craft.forSkill && !craft.other)
             queued += craft.casts;
     if (!(taken.netWorth > 0.0) || !(planned > 0.0))
         return uses;
@@ -268,6 +280,10 @@ struct PathInputs
     std::vector<UseWant> uses;
     bool anyStretch{false};  // a test's constraint anypath (TestConstraints.h): PathBot::anyStretch
     OwnSales own{};
+    // WPC29f: the session's skill climb (SkillPathBridge::SessionClimbs, PathBot::climbs): set while a session is due
+    // or a craft session runs; its skill the running craft session's (0: every held crafter that lags its reference)
+    bool sessionClimb{false};
+    std::uint16_t sessionSkill{0};
 };
 }  // namespace SkillPath
 

@@ -4,6 +4,7 @@
  * or (at your option) any later version.
  */
 
+#include "AiFactory.h"
 #include "Awareness.h"
 #include "BotRecordMgr.h"
 #include "BotWatch.h"
@@ -30,6 +31,7 @@
 #include "QuestFailRows.h"
 #include "QuestStatEvents.h"
 #include "ScriptMgr.h"
+#include "SpecRules.h"
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "Timer.h"
@@ -71,6 +73,8 @@ char const* ClockEndWord(Acore::CombatClock::EndReason reason)
             return "no_victim";
         case Acore::CombatClock::EndReason::OtherSide:
             return "other_side";
+        case Acore::CombatClock::EndReason::Unreachable:
+            return "unreachable";
         case Acore::CombatClock::EndReason::Unavailable:
             return "unavailable";
         default:
@@ -170,6 +174,36 @@ struct LifeKiller : DataMap::Base
 
 std::string const LIFE_KILLER_KEY = "worldlog.killer";
 
+// WS17g: the main tab last written as a Spec row in this login (in memory: the next login writes its own row)
+struct SpecLast : DataMap::Base
+{
+    int tab = SpecRules::NO_LAST;
+};
+
+std::string const SPEC_LAST_KEY = "worldlog.spec";
+
+// One Spec row when the pure rule says so: the main tab (AiFactory's, the class default below level 10) once points
+// are spent. Runs on a login and a learned talent rank only, O(talents), never per tick.
+void NoteSpec(Player* player, char const* cause)
+{
+    if (!player || !EventLog::Wanted(EventLog::EventType::Spec))
+        return;
+
+    SpecRules::Reading reading;
+    for (auto const& tab : AiFactory::GetPlayerSpecTabs(player))
+        reading.spent += tab.second;
+    if (!reading.spent)
+        return;
+    reading.tab = AiFactory::GetPlayerSpecTab(player);
+
+    SpecLast* last = player->CustomData.GetDefault<SpecLast>(SPEC_LAST_KEY);
+    SpecRules::Verdict verdict = SpecRules::Changed(last->tab, reading);
+    last->tab = verdict.newLast;
+    if (verdict.write)
+        EventLog::Emit(player, EventLog::EventType::Spec, cause, reading.tab,
+                       SpecRules::Amount(player->getClass(), player->GetLevel()));
+}
+
 // The first kill hook of a life names its killer; false when one is named already (the life's second Unit::Kill)
 bool NameKiller(Player* killed, DeathEdge::Kind kind, uint32 id, Unit const* unit)
 {
@@ -215,10 +249,6 @@ void EmitFromScope(Player* player, EventLog::EventType type, uint32 id, int64 am
 
     WorldLogWriter::Instance().OnEvent(player, type, EventLog::SourceWordOf(EventLog::CurrentSource()), id, amount);
 }
-
-// Set from OnPlayerBeforeLootMoney to the loot script's OnLootMoney on the thread that handles the loot window: the
-// money changes between them are the loot's gold (the looter's or the group's shares)
-thread_local bool lootMoneyOpen = false;
 
 // ItemIn for the item StoreNewItem stored just before this hook: reads the note, never the item (TakeStoredEntry)
 void EmitStoredItemIn(Player* player, Item* item, uint32 count, char const* source)
@@ -284,6 +314,8 @@ public:
                                                 PLAYERHOOK_ON_AFTER_WORLDPORT,
                                                 PLAYERHOOK_ON_UPDATE_ZONE,
                                                 PLAYERHOOK_ON_LOGOUT,
+                                                PLAYERHOOK_ON_LOGIN,
+                                                PLAYERHOOK_ON_PLAYER_LEARN_TALENTS,
                                                 PLAYERHOOK_ON_PLAYER_RESURRECT,
                                                 PLAYERHOOK_ON_PLAYER_JUST_DIED,
                                                 PLAYERHOOK_ON_PLAYER_ENTER_COMBAT,
@@ -377,7 +409,7 @@ public:
         if (!player)
             return;
 
-        if (amount > 0 && lootMoneyOpen)
+        if (amount > 0 && EventLog::lootMoneyOpen)
             EventLog::Emit(player, EventLog::EventType::GoldIn, "loot", 0, amount);
         else if (amount > 0)
             EmitFromScope(player, EventLog::EventType::GoldIn, 0, amount);
@@ -463,6 +495,17 @@ public:
             BotRecordMgr::Instance().OnCombatLeave(player, true);
     }
 
+    // WS17g: the core calls this for a bot's login too (CharacterHandler.cpp); every login writes its first Spec row.
+    // Both Spec hooks are listed above: an unlisted hook is never called (WS17f run 1 wrote no Spec row)
+    void OnPlayerLogin(Player* player) override { NoteSpec(player, "login"); }
+
+    // WS17g: after each learned rank (Player::LearnTalent), so a respec to another tab writes its row. The reset hook
+    // is not used: it runs before the talents are removed (Player::resetTalents), and the rule ignores a reset anyway
+    void OnPlayerLearnTalents(Player* player, uint32 /*talentId*/, uint32 /*talentRank*/, uint32 /*spellId*/) override
+    {
+        NoteSpec(player, "talents");
+    }
+
     // Real edges only (CombatManager::UpdateOwnerCombatState); Unit::ClearInCombat can repeat the end
     void OnPlayerEnterCombat(Player* player, Unit* enemy) override
     {
@@ -528,7 +571,7 @@ public:
         WorldLogWriter::Instance().OnLevelChanged(player, oldLevel);
     }
 
-    void OnPlayerBeforeLootMoney(Player* /*player*/, Loot* /*loot*/) override { lootMoneyOpen = true; }
+    void OnPlayerBeforeLootMoney(Player* /*player*/, Loot* /*loot*/) override { EventLog::lootMoneyOpen = true; }
 
     // Inside StoreNewItem, before the scripts' item hooks: the item is alive here (the core's callers use it after
     // this hook), so its entry is read now for the hooks below, which must not read the item
@@ -661,7 +704,7 @@ class WorldLogWriterLootScript : public LootScript
 public:
     WorldLogWriterLootScript() : LootScript("WorldLogWriterLootScript", {LOOTHOOK_ON_LOOT_MONEY}) {}
 
-    void OnLootMoney(Player* /*player*/, uint32 /*gold*/) override { lootMoneyOpen = false; }
+    void OnLootMoney(Player* /*player*/, uint32 /*gold*/) override { EventLog::lootMoneyOpen = false; }
 };
 }  // namespace
 

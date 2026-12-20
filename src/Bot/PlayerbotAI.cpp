@@ -19,6 +19,7 @@
 #include <utility>
 
 #include "AiFactory.h"
+#include "AoeValues.h"
 #include "AuctionHouseMgr.h"
 #include "Awareness.h"
 #include "AwarenessRedirect.h"
@@ -26,6 +27,7 @@
 #include "BankMailService.h"
 #include "Battleground.h"
 #include "BotEvents.h"
+#include "BotStepRows.h"
 #include "BotRpgState.h"
 #include "BotTactics.h"
 #include "BotTacticsInternal.h"
@@ -60,6 +62,7 @@
 #include "GhostWait.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
+#include "GroupClaimsBot.h"
 #include "GroupPurposeMgr.h"
 #include "GuildMgr.h"
 #include "HeldTrip.h"
@@ -88,6 +91,7 @@
 #include "NewRpgStatusEnd.h"
 #include "NewRpgStrategy.h"
 #include "ObjectAccessor.h"
+#include "PartyMemberToHeal.h"
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
 #include "PathGenerator.h"
@@ -147,6 +151,8 @@ constexpr uint32 SPELL_DK_FROST_PRESENCE = 48263;
 constexpr uint32 SPELL_GRAVITY_LAPSE_TK = 39432;
 constexpr uint32 SPELL_GRAVITY_LAPSE_MGT = 44226;
 constexpr uint32 VEHICLE_FLAG_FIXED_POSITION = 0x00200000;
+// CF14a: a cone's press turns the bot until its target is within this whole angle ahead (a cone is 24 to 104 degrees)
+constexpr float AREA_CONE_FACE_ARC = static_cast<float>(M_PI) / 6.0f;
 constexpr std::size_t AUCTION_RESULT_BYTES = 3 * sizeof(uint32);  // SMSG_AUCTION_COMMAND_RESULT: id, action, error
 
 // PA17d: a near teleport of a bot that holds a trip (a walk order that a teleport undoes moves nothing, G202): the
@@ -185,6 +191,81 @@ inline void NoteReturn(PlayerbotAI* botAI, std::string_view word)
     if (CombatRecord::Any() && botAI->fightTally.IsOpen())
         CombatTrace::OffEngineReturn(botAI, word);
 }
+
+// Logic cost LG3: the state a check's outcome is read from, taken before and after it (members only, O(1), no value
+// read: BotStepRows.h). `changed` is any difference of the rpg status, the bot's target, or the quest order's quest,
+// objective, held target or run (its start)
+struct StepSnap
+{
+    int status = 0;
+    uint64 target = 0;
+    uint32 questId = 0;
+    int32 objective = 0;
+    uint64 questTarget = 0;
+    uint32 orderStart = 0;
+
+    bool operator==(StepSnap const& other) const
+    {
+        return status == other.status && target == other.target && questId == other.questId &&
+               objective == other.objective && questTarget == other.questTarget && orderStart == other.orderStart;
+    }
+};
+
+StepSnap SnapStep(Player* bot, NewRpgInfo& info)
+{
+    StepSnap snap;
+    snap.status = info.GetStatus();
+    snap.target = bot->GetTarget().GetRawValue();
+    if (NewRpgInfo::DoQuest const* quest = std::get_if<NewRpgInfo::DoQuest>(&info.data))
+    {
+        snap.questId = quest->questId;
+        snap.objective = quest->objectiveIdx;
+        snap.questTarget = quest->targetGuid.GetRawValue();
+        snap.orderStart = quest->order ? quest->order->startedAt + 1 : 0;
+    }
+    return snap;
+}
+
+static_assert(RPG_STATUS_END == BotStepRows::RPG_STATUSES, "BotStepRows::StatusWord follows NewRpgStatus");
+
+// The kept rows: found once on first use (the monitor on), then one pointer load; rows are never freed
+PerformanceData* StepRow(uint32 index)
+{
+    static std::array<std::string, BotStepRows::ROWS> const names = []
+    {
+        std::array<std::string, BotStepRows::ROWS> built;
+        for (uint32 i = 0; i < BotStepRows::ROWS; ++i)
+            built[i] = BotStepRows::StepName(i);
+        return built;
+    }();
+    static std::array<std::atomic<PerformanceData*>, BotStepRows::ROWS> rows{};
+    PerformanceData* data = rows[index].load(std::memory_order_relaxed);
+    if (!data)
+    {
+        data = sPerfMonitor.acquire(PERF_MON_TOTAL, names[index]);
+        rows[index].store(data, std::memory_order_relaxed);
+    }
+    return data;
+}
+
+PerformanceData* PollRow(uint32 part)
+{
+    static std::array<std::string, BotStepRows::PartCount> const names = []
+    {
+        std::array<std::string, BotStepRows::PartCount> built;
+        for (uint32 i = 0; i < BotStepRows::PartCount; ++i)
+            built[i] = std::string("Standing poll: ") + BotStepRows::PartWord(i);
+        return built;
+    }();
+    static std::array<std::atomic<PerformanceData*>, BotStepRows::PartCount> rows{};
+    PerformanceData* data = rows[part].load(std::memory_order_relaxed);
+    if (!data)
+    {
+        data = sPerfMonitor.acquire(PERF_MON_TOTAL, names[part]);
+        rows[part].store(data, std::memory_order_relaxed);
+    }
+    return data;
+}
 }  // namespace
 
 std::vector<std::string> PlayerbotAI::dispel_whitelist = {
@@ -193,6 +274,7 @@ std::vector<std::string> PlayerbotAI::dispel_whitelist = {
     "dreamless sleep",
     "greater dreamless sleep",
     "major dreamless sleep",
+    "unstable affliction",  // its backlash would hit the remover (CF.280 (3))
 };
 
 std::vector<std::string>& split(std::string const s, char delim, std::vector<std::string>& elems);
@@ -604,9 +686,12 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     TakeEvents(isCasting);
 
     // The engine rule (EngineRules.h, CF9e): an attacked bot enters its combat engine, waits or leaves, before the
-    // meal, the reaction, the action delay and the cast wait can hold it. Three loads while out of combat
+    // meal, the reaction, the action delay and the cast wait can hold it. Three loads while out of combat. No ask
+    // runs once the flag is off with the engine out of combat, so the stall stretch (EngineRules::StallDue) ends here
     if (engineAskDue || inCombat || currentState == BOT_STATE_COMBAT)
         AskEngineRules();
+    else
+        engineMemory.stall = false;
 
     // A bot that eats or drinks stands up once what its meal restores is full (the user, 2026-11-28): the meal's wait
     // is its longest time. Standing up ends the meal's aura, so a buff meal is left to its wait
@@ -736,36 +821,13 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
                     return;
                 }
 
-                bool isHeal = false;
-                bool isSingleTarget = true;
-
-                for (uint8 i = 0; i < 3; ++i)
+                // CF.269: the target needs less than a quarter of the heal and is not in danger (needs nothing: always)
+                Unit* const patient = PartyMemberToHeal::WatchedPatient(currentSpell);
+                if (patient && PartyMemberToHeal::HealNotNeeded(this, currentSpell, patient))
                 {
-                    if (!spellInfo->Effects[i].Effect)
-                        continue;
-
-                    // Check if spell is a heal
-                    if (spellInfo->Effects[i].Effect == SPELL_EFFECT_HEAL ||
-                        spellInfo->Effects[i].Effect == SPELL_EFFECT_HEAL_MAX_HEALTH ||
-                        spellInfo->Effects[i].Effect == SPELL_EFFECT_HEAL_MECHANICAL)
-                        isHeal = true;
-
-                    // Check if spell is single-target
-                    if ((spellInfo->Effects[i].TargetA.GetTarget() &&
-                         spellInfo->Effects[i].TargetA.GetTarget() != TARGET_UNIT_TARGET_ALLY) ||
-                        (spellInfo->Effects[i].TargetB.GetTarget() &&
-                         spellInfo->Effects[i].TargetB.GetTarget() != TARGET_UNIT_TARGET_ALLY))
-                    {
-                        isSingleTarget = false;
-                    }
-                }
-
-                // Interrupt if target ally has full health (heal by other member)
-                if (isHeal && isSingleTarget && spellTarget && spellTarget->IsFullHealth())
-                {
-                    CombatRecord::StopOwnCast(bot, currentSpell, CastBreak::Reason::HealOnFull);
+                    CombatRecord::StopOwnCast(bot, currentSpell, CastBreak::Reason::HealNotNeeded);
                     YieldThread(bot, GetReactDelay());
-                    NoteReturn(this, "cast_full_health");
+                    NoteReturn(this, "cast_heal_not_needed");
                     return;
                 }
 
@@ -790,6 +852,8 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
                         yieldQueued(ownLeft);
                     else if (tactics->cadenceCombat)
                         YieldThread(bot, GetReactDelay());
+                    else if (currentSpell->GetCurrentContainer() == CURRENT_GENERIC_SPELL)
+                        SleepUntil(std::min(ownLeft, NextTimerMs()));  // CF.295: a watched heal's bound is the timer's
                     else
                         SleepUntil(ownLeft);
 
@@ -798,6 +862,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
                         CombatTrace::OffEngineCastWait(this,
                                                        busyModel                ? "queued"
                                                        : tactics->cadenceCombat ? "yield"
+                                                       : patient                ? "watch"
                                                                                 : "sleep",
                                                        spellInfo->Id, spellTarget, ownLeft);
                     return;
@@ -860,6 +925,19 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     UpdateAIGroupMaster();
 
     // Update internal AI
+    // LG3: the check's state before its step, for the `Scheduler step:` row after it (counters only)
+    bool const stepRows = PerfMonitor::IsEnabled();
+    StepSnap stepBefore;
+    uint32 const stepCasts = BotStepRows::tally.casts;
+    uint32 const stepMoves = BotStepRows::tally.moves;
+    bool const stepCombat = bot->IsInCombat();
+    bool const stepAlive = bot->IsAlive();
+    if (stepRows)
+    {
+        stepBefore = SnapStep(bot, rpgInfo);
+        BotStepRows::tally.part = BotStepRows::PartOther;
+    }
+
     if (tactics->timingScope && PerfMonitor::IsEnabled())
     {
         // A stall scope, as every timer that holds other timers (StallLog.h): it keeps the row and names no stall
@@ -871,6 +949,20 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         UpdateAIInternal(elapsed, minimal);
 
     RunWorkChain(minimal);
+
+    if (stepRows && PerfMonitor::IsEnabled())
+    {
+        BotStepRows::Outcome const outcome =
+            BotStepRows::StepOutcome(BotStepRows::tally.moves != stepMoves, BotStepRows::tally.casts != stepCasts,
+                                     !(SnapStep(bot, rpgInfo) == stepBefore));
+        uint32 const status = BotStepRows::StatusIndex(stepBefore.status, stepCombat, stepAlive);
+        if (PerformanceData* row = StepRow(BotStepRows::StepIndex(lastCause, status, outcome)))
+            PerfMonitor::CountCall(row);
+        // A standing poll (a short check of a bot at its order): the order's part the check ended in
+        if (lastCause == BotEvents::Cause::Step && (status == RPG_DO_QUEST || status == RPG_ERRANDS))
+            if (PerformanceData* row = PollRow(BotStepRows::tally.part))
+                PerfMonitor::CountCall(row);
+    }
 
     // A stop the engine's kick did not follow (its trigger or target picked another action): no stop for a while
     if (stoppedForKick)
@@ -2105,6 +2197,7 @@ void PlayerbotAI::ChangeEngine(BotState type)
                 break;
             case BOT_STATE_DEAD:
                 // LOG_DEBUG("playerbots",  "=== {} DEAD ===", bot->GetName().c_str());
+                Steering::EndFight(this);
                 break;
             default:
                 break;
@@ -2116,6 +2209,8 @@ void PlayerbotAI::ChangeEngineOnCombat()
 {
     // A fishing trip ends in a fight, its weapon back in hand (professions WR16b)
     NewRpgDoFishAction::OnCombat(this);
+    // The steering layer's fight source steps while the fight lasts (CF13c, PHASES-D-E.md FP1)
+    Steering::BeginFight(this);
 
     if (HasStrategy("wait for attack", BOT_STATE_COMBAT))
         aiObjectContext->GetValue<time_t>("combat start time")->Set(time(nullptr));
@@ -2129,6 +2224,7 @@ void PlayerbotAI::ChangeEngineOnCombat()
 
 void PlayerbotAI::ChangeEngineOnNonCombat()
 {
+    Steering::EndFight(this);
     if (HasStrategy("wait for attack", BOT_STATE_COMBAT))
         aiObjectContext->GetValue<time_t>("combat start time")->Set(0);
 
@@ -2253,6 +2349,8 @@ void PlayerbotAI::DoNextAction(bool min)
     }
 
     currentEngine->DoNextAction(nullptr, 0, (minimal || min));
+    if (CombatRecord::Any() && combatRecord)
+        CombatRecord::NoteDecision(this);
 
     if (minimal)
     {
@@ -2279,7 +2377,8 @@ void PlayerbotAI::DoNextAction(bool min)
             if (!bot->isMoving() && distance < 10.0f)
                 bot->SetStandState(UNIT_STAND_STATE_SIT);
         }
-        else if (nextAICheckDelay < 1000)
+        // PT8: as below, a master's calm tick does not stand a bot whose meal runs
+        else if (nextAICheckDelay < 1000 && !RestToFullAction::CastKeepsMeal(bot))
             bot->SetStandState(UNIT_STAND_STATE_STAND);
     }
     else if (bot->m_movementInfo.HasMovementFlag(MOVEMENTFLAG_WALKING))
@@ -4079,9 +4178,14 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
         {
             if (!PetPressable(pet, spellInfo, target))
                 return false;
+            // CF.125: the pet's press claims for its owner, read before it runs (it may stop the cast it claims)
+            GroupClaims::Press const claimPress = GroupClaims::ReadPress(pet, spellInfo, target);
             bot->GetSession()->HandlePetActionHelper(pet, pet->GetGUID(), spellId, ACT_ENABLED, target->GetGUID());
             // the action set the pet's cooldown when it cast (the check above left none)
-            return pet->HasSpellCooldown(spellId);
+            bool const pressed = pet->HasSpellCooldown(spellId);
+            if (pressed)
+                GroupClaims::Write(this, claimPress, spellId, spellInfo->CalcCastTime(pet));
+            return pressed;
         }
 
         bool autocast = false;
@@ -4114,6 +4218,11 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     // bot->ClearUnitState(UNIT_STATE_CHASE);
     // bot->ClearUnitState(UNIT_STATE_FOLLOW);
 
+    // PT8: a meal-seated bot is not stood up for a cast that can wait: it fails without a stand or a delay, and the
+    // rest keeps the tick (RestToFullAction::CastKeepsMeal; an urgent heal of another stands it)
+    if (bot->IsSitState() && RestToFullAction::CastKeepsMeal(bot, spellInfo, target))
+        return false;
+
     bool failWithDelay = false;
     if (!bot->IsStandState())
     {
@@ -4145,7 +4254,11 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
 
     bot->SetSelection(target->GetGUID());
     WorldObject* faceTo = target;
-    if (!bot->HasInArc(CAST_ANGLE_IN_FRONT, faceTo) && (spellInfo->FacingCasterFlags & SPELL_FACING_FLAG_INFRONT))
+    // CF14a (CF.126 2): a cone is aimed at the target the area rule counted round, so the bot turns to it within
+    // AREA_CONE_FACE_ARC whatever the spell's facing flag
+    bool const cone = target != bot && AreaIsCone(spellInfo);
+    if (!bot->HasInArc(cone ? AREA_CONE_FACE_ARC : CAST_ANGLE_IN_FRONT, faceTo) &&
+        (cone || (spellInfo->FacingCasterFlags & SPELL_FACING_FLAG_INFRONT)))
     {
         // G2a: under the natural facing the bot turns, and the cast waits while the target is outside the core's
         // 180-degree arc (the engine tries again after CastRetryMs); else the snap, as before
@@ -4192,9 +4305,9 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     }
     else if (spellInfo->Targets & TARGET_FLAG_DEST_LOCATION)
     {
-        // WorldLocation aoe = aiObjectContext->GetValue<WorldLocation>("aoe position")->Get();
-        // targets.SetDst(aoe);
-        targets.SetDst(*target);
+        // CF14a (CF.126 4): an area spell at the bot's own target lands on the ground place its row counted; the
+        // cast gate asks the same place (GroundPlaceOf, CF14c8)
+        targets.SetDst(*GroundPlaceOf(this, spellInfo, target));
     }
     else if (spellInfo->Targets & TARGET_FLAG_SOURCE_LOCATION)
     {
@@ -4264,10 +4377,14 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
 
     // Before prepare(): afterwards the event owns it and GetCastTime() becomes valid; a
     // CanPrepare veto returns before the event exists, so the spell would leak instead.
-    if (bot->isMoving() && (spellInfo->InterruptFlags & SPELL_INTERRUPT_FLAG_MOVEMENT) &&
-        spellInfo->CalcCastTime(bot) > 0)
+    // CF.122: so does a bot that walks to a melee reach it stands beyond (FightHold's own predicate)
+    if ((bot->isMoving() || Steering::FightWalkFirst(this)) &&
+        Steering::MoveBreaks(spellInfo, spellInfo->CalcCastTime(bot)))
     {
         // bot->StopMoving();
+        // FP5 (CF13c): refused only because the bot moves; inside its role's reach the fight source holds it
+        // REFUSED_HOLD_MS so the next check casts, outside it the bot keeps walking (the rule decides)
+        Steering::FightMoveRefused(this);
         SetNextCheckDelay(sPlayerbotAIConfig.ReactDelay);
         delete spell;
         restoreFocusSelection();
@@ -4294,6 +4411,13 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
         target != bot && InterruptFollows(sPlayerbotAIConfig.TacticInterrupt) && TacticEnabledHere(TacticId::Interrupt);
     if (counting || followsKick)
         interruptHit = ReadInterruptHit(bot, spellInfo, target);
+    // FightActs (CFD1): an interrupt pressed in the open fight, vain when its target has no cast it can stop (read
+    // before the cast, which stops it)
+    bool const tallyInterrupt = fightTally.IsOpen() && spellInfo->HasEffect(SPELL_EFFECT_INTERRUPT_CAST);
+    bool const interruptVain = tallyInterrupt && !CombatRecord::CastStoppable(target);
+    // CF.125: the press's claim by its effect, read before the cast (which may stop the cast it claims); a press at a
+    // place (no unit target) claims nothing
+    GroupClaims::Press const claimPress = GroupClaims::ReadPress(bot, spellInfo, targets.GetUnitTarget());
 
     if (counting)
     {
@@ -4301,6 +4425,14 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
         atImmune = IsPvpTestCcGroup(drGroup) && target != bot && target->IsPlayer() &&
                    target->GetDiminishing(static_cast<DiminishingGroup>(drGroup)) == DIMINISHING_LEVEL_IMMUNE;
     }
+    // CF.247: a traced bot's press, read before an instant spell's hits; a ground spell's at the place it lands on
+    float dst[3] = {0.0f, 0.0f, 0.0f};
+    if (targets.HasDst())
+        targets.GetDstPos()->GetPosition(dst[0], dst[1], dst[2]);
+    CombatRecord::Press const press =
+        CombatRecord::Any() && combatRecord
+            ? CombatRecord::PressBefore(this, spellInfo, targets.GetUnitTarget(), targets.HasDst() ? dst : nullptr)
+            : CombatRecord::Press{};
 
     SpellCastResult result = spell->prepare(&targets);
 
@@ -4384,6 +4516,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     // }
 
     // WaitForSpellCast(spell);
+    CombatRecord::PressDone(this, press);
 
     aiObjectContext->GetValue<LastSpellCast&>("last spell cast")->Get().Set(spellId, target->GetGUID(), time(nullptr));
 
@@ -4401,6 +4534,27 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     }
 
     forceRebuff.NoteCast(spellInfo);
+    // the press started: its claim (a refused press wrote none above)
+    GroupClaims::Write(this, claimPress, spellId, static_cast<uint32>(std::max(0, spell->GetCastTime())));
+    // CF.169 (1): a control damage breaks, started at the bot's victim or with the victim in its area at its own
+    // centre, stops the bot's swing and shot (a player's stop-attack); the next pick decides
+    if (Unit* const victim = bot->GetVictim(); victim && GroupClaims::BreaksByDamage(spellInfo))
+    {
+        AreaRules::Area area;
+        if (target == victim ||
+            (CastAreaOf(bot, spellInfo, target, nullptr, false, area) &&
+             AreaRules::Contains(area, AreaPointOf(victim), victim->GetObjectSize(), victim->GetBoundaryRadius())))
+        {
+            if (bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL))
+                bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
+            bot->AttackStop();
+        }
+    }
+
+    if (tallyInterrupt)
+        fightTally.NoteInterrupt(interruptVain);
+    if (fightTally.IsOpen() && CombatRecord::BigCooldown(spellInfo))
+        fightTally.NoteBigCooldown();
 
     tactics->AfterCast(spellId, spellInfo, spell, target,
                        {.oldSel = oldSel,
@@ -4412,6 +4566,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
                         .atImmune = atImmune,
                         .notesFocus = notesFocus});
 
+    ++BotStepRows::tally.casts;
     return true;
 }
 
@@ -4458,6 +4613,10 @@ bool PlayerbotAI::CastSpell(uint32 spellId, float x, float y, float z, Item* ite
 
     // bot->ClearUnitState(UNIT_STATE_CHASE);
     // bot->ClearUnitState(UNIT_STATE_FOLLOW);
+
+    // PT8: as in the unit overload; a ground cast heals no one in particular
+    if (bot->IsSitState() && RestToFullAction::CastKeepsMeal(bot, spellInfo))
+        return false;
 
     bool failWithDelay = false;
     if (!bot->IsStandState())
@@ -4519,18 +4678,29 @@ bool PlayerbotAI::CastSpell(uint32 spellId, float x, float y, float z, Item* ite
 
     // Before prepare(): afterwards the event owns and deletes the spell (no double free).
     // A CanPrepare veto returns before the event exists, so the spell would leak instead.
-    if (bot->isMoving() && (spellInfo->InterruptFlags & SPELL_INTERRUPT_FLAG_MOVEMENT) &&
-        spellInfo->CalcCastTime(bot) > 0)
+    if ((bot->isMoving() || Steering::FightWalkFirst(this)) &&
+        Steering::MoveBreaks(spellInfo, spellInfo->CalcCastTime(bot)))
     {
         // bot->StopMoving();
+        Steering::FightMoveRefused(this);  // FP5 (CF13c), as the unit cast's wait; CF.122 as there
         SetNextCheckDelay(sPlayerbotAIConfig.ReactDelay);
         delete spell;
         return false;
     }
 
+    // CF.247: as the unit cast's press, at the press's place
+    float const place[3] = {x, y, z};
+    CombatRecord::Press const press = CombatRecord::Any() && combatRecord
+                                          ? CombatRecord::PressBefore(this, spellInfo, nullptr, place)
+                                          : CombatRecord::Press{};
     SpellCastResult result = spell->prepare(&targets);
     if (result != SPELL_CAST_OK)
         return false;
+    CombatRecord::PressDone(this, press);
+
+    // FightActs (CFD1): a big cooldown used in the open fight
+    if (fightTally.IsOpen() && CombatRecord::BigCooldown(spellInfo))
+        fightTally.NoteBigCooldown();
 
     // WaitForSpellCast(spell);
     aiObjectContext->GetValue<LastSpellCast&>("last spell cast")->Get().Set(spellId, bot->GetGUID(), time(nullptr));

@@ -1442,6 +1442,14 @@ AwarenessRules::HoldAct HoldOff(PlayerbotAI* botAI, bool left, std::uint32_t loo
 
 std::uint32_t WorthHundredths(PlayerbotAI* botAI) { return static_cast<std::uint32_t>(WorthNow(botAI) * 100.0 + 0.5); }
 
+float FightSeconds(PlayerbotAI* botAI)
+{
+    // AT61b: a test's bot under `firstfight` is priced as one that has won no fight yet
+    if (!botAI || !botAI->awareness || TestConstraints::FirstFight(botAI->testConstraints))
+        return AwarenessRules::FIGHT_SECONDS_FIRST;
+    return AwarenessRules::FightSecondsOf(botAI->awareness->fightTime);
+}
+
 Rank RankOf(CreatureTemplate const* creatureTemplate)
 {
     return creatureTemplate->HasFlagsExtra(CREATURE_FLAG_EXTRA_DUNGEON_BOSS)
@@ -2769,9 +2777,10 @@ void OnFightOpen(PlayerbotAI* botAI)
 
     Picture const& picture = Look(botAI);
     AwarenessRules::SceneCounts const counts = AwarenessRules::CountScene(picture, firstGuid);
-    // worth.py's `helped`: a group of more than one, or a group member or an ally in the scene
+    // WS.61: a member far away does not fight beside the bot; in an instance the group still does (AW.50)
     Group const* group = bot->GetGroup();
-    store.fightBeside = (group && group->GetMembersCount() > 1) || counts.group > 0 || counts.allies > 0;
+    bool const instancedGroup = group && group->GetMembersCount() > 1 && bot->GetMap()->Instanceable();
+    store.fightBeside = AwarenessRules::FightBeside(counts, instancedGroup);
     // AW57: the fight judgement at the open, from stay; AW17: a fight that opens during a flight is that flight's
     store.fightAnswer = AwarenessRules::FightAnswer{};
     store.finishWait = AwarenessRules::FinishWait{};
@@ -2843,6 +2852,9 @@ void OnFightClose(PlayerbotAI* botAI)
                                                                        store.fightOwnStartPct,
                                                                        std::min(store.fightOwnLowestPct, ownNow))));
     store.worth = next;
+    // AT61: the fight's seconds, from its open to its close, toward the bot's own fight time
+    store.fightTime =
+        AwarenessRules::Timed(store.fightTime, lesson, store.fled, getMSTimeDiff(store.fightStartMs, getMSTime()));
 }
 
 void OnFightTick(PlayerbotAI* botAI)
@@ -2921,13 +2933,6 @@ AwarenessRules::FightAnswer const* FightJudgement(PlayerbotAI* botAI)
 
 namespace
 {
-// A root, slow (a daze is one) or stun effect on the bot, by aura type; a root or stun without an aura by its state
-bool HeldNow(Player const* bot)
-{
-    return bot->HasAuraType(SPELL_AURA_MOD_ROOT) || bot->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED) ||
-           bot->HasAuraType(SPELL_AURA_MOD_STUN) || bot->HasUnitState(UNIT_STATE_ROOT | UNIT_STATE_STUNNED);
-}
-
 // AS11b: the flight's entries live FLIGHT_LAPSE_MS and are renewed every FLIGHT_RENEW_MS, or at once on a change of
 // the chasers or the trail's step; a bot whose updates stop is handed back by the lapse
 constexpr std::uint32_t FLIGHT_LAPSE_MS = 2000;
@@ -3138,8 +3143,10 @@ void ReadFlightTools(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_
     {
         spec::Row const& row = view.rows[i];
         bool const getFree = row.kind == spec::Kind::MoveTool && row.purpose == spec::Purpose::Free;
-        bool const purpose = row.kind == spec::Kind::Defensive || row.kind == spec::Kind::Control ||
-                             (row.kind == spec::Kind::Heal && row.scope == spec::HealScope::One) ||
+        bool const purpose = row.kind == spec::Kind::Defensive || row.kind == spec::Kind::Shed ||
+                             row.kind == spec::Kind::Control ||
+                             (row.kind == spec::Kind::Heal &&
+                              (row.scope == spec::HealScope::One || row.scope == spec::HealScope::Self)) ||
                              (row.kind == spec::Kind::MoveTool && row.purpose != spec::Purpose::Close);
         if (!purpose || (getFree && freed) || strategy->StandingAt(i, nowMs) != spec::Standing::Known)
             continue;
@@ -3582,7 +3589,7 @@ bool TakeFlight(PlayerbotAI* botAI, FlightCause cause)
                    static_cast<int64>(std::lround(pulled.lastResetMs / 1000.0)));
     // The fight is marked fled: judged once more it answers stay (scope Fled), so the trigger reads only the answer
     JudgeOpenFight(bot, *store, store->fightAnswer.why);
-    store->moments = AwarenessRules::MomentsOf(AwarenessRules::FleeFacts{true, inReach, HeldNow(bot)});
+    store->moments = AwarenessRules::MomentsOf(AwarenessRules::FleeFacts{true, inReach});
     // AS.39: no way on the ground, and the flight ends `ground` at once. AT.7: the forecast with the first step's pulls
     // ends nothing (the take's gate was TakesFlight's); it gives the take row and the bound
     if (noWay)
@@ -3699,7 +3706,7 @@ void OnFlightTick(PlayerbotAI* botAI)
     store->flightTrailStep = step;
     if (changed || getMSTimeDiff(store->flightSetMs, nowMs) >= FLIGHT_RENEW_MS)
         SetFlightEntries(botAI, bot, *store, nowMs);
-    store->moments = AwarenessRules::MomentsOf(AwarenessRules::FleeFacts{true, inReach, HeldNow(bot)});
+    store->moments = AwarenessRules::MomentsOf(AwarenessRules::FleeFacts{true, inReach});
 }
 
 namespace
@@ -3791,7 +3798,11 @@ DeadMemo const& NextOfDead(PlayerbotAI* botAI, Corpse const* corpse)
     facts.corpseGround = GroundAt(corpse->GetMapId(), corpse->GetPositionX(), corpse->GetPositionY(),
                                   corpse->GetPositionZ(), bot->GetLevel(), bot->GetTeamId());
     if (botAI->KeepsPossessions())
+    {
+        PerfMonitorScope graveScope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "find corpse grave")
+                                                             : nullptr);
         facts.graveGround = GraveGround(botAI, GraveOf(botAI));
+    }
     facts.corpseYards = bot->GetExactDist2d(corpse);
     facts.reclaimHere = corpse->IsWithinDistInMap(bot, CORPSE_RECLAIM_RADIUS, true);
     // AW33b: world PvP's hold of the ghost is a fact only on a PvP realm (where its fight rules ask it, AW44); on a
@@ -3817,8 +3828,12 @@ DeadMemo const& NextOfDead(PlayerbotAI* botAI, Corpse const* corpse)
     if (facts.released && facts.corpseYards <= AwarenessRules::GHOST_LOOK_YARDS)
     {
         facts.own = JudgePoint(botAI, *bot);
-        AwarenessRules::SafePoint const searched =
-            FindSafePoint(botAI, *corpse, AwarenessRules::RISE_YARDS - AwarenessRules::ARRIVE_YARDS);
+        AwarenessRules::SafePoint const searched = [&]
+        {
+            PerfMonitorScope safeScope(
+                PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "find corpse safe point") : nullptr);
+            return FindSafePoint(botAI, *corpse, AwarenessRules::RISE_YARDS - AwarenessRules::ARRIVE_YARDS);
+        }();
         // AW50, Addendum 3: the wait as the clock stands before this look
         bool const afterWait = memo.unclearStartMs &&
                                getMSTimeDiff(memo.unclearStartMs, nowMs) / 1000 >= AwarenessRules::UNCLEAR_WAIT_SECONDS;

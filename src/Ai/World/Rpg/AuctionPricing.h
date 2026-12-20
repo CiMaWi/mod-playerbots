@@ -612,12 +612,16 @@ constexpr bool IsWhiteGear(std::uint32_t itemClass, std::uint32_t quality, std::
            inventoryType != INVENTORY_SHIRT && inventoryType != INVENTORY_TABARD;
 }
 
-// May an item of this template be auction stock: a vendor pays for it, it is common or better, not bound on pickup and
-// not white gear. Whether this instance is soulbound, and what else a reader excludes, stays with the reader
+// May an item of this template be auction stock: a vendor pays for it or the reference table values it (`valued`,
+// Table::Values: a made good no vendor pays for, such as a vellum; profession coverage WPC32), it is common or better,
+// not bound on pickup and not white gear. Consumables are stock like any other good: the bot's own use claims its units
+// first. The table leaves conjured, quest, account-bound and timed templates out, and no conjured template has a sell
+// price, so a conjured item never is stock. Whether this instance is soulbound, and what else a reader excludes, stays
+// with the reader
 constexpr bool MayBeStock(std::uint32_t itemClass, std::uint32_t quality, std::uint32_t inventoryType,
-                          std::uint32_t sellPrice, std::uint32_t bonding)
+                          std::uint32_t sellPrice, std::uint32_t bonding, bool valued)
 {
-    return sellPrice > 0 && quality >= QUALITY_NORMAL && bonding != BONDING_ON_PICKUP &&
+    return (sellPrice > 0 || valued) && quality >= QUALITY_NORMAL && bonding != BONDING_ON_PICKUP &&
            !IsWhiteGear(itemClass, quality, inventoryType);
 }
 
@@ -954,10 +958,14 @@ inline double BeliefFactor(std::uint32_t sizePercent, std::uint64_t bot, std::ui
     return std::max(0.0, 1.0 + size * draw);
 }
 
-// A buyer's line at its drawn worth: the worth carries the draw, the getting cost and the need factor do not
+// A buyer's line at its drawn worth: the worth carries the draw, the getting cost and the need factor do not. A skill
+// path's line carries none (profession coverage WPC35, WPC.27): its worth is the path's own number (another way's
+// cost, or the price its climb counted where the auction is the only source), not a belief, so no draw takes a bot
+// under the lot its own path was priced on
 inline BuyLine DrawnLine(BuyLine line, double factor)
 {
-    line.ceiling.worthValue *= std::max(factor, 0.0);
+    if (line.owner != LineOwner::Path)
+        line.ceiling.worthValue *= std::max(factor, 0.0);
     return line;
 }
 

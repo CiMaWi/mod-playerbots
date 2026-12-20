@@ -14,6 +14,7 @@
 #include "CcTacticStrategy.h"
 #include "Chat.h"
 #include "Event.h"
+#include "FoodActions.h"
 #include "GenericBuffUtils.h"
 #include "Group.h"
 #include "ItemTemplate.h"
@@ -24,11 +25,11 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "ServerFacade.h"
+#include "SpellMgr.h"
 #include "WorldPacket.h"
 
 using ai::buff::BuffBelowRefreshTarget;
 using ai::buff::MakeAuraQualifierForBuff;
-using ai::spell::HasSpellOrCategoryCooldown;
 
 CastSpellAction::CastSpellAction(PlayerbotAI* botAI, std::string const spell)
     : Action(botAI, spell), spell(spell), range(botAI->GetRange("spell")) {}
@@ -62,6 +63,15 @@ bool CastSpellAction::isUseful()
     Unit* spellTarget = GetTarget();
     if (!spellTarget || !spellTarget->IsInWorld() || spellTarget->GetMapId() != bot->GetMapId())
         return false;
+
+    // PT8: a meal-seated bot's cast that can wait is not useful, so the engine goes on to the rest, which keeps it
+    // seated (PlayerbotAI::CastSpell refuses the same for the actions that do not ask this)
+    if (bot->IsSitState())
+    {
+        SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(AI_VALUE2(uint32, "spell id", spell));
+        if (RestToFullAction::CastKeepsMeal(bot, spellInfo, spellTarget))
+            return false;
+    }
 
     // float combatReach = bot->GetCombatReach() + target->GetCombatReach();
     // if (!PlayerbotAI::IsRanged(bot))
@@ -352,6 +362,8 @@ Value<Unit*>* CastSpellOnEnemyHealerAction::GetTargetValue()
 
 Value<Unit*>* CastSnareSpellAction::GetTargetValue() { return context->GetValue<Unit*>("snare target", spell); }
 
+Value<Unit*>* CastRelieveSpellAction::GetTargetValue() { return context->GetValue<Unit*>("relieve target", spell); }
+
 Value<Unit*>* CastCrowdControlSpellAction::GetTargetValue() { return context->GetValue<Unit*>("cc target", getName()); }
 
 bool CastCrowdControlSpellAction::Execute(Event /*event*/) { return botAI->CastSpell(getName(), GetTarget()); }
@@ -376,18 +388,6 @@ bool CastVehicleSpellAction::Execute(Event /*event*/)
 {
     uint32 spellId = AI_VALUE2(uint32, "vehicle spell id", spell);
     return botAI->CastVehicleSpell(spellId, GetTarget());
-}
-
-bool CastEveryManForHimselfAction::isPossible()
-{
-    uint32 spellId = AI_VALUE2(uint32, "spell id", spell);
-    return spellId && !HasSpellOrCategoryCooldown(bot, spellId);
-}
-
-bool CastWillOfTheForsakenAction::isPossible()
-{
-    uint32 spellId = AI_VALUE2(uint32, "spell id", spell);
-    return spellId && !HasSpellOrCategoryCooldown(bot, spellId);
 }
 
 Value<Unit*>* BuffOnMainTankAction::GetTargetValue() { return context->GetValue<Unit*>("main tank", spell); }

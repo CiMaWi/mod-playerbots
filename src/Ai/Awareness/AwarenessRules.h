@@ -892,6 +892,13 @@ inline SceneCounts CountScene(Picture const& picture, std::uint64_t target)
     return counts;
 }
 
+// worth.py's `helped` at the fight's open (WS.61): a group member or an ally in the scene; a group of more than one
+// counts alone only on an instance's map, where the instance keeps its scope (AW.50). A guard alone does not count
+constexpr bool FightBeside(SceneCounts const& counts, bool instancedGroup)
+{
+    return instancedGroup || counts.group > 0 || counts.allies > 0;
+}
+
 struct Helper
 {
     Kind kind = Kind::None;
@@ -1082,7 +1089,7 @@ struct FightLesson
     bool died = false;           // it ended in the bot's death
     float startPct = 100.0f;     // the side's health as the fight began
     float lowestPct = -1.0f;     // its lowest health in the fight; below 0 when not known
-    bool beside = false;         // a group of more than one, or a group member or an ally in the scene
+    bool beside = false;         // FightBeside: a group member or an ally in the scene (a group, in an instance)
     std::uint8_t enemies = 0;    // the fight's enemies
     bool creaturesOnly = true;   // every enemy a creature (no player, no pet)
     std::uint32_t strength = 0;  // F: the enemies' price (Price) as each entered (thousandths)
@@ -1096,6 +1103,37 @@ constexpr bool LearnsFrom(FightLesson const& fight)
 {
     return fight.closed && fight.startPct >= LEARN_FROM_PCT && !fight.beside && fight.enemies > 0 &&
            fight.creaturesOnly && (fight.died || fight.lowestPct >= 0.0f);
+}
+
+// AT61 (§3.13 rule 2): the bot's own time for a fight against one creature, what a way past is weighed against: the
+// plain mean of the fights it won against one (closed alive, not fled, one enemy, a creature), FIGHT_SECONDS_FIRST
+// before the first; from the login on (Awareness::Store, no table)
+constexpr float FIGHT_SECONDS_FIRST = 10.0f;  // the worlds' median fight is 9.5 s
+
+struct FightTime
+{
+    double seconds = 0.0;
+    std::uint32_t won = 0;
+};
+
+constexpr bool TimesFight(FightLesson const& fight, bool fled)
+{
+    return fight.closed && !fight.died && !fled && fight.enemies == 1 && fight.creaturesOnly;
+}
+
+inline FightTime Timed(FightTime time, FightLesson const& fight, bool fled, std::uint32_t ms)
+{
+    if (TimesFight(fight, fled))
+    {
+        time.seconds += static_cast<double>(ms) / 1000.0;
+        ++time.won;
+    }
+    return time;
+}
+
+inline float FightSecondsOf(FightTime const& time)
+{
+    return time.won ? static_cast<float>(time.seconds / time.won) : FIGHT_SECONDS_FIRST;
 }
 
 // The sums after a fight: unchanged for a fight it does not learn from; else both decay, the health it cost is added
@@ -3247,22 +3285,20 @@ struct FleeFacts
 {
     bool fleeing = false;        // a flight is under way: from the take to its end
     bool chaserInReach = false;  // a chaser's strike-reach entry is broken: the bot stands within that reach
-    bool heldAura = false;       // a root, slow (a daze is one) or stun effect on the bot
 };
 
 struct FleeMoments
 {
     bool fleeing = false;
     bool inReach = false;
-    bool held = false;
 
     bool operator==(FleeMoments const&) const = default;
 };
 
-// The three moments (AS.28's triggers `fleeing`, `fleeing in reach`, `fleeing held`), false outside a flight
+// The two moments (AS.28's triggers `fleeing` and `fleeing in reach`), false outside a flight
 constexpr FleeMoments MomentsOf(FleeFacts const& facts)
 {
-    return FleeMoments{facts.fleeing, facts.fleeing && facts.chaserInReach, facts.fleeing && facts.heldAura};
+    return FleeMoments{facts.fleeing, facts.fleeing && facts.chaserInReach};
 }
 
 // The `Retreat` end row's id (AW17): the yards walked (whole, at most 65535) | the whole seconds since the take (at

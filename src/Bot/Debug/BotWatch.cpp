@@ -91,6 +91,25 @@ std::atomic<bool> anyWatch{false};
 // The command's watch: every real player watches the named bot (a test lab); it wins over the login watch
 std::atomic<bool> namedOn{false};
 
+// What the last mirror set on each watcher (guid counter), put back after each of its updates (HoldVitals). The mirror
+// writes on the world thread and the watcher's update reads on its map thread, so both go under heldLock
+struct Vitals
+{
+    uint32 health = 0;
+    Powers power = POWER_MANA;
+    uint32 value = 0;
+};
+std::mutex heldLock;
+std::unordered_map<uint32, Vitals> heldVitals;
+
+// The worn slots whose items the watcher's invisible body would show in the air
+constexpr std::array<uint8, 3> WEAPON_SLOTS = {EQUIPMENT_SLOT_MAINHAND, EQUIPMENT_SLOT_OFFHAND, EQUIPMENT_SLOT_RANGED};
+
+uint32 VisibleEntry(Player const* player, uint8 slot)
+{
+    return player->GetUInt32Value(PLAYER_VISIBLE_ITEM_1_ENTRYID + slot * 2);
+}
+
 bool Holds(Keys const& keys, uint32 key)
 {
     if (!key)
@@ -373,7 +392,7 @@ void MirrorQuests(Player* watcher, Player* bot, bool whole)
 }
 
 // The bot's kind of power bar, and its share of health and of that power. The watcher's class may have no pool of that
-// kind, so the bot's maximum goes with its value. Its own regeneration moves both until the next tick
+// kind, so the bot's maximum goes with its value. Both are kept for HoldVitals until the next mirror
 void MirrorVitals(Player* watcher, Player* bot)
 {
     // A dead bot's watcher shows 1 health, never 0
@@ -385,6 +404,18 @@ void MirrorVitals(Player* watcher, Player* bot)
         watcher->setPowerType(power);
     watcher->SetMaxPower(power, bot->GetMaxPower(power));
     watcher->SetPower(power, bot->GetPower(power));
+
+    std::lock_guard<std::mutex> guard(heldLock);
+    heldVitals[watcher->GetGUID().GetCounter()] = {watcher->GetHealth(), power, watcher->GetPower(power)};
+}
+
+// The weapons stay worn (the mirror's copies); only their visible fields are emptied. After the mirror, whose equip
+// sets them again
+void HideWeapons(Player* watcher)
+{
+    for (uint8 const slot : WEAPON_SLOTS)
+        if (VisibleEntry(watcher, slot))
+            watcher->SetVisibleItemSlot(slot, nullptr);
 }
 
 // `whole`: the watcher is made the bot's from nothing in this call, not only where it differs (the first mirror of a
@@ -428,11 +459,15 @@ void Prepare(Player* watcher)
         watcher->SetDisableGravity(true);
 }
 
-// The watch ended for this watcher: the native model and gravity back (the game master state stays, as before)
+// The watch ended for this watcher: the native model, the worn weapons and gravity back (the game master state stays,
+// as before)
 void Unbody(Player* watcher)
 {
     if (watcher->GetDisplayId() == WATCHER_INVISIBLE_DISPLAY)
         watcher->DeMorph();
+    for (uint8 const slot : WEAPON_SLOTS)
+        if (Item* worn = watcher->GetItemByPos(INVENTORY_SLOT_BAG_0, slot); worn && !VisibleEntry(watcher, slot))
+            watcher->SetVisibleItemSlot(slot, worn);
     if (watcher->HasUnitMovementFlag(MOVEMENTFLAG_DISABLE_GRAVITY))
         watcher->SetDisableGravity(false);
 }
@@ -818,17 +853,35 @@ std::string StateOf(Player* watcher, Player* bot)
     for (uint16 slot = 0; slot < bot->GetQuestLogSize(); ++slot)
         held += bot->GetQuestSlotQuestId(slot) ? 1 : 0;
 
+    // What HoldVitals puts back, and the weapons' visible fields beside the items worn there
+    Vitals kept;
+    {
+        std::lock_guard<std::mutex> guard(heldLock);
+        auto const found = heldVitals.find(watcher->GetGUID().GetCounter());
+        if (found != heldVitals.end())
+            kept = found->second;
+    }
+    std::string weapons;
+    for (uint8 const slot : WEAPON_SLOTS)
+        weapons += Acore::StringFormat(" {}", VisibleEntry(watcher, slot));
+    weapons += " worn";
+    for (uint8 const slot : WEAPON_SLOTS)
+    {
+        Item const* worn = watcher->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+        weapons += Acore::StringFormat(" {}", worn ? worn->GetEntry() : 0);
+    }
+
     bool const sameMap = watcher->GetMap() == bot->GetMap();
     return Acore::StringFormat(
         " (level {} of {}, view {}, {}, items {} differing {}, quests {} of {}, credit {} of {}, money {} of {}, "
-        "health {}/{} of {}/{}, power {} {}/{} of {} {}/{}, lines {})",
+        "health {}/{} of {}/{}, power {} {}/{} of {} {}/{}, lines {}, held health {} power {} {}, visible{})",
         watcher->GetLevel(), bot->GetLevel(), watcher->GetGuidValue(PLAYER_FARSIGHT) == bot->GetGUID() ? "yes" : "no",
         sameMap ? Acore::StringFormat("{:.0f} yd", watcher->GetDistance(bot)) : std::string("another map"), items,
         differing, shown, held, credit, botCredit, watcher->GetMoney(), bot->GetMoney(), watcher->GetHealth(),
         watcher->GetMaxHealth(), bot->GetHealth(), bot->GetMaxHealth(), uint32(watcher->getPowerType()),
         watcher->GetPower(watcher->getPowerType()), watcher->GetMaxPower(watcher->getPowerType()),
         uint32(bot->getPowerType()), bot->GetPower(bot->getPowerType()), bot->GetMaxPower(bot->getPowerType()),
-        linesSent);
+        linesSent, kept.health, uint32(kept.power), kept.value, weapons);
 }
 
 // One line per objective of a held quest that rose since the last tick, and one when the quest is complete. The mirror
@@ -1236,6 +1289,10 @@ ObjectGuid AutoBotOf(Player* watcher)
         Say(watcher,
             Acore::StringFormat("WATCH: {}you watch {} (.playerbots watch next: the next one)",
                                 !fresh && !next ? "the bot you watched is gone; " : "", Describe(bot, candidates)));
+    // WS18i (WS.67): a grouped bot's group is named as the watch starts
+    if (bot)
+        if (std::string const group = WatchWords::GroupLine(MemberNames(bot)); !group.empty())
+            Say(watcher, "WATCH: " + group);
     return guid;
 }
 void Remember(WorldLogFormat::DecisionRow const& row)
@@ -1502,6 +1559,26 @@ bool BotWatch::IsWatcher(Player const* player)
     return player && anyWatch.load(std::memory_order_relaxed) && Holds(watcherKeys, player->GetGUID().GetCounter());
 }
 
+void BotWatch::HoldVitals(Player* player)
+{
+    if (!IsWatcher(player))
+        return;
+
+    Vitals kept;
+    {
+        std::lock_guard<std::mutex> guard(heldLock);
+        auto const found = heldVitals.find(player->GetGUID().GetCounter());
+        if (found == heldVitals.end())
+            return;
+        kept = found->second;
+    }
+
+    if (player->IsAlive() && player->GetHealth() != kept.health)
+        player->SetHealth(kept.health);
+    if (player->getPowerType() == kept.power && player->GetPower(kept.power) != kept.value)
+        player->SetPower(kept.power, kept.value);
+}
+
 void BotWatch::Update(uint32 diff)
 {
     tickTimer += diff;
@@ -1523,6 +1600,10 @@ void BotWatch::Update(uint32 diff)
         walkWaits.clear();
         std::lock_guard<std::mutex> thoughtGuard(thoughtLock);
         recent.clear();
+        {
+            std::lock_guard<std::mutex> heldGuard(heldLock);  // innermost: released before any call out
+            heldVitals.clear();
+        }
         Scene::Follow({});
         return;
     }
@@ -1578,6 +1659,11 @@ void BotWatch::Update(uint32 diff)
         bool const gone = std::find(watcherIds.begin(), watcherIds.end(), it->first) == watcherIds.end();
         it = gone ? mirrored.erase(it) : std::next(it);
     }
+    {
+        std::lock_guard<std::mutex> guard(heldLock);
+        std::erase_if(heldVitals, [&watcherIds](auto const& entry)
+                      { return std::find(watcherIds.begin(), watcherIds.end(), entry.first) == watcherIds.end(); });
+    }
     for (auto it = progress.begin(); it != progress.end();)
         it = std::find(bots.begin(), bots.end(), it->first) == bots.end() ? progress.erase(it) : std::next(it);
 
@@ -1617,6 +1703,7 @@ void BotWatch::Update(uint32 diff)
             if (rose != rises.end())
                 SendRises(watcher, rose->second);
         }
+        HideWeapons(watcher);
 
         auto const said = lines.find(guid.GetCounter());
         if (said == lines.end())
@@ -1753,9 +1840,14 @@ bool BotWatch::HandleCommand(ChatHandler* handler, char const* args)
 
     Player* bot = ObjectAccessor::FindConnectedPlayer(guid);
     if (bot)
+    {
         handler->PSendSysMessage("WATCH: {} (guid {}): race {} class {} level {}, {}", name, guid.GetCounter(),
                                  bot->getRace(), bot->getClass(), bot->GetLevel(),
                                  GET_PLAYERBOT_AI(bot) ? "a bot" : "no bot");
+        // WS18i (WS.67): a grouped bot's group is named as the watch starts
+        if (std::string const group = WatchWords::GroupLine(MemberNames(bot)); !group.empty())
+            handler->PSendSysMessage("WATCH: {}", group);
+    }
     else
         handler->PSendSysMessage("WATCH: {} (guid {}): not online yet", name, guid.GetCounter());
     return true;

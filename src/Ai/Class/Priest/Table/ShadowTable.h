@@ -29,7 +29,7 @@ inline constexpr auto ShadowRows = spec::Rows(
     // Flight (awareness AS12b): the move tools, the racials, the hinders
     race::RaceRows, FleeHinderRows,
     // Rotation
-    RotationRows, spec::Recover("dispersion", spec::ManaTier::Low), ManaRows,
+    race::RaceCooldownRows, RotationRows, spec::Recover("dispersion", spec::ManaTier::Low), ManaRows,
     // option "shadow aoe"
     spec::Aoe("mind sear", spec::Centre::Target, 3).Option("shadow aoe"),
     // option "shadow debuff"

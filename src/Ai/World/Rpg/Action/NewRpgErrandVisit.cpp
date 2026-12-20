@@ -442,11 +442,11 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
 
         if (bot->CanInteractWithQuestGiver(ender))
         {
-            std::size_t const waiting = stop.turnIns.size();
             InteractWithNpcOrGameObjectForQuest(ender->GetGUID());
             data->visited = true;
-            // One talk may hand in only some of the ender's quests (a reward rebuilds the quest menu, PN5): those
-            // handed in leave, the rest are talked to again; a talk that hands in none drops this one
+            // One talk hands in everything the ender has for the bot, so the quests handed in leave the stop and
+            // a talk that hands in none drops this one
+            std::size_t const waiting = stop.turnIns.size();
             std::erase_if(stop.turnIns, [this](NewRpgInfo::ErrandTurnIn const& left)
                           { return bot->GetQuestStatus(left.questId) != QUEST_STATUS_COMPLETE; });
             if (stop.turnIns.size() < waiting)

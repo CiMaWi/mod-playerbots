@@ -80,6 +80,8 @@ struct NewRpgInfo
         ObjectGuid targetGuid{};
         WorldPosition targetPos{};
         ObjectGuid tripCarried{};  // Planner PN48 fix: the held target whose approach waits on a trip (YieldOf)
+        // Groups-guilds WS18e (WS.56): the held target is a mate's foe the look took (TakeAssist), off the order
+        bool assist{false};
         uint32 lastScan{0};
         uint32 lastEngage{0};      // the last engage tick out of a fight
         uint32 engagedMs{0};       // the held target's pursuit clock (QuestExec::Pursue)
@@ -325,6 +327,8 @@ struct NewRpgInfo
     // The spawn points the bot took or found empty lately (professions WR13d): it outlives the gather status, so the
     // next circuit's plan and lap skip them until their respawn (GatherMemoryState.h)
     Gather::Memory gatherMemory;
+    // A gather status given up for danger: its zone plans no circuit for the planner's block time (WPC27c)
+    Gather::DangerStall gatherStall;
 
     using RpgData = std::variant<Idle, GoGrind, GoCamp, WanderNpc, WanderRandom, DoQuest, Rest, TravelFlight,
                                  OutdoorPvP, DoGather, Travel, Errands, DoFish, DoJoin>;

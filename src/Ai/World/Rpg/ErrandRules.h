@@ -271,6 +271,10 @@ struct CraftAt
     float WorthCopper = 0.0f;
     bool Carried = false;  // the bot lights the station itself (a cook's campfire, WR15): done at any stop too
     uint32_t Slots = 0;    // bag slots its first cast takes beyond what its reagents free
+    // Profession coverage WPC29 (WPC.26): the planner ordered the craft (a session's) and it needs no station: done
+    // where the bot stands, Place
+    bool Here = false;
+    ErrandPlace Place{};
 };
 
 // The pet need's beast (WU21b): the nearest tameable spawn of a wanted family; Beast 0 = no pet need
@@ -512,7 +516,8 @@ inline void ProvideProfession(ErrandSnapshot const& snapshot, std::vector<Errand
 
 // The skill path's crafts (§3.10, WR14): at a stop with the station, worth the queue's net worth, so a queue worth
 // more than the walk opens a trip of its own; a craft without a station joins any stop of a trip and opens none. A
-// station the bot lights itself (WR15) needs no station stop: any stop takes the craft, and its worth may open a trip
+// station the bot lights itself (WR15) needs no station stop: any stop takes the craft, and its worth may open a trip.
+// A craft the planner ordered without a station (a session's, WPC.26) opens a stop of its own where the bot stands
 inline void ProvideCraft(ErrandSnapshot const& snapshot, std::vector<ErrandOffer>& offers)
 {
     // A product that finds no room even after the trip's sale is not planned
@@ -521,6 +526,15 @@ inline void ProvideCraft(ErrandSnapshot const& snapshot, std::vector<ErrandOffer
 
     ErrandOffer offer;
     offer.Kind = ErrandKind::Craft;
+    if (snapshot.Craft.Here && !snapshot.Craft.Focus)
+    {
+        offer.Placed = true;
+        offer.Place = snapshot.Craft.Place;
+        offer.WorthCopper = DueWorth(snapshot.Rates);
+        offer.Id = snapshot.Craft.Spell;
+        offers.push_back(offer);
+        return;
+    }
     offer.Service = snapshot.Craft.Focus && !snapshot.Craft.Carried ? SERVICE_STATION : 0;
     float const worth = std::isfinite(snapshot.Craft.WorthCopper) ? std::max(snapshot.Craft.WorthCopper, 0.0f) : 0.0f;
     offer.WorthCopper = snapshot.Craft.Focus ? worth : 0.0f;  // worth 0 pays no detour: it only joins
@@ -662,7 +676,9 @@ inline void ProvideBankWithdraw(ErrandSnapshot const& snapshot, std::vector<Erra
     }
 }
 
-// Kept items out of the bags: the slots they free are worth the same as a sale's until the next stop, unweighted
+// Kept items out of the bags: the slots they free are worth the same as a sale's until the next stop, unweighted.
+// BankDepositSlots counts kept stacks, one slot each. The trip's sale frees its slots first, so the deposit's slots
+// are priced as added past the free ones and the sellable ones
 inline void ProvideBankDeposit(ErrandSnapshot const& snapshot, std::vector<ErrandOffer>& offers)
 {
     if (!snapshot.Governed || !snapshot.BankDepositSlots)
@@ -671,8 +687,10 @@ inline void ProvideBankDeposit(ErrandSnapshot const& snapshot, std::vector<Erran
     ErrandOffer offer;
     offer.Kind = ErrandKind::BankDeposit;
     offer.Service = SERVICE_BANKER;
-    offer.WorthCopper =
-        SaleWorth(snapshot.Rates, snapshot.FreeSlots, snapshot.BankDepositSlots, snapshot.MinutesToNextStop);
+    uint32_t const afterSale = snapshot.FreeSlots > UINT32_MAX - snapshot.SellableSlots
+                                   ? UINT32_MAX
+                                   : snapshot.FreeSlots + snapshot.SellableSlots;
+    offer.WorthCopper = SaleWorth(snapshot.Rates, afterSale, snapshot.BankDepositSlots, snapshot.MinutesToNextStop);
     offers.push_back(offer);
 }
 

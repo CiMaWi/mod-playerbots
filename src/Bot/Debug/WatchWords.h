@@ -125,6 +125,7 @@ constexpr Word GOAL_WORDS[] = {{"sick", "sick"},
                                {"node", "something to gather nearby"},
                                {"interest", "likes it"},
                                {"variation", "a break from questing"},
+                               {"session", "to catch up on a profession"},
                                {"use_soon", "needs it soon"},
                                {"income", "to earn money"},
                                {"bags_full", "bags are full"},
@@ -329,9 +330,14 @@ constexpr Line TABLE[] = {
     {Kind::QuestExec, "explore_used", "", "Exploring for \"{quest}\""},
     {Kind::QuestExec, "talk_used", "", "Talking to {who|someone} for \"{quest}\""},
     {Kind::QuestExec, "sit", "", "Resting"},
+    {Kind::QuestExec, "wait_party", "wait", "Waiting for the others before the fight[: {#value} not here yet]"},
+    {Kind::QuestExec, "wait_party", "away", "Going on without the ones not here"},
+    {Kind::QuestExec, "spot", "move", "Moving on to where there is more to do"},
     {Kind::QuestField, "first_hand_in", "", "New quest route: first to hand in \"{quest}\"{:why}", Why::Tie},
     {Kind::QuestField, "first_take", "", "New quest route: first to take \"{quest}\"{:why}", Why::Tie},
     {Kind::QuestField, "first_field", "", "New quest route: first to work on \"{quest}\"{:why}", Why::Tie},
+    {Kind::QuestField, "spawn_wait", "", "Waiting here for \"{quest}\": it respawns in about {#value} s"},
+    {Kind::QuestField, "spawn_hold", "", "Doing other things: \"{quest}\" respawns in about {#value} s"},
     {Kind::QuestUse, "", "used", "Using {item|a quest item} on {who} for \"{quest}\""},
     {Kind::QuestUse, "", "used", "Using {item|a quest item} for \"{quest}\""},
     {Kind::Target, "grind", "value", "Attacking {who|a creature}: useful for a quest"},
@@ -431,15 +437,24 @@ constexpr Line TABLE[] = {
     // The walk's answers about a creature with attention
     {Kind::Walk, "wait", "",
      "Waiting for {who|a creature}, {#value} yd away[, {#waited} s so far][, out of sight for {#nosight} s]"},
+    {Kind::Walk, "round", "cheaper",
+     "Going round {who|a creature}, {#value} yd away: quicker than fighting it[ ({#past} s against {#fight} s)]"},
     {Kind::Walk, "round", "", "Going round {who|a creature}, {#value} yd away"},
+    {Kind::Walk, "attack", "takes",
+     "{who|A creature} is in my way, {#value} yd away: attacking it[, going round takes {#past} s against "
+     "{#fight} s]"},
     {Kind::Walk, "attack", "", "{who|A creature} is in my way, {#value} yd away: attacking it"},
     {Kind::Walk, "engaged", "", "Attacking {who|a creature}: it is on my way"},
+    {Kind::Walk, "chosen", "no_sight",
+     "{who|A creature} is on my way, {#value} yd away: I attack it as soon as I see it"},
+    {Kind::Walk, "chosen", "far", "{who|A creature} is on my way, {#value} yd away: I attack it once it is in reach"},
     {Kind::Walk, "danger", "stays_put",
      "Giving this way up: {who|a creature} is in it, {#value} yd away, and stays put"},
     {Kind::Walk, "danger", "waited_out", "Giving this way up: waited long enough for {who|a creature}"},
     {Kind::Walk, "danger", "", "Giving this way up: {who|a creature} is in it"},
     {Kind::Walk, "again", "", "Looking for a new way[ past {who}]"},
     {Kind::Walk, REFUSED, "", "Cannot attack {who|a creature} from here{:why}", Why::Refused},
+    {Kind::Walk, "back", "spent", "Going round took too long[ (priced at {#price} s)]: back on my way to fight"},
     {Kind::Walk, "back", "", "Back on my way"},
     // Recovery after a flight or a rise
     {Kind::Recover, "begin", "reset", "Got away: recovering[ (health {#health} %)]"},
@@ -456,11 +471,12 @@ constexpr Line TABLE[] = {
     {Kind::QuestExec, ORDER_END, "dry", "Leaving {place|this place}: nothing more to find"},
     {Kind::QuestExec, ORDER_END, "replaced", "Leaving {place|this place}: new plans"},
     {Kind::QuestExec, ORDER_END, "no_ender", "Leaving {place|this place}: could not hand the quest in"},
+    {Kind::QuestExec, ORDER_END, "ender_away", "Leaving {place|this place}: the one I came to see is not here"},
     {Kind::QuestExec, ORDER_END, "bags", "Leaving {place|this place}: no bag space for the hand-in"},
     {Kind::QuestExec, ORDER_END, "danger", "Leaving {place|this place}: too dangerous"},
     {Kind::QuestExec, ORDER_END, "stall_net", "Leaving {place|this place}: no progress here"},
     {Kind::Trip, LEG_FAILED, "", "Gave up part of the way{:why}", Why::Leg},
-    // Questing groups (WS.44): a refused ask and a stay say nothing. join: the newcomer's two rates
+    // Questing groups (WS.44): an ask (WS18d), a refused ask and a stay say nothing. join: the newcomer's two rates
     {Kind::QGroup, "join", "", "Grouping with {members|others}: {shared} a minute together, {alone} alone"},
     {Kind::QGroup, "joined", "", "{who|Someone} joined the group"},
     {Kind::QGroup, "leave", "", "Leaving the group{:why}", Why::Leave},
@@ -469,6 +485,13 @@ constexpr Line TABLE[] = {
     {Kind::Share, "taken", "", "Taking the shared quest \"{quest}\""},
     {Kind::Share, "refused", "", "Not taking the shared quest \"{quest}\"{:why}", Why::Share},
 };
+
+// Groups and guilds WS18i (WS.67): the line the watch says when it starts on a grouped bot; `members` are the others,
+// "A, B and C" (empty: the bot is alone, nothing is said)
+inline std::string GroupLine(std::string_view members)
+{
+    return members.empty() ? std::string() : "In a group with " + std::string(members);
+}
 
 // The kinds the table holds; any thread (the map threads drop the other rows before they copy one)
 constexpr bool Listens(Kind kind)

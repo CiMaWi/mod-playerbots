@@ -224,6 +224,45 @@ void CheckSickRests()
                   !Upkeep::MealHolds(false, true, true, false) && !Upkeep::MealHolds(true, true, false, false) &&
                   !Upkeep::MealHolds(false, false, true, true),
               "rest to full: it sits while a meal of a pool it still fills runs, never without one");
+        // PT8: a cast keeps a meal-seated bot seated out of combat; only a heal of another below critical stands it
+        {
+            constexpr float CRITICAL = 25.0f;
+            auto const keeps = [&](bool seated, bool runs, bool combat, bool healsOther, float pct)
+            { return Upkeep::CastKeepsMeal(seated, runs, combat, healsOther, pct, CRITICAL); };
+            Check(keeps(true, true, false, false, 100.0f) && keeps(true, true, false, false, 40.0f),
+                  "meal seat: a buff, a self-heal at low health or Life Tap waits for the meal's end");
+            Check(!keeps(true, true, false, true, 20.0f) && keeps(true, true, false, true, 80.0f),
+                  "meal seat: a heal of a mate below critical stands the eater, one at 80 % waits");
+            Check(!keeps(false, true, false, false, 100.0f) && !keeps(true, false, false, false, 100.0f) &&
+                      !keeps(true, true, true, false, 100.0f),
+                  "meal seat: standing, no meal running or in combat: the cast goes as before");
+            // the table: every (seated, meal runs, combat, heals another, mate low)
+            constexpr struct
+            {
+                int bits;
+                bool keeps;
+            } TABLE[] = {
+                {0, false},  {1, false},  {2, false},  {3, true},   {4, false},  {5, false},  {6, false},  {7, false},
+                {8, false},  {9, false},  {10, false}, {11, true},  {12, false}, {13, false}, {14, false}, {15, false},
+                {16, false}, {17, false}, {18, false}, {19, true},  {20, false}, {21, false}, {22, false}, {23, false},
+                {24, false}, {25, false}, {26, false}, {27, false}, {28, false}, {29, false}, {30, false}, {31, false},
+            };
+            bool sweep = true;
+            for (auto const& row : TABLE)
+            {
+                int const b = row.bits;
+                bool const got = keeps(b & 1, b & 2, b & 4, b & 8, (b & 16) ? 10.0f : 90.0f);
+                if (got != row.keeps)
+                    std::cout << "  meal seat row " << b << ": " << got << "\n";
+                sweep = sweep && got == row.keeps;
+            }
+            Check(sweep, "meal seat: every state of the table (seated, meal, combat, heal of another, mate low)");
+            // the master's calm tick (no cast, no heal): it keeps only a seated bot whose meal runs out of combat
+            bool master = true;
+            for (int b = 0; b < 8; ++b)
+                master = master && Upkeep::CastKeepsMeal(b & 1, b & 2, b & 4, false, 100.0f, CRITICAL) == (b == 3);
+            Check(master, "meal seat: a master's calm tick stands every bot but one whose meal runs");
+        }
         // AT8: the rest holds, never gives up, in every state that may not start a piece while a meal is needed
         bool gates = true;
         for (int bits = 0; bits < 32; ++bits)

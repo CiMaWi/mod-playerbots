@@ -57,6 +57,7 @@ public:
         AssemblyRules::Step step = AssemblyRules::Step::None;
         float worth = 0.0f;
         float workMinutes = 0.0f;
+        uint32 crew = 0;  // the request's test crew (Request::crew): who reads it (TestConstraints::ReadsOffer)
         // The step's open slots (role, level band; member 0): the candidate's own check reads them (WS12c)
         std::vector<AssemblyRules::Slot> open;
     };

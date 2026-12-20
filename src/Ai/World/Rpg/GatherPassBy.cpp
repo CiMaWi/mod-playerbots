@@ -8,10 +8,12 @@
 
 #include <algorithm>
 #include <array>
+#include <utility>
 #include <variant>
 #include <vector>
 
 #include "Creature.h"
+#include "DBCStores.h"
 #include "GameObject.h"
 #include "GatherNodeMgr.h"
 #include "GatherRules.h"
@@ -136,6 +138,23 @@ bool CircuitCorpse(PlayerbotAI* botAI, Creature const* creature)
     return gather && gather->creatureEntry && creature->GetEntry() == gather->creatureEntry &&
            (gather->targetGuid.IsEmpty() || gather->targetGuid == creature->GetGUID());
 }
+// The gathering skill a node's lock asks and the skill it needs, {0, 0} without herbalism or mining. LootObject sets
+// its skill only as IsLootPossible finds a requirement the bot meets (QT41), so a node above the bot's skill or with
+// no room has none there
+std::pair<uint32, uint32> GatherLock(GameObject const* go)
+{
+    LockEntry const* lock = sLockStore.LookupEntry(go->GetGOInfo()->GetLockId());
+    if (!lock)
+        return {0, 0};
+    for (uint8 i = 0; i < MAX_LOCK_CASE; ++i)
+        if (lock->Type[i] == LOCK_KEY_SKILL && lock->Index[i])
+        {
+            uint32 const skill = SkillByLockType(LockType(lock->Index[i]));
+            if (skill == SKILL_HERBALISM || skill == SKILL_MINING)
+                return {skill, std::max(1u, lock->Skill[i])};
+        }
+    return {0, 0};
+}
 }  // namespace
 
 bool Admit(PlayerbotAI* botAI, ObjectGuid guid, float& reach)
@@ -150,10 +169,30 @@ bool Admit(PlayerbotAI* botAI, ObjectGuid guid, float& reach)
         GameObject* go = botAI->GetGameObject(guid);
         if (!go)
             return true;
-        // A node's skill comes with its lock requirement, which IsLootPossible reads (the stack's own check)
+        // A node's skill comes with its lock requirement, which IsLootPossible sets (the stack's own check)
         LootObject loot(bot, guid);
-        if (loot.IsEmpty() || !loot.IsLootPossible(bot) ||
-            (loot.skillId != SKILL_HERBALISM && loot.skillId != SKILL_MINING))
+        if (loot.IsEmpty())
+            return true;
+        if (!loot.IsLootPossible(bot))
+        {
+            // WPC29d: a node of a held gathering skill the stack leaves is counted: above the skill, or no room (the
+            // stack's gathering bag limit, IsLootPossible)
+            auto const [skill, required] = GatherLock(go);
+            uint16 const held = skill ? bot->GetSkillValue(skill) : 0;
+            constexpr uint8 GATHER_BAG_USE = 80;  // LootObject::IsLootPossible's
+            if (held && held < required)
+                goals->passes.Judge(guid.GetRawValue(), {false, Gather::PassCause::AboveSkill, 0.0}, 0.0f, skill);
+            else if (held && botAI->GetAiObjectContext()->GetValue<uint8>("bag space")->Get() > GATHER_BAG_USE)
+            {
+                // the bag's free slots only for the line's first no-room judgement, the one the line keeps
+                std::size_t const line = Gather::PassLine(skill);
+                bool const first = line < Gather::PASS_LINES && goals->passes.counted.lines[line].noRoomFree < 0;
+                goals->passes.Judge(guid.GetRawValue(), {false, Gather::PassCause::NoRoom, 0.0}, 0.0f, skill,
+                                    first ? bot->GetFreeInventorySpace() : 0);
+            }
+            return true;
+        }
+        if (loot.skillId != SKILL_HERBALISM && loot.skillId != SKILL_MINING)
             return true;
         // A planned circuit's stop is the circuit's (WR13b)
         if (auto const* gather = std::get_if<NewRpgInfo::DoGather>(&botAI->rpgInfo.data);
@@ -168,7 +207,7 @@ bool Admit(PlayerbotAI* botAI, ObjectGuid guid, float& reach)
         seen.node.yields = YieldsOf(sGatherNodeMgr.NodeYields(go->GetEntry()), goals->path.get());
         seen.detourYards = DetourYards(bot, go);
         Gather::Verdict const verdict = Gather::JudgeNode(seen, GathererOf(bot, *goals->gatherRates));
-        goals->passes.Judge(guid.GetRawValue(), verdict, seen.detourYards);
+        goals->passes.Judge(guid.GetRawValue(), verdict, seen.detourYards, seen.node.skill);
         if (!verdict.take)
             return false;
         reach = sPlayerbotAIConfig.SightDistance;
@@ -181,7 +220,7 @@ bool Admit(PlayerbotAI* botAI, ObjectGuid guid, float& reach)
         creature->GetCreatureTemplate()->GetRequiredLootSkill() != SKILL_SKINNING || CircuitCorpse(botAI, creature))
         return true;
     Gather::Verdict const verdict = JudgeCorpse(botAI, bot, *goals, creature, bot->IsInCombat());
-    goals->passes.Judge(guid.GetRawValue(), verdict, 0.0f);
+    goals->passes.Judge(guid.GetRawValue(), verdict, 0.0f, Gather::SKINNING);  // a hide without room has 0 free
     return verdict.take;
 }
 
@@ -218,7 +257,7 @@ bool LootsEmpty(PlayerbotAI* botAI, ObjectGuid corpse)
         return botAI->HasSkill(SKILL_SKINNING);  // emptied, so the circuit's skinner can skin it
     // Judged as after the fight: a corpse looted in part can never be skinned, so a hide left here is passed
     Gather::Verdict const verdict = JudgeCorpse(botAI, botAI->GetBot(), *goals, creature, false);
-    goals->passes.Judge(corpse.GetRawValue(), verdict, 0.0f);
+    goals->passes.Judge(corpse.GetRawValue(), verdict, 0.0f, Gather::SKINNING);
     return verdict.take;
 }
 
@@ -232,7 +271,7 @@ bool Skins(PlayerbotAI* botAI, ObjectGuid corpse)
     // A corpse kept on the stack from its loot reaches the cast unjudged: the rules decide here too
     Player* bot = botAI->GetBot();
     Gather::Verdict const verdict = JudgeCorpse(botAI, bot, *goals, creature, bot->IsInCombat());
-    goals->passes.Judge(corpse.GetRawValue(), verdict, 0.0f);
+    goals->passes.Judge(corpse.GetRawValue(), verdict, 0.0f, Gather::SKINNING);
     return verdict.take;
 }
 
@@ -240,21 +279,49 @@ void NoteStatusEnd(PlayerbotAI* botAI, std::uint32_t oldStatus)
 {
     if (!botAI->KeepsPossessions() || !botAI->planner.goals)
         return;
-    std::array<std::uint32_t, Gather::PASS_CAUSES> const passes = botAI->planner.goals->passes.Flush();
-    uint32 total = 0;
-    for (std::uint32_t const count : passes)
-        total += count;
-    if (!total)
+    Gather::PassTally const tally = botAI->planner.goals->passes.Flush();
+    uint32 const reach = tally.WithinReach();
+    if (!reach)
         return;
     using namespace Professions;
-    auto const of = [&passes](Gather::PassCause cause)
-    { return static_cast<float>(passes[static_cast<std::size_t>(cause)]); };
+    auto const of = [&tally](Gather::PassCause cause) { return static_cast<float>(tally.Of(cause)); };
     // The status's passes (WR13c): their number, by cause; ref the ended status
+    if (uint32 const passed = tally.Passed())
+        WorldLog::Decision(botAI->GetBot(), WorldLogFormat::DecisionKind::Profession, ChoiceWord(Choice::Skip),
+                           ReasonWord(Reason::OnTheWay), static_cast<float>(passed),
+                           {{ReasonWord(Reason::DetourTooLong), of(Gather::PassCause::DetourTooLong)},
+                            {ReasonWord(Reason::TooDangerous), of(Gather::PassCause::TooDangerous)},
+                            {ReasonWord(Reason::NotWorthIt), of(Gather::PassCause::NotWorthIt)}},
+                           oldStatus);
+    // WPC29d (WPC.26's counts): the nodes and hides judged within reach in the status, taken or not, by cause; the
+    // passes by the rule are the rest (the row above); untaken: let through, never taken. Ref the ended status
     WorldLog::Decision(botAI->GetBot(), WorldLogFormat::DecisionKind::Profession, ChoiceWord(Choice::Skip),
-                       ReasonWord(Reason::OnTheWay), static_cast<float>(total),
-                       {{ReasonWord(Reason::DetourTooLong), of(Gather::PassCause::DetourTooLong)},
-                        {ReasonWord(Reason::TooDangerous), of(Gather::PassCause::TooDangerous)},
-                        {ReasonWord(Reason::NotWorthIt), of(Gather::PassCause::NotWorthIt)}},
+                       ReasonWord(Reason::WithinReach), static_cast<float>(reach),
+                       {{"taken", static_cast<float>(tally.taken)},
+                        {"fight", of(Gather::PassCause::Fight)},
+                        {"no_room", of(Gather::PassCause::NoRoom)},
+                        {"above_skill", of(Gather::PassCause::AboveSkill)},
+                        {"untaken", of(Gather::PassCause::None)}},
                        oldStatus);
+    // Economy EC2b: the same status by gathering line, one row per line within reach: what was left and why (above
+    // the skill, no room, let through and never taken), the line's skill and, where it passed for room, the bag's
+    // free slots at its first no-room judgement. Ref the ended status
+    for (std::size_t line = 0; line < Gather::PASS_LINES; ++line)
+    {
+        Gather::LinePasses const& counts = tally.lines[line];
+        if (uint32 const lineReach = counts.WithinReach())
+        {
+            WorldLogFormat::Alternatives alternatives{
+                {"above_skill", static_cast<float>(counts.Of(Gather::PassCause::AboveSkill))},
+                {"no_room", static_cast<float>(counts.Of(Gather::PassCause::NoRoom))},
+                {"untaken", static_cast<float>(counts.Of(Gather::PassCause::None))},
+                {"skill", static_cast<float>(Gather::PASS_LINE_SKILLS[line])}};
+            if (counts.Of(Gather::PassCause::NoRoom) && counts.noRoomFree >= 0)
+                alternatives.Add({"free", static_cast<float>(counts.noRoomFree)});
+            WorldLog::Decision(botAI->GetBot(), WorldLogFormat::DecisionKind::Profession, ChoiceWord(Choice::Skip),
+                               ReasonWord(Reason::WithinReachByLine), static_cast<float>(lineReach), alternatives,
+                               oldStatus);
+        }
+    }
 }
 }  // namespace GatherPassBy

@@ -18,6 +18,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "ContentLocks.h"
@@ -216,6 +217,8 @@ struct RankValue
     float worth{0.0f};         // savedMinutes x e x horizon, copper
     float want{0.0f};          // collector and spendthrift, copper; decides a purchase, never the reserve
     bool reserved{false};      // the rank within reach whose worth alone pays for it: in the reserve
+    bool wanted{false};        // the price is at most worth and want
+    bool affordable{false};    // the free gold pays it and leaves the scaled reserve with it
     bool bought{false};
 
     std::uint64_t Price() const { return training + mount; }
@@ -1241,7 +1244,11 @@ void AddProfessions(NeedList& list, UpkeepIndex const& index, Snapshot const& sn
         need.item = sold ? sold : purchase.spell;
         need.trainer = sold ? index.TradeskillTrainer(sold) : 0;
         need.copper = purchase.copper;
-        need.due = need.trainer != 0;
+        // Due only once the bot's skill meets the trainer row's ReqSkillRank, as a class spell's gate asks
+        // (RequirementsMet). The path lists a recipe from the skill at which it pays for it (LearnOf offers
+        // max(stretch start, recipe.trainerRank)) while the bot still holds the line below that rank, so the trainer
+        // would refuse and the visit taught nothing (w6 lab29: 4,761 empty visits, WPC27)
+        need.due = need.trainer != 0 && SkillValue(snapshot, purchase.skill) >= index.TradeskillRank(sold);
         need.without = "the skill path waits for the recipe";
         push(need);
     }
@@ -1453,6 +1460,8 @@ inline void AddRiding(NeedList& list, UpkeepIndex const& index, Snapshot const& 
         std::size_t const kind = static_cast<std::size_t>(rank.kind);
         bool const next = !nextSeen[kind];
         nextSeen[kind] = true;
+        value.wanted = wanted;
+        value.affordable = affordable;
         value.bought = next && value.eligible && wanted && affordable;
         if (value.bought)
         {
@@ -2038,6 +2047,104 @@ inline void ApplyTripFunds(NeedList& list, TripFunds const& plan)
         need.funded = ShareBuys(need, share) ? share : 0;
         left -= need.funded;
     }
+}
+
+// Why a needs list makes the riding rank an errand or not (PV10), for the trip start's riding row and the riding
+// trainer's skip row: the first riding need, else the lowest rank the bot lacks. Words: ride_due (funded whole, with
+// its trainer), ride_mount (the rank is known, its mount is what is left), ride_no_trainer (funded whole, no trainer
+// teaches the rank), ride_unfunded (bought, the list's funding pays less than its price; plain: what a plain Fund of
+// the same list gives it, the trip's plan left out), ride_not_eligible (level or riding skill), ride_not_wanted (the
+// price above worth and want), ride_unaffordable (wanted: the free gold or the scaled reserve refuses it), ride_had
+// (no rank left to buy). numbers: the row's alternatives by word, at most four
+struct RidingWhy
+{
+    char const* word{"ride_had"};
+    Need const* need{nullptr};
+    RankValue const* rank{nullptr};
+    std::uint64_t price{0};
+    std::uint64_t before{0};  // what the needs before the riding need were funded
+    std::uint64_t plain{0};
+    std::array<std::pair<char const*, float>, 4> numbers{};
+    std::size_t count{0};
+
+    void Add(char const* word, std::uint64_t copper) { numbers[count++] = {word, static_cast<float>(copper)}; }
+};
+
+// The riding need's funding by a plain Fund of a copy of the list (no trip's plan); 0 without a riding need
+inline std::uint64_t PlainRidingFunded(NeedList list)
+{
+    Fund(list);
+    for (Need const& need : list.needs)
+        if (need.kind == UpkeepKind::Riding && need.due)
+            return need.funded;
+    return 0;
+}
+
+inline RidingWhy RidingReason(NeedList const& list)
+{
+    RidingWhy why;
+    std::uint64_t before = 0;
+    for (Need const& need : list.needs)
+    {
+        if (need.kind == UpkeepKind::Riding && need.due)
+        {
+            why.need = &need;
+            break;
+        }
+        before += need.funded;
+    }
+    if (why.need)
+    {
+        Need const& need = *why.need;
+        why.rank = RankOf(list, need.item);
+        why.price = need.copper;
+        if (!RidingErrandDue(need))
+        {
+            why.word = "ride_unfunded";
+            why.before = before;
+            why.plain = PlainRidingFunded(list);
+            why.Add("funded", need.funded);
+            why.Add("gold", list.money);
+            why.Add("before", before);
+            why.Add("plain", why.plain);
+            return why;
+        }
+        why.word = need.trainer ? "ride_due" : why.rank && why.rank->known ? "ride_mount" : "ride_no_trainer";
+        why.Add("funded", need.funded);
+        why.Add("gold", list.money);
+        return why;
+    }
+    if (list.ranks.empty())
+    {
+        why.Add("gold", list.money);
+        return why;
+    }
+    RankValue const& rank = list.ranks.front();
+    why.rank = &rank;
+    why.price = rank.Price();
+    if (!rank.eligible)
+    {
+        why.word = "ride_not_eligible";
+        why.Add("req", rank.reqLevel);
+        why.Add("gold", list.money);
+    }
+    else if (!rank.wanted)
+    {
+        why.word = "ride_not_wanted";
+        why.Add("worth", static_cast<std::uint64_t>(rank.worth));
+        why.Add("want", static_cast<std::uint64_t>(rank.want));
+        why.Add("gold", list.money);
+    }
+    else
+    {
+        // Wanted and eligible but not bought: the free gold or the scaled reserve refuses it (a rank bought at once
+        // writes its need, above)
+        why.word = "ride_unaffordable";
+        why.Add("gold", list.money);
+        why.Add("reserve", list.reserve);
+        why.Add("want", static_cast<std::uint64_t>(rank.want));
+    }
+    return why;
 }
 
 // What a stop paid for a need leaves its share

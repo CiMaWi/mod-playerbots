@@ -420,10 +420,15 @@ void ReactionEngine::BuildCastReactions()
             if (!cast)
                 continue;
             std::string const spell = cast->getSpell();
-            KindRule::Rule const rule = KindRule::Make(botAI, row, spell, spell);
-            Trigger* const holds = rule.registered.empty() ? nullptr : aiObjectContext->GetTrigger(rule.registered);
-            if (holds)
-                areaRows.push_back({aiObjectContext->GetValue<uint32>("spell id", spell), holds});
+            KindRule::Rule rule = KindRule::Make(botAI, row, spell, spell);
+            AreaRow area;
+            area.spellId = aiObjectContext->GetValue<uint32>("spell id", spell);
+            area.owned = std::move(rule.owned);
+            area.holds = area.owned
+                             ? area.owned.get()
+                             : (rule.registered.empty() ? nullptr : aiObjectContext->GetTrigger(rule.registered));
+            if (area.holds)
+                areaRows.push_back(std::move(area));
         }
     }
 }

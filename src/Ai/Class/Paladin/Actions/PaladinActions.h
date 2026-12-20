@@ -34,7 +34,6 @@ BUFF_ACTION(CastShadowResistanceAuraAction, "shadow resistance aura");
 BUFF_ACTION(CastFrostResistanceAuraAction, "frost resistance aura");
 BUFF_ACTION(CastFireResistanceAuraAction, "fire resistance aura");
 BUFF_ACTION(CastCrusaderAuraAction, "crusader aura");
-BUFF_ACTION(CastSanctityAuraAction, "sanctity aura");
 
 SPELL_ACTION(CastHolyShockAction, "holy shock");
 
@@ -268,10 +267,10 @@ public:
         : CastSpellOnEnemyHealerAction(botAI, "hammer of justice") {}
 };
 
-class CastHammerOfJusticeSnareAction : public CastSnareSpellAction
+class CastHammerOfJusticeSnareAction : public CastRelieveSpellAction
 {
 public:
-    CastHammerOfJusticeSnareAction(PlayerbotAI* botAI) : CastSnareSpellAction(botAI, "hammer of justice") {}
+    CastHammerOfJusticeSnareAction(PlayerbotAI* botAI) : CastRelieveSpellAction(botAI, "hammer of justice") {}
 };
 
 class CastSenseUndeadAction : public CastBuffSpellAction
@@ -286,6 +285,13 @@ public:
     CastTurnUndeadAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "turn evil") {}
 
     Value<Unit*>* GetTargetValue() override;
+};
+
+// Hand of Freedom on the bot itself: the paladin tables' Free row (CF.192)
+class CastHandOfFreedomAction : public CastBuffSpellAction
+{
+public:
+    CastHandOfFreedomAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "hand of freedom") {}
 };
 
 class CastHandOfFreedomOnPartyAction : public CastBuffSpellAction, public PartyMemberActionNameSupport

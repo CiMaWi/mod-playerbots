@@ -246,20 +246,6 @@ public:
     std::string const getName() override { return "being attacked"; }
 };
 
-class MediumThreatTrigger : public MyAttackerCountTrigger
-{
-public:
-    MediumThreatTrigger(PlayerbotAI* botAI) : MyAttackerCountTrigger(botAI, 2) {}
-    bool IsActive() override;
-};
-
-class LowTankThreatTrigger : public Trigger
-{
-public:
-    LowTankThreatTrigger(PlayerbotAI* botAI) : Trigger(botAI, "low tank threat") {}
-    bool IsActive() override;
-};
-
 class AoeTrigger : public AttackerCountTrigger
 {
 public:
@@ -430,25 +416,12 @@ public:
 class BoostTrigger : public BuffTrigger
 {
 public:
-    BoostTrigger(PlayerbotAI* botAI, std::string const spell, float balance = 50.f)
-        : BuffTrigger(botAI, spell, 1), balance(balance) {}
+    BoostTrigger(PlayerbotAI* botAI, std::string const spell) : BuffTrigger(botAI, spell, 1) {}
 
     bool IsActive() override;
 
-protected:
-    float balance;
-};
-
-class GenericBoostTrigger : public Trigger
-{
-public:
-    GenericBoostTrigger(PlayerbotAI* botAI, float balance = 50.f)
-        : Trigger(botAI, "generic boost", 1), balance(balance) {}
-
-    bool IsActive() override;
-
-protected:
-    float balance;
+private:
+    uint32 spellId = 0;  // the spell's id, looked up until the bot knows the spell
 };
 
 class HealerShouldAttackTrigger : public Trigger
@@ -524,6 +497,21 @@ public:
     std::string const getName() override { return spell + " on snare target"; }
 };
 
+// A relieve tool's trigger (CF14d, CF.151 (4)): due when `relieve target` has a unit for the tool. The row's name
+// stays the snare's (CF14c owns rows and tables)
+class RelieveTargetTrigger : public Trigger
+{
+public:
+    RelieveTargetTrigger(PlayerbotAI* botAI, std::string const spell) : Trigger(botAI, spell), spell(spell) {}
+
+    Value<Unit*>* GetTargetValue() override;
+    bool IsActive() override;
+    std::string const getName() override { return spell + " on snare target"; }
+
+protected:
+    std::string const spell;
+};
+
 class LowManaTrigger : public Trigger
 {
 public:
@@ -567,12 +555,23 @@ public:
     virtual bool IsActive() override;
 };
 
+// CF.306: the pet follows the bot's attack (PetRules::Orders); checked at most every 500 ms, so an order the core
+// refuses repeats at most twice a second
 class PetAttackTrigger : public Trigger
 {
 public:
-    PetAttackTrigger(PlayerbotAI* botAI) : Trigger(botAI, "pet attack") {}
+    PetAttackTrigger(PlayerbotAI* botAI) : Trigger(botAI, "pet should attack", 500) {}
 
     virtual bool IsActive() override;
+};
+
+// CF.307 (3): the pet's autocast rule's inputs (an able tank, the fight's held bit) differ from the pair last applied
+class PetAutocastTrigger : public Trigger
+{
+public:
+    PetAutocastTrigger(PlayerbotAI* botAI) : Trigger(botAI, "pet autocast", 1 * IN_MILLISECONDS) {}
+
+    bool IsActive() override;
 };
 
 class ItemCountTrigger : public Trigger
@@ -690,9 +689,6 @@ public:
     HasCcTargetTrigger(PlayerbotAI* botAI, std::string const name) : Trigger(botAI, name) {}
 
     bool IsActive() override;
-
-protected:
-    bool IsCcTargetFree(Unit* ccTarget, Unit* rtiCcTarget);
 };
 
 class NoMovementTrigger : public Trigger
@@ -735,22 +731,6 @@ public:
     bool IsActive() override;
 };
 
-class LossOfControlTrigger : public Trigger
-{
-public:
-    LossOfControlTrigger(PlayerbotAI* botAI) : Trigger(botAI, "loss of control", 1) {}
-
-    bool IsActive() override;
-};
-
-class FearCharmSleepTrigger : public Trigger
-{
-public:
-    FearCharmSleepTrigger(PlayerbotAI* botAI) : Trigger(botAI, "fear charm sleep", 1) {}
-
-    bool IsActive() override;
-};
-
 class FearSleepSapTrigger : public Trigger
 {
 public:
@@ -763,14 +743,6 @@ class PoisonDiseaseBleedTrigger : public Trigger
 {
 public:
     PoisonDiseaseBleedTrigger(PlayerbotAI* botAI) : Trigger(botAI, "poison disease bleed", 1) {}
-
-    bool IsActive() override;
-};
-
-class MovementImpairedTrigger : public Trigger
-{
-public:
-    MovementImpairedTrigger(PlayerbotAI* botAI) : Trigger(botAI, "movement impaired", 1) {}
 
     bool IsActive() override;
 };

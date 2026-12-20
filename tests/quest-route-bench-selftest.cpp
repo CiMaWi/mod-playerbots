@@ -12,6 +12,7 @@
 // over the given travel graph, as the planner job's.
 //   quest-route-bench-selftest <repo> <dbc> <graph> [--fixture <file> --states <file>] [--repeats N] [--seed S]
 //                              [--per-state <file>] [--switch <arm>]... [--tie <margin>] [--draw <margin>]...
+//                              [--firsts N]
 //                              [--bots N] [--groups N]
 // <graph> is a folder of graph update files (TravelGraphSql::Load). Without --fixture and --states: a generated gather,
 // node rows over the given graph's nodes and generated logs (the manifest's run). The checks: the fixture's serializer
@@ -35,7 +36,11 @@
 // compared, the whole routes compared for the first stop (NodeRoute::ComparedRoutes) as their worth at the common
 // time joined by ',', the taken one marked '*' ('-' for none). questing-3 QT36b: then tie (the route's tie word), and
 // for a state with a stop under way under_way, uw_share, key_first (word:node), key_per_min, key_tie and key_verdict
-// ('-' for a state without). --switch varies one rough figure of the route's price
+// ('-' for a state without). Planner-3 PV8: then routes (each compared route as word:node>next>next2:worth at the
+// common time:worth:minutes:worth per minute over its whole length:the same with the walk to the near work added when
+// the route visits no stop at its node, the taken one marked '*'), near_work (the first step's field choice with the
+// shortest walk as node:yards, '-' for none) and pv8 (the hand-in out-and-back's class, Pv8 below). --switch varies
+// one rough figure of the route's price
 // over the error it may have (Switch below; repeatable); with a switch the round 4 marks are printed, not checked.
 // --tie sets the tie's margin (NodeRoute::Ask::tieMargin), a share of the best (0.1 for 10 %; 0: the larger figure by
 // any margin), at the first stop's choice and the whole routes' comparison; it counts as a switch. Without it the
@@ -58,7 +63,9 @@
 // per minute shared and alone, the far route's place, the build time per member beside the single build's, and the
 // stays counted twice (one quest's kill objective in two needs of different members), and (WS3a) the elite and group
 // quests the party's fight strength lists and those it is offered with their missing members. It also checks that a
-// group of one is the bot's own route on every state
+// group of one is the bot's own route on every state. WS18c: it also prints the one rule's joins and stays on pairs by
+// the quests both hold (no shared objective, kills, items, both), on the same pairs with a danger entry at the shared
+// plan's first kill stop, and on groups by size
 
 #include <algorithm>
 #include <array>
@@ -883,9 +890,12 @@ bool FinishesFirst(Goals::RoutePlan const& plan, std::uint32_t quest)
     return false;
 }
 
+constexpr unsigned long MAX_FIRSTS = 20;  // planner-3 PV8, --firsts: the whole routes compared at most
+
 // questing-3 QT33: one arm of a rough figure. The price's own figures go through GoalRoute::Depth::rough (no bot sets
 // it); the respawns scale the fixture's spawns before the world is built; the walks scale every reached node's
 // seconds of each step's search (the at-hand reach, read from them as yards, too) and its bound
+
 struct Switches
 {
     GoalRoute::Depth depth{};
@@ -909,6 +919,18 @@ struct Switches
         else
             return false;
         names.push_back(name);
+        return true;
+    }
+
+    // Planner-3 PV8: the first stops whose whole routes are compared (NodeRoute::Ask::firstStops; the bot's
+    // FIRST_STOPS)
+    bool Firsts(std::string const& value)
+    {
+        unsigned long const firsts = std::strtoul(value.c_str(), nullptr, 10);
+        if (firsts < 1 || firsts > MAX_FIRSTS)
+            return false;
+        depth.firstStops = firsts;
+        names.push_back("firsts-" + value);
         return true;
     }
 
@@ -964,6 +986,26 @@ struct Switches
     }
 };
 
+// Planner-3 PV8: the hand-in out-and-back's yards and counts (Bench::Pv8)
+constexpr float PV8_FAR_YARDS = 300.0f;
+constexpr float PV8_NEAR_YARDS = 150.0f;
+
+struct Pv8Counts
+{
+    std::size_t states{0};
+    std::size_t capturedWrong{0};
+    std::size_t compared{0};
+    std::size_t handInFar{0};
+    std::size_t near150{0};
+    std::size_t near150Kept{0};
+    std::size_t near150KeptBack{0};
+    std::size_t near300{0};
+    std::size_t near300Kept{0};
+    std::size_t near300KeptBack{0};
+    std::size_t outsideChanged{0};
+    std::size_t outsideChangedBack{0};
+};
+
 // questing-3 QT33: the compared routes as the --per-state columns at_hand and compared
 std::string ComparedColumns(NodeRoute::ComparedRoutes const& compared)
 {
@@ -993,6 +1035,7 @@ struct Bench
     std::size_t routesWithStops{0};
     std::size_t routesWithFieldStops{0};
     std::vector<std::string> perState{};  // questing-3 QT27a: the --per-state lines
+    Pv8Counts pv8{};
     std::size_t round4Level4{0};
     std::size_t round4Goldshire{0};
     std::size_t round4Kobolds{0};
@@ -1108,6 +1151,129 @@ struct Bench
                 round4Goldshire, round4Level4, ROUND4_QUEST, round4Finished, round4Kobolds);
     }
 
+    // Planner-3 PV8: the hand-in out-and-back. The class: the first stop hands in a quest farther than PV8_FAR_YARDS
+    // while the step's nearest field choice lies within PV8_NEAR_YARDS (the exit's) or PV8_FAR_YARDS (the case's);
+    // both yards a graph walk at the bench's run speed. The candidate (PV9's): the compared route earning most per
+    // minute over its whole length, once as is and once with the walk to the near work added to a route with no stop
+    // at its node. Per class: the states whose taken route the candidate keeps; outside: those it changes
+    std::string Pv8(Goals::RoutePlan const& plan, NodeRoute::ComparedRoutes const& compared)
+    {
+        ++pv8.states;
+        pv8.capturedWrong += CapturedMatches(plan, compared) ? 0 : 1;
+        float const yardsPerMinute = QuestPlan::DEFAULT_RUN_SPEED * QuestFields::SECONDS_PER_MINUTE;
+        std::size_t taken = compared.routes.size();
+        std::size_t best = compared.routes.size();
+        std::size_t bestBack = compared.routes.size();
+        float bestRate = 0.0f;
+        float bestBackRate = 0.0f;
+        std::string routes;
+        char text[96];
+        for (std::size_t i = 0; i < compared.routes.size(); ++i)
+        {
+            NodeRoute::ComparedRoute const& route = compared.routes[i];
+            float const rate = route.minutes > 0.0f ? route.worth / route.minutes : 0.0f;
+            bool const leaves = compared.nearWork.node && std::find(route.nodes.begin(), route.nodes.end(),
+                                                                    compared.nearWork.node) == route.nodes.end();
+            float const backMinutes = route.minutes + (leaves ? compared.nearWork.minutes : 0.0f);
+            float const backRate = backMinutes > 0.0f ? route.worth / backMinutes : 0.0f;
+            taken = route.taken ? i : taken;
+            if (best == compared.routes.size() || rate > bestRate)
+            {
+                best = i;
+                bestRate = rate;
+            }
+            if (bestBack == compared.routes.size() || backRate > bestBackRate)
+            {
+                bestBack = i;
+                bestBackRate = backRate;
+            }
+            std::snprintf(text, sizeof(text), "%s%s:%u>%u>%u:%.4f:%.4f:%.2f:%.4f:%.4f%s", i ? "," : "",
+                          QuestOrderWordName(route.word), route.node, route.nodes.size() > 1 ? route.nodes[1] : 0,
+                          route.nodes.size() > 2 ? route.nodes[2] : 0, route.worthAtCommon, route.worth, route.minutes,
+                          rate, backRate, route.taken ? "*" : "");
+            routes += text;
+        }
+        std::string nearColumn = "-";
+        if (compared.nearWork.node)
+        {
+            std::snprintf(text, sizeof(text), "%u:%.0f", compared.nearWork.node,
+                          compared.nearWork.minutes * yardsPerMinute);
+            nearColumn = text;
+        }
+        bool const rated = compared.routes.size() > 1 && taken < compared.routes.size();
+        pv8.compared += rated ? 1 : 0;
+        QuestOrder const* const first = plan.orders.empty() ? nullptr : &plan.orders.front();
+        bool const handIn = first && first->word == QuestOrderWord::HandIn &&
+                            std::any_of(first->expected.begin(), first->expected.end(),
+                                        [](QuestOrderNeed const& need) { return need.objective == ORDER_HAND_IN; });
+        bool const farHandIn = handIn && first->walkMinutes * yardsPerMinute > PV8_FAR_YARDS;
+        float const nearYards = compared.nearWork.node ? compared.nearWork.minutes * yardsPerMinute : 0.0f;
+        bool const near150 = farHandIn && compared.nearWork.node && nearYards <= PV8_NEAR_YARDS;
+        bool const near300 = farHandIn && compared.nearWork.node && nearYards < PV8_FAR_YARDS;
+        pv8.handInFar += farHandIn ? 1 : 0;
+        pv8.near150 += near150 ? 1 : 0;
+        pv8.near300 += near300 ? 1 : 0;
+        if (rated)
+        {
+            // A route that earns as much per minute as the best keeps its place: only a larger rate changes it
+            NodeRoute::ComparedRoute const& kept = compared.routes[taken];
+            float const keptMinutes =
+                kept.minutes + (compared.nearWork.node && std::find(kept.nodes.begin(), kept.nodes.end(),
+                                                                    compared.nearWork.node) == kept.nodes.end()
+                                    ? compared.nearWork.minutes
+                                    : 0.0f);
+            bool const keeps = !(bestRate > (kept.minutes > 0.0f ? kept.worth / kept.minutes : 0.0f));
+            bool const keepsBack = !(bestBackRate > (keptMinutes > 0.0f ? kept.worth / keptMinutes : 0.0f));
+            pv8.near150Kept += near150 && keeps ? 1 : 0;
+            pv8.near150KeptBack += near150 && keepsBack ? 1 : 0;
+            pv8.near300Kept += near300 && keeps ? 1 : 0;
+            pv8.near300KeptBack += near300 && keepsBack ? 1 : 0;
+            bool const firstChanges = !keeps && compared.routes[best].node != kept.node;
+            bool const firstChangesBack = !keepsBack && compared.routes[bestBack].node != kept.node;
+            pv8.outsideChanged += !near300 && firstChanges ? 1 : 0;
+            pv8.outsideChangedBack += !near300 && firstChangesBack ? 1 : 0;
+        }
+        char const* const kind = near150 ? "near150" : near300 ? "near300" : farHandIn ? "farHandIn" : "-";
+        return (routes.empty() ? std::string("-") : routes) + "\t" + nearColumn + "\t" + kind;
+    }
+
+    // The plan's compared routes (Goals::RoutePlan::compared, the `compared` rows) are the meter's, when it compared
+    static bool CapturedMatches(Goals::RoutePlan const& plan, NodeRoute::ComparedRoutes const& compared)
+    {
+        if (compared.routes.size() < 2)
+            return plan.compared.empty();
+        if (plan.compared.size() != compared.routes.size())
+            return false;
+        for (std::size_t i = 0; i < compared.routes.size(); ++i)
+        {
+            NodeRoute::ComparedRoute const& route = compared.routes[i];
+            Goals::RouteCompared const& row = plan.compared[i];
+            if (row.node != route.node || row.taken != route.taken || row.worthAtCommon != route.worthAtCommon ||
+                row.minutes != route.minutes || row.next != (route.nodes.size() > 1 ? route.nodes[1] : 0))
+                return false;
+        }
+        return true;
+    }
+
+    void PrintPv8() const
+    {
+        std::printf(
+            "\npv8 (hand-in first farther than %.0f yd; near work = the step's nearest field choice, graph walk "
+            "at %.0f yd/s)\n",
+            PV8_FAR_YARDS, QuestPlan::DEFAULT_RUN_SPEED);
+        std::printf("  states %zu, with compared routes %zu; hand-in first far %zu\n", pv8.states, pv8.compared,
+                    pv8.handInFar);
+        std::printf(
+            "  near work within %.0f yd: %zu, the taken route best per minute in %zu (with the walk back: %zu)\n",
+            PV8_NEAR_YARDS, pv8.near150, pv8.near150Kept, pv8.near150KeptBack);
+        std::printf(
+            "  near work nearer than %.0f yd: %zu, the taken route best per minute in %zu (with the walk back: "
+            "%zu)\n",
+            PV8_FAR_YARDS, pv8.near300, pv8.near300Kept, pv8.near300KeptBack);
+        std::printf("  outside that class the candidate changes the first stop in %zu (with the walk back: %zu)\n",
+                    pv8.outsideChanged, pv8.outsideChangedBack);
+    }
+
     void Measure(State const& state)
     {
         Snapshot bot = state.bot;
@@ -1131,6 +1297,10 @@ struct Bench
                                              GoalRoute::PART_LIST,  GoalRoute::PART_OFFERS, GoalRoute::PART_CHOOSE};
         if (switches.depth.farPlaces)  // questing-3 QT3c: the far lane's part, timed only when far places are asked
             expected.emplace_back(GoalRoute::PART_FAR);
+        // Logic cost LG5: the count rows follow
+        for (char const* count :
+             {GoalRoute::PART_SEARCHES, GoalRoute::PART_EXPANDED, GoalRoute::PART_LISTED, GoalRoute::PART_HANDIN})
+            expected.emplace_back(count);
         ++timersChecked;
         timersWrong += names == expected ? 0 : 1;
         std::uint64_t needsMicros = 0;
@@ -1198,7 +1368,7 @@ struct Bench
         perState.push_back(head + PlanColumns(plainPlan) + "\t" + ComparedColumns(compared) + "\t" + tie + "\t" +
                            (state.underWay.node ? UnderWayColumns(bot, state.underWay, plainPlan, plain)
                                                 : std::string("-\t-\t-\t-\t-\t-")) +
-                           "\t" + farColumn);
+                           "\t" + farColumn + "\t" + Pv8(plainPlan, compared));
         Round4(bot, plainPlan);
         Draws(bot, plainPlan);
     }
@@ -1535,12 +1705,15 @@ struct Bench
 
     void Checks() const
     {
+        Check(pv8.capturedWrong == 0,
+              "the plan's compared routes are the meter's: " + std::to_string(pv8.capturedWrong) + " of " +
+                  std::to_string(pv8.states) + " differ");
         Check(plansChecked > 0 && plansDiffer == 0,
               "the plan is the same with and without a meter: " + std::to_string(plansDiffer) + " of " +
                   std::to_string(plansChecked) + " differ");
         Check(timersChecked > 0 && timersWrong == 0,
-              "a timer gets each of the six parts (seven with --far) once per build: " + std::to_string(timersWrong) +
-                  " wrong");
+              "a timer gets each of the six parts (seven with --far) and the four counts once per build: " +
+                  std::to_string(timersWrong) + " wrong");
         for (std::size_t size = 0; size < SIZE_COUNT; ++size)
         {
             Totals const& t = totals[size];
@@ -1601,6 +1774,90 @@ constexpr std::size_t GROUP_LEVEL_GAP = 4;       // WS.3, WS.28: about the yello
 constexpr std::uint64_t TWIN_GUID = 1ull << 40;  // added to a state's guid for its twin
 constexpr float TWIN_TOLERANCE = 0.001f;         // a twin below its own rate by more is below
 constexpr std::size_t TWIN_ROWS = 6;             // the twins below alone printed with their routes
+constexpr std::size_t TABLE_PAIRS = 60;          // WS18c: pairs built per overlap class, spread over those found
+constexpr std::size_t TABLE_GROUPS = 150;        // WS18c: cycling groups of the size table
+
+// groups-guilds WS18c: what two bots' open objectives of the quests both hold have in common
+enum class Overlap : std::uint8_t
+{
+    None,
+    Kills,
+    Items,
+    Both,
+    Count
+};
+constexpr std::size_t OVERLAPS = static_cast<std::size_t>(Overlap::Count);
+constexpr std::array<char const*, OVERLAPS> OVERLAP_NAMES = {"none", "kills", "items", "both"};
+
+// One row of the join and stay tables: the groups built, their members' figures, and the one rule's verdicts on them
+// at a tuning, each member asked once as the newcomer to the others (WS18c: read at several tunings for the sweep)
+struct Tally
+{
+    std::vector<std::vector<QuestGroupRules::Member>> built;
+    std::vector<float> ratios;  // shared over alone per member with a rate alone
+
+    struct Verdicts
+    {
+        std::size_t groups{0};
+        std::size_t members{0};
+        std::size_t joins{0};
+        std::size_t formed{0};  // groups with at least one such join
+        std::size_t stays{0};
+        std::size_t whole{0};  // groups in which every member stays
+    };
+
+    static double Percent(std::size_t part, std::size_t of)
+    {
+        return of ? 100.0 * static_cast<double>(part) / static_cast<double>(of) : 0.0;
+    }
+
+    Verdicts At(QuestGroupRules::Tuning const& tuning) const
+    {
+        Verdicts verdicts;
+        for (std::vector<QuestGroupRules::Member> const& group : built)
+        {
+            std::size_t joined = 0;
+            std::size_t stay = 0;
+            for (std::size_t m = 0; m < group.size(); ++m)
+            {
+                std::vector<QuestGroupRules::Member> others = group;
+                others.erase(others.begin() + static_cast<std::ptrdiff_t>(m));
+                stay += QuestGroupRules::Stays(group[m], tuning, group.size()) ? 1 : 0;
+                joined +=
+                    QuestGroupRules::Join(group[m], false, others, tuning) == QuestGroupRules::Answer::Join ? 1 : 0;
+            }
+            ++verdicts.groups;
+            verdicts.members += group.size();
+            verdicts.joins += joined;
+            verdicts.formed += joined ? 1 : 0;
+            verdicts.stays += stay;
+            verdicts.whole += stay == group.size() ? 1 : 0;
+        }
+        return verdicts;
+    }
+
+    double JoinPercent(QuestGroupRules::Tuning const& tuning) const
+    {
+        Verdicts const verdicts = At(tuning);
+        return Percent(verdicts.joins, verdicts.members);
+    }
+
+    std::string Text(QuestGroupRules::Tuning const& tuning) const
+    {
+        auto const [groups, members, joins, formed, stays, whole] = At(tuning);
+        std::vector<float> sorted = ratios;
+        std::sort(sorted.begin(), sorted.end());
+        auto const at = [&sorted](std::size_t quarter)
+        { return sorted.empty() ? 0.0 : static_cast<double>(sorted[(sorted.size() - 1) * quarter / 4]); };
+        char text[224];
+        std::snprintf(text, sizeof(text),
+                      "%3zu groups, joins %3zu/%3zu (%5.1f %%), form %5.1f %%, stay %5.1f %%, all stay %5.1f %%, "
+                      "shared/alone p25 %.2f p50 %.2f p75 %.2f",
+                      groups, joins, members, Percent(joins, members), Percent(formed, groups), Percent(stays, members),
+                      Percent(whole, groups), at(1), at(2), at(3));
+        return text;
+    }
+};
 
 struct GroupMemberData
 {
@@ -1653,6 +1910,13 @@ struct Groups
     std::vector<std::string> twinRows{};
     std::vector<std::string> rows{};
     std::vector<std::string> routes{};
+    // WS18c: the join and stay tables
+    std::array<std::size_t, OVERLAPS> pairsFound{};
+    std::array<Tally, OVERLAPS> pairsAll{};
+    std::array<Tally, OVERLAPS> pairsKill{};    // those whose shared plan has a kill stop, as they are
+    std::array<Tally, OVERLAPS> pairsDanger{};  // the same pairs with a danger entry at that stop's node
+    std::array<std::size_t, OVERLAPS> dangerWorked{};
+    std::array<Tally, GroupRoute::MAX_MEMBERS + 1> sizes{};
 
     std::uint32_t ZoneAt(std::uint32_t map, float x, float y, float z) const
     {
@@ -1712,8 +1976,8 @@ struct Groups
     }
 
     // Groups of one map, zone and side, by level: windows of 2, 3 and 4 distinct bots within the level gap
-    std::vector<std::vector<GroupMemberData const*>> Form(
-        std::vector<std::unique_ptr<GroupMemberData>> const& all) const
+    std::vector<std::vector<GroupMemberData const*>> Form(std::vector<std::unique_ptr<GroupMemberData>> const& all,
+                                                          std::size_t most) const
     {
         std::map<std::array<std::uint32_t, 3>, std::vector<GroupMemberData const*>> buckets;
         for (auto const& data : all)
@@ -1751,14 +2015,221 @@ struct Groups
             }
         }
         // spread over the buckets when there are more than asked for
-        if (groups.size() > limit)
+        if (groups.size() > most)
         {
             std::vector<std::vector<GroupMemberData const*>> spread;
-            for (std::size_t i = 0; i < limit; ++i)
-                spread.push_back(std::move(groups[i * groups.size() / limit]));
+            for (std::size_t i = 0; i < most; ++i)
+                spread.push_back(std::move(groups[i * groups.size() / most]));
             return spread;
         }
         return groups;
+    }
+
+    Overlap OverlapOf(GroupMemberData const& a, GroupMemberData const& b) const
+    {
+        auto const needs = [this](GroupMemberData const& one)
+        {
+            GoalRoute::Listing const listing = GoalRoute::ListingOf(one.bot, one.context, one.situation, depth);
+            return QuestFields::Needs(world.index, one.bot.quests, one.bot.team, listing.pricing,
+                                      GroupRoute::MAX_MEMBERS, listing.notWorked);
+        };
+        bool kills = false;
+        bool items = false;
+        std::vector<QuestFields::Need> const theirs = needs(b);
+        for (QuestFields::Need const& mine : needs(a))
+            for (QuestFields::Need const& other : theirs)
+            {
+                if (mine.quest != other.quest || mine.objective != other.objective || mine.kind != other.kind)
+                    continue;
+                if (mine.kind == QuestFields::NeedKind::Kill)
+                    kills = true;
+                else if (QuestFields::KilledOrUsed(mine.kind) || mine.kind == QuestFields::NeedKind::Explore)
+                    items = true;
+            }
+        if (kills && items)
+            return Overlap::Both;
+        return kills ? Overlap::Kills : items ? Overlap::Items : Overlap::None;
+    }
+
+    // A group built, into a row of the tables
+    static void Count(Tally& tally, std::vector<GroupMemberData const*> const& data, GroupRoute::Plan const& plan,
+                      std::vector<float> const& aloneRates)
+    {
+        std::vector<QuestGroupRules::Member> group;
+        for (std::size_t m = 0; m < data.size(); ++m)
+        {
+            GroupRoute::MemberRoute const& route = plan.members[m].route;
+            group.push_back(
+                {{route.worth, route.minutes, route.idle},
+                 {aloneRates[m], 1.0f},
+                 data[m]->bot.level,
+                 0,
+                 data[m]->bot.traits ? TraitRules::Unit(*data[m]->bot.traits, TraitRules::Trait::Sociability) : 0.0f,
+                 {}});
+            if (aloneRates[m] > 0.0f)
+                tally.ratios.push_back(MemberRate(route) / aloneRates[m]);
+        }
+        tally.built.push_back(std::move(group));
+    }
+
+    // WS18c: joins and stays by the pair's quest overlap, by a danger entry at a listed node and by group size
+    void Tables(std::vector<std::unique_ptr<GroupMemberData>> const& all)
+    {
+        using Pair = std::array<GroupMemberData const*, 2>;
+        std::array<std::vector<Pair>, OVERLAPS> found;
+        for (std::size_t i = 0; i < all.size(); ++i)
+            for (std::size_t j = i + 1; j < all.size(); ++j)
+            {
+                GroupMemberData const& a = *all[i];
+                GroupMemberData const& b = *all[j];
+                std::size_t const gap =
+                    a.bot.level > b.bot.level ? a.bot.level - b.bot.level : b.bot.level - a.bot.level;
+                if (!a.zone || a.bot.position.map == NORTHREND_MAP || a.bot.position.map != b.bot.position.map ||
+                    a.zone != b.zone || a.bot.team != b.bot.team || a.bot.bot == b.bot.bot || gap > GROUP_LEVEL_GAP)
+                    continue;
+                found[static_cast<std::size_t>(OverlapOf(a, b))].push_back({&a, &b});
+            }
+        for (std::size_t c = 0; c < OVERLAPS; ++c)
+        {
+            pairsFound[c] = found[c].size();
+            std::size_t const take = std::min(found[c].size(), TABLE_PAIRS);
+            for (std::size_t n = 0; n < take; ++n)
+            {
+                Pair const& pair = found[c][n * found[c].size() / take];
+                std::vector<GroupMemberData const*> const data{pair[0], pair[1]};
+                GroupRoute::Plan const plan = Together(data, 1).first;
+                if (plan.members.size() != 2)
+                    continue;
+                std::vector<float> const rates{pair[0]->aloneRate, pair[1]->aloneRate};
+                Count(pairsAll[c], data, plan, rates);
+
+                auto const kill = std::find_if(
+                    plan.route.orders.begin(), plan.route.orders.end(),
+                    [this, &pair](QuestOrder const& order)
+                    {
+                        return order.node &&
+                               std::any_of(
+                                   order.expected.begin(), order.expected.end(),
+                                   [this, &pair](QuestOrderNeed const& need)
+                                   { return GroupRoute::Detail::IsKill(world.index, need, pair[0]->bot.team); });
+                    });
+                if (kill == plan.route.orders.end())
+                    continue;
+                // above what either bot holds alone, read at the lower level
+                std::uint32_t above = 0;
+                for (GroupMemberData const* one : data)
+                {
+                    std::array<EliteQuest::Fighter, 1> const self{GoalRoute::FighterOf(one->bot)};
+                    above = std::max(above, EliteQuest::FightStrength(self).Ours() + 1);
+                }
+                DangerNode const entry{kill->node, above, std::min(pair[0]->bot.level, pair[1]->bot.level)};
+                std::array<GroupMemberData, 2> warned{*pair[0], *pair[1]};
+                std::vector<float> warnedRates;
+                bool usable = true;
+                for (GroupMemberData& one : warned)
+                {
+                    std::vector<DangerNode>& danger = one.situation.remembered.danger;
+                    std::erase_if(danger, [&entry](DangerNode const& old) { return old.node == entry.node; });
+                    danger.push_back(entry);
+                    GroupRoute::Plan const lone = Together({&one}, 1).first;
+                    usable = usable && lone.members.size() == 1;
+                    warnedRates.push_back(lone.members.size() == 1 ? MemberRate(lone.members.front().route) : 0.0f);
+                }
+                std::vector<GroupMemberData const*> const warnedData{&warned[0], &warned[1]};
+                GroupRoute::Plan const together = Together(warnedData, 1).first;
+                if (!usable || together.members.size() != 2)
+                    continue;
+                Count(pairsKill[c], data, plan, rates);
+                Count(pairsDanger[c], warnedData, together, warnedRates);
+                dangerWorked[c] += std::any_of(together.route.orders.begin(), together.route.orders.end(),
+                                               [&entry](QuestOrder const& order) { return order.node == entry.node; })
+                                       ? 1
+                                       : 0;
+            }
+        }
+        for (std::vector<GroupMemberData const*> const& group : Form(all, TABLE_GROUPS))
+        {
+            GroupRoute::Plan const plan = Together(group, 1).first;
+            if (plan.members.size() != group.size())
+                continue;
+            std::vector<float> rates;
+            for (GroupMemberData const* one : group)
+                rates.push_back(one->aloneRate);
+            Count(sizes[group.size()], group, plan, rates);
+        }
+    }
+
+    void PrintTables() const
+    {
+        QuestGroupRules::Tuning const tuning;
+        std::printf(
+            "groups: join and stay tables (default tuning: pair bonus %u %%, join step %u %%, fourth step %u %%; "
+            "joins: "
+            "each member asked as the newcomer to the others, %% of asks; form: groups with such a join)\n",
+            tuning.PairBonusPercent, tuning.JoinStepPercent, tuning.FourthStepPercent);
+        for (std::size_t c = 0; c < OVERLAPS; ++c)
+            std::printf("groups: pairs %-5s (%4zu found)  no danger added:  %s\n", OVERLAP_NAMES[c], pairsFound[c],
+                        pairsAll[c].Text(tuning).c_str());
+        for (std::size_t c = 0; c < OVERLAPS; ++c)
+        {
+            std::printf("groups: pairs %-5s with a kill stop, as is:       %s\n", OVERLAP_NAMES[c],
+                        pairsKill[c].Text(tuning).c_str());
+            std::printf("groups: pairs %-5s with a kill stop, danger there: %s; node worked by %zu\n", OVERLAP_NAMES[c],
+                        pairsDanger[c].Text(tuning).c_str(), dangerWorked[c]);
+        }
+        for (std::size_t size = 2; size < sizes.size(); ++size)
+            std::printf("groups: size %zu: %s\n", size, sizes[size].Text(tuning).c_str());
+
+        // WS18c: the sweep of the pair bonus and the fourth step at the default join step. The pick: the least pair
+        // bonus at which every pair with overlap, and every pair with a danger entry at its kill stop, joins in most
+        // asks (over half); the fourth step is read off the sizes
+        std::printf(
+            "groups: sweep, join %% of asks: pairs none kills items both | danger there none kills items both "
+            "| size 2 3 4\n");
+        std::optional<std::uint32_t> pick;
+        for (std::uint32_t const bonus : {0u, 5u, 10u, 15u, 20u, 25u, 30u})
+            for (std::uint32_t const fourth : {5u, 10u, 20u})
+            {
+                QuestGroupRules::Tuning swept = tuning;
+                swept.PairBonusPercent = bonus;
+                swept.FourthStepPercent = fourth;
+                std::string line =
+                    "groups: sweep bonus " + std::to_string(bonus) + " fourth " + std::to_string(fourth) + ":";
+                bool most = true;
+                char cell[16];
+                for (std::size_t c = 0; c < OVERLAPS; ++c)
+                {
+                    double const joins = pairsAll[c].JoinPercent(swept);
+                    most = most && (c == static_cast<std::size_t>(Overlap::None) || joins > 50.0);
+                    std::snprintf(cell, sizeof(cell), " %5.1f", joins);
+                    line += cell;
+                }
+                line += " |";
+                for (std::size_t c = 0; c < OVERLAPS; ++c)
+                {
+                    double const joins = pairsDanger[c].JoinPercent(swept);
+                    most = most && (pairsDanger[c].built.empty() || joins > 50.0);
+                    std::snprintf(cell, sizeof(cell), " %5.1f", joins);
+                    line += cell;
+                }
+                line += " |";
+                for (std::size_t size = 2; size < sizes.size(); ++size)
+                {
+                    std::snprintf(cell, sizeof(cell), " %5.1f", sizes[size].JoinPercent(swept));
+                    line += cell;
+                }
+                std::printf("%s%s\n", line.c_str(), most ? " (overlap and danger join in most)" : "");
+                if (most && !pick)
+                    pick = bonus;
+            }
+        if (pick)
+            std::printf(
+                "groups: pick: PairBonusPercent %u, the least at which pairs with overlap or danger join in most "
+                "asks\n",
+                *pick);
+        else
+            std::printf(
+                "groups: pick: no pair bonus of the sweep makes pairs with overlap or danger join in most asks\n");
     }
 
     void Doubled(GroupRoute::Plan const& plan)
@@ -1888,7 +2359,8 @@ struct Groups
             data->routeRate = RouteRate(alones.back());
         }
         Twins(states, all, alones);
-        for (std::vector<GroupMemberData const*> const& group : Form(all))
+        Tables(all);
+        for (std::vector<GroupMemberData const*> const& group : Form(all, limit))
         {
             auto const [plan, micros] = Together(group);
             if (plan.members.size() != group.size())
@@ -1944,13 +2416,14 @@ struct Groups
                               group[m]->routeRate, share.shares.size());
                 rows.push_back(text);
                 rows.push_back("    stops " + StopsText(share.route) + "; alone " + PlanColumns(alone));
-                verdicts.push_back({{share.route.worth, share.route.minutes},
+                verdicts.push_back({{share.route.worth, share.route.minutes, share.route.idle},
                                     {own, 1.0f},
                                     group[m]->bot.level,
                                     0,
                                     group[m]->bot.traits
                                         ? TraitRules::Unit(*group[m]->bot.traits, TraitRules::Trait::Sociability)
-                                        : 0.0f});
+                                        : 0.0f,
+                                    {}});
             }
             Verdicts(verdicts);
             std::snprintf(text, sizeof(text),
@@ -1971,7 +2444,7 @@ struct Groups
         {
             std::vector<QuestGroupRules::Member> others = group;
             others.erase(others.begin() + static_cast<std::ptrdiff_t>(m));
-            bool const stays = QuestGroupRules::Stays(group[m], tuning);
+            bool const stays = QuestGroupRules::Stays(group[m], tuning, group.size());
             QuestGroupRules::Answer const answer = QuestGroupRules::Join(group[m], false, others, tuning);
             stay += stays ? 1 : 0;
             join += answer == QuestGroupRules::Answer::Join ? 1 : 0;
@@ -2023,6 +2496,7 @@ struct Groups
             twinAlone / std::max(1.0, 2.0 * twinStates));
         for (std::string const& line : twinRows)
             std::printf("%s\n", line.c_str());
+        PrintTables();
     }
 
     void Checks() const
@@ -2081,6 +2555,11 @@ int main(int argc, char** argv)
         else if (option == "--bound" && !switches.Bound(argv[i + 1]))
         {
             std::printf("quest-route-bench-selftest: --bound wants minutes above 0\n");
+            return 2;
+        }
+        else if (option == "--firsts" && !switches.Firsts(argv[i + 1]))
+        {
+            std::printf("quest-route-bench-selftest: --firsts wants 1 to %lu first stops\n", MAX_FIRSTS);
             return 2;
         }
         else if (option == "--tie" && !switches.Tie(argv[i + 1]))
@@ -2244,6 +2723,7 @@ int main(int argc, char** argv)
     bench.PrintUnderWay();
     bench.PrintFar();
     bench.PrintDraws();
+    bench.PrintPv8();
     bench.Checks();
     if (groupLimit)
     {
@@ -2259,7 +2739,7 @@ int main(int argc, char** argv)
         std::ofstream out(perStatePath, std::ios::binary);
         out << "bot\tlevel\theld\tsize\tus_mean\tus_worst\tstops\tworth\tminutes\troute_per_min\tfirst_per_min\tfirst_"
                "node\torders\tat_hand\tcompared\ttie\tunder_way\tuw_share\t"
-               "key_first\tkey_per_min\tkey_tie\tkey_verdict\tfar\n";
+               "key_first\tkey_per_min\tkey_tie\tkey_verdict\tfar\troutes\tnear_work\tpv8\n";
         for (std::string const& line : bench.perState)
             out << line << '\n';
         Check(static_cast<bool>(out), "the per-state lines are written to " + perStatePath.string());

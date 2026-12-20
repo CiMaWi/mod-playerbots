@@ -29,7 +29,18 @@ namespace ErrandHarness
 {
 constexpr uint32_t MAP = 0;
 constexpr float RUN_YARDS_PER_SECOND = 7.0f;
-constexpr uint32_t BAND_LEVEL = 25;   // band 1: r 20, t 10, e 100
+constexpr uint32_t BAND_LEVEL = 25;  // band 1: r 20, t 10, e 100 (CaseBand)
+// The e the hand-made cases were written for: the band estimates before economy EC4 set the worlds' measure (80, 260)
+// for the first two bands. The cases prove the errand rules at these rates; what the measured rates shift is
+// RateShiftHarness.h's print
+constexpr std::array<uint32_t, LEVEL_BAND_COUNT> CASE_EARN = {30, 100, 250, 500, 1000};
+
+inline SlotBand CaseBand(uint32_t level)
+{
+    SlotBand band = DEFAULT_SLOT_BANDS[LevelBand(level)];
+    band.EarnCopperPerMinute = CASE_EARN[LevelBand(level)];
+    return band;
+}
 constexpr uint32_t REPAIR_HUB = 101;  // a vendor that repairs, in the hub
 constexpr uint32_t PLAIN_VENDOR = 102;
 constexpr uint32_t ROAD_VENDOR = 103;
@@ -81,7 +92,7 @@ inline ErrandSnapshot Bot(uint32_t freeSlots, uint32_t sellableSlots)
     ErrandSnapshot snapshot;
     snapshot.Level = BAND_LEVEL;
     snapshot.Money = FLUSH;
-    snapshot.Rates = CurrentRates(SlotMeasure{}, DEFAULT_SLOT_BANDS[LevelBand(BAND_LEVEL)]);
+    snapshot.Rates = CurrentRates(SlotMeasure{}, CaseBand(BAND_LEVEL));
     snapshot.BagHorizonHours = DEFAULT_SLOT_BANDS[LevelBand(BAND_LEVEL)].BagHorizonHours;
     snapshot.FreeSlots = freeSlots;
     snapshot.SellableSlots = sellableSlots;
@@ -330,7 +341,7 @@ inline void TwoAtOneStop(std::vector<Check>& checks)
 {
     ErrandSnapshot bot = Bot(6, 3);
     bot.Level = 45;  // band 2: r 25, t 8, e 250
-    bot.Rates = CurrentRates(SlotMeasure{}, DEFAULT_SLOT_BANDS[LevelBand(bot.Level)]);
+    bot.Rates = CurrentRates(SlotMeasure{}, CaseBand(bot.Level));
     bot.Stops = {{REPAIR_HUB, At(150.0f, 0.0f), SERVICE_VENDOR | SERVICE_REPAIR}};
     std::vector<ErrandOffer> const sale = CollectOffers(bot, TravelProviders());
     float const saleWorth = sale.empty() ? 0.0f : sale[0].WorthCopper;
@@ -413,7 +424,7 @@ inline void SaleRuleKept(std::vector<Check>& checks)
                 {
                     ErrandSnapshot bot = Bot(free, sellable);
                     bot.Level = level;
-                    bot.Rates = CurrentRates(SlotMeasure{}, DEFAULT_SLOT_BANDS[LevelBand(level)]);
+                    bot.Rates = CurrentRates(SlotMeasure{}, CaseBand(level));
                     bot.Stops = {{PLAIN_VENDOR, At(yards, 0.0f), SERVICE_VENDOR}};
                     TripInput in;
                     in.Rates = bot.Rates;
@@ -453,7 +464,7 @@ inline void GreyOnlyNoTrip(std::vector<Check>& checks)
             {
                 ErrandSnapshot grey = Bot(free, greyOnly);
                 grey.Level = level;
-                grey.Rates = CurrentRates(SlotMeasure{}, DEFAULT_SLOT_BANDS[LevelBand(level)]);
+                grey.Rates = CurrentRates(SlotMeasure{}, CaseBand(level));
                 grey.Stops = {{PLAIN_VENDOR, At(yards, 0.0f), SERVICE_VENDOR}};
                 greyTrips += Plan(grey, Request(grey)).Stops.empty() ? 0 : 1;
 
@@ -504,7 +515,7 @@ inline void ErrandEnds(std::vector<Check>& checks)
         ErrandEndWord(stuckLateRow));
     // NQ8 review: a sale at hand opened no trip; it records errand_run but its 6.4 s (the live run) do not become t.
     // With full bags the bot then still sells at 20 yd (its walk and visit) and at 300 yd (a trip of its own)
-    SlotBand const& band = DEFAULT_SLOT_BANDS[LevelBand(BAND_LEVEL)];
+    SlotBand const band = CaseBand(BAND_LEVEL);
     ErrandSnapshot handIn = Bot(6, 5);
     handIn.Stops = {{PLAIN_VENDOR, At(10.0f, 0.0f), SERVICE_VENDOR}};
     TripPlan const atHand = Plan(handIn, Request(handIn));
@@ -891,6 +902,68 @@ inline void OrderlinessScenarios(std::vector<Check>& checks)
         PlanHasKind(Plan(tidyBot, Request(tidyBot), TripProviders()), ErrandKind::BankWithdraw) &&
             !PlanHasKind(Plan(messyBot, Request(messyBot), TripProviders()), ErrandKind::BankWithdraw),
         "weights 1.5 / 0.5");
+}
+
+// A deposit is priced by kept stacks (a stack of 20 is one slot) and after the trip's sale (PT6)
+inline std::string DepositPrices(ErrandSnapshot const& bot, float bankYards)
+{
+    float worth = 0.0f;
+    for (ErrandOffer const& offer : CollectOffers(bot, TripProviders()))
+        if (offer.Kind == ErrandKind::BankDeposit)
+            worth = offer.WorthCopper;
+    float const walk = bankYards / RUN_YARDS_PER_SECOND / 60.0f;
+    return " deposit worth " + std::to_string(static_cast<int>(worth)) + " c, round trip " +
+           std::to_string(static_cast<int>(RoundTripCost(bot.Rates, walk))) + " c, detour " +
+           std::to_string(static_cast<int>(DetourCost(bot.Rates, walk, true))) + " c";
+}
+
+inline void DepositByStacks(std::vector<Check>& checks)
+{
+    std::vector<BankMail::KeptEntry> kept(3);
+    kept[0].count = 20;
+    kept[0].dueLevel = 20;
+    kept[1].count = 5;
+    kept[1].dueLevel = 20;
+    kept[1].blocked = true;
+    kept[2].count = 9;
+    kept[2].dueLevel = 5;
+    uint32_t const stacks = BankMail::DepositStacks(kept, 10);
+    Add(checks, "deposit: a stack of 20 is one slot (a blocked and a not yet due stack are none)", stacks == 1,
+        "stacks " + std::to_string(stacks));
+
+    float const FAR_BANK = 1500.0f;
+    ErrandSnapshot full = GovernedBot(0, 8);
+    full.BankDepositSlots = 3;
+    WithServices(full, {{HUB_VENDOR, At(150.0f, 0.0f), SERVICE_VENDOR}},
+                 {{BANKER_ID, At(FAR_BANK, 0.0f), SERVICE_BANKER}});
+    TripPlan const fullPlan = Plan(full, Request(full), TripProviders());
+    Add(checks, "deposit: a full bot with a sale near by and a bank far off sells and opens no bank stop",
+        PlanHasKind(fullPlan, ErrandKind::Sell) && !PlanHasKind(fullPlan, ErrandKind::BankDeposit),
+        Describe(fullPlan) + DepositPrices(full, FAR_BANK));
+
+    ErrandSnapshot nothing = GovernedBot(0, 0);
+    nothing.BankDepositSlots = 12;
+    WithServices(nothing, {}, {{BANKER_ID, At(FAR_BANK, 0.0f), SERVICE_BANKER}});
+    TripPlan const nothingPlan = Plan(nothing, Request(nothing), TripProviders());
+    bool opened = false;
+    for (TripStop const& stop : nothingPlan.Stops)
+        opened = opened || (!stop.OnRoute && HasErrand(stop, ErrandKind::BankDeposit));
+    Add(checks, "deposit: nothing to sell and many kept stacks still opens a bank stop", opened,
+        Describe(nothingPlan) + DepositPrices(nothing, FAR_BANK));
+
+    ErrandSnapshot beside = GovernedBot(0, 8);
+    beside.BankDepositSlots = 3;
+    WithServices(beside, {{HUB_VENDOR, At(380.0f, 0.0f), SERVICE_VENDOR}},
+                 {{BANKER_ID, At(400.0f, 0.0f), SERVICE_BANKER}});
+    TripStop city;
+    city.Place = beside.Stops[0].Place;
+    city.Services = beside.Stops[0].Services;
+    city.Id = HUB_VENDOR;
+    TripPlan const besidePlan = Plan(beside, Request(beside, {city}), TripProviders());
+    Add(checks, "deposit: a bank beside the stop a full bot makes anyway still takes the deposit",
+        besidePlan.Stops.size() == 1 && besidePlan.Stops[0].OnRoute &&
+            HasErrand(besidePlan.Stops[0], ErrandKind::BankDeposit) && besidePlan.Refused.empty(),
+        Describe(besidePlan));
 }
 
 // A due upgrade earns a trip to a banker when it beats the trip; a deposit joins a city stop and earns none
@@ -2263,6 +2336,27 @@ inline void CraftTrips(std::vector<Check>& checks)
     Add(checks, "craft: a cook that lights its own fire cooks at the route's stop without a fire", litJoins,
         Describe(lit));
 
+    // WPC.26: a craft without a station the planner ordered (a session's) opens a stop of its own where the bot
+    // stands, no walk; unordered it opens none (the control above); an ordered station craft still walks to its station
+    ErrandSnapshot session = plain;
+    session.Craft.Here = true;
+    session.Craft.Place = Request(session).Start;
+    TripPlan const here = Plan(session, Request(session), TripProviders());
+    bool const inPlace = here.Stops.size() == 1 && Yards(here.Stops[0].Place, Request(session).Start) < 1.0f &&
+                         here.Stops[0].DetourMinutes < 0.01f && HasErrand(here.Stops[0], ErrandKind::Craft) &&
+                         here.Refused.empty();
+    ErrandSnapshot orderedStation = bot;
+    orderedStation.Craft = {CRAFT_SPELL, CRAFT_FOCUS, 50000.0f};
+    orderedStation.Craft.Here = true;
+    orderedStation.Craft.Place = Request(orderedStation).Start;
+    TripPlan const walks = Plan(orderedStation, Request(orderedStation), TripProviders());
+    bool const toStation = walks.Stops.size() == 1 && walks.Stops[0].Id == STATION &&
+                           HasErrand(walks.Stops[0], ErrandKind::Craft) && walks.Refused.empty();
+    Add(checks,
+        "craft (WPC.26): an ordered craft without a station is done where the bot stands (no walk); an ordered station "
+        "craft still walks to the station",
+        inPlace && toStation, Describe(here) + "; " + Describe(walks));
+
     ErrandSnapshot banked = GovernedBot(10, 0);
     banked.Craft = {CRAFT_SPELL, CRAFT_FOCUS, 50000.0f};
     banked.BankDepositSlots = 4;
@@ -2444,7 +2538,7 @@ inline ErrandSnapshot RoundThreeBot(bool profession)
 {
     ErrandSnapshot bot = Bot(11, 2);
     bot.Level = 3;
-    bot.Rates = CurrentRates(SlotMeasure{}, DEFAULT_SLOT_BANDS[LevelBand(bot.Level)]);
+    bot.Rates = CurrentRates(SlotMeasure{}, CaseBand(bot.Level));
     bot.BagHorizonHours = DEFAULT_SLOT_BANDS[LevelBand(bot.Level)].BagHorizonHours;
     bot.Training = {1, 1, true, ROGUE_SPELL};
     if (profession)
@@ -2589,6 +2683,7 @@ inline std::vector<Check> SyntheticChecks(uint64_t seed = DEFAULT_SEED)
     MailScenarios(checks);
     OrderlinessScenarios(checks);
     BankScenarios(checks);
+    DepositByStacks(checks);
     OrderScenario(checks);
     AuctionScenarios(checks);
     InvariantSearch(checks, seed, SEARCH_ITERATIONS);

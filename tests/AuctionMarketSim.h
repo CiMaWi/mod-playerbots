@@ -1124,12 +1124,15 @@ private:
         return AuctionRules::WithinRelistLimit(ask, StepsOf(bot, lot.item, now), _market.config);
     }
 
-    // BankRulesInput.cpp ReadAuction: away from the auctioneer a lot is stock while listing it is worth more than what
-    // a vendor pays; else it is the vendor's, as white gear always is (AuctionRules::IsWhiteGear)
+    // BankRulesInput.cpp ReadAuction: away from the auctioneer a lot is stock while it may be
+    // (AuctionRules::MayBeStock, the reference value as the table's: white gear never, a made good no vendor pays for
+    // when valued, consumables too) and listing it is worth more than what a vendor pays; else it is the vendor's. The
+    // goods carry no bonding: the market holds no bound goods
     bool Stock(Bot const& bot, Lot const& lot, std::int64_t now) const
     {
         Goods const& goods = GoodsOf(lot.item);
-        if (AuctionRules::IsWhiteGear(goods.classId, goods.quality, goods.inventoryType))
+        if (!AuctionRules::MayBeStock(goods.classId, goods.quality, goods.inventoryType, goods.sellPrice, 0,
+                                      goods.reference > 0))
             return false;
         AuctionRules::AskInput const in = AskOf(bot, lot, false, now);
         return StockWorthOf(bot, lot, in, now) > in.vendorPayout;
@@ -1423,7 +1426,8 @@ private:
         snapshot.level = static_cast<std::uint8_t>(WorldTravel::LEVEL_BAND_TOP[bot.band]);
         snapshot.money =
             static_cast<std::uint32_t>(std::min<std::uint64_t>(bot.money, std::numeric_limits<std::uint32_t>::max()));
-        Planner::Goals::Need const need = Planner::Goals::NeedFor(snapshot, Planner::Goals::Weights{}, bot.reserve);
+        Planner::Goals::Need const need = Planner::Goals::NeedFor(
+            snapshot, Planner::Goals::Weights{}, bot.reserve, Planner::Goals::BandEarnCopperPerMinute(snapshot.level));
         return {need.exchange, need.factor};
     }
 

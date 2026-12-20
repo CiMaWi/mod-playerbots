@@ -105,14 +105,27 @@ enum class Reason : std::uint8_t
     BagsFull,  // WPC9: no gather circuit, the bags are above the gather status's limit (value: percent used)
     Unarmed,   // WPC10: no creature stop, no weapon in the main hand (value: stops refused)
     NoRecipe,  // planner PN9: a craft visit made nothing, its spell is no recipe of the index
-    NotReady   // planner PN9: a craft visit made nothing, the core refused the cast (the debug line names the result)
+    NotReady,  // planner PN9: a craft visit made nothing, the core refused the cast (the debug line names the result)
+    WithinReach,       // WPC29d: a status's nodes and hides within reach, taken or not, by cause (WPC.26's counts)
+    Bought,            // WPC18: a disenchant of a green the bot bought at auction for its skill path
+    WithinReachByLine  // economy EC2b: WithinReach's status split by gathering line (above skill, no room, untaken)
 };
-constexpr std::size_t REASON_COUNT = 23;
+constexpr std::size_t REASON_COUNT = 26;
 constexpr std::array<std::string_view, REASON_COUNT> REASON_WORDS = {
-    "use_soon",   "held_recipe", "access",       "income",          "cheapest_point", "supply",
-    "on_the_way", "circuit",     "not_worth_it", "detour_too_long", "too_dangerous",  "no_source",
-    "no_station", "gold_short",  "locked",       "interest",        "trip",           "yield",
-    "sale",       "bags_full",   "unarmed",      "no_recipe",       "not_ready"};
+    "use_soon",       "held_recipe",
+    "access",         "income",
+    "cheapest_point", "supply",
+    "on_the_way",     "circuit",
+    "not_worth_it",   "detour_too_long",
+    "too_dangerous",  "no_source",
+    "no_station",     "gold_short",
+    "locked",         "interest",
+    "trip",           "yield",
+    "sale",           "bags_full",
+    "unarmed",        "no_recipe",
+    "not_ready",      "within_reach",
+    "bought",         "within_reach_by_line",
+};
 
 constexpr std::string_view ChoiceWord(Choice choice)
 {

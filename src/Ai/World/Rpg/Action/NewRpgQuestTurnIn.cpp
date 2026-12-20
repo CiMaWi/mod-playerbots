@@ -22,6 +22,7 @@
 #include "NewRpgBaseAction.h"
 #include "NewRpgHelpers.h"
 #include "NewRpgInfo.h"
+#include "NewRpgInternal.h"
 #include "NewRpgStatusEnd.h"
 #include "ObjectMgr.h"
 #include "PlannerService.h"
@@ -147,6 +148,13 @@ bool NewRpgDoQuestAction::DoCompletedQuest(NewRpgInfo::DoQuest& data)
         return false;
     Trace(bot, "place_tried", "look", yards, questId,
           {{"place", static_cast<float>(data.place)}, {"tried", static_cast<float>(data.tried.size() + 1)}});
+    // Planner PT5: the ender is away (dead or despawned, a respawn pending): no ender tried, no failure; the quest is
+    // held out of the picks until the respawn and the status ends by its word (the third time in a row is no_ender)
+    if (NewRpgInternal::NoteEnderAway(botAI, questId))
+    {
+        RpgStatus::End(botAI, StatusEnd::Outcome::TimedOut, {.word = "ender_away"});
+        return true;
+    }
     data.tried.push_back(data.place);
     LeavePlace(data);
     data.objectiveIdx = -1;  // the turn-in goes on at the next ender

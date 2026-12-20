@@ -1239,6 +1239,84 @@ void RidingFunded(UpkeepIndex const& index)
           "the rank shows BUY with a funded share below its price: not an errand; once funded whole it is");
 }
 
+// The riding reason (PV10): one word per class the trip start's riding row and the riding trainer's skip row carry
+void RidingReasons(UpkeepIndex const& index)
+{
+    std::cout << "Scenario: the riding reason word\n";
+    auto const number = [](RidingWhy const& why, std::string const& word) -> float
+    {
+        for (std::size_t i = 0; i < why.count; ++i)
+            if (word == why.numbers[i].first)
+                return why.numbers[i].second;
+        return -1.0f;
+    };
+    NeedList const at20 = ComputeNeeds(Bot(index, CLASS_WARRIOR, 20, 100 * GOLD, 20), index, Rates(20));
+    RidingWhy const due = RidingReason(at20);
+    Check(std::string(due.word) == "ride_due" && due.need && due.price == due.need->copper &&
+              number(due, "funded") == static_cast<float>(due.need->copper),
+          "a rank bought and funded whole: ride_due, value its price");
+
+    RidingWhy const young = RidingReason(ComputeNeeds(Bot(index, CLASS_WARRIOR, 10, 100 * GOLD, 10), index, Rates(10)));
+    Check(std::string(young.word) == "ride_not_eligible" && number(young, "req") == 20.0f,
+          "a bot below the rank's level: ride_not_eligible with the required level");
+
+    RidingWhy const rare =
+        RidingReason(ComputeNeeds(Bot(index, CLASS_WARRIOR, 20, 200 * GOLD, 20), index, Rates(20, 3.0f)));
+    Check(std::string(rare.word) == "ride_not_wanted" && number(rare, "worth") < static_cast<float>(rare.price),
+          "a bot that rarely travels: ride_not_wanted, its worth below the price");
+
+    NeedList const poor = ComputeNeeds(Bot(index, CLASS_WARRIOR, 20, 2 * GOLD, 20), index, Rates(20));
+    RidingWhy const short2 = RidingReason(poor);
+    Check(std::string(short2.word) == "ride_unaffordable" && number(short2, "gold") == static_cast<float>(2 * GOLD),
+          "a wanted rank the gold does not pay: ride_unaffordable");
+
+    Check(std::string(RidingReason(NeedList{}).word) == "ride_had", "no rank left to buy: ride_had");
+
+    // H1's shape: the list kept from a trip whose plan did not fund riding reads it unfunded, while a plain Fund of
+    // the same list (the start's own) pays it whole
+    NeedList stale = at20;
+    ApplyTripFunds(stale, TripFunds{});
+    RidingWhy const kept = RidingReason(stale);
+    Check(std::string(kept.word) == "ride_unfunded" && kept.plain >= kept.price && number(kept, "funded") == 0.0f,
+          "a list funded by another trip's plan: ride_unfunded, its plain funding pays the rank whole");
+    NeedList planned = at20;
+    ApplyTripFunds(planned, PlanFunds(at20));
+    Check(std::string(RidingReason(planned).word) == "ride_due", "the trip's own plan funds it: ride_due");
+
+    // A mutant one copper short is unfunded, the whole price due
+    NeedList oneShort = at20;
+    for (Need& need : oneShort.needs)
+        if (need.kind == UpkeepKind::Riding)
+            need.funded = need.copper - 1;
+    Check(std::string(RidingReason(oneShort).word) == "ride_unfunded", "one copper short of the price: ride_unfunded");
+
+    // A spendthrift's rank bought against the scaled reserve, short after the needs before it: unfunded, and a plain
+    // Fund pays it no more (the gold really went to the needs first)
+    RidingWhy spent;
+    NeedList spentList;  // the list spent's pointers read
+    for (std::uint64_t copper = 0; copper <= 300 * GOLD && !spent.need; copper += 50)
+    {
+        Snapshot bot = Bot(index, CLASS_WARRIOR, 40, static_cast<std::uint32_t>(copper), 40, {SPELL_APPRENTICE});
+        bot.traits = Traits(TraitRules::MIN_VALUE, 0, false);
+        SetStock(bot, UpkeepStock::Food, StockTarget(bot, NeedRates{}, UpkeepStock::Food) / 2);
+        spentList = ComputeNeeds(bot, index, Rates(40, 50.0f));
+        RidingWhy const why = RidingReason(spentList);
+        if (std::string(why.word) == "ride_unfunded")
+            spent = why;
+    }
+    Check(spent.need && spent.plain < spent.price && spent.before > 0,
+          "funded short by the needs before it: ride_unfunded, a plain Fund pays it no more");
+
+    NeedList noTrainer = at20;
+    for (Need& need : noTrainer.needs)
+        if (need.kind == UpkeepKind::Riding)
+            need.trainer = 0;
+    Check(std::string(RidingReason(noTrainer).word) == "ride_no_trainer", "funded whole, no trainer: ride_no_trainer");
+    for (RankValue& value : noTrainer.ranks)
+        value.known = true;
+    Check(std::string(RidingReason(noTrainer).word) == "ride_mount", "the rank known, the mount left: ride_mount");
+}
+
 // Weapon skills (WU15a): a weapon the bot carries whose skill it lacks and its class may learn, at the weapon master
 void WeaponMasters()
 {
@@ -1349,11 +1427,13 @@ void ProfessionNeeds()
                               TrainerKind::Tradeskill,
                               0,
                               {Spell(MINING_APPRENTICE, 10, 5), Spell(MINING_JOURNEYMAN, 100, 10)}});
-    input.trainers.push_back(
-        {TRAINER_SMITH,
-         TrainerKind::Tradeskill,
-         0,
-         {Spell(SMITH_APPRENTICE, 5 * GOLD, 5), Spell(SMITH_JOURNEYMAN, 500, 10), Spell(SMITH_RECIPE, 300, 5)}});
+    TrainerSpell smithRecipe = Spell(SMITH_RECIPE, 300, 5);
+    smithRecipe.reqSkillLine = 164;  // blacksmithing: the row asks skill 75 of its learner (WPC27)
+    smithRecipe.reqSkillRank = 75;
+    input.trainers.push_back({TRAINER_SMITH,
+                              TrainerKind::Tradeskill,
+                              0,
+                              {Spell(SMITH_APPRENTICE, 5 * GOLD, 5), Spell(SMITH_JOURNEYMAN, 500, 10), smithRecipe}});
     TrainerSpell cookingSold = Spell(COOKING_SOLD, 100, 0);
     cookingSold.teaches[0] = COOKING_APPRENTICE;
     input.trainers.push_back({TRAINER_COOK, TrainerKind::Tradeskill, 0, {cookingSold}});
@@ -1624,6 +1704,18 @@ void ProfessionNeeds()
     Check(firstRecipe < pathList.needs.size() && recipesLast && Find(pathList, NeedOrder::Profession) &&
               NeedOrder::Profession > NeedOrder::Training && NeedOrder::Profession > NeedOrder::Riding,
           "the path's recipes are the last needs, after every learn, rank and tool (WR4a's order)");
+    // The trainer's row asks skill 75: a bot holding the line below it has no due recipe need (WPC27)
+    Snapshot low = crafter;
+    for (Planner::Skill& entry : low.skills)
+        if (entry.id == SMITHING)
+            entry.value = 70;
+    Need const* lowRecipe = nullptr;
+    for (Need const& candidate : ComputeNeeds(low, index, past).needs)
+        if (candidate.step == ProfessionStep::Recipe && candidate.item == SMITH_RECIPE)
+            lowRecipe = &candidate;
+    Check(lowRecipe && lowRecipe->trainer == TRAINER_SMITH && !lowRecipe->due && !ProfessionErrandDue(*lowRecipe) &&
+              index.TradeskillRank(SMITH_RECIPE) == 75 && index.TradeskillRank(1) == 0,
+          "a path recipe whose trainer row asks more skill than the bot holds is not due (WPC27)");
     Snapshot knows = crafter;
     knows.knownRecipes = {SMITH_RECIPE};
     NeedList const knownList = ComputeNeeds(knows, index, past);
@@ -2679,7 +2771,8 @@ void GroupProvisions(UpkeepIndex const& index)
               ProvisionAmount(UpkeepStock::Water, CLASS_MAGE) == 0,
           "the grouped amount: 40 of each kind the class uses, none for a mage");
 
-    std::vector<ProvisionLine> const alone = PlanProvisions(bot(CLASS_WARRIOR, 20, false, 10 * GOLD, 0, 0), food, water);
+    std::vector<ProvisionLine> const alone =
+        PlanProvisions(bot(CLASS_WARRIOR, 20, false, 10 * GOLD, 0, 0), food, water);
     show("warrior 20 alone, empty bags", alone);
     Check(alone.empty(), "alone: nothing is bought at a vendor in passing");
 
@@ -2687,7 +2780,8 @@ void GroupProvisions(UpkeepIndex const& index)
     fighting.inCombat = true;
     Check(PlanProvisions(fighting, food, water).empty(), "in combat: nothing is bought");
 
-    std::vector<ProvisionLine> const warrior = PlanProvisions(bot(CLASS_WARRIOR, 20, true, 10 * GOLD, 0, 0), food, water);
+    std::vector<ProvisionLine> const warrior =
+        PlanProvisions(bot(CLASS_WARRIOR, 20, true, 10 * GOLD, 0, 0), food, water);
     show("warrior 20 grouped, empty bags", warrior);
     ProvisionLine const* warriorFood = LineOf(warrior, UpkeepStock::Food);
     Check(warriorFood && warriorFood->offer && warriorFood->offer->item == ITEM_GOOD_BREAD && warriorFood->lots == 40 &&
@@ -2713,7 +2807,8 @@ void GroupProvisions(UpkeepIndex const& index)
     Check(PlanProvisions(bot(CLASS_MAGE, 20, true, 10 * GOLD, 0, 0), food, water).empty(),
           "a grouped mage buys nothing: it conjures");
 
-    std::vector<ProvisionLine> const poor = PlanProvisions(bot(CLASS_PRIEST, 20, true, 30 * 200 + 50, 0, 0), food, water);
+    std::vector<ProvisionLine> const poor =
+        PlanProvisions(bot(CLASS_PRIEST, 20, true, 30 * 200 + 50, 0, 0), food, water);
     show("priest 20 grouped, empty bags, 60.50 silver", poor);
     ProvisionLine const* poorFood = LineOf(poor, UpkeepStock::Food);
     ProvisionLine const* poorWater = LineOf(poor, UpkeepStock::Water);
@@ -3018,6 +3113,7 @@ int main(int argc, char** argv)
     LearnSpellMount(index);
     WantNoFlip(index);
     RidingFunded(index);
+    RidingReasons(index);
     FrugalBuy(index);
     StaleBits(index);
     AmmoType(index);
