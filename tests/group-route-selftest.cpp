@@ -1868,8 +1868,8 @@ void ServiceAcross(World const& world, std::vector<Bot> bots, Gen& gen, std::siz
 // held stop's, else most members not away, the asker's at a tie); it lists no stop off that map before a far stop; a
 // member elsewhere is away by map with one far order to the group's stop; every member on the map has an order or the
 // plan ends the group (NoPlan); a split plan is its present members' plan; a roster on one map is never split.
-// WS20f3: invariant 3 reads "an order that seeks something" (GroupRoute::Detail::Seeks): a member on the map whose
-// share would seek nothing at any stop has none, and only where no stop of the plan seeks anything for it
+// WSL3g-fix: a member on the map whose share would seek nothing at any stop has the way to the group's stop
+// (GroupRoute::Detail::Along), so every member on the map has an order that seeks something while the group goes on
 struct MapCounts
 {
     std::size_t groups{0};
@@ -1881,8 +1881,7 @@ struct MapCounts
     std::size_t stopOff{0};    // a stop before the first far stop off the plan's map: a fault
     std::size_t shareOff{0};   // a member off the map whose share is not one far order to the group's stop: a fault
     std::size_t unordered{0};  // a member on the map without an order while the group goes on: a fault
-    std::size_t unhelped{0};   // WS20f3: a member on the map whose orders seek nothing: a fault
-    std::size_t emptied{0};    // WS20f3: members on the map with no order while the group goes on (nothing for them)
+    std::size_t unhelped{0};   // a member on the map whose orders seek nothing: a fault (WSL3g-fix)
     std::size_t unlike{0};     // a split plan other than its present members' plan: a fault
     std::string first;
 };
@@ -2014,23 +2013,8 @@ void MapsAcross(Gen& gen, std::size_t w, MapCounts& counts)
             std::none_of(share.route.orders.begin(), share.route.orders.end(), GroupRoute::Detail::Seeks))
             fault(counts.unhelped, roster + ": member " + std::to_string(m) + " on the map has " +
                                        std::to_string(share.route.orders.size()) + " orders that seek nothing");
-        if (!share.route.orders.empty() || ends)
-            continue;
-        // WS20f3: no order only where no stop seeks anything for it: no need of its own, no kill to help with, no
-        // service or far stop
-        bool const forIt = std::any_of(
-            plan.route.orders.begin(), plan.route.orders.end(),
-            [&world, m](QuestOrder const& order)
-            {
-                return order.stop != QuestStopKind::Quest ||
-                       std::any_of(
-                           order.expected.begin(), order.expected.end(), [&world, m](QuestOrderNeed const& need)
-                           { return (need.members & (1u << m)) || GroupRoute::Detail::IsKill(world.index, need, 0); });
-            });
-        if (forIt)
+        if (share.route.orders.empty() && !ends)
             fault(counts.unordered, roster + ": member " + std::to_string(m) + " on the map has no order");
-        else
-            ++counts.emptied;
     }
     if (ends != plan.route.orders.empty())
         fault(counts.unordered, roster + ": the plan ends the group " + std::to_string(ends) + " with " +
@@ -2223,9 +2207,8 @@ void GeneratedWorlds(std::uint32_t seed)
     Check(farKept == 0,
           "generated (WS18f): a group's plan keeps no far route beside its own (" + std::to_string(farKept) + " do)");
     std::printf(
-        "info: by map (WS20f): %zu rosters, %zu split (%zu with a route), %zu plans end the group, %zu "
-        "compared, %zu members with nothing to do or help on a going plan (WS20f3)\n",
-        byMap.groups, byMap.split, byMap.splitRouted, byMap.noPlan, byMap.compared, byMap.emptied);
+        "info: by map (WS20f): %zu rosters, %zu split (%zu with a route), %zu plans end the group, %zu compared\n",
+        byMap.groups, byMap.split, byMap.splitRouted, byMap.noPlan, byMap.compared);
     Check(
         byMap.mapOff == 0 && byMap.stopOff == 0 && byMap.split > WORLDS / 4 && byMap.splitRouted > 0,
         "generated (WS20f invariant 2): a plan is made for PlanMap's map, one share per member, and lists no stop off "
@@ -2238,10 +2221,10 @@ void GeneratedWorlds(std::uint32_t seed)
               std::to_string(byMap.shareOff) + " off" + (byMap.first.empty() ? "" : "; first: " + byMap.first));
     Check(byMap.unordered == 0 && byMap.noPlan > 0,
           "generated (WS20f invariant 3): every member on the plan's map has an order, or the plan ends the group "
-          "(NoPlan), or no stop seeks anything for it (WS20f3); " +
+          "(NoPlan); " +
               std::to_string(byMap.unordered) + " off" + (byMap.first.empty() ? "" : "; first: " + byMap.first));
     Check(byMap.unhelped == 0,
-          "generated (WS20f3): no member on the plan's map has a share that seeks nothing at any stop; " +
+          "generated (WSL3g-fix): no member on the plan's map has a share that seeks nothing at any stop; " +
               std::to_string(byMap.unhelped) + " off" + (byMap.first.empty() ? "" : "; first: " + byMap.first));
     Check(byMap.unlike == 0 && byMap.compared > 0,
           "generated (WS20f invariant 1): a split plan is the plan of its present members, figure for figure (" +
