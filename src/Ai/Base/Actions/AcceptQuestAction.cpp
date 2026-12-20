@@ -6,6 +6,7 @@
 
 #include "AcceptQuestAction.h"
 #include "Event.h"
+#include "EventLog.h"
 #include "NewRpgHelpers.h"
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
@@ -152,6 +153,8 @@ bool AcceptQuestShareAction::Execute(Event event)
     if (bot->CanAddQuest(qInfo, false))
     {
         bot->AddQuest(qInfo, master);
+        // WS20c (WS.81): AddQuest writes no QuestAccept row (the core's hook sits above it): a share take is a take
+        EventLog::Emit(bot, EventLog::EventType::QuestAccept, "share", qInfo->GetQuestId(), bot->GetQuestLevel(qInfo));
 
         if (bot->CanCompleteQuest(quest))
             bot->CompleteQuest(quest);
@@ -199,6 +202,7 @@ bool ConfirmQuestAction::Execute(Event event)
     if (bot->CanAddQuest(qInfo, false))
     {
         bot->AddQuest(qInfo, requester);
+        EventLog::Emit(bot, EventLog::EventType::QuestAccept, "share", qInfo->GetQuestId(), bot->GetQuestLevel(qInfo));
 
         if (bot->CanCompleteQuest(quest))
             bot->CompleteQuest(quest);

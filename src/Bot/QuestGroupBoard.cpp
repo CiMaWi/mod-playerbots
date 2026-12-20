@@ -419,8 +419,13 @@ std::vector<uint64> GiveShare(Player* holder, uint32 questId, uint64 named)
         if (why)
             WorldLog::Decision(member, WorldLogFormat::DecisionKind::Share, "refused", why, 0.0f, {}, questId);
         else
+        {
+            // WS20c (WS.81): the value is the receiver's yellow count, the one its log rule read
+            Planner::Goals::RoutePlan const* const applied =
+                botAI->planner.goals && botAI->planner.goals->plan ? &botAI->planner.goals->plan->route : nullptr;
             WorldLog::Decision(member, WorldLogFormat::DecisionKind::Share, "taken", guid == named ? "named" : "party",
-                               1.0f, {}, questId);
+                               applied ? static_cast<float>(applied->yellowTakes) : 0.0f, {}, questId);
+        }
     }
     LOG_INFO("playerbots", "Quest group: {} shared quest {} with {} members", holder->GetName(), questId,
              members.size());
@@ -979,6 +984,7 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
                             // Its own orders at every stop (or a help order), the group's figures otherwise
                             auto own = std::make_shared<Planner::Goals::RoutePlan>(plan.route);
                             own->orders = member.route.orders;
+                            own->yellowTakes = member.yellowTakes;  // WS20c: the log's accept and drop read its own
                             own->worth = member.route.worth;
                             for (size_t f = 0; f < own->farRoutes.size() && f < member.farShares.size(); ++f)
                             {

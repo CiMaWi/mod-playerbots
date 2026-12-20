@@ -105,6 +105,9 @@ struct MemberShare
     // the server includes this header since WS13a's group job)
     std::vector<MemberRoute> farShares;
     std::vector<SharedQuest> shares;  // the quests shared to it
+    // WS20c (WS.81): the member's own yellow takes (Listing::yellowTakes), which its copy of the group's route carries
+    // so the log's accept and drop read its count, not the group's (none)
+    std::uint32_t yellowTakes{0};
     // WS20f (WS.84): the member stands off the plan's map (Plan::map), away by map; its route is one far order, the
     // trip to the group's stop (Detail::FarShare), or none with no stop
     bool offMap{false};
@@ -608,17 +611,26 @@ inline Plan BuildOn(TravelGraph const& graph, NodeTargets const& targets, std::s
         GoalRoute::ListNeeds(listings[i], index, *members[i].bot, *members[i].situation, listedSize, ask.mapId, ask.x,
                              ask.y, ask.farPlaces, *meter);
     result.members.resize(count);
+    for (std::size_t i = 0; i < count; ++i)
+        result.members[i].yellowTakes = listings[i].yellowTakes;
     for (std::size_t i = 0; i < count && !alone; ++i)
     {
         Take::Facts const facts = GoalRoute::FactsOf(*members[i].bot, *members[i].situation, listings[i]);
         std::vector<SharedQuest>& shares = result.members[i].shares;
+        // WS20c (WS.81): a share is a take, the receiver's own log rule decides (the green rule of ListNeeds)
+        auto const green = [&members, &listings, i](QuestRecord const& quest)
+        {
+            return QuestLog::GreenBesideYellow(
+                QuestLog::GreenWork(quest, members[i].bot->level, QuestFields::WorkLeft(quest, {})),
+                listings[i].yellowTakes);
+        };
         for (std::size_t k = 0; k < count; ++k)
             for (QuestSlot const& slot : members[k].bot->quests)
             {
                 if (k == i)
                     break;
                 QuestRecord const* quest = slot.quest ? index.Find(slot.quest) : nullptr;
-                if (!quest || !(quest->flags & QuestFlag::SHAREABLE) || Take::May(*quest, facts) ||
+                if (!quest || !(quest->flags & QuestFlag::SHAREABLE) || Take::May(*quest, facts) || green(*quest) ||
                     std::any_of(shares.begin(), shares.end(),
                                 [quest](SharedQuest const& share) { return share.quest == quest->id; }))
                     continue;

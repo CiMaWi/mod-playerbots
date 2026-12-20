@@ -1383,6 +1383,43 @@ void ShareTakes()
     Check(old.members[1].shares.empty(), "share takes: without the shareable bit nothing is shared");
 }
 
+// WS20c (WS.81): a share is a take. Quest 100 is shareable, green for the receiver (level 20, quest level 15) and
+// held by member 1; the receiver's own yellow takes decide whether the share is listed: with three yellow quests
+// to take it is green beside yellow (QuestLog::GreenBesideYellow) and not shared, with two it is
+void ShareGreen()
+{
+    for (std::uint32_t yellow = 2; yellow <= 3; ++yellow)
+    {
+        World world;
+        for (std::uint32_t id = 1; id <= 4; ++id)
+        {
+            world.Node(id, 300.0f * static_cast<float>(id - 1));
+            if (id > 1)
+                world.Link(id - 1, id);
+        }
+        world.Spawn(2, FIRST_CREATURE, 8);
+        world.Npc(4, FIRST_NPC);
+        world.Quest(FIRST_QUEST, 2, {{FIRST_CREATURE, 4}}, FIRST_NPC, FIRST_NPC, QuestFlag::SHAREABLE);
+        for (std::uint32_t extra = 1; extra <= yellow; ++extra)
+            world.Quest(FIRST_QUEST + extra, 2, {{FIRST_CREATURE, 4}}, FIRST_NPC, FIRST_NPC);
+        Check(world.Plant(), "share green: the graph plants");
+        for (QuestRecord& record : world.index.quests)
+            record.level = record.id == FIRST_QUEST ? 15 : 20;
+        std::vector<Bot> bots = {MakeBot(world, 11, 20, 1, {Slot(FIRST_QUEST)}), MakeBot(world, 12, 20, 1, {})};
+        std::vector<GroupRoute::Member> const members = MembersOf(world, bots);
+        GroupRoute::Plan const plan = GroupRoute::Build(world.graph, *world.targets, members);
+        std::vector<GroupRoute::SharedQuest> const& shares = plan.members[1].shares;
+        std::string const count = std::to_string(yellow) + " yellow takes";
+        if (yellow >= 3)
+            Check(shares.empty(), "share green: a quest green beside the receiver's " + count + " is not shared");
+        else
+            Check(shares.size() == 1 && shares.front().quest == FIRST_QUEST,
+                  "share green: with " + count + " the green quest is shared");
+        Check(plan.members[1].yellowTakes == yellow,
+              "share green: the member's plan carries its own count (" + count + ")");
+    }
+}
+
 // --- Generated worlds
 
 struct Gen
@@ -2512,6 +2549,7 @@ int main(int argc, char** argv)
     FarStop();
     SlowestWalk();
     ShareTakes();
+    ShareGreen();
     EliteQuests();
     EliteReach();
     DangerMemory();
