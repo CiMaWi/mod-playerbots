@@ -963,23 +963,30 @@ public:
     SaleCrafter(std::shared_ptr<Recipes::RecipeIndex const> index, SkillPath::PathBot bot,
                 std::unordered_map<std::uint32_t, std::uint32_t> sell, AuctionRules::Fees fees, AuctionConfig config,
                 SkillPath::Fault fault = SkillPath::Fault::None,
-                std::unordered_map<std::uint32_t, std::uint32_t> stacks = {})
+                std::unordered_map<std::uint32_t, std::uint32_t> stacks = {}, bool buysInputs = false,
+                SaleInputs::Fault inputFault = SaleInputs::Fault::None)
         : _index(std::move(index)),
           _bot(std::move(bot)),
           _sell(std::move(sell)),
           _fees(fees),
           _config(config),
           _fault(fault),
-          _stacks(std::move(stacks))
+          _stacks(std::move(stacks)),
+          _buysInputs(buysInputs),
+          _inputFault(inputFault)
     {
+        if (_buysInputs)
+            for (Recipes::Recipe const& recipe : _index->Recipes())
+                if (recipe.effect == Recipes::Effect::Make && recipe.product && !recipe.reagents.empty() &&
+                    std::find(_bot.knownRecipes.begin(), _bot.knownRecipes.end(), recipe.spell) !=
+                        _bot.knownRecipes.end())
+                    _made.push_back(&recipe);
     }
 
     std::vector<MarketSim::Made> Casts(AuctionIndex::Snapshot const& snapshot,
                                        std::map<std::uint32_t, std::uint32_t>& spare) const override
     {
-        ::Market::View view{std::make_shared<AuctionIndex::Snapshot const>(snapshot), _fees, _config, {}};
-        if (!_stacks.empty())
-            view.lotOf = [this](std::uint32_t item) { return StackOf(item); };
+        ::Market::View const view = ViewOf(snapshot);
         SkillPath::PathWorld const world{
             *_index, {}, [this](std::uint32_t item) { return SellOf(item); }, {}, {}, _fault, {}, view, {}};
         std::vector<MarketSim::Made> made;
@@ -991,7 +998,90 @@ public:
         return made;
     }
 
+    // Economy EC40a: the inputs a crafter buys for each product it knows (SaleInputs::Decide): their prices the
+    // cheapest buyouts in the published offers, the proceeds EC19's (Weigher::SaleProceeds at those prices), and as the
+    // crafter's own answer to the asks its lots, its unlisted units with the products its held reagents make and its
+    // sales within the asks' window. Each input a line of its casts' units at its ratio's price, no worth beyond them
+    MarketSim::InputPlan Inputs(AuctionIndex::Snapshot const& snapshot, MarketSim::CrafterOwn const& own,
+                                std::uint64_t spendable) const override
+    {
+        MarketSim::InputPlan plan;
+        if (!_buysInputs)
+            return plan;
+        ::Market::View const view = ViewOf(snapshot);
+        SkillPath::PathWorld const world{
+            *_index, {}, [this](std::uint32_t item) { return SellOf(item); }, {}, {}, _fault, {}, view, {}};
+        SkillPath::Weigher const weigher(_bot, world);
+        auto const unitsOf = [](std::map<std::uint32_t, std::uint32_t> const* units, std::uint32_t item)
+        {
+            if (!units)
+                return 0u;
+            auto const found = units->find(item);
+            return found == units->end() ? 0u : found->second;
+        };
+        auto const priceOf = [&snapshot](std::uint32_t item)
+        {
+            AuctionIndex::ItemEntry const* entry = snapshot.Find(item);
+            return entry ? entry->offers.cheapestUnitBuyout : 0u;
+        };
+        std::uint64_t committed = 0;
+        for (Recipes::Recipe const* recipe : _made)
+        {
+            std::uint32_t const each = std::max<std::uint32_t>(recipe->productCount, 1);
+            std::uint32_t heldCasts = std::numeric_limits<std::uint32_t>::max();
+            double inputs = 0.0;
+            bool offered = true;
+            for (Recipes::ItemCount const& reagent : recipe->reagents)
+                if (reagent.count)
+                {
+                    heldCasts = std::min(heldCasts, unitsOf(own.reagents, reagent.item) / reagent.count);
+                    std::uint32_t const price = priceOf(reagent.item);
+                    offered = offered && price;
+                    inputs += static_cast<double>(price) * reagent.count;
+                }
+            if (heldCasts == std::numeric_limits<std::uint32_t>::max())
+                continue;
+            AuctionIndex::ItemEntry const* entry = snapshot.Find(recipe->product);
+            SaleInputs::Own const mine{unitsOf(&own.standing, recipe->product),
+                                       unitsOf(&own.stock, recipe->product) + heldCasts * each,
+                                       unitsOf(&own.sold, recipe->product)};
+            SaleInputs::Input in;
+            in.askedUnits = entry ? entry->unmet.units : 0;
+            in.openUnits = entry ? SaleInputs::OpenUnits(*entry, mine, _inputFault) : 0;
+            in.productsPerCast = each;
+            in.proceedsPerCast = weigher.SaleProceeds(*recipe, inputs);
+            in.inputsPerCast = offered ? inputs : 0.0;
+            in.spendable = spendable;
+            in.committed = committed;
+            SaleInputs::Choice const choice = SaleInputs::Decide(in, _inputFault);
+            plan.decisions.emplace_back(recipe->product, choice.reason);
+            if (choice.reason == SaleInputs::Reason::NoOffer)
+                for (Recipes::ItemCount const& reagent : recipe->reagents)
+                    if (reagent.count && !priceOf(reagent.item))
+                        plan.unoffered.push_back(reagent.item);
+            if (!choice.casts)
+                continue;
+            committed += choice.spendCap;
+            for (Recipes::ItemCount const& reagent : recipe->reagents)
+                if (reagent.count)
+                    plan.lines.push_back(
+                        {AuctionRules::LineOf(AuctionRules::LineOwner::Resale, reagent.item,
+                                              choice.casts * reagent.count,
+                                              SaleInputs::LimitEach(priceOf(reagent.item), choice), -1.0, 1.0f, 0),
+                         recipe->product});
+        }
+        return plan;
+    }
+
 private:
+    ::Market::View ViewOf(AuctionIndex::Snapshot const& snapshot) const
+    {
+        ::Market::View view{std::make_shared<AuctionIndex::Snapshot const>(snapshot), _fees, _config, {}};
+        if (!_stacks.empty())
+            view.lotOf = [this](std::uint32_t item) { return StackOf(item); };
+        return view;
+    }
+
     std::uint32_t StackOf(std::uint32_t item) const
     {
         auto const found = _stacks.find(item);
@@ -1011,6 +1101,9 @@ private:
     AuctionConfig _config;
     SkillPath::Fault _fault;
     std::unordered_map<std::uint32_t, std::uint32_t> _stacks;  // the stack of an item listed (EC19); none: the whole
+    bool _buysInputs{false};                                   // economy EC40a: Inputs answers
+    SaleInputs::Fault _inputFault{SaleInputs::Fault::None};
+    std::vector<Recipes::Recipe const*> _made;  // the known recipes that make a product from reagents
 };
 
 // A seller of a few bolts (`planted`) at the dear or the cheap price, flush buyers who use bolts, and a tailor who
@@ -1067,10 +1160,15 @@ constexpr std::uint32_t BAG_WORTH = 1500;       // [E] a buyer's worth of a bag
 constexpr std::uint32_t BAG_BUYERS = 10;        // [E] each wants one
 constexpr std::uint32_t PANTS_STANDING = 2000;  // [E] the unit buyout of the pants that stand unbought
 constexpr std::uint32_t ASK_BOLTS = 60;         // [E] the tailor's bolts: twenty bags
+// [E] economy EC40a's variant: a seller's lots of bolts and thread the tailor buys, at their unit buyouts
+constexpr std::uint32_t INPUT_LOTS = 20;
+constexpr std::uint32_t INPUT_LOT_UNITS = 5;
+constexpr std::uint32_t INPUT_BOLT = 120;
+constexpr std::uint32_t INPUT_THREAD = 10;
 constexpr double ASK_HOURS = 48.0;
 
 inline MarketSim::Market AskedBagMarket(std::shared_ptr<Recipes::RecipeIndex const> index, SkillPath::Fault fault,
-                                        std::uint32_t seed)
+                                        std::uint32_t seed, std::optional<SaleInputs::Fault> inputs = std::nullopt)
 {
     MarketSim::Market market;
     market.seed = seed;
@@ -1096,8 +1194,22 @@ inline MarketSim::Market AskedBagMarket(std::shared_ptr<Recipes::RecipeIndex con
         market.bots.push_back(bot);
     }
     MarketSim::BotSetup crafter = BotOf(MarketSim::BuyerType::Plain, PROFESSION_BAND, SELLER_MONEY, 0);
-    crafter.reagents[BOLT] = ASK_BOLTS;
-    crafter.reagents[THREAD] = ASK_BOLTS;
+    if (inputs)
+    {
+        // economy EC40a: the tailor holds nothing and buys bolts and thread from a seller's lots
+        crafter = BotOf(MarketSim::BuyerType::Plain, PROFESSION_BAND, FLUSH_MONEY, RESERVE);
+        crafter.buysInputs = true;
+        for (std::uint32_t lot = 0; lot < INPUT_LOTS; ++lot)
+        {
+            market.planted.push_back({0, {BOLT, INPUT_LOT_UNITS}, INPUT_LOT_UNITS * INPUT_BOLT, 48});
+            market.planted.push_back({0, {THREAD, INPUT_LOT_UNITS}, INPUT_LOT_UNITS * INPUT_THREAD, 48});
+        }
+    }
+    else
+    {
+        crafter.reagents[BOLT] = ASK_BOLTS;
+        crafter.reagents[THREAD] = ASK_BOLTS;
+    }
     market.bots.push_back(crafter);
     SkillPath::PathBot tailor;
     tailor.level = 20;
@@ -1109,7 +1221,79 @@ inline MarketSim::Market AskedBagMarket(std::shared_ptr<Recipes::RecipeIndex con
         sell[goods.item] = goods.sellPrice;
     market.crafts = std::make_shared<SaleCrafter>(
         std::move(index), tailor, sell, market.fees, market.config, fault,
-        std::unordered_map<std::uint32_t, std::uint32_t>{{LINEN_BAG, 1}, {LINEN_PANTS, 1}});
+        std::unordered_map<std::uint32_t, std::uint32_t>{{LINEN_BAG, 1}, {LINEN_PANTS, 1}}, inputs.has_value(),
+        inputs.value_or(SaleInputs::Fault::None));
+    return market;
+}
+
+// ---- economy EC40a: crafters buy inputs to make for sale (EC.13) ----
+// The invented markets with a product made of the material: every plain buyer uses it too (a use line), nobody lists
+// it, and SALE_CRAFTERS tailors who know its recipe (an invented one, added to the recipe index fixture by ProductDump)
+// start with a purse and nothing else, no income and no spending: what they buy and sell is all that moves their
+// gold. The sellers' material stream also brings what the product uses at the state's ratio, so a state stays what
+// it says with the product made. Every number [E]
+constexpr std::uint32_t SALE_PRODUCT = 3005;
+constexpr std::uint32_t SALE_SPELL = 3005001;
+constexpr std::uint32_t SALE_MATERIAL_UNITS = 2;  // material units a cast uses
+inline Good const SALE_GOOD = {{SALE_PRODUCT, 0, 1, 300, 1200, 5, 15}, 5, 5, 0.25, 1.5};
+constexpr std::uint32_t SALE_CRAFTERS = 2;
+
+// The recipe index fixture with the product's recipe: tailoring, SALE_MATERIAL_UNITS units of the material a cast, one
+// product. The dump's declared record count rises by one
+inline std::string ProductDump(std::string dump)
+{
+    std::size_t const at = dump.find("records ");
+    std::size_t const end = at == std::string::npos ? at : dump.find('\n', at);
+    if (at == std::string::npos || end == std::string::npos)
+        return dump;
+    std::string const count = std::to_string(std::stoul(dump.substr(at + 8, end - at - 8)) + 1);
+    dump.replace(at + 8, end - at - 8, count);
+    if (!dump.empty() && dump.back() != '\n')
+        dump += '\n';
+    return dump + "R\t197\t" + std::to_string(SALE_SPELL) + "\tInvented Product\t1\t25\t50\t0\t0\t1\t1\t" +
+           std::to_string(SALE_PRODUCT) + "\t1\t2000\t0\t" + std::to_string(MATERIAL) + ":" +
+           std::to_string(SALE_MATERIAL_UNITS) + "\t\t\t0\t0\t0\t0\t\t\t0\t0\t0\n";
+}
+
+// A state's market (not the fresh world) with the product, its buyers and SALE_CRAFTERS crafters; `buys` off is the
+// paired run: the crafters hold nothing to make and buy nothing, so the asks stay unbought
+inline MarketSim::Market SaleInputMarket(Params const& params, std::shared_ptr<Recipes::RecipeIndex const> index,
+                                         std::uint32_t seed, bool buys,
+                                         SaleInputs::Fault fault = SaleInputs::Fault::None)
+{
+    MarketSim::Market market = StateMarket(params, seed);
+    market.goods.push_back(SALE_GOOD.goods);
+    double demand = 0.0;
+    for (MarketSim::BotSetup& bot : market.bots)
+        if (bot.type == MarketSim::BuyerType::Plain && bot.band == BUYER_BAND)
+        {
+            bot.renewals.push_back(NeedOf(SALE_GOOD, SALE_GOOD.ratePerBuyer));
+            demand += SALE_GOOD.ratePerBuyer;
+        }
+    MarketSim::Band& band = market.bands[SELLER_BAND];
+    double const lots = SUPPLY_RATIOS[static_cast<std::size_t>(params.supply)] * demand * SALE_MATERIAL_UNITS /
+                        static_cast<double>(GOODS[0].lotUnits);
+    for (MarketSim::Arrival& arrival : band.mix)
+        if (arrival.item == MATERIAL)
+            arrival.weight += lots;
+    band.lotsPerHour += lots / SELLERS;
+    for (std::uint32_t at = 0; at < SALE_CRAFTERS; ++at)
+    {
+        MarketSim::BotSetup crafter = BotOf(MarketSim::BuyerType::Plain, RESALE_BAND, FLUSH_MONEY, RESERVE);
+        crafter.buysInputs = buys;
+        market.bots.push_back(crafter);
+    }
+    SkillPath::PathBot tailor;
+    tailor.level = 20;
+    tailor.cls = 8;
+    tailor.skills = {{TAILORING, 75, 150}};
+    tailor.knownRecipes = {SALE_SPELL};
+    std::unordered_map<std::uint32_t, std::uint32_t> sell;
+    for (MarketSim::Goods const& goods : market.goods)
+        sell[goods.item] = goods.sellPrice;
+    market.crafts = std::make_shared<SaleCrafter>(
+        std::move(index), tailor, sell, market.fees, market.config, SkillPath::Fault::None,
+        std::unordered_map<std::uint32_t, std::uint32_t>{{SALE_PRODUCT, SALE_GOOD.lotUnits}}, buys, fault);
     return market;
 }
 
