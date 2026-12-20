@@ -12,6 +12,7 @@
 #include "Queue.h"
 #include "Strategy.h"
 #include "Trigger.h"
+#include "TriggerPass.h"
 #include <map>
 #include <unordered_map>
 #include <vector>
@@ -118,9 +119,9 @@ protected:
     bool MultiplyAndPush(std::vector<NextAction> const& actions, float forceRelevance, bool skipPrerequisites,
                          Event const& event, char const* pushType);
     void Reset();
-    void ProcessTriggers(bool minimal) { ProcessTriggers(triggers, minimal); }
-    // One list of trigger nodes (the reaction engine also asks its cast reactions, CF.81)
-    void ProcessTriggers(std::vector<TriggerNode*>& nodes, bool minimal);
+    void ProcessTriggers(bool minimal) { ProcessTriggers(triggers, triggerLists, minimal); }
+    // One list of trigger nodes with the walks kept for it (the reaction engine also asks its cast reactions, CF.81)
+    void ProcessTriggers(std::vector<TriggerNode*>& nodes, TriggerPass::Lists& lists, bool minimal);
     void PushAgain(ActionNode* actionNode, float relevance, Event event);
     virtual Action* InitializeAction(ActionNode* actionNode);
     virtual bool ListenAndExecute(Action* action, Event event);
@@ -145,6 +146,9 @@ protected:
     std::vector<std::vector<NextAction>> triggerHandlers;
     std::vector<std::vector<NextAction>> defaultLists;
     bool defaultsKept = false;
+    // Logic cost LG14: the walks of `triggers` (Reset clears them) and the triggers fired in a pass (reused)
+    TriggerPass::Lists triggerLists;
+    TriggerPass::Fired<Trigger*, Event> firedTriggers;
 };
 
 #endif

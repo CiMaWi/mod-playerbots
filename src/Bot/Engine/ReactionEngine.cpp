@@ -96,7 +96,7 @@ bool ReactionEngine::FindReaction(bool minimal, bool canControlSelf, OwnCastNow 
                 own = nullptr;
             }
             else
-                ProcessTriggers(castTriggers, minimal);
+                ProcessTriggers(castTriggers, castLists, minimal);
         }
 
         ActionBasket* reactionItem = nullptr;
@@ -378,6 +378,7 @@ void ReactionEngine::ClearCastReactions()
     for (TriggerNode* node : castTriggers)
         delete node;
     castTriggers.clear();
+    castLists.Clear();
     castAskers.clear();
     areaRows.clear();
 }

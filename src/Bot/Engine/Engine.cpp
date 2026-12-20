@@ -198,6 +198,7 @@ void Engine::Reset()
     triggerHandlers.clear();
     defaultLists.clear();
     defaultsKept = false;
+    triggerLists.Clear();
 
     for (TriggerNode* trigger : triggers)
     {
@@ -877,87 +878,75 @@ Strategy* Engine::GetStrategy(std::string const name)
     return i != strategies.end() ? i->second : nullptr;
 }
 
-void Engine::ProcessTriggers(std::vector<TriggerNode*>& nodes, bool minimal)
+void Engine::ProcessTriggers(std::vector<TriggerNode*>& nodes, TriggerPass::Lists& lists, bool minimal)
 {
-    std::unordered_map<Trigger*, Event> fires;
-    uint32 now = getMSTime();
-    // With no chat command pending every chat command trigger is unset: checking or resetting it is a no-op.
-    bool const skipChatCommands = !aiObjectContext->HasPendingChatCommands();
-    for (std::vector<TriggerNode*>::iterator i = nodes.begin(); i != nodes.end(); i++)
+    // Logic cost LG14: the pass is TriggerPass::Run (node order for checks, pushes and resets); these are its calls
+    struct Ops
     {
-        TriggerNode* node = *i;
-        if (!node)
-            continue;
+        using TriggerType = Trigger*;
+        using EventType = Event;
 
-        Trigger* trigger = node->getTrigger();
-        if (!trigger)
+        Engine& engine;
+        std::vector<TriggerNode*>& nodes;
+        bool const minimal;
+        uint32 const now;
+
+        std::size_t Count() const { return nodes.size(); }
+        bool HasNode(std::size_t index) const { return nodes[index] != nullptr; }
+        Trigger* TriggerOf(std::size_t index) const { return nodes[index]->getTrigger(); }
+        bool IsChat(std::size_t index) const { return nodes[index]->IsChatCommand(); }
+        static bool OverridesReset(Trigger* trigger) { return trigger->OverridesReset(); }
+        static void Reset(Trigger* trigger) { trigger->Reset(); }
+
+        Trigger* Resolve(std::size_t index) const
         {
-            trigger = aiObjectContext->GetTrigger(node->getName());
+            TriggerNode* node = nodes[index];
+            Trigger* trigger = engine.aiObjectContext->GetTrigger(node->getName());
             node->setTrigger(trigger);
+            return trigger;
         }
 
-        if (!trigger)
-            continue;
-
-        if (skipChatCommands && node->IsChatCommand())
-            continue;
-
-        if (fires.find(trigger) != fires.end())
-            continue;
-
-        if (testMode || trigger->needCheck(now))
+        bool Check(std::size_t index, Trigger* trigger, Event& event) const
         {
-            if (minimal && node->getFirstRelevance() < 100)
-                continue;
+            if (!engine.testMode && !trigger->needCheck(now))
+                return false;
 
-            PerfMonitorOperation* pmo =
-                PerfMonitor::IsEnabled()
-                    ? sPerfMonitor.start(PERF_MON_TRIGGER, trigger->getName(), &aiObjectContext->performanceStack)
-                    : nullptr;
+            if (minimal && nodes[index]->getFirstRelevance() < 100)
+                return false;
+
+            PerfMonitorOperation* pmo = PerfMonitor::IsEnabled()
+                                            ? sPerfMonitor.start(PERF_MON_TRIGGER, trigger->getName(),
+                                                                 &engine.aiObjectContext->performanceStack)
+                                            : nullptr;
             ++BotStepRows::tally.triggers;
-            Event event = trigger->Check();
+            event = trigger->Check();
             if (pmo)
                 pmo->finish();
 
             if (!event)
-                continue;
+                return false;
 
             if (trigger->IsBuffTrigger() && !trigger->IsDebuffTrigger())
-                botAI->forceRebuff.NoteBuffProposed();
+                engine.botAI->forceRebuff.NoteBuffProposed();
 
-            fires[trigger] = event;
-            LogAction("T:%s", trigger->getName().c_str());
+            engine.LogAction("T:%s", trigger->getName().c_str());
+            return true;
         }
-    }
 
-    if (!fires.empty())
-    {
-        for (std::size_t index = 0; index < nodes.size(); ++index)
+        void Push(std::size_t index, Event const& event) const
         {
-            TriggerNode* node = nodes[index];
-            Trigger* trigger = node->getTrigger();
-            auto const fired = fires.find(trigger);
-            if (fired == fires.end())
-                continue;
-
-            Event const& event = fired->second;
             // Logic cost LG12b: the engine's own nodes push their kept handler lists; other lists (the reaction
             // engine's cast reactions) ask the node
-            if (&nodes == &triggers)
-                MultiplyAndPush(TriggerHandlers(index), 0.0f, false, event, "trigger");
+            if (&nodes == &engine.triggers)
+                engine.MultiplyAndPush(engine.TriggerHandlers(index), 0.0f, false, event, "trigger");
             else
-                MultiplyAndPush(node->getHandlers(), 0.0f, false, event, "trigger");
+                engine.MultiplyAndPush(nodes[index]->getHandlers(), 0.0f, false, event, "trigger");
         }
-    }
+    };
 
-    for (std::vector<TriggerNode*>::iterator i = nodes.begin(); i != nodes.end(); i++)
-    {
-        if (skipChatCommands && (*i)->IsChatCommand())
-            continue;
-
-        if (Trigger* trigger = (*i)->getTrigger())
-            trigger->Reset();
-    }
+    Ops ops{*this, nodes, minimal, getMSTime()};
+    // With no chat command pending every chat command trigger is unset: checking or resetting it is a no-op.
+    TriggerPass::Run(ops, lists, firedTriggers, !aiObjectContext->HasPendingChatCommands());
 }
 
 // A trigger node's handlers (TriggerNode::getHandlers: its own list, then its trigger's) are fixed: the node's list is

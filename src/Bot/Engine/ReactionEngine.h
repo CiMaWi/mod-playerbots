@@ -133,6 +133,8 @@ private:
     // CF11: the combat engine's reaction rows (its tables' InitReactionTriggers), asked only while the bot casts or
     // channels in a fight; rebuilt when the combat engine is
     std::vector<TriggerNode*> castTriggers;
+    // Logic cost LG14: the walks of castTriggers (cleared with them)
+    TriggerPass::Lists castLists;
     std::vector<CastAsker> castAskers;
     std::vector<AreaRow> areaRows;
     uint32 castBuild = 0;

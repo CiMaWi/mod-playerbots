@@ -11,7 +11,14 @@
 // since. Over random sequences of pushed lists (ties, fresh pushes, forced relevances, qualified and long names),
 // peeks, pops and tick ends both queues hold the same entries in the same order and pop the same actions. Each mutant
 // (ties to the last, no merge, a list pushed out of its order, colliding ids, a peek kept across a push)
-// must fail it. Usage: engine-push-selftest [seed] [--mutant <name>]
+// must fail it.
+// Logic cost LG14: the trigger pass (TriggerPass.h, the code Engine::ProcessTriggers runs) against the pass before
+// LG14 (ProcessTriggers at module 772476db8, transcribed below as OldPass) over random trigger lists: triggers under
+// several nodes, chat command and packet triggers with commands pending or not, nodes that get their trigger late or
+// never, minimal passes, test mode, a list made anew. Both write the same log of context asks, interval tests, checks,
+// fires, pushes and (doing) resets in the same order. Each mutant (pushes in fired order, the walk without chat
+// commands while one is pending, no second check of a trigger under a later node, lists not made again after a node
+// got its trigger, one reset per trigger) must fail it. Usage: engine-push-selftest [seed] [--mutant <name>]
 
 #include <cstdint>
 #include <cstdio>
@@ -22,11 +29,13 @@
 #include <random>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "NameIds.h"
 #include "QueueRules.h"
 #include "SpecTable.h"
+#include "TriggerPass.h"
 
 namespace
 {
@@ -51,10 +60,19 @@ enum class Mutant
     OutOfOrder,
     IdCollide,
     PeekKept,
+    FiredOrder,
+    PlainAlways,
+    NoRecheck,
+    StaleLists,
+    ResetOnce,
     Count
 };
 
-char const* const MutantNames[] = {"none", "ties-last", "no-merge", "out-of-order", "id-collide", "peek-kept"};
+char const* const MutantNames[] = {"none",       "ties-last",   "no-merge",    "out-of-order",
+                                   "id-collide", "peek-kept",   "fired-order", "plain-always",
+                                   "no-recheck", "stale-lists", "reset-once"};
+
+bool IsPassMutant(Mutant mutant) { return mutant >= Mutant::FiredOrder && mutant < Mutant::Count; }
 
 struct Entry
 {
@@ -391,6 +409,352 @@ bool Run(std::uint32_t seed, int ops, Mutant mutant, std::string& difference)
     return true;
 }
 
+// The trigger pass. A world: triggers (plain ones fire by a hash of their check count; chat command and packet
+// triggers fire while set and override Reset), nodes naming a trigger (or none) the context gives from a pass on,
+// the pending chat command count and the log both passes write
+struct FakeTrigger
+{
+    bool chat = false;
+    bool overridesReset = false;
+    bool buff = false;
+    bool set = false;
+    std::uint32_t salt = 0;
+    std::uint32_t needCalls = 0;
+    std::uint32_t checkCalls = 0;
+};
+
+struct FakeNode
+{
+    int named = -1;
+    int givenFrom = 0;
+    float firstRelevance = 0.0f;
+    int trigger = -1;
+    bool chat = false;
+};
+
+std::uint32_t Mix(std::uint32_t a, std::uint32_t b)
+{
+    std::uint32_t h = a * 0x9E3779B1u ^ (b + 0x7F4A7C15u + (a << 6) + (a >> 2));
+    h ^= h >> 15;
+    h *= 0x2C1B3C6Du;
+    h ^= h >> 12;
+    return h;
+}
+
+struct World
+{
+    std::vector<FakeTrigger> triggers;
+    std::vector<FakeNode> nodes;
+    std::uint32_t pending = 0;
+    int pass = 0;
+    std::vector<std::string> log;
+
+    int Resolve(std::size_t index)
+    {
+        FakeNode& node = nodes[index];
+        log.push_back("R" + std::to_string(index));
+        node.trigger = (node.named >= 0 && pass >= node.givenFrom) ? node.named : -1;
+        node.chat = node.trigger >= 0 && triggers[node.trigger].chat;
+        return node.trigger;
+    }
+
+    bool NeedCheck(int id)
+    {
+        FakeTrigger& trigger = triggers[id];
+        log.push_back("N" + std::to_string(id));
+        return Mix(trigger.salt, ++trigger.needCalls) % 4 != 0;
+    }
+
+    std::string CheckTrigger(int id, std::size_t index)
+    {
+        FakeTrigger& trigger = triggers[id];
+        ++trigger.checkCalls;
+        log.push_back("C" + std::to_string(id) + "@" + std::to_string(index));
+        bool const fires = trigger.overridesReset ? trigger.set : Mix(trigger.salt + 1, trigger.checkCalls) % 3 == 0;
+        return fires ? "e" + std::to_string(id) + "." + std::to_string(trigger.checkCalls) : std::string();
+    }
+
+    void Fired(int id)
+    {
+        if (triggers[id].buff)
+            log.push_back("B" + std::to_string(id));
+        log.push_back("L" + std::to_string(id));
+    }
+
+    // The base Reset() is empty: only the overriding triggers do (and log) something
+    void Reset(int id)
+    {
+        FakeTrigger& trigger = triggers[id];
+        if (!trigger.overridesReset)
+            return;
+        log.push_back("X" + std::to_string(id));
+        if (trigger.chat && trigger.set)
+            --pending;
+        trigger.set = false;
+    }
+
+    // ChatCommandTrigger::ExternalEvent and WorldPacketTrigger::ExternalEvent
+    void External(int id)
+    {
+        FakeTrigger& trigger = triggers[id];
+        if (trigger.chat && !trigger.set)
+            ++pending;
+        trigger.set = true;
+    }
+};
+
+// Engine::ProcessTriggers at module 772476db8
+void OldPass(World& w, bool minimal, bool testMode)
+{
+    std::unordered_map<int, std::string> fires;
+    bool const skipChatCommands = w.pending == 0;
+    for (std::size_t i = 0; i < w.nodes.size(); ++i)
+    {
+        FakeNode& node = w.nodes[i];
+        int trigger = node.trigger;
+        if (trigger < 0)
+            trigger = w.Resolve(i);
+        if (trigger < 0)
+            continue;
+        if (skipChatCommands && node.chat)
+            continue;
+        if (fires.find(trigger) != fires.end())
+            continue;
+        if (testMode || w.NeedCheck(trigger))
+        {
+            if (minimal && node.firstRelevance < 100)
+                continue;
+            std::string const event = w.CheckTrigger(trigger, i);
+            if (event.empty())
+                continue;
+            fires[trigger] = event;
+            w.Fired(trigger);
+        }
+    }
+
+    if (!fires.empty())
+    {
+        for (std::size_t i = 0; i < w.nodes.size(); ++i)
+        {
+            auto const fired = fires.find(w.nodes[i].trigger);
+            if (fired == fires.end())
+                continue;
+            w.log.push_back("P" + std::to_string(i) + ":" + fired->second);
+        }
+    }
+
+    for (std::size_t i = 0; i < w.nodes.size(); ++i)
+    {
+        if (skipChatCommands && w.nodes[i].chat)
+            continue;
+        if (w.nodes[i].trigger >= 0)
+            w.Reset(w.nodes[i].trigger);
+    }
+}
+
+struct PassOps
+{
+    using TriggerType = FakeTrigger*;
+    using EventType = std::string;
+
+    World& w;
+    bool minimal;
+    bool testMode;
+
+    int IdOf(FakeTrigger* trigger) const { return static_cast<int>(trigger - w.triggers.data()); }
+    FakeTrigger* At(int id) const { return id >= 0 ? &w.triggers[id] : nullptr; }
+
+    std::size_t Count() const { return w.nodes.size(); }
+    bool HasNode(std::size_t) const { return true; }
+    FakeTrigger* TriggerOf(std::size_t index) const { return At(w.nodes[index].trigger); }
+    FakeTrigger* Resolve(std::size_t index) const { return At(w.Resolve(index)); }
+    bool IsChat(std::size_t index) const { return w.nodes[index].chat; }
+    static bool OverridesReset(FakeTrigger* trigger) { return trigger->overridesReset; }
+    void Reset(FakeTrigger* trigger) const { w.Reset(IdOf(trigger)); }
+
+    bool Check(std::size_t index, FakeTrigger* trigger, std::string& event) const
+    {
+        int const id = IdOf(trigger);
+        if (!testMode && !w.NeedCheck(id))
+            return false;
+        if (minimal && w.nodes[index].firstRelevance < 100)
+            return false;
+        event = w.CheckTrigger(id, index);
+        if (event.empty())
+            return false;
+        w.Fired(id);
+        return true;
+    }
+
+    void Push(std::size_t index, std::string const& event) const
+    {
+        w.log.push_back("P" + std::to_string(index) + ":" + event);
+    }
+};
+
+// TriggerPass::Run with one deliberate fault each
+void MutantPass(PassOps& ops, TriggerPass::Lists& lists, TriggerPass::Fired<FakeTrigger*, std::string>& fired,
+                bool skipChat, Mutant mutant)
+{
+    std::size_t const count = ops.Count();
+    if (lists.made && lists.size != count)
+        lists.Clear();
+    fired.clear();
+    bool resolved = false;
+    std::vector<FakeTrigger*> seen;
+    auto const checkNode = [&](std::size_t index)
+    {
+        FakeTrigger* trigger = ops.TriggerOf(index);
+        if (!trigger)
+        {
+            trigger = ops.Resolve(index);
+            resolved = resolved || trigger != nullptr;
+        }
+        if (!trigger || (skipChat && ops.IsChat(index)) || TriggerPass::FiredEvent(fired, trigger))
+            return;
+        if (mutant == Mutant::NoRecheck)
+        {
+            for (FakeTrigger* before : seen)
+                if (before == trigger)
+                    return;
+            seen.push_back(trigger);
+        }
+        std::string event;
+        if (ops.Check(index, trigger, event))
+            fired.emplace_back(trigger, std::move(event));
+    };
+    if ((skipChat || mutant == Mutant::PlainAlways) && lists.made)
+        for (std::uint32_t const index : lists.plain)
+            checkNode(index);
+    else
+        for (std::size_t index = 0; index < count; ++index)
+            checkNode(index);
+
+    if (!lists.made || (resolved && mutant != Mutant::StaleLists))
+        TriggerPass::Make(ops, lists);
+
+    if (mutant == Mutant::FiredOrder)
+    {
+        for (auto const& entry : fired)
+            for (std::size_t index = 0; index < count; ++index)
+                if (ops.TriggerOf(index) == entry.first)
+                    ops.Push(index, entry.second);
+    }
+    else
+    {
+        for (std::size_t index = 0; index < count; ++index)
+            if (FakeTrigger* trigger = ops.TriggerOf(index))
+                if (std::string const* event = TriggerPass::FiredEvent(fired, trigger))
+                    ops.Push(index, *event);
+    }
+
+    std::vector<FakeTrigger*> reset;
+    for (std::uint32_t const index : lists.resets)
+    {
+        if (skipChat && ops.IsChat(index))
+            continue;
+        FakeTrigger* trigger = ops.TriggerOf(index);
+        if (mutant == Mutant::ResetOnce)
+        {
+            bool done = false;
+            for (FakeTrigger* before : reset)
+                done = done || before == trigger;
+            if (done)
+                continue;
+            reset.push_back(trigger);
+        }
+        ops.Reset(trigger);
+    }
+}
+
+// Nodes naming the world's triggers (some none), some given by the context only from a later pass
+std::vector<FakeNode> MakeNodes(std::mt19937& random, std::size_t triggers, int pass)
+{
+    auto pick = [&random](std::size_t n) { return static_cast<int>(random() % n); };
+    std::vector<FakeNode> nodes(3 + pick(24));
+    for (FakeNode& node : nodes)
+    {
+        node.named = pick(12) == 0 ? -1 : pick(triggers);
+        node.givenFrom = pick(4) == 0 ? pass + 1 + pick(4) : 0;
+        node.firstRelevance = pick(3) == 0 ? 50.0f : 100.0f + pick(3);
+    }
+    return nodes;
+}
+
+World MakeWorld(std::mt19937& random)
+{
+    auto pick = [&random](std::size_t n) { return static_cast<int>(random() % n); };
+    World w;
+    w.triggers.resize(2 + pick(9));
+    for (FakeTrigger& trigger : w.triggers)
+    {
+        int const kind = pick(10);
+        trigger.chat = kind < 3;
+        trigger.overridesReset = kind < 5;
+        trigger.buff = pick(5) == 0;
+        trigger.salt = static_cast<std::uint32_t>(random());
+    }
+    w.nodes = MakeNodes(random, w.triggers.size(), 0);
+    return w;
+}
+
+std::string Tail(std::vector<std::string> const& log, std::size_t from)
+{
+    std::string out;
+    for (std::size_t i = from; i < log.size(); ++i)
+        out += " " + log[i];
+    return out;
+}
+
+// One sequence of passes over one world (made anew now and then, as Init does), old and new side by side
+bool PassRun(std::uint32_t seed, Mutant mutant, std::string& difference)
+{
+    std::mt19937 random(seed);
+    auto pick = [&random](std::size_t n) { return static_cast<int>(random() % n); };
+    World before = MakeWorld(random);
+    World after = before;
+    TriggerPass::Lists lists;
+    TriggerPass::Fired<FakeTrigger*, std::string> fired;
+    bool const testMode = pick(5) == 0;
+    for (int pass = 0; pass < 16; ++pass)
+    {
+        if (pass == 8 && pick(2) == 0)
+        {
+            // Init: a new list of nodes over the same triggers; the owner clears its lists
+            before.nodes = MakeNodes(random, before.triggers.size(), pass);
+            after.nodes = before.nodes;
+            lists.Clear();
+        }
+        for (std::size_t id = 0; id < before.triggers.size(); ++id)
+        {
+            if (before.triggers[id].overridesReset && pick(4) == 0)
+            {
+                before.External(static_cast<int>(id));
+                after.External(static_cast<int>(id));
+            }
+        }
+        before.pass = pass;
+        after.pass = pass;
+        bool const minimal = pick(4) == 0;
+        std::size_t const fromBefore = before.log.size();
+        std::size_t const fromAfter = after.log.size();
+        OldPass(before, minimal, testMode);
+        PassOps ops{after, minimal, testMode};
+        bool const skipChat = after.pending == 0;
+        if (IsPassMutant(mutant))
+            MutantPass(ops, lists, fired, skipChat, mutant);
+        else
+            TriggerPass::Run(ops, lists, fired, skipChat);
+        if (before.log != after.log || before.pending != after.pending)
+        {
+            difference = "pass " + std::to_string(pass) + ": old" + Tail(before.log, fromBefore) + " | new" +
+                         Tail(after.log, fromAfter);
+            return false;
+        }
+    }
+    return true;
+}
+
 // Ids: equal exactly for equal names, the same on every thread
 void CheckIds()
 {
@@ -446,11 +810,18 @@ int main(int argc, char** argv)
 
     int const runs = 400;
     int const ops = 300;
+    int const passRuns = 2000;
     for (int run = 0; run < runs; ++run)
     {
         std::string difference;
         bool const same = Run(seed + run, ops, underTest, difference);
         Check(same, "seed " + std::to_string(seed + run) + ": " + difference);
+    }
+    for (int run = 0; run < passRuns; ++run)
+    {
+        std::string difference;
+        bool const same = PassRun(seed + run, underTest, difference);
+        Check(same, "trigger pass, seed " + std::to_string(seed + run) + ": " + difference);
     }
 
     // Each mutant must be caught by the same runs
@@ -458,11 +829,13 @@ int main(int argc, char** argv)
     {
         for (int m = 1; m < static_cast<int>(Mutant::Count); ++m)
         {
+            Mutant const mutant = static_cast<Mutant>(m);
             bool caught = false;
-            for (int run = 0; run < runs && !caught; ++run)
+            for (int run = 0; run < (IsPassMutant(mutant) ? passRuns : runs) && !caught; ++run)
             {
                 std::string difference;
-                caught = !Run(seed + run, ops, static_cast<Mutant>(m), difference);
+                caught = IsPassMutant(mutant) ? !PassRun(seed + run, mutant, difference)
+                                              : !Run(seed + run, ops, mutant, difference);
             }
             Check(caught, std::string("mutant ") + MutantNames[m] + " not caught");
         }
