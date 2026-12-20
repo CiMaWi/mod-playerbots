@@ -2646,6 +2646,14 @@ bool Sees(PlayerbotAI* botAI, Unit* unit)
     return memo->yes;
 }
 
+bool SeesFromPoint(Player* bot, float x, float y, float z, WorldObject const* target, bool castSight)
+{
+    return bot->GetMap()->isInLineOfSight(x, y, z + bot->GetCollisionHeight(), target->GetPositionX(),
+                                          target->GetPositionY(), target->GetPositionZ() + target->GetCollisionHeight(),
+                                          bot->GetPhaseMask(), LINEOFSIGHT_ALL_CHECKS,
+                                          castSight ? VMAP::ModelIgnoreFlags::M2 : VMAP::ModelIgnoreFlags::Nothing);
+}
+
 void FightRoleReach(PlayerbotAI* botAI, std::uint32_t node)
 {
     Store* store = botAI->steering.get();

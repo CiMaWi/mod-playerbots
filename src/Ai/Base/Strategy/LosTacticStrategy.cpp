@@ -416,7 +416,8 @@ bool FindPathRegain(Player* bot, Unit* see, bool enemyTarget, uint32 maxRays, Co
             continue;
 
         ++rays;
-        if (!see->IsWithinLOS(point.x, point.y, point.z + bot->GetCollisionHeight()))
+        // CF.330: the tactic's own arrival check is SeesUnit, the cast's sight, from the bot's eye at the point
+        if (!Steering::SeesFromPoint(bot, point.x, point.y, point.z, see, true))
             continue;
 
         plan.Pillar = -1;

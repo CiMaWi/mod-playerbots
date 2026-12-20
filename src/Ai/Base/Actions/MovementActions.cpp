@@ -194,11 +194,11 @@ bool MovementAction::MoveToLOS(WorldObject* target, bool ranged)
 
     float dist = FLT_MAX;
     PositionInfo dest;
-    // CF.323: a friend's point is judged by the sight of a cast from it (the bot's eye there to the target's, M2
-    // doodads ignored); IsWithinLOS(x, y, z) would add a second height to the point
+    // CF.323, CF.330: a point is judged by the sight from the bot's eye there to the target's, with the flags of the
+    // check that judges the arrival: a friend's by the cast's (M2 doodads ignored), an enemy's by Steering::Sees's
+    // (the full sight); IsWithinLOS(x, y, z) would add a second height to the point
     Unit const* unit = target->ToUnit();
     bool const castSight = unit && bot->IsFriendlyTo(unit);
-    float const eyeZ = z + target->GetCollisionHeight();
 
     if (!path.GetPath().empty())
     {
@@ -208,11 +208,7 @@ bool MovementAction::MoveToLOS(WorldObject* target, bool ranged)
                 CreateWp(bot, point.x, point.y, point.z, 0.0, 2334);
 
             float distPoint = target->GetDistance(point.x, point.y, point.z);
-            if (distPoint < dist &&
-                (castSight ? bot->GetMap()->isInLineOfSight(point.x, point.y, point.z + bot->GetCollisionHeight(), x, y,
-                                                            eyeZ, bot->GetPhaseMask(), LINEOFSIGHT_ALL_CHECKS,
-                                                            VMAP::ModelIgnoreFlags::M2)
-                           : target->IsWithinLOS(point.x, point.y, point.z + bot->GetCollisionHeight())))
+            if (distPoint < dist && Steering::SeesFromPoint(bot, point.x, point.y, point.z, target, castSight))
             {
                 dist = distPoint;
                 dest.Set(point.x, point.y, point.z, target->GetMapId());
@@ -229,7 +225,7 @@ bool MovementAction::MoveToLOS(WorldObject* target, bool ranged)
         botAI->TellError("All paths not in LOS");
 
     refusal = Refusal::NoLos;
-    refusalDetail = path.GetPath().size();
+    refusalDetail = static_cast<uint32>(path.GetPath().size());
     refusalPathType = type;
     refusalYards = path.GetPath().empty()
                        ? 0.0f
