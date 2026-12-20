@@ -1257,6 +1257,20 @@
             "success": "step-stamp selftest: (\\d+)/\\1 checks passed"
         },
         {
+            "file": "engine-push-selftest.cpp",
+            "includes": [
+                "src/Bot/Engine",
+                "src/Bot/Engine/Table"
+            ],
+            "sources": [
+                "src/Bot/Engine/NameIds.cpp"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "engine-push selftest: (\\d+)/\\1 checks passed"
+        },
+        {
             "file": "combat-names-selftest.cpp",
             "includes": [
                 "src/Bot/Engine"

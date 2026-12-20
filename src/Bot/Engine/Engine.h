@@ -13,6 +13,8 @@
 #include "Strategy.h"
 #include "Trigger.h"
 #include <map>
+#include <unordered_map>
+#include <vector>
 
 class Action;
 class ActionNode;
@@ -102,6 +104,10 @@ private:
     std::string const ResolveStrategyName(std::string const name);
     void PushDefaultActions();
     ActionNode* CreateActionNode(std::string const& name);
+    // Logic cost LG12b: the node a push of this name copies (the factory's node, made at the first push after a build)
+    ActionNode const& NodeTemplate(NextAction& next);
+    // Logic cost LG12b: the handlers of the trigger node at `index`, kept from the first pass after a build
+    std::vector<NextAction> const& TriggerHandlers(std::size_t index);
 
     void LogValues();
 
@@ -109,8 +115,8 @@ private:
 
 protected:
     void LogAction(char const* format, ...);
-    bool MultiplyAndPush(std::vector<NextAction> actions, float forceRelevance, bool skipPrerequisites, Event event,
-                         char const* pushType);
+    bool MultiplyAndPush(std::vector<NextAction> const& actions, float forceRelevance, bool skipPrerequisites,
+                         Event const& event, char const* pushType);
     void Reset();
     void ProcessTriggers(bool minimal) { ProcessTriggers(triggers, minimal); }
     // One list of trigger nodes (the reaction engine also asks its cast reactions, CF.81)
@@ -132,6 +138,13 @@ protected:
     bool hasTargetExclusions = false;
     uint32 buildCount = 0;
     NamedObjectFactoryList<ActionNode> actionNodeFactories;
+    // Logic cost LG12b: kept per build (Reset clears them): node templates by the pushed name's id, the trigger nodes'
+    // handler lists (by index in `triggers`) and the strategies' default lists (in the order of `strategies`; a change
+    // of the strategies clears them too)
+    std::unordered_map<uint32, ActionNode*> nodeTemplates;
+    std::vector<std::vector<NextAction>> triggerHandlers;
+    std::vector<std::vector<NextAction>> defaultLists;
+    bool defaultsKept = false;
 };
 
 #endif

@@ -189,8 +189,16 @@ void Engine::Reset()
 
     while ((action = queue.Pop()) != nullptr)
     {
-        delete action;
+        queue.FreeNode(action);
     }
+
+    for (auto const& [id, node] : nodeTemplates)
+        delete node;
+
+    nodeTemplates.clear();
+    triggerHandlers.clear();
+    defaultLists.clear();
+    defaultsKept = false;
 
     for (TriggerNode* trigger : triggers)
     {
@@ -482,7 +490,7 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                         CombatTrace::OffEngineRan(botAI, action, relevance);
                     MultiplyAndPush(actionNode->getContinuers(), relevance, false, event, "cont");
                     lastRelevance = relevance;
-                    delete actionNode;  // Safe memory management
+                    queue.FreeNode(actionNode);  // Safe memory management
                     break;
                 }
                 else
@@ -542,7 +550,7 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                                                relevance);
         }
 
-        delete actionNode;  // Always delete after processing the action node
+        queue.FreeNode(actionNode);  // Always free after processing the action node
     }
 
     if (time(nullptr) - currentTime > 1)
@@ -664,11 +672,33 @@ ActionNode* Engine::CreateActionNode(std::string const& name)
                           /*C*/ {});
 }
 
+ActionNode const& Engine::NodeTemplate(NextAction& next)
+{
+    uint32 const id = next.getId();
+    auto const found = nodeTemplates.find(id);
+    if (found != nodeTemplates.end())
+        return *found->second;
+
+    // The factory's node, which the push made anew at every push before LG12b: the creators read no bot state, so the
+    // node of a name stays the same until the creators change (Init, which clears the templates). The ids of the node
+    // and of its own lists are looked up once here; its copies and their merged lists carry them
+    ActionNode* node = CreateActionNode(next.getName());
+    node->getId();
+    for (NextAction const& listed : node->ownPrerequisites())
+        listed.getId();
+    for (NextAction const& listed : node->ownAlternatives())
+        listed.getId();
+    for (NextAction const& listed : node->ownContinuers())
+        listed.getId();
+    nodeTemplates.emplace(id, node);
+    return *node;
+}
+
 bool Engine::MultiplyAndPush(
-    std::vector<NextAction> actions,
+    std::vector<NextAction> const& actions,
     float forceRelevance,
     bool skipPrerequisites,
-    Event event,
+    Event const& event,
     char const* pushType
 )
 {
@@ -676,10 +706,15 @@ bool Engine::MultiplyAndPush(
     // Logic cost LG12a: under queue_shadow the old push path models this push beside it
     QueueShadow shadow(botAI, queue, actionNodeFactories);
 
-    for (NextAction nextAction : actions)
+    for (NextAction const& listed : actions)
     {
-        ActionNode* action = this->CreateActionNode(nextAction.getName());
+        // NextAction's getters are not const (Action.h keeps them); they only read
+        NextAction& nextAction = const_cast<NextAction&>(listed);
+        // Logic cost LG12b: a pooled copy of the name's node template; the event is copied only into a basket that
+        // is added (Queue::Push)
+        ActionNode* action = queue.NewNode(NodeTemplate(nextAction));
 
+        // Every push initializes the action, a merged one too (SetReaction and ResetDuration on the shared action)
         this->InitializeAction(action);
 
         float k = nextAction.getRelevance();
@@ -694,16 +729,14 @@ bool Engine::MultiplyAndPush(
             this->LogAction("PUSH:%s - %f (%s)", action->getName().c_str(), k, pushType);
             // Only a push at the node's own relevance can be fresh; prerequisite, alternative, continuer and
             // "again" pushes stay persistent
-            queue.Push(
-                new ActionBasket(action, k, skipPrerequisites, event, forceRelevance <= 0.0f && nextAction.isFresh()));
+            queue.Push(action, k, skipPrerequisites, event, forceRelevance <= 0.0f && nextAction.isFresh());
             pushed = true;
             ++BotStepRows::tally.pushes;
 
             continue;
         }
 
-        delete action;
-
+        queue.FreeNode(action);
     }
 
     if (shadow.On())
@@ -770,6 +803,7 @@ void Engine::addStrategy(std::string const name, bool init)
 
         LogAction("S:+%s", strategy->getName().c_str());
         strategies[strategy->getName()] = strategy;
+        defaultsKept = false;
     }
     else if (CombatNames::FirstUnknownStrategy(name))
         LOG_ERROR("playerbots", "Unknown strategy '{}': no such name is registered for this class (reported once)",
@@ -824,6 +858,7 @@ bool Engine::removeStrategy(std::string const name, bool init)
 
     LogAction("S:-%s", name.c_str());
     strategies.erase(i);
+    defaultsKept = false;
     if (init)
         Init();
 
@@ -833,6 +868,7 @@ bool Engine::removeStrategy(std::string const name, bool init)
 void Engine::removeAllStrategies()
 {
     strategies.clear();
+    defaultsKept = false;
     Init();
 }
 
@@ -907,15 +943,21 @@ void Engine::ProcessTriggers(std::vector<TriggerNode*>& nodes, bool minimal)
     {
         // Logic cost LG12a: under queue_shadow the old push path models the pass from fresh handler lists
         QueueShadow shadow(botAI, queue, actionNodeFactories);
-        for (std::vector<TriggerNode*>::iterator i = nodes.begin(); i != nodes.end(); i++)
+        for (std::size_t index = 0; index < nodes.size(); ++index)
         {
-            TriggerNode* node = *i;
+            TriggerNode* node = nodes[index];
             Trigger* trigger = node->getTrigger();
-            if (fires.find(trigger) == fires.end())
+            auto const fired = fires.find(trigger);
+            if (fired == fires.end())
                 continue;
 
-            Event event = fires[trigger];
-            MultiplyAndPush(node->getHandlers(), 0.0f, false, event, "trigger");
+            Event const& event = fired->second;
+            // Logic cost LG12b: the engine's own nodes push their kept handler lists; other lists (the reaction
+            // engine's cast reactions) ask the node
+            if (&nodes == &triggers)
+                MultiplyAndPush(TriggerHandlers(index), 0.0f, false, event, "trigger");
+            else
+                MultiplyAndPush(node->getHandlers(), 0.0f, false, event, "trigger");
             if (shadow.On())
                 shadow.Push(node->getHandlers(), 0.0f, false, event);
         }
@@ -932,15 +974,45 @@ void Engine::ProcessTriggers(std::vector<TriggerNode*>& nodes, bool minimal)
     }
 }
 
+// A trigger node's handlers (TriggerNode::getHandlers: its own list, then its trigger's) are fixed: the node's list is
+// set when it is made and no Trigger class overrides getHandlers (the base returns none). `triggers` changes only in
+// Init, after Reset cleared the kept lists, so they are made again at the first pass after a build
+std::vector<NextAction> const& Engine::TriggerHandlers(std::size_t index)
+{
+    if (triggerHandlers.size() != triggers.size())
+    {
+        triggerHandlers.clear();
+        triggerHandlers.reserve(triggers.size());
+        for (TriggerNode* node : triggers)
+            triggerHandlers.push_back(node ? node->getHandlers() : std::vector<NextAction>());
+    }
+
+    return triggerHandlers[index];
+}
+
 void Engine::PushDefaultActions()
 {
     // Logic cost LG12a: under queue_shadow the old push path models the defaults from fresh lists
     QueueShadow shadow(botAI, queue, actionNodeFactories);
-    for (std::map<std::string, Strategy*>::iterator i = strategies.begin(); i != strategies.end(); i++)
+    // Logic cost LG12b: every getDefaultActions() returns a fixed list (each override returns literal actions), so the
+    // lists are kept, in the order of `strategies`, from the first push after the strategies changed
+    if (!defaultsKept)
+    {
+        defaultLists.clear();
+        defaultLists.reserve(strategies.size());
+        for (std::map<std::string, Strategy*>::iterator i = strategies.begin(); i != strategies.end(); i++)
+            defaultLists.push_back(i->second->getDefaultActions());
+        defaultsKept = true;
+    }
+
+    Event const emptyEvent;
+    std::size_t index = 0;
+    for (std::map<std::string, Strategy*>::iterator i = strategies.begin(); i != strategies.end(); i++, index++)
     {
         Strategy* strategy = i->second;
-        Event emptyEvent;
-        MultiplyAndPush(strategy->getDefaultActions(), 0.0f, false, emptyEvent, "default");
+        // An empty list pushes nothing
+        if (!defaultLists[index].empty())
+            MultiplyAndPush(defaultLists[index], 0.0f, false, emptyEvent, "default");
         if (shadow.On())
             shadow.Push(strategy->getDefaultActions(), 0.0f, false, emptyEvent);
     }
@@ -980,7 +1052,7 @@ void Engine::PushAgain(ActionNode* actionNode, float relevance, Event event)
 
     MultiplyAndPush(nextAction, relevance, true, event, "again");
 
-    delete actionNode;
+    queue.FreeNode(actionNode);
 }
 
 bool Engine::ContainsStrategy(StrategyType type)

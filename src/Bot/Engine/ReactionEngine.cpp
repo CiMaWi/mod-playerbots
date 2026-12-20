@@ -166,7 +166,7 @@ bool ReactionEngine::FindReaction(bool minimal, bool canControlSelf, OwnCastNow 
                                 incomingReaction.SetEvent(reactionEvent);
                                 incomingReaction.SetBreak(breakWhy, byPet);
                                 asksToBreak = false;
-                                delete reactionNode;
+                                queue.FreeNode(reactionNode);
                                 break;
                             }
                             else
@@ -178,7 +178,7 @@ bool ReactionEngine::FindReaction(bool minimal, bool canControlSelf, OwnCastNow 
                     }
 
                     asksToBreak = false;
-                    delete reactionNode;
+                    queue.FreeNode(reactionNode);
                 }
             }
         } while (reactionItem && ++iterations <= iterationsPerTick);
