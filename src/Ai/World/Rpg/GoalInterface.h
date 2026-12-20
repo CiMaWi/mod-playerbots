@@ -2122,7 +2122,11 @@ inline RouteNext NextFar(BotGoals& goals, std::uint32_t node, NodeMemory const& 
         goal.farStops = route->handInStops;
     }
     QuestOrder const& order = *goal.farOrder;
-    if (arrived(order))
+    // Planner-4 PW6: a trip whose status itself ended `arrived` is the arrival, even when its end lies past
+    // FAR_ARRIVED_YARDS of the order's place (a walk leg ends short of the node); other ends keep the yards test
+    bool const tripArrived = goal.farTrips > 0 && !goals.run.outside && goals.run.judged &&
+                             goals.run.lastOutcome == StatusEnd::Outcome::Arrived;
+    if (tripArrived || arrived(order))
     {
         goal.running = order;
         goal.farOrder.reset();

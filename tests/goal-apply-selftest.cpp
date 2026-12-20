@@ -2708,6 +2708,33 @@ void FarRoute()
     }
 
     {
+        // Planner-4 PW6: a trip whose status ended `arrived` is the arrival at 139 yd from the order's place
+        // (zone-end-H); any other end there ends the goal as before
+        BotGoals goals;
+        TakePlan(goals, farPlan({a}), 1000);
+        holdFar(goals);
+        bot = {0, 0.0f, 0.0f};
+        bool const trip = is(step(goals, f.node, none), RouteStep::Trip, f);
+        bot = {0, f.x + 139.0f, f.y};
+        NoteStatusEnd(goals, StatusEnd::Outcome::Arrived, false);
+        goals.run.outside = false;
+        bool const order =
+            is(step(goals, f.node, none), RouteStep::Order, f) && goals.route.running && !goals.stallRow.has_value();
+        BotGoals other;
+        TakePlan(other, farPlan({a}), 1000);
+        holdFar(other);
+        bot = {0, 0.0f, 0.0f};
+        step(other, f.node, none);
+        bot = {0, f.x + 139.0f, f.y};
+        NoteStatusEnd(other, StatusEnd::Outcome::Finished, false);
+        other.run.outside = false;
+        bool const failed = step(other, f.node, none).step == RouteStep::Done && other.stallRow.has_value();
+        Check(trip && order && failed,
+              "far (PW6): a far trip whose status ended `arrived` is the arrival even 139 yd short of the order's "
+              "place; another end there fails the trip as before (mutant: the yards test alone stalls it)");
+    }
+
+    {
         BotGoals goals;
         TakePlan(goals, farPlan({a}), 1000);
         bot = {0, 0.0f, 0.0f};
