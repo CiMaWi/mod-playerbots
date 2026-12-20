@@ -26,9 +26,8 @@ struct ItemTemplate;
 
 // The Cc tactic in play (G4b, PLAN 3.15; the policy in ArenaCc.h, per-bot state in CcState.h). Added to every arena
 // engine (its base scope, CF.338) and to the combat engines of a bot whose mask (the test constraint row `tactics`,
-// CF.335) holds the Cc or OwnCc
-// tactic is enabled, or the PvP harness is on (AiFactory); each part tests its tactic at run time (the harness forces
-// tactic masks per side), so where the tactic is off nothing changes and the hold rows act as before.
+// CF.335) holds the Cc or OwnCc tactic (AiFactory, TacticStrategies.h); each part tests its tactic at run time, so
+// where the tactic is off nothing changes and the hold rows act as before.
 
 // Mutes the hold rows' old actions (polymorph and the "* on cc" ones) where the Cc tactic acts: enabled here
 // (mask and scope) and known at the bot's skill. Two systems on one bot double-cast and fight over DR (DT.3). Named

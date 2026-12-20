@@ -1948,9 +1948,9 @@ Playerbots.Natural.Cadence.SkillStretch = 0
 # Mode 1: heartbeat packets (default); Mode 2: one facing spline per leg of at least SplineMinDeg (smaller legs use the
 # heartbeat rule). A moving bot keeps the snap (its path sets its facing). OutsidePvpInSight 1: also out of PvP and
 # out of dungeons and raids, for a bot with a real player within InSightYards (the answer is kept InSightCacheMs).
-# Scripted raid and dungeon facing is untouched. Needs the Natural tactic in the bot's tactic mask (the test constraint row tactics)
-# like the other natural layers. .playerbots tactics selftest turn checks the
-# curve; tactics show prints a "turn:" line; harness counters tactics.turnFlicks, turnWaitMs, faceFails. With
+# Scripted raid and dungeon facing is untouched. Needs the Natural tactic in the bot's tactic mask (the test
+# constraint row tactics) like the other natural layers. .playerbots tactics selftest turn checks the curve;
+# tactics show prints a "turn:" line; harness counters tactics.turnFlicks, turnWaitMs, faceFails. With
 # Playerbots.PerfMonEnabled the rows NaturalTurn::Step (the pre-gate cost), NaturalTurn::Face, NaturalTurn::Packet
 # (heartbeats sent by turns) and NaturalTurn::Snap (snaps at the four points while it is off for the bot) show the
 # cost and the packet counts. Default: off (the instant snap).

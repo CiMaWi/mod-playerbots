@@ -730,8 +730,8 @@ bool TargetOutOfLosTrigger::IsActive()
 
 bool PartnerOutOfLosTrigger::IsActive()
 {
-    // O(1) when the tactic is off and the harness does not count; with counting every healer measures
-    // partnerLosLostMs (so a side without the tactic is the baseline)
+    // O(1) when the tactic is off and the harness does not count; with counting every healer with the strategy
+    // measures partnerLosLostMs (since CF.335 only a bot whose mask holds Los has it: a side without it reads 0)
     bool const enabled = botAI->TacticEnabledHere(TacticId::Los);
     if ((!enabled && !botAI->IsPvpTestCounting()) || !PlayerbotAI::IsHeal(bot))
         return false;

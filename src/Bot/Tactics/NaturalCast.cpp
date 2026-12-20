@@ -235,7 +235,7 @@ FakeStep StepFakeCast(PlayerbotAI* botAI, Player* bot, FakeBotState& state, uint
 std::atomic<uint32> tacticsSeen{0};
 
 // G5e (NaturalCast.h): a kick aimed at one enemy, cast by any player (OnPlayerSpellCast, the caster's map thread). The
-// filter comes first (the tactics on, the Fake tactic in some bot's mask, a kick, a player target on the caster's
+// filter comes first (the Fake tactic in some bot's mask, a kick, a player target on the caster's
 // map); then the players around the target on that map (the same thread) that are hostile to the caster and bots
 // with the Fake tactic on here note it in their own kick memory, and the target counts tactics.kicksBaited when the
 // kick came within BaitedWindowMs of its fake cancel. No unit pointer is kept; nothing of the caster's AI is read but

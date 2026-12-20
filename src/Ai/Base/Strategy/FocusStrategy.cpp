@@ -198,7 +198,7 @@ bool FocusTeamCastingCcAt(std::array<Player*, FOCUS_MAX_TEAM> const& members, ui
     return false;
 }
 
-// The moon mode of the bot's match as its plan pass took it at the start (so `tactics moon` and the plan switch
+// The moon mode of the bot's match as its plan pass took it at the start (so a reloaded MoonMode and the plan switch
 // together, from the next match), else as configured now
 uint8 FocusMatchMoonMode(Player* bot, FocusMatchState const& match)
 {
