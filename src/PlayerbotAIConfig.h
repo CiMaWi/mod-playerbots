@@ -519,12 +519,9 @@ public:
     bool DropObsoleteQuests;
     bool AllowLearnTrainerSpells;
     bool AutoPickTalents;
-    bool AutoPickTalentsForPlayerControlledBots;
-    bool AutoUpgradeEquip;
     int32 HunterWolfPet;
     int32 DefaultPetStance;
     int32 PetChatCommandDebug;
-    bool AutoLearnTrainerSpells;
     bool AutoDoQuests;
     bool EnableNewRpgStrategy;
     float RpgTargetSearchDistance;
@@ -532,7 +529,6 @@ public:
     std::unordered_map<NewRpgStatus, uint32> RpgStatusProbWeight;
     bool SyncLevelWithPlayers;
     bool RandomBotConcentrateInPlayerZone;
-    bool AutoLearnQuestSpells;
     bool AutoTeleportForLevel;
     bool RandomBotGroupNearby;
     int32 EnableRandomBotTrading;
