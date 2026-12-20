@@ -26,8 +26,8 @@ inline constexpr auto FireRows = spec::Rows(
     // Rotation
     ManaRows, FireAoeRows, CcRow, HotStreakRow, AoeRows, BombAttackersRow, ArmorRows, FireDebuffRows,
     // option "boost": Combustion, Mirror Image
-    spec::Cooldown("combustion").Instead("combustion").Option("boost"),
-    spec::Cooldown("mirror image").Instead("mirror image").Option("boost"),
+    race::RaceCooldownRows, spec::Cooldown("combustion", spec::CooldownUse::Damage).Option("boost"),
+    spec::Cooldown("mirror image", spec::CooldownUse::Damage).Option("boost"),
     // the old defaults: Frostbolt on a target immune to fire, Fire Blast while moving
     spec::Spender("fireball"), spec::Spender("frostbolt"), spec::Spender("fire blast"),
     // Filler

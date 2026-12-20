@@ -22,26 +22,21 @@ using spec::HealthTier;
 // Survive: the shield on being attacked joins the bot's own survival; Fade drops threat above both shield rows, as
 // the old lists had it (fade 55 over the shield's 20; CFLK1: under them it was live and untried in groups)
 inline constexpr auto SurviveRows =
-    spec::Rows(spec::Defensive("desperate prayer", HealthTier::Critical),
-               spec::Defensive("fade", HealthTier::Low).Instead("medium threat"),
+    spec::Rows(spec::Defensive("desperate prayer", HealthTier::Critical), spec::Shed("fade"),
                spec::Defensive("power word: shield", HealthTier::Low),
                spec::Defensive("power word: shield", HealthTier::Low).Instead("being attacked"));
 
-// Option "cure": Abolish Disease, Cure Disease below it
+// Option "cure": Abolish Disease, Cure Disease below it; the party pick holds the bot itself (CF.278)
 inline constexpr auto CureRows =
-    spec::Rows(spec::Dispel("dispel magic", DispelOn::Self, DispelType::Magic).Option("cure"),
-               spec::Dispel("dispel magic on party", DispelOn::Party, DispelType::Magic).Option("cure"),
-               spec::Dispel("abolish disease", DispelOn::Self, DispelType::Disease).Option("cure"),
-               spec::Dispel("cure disease", DispelOn::Self, DispelType::Disease).Option("cure"),
+    spec::Rows(spec::Dispel("dispel magic on party", DispelOn::Party, DispelType::Magic).Option("cure"),
                spec::Dispel("abolish disease on party", DispelOn::Party, DispelType::Disease).Option("cure"),
                spec::Dispel("cure disease on party", DispelOn::Party, DispelType::Disease).Option("cure"));
 
 // Rotation: the new pet's stance and spells, then the cooldowns and the fear ward
-inline constexpr auto RotationRows =
-    spec::Rows(spec::Pet("set pet stance").Instead("new pet"), spec::Pet("toggle pet spell").Instead("new pet"),
-               spec::Cooldown("power infusion").Instead("power infusion").Option("boost"),
-               spec::Control("shackle undead").Instead("shackle undead").Option("cc"),
-               spec::Renewal("fear ward on main tank", spec::Subject::Party).Instead("fear ward on main tank"));
+inline constexpr auto RotationRows = spec::Rows(
+    spec::Pet("set pet stance").Instead("new pet"), spec::Pet("toggle pet spell").Instead("new pet"),
+    spec::Cooldown("power infusion", spec::CooldownUse::Damage).Option("boost"), spec::Control("shackle undead"),
+    spec::Renewal("fear ward on main tank", spec::Subject::Party).Instead("fear ward on main tank"));
 
 // Rotation, right after RotationRows: the old node (15.15), Shadowfiend and Inner Focus at medium mana, Hymn of Hope
 // at low

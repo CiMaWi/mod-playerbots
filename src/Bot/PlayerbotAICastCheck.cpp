@@ -10,6 +10,8 @@
 #include <optional>
 
 #include "AiObjectContext.h"
+#include "AoeValues.h"
+#include "AttackersValue.h"
 #include "BotTactics.h"
 #include "CastBreakRules.h"
 #include "CastPayRules.h"
@@ -247,6 +249,30 @@ static bool CanPayFor(Player* bot, SpellInfo const* spellInfo, Item* castItem, C
     return !lack;
 }
 
+// The "Cast test" row (CF.194, N2; CF.198): a test cast of the bot's own spell, the spell object and CheckCast only
+// (the `item for spell` look-up is read before it), beside "Cast gate"
+static PerfMonitorOperation* StartCastTest()
+{
+    return PerfMonitor::IsEnabled() ? sPerfMonitor.start(PERF_MON_TOTAL, "Cast test", nullptr) : nullptr;
+}
+
+// CF.169 (1), CF.300, CF.302: while the fight has a free enemy, a spell is refused when the core's own search of its
+// damaging area finds a unit under a control damage breaks; the "Cast area gate" row times the placement and the search
+static bool AreaGateRefuses(PlayerbotAI* botAI, SpellInfo const* spellInfo, Unit* target, AreaRules::Point const* point)
+{
+    bool const freeEnemy = AttackersValue::FreeEnemy(botAI);
+    if (!freeEnemy)
+        return false;
+    PerfMonitorOperation* const pmo =
+        PerfMonitor::IsEnabled() ? sPerfMonitor.start(PERF_MON_TOTAL, "Cast area gate", nullptr) : nullptr;
+    HeldInArea found;
+    AreaRules::Tally tally;
+    tally.controlled = HeldInCastArea(botAI, spellInfo, target, point, 1, found) > 0;
+    if (pmo)
+        pmo->finish();
+    return AreaRules::BreaksControl(tally, freeEnemy);
+}
+
 bool PlayerbotAI::CanCastSpell(std::string const name, Unit* target, Item* itemTarget)
 {
     return CanCastSpell(aiObjectContext->GetValue<uint32>("spell id", name)->Get(), target, true, itemTarget);
@@ -263,10 +289,13 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
         return false;
     }
 
-    if (bot->HasUnitState(UNIT_STATE_LOST_CONTROL))
+    // Stun, confusion and fear are judged by Spell::CheckCasterAuras in the test cast below (the spell's own flags, an
+    // immunity it grants); no flag allows a cast while jumping or charging
+    if (bot->HasUnitState(UNIT_STATE_LOST_CONTROL & ~UNIT_STATE_CONTROLLED))
     {
         if (!sPlayerbotAIConfig.LogInGroupOnly || (bot->GetGroup() && HasGameClientMaster()))
-            LOG_DEBUG("playerbots", "Can cast spell failed. Unit state lost control. - spellid: {}, bot name: {}", spellid, bot->GetName());
+            LOG_DEBUG("playerbots", "Can cast spell failed. Jumping or charging. - spellid: {}, bot name: {}", spellid,
+                      bot->GetName());
 
         castRefusal = CombatTally::CastRefusal::Impossible;
         return false;
@@ -411,6 +440,14 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
     if (!CanPayFor(bot, spellInfo, castItem, castRefusal, powerGate))
         return false;
 
+    // CF.169 (1): no damage of the bot starts on a unit held by a control damage breaks while the fight has a free
+    // enemy; an area spell asks it here at its own centre (CF.300)
+    if (AreaGateRefuses(this, spellInfo, target, nullptr))
+    {
+        castRefusal = CombatTally::CastRefusal::Held;
+        return false;
+    }
+
     Unit* oldSel = bot->GetSelectedUnit();
     // A break while the own cast prepares ends that cast's GCD (Spell::cancel): a reaction's test skips it (CF.81)
     Spell const* const preparing = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
@@ -418,18 +455,21 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
         breakAsk && preparing && preparing->getState() == SPELL_STATE_PREPARING && CastBreak::BreakEndsGcd(false);
     // TRIGGERED_IGNORE_POWER_AND_REAGENT_COST: the test cast does not call CheckPower, whose spell mods would use a
     // buff's charge (e.g. dk freezing fog for howling blast); the cast gate above asks the cost without a spell object
+    if (itemTarget == nullptr)
+        itemTarget = aiObjectContext->GetValue<Item*>("item for spell", spellid)->Get();
+
+    PerfMonitorOperation* const testPmo = StartCastTest();
     Spell* spell = new Spell(bot, spellInfo,
                              gcdEnds ? TriggerCastFlags(TRIGGERED_IGNORE_POWER_AND_REAGENT_COST | TRIGGERED_IGNORE_GCD)
                                      : TRIGGERED_IGNORE_POWER_AND_REAGENT_COST);
 
     spell->m_targets.SetUnitTarget(target);
     spell->m_CastItem = castItem;
-    if (itemTarget == nullptr)
-        itemTarget = aiObjectContext->GetValue<Item*>("item for spell", spellid)->Get();
-
     spell->m_targets.SetItemTarget(itemTarget);
     SpellCastResult result = spell->CheckCast(true);
     delete spell;
+    if (testPmo)
+        testPmo->finish();
 
     // if (!sPlayerbotAIConfig.LogInGroupOnly || (bot->GetGroup() && HasGameClientMaster()))
     // {
@@ -446,7 +486,8 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
         case SPELL_FAILED_OUT_OF_RANGE:
             // A reaction that breaks the own cast is cast the moment the cast stops and cannot walk into range first:
             // out of range it would break the cast for nothing, again on every tick (CF11 review)
-            if (!breakAsk)
+            // An auto-repeat shot starts out of range too and the core cancels it at its first update: no success (FP8)
+            if (!breakAsk && !spellInfo->IsAutoRepeatRangedSpell())
                 return true;
             castRefusal = CombatTally::CastRefusal::Range;
             return false;
@@ -502,15 +543,18 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, GameObject* goTarget, bool checkH
 
     // ObjectGuid oldSel = bot->GetTarget();
     // bot->SetTarget(goTarget->GetGUID());
+    Item* item = aiObjectContext->GetValue<Item*>("item for spell", spellid)->Get();
+    PerfMonitorOperation* const testPmo = StartCastTest();
     Spell* spell = new Spell(bot, spellInfo, TRIGGERED_NONE);
 
     spell->m_CastItem = castItem;
     spell->m_targets.SetGOTarget(goTarget);
-    Item* item = aiObjectContext->GetValue<Item*>("item for spell", spellid)->Get();
     spell->m_targets.SetItemTarget(item);
 
     SpellCastResult result = spell->CheckCast(true);
     delete spell;
+    if (testPmo)
+        testPmo->finish();
     // if (oldSel)
     //     bot->SetTarget(oldSel);
 
@@ -558,15 +602,25 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, float x, float y, float z, bool c
     if (!CanPayFor(bot, spellInfo, nullptr, castRefusal, powerGate))
         return false;
 
+    // CF.169 (1), as the unit overload: an area at the point
+    AreaRules::Point const point{x, y, z};
+    if (AreaGateRefuses(this, spellInfo, nullptr, &point))
+    {
+        castRefusal = CombatTally::CastRefusal::Held;
+        return false;
+    }
+
+    Item* item = itemTarget ? itemTarget : aiObjectContext->GetValue<Item*>("item for spell", spellid)->Get();
+    PerfMonitorOperation* const testPmo = StartCastTest();
     Spell* spell = new Spell(bot, spellInfo, TRIGGERED_NONE);
 
     spell->m_targets.SetDst(x, y, z, 0.f);
-
-    Item* item = itemTarget ? itemTarget : aiObjectContext->GetValue<Item*>("item for spell", spellid)->Get();
     spell->m_targets.SetItemTarget(item);
 
     SpellCastResult result = spell->CheckCast(true);
     delete spell;
+    if (testPmo)
+        testPmo->finish();
 
     switch (result)
     {

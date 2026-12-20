@@ -119,13 +119,13 @@ struct Known
     std::vector<std::string> malformed;                    // lines that are neither blank, comment nor an entry
 };
 
-// The engine's three kinds, and a spec table's row checks (CF6: row-trigger, row-option, row-spell, row-clash,
-// row-group; CF7: row-life)
+// The engine's three kinds, a spec table's row checks (CF6: row-trigger, row-option, row-spell, row-clash, row-group;
+// CF7: row-life) and a spell action's spell (CF.179: action-spell)
 inline bool IsKind(std::string const& kind)
 {
     return kind == "strategy" || kind == "trigger" || kind == "action" || kind == "row-trigger" ||
            kind == "row-option" || kind == "row-spell" || kind == "row-clash" || kind == "row-group" ||
-           kind == "row-life";
+           kind == "row-life" || kind == "action-spell";
 }
 
 // One entry per line: "<class or shared> <kind>:<name>" (the name may hold spaces); "#" starts a comment line, blank

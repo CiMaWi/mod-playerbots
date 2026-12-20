@@ -1,0 +1,368 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+// Combat foundation CF17a (CF.124, DE 3.1): one danger value, the bot's own and its group's (ItemSpendRules.h
+// FightDangerOf). The design's scale values for a bot alone (one equal enemy 0.08, two 0.59, one elite 0.68), for the
+// own and the group's value alike; the group cases (five against three normal enemies low, against six elites hard,
+// a boss raises the group's value to its floor and leaves the own, a member missing from the list lowers the group's
+// life, an enemy on a pet waits, a held or fleeing one waits, a dead member is none); life and fight seconds
+// monotone; a seeded search over random situations for the value's bounds. Item use's own selftest keeps Danger's.
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <iostream>
+#include <random>
+#include <string>
+#include <vector>
+
+#include "ItemSpendRules.h"
+
+using namespace ItemUse;
+
+namespace
+{
+int passed = 0;
+int failed = 0;
+
+void Check(bool ok, std::string const& what)
+{
+    if (ok)
+        ++passed;
+    else
+    {
+        ++failed;
+        std::cout << "FAIL: " << what << "\n";
+    }
+}
+
+bool Near(float value, float expected, float tolerance) { return std::fabs(value - expected) <= tolerance; }
+
+constexpr std::uint8_t LEVEL = 20;
+
+// An enemy of the bot's level in the fight; onBot: it hits the bot, onGroup: it hits the bot or a member
+NearUnit Enemy(Rank rank, bool onBot, bool onGroup)
+{
+    NearUnit unit;
+    unit.level = LEVEL;
+    unit.rank = rank;
+    unit.inFight = true;
+    unit.onBot = onBot;
+    unit.onGroup = onGroup || onBot;
+    return unit;
+}
+
+NearUnit Member(float healthPct)
+{
+    NearUnit unit;
+    unit.level = LEVEL;
+    unit.rank = Rank::Player;
+    unit.healthPct = healthPct;
+    unit.inFight = true;
+    unit.friendly = true;
+    return unit;
+}
+
+// A fight with no measured loss (before the first hit): the expected loss decides, as the design's hand values do
+Situation Fight(std::uint8_t groupSize, std::vector<NearUnit> const& units, float healthPct = 100.0f)
+{
+    Situation situation;
+    situation.level = LEVEL;
+    situation.healthPct = healthPct;
+    situation.maxHealth = 10000;
+    situation.inFight = true;
+    situation.groupSize = groupSize;
+    for (NearUnit const& unit : units)
+        if (situation.unitCount < MAX_NEAR)
+            situation.units[situation.unitCount++] = unit;
+    return situation;
+}
+
+std::vector<NearUnit> Repeat(NearUnit const& unit, std::size_t times) { return std::vector<NearUnit>(times, unit); }
+
+std::vector<NearUnit> Plus(std::vector<NearUnit> units, std::vector<NearUnit> const& more)
+{
+    units.insert(units.end(), more.begin(), more.end());
+    return units;
+}
+
+void Alone()
+{
+    // the scale values: a bot alone, its own value and the group's (no member listed) the same
+    FightDanger const one = FightDangerOf(Fight(1, {Enemy(Rank::Normal, true, false)}));
+    FightDanger const two = FightDangerOf(Fight(1, Repeat(Enemy(Rank::Normal, true, false), 2)));
+    FightDanger const elite = FightDangerOf(Fight(1, {Enemy(Rank::Elite, true, false)}));
+    Check(Near(one.danger, 0.08f, 0.005f), "scale: one equal enemy alone is 0.08");
+    Check(Near(two.danger, 0.59f, 0.005f), "scale: two equal enemies alone are 0.59");
+    Check(Near(elite.danger, 0.68f, 0.005f), "scale: one elite alone is 0.68");
+    Check(one.groupDanger == one.danger && two.groupDanger == two.danger && elite.groupDanger == elite.danger,
+          "scale: alone the group's value is the own");
+    Check(one.groupLiveS == one.liveS && elite.groupLiveS == elite.liveS, "alone: the group's life is the own");
+    Check(Near(one.fightS, 12.0f, 0.001f) && Near(one.liveS, 40.0f, 0.01f),
+          "seconds: one equal enemy lasts 12 s, the bot lives 40 s");
+    Check(Near(two.fightS, 24.0f, 0.001f) && Near(two.liveS, 20.0f, 0.01f),
+          "seconds: two enemies last 24 s, the bot lives 20 s");
+
+    // the own value is Danger, the item rule's
+    Situation measured = Fight(1, {Enemy(Rank::Normal, true, false)});
+    measured.healthLossPerSecond = 500.0f;  // 5 % a second, measured
+    Check(FightDangerOf(measured).danger == Danger(measured), "own: the value is item use's Danger");
+    Check(Near(FightDangerOf(measured).liveS, 20.0f, 0.01f), "own: the measured loss sets the life seconds");
+
+    // no fight, an ended fight, no enemy, no health
+    Situation calm = Fight(1, {Enemy(Rank::Normal, true, false)});
+    calm.inFight = false;
+    FightDanger const none = FightDangerOf(calm);
+    Check(none.danger == 0.0f && none.groupDanger == 0.0f && none.fightS == 0.0f && none.liveS == NO_LOSS_SECONDS,
+          "no fight: no danger, no fight seconds, no loss");
+    Situation ended = Fight(1, {Enemy(Rank::Boss, true, false)});
+    ended.fightEnded = true;
+    Check(FightDangerOf(ended).groupDanger == 0.0f, "an ended fight: no danger, no boss floor");
+    FightDanger const empty = FightDangerOf(Fight(5, Repeat(Member(100.0f), 4)));
+    Check(empty.danger == 0.0f && empty.groupDanger == 0.0f && empty.groupLiveS == NO_LOSS_SECONDS,
+          "no enemy: no danger for the group either");
+    FightDanger const dead = FightDangerOf(Fight(1, {Enemy(Rank::Normal, true, false)}, 0.0f));
+    Check(dead.danger == 1.0f && dead.liveS == 0.0f, "no health: the own value is 1, no life left");
+
+    // the cap: a hopeless fight stays finite
+    FightDanger const hopeless = FightDangerOf(Fight(1, Repeat(Enemy(Rank::Boss, true, false), 16), 0.01f));
+    Check(std::isfinite(hopeless.danger) && hopeless.danger <= 1.0f && hopeless.danger > 0.99f &&
+              std::isfinite(hopeless.groupDanger) && hopeless.groupDanger <= 1.0f,
+          "cap: a hopeless fight is near 1 and finite");
+}
+
+void Group()
+{
+    std::vector<NearUnit> const four = Repeat(Member(100.0f), 4);
+
+    // five against three normal enemies on one member: low
+    FightDanger const low = FightDangerOf(Fight(5, Plus(Repeat(Enemy(Rank::Normal, false, true), 3), four)));
+    Check(Near(low.groupDanger, 0.0115f, 0.002f), "group: five against three normal enemies is low (0.01)");
+    Check(low.danger < low.groupDanger, "group: the bot no enemy hits is safer than its group");
+    Check(Near(low.fightS, 7.2f, 0.001f), "group: the fight's seconds are shared by five");
+    Check(Near(low.groupLiveS, 5.0f / (3.0f / 40.0f), 0.01f), "group: five lives over three enemies' loss");
+
+    // against six elites: hard
+    FightDanger const hard = FightDangerOf(Fight(5, Plus(Repeat(Enemy(Rank::Elite, false, true), 6), four)));
+    Check(Near(hard.groupDanger, 0.81f, 0.01f), "group: five against six elites is hard (0.81)");
+
+    // a boss on the tank, the bot a damage dealer: the own value low, the group's at the floor
+    FightDanger const boss = FightDangerOf(Fight(5, Plus({Enemy(Rank::Boss, false, true)}, four)));
+    Check(Near(boss.danger, 0.045f, 0.005f), "boss: a damage dealer's own value stays low (0.05)");
+    Check(boss.groupDanger == BOSS_DANGER, "boss: the group's value is raised to the floor");
+    NearUnit fallen = Enemy(Rank::Boss, false, true);
+    fallen.healthPct = 0.0f;
+    FightDanger const after = FightDangerOf(Fight(5, Plus({fallen, Enemy(Rank::Normal, false, true)}, four)));
+    Check(after.groupDanger < BOSS_DANGER, "boss: a dead boss raises nothing");
+    NearUnit grey = Enemy(Rank::Boss, false, false);  // a grey boss on the bot's pet: little danger of its own
+    grey.level = 1;
+    Situation loneFight = Fight(1, {grey});
+    loneFight.level = 31;
+    FightDanger const lone = FightDangerOf(loneFight);
+    Check(lone.groupDanger >= BOSS_DANGER && lone.danger < lone.groupDanger,
+          "boss: alone the floor is the group's only, the own has none");
+    FightDanger const overwhelmed = FightDangerOf(Fight(5, Plus(Repeat(Enemy(Rank::Boss, false, true), 3), four)));
+    Check(overwhelmed.groupDanger > BOSS_DANGER, "boss: the floor is a floor, a harder fight reads above it");
+
+    // a member missing from the list lowers the group's life and raises its danger
+    std::vector<NearUnit> const enemies = Repeat(Enemy(Rank::Elite, false, true), 2);
+    FightDanger const full = FightDangerOf(Fight(5, Plus(enemies, four)));
+    FightDanger const missing = FightDangerOf(Fight(5, Plus(enemies, Repeat(Member(100.0f), 3))));
+    Check(missing.groupLiveS < full.groupLiveS && missing.groupDanger > full.groupDanger,
+          "group: a member out of the list lowers the group's life");
+    Check(missing.fightS == full.fightS, "group: one fight length, whoever is listed");
+    FightDanger const hurt = FightDangerOf(Fight(5, Plus(enemies, Repeat(Member(50.0f), 4))));
+    Check(hurt.groupLiveS < full.groupLiveS, "group: hurt members live shorter");
+    FightDanger const ownHurt = FightDangerOf(Fight(5, Plus(enemies, four), 30.0f));
+    Check(ownHurt.groupLiveS < full.groupLiveS, "group: the bot's own health is part of the group's");
+
+    // a dead member is none: with only bodies listed the group's value is the own
+    Situation bodyFight = Fight(5, Plus({Enemy(Rank::Elite, true, false)}, Repeat(Member(0.0f), 4)));
+    bodyFight.healthLossPerSecond = 500.0f;  // measured: the own differs from any expected group value
+    FightDanger const bodies = FightDangerOf(bodyFight);
+    Check(bodies.groupDanger == bodies.danger && bodies.groupLiveS == bodies.liveS,
+          "group: bodies are no members, the group's value is the own");
+
+    // an enemy on a pet waits: half its strength, against one on a member
+    FightDanger const onPet = FightDangerOf(Fight(5, Plus({Enemy(Rank::Normal, false, false)}, four)));
+    FightDanger const onMate = FightDangerOf(Fight(5, Plus({Enemy(Rank::Normal, false, true)}, four)));
+    Check(Near(onPet.groupLiveS, 5.0f / (WAITING_SHARE / 40.0f), 0.01f),
+          "pet: an enemy on a pet counts at the waiting share");
+    Check(onPet.groupLiveS > onMate.groupLiveS, "pet: an enemy on a pet is less dangerous than one on a member");
+
+    // a held or a fleeing enemy on a member waits too
+    NearUnit held = Enemy(Rank::Normal, false, true);
+    held.held = true;
+    NearUnit runner = Enemy(Rank::Normal, false, true);
+    runner.flees = true;
+    Check(FightDangerOf(Fight(5, Plus({held}, four))).groupLiveS == onPet.groupLiveS,
+          "group: a held enemy on a member waits");
+    Check(FightDangerOf(Fight(5, Plus({runner}, four))).groupLiveS == onPet.groupLiveS,
+          "group: a fleeing enemy on a member waits");
+    NearUnit heldOnBot = Enemy(Rank::Normal, true, true);
+    heldOnBot.held = true;
+    Check(FightDangerOf(Fight(1, {heldOnBot})).danger <
+              FightDangerOf(Fight(1, {Enemy(Rank::Normal, true, false)})).danger,
+          "own: a held enemy on the bot waits");
+    // CF.148: a rooted enemy (the core's breakable test, not held) hits, a stunned one waits
+    NearUnit rooted = Enemy(Rank::Normal, true, true);
+    rooted.controlled = true;
+    Check(
+        FightDangerOf(Fight(1, {rooted})).danger == FightDangerOf(Fight(1, {Enemy(Rank::Normal, true, false)})).danger,
+        "own: an enemy the breakable test calls controlled but no hold attacks on");
+    Check(FightDangerOf(Fight(5, Plus({rooted}, four))).groupLiveS ==
+              FightDangerOf(Fight(5, Plus({Enemy(Rank::Normal, false, true)}, four))).groupLiveS,
+          "group: a rooted enemy on a member hits as a free one");
+
+    // the own value counts an enemy on a member as waiting, shared by the group
+    Check(Near(low.danger, 0.0029f, 0.0005f), "own: an enemy on a member waits for the bot, shared by five");
+}
+
+void Monotone()
+{
+    std::vector<NearUnit> const four = Repeat(Member(100.0f), 4);
+    float lastFight = 0.0f;
+    float lastLive = NO_LOSS_SECONDS + 1.0f;
+    float lastGroupLive = NO_LOSS_SECONDS + 1.0f;
+    bool fightRises = true;
+    bool liveFalls = true;
+    bool groupLiveFalls = true;
+    for (std::size_t enemies = 1; enemies <= 10; ++enemies)
+    {
+        std::vector<NearUnit> units = Repeat(Enemy(Rank::Normal, true, true), enemies);
+        FightDanger const value = FightDangerOf(Fight(5, Plus(units, four)));
+        fightRises = fightRises && value.fightS > lastFight;
+        liveFalls = liveFalls && value.liveS < lastLive;
+        groupLiveFalls = groupLiveFalls && value.groupLiveS < lastGroupLive;
+        lastFight = value.fightS;
+        lastLive = value.liveS;
+        lastGroupLive = value.groupLiveS;
+    }
+    Check(fightRises, "monotone: more enemies, a longer fight");
+    Check(liveFalls, "monotone: more enemies, a shorter own life");
+    Check(groupLiveFalls, "monotone: more enemies, a shorter group life");
+
+    float lastHealthLive = 0.0f;
+    bool liveRises = true;
+    for (float health = 10.0f; health <= 100.0f; health += 10.0f)
+    {
+        FightDanger const value = FightDangerOf(Fight(1, {Enemy(Rank::Normal, true, false)}, health));
+        liveRises = liveRises && value.liveS > lastHealthLive;
+        lastHealthLive = value.liveS;
+    }
+    Check(liveRises, "monotone: more health, a longer own life");
+
+    float lastMembersLive = 0.0f;
+    bool membersRaise = true;
+    for (std::size_t members = 1; members <= 4; ++members)
+    {
+        FightDanger const value =
+            FightDangerOf(Fight(5, Plus(Repeat(Enemy(Rank::Elite, false, true), 3), Repeat(Member(100.0f), members))));
+        membersRaise = membersRaise && value.groupLiveS > lastMembersLive;
+        lastMembersLive = value.groupLiveS;
+    }
+    Check(membersRaise, "monotone: more members listed, a longer group life");
+}
+
+// Random situations: the bounds hold, alone the group's value is the own, a living boss floors the group's
+void Search(std::uint32_t seed, std::uint32_t rounds)
+{
+    std::mt19937 random(seed);
+    std::uniform_int_distribution<int> coin(0, 1);
+    std::uniform_int_distribution<int> rankOf(0, 5);
+    std::uniform_int_distribution<int> countOf(0, static_cast<int>(MAX_NEAR));
+    std::uniform_int_distribution<int> levelOf(1, 80);
+    std::uniform_int_distribution<int> groupOf(1, 40);
+    std::uniform_real_distribution<float> pct(0.0f, 100.0f);
+    std::uint32_t bounds = 0;
+    std::uint32_t alone = 0;
+    std::uint32_t floor = 0;
+    for (std::uint32_t round = 0; round < rounds; ++round)
+    {
+        Situation situation;
+        situation.level = static_cast<std::uint8_t>(levelOf(random));
+        situation.healthPct = pct(random);
+        situation.maxHealth = 10000;
+        situation.healthLossPerSecond = coin(random) ? pct(random) * 10.0f : 0.0f;
+        situation.inFight = true;
+        situation.groupSize = static_cast<std::uint8_t>(groupOf(random));
+        bool members = false;
+        bool boss = false;
+        int const count = countOf(random);
+        for (int i = 0; i < count; ++i)
+        {
+            NearUnit unit;
+            unit.level = static_cast<std::uint8_t>(levelOf(random));
+            unit.rank = static_cast<Rank>(rankOf(random));
+            unit.healthPct = coin(random) ? pct(random) : 0.0f;
+            unit.inFight = coin(random);
+            unit.onBot = coin(random);
+            unit.onGroup = coin(random);
+            unit.controlled = coin(random) && coin(random);
+            unit.held = coin(random) && coin(random);
+            unit.flees = coin(random) && coin(random);
+            unit.friendly = coin(random) && coin(random);
+            members = members || (unit.friendly && unit.healthPct > 0.0f);
+            boss = boss || (!unit.friendly && unit.inFight && unit.healthPct > 0.0f && unit.rank == Rank::Boss);
+            situation.units[situation.unitCount++] = unit;
+        }
+        FightDanger const value = FightDangerOf(situation);
+        bool const bounded = value.danger >= 0.0f && value.danger <= 1.0f && value.groupDanger >= 0.0f &&
+                             value.groupDanger <= 1.0f && value.liveS >= 0.0f && value.liveS <= NO_LOSS_SECONDS &&
+                             value.groupLiveS >= 0.0f && value.groupLiveS <= NO_LOSS_SECONDS && value.fightS >= 0.0f &&
+                             std::isfinite(value.fightS);
+        if (!bounded)
+            ++bounds;
+        if (!members && !boss && (value.groupDanger != value.danger || value.groupLiveS != value.liveS))
+            ++alone;
+        if (boss && value.groupDanger < BOSS_DANGER)
+            ++floor;
+    }
+    Check(bounds == 0, "search: every value within its bounds (" + std::to_string(bounds) + " out)");
+    Check(alone == 0, "search: with no member the group's value is the own (" + std::to_string(alone) + " differ)");
+    Check(floor == 0, "search: a living boss floors the group's value (" + std::to_string(floor) + " below)");
+}
+
+// CF17c (CF.189): the highest health share of the fight's living enemies, the defensive rule's tenth
+NearUnit Wounded(float healthPct)
+{
+    NearUnit unit = Enemy(Rank::Normal, true, false);
+    unit.healthPct = healthPct;
+    return unit;
+}
+
+void EnemyLeft()
+{
+    Check(FightDangerOf(Fight(1, {})).topEnemyLeft == 0.0f, "enemy left: no enemy, none left");
+    Check(Near(FightDangerOf(Fight(1, {Wounded(40.0f)})).topEnemyLeft, 0.4f, 0.0001f),
+          "enemy left: one enemy at 40 % leaves 0.4");
+    Check(Near(FightDangerOf(Fight(1, {Wounded(8.0f), Wounded(70.0f), Wounded(30.0f)})).topEnemyLeft, 0.7f, 0.0001f),
+          "enemy left: several enemies leave the highest share");
+    Check(Near(FightDangerOf(Fight(1, {Wounded(0.0f), Wounded(5.0f)})).topEnemyLeft, 0.05f, 0.0001f),
+          "enemy left: a dead enemy counts for nothing");
+    Check(FightDangerOf(Fight(1, {Wounded(0.0f)})).topEnemyLeft == 0.0f, "enemy left: only a dead enemy, none left");
+    NearUnit away = Wounded(90.0f);
+    away.inFight = false;
+    Check(Near(FightDangerOf(Fight(1, {away, Wounded(20.0f)})).topEnemyLeft, 0.2f, 0.0001f),
+          "enemy left: an enemy out of the fight is not counted");
+    Check(Near(FightDangerOf(Fight(3, {Member(100.0f), Wounded(20.0f)})).topEnemyLeft, 0.2f, 0.0001f),
+          "enemy left: a member is no enemy");
+    Situation calm = Fight(1, {Wounded(60.0f)});
+    calm.inFight = false;
+    Check(FightDangerOf(calm).topEnemyLeft == 0.0f, "enemy left: no fight, none left");
+}
+}  // namespace
+
+int main()
+{
+    Alone();
+    Group();
+    Monotone();
+    EnemyLeft();
+    Search(20261218u, 100000u);
+    std::cout << "fight-danger: " << passed << " passed, " << failed << " failed\n";
+    return failed == 0 ? 0 : 1;
+}

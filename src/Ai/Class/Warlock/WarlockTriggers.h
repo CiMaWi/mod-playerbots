@@ -140,18 +140,6 @@ public:
 
 // CC and Pet Triggers
 
-class BanishTrigger : public RtiCcTrigger
-{
-public:
-    BanishTrigger(PlayerbotAI* botAI) : RtiCcTrigger(botAI, "banish") {}
-};
-
-class FearTrigger : public RtiCcTrigger
-{
-public:
-    FearTrigger(PlayerbotAI* botAI) : RtiCcTrigger(botAI, "fear") {}
-};
-
 // DoT/Curse Triggers
 
 class CorruptionOnAttackerTrigger : public DebuffOnAttackerTrigger
@@ -219,12 +207,6 @@ class LifeTapTrigger : public Trigger
 public:
     LifeTapTrigger(PlayerbotAI* botAI) : Trigger(botAI, "life tap") {}
     bool IsActive() override;
-};
-
-class MetamorphosisTrigger : public BoostTrigger
-{
-public:
-    MetamorphosisTrigger(PlayerbotAI* botAI) : BoostTrigger(botAI, "metamorphosis") {}
 };
 
 class DemonicEmpowermentTrigger : public BuffTrigger

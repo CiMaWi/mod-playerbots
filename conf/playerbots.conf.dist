@@ -502,10 +502,6 @@ Playerbots.DropObsoleteQuests = 1
 # Auto add dungeon/raid strategies when entering the instance if implemented
 Playerbots.ApplyInstanceStrategies = 1
 
-# Enable auto avoid aoe strategy
-# Default: 1 (enabled)
-Playerbots.AutoAvoidAoe = 1
-
 # Only avoid aoe spells with a radius smaller than this value
 Playerbots.MaxAoeAvoidRadius = 15.0
 
@@ -2486,9 +2482,9 @@ Playerbots.Tactics.Natural.Enable = 0
 # yet. With the Cc tactic enabled and known at the bot's skill (arena, battleground, open-world PvP), the strategy
 # "tactic cc" casts the bot's longest-lasting usable CC (its highest known rank; a loss of control before a root, no
 # root on a rooted target or on the moon; a healer waits while a teammate is below CriticalHealth) on the team's CC
-# target: the moon in an arena, else the strongest enemy other than its own target and the skull; the old "cc"
-# strategy's actions are
-# muted there ("pvp cc"); outside the scope, or below Cc.KnownFromSkill, "cc" acts as before. An
+# target: the moon in an arena, else the strongest enemy other than its own target and the skull; the class tables'
+# old hold actions (polymorph and the "* on cc" ones) are muted there ("pvp cc"); outside the scope, or below
+# Cc.KnownFromSkill, they act as before. An
 # ...AtSkill1 / ...AtSkill99 pair is lerped over one attribute of the bot along Playerbots.Skill.CurveExponent (with the
 # attribute defaults that is the skill; skill 0 takes the skill-99 value and passes every ...FromSkill threshold).
 # When a bot knows crowd control at all is Playerbots.Tactics.Cc.KnownFromSkill (the gate key above; 30 is the
@@ -4103,10 +4099,6 @@ Playerbots.SpellDump = 0
 Playerbots.LogInGroupOnly = 1
 Playerbots.LogValuesPerTick = 0
 Playerbots.RandomChangeMultiplier = 1
-
-# Tell which spell is avoiding (experimental)
-# Default: 0 (disabled)
-Playerbots.TellWhenAvoidAoe = 0
 
 # Enable/Disable performance monitor
 # On by default: its timers name the cause of a slow update (Playerbots.WorldLog.StallMs). Read at startup.

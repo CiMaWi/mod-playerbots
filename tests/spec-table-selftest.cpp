@@ -12,14 +12,17 @@
 // relevances back to rows; the startup row checks on fake resolvers; CFK2's additions (INTERFACE §15.11): the Form
 // band and wait with the queue's count of actions pushed again, the Opener rule, a row whose action is no spell, and
 // the role nodes another role or an option adds; CF9f's Builder and Recover rules (I-C2, I-C3) and, over the 33 real
-// class tables (compiled with tests/stubs/table's Strategy.h), every Builder of a resource has a Spender of it.
+// class tables (compiled with tests/stubs/table's Strategy.h), every Builder of a resource has a Spender of it;
+// CF14d3's yield gate of the Heal rows (CF.153).
 // Build (Git Bash, module root; the class table folders too, as tests/selftests.json lists them):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Bot/Engine/Table /I tests/stubs/table /I src/Ai/Class/<Class>/Table ...
 //   tests/spec-table-selftest.cpp
 
+#define SPEC_TABLE_MUTANTS
+
+#include <array>
 #include <cstdint>
 #include <cstdio>
-#include <array>
 #include <map>
 #include <set>
 #include <string>
@@ -57,6 +60,7 @@
 #include "ShadowTable.h"
 #include "SpecTable.h"
 #include "SurvivalTable.h"
+#include "ThreatRules.h"
 #include "WarlockAfflictionTable.h"
 #include "WarlockDemonologyTable.h"
 #include "WarlockDestructionTable.h"
@@ -289,13 +293,13 @@ void TestMergeAndEndOfTick()
 // The example of INTERFACE §2, with a two-row group joined in place
 inline constexpr auto SurviveGroup = spec::Rows(spec::Defensive("healing wave", spec::HealthTier::Critical),
                                                 spec::Defensive("lesser healing wave", spec::HealthTier::Low));
-inline constexpr auto ExampleRows =
-    spec::Rows(SurviveGroup, spec::Interrupt("wind shear"), spec::Cooldown("elemental mastery"),
-               spec::Aoe("chain lightning", spec::Centre::Target, 2).Option("aoe"),
-               spec::Renewal("flame shock", spec::Subject::TargetMine),
-               spec::Spender("lava burst").When(spec::TargetHas("flame shock", spec::Mine)),
-               spec::Spender("earth shock").Requires(spec::NotKnows("lava burst")), spec::Spender("lightning bolt"),
-               spec::Filler("melee"));
+inline constexpr auto ExampleRows = spec::Rows(
+    SurviveGroup, spec::Interrupt("wind shear"), spec::Cooldown("elemental mastery", spec::CooldownUse::Damage),
+    spec::Aoe("chain lightning", spec::Centre::Target, 2).Option("aoe"),
+    spec::Renewal("flame shock", spec::Subject::TargetMine),
+    spec::Spender("lava burst").When(spec::TargetHas("flame shock", spec::Mine)),
+    spec::Spender("earth shock").Requires(spec::NotKnows("lava burst")), spec::Spender("lightning bolt"),
+    spec::Filler("melee"));
 inline constexpr spec::Table ExampleTable{"ele", spec::Role::Ranged, 1u, ExampleRows};
 
 void TestNodes()
@@ -339,7 +343,8 @@ void TestBands()
         {Kind::Form, Band::Move},         {Kind::Renewal, Band::Rotation}, {Kind::Proc, Band::Rotation},
         {Kind::Cooldown, Band::Rotation}, {Kind::Recover, Band::Rotation}, {Kind::Aoe, Band::Rotation},
         {Kind::Control, Band::Rotation},  {Kind::Pet, Band::Rotation},     {Kind::Builder, Band::Rotation},
-        {Kind::Spender, Band::Rotation},  {Kind::Filler, Band::Filler},    {Kind::Taunt, Band::Interrupt}};
+        {Kind::Spender, Band::Rotation},  {Kind::Filler, Band::Filler},    {Kind::Taunt, Band::Interrupt},
+        {Kind::Shed, Band::Survive},      {Kind::Redirect, Band::Rotation}};
     bool mapped = map.size() == spec::KIND_COUNT;
     for (auto const& [kind, band] : map)
         mapped &= spec::BandOf(kind) == band;
@@ -500,7 +505,11 @@ inline constexpr auto NoFiller = spec::Rows(spec::Spender("lightning bolt"));
 inline constexpr auto ConditionalFiller = spec::Rows(spec::Filler("shoot").Requires(spec::Wields(spec::Gear::Wand)));
 inline constexpr auto WhenFiller = spec::Rows(spec::Filler("melee").When(spec::Solo()));
 inline constexpr auto OptionFiller = spec::Rows(spec::Filler("melee").Option("aoe"));
-inline constexpr auto ReservedKind = spec::Rows(spec::Control("hamstring"), spec::Filler("melee"));
+inline constexpr auto ReservedKind = spec::Rows(spec::Pet("set pet stance"), spec::Filler("melee"));
+// CF.162: a Control row without Instead holds (its owned rule); one with Instead keeps that reason's trigger
+inline constexpr auto HoldRow = spec::Rows(spec::Control("polymorph"), spec::Filler("melee"));
+inline constexpr auto ControlWithInstead =
+    spec::Rows(spec::Control("hamstring").Instead("fleeing in reach"), spec::Filler("melee"));
 // CFK2: Form rows head the Move band; an Opener row has a rule; a row whose action is no spell passes
 inline constexpr auto FormHeadsMove =
     spec::Rows(spec::Form("battle stance"), spec::Form("berserker stance"),
@@ -518,10 +527,19 @@ inline constexpr auto ReservedSubject =
     spec::Rows(spec::Renewal("searing totem", spec::Subject::Totem), spec::Filler("melee"));
 inline constexpr auto ReservedWithInstead =
     spec::Rows(spec::Renewal("searing totem", spec::Subject::Totem).Instead("searing totem"), spec::Filler("melee"));
-inline constexpr auto ProcNoEffect = spec::Rows(spec::Proc("lava burst", ""), spec::Filler("melee"));
+inline constexpr auto ProcNoEffect =
+    spec::Rows(spec::Proc("lava burst", "", spec::Subject::Target), spec::Filler("melee"));
 inline constexpr auto AoeOne = spec::Rows(spec::Aoe("chain lightning", spec::Centre::Target, 1), spec::Filler("melee"));
 inline constexpr auto AoeFive =
     spec::Rows(spec::Aoe("chain lightning", spec::Centre::Target, 5), spec::Filler("melee"));
+// CF.191: a Free row names what it frees, unless an Instead trigger decides it
+inline constexpr auto FreeNoMask =
+    spec::Rows(spec::MoveTool("escape artist", spec::Purpose::Free), spec::Filler("melee"));
+inline constexpr auto FreeMask =
+    spec::Rows(spec::MoveTool("escape artist", spec::Purpose::Free).Frees(spec::MechanicMask(spec::Mechanic::Root)),
+               spec::Filler("melee"));
+inline constexpr auto FreeInstead =
+    spec::Rows(spec::MoveTool("escape artist", spec::Purpose::Free).Instead("x"), spec::Filler("melee"));
 inline constexpr auto TooManyWhen =
     spec::Rows(spec::Spender("x").When(spec::Solo(), spec::Solo(), spec::Solo(), spec::Solo()), spec::Filler("melee"));
 inline constexpr auto TooManyNeeds = spec::Rows(
@@ -562,6 +580,8 @@ static_assert(spec::Check(ConditionalFiller) == spec::Fault::FinalFillerConditio
 static_assert(spec::Check(WhenFiller) == spec::Fault::FinalFillerConditional);
 static_assert(spec::Check(OptionFiller) == spec::Fault::FinalFillerConditional);
 static_assert(spec::Check(ReservedKind) == spec::Fault::ReservedWithoutInstead);
+static_assert(spec::Check(HoldRow) == spec::Fault::None);
+static_assert(spec::Check(ControlWithInstead) == spec::Fault::None);
 static_assert(spec::Check(FormHeadsMove) == spec::Fault::None);
 static_assert(spec::Check(FormAfterMove) == spec::Fault::BandOrder);
 static_assert(spec::Check(FormAfterOpener) == spec::Fault::BandOrder);
@@ -572,6 +592,11 @@ static_assert(spec::CheckExtra(spec::Also(spec::SecondRole(spec::Role::Healer)))
 static_assert(spec::CheckExtra(spec::Also(spec::OptionRole(spec::Role::Ranged, "x"))) ==
               spec::Fault::ExtraRoleWithoutNode);
 static_assert(spec::CheckExtra(spec::Also(spec::SecondRole(spec::Role::Tank))) == spec::Fault::None);
+static_assert(spec::CheckExtra(spec::Also(spec::StateRole(spec::Role::Melee, "immolation aura active"))) ==
+              spec::Fault::None);
+static_assert(spec::CheckExtra(spec::Also(spec::StateRole(spec::Role::Melee, {}))) == spec::Fault::StateWithoutTrigger);
+static_assert(spec::CheckExtra(spec::Also(spec::StateRole(spec::Role::Ranged, "x"))) ==
+              spec::Fault::ExtraRoleWithoutNode);
 static_assert(spec::Check(TauntThenInterrupt) == spec::Fault::None);
 static_assert(spec::Check(InterruptThenTaunt) == spec::Fault::None);
 static_assert(spec::Check(TauntAfterMove) == spec::Fault::BandOrder);
@@ -580,6 +605,10 @@ static_assert(spec::Check(ReservedWithInstead) == spec::Fault::None);
 static_assert(spec::Check(ProcNoEffect) == spec::Fault::ProcWithoutEffect);
 static_assert(spec::Check(AoeOne) == spec::Fault::AoeCount);
 static_assert(spec::Check(AoeFive) == spec::Fault::AoeCount);
+static_assert(spec::Check(FreeNoMask) == spec::Fault::FreeWithoutMask);
+static_assert(spec::Check(FreeMask) == spec::Fault::None);
+static_assert(spec::Check(FreeInstead) == spec::Fault::None);
+static_assert(spec::MechanicMask(spec::Mechanic::Root, spec::Mechanic::Snare) == ((1ULL << 7) | (1ULL << 11)));
 static_assert(spec::Check(TooManyWhen) == spec::Fault::TooManyTerms);
 static_assert(spec::Check(TooManyNeeds) == spec::Fault::TooManyTerms);
 static_assert(spec::Check(RageRecover) == spec::Fault::MissingInput);
@@ -678,6 +707,20 @@ void TestAgainCount()
     Check(floor.count == 0, "the count never falls below zero");
 }
 
+// CF.162: Control is no reserved kind; a row without Instead takes the hold (KindRule::Make's owned trigger on the
+// row's spell), a row with Instead keeps its own reason
+void TestHoldRow()
+{
+    spec::Row const hold = spec::Control("polymorph");
+    spec::Row const hinder = spec::Control("hamstring").Instead("fleeing in reach");
+    Check(!spec::IsReserved(hold) && hold.instead.empty() && spec::CheckRow(hold) == spec::Fault::None,
+          "a Control row without Instead is valid and takes the hold's owned rule");
+    Check(!spec::IsReserved(hinder) && hinder.instead == "fleeing in reach" &&
+              spec::CheckRow(hinder) == spec::Fault::None,
+          "a Control row with Instead keeps its trigger");
+    Check(spec::IsReserved(spec::Pet("set pet stance")), "Pet stays reserved");
+}
+
 // CFK2 item 2: an Opener row without Instead is due only while the bot is stealthed, its When terms after that
 void TestOpener()
 {
@@ -748,6 +791,22 @@ inline constexpr spec::Table BadTriggers{
     Unstealth,
     spec::Also(spec::OptionRole(spec::Role::Melee, "offheal", "no such role trigger")),
     "no such flee trigger"};
+inline constexpr spec::Table RangedMetaState{"demo", spec::Role::Ranged, 1u, Unstealth,
+                                             spec::Also(spec::StateRole(spec::Role::Melee, "immolation aura active"))};
+inline constexpr spec::Table MeleeMetaState{"demo2", spec::Role::Melee, 1u, Unstealth,
+                                            spec::Also(spec::StateRole(spec::Role::Melee, "immolation aura active"))};
+
+// CF.119/CF.120: every extra role's node (second role, option, state) is marked extra and goes through "spec role",
+// whose grant the engine ends with the node; a table's own nodes are not
+bool ExtraNodesMarked()
+{
+    std::vector<spec::RoleNodeEntry> const meta = spec::RoleNodes(RangedMetaState.View());
+    std::vector<spec::RoleNodeEntry> const cat = spec::RoleNodes(CatTable.View());
+    std::vector<spec::RoleNodeEntry> const offheal = spec::RoleNodes(OffhealTable.View());
+    std::vector<spec::RoleNodeEntry> const melee = spec::RoleNodes(MeleeMetaState.View());
+    return meta.size() == 2 && !meta[0].extra && meta[1].extra && cat.size() == 2 && !cat[0].extra && cat[1].extra &&
+           offheal.size() == 2 && !offheal[0].extra && offheal[1].extra && melee.size() == 1 && !melee[0].extra;
+}
 
 std::string RoleNodeText(spec::TableView const& table)
 {
@@ -795,6 +854,17 @@ void TestRoleNodes()
     std::vector<spec::RoleNodeEntry> const cat = spec::RoleNodes(CatTable.View());
     Check(spec::RoleNodeDue(cat[0], false) && spec::RoleNodeDue(cat[1], true) && !spec::RoleNodeDue(cat[1], false),
           "an option's node is due only while the option is on");
+    std::vector<spec::RoleNodeEntry> const meta = spec::RoleNodes(RangedMetaState.View());
+    Check(RoleNodeText(RangedMetaState.View()) == "flee,reach melee" && meta.size() == 2 && meta[1].option.empty() &&
+              meta[1].trigger == "immolation aura active" && spec::RoleNodeDue(meta[1], false),
+          "a ranged table's state emits flee then reach melee with no option, its own trigger, due by it alone");
+    Check(RoleNodeText(MeleeMetaState.View()) == "reach melee",
+          "a melee table's melee state merges into its own reach node as an option role does");
+    Check(ExtraNodesMarked(), "option, second-role and state nodes are extra, a table's own nodes are not");
+    spec::mutant = spec::Mutant::ExtraNodeDirect;
+    bool const directCaught = !ExtraNodesMarked();
+    spec::mutant = spec::Mutant::None;
+    Check(directCaught, "mutant ExtraNodeDirect (a state's node not marked extra) is caught");
 
     spec::RowResolvers resolve;
     resolve.hasTrigger = [](std::string_view) { return true; };
@@ -837,7 +907,8 @@ void TestRelevanceToRow()
 // The startup row checks on fake resolvers
 inline constexpr auto CheckedRows =
     spec::Rows(spec::Interrupt("wind shear").Instead("no such trigger"),
-               spec::Proc("lava burst", "lava flows").When(spec::Trigger("known trigger"), spec::Has("no such aura")),
+               spec::Proc("lava burst", "lava flows", spec::Subject::Target)
+                   .When(spec::Trigger("known trigger"), spec::Has("no such aura")),
                spec::Spender("earth shock").Requires(spec::Knows("passive talent")).Option("no such option"),
                spec::Spender("lightning bolt").Option("aoe"), spec::Filler("melee"));
 inline constexpr spec::Table CheckedTable{"ele", spec::Role::Ranged, 1u, CheckedRows};
@@ -1039,6 +1110,7 @@ void TestRealTables()
     std::vector<std::string> unknown;
     std::vector<std::string> unspent;
     std::vector<std::string> recover;
+    std::vector<std::string> holdOption;
     std::set<std::string> const classCombat = {"create soul shard", "destroy soul shard", "life tap"};
     size_t builders = 0;
     for (spec::TableView const& table : tables)
@@ -1070,6 +1142,8 @@ void TestRealTables()
                 if (named == !row.instead.empty() || (!named && !classCombat.count(action)))
                     recover.push_back(std::string(table.name) + ":" + action);
             }
+            else if (row.kind == spec::Kind::Control && row.instead.empty() && !row.option.empty())
+                holdOption.push_back(std::string(table.name) + ":" + action);
         }
         for (Built const resource : built)
             if (!spent.count(resource))
@@ -1082,6 +1156,8 @@ void TestRealTables()
                                (unspent.empty() ? std::string() : " (not: " + unspent.front() + ")"));
     Check(recover.empty(), "every Recover row has a mana tier or a resource, but the class-combat Instead rows" +
                                (recover.empty() ? std::string() : " (not: " + recover.front() + ")"));
+    Check(holdOption.empty(), "no hold row of the class tables waits for an option (CF.162)" +
+                                  (holdOption.empty() ? std::string() : " (not: " + holdOption.front() + ")"));
 }
 
 // CF10b's harness (CF.80): the states in which a table's Filler rows must hold a possible one. The target is in melee
@@ -1226,7 +1302,209 @@ void TestFillers()
           "the accepted states are a ranged bot at range without its ranged filler's gear (a mage with no wand, a "
           "hunter with no ammunition, a druid in any gear)");
 }
+
+// CF14d3 (CF.153): every Heal row, one patient or a group, carries the yield gate; the gate is shut exactly while the
+// heal yields, and the other gates ignore the yield fact (a Form, an Opener, a row with none)
+void TestHealYieldGate()
+{
+    spec::Row const one = spec::Heal("greater heal", spec::HealthTier::Medium);
+    spec::Row const group = spec::Heal("prayer of healing", spec::HealthTier::Critical, spec::HealScope::Group);
+    Check(spec::GateOf(one) == spec::Gate::HealYield && spec::GateOf(group) == spec::Gate::HealYield,
+          "a Heal row of one patient or a group has the yield gate");
+    Check(spec::GateOpen(spec::Gate::HealYield, false, false, false) &&
+              !spec::GateOpen(spec::Gate::HealYield, false, false, true),
+          "the yield gate is shut exactly while the heal yields");
+    Check(spec::GateOpen(spec::Gate::HealYield, true, false, false) &&
+              spec::GateOpen(spec::Gate::HealYield, false, true, false),
+          "the yield gate reads neither the queue nor stealth");
+    Check(spec::GateOpen(spec::Gate::None, false, false, true) &&
+              spec::GateOpen(spec::Gate::NoAgainQueued, false, false, true) &&
+              spec::GateOpen(spec::Gate::Stealthed, false, true, true),
+          "the other gates ignore the yield");
+    Check(spec::GateOf(spec::Control("hammer of justice on snare target").Instead("x")) == spec::Gate::None &&
+              spec::GateOf(spec::Defensive("lay on hands", spec::HealthTier::Critical)) == spec::Gate::None,
+          "a Control or Defensive row has no yield gate");
+}
+
+// CF17c (CF.189, CF.190): the race heals are the self-heals of scope Self, under the defensive rule (no Instead), once
+// in every class table at the medium tier; no other Heal row has scope Self
+void TestSelfHealRows()
+{
+    std::vector<spec::TableView> const tables = RealTables();
+    std::vector<std::string> wrong;
+    for (spec::TableView const& table : tables)
+    {
+        size_t selfHeals = 0;
+        for (size_t i = 0; i < table.count; ++i)
+        {
+            spec::Row const& row = table.rows[i];
+            if (row.kind != spec::Kind::Heal || row.scope != spec::HealScope::Self)
+                continue;
+            ++selfHeals;
+            std::string const action(row.action);
+            if ((action != "gift of the naaru" && action != "lifeblood") || !row.instead.empty() ||
+                row.health != spec::HealthTier::Medium)
+                wrong.push_back(std::string(table.name) + ":" + action);
+        }
+        if (selfHeals != 2)
+            wrong.push_back(std::string(table.name) + ": " + std::to_string(selfHeals) + " self-heals");
+    }
+    Check(!tables.empty() && wrong.empty(),
+          "every class table holds the two race heals of scope Self at the medium tier, without Instead" +
+              (wrong.empty() ? std::string() : " (not: " + wrong.front() + ")"));
+    spec::Row const self = spec::Heal("lifeblood", spec::HealthTier::Medium, spec::HealScope::Self);
+    Check(spec::CheckRow(self) == spec::Fault::None && spec::GateOf(self) == spec::Gate::HealYield,
+          "a Heal row of scope Self passes the row checks and keeps the yield gate of every Heal row");
+}
+
+// CF.191, CF.192: every class table's freeing tools are Free rows with their masks and without Instead; the racials,
+// Will of the Forsaken among them, in every table; the class tools in theirs
+void TestFreeRows()
+{
+    using spec::Mechanic;
+    std::map<std::string, uint64_t> const masks = {
+        {"escape artist", spec::MechanicMask(Mechanic::Root, Mechanic::Snare)},
+        {"every man for himself", spec::LOSS_OF_CONTROL_AND_MOVEMENT},
+        {"will of the forsaken", spec::MechanicMask(Mechanic::Fear, Mechanic::Sleep, Mechanic::Charm)},
+        {"berserker rage", spec::MechanicMask(Mechanic::Fear, Mechanic::Sapped, Mechanic::Knockout)},
+        {"heroic fury", spec::MechanicMask(Mechanic::Root)},
+        {"blink back", spec::MechanicMask(Mechanic::Stun, Mechanic::Root)},
+        {"hand of freedom", spec::MechanicMask(Mechanic::Root, Mechanic::Snare)},
+        {"lichborne", spec::MechanicMask(Mechanic::Charm, Mechanic::Fear, Mechanic::Sleep)}};
+    std::vector<spec::TableView> const tables = RealTables();
+    std::vector<std::string> wrong;
+    std::map<std::string, size_t> tablesWith;
+    for (spec::TableView const& table : tables)
+    {
+        std::set<std::string> seen;
+        for (size_t i = 0; i < table.count; ++i)
+        {
+            spec::Row const& row = table.rows[i];
+            if (row.kind != spec::Kind::MoveTool || row.purpose != spec::Purpose::Free)
+                continue;
+            std::string const action(row.action);
+            auto const known = masks.find(action);
+            if (known == masks.end() || known->second != row.frees || !row.instead.empty() ||
+                !seen.insert(action).second)
+                wrong.push_back(std::string(table.name) + ":" + action);
+        }
+        for (std::string const& action : seen)
+            ++tablesWith[action];
+    }
+    Check(!tables.empty() && wrong.empty(), "every Free row is a known tool with its mask, once, without Instead" +
+                                                (wrong.empty() ? std::string() : " (not: " + wrong.front() + ")"));
+    size_t const all = tables.size();
+    Check(tablesWith["escape artist"] == all && tablesWith["every man for himself"] == all &&
+              tablesWith["will of the forsaken"] == all,
+          "every class table holds the three freeing racials");
+    Check(tablesWith["berserker rage"] == 3 && tablesWith["heroic fury"] == 1 && tablesWith["blink back"] == 4 &&
+              tablesWith["hand of freedom"] == 4 && tablesWith["lichborne"] == 3,
+          "the class tools: berserker rage in the three warrior tables, heroic fury in fury, blink in the four mage "
+          "tables, hand of freedom in the four paladin tables, lichborne in the three death knight tables");
+}
+// CF17e (CF.216, CF.218, CF.221): over the 33 class tables, no Cooldown row of use Damage carries Instead (the rule
+// owns every one; the rows of other uses may), and every table holds the racial damage rows once, in the Rotation band;
+// the death knight tables add the runic power Arcane Torrent, no other table has a row of it
+void TestCooldownRows()
+{
+    std::vector<spec::TableView> const tables = RealTables();
+    std::vector<std::string> insteadRows;
+    std::vector<std::string> racialFaults;
+    for (size_t t = 0; t < tables.size(); ++t)
+    {
+        spec::TableView const& table = tables[t];
+        size_t bloodFury = 0;
+        size_t berserking = 0;
+        size_t torrent = 0;
+        bool rotation = true;
+        for (size_t i = 0; i < table.count; ++i)
+        {
+            spec::Row const& row = table.rows[i];
+            if (row.kind != spec::Kind::Cooldown || row.use != spec::CooldownUse::Damage)
+                continue;
+            std::string const action(row.action);
+            if (!row.instead.empty())
+                insteadRows.push_back(std::string(table.name) + ":" + action);
+            if (action == "blood fury" || action == "berserking" || action == "arcane torrent")
+                rotation = rotation && spec::BandOf(row.kind) == spec::Band::Rotation;
+            bloodFury += action == "blood fury";
+            berserking += action == "berserking";
+            torrent += action == "arcane torrent";
+        }
+        size_t const knight = t < 3;  // RealTables lists the three death knight tables first (two tables share a name)
+        if (bloodFury != 1 || berserking != 1 || !rotation || torrent != knight)
+            racialFaults.push_back(std::string(table.name));
+    }
+    Check(!tables.empty() && insteadRows.empty(),
+          "no Cooldown row of use Damage carries Instead in any class table" +
+              (insteadRows.empty() ? std::string() : " (not: " + insteadRows.front() + ")"));
+    Check(!tables.empty() && racialFaults.empty(),
+          "every class table holds Blood Fury and Berserking once as Damage rows in the Rotation band, the death "
+          "knight tables the runic Arcane Torrent too" +
+              (racialFaults.empty() ? std::string() : " (not: " + racialFaults.front() + ")"));
+}
+
+// CF16b1 (CF.253): the six threat sheds are Shed rows and the two redirects Redirect rows in the class tables, none
+// left a Defensive or a Cooldown, none on an Instead trigger; Intimidation stays a Cooldown of use Threat (CF19b's);
+// the kind words
+void TestShedRedirectRows()
+{
+    std::vector<spec::TableView> const tables = RealTables();
+    std::map<std::string, size_t> shed;
+    std::map<std::string, size_t> redirect;
+    std::vector<std::string> faults;
+    bool intimidation = false;
+    for (spec::TableView const& table : tables)
+        for (size_t i = 0; i < table.count; ++i)
+        {
+            spec::Row const& row = table.rows[i];
+            std::string const action(row.action);
+            bool const isShed = action == "cower" || action == "feign death" || action == "invisibility" ||
+                                action == "fade" || action == "vanish" || action == "soulshatter";
+            bool const isRedirect =
+                action == "misdirection on main tank" || action == "tricks of the trade on main tank";
+            if (isShed)
+            {
+                ++shed[action];
+                if (row.kind != spec::Kind::Shed || !row.instead.empty() ||
+                    spec::BandOf(row.kind) != spec::Band::Survive)
+                    faults.push_back(std::string(table.name) + ":" + action);
+            }
+            if (isRedirect)
+            {
+                ++redirect[action];
+                if (row.kind != spec::Kind::Redirect || !row.instead.empty() ||
+                    spec::BandOf(row.kind) != spec::Band::Rotation)
+                    faults.push_back(std::string(table.name) + ":" + action);
+            }
+            if (action == "intimidation")
+                intimidation = row.kind == spec::Kind::Cooldown && row.use == spec::CooldownUse::Threat;
+        }
+    Check(shed.size() == 6 && redirect.size() == 2 && faults.empty(),
+          "the six sheds are Shed rows and the two redirects Redirect rows in every table, no Instead" +
+              (faults.empty() ? std::string() : " (not: " + faults.front() + ")"));
+    Check(intimidation, "Intimidation is still a Cooldown row of use Threat (CF19b's)");
+    Check(spec::KIND_WORDS.size() == 20 && spec::KindWord(spec::Kind::Shed) == "shed" &&
+              spec::KindWord(spec::Kind::Redirect) == "redirect" && spec::KindWord(spec::Kind::Taunt) == "taunt",
+          "the kind words: twenty, shed and redirect last");
+}
+
 }  // namespace
+
+// CF.250: the threat hold's class of an action over the real tables, the function the multiplier calls
+void TestThreatHold()
+{
+    ThreatRules::ActionHold const lifebloom = ThreatRules::Classify(druid::RestoTable.View(), "lifebloom on main tank");
+    Check(!lifebloom.byTarget && !lifebloom.byAnyEnemy, "a Proc row on the party (resto's Lifebloom) is free");
+    ThreatRules::ActionHold const shred = ThreatRules::Classify(druid::CatTable.View(), "shred");
+    Check(shred.byTarget && !shred.byAnyEnemy, "a Proc row on the target (cat's shred) is held by its target");
+    ThreatRules::ActionHold const spree = ThreatRules::Classify(rogue::CombatTable.View(), "killing spree");
+    Check(spree.byTarget && !spree.byAnyEnemy, "a damage cooldown (killing spree) is held by its target");
+    ThreatRules::ActionHold const strike = ThreatRules::Classify(mage::FireTable.View(), "flamestrike");
+    Check(strike.byTarget && strike.byAnyEnemy, "an Aoe row and a Proc row on one action: held by both");
+    ThreatRules::ActionHold const none = ThreatRules::Classify(druid::CatTable.View(), "no such action");
+    Check(!none.byTarget && !none.byAnyEnemy, "an action no row names is free");
+}
 
 int main()
 {
@@ -1242,6 +1520,7 @@ int main()
     TestFormBand();
     TestFormWait();
     TestAgainCount();
+    TestHoldRow();
     TestOpener();
     TestNonSpellRow();
     TestRoleNodes();
@@ -1249,6 +1528,12 @@ int main()
     TestRenewalWindow();
     TestRealTables();
     TestFillers();
+    TestHealYieldGate();
+    TestSelfHealRows();
+    TestFreeRows();
+    TestCooldownRows();
+    TestShedRedirectRows();
+    TestThreatHold();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

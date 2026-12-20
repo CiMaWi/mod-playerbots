@@ -73,6 +73,8 @@ char const* ClockEndWord(Acore::CombatClock::EndReason reason)
             return "no_victim";
         case Acore::CombatClock::EndReason::OtherSide:
             return "other_side";
+        case Acore::CombatClock::EndReason::Unreachable:
+            return "unreachable";
         case Acore::CombatClock::EndReason::Unavailable:
             return "unavailable";
         default:

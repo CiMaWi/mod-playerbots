@@ -1,0 +1,34 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef PLAYERBOTS_DISPELFACTS_H
+#define PLAYERBOTS_DISPELFACTS_H
+
+#include "Define.h"
+#include "DispelRules.h"
+
+class Player;
+class PlayerbotAI;
+class Unit;
+
+// DispelRules' facts read from the game (combat-foundation CF18b, CF.282 (2)): one walk of a unit's visible auras for
+// one dispel type. HasAuraToDispel stays for its other callers
+namespace DispelFacts
+{
+// The unit as the bot sees it: a friend by the core's dispel test (a charmed unit as the friend it was), the bot
+// itself, the disease block (CF.277 (3))
+DispelRules::UnitFacts UnitOf(Player* bot, Unit* unit);
+
+// Whether the lowest tier counts for the bot now (CF.283 (2))
+bool RestAllowed(Player* bot);
+
+// The worst counted tier of the unit's auras of the type; None for none. What is dispellable at all is
+// HasAuraToDispel's: not passive or removed, the duration floor, canDispel's type and names. readyFrees: the mechanics
+// the bot's ready Free rows free (CF.280 (2), read only for the bot itself)
+DispelRules::Tier WorstTier(PlayerbotAI* botAI, Unit* unit, uint32 dispelType, uint64 readyFrees = 0);
+}  // namespace DispelFacts
+
+#endif

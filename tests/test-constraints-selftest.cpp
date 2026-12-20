@@ -475,12 +475,24 @@ bool RowWorks(Row const& row)
         return untouched && NearSpent(NEARSPENT) && NearSpent(HOLD | NEARSPENT) && !NearSpent(0) &&
                !NearSpent(STATES & ~NEARSPENT) && !NearSpent(HOLD) && (NEARSPENT & HOLD) == 0 &&
                !EndsStatus(0, NEARSPENT);
-    // Only firstfight prices the bot's fight at the first fight's default (awareness-3 AT61b): nothing on the bot
-    // changes, the hold never sets it, it ends no status
+    // Only firstfight prices the bot's fight at the first fight's default (awareness-3 AT61b) and leaves item use's
+    // big cooldown rule no hard fight remembered (combat-foundation CF.209): nothing on the bot changes, the hold
+    // never sets it, it ends no status
     if (name == "firstfight")
         return untouched && FirstFight(FIRSTFIGHT) && FirstFight(HOLD | FIRSTFIGHT) && !FirstFight(0) &&
                !FirstFight(STATES & ~FIRSTFIGHT) && !FirstFight(HOLD) && (FIRSTFIGHT & HOLD) == 0 &&
                !EndsStatus(0, FIRSTFIGHT);
+    // Only pullwait holds the pull's wait (combat-foundation CF19a): nothing on the bot changes, the hold never sets
+    // it, it ends no status
+    if (name == "pullwait")
+        return untouched && PullWaitForced(PULLWAIT) && PullWaitForced(HOLD | PULLWAIT) && !PullWaitForced(0) &&
+               !PullWaitForced(STATES & ~PULLWAIT) && !PullWaitForced(HOLD) && (PULLWAIT & HOLD) == 0 &&
+               !EndsStatus(0, PULLWAIT);
+    // Only notaunt keeps the bot's Taunt rows off (combat-foundation CF.259): nothing on the bot changes, the hold
+    // never sets it, it ends no status
+    if (name == "notaunt")
+        return untouched && !Taunts(NOTAUNT) && !Taunts(HOLD | NOTAUNT) && Taunts(0) && Taunts(STATES & ~NOTAUNT) &&
+               Taunts(HOLD) && (NOTAUNT & HOLD) == 0 && !EndsStatus(0, NOTAUNT);
     // Only nooffer keeps the assembly offers from the bot's plan (economy EC2a): nothing on the bot changes, the hold
     // never sets it, it ends no status
     if (name == "nooffer")
@@ -615,7 +627,8 @@ void TestTable()
               "shortgiveup, walkflush, casttrace, anypath, shortavoid, agedeath, passive, nofactory, "
               "freewalk, often, noprofession, ghoststall, slowplan, noauction, joins, nomeet, leavehold, nogrind, "
               "holder, bidleast, bidworth, bidend, flipper, noretreat, asplayer, redirect, nodraw, quickorder, "
-              "clientlog, steer, slow, qgroups, takequest, noleave, nearspent, firstfight, nooffer, earnhour",
+              "clientlog, steer, slow, qgroups, takequest, noleave, nearspent, firstfight, pullwait, notaunt, "
+              "nooffer, earnhour",
           "names: every row for refusals");
     Check(
         Parse("flyfail").set == FLYFAIL && Format(FLYFAIL | NOFIGHT) == "nofight,flyfail" && (FLY_FAILS & CHOICES) == 0,

@@ -23,8 +23,11 @@
 #include "EventLog.h"
 #include "GenericSpellActions.h"
 #include "Group.h"
+#include "ItemUsable.h"
+#include "LastSpellCastValue.h"
 #include "MovementActions.h"
 #include "NewRpgSoughtTarget.h"
+#include "ObjectAccessor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotSpellRepository.h"
@@ -54,16 +57,18 @@ constexpr std::string_view OFFENGINE_CAST_WAIT = "cast_wait";
 constexpr std::size_t SALT_UNIT = 0x756e6974u;
 constexpr std::size_t SALT_RETURN = 0x726574u;
 constexpr std::size_t SALT_CAST = 0x63617374u;
-constexpr std::array<std::string_view, 13> REJECT_WORDS = {
-    "unknown", "useless",    "vetoed", "not_known", "cooldown",   "range",   "sight",
-    "target",  "impossible", "failed", "no_power",  "power_gate", "reagents"};
+constexpr std::size_t SALT_HOLD = 0x686f6c64u;
+constexpr std::size_t SALT_RELIEVE = 0x72656c76u;
+constexpr std::array<std::string_view, 14> REJECT_WORDS = {
+    "unknown", "useless",    "vetoed", "not_known", "cooldown",   "range",    "sight",
+    "target",  "impossible", "failed", "no_power",  "power_gate", "reagents", "held"};
 
 static_assert(static_cast<uint8>(CombatTally::PowerKind::Mana) == POWER_MANA);
 static_assert(static_cast<uint8>(CombatTally::PowerKind::Rage) == POWER_RAGE);
 static_assert(static_cast<uint8>(CombatTally::PowerKind::Focus) == POWER_FOCUS);
 static_assert(static_cast<uint8>(CombatTally::PowerKind::Energy) == POWER_ENERGY);
 static_assert(static_cast<uint8>(CombatTally::PowerKind::RunicPower) == POWER_RUNIC_POWER);
-static_assert(REJECT_WORDS.size() == static_cast<std::size_t>(CombatTrace::RejectReason::Reagents) + 1);
+static_assert(REJECT_WORDS.size() == static_cast<std::size_t>(CombatTrace::RejectReason::Held) + 1);
 
 CombatTally::TickReading ReadingOf(Player* player)
 {
@@ -230,7 +235,10 @@ void OnEnter(Player* player, Unit* enemy)
     // judgement with the log off too, so it opens by its own state, before the tally's gate (not twice: it resets the
     // fight's enemies)
     if (!botAI->awareness || !botAI->awareness->fightOpen)
+    {
         Awareness::OnFightOpen(botAI);
+        ItemUse::OnFightOpen(botAI);  // CF.208: item use's fight serial advances where the fight opens
+    }
     if (!WorldLog::Active())
         return;
 
@@ -238,6 +246,10 @@ void OnEnter(Player* player, Unit* enemy)
     uint32 const now = getMSTime();
     bool const opens = !botAI->fightTally.IsOpen();
     botAI->fightTally.Open(now, group ? group->GetMembersCount() : 1, ReadingOf(player), PlayerbotAI::IsRanged(player));
+    // FightActs (CFD1): a big cooldown known and ready, read once at the open; the first enemy's rank
+    if (opens && CombatRecord::BigCooldownReady(player))
+        botAI->fightTally.NoteBigReady();
+    botAI->fightTally.NoteRank(CombatRecord::RankOf(enemy));
     if (botAI->combatRecord)
         botAI->combatRecord->NewFight();
     // casttrace: the state at the pull, and the sample clock starts; a fight that opens outside the combat engine
@@ -299,6 +311,8 @@ void Write(Player* player, Summary const& fight, char const* outcome)
         MoreId(player->GetLevel(), player->getClass(), AiFactory::GetPlayerSpecTab(player), power,
                fight.lowestHealthPct, Percent(player->GetPower(power), player->GetMaxPower(power)), !fight.ticked);
     EventLog::Emit(player, EventLog::EventType::FightMore, outcome, more, static_cast<int64>(MoreAmount(fight)));
+    EventLog::Emit(player, EventLog::EventType::FightActs, outcome, ActsId(fight),
+                   static_cast<int64>(ActsAmount(fight)));
 }
 
 bool IsCast(Action* action) { return dynamic_cast<CastSpellAction*>(action) != nullptr; }
@@ -341,6 +355,8 @@ RejectReason ReasonOf(CombatTally::CastRefusal refusal)
             return RejectReason::PowerGate;
         case CombatTally::CastRefusal::Reagents:
             return RejectReason::Reagents;
+        case CombatTally::CastRefusal::Held:
+            return RejectReason::Held;
         default:
             return RejectReason::Impossible;
     }
@@ -376,7 +392,24 @@ void Executed(PlayerbotAI* botAI, Action* action, float relevance)
 
     Player* const bot = botAI->GetBot();
     std::string const name = action->getName();
-    Unit* const target = action->GetTarget();
+    // CF.150 (1): a cast at another unit names the unit the press cast at, kept at the press by PlayerbotAI::CastSpell;
+    // a new read of the action's value would pick again after the cast began. A cast at the bot or at a place (both
+    // keep the bot) and an action that casts nothing read the action's target as before
+    uint32 const spellId = SpellOf(botAI, action);
+    Unit* target = nullptr;
+    bool pressed = false;
+    if (spellId)
+    {
+        LastSpellCast const& last = botAI->GetAiObjectContext()->GetValue<LastSpellCast&>("last spell cast")->Get();
+        if (last.id == spellId && !last.target.IsEmpty() && last.target != bot->GetGUID() &&
+            last.timer + 1 >= time(nullptr))
+        {
+            target = ObjectAccessor::GetUnit(*bot, last.target);
+            pressed = true;
+        }
+    }
+    if (!pressed)
+        target = action->GetTarget();
     // drop target (CF.89): the unit it dropped and its cause, read at its execute (it has cleared its target)
     DropTargetAction const* const drop = dynamic_cast<DropTargetAction const*>(action);
     uint32 const unit = drop ? drop->DroppedUnit() : (target ? target->GetGUID().GetCounter() : 0);
@@ -386,24 +419,28 @@ void Executed(PlayerbotAI* botAI, Action* action, float relevance)
     numbers.Add({"unit", CombatRecordRules::KeyNumber(unit)});
     numbers.Add({"hp", bot->GetHealthPct()});
     numbers.Add({"power", static_cast<float>(CombatRecord::PowerOf(bot))});
-    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::CombatAction, name, reason, relevance, numbers,
-                       SpellOf(botAI, action));
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::CombatAction, name, reason, relevance, numbers, spellId);
 
     if (SpecTableStrategy* const table = SpecTableStrategy::Of(botAI))
         if (int const row = spec::RowOfRelevance(table->Table(), name, relevance); row >= 0)
             table->CountExecuted(static_cast<std::size_t>(row));
 }
 
-void Rejected(PlayerbotAI* botAI, Rejects const& rejects, std::size_t limit, uint32 nowMs, bool swinging)
+void Rejected(PlayerbotAI* botAI, Rejects const& rejects, std::size_t limit, uint32 nowMs, bool swinging,
+              bool skipImpossible)
 {
     if (!botAI || !WorldLog::Active())
         return;
 
     Player* const bot = botAI->GetBot();
     CombatRecord::State& state = CombatRecord::StateOf(botAI);
-    for (std::size_t i = 0; i < std::min(rejects.count, limit); ++i)
+    std::size_t taken = 0;
+    for (std::size_t i = 0; i < rejects.count && taken < limit; ++i)
     {
         Reject const& row = rejects.rows[i];
+        if (skipImpossible && row.reason == RejectReason::Impossible)
+            continue;
+        ++taken;
         std::size_t const pair = std::hash<std::string>{}(row.name) * 31 + static_cast<std::size_t>(row.reason);
         if (!state.RejectDue(pair, nowMs))
             continue;
@@ -568,6 +605,29 @@ void OffEngineRejected(PlayerbotAI* botAI, Action* action, std::string const& na
         alternatives.Add({veto, vetoValue});
     WorldLog::Decision(botAI->GetBot(), WorldLogFormat::DecisionKind::CombatOffengine, name,
                        REJECT_WORDS[static_cast<std::size_t>(reason)], relevance, alternatives, SpellOf(botAI, action));
+}
+
+void Hold(PlayerbotAI* botAI, std::string_view word, std::string_view tool, uint32 spellId, Unit* unit, float danger,
+          CombatTally::CastRefusal refusal, PassRow row)
+{
+    Player* const bot = botAI ? botAI->GetBot() : nullptr;
+    if (!bot || !botAI->combatRecord || !TestConstraints::CombatTraced(botAI->testConstraints) || !WorldLog::Active())
+        return;
+
+    uint64 const guid = unit ? unit->GetGUID().GetRawValue() : 0;
+    std::size_t const key = std::hash<uint64>{}(guid) ^ (std::hash<std::string_view>{}(word) * 31) ^
+                            (static_cast<std::size_t>(spellId) * 131);
+    bool const relieve = row == PassRow::Relieve;
+    if (!MarkDue(botAI, key, relieve ? SALT_RELIEVE : SALT_HOLD, getMSTime()))
+        return;
+
+    WorldLogFormat::Alternatives alternatives{{"spell", static_cast<float>(spellId)},
+                                              {"guid", unit ? static_cast<float>(unit->GetGUID().GetCounter()) : 0.0f}};
+    if (refusal != CombatTally::CastRefusal::None)
+        alternatives.Add({REJECT_WORDS[static_cast<std::size_t>(ReasonOf(refusal))], 1.0f});
+    WorldLog::Decision(bot,
+                       relieve ? WorldLogFormat::DecisionKind::CombatRelieve : WorldLogFormat::DecisionKind::CombatHold,
+                       word, tool, danger, alternatives, unit && !unit->IsPlayer() ? unit->GetEntry() : 0);
 }
 
 void Known(PlayerbotAI* botAI)

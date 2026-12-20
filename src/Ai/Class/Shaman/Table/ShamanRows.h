@@ -26,14 +26,9 @@ inline constexpr auto PetRows =
                spec::Pet("toggle pet spell").Instead("has pet"));
 
 // Option "cure": Cleanse Spirit (a Restoration talent) for poison, disease and curse, Cure Toxins right under the
-// poison and disease rows as its fall-back
+// poison and disease rows as its fall-back; the party pick holds the bot itself (CF.278)
 inline constexpr auto CureRows =
-    spec::Rows(spec::Dispel("cleanse spirit", DispelOn::Self, DispelType::Poison).Option("cure"),
-               spec::Dispel("cure toxins", DispelOn::Self, DispelType::Poison).Option("cure"),
-               spec::Dispel("cleanse spirit", DispelOn::Self, DispelType::Disease).Option("cure"),
-               spec::Dispel("cure toxins", DispelOn::Self, DispelType::Disease).Option("cure"),
-               spec::Dispel("cleanse spirit", DispelOn::Self, DispelType::Curse).Option("cure"),
-               spec::Dispel("cleanse spirit poison on party", DispelOn::Party, DispelType::Poison).Option("cure"),
+    spec::Rows(spec::Dispel("cleanse spirit poison on party", DispelOn::Party, DispelType::Poison).Option("cure"),
                spec::Dispel("cure toxins poison on party", DispelOn::Party, DispelType::Poison).Option("cure"),
                spec::Dispel("cleanse spirit disease on party", DispelOn::Party, DispelType::Disease).Option("cure"),
                spec::Dispel("cure toxins disease on party", DispelOn::Party, DispelType::Disease).Option("cure"),

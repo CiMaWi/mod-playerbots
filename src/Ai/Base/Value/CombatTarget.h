@@ -7,6 +7,8 @@
 #ifndef PLAYERBOTS_COMBATTARGET_H
 #define PLAYERBOTS_COMBATTARGET_H
 
+#include <cstdint>
+
 #include "EngineRules.h"
 
 class Player;
@@ -61,12 +63,42 @@ struct Cause
     }
 };
 
+// Whether `invalid target` drops the held target for its cause (CF.110): no cause keeps it, a clause before the
+// predicate drops it; of the predicate's refusals, sight keeps it (choosing and the attack door ask sight, holding
+// does not: the bot follows its target round cover) and the others drop it unless it is the enemy player target. The
+// door refuses every cause, so I-C10 holds one way: the door admits nothing this drops
+constexpr bool DropsHeld(Cause cause, bool enemyPlayer)
+{
+    if (!cause)
+        return false;
+    if (cause.clause != Clause::Predicate)
+        return true;
+    if (cause.refusal == EngineRules::Refusal::LineOfSight)
+        return false;
+    return !enemyPlayer;
+}
+
 // invalid target's one function (CF.89, I-C10): the first cause that holds for the unit, none when the bot may fight
 // it: unavailable, nofight, left_alone, then the predicate (Refusal). `invalid target` and the attack door
 // (AttackAction::Attack) ask it and nothing beside it, so the door admits no unit the value drops in one state
 Cause InvalidCause(PlayerbotAI* botAI, Unit* target);
 // The master's order exempts the unit (CF.88: the "ordered target" value)
 bool Ordered(PlayerbotAI* botAI, Unit* unit);
+// The one per-unit control test (CF.88, CF.126 5): the unit is held by a control damage breaks (the core's
+// Unit::HasBreakableByDamageCrowdControlAura; banish aside, as no damage breaks it). The predicate's control clause and
+// the area rule's veto (AreaRules, I-FP10) and the attackers value's free-enemy bit ask it. A grouped bot also reads
+// a seen live Control claim of another bot whose spell damage breaks (CF14b, CF.141, I-CC2)
+bool BreakableControl(PlayerbotAI* botAI, Unit* unit);
+// The longest control on the unit that stops it acting (CF.140 (4), CF.148): the stun, fear, confuse and charm auras
+// and a banish, whether damage breaks them or not; a root or a silence holds nothing. leftMs -1 for one without an end
+struct ControlOn
+{
+    bool present = false;
+    std::int32_t leftMs = 0;
+};
+// The one test of a held enemy (CF.148 (1)): the hold's `controlled` and relieve's read its time left, the danger's
+// sample (NearUnit::held) its presence
+ControlOn ReadControl(Unit* unit);
 // The control clause (CF.88, I-C8): banished; or held by a control damage breaks while the attackers scan found a free
 // enemy (AttackersValue::FreeEnemy) and the master did not order the unit. The predicate and the picks' seam
 // (GatherStrategyTargetExclusions) ask it, so no pick offers the door a unit it refuses (I-C9)

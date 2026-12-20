@@ -24,15 +24,19 @@ inline constexpr auto FrostRows = spec::Rows(
     InterruptRows,
     // Move: Blood Presence
     spec::Form("blood presence"),
-    // Flight (awareness AS12b): the move tools, the racials, the hinders
-    race::RaceRows, FleeHinderRows,
+    // Flight (awareness AS12b): the move tools, the class's and the race's freeing tools, the hinders
+    FreeRows, race::RaceRows, FleeHinderRows,
     // Rotation
-    AoeHeadRows, spec::Cooldown("army of the dead").Instead("army of the dead"),
+    AoeHeadRows, race::RaceCooldownRows,
+    // the runic power Arcane Torrent: the mana and energy forms share its name and keep the racials strategy
+    // (CF.218)
+    spec::Cooldown("arcane torrent", spec::CooldownUse::Damage),
+    spec::Cooldown("army of the dead", spec::CooldownUse::Damage),
     spec::Aoe("howling blast", spec::Centre::Target, 3).Option("frost aoe"), DiseaseRows, EmpowerRow, PestilenceAoeRow,
     BloodBoilAoeRow, HornRows,
     // the old defaults and the nodes between them; Unbreakable Armor taps a blood rune first (its action's)
-    spec::Builder("obliterate"), spec::Cooldown("unbreakable armor").Instead("unbreakable armor"),
-    spec::Proc("howling blast", "freezing fog"), spec::Spender("frost strike"),
+    spec::Builder("obliterate"), spec::Cooldown("unbreakable armor", spec::CooldownUse::Damage),
+    spec::Proc("howling blast", "freezing fog", spec::Subject::Target), spec::Spender("frost strike"),
     spec::Builder("blood strike").When(spec::Trigger("high blood rune")), spec::Builder("horn of winter"),
     // Filler
     spec::Filler("melee"));

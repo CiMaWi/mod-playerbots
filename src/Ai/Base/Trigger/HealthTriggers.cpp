@@ -6,6 +6,7 @@
 
 #include "HealthTriggers.h"
 
+#include "PartyMemberToHeal.h"
 #include "Playerbots.h"
 #include "UpkeepRules.h"
 
@@ -27,6 +28,24 @@ bool HealthInRangeTrigger::IsActive()
 }
 
 float HealthInRangeTrigger::GetValue() { return AI_VALUE2(uint8, "health", GetTargetName()); }
+
+// The patient's urgency from the pick's own facts (CF.270): its effective tier's triggers fire, a found patient is
+// alive (the dead test's guard)
+float PartyMemberLowHealthTrigger::GetValue()
+{
+    if (!_heal)
+        _heal = dynamic_cast<PartyMemberToHeal*>(context->GetValue<Unit*>(GetTargetName()));
+    if (!_heal)
+        return 100.0f;
+    _heal->Get();
+    return _heal->Facts().urgency;
+}
+
+bool PartyMemberLowHealthTrigger::IsActive()
+{
+    float const urgency = GetValue();
+    return _heal && _heal->Facts().found && urgency < maxValue && urgency >= minValue;
+}
 
 bool PartyMemberDeadTrigger::IsActive() { return GetTarget(); }
 

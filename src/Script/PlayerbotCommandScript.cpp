@@ -73,6 +73,7 @@
 #include "MatchTrace.h"
 #include "Matchmaker.h"
 #include "Metric.h"
+#include "MoveSplineInit.h"
 #include "NaturalTrace.h"
 #include "NewRpgAction.h"
 #include "ObjectAccessor.h"
@@ -389,6 +390,7 @@ public:
             {"names", CombatNames::HandleNamesCommand, SEC_PLAYER, Console::Yes},
             {"table", SpecTableView::HandleTableCommand, SEC_PLAYER, Console::Yes},
             {"mark", HandleCombatMarkCommand, SEC_PLAYER, Console::Yes},
+            {"step", HandleCombatStepCommand, SEC_GAMEMASTER, Console::Yes},
         };
 
         // Living conversation LC8: what the conversation bridge reads of a bot (LC9 adds facts; learnflight is the
@@ -1094,6 +1096,25 @@ public:
         }
         EventLog::Emit(botAI->GetBot(), EventLog::EventType::Mark, word.c_str(), id, amount);
         handler->PSendSysMessage("COMBAT mark: {} {} {} {}", target.GetName(), word, id, amount);
+        return true;
+    }
+
+    // `playerbots combat step <bot> <yards>`: a test's move (combat-foundation CFD1b), a bare spline along the bot's
+    // facing. A movement generator refuses to move a unit in a cast time, so no other order shows the core's cancel of
+    // a cast for the caster's own move
+    static bool HandleCombatStepCommand(ChatHandler* handler, PlayerIdentifier target, float yards)
+    {
+        PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
+        if (!botAI)
+            return false;
+        Player* const bot = botAI->GetBot();
+        bot->GetMotionMaster()->Clear();
+        Movement::MoveSplineInit init(bot);
+        float const facing = bot->GetOrientation();
+        init.MoveTo(bot->GetPositionX() + yards * std::cos(facing), bot->GetPositionY() + yards * std::sin(facing),
+                    bot->GetPositionZ(), false, false);
+        init.Launch();
+        handler->PSendSysMessage("COMBAT step: {} {} yd", target.GetName(), yards);
         return true;
     }
 

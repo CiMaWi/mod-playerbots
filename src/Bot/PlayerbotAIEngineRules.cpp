@@ -12,8 +12,8 @@
 
 #include "AiObjectContext.h"
 #include "AttackAction.h"
-#include "CastBreakRules.h"
 #include "Awareness.h"
+#include "CastBreakRules.h"
 #include "ChooseTargetActions.h"
 #include "CombatRecord.h"
 #include "CombatTarget.h"
@@ -23,6 +23,7 @@
 #include "Map.h"
 #include "MotionMaster.h"
 #include "NewRpgInfo.h"
+#include "PartyMemberToHeal.h"
 #include "PerfMonitor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -71,6 +72,51 @@ EngineRules::Held HeldOf(PlayerbotAI* botAI, Player* bot, bool holdsChannel)
         return EngineRules::Held::Carried;
     return holdsChannel ? EngineRules::Held::Channel : EngineRules::Held::None;
 }
+
+// The stall row's victim word (CF.101): whom the creature attacks, seen from the bot
+char const* StallVictim(Player* bot, Unit const* victim)
+{
+    if (!victim)
+        return "none";
+    if (victim == bot)
+        return "bot";
+    Player const* player = victim->GetCharmerOrOwnerPlayerOrPlayerItself();
+    return player && (player == bot || player->IsInSameRaidWith(bot)) ? "side" : "other";
+}
+
+// The night trace (CF.101): the nearest creature on the bot's PvE references and what holds it, in one row per stall
+void WriteStall(Player* bot)
+{
+    Creature* nearest = nullptr;
+    float nearestDistance = 0.0f;
+    for (auto const& [guid, ref] : bot->GetCombatManager().GetPvECombatRefs())
+    {
+        Unit* other = ref->GetOther(bot);
+        Creature* creature = other ? other->ToCreature() : nullptr;
+        if (!creature)
+            continue;
+        float const distance = bot->GetDistance(creature);
+        if (!nearest || distance < nearestDistance)
+        {
+            nearest = creature;
+            nearestDistance = distance;
+        }
+    }
+    if (!nearest)
+    {
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Engine, "stall", "no_ref", 0.0f, {}, 0);
+        return;
+    }
+    CombatManager const& combat = nearest->GetCombatManager();
+    WorldLogFormat::Alternatives const alternatives = {
+        {"mark", nearest->GetCannotReachTarget() == bot->GetGUID() ? 1.0f : 0.0f},
+        {"entry", nearest->GetThreatMgr().IsThreatenedBy(bot, false) ? 1.0f : 0.0f},
+        {"move", static_cast<float>(nearest->GetMotionMaster()->GetCurrentMovementGeneratorType())},
+        {"evade", combat.IsInEvadeMode() ? 1.0f : 0.0f},
+        {"regen", combat.IsEvadeRegen() ? 1.0f : 0.0f}};
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Engine, "stall", StallVictim(bot, nearest->GetVictim()),
+                       nearestDistance, alternatives, nearest->GetEntry());
+}
 }  // namespace
 
 void PlayerbotAI::DueEngineAsk(uint32 inMs)
@@ -100,8 +146,9 @@ void PlayerbotAI::AskEngineRules()
     PerfMonitorOperation* pmo =
         PerfMonitor::IsEnabled() ? sPerfMonitor.start(PERF_MON_TOTAL, "EngineRules ask", nullptr) : nullptr;
 
-    // The attackers: on the bot's PvE references, alive, not evading, not a player's, striking the bot or a unit it
-    // owns (a victimless creature is none); each judged by the predicate, then the rule's own tests
+    // The attackers: on the bot's PvE references, alive, not in their evade state, not a player's, striking the bot or
+    // a unit it owns (a victimless creature is none); each judged by the predicate, then the reach mark on its victim
+    // (CF.101: the core ends such a reference by its clock), then the rule's own tests
     EngineRules::Facts facts;
     std::vector<Creature*> units;
     ObjectGuid const own = bot->GetGUID();
@@ -109,7 +156,7 @@ void PlayerbotAI::AskEngineRules()
     {
         Unit* other = ref->GetOther(bot);
         Creature* creature = other ? other->ToCreature() : nullptr;
-        if (!creature || !creature->IsAlive() || creature->IsEvadingAttacks() ||
+        if (!creature || !creature->IsAlive() || creature->IsInEvadeMode() ||
             creature->GetCharmerOrOwnerPlayerOrPlayerItself())
             continue;
         Unit const* victim = creature->GetVictim();
@@ -119,8 +166,11 @@ void PlayerbotAI::AskEngineRules()
         EngineRules::Refusal refusal = CombatTarget::Refusal(bot, creature);
         // The predicate tested line of sight (AttackersValue::IsValidTarget): a unit it accepts is in sight
         if (refusal == EngineRules::Refusal::None)
-            refusal = EngineRules::Judge(refusal, bot->IsValidAttackTarget(creature), true,
+        {
+            bool const reachesVictim = creature->GetCannotReachTarget() != victim->GetGUID();
+            refusal = EngineRules::Judge(refusal, reachesVictim, bot->IsValidAttackTarget(creature), true,
                                          distance <= sPlayerbotAIConfig.SightDistance);
+        }
         facts.attackers.push_back({refusal, distance});
         units.push_back(creature);
     }
@@ -148,12 +198,21 @@ void PlayerbotAI::AskEngineRules()
     }
     if (cast)
         facts.cast.msLeft = static_cast<std::uint32_t>(std::max(0, cast->GetCastTimeRemaining()));
+    // A heal in preparation runs on (CF.286)
+    facts.cast.heal = cast && cast == generic && PartyMemberToHeal::Heals(generic->GetSpellInfo());
     bool const holdsChannel = HoldsChannel(this, bot, channel);
     facts.cast.hold = holdsChannel && cast == channel;
     facts.held = HeldOf(this, bot, holdsChannel);
 
-    // The victim: its health at its pick and when it last fell (I4's fight in progress, step 6)
+    // The measured unit (CF.101): the victim, or in combat without one the engine's target if a creature; its health at
+    // its pick and when it last fell (I4's fight in progress, step 6)
     Unit* victim = bot->GetVictim();
+    Unit* target =
+        victim || !facts.engineInCombat ? nullptr : aiObjectContext->GetValue<Unit*>("current target")->Get();
+    bool const targetCreature = target && target->IsCreature() && target->IsAlive();
+    EngineRules::Measure const measure = EngineRules::Measured(facts.engineInCombat, victim, targetCreature);
+    if (measure == EngineRules::Measure::Target)
+        victim = target;
     if (!victim)
         engineVictim.Clear();
     else
@@ -171,8 +230,10 @@ void PlayerbotAI::AskEngineRules()
 
     std::uint64_t const gameMs = static_cast<std::uint64_t>(GameTime::GetGameTimeMS().count());
     EngineRules::Decision const decision = EngineRules::Next(facts, engineMemory, gameMs);
+    if (EngineRules::StallDue(facts, engineMemory, gameMs))
+        WriteStall(bot);
     Creature* unit = decision.unit >= 0 ? units[decision.unit] : nullptr;
-    // The row's reference: the unit, or the victim for a drop (read before the drop lets it go)
+    // The row's reference: the unit, or the measured unit for a drop (read before the drop lets it go)
     uint32 const ref =
         unit ? unit->GetEntry() : (decision.unit == EngineRules::VICTIM && victim ? victim->GetEntry() : 0);
     // Read before an interrupt lets the spell go
@@ -200,7 +261,7 @@ void PlayerbotAI::AskEngineRules()
             // Marked first, so no action enters it again while the mark lasts (I5: CombatTarget::PossibleRefusal),
             // then dropped: the drop-target action when it is the engine's target, else the bot only stops attacking.
             // One that does not fight the bot's side loses the bot by the core's clock; one that attacks again is
-            // left by step 5
+            // left by step 5. The unit is the measured one (victim): the bot's victim or the engine's target
             engineDropMarks.Add(victim->GetGUID().GetRawValue(), gameMs);
             // The drop ends the master's order on the unit (CF.88)
             ObjectGuid const ordered = aiObjectContext->GetValue<ObjectGuid>("ordered target")->Get();
@@ -241,12 +302,36 @@ void PlayerbotAI::AskEngineRules()
                 break;
             case EngineRules::Step::Drop:
                 reason = "no_progress";
+                // which unit (CF.113): 1 the bot's victim, 2 the engine's target the core refuses, 3 one it does not
+                alternatives.Add({"measure", measure == EngineRules::Measure::Victim    ? 1.0f
+                                             : victim->ToCreature()->IsEvadingAttacks() ? 2.0f
+                                                                                        : 3.0f});
+                break;
+            case EngineRules::Step::NoneFightable:
+                // where the bot stands against the attacker it waits on or leaves (CF.113, CF13g's stall trace)
+                if (unit)
+                {
+                    alternatives.Add({"dist", facts.attackers[decision.unit].distance});
+                    alternatives.Add({"dz", bot->GetPositionZ() - unit->GetPositionZ()});
+                    alternatives.Add({"reach", unit->GetMeleeRange(bot)});
+                    alternatives.Add({"combat", facts.engineInCombat ? 1.0f : 0.0f});
+                    alternatives.Add(
+                        {"target", aiObjectContext->GetValue<Unit*>("current target")->Get() == unit ? 1.0f : 0.0f});
+                }
                 break;
             default:
                 break;
         }
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Engine, EngineRules::Choice(decision), reason, value,
                            alternatives, ref);
+        // CF.246 (2) i: a traced bot's wait, its units by the engine's facts and the bot's state
+        if (decision.step == EngineRules::Step::NoneFightable && !decision.leave && CombatRecord::Any() && combatRecord)
+        {
+            for (std::size_t i = 0; i < units.size(); ++i)
+                CombatRecord::WaitUnitRow(this, units[i], EngineRules::Word(facts.attackers[i].refusal),
+                                          facts.attackers[i].distance);
+            CombatRecord::WaitBotRow(this);
+        }
     }
 
     if (pmo)
