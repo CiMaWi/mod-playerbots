@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -45,6 +46,12 @@ std::uint32_t startupAuctions = 0;      // set once by the startup walk
 std::uint32_t startupHouses = 0;
 std::uint32_t walkMs = 0;
 std::int64_t accruedAt = 0;  // world thread only: game time of the last listing hours accrual
+// The asks left unbought (EC39): the visits on the bots' map threads put them here, the world thread's publication
+// drains them into the book
+constexpr std::size_t UNMET_INBOX_MAX = 4096;  // [E] asks waiting for the next publication; more are dropped
+std::mutex unmetLock;
+std::vector<UnmetAsk> unmetInbox;  // under unmetLock
+std::uint64_t unmetDropped = 0;    // under unmetLock: asks dropped since the last publication
 
 std::int64_t GameNow() { return static_cast<std::int64_t>(GameTime::GetGameTime().count()); }
 
@@ -112,6 +119,18 @@ void Publish()
         });
     std::int64_t const now = GameNow();
     std::int64_t const window = WindowSeconds();
+    std::vector<UnmetAsk> asks;
+    std::uint64_t dropped = 0;
+    {
+        std::lock_guard<std::mutex> const guard(unmetLock);
+        asks.swap(unmetInbox);
+        std::swap(dropped, unmetDropped);
+    }
+    for (UnmetAsk const& ask : asks)
+        book.Ask(ask);
+    if (dropped)
+        LOG_INFO("playerbots", "Auction index: {} asks left unbought dropped, the inbox was full ({})", dropped,
+                 UNMET_INBOX_MAX);
     book.TakeStanding(now, static_cast<std::int64_t>(sPlayerbotAIConfig.Auction.StandingSeconds));
     // The seconds since the last accrual, not PublishSeconds: the fixture's PublishNow publishes between two timers
     book.AccrueListingHours(now, now - accruedAt, window);
@@ -432,6 +451,29 @@ std::size_t AgeSales(std::uint32_t item, std::int64_t seconds)
     return moved;
 }
 
+void NoteUnmetAsk(UnmetAsk const& ask)
+{
+    std::lock_guard<std::mutex> const guard(unmetLock);
+    if (unmetInbox.size() >= UNMET_INBOX_MAX)
+    {
+        ++unmetDropped;
+        return;
+    }
+    unmetInbox.push_back(ask);
+}
+
+UnmetAsks CreditAsks(std::uint32_t item, std::uint32_t limitEach, std::uint32_t units, std::uint32_t count)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("AuctionIndex::CreditAsks");
+    std::int64_t const now = GameNow();
+    for (std::uint32_t i = 0; i < count; ++i)
+        NoteUnmetAsk({item, limitEach, units, now});
+    Publish();
+    std::shared_ptr<Snapshot const> const snapshot = Current();
+    ItemEntry const* entry = snapshot ? snapshot->Find(item) : nullptr;
+    return entry ? entry->unmet : UnmetAsks{};
+}
+
 bool HandleIndexCommand(ChatHandler* handler, char const* args)
 {
     std::string text = args ? args : "";
@@ -479,6 +521,12 @@ bool HandleIndexCommand(ChatHandler* handler, char const* args)
         itemId, evidence.item.sales, evidence.item.hours, kind.code, evidence.kind.sales, evidence.kind.hours,
         AuctionRules::SaleChance(evidence.item, 12.0, config), AuctionRules::SaleChance(evidence.item, 24.0, config),
         AuctionRules::SaleChance(evidence.item, 48.0, config));
+    // The asks left unbought (EC39): the buyers' limits per unit, newest first
+    std::string limits;
+    for (std::uint32_t const limit : entry.unmet.limits)
+        limits += (limits.empty() ? "" : " ") + std::to_string(limit);
+    handler->PSendSysMessage("AUCTION unmet {}: asks {} units {} top limit {}; limits {}", itemId, entry.unmet.asks,
+                             entry.unmet.units, entry.unmet.topLimit, limits.empty() ? "none" : limits);
     for (OfferLine const& line : entry.offers.cheapest)
         handler->PSendSysMessage("AUCTION offer {}: x{} bid {} (start {}) buyout {} ends in {} s, bidder {}, house {}",
                                  line.id, line.count, line.bid, line.startBid, line.buyout,

@@ -583,6 +583,26 @@ inline BuyChoice ChooseBuy(std::vector<OfferInput> const& offers, BuyInput const
     return skip;
 }
 
+// An ask left unbought (EC39, EC.13): a skip because no offer stood or none lay within the buyer's limit (no_offer,
+// over_ceiling, over_limit). A skip for lack of gold (budget) or of bid room (bid_cap) is none, and so is a flipper's
+// resale line (it buys to list again, for no need of its own) and a line that lost an offer it had chosen to the core
+// at this visit (lostRace: the house offered it within the limit, another buyer was first)
+inline bool IsUnmetAsk(BuyChoice const& choice, LineOwner owner, bool lostRace)
+{
+    using AuctionWords::Reason;
+    return choice.kind == BuyKind::Skip && owner != LineOwner::Resale && !lostRace &&
+           (choice.reason == Reason::NoOffer || choice.reason == Reason::OverCeiling ||
+            choice.reason == Reason::OverLimit);
+}
+
+// What the buyer of an unmet ask would have paid per unit, copper: the line's ceiling, with the visit's demand at most
+// its drawn limit (AuctionRules::ChooseAtVisit)
+inline std::uint32_t UnmetLimitEach(std::uint64_t ceilingEach, std::uint64_t limit, bool demand)
+{
+    std::uint64_t const each = demand ? std::min(ceilingEach, limit) : ceilingEach;
+    return static_cast<std::uint32_t>(std::min<std::uint64_t>(each, std::numeric_limits<std::uint32_t>::max()));
+}
+
 // ---- the queue rule (AH10, PLAN 3.12; the simulation's alternative, the server keeps Ask's) ----
 // One rule for every item (AH.24): ask the highest price at which the lots ahead of the lot sell before the listing
 // ends, at most the belief raised by a step; the start bid is the belief, never above the buyout nor below the floor.

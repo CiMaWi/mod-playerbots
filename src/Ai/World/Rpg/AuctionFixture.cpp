@@ -430,8 +430,10 @@ bool Check(ChatHandler* handler, Scene const& scene, std::vector<std::string> co
          << evidence.kind.sales << " sales " << evidence.kind.hours << " hours; p12 "
          << 1000.0 * AuctionRules::SaleChance(evidence.item, 12.0, config) << " p24 "
          << 1000.0 * AuctionRules::SaleChance(evidence.item, 24.0, config) << " p48 "
-         << 1000.0 * AuctionRules::SaleChance(evidence.item, 48.0, config);
+         << 1000.0 * AuctionRules::SaleChance(evidence.item, 48.0, config) << "; unmet asks " << entry.unmet.asks
+         << " units " << entry.unmet.units << " top limit " << entry.unmet.topLimit;
     std::string differs;
+    bool asked = false;
     for (size_t i = 0; i + 1 < words.size(); i += 2)
     {
         std::string const& key = words[i];
@@ -466,16 +468,27 @@ bool Check(ChatHandler* handler, Scene const& scene, std::vector<std::string> co
             got = std::to_string(bid);
         else if (key == "bidder")
             got = bidder;
+        else if (key == "asks")
+        {
+            got = std::to_string(entry.unmet.asks);
+            asked = true;
+        }
         else
             return Fail(handler, scene,
                         "no key '" + key +
-                            "' (offers, sales, unit, recent, basis, bid, bidder, itemsales, itemhours, "
+                            "' (offers, sales, unit, recent, basis, bid, bidder, asks, itemsales, itemhours, "
                             "kindsales, kindhours, p12, p24, p48)");
         if (got != want)
             differs += (differs.empty() ? "" : "; ") + key + " " + got + " not " + want;
     }
     if (words.size() % 2)
         return Fail(handler, scene, "a key without a value");
+    // EC39: a check of the asks left unbought is a case's verdict after its visit, so it answers as a fixture row too
+    // (the scenario runner's `FIXTURE check <bot>: ok|error,`)
+    if (asked)
+        handler->PSendSysMessage("FIXTURE check {}: {}, auction asks of {}: {}", scene.botName,
+                                 differs.empty() ? "ok" : "error", scene.item,
+                                 differs.empty() ? have.str() : differs + "; have " + have.str());
     if (!differs.empty())
         return Fail(handler, scene, differs + "; have " + have.str());
     return Ok(handler, scene, have.str());
@@ -620,7 +633,7 @@ bool HandleCommand(ChatHandler* handler, char const* args)
         return Fail(handler, scene,
                     "no bot online by that name; usage: playerbots auction fixture post|bid|buyout|"
                     "cancel|end|standin post|standin bid|standin buyout|standin cancel|check|mail|grow|listed|stood|"
-                    "aged|forget|"
+                    "aged|forget|asked|"
                     "reserve "
                     "<bot> <item> ..");
     scene.bot = bot;
@@ -677,6 +690,21 @@ bool HandleCommand(ChatHandler* handler, char const* args)
         return Ok(
             handler, scene,
             "its last unsold step taken " + words[0] + " s earlier; steps remembered now " + std::to_string(*steps));
+    }
+    if (scene.verb == "asked")
+    {
+        uint32 const limitEach = words.empty() ? 0 : static_cast<uint32>(std::strtoul(words[0].c_str(), nullptr, 10));
+        uint32 const count = words.size() < 2 ? 1 : static_cast<uint32>(std::strtoul(words[1].c_str(), nullptr, 10));
+        uint32 const units = words.size() < 3 ? 1 : static_cast<uint32>(std::strtoul(words[2].c_str(), nullptr, 10));
+        if (!limitEach || !count || !units || count > AuctionIndex::UNMET_ASKS_MAX)
+            return Fail(handler, scene,
+                        "usage: asked <bot> <item> <limit per unit> [count 1.." +
+                            std::to_string(AuctionIndex::UNMET_ASKS_MAX) + "] [units]");
+        AuctionIndex::UnmetAsks const unmet = AuctionIndex::CreditAsks(scene.item, limitEach, units, count);
+        return Ok(handler, scene,
+                  "credited " + std::to_string(count) + " asks left unbought, published; unmet asks " +
+                      std::to_string(unmet.asks) + " units " + std::to_string(unmet.units) + " top limit " +
+                      std::to_string(unmet.topLimit));
     }
     if (scene.verb == "reserve")
         return Reserve(handler, scene, words);

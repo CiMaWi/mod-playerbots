@@ -1146,6 +1146,20 @@ bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uin
     uint64 const cost = found ? AuctionRules::LineCost(offer, price) : 0;
     if (choice.kind == AuctionRules::BuyKind::Skip)
     {
+        // EC39: an ask left unbought goes to the index's inbox, which the world thread drains into its book; a line
+        // that lost one of its offers to a refusal at this visit lost a race, it found an offer
+        bool const lostRace =
+            std::any_of(offers.cheapest.begin(), offers.cheapest.end(),
+                        [&visit](AuctionIndex::OfferLine const& candidate)
+                        {
+                            return std::find(visit.refusedAuctions.begin(), visit.refusedAuctions.end(),
+                                             candidate.id) != visit.refusedAuctions.end();
+                        });
+        if (AuctionRules::IsUnmetAsk(choice, line.owner, lostRace))
+            AuctionIndex::NoteUnmetAsk(
+                {line.item,
+                 AuctionRules::UnmetLimitEach(AuctionRules::CeilingOf(drawn), limit, config.Imperfect.Demand),
+                 led.units, buyer.now});
         WriteBuyRow(bot, AuctionWords::Choice::Skip, choice.reason, price, ceiling, cost, spendable, line.item);
         WriteFactorRow(botAI, bot, choice.reason, FactorPercent(line), owner, worth, units, line.item);
         return false;
