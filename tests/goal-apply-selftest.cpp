@@ -3139,6 +3139,25 @@ void ShareRefresh()
           "when the executor holds one; an order at the share's first node goes on (mutants: no mark read, the target "
           "ignored, TargetEnded a no-op)");
 
+    // Groups and guilds WS20f2 (WS.84): a running trip to the group's stop (a far order at node N, no need) is kept by
+    // a newer share whose first stop past a service stop in front is at N, the share's order there after the arrival
+    // (next 0); a share whose first stop is at another node replaces it
+    QuestOrder trip = OrderAt(3, 3, Word::Way, {});
+    trip.stop = QuestStopKind::Far;
+    QuestOrder const atStop = OrderAt(3, 3, Word::Field, {{1, 0, 2}});
+    QuestOrder service = OrderAt(1, 1, Word::Way, {});
+    service.stop = QuestStopKind::Service;
+    QuestOrder const another = OrderAt(4, 4, Word::Field, {{1, 0, 2}});
+    BotGoals const tripHeld = take(trip, {service, atStop}, share);
+    BotGoals const tripMoved = take(trip, {another}, share);
+    bool const tripKept = tripHeld.route.running && tripHeld.route.running->stop == QuestStopKind::Far &&
+                          tripHeld.route.held && !OrderReplaced(tripHeld) && !tripHeld.route.toTargetEnd &&
+                          tripHeld.route.next == 0;
+    bool const tripReplaced = tripMoved.route.running && OrderReplaced(tripMoved) && !tripMoved.route.held;
+    Check(tripKept && tripReplaced,
+          "share (WS20f2): a trip to the group's stop is kept by a newer share that names that stop, its order there "
+          "after the arrival, and replaced by one that names another (mutants: tripKept never, tripKept at any node)");
+
     // The search: random running orders and fresh routes of three nodes and two words, random breaking moments, marks
     // and targets in hand
     std::mt19937 random(SHARE_SEED);

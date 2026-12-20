@@ -338,11 +338,16 @@ std::string OrdersText(Goals::RoutePlan const& route)
     return out;
 }
 
-// Every member's projection covers every stop of the route and of each far route; its worth is its stops'
+// Every member's projection covers every stop of the route and of each far route; its worth is its stops'. WS20f3: or
+// it is empty and idle, a share that sought nothing at any stop (GroupRoute::Detail::DropUnhelped; when that holds is
+// invariant 3's, MapsAcross)
 bool Covers(GroupRoute::Plan const& plan, std::string& why)
 {
     for (GroupRoute::MemberShare const& member : plan.members)
     {
+        if (member.route.orders.empty() && member.route.help.empty() && member.route.party.empty() &&
+            member.route.stops.empty() && member.route.idle && member.route.worth == 0.0f && !plan.route.orders.empty())
+            continue;
         float sum = 0.0f;
         for (float const stop : member.route.stops)
             sum += stop;
@@ -664,6 +669,52 @@ void HelpOrder()
     Check(!heldPlan.route.orders.empty() && !heldPlan.members[0].route.help.front() &&
               heldPlan.members[1].route.help.front() && heldPlan.members[1].route.worth == 0.0f,
           "help order: a member held from quests lists none and helps");
+}
+
+// Groups and guilds WS20f3 (WS.84): a help order at a stop with no kill for the helper seeks nothing. A share that
+// seeks nothing at any stop is no order (the member answers no option, which asks the plan anew) and the group goes on
+// with the member that has work; a share with one stop to help keeps every stop. The holder's complete quest is handed
+// in at node 3, its open one's wolves are at node 2; the helper holds nothing and may take nothing
+void HelpNothing()
+{
+    World world;
+    for (std::uint32_t id = 1; id <= 3; ++id)
+    {
+        world.Node(id, 300.0f * static_cast<float>(id - 1));
+        if (id > 1)
+            world.Link(id - 1, id);
+    }
+    world.Spawn(2, FIRST_CREATURE, 8);
+    world.Npc(3, FIRST_NPC);
+    world.Quest(FIRST_QUEST, 2, {{FIRST_CREATURE, 6}}, FIRST_NPC, FIRST_NPC);
+    world.Quest(FIRST_QUEST + 1, 2, {{FIRST_CREATURE, 6}}, FIRST_NPC, FIRST_NPC);
+    Check(world.Plant(), "help nothing: the graph plants");
+    QuestSlot done = Slot(FIRST_QUEST + 1, 6);
+    done.state = QuestPlan::SLOT_COMPLETE;
+    auto const plan = [&world](std::vector<QuestSlot> log)
+    {
+        std::vector<Bot> bots = {MakeBot(world, 11, 10, 1, std::move(log)), MakeBot(world, 12, 10, 1, {})};
+        for (Bot& bot : bots)
+            bot.snapshot.takeable.clear();
+        std::vector<GroupRoute::Member> const members = MembersOf(world, bots);
+        return GroupRoute::Build(world.graph, *world.targets, members);
+    };
+    GroupRoute::Plan const handIn = plan({done});
+    Check(!handIn.route.orders.empty() && handIn.members.size() == 2 && !handIn.members[0].route.orders.empty() &&
+              handIn.members[1].route.orders.empty() && handIn.members[1].route.idle && !GroupRoute::NoPlan(handIn),
+          "help nothing: a mate's hand-in alone is no order for the helper, and the group goes on (mutant: the help "
+          "order that seeks nothing kept)");
+    GroupRoute::Plan const mixed = plan({Slot(FIRST_QUEST), done});
+    std::string why;
+    bool const helps = mixed.members.size() == 2 &&
+                       std::any_of(mixed.members[1].route.orders.begin(), mixed.members[1].route.orders.end(),
+                                   [](QuestOrder const& order) { return !order.expected.empty(); }) &&
+                       std::any_of(mixed.members[1].route.orders.begin(), mixed.members[1].route.orders.end(),
+                                   [](QuestOrder const& order) { return order.expected.empty(); });
+    Check(helps && Covers(mixed, why) && mixed.members[1].route.orders.size() == mixed.route.orders.size(),
+          "help nothing: a share with a stop to help keeps every stop, the hand-in's too (mutant: each order that "
+          "seeks nothing dropped) " +
+              why);
 }
 
 // Groups and guilds WS17b (WS.48): the held stop. Two members at node 1 of a line, wolves 300 yd east at node 2 and
@@ -1762,7 +1813,9 @@ void ServiceAcross(World const& world, std::vector<Bot> bots, Gen& gen, std::siz
 // and on each further map a line of three linked nodes with spawns. Each roster's plan is made for PlanMap's map (the
 // held stop's, else most members not away, the asker's at a tie); it lists no stop off that map before a far stop; a
 // member elsewhere is away by map with one far order to the group's stop; every member on the map has an order or the
-// plan ends the group (NoPlan); a split plan is its present members' plan; a roster on one map is never split
+// plan ends the group (NoPlan); a split plan is its present members' plan; a roster on one map is never split.
+// WS20f3: invariant 3 reads "an order that seeks something" (GroupRoute::Detail::Seeks): a member on the map whose
+// share would seek nothing at any stop has none, and only where no stop of the plan seeks anything for it
 struct MapCounts
 {
     std::size_t groups{0};
@@ -1774,6 +1827,8 @@ struct MapCounts
     std::size_t stopOff{0};    // a stop before the first far stop off the plan's map: a fault
     std::size_t shareOff{0};   // a member off the map whose share is not one far order to the group's stop: a fault
     std::size_t unordered{0};  // a member on the map without an order while the group goes on: a fault
+    std::size_t unhelped{0};   // WS20f3: a member on the map whose orders seek nothing: a fault
+    std::size_t emptied{0};    // WS20f3: members on the map with no order while the group goes on (nothing for them)
     std::size_t unlike{0};     // a split plan other than its present members' plan: a fault
     std::string first;
 };
@@ -1818,6 +1873,23 @@ void MapsAcross(Gen& gen, std::size_t w, MapCounts& counts)
         std::size_t const map = static_cast<std::size_t>(gen.Int(0, static_cast<int>(maps) - 1));
         bots.push_back(GenerateBot(gen, world, 5000 + w * 10 + m, pick(mapNodes[map])));
         away.push_back(gen.Chance(0.3f));
+    }
+    // WS20f3: a member that holds and may take nothing, beside mates whose quests may be only to hand in, so a share
+    // that would seek nothing at any stop comes up
+    if (gen.Chance(0.5f))
+    {
+        std::size_t const helper = static_cast<std::size_t>(gen.Int(0, static_cast<int>(size) - 1));
+        bool const handInsOnly = gen.Chance(0.5f);
+        for (std::size_t m = 0; m < size; ++m)
+        {
+            if (m != helper && !handInsOnly)
+                continue;
+            bots[m].snapshot.takeable.clear();
+            for (QuestSlot& slot : bots[m].snapshot.quests)
+                slot.state = QuestPlan::SLOT_COMPLETE;
+            if (m == helper)
+                bots[m].snapshot.quests.clear();
+        }
     }
     std::size_t const asker = static_cast<std::size_t>(gen.Int(0, static_cast<int>(size) - 1));
     UnderWay held;
@@ -1884,8 +1956,27 @@ void MapsAcross(Gen& gen, std::size_t w, MapCounts& counts)
         }
         present.push_back(members[m]);
         at.push_back(m);
-        if (share.route.orders.empty() && !ends)
+        if (!share.route.orders.empty() &&
+            std::none_of(share.route.orders.begin(), share.route.orders.end(), GroupRoute::Detail::Seeks))
+            fault(counts.unhelped, roster + ": member " + std::to_string(m) + " on the map has " +
+                                       std::to_string(share.route.orders.size()) + " orders that seek nothing");
+        if (!share.route.orders.empty() || ends)
+            continue;
+        // WS20f3: no order only where no stop seeks anything for it: no need of its own, no kill to help with, no
+        // service or far stop
+        bool const forIt = std::any_of(
+            plan.route.orders.begin(), plan.route.orders.end(),
+            [&world, m](QuestOrder const& order)
+            {
+                return order.stop != QuestStopKind::Quest ||
+                       std::any_of(
+                           order.expected.begin(), order.expected.end(), [&world, m](QuestOrderNeed const& need)
+                           { return (need.members & (1u << m)) || GroupRoute::Detail::IsKill(world.index, need, 0); });
+            });
+        if (forIt)
             fault(counts.unordered, roster + ": member " + std::to_string(m) + " on the map has no order");
+        else
+            ++counts.emptied;
     }
     if (ends != plan.route.orders.empty())
         fault(counts.unordered, roster + ": the plan ends the group " + std::to_string(ends) + " with " +
@@ -2079,8 +2170,8 @@ void GeneratedWorlds(std::uint32_t seed)
           "generated (WS18f): a group's plan keeps no far route beside its own (" + std::to_string(farKept) + " do)");
     std::printf(
         "info: by map (WS20f): %zu rosters, %zu split (%zu with a route), %zu plans end the group, %zu "
-        "compared\n",
-        byMap.groups, byMap.split, byMap.splitRouted, byMap.noPlan, byMap.compared);
+        "compared, %zu members with nothing to do or help on a going plan (WS20f3)\n",
+        byMap.groups, byMap.split, byMap.splitRouted, byMap.noPlan, byMap.compared, byMap.emptied);
     Check(
         byMap.mapOff == 0 && byMap.stopOff == 0 && byMap.split > WORLDS / 4 && byMap.splitRouted > 0,
         "generated (WS20f invariant 2): a plan is made for PlanMap's map, one share per member, and lists no stop off "
@@ -2093,8 +2184,11 @@ void GeneratedWorlds(std::uint32_t seed)
               std::to_string(byMap.shareOff) + " off" + (byMap.first.empty() ? "" : "; first: " + byMap.first));
     Check(byMap.unordered == 0 && byMap.noPlan > 0,
           "generated (WS20f invariant 3): every member on the plan's map has an order, or the plan ends the group "
-          "(NoPlan); " +
+          "(NoPlan), or no stop seeks anything for it (WS20f3); " +
               std::to_string(byMap.unordered) + " off" + (byMap.first.empty() ? "" : "; first: " + byMap.first));
+    Check(byMap.unhelped == 0,
+          "generated (WS20f3): no member on the plan's map has a share that seeks nothing at any stop; " +
+              std::to_string(byMap.unhelped) + " off" + (byMap.first.empty() ? "" : "; first: " + byMap.first));
     Check(byMap.unlike == 0 && byMap.compared > 0,
           "generated (WS20f invariant 1): a split plan is the plan of its present members, figure for figure (" +
               std::to_string(byMap.compared) + " compared, " + std::to_string(byMap.unlike) + " unlike)" +
@@ -2412,6 +2506,7 @@ int main(int argc, char** argv)
     SharedKill();
     SpawnsForAll();
     HelpOrder();
+    HelpNothing();
     HeldStops();
     ServiceStops();
     FarStop();

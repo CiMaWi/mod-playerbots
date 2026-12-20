@@ -449,6 +449,28 @@ inline std::vector<MemberRoute> Project(QuestIndex const& index, std::span<Quest
     }
     return routes;
 }
+
+// Groups and guilds WS20f3 (WS.84): whether a member's order gives it something to do: a need of its own, the kills
+// of a stop it helps at (Project), a service stop (WS18g: its errand there, or its wait) or a far stop (the group's
+// trip). A help order at a stop with no kill for a helper (a mate's drop, object, take or hand-in) seeks nothing
+inline bool Seeks(QuestOrder const& order)
+{
+    return !order.expected.empty() || order.stop == QuestStopKind::Service || order.stop == QuestStopKind::Far;
+}
+
+// WS20f3 (WS.84): a member's share that seeks nothing at any stop is no order. Its route is emptied (its figure stays
+// idle), so the member answers no option, which asks the group's plan anew (QuestGroupBoard::NoteNoOptions); a plan
+// that gives no member on its map an order ends the group (NoPlan). A share with one stop that seeks something keeps
+// every stop
+inline void DropUnhelped(MemberRoute& route)
+{
+    if (route.orders.empty() || std::any_of(route.orders.begin(), route.orders.end(), Seeks))
+        return;
+    route.orders.clear();
+    route.help.clear();
+    route.party.clear();
+    route.stops.clear();
+}
 }  // namespace Detail
 
 // The group's plan (Plan) of up to MAX_MEMBERS members on one map. The members' lists are their own routes' (by their
@@ -777,6 +799,8 @@ inline Plan BuildOn(TravelGraph const& graph, NodeTargets const& targets, std::s
             if (!service.errands[i])
                 nearShares[i].orders.front().end = QuestOrderEnd::Time;
         }
+        if (!alone)
+            DropUnhelped(nearShares[i]);  // WS20f3: a share that seeks nothing is no order
         result.members[i].route = std::move(nearShares[i]);
     }
     for (std::size_t f = 0; f < result.route.farRoutes.size(); ++f)

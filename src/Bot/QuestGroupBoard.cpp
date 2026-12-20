@@ -2065,13 +2065,27 @@ void QuestGroupBoard::Update()
             _endsDue.store(0, std::memory_order_relaxed);
         }
         std::shared_ptr<GroupPurposeMgr::View const> const view = GroupPurposeMgr::Instance().CurrentView();
+        // WS20f3: an end skipped (the view shows no questing purpose of the group) or refused ends nothing: the group
+        // is no longer ending, so a later plan without an order ends it and a no-option answer asks again
+        std::vector<uint32> unended;
         for (uint32 const group : ends)
         {
             auto const purpose = view->byGroup.find(group);
             if (purpose == view->byGroup.end() || purpose->second.kind != Kind::Questing)
+            {
+                unended.push_back(group);
                 continue;
+            }
             LOG_INFO("playerbots", "Quest group: {} ends, its plan gives no member on its map an order", group);
-            GroupPurposeMgr::Instance().End(purpose->second.asker, GroupPurposeRules::EndReason::NoPlan);
+            if (!GroupPurposeMgr::Instance().End(purpose->second.asker, GroupPurposeRules::EndReason::NoPlan))
+                unended.push_back(group);
+        }
+        if (!unended.empty())
+        {
+            std::lock_guard<std::mutex> lock(_state->mutex);
+            for (uint32 const group : unended)
+                if (auto const it = _state->groups.find(group); it != _state->groups.end())
+                    it->second.ending = false;
         }
     }
     {
