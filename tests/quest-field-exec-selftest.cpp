@@ -28,6 +28,8 @@
 // the harness's rule; the hand case fight-owner ticks grind and the executor by the engine's rank over a dense field
 // (the live case's two faults as its mutants) and shows the order's ends reached with no target, on a wait and on a
 // stay.
+// Logic cost LG22 (LG.11): a waiting order's named check (QuestOrderWait.h) against the standing poll, on hand and
+// generated orders: the same decisions at the same times, and every mutant that leaves one clock out differs.
 // Build (Git Bash, module root):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/World/Rpg /I src/Bot /I src/Mgr/Travel
 //       tests/quest-field-exec-selftest.cpp
@@ -53,6 +55,7 @@
 #include "PursuitRules.h"
 #include "QuestFailRows.h"
 #include "QuestFieldExec.h"
+#include "QuestOrderWait.h"
 
 using namespace Planner;
 using namespace Planner::QuestFields;
@@ -5087,6 +5090,385 @@ void SpotNext(std::uint32_t seed)
     Check(spot.empty.empty() && !spot.set, "spot next: the stop's end clears the notes");
 }
 
+// Logic cost LG22 (LG.11): a model of the timed part of DoOrder's check that holds no target (the relook, End, the
+// look, the walk to a drawn place, the wait aside, the move on and the sit), run once at every poll step and once at
+// the times the order names (QuestOrderWait.h). Both must make the same decisions at the same times; every mutant
+// that leaves one clock out of the named time must differ on some order
+namespace
+{
+enum class WaitDecision : std::uint8_t
+{
+    Relook,
+    End,
+    Look,
+    Take,
+    Arrive,
+    Crowded,
+    MoveOn,
+    Sit
+};
+
+using WaitLog = std::vector<std::tuple<std::uint32_t, WaitDecision, int>>;
+
+constexpr std::uint32_t WAIT_HORIZON_MS = 15 * MS_PER_MINUTE;
+constexpr std::size_t WAIT_CLOCKS = static_cast<std::size_t>(X::WaitClock::Count);
+constexpr std::uint32_t ALL_CLOCKS = (1u << WAIT_CLOCKS) - 1;
+constexpr std::array<char const*, WAIT_CLOCKS> WAIT_CLOCK_NAMES = {"look",  "relook", "walk",    "stay", "paid",
+                                                                   "quiet", "sit",    "move on", "aside"};
+
+struct WaitSim
+{
+    QuestOrderRun run;
+    X::WaitStamps stamps;
+    std::array<std::uint32_t, 2> relook{};
+    std::array<std::uint32_t, 2> passed{};
+    bool flight{false};
+    bool group{false};           // a member at its group's spot: a move on makes the next look due at once
+    std::uint32_t spawnAt{0};    // a target comes in sight then (0: never)
+    std::uint32_t asideEnd{0};   // the wait aside runs out then (0: no wait aside)
+    std::uint32_t walkUntil{0};  // on the walk to the next drawn place until then
+    std::uint32_t walkMs{3000};
+    std::uint32_t sitMs{20000};
+    bool done{false};
+    WaitLog log;
+};
+
+bool Reached(std::uint32_t now, std::uint32_t at) { return static_cast<std::int32_t>(now - at) >= 0; }
+
+// One check; true: it ended in the sit or the wait aside, where the order names its next check
+bool WaitStep(WaitSim& s, std::uint32_t now)
+{
+    auto const note = [&s, now](WaitDecision decision, int value) { s.log.emplace_back(now, decision, value); };
+    if (s.stamps.relookAt && QuestExec::Relook(s.relook, s.stamps.relookAt, s.passed, s.flight, now))
+    {
+        s.stamps.lastScan = 0;
+        note(WaitDecision::Relook, 0);
+    }
+    if (s.walkUntil && Reached(now, s.walkUntil))
+    {
+        s.walkUntil = 0;
+        s.run.placeAt = X::Stamp(now);
+        note(WaitDecision::Arrive, 0);
+    }
+    if (std::optional<QuestOrderEnd> const end = X::End(s.run, now, false))
+    {
+        note(WaitDecision::End, static_cast<int>(*end));
+        s.done = true;
+        return false;
+    }
+    if (X::LookDue(s.stamps.lastScan, now - s.stamps.lastScan))
+    {
+        s.stamps.lastScan = X::Stamp(now);
+        note(WaitDecision::Look, 0);
+        if (s.spawnAt && Reached(now, s.spawnAt))
+        {
+            note(WaitDecision::Take, 0);
+            s.done = true;
+            return false;
+        }
+    }
+    if (s.walkUntil)
+        return false;
+    if (s.asideEnd)
+    {
+        if (!Reached(now, s.asideEnd))
+            return true;
+        note(WaitDecision::Crowded, 0);
+        s.done = true;
+        return false;
+    }
+    if (X::MovesOn(s.run, now))
+    {
+        X::StoodUp(s.run, now, false);
+        note(WaitDecision::MoveOn, 0);
+        if (s.group)
+            s.stamps.lastScan = 0;
+        else
+        {
+            X::TakePlace(s.run, s.run.waitSpot % 3 + 1, 0.0f, 0.0f, 0.0f);
+            s.walkUntil = now + s.walkMs;
+        }
+        return false;
+    }
+    if (X::SitsDown(s.run, true, now))
+    {
+        X::SatDown(s.run, now, s.sitMs);
+        note(WaitDecision::Sit, 0);
+    }
+    return true;
+}
+
+struct WaitRun
+{
+    WaitLog log;
+    std::uint32_t checks{0};
+    bool sameNext{true};
+};
+
+// named false: the poll, a check every step; else a waiting check names its next by the clocks in `clocks`
+WaitRun RunWait(WaitSim s, std::uint32_t t0, std::uint32_t stepMs, bool named, std::uint32_t clocks)
+{
+    WaitRun out;
+    std::uint32_t now = t0;
+    for (std::uint32_t spent = 0; !s.done && spent <= WAIT_HORIZON_MS;)
+    {
+        ++out.checks;
+        std::uint32_t next = stepMs;
+        if (WaitStep(s, now) && named)
+        {
+            X::WaitStamps stamps = s.stamps;
+            if (s.asideEnd)
+                stamps.asideMs = s.asideEnd - now;
+            X::WaitDues const dues = X::DuesOf(s.run, stamps, now);
+            std::uint32_t due = X::NOT_DUE;
+            for (std::size_t clock = 0; clock < WAIT_CLOCKS; ++clock)
+                if (clocks & (1u << clock))
+                    due = std::min(due, dues[clock]);
+            next = X::WaitMs(due, stepMs);
+            if (clocks == ALL_CLOCKS && next != X::WaitMs(X::NextDueMs(s.run, stamps, now), stepMs))
+                out.sameNext = false;
+        }
+        now += next;
+        spent += next;
+    }
+    out.log = std::move(s.log);
+    return out;
+}
+
+struct WaitTally
+{
+    std::uint32_t orders{0};
+    std::uint32_t equal{0};
+    std::uint64_t pollChecks{0};
+    std::uint64_t namedChecks{0};
+    std::array<std::uint32_t, WAIT_CLOCKS> caught{};
+    bool sameNext{true};
+    std::string firstDiff;
+};
+
+void CompareWait(WaitSim const& s, std::uint32_t t0, std::uint32_t stepMs, std::string const& name, WaitTally& tally)
+{
+    WaitRun const poll = RunWait(s, t0, stepMs, false, ALL_CLOCKS);
+    WaitRun const named = RunWait(s, t0, stepMs, true, ALL_CLOCKS);
+    ++tally.orders;
+    tally.pollChecks += poll.checks;
+    tally.namedChecks += named.checks;
+    tally.sameNext = tally.sameNext && named.sameNext;
+    if (named.log == poll.log)
+        ++tally.equal;
+    else if (tally.firstDiff.empty())
+        tally.firstDiff = name;
+    for (std::size_t clock = 0; clock < WAIT_CLOCKS; ++clock)
+        if (RunWait(s, t0, stepMs, true, ALL_CLOCKS & ~(1u << clock)).log != poll.log)
+            ++tally.caught[clock];
+}
+
+// A lone field order at its node: arrived 1.3 s before t0, at its point 0.7 s before, its last look 0.9 s before
+WaitSim WaitBase(std::uint32_t t0)
+{
+    WaitSim s;
+    s.run.order.word = QuestOrderWord::Field;
+    s.run.order.node = NODE_A;
+    s.run.order.minutes = 5.0f;
+    s.run.startedAt = X::Stamp(t0 - 30000);
+    s.run.arrivedAt = X::Stamp(t0 - 1300);
+    s.run.pointAt = X::Stamp(t0 - 700);
+    s.stamps.lastScan = X::Stamp(t0 - 900);
+    return s;
+}
+
+WaitSim WaitGenerated(std::mt19937& rng, std::uint32_t t0)
+{
+    auto const pick = [&rng](std::uint32_t lo, std::uint32_t hi)
+    { return std::uniform_int_distribution<std::uint32_t>(lo, hi)(rng); };
+    auto const chance = [&pick](std::uint32_t percent) { return pick(0, 99) < percent; };
+    auto const ago = [t0](std::uint32_t ms) { return X::Stamp(t0 - ms); };
+    WaitSim s;
+    QuestOrderRun& run = s.run;
+    run.order.word = chance(80) ? QuestOrderWord::Field : QuestOrderWord::HandIn;
+    run.order.node = chance(60) ? NODE_A : 0;
+    run.order.minutes = 0.1f + static_cast<float>(pick(0, 290)) / 100.0f;
+    run.order.walkMinutes = static_cast<float>(pick(0, 200)) / 100.0f;
+    run.order.stop = chance(10) ? QuestStopKind::Service : QuestStopKind::Quest;
+    run.quick = chance(25);
+    run.startedAt = ago(pick(20000, 120000));
+    if (chance(85))
+    {
+        std::uint32_t const arrived = pick(0, 20000);
+        run.arrivedAt = ago(arrived);
+        if (X::HasPoint(run) && chance(70))
+            run.pointAt = ago(pick(0, arrived));
+        if (chance(40))
+            run.lastFound = ago(pick(0, 30000));
+        if (run.order.word == QuestOrderWord::HandIn && chance(50))
+            run.lastCount = ago(pick(0, 20000));
+        if (chance(50))
+        {
+            run.waitSpot = pick(1, 3);
+            if (chance(70))
+                run.placeAt = ago(pick(0, 8000));
+        }
+        if (chance(30))
+        {
+            run.sitting = true;
+            run.satAt = ago(pick(0, 15000));
+            run.satQuiet = X::SitQuiet(run);
+            run.sitMs = run.waitSpot ? pick(5000, 45000) : 0;
+        }
+        else
+        {
+            if (chance(20))
+                run.stoodAt = ago(pick(0, 6000));
+            if (chance(20))
+                run.satQuiet = X::SitQuiet(run);
+        }
+        if (chance(30))
+        {
+            run.emptyAt = ago(pick(0, 10000));
+            if (chance(60))
+            {
+                run.paidSince = ago(pick(0, 3000));
+                run.paidMs = pick(5000, 90000);
+                if (chance(30))
+                    run.respawnMs = run.paidMs;
+            }
+        }
+        if (chance(15))
+            s.asideEnd = X::Stamp(t0 + pick(1, 40000));
+    }
+    else
+    {
+        if (chance(50))
+            run.lastCount = ago(pick(0, 20000));
+        if (chance(50))
+            run.closerAt = ago(pick(0, 30000));
+    }
+    s.stamps.lastScan = chance(85) ? ago(pick(0, 2000)) : 0;
+    if (chance(20))
+    {
+        s.stamps.relookAt = ago(pick(0, 5000));
+        s.relook = {7, 0};
+        s.passed = {7, 0};
+        s.flight = chance(60);
+    }
+    if (chance(30))
+        s.spawnAt = X::Stamp(t0 + pick(0, 40000));
+    s.group = chance(30);
+    s.sitMs = pick(5000, 45000);
+    s.walkMs = pick(1000, 6000);
+    return s;
+}
+}  // namespace
+
+void OrderWaits(std::uint32_t seed)
+{
+    Check(X::WaitMs(0, 250) == 250 && X::WaitMs(1, 250) == 250 && X::WaitMs(250, 250) == 250 &&
+              X::WaitMs(251, 250) == 500 && X::WaitMs(X::NOT_DUE, 250) == X::SCAN_MS && X::WaitMs(1999, 337) == 2022,
+          "order wait: the named wait is the poll's own check for the due, at least one step, at most the look's");
+    WaitTally tally;
+    std::uint32_t const wrap = 0xFFFFFFFFu - 20000;
+    for (std::uint32_t const step : {250u, 337u})
+        for (std::uint32_t const t0 : {1000000u, wrap})
+        {
+            auto const hand = [&](std::string const& name, auto&& shape)
+            {
+                WaitSim s = WaitBase(t0);
+                shape(s);
+                CompareWait(s, t0, step, name, tally);
+            };
+            hand("sit, move on, quiet",
+                 [t0](WaitSim& s)
+                 {
+                     s.run.waitSpot = 1;
+                     s.run.placeAt = X::Stamp(t0 - 400);
+                 });
+            hand("spawn", [t0](WaitSim& s) { s.spawnAt = X::Stamp(t0 + 9100); });
+            hand("paid",
+                 [t0](WaitSim& s)
+                 {
+                     s.run.emptyAt = X::Stamp(t0 - 1000);
+                     s.run.paidSince = X::Stamp(t0 - 500);
+                     s.run.paidMs = 37300;
+                 });
+            hand("respawn past the stay",
+                 [t0](WaitSim& s)
+                 {
+                     s.run.order.minutes = 0.5f;
+                     s.run.emptyAt = X::Stamp(t0 - 1000);
+                     s.run.paidSince = X::Stamp(t0 - 500);
+                     s.run.paidMs = 47100;
+                     s.run.respawnMs = 47100;
+                 });
+            hand("stay", [](WaitSim& s) { s.run.order.minutes = 0.3f; });
+            hand("service stop",
+                 [](WaitSim& s)
+                 {
+                     s.run.order.stop = QuestStopKind::Service;
+                     s.run.order.minutes = 0.4f;
+                 });
+            hand("at npcs",
+                 [t0](WaitSim& s)
+                 {
+                     s.run.order.word = QuestOrderWord::HandIn;
+                     s.run.order.node = 0;
+                     s.run.order.minutes = 0.1f;
+                     s.run.lastCount = X::Stamp(t0 - 3000);
+                 });
+            hand("walk",
+                 [t0](WaitSim& s)
+                 {
+                     s.run.arrivedAt = 0;
+                     s.run.pointAt = 0;
+                     s.run.startedAt = X::Stamp(t0 - 10000);
+                     s.run.order.walkMinutes = 0.1f;
+                     s.run.order.minutes = 0.1f;
+                 });
+            hand("relook",
+                 [t0](WaitSim& s)
+                 {
+                     s.stamps.relookAt = X::Stamp(t0 - 1700);
+                     s.relook = {7, 0};
+                     s.passed = {7, 0};
+                     s.flight = true;
+                 });
+            hand("aside", [t0](WaitSim& s) { s.asideEnd = X::Stamp(t0 + 12345); });
+            hand("group spot",
+                 [t0](WaitSim& s)
+                 {
+                     s.group = true;
+                     s.run.waitSpot = 1;
+                     s.run.placeAt = X::Stamp(t0 - 1200);
+                     s.run.sitting = true;
+                     s.run.satAt = X::Stamp(t0 - 1100);
+                     s.run.satQuiet = X::SitQuiet(s.run);
+                     s.run.sitMs = 17777;
+                 });
+            hand("stood by another", [t0](WaitSim& s) { s.run.stoodAt = X::Stamp(t0 - 1100); });
+            hand("quick", [](WaitSim& s) { s.run.quick = true; });
+        }
+    std::mt19937 rng(seed ^ 0x4C473232u);
+    for (std::size_t order = 0; order < 1500; ++order)
+    {
+        std::uint32_t const t0 = std::uniform_int_distribution<std::uint32_t>(0, 0xFFFFFFFFu)(rng);
+        std::uint32_t const step = 250 + std::uniform_int_distribution<std::uint32_t>(0, 200)(rng);
+        WaitSim const s = WaitGenerated(rng, t0);
+        CompareWait(s, t0, step, "generated " + std::to_string(order), tally);
+    }
+    Check(tally.equal == tally.orders,
+          "order wait: the named checks make the poll's decisions at the poll's times (first differing: " +
+              tally.firstDiff + ")");
+    Check(tally.sameNext, "order wait: NextDueMs is the earliest clock of DuesOf, at most SCAN_MS");
+    for (std::size_t clock = 0; clock < WAIT_CLOCKS; ++clock)
+        Check(tally.caught[clock] > 0, std::string("order wait: the mutant without the ") + WAIT_CLOCK_NAMES[clock] +
+                                           " clock decides otherwise");
+    Check(tally.namedChecks < tally.pollChecks, "order wait: the named checks are fewer than the poll's");
+    std::printf("order wait: %u orders, %llu poll checks, %llu named checks; mutants caught per clock:", tally.orders,
+                static_cast<unsigned long long>(tally.pollChecks), static_cast<unsigned long long>(tally.namedChecks));
+    for (std::size_t clock = 0; clock < WAIT_CLOCKS; ++clock)
+        std::printf(" %s %u", WAIT_CLOCK_NAMES[clock], tally.caught[clock]);
+    std::printf("\n");
+}
+
 int main(int argc, char** argv)
 {
     RespawnWait();
@@ -5134,6 +5516,7 @@ int main(int argc, char** argv)
     TripYields();
     TripOfTarget();
     TripStall();
+    OrderWaits(seed);
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }
