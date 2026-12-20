@@ -182,6 +182,14 @@ constexpr Set ASKS = Set{1} << 60;
 // economy EC4b: each money change closes the bot's open income hour with that change's copper in it, so a case
 // reads the hour's `decision earn roll` row at once instead of waiting an hour (bit 61)
 constexpr Set EARNHOUR = Set{1} << 61;
+// planner-4 PW1b: the no-option bound's count and its fallback's clocks at seconds (PlannerService NoOptionBoundOf,
+// FallbackAskMsOf, FallbackStatusMsOf): the bound is SHORT_BOUND_ANSWERS unstarted answers, a fallback status asks
+// every SHORT_BOUND_ASK_MS and lasts SHORT_BOUND_FALLBACK_MS, so a case sees the stone home within a minute (bit 63:
+// 62 is logic cost's value_shadow on its branch)
+constexpr Set SHORTBOUND = Set{1} << 63;
+constexpr std::uint8_t SHORT_BOUND_ANSWERS = 2;
+constexpr std::uint32_t SHORT_BOUND_ASK_MS = 5 * 1000;
+constexpr std::uint32_t SHORT_BOUND_FALLBACK_MS = 10 * 1000;
 constexpr std::uint32_t SLOW_PLAN_MS = 40 * 1000;
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
@@ -317,6 +325,9 @@ constexpr Row ROWS[] = {
      "apply"},
     {"earnhour", Kind::Other, EARNHOUR,
      "income record (EarnFeed::OnMoney): each money change closes the open hour with its copper in it; nothing to "
+     "apply"},
+    {"shortbound", Kind::Other, SHORTBOUND,
+     "no-option bound (PlannerService): 2 unstarted answers, a fallback asks every 5 s and lasts 10 s; nothing to "
      "apply"},
 };
 
@@ -594,6 +605,9 @@ inline bool ReadsOffer(Set set, std::uint32_t botCrew, std::uint32_t offerCrew)
 }
 // earnhour, read where the money hook feeds the income record (EarnFeed::OnMoney; nothing to apply or undo)
 inline bool ClosesEarnHour(Set set) { return (set & EARNHOUR) != 0; }
+// shortbound, read where the planner counts the no-option bound and times a fallback status (PlannerService.cpp;
+// nothing to apply or undo)
+inline bool BoundShortened(Set set) { return (set & SHORTBOUND) != 0; }
 // asplayer, read by the follow rules (LegReadableAI, FillFollowers): the bot is followed as a player (nothing to
 // apply)
 inline bool FollowedAsPlayer(Set set) { return (set & ASPLAYER) != 0; }

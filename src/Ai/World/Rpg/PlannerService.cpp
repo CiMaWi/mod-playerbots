@@ -150,6 +150,24 @@ static_assert(Goals::PURPOSE_KIND_ELITE == static_cast<std::uint8_t>(GroupPurpos
 static_assert(Goals::PURPOSE_READY == static_cast<std::uint8_t>(GroupPurposeRules::State::Ready),
               "the goal model's Ready is GroupPurposeRules' (WS3b)");
 
+// Planner-4 PW1b: a test's shortbound (TestConstraints) puts the no-option bound's count and its fallback's clocks at
+// seconds, so a case sees the stone home within a minute; every other bot keeps GoalApply's tuning values
+std::uint8_t NoOptionBoundOf(TestConstraints::Set tests)
+{
+    return TestConstraints::BoundShortened(tests) ? TestConstraints::SHORT_BOUND_ANSWERS : GoalApply::NO_OPTION_BOUND;
+}
+
+std::uint32_t FallbackAskMsOf(TestConstraints::Set tests)
+{
+    return TestConstraints::BoundShortened(tests) ? TestConstraints::SHORT_BOUND_ASK_MS : GoalApply::FALLBACK_ASK_MS;
+}
+
+std::uint32_t FallbackStatusMsOf(TestConstraints::Set tests)
+{
+    return TestConstraints::BoundShortened(tests) ? TestConstraints::SHORT_BOUND_FALLBACK_MS
+                                                  : GoalApply::FALLBACK_STATUS_MS;
+}
+
 std::atomic<uint64> snapshotsBuilt{0};
 std::atomic<uint64> pendingLost{0};  // jobs out longer than RESULT_KEEP_MS that left no result: failed
 RouteCostTotals routeCosts;          // every goals job's route cost (JobTravel)
@@ -1968,7 +1986,8 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
         {
             // Planner-4 PW1 (PW.1): a fallback's plan that started nothing counts toward the no-option bound, as the
             // idle step's does (each plan is applied once: ApplyPlan marks it used); its row names the refusal
-            GoalApply::BoundNoOption(goals, GoalApply::NotStartedReason(first.options, first.stalled));
+            GoalApply::BoundNoOption(goals, GoalApply::NotStartedReason(first.options, first.stalled),
+                                     NoOptionBoundOf(botAI->testConstraints));
             NoteNotStarted(bot, first.result, first.kind, first.why);
         }
         probe(-1, "take", nullptr, started ? 0 : static_cast<int>(first.result));
@@ -2960,7 +2979,8 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
         inputs.situation = SituationOf(
             botAI, bot, inputs.snapshot.purpose && inputs.snapshot.purposeKind == Goals::PURPOSE_KIND_QUESTING);
     }
-    inputs.situation.bound = GoalApply::AtBound(goals);  // planner-4 PW1: the job offers the stone home
+    // planner-4 PW1: the job offers the stone home
+    inputs.situation.bound = GoalApply::AtBound(goals, NoOptionBoundOf(botAI->testConstraints));
     // The nodes the bot's failed orders keep it from (questing-3 QT25): its route leaves them out by their cause; and
     // its danger entries (groups-guilds WS16d-1), those a level-up or the block time cleared gone first
     LapseDanger(bot, goals, now);
@@ -4166,6 +4186,7 @@ bool StatusOver(PlayerbotAI* botAI, uint32 status, bool timerOver, bool sick)
         facts.inFallback = goals->inFallback;
         facts.sick = sick;
         facts.statusMs = GetMSTimeDiffToNow(botAI->rpgInfo.startT);
+        facts.fallbackMs = FallbackStatusMsOf(botAI->testConstraints);
         constexpr float AT_BIND_YARDS = 10.0f;  // the stone sets the bot down at its bind
         facts.atBind = bot->GetMapId() == bot->m_homebindMapId &&
                        bot->GetExactDist(bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ) <= AT_BIND_YARDS;
@@ -4352,7 +4373,8 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> co
     bool const first = !state.lastSnapshotMs;
     // Questing-4 QU35: a plan is asked for at moments (AskPlan), with one clock since planner-3 PV3 (PV.1): a bot in a
     // fallback status asks every FALLBACK_ASK_MS, so its idling ends at the first plan with an option that can start
-    if (!first && state.goals && GoalApply::FallbackAskDue(state.goals->inFallback, sinceSnapshot))
+    if (!first && state.goals &&
+        GoalApply::FallbackAskDue(state.goals->inFallback, sinceSnapshot, FallbackAskMsOf(botAI->testConstraints)))
         state.AskPlan(ASK_OTHER);
     bool const due = first || state.snapshotDue;
     if (GoalsDataReady())
@@ -4513,7 +4535,7 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
     // The no-option loop's bound (WN4, planner-4 PW1): no option, refused and stalled answers count; from the
     // NO_OPTION_BOUND-th in a row the plan offers the stone home and the fallback leaves out rest unless it cools
     GoalApply::Fallback const unstarted = reason;
-    reason = GoalApply::BoundNoOption(goals, reason);
+    reason = GoalApply::BoundNoOption(goals, reason, NoOptionBoundOf(botAI->testConstraints));
     bool const noted = unstarted == GoalApply::Fallback::CannotStart || unstarted == GoalApply::Fallback::Stalled;
     uint32 const note = noted ? static_cast<uint32>(first.kind) : 0;
     if (TestProbe::On(botAI->testConstraints))  // a test bot's trace (WT63e): why the plan started nothing

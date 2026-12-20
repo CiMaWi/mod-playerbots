@@ -3536,6 +3536,24 @@ void NoOptionHome()
         Check(belowOwnWord && four == NO_OPTION_BOUND - 1 && fifth == Fallback::NoOptionStuck && AtBound(goals),
               "PW1: refused (cannot_start) and stalled answers count with no-option ones and keep their words below "
               "the bound; the fifth is fallback_no_option_stuck; late, failed, rejected and not ready leave the count");
+        // PW1b: a test's shortbound passes its own bound and clocks; the count and the fallback's end read them
+        constexpr std::uint8_t SHORT = 2;
+        BotGoals shortGoals;
+        Fallback const firstShort = BoundNoOption(shortGoals, Fallback::NoOption, SHORT);
+        Fallback const secondShort = BoundNoOption(shortGoals, Fallback::CannotStart, SHORT);
+        PlannedFacts fallback;
+        fallback.inFallback = true;
+        fallback.owns = true;
+        fallback.status = StatusEnd::STATUS_REST;
+        fallback.fallbackMs = 10000;
+        fallback.statusMs = 9999;
+        bool const runsBelow = !PlannedEnd(Active{}, fallback).ends;
+        fallback.statusMs = 10000;
+        bool const endsAt = PlannedEnd(Active{}, fallback).ends;
+        Check(firstShort == Fallback::NoOption && secondShort == Fallback::NoOptionStuck &&
+                  AtBound(shortGoals, SHORT) && !AtBound(shortGoals) && runsBelow && endsAt &&
+                  !FallbackAskDue(true, 4999, 5000) && FallbackAskDue(true, 5000, 5000) && !FallbackAskDue(true, 5000),
+              "PW1b: a shorter bound and fallback clocks (shortbound) count and end at their own values");
     }
     // 3: the stone cooling, then ready; none; at home; below the bound; a grouped member; the questing test
     {

@@ -2404,7 +2404,8 @@ struct PlannedFacts
     bool inFallback{false};     // the idle step's fallback status (NoteFallback)
     bool sick{false};           // a sick bot rests until the sickness ends (Upkeep::RestEnds)
     std::uint32_t statusMs{0};  // how long the status runs (a fallback's length)
-    bool atBind{false};         // the bot stands at its hearthstone's bind (NR3: the sick bot's stone took it there)
+    std::uint32_t fallbackMs{FALLBACK_STATUS_MS};  // a fallback's bound (a test's shortbound: seconds, planner-4 PW1b)
+    bool atBind{false};  // the bot stands at its hearthstone's bind (NR3: the sick bot's stone took it there)
 };
 
 struct PlannedAnswer
@@ -2430,8 +2431,7 @@ inline PlannedAnswer PlannedEnd(Active const& goal, PlannedFacts const& in)
     using Goals::GoalKind;
     if (in.inFallback)
         return in.owns && !in.sick && !goal.Is() && FallbackStatus(in.status)
-                   ? PlannedAnswer{true, in.statusMs >= FALLBACK_STATUS_MS, StatusEnd::Outcome::TimedOut,
-                                   "fallback_time"}
+                   ? PlannedAnswer{true, in.statusMs >= in.fallbackMs, StatusEnd::Outcome::TimedOut, "fallback_time"}
                    : PlannedAnswer{};
     // NR3 (NR.4): a sick bot's stone in (the errand option sick_hearth, its cast in a rest) has arrived once the bot
     // stands at its bind: the errand there is planned from the new place. A cast the bot never finished (a fight broke
@@ -2648,18 +2648,18 @@ inline bool Unstarted(Fallback reason)
     return reason == Fallback::NoOption || reason == Fallback::CannotStart || reason == Fallback::Stalled;
 }
 
-inline Fallback BoundNoOption(BotGoals& goals, Fallback reason)
+inline Fallback BoundNoOption(BotGoals& goals, Fallback reason, std::uint8_t bound = NO_OPTION_BOUND)
 {
     if (!Unstarted(reason))
         return reason;
-    if (goals.noOptionRun < NO_OPTION_BOUND)
+    if (goals.noOptionRun < bound)
         ++goals.noOptionRun;
-    return goals.noOptionRun >= NO_OPTION_BOUND ? Fallback::NoOptionStuck : reason;
+    return goals.noOptionRun >= bound ? Fallback::NoOptionStuck : reason;
 }
 
 // Planner-4 PW1: the bot is at or past the no-option bound; its next plan offers the stone home (on the map thread,
-// copied into the job's situation)
-inline bool AtBound(BotGoals const& goals) { return goals.noOptionRun >= NO_OPTION_BOUND; }
+// copied into the job's situation). A test's shortbound passes a lower bound (planner-4 PW1b)
+inline bool AtBound(BotGoals const& goals, std::uint8_t bound = NO_OPTION_BOUND) { return goals.noOptionRun >= bound; }
 
 // Planner-4 PW1 (PW.1): past the bound the fallback leaves out rest (WN4: the bot walks on), but while the stone it
 // goes home by cools the bot rests at its spot and takes the stone when ready (the fallback's asks, FallbackAskDue)
@@ -2679,9 +2679,9 @@ inline void NoteFallback(BotGoals& goals, Fallback reason, std::uint32_t nowMs)
 // Planner-3 PV3 (PV.1): a bot in a fallback status asks for a plan once FALLBACK_ASK_MS passed since its last job
 // went out (the planner's tick, O(1)), so the status ends at the first plan with an option that can start
 // (OnFreshPlan: Take); FALLBACK_STATUS_MS stays the bound for a plan that does not come
-constexpr bool FallbackAskDue(bool inFallback, std::uint32_t sinceSnapshotMs)
+constexpr bool FallbackAskDue(bool inFallback, std::uint32_t sinceSnapshotMs, std::uint32_t askMs = FALLBACK_ASK_MS)
 {
-    return inFallback && sinceSnapshotMs >= FALLBACK_ASK_MS;
+    return inFallback && sinceSnapshotMs >= askMs;
 }
 
 // What a fresh plan does to the running status (3.5): nothing; a replan of the planner's goal (ReplanDecision);
