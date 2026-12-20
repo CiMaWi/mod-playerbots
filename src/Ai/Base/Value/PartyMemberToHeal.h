@@ -32,6 +32,8 @@ public:
     HealRules::Patient const& Facts() const { return _facts; }
     // The last pick's draw (CF.324): the unseen member the heal reach walks to see; empty when none
     ObjectGuid Draw() const { return _draw; }
+    // CF.326: the bot's heal reach reads the draw; a pick never marked names none
+    void MarkReach() { _reach = true; }
 
     // CF.269: the bot's own single-target heal in preparation at the target is not needed (HealRules::StopHeal)
     static bool HealNotNeeded(PlayerbotAI* botAI, Spell const* cast, Unit* target);
@@ -56,6 +58,7 @@ private:
 
     HealRules::Patient _facts;
     ObjectGuid _draw;
+    bool _reach = false;
     uint32 _drawStartMs = 0;
     // casttrace only (CF.322): the next time a pick may write its skipped members' rows, at most one pick a second
     uint32 _skipTraceMs = 0;

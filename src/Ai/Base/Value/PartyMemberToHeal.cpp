@@ -313,7 +313,7 @@ Unit* PartyMemberToHeal::Calculate()
             _skipTraceMs = nowMs + 1000;
         if (_facts.found && !formerDraw.IsEmpty() && _facts.guid == formerDraw.GetRawValue())
             formerEnd = DRAW_SEEN;
-        bool const draws = HealRules::Draws(unseen, _facts, sPlayerbotAIConfig.ContactDistance);
+        bool const draws = _reach && HealRules::Draws(unseen, _facts, sPlayerbotAIConfig.ContactDistance);
         NoteDraw(draws ? unseenGuid : ObjectGuid::Empty, formerEnd, nowMs);
         return best;
     };
@@ -357,9 +357,12 @@ void PartyMemberToHeal::NoteDraw(ObjectGuid draw, std::string_view formerEnd, ui
 Unit* PartyMemberToHealReach::Calculate()
 {
     if (!_heal)
+    {
         _heal = dynamic_cast<PartyMemberToHeal*>(context->GetValue<Unit*>("party member to heal"));
-    if (!_heal)
-        return nullptr;
+        if (!_heal)
+            return nullptr;
+        _heal->MarkReach();
+    }
     Unit* const patient = _heal->Get();
     ObjectGuid const draw = _heal->Draw();
     if (draw.IsEmpty())
