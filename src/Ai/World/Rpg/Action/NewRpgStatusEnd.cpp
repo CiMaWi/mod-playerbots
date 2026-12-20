@@ -20,6 +20,7 @@
 #include "GoToRules.h"
 #include "GroundRules.h"
 #include "ItemWorthRules.h"
+#include "LoadoutSwap.h"
 #include "Log.h"
 #include "NewRpgAction.h"
 #include "NewRpgDoFish.h"
@@ -278,6 +279,9 @@ void RpgStatus::End(PlayerbotAI* botAI, StatusEnd::Outcome outcome, StatusEnd::N
 void RpgStatus::Start(PlayerbotAI* botAI, NewRpgInfo::RpgData next, char const* word, StatusEnd::Outcome why,
                       StatusEnd::Note note)
 {
+    // Loadouts WLO9: the one place a status begins ends a bot's show of its PvP set (O(1): a bot not shown does
+    // nothing)
+    Loadout::EndDisplay(botAI->GetBot());
     Change(botAI, std::move(next), why, note, word);
 }
 

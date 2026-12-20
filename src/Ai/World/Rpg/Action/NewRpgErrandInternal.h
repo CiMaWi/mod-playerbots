@@ -162,6 +162,10 @@ uint32 BuyLots(Player* bot, Creature* vendor, uint32 slot, uint32 item, uint32 l
 
 // The shopping list at the errand's vendor, called by the errand visit (NewRpgVendor.cpp defines it)
 void ShopAtVendor(PlayerbotAI* botAI, Creature* vendor, bool repaired, uint32 mountRank);
+
+// Loadouts WLO6b: the due PvP gear needs (PvpErrandDue) this vendor sells, each queued as a world-thread purchase into
+// the PvP set (Loadout::QueuePurchase writes the rows); called by the errand visit after the shopping
+void PvpAtVendor(PlayerbotAI* botAI, Creature* vendor);
 }  // namespace NewRpgInternal
 
 #endif

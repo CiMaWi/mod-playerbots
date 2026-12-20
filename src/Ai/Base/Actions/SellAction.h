@@ -40,7 +40,7 @@ public:
     VendorSale ReadSale();
 
 private:
-    // What the bot keeps of the item (SaleKeeps without Worn, which is a stack's own)
+    // What the bot keeps of the item (SaleKeeps)
     WorldTravel::SaleKeeps KeepsOf(ItemTemplate const* proto);
     uint32 GetQuestItemRequirement(uint32 itemId);
     uint32 CarriedCount(uint32 itemId);

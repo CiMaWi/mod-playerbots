@@ -81,8 +81,7 @@ void PlayerbotAI::SetPvpTestCounting(bool on)
 
     pvpTestCounting = false;
 
-    // A tactic mask the harness forced lasts for the match only, Avoid.EnsureTrinket's trinket too (G5a)
-    CcRestoreTrinket(this);
+    // A tactic mask the harness forced lasts for the match only
     ResetTacticMask();
 }
 

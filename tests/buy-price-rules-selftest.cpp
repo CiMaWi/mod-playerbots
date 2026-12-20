@@ -56,6 +56,15 @@ void TestFree()
     Check(GoldCharged(0, 1.0f, false, false) == 0, "no buy price: no gold");
     Check(GoldCharged(0, 0.9f, true, true) == 0, "no buy price with a token and the flag: no gold");
 }
+
+void TestPvpCurrency()
+{
+    Check(!ShopMaySpend(true, 15000, 0), "keeper shop: an honor offer is refused");
+    Check(!ShopMaySpend(true, 0, 1200), "keeper shop: an arena point offer is refused");
+    Check(!ShopMaySpend(true, 9000, 600), "keeper shop: honor and arena points together are refused");
+    Check(ShopMaySpend(true, 0, 0), "keeper shop: a token or rating offer stays the core's test");
+    Check(ShopMaySpend(false, 15000, 1200), "a named command or a led bot's shop may spend both");
+}
 }  // namespace
 
 int main()
@@ -64,6 +73,7 @@ int main()
     TestTokenOnly();
     TestTokenAndGold();
     TestFree();
+    TestPvpCurrency();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

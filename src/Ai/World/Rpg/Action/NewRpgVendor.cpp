@@ -21,6 +21,7 @@
 #include "ItemDemandShop.h"
 #include "ItemUsageValue.h"
 #include "ItemWorthRules.h"
+#include "LoadoutBuy.h"
 #include "MailVisit.h"
 #include "NewRpgAction.h"
 #include "NewRpgErrandInternal.h"
@@ -36,6 +37,7 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "ProfessionConfig.h"
+#include "PvpGearMgr.h"
 #include "RandomPlayerbotMgr.h"
 #include "Upkeep.h"
 #include "UpkeepIndex.h"
@@ -336,5 +338,45 @@ void ShopAtVendor(PlayerbotAI* botAI, Creature* vendor, bool repaired, uint32 mo
     if (mountRank || std::any_of(needs.needs.begin(), needs.needs.end(),
                                  [](UpkeepNeeds::Need const& need) { return need.kind == UpkeepKind::Riding; }))
         MountAtVendor(botAI, vendor, index, mountRank);
+}
+
+// Loadouts WLO6b (PLAN 3.5): the PvP vendor's part of the visit. Each due PvP gear need (the pick's item, its vendor
+// known, the funded gold) that this vendor or one beside it sells at the pick's price (PvpGearMgr::VendorsOf) is queued
+// as one world-thread purchase into the PvP set; the operation rechecks every cost and writes the rows. Nothing here
+// buys or moves an item (the store is the world thread's)
+void PvpAtVendor(PlayerbotAI* botAI, Creature* vendor)
+{
+    PvpGearMgr const& mgr = PvpGearMgr::Instance();
+    std::shared_ptr<Planner::UpkeepIndex const> const index =
+        Planner::UpkeepIndexReady() ? Planner::CurrentUpkeepIndex() : nullptr;
+    if (!index || !mgr.IsPvpVendor(vendor->GetEntry()))
+        return;
+
+    std::shared_ptr<UpkeepNeeds::VisitNeeds const> const visit = ErrandNeeds(botAI, index);
+    for (UpkeepNeeds::Need const& need : visit->needs.needs)
+    {
+        if (!UpkeepNeeds::PvpErrandDue(need))
+            continue;
+
+        // This vendor, or a PvP vendor beside it within reach (the next one at the same counter: Orgrimmar's and
+        // Stormwind's PvP vendors stand a few yards apart), so one visit buys every due pick sold there
+        std::vector<uint32> const& sellers = mgr.VendorsOf(need.item);
+        Creature* seller =
+            std::find(sellers.begin(), sellers.end(), vendor->GetEntry()) != sellers.end() ? vendor : nullptr;
+        for (std::size_t i = 0; !seller && i < sellers.size(); ++i)
+            seller = botAI->GetBot()->FindNearestCreature(sellers[i], INTERACTION_DISTANCE);
+        if (!seller)
+            continue;
+
+        LoadoutRules::BuyChoice choice;
+        choice.entry = need.item;
+        choice.slot = need.gearSlot;
+        choice.gain = need.gain;
+        choice.cost.honor = need.honor;
+        choice.cost.arenaPoints = need.arenaPoints;
+        choice.cost.gold = static_cast<uint32>(need.copper);
+        choice.vendor = seller->GetEntry();
+        Loadout::QueuePurchase(botAI->GetBot(), seller->GetGUID(), choice);
+    }
 }
 }  // namespace NewRpgInternal

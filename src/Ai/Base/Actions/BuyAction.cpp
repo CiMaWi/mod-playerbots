@@ -22,11 +22,11 @@
 #include "ItemUsageValue.h"
 #include "ItemVisitors.h"
 #include "ItemWorthRules.h"
+#include "LoadoutSwap.h"
 #include "NewRpgErrandInternal.h"
 #include "PlannerService.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
-#include "PvpGearMgr.h"
 #include "StatsWeightCalculator.h"
 #include "Upkeep.h"
 #include "UpkeepNeedRules.h"
@@ -204,7 +204,7 @@ bool BuyAction::Execute(Event event)
                 for (uint32 i = 0; i < maxPurchases; i++)
                 {
                     // Stock and currency costs change between purchases; recheck each time.
-                    if (!CanAfford(tItem, proto, pCreature))
+                    if (!CanAfford(tItem, proto, pCreature, honestBags))
                         break;
 
                     if (honestBags && proto->Class == ITEM_CLASS_CONTAINER &&
@@ -358,7 +358,7 @@ void BuyAction::BuyGearByWorth(Creature* vendor, ObjectGuid vendorguid, VendorIt
 {
     // A bought item is worn at once (R4): nothing is bought where the equip pass would refuse
     if ((!sPlayerbotAIConfig.AutoEquipUpgradeLoot && !sRandomPlayerbotMgr.IsRandomBot(bot)) ||
-        PvpGearMgr::Instance().IsWorn(bot))
+        Loadout::GearUpkeepHeld(bot))
         return;
 
     std::vector<GearWorth::Offer> offers;
@@ -378,7 +378,7 @@ void BuyAction::BuyGearByWorth(Creature* vendor, ObjectGuid vendorguid, VendorIt
             // A carried copy that could not be worn would be bought again
             if (!proto || !IsGear(proto) || bot->HasItemCount(proto->ItemId) ||
                 std::find(visit.failed.begin(), visit.failed.end(), proto->ItemId) != visit.failed.end() ||
-                !CanAfford(vendorItem, proto, vendor))
+                !CanAfford(vendorItem, proto, vendor, true))
                 continue;
 
             GearWorth::RouteInput route{true, true};
@@ -445,7 +445,7 @@ void BuyAction::BuyGearByWorth(Creature* vendor, ObjectGuid vendorguid, VendorIt
     }
 }
 
-bool BuyAction::CanAfford(VendorItem const* tItem, ItemTemplate const* proto, Creature* vendor) const
+bool BuyAction::CanAfford(VendorItem const* tItem, ItemTemplate const* proto, Creature* vendor, bool keeperShop) const
 {
     // Limited stock: skip if the vendor has fewer than one purchase remaining.
     if (tItem->maxcount != 0 && vendor->GetVendorItemCurrentCount(tItem) < proto->BuyCount)
@@ -458,6 +458,9 @@ bool BuyAction::CanAfford(VendorItem const* tItem, ItemTemplate const* proto, Cr
         if (!iece)
             return false;
 
+        // Honor and arena points are the PvP purchase's alone (BuyPriceRules::ShopMaySpend)
+        if (!BuyPriceRules::ShopMaySpend(keeperShop, iece->reqhonorpoints, iece->reqarenapoints))
+            return false;
         if (bot->GetHonorPoints() < iece->reqhonorpoints)
             return false;
         if (bot->GetArenaPoints() < iece->reqarenapoints)
@@ -488,7 +491,7 @@ VendorItem const* BuyAction::ChooseOffer(Creature* vendor, ItemTemplate const* p
 
     for (VendorItem const* offer : items->m_items)
     {
-        if (offer->item != proto->ItemId || !CanAfford(offer, proto, vendor))
+        if (offer->item != proto->ItemId || !CanAfford(offer, proto, vendor, false))
             continue;
 
         if (botAI->HasCheat(BotCheatMask::gold) || bot->GetMoney() >= GoldCharged(offer, proto, vendor))
