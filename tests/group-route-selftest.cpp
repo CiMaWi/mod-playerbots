@@ -1097,6 +1097,11 @@ void DangerMemory()
               Works(strongOne.route, 3) && !AllParty(strongOne),
           "danger: a lone bot below the entry does not work its node; a stronger bot works it alone, unmarked (" +
               OrdersText(weakRoute) + ")");
+    // Groups-guilds WS20e (WS.83): an entry is written only where the bot unhurt does not hold, so the same bot's
+    // route reads it unheld at any health: hurt, it does not work the node either
+    Bot hurt = bot(11, 0, {above});
+    hurt.snapshot.healthPct = 40;
+    Check(!Works(lone(hurt), 3), "danger: the bot below the entry, hurt, does not work its node either");
 
     // A pair that holds works it and both are marked (neither alone would hold); with a stronger member only the
     // weaker is marked

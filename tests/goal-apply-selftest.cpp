@@ -973,9 +973,10 @@ void DangerEntries()
     // The judgement's writes as Judge makes them (Planner::NoteDangerJudged): NoteDanger only when NoteLeft changed
     BotGoals judged;
     std::uint32_t writes = 0;
+    EliteQuest::Party const weakest{};  // a side that holds nothing: every fight left is one the route refuses
     auto const judge = [&](std::uint32_t strength, std::uint8_t level, std::uint32_t at)
     {
-        if (X::NoteLeft(run, strength, level) && NoteDanger(judged, run.left, at))
+        if (X::NoteLeft(run, strength, level, weakest) && NoteDanger(judged, run.left, at))
             ++writes;
     };
     judge(3000, 10, 100);
@@ -1039,12 +1040,95 @@ void DangerEntries()
     NoteDanger(goals, {a.node, 2000, 10}, 0xFFFFFF00u);
     bool const wraps = LapseDanger(goals, 10, 0x100, BLOCK_MS).empty() &&
                        RememberedNodes(goals, LOG1, 0x100, BLOCK_MS).danger.size() == 1;
+    std::vector<DangerNode> evicted;
     for (std::uint32_t i = 1; i <= MAX_DANGER + 2; ++i)
-        NoteDanger(goals, {1000 + i, 2000, 10}, AT + i);
+        if (std::optional<DangerNode> const out = NoteDanger(goals, {1000 + i, 2000, 10}, AT + i).evicted)
+            evicted.push_back(*out);
     bool const bounded = goals.danger.size() == MAX_DANGER && goals.danger.front().entry.node == 1003;
+    // Groups-guilds WS20e (WS.83): each entry pushed out of the MAX_DANGER is named for its `danger_clear evicted`
+    // row, the oldest first; a node's entry written anew pushes none out
+    bool const named = evicted == std::vector<DangerNode>{{a.node, 2000, 10}, {1001, 2000, 10}, {1002, 2000, 10}};
+    bool const anew = !NoteDanger(goals, {1005, 2500, 10}, AT + 20).evicted && goals.danger.size() == MAX_DANGER;
     Release(goals);
     Check(none && byLevel && byTime && wraps && bounded && goals.danger.empty(),
           "danger: a level-up and the block time clear an entry, across the clock's wrap; bounded; a release forgets");
+    Check(named && anew,
+          "danger: an entry pushed out of the list of 8 is named for its evicted row; one written anew pushes none "
+          "out (mutant: NoteDanger erases with no name)");
+}
+
+// Groups-guilds WS20e (WS.83): one predicate for the danger entry's write and the route's read (NodeRoute::Refuses).
+// An entry is written only for a fight the route refuses for the bot unhurt and not careful, at the judgement's level,
+// and the bot's route reads it unheld at any health; a fight left hurt (or careful) that the bot holds unhurt writes
+// no entry, and its order's danger end shuts no node; an order with no judgement at its place shuts its node as before
+void DangerPredicate()
+{
+    namespace X = Planner::QuestFieldExec;
+    constexpr std::uint8_t LEVEL = 10;
+    constexpr std::uint32_t BLOCK_MS = 10 * 60 * 1000;
+    constexpr std::uint64_t LOG = 12;
+    constexpr std::uint32_t AT = 5000;
+    auto const side = [](std::uint8_t healthPct)
+    {
+        std::array<EliteQuest::Fighter, 1> const self{EliteQuest::Fighter{0, healthPct, LEVEL}};
+        return EliteQuest::FightStrength(self);
+    };
+    EliteQuest::Party const unhurt = side(100);
+    QuestOrder const a = OrderAt(0, 0, QuestOrderWord::Field, {{1, 0, 3}});
+
+    // The write and the read agree over fights around the bot's own strength
+    std::int32_t const ours = static_cast<std::int32_t>(unhurt.Ours());
+    std::vector<std::uint32_t> fights;
+    for (std::int32_t step = -32; step <= 32; ++step)
+        fights.push_back(static_cast<std::uint32_t>(ours + step * ours / 64));
+    for (std::int32_t const near : {ours - 1, ours, ours + 1})
+        fights.push_back(static_cast<std::uint32_t>(near));
+    std::size_t agree = 0;
+    std::size_t written = 0;
+    bool hurtRead = true;
+    for (std::uint32_t const fight : fights)
+    {
+        QuestOrderRun run;
+        run.order = a;
+        bool const wrote = X::NoteLeft(run, fight, LEVEL, unhurt);
+        std::vector<DangerNode> const entries = {{a.node, fight, LEVEL}};
+        agree += wrote == NodeRoute::Unheld(entries, unhurt, a.node) && (!wrote || run.left == entries.front());
+        written += wrote;
+        for (std::uint8_t const health : {std::uint8_t{70}, std::uint8_t{30}, std::uint8_t{5}})
+            hurtRead = hurtRead && (!wrote || NodeRoute::Unheld(entries, side(health), a.node));
+    }
+    std::string const agreed =
+        "danger predicate: a fight left writes an entry exactly when the route refuses it for "
+        "the bot unhurt (" +
+        std::to_string(agree) + " of " + std::to_string(fights.size()) +
+        "), and the bot's route at that level reads it unheld at any health (mutant: NoteLeft "
+        "without the unhurt side)";
+    Check(agree == fights.size() && written > 0 && written < fights.size() && hurtRead, agreed.c_str());
+
+    // A fight the bot left at 30 % health (the hurt side does not hold it) that it holds unhurt
+    std::uint32_t const between = (side(30).Ours() + unhurt.Ours()) / 2;
+    bool const fixture = side(30).Ours() < unhurt.Ours() && NodeRoute::Refuses(side(30), {a.node, between, LEVEL}) &&
+                         !NodeRoute::Refuses(unhurt, {a.node, between, LEVEL});
+    QuestOrderRun hurt;
+    hurt.order = a;
+    bool const noEntry = !X::NoteLeft(hurt, between, LEVEL, unhurt) && !hurt.left.strength && hurt.judged;
+    auto const endInDanger = [&](bool judged, SpotEnd end)
+    {
+        BotGoals goals;
+        TakePlan(goals, RouteOf({a}), 1000);
+        NextOrder(goals, [](QuestOrderNeed const&) { return true; }, NodeMemory{});
+        EndRouteOrder(goals, a, QuestOrderEnd::Danger, LOG, AT, BLOCK_MS, true, RemembersNode(end, false, judged));
+        return RememberedNodes(goals, LOG, AT + 1, BLOCK_MS).shut;
+    };
+    std::vector<std::uint32_t> const shutA = {a.node};
+    bool const unshut =
+        endInDanger(hurt.judged, SpotEnd::Danger).empty() && endInDanger(hurt.judged, SpotEnd::SameDanger).empty();
+    bool const unjudgedShut =
+        endInDanger(false, SpotEnd::Danger) == shutA && endInDanger(false, SpotEnd::SameDanger) == shutA;
+    Check(fixture && noEntry && unshut && unjudgedShut,
+          "danger predicate: a fight left hurt that the bot holds unhurt writes no entry and its danger end shuts no "
+          "node; a danger end with no judgement at its place shuts it as before (mutants: NoteLeft without the "
+          "unhurt side, RemembersNode without the judgement)");
 }
 
 // Questing-4 QU36 (QuestAside.h): a quest whose every listed node the bot saw empty in one round, or that the stall
@@ -1769,6 +1853,20 @@ void RouteSwitch()
         Check(leftAfter && partyResumes,
               "hold: a held order at a node the bot's danger entry marks is not given again after an interlude; "
               "one marked for the party is (mutant: the resume without the danger check)");
+        // Groups-guilds WS20e (WS.83): nor is the far arrival's order (QT5a, awaits); marked for the party it is
+        BotGoals farMarked;
+        farMarked.route.awaits = true;
+        farMarked.route.running = a;
+        NoteDanger(farMarked, {a.node, 2000, 10}, 2500);
+        bool const farLeft = NextOrder(farMarked, anyOpen, none).step != RouteStep::Order && !farMarked.route.running;
+        BotGoals farParty;
+        farParty.route.awaits = true;
+        farParty.route.running = partyA;
+        NoteDanger(farParty, {a.node, 2000, 10}, 2500);
+        bool const farPartyGoes = sameAs(NextOrder(farParty, anyOpen, none), partyA);
+        Check(farLeft && farPartyGoes,
+              "hold: the far arrival's order at a node the bot's danger entry marks is not given again; one marked "
+              "for the party is (mutant: the awaits branch without the danger check)");
 
         // Questing-3 QT13: one plan taken writes at most one goal row, and it names the slot's goal. The route's row
         // for a replaced order is due only where the plan's switch left the route goal in the slot; a kept order
@@ -3375,6 +3473,7 @@ int main()
     SeenEmpty();
     DangerMemory();
     DangerEntries();
+    DangerPredicate();
     SetAside();
     RouteInPlace();
     GrindRules();
@@ -5540,7 +5639,7 @@ int main()
                 for (QuestOrderNeed const& need : order.expected)
                     newAside = QuestAside::NoteDangerEnd(goals.aside, need.quest, 5, 0).has_value() || newAside;
             if (FailRouteOrder(goals, order, outcome, StatusEnd::Word(outcome), LOG, NOW, BLOCK,
-                               RemembersNode(end, newAside)))
+                               RemembersNode(end, newAside, false)))
                 rows.push_back(*std::exchange(goals.stallRow, std::nullopt));
             if (route && CountsInPlace(end) && EndInPlace(goals, ended, LOG, NOW, BLOCK))
                 rows.push_back(*std::exchange(goals.stallRow, std::nullopt));

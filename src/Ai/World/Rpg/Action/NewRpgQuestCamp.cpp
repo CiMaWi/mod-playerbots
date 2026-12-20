@@ -11,6 +11,7 @@
 #include "NewRpgQuestCamp.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <ctime>
 #include <optional>
@@ -495,9 +496,14 @@ Planner::TargetJudgement NewRpgDoQuestAction::Judge(NewRpgInfo::DoQuest& data, C
         // field order at its place works its node: a hand-in's or a walk's look judges creatures elsewhere, whose
         // entry would keep the bot from a node it never fought at (WSL3c review: entries at hand-in nodes hundreds
         // of yards from the fight)
+        // WS20e (WS.83): only a fight the route refuses for the bot unhurt and not careful is an entry: the bot alone
+        // at full health, as the route reads a lone bot (GoalRoute::FighterOf)
         Planner::QuestOrderRun& run = *data.order;
+        std::array<Planner::EliteQuest::Fighter, 1> const unhurt{
+            Planner::EliteQuest::Fighter{Awareness::WorthHundredths(botAI), 100, bot->GetLevel()}};
         if (run.order.word == Planner::QuestOrderWord::Field && run.arrivedAt &&
-            Planner::QuestFieldExec::NoteLeft(run, answer.weight, bot->GetLevel()))
+            Planner::QuestFieldExec::NoteLeft(run, answer.weight, bot->GetLevel(),
+                                              Planner::EliteQuest::FightStrength(unhurt)))
         {
             Planner::NoteDangerJudged(botAI, data.order->order, data.order->left);
             // Groups and guilds WS18d (WS.63): a new `left` judgement (a new lowest fight left) forgets the bot's

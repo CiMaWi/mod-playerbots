@@ -208,14 +208,16 @@ void OnStatusEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool toIdle, ch
 // one GoalStalled row. The third end in a row within 10 yd of where the first began and without progress (WQ42,
 // GoalApply::EndInPlace) fails the route's goal and blocks its key, with a second row (abandoned/in_place). Nothing
 // for a bot the planner does not own or for an order that is not its route's. O(1). Groups-guilds WS16d-1 (WS.40): a
-// danger end at a node with a danger entry (NoteDangerJudged) does not shut the node (GoalApply::RememberOrder)
-void OnOrderEnd(PlayerbotAI* botAI, QuestOrder const& order, QuestOrderEnd end, bool reached);
+// danger end at a node with a danger entry (NoteDangerJudged) does not shut the node (GoalApply::RememberOrder); WS20e
+// (WS.83): nor one after a judgement at the order's place (`judged`, QuestOrderRun::judged: GoalApply::RemembersNode)
+void OnOrderEnd(PlayerbotAI* botAI, QuestOrder const& order, QuestOrderEnd end, bool reached, bool judged);
 // The same door, when an order's status ended by anything else (part 3). A failure of its walk or work
 // (GoalApply::FailsOrder: stuck, abandoned, timed out, danger; `note`: the end's word, a literal) ends the route's
 // running order and remembers its node (danger, or unreached), so the route does not give it again, and counts as an
 // end in place does above; any other end (a take-over) leaves the order to be given again and counts nothing but
 // where the bot left it (questing-4 QU35, GoalApply::NoteOrderLeft). O(1). A status danger is as OnOrderEnd's
-void OnOrderFailed(PlayerbotAI* botAI, QuestOrder const& order, StatusEnd::Outcome outcome, char const* note);
+void OnOrderFailed(PlayerbotAI* botAI, QuestOrder const& order, StatusEnd::Outcome outcome, char const* note,
+                   bool judged);
 // Groups-guilds WS18g (WS.65): an errand trip's status ended (`visited`: it did an errand at some stop). While the
 // route's running order is the member's share of its group's service stop, a finished trip that did an errand ends it
 // done, a finished one that did none or a failure (FailsOrder) ends it failed, and the route goes on either way; any

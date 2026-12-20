@@ -200,11 +200,19 @@ inline DangerNode const* DangerOf(std::span<DangerNode const> danger, std::uint3
     return it != danger.end() && it->node == node ? &*it : nullptr;
 }
 
+// Groups-guilds WS20e (WS.83), the danger memory's one predicate: whether `side` does not hold a fight of
+// `fight.strength` judged at `fight.level` (EliteQuest::HoldsStrength). The route reads a node's entry by it (Unheld),
+// and an entry is written only for a fight it refuses for the bot unhurt and not careful (QuestFieldExec::NoteLeft)
+inline bool Refuses(EliteQuest::Party const& side, DangerNode const& fight)
+{
+    return !EliteQuest::HoldsStrength(side, fight.strength, fight.level);
+}
+
 // WS16b (WS.40): whether `side` lacks the strength for the danger entry of `node`; no entry: it does not
 inline bool Unheld(std::span<DangerNode const> danger, EliteQuest::Party const& side, std::uint32_t node)
 {
     DangerNode const* const entry = DangerOf(danger, node);
-    return entry && !EliteQuest::HoldsStrength(side, entry->strength, entry->level);
+    return entry && Refuses(side, *entry);
 }
 
 struct NeedCredits
@@ -689,8 +697,8 @@ public:
     }
 
     // Lists the needs not listed yet: each open need that is not wide adds itself to its nodes on the route's map (on
-    // every map for the far lane: OfferAsk::everyMap), but field work not to a node the bot's memory holds dry
-    // (VisitAlone), and a fight not to a node whose danger entry the side does not hold (WS16b, Unheld)
+    // every map for the far lane: OfferAsk::everyMap), but field work (not VisitAlone) not to a node the bot's memory
+    // holds dry, nor to one whose danger entry the side does not hold (WS16b, Unheld; WS20e, WS.83: any field work)
     void List(std::span<Need const> needs)
     {
         for (std::uint32_t i = static_cast<std::uint32_t>(_needs.size()); i < needs.size(); ++i)
@@ -710,8 +718,8 @@ public:
                     if (index == TravelGraph::NO_NODE ||
                         (!_ask.everyMap && _graph->GetNode(index).mapId != _ask.mapId) ||
                         (!VisitAlone(need.kind) &&
-                         std::binary_search(_ask.dryNodes.begin(), _ask.dryNodes.end(), id)) ||
-                        (FightWork(need.kind) && Unheld(_ask.dangerNodes, _ask.side, id)))
+                         (std::binary_search(_ask.dryNodes.begin(), _ask.dryNodes.end(), id) ||
+                          Unheld(_ask.dangerNodes, _ask.side, id))))
                         continue;
                     std::uint32_t const slot = SlotOf(id, index);
                     _nodes[slot].needs.push_back({i, WorkedAlone(need, found.atPlaces)});

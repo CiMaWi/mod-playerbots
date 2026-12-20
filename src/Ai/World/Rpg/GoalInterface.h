@@ -1499,16 +1499,29 @@ inline bool HasDanger(BotGoals const& goals, std::uint32_t node)
 // left is `entry.strength` judged at `entry.level` (QuestOrderRun::left), written at the judgement (WS16d-3,
 // Planner::NoteDangerJudged). The node's entry is this one, written now: the newest judgement replaces an older one. Of
 // more than MAX_DANGER nodes the oldest goes. No change of the log lifts it: the place is as dangerous for any log (the
-// coordinator's default, D4b). True: written
-inline bool NoteDanger(BotGoals& goals, DangerNode const& entry, std::uint32_t nowMs)
+// coordinator's default, D4b). WS20e (WS.83): the answer names the entry pushed out (`danger_clear evicted`)
+struct DangerWritten
 {
+    bool written{false};
+    std::optional<DangerNode> evicted;
+
+    explicit operator bool() const { return written; }
+};
+
+inline DangerWritten NoteDanger(BotGoals& goals, DangerNode const& entry, std::uint32_t nowMs)
+{
+    DangerWritten written;
     if (!entry.node || !entry.strength)
-        return false;
+        return written;
     std::erase_if(goals.danger, [&entry](DangerSeen const& seen) { return seen.entry.node == entry.node; });
     if (goals.danger.size() >= MAX_DANGER)
+    {
+        written.evicted = goals.danger.front().entry;
         goals.danger.erase(goals.danger.begin());
+    }
     goals.danger.push_back({entry, nowMs});
-    return true;
+    written.written = true;
+    return written;
 }
 
 // Groups-guilds WS16d-1 (WS.40): a fight `taken` alone at its node succeeded (a credit at the place): the node's entry
@@ -1902,9 +1915,13 @@ inline SpotEnd SpotEndOf(BotGoals& goals, OrderFail cause, bool refusedHere, Bot
 constexpr bool CountsInPlace(SpotEnd end) { return end == SpotEnd::Counted; }
 
 // Whether the end remembers its order's node (EndRouteOrder, FailRouteOrder); `newAside`: the same danger set one
-// of the order's quests aside now
-constexpr bool RemembersNode(SpotEnd end, bool newAside)
+// of the order's quests aside now. Groups-guilds WS20e (WS.83): `judged`, awareness left a fight at the order's place
+// (QuestOrderRun::judged): a danger end leaves the node to the danger memory, whose entry keeps a side too weak away;
+// a fight the bot holds unhurt wrote none and shuts nothing. Only a danger end with no judgement shuts the node
+constexpr bool RemembersNode(SpotEnd end, bool newAside, bool judged)
 {
+    if (judged && (end == SpotEnd::Danger || end == SpotEnd::SameDanger))
+        return false;
     return end == SpotEnd::Counted || end == SpotEnd::Danger || (end == SpotEnd::SameDanger && !newAside);
 }
 
@@ -1929,6 +1946,9 @@ inline RouteNext NextOrder(BotGoals& goals, std::function<bool(QuestOrderNeed co
     if (goals.route.awaits)  // questing-3 QT5a: the order given at a far arrival, else nothing until the asked plan
     {
         goals.route.replaced = false;
+        // Groups-guilds WS20e (WS.83): nor is the arrival's order given again at a danger entry's node (as below)
+        if (goals.route.running && !goals.route.running->party && HasDanger(goals, goals.route.running->node))
+            goals.route.running.reset();
         if (goals.route.running)
             return {RouteStep::Order, &*goals.route.running};
         goals.planUsed = true;

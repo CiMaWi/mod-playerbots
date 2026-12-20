@@ -418,8 +418,8 @@ void SendAnswer(PlayerbotAI* botAI, Player* bot, uint32 asker, uint32 serial, bo
 uint32 BlockMs() { return sPlayerbotAIConfig.WorldTravel.PlannerBlockMinutes * MINUTE * IN_MILLISECONDS; }
 
 // Groups-guilds WS16d-1 (WS.40): a danger entry's row, `quest_field danger_mark` (written; reason the order's word) or
-// `danger_clear` (reason `held`, `level`, `expired`); value the node, alternatives the fight's strength in ordinary
-// creatures and the level it was judged at
+// `danger_clear` (reason `held`, `level`, `expired`; WS20e: `evicted`, pushed out of the MAX_DANGER); value the node,
+// alternatives the fight's strength in ordinary creatures and the level it was judged at
 void LogDanger(Player* bot, std::string_view choice, std::string_view reason, DangerNode const& entry)
 {
     constexpr float PER_CREATURE = 1000.0f;
@@ -3696,7 +3696,7 @@ struct SpotAnswer
 };
 
 SpotAnswer AnswerSpot(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, QuestOrder const& order,
-                      GoalApply::OrderFail cause, uint64 log)
+                      GoalApply::OrderFail cause, uint64 log, bool judged)
 {
     bool const refused = cause == GoalApply::OrderFail::Unreached && StartRefusedHere(botAI, bot);
     GoalApply::SpotEnd const end = GoalApply::SpotEndOf(goals, cause, refused, SpotOf(bot), log);
@@ -3709,7 +3709,7 @@ SpotAnswer AnswerSpot(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goal
             NoteAside(bot, aside);
             newAside = newAside || aside.has_value();
         }
-    return {end, GoalApply::RemembersNode(end, newAside)};
+    return {end, GoalApply::RemembersNode(end, newAside, judged)};
 }
 
 // Planner-3 PV3: after the node's memory: an end that counts goes to the count of ends in place, a refused start and
@@ -3765,7 +3765,7 @@ uint32 StopPlace(Player* bot, QuestOrderRun const& run, uint32 left, std::vector
     return getMSTime() + static_cast<uint32>(std::min(noteMs, MAX_NOTE_MS));
 }
 
-void OnOrderEnd(PlayerbotAI* botAI, QuestOrder const& order, QuestOrderEnd end, bool reached)
+void OnOrderEnd(PlayerbotAI* botAI, QuestOrder const& order, QuestOrderEnd end, bool reached, bool judged)
 {
     Planner::BotState& state = botAI->planner;
     Player* const bot = botAI->GetBot();
@@ -3779,7 +3779,7 @@ void OnOrderEnd(PlayerbotAI* botAI, QuestOrder const& order, QuestOrderEnd end, 
     uint64 const log = LogNow(bot);
     uint32 const now = getMSTime();
     SpotAnswer const spot =
-        route ? AnswerSpot(botAI, bot, goals, order, GoalApply::FailOfEnd(end, reached), log) : SpotAnswer{};
+        route ? AnswerSpot(botAI, bot, goals, order, GoalApply::FailOfEnd(end, reached), log, judged) : SpotAnswer{};
     if (GoalApply::EndRouteOrder(goals, order, end, log, now, BlockMs(), reached, spot.remember))
         NoteStalled(bot, goals);  // the remembered node's row
     // Groups and guilds WS17c (WS.48): a questing member's route order that ended without success (dry, time, danger,
@@ -3818,7 +3818,8 @@ void OnServiceEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool visited)
         GoalApply::NoteOrderLeft(goals, order, outcome, SpotOf(bot));  // a take-over: the trip is given again
 }
 
-void OnOrderFailed(PlayerbotAI* botAI, QuestOrder const& order, StatusEnd::Outcome outcome, char const* note)
+void OnOrderFailed(PlayerbotAI* botAI, QuestOrder const& order, StatusEnd::Outcome outcome, char const* note,
+                   bool judged)
 {
     Planner::BotState& state = botAI->planner;
     Player* const bot = botAI->GetBot();
@@ -3834,7 +3835,7 @@ void OnOrderFailed(PlayerbotAI* botAI, QuestOrder const& order, StatusEnd::Outco
     uint64 const log = LogNow(bot);
     uint32 const now = getMSTime();
     SpotAnswer const spot =
-        route ? AnswerSpot(botAI, bot, goals, order, GoalApply::FailOfOutcome(outcome), log) : SpotAnswer{};
+        route ? AnswerSpot(botAI, bot, goals, order, GoalApply::FailOfOutcome(outcome), log, judged) : SpotAnswer{};
     if (GoalApply::FailRouteOrder(goals, order, outcome, note, log, now, BlockMs(), spot.remember))
         NoteStalled(bot, goals);  // the remembered node's row
     // WS17c: as an order's own failed end; a help order's fails no stop (OnOrderEnd)
@@ -3871,8 +3872,13 @@ void NoteDangerJudged(PlayerbotAI* botAI, QuestOrder const& order, DangerNode co
 {
     Planner::BotState& state = botAI->planner;
     Player* const bot = botAI->GetBot();
-    if (!state.goals || !bot || left.node != order.node || !GoalApply::NoteDanger(*state.goals, left, getMSTime()))
+    if (!state.goals || !bot || left.node != order.node)
         return;
+    GoalApply::DangerWritten const written = GoalApply::NoteDanger(*state.goals, left, getMSTime());
+    if (!written)
+        return;
+    if (written.evicted)  // groups-guilds WS20e (WS.83): the oldest entry pushed out of the MAX_DANGER
+        LogDanger(bot, "danger_clear", "evicted", *written.evicted);
     LogDanger(bot, "danger_mark", QuestOrderWordName(order.word), left);
     ++state.stateVersion;  // a job out from before the entry would list the node for the bot alone
 }

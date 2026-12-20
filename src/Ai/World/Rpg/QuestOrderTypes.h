@@ -397,6 +397,9 @@ struct QuestOrderRun
     // (QuestFieldExec::NoteTaken), which a credit at the place makes a fight held there (GoalApply::ClearHeld)
     DangerNode left;
     DangerNode taken;
+    // Groups-guilds WS20e (WS.83): awareness left a fight at the order's place (QuestFieldExec::NoteLeft), entry or
+    // none: the order's danger end leaves the node to the danger memory (GoalApply::RemembersNode)
+    bool judged{false};
 };
 }  // namespace Planner
 
