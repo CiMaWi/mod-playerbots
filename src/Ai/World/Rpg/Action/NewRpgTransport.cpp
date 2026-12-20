@@ -32,6 +32,8 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "ReachCounter.h"
+#include "ReachRule.h"
 #include "StandRules.h"
 #include "StartingHistoryRules.h"
 #include "Steering.h"
@@ -128,10 +130,11 @@ TravelCrossing::Stop const* StopStoodAt(Transport const& transport)
 // the stop dump reads it. Null when that car is not in the bot's map (its grid not loaded)
 Transport* CarBySpawn(Map& map, uint32 spawnId, uint32 entry)
 {
-    auto const range = map.GetGameObjectBySpawnIdStore().equal_range(spawnId);
-    for (auto it = range.first; it != range.second; ++it)
+    std::vector<GameObject*> objects;
+    map.GetGameObjectsBySpawnId(spawnId, objects);
+    for (GameObject* object : objects)
     {
-        StaticTransport* const car = it->second ? it->second->ToStaticTransport() : nullptr;
+        StaticTransport* const car = object ? object->ToStaticTransport() : nullptr;
         if (car && car->IsInWorld() && car->GetEntry() == entry)
             return car;
     }
@@ -1043,9 +1046,10 @@ bool VesselLeaveStep(PlayerbotAI* botAI, Player* bot)
     Transport const* const ridden = bot->GetTransport();
     uint64 const aboard = membership.Available && ridden ? membership.Guid : 0;
     Player* const master = botAI->GetMaster();
-    bool const followed =
-        master && master != bot &&
-        (!GET_PLAYERBOT_AI(master) || (master->GetTransport() && master->GetTransport() == bot->GetTransport()));
+    bool const followed = master && master != bot &&
+                          (!GET_PLAYERBOT_AI(master) || (master->IsInWorld() && master->FindMap() == bot->FindMap() &&
+                                                         !ReachCounter::Far(*bot, *master) && master->GetTransport() &&
+                                                         master->GetTransport() == bot->GetTransport()));
     bool const owned = followed || (botAI->GetWork() & BotWork::Aboard) || bot->InBattleground();
     TravelLegs::VesselLeaveFacts facts{aboard, travel.Trip() != nullptr, owned, sinceMs != 0};
     facts.car = aboard && ridden->IsStaticTransport();
@@ -1176,12 +1180,13 @@ void WakeFollowers(Player* bot, TravelLegs::Trip& trip)
     for (GroupReference* ref = group ? group->GetFirstMember() : nullptr; ref; ref = ref->next())
     {
         Player* const member = ref->GetSource();
-        if (!member || member == bot || !member->IsInWorld() || member->GetMap() != bot->GetMap())
+        if (!member || member == bot || !ReachRule::InReach(bot, member))
             continue;
         PlayerbotAI* const memberAI = GET_PLAYERBOT_AI(member);
         if (!memberAI || memberAI->GetMaster() != bot)
             continue;
-        // Same map, same map thread: the follower's next check at the scan's pace
+        // Within the reach: a far follower's AI belongs to another task (map chunks MC27) and keeps its own cadence;
+        // its next scan finds the vessel by its own state. The follower's next check at the scan's pace
         memberAI->SetNextCheckDelay(TravelLegs::TRANSPORT_SCAN_MS);
         ++woken;
     }

@@ -22,6 +22,7 @@
 #include "FleeManager.h"
 #include "G3D/Vector3.h"
 #include "GameObject.h"
+#include "GroupPlaces.h"
 #include "LastMovementValue.h"
 #include "Log.h"
 #include "LootObjectStack.h"
@@ -46,6 +47,7 @@
 #include "PositionValue.h"
 #include "PvpTestCounters.h"
 #include "Random.h"
+#include "ReachRule.h"
 #include "ServerFacade.h"
 #include "SharedDefines.h"
 #include "SpellAuraEffects.h"
@@ -1016,7 +1018,8 @@ void MovementAction::UpdateMovementState()
     if (!isCurrentlyRestricted && bot->IsAlive())
     {
         // state flags
-        const auto master = botAI ? botAI->GetMaster() : nullptr;
+        // A master beyond the reach is unread (map chunks MC24): as without one
+        Player* const master = botAI && ReachRule::InReach(bot, botAI->GetMaster()) ? botAI->GetMaster() : nullptr;
         const auto liquidState = bot->GetLiquidData().Status;
         const float gZ = bot->GetMapWaterOrGroundLevel(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
         const bool onGroundZ = bot->GetPositionZ() < gZ + 1.f;
@@ -1177,12 +1180,22 @@ bool MovementAction::Follow(Unit* target, float distance, float angle)
         return false;
     UpdateMovementState();
 
-    if (!target)
+    // The member as the bot may read it (map chunks MC35): the live unit within the reach on the bot's map, else the
+    // list of whereabouts' entry by its id; its live object is never read beyond the reach. None (logged out): the
+    // far rule ends a follow trip held
+    std::optional<GroupPlaces::Place> const place =
+        target ? GroupPlaces::PlaceOf(bot, target->GetGUID()) : std::nullopt;
+    if (!place)
+    {
+        std::optional<Position> none;
+        NewRpgInternal::FollowFarStep(botAI, bot, FollowFar::Seen{}, distance, none);
         return false;
+    }
+    target = place->live;
 
-    // A master on another map is the far rule's alone (its x and y say nothing here). Beside it counts height
-    // (pathing PA170b way-round): a master below a ledge, a few yards off on the map, is followed
-    bool const sameMap = target->GetMap() == bot->GetMap();
+    // A master beyond the reach or on another map is the far rule's alone. Beside it counts height (pathing PA170b
+    // way-round): a master below a ledge, a few yards off on the map, is followed
+    bool const sameMap = target != nullptr;
     auto const beside = [&]()
     {
         return ServerFacade::instance().IsDistanceLessOrEqualThan(bot->GetDistance(target),
@@ -1196,8 +1209,8 @@ bool MovementAction::Follow(Unit* target, float distance, float angle)
         return false;
     }
 
-    // Move to target corpse if alive.
-    if (!target->IsAlive() && bot->IsAlive() && target->GetGUID().IsPlayer())
+    // Move to target corpse if alive (a far one's corpse is not read: the far rule takes the bot to the member)
+    if (sameMap && !target->IsAlive() && bot->IsAlive() && target->GetGUID().IsPlayer())
     {
         Player* pTarget = (Player*)target;
 
@@ -1216,7 +1229,7 @@ bool MovementAction::Follow(Unit* target, float distance, float angle)
     // The far rule (pathing PA170, PA.53): with no near way the follow code's trip carries the bot to its master's
     // spot (a taxi master's: its flight's end), planned at once; the follow generator walks only a way it finds
     std::optional<Position> walkTo;
-    if (NewRpgInternal::FollowFarStep(botAI, bot, target, distance, walkTo))
+    if (NewRpgInternal::FollowFarStep(botAI, bot, place->seen, distance, walkTo))
     {
         if (!walkTo)
             return true;
@@ -1357,7 +1370,8 @@ void MovementAction::SetNextMovementDelay(float delayMillis)
 
 bool MovementAction::Flee(Unit* target)
 {
-    Player* master = GetMaster();
+    // A master beyond the reach is no place to flee to and is unread (map chunks MC24)
+    Player* master = ReachRule::InReach(bot, GetMaster()) ? GetMaster() : nullptr;
     if (!target)
         target = master;
 
@@ -1391,9 +1405,8 @@ bool MovementAction::Flee(Unit* target)
             Unit* fleeTarget = nullptr;
             float fleeDistance = sPlayerbotAIConfig.SightDistance;
 
-            for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
+            for (Player* player : ReachRule::MembersInReach(bot))
             {
-                Player* player = gref->GetSource();
                 if (!player || player == bot || !player->IsAlive())
                     continue;
 
@@ -1432,9 +1445,8 @@ bool MovementAction::Flee(Unit* target)
             float spareDistance = botAI->GetRange("shoot") * 2.0f;
             std::vector<Unit*> possibleTargets;
 
-            for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
+            for (Player* player : ReachRule::MembersInReach(bot))
             {
-                Player* player = gref->GetSource();
                 if (!player || player == bot || !player->IsAlive())
                     continue;
 
@@ -2153,13 +2165,9 @@ Position CombatFormationMoveAction::AverageGroupPos(float dis, bool ranged, bool
     {
         return Position();
     }
-    Group::MemberSlotList const& groupSlot = group->GetMemberSlots();
-    for (Group::member_citerator itr = groupSlot.begin(); itr != groupSlot.end(); itr++)
+    // map chunks MC29: the members within the reach (ReachRule); a far one is beyond the distance below anyway
+    for (Player* member : ReachRule::MembersInReach(bot))
     {
-        Player* member = ObjectAccessor::FindPlayer(itr->guid);
-        if (!member)
-            continue;
-
         if (!self && member == bot)
             continue;
 
@@ -2191,13 +2199,9 @@ float CombatFormationMoveAction::AverageGroupAngle(Unit* from, bool ranged, bool
     float sumX = 0.0f;
     float sumY = 0.0f;
     int cnt = 0;
-    Group::MemberSlotList const& groupSlot = group->GetMemberSlots();
-    for (Group::member_citerator itr = groupSlot.begin(); itr != groupSlot.end(); itr++)
+    // map chunks MC29: the members within the reach (ReachRule); a far one is beyond the distance below anyway
+    for (Player* member : ReachRule::MembersInReach(bot))
     {
-        Player* member = ObjectAccessor::FindPlayer(itr->guid);
-        if (!member)
-            continue;
-
         if (!self && member == bot)
             continue;
 
@@ -2242,12 +2246,11 @@ Player* CombatFormationMoveAction::NearestGroupMember(float dis)
     {
         return result;
     }
-    Group::MemberSlotList const& groupSlot = group->GetMemberSlots();
-    for (Group::member_citerator itr = groupSlot.begin(); itr != groupSlot.end(); itr++)
+    // map chunks MC29: the members within the reach (ReachRule); a far one is beyond the distance below anyway
+    for (Player* member : ReachRule::MembersInReach(bot))
     {
-        Player* member = ObjectAccessor::FindPlayer(itr->guid);
-        if (!member || !member->IsAlive() || member == bot || member->GetMapId() != bot->GetMapId() ||
-            member->IsCharmed() || ServerFacade::instance().GetDistance2d(bot, member) > dis)
+        if (!member->IsAlive() || member == bot || member->GetMapId() != bot->GetMapId() || member->IsCharmed() ||
+            ServerFacade::instance().GetDistance2d(bot, member) > dis)
             continue;
         if (nearestDis > bot->GetExactDist(member))
         {
@@ -2795,9 +2798,8 @@ bool MoveAwayFromPlayerWithDebuffAction::Execute(Event /*event*/)
 
     std::vector<Player*> debuffedPlayers;
 
-    for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
+    for (Player* player : ReachRule::MembersInReach(bot))
     {
-        Player* player = gref->GetSource();
         if (player && player->IsAlive() && player->HasAura(spellId))
         {
             debuffedPlayers.push_back(player);

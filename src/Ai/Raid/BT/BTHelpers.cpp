@@ -2105,8 +2105,8 @@ bool IsIllidanPickupChannelHeld(Player* bot, Unit* illidan, Spell const* channel
     if (PlayerbotAI::IsTank(bot) && PlayerbotAI::IsMainTank(bot))
         return false;
 
-    return !IsIllidanPickupExemptTarget(
-        channel->m_targets.GetUnitTarget(), channel->GetSpellInfo()->IsAffectingArea());
+    return !IsIllidanPickupExemptTarget(ObjectAccessor::GetUnit(*bot, channel->m_targets.GetUnitTargetGUID()),
+                                        channel->GetSpellInfo()->IsAffectingArea());
 }
 
 // The point's angle from the grate center: 0 north, increasing counterclockwise.

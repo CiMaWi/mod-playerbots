@@ -7,6 +7,7 @@
 #ifndef PLAYERBOTS_PLAYERBOTOPERATIONS_H
 #define PLAYERBOTS_PLAYERBOTOPERATIONS_H
 
+#include "AcceptInvitationAction.h"
 #include "ArenaRecruit.h"
 #include "ArenaTeamFormation.h"
 #include "ArenaTeamMgr.h"
@@ -14,6 +15,7 @@
 #include "GroupMgr.h"
 #include "GuildMgr.h"
 #include "ObjectAccessor.h"
+#include "Opcodes.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -26,6 +28,7 @@
 #include "RandomPlayerbotMgr.h"
 #include "ThreadCheck.h"
 #include "UseMeetingStoneAction.h"
+#include "WorldPacket.h"
 #include "WorldSession.h"
 #include "WorldSessionMgr.h"
 
@@ -270,6 +273,70 @@ public:
 private:
     ObjectGuid m_botGuid;
     ObjectGuid m_newLeaderGuid;
+};
+
+// A client packet of a bot or its master that changes a group or other players (group invite and decline, a quest
+// shared with the party), handled by the core's own handler on the world thread (map chunks MC34)
+class BotPacketOperation : public PlayerbotOperation
+{
+public:
+    BotPacketOperation(ObjectGuid senderGuid, WorldPacket packet) : _senderGuid(senderGuid), _packet(std::move(packet))
+    {
+    }
+
+    bool Execute() override
+    {
+        Player* sender = ObjectAccessor::FindPlayer(_senderGuid);
+        ClientOpcodeHandler const* handler = opcodeTable[static_cast<OpcodeClient>(_packet.GetOpcode())];
+        if (!sender || !handler)
+            return false;
+
+        _packet.rpos(0);
+        handler->Call(sender->GetSession(), _packet);
+        return true;
+    }
+
+    ObjectGuid GetBotGuid() const override { return _senderGuid; }
+
+    uint32 GetPriority() const override { return 50; }
+
+    std::string GetName() const override { return "BotPacket"; }
+
+    bool IsValid() const override { return ObjectAccessor::FindPlayer(_senderGuid) != nullptr; }
+
+private:
+    ObjectGuid _senderGuid;
+    WorldPacket _packet;
+};
+
+// A bot accepts its group invitation, and what follows the join (AcceptInvitationAction::Accept), on the world thread
+class GroupAcceptOperation : public PlayerbotOperation
+{
+public:
+    GroupAcceptOperation(ObjectGuid botGuid, bool summon) : _botGuid(botGuid), _summon(summon) {}
+
+    bool Execute() override
+    {
+        Player* bot = ObjectAccessor::FindPlayer(_botGuid);
+        PlayerbotAI* botAI = bot ? PlayerbotsMgr::instance().GetPlayerbotAI(bot) : nullptr;
+        if (!botAI)
+            return false;
+
+        AcceptInvitationAction accept(botAI, _summon);
+        return accept.Accept();
+    }
+
+    ObjectGuid GetBotGuid() const override { return _botGuid; }
+
+    uint32 GetPriority() const override { return 50; }
+
+    std::string GetName() const override { return "GroupAccept"; }
+
+    bool IsValid() const override { return ObjectAccessor::FindPlayer(_botGuid) != nullptr; }
+
+private:
+    ObjectGuid _botGuid;
+    bool _summon;
 };
 
 // True when the leader leads a group of exactly requiredSize members, all connected and all members of the arena team:

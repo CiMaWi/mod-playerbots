@@ -8,6 +8,7 @@
 #include "BotTravel.h"
 #include "Event.h"
 #include "Formations.h"
+#include "GroupPlaces.h"
 #include "GroupPurposeMgr.h"
 #include "LastMovementValue.h"
 #include "Map.h"
@@ -16,7 +17,22 @@
 #include "MoveSpline.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "ServerFacade.h"
+
+// The one a follower with a named target (melee: the group leader; queue: the line target) goes to while that target
+// reads as absent: its master, else its group leader, when the list of whereabouts has it beyond the reach (map
+// chunks MC27; MC35's far path took only a formation without a named target). Null: the target is not beyond the reach
+static Player* FarFollowed(PlayerbotAI* botAI, Player* bot)
+{
+    Player* followed = botAI->GetMaster();
+    if (!followed)
+        followed = ReachRule::GroupLeaderAnyReach(botAI);
+    if (!followed || followed == bot)
+        return nullptr;
+    std::optional<GroupPlaces::Place> const place = GroupPlaces::PlaceOf(bot, followed->GetGUID());
+    return place && !place->live ? followed : nullptr;
+}
 
 bool FollowAction::Execute(Event /*event*/)
 {
@@ -27,17 +43,29 @@ bool FollowAction::Execute(Event /*event*/)
     bool moved = false;
     float offsetYards = 0.f;
     float offsetAngle = 0.f;
+    // The master as the bot may read it (map chunks MC35): live within the reach, else the list of whereabouts
+    std::optional<GroupPlaces::Place> const place =
+        master ? GroupPlaces::PlaceOf(bot, master->GetGUID()) : std::nullopt;
+    bool const followTrip = botAI->GetTravel().Trip() && botAI->GetTravel().TripHolder() == RpgStatus::FOLLOW_HOLDER;
     if (!target.empty())
     {
-        moved = Follow(AI_VALUE(Unit*, target));
+        Unit* const named = AI_VALUE(Unit*, target);
+        // A named target beyond the reach reads as absent: the master or leader is followed by the far rule
+        Player* const farFollowed = named ? nullptr : FarFollowed(botAI, bot);
+        moved = Follow(named ? named : farFollowed);
     }
-    else if (master && master->IsInWorld() && master->GetMap() != bot->GetMap())
+    else if ((master && !place) || (!master && followTrip))
     {
-        // A master on another map (PA170): a continent's by the far rule's trip, an instance's by one wait row
+        // A master gone (logged out) or beyond the reach and not listed: the far rule ends its trip, nothing moves
+        moved = Follow(nullptr);
+    }
+    else if (place && !place->live)
+    {
+        // A master on another map (PA170): a continent's by the far rule's trip, an instance's by one wait row; one
+        // beyond the reach on the bot's map by the far rule's trip
         moved = Follow(master);
     }
-    else if (master && master->IsInWorld() && master->GetMap() == bot->GetMap() &&
-             formation->GetFollowOffset(offsetYards, offsetAngle))
+    else if (place && formation->GetFollowOffset(offsetYards, offsetAngle))
     {
         // A point round the master is the follow generator's to place (pathing PA170): never a point move to an
         // unchecked point, which over a shaft or below a ledge led the follower the long way round
@@ -145,7 +173,9 @@ bool FollowAction::isUseful()
 
     if (fTarget)
     {
-        if (!CanDeadFollow(fTarget))
+        // Read as the bot may (map chunks MC35): a far member's state from the list of whereabouts
+        std::optional<GroupPlaces::Place> const seen = GroupPlaces::PlaceOf(bot, fTarget->GetGUID());
+        if (seen && !CanDeadFollow(seen->seen.alive, seen->seen.ghost))
             return false;
 
         if (fTarget->GetGUID() == bot->GetGUID())
@@ -153,16 +183,25 @@ bool FollowAction::isUseful()
     }
 
     // A master on another map (PA170, the coordinator's rule): a continent's is reached by the far rule's trip; an
-    // instance's gets one wait row (FollowFarStep), then the action rests until the master is back. O(1)
+    // instance's gets one wait row (FollowFarStep), then the action rests until the master is back. Read from the list
+    // of whereabouts (map chunks MC35); one beyond the reach on the bot's map is beyond every formation's distance
     Player* const master = botAI->GetMaster();
-    if (target.empty() && master && fTarget == master && master->IsInWorld() && bot->IsInWorld() &&
-        master->GetMap() != bot->GetMap())
-        return (!master->GetMap()->Instanceable() && !bot->GetMap()->Instanceable()) ||
-               botAI->GetTravel().FollowMemo().cause != FollowFar::WaitCause::Instance;
+    Player* const farNamed = !target.empty() && !fTarget && bot->IsInWorld() ? FarFollowed(botAI, bot) : nullptr;
+    Player* const farMaster = farNamed ? farNamed : target.empty() && master && fTarget == master ? master : nullptr;
+    if (farMaster && bot->IsInWorld())
+        if (std::optional<GroupPlaces::Place> const place = GroupPlaces::PlaceOf(bot, farMaster->GetGUID());
+            place && !place->live && place->seen.inWorld)
+        {
+            if (place->seen.at.map == bot->GetMapId() && place->seen.instance == bot->GetInstanceId())
+                return true;
+            return (!place->seen.instanced && !bot->GetMap()->Instanceable()) ||
+                   botAI->GetTravel().FollowMemo().cause != FollowFar::WaitCause::Instance;
+        }
 
     // A follow trip held is stepped and ended by this action, also once the bot stands beside its master (PA170b
     // way-round: a trip whose walk ended there was never stepped again)
-    if (target.empty() && botAI->GetTravel().Trip() && botAI->GetTravel().TripHolder() == RpgStatus::FOLLOW_HOLDER)
+    if ((target.empty() || farNamed) && botAI->GetTravel().Trip() &&
+        botAI->GetTravel().TripHolder() == RpgStatus::FOLLOW_HOLDER)
         return true;
 
     float distance = 0.f;
@@ -184,14 +223,14 @@ bool FollowAction::isUseful()
     return ServerFacade::instance().IsDistanceGreaterThan(distance, formation->GetMaxDistance());
 }
 
-bool FollowAction::CanDeadFollow(Unit* target)
+bool FollowAction::CanDeadFollow(bool targetAlive, bool targetGhost)
 {
     // In battleground, wait for spirit healer
     if (bot->InBattleground() && !bot->IsAlive())
         return false;
 
     // Move to corpse when dead and player is alive or not a ghost.
-    if (!bot->IsAlive() && (target->IsAlive() || !target->HasFlag(PLAYER_FLAGS, PLAYER_FLAGS_GHOST)))
+    if (!bot->IsAlive() && (targetAlive || !targetGhost))
         return false;
 
     return true;

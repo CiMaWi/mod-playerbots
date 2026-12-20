@@ -25,6 +25,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "PvpTestCounters.h"
+#include "ReachRule.h"
 #include "SharedDefines.h"
 #include "SkillStrategy.h"
 #include "Spell.h"
@@ -499,10 +500,12 @@ void FocusSampleTarget(PlayerbotAI* botAI, uint32 nowMs)
     }
     else
     {
-        for (GroupReference* ref = group->GetFirstMember(); ref && !reference; ref = ref->next())
+        for (Player* const member : ReachRule::MembersInReach(botAI->GetBot()))
         {
-            Player* const member = ref->GetSource();
-            if (!member || member == botAI->GetBot() || !member->IsAlive() || member->GetTarget().IsEmpty())
+            if (reference)
+                break;
+
+            if (member == botAI->GetBot() || !member->IsAlive() || member->GetTarget().IsEmpty())
                 continue;
 
             Unit* const target = botAI->GetUnit(member->GetTarget());

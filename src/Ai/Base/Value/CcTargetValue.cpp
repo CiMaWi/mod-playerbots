@@ -22,6 +22,7 @@
 #include "ItemUsable.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
+#include "ReachRule.h"
 #include "RtiTargetValue.h"
 #include "ServerFacade.h"
 #include "SharedDefines.h"
@@ -311,11 +312,9 @@ private:
             return d;
 
         float minDistance = botAI->GetRange("spell");
-        Group::MemberSlotList const& groupSlot = bot->GetGroup()->GetMemberSlots();
-        for (Group::member_citerator itr = groupSlot.begin(); itr != groupSlot.end(); itr++)
+        for (Player* member : ReachRule::MembersInReach(bot))
         {
-            Player* member = ObjectAccessor::FindPlayer(itr->guid);
-            if (!member || !member->IsAlive() || member == bot || !PlayerbotAI::IsTank(member))
+            if (!member->IsAlive() || member == bot || !PlayerbotAI::IsTank(member))
                 continue;
             minDistance = std::min(minDistance, ServerFacade::instance().GetDistance2d(member, unit));
         }
@@ -574,7 +573,7 @@ bool UsesTimeValue::Calculate()
                 for (GroupReference* ref = group->GetFirstMember(); ref && count < members.size(); ref = ref->next())
                 {
                     Player* const member = ref->GetSource();
-                    if (member && member != bot && member->IsAlive() && member->IsInMap(bot))
+                    if (member && member != bot && ReachRule::InReach(bot, member) && member->IsAlive())
                         members[count++] = member->getClass();
                 }
         healerNear = ControlRules::HealerNear(bot->getClass(), std::span<uint8 const>(members.data(), count));

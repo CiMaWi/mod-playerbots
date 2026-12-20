@@ -38,9 +38,9 @@ bool ArenaTeamAcceptAction::Execute(Event event)
                 std::make_unique<ArenaTeamRecruitOperation>(bot->GetGUID(), inviter->GetGUID())))
             return true;
 
-        // Queue full: the pending invite would never be answered, so decline it quietly
-        WorldPacket decline(CMSG_ARENA_TEAM_DECLINE);
-        bot->GetSession()->HandleArenaTeamDeclineOpcode(decline);
+        // Queue full: the pending invite would never be answered, so decline it quietly through the bot's session
+        // queue, which the world thread drains
+        bot->GetSession()->QueuePacket(new WorldPacket(CMSG_ARENA_TEAM_DECLINE));
         return false;
     }
 
@@ -57,8 +57,9 @@ bool ArenaTeamAcceptAction::Execute(Event event)
 
     if (accept)
     {
-        WorldPacket data(CMSG_ARENA_TEAM_ACCEPT);
-        bot->GetSession()->HandleArenaTeamAcceptOpcode(data);
+        // Joining changes the team's member list: the world thread handles it (map chunks MC34b)
+        PlayerbotWorldThreadProcessor::instance().RunNowOrQueue(
+            std::make_unique<BotPacketOperation>(bot->GetGUID(), WorldPacket(CMSG_ARENA_TEAM_ACCEPT)));
         std::string text = PlayerbotTextMgr::instance().GetBotTextOrDefault(
             "arena_team_thanks_for_invite", "Thanks for the invite!", {});
         bot->Say(text, LANG_UNIVERSAL);
@@ -68,8 +69,8 @@ bool ArenaTeamAcceptAction::Execute(Event event)
     }
     else
     {
-        WorldPacket data(CMSG_ARENA_TEAM_DECLINE);
-        bot->GetSession()->HandleArenaTeamDeclineOpcode(data);
+        PlayerbotWorldThreadProcessor::instance().RunNowOrQueue(
+            std::make_unique<BotPacketOperation>(bot->GetGUID(), WorldPacket(CMSG_ARENA_TEAM_DECLINE)));
         LOG_INFO("playerbots", "Bot {} <{}> declines Arena Team invite", bot->GetGUID().ToString().c_str(),
                  bot->GetName().c_str());
         return false;

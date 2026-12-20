@@ -50,6 +50,7 @@
 #include "SpellMgr.h"
 #include "StartingHistoryRules.h"
 #include "TalentEraRules.h"
+#include "ThreadCheck.h"
 #include "Trainer.h"
 #include "TravelMgr.h"
 #include "Upkeep.h"
@@ -5481,6 +5482,7 @@ void PlayerbotFactory::InitInventoryEquip()
 
 void PlayerbotFactory::InitGuild()
 {
+    PLAYERBOT_CHECK_WORLD_THREAD("PlayerbotFactory::InitGuild");  // joins or makes a shared guild
     if (bot->GetGuildId())
     {
         if (!bot->HasItemCount(5976, 1) && bot->GetLevel() > 9)

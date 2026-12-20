@@ -11,6 +11,7 @@
 #include "Pet.h"
 #include "Player.h"
 #include "PlayerbotAIConfig.h"
+#include "ReachRule.h"
 #include "ServerFacade.h"
 
 Unit* HealthValue::GetTarget()
@@ -181,11 +182,9 @@ bool IsInCombatValue::Calculate()
     {
         if (Group* group = bot->GetGroup())
         {
-            Group::MemberSlotList const& groupSlot = group->GetMemberSlots();
-            for (Group::member_citerator itr = groupSlot.begin(); itr != groupSlot.end(); itr++)
+            for (Player* member : ReachRule::MembersInReach(bot))
             {
-                Player* member = ObjectAccessor::FindPlayer(itr->guid);
-                if (!member || member == bot)
+                if (member == bot)
                     continue;
 
                 if (member->IsInCombat() &&

@@ -12,6 +12,7 @@
 #include "GuildCreateActions.h"
 #include "Playerbots.h"
 #include "PossibleRpgTargetsValue.h"
+#include "ReachRule.h"
 #include "RpgSubActions.h"
 #include "ServerFacade.h"
 #include <random>
@@ -305,6 +306,8 @@ bool ChooseRpgTargetAction::isFollowValid(Player* bot, WorldObject* target)
 bool ChooseRpgTargetAction::isFollowValid(Player* bot, WorldPosition pos)
 {
     PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
+    // Who leads at any distance; its state only within reach (map chunks MC24)
+    Player* const anyLeader = ReachRule::GroupLeaderAnyReach(botAI);
     Player* groupLeader = botAI->GetGroupLeader();
     Player* realMaster = botAI->GetMaster();
     AiObjectContext* context = botAI->GetAiObjectContext();
@@ -321,11 +324,15 @@ bool ChooseRpgTargetAction::isFollowValid(Player* bot, WorldPosition pos)
             return false;
     }
 
-    if (!groupLeader || bot == groupLeader)
+    if (!anyLeader || bot == anyLeader)
         return true;
 
     if (!botAI->HasStrategy("follow", BOT_STATE_NON_COMBAT))
         return true;
+
+    // A follower whose leader is beyond the reach takes no target here, as one farther than twice the rpg distance
+    if (!groupLeader)
+        return false;
 
     if (bot->GetDistance(groupLeader) > sPlayerbotAIConfig.RpgDistance * 2)
         return false;
