@@ -1035,16 +1035,19 @@ inline int RankOf(ErrandKind kind)
             return 1;
         case ErrandKind::Auction:
             return 2;
-        case ErrandKind::BankDeposit:
-            return 3;
         case ErrandKind::Mail:
+            return 3;
+        case ErrandKind::Craft:
             return 4;
+        case ErrandKind::BankDeposit:
+            return 5;
         default:
             return -1;
     }
 }
 
-// The order at a stop that has them all: banker withdrawal, sale, auction listing, deposit, mailbox
+// The order at a stop that has them all (economy EC15a, the town run's: the tip had the deposit before the mailbox):
+// banker withdrawal, sale, auction, mailbox, craft, deposit
 inline bool OrderHolds(TripPlan const& plan)
 {
     for (TripStop const& stop : plan.Stops)
@@ -1163,7 +1166,8 @@ inline void AuctionScenarios(std::vector<Check>& checks)
         wantedOffered ? "an auction offer" : "none");
 
     // A vendor stop with an auctioneer, a banker and a mailbox within the join distance: listing comes after the sale
-    // and before the deposit (which would bank the stock) and the mailbox
+    // and before the mailbox and the deposit (which would bank the stock); the mailbox before the deposit since economy
+    // EC15a (the town run's order: a purchase is taken from the mail before the craft, the craft before the deposit)
     ErrandSnapshot town = GovernedBot(0, 12);
     town.AuctionStockWorth = 400;
     town.BankDepositSlots = 2;
@@ -1178,9 +1182,10 @@ inline void AuctionScenarios(std::vector<Check>& checks)
         for (ErrandOffer const& errand : stop.Errands)
             order += std::string(order.empty() ? "" : ", ") + ErrandKindName(errand.Kind);
     bool const ordered = townPlan.Stops.size() == 1 && order.find("sell") < order.find("auction") &&
-                         order.find("auction") < order.find("bank_deposit") &&
-                         order.find("bank_deposit") < order.find("mail") && order.find("mail") != std::string::npos;
-    Add(checks, "auction: little stock joins the town stop; sale, listing, deposit, mailbox in that order",
+                         order.find("auction") < order.find("mail") &&
+                         order.find("mail") < order.find("bank_deposit") &&
+                         order.find("bank_deposit") != std::string::npos;
+    Add(checks, "auction: little stock joins the town stop; sale, listing, mailbox, deposit in that order",
         ordered && OrderHolds(townPlan), order);
 
     // NR12b: banked sale stock is one errand of a banker and an auctioneer after it, 100 yd apart as in Stormwind and
@@ -2421,6 +2426,494 @@ inline void CraftAfterSale(std::vector<Check>& checks)
         Describe(withdrawn));
 }
 
+// ---- One town visit (economy EC15a, EC.12): buy at the house, take the mail, buy the vendor's reagents, craft, post
+// --
+
+constexpr uint32_t TOWN_VENDOR = 104;    // general goods on the town square, beside the auctioneer, mailbox and banker
+constexpr uint32_t SUPPLY_VENDOR = 105;  // trade supplies, 70 yd off the square
+constexpr uint32_t TOWN_ROUTE_VENDOR = 106;  // a vendor on the bot's route, 50 yd out, far from the town
+constexpr uint32_t TOWN_POINTS_SMALL = 5;
+constexpr uint32_t TOWN_POINTS_LARGE = 40;
+constexpr uint32_t TOWN_HELD_CASTS = 2;    // the bags hold the reagents of this many casts
+constexpr uint32_t TOWN_HOUSE_CASTS = 50;  // the house lists this many casts' units within the buy lines' ceilings
+
+// A crafter of the print: its line's next craft (harness values: orange, a point a cast), the station it needs and its
+// reagents: units a cast, a house unit's price within the ceiling, a vendor's (0: no vendor sells it), units banked
+struct TownReagent
+{
+    uint32_t Item;
+    uint32_t PerCast;
+    uint32_t HouseCopper;
+    uint32_t VendorCopper;
+    uint32_t Bank;
+};
+
+struct TownCrafter
+{
+    char const* Name;
+    uint32_t Recipe;
+    uint32_t Focus;
+    std::vector<TownReagent> Reagents;
+};
+
+inline std::vector<TownCrafter> const& TownCrafters()
+{
+    static std::vector<TownCrafter> const crafters = {
+        {"tailor", 2385, 0, {{2996, 1, 30, 0, 3}, {2320, 1, 0, 10, 0}}},  // Brown Linen Vest: a bolt, a thread
+        {"blacksmith", 2662, CRAFT_FOCUS, {{2840, 4, 15, 0, 0}}},         // Copper Chain Pants: bars, at an anvil
+        {"alchemist", 2330, 0, {{2447, 1, 10, 0, 0}, {765, 1, 10, 0, 0}, {3371, 1, 0, 4, 0}}},  // Minor Healing Potion
+        {"enchanter", 7418, 0, {{10940, 1, 40, 0, 0}}},  // Enchant Bracer - Minor Health: a dust
+    };
+    return crafters;
+}
+
+// The town: a general vendor with an auctioneer, a mailbox and a banker within STOP_JOIN_YARDS (one stop), a trade
+// supplies vendor 70 yd off it and an anvil halfway there; the bot governed, 10 free and 2 sellable slots
+inline ErrandSnapshot TownBot(uint32_t supplyServices)
+{
+    ErrandSnapshot bot = GovernedBot(10, 2);
+    WithServices(bot,
+                 {{TOWN_VENDOR, At(310.0f, 10.0f), SERVICE_VENDOR},
+                  {SUPPLY_VENDOR, At(300.0f, 80.0f), supplyServices},
+                  {STATION, At(150.0f, 0.0f), SERVICE_STATION}},
+                 {{AUCTIONEER_ID, At(300.0f, 0.0f), SERVICE_AUCTIONEER},
+                  {MAILBOX_ID, At(320.0f, 0.0f), SERVICE_MAILBOX},
+                  {BANKER_ID, At(330.0f, -20.0f), SERVICE_BANKER}});
+    return bot;
+}
+
+// The tip's provider order (31ad76a5c): the craft before the auction, the deposit before the mail. The before rows
+// and the order's negative control plan with it
+inline std::vector<ProviderRow> const& TipTripProviders()
+{
+    static std::vector<ProviderRow> const rows = []
+    {
+        std::vector<ProviderRow> all = {{ErrandKind::BankWithdraw, "bank_withdraw", &ProvideBankWithdraw}};
+        all.insert(all.end(), TravelProviders().begin(), TravelProviders().end());
+        all.push_back({ErrandKind::Craft, "craft", &ProvideCraft});
+        all.push_back({ErrandKind::Auction, "auction", &ProvideAuction});
+        all.push_back({ErrandKind::BankDeposit, "bank_deposit", &ProvideBankDeposit});
+        all.push_back({ErrandKind::Mail, "mail", &ProvideMail});
+        return all;
+    }();
+    return rows;
+}
+
+// The town run's steps as the trip does them: a stop's errands in order (the supply vendor's shop as "vendor", the
+// post after a craft at a stop with an auctioneer), the stops apart by " | "
+inline std::string TownSteps(TripPlan const& plan)
+{
+    std::string text;
+    for (TripStop const& stop : plan.Stops)
+    {
+        text += text.empty() ? "" : " |";
+        for (ErrandOffer const& errand : stop.Errands)
+        {
+            bool const vendor = errand.Kind == ErrandKind::Shop && errand.Id == CRAFT_SUPPLY_ID;
+            text += std::string(" ") + (vendor ? "vendor" : ErrandKindName(errand.Kind));
+            if (errand.Kind == ErrandKind::Craft && PostsAfterCraft(stop))
+                text += " post";
+        }
+    }
+    return text.empty() ? " none" : text;
+}
+
+inline float CraftOfferWorth(ErrandSnapshot const& bot, std::vector<ProviderRow> const& rows)
+{
+    for (ErrandOffer const& offer : CollectOffers(bot, rows))
+        if (offer.Kind == ErrandKind::Craft)
+            return offer.WorthCopper;
+    return 0.0f;
+}
+
+inline std::string TownRow(ErrandSnapshot const& bot, std::vector<ProviderRow> const& rows, TripPlan const& plan,
+                           std::string const& cause)
+{
+    return std::string("opened ") + (TripOpened(plan) ? "1" : "0") + "; order:" + TownSteps(plan) + "; worth " +
+           std::to_string(static_cast<long long>(CraftOfferWorth(bot, rows))) + " c; cause " + cause + "; " +
+           Describe(plan);
+}
+
+// Today's view of the crafter (the tip, 31ad76a5c): the queued craft the bags allow (TOWN_HELD_CASTS casts) worth its
+// queue's share for those casts, a point each at a minute of play; the lag, the bank and the house are not seen, so
+// both lags plan alike
+inline ErrandSnapshot TownBefore(TownCrafter const& crafter)
+{
+    ErrandSnapshot bot = TownBot(SERVICE_VENDOR);
+    bot.Craft = {crafter.Recipe, crafter.Focus, TOWN_HELD_CASTS * bot.Rates.EarnCopperPerMinute};
+    return bot;
+}
+
+// The print's before rows (EC15-runs.md): a lagging crafter whose reagents the bags hold for two casts opens no trip
+inline void TownVisitBefore(std::vector<Check>& checks)
+{
+    for (TownCrafter const& crafter : TownCrafters())
+        for (uint32_t const lag : {TOWN_POINTS_SMALL, TOWN_POINTS_LARGE})
+        {
+            ErrandSnapshot const bot = TownBefore(crafter);
+            TripPlan const plan = Plan(bot, Request(bot), TipTripProviders());
+            Add(checks, std::string("town print: ") + crafter.Name + " lag " + std::to_string(lag) + ": before",
+                !TripOpened(plan), TownRow(bot, TipTripProviders(), plan, "-"));
+        }
+}
+
+constexpr float TOWN_POINT_MINUTES = 1.0f;  // Planner::Goals::SKILLUP_MINUTES: a point is worth a minute of play
+
+// The crafter after EC15a: the line lags `lag` points at a point a cast; the bags hold the reagents of TOWN_HELD_CASTS
+// casts (today's queued craft stays as AddCraft fills it), the bank its banked units, the house TOWN_HOUSE_CASTS
+// casts' units within the ceilings, the supply vendor sells the vendor reagents; the run may spend the purse
+inline ErrandSnapshot TownAfter(TownCrafter const& crafter, uint32_t lag)
+{
+    ErrandSnapshot bot = TownBot(SERVICE_VENDOR | SERVICE_SUPPLY_VENDOR);
+    bot.Craft = {crafter.Recipe, crafter.Focus, TOWN_HELD_CASTS * bot.Rates.EarnCopperPerMinute};
+    CraftLine& line = bot.Craft.Line;
+    line.Recipe = crafter.Recipe;
+    line.Known = true;
+    line.Focus = crafter.Focus;
+    line.LagPoints = lag;
+    line.PointsPerCast = 1.0f;
+    line.PointMinutes = TOWN_POINT_MINUTES;
+    line.SpendCopper = bot.Money;
+    for (TownReagent const& reagent : crafter.Reagents)
+        line.Reagents.push_back({reagent.Item, reagent.PerCast, TOWN_HELD_CASTS * reagent.PerCast, reagent.Bank, 0,
+                                 reagent.HouseCopper ? TOWN_HOUSE_CASTS * reagent.PerCast : 0, reagent.HouseCopper,
+                                 reagent.VendorCopper});
+    return bot;
+}
+
+// The cause a row names: the town run's, else the craft's refusal in the plan, else "-"
+inline std::string TownCause(ErrandSnapshot const& bot, TripPlan const& plan)
+{
+    CraftCause const cause = CraftTownOf(bot).Cause;
+    if (cause != CraftCause::None)
+        return CraftCauseWord(cause);
+    for (Refusal const& refusal : plan.Refused)
+        if (refusal.Offer.Kind == ErrandKind::Craft)
+            return refusal.Reason;
+    return "-";
+}
+
+// The position of the trip's first errand `is` takes, its errands counted in order over the stops; npos if none
+template <typename Is>
+inline std::size_t StepOf(TripPlan const& plan, Is const& is)
+{
+    std::size_t step = 0;
+    for (TripStop const& stop : plan.Stops)
+        for (ErrandOffer const& errand : stop.Errands)
+        {
+            if (is(errand))
+                return step;
+            ++step;
+        }
+    return std::string::npos;
+}
+
+inline std::size_t StepOfKind(TripPlan const& plan, ErrandKind kind)
+{
+    return StepOf(plan, [kind](ErrandOffer const& errand) { return errand.Kind == kind; });
+}
+
+// The craft is on the trip and no supply errand comes after it
+inline bool CraftAfterItsSupply(TripPlan const& plan)
+{
+    std::size_t const craft = StepOfKind(plan, ErrandKind::Craft);
+    if (craft == std::string::npos)
+        return false;
+    std::size_t step = 0;
+    for (TripStop const& stop : plan.Stops)
+        for (ErrandOffer const& errand : stop.Errands)
+        {
+            if (errand.Supply && step > craft)
+                return false;
+            ++step;
+        }
+    return true;
+}
+
+inline bool HasSupply(TripPlan const& plan)
+{
+    return StepOf(plan, [](ErrandOffer const& errand) { return errand.Supply; }) != std::string::npos;
+}
+
+// The same stops (entries in order) with the same errands (in any order) and the same refusals
+inline bool SameTrip(TripPlan const& a, TripPlan const& b)
+{
+    auto const kinds = [](std::vector<ErrandOffer> const& errands)
+    {
+        std::vector<int> out;
+        for (ErrandOffer const& errand : errands)
+            out.push_back(static_cast<int>(errand.Kind));
+        std::sort(out.begin(), out.end());
+        return out;
+    };
+    auto const refused = [](TripPlan const& plan)
+    {
+        std::vector<std::string> out;
+        for (Refusal const& refusal : plan.Refused)
+            out.push_back(std::string(ErrandKindName(refusal.Offer.Kind)) + "/" + refusal.Reason);
+        std::sort(out.begin(), out.end());
+        return out;
+    };
+    if (a.Stops.size() != b.Stops.size() || refused(a) != refused(b))
+        return false;
+    for (std::size_t i = 0; i < a.Stops.size(); ++i)
+        if (a.Stops[i].Id != b.Stops[i].Id || kinds(a.Stops[i].Errands) != kinds(b.Stops[i].Errands))
+            return false;
+    return true;
+}
+
+// The print's after rows: a large lag opens the town run with its craft after its supply; a small one is refused by
+// the detour rule with no supply errand on the trip or in the refusals
+inline void TownVisitAfter(std::vector<Check>& checks)
+{
+    for (TownCrafter const& crafter : TownCrafters())
+        for (uint32_t const lag : {TOWN_POINTS_SMALL, TOWN_POINTS_LARGE})
+        {
+            ErrandSnapshot const bot = TownAfter(crafter, lag);
+            TripPlan const plan = Plan(bot, Request(bot), TripProviders());
+            bool const quiet =
+                !HasSupply(plan) && std::none_of(plan.Refused.begin(), plan.Refused.end(),
+                                                 [](Refusal const& refusal) { return refusal.Offer.Supply; });
+            bool const pass = lag == TOWN_POINTS_LARGE
+                                  ? TripOpened(plan) && CraftAfterItsSupply(plan)
+                                  : !TripOpened(plan) && TownCause(bot, plan) == "detour_not_worth" && quiet;
+            Add(checks, std::string("town print: ") + crafter.Name + " lag " + std::to_string(lag) + ": after", pass,
+                TownRow(bot, TripProviders(), plan, TownCause(bot, plan)));
+        }
+}
+
+// The town run's rules (economy EC15a, PLAN 4 point 5), each with its control
+inline void TownVisit(std::vector<Check>& checks)
+{
+    TownCrafter const& tailor = TownCrafters()[0];
+    TownCrafter const& smith = TownCrafters()[1];
+    TownCrafter const& enchanter = TownCrafters()[3];
+    std::size_t const none = std::string::npos;
+
+    // A purchase and the craft that uses it at one stop: the mailbox between. Control: the tip's order crafts first
+    ErrandSnapshot const buys = TownAfter(enchanter, TOWN_POINTS_LARGE);
+    TripPlan const town = Plan(buys, Request(buys), TripProviders());
+    TripPlan const tip = Plan(buys, Request(buys), TipTripProviders());
+    auto const between = [](TripPlan const& plan)
+    {
+        std::size_t const craft = StepOfKind(plan, ErrandKind::Craft);
+        return craft != std::string::npos &&
+               StepOfKind(plan, ErrandKind::Auction) < StepOfKind(plan, ErrandKind::Mail) &&
+               StepOfKind(plan, ErrandKind::Mail) < craft;
+    };
+    Add(checks,
+        "town: a run that buys a path material takes the mail between the purchase and the craft (control: the "
+        "tip's order crafts first)",
+        between(town) && !between(tip), "order:" + TownSteps(town) + "; tip's order:" + TownSteps(tip));
+
+    // A craft never before its purchase: with nothing to sell (the sale's own rule stays out), the anvil lies on the
+    // way to the town and its stop still comes after the town's. Control: holding the bars with mail waiting, nothing
+    // is bought and the stops keep the way's order, the anvil first
+    ErrandSnapshot smithBuys = TownAfter(smith, TOWN_POINTS_LARGE);
+    smithBuys.SellableSlots = 0;
+    TripPlan const smithTrip = Plan(smithBuys, Request(smithBuys), TripProviders());
+    ErrandSnapshot smithHolds = smithBuys;
+    smithHolds.Craft.Line.Reagents[0].Bags = TOWN_POINTS_LARGE * smith.Reagents[0].PerCast;
+    smithHolds.MailSeenCopper = 5000;
+    TripPlan const holdsTrip = Plan(smithHolds, Request(smithHolds), TripProviders());
+    bool const townFirst = smithTrip.Stops.size() == 2 && smithTrip.Stops[0].Id == TOWN_VENDOR &&
+                           smithTrip.Stops[1].Id == STATION && CraftAfterItsSupply(smithTrip) &&
+                           StepOfKind(smithTrip, ErrandKind::Auction) < StepOfKind(smithTrip, ErrandKind::Craft);
+    bool const anvilFirst = holdsTrip.Stops.size() == 2 && holdsTrip.Stops[0].Id == STATION &&
+                            holdsTrip.Stops[1].Id == TOWN_VENDOR && StepOfKind(holdsTrip, ErrandKind::Auction) == none;
+    Add(checks,
+        "town: a craft never comes before its purchase: the town's stop before the anvil's on its way "
+        "(control: holding the bars, the way's order, the anvil first)",
+        townFirst && anvilFirst, Describe(smithTrip) + "; holding: " + Describe(holdsTrip));
+
+    // A run without a purchase: mail seen, stock to list, a sale and a queued craft plan the same stops, errands and
+    // refusals as in the tip's order, with no supply errand. Control: the same bot with a lagging line that buys
+    ErrandSnapshot plain = TownBot(SERVICE_VENDOR | SERVICE_SUPPLY_VENDOR);
+    plain.MailSeenCopper = 5000;
+    plain.AuctionStockWorth = 5000;
+    plain.Craft = {enchanter.Recipe, 0, 200.0f};
+    TripPlan const now = Plan(plain, Request(plain), TripProviders());
+    TripPlan const before = Plan(plain, Request(plain), TipTripProviders());
+    ErrandSnapshot lagging = plain;
+    lagging.Craft.Line = buys.Craft.Line;
+    TripPlan const withLine = Plan(lagging, Request(lagging), TripProviders());
+    Add(checks,
+        "town: a run without a purchase plans the same stops, errands and refusals as the tip's order "
+        "(control: a lagging line that buys adds its supply)",
+        SameTrip(now, before) && !HasSupply(now) && HasSupply(withLine),
+        Describe(now) + "; tip's order: " + Describe(before) + "; lagging: " + Describe(withLine));
+
+    // A lagging craft with buyable materials opens a trip, without a station too (was WPC38). Control: nothing
+    // buyable and nothing held (no queued craft either) opens none
+    ErrandSnapshot bare = buys;
+    bare.Craft.Spell = 0;
+    bare.Craft.Line.Reagents[0].Bags = 0;
+    bare.Craft.Line.Reagents[0].HouseUnits = 0;
+    TripPlan const bareTrip = Plan(bare, Request(bare), TripProviders());
+    Add(checks,
+        "town: a lagging craft with buyable materials opens a trip, also without a station (control: nothing "
+        "buyable and nothing held opens none)",
+        TripOpened(town) && PlanHasKind(town, ErrandKind::Craft) && !TripOpened(bareTrip) &&
+            !PlanHasKind(bareTrip, ErrandKind::Craft),
+        Describe(town) + "; nothing: " + Describe(bareTrip));
+
+    // The refusal's cause. Control: the full run has none and makes the lag's 40 casts; a station craft without a town
+    // makes what its bags hold
+    ErrandSnapshot unknown = buys;
+    unknown.Craft.Line.Known = false;
+    ErrandSnapshot poor = bare;
+    poor.Craft.Line.Reagents[0].HouseUnits = TOWN_HOUSE_CASTS;
+    poor.Craft.Line.SpendCopper = enchanter.Reagents[0].HouseCopper - 1;
+    ErrandSnapshot remote = buys;
+    for (ServiceStop& stop : remote.Stops)
+        stop.Services &= ~SERVICE_MAILBOX;
+    ErrandSnapshot smithRemote = smithBuys;
+    smithRemote.Stops = remote.Stops;
+    CraftTown const full = CraftTownOf(buys);
+    std::string words;
+    for (ErrandSnapshot const* bot : {&unknown, &bare, &poor, &remote})
+        words += std::string(words.empty() ? "" : ", ") + CraftCauseWord(CraftTownOf(*bot).Cause);
+    bool const causes =
+        CraftTownOf(unknown).Cause == CraftCause::NoRecipe && CraftTownOf(bare).Cause == CraftCause::NothingBuyable &&
+        CraftTownOf(poor).Cause == CraftCause::NoGold && CraftTownOf(remote).Cause == CraftCause::NoTown;
+    Add(checks,
+        "town: a refused run names its cause: no_recipe, nothing_buyable, no_gold, no_town (control: the full "
+        "run has none and 40 casts; an anvil craft without a town makes its 2 held casts)",
+        causes && full.Cause == CraftCause::None && full.Casts == TOWN_POINTS_LARGE &&
+            CraftTownOf(smithRemote).Casts == TOWN_HELD_CASTS,
+        words + "; full " + CraftCauseWord(full.Cause) + " " + std::to_string(full.Casts) + " casts; anvil, no town " +
+            std::to_string(CraftTownOf(smithRemote).Casts) + " casts");
+
+    // Units in the bank: the withdrawal before the craft. Control: the same units in the bags plan no withdrawal
+    ErrandSnapshot const banked = TownAfter(tailor, TOWN_POINTS_LARGE);
+    TripPlan const bankTrip = Plan(banked, Request(banked), TripProviders());
+    ErrandSnapshot carried = banked;
+    carried.Craft.Line.Reagents[0].Bags += carried.Craft.Line.Reagents[0].Bank;
+    carried.Craft.Line.Reagents[0].Bank = 0;
+    TripPlan const carriedTrip = Plan(carried, Request(carried), TripProviders());
+    std::size_t const craftStep = StepOfKind(bankTrip, ErrandKind::Craft);
+    Add(checks,
+        "town: units in the bank are withdrawn before the craft (control: the same units in the bags plan no "
+        "withdrawal)",
+        craftStep != none && StepOfKind(bankTrip, ErrandKind::BankWithdraw) < craftStep &&
+            StepOfKind(carriedTrip, ErrandKind::BankWithdraw) == none && PlanHasKind(carriedTrip, ErrandKind::Craft),
+        "order:" + TownSteps(bankTrip) + "; in the bags:" + TownSteps(carriedTrip));
+
+    // The worth: the points the supply makes, a minute of play each, at most the lag; the house's units and the gold
+    // bound it (2 held casts + 10 listed; 2 held + 5 bought)
+    ErrandSnapshot few = buys;
+    few.Craft.Line.Reagents[0].HouseUnits = 10;
+    ErrandSnapshot tight = buys;
+    tight.Craft.Line.SpendCopper = 5 * enchanter.Reagents[0].HouseCopper;
+    float const point = TOWN_POINT_MINUTES * buys.Rates.EarnCopperPerMinute;
+    auto const alike = [](float a, float b) { return std::abs(a - b) < 0.5f; };
+    Add(checks,
+        "town: the craft's worth is the points it can make at a minute of play each: the lag's 40, 12 for 10 "
+        "listed units, 7 for the gold of 5",
+        alike(full.WorthCopper, 40.0f * point) && alike(CraftTownOf(few).WorthCopper, 12.0f * point) &&
+            alike(CraftTownOf(tight).WorthCopper, 7.0f * point),
+        std::to_string(static_cast<long long>(full.WorthCopper)) + " / " +
+            std::to_string(static_cast<long long>(CraftTownOf(few).WorthCopper)) + " / " +
+            std::to_string(static_cast<long long>(CraftTownOf(tight).WorthCopper)) + " c");
+
+    // The post: a craft at the town's stop posts what it made after it. Control: one at the anvil's stop does not
+    auto const posts = [](TripPlan const& plan)
+    {
+        return std::any_of(plan.Stops.begin(), plan.Stops.end(),
+                           [](TripStop const& stop) { return PostsAfterCraft(stop); });
+    };
+    Add(checks,
+        "town: a craft at a stop with an auctioneer posts what it made after it (control: one at the anvil does "
+        "not)",
+        posts(town) && !posts(smithTrip), "order:" + TownSteps(town) + "; anvil:" + TownSteps(smithTrip));
+
+    // The run's fallback (PLAN 4 point 2's last sentence): at the small lag the run does not pay its walk, and the
+    // casts the bags allow still join a stop the trip makes anyway, as without the line: a tailor's at a vendor on the
+    // route, a cook's by its own fire. Control: holding no reagents, the route's stop gets no craft and the run is
+    // refused; at the large lag the trip plans one craft, the run's, at the town
+    ErrandPlace const roadside = At(50.0f, 0.0f);
+    auto const onRoute = [&roadside](ErrandSnapshot bot)
+    {
+        bot.Stops.push_back({TOWN_ROUTE_VENDOR, roadside, SERVICE_VENDOR});
+        return Plan(bot, Request(bot, {{roadside, SERVICE_VENDOR, TOWN_ROUTE_VENDOR, 0, false, 0.0f, {}}}),
+                    TripProviders());
+    };
+    auto const crafts = [](TripPlan const& plan)
+    {
+        std::size_t count = 0;
+        for (TripStop const& stop : plan.Stops)
+            count += std::count_if(stop.Errands.begin(), stop.Errands.end(),
+                                   [](ErrandOffer const& errand) { return errand.Kind == ErrandKind::Craft; });
+        return count;
+    };
+    auto const craftAtRoute = [&crafts](TripPlan const& plan)
+    {
+        return crafts(plan) == 1 && plan.Stops.size() == 1 && plan.Stops[0].Id == TOWN_ROUTE_VENDOR &&
+               std::none_of(plan.Refused.begin(), plan.Refused.end(),
+                            [](Refusal const& refusal) { return refusal.Offer.Kind == ErrandKind::Craft; });
+    };
+    auto const runRefused = [](TripPlan const& plan)
+    {
+        return std::any_of(plan.Refused.begin(), plan.Refused.end(),
+                           [](Refusal const& refusal) { return refusal.Offer.Kind == ErrandKind::Craft; });
+    };
+    ErrandSnapshot const tailorSmall = TownAfter(tailor, TOWN_POINTS_SMALL);
+    ErrandSnapshot cookSmall = tailorSmall;
+    cookSmall.Craft.Focus = CRAFT_FOCUS;
+    cookSmall.Craft.Carried = true;
+    cookSmall.Craft.Line.Focus = CRAFT_FOCUS;
+    cookSmall.Craft.Line.Carried = true;
+    auto const empty = [](ErrandSnapshot bot)
+    {
+        bot.Craft.Spell = 0;
+        for (CraftReagent& reagent : bot.Craft.Line.Reagents)
+            reagent.Bags = 0;
+        return bot;
+    };
+    TripPlan const tailorRoute = onRoute(tailorSmall);
+    TripPlan const cookRoute = onRoute(cookSmall);
+    TripPlan const tailorEmpty = onRoute(empty(tailorSmall));
+    TripPlan const cookEmpty = onRoute(empty(cookSmall));
+    TripPlan const tailorLarge = onRoute(TownAfter(tailor, TOWN_POINTS_LARGE));
+    bool const townCraft =
+        crafts(tailorLarge) == 1 && TripOpened(tailorLarge) &&
+        std::none_of(tailorLarge.Stops.begin(), tailorLarge.Stops.end(),
+                     [](TripStop const& stop)
+                     {
+                         return stop.Id == TOWN_ROUTE_VENDOR &&
+                                std::any_of(stop.Errands.begin(), stop.Errands.end(),
+                                            [](ErrandOffer const& errand) { return errand.Kind == ErrandKind::Craft; });
+                     });
+    Add(checks,
+        "town: a run that does not pay leaves the held casts to join a stop the trip makes anyway: a tailor's at a "
+        "route vendor, a cook's by its own fire (control: no reagents held, no craft and the run refused; a large "
+        "lag plans one craft, at the town)",
+        craftAtRoute(tailorRoute) && craftAtRoute(cookRoute) && crafts(tailorEmpty) == 0 && runRefused(tailorEmpty) &&
+            crafts(cookEmpty) == 0 && runRefused(cookEmpty) && townCraft,
+        "tailor: " + Describe(tailorRoute) + "; cook: " + Describe(cookRoute) +
+            "; tailor, none held: " + Describe(tailorEmpty) + "; cook, none held: " + Describe(cookEmpty) +
+            "; tailor, lag 40:" + TownSteps(tailorLarge));
+
+    // A bot the bank rule does not govern takes nothing at the town: a craft without a station plans no run and names
+    // no cause (no_town would be false with the town in reach); its queued craft stays as without the line. Control:
+    // the governed bot plans the run
+    ErrandSnapshot ungoverned = TownAfter(tailor, TOWN_POINTS_LARGE);
+    ungoverned.Governed = false;
+    CraftTown const loose = CraftTownOf(ungoverned);
+    std::vector<ErrandOffer> const looseOffers = CollectOffers(ungoverned, TripProviders());
+    bool const queuedOnly =
+        std::count_if(looseOffers.begin(), looseOffers.end(), [](ErrandOffer const& offer)
+                      { return offer.Kind == ErrandKind::Craft && !offer.Held && !offer.Service; }) == 1 &&
+        std::none_of(looseOffers.begin(), looseOffers.end(), [](ErrandOffer const& offer) { return offer.Supply; });
+    CraftTown const governedRun = CraftTownOf(TownAfter(tailor, TOWN_POINTS_LARGE));
+    Add(checks,
+        "town: a bot the bank rule does not govern plans no run for a craft without a station and names no cause "
+        "(control: the governed bot plans it)",
+        loose.Cause == CraftCause::None && !loose.Casts && queuedOnly && governedRun.Casts > 0,
+        std::string("ungoverned: cause ") + CraftCauseWord(loose.Cause) + ", " + std::to_string(loose.Casts) +
+            " casts; governed: " + std::to_string(governedRun.Casts) + " casts");
+}
+
 // ---- The record of failed attempts at the trip start (NR9; NR8: stops planned where a trip had just died) ----
 
 constexpr uint32_t RECORD_NOW_MS = 1000000;
@@ -2719,6 +3212,9 @@ inline std::vector<Check> SyntheticChecks(uint64_t seed = DEFAULT_SEED)
     ProfessionTrips(checks);
     CraftTrips(checks);
     CraftAfterSale(checks);
+    TownVisitBefore(checks);
+    TownVisitAfter(checks);
+    TownVisit(checks);
     TameTrip(checks);
     StableTrip(checks);
     TameOrder(checks);
