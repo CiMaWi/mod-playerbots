@@ -89,7 +89,8 @@ void AutoMaintenanceOnLevelupAction::AutoPickTalents()
 
     PlayerbotFactory factory(bot, bot->GetLevel());
     // The core adds the level's point to the active group only: the free points are the active group's, and the
-    // second group of a random bot learns its link on all the same (loadouts WLO1b; InitTalentsTree does it below)
+    // second group of a random bot learns its link on all the same (loadouts WLO1b; InitTalentsTree does it below).
+    // While a random bot's group 2 is active (a battleground, WLO3) both passes learn nothing
     if (bot->GetFreeTalentPoints() <= 0)
     {
         if (isRandomBot)

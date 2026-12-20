@@ -269,6 +269,80 @@ constexpr char const* ReasonName(ResetReason reason)
             return "keep";
     }
 }
+
+// WLO3, the context swap: the talent group a random bot plays with is index 1 (its PvP build) while it is on a
+// battleground or arena map, index 0 everywhere else (outdoor PvP and Wintergrasp included)
+constexpr uint8_t WantedGroup(bool onPvpMap) { return onPvpMap ? 1 : 0; }
+
+enum class SwapStep : uint8_t
+{
+    Nothing,  // the active group is the wanted one, or the bot is not one whose build the server chooses
+    Swap,     // activate the wanted group now
+    Defer,    // dead, in combat or in a near teleport: the next moment (arrival, leave, login, map change) decides
+    Wait,     // between maps (a far teleport, not in the world): the map arrival that follows decides, no row
+    Refuse,   // fewer than two groups: a fault row
+};
+
+struct SwapInput
+{
+    uint8_t want = 0;
+    uint8_t active = 0;
+    uint8_t groups = 0;
+    bool owned = false;  // a random bot no real player leads (a led bot and an alt keep the group they have)
+    bool alive = true;
+    bool inCombat = false;
+    bool inWorld = true;
+    bool farTeleport = false;
+    bool nearTeleport = false;
+};
+
+// The swap's one decision; a convergence: whatever left the wrong group active (a chat command, a deferral, a logout
+// on a battleground map), the next moment that finds the bot able activates the wanted one
+constexpr SwapStep SwapStepOf(SwapInput const& in)
+{
+    if (!in.owned || in.want == in.active)
+        return SwapStep::Nothing;
+    if (in.groups < 2)
+        return SwapStep::Refuse;
+    if (!in.inWorld || in.farTeleport)
+        return SwapStep::Wait;
+    if (!in.alive || in.inCombat || in.nearTeleport)
+        return SwapStep::Defer;
+    return SwapStep::Swap;
+}
+
+// The Loadout row's source: the context and the outcome; nullptr for the steps that write none
+constexpr char const* SwapRowSource(SwapStep step, uint8_t want)
+{
+    switch (step)
+    {
+        case SwapStep::Swap:
+            return want ? "pvp swapped" : "pve swapped";
+        case SwapStep::Defer:
+            return want ? "pvp deferred" : "pve deferred";
+        case SwapStep::Refuse:
+            return want ? "pvp refused" : "pve refused";
+        default:
+            return nullptr;
+    }
+}
+
+constexpr char const* SwapStepName(SwapStep step)
+{
+    switch (step)
+    {
+        case SwapStep::Swap:
+            return "swapped";
+        case SwapStep::Defer:
+            return "deferred";
+        case SwapStep::Wait:
+            return "wait";
+        case SwapStep::Refuse:
+            return "refused";
+        default:
+            return "nothing";
+    }
+}
 }  // namespace LoadoutRules
 
 #endif

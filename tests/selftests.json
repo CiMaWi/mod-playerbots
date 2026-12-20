@@ -244,6 +244,13 @@
             "success": "loadout-reset: \\d+ passed, 0 failed"
         },
         {
+            "file": "loadout-swap-selftest.cpp",
+            "includes": [
+                "src/Bot/Factory"
+            ],
+            "success": "loadout-swap: \\d+ passed, 0 failed"
+        },
+        {
             "file": "spell-id-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Value"

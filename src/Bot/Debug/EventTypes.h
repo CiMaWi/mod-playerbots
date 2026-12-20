@@ -63,6 +63,7 @@ enum class EventType : uint8_t
     ItemUse,
     Kill,
     Level,
+    Loadout,      // loadouts WLO3: the context swap of talent groups (pvp|pve swapped|deferred|refused)
     LockRefused,  // global progression GP10: a closed place refused a player
     Logout,
     MailVisit,
@@ -213,6 +214,7 @@ constexpr std::array<TypeRow, EVENT_TYPE_COUNT> TYPES = {{
     {EventType::ItemUse, "ItemUse", ROW_ONLY},
     {EventType::Kill, "Kill", STARTER_RECORD_ROW | READ_RECORDER},
     {EventType::Level, "Level", STARTER_RECORD_ROW},
+    {EventType::Loadout, "Loadout", ROW_ONLY},
     {EventType::LockRefused, "lock_refused", ROW_ONLY},
     {EventType::Logout, "Logout", ROW_ONLY},
     {EventType::MailVisit, "MailVisit", ROW_ONLY},

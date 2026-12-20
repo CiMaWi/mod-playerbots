@@ -35,6 +35,7 @@
 #include "LadderMgr.h"
 #include "LifecycleRules.h"
 #include "LoadoutRules.h"
+#include "LoadoutSwap.h"
 #include "MapMgr.h"
 #include "NewRpgInfo.h"
 #include "NewRpgStrategy.h"
@@ -3784,9 +3785,11 @@ void RandomPlayerbotMgr::OnBotLoginInternal(Player* const bot)
 
     // Loadouts WLO2: a random bot's talent groups, before the strategies, which follow the talents: the second group
     // set up once (WLO1b), then one reset rule per group (its stamp against the build it should have; GP45's era reset
-    // is its reason era)
+    // is its reason era). WLO3: first the context swap, so a bot that logged out on a battleground map (group 2
+    // active) logs in outside it on group 1 and the reset rule, which waits while group 2 is active, runs at once
     if (IsRandomBot(bot))
     {
+        Loadout::Converge(bot, -1, 0, false);
         PlayerbotFactory factory(bot, bot->GetLevel());
         factory.CheckTalentGroups();
     }

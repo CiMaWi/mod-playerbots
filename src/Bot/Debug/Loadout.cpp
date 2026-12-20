@@ -13,8 +13,11 @@
 #include <string>
 #include <vector>
 
+#include "Battleground.h"
 #include "Chat.h"
 #include "LoadoutRules.h"
+#include "LoadoutSwap.h"
+#include "Map.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "PlayerbotAIConfig.h"
@@ -165,8 +168,11 @@ void Check(ChatHandler* handler, Player* bot, uint32 wantLevel)
                 faults.push_back(why);
         }
     }
-    if (level >= GLYPH_LEVEL && groups.count == GROUPS && !groups.group[1].glyphs)
+    // WLO3: both groups without glyphs at the level is the glyph pick's gap (no glyph of the class and spec at it)
+    if (level >= GLYPH_LEVEL && groups.count == GROUPS && !groups.group[1].glyphs && groups.group[0].glyphs)
         faults.push_back("group 2 has no glyphs");
+    else if (level >= GLYPH_LEVEL && groups.count == GROUPS && !groups.group[1].glyphs)
+        gaps.push_back("no group has glyphs");
     std::ostringstream out;
     out << "LOADOUT check " << bot->GetName() << ": " << (!faults.empty() ? "error" : (gaps.empty() ? "ok" : "gap"))
         << ", level " << level << " count " << uint32(groups.count) << " points " << groups.budget << " g1 "
@@ -304,11 +310,96 @@ void Rank(ChatHandler* handler, Player* bot)
     handler->SendSysMessage(out.str());
 }
 
+uint32 Pct(uint32 value, uint32 max) { return max ? value * 100 / max : 100; }
+
+// WLO3: the bot's place and its groups: `map=<arena|bg|world> active=<n> wanted=<n> status=<prep|run|end|none>`
+std::string ContextText(Player* bot)
+{
+    Battleground* const bg = bot->GetBattleground();
+    Map* const map = bot->FindMap();
+    bool const pvpMap = map && map->IsBattlegroundOrArena();
+    std::string const kind = !pvpMap ? "world" : (bg && bg->isArena() ? "arena" : "bg");
+    std::string status = "none";
+    if (bg && pvpMap)
+    {
+        if (bg->GetStatus() == STATUS_WAIT_JOIN)
+            status = "prep";
+        else if (bg->GetStatus() == STATUS_IN_PROGRESS)
+            status = "run";
+        else if (bg->GetStatus() == STATUS_WAIT_LEAVE)
+            status = "end";
+    }
+    std::ostringstream out;
+    out << "map=" << kind << " active=" << uint32(bot->GetActiveSpec()) << " wanted=" << uint32(WantedGroup(bot))
+        << " status=" << status;
+    return out.str();
+}
+
+// swap <bot> pvp|pve: the swap's body now, with the context forced (rows id 1): ok when that group is active after it
+// and health and mana kept their share, wait when it deferred or waits, else error
+void Swap(ChatHandler* handler, Player* bot, std::vector<std::string> const& rest)
+{
+    if (rest.empty() || (rest[0] != "pvp" && rest[0] != "pve"))
+    {
+        handler->SendErrorMessage("LOADOUT check {}: error, swap needs pvp or pve", bot->GetName());
+        return;
+    }
+    uint8 const want = rest[0] == "pvp" ? 1 : 0;
+    uint32 const healthBefore = Pct(bot->GetHealth(), bot->GetMaxHealth());
+    uint32 const manaBefore = Pct(bot->GetPower(POWER_MANA), bot->GetMaxPower(POWER_MANA));
+    LoadoutRules::SwapStep const step = Converge(bot, int8(want), 1, true);
+    uint32 const health = Pct(bot->GetHealth(), bot->GetMaxHealth());
+    uint32 const mana = Pct(bot->GetPower(POWER_MANA), bot->GetMaxPower(POWER_MANA));
+    std::vector<std::string> faults;
+    if (step == LoadoutRules::SwapStep::Swap && health + 1 < healthBefore)
+        faults.push_back("health " + std::to_string(healthBefore) + "% -> " + std::to_string(health) + "%");
+    if (step == LoadoutRules::SwapStep::Swap && mana + 1 < manaBefore)
+        faults.push_back("mana " + std::to_string(manaBefore) + "% -> " + std::to_string(mana) + "%");
+    bool const waits = step == LoadoutRules::SwapStep::Defer || step == LoadoutRules::SwapStep::Wait;
+    std::string const verdict =
+        !faults.empty() ? "error" : (bot->GetActiveSpec() == want ? "ok" : (waits ? "wait" : "error"));
+    std::ostringstream out;
+    out << "LOADOUT check " << bot->GetName() << ": " << verdict << ", swap " << rest[0] << " "
+        << LoadoutRules::SwapStepName(step) << " active=" << uint32(bot->GetActiveSpec()) << " health=" << health
+        << " mana=" << mana;
+    for (std::string const& fault : faults)
+        out << "; " << fault;
+    handler->SendSysMessage(out.str());
+}
+
+// context <bot> [prep]: ok when the active group is the one the bot's place wants (with prep: and the bot's
+// battleground or arena still in its preparation, the gates closed)
+void Context(ChatHandler* handler, Player* bot, std::vector<std::string> const& rest)
+{
+    std::string const text = ContextText(bot);
+    bool const wantPrep = !rest.empty() && rest[0] == "prep";
+    bool const ok =
+        bot->GetActiveSpec() == WantedGroup(bot) && (!wantPrep || text.find("status=prep") != std::string::npos);
+    handler->PSendSysMessage("LOADOUT check {}: {}, context {}", bot->GetName(), ok ? "ok" : "error", text);
+}
+
+// login <bot>: the login's block (the swap, then WLO2's reset check; rows id 1): ok when the place's group is active
+// after it and no group was reset, wait when the swap deferred
+void Login(ChatHandler* handler, Player* bot)
+{
+    LoadoutRules::SwapStep const step = Converge(bot, -1, 1, false);
+    PlayerbotFactory factory(bot, bot->GetLevel());
+    std::array<LoadoutRules::GroupReset, 2> const steps = factory.CheckTalentGroups();
+    bool const reset =
+        steps[0].step == LoadoutRules::GroupStep::Reset || steps[1].step == LoadoutRules::GroupStep::Reset;
+    bool const waits = step == LoadoutRules::SwapStep::Defer || step == LoadoutRules::SwapStep::Wait;
+    std::string const verdict =
+        reset ? "error" : (bot->GetActiveSpec() == WantedGroup(bot) ? "ok" : (waits ? "wait" : "error"));
+    handler->PSendSysMessage("LOADOUT check {}: {}, login {} {} reset g1={} g2={}", bot->GetName(), verdict,
+                             LoadoutRules::SwapStepName(step), ContextText(bot), StepName(steps[0]),
+                             StepName(steps[1]));
+}
+
 void Usage(ChatHandler* handler)
 {
     handler->SendErrorMessage(
         "Usage: playerbots loadout show <bot> | check <bot> [<level>] | rank <bot> | reset <bot> [<g1> <g2>] | stamp "
-        "<bot> <1|2> cap <n> | pvpspec <bot> <n>|other");
+        "<bot> <1|2> cap <n> | pvpspec <bot> <n>|other | swap <bot> pvp|pve | context <bot> [prep] | login <bot>");
 }
 }  // namespace
 
@@ -345,6 +436,12 @@ bool HandleCommand(ChatHandler* handler, char const* args)
         PlantStamp(handler, bot, rest);
     else if (verb == "pvpspec")
         SetPvpSpec(handler, bot, rest);
+    else if (verb == "swap")
+        Swap(handler, bot, rest);
+    else if (verb == "context")
+        Context(handler, bot, rest);
+    else if (verb == "login")
+        Login(handler, bot);
     else
     {
         Usage(handler);

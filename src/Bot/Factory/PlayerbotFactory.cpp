@@ -1587,6 +1587,10 @@ void PlayerbotFactory::ResetQuests()
 
 uint32 PlayerbotFactory::InitTalentsTree(bool increment /*false*/, bool use_template /*true*/, bool reset /*false*/)
 {
+    // WLO3: a random bot's talents are learned into group 1 only; while group 2 is active (a battleground) nothing is
+    // learned, the free points wait for the next pass on group 1
+    if (sRandomPlayerbotMgr.IsRandomBot(bot) && bot->GetActiveSpec() != 0)
+        return 0;
     uint8 cls = bot->getClass();
     std::map<uint8, uint32> tabs = AiFactory::GetPlayerSpecTabs(bot);
     uint32 total_tabs = tabs[0] + tabs[1] + tabs[2];
@@ -1700,6 +1704,9 @@ static bool IsAboveTalentExpansionLimit(Player* bot, uint32 row, uint32 col)
 
 void PlayerbotFactory::InitTalentsBySpecNo(Player* bot, int specNo, bool reset)
 {
+    // WLO3: never into a random bot's active group 2 (the context swap's PvP build)
+    if (sRandomPlayerbotMgr.IsRandomBot(bot) && bot->GetActiveSpec() != 0)
+        return;
     if (reset)
     {
         bot->resetTalents(true);
@@ -1982,8 +1989,9 @@ std::array<LoadoutRules::GroupReset, 2> PlayerbotFactory::CheckTalentGroups()
     if (!sRandomPlayerbotMgr.IsRandomBot(bot))
         return steps;
 
-    // WLO1b: two talent groups for every random bot, set up once (the lasting dual_spec event; a creation stamps it
-    // too): no spell cast, no level rule, no cost. A bot of level 10 or more left on one group: a fault row
+    // WLO1b: two talent groups for every random bot, set up once (the lasting dual_spec event, set here at the login;
+    // a creation writes only its created row): no spell cast, no level rule, no cost. A bot of level 10 or more left on
+    // one group: a fault row
     uint32 const botId = bot->GetGUID().GetCounter();
     uint32 const dualStamp = sRandomPlayerbotMgr.GetValue(botId, LoadoutRules::SecondGroupEvent);
     if (LoadoutRules::SecondGroupSetupDue(true, dualStamp, bot->GetSpecsCount()) && InitSecondTalentGroup(true))
