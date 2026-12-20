@@ -15,6 +15,7 @@
 #include "Creature.h"
 #include "DBCStores.h"
 #include "GameObject.h"
+#include "GatherLive.h"
 #include "GatherNodeMgr.h"
 #include "GatherRules.h"
 #include "GoalInterface.h"
@@ -246,6 +247,51 @@ bool HasRoom(PlayerbotAI* botAI, ObjectGuid guid)
     return Gather::TakeRoom(room, worth) != Gather::RoomFor::None;
 }
 
+namespace
+{
+// WPC29d: a target of a held gathering skill the stack leaves is counted: above the skill, or no room for its single
+// take (HasRoom: nothing could be pushed out, economy EC5); one left for another cause (no tool, height) counts nothing
+void CountRefused(PlayerbotAI* botAI, BotGoals& goals, ObjectGuid guid, uint16 skill, uint32 required)
+{
+    Player* bot = botAI->GetBot();
+    uint16 const held = skill ? bot->GetSkillValue(skill) : 0;
+    if (held && held < required)
+        goals.passes.Judge(guid.GetRawValue(), {false, Gather::PassCause::AboveSkill, 0.0}, 0.0f, skill);
+    else if (held && !HasRoom(botAI, guid))
+    {
+        // the bag's free slots only for the line's first no-room judgement, the one the line keeps
+        std::size_t const line = Gather::PassLine(skill);
+        bool const first = line < Gather::PASS_LINES && goals.passes.counted.lines[line].noRoomFree < 0;
+        goals.passes.Judge(guid.GetRawValue(), {false, Gather::PassCause::NoRoom, 0.0}, 0.0f, skill,
+                           first ? bot->GetFreeInventorySpace() : 0);
+    }
+}
+
+// A corpse another skinned first (the engine opens its skin loot, then removes the corpse): a race lost, not a hide the
+// bot left, so its entry let through and not taken is judged again as not the bot's (no cause, not let through), which
+// counts nothing (economy EC7)
+void ForgetSkinnedByOther(BotGoals& goals, Creature const* creature)
+{
+    if (creature->loot.loot_type != LOOT_SKINNING)
+        return;
+    std::uint64_t const target = creature->GetGUID().GetRawValue();
+    for (Gather::PassEntry const& entry : goals.passes.ring)
+        if (entry.target == target)
+        {
+            if (entry.admitted && !entry.taken)
+                goals.passes.Judge(target, Gather::Verdict{}, 0.0f, Gather::SKINNING);
+            return;
+        }
+}
+
+// The skinning cast's tool by the engine's rule (a knife's tool category), the one the planner asks too (EC7)
+bool HoldsSkinningTool(Player* bot)
+{
+    uint32 const tool = Planner::GatherToolCategory(SKILL_SKINNING);
+    return !tool || bot->HasItemTotemCategory(tool);
+}
+}  // namespace
+
 bool Admit(PlayerbotAI* botAI, ObjectGuid guid, float& reach)
 {
     reach = 0.0f;
@@ -264,20 +310,8 @@ bool Admit(PlayerbotAI* botAI, ObjectGuid guid, float& reach)
             return true;
         if (!loot.IsLootPossible(bot))
         {
-            // WPC29d: a node of a held gathering skill the stack leaves is counted: above the skill, or no room (no
-            // room for its single take, HasRoom: nothing could be pushed out, economy EC5)
             auto const [skill, required] = GatherLock(go);
-            uint16 const held = skill ? bot->GetSkillValue(skill) : 0;
-            if (held && held < required)
-                goals->passes.Judge(guid.GetRawValue(), {false, Gather::PassCause::AboveSkill, 0.0}, 0.0f, skill);
-            else if (held && !HasRoom(botAI, guid))
-            {
-                // the bag's free slots only for the line's first no-room judgement, the one the line keeps
-                std::size_t const line = Gather::PassLine(skill);
-                bool const first = line < Gather::PASS_LINES && goals->passes.counted.lines[line].noRoomFree < 0;
-                goals->passes.Judge(guid.GetRawValue(), {false, Gather::PassCause::NoRoom, 0.0}, 0.0f, skill,
-                                    first ? bot->GetFreeInventorySpace() : 0);
-            }
+            CountRefused(botAI, *goals, guid, static_cast<uint16>(skill), required);
             return true;
         }
         if (loot.skillId != SKILL_HERBALISM && loot.skillId != SKILL_MINING)
@@ -303,10 +337,29 @@ bool Admit(PlayerbotAI* botAI, ObjectGuid guid, float& reach)
     }
     // A corpse with loot is looted as before; a looted one that can be skinned is judged
     Creature* creature = botAI->GetCreature(guid);
-    if (!creature || creature->IsAlive() || creature->HasFlag(UNIT_DYNAMIC_FLAGS, UNIT_DYNFLAG_LOOTABLE) ||
-        !creature->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_SKINNABLE) ||
+    if (!creature || creature->IsAlive())
+        return true;
+    if (!creature->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_SKINNABLE))
+    {
+        ForgetSkinnedByOther(*goals, creature);
+        return true;
+    }
+    if (creature->HasFlag(UNIT_DYNAMIC_FLAGS, UNIT_DYNFLAG_LOOTABLE) ||
         creature->GetCreatureTemplate()->GetRequiredLootSkill() != SKILL_SKINNING || CircuitCorpse(botAI, creature))
         return true;
+    // The take's own question (economy EC7). A corpse has no reach of its own (a node's is the sight distance): the
+    // stack fetches it from the loot distance, so one farther off is judged when the bot comes that near (not added
+    // before: a hide the rules refuse there would else sit on the stack, fetched without its judgement).
+    // LootObject::IsLootPossible asks the skill, the knife, room and height: a hide the stack would not fetch is not
+    // let through, counted as a node is
+    if (bot->GetDistance(creature) > sPlayerbotAIConfig.LootDistance)
+        return false;
+    LootObject loot(bot, guid);
+    if (loot.IsEmpty() || !loot.IsLootPossible(bot))
+    {
+        CountRefused(botAI, *goals, guid, Gather::SKINNING, loot.reqSkillValue);
+        return false;
+    }
     Gather::Verdict const verdict = JudgeCorpse(botAI, bot, *goals, creature, bot->IsInCombat());
     goals->passes.Judge(guid.GetRawValue(), verdict, 0.0f, Gather::SKINNING);  // a hide without room has 0 free
     return verdict.take;
@@ -343,6 +396,9 @@ bool LootsEmpty(PlayerbotAI* botAI, ObjectGuid corpse)
         return false;
     if (CircuitCorpse(botAI, creature))
         return botAI->HasSkill(SKILL_SKINNING);  // emptied, so the circuit's skinner can skin it
+    // A skinner without the cast's tool never skins it (EC7): looted as a bot without skinning, no pass entry
+    if (!HoldsSkinningTool(botAI->GetBot()))
+        return false;
     // Judged as after the fight: a corpse looted in part can never be skinned, so a hide left here is passed
     Gather::Verdict const verdict = JudgeCorpse(botAI, botAI->GetBot(), *goals, creature, false);
     goals->passes.Judge(corpse.GetRawValue(), verdict, 0.0f, Gather::SKINNING);

@@ -50,8 +50,8 @@ void FillGatherCircuit(Snapshot const& snapshot, SkillPath::Path const* path, Ma
 void FillEarnCircuit(Snapshot const& snapshot, SkillPath::Path const* path, Materials::Rates const& rates,
                      PathData const& data, Goals::Situation& situation);
 
-// The tool category a gather skill's node cast asks for (WPC8): the base-rank Mining spell's (a pick); 0 for a skill
-// whose node cast asks for none
+// The tool category a gather skill's cast asks for (WPC8, economy EC7): the base-rank Mining spell's (a pick), the
+// base-rank Skinning spell's (a knife); 0 for a skill whose cast asks for none
 std::uint32_t GatherToolCategory(std::uint16_t skill);
 
 // Whether one of the held tools (item ids, Snapshot::toolsHeld) covers the skill's tool category; true when the skill

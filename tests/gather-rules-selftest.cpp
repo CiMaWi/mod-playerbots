@@ -391,6 +391,22 @@ void PassCases()
     Check(total(lets) == 0, "ring: what is let through or no pass counts no pass");
     Check(lets.Of(PassCause::None) == 1 && lets.WithinReach() == 1,
           "ring: let through and never taken counts untaken; a target not the bot's counts nothing (WPC29d)");
+    // Economy EC7: a hide another skinned first is a race lost, judged again as not the bot's (GatherPassBy
+    // ForgetSkinnedByOther): it counts nothing on the skinning line; control: the hide left as let through is untaken
+    std::size_t const skinLine = Gather::PassLine(Gather::SKINNING);
+    Gather::Passes race;
+    race.Judge(13, pays, 0.0f, Gather::SKINNING);
+    race.Judge(14, pays, 0.0f, Gather::SKINNING);
+    race.Judge(13, Gather::Verdict{}, 0.0f, Gather::SKINNING);
+    Gather::PassTally const raced = race.Flush();
+    Check(raced.Of(PassCause::None) == 1 && raced.WithinReach() == 1 &&
+              raced.lines[skinLine].Of(PassCause::None) == 1 && raced.lines[skinLine].WithinReach() == 1,
+          "ring: a hide another skinned first counts nothing; the one left let through counts untaken (EC7)");
+    Gather::Passes kept;
+    kept.Judge(13, pays, 0.0f, Gather::SKINNING);
+    kept.Judge(14, pays, 0.0f, Gather::SKINNING);
+    Check(kept.Flush().lines[skinLine].Of(PassCause::None) == 2,
+          "ring: control: both hides left as let through count untaken (EC7)");
     Gather::Passes causes;
     causes.Judge(9, {false, PassCause::Fight, 0.0}, 0.0f);
     causes.Judge(9, pass, 0.0f);

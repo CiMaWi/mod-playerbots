@@ -372,11 +372,12 @@ bool HandleNodesCommand(ChatHandler* handler, std::string name)
 
 uint32 GatherToolCategory(uint16 skill)
 {
-    // The base-rank Mining spell, the one OpenLootAction::DoLoot casts at a vein
+    // The base-rank Mining spell, the one OpenLootAction::DoLoot casts at a vein; the Skinning spell its corpse cast
+    // uses (a skinner without a knife plans no creature circuit, economy EC7)
     constexpr uint32 MINING_SPELL = 2575;
-    if (skill != SKILL_MINING)
-        return 0;
-    SpellInfo const* spell = sSpellMgr->GetSpellInfo(MINING_SPELL);
+    constexpr uint32 SKINNING_SPELL = 8613;
+    uint32 const spellId = skill == SKILL_MINING ? MINING_SPELL : skill == SKILL_SKINNING ? SKINNING_SPELL : 0;
+    SpellInfo const* spell = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
     return spell ? spell->TotemCategory[0] : 0;
 }
 
