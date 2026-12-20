@@ -576,6 +576,16 @@ inline ExploreAct ExploreVerdict(bool inside, bool sent, bool holdOver)
     return inside ? ExploreAct::Send : ExploreAct::Walk;
 }
 
+// Planner-4 PW3: a trigger the bot stands in credits its quest whatever order the bot is on (a player's client sends
+// the message on any entry): out of combat, on the trigger's map, inside it, the exploration still unset. At most
+// this many quests of the log are looked at in a tick
+constexpr std::uint32_t CREDIT_QUESTS_MAX = 25;
+
+inline bool CreditsTrigger(bool inCombat, bool sameMap, bool inside, bool explored)
+{
+    return !inCombat && sameMap && inside && !explored;
+}
+
 // The walk's aim and reach at a trigger (WT68 fix). The trigger fires inside its own size, so the reach is that size
 // less a margin, never below what the mesh gives (the floor). The aim is the mesh point nearest the centre (within
 // its size across, twice it up and down): a centre more than 7 yd from every polygon the bot may walk (q870's

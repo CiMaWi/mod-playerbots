@@ -1127,6 +1127,31 @@ void TalkVerdicts()
     Check(ExploreVerdict(true, false, false) == ExploreAct::Send, "inside: the message once through its handler");
     Check(ExploreVerdict(true, true, false) == ExploreAct::Hold, "sent: the hold");
     Check(ExploreVerdict(true, true, true) == ExploreAct::Tried, "the hold over, the flag unset: the place is tried");
+
+    // Planner-4 PW3: a trigger the bot stands in credits its quest from any order's tick
+    Check(CreditsTrigger(false, true, true, false), "inside an open trigger, out of combat: the credit");
+    Check(!CreditsTrigger(false, true, true, true), "explored already: none");
+    Check(!CreditsTrigger(false, false, true, false), "another map: none");
+    Check(!CreditsTrigger(false, true, false, false), "outside the trigger: none");
+    Check(!CreditsTrigger(true, true, true, false), "in combat: none");
+    Check(CREDIT_QUESTS_MAX == 25, "at most 25 quests of the log are looked at");
+    // Mutants: each one drops a rule, and a row above must then fail
+    auto const dropsCombat = [](bool, bool sameMap, bool inside, bool explored)
+    { return sameMap && inside && !explored; };
+    auto const dropsMap = [](bool inCombat, bool, bool inside, bool explored)
+    { return !inCombat && inside && !explored; };
+    auto const dropsExplored = [](bool inCombat, bool sameMap, bool inside, bool)
+    { return !inCombat && sameMap && inside; };
+    auto const dropsInside = [](bool inCombat, bool sameMap, bool, bool explored)
+    { return !inCombat && sameMap && !explored; };
+    Check(dropsCombat(true, true, true, false) != CreditsTrigger(true, true, true, false),
+          "the mutant without the combat rule is caught");
+    Check(dropsMap(false, false, true, false) != CreditsTrigger(false, false, true, false),
+          "the mutant without the map rule is caught");
+    Check(dropsExplored(false, true, true, true) != CreditsTrigger(false, true, true, true),
+          "the mutant without the explored rule is caught");
+    Check(dropsInside(false, true, false, false) != CreditsTrigger(false, true, false, false),
+          "the mutant without the radius rule is caught");
     ExploreRules();
 }
 

@@ -83,6 +83,8 @@ struct NewRpgInfo
         // Groups-guilds WS18e (WS.56): the held target is a mate's foe the look took (TakeAssist), off the order
         bool assist{false};
         uint32 lastScan{0};
+        uint32 creditTrigger{0};  // planner-4 PW3: the trigger the last credit message went for, and when
+        uint32 creditAt{0};
         uint32 lastEngage{0};      // the last engage tick out of a fight
         uint32 engagedMs{0};       // the held target's pursuit clock (QuestExec::Pursue)
         bool ticking{false};       // the engage tick before counted
