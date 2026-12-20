@@ -3012,6 +3012,73 @@ void KindEnds()
           "counts the work at the place (mutant: a flight counts toward a stall)");
 }
 
+// Groups-guilds WS20a (WS.78, WS.72), invariant 4: what a fresh plan may do to the running status, over every status,
+// aboard a transport or not, a target in hand or not and an offer's Join leading the plan or not. The statuses a switch
+// broke before break as before; a trip and an errand's walk break for a leading Join, but not aboard a transport or
+// with the errand's vendor or trainer in hand, where the Join waits and is declined target; a Join that does not lead
+// is declined outranked; a status that never breaks declines a leading Join busy
+void JoinEndsTrip()
+{
+    using namespace StatusEnd;
+    auto const before = [](std::uint32_t status)  // PlannerService's Preemptible before WS20a
+    {
+        return status == STATUS_DO_QUEST || status == STATUS_GO_GRIND || status == STATUS_GO_CAMP ||
+               status == STATUS_DO_GATHER || status == STATUS_REST || status == STATUS_WANDER_NPC ||
+               status == STATUS_WANDER_RANDOM || status == STATUS_DO_FISH;
+    };
+    constexpr std::uint32_t ASKER = 42;
+    Goals::Option join;
+    join.kind = Goals::GoalKind::Join;
+    join.target = ASKER;
+    join.reason = "offer";
+    Goals::Option route;
+    route.kind = Goals::GoalKind::Quest;
+    route.targetType = Goals::TargetType::Route;
+    Goals::OfferAnswer taken;
+    taken.asker = ASKER;
+    Goals::Ranked leads;
+    leads.ok = true;
+    leads.options = {join, route};
+    leads.offerAnswers = {taken};
+    Goals::Ranked behind = leads;
+    behind.options = {route, join};
+    Goals::Ranked own = leads;  // the purpose's own Join to its meeting place; the offer of its asker declined
+    own.offerAnswers.front().reason = "purpose";
+    Check(Goals::OfferJoinLeads(leads) && !Goals::OfferJoinLeads(behind) && !Goals::OfferJoinLeads(own) &&
+              !Goals::OfferJoinLeads(Goals::Ranked{}),
+          "WS20a: an offer's Join leads only first and with its offer taken");
+
+    int cells = 0;
+    std::string wrong;
+    for (std::uint32_t status = 0; status <= STATUS_COUNT; ++status)
+        for (bool const aboard : {false, true})
+            for (bool const inHand : {false, true})
+                for (bool const led : {false, true})
+                {
+                    Goals::Ranked const& ranked = led ? leads : behind;
+                    StatusYield const yield = YieldAtPlan({status, Goals::OfferJoinLeads(ranked), aboard, inHand});
+                    bool const trip = status == STATUS_TRAVEL || status == STATUS_ERRANDS;
+                    StatusYield expected = StatusYield::Keeps;
+                    if (before(status))
+                        expected = StatusYield::Breaks;
+                    else if (trip && led)
+                        expected = aboard || inHand ? StatusYield::KeepsTarget : StatusYield::Breaks;
+                    std::string const word = Goals::UntakenWord(ranked, ASKER, yield == StatusYield::KeepsTarget);
+                    char const* const expectedWord =
+                        !led ? "outranked" : (expected == StatusYield::KeepsTarget ? "target" : "busy");
+                    ++cells;
+                    if (yield != expected || word != expectedWord)
+                        wrong += std::to_string(status) + (aboard ? "a" : "") + (inHand ? "t" : "") + (led ? "l" : "") +
+                                 ":" + std::to_string(static_cast<int>(yield)) + word + " ";
+                }
+    Check(cells == 2 * 2 * 2 * (STATUS_COUNT + 1) && wrong.empty(),
+          "WS20a: every status keeps or breaks as before for a plan without a leading Join; a trip and an errand's "
+          "walk break for one, but aboard or with the target in hand wait and decline target; not leading, outranked "
+          "(mutant: a trip never breaks)");
+    if (!wrong.empty())
+        std::printf("  yield wrong: %s\n", wrong.c_str());
+}
+
 // Groups-guilds WS17b (WS.48), invariant 4: a questing group's share replaces a running order at another node than its
 // first stop when it is taken, unless the executor holds a target, and then at that target's end (TargetEnded); an
 // order at the share's first node goes on. A plan that is no share keeps the rule of before, case by case
@@ -3260,6 +3327,7 @@ int main()
     RouteSwitch();
     HeldAsk();
     ShareRefresh();
+    JoinEndsTrip();
     OrderToItsEnd();
     FarRoute();
     MemberFarStop();

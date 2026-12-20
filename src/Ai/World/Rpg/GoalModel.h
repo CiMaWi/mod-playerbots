@@ -840,18 +840,28 @@ inline bool AsksElite(Snapshot const& bot)
     return AsksForGroup(bot);
 }
 
+// Groups-guilds WS20a (WS.77): the bot's questing group plays (Questing at Ready) and holds it against no offer: the
+// member, its asker too, takes one like a lone bot and leaves the group at the take. A questing group that asks for
+// itself (reopened as an elite request) is no longer at Ready
+inline bool PlaysInQuestingGroup(Snapshot const& bot)
+{
+    return bot.purpose && bot.purposeKind == PURPOSE_KIND_QUESTING && bot.purposeState == PURPOSE_READY;
+}
+
 // The candidate's own check of an offer (groups and guilds WS12c, plan section 3.6): nullptr when the bot may take it,
-// else the decline's reason. Alive and not sick, held by no purpose, in no group (assembly never adds a grouped bot),
-// and one open slot holds both the bot's level and a role its spec fills
+// else the decline's reason. Alive and not sick, held by no purpose, in no group (assembly never adds a grouped bot)
+// but a questing group that plays (PlaysInQuestingGroup), and one open slot holds both the bot's level and a role its
+// spec fills
 inline char const* OfferRefusal(JoinOffer const& offer, Snapshot const& bot, Situation const& situation)
 {
     if (situation.dead)
         return "dead";
     if (bot.sickMs > 0)
         return "sick";
-    if (bot.purpose)
+    bool const playing = PlaysInQuestingGroup(bot);
+    if (bot.purpose && !playing)
         return "purpose";
-    if (bot.groupSize)
+    if (bot.groupSize && !playing)
         return "grouped";
 
     bool inBand = false;
@@ -2846,14 +2856,26 @@ inline void FillDungeons(Snapshot const& bot, RouteContext const& context, float
 }
 
 // The decline's word of an offer whose Join the plan ranked but did not start (groups and guilds WS12c): busy when
-// the Join led the plan (target when the running order's target is in hand (WS19b), busy when the bot's status kept
-// it or its start was refused), else outranked (a goal worth more led)
+// the Join led the plan (target when the running order's target is in hand (WS19b) or a trip keeps it aboard or with
+// the errand's target in hand (WS20a, GoalApply::YieldAtPlan), busy when the bot's status kept it or its start was
+// refused), else outranked (a goal worth more led)
 inline char const* UntakenWord(Ranked const& ranked, std::uint32_t asker, bool targetInHand = false)
 {
     Option const* const best = ranked.options.empty() ? nullptr : &ranked.options.front();
     if (!best || best->kind != GoalKind::Join || best->target != asker)
         return "outranked";
     return targetInHand ? "target" : "busy";
+}
+
+// Groups-guilds WS20a (WS.78): the plan's first option is the Join of an offer it took (its answer has no reason),
+// which may end a trip or an errand's walk; a purpose's own Join to its meeting place is none
+inline bool OfferJoinLeads(Ranked const& ranked)
+{
+    if (ranked.options.empty() || ranked.options.front().kind != GoalKind::Join)
+        return false;
+    std::uint32_t const asker = ranked.options.front().target;
+    return std::any_of(ranked.offerAnswers.begin(), ranked.offerAnswers.end(),
+                       [asker](OfferAnswer const& answer) { return answer.asker == asker && answer.reason.empty(); });
 }
 
 // The asker's capital for the step city (WS12e): the nearest of its side's spots by the travel cost, else straight

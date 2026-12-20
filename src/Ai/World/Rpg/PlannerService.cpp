@@ -1830,12 +1830,6 @@ bool ApplyPlan(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint
     return false;
 }
 
-bool Preemptible(NewRpgStatus status)
-{
-    return status == RPG_DO_QUEST || status == RPG_GO_GRIND || status == RPG_GO_CAMP || status == RPG_DO_GATHER ||
-           status == RPG_REST || status == RPG_WANDER_NPC || status == RPG_WANDER_RANDOM || status == RPG_DO_FISH;
-}
-
 // The executor holds a target of the running order: a creature it fights, loot, an object it uses
 bool TargetInHand(PlayerbotAI* botAI, GoalApply::BotGoals const& goals)
 {
@@ -1927,7 +1921,9 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
     Goals::Delta const moments = GoalApply::MomentsOf(goals);
     NewRpgStatus const status = botAI->rpgInfo.GetStatus();
     bool const sickRest = status == RPG_REST && bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS);
-    GoalApply::FreshPlan const fresh = GoalApply::OnFreshPlan(goals, Preemptible(status), sickRest);
+    // Groups-guilds WS20a: the status rule (YieldAtPlan); a leading Join's end of a trip comes with its take (WS20a2)
+    bool const breaks = GoalApply::YieldAtPlan({static_cast<uint32>(status)}) == GoalApply::StatusYield::Breaks;
+    GoalApply::FreshPlan const fresh = GoalApply::OnFreshPlan(goals, breaks, sickRest);
     // A test bot's trace (WT63c): what the fresh plan did; verdict -1 = no replan, result -1 = no start tried
     auto const probe = [&](int verdict, std::string const& reason, Goals::Option const* chosen, int result)
     {

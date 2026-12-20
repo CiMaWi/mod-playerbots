@@ -2641,6 +2641,63 @@ inline FreshPlan OnFreshPlan(BotGoals const& goals, bool preemptible, bool sickR
                                                                                              : FreshPlan::Keep;
 }
 
+// Groups-guilds WS20a (WS.78, WS.72): what a fresh plan may do to the running status (OnFreshPlan's `preemptible`). A
+// quest order, a walk to a grind or a camp, a gather circuit, a rest, a wander and a fishing trip break for any switch;
+// a trip and an errand's walk only for an offer's Join that leads the plan (Goals::OfferJoinLeads), and not while the
+// bot is aboard a ship, zeppelin or tram or holds the errand's vendor or trainer: the Join waits, declined `target`
+// (Goals::UntakenWord). Idle (the idle step applies the plan), a flight master's trip, outdoor PvP and a join under
+// way keep their status. A quest order's target in hand is ReplanDecision's (WS19b)
+enum class StatusYield : std::uint8_t
+{
+    Breaks,
+    Keeps,
+    KeepsTarget
+};
+
+struct StatusAtPlan
+{
+    std::uint32_t status{StatusEnd::STATUS_IDLE};
+    bool joinLeads{false};
+    bool aboard{false};        // on a transport
+    bool targetInHand{false};  // the errand's vendor or trainer
+};
+
+enum class StatusBreak : std::uint8_t
+{
+    Never,
+    Any,
+    Join  // a leading offer's Join
+};
+
+// One row per status, in StatusEnd's numbers
+constexpr StatusBreak STATUS_BREAKS[] = {
+    StatusBreak::Never,  // idle
+    StatusBreak::Any,    // go grind
+    StatusBreak::Any,    // go camp
+    StatusBreak::Any,    // wander random
+    StatusBreak::Any,    // wander npc
+    StatusBreak::Any,    // do quest
+    StatusBreak::Never,  // travel flight
+    StatusBreak::Any,    // rest
+    StatusBreak::Never,  // outdoor pvp
+    StatusBreak::Any,    // do gather
+    StatusBreak::Join,   // travel
+    StatusBreak::Join,   // errands
+    StatusBreak::Any,    // do fish
+    StatusBreak::Never   // do join
+};
+static_assert(sizeof(STATUS_BREAKS) / sizeof(STATUS_BREAKS[0]) == StatusEnd::STATUS_COUNT, "every status has a row");
+
+inline StatusYield YieldAtPlan(StatusAtPlan const& at)
+{
+    StatusBreak const row = at.status < StatusEnd::STATUS_COUNT ? STATUS_BREAKS[at.status] : StatusBreak::Never;
+    if (row == StatusBreak::Any)
+        return StatusYield::Breaks;
+    if (row == StatusBreak::Never || !at.joinLeads)
+        return StatusYield::Keeps;
+    return at.aboard || at.targetInHand ? StatusYield::KeepsTarget : StatusYield::Breaks;
+}
+
 // The bridge's goal orders (WT18a, BridgeGoals.h). The planner's goal and the bridge's own give way
 constexpr std::array<char const*, 9> BRIDGE_REASONS = {
     "go_to", "quest", "errands", "set_hearth", "grind_here", "gather_here", "meet_at", "pause_plan", "resume_plan"};

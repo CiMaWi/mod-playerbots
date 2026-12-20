@@ -169,6 +169,8 @@ void Table()
     Check(Classify(GoalKind::Dungeon, false, false) == Use::Quest, "the group's dungeon request stays (WD26)");
     Check(Classify(GoalKind::Join, false, false, true) == Use::Quest,
           "the way to its own group's meeting place stays (WS3b: a member while its group gathers)");
+    Check(Classify(GoalKind::Join, false, false, false) == Use::Activity,
+          "a taken Join to another purpose's asker is an activity (WS20a, WS.77: the member leaves the group's route)");
     Check(Classify(GoalKind::Money, false, true) == Use::Interlude, "the run back after a death is an interlude");
     for (GoalKind const kind : {GoalKind::Errand, GoalKind::BuyBag, GoalKind::SickWait, GoalKind::Hearth})
         Check(Classify(kind, false, false) == Use::Interlude, "an interlude kind");

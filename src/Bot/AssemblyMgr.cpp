@@ -464,14 +464,17 @@ bool AssemblyMgr::MakeOffers(Request& request, uint32 now, Tuning const& tuning)
     PerfMonitorOperation* pmo = sPerfMonitor.start(PERF_MON_TOTAL, "Assembly offers");
     std::shared_ptr<FriendRules::FriendView const> const friends = Friends::View();
     std::shared_ptr<GroupPurposeMgr::View const> const purposes = GroupPurposeMgr::Instance().CurrentView();
-    // The who bit may be a refresh old: a bot without it is checked again on the purpose view now (the world tick runs
-    // between map updates, so its group may be read)
+    // The who entry may be a refresh old: a bot it does not hold is checked again on the purpose view now (the world
+    // tick runs between map updates, so its group may be read). A questing group that plays holds nobody (WS20a)
     auto const held = [&purposes](Planner::WhoEntry const& entry)
     {
-        if (entry.purpose)
+        if (WhoHeld(entry))
             return true;
         Player* bot = ObjectAccessor::FindConnectedPlayer(PlayerGuid(entry.guid));
-        return !bot || GroupPurposeMgr::PurposeIn(*purposes, bot).has_value();
+        if (!bot)
+            return true;
+        std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::PurposeIn(*purposes, bot);
+        return purpose && PurposeHolds(purpose->kind, purpose->state);
     };
     std::vector<Offer> const offers = Candidates(request, *asker, *who, friends->Of(request.asker), held, tuning);
 

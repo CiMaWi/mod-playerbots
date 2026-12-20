@@ -138,6 +138,51 @@ inline std::vector<Check> OfferChecks()
         AnswerOf(groupedRanked) == "grouped" && AnswerOf(deadRanked) == "dead" && !Has(groupedRanked, GoalKind::Join) &&
             !Has(deadRanked, GoalKind::Join),
         AnswerOf(groupedRanked) + " " + AnswerOf(deadRanked));
+
+    // Groups-guilds WS20a (WS.77): a questing group that plays (Questing at Ready) holds nobody: its member, its asker
+    // too, takes an offer like a lone bot (the take leaves the group). Every other kind and state holds its members, a
+    // questing group that asks for itself (reopened as an elite request) too; a group without a purpose stays grouped
+    Snapshot playing = bot;
+    playing.groupSize = 2;
+    playing.purpose = true;
+    playing.purposeKind = PURPOSE_KIND_QUESTING;
+    playing.purposeState = PURPOSE_READY;
+    Snapshot playingAsker = playing;
+    playingAsker.purposeAsked = true;
+    Ranked const plays = Rank(playing, OfferSituation({OfferOf(1.0f)}, true));
+    Ranked const asksToo = Rank(playingAsker, OfferSituation({OfferOf(1.0f)}, true));
+    bool othersHold = true;
+    for (std::uint8_t kind = 0; kind < OFFER_KINDS; ++kind)
+        for (std::uint8_t state = PURPOSE_ASSEMBLING; state <= PURPOSE_READY; ++state)
+        {
+            if (kind == PURPOSE_KIND_QUESTING && state == PURPOSE_READY)
+                continue;
+            Snapshot other = playing;
+            other.purposeKind = kind;
+            other.purposeState = state;
+            Ranked const ranked = Rank(other, OfferSituation({OfferOf(1.0f)}, false));
+            othersHold = othersHold && AnswerOf(ranked) == "purpose" && !Has(ranked, GoalKind::Join);
+        }
+    Add(checks,
+        "WS20a: a questing group's member that plays, its asker too, takes an offer like a lone bot; every other "
+        "purpose and a group that asks for itself decline purpose, a group without one grouped (mutant: purpose holds)",
+        Top(plays) && Top(plays)->kind == GoalKind::Join && Top(plays)->target == OFFER_ASKER &&
+            AnswerOf(plays).empty() && Has(asksToo, GoalKind::Join) && AnswerOf(asksToo).empty() && othersHold &&
+            AnswerOf(groupedRanked) == "grouped",
+        Summary(plays) + " | " + Summary(asksToo));
+
+    // WS20a, invariant 5: an offer the bot may not take (another band, a role its spec cannot fill) leaves its plan as
+    // it is without the offer, a lone bot's and a playing member's alike
+    std::vector<JoinOffer> const unrelated = {OfferOf(1.0f, 3, 15, 20), OfferOf(1.0f, 1)};
+    Ranked const loneAlone = Rank(bot, OfferSituation({}, true));
+    Ranked const loneOffered = Rank(bot, OfferSituation(unrelated, true));
+    Ranked const memberAlone = Rank(playing, OfferSituation({}, true));
+    Ranked const memberOffered = Rank(playing, OfferSituation(unrelated, true));
+    Add(checks, "WS20a: an offer the bot may not take changes nothing in a lone bot's or a playing member's plan",
+        SameOptions(loneAlone, loneOffered) && SameOptions(memberAlone, memberOffered) &&
+            AnswerOf(loneOffered) == "level" && AnswerOf(loneOffered, 1) == "role" &&
+            AnswerOf(memberOffered) == "level" && AnswerOf(memberOffered, 1) == "role",
+        Summary(loneOffered) + " | " + Summary(memberOffered));
     provider = kept;
 
     // Dungeons WD5d: a dungeon offer's answer carries its kind, its target and the provider's reasons, taken and
@@ -257,6 +302,12 @@ inline std::vector<Check> OfferChecks()
         own && own->kind == GoalKind::Join && own->target == OFFER_ASKER && own->forced && own->reason == "gathering" &&
             own->place.x == -9300.0f && member.options.size() == 1 && onlyJoinRest(member) &&
             droppedFor(member, PURPOSE_REASON) && AnswerOf(member) == "purpose",
+        Summary(member));
+    // WS20a (WS.78): only an offer's Join that leads the plan may end a trip or an errand's walk: not the purpose's own
+    // Join to its meeting place (its offer declined), nor one ranked behind another goal
+    Add(checks, "WS20a: an offer's Join leads the plan only when it is first and its offer was taken",
+        OfferJoinLeads(better) && OfferJoinLeads(worse) && !OfferJoinLeads(led) && !OfferJoinLeads(member) &&
+            !OfferJoinLeads(none) && !OfferJoinLeads(spotOnly),
         Summary(member));
 
     Snapshot asking = gathering;
@@ -460,6 +511,45 @@ inline std::vector<Check> OfferChecks()
         helped && std::fabs(helped->minutes - 8.0f) < 1e-3f && AnswerOf(takes).empty() &&
             !Has(declines, GoalKind::Join) && AnswerOf(declines) == "no_value",
         Summary(takes) + " | " + Summary(declines));
+
+    // WS20a (WS.77): a questing member that plays ranks a dungeon's and an elite's Join against its share of the
+    // group's route. The offer's tier is above the quest tier: a Join its provider prices leads and the share stays
+    // ranked behind it; one priced at nothing is declined no_value and the share leads
+    RoutePlan const share = SampleRoute(playing);
+    auto const againstShare = [&](JoinOffer const& offer)
+    {
+        Situation situation = OfferSituation({offer}, false);
+        situation.route = &share;
+        return Rank(playing, situation);
+    };
+    auto const joinThenShare = [](Ranked const& ranked)
+    {
+        return Top(ranked) && Top(ranked)->kind == GoalKind::Join && Top(ranked)->target == OFFER_ASKER &&
+               AnswerOf(ranked).empty() && std::any_of(ranked.options.begin(), ranked.options.end(), IsRoute);
+    };
+    auto const shareFirst = [](Ranked const& ranked)
+    {
+        return !ranked.options.empty() && IsRoute(ranked.options.front()) && !Has(ranked, GoalKind::Join) &&
+               AnswerOf(ranked) == "no_value";
+    };
+    dungeonProvider = TestOfferWorth;
+    offerWorth = 2.5f;
+    Ranked const dungeonLeads = againstShare(dungeonOffer(8));
+    offerWorth = 0.0f;
+    Ranked const dungeonUnpriced = againstShare(dungeonOffer(8));
+    dungeonProvider = keptDungeon;
+    eliteProvider = EliteJoinOffer;
+    Ranked const eliteLeads = againstShare(credit);
+    Ranked const eliteUnpriced = againstShare(stranger);
+    eliteProvider = keptElite;
+    Add(checks,
+        "WS20a: a playing member's dungeon and elite Joins rank against its share: priced, the Join leads and the "
+        "share "
+        "follows; priced at nothing, no_value and the share leads (mutant: purpose holds)",
+        joinThenShare(dungeonLeads) && shareFirst(dungeonUnpriced) && joinThenShare(eliteLeads) &&
+            shareFirst(eliteUnpriced),
+        Summary(dungeonLeads) + " | " + Summary(dungeonUnpriced) + " | " + Summary(eliteLeads) + " | " +
+            Summary(eliteUnpriced));
     return checks;
 }
 }  // namespace GoalHarness
