@@ -7,6 +7,7 @@
 #include "AoeHealValues.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 
 uint8 AoeHealValue::Calculate()
 {
@@ -25,11 +26,11 @@ uint8 AoeHealValue::Calculate()
         range = sPlayerbotAIConfig.AlmostFullHealth;
 
     uint8 count = 0;
-    Group::MemberSlotList const& groupSlot = group->GetMemberSlots();
-    for (Group::member_citerator itr = groupSlot.begin(); itr != groupSlot.end(); itr++)
+    // Members within the reach only: a far member's state is another task's (map chunks MC27); one beyond it is
+    // beyond the sight distance below anyway
+    for (Player* player : ReachRule::MembersInReach(bot))
     {
-        Player* player = ObjectAccessor::FindPlayer(itr->guid);
-        if (!player || !player->IsAlive())
+        if (!player->IsAlive())
             continue;
 
         if (player->GetDistance(bot) >= sPlayerbotAIConfig.SightDistance)

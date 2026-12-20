@@ -9,13 +9,25 @@
 #include "GroupPurposeMgr.h"
 #include "ObjectAccessor.h"
 #include "PlayerbotAIConfig.h"
+#include "PlayerbotOperations.h"
 #include "PlayerbotSecurity.h"
 #include "PlayerbotTextMgr.h"
+#include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
+#include "ThreadCheck.h"
 #include "WorldPacket.h"
 
 bool AcceptInvitationAction::Execute(Event /*event*/)
 {
+    // From a map thread the bot is a member a world update later; the invite itself may still be queued (LfgAction)
+    return PlayerbotWorldThreadProcessor::instance().RunNowOrQueue(
+        std::make_unique<GroupAcceptOperation>(bot->GetGUID(), summon));
+}
+
+bool AcceptInvitationAction::Accept()
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("AcceptInvitationAction::Accept");
+
     Group* grp = bot->GetGroupInvite();
     if (!grp)
         return false;

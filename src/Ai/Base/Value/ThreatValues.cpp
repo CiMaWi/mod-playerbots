@@ -7,6 +7,7 @@
 #include "ThreatValues.h"
 
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "ThreatManager.h"
 #include "ThreatRules.h"
 
@@ -81,8 +82,8 @@ bool AbleTankValue::Calculate()
 
 bool ThreatAbleTank(Player* bot, Player* member)
 {
-    return member && member != bot && member->IsAlive() && member->IsInWorld() && member->GetMap() == bot->GetMap() &&
-           member->IsInCombat() && PlayerbotAI::IsTank(member);
+    return member && member != bot && ReachRule::InReach(bot, member) && member->IsAlive() && member->IsInCombat() &&
+           PlayerbotAI::IsTank(member);
 }
 
 bool ThreatFleeing(Unit* enemy)

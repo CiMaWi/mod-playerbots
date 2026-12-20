@@ -5,7 +5,9 @@
  */
 
 #include "AttackerCountValues.h"
+
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "SharedDefines.h"
 
 uint8 MyAttackerCountValue::Calculate() { return bot->getAttackers().size(); }
@@ -57,21 +59,23 @@ uint8 BalancePercentValue::Calculate()
 
     if (Group* group = bot->GetGroup())
     {
-        Group::MemberSlotList const& groupSlot = group->GetMemberSlots();
-        for (Group::member_citerator itr = groupSlot.begin(); itr != groupSlot.end(); itr++)
+        std::vector<Player*> const members = ReachRule::MembersInReach(bot);
+        for (Player* player : members)
         {
-            Player* player = ObjectAccessor::FindPlayer(itr->guid);
-            if (!player || !player->IsAlive())
+            if (!player->IsAlive())
                 continue;
 
             playerLevel += player->GetLevel();
         }
-        uint32 memberCount = group->GetMembersCount();
-        playerLevel /= memberCount;
-        if (memberCount <= 10)
-            playerLevel *= memberCount;
-        else
-            playerLevel *= 10;
+        uint32 memberCount = members.size();
+        if (memberCount)  // none: the bot is not in the world
+        {
+            playerLevel /= memberCount;
+            if (memberCount <= 10)
+                playerLevel *= memberCount;
+            else
+                playerLevel *= 10;
+        }
     }
     GuidVector v = context->GetValue<GuidVector>("attackers")->Get();
     for (ObjectGuid const guid : v)

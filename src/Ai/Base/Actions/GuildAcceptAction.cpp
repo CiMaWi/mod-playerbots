@@ -6,9 +6,10 @@
 
 #include "GuildAcceptAction.h"
 #include "Event.h"
-#include "GuildPackets.h"
+#include "PlayerbotOperations.h"
 #include "PlayerbotSecurity.h"
 #include "PlayerbotTextMgr.h"
+#include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
 
 bool GuildAcceptAction::Execute(Event event)
@@ -46,16 +47,10 @@ bool GuildAcceptAction::Execute(Event event)
         accept = false;
     }
 
-    if (accept)
-    {
-        WorldPackets::Guild::AcceptGuildInvite data = WorldPacket(CMSG_GUILD_ACCEPT);
-        bot->GetSession()->HandleGuildAcceptOpcode(data);
-    }
-    else
-    {
-        WorldPackets::Guild::GuildDeclineInvitation data = WorldPacket(CMSG_GUILD_DECLINE);
-        bot->GetSession()->HandleGuildDeclineOpcode(data);
-    }
+    // Joining changes the guild's member list: the world thread handles it (map chunks MC34b)
+    WorldPacket answer(accept ? CMSG_GUILD_ACCEPT : CMSG_GUILD_DECLINE);
+    PlayerbotWorldThreadProcessor::instance().RunNowOrQueue(
+        std::make_unique<BotPacketOperation>(bot->GetGUID(), std::move(answer)));
 
     return true;
 }

@@ -7,16 +7,18 @@
 #include "RandomBotUpdateAction.h"
 #include "Event.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 
 bool RandomBotUpdateAction::Execute(Event /*event*/)
 {
     if (!sRandomPlayerbotMgr.IsRandomBot(bot))
         return false;
 
-    if (bot->GetGroup() && botAI->GetGroupLeader())
+    Player* const groupLeader = ReachRule::GroupLeaderAnyReach(botAI);
+    if (bot->GetGroup() && groupLeader)
     {
-        PlayerbotAI* groupLeaderBotAI = GET_PLAYERBOT_AI(botAI->GetGroupLeader());
-        if (!groupLeaderBotAI || IsSelfBot(botAI->GetGroupLeader()))
+        PlayerbotAI* groupLeaderBotAI = GET_PLAYERBOT_AI(groupLeader);
+        if (!groupLeaderBotAI || IsSelfBot(groupLeader))
             return true;
     }
 
