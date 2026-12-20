@@ -142,15 +142,15 @@ void AutoMaintenanceOnLevelupAction::LearnSpells(std::ostringstream* out)
 void AutoMaintenanceOnLevelupAction::LearnTrainerSpells(std::ostringstream* /*out*/)
 {
     PlayerbotFactory factory(bot, bot->GetLevel());
-    bool const keepsPossessions = BotKind::KeepsPossessions(bot);
+    bool const persistentBot = BotKind::IsPersistentBot(bot);
     // InitSkills ends with the professions, which hand themselves out (kind Profession, one row)
-    if (!Upkeep::HandOut(bot, UpkeepKind::WeaponSkill, keepsPossessions, SOURCE_LEVELUP,
+    if (!Upkeep::HandOut(bot, UpkeepKind::WeaponSkill, persistentBot, SOURCE_LEVELUP,
                          [&factory] { factory.InitSkills(); }))
         factory.InitProfessionSkills(SOURCE_LEVELUP);
     Upkeep::HandOut(
-        bot, UpkeepKind::TrainerSpell, keepsPossessions, SOURCE_LEVELUP, [&factory] { factory.InitClassSpells(); },
+        bot, UpkeepKind::TrainerSpell, persistentBot, SOURCE_LEVELUP, [&factory] { factory.InitClassSpells(); },
         [&factory] { factory.InitAvailableSpells(); });
-    Upkeep::HandOut(bot, UpkeepKind::Pet, keepsPossessions, SOURCE_LEVELUP, [&factory] { factory.InitPet(); });
+    Upkeep::HandOut(bot, UpkeepKind::Pet, persistentBot, SOURCE_LEVELUP, [&factory] { factory.InitPet(); });
 }
 
 std::string const AutoMaintenanceOnLevelupAction::FormatSpell(SpellInfo const* sInfo)
@@ -173,32 +173,33 @@ void AutoMaintenanceOnLevelupAction::AutoUpgradeEquip()
 
     PlayerbotFactory factory(bot, bot->GetLevel());
     bool const keepsPossessions = BotKind::KeepsPossessions(bot);
+    bool const persistentBot = BotKind::IsPersistentBot(bot);
     bool had = keepsPossessions && HasHearthstone(bot);
 
     // The cleanup clears the way for the restock below: a bot not granted it keeps what it bought (the five
     // consumable kinds are honest together, UpkeepRules.h)
-    if (Upkeep::Granted(bot, UpkeepKind::Consumable, keepsPossessions))
+    if (Upkeep::Granted(bot, UpkeepKind::Consumable, persistentBot))
     {
         factory.CleanupConsumables();
         NoteHearthstoneLoss(bot, had, "cleanup consumables");
     }
 
-    Upkeep::HandOut(bot, UpkeepKind::Ammo, keepsPossessions, SOURCE_LEVELUP, [&factory] { factory.InitAmmo(); });
-    Upkeep::HandOut(bot, UpkeepKind::Reagent, keepsPossessions, SOURCE_LEVELUP, [&factory] { factory.InitReagents(); });
-    Upkeep::HandOut(bot, UpkeepKind::Food, keepsPossessions, SOURCE_LEVELUP, [&factory] { factory.InitFood(); });
+    Upkeep::HandOut(bot, UpkeepKind::Ammo, persistentBot, SOURCE_LEVELUP, [&factory] { factory.InitAmmo(); });
+    Upkeep::HandOut(bot, UpkeepKind::Reagent, persistentBot, SOURCE_LEVELUP, [&factory] { factory.InitReagents(); });
+    Upkeep::HandOut(bot, UpkeepKind::Food, persistentBot, SOURCE_LEVELUP, [&factory] { factory.InitFood(); });
     auto const consumables = [&factory] { factory.InitConsumables(); };
     auto const potions = [&factory] { factory.InitPotions(); };
     if (bot->getClass() == CLASS_ROGUE)  // a rogue's consumables are its poisons
     {
-        Upkeep::HandOut(bot, UpkeepKind::Poison, keepsPossessions, SOURCE_LEVELUP, consumables);
-        Upkeep::HandOut(bot, UpkeepKind::Consumable, keepsPossessions, SOURCE_LEVELUP, potions);
+        Upkeep::HandOut(bot, UpkeepKind::Poison, persistentBot, SOURCE_LEVELUP, consumables);
+        Upkeep::HandOut(bot, UpkeepKind::Consumable, persistentBot, SOURCE_LEVELUP, potions);
     }
     else
-        Upkeep::HandOut(bot, UpkeepKind::Consumable, keepsPossessions, SOURCE_LEVELUP, consumables, potions);
+        Upkeep::HandOut(bot, UpkeepKind::Consumable, persistentBot, SOURCE_LEVELUP, consumables, potions);
     NoteHearthstoneLoss(bot, had, "restock");
 
     // A persistent bot's gear comes from the world: the factory only creates it
-    if (sPlayerbotAIConfig.AutoUpgradeEquip && Upkeep::Granted(keepsPossessions))
+    if (sPlayerbotAIConfig.AutoUpgradeEquip && Upkeep::Granted(persistentBot))
     {
         factory.InitEquipment(true);
         NoteHearthstoneLoss(bot, had, "equipment");

@@ -12,9 +12,9 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 
-bool Upkeep::Granted(Player* bot, UpkeepKind kind) { return Granted(bot, kind, BotKind::KeepsPossessions(bot)); }
+bool Upkeep::Granted(Player* bot, UpkeepKind kind) { return Granted(bot, kind, BotKind::IsPersistentBot(bot)); }
 
-bool Upkeep::Granted(Player* /*bot*/, UpkeepKind /*kind*/, bool keepsPossessions) { return Granted(keepsPossessions); }
+bool Upkeep::Granted(Player* /*bot*/, UpkeepKind /*kind*/, bool persistentBot) { return Granted(persistentBot); }
 
 void Upkeep::Note(Player* bot, UpkeepKind kind, char const* source, uint32 id, int64 amount)
 {

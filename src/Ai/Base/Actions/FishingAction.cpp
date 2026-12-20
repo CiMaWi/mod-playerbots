@@ -388,7 +388,7 @@ bool EquipFishingPoleAction::isUseful()
 
     // A pole is a handout of the kind Profession: a persistent bot buys one (professions WR5)
     if (sRandomPlayerbotMgr.IsRandomBot(bot))
-        return Upkeep::HandOut(bot, UpkeepKind::Profession, BotKind::KeepsPossessions(bot), "fishing_pole",
+        return Upkeep::HandOut(bot, UpkeepKind::Profession, BotKind::IsPersistentBot(bot), "fishing_pole",
                                [this] { bot->StoreNewItemInBestSlots(FISHING_POLE, 1); });
 
     Player* master = botAI->GetMaster();

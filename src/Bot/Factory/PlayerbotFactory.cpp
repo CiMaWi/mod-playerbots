@@ -3847,7 +3847,7 @@ void PlayerbotFactory::UpdateTradeSkills()
 void PlayerbotFactory::InitProfessionSkills(char const* source)
 {
     Upkeep::HandOut(
-        bot, UpkeepKind::Profession, BotKind::KeepsPossessions(bot), source, [this] { InitTradeSkills(); },
+        bot, UpkeepKind::Profession, BotKind::IsPersistentBot(bot), source, [this] { InitTradeSkills(); },
         [this] { InitInventorySkill(); });
 }
 
