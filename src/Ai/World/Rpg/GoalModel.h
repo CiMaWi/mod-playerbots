@@ -106,6 +106,14 @@ constexpr char const* SICK_REASON = "sick";  // a sick bot rests; the sick gate 
 // NR3 (NR.4, NQ.6): a sick bot with no errand in reach, one wanted and its hearthstone ready:
 // it uses the stone, then runs its errand at the inn (the errand option's place is the bind)
 constexpr char const* SICK_HEARTH_REASON = "sick_hearth";
+// Planner-4 PW1 (PW.1): a bot at the no-option bound (GoalApply::AtBound) goes home by its hearthstone, a forced errand
+// to its bind (AddBoundHearthErrand), cast as the sick bot's stone is (StartSickHearth, GoalApply::PlannedEnd)
+constexpr char const* BOUND_HEARTH_REASON = "bound_hearth";
+// The stone's errands (sick_hearth, bound_hearth): the cast, then a rest that ends at the bind
+inline bool HearthErrandReason(std::string_view reason)
+{
+    return reason == SICK_HEARTH_REASON || reason == BOUND_HEARTH_REASON;
+}
 // NR14 (NR.14): an errand to a stop of its own (OwnStop), named by the stop it starts with
 constexpr char const* TRAINING_REASON = "training";
 constexpr char const* RIDING_REASON = "riding";
@@ -737,6 +745,7 @@ struct Situation
     std::uint32_t gatherUnarmed{0};      // creature stops a bot without a weapon was not offered (WPC10)
     bool questsHeld{false};              // a test's noquest (TestConstraints): no quest goal is offered
     bool fightsHeld{false};              // a test's nofight (TestConstraints): no creature stop is offered
+    bool bound{false};  // planner-4 PW1: at or past the no-option bound (GoalApply::AtBound): the stone home is offered
     // The questing test's setting (questing WQ37, WQ.50 item 5), copied from the config on the map thread: only the
     // options that serve levelling are kept (GoalBuilder::Add)
     bool questingOnly{false};
@@ -1408,6 +1417,23 @@ inline std::string_view SickStoneWord(Snapshot const& bot, Weights const& weight
     return SICK_STONE_OFFERED;
 }
 
+// Planner-4 PW1 (PW.1): what the hearthstone gives a bot at the no-option bound: no stone, on cooldown (the bot rests
+// until it is ready, GoalApply::BoundMoves), at home (it stands at its bind, where the stone takes it nowhere) or
+// offered. Nothing need be due: the trip home is the way out of a place where the plan ranks nothing
+constexpr float BOUND_HOME_YARDS = 50.0f;
+inline std::string_view BoundStoneWord(Snapshot const& bot)
+{
+    if (!bot.hasHearthstone)
+        return "no_stone";
+    if (bot.hearthCooldownMs)
+        return "cooling";
+    float const dx = bot.position.x - bot.hearth.x;
+    float const dy = bot.position.y - bot.hearth.y;
+    if (bot.position.map == bot.hearth.map && dx * dx + dy * dy <= BOUND_HOME_YARDS * BOUND_HOME_YARDS)
+        return "at_home";
+    return SICK_STONE_OFFERED;
+}
+
 // The bot's own slot rates (CurrentRates, as the errand trip's) or, while its caller set none, its band's: the one e
 // the model's copper weight and its errands read
 inline WorldTravel::SlotRates BagRates(Bags const& bags, std::uint32_t band)
@@ -1461,6 +1487,7 @@ public:
         AddWaters();
         ChooseStrength();
         AddErrand();
+        AddBoundHearthErrand();
         AddStrengthBuy();
         AddStrengthEarn();
         ChooseSession();
@@ -1621,10 +1648,12 @@ private:
 
     // Groups-guilds WS18f (WS.65, WS.66): the options that are the group's to decide while the bot is in a questing
     // group: every errand (the craft station and the pet too) and bag buy, a grind, a zone move and its own far route.
-    // The group's far stop arrives as the member's near share and stays. A sick bot keeps the sick gate's options
+    // The group's far stop arrives as the member's near share and stays. A sick bot keeps the sick gate's options.
+    // Planner-4 PW1 (PW.1, PW.8): the stone home at the no-option bound is the member's own
     bool LeftToGroup(Option const& option) const
     {
-        if (!_bot.purpose || _bot.purposeKind != PURPOSE_KIND_QUESTING || Sick())
+        if (!_bot.purpose || _bot.purposeKind != PURPOSE_KIND_QUESTING || Sick() ||
+            option.reason == BOUND_HEARTH_REASON)
             return false;
         switch (option.kind)
         {
@@ -1667,7 +1696,8 @@ private:
                 return true;
             case GoalKind::Errand:
                 return option.reason == "bags_full" || option.reason == "bags_full_vendor_near" ||
-                       option.reason == "repair" || option.reason == STOCK_REASON || OwnStopReason(option.reason);
+                       option.reason == "repair" || option.reason == STOCK_REASON || OwnStopReason(option.reason) ||
+                       option.reason == BOUND_HEARTH_REASON;
             default:
                 return false;
         }
@@ -2359,6 +2389,26 @@ private:
         option.expected = BagsSaved(rates) * _model.need.exchange;
         option.level = level;
         option.reason = SICK_HEARTH_REASON;
+        option.peaceful = true;
+        option.safeStops = true;
+        Add(std::move(option), {});
+    }
+
+    // Planner-4 PW1 (PW.1): at the no-option bound the bot goes home by its stone, a forced errand to its bind (the
+    // inn's quest givers, a place the route search knows), worth the band's rate over its minutes (a value without a
+    // provider) and left to no group (LeftToGroup). Not while the stone cools or the bot stands at its bind
+    // (BoundStoneWord). Its cast and rest are the sick hearth's
+    void AddBoundHearthErrand()
+    {
+        if (!_situation.bound || BoundStoneWord(_bot) != SICK_STONE_OFFERED)
+            return;
+        Option option;
+        option.kind = GoalKind::Errand;
+        option.place = _bot.hearth;
+        option.minutes = HEARTH_CAST_MINUTES + VISIT_MINUTES;
+        option.expected = BandRate() * option.minutes;
+        option.forced = true;
+        option.reason = BOUND_HEARTH_REASON;
         option.peaceful = true;
         option.safeStops = true;
         Add(std::move(option), {});

@@ -3252,9 +3252,467 @@ void QuestingMember()
           "questing member: with nothing but a grind spot it has no option and its fallback list holds no grind");
 }
 
+// Planner-4 PW1 (PW.1, PW.8): the bound takes the bot home. A plan that ranks nothing, or whose best option is refused
+// or stalled at its start, counts toward the no-option bound; at and after it the goal model offers the stone home, a
+// forced errand left to no group, while the stone is held and ready and the bot stands away from its bind; a cooling
+// stone keeps rest in the fallback list; a started option resets the count; a refused start names its path. The
+// rule's copy (HomeRule) makes the header's decisions over every input, and a search over random answer sequences
+// holds the invariant: past the bound every plan starts an option or offers the stone home, or the stone cannot take
+// the bot home (cooling: it rests; none; at home)
+enum class Stone : std::uint8_t
+{
+    Ready,
+    Cooling,
+    None,
+    Count
+};
+
+// A copy of the rule to mutate (mutants a to h); with every switch on it makes the header's decisions (checked)
+struct HomeRule
+{
+    bool countsCannot{true};     // false, mutant a: a refused start is not counted
+    bool countsStalled{true};    // false, mutant b: a stalled start is not counted
+    bool resets{true};           // false, mutant c: a started option does not reset the count
+    bool passesGroup{true};      // false, mutant d: LeftToGroup drops a questing member's stone home
+    bool honoursCooldown{true};  // false, mutant e: the stone home is offered while it cools
+    bool freeOfNeeds{true};      // false, mutant f: the stone home needs a due repair or bags (the sick stone's word)
+    bool onlyAtBound{true};      // false, mutant g: the stone home is offered below the bound
+    bool namesPath{true};        // false, mutant h: a refused start's word is plain refused
+
+    Fallback Count(std::uint8_t& run, Fallback reason) const
+    {
+        bool const counts = reason == Fallback::NoOption || (countsCannot && reason == Fallback::CannotStart) ||
+                            (countsStalled && reason == Fallback::Stalled);
+        if (!counts)
+            return reason;
+        if (run < NO_OPTION_BOUND)
+            ++run;
+        return run >= NO_OPTION_BOUND ? Fallback::NoOptionStuck : reason;
+    }
+
+    void Start(std::uint8_t& run) const
+    {
+        if (resets)
+            run = 0;
+    }
+
+    bool Offered(bool bound, Stone stone, bool grouped, bool due, bool home) const
+    {
+        if (onlyAtBound && !bound)
+            return false;
+        if (stone == Stone::None || (honoursCooldown && stone == Stone::Cooling) || home)
+            return false;
+        if (!freeOfNeeds && !due)
+            return false;
+        return passesGroup || !grouped;
+    }
+
+    std::string Word(StartResult result, Goals::GoalKind kind, Refusal path) const
+    {
+        if (!namesPath && kind != Goals::GoalKind::None && result == StartResult::Refused)
+            return "refused";
+        return NotStartedWord(result, kind, path);
+    }
+};
+
+struct HomeSearch
+{
+    std::size_t steps{0};
+    std::size_t boundPlans{0};  // plans asked at or past the bound
+    std::size_t offers{0};
+    std::size_t homeStarts{0};
+    std::size_t coolingRests{0};  // fallback answers past the bound whose list kept rest for the cooling stone
+    std::size_t counterexamples{0};
+};
+
+// `sequences` random answer sequences of `length` answers (seeded LCG): each sequence a bot alone or grouped, with or
+// without a due repair, away from or at its bind, its stone ready, cooling or none (cooling turns ready at random, any
+// state may change); each answer one of WN4's eleven idle kinds, the plan's content the rule's (the stone home first
+// when offered, its start refused one time in five)
+HomeSearch SearchHome(HomeRule const& rule, std::uint32_t seed, std::size_t sequences, std::size_t length)
+{
+    enum class Applied : std::uint8_t
+    {
+        Started,
+        Interlude,
+        NoOptions,
+        CannotStart,
+        Stalled
+    };
+    struct Kind
+    {
+        IdleInput in;
+        Applied applied{Applied::NoOptions};
+    };
+    auto const kindOf =
+        [](bool fresh, bool coming, std::uint32_t wait, bool rejected, bool failed, bool ready, Applied applied)
+    {
+        Kind kind;
+        kind.in.ready = ready;
+        kind.in.freshPlan = fresh;
+        kind.in.jobComing = coming;
+        kind.in.idleForMs = wait;
+        kind.in.lastRejected = rejected;
+        kind.in.lastFailed = failed;
+        kind.applied = applied;
+        return kind;
+    };
+    std::vector<Kind> const kinds = {kindOf(false, false, 0, false, false, true, Applied::NoOptions),
+                                     kindOf(true, false, 0, false, false, true, Applied::NoOptions),
+                                     kindOf(false, true, 0, false, false, true, Applied::NoOptions),
+                                     kindOf(false, true, PLAN_WAIT_MS, false, false, true, Applied::NoOptions),
+                                     kindOf(false, false, 0, true, false, true, Applied::NoOptions),
+                                     kindOf(false, false, 0, false, true, true, Applied::NoOptions),
+                                     kindOf(false, false, 0, false, false, false, Applied::NoOptions),
+                                     kindOf(true, false, 0, false, false, true, Applied::CannotStart),
+                                     kindOf(true, false, 0, false, false, true, Applied::Stalled),
+                                     kindOf(true, false, 0, false, false, true, Applied::Started),
+                                     kindOf(true, false, 0, false, false, true, Applied::Interlude)};
+    std::uint32_t state = seed;
+    auto const next = [&state]()
+    {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    HomeSearch got;
+    for (std::size_t sequence = 0; sequence < sequences; ++sequence)
+    {
+        bool const grouped = next() % 2 != 0;
+        bool const due = next() % 2 != 0;
+        bool const home = next() % 8 == 0;
+        Stone stone = static_cast<Stone>(next() % static_cast<std::uint32_t>(Stone::Count));
+        std::uint8_t run = static_cast<std::uint8_t>(next() % (NO_OPTION_BOUND + 1u));
+        std::uint8_t shadow = run;  // the count as the rule should keep it
+        bool bad = false;
+        for (std::size_t step = 0; step < length; ++step)
+        {
+            if (stone == Stone::Cooling && next() % 3 == 0)
+                stone = Stone::Ready;
+            else if (next() % 10 == 0)
+                stone = static_cast<Stone>(next() % static_cast<std::uint32_t>(Stone::Count));
+            Kind const& kind = kinds[next() % kinds.size()];
+            ++got.steps;
+            std::uint8_t const before = shadow;
+            IdleDecision const decision = DecideIdle(kind.in);
+            if (decision.action == IdleAction::Wait)
+            {
+                bad = bad || run != shadow;
+                continue;
+            }
+            bool started = false;
+            Fallback reason = decision.reason;
+            if (decision.action == IdleAction::Apply)
+            {
+                bool const bound = run >= NO_OPTION_BOUND;  // AtBound, copied into the plan's situation
+                bool const offered = rule.Offered(bound, stone, grouped, due, home);
+                got.boundPlans += before >= NO_OPTION_BOUND;
+                got.offers += offered;
+                // the plan the invariant asks for: past the bound the stone home whenever it can take the bot there
+                bool const homeWay = stone == Stone::Ready && !home;
+                bad = bad || (before >= NO_OPTION_BOUND && homeWay && !offered);  // d, f (a, b through the count)
+                bad = bad || (before < NO_OPTION_BOUND && offered);               // g
+                bad = bad || (stone == Stone::Cooling && offered);                // e
+                if (offered)
+                {
+                    bool const refused = next() % 5 == 0;  // a fight, the air: the stone's gates (refused_stone)
+                    started = !refused;
+                    got.homeStarts += started;
+                    reason = started ? Fallback::None : NotStartedReason(1, false);
+                    bad = bad || (refused && rule.Word(StartResult::Refused, Goals::GoalKind::Errand, Refusal::Stone) !=
+                                                 "refused_stone");  // h
+                }
+                else if (kind.applied == Applied::Started || kind.applied == Applied::Interlude)
+                    started = true;
+                else
+                    reason = kind.applied == Applied::NoOptions ? NotStartedReason(0, false)
+                                                                : NotStartedReason(3, kind.applied == Applied::Stalled);
+            }
+            if (started)
+            {
+                rule.Start(run);
+                shadow = 0;
+            }
+            else
+            {
+                Fallback const answer = rule.Count(run, reason);
+                if (Unstarted(reason))
+                    shadow = static_cast<std::uint8_t>(std::min<std::uint32_t>(shadow + 1u, NO_OPTION_BOUND));
+                // past the bound the fallback rests while the stone cools, else walks on (WN4)
+                bool const stuck = shadow >= NO_OPTION_BOUND && Unstarted(reason);
+                bool const moves = BoundMoves(answer, stone == Stone::Cooling);
+                std::vector<std::uint32_t> const list = IdleList(true, moves);
+                bool const rests = std::find(list.begin(), list.end(), StatusEnd::STATUS_REST) != list.end();
+                bad = bad || (stuck && answer != Fallback::NoOptionStuck) ||
+                      (stuck && rests != (stone == Stone::Cooling));
+                got.coolingRests += stuck && rests;
+            }
+            bad = bad || run != shadow;  // a, b, c
+        }
+        got.counterexamples += bad;
+    }
+    return got;
+}
+
+void NoOptionHome()
+{
+    namespace H = Planner::GoalHarness;
+    using namespace Goals;
+    // A bot with nothing to do where it stands (no route, spot or node), a repairer 300 yd away; its bind 600 yd off
+    auto const homeBot = [](Stone stone, bool grouped, bool due, bool home)
+    {
+        Snapshot bot = H::Bot(10, 300);
+        bot.hearth = bot.position;
+        if (!home)
+            bot.hearth.x += 600.0f;
+        bot.hasHearthstone = stone != Stone::None;
+        bot.hearthCooldownMs = stone == Stone::Cooling ? 600000 : 0;
+        if (due)
+        {
+            bot.brokenItems = 1;
+            bot.lowestDurabilityPercent = 0;
+            bot.repairCheapest = 40;
+        }
+        if (grouped)
+        {
+            bot.purpose = true;
+            bot.purposeKind = PURPOSE_KIND_QUESTING;
+            bot.purposeState = PURPOSE_READY;
+        }
+        return bot;
+    };
+    auto const situationAt = [](bool bound)
+    {
+        Situation situation = H::Base();
+        situation.bags.repairer = {78, WorldTravel::WalkMinutes(300.0f, 7.0f), true};
+        situation.bound = bound;
+        return situation;
+    };
+    auto const homeOption = [](Ranked const& ranked) -> Option const*
+    {
+        auto const found = std::find_if(ranked.options.begin(), ranked.options.end(),
+                                        [](Option const& option) { return option.reason == BOUND_HEARTH_REASON; });
+        return found == ranked.options.end() ? nullptr : &*found;
+    };
+    auto const leadsHome = [&homeOption](Ranked const& ranked, Snapshot const& bot)
+    {
+        Option const* option = homeOption(ranked);
+        return option && option == &ranked.options.front() && option->kind == GoalKind::Errand && option->forced &&
+               option->place.x == bot.hearth.x && option->place.y == bot.hearth.y && option->peaceful &&
+               option->safeStops;
+    };
+
+    // 1: five no-option answers, then the plan offers the stone home first; its start resets the count
+    {
+        BotGoals goals;
+        Fallback answers[NO_OPTION_BOUND] = {};
+        for (Fallback& answer : answers)
+            answer = BoundNoOption(goals, Fallback::NoOption);
+        Snapshot const bot = homeBot(Stone::Ready, false, false, false);
+        Ranked const before = H::Rank(bot, situationAt(false));
+        Ranked const atBound = H::Rank(bot, situationAt(AtBound(goals)));
+        StartResult const started =
+            StartActive(goals, GoalKind::Errand, Executor::Errand, {7, 1, 0, false}, [] { return true; });
+        Ranked const after = H::Rank(bot, situationAt(AtBound(goals)));
+        Check(answers[NO_OPTION_BOUND - 2] == Fallback::NoOption &&
+                  answers[NO_OPTION_BOUND - 1] == Fallback::NoOptionStuck && before.options.empty() &&
+                  leadsHome(atBound, bot) && started == StartResult::Started && goals.noOptionRun == 0 &&
+                  !homeOption(after),
+              "PW1: five no-option answers, then the plan's first option is the forced stone home to the bind; its "
+              "start resets the count and the next plan offers it no more");
+    }
+    // 2: refused and stalled answers count; late, failed, rejected and not ready neither count nor reset
+    {
+        BotGoals goals;
+        Fallback const fourth[] = {Fallback::CannotStart, Fallback::Stalled, Fallback::NoOption, Fallback::CannotStart};
+        bool belowOwnWord = true;
+        for (Fallback const reason : fourth)
+        {
+            belowOwnWord = belowOwnWord && BoundNoOption(goals, reason) == reason;
+            for (Fallback const other : {Fallback::Late, Fallback::Failed, Fallback::Rejected, Fallback::NotReady})
+                belowOwnWord = belowOwnWord && BoundNoOption(goals, other) == other;
+        }
+        std::uint8_t const four = goals.noOptionRun;
+        Fallback const fifth = BoundNoOption(goals, Fallback::Stalled);
+        Check(belowOwnWord && four == NO_OPTION_BOUND - 1 && fifth == Fallback::NoOptionStuck && AtBound(goals),
+              "PW1: refused (cannot_start) and stalled answers count with no-option ones and keep their words below "
+              "the bound; the fifth is fallback_no_option_stuck; late, failed, rejected and not ready leave the count");
+    }
+    // 3: the stone cooling, then ready; none; at home; below the bound; a grouped member; the questing test
+    {
+        Snapshot const cooling = homeBot(Stone::Cooling, false, false, false);
+        Snapshot const ready = homeBot(Stone::Ready, false, false, false);
+        Ranked const cooled = H::Rank(cooling, situationAt(true));
+        Ranked const readyNow = H::Rank(ready, situationAt(true));
+        std::vector<std::uint32_t> const coolList = IdleList(true, BoundMoves(Fallback::NoOptionStuck, true));
+        std::vector<std::uint32_t> const readyList = IdleList(true, BoundMoves(Fallback::NoOptionStuck, false));
+        Check(cooled.options.empty() && BoundStoneWord(cooling) == "cooling" &&
+                  std::find(coolList.begin(), coolList.end(), StatusEnd::STATUS_REST) != coolList.end() &&
+                  std::find(readyList.begin(), readyList.end(), StatusEnd::STATUS_REST) == readyList.end() &&
+                  leadsHome(readyNow, ready),
+              "PW1: past the bound a cooling stone gives no option and the fallback keeps rest; once ready the stone "
+              "home is offered (mutant e: offered while it cools)");
+        Snapshot const none = homeBot(Stone::None, false, false, false);
+        Snapshot const atHome = homeBot(Stone::Ready, false, false, true);
+        Check(!homeOption(H::Rank(none, situationAt(true))) && !homeOption(H::Rank(atHome, situationAt(true))) &&
+                  BoundStoneWord(none) == "no_stone" && BoundStoneWord(atHome) == "at_home" &&
+                  BoundStoneWord(ready) == SICK_STONE_OFFERED &&
+                  SickStoneWord(ready, FromTraits(ready)) == "nothing_due",
+              "PW1: no stone, or a bot at its bind, gets no stone home; one with nothing due gets it (mutant f: the "
+              "sick stone's nothing_due)");
+        Check(!homeOption(H::Rank(ready, situationAt(false))),
+              "PW1: below the bound no stone home (mutant g: offered below the bound)");
+        Snapshot const member = homeBot(Stone::Ready, true, true, false);
+        Snapshot const lone = homeBot(Stone::Ready, false, true, false);
+        Ranked const grouped = H::Rank(member, situationAt(true));
+        Ranked const alone = H::Rank(lone, situationAt(true));
+        bool const repairAlone = std::any_of(alone.options.begin(), alone.options.end(), [](Option const& option)
+                                             { return option.kind == GoalKind::Errand && option.reason == "repair"; });
+        bool const repairDropped = std::any_of(grouped.dropped.begin(), grouped.dropped.end(), [](auto const& drop)
+                                               { return std::string(drop.reason) == QUESTING_GROUP_REASON; });
+        Check(leadsHome(grouped, member) && leadsHome(alone, lone) && repairAlone && repairDropped,
+              "PW1: a questing member is offered the stone home first while its repair errand stays the group's "
+              "(mutant d: LeftToGroup drops it)");
+        Situation questing = situationAt(true);
+        questing.questingOnly = true;
+        Check(leadsHome(H::Rank(ready, questing), ready),
+              "PW1: the questing test's setting keeps the stone home (it serves levelling: the inn's quest givers)");
+    }
+    // 4: the stone home's cast ends at the bind for a bot without sickness; a refused cast is no miss
+    {
+        Active hearth;
+        hearth.kind = GoalKind::Errand;
+        hearth.source = Source::Planner;
+        hearth.reason = BOUND_HEARTH_REASON;
+        hearth.minutes = 1.0f;
+        hearth.startedMs = 1000;
+        PlannedFacts cast;
+        cast.status = StatusEnd::STATUS_REST;
+        cast.owns = true;
+        cast.nowMs = 1000 + 30000;
+        PlannedFacts atBind = cast;
+        atBind.atBind = true;
+        PlannedAnswer const casting = PlannedEnd(hearth, cast);
+        PlannedAnswer const arrived = PlannedEnd(hearth, atBind);
+        BotGoals goals;
+        NoteRefused(goals, hearth, 10, 1000);
+        Active repair = hearth;
+        repair.reason = "repair";
+        BotGoals missed;
+        NoteRefused(missed, repair, 10, 1000);
+        Check(casting.planned && !casting.ends && arrived.ends && arrived.outcome == StatusEnd::Outcome::Arrived &&
+                  std::string(arrived.word) == "hearth_bind" && !MissedWaits(goals, hearth, 10, 2000, 0) &&
+                  MissedWaits(missed, repair, 10, 2000, 0) && HearthErrandReason(BOUND_HEARTH_REASON) &&
+                  HearthErrandReason(SICK_HEARTH_REASON) && !HearthErrandReason("repair"),
+              "PW1: the stone home's rest ends at the bind without sickness (hearth_bind); a refused cast is no miss, "
+              "the next plan offers it again");
+    }
+    // 5: a refused start names its path, one word per path; the other results keep their words
+    {
+        HomeRule const rule;
+        bool distinct = true;
+        std::vector<std::string> words;
+        for (std::uint8_t path = 0; path < static_cast<std::uint8_t>(Refusal::Count); ++path)
+        {
+            std::string const word = rule.Word(StartResult::Refused, GoalKind::Quest, static_cast<Refusal>(path));
+            distinct = distinct && word.rfind("refused_", 0) == 0 &&
+                       std::find(words.begin(), words.end(), word) == words.end();
+            words.push_back(word);
+        }
+        Check(
+            distinct &&
+                std::string(NotStartedWord(StartResult::Refused, GoalKind::Errand, Refusal::Stone)) ==
+                    "refused_stone" &&
+                std::string(NotStartedWord(StartResult::Refused, GoalKind::None, Refusal::Stone)) == "no_option" &&
+                std::string(NotStartedWord(StartResult::Stalled, GoalKind::Quest, Refusal::RouteOrder)) == "stalled" &&
+                std::string(NotStartedWord(StartResult::NotYet, GoalKind::Errand, Refusal::Start)) == "not_yet",
+            "PW1: each refusal path has its own refused_ word (the stone's refused_stone); no_option, stalled and "
+            "not_yet keep theirs");
+        HomeRule plain;
+        plain.namesPath = false;
+        Check(plain.Word(StartResult::Refused, GoalKind::Quest, Refusal::RouteOrder) == "refused",
+              "PW1 mutant h: the plain word names no path (the check above refuses it)");
+    }
+    // 6: the rule's copy makes the header's decisions: the count over every count and reason, the offer over every
+    // bound, stone, group, need and place, the word over every result, kind and path
+    HomeRule const rule;
+    {
+        std::size_t inputs = 0;
+        std::size_t differ = 0;
+        for (std::uint8_t start = 0; start <= NO_OPTION_BOUND; ++start)
+            for (std::uint8_t r = 0; r < static_cast<std::uint8_t>(Fallback::Count); ++r)
+            {
+                BotGoals goals;
+                goals.noOptionRun = start;
+                std::uint8_t run = start;
+                Fallback const real = BoundNoOption(goals, static_cast<Fallback>(r));
+                Fallback const copy = rule.Count(run, static_cast<Fallback>(r));
+                ++inputs;
+                differ += real != copy || goals.noOptionRun != run;
+            }
+        for (bool const bound : {false, true})
+            for (std::uint8_t s = 0; s < static_cast<std::uint8_t>(Stone::Count); ++s)
+                for (bool const grouped : {false, true})
+                    for (bool const due : {false, true})
+                        for (bool const home : {false, true})
+                        {
+                            Snapshot const bot = homeBot(static_cast<Stone>(s), grouped, due, home);
+                            Ranked const ranked = H::Rank(bot, situationAt(bound));
+                            bool const real = homeOption(ranked) != nullptr;
+                            ++inputs;
+                            differ += real != rule.Offered(bound, static_cast<Stone>(s), grouped, due, home) ||
+                                      (real && !leadsHome(ranked, bot));
+                        }
+        for (std::uint8_t result = 0; result <= static_cast<std::uint8_t>(StartResult::NotYet); ++result)
+            for (GoalKind const kind : {GoalKind::None, GoalKind::Errand, GoalKind::Quest})
+                for (std::uint8_t path = 0; path < static_cast<std::uint8_t>(Refusal::Count); ++path)
+                {
+                    ++inputs;
+                    differ += rule.Word(static_cast<StartResult>(result), kind, static_cast<Refusal>(path)) !=
+                              NotStartedWord(static_cast<StartResult>(result), kind, static_cast<Refusal>(path));
+                }
+        std::printf("info: PW1 rule copy: %zu inputs, %zu differ from the header\n", inputs, differ);
+        Check(differ == 0 && inputs == 6 * static_cast<std::size_t>(Fallback::Count) + 48 + 6 * 3 * 8,
+              "PW1: the rule's copy makes the header's count, offer and word decisions over every input");
+    }
+    // 7: the search over random answer sequences, then each mutant
+    constexpr std::uint32_t SEED = 20261220;
+    constexpr std::size_t SEQUENCES = 4000;
+    constexpr std::size_t LENGTH = 24;
+    HomeSearch const real = SearchHome(rule, SEED, SEQUENCES, LENGTH);
+    std::printf(
+        "info: PW1 search: %zu sequences, %zu answers, %zu plans at the bound, %zu offers, %zu starts home, "
+        "%zu cooling rests, %zu counterexamples\n",
+        SEQUENCES, real.steps, real.boundPlans, real.offers, real.homeStarts, real.coolingRests, real.counterexamples);
+    Check(real.counterexamples == 0 && real.boundPlans > 0 && real.homeStarts > 0 && real.coolingRests > 0,
+          "PW1 search: past the bound every plan starts an option or offers the stone home, or the stone cannot take "
+          "the bot home (cooling: the fallback rests); a started option resets the count; refused and stalled count");
+    struct Mutant
+    {
+        char const* name;
+        bool HomeRule::* off;
+    };
+    Mutant const mutants[] = {{"PW1 mutant a: a refused start is not counted", &HomeRule::countsCannot},
+                              {"PW1 mutant b: a stalled start is not counted", &HomeRule::countsStalled},
+                              {"PW1 mutant c: a started option does not reset the count", &HomeRule::resets},
+                              {"PW1 mutant d: LeftToGroup drops the member's stone home", &HomeRule::passesGroup},
+                              {"PW1 mutant e: the stone home is offered while it cools", &HomeRule::honoursCooldown},
+                              {"PW1 mutant f: the stone home needs a due repair or bags", &HomeRule::freeOfNeeds},
+                              {"PW1 mutant g: the stone home is offered below the bound", &HomeRule::onlyAtBound},
+                              {"PW1 mutant h: a refused start's word names no path", &HomeRule::namesPath}};
+    for (Mutant const& mutant : mutants)
+    {
+        HomeRule broken;
+        broken.*mutant.off = false;
+        HomeSearch const found = SearchHome(broken, SEED, SEQUENCES, LENGTH);
+        std::printf("info: %s: %zu counterexamples\n", mutant.name, found.counterexamples);
+        Check(found.counterexamples > 0, mutant.name);
+    }
+}
+
 int main()
 {
     QuestingMember();
+    NoOptionHome();
     SquareKeys();
     RouteRules();
     RouteSwitch();
@@ -3660,7 +4118,7 @@ int main()
                         bool ok = true;
                         if (got.action == IdleAction::Wait)  // 1: every wait ends
                             ok = ok && in.jobComing && wait < PLAN_WAIT_MS && after == start;
-                        if (got.reason == Fallback::NoOption)
+                        if (Unstarted(got.reason))  // planner-4 PW1: refused and stalled count with no-option ones
                             ok = ok && start + 1 < NO_OPTION_BOUND && after == start + 1;
                         else if (got.reason == Fallback::NoOptionStuck)
                             ok = ok && start + 1 >= NO_OPTION_BOUND && after == NO_OPTION_BOUND;
@@ -3675,8 +4133,8 @@ int main()
         std::printf("info: WN4 one answer: %zu states, %zu at the bound, %zu counterexamples\n", states, stuckSeen,
                     bad);
         Check(states == 2880 && bad == 0 && stuckSeen > 0,
-              "one answer from every idle state: no-option answers count to the bound and stay there, the bound's "
-              "answer is fallback_no_option_stuck, a start resets, nothing else counts");
+              "one answer from every idle state: no-option, refused and stalled answers count to the bound and stay "
+              "there, the bound's answer is fallback_no_option_stuck, a start resets, nothing else counts");
 
         // 2: every sequence of NO_OPTION_BOUND answers from every count. A bot that gets no work answers
         // fallback_no_option_stuck by its NO_OPTION_BOUND-th no-option answer at the latest, and from then on every
@@ -3730,7 +4188,7 @@ int main()
                     Kind const& kind = kinds[rest % kinds.size()];
                     rest /= kinds.size();
                     Answer const got = answer(goals, kind.in, kind.applied);
-                    bool const noOption = got.reason == Fallback::NoOption || got.reason == Fallback::NoOptionStuck;
+                    bool const noOption = Unstarted(got.reason) || got.reason == Fallback::NoOptionStuck;
                     if (got.started)
                     {
                         counted = 0;
@@ -3754,9 +4212,9 @@ int main()
                     sequences, static_cast<unsigned>(NO_OPTION_BOUND), static_cast<unsigned>(NO_OPTION_BOUND),
                     badSequences);
         Check(sequences == total * (NO_OPTION_BOUND + 1) && badSequences == 0,
-              "every sequence: the bound's word comes by the bound-th no-option answer in a row, stays until a goal "
-              "or an interlude starts; late, failed, rejected, not ready, cannot start and stalled neither count nor "
-              "reset");
+              "every sequence: the bound's word comes by the bound-th unstarted answer in a row (no option, cannot "
+              "start, stalled: planner-4 PW1), stays until a goal or an interlude starts; late, failed, rejected and "
+              "not ready neither count nor reset");
         BotGoals fromZero;
         Fallback last = Fallback::None;
         for (std::uint8_t i = 0; i < NO_OPTION_BOUND; ++i)

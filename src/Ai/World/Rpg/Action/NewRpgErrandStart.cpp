@@ -956,15 +956,20 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
 
 bool NewRpgStartErrandsAction::Execute(Event /*event*/) { return StartErrand(botAI, {}); }
 
-bool NewRpgInternal::StartSickHearth(PlayerbotAI* botAI, char const* word)
+bool NewRpgInternal::StartSickHearth(PlayerbotAI* botAI, char const* word, bool bound)
 {
     constexpr uint32 HEARTHSTONE_SPELL = 8690;  // the stone's spell (NewRpgBaseAction.cpp's HEARTHSTONE_CAST_SPELL)
     Player* bot = botAI->GetBot();
-    if (!bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS) || !TestConstraints::HearthAllowed(botAI->testConstraints) ||
+    // Planner-4 PW1 (PW.1, PW.8): the stone home at the no-option bound needs no sickness (a sick bot still waits for
+    // recover's hand-over), and no group holds it back: the goal model already drops it for a live purpose of a kind
+    // whose members do not play free, so the group gate here would only keep a member of a group without a live
+    // purpose, which nothing waits on, at a place where its plan ranks nothing
+    bool const sick = bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS);
+    bool const handedOver = sick ? WorldTravel::SickErrandOpen(botAI) : bound;
+    if (!handedOver || !TestConstraints::HearthAllowed(botAI->testConstraints) ||
         !bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1, false) || bot->HasSpellCooldown(HEARTHSTONE_SPELL) ||
         bot->IsInCombat() || bot->IsFlying() || bot->IsInFlight() || bot->IsNonMeleeSpellCast(false) ||
-        GroupPurposeMgr::Instance().HoldsErrands(bot) || bot->GetMap()->Instanceable() ||
-        !WorldTravel::SickErrandOpen(botAI))
+        (!bound && GroupPurposeMgr::Instance().HoldsErrands(bot)) || bot->GetMap()->Instanceable())
         return false;
     Unit::AuraEffectList const& mounts = bot->GetAuraEffectsByType(SPELL_AURA_MOUNTED);
     uint32 const mountSpell = mounts.empty() ? 0 : mounts.front()->GetId();
@@ -984,7 +989,7 @@ bool NewRpgInternal::StartSickHearth(PlayerbotAI* botAI, char const* word)
     }
     // The cast runs in a rest that ends at the bind (GoalApply::PlannedEnd, hearth_bind); the bot stands while it casts
     RpgStatus::Start(botAI, NewRpgInfo::Rest{}, word);
-    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "sick_hearth", "cast",
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, bound ? "bound_hearth" : "sick_hearth", "cast",
                        static_cast<float>(bot->GetExactDist(bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ)));
     return true;
 }

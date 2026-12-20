@@ -676,17 +676,15 @@ void NoteStalled(Player* bot, GoalApply::BotGoals& goals)
         LOG_INFO("playerbots", "[Probe] {} stalled kind {} last {}", bot->GetName(), static_cast<int>(row->kind), src);
 }
 
-// A switch that started nothing ended nothing: counted, and one event row
-void NoteNotStarted(Player* bot, GoalApply::StartResult result, Goals::GoalKind kind)
+// A switch that started nothing ended nothing: counted, and one event row. A refused start names its path (planner-4
+// PW1: refused_<path>, the amount its executor)
+void NoteNotStarted(Player* bot, GoalApply::StartResult result, Goals::GoalKind kind,
+                    GoalApply::NotStarted const& why = {})
 {
     switchNotStarted.fetch_add(1, std::memory_order_relaxed);
-    char const* const word = kind == Goals::GoalKind::None                  ? "no_option"
-                             : result == GoalApply::StartResult::NoExecutor ? "no_executor"
-                             : result == GoalApply::StartResult::Stalled    ? "stalled"
-                             : result == GoalApply::StartResult::Retry      ? "retry"
-                             : result == GoalApply::StartResult::NotYet     ? "not_yet"
-                                                                            : "refused";
-    EventLog::Emit(bot, EventLog::EventType::SwitchNotStarted, word, static_cast<uint32>(kind));
+    bool const refused = kind != Goals::GoalKind::None && result == GoalApply::StartResult::Refused;
+    EventLog::Emit(bot, EventLog::EventType::SwitchNotStarted, GoalApply::NotStartedWord(result, kind, why.path),
+                   static_cast<uint32>(kind), refused ? static_cast<int64>(why.executor) : 0);
 }
 
 // An interlude ended and the goal it interrupted could not go on: why (no executor, refused) and its kind; the amount
@@ -957,13 +955,18 @@ bool StartRoute(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uin
     std::function<bool(QuestOrderNeed const&)> const open = NewRpgInternal::OrderNeedOpen(botAI, bot);
     std::optional<QuestOrder> const before = goals.route.replaced ? std::nullopt : goals.route.running;
     GoalApply::RouteNext const next = GoalApply::NextOrderOnMap(goals, open, memory, bot->GetMapId());
+    // Planner-4 PW1: a refusal names the step that refused (NoteNotStarted)
+    goals.notStarted.path = GoalApply::Refusal::RouteDone;
     if (next.step == GoalApply::RouteStep::Done)
         return false;
     bool const moved = GoalApply::MovedFrom(goals.route.left, SpotOf(bot));  // questing-4 QU35, review note 1
+    goals.notStarted.path = GoalApply::Refusal::Service;
     if (next.order->stop == QuestStopKind::Service && next.order->services)
         return StartService(botAI, bot, goals, *next.order, before, moved, word, log);
+    goals.notStarted.path = GoalApply::Refusal::FarStop;
     if (next.order->stop == QuestStopKind::Far)
         return StartFarStop(botAI, bot, goals, *next.order, before, moved, word, log, now);
+    goals.notStarted.path = GoalApply::Refusal::RouteOrder;
     if (NewRpgInternal::StartRouteOrder(botAI, bot, *next.order, word))
     {
         GoalApply::NoteRouteStart(goals, SpotOf(bot), log);
@@ -1015,6 +1018,7 @@ bool StartFar(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint3
         if (!Placed(bot, place, false) || !bot->IsAlive() || bot->IsInFlight() || bot->GetMap()->Instanceable())
         {
             GoalApply::FarTripNotStarted(goals);
+            goals.notStarted.path = GoalApply::Refusal::Trip;  // planner-4 PW1
             return false;
         }
         RpgStatus::Start(botAI, RpgStatus::TripTo(PositionOf(place)), word);
@@ -1022,10 +1026,14 @@ bool StartFar(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint3
         return true;
     }
     if (next.step != GoalApply::RouteStep::Order)
+    {
+        goals.notStarted.path = GoalApply::Refusal::RouteDone;
         return false;
+    }
     if (!NewRpgInternal::StartRouteOrder(botAI, bot, *next.order, word))
     {
         goals.route.running.reset();
+        goals.notStarted.path = GoalApply::Refusal::RouteOrder;
         return false;
     }
     GoalApply::NoteRouteStart(goals, SpotOf(bot), log);
@@ -1292,9 +1300,13 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
         }
         case GoalApply::Executor::Errand:
         {
-            // A sick bot with no errand in reach goes by its hearthstone (NR3); its errand at the inn comes next
-            if (goal.source == GoalApply::Source::Planner && goal.reason == Goals::SICK_HEARTH_REASON)
-                return NewRpgInternal::StartSickHearth(botAI, word);
+            // A sick bot with no errand in reach goes by its hearthstone (NR3); its errand at the inn comes next. A bot
+            // at the no-option bound goes home the same way (planner-4 PW1)
+            if (goal.source == GoalApply::Source::Planner && Goals::HearthErrandReason(goal.reason))
+            {
+                goals.notStarted.path = GoalApply::Refusal::Stone;
+                return NewRpgInternal::StartSickHearth(botAI, word, goal.reason == Goals::BOUND_HEARTH_REASON);
+            }
             // The planner's order names its vendor (for a bag the nearest that sells it); the bridge's names none
             NewRpgInternal::ErrandOrder order{.order = true, .word = word};
             if (goal.source == GoalApply::Source::Planner)
@@ -1704,7 +1716,10 @@ GoalApply::StartResult StartOption(PlayerbotAI* botAI, Player* bot, GoalApply::B
 {
     GoalApply::Active goal = GoalApply::FromOption(option, GoalApply::Source::Planner, now);
     if (!GoalApply::MayReplace(goals.slot.Query(), goal.source))
+    {
+        goals.notStarted = {GoalApply::Refusal::Replace, GoalApply::Executor::None};  // planner-4 PW1
         return GoalApply::StartResult::Refused;
+    }
     if (GoalApply::RetryWaits(goals, goal.kind, now) ||
         GoalApply::MissedWaits(goals, goal, bot->GetLevel(), now, bot->GetMoney()))
     {
@@ -1717,6 +1732,7 @@ GoalApply::StartResult StartOption(PlayerbotAI* botAI, Player* bot, GoalApply::B
     float const workLeft = endsOrder ? GoalApply::MostWorkLeft(*goals.route.running, WorkLeftOf(bot)) : 0.0f;
     GoalApply::Executor const executor = GoalApply::ExecutorFor(goal, ReachOf(bot, goal, tests));
     uint64 const key = GoalApply::GoalKey(goal, executor);
+    goals.notStarted = {GoalApply::Refusal::Start, executor};  // planner-4 PW1: StartGoal's steps narrow the path
     // NQ5: an errand or bind that cannot start this second is no refusal: nothing is waited for or blocked
     char const* const blocked = executor == GoalApply::Executor::Errand || executor == GoalApply::Executor::Bind
                                     ? NewRpgInternal::ErrandBlocked(botAI)
@@ -1777,8 +1793,9 @@ struct FirstRefusal
 {
     GoalApply::StartResult result{GoalApply::StartResult::Refused};
     Goals::GoalKind kind{Goals::GoalKind::None};
-    std::size_t options{0};  // the plan's ranked options (WT63e: GoalApply::NotStartedReason)
-    bool stalled{false};     // an option met its stalled key
+    std::size_t options{0};     // the plan's ranked options (WT63e: GoalApply::NotStartedReason)
+    bool stalled{false};        // an option met its stalled key
+    GoalApply::NotStarted why;  // planner-4 PW1: the path that refused the best option
 };
 
 // Assembly's offers the plan answered and the bot has not (groups and guilds WS12c): declined with the plan's reason,
@@ -1823,6 +1840,7 @@ bool ApplyPlan(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint
         {
             first->result = result;
             first->kind = ranked.options[i].kind;
+            first->why = goals.notStarted;
         }
         first->stalled = first->stalled || result == GoalApply::StartResult::Stalled;
     }
@@ -1892,7 +1910,7 @@ GoalApply::StartResult StartReplan(PlayerbotAI* botAI, Player* bot, GoalApply::B
     GoalApply::NoteReplan(goals, replan, result == GoalApply::StartResult::Started);
     if (result != GoalApply::StartResult::Started)
     {
-        NoteNotStarted(bot, result, replan.chosen->kind);
+        NoteNotStarted(bot, result, replan.chosen->kind, goals.notStarted);
         return result;
     }
     goals.variationTaken = goals.variationTaken || replan.variationSeed.has_value();
@@ -1947,7 +1965,12 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
         if (started)
             goalsApplied.fetch_add(1, std::memory_order_relaxed);
         else
-            NoteNotStarted(bot, first.result, first.kind);  // the best option's refusal names why
+        {
+            // Planner-4 PW1 (PW.1): a fallback's plan that started nothing counts toward the no-option bound, as the
+            // idle step's does (each plan is applied once: ApplyPlan marks it used); its row names the refusal
+            GoalApply::BoundNoOption(goals, GoalApply::NotStartedReason(first.options, first.stalled));
+            NoteNotStarted(bot, first.result, first.kind, first.why);
+        }
         probe(-1, "take", nullptr, started ? 0 : static_cast<int>(first.result));
         return;
     }
@@ -2937,6 +2960,7 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
         inputs.situation = SituationOf(
             botAI, bot, inputs.snapshot.purpose && inputs.snapshot.purposeKind == Goals::PURPOSE_KIND_QUESTING);
     }
+    inputs.situation.bound = GoalApply::AtBound(goals);  // planner-4 PW1: the job offers the stone home
     // The nodes the bot's failed orders keep it from (questing-3 QT25): its route leaves them out by their cause; and
     // its danger entries (groups-guilds WS16d-1), those a level-up or the block time cleared gone first
     LapseDanger(bot, goals, now);
@@ -4486,9 +4510,11 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
     // would, so no asker waits out the step for a bot that will not come
     else if (goals.plan)
         DeclineOffers(botAI, bot, goals.plan->ranked, false);
-    // The no-option loop's bound (WN4): from its NO_OPTION_BOUND-th answer in a row the fallback leaves out rest
+    // The no-option loop's bound (WN4, planner-4 PW1): no option, refused and stalled answers count; from the
+    // NO_OPTION_BOUND-th in a row the plan offers the stone home and the fallback leaves out rest unless it cools
+    GoalApply::Fallback const unstarted = reason;
     reason = GoalApply::BoundNoOption(goals, reason);
-    bool const noted = reason == GoalApply::Fallback::CannotStart || reason == GoalApply::Fallback::Stalled;
+    bool const noted = unstarted == GoalApply::Fallback::CannotStart || unstarted == GoalApply::Fallback::Stalled;
     uint32 const note = noted ? static_cast<uint32>(first.kind) : 0;
     if (TestProbe::On(botAI->testConstraints))  // a test bot's trace (WT63e): why the plan started nothing
         LOG_INFO("playerbots", "[Probe] {} fallback {} options {} stalled {} first {}:{}", bot->GetName(),
@@ -4497,7 +4523,11 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
     fallbacks[static_cast<std::size_t>(reason)].fetch_add(1, std::memory_order_relaxed);
     GoalApply::NoteFallback(goals, reason, now);
     Publish(bot, goals);
-    return {false, false, GoalApply::FallbackWord(reason), true, note, reason == GoalApply::Fallback::NoOptionStuck};
+    // Planner-4 PW1: a held stone on cooldown keeps rest in the list past the bound (only read there)
+    bool const stoneCooling =
+        reason == GoalApply::Fallback::NoOptionStuck && TestConstraints::HearthAllowed(botAI->testConstraints) &&
+        bot->HasSpellCooldown(SPELL_HEARTHSTONE) && bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1);
+    return {false, false, GoalApply::FallbackWord(reason), true, note, GoalApply::BoundMoves(reason, stoneCooling)};
 }
 
 std::vector<NewRpgStatus> IdleStatuses(IdleStep const& step)
