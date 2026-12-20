@@ -419,6 +419,9 @@ public:
     uint32 RandomBotHordeRatio;
     bool DisableDeathKnightLogin;
     bool LimitTalentsExpansion;
+    // Playerbots.Loadout.Swap.Margin (loadouts WLO5b): a stored PvP item goes on at a battleground or arena entry
+    // unless its PvP score is below this share of the worn item's (LoadoutRules::PlanSwap)
+    float LoadoutSwapMargin;
     // TestPlayer: see TestPlayerConfig.h
     TestPlayerConfig& TestPlayer;
     // PvpTest: see PvpTestConfig.h

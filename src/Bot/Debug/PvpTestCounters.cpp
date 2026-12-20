@@ -81,8 +81,7 @@ void PlayerbotAI::SetPvpTestCounting(bool on)
 
     pvpTestCounting = false;
 
-    // Avoid.EnsureTrinket's trinket lasts for the match only (G5a); the side's tactics row ends at the tear-down
-    CcRestoreTrinket(this);
+    // The side's tactics row ends at the tear-down (CF21c)
 }
 
 namespace

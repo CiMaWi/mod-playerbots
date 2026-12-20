@@ -131,13 +131,6 @@ struct CcBotState
     // loss of control or root; cc.partnerDispel), and the age of its worst CC at its last break cast (breakMs)
     CcPendingDispel CountedDispel;
     uint32 CountedBreakAgeMs = 0;
-    // Avoid.EnsureTrinket (harness matches, the world thread at the fight start): the PvP trinket the bot was given
-    // and the one it replaced in that slot (both back by CcRestoreTrinket: counting stops, the battleground leave, the
-    // logout; a dead bot waits until it is alive); or the PvP trinket withheld for the match (2)
-    ObjectGuid EnsuredTrinket;
-    ObjectGuid EnsuredReplaced;
-    uint8 EnsuredSlot = 0;
-    bool TrinketWithheld = false;
 };
 
 // Whether an enemy stays out of the bot's targets (OwnCc): a forced CC always; a team breakable CC while the base's

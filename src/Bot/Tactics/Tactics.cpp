@@ -1844,17 +1844,8 @@ void RunCcSelftest(ChatHandler* handler)
         check(!memory.Find(TrinketMatch, Enemy), "a new match keeps the last match's trinkets");
     }
 
-    // 10. G5a review: Avoid.EnsureTrinket's slot beside PvP gear's worn rows, and a dispel counted when its CC goes
-    // (13 checks)
+    // 10. A dispel counted when its CC goes (7 checks; G5a review)
     {
-        check(CcEnsureTrinketSlot(true, false, true, false) == 1, "two empty slots: not the second");
-        check(CcEnsureTrinketSlot(true, false, false, false) == 0, "an empty first slot is not taken first");
-        check(CcEnsureTrinketSlot(false, false, false, false) == 1, "two untracked trinkets: not the second");
-        check(CcEnsureTrinketSlot(false, false, false, true) == 0,
-              "a tracked second trinket is moved before an untracked");
-        check(CcEnsureTrinketSlot(false, true, false, true) == 1, "two tracked trinkets: not the second");
-        check(CcEnsureTrinketSlot(false, true, true, false) == 1, "an empty second slot is not taken first");
-
         CcPendingDispel pending;
         pending.Target = Enemy;
         pending.AuraSpell = 118;
@@ -2554,13 +2545,13 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
                                                       : cc.Opponents.TrinketReadyMs(botAI->GetBot()->GetInstanceId(),
                                                                                     cc.CcTarget.GetRawValue());
     handler->PSendSysMessage(
-        "  avoid: trinket tactic {}, pvp trinket {}{}, answer {}{}, breaks {} (wasted {}, last {} ms after the CC), "
-        "low line {} %, ensure {}; dispel tactic {}, pick {} ({}), partners freed {} (last {} ms after the CC); cc "
+        "  avoid: trinket tactic {}, pvp trinket {}, answer {}{}, breaks {} (wasted {}, last {} ms after the CC), "
+        "low line {} %; dispel tactic {}, pick {} ({}), partners freed {} (last {} ms after the CC); cc "
         "target's trinket ready at {} ms (now {} ms)",
         onOff(botAI->TacticEnabledHere(TacticId::Trinket)), wornTrinket ? "worn" : "none",
-        cc.TrinketWithheld ? " (withheld)" : "", CcBreakerAction(cc.BreakWith),
+        CcBreakerAction(cc.BreakWith),
         cc.BreakWith == CcBreaker::None ? "" : (cc.BreakMatters ? " (matters)" : " (wasted)"), cc.Breaks,
-        cc.WastedBreaks, cc.LastBreakAgeMs, cc.Params.BreakLowHealthPct, ccConfig.AvoidEnsureTrinket,
+        cc.WastedBreaks, cc.LastBreakAgeMs, cc.Params.BreakLowHealthPct,
         onOff(botAI->TacticEnabledHere(TacticId::Dispel)), iconName(cc.DispelTarget),
         cc.DispelSpell ? cc.DispelSpell : "none", cc.Dispels, cc.LastDispelAgeMs, trinketReady, nowMs);
 

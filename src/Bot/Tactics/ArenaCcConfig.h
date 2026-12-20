@@ -63,9 +63,6 @@ struct CcConfig
     // G5a: Caution 100 adds this to LowHealthPct for the bot's own breaks, Caution 0 takes it off (cautious bots break
     // earlier; 0 = every bot at LowHealthPct)
     uint32 AvoidCautiousLowHealthPct = 0;
-    // G5a, harness matches only: 1 = a bot without a PvP trinket wears one for the match (Human and Undead keep their
-    // racial), 2 = no bot uses its PvP trinket (the fallback cell); 0 = as geared (a lab sets it in its overlay)
-    uint32 AvoidEnsureTrinket = 0;
     // G4c-b own-break guards of OwnCc (1 = on; 0 = G4b-b's behaviour)
     uint32 AvoidAoeGuardEnable = 0;       // no area, cone or chain spell whose reach covers a held enemy
     uint32 AvoidAoeGuardMarginYards = 2;  // added to the spell's radius (the enemy's movement and size)

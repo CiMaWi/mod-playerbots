@@ -327,6 +327,169 @@ constexpr char const* SwapRowSource(SwapStep step, uint8_t want)
     }
 }
 
+// Loadouts WLO9, the display interface (a bot wears its PvP set in the PvE group): what ends or starts one. Its rows
+// are Loadout events: `display on|off|ended` (amount: the slots swapped), `display refused <word>`, `display deferred
+// <word>` (an end that could not swap yet), `display mismatch`
+enum class DisplayCause : uint8_t
+{
+    Context,  // not a display: the context swap (or a gear check)
+    On,
+    Off,
+    Ended,  // the bot's next RpgStatus::Start
+};
+
+constexpr char const* DisplayRowSource(DisplayCause cause)
+{
+    switch (cause)
+    {
+        case DisplayCause::On:
+            return "display on";
+        case DisplayCause::Off:
+            return "display off";
+        case DisplayCause::Ended:
+            return "display ended";
+        default:
+            return nullptr;
+    }
+}
+
+enum class DisplayRefusal : uint8_t
+{
+    None,
+    NotOwned,  // a led bot or an alt
+    PvpMap,    // a battleground or arena: the context wears the set there anyway
+    Dead,
+    Combat,
+    NoSet,  // no PvP item kept and none worn
+    Busy,   // the swap did not run at once (a teleport; a bot not in the world)
+};
+
+struct DisplayInput
+{
+    bool owned = true;
+    bool pvpMap = false;
+    bool alive = true;
+    bool inCombat = false;
+    bool wearsPvp = false;
+    bool holdsPvp = true;
+    bool settled = true;  // in the world and in no teleport
+};
+
+// Whether a show may start now: refused with the reason, else None. A set already worn is shown (the call is
+// idempotent)
+constexpr DisplayRefusal DisplayRefusalOf(DisplayInput const& in)
+{
+    if (!in.owned)
+        return DisplayRefusal::NotOwned;
+    if (in.pvpMap)
+        return DisplayRefusal::PvpMap;
+    if (!in.alive)
+        return DisplayRefusal::Dead;
+    if (in.inCombat)
+        return DisplayRefusal::Combat;
+    if (!in.wearsPvp && !in.holdsPvp)
+        return DisplayRefusal::NoSet;
+    if (!in.settled)
+        return DisplayRefusal::Busy;
+    return DisplayRefusal::None;
+}
+
+constexpr char const* DISPLAY_MISMATCH_SOURCE =
+    "display mismatch";  // a store primitive the core refused (amount: slots)
+
+constexpr char const* DisplayRefusalWord(DisplayRefusal why)
+{
+    switch (why)
+    {
+        case DisplayRefusal::NotOwned:
+            return "not_owned";
+        case DisplayRefusal::PvpMap:
+            return "pvp_map";
+        case DisplayRefusal::Dead:
+            return "dead";
+        case DisplayRefusal::Combat:
+            return "combat";
+        case DisplayRefusal::NoSet:
+            return "no_set";
+        case DisplayRefusal::Busy:
+            return "busy";
+        default:
+            return "";
+    }
+}
+
+constexpr char const* DisplayRefusedSource(DisplayRefusal why)
+{
+    switch (why)
+    {
+        case DisplayRefusal::NotOwned:
+            return "display refused not_owned";
+        case DisplayRefusal::PvpMap:
+            return "display refused pvp_map";
+        case DisplayRefusal::Dead:
+            return "display refused dead";
+        case DisplayRefusal::Combat:
+            return "display refused combat";
+        case DisplayRefusal::NoSet:
+            return "display refused no_set";
+        case DisplayRefusal::Busy:
+            return "display refused busy";
+        default:
+            return nullptr;
+    }
+}
+
+// A show's end (off, the next RpgStatus::Start) keeps the show, marked ending, until its swap back has run: a bot that
+// cannot swap now (SwapStepOf's Wait or Defer) is retried at the next moment (a status start, a map arrival, the next
+// off) and writes `display deferred <word>`; a swap whose primitive the core refused stays ending too (its mismatch
+// row), so the next moment tries the rest. Forgotten once the PvE gear is back or nothing was to do
+enum class ShowEnd : uint8_t
+{
+    Ended,     // forgotten; the end row (display off|ended)
+    Deferred,  // kept ending; display deferred <word>
+    Retry,     // kept ending; the end row and display mismatch
+};
+
+constexpr ShowEnd ShowEndOf(SwapStep step, bool wrong)
+{
+    switch (step)
+    {
+        case SwapStep::Wait:
+        case SwapStep::Defer:
+            return ShowEnd::Deferred;
+        case SwapStep::Swap:
+            return wrong ? ShowEnd::Retry : ShowEnd::Ended;
+        default:
+            return ShowEnd::Ended;  // Nothing: the gear is the PvE one; Refuse: no swap can run
+    }
+}
+
+// Why a show's end did not swap now, in the refusal words (SwapStepOf's order): busy (not in the world, a teleport),
+// dead, combat
+constexpr DisplayRefusal DisplayDeferralOf(SwapInput const& in)
+{
+    if (!in.inWorld || in.farTeleport)
+        return DisplayRefusal::Busy;
+    if (!in.alive)
+        return DisplayRefusal::Dead;
+    if (in.inCombat)
+        return DisplayRefusal::Combat;
+    return DisplayRefusal::Busy;
+}
+
+constexpr char const* DisplayDeferredSource(DisplayRefusal why)
+{
+    switch (why)
+    {
+        case DisplayRefusal::Dead:
+            return "display deferred dead";
+        case DisplayRefusal::Combat:
+            return "display deferred combat";
+        default:
+            return "display deferred busy";
+    }
+}
+
 constexpr char const* SwapStepName(SwapStep step)
 {
     switch (step)

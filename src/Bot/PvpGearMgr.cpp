@@ -7,6 +7,7 @@
 #include "PvpGearMgr.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <ctime>
 #include <map>
@@ -21,8 +22,15 @@
 #include "ContentLocks.h"
 #include "DBCStores.h"
 #include "DatabaseEnv.h"
+#include "Item.h"
 #include "ItemTemplate.h"
+#include "LabCopies.h"
+#include "LadderConfig.h"
 #include "LadderMgr.h"
+#include "LoadoutBuy.h"
+#include "LoadoutGrantRules.h"
+#include "LoadoutStore.h"
+#include "LoadoutStoreRules.h"
 #include "Log.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
@@ -267,8 +275,8 @@ bool IsStateDependent(InventoryResult result)
 }
 
 // Whether the loadout takes a pick the equip probe answered. The probe refuses a second copy of a unique item the bot
-// already wears in the slot (its PvE gear), but the wear keeps that copy (DecideWear: Keep), so the pick stays and a
-// base loadout is not pushed to a higher step for it (GP47)
+// already wears in the slot (its PvE gear), but the slot can keep that copy, so the pick stays and a base loadout is
+// not pushed to a higher step for it (GP47)
 bool TakesPick(uint32 pick, uint32 equipped, InventoryResult result)
 {
     return pick == equipped || result == EQUIP_ERR_OK || IsStateDependent(result);
@@ -499,14 +507,6 @@ std::vector<PvpGearMgr::CatalogueItem> PvpGearMgr::BuildCatalogue(std::vector<Of
 
 void PvpGearMgr::Load()
 {
-    // The worn rows also with PvP gear off or without a catalogue: a bot left in PvP gear (a stop during a match, a
-    // crash) is repaired at its login and its PvE items stay guarded until then
-    if (!_wornLoaded)
-    {
-        LoadWorn();
-        _wornLoaded = true;
-    }
-
     if (_loaded)
         return;
 
@@ -527,17 +527,18 @@ void PvpGearMgr::Load()
 
     // The vendors' offers in memory, after the progression module took its tier's locked items off them (GP.44), whose
     // extended cost asks for honor, arena points, a rating or items (DBC, no SQL table)
-    std::set<std::pair<uint32, uint32>> costs;  // item, extended cost
+    std::map<std::pair<uint32, uint32>, std::vector<uint32>> costs;  // item, extended cost -> the vendor entries
     for (auto const& [creature, data] : *sObjectMgr->GetCreatureTemplates())
         if (VendorItemData const* items = sObjectMgr->GetNpcVendorItemList(creature))
             for (VendorItem const* vendorItem : items->m_items)
                 if (vendorItem && vendorItem->item && vendorItem->ExtendedCost)
-                    costs.emplace(vendorItem->item, vendorItem->ExtendedCost);
+                    costs[{vendorItem->item, vendorItem->ExtendedCost}].push_back(creature);
 
     std::vector<Offer> offers;
     uint32 unknown = 0;
-    for (auto const& [entry, costId] : costs)
+    for (auto const& [key, vendors] : costs)
     {
+        auto const& [entry, costId] = key;
         ItemTemplate const* proto = sObjectMgr->GetItemTemplate(entry);
         ItemExtendedCostEntry const* cost = sItemExtendedCostStore.LookupEntry(costId);
         if (!proto || !cost)
@@ -637,6 +638,36 @@ void PvpGearMgr::Load()
         if (item.TokenCost)
             _tokenItems.push_back(item.Entry);
 
+    // Loadouts WLO6b: the vendors that sell a catalogue item at the price it carries (the cheapest offer), so a bot's
+    // pick names a vendor whose row the purchase can use
+    _vendorsOf.clear();
+    _pvpVendors.clear();
+    for (auto const& [key, vendors] : costs)
+    {
+        auto const found = _byEntry.find(key.first);
+        ItemExtendedCostEntry const* cost = sItemExtendedCostStore.LookupEntry(key.second);
+        if (found == _byEntry.end() || !cost)
+            continue;
+
+        CatalogueItem const& item = *found->second;
+        bool asksItems = false;
+        for (uint8 i = 0; i < MAX_ITEM_EXTENDED_COST_REQUIREMENTS; ++i)
+            asksItems = asksItems || cost->reqitem[i];
+        if (cost->reqhonorpoints != item.Honor || cost->reqarenapoints != item.ArenaPoints ||
+            cost->reqpersonalarenarating != item.Rating || cost->reqarenaslot || asksItems != item.TokenCost)
+            continue;
+
+        std::vector<uint32>& sellers = _vendorsOf[item.Entry];
+        for (uint32 vendor : vendors)
+            if (std::find(sellers.begin(), sellers.end(), vendor) == sellers.end())
+            {
+                sellers.push_back(vendor);
+                _pvpVendors.insert(vendor);
+            }
+    }
+    LOG_INFO("server.loading", "PvP gear catalogue: {} items sold by {} vendor entries at their catalogue price",
+             _vendorsOf.size(), _pvpVendors.size());
+
     // The prices no other undercuts in both currencies (sorted by honor: each has fewer arena points than those before)
     std::vector<std::pair<uint32, uint32>> prices;
     for (CatalogueItem const& item : catalogue)
@@ -689,27 +720,10 @@ void PvpGearMgr::Load()
                  ContentLocks::PvpSetClasses(sets), ContentLocks::Current().pvpSetClasses);
     }
 
-    // Every loadout row, once (no map runs yet)
-    uint32 rows = 0;
-    uint32 maxSeason = 0;
-    PlayerbotsDatabasePreparedStatement* stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_SEL_PVP_LOADOUT_ALL);
-    if (PreparedQueryResult result = PlayerbotsDatabase.Query(stmt))
-    {
-        do
-        {
-            uint32 season = 0;
-            if (!ReadLoadoutRow(result->Fetch(), season))
-                continue;
-
-            maxSeason = std::max(maxSeason, season);
-            ++rows;
-        } while (result->NextRow());
-    }
-
-    _season = std::max<uint32>(maxSeason, 1);
+    // Loadouts WLO8: no loadout rows; a ladder bot gets its loadout in memory at its login on a test server
     _loaded = true;
-    LOG_INFO("server.loading", ">> Loaded {} PvP loadouts ({} rows), season {}, in {} ms", _loadouts.size(), rows,
-             _season, GetMSTimeDiffToNow(oldMSTime));
+    LOG_INFO("server.loading", ">> PvP gear: season {}, loadouts in memory only, in {} ms", _season,
+             GetMSTimeDiffToNow(oldMSTime));
     if (sPlayerbotAIConfig.PvpGear.BuyEnable)
     {
         std::string order;
@@ -722,58 +736,6 @@ void PvpGearMgr::Load()
                  sPlayerbotAIConfig.PvpGear.BuyCheckIntervalMinutes, sPlayerbotAIConfig.PvpGear.BuyBatchPerTick,
                  sPlayerbotAIConfig.PvpGear.BuySaveTowardBetter ? "on" : "off", order);
     }
-}
-
-bool PvpGearMgr::ReadLoadoutRow(Field* fields, uint32& season)
-{
-    uint8 const slot = fields[1].Get<uint8>();
-    if (slot >= SlotCount)
-        return false;
-
-    LoadoutSlot& data = _loadouts[fields[0].Get<uint32>()][slot];
-    data.Item = fields[2].Get<uint32>();
-    // The catalogue decides the tier, so a changed tier order does not mislabel stored items
-    CatalogueItem const* item = FindItem(data.Item);
-    data.Tier = item ? item->Tier : fields[3].Get<uint8>();
-    data.Season = fields[4].Get<uint32>();
-    data.BoughtAt = fields[5].Get<uint32>();
-    season = data.Season;
-    return true;
-}
-
-void PvpGearMgr::ReloadLoadouts(std::vector<uint32> const& guids, QueryResult result)
-{
-    PLAYERBOT_CHECK_WORLD_THREAD("PvpGearMgr::ReloadLoadouts");
-    if (!_loaded)
-        return;
-
-    // No rows: the login builds a base loadout, as for a bot that never had one
-    for (uint32 guid : guids)
-        _loadouts.erase(guid);
-
-    uint32 rows = 0;
-    uint32 maxSeason = 0;
-    if (result)
-    {
-        do
-        {
-            uint32 season = 0;
-            if (!ReadLoadoutRow(result->Fetch(), season))
-                continue;
-
-            maxSeason = std::max(maxSeason, season);
-            ++rows;
-        } while (result->NextRow());
-    }
-
-    // Like Load: the newest season among the rows, so a restart would not change it
-    if (maxSeason > _season)
-    {
-        LOG_INFO("playerbots", "PvP gear: season {} -> {} (an arriving bot's loadout)", _season, maxSeason);
-        _season = maxSeason;
-    }
-
-    LOG_DEBUG("playerbots", "PvP gear: {} loadout rows of {} arriving bots loaded", rows, guids.size());
 }
 
 bool PvpGearMgr::IsMaxLevelRandomBot(Player* bot)
@@ -790,11 +752,12 @@ bool PvpGearMgr::IsLadderBot(Player* bot)
     if (!IsMaxLevelRandomBot(bot))
         return false;
 
-    for (uint8 slot = 0; slot < MAX_ARENA_SLOT; ++slot)
-        if (bot->GetArenaTeamId(slot))
-            return true;
+    // Only the three real slots (LoadoutGrantRules::ARENA_TEAM_SLOTS): the core's fourth reads the honor points
+    std::array<uint32, LoadoutGrantRules::ARENA_TEAM_SLOTS> teamIds{};
+    for (uint8 slot = 0; slot < LoadoutGrantRules::ARENA_TEAM_SLOTS; ++slot)
+        teamIds[slot] = bot->GetArenaTeamId(slot);
 
-    return false;
+    return LoadoutGrantRules::LadderBot(true, teamIds);
 }
 
 PvpGearMgr::Loadout const* PvpGearMgr::Find(uint32 guid) const
@@ -810,19 +773,20 @@ PvpGearMgr::Loadout const* PvpGearMgr::Find(uint32 guid) const
     return it == _loadouts.end() ? nullptr : &it->second;
 }
 
+std::vector<uint32> const& PvpGearMgr::VendorsOf(uint32 entry) const
+{
+    static std::vector<uint32> const none;
+    auto const it = _vendorsOf.find(entry);
+    return it == _vendorsOf.end() ? none : it->second;
+}
+
 void PvpGearMgr::ForgetBot(uint32 guid)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("PvpGearMgr::ForgetBot");
     _loadouts.erase(guid);
     _pinnedLoadouts.erase(guid);
-    {
-        std::unique_lock lock(_wornLock);
-        _worn.erase(guid);
-    }
-
     _wallets.erase(guid);
     _unbuyable.erase(guid);
-    std::erase_if(_retry, [guid](std::pair<uint32, uint32> const& retry) { return retry.first == guid; });
     std::erase(_buyPending, guid);
     std::erase(_buySweep, guid);
 }
@@ -870,33 +834,113 @@ uint32 PvpGearMgr::MissingSlots(Loadout const& loadout)
 void PvpGearMgr::OnBotLogin(Player* bot)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("PvpGearMgr::OnBotLogin");
-    // On an arena server a hosted ladder bot's rows are its gear, not a crash: it keeps them and wears the loadout.
-    // Elsewhere rows left by a crash or a logout during a match: the PvE gear goes back on first (also for a bot that
-    // is no longer a ladder bot, and with PvP gear off)
-    uint32 const guid = bot->GetGUID().GetCounter();
-    bool const wearsAlways = WearsAlways() && IsLadderBot(bot) && !LadderMgr::Instance().IsAway(guid);
-    if (!wearsAlways && !Unwear(bot, "login repair"))
-        RetryUnwear(guid);
-
-    if (!_loaded || !IsLadderBot(bot))
+    // Loadouts WLO7/WLO8: the hosting on a test server is the grant of the loadout into the store's set 1
+    // (LoadoutStore::LoadFor ran before this, in OnBotLoginInternal); main keeps no loadout (a bot buys its PvP set)
+    if (!GrantsPvpSet() || !IsLadderBot(bot))
         return;
 
-    EnsureLoadout(bot);
-    if (wearsAlways)
-        Wear(bot, "login");
+    GrantLadderSet(bot, "login");
 }
 
 void PvpGearMgr::EnsureLoadout(Player* bot)
 {
     uint32 const guid = bot->GetGUID().GetCounter();
-    if (_loadouts.contains(guid))
+    if (_loadouts.contains(guid) || !LoadoutGrantRules::BuildsLoadout(LoadoutStore::WearsPvpSet(guid)))
         return;
 
+    // Memory only (loadouts WLO8): the base tier with the stored PvP set (an earlier grant or purchase, also from
+    // before a restart) laid over it, so stored items keep their guids and upgrades (WLO8c: a set with only some
+    // catalogue items, e.g. a DB from main, gets the base tier for the other slots; LoadoutGrantRules::StoredSlotsOf)
+    std::array<CatalogueItem const*, SlotCount> storedItems{};
+    std::array<bool, LoadoutStoreRules::SLOTS> isStored{};
+    uint32 stored = 0;
+    for (uint8 slot = 0; slot < SlotCount; ++slot)
+    {
+        Item const* const item = LoadoutStore::StoredItem(bot, LoadoutStoreRules::PVP_SET, slot);
+        storedItems[slot] = item ? FindItem(item->GetEntry()) : nullptr;
+        isStored[slot] = storedItems[slot] != nullptr;
+        stored += isStored[slot] ? 1 : 0;
+    }
+
     uint32 filled = 0;
-    Loadout const loadout = BuildLoadout(bot, _baseTier, _season, filled);
-    Store(guid, loadout);
-    LOG_DEBUG("playerbots", "PvP gear: {} got a {} loadout at login ({} items, {} slots empty)", bot->GetName(),
-              _tierNames[_baseTier], filled, MissingSlots(loadout));
+    Loadout loadout = BuildLoadout(bot, _baseTier, _season, filled);
+    std::array<bool, LoadoutStoreRules::SLOTS> const take = LoadoutGrantRules::StoredSlotsOf(isStored);
+    for (uint8 slot = 0; slot < SlotCount; ++slot)
+    {
+        if (!take[slot])
+            continue;
+
+        CatalogueItem const* const entry = storedItems[slot];
+        loadout[slot].Item = entry ? entry->Entry : 0;
+        loadout[slot].Tier = entry ? entry->Tier : 0;
+        loadout[slot].Season = _season;
+    }
+
+    filled = 0;
+    for (LoadoutSlot const& slot : loadout)
+        filled += slot.Item ? 1 : 0;
+
+    _loadouts[guid] = loadout;
+    LOG_DEBUG("playerbots", "PvP gear: {} got a loadout ({} items, {}, {} slots empty)", bot->GetName(), filled,
+              stored ? "its stored set" : _tierNames[_baseTier], MissingSlots(loadout));
+}
+
+bool PvpGearMgr::GrantsPvpSet() const
+{
+    auto const role = sPlayerbotAIConfig.Ladder.Role;
+    return _loaded && LoadoutGrantRules::TestServer(role == LADDER_ROLE_MAIN, role == LADDER_ROLE_ARENA,
+                                                    LabCopyMgr::IsLabServer());
+}
+
+bool PvpGearMgr::GrantLadderSet(Player* bot, char const* reason)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("PvpGearMgr::GrantLadderSet");
+    uint32 const guid = bot->GetGUID().GetCounter();
+    LoadoutGrantRules::GateInput in;
+    in.loaded = _loaded;
+    in.ladderBot = IsLadderBot(bot);
+    auto const role = sPlayerbotAIConfig.Ladder.Role;
+    in.mainRole = role == LADDER_ROLE_MAIN;
+    in.arenaRole = role == LADDER_ROLE_ARENA;
+    in.labServer = LabCopyMgr::IsLabServer();
+    in.away = LadderMgr::Instance().IsAway(guid);
+    in.wearsPvp = LoadoutStore::WearsPvpSet(guid);
+    // A bot that became a ladder bot since its login (a new team) gets its loadout now, as a login would give it
+    if (in.loaded && in.ladderBot && GrantsPvpSet())
+        EnsureLoadout(bot);
+
+    Loadout const* loadout = Find(guid);
+    in.loadout = loadout != nullptr;
+    LoadoutGrantRules::Gate const gate = LoadoutGrantRules::GateOf(in);
+    if (gate != LoadoutGrantRules::Gate::Grant)
+    {
+        LOG_DEBUG("playerbots", "Loadout grant (test-only): {} {}: {}", bot->GetName(), reason,
+                  LoadoutGrantRules::GateName(gate));
+        return false;
+    }
+
+    std::array<uint32, LoadoutStoreRules::SLOTS> wanted{};
+    static_assert(SlotCount == LoadoutStoreRules::SLOTS);
+    for (uint8 slot = 0; slot < SlotCount; ++slot)
+        wanted[slot] = (*loadout)[slot].Item;
+
+    ::Loadout::PvpGrant const grant = ::Loadout::GrantPvpSet(bot, wanted);
+    // A grant that changes nothing (each match entry of a bot whose set is current) writes nothing
+    if (grant.Changed())
+        LOG_INFO("playerbots",
+                 "Loadout grant (test-only): {} ladder {}: set 1 kept {} added {} replaced {} discarded {} held {}{}",
+                 bot->GetName(), reason, grant.kept, grant.added, grant.replaced, grant.discarded, grant.held,
+                 grant.refused.empty() ? "" : " refused=" + grant.refused);
+
+    return true;
+}
+
+bool PvpGearMgr::OnLoadoutChanged(Player* bot)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("PvpGearMgr::OnLoadoutChanged");
+    // Loadouts WLO7: a purchase or a season reset changed the loadout: set 1 follows it (while the PvP set is worn, at
+    // the next login or match entry)
+    return bot && GrantsPvpSet() && GrantLadderSet(bot, "loadout changed");
 }
 
 bool PvpGearMgr::Usable(Player* bot, CatalogueItem const& item) const
@@ -1062,40 +1106,30 @@ PvpGearMgr::Loadout PvpGearMgr::BuildLoadout(Player* bot, uint8 tier, uint32 sea
     return loadout;
 }
 
-namespace
-{
-void AppendRows(PlayerbotsDatabaseTransaction& transaction, uint32 guid, PvpGearMgr::Loadout const& loadout)
-{
-    for (uint8 slot = 0; slot < PvpGearMgr::SlotCount; ++slot)
-    {
-        PvpGearMgr::LoadoutSlot const& data = loadout[slot];
-        if (!data.Item)
-            continue;
-
-        PlayerbotsDatabasePreparedStatement* stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_REP_PVP_LOADOUT);
-        stmt->SetData(0, guid);
-        stmt->SetData(1, slot);
-        stmt->SetData(2, data.Item);
-        stmt->SetData(3, data.Tier);
-        stmt->SetData(4, data.Season);
-        stmt->SetData(5, data.BoughtAt);
-        transaction->Append(stmt);
-    }
-}
-}  // namespace
-
-void PvpGearMgr::Store(uint32 guid, Loadout const& loadout)
-{
-    _loadouts[guid] = loadout;
-    PlayerbotsDatabaseTransaction transaction = PlayerbotsDatabase.BeginTransaction();
-    PlayerbotsDatabasePreparedStatement* stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_DEL_PVP_LOADOUT);
-    stmt->SetData(0, guid);
-    transaction->Append(stmt);
-    AppendRows(transaction, guid, loadout);
-    PlayerbotsDatabase.CommitTransaction(transaction);
-}
-
 std::string PvpGearMgr::TierLabel(uint8 tier) const { return tier < _tierNames.size() ? _tierNames[tier] : "?"; }
+
+bool PvpGearMgr::PreviewLoadout(Player* bot, std::string const& tier, Loadout& loadout, std::string& label) const
+{
+    if (!_loaded)
+        return false;
+
+    uint8 index = _configBaseTier;
+    if (!tier.empty())
+    {
+        std::string const prefix = Lower(tier);
+        auto const found = std::find_if(_tierNames.begin(), _tierNames.end(),
+                                        [&prefix](std::string const& name) { return Lower(name).starts_with(prefix); });
+        if (found == _tierNames.end())
+            return false;
+
+        index = static_cast<uint8>(found - _tierNames.begin());
+    }
+
+    uint32 filled = 0;
+    loadout = BuildLoadout(bot, index, _season, filled);
+    label = TierLabel(index);
+    return true;
+}
 
 PvpGearMgr::CatalogueItem const* PvpGearMgr::NextItem(Player* bot, uint32 guid, Loadout const& loadout,
                                                       uint8 slot) const
@@ -1221,7 +1255,7 @@ bool PvpGearMgr::HandleStatusCommand(ChatHandler* handler, char const* /*args*/)
     handler->PSendSysMessage("PvP gear: season {}, base tier {}; catalogue items per tier: {}", mgr._season,
                              mgr._tierNames[mgr._baseTier], tiers);
     handler->PSendSysMessage(
-        "{} loadouts stored; {} ladder bots online, {} of them with a loadout (a ladder bot is a "
+        "{} loadouts in memory; {} ladder bots online, {} of them with a loadout (a ladder bot is a "
         "random bot at the maximum level in an arena team)",
         mgr._loadouts.size(), online, withLoadout);
     return true;
@@ -1291,29 +1325,22 @@ bool PvpGearMgr::HandleResetCommand(ChatHandler* handler, char const* args)
         if (!rebuilt.contains(guid))
             ++cleared;
 
-    // One async transaction: every old row goes, the rebuilt ones are written
-    PlayerbotsDatabaseTransaction transaction = PlayerbotsDatabase.BeginTransaction();
-    transaction->Append(PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_DEL_PVP_LOADOUT_ALL));
-    for (auto const& [guid, loadout] : rebuilt)
-        AppendRows(transaction, guid, loadout);
-
-    PlayerbotsDatabase.CommitTransaction(transaction);
     mgr._loadouts = std::move(rebuilt);
     mgr._season = season;
     mgr._baseTier = tier;  // until the restart: the cleared loadouts are rebuilt at this tier (the next reset
                            // without a tier word starts from Playerbots.PvpGear.BaseTier again)
 
-    // The bots that wear their loadout now (in a match, or on an arena server) swap the changed slots
-    uint32 rewears = 0;
+    // On a test server the store's set 1 follows (a bot that wears its PvP set: at its next login or match entry)
+    uint32 granted = 0;
     for (auto const& [guid, loadout] : mgr._loadouts)
         if (mgr.OnLoadoutChanged(ObjectAccessor::FindPlayer(ObjectGuid::Create<HighGuid::Player>(guid))))
-            ++rewears;
+            ++granted;
 
     std::string const message = Acore::StringFormat(
-        "PvP gear season {}: {} online ladder bots set to the tier {} ({} items, {} slots empty, {} bots wearing "
-        "it swapped); {} other loadouts cleared, rebuilt at the bot's next login. A ladder bot is a random bot at the "
+        "PvP gear season {}: {} online ladder bots set to the tier {} ({} items, {} slots empty, {} bots' stored "
+        "set granted); {} other loadouts cleared, rebuilt at the bot's next login. A ladder bot is a random bot at the "
         "maximum level in an arena team.",
-        season, mgr._loadouts.size(), mgr._tierNames[tier], items, missing, rewears, cleared);
+        season, mgr._loadouts.size(), mgr._tierNames[tier], items, missing, granted, cleared);
     handler->SendSysMessage(message);
     LOG_INFO("playerbots", "{}", message);
     return true;
@@ -1598,6 +1625,33 @@ private:
     std::vector<uint32> _guids;
 };
 
+// World thread: a match entry's grant (PvpGearMgr::QueueGrant), queued before the swap's converge; the bot is found
+// also while it is between maps
+class PvpGearGrantOperation : public PlayerbotOperation
+{
+public:
+    explicit PvpGearGrantOperation(ObjectGuid botGuid) : _botGuid(botGuid) {}
+
+    bool Execute() override
+    {
+        Player* bot = ObjectAccessor::FindConnectedPlayer(_botGuid);
+        if (!bot)
+            return false;
+
+        PvpGearMgr::Instance().GrantLadderSet(bot, "match");
+        return true;
+    }
+
+    ObjectGuid GetBotGuid() const override { return _botGuid; }
+
+    std::string GetName() const override { return "PvpGearGrant"; }
+
+    bool IsValid() const override { return ObjectAccessor::FindConnectedPlayer(_botGuid) != nullptr; }
+
+private:
+    ObjectGuid _botGuid;
+};
+
 // The bot's honor and arena points as they are in memory (capped by the core's setters)
 void AppendCurrency(CharacterDatabaseTransaction& transaction, Player* bot)
 {
@@ -1734,7 +1788,8 @@ std::vector<PvpGearMgr::Purchase> PvpGearMgr::DecideBuys(std::vector<BuySlot> co
 
 void PvpGearMgr::QueueMatchEnd(Battleground* bg)
 {
-    if (!sPlayerbotAIConfig.PvpGear.BuyEnable || !Instance()._loaded || !bg || !bg->isArena() || !bg->isRated())
+    // Loadouts WLO8: the ladder's buying feeds the test-only grant; on main a bot buys at a PvP vendor (LoadoutBuy)
+    if (!sPlayerbotAIConfig.PvpGear.BuyEnable || !Instance().GrantsPvpSet() || !bg || !bg->isArena() || !bg->isRated())
         return;
 
     // Map thread: GUIDs only; the world thread re-resolves them and keeps the ladder bots
@@ -1745,6 +1800,14 @@ void PvpGearMgr::QueueMatchEnd(Battleground* bg)
     if (!guids.empty())
         PlayerbotWorldThreadProcessor::instance().QueueOperation(
             std::make_unique<PvpGearBuyCheckOperation>(std::move(guids)));
+}
+
+void PvpGearMgr::QueueGrant(Player* bot)
+{
+    if (!Instance().GrantsPvpSet() || !IsLadderBot(bot))
+        return;
+
+    PlayerbotWorldThreadProcessor::instance().QueueOperation(std::make_unique<PvpGearGrantOperation>(bot->GetGUID()));
 }
 
 void PvpGearMgr::AddBuyChecks(std::vector<uint32> const& guids, bool matchEnd)
@@ -1761,9 +1824,11 @@ void PvpGearMgr::AddBuyChecks(std::vector<uint32> const& guids, bool matchEnd)
             _buyPending.push_back(guid);
 }
 
+void PvpGearMgr::Update(uint32 diff) { UpdateBuys(diff); }
+
 void PvpGearMgr::UpdateBuys(uint32 diff)
 {
-    if (!_loaded || !sPlayerbotAIConfig.PvpGear.BuyEnable)
+    if (!sPlayerbotAIConfig.PvpGear.BuyEnable || !GrantsPvpSet())
         return;
 
     PLAYERBOT_CHECK_WORLD_THREAD("PvpGearMgr::UpdateBuys");
@@ -1946,7 +2011,7 @@ std::vector<PvpGearMgr::BuySlot> PvpGearMgr::BuildBuySlots(Player* bot, Loadout 
 uint32 PvpGearMgr::CheckBuys(uint32 guid)
 {
     Player* bot = ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(guid));
-    if (!bot || !bot->IsInWorld() || !IsLadderBot(bot))
+    if (!bot || !bot->IsInWorld() || !GrantsPvpSet() || !IsLadderBot(bot))
         return 0;
 
     Wallet wallet;
@@ -1990,10 +2055,9 @@ uint32 PvpGearMgr::CheckBuys(uint32 guid)
     if (purchases.empty())
         return 0;
 
-    // The currency in one character transaction, the rows in one playerbots transaction (both async)
+    // The currency in one character transaction (async); the loadout is memory only (loadouts WLO8)
     Loadout& loadout = found->second;
     CharacterDatabaseTransaction currency = CharacterDatabase.BeginTransaction();
-    PlayerbotsDatabaseTransaction rows = PlayerbotsDatabase.BeginTransaction();
     uint32 const now = static_cast<uint32>(time(nullptr));
     uint32 bought = 0;
     for (Purchase const& purchase : purchases)
@@ -2006,14 +2070,6 @@ uint32 PvpGearMgr::CheckBuys(uint32 guid)
         data.Tier = purchase.Tier;
         data.Season = _season;
         data.BoughtAt = now;
-        PlayerbotsDatabasePreparedStatement* stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_REP_PVP_LOADOUT);
-        stmt->SetData(0, guid);
-        stmt->SetData(1, purchase.Slot);
-        stmt->SetData(2, data.Item);
-        stmt->SetData(3, data.Tier);
-        stmt->SetData(4, data.Season);
-        stmt->SetData(5, data.BoughtAt);
-        rows->Append(stmt);
 
         ++bought;
         ++_purchases;
@@ -2045,12 +2101,11 @@ uint32 PvpGearMgr::CheckBuys(uint32 guid)
 
     AppendCurrency(currency, bot);
     CharacterDatabase.CommitTransaction(currency);
-    PlayerbotsDatabase.CommitTransaction(rows);
     Wallet left;
     left.Honor = bot->GetHonorPoints();
     left.ArenaPoints = bot->GetArenaPoints();
     NoteWallet(guid, left, false);
-    // A bot that wears its loadout (in a match, or on an arena server) swaps the bought slots now
+    // The store's set 1 takes the bought items (a bot that wears its PvP set: at its next login or match entry)
     OnLoadoutChanged(bot);
     return bought;
 }
@@ -2670,7 +2725,6 @@ bool PvpGearMgr::HandleSelftestCommand(ChatHandler* handler, char const* /*args*
                          { return std::tie(a.Tier, a.Entry) < std::tie(b.Tier, b.Entry); }),
           "sorted by tier and entry");
     SelftestSteps(check);
-    SelftestWear(check);
     SelftestBuy(check);
 
     // GP47: the equip probe's refusal of a unique item the bot already wears in the slot keeps the pick

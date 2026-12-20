@@ -479,9 +479,6 @@ void PlayerbotHolder::LogoutPlayerBot(ObjectGuid guid)
 
         // G0j-b: a lab copy gets its own talents back before the save (O(1), nothing to do without copies)
         LabCopyMgr::Instance().OnLogout(bot);
-        // G5a: Avoid.EnsureTrinket's trinket comes off before this save too, not only before LogoutPlayer's (a dead
-        // bot keeps it until the battleground leave's resurrect, or its next login by the item's mark)
-        CcRestoreTrinket(botAI);
         EarnFeed::OnLogout(bot, botAI);  // economy EC4: the income record with its open hour
         bot->SaveToDB(false, false);
 
@@ -678,12 +675,7 @@ void PlayerbotHolder::OnBotLogin(Player* const bot)
     uint8 const skill = BotProfileMgr::instance().LoadOrCreate(low);
     // G6b: the fixed attributes read the first roll (0 = the skill while growth is off)
     botAI->SetPvpSkill(skill, BotProfileMgr::instance().FirstRoll(low));
-    // G5a: Avoid.EnsureTrinket's trinket left by a crash or a save before its restore comes off first (its mark).
-    // Only a harness match writes the mark: a server without the harness's hooks leaves it for one (CS25b).
-    if (PvpTestHooksOn())
-        CcCleanEnsuredTrinket(botAI);
-    // PvP gear left on by a stop during a match comes off (also with PvP gear off); a ladder bot without a PvP
-    // loadout gets the base tier (memory, async write)
+    // Loadouts WLO7: on a test server a ladder bot's PvP set is granted into the store (after LoadoutStore::LoadFor)
     PvpGearMgr::Instance().OnBotLogin(bot);
     // LC18e: the login's zone is a visit (the login's own zone entry ran before the bot had its AI)
     BotRecordMgr::Instance().OnZoneEnter(bot, bot->GetZoneId(), bot->GetAreaId());

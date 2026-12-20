@@ -28,7 +28,6 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "PlayerbotsDatabase.h"
-#include "PvpGearMgr.h"
 #include "RandomPlayerbotFactory.h"
 #include "RandomPlayerbotMgr.h"
 #include "StringConvert.h"
@@ -520,27 +519,6 @@ void LadderMgr::UpdateDeparting(uint32 teamId, Move& move)
                 LeaveBattlegroundQueues(player, "its team departs");
         }
 
-        // The PvP gear comes off here first (an arena server wears it all the time): the worn rows stay on this
-        // server, and a character leaving in PvP gear would arrive with its PvE items in the bags
-        for (ArenaTeamMember const& member : team->GetMembers())
-        {
-            Player* player = ObjectAccessor::FindConnectedPlayer(member.Guid);
-            if (player && PvpGearMgr::Instance().IsWorn(player) && !PvpGearMgr::Instance().Unwear(player, "depart"))
-            {
-                move.Note = Acore::StringFormat("waits: {} takes its PvP gear off", member.Name);
-                return;
-            }
-
-            // Offline with worn rows here: it would leave in PvP gear. It logs in (the login wears or repairs it) and
-            // a later pass takes the gear off; also at the bot cap, as the logout follows at once
-            if (!player && PvpGearMgr::Instance().HasWornRows(member.Guid.GetCounter()))
-            {
-                sRandomPlayerbotMgr.LadderLogin(member.Guid.GetCounter(), true);
-                move.Note = Acore::StringFormat("waits: {} logs in to take its PvP gear off", member.Name);
-                return;
-            }
-        }
-
         for (ArenaTeamMember const& member : team->GetMembers())
         {
             uint32 const low = member.Guid.GetCounter();
@@ -598,8 +576,7 @@ void LadderMgr::UpdateDeparting(uint32 teamId, Move& move)
     move.Note = Acore::StringFormat("<{}> rating {} dropped; waits for the save barrier", name, rating);
 
     // One async worker per DB (CharacterDatabase and PlayerbotsDatabase.WorkerThreads = 1): FIFO, so each answer
-    // follows every write queued before it; the playerbots DB one covers a buy's loadout rows and the unwear's worn
-    // rows
+    // follows every write queued before it; the playerbots DB one covers the loadout store's rows (a grant)
     _queryProcessor.AddCallback(
         CharacterDatabase.AsyncQuery("SELECT 1")
             .WithChainingCallback([](QueryCallback& callback, QueryResult /*result*/)
@@ -710,45 +687,8 @@ void LadderMgr::OnMemberRows(uint32 teamId, QueryResult result)
         if (std::find(move.Members.begin(), move.Members.end(), member.Guid) == move.Members.end())
             move.Members.push_back(member.Guid);
 
-    if (!PvpGearMgr::Instance().IsLoaded())
-    {
-        FinishArrive(teamId, team);
-        return;
-    }
-
-    // Before any member logs in: the PvP loadouts from the rows the move copied. Memory holds none for a first stay
-    // here (the login would store a base loadout over the copy) or stale ones from this server's start
-    std::vector<uint32> guids;
-    std::string list;
-    for (ObjectGuid const& guid : move.Members)
-    {
-        guids.push_back(guid.GetCounter());
-        list += Acore::StringFormat("{}{}", list.empty() ? "" : ", ", guid.GetCounter());
-    }
-
-    move.Note = "loading the PvP loadouts";
-    _queryProcessor.AddCallback(
-        PlayerbotsDatabase
-            .AsyncQuery(Acore::StringFormat("SELECT guid, slot, item_entry, tier, season, bought_at FROM "
-                                            "playerbots_pvp_loadout WHERE guid IN ({})",
-                                            list))
-            .WithCallback(
-                [this, teamId, guids](QueryResult loadouts)
-                {
-                    auto const it = _moves.find(teamId);
-                    if (it == _moves.end() || it->second.Current != State::Arriving)
-                        return;
-
-                    ArenaTeam* arrived = sArenaTeamMgr->GetArenaTeamById(teamId);
-                    if (!arrived)
-                    {
-                        Fail(teamId, "the team left memory while its PvP loadouts loaded");
-                        return;
-                    }
-
-                    PvpGearMgr::Instance().ReloadLoadouts(guids, loadouts);
-                    FinishArrive(teamId, arrived);
-                }));
+    // Loadouts WLO8: no loadout rows move with a team; a member's login on a test server grants its PvP set
+    FinishArrive(teamId, team);
 }
 
 void LadderMgr::FinishArrive(uint32 teamId, ArenaTeam* team)

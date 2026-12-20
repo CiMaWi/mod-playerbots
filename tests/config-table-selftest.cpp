@@ -519,7 +519,7 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(FocusFamily, 22, "Focus");
         visit(FocusTargetFamily, 3, "FocusTarget");
         visit(CcFamily, 15, "Cc");
-        visit(AvoidFamily, 18, "Avoid");
+        visit(AvoidFamily, 17, "Avoid");
         visit(InterruptFamily, 38, "Interrupt");
         visit(DefensiveFamily, 30, "Defensive");
         visit(FakeFamily, 20, "Fake");
@@ -558,7 +558,7 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(WorldPvpFamily, 5, "World PvP");
         visit(WorldPvpEnthusiasmFamily, 34, "World PvP enthusiasm");
         visit(WorldTravelFamily, 19, "World travel");
-        visit(PvpGearFamily, 8, "PvP gear");
+        visit(PvpGearFamily, 7, "PvP gear");
         visit(ArenaRecruitFamily, 8, "Arena recruit");
         visit(ArenaTeamFamily, 28, "Arena team");
         visit(LadderFamily, 5, "Ladder");
@@ -1267,12 +1267,6 @@ void TestRetiredFullKey()
                                                  "Playerbots.Population.Retire.TestTarget"};
     Check(UnknownConfigKeys(dryRunFamily, retireKeys).empty(),
           "retired Retire.DryRun: the key is known, DryRunX and the live Retire.TestTarget are outside the family");
-
-    // CS25d review: the live WearBetweenMatches starts with the retired PvpGear.Wear and is not its family's key
-    ConfigFamily<FakeSwitches> const wearFamily{"Playerbots.PvpGear.Wear", FakeSwitchRows};
-    std::vector<std::string> const wearKeys = {"Playerbots.PvpGear.Wear", "Playerbots.PvpGear.WearBetweenMatches"};
-    Check(UnknownConfigKeys(wearFamily, wearKeys).empty(),
-          "retired PvpGear.Wear: the key is known, the live WearBetweenMatches is outside the family");
 }
 
 int main(int argc, char** argv)
