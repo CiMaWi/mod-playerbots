@@ -38,6 +38,7 @@
 #include "TestConstraints.h"
 #include "TravelLegRules.h"
 #include "UseItemAction.h"
+#include "WorldLog.h"
 #include "WorldTravelConfig.h"
 
 namespace
@@ -554,6 +555,13 @@ bool StoreLootAction::Execute(Event event)
     // The loot of the bot's own item (a container it opened; an item it disenchanted, prospected or milled) is taken
     // whole, as NormalLootStrategy means to: its "loot target" check never sees such a response, which comes unasked
     bool const ownItem = guid.IsItem();
+    // The loot room trace (planner PW15): a persistent bot's response with more items than the free general slots it
+    // sees writes one upkeep row per item it weighs (loot_item) and one at its end (loot_response). Each store is a
+    // queued packet; the core's answer comes later as an ItemIn loot row or an upkeep loot_refused row
+    // (InventoryChangeFailureAction). A response that fits writes nothing
+    uint32 const freeAtResponse = honestSpace ? WorldTravel::FreeGeneralSlots(bot) : 0;
+    bool const traced = honestSpace && freeAtResponse < items;
+    uint32 const generation = availableLoot->InteractionGeneration();
     for (uint8 i = 0; i < items; ++i)
     {
         uint32 itemid;
@@ -587,7 +595,25 @@ bool StoreLootAction::Execute(Event event)
         if (honestSpace)
         {
             std::optional<uint32> leftWorth;
-            if (!MakeRoomForLoot(bot, context, proto, itemcount, alreadyLeft, leftWorth))
+            uint32 const freeBefore = traced ? WorldTravel::FreeGeneralSlots(bot) : 0;
+            bool const room = MakeRoomForLoot(bot, context, proto, itemcount, alreadyLeft, leftWorth);
+            if (traced)
+            {
+                // reason: fits (stored without a destroy), destroyed (a destroy freed the slot), left (no room made)
+                uint32 const freeAfter = WorldTravel::FreeGeneralSlots(bot);
+                WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "loot_item",
+                                   !room                    ? "left"
+                                   : freeAfter > freeBefore ? "destroyed"
+                                                            : "fits",
+                                   static_cast<float>(itemid),
+                                   {{"index", static_cast<float>(itemindex)},
+                                    {"before", static_cast<float>(freeBefore)},
+                                    {"after", static_cast<float>(freeAfter)},
+                                    {"queued", static_cast<float>(autostored + (room ? 1 : 0))},
+                                    {"count", static_cast<float>(itemcount)}},
+                                   generation);
+            }
+            if (!room)
             {
                 if (leftWorth && (!leftItem || *leftWorth > leftMost))
                 {
@@ -674,6 +700,20 @@ bool StoreLootAction::Execute(Event event)
         EventLog::Emit(bot, EventLog::EventType::Inventory, "loot_left", leftItem, leftCopper);
 
     availableLoot->CompleteResponse(guid, gold, autostored, leftItem != 0);
+    // The trace's end row: the disposition by CompleteResponse's own predicate (LootInteraction.h), value the stores
+    // queued; free_end the free slots after the destroys, before the queued stores run
+    if (traced)
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "loot_response",
+                           leftItem                                 ? "leave"
+                           : autostored == 0 && guid.IsGameObject() ? "defer"
+                                                                    : "remove",
+                           static_cast<float>(autostored),
+                           {{"items", static_cast<float>(items)},
+                            {"free", static_cast<float>(freeAtResponse)},
+                            {"free_end", static_cast<float>(WorldTravel::FreeGeneralSlots(bot))},
+                            {"left", static_cast<float>(leftItem)},
+                            {"gold", static_cast<float>(gold)}},
+                           generation);
     // The nearest-loot answer (kept 500 ms) still names this corpse: the next check would pick it again and do
     // nothing else (questing WQ55)
     context->GetValue<LootObject>("nearest loot")->Reset();
