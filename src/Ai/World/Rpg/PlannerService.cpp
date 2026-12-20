@@ -1361,6 +1361,10 @@ void LogGoal(Player* bot, Goals::Ranked const& ranked, Goals::RoutePlan const& r
 {
     if (!WorldLog::Active())
         return;
+    // Planner-4 PW8: one goal row per bot and update (GoalApply::TakeGoalRow); the doubled start's second row is none
+    if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
+        botAI && botAI->planner.goals && !GoalApply::TakeGoalRow(*botAI->planner.goals, WorldLog::NowMs()))
+        return;
     for (GoalLog::Row const& row : variation ? GoalLog::VariationRows(ranked, *variation, seed) : GoalLog::Rows(ranked))
     {
         WorldLogFormat::Alternatives alternatives;

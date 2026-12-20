@@ -1923,6 +1923,19 @@ void RouteSwitch()
               "interlude, a kept order or a laterPlan plan writes none (mutant: the row written at the take, the rule "
               "before PT9, or a flag that outlives its goal)");
 
+        // Planner-4 PW8: an order that ends by danger at its spot is given again in the same update, and each start
+        // wrote the goal row: one row per bot and log ms (TakeGoalRow); the next ms writes again
+        BotGoals twice;
+        std::size_t goalRows = 0;
+        goalRows += TakeGoalRow(twice, 5000) ? 1 : 0;  // the first start
+        goalRows += TakeGoalRow(twice, 5000) ? 1 : 0;  // the order's restart in the same ms
+        goalRows += TakeGoalRow(twice, 5000) ? 1 : 0;  // a third writer in the same ms
+        bool const sameMs = goalRows == 1;
+        bool const nextMs = TakeGoalRow(twice, 5001) && !TakeGoalRow(twice, 5001);
+        Check(sameMs && nextMs,
+              "one goal row (PW8): a danger end's restart or any second writer in the same log ms writes no goal row; "
+              "the next ms writes again (mutant: TakeGoalRow always true, two rows in one ms)");
+
         BotGoals keptSame = running({a, b});
         TakePlan(keptSame, RouteOf({a, c}), 2000);
         BotGoals keptBehind = running({a, b});

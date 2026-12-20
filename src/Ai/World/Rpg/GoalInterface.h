@@ -915,6 +915,7 @@ struct BotGoals
     std::vector<EmptySeen> emptied;               // nodes seen empty, oldest first (NoteEmpty)
     std::vector<DangerSeen> danger;               // WS16d-1: danger entries, one per node, oldest first (NoteDanger)
     std::uint32_t dangerLoggedMs{0};              // the last quest_field danger rows (QS16b, once a minute)
+    std::uint64_t goalRowMs{0};                   // planner-4 PW8: the log ms of the last goal row (TakeGoalRow)
     bool inFallback{false};                       // the status is the idle step's fallback (NoteFallback)
     bool jobOut{false};                           // a job is out; Submit drops an older one, so its result is the one
     std::uint32_t idleSinceMs{0};                 // waiting for a plan since; 0 = not waiting
@@ -2289,6 +2290,17 @@ inline bool TakeRouteRow(BotGoals& goals)
         return false;
     goals.route.rowDue = false;
     return goals.run.running && RunsRoute(goals.slot.Query());
+}
+
+// Planner-4 PW8: one goal row per bot and log ms. An order that ends at its spot by danger is given again in the same
+// update, and each start wrote the same goal row (lab30 night: 328 of 390 bot-ms with two rows); two writers meeting in
+// one update write the first row only. True: the row is written (and the ms is taken)
+inline bool TakeGoalRow(BotGoals& goals, std::uint64_t logMs)
+{
+    if (goals.goalRowMs == logMs)
+        return false;
+    goals.goalRowMs = logMs;
+    return true;
 }
 
 // A goal (no interlude) starts: its run and its route progress start anew
