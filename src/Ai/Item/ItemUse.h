@@ -116,6 +116,10 @@ struct BotItems
     float startY{0.0f};
     bool cancelLooked{false};
     bool active{false};
+    // PW23, the bound's trace row: the last Update (0: none yet), its gap to the one before, the largest gap
+    std::uint32_t lastUpdateMs{0};
+    std::uint32_t lastGapMs{0};
+    std::uint32_t maxGapMs{0};
     std::uint8_t aheadTest{AHEAD_AUTO};  // an Ahead (ItemBuffRules.h) the console set, AHEAD_AUTO: none
     std::uint32_t aheadSerial{0};        // counts the console's ahead orders: each makes the picker run again
     BuffState buffs;

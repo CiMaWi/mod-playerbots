@@ -44,6 +44,7 @@
 #include "TestConstraints.h"
 #include "Timer.h"
 #include "TradeData.h"
+#include "WorldLog.h"
 #include "WorldLogFormat.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
@@ -534,6 +535,24 @@ void Finish(PlayerbotAI* botAI, Player* bot, BotItems& items, UseResult const& e
 {
     std::string const word =
         end.outcome == Outcome::Used ? std::string("used") : "interrupted:" + std::string(InterruptWord(end.interrupt));
+    if (end.interrupt == Interrupt::Bound && WorldLog::Active())
+    {
+        // PW23: age >> bound, normal gap: the end signal never came; age near the bound, big gap: a late Update
+        Spell const* spell = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        if (!PendingRuns(spell, items.pending.spellId, items.itemGuid))
+            spell = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+        float const state = PendingRuns(spell, items.pending.spellId, items.itemGuid) ? spell->getState() : -1.0f;
+        float const signs = (items.signs.castSeen ? 2.0f : 0.0f) + (items.signs.cancelSeen ? 1.0f : 0.0f) +
+                            (items.signs.runs ? 4.0f : 0.0f);
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::ItemBuff, "bound:trace", CallerWord(items.pending.caller),
+                           static_cast<float>(getMSTime() - items.pending.startedMs),
+                           {{"bound", static_cast<float>(items.pending.boundMs)},
+                            {"gap", static_cast<float>(items.lastGapMs)},
+                            {"maxgap", static_cast<float>(items.maxGapMs)},
+                            {"signs", signs},
+                            {"state", state}},
+                           items.pending.itemEntry);
+    }
     items.active = false;
     pendingUses.fetch_sub(1, std::memory_order_relaxed);
     botAI->EndWork(BotWork::ItemTimed);
@@ -708,6 +727,9 @@ UseResult Use(Player* bot, Request const& request)
         items.startX = bot->GetPositionX();
         items.startY = bot->GetPositionY();
         items.cancelLooked = false;
+        items.lastUpdateMs = 0;
+        items.lastGapMs = 0;
+        items.maxGapMs = 0;
         items.active = true;
         pendingUses.fetch_add(1, std::memory_order_relaxed);
         botAI->AddWork(BotWork::ItemTimed);
@@ -745,6 +767,12 @@ void Update(PlayerbotAI* botAI, Player* bot, std::uint32_t nowMs)
         botAI->EndWork(BotWork::ItemTimed);
         return;
     }
+    if (items->lastUpdateMs)
+    {
+        items->lastGapMs = nowMs - items->lastUpdateMs;
+        items->maxGapMs = std::max(items->maxGapMs, items->lastGapMs);
+    }
+    items->lastUpdateMs = nowMs;
     items->signs.alive = bot->IsAlive();
     items->signs.runs =
         PendingRuns(bot->GetCurrentSpell(CURRENT_GENERIC_SPELL), items->pending.spellId, items->itemGuid) ||
