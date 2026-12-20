@@ -2986,13 +2986,15 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
     LapseDanger(bot, goals, now);
     inputs.situation.remembered = GoalApply::RememberedNodes(goals, LogNow(bot), now, BlockMs());
     // Questing-4 QU36: the quests set aside, less those a level, a credit or the log's change brought back
-    inputs.situation.setAsideQuests = QuestAside::Returns(goals.aside, bot->GetLevel(),
-                                                          [bot](uint32 quest) -> std::optional<uint32>
-                                                          {
-                                                              if (bot->FindQuestSlot(quest) >= MAX_QUEST_LOG_SIZE)
-                                                                  return std::nullopt;
-                                                              return NewRpgInternal::QuestProgress(bot, quest);
-                                                          });
+    inputs.situation.setAsideQuests = QuestAside::Returns(
+        goals.aside, bot->GetLevel(),
+        [bot](uint32 quest) -> std::optional<uint32>
+        {
+            if (bot->FindQuestSlot(quest) >= MAX_QUEST_LOG_SIZE)
+                return std::nullopt;
+            return NewRpgInternal::QuestProgress(bot, quest);
+        },
+        GameTime::GetGameTime().count() * 1000ULL);
     // Planner PT5 and planner-3 PV6: the quests whose ender was away or whose targets are dead, held out of the route
     // until the respawn time (game time, ms)
     std::vector<uint32> const awayHeld =
@@ -3659,13 +3661,14 @@ SpotAnswer AnswerSpot(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goal
                       GoalApply::OrderFail cause, uint64 log)
 {
     bool const refused = cause == GoalApply::OrderFail::Unreached && StartRefusedHere(botAI, bot);
-    GoalApply::SpotEnd const end = GoalApply::SpotEndOf(goals, cause, refused, SpotOf(bot), log);
+    std::uint64_t const nowMs = GameTime::GetGameTime().count() * 1000ULL;  // Planner-4 PW2: the lapse's clock
+    GoalApply::SpotEnd const end = GoalApply::SpotEndOf(goals, cause, refused, SpotOf(bot), log, nowMs);
     bool newAside = false;
     if (end == GoalApply::SpotEnd::SameDanger)
         for (QuestOrderNeed const& need : order.expected)
         {
             std::optional<QuestAside::Aside> const aside = QuestAside::NoteDangerEnd(
-                goals.aside, need.quest, bot->GetLevel(), NewRpgInternal::QuestProgress(bot, need.quest));
+                goals.aside, need.quest, bot->GetLevel(), NewRpgInternal::QuestProgress(bot, need.quest), nowMs);
             NoteAside(bot, aside);
             newAside = newAside || aside.has_value();
         }

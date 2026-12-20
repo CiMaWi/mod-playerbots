@@ -685,6 +685,8 @@ struct SpotEnds
     std::optional<BotSpot> begun;
     std::optional<BotSpot> danger;
     std::uint64_t dangerLog{0};
+    std::uint64_t dangerMs{
+        0};  // Planner-4 PW2: game time of that end; one older than QuestAside::DANGER_LAPSE_MS is no memory
 };
 
 struct Block
@@ -1906,14 +1908,17 @@ inline bool NearSpot(BotSpot const& from, BotSpot const& at)
 // The route's running order ended with this cause (FailOfEnd, FailOfOutcome), the bot at `at` with this log;
 // `refusedHere`: a live entry of the failed attempts refuses a start where the bot stands. A danger end is the next
 // one's reference
-inline SpotEnd SpotEndOf(BotGoals& goals, OrderFail cause, bool refusedHere, BotSpot const& at, std::uint64_t log)
+inline SpotEnd SpotEndOf(BotGoals& goals, OrderFail cause, bool refusedHere, BotSpot const& at, std::uint64_t log,
+                         std::uint64_t nowMs)
 {
     SpotEnds& ends = goals.spotEnds;
     if (cause == OrderFail::Danger)
     {
-        bool const same = ends.danger && ends.dangerLog == log && NearSpot(*ends.danger, at);
+        bool const same = ends.danger && ends.dangerLog == log && QuestAside::Fresh(ends.dangerMs, nowMs) &&
+                          NearSpot(*ends.danger, at);
         ends.danger = at;
         ends.dangerLog = log;
+        ends.dangerMs = nowMs;
         return same ? SpotEnd::SameDanger : SpotEnd::Danger;
     }
     bool const refused = cause == OrderFail::Unreached && refusedHere && ends.begun && NearSpot(*ends.begun, at);

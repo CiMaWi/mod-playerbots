@@ -1050,6 +1050,77 @@ void DangerEntries()
 // Questing-4 QU36 (QuestAside.h): a quest whose every listed node the bot saw empty in one round, or that the stall
 // net ended ASIDE_STALLS orders of in one round, is set aside until a level or a credit; the book's rules alone (the
 // service feeds it at a report and at the stall net's end, and the route reads Returns)
+// Planner-4 PW2: the two memories of one danger lapse by game time; each mutant is one switch of Run. The spot's
+// stamp lapses, a chain of ends renews it; a danger set-aside returns after the lapse, the other causes never lapse
+// by time
+struct LapseMutant
+{
+    bool spotStamped{true};   // false: the spot never lapses
+    bool asideStamped{true};  // false: the set-aside never lapses
+    bool onlyDanger{true};    // false: stall_net and seen_empty lapse too
+    bool renews{true};        // false: a later danger end keeps the first stamp
+    std::uint64_t shift{0};   // 1: the boundary is off by one
+};
+
+bool LapseRun(LapseMutant const& mutant)
+{
+    using namespace Planner::QuestAside;
+    constexpr std::uint64_t T0 = 7'000'000;
+    constexpr std::uint64_t LOGN = 5;
+    BotSpot const rise{0, 100.0f, 100.0f};
+    auto const spotClock = [&](std::uint64_t at) { return mutant.spotStamped ? at - mutant.shift : 0; };
+    auto const end = [&](BotGoals& goals, std::uint64_t at)
+    {
+        std::uint64_t const stamp = goals.spotEnds.dangerMs;
+        SpotEnd const word = SpotEndOf(goals, OrderFail::Danger, false, rise, LOGN, spotClock(at));
+        if (!mutant.renews && stamp)
+            goals.spotEnds.dangerMs = stamp;
+        return word;
+    };
+    BotGoals goals;
+    bool const first = end(goals, T0) == SpotEnd::Danger;
+    bool const inside = end(goals, T0 + DANGER_LAPSE_MS - 1) == SpotEnd::SameDanger;
+    bool const chain = end(goals, T0 + DANGER_LAPSE_MS - 1 + DANGER_LAPSE_MS / 2) == SpotEnd::SameDanger;
+    bool const again = end(goals, T0 + 3 * DANGER_LAPSE_MS) == SpotEnd::Danger;
+    BotGoals edge;
+    end(edge, T0);
+    bool const boundary = end(edge, T0 + DANGER_LAPSE_MS) == SpotEnd::Danger;
+
+    Book book;
+    auto const clock = [&](std::uint64_t at) { return mutant.asideStamped ? at - mutant.shift : 0; };
+    NoteDangerEnd(book, 427, 5, 0, T0);
+    QuestAside::Detail::SetAside(book, QuestAside::Detail::RoundOf(book, 365, 0), 5, Cause::StallNet, 3);
+    QuestAside::Detail::SetAside(book, QuestAside::Detail::RoundOf(book, 404, 0), 5, Cause::SeenEmpty, 2);
+    if (!mutant.onlyDanger)
+        for (Aside& entry : book.aside)
+            entry.cause = Cause::Danger;
+    auto const held = [](std::uint32_t) -> std::optional<std::uint32_t> { return 0u; };
+    bool const kept = Returns(book, 5, held, clock(T0 + DANGER_LAPSE_MS - 1)).size() == 3;
+    bool const lapsed = Returns(book, 5, held, clock(T0 + DANGER_LAPSE_MS)) == std::vector<std::uint32_t>{365, 404};
+    bool const never = Returns(book, 5, held, clock(T0 + 1000 * DANGER_LAPSE_MS)).size() == 2;
+    return first && inside && chain && again && boundary && kept && lapsed && never;
+}
+
+void DangerSpanLapse()
+{
+    LapseMutant const sound;
+    LapseMutant spotNever;
+    spotNever.spotStamped = false;
+    LapseMutant asideNever;
+    asideNever.asideStamped = false;
+    LapseMutant allCauses;
+    allCauses.onlyDanger = false;
+    LapseMutant noRenew;
+    noRenew.renews = false;
+    LapseMutant offByOne;
+    offByOne.shift = 1;
+    Check(LapseRun(sound) && !LapseRun(spotNever) && !LapseRun(asideNever) && !LapseRun(allCauses) &&
+              !LapseRun(noRenew) && !LapseRun(offByOne),
+          "PW2: a danger end after the lapse is a first one, a chain of ends renews its stamp, a danger set-aside "
+          "returns at the lapse and the other causes never lapse by time (mutants: spot never lapses, set-aside "
+          "never lapses, every cause lapses, stamp not renewed, off by one at the boundary)");
+}
+
 void SetAside()
 {
     using namespace Planner::QuestAside;
@@ -3743,6 +3814,7 @@ int main()
     SeenEmpty();
     DangerMemory();
     DangerEntries();
+    DangerSpanLapse();
     SetAside();
     RouteInPlace();
     GrindRules();
@@ -5890,8 +5962,9 @@ int main()
         };
         // One route order begun at `begun`, failed by `outcome` at `ended`; `refused`: a live entry refuses a start
         // there. A run ended here is started again from the next plan, as the idle step would
-        auto const leaves = [&plan](BotGoals& goals, BotSpot const& begun, BotSpot const& ended, Outcome outcome,
-                                    bool refused, std::vector<StallRow>& rows)
+        std::uint64_t clockMs = 5'000'000;  // Planner-4 PW2: game time of the next end (the lapse's clock)
+        auto const leaves = [&plan, &clockMs](BotGoals& goals, BotSpot const& begun, BotSpot const& ended,
+                                              Outcome outcome, bool refused, std::vector<StallRow>& rows)
         {
             if (!goals.run.running)
                 plan(goals);
@@ -5902,11 +5975,12 @@ int main()
             QuestOrder const order = *next.order;
             NoteRouteStart(goals, begun, LOG);
             bool const route = IsRouteOrder(goals, order);
-            SpotEnd const end = SpotEndOf(goals, FailOfOutcome(outcome), refused, ended, LOG);
+            SpotEnd const end = SpotEndOf(goals, FailOfOutcome(outcome), refused, ended, LOG, clockMs);
             bool newAside = false;
             if (end == SpotEnd::SameDanger)
                 for (QuestOrderNeed const& need : order.expected)
-                    newAside = QuestAside::NoteDangerEnd(goals.aside, need.quest, 5, 0).has_value() || newAside;
+                    newAside =
+                        QuestAside::NoteDangerEnd(goals.aside, need.quest, 5, 0, clockMs).has_value() || newAside;
             if (FailRouteOrder(goals, order, outcome, StatusEnd::Word(outcome), LOG, NOW, BLOCK,
                                RemembersNode(end, newAside)))
                 rows.push_back(*std::exchange(goals.stallRow, std::nullopt));
@@ -5939,6 +6013,45 @@ int main()
               "quests aside (cause danger), with no abandoned/in_place row and the route still startable; a danger "
               "end 30 yd away is a first one again (mutants: SpotEndOf without SameDanger, RemembersNode always)");
 
+        // Planner-4 PW2, bot 694's shape: the same danger ended every order of the log within a minute, so the
+        // whole log was set aside, the plan had no option, and nothing brought a quest back while the bot rested.
+        // Now the memory lapses: after QuestAside::DANGER_LAPSE_MS the route lists its quests again (a quest option),
+        // and the danger met after that is a first one at its spot again (set-aside only by the next end)
+        BotGoals lost = onRoute();
+        std::vector<StallRow> lostRows;
+        std::uint64_t const first = clockMs;
+        for (int end = 0; end < 9; ++end)
+        {
+            leaves(lost, rise, rise, Outcome::Danger, false, lostRows);
+            clockMs += 20000;
+        }
+        std::uint64_t const lastAt = lost.aside.aside.back().sinceMs;  // the last set-aside
+        auto const held0 = [](std::uint32_t) -> std::optional<std::uint32_t> { return 0u; };
+        auto const noOption = [&lost]()
+        {
+            NodeMemory const memory = RememberedNodes(lost, LOG, NOW, BLOCK);
+            return NextOrder(lost, [](QuestOrderNeed const&) { return true; }, memory).step != RouteStep::Order;
+        };
+        bool const allAside = lost.aside.aside.size() == orders.size() - 1 && noOption();
+        QuestAside::Returns(lost.aside, 5, held0, first + 20000 + QuestAside::DANGER_LAPSE_MS);  // the first lapses
+        bool const partly = lost.aside.aside.size() == orders.size() - 2;
+        bool const beforeLapse =
+            !QuestAside::Returns(lost.aside, 5, held0, lastAt + QuestAside::DANGER_LAPSE_MS - 1).empty();
+        bool const empty = QuestAside::Returns(lost.aside, 5, held0, lastAt + QuestAside::DANGER_LAPSE_MS).empty();
+        plan(lost);
+        bool const quest = !noOption();
+        clockMs = lastAt + QuestAside::DANGER_LAPSE_MS;
+        std::vector<StallRow> afterRows;
+        leaves(lost, rise, rise, Outcome::Danger, false, afterRows);  // a first danger end again: nothing set aside
+        bool const firstAgain = lost.aside.aside.empty();
+        clockMs += 20000;
+        leaves(lost, rise, rise, Outcome::Danger, false, afterRows);  // the second one sets its order's quest aside
+        bool const secondAside = lost.aside.aside.size() == 1;
+        Check(allAside && beforeLapse && partly && empty && quest && firstAgain && secondAside,
+              "PW2: a log set aside by one danger within minutes leaves no quest option, and after the lapse the "
+              "route has its quests again; a danger end after the lapse is a first one, its second sets aside "
+              "(mutants: no stamp on the set-aside, no stamp on the spot)");
+
         // Planner-3 PV3 (PV.1): a refused start is no end in place. Three route orders in a row whose start a live
         // entry refuses where they began remember no node, count nothing and end the run with the route's key free
         // (the route starts again once the refusal lapsed: StartOption's NotYet); the same three ends with no
@@ -5954,7 +6067,7 @@ int main()
             leaves(ranBot, rise, rise, Outcome::Abandoned, false, ranRows);
         BotGoals far = onRoute();
         far.spotEnds.begun = elsewhere;
-        bool const farCounted = SpotEndOf(far, OrderFail::Unreached, true, rise, LOG) == SpotEnd::Counted;
+        bool const farCounted = SpotEndOf(far, OrderFail::Unreached, true, rise, LOG, clockMs) == SpotEnd::Counted;
         Check(refusedRows.empty() && !refusedBot.stalled &&
                   GoalApply::MayStart(refusedBot, hubRoute, LOG, NOW, BLOCK) && ranRows.size() == 4 &&
                   inPlaceRow(ranRows) && farCounted,
