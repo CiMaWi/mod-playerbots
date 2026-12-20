@@ -983,7 +983,6 @@ void CheckLootLeftForRoom()
           "a game object with nothing stored and nothing left keeps its time backoff");
 }
 
-// Planner PN40: the window a response answered stays open its hold, one window after another
 // Planner PW16: a loot response weighs each item against the live bag, which cannot see the stores it queued; the rule
 // counts them (FitsAfterQueued). The model is StoreLootAction's loop: an item fits, or pays a destroy that frees one
 // slot, or is left; a store takes its slots only later (liveFree does not move when one is queued)
@@ -1089,6 +1088,7 @@ void CheckLootRoom()
           "PW15's crate shape: the first store and the stack take the one freed slot, the rest are left, not refused");
 }
 
+// Planner PN40: the window a response answered stays open its hold, one window after another
 void CheckLootHold()
 {
     using LootInteraction::Attempt;
