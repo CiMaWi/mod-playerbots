@@ -825,6 +825,9 @@ public:
     BankMail::BotBankMail& bankMail;
     // A test's constraints (a TestConstraints::Set, `playerbots route constraint`); a reset keeps them; not saved
     uint64 testConstraints{0};
+    // A test's crew (`playerbots route crew`, TestConstraints::ReadsOffer): the console writes it on the world thread,
+    // the bot's map thread and assembly read it; 0 outside a case; a reset keeps it; not saved
+    std::atomic<uint32> testCrew{0};
     // The open fight's tally (CombatTallyState.h; the core's combat edges open and close it, the combat engine's ticks
     // fill it); numbers only
     CombatTally::Fight& fightTally;

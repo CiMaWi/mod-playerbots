@@ -194,6 +194,7 @@ struct Request
     // its work in minutes; not saved, so 0 after a restart (then only a test's joins takes)
     float worth = 0.0f;
     float workMinutes = 0.0f;
+    uint32_t crew = 0;  // the asker's test crew when it asked (PlayerbotAI::testCrew); not saved
     // WS17d: who is in the party before the slots (the asker and its group), for the fit; not saved, so empty after a
     // restart (then the seated members only)
     std::vector<Planner::QuestGroupRules::Seat> party;

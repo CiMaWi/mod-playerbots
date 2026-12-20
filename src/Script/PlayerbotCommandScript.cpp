@@ -297,6 +297,7 @@ public:
             {"clearevent", HandleRouteClearEventCommand, SEC_GAMEMASTER, Console::Yes},
             {"release", HandleRouteReleaseCommand, SEC_GAMEMASTER, Console::Yes},
             {"constraint", HandleRouteConstraintCommand, SEC_GAMEMASTER, Console::Yes},
+            {"crew", HandleRouteCrewCommand, SEC_GAMEMASTER, Console::Yes},
             {"constraints", HandleRouteConstraintsCommand, SEC_PLAYER, Console::Yes},
             {"aboard", HandleRouteAboardCommand, SEC_GAMEMASTER, Console::Yes},
             {"quest", HandleRouteQuestCommand, SEC_GAMEMASTER, Console::Yes},
@@ -1073,6 +1074,19 @@ public:
         PostConstraints(botAI, on ? parsed.set : 0, on ? 0 : parsed.set);
         handler->PSendSysMessage("ROUTE constraint: {} {} {} ordered", target.GetName(),
                                  TestConstraints::Format(parsed.set), std::string(state));
+        return true;
+    }
+
+    // `playerbots route crew <bot> <number>` (test-tools-4 TV.8): the bot's test crew, 0 for none; a bot under
+    // constraints reads only its crew's offers (TestConstraints::ReadsOffer). Written at once, as map threads read it
+    // atomically; a relog clears it with the constraints
+    static bool HandleRouteCrewCommand(ChatHandler* handler, PlayerIdentifier target, uint32 crew)
+    {
+        PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
+        if (!botAI)
+            return false;
+        botAI->testCrew.store(crew, std::memory_order_relaxed);
+        handler->PSendSysMessage("ROUTE crew: {} {}", target.GetName(), crew);
         return true;
     }
 
