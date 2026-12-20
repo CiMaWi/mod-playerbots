@@ -359,6 +359,16 @@ WorldTravel::TripPlan PlanErrandTrip(PlayerbotAI* botAI, WorldTravel::TripReques
 }
 }  // namespace
 
+bool NewRpgInternal::TownRunSnapshot(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const& indexes,
+                                     float reachYards, WorldTravel::ErrandSnapshot& snapshot)
+{
+    AddCraftLine(botAI, bot, indexes, reachYards, snapshot);
+    if (!snapshot.Craft.Line.LagPoints)
+        return false;
+    AddBankMail(botAI, bot, reachYards, snapshot, false);
+    return true;
+}
+
 char const* NewRpgInternal::ErrandBlocked(PlayerbotAI* botAI)
 {
     Player* bot = botAI->GetBot();
@@ -691,8 +701,7 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
     // Economy EC15b: the lagging line's town run, before the bank and mail part, which adds its town's stops
     AddCraftLine(botAI, bot, *indexes, reachYards, snapshot);
     AddBankMail(botAI, bot, reachYards, snapshot, order.strengthGear);
-    // The planner's craft order (GoalModel reason craft: a session's without a station, WPC.26)
-    AddCraft(botAI, bot, *indexes, reachYards, order.reason && std::string_view(order.reason) == "craft", snapshot);
+    AddCraft(botAI, bot, *indexes, reachYards, snapshot);
 
     // No stop the bot makes anyway yet (WT16's goals bring the route): every stop is a detour that must pay
     WorldTravel::TripRequest request;

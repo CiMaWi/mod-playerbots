@@ -37,9 +37,8 @@ constexpr std::uint32_t DUE_PRODUCT_LEVELS = 5;  // due: no product within this 
 
 enum class SessionKind : std::uint8_t
 {
-    Lap,   // a lap of nodes or skins in the best zone the skill can work in
-    Fish,  // a fishing trip
-    Craft  // a craft stop with held materials and what the auctioneer on the way sells
+    Lap,  // a lap of nodes or skins in the best zone the skill can work in
+    Fish  // a fishing trip; a crafter's lag is its town run's, no session's (economy EC42, EC.12)
 };
 
 // The reason words of a verdict (translatable log words, `.claude/docs/world-log.md`)
@@ -65,42 +64,31 @@ constexpr char const* ReasonWord(Reason reason)
                                                                                : "";
 }
 
-constexpr char const* KindWord(SessionKind kind)
-{
-    return kind == SessionKind::Lap ? "lap" : kind == SessionKind::Fish ? "fish" : "craft";
-}
+constexpr char const* KindWord(SessionKind kind) { return kind == SessionKind::Lap ? "lap" : "fish"; }
 
-constexpr std::size_t KIND_COUNT = 3;
+constexpr std::size_t KIND_COUNT = 2;
 constexpr std::uint16_t FISHING_LINE = 356;
 
-// Economy EC2: why a kind (lap, fish, craft) gave no session, the no-session row's codes (`.claude/docs/world-log.md`).
+// Economy EC2: why a kind (lap, fish) gave no session, the no-session row's codes (`.claude/docs/world-log.md`).
 // Decide's own causes run in the order its checks pass a candidate (None to Weighed); of a kind's candidates the one
-// that got furthest names the kind. The craft queue's causes stand in for NotOffered on the craft kind: why the
-// queue offered no stop (GoalBuilder::ChooseSession, CraftQueue::cause)
+// that got furthest names the kind. The craft kind and its queue's causes (codes 7 to 13) went with the session's
+// craft (economy EC42): a lagging crafter's cause is its town run's row (WorldTravel::CraftCause)
 enum class Cause : std::uint8_t
 {
-    None,             // no lagging profession of the kind: not weighed
-    NotOffered,       // a lagging profession of the kind, and no lap, trip or stop offered for it
-    NotPossible,      // offered, not possible now (no option of the plan for it)
-    TooFar,           // possible, its walk beyond WALK_LIMIT_MINUTES
-    NoPoints,         // within the walk, no skill point expected (nodes, waters or recipes above or below the skill)
-    AtCap,            // the skill at its cap
-    Weighed,          // weighed by its rate (the chosen one, or one that lost on its rate)
-    NoRecipe,         // craft queue: nothing the path would craft now (no stretch, or a queued recipe unknown)
-    NoMaterial,       // craft queue: a material lacks, and no source of the path stands for it
-    MaterialPlanned,  // craft queue: a material lacks, and the path has a source for it (bought, gathered, ...)
-    NoTarget,         // craft queue: an enchant, and no worn piece of the bot's own takes it
-    Refused,          // craft queue: the record of a visit at the bot's present state refuses the craft
-    NoStation,        // craft queue: no station of the craft within the errand walk
-    NoWorth,          // craft queue: a craft, worth nothing to a session (for sale, another line's, no skill raised)
+    None,         // no lagging profession of the kind: not weighed
+    NotOffered,   // a lagging profession of the kind, and no lap, trip or stop offered for it
+    NotPossible,  // offered, not possible now (no option of the plan for it)
+    TooFar,       // possible, its walk beyond WALK_LIMIT_MINUTES
+    NoPoints,     // within the walk, no skill point expected (nodes, waters or recipes above or below the skill)
+    AtCap,        // the skill at its cap
+    Weighed,      // weighed by its rate (the chosen one, or one that lost on its rate)
     Count
 };
 
 constexpr char const* CauseWord(Cause cause)
 {
-    constexpr char const* WORDS[] = {"none",      "not_offered", "not_possible", "too_far",     "no_points",
-                                     "at_cap",    "weighed",     "no_recipe",    "no_material", "material_planned",
-                                     "no_target", "refused",     "no_station",   "no_worth"};
+    constexpr char const* WORDS[] = {"none",      "not_offered", "not_possible", "too_far",
+                                     "no_points", "at_cap",      "weighed"};
     return static_cast<std::size_t>(cause) < sizeof(WORDS) / sizeof(WORDS[0]) ? WORDS[static_cast<std::size_t>(cause)]
                                                                               : "";
 }
@@ -177,8 +165,8 @@ inline std::uint32_t CraftReference(std::vector<Product> const& products, std::u
     return best;
 }
 
-// The skill points a craft stop's casts are expected to give (a session's craft candidate): a cast's chance falls in a
-// straight line from 1 at its yellow to 0 at its grey [E], at most to the cap
+// The skill points a craft's casts are expected to give (a lagging line's town run, economy EC15a): a cast's chance
+// falls in a straight line from 1 at its yellow to 0 at its grey [E], at most to the cap
 inline float CraftPoints(std::uint32_t value, std::uint32_t max, std::uint32_t yellow, std::uint32_t grey,
                          std::uint32_t casts)
 {
@@ -260,11 +248,12 @@ inline bool Lags(SkillState const& state)
     return lag && (lag >= MIN_LAG || Due(state));
 }
 
-// The kind a held profession's session would be: a crafter's (or cook's, first aider's) a craft stop, fishing a trip,
-// a gatherer's a lap
+// The kind a held gathering profession's session would be: fishing a trip, a gatherer's a lap. A crafter (cooking and
+// first aid too) has none: its lag opens its town run (economy EC42), so it still counts as lagging for the verdict's
+// reason but names no kind's cause
 inline SessionKind KindOf(SkillState const& state)
 {
-    return state.crafter ? SessionKind::Craft : state.skill == FISHING_LINE ? SessionKind::Fish : SessionKind::Lap;
+    return state.skill == FISHING_LINE ? SessionKind::Fish : SessionKind::Lap;
 }
 
 // Economy EC2: per kind, how far the candidates of the lagging professions got through Decide's checks (Cause's
@@ -281,7 +270,7 @@ inline std::array<Cause, KIND_COUNT> Causes(SessionInput const& in)
         return nullptr;
     };
     for (SkillState const& skill : in.skills)
-        if (Lags(skill))
+        if (Lags(skill) && !skill.crafter)
             causes[static_cast<std::size_t>(KindOf(skill))] = Cause::NotOffered;
     for (Candidate const& candidate : in.candidates)
     {

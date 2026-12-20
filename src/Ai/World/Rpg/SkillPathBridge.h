@@ -425,9 +425,9 @@ inline std::vector<SessionRules::SkillState> FillReferences(SkillPath::PathBot& 
 }
 
 // WPC29f: the professions a session climbs (PathBot::climbs, anypath's rule for them alone): with the session due,
-// each held crafter (cooking and first aid too) that lags its reference (SessionRules::Lags); while a craft session
-// runs, its own skill. None otherwise: outside a session a lagging crafter's low recipes keep the worth they bring, so
-// the climb's materials, recipes and casts are a session's alone (WPC.26)
+// each held crafter (cooking and first aid too) that lags its reference (SessionRules::Lags). None otherwise: outside a
+// session a lagging crafter's low recipes keep the worth they bring (WPC.26). No session crafts (economy EC42): the
+// climb is the path a lagging line's town run reads (CraftLine)
 inline std::vector<std::uint16_t> SessionClimbs(std::vector<SessionRules::SkillState> const& states,
                                                 SkillPath::PathInputs const& inputs)
 {
@@ -435,72 +435,9 @@ inline std::vector<std::uint16_t> SessionClimbs(std::vector<SessionRules::SkillS
     if (!inputs.sessionClimb)
         return climbs;
     for (SessionRules::SkillState const& state : states)
-        if (state.crafter && (inputs.sessionSkill ? state.skill == inputs.sessionSkill : SessionRules::Lags(state)))
+        if (state.crafter && SessionRules::Lags(state))
             climbs.push_back(state.skill);
     return climbs;
-}
-
-// WPC29f: a session's craft stop from the checkpoint job's own path (the map thread's craft queue is the kept path's,
-// computed before the checkpoint without the session's climb): its first queued recipe craft without a station that the
-// bot knows and its bags allow now, done where it stands (WPC.26). The craft visit casts what the bags then hold, so
-// the session crafts only what it carries and ends when that runs out; nothing is bought for it. Skill 0: none
-inline Planner::Goals::CraftQueue SessionCraftOf(SkillPath::Path const& path, Recipes::RecipeIndex const& index,
-                                                 Snapshot const& snapshot)
-{
-    Planner::Goals::CraftQueue queue;
-    // Economy EC2: the first craft passed over names why the queue offers none (a log field; the choice is unchanged)
-    SessionRules::Cause skipped = SessionRules::Cause::None;
-    auto const skip = [&skipped](SessionRules::Cause cause)
-    {
-        if (skipped == SessionRules::Cause::None)
-            skipped = cause;
-    };
-    for (SkillPath::Craft const& craft : path.queue)
-    {
-        Recipes::Recipe const* recipe = craft.source ? nullptr : index.RecipeOf(craft.spell);
-        if (!recipe || recipe->focus || recipe->effect == Recipes::Effect::Enchant || !recipe->skill)
-            continue;
-        if (!std::binary_search(snapshot.knownRecipes.begin(), snapshot.knownRecipes.end(),
-                                Recipes::CastSpell(craft.spell)))
-        {
-            skip(SessionRules::Cause::NoRecipe);
-            continue;
-        }
-        std::uint32_t casts = std::max<std::uint32_t>(craft.casts, 1);
-        std::uint32_t lacked = 0;
-        for (Recipes::ItemCount const& reagent : recipe->reagents)
-            if (reagent.count)
-            {
-                auto const held = std::find_if(snapshot.materials.begin(), snapshot.materials.end(),
-                                               [&reagent](Planner::MaterialHeld const& material)
-                                               { return material.item == reagent.item; });
-                std::uint32_t const each = held == snapshot.materials.end() ? 0u : held->bags / reagent.count;
-                if (!each && !lacked)
-                    lacked = reagent.item;
-                casts = std::min(casts, each);
-            }
-        if (!casts)
-        {
-            SkillPath::Material const* material = lacked ? SkillPath::MaterialOf(path, lacked) : nullptr;
-            skip(material && material->source ? SessionRules::Cause::MaterialPlanned : SessionRules::Cause::NoMaterial);
-            continue;
-        }
-        auto const skill = std::find_if(snapshot.skills.begin(), snapshot.skills.end(),
-                                        [recipe](Planner::Skill const& held) { return held.id == recipe->skill; });
-        queue.worth = static_cast<float>(SkillPath::QueueWorth(path));
-        queue.walkMinutes = 0.0f;
-        queue.minutes = static_cast<float>(casts * recipe->castMs) / 60000.0f;
-        queue.safe = true;
-        queue.here = true;
-        queue.skill = recipe->skill;
-        queue.skillPoints =
-            skill == snapshot.skills.end()
-                ? 0.0f
-                : SessionRules::CraftPoints(skill->value, skill->max, recipe->yellow, recipe->grey, casts);
-        return queue;
-    }
-    queue.cause = SkillPath::QueueCause(path, skipped);
-    return queue;
 }
 
 // The worker's order (WR11): the needs without the path, the path and the second choice from them, the needs with the

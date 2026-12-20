@@ -252,9 +252,8 @@ uint64 HeldUnits(PlayerbotAI* botAI, Player* bot, uint32 item)
 // The skill path's first queued craft the bags allow (WR14; the first at a station before one without, WR14b), and the
 // nearest stations of its focus within the walk limit as the trip's stops; a vendor or other stop within
 // STOP_JOIN_YARDS of a station takes the station too. A station the bot lights itself (a cook's campfire, WR15) is
-// carried: any stop takes the craft. A queued craft without a station the planner ordered (a session's, WPC.26) is
-// done where the bot stands: a stop of its own there, no walk
-void AddCraft(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const& indexes, float reachYards, bool ordered,
+// carried: any stop takes the craft
+void AddCraft(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const& indexes, float reachYards,
               WorldTravel::ErrandSnapshot& snapshot)
 {
     std::size_t at = 0;
@@ -262,7 +261,6 @@ void AddCraft(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const& in
     std::optional<BankMail::CraftOrder> order = BankMail::QueuedStationCraft(botAI, worth);
     if (!order)
         order = BankMail::QueuedCraft(botAI, 0, at, worth);
-    bool const queued = order.has_value();
     // An item for the disenchant outlet (WR14c) is done where the trip stops, as a craft without a station: it joins
     if (!order)
     {
@@ -278,11 +276,7 @@ void AddCraft(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const& in
                       CraftSlots(bot, *order)};
     snapshot.Craft.Line = std::move(line);
     if (!order->focus)
-    {
-        snapshot.Craft.Here = ordered && queued;
-        snapshot.Craft.Place = {bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
         return;
-    }
     AddStations(bot, indexes, order->focus, reachYards, snapshot.Stops);
 }
 

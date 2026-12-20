@@ -15,11 +15,6 @@
 #include "ObjectGuid.h"
 #include "Visit.h"
 
-namespace SessionRules
-{
-enum class Cause : uint8;
-}
-
 class Player;
 class PlayerbotAI;
 
@@ -70,10 +65,8 @@ std::optional<CraftOrder> RecipeOrder(Player* bot, uint32 spell, uint32 casts, c
 // from on that the bot knows, whose reagents the bags hold, that no record of a visit that made nothing at the bot's
 // present state refuses (planner PN9, CraftRules::FailedCraft) and, for an enchant, that a worn piece of the bot's own
 // takes (WPC34, EnchantRules::PieceFor); at = its position in the queue. queueWorthCopper = the queue's net worth in
-// copper (SkillPath::QueueWorth). Null: none, and skipped (when given) names why the first craft looked at was passed
-// over (economy EC2, the session row's craft cause; left as it was when the queue holds none)
-std::optional<CraftOrder> QueuedCraft(PlayerbotAI* botAI, std::size_t from, std::size_t& at, float& queueWorthCopper,
-                                      SessionRules::Cause* skipped = nullptr);
+// copper (SkillPath::QueueWorth). Null: none
+std::optional<CraftOrder> QueuedCraft(PlayerbotAI* botAI, std::size_t from, std::size_t& at, float& queueWorthCopper);
 // The first of those queued crafts that needs a station (WR14b): what a trip to a station is for; a craft without one
 // does at any stop. Null: none
 std::optional<CraftOrder> QueuedStationCraft(PlayerbotAI* botAI, float& queueWorthCopper);

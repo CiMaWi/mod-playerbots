@@ -355,13 +355,9 @@ SkillPath::PathInputs PathInputsOf(PlayerbotAI* botAI)
     if (!botAI)
         return inputs;
     inputs.anyStretch = TestConstraints::TakesAnyPath(botAI->testConstraints);
-    // WPC29f: the session's climb while one is due (the checkpoint's plan) or a craft session runs (its skill)
+    // WPC29f: the session's climb while one is due (the checkpoint's plan)
     if (GoalApply::BotGoals const* goals = botAI->planner.goals.get())
-    {
-        bool const crafting = goals->sessionRun && goals->sessionRun->kind == SessionRules::SessionKind::Craft;
-        inputs.sessionClimb = goals->sessionDue || crafting;
-        inputs.sessionSkill = crafting ? goals->sessionRun->skill : 0;
-    }
+        inputs.sessionClimb = goals->sessionDue;
     if (ItemUse::DemandAnswers(botAI))
         inputs.consumables = SkillPathBridge::ConsumablesOf(ItemUse::DemandOf(botAI));
     inputs.uses = UpgradeUsesOf(botAI);

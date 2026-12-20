@@ -79,7 +79,7 @@ SessionInput Draw(std::mt19937& rng)
         for (std::uint32_t c = 0; c < options; ++c)
         {
             Candidate candidate;
-            candidate.kind = static_cast<SessionKind>(roll(3));
+            candidate.kind = static_cast<SessionKind>(roll(static_cast<std::uint32_t>(KIND_COUNT)));
             candidate.skill = skill.skill;
             candidate.minutes = 1.0 + roll(30);
             candidate.walkMinutes = static_cast<double>(roll(100)) / 10.0;
@@ -274,8 +274,9 @@ void CheckHand()
     in.skills = {{HERB, 45, 75, 50, 0.9f, false, 99}};
     Check(Decide(in).chosen && Decide(in).reason == Reason::Due, "the same lag with most nodes above the skill is due");
     in.skills = {{COOKING, 35, 75, 50, 0.0f, true, 3}};
-    in.candidates = {{SessionKind::Craft, COOKING, 15, 1, 6, true}};
-    Check(Decide(in).reason == Reason::Lag, "a crafter with a product near its level and a small lag: not due");
+    in.candidates = {};
+    Check(!Due(in.skills.front()) && Decide(in).reason == Reason::NothingPossible,
+          "a crafter with a product near its level and a lag: not due, and no session (its town run's, economy EC42)");
     in.skills = {{HERB, 75, 75, 200, 1.0f, false, 99}};
     in.candidates = {Lap(HERB, 15, 2, 6)};
     Check(Decide(in).reason == Reason::NoPoint, "a skill at its cap gains no point");
@@ -366,11 +367,6 @@ SessionInput Bot(std::uint32_t level, float drive, bool interested, std::uint32_
     return in;
 }
 
-Candidate Craft(std::uint16_t skill, double minutes, double walk, double points, bool possible = true)
-{
-    return {SessionKind::Craft, skill, minutes, walk, points, possible};
-}
-
 Candidate Trip(std::uint16_t skill, double minutes, double walk, double points)
 {
     return {SessionKind::Fish, skill, minutes, walk, points, true};
@@ -389,29 +385,29 @@ std::vector<BotCase> Cases()
         Bot(10, 0, false, 5, {Gatherer(SKINNING, 20, 75, {0, 10, 20, 30, 40})}, {Lap(SKINNING, 15, 3, 4)}));
     add("L15 fisher at skill 1, waters ask 1,75,75",
         Bot(15, 0, false, 5, {Gatherer(FISHING, 1, 75, {1, 75, 75})}, {Trip(FISHING, 15, 3, 5)}));
-    add("L20 cook, no materials, food 10/15/20 asks 1/30/100",
-        Bot(20, 0, false, 5, {Crafter(COOKING, 5, 75, 20, {{10, 1}, {15, 30}, {20, 100}}, 10)},
-            {Craft(COOKING, 15, 1, 6, false)}));
-    add("L20 cook, materials held (or bought on the way)",
-        Bot(20, 0, false, 5, {Crafter(COOKING, 5, 75, 20, {{10, 1}, {15, 30}, {20, 100}}, 10)},
-            {Craft(COOKING, 15, 1, 6)}));
+    // EC42: a crafter has no session (its lag opens its town run): each crafter below is offered none
+    add("L20 cook, food 10/15/20 asks 1/30/100",
+        Bot(20, 0, false, 5, {Crafter(COOKING, 5, 75, 20, {{10, 1}, {15, 30}, {20, 100}}, 10)}, {}));
     add("L30 first aider at 92, bandages ask 150",
-        Bot(30, 0, false, 5, {Crafter(FIRST_AID, 92, 150, 30, {{25, 150}, {18, 80}}, 4)},
-            {Craft(FIRST_AID, 15, 1, 10)}));
+        Bot(30, 0, false, 5, {Crafter(FIRST_AID, 92, 150, 30, {{25, 150}, {18, 80}}, 4)}, {}));
     add("L40 first aider at 1, no bandage of its level (WPC29d: said, not at_reference)",
-        Bot(40, 0, false, 5, {Crafter(FIRST_AID, 1, 75, 40, {{25, 150}, {18, 80}}, 15)},
-            {Craft(FIRST_AID, 15, 1, 10)}));
+        Bot(40, 0, false, 5, {Crafter(FIRST_AID, 1, 75, 40, {{25, 150}, {18, 80}}, 15)}, {}));
     add("L30 alchemist 140/150, products ask 150",
-        Bot(30, 0, false, 5, {Crafter(ALCHEMY, 140, 150, 30, {{28, 150}, {20, 100}}, 3)}, {Craft(ALCHEMY, 15, 1, 4)}));
+        Bot(30, 0, false, 5, {Crafter(ALCHEMY, 140, 150, 30, {{28, 150}, {20, 100}}, 3)}, {}));
     add("L30 smith 150/150 (cap), products ask 175",
-        Bot(30, 0, false, 5, {Crafter(SMITH, 150, 150, 30, {{28, 175}}, 3)}, {Craft(SMITH, 15, 1, 5)}));
+        Bot(30, 0, false, 5, {Crafter(SMITH, 150, 150, 30, {{28, 175}}, 3)}, {}));
+    // its reference from the quest route's zones, its share above from the zone it stands in: a lag, not due
+    add("L30 herbalist 100/150, route zones ask 130, a third of this zone's herbs above",
+        Bot(30, 0, false, 5, {{HERB, 100, 150, 130, 0.3f, false, 99}}, {Lap(HERB, 15, 2, 6)}));
+    add("L30 miner 150/150 (cap), veins ask 175",
+        Bot(30, 0, false, 5, {Gatherer(MINING, 150, 150, {175, 175, 175})}, {Lap(MINING, 15, 1, 5)}));
     add("L40 miner 200/225, veins ask 150 to 230",
         Bot(40, 0, false, 5, {Gatherer(MINING, 200, 225, {150, 175, 175, 200, 230})}, {Lap(MINING, 15, 3, 5)}));
     add("L40 herbalist 150/225, near lap and far lap",
         Bot(40, 0, false, 5, {Gatherer(HERB, 150, 225, {185, 185, 210, 230, 230})},
             {Lap(HERB, 15, WALK_LIMIT_MINUTES + 2, 12), Lap(HERB, 15, 3, 6)}));
     add("L40 tailor 200/225, every recipe grey",
-        Bot(40, 0, false, 5, {Crafter(TAILOR, 200, 225, 40, {{38, 225}, {30, 150}}, 3)}, {Craft(TAILOR, 15, 1, 0)}));
+        Bot(40, 0, false, 5, {Crafter(TAILOR, 200, 225, 40, {{38, 225}, {30, 150}}, 3)}, {}));
     add("L50 skinner 300/375, hides ask 250 to 350",
         Bot(50, 0, false, 5, {Gatherer(SKINNING, 300, 375, {250, 275, 300, 325, 350})}, {Lap(SKINNING, 15, 3, 4)}));
     add("L50 miner 230/300, 1 order since a session",
@@ -419,17 +415,15 @@ std::vector<BotCase> Cases()
     add("L50 miner 230/300, drive 0.8 and interested, 1 order since",
         Bot(50, 0.8f, true, 1, {Gatherer(MINING, 230, 300, {275, 300, 300, 325, 325})}, {Lap(MINING, 15, 3, 7)}));
     {
-        SessionInput sick =
-            Bot(50, 0, false, 5, {Crafter(ENGINEER, 250, 300, 50, {{48, 300}}, 3)}, {Craft(ENGINEER, 15, 1, 5)});
+        SessionInput sick = Bot(50, 0, false, 5, {Crafter(ENGINEER, 250, 300, 50, {{48, 300}}, 3)}, {});
         sick.sick = true;
         add("L50 engineer 250/300, sick", sick);
-        SessionInput full =
-            Bot(50, 0, false, 5, {Crafter(JEWEL, 200, 300, 50, {{47, 275}}, 3)}, {Craft(JEWEL, 15, 1, 5)});
+        SessionInput full = Bot(50, 0, false, 5, {Crafter(JEWEL, 200, 300, 50, {{47, 275}}, 3)}, {});
         full.bagsFull = true;
         add("L50 jeweler 200/300, bags full", full);
     }
     add("L35 enchanter 100/150, products ask 125",
-        Bot(35, 0, false, 5, {Crafter(ENCHANT, 100, 150, 35, {{33, 125}}, 4)}, {Craft(ENCHANT, 15, 1, 5)}));
+        Bot(35, 0, false, 5, {Crafter(ENCHANT, 100, 150, 35, {{33, 125}}, 4)}, {}));
     add("L25 fisher 100/150, waters ask 75 to 150",
         Bot(25, 0, false, 5, {Gatherer(FISHING, 100, 150, {75, 100, 150, 150})}, {Trip(FISHING, 15, 1, 6)}));
     add("L25 herbalist 50/150 and fisher 30/150, both lag",
@@ -437,9 +431,9 @@ std::vector<BotCase> Cases()
             {Gatherer(HERB, 50, 150, {75, 100, 100, 125}), Gatherer(FISHING, 30, 150, {75, 100, 100, 125})},
             {Lap(HERB, 15, 2, 8), Trip(FISHING, 15, 1, 12)}));
     add("L45 scribe 120/225, drive -0.8, 2 orders since",
-        Bot(45, -0.8f, false, 2, {Crafter(INSCRIBE, 120, 225, 45, {{43, 175}}, 6)}, {Craft(INSCRIBE, 15, 1, 5)}));
+        Bot(45, -0.8f, false, 2, {Crafter(INSCRIBE, 120, 225, 45, {{43, 175}}, 6)}, {}));
     add("L45 scribe 120/225, drive -0.8, 3 orders since",
-        Bot(45, -0.8f, false, 3, {Crafter(INSCRIBE, 120, 225, 45, {{43, 175}}, 6)}, {Craft(INSCRIBE, 15, 1, 5)}));
+        Bot(45, -0.8f, false, 3, {Crafter(INSCRIBE, 120, 225, 45, {{43, 175}}, 6)}, {}));
     return cases;
 }
 

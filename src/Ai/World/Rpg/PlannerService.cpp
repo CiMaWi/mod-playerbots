@@ -2351,63 +2351,41 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
         botAI->GetAiObjectContext()->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet(),
         sPlayerbotAIConfig.WorldTravel.SlotBands[WorldTravel::LevelBand(bot->GetLevel())]);
 
+    // Economy EC42 (EC.12): a lagging line's town run, so the lag opens its trip itself: the errand start's own view of
+    // the run (TownRunSnapshot) and its rule (CraftTownOf, in Goals::CraftRunOf). In memory at the plan's fill, the
+    // trip start's reads and no more (the path, the recipe, the buy list and the market's offers per reagent, the
+    // nearest supply vendors, stations, mailboxes, bankers and auctioneers); a bot without a lagging line stops at the
+    // path's stretch. None for a sick bot or under a test's noprofession (the errand start drops the run's offers)
+    if (!sick && TestConstraints::ProfessionErrandsOffered(botAI->testConstraints))
+    {
+        WorldTravel::ErrandSnapshot run;
+        run.Rates = situation.bags.rates;
+        run.FreeSlots = WorldTravel::FreeGeneralSlots(bot);
+        run.SellableSlots = sellable;
+        if (NewRpgInternal::TownRunSnapshot(botAI, bot, indexes, reach, run))
+            situation.craftRun = Goals::CraftRunOf(run, {mapId, x, y, z}, runSpeed);
+    }
+
     // The craft queue (professions WR14b): the kept path's first doable queued craft at a station and the nearest
     // station of its focus within the errand walk. A craft without a station brings the errand trip nothing (it joins
-    // a trip made anyway); with none at a station queued it is a session's craft, done where the bot stands (WPC.26)
+    // a trip made anyway, or a lagging line's town run takes it: economy EC15a); no session crafts (economy EC42)
     float worthCopper = 0.0f;
-    std::optional<BankMail::CraftOrder> craft = BankMail::QueuedStationCraft(botAI, worthCopper);
-    bool const here = !craft;
-    SessionRules::Cause skipped = SessionRules::Cause::None;
-    if (here)
-    {
-        std::size_t at = 0;
-        craft = BankMail::QueuedCraft(botAI, 0, at, worthCopper, &skipped);
-    }
-    if (!goals || !goals->path)
+    std::optional<BankMail::CraftOrder> const craft = BankMail::QueuedStationCraft(botAI, worthCopper);
+    if (!goals || !goals->path || !craft)
         return;
-    if (!craft)
-    {
-        situation.craft.cause = SkillPath::QueueCause(*goals->path, skipped);
+    auto const station = [&](Service const& spot)
+    { return spot.focus == craft->focus && FarTaste::HomeService(spot.zoneId, bot->getRace(), bot->GetLevel()); };
+    std::vector<Nearby> const stations = indexes.NearestWhere(ServiceKind::Station, mapId, x, y, z, 1, station, reach);
+    if (stations.empty())
         return;
-    }
-    if (here)
-    {
-        situation.craft.here = true;
-        situation.craft.walkMinutes = 0.0f;
-        situation.craft.safe = true;
-    }
-    else
-    {
-        auto const station = [&](Service const& spot)
-        { return spot.focus == craft->focus && FarTaste::HomeService(spot.zoneId, bot->getRace(), bot->GetLevel()); };
-        std::vector<Nearby> const stations =
-            indexes.NearestWhere(ServiceKind::Station, mapId, x, y, z, 1, station, reach);
-        if (stations.empty())
-        {
-            situation.craft.cause = SessionRules::Cause::NoStation;
-            return;
-        }
-        situation.craft.walkMinutes = WorldTravel::WalkMinutes(stations.front().distance, runSpeed);
-        situation.craft.safe = sick && SafeWalk(bot, indexes, *sick, indexes.services[stations.front().index]);
-    }
+    situation.stationCraft.walkMinutes = WorldTravel::WalkMinutes(stations.front().distance, runSpeed);
+    situation.stationCraft.safe = sick && SafeWalk(bot, indexes, *sick, indexes.services[stations.front().index]);
     std::shared_ptr<Recipes::RecipeIndex const> const recipes = CurrentRecipeIndex();
     Recipes::Recipe const* recipe = recipes ? recipes->RecipeOf(craft->spell) : nullptr;
-    situation.craft.worth = static_cast<float>(SkillPath::QueueWorth(*goals->path));
-    situation.craft.minutes =
+    situation.stationCraft.worth = static_cast<float>(SkillPath::QueueWorth(*goals->path));
+    situation.stationCraft.minutes =
         recipe ? static_cast<float>(craft->casts * recipe->castMs) / static_cast<float>(MINUTE * IN_MILLISECONDS)
                : 0.0f;
-    // Profession coverage WPC29: the profession the queued craft raises and the points its casts are expected to give,
-    // a session's craft stop: a cast's chance falls in a straight line from 1 at its yellow to 0 at its grey [E], at
-    // most to the cap
-    if (recipe && recipe->skill)
-    {
-        situation.craft.skill = recipe->skill;
-        situation.craft.skillPoints =
-            SessionRules::CraftPoints(bot->GetSkillValue(recipe->skill), bot->GetMaxSkillValue(recipe->skill),
-                                      recipe->yellow, recipe->grey, craft->casts);
-    }
-    if (!situation.craft.skill || situation.craft.worth <= 0.0f)
-        situation.craft.cause = SessionRules::Cause::NoWorth;
 }
 
 // Strength SG7 (PLAN 3.3 rule 3): the walk in minutes to the nearest auctioneer of the bot's side within the errand

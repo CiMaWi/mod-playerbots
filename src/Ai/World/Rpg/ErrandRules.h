@@ -311,11 +311,7 @@ struct CraftAt
     float WorthCopper = 0.0f;
     bool Carried = false;  // the bot lights the station itself (a cook's campfire, WR15): done at any stop too
     uint32_t Slots = 0;    // bag slots its first cast takes beyond what its reagents free
-    // Profession coverage WPC29 (WPC.26): the planner ordered the craft (a session's) and it needs no station: done
-    // where the bot stands, Place
-    bool Here = false;
-    ErrandPlace Place{};
-    CraftLine Line{};  // economy EC15a: the lagging line's town run; its offer takes the queued craft's place
+    CraftLine Line{};      // economy EC15a: the lagging line's town run; its offer takes the queued craft's place
 };
 
 // The pet need's beast (WU21b): the nearest tameable spawn of a wanted family; Beast 0 = no pet need
@@ -741,8 +737,7 @@ inline CraftTown CraftTownOf(ErrandSnapshot const& snapshot)
 // the bags allow still join a stop the trip makes anyway. Else the queued craft: at a stop with the station, worth the
 // queue's net worth, so a queue worth more than the walk opens a trip of its own; without a station it joins any stop
 // of a trip and opens none. A station the bot lights itself (WR15) needs no station stop: any stop takes the craft, and
-// its worth may open a trip. A craft the planner ordered without a station (a session's, WPC.26) opens a stop of its
-// own where the bot stands (none beside a town run)
+// its worth may open a trip. No session crafts (economy EC42): no craft opens a stop where the bot stands
 inline void ProvideCraft(ErrandSnapshot const& snapshot, std::vector<ErrandOffer>& offers)
 {
     CraftTown const town = CraftTownOf(snapshot);
@@ -772,18 +767,6 @@ inline void ProvideCraft(ErrandSnapshot const& snapshot, std::vector<ErrandOffer
     ErrandOffer offer;
     offer.Kind = ErrandKind::Craft;
     offer.Held = town.Casts > 0;
-    if (snapshot.Craft.Here && !snapshot.Craft.Focus)
-    {
-        if (offer.Held)
-            return;
-
-        offer.Placed = true;
-        offer.Place = snapshot.Craft.Place;
-        offer.WorthCopper = DueWorth(snapshot.Rates);
-        offer.Id = snapshot.Craft.Spell;
-        offers.push_back(offer);
-        return;
-    }
     offer.Service = snapshot.Craft.Focus && !snapshot.Craft.Carried ? SERVICE_STATION : 0;
     float const worth = std::isfinite(snapshot.Craft.WorthCopper) ? std::max(snapshot.Craft.WorthCopper, 0.0f) : 0.0f;
     offer.WorthCopper = snapshot.Craft.Focus ? worth : 0.0f;  // worth 0 pays no detour: it only joins
