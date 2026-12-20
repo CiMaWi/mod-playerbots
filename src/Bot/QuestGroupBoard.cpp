@@ -15,6 +15,7 @@
 #include <span>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <variant>
 
 #include "AcceptQuestAction.h"
@@ -660,10 +661,37 @@ struct QuestGroupBoard::State
     // WS17f: the member's entry and own state (`own`), under `mutex`; null: none
     Entry* EntryOf(uint64 member, Member** own);
 
+    // Logic cost LG17, under `mutex`: the spot moved or freed, so every other present member's order reads a changed
+    // spot at its next look: each gets one wake (TakeWork). The member that caused it acts on it in its own check
+    void MarkWork(Entry const& entry, uint64 causer)
+    {
+        for (auto const& [guid, mate] : entry.members)
+            if (guid != causer && !mate.away)
+                workDue.insert(guid);
+        workCount.store(static_cast<uint32>(workDue.size()), std::memory_order_release);
+    }
+    // The member's busy mark lapses; a spot this leaves idle may move, which the others' looks read
+    void ReleaseSpot(Entry& entry, uint64 member, uint64 causer)
+    {
+        uint32 const now = getMSTime();
+        bool const busy = !entry.spot.Idle(now);
+        entry.spot.Release(member);
+        if (busy && entry.spot.Idle(now))
+            MarkWork(entry, causer);
+    }
+    // A member that leaves the entry takes its mark with it
+    void DropWork(uint64 member)
+    {
+        if (workDue.erase(member))
+            workCount.store(static_cast<uint32>(workDue.size()), std::memory_order_release);
+    }
+
     std::mutex mutex;
     std::unordered_map<uint32, Entry> groups;
     std::unordered_map<uint64, uint32> memberGroup;
     uint64 ids = 0;                           // tokens and job ids
+    std::unordered_set<uint64> workDue;       // LG17: the members whose wake waits (MarkWork)
+    std::atomic<uint32> workCount{0};         // workDue's size: TakeWork's fast path
     std::vector<PendingShare> pendingShares;  // WS13d, under `mutex`
     std::vector<uint32> noPlanEnds;           // WS20f2: the groups to end (Update), under `mutex`
     uint32 lastShareCheck = 0;                // the world thread's
@@ -731,6 +759,7 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
                 if (std::find(roster.begin(), roster.end(), it->first) == roster.end())
                 {
                     EraseMapping(_state->memberGroup, it->first, group);
+                    _state->DropWork(it->first);
                     it = entry.members.erase(it);
                 }
                 else
@@ -777,7 +806,7 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
                 if (gone && !mate.away)
                 {
                     mate.awaySince = now;
-                    entry.spot.Release(roster[i]);  // WS17f: an away member's busy mark lapses
+                    _state->ReleaseSpot(entry, roster[i], member);  // WS17f: an away member's busy mark lapses
                 }
                 if (!gone)
                 {
@@ -1403,8 +1432,9 @@ QuestGroupBoard::SpotView QuestGroupBoard::ReadSpot(uint64 member, uint32 node, 
             return view;  // nothing in sight yet: the order's own look and walk
         spot.Arrive(node, x, y, z);
         view.set = true;
+        _state->MarkWork(*entry, member);  // LG17: the members on their way walk to the spot now
     }
-    spot.Release(member);
+    _state->ReleaseSpot(*entry, member, member);
     // WS17f (WS.50): a member a party wait marked away is back at the spot; the plan counts it again
     if (own->partyAway && std::hypot(atX - spot.x, atY - spot.y) <= AwarenessRules::STRENGTH.helpYards)
     {
@@ -1432,6 +1462,7 @@ bool QuestGroupBoard::MoveSpot(uint64 member, uint32 node, float x, float y, flo
         return false;
     entry->spot.MoveTo(x, y, z);
     entry->spot.Busy(member, getMSTime());
+    _state->MarkWork(*entry, member);  // LG17
     return true;
 }
 
@@ -1466,8 +1497,22 @@ Planner::QuestFieldExec::SpotChoice QuestGroupBoard::MoveSpotOn(
     choice = Planner::QuestFieldExec::SpotAnswer(none, spot, atX, atY, spot.Idle(now),
                                                  AwarenessRules::STRENGTH.helpYards, nodes, now);
     if (choice.word == Planner::QuestFieldExec::SpotWord::Next)
+    {
         spot.MoveOn({choice.node, choice.x, choice.y, choice.z, true}, leftUntilMs, now);
+        _state->MarkWork(*entry, member);  // LG17
+    }
     return choice;
+}
+
+bool QuestGroupBoard::TakeWork(uint64 member)
+{
+    if (!_state->workCount.load(std::memory_order_acquire))
+        return false;
+    std::lock_guard<std::mutex> lock(_state->mutex);
+    if (!_state->workDue.erase(member))
+        return false;
+    _state->workCount.store(static_cast<uint32>(_state->workDue.size()), std::memory_order_release);
+    return true;
 }
 
 void QuestGroupBoard::NoteSpotBusy(uint64 member, uint32 node)
@@ -1489,7 +1534,7 @@ void QuestGroupBoard::NoteSpotRelease(uint64 member)
     State::Member* own = nullptr;
     if (State::Entry* const entry = _state->EntryOf(member, &own))
     {
-        entry->spot.Release(member);
+        _state->ReleaseSpot(*entry, member, member);
         own->partyWaitMs = 0;  // a wait belongs to the order that stood at the stop: one back later waits anew
     }
 }
@@ -1520,7 +1565,7 @@ QuestGroupBoard::PartyWait QuestGroupBoard::NotePartyWait(uint64 member, uint32 
         if (mate == entry->members.end() || mate->second.away || mate->second.partyAway)
             continue;
         mate->second.partyAway = true;
-        entry->spot.Release(guid);
+        _state->ReleaseSpot(*entry, guid, member);
         wait.over = true;
     }
     // One mark a wait: a member still short waits anew under the plan made for those there. With nobody left to mark
@@ -1574,7 +1619,10 @@ void QuestGroupBoard::Forget(uint32 group, uint32 code)
             roster.emplace_back(guid, member != it->second.members.end() && member->second.leaving);
         }
         for (auto const& [guid, member] : it->second.members)
+        {
             EraseMapping(_state->memberGroup, guid, group);
+            _state->DropWork(guid);
+        }
         _state->groups.erase(it);
         _members.store(static_cast<uint32>(_state->memberGroup.size()), std::memory_order_relaxed);
         std::erase_if(_state->pendingShares,

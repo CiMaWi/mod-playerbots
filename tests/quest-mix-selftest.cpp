@@ -985,7 +985,7 @@ struct Mix
                                                  std::map<Key, std::uint32_t>* nodes = nullptr) const
     {
         NodeRoute::Search const search = NodeSearch(graph, bot.route, RouteCostInputs{});
-        TravelRoute::NodeCosts const costs = search(bot.position, TravelRoute::UNREACHED);
+        TravelRoute::NodeCosts const costs = search(bot.position, TravelRoute::UNREACHED, {});
         std::vector<std::uint32_t> ids(facts.takeable.begin(), facts.takeable.end());
         std::sort(ids.begin(), ids.end());
         ids.erase(std::unique(ids.begin(), ids.end()), ids.end());

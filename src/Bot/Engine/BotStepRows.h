@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "BotEvents.h"
 
@@ -131,16 +132,52 @@ inline char const* PartWord(std::uint32_t part)
     return words[part < PartCount ? part : PartOther];
 }
 
+// LG16: the name of a standing poll's `other` row: the action the engine executed in the check ("none" for none)
+inline std::string PollOtherName(char const* action)
+{
+    std::string name = "Standing poll other: ";
+    name += (action && *action) ? action : "none";
+    return name;
+}
+
+// LG16: the name of an empty event check's row for one woken-by kind: `Scheduler empty event: kill do quest`
+inline std::string EmptyEventName(std::uint32_t bit, std::uint32_t status)
+{
+    std::string name = "Scheduler empty event: ";
+    name += bit ? BotEvents::Name(bit) : "none";
+    name += ' ';
+    name += StatusWord(status);
+    return name;
+}
+
+// LG16: the kinds an empty event check counts: one per bit of `wokenBy` (every kind it was woken by, so the counts
+// add to more than the checks), the kind 0 (`none`: a kill hold's check) when no bit is set
+inline std::vector<std::uint32_t> EmptyEventKinds(std::uint32_t wokenBy)
+{
+    std::vector<std::uint32_t> kinds;
+    for (std::uint32_t bit = 1; bit < BotEvents::KindEnd; bit <<= 1)
+        if (wokenBy & bit)
+            kinds.push_back(bit);
+    if (kinds.empty())
+        kinds.push_back(0);
+    return kinds;
+}
+
 // The tallies of the bot's thread: a check, and the engine's step inside it, run on one map thread, so plain per-thread
 // counters are exact and cost one add. Read as deltas (a nested step does not lose the outer count).
 struct Tally
 {
-    std::uint32_t valueReads = 0;   // AiObjectContext::GetUntypedValue
+    std::uint32_t valueReads = 0;   // AiObjectContext::GetUntypedValue and reads by handle (SlotOf)
     std::uint32_t pushes = 0;       // MultiplyAndPush elements pushed
     std::uint32_t triggers = 0;     // triggers that reached Check()
     std::uint32_t casts = 0;        // spells started (PlayerbotAI::CastSpell)
     std::uint32_t moves = 0;        // moves ordered (LastMovement::Set)
     std::uint8_t part = PartOther;  // the quest order's part the executor last entered
+    // LG16: the first action the engine executed (its Execute returned true) in the check; empty for none. A copy of
+    // the name (getName builds a string), taken only with the PerfMonitor on
+    std::string action;
+    // LG15: of the value reads, those by handle the context's slot answered
+    std::uint32_t valueHandleHits = 0;
 };
 
 inline thread_local Tally tally;

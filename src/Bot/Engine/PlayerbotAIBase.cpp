@@ -36,6 +36,7 @@ void PlayerbotAIBase::SetNextCheckDelay(uint32 const delay)
 
     nextAICheckDelay = delay;
     holdDelay = delay;
+    orderWait = false;
     thinkDelay = false;
 
     // if (nextAICheckDelay > sPlayerbotAIConfig.GlobalCoolDown)
@@ -46,6 +47,8 @@ void PlayerbotAIBase::TickDelay(uint32 elapsed)
 {
     nextAICheckDelay = nextAICheckDelay > elapsed ? nextAICheckDelay - elapsed : 0;
     holdDelay = holdDelay > elapsed ? holdDelay - elapsed : 0;
+    if (!holdDelay)
+        orderWait = false;
     if (!nextAICheckDelay)
         thinkDelay = false;
 }
@@ -54,6 +57,7 @@ void PlayerbotAIBase::SetPollDelay(uint32 delay)
 {
     nextAICheckDelay = delay;
     holdDelay = 0;
+    orderWait = false;
     thinkDelay = true;  // the regular check does not lengthen the wait
 }
 
@@ -61,6 +65,7 @@ void PlayerbotAIBase::SetThinkDelay(uint32 delay)
 {
     nextAICheckDelay = delay;
     holdDelay = delay;
+    orderWait = false;
     thinkDelay = true;
 }
 
@@ -77,6 +82,7 @@ void PlayerbotAIBase::IncreaseNextCheckDelay(uint32 delay)
 {
     nextAICheckDelay += delay;
     holdDelay += delay;
+    orderWait = false;  // the wait is no longer the order's alone
 
     // if (nextAICheckDelay > sPlayerbotAIConfig.GlobalCoolDown)
     //     LOG_DEBUG("playerbots",  "increase next check delay: {}", nextAICheckDelay);
@@ -103,6 +109,7 @@ void PlayerbotAIBase::SetActionDuration(uint32 duration)
 {
     nextAICheckDelay = duration;
     holdDelay = duration;
+    orderWait = false;
     thinkDelay = false;
 }
 
@@ -110,5 +117,12 @@ void PlayerbotAIBase::ResetActionDuration()
 {
     nextAICheckDelay = 0;
     holdDelay = 0;
+    orderWait = false;
     thinkDelay = false;
+}
+
+void PlayerbotAIBase::SetOrderWait(uint32 delay)
+{
+    SetNextCheckDelay(delay);
+    orderWait = true;
 }

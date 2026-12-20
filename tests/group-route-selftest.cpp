@@ -2040,6 +2040,11 @@ void GeneratedWorlds(std::uint32_t seed)
     ServiceCounts service;
     MapCounts byMap;
     std::size_t farKept = 0;  // WS18f: group plans with a far route beside their own
+    // Logic cost LG18: groups with the far lane whose plan with the members' wide searches ended at the listed nodes
+    // is the plan of the whole searches (the old arm)
+    std::size_t wideChecked = 0;
+    std::size_t wideSame = 0;
+    std::string firstWide;
     HelpCounts help;
     AwayCounts away;
     HeldCounts held;
@@ -2151,6 +2156,27 @@ void GeneratedWorlds(std::uint32_t seed)
         Gen split{std::mt19937(seed + 32452843u * static_cast<std::uint32_t>(w + 1))};
         MapsAcross(split, w, byMap);
         farKept += plan.route.farRoutes.empty() ? 0 : 1;
+        if (depth.farPlaces)
+        {
+            std::vector<GroupRoute::Member> whole = members;
+            for (GroupRoute::Member& member : whole)
+                member.search =
+                    [inner = member.search](Place const& from, float boundSeconds, std::span<std::uint32_t const>)
+                { return inner(from, boundSeconds, {}); };
+            GroupRoute::Plan const wholePlan = GroupRoute::Build(world.graph, *world.targets, whole, depth);
+            bool same = SameRoute(plan.route, wholePlan.route) && plan.members.size() == wholePlan.members.size();
+            for (std::size_t m = 0; same && m < plan.members.size(); ++m)
+                same = SameOrders(plan.members[m].route.orders, wholePlan.members[m].route.orders) &&
+                       plan.members[m].route.help == wholePlan.members[m].route.help &&
+                       plan.members[m].route.party == wholePlan.members[m].route.party &&
+                       plan.members[m].route.worth == wholePlan.members[m].route.worth &&
+                       plan.members[m].route.minutes == wholePlan.members[m].route.minutes &&
+                       plan.members[m].route.idle == wholePlan.members[m].route.idle;
+            ++wideChecked;
+            wideSame += same ? 1 : 0;
+            if (!same && firstWide.empty())
+                firstWide = "world " + std::to_string(w);
+        }
         // Twins: a bot beside a copy of itself at its place, each at least at its own route's worth per minute
         Bot const twin = GenerateBot(gen, world, 3000 + w, start);
         std::vector<Bot> twins = {twin, twin};
@@ -2230,6 +2256,14 @@ void GeneratedWorlds(std::uint32_t seed)
           "generated (WS20f invariant 1): a split plan is the plan of its present members, figure for figure (" +
               std::to_string(byMap.compared) + " compared, " + std::to_string(byMap.unlike) + " unlike)" +
               (byMap.first.empty() ? "" : "; first: " + byMap.first));
+    std::printf(
+        "info: wide search (logic cost LG18): %zu groups with the far lane, %zu with the whole searches' plan\n",
+        wideChecked, wideSame);
+    Check(wideChecked > 0 && wideSame == wideChecked,
+          "generated (logic cost LG18): the members' wide searches ended at their listed nodes give the whole "
+          "searches' group plan in " +
+              std::to_string(wideSame) + " of " + std::to_string(wideChecked) + " groups with the far lane" +
+              (firstWide.empty() ? "" : "; first: " + firstWide));
     std::printf("info: held stop: %zu builds held at a listed stop, %zu stops over, %zu begin elsewhere without it\n",
                 held.steps, held.ends, held.before);
     Check(
@@ -2469,6 +2503,11 @@ void EliteReach()
         world.gather.quests.back().foeLevel = LEVEL + 2;
         world.gather.quests.back().foeRank = static_cast<std::uint8_t>(AwarenessRules::Rank::Elite);
     }
+    // WSL3g (logic cost LG18): a normal quest of the bot's level whose target stands at node 2, no giver in the world
+    constexpr std::uint32_t PLAIN_Q = FIRST_QUEST + 25;
+    world.Spawn(2, FIRST_CREATURE + 5, 4);
+    world.Quest(PLAIN_Q, 2, {{FIRST_CREATURE + 5, 4}}, FIRST_NPC + 7, FIRST_NPC + 7);
+    world.gather.quests.back().foeLevel = LEVEL;
     Check(world.Plant(), "elite reach: the graph plants");
     auto const quests = [](std::vector<Goals::EliteOffer> const& offers)
     {
@@ -2532,6 +2571,101 @@ void EliteReach()
           "elite reach (WS20b invariant 5): a group's member lists the same offers as the bot alone at its "
           "place (own:" +
               text(own.eliteOffers) + " | pair:" + text(two.route.eliteOffers) + ")");
+
+    // WSL3g (logic cost LG18): the reach on the wide search, which ends once the nodes it is asked for are settled.
+    // Asked for node 2 alone, the first search is asked for the reach's nodes too: their seconds are those of the
+    // whole search, and it still ends early (node 5, 30 km on, unsettled). A later search and a search asked for
+    // every node go on as asked (mutant: only node 2 asked, the search ends there and node 3 reads unsearched)
+    auto const indexOf = [&world](std::uint32_t id) { return world.graph.IndexOfId(id); };
+    NodeRoute::Search const& inner = loneMembers[0].search;
+    std::vector<std::vector<std::uint32_t>> passed;  // the nodes each search was asked for
+    NodeRoute::Search const probe =
+        [&inner, &passed](Place const& from, float boundSeconds, std::span<std::uint32_t const> wanted)
+    {
+        passed.emplace_back(wanted.begin(), wanted.end());
+        return inner(from, boundSeconds, wanted);
+    };
+    TravelRoute::NodeCosts const whole = inner(world.PlaceOf(1), TravelRoute::UNREACHED, {});
+    GoalRoute::EliteReach reach;
+    reach.nodes = {{indexOf(3)}, {indexOf(2), indexOf(3)}};
+    NodeRoute::Search const reaching = GoalRoute::ReachingSearch(probe, reach);
+    std::array<std::uint32_t, 1> const listed{indexOf(2)};
+    TravelRoute::NodeCosts const first = reaching(world.PlaceOf(1), TravelRoute::UNREACHED, listed);
+    bool reachSame = reach.seconds.size() == reach.nodes.size();
+    std::string reachText;
+    for (std::size_t i = 0; reachSame && i < reach.nodes.size(); ++i)
+        for (std::size_t j = 0; j < reach.nodes[i].size(); ++j)
+        {
+            reachSame =
+                reachSame && j < reach.seconds[i].size() && reach.seconds[i][j] == whole.seconds[reach.nodes[i][j]];
+            reachText += " " + std::to_string(j < reach.seconds[i].size() ? reach.seconds[i][j] : -2.0f) + "/" +
+                         std::to_string(whole.seconds[reach.nodes[i][j]]);
+        }
+    Check(reachSame && first.cut && !TravelRoute::Searched(first.seconds[indexOf(5)]) &&
+              TravelRoute::Searched(whole.seconds[indexOf(5)]),
+          "elite reach (WSL3g, LG18): the wide search asked for other nodes reads the reach's nodes at the whole "
+          "search's seconds and still ends before the graph is settled (reach/whole:" +
+              reachText + "; cut " + std::to_string(first.cut) + ")");
+    std::size_t const asked = passed.size();
+    reaching(world.PlaceOf(2), TravelRoute::UNREACHED, listed);
+    GoalRoute::EliteReach everyReach;
+    everyReach.nodes = reach.nodes;
+    GoalRoute::ReachingSearch(probe, everyReach)(world.PlaceOf(1), TravelRoute::UNREACHED, {});
+    Check(asked == 1 && passed.size() == 3 && passed[0].size() == 4 &&
+              passed[1] == std::vector<std::uint32_t>{indexOf(2)} && passed[2].empty() &&
+              everyReach.seconds == reach.seconds,
+          "elite reach (WSL3g, LG18): only the first search is asked for the reach's nodes; a later one and one asked "
+          "for every node go on as asked");
+
+    // The far lane's build (its first search the wide one, asked for the nodes its first look lists: node 2 of the
+    // normal quest) offers what the build on whole searches offers, at the same places (mutant: the reach's search
+    // passes on only the listed nodes, so the first search ends at node 2 and node 3 reads unsearched)
+    GoalRoute::Depth wide;
+    wide.farPlaces = 1;
+    std::vector<Bot> const wideBot = {MakeBot(world, 63, LEVEL, 1, {Slot(NEAR_Q), Slot(PLAIN_Q)})};
+    std::vector<GroupRoute::Member> wideMembers = MembersOf(world, wideBot);
+    std::vector<GroupRoute::Member> wholeMembers = wideMembers;
+    wholeMembers[0].search =
+        [inner = wideMembers[0].search](Place const& from, float boundSeconds, std::span<std::uint32_t const>)
+    { return inner(from, boundSeconds, {}); };
+    passed.clear();
+    wideMembers[0].search = [inner = wideMembers[0].search, &passed](Place const& from, float boundSeconds,
+                                                                     std::span<std::uint32_t const> wanted)
+    {
+        passed.emplace_back(wanted.begin(), wanted.end());
+        return inner(from, boundSeconds, wanted);
+    };
+    Goals::RoutePlan const wideOwn =
+        GoalRoute::Build(world.graph, *world.targets, wideMembers[0].search, wideBot[0].snapshot, wideBot[0].context,
+                         wideBot[0].situation, {}, nullptr, wide);
+    bool const listedAsked =
+        !passed.empty() && !passed.front().empty() &&
+        std::find(passed.front().begin(), passed.front().end(), indexOf(2)) != passed.front().end();
+    Goals::RoutePlan const wholeOwn =
+        GoalRoute::Build(world.graph, *world.targets, wholeMembers[0].search, wideBot[0].snapshot, wideBot[0].context,
+                         wideBot[0].situation, {}, nullptr, wide);
+    GroupRoute::Plan const wideGroup = GroupRoute::Build(world.graph, *world.targets, wideMembers, wide);
+    GroupRoute::Plan const wholeGroup = GroupRoute::Build(world.graph, *world.targets, wholeMembers, wide);
+    auto const sameOffers = [&find](std::vector<Goals::EliteOffer> const& a, std::vector<Goals::EliteOffer> const& b)
+    {
+        bool equal = a.size() == b.size();
+        for (Goals::EliteOffer const& offer : a)
+        {
+            Goals::EliteOffer const other = find(b, offer.quest);
+            equal = equal && other.quest == offer.quest && other.slots == offer.slots &&
+                    other.place.map == offer.place.map && Near(other.place.x, offer.place.x) &&
+                    Near(other.walkMinutes, offer.walkMinutes);
+        }
+        return equal;
+    };
+    Check(listedAsked && quests(wideOwn.eliteOffers) == reached &&
+              sameOffers(wideOwn.eliteOffers, wholeOwn.eliteOffers) &&
+              sameOffers(wideGroup.route.eliteOffers, wholeGroup.route.eliteOffers) &&
+              sameOffers(wideGroup.route.eliteOffers, wideOwn.eliteOffers),
+          "elite reach (WSL3g, LG18): with the far lane the offers on the wide search ended at its listed nodes are "
+          "those on whole searches, alone and as a group of one (asked " +
+              std::to_string(listedAsked) + "; wide:" + text(wideOwn.eliteOffers) +
+              " | whole:" + text(wholeOwn.eliteOffers) + " | group:" + text(wideGroup.route.eliteOffers) + ")");
 }
 
 int main(int argc, char** argv)

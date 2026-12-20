@@ -51,7 +51,11 @@ public:
     LootObject& operator=(LootObject const& other) = default;
 
     bool IsEmpty() { return !guid; }
-    bool IsLootPossible(Player* bot);
+    // refreshed: the caller built or refreshed this object just now and nothing ran since, so the refresh the test
+    // makes would read the same state; one whose refresh rolled the loot table (Rolled) is refreshed again (LG8)
+    bool IsLootPossible(Player* bot, bool refreshed = false);
+    // The last refresh rolled the loot table: its result may differ between two refreshes of the same state
+    bool Rolled() const { return _rolled; }
     // True when the bot is within the server's interaction range for this target: the core
     // creature range for corpses, or the gameobject's own type/display/spell based range.
     bool IsAtInteractDistance(Player* bot);
@@ -74,11 +78,14 @@ public:
 
 private:
     void AddLockRequirement(LootLockRequirement const& requirement);
+    // GetWorldObject without its refresh
+    WorldObject* FindWorldObject(Player* bot);
 
     std::array<LootLockRequirement, MAX_LOOT_LOCK_REQUIREMENTS> _lockRequirements;
     uint8 _lockRequirementCount = 0;
     uint32 _lockType = 0;
     bool _hasUnsupportedLockRequirement = false;
+    bool _rolled = false;
 };
 
 class LootTarget

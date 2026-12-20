@@ -208,24 +208,30 @@ inline void SortMemory(NodeMemory& memory)
 // group stands, and walks the slowest member's way. A failed search of any member fails the step
 inline NodeRoute::Search GroupSearch(std::span<Member const> members, std::size_t slowest, Place const& start)
 {
-    return [members, slowest, start](Place const& from, float boundSeconds)
+    return [members, slowest, start](Place const& from, float boundSeconds, std::span<std::uint32_t const> wanted)
     {
         NodeRoute::Search const& later = members[slowest].search;
-        TravelRoute::NodeCosts costs = later(from, boundSeconds);
+        TravelRoute::NodeCosts costs = later(from, boundSeconds, wanted);
         if (from.map != start.map || from.x != start.x || from.y != start.y || from.z != start.z)
             return costs;
         for (std::size_t i = 0; i < members.size(); ++i)
         {
             if (i == slowest)
                 continue;
-            TravelRoute::NodeCosts const other = members[i].search(members[i].bot->position, boundSeconds);
+            TravelRoute::NodeCosts const other = members[i].search(members[i].bot->position, boundSeconds, wanted);
             if (costs.failure == TravelRoute::Failure::None)
                 costs.failure = other.failure;
             costs.seconds.resize(std::max(costs.seconds.size(), other.seconds.size()), TravelRoute::UNREACHED);
+            // Logic cost LG18: a node either search left unsettled (NOT_SEARCHED, not a number) stays unsettled
             for (std::size_t node = 0; node < costs.seconds.size(); ++node)
-                costs.seconds[node] = std::max(
-                    costs.seconds[node], node < other.seconds.size() ? other.seconds[node] : TravelRoute::UNREACHED);
+            {
+                float const theirs = node < other.seconds.size() ? other.seconds[node] : TravelRoute::UNREACHED;
+                costs.seconds[node] = TravelRoute::Searched(costs.seconds[node]) && TravelRoute::Searched(theirs)
+                                          ? std::max(costs.seconds[node], theirs)
+                                          : TravelRoute::NOT_SEARCHED;
+            }
             costs.expandedNodes += other.expandedNodes;
+            costs.cut = costs.cut || other.cut;
         }
         return costs;
     };

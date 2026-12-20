@@ -742,7 +742,7 @@ std::uint32_t FirstNode(NodeRoute::Plan const& plan) { return plan.stops.empty()
 
 int RouteReplay(Fixture const& f, RouteWorld const& rw)
 {
-    NodeRoute::Search const search = [&rw](Place const& from, float boundSeconds)
+    NodeRoute::Search const search = [&rw](Place const& from, float boundSeconds, std::span<std::uint32_t const>)
     { return SearchFrom(rw.graph, from, boundSeconds); };
     std::printf(
         "\n== the replay by route on nodes (WQ17d, questing-2 QS24d): made-up index %zu quests, %zu giver and ender "

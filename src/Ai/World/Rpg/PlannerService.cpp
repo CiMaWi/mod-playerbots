@@ -190,16 +190,16 @@ void RecordPerf(std::uint64_t computeUs, std::uint64_t waitUs)
 }
 
 // Level, zone, life, group and resurrection sickness: cached fields and one aura lookup, no scan. A change bumps the
-// bot's state version. The sickness's end asks a plan at once (questing-3 QT8): a sick bot's plan holds only safe
-// visits (Goals::RoutePlan::safeVisits) and rest
-uint32 StateKey(Player* bot)
+// bot's state version (the caller reads the sickness once for the status update). The sickness's end asks a plan at
+// once (questing-3 QT8): a sick bot's plan holds only safe visits (Goals::RoutePlan::safeVisits) and rest
+uint32 StateKey(Player* bot, bool const sick)
 {
     uint32 key = bot->GetLevel() | (bot->GetZoneId() << STATE_ZONE_SHIFT);
     if (bot->IsAlive())
         key |= STATE_ALIVE_BIT;
     if (bot->GetGroup())
         key |= STATE_GROUP_BIT;
-    if (bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS))
+    if (sick)
         key |= STATE_SICK_BIT;
     return key;
 }
@@ -4304,14 +4304,14 @@ void StepStallNet(PlayerbotAI* botAI, Player* bot, Planner::BotState& state, uin
 }
 }  // namespace
 
-void PlannerHook(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> const& workable)
+void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick, std::function<bool(uint32)> const& workable)
 {
     RowTimer const timer("planner hook");
     // The scope (KeepsPossessions: two flags and the master) is compared on every update, beside the state key, so a
     // master that changes nothing in the key still takes the bot out of scope. Bit 31 keeps the verdict
     Planner::BotState& state = botAI->planner;
     uint32 const key =
-        StateKey(bot) | PurposeKey(botAI->planner, bot) | (botAI->KeepsPossessions() ? STATE_SCOPE_BIT : 0);
+        StateKey(bot, sick) | PurposeKey(botAI->planner, bot) | (botAI->KeepsPossessions() ? STATE_SCOPE_BIT : 0);
     if (key != state.stateKey)
     {
         if ((state.stateKey & STATE_ALIVE_BIT) && !(key & STATE_ALIVE_BIT))

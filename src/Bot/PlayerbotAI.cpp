@@ -7,7 +7,9 @@
 #include "PlayerbotAI.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <iomanip>
@@ -16,6 +18,7 @@
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include "AiFactory.h"
@@ -268,6 +271,36 @@ PerformanceData* PollRow(uint32 part)
     {
         data = sPerfMonitor.acquire(PERF_MON_TOTAL, names[part]);
         rows[part].store(data, std::memory_order_relaxed);
+    }
+    return data;
+}
+
+// LG16: rows by an action's name (`Standing poll other: <action>`): the name is known only at the check, so the row is
+// found by a lookup under a lock, only for the `other` polls (PerfMonitor on); rows are never freed and the number of
+// action names is bounded
+PerformanceData* PollOtherRow(std::string const& action)
+{
+    static std::map<std::string, PerformanceData*, std::less<>> rows;
+    static std::mutex lock;
+    std::lock_guard<std::mutex> guard(lock);
+    auto it = rows.find(std::string_view(action));
+    if (it == rows.end())
+        it = rows.emplace(action, sPerfMonitor.acquire(PERF_MON_TOTAL, BotStepRows::PollOtherName(action.c_str())))
+                 .first;
+    return it->second;
+}
+
+// LG16: `Scheduler empty event: <kind> <status>`, kept like the step rows (kind 0 is `none`, bit n is index n + 1)
+PerformanceData* EmptyEventRow(std::uint32_t bit, std::uint32_t status)
+{
+    static std::array<std::atomic<PerformanceData*>, BotStepRows::STATUSES * 32> rows{};
+    std::uint32_t const bitIndex = bit ? static_cast<std::uint32_t>(std::countr_zero(bit)) + 1 : 0;
+    std::atomic<PerformanceData*>& slot = rows[bitIndex * BotStepRows::STATUSES + status];
+    PerformanceData* data = slot.load(std::memory_order_relaxed);
+    if (!data)
+    {
+        data = sPerfMonitor.acquire(PERF_MON_TOTAL, BotStepRows::EmptyEventName(bit, status));
+        slot.store(data, std::memory_order_relaxed);
     }
     return data;
 }
@@ -955,6 +988,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     {
         stepBefore = SnapStep(bot, rpgInfo);
         BotStepRows::tally.part = BotStepRows::PartOther;
+        BotStepRows::tally.action.clear();
     }
 
     if (tactics->timingScope && PerfMonitor::IsEnabled())
@@ -979,8 +1013,17 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
             PerfMonitor::CountCall(row);
         // A standing poll (a short check of a bot at its order): the order's part the check ended in
         if (lastCause == BotEvents::Cause::Step && (status == RPG_DO_QUEST || status == RPG_ERRANDS))
+        {
             if (PerformanceData* row = PollRow(BotStepRows::tally.part))
                 PerfMonitor::CountCall(row);
+            // LG16: a poll the order did not take: the action the engine executed instead, or none
+            if (BotStepRows::tally.part == BotStepRows::PartOther)
+                PerfMonitor::CountCall(PollOtherRow(BotStepRows::tally.action));
+        }
+        // LG16: an event check that did nothing: one count per kind that woke it
+        if (lastCause == BotEvents::Cause::Event && outcome == BotStepRows::Outcome::None)
+            for (std::uint32_t const bit : BotStepRows::EmptyEventKinds(lastWokenBy))
+                PerfMonitor::CountCall(EmptyEventRow(bit, status));
     }
 
     // A stop the engine's kick did not follow (its trigger or target picked another action): no stop for a while

@@ -629,19 +629,23 @@ bool OrganizeLogByRule(PlayerbotAI* botAI, Player* bot)
     int32 const grayLevel = Acore::XP::GetGrayLevel(bot->GetLevel());
     bool dropped = false;
     bool gaveUp = false;  // a drop the log rule counts as a give-up (failed)
+    // The log's slots for the green rule, read once while nothing in the log changes (logic-cost LG7)
+    NewRpgHelpers::HeldSlots kept;
     for (uint16 i = 0; i < bot->GetQuestLogSize(); ++i)
     {
         uint32 const questId = bot->GetQuestSlotQuestId(i);
         Quest const* quest = questId ? sObjectMgr->GetQuestTemplate(questId) : nullptr;
         if (!quest)
             continue;
-        Planner::QuestLog::Drop const drop = Planner::QuestLog::Abandon(NewRpgHelpers::LogHeld(bot, quest), grayLevel);
+        Planner::QuestLog::Drop const drop =
+            Planner::QuestLog::Abandon(NewRpgHelpers::LogHeld(bot, quest, kept), grayLevel);
         if (drop == Planner::QuestLog::Drop::Keep)
             continue;
         QuestDropReason const reason = DropReasonOf(drop);
         LOG_DEBUG("playerbots", "[New RPG] {} drops quest {}: {}", bot->GetName(), questId,
                   Planner::QuestLog::Word(drop));
         DropQuestSlot(bot, i, QuestDropReasonName(reason));
+        kept.filled = false;  // the drop changed the log: the next green quest reads it again
         botAI->RecordQuestDropped(questId, reason);
         if (char const* cause = Planner::QuestLog::GiveUpWord(drop))
         {

@@ -901,6 +901,7 @@ struct Switches
     GoalRoute::Depth depth{};
     float walk{1.0f};
     float respawn{1.0f};
+    bool wideAll{false};  // logic cost LG18: the old arm, a wide search that settles every node it reaches
     std::vector<std::string> names{};
 
     bool Add(std::string const& name)
@@ -916,6 +917,8 @@ struct Switches
             walk = name == "walk-1.33" ? 1.33f : 0.75f;
         else if (name == "item-0.5" || name == "item-out")
             rough.itemCeiling = name == "item-out" ? 0.0f : 0.5f * Take::ITEM_CEILING_QUESTS;
+        else if (name == "wide-all")
+            wideAll = true;
         else
             return false;
         names.push_back(name);
@@ -1062,7 +1065,14 @@ struct Bench
     std::vector<float> farZonesSeen{};     // per state with a far candidate: the far zones among the candidates
     std::size_t farNearChecked{0};
     std::size_t farNearDiffer{0};  // the near route with the far lane is not the one without
-    std::size_t farPlaceNear{0};   // a far place within the bound on the bot's map
+    // Logic cost LG18: with the far lane, the plan with the wide search ended at its listed nodes against the whole
+    // search's (the old arm), the nodes each settled and the look's reads of nodes left unsettled
+    std::size_t wideChecked{0};
+    std::size_t wideDiffer{0};
+    std::uint64_t wideExpandedCut{0};
+    std::uint64_t wideExpandedWhole{0};
+    std::uint64_t wideUnsearched{0};
+    std::size_t farPlaceNear{0};  // a far place within the bound on the bot's map
     // questing-4 QU48 (QU.36): the draw's arms (--draw; none first), the guids per state (--bots) and each node's zone
     std::vector<float> drawMargins{};
     std::vector<std::string> drawNames{};
@@ -1088,15 +1098,20 @@ struct Bench
     std::size_t drawWorthOff{0};  // routes whose EarnedAt at their own minutes is not their worth
     // A build with each step's search a NodeSearch over the bot's route snapshot (a job's) and awareness stubbed,
     // timed from outside
+    // Logic cost LG18: `wideAll`, the old arm (Switches::wideAll): the wanted nodes left out of every search
     Timed Run(Snapshot const& bot, GoalRoute::PartTimer const& timer, Meter* meter,
-              GoalRoute::Depth const* depth = nullptr) const
+              GoalRoute::Depth const* depth = nullptr, bool wideAll = false) const
     {
         NodeRoute::Search search = NodeSearch(graph, bot.route, RouteCostInputs{});
+        if (switches.wideAll || wideAll)
+            search = [inner = std::move(search)](Place const& from, float boundSeconds, std::span<std::uint32_t const>)
+            { return inner(from, boundSeconds, {}); };
         if (switches.walk != 1.0f)
-            search = [inner = std::move(search), walk = switches.walk](Place const& from, float boundSeconds)
+            search = [inner = std::move(search), walk = switches.walk](Place const& from, float boundSeconds,
+                                                                       std::span<std::uint32_t const> wanted)
             {
                 bool const bounded = boundSeconds < TravelRoute::UNREACHED;
-                TravelRoute::NodeCosts costs = inner(from, bounded ? boundSeconds / walk : boundSeconds);
+                TravelRoute::NodeCosts costs = inner(from, bounded ? boundSeconds / walk : boundSeconds, wanted);
                 costs.boundSeconds = boundSeconds;
                 for (float& seconds : costs.seconds)
                     if (seconds < TravelRoute::UNREACHED)
@@ -1287,6 +1302,18 @@ struct Bench
         // The warm-up, without a meter: the plan every metered build must equal
         Goals::RoutePlan const plainPlan = Run(bot, {}, nullptr).plan;
         std::string const plain = Canon(plainPlan);
+        if (switches.depth.farPlaces)
+        {
+            Meter cutMeter;
+            Meter wholeMeter;
+            std::string const cut = Canon(Run(bot, {}, &cutMeter).plan);
+            std::string const whole = Canon(Run(bot, {}, &wholeMeter, nullptr, true).plan);
+            ++wideChecked;
+            wideDiffer += cut == plain && whole == plain ? 0 : 1;
+            wideExpandedCut += cutMeter.expanded;
+            wideExpandedWhole += wholeMeter.expanded;
+            wideUnsearched += cutMeter.unsearched + wholeMeter.unsearched;
+        }
         double stateMicros = 0.0;
         double stateWorst = 0.0;
         std::vector<std::string> names;
@@ -1729,6 +1756,15 @@ struct Bench
         }
         if (switches.depth.farPlaces)
         {
+            std::printf(
+                "far (logic cost LG18): wide search ended at its listed nodes against the whole one: %zu "
+                "states, %zu differ, nodes settled %llu against %llu, unsettled nodes read %llu\n",
+                wideChecked, wideDiffer, static_cast<unsigned long long>(wideExpandedCut),
+                static_cast<unsigned long long>(wideExpandedWhole), static_cast<unsigned long long>(wideUnsearched));
+            Check(wideChecked > 0 && wideDiffer == 0 && wideUnsearched == 0 && wideExpandedCut <= wideExpandedWhole,
+                  "far (logic cost LG18): the wide search ended at its listed nodes gives the whole search's plan, "
+                  "stop for stop, and reads no node it left unsettled (" +
+                      std::to_string(wideDiffer) + " of " + std::to_string(wideChecked) + " differ)");
             Check(farNearChecked > 0 && farNearDiffer == 0,
                   "far: the near route with the far lane is the one without, stop by stop (" +
                       std::to_string(farNearDiffer) + " of " + std::to_string(farNearChecked) + " differ)");

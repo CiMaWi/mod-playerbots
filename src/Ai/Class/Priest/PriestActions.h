@@ -65,7 +65,7 @@ public:
     CastPainSuppressionOnPartyAction(PlayerbotAI* botAI)
         : CastProtectSpellAction(botAI, "pain suppression"), PartyMemberActionNameSupport("pain suppression") {}
 
-    std::string const getName() override { return PartyMemberActionNameSupport::getName(); }
+    std::string const& getName() override { return PartyMemberActionNameSupport::getName(); }
 };
 
 // holy

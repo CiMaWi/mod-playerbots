@@ -550,18 +550,34 @@ inline EliteReach EliteReachOf(TravelGraph const& graph, NodeTargets const& targ
 }
 
 // The route's search, which also keeps the first answer's seconds at the reach's nodes (the build's first step
-// searches from the route's point: NodeRoute::Build, Detail::Look); a failed first search keeps none
+// searches from the route's point: NodeRoute::Build, Detail::Look); a failed first search keeps none. Logic cost LG18:
+// a first search asked for some nodes (the wide one, which ends once its listed nodes are settled) is asked for the
+// reach's nodes too, so their seconds are the whole search's; a search asked for every node, and every search after
+// the first, goes on as asked. A node left unsettled all the same reads UNREACHED: no offer stands there
 inline NodeRoute::Search ReachingSearch(NodeRoute::Search const& search, EliteReach& reach)
 {
-    return [search, &reach](Place const& from, float boundSeconds)
+    return [search, &reach](Place const& from, float boundSeconds, std::span<std::uint32_t const> wanted)
     {
-        TravelRoute::NodeCosts costs = search(from, boundSeconds);
-        if (reach.seconds.empty() && costs.failure == TravelRoute::Failure::None)
+        if (!reach.seconds.empty())
+            return search(from, boundSeconds, wanted);
+        std::vector<std::uint32_t> asked;
+        if (!wanted.empty())
+        {
+            asked.assign(wanted.begin(), wanted.end());
+            for (std::vector<std::uint32_t> const& nodes : reach.nodes)
+                asked.insert(asked.end(), nodes.begin(), nodes.end());
+        }
+        TravelRoute::NodeCosts costs =
+            search(from, boundSeconds, asked.empty() ? wanted : std::span<std::uint32_t const>(asked));
+        if (costs.failure == TravelRoute::Failure::None)
             for (std::vector<std::uint32_t> const& nodes : reach.nodes)
             {
                 std::vector<float>& seconds = reach.seconds.emplace_back();
                 for (std::uint32_t const at : nodes)
-                    seconds.push_back(at < costs.seconds.size() ? costs.seconds[at] : TravelRoute::UNREACHED);
+                {
+                    float const priced = at < costs.seconds.size() ? costs.seconds[at] : TravelRoute::UNREACHED;
+                    seconds.push_back(TravelRoute::Searched(priced) ? priced : TravelRoute::UNREACHED);
+                }
             }
         return costs;
     };

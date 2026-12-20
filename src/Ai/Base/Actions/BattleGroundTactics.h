@@ -278,7 +278,11 @@ class WsgRegroupAction : public DropTargetAction
 {
 public:
     WsgRegroupAction(PlayerbotAI* botAI) : DropTargetAction(botAI) {}
-    std::string const getName() override { return "wsg regroup"; }
+    std::string const& getName() override
+    {
+        static std::string const value("wsg regroup");
+        return value;
+    }
     bool isUseful() override;
 };
 
