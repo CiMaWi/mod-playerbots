@@ -37,6 +37,7 @@
 #include <random>
 #include <set>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -3952,6 +3953,9 @@ void GeneratedRoutes(std::uint32_t seed)
         "route (logic cost LG18): the wide search ended at its listed nodes gives the plan of the whole one (the old "
         "arm), stop for stop and price for price, far routes and hand-ins too, and the look reads no node it left "
         "unsettled"};
+    Invariant threadSame{
+        "route (logic cost LG19): the far build on four threads at once (each search's working memory its thread's "
+        "own) gives the plan built on one thread, stop for stop and price for price"};
     std::uint64_t wideExpandedCut = 0;    // the far builds' settled nodes, the wide search ended at its listed nodes
     std::uint64_t wideExpandedWhole = 0;  // and the whole one's (the old arm)
     std::uint64_t wideCut = 0;            // far builds whose wide search ended before the whole one
@@ -4072,6 +4076,29 @@ void GeneratedRoutes(std::uint32_t seed)
             wideExpandedCut += cutCounted.expanded;
             wideExpandedWhole += wholeCounted.expanded;
             wideCut += cutCounted.expanded < wholeCounted.expanded ? 1 : 0;
+            // Logic cost LG19: the same build on four threads at once (each search's working memory its thread's
+            // own, TravelRoute::SearchMemory) gives this thread's plan
+            if (w % 10 == 0)
+            {
+                NodeRoute::Ask threadAsk = farAsk;
+                threadAsk.meter = nullptr;
+                std::array<std::optional<NodeRoute::Plan>, 4> built;
+                std::vector<std::thread> threads;
+                for (std::size_t t = 0; t < built.size(); ++t)
+                    threads.emplace_back(
+                        [&, t]
+                        {
+                            Counted own{&world.graph};
+                            built[t] = NodeRoute::Build(world.graph, *world.targets, r.index, r.needs, threadAsk,
+                                                        own.Search());
+                        });
+                for (std::thread& thread : threads)
+                    thread.join();
+                bool alike = true;
+                for (std::optional<NodeRoute::Plan> const& plan : built)
+                    alike = alike && plan && SamePlan(*plan, cutPlan);
+                threadSame.Note(alike, w, RouteText(cutPlan));
+            }
             NodeRoute::Meter oneMeter;
             NodeRoute::Ask oneAsk = farAsk;
             oneAsk.meter = &oneMeter;
@@ -4704,11 +4731,11 @@ void GeneratedRoutes(std::uint32_t seed)
         "route (logic cost LG18): the wide search ended at its listed nodes settles no more nodes than the whole one, "
         "and a look over a search not asked for its listed nodes reads them unsettled, counted");
     for (Invariant const* inv :
-         {&work,           &shut,        &same,        &reach,     &giver,        &atHand,       &longer,
-          &closing,        &nodes,       &ends,        &bounds,    &searches,     &best,         &sums,
-          &memo,           &single,      &whole,       &kept,      &gaps,         &tied,         &underWay,
-          &underWayClosed, &farSame,     &wideSame,    &farRoutes, &farStopsNear, &farStopsNone, &farStopsPay,
-          &farStopsLeft,   &farStopsEnd, &farStopsRate})
+         {&work,           &shut,         &same,        &reach,       &giver,     &atHand,       &longer,
+          &closing,        &nodes,        &ends,        &bounds,      &searches,  &best,         &sums,
+          &memo,           &single,       &whole,       &kept,        &gaps,      &tied,         &underWay,
+          &underWayClosed, &farSame,      &wideSame,    &threadSame,  &farRoutes, &farStopsNear, &farStopsNone,
+          &farStopsPay,    &farStopsLeft, &farStopsEnd, &farStopsRate})
     {
         std::string what = inv->name;
         if (inv->broken)
