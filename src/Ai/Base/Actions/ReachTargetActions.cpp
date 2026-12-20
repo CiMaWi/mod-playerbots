@@ -7,6 +7,7 @@
 #include "ReachTargetActions.h"
 #include "CombatRecord.h"
 #include "Event.h"
+#include "MoveSpline.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "ServerFacade.h"
@@ -79,6 +80,15 @@ std::string_view LayerWhyOf(PlayerbotAI* botAI, std::uint64_t anchor)
     }
     return "?";
 }
+
+// The layer's last sight of the anchor (AnchorInSight): 1 seen, 0 unseen, -1 not asked for this anchor
+float LayerSightOf(PlayerbotAI* botAI, std::uint64_t anchor)
+{
+    Steering::Store const* store = botAI->steering.get();
+    if (!store || store->fightSightId != anchor)
+        return -1.0f;
+    return store->fightSight ? 1.0f : 0.0f;
+}
 }  // namespace
 
 // FP2 (CF13c): in a fight the action is a permission. It switches the fight source's reach row on for its anchor (the
@@ -121,8 +131,9 @@ bool ReachTargetAction::Reach(Unit* target)
     return true;
 }
 
-// CF.326 (casttrace): combat_sample "heal reach", the branch the Execute ended in: `granted` (the fight layer moves
-// the bot), `path` (a move ordered), or the refusal (`move`, `sees`, `mesh`, `nolos`, `moveto`, `none`)
+// CF.326 (casttrace): combat_sample traceLabel, the branch the Execute ended in: `granted` (the fight layer moves the
+// bot), `path` (a move ordered; `end`: the yards to its end), or the refusal (`move`, `sees`, `mesh`, `nolos`,
+// `moveto`, `none`); then the layer's why and sight for the anchor, and last the height to it (`dz`) where room is left
 void ReachTargetAction::TraceBranch(Unit* target, bool done)
 {
     uint32 const nowMs = getMSTime();
@@ -130,9 +141,16 @@ void ReachTargetAction::TraceBranch(Unit* target, bool done)
         return;
     traceMs = nowMs + 1000;
     float const reach = distance + bot->GetCombatReach() + target->GetCombatReach();
+    std::uint64_t const anchor = target->GetGUID().GetRawValue();
     WorldLogFormat::Alternatives alternatives;
-    alternatives.Add({LayerWhyOf(botAI, target->GetGUID().GetRawValue()), reach});
+    alternatives.Add({LayerWhyOf(botAI, anchor), reach});
+    alternatives.Add({"sight", LayerSightOf(botAI, anchor)});
     std::string_view branch = granted ? "granted" : "path";
+    if (done && !granted && !bot->movespline->Finalized())
+    {
+        G3D::Vector3 const end = bot->movespline->FinalDestination();
+        alternatives.Add({"end", bot->GetExactDist(end.x, end.y, end.z)});
+    }
     if (!done)
     {
         switch (refusal)
@@ -187,7 +205,8 @@ void ReachTargetAction::TraceBranch(Unit* target, bool done)
                 break;
         }
     }
-    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::CombatSample, "heal reach", branch, bot->GetExactDist(target),
+    alternatives.Add({"dz", bot->GetPositionZ() - target->GetPositionZ()});
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::CombatSample, traceLabel, branch, bot->GetExactDist(target),
                        alternatives, target->GetGUID().GetCounter());
 }
 
