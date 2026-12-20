@@ -483,6 +483,13 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "equip-push-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Actions"
+            ],
+            "success": "equip-push: \\d+ passed, 0 failed, 0 mutants survived"
+        },
+        {
             "file": "chest-rules-selftest.cpp",
             "includes": [
                 "src/Mgr/Item"

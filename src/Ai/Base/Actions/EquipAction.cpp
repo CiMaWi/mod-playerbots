@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "Event.h"
+#include "EquipPushRecord.h"
 #include "ItemCountValue.h"
 #include "ItemPackets.h"
 #include "ItemUsageValue.h"
@@ -544,6 +545,11 @@ bool EquipUpgradesPacketAction::Execute(Event event)
     if (!sPlayerbotAIConfig.AutoEquipUpgradeLoot && !sRandomPlayerbotMgr.IsRandomBot(bot))
         return false;
 
+    // The record of wearable pushes (PlayerbotAI's hook) is read and cleared by every run: the scan below covers
+    // what it announced, and a run that refuses (the PvP loadout is worn) must not leave it for a later one
+    EquipPushRecord& record = botAI->GetAiObjectContext()->GetValue<EquipPushRecord&>("equip pushed")->Get();
+    bool const pushed = record.Take();
+
     // The PvP loadout is worn: no upgrade replaces a worn item or equips a displaced PvE item
     if (PvpGearMgr::Instance().IsWorn(bot))
         return false;
@@ -561,22 +567,8 @@ bool EquipUpgradesPacketAction::Execute(Event event)
 
     else if (source == "item push result")
     {
-        WorldPacket p(event.getPacket());
-        p.rpos(0);
-        ObjectGuid playerGuid;
-        uint32 received, created, sendChatMessage, itemSlot, itemId;
-        uint8 bagSlot;
-
-        p >> playerGuid;
-        p >> received;
-        p >> created;
-        p >> sendChatMessage;
-        p >> bagSlot;
-        p >> itemSlot;
-        p >> itemId;
-
-        ItemTemplate const* item = sObjectMgr->GetItemTemplate(itemId);
-        if (item->InventoryType == INVTYPE_NON_EQUIP)
+        // Every wearable push since the last check, not the tick's last packet
+        if (!pushed)
             return false;
     }
 
