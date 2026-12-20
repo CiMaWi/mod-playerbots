@@ -2715,14 +2715,16 @@ inline std::size_t SickWaitIndex(Goals::Ranked const& ranked)
 // Planner-4 PW4: a sickness rest the bot's own status started becomes the plan's SickWait goal whenever the fresh plan
 // starts nothing else (nothing is due, its first option cannot start, a replan stays): with the slot empty, or over
 // the planner goal the sickness interrupted (a SickWait is an interlude: that goal goes on after the rest). Never over
-// an external goal or a SickWait the slot holds, never over a goal the plan has just started (`started`), never without
-// sickness or in a status a switch may not cut
+// an external goal or a SickWait the slot holds, nor over the stone's errand, whose cast runs in a rest of its own that
+// ends at the bind (PlannedEnd hearth_bind; PW1-PW4 review), never over a goal the plan has just started (`started`),
+// never without sickness or in a status a switch may not cut
 inline bool AdoptsSickRest(BotGoals const& goals, bool preemptible, bool sickRest, bool started = false)
 {
     if (started || !sickRest || !preemptible || !goals.plan || !goals.plan->ranked.ok)
         return false;
     Active const& current = goals.slot.Query();
-    if (current.Is() && (IsExternal(current.source) || current.kind == Goals::GoalKind::SickWait))
+    if (current.Is() && (IsExternal(current.source) || current.kind == Goals::GoalKind::SickWait ||
+                         Goals::HearthErrandReason(current.reason)))
         return false;
     return SickWaitIndex(goals.plan->ranked) < goals.plan->ranked.options.size();
 }

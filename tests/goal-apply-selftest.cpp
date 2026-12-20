@@ -5390,6 +5390,13 @@ int main()
         Check(stale.slot.End(NOW + 1000) && stale.slot.Query().kind == Goals::GoalKind::Quest &&
                   stale.slot.Query().target == 7,
               "the adopted rest's end resumes the quest goal behind it");
+        BotGoals stone;
+        stone.plan = planOf({errand, wait}, true);
+        stone.slot.Set(FromOption(errand, Source::Planner, NOW));
+        Check(OnFreshPlan(stone, true, true) == FreshPlan::Replan && !AdoptSickRest(stone, true, true, false, NOW) &&
+                  stone.slot.Query().reason == Goals::SICK_HEARTH_REASON,
+              "the stone's errand keeps its cast rest: a replan that stays adopts no rest over it, so it still ends at "
+              "the bind (mutant: the rest adopted over the cast)");
         BotGoals behind;
         behind.plan = planOf({errand, wait}, false);
         Check(
