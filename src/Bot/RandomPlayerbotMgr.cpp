@@ -34,6 +34,8 @@
 #include "LFGMgr.h"
 #include "LadderMgr.h"
 #include "LifecycleRules.h"
+#include "LoadoutRules.h"
+#include "LoadoutSwap.h"
 #include "MapMgr.h"
 #include "NewRpgInfo.h"
 #include "NewRpgStrategy.h"
@@ -63,7 +65,6 @@
 #include "StallLog.h"
 #include "StarterMgr.h"
 #include "StringConvert.h"
-#include "TalentEraRules.h"
 #include "TestConstraints.h"
 #include "ThreadCheck.h"
 #include "Tokenize.h"
@@ -2777,7 +2778,9 @@ bool RandomPlayerbotMgr::ProcessPersistentBot(Player* bot)
         if (bot->getClass() == CLASS_DEATH_KNIGHT && !GiveDeathKnightStart(bot))
             return true;
 
-        SetValue(botId, "specNo", DrawSpecNo(bot->getClass()));
+        uint32 const specNo = DrawSpecNo(bot->getClass());
+        SetValue(botId, "specNo", specNo);
+        SetValue(botId, "pvpSpecNo", PlayerbotFactory::PairedPvpSpecNo(bot->getClass(), specNo - 1, botId));
         SetEventValue(botId, AsPlayerEvent, 0, 0);
         SetEventValue(botId, LifecycleRules::CreatedEvent, 1, 0);
         LOG_DEBUG("playerbots", "Bot #{} <{}>: created as a player's character", botId, bot->GetName());
@@ -3326,8 +3329,10 @@ void RandomPlayerbotMgr::CopyEventLocked(BotEventCache& cache, std::string const
 
     CachedEvent const& e = it->second;
 
-    // remove expired events
-    if (e.validIn && (NowSeconds() - e.lastChangeTime) >= e.validIn && event != "specNo" && event != "specLink")
+    // remove expired events; a bot's talent build and its loadouts stamps never expire (loadouts WLO2)
+    if (e.validIn && (NowSeconds() - e.lastChangeTime) >= e.validIn && event != "specNo" && event != "specLink" &&
+        event != "pvpSpecNo" && event != LoadoutRules::SecondGroupEvent && event != LoadoutRules::StampEvent[0] &&
+        event != LoadoutRules::StampEvent[1])
     {
         cache.events.erase(it);
         return;
@@ -3784,22 +3789,16 @@ void RandomPlayerbotMgr::OnBotLoginInternal(Player* const bot)
         bot->RemovePlayerFlag(PLAYER_FLAGS_NO_XP_GAIN);
     }
 
-    // Global progression GP45: one free reset per cap raise. The lasting talent_cap mark holds the cap the bot's build
-    // follows; under a higher cap its talent groups learn the cap's links, one respec row per bot (no upkeep grant, no
-    // Honesty row). Before the strategies, which follow the talents
-    bool const randomBot = IsRandomBot(bot);
-    uint32 const botId = bot->GetGUID().GetCounter();
-    uint32 const cap = sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL);
-    uint32 const stamp = randomBot ? GetEventValue(botId, TalentEraRules::CapEvent) : 0;
-    TalentEraRules::EraStep const step = TalentEraRules::EraStepOf(randomBot, stamp, cap);
-    if (step == TalentEraRules::EraStep::Reset)
+    // Loadouts WLO2: a random bot's talent groups, before the strategies, which follow the talents: the second group
+    // set up once (WLO1b), then one reset rule per group (its stamp against the build it should have; GP45's era reset
+    // is its reason era). WLO3: first the context swap, so a bot that logged out on a battleground map (group 2
+    // active) logs in outside it on group 1 and the reset rule, which waits while group 2 is active, runs at once
+    if (IsRandomBot(bot))
     {
+        Loadout::Converge(bot, -1, 0, false);
         PlayerbotFactory factory(bot, bot->GetLevel());
-        if (factory.RelearnForCap(GetValue(botId, "specNo")))
-            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "respec", "era", static_cast<float>(cap));
+        factory.CheckTalentGroups();
     }
-    if (step != TalentEraRules::EraStep::None)
-        SetEventValue(botId, TalentEraRules::CapEvent, cap, 0);
 }
 
 void RandomPlayerbotMgr::OnPlayerLogin(Player* player)
