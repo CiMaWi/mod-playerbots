@@ -36,6 +36,9 @@ public:
     virtual std::vector<NextAction> getHandlers() { return {}; }
     void Update() {}
     virtual void Reset() {}
+    // Logic cost LG12a, for LG14: true in every class that overrides Reset() (ChatCommandTrigger,
+    // WorldPacketTrigger), so a trigger pass can skip the calls that do nothing
+    virtual bool OverridesReset() const { return false; }
     virtual Unit* GetTarget();
     virtual Value<Unit*>* GetTargetValue();
     virtual std::string const GetTargetName() { return "self target"; }
@@ -43,6 +46,11 @@ public:
     bool needCheck(uint32 now);
     // The interval needCheck uses now, in ms; 0 = every tick. Changes nothing
     uint32 CheckIntervalMs();
+
+    // Logic cost LG12a, for LG12b's kept PerfMonitor row: the row this trigger's check last found and the parent
+    // row it was found under (a check under another parent looks its row up again)
+    PerformanceData* perfRow = nullptr;
+    PerformanceData const* perfRowParent = nullptr;
 
 protected:
     int32_t checkInterval;

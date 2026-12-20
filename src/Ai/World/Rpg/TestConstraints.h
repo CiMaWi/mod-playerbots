@@ -173,6 +173,10 @@ constexpr Set FIRSTFIGHT = Set{1} << 57;
 // fresh result; a read the keep would have answered writes `[ValueShadow] <value> differs` when the kept result is
 // another (bit 62: 58 to 61 are taken on the main line)
 constexpr Set VALUESHADOW = Set{1} << 62;
+// logic cost LG12a (LG.10): every push of the bot's engines is modelled on the old push path beside the real one
+// and a queue that differs writes `[QueueShadow] differs` (bit 63, the last one; planner-4's shortbound takes it
+// on its branch: LG13 removes this row before logic cost lands, and the 64-row assert below fails a merge of both)
+constexpr Set QUEUESHADOW = Set{1} << 63;
 constexpr std::uint32_t SLOW_PLAN_MS = 40 * 1000;
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
@@ -302,6 +306,9 @@ constexpr Row ROWS[] = {
     {"value_shadow", Kind::Other, VALUESHADOW,
      "step-kept values (StepKeptValue.h, logic cost LG6): computed at every read, a kept result that differs writes "
      "its [ValueShadow] line; nothing to apply"},
+    {"queue_shadow", Kind::Other, QUEUESHADOW,
+     "engine pushes (Engine.cpp, QueueShadow.h, logic cost LG12a): the old push path builds a model queue beside "
+     "every push, a queue that differs writes its [QueueShadow] line; nothing to apply"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -565,6 +572,8 @@ inline bool FirstFight(Set set) { return (set & FIRSTFIGHT) != 0; }
 // value_shadow, read by the step-kept values (StepKeptValue.h): they compute at every read and compare (nothing to
 // apply)
 inline bool ValueShadow(Set set) { return (set & VALUESHADOW) != 0; }
+// queue_shadow, read by the engine's pushes (QueueShadow.h): the old push path models each one (nothing to apply)
+inline bool QueueShadow(Set set) { return (set & QUEUESHADOW) != 0; }
 // asplayer, read by the follow rules (LegReadableAI, FillFollowers): the bot is followed as a player (nothing to
 // apply)
 inline bool FollowedAsPlayer(Set set) { return (set & ASPLAYER) != 0; }

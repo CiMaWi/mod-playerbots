@@ -23,6 +23,7 @@ public:
     void ExternalEvent(WorldPacket& packet, Player* owner = nullptr) override;
     Event Check() override;
     void Reset() override;
+    bool OverridesReset() const override { return true; }
 
 private:
     WorldPacket packet;

@@ -27,6 +27,7 @@
 #include "PerfMonitor.h"
 #include "Playerbots.h"
 #include "Queue.h"
+#include "QueueShadow.h"
 #include "SpecTable.h"
 #include "StallLog.h"
 #include "StepStamp.h"
@@ -672,6 +673,8 @@ bool Engine::MultiplyAndPush(
 )
 {
     bool pushed = false;
+    // Logic cost LG12a: under queue_shadow the old push path models this push beside it
+    QueueShadow shadow(botAI, queue, actionNodeFactories);
 
     for (NextAction nextAction : actions)
     {
@@ -701,6 +704,12 @@ bool Engine::MultiplyAndPush(
 
         delete action;
 
+    }
+
+    if (shadow.On())
+    {
+        shadow.Push(actions, forceRelevance, skipPrerequisites, event);
+        shadow.End(queue, pushType);
     }
 
     return pushed;
@@ -896,6 +905,8 @@ void Engine::ProcessTriggers(std::vector<TriggerNode*>& nodes, bool minimal)
 
     if (!fires.empty())
     {
+        // Logic cost LG12a: under queue_shadow the old push path models the pass from fresh handler lists
+        QueueShadow shadow(botAI, queue, actionNodeFactories);
         for (std::vector<TriggerNode*>::iterator i = nodes.begin(); i != nodes.end(); i++)
         {
             TriggerNode* node = *i;
@@ -905,7 +916,10 @@ void Engine::ProcessTriggers(std::vector<TriggerNode*>& nodes, bool minimal)
 
             Event event = fires[trigger];
             MultiplyAndPush(node->getHandlers(), 0.0f, false, event, "trigger");
+            if (shadow.On())
+                shadow.Push(node->getHandlers(), 0.0f, false, event);
         }
+        shadow.End(queue, "trigger pass");
     }
 
     for (std::vector<TriggerNode*>::iterator i = nodes.begin(); i != nodes.end(); i++)
@@ -920,12 +934,17 @@ void Engine::ProcessTriggers(std::vector<TriggerNode*>& nodes, bool minimal)
 
 void Engine::PushDefaultActions()
 {
+    // Logic cost LG12a: under queue_shadow the old push path models the defaults from fresh lists
+    QueueShadow shadow(botAI, queue, actionNodeFactories);
     for (std::map<std::string, Strategy*>::iterator i = strategies.begin(); i != strategies.end(); i++)
     {
         Strategy* strategy = i->second;
         Event emptyEvent;
         MultiplyAndPush(strategy->getDefaultActions(), 0.0f, false, emptyEvent, "default");
+        if (shadow.On())
+            shadow.Push(strategy->getDefaultActions(), 0.0f, false, emptyEvent);
     }
+    shadow.End(queue, "defaults");
 }
 
 std::string const Engine::ListStrategies()

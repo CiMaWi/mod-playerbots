@@ -83,6 +83,10 @@ public:
 
     PerformanceStack performanceStack;
 
+    // Logic cost LG12a, for LG15: a created value by its name's id (NameIds), so a read by handle needs no name
+    // lookup; LG15 fills and clears it (empty until then)
+    std::vector<UntypedValue*> valueById;
+
     // Chat command triggers that are set and not yet reset; only this bot's own update changes it.
     void NotePendingChatCommand() { ++_pendingChatCommands; }
     void ClearPendingChatCommand() { --_pendingChatCommands; }

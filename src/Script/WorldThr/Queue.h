@@ -69,6 +69,11 @@ public:
      */
     bool HasAgainQueued() const { return again.Queued(); }
 
+    /**
+     * @brief The baskets in the order they were added (logic cost LG12a: the queue shadow reads them)
+     */
+    std::list<ActionBasket*> const& Baskets() const { return actions; }
+
 private:
     /**
      * @brief Updates existing basket with new relevance and cleans up new basket
