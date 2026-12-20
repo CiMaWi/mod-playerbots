@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <utility>
 #include <vector>
@@ -113,6 +114,47 @@ struct BuyPick
     std::vector<BuyChoice> picks;  // in the order taken: largest gain first
     std::vector<BuyVerdict> verdicts;
 };
+
+// WLO6b: a spawn of a vendor that sells PvP gear (the planner's service index), usable: it trades with the bot
+struct VendorSpawn
+{
+    uint32_t entry = 0;
+    uint32_t mapId = 0;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    bool usable = false;
+};
+constexpr std::size_t NO_VENDOR = SIZE_MAX;
+
+// WLO6b: the spawn a pick names among the usable spawns of the entries that sell the item at its price: the nearest on
+// the bot's map, else the first on another map (in the spawns' order); NO_VENDOR when none
+inline std::size_t ChooseVendor(std::vector<VendorSpawn> const& spawns, std::vector<uint32_t> const& sellers,
+                                uint32_t mapId, float x, float y, float z)
+{
+    std::size_t best = NO_VENDOR;
+    float bestDistance = 0.0f;
+    bool bestHere = false;
+    for (std::size_t i = 0; i < spawns.size(); ++i)
+    {
+        VendorSpawn const& spawn = spawns[i];
+        if (!spawn.usable || std::find(sellers.begin(), sellers.end(), spawn.entry) == sellers.end())
+            continue;
+
+        bool const here = spawn.mapId == mapId;
+        float const dx = spawn.x - x;
+        float const dy = spawn.y - y;
+        float const dz = spawn.z - z;
+        float const distance = dx * dx + dy * dy + dz * dz;
+        if (best == NO_VENDOR || (here && (!bestHere || distance < bestDistance)))
+        {
+            best = i;
+            bestDistance = distance;
+            bestHere = here;
+        }
+    }
+    return best;
+}
 
 namespace BuyDetail
 {

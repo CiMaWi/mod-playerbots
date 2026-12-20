@@ -2644,6 +2644,20 @@ void PvpGearNeeds()
     Check(first.funded == first.copper && second.copper == 0 && second.funded == 0,
           "a bot with gold above the reserve funds the price, a pick with no gold funds nothing");
     Check(PvpErrandDue(second) == (second.funded >= second.copper), "a due need with a vendor is a trip's reason");
+    // WLO6b: the errand check's trigger (AnyErrandDue) starts a trip for it alone; the need without a vendor, or with
+    // its gold funded short, starts none
+    NeedList alone;
+    alone.needs = {second};
+    NeedList passing;
+    passing.needs = {first};
+    Need unfunded = first;
+    unfunded.vendor = 12345;
+    unfunded.due = true;
+    unfunded.funded = unfunded.copper - 1;
+    NeedList shortList;
+    shortList.needs = {unfunded};
+    Check(AnyErrandDue(alone) && !AnyErrandDue(passing) && !AnyErrandDue(shortList),
+          "a due PvP need starts the errand check, one without a vendor or funded short does not");
     std::string const text = Describe(first);
     Check(text.find("pvp gear: ") == 0, "the line is described as 'pvp gear'");
     Check(text.find("honor 12000") != std::string::npos && text.find("ap 300") != std::string::npos &&

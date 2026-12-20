@@ -237,6 +237,86 @@ inline char const* RestoreStepName(RestoreStep step)
     return "?";
 }
 
+// TakeFromBags(bot, item, set, key) (loadouts WLO6b, a bought PvP item): an item in the bot's bags into set 0 or 1
+// under key, the equipment slot it would take. PutInBags(bot, set, key): the item stored under the set's key into the
+// bags (the item a purchase replaces). Set 2 is the swap's; set 1 only while the bot wears its PvE set
+enum class BagMoveStep : uint8_t
+{
+    Move,
+    NotRandom,
+    NotInWorld,
+    BadSet,         // set 2 (the swap's) or 3, or no such set
+    BadSlot,        // a key past 18, or one the item does not go on
+    PvpWorn,        // set 1 while the bot wears its PvP set (WearsPvpSet)
+    NotInBags,      // take: the bot's backpack and bags hold no such item (worn, banked, gone)
+    NoRow,          // put: the set has no item under the key
+    AlreadyStored,  // take: the set has a row of the key (a replace puts that item in the bags first)
+    BagsFull,       // put: no free bag slot
+};
+struct BagMoveInput
+{
+    bool random = true;
+    bool inWorld = true;
+    bool take = true;  // TakeFromBags, else PutInBags
+    uint8_t set = PVP_SET;
+    uint8_t key = 0;
+    bool fits = true;  // take: the item goes on the key's slot
+    bool wearsPvp = false;
+    bool inBags = true;   // take
+    bool stored = false;  // the set has a row of the key
+    bool bagRoom = true;  // put
+};
+inline BagMoveStep BagMoveStepOf(BagMoveInput const& in)
+{
+    if (!in.random)
+        return BagMoveStep::NotRandom;
+    if (!in.inWorld)
+        return BagMoveStep::NotInWorld;
+    if (in.set != TEST_SET && in.set != PVP_SET)
+        return BagMoveStep::BadSet;
+    if (in.key >= SLOTS)
+        return BagMoveStep::BadSlot;
+    if (in.set == PVP_SET && in.wearsPvp)
+        return BagMoveStep::PvpWorn;
+    if (!in.take)
+    {
+        if (!in.stored)
+            return BagMoveStep::NoRow;
+        return in.bagRoom ? BagMoveStep::Move : BagMoveStep::BagsFull;
+    }
+    if (!in.inBags)
+        return BagMoveStep::NotInBags;
+    if (!in.fits)
+        return BagMoveStep::BadSlot;
+    return in.stored ? BagMoveStep::AlreadyStored : BagMoveStep::Move;
+}
+inline char const* BagMoveStepName(BagMoveStep step)
+{
+    switch (step)
+    {
+        case BagMoveStep::Move:
+            return "move";
+        case BagMoveStep::NotRandom:
+            return "not a random bot";
+        case BagMoveStep::NotInWorld:
+            return "not in world";
+        case BagMoveStep::BadSet:
+            return "bad set";
+        case BagMoveStep::BadSlot:
+            return "bad slot";
+        case BagMoveStep::PvpWorn:
+            return "pvp set worn";
+        case BagMoveStep::NotInBags:
+            return "not in bags";
+        case BagMoveStep::NoRow:
+            return "not stored";
+        case BagMoveStep::AlreadyStored:
+            return "already stored";
+        case BagMoveStep::BagsFull:
+            return "bags full";
+    }
+    return "?";
+}
 // The writes of each primitive, in order. No transaction spans both databases, so a stop between two writes leaves a
 // store row whose item is still (Store) or again (Restore) in character_inventory, which the load drops
 // (Load::InInventory); never an item that no table names
@@ -251,6 +331,10 @@ enum class Write : uint8_t
 inline std::array<Write, 2> StoreWrites() { return {Write::StoreRow, Write::TakeOff}; }
 
 inline std::array<Write, 2> RestoreWrites() { return {Write::PutOn, Write::DeleteStoreRow}; }
+// WLO6b: a take from the bags writes as a store (the row, then the inventory row deleted), a put into the bags as a
+// restore (the inventory row written, then the row deleted)
+inline std::array<Write, 2> TakeWrites() { return StoreWrites(); }
+inline std::array<Write, 2> PutWrites() { return RestoreWrites(); }
 
 // A batch (one swap's moves, WLO5b open item 2): every store row first (a mark's too), then one characters
 // transaction with every take-off before every put-on (an item leaves a slot before another takes it), then every row
@@ -259,6 +343,23 @@ inline std::array<Write, 2> RestoreWrites() { return {Write::PutOn, Write::Delet
 inline std::array<Write, 4> BatchWrites()
 {
     return {Write::StoreRow, Write::TakeOff, Write::PutOn, Write::DeleteStoreRow};
+}
+// WLO6b: a row deleted in a batch follows every row written in it, so a key's item replaced (the old one put in the
+// bags, the new one taken) is two batches: in one, the old row's delete would remove the new row. The playerbots
+// pool's one worker keeps the two batches' row writes in order
+inline bool OneBatchReplaces()
+{
+    std::array<Write, 4> const order = BatchWrites();
+    int deleteAt = -1;
+    int rowAt = -1;
+    for (int i = 0; i < int(order.size()); ++i)
+    {
+        if (order[i] == Write::DeleteStoreRow)
+            deleteAt = i;
+        if (order[i] == Write::StoreRow)
+            rowAt = i;
+    }
+    return deleteAt < rowAt;
 }
 }  // namespace LoadoutStoreRules
 

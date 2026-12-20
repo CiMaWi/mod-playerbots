@@ -2381,7 +2381,8 @@ inline bool StockErrandDue(NeedList const& list)
 
 // A need that starts the errand check's trip planning (§3.3): a due stock the gold pays a lot of, pressing training
 // (TrainingLevel), a riding rank or a weapon skill the funded gold pays (RidingErrandDue,
-// WeaponErrandDue), a pet to tame (PetErrandDue). The repair is the trigger's own test first (RepairLevel reads the
+// WeaponErrandDue), a pet to tame (PetErrandDue), a PvP item with its vendor and currency (PvpErrandDue, loadouts
+// WLO6b: kind Gold, so before the stock test). The repair is the trigger's own test first (RepairLevel reads the
 // cheapest item's price)
 inline bool AnyErrandDue(NeedList const& list)
 {
@@ -2393,7 +2394,8 @@ inline bool AnyErrandDue(NeedList const& list)
                          : need.kind == UpkeepKind::Pet         ? PetErrandDue(need)
                          : need.kind == UpkeepKind::Profession && need.stock == UpkeepStock::Count
                              ? ProfessionErrandDue(need)
-                             : need.due && StockPayable(need);
+                         : need.order == NeedOrder::PvpGear ? PvpErrandDue(need)
+                                                            : need.due && StockPayable(need);
         if (due)
             return true;
     }

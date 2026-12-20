@@ -160,6 +160,35 @@ void Skips()
           "an offer that stays below the margin or fails a requirement is still skipped");
 }
 
+// WLO6b (the scenario's lower levels): a catalogue that starts at required level 71 (lab9's LevelFloor at cap 80)
+// gives a bot of 60 or 70 no pick, each offer skipped by level; the same offers at 80 give one
+void LevelFloor()
+{
+    std::vector<BuyOffer> offers;
+    for (uint8_t level = 71; level <= 80; ++level)
+    {
+        BuyOffer offer = Offer(200 + level, INV_CHEST, 500.0f + level);
+        offer.reqLevel = level;
+        offers.push_back(offer);
+    }
+    for (uint8_t level : {60, 70})
+    {
+        BuyBot bot = Bot();
+        bot.level = level;
+        SetItem(bot, SLOT_CHEST, 100, INV_CHEST, 10.0f);
+        BuyPick const pick = PickBuys(bot, offers);
+        bool allLevel = pick.verdicts.size() == offers.size();
+        for (BuyVerdict const& verdict : pick.verdicts)
+            allLevel = allLevel && verdict.skip == BuySkip::Level;
+        Check(pick.picks.empty() && allLevel,
+              "a bot of " + std::to_string(level) + " gets no pick from a catalogue that starts at level 71");
+    }
+    BuyBot top = Bot();
+    top.level = 80;
+    SetItem(top, SLOT_CHEST, 100, INV_CHEST, 10.0f);
+    Check(PickBuys(top, offers).picks.size() == 1, "the same catalogue gives a bot of 80 one chest");
+}
+
 void Margin()
 {
     BuyBot bot = Bot();
@@ -480,9 +509,41 @@ void SearchAll()
 }
 }  // namespace
 
+// WLO6b: the vendor a pick names (ChooseVendor) and the pick carrying it
+void Vendors()
+{
+    constexpr uint32_t STORMWIND = 32834;
+    constexpr uint32_t LEGACY = 12785;
+    constexpr uint32_t ORGRIMMAR = 32832;
+    std::vector<VendorSpawn> const spawns = {
+        {STORMWIND, 0, 100.0f, 0.0f, 0.0f, true}, {LEGACY, 0, 10.0f, 0.0f, 0.0f, true},
+        {ORGRIMMAR, 1, 0.0f, 0.0f, 0.0f, false},  {STORMWIND, 0, 30.0f, 0.0f, 0.0f, true},
+        {STORMWIND, 571, 0.0f, 0.0f, 0.0f, true},
+    };
+    std::vector<uint32_t> const sellers = {STORMWIND, ORGRIMMAR};
+    Check(ChooseVendor(spawns, sellers, 0, 0.0f, 0.0f, 0.0f) == 3,
+          "vendor: the nearest seller's spawn on the bot's map, not a nearer spawn of an entry that does not sell it");
+    Check(ChooseVendor(spawns, sellers, 1, 0.0f, 0.0f, 0.0f) == 0,
+          "vendor: an unusable spawn on the bot's map is skipped; another map's first seller (spawn order) instead");
+    Check(ChooseVendor(spawns, sellers, 571, 0.0f, 0.0f, 0.0f) == 4,
+          "vendor: a seller on the bot's map beats an earlier one on another map");
+    Check(ChooseVendor(spawns, {ORGRIMMAR}, 1, 0.0f, 0.0f, 0.0f) == NO_VENDOR, "vendor: only unusable sellers: none");
+    Check(ChooseVendor(spawns, {}, 0, 0.0f, 0.0f, 0.0f) == NO_VENDOR, "vendor: no seller: none");
+    Check(ChooseVendor({}, sellers, 0, 0.0f, 0.0f, 0.0f) == NO_VENDOR, "vendor: no spawn: none");
+
+    BuyBot bot = Bot();
+    SetItem(bot, SLOT_HEAD, 100, INV_HEAD, 100.0f);
+    BuyOffer offer = Offer(200, INV_HEAD, 200.0f);
+    offer.vendor = STORMWIND;
+    BuyPick const pick = PickBuys(bot, {offer});
+    Check(pick.picks.size() == 1 && pick.picks[0].vendor == STORMWIND, "vendor: a pick names its offer's vendor");
+}
+
 int main()
 {
     Skips();
+    Vendors();
+    LevelFloor();
     Margin();
     Order();
     Pairs();

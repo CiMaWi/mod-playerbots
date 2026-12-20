@@ -13,6 +13,7 @@
 #include <shared_mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -113,6 +114,10 @@ public:
     size_t TierCount() const { return _tiers.size(); }
     std::vector<CatalogueItem> const& TierItems(size_t tier) const { return _tiers[tier]; }
     bool CanWear(Player* bot, CatalogueItem const& item) const { return Usable(bot, item); }
+    // Loadouts WLO6b: the creature entries whose vendor rows sell a catalogue item at its catalogue price (empty: none
+    // or not in the catalogue), and whether an entry sells any; built in Load, never changed after
+    std::vector<uint32> const& VendorsOf(uint32 entry) const;
+    bool IsPvpVendor(uint32 creatureEntry) const { return _pvpVendors.contains(creatureEntry); }
     // World thread, a ladder arrive before the members log in: their loadouts from the rows the move copied (the
     // result of "SELECT guid, slot, item_entry, tier, season, bought_at" for them) replace what memory held; the
     // season follows the rows like at startup
@@ -359,8 +364,10 @@ private:
     uint8 _configBaseTier = 0;  // Playerbots.PvpGear.BaseTier: the default of a reset
     uint32 _season = 1;
     std::vector<std::vector<CatalogueItem>> _tiers;
-    std::unordered_map<uint32, CatalogueItem const*> _byEntry;  // into _tiers, which is not changed after Load
-    std::vector<uint32> _tokenItems;                            // the TokenCost items: never an upgrade to buy
+    std::unordered_map<uint32, CatalogueItem const*> _byEntry;   // into _tiers, which is not changed after Load
+    std::vector<uint32> _tokenItems;                             // the TokenCost items: never an upgrade to buy
+    std::unordered_map<uint32, std::vector<uint32>> _vendorsOf;  // catalogue item -> vendor entries at its price
+    std::unordered_set<uint32> _pvpVendors;
     std::unordered_map<uint32, Loadout> _loadouts;
     // Lab copies' loadouts, by the copy's guid (world thread)
     std::unordered_map<uint32, Loadout> _pinnedLoadouts;

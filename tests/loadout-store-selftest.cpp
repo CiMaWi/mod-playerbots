@@ -437,6 +437,151 @@ void RoundTrip()
 }
 }  // namespace
 
+// WLO6b: TakeFromBags' and PutInBags' refusals in order, their writes, and the replace of a key's item in two batches:
+// over every order the two pools may run the writes in, the end state keeps both items; in the batches' order no stop
+// leaves an item that no table names
+void BagMoves()
+{
+    BagMoveInput take;
+    Check(BagMoveStepOf(take) == BagMoveStep::Move, "bag take: a bag item into set 1 of a bot in its PvE set");
+    BagMoveInput t = take;
+    t.random = false;
+    Check(BagMoveStepOf(t) == BagMoveStep::NotRandom, "bag take: a player-led bot is refused");
+    t = take;
+    t.inWorld = false;
+    Check(BagMoveStepOf(t) == BagMoveStep::NotInWorld, "bag take: a bot not in world is refused");
+    for (uint8_t set : {PVE_SET, PVP_WORN_SET, SETS})
+    {
+        t = take;
+        t.set = set;
+        Check(BagMoveStepOf(t) == BagMoveStep::BadSet,
+              "bag take: set " + std::to_string(set) + " (the swap's, a marker or none) is refused");
+    }
+    t = take;
+    t.set = TEST_SET;
+    t.wearsPvp = true;
+    Check(BagMoveStepOf(t) == BagMoveStep::Move, "bag take: set 0 does not care for the worn PvP set");
+    t = take;
+    t.key = SLOTS;
+    Check(BagMoveStepOf(t) == BagMoveStep::BadSlot, "bag take: key 19 is refused");
+    t = take;
+    t.wearsPvp = true;
+    Check(BagMoveStepOf(t) == BagMoveStep::PvpWorn, "bag take: set 1 while the PvP set is worn is refused");
+    t = take;
+    t.inBags = false;
+    t.fits = false;
+    Check(BagMoveStepOf(t) == BagMoveStep::NotInBags, "bag take: an item not in the bags is refused before its slot");
+    t = take;
+    t.fits = false;
+    Check(BagMoveStepOf(t) == BagMoveStep::BadSlot, "bag take: a key the item does not go on is refused");
+    t = take;
+    t.stored = true;
+    Check(BagMoveStepOf(t) == BagMoveStep::AlreadyStored, "bag take: a key the set holds is refused (no overwrite)");
+
+    BagMoveInput put;
+    put.take = false;
+    put.stored = true;
+    Check(BagMoveStepOf(put) == BagMoveStep::Move, "bag put: a set-1 item into a free bag slot");
+    BagMoveInput u = put;
+    u.stored = false;
+    u.bagRoom = false;
+    Check(BagMoveStepOf(u) == BagMoveStep::NoRow, "bag put: an empty key is refused before the bags");
+    u = put;
+    u.bagRoom = false;
+    Check(BagMoveStepOf(u) == BagMoveStep::BagsFull, "bag put: full bags are refused");
+    u = put;
+    u.wearsPvp = true;
+    Check(BagMoveStepOf(u) == BagMoveStep::PvpWorn, "bag put: set 1 while the PvP set is worn is refused");
+    u = put;
+    u.inBags = false;
+    u.fits = false;
+    Check(BagMoveStepOf(u) == BagMoveStep::Move, "bag put: the take's item tests are not read");
+    for (int step = 0; step <= int(BagMoveStep::BagsFull); ++step)
+        Check(std::string(BagMoveStepName(BagMoveStep(step))) != "?", "bag move: every step has a name");
+
+    Check(TakeWrites() == StoreWrites() && TakeWrites()[0] == Write::StoreRow,
+          "bag take: the row first, then the inventory row deleted");
+    Check(PutWrites() == RestoreWrites() && PutWrites()[0] == Write::PutOn,
+          "bag put: the inventory row first, then the row deleted");
+    Check(!OneBatchReplaces(), "replace: one batch's row delete follows its row write, so a replace is two batches");
+
+    // The replace: batch A puts the old item (O) in the bags (C1: its inventory row; P1: the row's delete), batch B
+    // takes the new one (N) (P2: the row naming N; C2: N's inventory row deleted). The playerbots pool's one worker
+    // runs P1 before P2; the characters pool's writes may run in any order with the other pool's
+    enum Op : uint8_t
+    {
+        C1,
+        P1,
+        P2,
+        C2,
+    };
+    std::vector<std::array<Op, 4>> orders;
+    std::array<Op, 4> perm = {C1, P1, P2, C2};
+    std::sort(perm.begin(), perm.end());
+    do
+    {
+        auto const at = [&](Op op) { return std::find(perm.begin(), perm.end(), op) - perm.begin(); };
+        if (at(P1) < at(P2))
+            orders.push_back(perm);
+    } while (std::next_permutation(perm.begin(), perm.end()));
+    Check(orders.size() == 12, "replace: twelve orders keep the playerbots pool's order");
+
+    // An item is named when an inventory row holds it or a row the login keeps (LoadOf) names it
+    auto const lost = [](std::array<Op, 4> const& order, size_t ran, bool& endOk)
+    {
+        bool oldInv = false;
+        bool newInv = true;
+        uint32_t row = 1;  // 1: O, 2: N, 0: none
+        for (size_t i = 0; i < ran; ++i)
+            switch (order[i])
+            {
+                case C1:
+                    oldInv = true;
+                    break;
+                case P1:
+                    row = 0;
+                    break;
+                case P2:
+                    row = 2;
+                    break;
+                case C2:
+                    newInv = false;
+                    break;
+            }
+        auto const kept = [&](uint32_t item, bool inInventory)
+        {
+            LoadInput in;
+            in.set = PVP_SET;
+            in.itemRow = true;
+            in.owner = 7;
+            in.bot = 7;
+            in.inInventory = inInventory;
+            return row == item && LoadOf(in) == Load::Keep;
+        };
+        bool const oldNamed = oldInv || kept(1, oldInv);
+        bool const newNamed = newInv || kept(2, newInv);
+        endOk = oldInv && !newInv && row == 2;
+        return !oldNamed || !newNamed;
+    };
+    bool endsRight = true;
+    uint32_t windows = 0;
+    for (std::array<Op, 4> const& order : orders)
+    {
+        bool endOk = false;
+        for (size_t ran = 0; ran <= order.size(); ++ran)
+            windows += lost(order, ran, endOk) ? 1 : 0;
+        endsRight = endsRight && endOk;
+    }
+    Check(endsRight, "replace: every order ends with N stored and O in the bags");
+    Check(windows > 0, "replace: a stop in some cross-pool orders leaves an item unnamed (the WLO5b crash window)");
+    std::array<Op, 4> const batchOrder = {C1, P1, P2, C2};
+    bool safe = true;
+    bool endOk = false;
+    for (size_t ran = 0; ran <= batchOrder.size(); ++ran)
+        safe = safe && !lost(batchOrder, ran, endOk);
+    Check(safe && endOk, "replace: in the batches' own order no stop leaves an item that no table names");
+}
+
 int main()
 {
     LoadRule();
@@ -448,6 +593,7 @@ int main()
     CrossedPair();
     CrashWindows();
     RoundTrip();
+    BagMoves();
     std::cout << "loadout-store: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

@@ -15,6 +15,7 @@
 #include "Bag.h"
 #include "BotStores.h"
 #include "DatabaseEnv.h"
+#include "EventLog.h"
 #include "Item.h"
 #include "LoadoutStoreRules.h"
 #include "Log.h"
@@ -319,6 +320,88 @@ std::string AddBody(Batch& batch, Player* bot, uint8 set, uint8 key, Item* item)
     return "";
 }
 
+std::string TakeBody(Batch& batch, Player* bot, uint32 itemGuid, uint8 set, uint8 key)
+{
+    uint32 const guid = bot->GetGUID().GetCounter();
+    Item* const item = bot->GetItemByGuid(ObjectGuid::Create<HighGuid::Item>(itemGuid));
+    bool const inBags = item && Player::IsInventoryPos(item->GetBagSlot(), item->GetSlot()) && !item->IsNotEmptyBag();
+    LoadoutStoreRules::BagMoveInput in;
+    in.random = sRandomPlayerbotMgr.IsRandomBot(bot);
+    in.inWorld = bot->IsInWorld();
+    in.take = true;
+    in.set = set;
+    in.key = key;
+    in.wearsPvp = WearsPvpSet(guid);
+    in.inBags = inBags;
+    in.fits = inBags && key < LoadoutStoreRules::SLOTS && bot->FindEquipSlot(item->GetTemplate(), key, true) == key;
+    in.stored = Find(guid, set, key) != nullptr;
+    LoadoutStoreRules::BagMoveStep const step = LoadoutStoreRules::BagMoveStepOf(in);
+    if (step != LoadoutStoreRules::BagMoveStep::Move)
+        return LoadoutStoreRules::BagMoveStepName(step);
+
+    for (Write const write : LoadoutStoreRules::TakeWrites())
+    {
+        if (write == Write::StoreRow)
+        {
+            AppendRow(batch, guid, set, key, itemGuid);
+            continue;
+        }
+
+        // As StoreBody's take-off; a bought item still ITEM_NEW keeps that state, so SaveToDB writes its first row
+        bot->MoveItemFromInventory(item->GetBagSlot(), item->GetSlot(), true);
+        item->DeleteFromInventoryDB(batch.writes->chars);
+        if (item->GetState() == ITEM_UNCHANGED)
+            item->FSetState(ITEM_CHANGED);
+        item->SaveToDB(batch.writes->chars);
+        ++batch.writes->charCount;
+    }
+
+    Rows()[guid].push_back({set, key, itemGuid, item});
+    NoteRows(guid);
+    return "";
+}
+
+std::string PutBody(Batch& batch, Player* bot, uint8 set, uint8 key)
+{
+    uint32 const guid = bot->GetGUID().GetCounter();
+    Entry* const entry = Find(guid, set, key);
+    Item* const item = entry ? entry->item : nullptr;
+    ItemPosCountVec dest;
+    // One empty bag slot, never a stack the item would merge into (the merge deletes the Item)
+    bool const room = item && bot->CanStoreItem(NULL_BAG, NULL_SLOT, dest, item, false) == EQUIP_ERR_OK &&
+                      dest.size() == 1 && !bot->GetItemByPos(dest.front().pos);
+    LoadoutStoreRules::BagMoveInput in;
+    in.random = sRandomPlayerbotMgr.IsRandomBot(bot);
+    in.inWorld = bot->IsInWorld();
+    in.take = false;
+    in.set = set;
+    in.key = key;
+    in.wearsPvp = WearsPvpSet(guid);
+    in.stored = item != nullptr;
+    in.bagRoom = room;
+    LoadoutStoreRules::BagMoveStep const step = LoadoutStoreRules::BagMoveStepOf(in);
+    if (step != LoadoutStoreRules::BagMoveStep::Move)
+        return LoadoutStoreRules::BagMoveStepName(step);
+
+    for (Write const write : LoadoutStoreRules::PutWrites())
+    {
+        if (write == Write::DeleteStoreRow)
+        {
+            AppendDelete(batch, guid, set, key);
+            continue;
+        }
+
+        // As a mail's item taken (MailHandler): ITEM_NEW, so the batch's inventory save inserts its inventory row
+        bot->MoveItemToInventory(dest, item, true, false);
+        batch.writes->putOn = true;
+    }
+
+    // The bot owns the Item now
+    Erase(guid, set, key);
+    NoteRows(guid);
+    return "";
+}
+
 // One primitive: into the caller's batch, or into its own sent at once
 template <typename Body>
 std::string Run(Player* bot, Batch* batch, Body const& body)
@@ -549,6 +632,23 @@ std::string Add(Player* bot, uint8 set, uint8 key, Item* item, Batch* batch)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("LoadoutStore::Add");
     return Run(bot, batch, [&](Batch& b) { return AddBody(b, bot, set, key, item); });
+}
+
+std::string TakeFromBags(Player* bot, uint32 itemGuid, uint8 set, uint8 key, Batch* batch)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("LoadoutStore::TakeFromBags");
+    return Run(bot, batch, [&](Batch& b) { return TakeBody(b, bot, itemGuid, set, key); });
+}
+
+void NotePvpStored(Player* bot, uint32 entry, PvpStoredBy by)
+{
+    EventLog::Emit(bot, EventLog::EventType::Loadout, "pvp stored", uint32(by), entry);
+}
+
+std::string PutInBags(Player* bot, uint8 set, uint8 key, Batch* batch)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("LoadoutStore::PutInBags");
+    return Run(bot, batch, [&](Batch& b) { return PutBody(b, bot, set, key); });
 }
 
 std::vector<uint8> StoredSlots(Player* bot, uint8 set)

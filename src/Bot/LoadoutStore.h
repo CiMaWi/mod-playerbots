@@ -68,6 +68,24 @@ std::string Unmark(Player* bot, uint8 slot, Batch* batch = nullptr);
 // store row, then its item_instance row. "" when added (the store owns the Item), else the refusal (the caller's)
 std::string Add(Player* bot, uint8 set, uint8 key, Item* item, Batch* batch = nullptr);
 
+// Loadouts WLO6b: the item of that guid in the bot's backpack or bags into set 0 or 1 under key (the equipment slot it
+// goes on), as Store takes a worn one: "" when stored, else the refusal (LoadoutStoreRules::BagMoveStepOf)
+std::string TakeFromBags(Player* bot, uint32 itemGuid, uint8 set, uint8 key, Batch* batch = nullptr);
+
+// Loadouts WLO6b: the item stored under the set's key (set 0 or 1) into a free bag slot, as Restore puts one on: ""
+// when moved, else the refusal. A key's item replaced is this and then TakeFromBags, in two batches
+// (LoadoutStoreRules::OneBatchReplaces)
+std::string PutInBags(Player* bot, uint8 set, uint8 key, Batch* batch = nullptr);
+
+// Loadouts WLO6b: the Loadout event of an item that entered the PvP set (set 1): src `pvp stored`, id 0 a purchase,
+// 1 a test path (fixture pvpset, the take verb), amount the item entry. Every caller that adds to set 1 writes one
+enum class PvpStoredBy : uint8
+{
+    Purchase = 0,
+    Fixture = 1,
+};
+void NotePvpStored(Player* bot, uint32 entry, PvpStoredBy by);
+
 // The set's keys of an online bot, ascending (sets 0-2: the rows whose item is loaded)
 std::vector<uint8> StoredSlots(Player* bot, uint8 set);
 

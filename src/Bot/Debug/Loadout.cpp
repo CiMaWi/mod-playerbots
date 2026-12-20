@@ -497,6 +497,52 @@ void StoreOrRestore(ChatHandler* handler, Player* bot, std::string const& verb, 
                              refused.empty() ? "none" : refused);
 }
 
+// take <bot> <item guid> [<set> [<key>]] | bag <bot> <key> [<set>] (WLO6b, test-only): `LOADOUT check <bot>: ok|error,
+// take|bag item=<guid> entry=<n> set=<n> key=<n>[ refused=<reason>]`. take: the bag item into the set (0 or 1,
+// default 1) under key (default the first slot it goes on), a take into set 1 writes the Loadout row pvp stored id 1;
+// bag: the item of the set's key (set default 1) into the bags
+void BagMove(ChatHandler* handler, Player* bot, std::string const& verb, std::vector<std::string> const& rest)
+{
+    bool const take = verb == "take";
+    int const set = SmallNumber(rest, 1, LoadoutStoreRules::PVP_SET, LoadoutStoreRules::SETS);
+    uint32 itemGuid = 0;
+    uint32 entry = 0;
+    int key = -1;
+    if (take && !rest.empty())
+    {
+        itemGuid = uint32(std::strtoul(rest[0].c_str(), nullptr, 10));
+        Item const* item = bot->GetItemByGuid(ObjectGuid::Create<HighGuid::Item>(itemGuid));
+        entry = item ? item->GetEntry() : 0;
+        key = SmallNumber(rest, 2, -2, LoadoutStoreRules::SLOTS);
+        if (key == -2)
+            key = item ? int(bot->FindEquipSlot(item->GetTemplate(), NULL_SLOT, true)) : int(NULL_SLOT);
+    }
+    else if (!take && !rest.empty())
+    {
+        key = SmallNumber(rest, 0, -1, LoadoutStoreRules::SLOTS);
+        if (key >= 0 && set >= 0)
+        {
+            itemGuid = LoadoutStore::RowItem(bot, uint8(set), uint8(key));
+            Item const* item = LoadoutStore::StoredItem(bot, uint8(set), uint8(key));
+            entry = item ? item->GetEntry() : 0;
+        }
+    }
+    if (set < 0 || key < 0 || (take && !itemGuid))
+    {
+        handler->PSendSysMessage("LOADOUT check {}: error, {} needs {}", bot->GetName(), verb,
+                                 take ? "<item guid> [<set 0-1> [<key 0-18>]]" : "<key 0-18> [<set 0-1>]");
+        return;
+    }
+
+    std::string const refusal = take ? LoadoutStore::TakeFromBags(bot, itemGuid, uint8(set), uint8(key))
+                                     : LoadoutStore::PutInBags(bot, uint8(set), uint8(key));
+    if (refusal.empty() && take && set == LoadoutStoreRules::PVP_SET)
+        LoadoutStore::NotePvpStored(bot, entry, LoadoutStore::PvpStoredBy::Fixture);
+    handler->PSendSysMessage("LOADOUT check {}: {}, {} item={} entry={} set={} key={}{}", bot->GetName(),
+                             refusal.empty() ? "ok" : "error", verb, itemGuid, entry, set, key,
+                             refusal.empty() ? "" : " refused=" + refusal);
+}
+
 // The bot's items in the backpack and in its equipped bags (the bags themselves not counted)
 uint32 BaggedCount(Player* bot)
 {
@@ -752,7 +798,7 @@ void Usage(ChatHandler* handler)
         "items <bot> [<slot>] | plan <bot> | trip <bot> home|entered [some]|back|again | store|restore <bot> "
         "<slot>|all "
         "[<set> [<key>]] | mark|unmark <bot> "
-        "<slot>|all | delete <bot>");
+        "<slot>|all | take <bot> <item guid> [<set> [<key>]] | bag <bot> <key> [<set>] | delete <bot>");
 }
 }  // namespace
 
@@ -774,7 +820,8 @@ bool HandleCommand(ChatHandler* handler, char const* args)
     // WLO4's test verbs move or delete a bot's items, WLO5b's trip keeps test snapshots: only on a lab (the gate of
     // lab copies)
     bool const moves = verb == "store" || verb == "restore" || verb == "mark" || verb == "unmark";
-    if ((moves || verb == "delete" || verb == "trip") && !LabCopyMgr::IsLabServer())
+    bool const bagMoves = verb == "take" || verb == "bag";
+    if ((moves || bagMoves || verb == "delete" || verb == "trip") && !LabCopyMgr::IsLabServer())
     {
         handler->SendErrorMessage("LOADOUT check {}: error, {} is test-only: only on a lab server", botName, verb);
         return false;
@@ -813,6 +860,8 @@ bool HandleCommand(ChatHandler* handler, char const* args)
         Trip(handler, bot, rest);
     else if (moves)
         StoreOrRestore(handler, bot, verb, rest);
+    else if (bagMoves)
+        BagMove(handler, bot, verb, rest);
     else
     {
         Usage(handler);

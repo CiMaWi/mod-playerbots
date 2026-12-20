@@ -11,20 +11,38 @@
 #include <vector>
 
 #include "LoadoutBuyPick.h"
+#include "ObjectGuid.h"
 
 class Player;
 
 // Loadouts WLO6a: the PvP item a bot buys next (LoadoutRules::PickBuys over the PvP gear catalogue), read from the game
-// once and kept per bot, so the needs (map threads) never score the catalogue. No trip and no purchase here (WLO6b).
+// once and kept per bot, so the needs (map threads) never score the catalogue. WLO6b: each pick names the vendor.
 namespace Loadout
 {
 // World thread: the bot's picks now (its PvP set, honor, arena points, gold, rating, reputation; the PvP weights of its
 // PvP spec), kept for BuyPickOf. A bot with no PvP set, or none to pay with, has none. Scores only the offers the
-// wallet, the level and the rating allow
+// wallet, the level and the rating allow and a vendor sells: the nearest spawn that trades with the bot of an entry
+// that sells the item at its catalogue price (its gold with that vendor's reputation discount; before the planner's
+// index is built the pick names no vendor). Marks items (TokenCost) are not offered
 void RefreshBuyPick(Player* bot);
 
 // Any thread: the picks the last refresh kept (largest gain first), empty before one
 std::vector<LoadoutRules::BuyChoice> BuyPickOf(uint32_t guid);
+
+// World thread, every world tick: every online random bot's pick refreshed once per 300 s, at most 4 bots a tick;
+// returns at once between rounds
+void UpdateBuyPicks(uint32_t diff);
+
+// The bot's logout: its picks dropped
+void ForgetBuyPick(uint32_t guid);
+
+// Map thread (the errand visit, the bot beside a vendor that sells the pick): the pick bought there and put into the
+// PvP set (store set 1) under its key, queued as one world-thread operation: the core's purchase (honor, arena points
+// and gold as BuyItemFromVendorSlot charges them, at the vendor's row of the pick's price) and the store move are one
+// step, so no mover touches the bought item in the bags. A set-1 item under that key goes to the bags first. The
+// operation writes the rows: decision upkeep buy (reason pvp_gear, value the gold charged, alternatives honor, arena
+// and the key; ref the item) and Loadout pvp stored id 0, else decision upkeep skip with a pvp_* reason
+void QueuePurchase(Player* bot, ObjectGuid vendor, LoadoutRules::BuyChoice const& choice);
 }  // namespace Loadout
 
 #endif

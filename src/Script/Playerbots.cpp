@@ -57,6 +57,7 @@
 #include "ItemUseIndex.h"
 #include "LabCopies.h"
 #include "LadderMgr.h"
+#include "LoadoutBuy.h"
 #include "LoadoutStore.h"
 #include "LoadoutSwap.h"
 #include "LootObjectStack.h"
@@ -466,6 +467,8 @@ public:
         // G0j-b: a lab copy logged out by another path than LogoutPlayerBot, before the logout's save
         LabCopyMgr::Instance().OnLogout(player);
         LoadoutStore::OnLogout(player);  // WLO4: its stored Items are freed, their rows stay
+        // WLO6b: its PvP buy picks are dropped
+        Loadout::ForgetBuyPick(player->GetGUID().GetCounter());
 
         // G5a: Avoid.EnsureTrinket's trinket comes off before the logout's save (a dead bot: after the battleground
         // leave's resurrect, or at its next login by the item's mark)
@@ -969,6 +972,8 @@ public:
             TimeHookCall("WorldHook QuestGroup", [] { QuestGroupBoard::Instance().Update(); });
             // The bots' friendships: a pass over the groups every group sample, a write every FlushSeconds
             TimeHookCall("WorldHook Friends", [diff] { FriendMgr::Instance().Update(diff); });
+            // Loadouts WLO6b: the PvP buy picks, every online random bot once per 300 s, a few per tick
+            TimeHookCall("WorldHook LoadoutBuy", [diff] { Loadout::UpdateBuyPicks(diff); });
             // The dungeon catalogue's provisions places: once, when the indexes are built; afterwards one bool
             TimeHookCall("WorldHook DungeonCatalog", [] { DungeonCatalog::TryResolve(); });
             // Opt-in; bot arena team rosters, every UpdateSeconds

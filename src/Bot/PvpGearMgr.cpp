@@ -527,17 +527,18 @@ void PvpGearMgr::Load()
 
     // The vendors' offers in memory, after the progression module took its tier's locked items off them (GP.44), whose
     // extended cost asks for honor, arena points, a rating or items (DBC, no SQL table)
-    std::set<std::pair<uint32, uint32>> costs;  // item, extended cost
+    std::map<std::pair<uint32, uint32>, std::vector<uint32>> costs;  // item, extended cost -> the vendor entries
     for (auto const& [creature, data] : *sObjectMgr->GetCreatureTemplates())
         if (VendorItemData const* items = sObjectMgr->GetNpcVendorItemList(creature))
             for (VendorItem const* vendorItem : items->m_items)
                 if (vendorItem && vendorItem->item && vendorItem->ExtendedCost)
-                    costs.emplace(vendorItem->item, vendorItem->ExtendedCost);
+                    costs[{vendorItem->item, vendorItem->ExtendedCost}].push_back(creature);
 
     std::vector<Offer> offers;
     uint32 unknown = 0;
-    for (auto const& [entry, costId] : costs)
+    for (auto const& [key, vendors] : costs)
     {
+        auto const& [entry, costId] = key;
         ItemTemplate const* proto = sObjectMgr->GetItemTemplate(entry);
         ItemExtendedCostEntry const* cost = sItemExtendedCostStore.LookupEntry(costId);
         if (!proto || !cost)
@@ -636,6 +637,36 @@ void PvpGearMgr::Load()
     for (CatalogueItem const& item : catalogue)
         if (item.TokenCost)
             _tokenItems.push_back(item.Entry);
+
+    // Loadouts WLO6b: the vendors that sell a catalogue item at the price it carries (the cheapest offer), so a bot's
+    // pick names a vendor whose row the purchase can use
+    _vendorsOf.clear();
+    _pvpVendors.clear();
+    for (auto const& [key, vendors] : costs)
+    {
+        auto const found = _byEntry.find(key.first);
+        ItemExtendedCostEntry const* cost = sItemExtendedCostStore.LookupEntry(key.second);
+        if (found == _byEntry.end() || !cost)
+            continue;
+
+        CatalogueItem const& item = *found->second;
+        bool asksItems = false;
+        for (uint8 i = 0; i < MAX_ITEM_EXTENDED_COST_REQUIREMENTS; ++i)
+            asksItems = asksItems || cost->reqitem[i];
+        if (cost->reqhonorpoints != item.Honor || cost->reqarenapoints != item.ArenaPoints ||
+            cost->reqpersonalarenarating != item.Rating || cost->reqarenaslot || asksItems != item.TokenCost)
+            continue;
+
+        std::vector<uint32>& sellers = _vendorsOf[item.Entry];
+        for (uint32 vendor : vendors)
+            if (std::find(sellers.begin(), sellers.end(), vendor) == sellers.end())
+            {
+                sellers.push_back(vendor);
+                _pvpVendors.insert(vendor);
+            }
+    }
+    LOG_INFO("server.loading", "PvP gear catalogue: {} items sold by {} vendor entries at their catalogue price",
+             _vendorsOf.size(), _pvpVendors.size());
 
     // The prices no other undercuts in both currencies (sorted by honor: each has fewer arena points than those before)
     std::vector<std::pair<uint32, uint32>> prices;
@@ -808,6 +839,13 @@ PvpGearMgr::Loadout const* PvpGearMgr::Find(uint32 guid) const
 
     auto const it = _loadouts.find(guid);
     return it == _loadouts.end() ? nullptr : &it->second;
+}
+
+std::vector<uint32> const& PvpGearMgr::VendorsOf(uint32 entry) const
+{
+    static std::vector<uint32> const none;
+    auto const it = _vendorsOf.find(entry);
+    return it == _vendorsOf.end() ? none : it->second;
 }
 
 void PvpGearMgr::ForgetBot(uint32 guid)

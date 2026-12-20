@@ -1133,7 +1133,7 @@ void FillMarketWants(UpkeepNeeds::NeedRates& rates, PlayerbotAI* botAI)
 }
 
 // The PvP items the bot buys next (loadouts WLO6a, AddPvpGearNeeds): the picks the last world-thread refresh kept
-// (Loadout::RefreshBuyPick), never scored here. The vendor stays 0 until WLO6b names it
+// (Loadout::RefreshBuyPick), never scored here; WLO6b: each names its vendor, which makes the line due
 void FillPvpWants(UpkeepNeeds::NeedRates& rates, PlayerbotAI* botAI)
 {
     for (LoadoutRules::BuyChoice const& choice : Loadout::BuyPickOf(botAI->GetBot()->GetGUID().GetCounter()))

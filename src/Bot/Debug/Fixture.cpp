@@ -20,6 +20,7 @@
 #include "DBCStores.h"
 #include "Item.h"
 #include "LabCopies.h"
+#include "LoadoutBuy.h"
 #include "LoadoutStore.h"
 #include "LoadoutStoreRules.h"
 #include "LoadoutSwap.h"
@@ -343,6 +344,7 @@ void PvpSet(ChatHandler* handler, Player* bot, std::string const& rest)
     LoadoutStore::Batch batch(bot);
     std::string added;
     std::string refused;
+    std::vector<uint32> stored;
     uint32 count = 0;
     for (auto const& [key, entry] : picks)
     {
@@ -352,6 +354,7 @@ void PvpSet(ChatHandler* handler, Player* bot, std::string const& rest)
         if (refusal.empty())
         {
             added += (added.empty() ? "" : ",") + std::to_string(key) + ":" + std::to_string(entry);
+            stored.push_back(entry);
             ++count;
             continue;
         }
@@ -364,6 +367,8 @@ void PvpSet(ChatHandler* handler, Player* bot, std::string const& rest)
         }
     }
     batch.Commit();
+    for (uint32 entry : stored)
+        LoadoutStore::NotePvpStored(bot, entry, LoadoutStore::PvpStoredBy::Fixture);  // WLO6b: the test path's rows
 
     // no "refused" word in an ok reply: the scenario runner fails a setup reply that names one
     std::string const reply = Acore::StringFormat(
@@ -373,9 +378,64 @@ void PvpSet(ChatHandler* handler, Player* bot, std::string const& rest)
     handler->SendSysMessage(reply);
 }
 
+// honor <bot> picks <n> | short (loadouts WLO6b, test-only): the wallet from the bot's own PvP buy pick, so a scenario
+// names no price. `picks <n>`: the honor and arena points of the first <n> picks at the full wallet (the caps), so the
+// pick then holds those <n>; `short`: arena points 0 and honor 1 below the cheapest pick, lowered until the pick is
+// empty. Set the gold first (the pick pays it too). One `FIXTURE check <bot>: ok|gap, ..` row: ok when the pick holds
+// <n> items (`short`: none, after a pick at the caps), gap otherwise (a level no catalogue item reaches; fewer picks
+// than asked: the pick takes the largest gain first, so a dear item leaves too little honor for a second)
+void HonorFromPick(ChatHandler* handler, Player* bot, uint32 wanted, bool shortOf)
+{
+    constexpr uint32 HONOR_CAP = 75000;
+    constexpr uint32 ARENA_CAP = 10000;
+    uint32 const guid = bot->GetGUID().GetCounter();
+    bot->SetHonorPoints(HONOR_CAP);
+    bot->SetArenaPoints(shortOf ? 0 : ARENA_CAP);
+    Loadout::RefreshBuyPick(bot);
+    std::vector<LoadoutRules::BuyChoice> const full = Loadout::BuyPickOf(guid);
+    std::vector<LoadoutRules::BuyChoice> picks = full;
+    uint32 honor = 0;
+    uint32 points = 0;
+    if (shortOf)
+        for (uint32 round = 0; round < 64 && !picks.empty(); ++round)
+        {
+            uint32 cheapest = HONOR_CAP;
+            for (LoadoutRules::BuyChoice const& pick : picks)
+                cheapest = std::min(cheapest, pick.cost.honor);
+            honor = cheapest ? cheapest - 1 : 0;
+            bot->SetHonorPoints(honor);
+            Loadout::RefreshBuyPick(bot);
+            picks = Loadout::BuyPickOf(guid);
+        }
+    else
+    {
+        for (size_t i = 0; i < full.size() && i < wanted; ++i)
+        {
+            honor += full[i].cost.honor;
+            points += full[i].cost.arenaPoints;
+        }
+        bot->SetHonorPoints(honor);
+        bot->SetArenaPoints(points);
+        Loadout::RefreshBuyPick(bot);
+        picks = Loadout::BuyPickOf(guid);
+    }
+
+    bool const ok = !full.empty() && (shortOf ? picks.empty() : picks.size() == wanted);
+    std::string listed;
+    for (LoadoutRules::BuyChoice const& pick : shortOf ? full : picks)
+        listed += Acore::StringFormat("{}{}@{} {}h/{}a/{}c v{}", listed.empty() ? "" : ",", pick.entry, pick.slot,
+                                      pick.cost.honor, pick.cost.arenaPoints, pick.cost.gold, pick.vendor);
+    std::string const reply = Acore::StringFormat(
+        "FIXTURE check {}: {}, honor {} arena points {} picks {} (asked {}) {}{}", bot->GetName(), ok ? "ok" : "gap",
+        bot->GetHonorPoints(), bot->GetArenaPoints(), picks.size(), shortOf ? "short" : std::to_string(wanted),
+        shortOf ? "at the caps " : "", listed.empty() ? "none" : listed);
+    LOG_INFO("playerbots", "Loadout fixture (test-only): {}", reply);
+    handler->SendSysMessage(reply);
+}
+
 // honor <bot> <honor> [<arena points>] (loadouts WLO6a, test-only, a lab's): the bot's honor points, and its arena
 // points when given, set to those values (the PvP buy pick's wallet). `FIXTURE honor <bot>: ok, honor <n> arena points
-// <n>`
+// <n>`. `picks <n>` and `short`: HonorFromPick
 void Honor(ChatHandler* handler, Player* bot, std::string const& rest)
 {
     if (!LabCopyMgr::IsLabServer())
@@ -387,9 +447,21 @@ void Honor(ChatHandler* handler, Player* bot, std::string const& rest)
     std::istringstream words(rest);
     uint32 honor = 0;
     uint32 points = bot->GetArenaPoints();
+    if (rest == "short" || rest.rfind("picks ", 0) == 0)
+    {
+        uint32 wanted = 0;
+        if (rest != "short" && (!(std::istringstream(rest.substr(6)) >> wanted) || !wanted))
+        {
+            handler->PSendSysMessage("FIXTURE honor {}: error, usage honor <bot> picks <n> (n from 1)", bot->GetName());
+            return;
+        }
+        HonorFromPick(handler, bot, wanted, rest == "short");
+        return;
+    }
     if (!(words >> honor))
     {
-        handler->PSendSysMessage("FIXTURE honor {}: error, usage honor <bot> <honor> [<arena points>]", bot->GetName());
+        handler->PSendSysMessage(
+            "FIXTURE honor {}: error, usage honor <bot> <honor> [<arena points>] | picks <n> | short", bot->GetName());
         return;
     }
 
@@ -504,7 +576,7 @@ bool HandleCommand(ChatHandler* handler, char const* args)
         handler->SendErrorMessage(
             "Usage: playerbots fixture spec <bot> <name>|list | spells <bot> | gear <bot> | "
             "show <bot> | check <bot> <name> [gear] | pvpset <bot> [<tier>|items <entry>,..] | honor <bot> <honor> "
-            "[<arena points>]");
+            "[<arena points>] | honor <bot> picks <n>|short");
         return false;
     }
     Player* bot = ObjectAccessor::FindPlayerByName(botName, true);
@@ -541,7 +613,7 @@ bool HandleCommand(ChatHandler* handler, char const* args)
         handler->SendErrorMessage(
             "Usage: playerbots fixture spec <bot> <name>|list | spells <bot> | gear <bot> | "
             "show <bot> | check <bot> <name> [gear] | pvpset <bot> [<tier>|items <entry>,..] | honor <bot> <honor> "
-            "[<arena points>]");
+            "[<arena points>] | honor <bot> picks <n>|short");
         return false;
     }
     return true;
