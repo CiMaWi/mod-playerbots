@@ -18,6 +18,7 @@
 
 #include "ErrandRules.h"
 #include "FailedAttemptRules.h"
+#include "UnspentRules.h"
 #include "UpkeepNeedRules.h"
 
 // The trip planner's scenarios (travel plan WT15, the upkeep needs as providers WU12): synthetic bots and stops, one
@@ -1085,6 +1086,100 @@ inline void OrderScenario(std::vector<Check>& checks)
 // ---- Auction stock as a provider (auction house WA3b) ----
 
 constexpr uint32_t AUCTIONEER_ID = 603;
+
+// Planner PW12: a visit that left its worth unspent is not offered again until something changes. The errand start
+// reads the record as AddBankMail does (BankMail::CountedOffer) and the plan then offers, or does not, the stop
+inline BankMail::UnspentNow UnspentNowOf(uint32_t freeSlots, uint32_t waiting, uint32_t stockGain, uint32_t wantedWorth,
+                                         uint64_t spendable, uint8_t level = 20)
+{
+    BankMail::UnspentNow now;
+    now.level = level;
+    now.freeSlots = freeSlots;
+    now.waiting = waiting;
+    now.gainKnown = true;
+    now.stockGain = stockGain;
+    now.wantedWorth = wantedWorth;
+    now.spendable = spendable;
+    return now;
+}
+
+inline TripPlan UnspentPlan(BankMail::UnspentRecord& record, BankMail::UnspentNow const& now, uint32_t seen,
+                            uint32_t stock, uint32_t wanted)
+{
+    BankMail::UnspentOffer const counts = BankMail::CountedOffer(record, now, {seen, stock, wanted});
+    ErrandSnapshot bot = GovernedBot(10, 0);
+    bot.MailWaiting = now.waiting;
+    bot.MailSeenCopper = counts.seenCopper;
+    bot.AuctionStockWorth = counts.stockGain;
+    bot.AuctionWantedWorth = counts.wantedWorth;
+    WithServices(
+        bot, {},
+        {{MAILBOX_ID, At(400.0f, 0.0f), SERVICE_MAILBOX}, {AUCTIONEER_ID, At(300.0f, 100.0f), SERVICE_AUCTIONEER}});
+    return Plan(bot, Request(bot), TripProviders());
+}
+
+inline bool PlanOffers(TripPlan const& plan, ErrandKind kind)
+{
+    for (TripStop const& stop : plan.Stops)
+        if (HasErrand(stop, kind))
+            return true;
+    return false;
+}
+
+inline void UnspentScenarios(std::vector<Check>& checks)
+{
+    // Mail left for want of room (1500 c against a detour of about 1100 c at band 1: offered while the record is not
+    // there)
+    BankMail::UnspentRecord none;
+    TripPlan const without = UnspentPlan(none, UnspentNowOf(0, 1, 0, 0, 0), 1500, 0, 0);
+    Add(checks, "unspent mail: with no record 1500 c of seen mail opens the mailbox stop",
+        PlanOffers(without, ErrandKind::Mail), Describe(without));
+
+    BankMail::UnspentRecord mail;
+    mail.mail = BankMail::MailLeft(true, 0, 1, 0);
+    TripPlan const same = UnspentPlan(mail, UnspentNowOf(0, 1, 0, 0, 0), 1500, 0, 0);
+    Add(checks, "unspent mail: after a no_space leave at the same free slots there is no mail offer",
+        !PlanOffers(same, ErrandKind::Mail), Describe(same));
+
+    TripPlan const freed = UnspentPlan(mail, UnspentNowOf(1, 1, 0, 0, 0), 1500, 0, 0);
+    Add(checks, "unspent mail: one slot freed, the mail offer returns", PlanOffers(freed, ErrandKind::Mail),
+        Describe(freed));
+
+    BankMail::UnspentRecord arrived;
+    arrived.mail = BankMail::MailLeft(true, 0, 1, 0);
+    TripPlan const mailed = UnspentPlan(arrived, UnspentNowOf(0, 2, 0, 0, 0), 1500, 0, 0);
+    Add(checks, "unspent mail: a new mail at the same slots, the mail offer returns",
+        PlanOffers(mailed, ErrandKind::Mail), Describe(mailed));
+
+    // Held lots: 5000 c of stock beside an auctioneer
+    BankMail::UnspentRecord held;
+    held.auction = BankMail::AuctionLeft(20, true, false);
+    TripPlan const heldSame = UnspentPlan(held, UnspentNowOf(5, 0, 5000, 0, 0), 0, 5000, 0);
+    Add(checks, "unspent auction: a held lot at the same level and gain makes no auction offer",
+        !PlanOffers(heldSame, ErrandKind::Auction), Describe(heldSame));
+    TripPlan const heldAgain = UnspentPlan(held, UnspentNowOf(5, 0, 5000, 0, 0), 0, 5000, 0);
+    Add(checks, "unspent auction: and at a later check as well", !PlanOffers(heldAgain, ErrandKind::Auction),
+        Describe(heldAgain));
+    BankMail::UnspentRecord heldLevel = held;
+    TripPlan const levelUp = UnspentPlan(heldLevel, UnspentNowOf(5, 0, 5000, 0, 0, 21), 0, 5000, 0);
+    Add(checks, "unspent auction: another level, the auction offer returns", PlanOffers(levelUp, ErrandKind::Auction),
+        Describe(levelUp));
+    BankMail::UnspentRecord heldGain = held;
+    UnspentPlan(heldGain, UnspentNowOf(5, 0, 5000, 0, 0), 0, 5000, 0);
+    TripPlan const gainUp = UnspentPlan(heldGain, UnspentNowOf(5, 0, 6500, 0, 0), 0, 6500, 0);
+    Add(checks, "unspent auction: more gain (a new stack, a better price), the auction offer returns",
+        PlanOffers(gainUp, ErrandKind::Auction), Describe(gainUp));
+
+    // Wanted lines no live lot satisfied
+    BankMail::UnspentRecord wanted;
+    wanted.auction = BankMail::AuctionLeft(20, false, true);
+    TripPlan const wantedSame = UnspentPlan(wanted, UnspentNowOf(5, 0, 0, 5000, 4000), 0, 0, 5000);
+    Add(checks, "unspent auction: wanted lines the visit could not buy make no offer at the same money",
+        !PlanOffers(wantedSame, ErrandKind::Auction), Describe(wantedSame));
+    TripPlan const wantedRicher = UnspentPlan(wanted, UnspentNowOf(5, 0, 0, 5000, 4500), 0, 0, 5000);
+    Add(checks, "unspent auction: more money to spend, the wanted offer returns",
+        PlanOffers(wantedRicher, ErrandKind::Auction), Describe(wantedRicher));
+}
 
 // Stock worth more listed than sold earns a trip to an auctioneer when the gain beats the detour; little stock far
 // away is refused and the plan goes on; no stock or an ungoverned bot makes no auction offer
@@ -2686,6 +2781,7 @@ inline std::vector<Check> SyntheticChecks(uint64_t seed = DEFAULT_SEED)
     DepositByStacks(checks);
     OrderScenario(checks);
     AuctionScenarios(checks);
+    UnspentScenarios(checks);
     InvariantSearch(checks, seed, SEARCH_ITERATIONS);
     OneHub(checks);
     BagOnTheWay(checks);

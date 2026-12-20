@@ -103,7 +103,13 @@ constexpr std::size_t BANK_MAIL_STOPS = 4;
 
 // What the buy list's lines save at their typical prices (WA4b, AuctionBuyList.h WantedWorth; WA.4: no current offer
 // read here) for the gold the market may spend: the needs list's (cached per trip state, ErrandNeeds)
-uint32 WantedWorthOf(PlayerbotAI* botAI, Player* bot)
+struct WantedRead
+{
+    uint32 worth{0};
+    uint64 spendable{0};  // what the market may spend: the unspent record's purse (UnspentRules.h)
+};
+
+WantedRead WantedWorthOf(PlayerbotAI* botAI, Player* bot)
 {
     std::shared_ptr<Planner::UpkeepIndex const> const upkeep =
         Planner::UpkeepIndexReady() ? Planner::CurrentUpkeepIndex() : nullptr;
@@ -111,15 +117,15 @@ uint32 WantedWorthOf(PlayerbotAI* botAI, Player* bot)
     std::shared_ptr<UpkeepNeeds::VisitNeeds const> const needs =
         upkeep && market ? NewRpgInternal::ErrandNeeds(botAI, upkeep) : nullptr;
     if (!needs)
-        return 0;
+        return {};
     uint64 const spendable = AuctionRules::Spendable(bot->GetMoney(), UpkeepNeeds::MarketKept(needs->needs), 0);
     if (!spendable)
-        return 0;
+        return {};
     uint64 worth = 0;
     for (AuctionRules::BuyLine const& line : Planner::BuyListOf(botAI))
         if (AuctionIndex::ItemEntry const* entry = market->Find(line.item))
             worth += AuctionRules::WantedWorth(line, entry->typical.unitPrice, spendable);
-    return static_cast<uint32>(std::min<uint64>(worth, std::numeric_limits<uint32>::max()));
+    return {static_cast<uint32>(std::min<uint64>(worth, std::numeric_limits<uint32>::max())), spendable};
 }
 
 // The bank and mail part of the trip planner's view (WB8): only a bot the bank rule governs (keeps its possessions).
@@ -139,15 +145,24 @@ void AddBankMail(PlayerbotAI* botAI, Player* bot, float reachYards, WorldTravel:
     snapshot.Orderliness = BotTraitMgr::instance().Trait(bot->GetGUID().GetCounter(), TraitRules::Trait::Orderliness);
     snapshot.MailWaiting = known.mail.waiting;
     snapshot.MailDefaultWorth = sPlayerbotAIConfig.BankMail.MailDefaultWorthCopper;
-    snapshot.MailSeenCopper = known.mail.seenCopper;
     snapshot.MailExpectedCopper = known.mail.expectedCopper;
     snapshot.BankDueCount = due.count;
     snapshot.BankDueWorth = due.worth;
     snapshot.BankDepositSlots = std::min<uint32>(carried, known.bank.freeSlots);
     // The bag stock's gain over a vendor, as SellableSlots' refresh just decided it at this level (WA3b)
-    if (known.bank.carried.level == bot->GetLevel())
-        snapshot.AuctionStockWorth = known.bank.carried.auctionGain;
-    snapshot.AuctionWantedWorth = WantedWorthOf(botAI, bot);
+    bool const gainKnown = known.bank.carried.level == bot->GetLevel();
+    WantedRead const wanted = WantedWorthOf(botAI, bot);
+    // PW12: a visit that left worth unspent (mail for want of room, lots held back, wanted lines no lot satisfied)
+    // leaves that worth out of the offers until the record changes
+    BankMail::UnspentNow const now{bot->GetLevel(),    WorldTravel::FreeGeneralSlots(bot),
+                                   known.mail.waiting, known.mail.expectedCopper,
+                                   gainKnown,          gainKnown ? known.bank.carried.auctionGain : 0,
+                                   wanted.worth,       wanted.spendable};
+    BankMail::UnspentOffer const counts = BankMail::CountedOffer(
+        known.unspent, now, {known.mail.seenCopper, gainKnown ? known.bank.carried.auctionGain : 0, wanted.worth});
+    snapshot.MailSeenCopper = counts.seenCopper;
+    snapshot.AuctionStockWorth = counts.stockGain;
+    snapshot.AuctionWantedWorth = counts.wantedWorth;
     // Strength SG7: the buy trip claims the auctioneer at a typical upgrade's price for the bot's level, read from the
     // market now; at least a copper, so the ordered stop joins while the market knows no price for the band
     if (strengthGear)
@@ -520,7 +535,8 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
                                          (weapon && weapon->trainer) || (professionDue && profession->trainer));
     // A trip for the mail or the bank needs no vendor either (WB8b)
     bool const bankMailWanted =
-        !botAI->HasGameClientMaster() && BankMail::ErrandWaits(botAI->bankMail, bot->GetLevel());
+        !botAI->HasGameClientMaster() &&
+        BankMail::ErrandWaits(botAI->bankMail, bot->GetLevel(), [bot] { return WorldTravel::FreeGeneralSlots(bot); });
     if (!WorldTravel::ErrandCheckPlans(nearest != nullptr, trainerWanted || bankMailWanted || pet))
     {
         LOG_DEBUG("playerbots", "[New RPG] {} errands: no vendor on map {} ({} vendors, {} not usable)", bot->GetName(),
