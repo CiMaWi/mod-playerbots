@@ -1757,9 +1757,159 @@ void ServiceAcross(World const& world, std::vector<Bot> bots, Gen& gen, std::siz
                        std::to_string(best) + "; " + why;
 }
 
+// Groups and guilds WS20f invariants 1 to 3 (plan 3.14 point 8, decision WS.84): members on one to three maps, away
+// in any mix. A world of its own (so the worlds and the checks after it are the seed's of before): the grid on map 0
+// and on each further map a line of three linked nodes with spawns. Each roster's plan is made for PlanMap's map (the
+// held stop's, else most members not away, the asker's at a tie); it lists no stop off that map before a far stop; a
+// member elsewhere is away by map with one far order to the group's stop; every member on the map has an order or the
+// plan ends the group (NoPlan); a split plan is its present members' plan; a roster on one map is never split
+struct MapCounts
+{
+    std::size_t groups{0};
+    std::size_t split{0};  // rosters on more than one map
+    std::size_t splitRouted{0};
+    std::size_t noPlan{0};     // plans that end the group
+    std::size_t compared{0};   // split plans compared with their present members' plan (two or more present)
+    std::size_t mapOff{0};     // a plan not for PlanMap's map, or not one share per member: a fault
+    std::size_t stopOff{0};    // a stop before the first far stop off the plan's map: a fault
+    std::size_t shareOff{0};   // a member off the map whose share is not one far order to the group's stop: a fault
+    std::size_t unordered{0};  // a member on the map without an order while the group goes on: a fault
+    std::size_t unlike{0};     // a split plan other than its present members' plan: a fault
+    std::string first;
+};
+
+void MapsAcross(Gen& gen, std::size_t w, MapCounts& counts)
+{
+    auto const fault = [&counts, w](std::size_t& counter, std::string const& what)
+    {
+        ++counter;
+        if (counts.first.empty())
+            counts.first = "world " + std::to_string(w) + ": " + what;
+    };
+    World world;
+    Generate(gen, world);
+    std::size_t const maps = static_cast<std::size_t>(gen.Int(1, 3));
+    std::vector<std::vector<std::uint32_t>> mapNodes(maps);
+    for (std::uint32_t id = 1; id <= world.nodes.size(); ++id)
+        mapNodes[0].push_back(id);
+    std::uint32_t next = static_cast<std::uint32_t>(world.nodes.size());
+    for (std::size_t m = 1; m < maps; ++m)
+        for (int k = 0; k < 3; ++k)
+        {
+            ++next;
+            world.Node(next, SPACING * static_cast<float>(k), 0.0f, static_cast<std::uint32_t>(m));
+            if (k)
+                world.Link(next - 1, next);
+            world.Spawn(next, FIRST_CREATURE + static_cast<std::uint32_t>(gen.Int(0, CREATURES - 1)), gen.Int(3, 8));
+            mapNodes[m].push_back(next);
+        }
+    if (!world.Plant())
+    {
+        fault(counts.mapOff, "the world of " + std::to_string(maps) + " maps does not plant");
+        return;
+    }
+    auto const pick = [&gen](std::vector<std::uint32_t> const& nodes)
+    { return nodes[static_cast<std::size_t>(gen.Int(0, static_cast<int>(nodes.size()) - 1))]; };
+    std::size_t const size = static_cast<std::size_t>(gen.Int(2, static_cast<int>(GroupRoute::MAX_MEMBERS)));
+    std::vector<Bot> bots;
+    std::vector<bool> away;
+    for (std::size_t m = 0; m < size; ++m)
+    {
+        std::size_t const map = static_cast<std::size_t>(gen.Int(0, static_cast<int>(maps) - 1));
+        bots.push_back(GenerateBot(gen, world, 5000 + w * 10 + m, pick(mapNodes[map])));
+        away.push_back(gen.Chance(0.3f));
+    }
+    std::size_t const asker = static_cast<std::size_t>(gen.Int(0, static_cast<int>(size) - 1));
+    UnderWay held;
+    if (gen.Chance(0.3f))
+        held = {QuestOrderWord::Field,
+                pick(mapNodes[static_cast<std::size_t>(gen.Int(0, static_cast<int>(maps) - 1))])};
+    std::vector<GroupRoute::Member> members = MembersOf(world, bots);
+    std::vector<QuestGroupRules::MapStand> stands;
+    for (std::size_t m = 0; m < size; ++m)
+    {
+        members[m].away = away[m];
+        members[m].asker = m == asker;
+        stands.push_back({bots[m].snapshot.position.map, away[m], m == asker});
+    }
+    std::uint32_t const expected = QuestGroupRules::PlanMap(
+        stands, held.node ? std::optional<std::uint32_t>(world.Find(held.node).map) : std::nullopt);
+    bool const split = std::any_of(bots.begin(), bots.end(), [&bots](Bot const& bot)
+                                   { return bot.snapshot.position.map != bots.front().snapshot.position.map; });
+    ++counts.groups;
+    counts.split += split ? 1 : 0;
+    GroupRoute::Plan const plan = GroupRoute::Build(world.graph, *world.targets, members, {}, nullptr, true, held);
+    std::string const roster = std::to_string(size) + " members on " + std::to_string(maps) + " maps";
+    if (plan.members.size() != size || plan.map != expected)
+    {
+        fault(counts.mapOff, roster + ": " + std::to_string(plan.members.size()) + " shares, plan map " +
+                                 std::to_string(plan.map) + " for " + std::to_string(expected));
+        return;
+    }
+    counts.splitRouted += split && !plan.route.orders.empty() ? 1 : 0;
+    bool const ends = GroupRoute::NoPlan(plan);
+    counts.noPlan += ends ? 1 : 0;
+    for (QuestOrder const& order : plan.route.orders)
+    {
+        if (order.stop == QuestStopKind::Far)
+            break;
+        if (order.mapId != plan.map)
+            fault(counts.stopOff, roster + ": a stop at node " + std::to_string(order.node) + " on map " +
+                                      std::to_string(order.mapId) + " in a plan for map " + std::to_string(plan.map));
+    }
+    QuestOrder const* stop = nullptr;
+    for (QuestOrder const& order : plan.route.orders)
+        if (!stop || (stop->stop == QuestStopKind::Service && order.stop != QuestStopKind::Service))
+            stop = &order;
+    std::vector<GroupRoute::Member> present;
+    std::vector<std::size_t> at;
+    for (std::size_t m = 0; m < size; ++m)
+    {
+        GroupRoute::MemberShare const& share = plan.members[m];
+        bool const off = bots[m].snapshot.position.map != plan.map;
+        if (share.offMap != off)
+            fault(counts.shareOff, roster + ": member " + std::to_string(m) + " marked off the map " +
+                                       std::to_string(share.offMap) + " standing off it " + std::to_string(off));
+        if (off)
+        {
+            bool const far =
+                stop ? share.route.orders.size() == 1 && share.route.orders[0].stop == QuestStopKind::Far &&
+                           share.route.orders[0].node == stop->node && share.route.orders[0].mapId == stop->mapId &&
+                           share.route.orders[0].expected.empty() && share.route.idle && share.route.worth == 0.0f
+                     : share.route.orders.empty();
+            if (!far)
+                fault(counts.shareOff, roster + ": member " + std::to_string(m) + " off the map has " +
+                                           std::to_string(share.route.orders.size()) + " orders, not one far order");
+            continue;
+        }
+        present.push_back(members[m]);
+        at.push_back(m);
+        if (share.route.orders.empty() && !ends)
+            fault(counts.unordered, roster + ": member " + std::to_string(m) + " on the map has no order");
+    }
+    if (ends != plan.route.orders.empty())
+        fault(counts.unordered, roster + ": the plan ends the group " + std::to_string(ends) + " with " +
+                                    std::to_string(plan.route.orders.size()) + " stops");
+    if (!split || present.size() < 2)
+        return;
+    ++counts.compared;
+    GroupRoute::Plan const own = GroupRoute::Build(world.graph, *world.targets, present, {}, nullptr, true, held);
+    bool same = SameRoute(plan.route, own.route) && own.members.size() == present.size() &&
+                own.side.Ours() == plan.side.Ours() && own.side.size == plan.side.size;
+    for (std::size_t p = 0; same && p < present.size(); ++p)
+        same = SameOrders(plan.members[at[p]].route.orders, own.members[p].route.orders) &&
+               plan.members[at[p]].route.worth == own.members[p].route.worth &&
+               plan.members[at[p]].route.minutes == own.members[p].route.minutes &&
+               plan.members[at[p]].route.idle == own.members[p].route.idle;
+    if (!same)
+        fault(counts.unlike, roster + ": the split plan is not its present members' (" + OrdersText(plan.route) +
+                                 " | " + OrdersText(own.route) + ")");
+}
+
 void GeneratedWorlds(std::uint32_t seed)
 {
     ServiceCounts service;
+    MapCounts byMap;
     std::size_t farKept = 0;  // WS18f: group plans with a far route beside their own
     HelpCounts help;
     AwayCounts away;
@@ -1869,6 +2019,8 @@ void GeneratedWorlds(std::uint32_t seed)
         AwayAcross(world, bots, apart, w, away);
         Gen errands{std::mt19937(seed + 15485863u * static_cast<std::uint32_t>(w + 1))};
         ServiceAcross(world, bots, errands, w, service);
+        Gen split{std::mt19937(seed + 32452843u * static_cast<std::uint32_t>(w + 1))};
+        MapsAcross(split, w, byMap);
         farKept += plan.route.farRoutes.empty() ? 0 : 1;
         // Twins: a bot beside a copy of itself at its place, each at least at its own route's worth per minute
         Bot const twin = GenerateBot(gen, world, 3000 + w, start);
@@ -1925,6 +2077,28 @@ void GeneratedWorlds(std::uint32_t seed)
               std::to_string(service.off) + " off" + (service.first.empty() ? "" : "; first: " + service.first));
     Check(farKept == 0,
           "generated (WS18f): a group's plan keeps no far route beside its own (" + std::to_string(farKept) + " do)");
+    std::printf(
+        "info: by map (WS20f): %zu rosters, %zu split (%zu with a route), %zu plans end the group, %zu "
+        "compared\n",
+        byMap.groups, byMap.split, byMap.splitRouted, byMap.noPlan, byMap.compared);
+    Check(
+        byMap.mapOff == 0 && byMap.stopOff == 0 && byMap.split > WORLDS / 4 && byMap.splitRouted > 0,
+        "generated (WS20f invariant 2): a plan is made for PlanMap's map, one share per member, and lists no stop off "
+        "it before a far stop; " +
+            std::to_string(byMap.mapOff) + " plans and " + std::to_string(byMap.stopOff) + " stops off" +
+            (byMap.first.empty() ? "" : "; first: " + byMap.first));
+    Check(byMap.shareOff == 0,
+          "generated (WS20f invariant 2): a member off the plan's map is away by map with one far order to the group's "
+          "stop and no figure; " +
+              std::to_string(byMap.shareOff) + " off" + (byMap.first.empty() ? "" : "; first: " + byMap.first));
+    Check(byMap.unordered == 0 && byMap.noPlan > 0,
+          "generated (WS20f invariant 3): every member on the plan's map has an order, or the plan ends the group "
+          "(NoPlan); " +
+              std::to_string(byMap.unordered) + " off" + (byMap.first.empty() ? "" : "; first: " + byMap.first));
+    Check(byMap.unlike == 0 && byMap.compared > 0,
+          "generated (WS20f invariant 1): a split plan is the plan of its present members, figure for figure (" +
+              std::to_string(byMap.compared) + " compared, " + std::to_string(byMap.unlike) + " unlike)" +
+              (byMap.first.empty() ? "" : "; first: " + byMap.first));
     std::printf("info: held stop: %zu builds held at a listed stop, %zu stops over, %zu begin elsewhere without it\n",
                 held.steps, held.ends, held.before);
     Check(

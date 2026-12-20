@@ -595,6 +595,38 @@ inline std::vector<Check> OfferChecks()
             shareFirst(eliteUnpriced),
         Summary(dungeonLeads) + " | " + Summary(dungeonUnpriced) + " | " + Summary(eliteLeads) + " | " +
             Summary(eliteUnpriced));
+
+    // Groups and guilds WS20f (WS.84): the none row names how many options each reason dropped, the most first (then
+    // by first drop), as <reason> at its count, at most GoalLog::DROP_REASONS of them
+    Ranked dropping;
+    dropping.ok = true;
+    for (char const* reason : {"no_value", QUESTING_GROUP_REASON, "no_value", SICK_REASON, "no_value",
+                               QUESTING_GROUP_REASON, "too_risky", "bad_input", "noquest"})
+        dropping.dropped.push_back({GoalKind::Quest, 0, reason});
+    std::vector<GoalLog::Row> const dropRows = GoalLog::Rows(dropping);
+    std::vector<std::pair<std::string, float>> const counted = {{"no_value", 3.0f},
+                                                                {LogWord(QUESTING_GROUP_REASON), 2.0f},
+                                                                {LogWord(SICK_REASON), 1.0f},
+                                                                {"too_risky", 1.0f},
+                                                                {"bad_input", 1.0f}};
+    bool namesDrops = dropRows.size() == 1 && dropRows[0].choice == "none:0" && dropRows[0].reason == "no_options" &&
+                      dropRows[0].alternatives.size() == counted.size() && counted.size() == GoalLog::DROP_REASONS;
+    for (std::size_t i = 0; namesDrops && i < counted.size(); ++i)
+        namesDrops = dropRows[0].alternatives[i].choice == counted[i].first &&
+                     dropRows[0].alternatives[i].value == counted[i].second;
+    std::string dropText;
+    for (GoalLog::Row const& row : dropRows)
+        for (GoalLog::Alt const& alt : row.alternatives)
+            dropText += " " + alt.choice + ":" + std::to_string(alt.value);
+    Ranked const quiet = []
+    {
+        Ranked ranked;
+        ranked.ok = true;
+        return ranked;
+    }();
+    std::vector<GoalLog::Row> const quietRows = GoalLog::Rows(quiet);
+    Add(checks, "WS20f: the none:0 row names how many options each reason dropped, the most first; none, no names",
+        namesDrops && quietRows.size() == 1 && quietRows[0].alternatives.empty(), dropText);
     return checks;
 }
 }  // namespace GoalHarness

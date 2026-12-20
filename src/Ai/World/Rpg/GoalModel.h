@@ -1657,13 +1657,13 @@ private:
         }
     }
 
-    // The member's share of its group's plan that starts at the service stop: it earns nothing there and is kept
-    bool ServiceShare(Option const& option) const
+    // Groups and guilds WS20f (WS.84; WS18f's service stop): a questing member's near route is its share of its
+    // group's plan and stays its route option also when it earns nothing (help orders only, the service stop, the trip
+    // to the group's stop from another map): worth nothing, so no figure (QuestGroupRules::Figures::idle)
+    bool GroupShare(Option const& option) const
     {
-        RoutePlan const* route = _situation.route;
-        return option.kind == GoalKind::Quest && option.targetType == TargetType::Route &&
-               option.reason == ROUTE_REASON && route && !route->orders.empty() &&
-               route->orders.front().stop == QuestStopKind::Service;
+        return _bot.purpose && _bot.purposeKind == PURPOSE_KIND_QUESTING && option.kind == GoalKind::Quest &&
+               option.targetType == TargetType::Route && option.reason == ROUTE_REASON;
     }
 
     // The questing test's keep list (questing WQ37, WQ.50 item 5): quests, a move to another zone or hub, rest, the
@@ -1748,7 +1748,7 @@ private:
         option.valuePerMinute = option.value / std::max(option.minutes, MIN_OPTION_MINUTES);
         // A pressing or blocking need ranks by its level and has no worth in experience (NQ.16)
         if (!std::isfinite(option.valuePerMinute) ||
-            (option.value <= 0.0f && option.level < NeedLevel::Pressing && !ServiceShare(option)))
+            (option.value <= 0.0f && option.level < NeedLevel::Pressing && !GroupShare(option)))
         {
             Drop(option, option.value <= 0.0f ? "no_value" : "bad_input");
             return;

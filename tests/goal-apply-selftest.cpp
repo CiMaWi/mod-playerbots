@@ -3298,7 +3298,17 @@ void QuestingMember()
     Check(shared(QuestStopKind::Service, 0.0f) && shared(QuestStopKind::Service, 500.0f),
           "questing member: a share that starts at the service stop is kept, also with nothing to earn");
     Check(shared(QuestStopKind::Far, 500.0f), "questing member: the group's far stop passes as its near share");
-    Check(!shared(QuestStopKind::Quest, 0.0f), "questing member: a quest share that earns nothing is no option");
+    // WS20f (WS.84) invariant 4: a share with help orders only earns the member nothing and stays its route option,
+    // worth nothing; a lone bot's route that earns nothing is still no option (invariant 7)
+    Check(shared(QuestStopKind::Quest, 0.0f),
+          "questing member: a quest share that earns nothing (help orders only) stays its route option");
+    {
+        Snapshot const lone = H::Bot(10, 300);
+        Situation situation = H::Base();
+        RoutePlan route = H::SampleRoute(lone, 0.0f);
+        situation.route = &route;
+        Check(!near(H::Rank(lone, situation)), "a lone bot's route that earns nothing is no option");
+    }
 
     // A sick member keeps the sick gate's options, not the group's drop
     Snapshot sick = member;
