@@ -612,6 +612,8 @@ public:
                 offer(itemSkill, 0);
             else if (source.vendors && source.buyCopper)
                 offer(itemSkill, source.buyCopper);
+            else if (std::uint32_t const listed = AuctionRecipeCopper(source))
+                offer(itemSkill, listed);
         }
         return learning;
     }
@@ -941,12 +943,13 @@ public:
         taken.reason = Reason::Chosen;
         path.reason = Reason::Chosen;
         // the needs: recipes and ranks, and the tools a vendor sells (a made tool is a cast, its inputs are wants); a
-        // recipe priced at a vendor's recipe item names that item (WR14b: the shop buys it)
+        // recipe priced at a recipe item names that item (WR14b: the shop buys a vendor's; EC20: the auction visit one
+        // only the house lists)
         for (PathStep const& step : taken.steps)
             if (step.kind == StepKind::Learn || step.kind == StepKind::Rank ||
                 (step.kind == StepKind::Tool && !(step.casts > 0.0)))
                 path.needs.push_back({step.kind, step.id, static_cast<std::uint32_t>(step.copper),
-                                      step.kind == StepKind::Learn ? VendorRecipeItem(taken.skill, step) : 0u});
+                                      step.kind == StepKind::Learn ? BoughtRecipeItem(taken.skill, step) : 0u});
         Claims const claims = Claim(path);
         TakeClaims(path, claims);
         return path;
@@ -1765,9 +1768,18 @@ private:
         return false;
     }
 
-    // The vendor's recipe item a learn step was priced at (Learning's offers: a trainer at its fee, a sold item at its
-    // price); 0 when a trainer teaches it at that price, the bot holds the item (fee 0) or no vendor sells one
-    [[nodiscard]] std::uint32_t VendorRecipeItem(std::uint16_t skill, PathStep const& step) const
+    // Economy EC20: a recipe item no vendor sells, at its typical price at the house (the index's, known anywhere,
+    // WA.4: listed or sold there in the window); 0 when a vendor sells it or the house has no price for it. The auction
+    // buy list's recipe line buys it (RecipeMarketRules.h RecipeLines)
+    [[nodiscard]] std::uint32_t AuctionRecipeCopper(Recipes::RecipeSource const& source) const
+    {
+        return source.vendors ? 0u : _world.market.Typical(source.item).unitPrice;
+    }
+
+    // The recipe item a learn step was priced at (Learning's offers: a trainer at its fee, a sold item at its price, an
+    // item only the house lists at its typical price); 0 when a trainer teaches it at that price, the bot holds the
+    // item (fee 0) or nobody sells one
+    [[nodiscard]] std::uint32_t BoughtRecipeItem(std::uint16_t skill, PathStep const& step) const
     {
         Recipes::Recipe const* recipe = RecipeOf(skill, step.id);
         std::uint32_t const fee = static_cast<std::uint32_t>(step.copper);
@@ -1775,6 +1787,9 @@ private:
             return 0;
         for (Recipes::RecipeSource const& source : recipe->items)
             if (source.vendors && source.buyCopper == fee)
+                return source.item;
+        for (Recipes::RecipeSource const& source : recipe->items)
+            if (AuctionRecipeCopper(source) == fee)
                 return source.item;
         return 0;
     }

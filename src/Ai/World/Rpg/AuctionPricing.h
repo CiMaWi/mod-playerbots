@@ -665,6 +665,7 @@ constexpr std::uint64_t QUEUE_OPEN = std::numeric_limits<std::uint64_t>::max(); 
 constexpr std::uint32_t ITEM_CLASS_CONTAINER = 1;                                // the core's ItemClass
 constexpr std::uint32_t ITEM_CLASS_WEAPON = 2;
 constexpr std::uint32_t ITEM_CLASS_ARMOR = 4;
+constexpr std::uint32_t ITEM_CLASS_RECIPE = 9;
 
 constexpr std::uint32_t QUALITY_NORMAL = 1;  // the core's ItemQualities, InventoryType and ItemBondingType
 constexpr std::uint32_t INVENTORY_SHIRT = 4;
@@ -690,6 +691,24 @@ constexpr bool MayBeStock(std::uint32_t itemClass, std::uint32_t quality, std::u
 {
     return (sellPrice > 0 || valued) && quality >= QUALITY_NORMAL && bonding != BONDING_ON_PICKUP &&
            !IsWhiteGear(itemClass, quality, inventoryType);
+}
+
+// Economy EC20: the spell a recipe item teaches, by the core's convention (ItemTemplate.h,
+// ITEM_SPELLTRIGGER_LEARN_SPELL_ID, checked at load by ObjectMgr): its second item spell, whose trigger is "learn"; the
+// first is the learning cast (483). 0: the item teaches no spell
+constexpr std::uint32_t SPELLTRIGGER_LEARN = 6;
+constexpr std::uint32_t TaughtSpell(std::uint32_t secondSpell, std::uint32_t secondTrigger)
+{
+    return secondTrigger == SPELLTRIGGER_LEARN ? secondSpell : 0;
+}
+
+// Economy EC20: may a recipe item be auction stock, beside MayBeStock: only when a craft learns the spell it teaches
+// (craftLearns: the recipe index has a recipe of it, whose item sources then hold the item, so a skill path may buy it
+// at the house: SkillPathRules.h AuctionRecipeCopper, AuctionBuyList.h RecipeLines). One no craft learns, a class book
+// for one, has no buyer on the world: a vendor buys it. Any other item: true
+constexpr bool RecipeMayBeStock(std::uint32_t itemClass, bool craftLearns)
+{
+    return itemClass != ITEM_CLASS_RECIPE || craftLearns;
 }
 
 static_assert(LISTING_HOURS.size() == std::tuple_size_v<decltype(AuctionConfig::RunningSeconds)>,

@@ -129,9 +129,9 @@ inline BuyLine PathLine(std::uint32_t item, std::uint32_t units, std::uint32_t c
 // Materials::Kind::Auction) the cheapest other way's cost (otherCopperEach, 0 auction-only); for any other its planned
 // source's own cost (copperEach: a vendor's price, or the minutes of the kills, nodes and casts at what the bot's
 // minute is worth), so a tailor that loots its cloth buys a lot under what its looting costs and none above. A blocked
-// material (copperEach 0) has no line. Recipes and ranks stay with the trainers and vendors. weight: the bot's copper
-// weight now; payout(item): one unit's vendor payout in copper; vendor(item): a unit's price at a spawned vendor that
-// stocks it, 0 none
+// material (copperEach 0) has no line. Ranks stay with the trainers, recipes with them and the vendors but for
+// RecipeLines' one. weight: the bot's copper weight now; payout(item): one unit's vendor payout in copper;
+// vendor(item): a unit's price at a spawned vendor that stocks it, 0 none
 template <typename MaterialList, typename Held, typename Payout, typename Vendor>
 std::vector<BuyLine> PathLines(MaterialList const& materials, std::uint8_t auctionKind, CopperWeight weight,
                                Held const& heldNow, Payout const& payout, Vendor const& vendor)
@@ -148,6 +148,25 @@ std::vector<BuyLine> PathLines(MaterialList const& materials, std::uint8_t aucti
             lines.push_back(PathLine(material.item, units, material.copperEach, other, weight, payout(material.item),
                                      vendor(material.item)));
     }
+    return lines;
+}
+
+// Economy EC20 (DECISIONS EC.13): the skill path's recipe lines. A recipe its chosen stretch learns from a recipe item
+// only the house lists (SkillPath::Purchase of kind learnKind with an item, priced at the item's typical price:
+// SkillPathRules.h AuctionRecipeCopper) is one unit of a path line whose worth is the fee the path counted: the climb
+// it chose pays that much for the recipe, so the bot pays up to it at its need factor, as for a material the auction
+// alone sells (PathLine with no other way). No line for a rank or a trainer's recipe (no item), nor for a recipe the
+// bot knows by now (known(spell)), whose item it holds (held(item): bags, bank and mail) or that a spawned vendor
+// stocks (vendor(item) > 0: the shop buys it, WR14b). payout(item): a unit's vendor payout in copper
+template <typename PurchaseList, typename Kind, typename Known, typename Held, typename Payout, typename Vendor>
+std::vector<BuyLine> RecipeLines(PurchaseList const& needs, Kind learnKind, CopperWeight weight, Known const& known,
+                                 Held const& held, Payout const& payout, Vendor const& vendor)
+{
+    std::vector<BuyLine> lines;
+    for (auto const& need : needs)
+        if (need.kind == learnKind && need.item && need.copper && !known(need.spell) && !held(need.item) &&
+            !vendor(need.item))
+            lines.push_back(PathLine(need.item, 1, need.copper, 0, weight, payout(need.item), 0));
     return lines;
 }
 

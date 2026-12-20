@@ -775,6 +775,12 @@ void StartRecipeIndex()
 
 std::shared_ptr<Recipes::RecipeIndex const> CurrentRecipeIndex() { return recipeBook.Current(); }
 
+bool CraftLearns(std::uint32_t spell)
+{
+    std::shared_ptr<Recipes::RecipeIndex const> const index = CurrentRecipeIndex();
+    return !index || (spell && index->RecipeOf(spell));
+}
+
 bool RecipeIndexReady() { return recipeState.load(std::memory_order_acquire) == RecipeIndexState::Ready; }
 
 void StartDropRows()

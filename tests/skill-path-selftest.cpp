@@ -26,6 +26,7 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <optional>
 #include <random>
 #include <set>
 #include <sstream>
@@ -777,6 +778,63 @@ void CheckDropSources()
     Check(Describe(before) == Describe(after) && MaterialsOf(before) == MaterialsOf(after) && !before.materials.empty(),
           "WR20a: nothing changes for a bot whose materials had sources: " + Describe(after) + " | " +
               MaterialsOf(before) + "| " + MaterialsOf(after));
+}
+
+// Economy EC20: a recipe taught only by an item no vendor sells is learnable at the item's typical price at the house,
+// and the path's need names that item (the auction buy list's recipe line buys it). Controls: without a price at the
+// house nobody can learn it; a vendor-sold item keeps the vendor's price whatever the house asks
+void CheckAuctionRecipes()
+{
+    constexpr std::uint32_t PATTERN = 9500;
+    constexpr std::uint32_t LISTED = 150;
+    World world = HandWorld();
+    Recipe& helm = world.recipes[5];
+    helm.acquire = 0;
+    helm.trainers = 0;
+    helm.trainerCopper = 0;
+    helm.trainerRank = 0;
+    helm.items = {{PATTERN, 0, 400}};
+    world.items.push_back(Fact(PATTERN));
+    // a trainer's recipe at 125, the milestone the climb from 100 makes for
+    world.recipes.push_back(MakeRecipe(SMITH, 9003, 9993, {{THREAD, 1}}, 140, 180, 1500));
+    Trainer(world.recipes.back(), 125, 100);
+    world.items.push_back(Fact(9993));
+    RecipeIndex const index = world.Index();
+    auto snapshot = std::make_shared<AuctionIndex::Snapshot>();
+    snapshot->items[PATTERN].typical.unitPrice = LISTED;
+    snapshot->items[PATTERN].typical.basis = AuctionIndex::PriceBasis::Offers;
+    PathBot bot = HandBot();
+    bot.skills = {{SMITH, 100, 150}, {MINER, 100, 150}};
+    bot.anyStretch = true;
+    auto const helmOption = [](Weigher const& weigher) -> std::optional<Option>
+    {
+        for (Option const& option : weigher.Options(SMITH, 100))
+            if (option.id == R_HELM)
+                return option;
+        return std::nullopt;
+    };
+
+    PathWorld bare = WorldOf(index, world);
+    Check(!helmOption(Weigher(bot, bare)), "control: without a price at the house the pattern's recipe has no source");
+    PathWorld listed = WorldOf(index, world);
+    listed.market = Market::View{snapshot, {}, {}, {}};
+    std::optional<Option> const bought = helmOption(Weigher(bot, listed));
+    Check(bought && bought->learn == R_HELM && bought->fee == LISTED,
+          "EC20: the pattern only the house lists is learned at its typical price (150)");
+    Path const path = Weigh(bot, listed);
+    auto const need = std::find_if(path.needs.begin(), path.needs.end(),
+                                   [](Purchase const& purchase) { return purchase.spell == R_HELM; });
+    std::cout << "  EC20 path " << Describe(path) << '\n';
+    Check(need != path.needs.end() && need->kind == StepKind::Learn && need->item == PATTERN && need->copper == LISTED,
+          "EC20: the path's need names the pattern at the house's price: " + Describe(path));
+
+    World sold = world;
+    sold.recipes[5].items = {{PATTERN, 1, 400}};
+    RecipeIndex const soldIndex = sold.Index();
+    PathWorld vendor = WorldOf(soldIndex, sold);
+    vendor.market = Market::View{snapshot, {}, {}, {}};
+    std::optional<Option> const shop = helmOption(Weigher(bot, vendor));
+    Check(shop && shop->fee == 400, "control: a vendor-sold pattern keeps the vendor's price (400), not the house's");
 }
 
 void CheckHand()
@@ -3284,6 +3342,7 @@ int main(int argc, char** argv)
     CheckSupply();
     CheckKnownAboveSkill();
     CheckHand();
+    CheckAuctionRecipes();
     CheckAbilityGuard();
     CheckDropSources();
     CheckDependencies();

@@ -5826,6 +5826,83 @@ constexpr std::array<std::pair<std::uint8_t, std::uint8_t>, 62> PLAYABLE = {{
 constexpr std::uint32_t ROLLED_BOTS = 100000;
 constexpr std::uint32_t TRAIT_VERSION = 1;  // BotTraitMgr.cpp FirstVersion
 
+// Economy EC20: recipes on the market. The buy side: a recipe the skill path learns from an item only the house lists
+// is one unit of a path line at the fee the path counted; none for a rank, a trainer's recipe, a known spell, a held
+// item or one a spawned vendor stocks. The sell side: a recipe item is stock only when a craft learns what it teaches,
+// read from its second item spell (the core's learn trigger); the third, which the item usage read, is empty on every
+// recipe (the real Pattern: Red Linen Robe row), so that reading kept every recipe of a held craft, known ones too
+void CheckRecipeMarket()
+{
+    enum class Kind : std::uint8_t
+    {
+        Learn,
+        Rank
+    };
+    struct Need
+    {
+        Kind kind;
+        std::uint32_t spell;
+        std::uint32_t copper;
+        std::uint32_t item;
+    };
+    CopperWeight const atReserve{0.5f, 0.5f};  // share 1: the ceiling is the fee
+    CopperWeight const poor{0.5f, 1.0f};       // share 2: half of it
+    auto const nobody = [](std::uint32_t) { return 0u; };
+    auto const payoutOf = [](std::uint32_t) { return 25u; };
+    std::vector<Need> const needs = {{Kind::Learn, 3847, 400, 4345},   // a pattern only the house lists
+                                     {Kind::Learn, 2389, 120, 0},      // a trainer's recipe
+                                     {Kind::Rank, 3909, 500, 0},       // a rank
+                                     {Kind::Learn, 3844, 300, 4346},   // known by now
+                                     {Kind::Learn, 2403, 250, 2601},   // its item held
+                                     {Kind::Learn, 7633, 200, 6272}};  // a spawned vendor stocks it
+    auto const known = [](std::uint32_t spell) { return spell == 3844u; };
+    auto const held = [](std::uint32_t item) { return item == 2601u ? 1u : 0u; };
+    auto const vendor = [](std::uint32_t item) { return item == 6272u ? 220u : 0u; };
+    std::vector<BuyLine> const lines =
+        BuyList(RecipeLines(needs, Kind::Learn, atReserve, known, held, payoutOf, vendor));
+    for (BuyLine const& line : lines)
+        std::cout << "  EC20 recipe line " << line.item << " x" << line.units << " ceiling " << CeilingOf(line) << '\n';
+    Check(lines.size() == 1 && lines[0].item == 4345 && lines[0].units == 1 && lines[0].owner == LineOwner::Path &&
+              CeilingOf(lines[0]) == 400 && lines[0].excessUnitWorth == 25,
+          "EC20: the pattern only the house lists is one path line at the fee the path counted (400)");
+    std::vector<BuyLine> const poorLines =
+        BuyList(RecipeLines(needs, Kind::Learn, poor, known, held, payoutOf, vendor));
+    Check(poorLines.size() == 1 && CeilingOf(poorLines[0]) == 200,
+          "EC20: a bot short of gold pays at most the fee over its need factor (200)");
+    std::vector<BuyLine> const every =
+        BuyList(RecipeLines(needs, Kind::Learn, atReserve, nobody, nobody, payoutOf, nobody));
+    Check(every.size() == 4, "control: without the known, held and vendor tests the three recipes they stop get lines");
+    Check(BuyList(RecipeLines(needs, Kind::Rank, atReserve, nobody, nobody, payoutOf, nobody)).empty(),
+          "EC20: a rank (no item) never gets a recipe line");
+
+    // the sell side: what the item teaches, and whether a craft learns it
+    struct Spell
+    {
+        std::uint32_t id;
+        std::uint32_t trigger;
+    };
+    std::array<Spell, 3> const pattern = {{{483, 0}, {2389, 6}, {0, 0}}};  // item 2598, as item_template has it
+    std::array<Spell, 3> const codex = {{{483, 0}, {600, 6}, {0, 0}}};     // item 3122, a priest's book
+    Check(TaughtSpell(pattern[1].id, pattern[1].trigger) == 2389 && TaughtSpell(pattern[0].id, pattern[0].trigger) == 0,
+          "EC20: a recipe teaches its second item spell, the one with the learn trigger");
+    Check(TaughtSpell(pattern[2].id, pattern[2].trigger) == 0,
+          "control: the third item spell, the old reading, teaches nothing on a real recipe (the fault, caught)");
+    Recipe robe;
+    robe.skill = static_cast<std::uint16_t>(Skill::Tailoring);
+    robe.spell = 2389;
+    robe.name = "Red Linen Robe";
+    RecipeIndex const index = RecipeIndex::FromRecords({robe}, {}, {}, {}, {}, {});
+    auto const stock = [&index](std::array<Spell, 3> const& spells)
+    {
+        return RecipeMayBeStock(ITEM_CLASS_RECIPE,
+                                index.RecipeOf(TaughtSpell(spells[1].id, spells[1].trigger)) != nullptr);
+    };
+    Check(stock(pattern), "EC20: a pattern a craft learns may be auction stock");
+    Check(!stock(codex), "EC20: a book no craft learns is not stock: a vendor buys it");
+    Check(RecipeMayBeStock(ITEM_CLASS_ARMOR, false) && RecipeMayBeStock(ITEM_CLASS_RECIPE, true),
+          "control: the rule leaves every other item and a learnable recipe as they were");
+}
+
 // The flipper's rank over bots rolled as the server rolls them (the pairs evenly): 1 in 100 within 0.8-1.2 %, every
 // flipper at least as greedy as every other bot less the jitter; control: a draw blind to greed of the same share is
 // not. Its kinds: three, stable per bot, each kind drawn over the bots. Its view: sales basis, a known kind, stock and
@@ -6319,6 +6396,7 @@ int main(int argc, char** argv)
     CheckMadeLot();
     CheckBuyer();
     CheckFlipperRules();
+    CheckRecipeMarket();
     CheckSpread();
     SearchPricing();
     SearchChance();

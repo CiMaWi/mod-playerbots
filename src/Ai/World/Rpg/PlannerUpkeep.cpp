@@ -1111,6 +1111,11 @@ std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI)
         for (AuctionRules::BuyLine const& line : AuctionRules::PathLines(
                  path->materials, static_cast<uint8>(Materials::Kind::Auction), weight, held, payout, vendor))
             lines.push_back(line);
+        // Economy EC20: a recipe the path learns from an item only the house lists, at the fee the path counted
+        auto const known = [bot](uint32 spell) { return bot->HasSpell(spell); };
+        for (AuctionRules::BuyLine const& line :
+             AuctionRules::RecipeLines(path->needs, SkillPath::StepKind::Learn, weight, known, held, payout, vendor))
+            lines.push_back(line);
     }
     return AuctionRules::BuyList(std::move(lines));
 }
