@@ -108,7 +108,7 @@ void CollectHeals(PlayerbotAI* botAI, HealsUnderWay& heals)
         if (!spell || spell->getState() != SPELL_STATE_PREPARING)
             return;
         SpellInfo const* const info = spell->GetSpellInfo();
-        Unit* const target = spell->m_targets.GetUnitTarget();
+        Unit* const target = botAI->GetUnit(spell->m_targets.GetUnitTargetGUID());
         if (!info || !target || !target->IsInMap(bot) || !HasDirectHeal(info))
             return;
         if (member != bot)
