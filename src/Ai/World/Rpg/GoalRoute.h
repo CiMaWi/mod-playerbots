@@ -264,18 +264,19 @@ inline Take::Facts FactsOf(Snapshot const& bot, Goals::Situation const& situatio
 // caller's when Needs leaves them out: a group size of 1 or less). Never a dungeon, raid or PvP quest or one ended only
 // inside a dungeon. Worth in quests (QuestWorth), work the objectives left by Detail::SecondsOf
 inline void ListEliteOffers(Listing& listing, QuestIndex const& index, Snapshot const& bot, Take::Facts const& facts,
-                            std::span<std::uint32_t const> candidates, bool withLog)
+                            std::span<std::uint32_t const> candidates, bool withLog, std::uint8_t gap)
 {
     EliteQuest::Party const& party = listing.pricing.party;
     if (!party.size)
         return;
-    auto const offer = [&listing, &index, &party](QuestRecord const& quest, QuestSlot const* slot)
+    auto const offer = [&listing, &index, &party, gap](QuestRecord const& quest, QuestSlot const* slot)
     {
         if ((quest.flags & EliteQuest::NEVER_FLAGS) ||
             std::any_of(listing.eliteOffers.begin(), listing.eliteOffers.end(),
                         [&quest](Goals::EliteOffer const& held) { return held.quest == quest.id; }))
             return;
-        std::uint32_t const slots = EliteQuest::MissingSlots(party, EliteQuest::FoeOf(quest), EliteQuest::MAX_PARTY);
+        std::uint32_t const slots =
+            EliteQuest::MissingSlots(party, EliteQuest::FoeOf(quest), EliteQuest::MAX_PARTY, gap);
         if (!slots)
             return;
         float seconds = 0.0f;
@@ -323,7 +324,7 @@ inline void ListNeeds(Listing& listing, QuestIndex const& index, Snapshot const&
     listing.needs = QuestFields::Needs(index, bot.quests, bot.team, listing.pricing, groupSize, listing.notWorked);
     Take::Facts const facts = FactsOf(bot, situation, listing);
     std::vector<std::uint32_t> const candidates = QuestFields::TakeCandidates(index, mapId, x, y, WHOLE_MAP_YARDS);
-    ListEliteOffers(listing, index, bot, facts, candidates, groupSize <= 1);
+    ListEliteOffers(listing, index, bot, facts, candidates, groupSize <= 1, situation.eliteGap);
     std::vector<QuestFields::Need> takes = QuestFields::TakeNeeds(index, facts, mapId, candidates, listing.pricing);
     listing.yellowTakes = static_cast<std::uint32_t>(
         std::count_if(takes.begin(), takes.end(), [&index, &bot](QuestFields::Need const& take)
@@ -367,7 +368,7 @@ inline void ListNeeds(Listing& listing, QuestIndex const& index, Snapshot const&
         }
         std::sort(listing.farTakes.begin(), listing.farTakes.end());
         listing.farTakes.erase(std::unique(listing.farTakes.begin(), listing.farTakes.end()), listing.farTakes.end());
-        ListEliteOffers(listing, index, bot, facts, rest, false);
+        ListEliteOffers(listing, index, bot, facts, rest, false, situation.eliteGap);
         meter.takes += static_cast<std::uint32_t>(rest.size());
     }
     // Questing-3 QT8 (NR.4): a sick bot's route holds only what needs no fight in its safe area, the hand-ins and
@@ -483,6 +484,137 @@ inline Goals::RoutePlan RoutePlanOf(NodeRoute::Plan& plan)
     return result;
 }
 
+// Groups and guilds WS20b (WS.80): where an elite offer's target stands: the graph indexes of the nodes on `mapId`
+// that hold a worked objective of the quest the slot has left (every worked one for a quest not in the log), as the
+// route finds a need's nodes (NodeRoute::NodesOfNeed over the objective's sources, else its places), ascending
+inline std::vector<std::uint32_t> EliteNodes(TravelGraph const& graph, NodeTargets const& targets,
+                                             QuestIndex const& index, QuestRecord const& quest, QuestSlot const* slot,
+                                             std::uint8_t team, std::uint32_t mapId)
+{
+    std::vector<std::uint32_t> found;
+    for (std::uint32_t at = 0; at < QuestExec::ObjectiveCount(quest); ++at)
+    {
+        if (!QuestFields::Detail::Worked(quest, at))
+            continue;
+        QuestObjective const& objective = QuestExec::ObjectiveAt(quest, at);
+        if (slot && !QuestFields::Detail::LeftOf(objective, *slot))
+            continue;
+        QuestFields::Need need;
+        need.quest = quest.id;
+        need.objective = at;
+        need.kind = QuestFields::Detail::KindOf(QuestExec::WorkOf(objective, team));
+        need.sources = QuestFields::Detail::SourcesOf(index, quest, at, need.kind);
+        need.places = QuestFields::Detail::PlacesOf(objective, team);
+        need.wide = need.kind == QuestFields::NeedKind::Loot && need.sources.size() > QuestFields::WIDE_SOURCES;
+        need.left = 1;
+        for (std::uint32_t const id : NodeRoute::NodesOfNeed(targets, need).nodes)
+        {
+            std::uint32_t const node = graph.IndexOfId(id);
+            if (node != TravelGraph::NO_NODE && graph.GetNode(node).mapId == mapId)
+                found.push_back(node);
+        }
+    }
+    std::sort(found.begin(), found.end());
+    found.erase(std::unique(found.begin(), found.end()), found.end());
+    return found;
+}
+
+// The near route's reach for a build's elite offers (WS.80): each offer's target nodes on the route's map
+// (EliteNodes) and the seconds the build's first search, from the route's point, prices them at. The search is the
+// near route's own: a node is within reach when that search reaches it within the ask's bound (NodeRoute::NearNode)
+struct EliteReach
+{
+    std::vector<std::vector<std::uint32_t>> nodes;  // by offer: graph indexes
+    std::vector<std::vector<float>> seconds;        // by offer and node: the first search's; empty: none was made
+};
+
+// The reach of `offers` for a route on `mapId`: each offer's quest read from the first bot whose log holds it
+inline EliteReach EliteReachOf(TravelGraph const& graph, NodeTargets const& targets, QuestIndex const& index,
+                               std::span<Goals::EliteOffer const> offers, std::span<Snapshot const* const> bots,
+                               std::uint32_t mapId)
+{
+    EliteReach reach;
+    for (Goals::EliteOffer const& offer : offers)
+    {
+        QuestRecord const* quest = index.Find(offer.quest);
+        QuestSlot const* slot = nullptr;
+        for (Snapshot const* bot : bots)
+            for (QuestSlot const& held : bot->quests)
+                if (!slot && held.quest == offer.quest)
+                    slot = &held;
+        reach.nodes.push_back(quest && !bots.empty()
+                                  ? EliteNodes(graph, targets, index, *quest, slot, bots.front()->team, mapId)
+                                  : std::vector<std::uint32_t>{});
+    }
+    return reach;
+}
+
+// The route's search, which also keeps the first answer's seconds at the reach's nodes (the build's first step
+// searches from the route's point: NodeRoute::Build, Detail::Look); a failed first search keeps none. Logic cost LG18:
+// a first search asked for some nodes (the wide one, which ends once its listed nodes are settled) is asked for the
+// reach's nodes too, so their seconds are the whole search's; a search asked for every node, and every search after
+// the first, goes on as asked. A node left unsettled all the same reads UNREACHED: no offer stands there
+inline NodeRoute::Search ReachingSearch(NodeRoute::Search const& search, EliteReach& reach)
+{
+    return [search, &reach](Place const& from, float boundSeconds, std::span<std::uint32_t const> wanted)
+    {
+        if (!reach.seconds.empty())
+            return search(from, boundSeconds, wanted);
+        std::vector<std::uint32_t> asked;
+        if (!wanted.empty())
+        {
+            asked.assign(wanted.begin(), wanted.end());
+            for (std::vector<std::uint32_t> const& nodes : reach.nodes)
+                asked.insert(asked.end(), nodes.begin(), nodes.end());
+        }
+        TravelRoute::NodeCosts costs =
+            search(from, boundSeconds, asked.empty() ? wanted : std::span<std::uint32_t const>(asked));
+        if (costs.failure == TravelRoute::Failure::None)
+            for (std::vector<std::uint32_t> const& nodes : reach.nodes)
+            {
+                std::vector<float>& seconds = reach.seconds.emplace_back();
+                for (std::uint32_t const at : nodes)
+                {
+                    float const priced = at < costs.seconds.size() ? costs.seconds[at] : TravelRoute::UNREACHED;
+                    seconds.push_back(TravelRoute::Searched(priced) ? priced : TravelRoute::UNREACHED);
+                }
+            }
+        return costs;
+    };
+}
+
+// WS.80: an elite offer stays only when a node of its target is within the near route's reach on `mapId` (seconds
+// within `boundSeconds`), and stands at the nearest by those seconds (the lower node id at a tie), the way there its
+// walk; with no first search none stays
+inline void PlaceEliteOffers(std::vector<Goals::EliteOffer>& offers, EliteReach const& reach, TravelGraph const& graph,
+                             std::uint32_t mapId, float boundSeconds)
+{
+    std::vector<Goals::EliteOffer> kept;
+    for (std::size_t i = 0; i < offers.size() && i < reach.seconds.size(); ++i)
+    {
+        std::optional<std::size_t> best;
+        for (std::size_t j = 0; j < reach.nodes[i].size(); ++j)
+        {
+            float const seconds = reach.seconds[i][j];
+            if (!(seconds <= boundSeconds))
+                continue;
+            if (best && (seconds > reach.seconds[i][*best] ||
+                         (seconds == reach.seconds[i][*best] &&
+                          graph.GetNode(reach.nodes[i][j]).id >= graph.GetNode(reach.nodes[i][*best]).id)))
+                continue;
+            best = j;
+        }
+        if (!best)
+            continue;
+        TravelGraphNode const& node = graph.GetNode(reach.nodes[i][*best]);
+        Goals::EliteOffer offer = offers[i];
+        offer.place = Place{mapId, node.x, node.y, node.z};
+        offer.walkMinutes = reach.seconds[i][*best] / QuestFields::SECONDS_PER_MINUTE;
+        kept.push_back(offer);
+    }
+    offers = std::move(kept);
+}
+
 // Questing-2 QS24c: the route of the bot on its map over the travel graph's nodes (NodeRoute::Build; decisions QS.16,
 // QS.17). The needs are the log's open objectives and ready quests and the takes the take rules allow the bot of every
 // quest given on its map (no radius: a node beyond each step's bound is no stop of the route). Questing-3 QT2 (QT.31,
@@ -525,6 +657,11 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
     NodeRoute::Ask ask = AskOf(bot, context, situation, depth, listing, parts, meter);
     ListNeeds(listing, index, bot, situation, bot.groupSize, ask.mapId, ask.x, ask.y, ask.farPlaces, *meter);
     ask.farTakes = listing.farTakes;
+    // Groups and guilds WS20b (WS.80): the elite offers' reach, read from the build's own first search
+    std::array<Snapshot const*, 1> const reachBots{&bot};
+    EliteReach reach = EliteReachOf(graph, targets, index, listing.eliteOffers, reachBots, ask.mapId);
+    NodeRoute::Search const reaching =
+        listing.eliteOffers.empty() ? NodeRoute::Search{} : ReachingSearch(search, reach);
     // Planner-2 PT4 (PT.1): the far move the goal model picks (Goals::BestFarRoute over the moves PriceMoves prices),
     // whose route takes the hand-ins that pay before its trip (NodeRoute::Detail::FarHandIns). The moves priced here
     // are the plan's, so no move is priced twice
@@ -561,7 +698,8 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
         needsMicros = static_cast<std::uint64_t>(std::max<long long>(
             std::chrono::duration_cast<std::chrono::microseconds>(Meter::Clock::now() - *begun).count(), 0));
 
-    NodeRoute::Plan plan = NodeRoute::Build(graph, targets, index, listing.needs, ask, search);
+    NodeRoute::Plan plan = NodeRoute::Build(graph, targets, index, listing.needs, ask, reaching ? reaching : search);
+    PlaceEliteOffers(listing.eliteOffers, reach, graph, ask.mapId, ask.boundMinutes * QuestFields::SECONDS_PER_MINUTE);
     meter->compared = asked;
     result = RoutePlanOf(plan);
     if (compared.routes.size() > 1)

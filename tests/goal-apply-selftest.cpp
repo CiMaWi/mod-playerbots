@@ -973,9 +973,10 @@ void DangerEntries()
     // The judgement's writes as Judge makes them (Planner::NoteDangerJudged): NoteDanger only when NoteLeft changed
     BotGoals judged;
     std::uint32_t writes = 0;
+    EliteQuest::Party const weakest{};  // a side that holds nothing: every fight left is one the route refuses
     auto const judge = [&](std::uint32_t strength, std::uint8_t level, std::uint32_t at)
     {
-        if (X::NoteLeft(run, strength, level) && NoteDanger(judged, run.left, at))
+        if (X::NoteLeft(run, strength, level, weakest) && NoteDanger(judged, run.left, at))
             ++writes;
     };
     judge(3000, 10, 100);
@@ -1039,12 +1040,95 @@ void DangerEntries()
     NoteDanger(goals, {a.node, 2000, 10}, 0xFFFFFF00u);
     bool const wraps = LapseDanger(goals, 10, 0x100, BLOCK_MS).empty() &&
                        RememberedNodes(goals, LOG1, 0x100, BLOCK_MS).danger.size() == 1;
+    std::vector<DangerNode> evicted;
     for (std::uint32_t i = 1; i <= MAX_DANGER + 2; ++i)
-        NoteDanger(goals, {1000 + i, 2000, 10}, AT + i);
+        if (std::optional<DangerNode> const out = NoteDanger(goals, {1000 + i, 2000, 10}, AT + i).evicted)
+            evicted.push_back(*out);
     bool const bounded = goals.danger.size() == MAX_DANGER && goals.danger.front().entry.node == 1003;
+    // Groups-guilds WS20e (WS.83): each entry pushed out of the MAX_DANGER is named for its `danger_clear evicted`
+    // row, the oldest first; a node's entry written anew pushes none out
+    bool const named = evicted == std::vector<DangerNode>{{a.node, 2000, 10}, {1001, 2000, 10}, {1002, 2000, 10}};
+    bool const anew = !NoteDanger(goals, {1005, 2500, 10}, AT + 20).evicted && goals.danger.size() == MAX_DANGER;
     Release(goals);
     Check(none && byLevel && byTime && wraps && bounded && goals.danger.empty(),
           "danger: a level-up and the block time clear an entry, across the clock's wrap; bounded; a release forgets");
+    Check(named && anew,
+          "danger: an entry pushed out of the list of 8 is named for its evicted row; one written anew pushes none "
+          "out (mutant: NoteDanger erases with no name)");
+}
+
+// Groups-guilds WS20e (WS.83): one predicate for the danger entry's write and the route's read (NodeRoute::Refuses).
+// An entry is written only for a fight the route refuses for the bot unhurt and not careful, at the judgement's level,
+// and the bot's route reads it unheld at any health; a fight left hurt (or careful) that the bot holds unhurt writes
+// no entry, and its order's danger end shuts no node; an order with no judgement at its place shuts its node as before
+void DangerPredicate()
+{
+    namespace X = Planner::QuestFieldExec;
+    constexpr std::uint8_t LEVEL = 10;
+    constexpr std::uint32_t BLOCK_MS = 10 * 60 * 1000;
+    constexpr std::uint64_t LOG = 12;
+    constexpr std::uint32_t AT = 5000;
+    auto const side = [](std::uint8_t healthPct)
+    {
+        std::array<EliteQuest::Fighter, 1> const self{EliteQuest::Fighter{0, healthPct, LEVEL}};
+        return EliteQuest::FightStrength(self);
+    };
+    EliteQuest::Party const unhurt = side(100);
+    QuestOrder const a = OrderAt(0, 0, QuestOrderWord::Field, {{1, 0, 3}});
+
+    // The write and the read agree over fights around the bot's own strength
+    std::int32_t const ours = static_cast<std::int32_t>(unhurt.Ours());
+    std::vector<std::uint32_t> fights;
+    for (std::int32_t step = -32; step <= 32; ++step)
+        fights.push_back(static_cast<std::uint32_t>(ours + step * ours / 64));
+    for (std::int32_t const near : {ours - 1, ours, ours + 1})
+        fights.push_back(static_cast<std::uint32_t>(near));
+    std::size_t agree = 0;
+    std::size_t written = 0;
+    bool hurtRead = true;
+    for (std::uint32_t const fight : fights)
+    {
+        QuestOrderRun run;
+        run.order = a;
+        bool const wrote = X::NoteLeft(run, fight, LEVEL, unhurt);
+        std::vector<DangerNode> const entries = {{a.node, fight, LEVEL}};
+        agree += wrote == NodeRoute::Unheld(entries, unhurt, a.node) && (!wrote || run.left == entries.front());
+        written += wrote;
+        for (std::uint8_t const health : {std::uint8_t{70}, std::uint8_t{30}, std::uint8_t{5}})
+            hurtRead = hurtRead && (!wrote || NodeRoute::Unheld(entries, side(health), a.node));
+    }
+    std::string const agreed =
+        "danger predicate: a fight left writes an entry exactly when the route refuses it for "
+        "the bot unhurt (" +
+        std::to_string(agree) + " of " + std::to_string(fights.size()) +
+        "), and the bot's route at that level reads it unheld at any health (mutant: NoteLeft "
+        "without the unhurt side)";
+    Check(agree == fights.size() && written > 0 && written < fights.size() && hurtRead, agreed.c_str());
+
+    // A fight the bot left at 30 % health (the hurt side does not hold it) that it holds unhurt
+    std::uint32_t const between = (side(30).Ours() + unhurt.Ours()) / 2;
+    bool const fixture = side(30).Ours() < unhurt.Ours() && NodeRoute::Refuses(side(30), {a.node, between, LEVEL}) &&
+                         !NodeRoute::Refuses(unhurt, {a.node, between, LEVEL});
+    QuestOrderRun hurt;
+    hurt.order = a;
+    bool const noEntry = !X::NoteLeft(hurt, between, LEVEL, unhurt) && !hurt.left.strength && hurt.judged;
+    auto const endInDanger = [&](bool judged, SpotEnd end)
+    {
+        BotGoals goals;
+        TakePlan(goals, RouteOf({a}), 1000);
+        NextOrder(goals, [](QuestOrderNeed const&) { return true; }, NodeMemory{});
+        EndRouteOrder(goals, a, QuestOrderEnd::Danger, LOG, AT, BLOCK_MS, true, RemembersNode(end, false, judged));
+        return RememberedNodes(goals, LOG, AT + 1, BLOCK_MS).shut;
+    };
+    std::vector<std::uint32_t> const shutA = {a.node};
+    bool const unshut =
+        endInDanger(hurt.judged, SpotEnd::Danger).empty() && endInDanger(hurt.judged, SpotEnd::SameDanger).empty();
+    bool const unjudgedShut =
+        endInDanger(false, SpotEnd::Danger) == shutA && endInDanger(false, SpotEnd::SameDanger) == shutA;
+    Check(fixture && noEntry && unshut && unjudgedShut,
+          "danger predicate: a fight left hurt that the bot holds unhurt writes no entry and its danger end shuts no "
+          "node; a danger end with no judgement at its place shuts it as before (mutants: NoteLeft without the "
+          "unhurt side, RemembersNode without the judgement)");
 }
 
 // Questing-4 QU36 (QuestAside.h): a quest whose every listed node the bot saw empty in one round, or that the stall
@@ -1769,6 +1853,20 @@ void RouteSwitch()
         Check(leftAfter && partyResumes,
               "hold: a held order at a node the bot's danger entry marks is not given again after an interlude; "
               "one marked for the party is (mutant: the resume without the danger check)");
+        // Groups-guilds WS20e (WS.83): nor is the far arrival's order (QT5a, awaits); marked for the party it is
+        BotGoals farMarked;
+        farMarked.route.awaits = true;
+        farMarked.route.running = a;
+        NoteDanger(farMarked, {a.node, 2000, 10}, 2500);
+        bool const farLeft = NextOrder(farMarked, anyOpen, none).step != RouteStep::Order && !farMarked.route.running;
+        BotGoals farParty;
+        farParty.route.awaits = true;
+        farParty.route.running = partyA;
+        NoteDanger(farParty, {a.node, 2000, 10}, 2500);
+        bool const farPartyGoes = sameAs(NextOrder(farParty, anyOpen, none), partyA);
+        Check(farLeft && farPartyGoes,
+              "hold: the far arrival's order at a node the bot's danger entry marks is not given again; one marked "
+              "for the party is (mutant: the awaits branch without the danger check)");
 
         // Questing-3 QT13: one plan taken writes at most one goal row, and it names the slot's goal. The route's row
         // for a replaced order is due only where the plan's switch left the route goal in the slot; a kept order
@@ -2787,6 +2885,17 @@ void MemberFarStop()
               "far stop: the group's far stop on another map is given, not passed over (mutant: the map filter)");
     }
     {
+        // WS20f2 (WS.84): an off-map member's share is the trip to its group's stop, a far order that expects no need
+        QuestOrder trip = OrderAt(3, 3, Word::Field, {}, 1);
+        trip.stop = QuestStopKind::Far;
+        QuestOrder spent = OrderAt(5, 5, Word::Field, {}, 0);  // a near order with no need is still passed over
+        BotGoals goals;
+        TakePlan(goals, RouteOf({spent, trip}), 1000);
+        RouteNext const next = NextOrderOnMap(goals, anyOpen, none, 0);
+        Check(next.step == RouteStep::Order && next.order && next.order->node == trip.node,
+              "far stop: an off-map member's trip with no need is its order (mutant: passed over as done)");
+    }
+    {
         BotGoals goals;
         goals.run.running = true;
         FarStopNext const first = NextFarStop(goals, far, false);
@@ -3012,6 +3121,73 @@ void KindEnds()
           "counts the work at the place (mutant: a flight counts toward a stall)");
 }
 
+// Groups-guilds WS20a (WS.78, WS.72), invariant 4: what a fresh plan may do to the running status, over every status,
+// aboard a transport or not, a target in hand or not and an offer's Join leading the plan or not. The statuses a switch
+// broke before break as before; a trip and an errand's walk break for a leading Join, but not aboard a transport or
+// with the errand's vendor or trainer in hand, where the Join waits and is declined target; a Join that does not lead
+// is declined outranked; a status that never breaks declines a leading Join busy
+void JoinEndsTrip()
+{
+    using namespace StatusEnd;
+    auto const before = [](std::uint32_t status)  // PlannerService's Preemptible before WS20a
+    {
+        return status == STATUS_DO_QUEST || status == STATUS_GO_GRIND || status == STATUS_GO_CAMP ||
+               status == STATUS_DO_GATHER || status == STATUS_REST || status == STATUS_WANDER_NPC ||
+               status == STATUS_WANDER_RANDOM || status == STATUS_DO_FISH;
+    };
+    constexpr std::uint32_t ASKER = 42;
+    Goals::Option join;
+    join.kind = Goals::GoalKind::Join;
+    join.target = ASKER;
+    join.reason = "offer";
+    Goals::Option route;
+    route.kind = Goals::GoalKind::Quest;
+    route.targetType = Goals::TargetType::Route;
+    Goals::OfferAnswer taken;
+    taken.asker = ASKER;
+    Goals::Ranked leads;
+    leads.ok = true;
+    leads.options = {join, route};
+    leads.offerAnswers = {taken};
+    Goals::Ranked behind = leads;
+    behind.options = {route, join};
+    Goals::Ranked own = leads;  // the purpose's own Join to its meeting place; the offer of its asker declined
+    own.offerAnswers.front().reason = "purpose";
+    Check(Goals::OfferJoinLeads(leads) && !Goals::OfferJoinLeads(behind) && !Goals::OfferJoinLeads(own) &&
+              !Goals::OfferJoinLeads(Goals::Ranked{}),
+          "WS20a: an offer's Join leads only first and with its offer taken");
+
+    int cells = 0;
+    std::string wrong;
+    for (std::uint32_t status = 0; status <= STATUS_COUNT; ++status)
+        for (bool const aboard : {false, true})
+            for (bool const inHand : {false, true})
+                for (bool const led : {false, true})
+                {
+                    Goals::Ranked const& ranked = led ? leads : behind;
+                    StatusYield const yield = YieldAtPlan({status, Goals::OfferJoinLeads(ranked), aboard, inHand});
+                    bool const trip = status == STATUS_TRAVEL || status == STATUS_ERRANDS;
+                    StatusYield expected = StatusYield::Keeps;
+                    if (before(status))
+                        expected = StatusYield::Breaks;
+                    else if (trip && led)
+                        expected = aboard || inHand ? StatusYield::KeepsTarget : StatusYield::Breaks;
+                    std::string const word = Goals::UntakenWord(ranked, ASKER, yield == StatusYield::KeepsTarget);
+                    char const* const expectedWord =
+                        !led ? "outranked" : (expected == StatusYield::KeepsTarget ? "target" : "busy");
+                    ++cells;
+                    if (yield != expected || word != expectedWord)
+                        wrong += std::to_string(status) + (aboard ? "a" : "") + (inHand ? "t" : "") + (led ? "l" : "") +
+                                 ":" + std::to_string(static_cast<int>(yield)) + word + " ";
+                }
+    Check(cells == 2 * 2 * 2 * (STATUS_COUNT + 1) && wrong.empty(),
+          "WS20a: every status keeps or breaks as before for a plan without a leading Join; a trip and an errand's "
+          "walk break for one, but aboard or with the target in hand wait and decline target; not leading, outranked "
+          "(mutant: a trip never breaks)");
+    if (!wrong.empty())
+        std::printf("  yield wrong: %s\n", wrong.c_str());
+}
+
 // Groups-guilds WS17b (WS.48), invariant 4: a questing group's share replaces a running order at another node than its
 // first stop when it is taken, unless the executor holds a target, and then at that target's end (TargetEnded); an
 // order at the share's first node goes on. A plan that is no share keeps the rule of before, case by case
@@ -3060,6 +3236,25 @@ void ShareRefresh()
           "share (WS17b): a lone plan keeps the order to its end; a share replaces it at once, or at its target's end "
           "when the executor holds one; an order at the share's first node goes on (mutants: no mark read, the target "
           "ignored, TargetEnded a no-op)");
+
+    // Groups and guilds WS20f2 (WS.84): a running trip to the group's stop (a far order at node N, no need) is kept by
+    // a newer share whose first stop past a service stop in front is at N, the share's order there after the arrival
+    // (next 0); a share whose first stop is at another node replaces it
+    QuestOrder trip = OrderAt(3, 3, Word::Way, {});
+    trip.stop = QuestStopKind::Far;
+    QuestOrder const atStop = OrderAt(3, 3, Word::Field, {{1, 0, 2}});
+    QuestOrder service = OrderAt(1, 1, Word::Way, {});
+    service.stop = QuestStopKind::Service;
+    QuestOrder const another = OrderAt(4, 4, Word::Field, {{1, 0, 2}});
+    BotGoals const tripHeld = take(trip, {service, atStop}, share);
+    BotGoals const tripMoved = take(trip, {another}, share);
+    bool const tripKept = tripHeld.route.running && tripHeld.route.running->stop == QuestStopKind::Far &&
+                          tripHeld.route.held && !OrderReplaced(tripHeld) && !tripHeld.route.toTargetEnd &&
+                          tripHeld.route.next == 0;
+    bool const tripReplaced = tripMoved.route.running && OrderReplaced(tripMoved) && !tripMoved.route.held;
+    Check(tripKept && tripReplaced,
+          "share (WS20f2): a trip to the group's stop is kept by a newer share that names that stop, its order there "
+          "after the arrival, and replaced by one that names another (mutants: tripKept never, tripKept at any node)");
 
     // The search: random running orders and fresh routes of three nodes and two words, random breaking moments, marks
     // and targets in hand
@@ -3231,7 +3426,17 @@ void QuestingMember()
     Check(shared(QuestStopKind::Service, 0.0f) && shared(QuestStopKind::Service, 500.0f),
           "questing member: a share that starts at the service stop is kept, also with nothing to earn");
     Check(shared(QuestStopKind::Far, 500.0f), "questing member: the group's far stop passes as its near share");
-    Check(!shared(QuestStopKind::Quest, 0.0f), "questing member: a quest share that earns nothing is no option");
+    // WS20f (WS.84) invariant 4: a share with help orders only earns the member nothing and stays its route option,
+    // worth nothing; a lone bot's route that earns nothing is still no option (invariant 7)
+    Check(shared(QuestStopKind::Quest, 0.0f),
+          "questing member: a quest share that earns nothing (help orders only) stays its route option");
+    {
+        Snapshot const lone = H::Bot(10, 300);
+        Situation situation = H::Base();
+        RoutePlan route = H::SampleRoute(lone, 0.0f);
+        situation.route = &route;
+        Check(!near(H::Rank(lone, situation)), "a lone bot's route that earns nothing is no option");
+    }
 
     // A sick member keeps the sick gate's options, not the group's drop
     Snapshot sick = member;
@@ -3260,6 +3465,7 @@ int main()
     RouteSwitch();
     HeldAsk();
     ShareRefresh();
+    JoinEndsTrip();
     OrderToItsEnd();
     FarRoute();
     MemberFarStop();
@@ -3267,6 +3473,7 @@ int main()
     SeenEmpty();
     DangerMemory();
     DangerEntries();
+    DangerPredicate();
     SetAside();
     RouteInPlace();
     GrindRules();
@@ -5432,7 +5639,7 @@ int main()
                 for (QuestOrderNeed const& need : order.expected)
                     newAside = QuestAside::NoteDangerEnd(goals.aside, need.quest, 5, 0).has_value() || newAside;
             if (FailRouteOrder(goals, order, outcome, StatusEnd::Word(outcome), LOG, NOW, BLOCK,
-                               RemembersNode(end, newAside)))
+                               RemembersNode(end, newAside, false)))
                 rows.push_back(*std::exchange(goals.stallRow, std::nullopt));
             if (route && CountsInPlace(end) && EndInPlace(goals, ended, LOG, NOW, BLOCK))
                 rows.push_back(*std::exchange(goals.stallRow, std::nullopt));

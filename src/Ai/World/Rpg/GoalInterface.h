@@ -1062,11 +1062,22 @@ inline void RefreshRoute(RouteGoal& goal, Goals::RoutePlan const* fresh, OrderAt
     goal.next = same ? 1 : 0;
     bool const elsewhere = at.share && goal.running && fresh && !fresh->orders.empty() && !same &&
                            !(goal.running->node && goal.running->node == fresh->orders.front().node);
+    // Groups and guilds WS20f2 (WS.84): a running trip to the group's stop (a far stop's order) goes on when the newer
+    // share names the same stop (its first stop past a service stop in front); the share's order there comes after
+    // the arrival (next 0)
+    bool tripKept = false;
+    if (goal.running && !same && fresh && goal.running->stop == QuestStopKind::Far && goal.running->node)
+    {
+        auto const stop = std::find_if(fresh->orders.begin(), fresh->orders.end(),
+                                       [](QuestOrder const& order) { return order.stop != QuestStopKind::Service; });
+        tripKept = stop != fresh->orders.end() && stop->node == goal.running->node;
+    }
     goal.replaced =
         goal.running.has_value() && !same &&
-        (at.Breaks() || provisional || !QuestInRoute(fresh, *goal.running) || (elsewhere && !at.targetInHand));
+        (at.Breaks() ||
+         (!tripKept && (provisional || !QuestInRoute(fresh, *goal.running) || (elsewhere && !at.targetInHand))));
     goal.held = goal.running.has_value() && !same && !goal.replaced;
-    goal.toTargetEnd = goal.held && elsewhere;
+    goal.toTargetEnd = goal.held && elsewhere && !tripKept;
     goal.heldAt = 0;
     if (goal.held)
         for (std::size_t index = 0; index < fresh->orders.size() && !goal.heldAt; ++index)
@@ -1488,16 +1499,29 @@ inline bool HasDanger(BotGoals const& goals, std::uint32_t node)
 // left is `entry.strength` judged at `entry.level` (QuestOrderRun::left), written at the judgement (WS16d-3,
 // Planner::NoteDangerJudged). The node's entry is this one, written now: the newest judgement replaces an older one. Of
 // more than MAX_DANGER nodes the oldest goes. No change of the log lifts it: the place is as dangerous for any log (the
-// coordinator's default, D4b). True: written
-inline bool NoteDanger(BotGoals& goals, DangerNode const& entry, std::uint32_t nowMs)
+// coordinator's default, D4b). WS20e (WS.83): the answer names the entry pushed out (`danger_clear evicted`)
+struct DangerWritten
 {
+    bool written{false};
+    std::optional<DangerNode> evicted;
+
+    explicit operator bool() const { return written; }
+};
+
+inline DangerWritten NoteDanger(BotGoals& goals, DangerNode const& entry, std::uint32_t nowMs)
+{
+    DangerWritten written;
     if (!entry.node || !entry.strength)
-        return false;
+        return written;
     std::erase_if(goals.danger, [&entry](DangerSeen const& seen) { return seen.entry.node == entry.node; });
     if (goals.danger.size() >= MAX_DANGER)
+    {
+        written.evicted = goals.danger.front().entry;
         goals.danger.erase(goals.danger.begin());
+    }
     goals.danger.push_back({entry, nowMs});
-    return true;
+    written.written = true;
+    return written;
 }
 
 // Groups-guilds WS16d-1 (WS.40): a fight `taken` alone at its node succeeded (a credit at the place): the node's entry
@@ -1748,10 +1772,12 @@ inline RouteNext AdvanceRoute(BotGoals& goals, std::function<bool(QuestOrderNeed
             QuestOrder const& order = orders[goal.next++];
             if (goal.next == goal.heldAt)  // questing-4 QU34: the kept order ran there already
                 continue;
-            // Groups-guilds WS18g (WS.65): the group's service stop expects no need and is still the member's order
+            // Groups-guilds WS18g (WS.65): the group's service stop expects no need and is still the member's order;
+            // WS20f2 (WS.84): so is an off-map member's trip to its group's stop (a far order with no need)
             bool const service = order.stop == QuestStopKind::Service;
+            bool const trip = order.stop == QuestStopKind::Far && order.expected.empty();
             if (Remembered(memory, order) ||
-                (!service && std::none_of(order.expected.begin(), order.expected.end(), open)))
+                (!service && !trip && std::none_of(order.expected.begin(), order.expected.end(), open)))
                 continue;
             goal.running = order;
             return {RouteStep::Order, &order};
@@ -1889,9 +1915,13 @@ inline SpotEnd SpotEndOf(BotGoals& goals, OrderFail cause, bool refusedHere, Bot
 constexpr bool CountsInPlace(SpotEnd end) { return end == SpotEnd::Counted; }
 
 // Whether the end remembers its order's node (EndRouteOrder, FailRouteOrder); `newAside`: the same danger set one
-// of the order's quests aside now
-constexpr bool RemembersNode(SpotEnd end, bool newAside)
+// of the order's quests aside now. Groups-guilds WS20e (WS.83): `judged`, awareness left a fight at the order's place
+// (QuestOrderRun::judged): a danger end leaves the node to the danger memory, whose entry keeps a side too weak away;
+// a fight the bot holds unhurt wrote none and shuts nothing. Only a danger end with no judgement shuts the node
+constexpr bool RemembersNode(SpotEnd end, bool newAside, bool judged)
 {
+    if (judged && (end == SpotEnd::Danger || end == SpotEnd::SameDanger))
+        return false;
     return end == SpotEnd::Counted || end == SpotEnd::Danger || (end == SpotEnd::SameDanger && !newAside);
 }
 
@@ -1916,6 +1946,9 @@ inline RouteNext NextOrder(BotGoals& goals, std::function<bool(QuestOrderNeed co
     if (goals.route.awaits)  // questing-3 QT5a: the order given at a far arrival, else nothing until the asked plan
     {
         goals.route.replaced = false;
+        // Groups-guilds WS20e (WS.83): nor is the arrival's order given again at a danger entry's node (as below)
+        if (goals.route.running && !goals.route.running->party && HasDanger(goals, goals.route.running->node))
+            goals.route.running.reset();
         if (goals.route.running)
             return {RouteStep::Order, &*goals.route.running};
         goals.planUsed = true;
@@ -2639,6 +2672,63 @@ inline FreshPlan OnFreshPlan(BotGoals const& goals, bool preemptible, bool sickR
     std::vector<Goals::Option> const& options = goals.plan->ranked.options;
     return sickRest && !options.empty() && options.front().kind == Goals::GoalKind::SickWait ? FreshPlan::Adopt
                                                                                              : FreshPlan::Keep;
+}
+
+// Groups-guilds WS20a (WS.78, WS.72): what a fresh plan may do to the running status (OnFreshPlan's `preemptible`). A
+// quest order, a walk to a grind or a camp, a gather circuit, a rest, a wander and a fishing trip break for any switch;
+// a trip and an errand's walk only for an offer's Join that leads the plan (Goals::OfferJoinLeads), and not while the
+// bot is aboard a ship, zeppelin or tram or holds the errand's vendor or trainer: the Join waits, declined `target`
+// (Goals::UntakenWord). Idle (the idle step applies the plan), a flight master's trip, outdoor PvP and a join under
+// way keep their status. A quest order's target in hand is ReplanDecision's (WS19b)
+enum class StatusYield : std::uint8_t
+{
+    Breaks,
+    Keeps,
+    KeepsTarget
+};
+
+struct StatusAtPlan
+{
+    std::uint32_t status{StatusEnd::STATUS_IDLE};
+    bool joinLeads{false};
+    bool aboard{false};        // on a transport
+    bool targetInHand{false};  // the errand's vendor or trainer
+};
+
+enum class StatusBreak : std::uint8_t
+{
+    Never,
+    Any,
+    Join  // a leading offer's Join
+};
+
+// One row per status, in StatusEnd's numbers
+constexpr StatusBreak STATUS_BREAKS[] = {
+    StatusBreak::Never,  // idle
+    StatusBreak::Any,    // go grind
+    StatusBreak::Any,    // go camp
+    StatusBreak::Any,    // wander random
+    StatusBreak::Any,    // wander npc
+    StatusBreak::Any,    // do quest
+    StatusBreak::Never,  // travel flight
+    StatusBreak::Any,    // rest
+    StatusBreak::Never,  // outdoor pvp
+    StatusBreak::Any,    // do gather
+    StatusBreak::Join,   // travel
+    StatusBreak::Join,   // errands
+    StatusBreak::Any,    // do fish
+    StatusBreak::Never   // do join
+};
+static_assert(sizeof(STATUS_BREAKS) / sizeof(STATUS_BREAKS[0]) == StatusEnd::STATUS_COUNT, "every status has a row");
+
+inline StatusYield YieldAtPlan(StatusAtPlan const& at)
+{
+    StatusBreak const row = at.status < StatusEnd::STATUS_COUNT ? STATUS_BREAKS[at.status] : StatusBreak::Never;
+    if (row == StatusBreak::Any)
+        return StatusYield::Breaks;
+    if (row == StatusBreak::Never || !at.joinLeads)
+        return StatusYield::Keeps;
+    return at.aboard || at.targetInHand ? StatusYield::KeepsTarget : StatusYield::Breaks;
 }
 
 // The bridge's goal orders (WT18a, BridgeGoals.h). The planner's goal and the bridge's own give way

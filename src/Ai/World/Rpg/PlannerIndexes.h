@@ -921,9 +921,13 @@ struct WhoEntry
     std::uint8_t level{0};
     std::uint8_t classId{0};
     std::uint8_t team{0};  // TeamId: 0 Alliance, 1 Horde
-    // A live purpose held the bot at the refresh (its group's, its leader's as a lone asker, or its own). The purpose
-    // view has its own update, so the bit may be one refresh old: a step that acts on it rechecks the purpose
+    // A live purpose held the bot at the refresh (its group's, its leader's as a lone asker, or its own), with its kind
+    // and state (GroupPurposeRules' numbers; groups-guilds WS20a: a questing group that plays holds nobody against an
+    // offer, AssemblyRules::WhoHeld). The purpose view has its own update, so they may be one refresh old: a step that
+    // acts on them rechecks the purpose
     bool purpose{false};
+    std::uint8_t purposeKind{0};
+    std::uint8_t purposeState{0};
 };
 
 // The online random bots per zone, filled in the crowding pass (no second pass over the players) and published with

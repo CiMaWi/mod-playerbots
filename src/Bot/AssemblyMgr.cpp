@@ -165,22 +165,38 @@ std::string SlotsText(Request const& request)
 }
 
 // Why a taker cannot join the asker's group now (null: it can). Its planner checked the offer some seconds ago on its
-// own map thread; this is the world thread's look at the moment of the join
+// own map thread; this is the world thread's look at the moment of the join. A member of a questing group that plays
+// passes (WS20a2, WS.77: PurposeHolds, as the offer's Candidates): it leaves that group first (LeaveForOffer)
 char const* JoinRefusal(Player const* asker, Player* bot)
 {
     if (!bot || !bot->IsInWorld() || bot->IsBeingTeleported() || !GET_PLAYERBOT_AI(bot))
         return "not in the world";
     if (!bot->IsAlive())
         return "dead";
-    if (bot->GetGroup())
+    std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot);
+    bool const playing = purpose && !PurposeHolds(purpose->kind, purpose->state);
+    if (bot->GetGroup() && (!playing || bot->GetGroup() == asker->GetGroup()))
         return "grouped meanwhile";
-    if (GroupPurposeMgr::Instance().PurposeOf(bot))
+    if (purpose && !playing)
         return "a purpose holds it";
     if (bot->GetMap()->Instanceable() || bot->InBattlegroundQueue())
         return "in an instance or a queue";
     if (bot->GetTeamId() != asker->GetTeamId())
         return "another faction";
     return nullptr;
+}
+
+// Groups-guilds WS20a2 (WS.77): a taker in a questing group that plays leaves it before it joins, here on the world
+// thread (null: it left). The row while it is still a member; the removal at once, so the join can follow in the same
+// pass (a queued disband packet would come later). The core disbands a pair, which ends its purpose (the mate's
+// QuestGroup ended); a larger group loses one member, and the removal's hooks reseat the purpose and the board as at
+// any leave
+char const* LeaveForOffer(Player* bot)
+{
+    Group* group = bot->GetGroup();
+    EventLog::Emit(bot, EventLog::EventType::GroupLeave, "offer", group->GetGUID().GetCounter());
+    group->RemoveMember(bot->GetGUID());
+    return bot->GetGroup() ? "it could not leave its group" : nullptr;
 }
 
 // Why the asker cannot take members now (null: it can): it is in its purpose's group (a questing group's purpose that
@@ -464,14 +480,17 @@ bool AssemblyMgr::MakeOffers(Request& request, uint32 now, Tuning const& tuning)
     PerfMonitorOperation* pmo = sPerfMonitor.start(PERF_MON_TOTAL, "Assembly offers");
     std::shared_ptr<FriendRules::FriendView const> const friends = Friends::View();
     std::shared_ptr<GroupPurposeMgr::View const> const purposes = GroupPurposeMgr::Instance().CurrentView();
-    // The who bit may be a refresh old: a bot without it is checked again on the purpose view now (the world tick runs
-    // between map updates, so its group may be read)
+    // The who entry may be a refresh old: a bot it does not hold is checked again on the purpose view now (the world
+    // tick runs between map updates, so its group may be read). A questing group that plays holds nobody (WS20a)
     auto const held = [&purposes](Planner::WhoEntry const& entry)
     {
-        if (entry.purpose)
+        if (WhoHeld(entry))
             return true;
         Player* bot = ObjectAccessor::FindConnectedPlayer(PlayerGuid(entry.guid));
-        return !bot || GroupPurposeMgr::PurposeIn(*purposes, bot).has_value();
+        if (!bot)
+            return true;
+        std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::PurposeIn(*purposes, bot);
+        return purpose && PurposeHolds(purpose->kind, purpose->state);
     };
     std::vector<Offer> const offers = Candidates(request, *asker, *who, friends->Of(request.asker), held, tuning);
 
@@ -545,8 +564,9 @@ void AssemblyMgr::OnPurposeEnded(uint32 asker, EndReason reason, uint8 step)
     std::optional<Request> const ended = _desk.Finish(asker, reason, step, _memory, Now(), TuningNow());
     if (!ended)
         return;
-    // A dungeon request's end may be remembered: the published blocks follow (dungeons WD5e-ii)
-    if (ended->kind == Kind::Dungeon)
+    // A dungeon or elite request's end may be remembered: the published blocks follow (dungeons WD5e-ii, groups and
+    // guilds WS20b)
+    if (ended->kind == Kind::Dungeon || ended->kind == Kind::EliteQuest)
         _inboxChanged = true;
 
     Emit(*ended, "end", static_cast<uint32>(ended->step), GroupPurposeRules::EndCode(reason, step));
@@ -629,6 +649,27 @@ void AssemblyMgr::Withdraw(uint32 asker)
     }
 
     _offeredBy.erase(it);
+    _inboxChanged = true;
+}
+
+void AssemblyMgr::SetCrew(uint32 asker, uint32 crew)
+{
+    Request* request = _desk.Find(asker);
+    if (!request || request->crew == crew)
+        return;
+    request->crew = crew;
+    auto const it = _offeredBy.find(asker);
+    if (it == _offeredBy.end())
+        return;
+    for (uint32 const bot : it->second)
+    {
+        auto const box = _inbox.find(bot);
+        if (box == _inbox.end())
+            continue;
+        for (OfferNote& note : box->second)
+            if (note.asker == asker)
+                note.crew = crew;
+    }
     _inboxChanged = true;
 }
 
@@ -740,6 +781,9 @@ void AssemblyMgr::Join(uint32 askerGuid, std::vector<uint32> const& taken, uint3
     {
         Player* bot = ObjectAccessor::FindConnectedPlayer(PlayerGuid(guid));
         char const* wrong = cannotLead ? cannotLead : JoinRefusal(asker, bot);
+        // A grouped bot that passed plays in a questing group: it leaves it first (WS20a2)
+        if (!wrong && bot->GetGroup())
+            wrong = LeaveForOffer(bot);
         // The group is made with the first taker that can join: no master, no summon, no invitation
         if (!wrong && !group)
         {
@@ -983,6 +1027,8 @@ void AssemblyMgr::PublishInbox()
     inbox->sequence = ++_inboxSequence;
     _memory.ForEach(Kind::Dungeon, Now(), [&inbox](uint32 asker, uint32 target, uint32 until)
                     { inbox->dungeonBlocks.emplace((static_cast<uint64>(asker) << 32) | target, until); });
+    _memory.ForEach(Kind::EliteQuest, Now(), [&inbox](uint32 asker, uint32 quest, uint32 until)
+                    { inbox->eliteBlocks[asker].emplace_back(quest, until); });
     inboxSlot.Publish(std::move(inbox));
     _generation.fetch_add(1, std::memory_order_release);
     _inboxChanged = false;

@@ -434,9 +434,21 @@ inline Start Begin(Request& request, FailedMemory const& memory, uint32_t now, T
     return Start::Ok;
 }
 
+// Groups-guilds WS20a (WS.77): whether a live purpose holds its members against an offer. Every purpose does but a
+// questing group that plays (Questing at Ready): its member is offered a seat like a lone bot, and its take leaves the
+// group. A questing group that asks for itself (its purpose reopened as an elite request, not at Ready) holds them
+inline bool PurposeHolds(Kind kind, State state) { return kind != Kind::Questing || state != State::Ready; }
+
+// The who entry's part of `held`: its purpose at the refresh, if that holds the bot
+inline bool WhoHeld(Planner::WhoEntry const& entry)
+{
+    return entry.purpose && PurposeHolds(static_cast<Kind>(entry.purposeKind), static_cast<State>(entry.purposeState));
+}
+
 // The bots the current step may offer to: the asker's side, offerable, not held by a purpose, and fitting an open
-// slot by class (ClassRoles) and level. `held(WhoEntry const&)` is the who entry's purpose bit or the caller's fresher
-// check. Guild and earshot read the whole snapshot, once per step start
+// slot by class (ClassRoles) and level. `held(WhoEntry const&)` is the who entry's hold (WhoHeld) or the caller's
+// fresher check of the purpose's kind and state (PurposeHolds). Guild and earshot read the whole snapshot, once per
+// step start
 template <typename Held>
 std::vector<Offer> Candidates(Request const& request, Planner::WhoEntry const& asker, Planner::WhoSnapshot const& who,
                               FriendList const& friends, Held const& held, Tuning const& tuning)

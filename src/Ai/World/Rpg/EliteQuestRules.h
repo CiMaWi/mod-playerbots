@@ -106,27 +106,42 @@ inline bool HoldsStrength(Party const& party, std::uint32_t strength, std::uint8
     return party.size && AwarenessRules::Takes(party.Ours(), StrengthAt(strength, judgedLevel, party.level));
 }
 
-// The party with `count` newcomers of the band: each another player's base (awareness's table) at the party's level
-// and full health, so each counts whole and keeps the reserve in its own view
-inline Party WithNewcomers(Party party, std::uint32_t count)
+// Groups-guilds WS20b (WS.80): the band an elite request asks, the join rule's level gap below and above `level`
+// (the party's: EliteOffer::level), within 1 and `maxLevel`. Its floor is the level the missing members are counted at
+inline std::uint8_t BandFloor(std::uint8_t level, std::uint8_t gap)
+{
+    return level > gap ? static_cast<std::uint8_t>(level - gap) : std::uint8_t{1};
+}
+inline std::uint8_t BandTop(std::uint8_t level, std::uint8_t gap, std::uint8_t maxLevel)
+{
+    return static_cast<std::uint8_t>(std::clamp<int>(level + gap, std::max<int>(level, 1), std::max<int>(maxLevel, 1)));
+}
+
+// The party with `count` newcomers of the band at its floor (BandFloor of the party's level and `gap`): each another
+// player's base (awareness's table) that far below the party's level and at full health, so each counts whole and
+// keeps the reserve in its own view. A gap of 0 counts them at the party's level
+inline Party WithNewcomers(Party party, std::uint32_t count, std::uint8_t gap)
 {
     if (!count)
         return party;
-    AwarenessRules::Weighed const newcomer = AwarenessRules::Weigh(AwarenessRules::STRENGTH.otherPlayer, 0, 1.0);
+    int const below = static_cast<int>(BandFloor(party.level, gap)) - static_cast<int>(party.level);
+    AwarenessRules::Weighed const newcomer =
+        AwarenessRules::Weigh(AwarenessRules::STRENGTH.otherPlayer, std::min(below, 0), 1.0);
     party.whole += count * newcomer.whole;
     party.drop = std::max(party.drop, newcomer.whole - newcomer.kept);
     party.size = static_cast<std::uint8_t>(party.size + count);
     return party;
 }
 
-// The slots the party lacks against the target (any role, the band): the fewest newcomers with whom it holds, within
-// `cap` members in all; 0 when it holds already, when no party was asked or when even a full party would not hold
-inline std::uint32_t MissingSlots(Party const& party, Foe foe, std::size_t cap)
+// The slots the party lacks against the target (any role, the band): the fewest newcomers at the band's floor with
+// whom it holds (WithNewcomers), within `cap` members in all, so a request filled at its floor still holds (WS.80); 0
+// when it holds already, when no party was asked or when even a full party at the floor would not hold
+inline std::uint32_t MissingSlots(Party const& party, Foe foe, std::size_t cap, std::uint8_t gap)
 {
     if (!party.size || Holds(party, foe))
         return 0;
     for (std::uint32_t count = 1; party.size + count <= cap; ++count)
-        if (Holds(WithNewcomers(party, count), foe))
+        if (Holds(WithNewcomers(party, count, gap), foe))
             return count;
     return 0;
 }
