@@ -149,8 +149,6 @@ constexpr float STOP_JOIN_YARDS = 40.0f;
 // A ready hand-in is a stop of a trip when passing its ender adds no more walk than this, about one stop's visit; one
 // within twice this that the trip does not take is named in its rows (PN5, PN.10)
 constexpr float HAND_IN_DETOUR_MINUTES = 1.0f;
-// A trip opens at most this many detours
-constexpr std::size_t MAX_DETOUR_STOPS = 3;
 // A need that is not due joins a stop the trip makes anyway and never pays a detour
 constexpr float JOIN_WORTH = 1.0f;  // copper
 
@@ -858,8 +856,8 @@ struct TripRequest
 struct Refusal
 {
     ErrandOffer Offer;
-    char const* Reason = "";  // detour_not_worth, detour_cap, too_far, no_stop; place_refused (KeepUnrefusedErrands)
-    float CostCopper = 0.0f;  // the cheapest detour it would need (detour_not_worth, detour_cap)
+    char const* Reason = "";  // detour_not_worth, too_far, no_stop; place_refused (KeepUnrefusedErrands)
+    float CostCopper = 0.0f;  // the cheapest detour it would need (detour_not_worth)
     float WalkMinutes = 0.0f;
     float BackMinutes = 0.0f;  // what the way back to the work adds to WalkMinutes in the cost (CostMinutes)
 };
@@ -1100,8 +1098,9 @@ inline void SellBeforeCraft(std::vector<TripStop>& stops)
 }
 
 // The detour rule: an errand joins a stop already on the trip when one can take it; a new stop opens only when the
-// pending errands it takes are worth more than its detour, the best gain first, until no detour pays or the trip has
-// MAX_DETOUR_STOPS detours. Deterministic: candidates in the order given, strict comparisons.
+// pending errands it takes are worth more than its detour, the best gain first, until no detour pays. A detour is
+// within ERRAND_MAX_WALK_MINUTES; the trip's own length is bounded by nothing else. Deterministic: candidates in the
+// order given, strict comparisons.
 inline TripPlan PlanTrip(TripRequest const& request, std::vector<ServiceStop> const& known,
                          std::vector<ErrandOffer> const& offers)
 {
@@ -1323,12 +1322,8 @@ inline TripPlan PlanTrip(TripRequest const& request, std::vector<ServiceStop> co
     join();
     rideAlong();
     stockJoin();
-    std::size_t detours = 0;
-    // The pending offers of a detour that pays but finds no slot left under the cap, as the last round saw them
-    std::vector<bool> capped;
     for (;;)
     {
-        capped.assign(offers.size(), false);
         bool found = false;
         float bestGain = 0.0f;
         std::size_t bestCandidate = 0;
@@ -1336,22 +1331,11 @@ inline TripPlan PlanTrip(TripRequest const& request, std::vector<ServiceStop> co
         float bestMinutes = 0.0f;
         StockPair bestPair;
         bool const rankPending = rank < offers.size() && !done[rank];
-        auto const consider = [&](std::size_t c, std::size_t index, float minutes, float worth, float cost,
-                                  StockPair const& pair, bool withStock)
+        auto const consider =
+            [&](std::size_t c, std::size_t index, float minutes, float worth, float cost, StockPair const& pair)
         {
             if (!(worth > cost))
                 return;
-            if (detours + (pair.Banker ? 2 : 1) > MAX_DETOUR_STOPS)
-            {
-                for (std::size_t i = 0; i < offers.size(); ++i)
-                {
-                    bool const takes =
-                        i == stock ? withStock : StopTakes(candidates[c], offers[i]) && !(i == mount && rankPending);
-                    if (!done[i] && takes)
-                        capped[i] = true;
-                }
-                return;
-            }
             if (found && !(worth - cost > bestGain))
                 return;
 
@@ -1385,8 +1369,7 @@ inline TripPlan PlanTrip(TripRequest const& request, std::vector<ServiceStop> co
             float const priced = CostMinutes(request, plan.Stops, candidates[c].Place, index, minutes);
             if (takes && inReach)
                 consider(c, index, minutes, worth,
-                         DetourCost(request.Rates, priced, opensTrip(plan.Stops, candidates[c].Place)), StockPair(),
-                         false);
+                         DetourCost(request.Rates, priced, opensTrip(plan.Stops, candidates[c].Place)), StockPair());
             if (!stockPending)
                 continue;
 
@@ -1396,7 +1379,7 @@ inline TripPlan PlanTrip(TripRequest const& request, std::vector<ServiceStop> co
             {
                 StockPair const pair = pairWith(c, index, priced);
                 if (pair.Found && (!pair.Banker || pair.Insert.Minutes <= ERRAND_MAX_WALK_MINUTES))
-                    consider(c, index, minutes, withStock, pair.Cost, pair, true);
+                    consider(c, index, minutes, withStock, pair.Cost, pair);
             }
             // A banker in front of the trip's auction stop
             StockInsert front;
@@ -1404,7 +1387,7 @@ inline TripPlan PlanTrip(TripRequest const& request, std::vector<ServiceStop> co
                 front.Minutes <= ERRAND_MAX_WALK_MINUTES)
                 consider(c, front.Index, front.Minutes, withStock,
                          DetourCost(request.Rates, front.Minutes, opensTrip(plan.Stops, candidates[c].Place)),
-                         StockPair(), true);
+                         StockPair());
         }
         if (!found)
             break;
@@ -1415,7 +1398,6 @@ inline TripPlan PlanTrip(TripRequest const& request, std::vector<ServiceStop> co
         stop.OpensTrip = opensTrip(plan.Stops, stop.Place);
         opened = opened || stop.OpensTrip;
         plan.Stops.insert(plan.Stops.begin() + static_cast<std::ptrdiff_t>(bestIndex), std::move(stop));
-        ++detours;
         if (bestPair.Banker)
         {
             TripStop banker = candidates[bestPair.Insert.Candidate];
@@ -1425,7 +1407,6 @@ inline TripPlan PlanTrip(TripRequest const& request, std::vector<ServiceStop> co
             opened = opened || banker.OpensTrip;
             plan.Stops.insert(plan.Stops.begin() + static_cast<std::ptrdiff_t>(bestPair.Insert.Index),
                               std::move(banker));
-            ++detours;
         }
         join();
         rideAlong();
@@ -1499,9 +1480,8 @@ inline TripPlan PlanTrip(TripRequest const& request, std::vector<ServiceStop> co
             }
             reachable = true;
         }
-        // detour_cap only where the cap alone held a paying detour back
         if (reachable)
-            refusal.Reason = capped[i] || (paired && capped[stock]) ? "detour_cap" : "detour_not_worth";
+            refusal.Reason = "detour_not_worth";
         plan.Refused.push_back(refusal);
     }
     // PN5: the trip as it will be walked. The ordered stop comes first, a stand-in where the errand start adds it

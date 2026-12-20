@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -201,59 +202,6 @@ inline void DetourWorth(std::vector<Check>& checks)
                        HasErrand(richPlan.Stops[0], ErrandKind::LearnFlight) && richPlan.Refused.empty();
     Add(checks, "detour: the same flight node worth more than its detour gets one, before the destination", taken,
         Describe(richPlan));
-}
-
-// Three flight nodes beyond the destination take the trip's three detours; a fourth far off is refused by the cap
-// (detour_cap) when worth more than its cheapest detour, and by its own cost (detour_not_worth) when worth less
-inline void DetourCap(std::vector<Check>& checks)
-{
-    constexpr uint32_t FIRST_FAR = 311;
-    constexpr uint32_t SECOND_FAR = 312;
-    constexpr uint32_t THIRD_FAR = 313;
-    constexpr uint32_t FOURTH_FAR = 314;
-    TripStop destination;
-    destination.Place = At(600.0f, 0.0f);
-    destination.Services = SERVICE_QUEST_ENDER;
-    auto const detourCount = [](TripPlan const& plan)
-    {
-        std::size_t count = 0;
-        for (TripStop const& stop : plan.Stops)
-            count += stop.OnRoute ? 0 : 1;
-        return count;
-    };
-    ErrandSnapshot bot = Bot(10, 0);
-    bot.FlightNodes = {{FIRST_FAR, ENDER, At(900.0f, 0.0f), 5000.0f},
-                       {SECOND_FAR, ENDER, At(900.0f, -300.0f), 5000.0f},
-                       {THIRD_FAR, ENDER, At(900.0f, 300.0f), 5000.0f},
-                       {FOURTH_FAR, ENDER, At(300.0f, 500.0f), 5000.0f}};
-    TripPlan const capped = Plan(bot, Request(bot, {destination}));
-    bool const cap =
-        capped.Refused.size() == 1 && std::string(capped.Refused[0].Reason) == "detour_cap" && detourCount(capped) == 3;
-    Add(checks, "detour cap: a fourth flight node worth above its detour, with three detours taken, is detour_cap", cap,
-        Describe(capped));
-
-    bot.FlightNodes[3].WorthCopper = 50.0f;
-    TripPlan const cheap = Plan(bot, Request(bot, {destination}));
-    bool const notWorth = cheap.Refused.size() == 1 && std::string(cheap.Refused[0].Reason) == "detour_not_worth" &&
-                          detourCount(cheap) == 3;
-    Add(checks,
-        "detour cap: a fourth flight node worth below its detour, with three detours taken, is detour_not_worth",
-        notWorth, Describe(cheap));
-
-    // A mount no trainer on the trip makes buyable is worth more than its detour with every slot free: not the cap
-    ErrandOffer rank;
-    rank.Kind = ErrandKind::Ride;
-    rank.Service = SERVICE_RIDING_TRAINER;
-    rank.WorthCopper = 5000.0f;
-    ErrandOffer mount = rank;
-    mount.Service = SERVICE_MOUNT_VENDOR;
-    TripPlan const gated =
-        PlanTrip(Request(bot), {{MOUNT_VENDOR, At(300.0f, 0.0f), SERVICE_MOUNT_VENDOR}}, {rank, mount});
-    bool const notCap = gated.Stops.empty() && gated.Refused.size() == 2 &&
-                        std::string(gated.Refused[1].Reason) == "detour_not_worth" &&
-                        gated.Refused[1].Offer.WorthCopper > gated.Refused[1].CostCopper;
-    Add(checks, "detour cap: a paying mount waiting for its rank, with detours free, is not detour_cap", notCap,
-        Describe(gated));
 }
 
 // An ordered bag is bought only when the money left after its price covers the visit's reserve: above, at and below
@@ -1426,25 +1374,22 @@ inline void AuctionScenarios(std::vector<Check>& checks)
         bagsOnly && bagsBankPlan.Stops.size() == 2 && bankAt == 0 && auctionAt == 1 && bagsBankPlan.Refused.empty(),
         Describe(bagsOnlyPlan) + "; " + Describe(bagsBankPlan));
 
-    // The banker counts against MAX_DETOUR_STOPS: two flight nodes worth more open two detours, and the pair needing
-    // two more stays out; with one node the pair fills the trip's three
-    ErrandSnapshot capped = banked;
-    capped.BankStockWorth = 20000;
-    capped.FlightNodes = {{HUB_QUEST, ENDER, At(0.0f, 600.0f), 50000.0f},
-                          {FAR_QUEST, ENDER, At(0.0f, -600.0f), 50000.0f}};
+    // The pair is a detour like any other (PW13): two flight nodes worth more open two detours and the banker and
+    // the auctioneer behind them two more
+    ErrandSnapshot pairBot = banked;
+    pairBot.BankStockWorth = 20000;
+    pairBot.FlightNodes = {{HUB_QUEST, ENDER, At(0.0f, 600.0f), 50000.0f},
+                           {FAR_QUEST, ENDER, At(0.0f, -600.0f), 50000.0f}};
     WithServices(
-        capped, {},
+        pairBot, {},
         {{BANKER_ID, At(600.0f, 0.0f), SERVICE_BANKER}, {AUCTIONEER_ID, At(700.0f, 0.0f), SERVICE_AUCTIONEER}});
-    TripPlan const cappedPlan = Plan(capped, Request(capped), TripProviders());
-    ErrandSnapshot oneNode = capped;
-    oneNode.FlightNodes.pop_back();
-    TripPlan const oneNodePlan = Plan(oneNode, Request(oneNode), TripProviders());
-    stockStops(oneNodePlan, bankAt, auctionAt);
-    Add(checks, "NR12b: the banker is a detour of the cap: no fourth stop for the pair, three with one flight node",
-        DetourStops(cappedPlan) == 2 && !PlanHasKind(cappedPlan, ErrandKind::BankWithdraw) &&
-            !PlanHasKind(cappedPlan, ErrandKind::Auction) && DetourStops(oneNodePlan) == 3 && bankAt < auctionAt &&
-            auctionAt < oneNodePlan.Stops.size(),
-        Describe(cappedPlan) + "; " + Describe(oneNodePlan));
+    TripPlan const pairPlan = Plan(pairBot, Request(pairBot), TripProviders());
+    stockStops(pairPlan, bankAt, auctionAt);
+    Add(checks, "NR12b: the banker is a detour like any other: the pair is taken beside two flight nodes",
+        DetourStops(pairPlan) >= 4 && PlanHasKind(pairPlan, ErrandKind::BankWithdraw) &&
+            PlanHasKind(pairPlan, ErrandKind::Auction) && bankAt < auctionAt && auctionAt < pairPlan.Stops.size() &&
+            pairPlan.Refused.empty(),
+        Describe(pairPlan));
 
     // A bank beside an auction house beyond the walk limit is no pair's banker for a plain auctioneer short of it: the
     // auction would join the bank's stop and leave the auctioneer's stop empty (the review's fuzz case)
@@ -1681,6 +1626,127 @@ inline std::string Replay(uint64_t seed, uint32_t iteration, TripPlan const& pla
     return "seed " + std::to_string(seed) + " iteration " + std::to_string(iteration) + ": " + Describe(plan);
 }
 
+// A bot with many paying errands: flight nodes, auction and bank stock, an auctioneer and the random bank and mail
+// needs, so its trips open more than a stop or two (the detour search and the stops-per-trip print)
+inline ErrandSnapshot CrowdedSnapshot(Rng& rng)
+{
+    ErrandSnapshot bot = RandomSnapshot(rng, true, true);
+    bot.Governed = true;
+    for (uint32_t i = rng.Below(7); i > 0; --i)
+        bot.FlightNodes.push_back({FAR_QUEST + 100 + i, ENDER, RandomPlace(rng), rng.Range(300.0f, 15000.0f)});
+    bot.AuctionStockWorth = rng.Chance(50) ? rng.Below(12000) : 0;
+    bot.BankStockWorth = rng.Chance(30) ? rng.Below(20000) : 0;
+    std::vector<ServiceStop> auctioneers;
+    for (uint32_t i = rng.Below(3); i > 0; --i)
+        auctioneers.push_back({AUCTIONEER_ID + i, RandomPlace(rng), SERVICE_AUCTIONEER});
+    MergeServiceStops(bot.Stops, auctioneers);
+    return bot;
+}
+
+inline bool HandInStop(TripStop const& stop)
+{
+    return std::all_of(stop.Errands.begin(), stop.Errands.end(),
+                       [](ErrandOffer const& errand) { return errand.Kind == ErrandKind::TurnIn; });
+}
+
+inline std::string PlanShape(TripPlan const& plan)
+{
+    std::string text = Describe(plan);
+    for (TripStop const& stop : plan.Stops)
+        text += " @" + std::to_string(static_cast<int>(stop.Place.X)) + "," +
+                std::to_string(static_cast<int>(stop.Place.Y));
+    return text;
+}
+
+// 7. Every detour a trip takes is within the walk limit and the trip's detours are worth more than they cost (the
+// banker and its auction stop priced as one pair, hand-in stops by their own bound); the same input plans the same
+// trip. Prints the stops and minutes a trip takes (the walk its detours add) as the trips of the same bots come out
+struct TripStats
+{
+    uint32_t Trips = 0;
+    uint32_t Stops = 0;
+    uint32_t MostStops = 0;
+    float Minutes = 0.0f;
+    float MostMinutes = 0.0f;
+};
+
+inline void DetourSearch(std::vector<Check>& checks, uint64_t seed, uint32_t iterations, TripStats* stats = nullptr)
+{
+    Rng rng(seed ^ 0xD37A11ull);
+    std::string far;
+    std::string unpaid;
+    std::string unstable;
+    uint32_t longTrips = 0;
+    for (uint32_t i = 0; i < iterations; ++i)
+    {
+        ErrandSnapshot bot = CrowdedSnapshot(rng);
+        bot.Completed = {{FAR_QUEST, ENDER, false, RandomPlace(rng)}};
+        TripRequest const request = Request(bot, RandomRoute(rng, bot));
+        TripPlan const plan = Plan(bot, request, TripProviders());
+        if (PlanShape(Plan(bot, request, TripProviders())) != PlanShape(plan) && unstable.empty())
+            unstable = Replay(seed, i, plan);
+
+        uint32_t detours = 0;
+        float minutes = 0.0f;
+        float worth = 0.0f;
+        float cost = 0.0f;
+        for (TripStop const& stop : plan.Stops)
+        {
+            if (stop.OnRoute)
+            {
+                // The banked stock's withdrawal on a stop the trip makes anyway is part of the auction detour's worth
+                for (ErrandOffer const& errand : stop.Errands)
+                    if (errand.Kind == ErrandKind::BankWithdraw && errand.Id == STOCK_WITHDRAW_ID)
+                        worth += errand.WorthCopper;
+                continue;
+            }
+
+            ++detours;
+            minutes += stop.DetourMinutes;
+            if (!(stop.DetourMinutes <= ERRAND_MAX_WALK_MINUTES) && far.empty())
+                far = Replay(seed, i, plan);
+            if (HandInStop(stop))
+                continue;
+
+            for (ErrandOffer const& errand : stop.Errands)
+                worth += errand.WorthCopper;
+            cost += DetourCost(bot.Rates, stop.CostMinutes, stop.OpensTrip);
+        }
+        if (worth > 0.0f && !(worth > cost) && unpaid.empty())
+            unpaid = Replay(seed, i, plan) + " worth " + std::to_string(worth) + " cost " + std::to_string(cost);
+        longTrips += detours > 3 ? 1 : 0;
+        if (stats && detours)
+        {
+            ++stats->Trips;
+            stats->Stops += detours;
+            stats->MostStops = std::max(stats->MostStops, detours);
+            stats->Minutes += minutes;
+            stats->MostMinutes = std::max(stats->MostMinutes, minutes);
+        }
+    }
+    std::string const text = std::to_string(iterations) + " crowded bots, seed " + std::to_string(seed);
+    Add(checks, "search: every detour is within the walk limit", far.empty(), text + "; " + far);
+    Add(checks, "search: the detours of a trip are worth more than they cost", unpaid.empty(), text + "; " + unpaid);
+    Add(checks, "search: the same input plans the same trip, stops and refusals", unstable.empty(),
+        text + ", " + std::to_string(longTrips) + " trips with more than three detours; " + unstable);
+}
+
+// The stops and minutes a trip takes over the crowded bots of a seed, one line for the step's before and after
+inline std::string TripStatsLine(uint64_t seed, uint32_t bots)
+{
+    TripStats stats;
+    std::vector<Check> unused;
+    DetourSearch(unused, seed, bots, &stats);
+    char line[256];
+    float const trips = stats.Trips ? static_cast<float>(stats.Trips) : 1.0f;
+    std::snprintf(line, sizeof(line),
+                  "trips of %u crowded bots (seed %llu): %u with detours, stops per trip %.2f (most %u), detour walk "
+                  "minutes per trip %.2f (longest %.2f)",
+                  bots, static_cast<unsigned long long>(seed), stats.Trips, stats.Stops / trips, stats.MostStops,
+                  stats.Minutes / trips, stats.MostMinutes);
+    return line;
+}
+
 // Invariants over seeded random snapshots (band and free rates, any orderliness, huge counts):
 //  1. unopened mail alone never earns a detour (WB.4)
 //  2. no bank or mail errand for a bot the bank rule does not govern
@@ -1689,6 +1755,8 @@ inline std::string Replay(uint64_t seed, uint32_t iteration, TripPlan const& pla
 //  5. a craft is done only at a stop with its station, a craft without one only at a stop the trip makes anyway
 //  6. hand-ins add only stops of hand-ins within HAND_IN_DETOUR_MINUTES: every other stop and refusal is as without
 //     them, and none is refused (PN5)
+//  7. DetourSearch: every detour is within the walk limit, the detours of a trip pay, the plan is the same for the
+//     same input
 inline void InvariantSearch(std::vector<Check>& checks, uint64_t seed, uint32_t iterations)
 {
     Rng rng(seed);
@@ -1795,6 +1863,7 @@ inline void InvariantSearch(std::vector<Check>& checks, uint64_t seed, uint32_t 
         handIn.empty() && handIns > 0 && handInStops > 0,
         stats + ", " + std::to_string(handIns) + " plans with a hand-in, " + std::to_string(handInStops) +
             " stops of hand-ins; " + handIn);
+    DetourSearch(checks, seed, iterations / 10);
 }
 
 // The repair need's level is WU5's and NQ29's (UpkeepNeeds::RepairLevel): pressing below 30 % while the gold pays an
@@ -2723,6 +2792,83 @@ inline void RoundThree(std::vector<Check>& checks)
         Describe(firstAid));
 }
 
+// No cap holds a trip's detours (PW13): three flight nodes beyond the destination take three detours and a fourth
+// that pays is taken too, a far one worth less than its detour is refused by its own cost; a tool shop and an
+// auction beside them, a deposit that pays beside them, are taken; a mount waiting for its rank is refused by the
+// rank gate
+inline void DetourNoCap(std::vector<Check>& checks)
+{
+    constexpr uint32_t FIRST_FAR = 311;
+    constexpr uint32_t SECOND_FAR = 312;
+    constexpr uint32_t THIRD_FAR = 313;
+    constexpr uint32_t FOURTH_FAR = 314;
+    TripStop destination;
+    destination.Place = At(600.0f, 0.0f);
+    destination.Services = SERVICE_QUEST_ENDER;
+    ErrandSnapshot bot = Bot(10, 0);
+    bot.FlightNodes = {{FIRST_FAR, ENDER, At(900.0f, 0.0f), 5000.0f},
+                       {SECOND_FAR, ENDER, At(900.0f, -300.0f), 5000.0f},
+                       {THIRD_FAR, ENDER, At(900.0f, 300.0f), 5000.0f},
+                       {FOURTH_FAR, ENDER, At(300.0f, 500.0f), 5000.0f}};
+    TripPlan const four = Plan(bot, Request(bot, {destination}));
+    Add(checks, "no cap: a fourth flight node worth above its detour, with three detours taken, is taken too",
+        DetourStops(four) == 4 && four.Refused.empty(), Describe(four));
+
+    ErrandSnapshot cheap = bot;
+    cheap.FlightNodes[3].WorthCopper = 50.0f;
+    TripPlan const cheapPlan = Plan(cheap, Request(cheap, {destination}));
+    Add(checks, "no cap: a fourth flight node worth below its detour, with three detours taken, is detour_not_worth",
+        cheapPlan.Refused.size() == 1 && std::string(cheapPlan.Refused[0].Reason) == "detour_not_worth" &&
+            DetourStops(cheapPlan) == 3,
+        Describe(cheapPlan));
+
+    // PW13: the sheet's stub row: a tool shop worth 3,001 refused beside an auction detour worth 6,664, three
+    // detours taken. Both are taken
+    Planner::StockMask const tool = Planner::StockBit(Planner::UpkeepStock::Tool);
+    ErrandSnapshot miner = bot;
+    miner.FlightNodes.pop_back();
+    miner.Governed = true;
+    miner.DueStock = tool;
+    miner.AuctionStockWorth = 6664;
+    WithServices(miner,
+                 {{PLAIN_VENDOR, At(300.0f, 0.0f), VendorServices(miner, PLAIN_VENDOR, false, 0)},
+                  {ROAD_VENDOR, At(1000.0f, 400.0f), VendorServices(miner, ROAD_VENDOR, false, tool)}},
+                 {{AUCTIONEER_ID, At(1000.0f, -400.0f), SERVICE_AUCTIONEER}});
+    TripPlan const toolPlan = Plan(miner, Request(miner, {destination}), TripProviders());
+    bool const toolShop = std::any_of(toolPlan.Stops.begin(), toolPlan.Stops.end(), [](TripStop const& stop)
+                                      { return !stop.OnRoute && HasErrand(stop, ErrandKind::Shop); });
+    bool const auction = std::any_of(toolPlan.Stops.begin(), toolPlan.Stops.end(), [](TripStop const& stop)
+                                     { return !stop.OnRoute && HasErrand(stop, ErrandKind::Auction); });
+    Add(checks, "no cap: a tool shop beside an auction detour and three other detours: both are taken",
+        toolShop && auction && DetourStops(toolPlan) == 5 && toolPlan.Refused.empty(), Describe(toolPlan));
+
+    // A deposit that pays beside three detours: taken
+    ErrandSnapshot banked = GovernedBot(0, 0);
+    banked.BankDepositSlots = 12;
+    banked.FlightNodes.assign(bot.FlightNodes.begin(), bot.FlightNodes.begin() + 3);
+    WithServices(banked, {}, {{BANKER_ID, At(1000.0f, 100.0f), SERVICE_BANKER}});
+    TripPlan const depositPlan = Plan(banked, Request(banked, {destination}), TripProviders());
+    Add(checks, "no cap: a deposit that pays beside three detours is taken",
+        PlanHasKind(depositPlan, ErrandKind::BankDeposit) && DetourStops(depositPlan) >= 4 &&
+            depositPlan.Refused.empty(),
+        Describe(depositPlan));
+
+    // A mount no trainer on the trip makes buyable is worth more than its detour with every slot free: refused by the
+    // rank gate, not taken
+    ErrandOffer rank;
+    rank.Kind = ErrandKind::Ride;
+    rank.Service = SERVICE_RIDING_TRAINER;
+    rank.WorthCopper = 5000.0f;
+    ErrandOffer mount = rank;
+    mount.Service = SERVICE_MOUNT_VENDOR;
+    TripPlan const gated =
+        PlanTrip(Request(bot), {{MOUNT_VENDOR, At(300.0f, 0.0f), SERVICE_MOUNT_VENDOR}}, {rank, mount});
+    bool const gate = gated.Stops.empty() && gated.Refused.size() == 2 &&
+                      std::string(gated.Refused[1].Reason) == "detour_not_worth" &&
+                      gated.Refused[1].Offer.WorthCopper > gated.Refused[1].CostCopper;
+    Add(checks, "no cap: a paying mount waiting for its rank is refused by the rank gate", gate, Describe(gated));
+}
+
 // QS5: the price of a detour there and back to the bot's work (CostMinutes). A stop on the way costs about no walk,
 // one behind the start up to twice its walk; between stops, without work and with work on another map the walk counts
 // once. The walk limit keeps the walk there
@@ -2788,7 +2934,7 @@ inline std::vector<Check> SyntheticChecks(uint64_t seed = DEFAULT_SEED)
     VendorRoute(checks);
     HandInOnTheWay(checks);
     DetourWorth(checks);
-    DetourCap(checks);
+    DetourNoCap(checks);
     BagBuyReserve(checks);
     TwoAtOneStop(checks);
     SaleRuleKept(checks);
