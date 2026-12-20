@@ -319,6 +319,83 @@ inline Verdict Review(Member const& member, Use use, std::uint32_t interludeSeco
     return moment == Moment::Between || Stays(member, tuning, size) ? Verdict::Stay : Verdict::Rate;
 }
 
+// Groups and guilds WS20f (plan 3.14 point 8, decision WS.84): a group has a plan, or ends. The plan is made for the
+// members on its map (PlanMap); a member elsewhere is away by map, like one on an errand (AwayUse), and its share is
+// the trip to the group's stop. A plan that gives no member on its map an order ends the group (NoPlan)
+
+// A member as the map rule reads it: the map it stands on, whether it is away (an errand or interlude: the board's
+// InInterlude, GroupRoute::Member::away) and whether it is the group's purpose asker
+struct MapStand
+{
+    std::uint32_t map{0};
+    bool away{false};
+    bool asker{false};
+};
+
+// The plan's map: the held stop's (`heldMap`) while a member not away stands on it; else the map most members not
+// away stand on, the purpose asker's at a tie, else the first tied map in the members' order. With every member away,
+// all count. One rule for GroupRoute::Build and the board (R1). 0 for no member. O(members^2), members <= MAX_MEMBERS
+inline std::uint32_t PlanMap(std::span<MapStand const> members, std::optional<std::uint32_t> heldMap)
+{
+    bool const anyPresent =
+        std::any_of(members.begin(), members.end(), [](MapStand const& member) { return !member.away; });
+    auto const counts = [anyPresent](MapStand const& member) { return !member.away || !anyPresent; };
+    auto const on = [members, &counts](std::uint32_t map)
+    {
+        return std::count_if(members.begin(), members.end(),
+                             [&counts, map](MapStand const& member) { return counts(member) && member.map == map; });
+    };
+    if (heldMap && on(*heldMap))
+        return *heldMap;
+    std::uint32_t best = 0;
+    std::ptrdiff_t bestOn = 0;
+    bool bestAsker = false;
+    for (MapStand const& member : members)
+    {
+        if (!counts(member))
+            continue;
+        std::ptrdiff_t const here = on(member.map);
+        bool const asker = member.asker;
+        if (here > bestOn || (here == bestOn && asker && !bestAsker && member.map != best))
+        {
+            best = member.map;
+            bestOn = here;
+            bestAsker = asker;
+        }
+        else if (member.map == best)
+            bestAsker = bestAsker || asker;
+    }
+    return best;
+}
+
+// What the newest plan gives a member: whether it stands off the plan's map and whether its share has an order
+struct PlanShare
+{
+    bool offMap{false};
+    bool ordered{false};
+};
+
+constexpr char const* NO_PLAN_CAUSE = "no_plan";  // the group's end (`QuestGroup ended`, cause no_plan)
+
+// No plan, no group: true when the plan gives no member on its map an order (also for no member); the group ends and
+// each member plans alone again. A member's no-option answer asks the plan anew first (the board's). WSL3g-fix
+// (WS13b, WS.84): `leftOut`, a member waited out (away with work at the stop, left out of the plans after WaitSeconds)
+// is still the group's and its work the group's plan, so the group does not end until it is back or leaves
+// (AwaySeconds)
+inline bool NoPlan(std::span<PlanShare const> shares, bool leftOut = false)
+{
+    return !leftOut && std::none_of(shares.begin(), shares.end(),
+                                    [](PlanShare const& share) { return !share.offMap && share.ordered; });
+}
+
+// A member off its plan's map is away like one on an errand: its quest goal (the trip to the group's stop) counts as
+// an interlude, so it leaves at AwaySeconds (Review); an activity leaves at once, as on the plan's map
+constexpr Use AwayUse(Use use, bool offMap) { return offMap && use == Use::Quest ? Use::Interlude : use; }
+
+// MayForm's side (WS.84): a bot under way on its own far trip (its far route's goal, GoalApply::IsFarRoute, whose order
+// runs) neither asks nor is asked. A member's trip to its group's stop is its group's share, not its own far trip
+constexpr bool FreeOfFarTrip(bool ownFarGoal, bool orderRuns) { return !(ownFarGoal && orderRuns); }
+
 // Groups and guilds WS17b (plan 3.11 points 1 and 5; decisions WS.46, WS.48, WS.52): the group's one held stop. The
 // board's entry holds it from the plan that first leads there until StopOver says it is over, and GroupRoute::Build
 // takes it as the route's first stop while the members' needs and memories still list it. The stop is its node: a
@@ -415,6 +492,36 @@ inline bool PartyReady(std::span<EliteQuest::Fighter const> atSpot, PartyFoe con
     if (foe.danger && !EliteQuest::HoldsStrength(party, foe.danger->strength, foe.danger->level))
         return false;
     return !foe.elite || EliteQuest::Holds(party, *foe.elite);
+}
+
+// Groups and guilds WS20e2: why a member takes at a party stop (`quest_exec party_take`): its memory names no foe at
+// the node (Unnamed), it holds the foes by itself (Alone, PartyReady over its own fighter), or only the members with it
+// hold them (Ready)
+enum class PartyTake : std::uint8_t
+{
+    Unnamed,
+    Alone,
+    Ready
+};
+
+inline char const* PartyTakeWord(PartyTake take)
+{
+    switch (take)
+    {
+        case PartyTake::Unnamed:
+            return "unnamed";
+        case PartyTake::Alone:
+            return "alone";
+        default:
+            return "ready";
+    }
+}
+
+inline PartyTake PartyTakeOf(EliteQuest::Fighter const& self, PartyFoe const& foe)
+{
+    if (!foe.danger && !foe.elite)
+        return PartyTake::Unnamed;
+    return PartyReady(std::span<EliteQuest::Fighter const>(&self, 1), foe) ? PartyTake::Alone : PartyTake::Ready;
 }
 
 // WS17f round 8: where the first look of a member at its group's held stop that sees a target sets the spot. At a group

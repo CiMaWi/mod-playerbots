@@ -658,7 +658,12 @@ WhoEntry WhoOf(Player const* player, uint32 zoneId, GroupPurposeMgr::View const&
     entry.level = player->GetLevel();
     entry.classId = player->getClass();
     entry.team = static_cast<std::uint8_t>(player->GetTeamId());
-    entry.purpose = GroupPurposeMgr::PurposeIn(purposes, player).has_value();
+    if (std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::PurposeIn(purposes, player))
+    {
+        entry.purpose = true;
+        entry.purposeKind = static_cast<std::uint8_t>(purpose->kind);
+        entry.purposeState = static_cast<std::uint8_t>(purpose->state);
+    }
     return entry;
 }
 }  // namespace

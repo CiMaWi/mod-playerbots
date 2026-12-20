@@ -169,6 +169,8 @@ void Table()
     Check(Classify(GoalKind::Dungeon, false, false) == Use::Quest, "the group's dungeon request stays (WD26)");
     Check(Classify(GoalKind::Join, false, false, true) == Use::Quest,
           "the way to its own group's meeting place stays (WS3b: a member while its group gathers)");
+    Check(Classify(GoalKind::Join, false, false, false) == Use::Activity,
+          "a taken Join to another purpose's asker is an activity (WS20a, WS.77: the member leaves the group's route)");
     Check(Classify(GoalKind::Money, false, true) == Use::Interlude, "the run back after a death is an interlude");
     for (GoalKind const kind : {GoalKind::Errand, GoalKind::BuyBag, GoalKind::SickWait, GoalKind::Hearth})
         Check(Classify(kind, false, false) == Use::Interlude, "an interlude kind");
@@ -921,6 +923,20 @@ void PartyTable()
     std::uint32_t const late = 0xFFFFFFFFu - 1000u;
     Check(!PartyWaitOver(late, late + waitMs - 1, tuning) && PartyWaitOver(late, late + waitMs, tuning),
           "party: the wait counts across the clock's wrap");
+    // WS20e2: the party take's reason (PartyTakeOf): the member's memory names no foe at the node, the member alone
+    // holds the foe, or only the members with it hold it
+    Planner::DangerNode const below{3, EliteQuest::FightStrength(one).Ours() / 2, 10};
+    Check(PartyTakeOf(one[0], {}) == PartyTake::Unnamed, "party take: no foe named: unnamed");
+    Check(PartyTakeOf(one[0], {below, std::nullopt}) == PartyTake::Alone, "party take: a foe one holds: alone");
+    Check(PartyTakeOf(one[0], {above, std::nullopt}) == PartyTake::Ready, "party take: a danger above one: ready");
+    Check(PartyTakeOf(one[0], {std::nullopt, eliteUp}) == PartyTake::Ready, "party take: an elite above one: ready");
+    Check(PartyTakeOf(one[0], {below, eliteUp}) == PartyTake::Ready, "party take: alone only when it holds both");
+    Check(PartyTakeOf(hurt[1], {below, std::nullopt}) != PartyTake::Unnamed,
+          "party take: a named foe is never unnamed");
+    Check(std::string(PartyTakeWord(PartyTake::Unnamed)) == "unnamed" &&
+              std::string(PartyTakeWord(PartyTake::Alone)) == "alone" &&
+              std::string(PartyTakeWord(PartyTake::Ready)) == "ready",
+          "party take: the row's words");
 }
 
 enum class PartyMutant : std::uint8_t
@@ -1360,6 +1376,133 @@ void RestHoldTable()
     }
 }
 
+// Groups and guilds WS20f invariants 3, 5 and 6 (plan 3.14 point 8, decision WS.84): the plan's map, away by map, no
+// plan no group, and a bot on its own far trip not free. The map rule's table, then a seeded sweep over one to three
+// maps, any away mix, any asker and held map, against the rule's words
+void AwayByMap()
+{
+    auto const map = [](std::vector<MapStand> const& stands, std::optional<std::uint32_t> held = std::nullopt)
+    { return PlanMap(stands, held); };
+    Check(map({{0, false, false}, {1, false, false}, {1, false, false}}) == 1 &&
+              map({{0, false, false}, {0, false, false}, {1, false, true}}) == 0,
+          "plan map: the map most members stand on, also against the asker's");
+    Check(map({{0, false, false}, {1, false, true}}) == 1 && map({{1, false, true}, {0, false, false}}) == 1 &&
+              map({{0, false, false}, {1, false, false}}) == 0 && map({{1, false, false}, {0, false, false}}) == 1,
+          "plan map: at a tie the asker's, without the asker among the tied the first tied map in the members' order");
+    Check(map({{0, false, false}, {0, false, false}, {1, false, false}}, 1) == 1 &&
+              map({{0, false, false}, {0, false, false}, {1, true, false}}, 1) == 0 &&
+              map({{0, false, false}, {0, false, false}}, 1) == 0,
+          "plan map: the held stop's while a member not away stands on it, else the members' rule");
+    Check(map({{0, false, false}, {1, true, false}, {1, true, false}}) == 0 &&
+              map({{0, true, false}, {1, true, true}}) == 1 && map({}) == 0,
+          "plan map: members away do not count unless all are away; no member, map 0");
+
+    Check(NoPlan({}) && NoPlan(std::vector<PlanShare>{{true, true}, {false, false}}) &&
+              !NoPlan(std::vector<PlanShare>{{true, true}, {false, true}}) &&
+              NoPlan(std::vector<PlanShare>{{false, false}, {false, false}}),
+          "no plan: the group ends when no member on the plan's map has an order, whatever those off it have");
+    Check(
+        !NoPlan(std::vector<PlanShare>{{false, false}, {false, false}}, true) && !NoPlan({}, true) &&
+            !NoPlan(std::vector<PlanShare>{{false, true}}, true),
+        "no plan (WSL3g-fix): a member waited out (left out of the plan, away with work) keeps the group (mutant: the "
+        "plan after the wait ends it at once)");
+
+    Tuning const tuning;
+    Member member;
+    member.shared = {1.0f, 10.0f};
+    member.alone = {10.0f, 10.0f};
+    Use const offQuest = AwayUse(Use::Quest, true);
+    Check(offQuest == Use::Interlude && AwayUse(Use::Quest, false) == Use::Quest &&
+              AwayUse(Use::Activity, true) == Use::Activity && AwayUse(Use::Interlude, true) == Use::Interlude,
+          "away by map: a member off the map on its quest goal is away as in an interlude; an activity stays one");
+    Check(Review(member, offQuest, tuning.AwaySeconds - 1, Moment::Checkpoint, tuning, 2) == Verdict::Stay &&
+              Review(member, offQuest, tuning.AwaySeconds, Moment::Between, tuning, 2) == Verdict::Away &&
+              Review(member, AwayUse(Use::Quest, false), tuning.AwaySeconds, Moment::Checkpoint, tuning, 2) ==
+                  Verdict::Rate,
+          "away by map (invariant 5): off the map past AwaySeconds the member leaves away, before it stays whatever "
+          "its rates; on the map its rates decide");
+    Check(!FreeOfFarTrip(true, true) && FreeOfFarTrip(true, false) && FreeOfFarTrip(false, true) &&
+              FreeOfFarTrip(false, false),
+          "far trip (invariant 6): a bot whose own far route's order runs neither asks nor is asked");
+
+    // The sweep: the rule's words over random rosters
+    std::mt19937 random(20261220);
+    auto const pick = [&random](int low, int high) { return std::uniform_int_distribution<int>(low, high)(random); };
+    std::size_t rosters = 0;
+    std::size_t off = 0;
+    std::size_t ties = 0;
+    std::size_t helds = 0;
+    std::size_t ended = 0;
+    std::string first;
+    for (int r = 0; r < 4000; ++r)
+    {
+        int const maps = pick(1, 3);
+        std::vector<MapStand> stands(static_cast<std::size_t>(pick(1, static_cast<int>(MAX_MEMBERS))));
+        int const asker = pick(-1, static_cast<int>(stands.size()) - 1);
+        for (std::size_t i = 0; i < stands.size(); ++i)
+            stands[i] = {static_cast<std::uint32_t>(pick(0, maps - 1)), pick(0, 2) == 0, static_cast<int>(i) == asker};
+        std::optional<std::uint32_t> const held =
+            pick(0, 2) == 0 ? std::optional<std::uint32_t>(static_cast<std::uint32_t>(pick(0, maps))) : std::nullopt;
+        ++rosters;
+        bool const anyPresent = std::any_of(stands.begin(), stands.end(), [](MapStand const& s) { return !s.away; });
+        auto const counts = [anyPresent](MapStand const& s) { return !s.away || !anyPresent; };
+        auto const on = [&stands, &counts](std::uint32_t at)
+        {
+            return static_cast<std::size_t>(std::count_if(
+                stands.begin(), stands.end(), [&counts, at](MapStand const& s) { return counts(s) && s.map == at; }));
+        };
+        std::uint32_t const chosen = PlanMap(stands, held);
+        std::size_t most = 0;
+        for (MapStand const& s : stands)
+            most = std::max(most, counts(s) ? on(s.map) : 0);
+        std::size_t tied = 0;
+        for (std::uint32_t at = 0; at < 3; ++at)
+            tied += on(at) == most ? 1 : 0;
+        bool ok = on(chosen) > 0;
+        if (held && on(*held))
+        {
+            ++helds;
+            ok = ok && chosen == *held;
+        }
+        else
+        {
+            ok = ok && on(chosen) == most;
+            if (tied > 1)
+            {
+                ++ties;
+                auto const ask = std::find_if(stands.begin(), stands.end(),
+                                              [&counts](MapStand const& s) { return s.asker && counts(s); });
+                if (ask != stands.end() && on(ask->map) == most)
+                    ok = ok && chosen == ask->map;
+                else
+                    ok = ok &&
+                         chosen == std::find_if(stands.begin(), stands.end(), [&counts, &on, most](MapStand const& s)
+                                                { return counts(s) && on(s.map) == most; })
+                                       ->map;
+            }
+        }
+        std::vector<PlanShare> shares;
+        for (MapStand const& s : stands)
+        {
+            shares.push_back({s.map != chosen, pick(0, 3) != 0});
+            off += s.map != chosen ? 1 : 0;
+        }
+        bool const ends = NoPlan(shares);
+        ended += ends ? 1 : 0;
+        ok = ok && ends == std::none_of(shares.begin(), shares.end(),
+                                        [](PlanShare const& share) { return !share.offMap && share.ordered; });
+        if (!ok && first.empty())
+            first = "roster " + std::to_string(r) + ": " + std::to_string(stands.size()) + " members, chose map " +
+                    std::to_string(chosen);
+    }
+    std::printf("info: plan map sweep: %zu rosters, %zu members off the map, %zu ties, %zu held, %zu ended\n", rosters,
+                off, ties, helds, ended);
+    Check(first.empty() && off > 0 && ties > 0 && helds > 0 && ended > 0,
+          "plan map sweep (invariants 2, 3): the held stop's map, else the most members', the asker's at a tie; no "
+          "plan for those on it ends the group" +
+              (first.empty() ? std::string() : "; first: " + first));
+}
+
 int main()
 {
     Table();
@@ -1375,6 +1518,7 @@ int main()
     PartyWalk();
     RestHoldTable();
     SightLooks();
+    AwayByMap();
     std::printf("quest-group-rules: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

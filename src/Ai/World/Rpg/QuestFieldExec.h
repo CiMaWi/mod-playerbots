@@ -282,12 +282,18 @@ inline bool NoteJudged(QuestOrderRun& run, TargetJudgement judged, std::uint32_t
 // Groups-guilds WS16d-1, WS16d-3 (WS.40, PLAN 3.10 point 1): a fight awareness left on the order, of `strength`
 // (awareness's thousandths; 0: not given) judged at `level`: the lowest at that level is the order's danger entry
 // (run.left; a level since then replaces it), which the judgement writes to the node's memory at once
-// (Planner::NoteDangerJudged). True: the entry changed and is written; an equal or stronger fight writes nothing
-inline bool NoteLeft(QuestOrderRun& run, std::uint32_t strength, std::uint8_t level)
+// (Planner::NoteDangerJudged). WS20e (WS.83): only a fight the route's rule refuses for the bot unhurt and not careful
+// (`unhurt`: the bot alone at full health, EliteQuest::FightStrength; NodeRoute::Refuses, the route's own read) is
+// one; a fight left hurt or careful that the bot holds unhurt writes nothing. Each call is a judgement at the order's
+// place (run.judged). True: the entry changed and is written; an equal or stronger fight writes nothing
+inline bool NoteLeft(QuestOrderRun& run, std::uint32_t strength, std::uint8_t level, EliteQuest::Party const& unhurt)
 {
-    if (!strength || (run.left.strength && run.left.level == level && strength >= run.left.strength))
+    run.judged = true;
+    DangerNode const fight{run.order.node, strength, level};
+    if (!strength || !NodeRoute::Refuses(unhurt, fight) ||
+        (run.left.strength && run.left.level == level && strength >= run.left.strength))
         return false;
-    run.left = {run.order.node, strength, level};
+    run.left = fight;
     return true;
 }
 

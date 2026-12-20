@@ -98,7 +98,9 @@ void WordChecks()
     Check(ParseState("gathering") == State::Gathering && !ParseState("none"), "state words");
     Check(EndWord(EndReason::Deadline) == "deadline" && EndWord(EndReason::LostMember) == "lost_member", "end words");
     for (uint8_t r = 1; r < END_WORDS.size(); ++r)
-        Check(!END_WORDS[r].empty(), "every end reason has a word");
+        Check(r == HANDED_OVER_SLOT || !END_WORDS[r].empty(), "every end reason has a word");
+    Check(EndWord(EndReason::NoPlan) == "no_plan" && END_WORDS[HANDED_OVER_SLOT].empty(),
+          "WS20f2: no_plan is code 7, the hand-over's 6 no purpose end");
     Check(EndCode(EndReason::Deadline, 9) == 3 && EndCode(EndReason::Failed, 2) == 2 + 512, "end codes");
 }
 

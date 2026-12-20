@@ -889,6 +889,24 @@ void Kinds()
             ender->offer->visitOnly && Near(ender->offer->seconds, QuestPlan::TURNIN_SECONDS) &&
             Near(ender->offer->minutes, Route::STAY_FLOOR_MINUTES),
         "kinds: the hand-in is one credit at its ender's node, a visit of its own seconds, counting the quest's worth");
+
+    // Groups-guilds WS20e (WS.83): at a node whose danger entry the side does not hold no field work is listed, not
+    // only a fight: the talk at its talker's node is not; the hand-in at its ender's node stays. A side that holds
+    // lists both
+    std::vector<DangerNode> const danger = {{1, 2000, 10}, {3, 2000, 10}};
+    NodeRoute::OfferAsk unheld = AskOf(nullptr);
+    unheld.dangerNodes = danger;  // the side asked: none, which holds nothing
+    NodeRoute::OfferAsk held = unheld;
+    held.side = {9000, 0, 10, 1};
+    NodeRoute::Offers unheldOffers(*world.targets, world.graph, unheld);
+    std::vector<NodeRoute::Candidate> const unheldFound = Listed(world, needs, p.PlaceOf(2), unheldOffers);
+    NodeRoute::Offers heldOffers(*world.targets, world.graph, held);
+    std::vector<NodeRoute::Candidate> const heldFound = Listed(world, needs, p.PlaceOf(2), heldOffers);
+    NodeRoute::Candidate const* enderUnheld = Find(unheldFound, 3);
+    Check(!Find(unheldFound, 1) && enderUnheld && enderUnheld->offer->visitOnly && Find(heldFound, 1) &&
+              Find(heldFound, 3),
+          "kinds: at nodes whose danger entry the side does not hold the talk is not listed, the hand-in is; a side "
+          "that holds lists both (mutant: Offers::List hides only fights)");
 }
 
 // The place keys: the index gives an Explore objective's area its trigger and a POI area every floored point's key;
@@ -958,6 +976,17 @@ void PlacesAndTakes()
     Check(giverAt && Near(CreditsOf(*giverAt->offer, 2), 1.0) && giverAt->offer->visitOnly &&
               giverAt->offer->worth == 0.0f && giverAt->offer->takes,
           "a take is one credit at its giver's node, a visit that counts nothing itself");
+    // Groups-guilds WS20e (WS.83): at nodes whose danger entry the side does not hold the kill and the explore are
+    // not listed, the take is: the quest stays reachable by its take, and by its field work at nodes it holds
+    std::vector<DangerNode> const danger = {{1, 2000, 10}, {2, 2000, 10}, {4, 2000, 10}};
+    NodeRoute::OfferAsk unheld = AskOf(nullptr);
+    unheld.dangerNodes = danger;
+    NodeRoute::Offers unheldOffers(*world.targets, world.graph, unheld);
+    std::vector<NodeRoute::Candidate> const unheldFound = Listed(world, needs, p.PlaceOf(3), unheldOffers);
+    NodeRoute::Candidate const* takeUnheld = Find(unheldFound, 4);
+    Check(!Find(unheldFound, 1) && !Find(unheldFound, 2) && takeUnheld && takeUnheld->offer->takes,
+          "place keys: at nodes whose danger entry the side does not hold the kill and the explore are not listed, "
+          "the take is (mutant: Offers::List hides only fights)");
     // A spawned source wins over the places: the need is then worked where its creature stands, by kills
     Planting spawned = p;
     spawned.Spawns(3, UNSPAWNED, 2);

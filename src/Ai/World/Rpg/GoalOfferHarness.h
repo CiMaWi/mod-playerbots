@@ -138,6 +138,51 @@ inline std::vector<Check> OfferChecks()
         AnswerOf(groupedRanked) == "grouped" && AnswerOf(deadRanked) == "dead" && !Has(groupedRanked, GoalKind::Join) &&
             !Has(deadRanked, GoalKind::Join),
         AnswerOf(groupedRanked) + " " + AnswerOf(deadRanked));
+
+    // Groups-guilds WS20a (WS.77): a questing group that plays (Questing at Ready) holds nobody: its member, its asker
+    // too, takes an offer like a lone bot (the take leaves the group). Every other kind and state holds its members, a
+    // questing group that asks for itself (reopened as an elite request) too; a group without a purpose stays grouped
+    Snapshot playing = bot;
+    playing.groupSize = 2;
+    playing.purpose = true;
+    playing.purposeKind = PURPOSE_KIND_QUESTING;
+    playing.purposeState = PURPOSE_READY;
+    Snapshot playingAsker = playing;
+    playingAsker.purposeAsked = true;
+    Ranked const plays = Rank(playing, OfferSituation({OfferOf(1.0f)}, true));
+    Ranked const asksToo = Rank(playingAsker, OfferSituation({OfferOf(1.0f)}, true));
+    bool othersHold = true;
+    for (std::uint8_t kind = 0; kind < OFFER_KINDS; ++kind)
+        for (std::uint8_t state = PURPOSE_ASSEMBLING; state <= PURPOSE_READY; ++state)
+        {
+            if (kind == PURPOSE_KIND_QUESTING && state == PURPOSE_READY)
+                continue;
+            Snapshot other = playing;
+            other.purposeKind = kind;
+            other.purposeState = state;
+            Ranked const ranked = Rank(other, OfferSituation({OfferOf(1.0f)}, false));
+            othersHold = othersHold && AnswerOf(ranked) == "purpose" && !Has(ranked, GoalKind::Join);
+        }
+    Add(checks,
+        "WS20a: a questing group's member that plays, its asker too, takes an offer like a lone bot; every other "
+        "purpose and a group that asks for itself decline purpose, a group without one grouped (mutant: purpose holds)",
+        Top(plays) && Top(plays)->kind == GoalKind::Join && Top(plays)->target == OFFER_ASKER &&
+            AnswerOf(plays).empty() && Has(asksToo, GoalKind::Join) && AnswerOf(asksToo).empty() && othersHold &&
+            AnswerOf(groupedRanked) == "grouped",
+        Summary(plays) + " | " + Summary(asksToo));
+
+    // WS20a, invariant 5: an offer the bot may not take (another band, a role its spec cannot fill) leaves its plan as
+    // it is without the offer, a lone bot's and a playing member's alike
+    std::vector<JoinOffer> const unrelated = {OfferOf(1.0f, 3, 15, 20), OfferOf(1.0f, 1)};
+    Ranked const loneAlone = Rank(bot, OfferSituation({}, true));
+    Ranked const loneOffered = Rank(bot, OfferSituation(unrelated, true));
+    Ranked const memberAlone = Rank(playing, OfferSituation({}, true));
+    Ranked const memberOffered = Rank(playing, OfferSituation(unrelated, true));
+    Add(checks, "WS20a: an offer the bot may not take changes nothing in a lone bot's or a playing member's plan",
+        SameOptions(loneAlone, loneOffered) && SameOptions(memberAlone, memberOffered) &&
+            AnswerOf(loneOffered) == "level" && AnswerOf(loneOffered, 1) == "role" &&
+            AnswerOf(memberOffered) == "level" && AnswerOf(memberOffered, 1) == "role",
+        Summary(loneOffered) + " | " + Summary(memberOffered));
     provider = kept;
 
     // Dungeons WD5d: a dungeon offer's answer carries its kind, its target and the provider's reasons, taken and
@@ -258,6 +303,12 @@ inline std::vector<Check> OfferChecks()
             own->place.x == -9300.0f && member.options.size() == 1 && onlyJoinRest(member) &&
             droppedFor(member, PURPOSE_REASON) && AnswerOf(member) == "purpose",
         Summary(member));
+    // WS20a (WS.78): only an offer's Join that leads the plan may end a trip or an errand's walk: not the purpose's own
+    // Join to its meeting place (its offer declined), nor one ranked behind another goal
+    Add(checks, "WS20a: an offer's Join leads the plan only when it is first and its offer was taken",
+        OfferJoinLeads(better) && OfferJoinLeads(worse) && !OfferJoinLeads(led) && !OfferJoinLeads(member) &&
+            !OfferJoinLeads(none) && !OfferJoinLeads(spotOnly),
+        Summary(member));
 
     Snapshot asking = gathering;
     asking.purposeState = 0;  // Assembling: the asker waits for its party
@@ -311,22 +362,49 @@ inline std::vector<Check> OfferChecks()
             !Has(deadMember, GoalKind::Join) && !Has(askerless, GoalKind::Join),
         Summary(sickRanked) + " | " + Summary(deadMember) + " | " + Summary(askerless));
 
-    // Groups and guilds WS3a: an elite offer is an EliteQuest option with its missing members, at the bot's place,
-    // its minutes the work and the expected fill; an offer that lacks no member gives none
+    // Groups and guilds WS3a: an elite offer is an EliteQuest option with its missing members; an offer that lacks no
+    // member gives none. WS20b (WS.80) invariant 2: at the offer's place (the target's node), its minutes the way
+    // there, the work and the expected fill
     constexpr std::uint32_t ELITE_QUEST = 4031;
+    Place const elitePlace{bot.position.map, bot.position.x + 400.0f, bot.position.y, bot.position.z};
     Situation elite = Base();
-    elite.eliteOffers = {{ELITE_QUEST, 1.0f, 4.0f, 2, 10}, {ELITE_QUEST + 1, 1.0f, 4.0f, 0, 10}};
+    elite.eliteOffers = {{ELITE_QUEST, 1.0f, 4.0f, 2, 10, elitePlace, 3.0f},
+                         {ELITE_QUEST + 1, 1.0f, 4.0f, 0, 10, elitePlace, 3.0f}};
     elite.eliteFillMinutes = 5.0f;
     Ranked const eliteRanked = Rank(bot, elite);
     auto const eliteOption = std::find_if(eliteRanked.options.begin(), eliteRanked.options.end(),
                                           [](Option const& option) { return option.kind == GoalKind::EliteQuest; });
     bool const eliteShaped = eliteOption != eliteRanked.options.end() && eliteOption->target == ELITE_QUEST &&
-                             eliteOption->slots == 2 && std::fabs(eliteOption->minutes - 9.0f) < 1e-4f &&
-                             eliteOption->place.map == bot.position.map && eliteOption->place.x == bot.position.x;
+                             eliteOption->slots == 2 && std::fabs(eliteOption->minutes - 12.0f) < 1e-4f &&
+                             eliteOption->place.map == elitePlace.map && eliteOption->place.x == elitePlace.x &&
+                             eliteOption->place.y == elitePlace.y;
     bool const oneElite = std::count_if(eliteRanked.options.begin(), eliteRanked.options.end(),
                                         [](Option const& option) { return option.kind == GoalKind::EliteQuest; }) == 1;
-    Add(checks, "elite: an offer lacking two members is an EliteQuest option with 2 slots, work and fill minutes",
+    Add(checks,
+        "elite: an offer lacking two members is an EliteQuest option with 2 slots at the target's node, the way, work "
+        "and fill in its minutes",
         eliteShaped && oneElite && std::string(KindWord(GoalKind::EliteQuest)) == "elite_quest", Summary(eliteRanked));
+    // WS20b invariant 2: of two offers alike but for the way, the nearer is worth more per minute and ranks first
+    {
+        Situation ways = Base();
+        ways.eliteFillMinutes = 5.0f;
+        ways.eliteOffers = {{ELITE_QUEST + 3, 1.0f, 4.0f, 1, 10, elitePlace, 20.0f},
+                            {ELITE_QUEST + 4, 1.0f, 4.0f, 1, 10, elitePlace, 1.0f}};
+        Ranked const ranked = Rank(bot, ways);
+        auto const at = [&ranked](std::uint32_t quest)
+        {
+            return std::find_if(ranked.options.begin(), ranked.options.end(), [quest](Option const& option)
+                                { return option.kind == GoalKind::EliteQuest && option.target == quest; });
+        };
+        auto const farOption = at(ELITE_QUEST + 3);
+        auto const nearOption = at(ELITE_QUEST + 4);
+        Add(checks,
+            "elite (WS20b): the way to the target counts: a far node's offer costs more minutes and ranks "
+            "below a near one",
+            farOption != ranked.options.end() && nearOption != ranked.options.end() && nearOption < farOption &&
+                std::fabs(farOption->minutes - 29.0f) < 1e-4f && nearOption->valuePerMinute > farOption->valuePerMinute,
+            Summary(ranked));
+    }
 
     // WS3b: the option carries its request (the band's level, the work) to the executor; a test's noquest drops it
     Add(
@@ -412,6 +490,24 @@ inline std::vector<Check> OfferChecks()
         "elite: a lone bot or a questing group's asker at Ready asks, no questMember; the asked are left out; a "
         "group's asker only from its group's plan",
         whoAsks && copies, "");
+    // WS20b (WS.80) invariant 4, one memory: the planner leaves out exactly the quests assembly's published memory
+    // refuses the bot now, and offers one again once its block has ended. A handed-over ask leaves no block
+    // (FailedMemory remembers failed and deadline ends only): the asker is then in a group, which asks only while its
+    // party still lacks strength (AsksElite, the group's plan)
+    {
+        constexpr std::uint32_t NOW = 5000;
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> const blocks = {
+            {ELITE_QUEST + 2, NOW + 1}, {ELITE_QUEST, NOW}, {ELITE_QUEST + 2, NOW + 30}};
+        std::vector<std::uint32_t> const blocked = EliteAskedOf(blocks, NOW);
+        std::vector<std::uint32_t> const later = EliteAskedOf(blocks, NOW + 30);
+        Add(checks,
+            "elite (WS20b): the published memory's blocks leave out the refused quest and give it back at its "
+            "end; an ended block refuses nothing",
+            blocked == std::vector<std::uint32_t>{ELITE_QUEST + 2} &&
+                copied(bot, true, blocked) == std::vector<std::uint32_t>{ELITE_QUEST} && later.empty() &&
+                copied(bot, true, later) == std::vector<std::uint32_t>{ELITE_QUEST, ELITE_QUEST + 2},
+            "");
+    }
 
     // WS3b, the worth provider (WS.32, WS.16): own credit is the quest's worth; a friend or guildmate is paid by its
     // loyalty, a stranger within earshot by its generosity, a stranger farther off nothing; no figures, no worth
@@ -460,6 +556,77 @@ inline std::vector<Check> OfferChecks()
         helped && std::fabs(helped->minutes - 8.0f) < 1e-3f && AnswerOf(takes).empty() &&
             !Has(declines, GoalKind::Join) && AnswerOf(declines) == "no_value",
         Summary(takes) + " | " + Summary(declines));
+
+    // WS20a (WS.77): a questing member that plays ranks a dungeon's and an elite's Join against its share of the
+    // group's route. The offer's tier is above the quest tier: a Join its provider prices leads and the share stays
+    // ranked behind it; one priced at nothing is declined no_value and the share leads
+    RoutePlan const share = SampleRoute(playing);
+    auto const againstShare = [&](JoinOffer const& offer)
+    {
+        Situation situation = OfferSituation({offer}, false);
+        situation.route = &share;
+        return Rank(playing, situation);
+    };
+    auto const joinThenShare = [](Ranked const& ranked)
+    {
+        return Top(ranked) && Top(ranked)->kind == GoalKind::Join && Top(ranked)->target == OFFER_ASKER &&
+               AnswerOf(ranked).empty() && std::any_of(ranked.options.begin(), ranked.options.end(), IsRoute);
+    };
+    auto const shareFirst = [](Ranked const& ranked)
+    {
+        return !ranked.options.empty() && IsRoute(ranked.options.front()) && !Has(ranked, GoalKind::Join) &&
+               AnswerOf(ranked) == "no_value";
+    };
+    dungeonProvider = TestOfferWorth;
+    offerWorth = 2.5f;
+    Ranked const dungeonLeads = againstShare(dungeonOffer(8));
+    offerWorth = 0.0f;
+    Ranked const dungeonUnpriced = againstShare(dungeonOffer(8));
+    dungeonProvider = keptDungeon;
+    eliteProvider = EliteJoinOffer;
+    Ranked const eliteLeads = againstShare(credit);
+    Ranked const eliteUnpriced = againstShare(stranger);
+    eliteProvider = keptElite;
+    Add(checks,
+        "WS20a: a playing member's dungeon and elite Joins rank against its share: priced, the Join leads and the "
+        "share "
+        "follows; priced at nothing, no_value and the share leads (mutant: purpose holds)",
+        joinThenShare(dungeonLeads) && shareFirst(dungeonUnpriced) && joinThenShare(eliteLeads) &&
+            shareFirst(eliteUnpriced),
+        Summary(dungeonLeads) + " | " + Summary(dungeonUnpriced) + " | " + Summary(eliteLeads) + " | " +
+            Summary(eliteUnpriced));
+
+    // Groups and guilds WS20f (WS.84): the none row names how many options each reason dropped, the most first (then
+    // by first drop), as <reason> at its count, at most GoalLog::DROP_REASONS of them
+    Ranked dropping;
+    dropping.ok = true;
+    for (char const* reason : {"no_value", QUESTING_GROUP_REASON, "no_value", SICK_REASON, "no_value",
+                               QUESTING_GROUP_REASON, "too_risky", "bad_input", "noquest"})
+        dropping.dropped.push_back({GoalKind::Quest, 0, reason});
+    std::vector<GoalLog::Row> const dropRows = GoalLog::Rows(dropping);
+    std::vector<std::pair<std::string, float>> const counted = {{"no_value", 3.0f},
+                                                                {LogWord(QUESTING_GROUP_REASON), 2.0f},
+                                                                {LogWord(SICK_REASON), 1.0f},
+                                                                {"too_risky", 1.0f},
+                                                                {"bad_input", 1.0f}};
+    bool namesDrops = dropRows.size() == 1 && dropRows[0].choice == "none:0" && dropRows[0].reason == "no_options" &&
+                      dropRows[0].alternatives.size() == counted.size() && counted.size() == GoalLog::DROP_REASONS;
+    for (std::size_t i = 0; namesDrops && i < counted.size(); ++i)
+        namesDrops = dropRows[0].alternatives[i].choice == counted[i].first &&
+                     dropRows[0].alternatives[i].value == counted[i].second;
+    std::string dropText;
+    for (GoalLog::Row const& row : dropRows)
+        for (GoalLog::Alt const& alt : row.alternatives)
+            dropText += " " + alt.choice + ":" + std::to_string(alt.value);
+    Ranked const quiet = []
+    {
+        Ranked ranked;
+        ranked.ok = true;
+        return ranked;
+    }();
+    std::vector<GoalLog::Row> const quietRows = GoalLog::Rows(quiet);
+    Add(checks, "WS20f: the none:0 row names how many options each reason dropped, the most first; none, no names",
+        namesDrops && quietRows.size() == 1 && quietRows[0].alternatives.empty(), dropText);
     return checks;
 }
 }  // namespace GoalHarness

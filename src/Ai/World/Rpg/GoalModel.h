@@ -608,14 +608,17 @@ struct JoinOffer
 
 // Groups and guilds WS3a (plan 3.9 point 8): an elite or group quest the route's party does not hold against
 // (EliteQuest::Holds), with the members it lacks (EliteQuest::MissingSlots: any role, the band); GoalRoute::ListNeeds
-// finds them, one per quest
+// finds them, one per quest. WS20b (WS.80): only a quest whose target a node of the route's map holds within the near
+// route's reach, at the nearest such node (GoalRoute::PlaceEliteOffers)
 struct EliteOffer
 {
     std::uint32_t quest{0};
     float worth{0.0f};        // in quests (QuestFields::QuestWorth)
     float workMinutes{0.0f};  // its objectives' work (QuestFields::Detail::SecondsOf), without walks
-    std::uint8_t slots{0};    // the members it lacks, > 0
-    std::uint8_t level{0};    // the party's (its lowest member's): the band the slots ask
+    std::uint8_t slots{0};    // the members it lacks, > 0, counted at the band's floor (EliteQuest::BandFloor)
+    std::uint8_t level{0};    // the party's (its lowest member's): the band's middle, the gap below and above
+    Place place{};            // WS20b: the target's node nearest by the route's first search: where the bot asks
+    float walkMinutes{0.0f};  // WS20b: the first search's way there
 };
 
 // The reasons a provider found for joining (dungeons WD5d): the bot's own quests' worth in quests and each reason
@@ -868,10 +871,13 @@ struct Situation
     std::vector<EliteOffer> eliteOffers;
     float eliteFillMinutes{0.0f};
     // WS3b: the live job copies the route's elite offers into eliteOffers (PlanGoals, AsksElite), but none of the
-    // quests the bot asked for within assembly's memory (eliteAsked, sorted), so a refused or failed ask is not made
-    // again
+    // quests assembly's memory refuses the bot (eliteAsked, sorted; WS20b: EliteAskedOf the published FailedMemory
+    // blocks, the one memory), so a failed ask is not made again until that memory ends
     bool eliteLive{false};
     std::vector<std::uint32_t> eliteAsked;
+    // WS20b (WS.80): the band's gap below and above the party's level, the join rule's
+    // (Playerbots.QuestGroup.LevelGap, the live job's; its default here): the slots are counted at its floor
+    std::uint8_t eliteGap{4};
 };
 
 // The member that asks for its questing group (WS3b, dungeons WD26): the asker of the group's purpose at Ready
@@ -891,18 +897,28 @@ inline bool AsksElite(Snapshot const& bot)
     return AsksForGroup(bot);
 }
 
+// Groups-guilds WS20a (WS.77): the bot's questing group plays (Questing at Ready) and holds it against no offer: the
+// member, its asker too, takes one like a lone bot and leaves the group at the take. A questing group that asks for
+// itself (reopened as an elite request) is no longer at Ready
+inline bool PlaysInQuestingGroup(Snapshot const& bot)
+{
+    return bot.purpose && bot.purposeKind == PURPOSE_KIND_QUESTING && bot.purposeState == PURPOSE_READY;
+}
+
 // The candidate's own check of an offer (groups and guilds WS12c, plan section 3.6): nullptr when the bot may take it,
-// else the decline's reason. Alive and not sick, held by no purpose, in no group (assembly never adds a grouped bot),
-// and one open slot holds both the bot's level and a role its spec fills
+// else the decline's reason. Alive and not sick, held by no purpose, in no group (assembly never adds a grouped bot)
+// but a questing group that plays (PlaysInQuestingGroup), and one open slot holds both the bot's level and a role its
+// spec fills
 inline char const* OfferRefusal(JoinOffer const& offer, Snapshot const& bot, Situation const& situation)
 {
     if (situation.dead)
         return "dead";
     if (bot.sickMs > 0)
         return "sick";
-    if (bot.purpose)
+    bool const playing = PlaysInQuestingGroup(bot);
+    if (bot.purpose && !playing)
         return "purpose";
-    if (bot.groupSize)
+    if (bot.groupSize && !playing)
         return "grouped";
 
     bool inBand = false;
@@ -939,8 +955,9 @@ struct Goal
     std::uint32_t trainerEntry{0};
     // NQ33: the copper the trip needs (a bag's offer price, the cheapest repair); 0 = none, gold never lifts its hold
     std::uint32_t price{0};
-    // Groups and guilds WS3a, WS3b: an EliteQuest goal's request (EliteOffer): the members it lacks, the band's lowest
-    // level (the party's) and the quest's work in minutes, which the request carries to its candidates
+    // Groups and guilds WS3a, WS3b: an EliteQuest goal's request (EliteOffer): the members it lacks, the band's middle
+    // level (the party's; WS20b: the band is the level gap below and above it) and the quest's work in minutes, which
+    // the request carries to its candidates
     std::uint8_t slots{0};
     std::uint8_t bandLevel{0};
     float workMinutes{0.0f};
@@ -1661,13 +1678,13 @@ private:
         }
     }
 
-    // The member's share of its group's plan that starts at the service stop: it earns nothing there and is kept
-    bool ServiceShare(Option const& option) const
+    // Groups and guilds WS20f (WS.84; WS18f's service stop): a questing member's near route is its share of its
+    // group's plan and stays its route option also when it earns nothing (help orders only, the service stop, the trip
+    // to the group's stop from another map): worth nothing, so no figure (QuestGroupRules::Figures::idle)
+    bool GroupShare(Option const& option) const
     {
-        RoutePlan const* route = _situation.route;
-        return option.kind == GoalKind::Quest && option.targetType == TargetType::Route &&
-               option.reason == ROUTE_REASON && route && !route->orders.empty() &&
-               route->orders.front().stop == QuestStopKind::Service;
+        return _bot.purpose && _bot.purposeKind == PURPOSE_KIND_QUESTING && option.kind == GoalKind::Quest &&
+               option.targetType == TargetType::Route && option.reason == ROUTE_REASON;
     }
 
     // The questing test's keep list (questing WQ37, WQ.50 item 5): quests, a move to another zone or hub, rest, the
@@ -1752,7 +1769,7 @@ private:
         option.valuePerMinute = option.value / std::max(option.minutes, MIN_OPTION_MINUTES);
         // A pressing or blocking need ranks by its level and has no worth in experience (NQ.16)
         if (!std::isfinite(option.valuePerMinute) ||
-            (option.value <= 0.0f && option.level < NeedLevel::Pressing && !ServiceShare(option)))
+            (option.value <= 0.0f && option.level < NeedLevel::Pressing && !GroupShare(option)))
         {
             Drop(option, option.value <= 0.0f ? "no_value" : "bad_input");
             return;
@@ -2512,9 +2529,9 @@ private:
         }
     }
 
-    // Groups and guilds WS3a (plan 3.9 point 8): an EliteQuest option per elite offer, its target the quest, at the
-    // bot's place (the request gathers the party, WS3b), its worth the quest's over its work and the expected fill
-    // time, its slots the missing members
+    // Groups and guilds WS3a (plan 3.9 point 8): an EliteQuest option per elite offer, its target the quest, its
+    // worth the quest's over its work and the expected fill time, its slots the missing members. WS20b (WS.80): at the
+    // offer's place, the target's node, with the way there in its minutes (plan 3.6: the way to the meeting place)
     void AddEliteQuests()
     {
         for (EliteOffer const& offer : _situation.eliteOffers)
@@ -2524,8 +2541,9 @@ private:
             Option option;
             option.kind = GoalKind::EliteQuest;
             option.target = offer.quest;
-            option.place = _bot.position;
-            option.minutes = std::max(offer.workMinutes + _situation.eliteFillMinutes, MIN_OPTION_MINUTES);
+            option.place = offer.place;
+            option.minutes =
+                std::max(offer.walkMinutes + offer.workMinutes + _situation.eliteFillMinutes, MIN_OPTION_MINUTES);
             option.expected = offer.worth;
             option.slots = offer.slots;
             option.bandLevel = offer.level;
@@ -2888,14 +2906,26 @@ inline void FillDungeons(Snapshot const& bot, RouteContext const& context, float
 }
 
 // The decline's word of an offer whose Join the plan ranked but did not start (groups and guilds WS12c): busy when
-// the Join led the plan (target when the running order's target is in hand (WS19b), busy when the bot's status kept
-// it or its start was refused), else outranked (a goal worth more led)
+// the Join led the plan (target when the running order's target is in hand (WS19b) or a trip keeps it aboard or with
+// the errand's target in hand (WS20a, GoalApply::YieldAtPlan), busy when the bot's status kept it or its start was
+// refused), else outranked (a goal worth more led)
 inline char const* UntakenWord(Ranked const& ranked, std::uint32_t asker, bool targetInHand = false)
 {
     Option const* const best = ranked.options.empty() ? nullptr : &ranked.options.front();
     if (!best || best->kind != GoalKind::Join || best->target != asker)
         return "outranked";
     return targetInHand ? "target" : "busy";
+}
+
+// Groups-guilds WS20a (WS.78): the plan's first option is the Join of an offer it took (its answer has no reason),
+// which may end a trip or an errand's walk; a purpose's own Join to its meeting place is none
+inline bool OfferJoinLeads(Ranked const& ranked)
+{
+    if (ranked.options.empty() || ranked.options.front().kind != GoalKind::Join)
+        return false;
+    std::uint32_t const asker = ranked.options.front().target;
+    return std::any_of(ranked.offerAnswers.begin(), ranked.offerAnswers.end(),
+                       [asker](OfferAnswer const& answer) { return answer.asker == asker && answer.reason.empty(); });
 }
 
 // The asker's capital for the step city (WS12e): the nearest of its side's spots by the travel cost, else straight
@@ -2918,7 +2948,21 @@ inline void FillCityWay(Snapshot const& bot, RouteContext const& context, float 
         situation.city = bot.cities[*nearest];
 }
 
-// The live job's elite offers (WS3b): the route's, for a bot that may ask, less the ones it asked for lately. A
+// Groups and guilds WS20b (WS.80, one memory): the quests assembly's published memory refuses an asker at `now`: of
+// its elite blocks (quest, until; AssemblyMgr::Inbox::EliteBlocksOf) those whose end is after now, sorted, each once
+inline std::vector<std::uint32_t> EliteAskedOf(std::span<std::pair<std::uint32_t, std::uint32_t> const> blocks,
+                                               std::uint32_t now)
+{
+    std::vector<std::uint32_t> asked;
+    for (auto const& [quest, until] : blocks)
+        if (until > now)
+            asked.push_back(quest);
+    std::sort(asked.begin(), asked.end());
+    asked.erase(std::unique(asked.begin(), asked.end()), asked.end());
+    return asked;
+}
+
+// The live job's elite offers (WS3b): the route's, for a bot that may ask, less the ones assembly's memory refuses. A
 // questing group's asker reads only its group's plan (`groupPlan`: the board's share the job planned with), priced by
 // the party's strength; its own route, built before the group's plan is out, prices the bot alone and asks too many
 inline void CopyEliteOffers(Snapshot const& bot, RoutePlan const& route, Situation& situation, bool groupPlan)

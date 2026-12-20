@@ -16,6 +16,7 @@
 #include <limits>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <thread>
 #include <unordered_map>
@@ -44,6 +45,7 @@
 #include "DungeonVisits.h"
 #include "DungeonWishRules.h"
 #include "EarnFeed.h"
+#include "EliteQuestRules.h"
 #include "EventLog.h"
 #include "FarTaste.h"
 #include "Formulas.h"
@@ -417,8 +419,9 @@ void SendAnswer(PlayerbotAI* botAI, Player* bot, uint32 asker, uint32 serial, bo
 uint32 BlockMs() { return sPlayerbotAIConfig.WorldTravel.PlannerBlockMinutes * MINUTE * IN_MILLISECONDS; }
 
 // Groups-guilds WS16d-1 (WS.40): a danger entry's row, `quest_field danger_mark` (written; reason the order's word) or
-// `danger_clear` (reason `held`, `level`, `expired`); value the node, alternatives the fight's strength in ordinary
-// creatures and the level it was judged at
+// `danger_clear` (reason `held`, `level`, `expired`; WS20e: `evicted`, pushed out of the MAX_DANGER); value the node,
+// alternatives the fight's strength in ordinary creatures and the level it was judged at (WS20e2: the mark's own row,
+// NoteDangerJudged, adds `own`)
 void LogDanger(Player* bot, std::string_view choice, std::string_view reason, DangerNode const& entry)
 {
     constexpr float PER_CREATURE = 1000.0f;
@@ -658,6 +661,8 @@ private:
 bool InScopeNow(PlayerbotAI* botAI) { return botAI->KeepsPossessions(); }
 
 constexpr char const* SWITCH_WORD = "switch";  // the Status row of a planner start over a running status
+// Groups-guilds WS20a2 (WS.78): the Status row of an offer's Join that ends a trip or an errand's walk
+constexpr char const* JOIN_REPLACES_WORD = "replaced";
 constexpr char const* RESUME_WORD = "resume";  // the Status row of the goal an interlude interrupted, going on
 // The same once its interludes passed the bound (GoalApply::INTERLUDE_SHIFT_MAX_MS): the excess counted against it
 constexpr char const* RESUME_BOUND_WORD = "resume_bound";
@@ -749,6 +754,44 @@ WorldPosition PositionOf(Place const& place) { return WorldPosition(place.map, p
 bool Placed(Player* bot, Place const& place, bool sameMap)
 {
     return Goals::Finite(place) && (place.x != 0.0f || place.y != 0.0f) && (!sameMap || place.map == bot->GetMapId());
+}
+
+// WS20b2 (WS.80): where an elite ask is made, once at the goal's start. Awareness refuses any trip whose goal lies in
+// deadly ground (DangerRules::Refuses), and a weak bot's elite usually stands in such ground, so the place is the
+// offer's node when its ground is not deadly for the bot, else the nearest point toward the bot within earshot of the
+// node (the core's yell range, the one AssemblyRules' earshot step uses) whose ground is not deadly: the straight
+// line from the node to the bot, at most ASK_PLACE_STEPS steps of a danger cell, each point's height the ground's.
+// None within earshot: no ask (a request made where no bot that works at the elite hears it helps nobody)
+constexpr uint32 ASK_PLACE_STEPS = 12;
+
+std::optional<WorldPosition> AskPlace(Player* bot, Place const& node)
+{
+    float const dx = bot->GetPositionX() - node.x;
+    float const dy = bot->GetPositionY() - node.y;
+    float const dz = bot->GetPositionZ() - node.z;
+    float const yards = std::sqrt(dx * dx + dy * dy + dz * dz);
+    float const reach = std::min(sWorld->getFloatConfig(CONFIG_LISTEN_RANGE_YELL), yards);
+    float const step = static_cast<float>(DangerRules::CELL_YARDS);
+    uint8 const level = static_cast<uint8>(std::min<uint32>(bot->GetLevel(), UINT8_MAX));
+    for (uint32 i = 0; i <= ASK_PLACE_STEPS; ++i)
+    {
+        float const along = std::min(static_cast<float>(i) * step, reach);
+        float const share = yards > 0.0f ? along / yards : 0.0f;
+        float const x = node.x + dx * share;
+        float const y = node.y + dy * share;
+        float z = node.z + dz * share;
+        if (i)
+        {
+            float const ground = bot->GetMap()->GetHeight(bot->GetPhaseMask(), x, y, z + 5.0f);
+            if (ground > INVALID_HEIGHT)
+                z = ground;
+        }
+        if (Awareness::GroundAt(node.map, x, y, z, level, bot->GetTeamId()) != DangerRules::Ground::Deadly)
+            return WorldPosition(node.map, x, y, z);
+        if (along >= reach)
+            break;
+    }
+    return std::nullopt;
 }
 
 // The bot's log quests a delivery may start DO_QUEST on: complete ones to turn in
@@ -1241,29 +1284,37 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
         case GoalApply::Executor::Ask:
         {
             // An elite quest's request (groups and guilds WS3b): the want goes to the world thread (AssemblyMgr::Want,
-            // which refuses what does not hold there), for the members the goal lacks, any role, from the party's
-            // level up by the quest groups' level gap; the meeting place is where the bot stands, the deadline the
-            // family's. The bot remembers the quest for assembly's memory, so the ask is not made again, and waits as
-            // its own asker (DO_JOIN) until its purpose assembles, then while it does
-            if (!goal.slots || !goal.target || !bot->IsAlive() || bot->GetMap()->Instanceable())
+            // which refuses what does not hold there), for the members the goal lacks, any role; WS20b (WS.80): the
+            // band the quest groups' level gap below and above the party's level, its floor the level the slots were
+            // counted at (EliteQuest::BandFloor). WS20b2 (WS.80): the goal walks to the ask's place first (AskPlace:
+            // the offer's node, its target's on the bot's map, or the nearest ground within earshot of it that is not
+            // deadly for the bot; none: no ask) and queues the want on arrival, the place it then stands at the
+            // meeting place (NewRpgDoJoinAction::WalkToAsk); the deadline is the family's.
+            // Assembly's memory, which the planner reads (Goals::EliteAskedOf), keeps a failed ask from being made
+            // again. The bot waits as its own asker (DO_JOIN) until its purpose assembles, then while it does
+            if (!goal.slots || !goal.target || !bot->IsAlive() || bot->GetMap()->Instanceable() ||
+                !Placed(bot, goal.place, true))
+                return false;
+            std::optional<WorldPosition> const place = AskPlace(bot, goal.place);
+            if (!place)
                 return false;
             uint32 const now = static_cast<uint32>(GameTime::GetGameTime().count());
-            uint32 const low = goal.bandLevel ? goal.bandLevel : bot->GetLevel();
-            uint32 const high = std::min<uint32>(low + QuestGroupConfigStorage().LevelGap,
-                                                 sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL));
-            AssemblyRules::WantOrder order = AssemblyRules::EliteWant(
-                goal.target, goal.slots, static_cast<uint8>(std::min<uint32>(low, high)), static_cast<uint8>(high),
-                bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+            uint8 const level = goal.bandLevel ? goal.bandLevel : static_cast<uint8>(bot->GetLevel());
+            uint8 const gap = static_cast<uint8>(std::min<uint32>(QuestGroupConfigStorage().LevelGap, UINT8_MAX));
+            uint8 const top =
+                static_cast<uint8>(std::min<uint32>(sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL), UINT8_MAX));
+            AssemblyRules::WantOrder order =
+                AssemblyRules::EliteWant(goal.target, goal.slots, Planner::EliteQuest::BandFloor(level, gap),
+                                         Planner::EliteQuest::BandTop(level, gap, top), bot->GetMapId(),
+                                         bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
             order.worth = goal.valuePerMinute * goal.minutes;
             order.workMinutes = goal.workMinutes;
-            uint32 const guid = bot->GetGUID().GetCounter();
-            AssemblyMgr::Instance().PushWant(guid, order);
-            botAI->planner.eliteAsked.emplace_back(goal.target, now + sPlayerbotAIConfig.Assembly.MemorySeconds);
             NewRpgInfo::DoJoin join;
-            join.asker = guid;
-            join.asking = now + NewRpgDoJoinAction::ASK_GRACE_SECONDS;
-            join.deadline =
-                join.asking + sPlayerbotAIConfig.Assembly.DeadlineSeconds + NewRpgDoJoinAction::JOIN_GRACE_SECONDS;
+            join.asker = bot->GetGUID().GetCounter();
+            join.walk = *place;
+            join.want = std::make_shared<AssemblyRules::WantOrder const>(std::move(order));
+            // The walk is bounded by the offer's reach (the ask's bound), well within the family's deadline
+            join.deadline = now + sPlayerbotAIConfig.Assembly.DeadlineSeconds + NewRpgDoJoinAction::JOIN_GRACE_SECONDS;
             RpgStatus::Start(botAI, std::move(join), word);
             return true;
         }
@@ -1834,18 +1885,25 @@ bool ApplyPlan(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint
     return false;
 }
 
-bool Preemptible(NewRpgStatus status)
-{
-    return status == RPG_DO_QUEST || status == RPG_GO_GRIND || status == RPG_GO_CAMP || status == RPG_DO_GATHER ||
-           status == RPG_REST || status == RPG_WANDER_NPC || status == RPG_WANDER_RANDOM || status == RPG_DO_FISH;
-}
-
 // The executor holds a target of the running order: a creature it fights, loot, an object it uses
 bool TargetInHand(PlayerbotAI* botAI, GoalApply::BotGoals const& goals)
 {
     NewRpgInfo::DoQuest const* doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
     return goals.route.running && doing && doing->order && !doing->targetGuid.IsEmpty() &&
            SameOrder(doing->order->order, *goals.route.running);
+}
+
+// Groups-guilds WS20a2 (WS.78): the running status against the fresh plan (GoalApply::YieldAtPlan) with its inputs: an
+// offer's Join that leads, a transport under the bot, an errand at its stop (its vendor or trainer in hand)
+GoalApply::StatusYield YieldOf(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals const& goals)
+{
+    GoalApply::StatusAtPlan at;
+    at.status = static_cast<uint32>(botAI->rpgInfo.GetStatus());
+    at.joinLeads = goals.plan && goals.plan->ranked.ok && Goals::OfferJoinLeads(goals.plan->ranked);
+    at.aboard = bot->GetTransport() != nullptr;
+    NewRpgInfo::Errands const* errands = std::get_if<NewRpgInfo::Errands>(&botAI->rpgInfo.data);
+    at.targetInHand = errands && errands->arrived;
+    return GoalApply::YieldAtPlan(at);
 }
 
 // What the plan's switch weighs (Goals::ReplanDecision): the current goal, the held plan, the moments, the bot's
@@ -1931,7 +1989,13 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
     Goals::Delta const moments = GoalApply::MomentsOf(goals);
     NewRpgStatus const status = botAI->rpgInfo.GetStatus();
     bool const sickRest = status == RPG_REST && bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS);
-    GoalApply::FreshPlan const fresh = GoalApply::OnFreshPlan(goals, Preemptible(status), sickRest);
+    // Groups-guilds WS20a: the status rule (YieldAtPlan)
+    bool const breaks = YieldOf(botAI, bot, goals) == GoalApply::StatusYield::Breaks;
+    // WS20a2 (WS.78): a trip or an errand's walk breaks only for a leading offer's Join, which starts now whoever
+    // started the trip (the planner, a fallback, an order); the status ends `replaced`. A start that is refused (a
+    // bridge goal) answers busy below
+    bool const joinEnds = breaks && GoalApply::STATUS_BREAKS[status] == GoalApply::StatusBreak::Join;
+    GoalApply::FreshPlan const fresh = GoalApply::OnFreshPlan(goals, breaks, sickRest);
     // A test bot's trace (WT63c): what the fresh plan did; verdict -1 = no replan, result -1 = no start tried
     auto const probe = [&](int verdict, std::string const& reason, Goals::Option const* chosen, int result)
     {
@@ -1942,6 +2006,22 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
                      bot->GetName(), static_cast<int>(fresh), static_cast<int>(status), moments.situation, verdict,
                      reason, chosen ? static_cast<int>(chosen->kind) : -1, chosen ? chosen->target : 0, result);
     };
+    if (joinEnds)
+    {
+        // Only the leading Join: a refused start keeps the trip, it never starts another option in its place
+        Goals::Option const& join = goals.plan->ranked.options.front();
+        LogStrength(bot, goals);
+        goals.planUsed = true;
+        GoalApply::StartResult const result =
+            StartOption(botAI, bot, goals, join, 0, now, LogNow(bot), tests, JOIN_REPLACES_WORD);
+        SpendPlanMoments(botAI, goals);
+        if (result == GoalApply::StartResult::Started)
+            goalSwitches.fetch_add(1, std::memory_order_relaxed);
+        else
+            NoteNotStarted(bot, result, join.kind);
+        probe(-1, JOIN_REPLACES_WORD, &join, static_cast<int>(result));
+        return;
+    }
     if (fresh == GoalApply::FreshPlan::Take)
     {
         FirstRefusal first;
@@ -2118,9 +2198,10 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
     // Assembly's offers (groups and guilds WS12c): a take started its Join goal above; every other offer the plan
     // answered is declined now (DeclineOffers). A bot in a status the plan does not break answers so too: late is
     // declined. An idle bot's unused plan is applied by the idle step next (ApplyPlan), which takes or declines its
-    // ranked Joins then (lab11 run 2: declined here, each Join's start was refused there as already answered)
+    // ranked Joins then (lab11 run 2: declined here, each Join's start was refused there as already answered). A trip
+    // aboard or an errand at its stop keeps its status: `target` (WS20a2, YieldOf)
     DeclineOffers(botAI, bot, ranked, !goals.planUsed && botAI->rpgInfo.GetStatus() == RPG_IDLE,
-                  TargetInHand(botAI, goals));
+                  TargetInHand(botAI, goals) || YieldOf(botAI, bot, goals) == GoalApply::StatusYield::KeepsTarget);
     Publish(bot, goals);
 }
 
@@ -2658,17 +2739,16 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
     situation.nearSpent = TestConstraints::NearSpent(botAI->testConstraints);
     if (!situation.offers.empty() || !situation.dungeons.empty())
         situation.specRoles = SpecRoles(bot);
-    // Groups and guilds WS3b: the job copies the route's elite offers (Goals::CopyEliteOffers) but not the quests the
-    // bot asked for within assembly's memory; the expected wait for the members they lack
+    // Groups and guilds WS3b: the job copies the route's elite offers (Goals::CopyEliteOffers) but not the quests
+    // assembly's memory refuses the bot (WS20b, WS.80: one memory, its published blocks, Goals::EliteAskedOf); the
+    // expected wait for the members they lack; the band's gap, the join rule's
     {
         uint32 const now = static_cast<uint32>(GameTime::GetGameTime().count());
-        std::vector<std::pair<uint32, uint32>>& asked = botAI->planner.eliteAsked;
-        std::erase_if(asked, [now](std::pair<uint32, uint32> const& entry) { return entry.second <= now; });
-        for (std::pair<uint32, uint32> const& entry : asked)
-            situation.eliteAsked.push_back(entry.first);
-        std::sort(situation.eliteAsked.begin(), situation.eliteAsked.end());
+        if (std::shared_ptr<AssemblyMgr::Inbox const> const inbox = AssemblyMgr::Instance().CurrentInbox())
+            situation.eliteAsked = Goals::EliteAskedOf(inbox->EliteBlocksOf(bot->GetGUID().GetCounter()), now);
         situation.eliteLive = true;
         situation.eliteFillMinutes = static_cast<float>(QuestGroupConfigStorage().EliteFillSeconds) / MINUTE;
+        situation.eliteGap = static_cast<uint8>(std::min<uint32>(QuestGroupConfigStorage().LevelGap, UINT8_MAX));
     }
     if (situation.governed)
         situation.knownClassQuestSpells = ClassQuestCompletion::KnownSpells(bot);
@@ -2773,9 +2853,11 @@ std::shared_ptr<Goals::RoutePlan const> QuestShare(Player* bot, GoalsInputs& inp
         return nullptr;
     AwayView const view = AwayViewOf(bot, group);
     std::vector<uint64> roster(view.roster.begin(), view.roster.begin() + view.count);
+    // WS20f2 (WS.84): the purpose asker, whose map the group's plan is made for at a tie
+    std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot);
     QuestGroupBoard::Share const share = QuestGroupBoard::Instance().Write(
         group->GetGUID().GetCounter(), bot->GetGUID().GetRawValue(), std::move(roster), view.known, view.away, atBreak,
-        inputs.snapshot, inputs.situation);
+        inputs.snapshot, inputs.situation, purpose ? purpose->asker : 0);
     inputs.situation.route = share.route.get();
     return share.route;
 }
@@ -2820,8 +2902,11 @@ bool QuestGroupLeave(PlayerbotAI* botAI, Player* bot, Group* group, GoalApply::B
         std::optional<GroupPurposeMgr::ViewEntry> const purpose =
             goal.kind == Goals::GoalKind::Join ? GroupPurposeMgr::Instance().PurposeOf(bot) : std::nullopt;
         bool const ownPurpose = purpose && purpose->asker == goal.target;
-        activity =
-            QuestGroupRules::Classify(goal.kind, classQuest, false, ownPurpose) == QuestGroupRules::Use::Activity;
+        // WS20a2 (WS.77): a Join to another asker is an activity, but its leave is the take's (AssemblyMgr::Join,
+        // GroupLeave offer), on the world thread once the seat is still there: a refused take keeps the group
+        bool const offerJoin = goal.kind == Goals::GoalKind::Join && !ownPurpose;
+        activity = !offerJoin && QuestGroupRules::Classify(goal.kind, classQuest, false, ownPurpose) ==
+                                     QuestGroupRules::Use::Activity;
         started = goal.startedMs;
         kind = Goals::KindWord(goal.kind);
     }
@@ -3601,7 +3686,7 @@ struct SpotAnswer
 };
 
 SpotAnswer AnswerSpot(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, QuestOrder const& order,
-                      GoalApply::OrderFail cause, uint64 log)
+                      GoalApply::OrderFail cause, uint64 log, bool judged)
 {
     bool const refused = cause == GoalApply::OrderFail::Unreached && StartRefusedHere(botAI, bot);
     GoalApply::SpotEnd const end = GoalApply::SpotEndOf(goals, cause, refused, SpotOf(bot), log);
@@ -3614,7 +3699,7 @@ SpotAnswer AnswerSpot(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goal
             NoteAside(bot, aside);
             newAside = newAside || aside.has_value();
         }
-    return {end, GoalApply::RemembersNode(end, newAside)};
+    return {end, GoalApply::RemembersNode(end, newAside, judged)};
 }
 
 // Planner-3 PV3: after the node's memory: an end that counts goes to the count of ends in place, a refused start and
@@ -3670,7 +3755,7 @@ uint32 StopPlace(Player* bot, QuestOrderRun const& run, uint32 left, std::vector
     return getMSTime() + static_cast<uint32>(std::min(noteMs, MAX_NOTE_MS));
 }
 
-void OnOrderEnd(PlayerbotAI* botAI, QuestOrder const& order, QuestOrderEnd end, bool reached)
+void OnOrderEnd(PlayerbotAI* botAI, QuestOrder const& order, QuestOrderEnd end, bool reached, bool judged)
 {
     Planner::BotState& state = botAI->planner;
     Player* const bot = botAI->GetBot();
@@ -3684,7 +3769,7 @@ void OnOrderEnd(PlayerbotAI* botAI, QuestOrder const& order, QuestOrderEnd end, 
     uint64 const log = LogNow(bot);
     uint32 const now = getMSTime();
     SpotAnswer const spot =
-        route ? AnswerSpot(botAI, bot, goals, order, GoalApply::FailOfEnd(end, reached), log) : SpotAnswer{};
+        route ? AnswerSpot(botAI, bot, goals, order, GoalApply::FailOfEnd(end, reached), log, judged) : SpotAnswer{};
     if (GoalApply::EndRouteOrder(goals, order, end, log, now, BlockMs(), reached, spot.remember))
         NoteStalled(bot, goals);  // the remembered node's row
     // Groups and guilds WS17c (WS.48): a questing member's route order that ended without success (dry, time, danger,
@@ -3723,7 +3808,8 @@ void OnServiceEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool visited)
         GoalApply::NoteOrderLeft(goals, order, outcome, SpotOf(bot));  // a take-over: the trip is given again
 }
 
-void OnOrderFailed(PlayerbotAI* botAI, QuestOrder const& order, StatusEnd::Outcome outcome, char const* note)
+void OnOrderFailed(PlayerbotAI* botAI, QuestOrder const& order, StatusEnd::Outcome outcome, char const* note,
+                   bool judged)
 {
     Planner::BotState& state = botAI->planner;
     Player* const bot = botAI->GetBot();
@@ -3739,7 +3825,7 @@ void OnOrderFailed(PlayerbotAI* botAI, QuestOrder const& order, StatusEnd::Outco
     uint64 const log = LogNow(bot);
     uint32 const now = getMSTime();
     SpotAnswer const spot =
-        route ? AnswerSpot(botAI, bot, goals, order, GoalApply::FailOfOutcome(outcome), log) : SpotAnswer{};
+        route ? AnswerSpot(botAI, bot, goals, order, GoalApply::FailOfOutcome(outcome), log, judged) : SpotAnswer{};
     if (GoalApply::FailRouteOrder(goals, order, outcome, note, log, now, BlockMs(), spot.remember))
         NoteStalled(bot, goals);  // the remembered node's row
     // WS17c: as an order's own failed end; a help order's fails no stop (OnOrderEnd)
@@ -3772,13 +3858,24 @@ RememberEnd const* RememberEndOf(std::string_view cause)
 }
 }  // namespace
 
-void NoteDangerJudged(PlayerbotAI* botAI, QuestOrder const& order, DangerNode const& left)
+void NoteDangerJudged(PlayerbotAI* botAI, QuestOrder const& order, DangerNode const& left, std::uint32_t own)
 {
     Planner::BotState& state = botAI->planner;
     Player* const bot = botAI->GetBot();
-    if (!state.goals || !bot || left.node != order.node || !GoalApply::NoteDanger(*state.goals, left, getMSTime()))
+    if (!state.goals || !bot || left.node != order.node)
         return;
-    LogDanger(bot, "danger_mark", QuestOrderWordName(order.word), left);
+    GoalApply::DangerWritten const written = GoalApply::NoteDanger(*state.goals, left, getMSTime());
+    if (!written)
+        return;
+    if (written.evicted)  // groups-guilds WS20e (WS.83): the oldest entry pushed out of the MAX_DANGER
+        LogDanger(bot, "danger_clear", "evicted", *written.evicted);
+    // WS20e2: LogDanger's row with the unhurt side's strength beside the fight's (`own`, ordinary creatures)
+    constexpr float PER_CREATURE = 1000.0f;
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "danger_mark", QuestOrderWordName(order.word),
+                       static_cast<float>(left.node),
+                       {{"strength", static_cast<float>(left.strength) / PER_CREATURE},
+                        {"level", static_cast<float>(left.level)},
+                        {"own", static_cast<float>(own) / PER_CREATURE}});
     ++state.stateVersion;  // a job out from before the entry would list the node for the bot alone
 }
 
@@ -4470,6 +4567,12 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
         }
         reason = goals.plan && !goals.plan->ranked.ok ? GoalApply::Fallback::Failed
                                                       : GoalApply::NotStartedReason(first.options, first.stalled);
+        // Groups and guilds WS20f2 (WS.84): a questing member's no-option answer asks its group's plan anew, once per
+        // inputs; a plan that gives no member on its map an order ends the group
+        if (reason == GoalApply::Fallback::NoOption && goals.plan && bot->GetGroup() &&
+            (botAI->planner.purposeBits & STATE_PURPOSE_KIND_BIT) &&
+            QuestGroupBoard::Instance().NoteNoOptions(bot->GetGUID().GetRawValue()))
+            botAI->planner.AskPlan(ASK_SITUATION);
     }
     // A fallback the plan did not go through (groups and guilds WS12d): its offers are answered here, as ApplyPlan
     // would, so no asker waits out the step for a bot that will not come

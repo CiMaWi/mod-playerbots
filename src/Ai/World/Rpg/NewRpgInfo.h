@@ -33,6 +33,11 @@ using NewRpgStatusTransitionProb = std::vector<std::vector<int>>;
 class Player;
 struct HeldTrip;  // HeldTrip.h, not included here: the trip lives in BotTravel (WT64f)
 
+namespace AssemblyRules
+{
+struct WantOrder;  // AssemblyDesk.h, not included here: an asker's elite want held until its walk ends (WS20b2)
+}  // namespace AssemblyRules
+
 namespace UpkeepNeeds
 {
 struct VisitNeeds;  // UpkeepNeedRules.h, not included here (CS16)
@@ -296,8 +301,13 @@ struct NewRpgInfo
         bool joined{false};  // the bot was seen in the asker's group
         std::optional<WorldPosition> city;  // the asker's step city (WS12e): the capital it walks to
         // WS3b, an asker's own elite request: the game time until which its want, queued to the world thread, may
-        // still be on its way (its purpose not yet assembling); 0: none pending
+        // still be on its way (its purpose not yet assembling); 0: none pending. Set when the want is queued, on the
+        // walk's arrival
         uint32 asking{0};
+        // WS20b2 (WS.80), an asker's own elite request: the offer's place (its target's node) the bot walks to first,
+        // and the want it queues on arrival with the place it then stands at as the meeting place; empty: no walk
+        std::optional<WorldPosition> walk;
+        std::shared_ptr<AssemblyRules::WantOrder const> want;
     };
     struct Errands
     {
