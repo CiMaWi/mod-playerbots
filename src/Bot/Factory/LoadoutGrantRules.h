@@ -88,6 +88,30 @@ inline Gate GateOf(GateInput const& in)
 // and for every other bot nothing changes
 inline bool BuysAtVendor(bool grantServer, bool ladderBot) { return !(grantServer && ladderBot); }
 
+// The equipment slots whose items depend on each other: two rings, two trinkets (a unique item twice), the main and
+// the off hand (a two-hander's empty off hand)
+constexpr std::array<std::array<uint8_t, 2>, 3> PAIRED_SLOTS = {{{10, 11}, {12, 13}, {15, 16}}};
+
+// Loadouts WLO8c: the loadout memory builds for a ladder bot (PvpGearMgr::EnsureLoadout), from the base tier with its
+// stored PvP set (store set 1) laid over it. stored: the keys whose stored item is a catalogue item. A slot takes the
+// stored item where there is one, else the base tier's; a pair takes both slots from the store when the store holds
+// either, so a set from main with single bought pieces gets the base tier for the rest without a ring or trinket twice
+// or a base off hand beside a stored two-hander. Returns, per slot, whether the stored item is taken.
+inline std::array<bool, LoadoutStoreRules::SLOTS> StoredSlotsOf(
+    std::array<bool, LoadoutStoreRules::SLOTS> const& stored)
+{
+    std::array<bool, LoadoutStoreRules::SLOTS> take = stored;
+    for (std::array<uint8_t, 2> const& pair : PAIRED_SLOTS)
+        if (stored[pair[0]] || stored[pair[1]])
+            take[pair[0]] = take[pair[1]] = true;
+
+    return take;
+}
+
+// The loadout memory is built only while the bot wears its PvE set: while the PvP set is worn its items are outside
+// set 1 (in set 3 and on the bot), so a loadout read then would lack them and the next grant would discard them
+inline bool BuildsLoadout(bool wearsPvp) { return !wearsPvp; }
+
 inline char const* GateName(Gate gate)
 {
     switch (gate)

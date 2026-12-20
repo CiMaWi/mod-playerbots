@@ -845,29 +845,40 @@ void PvpGearMgr::OnBotLogin(Player* bot)
 void PvpGearMgr::EnsureLoadout(Player* bot)
 {
     uint32 const guid = bot->GetGUID().GetCounter();
-    if (_loadouts.contains(guid))
+    if (_loadouts.contains(guid) || !LoadoutGrantRules::BuildsLoadout(LoadoutStore::WearsPvpSet(guid)))
         return;
 
-    // Memory only (loadouts WLO8): a stored PvP set (an earlier grant or purchase, also from before a restart) is the
-    // loadout as it is, so its items keep their guids and its upgrades; a bot without one gets the base tier
-    Loadout loadout{};
+    // Memory only (loadouts WLO8): the base tier with the stored PvP set (an earlier grant or purchase, also from
+    // before a restart) laid over it, so stored items keep their guids and upgrades (WLO8c: a set with only some
+    // catalogue items, e.g. a DB from main, gets the base tier for the other slots; LoadoutGrantRules::StoredSlotsOf)
+    std::array<CatalogueItem const*, SlotCount> storedItems{};
+    std::array<bool, LoadoutStoreRules::SLOTS> isStored{};
     uint32 stored = 0;
     for (uint8 slot = 0; slot < SlotCount; ++slot)
     {
         Item const* const item = LoadoutStore::StoredItem(bot, LoadoutStoreRules::PVP_SET, slot);
-        CatalogueItem const* const entry = item ? FindItem(item->GetEntry()) : nullptr;
-        if (!entry)
-            continue;
-
-        loadout[slot].Item = entry->Entry;
-        loadout[slot].Tier = entry->Tier;
-        loadout[slot].Season = _season;
-        ++stored;
+        storedItems[slot] = item ? FindItem(item->GetEntry()) : nullptr;
+        isStored[slot] = storedItems[slot] != nullptr;
+        stored += isStored[slot] ? 1 : 0;
     }
 
-    uint32 filled = stored;
-    if (!stored)
-        loadout = BuildLoadout(bot, _baseTier, _season, filled);
+    uint32 filled = 0;
+    Loadout loadout = BuildLoadout(bot, _baseTier, _season, filled);
+    std::array<bool, LoadoutStoreRules::SLOTS> const take = LoadoutGrantRules::StoredSlotsOf(isStored);
+    for (uint8 slot = 0; slot < SlotCount; ++slot)
+    {
+        if (!take[slot])
+            continue;
+
+        CatalogueItem const* const entry = storedItems[slot];
+        loadout[slot].Item = entry ? entry->Entry : 0;
+        loadout[slot].Tier = entry ? entry->Tier : 0;
+        loadout[slot].Season = _season;
+    }
+
+    filled = 0;
+    for (LoadoutSlot const& slot : loadout)
+        filled += slot.Item ? 1 : 0;
 
     _loadouts[guid] = loadout;
     LOG_DEBUG("playerbots", "PvP gear: {} got a loadout ({} items, {}, {} slots empty)", bot->GetName(), filled,

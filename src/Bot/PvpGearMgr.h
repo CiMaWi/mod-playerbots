@@ -261,8 +261,8 @@ private:
     };
 
     PvpGearMgr() = default;
-    // A ladder bot without a loadout in memory gets one: the catalogue items its stored PvP set (store set 1) holds,
-    // else the base tier
+    // A ladder bot without a loadout in memory gets one while it wears its PvE set: the base tier with the catalogue
+    // items of its stored PvP set (store set 1) laid over it (LoadoutGrantRules::StoredSlotsOf)
     void EnsureLoadout(Player* bot);
     bool Usable(Player* bot, CatalogueItem const& item) const;
     // The best usable item of the groups in groupMask for the slot in the lowest tier from minTier up that has one

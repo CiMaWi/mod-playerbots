@@ -100,6 +100,44 @@ void VendorRule()
     Check(BuysAtVendor(false, true) && BuysAtVendor(false, false), "vendor: on main nothing changes");
 }
 
+void OverlayRule()
+{
+    using Keys = std::array<bool, LoadoutStoreRules::SLOTS>;
+    Keys none{};
+    Keys taken = StoredSlotsOf(none);
+    bool any = false;
+    for (bool t : taken)
+        any = any || t;
+    Check(!any, "overlay: no stored item: the whole base tier");
+
+    Keys head{};
+    head[0] = true;
+    taken = StoredSlotsOf(head);
+    Check(taken[0] && !taken[1] && !taken[10] && !taken[15], "overlay: a stored head, the base tier for the rest");
+
+    Keys ring{};
+    ring[11] = true;
+    taken = StoredSlotsOf(ring);
+    Check(taken[10] && taken[11] && !taken[12], "overlay: one stored ring takes the pair (no ring twice)");
+
+    Keys trinket{};
+    trinket[12] = true;
+    taken = StoredSlotsOf(trinket);
+    Check(taken[12] && taken[13], "overlay: one stored trinket takes the pair");
+
+    Keys twoHand{};
+    twoHand[15] = true;
+    taken = StoredSlotsOf(twoHand);
+    Check(taken[15] && taken[16] && !taken[17], "overlay: a stored main hand keeps its off hand (no base off hand)");
+
+    Keys full{};
+    full.fill(true);
+    taken = StoredSlotsOf(full);
+    Check(taken == full, "overlay: a full stored set is taken as it is");
+
+    Check(BuildsLoadout(false) && !BuildsLoadout(true), "overlay: no loadout is built while the PvP set is worn");
+}
+
 void LadderRule()
 {
     // What Player::GetArenaTeamId returns for slots 0..3 (the core's MAX_ARENA_SLOT is 4): slot 3 is the honor points
@@ -229,6 +267,7 @@ int main()
 {
     GateRule();
     VendorRule();
+    OverlayRule();
     LadderRule();
     SlotRule();
     PlanRule();
