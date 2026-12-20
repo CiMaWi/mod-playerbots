@@ -9,11 +9,12 @@
 
 #include <cstdint>
 
-// Global progression GP45: which premade link a bot follows under the server's level cap, and what its login does when
-// the cap was raised since its build was made. Game-free, so the talent-link selftest runs the server's rules.
+// Global progression GP45: which premade link a bot follows under the server's level cap. Game-free, so the talent-link
+// selftest runs the server's rule. When a talent group is reset is loadouts' rule (LoadoutRules::ResetOf, WLO2).
 namespace TalentEraRules
 {
-// The lasting per-bot mark (an event of the random bot manager that never expires): the cap the bot's build follows
+// GP45's lasting per-bot mark, the cap the bot's build followed: read only once, as the cap stamp of a talent group
+// that has no stamp of its own yet (LoadoutRules::Migrated)
 constexpr char const* CapEvent = "talent_cap";
 
 // The level whose link a bot of botLevel follows under cap: the first linked level at or above both (normally the cap
@@ -30,24 +31,6 @@ std::uint32_t LinkLevel(std::uint32_t cap, std::uint32_t botLevel, std::uint32_t
         if (hasLink(level))
             return level;
     return 0;
-}
-
-enum class EraStep : std::uint8_t
-{
-    None,   // nothing: not a random bot, or the cap is not above the mark
-    Stamp,  // record the cap, keep the talents (a bot with no mark: made before GP45, or new and created next)
-    Reset,  // one free reset of both talent groups to the cap's links, then record the cap
-};
-
-// A login. A cap at or below the mark changes nothing (a tier is never lowered on a populated instance); a player's
-// character (an alt, an addclass bot) is never touched.
-constexpr EraStep EraStepOf(bool randomBot, std::uint32_t stamp, std::uint32_t cap)
-{
-    if (!randomBot)
-        return EraStep::None;
-    if (!stamp)
-        return EraStep::Stamp;
-    return stamp < cap ? EraStep::Reset : EraStep::None;
 }
 }  // namespace TalentEraRules
 
