@@ -45,6 +45,44 @@ constexpr std::size_t CRAFT_STOP_QUEUE = 8;
 constexpr std::size_t STOP_PROCESSES = 4;
 constexpr uint32 STOP_PROCESS_CASTS = 10;
 constexpr uint32 DISENCHANT_SPELL = Recipes::ProcessSpell(Recipes::ProcessKind::Disenchant);
+
+// The station of an order with a focus within reach yards; a cook that lights its own fire (WR15) uses a fire within
+// the visit's search reach and lights one where it stands otherwise (spot empty, the order's fire set). False: none
+bool StationFor(Player* bot, CraftOrder& order, float reach, std::optional<StationSpot>& spot)
+{
+    spot.reset();
+    if (!order.focus)
+        return true;
+    char const* refusal = nullptr;
+    spot = FindStationSpot(bot, order.focus, refusal);
+    uint32 const fire = CraftRules::OwnStationSpell(order.focus);
+    if (CanLightOwnStation(bot, fire) && (!spot || spot->distance > STATION_SEARCH_YARDS))
+    {
+        spot.reset();  // WR15: no fire this close, the cook lights its own where it stands
+        order.fire = fire;
+        return true;
+    }
+    return spot && spot->distance <= reach;
+}
+
+// Economy EC15b: the town run's craft (TownRun) as its casts and the bags allow now, with the queue's tests (the
+// recipe known, no record refusing it, an enchant's worn piece). The path's queue holds only the crafts the bags
+// allowed at its compute, so a craft from the run's purchases is not in it. Null: none
+std::optional<CraftOrder> TownRunCraft(PlayerbotAI* botAI, Player* bot, TownRun const& run)
+{
+    std::shared_ptr<Recipes::RecipeIndex const> const index = Planner::CurrentRecipeIndex();
+    Recipes::Recipe const* recipe = index ? index->RecipeOf(run.recipe) : nullptr;
+    if (!recipe || !bot->HasSpell(Recipes::CastSpell(run.recipe)))
+        return std::nullopt;
+    uint32 casts = std::max<uint32>(run.casts, 1);
+    for (Recipes::ItemCount const& reagent : recipe->reagents)
+        if (reagent.count)
+            casts = std::min(casts, bot->GetItemCount(reagent.item, false) / reagent.count);
+    if (!casts || RecordRefuses(botAI, bot, run.recipe, 0, recipe) ||
+        (recipe->effect == Recipes::Effect::Enchant && !EnchantTarget(bot, run.recipe)))
+        return std::nullopt;
+    return CraftOrder{run.recipe, 0, recipe->focus, casts};
+}
 }  // namespace
 
 std::optional<CraftOrder> QueuedCraft(PlayerbotAI* botAI, std::size_t from, std::size_t& at, float& queueWorthCopper,
@@ -155,6 +193,19 @@ bool BeginQueuedCraft(PlayerbotAI* botAI, uint8& tried, float reach)
 
     bool const first = !tried;
     char const* reason = "no_craft";
+    TownRun& run = botAI->bankMail.townRun;
+    std::optional<StationSpot> spot;
+    // Economy EC15b: the town run's own craft first, once
+    if (first && run.recipe && !run.crafted)
+    {
+        std::optional<CraftOrder> order = TownRunCraft(botAI, bot, run);
+        if (order && StationFor(bot, *order, reach, spot) && BeginCraftVisit(botAI, *order, spot ? &*spot : nullptr))
+        {
+            run.crafted = run.began = true;
+            run.postDue = run.postDue || run.post;
+            return true;
+        }
+    }
     while (tried < CRAFT_STOP_QUEUE)
     {
         std::size_t at = 0;
@@ -163,25 +214,16 @@ bool BeginQueuedCraft(PlayerbotAI* botAI, uint8& tried, float reach)
         if (!order)
             break;
         tried = static_cast<uint8>(at + 1);
-        std::optional<StationSpot> spot;
-        if (order->focus)
+        if (!StationFor(bot, *order, reach, spot))
         {
-            char const* refusal = nullptr;
-            spot = FindStationSpot(bot, order->focus, refusal);
-            uint32 const fire = CraftRules::OwnStationSpell(order->focus);
-            if (CanLightOwnStation(bot, fire) && (!spot || spot->distance > STATION_SEARCH_YARDS))
-            {
-                spot.reset();  // WR15: no fire this close, the cook lights its own where it stands
-                order->fire = fire;
-            }
-            else if (!spot || spot->distance > reach)
-            {
-                reason = "no_station";
-                continue;
-            }
+            reason = "no_station";
+            continue;
         }
         if (BeginCraftVisit(botAI, *order, spot ? &*spot : nullptr))
+        {
+            run.began = true;
             return true;
+        }
         reason = "busy";
     }
     // Then what the item rules give to the disenchant outlet (WR14c): one processing visit per item entry, bounded
@@ -195,14 +237,15 @@ bool BeginQueuedCraft(PlayerbotAI* botAI, uint8& tried, float reach)
         if (BeginCraftVisit(botAI, *order, nullptr))
         {
             NoteDisenchant(botAI, bot, order->source, order->casts);
+            run.began = true;
             return true;
         }
         reason = "busy";
         break;
     }
     tried = static_cast<uint8>(CRAFT_STOP_QUEUE + STOP_PROCESSES);
-    // Only the stop's first look writes its row: a later one ends the crafts the stop did
-    if (first)
+    // Only the stop's first look writes its row: a later one ends the crafts the stop did (the town run's too)
+    if (first && !run.crafted)
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, "craft", reason, 0.0f);
     return false;
 }

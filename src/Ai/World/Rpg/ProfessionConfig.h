@@ -74,12 +74,14 @@ enum class Choice : std::uint8_t
     Skip,
     Disenchant,
     Estimate,  // WR25a: a circuit's or fishing trip's plan, written beside its start row
-    TimedOut   // WPC8: the trace of a stop written off timed_out at a live node, written beside its stop row
+    TimedOut,  // WPC8: the trace of a stop written off timed_out at a live node, written beside its stop row
+    Town,      // economy EC15b: a lagging line's town run planned, or why none is (a trip's plan, once per change)
+    Reagent    // economy EC15b: a town run's reagents bought at its supply vendor
 };
-constexpr std::size_t CHOICE_COUNT = 12;
-constexpr std::array<std::string_view, CHOICE_COUNT> CHOICE_WORDS = {"learn", "rank",       "recipe",   "tool",
-                                                                     "craft", "gather",     "fish",     "keep",
-                                                                     "skip",  "disenchant", "estimate", "timed_out"};
+constexpr std::size_t CHOICE_COUNT = 14;
+constexpr std::array<std::string_view, CHOICE_COUNT> CHOICE_WORDS = {
+    "learn", "rank", "recipe",     "tool",     "craft",     "gather", "fish",
+    "keep",  "skip", "disenchant", "estimate", "timed_out", "town",   "reagent"};
 
 enum class Reason : std::uint8_t
 {
@@ -106,11 +108,12 @@ enum class Reason : std::uint8_t
     Unarmed,   // WPC10: no creature stop, no weapon in the main hand (value: stops refused)
     NoRecipe,  // planner PN9: a craft visit made nothing, its spell is no recipe of the index
     NotReady,  // planner PN9: a craft visit made nothing, the core refused the cast (the debug line names the result)
-    WithinReach,       // WPC29d: a status's nodes and hides within reach, taken or not, by cause (WPC.26's counts)
-    Bought,            // WPC18: a disenchant of a green the bot bought at auction for its skill path
-    WithinReachByLine  // economy EC2b: WithinReach's status split by gathering line (above skill, no room, untaken)
+    WithinReach,        // WPC29d: a status's nodes and hides within reach, taken or not, by cause (WPC.26's counts)
+    Bought,             // WPC18: a disenchant of a green the bot bought at auction for its skill path
+    WithinReachByLine,  // economy EC2b: WithinReach's status split by gathering line (above skill, no room, untaken)
+    Planned             // economy EC15b: the town row of a run the trip makes
 };
-constexpr std::size_t REASON_COUNT = 26;
+constexpr std::size_t REASON_COUNT = 27;
 constexpr std::array<std::string_view, REASON_COUNT> REASON_WORDS = {
     "use_soon",       "held_recipe",
     "access",         "income",
@@ -125,6 +128,7 @@ constexpr std::array<std::string_view, REASON_COUNT> REASON_WORDS = {
     "unarmed",        "no_recipe",
     "not_ready",      "within_reach",
     "bought",         "within_reach_by_line",
+    "planned",
 };
 
 constexpr std::string_view ChoiceWord(Choice choice)

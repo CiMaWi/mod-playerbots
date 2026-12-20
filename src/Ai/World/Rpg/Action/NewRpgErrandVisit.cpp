@@ -399,6 +399,8 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
 
         if (bot->GetMoney() >= MIN_VENDOR_BALANCE)
             botAI->DoSpecificAction("buy", Event("buy", "vendor"), true);
+        // Economy EC15b: the town run's reagents this vendor sells, before its craft
+        BuyCraftSupply(botAI, bot, vendor);
 
         if (shopping)
             UpkeepNeeds::NoteStock(measure, StockLevelsOf(botAI), getMSTime());
@@ -557,26 +559,48 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
         return true;
     }
 
-    // The craft errand (WR14): a craft visit for each queued craft whose station stands here, then the deposit
-    if (stop.craft)
-        return BankMail::CraftStop(botAI, stop.craftsTried, WorldTravel::STOP_JOIN_YARDS + VENDOR_SEARCH_YARDS,
-                                   stop.craft, data->visited);
-
-    // The auction errand (auction house WA3b): the bag stock is listed before the deposit would bank it
+    // Economy EC15b (EC.12), the town visit's order: the auction, the mail, the crafts, the post of what they made,
+    // the deposit. The auction errand (auction house WA3b) lists the bag stock before the deposit would bank it and
+    // buys what the crafts use; a craft after it at this stop posts what it made (PostsAfterCraft)
+    BankMail::TownRun& run = botAI->bankMail.townRun;
     if (stop.auction)
     {
         stop.auction = false;
+        run.postDue = stop.craft;
+        run.began = false;
         if (StartStopVisit(botAI, bot, WorldTravel::ErrandKind::Auction))
             data->visited = true;
         return true;
     }
 
-    if (stop.bankAfter || stop.mail)
+    // The mail errand: what waits, the purchases above among it (the core mails them at once)
+    if (stop.mail)
     {
-        WorldTravel::ErrandKind const kind =
-            stop.bankAfter ? WorldTravel::ErrandKind::BankDeposit : WorldTravel::ErrandKind::Mail;
-        (stop.bankAfter ? stop.bankAfter : stop.mail) = false;
-        if (StartStopVisit(botAI, bot, kind))
+        stop.mail = false;
+        if (StartStopVisit(botAI, bot, WorldTravel::ErrandKind::Mail))
+            data->visited = true;
+        return true;
+    }
+
+    // The craft errand (WR14): the town run's craft, then a craft visit for each queued craft whose station stands here
+    if (stop.craft)
+        return BankMail::CraftStop(botAI, stop.craftsTried, WorldTravel::STOP_JOIN_YARDS + VENDOR_SEARCH_YARDS,
+                                   stop.craft, data->visited);
+
+    // The post: a second auction visit lists what the crafts made
+    if (run.postDue)
+    {
+        run.postDue = false;
+        if (run.began && StartStopVisit(botAI, bot, WorldTravel::ErrandKind::Auction))
+            data->visited = true;
+        run.began = false;
+        return true;
+    }
+
+    if (stop.bankAfter)
+    {
+        stop.bankAfter = false;
+        if (StartStopVisit(botAI, bot, WorldTravel::ErrandKind::BankDeposit))
             data->visited = true;
         return true;
     }
