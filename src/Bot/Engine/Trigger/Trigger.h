@@ -69,7 +69,7 @@ public:
     }
 
     bool IsChatCommand() const { return _chatCommand; }
-    const std::string getName() { return name; }
+    std::string const& getName() { return name; }
 
     std::vector<NextAction> getHandlers()
     {

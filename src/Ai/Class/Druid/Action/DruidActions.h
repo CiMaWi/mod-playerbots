@@ -411,14 +411,22 @@ class CastRejuvenationBlanketAction : public CastBlanketHotAction
 {
 public:
     CastRejuvenationBlanketAction(PlayerbotAI* botAI) : CastBlanketHotAction(botAI, "rejuvenation") {}
-    std::string const getName() override { return "rejuvenation blanket"; }
+    std::string const& getName() override
+    {
+        static std::string const value("rejuvenation blanket");
+        return value;
+    }
 };
 
 class CastWildGrowthBlanketAction : public CastBlanketHotAction
 {
 public:
     CastWildGrowthBlanketAction(PlayerbotAI* botAI) : CastBlanketHotAction(botAI, "wild growth") {}
-    std::string const getName() override { return "wild growth blanket"; }
+    std::string const& getName() override
+    {
+        static std::string const value("wild growth blanket");
+        return value;
+    }
 };
 
 class EclipseSolarProcTimeValue : public ManualSetValue<time_t>

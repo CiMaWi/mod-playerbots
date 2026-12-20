@@ -101,7 +101,7 @@ public:
 private:
     std::string const ResolveStrategyName(std::string const name);
     void PushDefaultActions();
-    ActionNode* CreateActionNode(std::string const name);
+    ActionNode* CreateActionNode(std::string const& name);
 
     void LogValues();
 

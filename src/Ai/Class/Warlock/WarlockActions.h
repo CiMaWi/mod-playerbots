@@ -205,7 +205,11 @@ class CastDevourMagicCleanseAction : public CastSpellAction
 {
 public:
     CastDevourMagicCleanseAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "devour magic cleanse") {}
-    std::string const getName() override { return "cleanse magic on party"; }
+    std::string const& getName() override
+    {
+        static std::string const value("cleanse magic on party");
+        return value;
+    }
 };
 
 // Utility Spells

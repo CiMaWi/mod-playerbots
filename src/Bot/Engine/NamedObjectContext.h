@@ -49,20 +49,23 @@ public:
 public:
     virtual ~NamedObjectFactory() = default;
 
-    virtual T* create(std::string name, PlayerbotAI* botAI)
+    virtual T* create(std::string const& fullName, PlayerbotAI* botAI)
     {
-        size_t found = name.find("::");
+        size_t const found = fullName.find("::");
         std::string qualifier;
+        std::string stripped;
         if (found != std::string::npos)
         {
-            qualifier = name.substr(found + 2);
-            name = name.substr(0, found);
+            qualifier = fullName.substr(found + 2);
+            stripped = fullName.substr(0, found);
         }
 
-        if (creators.find(name) == creators.end())
+        std::string const& name = found != std::string::npos ? stripped : fullName;
+        auto const creatorIt = creators.find(name);
+        if (creatorIt == creators.end())
             return nullptr;
 
-        ObjectCreator& creator = creators[name];
+        ObjectCreator const& creator = creatorIt->second;
 
         T* object = creator(botAI);
         Qualified* q = dynamic_cast<Qualified*>(object);
@@ -94,12 +97,13 @@ public:
 
     virtual ~NamedObjectContext() { Clear(); }
 
-    virtual T* create(std::string name, PlayerbotAI* botAI) override
+    virtual T* create(std::string const& fullName, PlayerbotAI* botAI) override
     {
-        if (created.find(name) == created.end())
-            return created[name] = NamedObjectFactory<T>::create(name, botAI);
+        auto const it = created.find(fullName);
+        if (it == created.end())
+            return created[fullName] = NamedObjectFactory<T>::create(fullName, botAI);
 
-        return created[name];
+        return it->second;
     }
 
     void Clear()
@@ -178,20 +182,23 @@ public:
         created.clear();
     }
 
-    T* create(std::string name, PlayerbotAI* botAI)
+    T* create(std::string const& fullName, PlayerbotAI* botAI)
     {
-        size_t found = name.find("::");
+        size_t const found = fullName.find("::");
         std::string qualifier;
+        std::string stripped;
         if (found != std::string::npos)
         {
-            qualifier = name.substr(found + 2);
-            name = name.substr(0, found);
+            qualifier = fullName.substr(found + 2);
+            stripped = fullName.substr(0, found);
         }
 
-        if (creators.find(name) == creators.end())
+        std::string const& name = found != std::string::npos ? stripped : fullName;
+        auto const creatorIt = creators.find(name);
+        if (creatorIt == creators.end())
             return nullptr;
 
-        ObjectCreator const& creator = creators.at(name);
+        ObjectCreator const& creator = creatorIt->second;
 
         T* object = creator(botAI);
         Qualified* q = dynamic_cast<Qualified*>(object);
@@ -203,11 +210,13 @@ public:
 
     T* GetContextObject(std::string const& name, PlayerbotAI* botAI)
     {
-        if (created.find(name) == created.end())
-        {
-            if (T* object = create(name, botAI))
-                return created[name] = object;
-        }
+        auto const it = created.find(name);
+        if (it != created.end())
+            return it->second;
+
+        // an unknown name still leaves a null entry in `created` (GetCreated lists it)
+        if (T* object = create(name, botAI))
+            return created[name] = object;
 
         return created[name];
     }
@@ -268,20 +277,23 @@ public:
             delete *i;
     }
 
-    T* create(std::string name, PlayerbotAI* botAI)
+    T* create(std::string const& fullName, PlayerbotAI* botAI)
     {
-        size_t found = name.find("::");
+        size_t const found = fullName.find("::");
         std::string qualifier;
+        std::string stripped;
         if (found != std::string::npos)
         {
-            qualifier = name.substr(found + 2);
-            name = name.substr(0, found);
+            qualifier = fullName.substr(found + 2);
+            stripped = fullName.substr(0, found);
         }
 
-        if (creators.find(name) == creators.end())
+        std::string const& name = found != std::string::npos ? stripped : fullName;
+        auto const creatorIt = creators.find(name);
+        if (creatorIt == creators.end())
             return nullptr;
 
-        ObjectCreator const& creator = creators[name];
+        ObjectCreator const& creator = creatorIt->second;
 
         T* object = creator(botAI);
         Qualified* q = dynamic_cast<Qualified*>(object);

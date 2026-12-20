@@ -651,7 +651,7 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
     return actionExecuted;
 }
 
-ActionNode* Engine::CreateActionNode(std::string const name)
+ActionNode* Engine::CreateActionNode(std::string const& name)
 {
     ActionNode* node = actionNodeFactories.GetContextObject(name, botAI);
     if (node)

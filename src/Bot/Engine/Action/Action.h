@@ -23,7 +23,7 @@ public:
     {
     }
 
-    std::string const getName() { return name; }
+    std::string const& getName() { return name; }
     float getRelevance() { return relevance; }
     bool isFresh() const { return fresh; }
 
@@ -136,7 +136,7 @@ public:
 
     Action* getAction() { return action; }
     void setAction(Action* action) { this->action = action; }
-    const std::string getName() { return name; }
+    std::string const& getName() { return name; }
 
     // The node's own lists, without the action's (the names check reads them with no action set)
     std::vector<NextAction> const& ownContinuers() const { return continuers; }

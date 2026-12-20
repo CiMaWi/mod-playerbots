@@ -44,7 +44,7 @@ public:
 
     using Qualified::Qualify;
     void Qualify(std::string const qual) override;
-    std::string const getName() override { return displayName; }
+    std::string const& getName() override { return displayName; }
     bool IsActive() override;
     // A Form or Renewal row answers as its rule's class, so the force-rebuff cycle sees it
     bool IsBuffTrigger() override { return rule.owned && rule.owned->IsBuffTrigger(); }
@@ -89,7 +89,7 @@ public:
 
     using Qualified::Qualify;
     void Qualify(std::string const qual) override;
-    std::string const getName() override { return displayName; }
+    std::string const& getName() override { return displayName; }
     bool IsActive() override;
 
 private:
