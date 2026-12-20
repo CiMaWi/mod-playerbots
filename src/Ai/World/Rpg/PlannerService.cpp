@@ -1951,19 +1951,57 @@ bool StartHeldVariation(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& go
            StartReplan(botAI, bot, goals, *replan, now, tests) == GoalApply::StartResult::Started;
 }
 
+// Planner-4 PW4: a sickness rest's fresh plan, one row per plan while the bot's own status rests it out (upkeep
+// sick_answer): the answer word, the sickness seconds left; alternatives the plan's first option's kind (value: the
+// options), the slot's goal kind before the plan (value 1: held), why (the replan's reason or the start's word; value
+// its number) and the slot's goal kind after the plan (value 1: the plan adopted the rest, GoalApply::AdoptsSickRest)
+void WriteSickAnswer(Player* bot, GoalApply::BotGoals const& goals, std::string_view answer, char const* before,
+                     std::string_view why, int whyValue, bool adopted)
+{
+    if (!WorldLog::Active())
+        return;
+    Aura const* sickness = bot->GetAura(Upkeep::SPELL_RESURRECTION_SICKNESS);
+    float const seconds =
+        sickness ? static_cast<float>(std::max<int32>(sickness->GetDuration(), 0)) / IN_MILLISECONDS : 0.0f;
+    std::vector<Goals::Option> const* options = goals.plan ? &goals.plan->ranked.options : nullptr;
+    bool const any = options && !options->empty();
+    GoalApply::Active const& after = goals.slot.Query();
+    bool const held = std::string_view(before) != "none";
+    WorldLog::Decision(
+        bot, WorldLogFormat::DecisionKind::Upkeep, "sick_answer", answer, seconds,
+        {{any ? Goals::KindWord(options->front().kind) : "none", options ? static_cast<float>(options->size()) : 0.0f},
+         {before, held ? 1.0f : 0.0f},
+         {why.empty() ? std::string_view("none") : why, static_cast<float>(whyValue)},
+         {after.Is() ? Goals::KindWord(after.kind) : "none", adopted ? 1.0f : 0.0f}});
+}
+
 // A fresh plan (GoalApply::OnFreshPlan): for a planner goal ReplanDecision says stay, switch or pick up, and a switch
 // starts the chosen option at once; during a fallback status the plan's best option starts the same way. The start
 // ends the running status as interrupted; an option that cannot start ends nothing (counted). A sickness rest the
-// bot's own status started is adopted: the SickWait goal and its row, the status runs on. `orderReplacedNow`: this
-// plan replaced the running order (planner PN7: the walk goes on, no stop for an errand)
+// bot's own status started is adopted: the SickWait goal and its row, the status runs on; also after a plan that
+// started nothing else (planner-4 PW4: a first option that cannot start, a replan that stays over the goal the sickness
+// interrupted). `orderReplacedNow`: this plan replaced the running order (planner PN7: the walk goes on, no stop for an
+// errand)
 void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint32 now, QuestTests const& tests,
                     bool orderReplacedNow)
 {
     // Questing-4 QU35 (review note 2): the moments since the last plan that decided; a Keep leaves them to the next
     Goals::Delta const moments = GoalApply::MomentsOf(goals);
     NewRpgStatus const status = botAI->rpgInfo.GetStatus();
+    bool const preemptible = Preemptible(status);
     bool const sickRest = status == RPG_REST && bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS);
-    GoalApply::FreshPlan const fresh = GoalApply::OnFreshPlan(goals, Preemptible(status), sickRest);
+    GoalApply::FreshPlan const fresh = GoalApply::OnFreshPlan(goals, preemptible, sickRest);
+    char const* const before = goals.slot.Query().Is() ? Goals::KindWord(goals.slot.Query().kind) : "none";
+    // Planner-4 PW4: the sickness rest becomes the plan's SickWait goal (GoalApply::AdoptSickRest) with its goal row
+    auto const adoptRest = [&](bool started) -> bool
+    {
+        if (!GoalApply::AdoptSickRest(goals, preemptible, sickRest, started, now))
+            return false;
+        Goals::Ranked const& ranked = goals.plan->ranked;
+        LogGoal(bot, GoalApply::ChosenFirst(ranked, GoalApply::SickWaitIndex(ranked)), goals.plan->route);
+        goalsApplied.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    };
     // A test bot's trace (WT63c): what the fresh plan did; verdict -1 = no replan, result -1 = no start tried
     auto const probe = [&](int verdict, std::string const& reason, Goals::Option const* chosen, int result)
     {
@@ -1990,26 +2028,34 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
                                      NoOptionBoundOf(botAI->testConstraints));
             NoteNotStarted(bot, first.result, first.kind, first.why);
         }
+        bool const adopted = adoptRest(started);
+        if (sickRest)
+            WriteSickAnswer(bot, goals, "take", before,
+                            started ? "started" : GoalApply::NotStartedWord(first.result, first.kind, first.why.path),
+                            started ? 0 : static_cast<int>(first.kind), adopted);
         probe(-1, "take", nullptr, started ? 0 : static_cast<int>(first.result));
         return;
     }
     if (fresh == GoalApply::FreshPlan::Adopt)
     {
         // What a started SickWait records, without a start: the rest is already under way
-        Goals::Ranked const& ranked = goals.plan->ranked;
         LogStrength(bot, goals);
-        goals.planUsed = true;
-        goals.slot.Set(GoalApply::FromOption(ranked.options.front(), GoalApply::Source::Planner, now));
-        goals.noOptionRun = 0;
-        LogGoal(bot, ranked, goals.plan->route);
-        DeclineOffers(botAI, bot, ranked, false);
+        adoptRest(false);
+        DeclineOffers(botAI, bot, goals.plan->ranked, false);
         SpendPlanMoments(botAI, goals);
-        goalsApplied.fetch_add(1, std::memory_order_relaxed);
-        probe(-1, "adopt", &ranked.options.front(), 0);
+        WriteSickAnswer(bot, goals, "adopt", before, "", 0, true);
+        probe(-1, "adopt", &goals.plan->ranked.options[GoalApply::SickWaitIndex(goals.plan->ranked)], 0);
         return;
     }
     if (fresh != GoalApply::FreshPlan::Replan)
     {
+        if (sickRest)
+            WriteSickAnswer(bot, goals, "keep", before,
+                            !preemptible                            ? "not_preemptible"
+                            : goals.slot.HasExternal()              ? "external"
+                            : !goals.plan || !goals.plan->ranked.ok ? "plan_not_ok"
+                                                                    : "",
+                            0, false);
         probe(-1, "keep", nullptr, -1);
         return;
     }
@@ -2021,10 +2067,16 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
     if (replan.verdict == Goals::ReplanVerdict::Stay || !replan.chosen)
     {
         GoalApply::NoteReplan(goals, replan, false);
+        bool const adopted = adoptRest(false);
+        if (sickRest)
+            WriteSickAnswer(bot, goals, "replan", before, replan.reason, static_cast<int>(replan.verdict), adopted);
         probe(static_cast<int>(replan.verdict), replan.reason, replan.chosen ? &*replan.chosen : nullptr, -1);
         return;
     }
     GoalApply::StartResult const result = StartReplan(botAI, bot, goals, replan, now, tests);
+    bool const adopted = adoptRest(result == GoalApply::StartResult::Started);
+    if (sickRest)
+        WriteSickAnswer(bot, goals, "replan", before, replan.reason, static_cast<int>(replan.verdict), adopted);
     probe(static_cast<int>(replan.verdict), replan.reason, &*replan.chosen, static_cast<int>(result));
 }
 

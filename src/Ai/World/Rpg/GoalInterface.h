@@ -2694,7 +2694,7 @@ constexpr bool FallbackAskDue(bool inFallback, std::uint32_t sinceSnapshotMs, st
 // status that is no fallback (a sickness rest, a command, a test's order) and an external goal stay; a sickness rest
 // yields to a plan whose best option passed the sick gate (NR3, Ranked::sickGoal: an errand in the safe area, the
 // bind, the stone in), and one the bot's own status started (sickRest: resting under resurrection sickness) becomes
-// the SickWait goal of a plan that ranks SickWait first: the status runs on
+// the SickWait goal of a plan that ranks a SickWait (AdoptsSickRest): the status runs on
 enum class FreshPlan : std::uint8_t
 {
     Keep,
@@ -2702,6 +2702,42 @@ enum class FreshPlan : std::uint8_t
     Take,
     Adopt
 };
+
+// Planner-4 PW4: where the plan ranks its SickWait (first when nothing is due, the fallback behind an errand the sick
+// gate passed: NR.4); the options' count when it ranks none
+inline std::size_t SickWaitIndex(Goals::Ranked const& ranked)
+{
+    auto const wait = std::find_if(ranked.options.begin(), ranked.options.end(), [](Goals::Option const& option)
+                                   { return option.kind == Goals::GoalKind::SickWait; });
+    return static_cast<std::size_t>(wait - ranked.options.begin());
+}
+
+// Planner-4 PW4: a sickness rest the bot's own status started becomes the plan's SickWait goal whenever the fresh plan
+// starts nothing else (nothing is due, its first option cannot start, a replan stays): with the slot empty, or over
+// the planner goal the sickness interrupted (a SickWait is an interlude: that goal goes on after the rest). Never over
+// an external goal or a SickWait the slot holds, never over a goal the plan has just started (`started`), never without
+// sickness or in a status a switch may not cut
+inline bool AdoptsSickRest(BotGoals const& goals, bool preemptible, bool sickRest, bool started = false)
+{
+    if (started || !sickRest || !preemptible || !goals.plan || !goals.plan->ranked.ok)
+        return false;
+    Active const& current = goals.slot.Query();
+    if (current.Is() && (IsExternal(current.source) || current.kind == Goals::GoalKind::SickWait))
+        return false;
+    return SickWaitIndex(goals.plan->ranked) < goals.plan->ranked.options.size();
+}
+
+// Planner-4 PW4: the adoption: the plan's SickWait holds the slot without a start (the rest runs already) and the
+// no-option run ends; false when AdoptsSickRest says no
+inline bool AdoptSickRest(BotGoals& goals, bool preemptible, bool sickRest, bool started, std::uint32_t nowMs)
+{
+    if (!AdoptsSickRest(goals, preemptible, sickRest, started))
+        return false;
+    goals.planUsed = true;
+    goals.slot.Set(FromOption(goals.plan->ranked.options[SickWaitIndex(goals.plan->ranked)], Source::Planner, nowMs));
+    goals.noOptionRun = 0;
+    return true;
+}
 
 inline FreshPlan OnFreshPlan(BotGoals const& goals, bool preemptible, bool sickRest = false)
 {
@@ -2714,9 +2750,7 @@ inline FreshPlan OnFreshPlan(BotGoals const& goals, bool preemptible, bool sickR
         return FreshPlan::Keep;
     if (goals.inFallback || goals.plan->ranked.sickGoal)
         return FreshPlan::Take;
-    std::vector<Goals::Option> const& options = goals.plan->ranked.options;
-    return sickRest && !options.empty() && options.front().kind == Goals::GoalKind::SickWait ? FreshPlan::Adopt
-                                                                                             : FreshPlan::Keep;
+    return AdoptsSickRest(goals, preemptible, sickRest) ? FreshPlan::Adopt : FreshPlan::Keep;
 }
 
 // The bridge's goal orders (WT18a, BridgeGoals.h). The planner's goal and the bridge's own give way

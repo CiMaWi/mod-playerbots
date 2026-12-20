@@ -5341,6 +5341,174 @@ int main()
               "a goal in the slot is replanned, never adopted again (mutant: adopted on every plan)");
     }
 
+    // Planner-4 PW4: a sickness rest always ends with its goal: the plan's SickWait is adopted wherever it ranks when
+    // the plan starts nothing else. Shape 1 (the night's sick_area outside): the first option, an errand the sick gate
+    // passed, cannot start; shape 2 (sick_area hub, nothing due): the slot empty, or holding the quest goal the
+    // sickness interrupted while the replan stays (ne-sick-repair diag-quest-*: sick_answer replan quest no_trigger)
+    {
+        constexpr std::uint32_t NOW = 5000;
+        Goals::Option wait;
+        wait.kind = Goals::GoalKind::SickWait;
+        Goals::Option errand;
+        errand.kind = Goals::GoalKind::Errand;
+        errand.level = Goals::NeedLevel::Pressing;
+        errand.reason = "sick_hearth";
+        auto const planOf = [](std::vector<Goals::Option> options, bool sickGoal, bool ok = true)
+        {
+            std::shared_ptr<Goals::GoalPlan> const plan = std::make_shared<Goals::GoalPlan>();
+            plan->ranked.ok = ok;
+            plan->ranked.sickGoal = sickGoal;
+            plan->ranked.options = std::move(options);
+            return plan;
+        };
+        BotGoals one;
+        one.plan = planOf({errand, wait}, true);
+        one.noOptionRun = 2;
+        Check(OnFreshPlan(one, true, true) == FreshPlan::Take,
+              "NR.4: the option the sick gate passed outranks the rest (the rest is its fallback)");
+        Check(AdoptSickRest(one, true, true, false, NOW) && one.slot.Query().kind == Goals::GoalKind::SickWait &&
+                  one.slot.Query().source == Source::Planner && one.noOptionRun == 0 && one.planUsed,
+              "PW4 shape 1: the errand did not start, the rest becomes the SickWait goal behind it (mutant: front() "
+              "only, the rest has no goal row)");
+        BotGoals started;
+        started.plan = planOf({errand, wait}, true);
+        started.slot.Set(GoalOf(Goals::GoalKind::Errand, 3, Source::Planner));
+        Check(!AdoptSickRest(started, true, true, true, NOW) && started.slot.Query().kind == Goals::GoalKind::Errand,
+              "a goal the plan started stays (mutant: the adopt clears it)");
+        BotGoals empty;
+        empty.plan = planOf({wait}, false);
+        Check(OnFreshPlan(empty, true, true) == FreshPlan::Adopt && AdoptSickRest(empty, true, true, false, NOW) &&
+                  empty.slot.Query().kind == Goals::GoalKind::SickWait,
+              "PW4 shape 2: nothing due and the slot empty: the rest is adopted (PN33)");
+        BotGoals stale;
+        stale.plan = planOf({wait}, false);
+        stale.slot.Set(GoalOf(Goals::GoalKind::Quest, 7, Source::Planner));
+        Check(OnFreshPlan(stale, true, true) == FreshPlan::Replan && AdoptSickRest(stale, true, true, false, NOW) &&
+                  stale.slot.Query().kind == Goals::GoalKind::SickWait && stale.slot.Holds(Goals::GoalKind::Quest),
+              "PW4 shape 2: over the quest goal the sickness interrupted, a replan that stays adopts the rest as an "
+              "interlude (mutant: the slot's quest goal keeps the rest without a row)");
+        Check(stale.slot.End(NOW + 1000) && stale.slot.Query().kind == Goals::GoalKind::Quest &&
+                  stale.slot.Query().target == 7,
+              "the adopted rest's end resumes the quest goal behind it");
+        BotGoals behind;
+        behind.plan = planOf({errand, wait}, false);
+        Check(
+            OnFreshPlan(behind, true, true) == FreshPlan::Adopt && OnFreshPlan(behind, true, false) == FreshPlan::Keep,
+            "a SickWait behind an errand the sick gate did not pass is adopted; no rest without sickness (mutant: "
+            "front() only)");
+        Check(SickWaitIndex(behind.plan->ranked) == 1 && SickWaitIndex(planOf({errand}, false)->ranked) == 1,
+              "the SickWait's place in the ranking, the options' count when there is none");
+
+        // The search over answer states: for each state the fresh plan is answered as ConsiderSwitch does (Take and
+        // Replan may start a goal, the adoption follows a plan that started nothing) and the slot after it is judged:
+        // an external goal stays, a started goal stays, no sickness changes nothing, and a sick rest in a status a
+        // switch may cut, with a usable plan that ranks a SickWait, always ends holding a goal: the started one or
+        // the SickWait. Every other state keeps its slot (explained: not preemptible, plan not ok, no SickWait)
+        using Adopts = bool (*)(BotGoals const&, bool, bool, bool);
+        auto const search = [&](Adopts adopts)
+        {
+            std::size_t states = 0;
+            std::size_t counterexamples = 0;
+            Goals::Option quest;
+            quest.kind = Goals::GoalKind::Quest;
+            std::vector<std::vector<Goals::Option>> const rankings = {
+                {}, {wait}, {errand}, {errand, wait}, {quest, wait}};
+            for (int slot = 0; slot < 5; ++slot)
+                for (std::vector<Goals::Option> const& options : rankings)
+                    for (int bits = 0; bits < 64; ++bits)
+                    {
+                        bool const fallback = bits & 1;
+                        bool const sickGoal = bits & 2;
+                        bool const ok = bits & 4;
+                        bool const sick = bits & 8;
+                        bool const preemptible = bits & 16;
+                        bool const startOk = bits & 32;
+                        BotGoals goals;
+                        goals.plan = planOf(options, sickGoal, ok);
+                        goals.inFallback = fallback;
+                        if (slot == 1)
+                            goals.slot.Set(GoalOf(Goals::GoalKind::Quest, 1, Source::Planner));
+                        else if (slot == 2)
+                            goals.slot.Set(GoalOf(Goals::GoalKind::Errand, 2, Source::Planner));
+                        else if (slot == 3)
+                            goals.slot.Set(GoalOf(Goals::GoalKind::SickWait, 0, Source::Planner));
+                        else if (slot == 4)
+                            goals.slot.Set(GoalOf(Goals::GoalKind::Grind, 4, Source::Bridge));
+                        Active const before = goals.slot.Query();
+                        FreshPlan const fresh = OnFreshPlan(goals, preemptible, sick);
+                        bool started = false;
+                        if ((fresh == FreshPlan::Take || fresh == FreshPlan::Replan) && startOk && ok &&
+                            !options.empty())
+                        {
+                            goals.slot.Set(GoalOf(Goals::GoalKind::Grind, 99, Source::Planner));
+                            started = true;
+                        }
+                        // the adoption is asked after every answer, a Keep too: its own guards are what is judged
+                        // (an adoption the slot refuses would still write its goal row and end the no-option run)
+                        std::size_t const index = SickWaitIndex(goals.plan->ranked);
+                        bool const adopted = adopts(goals, preemptible, sick, started) && index < options.size();
+                        bool const taken = adopted && goals.slot.Set(FromOption(options[index], Source::Planner, NOW));
+                        Active const& after = goals.slot.Query();
+                        bool const same = after.Is() == before.Is() && after.kind == before.kind &&
+                                          after.target == before.target && after.source == before.source;
+                        bool const external = before.Is() && IsExternal(before.source);
+                        bool const owed = sick && preemptible && ok && !external && index < options.size();
+                        bool pass = adopted == taken;
+                        if (external)
+                            pass = pass && same;
+                        else if (started)
+                            pass = pass && after.kind == Goals::GoalKind::Grind && after.target == 99;
+                        else if (owed)
+                            pass = pass && after.Is() && after.kind == Goals::GoalKind::SickWait;
+                        else
+                            pass = pass && same;
+                        ++states;
+                        counterexamples += pass ? 0 : 1;
+                    }
+            return std::pair<std::size_t, std::size_t>{states, counterexamples};
+        };
+        auto const [states, found] =
+            search([](BotGoals const& g, bool p, bool s, bool st) { return AdoptsSickRest(g, p, s, st); });
+        std::printf("info: PW4 sick rest search: %zu states, %zu counterexamples\n", states, found);
+        Check(states > 1000 && found == 0,
+              "PW4: never a sick rest with no goal and none coming; nothing else changes (state search)");
+        struct Mutant
+        {
+            char const* name;
+            Adopts adopts;
+        };
+        Mutant const mutants[] = {
+            {"PW4 mutant: the old front()-only adopt (slot empty, SickWait first) fails the search",
+             [](BotGoals const& g, bool p, bool s, bool st)
+             {
+                 return !st && s && p && g.plan && g.plan->ranked.ok && !g.slot.Query().Is() &&
+                        !g.plan->ranked.options.empty() &&
+                        g.plan->ranked.options.front().kind == Goals::GoalKind::SickWait;
+             }},
+            {"PW4 mutant: an adopt over an external goal fails the search",
+             [](BotGoals const& g, bool p, bool s, bool st)
+             {
+                 return !st && s && p && g.plan && g.plan->ranked.ok &&
+                        g.slot.Query().kind != Goals::GoalKind::SickWait &&
+                        SickWaitIndex(g.plan->ranked) < g.plan->ranked.options.size();
+             }},
+            {"PW4 mutant: an adopt without sickness fails the search",
+             [](BotGoals const& g, bool p, bool, bool st) { return AdoptsSickRest(g, p, true, st); }},
+            {"PW4 mutant: an adopt that clears a started goal fails the search",
+             [](BotGoals const& g, bool p, bool s, bool)
+             {
+                 return s && p && g.plan && g.plan->ranked.ok && !g.slot.HasExternal() &&
+                        SickWaitIndex(g.plan->ranked) < g.plan->ranked.options.size();
+             }},
+        };
+        for (Mutant const& mutant : mutants)
+        {
+            auto const [mutantStates, mutantFound] = search(mutant.adopts);
+            std::printf("info: %s: %zu counterexamples of %zu\n", mutant.name, mutantFound, mutantStates);
+            Check(mutantFound > 0, mutant.name);
+        }
+    }
+
     // WT63e: a planned status ends by its order's condition (3.19 (4)): the end table per kind and the overrun bound
     {
         using Goals::GoalKind;
