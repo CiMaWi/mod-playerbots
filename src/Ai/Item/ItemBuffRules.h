@@ -127,6 +127,31 @@ constexpr bool DrinkTakes(std::uint32_t spellCategory, bool restoresMana, bool d
            (!drinkHeld && spellCategory == SPELL_CATEGORY_FOOD && restoresMana);
 }
 
+// PW22: one effect of a spell as the mana rule reads it: it gives mana itself (an energize, a mana regen aura), or it
+// triggers another spell (its id; 0 for none). Conjured Mana Strudel's item spell 58648 gives nothing itself and
+// triggers the seated mana aura 57073 (Spell.dbc, 2026-12-21), so the rule follows a trigger one level down
+struct ManaEffectShape
+{
+    bool givesMana = false;
+    std::uint32_t triggers = 0;
+};
+
+constexpr std::size_t MANA_EFFECT_COUNT = 3;
+constexpr std::uint32_t MANA_TRIGGER_LEVELS = 2;
+
+// effectsOf(spellId) returns std::array<ManaEffectShape, MANA_EFFECT_COUNT> (all empty for an unknown spell)
+template <typename Lookup>
+bool SpellRestoresMana(std::uint32_t spell, Lookup const& effectsOf, std::uint32_t levels = MANA_TRIGGER_LEVELS)
+{
+    if (!spell || !levels)
+        return false;
+
+    for (ManaEffectShape const& effect : effectsOf(spell))
+        if (effect.givesMana || (effect.triggers && SpellRestoresMana(effect.triggers, effectsOf, levels - 1)))
+            return true;
+    return false;
+}
+
 // The stats a buff's auras raise, the index of the weights. Words: see BUFF_STAT_WORDS
 enum class BuffStat : std::uint8_t
 {

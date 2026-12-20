@@ -411,6 +411,30 @@ void MealCases()
     Check(rowsHold, "drink: a drink or a food that restores mana; plain food never");
     Check(DrinkTakes(SPELL_CATEGORY_DRINK, true, true) && !DrinkTakes(SPELL_CATEGORY_FOOD, true, true),
           "drink: a held drink comes first, the mana food only without one");
+
+    // PW22: the spells as Spell.dbc holds them (2026-12-21): the Strudel's item spell 58648 has two trigger-spell
+    // effects (45548, 57073) and gives nothing itself; 57073 is the seated aura (mod power regen, mana)
+    auto const dbc = [](std::uint32_t spell)
+    {
+        std::array<ManaEffectShape, MANA_EFFECT_COUNT> shapes;
+        if (spell == 58648)
+        {
+            shapes[0].triggers = 45548;
+            shapes[1].triggers = 57073;
+        }
+        else if (spell == 57073)
+            shapes[0].givesMana = true;
+        else if (spell == 45548)
+            shapes[0].triggers = 0;  // no mana in it
+        else if (spell == 433)  // a plain food: a health aura only
+            shapes[0].givesMana = false;
+        return shapes;
+    };
+    Check(SpellRestoresMana(58648, dbc), "drink: the Strudel's item spell counts through its triggered mana aura");
+    Check(SpellRestoresMana(57073, dbc) && !SpellRestoresMana(433, dbc) && !SpellRestoresMana(0, dbc),
+          "drink: the mana aura itself counts, a plain food and no spell do not");
+    // the mutant: a rule that does not follow a trigger (one level) misses the Strudel
+    Check(!SpellRestoresMana(58648, dbc, 1), "drink mutant: without the trigger follow the Strudel is no drink");
 }
 
 void GateCases()
