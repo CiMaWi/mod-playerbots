@@ -1745,15 +1745,19 @@ bool CastingNow(Player* bot)
     return channel && channel->getState() == SPELL_STATE_CASTING && MoveBreaks(channel->GetSpellInfo(), 0);
 }
 
-// FP4's sight of the anchor, asked of the engine at most every SIGHT_RECHECK_MS (the near fill's pace), from the bot's
-// eyes to the anchor's place in the picture
+// FP4's sight of the anchor, asked of the engine at most every SIGHT_RECHECK_MS (the near fill's pace): CF.330's sight
+// of a point (SeesFromPoint) where the bot stands, eye to eye, with the arrival check's flags (a friend's the cast's).
+// IsWithinLOS(x, y, z + height) adds a second height and saw a heal draw's patient the pick could not. An anchor not
+// in the world keeps the default sight
 bool AnchorInSight(Player* bot, Store& store, SteeringRules::Unit const& anchor, std::uint32_t now)
 {
     if (store.fightSightId == anchor.id && getMSTimeDiff(store.fightSightMs, now) < SteeringRules::SIGHT_RECHECK_MS)
         return store.fightSight;
     store.fightSightId = anchor.id;
     store.fightSightMs = now;
-    store.fightSight = bot->IsWithinLOS(anchor.x, anchor.y, anchor.z + bot->GetCollisionHeight());
+    Unit const* unit = ObjectAccessor::GetUnit(*bot, ObjectGuid(anchor.id));
+    store.fightSight = !unit || SeesFromPoint(bot, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), unit,
+                                              bot->IsFriendlyTo(unit));
     sightRaysAll.fetch_add(1, std::memory_order_relaxed);
     return store.fightSight;
 }

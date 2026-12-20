@@ -97,13 +97,13 @@ constexpr char const* PlanUsage =
     "Usage: .playerbots pvptest plan start total=<n> [concurrency=<n>] [seed=<base>] [map=na|be|rl|ds|rv|random] "
     "[pool=random|teams:<teamA>;<teamB>;...|bots:<name>,<name>,...|comps:<class>/<spec>+<class>/<spec>[;...]] "
     "[skill=<hi>:<lo>] [tacticsA=<+name,-name>] [tacticsB=<+name,-name>] [trace=0|1] (quote a token that "
-    "contains spaces; tactics edits start from the config mask, an empty value means no tactic)";
+    "contains spaces; tactics edits start from the empty mask, an empty value means no tactic)";
 
 constexpr char const* Usage =
     "Usage: .playerbots pvptest arena <teamA|name,name[,..]> <teamB|name,name[,..]> (a roster of 2, 3 or 5 names sets "
     "the size, a team plays 2v2) [map=na|be|rl|ds|rv|ws|random] (ws: a Warsong Gulch battleground) [rated=0|1] "
     "[seed=<n>] [skillA=<1-99>] [skillB=<1-99>] [tacticsA=<+name,-name>] [tacticsB=<+name,-name>] [trace=0|1] "
-    "[copyA=<template>] [copyB=<template>] (quote team names with spaces; tactics edits start from the config mask, "
+    "[copyA=<template>] [copyB=<template>] (quote team names with spaces; tactics edits start from the empty mask, "
     "an empty value means no tactic; copyX: the side plays as lab copies of the template, which gives the skill)";
 
 std::string DescribeSide(PvpTestSide const& side)
