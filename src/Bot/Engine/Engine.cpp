@@ -27,7 +27,6 @@
 #include "PerfMonitor.h"
 #include "Playerbots.h"
 #include "Queue.h"
-#include "QueueShadow.h"
 #include "SpecTable.h"
 #include "StallLog.h"
 #include "StepStamp.h"
@@ -703,8 +702,6 @@ bool Engine::MultiplyAndPush(
 )
 {
     bool pushed = false;
-    // Logic cost LG12a: under queue_shadow the old push path models this push beside it
-    QueueShadow shadow(botAI, queue, actionNodeFactories);
 
     for (NextAction const& listed : actions)
     {
@@ -737,12 +734,6 @@ bool Engine::MultiplyAndPush(
         }
 
         queue.FreeNode(action);
-    }
-
-    if (shadow.On())
-    {
-        shadow.Push(actions, forceRelevance, skipPrerequisites, event);
-        shadow.End(queue, pushType);
     }
 
     return pushed;
@@ -941,8 +932,6 @@ void Engine::ProcessTriggers(std::vector<TriggerNode*>& nodes, bool minimal)
 
     if (!fires.empty())
     {
-        // Logic cost LG12a: under queue_shadow the old push path models the pass from fresh handler lists
-        QueueShadow shadow(botAI, queue, actionNodeFactories);
         for (std::size_t index = 0; index < nodes.size(); ++index)
         {
             TriggerNode* node = nodes[index];
@@ -958,10 +947,7 @@ void Engine::ProcessTriggers(std::vector<TriggerNode*>& nodes, bool minimal)
                 MultiplyAndPush(TriggerHandlers(index), 0.0f, false, event, "trigger");
             else
                 MultiplyAndPush(node->getHandlers(), 0.0f, false, event, "trigger");
-            if (shadow.On())
-                shadow.Push(node->getHandlers(), 0.0f, false, event);
         }
-        shadow.End(queue, "trigger pass");
     }
 
     for (std::vector<TriggerNode*>::iterator i = nodes.begin(); i != nodes.end(); i++)
@@ -992,8 +978,6 @@ std::vector<NextAction> const& Engine::TriggerHandlers(std::size_t index)
 
 void Engine::PushDefaultActions()
 {
-    // Logic cost LG12a: under queue_shadow the old push path models the defaults from fresh lists
-    QueueShadow shadow(botAI, queue, actionNodeFactories);
     // Logic cost LG12b: every getDefaultActions() returns a fixed list (each override returns literal actions), so the
     // lists are kept, in the order of `strategies`, from the first push after the strategies changed
     if (!defaultsKept)
@@ -1013,10 +997,7 @@ void Engine::PushDefaultActions()
         // An empty list pushes nothing
         if (!defaultLists[index].empty())
             MultiplyAndPush(defaultLists[index], 0.0f, false, emptyEvent, "default");
-        if (shadow.On())
-            shadow.Push(strategy->getDefaultActions(), 0.0f, false, emptyEvent);
     }
-    shadow.End(queue, "defaults");
 }
 
 std::string const Engine::ListStrategies()

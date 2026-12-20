@@ -85,11 +85,6 @@ public:
      */
     bool HasAgainQueued() const { return again.Queued(); }
 
-    /**
-     * @brief The baskets in the order they were added (logic cost LG12a: the queue shadow reads them)
-     */
-    std::list<ActionBasket*> const& Baskets() const { return actions; }
-
 private:
     /**
      * @brief Gives a basket that left the queue back to the pool (or deletes it when the pool is full)
