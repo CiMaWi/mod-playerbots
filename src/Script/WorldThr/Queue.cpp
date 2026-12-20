@@ -34,8 +34,9 @@ void Queue::Push(ActionNode* node, float relevance, bool skipPrerequisites, Even
     }
 
     peeked = actions.end();
-    std::list<ActionBasket*>::iterator const same = QueueRules::FindSame(
-        actions.begin(), actions.end(), node->getId(), [](ActionBasket* basket) { return basket->getAction()->getId(); });
+    std::list<ActionBasket*>::iterator const same =
+        QueueRules::FindSame(actions.begin(), actions.end(), node->getId(),
+                             [](ActionBasket* basket) { return basket->getAction()->getId(); });
     if (same != actions.end())
     {
         // The push's relevance merges into the queued basket (spec::Merge); the pushed node is not kept
@@ -108,8 +109,7 @@ void Queue::FreeBasket(ActionBasket* basket)
 
 ActionNode* Queue::Pop()
 {
-    std::list<ActionBasket*>::iterator const highest =
-        peeked != actions.end() ? peeked : findHighestRelevanceBasket();
+    std::list<ActionBasket*>::iterator const highest = peeked != actions.end() ? peeked : findHighestRelevanceBasket();
     if (highest == actions.end())
     {
         return nullptr;
