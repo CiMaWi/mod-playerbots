@@ -4,9 +4,11 @@
  * or (at your option) any later version.
  */
 
-// Class combat KC16c-1 (KC.201): the rogue's spend rule (src/Ai/Class/Rogue/RogueFinishRules.h). The design's cases
-// (one point held and a target that dies in the window, a target that outlives it, energy already at the cost, no
-// points), the regen modifiers, the boundary and the guards; then properties over a grid (more health never spends,
+// Class combat KC16c-1 (KC.201): the combo-point spend rule, the rogue's and since KC17c-2 (KC.216) the cat's too
+// (src/Ai/Base/Trigger/ComboFinishRules.h). The design's cases (one point held and a target that dies in the window, a
+// target that outlives it, energy already at the cost, no points), the regen modifiers, the boundary and the guards;
+// the cat's builders (Mangle (Cat) and Claw at 40 energy after Ferocity, Mangle at 34 after Improved Mangle: the
+// window follows the class's builder cost); then properties over a grid (more health never spends,
 // more energy never spends, more damage never holds, one point spends as five do). Every case and property is also
 // run against wrong rules (mutants) and must fail on each: a check that passes a mutant proves nothing. Exit code 1
 // on a failed check.
@@ -18,9 +20,9 @@
 #include <string>
 #include <vector>
 
-#include "RogueFinishRules.h"
+#include "ComboFinishRules.h"
 
-using RogueFinishRules::Facts;
+using ComboFinishRules::Facts;
 
 namespace
 {
@@ -40,7 +42,7 @@ void Check(bool ok, std::string const& what)
 
 using Rule = std::function<bool(Facts const&)>;
 
-bool Real(Facts const& f) { return RogueFinishRules::DiesBeforeNextPoint(f); }
+bool Real(Facts const& f) { return ComboFinishRules::DiesBeforeNextPoint(f); }
 
 // Mutants
 // the base's old rule: three points held, the target dead within 3 s
@@ -79,10 +81,17 @@ bool MutNoPoints(Facts const& f)
 // the boundary exclusive
 bool MutStrict(Facts const& f)
 {
-    return f.comboPoints > 0 && f.groupDps > 0.0f && f.targetHealth / f.groupDps < RogueFinishRules::NextPointS(f);
+    return f.comboPoints > 0 && f.groupDps > 0.0f && f.targetHealth / f.groupDps < ComboFinishRules::NextPointS(f);
 }
 // spends only from two points
 bool MutTwoPoints(Facts const& f) { return f.comboPoints >= 2 && Real(f); }
+// the rogue's Sinister Strike cost for every class: the class's builder ignored
+bool MutRogueCost(Facts const& f)
+{
+    Facts g = f;
+    g.builderCost = 45.0f;
+    return Real(g);
+}
 
 struct Named
 {
@@ -90,10 +99,10 @@ struct Named
     Rule rule;
 };
 
-std::vector<Named> const MUTANTS = {{"old base rule", MutOldBase},    {"no gcd", MutNoGcd},
-                                    {"energy ignored", MutNoEnergy},  {"base income", MutBaseIncome},
-                                    {"no point guard", MutNoPoints},  {"strict boundary", MutStrict},
-                                    {"from two points", MutTwoPoints}};
+std::vector<Named> const MUTANTS = {{"old base rule", MutOldBase},     {"no gcd", MutNoGcd},
+                                    {"energy ignored", MutNoEnergy},   {"base income", MutBaseIncome},
+                                    {"no point guard", MutNoPoints},   {"strict boundary", MutStrict},
+                                    {"from two points", MutTwoPoints}, {"rogue's cost", MutRogueCost}};
 
 Facts Make(uint32_t points, float health, float dps, float energy, float cost = 45.0f, float income = 10.0f)
 {
@@ -132,6 +141,14 @@ std::vector<Case> const CASES = {
     {"half the energy, 20 short of 45: window 3 s, dead in 2.8 s: spend", Make(4, 280.0f, 100.0f, 25.0f), true},
     {"no income and energy short: every point held is spent", Make(1, 100000.0f, 1.0f, 0.0f, 45.0f, 0.0f), true},
     {"five points, dead in 2 s: spend", Make(5, 200.0f, 100.0f, 0.0f), true},
+    // the cat: Mangle (Cat) or Claw at 40 energy (Ferocity 5/5), 10 per second
+    {"cat, cost 40, 20 energy: window 3 s, dead in 2.8 s: spend", Make(1, 280.0f, 100.0f, 20.0f, 40.0f), true},
+    {"cat, cost 40, 20 energy: window 3 s, dead in 3.2 s: build", Make(1, 320.0f, 100.0f, 20.0f, 40.0f), false},
+    {"cat, cost 40, at the cost: one global cooldown, dead in 0.9 s: spend", Make(3, 90.0f, 100.0f, 40.0f, 40.0f),
+     true},
+    {"cat, Mangle at 34 (Improved Mangle), from empty: window 4.4 s, dead in 5 s: build",
+     Make(2, 500.0f, 100.0f, 0.0f, 34.0f), false},
+    {"cat, Mangle at 34, from empty: window 4.4 s, dead in 4.2 s: spend", Make(2, 420.0f, 100.0f, 0.0f, 34.0f), true},
 };
 
 int CaseViolations(Rule const& rule, bool print)
@@ -193,11 +210,15 @@ void Cases()
 
 void Window()
 {
-    Check(RogueFinishRules::NextPointS(Make(1, 1.0f, 1.0f, 0.0f)) == 5.5f, "from empty: 45 / 10 + 1 = 5.5 s");
-    Check(RogueFinishRules::NextPointS(Make(1, 1.0f, 1.0f, 45.0f)) == 1.0f, "at the cost: one global cooldown");
-    Check(RogueFinishRules::NextPointS(Make(1, 1.0f, 1.0f, 100.0f)) == 1.0f, "above the cost: one global cooldown");
-    Check(RogueFinishRules::NextPointS(Make(1, 1.0f, 1.0f, 25.0f, 45.0f, 20.0f)) == 2.0f,
+    Check(ComboFinishRules::NextPointS(Make(1, 1.0f, 1.0f, 0.0f)) == 5.5f, "from empty: 45 / 10 + 1 = 5.5 s");
+    Check(ComboFinishRules::NextPointS(Make(1, 1.0f, 1.0f, 45.0f)) == 1.0f, "at the cost: one global cooldown");
+    Check(ComboFinishRules::NextPointS(Make(1, 1.0f, 1.0f, 100.0f)) == 1.0f, "above the cost: one global cooldown");
+    Check(ComboFinishRules::NextPointS(Make(1, 1.0f, 1.0f, 25.0f, 45.0f, 20.0f)) == 2.0f,
           "20 short at 20 per second: 2 s");
+    Check(ComboFinishRules::NextPointS(Make(1, 1.0f, 1.0f, 20.0f, 40.0f)) == 3.0f,
+          "the cat's builder at 40, 20 short at 10 per second: 3 s");
+    Check(ComboFinishRules::NextPointS(Make(1, 1.0f, 1.0f, 0.0f, 40.0f)) == 5.0f,
+          "the cat's builder at 40 from empty: 5 s");
 }
 }  // namespace
 

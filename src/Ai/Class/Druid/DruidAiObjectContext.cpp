@@ -5,6 +5,7 @@
  */
 
 #include "DruidAiObjectContext.h"
+#include "ComboFinishTrigger.h"
 #include "DruidActions.h"
 #include "DruidBalanceTable.h"
 #include "DruidBearActions.h"
@@ -88,7 +89,6 @@ public:
     {
         creators["thorns"] = &DruidTriggerFactoryInternal::thorns;
         creators["thorns on main tank"] = &DruidTriggerFactoryInternal::thorns_on_main_tank;
-        creators["faerie fire (feral)"] = &DruidTriggerFactoryInternal::faerie_fire_feral;
         creators["mark of the wild"] = &DruidTriggerFactoryInternal::mark_of_the_wild;
         creators["mark of the wild on party"] = &DruidTriggerFactoryInternal::mark_of_the_wild_on_party;
         creators["party member cure poison"] = &DruidTriggerFactoryInternal::party_member_cure_poison;
@@ -97,7 +97,7 @@ public:
         creators["party member remove curse"] = &DruidTriggerFactoryInternal::party_member_remove_curse;
         creators["lacerate"] = &DruidTriggerFactoryInternal::lacerate_trigger;
         creators["ferocious bite time"] = &DruidTriggerFactoryInternal::ferocious_bite_time;
-        creators["ferocious bite execute"] = &DruidTriggerFactoryInternal::ferocious_bite_execute;
+        creators["target dies before next point"] = &DruidTriggerFactoryInternal::target_dies_before_next_point;
         creators["no healer dps strategy"] = &DruidTriggerFactoryInternal::no_healer_dps_strategy;
         creators["starfall"] = &DruidTriggerFactoryInternal::starfall;
         creators["prowl"] = &DruidTriggerFactoryInternal::prowl_trigger;
@@ -112,7 +112,6 @@ private:
     static Trigger* natures_swiftness_active(PlayerbotAI* botAI) { return new NaturesSwiftnessActiveTrigger(botAI); }
     static Trigger* thorns(PlayerbotAI* botAI) { return new ThornsTrigger(botAI); }
     static Trigger* thorns_on_main_tank(PlayerbotAI* botAI) { return new ThornsOnMainTankTrigger(botAI); }
-    static Trigger* faerie_fire_feral(PlayerbotAI* botAI) { return new FaerieFireFeralTrigger(botAI); }
     static Trigger* mark_of_the_wild(PlayerbotAI* botAI) { return new MarkOfTheWildTrigger(botAI); }
     static Trigger* mark_of_the_wild_on_party(PlayerbotAI* botAI) { return new MarkOfTheWildOnPartyTrigger(botAI); }
     static Trigger* party_member_cure_poison(PlayerbotAI* botAI) { return new PartyMemberCurePoisonTrigger(botAI); }
@@ -120,7 +119,10 @@ private:
     static Trigger* party_member_remove_curse(PlayerbotAI* botAI) { return new DruidPartyMemberRemoveCurseTrigger(botAI); }
     static Trigger* lacerate_trigger(PlayerbotAI* botAI) { return new LacerateTrigger(botAI); }
     static Trigger* ferocious_bite_time(PlayerbotAI* botAI) { return new FerociousBiteTimeTrigger(botAI); }
-    static Trigger* ferocious_bite_execute(PlayerbotAI* botAI) { return new FerociousBiteExecuteTrigger(botAI); }
+    static Trigger* target_dies_before_next_point(PlayerbotAI* botAI)
+    {
+        return new ComboFinishTrigger(botAI, {"mangle (cat)", "claw"});
+    }
     static Trigger* no_healer_dps_strategy(PlayerbotAI* botAI) { return new NoHealerDpsStrategyTrigger(botAI); }
     static Trigger* starfall(PlayerbotAI* botAI) { return new StarfallTrigger(botAI); }
     static Trigger* prowl_trigger(PlayerbotAI* botAI) { return new ProwlTrigger(botAI); }

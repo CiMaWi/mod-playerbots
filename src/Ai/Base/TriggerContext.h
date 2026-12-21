@@ -158,7 +158,6 @@ public:
         creators["combo points 5 available"] = &TriggerContext::ComboPoints5Available;
         creators["combo points 4 available"] = &TriggerContext::ComboPoints4Available;
         creators["combo points 3 available"] = &TriggerContext::ComboPoints3Available;
-        creators["target with combo points almost dead"] = &TriggerContext::target_with_combo_points_almost_dead;
         creators["combo points not full"] = &TriggerContext::ComboPointsNotFull;
 
         creators["being attacked"] = &TriggerContext::BeingAttacked;
@@ -436,10 +435,6 @@ private:
     static Trigger* ComboPoints5Available(PlayerbotAI* botAI) { return new ComboPointsAvailableTrigger(botAI, 5); }
     static Trigger* ComboPoints4Available(PlayerbotAI* botAI) { return new ComboPointsAvailableTrigger(botAI, 4); }
     static Trigger* ComboPoints3Available(PlayerbotAI* botAI) { return new ComboPointsAvailableTrigger(botAI, 3); }
-    static Trigger* target_with_combo_points_almost_dead(PlayerbotAI* botAI)
-    {
-        return new TargetWithComboPointsLowerHealTrigger(botAI, 3, 3.0f);
-    }
     static Trigger* ComboPointsNotFull(PlayerbotAI* botAI) { return new ComboPointsNotFullTrigger(botAI); }
     static Trigger* BeingAttacked(PlayerbotAI* botAI) { return new BeingAttackedTrigger(botAI); }
     static Trigger* Dead(PlayerbotAI* botAI) { return new DeadTrigger(botAI); }

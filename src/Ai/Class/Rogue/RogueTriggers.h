@@ -23,15 +23,6 @@ public:
     RiposteAvailableTrigger(PlayerbotAI* botAI) : SpellCanBeCastTrigger(botAI, "riposte") {}
 };
 
-// The points held are spent once the target would die before the next point can be built (KC.201, RogueFinishRules.h)
-class TargetDiesBeforeNextPointTrigger : public Trigger
-{
-public:
-    TargetDiesBeforeNextPointTrigger(PlayerbotAI* botAI) : Trigger(botAI, "target dies before next point") {}
-
-    bool IsActive() override;
-};
-
 // A Rupture at low points supplies Hunger for Blood's bleed (KC.205; the port of upstream #3082, a5c2f40e8): Hunger
 // for Blood known, its self aura missing or in its last 5 s, the target not bleeding, a point held
 class RuptureForHungerTrigger : public Trigger

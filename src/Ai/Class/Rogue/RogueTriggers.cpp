@@ -8,7 +8,6 @@
 
 #include "GenericTriggers.h"
 #include "Playerbots.h"
-#include "RogueFinishRules.h"
 #include "ServerFacade.h"
 #include "SpellAuras.h"
 
@@ -55,35 +54,4 @@ bool UnstealthTrigger::IsActive()
     return botAI->GetMaster() &&
            ServerFacade::instance().IsDistanceGreaterThan(AI_VALUE2(float, "distance", "group leader"), 10.0f) &&
            AI_VALUE2(bool, "moving", "group leader");
-}
-
-bool TargetDiesBeforeNextPointTrigger::IsActive()
-{
-    Unit* target = AI_VALUE(Unit*, "current target");
-    if (!target || !target->IsAlive() || !target->IsInWorld())
-        return false;
-
-    RogueFinishRules::Facts facts;
-    facts.comboPoints = AI_VALUE2(uint8, "combo", "current target");
-    if (!facts.comboPoints)
-        return false;
-
-    // The spec's builder by known spell: Mutilate, else Hemorrhage, else Sinister Strike
-    uint32 builder = 0;
-    for (char const* name : {"mutilate", "hemorrhage", "sinister strike"})
-        if ((builder = AI_VALUE2(uint32, "spell id", name)))
-            break;
-    SpellInfo const* info = builder ? sSpellMgr->GetSpellInfo(builder) : nullptr;
-    if (!info)
-        return false;
-
-    facts.targetHealth = static_cast<float>(target->GetHealth());
-    facts.groupDps = AI_VALUE(float, "estimated group dps");
-    facts.energy = static_cast<float>(bot->GetPower(POWER_ENERGY));
-    facts.builderCost = static_cast<float>(std::max(0, info->CalcPowerCost(bot, info->GetSchoolMask())));
-    // The core's income (Player::Regenerate): 10 per second plus the regen modifiers, times the energy rate
-    facts.energyPerSecond =
-        (10.0f + bot->GetFloatValue(UNIT_FIELD_POWER_REGEN_FLAT_MODIFIER + AsUnderlyingType(POWER_ENERGY))) *
-        sWorld->getRate(RATE_POWER_ENERGY);
-    return RogueFinishRules::DiesBeforeNextPoint(facts);
 }

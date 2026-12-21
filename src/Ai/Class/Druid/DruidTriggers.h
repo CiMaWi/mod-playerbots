@@ -17,7 +17,6 @@
 #include "Trigger.h"
 #include <set>
 
-inline constexpr uint32 AURA_OMEN_OF_CLARITY = 16864;
 inline constexpr uint32 SPELL_TREE_OF_LIFE = 33891;
 
 class PlayerbotAI;
@@ -56,41 +55,6 @@ class NaturesSwiftnessActiveTrigger : public HasAuraTrigger
 public:
     NaturesSwiftnessActiveTrigger(PlayerbotAI* botAI) : HasAuraTrigger(botAI, "nature's swiftness") {}
     bool IsActive() override { return botAI->HasAura("nature's swiftness", bot); }
-};
-
-class FaerieFireFeralTrigger : public DebuffTrigger
-{
-public:
-    FaerieFireFeralTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "faerie fire (feral)") {}
-
-    bool IsActive() override
-    {
-        if (!bot->IsInCombat())
-            return false;
-
-        // Bear: every cast generates immediate threat/damage for free — spam it
-        if (botAI->HasAnyAuraOf(bot, "bear form", "dire bear form", nullptr))
-        {
-            Unit* target = GetTarget();
-            return target && target->IsAlive() && target->IsInWorld();
-        }
-
-        if (!botAI->HasAura("cat form", bot))
-            return false;
-
-        if (botAI->HasAura("prowl", bot))
-            return false;
-
-        // Cat with Omen of Clarity: spam to fish for Clearcasting procs
-        if (bot->HasAura(AURA_OMEN_OF_CLARITY))
-        {
-            Unit* target = GetTarget();
-            return target && target->IsAlive() && target->IsInWorld();
-        }
-
-        // Cat without Omen of Clarity: apply as a normal debuff, don't reapply
-        return DebuffTrigger::IsActive();
-    }
 };
 
 class PartyMemberCurePoisonTrigger : public PartyMemberNeedCureTrigger
@@ -179,32 +143,6 @@ public:
         Aura* rip = botAI->GetAura("rip", target, true);
         bool ripCheck = !rip || rip->GetDuration() > 10000;
         if (!ripCheck)
-            return false;
-
-        return true;
-    }
-};
-
-class FerociousBiteExecuteTrigger : public Trigger
-{
-public:
-    FerociousBiteExecuteTrigger(PlayerbotAI* botAI) : Trigger(botAI, "ferocious bite execute") {}
-    bool IsActive() override
-    {
-        Unit* target = AI_VALUE(Unit*, "current target");
-        if (!target || !target->IsAlive())
-            return false;
-
-        if (!botAI->HasSpell("ferocious bite"))
-            return false;
-
-        if (AI_VALUE2(uint8, "combo", "current target") < 1)
-            return false;
-
-        if (target->GetHealthPct() >= 25.0f)
-            return false;
-
-        if (target->GetHealth() >= 20000)
             return false;
 
         return true;

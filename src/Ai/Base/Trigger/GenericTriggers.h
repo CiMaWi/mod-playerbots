@@ -113,19 +113,6 @@ public:
     bool IsActive() override;
 };
 
-class TargetWithComboPointsLowerHealTrigger : public ComboPointsAvailableTrigger
-{
-public:
-    TargetWithComboPointsLowerHealTrigger(PlayerbotAI* botAI, int32 combo_point = 5, float lifeTime = 8.0f)
-        : ComboPointsAvailableTrigger(botAI, combo_point), lifeTime(lifeTime)
-    {
-    }
-    bool IsActive() override;
-
-private:
-    float lifeTime;
-};
-
 class ComboPointsNotFullTrigger : public StatAvailable
 {
 public:

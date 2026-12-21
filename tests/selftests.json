@@ -1790,7 +1790,7 @@
         {
             "file": "rogue-finish-selftest.cpp",
             "includes": [
-                "src/Ai/Class/Rogue"
+                "src/Ai/Base/Trigger"
             ],
             "success": "rogue-finish: \\d+ passed, 0 failed"
         }

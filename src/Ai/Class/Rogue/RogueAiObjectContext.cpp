@@ -7,6 +7,7 @@
 #include "RogueAiObjectContext.h"
 
 #include "AiObjectContext.h"
+#include "ComboFinishTrigger.h"
 #include "GenericRogueNonCombatStrategy.h"
 #include "NamedObjectContext.h"
 #include "Playerbots.h"
@@ -77,7 +78,7 @@ private:
     static Trigger* riposte(PlayerbotAI* botAI) { return new RiposteAvailableTrigger(botAI); }
     static Trigger* target_dies_before_next_point(PlayerbotAI* botAI)
     {
-        return new TargetDiesBeforeNextPointTrigger(botAI);
+        return new ComboFinishTrigger(botAI, {"mutilate", "hemorrhage", "sinister strike"});
     }
     static Trigger* rupture_for_hunger(PlayerbotAI* botAI) { return new RuptureForHungerTrigger(botAI); }
     static Trigger* kick_on_enemy_healer(PlayerbotAI* botAI) { return new KickInterruptEnemyHealerSpellTrigger(botAI); }
