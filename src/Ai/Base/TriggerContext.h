@@ -90,6 +90,7 @@ public:
             { return new ItemFightTrigger(botAI, need); };
         creators["item flight"] = [](PlayerbotAI* botAI) { return new ItemFlightTrigger(botAI); };
         creators["item object"] = [](PlayerbotAI* botAI) { return new GroupObjectTrigger(botAI); };
+        creators["repair at summoned"] = [](PlayerbotAI* botAI) { return new RepairAtSummonedTrigger(botAI); };
         creators["item place"] = [](PlayerbotAI* botAI)
         { return new GroupPlaceTrigger(botAI, "item place", ItemUse::GroupObjectKind::Feast); };
         creators["ritual of refreshment"] = [](PlayerbotAI* botAI)

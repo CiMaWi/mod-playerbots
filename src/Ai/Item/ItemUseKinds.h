@@ -605,16 +605,16 @@ inline void Read(EffectFact const& effect, Record const& record, Found& found)
 
 // WI18: the gadgets' creatures by role (the census, tests/fixtures/item-use-dump.txt and the world DB's
 // creature_template): a decoy (the target dummies, the explosive decoy), a helper that fights (the dragonlings, the
-// flame turret), a repair vendor (the field repair bots, Jeeves). Any other summoned creature (a vanity pet, a sheep, a
-// mine, an alarm) has no role the offer reads. A role from the creature's own flags would need lane 1's Record to carry
-// them; the table is the census's answer.
+// flame turret), a repair vendor (the field repair bots, Jeeves, the Scrapbot: WI21e). Any other summoned creature (a
+// vanity pet, a sheep, a mine, an alarm) has no role the offer reads. A role from the creature's own flags would need
+// lane 1's Record to carry them; the table is the census's answer.
 struct SummonRole
 {
     std::int32_t creature;
     Sub sub;
 };
 
-constexpr std::array<SummonRole, 11> SUMMON_ROLES = {{{2673, Sub::Decoy},
+constexpr std::array<SummonRole, 12> SUMMON_ROLES = {{{2673, Sub::Decoy},
                                                       {2674, Sub::Decoy},
                                                       {12426, Sub::Decoy},
                                                       {29134, Sub::Decoy},
@@ -624,6 +624,7 @@ constexpr std::array<SummonRole, 11> SUMMON_ROLES = {{{2673, Sub::Decoy},
                                                       {17458, Sub::Helper},
                                                       {14337, Sub::Repair},
                                                       {24780, Sub::Repair},
+                                                      {29561, Sub::Repair},
                                                       {35642, Sub::Repair}}};
 
 constexpr Sub SummonSub(std::int32_t creature)

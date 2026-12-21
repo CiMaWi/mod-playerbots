@@ -310,6 +310,9 @@ int main(int argc, char** argv)
     std::cout << "ITEM hand summon roles (WI18): by the summoned creature (KindDetail::SUMMON_ROLES): dragonlings "
                  "and the flame turret helper, target dummies and the explosive decoy decoy, repair bots and Jeeves "
                  "repair; any other creature none\n";
+    Check(KindDetail::SummonSub(29561) == Sub::Repair && KindDetail::SummonSub(35642) == Sub::Repair &&
+              KindDetail::SummonSub(29560) == Sub::None,
+          "WI21e: the Scrapbot is a repair vendor like Jeeves; the mailbox MOLL-E (29560) has no role");
 
     // Rank: within a kind, the stronger item ranks higher
     auto const rankOf = [&rows](std::uint32_t entry, std::uint32_t spellId)

@@ -21,6 +21,7 @@
 #include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "TemporarySummon.h"
 #include "WorldLog.h"
 
 bool UseItemFightAction::Execute(Event /*event*/)
@@ -190,6 +191,57 @@ GameObject* UseGroupObjectAction::Pick(bool note)
 }
 
 bool UseGroupObjectAction::isUseful() { return Pick(true) != nullptr; }
+
+Creature* ItemUse::RepairBotNear(PlayerbotAI* botAI, Player* bot)
+{
+    Creature* best = nullptr;
+    float bestYards = GROUP_OBJECT_WALK_YARDS;
+    GuidVector const npcs = *botAI->GetAiObjectContext()->GetValue<GuidVector>("nearest npcs");
+    for (ObjectGuid const guid : npcs)
+    {
+        Creature* creature = botAI->GetCreature(guid);
+        if (!creature || !creature->IsAlive() ||
+            KindDetail::SummonSub(static_cast<std::int32_t>(creature->GetEntry())) != Sub::Repair ||
+            bot->IsHostileTo(creature))
+            continue;
+        float const yards = bot->GetExactDist(creature);
+        if (yards <= bestYards)
+        {
+            best = creature;
+            bestYards = yards;
+        }
+    }
+    return best;
+}
+
+bool RepairAtSummonedAction::isUseful()
+{
+    Creature* vendor = ItemUse::RepairBotNear(botAI, bot);
+    return vendor && std::find(tried.begin(), tried.end(), vendor->GetGUID()) == tried.end();
+}
+
+bool RepairAtSummonedAction::Execute(Event /*event*/)
+{
+    Creature* vendor = ItemUse::RepairBotNear(botAI, bot);
+    if (!vendor || std::find(tried.begin(), tried.end(), vendor->GetGUID()) != tried.end())
+        return false;
+    if (!vendor->IsWithinDistInMap(bot, INTERACTION_DISTANCE - 1.0f))
+        return MoveNear(vendor, 2.0f);
+
+    // One attempt per repair bot: a refusal (no money, the engine's interaction checks) is not asked again
+    if (tried.size() >= 4)
+        tried.erase(tried.begin());
+    tried.push_back(vendor->GetGUID());
+    std::uint32_t const money = bot->GetMoney();
+    bool const repaired = botAI->DoSpecificAction("repair", Event("repair", vendor->GetGUID()), true);
+    std::uint32_t const after = bot->GetMoney();
+    TempSummon const* summon = vendor->ToTempSummon();
+    ObjectGuid const summoner = summon ? summon->GetSummonerGUID() : vendor->GetCreatorGUID();
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::ItemGroup, repaired ? "repair" : "skip:refused",
+                       summoner == bot->GetGUID() ? "own" : "mate",
+                       static_cast<float>(money > after ? money - after : 0), {}, vendor->GetEntry());
+    return repaired;
+}
 
 bool UseGroupObjectAction::Execute(Event /*event*/)
 {

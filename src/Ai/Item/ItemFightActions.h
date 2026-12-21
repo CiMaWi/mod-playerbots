@@ -63,7 +63,28 @@ namespace ItemUse
 Item* FeastItemOf(Player* bot);
 // WI21d: the highest rank the member knows of the kind's ritual (PLACE_RITUALS) with its reagent in the bags, 0: none
 std::uint32_t RitualSpellOf(Player* bot, GroupObjectKind kind);
+// WI21e: the nearest living repair bot not hostile to the bot (SUMMON_ROLES' repair role: the field repair bots,
+// Jeeves, the Scrapbot; its own or another's) within GROUP_OBJECT_WALK_YARDS, from the cached "nearest npcs" (made at
+// most once a second); nullptr: none. Map thread
+Creature* RepairBotNear(PlayerbotAI* botAI, Player* bot);
 }  // namespace ItemUse
+
+// WI21e, WI.19: a member whose gear wants a repair walks to a repair bot near (its own or a mate's) and repairs there
+// by the game's own handler (RepairAllAction, the vendor named). One decision row per bot and vendor: item_group
+// repair (or skip:refused), reason own|mate (whose bot), value the copper paid. The "repair at summoned" trigger gates
+// it
+class RepairAtSummonedAction : public MovementAction
+{
+public:
+    RepairAtSummonedAction(PlayerbotAI* botAI) : MovementAction(botAI, "repair at summoned") {}
+
+    bool Execute(Event event) override;
+    bool isUseful() override;
+
+private:
+    // the repair bots this member repaired at (or was refused by), the newest last (a few: a bot stands minutes)
+    std::vector<ObjectGuid> tried;
+};
 
 // WI21d, WI.19: a group object placed for the group at its rest hold or the dungeon set-out wait (ItemUse::PlaceFor):
 // a feast from the bags (an item use, row object:used with the feast's entry) or a ritual cast (a mage's Ritual of

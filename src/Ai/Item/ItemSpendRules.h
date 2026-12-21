@@ -138,6 +138,7 @@ struct SpendCase
     float daring{0.0f};
     bool control{false};
     std::uint8_t members{1};  // WI21a: a group item's members who gain (the user too); its share is per member
+    bool trip{false};  // WI21e: the saving is trips spared out of a fight (a repair bot): no fight gate (won, danger)
 };
 
 struct SpendVerdict
@@ -342,13 +343,13 @@ inline SpendVerdict Spend(SpendCase const& spendCase)
     SpendReason gate = SpendReason::Count;
     if (spendCase.control)
         gate = SpendReason::Control;
-    else if (spendCase.won)
+    else if (spendCase.won && !spendCase.trip)
         gate = SpendReason::Won;
     else if (spendCase.freeReadySameNeed)
         gate = SpendReason::FreeReady;
     else if (spendCase.potion && spendCase.potionDrunk)
         gate = SpendReason::PotionKept;
-    else if (danger <= 0.0f)
+    else if (danger <= 0.0f && !spendCase.trip)
         gate = SpendReason::NoDanger;
     if (gate != SpendReason::Count)
     {

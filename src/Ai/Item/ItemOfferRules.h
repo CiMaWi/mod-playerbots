@@ -772,6 +772,14 @@ inline PlaceChoice PlaceFor(PlaceFacts const& f, std::span<GroupObject const> ob
     return PlaceChoice::Place;
 }
 
+// WI21e: the members a repair bot placed now would serve: the bot (broken, or worn below upkeep's wanted level) and
+// its worn mates near (the sampler's, out of a fight with a ready repair gadget)
+constexpr std::uint8_t RepairMembers(Situation const& situation)
+{
+    std::uint32_t const self = situation.gearBroken || situation.selfWorn ? 1 : 0;
+    return static_cast<std::uint8_t>(std::min<std::uint32_t>(self + situation.matesWorn, 255));
+}
+
 // The needs the situation has, as bits (NeedBit); danger is Danger(situation)
 inline NeedMask WantedNeeds(Situation const& situation, float danger)
 {
@@ -815,7 +823,8 @@ inline NeedMask WantedNeeds(Situation const& situation, float danger)
         mask |= NeedBit(Need::Decoy);
     if (!fighting && situation.groupDead > 0)
         mask |= NeedBit(Need::Resurrect);
-    if (situation.gearBroken && !situation.inFight && !situation.vendorNear)
+    // WI21e: broken gear of its own, or a worn mate near (a whole member places one for its mates, WI.19)
+    if ((situation.gearBroken || situation.matesWorn > 0) && !situation.inFight && !situation.vendorNear)
         mask |= NeedBit(Need::Repair);
     return mask;
 }
@@ -1212,6 +1221,12 @@ inline SpendCase SpendCaseFor(Situation const& situation, UsableEntry const& ent
         std::int8_t const index = OfferDetail::ControlTarget(situation);
         if (index >= 0 && situation.units[static_cast<std::size_t>(index)].flees)
             spendCase.minutesSaved = RUNNER_MINUTES;
+    }
+    // WI21e: a repair bot spares each member who repairs at it the errand's trip, out of a fight (no death to weigh)
+    if (entry.kind == Kind::Summon && entry.sub == static_cast<std::uint8_t>(Sub::Repair))
+    {
+        spendCase.trip = true;
+        spendCase.minutesSaved = situation.tripMinutes * static_cast<float>(RepairMembers(situation));
     }
     spendCase.hits = entry.partyArea ? 1 : hits;  // WI21a: a group item's hits are its members
     spendCase.members = entry.partyArea ? hits : 1;

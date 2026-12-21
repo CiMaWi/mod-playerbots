@@ -56,4 +56,6 @@ void ItemFightStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     triggers.push_back(new TriggerNode("item object", {NextAction("use group object", OBJECT_RELEVANCE)}));
     // WI21d: at the group's rest hold or set-out wait, a feast placed for the group, before the clicks
     triggers.push_back(new TriggerNode("item place", {NextAction("place feast", OBJECT_RELEVANCE + 1)}));
+    // WI21e: out of a fight (the trigger's gate), worn gear beside a repair bot (its own or a mate's)
+    triggers.push_back(new TriggerNode("repair at summoned", {NextAction("repair at summoned", OBJECT_RELEVANCE)}));
 }

@@ -46,6 +46,7 @@
 #include "Log.h"
 #include "MoveSpline.h"
 #include "ObjectMgr.h"
+#include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -56,6 +57,7 @@
 #include "SpellMgr.h"
 #include "TestConstraints.h"
 #include "Timer.h"
+#include "UpkeepNeedRules.h"
 #include "World.h"
 #include "WorldLog.h"
 #include "WorldTravelConfig.h"
@@ -153,12 +155,13 @@ void Rebuild(PlayerbotAI* botAI, Player* bot, BotUsable& usable)
 
     usable.kinds = MaskOf(usable.entries);
     CopyFight(usable);
-    // what the bot's time is worth (the spend rule's death cost): its earning rate, as the errands read it
-    usable.earnCopperPerMinute = static_cast<std::uint32_t>(
-        WorldTravel::CurrentRates(
-            botAI->GetAiObjectContext()->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet(),
-            sPlayerbotAIConfig.WorldTravel.SlotBands[WorldTravel::LevelBand(bot->GetLevel())])
-            .EarnCopperPerMinute);
+    // what the bot's time is worth (the spend rule's death cost): its earning rate, as the errands read it; and the
+    // errand trip's minutes, what a repair bot spares (WI21e)
+    WorldTravel::SlotRates const rates = WorldTravel::CurrentRates(
+        botAI->GetAiObjectContext()->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet(),
+        sPlayerbotAIConfig.WorldTravel.SlotBands[WorldTravel::LevelBand(bot->GetLevel())]);
+    usable.earnCopperPerMinute = static_cast<std::uint32_t>(rates.EarnCopperPerMinute);
+    usable.tripMinutes = std::max(rates.TripMinutes, 0.0f);
 
     usable.thrift = 0.0f;
     usable.daring = 0.0f;
@@ -385,6 +388,27 @@ bool VendorNear(Player* bot)
     Acore::CreatureSearcher<RepairVendorCheck> searcher(bot, found, check);
     Cell::VisitObjects(bot, searcher, VENDOR_YARDS);
     return found != nullptr;
+}
+
+// WI21e: the other living group members on the bot's map within GROUP_OBJECT_WALK_YARDS whose gear wants a repair (the
+// walk a member makes to a repair bot); asked only with a ready repair gadget out of a fight, at most once a second
+// (the offer's sample): O(members x 19), the members on the bot's own map thread
+std::uint8_t MatesWorn(Player* bot)
+{
+    Group* group = bot->GetGroup();
+    if (!group)
+        return 0;
+    std::uint8_t worn = 0;
+    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+    {
+        Player* member = ref->GetSource();
+        if (!member || member == bot || !member->IsInWorld() || !member->IsAlive() ||
+            member->GetMap() != bot->GetMap() || !bot->IsWithinDistInMap(member, GROUP_OBJECT_WALK_YARDS))
+            continue;
+        if (GearWantsRepair(member) && worn < 255)
+            ++worn;
+    }
+    return worn;
 }
 
 // WI17: how far from the bot an area item of the fight list can reach (its range and radius; a bot-centred one its
@@ -689,9 +713,15 @@ Situation Sample(PlayerbotAI* botAI, Player* bot, BotUsable& usable, std::uint32
     situation.earnCopperPerMinute = usable.earnCopperPerMinute;
     situation.repairCopper = RepairCopperOf(bot, situation.gearBroken);
     // WI18: the vendor only when a repair gadget could be wanted; chases stays unset on purpose (a fleeing enemy is
-    // NearUnit::flees)
-    situation.vendorNear =
-        situation.gearBroken && !situation.inFight && HoldsSub(usable.fight, Sub::Repair, true) && VendorNear(bot);
+    // NearUnit::flees). WI21e: the wear of the bot and its mates near, by the same gate (a ready repair gadget out of
+    // a fight), so a whole member places one for worn mates; the trip it spares each of them is the spend's saving
+    situation.tripMinutes = usable.tripMinutes;
+    if (!situation.inFight && HoldsSub(usable.fight, Sub::Repair, true))
+    {
+        situation.selfWorn = GearWantsRepair(bot);
+        situation.matesWorn = MatesWorn(bot);
+        situation.vendorNear = (situation.gearBroken || situation.matesWorn > 0) && VendorNear(bot);
+    }
     FleeRules::Flight const& flight = context->GetValue<FleeRules::Flight&>("flee flight")->Get();
     SetFlight(situation, flight.active, FleeRules::Cornered(flight));
     situation.moving = bot->isMoving() || !bot->movespline->Finalized();
@@ -781,6 +811,12 @@ bool FightHoldsRepair(PlayerbotAI* botAI)
 {
     BotUsable* usable = Fresh(botAI);
     return usable && (usable->fightKinds & KindBit(Kind::Summon)) && HoldsSub(usable->fight, Sub::Repair, false);
+}
+
+bool GearWantsRepair(Player* bot)
+{
+    Planner::GearWear const wear = Planner::ReadGearWear(bot);
+    return wear.broken > 0 || wear.lowestPercent < UpkeepNeeds::REPAIR_WANTED_PERCENT;
 }
 
 void NoteDamageTaken(PlayerbotAI* botAI, std::uint32_t amount)

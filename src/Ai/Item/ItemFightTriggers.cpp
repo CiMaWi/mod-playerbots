@@ -76,6 +76,13 @@ bool GroupObjectTrigger::IsActive()
     return false;
 }
 
+bool RepairAtSummonedTrigger::IsActive()
+{
+    if (bot->IsInCombat() || !bot->IsAlive() || bot->IsInFlight())
+        return false;
+    return ItemUse::RepairBotNear(botAI, bot) && ItemUse::GearWantsRepair(bot);
+}
+
 bool GroupPlaceTrigger::IsActive()
 {
     if (!bot->GetGroup() || bot->IsInCombat() || !bot->IsAlive() || bot->IsInFlight() ||

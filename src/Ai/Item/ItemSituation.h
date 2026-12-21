@@ -150,6 +150,11 @@ struct Situation
     bool snared{false};
     bool gearBroken{false};
     bool vendorNear{false};
+    // WI21e: read only out of a fight with a ready repair gadget: the bot's most worn piece is below upkeep's
+    // REPAIR_WANTED_PERCENT, and the group members within GROUP_OBJECT_WALK_YARDS whose most worn piece is
+    bool selfWorn{false};
+    std::uint8_t matesWorn{0};
+    float tripMinutes{0.0f};  // WI21e: the errand trip's minutes (CurrentRates), what a repair bot spares a member
     bool potionDrunk{false};
     float thrift{0.0f};  // -1..1 (family rule 9)
     float daring{0.0f};  // -1..1: minus the Caution trait's unit (Q3, settled by WI13; ItemSpendRules.h)

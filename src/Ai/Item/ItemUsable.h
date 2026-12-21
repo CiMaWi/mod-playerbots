@@ -42,6 +42,7 @@ struct BotUsable
     float thrift{0.0f};  // the bot's traits, read at the rebuild (BotTraitMgr's cache)
     float daring{0.0f};
     std::uint32_t earnCopperPerMinute{0};  // the bot's earning rate (CurrentRates), read at the rebuild
+    float tripMinutes{0.0f};               // WI21e: the errand trip's minutes (CurrentRates), read at the rebuild
     HealthRing health;
     bool lastInFight{false};
     std::uint32_t sampledMs{0};
@@ -87,6 +88,9 @@ KindMask UsableKindsOf(Player* bot);
 KindMask FightKindsOf(PlayerbotAI* botAI);
 // WI18: the fight list holds a repair gadget (the out-of-combat repair trigger's gate; a scan of the short list)
 bool FightHoldsRepair(PlayerbotAI* botAI);
+// WI21e: the gear wants a repair (upkeep's rule: a broken piece, or the most worn below REPAIR_WANTED_PERCENT). O(19),
+// the player's map thread
+bool GearWantsRepair(Player* bot);
 // CF.267: damage the bot's player takes (BotEvents' OnDamage, the victim's map thread) into its window; makes the cache
 void NoteDamageTaken(PlayerbotAI* botAI, std::uint32_t amount);
 // The damage the bot took a second over the window; 0 without the cache, which this never makes
