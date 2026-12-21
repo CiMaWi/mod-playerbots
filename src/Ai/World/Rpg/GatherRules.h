@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <limits>
 #include <string_view>
 #include <utility>
@@ -600,6 +601,143 @@ inline Verdict JudgeHide(Hide const& hide, Gatherer const& bot, bool inCombat, R
     double const net = worth - SKIN_MINUTES * minuteCost;
     bool const take = SkinPays(hide, bot, inCombat, room);
     return {take, take ? PassCause::None : PassCause::NotWorthIt, net};
+}
+
+// Kills on the way (economy EC9a, questing WQ.45 point 4, DECISIONS EC.18): a skinner or a tailor takes a living
+// creature it passes when the kill gives a material its skill path's next stretch lacks (a unit the path pays for:
+// Yield::pathCopper, in the corpse's loot or in a hide at the bot's skinning skill), the bot's own fight judgement
+// takes the fight (MayFight, a place MinuteCost does not refuse) and that material alone pays for the way off the
+// route, the fight, the loot and the skin at the place's minute cost. The kill's XP, coins and other loot are not
+// counted: they start no fight outside a chosen grind (WQ39). A lacking unit is one the caller prices: it sets
+// pathCopper only for a SkillPath::Material whose `wanted` is above 0 (the pass-by's YieldsOf prices every path
+// material, held or not). The rule only offers; EC9b wires it
+struct WayCreature
+{
+    Seen seen;                // the creature's kind (a creature stop's facts: loot per kill, hide, levels, risk)
+    bool alive{true};         // a corpse is the corpse judgement's (JudgeHide)
+    bool othersFight{false};  // in a fight with, or tapped by, someone else: never the bot's
+};
+
+// The bot's own state for a kill on the way
+struct KillGate
+{
+    bool sick{false};        // resurrection sickness: no fight is started (economy EC11)
+    bool fightsHeld{false};  // a test's nofight constraint
+    bool inCombat{false};    // already fighting: judged again after the fight
+    Room room;               // the bags for the material (TakeRoom)
+};
+
+enum class WayKillCause : std::uint8_t
+{
+    Offered,
+    Sick,
+    FightsHeld,
+    InCombat,
+    NotAlive,
+    OthersFight,
+    LacksNothing,  // no unit of the kill is one the path lacks (or its hide is above the bot's skinning)
+    FightRefused,  // friendly to the bot's side, too far above it, an elite near its level for a bot alone
+    TooDangerous,  // a place MinuteCost refuses
+    NoRoom,
+    NotWorthIt  // the material does not pay for the detour and the kill
+};
+
+struct WayKill
+{
+    bool offer{false};
+    WayKillCause cause{WayKillCause::LacksNothing};
+    double net{0.0};  // the material's worth less the detour's and the kill's minutes; REFUSED at a refused place
+};
+
+// The worth of the units of `yields` the bot's skill path lacks (a positive path price), at the bot's rates
+inline double WantedWorth(std::vector<Yield> const& yields, Materials::Rates const& rates)
+{
+    std::vector<Yield> wanted;
+    std::copy_if(yields.begin(), yields.end(), std::back_inserter(wanted),
+                 [](Yield const& yield) { return yield.perNode > 0.0 && yield.pathCopper > 0; });
+    return YieldsWorth(wanted, rates);
+}
+
+// A creature's hide is the bot's to skin: it holds skinning at the skill the creature's top level asks
+inline bool SkinsAtSkill(Node const& node, Gatherer const& bot)
+{
+    SkillValue const* skill = bot.Find(SKINNING);
+    return !node.creature.hide.empty() && skill &&
+           skill->value >= SkillPath::SkinRequirement(std::max(node.creature.minLevel, node.creature.maxLevel));
+}
+
+// What one kill gives of the materials the path lacks: the corpse's loot and, at the skill, the hide
+inline double WayKillWorth(Node const& node, Gatherer const& bot)
+{
+    return WantedWorth(node.yields, bot.rates) +
+           (SkinsAtSkill(node, bot) ? WantedWorth(node.creature.hide, bot.rates) : 0.0);
+}
+
+// The minutes a kill on the way adds: the detour (there and back, the caller's yards), the fight, the loot and the
+// skin when its hide holds a lacking unit
+inline double WayKillMinutes(Seen const& seen, Gatherer const& bot)
+{
+    bool const skin = SkinsAtSkill(seen.node, bot) && WantedWorth(seen.node.creature.hide, bot.rates) > 0.0;
+    return WalkMinutes(seen.detourYards, bot.rates) + KillMinutes(seen.node, bot, skin);
+}
+
+inline WayKill JudgeWayKill(WayCreature const& way, KillGate const& gate, Gatherer const& bot)
+{
+    Node const& node = way.seen.node;
+    if (gate.sick || gate.fightsHeld || gate.inCombat)
+        return {false,
+                gate.sick         ? WayKillCause::Sick
+                : gate.fightsHeld ? WayKillCause::FightsHeld
+                                  : WayKillCause::InCombat,
+                0.0};
+    if (node.kind != StopKind::Creature || !way.alive)
+        return {false, WayKillCause::NotAlive, 0.0};
+    if (way.othersFight)
+        return {false, WayKillCause::OthersFight, 0.0};
+    double const worth = WayKillWorth(node, bot);
+    if (!(worth > 0.0))
+        return {false, WayKillCause::LacksNothing, 0.0};
+    if (!MayFight(node, bot))
+        return {false, WayKillCause::FightRefused, 0.0};
+    double const minuteCost = Materials::MinuteCost(node.risk, bot.rates);
+    if (minuteCost < 0.0)
+        return {false, WayKillCause::TooDangerous, REFUSED};
+    if (TakeRoom(gate.room, worth) == RoomFor::None)
+        return {false, WayKillCause::NoRoom, 0.0};
+    double const net = worth - WayKillMinutes(way.seen, bot) * minuteCost;
+    return {net > 0.0, net > 0.0 ? WayKillCause::Offered : WayKillCause::NotWorthIt, net};
+}
+
+// The creature to take on the way: the best net an offer has; ties to the shorter detour, the safer place, the lower
+// spawn id. NO_PICK when none is offered
+inline std::size_t KillOnTheWay(std::vector<WayCreature> const& seen, KillGate const& gate, Gatherer const& bot)
+{
+    std::size_t best = NO_PICK;
+    double bestNet = 0.0;
+    double bestCost = 0.0;
+    for (std::size_t at = 0; at < seen.size(); ++at)
+    {
+        WayKill const kill = JudgeWayKill(seen[at], gate, bot);
+        if (!kill.offer)
+            continue;
+        Seen const& candidate = seen[at].seen;
+        double const cost = Materials::MinuteCost(candidate.node.risk, bot.rates);
+        bool better = best == NO_PICK || kill.net > bestNet;
+        if (!better && kill.net == bestNet)
+        {
+            Seen const& other = seen[best].seen;
+            better = candidate.detourYards != other.detourYards ? candidate.detourYards < other.detourYards
+                     : cost != bestCost                         ? cost < bestCost
+                                                                : candidate.node.id < other.node.id;
+        }
+        if (better)
+        {
+            best = at;
+            bestNet = kill.net;
+            bestCost = cost;
+        }
+    }
+    return best;
 }
 
 // A gather status's stop is taken (professions WPC13b) when the bot's own gather cast went at its spawn within the
