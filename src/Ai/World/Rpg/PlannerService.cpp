@@ -390,7 +390,7 @@ std::vector<Goals::DungeonCandidate> DungeonsOf(Player* bot, TestConstraints::Se
     uint32 const now = static_cast<uint32>(GameTime::GetGameTime().count());
     for (DungeonCatalog::Entry const& entry : catalogue->entries)
     {
-        if (!entry.row.offered || level < entry.minLevel || level > entry.maxLevel)
+        if (!entry.row.offered || level < entry.askFrom || level > entry.maxLevel)
             continue;
         bool const tierOpen = !sDisableMgr->IsDisabledFor(DISABLE_TYPE_MAP, entry.mapId, nullptr);
         DungeonCatalog::Meeting const meeting = DungeonAsk::MeetingFor(bot, entry);

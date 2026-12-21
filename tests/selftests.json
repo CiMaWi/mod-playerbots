@@ -380,6 +380,13 @@
                 "src/Bot",
                 "src/Mgr/Travel"
             ],
+            "args": [
+                "{repo}",
+                "{dbc}"
+            ],
+            "needs": [
+                "{dbc}/LFGDungeons.dbc"
+            ],
             "success": "dungeon-catalog: \\d+ passed, 0 failed"
         },
         {

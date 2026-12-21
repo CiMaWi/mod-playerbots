@@ -34,6 +34,7 @@
 #include <vector>
 
 #include "AssemblyRules.h"
+#include "DungeonCatalogRules.h"
 #include "DungeonWishRules.h"
 
 using namespace DungeonWish;
@@ -195,6 +196,62 @@ void Refusals()
     noWay.finder = true;
     Check(DungeonWish::Check(noWay, 18, false, tuning) == Refusal::None, "no walk, the finder: eligible");
     Check(REFUSAL_WORDS[static_cast<std::size_t>(Refusal::NoWay)] == "no_way", "the refusal's word");
+}
+
+// Dungeons-2 WE7 (plan 3.5, WE.2): a dungeon built the catalogue's way is asked for and joined from the target band's
+// lowest level, through the real chain
+void AskedFromTargetBand()
+{
+    using DungeonCatalog::Entry;
+    using DungeonCatalog::FinderFacts;
+    Tuning const tuning;
+    auto const build =
+        [](std::uint32_t minLevel, std::uint32_t maxLevel, std::uint32_t target, std::uint32_t tMin, std::uint32_t tMax)
+    {
+        FinderFacts finder;
+        finder.found = true;
+        finder.mapId = 36;
+        finder.minLevel = minLevel;
+        finder.maxLevel = maxLevel;
+        finder.targetLevel = target;
+        finder.targetMin = tMin;
+        finder.targetMax = tMax;
+        DungeonCatalog::Row row;
+        row.id = 6;
+        row.offered = true;
+        row.runMinutes = 20.0f;
+        DungeonCatalog::TriggerFacts trigger;
+        trigger.found = true;
+        trigger.targetMapId = 36;
+        Entry const entry = DungeonCatalog::EntryOf(row, finder, trigger);
+        return DungeonCatalog::ToWish(entry, DungeonCatalog::Team::Alliance, true, 10.0f);
+    };
+    Dungeon const deadmines = build(15, 25, 19, 17, 20);
+    QuestRecord const quest = QuestAt(18);
+    std::array<DungeonQuest, 1> const quests = {DungeonQuest{&quest, 0, 0.0f}};
+    for (std::uint8_t const level : {15, 16, 26})
+    {
+        Check(DungeonWish::Check(deadmines, level, false, tuning) == Refusal::Band,
+              "a Deadmines band 17-25: level " + std::to_string(level) + " is out");
+        Check(!AskerOption(deadmines, BotAt(level, quests), false, tuning),
+              "level " + std::to_string(level) + " asks for no Deadmines");
+        Check(JoinerPartsOf(deadmines, BotAt(level, quests), false, tuning).Sum() == 0.0f,
+              "level " + std::to_string(level) + " joins no Deadmines");
+    }
+    for (std::uint8_t const level : {17, 25})
+    {
+        QuestRecord const own = QuestAt(level);  // not grey for the bot
+        std::array<DungeonQuest, 1> const quests = {DungeonQuest{&own, 0, 0.0f}};
+        Check(AskerOption(deadmines, BotAt(level, quests), false, tuning).has_value(),
+              "level " + std::to_string(level) + " asks for Deadmines");
+        Check(JoinerPartsOf(deadmines, BotAt(level, quests), false, tuning).Sum() > 0.0f,
+              "level " + std::to_string(level) + " joins Deadmines");
+    }
+    AssemblyRules::Request const request = RequestOf(0, deadmines);
+    Check(!request.slots.empty() && request.slots.front().minLevel == 17 && request.slots.front().maxLevel == 25,
+          "Deadmines seats are asked 17-25");
+    Dungeon const ragefire = build(15, 21, 16, 15, 16);
+    Check(DungeonWish::Check(ragefire, 15, false, tuning) == Refusal::None, "Ragefire Chasm: level 15 is in");
 }
 
 void AskerOptions()
@@ -1077,6 +1134,7 @@ int main(int argc, char** argv)
 
     MinutesTable();
     Refusals();
+    AskedFromTargetBand();
     AskerOptions();
     Joiners();
     Memory();

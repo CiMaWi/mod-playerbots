@@ -88,8 +88,9 @@ char const* RefusalWord(int64 code)
 
 // The live purposes of kind dungeon (assembling, gathering or on their run), whoever set them. World thread
 // Dungeons WD26 (WD.32, WD.3): a questing group's dungeon request seeks the roles its members do not fill
-// (DungeonWish::PartyRequestOf), in the band the asker's needs name, with every member online and in that band. On the
-// world thread, which may read every member. Empty when the slots are set, else why not
+// (DungeonWish::PartyRequestOf), in the asked-from band the asker's needs name (WE7: the target band's lowest level up
+// to the finder's highest), with every member online and in that band. On the world thread, which may read every
+// member. Empty when the slots are set, else why not
 std::string PartySlots(Group const& group, Request& request)
 {
     if (request.slots.empty())
@@ -103,7 +104,7 @@ std::string PartySlots(Group const& group, Request& request)
         if (!member)
             return "a member of the group is offline";
         if (member->GetLevel() < minLevel || member->GetLevel() > maxLevel)
-            return "a member of the group is outside the dungeon's band";
+            return "a member of the group is outside the dungeon's asked-from band";
         roles.push_back(DungeonAsk::SpecRoles(member));
     }
     std::optional<Request> party = DungeonWish::PartyRequestOf(roles, minLevel, maxLevel);

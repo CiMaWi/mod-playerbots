@@ -62,7 +62,9 @@ constexpr std::uint8_t PARTY_SIZE = PARTY_TANKS + PARTY_HEALERS + PARTY_DAMAGE;
 struct Dungeon
 {
     std::uint32_t map = 0;
-    std::uint8_t minLevel = 0;  // the designed band; 0 or above maxLevel: no band, never eligible
+    // The level asked from (the target band's lowest, dungeons-2 WE7, WE.2) up to maxLevel, the finder's highest; 0 or
+    // above maxLevel: no band, never eligible
+    std::uint8_t minLevel = 0;
     std::uint8_t maxLevel = 0;
     bool tierOpen = false;      // the tier has the map open (global progression's disables)
     bool offered = false;       // the catalogue offers it (WD.14)
@@ -217,7 +219,7 @@ inline std::optional<float> Minutes(Dungeon const& dungeon, Tuning const& tuning
     return minutes;
 }
 
-// The level lies in the dungeon's designed band
+// The level lies in the band the dungeon is asked for: asked-from level (WE.2) up to the finder's highest
 inline bool InBand(Dungeon const& dungeon, std::uint8_t level)
 {
     return dungeon.minLevel && dungeon.minLevel <= dungeon.maxLevel && level >= dungeon.minLevel &&

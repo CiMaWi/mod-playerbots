@@ -81,6 +81,9 @@ struct FinderFacts
     std::uint32_t mapId = 0;
     std::uint32_t minLevel = 0;
     std::uint32_t maxLevel = 0;
+    std::uint32_t targetLevel = 0;  // the game's own level of the dungeon's creatures; 0: none (dungeons-2 WE7)
+    std::uint32_t targetMin = 0;    // its target band; 0-0: none
+    std::uint32_t targetMax = 0;
     std::uint32_t typeId = 0;
     std::uint32_t difficulty = 0;
     std::uint32_t expansion = 0;
@@ -120,6 +123,24 @@ inline bool IsClassicParty(FinderFacts const& finder)
 {
     return finder.typeId == FINDER_TYPE_DUNGEON && finder.difficulty == FINDER_DIFFICULTY_NORMAL &&
            finder.expansion == FINDER_EXPANSION_CLASSIC && finder.groupId == FINDER_GROUP_CLASSIC;
+}
+
+// Dungeons-2 WE7 (WE.2): the level a dungeon is asked for and joined from, up to the finder's maximum: the target
+// band's lowest level where the data has one, else the target level less 2, else the finder's minimum; never outside
+// the finder's band (a target minimum above its maximum asks from the maximum, so the band is never empty). The
+// finder's own band stays what the finder checks (CheckRow, the gathering place's top level, the food's level).
+inline std::uint32_t AskFrom(FinderFacts const& finder)
+{
+    std::uint32_t from = finder.minLevel;
+    if (finder.targetMin)
+        from = finder.targetMin;
+    else if (finder.targetLevel > 2)
+        from = finder.targetLevel - 2;
+    if (from < finder.minLevel)
+        from = finder.minLevel;
+    if (from > finder.maxLevel)
+        from = finder.maxLevel;
+    return from;
 }
 
 inline RowRefusal CheckRow(Row const& row, FinderFacts const& finder, TriggerFacts const& trigger)
@@ -226,8 +247,11 @@ struct Entry
     Row row;
     std::string name;
     std::uint32_t mapId = 0;
-    std::uint8_t minLevel = 0;
+    std::uint8_t minLevel = 0;  // the finder's band: what the finder checks
     std::uint8_t maxLevel = 0;
+    std::uint8_t askFrom = 0;    // the level asked and joined from, up to maxLevel (WE.2, AskFrom)
+    std::uint8_t targetMin = 0;  // the game's target band, for the console line; 0: none
+    std::uint8_t targetMax = 0;
     std::uint32_t outsideMapId = 0;
     float x = 0.0f;
     float y = 0.0f;
@@ -258,6 +282,9 @@ inline Entry EntryOf(Row const& row, FinderFacts const& finder, TriggerFacts con
     entry.mapId = finder.mapId;
     entry.minLevel = static_cast<std::uint8_t>(finder.minLevel);
     entry.maxLevel = static_cast<std::uint8_t>(finder.maxLevel);
+    entry.askFrom = static_cast<std::uint8_t>(AskFrom(finder));
+    entry.targetMin = static_cast<std::uint8_t>(finder.targetMin);
+    entry.targetMax = static_cast<std::uint8_t>(finder.targetMax);
     entry.outsideMapId = trigger.mapId;
     entry.x = trigger.x;
     entry.y = trigger.y;
@@ -273,7 +300,7 @@ inline DungeonWish::Dungeon ToWish(Entry const& entry, Team team, bool tierOpen,
 {
     DungeonWish::Dungeon dungeon;
     dungeon.map = entry.mapId;
-    dungeon.minLevel = entry.minLevel;
+    dungeon.minLevel = entry.askFrom;  // the level asked from, WE.2; the finder's minimum stays the entry's
     dungeon.maxLevel = entry.maxLevel;
     dungeon.tierOpen = tierOpen;
     dungeon.offered = entry.row.offered;
