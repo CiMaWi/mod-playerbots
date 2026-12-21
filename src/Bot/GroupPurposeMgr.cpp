@@ -774,9 +774,17 @@ bool GroupPurposeMgr::EndPurpose(uint32 asker, EndReason reason, uint8 step, boo
 {
     // WS3b: whoever ends an elite request whose purpose holds a living group (its deadline, assembly's failure or
     // cancel, a console end), the group quests on; only the group's own end (no release: a disband, a group lost over
-    // a restart) ends such a purpose
+    // a restart) ends such a purpose. Back to questing where a person and a random bot stay, the group is a company
+    // now, its aim questing (groups-2 U1)
+    Purpose const* held = _book.ByAsker(asker);
+    uint32 const heldGroup = held ? held->group : 0;
+    Kind const heldKind = held ? held->kind : Kind::Company;
     if (release && QuestOn(asker, reason, step))
+    {
+        if (CompanyRules::AsksAfterEnd(true, release, heldKind, reason))
+            ApplyCompany(heldGroup, CompanyRules::Event::PurposeEnded);
         return true;
+    }
 
     // Out of the book first: the disband our own release causes finds no purpose, so one end writes one row
     std::optional<Purpose> const ended = _book.End(asker, reason, step);
@@ -809,7 +817,7 @@ bool GroupPurposeMgr::EndPurpose(uint32 asker, EndReason reason, uint8 step, boo
     if (release)
         Release(ended->group);
     // Groups-2 GR12a: a group that lives on without its purpose and holds a person and a random bot is a company now
-    else if (ended->group && ended->kind != Kind::Company && reason != EndReason::Replaced)
+    if (ended->group && CompanyRules::AsksAfterEnd(false, release, ended->kind, reason))
         ApplyCompany(ended->group, CompanyRules::Event::PurposeEnded);
 
     return true;

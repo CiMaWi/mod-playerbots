@@ -723,6 +723,40 @@ void WiringTable()
               std::string("wiring seats: ") + row.name);
     }
 }
+
+// groups-2 U1 fix: the two GroupPurposeMgr/AutoReleaseSpiritAction sites that read the roster after GR12a
+void AfterRules()
+{
+    Member const person{1, Who::Person, true};
+    Member const random{11, Who::RandomBot, false};
+    Member const random2{12, Who::RandomBot, true};
+    Member const alt{13, Who::AccountBot, false};
+    Roster const company = {person, random, alt};
+    Roster const bots = {random2, random};
+
+    Check(WaitsForRaise(Who::RandomBot, false, company),
+          "raise: a random bot in a person's group waits for a resurrection without a master");
+    Check(!WaitsForRaise(Who::RandomBot, false, bots) && !WaitsForRaise(Who::RandomBot, false, {random2, alt}),
+          "raise: a random bot among bots releases at once, as before");
+    Check(WaitsForRaise(Who::AccountBot, true, company) && !WaitsForRaise(Who::AccountBot, false, company) &&
+              WaitsForRaise(Who::SelfBot, true, bots) && !WaitsForRaise(Who::SelfBot, false, company),
+          "raise: an alt or a self bot keeps upstream's master test");
+
+    Check(AsksAfterEnd(true, true, Kind::Dungeon, EndReason::Done) &&
+              AsksAfterEnd(true, true, Kind::EliteQuest, EndReason::Deadline),
+          "after end: a purpose back to questing asks the company rule");
+    Check(AsksAfterEnd(false, false, Kind::Questing, EndReason::Cancelled) &&
+              !AsksAfterEnd(false, true, Kind::Dungeon, EndReason::Done) &&
+              !AsksAfterEnd(false, false, Kind::Company, EndReason::LostMember) &&
+              !AsksAfterEnd(false, false, Kind::Questing, EndReason::Replaced),
+          "after end: an end without release asks, a release, the company's end and the replace do not");
+    Purpose const questing = Held(Kind::Questing, 11);
+    Outcome const back = Step(&questing, Event::PurposeEnded, {random2, random, person});
+    bool const keeps = Step(&questing, Event::PurposeEnded, bots).move == Move::None;
+    Check(back.move == Move::Replace && back.reason == EndReason::Replaced &&
+              SameAim(back.aim, Aim{Kind::Questing, 0}) && back.owner == 1 && keeps,
+          "after end: back to questing beside a person replaces it by a company, bots alone keep questing");
+}
 }  // namespace
 
 int main()
@@ -736,6 +770,7 @@ int main()
     UnchangedRosters();
     Sequences();
     WiringTable();
+    AfterRules();
     std::cout << "company-rules: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

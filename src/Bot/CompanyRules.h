@@ -237,6 +237,17 @@ inline bool Releases(Outcome const& outcome)
     return outcome.move == Move::End && outcome.reason == EndReason::PersonLeft;
 }
 
+// Whether a purpose's end asks Step for the group that lives on (GroupPurposeMgr::EndPurpose): `returned`, the purpose
+// went back to questing (a dungeon's run end, an elite request's: QuestOn); else one that ended without its release,
+// but not the company's own end nor the replace that makes one. A release takes the members out
+inline bool AsksAfterEnd(bool returned, bool release, Kind ended, EndReason reason)
+{
+    if (returned)
+        return true;
+
+    return !release && ended != Kind::Company && reason != EndReason::Replaced;
+}
+
 // Whether a bot takes a master at all (the accept, a real player's login beside it): never a random bot
 inline bool TakesMaster(Who bot) { return bot != Who::RandomBot; }
 
@@ -256,6 +267,17 @@ inline uint32_t MasterFor(Who bot, uint32_t botGuid, Roster const& roster)
             return member.guid;
 
     return 0;
+}
+
+// Whether a dead bot in a group waits to be raised instead of releasing at once (AutoReleaseSpiritAction): a bot whose
+// master is a person waits, as upstream; a random bot has no master, so it waits while a person shares its group (a
+// company). Account alts and self bots keep upstream's master test
+inline bool WaitsForRaise(Who bot, bool masterIsPerson, Roster const& roster)
+{
+    if (masterIsPerson)
+        return true;
+
+    return bot == Who::RandomBot && Holds(roster, Who::Person);
 }
 
 // PlayerbotSecurityLevel's numbers
