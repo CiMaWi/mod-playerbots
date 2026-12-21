@@ -18,16 +18,16 @@
 namespace mage
 {
 inline constexpr auto FrostRows = spec::Rows(
-    // Survive: Ice Barrier at medium health and while attacked
+    // Survive: Ice Barrier at medium health
     SurviveRows, spec::Defensive("ice barrier", HealthTier::Medium),
-    spec::Defensive("ice barrier", HealthTier::Medium).Instead("being attacked"),
     // Dispel, Interrupt, Move
     CureRows, StealRow, InterruptRow, NovaRow, BlinkRow,
     // Flight (awareness AS12b): the move tools, the racials, the hinders
     FleeMoveRows, race::RaceRows,
-    // Rotation, at its head: the wards (KC.25); the Water Elemental's stance and spells set once per new elemental, it
-    // summoned when missing (KC.19)
-    WardRows, spec::Pet("set pet stance", spec::PetUse::Order), spec::Pet("toggle pet spell", spec::PetUse::Order),
+    // Rotation, at its head: Ice Barrier standing while attacked (KC.45), the wards (KC.25); the Water Elemental's
+    // stance and spells set once per new elemental, it summoned when missing (KC.19)
+    spec::Renewal("ice barrier", Subject::Self).When(spec::Attackers(1)), WardRows,
+    spec::Pet("set pet stance", spec::PetUse::Order), spec::Pet("toggle pet spell", spec::PetUse::Order),
     spec::Pet("summon water elemental", spec::PetUse::Summon),
     // Rotation
     ManaRows, CcRow,
