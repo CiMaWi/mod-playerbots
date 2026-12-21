@@ -177,7 +177,7 @@ bool IsUnavailable(Intent operation);
 
 // The number of Intent values: the rows' verbs and the three without one (BridgeAbilities.cpp checks it against the
 // table). A new verb is appended to Intent, given its row and counted here; mod-ollama-chat asserts its own count.
-constexpr std::size_t IntentCount = static_cast<std::size_t>(Intent::UseItem) + 1;
+constexpr std::size_t IntentCount = static_cast<std::size_t>(Intent::WishGo) + 1;
 
 // The wire's verb of an operation: its row's name, else the word the three without a row have on the wire; empty for
 // a value outside the enum. FindIntent is the inverse: a row by name, then the three; none for any other word.

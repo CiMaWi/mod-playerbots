@@ -7,6 +7,7 @@
 #ifndef _PLAYERBOT_QUESTGROUPCONFIG_H
 #define _PLAYERBOT_QUESTGROUPCONFIG_H
 
+#include "CompanyRules.h"
 #include "QuestGroupRules.h"
 
 // Quest groups' margins and clocks (Playerbots.QuestGroup.*, rules QuestGroupRules.h), read at config load. The members
@@ -33,5 +34,15 @@ extern ConfigFamily<QuestGroupConfig> const QuestGroupFamily;
 // The one instance (QuestGroupConfig.cpp), filled by the config walk; readers call this. It is no member of
 // PlayerbotAIConfig, whose header most of the module includes
 QuestGroupConfig& QuestGroupConfigStorage();
+
+// Groups-2 GR16 (GR.9): a company member's wish clocks (Playerbots.Company.*: GraceSeconds, HoldSeconds; defaults and
+// bounds CompanyRules::Clocks, Bounded), read at config load; a scenario overlay sets them to seconds
+struct CompanyConfig : CompanyRules::Clocks
+{
+};
+
+extern ConfigFamily<CompanyConfig> const CompanyFamily;
+
+CompanyConfig& CompanyConfigStorage();
 
 #endif

@@ -43,6 +43,26 @@ constexpr std::array<QuestGroupRow, 19> QuestGroupRows = {{
 
 ConfigFamily<QuestGroupConfig> const QuestGroupFamily{"Playerbots.QuestGroup.", QuestGroupRows};
 
+namespace
+{
+using CompanyRow = ConfigRow<CompanyConfig>;
+
+constexpr std::array<CompanyRow, 2> CompanyRows = {{
+    {"GraceSeconds", &CompanyConfig::graceSeconds, CompanyRules::GRACE_SECONDS_MIN, CompanyRules::GRACE_SECONDS_MAX,
+     ConfigKind::TuningListed},
+    {"HoldSeconds", &CompanyConfig::holdSeconds, CompanyRules::HOLD_SECONDS_MIN, CompanyRules::HOLD_SECONDS_MAX,
+     ConfigKind::TuningListed},
+}};
+}  // namespace
+
+ConfigFamily<CompanyConfig> const CompanyFamily{"Playerbots.Company.", CompanyRows};
+
+CompanyConfig& CompanyConfigStorage()
+{
+    static CompanyConfig values;
+    return values;
+}
+
 QuestGroupConfig& QuestGroupConfigStorage()
 {
     static QuestGroupConfig values;

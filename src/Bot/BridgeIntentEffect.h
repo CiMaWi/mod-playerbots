@@ -43,6 +43,8 @@ namespace PlayerbotBridge
 // ranged attacker. Cast (cast, LC17b) a helpful spell of the bot's own on a friend by name, or on itself.
 // UseItem (use_item, WI10a) an item the bot wears or carries, on itself or on a unit by name, through the item-use
 // framework (ItemUse::Use, caller ability); a refusal is the framework's cause, collapsed onto these values.
+// The wish verbs (groups-2 GR16, GR.9): WishHold (wish_hold) the person asks a company member to wait with the wish it
+// said, WishGo (wish_go) the person agrees to it (CompanyWishes::Board::Answer); NoWish when it has said none now.
 enum class Intent : uint8_t
 {
     Follow,
@@ -75,7 +77,9 @@ enum class Intent : uint8_t
     AcceptQuest,
     Attack,
     Cast,
-    UseItem
+    UseItem,
+    WishHold,
+    WishGo
 };
 
 enum class Result : uint8_t
@@ -108,7 +112,8 @@ enum class Refusal : uint8_t
     NoSuchQuest,   // Quest: not in the bot's log, or failed.
     NothingHere,   // Errands, SetHearth, GrindHere, GatherHere: nothing to do here.
     AlreadyThere,  // GoTo, MeetAt: the bot is at the place.
-    UnknownName    // Attack, mark, focus healing, quest: nothing of that name the bot sees or has in its log.
+    UnknownName,   // Attack, mark, focus healing, quest: nothing of that name the bot sees or has in its log.
+    NoWish         // WishHold, WishGo: the bot has no open wish (groups-2 GR16).
 };
 
 // Formation only: the wire shapes, mapped to playerbots formations (close -> near, spread -> far, line -> line).

@@ -37,6 +37,7 @@
 #include "Chat.h"
 #include "ClassQuestCompletion.h"
 #include "ClassQuestRules.h"
+#include "CompanyWishes.h"
 #include "CraftVisit.h"
 #include "DBCStores.h"
 #include "DisableMgr.h"
@@ -98,8 +99,10 @@
 #include "ReputationMgr.h"
 #include "RouteService.h"
 #include "SessionRules.h"
+#include "ShareQuestAction.h"
 #include "SkillPathLive.h"
 #include "SpellAuras.h"
+#include "StarterMgr.h"
 #include "StartingHistoryRules.h"
 #include "StrengthBuy.h"
 #include "StrengthRead.h"
@@ -1937,6 +1940,16 @@ GoalApply::StatusYield YieldOf(PlayerbotAI* botAI, Player* bot, GoalApply::BotGo
     at.aboard = bot->GetTransport() != nullptr;
     NewRpgInfo::Errands const* errands = std::get_if<NewRpgInfo::Errands>(&botAI->rpgInfo.data);
     at.targetInHand = errands && errands->arrived;
+    // Groups-2 GR16 (GR.9): a company member's own need whose wish went leads the fresh plan and is not running yet
+    if (CompanyWishes::Board::Instance().Any() && goals.plan && goals.plan->ranked.ok &&
+        !goals.plan->ranked.options.empty())
+    {
+        CompanyWishes::Errand const going = CompanyWishes::Board::Instance().Going(bot->GetGUID().GetRawValue());
+        Goals::Option const& first = goals.plan->ranked.options.front();
+        GoalApply::Active const& running = goals.slot.Query();
+        at.wishGoes = going.kind && static_cast<uint8>(first.kind) == going.kind && first.reason == going.reason &&
+                      !(running.kind == first.kind && running.reason == first.reason);
+    }
     return GoalApply::YieldAtPlan(at);
 }
 
@@ -2979,17 +2992,168 @@ void NoteShareTaken(Player* bot, GoalApply::BotGoals const& goals)
         EventLog::Emit(bot, EventLog::EventType::QuestGroup, "moved", took.node, static_cast<int64>(took.version));
 }
 
+// Groups-2 GR16: a company's person on the member's map (null: none there) and whether the member is the voice that
+// says the group's choices (CompanyRules::Voice over the bot members; no gains yet, so the lowest guid)
+struct CompanySide
+{
+    Player* person = nullptr;
+    bool voice = false;
+};
+
+CompanySide CompanySideOf(Player* bot, Group* group)
+{
+    CompanySide side;
+    std::vector<CompanyRules::Seat> seats;
+    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+    {
+        Player* member = ref->GetSource();
+        if (!member)
+            continue;
+        if (IsPersonPlayer(member))
+        {
+            if (!side.person && member->IsInWorld() && member->GetMap() == bot->GetMap())
+                side.person = member;
+            continue;
+        }
+        seats.push_back({member->GetGUID().GetCounter(), 0.0f});
+    }
+    side.voice = CompanyRules::Voice(seats) == bot->GetGUID().GetCounter();
+    return side;
+}
+
+// Groups-2 GR16: a quest of the member's log, under way, that it may share and its person (on its map) lacks and may
+// take: the voice's suggestion (CompanyRules::FreePlan::share); 0: none. O(log size)
+uint32 QuestToSuggest(Player* bot, Player* person)
+{
+    for (uint16 slot = 0; slot < bot->GetQuestLogSize(); ++slot)
+    {
+        uint32 const id = bot->GetQuestSlotQuestId(slot);
+        if (!id || bot->GetQuestStatus(id) != QUEST_STATUS_INCOMPLETE || !bot->CanShareQuest(id))
+            continue;
+        Quest const* quest = sObjectMgr->GetQuestTemplate(id);
+        if (quest && person->GetQuestStatus(id) == QUEST_STATUS_NONE && person->CanTakeQuest(quest, false) &&
+            person->CanAddQuest(quest, false))
+            return id;
+    }
+    return 0;
+}
+
+// Groups-2 GR16 (GR.9, plan 3.5): the wish a company member's plan gives, as it takes the plan (CompanyRules::WishOf):
+// the plan's wish (Goals::Ranked::wish: WantOf, its need level the urgency); the stay rule at its person (WS.36 with
+// the person a member): staying no longer pays when the member's share holds no quest work and its own first option
+// is elsewhere; the voice's suggestion, a quest to share. A going own need still kept in the plan or running stays
+// itself (CompanyWishes::Board::NotePlan)
+void NoteCompanyWish(Player* bot, GoalApply::BotGoals const& goals)
+{
+    if (!goals.plan || !goals.plan->ranked.ok)
+        return;
+    Group* group = bot->GetGroup();
+    std::optional<GroupPurposeMgr::ViewEntry> const purpose =
+        group ? GroupPurposeMgr::Instance().PurposeOf(bot) : std::nullopt;
+    if (!purpose || purpose->kind != GroupPurposeRules::Kind::Company)
+        return;
+    uint64 const guid = bot->GetGUID().GetRawValue();
+    CompanyWishes::Board& board = CompanyWishes::Board::Instance();
+    Goals::Ranked const& ranked = goals.plan->ranked;
+    Goals::Option const* top = ranked.wish ? &*ranked.wish : nullptr;
+    CompanyRules::WishInput input;
+    input.top = top ? Goals::WantOf(*top) : CompanyRules::Want::None;
+    input.urgency = top ? static_cast<uint8>(top->level) : 0;
+    auto const& orders = goals.plan->route.orders;
+    bool const work =
+        std::any_of(orders.begin(), orders.end(), [](auto const& order) { return !order.expected.empty(); });
+    input.stays = input.top != CompanyRules::Want::Other || work;
+    CompanySide const side = CompanySideOf(bot, group);
+    input.voice = side.voice;
+    if (side.voice && side.person)
+        if (uint32 const quest = QuestToSuggest(bot, side.person))
+        {
+            input.free.share = true;
+            input.free.shareQuest = quest;
+        }
+    CompanyWishes::Errand const going = board.Going(guid);
+    GoalApply::Active const& running = goals.slot.Query();
+    auto const isGoing = [&going](Goals::GoalKind kind, std::string const& reason)
+    { return going.kind && static_cast<uint8>(kind) == going.kind && reason == going.reason; };
+    bool const runs = isGoing(running.kind, running.reason) ||
+                      std::any_of(ranked.options.begin(), ranked.options.end(), [&isGoing](Goals::Option const& option)
+                                  { return isGoing(option.kind, option.reason); });
+    CompanyWishes::Errand errand;
+    if (top)
+        errand = {static_cast<uint8>(top->kind), top->reason};
+    board.NotePlan(guid, CompanyRules::WishOf(input), std::move(errand), runs);
+}
+
+// Groups-2 GR16 (GR.9, plan 3.5): a company member's wish step at its planner tick (CompanyWishes::Board::Tick). Rows:
+// `decision company wish` at a say (with its starter, StarterMgr::OnWish: wish, or suggest for a group's choice) and
+// `decision company wish_state` at each change. Acts at going: an own need asks the plan (its errand passes the gate,
+// Situation::wishGoing, and the running status yields, StatusAtPlan::wishGoes; the errand is the member's interlude,
+// its plan's company share the way back); a leave is the member's (GroupLeave wish); a share offers the quest to the
+// party (ShareQuestAction); another group's choice is only agreed now. True: the member leaves
+bool CompanyWishStep(PlayerbotAI* botAI, Player* bot, Group* group, bool& asks)
+{
+    CompanyWishes::Board& board = CompanyWishes::Board::Instance();
+    if (!board.Any())
+        return false;
+    uint64 const guid = bot->GetGUID().GetRawValue();
+    CompanySide const side = CompanySideOf(bot, group);
+    bool const back = side.person && bot->GetDistance(side.person) <= CompanyWishes::BACK_YARDS;
+    CompanyWishes::Ticked const step = board.Tick(guid, getMSTime(), back, CompanyConfigStorage());
+    CompanyRules::Wish const& wish = step.wish;
+    uint32 const id = group->GetGUID().GetCounter();
+    std::string_view const kind = CompanyRules::WishKindWord(wish.kind);
+    CompanyRules::WishClass const cls = CompanyRules::ClassOf(wish.kind);
+    if (step.say)
+    {
+        std::string_view const reason = step.errand.reason.empty() ? kind : std::string_view(step.errand.reason);
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Company, "wish", kind, wish.urgency,
+                           {{CompanyRules::WishClassWord(cls), 0.0f}, {reason, 0.0f}}, id);
+        StarterMgr::Instance().OnWish(
+            bot, cls == CompanyRules::WishClass::GroupChoice ? StarterRules::Kind::Suggest : StarterRules::Kind::Wish);
+    }
+    if (step.before != wish.state)
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Company, "wish_state",
+                           CompanyRules::WishStateWord(wish.state), wish.urgency, {{kind, 0.0f}}, id);
+    if (wish.state != CompanyRules::WishState::Going || step.before == CompanyRules::WishState::Going)
+        return false;
+    switch (cls)
+    {
+        case CompanyRules::WishClass::OwnNeed:
+            asks = true;
+            return false;
+        case CompanyRules::WishClass::Leaving:
+            if (char const* cause = GoalApply::CompanyLeaveCause(wish))
+            {
+                LOG_INFO("playerbots", "Company: {} leaves {} ({} {})", bot->GetName(), id, cause, kind);
+                board.Forget(guid);
+                botAI->LeaveOrDisbandGroup(cause);
+                return true;
+            }
+            return false;
+        case CompanyRules::WishClass::GroupChoice:
+            if (wish.kind == CompanyRules::WishKind::Share && side.person)
+            {
+                ShareQuestAction share(botAI);
+                share.Execute(Event("wish", std::to_string(wish.target), side.person));
+            }
+            board.Acted(guid);
+            return false;
+        default:
+            return false;
+    }
+}
+
 // Groups and guilds WS13c (WS.36): a questing member's verdict (QuestGroupBoard::Leaving). Its chosen goal by questing
 // 4's kinds: an activity (the class quest, grind, a zone move or a trip elsewhere, an interest, an offer of another
 // purpose) leaves at once; an interlude keeps it up to AwaySeconds; the quest goal stays while the one rule holds at
 // its breaks. Writes `decision:qgroup` (stay or leave, the cause; value the shared rate over its own, alternatives both
 // rates and the margin; ref the group) and, on a leave, the GroupLeave row with the cause as it leaves. True: it leaves
-bool QuestGroupLeave(PlayerbotAI* botAI, Player* bot, Group* group, GoalApply::BotGoals const* goals)
+bool QuestGroupLeave(PlayerbotAI* botAI, Player* bot, Group* group, GoalApply::BotGoals const* goals, bool& asks)
 {
-    // Groups-2 GR14 (GR.7): a company's member stays by no verdict of the board (its leave is GR15's wish)
+    // Groups-2 GR14 (GR.7): a company's member stays by no verdict of the board; GR16: its leave is its wish's
     if (std::optional<GroupPurposeMgr::ViewEntry> const own = GroupPurposeMgr::Instance().PurposeOf(bot);
         own && own->kind == GroupPurposeRules::Kind::Company)
-        return false;
+        return CompanyWishStep(botAI, bot, group, asks);
     bool activity = false;
     uint32 started = 0;
     char const* kind = Goals::KindWord(Goals::GoalKind::None);
@@ -3107,6 +3271,11 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
                         inputs.snapshot.purpose && (inputs.snapshot.purposeKind == Goals::PURPOSE_KIND_QUESTING ||
                                                     inputs.snapshot.purposeKind == Goals::PURPOSE_KIND_COMPANY));
     }
+    // Groups-2 GR16 (GR.9): a company member's own need whose wish is going passes the company gate (LeftToCompany)
+    if (inputs.snapshot.purpose && inputs.snapshot.purposeKind == Goals::PURPOSE_KIND_COMPANY)
+        if (CompanyWishes::Errand going = CompanyWishes::Board::Instance().Going(bot->GetGUID().GetRawValue());
+            going.kind)
+            inputs.situation.wishGoing = {static_cast<Goals::GoalKind>(going.kind), std::move(going.reason)};
     // planner-4 PW1: the job offers the stone home
     inputs.situation.bound = GoalApply::AtBound(goals, NoOptionBoundOf(botAI->testConstraints));
     // The nodes the bot's failed orders keep it from (questing-3 QT25): its route leaves them out by their cause; and
@@ -4508,9 +4677,13 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick, std::function
             AwayView const view = AwayViewOf(bot, group);
             if (QuestGroupBoard::Instance().ShareWaiting(bot->GetGUID().GetRawValue(), view.known, view.away))
                 state.AskPlan(ASK_SITUATION);
-            // WS13c (WS.36): the one rule at a break, an activity, an interlude too long: the member leaves
-            if (QuestGroupLeave(botAI, bot, group, state.goals.get()))
+            // WS13c (WS.36): the one rule at a break, an activity, an interlude too long: the member leaves; groups-2
+            // GR16: a company member's wish steps (a going own need asks its plan)
+            bool asks = false;
+            if (QuestGroupLeave(botAI, bot, group, state.goals.get(), asks))
                 return;
+            if (asks)
+                state.AskPlan(ASK_SITUATION);
         }
     // Groups and guilds WS17c (WS.48): a running order a share replaces once the executor's target ends
     // (GoalApply::RefreshRoute's toTargetEnd) is replaced when the executor holds no target any more
@@ -4557,6 +4730,7 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick, std::function
                 {
                     TakeGoals(botAI, bot, *goals, *result, now, workable);
                     NoteShareTaken(bot, *goals);
+                    NoteCompanyWish(bot, *goals);
                 }
                 else
                 {

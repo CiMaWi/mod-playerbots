@@ -608,6 +608,18 @@ inline constexpr char const* LEAVE_GROUP_SENTENCE = "Leave your group.";
 // How the act leave_group reads in the bot's state.
 inline constexpr char const* LEAVE_GROUP_STATE = "leaving the group";
 
+// The catalogue's sentence of the act wish_hold (groups-2 GR16): the person asks the bot to wait with its wish.
+inline constexpr char const* WISH_HOLD_SENTENCE = "Wait with what you said you want to do.";
+
+// How the act wish_hold reads in the bot's state.
+inline constexpr char const* WISH_HOLD_STATE = "waiting with its wish";
+
+// The catalogue's sentence of the act wish_go (groups-2 GR16): the person agrees to the bot's wish.
+inline constexpr char const* WISH_GO_SENTENCE = "Go ahead with what you said you want to do.";
+
+// How the act wish_go reads in the bot's state.
+inline constexpr char const* WISH_GO_STATE = "going ahead with its wish";
+
 // The catalogue's sentence of the act join_group.
 inline constexpr char const* JOIN_GROUP_SENTENCE =
     "Join the group of the person you are talking to, or invite them to yours.";
@@ -888,6 +900,9 @@ inline constexpr char const* ALREADY_THERE = "You are already there.";
 // What the model is told when the reason is unknown_name.
 inline constexpr char const* UNKNOWN_NAME = "You know nothing by that name.";
 
+// What the model is told when the reason is no_wish (wish_hold, wish_go: the bot has said no wish now).
+inline constexpr char const* NO_WISH = "You have not said that you want anything right now.";
+
 // ---------------------------------------------------------------------------------------------
 // Told by the chat module (mod-ollama-chat), not by the registry
 // ---------------------------------------------------------------------------------------------
@@ -936,14 +951,17 @@ inline constexpr char const* TIME_PASSED = "The time you meant to wait has passe
 // ---------------------------------------------------------------------------------------------
 namespace Starters
 {
-// One sentence per starter kind, in StarterRules::Kind order: loot, kill, quest, level, visit, need, praise.
+// One sentence per starter kind, in StarterRules::Kind order: loot, kill, quest, level, visit, need, praise, wish,
+// suggest.
 inline constexpr char const* SENTENCES[] = {"You just put on an item that is better than the one you wore.",
                                             "You just killed a rare creature.",
                                             "You just completed a quest.",
                                             "You just reached a new level.",
                                             "You just arrived in a place you have never been to before.",
                                             "You just found that you cannot afford something you need.",
-                                            "You just saw the player beside you put on a better item they can use."};
+                                            "You just saw the player beside you put on a better item they can use.",
+                                            "You just felt you want to do something on your own or leave the group.",
+                                            "You just thought of something the group could do next."};
 }  // namespace Starters
 
 // ---------------------------------------------------------------------------------------------

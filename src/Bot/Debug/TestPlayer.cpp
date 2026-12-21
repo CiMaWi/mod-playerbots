@@ -18,6 +18,7 @@
 #include "BattlegroundMgr.h"
 #include "CharacterCache.h"
 #include "Chat.h"
+#include "CompanyWishes.h"
 #include "Creature.h"
 #include "DatabaseEnv.h"
 #include "Group.h"
@@ -312,6 +313,26 @@ bool TestPlayerMgr::HandleDeclineCommand(ChatHandler* handler, char const* args)
     return character && character->Decline(handler);
 }
 
+bool TestPlayerMgr::HandleWishCommand(ChatHandler* handler, char const* args)
+{
+    if (!CheckEnabled(handler))
+        return false;
+
+    std::string rest(args ? args : "");
+    Character* character = Instance().Pick(handler, rest);
+    if (!character)
+        return false;
+
+    std::istringstream in(rest);
+    std::string botName;
+    std::string word;
+    in >> botName >> word;
+    if (botName.empty() || (word != "hold" && word != "go"))
+        return Fail(handler, "Usage: .playerbots testplayer wish [as=<test player>] <bot> hold|go");
+
+    return character->Wish(handler, botName, word);
+}
+
 bool TestPlayerMgr::HandleWalkCommand(ChatHandler* handler, char const* args)
 {
     if (!CheckEnabled(handler))
@@ -561,6 +582,27 @@ bool TestPlayerMgr::Character::Leave(ChatHandler* handler)
         return Fail(handler, Acore::StringFormat("Test player {} could not leave its group", _name));
 
     handler->PSendSysMessage("Test player {} left its group", _name);
+    return true;
+}
+
+// The bridge's wish rows' checks: the bot in the test player's group (not_with_you), an open wish (no_wish)
+bool TestPlayerMgr::Character::Wish(ChatHandler* handler, std::string const& botName, std::string const& word)
+{
+    Player* player = OnlinePlayer();
+    if (!player)
+        return Fail(handler, "No test player is online");
+
+    Player* bot = ObjectAccessor::FindPlayerByName(botName);
+    Group* group = player->GetGroup();
+    if (!bot || !group || !group->IsMember(bot->GetGUID()))
+        return Fail(handler, Acore::StringFormat("wish refused not_with_you: {} is not in {}'s group", botName, _name));
+
+    CompanyRules::Word const answer = word == "hold" ? CompanyRules::Word::Hold : CompanyRules::Word::Go;
+    if (!CompanyWishes::Board::Instance().Answer(bot->GetGUID().GetRawValue(), answer))
+        return Fail(handler, Acore::StringFormat("wish refused no_wish: {} has no open wish", botName));
+
+    handler->PSendSysMessage("Test player {} answered wish_{} to {}", _name, word, botName);
+    LOG_INFO("playerbots", "TestPlayer: {} answered wish_{} to {}", _name, word, botName);
     return true;
 }
 

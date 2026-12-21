@@ -73,6 +73,9 @@ public:
     // (CMSG_SET_SELECTION, CMSG_ATTACKSWING). Each takes a leading as=<character> and prints one result line
     static bool HandleLeaveCommand(ChatHandler* handler, char const* args);
     static bool HandleDeclineCommand(ChatHandler* handler, char const* args);
+    // Groups-2 GR16: `wish [as=<test player>] <bot> hold|go`, the person's word on a company member's wish as the
+    // bridge's wish_hold and wish_go rows give it (CompanyWishes::Board::Answer), for cases with the bridge off
+    static bool HandleWishCommand(ChatHandler* handler, char const* args);
     static bool HandleWalkCommand(ChatHandler* handler, char const* args);
     static bool HandleQuestCommand(ChatHandler* handler, char const* args);
     static bool HandleAcceptCommand(ChatHandler* handler, char const* args);
@@ -105,6 +108,7 @@ private:
         bool Invite(ChatHandler* handler, std::string const& target);
         bool Leave(ChatHandler* handler);
         bool Decline(ChatHandler* handler);
+        bool Wish(ChatHandler* handler, std::string const& botName, std::string const& word);
         bool Walk(ChatHandler* handler, std::string const& where);
         bool TakeQuest(ChatHandler* handler, uint32 questId);
         bool Attack(ChatHandler* handler, std::string const& target);

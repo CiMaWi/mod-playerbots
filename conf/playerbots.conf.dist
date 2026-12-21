@@ -1731,6 +1731,12 @@ Playerbots.QuestGroup.AskYards = 100
 Playerbots.QuestGroup.SightSeconds = 30
 Playerbots.QuestGroup.PlanSeconds = 600
 
+# A company member's wish (groups-2 GR.9): an own need or a leave it said is done after GraceSeconds unless the
+# person holds it (the bridge's wish_hold); a held wish, or one said, is not said again before HoldSeconds have
+# passed. Bounds: grace 5-600, hold 10-7200 and at least the grace.
+Playerbots.Company.GraceSeconds = 60
+Playerbots.Company.HoldSeconds = 600
+
 # Runtime arena team moves (with Playerbots.Ladder.Role = 1 or 2, below)
 # The GM/console commands .playerbots ladder depart <arenaTeamId> | arrive <arenaTeamId> | status [<id>] move
 # one random bot arena team out of and back into the running server. depart stops the members queueing, waits until

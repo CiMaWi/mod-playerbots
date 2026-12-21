@@ -117,6 +117,10 @@ void TableChecks()
               std::string_view(Word(Reason::Unperceived)) == "unperceived" &&
               std::string_view(Word(Reason::Cooldown)) == "cooldown" && std::string_view(Word(Scope::Party)) == "party",
           "words: kinds, reasons and scopes");
+    // Groups-2 GR16: the company's wish and suggest are computed rows (StarterMgr::OnWish), no event brings them
+    Check(RowOf(Kind::Wish).Event == EventType::Unknown && RowOf(Kind::Suggest).Event == EventType::Unknown &&
+              std::string_view(Word(Kind::Wish)) == "wish" && std::string_view(Word(Kind::Suggest)) == "suggest",
+          "table: wish and suggest are computed rows with their words");
 }
 
 void DecisionChecks()
@@ -135,6 +139,21 @@ void DecisionChecks()
     Check(Offered(praise, Praise(true, true)), "praise: a usable, better item is offered");
     Check(!Offered(praise, Praise(false, true)), "praise: an item the player cannot use is none");
     Check(!Offered(praise, Praise(true, false)), "praise: an item no better than the old one is none");
+
+    // Groups-2 GR16: a wish is said when its own clocks say so (CompanyRules::Step, once per hold): its rows are above
+    // the mark and keep no cooldown of their own, so a wish said again after a hold is offered
+    for (Kind const kind : {Kind::Wish, Kind::Suggest})
+    {
+        Row const& row = RowOf(kind);
+        Book book;
+        Seen const near = Near();
+        Verdict const first = Decide(row, Facts{}, 7, near, 1000, book);
+        book.Note(7, near, kind, 1000);
+        Verdict const again = Decide(row, Facts{}, 7, near, 1001, book);
+        Check(first.Result == Outcome::Offer && again.Result == Outcome::Offer,
+              kind == Kind::Wish ? "wish rows: a wish is offered each time the wish says it"
+                                 : "wish rows: a suggestion is offered each time the wish says it");
+    }
 
     Row const& kill = RowOf(Kind::Kill);
     Verdict const ordinary = Once(kill, Kill(RecordRules::RANK_NORMAL, 0), Near());

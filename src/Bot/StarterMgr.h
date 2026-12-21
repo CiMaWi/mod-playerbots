@@ -38,6 +38,9 @@ public:
     // An event of a starter type (EventTypes.h), source, id and amount as the event row has them; a first visit comes
     // as EventType::Visit
     void OnEvent(Player* bot, EventLog::EventType type, std::string_view source, uint32 id, int64 amount);
+    // Groups-2 GR16, the bot's map thread: a company member says its wish (Kind::Wish) or the group's choice
+    // (Kind::Suggest) at its wish's say (CompanyRules::Step); its party's person hears it
+    void OnWish(Player* bot, StarterRules::Kind kind);
     // Any thread: a real player is online (one atomic load)
     bool Online() const { return _online.load(std::memory_order_acquire) != 0; }
     // A copy of the starters offered to one real player, oldest first
@@ -45,6 +48,9 @@ public:
 
 private:
     StarterMgr() = default;
+
+    // One starter of a row: who hears it, the decision, the book, the queue and the rows
+    void Offer(Player* bot, StarterRules::Row const& row, StarterRules::Facts const& facts);
 
     std::atomic<uint32> _online{0};
     mutable std::mutex _lock;

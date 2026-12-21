@@ -113,6 +113,24 @@ void StarterMgr::OnEvent(Player* bot, EventLog::EventType type, std::string_view
     if (!row || IsRealPlayer(bot) || !bot->IsInWorld())
         return;
 
+    Offer(bot, *row, FactsOf(row->StarterKind, source, id, amount));
+}
+
+void StarterMgr::OnWish(Player* bot, StarterRules::Kind kind)
+{
+    if (!Online() || !bot || IsRealPlayer(bot) || !bot->IsInWorld())
+        return;
+
+    std::size_t const index = static_cast<std::size_t>(kind);
+    if (index >= StarterRules::KIND_COUNT || (kind != Kind::Wish && kind != Kind::Suggest))
+        return;
+
+    Offer(bot, StarterRules::TABLE[index], {});
+}
+
+void StarterMgr::Offer(Player* bot, StarterRules::Row const& rowRef, StarterRules::Facts const& facts)
+{
+    StarterRules::Row const* row = &rowRef;
     std::vector<ObjectGuid> listeners;
     {
         std::lock_guard<std::mutex> guard(_lock);
@@ -148,7 +166,6 @@ void StarterMgr::OnEvent(Player* bot, EventLog::EventType type, std::string_view
         }
     }
 
-    StarterRules::Facts const facts = FactsOf(row->StarterKind, source, id, amount);
     uint32 const botId = bot->GetGUID().GetCounter();
     uint64 const now = NowMs();
     StarterRules::Verdict verdict;

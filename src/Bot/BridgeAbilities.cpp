@@ -27,6 +27,7 @@
 #include "BridgeSpellRule.h"
 #include "BridgeTexts.h"
 #include "ChatShortcutActions.h"
+#include "CompanyWishes.h"
 #include "EmoteAction.h"
 #include "Event.h"
 #include "EventLog.h"
@@ -677,6 +678,22 @@ Result AcceptOnce(ActFacts const& act)
     return act.Bot->FindQuestSlot(act.QuestId) < act.Bot->GetQuestLogSize() ? Result::Applied : Result::Failed;
 }
 
+// Groups-2 GR16 (GR.9): the person's word on a company member's wish (CompanyWishes::Board, its step reads it at the
+// member's next planner tick). A member with no open wish refuses no_wish.
+Refusal WishCheck(ActFacts const& act)
+{
+    return CompanyWishes::Board::Instance().Open(act.Bot->GetGUID().GetRawValue()) ? Refusal::None : Refusal::NoWish;
+}
+
+Result WishOnce(ActFacts const& act, CompanyRules::Word word, Refusal& why)
+{
+    if (CompanyWishes::Board::Instance().Answer(act.Bot->GetGUID().GetRawValue(), word))
+        return Result::Applied;
+
+    why = Refusal::NoWish;
+    return Result::Rejected;
+}
+
 bool InGroup(GroupRule rule, ActFacts const& act)
 {
     Group* group = act.BotGroup;
@@ -759,6 +776,8 @@ constexpr Refusal ReadyRefusals[] = {Refusal::CannotNow};
 constexpr Refusal JoinRefusals[] = {Refusal::CannotNow};
 constexpr Refusal QuestShareRefusals[] = {Refusal::NotInGroup, Refusal::UnknownName, Refusal::CannotNow};
 
+constexpr Refusal WishRefusals[] = {Refusal::NotWithYou, Refusal::NoWish};
+
 constexpr Refusal Common[] = {Refusal::Battleground, Refusal::Travelling, Refusal::Dead};
 
 // The verbs without a row, with their words on the wire.
@@ -790,7 +809,8 @@ constexpr RefusalText RefusalTexts[] = {
     {Refusal::NoSuchQuest, "no_such_quest", BridgeTexts::Refusals::NO_SUCH_QUEST},
     {Refusal::NothingHere, "nothing_here", BridgeTexts::Refusals::NOTHING_HERE},
     {Refusal::AlreadyThere, "already_there", BridgeTexts::Refusals::ALREADY_THERE},
-    {Refusal::UnknownName, "unknown_name", BridgeTexts::Refusals::UNKNOWN_NAME}};
+    {Refusal::UnknownName, "unknown_name", BridgeTexts::Refusals::UNKNOWN_NAME},
+    {Refusal::NoWish, "no_wish", BridgeTexts::Refusals::NO_WISH}};
 
 constexpr bool RefusalTextsInOrder()
 {
@@ -798,7 +818,7 @@ constexpr bool RefusalTextsInOrder()
         if (static_cast<std::size_t>(RefusalTexts[index].Code) != index)
             return false;
 
-    return static_cast<std::size_t>(Refusal::UnknownName) + 1 == std::size(RefusalTexts);
+    return static_cast<std::size_t>(Refusal::NoWish) + 1 == std::size(RefusalTexts);
 }
 static_assert(RefusalTextsInOrder(), "one text per Refusal, in the enum's order");
 
@@ -1103,6 +1123,28 @@ constexpr AbilityRow Rows[] = {
      .Effect = UseItemOnce,
      .Done = Completion::AtOnce,
      .StatePhrase = BridgeTexts::Acts::USE_ITEM_STATE},
+    {.Operation = Intent::WishHold,
+     .Name = "wish_hold",
+     .Sentence = BridgeTexts::Acts::WISH_HOLD_SENTENCE,
+     .Params = {},
+     .Group = GroupRule::PartnerInGroup,
+     .GroupRefusal = Refusal::NotWithYou,
+     .Check = WishCheck,
+     .Refusals = WishRefusals,
+     .Effect = [](ActFacts const& act, Refusal& why) { return WishOnce(act, CompanyRules::Word::Hold, why); },
+     .Done = Completion::AtOnce,
+     .StatePhrase = BridgeTexts::Acts::WISH_HOLD_STATE},
+    {.Operation = Intent::WishGo,
+     .Name = "wish_go",
+     .Sentence = BridgeTexts::Acts::WISH_GO_SENTENCE,
+     .Params = {},
+     .Group = GroupRule::PartnerInGroup,
+     .GroupRefusal = Refusal::NotWithYou,
+     .Check = WishCheck,
+     .Refusals = WishRefusals,
+     .Effect = [](ActFacts const& act, Refusal& why) { return WishOnce(act, CompanyRules::Word::Go, why); },
+     .Done = Completion::AtOnce,
+     .StatePhrase = BridgeTexts::Acts::WISH_GO_STATE},
     // The old form's own-target attack (mod-ollama-chat's frozen verbs, LC.23); the catalogue offers attack.
     {.Operation = Intent::AttackOwnTarget,
      .Name = "attack_own_target",
