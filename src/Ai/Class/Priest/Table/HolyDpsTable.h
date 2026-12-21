@@ -41,12 +41,10 @@ inline constexpr auto HolyDpsRows = spec::Rows(
     spec::Renewal("shadow word: pain", spec::Subject::TargetMine).Option("shadow debuff"),
     spec::Renewal("holy fire", spec::Subject::TargetMine),
     // option "shadow aoe": the other attackers
-    spec::Renewal("shadow word: pain on attacker", spec::Subject::Target)
-        .Instead("shadow word: pain on attacker")
+    spec::Renewal("shadow word: pain on attacker", spec::Subject::Attacker)
+        .Effect("shadow word: pain")
         .Option("shadow aoe"),
-    spec::Renewal("vampiric touch on attacker", spec::Subject::Target)
-        .Instead("vampiric touch on attacker")
-        .Option("shadow aoe"),
+    spec::Renewal("vampiric touch on attacker", spec::Subject::Attacker).Effect("vampiric touch").Option("shadow aoe"),
     spec::Spender("mind blast"), spec::Spender("smite"),
     // Filler: the wand, then the staff or mace
     spec::Filler("shoot").Requires(spec::Wields(spec::Gear::Wand)), spec::Filler("melee"));

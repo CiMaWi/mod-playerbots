@@ -49,9 +49,7 @@ inline constexpr auto FuryRows = spec::Rows(
     // before Whirlwind: the Arms rows
     spec::Renewal("rend", spec::Subject::TargetMine).Requires(NotKnows("whirlwind")),
     // the Arms list's Rend on the other attackers, which Fury played below Whirlwind (CF.19)
-    spec::Renewal("rend on attacker", spec::Subject::Target)
-        .Instead("rend on attacker")
-        .Requires(NotKnows("whirlwind")),
+    spec::Renewal("rend on attacker", spec::Subject::Attacker).Effect("rend").Requires(NotKnows("whirlwind")),
     spec::Spender("overpower").When(spec::Trigger("overpower")).Requires(NotKnows("whirlwind")),
     spec::Aoe("thunder clap", spec::Centre::Self, 2).Option("aoe").Requires(NotKnows("whirlwind")),
     spec::Aoe("demoralizing shout without life time check", spec::Centre::Self, 2).Option("aoe"),

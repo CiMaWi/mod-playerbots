@@ -33,8 +33,8 @@ inline constexpr auto ArmsRows = spec::Rows(
     spec::Spender("victory rush").When(spec::Trigger("victory rush")),
     spec::Renewal("battle shout", spec::Subject::Self).Instead("battle shout"),
     spec::Renewal("rend", spec::Subject::TargetMine),
-    spec::Renewal("rend on attacker", spec::Subject::Target).Instead("rend on attacker"), SweepingStrikesAoe,
-    BladestormAoe, ThunderClapAoe, ShockwaveOnSnareTarget,
+    spec::Renewal("rend on attacker", spec::Subject::Attacker).Effect("rend"), SweepingStrikesAoe, BladestormAoe,
+    ThunderClapAoe, ShockwaveOnSnareTarget,
     // Execute works below a fifth of the target's health, or on Sudden Death
     spec::Spender("execute").When(spec::TargetHealthBelow(20)),
     spec::Proc("execute", "sudden death", spec::Subject::Target), ShockwaveAoe,

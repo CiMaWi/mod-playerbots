@@ -58,7 +58,6 @@ public:
         creators["hamstring"] = &WarriorTriggerFactoryInternal::hamstring;
         creators["victory rush"] = &WarriorTriggerFactoryInternal::victory_rush;
         creators["battle shout"] = &WarriorTriggerFactoryInternal::battle_shout;
-        creators["rend on attacker"] = &WarriorTriggerFactoryInternal::rend_on_attacker;
         creators["bloodrage"] = &WarriorTriggerFactoryInternal::bloodrage;
         creators["concussion blow"] = &WarriorTriggerFactoryInternal::concussion_blow;
         creators["sunder armor"] = &WarriorTriggerFactoryInternal::sunder_armor;
@@ -80,7 +79,6 @@ private:
     static Trigger* hamstring(PlayerbotAI* botAI) { return new HamstringTrigger(botAI); }
     static Trigger* victory_rush(PlayerbotAI* botAI) { return new VictoryRushTrigger(botAI); }
     static Trigger* battle_shout(PlayerbotAI* botAI) { return new BattleShoutTrigger(botAI); }
-    static Trigger* rend_on_attacker(PlayerbotAI* botAI) { return new RendDebuffOnAttackerTrigger(botAI); }
     static Trigger* bloodrage(PlayerbotAI* botAI) { return new BloodrageBuffTrigger(botAI); }
     static Trigger* concussion_blow(PlayerbotAI* botAI) { return new ConcussionBlowTrigger(botAI); }
     static Trigger* spell_reflection(PlayerbotAI* botAI) { return new SpellReflectionTrigger(botAI); }

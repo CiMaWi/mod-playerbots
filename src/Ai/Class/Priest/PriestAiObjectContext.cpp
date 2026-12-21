@@ -77,7 +77,6 @@ class PriestTriggerFactoryInternal : public NamedObjectContext<Trigger>
 public:
     PriestTriggerFactoryInternal()
     {
-        creators["shadow word: pain on attacker"] = &PriestTriggerFactoryInternal::shadow_word_pain_on_attacker;
         creators["dispel magic"] = &PriestTriggerFactoryInternal::dispel_magic;
         creators["dispel magic on party"] = &PriestTriggerFactoryInternal::dispel_magic_party_member;
         creators["cure disease"] = &PriestTriggerFactoryInternal::cure_disease;
@@ -85,7 +84,6 @@ public:
         creators["power word: fortitude on party"] = &PriestTriggerFactoryInternal::power_word_fortitude_on_party;
         creators["divine spirit on party"] = &PriestTriggerFactoryInternal::divine_spirit_on_party;
         creators["inner fire"] = &PriestTriggerFactoryInternal::inner_fire;
-        creators["vampiric touch on attacker"] = &PriestTriggerFactoryInternal::vampiric_touch_on_attacker;
         creators["vampiric embrace"] = &PriestTriggerFactoryInternal::vampiric_embrace;
         creators["shadow protection"] = &PriestTriggerFactoryInternal::shadow_protection;
         creators["shadow protection on party"] = &PriestTriggerFactoryInternal::shadow_protection_on_party;
@@ -97,11 +95,6 @@ public:
 
 private:
     static Trigger* vampiric_embrace(PlayerbotAI* botAI) { return new VampiricEmbraceTrigger(botAI); }
-    static Trigger* vampiric_touch_on_attacker(PlayerbotAI* botAI) { return new VampiricTouchOnAttackerTrigger(botAI); }
-    static Trigger* shadow_word_pain_on_attacker(PlayerbotAI* botAI)
-    {
-        return new ShadowWordPainOnAttackerTrigger(botAI);
-    }
     static Trigger* dispel_magic(PlayerbotAI* botAI) { return new DispelMagicTrigger(botAI); }
     static Trigger* dispel_magic_party_member(PlayerbotAI* botAI) { return new DispelMagicPartyMemberTrigger(botAI); }
     static Trigger* cure_disease(PlayerbotAI* botAI) { return new CureDiseaseTrigger(botAI); }

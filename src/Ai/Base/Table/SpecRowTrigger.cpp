@@ -14,6 +14,7 @@
 #include "AiObjectContext.h"
 #include "AoeValues.h"
 #include "AreaRules.h"
+#include "AttackerRowRules.h"
 #include "AttackersValue.h"
 #include "Awareness.h"
 #include "CcTargetValue.h"
@@ -196,9 +197,9 @@ private:
 };
 
 // The Renewal rule (CF.79, I-C4): due when the row's effect is missing on its subject, below the row's stack target or
-// with at most the lead of the row's spell left (spec::RenewalDue). Party and Attacker read the unit the old triggers
-// picked (a member, an attacker without the effect), Pet the bot's pet (KC.19); the target's life time stays the
-// action's (CF.18)
+// with at most the lead of the row's spell left (spec::RenewalDue). Party reads the member the old trigger picked, Pet
+// the bot's pet (KC.19), Attacker the unit its action's own target value names, set at Resolve (KC.20, ActOn); the
+// target's life time stays the action's (CF.18)
 class RenewalTrigger : public Trigger
 {
 public:
@@ -214,11 +215,12 @@ public:
         spellId = context->GetValue<uint32>("spell id", cast.empty() ? effect : cast);
         if (subject == spec::Subject::Party)
             unit = context->GetValue<Unit*>("party member without aura", ai::buff::MakeAuraQualifierForBuff(effect));
-        else if (subject == spec::Subject::Attacker)
-            unit = context->GetValue<Unit*>("attacker without aura", effect);
-        else if (subject != spec::Subject::Self && subject != spec::Subject::Pet)
+        else if (subject != spec::Subject::Self && subject != spec::Subject::Pet && subject != spec::Subject::Attacker)
             unit = context->GetValue<Unit*>("current target");
     }
+
+    // An Attacker row's unit (KC.20): the row action's own target value; without one the row is never due
+    void ActOn(Value<Unit*>* value) { unit = value; }
 
     bool IsBuffTrigger() override
     {
@@ -228,7 +230,10 @@ public:
 
     bool IsActive() override
     {
-        Unit* const on = subject == spec::Subject::Pet ? bot->GetPet() : unit ? unit->Get() : bot;
+        Unit* const on = subject == spec::Subject::Pet    ? bot->GetPet()
+                         : unit                           ? unit->Get()
+                         : subject == spec::Subject::Self ? bot
+                                                          : nullptr;
         if (!on || !on->IsAlive() || !on->IsInWorld())
             return false;
         if (subject == spec::Subject::Party && ai::buff::ShouldDeferPartyBuffEvaluationForRecentLogin(bot, on, effect))
@@ -870,11 +875,17 @@ void SpecRowTrigger::Resolve()
     row = &found->Table().rows[index];
     AiObjectContext* const context = botAI->GetAiObjectContext();
 
+    Action* const action = context->GetAction(std::string(row->action));
     std::string castSpell;
-    if (CastSpellAction* const cast = dynamic_cast<CastSpellAction*>(context->GetAction(std::string(row->action))))
+    if (CastSpellAction* const cast = dynamic_cast<CastSpellAction*>(action))
         castSpell = cast->getSpell();
-    std::string const spell = row->effect.empty() ? castSpell : std::string(row->effect);
+    std::string const spell(AttackerRowRules::RowEffect(row->effect, castSpell, row->action));
     rule = KindRule::Make(botAI, *row, spell, castSpell);
+    // KC.20: an Attacker row's unit is its action's own target value, read once here (the value caches per tick)
+    if (RenewalTrigger* const renewal = dynamic_cast<RenewalTrigger*>(rule.owned.get());
+        renewal && action && row->subject == spec::Subject::Attacker)
+        renewal->ActOn(AttackerRowRules::UnitValue(
+            action->GetTargetValue(), [&]() { return context->GetValue<Unit*>("attacker without aura", spell); }));
     // CF.318: a relieve row's tool that is also an Interrupt row's spell of this table is kept for a caster's cast
     RelieveTargetTrigger* const relieve =
         row->instead.empty() ? nullptr

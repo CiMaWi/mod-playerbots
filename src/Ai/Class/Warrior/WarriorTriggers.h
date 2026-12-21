@@ -18,14 +18,6 @@ public:
 };
 
 DEBUFF_TRIGGER(SunderArmorDebuffTrigger, "sunder armor");
-// DEBUFF_ENEMY_TRIGGER(RendDebuffOnAttackerTrigger, "rend");
-
-class RendDebuffOnAttackerTrigger : public DebuffOnMeleeAttackerTrigger
-{
-public:
-    RendDebuffOnAttackerTrigger(PlayerbotAI* botAI) : DebuffOnMeleeAttackerTrigger(botAI, "rend") {}
-};
-
 CAN_CAST_TRIGGER(RevengeAvailableTrigger, "revenge");
 CAN_CAST_TRIGGER(OverpowerAvailableTrigger, "overpower");
 BUFF_TRIGGER_A(BloodrageBuffTrigger, "bloodrage");

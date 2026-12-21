@@ -432,24 +432,6 @@ private:
     std::string nameCache;
 };
 
-class DebuffOnMeleeAttackerTrigger : public DebuffTrigger
-{
-public:
-    DebuffOnMeleeAttackerTrigger(PlayerbotAI* botAI, std::string const spell, bool checkIsOwner = true,
-                                 float needLifeTime = 8.0f)
-        : DebuffTrigger(botAI, spell, 1, checkIsOwner, needLifeTime) {}
-
-    Value<Unit*>* GetTargetValue() override;
-    std::string const& getName() override
-    {
-        nameCache = spell + " on attacker";
-        return nameCache;
-    }
-
-private:
-    std::string nameCache;
-};
-
 class BoostTrigger : public BuffTrigger
 {
 public:

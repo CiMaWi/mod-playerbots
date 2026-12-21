@@ -37,12 +37,10 @@ inline constexpr auto ShadowRows = spec::Rows(
     spec::Renewal("devouring plague", spec::Subject::TargetMine).Option("shadow debuff"),
     spec::Renewal("shadow word: pain", spec::Subject::TargetMine).Option("shadow debuff"),
     // option "shadow aoe": the other attackers
-    spec::Renewal("shadow word: pain on attacker", spec::Subject::Target)
-        .Instead("shadow word: pain on attacker")
+    spec::Renewal("shadow word: pain on attacker", spec::Subject::Attacker)
+        .Effect("shadow word: pain")
         .Option("shadow aoe"),
-    spec::Renewal("vampiric touch on attacker", spec::Subject::Target)
-        .Instead("vampiric touch on attacker")
-        .Option("shadow aoe"),
+    spec::Renewal("vampiric touch on attacker", spec::Subject::Attacker).Effect("vampiric touch").Option("shadow aoe"),
     // Smite is Mind Flay's fall-back (INTERFACE 15.22), refused in Shadowform; Shadow Word: Death casts while moving
     spec::Spender("mind blast"), spec::Spender("mind flay"), spec::Spender("smite"),
     spec::Spender("shadow word: death"),

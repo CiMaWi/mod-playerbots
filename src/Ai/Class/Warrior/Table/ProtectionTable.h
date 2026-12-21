@@ -51,7 +51,7 @@ inline constexpr auto ProtectionRows = spec::Rows(
     spec::Spender("thunder clap").When(spec::PowerAtLeast(40)),
     spec::Spender("heroic strike").When(spec::PowerAtLeast(60)), CleaveAoe,
     spec::Renewal("rend", spec::Subject::TargetMine),
-    spec::Renewal("rend on attacker", spec::Subject::Target).Instead("rend on attacker"),
+    spec::Renewal("rend on attacker", spec::Subject::Attacker).Effect("rend"),
     // the old default actions
     spec::Spender("devastate"), spec::Spender("sunder armor"), spec::Spender("revenge"),
     spec::Spender("demoralizing shout"),
