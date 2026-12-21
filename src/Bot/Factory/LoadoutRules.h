@@ -280,7 +280,8 @@ enum class SwapStep : uint8_t
     Nothing,  // the active group is the wanted one, or the bot is not one whose build the server chooses
     Swap,     // activate the wanted group now
     Defer,    // dead, in combat or in a near teleport: the next moment (arrival, leave, login, map change) decides
-    Wait,     // between maps (a far teleport, not in the world): the map arrival that follows decides, no row
+    Wait,     // between maps (a far teleport, not in the world): the map arrival that follows decides, no row; or
+              // stunned or disarmed (the core refuses its equipment changes): the aura's end decides, no row
     Refuse,   // fewer than two groups: a fault row
 };
 
@@ -295,6 +296,8 @@ struct SwapInput
     bool inWorld = true;
     bool farTeleport = false;
     bool nearTeleport = false;
+    bool gearLocked = false;  // stunned or a weapon slot disarmed: the core lets no item off or on (a disarm cast in
+                              // a match's last seconds outlasts the leave's teleport)
 };
 
 // The swap's one decision; a convergence: whatever left the wrong group active (a chat command, a deferral, a logout
@@ -309,6 +312,8 @@ constexpr SwapStep SwapStepOf(SwapInput const& in)
         return SwapStep::Wait;
     if (!in.alive || in.inCombat || in.nearTeleport)
         return SwapStep::Defer;
+    if (in.gearLocked)
+        return SwapStep::Wait;
     return SwapStep::Swap;
 }
 
@@ -373,7 +378,7 @@ struct DisplayInput
     bool inCombat = false;
     bool wearsPvp = false;
     bool holdsPvp = true;
-    bool settled = true;  // in the world and in no teleport
+    bool settled = true;  // in the world, in no teleport, neither stunned nor disarmed
 };
 
 // Whether a show may start now: refused with the reason, else None. A set already worn is shown (the call is
@@ -465,8 +470,8 @@ constexpr ShowEnd ShowEndOf(SwapStep step, bool wrong)
     }
 }
 
-// Why a show's end did not swap now, in the refusal words (SwapStepOf's order): busy (not in the world, a teleport),
-// dead, combat
+// Why a show's end did not swap now, in the refusal words (SwapStepOf's order): busy (not in the world, a teleport,
+// stunned or disarmed), dead, combat
 constexpr DisplayRefusal DisplayDeferralOf(SwapInput const& in)
 {
     if (!in.inWorld || in.farTeleport)
