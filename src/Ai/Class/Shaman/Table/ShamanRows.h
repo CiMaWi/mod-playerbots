@@ -19,11 +19,10 @@ using spec::DispelType;
 using spec::NotKnows;
 using spec::Subject;
 
-// The pet's rows, at the head of every shaman table's Rotation: a new pet gets its stance and its spells toggled, a
-// pet that stays keeps its spells toggled (the old generic nodes, INTERFACE 15.6)
+// The pet's rows, at the head of every shaman table's Rotation: a new pet gets its stance and its spells toggled once
+// (KC.19: no toggle again on a pet that stays, which only undid a player's choice)
 inline constexpr auto PetRows =
-    spec::Rows(spec::Pet("set pet stance").Instead("new pet"), spec::Pet("toggle pet spell").Instead("new pet"),
-               spec::Pet("toggle pet spell").Instead("has pet"));
+    spec::Rows(spec::Pet("set pet stance", spec::PetUse::Order), spec::Pet("toggle pet spell", spec::PetUse::Order));
 
 // Option "cure": Cleanse Spirit (a Restoration talent) for poison, disease and curse, Cure Toxins right under the
 // poison and disease rows as its fall-back; the party pick holds the bot itself (CF.278)

@@ -203,13 +203,6 @@ public:
     bool IsActive() override;
 };
 
-class DemonicEmpowermentTrigger : public BuffTrigger
-{
-public:
-    DemonicEmpowermentTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "demonic empowerment") {}
-    bool IsActive() override;
-};
-
 class ImmolationAuraActiveTrigger : public HasAuraTrigger
 {
 public:

@@ -76,14 +76,6 @@ bool UnendingBreathOnPartyTrigger::IsActive()
     return BuffOnPartyTrigger::IsActive() && AI_VALUE2(bool, "swimming", "self target");
 }
 
-bool DemonicEmpowermentTrigger::IsActive()
-{
-    Pet* pet = bot->GetPet();
-    if (!pet)
-        return false;
-    return !botAI->HasAura("demonic empowerment", pet);
-}
-
 bool DecimationTrigger::IsActive()
 {
     Aura* aura = botAI->GetAura(getName(), GetTarget(), false, true);

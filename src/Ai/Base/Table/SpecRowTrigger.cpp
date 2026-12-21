@@ -33,6 +33,8 @@
 #include "Log.h"
 #include "PartyMemberToDispel.h"
 #include "PartyMemberToHeal.h"
+#include "Pet.h"
+#include "PetRowRules.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -110,6 +112,22 @@ char const* HealthWord(spec::HealthTier tier)
     }
 }
 
+// The tier lines the health triggers read
+float TierLinePct(spec::HealthTier tier)
+{
+    switch (tier)
+    {
+        case spec::HealthTier::Critical:
+            return static_cast<float>(sPlayerbotAIConfig.CriticalHealth);
+        case spec::HealthTier::Low:
+            return static_cast<float>(sPlayerbotAIConfig.LowHealth);
+        case spec::HealthTier::Medium:
+            return static_cast<float>(sPlayerbotAIConfig.MediumHealth);
+        default:
+            return static_cast<float>(sPlayerbotAIConfig.AlmostFullHealth);
+    }
+}
+
 // The Builder's rule (CF.78, INTERFACE §3.1): live unless every resource its spell builds is full. The gains are read
 // from the spell data when the bot's id for the spell changes (a new rank), never per tick: an "add combo points"
 // effect, Mangle (Cat)'s point (the core's own case, Spell::EffectWeaponDmg), an energize effect and the runic power a
@@ -179,7 +197,8 @@ private:
 
 // The Renewal rule (CF.79, I-C4): due when the row's effect is missing on its subject, below the row's stack target or
 // with at most the lead of the row's spell left (spec::RenewalDue). Party and Attacker read the unit the old triggers
-// picked (a member, an attacker without the effect); the target's life time stays the action's (CF.18)
+// picked (a member, an attacker without the effect), Pet the bot's pet (KC.19); the target's life time stays the
+// action's (CF.18)
 class RenewalTrigger : public Trigger
 {
 public:
@@ -197,16 +216,19 @@ public:
             unit = context->GetValue<Unit*>("party member without aura", ai::buff::MakeAuraQualifierForBuff(effect));
         else if (subject == spec::Subject::Attacker)
             unit = context->GetValue<Unit*>("attacker without aura", effect);
-        else if (subject != spec::Subject::Self)
+        else if (subject != spec::Subject::Self && subject != spec::Subject::Pet)
             unit = context->GetValue<Unit*>("current target");
     }
 
-    bool IsBuffTrigger() override { return subject == spec::Subject::Self || subject == spec::Subject::Party; }
+    bool IsBuffTrigger() override
+    {
+        return subject == spec::Subject::Self || subject == spec::Subject::Party || subject == spec::Subject::Pet;
+    }
     bool IsDebuffTrigger() override { return !IsBuffTrigger(); }
 
     bool IsActive() override
     {
-        Unit* const on = unit ? unit->Get() : bot;
+        Unit* const on = subject == spec::Subject::Pet ? bot->GetPet() : unit ? unit->Get() : bot;
         if (!on || !on->IsAlive() || !on->IsInWorld())
             return false;
         if (subject == spec::Subject::Party && ai::buff::ShouldDeferPartyBuffEvaluationForRecentLogin(bot, on, effect))
@@ -220,9 +242,12 @@ public:
             state.leftMs = aura->GetMaxDuration() > 0 ? aura->GetDuration() : -1;
         }
         // the lead is read only where it decides: the effect at its stack target, with a duration
-        if (!state.present || state.stacks < stackTarget || state.leftMs < 0)
-            return spec::RenewalDue(state, stackTarget, 0);
-        return spec::RenewalDue(state, stackTarget, ai::buff::RenewalLeadMs(bot, spellId->Get()));
+        uint32 const leadMs = !state.present || state.stacks < stackTarget || state.leftMs < 0
+                                  ? 0
+                                  : ai::buff::RenewalLeadMs(bot, spellId->Get());
+        if (subject == spec::Subject::Pet)
+            return PetRowRules::RenewalDue(true, state, stackTarget, leadMs);  // the pet is out here
+        return spec::RenewalDue(state, stackTarget, leadMs);
     }
 
 private:
@@ -232,6 +257,77 @@ private:
     bool mine;
     Value<uint32>* spellId = nullptr;
     Value<Unit*>* unit = nullptr;
+};
+
+// The pet rule (KC.19, PetRowRules.h). Summon: the old `no pet` trigger's facts, at its 5 s interval
+class PetSummonTrigger : public Trigger
+{
+public:
+    PetSummonTrigger(PlayerbotAI* botAI) : Trigger(botAI, "pet summon", PetRowRules::SUMMON_CHECK_MS)
+    {
+        mounted = botAI->GetAiObjectContext()->GetValue<bool>("mounted", "self target");
+    }
+
+    bool IsActive() override
+    {
+        PetRowRules::SummonFacts facts;
+        facts.anyPet =
+            !bot->GetMinionGUID().IsEmpty() || bot->GetPet() || bot->GetGuardianPet() || bot->GetFirstControlled();
+        facts.mounted = !facts.anyPet && mounted->Get();
+        return PetRowRules::SummonDue(facts);
+    }
+
+private:
+    Value<bool>* mounted = nullptr;
+};
+
+// Order: once per new pet for this row (each row keeps its own memory); the pet's guid, else the controllable
+// guardian's, as the old `new pet` trigger read it
+class PetOrderTrigger : public Trigger
+{
+public:
+    PetOrderTrigger(PlayerbotAI* botAI) : Trigger(botAI, "pet order") {}
+
+    bool IsActive() override
+    {
+        ObjectGuid guid;
+        if (Pet* const pet = bot->GetPet())
+            guid = pet->GetGUID();
+        else if (Guardian* const guardian = bot->GetGuardianPet())
+            guid = guardian->GetGUID();
+        return PetRowRules::OrderDue(memory, guid.GetRawValue());
+    }
+
+private:
+    PetRowRules::OrderMemory memory;
+};
+
+// Heal of scope Pet: the bot's pet below the row's tier line while it lives and the bot is not mounted
+class PetHealTrigger : public Trigger
+{
+public:
+    PetHealTrigger(PlayerbotAI* botAI, spec::HealthTier rowTier) : Trigger(botAI, "pet heal"), tier(rowTier)
+    {
+        mounted = botAI->GetAiObjectContext()->GetValue<bool>("mounted", "self target");
+    }
+
+    bool IsActive() override
+    {
+        PetRowRules::HealFacts facts;
+        facts.linePct = TierLinePct(tier);
+        Pet* const pet = bot->GetPet();
+        if (pet && pet->IsAlive())
+        {
+            facts.petAlive = true;
+            facts.healthPct = pet->GetHealthPct();
+            facts.mounted = mounted->Get();
+        }
+        return PetRowRules::HealDue(facts);
+    }
+
+private:
+    spec::HealthTier tier;
+    Value<bool>* mounted = nullptr;
 };
 
 // A Taunt row (CF.125): the target left the bot, and no taunt of another bot of the group is seen on it (never missed)
@@ -418,7 +514,7 @@ public:
         ItemUse::FightDanger const& fight = ItemUse::GetFightDanger(botAI);
         DefensiveRules::Facts facts;
         facts.healthPct = bot->GetHealthPct();
-        facts.linePct = LinePct(tier);
+        facts.linePct = TierLinePct(tier);
         facts.tier = tier;
         facts.danger = fight.danger;
         facts.liveS = fight.liveS;
@@ -433,22 +529,6 @@ private:
             if (bot->HasAura(spellId))
                 return true;
         return false;
-    }
-
-    // The tier lines the health triggers read
-    static float LinePct(spec::HealthTier tier)
-    {
-        switch (tier)
-        {
-            case spec::HealthTier::Critical:
-                return static_cast<float>(sPlayerbotAIConfig.CriticalHealth);
-            case spec::HealthTier::Low:
-                return static_cast<float>(sPlayerbotAIConfig.LowHealth);
-            case spec::HealthTier::Medium:
-                return static_cast<float>(sPlayerbotAIConfig.MediumHealth);
-            default:
-                return static_cast<float>(sPlayerbotAIConfig.AlmostFullHealth);
-        }
     }
 
     spec::HealthTier tier;
@@ -704,6 +784,8 @@ Rule Make(PlayerbotAI* botAI, spec::Row const& row, std::string const& spell, st
                 rule.registered = "group heal setting";
             else if (row.scope == spec::HealScope::GroupHard)
                 rule.registered = "medium group heal setting";
+            else if (row.scope == spec::HealScope::Pet)
+                rule.owned.reset(new PetHealTrigger(botAI, row.health));  // KC.19
             else
                 rule.registered = std::string("party member ") + HealthWord(row.health);
             break;
@@ -748,7 +830,14 @@ Rule Make(PlayerbotAI* botAI, spec::Row const& row, std::string const& spell, st
             if (row.use == spec::CooldownUse::Damage)
                 rule.owned.reset(new CooldownRowTrigger(botAI));
             break;
-        default:  // Spender (CF9's cast gate), Filler: no rule; Opener: its gate (spec::GateOf); Pet carries Instead
+        case spec::Kind::Pet:
+            // KC.19: owned directly, the actions that order a pet cast no spell of their own
+            if (row.petUse == spec::PetUse::Summon)
+                rule.owned.reset(new PetSummonTrigger(botAI));
+            else if (row.petUse == spec::PetUse::Order)
+                rule.owned.reset(new PetOrderTrigger(botAI));
+            break;
+        default:  // Spender (CF9's cast gate), Filler: no rule; Opener: its gate (spec::GateOf)
             break;
     }
     return rule;
@@ -831,7 +920,8 @@ void SpecRowTrigger::Resolve()
     relieveRows.clear();
     healSpellId = nullptr;
     patient = nullptr;
-    if (gate == spec::Gate::HealYield)
+    // A heal of the bot's pet yields to no relieve row: the yield weighs the party's patient (KC.19)
+    if (gate == spec::Gate::HealYield && row->scope != spec::HealScope::Pet)
     {
         // The table's relieve rows (CF.153): rows whose trigger is relieve's, asked through their own row object
         for (size_t i = 0; i < found->Table().count; ++i)

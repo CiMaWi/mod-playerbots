@@ -25,9 +25,10 @@ inline constexpr auto FrostRows = spec::Rows(
     CureRows, StealRow, InterruptRow, NovaRow, BlinkRow,
     // Flight (awareness AS12b): the move tools, the racials, the hinders
     FleeMoveRows, race::RaceRows,
-    // Rotation, at its head: the Water Elemental's spells and stance set, it summoned when missing (INTERFACE 15.6)
-    spec::Pet("toggle pet spell").Instead("has pet"), spec::Pet("set pet stance").Instead("new pet"),
-    spec::Pet("toggle pet spell").Instead("new pet"), spec::Pet("summon water elemental").Instead("no pet"),
+    // Rotation, at its head: the Water Elemental's stance and spells set once per new elemental, it summoned when
+    // missing (KC.19)
+    spec::Pet("set pet stance", spec::PetUse::Order), spec::Pet("toggle pet spell", spec::PetUse::Order),
+    spec::Pet("summon water elemental", spec::PetUse::Summon),
     // Rotation
     ManaRows, CcRow,
     // option "boost": Cold Snap while Icy Veins and Deep Freeze are cooling, then Icy Veins

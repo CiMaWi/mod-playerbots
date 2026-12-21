@@ -38,10 +38,10 @@ inline constexpr auto DefenceRows = spec::Rows(
 inline constexpr auto EscapeRows = spec::Rows(spec::MoveTool("disengage", spec::Purpose::Escape),
                                               spec::MoveTool("wing clip", spec::Purpose::Escape));
 
-// The pet's rows, at the head of every hunter table's Rotation: Mend Pet at medium and at low pet health (INTERFACE
-// 15.6); calling, feeding and the pet's spells stay with the non-combat "pet" list
-inline constexpr auto PetRows = spec::Rows(spec::Pet("mend pet").Instead("hunters pet medium health"),
-                                           spec::Pet("mend pet").Instead("hunters pet low health"));
+// The pet's row, a heal right above every hunter table's Rotation: Mend Pet below the medium line (KC.19; the low line
+// it had too lies under it); calling, feeding and the pet's spells stay with the non-combat "pet" list
+inline constexpr auto PetRows =
+    spec::Rows(spec::Heal("mend pet", spec::HealthTier::Medium, spec::HealScope::Pet));
 
 // The traps at an enemy in melee, ammunition, the mark, Rapid Fire and the mana aspect; Survival's Lock and Load rows
 // follow them

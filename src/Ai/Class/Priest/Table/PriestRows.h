@@ -32,9 +32,9 @@ inline constexpr auto CureRows =
                spec::Dispel("abolish disease on party", DispelOn::Party, DispelType::Disease).Option("cure"),
                spec::Dispel("cure disease on party", DispelOn::Party, DispelType::Disease).Option("cure"));
 
-// Rotation: the new pet's stance and spells, then the cooldowns and the fear ward
+// Rotation: the new pet's stance and spells (once per new pet, KC.19), then the cooldowns and the fear ward
 inline constexpr auto RotationRows = spec::Rows(
-    spec::Pet("set pet stance").Instead("new pet"), spec::Pet("toggle pet spell").Instead("new pet"),
+    spec::Pet("set pet stance", spec::PetUse::Order), spec::Pet("toggle pet spell", spec::PetUse::Order),
     spec::Cooldown("power infusion", spec::CooldownUse::Damage).Option("boost"), spec::Control("shackle undead"),
     spec::Renewal("fear ward on main tank", spec::Subject::Party).Instead("fear ward on main tank"));
 
