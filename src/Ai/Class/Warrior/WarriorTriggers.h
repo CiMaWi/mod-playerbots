@@ -15,27 +15,9 @@ CAN_CAST_TRIGGER(RevengeAvailableTrigger, "revenge");
 CAN_CAST_TRIGGER(OverpowerAvailableTrigger, "overpower");
 BUFF_TRIGGER_A(BloodrageBuffTrigger, "bloodrage");
 CAN_CAST_TRIGGER(VictoryRushTrigger, "victory rush");
-// Relieve tools (CF14d, CF.151 (4)): due when `relieve target` has a unit
-class ConcussionBlowTrigger : public RelieveTargetTrigger
-{
-public:
-    ConcussionBlowTrigger(PlayerbotAI* botAI) : RelieveTargetTrigger(botAI, "concussion blow") {}
-};
-
-class HamstringTrigger : public RelieveTargetTrigger
-{
-public:
-    HamstringTrigger(PlayerbotAI* botAI) : RelieveTargetTrigger(botAI, "hamstring") {}
-};
 SNARE_TRIGGER(TauntSnareTrigger, "taunt");
-class ShockwaveSnareTrigger : public RelieveTargetTrigger
-{
-public:
-    ShockwaveSnareTrigger(PlayerbotAI* botAI) : RelieveTargetTrigger(botAI, "shockwave") {}
-};
 INTERRUPT_HEALER_TRIGGER(PummelInterruptEnemyHealerSpellTrigger, "pummel");
 INTERRUPT_TRIGGER(PummelInterruptSpellTrigger, "pummel");
-DEFLECT_TRIGGER(SpellReflectionTrigger, "spell reflection");
 HAS_AURA_TRIGGER(SlamInstantTrigger, "slam!");
 
 class VigilanceTrigger : public BuffTrigger

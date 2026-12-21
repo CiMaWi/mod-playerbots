@@ -22,7 +22,6 @@ inline constexpr auto ProtectionRows = spec::Rows(
     spec::Defensive("shield wall", spec::HealthTier::Low), spec::Defensive("last stand", spec::HealthTier::Critical),
     spec::Defensive("intimidating shout", spec::HealthTier::Critical),
     spec::Defensive("enraged regeneration", spec::HealthTier::Critical),
-    spec::Defensive("spell reflection", spec::HealthTier::Critical).Instead("spell reflection"),
     // Interrupt: the taunts, then the interrupts
     spec::Taunt("taunt"), spec::Taunt("heroic throw"), spec::Taunt("shield slam"),
     spec::Taunt("heroic throw on snare target").Instead("taunt on snare target"),
@@ -32,16 +31,18 @@ inline constexpr auto ProtectionRows = spec::Rows(
     spec::Form("defensive stance"), spec::MoveTool("heroic throw", spec::Purpose::Close),
     spec::MoveTool("charge", spec::Purpose::Close),
     // Flight (awareness AS12b): the move tools, the class's and the race's freeing tools, the hinders
-    BerserkerRage, race::RaceRows, FleeConcussionRow,
+    BerserkerRage, race::RaceRows,
+    // Rotation, at its head: Spell Reflection against a magic spell the target casts at the bot (KC.25)
+    spec::Renewal("spell reflection", spec::Subject::Self).When(spec::CastAtMe()), FleeConcussionRow,
     // Rotation
-    spec::Renewal("thunder clap", spec::Subject::Target),
-    spec::Renewal("shield block", spec::Subject::Self), spec::Control("concussion blow").Instead("concussion blow"),
-    race::RaceCooldownRows, spec::Spender("victory rush").When(spec::Trigger("victory rush")),
+    spec::Renewal("thunder clap", spec::Subject::Target), spec::Renewal("shield block", spec::Subject::Self),
+    spec::Control("concussion blow", spec::ControlUse::Relieve), race::RaceCooldownRows,
+    spec::Spender("victory rush").When(spec::Trigger("victory rush")),
     spec::Proc("shield slam", "sword and board", spec::Subject::Target),
     spec::Renewal("commanding shout", spec::Subject::Self),
     spec::Renewal("battle shout", spec::Subject::Self).When(spec::Lacks("commanding shout")),
-    spec::Renewal("vigilance", spec::Subject::Party), SweepingStrikesAoe, BladestormAoe,
-    ThunderClapAoe, ShockwaveOnSnareTarget, ShockwaveAoe, spec::Aoe("challenging shout", spec::Centre::Self, 4),
+    spec::Renewal("vigilance", spec::Subject::Party), SweepingStrikesAoe, BladestormAoe, ThunderClapAoe,
+    ShockwaveOnSnareTarget, ShockwaveAoe, spec::Aoe("challenging shout", spec::Centre::Self, 4),
     spec::Recover("bloodrage", spec::Resource::Rage).When(spec::Trigger("bloodrage")),
     spec::Spender("devastate").When(spec::Trigger("sunder armor")),
     spec::Spender("sunder armor").When(spec::Trigger("sunder armor")),

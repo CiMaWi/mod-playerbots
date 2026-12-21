@@ -52,7 +52,7 @@ inline constexpr auto ProtectRows =
 
 // Rotation, at its head: Hammer of Justice on a fleeing or chasing enemy
 inline constexpr auto SnareRows =
-    spec::Rows(spec::Control("hammer of justice on snare target").Instead("hammer of justice on snare target"));
+    spec::Rows(spec::Control("hammer of justice on snare target", spec::ControlUse::Relieve));
 
 // Option "bthreat": Righteous Fury
 inline constexpr auto ThreatRows = spec::Rows(spec::Renewal("righteous fury", Subject::Self).Option("bthreat"));

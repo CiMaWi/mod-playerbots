@@ -25,9 +25,9 @@ inline constexpr auto FrostRows = spec::Rows(
     CureRows, StealRow, InterruptRow, NovaRow, BlinkRow,
     // Flight (awareness AS12b): the move tools, the racials, the hinders
     FleeMoveRows, race::RaceRows,
-    // Rotation, at its head: the Water Elemental's stance and spells set once per new elemental, it summoned when
-    // missing (KC.19)
-    spec::Pet("set pet stance", spec::PetUse::Order), spec::Pet("toggle pet spell", spec::PetUse::Order),
+    // Rotation, at its head: the wards (KC.25); the Water Elemental's stance and spells set once per new elemental, it
+    // summoned when missing (KC.19)
+    WardRows, spec::Pet("set pet stance", spec::PetUse::Order), spec::Pet("toggle pet spell", spec::PetUse::Order),
     spec::Pet("summon water elemental", spec::PetUse::Summon),
     // Rotation
     ManaRows, CcRow,

@@ -1514,6 +1514,7 @@
             "file": "spec-table-selftest.cpp",
             "includes": [
                 "src/Bot/Engine/Table",
+                "src/Ai/Base/Table",
                 "tests/stubs/table",
                 "src/Ai/Base/Value",
                 "src/Ai/Class/Dk/Table",
@@ -1765,6 +1766,26 @@
                 "src/Ai/Class/Warrior/Table"
             ],
             "success": "spec-member: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "spec-cast-at-me-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Table",
+                "src/Bot/Engine/Table",
+                "tests/stubs/table",
+                "src/Ai/Base/Value",
+                "src/Ai/Class/Dk/Table",
+                "src/Ai/Class/Druid/Table",
+                "src/Ai/Class/Hunter/Table",
+                "src/Ai/Class/Mage/Table",
+                "src/Ai/Class/Paladin/Table",
+                "src/Ai/Class/Priest/Table",
+                "src/Ai/Class/Rogue/Table",
+                "src/Ai/Class/Shaman/Table",
+                "src/Ai/Class/Warlock/Table",
+                "src/Ai/Class/Warrior/Table"
+            ],
+            "success": "spec-cast-at-me: \\d+ passed, 0 failed"
         }
     ]
 }

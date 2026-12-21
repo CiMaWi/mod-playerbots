@@ -87,7 +87,6 @@ public:
         creators["trueshot aura"] = &HunterTriggerFactoryInternal::trueshot_aura;
         creators["no track"] = &HunterTriggerFactoryInternal::no_track;
         creators["pet not happy"] = &HunterTriggerFactoryInternal::pet_not_happy;
-        creators["concussive shot on snare target"] = &HunterTriggerFactoryInternal::concussive_shot_on_snare_target;
         creators["low ammo"] = &HunterTriggerFactoryInternal::low_ammo;
         creators["no ammo"] = &HunterTriggerFactoryInternal::no_ammo;
         creators["immolation trap no cd"] = &HunterTriggerFactoryInternal::immolation_trap_no_cd;
@@ -97,8 +96,6 @@ public:
 
 private:
     static Trigger* auto_shot(PlayerbotAI* botAI) { return new AutoShotTrigger(botAI); }
-    static Trigger* concussive_shot_on_snare_target(PlayerbotAI* botAI) {
-        return new ConcussiveShotOnSnareTargetTrigger(botAI); }
     static Trigger* pet_not_happy(PlayerbotAI* botAI) { return new HunterPetNotHappy(botAI); }
     static Trigger* trueshot_aura(PlayerbotAI* botAI) { return new TrueshotAuraTrigger(botAI); }
     static Trigger* no_track(PlayerbotAI* botAI) { return new NoTrackTrigger(botAI); }

@@ -21,13 +21,14 @@ using spec::HealthTier;
 using spec::ManaTier;
 using spec::Subject;
 
-// Survive: Ice Block at critical health, the wards against a spell aimed at the bot, Mana Shield at low health,
-// Invisibility on threat
+// Survive: Ice Block at critical health, Mana Shield at low health, Invisibility on threat
 inline constexpr auto SurviveRows =
-    spec::Rows(spec::Defensive("ice block", HealthTier::Critical),
-               spec::Defensive("fire ward", HealthTier::Critical).Instead("fire ward"),
-               spec::Defensive("frost ward", HealthTier::Critical).Instead("frost ward"),
-               spec::Defensive("mana shield", HealthTier::Low), spec::Shed("invisibility"));
+    spec::Rows(spec::Defensive("ice block", HealthTier::Critical), spec::Defensive("mana shield", HealthTier::Low),
+               spec::Shed("invisibility"));
+
+// Rotation, at its head: the wards against a spell of their school the target casts at the bot (KC.25)
+inline constexpr auto WardRows = spec::Rows(spec::Renewal("fire ward", Subject::Self).When(spec::CastAtMe()),
+                                            spec::Renewal("frost ward", Subject::Self).When(spec::CastAtMe()));
 
 // Dispel, option "cure": Remove Curse on the party, the bot itself among it (CF.278)
 inline constexpr auto CureRows =

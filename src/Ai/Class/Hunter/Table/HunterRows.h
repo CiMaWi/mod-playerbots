@@ -64,14 +64,13 @@ inline constexpr auto UpkeepRows = spec::Rows(
     spec::Renewal("aspect of the monkey", Subject::Self).Option("bdps"));
 
 // Misdirection, the options' rows at their old places, the melee answers, the snares last
-inline constexpr auto UtilityRows =
-    spec::Rows(spec::Redirect("misdirection on main tank"), spec::Control("scare beast on cc"),
-               spec::Control("freezing trap on cc"), spec::Aoe("volley", spec::Centre::Ground, 3).Option("aoe"),
-               spec::Spender("mongoose bite").When(spec::Trigger("enemy within melee")),
-               spec::Spender("raptor strike").When(spec::Trigger("enemy within melee")),
-               spec::Aoe("multi-shot", spec::Centre::Target, 2).Option("aoe"),
-               spec::Control("concussive shot").Instead("has aggro"),
-               spec::Control("concussive shot").Instead("concussive shot on snare target"));
+inline constexpr auto UtilityRows = spec::Rows(
+    spec::Redirect("misdirection on main tank"), spec::Control("scare beast on cc"),
+    spec::Control("freezing trap on cc"), spec::Aoe("volley", spec::Centre::Ground, 3).Option("aoe"),
+    spec::Spender("mongoose bite").When(spec::Trigger("enemy within melee")),
+    spec::Spender("raptor strike").When(spec::Trigger("enemy within melee")),
+    spec::Aoe("multi-shot", spec::Centre::Target, 2).Option("aoe"),
+    spec::Control("concussive shot").Instead("has aggro"), spec::Control("concussive shot", spec::ControlUse::Relieve));
 
 // Flight (awareness AS12b, AS.28): Concussive Shot, then Wing Clip, on the nearest chaser in strike reach
 inline constexpr auto FleeHinderRows = spec::Rows(spec::Control("concussive shot").Instead("fleeing in reach"),

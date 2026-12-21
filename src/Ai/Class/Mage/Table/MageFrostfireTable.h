@@ -22,7 +22,7 @@ inline constexpr auto FrostfireRows = spec::Rows(
     // Flight (awareness AS12b): the move tools, the racials, the hinders
     FleeMoveRows, race::RaceRows,
     // Rotation
-    ManaRows, FireAoeRows, CcRow, HotStreakRow, AoeRows, BombAttackersRow, ArmorRows, FireDebuffRows,
+    WardRows, ManaRows, FireAoeRows, CcRow, HotStreakRow, AoeRows, BombAttackersRow, ArmorRows, FireDebuffRows,
     // option "boost": Combustion, Icy Veins, Mirror Image
     race::RaceCooldownRows, spec::Cooldown("combustion", spec::CooldownUse::Damage).Option("boost"),
     spec::Cooldown("icy veins", spec::CooldownUse::Damage).Option("boost"),

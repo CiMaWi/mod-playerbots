@@ -60,8 +60,8 @@ inline constexpr auto FuryRows = spec::Rows(
     spec::Spender("execute").When(spec::TargetHealthBelow(20)),
     // before Whirlwind, the Arms list's snare of an enemy that runs or goes for a group member, answered with
     // Hamstring alone (WARRIOR-08, CF.20)
-    spec::Control("hamstring").Instead("hamstring").Requires(NotKnows("whirlwind")), spec::Spender("sunder armor"),
-    spec::Spender("heroic strike").When(spec::PowerAtLeast(40)),
+    spec::Control("hamstring", spec::ControlUse::Relieve).Requires(NotKnows("whirlwind")),
+    spec::Spender("sunder armor"), spec::Spender("heroic strike").When(spec::PowerAtLeast(40)),
     // Filler
     spec::Filler("melee"));
 

@@ -20,6 +20,7 @@
 #include "AttackerRowRules.h"
 #include "AttackersValue.h"
 #include "Awareness.h"
+#include "CastAtMeRowRules.h"
 #include "CcTargetValue.h"
 #include "CombatRecord.h"
 #include "CombatTally.h"
@@ -44,8 +45,10 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
+#include "RelieveRowRules.h"
 #include "SharedDefines.h"
 #include "SpecTableStrategy.h"
+#include "Spell.h"
 #include "SpellAuraEffects.h"
 #include "SpellAuras.h"
 #include "SpellInfo.h"
@@ -91,9 +94,41 @@ static_assert(static_cast<uint8>(spec::Resource::Runes) == static_cast<uint8>(Co
 static_assert(static_cast<uint8>(spec::Resource::RunicPower) == static_cast<uint8>(CombatTally::Resource::RunicPower));
 static_assert(static_cast<uint8>(spec::Resource::Reagent) == static_cast<uint8>(CombatTally::Resource::Reagent));
 static_assert(static_cast<uint8>(spec::Resource::Ammo) == static_cast<uint8>(CombatTally::Resource::Ammo));
+// the cast-at-me atom's stop auras and magic schools the core's (KC.25)
+static_assert(static_cast<uint32>(CastAtMeRowRules::StopAura::ReflectSpells) == SPELL_AURA_REFLECT_SPELLS);
+static_assert(static_cast<uint32>(CastAtMeRowRules::StopAura::SchoolAbsorb) == SPELL_AURA_SCHOOL_ABSORB);
+static_assert(static_cast<uint32>(CastAtMeRowRules::StopAura::ReflectSpellsSchool) == SPELL_AURA_REFLECT_SPELLS_SCHOOL);
+static_assert(CastAtMeRowRules::MAGIC_SCHOOLS == SPELL_SCHOOL_MASK_MAGIC);
 
 namespace
 {
+
+// KC.25: the schools a rank of the row's spell stops, from its aura effects
+uint32 StoppedSchoolsOf(uint32 spellId)
+{
+    SpellInfo const* const info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+    if (!info)
+        return 0;
+    std::array<CastAtMeRowRules::Effect, 3> effects{};
+    for (uint8 i = 0; i < effects.size(); ++i)
+        if (info->Effects[i].Effect == SPELL_EFFECT_APPLY_AURA)
+            effects[i] = {static_cast<uint32_t>(info->Effects[i].ApplyAuraName), info->Effects[i].MiscValue};
+    return CastAtMeRowRules::StoppedSchools(effects);
+}
+
+// KC.25: the unit's current generic spell, prepared or on its way, as the cast-at-me atom reads it
+CastAtMeRowRules::Cast CastOf(Unit* caster, Player* bot)
+{
+    CastAtMeRowRules::Cast facts;
+    Spell* const cast = caster->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+    SpellInfo const* const info = cast ? cast->GetSpellInfo() : nullptr;
+    if (!info)
+        return facts;
+    facts.casting = cast->getState() == SPELL_STATE_PREPARING || cast->getState() == SPELL_STATE_DELAYED;
+    facts.atBot = cast->m_targets.GetUnitTargetGUID() == bot->GetGUID();
+    facts.schools = static_cast<uint32_t>(info->GetSchoolMask());
+    return facts;
+}
 
 // The bot's active power: rage, energy and runic power in points, mana in percent (INTERFACE §4)
 uint32 PowerOf(Player* bot)
@@ -1106,8 +1141,12 @@ Rule Make(PlayerbotAI* botAI, spec::Row const& row, std::string const& spell, st
                 rule.owned.reset(new BuilderNotFullTrigger(botAI, spell));
             break;
         case spec::Kind::Control:
-            // the hold (CF.162): due while its pick, `cc target` for the row's spell, has a unit
-            owned(new HasCcTargetTrigger(botAI, spell));
+            // the hold (CF.162): due while its pick, `cc target` for the row's spell, has a unit; the relieve use
+            // (KC.23): due while `relieve target` for the row's spell has a unit
+            if (RelieveRowRules::RuleOf(row) == RelieveRowRules::ControlRule::RelieveTarget)
+                owned(new RelieveTargetTrigger(botAI, spell));
+            else
+                owned(new HasCcTargetTrigger(botAI, spell));
             break;
         case spec::Kind::Cooldown:
             // a Damage row's big spell: the big cooldown rule (CF.203; Resolve drops it for a short spell); the other
@@ -1199,9 +1238,7 @@ void SpecRowTrigger::Resolve()
         renewalRule = renewal;
     }
     // CF.318: a relieve row's tool that is also an Interrupt row's spell of this table is kept for a caster's cast
-    RelieveTargetTrigger* const relieve =
-        row->instead.empty() ? nullptr
-                             : dynamic_cast<RelieveTargetTrigger*>(context->GetTrigger(std::string(row->instead)));
+    RelieveTargetTrigger* const relieve = dynamic_cast<RelieveTargetTrigger*>(rule.owned.get());
     if (RelieveTargetValue* const pick =
             relieve ? dynamic_cast<RelieveTargetValue*>(relieve->GetTargetValue()) : nullptr)
     {
@@ -1246,12 +1283,10 @@ void SpecRowTrigger::Resolve()
     // A heal of the bot's pet yields to no relieve row: the yield weighs the party's patient (KC.19)
     if (gate == spec::Gate::HealYield && row->scope != spec::HealScope::Pet)
     {
-        // The table's relieve rows (CF.153): rows whose trigger is relieve's, asked through their own row object
+        // The table's relieve rows (CF.153, KC.23), asked through their own row object
         for (size_t i = 0; i < found->Table().count; ++i)
         {
-            spec::Row const& other = found->Table().rows[i];
-            if (other.instead.empty() ||
-                !dynamic_cast<RelieveTargetTrigger*>(context->GetTrigger(std::string(other.instead))))
+            if (!RelieveRowRules::IsRelieveRow(found->Table().rows[i]))
                 continue;
             std::string const name = std::string(spec::ROW_TRIGGER) + "::" + spec::RowQualifier(strategyName, i);
             if (SpecRowTrigger* const relieve = dynamic_cast<SpecRowTrigger*>(context->GetTrigger(name)))
@@ -1300,9 +1335,15 @@ void SpecRowTrigger::Resolve()
             claimRead = dynamic_cast<NeedCureTrigger*>(shared);
     }
 
+    castAtMeSpell = nullptr;
+    castAtMeId = 0;
+    castAtMeSchools = 0;
     for (uint8 t = 0; t < row->whenCount; ++t)
     {
         spec::Term const& term = row->when[t];
+        // KC.25: the stop schools follow the rank the bot knows
+        if (term.atom == spec::Atom::CastAtMe && !castSpell.empty())
+            castAtMeSpell = context->GetValue<uint32>("spell id", castSpell);
         termNames[t] = std::string(term.name);
         termTriggers[t] = term.atom == spec::Atom::Trigger ? context->GetTrigger(termNames[t]) : nullptr;
         termAnswers[t] = termTriggers[t] ? strategy->AnswerFor(termTriggers[t]) : nullptr;
@@ -1509,6 +1550,18 @@ bool SpecRowTrigger::TermHolds(spec::Term const& term, uint32 now)
             return !bot->GetGroup();
         case spec::Atom::Grouped:
             return bot->GetGroup() != nullptr;
+        case spec::Atom::CastAtMe:
+        {
+            Unit* const target = currentTarget->Get();
+            if (!target || !castAtMeSpell)
+                return false;
+            if (uint32 const id = castAtMeSpell->Get(); id != castAtMeId)
+            {
+                castAtMeId = id;
+                castAtMeSchools = StoppedSchoolsOf(id);
+            }
+            return CastAtMeRowRules::Holds(castAtMeSchools, CastOf(target, bot));
+        }
         case spec::Atom::Trigger:
         {
             Trigger* const trigger = termTriggers[t];

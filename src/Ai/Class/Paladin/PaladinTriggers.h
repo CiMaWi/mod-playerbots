@@ -30,12 +30,6 @@ public:
 
 // repentance triggers
 
-class HammerOfJusticeSnareTrigger : public RelieveTargetTrigger
-{
-public:
-    HammerOfJusticeSnareTrigger(PlayerbotAI* botAI) : RelieveTargetTrigger(botAI, "hammer of justice") {}
-};
-
 class ShadowResistanceAuraTrigger : public BuffTrigger
 {
 public:

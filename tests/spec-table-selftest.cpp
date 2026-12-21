@@ -13,12 +13,14 @@
 // band and wait with the queue's count of actions pushed again, the Opener rule, a row whose action is no spell, and
 // the role nodes another role or an option adds; CF9f's Builder and Recover rules (I-C2, I-C3) and, over the 33 real
 // class tables (compiled with tests/stubs/table's Strategy.h), every Builder of a resource has a Spender of it;
-// CF14d3's yield gate of the Heal rows (CF.153).
+// CF14d3's yield gate of the Heal rows (CF.153); KC5a-8's relieve use of Control (KC.23, src/Ai/Base/Table/
+// RelieveRowRules.h) with its mutant.
 // Build (Git Bash, module root; the class table folders too, as tests/selftests.json lists them):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Bot/Engine/Table /I tests/stubs/table /I src/Ai/Class/<Class>/Table ...
 //   tests/spec-table-selftest.cpp
 
 #define SPEC_TABLE_MUTANTS
+#define RELIEVE_ROW_MUTANTS
 
 #include <array>
 #include <cstdint>
@@ -53,6 +55,7 @@
 #include "OffhealTable.h"
 #include "PaladinProtectionTable.h"
 #include "ProtectionTable.h"
+#include "RelieveRowRules.h"
 #include "RestoTable.h"
 #include "RetributionTable.h"
 #include "RogueAssassinationTable.h"
@@ -1223,7 +1226,9 @@ void TestRealTables()
                 if (named == !row.instead.empty() || (!named && !classCombat.count(action)))
                     recover.push_back(std::string(table.name) + ":" + action);
             }
-            else if (row.kind == spec::Kind::Control && row.instead.empty() && !row.option.empty())
+            else if (row.kind == spec::Kind::Control && row.controlUse == spec::ControlUse::Cc && row.instead.empty() &&
+                     !row.option.empty())
+                // a relieve row (KC.23) is no hold: shockwave's waits for the aoe option as before
                 holdOption.push_back(std::string(table.name) + ":" + action);
         }
         for (Built const resource : built)
@@ -1587,6 +1592,70 @@ void TestThreatHold()
     Check(!none.byTarget && !none.byAnyEnemy, "an action no row names is free");
 }
 
+// KC5a-8 (KC.23): a Relieve row resolves to the relieve trigger and a Cc row to `cc target`; an Instead row keeps its
+// registered trigger; over the class tables the six relieve rows are Control rows of use Relieve without Instead, no
+// row keeps an absorbed relieve trigger, and every relieve row is one of the six tools (the long heals yield to them)
+void TestRelieveUse()
+{
+    using RelieveRowRules::ControlRule;
+    using RelieveRowRules::RuleOf;
+    spec::Row const hamstring = spec::Control("hamstring", spec::ControlUse::Relieve);
+    Check(RuleOf(hamstring) == ControlRule::RelieveTarget && RelieveRowRules::IsRelieveRow(hamstring),
+          "relieve: a Relieve row resolves to the relieve trigger");
+    Check(RuleOf(spec::Control("polymorph")) == ControlRule::CcTarget &&
+              !RelieveRowRules::IsRelieveRow(spec::Control("polymorph")),
+          "relieve: a Cc row resolves to cc target");
+    Check(RuleOf(spec::Control("hamstring").Instead("fleeing in reach")) == ControlRule::None &&
+              RuleOf(spec::Control("hamstring", spec::ControlUse::Relieve).Instead("fleeing in reach")) ==
+                  ControlRule::None &&
+              RuleOf(spec::Spender("hamstring")) == ControlRule::None,
+          "relieve: an Instead row and a row of another kind keep their own trigger");
+
+    std::set<std::string> const absorbed = {"hamstring", "concussion blow", "shockwave on snare target",
+                                            "concussive shot on snare target", "hammer of justice on snare target"};
+    std::set<std::string> const tools = {"hamstring", "concussion blow", "shockwave on snare target", "concussive shot",
+                                         "hammer of justice on snare target"};
+    std::vector<std::string> bad;
+    std::map<spec::Row const*, std::set<std::string>> relieveIn;  // by table: two tables may share a name
+    for (spec::TableView const& table : RealTables())
+        for (size_t i = 0; i < table.count; ++i)
+        {
+            spec::Row const& row = table.rows[i];
+            if (!row.instead.empty() && absorbed.count(std::string(row.instead)))
+                bad.push_back(std::string(table.name) + ":" + std::string(row.action) + " keeps " +
+                              std::string(row.instead));
+            if (RelieveRowRules::IsRelieveRow(row))
+            {
+                relieveIn[table.rows].insert(std::string(row.action));
+                if (!tools.count(std::string(row.action)))
+                    bad.push_back(std::string(table.name) + ":" + std::string(row.action) + " is no relieve tool");
+            }
+        }
+    for (std::string const& line : bad)
+        std::printf("  %s\n", line.c_str());
+    Check(bad.empty(), "relieve: no row keeps an absorbed relieve trigger, every relieve row is a relieve tool");
+    auto const has = [&](spec::TableView const& table, std::string const& action)
+    { return relieveIn[table.rows].count(action) > 0; };
+    Check(has(warrior::ArmsTable.View(), "hamstring") && has(warrior::ArmsTable.View(), "shockwave on snare target") &&
+              has(warrior::FuryTable.View(), "hamstring") && has(warrior::ProtectionTable.View(), "concussion blow") &&
+              has(warrior::ProtectionTable.View(), "shockwave on snare target"),
+          "relieve: arms hamstring and shockwave, fury hamstring, prot concussion blow and shockwave");
+    Check(has(paladin::RetributionTable.View(), "hammer of justice on snare target") &&
+              has(paladin::ProtectionTable.View(), "hammer of justice on snare target") &&
+              has(paladin::HolyTable.View(), "hammer of justice on snare target"),
+          "relieve: the paladin tables' hammer of justice");
+    Check(has(hunter::BeastMasteryTable.View(), "concussive shot") &&
+              has(hunter::MarksmanshipTable.View(), "concussive shot") &&
+              has(hunter::SurvivalTable.View(), "concussive shot"),
+          "relieve: the hunter tables' concussive shot");
+
+    RelieveRowRules::mutant = RelieveRowRules::Mutant::RelieveAsCc;
+    bool const caught = RuleOf(hamstring) == ControlRule::CcTarget;
+    RelieveRowRules::mutant = RelieveRowRules::Mutant::None;
+    Check(caught, "mutant RelieveAsCc (hamstring waits for a crowd-control pick) is caught");
+    Check(RuleOf(hamstring) == ControlRule::RelieveTarget, "with the mutant off the relieve use holds again");
+}
+
 int main()
 {
     TestInvariant();
@@ -1616,6 +1685,7 @@ int main()
     TestCooldownRows();
     TestShedRedirectRows();
     TestThreatHold();
+    TestRelieveUse();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

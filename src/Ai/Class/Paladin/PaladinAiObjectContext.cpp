@@ -123,8 +123,6 @@ public:
         creators["cleanse cure magic"] = &PaladinTriggerFactoryInternal::CleanseCureMagic;
         creators["cleanse party member cure magic"] = &PaladinTriggerFactoryInternal::CleanseCurePartyMemberMagic;
         creators["righteous fury"] = &PaladinTriggerFactoryInternal::righteous_fury;
-        creators["hammer of justice on snare target"] =
-            &PaladinTriggerFactoryInternal::hammer_of_justice_on_snare_target;
         creators["not sensing undead"] = &PaladinTriggerFactoryInternal::not_sensing_undead;
         creators["divine shield low health"] = &PaladinTriggerFactoryInternal::divine_shield_low_health;
         creators["hand of freedom on party"] = &PaladinTriggerFactoryInternal::hand_of_freedom_on_party;
@@ -157,10 +155,6 @@ private:
     static Trigger* CleanseCurePartyMemberMagic(PlayerbotAI* botAI)
     {
         return new CleanseCurePartyMemberMagicTrigger(botAI);
-    }
-    static Trigger* hammer_of_justice_on_snare_target(PlayerbotAI* botAI)
-    {
-        return new HammerOfJusticeSnareTrigger(botAI);
     }
     static Trigger* hand_of_freedom_on_party(PlayerbotAI* botAI) { return new HandOfFreedomOnPartyTrigger(botAI); }
 

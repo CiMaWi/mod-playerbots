@@ -94,8 +94,6 @@ public:
         creators["remove curse"] = &MageTriggerFactoryInternal::remove_curse;
         creators["remove curse on party"] = &MageTriggerFactoryInternal::remove_curse_on_party;
         creators["tactic interrupt counterspell"] = &MageTriggerFactoryInternal::tactic_interrupt_counterspell;
-        creators["fire ward"] = &MageTriggerFactoryInternal::fire_ward;
-        creators["frost ward"] = &MageTriggerFactoryInternal::frost_ward;
         creators["no focus magic"] = &MageTriggerFactoryInternal::no_focus_magic;
         creators["flamestrike nearby"] = &MageTriggerFactoryInternal::flamestrike_nearby;
         creators["icy veins on cd"] = &MageTriggerFactoryInternal::icy_veins_on_cd;
@@ -107,8 +105,6 @@ public:
     }
 
 private:
-    static Trigger* frost_ward(PlayerbotAI* botAI) { return new FrostWardTrigger(botAI); }
-    static Trigger* fire_ward(PlayerbotAI* botAI) { return new FireWardTrigger(botAI); }
     static Trigger* arcane_intellect(PlayerbotAI* botAI) { return new ArcaneIntellectTrigger(botAI); }
     static Trigger* arcane_intellect_on_party(PlayerbotAI* botAI) { return new ArcaneIntellectOnPartyTrigger(botAI); }
     static Trigger* mage_armor(PlayerbotAI* botAI) { return new MageArmorTrigger(botAI); }

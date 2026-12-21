@@ -94,12 +94,6 @@ public:
 
 // CC Triggers
 
-class ConcussiveShotOnSnareTargetTrigger : public RelieveTargetTrigger
-{
-public:
-    ConcussiveShotOnSnareTargetTrigger(PlayerbotAI* botAI) : RelieveTargetTrigger(botAI, "concussive shot") {}
-};
-
 class SilencingShotTrigger : public InterruptSpellTrigger
 {
 public:

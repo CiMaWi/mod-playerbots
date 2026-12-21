@@ -113,6 +113,10 @@ private:
     Value<Unit*>* currentTarget = nullptr;
     Value<uint8>* combo = nullptr;
     Value<uint8>* attackers = nullptr;
+    // The cast-at-me atom (KC.25): the row spell's id value and the schools its last read rank stops
+    Value<uint32>* castAtMeSpell = nullptr;
+    uint32 castAtMeId = 0;
+    uint32 castAtMeSchools = 0;
 };
 
 // "spec role::<strategy>#<k>": the table's k-th role node (spec::RoleNodes) that an option adds, e.g. the healer's

@@ -45,7 +45,7 @@ inline constexpr auto ArmsRows = spec::Rows(
     spec::Cooldown("death wish", spec::CooldownUse::Damage), DemoralizingShoutAoe,
     spec::Spender("slam").When(spec::PowerAtLeast(60)), spec::Spender("heroic strike").When(spec::PowerAtLeast(60)),
     // the snare of an enemy that runs or goes for a group member, answered with Hamstring alone (WARRIOR-08, CF.20)
-    spec::Control("hamstring").Instead("hamstring"), CleaveAoe,
+    spec::Control("hamstring", spec::ControlUse::Relieve), CleaveAoe,
     // the old default actions
     spec::Spender("bladestorm"), spec::Spender("mortal strike"), spec::Spender("sunder armor"),
     // Filler
