@@ -106,6 +106,10 @@ public:
             entry.returning = false;
         if (CompanyRules::Detail::Same(out.wish, entry.current))
             entry.errand = entry.currentErrand;
+        // A wish that ended done (its act, a dismissal) was the last plan's: only a new plan gives it again
+        if (out.wish.state == CompanyRules::WishState::Done && entry.wish.state != CompanyRules::WishState::Done &&
+            CompanyRules::Detail::Same(out.wish, entry.current))
+            entry.current = {};
         Ticked ticked{entry.wish.state, out.wish, out.say, entry.errand};
         entry.wish = out.wish;
         return ticked;

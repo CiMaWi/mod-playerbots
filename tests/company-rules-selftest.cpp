@@ -1167,8 +1167,15 @@ void WishBoard()
         bool const passes = board.Going(MEMBER, COMPANY).kind != 0;
         board.Acted(MEMBER);
         Ticked const done = board.Tick(MEMBER, COMPANY, 3000, false, clocks);
-        Check(went.wish.state == WishState::Going && !passes && done.wish.state == WishState::Done,
-              "wish board: a group's choice goes on wish_go, passes no gate and ends done at its act");
+        bool quiet = true;
+        for (uint32_t at = 4000; at <= 80000; at += 1000)  // beyond the hold, no new plan
+        {
+            Ticked const later = board.Tick(MEMBER, COMPANY, at, false, clocks);
+            quiet = quiet && !later.say && later.wish.state == WishState::Done;
+        }
+        Check(went.wish.state == WishState::Going && !passes && done.wish.state == WishState::Done && quiet,
+              "wish board: a group's choice goes on wish_go, passes no gate, ends done at its act and stays done "
+              "until a plan gives it again");
     }
     {
         Board board;
