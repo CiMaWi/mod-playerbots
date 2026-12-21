@@ -2547,6 +2547,9 @@ enum class FlightMutant : std::uint8_t
     RecoverNetFromFlag,  // the net counts only once the combat flag has fallen, a moment that may never come
     // AU5b's wrong rule of the take's call (CallChain): the call stops after the target's own hop
     CallOneHop,
+    // AU5c's wrong rules of the call asked as if the bot were seen (AnswersAsSeen)
+    HiddenAsEngine,  // AU5b's rule: the hidden bot asked with the engine's sight, so its helpers are not counted
+    SightIgnored,    // the sight clause dropped whole, so a bot the callee could never see (another phase) counts
 };
 inline FlightMutant flightMutant = FlightMutant::None;
 #endif
@@ -2612,6 +2615,44 @@ inline UnitList CallChain(Picture const& picture, std::int16_t target, float rad
         callFrom(picture.units[caller], caller, false);
     }
     return joiners;
+}
+
+// AU5c (AU.15): the clauses of the engine's assist test (Creature::CanAssistTo with its faction check, in its order),
+// each read by the caller from the creatures: may `callee` answer `caller`'s call for help against the enemy (the bot)
+struct AssistClauses
+{
+    bool aggressive = false;      // REACT_AGGRESSIVE
+    bool alive = false;           // alive
+    bool evading = false;         // the callee in evade mode
+    bool enemyEvading = false;    // the enemy a creature in evade mode
+    bool civilian = false;        // a civilian
+    bool unselectable = false;    // NON_ATTACKABLE or NOT_SELECTABLE, or immune to NPCs
+    bool engaged = false;         // in a fight already
+    bool owned = false;           // a charmer or an owner
+    bool ignoresCalls = false;    // CREATURE_FLAG_EXTRA_IGNORE_ALL_ASSISTANCE_CALLS
+    bool answersFaction = false;  // the caller's faction, and that faction responds to a call for help
+    bool hostile = false;         // hostile to the enemy
+    bool sees = false;            // CanSeeOrDetect(enemy)
+    bool seesUnhidden = false;    // CanSeeOrDetect(enemy, ignoreStealth): stealth and invisibility left out
+};
+
+// AU5c: the engine's answer (`asIfSeen` false), or the answer as if the bot were seen: a take judged while the bot is
+// stealthed or invisible counts the helpers the engine would call once its attack has broken that state (AU5c's fact:
+// the hidden bot's helpers are refused by the sight clause, and join the fight it opens). Only the sight clause
+// changes; a bot the callee could not see unhidden (another phase or map) still counts no helper
+inline bool AnswersAsSeen(AssistClauses const& c, bool asIfSeen)
+{
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    if (flightMutant == FlightMutant::HiddenAsEngine)
+        asIfSeen = false;
+    bool sight = asIfSeen ? c.seesUnhidden : c.sees;
+    if (flightMutant == FlightMutant::SightIgnored && asIfSeen)
+        sight = true;
+#else
+    bool const sight = asIfSeen ? c.seesUnhidden : c.sees;
+#endif
+    return c.aggressive && c.alive && !c.evading && !c.enemyEvading && !c.civilian && !c.unselectable && !c.engaged &&
+           !c.owned && !c.ignoresCalls && c.answersFaction && c.hostile && sight;
 }
 
 // AU5b: the bot opens from range unless it fights in melee (a tank or a melee role); a role the picture cannot tell

@@ -7676,6 +7676,83 @@ void TestAu5bChain()
               "AU5b named, the densest picture asks 496 pairs (fewer than 32 x 32) and reaches all 31");
 }
 
+// The engine's assist test as written in Creature::CanAssistTo (its faction branch): each clause an early return, in
+// its order, so the pure rule's one expression is checked against the engine's own shape
+bool EngineAssists(AssistClauses const& c)
+{
+    if (!c.aggressive || !c.alive || c.evading || c.enemyEvading || c.civilian || c.unselectable || c.engaged)
+        return false;
+    if (c.owned || c.ignoresCalls || !c.answersFaction || !c.hostile)
+        return false;
+    return c.sees;
+}
+
+// AU5c (AU.15): every combination of the clause values (the engine can see a bot unhidden whenever it sees it, so
+// `sees` without `seesUnhidden` is left out): the engine's answer is the engine's; as if seen it differs only for a
+// hidden bot (not seen, seen unhidden) whose every other clause holds, and only by adding the helper; a bot the
+// callee cannot see unhidden counts no helper. Mutants: AU5b's rule (the hidden bot asked by the engine's sight) and
+// the sight clause dropped whole
+void TestAu5cSeen()
+{
+    int combos = 0;
+    int engine = 0;
+    int seen = 0;
+    int monotone = 0;
+    int onlyHidden = 0;
+    int unseen = 0;
+    int hiddenAdds = 0;
+    int engineMutant = 0;
+    int sightMutant = 0;
+    for (std::uint32_t bits = 0; bits < (1u << 13); ++bits)
+    {
+        auto bit = [bits](int i) { return (bits >> i & 1u) != 0; };
+        AssistClauses c;
+        c.aggressive = bit(0);
+        c.alive = bit(1);
+        c.evading = bit(2);
+        c.enemyEvading = bit(3);
+        c.civilian = bit(4);
+        c.unselectable = bit(5);
+        c.engaged = bit(6);
+        c.owned = bit(7);
+        c.ignoresCalls = bit(8);
+        c.answersFaction = bit(9);
+        c.hostile = bit(10);
+        c.sees = bit(11);
+        c.seesUnhidden = bit(12);
+        if (c.sees && !c.seesUnhidden)
+            continue;
+        ++combos;
+        bool const asEngine = AnswersAsSeen(c, false);
+        bool const asSeen = AnswersAsSeen(c, true);
+        AssistClauses unhidden = c;
+        unhidden.sees = c.seesUnhidden;
+        bool const hidden = !c.sees && c.seesUnhidden;
+        engine += asEngine != EngineAssists(c);
+        seen += asSeen != EngineAssists(unhidden);
+        monotone += asEngine && !asSeen;
+        onlyHidden += asSeen != asEngine && !hidden;
+        unseen += !c.seesUnhidden && asSeen;
+        hiddenAdds += hidden && asSeen && !asEngine;
+        flightMutant = FlightMutant::HiddenAsEngine;
+        engineMutant += AnswersAsSeen(c, true) != EngineAssists(unhidden);
+        flightMutant = FlightMutant::SightIgnored;
+        sightMutant += AnswersAsSeen(c, true) != EngineAssists(unhidden);
+        flightMutant = FlightMutant::None;
+    }
+    std::printf("AU5c assist clauses: %d combinations; a hidden bot's helper added in %d\n", combos, hiddenAdds);
+    std::printf("AU5c mutants: AU5b's rule wrong in %d, sight dropped wrong in %d\n", engineMutant, sightMutant);
+    Check(combos == 6144, "AU5c every consistent combination of the 13 clauses is asked");
+    Check(engine == 0, "AU5c the engine's answer equals CanAssistTo's clauses in its order");
+    Check(seen == 0, "AU5c as if seen equals the engine's answer for the bot unhidden");
+    Check(monotone == 0, "AU5c as if seen never loses a helper the engine counts");
+    Check(onlyHidden == 0, "AU5c as if seen differs from the engine only for a hidden bot");
+    Check(unseen == 0, "AU5c a bot the callee cannot see unhidden counts no helper");
+    Check(hiddenAdds == 1, "AU5c the hidden bot's helper is added where every other clause holds (one combination)");
+    CheckAw53(engineMutant > 0, "AU5c AU5b's rule (the hidden bot asked by the engine's sight) is caught");
+    CheckAw53(sightMutant > 0, "AU5c the sight clause dropped whole is caught");
+}
+
 // Invariants 2 and 3, and care: the take
 void TestAw53Take()
 {
@@ -16008,6 +16085,7 @@ int main(int argc, char** argv)
     TestAw53Worth();
     TestAu3cLoss();
     TestAu5bChain();
+    TestAu5cSeen();
     TestAw53Take();
     TestAw53Joins();
     TestAt1aNamed();

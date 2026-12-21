@@ -765,12 +765,40 @@ std::string_view Trimmed(std::string_view text)
 
 float AssistRadius() { return sWorld->getFloatConfig(CONFIG_CREATURE_FAMILY_ASSISTANCE_RADIUS); }
 
+// AU5c: the clauses of Creature::CanAssistTo (its faction branch), line for line in its order, read for a hidden bot
+AwarenessRules::AssistClauses ClausesOf(Creature const* callee, Creature const* caller, Unit const* enemy)
+{
+    AwarenessRules::AssistClauses clauses;
+    clauses.aggressive = callee->HasReactState(REACT_AGGRESSIVE);
+    clauses.alive = callee->IsAlive();
+    clauses.evading = callee->IsInEvadeMode();
+    clauses.enemyEvading = enemy->IsCreature() && enemy->ToCreature()->IsInEvadeMode();
+    clauses.civilian = callee->IsCivilian();
+    clauses.unselectable =
+        callee->HasUnitFlag(UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE) || callee->IsImmuneToNPC();
+    clauses.engaged = callee->IsEngaged();
+    clauses.owned = !callee->GetCharmerOrOwnerGUID().IsEmpty();
+    clauses.ignoresCalls =
+        callee->GetCreatureTemplate()->HasFlagsExtra(CREATURE_FLAG_EXTRA_IGNORE_ALL_ASSISTANCE_CALLS);
+    clauses.answersFaction = callee->GetFaction() == caller->GetFaction() && callee->RespondsToCallForHelp();
+    clauses.hostile = callee->IsHostileTo(enemy);
+    clauses.sees = callee->CanSeeOrDetect(enemy);
+    clauses.seesUnhidden = callee->CanSeeOrDetect(enemy, true);
+    return clauses;
+}
+
 // The engine's part of one call (Creature::CallAssistance, AnyAssistCreatureInRangeCheck): whether `callee` would
 // assist `caller` against the bot, and whether the one that calls sees it (`sight`: the caller, or the bot when the
 // target calls from the bot's place). AU5b: the one engine test of the call, asked per pair by the chain
-bool AnswersCall(Creature const* caller, Creature const* callee, WorldObject const* sight, Player const* bot)
+// AU5c (AU.15): asked as if the bot were seen. The engine answers first; only a refusal of a `hidden` bot (stealth or
+// invisibility, which its attack breaks before the call) is asked again by the clauses with the sight clause unhidden.
+// A core change to CanAssistTo can make that second answer drift only for a hidden bot, never for a seen one
+bool AnswersCall(Creature const* caller, Creature const* callee, WorldObject const* sight, Player const* bot,
+                 bool hidden)
 {
-    return callee->CanAssistTo(caller, bot) && sight->IsWithinLOSInMap(callee);
+    bool const answers = callee->CanAssistTo(caller, bot) ||
+                         (hidden && AwarenessRules::AnswersAsSeen(ClausesOf(callee, caller, bot), true));
+    return answers && sight->IsWithinLOSInMap(callee);
 }
 
 // The engine's questions on the place test's answers (AwarenessRules::CallChain): the target's call at its place, and
@@ -800,12 +828,13 @@ AwarenessRules::UnitList JoinersIn(Player* bot, Picture const& picture, std::int
         }
         return creatures[at];
     };
+    bool const hidden = bot->HasStealthAura() || bot->HasInvisibilityAura();
     auto asks = [&](std::int16_t callerRef, std::int16_t calleeRef, bool atBot)
     {
         Creature const* caller = creatureAt(callerRef);
         Creature const* callee = creatureAt(calleeRef);
         return caller && callee &&
-               AnswersCall(caller, callee, atBot ? static_cast<WorldObject const*>(bot) : caller, bot);
+               AnswersCall(caller, callee, atBot ? static_cast<WorldObject const*>(bot) : caller, bot, hidden);
     };
     bool const fromBot = reach == AwarenessRules::CallReach::Chain && AwarenessRules::OpensFromRange(picture.self.role);
     joiners = AwarenessRules::CallChain(picture, slot, AssistRadius(), reach, fromBot, asks);
