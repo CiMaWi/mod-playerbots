@@ -5,6 +5,7 @@
  */
 
 #include "RogueTriggers.h"
+
 #include "GenericTriggers.h"
 #include "Playerbots.h"
 #include "RogueFinishRules.h"
@@ -13,8 +14,6 @@
 
 namespace
 {
-constexpr uint32 SPELL_STEALTH = 1784;
-constexpr uint32 SPELL_SPRINT_RANK_1 = 2983;
 constexpr uint32 SPELL_HUNGER_FOR_BLOOD = 51662;
 constexpr uint32 SPELL_HUNGER_FOR_BLOOD_AURA = 63848;
 // Hunger for Blood is renewed in its last 5 s (upstream's HFB_REFRESH_EARLY_MS)

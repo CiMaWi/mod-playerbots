@@ -41,7 +41,8 @@ public:
     CastKidneyShotAction(PlayerbotAI* botAI) : CastMeleeSpellAction(botAI, "kidney shot") {}
 };
 
-// KC.202: Kidney Shot as the stun that saves health, on the base's relieve pick (`relieve target`), in melee reach
+// KC.202: Kidney Shot as the stun that saves health, on the base's relieve pick (`relieve target`), in melee reach;
+// useful only while the pick's victim is below the medium health line: the stun spends the finishers' points
 class CastKidneyShotReliefAction : public CastRelieveSpellAction
 {
 public:
@@ -49,6 +50,8 @@ public:
     {
         range = ATTACK_DISTANCE;
     }
+
+    bool isUseful() override;
 };
 
 #endif

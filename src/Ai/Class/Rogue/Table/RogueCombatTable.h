@@ -36,11 +36,12 @@ inline constexpr auto CombatRows = spec::Rows(
     // Expose Armor grouped at five points (KC.204): the action's 25 s life gate keeps it to a durable target, the
     // exclusive rule (KC.21) off a target with an armor debuff at least as strong
     spec::Renewal("expose armor", Subject::Target).When(spec::Grouped(), spec::Combo(5)), RushRow,
+    // Killing Spree beside Adrenaline Rush (KC16f review): the big cooldown rule holds it due only while the target
+    // outlasts the burst, in a group the fight's first seconds, when the builder below it still had the energy
+    spec::Cooldown("killing spree", spec::CooldownUse::Damage),
     // Rupture at five combo points, Eviscerate as its link
     spec::Spender("rupture").When(spec::Combo(5)), spec::Spender("eviscerate").When(spec::Combo(5)), KnivesRow,
     spec::Builder("sinister strike").When(spec::PowerAtLeast(60)),
-    // the old default
-    spec::Cooldown("killing spree", spec::CooldownUse::Damage),
     // Filler
     FillerRows);
 
