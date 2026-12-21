@@ -3299,6 +3299,58 @@ void JoinEndsTrip()
         std::printf("  yield wrong: %s\n", wrong.c_str());
 }
 
+// Groups-2 GR15 (GR.9, plan 3.5): a company member's leave is its wish to leave in state going (GroupLeave wish),
+// every other kind and state stays; an own need that just went yields the running status at the plan as a leading
+// Join does
+void CompanyWish()
+{
+    using namespace StatusEnd;
+    using CompanyRules::WishClass;
+    using CompanyRules::WishKind;
+    using CompanyRules::WishState;
+    int cells = 0;
+    std::string wrong;
+    for (int kind = 0; kind < static_cast<int>(WishKind::Count); ++kind)
+        for (int state = 0; state <= static_cast<int>(WishState::Lapsed); ++state)
+        {
+            CompanyRules::Wish wish;
+            wish.kind = static_cast<WishKind>(kind);
+            wish.state = static_cast<WishState>(state);
+            char const* const cause = CompanyLeaveCause(wish);
+            bool const leaves =
+                CompanyRules::ClassOf(wish.kind) == WishClass::Leaving && wish.state == WishState::Going;
+            ++cells;
+            if ((cause != nullptr) != leaves || (cause && std::string(cause) != WISH_LEAVE_CAUSE))
+                wrong += std::to_string(kind) + "/" + std::to_string(state) + " ";
+        }
+    Check(cells == static_cast<int>(WishKind::Count) * 6 && wrong.empty() && std::string(WISH_LEAVE_CAUSE) == "wish",
+          "GR15: leaving in state going is the leave (cause wish); every other kind and state stays");
+    if (!wrong.empty())
+        std::printf("  leave wrong: %s\n", wrong.c_str());
+    int yields = 0;
+    std::string differs;
+    for (std::uint32_t status = 0; status <= STATUS_COUNT; ++status)
+        for (bool const aboard : {false, true})
+            for (bool const inHand : {false, true})
+                for (bool const led : {false, true})
+                {
+                    StatusYield const going = YieldAtPlan({status, led, aboard, inHand, true});
+                    StatusYield const asJoin = YieldAtPlan({status, true, aboard, inHand, false});
+                    StatusYield const without = YieldAtPlan({status, led, aboard, inHand, false});
+                    ++yields;
+                    if (going != asJoin)
+                        differs += std::to_string(status) + (aboard ? "a" : "") + (inHand ? "t" : "") + " ";
+                    if (status == STATUS_TRAVEL && !aboard && !inHand && !led &&
+                        (going != StatusYield::Breaks || without != StatusYield::Keeps))
+                        differs += "travel ";
+                }
+    Check(yields == 8 * (STATUS_COUNT + 1) && differs.empty(),
+          "GR15: an own need that went yields the running status as a leading Join (the way to the person breaks, "
+          "aboard or with the target in hand it keeps the target)");
+    if (!differs.empty())
+        std::printf("  yield differs: %s\n", differs.c_str());
+}
+
 // Groups-guilds WS17b (WS.48), invariant 4: a questing group's share replaces a running order at another node than its
 // first stop when it is taken, unless the executor holds a target, and then at that target's end (TargetEnded); an
 // order at the share's first node goes on. A plan that is no share keeps the rule of before, case by case
@@ -4057,6 +4109,7 @@ int main()
     HeldAsk();
     ShareRefresh();
     JoinEndsTrip();
+    CompanyWish();
     OrderToItsEnd();
     FarRoute();
     MemberFarStop();

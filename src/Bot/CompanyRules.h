@@ -8,6 +8,7 @@
 #define _PLAYERBOT_COMPANYRULES_H
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -318,6 +319,446 @@ enum class PlanOption : uint8_t
 inline bool CompanySet(PlanOption option)
 {
     return option == PlanOption::Share || option == PlanOption::ToPerson || option == PlanOption::FightAtHand;
+}
+
+// Groups-2 GR15 (GR.9, plan 3.5): what a member wants beyond the company set is a wish, one record per member: its
+// kind and class, what tells two wishes of a kind apart (`target`), its urgency, its state and its clocks. An own need
+// and a leave are said, then done after the grace unless the person holds them; a group's choice is said by one
+// member for the group and never done without the person's word
+enum class WishClass : uint8_t
+{
+    None,
+    OwnNeed,     // an errand, a class quest elsewhere, the forced hearth: an interlude, back to the person after it
+    Leaving,     // the stay rule says no, the activity changes, another offer ranks first: final
+    GroupChoice  // the next place, the far move, the group's service stop, a quest to share
+};
+
+enum class WishKind : uint8_t
+{
+    None,
+    Errand,       // repair, sell, bags, train, mail, bank, auction; the stone home at the no-option bound
+    ClassQuest,   // a class quest elsewhere
+    Hearth,       // the forced hearth to a home inn
+    StayNo,       // the stay rule's two routes (WS.36, the person a member) say staying no longer pays
+    Activity,     // the planner's activity changes in principle (WS.5): a dungeon's or an elite quest's party, the gap
+    Offer,        // another offer ranks first (an assembly's seat, WS.77)
+    Share,        // a quest of the member's the person or a mate lacks (target: the quest)
+    NextPlace,    // the free plan's next stop (target: its node)
+    FarMove,      // the free plan's far move (target: its zone)
+    ServiceStop,  // the free plan's service stop
+    Count
+};
+
+// One word per line (clang-format would pack them)
+// clang-format off
+constexpr std::array<char const*, static_cast<size_t>(WishKind::Count)> WISH_KIND_WORDS = {
+    "none",
+    "errand",
+    "class_quest",
+    "hearth",
+    "stay_no",
+    "activity",
+    "offer",
+    "share",
+    "next_place",
+    "far_move",
+    "service_stop"};
+// clang-format on
+constexpr std::array<char const*, 4> WISH_CLASS_WORDS = {"none", "own_need", "leaving", "group_choice"};
+
+inline char const* WishKindWord(WishKind kind)
+{
+    auto const index = static_cast<size_t>(kind);
+    return index < WISH_KIND_WORDS.size() ? WISH_KIND_WORDS[index] : "none";
+}
+
+inline WishClass ClassOf(WishKind kind)
+{
+    switch (kind)
+    {
+        case WishKind::Errand:
+        case WishKind::ClassQuest:
+        case WishKind::Hearth:
+            return WishClass::OwnNeed;
+        case WishKind::StayNo:
+        case WishKind::Activity:
+        case WishKind::Offer:
+            return WishClass::Leaving;
+        case WishKind::Share:
+        case WishKind::NextPlace:
+        case WishKind::FarMove:
+        case WishKind::ServiceStop:
+            return WishClass::GroupChoice;
+        default:
+            return WishClass::None;
+    }
+}
+
+inline char const* WishClassWord(WishClass cls)
+{
+    auto const index = static_cast<size_t>(cls);
+    return index < WISH_CLASS_WORDS.size() ? WISH_CLASS_WORDS[index] : "none";
+}
+
+// The member's first-ranked option outside the company set, by what it is (the goal model's WantOf): an errand or bag
+// buy, a class quest, the hearth, a Join to an offer, another purpose's party (a dungeon, an elite quest), anything
+// else (a grind, a gather, a fishing or craft trip, a zone or far move: no wish of its own; the stay rule and the free
+// plan speak for them)
+enum class Want : uint8_t
+{
+    None,
+    Errand,
+    ClassQuest,
+    Hearth,
+    Offer,
+    Purpose,
+    Other
+};
+
+// An own need's option: it passes the company gate once its wish is going (Passes)
+inline bool OwnNeed(Want want) { return want == Want::Errand || want == Want::ClassQuest || want == Want::Hearth; }
+
+// The plan the group would follow if free (GroupRoute's free plan) against the pinned one: what it would do next
+struct FreePlan
+{
+    bool share = false;  // a quest of the member's worth sharing with the person or a mate
+    uint32_t shareQuest = 0;
+    bool nextPlace = false;  // its next stop is not where the person stands
+    uint32_t nextNode = 0;
+    bool farMove = false;
+    uint32_t farZone = 0;
+    bool serviceStop = false;
+};
+
+// Urgency: the need's level (ItemWorthRules NeedLevel: none, wanted, pressing, blocking); a leave and a group's choice
+// carry none
+constexpr uint8_t URGENCY_BLOCKING = 3;
+
+struct WishInput
+{
+    Want top = Want::None;
+    uint8_t urgency = 0;  // the top option's need level
+    FreePlan free;
+    bool stays = true;        // the stay rule: staying in the company still pays
+    bool levelApart = false;  // the level gap to the person (WS.5) is beyond the group's
+    bool voice = false;       // this member says the group's choices (Voice)
+};
+
+// The wish a member's plan gives now; kind None: no reason for one
+struct WishNow
+{
+    WishKind kind = WishKind::None;
+    uint32_t target = 0;
+    uint8_t urgency = 0;
+};
+
+// The top outside option speaks first: an own need (it is the member's own); then a leave (an offer that ranks first,
+// the stay rule's no, another purpose's party or the level gap); then, for the voice only, the free plan's choice (a
+// share first, then the next place, the far move, the service stop). O(1)
+inline WishNow WishOf(WishInput const& input)
+{
+    switch (input.top)
+    {
+        case Want::Errand:
+            return {WishKind::Errand, 0, input.urgency};
+        case Want::ClassQuest:
+            return {WishKind::ClassQuest, 0, input.urgency};
+        case Want::Hearth:
+            return {WishKind::Hearth, 0, input.urgency};
+        case Want::Offer:
+            return {WishKind::Offer, 0, 0};
+        default:
+            break;
+    }
+    if (!input.stays)
+        return {WishKind::StayNo, 0, 0};
+    if (input.top == Want::Purpose || input.levelApart)
+        return {WishKind::Activity, 0, 0};
+    if (!input.voice)
+        return {};
+    FreePlan const& free = input.free;
+    if (free.share)
+        return {WishKind::Share, free.shareQuest, 0};
+    if (free.nextPlace)
+        return {WishKind::NextPlace, free.nextNode, 0};
+    if (free.farMove)
+        return {WishKind::FarMove, free.farZone, 0};
+    if (free.serviceStop)
+        return {WishKind::ServiceStop, 0, 0};
+    return {};
+}
+
+// One member says a group's choice for the group (plan 3.5): the one whose share gains most by it, ties by the lower
+// guid; 0: none
+struct Seat
+{
+    uint32_t guid = 0;
+    float gain = 0.0f;
+};
+
+inline uint32_t Voice(std::vector<Seat> const& seats)
+{
+    uint32_t voice = 0;
+    float best = 0.0f;
+    for (Seat const& seat : seats)
+    {
+        if (!seat.guid || !(seat.gain == seat.gain))
+            continue;
+        if (!voice || seat.gain > best || (seat.gain == best && seat.guid < voice))
+        {
+            voice = seat.guid;
+            best = seat.gain;
+        }
+    }
+    return voice;
+}
+
+// GR.9: the grace (about a minute) and the hold (about ten) are tuning values; a scenario overlay sets seconds. The
+// hold is at least the grace, so a wish said again after a hold has had its grace
+struct Clocks
+{
+    uint32_t graceSeconds = 60;
+    uint32_t holdSeconds = 600;
+};
+constexpr uint32_t GRACE_SECONDS_MIN = 5;
+constexpr uint32_t GRACE_SECONDS_MAX = 600;
+constexpr uint32_t HOLD_SECONDS_MIN = 10;
+constexpr uint32_t HOLD_SECONDS_MAX = 7200;
+
+inline Clocks Bounded(Clocks clocks)
+{
+    clocks.graceSeconds = std::clamp(clocks.graceSeconds, GRACE_SECONDS_MIN, GRACE_SECONDS_MAX);
+    clocks.holdSeconds =
+        std::clamp(clocks.holdSeconds, std::max(HOLD_SECONDS_MIN, clocks.graceSeconds), HOLD_SECONDS_MAX);
+    return clocks;
+}
+
+// Said, held (on the person's wish_hold), going (after the grace or on wish_go), done (its act ended, the person
+// dismissed the member) or lapsed (its reason is gone: silently; a group's choice nobody answered within a hold)
+enum class WishState : uint8_t
+{
+    None,
+    Said,
+    Held,
+    Going,
+    Done,
+    Lapsed
+};
+constexpr std::array<char const*, 6> WISH_STATE_WORDS = {"none", "said", "held", "going", "done", "lapsed"};
+
+inline char const* WishStateWord(WishState state)
+{
+    auto const index = static_cast<size_t>(state);
+    return index < WISH_STATE_WORDS.size() ? WISH_STATE_WORDS[index] : "none";
+}
+
+// What the person heard of one kind of wish: its last say, the highest urgency it was said or held at since, and the
+// person's last hold. A kind is said at most once per hold, whatever wish came between
+struct Heard
+{
+    bool said = false;
+    uint32_t saidAt = 0;
+    uint8_t heard = 0;
+    bool holding = false;
+    uint32_t heldAt = 0;
+    bool blockingHeld = false;  // held once at blocking urgency in this episode (until done): an own need only once
+};
+
+// A member's wish record (the board's entry; not stored: rebuilt from the plan). Times in ms of the caller's clock
+struct Wish
+{
+    WishKind kind = WishKind::None;
+    uint32_t target = 0;
+    uint8_t urgency = 0;
+    WishState state = WishState::None;
+    uint32_t since = 0;  // entered its state
+    std::array<Heard, static_cast<size_t>(WishKind::Count)> heardOf{};
+};
+
+// The person's word on a member's wish: wish_hold, wish_go, leave_group (a dismissal)
+enum class Word : uint8_t
+{
+    None,
+    Hold,
+    Go,
+    Dismiss
+};
+
+struct Tick
+{
+    uint32_t now = 0;
+    Word word = Word::None;
+    WishNow current;     // WishOf at this plan
+    bool acted = false;  // going: its act ended (the errand done and back with the person, the leave, the share)
+};
+
+struct Stepped
+{
+    Wish wish;
+    bool say = false;  // the wish is said now (a starter: GR16)
+};
+
+namespace Detail
+{
+inline bool Open(WishState state)
+{
+    return state == WishState::Said || state == WishState::Held || state == WishState::Going;
+}
+
+inline bool Same(Wish const& wish, WishNow const& now)
+{
+    return now.kind != WishKind::None && wish.kind == now.kind && wish.target == now.target;
+}
+
+inline void Enter(Wish& wish, WishState state, uint32_t now)
+{
+    wish.state = state;
+    wish.since = now;
+}
+
+inline Heard& HeardOf(Wish& wish) { return wish.heardOf[static_cast<size_t>(wish.kind)]; }
+
+inline void Say(Stepped& out, uint32_t now)
+{
+    Wish& wish = out.wish;
+    Enter(wish, WishState::Said, now);
+    Heard& heard = HeardOf(wish);
+    heard.said = true;
+    heard.saidAt = now;
+    heard.heard = wish.urgency;
+    heard.holding = false;
+    out.say = true;
+}
+
+// Its act happened or the person dismissed the member: the episode's holds end with it
+inline void Finish(Wish& wish, uint32_t now)
+{
+    Enter(wish, WishState::Done, now);
+    Heard& heard = HeardOf(wish);
+    heard.holding = false;
+    heard.blockingHeld = false;
+}
+
+// A wish arises (a new one, or one back after it ended or lapsed): held again while the person's hold of its kind
+// runs, quiet while its kind was said within a hold, else said; a higher urgency than the person heard is said
+inline void Arise(Stepped& out, WishNow const& now, uint32_t at, uint32_t holdMs)
+{
+    Wish& wish = out.wish;
+    wish.kind = now.kind;
+    wish.target = now.target;
+    wish.urgency = now.urgency;
+    Heard& heard = HeardOf(wish);
+    bool const rose = heard.said && wish.urgency > heard.heard;
+    bool const holdRuns = heard.holding && at - heard.heldAt < holdMs;
+    bool const recent = heard.said && at - heard.saidAt < holdMs;
+    if (rose || (!holdRuns && !recent))
+    {
+        Say(out, at);
+        return;
+    }
+    Enter(wish, holdRuns ? WishState::Held : WishState::Said, at);
+}
+}  // namespace Detail
+
+// One step of a member's wish at a plan or a word (plan 3.5): said -> going after the grace (an own need, a leave),
+// held on wish_hold until the hold has passed (then said again; a blocking own need goes) or its urgency rose a step
+// (said again), going at once on wish_go, lapsed silently when its reason is gone; a group's choice reaches going only
+// on wish_go and lapses unanswered after a hold; going ends done at its act's end or its reason's; a dismissal ends
+// every wish. A blocking own need is held at most once per episode. O(1)
+inline Stepped Step(Wish const& wish, Tick const& tick, Clocks const& clocks)
+{
+    Clocks const bounded = Bounded(clocks);
+    uint32_t const graceMs = bounded.graceSeconds * 1000;
+    uint32_t const holdMs = bounded.holdSeconds * 1000;
+    uint32_t const now = tick.now;
+    Stepped out{wish, false};
+    Wish& next = out.wish;
+    bool const arises = tick.current.kind != WishKind::None && tick.word != Word::Dismiss;
+    if (!Detail::Open(next.state))
+    {
+        if (arises)
+            Detail::Arise(out, tick.current, now, holdMs);
+        return out;
+    }
+    bool const same = Detail::Same(next, tick.current);
+    if (next.state == WishState::Going)
+    {
+        if (tick.word == Word::Dismiss || tick.acted || !same)
+        {
+            Detail::Finish(next, now);
+            if (arises && !same)
+                Detail::Arise(out, tick.current, now, holdMs);
+        }
+        return out;
+    }
+    if (tick.word == Word::Dismiss)
+    {
+        Detail::Finish(next, now);
+        return out;
+    }
+    if (!same)
+    {
+        Detail::Enter(next, WishState::Lapsed, now);
+        if (arises)
+            Detail::Arise(out, tick.current, now, holdMs);
+        return out;
+    }
+    next.urgency = tick.current.urgency;
+    Heard& heard = Detail::HeardOf(next);
+    WishClass const cls = ClassOf(next.kind);
+    bool const blocking = cls == WishClass::OwnNeed && next.urgency >= URGENCY_BLOCKING;
+    if (tick.word == Word::Go)
+    {
+        Detail::Enter(next, WishState::Going, now);
+        return out;
+    }
+    if (tick.word == Word::Hold && !(blocking && heard.blockingHeld))
+    {
+        heard.holding = true;
+        heard.heldAt = now;
+        heard.heard = std::max(heard.heard, next.urgency);
+        heard.blockingHeld = heard.blockingHeld || blocking;
+        Detail::Enter(next, WishState::Held, now);
+        return out;
+    }
+    if (next.state == WishState::Held)
+    {
+        if (next.urgency > heard.heard)
+        {
+            Detail::Say(out, now);
+            return out;
+        }
+        if (heard.holding && now - heard.heldAt < holdMs)
+            return out;
+        heard.holding = false;
+        if (blocking)
+            Detail::Enter(next, WishState::Going, now);
+        else
+            Detail::Say(out, now);
+        return out;
+    }
+    if (cls == WishClass::GroupChoice)
+    {
+        if (now - next.since >= holdMs)
+            Detail::Enter(next, WishState::Lapsed, now);
+        return out;
+    }
+    if (now - next.since >= graceMs)
+        Detail::Enter(next, WishState::Going, now);
+    return out;
+}
+
+// The goal model lets an own need pass the company gate once its wish is going (as a pressing need passes a questing
+// group)
+inline bool Passes(Wish const& wish)
+{
+    return ClassOf(wish.kind) == WishClass::OwnNeed && wish.state == WishState::Going;
+}
+
+// A leave whose wish is going is the member's leave (GroupLeave wish)
+inline bool Leaves(Wish const& wish)
+{
+    return ClassOf(wish.kind) == WishClass::Leaving && wish.state == WishState::Going;
 }
 }  // namespace CompanyRules
 

@@ -10,6 +10,7 @@
 // dungeon never replaced; the bot seats; the master, the command level and the lead; bot-only rosters move nothing.
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <iostream>
 #include <optional>
@@ -770,6 +771,328 @@ void CompanySetRules()
     Check(!CompanySet(PlanOption::Outside) && !CompanySet(PlanOption::Count) && inside == 3,
           "company set: everything else is outside, " + std::to_string(inside) + " of 256 values inside");
 }
+
+// Groups-2 GR15 (GR.9, plan 3.5): the wish a plan gives, its class, the voice, the clocks' bounds and the record's
+// fixed transitions
+void WishTable()
+{
+    auto const of = [](Want top, uint8_t urgency = 0, bool stays = true, bool apart = false, bool voice = true)
+    {
+        WishInput input;
+        input.top = top;
+        input.urgency = urgency;
+        input.stays = stays;
+        input.levelApart = apart;
+        input.voice = voice;
+        input.free.share = true;
+        input.free.shareQuest = 33;
+        input.free.nextPlace = true;
+        input.free.nextNode = 44;
+        return WishOf(input);
+    };
+    WishNow const errand = of(Want::Errand, 3, false);
+    Check(errand.kind == WishKind::Errand && errand.urgency == 3 && of(Want::ClassQuest).kind == WishKind::ClassQuest &&
+              of(Want::Hearth, 2).kind == WishKind::Hearth,
+          "wish of: an own need ranking first is the member's own, with its urgency, before a leave");
+    Check(of(Want::Offer, 0, false).kind == WishKind::Offer && of(Want::Other, 0, false).kind == WishKind::StayNo &&
+              of(Want::Purpose).kind == WishKind::Activity &&
+              of(Want::None, 0, true, true).kind == WishKind::Activity && of(Want::Offer, 2).urgency == 0,
+          "wish of: a leave from an offer first, then the stay rule's no, then another purpose or the level gap");
+    WishNow const share = of(Want::Other);
+    WishInput nextOnly;
+    nextOnly.voice = true;
+    nextOnly.free.nextPlace = true;
+    nextOnly.free.nextNode = 44;
+    nextOnly.free.farMove = true;
+    nextOnly.free.farZone = 12;
+    WishInput farOnly = nextOnly;
+    farOnly.free.nextPlace = false;
+    WishInput serviceOnly;
+    serviceOnly.voice = true;
+    serviceOnly.free.serviceStop = true;
+    Check(share.kind == WishKind::Share && share.target == 33 && WishOf(nextOnly).kind == WishKind::NextPlace &&
+              WishOf(nextOnly).target == 44 && WishOf(farOnly).kind == WishKind::FarMove &&
+              WishOf(farOnly).target == 12 && WishOf(serviceOnly).kind == WishKind::ServiceStop,
+          "wish of: the voice's group choice from the free plan: a share, the next place, the far move, the service");
+    Check(of(Want::Other, 0, true, false, false).kind == WishKind::None && WishOf(WishInput{}).kind == WishKind::None,
+          "wish of: a member that is not the voice has no group's choice; nothing outside, no wish");
+    std::size_t classed = 0;
+    for (size_t kind = 1; kind < static_cast<size_t>(WishKind::Count); ++kind)
+        classed += ClassOf(static_cast<WishKind>(kind)) != WishClass::None &&
+                   std::string(WishKindWord(static_cast<WishKind>(kind))) != "none";
+    Check(classed + 1 == static_cast<size_t>(WishKind::Count) && ClassOf(WishKind::None) == WishClass::None &&
+              ClassOf(WishKind::Share) == WishClass::GroupChoice && ClassOf(WishKind::StayNo) == WishClass::Leaving,
+          "wish kinds: every kind has a class and a word");
+
+    Check(Voice({{9, 2.0f}, {4, 5.0f}, {7, 5.0f}}) == 4 && Voice({{9, 1.0f}}) == 9 && Voice({}) == 0 &&
+              Voice({{0, 9.0f}, {3, 0.5f}}) == 3,
+          "voice: the member whose share gains most says the group's choice, ties by the lower guid");
+
+    Clocks const low = Bounded({1, 1});
+    Clocks const high = Bounded({100000, 100000});
+    Clocks const under = Bounded({120, 30});
+    Check(low.graceSeconds == GRACE_SECONDS_MIN && low.holdSeconds == HOLD_SECONDS_MIN &&
+              high.graceSeconds == GRACE_SECONDS_MAX && high.holdSeconds == HOLD_SECONDS_MAX &&
+              under.holdSeconds == 120 && Bounded({}).graceSeconds == 60 && Bounded({}).holdSeconds == 600,
+          "clocks: bounded, the hold at least the grace; a minute and ten minutes by default");
+
+    Clocks const clocks{10, 30};
+    WishNow const need{WishKind::Errand, 0, 2};
+    auto const at = [](uint32_t now, WishNow current, Word word = Word::None, bool acted = false)
+    { return Tick{now, word, current, acted}; };
+    Stepped const said = Step(Wish{}, at(0, need), clocks);
+    Stepped const waits = Step(said.wish, at(9999, need), clocks);
+    Stepped const goes = Step(waits.wish, at(10000, need), clocks);
+    Check(said.say && said.wish.state == WishState::Said && !waits.say && waits.wish.state == WishState::Said &&
+              goes.wish.state == WishState::Going && Passes(goes.wish) && !Passes(said.wish) && !Leaves(goes.wish),
+          "step: an own need is said, waits the grace, then goes; going it passes the gate");
+    Stepped const held = Step(said.wish, at(5000, need, Word::Hold), clocks);
+    Stepped const stillHeld = Step(held.wish, at(34999, need), clocks);
+    Stepped const again = Step(stillHeld.wish, at(35000, need), clocks);
+    Check(held.wish.state == WishState::Held && !held.say && stillHeld.wish.state == WishState::Held &&
+              again.wish.state == WishState::Said && again.say,
+          "step: a hold keeps it until the hold has passed, then it is said again");
+    Stepped const rose = Step(held.wish, at(6000, {WishKind::Errand, 0, 3}), clocks);
+    Stepped const blockHeld = Step(rose.wish, at(7000, {WishKind::Errand, 0, 3}, Word::Hold), clocks);
+    Stepped const blockGoes = Step(blockHeld.wish, at(37000, {WishKind::Errand, 0, 3}), clocks);
+    Check(rose.say && rose.wish.state == WishState::Said && blockHeld.wish.state == WishState::Held &&
+              blockGoes.wish.state == WishState::Going && !blockGoes.say,
+          "step: a rise of urgency says it again; a blocking need held once goes when the hold has passed");
+    WishNow const suggest{WishKind::Share, 33, 0};
+    Stepped const offered = Step(Wish{}, at(0, suggest), clocks);
+    Stepped const unanswered = Step(offered.wish, at(29999, suggest), clocks);
+    Stepped const lapses = Step(unanswered.wish, at(30000, suggest), clocks);
+    Stepped const goNow = Step(offered.wish, at(100, suggest, Word::Go), clocks);
+    Check(
+        offered.say && unanswered.wish.state == WishState::Said && lapses.wish.state == WishState::Lapsed &&
+            goNow.wish.state == WishState::Going && !Passes(goNow.wish),
+        "step: a group's choice waits for the person's word, goes at once on wish_go, lapses unanswered after a hold");
+    WishNow const leave{WishKind::StayNo, 0, 0};
+    Stepped const leaveSaid = Step(Wish{}, at(0, leave), clocks);
+    Stepped const leaving = Step(leaveSaid.wish, at(10000, leave), clocks);
+    Stepped const gone = Step(said.wish, at(100, {}), clocks);
+    Stepped const dismissed = Step(said.wish, at(100, need, Word::Dismiss), clocks);
+    Stepped const back = Step(goes.wish, at(20000, need, Word::None, true), clocks);
+    Check(Leaves(leaving.wish) && !Leaves(leaveSaid.wish) && gone.wish.state == WishState::Lapsed && !gone.say &&
+              dismissed.wish.state == WishState::Done && back.wish.state == WishState::Done,
+          "step: a leave going is the leave; a wish whose reason is gone lapses silently; dismissed or acted, done");
+}
+
+// GR15: the property search's verdict over one step function: the first broken invariant (empty: none) and how often
+// each transition happened
+struct WishRun
+{
+    std::string broken;
+    uint32_t says = 0, quiet = 0, holds = 0, resaid = 0, rose = 0, graceGoes = 0, wordGoes = 0, blockingGoes = 0;
+    uint32_t acted = 0, dismissed = 0, lapsed = 0, unanswered = 0, steps = 0;
+};
+
+using StepFn = Stepped (*)(Wish const&, Tick const&, Clocks const&);
+
+// Generated sequences of plans, words and time against the invariants, with an oracle of its own: a group's choice
+// never starts without wish_go; every wish leaves each state within its bound (said: the grace, a group's choice a
+// hold; held: the hold; going: at its act's end, its reason's end or a dismissal); a kind said again within a hold of
+// its last say or hold only at a higher urgency than the person heard; an own need or a leave goes only after it was
+// said (the grace passed or wish_go); a blocking own need sits held at most one hold (one step's overshoot)
+WishRun SearchWishes(StepFn step, uint64_t seed, uint32_t sequences)
+{
+    constexpr size_t KINDS = static_cast<size_t>(WishKind::Count);
+    WishNow const pool[] = {{WishKind::Errand, 0, 1},     {WishKind::ClassQuest, 0, 1}, {WishKind::Hearth, 0, 2},
+                            {WishKind::StayNo, 0, 0},     {WishKind::Offer, 0, 0},      {WishKind::Share, 31, 0},
+                            {WishKind::Share, 32, 0},     {WishKind::NextPlace, 7, 0},  {WishKind::FarMove, 12, 0},
+                            {WishKind::ServiceStop, 0, 0}};
+    constexpr uint32_t POOL = sizeof(pool) / sizeof(pool[0]);
+    WishRun run;
+    Rng rng{seed};
+    for (uint32_t sequence = 0; sequence < sequences && run.broken.empty(); ++sequence)
+    {
+        uint32_t const graces[] = {5, 10, 60};
+        uint32_t const holds[] = {10, 30, 600};
+        Clocks const clocks = Bounded({graces[rng.Next(3)], holds[rng.Next(3)]});
+        uint32_t const grace = clocks.graceSeconds * 1000;
+        uint32_t const hold = clocks.holdSeconds * 1000;
+        struct Memory
+        {
+            bool said = false;
+            uint32_t saidAt = 0;
+            uint8_t heard = 0;
+            bool holding = false;
+            uint32_t heldAt = 0;
+            bool blockingHeld = false;
+            uint32_t blockingHeldMs = 0;
+        };
+        std::array<Memory, KINDS> memory{};
+        Wish wish;
+        WishNow current = pool[rng.Next(POOL)];
+        uint32_t now = 1000;
+        uint32_t dtMax = 0;
+        for (uint32_t i = 0; i < 80 && run.broken.empty(); ++i)
+        {
+            uint32_t const roll = rng.Next(100);
+            uint32_t const dt = roll < 50 ? rng.Next(2000) : (roll < 90 ? rng.Next(grace + 1) : rng.Next(2 * hold));
+            now += dt;
+            dtMax = std::max(dtMax, dt);
+            uint32_t const change = rng.Next(100);
+            if (change < 8)
+                current = {};
+            else if (change < 20)
+                current = pool[rng.Next(POOL)];
+            if (current.kind != WishKind::None && ClassOf(current.kind) == WishClass::OwnNeed && rng.Next(4) == 0)
+                current.urgency = static_cast<uint8_t>(std::clamp<int>(current.urgency + (rng.Next(2) ? 1 : -1), 1, 3));
+            uint32_t const pick = rng.Next(100);
+            Word const word =
+                pick < 12 ? Word::Hold : (pick < 18 ? Word::Go : (pick < 20 ? Word::Dismiss : Word::None));
+            bool const acted = wish.state == WishState::Going && rng.Next(100) < 25;
+            Tick const tick{now, word, current, acted};
+            Wish const before = wish;
+            Stepped const out = step(before, tick, clocks);
+            Wish const& after = out.wish;
+            ++run.steps;
+            WishClass const cls = ClassOf(after.kind);
+            size_t const kind = static_cast<size_t>(after.kind);
+            Memory& mind = memory[kind < KINDS ? kind : 0];
+            bool const sameBefore = before.kind == after.kind && before.target == after.target;
+            bool const reasonHeld = current.kind == before.kind && current.target == before.target;
+            bool const entered = !sameBefore || before.state != after.state;
+            bool const blocking = cls == WishClass::OwnNeed && after.urgency >= URGENCY_BLOCKING;
+            auto const fail = [&run, sequence, i](std::string const& what)
+            { run.broken = what + " (sequence " + std::to_string(sequence) + ", step " + std::to_string(i) + ")"; };
+            // Before the step: a blocking own need's time in held
+            size_t const beforeKind = static_cast<size_t>(before.kind);
+            if (before.state == WishState::Held && beforeKind < KINDS && ClassOf(before.kind) == WishClass::OwnNeed &&
+                before.urgency >= URGENCY_BLOCKING)
+                memory[beforeKind].blockingHeldMs += dt;
+            // Done (every exit of a going wish, a dismissal): the episode ends and its holds with it
+            bool const ended = (before.state == WishState::Going && !(sameBefore && after.state == WishState::Going)) ||
+                               (after.state == WishState::Done && sameBefore && before.state != WishState::Done);
+            if (ended && beforeKind < KINDS)
+                memory[beforeKind] =
+                    Memory{memory[beforeKind].said, memory[beforeKind].saidAt, memory[beforeKind].heard};
+            // A say: only into said, and within a hold of the kind's last say or hold only at a higher urgency
+            if (out.say)
+            {
+                ++run.says;
+                if (after.state != WishState::Said)
+                    fail("a say outside said");
+                uint32_t const quietFrom = mind.holding ? std::max(mind.saidAt, mind.heldAt) : mind.saidAt;
+                bool const early = mind.said && now - quietFrom < hold;
+                if (early && after.urgency <= mind.heard)
+                    fail("a held or said wish said again early");
+                if (early)
+                    ++run.rose;
+                mind.said = true;
+                mind.saidAt = now;
+                mind.heard = after.urgency;
+                mind.holding = false;
+            }
+            else if (after.state == WishState::Said && entered)
+                ++run.quiet;
+            if (before.state == WishState::Held && after.state == WishState::Said && sameBefore && out.say)
+                ++run.resaid;
+            // A hold the rules take: wish_hold on a said or held wish, but a blocking need's second
+            if (word == Word::Hold && after.state == WishState::Held && sameBefore &&
+                (before.state == WishState::Said || before.state == WishState::Held) &&
+                !(blocking && mind.blockingHeld))
+            {
+                ++run.holds;
+                mind.holding = true;
+                mind.heldAt = now;
+                mind.heard = std::max(mind.heard, after.urgency);
+                mind.blockingHeld = mind.blockingHeld || blocking;
+            }
+            // Going: a group's choice only on wish_go; an own need or a leave only once said
+            bool const startsGoing =
+                after.state == WishState::Going && !(sameBefore && before.state == WishState::Going);
+            if (startsGoing)
+            {
+                if (cls == WishClass::GroupChoice && word != Word::Go)
+                    fail("a group's choice starts without the person's word");
+                if (cls != WishClass::GroupChoice && !(mind.said && (word == Word::Go || now - mind.saidAt >= grace)))
+                    fail("an own need or a leave goes unsaid or before the grace");
+                if (word == Word::Go)
+                    ++run.wordGoes;
+                else if (before.state == WishState::Held)
+                    ++run.blockingGoes;
+                else
+                    ++run.graceGoes;
+            }
+            // Every state's exit within its bound
+            if (after.state == WishState::Said && cls != WishClass::GroupChoice && now - after.since >= grace)
+                fail("a said wish past its grace (no exit)");
+            if (after.state == WishState::Said && cls == WishClass::GroupChoice && now - after.since >= hold)
+                fail("an unanswered group's choice past its hold (no exit)");
+            if (after.state == WishState::Held && !(mind.holding && now - mind.heldAt < hold))
+                fail("a held wish past its hold (no exit)");
+            if (before.state == WishState::Going && (acted || word == Word::Dismiss || !reasonHeld) && sameBefore &&
+                after.state == WishState::Going)
+                fail("a going wish past its act's end (no exit)");
+            if (mind.blockingHeldMs > hold + dtMax)
+                fail("a blocking own need held beyond one hold");
+            if (before.state != WishState::Done && after.state == WishState::Done && sameBefore)
+                ++(word == Word::Dismiss ? run.dismissed : run.acted);
+            if (after.state == WishState::Lapsed && sameBefore && before.state != WishState::Lapsed)
+                ++(reasonHeld ? run.unanswered : run.lapsed);
+            wish = after;
+        }
+    }
+    return run;
+}
+
+// The search's mutants: each breaks one invariant the search must find
+Stepped GroupStarts(Wish const& wish, Tick const& tick, Clocks const& clocks)
+{
+    Stepped out = Step(wish, tick, clocks);
+    if (out.wish.state == WishState::Said && ClassOf(out.wish.kind) == WishClass::GroupChoice &&
+        tick.now - out.wish.since >= Bounded(clocks).graceSeconds * 1000)
+        out.wish.state = WishState::Going;
+    return out;
+}
+
+Stepped SaysEarly(Wish const& wish, Tick const& tick, Clocks const& clocks)
+{
+    Stepped out = Step(wish, tick, clocks);
+    if (wish.state == WishState::Held && out.wish.state == WishState::Held && tick.word == Word::None)
+    {
+        out.wish.state = WishState::Said;
+        out.wish.since = tick.now;
+        out.say = true;
+    }
+    return out;
+}
+
+Stepped NeverEnds(Wish const& wish, Tick const& tick, Clocks const& clocks)
+{
+    Stepped out = Step(wish, tick, clocks);
+    if (wish.state == WishState::Held && out.wish.kind == wish.kind && out.wish.state != WishState::Held)
+        out = {wish, false};
+    return out;
+}
+
+void WishSearch()
+{
+    constexpr uint64_t SEED = 0xC0FFEE1520261222ull;
+    constexpr uint32_t SEQUENCES = 4000;
+    WishRun const run = SearchWishes(&Step, SEED, SEQUENCES);
+    Check(run.broken.empty(), "wish search: no counterexample over " + std::to_string(run.steps) + " steps" +
+                                  (run.broken.empty() ? "" : ": " + run.broken));
+    std::cout << "info: wish search " << run.steps << " steps: says " << run.says << " (rose " << run.rose
+              << "), quiet " << run.quiet << ", holds " << run.holds << ", said again " << run.resaid << ", goes "
+              << run.graceGoes << " by grace " << run.wordGoes << " by word " << run.blockingGoes
+              << " after a blocking hold, done " << run.acted << " acted " << run.dismissed << " dismissed, lapsed "
+              << run.lapsed << " unanswered " << run.unanswered << "\n";
+    Check(run.says && run.rose && run.quiet && run.holds && run.resaid && run.graceGoes && run.wordGoes &&
+              run.blockingGoes && run.acted && run.dismissed && run.lapsed && run.unanswered,
+          "wish search: every transition happened in the generated sequences");
+    WishRun const starts = SearchWishes(&GroupStarts, SEED, SEQUENCES);
+    WishRun const early = SearchWishes(&SaysEarly, SEED, SEQUENCES);
+    WishRun const stuck = SearchWishes(&NeverEnds, SEED, SEQUENCES);
+    Check(starts.broken.find("without the person's word") != std::string::npos,
+          "wish search finds the mutant whose group's choice starts after the grace: " + starts.broken);
+    Check(early.broken.find("said again early") != std::string::npos,
+          "wish search finds the mutant that says a held wish again early: " + early.broken);
+    Check(stuck.broken.find("no exit") != std::string::npos,
+          "wish search finds the mutant whose held wish has no exit: " + stuck.broken);
+}
 }  // namespace
 
 int main()
@@ -785,6 +1108,8 @@ int main()
     WiringTable();
     AfterRules();
     CompanySetRules();
+    WishTable();
+    WishSearch();
     std::cout << "company-rules: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

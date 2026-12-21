@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <initializer_list>
 #include <limits>
 #include <string>
@@ -3534,8 +3535,9 @@ inline void QuestingMember(std::vector<Check>& checks)
 }
 
 // Groups-2 GR14 (GR.7, plan 3.4): a company member starts nothing outside its company set (LeftToCompany): a grind
-// and an errand below pressing are dropped with reason company and named in one skipped:company row; a blocking repair
-// passes as for a questing member; its share (the near route) is no outside option; a questing member is unchanged
+// and an errand below pressing are dropped with reason company and named in one skipped:company row; GR15: a blocking
+// repair too (it is the member's wish until going: CompanyWishes); its share (the near route) is no outside option; a
+// questing member is unchanged
 inline void CompanyMember(std::vector<Check>& checks)
 {
     constexpr float RUN = 7.0f;
@@ -3584,7 +3586,8 @@ inline void CompanyMember(std::vector<Check>& checks)
     Ranked const wornRanked = Rank(company(worn), live);
     bool const repairs = std::any_of(wornRanked.options.begin(), wornRanked.options.end(), [](Option const& option)
                                      { return option.kind == GoalKind::Errand && option.reason == "repair"; });
-    Add(checks, "company member: a blocking repair passes as for a questing member", repairs, Summary(wornRanked));
+    Add(checks, "company member: a blocking repair is outside until its wish goes (GR15)",
+        !repairs && dropped(wornRanked, GoalKind::Errand, COMPANY_REASON), Summary(wornRanked));
     std::vector<GoalLog::Row> const rows = GoalLog::Rows(member);
     bool const row = std::any_of(rows.begin(), rows.end(), [](GoalLog::Row const& entry)
                                  { return entry.choice == "skipped:company" && entry.reason == COMPANY_REASON; });
@@ -3605,6 +3608,159 @@ inline void CompanyMember(std::vector<Check>& checks)
     farRoute.reason = std::string(ROUTE_FAR_REASON) + "_zone";
     Add(checks, "company member: its share is the company set, a far route is outside",
         CompanyRules::CompanySet(CompanyOptionOf(share)) && !CompanyRules::CompanySet(CompanyOptionOf(farRoute)), "");
+}
+
+// Groups-2 GR15 (GR.9, plan 3.3): the hash of CompanyWishes' lone and questing ranks at 473773755 (GR14a), before the
+// wishes: a lone bot's and a questing member's plans hash the same after them
+constexpr std::uint64_t WISHES_UNCHANGED_HASH = 0x3e88e113007421d5ull;
+
+// Groups-2 GR15 (GR.9, plan 3.3, 3.5): a company member's first-ranked outside option is published as its wish when
+// it ranks before every kept option (Ranked::wish), by what it is (WantOf); an own need whose wish is going passes the
+// company gate (Situation::wishGoing); a lone bot's and a questing member's ranks are those of before (hash)
+inline void CompanyWishes(std::vector<Check>& checks)
+{
+    constexpr float RUN = 7.0f;
+    std::uint64_t hash = 14695981039346656037ull;
+    auto const mix = [&hash](std::uint64_t value)
+    {
+        for (int i = 0; i < 8; ++i)
+            hash = (hash ^ ((value >> (8 * i)) & 0xFF)) * 1099511628211ull;
+    };
+    auto const text = [&mix](std::string const& word)
+    {
+        mix(word.size());
+        for (char const c : word)
+            mix(static_cast<unsigned char>(c));
+    };
+    auto const real = [&mix](float value) { mix(static_cast<std::uint64_t>(std::llround(value * 1000.0))); };
+    std::size_t ranks = 0;
+    for (bool const routed : {false, true})
+        for (std::uint8_t const level : {std::uint8_t{10}, std::uint8_t{20}})
+            for (std::uint32_t const money : {0u, 300u, FLUSH})
+                for (std::uint16_t const free : {std::uint16_t{8}, std::uint16_t{0}})
+                    for (bool const worn : {false, true})
+                        for (bool const questing : {false, true})
+                        {
+                            Snapshot bot = Bot(level, money);
+                            bot.bagFree = free;
+                            if (worn)
+                            {
+                                bot.durabilityPercent = 5;
+                                bot.lowestDurabilityPercent = 0;
+                                bot.brokenItems = 1;
+                                bot.repairCheapest = 40;
+                            }
+                            if (questing)
+                            {
+                                bot.purpose = true;
+                                bot.purposeKind = PURPOSE_KIND_QUESTING;
+                                bot.purposeState = PURPOSE_READY;
+                            }
+                            Situation situation = Base(level);
+                            FillErrandInputs(situation, {{77, 60.0f, false}, {78, 400.0f, true}}, {}, RUN, 4);
+                            situation.spots = {Spot(11, 75.0f, 10.0f)};
+                            RoutePlan const nearRoute = NearRoute(bot, situation, 1500.0f, 200.0f, 20.0f);
+                            if (routed)
+                                situation.route = &nearRoute;
+                            Ranked const ranked = Rank(bot, situation);
+                            ++ranks;
+                            mix(ranked.ok);
+                            mix(ranked.considered);
+                            for (Option const& option : ranked.options)
+                            {
+                                mix(static_cast<std::uint64_t>(option.kind));
+                                mix(option.target);
+                                mix(static_cast<std::uint64_t>(option.targetType));
+                                text(option.reason);
+                                real(option.value);
+                                real(option.valuePerMinute);
+                                mix(static_cast<std::uint64_t>(option.level));
+                            }
+                            for (Dropped const& entry : ranked.dropped)
+                            {
+                                mix(static_cast<std::uint64_t>(entry.kind));
+                                mix(entry.target);
+                                text(entry.reason);
+                            }
+                        }
+    char hex[32];
+    std::snprintf(hex, sizeof(hex), "%016llx", static_cast<unsigned long long>(hash));
+    Add(checks, "company wishes: a lone bot's and a questing member's ranks are those of before (hash)",
+        hash == WISHES_UNCHANGED_HASH && ranks == 96, std::string(hex) + " over " + std::to_string(ranks) + " ranks");
+
+    auto const company = [](Snapshot bot)
+    {
+        bot.purpose = true;
+        bot.purposeKind = PURPOSE_KIND_COMPANY;
+        bot.purposeState = PURPOSE_READY;
+        return bot;
+    };
+    Situation live = Base();
+    FillErrandInputs(live, {{77, 60.0f, false}, {78, 400.0f, true}}, {}, RUN, 4);
+    live.spots = {Spot(11, 75.0f, 10.0f)};
+    Snapshot const sound = Bot(10, FLUSH);
+    Ranked const alone = Rank(sound, live);
+    Ranked const member = Rank(company(sound), live);
+    bool const grindFirst = !alone.options.empty() && alone.options.front().kind == GoalKind::Grind;
+    Add(checks, "company wishes: the first-ranked outside option (a grind) is the member's wish, wanted as other",
+        grindFirst && member.wish && member.wish->kind == GoalKind::Grind &&
+            WantOf(*member.wish) == CompanyRules::Want::Other,
+        Summary(alone) + " | wish " + (member.wish ? KindWord(member.wish->kind) : "none"));
+
+    Situation routed = live;
+    RoutePlan const nearRoute = NearRoute(sound, routed, 1500.0f, 200.0f, 20.0f);
+    routed.route = &nearRoute;
+    Ranked const shared = Rank(company(sound), routed);
+    bool const shareFirst =
+        !shared.options.empty() && CompanyRules::CompanySet(CompanyOptionOf(shared.options.front()));
+    Add(checks, "company wishes: an outside option behind the share is no wish", shareFirst && !shared.wish,
+        Summary(shared));
+
+    Snapshot worn = Bot(10, FLUSH);
+    worn.durabilityPercent = 5;
+    worn.lowestDurabilityPercent = 0;
+    worn.brokenItems = 1;
+    worn.repairCheapest = 40;
+    Ranked const wished = Rank(company(worn), live);
+    bool const repairWish = wished.wish && wished.wish->kind == GoalKind::Errand && wished.wish->reason == "repair" &&
+                            wished.wish->level == NeedLevel::Blocking &&
+                            WantOf(*wished.wish) == CompanyRules::Want::Errand;
+    Situation going = live;
+    going.wishGoing.kind = GoalKind::Errand;
+    going.wishGoing.reason = "repair";
+    Ranked const goes = Rank(company(worn), going);
+    bool const repairs = std::any_of(goes.options.begin(), goes.options.end(), [](Option const& option)
+                                     { return option.kind == GoalKind::Errand && option.reason == "repair"; });
+    Situation otherGoing = live;
+    otherGoing.wishGoing.kind = GoalKind::Errand;
+    otherGoing.wishGoing.reason = "bags_full";
+    Ranked const other = Rank(company(worn), otherGoing);
+    bool const otherRepairs = std::any_of(other.options.begin(), other.options.end(), [](Option const& option)
+                                          { return option.kind == GoalKind::Errand && option.reason == "repair"; });
+    Add(checks, "company wishes: a blocking repair is the wish; going, it passes the gate; another need's going not",
+        repairWish && repairs && !otherRepairs,
+        (wished.wish ? wished.wish->reason : std::string("none")) + " | " + Summary(goes));
+
+    auto const want = [](GoalKind kind, std::string reason = "", TargetType type = TargetType::Default)
+    {
+        Option option;
+        option.kind = kind;
+        option.reason = std::move(reason);
+        option.targetType = type;
+        return WantOf(option);
+    };
+    using CompanyRules::Want;
+    bool const table =
+        want(GoalKind::Errand, "repair") == Want::Errand && want(GoalKind::BuyBag) == Want::Errand &&
+        want(GoalKind::Errand, BOUND_HEARTH_REASON) == Want::Errand && want(GoalKind::Hearth, "home") == Want::Hearth &&
+        want(GoalKind::Quest, ClassQuests::REASON_WORD) == Want::ClassQuest &&
+        want(GoalKind::Join, "offer") == Want::Offer && want(GoalKind::Dungeon) == Want::Purpose &&
+        want(GoalKind::EliteQuest) == Want::Purpose && want(GoalKind::Grind) == Want::Other &&
+        want(GoalKind::Gather) == Want::Other && want(GoalKind::Fish) == Want::Other &&
+        want(GoalKind::MoveZone) == Want::Other && want(GoalKind::TravelElsewhere) == Want::Other &&
+        want(GoalKind::Quest, ROUTE_FAR_REASON, TargetType::Route) == Want::Other &&
+        want(GoalKind::Quest, ROUTE_REASON, TargetType::Route) == Want::None && want(GoalKind::SickWait) == Want::None;
+    Add(checks, "company wishes: an outside option by what it is (WantOf)", table, "");
 }
 
 // NR14 (NR.14): riding, class training or a hunter's pet that upkeep's need rules make due and the gold pays is an
@@ -5074,6 +5230,7 @@ inline std::vector<Check> SyntheticChecks()
     QuestingOnly(checks);
     QuestingMember(checks);
     CompanyMember(checks);
+    CompanyWishes(checks);
     return checks;
 }
 
