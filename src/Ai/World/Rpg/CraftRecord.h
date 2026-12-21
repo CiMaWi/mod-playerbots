@@ -22,7 +22,8 @@ struct Recipe;
 // (CraftVisit.cpp) writes it at a visit's end and its queue reads it before it offers a craft again.
 namespace BankMail
 {
-// The state a craft's failed-attempt record compares: the skill, the inputs held and the free slots. recipe: the
+// The state a craft's failed-attempt record compares: the skill, the inputs held and the free slots (bags_full only;
+// the visit's end sets bagsFull). recipe: the
 // recipe's index row, null for a processing cast of source (or a spell the index lacks). Bag reads: the bot's own map
 // thread inside its AI update, or the world thread between the map updates
 CraftRules::FailedCraft CraftStateOf(Player* bot, uint32 spell, uint32 source, Recipes::Recipe const* recipe);

@@ -15,11 +15,11 @@ class PlayerbotAI;
 
 namespace Upkeep
 {
-// Whether the bot gets the free handout of this kind (UpkeepRules.h: only when it does not keep its possessions; every
+// Whether the bot gets the free handout of this kind (UpkeepRules.h: only when the bot is not persistent; every
 // kind is honest since WU40, the kind names the handout at its site)
 bool Granted(Player* bot, UpkeepKind kind);
-// The same with BotKind::KeepsPossessions(bot) already known, for a site that hands out several kinds
-bool Granted(Player* bot, UpkeepKind kind, bool keepsPossessions);
+// The same with BotKind::IsPersistentBot(bot) already known, for a site that hands out several kinds
+bool Granted(Player* bot, UpkeepKind kind, bool persistentBot);
 // The kind's honesty row (Honesty<word>) for a handout that ran
 void Note(Player* bot, UpkeepKind kind, char const* source, uint32 id = 0, int64 amount = 0);
 // The food cheat (Playerbots.BotCheats "food"): eating and drinking without an item, for every bot granted Food
@@ -30,9 +30,9 @@ uint32 EquippedAmmoId(Player const* bot);
 
 // Runs the handouts of one kind when the bot is granted it and writes the kind's row once
 template <typename... Handouts>
-bool HandOut(Player* bot, UpkeepKind kind, bool keepsPossessions, char const* source, Handouts&&... handouts)
+bool HandOut(Player* bot, UpkeepKind kind, bool persistentBot, char const* source, Handouts&&... handouts)
 {
-    if (!Granted(bot, kind, keepsPossessions))
+    if (!Granted(bot, kind, persistentBot))
         return false;
 
     (handouts(), ...);

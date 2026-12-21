@@ -88,8 +88,7 @@ public:
     template <class T>
     Value<T>* ById(ValueHandle const& handle)
     {
-        bool shadowed = false;
-        ValueSlot* const slot = SlotOf(handle, shadowed);
+        ValueSlot* const slot = SlotOf(handle);
         if (!slot)
             return nullptr;
 
@@ -99,11 +98,7 @@ public:
             slot->type = &valueSlotType<T>;
         }
 
-        Value<T>* const typed = static_cast<Value<T>*>(slot->typed);
-        if (shadowed && typed != dynamic_cast<Value<T>*>(slot->value))
-            NoteHandleDiffers(handle, "cast", typed, dynamic_cast<Value<T>*>(slot->value));
-
-        return typed;
+        return static_cast<Value<T>*>(slot->typed);
     }
 
     std::set<std::string> GetValues();
@@ -149,11 +144,8 @@ protected:
 
 private:
     // Counts the read; the handle's slot with its created value, or nullptr when the name has none (an unknown name:
-    // read by name at every read, which leaves its null entry in `created` as before). `shadowed`: under the test
-    // constraint value_shadow a slot read was compared with the read by name (a difference writes its line)
-    ValueSlot* SlotOf(ValueHandle const& handle, bool& shadowed);
-    // value_shadow: `[Route] <bot> [ValueShadow] handle differs: <name> <where> handle <..> name <..>`
-    void NoteHandleDiffers(ValueHandle const& handle, char const* where, void const* kept, void const* byName);
+    // read by name at every read, which leaves its null entry in `created` as before)
+    ValueSlot* SlotOf(ValueHandle const& handle);
 
     uint32 _pendingChatCommands = 0;
     // Logic cost LG15 (reserved by LG12a): the slots of the handles' indexes, grown at a handle's first read here

@@ -19,6 +19,7 @@
 #include "CraftRules.h"
 #include "Define.h"
 #include "ObjectGuid.h"
+#include "UnspentRules.h"
 #include "VisitState.h"
 
 class PlayerbotAI;
@@ -157,8 +158,9 @@ struct AuctionVisitData
                                 // its last lot is asked
     uint32 posted{0};
     uint32 held{0};
-    uint32 refused{0};   // listings the core did not take (a refused purchase writes a `refused` row, AH19)
-    uint32 deposits{0};  // copper the listings cost
+    uint32 heldInBags{0};  // of them the lots that stay in the bags (not the ones marked to the bank): PW12's record
+    uint32 refused{0};     // listings the core did not take (a refused purchase writes a `refused` row, AH19)
+    uint32 deposits{0};    // copper the listings cost
     // The buy step (WA4b)
     bool buying{false};
     std::vector<uint32> only;  // the GM command's entries (a test's filter of lines and gear); empty = every one
@@ -245,6 +247,9 @@ struct BotBankMail
     // Planner PN9: the crafts whose last visit made nothing for the station's or the core's own answer, each with the
     // state it ended at; the craft queue skips them until that state changes (CraftVisit.cpp, QueuedCraft)
     std::vector<CraftRules::FailedCraft> failedCrafts;
+    // Planner PW12: the mail and auction visits that ended with their worth unspent, each with the state it ended at;
+    // that worth counts toward no errand offer until the state changes (UnspentRules.h; NewRpgErrandStart.cpp)
+    UnspentRecord unspent;
     // Profession coverage WPC18: the entries of greens the bot bought at auction to disenchant for its skill path,
     // oldest first; item use gives them to the disenchant outlet, never to a vendor, the auction or a slot, and a
     // disenchant visit that takes every held unit of one drops it (CraftVisit.cpp NoteDisenchant). In memory only

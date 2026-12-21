@@ -31,6 +31,7 @@
 #include "Battleground.h"
 #include "BotEvents.h"
 #include "BotStepRows.h"
+#include "EquipPushRecord.h"
 #include "BotRpgState.h"
 #include "BotTactics.h"
 #include "BotTacticsInternal.h"
@@ -2097,6 +2098,9 @@ void PlayerbotAI::HandleBotOutgoingPacket(WorldPacket const& packet)
                 visit.bidError = error;
             return;
         }
+        case SMSG_ITEM_PUSH_RESULT:
+            NoteItemPush(this, packet);  // PW18: a wearable push noted for the upgrade check; the trigger reads it too
+            [[fallthrough]];
         default:
             botOutgoingPacketHandlers.AddPacket(packet);
     }

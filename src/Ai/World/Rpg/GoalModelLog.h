@@ -140,7 +140,9 @@ inline std::vector<Row> VariationRows(Goals::Ranked const& ranked, Goals::Option
 // value only): `near` with its minutes, `far` with the move's counted trip, the content's minutes and the bot's taste
 // for the zone. Rows only for the route options the ranking holds. QT5a (QT.46, a reading only): `near` also gives the
 // best far place's worth per minute without the zone's factors (`far_plain`, 0 without far routes) and the race bias
-// of the zone the bot stands in (`stand_bias`), its zone that zone; a night check reads stays that cost much by them
+// of the zone the bot stands in (`stand_bias`), its zone that zone; a night check reads stays that cost much by them.
+// Planner-4 PW5: `far` also gives the move's zone_factor (MoveFactor) and its zone draws' part (draw); a ranking that
+// shows the near option and a far place with worth but no far option gives one more row (AddFarDropRow)
 struct OptionRow
 {
     char const* word{""};
@@ -149,9 +151,71 @@ struct OptionRow
     std::uint32_t zone{0};  // far: the move's zone; near: the zone the bot stands in (0 without far routes)
 };
 
-inline std::vector<OptionRow> RouteOptionRows(Goals::Ranked const& ranked, Goals::RoutePlan const& route)
+// Planner-4 PW5: why a ranking that shows the near option and a far place with worth (far_plain > 0) shows no far
+// option. `far_drop`: Goals::BestFarRoute kept no candidate; value the far candidates, figures those it left out,
+// counted in its order (no_node: no first node; no_worth: no worth with the zone's factors; destination: a zone the bot
+// may not move to, FarTaste::FarDestination), then the best plain candidate's zone_factor and draw; ref its zone.
+// `far_lost`: it kept one the ranking lacks; value the move's worth a minute (the zone's factors in), figures its
+// zone_factor, draw and drop (1: Add dropped it as its questing group's, qgroup; 2: dropped for another reason; 0:
+// ranked below the RANK_KEEP options kept); ref its zone. The draw is the zone draws' part of the zone factor, so
+// zone_factor / draw is the unseen zone's and the race biases' part
+constexpr char const* FAR_DROP_WORD = "far_drop";
+constexpr char const* FAR_LOST_WORD = "far_lost";
+constexpr float DROP_RANKED_BELOW = 0.0f;
+constexpr float DROP_QUESTING_GROUP = 1.0f;
+constexpr float DROP_OTHER = 2.0f;
+
+inline void AddFarDropRow(std::vector<OptionRow>& rows, Goals::Ranked const& ranked, Goals::RoutePlan const& route,
+                          std::uint8_t race, std::uint32_t level)
+{
+    Goals::RoutePlan const* plainBest = nullptr;
+    std::uint32_t noNode = 0;
+    std::uint32_t noWorth = 0;
+    std::uint32_t destination = 0;
+    for (Goals::RoutePlan const& candidate : route.farRoutes)
+    {
+        if (!plainBest || candidate.move.plainPerMinute > plainBest->move.plainPerMinute)
+            plainBest = &candidate;
+        if (candidate.orders.empty() || !candidate.orders.front().node)
+            ++noNode;
+        else if (candidate.move.perMinute <= 0.0f)
+            ++noWorth;
+        else if (!FarTaste::FarDestination(candidate.move.zone, race, level))
+            ++destination;
+    }
+    if (!plainBest || !(plainBest->move.plainPerMinute > 0.0f))
+        return;
+    Goals::RoutePlan const* const kept = Goals::BestFarRoute(route, race, level);
+    if (!kept)
+    {
+        rows.push_back({FAR_DROP_WORD,
+                        static_cast<float>(route.farRoutes.size()),
+                        {{"no_node", static_cast<float>(noNode)},
+                         {"no_worth", static_cast<float>(noWorth)},
+                         {"destination", static_cast<float>(destination)},
+                         {"zone_factor", Safe(plainBest->move.zoneFactor)},
+                         {"draw", Safe(plainBest->move.draw)}},
+                        plainBest->move.zone});
+        return;
+    }
+    std::uint32_t const node = kept->orders.front().node;
+    auto const dropped = std::find_if(ranked.dropped.begin(), ranked.dropped.end(), [node](Goals::Dropped const& drop)
+                                      { return drop.kind == Goals::GoalKind::Quest && drop.target == node; });
+    float drop = DROP_RANKED_BELOW;
+    if (dropped != ranked.dropped.end())
+        drop = dropped->reason == Goals::QUESTING_GROUP_REASON ? DROP_QUESTING_GROUP : DROP_OTHER;
+    rows.push_back({FAR_LOST_WORD,
+                    Safe(kept->move.perMinute),
+                    {{"zone_factor", Safe(kept->move.zoneFactor)}, {"draw", Safe(kept->move.draw)}, {"drop", drop}},
+                    kept->move.zone});
+}
+
+inline std::vector<OptionRow> RouteOptionRows(Goals::Ranked const& ranked, Goals::RoutePlan const& route,
+                                              std::uint8_t race, std::uint32_t level)
 {
     std::vector<OptionRow> rows;
+    bool nearShown = false;
+    bool farShown = false;
     for (Goals::Option const& option : ranked.options)
     {
         if (option.targetType != Goals::TargetType::Route)
@@ -172,6 +236,7 @@ inline std::vector<OptionRow> RouteOptionRows(Goals::Ranked const& ranked, Goals
                              {"far_plain", Safe(plain)},
                              {"stand_bias", stand ? Safe(stand->standBias) : 1.0f}},
                             stand ? stand->standZone : 0});
+            nearShown = true;
             continue;
         }
         for (Goals::RoutePlan const& candidate : route.farRoutes)
@@ -181,11 +246,16 @@ inline std::vector<OptionRow> RouteOptionRows(Goals::Ranked const& ranked, Goals
                                 Safe(option.valuePerMinute),
                                 {{"trip_min", Safe(candidate.move.countedTrip)},
                                  {"content_min", Safe(candidate.move.contentMinutes)},
-                                 {"taste", Safe(candidate.move.taste)}},
+                                 {"taste", Safe(candidate.move.taste)},
+                                 {"zone_factor", Safe(candidate.move.zoneFactor)},
+                                 {"draw", Safe(candidate.move.draw)}},
                                 candidate.move.zone});
+                farShown = true;
                 break;
             }
     }
+    if (nearShown && !farShown)
+        AddFarDropRow(rows, ranked, route, race, level);
     return rows;
 }
 }  // namespace Planner::GoalLog

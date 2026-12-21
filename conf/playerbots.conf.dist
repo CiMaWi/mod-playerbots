@@ -1323,11 +1323,6 @@ Playerbots.ResetBotLevel.ExcludeNames =
 # GEAR
 #
 
-# Randombots automatically receive upgraded equipment on levelup. Only bots that keep no possessions: a persistent
-# bot that no player at a game client leads gets its gear from the world.
-# Default: 1 (enabled)
-Playerbots.AutoUpgradeEquip = 1
-
 # Enable/disable which (if any) randombots preserve their current equipment and spec during login
 # and periodic randomization (i.e., persistence).
 # Default: 1 (enabled)
@@ -2628,24 +2623,9 @@ Playerbots.RandomBotQuestItems = "5175,5176,5177,5178,6948,11000,12382,13704,163
 # SPELLS
 #
 
-# Randombots not governed by the class-quest rules (not persistent, or with a master at a game client) complete
-# their class quests at levelup: each quest and its chain are rewarded and its reward spell learned, with no XP, gold
-# or items.
-# Governed bots are not touched by this option: they do their doable class quests and complete the others
-# Default: 1 (enabled)
-Playerbots.AutoLearnQuestSpells = 1
-
-# Randombots automatically learn trainable spells on levelup
-# Default: 1 (enabled)
-Playerbots.AutoLearnTrainerSpells = 1
-
 # Randombots automatically spend talent points on levelup
 # Default: 1 (enabled)
 Playerbots.AutoPickTalents = 1
-
-# Player-controlled bots (altbots and selfbots) automatically spend free talent points on levelup.
-# Default: 0 (disabled)
-Playerbots.AutoPickTalentsForPlayerControlledBots = 0
 
 # Spells every randombot will learn automatically and every altbot will learn with maintenance
 # Default: 54197 (Cold Weather Flying)

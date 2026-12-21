@@ -17,6 +17,7 @@
 #include <string_view>
 
 #include "AwarenessRules.h"
+#include "BotKindRules.h"
 #include "ProfessionConfig.h"
 #include "ShareSlot.h"
 #include "UpkeepRules.h"
@@ -40,14 +41,37 @@ void Check(bool condition, std::string const& what)
 
 static_assert(Upkeep::KIND_RULES.size() == static_cast<size_t>(UpkeepKind::Profession) + 1, "a rule per kind");
 
-// Every persistent bot pays its own way (needs-and-errands NE.2): a handout only for a bot that keeps no possessions
-// (a master's bot, a bot that is not persistent), never for a bot that keeps them, whatever its guid
+// Every persistent bot pays its own way (needs-and-errands NE.2, planner PW.3): a handout only for a bot that is not
+// persistent (arena role, ArenaOnly lab, non-random: test tooling), whoever leads it, never for a persistent bot
 void CheckPredicate()
 {
-    static_assert(Upkeep::Granted(false), "a bot that keeps no possessions gets a handout");
+    static_assert(Upkeep::Granted(false), "a bot that is not persistent gets a handout");
     static_assert(!Upkeep::Granted(true), "a persistent bot gets no handout");
-    Check(Upkeep::Granted(false), "a master's bot or a non-keeper gets a handout");
+    Check(Upkeep::Granted(false), "a non-persistent bot gets a handout");
     Check(!Upkeep::Granted(true), "a persistent bot gets no handout");
+
+    using BotKindRules::MasterKind;
+    MasterKind const masters[] = {MasterKind::None, MasterKind::Bot, MasterKind::RealPlayer, MasterKind::SelfBot};
+    bool persistentNever = true;
+    bool otherAlways = true;
+    bool oldRuleGranted = false;
+    for (bool livingWorld : {false, true})
+        for (bool randomBot : {false, true})
+            for (MasterKind master : masters)
+            {
+                bool const persistent = BotKindRules::IsPersistentBot(livingWorld, randomBot);
+                bool const granted = Upkeep::Granted(persistent);
+                if (persistent)
+                    persistentNever = persistentNever && !granted;
+                else
+                    otherAlways = otherAlways && granted;
+                // The old rule read who leads the bot: a persistent bot a game client leads was granted
+                if (persistent && Upkeep::Granted(BotKindRules::KeepsPossessions(persistent, master)))
+                    oldRuleGranted = true;
+            }
+    Check(persistentNever, "a persistent bot gets no handout whoever leads it (none, bot, player, selfbot)");
+    Check(otherAlways, "a bot that is not persistent gets a handout whoever leads it");
+    Check(oldRuleGranted, "the old rule granted a persistent bot a client leads: the new rule differs");
 }
 
 // The guid mix of ShareSlot.h (world PvP's start-cost share; its only test)

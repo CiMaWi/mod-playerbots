@@ -44,6 +44,55 @@ void Trace(Player* bot, std::string_view choice, std::string_view reason, float 
 }
 }  // namespace
 
+// Planner-4 PW3: any quest of the log whose open explore objective's trigger holds the bot gets the client's message
+// once, whatever order the bot is on. The quest EngageTrigger works keeps its own Send/Hold/Tried accounting. A script
+// that swallows the message leaves the flag unset: one try per trigger and hold, not one per tick. O(25), no search
+void NewRpgDoQuestAction::CreditTriggersHere(NewRpgInfo::DoQuest& data)
+{
+    if (bot->IsInCombat())
+        return;
+    std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
+    if (!index)
+        return;
+    uint8 const team = static_cast<uint8>(bot->GetTeamId());
+    bool const working = data.work == static_cast<uint8>(Planner::QuestExec::Work::Explore);
+    std::uint32_t looked = 0;
+    for (auto const& [questId, progress] : bot->getQuestStatusMap())
+    {
+        if (++looked > Planner::QuestExec::CREDIT_QUESTS_MAX)
+            break;
+        if (progress.Explored || (working && questId == data.questId))
+            continue;
+        Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
+        if (!quest || !quest->HasSpecialFlag(QUEST_SPECIAL_FLAGS_EXPLORATION_OR_EVENT))
+            continue;
+        Planner::QuestRecord const* record = index->Find(questId);
+        if (!record)
+            continue;
+        for (std::uint32_t i = 0; i < Planner::QuestExec::ObjectiveCount(*record); ++i)
+        {
+            Planner::QuestObjective const& objective = Planner::QuestExec::ObjectiveAt(*record, i);
+            if (Planner::QuestExec::WorkOf(objective, team) != Planner::QuestExec::Work::Explore)
+                continue;
+            AreaTrigger const* trigger = sObjectMgr->GetAreaTrigger(objective.target);
+            if (!trigger || !Planner::QuestExec::CreditsTrigger(false, bot->GetMapId() == trigger->map,
+                                                                bot->IsInAreaTriggerRadius(trigger), false))
+                continue;
+            if (data.creditTrigger == objective.target && data.creditAt &&
+                GetMSTimeDiffToNow(data.creditAt) < QUEST_TRIGGER_HOLD_MS)
+                continue;
+            data.creditTrigger = objective.target;
+            data.creditAt = getMSTime();
+            WorldPacket packet(CMSG_AREATRIGGER, 4);
+            packet << objective.target;
+            bot->GetSession()->HandleAreaTriggerOpcode(packet);
+            Trace(bot, "explore_used", "trigger", bot->GetExactDist(trigger->x, trigger->y, trigger->z), questId,
+                  {{"trigger", static_cast<float>(objective.target)}});
+            break;
+        }
+    }
+}
+
 bool NewRpgDoQuestAction::EngageTrigger(NewRpgInfo::DoQuest& data, WorldPosition const& centre)
 {
     using Planner::QuestExec::ExploreAct;

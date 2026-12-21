@@ -48,7 +48,9 @@ struct BotView  // what the bot's map thread reads for one request
     bool alive{true};
     std::uint8_t lostControl{0};  // LostControl bits of the states the bot is under
     bool inFight{false};
-    bool inFlight{false};  // on a flight path (a taxi): a use would stop it
+    bool mealSeated{false};   // sits on a meal that runs (the rule adds: out of combat)
+    float criticalPct{0.0f};  // the health below which a heal passes a meal (Playerbots.CriticalHealth)
+    bool inFlight{false};     // on a flight path (a taxi): a use would stop it
     bool inArena{false};
     bool shapeshifted{false};
     bool outdoors{true};
@@ -67,6 +69,7 @@ struct TargetView  // the request's target, as found on the bot's map
     bool friendly{false};
     bool hostile{false};
     bool healthFull{false};
+    float healthPct{100.0f};
     bool powerFull{false};
     bool inSight{true};          // the engine's line-of-sight answer, taken once for the request
     float yards{0.0f};           // from the bot; for a spot, to the spot
@@ -79,7 +82,14 @@ struct TargetView  // the request's target, as found on the bot's map
 };
 
 // The game's ids the rules read (SharedDefines.h, SpellInfo.h): this header includes no game header
-constexpr std::uint16_t RULE_EFFECT_HEAL = 10;      // SPELL_EFFECT_HEAL
+constexpr std::uint16_t RULE_EFFECT_HEAL = 10;       // SPELL_EFFECT_HEAL
+constexpr std::uint8_t RULE_AURA_PERIODIC_HEAL = 8;  // SPELL_AURA_PERIODIC_HEAL
+constexpr std::uint8_t RULE_SPECIFIC_FOOD = 19;      // SpellSpecificType, as ItemUseKinds.h
+constexpr std::uint8_t RULE_SPECIFIC_DRINK = 20;
+constexpr std::uint8_t RULE_SPECIFIC_FOOD_AND_DRINK = 21;
+// The food and drink spell categories (UseItemAction's isFood/isDrink)
+constexpr std::uint32_t RULE_CATEGORY_FOOD = 11;
+constexpr std::uint32_t RULE_CATEGORY_DRINK = 59;
 constexpr std::uint16_t RULE_EFFECT_ENERGIZE = 30;  // SPELL_EFFECT_ENERGIZE
 constexpr std::uint8_t RULE_TARGET_UNIT_PET = 5;    // TARGET_UNIT_PET: Spell::CheckItems skips its effects
 constexpr std::uint8_t RULE_CLASS_CONSUMABLE = 0;   // ITEM_CLASS_CONSUMABLE
@@ -240,9 +250,32 @@ constexpr bool Full(Record const& record, TargetView const& target)
     }
     return full;
 }
+
+// A meal: a food, a drink or a well-fed buff (ItemUseKinds.h's food test), or an item of the food or drink category
+// whose spell only triggers its meal auras (Conjured Mana Strudel 43523: spell 58648 is no food to the game's
+// SpellSpecific, the rest eats and drinks it by its category)
+constexpr bool IsMeal(Record const& record)
+{
+    return record.spellSpecific == RULE_SPECIFIC_FOOD || record.spellSpecific == RULE_SPECIFIC_DRINK ||
+           record.spellSpecific == RULE_SPECIFIC_FOOD_AND_DRINK || record.exclude == Exclude::Food ||
+           record.exclude == Exclude::Drink || record.exclude == Exclude::WellFed ||
+           record.category == RULE_CATEGORY_FOOD || record.category == RULE_CATEGORY_DRINK;
+}
+
+// A heal, at once or over time (Upkeep::CastKeepsMeal's test of a spell)
+constexpr bool Heals(Record const& record)
+{
+    for (std::size_t i = 0; i < record.effectCount && i < record.effects.size(); ++i)
+    {
+        EffectFact const& effect = record.effects[i];
+        if (!effect.triggered && (effect.effect == RULE_EFFECT_HEAL || effect.aura == RULE_AURA_PERIODIC_HEAL))
+            return true;
+    }
+    return false;
+}
 }  // namespace Detail
 
-// Causes 1 to 24 in their order (INTERFACE.md 1.4): the first that holds, Cause::None when none does. Pure
+// Causes 1 to 25 in their order (INTERFACE.md 1.4): the first that holds, Cause::None when none does. Pure
 inline Cause CheapCheck(Record const& record, Request const& request, BotView const& bot, TargetView const& target)
 {
     Needs const& needs = record.needs;
@@ -287,6 +320,11 @@ inline Cause CheapCheck(Record const& record, Request const& request, BotView co
         return Cause::Place;
     if (needs.notShapeshifted && bot.shapeshifted)
         return Cause::Form;
+    // PW.10: a meal that runs keeps its seat; the engine stands any use's caster. Meals and a heal below the critical
+    // health pass
+    if (bot.mealSeated && !bot.inFight && !Detail::IsMeal(record) &&
+        !(Detail::Heals(record) && target.healthPct < bot.criticalPct))
+        return Cause::Seated;
     // target fit
     if (!Detail::KindFits(record.shape, request.target.kind) || !target.found)
         return Cause::NoTarget;

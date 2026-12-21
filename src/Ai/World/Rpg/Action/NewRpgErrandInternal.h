@@ -68,8 +68,9 @@ bool StartErrand(PlayerbotAI* botAI, ErrandOrder const& order);
 // NR3 (NR.4): the planner's sick_hearth errand (GoalModel AddSickHearthErrand), on the bot's map thread: a sick bot
 // handed over by recover with no errand in reach casts its hearthstone, in a rest the planner ends at the bind; its
 // errand at the inn is the next plan's. False when the stone cannot be cast (not ready, a fight, the air, a group, an
-// instance) or the bot is not handed over
-bool StartSickHearth(PlayerbotAI* botAI, char const* word);
+// instance) or the bot is not handed over. `bound` (planner-4 PW1): the bound_hearth errand of a bot at the no-option
+// bound, which needs no sickness and passes the group gate
+bool StartSickHearth(PlayerbotAI* botAI, char const* word, bool bound = false);
 // What the bind entry is asked (planning 3.19 (3.3)): an order of the planner (its innkeeper named) or the bridge
 // (none named: the entry picks)
 struct BindOrder

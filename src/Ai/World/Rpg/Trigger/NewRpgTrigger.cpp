@@ -13,6 +13,7 @@
 #include "CraftVisit.h"
 #include "GoalModel.h"
 #include "GroupPurposeMgr.h"
+#include "InventorySlots.h"
 #include "ItemWorthRules.h"
 #include "NewRpgInternal.h"
 #include "NewRpgTriggers.h"
@@ -208,8 +209,9 @@ bool InventoryPressureTrigger::IsActive()
 
     // Mail or a bank errand worth a trip of its own (WB8b: the same check, no trigger of its own; as full bags, it
     // does not end questing)
-    bool const mailWaits =
-        BankMail::ErrandWaits(botAI->bankMail, bot->GetLevel()) && WorldTravel::ErrandMayStart(botAI);
+    bool const mailWaits = BankMail::ErrandWaits(botAI->bankMail, bot->GetLevel(),
+                                                 [this] { return WorldTravel::FreeGeneralSlots(bot); }) &&
+                           WorldTravel::ErrandMayStart(botAI);
     if (WorldTravel::LevelRose(measure.BankMailSpoken, UpkeepNeeds::WantedOnlyLevel(mailWaits)))
     {
         if (probe)

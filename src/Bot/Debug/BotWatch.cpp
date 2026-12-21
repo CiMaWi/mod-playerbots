@@ -555,6 +555,14 @@ std::string PlayerName(uint32 counter)
     return name;
 }
 
+// The area of that id; empty: not known
+std::string AreaNameOf(uint32 areaId)
+{
+    AreaTableEntry const* const area = areaId ? sAreaTableStore.LookupEntry(areaId) : nullptr;
+    char const* const name = area ? area->area_name[LOCALE_enUS] : nullptr;
+    return name ? name : "";
+}
+
 // The area the bot is in; empty: not known
 std::string PlaceName(Player* bot)
 {
@@ -666,8 +674,19 @@ WatchWords::Names NamesOf(WatchWords::Row const& row, Player* bot)
             }
             break;
         case Kind::QuestField:
-            if (Quest const* const stop = sObjectMgr->GetQuestTemplate(row.Id("quest")))
+            // The kept order rows (NewRpgInternal::MarkOrderKept) carry their quest as the ref
+            if (Quest const* const stop = sObjectMgr->GetQuestTemplate(row.Id("quest") ? row.Id("quest") : row.ref))
                 names.quest = stop->GetTitle();
+            break;
+        case Kind::Trip:
+            // A trip's start row names its first stop (PW10): the area, the creature there, the quest handed in
+            if (row.choice == "start")
+            {
+                names.place = AreaNameOf(row.Id("area"));
+                names.who = CreatureName(row.Id("entry"));
+                if (Quest const* const handIn = sObjectMgr->GetQuestTemplate(row.Id("quest")))
+                    names.quest = handIn->GetTitle();
+            }
             break;
         case Kind::QuestUse:
             names.item = row.choice == "item" ? ItemName(row.Id("item")) : SpellName(row.Id("spell"));

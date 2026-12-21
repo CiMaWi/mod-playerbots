@@ -62,14 +62,15 @@ constexpr char const* STOP_TIMED_OUT = GatherStopWords::TIMED_OUT;
 // The bot walked toward the stop Gather::WALK_STALL_MS without moving (a fight or another pause does not count): the
 // stop resolves and the status ends stuck, so the planner picks again (a trip it holds can't be dropped otherwise)
 constexpr char const* STOP_UNREACHED = GatherStopWords::UNREACHED;
-// The loot pipeline's reach for a node: its height check (LootObject::IsLootPossible) and the close approach here
+// The close approach to a node here; the loot pipeline's height check is Gather::HeightRefuses (IsLootPossible)
 constexpr float NODE_REACH = INTERACTION_DISTANCE - 2.0f;
 
 // Why a stop at a live node timed out (WPC8, its trace row's reason), the first that holds of what the bot read at the
-// write-off: its skill below the node's; no tool for the cast; the node open to another looter; the node more than
-// NODE_REACH above or below it, or out of that reach; an autorepeat spell running (it stops the loot pipeline's
-// open); its own harvest cast went at the spawn and the node stands; the loot pipeline aimed elsewhere; mounted;
-// refused by the loot pipeline for another reason; none of these, and no cast
+// write-off: its skill below the node's; no tool for the cast; the node open to another looter; the node within
+// ground reach but beyond reach above or below it (Gather::HeightRefuses, planner-4 PW17), or out of NODE_REACH; an
+// autorepeat spell running (it stops the loot pipeline's open); its own harvest cast went at the spawn and the node
+// stands; the loot pipeline aimed elsewhere; mounted; refused by the loot pipeline for another reason; none of these,
+// and no cast
 namespace TimedOutWords
 {
 constexpr char const* SKILL_LOW = "skill_low";
@@ -125,7 +126,8 @@ std::string_view TimedOutCause(Player* bot, GameObject* go, LootObject& lootObj,
         return NO_TOOL;
     if (go->getLootState() != GO_READY)
         return IN_USE;
-    if (std::abs(go->GetPositionZ() - bot->GetPositionZ()) > NODE_REACH)
+    if (Gather::HeightRefuses(bot->GetExactDist2d(go), go->GetPositionZ() - bot->GetPositionZ(), INTERACTION_DISTANCE,
+                              false))
         return HEIGHT;
     if (bot->GetDistance(go) > NODE_REACH)
         return OUT_OF_REACH;

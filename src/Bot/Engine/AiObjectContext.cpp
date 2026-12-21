@@ -19,7 +19,6 @@
 #include "WarriorAiObjectContext.h"
 #include "Log.h"
 #include "PlayerbotAI.h"
-#include "StepKeptValue.h"
 #include <mutex>
 #include <unordered_map>
 
@@ -151,7 +150,7 @@ uint32 HandleIndexOf(std::string const& name)
 
 ValueHandle::ValueHandle(char const* name) : name(name), index(HandleIndexOf(this->name)) {}
 
-ValueSlot* AiObjectContext::SlotOf(ValueHandle const& handle, bool& shadowed)
+ValueSlot* AiObjectContext::SlotOf(ValueHandle const& handle)
 {
     ++BotStepRows::tally.valueReads;
     if (handle.index < valueById.size())
@@ -160,17 +159,6 @@ ValueSlot* AiObjectContext::SlotOf(ValueHandle const& handle, bool& shadowed)
         if (slot.value)
         {
             ++BotStepRows::tally.valueHandleHits;
-            if (StepStamp::Shadowed(botAI))
-            {
-                // the read by name, without its side effects: the entry the slot was filled from
-                auto const it = valueContexts.created.find(handle.name);
-                UntypedValue* const byName = it != valueContexts.created.end() ? it->second : nullptr;
-                if (byName != slot.value)
-                    NoteHandleDiffers(handle, "object", slot.value, byName);
-
-                shadowed = true;
-            }
-
             return &slot;
         }
     }
@@ -189,14 +177,6 @@ ValueSlot* AiObjectContext::SlotOf(ValueHandle const& handle, bool& shadowed)
     slot.type = nullptr;
     slot.typed = nullptr;
     return &slot;
-}
-
-void AiObjectContext::NoteHandleDiffers(ValueHandle const& handle, char const* where, void const* kept,
-                                        void const* byName)
-{
-    Player* bot = botAI ? botAI->GetBot() : nullptr;
-    LOG_INFO("playerbots", "[Route] {} [ValueShadow] handle differs: {} {} handle {} name {}",
-             bot ? bot->GetName() : "?", handle.name, where, kept, byName);
 }
 
 std::set<std::string> AiObjectContext::GetValues() { return valueContexts.GetCreated(); }

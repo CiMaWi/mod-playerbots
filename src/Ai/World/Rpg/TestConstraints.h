@@ -186,10 +186,15 @@ constexpr Set EARNHOUR = Set{1} << 61;
 // <bot> tactics=<name>+<name> on`) and the set's strategies are in its engines; off: the mask is empty and the
 // strategies leave, those of a base scope stay in an engine of that context (bit 62)
 constexpr Set TACTICS = Set{1} << 62;
-// logic cost LG6 (LG.10): the bot's step-kept values (StepKeptValue.h) compute at every read and the bot uses that
-// fresh result; a read the keep would have answered writes `[ValueShadow] <value> differs` when the kept result is
-// another (bit 63, the last: 58 to 62 are taken on the main line)
-constexpr Set VALUESHADOW = Set{1} << 63;
+// planner-4 PW1b: the no-option bound's count and its fallback's clocks at seconds (PlannerService NoOptionBoundOf,
+// FallbackAskMsOf, FallbackStatusMsOf): the bound is SHORT_BOUND_ANSWERS unstarted answers, a fallback status asks
+// every SHORT_BOUND_ASK_MS and lasts SHORT_BOUND_FALLBACK_MS, so a case sees the stone home within a minute (bit 63,
+// the last: freed at planner-4's landing PWL1 by removing logic cost's value_shadow, whose compare had shown 0
+// differences)
+constexpr Set SHORTBOUND = Set{1} << 63;
+constexpr std::uint8_t SHORT_BOUND_ANSWERS = 2;
+constexpr std::uint32_t SHORT_BOUND_ASK_MS = 5 * 1000;
+constexpr std::uint32_t SHORT_BOUND_FALLBACK_MS = 10 * 1000;
 constexpr std::uint32_t SLOW_PLAN_MS = 40 * 1000;
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
@@ -328,9 +333,9 @@ constexpr Row ROWS[] = {
      "apply"},
     {"tactics", Kind::Other, TACTICS,
      "applied: the mask is the order's set (tactics=<name>+<name>), its strategies in the engines; off: empty mask"},
-    {"value_shadow", Kind::Other, VALUESHADOW,
-     "step-kept values (StepKeptValue.h, logic cost LG6): computed at every read, a kept result that differs writes "
-     "its [ValueShadow] line; nothing to apply"},
+    {"shortbound", Kind::Other, SHORTBOUND,
+     "no-option bound (PlannerService): 2 unstarted answers, a fallback asks every 5 s and lasts 10 s; nothing to "
+     "apply"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -607,9 +612,9 @@ inline bool ReadsOffer(Set set, std::uint32_t botCrew, std::uint32_t offerCrew)
 }
 // earnhour, read where the money hook feeds the income record (EarnFeed::OnMoney; nothing to apply or undo)
 inline bool ClosesEarnHour(Set set) { return (set & EARNHOUR) != 0; }
-// value_shadow, read by the step-kept values (StepKeptValue.h): they compute at every read and compare (nothing to
-// apply)
-inline bool ValueShadow(Set set) { return (set & VALUESHADOW) != 0; }
+// shortbound, read where the planner counts the no-option bound and times a fallback status (PlannerService.cpp;
+// nothing to apply or undo)
+inline bool BoundShortened(Set set) { return (set & SHORTBOUND) != 0; }
 // asplayer, read by the follow rules (LegReadableAI, FillFollowers): the bot is followed as a player (nothing to
 // apply)
 inline bool FollowedAsPlayer(Set set) { return (set & ASPLAYER) != 0; }

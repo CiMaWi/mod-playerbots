@@ -983,6 +983,111 @@ void CheckLootLeftForRoom()
           "a game object with nothing stored and nothing left keeps its time backoff");
 }
 
+// Planner PW16: a loot response weighs each item against the live bag, which cannot see the stores it queued; the rule
+// counts them (FitsAfterQueued). The model is StoreLootAction's loop: an item fits, or pays a destroy that frees one
+// slot, or is left; a store takes its slots only later (liveFree does not move when one is queued)
+struct RoomItem
+{
+    std::uint32_t NewSlots = 1;
+    bool Pays = true;  // loot worth beats the lowest-worth victim, so a destroy is allowed
+};
+
+struct RoomResult
+{
+    unsigned Stored = 0;
+    unsigned Left = 0;
+    unsigned Destroyed = 0;
+    unsigned Refused = 0;  // stores the core would refuse: what the live rule queues beyond the real free slots
+};
+
+RoomResult RunRoomLoop(std::uint32_t free, std::vector<RoomItem> const& items)
+{
+    RoomResult out;
+    std::uint32_t reserved = 0;
+    std::uint32_t const realFree = free;
+    // CanStoreNewItem: the live bag takes an item that stacks, or one that finds a free slot
+    auto const liveStores = [&](RoomItem const& item) { return item.NewSlots == 0 || free > 0; };
+    for (RoomItem const& item : items)
+    {
+        bool fits = liveStores(item) && LootInteraction::FitsAfterQueued(free, reserved, item.NewSlots);
+        if (!fits && item.Pays)
+        {
+            ++free;
+            ++out.Destroyed;
+            fits = liveStores(item) && LootInteraction::FitsAfterQueued(free, reserved, item.NewSlots);
+        }
+        if (!fits)
+        {
+            ++out.Left;
+            continue;
+        }
+        reserved += item.NewSlots;
+        ++out.Stored;
+    }
+    // Every slot a store took beyond the free ones plus the destroyed is a store the core refuses
+    std::uint32_t const real = realFree + out.Destroyed;
+    out.Refused = reserved > real ? reserved - real : 0;
+    return out;
+}
+
+// A chest the adapter's bot requested and whose window is open, ready for the response
+LootAdapter OpenedChest()
+{
+    LootAdapter chest;
+    chest.Moving = false;
+    chest.Mounted = false;
+    LootInteraction::Execute(chest);
+    chest.Window = chest.State.Guid;
+    chest.State.Open(chest.Window, chest.Now);
+    return chest;
+}
+
+void CheckLootRoom()
+{
+    // (a) full bags, three items that each pay a destroy: each fits only after its own destroy, all three stored
+    RoomResult const a = RunRoomLoop(0, {{1, true}, {1, true}, {1, true}});
+    Check(a.Stored == 3 && a.Destroyed == 3 && a.Left == 0 && a.Refused == 0,
+          "full bags: three items that pay each destroy one victim and all three are stored, none refused");
+    LootAdapter all = OpenedChest();
+    all.Response(0, a.Stored, true, a.Left > 0);
+    Check(all.Removes == 1 && !all.Left.Left, "a chest emptied in one visit is removed");
+
+    // (b) full bags, only the first item pays: one stored, two left, the response leaves the chest for room
+    RoomResult const b = RunRoomLoop(0, {{1, true}, {1, false}, {1, false}});
+    Check(b.Stored == 1 && b.Left == 2 && b.Destroyed == 1 && b.Refused == 0,
+          "full bags: the item that pays is stored and the two that do not are left, no store is refused");
+    LootAdapter leave = OpenedChest();
+    leave.Response(0, b.Stored, true, b.Left > 0);
+    Check(leave.Left.Left && !leave.Removes && !leave.Deferred && leave.LeftGuid == leave.Window,
+          "a chest with items left for room is left, not removed");
+    Check(leave.Left.Blocks(0) && !leave.Left.Blocks(1),
+          "its free slots after the queued store are 0, so it comes back when one rises");
+
+    // (c) two free slots, three items that take a slot: two fit unaided, the third needs a destroy or is left
+    RoomResult const c = RunRoomLoop(2, {{1, true}, {1, true}, {1, true}});
+    Check(c.Stored == 3 && c.Destroyed == 1 && c.Refused == 0, "two free slots: the third item pays one destroy");
+    RoomResult const c2 = RunRoomLoop(2, {{1, false}, {1, false}, {1, false}});
+    Check(c2.Stored == 2 && c2.Left == 1 && c2.Destroyed == 0 && c2.Refused == 0,
+          "two free slots, nothing pays: two stored, the third left, no destroy");
+
+    // (d) a stack merge takes no slot: it fits at no free slots, reserved or not
+    Check(LootInteraction::FitsAfterQueued(0, 0, 0) && LootInteraction::FitsAfterQueued(0, 3, 0),
+          "an item that stacks always fits");
+    RoomResult const d = RunRoomLoop(0, {{0, false}, {0, false}});
+    Check(d.Stored == 2 && d.Destroyed == 0 && d.Left == 0,
+          "two stacking items at full bags are stored with no destroy");
+
+    // (e) PW15's crate: one destroy freed one slot and the first store is queued; the second item must not see it free
+    Check(!LootInteraction::FitsAfterQueued(1, 1, 1), "a slot an earlier queued store will take is not free again");
+    Check(LootInteraction::FitsAfterQueued(1, 0, 1) && LootInteraction::FitsAfterQueued(2, 1, 1),
+          "a free slot with nothing queued, and a second free slot behind one queued store, are free");
+    Check(LootInteraction::FitsAfterQueued(0, 0, 1),
+          "nothing reserved: the live bag check stands (a free slot in a special bag the general count misses)");
+    RoomResult const e = RunRoomLoop(0, {{1, true}, {0, false}, {1, false}, {1, false}});
+    Check(e.Stored == 2 && e.Left == 2 && e.Destroyed == 1 && e.Refused == 0,
+          "PW15's crate shape: the first store and the stack take the one freed slot, the rest are left, not refused");
+}
+
 // Planner PN40: the window a response answered stays open its hold, one window after another
 void CheckLootHold()
 {
@@ -1952,6 +2057,7 @@ int main()
     CheckMountPolicy();
     CheckLootScheduler();
     CheckLootLeftForRoom();
+    CheckLootRoom();
     CheckLootHold();
     CheckProgressScheduler();
     CheckSuccessorAndPartialPaths();

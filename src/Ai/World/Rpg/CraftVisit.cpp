@@ -615,7 +615,9 @@ bool WriteCraftEnd(PlayerbotAI* botAI, Player* bot, VisitState const& state, Vis
     {
         std::shared_ptr<Recipes::RecipeIndex const> const index = Planner::CurrentRecipeIndex();
         Recipes::Recipe const* recipe = index && !visit.source ? RecipeOf(*index, visit.spell) : nullptr;
-        CraftRules::Remember(botAI->bankMail.failedCrafts, CraftStateOf(bot, visit.spell, visit.source, recipe));
+        CraftRules::FailedCraft attempt = CraftStateOf(bot, visit.spell, visit.source, recipe);
+        attempt.bagsFull = end == VisitEnd::BagsFull;
+        CraftRules::Remember(botAI->bankMail.failedCrafts, std::move(attempt));
     }
     EventLog::Emit(bot, EventLog::EventType::CraftVisit, how,
                    WorldLogFormat::PackVisitCounts(visit.made, visit.refused), freeAfter);

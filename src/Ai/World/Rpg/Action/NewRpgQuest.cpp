@@ -539,6 +539,9 @@ bool NewRpgDoQuestAction::Execute(Event /*event*/)
         }
     }
 
+    if (auto* working = std::get_if<NewRpgInfo::DoQuest>(&info.data))
+        CreditTriggersHere(*working);
+
     bool giver = false;
     {
         PerfMonitorScope const row(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "quest exec giver")

@@ -33,9 +33,10 @@
 
 namespace
 {
-constexpr float ENDER_AWAY_NEAR_YARDS = 60.0f;   // the enders the bot's look could have shown: those this near it
-constexpr float ENDER_AWAY_SPAWN_YARDS = 30.0f;  // a living ender within this of its spawn point stands there
-constexpr uint32 ENDER_AWAY_MARGIN_S = 3;        // the hold ends this long after the respawn time
+constexpr float ENDER_AWAY_NEAR_YARDS = 60.0f;    // the enders the bot's look could have shown: those this near it
+constexpr float ENDER_AWAY_SPAWN_YARDS = 30.0f;   // a living ender within this of its spawn point stands there
+constexpr float ENDER_AWAY_REACH_YARDS = 110.0f;  // the look's yards plus the node's arrival beyond them (50)
+constexpr uint32 ENDER_AWAY_MARGIN_S = 3;         // the hold ends this long after the respawn time
 
 // Seconds until the spawn's respawn: the dead body's own time, else the map's pending one, else the data's
 // spawntimesecs (capped by QuestAway::MAX_HOLD_MS where it is used)
@@ -59,14 +60,23 @@ uint32 RespawnPendingS(Player* bot, Planner::QuestPlace const& place, time_t bod
     return data ? data->spawntimesecs : 0;
 }
 
-// Milliseconds the quest's enders near the bot stay away (the soonest respawn); none when one stands there or none
-// of them is near
-std::optional<uint64> EnderAwayHoldMs(Player* bot, uint32 questId)
+// What the look at a quest's enders saw
+struct EnderLook
 {
+    std::optional<uint64> hold;  // milliseconds the enders near the bot stay away (the soonest respawn); none when one
+                                 // stands there or none of them is near
+    bool usableNear{false};      // a usable ender's place lies within the look's yards
+    bool usableInReach{false};   // one lies within the order's reach
+    bool stands{false};          // a living ender stands at its spawn
+};
+
+EnderLook EnderAwayLook(Player* bot, uint32 questId)
+{
+    EnderLook look;
     std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
     Planner::QuestRecord const* const record = index ? index->Find(questId) : nullptr;
     if (!record)
-        return std::nullopt;
+        return look;
     uint8 const team = static_cast<uint8>(bot->GetTeamId());
     std::optional<uint32> soonest;
     for (uint32 const at : record->enders)
@@ -74,14 +84,21 @@ std::optional<uint64> EnderAwayHoldMs(Player* bot, uint32 questId)
         if (at >= index->places.size())
             continue;
         Planner::QuestPlace const& place = index->places[at];
-        if (place.mapId != bot->GetMapId() || !Planner::EnderUsable(place, team) ||
-            std::hypot(place.x - bot->GetPositionX(), place.y - bot->GetPositionY()) > ENDER_AWAY_NEAR_YARDS)
+        if (place.mapId != bot->GetMapId() || !Planner::EnderUsable(place, team))
             continue;
+        float const yards = std::hypot(place.x - bot->GetPositionX(), place.y - bot->GetPositionY());
+        look.usableInReach = look.usableInReach || yards <= ENDER_AWAY_REACH_YARDS;
+        if (yards > ENDER_AWAY_NEAR_YARDS)
+            continue;
+        look.usableNear = true;
         time_t bodyAt = 0;
         if (place.isObject)
         {
             if (bot->FindNearestGameObject(place.entry, ENDER_AWAY_NEAR_YARDS + ENDER_AWAY_SPAWN_YARDS, true))
-                return std::nullopt;
+            {
+                look.stands = true;
+                return look;
+            }
         }
         else
         {
@@ -92,16 +109,19 @@ std::optional<uint64> EnderAwayHoldMs(Player* bot, uint32 questId)
                 if (creature->GetDistance2d(place.x, place.y) > ENDER_AWAY_SPAWN_YARDS)
                     continue;
                 if (creature->IsAlive())
-                    return std::nullopt;
+                {
+                    look.stands = true;
+                    return look;
+                }
                 bodyAt = std::max(bodyAt, creature->GetRespawnTime());
             }
         }
         uint32 const pending = RespawnPendingS(bot, place, bodyAt);
         soonest = soonest ? std::min(*soonest, pending) : pending;
     }
-    if (!soonest)
-        return std::nullopt;
-    return (static_cast<uint64>(*soonest) + ENDER_AWAY_MARGIN_S) * IN_MILLISECONDS;
+    if (soonest)
+        look.hold = (static_cast<uint64>(*soonest) + ENDER_AWAY_MARGIN_S) * IN_MILLISECONDS;
+    return look;
 }
 }  // namespace
 
@@ -111,18 +131,27 @@ bool NewRpgInternal::NoteEnderAway(PlayerbotAI* botAI, uint32 questId)
     if (!botAI->planner.goals)
         return false;
     Planner::QuestAway::Book& book = botAI->planner.goals->away;
-    std::optional<uint64> const hold = EnderAwayHoldMs(bot, questId);
+    EnderLook const look = EnderAwayLook(bot, questId);
+    std::optional<uint64> const& hold = look.hold;
     uint64 const now = GameTime::GetGameTime().count() * 1000ULL;
+    uint32 strikes = 0;
+    for (Planner::QuestAway::Entry const& entry : book.entries)
+        if (entry.quest == questId)
+            strikes = entry.strikes;
     bool const away = Planner::QuestAway::Judge(book, questId, now, hold) == Planner::QuestAway::Verdict::Away;
-    if (hold)
+    if (away)
     {
-        uint32 strikes = 0;
-        for (Planner::QuestAway::Entry const& entry : book.entries)
-            if (entry.quest == questId)
-                strikes = entry.strikes;
-        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestExec, away ? "ender_away" : "no_ender",
-                           away ? "held" : "third_away", static_cast<float>(*hold) / IN_MILLISECONDS,
-                           {{"strikes", static_cast<float>(strikes)}}, questId);
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestExec, "ender_away", "held",
+                           static_cast<float>(*hold) / IN_MILLISECONDS, {{"strikes", static_cast<float>(strikes + 1)}},
+                           questId);
+        return true;
     }
-    return away;
+    // no_ender: one row per quest at the order's end, its reason the cause (QuestAway::NoEnderCause)
+    Planner::QuestAway::NoEnderCause const cause =
+        Planner::QuestAway::Classify(look.usableNear, look.usableInReach, look.stands, hold.has_value());
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestExec, "no_ender",
+                       Planner::QuestAway::NoEnderCauseName(cause),
+                       hold ? static_cast<float>(*hold) / IN_MILLISECONDS : 0.0f,
+                       {{"strikes", static_cast<float>(strikes + (hold ? 1 : 0))}}, questId);
+    return false;
 }

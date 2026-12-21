@@ -189,6 +189,8 @@ protected:
     bool EngageBeat(NewRpgInfo::DoQuest& data);
     // centre: the trigger's (an order keeps its aim in data.pos, questing-3 QT32)
     bool EngageTrigger(NewRpgInfo::DoQuest& data, WorldPosition const& centre);
+    // Planner-4 PW3: the message of every open explore trigger of the log the bot stands in, from any order's tick
+    void CreditTriggersHere(NewRpgInfo::DoQuest& data);
     // WT35b: the seek of a use rule's target and the item's use there (NewRpgQuestUse.cpp)
     bool SeekUse(NewRpgInfo::DoQuest& data, float maxYards, uint32 only = 0);
     bool EngageUse(NewRpgInfo::DoQuest& data);

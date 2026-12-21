@@ -51,6 +51,7 @@
 #include <vector>
 
 #include "PursuitRules.h"
+#include "QuestAway.h"
 #include "QuestFailRows.h"
 #include "QuestFieldExec.h"
 
@@ -2426,6 +2427,41 @@ void SwitchRules()
             [](std::uint32_t quest) { return quest != 60; });
         Check(bagsAwayEnd == QuestOrderEnd::EnderAway && X::NoEnderQuests(bagsAndAway).empty(),
               "ender away: bags-refused and away hand-ins together end ender_away with no row");
+        // PW9: a no_ender end names its cause beside the end (a word, not a new end: name, row source and outcome
+        // stay); one case per cause. The look's facts go in, the word comes out (mutant: Classify returns one word)
+        namespace QA = Planner::QuestAway;
+        QA::Book book;
+        bool const refused = QA::Judge(book, 60, 1000, std::nullopt) == QA::Verdict::NoEnder &&
+                             QA::Classify(true, true, true, false) == QA::NoEnderCause::Refused &&
+                             std::string(QA::NoEnderCauseName(QA::NoEnderCause::Refused)) == "refused";
+        Check(refused,
+              "no_ender cause refused: an ender stands near and takes no hand-in (Judge with no hold is "
+              "NoEnder): `refused` (mutant: a standing ender counted as not near)");
+        std::vector<QA::Verdict> seen;
+        for (std::uint32_t at = 0; at < QA::AWAY_LIMIT; ++at)
+            seen.push_back(QA::Judge(book, 61, 1000, std::optional<std::uint64_t>(5000)));
+        Check(seen[0] == QA::Verdict::Away && seen[1] == QA::Verdict::Away && seen[2] == QA::Verdict::NoEnder &&
+                  QA::Classify(true, true, false, true) == QA::NoEnderCause::ThirdAway &&
+                  QA::Classify(true, true, true, true) == QA::NoEnderCause::Refused &&
+                  std::string(QA::NoEnderCauseName(QA::NoEnderCause::ThirdAway)) == "third_away",
+              "no_ender cause third_away: the first two away are Away, the third in a row is NoEnder with `third_away` "
+              "(an ender standing at the third look is still `refused`; mutant: AWAY_LIMIT counted from one)");
+        Check(QA::Classify(false, false, false, false) == QA::NoEnderCause::NotNear &&
+                  std::string(QA::NoEnderCauseName(QA::NoEnderCause::NotNear)) == "not_near",
+              "no_ender cause not_near: no usable ender within the order's reach: `not_near` (mutant: out_of_reach)");
+        Check(QA::Classify(false, true, false, false) == QA::NoEnderCause::OutOfReach &&
+                  std::string(QA::NoEnderCauseName(QA::NoEnderCause::OutOfReach)) == "out_of_reach",
+              "no_ender cause out_of_reach: a usable ender within the order's reach but not the look's: "
+              "`out_of_reach` (mutant: not_near)");
+        QuestOrderRun causeOrder = handIns();
+        QuestOrderEnd const causeEnd = X::NameEnd(causeOrder, QuestOrderEnd::NoEnder, never, never,
+                                                  [](std::uint32_t quest) { return quest != 62; });
+        Check(causeEnd == QuestOrderEnd::NoEnder && X::NoEnderQuests(causeOrder) == std::vector<std::uint32_t>{62} &&
+                  std::string(QuestOrderEndName(causeEnd)) == "no_ender" &&
+                  std::string(X::RowSource(QuestOrderWord::HandIn, causeEnd)) == "hand_in:no_ender" &&
+                  X::OutcomeOf(causeEnd) == StatusEnd::Outcome::Abandoned,
+              "no_ender cause: the cause changes neither the end's name, its row source nor its outcome; a mixed "
+              "order keeps no_ender for the remaining quest only");
     }
     {
         std::size_t own = 0;

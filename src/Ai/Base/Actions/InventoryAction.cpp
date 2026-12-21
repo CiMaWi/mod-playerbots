@@ -16,22 +16,29 @@
 namespace
 {
 // PT8: the item's use spell gives mana (a drink's aura, as Drinking() reads it, or an energize): a conjured mana food
+// PW22: also through a triggered spell (Conjured Mana Strudel's item spell triggers its mana aura)
 bool RestoresMana(ItemTemplate const* proto)
 {
-    SpellInfo const* spellInfo = proto ? sSpellMgr->GetSpellInfo(proto->Spells[0].SpellId) : nullptr;
-    if (!spellInfo)
+    if (!proto)
         return false;
 
-    for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+    auto const effectsOf = [](uint32 spellId)
     {
-        SpellEffectInfo const& effect = spellInfo->Effects[i];
-        bool const gives = effect.Effect == SPELL_EFFECT_ENERGIZE ||
-                           effect.ApplyAuraName == SPELL_AURA_MOD_POWER_REGEN ||
-                           effect.ApplyAuraName == SPELL_AURA_OBS_MOD_POWER;
-        if (gives && effect.MiscValue == POWER_MANA)
-            return true;
-    }
-    return false;
+        std::array<ItemUse::ManaEffectShape, ItemUse::MANA_EFFECT_COUNT> shapes;
+        SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
+        for (uint8 i = 0; spellInfo && i < MAX_SPELL_EFFECTS && i < shapes.size(); ++i)
+        {
+            SpellEffectInfo const& effect = spellInfo->Effects[i];
+            bool const gives = effect.Effect == SPELL_EFFECT_ENERGIZE ||
+                               effect.ApplyAuraName == SPELL_AURA_MOD_POWER_REGEN ||
+                               effect.ApplyAuraName == SPELL_AURA_OBS_MOD_POWER;
+            shapes[i].givesMana = gives && effect.MiscValue == POWER_MANA;
+            if (effect.Effect == SPELL_EFFECT_TRIGGER_SPELL)
+                shapes[i].triggers = effect.TriggerSpell;
+        }
+        return shapes;
+    };
+    return ItemUse::SpellRestoresMana(proto->Spells[0].SpellId, effectsOf);
 }
 
 bool isReservedQualifier(std::string const& text)

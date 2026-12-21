@@ -12,6 +12,7 @@
 #include "BotTravel.h"
 #include "EventLog.h"
 #include "GatherPassBy.h"
+#include "GatherRules.h"
 #include "InventorySlots.h"
 #include "LootMgr.h"
 #include "NewRpgInfo.h"
@@ -401,7 +402,10 @@ bool LootObject::IsLootPossible(Player* bot, bool refreshed)
     if (!botAI)
         return false;
 
-    if (!chest && abs(worldObj->GetPositionZ() - bot->GetPositionZ()) > INTERACTION_DISTANCE - 2.0f)
+    // The game's reach is three-dimensional (planner-4 PW17): height refuses a target only where the bot stands within
+    // reach of it on the ground; a far one is judged like any other (GatherRules.h HeightRefuses)
+    if (Gather::HeightRefuses(bot->GetExactDist2d(worldObj), worldObj->GetPositionZ() - bot->GetPositionZ(),
+                              INTERACTION_DISTANCE, chest))
         return false;
 
     Creature* creature = botAI->GetCreature(guid);

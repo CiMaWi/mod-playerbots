@@ -129,6 +129,7 @@ constexpr std::array<Refusal, ItemUse::CAUSE_COUNT> REFUSALS = {{
     Refusal::GiveUp,    // arena
     Refusal::GiveUp,    // place
     Refusal::GiveUp,    // form: a real shapeshift is left before the use
+    Refusal::Retry,     // seated: a meal runs
     Refusal::PassOver,  // no_target
     Refusal::PassOver,  // target: not this one (its life state, its side)
     Refusal::PassOver,  // full
@@ -200,8 +201,8 @@ constexpr std::array<char const*, ItemUse::CAUSE_COUNT> REFUSED_WORDS = {
     "refused:skill",      "refused:class",        "refused:cant_use", "refused:not_ready",    "refused:potion",
     "refused:no_charges", "refused:busy",         "refused:dead",     "refused:no_control",   "refused:in_flight",
     "refused:in_fight",   "refused:not_in_fight", "refused:arena",    "refused:place",        "refused:form",
-    "refused:no_target",  "refused:target",       "refused:full",     "refused:range",        "refused:too_close",
-    "refused:sight",      "refused:focus",        "refused:engine",   "refused:handler"};
+    "refused:seated",     "refused:no_target",    "refused:target",   "refused:full",         "refused:range",
+    "refused:too_close",  "refused:sight",        "refused:focus",    "refused:engine",       "refused:handler"};
 static_assert(REFUSED_WORDS.back() != nullptr, "a row per cause: a new ItemUse cause gets its rows in both tables");
 
 inline char const* GiveUpWord(ItemUse::Cause cause)

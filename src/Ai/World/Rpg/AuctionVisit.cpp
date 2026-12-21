@@ -1501,6 +1501,7 @@ VisitTurn ListNext(PlayerbotAI* botAI, Player* bot)
         if (!lists || !bot->HasEnoughMoney(deposit))
         {
             ++visit.held;
+            ++visit.heldInBags;
             MarkEntryTried(bot, item->GetEntry(), visit.tried);
             AuctionMemory::Held(bot->GetGUID().GetCounter(), item->GetEntry());
             AuctionWords::Reason const reason = lists ? AuctionWords::Reason::Budget : ask.reason;
@@ -1557,6 +1558,11 @@ bool WriteAuctionEnd(PlayerbotAI* botAI, Player* bot, VisitState const& state, V
               visit.spent, getMSTimeDiff(state.startedMs, getMSTime()) / IN_MILLISECONDS);
     if (botAI->testConstraints)
         ProbeEnd(bot, state, how);
+    // PW12: a visit that ran to its end leaves the stock it did not spend out of the auction offer until the bags, the
+    // purse, the buy list or the level change. A test's filtered visit looked at some lines only
+    if (end == VisitEnd::Done)
+        botAI->bankMail.unspent.auction =
+            AuctionLeft(bot->GetLevel(), visit.heldInBags > 0, !visit.posted && !purchases && visit.only.empty());
     visit = AuctionVisitData{};
     return false;
 }

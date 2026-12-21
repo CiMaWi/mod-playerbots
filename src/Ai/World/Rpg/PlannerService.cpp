@@ -153,6 +153,24 @@ static_assert(Goals::PURPOSE_KIND_ELITE == static_cast<std::uint8_t>(GroupPurpos
 static_assert(Goals::PURPOSE_READY == static_cast<std::uint8_t>(GroupPurposeRules::State::Ready),
               "the goal model's Ready is GroupPurposeRules' (WS3b)");
 
+// Planner-4 PW1b: a test's shortbound (TestConstraints) puts the no-option bound's count and its fallback's clocks at
+// seconds, so a case sees the stone home within a minute; every other bot keeps GoalApply's tuning values
+std::uint8_t NoOptionBoundOf(TestConstraints::Set tests)
+{
+    return TestConstraints::BoundShortened(tests) ? TestConstraints::SHORT_BOUND_ANSWERS : GoalApply::NO_OPTION_BOUND;
+}
+
+std::uint32_t FallbackAskMsOf(TestConstraints::Set tests)
+{
+    return TestConstraints::BoundShortened(tests) ? TestConstraints::SHORT_BOUND_ASK_MS : GoalApply::FALLBACK_ASK_MS;
+}
+
+std::uint32_t FallbackStatusMsOf(TestConstraints::Set tests)
+{
+    return TestConstraints::BoundShortened(tests) ? TestConstraints::SHORT_BOUND_FALLBACK_MS
+                                                  : GoalApply::FALLBACK_STATUS_MS;
+}
+
 std::atomic<uint64> snapshotsBuilt{0};
 std::atomic<uint64> pendingLost{0};  // jobs out longer than RESULT_KEEP_MS that left no result: failed
 RouteCostTotals routeCosts;          // every goals job's route cost (JobTravel)
@@ -682,17 +700,15 @@ void NoteStalled(Player* bot, GoalApply::BotGoals& goals)
         LOG_INFO("playerbots", "[Probe] {} stalled kind {} last {}", bot->GetName(), static_cast<int>(row->kind), src);
 }
 
-// A switch that started nothing ended nothing: counted, and one event row
-void NoteNotStarted(Player* bot, GoalApply::StartResult result, Goals::GoalKind kind)
+// A switch that started nothing ended nothing: counted, and one event row. A refused start names its path (planner-4
+// PW1: refused_<path>, the amount its executor)
+void NoteNotStarted(Player* bot, GoalApply::StartResult result, Goals::GoalKind kind,
+                    GoalApply::NotStarted const& why = {})
 {
     switchNotStarted.fetch_add(1, std::memory_order_relaxed);
-    char const* const word = kind == Goals::GoalKind::None                  ? "no_option"
-                             : result == GoalApply::StartResult::NoExecutor ? "no_executor"
-                             : result == GoalApply::StartResult::Stalled    ? "stalled"
-                             : result == GoalApply::StartResult::Retry      ? "retry"
-                             : result == GoalApply::StartResult::NotYet     ? "not_yet"
-                                                                            : "refused";
-    EventLog::Emit(bot, EventLog::EventType::SwitchNotStarted, word, static_cast<uint32>(kind));
+    bool const refused = kind != Goals::GoalKind::None && result == GoalApply::StartResult::Refused;
+    EventLog::Emit(bot, EventLog::EventType::SwitchNotStarted, GoalApply::NotStartedWord(result, kind, why.path),
+                   static_cast<uint32>(kind), refused ? static_cast<int64>(why.executor) : 0);
 }
 
 // An interlude ended and the goal it interrupted could not go on: why (no executor, refused) and its kind; the amount
@@ -1001,13 +1017,18 @@ bool StartRoute(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uin
     std::function<bool(QuestOrderNeed const&)> const open = NewRpgInternal::OrderNeedOpen(botAI, bot);
     std::optional<QuestOrder> const before = goals.route.replaced ? std::nullopt : goals.route.running;
     GoalApply::RouteNext const next = GoalApply::NextOrderOnMap(goals, open, memory, bot->GetMapId());
+    // Planner-4 PW1: a refusal names the step that refused (NoteNotStarted)
+    goals.notStarted.path = GoalApply::Refusal::RouteDone;
     if (next.step == GoalApply::RouteStep::Done)
         return false;
     bool const moved = GoalApply::MovedFrom(goals.route.left, SpotOf(bot));  // questing-4 QU35, review note 1
+    goals.notStarted.path = GoalApply::Refusal::Service;
     if (next.order->stop == QuestStopKind::Service && next.order->services)
         return StartService(botAI, bot, goals, *next.order, before, moved, word, log);
+    goals.notStarted.path = GoalApply::Refusal::FarStop;
     if (next.order->stop == QuestStopKind::Far)
         return StartFarStop(botAI, bot, goals, *next.order, before, moved, word, log, now);
+    goals.notStarted.path = GoalApply::Refusal::RouteOrder;
     if (NewRpgInternal::StartRouteOrder(botAI, bot, *next.order, word))
     {
         GoalApply::NoteRouteStart(goals, SpotOf(bot), log);
@@ -1059,6 +1080,7 @@ bool StartFar(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint3
         if (!Placed(bot, place, false) || !bot->IsAlive() || bot->IsInFlight() || bot->GetMap()->Instanceable())
         {
             GoalApply::FarTripNotStarted(goals);
+            goals.notStarted.path = GoalApply::Refusal::Trip;  // planner-4 PW1
             return false;
         }
         RpgStatus::Start(botAI, RpgStatus::TripTo(PositionOf(place)), word);
@@ -1066,10 +1088,14 @@ bool StartFar(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint3
         return true;
     }
     if (next.step != GoalApply::RouteStep::Order)
+    {
+        goals.notStarted.path = GoalApply::Refusal::RouteDone;
         return false;
+    }
     if (!NewRpgInternal::StartRouteOrder(botAI, bot, *next.order, word))
     {
         goals.route.running.reset();
+        goals.notStarted.path = GoalApply::Refusal::RouteOrder;
         return false;
     }
     GoalApply::NoteRouteStart(goals, SpotOf(bot), log);
@@ -1344,9 +1370,13 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
         }
         case GoalApply::Executor::Errand:
         {
-            // A sick bot with no errand in reach goes by its hearthstone (NR3); its errand at the inn comes next
-            if (goal.source == GoalApply::Source::Planner && goal.reason == Goals::SICK_HEARTH_REASON)
-                return NewRpgInternal::StartSickHearth(botAI, word);
+            // A sick bot with no errand in reach goes by its hearthstone (NR3); its errand at the inn comes next. A bot
+            // at the no-option bound goes home the same way (planner-4 PW1)
+            if (goal.source == GoalApply::Source::Planner && Goals::HearthErrandReason(goal.reason))
+            {
+                goals.notStarted.path = GoalApply::Refusal::Stone;
+                return NewRpgInternal::StartSickHearth(botAI, word, goal.reason == Goals::BOUND_HEARTH_REASON);
+            }
             // The planner's order names its vendor (for a bag the nearest that sells it); the bridge's names none
             NewRpgInternal::ErrandOrder order{.order = true, .word = word};
             if (goal.source == GoalApply::Source::Planner)
@@ -1383,6 +1413,10 @@ void LogGoal(Player* bot, Goals::Ranked const& ranked, Goals::RoutePlan const& r
 {
     if (!WorldLog::Active())
         return;
+    // Planner-4 PW8: one goal row per bot and update (GoalApply::TakeGoalRow); the doubled start's second row is none
+    if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
+        botAI && botAI->planner.goals && !GoalApply::TakeGoalRow(*botAI->planner.goals, WorldLog::NowMs()))
+        return;
     for (GoalLog::Row const& row : variation ? GoalLog::VariationRows(ranked, *variation, seed) : GoalLog::Rows(ranked))
     {
         WorldLogFormat::Alternatives alternatives;
@@ -1391,7 +1425,7 @@ void LogGoal(Player* bot, Goals::Ranked const& ranked, Goals::RoutePlan const& r
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Goal, row.choice, row.reason, row.value, alternatives,
                            row.ref);
     }
-    for (GoalLog::OptionRow const& row : GoalLog::RouteOptionRows(ranked, route))
+    for (GoalLog::OptionRow const& row : GoalLog::RouteOptionRows(ranked, route, bot->getRace(), bot->GetLevel()))
     {
         WorldLogFormat::Alternatives figures;
         for (GoalLog::Alt const& figure : row.figures)
@@ -1656,7 +1690,8 @@ void LogDangerLeft(Player* bot, GoalApply::BotGoals& goals, Goals::GoalPlan cons
 // kind, value its yards from the stop's point, alternatives its creature entry and the first order's node.
 // A plan whose first order is a hand-in, take or field stop other than the running one also writes `first_hand_in`,
 // `first_take` or `first_field` (planner PN4, PN.11): reason the tie's word, a need tie's `need_<errand kind>`; value
-// 0; alternatives the stop's quest and node; ref the tie. The watch says it (WatchWords.h)
+// 0; alternatives the stop's quest and node; ref the tie. The watch says it (WatchWords.h). Not while an interlude
+// (an errand) holds the goal slot (PW10)
 // Planner-3 PV8: a plan that compared routes for its first stop (NodeRoute::ComparedRoutes, the best first stops'
 // whole routes) writes one `compared` row per route after `route`: reason its first stop's word (QuestOrderWordName),
 // value its worth at the common time (the shortest route's minutes), alternatives its first node, minutes, worth and
@@ -1665,9 +1700,11 @@ void LogDangerLeft(Player* bot, GoalApply::BotGoals& goals, Goals::GoalPlan cons
 // plan writes reason `no_nodes`: no route is built and no field order given
 constexpr std::size_t ROUTE_ROW_QUESTS = 2;
 
-void LogFirstStop(Player* bot, GoalApply::RouteGoal const& held, Goals::RoutePlan const& route)
+void LogFirstStop(Player* bot, GoalApply::RouteGoal const& held, Goals::RoutePlan const& route, bool interlude)
 {
-    if (route.orders.empty() || held.farOrder)
+    // An errand holds the slot (PW10): the plan is only the quest goal's candidate and the order is planned again at
+    // the errand's end, so its first stop is no route taken
+    if (interlude || route.orders.empty() || held.farOrder)
         return;
     QuestOrder const& first = route.orders.front();
     if (first.word == QuestOrderWord::Way || first.expected.empty() ||
@@ -1693,7 +1730,7 @@ void LogFirstStop(Player* bot, GoalApply::RouteGoal const& held, Goals::RoutePla
                        route.tie);
 }
 
-void LogRoute(Player* bot, GoalApply::RouteGoal const& held, Goals::GoalPlan const& plan)
+void LogRoute(Player* bot, GoalApply::RouteGoal const& held, Goals::GoalPlan const& plan, bool interlude)
 {
     Goals::RoutePlan const& route = plan.route;
     if (!route.walkCalls)
@@ -1726,7 +1763,7 @@ void LogRoute(Player* bot, GoalApply::RouteGoal const& held, Goals::GoalPlan con
                            WorldTravel::ErrandKindName(route.tieService->Kind), route.tieServiceYards,
                            {{"entry", static_cast<float>(route.tieService->Entry)},
                             {"node", route.orders.empty() ? 0.0f : static_cast<float>(route.orders.front().node)}});
-    LogFirstStop(bot, held, route);
+    LogFirstStop(bot, held, route, interlude);
 }
 
 // The published data a goals job needs: the indexes, the quest index and the node targets once they are final
@@ -1759,7 +1796,10 @@ GoalApply::StartResult StartOption(PlayerbotAI* botAI, Player* bot, GoalApply::B
 {
     GoalApply::Active goal = GoalApply::FromOption(option, GoalApply::Source::Planner, now);
     if (!GoalApply::MayReplace(goals.slot.Query(), goal.source))
+    {
+        goals.notStarted = {GoalApply::Refusal::Replace, GoalApply::Executor::None};  // planner-4 PW1
         return GoalApply::StartResult::Refused;
+    }
     if (GoalApply::RetryWaits(goals, goal.kind, now) ||
         GoalApply::MissedWaits(goals, goal, bot->GetLevel(), now, bot->GetMoney()))
     {
@@ -1772,6 +1812,7 @@ GoalApply::StartResult StartOption(PlayerbotAI* botAI, Player* bot, GoalApply::B
     float const workLeft = endsOrder ? GoalApply::MostWorkLeft(*goals.route.running, WorkLeftOf(bot)) : 0.0f;
     GoalApply::Executor const executor = GoalApply::ExecutorFor(goal, ReachOf(bot, goal, tests));
     uint64 const key = GoalApply::GoalKey(goal, executor);
+    goals.notStarted = {GoalApply::Refusal::Start, executor};  // planner-4 PW1: StartGoal's steps narrow the path
     // NQ5: an errand or bind that cannot start this second is no refusal: nothing is waited for or blocked
     char const* const blocked = executor == GoalApply::Executor::Errand || executor == GoalApply::Executor::Bind
                                     ? NewRpgInternal::ErrandBlocked(botAI)
@@ -1832,8 +1873,9 @@ struct FirstRefusal
 {
     GoalApply::StartResult result{GoalApply::StartResult::Refused};
     Goals::GoalKind kind{Goals::GoalKind::None};
-    std::size_t options{0};  // the plan's ranked options (WT63e: GoalApply::NotStartedReason)
-    bool stalled{false};     // an option met its stalled key
+    std::size_t options{0};     // the plan's ranked options (WT63e: GoalApply::NotStartedReason)
+    bool stalled{false};        // an option met its stalled key
+    GoalApply::NotStarted why;  // planner-4 PW1: the path that refused the best option
 };
 
 // Assembly's offers the plan answered and the bot has not (groups and guilds WS12c): declined with the plan's reason,
@@ -1878,6 +1920,7 @@ bool ApplyPlan(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint
         {
             first->result = result;
             first->kind = ranked.options[i].kind;
+            first->why = goals.notStarted;
         }
         first->stalled = first->stalled || result == GoalApply::StartResult::Stalled;
     }
@@ -1954,7 +1997,7 @@ GoalApply::StartResult StartReplan(PlayerbotAI* botAI, Player* bot, GoalApply::B
     GoalApply::NoteReplan(goals, replan, result == GoalApply::StartResult::Started);
     if (result != GoalApply::StartResult::Started)
     {
-        NoteNotStarted(bot, result, replan.chosen->kind);
+        NoteNotStarted(bot, result, replan.chosen->kind, goals.notStarted);
         return result;
     }
     goals.variationTaken = goals.variationTaken || replan.variationSeed.has_value();
@@ -1977,11 +2020,37 @@ bool StartHeldVariation(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& go
            StartReplan(botAI, bot, goals, *replan, now, tests) == GoalApply::StartResult::Started;
 }
 
+// Planner-4 PW4: a sickness rest's fresh plan, one row per plan while the bot's own status rests it out (upkeep
+// sick_answer): the answer word, the sickness seconds left; alternatives the plan's first option's kind (value: the
+// options), the slot's goal kind before the plan (value 1: held), why (the replan's reason or the start's word; value
+// its number) and the slot's goal kind after the plan (value 1: the plan adopted the rest, GoalApply::AdoptsSickRest)
+void WriteSickAnswer(Player* bot, GoalApply::BotGoals const& goals, std::string_view answer, char const* before,
+                     std::string_view why, int whyValue, bool adopted)
+{
+    if (!WorldLog::Active())
+        return;
+    Aura const* sickness = bot->GetAura(Upkeep::SPELL_RESURRECTION_SICKNESS);
+    float const seconds =
+        sickness ? static_cast<float>(std::max<int32>(sickness->GetDuration(), 0)) / IN_MILLISECONDS : 0.0f;
+    std::vector<Goals::Option> const* options = goals.plan ? &goals.plan->ranked.options : nullptr;
+    bool const any = options && !options->empty();
+    GoalApply::Active const& after = goals.slot.Query();
+    bool const held = std::string_view(before) != "none";
+    WorldLog::Decision(
+        bot, WorldLogFormat::DecisionKind::Upkeep, "sick_answer", answer, seconds,
+        {{any ? Goals::KindWord(options->front().kind) : "none", options ? static_cast<float>(options->size()) : 0.0f},
+         {before, held ? 1.0f : 0.0f},
+         {why.empty() ? std::string_view("none") : why, static_cast<float>(whyValue)},
+         {after.Is() ? Goals::KindWord(after.kind) : "none", adopted ? 1.0f : 0.0f}});
+}
+
 // A fresh plan (GoalApply::OnFreshPlan): for a planner goal ReplanDecision says stay, switch or pick up, and a switch
 // starts the chosen option at once; during a fallback status the plan's best option starts the same way. The start
 // ends the running status as interrupted; an option that cannot start ends nothing (counted). A sickness rest the
-// bot's own status started is adopted: the SickWait goal and its row, the status runs on. `orderReplacedNow`: this
-// plan replaced the running order (planner PN7: the walk goes on, no stop for an errand)
+// bot's own status started is adopted: the SickWait goal and its row, the status runs on; also after a plan that
+// started nothing else (planner-4 PW4: a first option that cannot start, a replan that stays over the goal the sickness
+// interrupted). `orderReplacedNow`: this plan replaced the running order (planner PN7: the walk goes on, no stop for an
+// errand)
 void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint32 now, QuestTests const& tests,
                     bool orderReplacedNow)
 {
@@ -1996,6 +2065,17 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
     // bridge goal) answers busy below
     bool const joinEnds = breaks && GoalApply::STATUS_BREAKS[status] == GoalApply::StatusBreak::Join;
     GoalApply::FreshPlan const fresh = GoalApply::OnFreshPlan(goals, breaks, sickRest);
+    char const* const before = goals.slot.Query().Is() ? Goals::KindWord(goals.slot.Query().kind) : "none";
+    // Planner-4 PW4: the sickness rest becomes the plan's SickWait goal (GoalApply::AdoptSickRest) with its goal row
+    auto const adoptRest = [&](bool started) -> bool
+    {
+        if (!GoalApply::AdoptSickRest(goals, breaks, sickRest, started, now))
+            return false;
+        Goals::Ranked const& ranked = goals.plan->ranked;
+        LogGoal(bot, GoalApply::ChosenFirst(ranked, GoalApply::SickWaitIndex(ranked)), goals.plan->route);
+        goalsApplied.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    };
     // A test bot's trace (WT63c): what the fresh plan did; verdict -1 = no replan, result -1 = no start tried
     auto const probe = [&](int verdict, std::string const& reason, Goals::Option const* chosen, int result)
     {
@@ -2031,27 +2111,41 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
         if (started)
             goalsApplied.fetch_add(1, std::memory_order_relaxed);
         else
-            NoteNotStarted(bot, first.result, first.kind);  // the best option's refusal names why
+        {
+            // Planner-4 PW1 (PW.1): a fallback's plan that started nothing counts toward the no-option bound, as the
+            // idle step's does (each plan is applied once: ApplyPlan marks it used); its row names the refusal
+            GoalApply::BoundNoOption(goals, GoalApply::NotStartedReason(first.options, first.stalled),
+                                     NoOptionBoundOf(botAI->testConstraints));
+            NoteNotStarted(bot, first.result, first.kind, first.why);
+        }
+        bool const adopted = adoptRest(started);
+        if (sickRest)
+            WriteSickAnswer(bot, goals, "take", before,
+                            started ? "started" : GoalApply::NotStartedWord(first.result, first.kind, first.why.path),
+                            started ? 0 : static_cast<int>(first.kind), adopted);
         probe(-1, "take", nullptr, started ? 0 : static_cast<int>(first.result));
         return;
     }
     if (fresh == GoalApply::FreshPlan::Adopt)
     {
         // What a started SickWait records, without a start: the rest is already under way
-        Goals::Ranked const& ranked = goals.plan->ranked;
         LogStrength(bot, goals);
-        goals.planUsed = true;
-        goals.slot.Set(GoalApply::FromOption(ranked.options.front(), GoalApply::Source::Planner, now));
-        goals.noOptionRun = 0;
-        LogGoal(bot, ranked, goals.plan->route);
-        DeclineOffers(botAI, bot, ranked, false);
+        adoptRest(false);
+        DeclineOffers(botAI, bot, goals.plan->ranked, false);
         SpendPlanMoments(botAI, goals);
-        goalsApplied.fetch_add(1, std::memory_order_relaxed);
-        probe(-1, "adopt", &ranked.options.front(), 0);
+        WriteSickAnswer(bot, goals, "adopt", before, "", 0, true);
+        probe(-1, "adopt", &goals.plan->ranked.options[GoalApply::SickWaitIndex(goals.plan->ranked)], 0);
         return;
     }
     if (fresh != GoalApply::FreshPlan::Replan)
     {
+        if (sickRest)
+            WriteSickAnswer(bot, goals, "keep", before,
+                            !breaks                                 ? "not_preemptible"
+                            : goals.slot.HasExternal()              ? "external"
+                            : !goals.plan || !goals.plan->ranked.ok ? "plan_not_ok"
+                                                                    : "",
+                            0, false);
         probe(-1, "keep", nullptr, -1);
         return;
     }
@@ -2063,10 +2157,16 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
     if (replan.verdict == Goals::ReplanVerdict::Stay || !replan.chosen)
     {
         GoalApply::NoteReplan(goals, replan, false);
+        bool const adopted = adoptRest(false);
+        if (sickRest)
+            WriteSickAnswer(bot, goals, "replan", before, replan.reason, static_cast<int>(replan.verdict), adopted);
         probe(static_cast<int>(replan.verdict), replan.reason, replan.chosen ? &*replan.chosen : nullptr, -1);
         return;
     }
     GoalApply::StartResult const result = StartReplan(botAI, bot, goals, replan, now, tests);
+    bool const adopted = adoptRest(result == GoalApply::StartResult::Started);
+    if (sickRest)
+        WriteSickAnswer(bot, goals, "replan", before, replan.reason, static_cast<int>(replan.verdict), adopted);
     probe(static_cast<int>(replan.verdict), replan.reason, &*replan.chosen, static_cast<int>(result));
 }
 
@@ -2177,7 +2277,7 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
         for (GapRow const& row : RouteGapRows(answer->plan->routeGaps))
             WorldLog::Decision(bot, WorldLogFormat::DecisionKind::RouteGap, row.choice, row.reason, row.value);
         LogDangerLeft(bot, goals, *answer->plan);
-        LogRoute(bot, goals.route, *answer->plan);
+        LogRoute(bot, goals.route, *answer->plan, Goals::IsInterlude(goals.slot.Query().kind));
     }
     Goals::Ranked const& ranked = answer->plan->ranked;
     switch (GoalApply::NoteShort(goals, ranked.shortfallCopper, ranked.shortKind))
@@ -3006,18 +3106,22 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
         inputs.situation = SituationOf(
             botAI, bot, inputs.snapshot.purpose && inputs.snapshot.purposeKind == Goals::PURPOSE_KIND_QUESTING);
     }
+    // planner-4 PW1: the job offers the stone home
+    inputs.situation.bound = GoalApply::AtBound(goals, NoOptionBoundOf(botAI->testConstraints));
     // The nodes the bot's failed orders keep it from (questing-3 QT25): its route leaves them out by their cause; and
     // its danger entries (groups-guilds WS16d-1), those a level-up or the block time cleared gone first
     LapseDanger(bot, goals, now);
     inputs.situation.remembered = GoalApply::RememberedNodes(goals, LogNow(bot), now, BlockMs());
     // Questing-4 QU36: the quests set aside, less those a level, a credit or the log's change brought back
-    inputs.situation.setAsideQuests = QuestAside::Returns(goals.aside, bot->GetLevel(),
-                                                          [bot](uint32 quest) -> std::optional<uint32>
-                                                          {
-                                                              if (bot->FindQuestSlot(quest) >= MAX_QUEST_LOG_SIZE)
-                                                                  return std::nullopt;
-                                                              return NewRpgInternal::QuestProgress(bot, quest);
-                                                          });
+    inputs.situation.setAsideQuests = QuestAside::Returns(
+        goals.aside, bot->GetLevel(),
+        [bot](uint32 quest) -> std::optional<uint32>
+        {
+            if (bot->FindQuestSlot(quest) >= MAX_QUEST_LOG_SIZE)
+                return std::nullopt;
+            return NewRpgInternal::QuestProgress(bot, quest);
+        },
+        GameTime::GetGameTime().count() * 1000ULL);
     // Planner PT5 and planner-3 PV6: the quests whose ender was away or whose targets are dead, held out of the route
     // until the respawn time (game time, ms)
     std::vector<uint32> const awayHeld =
@@ -3689,13 +3793,14 @@ SpotAnswer AnswerSpot(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goal
                       GoalApply::OrderFail cause, uint64 log, bool judged)
 {
     bool const refused = cause == GoalApply::OrderFail::Unreached && StartRefusedHere(botAI, bot);
-    GoalApply::SpotEnd const end = GoalApply::SpotEndOf(goals, cause, refused, SpotOf(bot), log);
+    std::uint64_t const nowMs = GameTime::GetGameTime().count() * 1000ULL;  // Planner-4 PW2: the lapse's clock
+    GoalApply::SpotEnd const end = GoalApply::SpotEndOf(goals, cause, refused, SpotOf(bot), log, nowMs);
     bool newAside = false;
     if (end == GoalApply::SpotEnd::SameDanger)
         for (QuestOrderNeed const& need : order.expected)
         {
             std::optional<QuestAside::Aside> const aside = QuestAside::NoteDangerEnd(
-                goals.aside, need.quest, bot->GetLevel(), NewRpgInternal::QuestProgress(bot, need.quest));
+                goals.aside, need.quest, bot->GetLevel(), NewRpgInternal::QuestProgress(bot, need.quest), nowMs);
             NoteAside(bot, aside);
             newAside = newAside || aside.has_value();
         }
@@ -4228,6 +4333,7 @@ bool StatusOver(PlayerbotAI* botAI, uint32 status, bool timerOver, bool sick)
         facts.inFallback = goals->inFallback;
         facts.sick = sick;
         facts.statusMs = GetMSTimeDiffToNow(botAI->rpgInfo.startT);
+        facts.fallbackMs = FallbackStatusMsOf(botAI->testConstraints);
         constexpr float AT_BIND_YARDS = 10.0f;  // the stone sets the bot down at its bind
         facts.atBind = bot->GetMapId() == bot->m_homebindMapId &&
                        bot->GetExactDist(bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ) <= AT_BIND_YARDS;
@@ -4414,7 +4520,8 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick, std::function
     bool const first = !state.lastSnapshotMs;
     // Questing-4 QU35: a plan is asked for at moments (AskPlan), with one clock since planner-3 PV3 (PV.1): a bot in a
     // fallback status asks every FALLBACK_ASK_MS, so its idling ends at the first plan with an option that can start
-    if (!first && state.goals && GoalApply::FallbackAskDue(state.goals->inFallback, sinceSnapshot))
+    if (!first && state.goals &&
+        GoalApply::FallbackAskDue(state.goals->inFallback, sinceSnapshot, FallbackAskMsOf(botAI->testConstraints)))
         state.AskPlan(ASK_OTHER);
     bool const due = first || state.snapshotDue;
     if (GoalsDataReady())
@@ -4578,9 +4685,11 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
     // would, so no asker waits out the step for a bot that will not come
     else if (goals.plan)
         DeclineOffers(botAI, bot, goals.plan->ranked, false);
-    // The no-option loop's bound (WN4): from its NO_OPTION_BOUND-th answer in a row the fallback leaves out rest
-    reason = GoalApply::BoundNoOption(goals, reason);
-    bool const noted = reason == GoalApply::Fallback::CannotStart || reason == GoalApply::Fallback::Stalled;
+    // The no-option loop's bound (WN4, planner-4 PW1): no option, refused and stalled answers count; from the
+    // NO_OPTION_BOUND-th in a row the plan offers the stone home and the fallback leaves out rest unless it cools
+    GoalApply::Fallback const unstarted = reason;
+    reason = GoalApply::BoundNoOption(goals, reason, NoOptionBoundOf(botAI->testConstraints));
+    bool const noted = unstarted == GoalApply::Fallback::CannotStart || unstarted == GoalApply::Fallback::Stalled;
     uint32 const note = noted ? static_cast<uint32>(first.kind) : 0;
     if (TestProbe::On(botAI->testConstraints))  // a test bot's trace (WT63e): why the plan started nothing
         LOG_INFO("playerbots", "[Probe] {} fallback {} options {} stalled {} first {}:{}", bot->GetName(),
@@ -4589,7 +4698,11 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
     fallbacks[static_cast<std::size_t>(reason)].fetch_add(1, std::memory_order_relaxed);
     GoalApply::NoteFallback(goals, reason, now);
     Publish(bot, goals);
-    return {false, false, GoalApply::FallbackWord(reason), true, note, reason == GoalApply::Fallback::NoOptionStuck};
+    // Planner-4 PW1: a held stone on cooldown keeps rest in the list past the bound (only read there)
+    bool const stoneCooling =
+        reason == GoalApply::Fallback::NoOptionStuck && TestConstraints::HearthAllowed(botAI->testConstraints) &&
+        bot->HasSpellCooldown(SPELL_HEARTHSTONE) && bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1);
+    return {false, false, GoalApply::FallbackWord(reason), true, note, GoalApply::BoundMoves(reason, stoneCooling)};
 }
 
 std::vector<NewRpgStatus> IdleStatuses(IdleStep const& step)

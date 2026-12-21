@@ -26,6 +26,7 @@ int main(int argc, char** argv)
         std::printf("%s %s: %s\n", check.pass ? "PASS" : "FAIL", check.name.c_str(), check.text.c_str());
         (check.pass ? passed : failed)++;
     }
+    std::printf("%s\n", WorldTravel::ErrandHarness::TripStatsLine(seed, 2000).c_str());
     std::printf("errand trips selftest: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

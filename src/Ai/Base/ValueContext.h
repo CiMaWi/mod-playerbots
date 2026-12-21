@@ -27,6 +27,7 @@
 #include "DistanceValue.h"
 #include "DpsTargetValue.h"
 #include "DrinkTacticStrategy.h"
+#include "EquipPushRecord.h"
 #include "DuelTargetValue.h"
 #include "EnemyHealerTargetValue.h"
 #include "EnemyPlayerValue.h"
@@ -108,6 +109,16 @@
 #include "WsgRouteState.h"
 
 class PlayerbotAI;
+
+// PW18: the bot's note that a wearable item was pushed since its last upgrade check (EquipPushRecord.h)
+class EquipPushedValue : public ManualSetValue<EquipPushRecord&>
+{
+public:
+    EquipPushedValue(PlayerbotAI* botAI) : ManualSetValue<EquipPushRecord&>(botAI, data, "equip pushed") {}
+
+private:
+    EquipPushRecord data = EquipPushRecord();
+};
 
 class ValueContext : public NamedObjectContext<UntypedValue>
 {
@@ -369,6 +380,7 @@ public:
         creators["pillar state"] = &ValueContext::pillar_state;
         creators["kite state"] = &ValueContext::kite_state;
         creators["drink state"] = &ValueContext::drink_state;
+        creators["equip pushed"] = &ValueContext::equip_pushed;
     }
 
 private:
@@ -658,6 +670,7 @@ private:
     static UntypedValue* pillar_state(PlayerbotAI* botAI) { return new PillarStateValue(botAI); }
     static UntypedValue* kite_state(PlayerbotAI* botAI) { return new KiteStateValue(botAI); }
     static UntypedValue* drink_state(PlayerbotAI* botAI) { return new DrinkStateValue(botAI); }
+    static UntypedValue* equip_pushed(PlayerbotAI* botAI) { return new EquipPushedValue(botAI); }
 };
 
 #endif

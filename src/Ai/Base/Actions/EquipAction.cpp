@@ -16,6 +16,8 @@
 #include <vector>
 
 #include "Event.h"
+#include "EquipPassRules.h"
+#include "EquipPushRecord.h"
 #include "ItemCountValue.h"
 #include "ItemPackets.h"
 #include "ItemUsageValue.h"
@@ -497,52 +499,84 @@ std::vector<ObjectGuid> EquipAction::SelectInventoryItemsToEquip()
     // equipped from the lowest score up, the best of them ends worn
     StatsWeightCalculator calculator(bot);
     calculator.SetUpForEquipCompare();
-    std::vector<std::pair<float, ObjectGuid>> candidates;
-    std::unordered_set<std::string> judged;  // one copy per item and suffix
-    for (auto i = visitor.items.begin(); i != visitor.items.end(); ++i)
+    std::vector<EquipPass::BagCopy> copies;
+    copies.reserve(visitor.items.size());
+    for (Item* item : visitor.items)
     {
-        Item* item = *i;
         if (!item)
             continue;
 
         ItemTemplate const* itemTemplate = item->GetTemplate();
-        if (!itemTemplate)
-            continue;
-
-        //TODO Expand to Glyphs and Gems, that can be placed in equipment
-        //Pre-filter non-equipable items
-        if (itemTemplate->InventoryType == INVTYPE_NON_EQUIP)
-            continue;
-
-        int32 randomProperty = item->GetItemRandomPropertyId();
-        uint32 itemId = item->GetTemplate()->ItemId;
-        std::string itemUsageParam;
-        if (randomProperty != 0)
-            itemUsageParam = std::to_string(itemId) + "," + std::to_string(randomProperty);
-        else
-            itemUsageParam = std::to_string(itemId);
-
-        if (!judged.insert(itemUsageParam).second)
-            continue;
-
-        ItemUsage usage = AI_VALUE2(ItemUsage, "item upgrade", itemUsageParam);
-        if (usage == ITEM_USAGE_EQUIP || usage == ITEM_USAGE_REPLACE || usage == ITEM_USAGE_BAD_EQUIP)
-            candidates.emplace_back(calculator.CalculateItem(itemId, randomProperty), item->GetGUID());
+        // TODO Expand to Glyphs and Gems, that can be placed in equipment
+        bool const equippable = itemTemplate && itemTemplate->InventoryType != INVTYPE_NON_EQUIP;
+        copies.push_back({item->GetGUID().GetRawValue(), equippable ? itemTemplate->ItemId : 0,
+                          equippable ? item->GetItemRandomPropertyId() : 0, item->GetUInt32Value(ITEM_FIELD_DURABILITY),
+                          item->GetUInt32Value(ITEM_FIELD_MAXDURABILITY), equippable});
     }
 
-    std::stable_sort(candidates.begin(), candidates.end(),
-                     [](auto const& a, auto const& b) { return a.first < b.first; });
+    // A broken copy is left out (EquipPassRules.h): the usage value judges an entry by its most durable copy
+    std::vector<uint64_t> const selected = EquipPass::Select(
+        copies,
+        [this](uint32_t itemId, int32_t randomProperty)
+        {
+            std::string itemUsageParam = std::to_string(itemId);
+            if (randomProperty != 0)
+                itemUsageParam += "," + std::to_string(randomProperty);
+
+            ItemUsage usage = AI_VALUE2(ItemUsage, "item upgrade", itemUsageParam);
+            return usage == ITEM_USAGE_EQUIP || usage == ITEM_USAGE_REPLACE || usage == ITEM_USAGE_BAD_EQUIP;
+        },
+        [&calculator](uint32_t itemId, int32_t randomProperty)
+        { return calculator.CalculateItem(itemId, randomProperty); });
+
     std::vector<ObjectGuid> items;
-    items.reserve(candidates.size());
-    for (auto const& candidate : candidates)
-        items.push_back(candidate.second);
+    items.reserve(selected.size());
+    for (uint64_t guid : selected)
+        items.emplace_back(guid);
     return items;
+}
+
+namespace
+{
+// SMSG_ITEM_PUSH_RESULT: guid, received, created, sendChat (uint32 each), bag slot (uint8), slot, item id (uint32 each)
+constexpr std::size_t ITEM_PUSH_RESULT_BYTES = sizeof(uint64) + 3 * sizeof(uint32) + sizeof(uint8) + 2 * sizeof(uint32);
+}  // namespace
+
+void NoteItemPush(PlayerbotAI* botAI, WorldPacket const& packet)
+{
+    Player* const bot = botAI ? botAI->GetBot() : nullptr;
+    if (!bot || packet.size() < ITEM_PUSH_RESULT_BYTES)
+        return;
+
+    WorldPacket p(packet);
+    p.rpos(0);
+    ObjectGuid playerGuid;
+    uint32 received = 0;
+    uint32 created = 0;
+    uint32 sendChatMessage = 0;
+    uint8 bagSlot = 0;
+    uint32 itemSlot = 0;
+    uint32 itemId = 0;
+    p >> playerGuid >> received >> created >> sendChatMessage >> bagSlot >> itemSlot >> itemId;
+    if (playerGuid != bot->GetGUID())
+        return;
+
+    ItemTemplate const* item = sObjectMgr->GetItemTemplate(itemId);
+    botAI->GetAiObjectContext()
+        ->GetValue<EquipPushRecord&>("equip pushed")
+        ->Get()
+        .Note(item && item->InventoryType != INVTYPE_NON_EQUIP);
 }
 
 bool EquipUpgradesPacketAction::Execute(Event event)
 {
     if (!sPlayerbotAIConfig.AutoEquipUpgradeLoot && !sRandomPlayerbotMgr.IsRandomBot(bot))
         return false;
+
+    // The record of wearable pushes (PlayerbotAI's hook) is read and cleared by every run: the scan below covers
+    // what it announced, and a run that refuses (the PvP loadout is worn) must not leave it for a later one
+    EquipPushRecord& record = botAI->GetAiObjectContext()->GetValue<EquipPushRecord&>("equip pushed")->Get();
+    bool const pushed = record.Take();
 
     // The PvP loadout is worn: no upgrade replaces a worn item or equips a displaced PvE item
     if (Loadout::GearUpkeepHeld(bot))
@@ -561,22 +595,8 @@ bool EquipUpgradesPacketAction::Execute(Event event)
 
     else if (source == "item push result")
     {
-        WorldPacket p(event.getPacket());
-        p.rpos(0);
-        ObjectGuid playerGuid;
-        uint32 received, created, sendChatMessage, itemSlot, itemId;
-        uint8 bagSlot;
-
-        p >> playerGuid;
-        p >> received;
-        p >> created;
-        p >> sendChatMessage;
-        p >> bagSlot;
-        p >> itemSlot;
-        p >> itemId;
-
-        ItemTemplate const* item = sObjectMgr->GetItemTemplate(itemId);
-        if (item->InventoryType == INVTYPE_NON_EQUIP)
+        // Every wearable push since the last check, not the tick's last packet
+        if (!pushed)
             return false;
     }
 

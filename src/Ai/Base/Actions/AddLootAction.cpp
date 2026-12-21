@@ -52,11 +52,9 @@ bool AddPassed(PlayerbotAI* botAI, ObjectGuid guid, LootObject const* known)
     if (guid.IsGameObject() && sPlayerbotAIConfig.DisallowedGameObjects.contains(guid.GetEntry()))
         return false;
 
-    // A gather node or a skinnable corpse passes the gather rules first (professions WR13c)
-    float reach = 0.0f;
-    if (!GatherPassBy::Admit(botAI, guid, reach, known))
-        return false;
-    return botAI->GetAiObjectContext()->GetValue<LootObjectStack*>("available loot")->Get()->Add(guid, reach);
+    // A gather node or a skinnable corpse passes the gather rules first (professions WR13c); refused, it leaves the
+    // stack (planner-4 PW17)
+    return GatherPassBy::Settle(botAI, guid, known);
 }
 }  // namespace
 
@@ -75,7 +73,8 @@ bool AddLootAction::Execute(Event event)
     if (loot.IsEmpty() || !loot.IsLootPossible(bot))
         return false;
 
-    return AI_VALUE(LootObjectStack*, "available loot")->Add(guid);
+    // A gather node passes the gather rules here too, as at a scan (planner-4 PW17)
+    return GatherPassBy::Settle(botAI, guid);
 }
 
 bool AddAllLootAction::Execute(Event /*event*/)

@@ -8,8 +8,7 @@
 // result while the stamp stands and computes again after an action, outside a step, for another bot's step, after a
 // tick of either clock and after Set or Reset; over random sequences of reads, actions, steps and clock ticks its
 // answers equal those of a value that computes at every read (the old build), while the world changes only inside
-// actions and between steps. value_shadow computes at every read and names a read the keep would have answered
-// wrongly. Usage: step-stamp-selftest [seed]
+// actions and between steps. Usage: step-stamp-selftest [seed]
 
 #include <algorithm>
 #include <cstdint>
@@ -57,7 +56,6 @@ struct FakeValue
     StepStamp::Keeper<std::vector<int>> keeper;
     std::vector<int> value;
     int computes = 0;
-    int differs = 0;
 
     std::vector<int> Calculate()
     {
@@ -69,11 +67,9 @@ struct FakeValue
 
     StepStamp::ReadKind last = StepStamp::ReadKind::Computed;
 
-    std::vector<int> Read(bool shadow = false)
+    std::vector<int> Read()
     {
-        last = keeper.Read(
-            value, Now(), shadow, [this]() { return Calculate(); },
-            [this](std::vector<int> const&, std::vector<int> const&) { ++differs; });
+        last = keeper.Read(value, Now(), [this]() { return Calculate(); });
         return value;
     }
 };
@@ -168,19 +164,6 @@ void Rules()
         StepStamp::Acting const acting;
     }
     Check(StepStamp::Of(&BOT_A) == 0, "an action outside a step: closed after it");
-
-    // value_shadow: every read computes; a change the keep would miss is named, the fresh result returned
-    {
-        StepStamp::Step const step(&BOT_A);
-        a.computes = 0;
-        a.differs = 0;
-        a.Read(true);
-        a.Read(true);
-        Check(a.computes == 2 && a.differs == 0 && a.last == StepStamp::ReadKind::Compared,
-              "shadow: every read computes, a read the keep would answer is compared, an equal result is no line");
-        world.input = 9;  // a change that is no action: the keep would answer the old list
-        Check(a.Read(true)[0] == 9 && a.differs == 1, "shadow: a kept result that differs is named, fresh returned");
-    }
 }
 
 // Serials of steps opened on two threads are never equal

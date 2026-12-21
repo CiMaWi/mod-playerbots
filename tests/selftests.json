@@ -504,6 +504,13 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "equip-push-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Actions"
+            ],
+            "success": "equip-push: \\d+ passed, 0 failed, 0 mutants survived"
+        },
+        {
             "file": "chest-rules-selftest.cpp",
             "includes": [
                 "src/Mgr/Item"
@@ -575,6 +582,13 @@
                 "{repo}/tests/fixtures/gather-rate-night.tsv"
             ],
             "success": "GATHER rules selftest: \\d+ checks, 0 failed \\(PASS\\)"
+        },
+        {
+            "file": "equip-pass-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg"
+            ],
+            "success": "equip-pass: \\d+ passed, 0 failed"
         },
         {
             "file": "gear-worth-selftest.cpp",

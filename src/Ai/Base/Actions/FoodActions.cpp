@@ -9,6 +9,7 @@
 #include "Event.h"
 #include "EventLog.h"
 #include "GroupProvisions.h"
+#include "HealthTriggers.h"
 #include "ItemBuffRules.h"
 #include "NewRpgAction.h"
 #include "Playerbots.h"
@@ -20,6 +21,9 @@
 #include "UpkeepRules.h"
 #include "WorldLog.h"
 #include <algorithm>
+#include <array>
+#include <charconv>
+#include <string>
 
 namespace
 {
@@ -78,28 +82,33 @@ uint32 StartFoodCheatRecovery(Player* bot)
     return durationMs;
 }
 
-bool IsDisallowedFoodState(PlayerbotAI* botAI, Player* bot)
+// The state that stops a meal by its word (PW21's rows), or nullptr when none does
+char const* DisallowedFoodWhy(PlayerbotAI* botAI, Player* bot)
 {
     if (bot->HasUnitState(UNIT_STATE_LOST_CONTROL))
-        return true;
+        return "lost_control";
 
     // a timed item use (a bandage's channel) runs to its end: sitting down to eat would stop it (item use WI4)
     if (botAI->GetWork() & BotWork::ItemTimed)
-        return true;
+        return "timed_use";
 
     // a transport leg's crossing waits for no meal: sitting holds the bot's checks up to 27 s (PA91)
     if (TravelHoldsUpkeep(botAI))
-        return true;
+        return "travel";
 
     if (bot->getClass() == CLASS_DRUID)
     {
         ShapeshiftForm form = bot->GetShapeshiftForm();
         return form == FORM_TRAVEL || form == FORM_AQUA || form == FORM_FLIGHT || form == FORM_FLIGHT_EPIC ||
-               form == FORM_BEAR || form == FORM_DIREBEAR || form == FORM_CAT;
+                       form == FORM_BEAR || form == FORM_DIREBEAR || form == FORM_CAT
+                   ? "form"
+                   : nullptr;
     }
 
-    return bot->getClass() == CLASS_PRIEST && bot->GetShapeshiftForm() == FORM_SPIRITOFREDEMPTION;
+    return bot->getClass() == CLASS_PRIEST && bot->GetShapeshiftForm() == FORM_SPIRITOFREDEMPTION ? "form" : nullptr;
 }
+
+bool IsDisallowedFoodState(PlayerbotAI* botAI, Player* bot) { return DisallowedFoodWhy(botAI, bot) != nullptr; }
 // A meal is an aura the bot keeps while it sits (food: health, drink: mana; a feast has both)
 bool SeatedAura(Player* bot, AuraType type)
 {
@@ -136,6 +145,51 @@ void NoteNoMeal(Player* bot, uint32& lastMs, char const* reason, float percent)
     lastMs = now;
     if (newRest)
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "rest", reason, percent);
+}
+
+// The causes a rest writes at most
+constexpr size_t REST_HOLD_ROWS = 16;
+
+// PW21 (planner-4): the rest_hold trace's state is the bot's own rest trigger's (RestToFullTrigger::HoldTrace): no
+// shared map, no lock, and the rest's end or the bot's logout clears it
+RestToFullTrigger::HoldTrace* HoldTraceOf(PlayerbotAI* botAI)
+{
+    auto* const trigger = dynamic_cast<RestToFullTrigger*>(botAI->GetAiObjectContext()->GetTrigger("rest to full"));
+    return trigger ? &trigger->Trace() : nullptr;
+}
+
+// Meal asks whether the drink's exits wrote a note
+uint32 RestHoldNotes(PlayerbotAI* botAI)
+{
+    RestToFullTrigger::HoldTrace const* const trace = HoldTraceOf(botAI);
+    return trace ? trace->notes : 0;
+}
+
+// The seated drink aura's spell (Drinking's aura), 0 none
+uint32 DrinkSpell(Player* bot)
+{
+    for (AuraType const type : {SPELL_AURA_MOD_POWER_REGEN, SPELL_AURA_OBS_MOD_POWER})
+        for (AuraEffect const* effect : bot->GetAuraEffectsByType(type))
+            if (effect->GetSpellInfo()->AuraInterruptFlags & AURA_INTERRUPT_FLAG_NOT_SEATED)
+                return effect->GetSpellInfo()->Id;
+    return 0;
+}
+
+// Why `drink` was refused before its Execute wrote a row: DrinkAction::isPossible's own reasons, else its Execute
+char const* DrinkRefusal(PlayerbotAI* botAI, Player* bot)
+{
+    if (bot->IsInCombat())
+        return "combat";
+    if (bot->IsMounted())
+        return "mounted";
+    if (char const* const why = DisallowedFoodWhy(botAI, bot))
+        return why;
+    if (bot->HasAura(BG_WS_SPELL_WARSONG_FLAG) || bot->HasAura(BG_WS_SPELL_SILVERWING_FLAG) ||
+        bot->HasAura(BG_EY_NETHERSTORM_FLAG_SPELL))
+        return "flag";
+    if (!botAI->GetAiObjectContext()->GetValue<uint32>("item count", "drink")->Get())
+        return "no_item";
+    return "execute";
 }
 
 // Awareness AT2a: RestToFullAction::Meal hands its caller to the eat and drink actions through the event's source
@@ -201,8 +255,23 @@ bool RestToFullAction::Meal(PlayerbotAI* botAI, Player* bot, Event event, ItemUs
     bool const needMana = bot->GetMaxPower(POWER_MANA) && !IsFullMana(bot);
     bool const eating = Eating(bot);
     bool const drinking = Drinking(bot);
-    bool const started = (needMana && !drinking && botAI->DoSpecificAction("drink", meal, true)) ||
-                         (needHealth && !eating && botAI->DoSpecificAction("eat", meal, true));
+    bool const rest = caller == ItemUse::Caller::Rest;
+    bool drank = false;
+    if (needMana && !drinking)
+    {
+        // PW21: a refusal whose exit wrote no rest_hold row of its own gets one here
+        uint32 const notes = rest ? RestHoldNotes(botAI) : 0;
+        drank = botAI->DoSpecificAction("drink", meal, true);
+        if (rest && !drank && RestHoldNotes(botAI) == notes)
+            NoteHold(botAI, bot, "drink_refused:", DrinkRefusal(botAI, bot));
+    }
+    else if (rest && needMana)
+    {
+        std::array<char, 12> id{};
+        auto const end = std::to_chars(id.data(), id.data() + id.size(), DrinkSpell(bot)).ptr;
+        NoteHold(botAI, bot, "drinking:", std::string_view(id.data(), static_cast<size_t>(end - id.data())));
+    }
+    bool const started = drank || (needHealth && !eating && botAI->DoSpecificAction("eat", meal, true));
     return started || Upkeep::MealHolds(needHealth, needMana, eating, drinking);
 }
 
@@ -234,9 +303,13 @@ bool RestToFullAction::Execute(Event event)
                           (needMana && (Drinking(bot) || AI_VALUE2(uint32, "item count", "drink") > 0)) ||
                           ((needHealth || needMana) && Upkeep::FoodCheat(botAI));
     // recover's meal has none of these holds: its stay is itself a layer entry
-    if (Upkeep::RestStepOf(needMeal, bot->isMoving(), Steering::Active(botAI), AI_VALUE(bool, "has available loot"),
-                           bot->IsInCombat()) != Upkeep::RestStep::Hold &&
-        !Meal(botAI, bot, event, ItemUse::Caller::Rest))
+    bool const moving = bot->isMoving();
+    bool const layer = Steering::Active(botAI);
+    bool const loot = AI_VALUE(bool, "has available loot");
+    bool const combat = bot->IsInCombat();
+    if (Upkeep::RestStepOf(needMeal, moving, layer, loot, combat) == Upkeep::RestStep::Hold)
+        NoteHold(botAI, bot, "hold:", moving ? "moving" : (layer ? "layer" : (loot ? "loot" : "combat")));
+    else if (!Meal(botAI, bot, event, ItemUse::Caller::Rest))
         return false;
 
     SetDuration(REST_STEP_MS);
@@ -244,7 +317,51 @@ bool RestToFullAction::Execute(Event event)
 }
 
 // The combat flag is no refusal: it lingers after a kill, and the rest holds its tick through it (RestStepOf)
-bool RestToFullAction::isPossible() { return !bot->IsMounted() && !IsDisallowedFoodState(botAI, bot); }
+bool RestToFullAction::isPossible()
+{
+    char const* const why = bot->IsMounted() ? "mounted" : DisallowedFoodWhy(botAI, bot);
+    if (!why)
+        return true;
+    NoteHold(botAI, bot, "disallowed:", why);
+    return false;
+}
+
+void RestToFullAction::NoteHold(PlayerbotAI* botAI, Player* bot, std::string_view cause, std::string_view detail)
+{
+    RestToFullTrigger::HoldTrace* const seen = HoldTraceOf(botAI);
+    if (!seen)
+        return;
+    uint32 const now = getMSTime();
+    if (!seen->lastMs || getMSTimeDiff(seen->lastMs, now) > NO_MEAL_REST_GAP_MS)
+    {
+        seen->restMs = now;
+        seen->causes.clear();
+    }
+    seen->lastMs = now;
+    ++seen->notes;
+    // one row per cause a rest
+    for (std::string const& seenCause : seen->causes)
+        if (seenCause.size() == cause.size() + detail.size() && seenCause.starts_with(cause) &&
+            seenCause.ends_with(detail))
+            return;
+    if (seen->causes.size() >= REST_HOLD_ROWS)
+        return;
+    std::string word(cause);
+    word.append(detail);
+    seen->causes.push_back(word);
+    uint32 const restMs = seen->restMs;
+
+    Engine* const engine = botAI->GetCurrentEngine();
+    std::string const action = engine && !engine->GetLastTried().empty() ? engine->GetLastTried() : "-";
+    float const mana = bot->GetMaxPower(POWER_MANA) ? bot->GetPowerPct(POWER_MANA) : -1.0f;
+    uint32 const drinks = botAI->GetAiObjectContext()->GetValue<uint32>("item count", "drink")->Get();
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "rest_hold", word, mana,
+                       {{bot->IsSitState() ? "sit" : "stand", static_cast<float>(bot->getStandState())},
+                        {"drinking", Drinking(bot) ? 1.0f : 0.0f},
+                        {"food_n", static_cast<float>(drinks)},
+                        {"held_s", static_cast<float>(getMSTimeDiff(restMs, now)) / IN_MILLISECONDS},
+                        {action, 0.0f}});
+}
 
 void RestToFullAction::NoteCut(PlayerbotAI* botAI, Player* bot, AuraApplication const* aurApp, AuraRemoveMode mode)
 {

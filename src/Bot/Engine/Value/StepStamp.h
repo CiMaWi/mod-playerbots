@@ -36,40 +36,28 @@ inline bool Holds(Moment const& kept, Moment const& now)
     return kept.serial != 0 && kept.serial == now.serial && kept.ms == now.ms && kept.second == now.second;
 }
 
-// What a read did: computed (and kept), answered by the kept result, or (value_shadow) computed and compared
+// What a read did: computed (and kept), or answered by the kept result
 enum class ReadKind : std::uint8_t
 {
     Computed,
-    Kept,
-    Compared
+    Kept
 };
 
-// The keep of one value: the stamp its result was computed under and, under value_shadow, the result the keep would
-// answer with. Read leaves in `value` what the value returns
+// The keep of one value: the stamp its result was computed under. Read leaves in `value` what the value returns
 template <class T>
 struct Keeper
 {
     Moment kept;
-    T shadow{};
 
-    // compute(): the value's computation; differs(kept, fresh): a read the keep would have answered gave another result
-    template <class Compute, class Differs>
-    ReadKind Read(T& value, Moment const& now, bool shadowOn, Compute&& compute, Differs&& differs)
+    // compute(): the value's computation
+    template <class Compute>
+    ReadKind Read(T& value, Moment const& now, Compute&& compute)
     {
-        bool const holds = Holds(kept, now);
-        if (holds && !shadowOn)
+        if (Holds(kept, now))
             return ReadKind::Kept;
 
         value = compute();
-        if (holds)
-        {
-            if (!(shadow == value))
-                differs(shadow, value);
-            return ReadKind::Compared;
-        }
         kept = now;
-        if (shadowOn)
-            shadow = value;
         return ReadKind::Computed;
     }
 

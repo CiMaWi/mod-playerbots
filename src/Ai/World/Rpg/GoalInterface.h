@@ -99,7 +99,7 @@ enum class Fallback : std::uint8_t
     NoOption,       // the plan ranked nothing, or no plan is there and none is coming (WT63e)
     CannotStart,    // options were ranked, none could start (WT63e)
     Stalled,        // every option that could start has a stalled key (WT63e)
-    NoOptionStuck,  // NoOption at or past NO_OPTION_BOUND answers in a row without a start (WN4, BoundNoOption)
+    NoOptionStuck,  // an unstarted answer at or past NO_OPTION_BOUND in a row without a start (WN4, PW1, BoundNoOption)
     Count
 };
 // One word per line (clang-format would pack them). Stored words: appended, none renamed; fallback_no_plan (until
@@ -279,6 +279,39 @@ enum class Executor : std::uint8_t
     Join,    // an assembly offer (groups and guilds WS12c): the take queued to the world thread, then the wait
     Ask,     // an elite quest's request (groups and guilds WS3b): the want queued to the world thread, then the wait
     Dungeon  // the asker's dungeon (dungeons WD5e): its request queued to the world thread (WD5e-ii), then the wait
+};
+
+// Planner-4 PW1 (PW.1): which call refused a planner start (StartResult::Refused): the SwitchNotStarted row's word
+// (NotStartedWord), so the owner of a refusal reads from the rows. Stored words: appended, none renamed
+enum class Refusal : std::uint8_t
+{
+    Start,       // the executor's start returned false (the row's amount names the executor)
+    Replace,     // a goal of another source holds the slot (MayReplace)
+    RouteDone,   // the route has no order left to start here (NextOrderOnMap, NextFar)
+    RouteOrder,  // the route order's start (NewRpgInternal::StartRouteOrder)
+    Service,     // the route's service stop (StartService)
+    FarStop,     // the route's far stop (StartFarStop)
+    Trip,        // the far goal's trip (ApplyTravelOrder's refusals)
+    Stone,       // the hearthstone's cast (StartSickHearth: sick_hearth, bound_hearth)
+    Count
+};
+// clang-format off
+constexpr std::array<char const*, static_cast<std::size_t>(Refusal::Count)> REFUSAL_WORDS = {
+    "refused_start",
+    "refused_replace",
+    "refused_route_done",
+    "refused_route_order",
+    "refused_service",
+    "refused_far_stop",
+    "refused_trip",
+    "refused_stone"};
+// clang-format on
+
+// The path of a planner start that did not happen (StartOption sets it, the route's and the stone's steps narrow it)
+struct NotStarted
+{
+    Refusal path{Refusal::Start};
+    Executor executor{Executor::None};
 };
 
 // What a quest goal names: a quest's delivery to its ender (an external goal's), a move to another camp (a class
@@ -652,6 +685,8 @@ struct SpotEnds
     std::optional<BotSpot> begun;
     std::optional<BotSpot> danger;
     std::uint64_t dangerLog{0};
+    std::uint64_t dangerMs{
+        0};  // Planner-4 PW2: game time of that end; one older than QuestAside::DANGER_LAPSE_MS is no memory
 };
 
 struct Block
@@ -880,13 +915,15 @@ struct BotGoals
     std::vector<EmptySeen> emptied;               // nodes seen empty, oldest first (NoteEmpty)
     std::vector<DangerSeen> danger;               // WS16d-1: danger entries, one per node, oldest first (NoteDanger)
     std::uint32_t dangerLoggedMs{0};              // the last quest_field danger rows (QS16b, once a minute)
+    std::uint64_t goalRowMs{0};                   // planner-4 PW8: the log ms of the last goal row (TakeGoalRow)
     bool inFallback{false};                       // the status is the idle step's fallback (NoteFallback)
     bool jobOut{false};                           // a job is out; Submit drops an older one, so its result is the one
     std::uint32_t idleSinceMs{0};                 // waiting for a plan since; 0 = not waiting
     bool waitCounted{false};
     bool lastRejected{false};
     bool lastFailed{false};
-    std::uint8_t noOptionRun{0};  // no-option answers in a row since the last started goal (BoundNoOption)
+    std::uint8_t noOptionRun{0};  // unstarted answers in a row since the last started goal (BoundNoOption)
+    NotStarted notStarted;        // planner-4 PW1: the path of the last start that did not happen (StartOption)
     Fallback lastFallback{Fallback::None};
     std::uint32_t lastFallbackMs{0};
     std::uint32_t planVersion{0};  // the bot's state version its plan answers (Planner::BotState::stateVersion)
@@ -1903,14 +1940,17 @@ inline bool NearSpot(BotSpot const& from, BotSpot const& at)
 // The route's running order ended with this cause (FailOfEnd, FailOfOutcome), the bot at `at` with this log;
 // `refusedHere`: a live entry of the failed attempts refuses a start where the bot stands. A danger end is the next
 // one's reference
-inline SpotEnd SpotEndOf(BotGoals& goals, OrderFail cause, bool refusedHere, BotSpot const& at, std::uint64_t log)
+inline SpotEnd SpotEndOf(BotGoals& goals, OrderFail cause, bool refusedHere, BotSpot const& at, std::uint64_t log,
+                         std::uint64_t nowMs)
 {
     SpotEnds& ends = goals.spotEnds;
     if (cause == OrderFail::Danger)
     {
-        bool const same = ends.danger && ends.dangerLog == log && NearSpot(*ends.danger, at);
+        bool const same = ends.danger && ends.dangerLog == log && QuestAside::Fresh(ends.dangerMs, nowMs) &&
+                          NearSpot(*ends.danger, at);
         ends.danger = at;
         ends.dangerLog = log;
+        ends.dangerMs = nowMs;
         return same ? SpotEnd::SameDanger : SpotEnd::Danger;
     }
     bool const refused = cause == OrderFail::Unreached && refusedHere && ends.begun && NearSpot(*ends.begun, at);
@@ -2093,9 +2133,11 @@ inline Goals::RoutePlan const* FarRouteOf(Goals::GoalPlan const* plan, std::uint
 
 // Questing-3 QT3b (PLAN 4 point 2, design 6): the far goal's next step. Its order is its far route's first, taken
 // from the plan at the goal's first start (a later plan's routes do not change it; one without it, or whose node the
-// memory keeps the bot from, starts nothing). Not there (`arrived`, read on the bot's map thread): the trip to its
-// place, given again only after the bot was taken from it (Run::outside: an interlude, a status ended from outside),
-// at most FAR_TRIPS trips; a trip that ended by itself short of the place failed, and its node is remembered as not
+// memory keeps the bot from, starts nothing). There: the last trip's status itself ended `arrived` and was not ended
+// from outside (planner-4 PW6: the arrival even past FAR_ARRIVED_YARDS of the order's node), or else the stand-in test
+// `arrived` holds (read on the bot's map thread). Not there: the trip to its place, given again only after the bot
+// was taken from it (Run::outside: an interlude, a status ended from outside), at most FAR_TRIPS trips; a trip that
+// ended by itself short of the place failed, and its node is remembered as not
 // reached (the memory read above), so no route offers it for the block time and the goal cannot loop. There: the
 // order, the running order of the goal (EndRouteOrder); never one of another map. The goal is then the near route's
 // (questing-3 QT5a, ArrivedAsNear): its next orders come from the plan the arrival asked for (the far route's later
@@ -2121,7 +2163,11 @@ inline RouteNext NextFar(BotGoals& goals, std::uint32_t node, NodeMemory const& 
         goal.farStops = route->handInStops;
     }
     QuestOrder const& order = *goal.farOrder;
-    if (arrived(order))
+    // Planner-4 PW6: a trip whose status itself ended `arrived` is the arrival, even when its end lies past
+    // FAR_ARRIVED_YARDS of the order's place (a walk leg ends short of the node); other ends keep the yards test
+    bool const tripArrived = goal.farTrips > 0 && !goals.run.outside && goals.run.judged &&
+                             goals.run.lastOutcome == StatusEnd::Outcome::Arrived;
+    if (tripArrived || arrived(order))
     {
         goal.running = order;
         goal.farOrder.reset();
@@ -2286,6 +2332,17 @@ inline bool TakeRouteRow(BotGoals& goals)
     return goals.run.running && RunsRoute(goals.slot.Query());
 }
 
+// Planner-4 PW8: one goal row per bot and log ms. An order that ends at its spot by danger is given again in the same
+// update, and each start wrote the same goal row (lab30 night: 328 of 390 bot-ms with two rows); two writers meeting in
+// one update write the first row only. True: the row is written (and the ms is taken)
+inline bool TakeGoalRow(BotGoals& goals, std::uint64_t logMs)
+{
+    if (goals.goalRowMs == logMs)
+        return false;
+    goals.goalRowMs = logMs;
+    return true;
+}
+
 // A goal (no interlude) starts: its run and its route progress start anew
 inline void BeginRun(BotGoals& goals, std::uint64_t key, std::uint64_t log, std::uint64_t xp = 0, bool xpCounts = false)
 {
@@ -2390,12 +2447,12 @@ inline void NoteInterludeEnd(BotGoals& goals, Goals::GoalKind kind, StatusEnd::O
 }
 
 // An interlude whose start was refused (StartActive's Refused; a rest's refusal is none to wait on) counts as its
-// miss: the errand start, which computes the needs, is not tried again at every plan. Not the sick hearth's (NQ5):
-// what refuses its cast passes, and the goal model offers it only while the stone is held and ready
+// miss: the errand start, which computes the needs, is not tried again at every plan. Not the stone's (sick_hearth
+// NQ5, bound_hearth PW1): what refuses its cast passes, and the goal model offers it only while the stone is ready
 inline void NoteRefused(BotGoals& goals, Active const& goal, std::uint8_t level, std::uint32_t nowMs)
 {
     if (Goals::IsInterlude(goal.kind) && goal.kind != Goals::GoalKind::SickWait &&
-        goal.reason != Goals::SICK_HEARTH_REASON)
+        !Goals::HearthErrandReason(goal.reason))
         NoteMissed(goals, goal, level, nowMs);
 }
 
@@ -2408,7 +2465,8 @@ struct PlannedFacts
     bool inFallback{false};     // the idle step's fallback status (NoteFallback)
     bool sick{false};           // a sick bot rests until the sickness ends (Upkeep::RestEnds)
     std::uint32_t statusMs{0};  // how long the status runs (a fallback's length)
-    bool atBind{false};         // the bot stands at its hearthstone's bind (NR3: the sick bot's stone took it there)
+    std::uint32_t fallbackMs{FALLBACK_STATUS_MS};  // a fallback's bound (a test's shortbound: seconds, planner-4 PW1b)
+    bool atBind{false};  // the bot stands at its hearthstone's bind (NR3: the sick bot's stone took it there)
 };
 
 struct PlannedAnswer
@@ -2434,15 +2492,14 @@ inline PlannedAnswer PlannedEnd(Active const& goal, PlannedFacts const& in)
     using Goals::GoalKind;
     if (in.inFallback)
         return in.owns && !in.sick && !goal.Is() && FallbackStatus(in.status)
-                   ? PlannedAnswer{true, in.statusMs >= FALLBACK_STATUS_MS, StatusEnd::Outcome::TimedOut,
-                                   "fallback_time"}
+                   ? PlannedAnswer{true, in.statusMs >= in.fallbackMs, StatusEnd::Outcome::TimedOut, "fallback_time"}
                    : PlannedAnswer{};
     // NR3 (NR.4): a sick bot's stone in (the errand option sick_hearth, its cast in a rest) has arrived once the bot
     // stands at its bind: the errand there is planned from the new place. A cast the bot never finished (a fight broke
-    // it) is overrun
+    // it) is overrun. Planner-4 PW1: the stone home at the no-option bound (bound_hearth) ends the same way
     constexpr float MS_PER_MINUTE = 60000.0f;
     if (in.owns && goal.source == Source::Planner && goal.kind == GoalKind::Errand &&
-        goal.reason == Goals::SICK_HEARTH_REASON && in.status == StatusEnd::STATUS_REST)
+        Goals::HearthErrandReason(goal.reason) && in.status == StatusEnd::STATUS_REST)
     {
         if (in.atBind)
             return {true, true, StatusEnd::Outcome::Arrived, "hearth_bind"};
@@ -2567,6 +2624,27 @@ enum class StartResult : std::uint8_t
     NotYet       // it cannot be tried this second (StartFacts::notYet): no failure, the next plan tries again
 };
 
+// The SwitchNotStarted row's word (PlannerService NoteNotStarted): no_option for a plan without one, else the result's,
+// and for a refused start the path that refused (planner-4 PW1). Pure
+inline char const* NotStartedWord(StartResult result, Goals::GoalKind kind, Refusal path)
+{
+    if (kind == Goals::GoalKind::None)
+        return "no_option";
+    switch (result)
+    {
+        case StartResult::NoExecutor:
+            return "no_executor";
+        case StartResult::Stalled:
+            return "stalled";
+        case StartResult::Retry:
+            return "retry";
+        case StartResult::NotYet:
+            return "not_yet";
+        default:
+            return path < Refusal::Count ? REFUSAL_WORDS[static_cast<std::size_t>(path)] : "refused";
+    }
+}
+
 // What a goal's start reads besides the goal: its stall key, the log and XP now, the clock and the block time
 struct StartFacts
 {
@@ -2620,17 +2698,35 @@ inline StartResult StartActive(BotGoals& goals, Goals::GoalKind kind, Executor e
 }
 
 // The bound on the no-option loop (planning WN4): a planner bot whose plan ranks nothing rests, asks again and ranks
-// nothing again (WN3's G3: all night at one spot). Its NO_OPTION_BOUND-th no-option answer in a row and every one
-// after it, until a goal starts (StartActive), is fallback_no_option_stuck, whose list leaves out rest (IdleList), so
-// the bot walks on. Other answers neither count nor reset. What it should do instead is a design question (night
-// register N9). Pure, O(1)
-inline Fallback BoundNoOption(BotGoals& goals, Fallback reason)
+// nothing again (WN3's G3: all night at one spot). Planner-4 PW1 (PW.1): a plan whose best option was refused at its
+// start or stalled counts the same (w7: bots that answered fallback_cannot_start all night were never counted), once
+// per plan, on whichever path applied it (the idle step, a fallback's Take). The NO_OPTION_BOUND-th unstarted answer
+// in a row and every one after it, until a goal or an interlude starts (StartActive), is fallback_no_option_stuck:
+// from then on the goal model offers the stone home (AtBound, Goals::Situation::bound), and the fallback list leaves
+// out rest unless the stone cools (BoundMoves). Late, failed, rejected, not ready neither count nor reset. Pure, O(1)
+inline bool Unstarted(Fallback reason)
 {
-    if (reason != Fallback::NoOption)
+    return reason == Fallback::NoOption || reason == Fallback::CannotStart || reason == Fallback::Stalled;
+}
+
+inline Fallback BoundNoOption(BotGoals& goals, Fallback reason, std::uint8_t bound = NO_OPTION_BOUND)
+{
+    if (!Unstarted(reason))
         return reason;
-    if (goals.noOptionRun < NO_OPTION_BOUND)
+    if (goals.noOptionRun < bound)
         ++goals.noOptionRun;
-    return goals.noOptionRun >= NO_OPTION_BOUND ? Fallback::NoOptionStuck : Fallback::NoOption;
+    return goals.noOptionRun >= bound ? Fallback::NoOptionStuck : reason;
+}
+
+// Planner-4 PW1: the bot is at or past the no-option bound; its next plan offers the stone home (on the map thread,
+// copied into the job's situation). A test's shortbound passes a lower bound (planner-4 PW1b)
+inline bool AtBound(BotGoals const& goals, std::uint8_t bound = NO_OPTION_BOUND) { return goals.noOptionRun >= bound; }
+
+// Planner-4 PW1 (PW.1): past the bound the fallback leaves out rest (WN4: the bot walks on), but while the stone it
+// goes home by cools the bot rests at its spot and takes the stone when ready (the fallback's asks, FallbackAskDue)
+constexpr bool BoundMoves(Fallback reason, bool stoneCooling)
+{
+    return reason == Fallback::NoOptionStuck && !stoneCooling;
 }
 
 // The idle step fell back to the narrow pick: its status is a fallback until it ends (NoteStatusEnd)
@@ -2644,9 +2740,9 @@ inline void NoteFallback(BotGoals& goals, Fallback reason, std::uint32_t nowMs)
 // Planner-3 PV3 (PV.1): a bot in a fallback status asks for a plan once FALLBACK_ASK_MS passed since its last job
 // went out (the planner's tick, O(1)), so the status ends at the first plan with an option that can start
 // (OnFreshPlan: Take); FALLBACK_STATUS_MS stays the bound for a plan that does not come
-constexpr bool FallbackAskDue(bool inFallback, std::uint32_t sinceSnapshotMs)
+constexpr bool FallbackAskDue(bool inFallback, std::uint32_t sinceSnapshotMs, std::uint32_t askMs = FALLBACK_ASK_MS)
 {
-    return inFallback && sinceSnapshotMs >= FALLBACK_ASK_MS;
+    return inFallback && sinceSnapshotMs >= askMs;
 }
 
 // What a fresh plan does to the running status (3.5): nothing; a replan of the planner's goal (ReplanDecision);
@@ -2654,7 +2750,7 @@ constexpr bool FallbackAskDue(bool inFallback, std::uint32_t sinceSnapshotMs)
 // status that is no fallback (a sickness rest, a command, a test's order) and an external goal stay; a sickness rest
 // yields to a plan whose best option passed the sick gate (NR3, Ranked::sickGoal: an errand in the safe area, the
 // bind, the stone in), and one the bot's own status started (sickRest: resting under resurrection sickness) becomes
-// the SickWait goal of a plan that ranks SickWait first: the status runs on
+// the SickWait goal of a plan that ranks a SickWait (AdoptsSickRest): the status runs on
 enum class FreshPlan : std::uint8_t
 {
     Keep,
@@ -2662,6 +2758,44 @@ enum class FreshPlan : std::uint8_t
     Take,
     Adopt
 };
+
+// Planner-4 PW4: where the plan ranks its SickWait (first when nothing is due, the fallback behind an errand the sick
+// gate passed: NR.4); the options' count when it ranks none
+inline std::size_t SickWaitIndex(Goals::Ranked const& ranked)
+{
+    auto const wait = std::find_if(ranked.options.begin(), ranked.options.end(), [](Goals::Option const& option)
+                                   { return option.kind == Goals::GoalKind::SickWait; });
+    return static_cast<std::size_t>(wait - ranked.options.begin());
+}
+
+// Planner-4 PW4: a sickness rest the bot's own status started becomes the plan's SickWait goal whenever the fresh plan
+// starts nothing else (nothing is due, its first option cannot start, a replan stays): with the slot empty, or over
+// the planner goal the sickness interrupted (a SickWait is an interlude: that goal goes on after the rest). Never over
+// an external goal or a SickWait the slot holds, nor over the stone's errand, whose cast runs in a rest of its own that
+// ends at the bind (PlannedEnd hearth_bind; PW1-PW4 review), never over a goal the plan has just started (`started`),
+// never without sickness or in a status a switch may not cut
+inline bool AdoptsSickRest(BotGoals const& goals, bool preemptible, bool sickRest, bool started = false)
+{
+    if (started || !sickRest || !preemptible || !goals.plan || !goals.plan->ranked.ok)
+        return false;
+    Active const& current = goals.slot.Query();
+    if (current.Is() && (IsExternal(current.source) || current.kind == Goals::GoalKind::SickWait ||
+                         Goals::HearthErrandReason(current.reason)))
+        return false;
+    return SickWaitIndex(goals.plan->ranked) < goals.plan->ranked.options.size();
+}
+
+// Planner-4 PW4: the adoption: the plan's SickWait holds the slot without a start (the rest runs already) and the
+// no-option run ends; false when AdoptsSickRest says no
+inline bool AdoptSickRest(BotGoals& goals, bool preemptible, bool sickRest, bool started, std::uint32_t nowMs)
+{
+    if (!AdoptsSickRest(goals, preemptible, sickRest, started))
+        return false;
+    goals.planUsed = true;
+    goals.slot.Set(FromOption(goals.plan->ranked.options[SickWaitIndex(goals.plan->ranked)], Source::Planner, nowMs));
+    goals.noOptionRun = 0;
+    return true;
+}
 
 inline FreshPlan OnFreshPlan(BotGoals const& goals, bool preemptible, bool sickRest = false)
 {
@@ -2674,9 +2808,7 @@ inline FreshPlan OnFreshPlan(BotGoals const& goals, bool preemptible, bool sickR
         return FreshPlan::Keep;
     if (goals.inFallback || goals.plan->ranked.sickGoal)
         return FreshPlan::Take;
-    std::vector<Goals::Option> const& options = goals.plan->ranked.options;
-    return sickRest && !options.empty() && options.front().kind == Goals::GoalKind::SickWait ? FreshPlan::Adopt
-                                                                                             : FreshPlan::Keep;
+    return AdoptsSickRest(goals, preemptible, sickRest) ? FreshPlan::Adopt : FreshPlan::Keep;
 }
 
 // Groups-guilds WS20a (WS.78, WS.72): what a fresh plan may do to the running status (OnFreshPlan's `preemptible`). A

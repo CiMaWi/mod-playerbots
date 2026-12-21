@@ -44,6 +44,7 @@ constexpr Sample Samples[] = {{"none", ItemRefusal::None},
                               {"arena", ItemRefusal::CannotNow},
                               {"place", ItemRefusal::CannotNow},
                               {"form", ItemRefusal::CannotNow},
+                              {"seated", ItemRefusal::CannotNow},
                               {"no_target", ItemRefusal::CannotNow},
                               {"target", ItemRefusal::CannotNow},
                               {"full", ItemRefusal::CannotNow},
@@ -53,7 +54,7 @@ constexpr Sample Samples[] = {{"none", ItemRefusal::None},
                               {"focus", ItemRefusal::CannotNow},
                               {"engine", ItemRefusal::CannotNow},
                               {"handler", ItemRefusal::CannotNow}};
-static_assert(sizeof(Samples) / sizeof(Samples[0]) == 29, "one sample per cause word");
+static_assert(sizeof(Samples) / sizeof(Samples[0]) == 30, "one sample per cause word");
 }  // namespace
 
 int main()

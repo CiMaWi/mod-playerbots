@@ -101,9 +101,9 @@ constexpr char const* KindWord(UpkeepKind kind)
     return index < KIND_COUNT ? EventLog::HonestyKindWord(KIND_RULES[index].kind).data() : "Other";
 }
 
-// A bot gets a handout only when it keeps no possessions (not persistent, or a master at a game client leads it):
-// every persistent bot pays its own way (needs-and-errands NE.2)
-constexpr bool Granted(bool keepsPossessions) { return !keepsPossessions; }
+// A bot gets a handout only when it is not persistent (arena role, ArenaOnly lab, non-random, template bot: test
+// tooling), whoever leads it: every persistent bot pays its own way (needs-and-errands NE.2, planner PW.3)
+constexpr bool Granted(bool persistentBot) { return !persistentBot; }
 
 // Resurrection sickness, which the core's spirit healer path casts (Player::ResurrectPlayer): while it lasts a bot
 // rests (upkeep plan §3.5; the status pick, the status update and the errand start until WU16 gives the planner "sick

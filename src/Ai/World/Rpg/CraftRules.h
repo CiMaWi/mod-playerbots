@@ -256,20 +256,28 @@ inline std::vector<Planned> Order(std::vector<QueueEntry> queue, BagState const&
 }
 
 // Planner PN9: a craft visit that made nothing for the station's or the core's own answer leaves the state it ended
-// at, and the queue offers that craft again only once the state differs: the skill, a held input's count or the free
-// slots. The known recipes need no field: the record is read only for a spell the bot still knows. An interruption
-// leaves none, so its craft is offered again at once
+// at, and the queue offers that craft again only once the state differs: the skill, a held input's count or, for a
+// visit that ended bags_full, more free slots. The known recipes need no field: the record is read only for a spell the
+// bot still knows. An interruption leaves none, so its craft is offered again at once
 struct FailedCraft
 {
     std::uint32_t spell{0};
     std::uint32_t source{0};      // a processing cast's item entry; 0 = a recipe
     std::uint32_t skill{0};       // the recipe's skill line value; 0 for a processing cast (its own rank test holds)
-    std::uint32_t freeSlots{0};   // free general bag slots (a bags_full end clears with room)
+    std::uint32_t freeSlots{0};   // free general bag slots (read only for a bags_full end, which clears with room)
     std::uint32_t categories{0};  // of the recipe's tool categories, those held
     std::vector<Reagent> held;    // the inputs' counts in the bags: reagents and tool items, or the processed item
-
-    bool operator==(FailedCraft const&) const = default;
+    bool bagsFull{false};         // the visit ended bags_full (set by the visit's end, not by the state read)
 };
+
+// The state now is the one the record ended at: the same skill, tool categories and inputs held, and for a bags_full
+// end no more free slots than then (room lifts it). Another end's record ignores the free slots, which change with
+// every loot and sale: a no_station or no_materials record stands while the bags fill and empty (planner-4 PWL1)
+inline bool SameState(FailedCraft const& record, FailedCraft const& now)
+{
+    return record.skill == now.skill && record.categories == now.categories && record.held == now.held &&
+           (!record.bagsFull || now.freeSlots <= record.freeSlots);
+}
 
 // The records a bot keeps at most: as many crafts as a craft stop looks at (CraftVisit.cpp CRAFT_STOP_QUEUE), so crafts
 // that fail in turn do not push each other out
@@ -322,7 +330,7 @@ inline bool StillRefused(std::vector<FailedCraft>& records, FailedCraft const& n
                                     { return record.spell == now.spell && record.source == now.source; });
     if (found == records.end())
         return false;
-    if (*found == now)
+    if (SameState(*found, now))
         return true;
     records.erase(found);
     return false;

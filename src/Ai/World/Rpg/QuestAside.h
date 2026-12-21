@@ -86,6 +86,17 @@ struct Round
     std::uint64_t untilMs{0};  // held out while now is before this; 0: not held
 };
 
+// Planner-4 PW2: how long the memory of one danger lasts, in game ms (a tuning value: a creature respawns in minutes).
+// Both memories of "the same danger" lapse by it: the spot of the last danger end (GoalApply::SpotEnds) and a danger
+// set-aside (Aside::sinceMs, Returns); the other causes keep their ends (level, credit, the quest leaving the log)
+constexpr std::uint64_t DANGER_LAPSE_MS = 10ULL * 60 * 1000;
+
+// A stamp `sinceMs` taken at game time `nowMs` still holds; unsigned, so a stamp ahead of the clock holds too
+inline bool Fresh(std::uint64_t sinceMs, std::uint64_t nowMs)
+{
+    return nowMs < sinceMs || nowMs - sinceMs < DANGER_LAPSE_MS;
+}
+
 struct Aside
 {
     std::uint32_t quest{0};
@@ -93,6 +104,8 @@ struct Aside
     std::uint32_t progress{0};  // the quest's progress then: a credit brings it back
     Cause cause{Cause::SeenEmpty};
     std::uint32_t count{0};  // the row's value: the listed nodes, or the stall ends
+    std::uint64_t sinceMs{
+        0};  // Planner-4 PW2: game time of a danger set-aside (cause Danger lapses DANGER_LAPSE_MS on)
 };
 
 struct Book
@@ -135,9 +148,10 @@ inline Round& RoundOf(Book& book, std::uint32_t quest, std::uint32_t progress)
 }
 
 // The round's quest set aside; the round ends with it, so a return begins a new one
-inline Aside SetAside(Book& book, Round const& round, std::uint8_t level, Cause cause, std::uint32_t count)
+inline Aside SetAside(Book& book, Round const& round, std::uint8_t level, Cause cause, std::uint32_t count,
+                      std::uint64_t sinceMs = 0)
 {
-    Aside const entry{round.quest, level, round.progress, cause, count};
+    Aside const entry{round.quest, level, round.progress, cause, count, sinceMs};
     std::erase_if(book.rounds, [quest = round.quest](Round const& other) { return other.quest == quest; });
     if (book.aside.size() >= MAX_QUESTS)
         book.aside.erase(book.aside.begin());
@@ -249,23 +263,27 @@ inline std::optional<Aside> NoteStallEnd(Book& book, std::uint32_t quest, std::u
 // Planner-3 PV3 (PV.1): a route order expecting anything of `quest` ended by danger where the danger end before it
 // was (GoalApply::SpotEnd::SameDanger): the bot gives the place up, and the quest is set aside at once (the user: a
 // place judged too dangerous is given up for another quest)
-inline std::optional<Aside> NoteDangerEnd(Book& book, std::uint32_t quest, std::uint8_t level, std::uint32_t progress)
+inline std::optional<Aside> NoteDangerEnd(Book& book, std::uint32_t quest, std::uint8_t level, std::uint32_t progress,
+                                          std::uint64_t nowMs)
 {
     if (!quest || Detail::IsAside(book, quest))
         return std::nullopt;
-    return Detail::SetAside(book, Detail::RoundOf(book, quest, progress), level, Cause::Danger, 1);
+    return Detail::SetAside(book, Detail::RoundOf(book, quest, progress), level, Cause::Danger, 1, nowMs);
 }
 
 // The quests still set aside, sorted; progressOf(quest) gives the quest's progress, none when it left the log. A
-// set-aside ends at a level above its own, a changed progress or the quest's leaving; a round ends with its quest
+// set-aside ends at a level above its own, a changed progress or the quest's leaving; a round ends with its quest.
+// Planner-4 PW2: a danger set-aside also ends DANGER_LAPSE_MS after nowMs (its sinceMs); the others never lapse by time
 template <typename ProgressOf>
-std::vector<std::uint32_t> Returns(Book& book, std::uint8_t level, ProgressOf const& progressOf)
+std::vector<std::uint32_t> Returns(Book& book, std::uint8_t level, ProgressOf const& progressOf,
+                                   std::uint64_t nowMs = 0)
 {
     std::erase_if(book.aside,
                   [&](Aside const& entry)
                   {
                       std::optional<std::uint32_t> const progress = progressOf(entry.quest);
-                      return !progress || *progress != entry.progress || level > entry.level;
+                      bool const lapsed = entry.cause == Cause::Danger && !Fresh(entry.sinceMs, nowMs);
+                      return !progress || *progress != entry.progress || level > entry.level || lapsed;
                   });
     std::erase_if(book.rounds, [&](Round const& round) { return !progressOf(round.quest).has_value(); });
     std::vector<std::uint32_t> quests;

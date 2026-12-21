@@ -18,6 +18,7 @@
 #include "EventLog.h"
 #include "GameObject.h"
 #include "GameTime.h"
+#include "InventorySlots.h"
 #include "Log.h"
 #include "Mail.h"
 #include "MailRulesInput.h"
@@ -231,6 +232,10 @@ bool WriteMailEnd(PlayerbotAI* botAI, Player* bot, VisitState const& state, Visi
         known.uniqueMails = UniqueMailIds(*last);
     }
     RefreshMailKnowledge(bot, known);
+    // PW12: what the visit left for want of room stays out of the mail offer until the bot has more room or new mail
+    if (last)
+        botAI->bankMail.unspent.mail = MailLeft(LeftForSpace(last->verdicts), WorldTravel::FreeGeneralSlots(bot),
+                                                known.waiting, known.expectedCopper);
     bool const took = visit.itemsTaken > 0;
     visit = MailVisitData{};
     return took;
