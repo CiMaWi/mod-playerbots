@@ -2621,7 +2621,7 @@ void NoteDefensiveCast(Player* caster, Spell* spell)
         return;
 
     SpellInfo const* const first = info->GetFirstRankSpell();
-    Unit* const target = spell->m_targets.GetUnitTarget();
+    Unit* const target = ObjectAccessor::GetUnit(*caster, spell->m_targets.GetUnitTargetGUID());
     DefensiveCastKind const kind = ClassifyDefensiveCast(first ? first->Id : info->Id, !target || target == caster);
     if (kind == DefensiveCastKind::None)
         return;

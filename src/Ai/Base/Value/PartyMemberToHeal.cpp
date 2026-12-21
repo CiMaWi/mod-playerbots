@@ -18,6 +18,7 @@
 #include "DefensiveTacticStrategy.h"
 #include "GroupClaimsBot.h"
 #include "ItemUsable.h"
+#include "ObjectAccessor.h"
 #include "Playerbots.h"
 #include "ReachRule.h"
 #include "ServerFacade.h"
@@ -404,7 +405,8 @@ Unit* PartyMemberToHeal::WatchedPatient(Spell const* cast)
         if (!oneA || (targetB && targetB != TARGET_UNIT_TARGET_ALLY))
             return nullptr;
     }
-    return cast->m_targets.GetUnitTarget();
+    WorldObject* const caster = cast->GetCaster();
+    return caster ? ObjectAccessor::GetUnit(*caster, cast->m_targets.GetUnitTargetGUID()) : nullptr;
 }
 
 bool PartyMemberToHeal::HealNotNeeded(PlayerbotAI* botAI, Spell const* cast, Unit* target)
