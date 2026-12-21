@@ -2545,9 +2545,78 @@ enum class FlightMutant : std::uint8_t
     // AS.58's wrong rules of the recovery: it waits without end (RecoveryStep)
     RecoverNoNet,        // no net
     RecoverNetFromFlag,  // the net counts only once the combat flag has fallen, a moment that may never come
+    // AU5b's wrong rule of the take's call (CallChain): the call stops after the target's own hop
+    CallOneHop,
 };
 inline FlightMutant flightMutant = FlightMutant::None;
 #endif
+
+// AU5b (AU.15): how far a take follows the engine's calls (CallChain): the target's own call at its place (the flight's
+// turn), or every creature the calls can reach (the take)
+enum class CallReach : std::uint8_t
+{
+    OneHop,
+    Chain
+};
+
+// AU5b (AU.15): the creatures the engine's calls bring into a fight on `target`, each once, in the order they are
+// reached. The target calls at its place as it enters the fight (CallAssistance) and again from where it stands later
+// (F5): with `fromBot` also from the bot's place, where it runs when the bot opens from range; a caster that may stand
+// or close in (F8) is covered by the union of the two places. A creature called calls in turn from its own place (F4),
+// so the chain asks a joiner's neighbours from the joiner's picture place. The place part is WouldAssistByPlace (wider
+// than the engine's centre-to-centre test, never narrower); the engine's part is `asks(caller, callee, atBot)`: may the
+// slot `callee` answer the call of the slot `caller` (`atBot`: the caller standing at the bot's place), asked once per
+// pair that passes the place part. The list is its own queue and a creature enters it once, so the chain ends within
+// the picture's size and asks fewer than count x count pairs. OneHop is the target's call at its place alone, as the
+// engine's call at the target was read before AU5b
+template <typename Asks>
+inline UnitList CallChain(Picture const& picture, std::int16_t target, float radius, CallReach reach, bool fromBot,
+                          Asks&& asks)
+{
+    UnitList joiners;
+    if (target < 0 || target >= picture.count)
+        return joiners;
+    std::uint32_t counted = UnitBit(static_cast<std::size_t>(target));
+    auto callFrom = [&](Seen const& place, std::int16_t caller, bool atBot)
+    {
+        for (std::size_t i = 0; i < picture.count; ++i)
+        {
+            if ((counted & UnitBit(i)) || !WouldAssistByPlace(picture.units[i], place, radius))
+                continue;
+            if (asks(caller, static_cast<std::int16_t>(i), atBot))
+            {
+                counted |= UnitBit(i);
+                joiners.refs[joiners.size++] = static_cast<std::int16_t>(i);
+            }
+        }
+    };
+    Seen const& aim = picture.units[target];
+    callFrom(aim, target, false);
+    if (reach == CallReach::OneHop)
+        return joiners;
+    if (fromBot)
+    {
+        Seen atBot = aim;
+        atBot.x = picture.self.x;
+        atBot.y = picture.self.y;
+        atBot.z = picture.self.z;
+        callFrom(atBot, target, true);
+    }
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    if (flightMutant == FlightMutant::CallOneHop)
+        return joiners;
+#endif
+    for (std::uint8_t head = 0; head < joiners.size; ++head)
+    {
+        std::int16_t const caller = joiners.refs[head];
+        callFrom(picture.units[caller], caller, false);
+    }
+    return joiners;
+}
+
+// AU5b: the bot opens from range unless it fights in melee (a tank or a melee role); a role the picture cannot tell
+// counts as from range, which can only add the bot's place to the call (CallChain's `fromBot`)
+constexpr bool OpensFromRange(Role role) { return role != Role::Melee && role != Role::Tank; }
 
 // The core's CreatureLeashRadius (30): a creature farther than this from its home (planar, its own place) gives up
 // once its timer has run (Creature::CanCreatureAttack)

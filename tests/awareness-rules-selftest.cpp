@@ -6768,6 +6768,16 @@ struct ReplayEnemy
     float secs = 0.0f;
 };
 
+// AU5b: two take answers alike in every number and joiner
+bool SameAnswer(TargetAnswer const& a, TargetAnswer const& b)
+{
+    bool same = a.take == b.take && a.reason == b.reason && a.ours == b.ours && a.weight == b.weight &&
+                a.others == b.others && a.joins.size == b.joins.size && a.joins.formation == b.joins.formation;
+    for (std::uint8_t i = 0; same && i < a.joins.size; ++i)
+        same = a.joins.refs[i] == b.joins.refs[i];
+    return same;
+}
+
 void TestReplay(char const* file)
 {
     std::ifstream in(file);
@@ -6799,6 +6809,8 @@ void TestReplay(char const* file)
     int rows = 0;
     int answered = 0;
     int capped = 0;
+    int chainLone = 0;
+    int chainDiffers = 0;
     while (std::getline(in, line))
     {
         std::vector<std::string> const cells = Cells(line, '\t');
@@ -6856,7 +6868,17 @@ void TestReplay(char const* file)
         for (int k = 0; k < members; ++k)
             units.push_back(Friend(guid++, Kind::Group));
         capped += units.size() > PICTURE_SIZE;
-        TargetAnswer const answer = TargetAt(Linked(units, health), 10, joins);
+        Picture const replayed = Linked(units, health);
+        TargetAnswer const answer = TargetAt(replayed, 10, joins);
+        // AU5b: the take's chain, every engine answer yes and the bot opening from range, prices as the one hop
+        std::int16_t const aimSlot = SlotOf(replayed, 10);
+        auto anyone = [](std::int16_t, std::int16_t, bool) { return true; };
+        UnitList const hopJoins = CallOf(replayed, aimSlot);
+        chainLone += hopJoins.size == 0;
+        chainDiffers +=
+            !SameAnswer(JudgeTarget(replayed, THE_BOT, aimSlot, hopJoins),
+                        JudgeTarget(replayed, THE_BOT, aimSlot,
+                                    CallChain(replayed, aimSlot, ASSIST_YARDS, CallReach::Chain, true, anyone)));
         if (answer.reason == TargetReason::Unknown)
             continue;
         ++answered;
@@ -6913,6 +6935,11 @@ void TestReplay(char const* file)
             "fight %d against %d, at the pull %d against %d\n",
             WORTHS[w], lines[w][0][0], lines[w][0][1], lines[w][1][0], lines[w][1][1]);
     Check(rows > 0 && answered == rows, "replay: every fight of the fixture is answered");
+    std::printf(
+        "AU5b replay: %d fights, %d with no creature in the target's radius, %d priced otherwise by the chain\n", rows,
+        chainLone, chainDiffers);
+    Check(rows > 0 && chainLone > 0 && chainDiffers == 0,
+          "AU5b replay: the chain prices every recorded fight as today");
 }
 
 // AW53 (INTERFACE.md §3.9): taking a fight. The worth, the reserve, who joins on the approach, the pick, its wait and
@@ -7404,6 +7431,249 @@ void TestAu3cLoss()
     CheckAw53(lone && oldRed,
               "AU3c named, a won fight learns and is timed as before; the old rule leaves the losses "
               "untaught (the named lost case is red on it)");
+}
+
+// AU5b (AU.15): the take's call follows every creature the engine's calls can reach (CallChain). The engine's answer
+// is a generated table per caller and callee; the place part is the rule's own (WouldAssistByPlace)
+struct CallTable
+{
+    std::array<std::uint32_t, PICTURE_SIZE> answers{};  // per caller slot, the callee slots that answer its call
+    std::uint32_t atBot = 0;                            // the callees that answer the target at the bot's place
+    int asked = 0;
+
+    bool operator()(std::int16_t caller, std::int16_t callee, bool fromBot)
+    {
+        ++asked;
+        std::uint32_t const bit = UnitBit(static_cast<std::size_t>(callee));
+        return ((fromBot ? atBot : answers[static_cast<std::size_t>(caller)]) & bit) != 0;
+    }
+};
+
+std::uint32_t MaskOf(UnitList const& list)
+{
+    std::uint32_t mask = 0;
+    for (std::uint8_t i = 0; i < list.size; ++i)
+        mask |= UnitBit(static_cast<std::size_t>(list.refs[i]));
+    return mask;
+}
+
+int Bits(std::uint32_t mask)
+{
+    int bits = 0;
+    for (; mask; mask &= mask - 1)
+        ++bits;
+    return bits;
+}
+
+// The target standing at the bot's place, as CallChain asks from there
+Seen AimAtBot(Picture const& picture, std::int16_t target)
+{
+    Seen aim = picture.units[target];
+    aim.x = picture.self.x;
+    aim.y = picture.self.y;
+    aim.z = picture.self.z;
+    return aim;
+}
+
+// The calls' reach by a search of its own: every pair asked again until a round adds nobody
+std::uint32_t ReachedByAllPairs(Picture const& picture, std::int16_t target, bool fromBot, CallTable const& table,
+                                int& rounds)
+{
+    Seen const& aim = picture.units[target];
+    Seen const atBot = AimAtBot(picture, target);
+    std::uint32_t reached = 0;
+    rounds = 0;
+    for (bool changed = true; changed; ++rounds)
+    {
+        changed = false;
+        for (std::size_t i = 0; i < picture.count; ++i)
+        {
+            std::uint32_t const bit = UnitBit(i);
+            if ((reached & bit) || i == static_cast<std::size_t>(target))
+                continue;
+            Seen const& unit = picture.units[i];
+            bool joins = (WouldAssistByPlace(unit, aim, ASSIST_YARDS) &&
+                          (table.answers[static_cast<std::size_t>(target)] & bit)) ||
+                         (fromBot && WouldAssistByPlace(unit, atBot, ASSIST_YARDS) && (table.atBot & bit));
+            for (std::size_t c = 0; c < picture.count && !joins; ++c)
+                joins = (reached & UnitBit(c)) && WouldAssistByPlace(unit, picture.units[c], ASSIST_YARDS) &&
+                        (table.answers[c] & bit);
+            if (joins)
+            {
+                reached |= bit;
+                changed = true;
+            }
+        }
+    }
+    return reached;
+}
+
+void ReportAu5b(char const* name, int cases, int counterexamples)
+{
+    std::printf("AU5b invariant %s: %d cases, %d counterexamples (seed %u)\n", name, cases, counterexamples,
+                SEED + 505);
+    Check(cases >= INVARIANT_CASES && counterexamples == 0, name);
+}
+
+// Invariants over generated pictures (dense to sparse, creatures busy or free, players and allies among them, the bot
+// of every role): the chain holds the one hop (monotone); each creature enters once and never the target; it is
+// exactly what the search over all pairs reaches (a fixed point, nothing beyond it), within count + 1 rounds and
+// fewer than count x count asked pairs; a take whose call reaches no one beyond the target's own hop is the one hop
+// and prices as it; the formation clause marks the same members. Red on the old rule: the one-hop mutant misses the
+// search's reach (generated) and the named line
+void TestAu5bChain()
+{
+    Generator generator;
+    generator.state = SEED + 505;
+    int monotone = 0;
+    int once = 0;
+    int closure = 0;
+    int bounded = 0;
+    int lone = 0;
+    int loneCases = 0;
+    int formation = 0;
+    int mutantMisses = 0;
+    int mostAsked = 0;
+    int mostRounds = 0;
+    for (int n = 0; n < INVARIANT_CASES; ++n)
+    {
+        Picture picture;
+        picture.self.guid = BOT;
+        picture.self.level = 40;
+        picture.self.x = generator.Range(-25.0f, 25.0f);
+        picture.self.y = generator.Range(-25.0f, 25.0f);
+        picture.self.z = generator.Range(-2.0f, 2.0f);
+        picture.self.role = static_cast<Role>(generator.Next() % static_cast<std::uint32_t>(Role::Count));
+        std::size_t const count = 1 + generator.Next() % PICTURE_SIZE;
+        float const box = generator.Range(6.0f, 40.0f);
+        for (std::size_t k = 0; k < count; ++k)
+        {
+            Seen unit =
+                Hostile(100 + k, generator.Range(-box, box), generator.Range(-box, box), generator.Range(0.0f, 1.5f));
+            unit.z = generator.Range(-4.0f, 4.0f);
+            std::uint32_t const busy = generator.Next() % 10;
+            unit.busy = busy < 6    ? Busy::Idle
+                        : busy == 6 ? Busy::OnPath
+                        : busy == 7 ? Busy::Fighting
+                        : busy == 8 ? Busy::Dead
+                                    : Busy::Evading;
+            if (generator.Next() % 10 == 0)
+                unit.side = Side::Ally;
+            if (generator.Next() % 12 == 0)
+                unit.type = UnitType::Player;
+            picture.units[picture.count++] = unit;
+        }
+        std::int16_t const target = static_cast<std::int16_t>(generator.Next() % count);
+        std::uint32_t const all = count >= 32 ? ~std::uint32_t(0) : (std::uint32_t(1) << count) - 1;
+        CallTable table;
+        for (std::size_t c = 0; c < count; ++c)
+            table.answers[c] = (generator.Next() | generator.Next()) & all;
+        table.atBot = (generator.Next() | generator.Next()) & all;
+        bool const fromBot = OpensFromRange(picture.self.role);
+        CallTable hopAsks = table;
+        CallTable chainAsks = table;
+        UnitList const hop = CallChain(picture, target, ASSIST_YARDS, CallReach::OneHop, fromBot, hopAsks);
+        UnitList const chain = CallChain(picture, target, ASSIST_YARDS, CallReach::Chain, fromBot, chainAsks);
+        std::uint32_t const hopMask = MaskOf(hop);
+        std::uint32_t const chainMask = MaskOf(chain);
+        monotone += (hopMask & ~chainMask) != 0;
+        once += Bits(chainMask) != chain.size || (chainMask & UnitBit(static_cast<std::size_t>(target))) != 0;
+        int rounds = 0;
+        std::uint32_t const reached = ReachedByAllPairs(picture, target, fromBot, table, rounds);
+        closure += reached != chainMask;
+        bounded += rounds > static_cast<int>(count) + 1 || chainAsks.asked >= static_cast<int>(count * count);
+        mostAsked = std::max(mostAsked, chainAsks.asked);
+        mostRounds = std::max(mostRounds, rounds);
+        // Lone: nobody free within the radius of the bot's place (when it counts) or of a one-hop joiner beyond the
+        // hop; with no joiner at all this is the target with no creature within the radius
+        Seen const atBot = AimAtBot(picture, target);
+        bool alone = true;
+        for (std::size_t i = 0; i < count && alone; ++i)
+        {
+            if (i == static_cast<std::size_t>(target) || (hopMask & UnitBit(i)))
+                continue;
+            alone = !(fromBot && WouldAssistByPlace(picture.units[i], atBot, ASSIST_YARDS));
+            for (std::uint8_t j = 0; j < hop.size && alone; ++j)
+                alone = !WouldAssistByPlace(picture.units[i], picture.units[hop.refs[j]], ASSIST_YARDS);
+        }
+        if (alone)
+        {
+            ++loneCases;
+            bool same = chain.size == hop.size;
+            for (std::uint8_t j = 0; same && j < hop.size; ++j)
+                same = chain.refs[j] == hop.refs[j];
+            lone += !same || !SameAnswer(JudgeTarget(picture, THE_BOT, target, hop),
+                                         JudgeTarget(picture, THE_BOT, target, chain));
+        }
+        // The formation clause after the call (JoinersIn): the same members marked whichever call came first
+        UnitList members;
+        for (std::size_t i = 0; i < count; ++i)
+            if (i != static_cast<std::size_t>(target) && generator.Next() % 3 == 0)
+                members.refs[members.size++] = static_cast<std::int16_t>(i);
+        std::uint16_t const groupAI = static_cast<std::uint16_t>(generator.Next() % 4);
+        bool const leads = generator.Next() % 2 == 0;
+        UnitList hopFormed = hop;
+        UnitList chainFormed = chain;
+        JoinFormation(picture, target, hopFormed, members, groupAI, leads);
+        JoinFormation(picture, target, chainFormed, members, groupAI, leads);
+        formation += hopFormed.formation != chainFormed.formation || (MaskOf(hopFormed) & ~MaskOf(chainFormed)) != 0;
+        flightMutant = FlightMutant::CallOneHop;
+        CallTable mutantAsks = table;
+        mutantMisses +=
+            MaskOf(CallChain(picture, target, ASSIST_YARDS, CallReach::Chain, fromBot, mutantAsks)) != reached;
+        flightMutant = FlightMutant::None;
+    }
+    ReportAu5b("AU5b chain, the one hop is kept (monotone)", INVARIANT_CASES, monotone);
+    ReportAu5b("AU5b chain, each creature once and never the target", INVARIANT_CASES, once);
+    ReportAu5b("AU5b chain, exactly the search's reach (a fixed point)", INVARIANT_CASES, closure);
+    ReportAu5b("AU5b chain, within count + 1 rounds and under count x count asks", INVARIANT_CASES, bounded);
+    ReportAu5b("AU5b chain, the formation clause marks the same members", INVARIANT_CASES, formation);
+    std::printf("AU5b lone takes: %d of %d cases\n", loneCases, INVARIANT_CASES);
+    Check(loneCases > INVARIANT_CASES / 20, "AU5b generated cases hold lone takes");
+    ReportAu5b("AU5b chain, a take that reaches no one beyond its hop prices as the one hop", INVARIANT_CASES, lone);
+    std::printf("AU5b mutant one hop: %d of %d cases miss the search's reach; most asks %d, most rounds %d\n",
+                mutantMisses, INVARIANT_CASES, mostAsked, mostRounds);
+    CheckAw53(mutantMisses > 0, "AU5b the one-hop mutant is caught on generated pictures (red on the old rule)");
+
+    // Named: creatures in a line 9 yd apart, the aim at one end (AU9's F4 chain), one more 6 yd beside the bot 35 yd
+    // away: the one hop brings the first, the chain the line; the bot's place counts only for an opener from range
+    Picture line = Linked({Hostile(10, 0.0f, 0.0f), Hostile(11, 9.0f, 0.0f), Hostile(12, 18.0f, 0.0f),
+                           Hostile(13, 27.0f, 0.0f), Hostile(14, 0.0f, 41.0f)});
+    line.self.y = 35.0f;
+    auto anyone = [](std::int16_t, std::int16_t, bool) { return true; };
+    UnitList const lineHop = CallChain(line, 0, ASSIST_YARDS, CallReach::OneHop, true, anyone);
+    UnitList const lineMelee = CallChain(line, 0, ASSIST_YARDS, CallReach::Chain, false, anyone);
+    UnitList const lineRanged = CallChain(line, 0, ASSIST_YARDS, CallReach::Chain, true, anyone);
+    flightMutant = FlightMutant::CallOneHop;
+    UnitList const lineMutant = CallChain(line, 0, ASSIST_YARDS, CallReach::Chain, false, anyone);
+    flightMutant = FlightMutant::None;
+    std::uint32_t const theLine = UnitBit(1) | UnitBit(2) | UnitBit(3);
+    CheckAw53(MaskOf(lineHop) == UnitBit(1) && MaskOf(lineMelee) == theLine &&
+                  MaskOf(lineRanged) == (theLine | UnitBit(4)) && lineMutant.size == 1,
+              "AU5b named, the line: one hop 1, the chain 3, from range 4 with the one beside the bot; the "
+              "one-hop mutant stops at 1");
+    TargetAnswer const lineOld = JudgeTarget(line, THE_BOT, 0, lineHop);
+    TargetAnswer const lineNew = JudgeTarget(line, THE_BOT, 0, lineMelee);
+    CheckAw53(lineNew.weight > lineOld.weight && lineNew.joins.size == lineOld.joins.size + 2,
+              "AU5b named, the line's chain is priced in full: the weight rises by the two creatures beyond the hop");
+    CheckAw53(OpensFromRange(Role::Ranged) && OpensFromRange(Role::Healer) && OpensFromRange(Role::Other) &&
+                  !OpensFromRange(Role::Melee) && !OpensFromRange(Role::Tank),
+              "AU5b named, melee and tanks open beside the target, every other role from range");
+
+    // The engine's calls on the densest picture: 32 creatures within 3 yd, each answering only the next one's call,
+    // so every caller asks every creature not yet counted
+    std::vector<Seen> dense;
+    for (std::uint64_t k = 0; k < PICTURE_SIZE; ++k)
+        dense.push_back(Hostile(200 + k, 0.1f * static_cast<float>(k % 6), 0.1f * static_cast<float>(k / 6)));
+    Picture packed = Linked(dense);
+    CallTable path;
+    for (std::size_t c = 0; c + 1 < PICTURE_SIZE; ++c)
+        path.answers[c] = UnitBit(c + 1);
+    UnitList const walked = CallChain(packed, 0, ASSIST_YARDS, CallReach::Chain, false, path);
+    std::printf("AU5b engine calls on 32 packed creatures, a path of single answers: %d pairs asked, %u reached\n",
+                path.asked, walked.size);
+    CheckAw53(walked.size == PICTURE_SIZE - 1 && path.asked == 31 * 32 / 2,
+              "AU5b named, the densest picture asks 496 pairs (fewer than 32 x 32) and reaches all 31");
 }
 
 // Invariants 2 and 3, and care: the take
@@ -15737,6 +16007,7 @@ int main(int argc, char** argv)
     TestAs34Side();
     TestAw53Worth();
     TestAu3cLoss();
+    TestAu5bChain();
     TestAw53Take();
     TestAw53Joins();
     TestAt1aNamed();

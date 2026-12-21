@@ -765,9 +765,19 @@ std::string_view Trimmed(std::string_view text)
 
 float AssistRadius() { return sWorld->getFloatConfig(CONFIG_CREATURE_FAMILY_ASSISTANCE_RADIUS); }
 
-// The engine's questions on the place test's answers: whether each would assist the target against the bot and
-// whether the target sees it. Slots of `picture`, which must be the bot's current picture
-AwarenessRules::UnitList JoinersIn(Player* bot, Picture const& picture, std::int16_t slot)
+// The engine's part of one call (Creature::CallAssistance, AnyAssistCreatureInRangeCheck): whether `callee` would
+// assist `caller` against the bot, and whether the one that calls sees it (`sight`: the caller, or the bot when the
+// target calls from the bot's place). AU5b: the one engine test of the call, asked per pair by the chain
+bool AnswersCall(Creature const* caller, Creature const* callee, WorldObject const* sight, Player const* bot)
+{
+    return callee->CanAssistTo(caller, bot) && sight->IsWithinLOSInMap(callee);
+}
+
+// The engine's questions on the place test's answers (AwarenessRules::CallChain): the target's call at its place, and
+// with `reach` Chain (AU5b, AU.15, the take) every creature the calls reach from there and from the bot's place when
+// it opens from range, each looked up once. Slots of `picture`, which must be the bot's current picture
+AwarenessRules::UnitList JoinersIn(Player* bot, Picture const& picture, std::int16_t slot,
+                                   AwarenessRules::CallReach reach = AwarenessRules::CallReach::OneHop)
 {
     AwarenessRules::UnitList joiners;
     if (slot < 0 || slot >= picture.count)
@@ -777,16 +787,28 @@ AwarenessRules::UnitList JoinersIn(Player* bot, Picture const& picture, std::int
     // The engine calls no help for a pet or a charmed creature
     if (!target || target->IsPet() || target->IsCharmed())
         return joiners;
-    float const radius = AssistRadius();
-    for (std::size_t i = 0; i < picture.count; ++i)
+    std::array<Creature*, AwarenessRules::PICTURE_SIZE> creatures{};
+    creatures[static_cast<std::size_t>(slot)] = target;
+    std::uint32_t found = AwarenessRules::UnitBit(static_cast<std::size_t>(slot));
+    auto creatureAt = [&](std::int16_t ref)
     {
-        Seen const& unit = picture.units[i];
-        if (!AwarenessRules::WouldAssistByPlace(unit, centre, radius))
-            continue;
-        Creature* neighbour = ObjectAccessor::GetCreature(*bot, ObjectGuid(unit.guid));
-        if (neighbour && neighbour->CanAssistTo(target, bot) && target->IsWithinLOSInMap(neighbour))
-            joiners.refs[joiners.size++] = static_cast<std::int16_t>(i);
-    }
+        std::size_t const at = static_cast<std::size_t>(ref);
+        if (!(found & AwarenessRules::UnitBit(at)))
+        {
+            found |= AwarenessRules::UnitBit(at);
+            creatures[at] = ObjectAccessor::GetCreature(*bot, ObjectGuid(picture.units[at].guid));
+        }
+        return creatures[at];
+    };
+    auto asks = [&](std::int16_t callerRef, std::int16_t calleeRef, bool atBot)
+    {
+        Creature const* caller = creatureAt(callerRef);
+        Creature const* callee = creatureAt(calleeRef);
+        return caller && callee &&
+               AnswersCall(caller, callee, atBot ? static_cast<WorldObject const*>(bot) : caller, bot);
+    };
+    bool const fromBot = reach == AwarenessRules::CallReach::Chain && AwarenessRules::OpensFromRange(picture.self.role);
+    joiners = AwarenessRules::CallChain(picture, slot, AssistRadius(), reach, fromBot, asks);
     // AT6a (AT.9): the target's formation, whatever its members' side and place (AwarenessRules::JoinFormation). Its
     // rule is the target's own row's, as the engine reads it at the engage; read through the group, never the
     // formation manager's map (its operator[] inserts)
@@ -959,7 +981,7 @@ Join JoinOf(Player* bot, Picture const& picture, std::string_view text)
         return join;
     }
     Seen const& target = picture.units[join.target];
-    join.joiners = JoinersIn(bot, picture, join.target);
+    join.joiners = JoinersIn(bot, picture, join.target, AwarenessRules::CallReach::Chain);
     for (std::uint8_t i = 0; i < join.joiners.size; ++i)
     {
         Seen const& unit = picture.units[join.joiners.refs[i]];
@@ -1300,7 +1322,7 @@ AwarenessRules::TargetAnswer JudgeTarget(PlayerbotAI* botAI, std::uint64_t targe
     {
         // The joiners on this same picture: JoinersOf would Look again, and a rebuild between would renumber the slots
         std::int16_t const slot = AwarenessRules::SlotOf(picture, targetGuid);
-        AwarenessRules::UnitList const joins = JoinersIn(bot, picture, slot);
+        AwarenessRules::UnitList const joins = JoinersIn(bot, picture, slot, AwarenessRules::CallReach::Chain);
         answer = AwarenessRules::JudgeTarget(picture, AwarenessRules::THE_BOT, slot, joins, CareStretch(botAI),
                                              EndBlindIn(bot, picture, slot, joins));
     }
@@ -1350,7 +1372,7 @@ TargetPick PickTarget(PlayerbotAI* botAI, TargetOffer const* offers, std::size_t
     for (std::size_t i = 0; i < count; ++i)
     {
         std::int16_t const slot = AwarenessRules::SlotOf(picture, offers[i].guid);
-        AwarenessRules::UnitList const joins = JoinersIn(bot, picture, slot);
+        AwarenessRules::UnitList const joins = JoinersIn(bot, picture, slot, AwarenessRules::CallReach::Chain);
         candidates[i] =
             AwarenessRules::PickCandidate{slot, offers[i].tier, joins, EndBlindIn(bot, picture, slot, joins)};
     }
@@ -2733,7 +2755,8 @@ void NoteNamed(PlayerbotAI* botAI, std::uint64_t targetGuid)
     std::int16_t const slot = AwarenessRules::SlotOf(picture, targetGuid);
     // The joiners on this same picture, as JudgeTarget names them; a target outside the picture names none
     KeepNamed(*botAI->awareness, picture, targetGuid,
-              slot == AwarenessRules::NOT_IN_PICTURE ? AwarenessRules::UnitList{} : JoinersIn(bot, picture, slot));
+              slot == AwarenessRules::NOT_IN_PICTURE ? AwarenessRules::UnitList{}
+                                                     : JoinersIn(bot, picture, slot, AwarenessRules::CallReach::Chain));
 }
 
 void NoteAttack(PlayerbotAI* botAI, std::uint64_t targetGuid, std::string_view action)
