@@ -26,14 +26,6 @@ public:
     bool IsActive() override;
 };
 
-class SealTrigger : public BuffTrigger
-{
-public:
-    SealTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "seal") {}
-
-    bool IsActive() override;
-};
-
 // judgements
 
 // repentance triggers

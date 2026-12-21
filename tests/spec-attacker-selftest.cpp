@@ -10,11 +10,11 @@
 // effect, the row is due on the other, with both carrying it on none, and another caster's effect does not count; the
 // effect is the row's `.Effect`, not the action's name (Vampiric Touch is not due on a unit that carries it). Over the
 // 33 class tables: no row keeps an absorbed Instead (`shadow word: pain on attacker`, `vampiric touch on attacker`,
-// `rend on attacker`), no Renewal row of an `on attacker` action keeps subject Target, the seven converted rows are
-// Renewal rows of subject Attacker with their aura as `.Effect`, and the six rows that wait for A3's per-caster
-// exclusions (serpent sting, corruption) keep their Instead. Mutants: the unit fixed to `attacker without aura` (Rend
-// picks a ranged attacker), the effect from the action's name (Vampiric Touch always due). Exit code 1 on a failed
-// check.
+// `rend on attacker`, and since A3 (KC5a-6) `serpent sting on attacker`, `corruption on attacker`), no Renewal row of
+// an `on attacker` action keeps subject Target, the thirteen converted rows are Renewal rows of subject Attacker with
+// their aura as `.Effect`, and no row waits for A3 any more (its per-caster exclusions: spec-exclusive). Mutants: the
+// unit fixed to `attacker without aura` (Rend picks a ranged attacker), the effect from the action's name (Vampiric
+// Touch always due). Exit code 1 on a failed check.
 
 #define SPEC_ATTACKER_MUTANTS
 
@@ -181,12 +181,14 @@ bool EndsWith(std::string_view text, std::string_view tail)
 void Tables()
 {
     std::set<std::string> const absorbed = {"shadow word: pain on attacker", "vampiric touch on attacker",
-                                            "rend on attacker"};
+                                            "rend on attacker", "serpent sting on attacker", "corruption on attacker"};
     // the converted rows' auras, by action
     std::vector<std::pair<std::string_view, std::string_view>> const converted = {
         {"shadow word: pain on attacker", "shadow word: pain"},
         {"vampiric touch on attacker", "vampiric touch"},
-        {"rend on attacker", "rend"}};
+        {"rend on attacker", "rend"},
+        {"serpent sting on attacker", "serpent sting"},
+        {"corruption on attacker", "corruption"}};
     std::set<std::string> const waiting = {"serpent sting on attacker", "corruption on attacker"};
     size_t convertedRows = 0;
     size_t waitingRows = 0;
@@ -220,10 +222,9 @@ void Tables()
     for (std::string const& line : bad)
         std::cout << "  " << line << "\n";
     Check(bad.empty(), "no row keeps an absorbed Instead or subject Target, the converted rows carry their aura");
-    Check(convertedRows == 7,
-          "the seven converted rows stand (priest 4, warrior 3), found " + std::to_string(convertedRows));
-    Check(waitingRows == 6,
-          "the six rows waiting for A3 keep their Instead (hunter 3, warlock 3), found " + std::to_string(waitingRows));
+    Check(convertedRows == 13, "the thirteen converted rows stand (priest 4, warrior 3, hunter 3, warlock 3), found " +
+                                   std::to_string(convertedRows));
+    Check(waitingRows == 0, "no row waits for A3 with its Instead any more, found " + std::to_string(waitingRows));
     std::cout << "spec-attacker: " << convertedRows << " converted rows, " << waitingRows << " kept for A3\n";
 }
 

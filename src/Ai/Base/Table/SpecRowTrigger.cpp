@@ -8,7 +8,10 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
+#include <set>
 #include <span>
+#include <unordered_map>
 #include <utility>
 
 #include "AiObjectContext.h"
@@ -25,6 +28,7 @@
 #include "CureTriggers.h"
 #include "DBCStores.h"
 #include "DefensiveRules.h"
+#include "ExclusiveRowRules.h"
 #include "FreeRules.h"
 #include "GenericBuffUtils.h"
 #include "GenericSpellActions.h"
@@ -196,10 +200,108 @@ private:
     Powers gainPower = MAX_POWERS;
 };
 
+static_assert(static_cast<uint8>(ExclusiveRowRules::StackRule::Default) == SPELL_GROUP_STACK_RULE_DEFAULT);
+static_assert(static_cast<uint8>(ExclusiveRowRules::StackRule::Exclusive) == SPELL_GROUP_STACK_RULE_EXCLUSIVE);
+static_assert(static_cast<uint8>(ExclusiveRowRules::StackRule::ExclusiveFromSameCaster) ==
+              SPELL_GROUP_STACK_RULE_EXCLUSIVE_FROM_SAME_CASTER);
+static_assert(static_cast<uint8>(ExclusiveRowRules::StackRule::ExclusiveSameEffect) ==
+              SPELL_GROUP_STACK_RULE_EXCLUSIVE_SAME_EFFECT);
+static_assert(static_cast<uint8>(ExclusiveRowRules::StackRule::ExclusiveHighest) ==
+              SPELL_GROUP_STACK_RULE_EXCLUSIVE_HIGHEST);
+
+// KC.21: the scope the core gives a spell's specific (SpellInfo::IsAuraExclusiveBySpecific(PerCaster)With)
+ExclusiveRowRules::Scope ScopeOf(SpellInfo const* info)
+{
+    if (!info || info->GetSpellSpecific() == SPELL_SPECIFIC_NORMAL)
+        return ExclusiveRowRules::Scope::None;
+    if (info->IsAuraExclusiveBySpecificPerCasterWith(info))
+        return ExclusiveRowRules::Scope::PerCaster;
+    return info->IsAuraExclusiveBySpecificWith(info) ? ExclusiveRowRules::Scope::PerTarget
+                                                     : ExclusiveRowRules::Scope::None;
+}
+
+// KC.21: the first ranks the core keeps exclusive (a spell_group or a specific with a scope), by lowercased name. Built
+// once on first use (a thread-safe static) and read only at Resolve, so a row finds an effect the bot does not know
+// (`improved scorch`, a family member it has not learned)
+std::unordered_map<std::string, std::vector<uint32>> const& ExclusiveSpellsByName()
+{
+    static std::unordered_map<std::string, std::vector<uint32>> const index = []()
+    {
+        std::unordered_map<std::string, std::vector<uint32>> built;
+        for (uint32 id = 1; id < sSpellMgr->GetSpellInfoStoreSize(); ++id)
+        {
+            SpellInfo const* const info = sSpellMgr->GetSpellInfo(id);
+            if (!info || !info->SpellName[0] || !*info->SpellName[0] || info->GetFirstRankSpell() != info)
+                continue;
+            SpellSpellGroupMapBounds const groups = sSpellMgr->GetSpellSpellGroupMapBounds(id);
+            if (groups.first == groups.second && ScopeOf(info) == ExclusiveRowRules::Scope::None)
+                continue;
+            std::string name(info->SpellName[0]);
+            std::transform(name.begin(), name.end(), name.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            built[name].push_back(id);
+        }
+        return built;
+    }();
+    return index;
+}
+
+// KC.21: a row effect's facts: the chain the bot knows under the name, else the lowest first rank of the name
+ExclusiveRowRules::SpellFacts FactsOf(AiObjectContext* context, std::string const& name)
+{
+    ExclusiveRowRules::SpellFacts facts;
+    std::unordered_map<std::string, std::vector<uint32>> const& index = ExclusiveSpellsByName();
+    auto const found = name.empty() ? index.end() : index.find(name);
+    if (found == index.end())
+        return facts;
+    uint32 const known = context->GetValue<uint32>("spell id", name)->Get();
+    uint32 const knownFirst = known ? sSpellMgr->GetFirstSpellInChain(known) : 0;
+    facts.firstRank = found->second.front();
+    for (uint32 const id : found->second)
+        if (id == knownFirst)
+            facts.firstRank = id;
+    SpellInfo const* const info = sSpellMgr->GetSpellInfo(facts.firstRank);
+    facts.specific = static_cast<uint32>(info->GetSpellSpecific());
+    facts.scope = ScopeOf(info);
+    return facts;
+}
+
+// KC.21 (b): the spells an effect shares a spell_group with a stack rule with, by first rank, nested groups included
+// (GetSpellSpellGroupMapBounds lists a spell's outer groups too; the set is built here, never in a tick)
+std::vector<ExclusiveRowRules::Sibling> SiblingsOf(uint32 firstRank)
+{
+    std::vector<ExclusiveRowRules::Sibling> siblings;
+    if (!firstRank)
+        return siblings;
+    SpellSpellGroupMapBounds const groups = sSpellMgr->GetSpellSpellGroupMapBounds(firstRank);
+    for (auto group = groups.first; group != groups.second; ++group)
+    {
+        SpellGroupStackRule const rule = sSpellMgr->GetSpellGroupStackRule(group->second);
+        if (rule == SPELL_GROUP_STACK_RULE_DEFAULT || rule >= SPELL_GROUP_STACK_RULE_MAX)
+            continue;
+        std::set<uint32> spells;
+        sSpellMgr->GetSetOfSpellsInSpellGroup(group->second, spells);
+        for (uint32 const spell : spells)
+            if (uint32 const first = sSpellMgr->GetFirstSpellInChain(spell); first != firstRank)
+                siblings.push_back({first, static_cast<ExclusiveRowRules::StackRule>(rule)});
+    }
+    return siblings;
+}
+
+// The effect a row's rule counts: its `.Effect`, else the spell its action casts
+std::string RowEffectOf(AiObjectContext* context, spec::Row const& row)
+{
+    std::string cast;
+    if (CastSpellAction* const action = dynamic_cast<CastSpellAction*>(context->GetAction(std::string(row.action))))
+        cast = action->getSpell();
+    return std::string(AttackerRowRules::RowEffect(row.effect, cast, row.action));
+}
+
 // The Renewal rule (CF.79, I-C4): due when the row's effect is missing on its subject, below the row's stack target or
 // with at most the lead of the row's spell left (spec::RenewalDue). Party reads the member the old trigger picked, Pet
 // the bot's pet (KC.19), Attacker the unit its action's own target value names, set at Resolve (KC.20, ActOn); the
-// target's life time stays the action's (CF.18)
+// target's life time stays the action's (CF.18). KC.21 (b): a missing effect the unit's other effects exclude is not
+// due
 class RenewalTrigger : public Trigger
 {
 public:
@@ -228,24 +330,96 @@ public:
     }
     bool IsDebuffTrigger() override { return !IsBuffTrigger(); }
 
-    bool IsActive() override
+    // KC.21: the effect's facts, its spell_group siblings, the first ranks of the table's Renewal effects on the same
+    // unit (the bot's own of these is a switch, never a blocker) and its spell id value (the amounts' rank), set at
+    // Resolve; without a first rank nothing excludes the row
+    void Exclude(ExclusiveRowRules::SpellFacts const& spellFacts, std::vector<ExclusiveRowRules::Sibling> siblingList,
+                 std::vector<uint32> chainList, Value<uint32>* effectSpellId)
+    {
+        facts = spellFacts;
+        siblings = std::move(siblingList);
+        chains = std::move(chainList);
+        effectId = effectSpellId;
+    }
+
+    // The unit the rule reads, alive and in the world; nullptr none
+    Unit* On() const
     {
         Unit* const on = subject == spec::Subject::Pet    ? bot->GetPet()
                          : unit                           ? unit->Get()
                          : subject == spec::Subject::Self ? bot
                                                           : nullptr;
-        if (!on || !on->IsAlive() || !on->IsInWorld())
+        return on && on->IsAlive() && on->IsInWorld() ? on : nullptr;
+    }
+
+    // The effect as the rule counts it: the bot's own on a mine subject, anyone's otherwise
+    Aura* Counted(Unit* on) const { return botAI->GetAura(effect, on, mine, false); }
+
+    // KC.21 (a): another source's effect is on the unit and none of the bot's own (a row that counts anyone's)
+    bool ProvidedByOther(Unit* on) const
+    {
+        if (mine)
+            return false;
+        Aura* const any = botAI->GetAura(effect, on, false, false);
+        return any && any->GetCasterGUID() != bot->GetGUID() && !botAI->GetAura(effect, on, true, false);
+    }
+
+    // KC.21 (b): one pass over the unit's applied auras; the row's amounts are read only when a same-effect or highest
+    // sibling is there (CalcValue with the bot's spell mods, at the stack target)
+    bool Blocked(Unit* on) const
+    {
+        if (!facts.firstRank || (siblings.empty() && facts.scope == ExclusiveRowRules::Scope::None))
+            return false;
+        ObjectGuid const own = bot->GetGUID();
+        bool amountsRead = false;
+        ExclusiveRowRules::Amounts amounts{};
+        for (auto const& [id, application] : on->GetAppliedAuras())
+        {
+            Aura const* const aura = application->GetBase();
+            SpellInfo const* const info = aura->GetSpellInfo();
+            if (info->IsPassive())
+                continue;
+            ExclusiveRowRules::Present const present{info->GetFirstRankSpell()->Id,
+                                                     static_cast<uint32>(info->GetSpellSpecific()),
+                                                     aura->GetCasterGUID() == own};
+            ExclusiveRowRules::Block const block = ExclusiveRowRules::BlockedBy(facts, siblings.data(), siblings.size(),
+                                                                                chains.data(), chains.size(), present);
+            if (block == ExclusiveRowRules::Block::Yes)
+                return true;
+            if (block != ExclusiveRowRules::Block::IfCovered)
+                continue;
+            if (!amountsRead)
+            {
+                amounts = RowAmounts(on);
+                amountsRead = true;
+            }
+            ExclusiveRowRules::Amounts theirs{};
+            for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+                if (AuraEffect const* const effectOf = aura->GetEffect(i))
+                    theirs[i] = {static_cast<uint32>(effectOf->GetAuraType()), effectOf->GetAmount()};
+            if (ExclusiveRowRules::Covered(amounts, theirs))
+                return true;
+        }
+        return false;
+    }
+
+    bool IsActive() override
+    {
+        Unit* const on = On();
+        if (!on)
             return false;
         if (subject == spec::Subject::Party && ai::buff::ShouldDeferPartyBuffEvaluationForRecentLogin(bot, on, effect))
             return false;
 
         spec::EffectState state;
-        if (Aura* const aura = botAI->GetAura(effect, on, mine, false))
+        if (Aura* const aura = Counted(on))
         {
             state.present = true;
             state.stacks = aura->GetStackAmount();
             state.leftMs = aura->GetMaxDuration() > 0 ? aura->GetDuration() : -1;
         }
+        else if (Blocked(on))
+            return false;
         // the lead is read only where it decides: the effect at its stack target, with a duration
         uint32 const leadMs = !state.present || state.stacks < stackTarget || state.leftMs < 0
                                   ? 0
@@ -256,12 +430,33 @@ public:
     }
 
 private:
+    // The row's amounts: the bot's rank of the effect's chain where it knows one, else the first rank
+    ExclusiveRowRules::Amounts RowAmounts(Unit* on) const
+    {
+        ExclusiveRowRules::Amounts amounts{};
+        uint32 id = effectId ? effectId->Get() : 0;
+        if (!id || sSpellMgr->GetFirstSpellInChain(id) != facts.firstRank)
+            id = facts.firstRank;
+        SpellInfo const* const info = sSpellMgr->GetSpellInfo(id);
+        if (!info)
+            return amounts;
+        for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+            if (info->Effects[i].IsAura())
+                amounts[i] = {static_cast<uint32>(info->Effects[i].ApplyAuraName),
+                              bot->CalculateSpellDamage(on, info, i) * static_cast<int32>(stackTarget)};
+        return amounts;
+    }
+
     std::string effect;
     spec::Subject subject;
     uint32 stackTarget;
     bool mine;
     Value<uint32>* spellId = nullptr;
     Value<Unit*>* unit = nullptr;
+    ExclusiveRowRules::SpellFacts facts;
+    std::vector<ExclusiveRowRules::Sibling> siblings;
+    std::vector<uint32> chains;
+    Value<uint32>* effectId = nullptr;
 };
 
 // The pet rule (KC.19, PetRowRules.h). Summon: the old `no pet` trigger's facts, at its 5 s interval
@@ -886,6 +1081,38 @@ void SpecRowTrigger::Resolve()
         renewal && action && row->subject == spec::Subject::Attacker)
         renewal->ActOn(AttackerRowRules::UnitValue(
             action->GetTargetValue(), [&]() { return context->GetValue<Unit*>("attacker without aura", spell); }));
+    // KC.21: the effect's exclusive facts and siblings, the table's Renewal effects on the same unit and the row's
+    // family among them (the earlier members asked through their own row objects, as the relieve rows are)
+    familyBefore.clear();
+    familySize = 0;
+    renewalRule = nullptr;
+    eligibleKnown = false;
+    if (RenewalTrigger* const renewal = dynamic_cast<RenewalTrigger*>(rule.owned.get());
+        renewal && ExclusiveRowRules::Applies(*row))
+    {
+        ExclusiveRowRules::SpellFacts const facts = FactsOf(context, spell);
+        std::vector<uint32> chains;
+        for (size_t i = 0; i < found->Table().count; ++i)
+        {
+            spec::Row const& other = found->Table().rows[i];
+            if (other.kind != spec::Kind::Renewal || !ExclusiveRowRules::SameUnit(row->subject, other.subject))
+                continue;
+            ExclusiveRowRules::SpellFacts const otherFacts =
+                i == index ? facts : FactsOf(context, RowEffectOf(context, other));
+            if (otherFacts.firstRank)
+                chains.push_back(otherFacts.firstRank);
+            if (!ExclusiveRowRules::SameFamily(*row, facts, other, otherFacts))
+                continue;
+            ++familySize;
+            std::string const name = std::string(spec::ROW_TRIGGER) + "::" + spec::RowQualifier(strategyName, i);
+            if (SpecRowTrigger* const member =
+                    i < index ? dynamic_cast<SpecRowTrigger*>(context->GetTrigger(name)) : nullptr)
+                familyBefore.push_back(member);
+        }
+        renewal->Exclude(facts, SiblingsOf(facts.firstRank), std::move(chains),
+                         facts.firstRank ? context->GetValue<uint32>("spell id", spell) : nullptr);
+        renewalRule = renewal;
+    }
     // CF.318: a relieve row's tool that is also an Interrupt row's spell of this table is kept for a caster's cast
     RelieveTargetTrigger* const relieve =
         row->instead.empty() ? nullptr
@@ -1055,10 +1282,51 @@ bool SpecRowTrigger::RuleHolds(uint32 now)
     }
     else if (shared)
         due = sharedAnswer->Read(now, shared->CheckIntervalMs(), [this]() { return !!shared->Check(); });
+    // KC.21 (a): only the family's choice can be due
+    if (due && familySize && !FamilyTurn(now))
+        return false;
     // A heal's yield (CF.153) and a dispel's (CF.278), asked only once the row is due
     // CF.290: another bot's claim is read in every check, after the cached answer and before the yields
     return due && !(claimRead && claimRead->Claimed()) &&
            (gate != spec::Gate::HealYield || spec::GateOpen(gate, false, false, HealYields())) && !DispelYields();
+}
+
+// KC.21 (a): an earlier member that is eligible takes the turn; in a family of two or more an effect another source
+// provides passes it on. The row's own standing and terms are Live's, its own block its renewal rule's
+bool SpecRowTrigger::FamilyTurn(uint32 now)
+{
+    if (!ExclusiveRowRules::IsChoice(familyBefore.size(),
+                                     [this, now](size_t i) { return familyBefore[i]->FamilyEligible(now); }))
+        return false;
+    RenewalTrigger* const renewal = static_cast<RenewalTrigger*>(renewalRule);
+    Unit* const on = renewal->On();
+    return on && !ExclusiveRowRules::PassesOn(familySize, renewal->ProvidedByOther(on));
+}
+
+// KC.21 (a): a member asks nothing of other members, so the asking ends; the answer holds for one time stamp (a family
+// of n rows asks at most n - 1 members per row and stamp)
+bool SpecRowTrigger::FamilyEligible(uint32 now)
+{
+    if (!Resolved() || !renewalRule)
+        return false;
+    if (eligibleKnown && eligibleAt == now)
+        return eligible;
+    RenewalTrigger* const renewal = static_cast<RenewalTrigger*>(renewalRule);
+    ExclusiveRowRules::Member member;
+    member.standing = strategy->StandingAt(index, now) == spec::Standing::Known;
+    member.termsHold = member.standing;
+    for (uint8 t = 0; member.termsHold && t < row->whenCount; ++t)
+        member.termsHold = TermHolds(row->when[t], now);
+    Unit* const on = member.termsHold ? renewal->On() : nullptr;
+    if (on)
+    {
+        member.blocked = !renewal->Counted(on) && renewal->Blocked(on);
+        member.providedByOther = renewal->ProvidedByOther(on);
+    }
+    eligible = on && ExclusiveRowRules::Eligible(member, familySize);
+    eligibleAt = now;
+    eligibleKnown = true;
+    return eligible;
 }
 
 // CF.278: the siblings' picks are cached values (a second); a sibling is asked whether it is live only when its pick

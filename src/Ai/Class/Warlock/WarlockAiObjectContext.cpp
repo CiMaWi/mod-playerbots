@@ -162,18 +162,11 @@ public:
         creators["firestone"] = &WarlockTriggerFactoryInternal::firestone;
         creators["spellstone"] = &WarlockTriggerFactoryInternal::spellstone;
         creators["soulstone"] = &WarlockTriggerFactoryInternal::soulstone;
-        creators["corruption on attacker"] = &WarlockTriggerFactoryInternal::corruption_on_attacker;
         creators["decimation"] = &WarlockTriggerFactoryInternal::decimation;
         creators["life tap"] = &WarlockTriggerFactoryInternal::life_tap;
         creators["immolation aura active"] = &WarlockTriggerFactoryInternal::immolation_aura_active;
         creators["metamorphosis not active"] = &WarlockTriggerFactoryInternal::metamorphosis_not_active;
         creators["meta melee flee check"] = &WarlockTriggerFactoryInternal::meta_melee_flee_check;
-        creators["curse of agony"] = &WarlockTriggerFactoryInternal::curse_of_agony;
-        creators["curse of the elements"] = &WarlockTriggerFactoryInternal::curse_of_the_elements;
-        creators["curse of doom"] = &WarlockTriggerFactoryInternal::curse_of_doom;
-        creators["curse of exhaustion"] = &WarlockTriggerFactoryInternal::curse_of_exhaustion;
-        creators["curse of tongues"] = &WarlockTriggerFactoryInternal::curse_of_tongues;
-        creators["curse of weakness"] = &WarlockTriggerFactoryInternal::curse_of_weakness;
         creators["wrong pet"] = &WarlockTriggerFactoryInternal::wrong_pet;
     }
 
@@ -191,7 +184,6 @@ private:
     static Trigger* firestone(PlayerbotAI* botAI) { return new FirestoneTrigger(botAI); }
     static Trigger* spellstone(PlayerbotAI* botAI) { return new SpellstoneTrigger(botAI); }
     static Trigger* soulstone(PlayerbotAI* botAI) { return new SoulstoneTrigger(botAI); }
-    static Trigger* corruption_on_attacker(PlayerbotAI* botAI) { return new CorruptionOnAttackerTrigger(botAI); }
     static Trigger* decimation(PlayerbotAI* botAI) { return new DecimationTrigger(botAI); }
     static Trigger* life_tap(PlayerbotAI* botAI) { return new LifeTapTrigger(botAI); }
     static Trigger* immolation_aura_active(PlayerbotAI* botAI) { return new ImmolationAuraActiveTrigger(botAI); }
@@ -200,12 +192,6 @@ private:
     {
         return new MetaMeleeEnemyTooCloseForSpellTrigger(botAI);
     }
-    static Trigger* curse_of_agony(PlayerbotAI* botAI) { return new CurseOfAgonyTrigger(botAI); }
-    static Trigger* curse_of_the_elements(PlayerbotAI* botAI) { return new CurseOfTheElementsTrigger(botAI); }
-    static Trigger* curse_of_doom(PlayerbotAI* botAI) { return new CurseOfDoomTrigger(botAI); }
-    static Trigger* curse_of_exhaustion(PlayerbotAI* botAI) { return new CurseOfExhaustionTrigger(botAI); }
-    static Trigger* curse_of_tongues(PlayerbotAI* botAI) { return new CurseOfTonguesTrigger(botAI); }
-    static Trigger* curse_of_weakness(PlayerbotAI* botAI) { return new CurseOfWeaknessTrigger(botAI); }
     static Trigger* wrong_pet(PlayerbotAI* botAI) { return new WrongPetTrigger(botAI); }
 };
 

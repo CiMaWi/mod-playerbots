@@ -140,60 +140,6 @@ public:
 
 // CC and Pet Triggers
 
-// DoT/Curse Triggers
-
-class CorruptionOnAttackerTrigger : public DebuffOnAttackerTrigger
-{
-public:
-    CorruptionOnAttackerTrigger(PlayerbotAI* botAI) : DebuffOnAttackerTrigger(botAI, "corruption", true) {}
-    bool IsActive() override
-    {
-        return BuffTrigger::IsActive() && !botAI->HasAura("seed of corruption", GetTarget(), false, true);
-    }
-};
-
-class CurseOfAgonyTrigger : public DebuffTrigger
-{
-public:
-    CurseOfAgonyTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "curse of agony", 1, true, 0.5f) {}
-    bool IsActive() override { return BuffTrigger::IsActive(); }
-};
-
-class CurseOfTheElementsTrigger : public DebuffTrigger
-{
-public:
-    CurseOfTheElementsTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "curse of the elements", 1, true, 0.5f) {}
-    bool IsActive() override;
-};
-
-class CurseOfDoomTrigger : public DebuffTrigger
-{
-public:
-    CurseOfDoomTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "curse of doom", 1, true, 0.5f) {}
-    bool IsActive() override { return BuffTrigger::IsActive(); }
-};
-
-class CurseOfExhaustionTrigger : public DebuffTrigger
-{
-public:
-    CurseOfExhaustionTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "curse of exhaustion", 1, true, 0.5f) {}
-    bool IsActive() override { return BuffTrigger::IsActive(); }
-};
-
-class CurseOfTonguesTrigger : public DebuffTrigger
-{
-public:
-    CurseOfTonguesTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "curse of tongues", 1, true, 0.5f) {}
-    bool IsActive() override { return BuffTrigger::IsActive(); }
-};
-
-class CurseOfWeaknessTrigger : public DebuffTrigger
-{
-public:
-    CurseOfWeaknessTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "curse of weakness", 1, true, 0.5f) {}
-    bool IsActive() override;
-};
-
 // Proc/Cooldown Triggers
 
 class LifeTapTrigger : public Trigger

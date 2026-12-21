@@ -43,9 +43,8 @@ inline constexpr auto FuryRows = spec::Rows(
     // Rotation
     spec::Spender("victory rush").When(spec::Trigger("victory rush")),
     // the old trigger also skips the shout when a stronger attack power buff is on the bot
-    spec::Renewal("battle shout", spec::Subject::Self).Instead("battle shout"),
-    spec::Renewal("bloodthirst", spec::Subject::Self), spec::Spender("whirlwind"),
-    spec::Spender("slam").When(spec::Trigger("instant slam")),
+    spec::Renewal("battle shout", spec::Subject::Self), spec::Renewal("bloodthirst", spec::Subject::Self),
+    spec::Spender("whirlwind"), spec::Spender("slam").When(spec::Trigger("instant slam")),
     // before Whirlwind: the Arms rows
     spec::Renewal("rend", spec::Subject::TargetMine).Requires(NotKnows("whirlwind")),
     // the Arms list's Rend on the other attackers, which Fury played below Whirlwind (CF.19)

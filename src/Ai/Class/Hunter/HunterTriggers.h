@@ -30,13 +30,6 @@ public:
     HunterAspectOfTheWildTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "aspect of the wild") {}
 };
 
-class HunterAspectOfTheViperTrigger : public BuffTrigger
-{
-public:
-    HunterAspectOfTheViperTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "aspect of the viper") {}
-    bool IsActive() override;
-};
-
 class HunterAspectOfThePackTrigger : public BuffTrigger
 {
 public:
@@ -119,13 +112,6 @@ class BlackArrowTrigger : public DebuffTrigger
 {
 public:
     BlackArrowTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "black arrow", 1, true) {}
-    bool IsActive() override;
-};
-
-class SerpentStingOnAttackerTrigger : public DebuffOnAttackerTrigger
-{
-public:
-    SerpentStingOnAttackerTrigger(PlayerbotAI* botAI) : DebuffOnAttackerTrigger(botAI, "serpent sting", true) {}
     bool IsActive() override;
 };
 

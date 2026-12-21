@@ -63,41 +63,27 @@ inline constexpr auto CcRows = spec::Rows(spec::Control("turn undead"));
 inline constexpr auto PleaRows = spec::Rows(spec::Recover("divine plea", spec::ManaTier::High));
 inline constexpr auto UtilityRows = spec::Rows(CcRows, PleaRows);
 
-// The seal while none is up, in the generic order: Corruption, Vengeance, Command, Righteousness (INTERFACE 15.7)
-inline constexpr auto SealRows = spec::Rows(spec::Renewal("seal of corruption", Subject::Self).Instead("seal"),
-                                            spec::Renewal("seal of vengeance", Subject::Self).Instead("seal"),
-                                            spec::Renewal("seal of command", Subject::Self).Instead("seal"),
-                                            spec::Renewal("seal of righteousness", Subject::Self).Instead("seal"));
+// The seal, one family (KC.21): Seal of Wisdom under the low-mana line, held under 70 % mana once up, then the damage
+// seals in the generic order: Corruption, Vengeance, Command, Righteousness (INTERFACE 15.7, 15.27). The first that
+// stands and whose terms hold is the one due; casting it replaces the seal that was up
+inline constexpr auto SealRows =
+    spec::Rows(spec::Renewal("seal of wisdom", Subject::Self).When(spec::PowerBelow(15)),
+               spec::Renewal("seal of wisdom", Subject::Self).When(spec::PowerBelow(70), spec::Has("seal of wisdom")),
+               spec::Renewal("seal of corruption", Subject::Self), spec::Renewal("seal of vengeance", Subject::Self),
+               spec::Renewal("seal of command", Subject::Self), spec::Renewal("seal of righteousness", Subject::Self));
 
-// Low mana: Seal of Wisdom; where it cannot be cast, the seal chain while no seal of any kind is up (below 70 % mana
-// the "seal" trigger reads exactly that; INTERFACE 15.27, CF.59 Q1)
-inline constexpr auto WisdomSwapRows =
-    spec::Rows(spec::Renewal("seal of wisdom", Subject::Self).Instead("low mana"),
-               spec::Renewal("seal of corruption", Subject::Self).Instead("low mana").When(spec::Trigger("seal")),
-               spec::Renewal("seal of vengeance", Subject::Self).Instead("low mana").When(spec::Trigger("seal")),
-               spec::Renewal("seal of command", Subject::Self).Instead("low mana").When(spec::Trigger("seal")),
-               spec::Renewal("seal of righteousness", Subject::Self).Instead("low mana").When(spec::Trigger("seal")));
+// Protection's seal family: Wisdom as above, then its own order: Corruption, Vengeance, Righteousness
+inline constexpr auto ProtSealRows =
+    spec::Rows(spec::Renewal("seal of wisdom", Subject::Self).When(spec::PowerBelow(15)),
+               spec::Renewal("seal of wisdom", Subject::Self).When(spec::PowerBelow(70), spec::Has("seal of wisdom")),
+               spec::Renewal("seal of corruption", Subject::Self), spec::Renewal("seal of vengeance", Subject::Self),
+               spec::Renewal("seal of righteousness", Subject::Self));
 
-// Protection's seal while none is up, in its own order: Corruption, Vengeance, Righteousness
-inline constexpr auto ProtSealRows = spec::Rows(spec::Renewal("seal of corruption", Subject::Self).Instead("seal"),
-                                                spec::Renewal("seal of vengeance", Subject::Self).Instead("seal"),
-                                                spec::Renewal("seal of righteousness", Subject::Self).Instead("seal"));
-
-// Protection's low mana: Seal of Wisdom, then its own seal chain while no seal of any kind is up (as WisdomSwapRows)
-inline constexpr auto ProtWisdomSwapRows =
-    spec::Rows(spec::Renewal("seal of wisdom", Subject::Self).Instead("low mana"),
-               spec::Renewal("seal of corruption", Subject::Self).Instead("low mana").When(spec::Trigger("seal")),
-               spec::Renewal("seal of vengeance", Subject::Self).Instead("low mana").When(spec::Trigger("seal")),
-               spec::Renewal("seal of righteousness", Subject::Self).Instead("low mana").When(spec::Trigger("seal")));
-
-// Holy's seal while none is up: Seal of Wisdom; the generic chain stands in only while Wisdom is missing (the "seal"
-// trigger also holds with Wisdom up above 70 % mana, where the old engine pushed nothing; INTERFACE 15.25)
-inline constexpr auto HolySealRows = spec::Rows(
-    spec::Renewal("seal of wisdom", Subject::Self).Instead("seal"),
-    spec::Renewal("seal of corruption", Subject::Self).Instead("seal").When(spec::Lacks("seal of wisdom")),
-    spec::Renewal("seal of vengeance", Subject::Self).Instead("seal").When(spec::Lacks("seal of wisdom")),
-    spec::Renewal("seal of command", Subject::Self).Instead("seal").When(spec::Lacks("seal of wisdom")),
-    spec::Renewal("seal of righteousness", Subject::Self).Instead("seal").When(spec::Lacks("seal of wisdom")));
+// Holy's seal family: Seal of Wisdom; the damage seals only while it is not learned (INTERFACE 15.25)
+inline constexpr auto HolySealRows =
+    spec::Rows(spec::Renewal("seal of wisdom", Subject::Self), spec::Renewal("seal of corruption", Subject::Self),
+               spec::Renewal("seal of vengeance", Subject::Self), spec::Renewal("seal of command", Subject::Self),
+               spec::Renewal("seal of righteousness", Subject::Self));
 
 // The auras, one switch group of options (one on at a time, INTERFACE 15.7, 15.25): Devotion stands in for
 // Retribution Aura while that is not learned; Crusader Aura only while mounted

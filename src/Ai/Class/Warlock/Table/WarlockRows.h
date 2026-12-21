@@ -48,18 +48,14 @@ inline constexpr auto CcRows = spec::Rows(spec::Control("banish on cc"), spec::C
 inline constexpr auto GlyphTapRow =
     spec::Rows(spec::Renewal("life tap", Subject::Self).When(spec::Has("glyph of life tap")));
 
-// The curses other than Agony, each under its own strategy (one curse at a time); Elements and Weakness not over a
-// debuff that replaces them
-inline constexpr auto CurseRows = spec::Rows(
-    spec::Renewal("curse of doom", Subject::TargetMine).Instead("curse of doom").Option("curse of doom"),
-    spec::Renewal("curse of the elements", Subject::TargetMine)
-        .Instead("curse of the elements")
-        .Option("curse of elements"),
-    spec::Renewal("curse of exhaustion", Subject::TargetMine)
-        .Instead("curse of exhaustion")
-        .Option("curse of exhaustion"),
-    spec::Renewal("curse of tongues", Subject::TargetMine).Instead("curse of tongues").Option("curse of tongues"),
-    spec::Renewal("curse of weakness", Subject::TargetMine).Instead("curse of weakness").Option("curse of weakness"));
+// The curses other than Agony, each under its own strategy (one curse at a time), one family with Agony (KC.21):
+// Elements and Weakness count anyone's and yield to a debuff that covers them (spell_group)
+inline constexpr auto CurseRows =
+    spec::Rows(spec::Renewal("curse of doom", Subject::TargetMine).Option("curse of doom"),
+               spec::Renewal("curse of the elements", Subject::Target).Option("curse of elements"),
+               spec::Renewal("curse of exhaustion", Subject::TargetMine).Option("curse of exhaustion"),
+               spec::Renewal("curse of tongues", Subject::TargetMine).Option("curse of tongues"),
+               spec::Renewal("curse of weakness", Subject::Target).Option("curse of weakness"));
 
 // Option "tank": Shadow Ward, then Searing Pain for threat
 inline constexpr auto TankRows = spec::Rows(spec::Cooldown("shadow ward", spec::CooldownUse::Guard).Option("tank"),
@@ -80,7 +76,7 @@ inline constexpr auto AoeRows =
 inline constexpr auto AgonyOnAttackerRow =
     spec::Rows(spec::Renewal("curse of agony on attacker", Subject::Attacker).Option("curse of agony"));
 inline constexpr auto AgonyRow =
-    spec::Rows(spec::Renewal("curse of agony", Subject::TargetMine).Instead("curse of agony").Option("curse of agony"));
+    spec::Rows(spec::Renewal("curse of agony", Subject::TargetMine).Option("curse of agony"));
 
 // Rotation's last row: Life Tap below the old mana mark while health allows
 inline constexpr auto LastTapRow = spec::Rows(spec::Recover("life tap").Instead("life tap"));

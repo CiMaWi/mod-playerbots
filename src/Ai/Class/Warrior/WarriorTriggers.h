@@ -10,13 +10,6 @@
 #include "GenericTriggers.h"
 #include "PlayerbotAI.h"
 
-class BattleShoutTrigger : public BuffTrigger
-{
-public:
-    BattleShoutTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "battle shout") {}
-    bool IsActive() override;
-};
-
 DEBUFF_TRIGGER(SunderArmorDebuffTrigger, "sunder armor");
 CAN_CAST_TRIGGER(RevengeAvailableTrigger, "revenge");
 CAN_CAST_TRIGGER(OverpowerAvailableTrigger, "overpower");

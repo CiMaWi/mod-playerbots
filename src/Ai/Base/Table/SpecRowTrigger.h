@@ -67,6 +67,11 @@ private:
     // CF.278: a Party Dispel row yields while a sibling Party Dispel row of the table is live and its pick ranks
     // strictly before this row's
     bool DispelYields();
+    // KC.21 (a): the row is its family's choice (no earlier member eligible) and no other source passes its turn on
+    bool FamilyTurn(uint32 now);
+    // KC.21 (a): the row as a member another row asks: standing, terms, not blocked, not passed on; one answer per
+    // stamp
+    bool FamilyEligible(uint32 now);
 
     std::string strategyName;
     size_t index = 0;
@@ -93,6 +98,14 @@ private:
     NeedCureTrigger* claimRead = nullptr;
     spec::SharedAnswer* sharedAnswer = nullptr;
     bool ownedAnswer = false;
+    // A Renewal row's exclusive family (KC.21, ExclusiveRowRules.h): its earlier members in table order, its size (0:
+    // none), the rule's renewal trigger that holds the (b) facts, and the member answer of one time stamp
+    std::vector<SpecRowTrigger*> familyBefore;
+    size_t familySize = 0;
+    Trigger* renewalRule = nullptr;
+    uint32 eligibleAt = 0;
+    bool eligibleKnown = false;
+    bool eligible = false;
 
     std::array<std::string, spec::MAX_WHEN> termNames;
     std::array<Trigger*, spec::MAX_WHEN> termTriggers{};

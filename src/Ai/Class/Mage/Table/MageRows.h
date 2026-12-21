@@ -68,10 +68,9 @@ inline constexpr auto AoeRows =
                spec::Aoe("flamestrike", spec::Centre::Ground, 3).Option("aoe"),
                spec::Aoe("blizzard", spec::Centre::Ground, 3).Option("aoe"));
 
-// Options "bdps" and "bmana": the armor while none of the mage's armors is up (the old triggers' reading)
-inline constexpr auto ArmorRows =
-    spec::Rows(spec::Renewal("molten armor", Subject::Self).Instead("molten armor").Option("bdps"),
-               spec::Renewal("mage armor", Subject::Self).Instead("mage armor").Option("bmana"));
+// Options "bdps" and "bmana": the armor family (KC.21); casting one replaces any other armor of the mage
+inline constexpr auto ArmorRows = spec::Rows(spec::Renewal("molten armor", Subject::Self).Option("bdps"),
+                                             spec::Renewal("mage armor", Subject::Self).Option("bmana"));
 
 // The Fire tab's rows, which both of its tables play (fire, frostfire: the same old nodes)
 
@@ -97,10 +96,10 @@ inline constexpr auto HotStreakRow = spec::Rows(spec::Proc("pyroblast", "hot str
 inline constexpr auto BombAttackersRow =
     spec::Rows(spec::Renewal("living bomb on attackers", Subject::Attacker).Option("aoe"));
 
-// Scorch while the target lacks the bot's Improved Scorch (or a debuff that replaces it), then the bot's Living Bomb
-inline constexpr auto FireDebuffRows =
-    spec::Rows(spec::Renewal("scorch", Subject::TargetMine).Instead("improved scorch"),
-               spec::Renewal("living bomb", Subject::TargetMine));
+// Scorch while the target lacks Improved Scorch, anyone's, and a crit debuff that covers it (spell_group, KC.21), then
+// the bot's Living Bomb
+inline constexpr auto FireDebuffRows = spec::Rows(spec::Renewal("scorch", Subject::Target).Effect("improved scorch"),
+                                                  spec::Renewal("living bomb", Subject::TargetMine));
 
 // Filler: the wand below every spell, then melee
 inline constexpr auto FillerRows =

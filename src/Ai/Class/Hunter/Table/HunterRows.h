@@ -43,7 +43,7 @@ inline constexpr auto EscapeRows = spec::Rows(spec::MoveTool("disengage", spec::
 inline constexpr auto PetRows =
     spec::Rows(spec::Heal("mend pet", spec::HealthTier::Medium, spec::HealScope::Pet));
 
-// The traps at an enemy in melee, ammunition, the mark, Rapid Fire and the mana aspect; Survival's Lock and Load rows
+// The traps at an enemy in melee, ammunition, the mark, Rapid Fire and the aspects; Survival's Lock and Load rows
 // follow them
 inline constexpr auto UpkeepRows = spec::Rows(
     spec::Spender("explosive trap").When(spec::Trigger("enemy within melee")),
@@ -52,24 +52,26 @@ inline constexpr auto UpkeepRows = spec::Rows(
     spec::Recover("equip upgrades packet action", spec::Resource::Ammo).When(spec::Trigger("no ammo")),
     spec::Renewal("hunter's mark", Subject::TargetMine), spec::Cooldown("rapid fire", spec::CooldownUse::Damage),
     spec::Cooldown("readiness", spec::CooldownUse::Reset).Instead("rapid fire"),
-    spec::Renewal("aspect of the viper", Subject::Self).Instead("aspect of the viper"));
-
-// Misdirection, the options' rows at their old places, the melee answers and the aspects, the snares last
-inline constexpr auto UtilityRows = spec::Rows(
-    spec::Redirect("misdirection on main tank"), spec::Control("scare beast on cc"),
-    spec::Control("freezing trap on cc"), spec::Aoe("volley", spec::Centre::Ground, 3).Option("aoe"),
-    spec::Spender("mongoose bite").When(spec::Trigger("enemy within melee")),
-    spec::Spender("raptor strike").When(spec::Trigger("enemy within melee")),
-    spec::Aoe("multi-shot", spec::Centre::Target, 2).Option("aoe"),
-    // one aspect switch group: the factory's "bdps", the hand-set "bspeed" and "rnature" (INTERFACE 15.4, 15.25)
-    spec::Renewal("aspect of the dragonhawk", Subject::Self).Instead("aspect of the dragonhawk").Option("bdps"),
-    spec::Renewal("aspect of the hawk", Subject::Self).Instead("aspect of the dragonhawk").Option("bdps"),
-    spec::Renewal("aspect of the monkey", Subject::Self).Instead("aspect of the dragonhawk").Option("bdps"),
-    spec::Renewal("aspect of the pack", Subject::Self).Instead("aspect of the pack").Option("bspeed"),
-    spec::Renewal("aspect of the cheetah", Subject::Self).Instead("aspect of the pack").Option("bspeed"),
+    // one aspect family (KC.21): the hand-set "bspeed" and "rnature" first, the mana aspect under half the low-mana
+    // line and held under 60 % once up, then the factory's "bdps" (INTERFACE 15.4, 15.25)
+    spec::Renewal("aspect of the pack", Subject::Self).Option("bspeed"),
+    spec::Renewal("aspect of the cheetah", Subject::Self).When(spec::Lacks("aspect of the pack")).Option("bspeed"),
     spec::Renewal("aspect of the wild", Subject::Self).Option("rnature"),
-    spec::Control("concussive shot").Instead("has aggro"),
-    spec::Control("concussive shot").Instead("concussive shot on snare target"));
+    spec::Renewal("aspect of the viper", Subject::Self).When(spec::PowerBelow(7)),
+    spec::Renewal("aspect of the viper", Subject::Self).When(spec::PowerBelow(60), spec::Has("aspect of the viper")),
+    spec::Renewal("aspect of the dragonhawk", Subject::Self).Option("bdps"),
+    spec::Renewal("aspect of the hawk", Subject::Self).Option("bdps"),
+    spec::Renewal("aspect of the monkey", Subject::Self).Option("bdps"));
+
+// Misdirection, the options' rows at their old places, the melee answers, the snares last
+inline constexpr auto UtilityRows =
+    spec::Rows(spec::Redirect("misdirection on main tank"), spec::Control("scare beast on cc"),
+               spec::Control("freezing trap on cc"), spec::Aoe("volley", spec::Centre::Ground, 3).Option("aoe"),
+               spec::Spender("mongoose bite").When(spec::Trigger("enemy within melee")),
+               spec::Spender("raptor strike").When(spec::Trigger("enemy within melee")),
+               spec::Aoe("multi-shot", spec::Centre::Target, 2).Option("aoe"),
+               spec::Control("concussive shot").Instead("has aggro"),
+               spec::Control("concussive shot").Instead("concussive shot on snare target"));
 
 // Flight (awareness AS12b, AS.28): Concussive Shot, then Wing Clip, on the nearest chaser in strike reach
 inline constexpr auto FleeHinderRows = spec::Rows(spec::Control("concussive shot").Instead("fleeing in reach"),

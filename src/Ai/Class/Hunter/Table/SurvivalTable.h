@@ -38,7 +38,7 @@ inline constexpr auto SurvivalRows = spec::Rows(
     spec::Recover("viper sting", spec::ManaTier::Low),
     spec::Renewal("serpent sting", Subject::TargetMine)
         .When(spec::TargetLacks("scorpid sting", spec::Mine), spec::TargetLacks("viper sting", spec::Mine)),
-    spec::Renewal("serpent sting on attacker", Subject::Attacker).Instead("serpent sting on attacker"),
+    spec::Renewal("serpent sting on attacker", Subject::Attacker).Effect("serpent sting"),
     // the old defaults
     spec::Cooldown("kill command", spec::CooldownUse::Damage), spec::Spender("kill shot"), spec::Spender("black arrow"),
     spec::Spender("serpent sting"), spec::Spender("aimed shot"), spec::Spender("arcane shot"),

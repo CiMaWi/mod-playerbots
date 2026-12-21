@@ -62,18 +62,6 @@ bool HunterPetNotHappy::IsActive()
     return !AI_VALUE(bool, "pet happy") && !AI_VALUE2(bool, "mounted", "self target");
 }
 
-bool HunterAspectOfTheViperTrigger::IsActive()
-{
-    if (botAI->HasStrategy("rnature", BotState::BOT_STATE_COMBAT) ||
-        botAI->HasStrategy("rnature", BotState::BOT_STATE_NON_COMBAT) ||
-        botAI->HasStrategy("bspeed", BotState::BOT_STATE_COMBAT) ||
-        botAI->HasStrategy("bspeed", BotState::BOT_STATE_NON_COMBAT))
-        return false;
-
-    return BuffTrigger::IsActive() &&
-           AI_VALUE2(uint8, "mana", "self target") < (sPlayerbotAIConfig.LowMana / 2);
-}
-
 bool HunterAspectOfThePackTrigger::IsActive()
 {
     return BuffTrigger::IsActive() && !botAI->HasAura("aspect of the cheetah", GetTarget());
@@ -118,17 +106,4 @@ bool NoTrackTrigger::IsActive()
     }
 
     return true;
-}
-
-bool SerpentStingOnAttackerTrigger::IsActive()
-{
-    if (!DebuffOnAttackerTrigger::IsActive())
-        return false;
-
-    Unit* target = GetTarget();
-    if (!target)
-        return false;
-
-    return !botAI->HasAura("scorpid sting", target, false, true) &&
-           !botAI->HasAura("viper sting", target, false, true);
 }
