@@ -662,6 +662,37 @@ inline RezChoice RezChoiceOf(Situation const& situation, float minRange, std::ui
     return open ? RezChoice::Use : RezChoice::Pending;
 }
 
+// WI21f2: a warlock hands its healthstone to a member without one (the mage hand-out's path, NQ28). The game lets
+// the bags hold one stone of this limit category, any rank, so the warlock holds one and a holder takes none
+constexpr std::uint32_t HEALTHSTONE_LIMIT_CATEGORY = 3;
+
+struct StoneMember
+{
+    float yards{0.0f};
+    bool alive{false};
+    bool moving{false};
+    bool bot{false};    // a real player asks or trades
+    bool holds{false};  // a stone of the limit category in its bags
+    bool takes{false};  // its level uses the warlock's stone and its bags have room
+    bool healer{false};
+};
+
+// Whom the warlock hands its stone next: a member alive, standing and within range that holds none and takes it, a
+// healer first, else the first in the group's order; members.size() when nobody. Outside a fight only (the caller)
+inline std::size_t NextStone(std::span<StoneMember const> members, float range)
+{
+    std::size_t next = members.size();
+    for (std::size_t at = 0; at < members.size(); ++at)
+    {
+        StoneMember const& member = members[at];
+        if (!member.bot || !member.alive || member.moving || member.yards > range || member.holds || !member.takes)
+            continue;
+        if (next == members.size() || (member.healer && !members[next].healer))
+            next = at;
+    }
+    return next;
+}
+
 // GroupObjectKind::Count: not a group object
 constexpr GroupObjectKind GroupObjectKindOf(std::uint32_t entry)
 {

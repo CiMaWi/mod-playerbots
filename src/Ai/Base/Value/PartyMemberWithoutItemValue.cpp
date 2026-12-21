@@ -8,6 +8,7 @@
 
 #include "Group.h"
 #include "GroupProvisions.h"
+#include "ItemOfferRules.h"
 #include "Playerbots.h"
 
 std::vector<Item*> Handout::Stacks(PlayerbotAI* botAI, Planner::UpkeepStock kind)
@@ -70,6 +71,54 @@ Player* Handout::Next(PlayerbotAI* botAI, Planner::UpkeepStock kind)
     std::size_t const next = UpkeepNeeds::NextHandout(kind, members);
     return next < players.size() ? players[next] : nullptr;
 }
+
+Item* Handout::Stone(PlayerbotAI* botAI)
+{
+    for (Item* item :
+         botAI->GetAiObjectContext()->GetValue<std::vector<Item*>>("inventory items", "healthstone")->Get())
+        if (item->GetTemplate()->ItemLimitCategory == ItemUse::HEALTHSTONE_LIMIT_CATEGORY)
+            return item;
+    return nullptr;
+}
+
+Player* Handout::NextStone(PlayerbotAI* botAI)
+{
+    Player* bot = botAI->GetBot();
+    Group* group = bot->GetGroup();
+    if (!group || bot->IsInCombat())
+        return nullptr;
+
+    Item* stone = Stone(botAI);
+    if (!stone)
+        return nullptr;
+
+    std::vector<Player*> players;
+    std::vector<ItemUse::StoneMember> members;
+    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+    {
+        Player* player = ref->GetSource();
+        if (!player || player == bot || !player->IsInWorld() || player->GetMap() != bot->GetMap())
+            continue;
+
+        ItemUse::StoneMember member;
+        member.yards = bot->GetDistance(player);
+        member.alive = player->IsAlive();
+        member.moving = player->isMoving();
+        member.bot = GET_PLAYERBOT_AI(player) && !IsSelfBot(player);
+        member.healer = PlayerbotAI::IsHeal(player);
+        member.holds = player->GetItemCountWithLimitCategory(ItemUse::HEALTHSTONE_LIMIT_CATEGORY) > 0;
+        ItemPosCountVec dest;
+        member.takes = !member.holds && player->CanUseItem(stone->GetTemplate()) == EQUIP_ERR_OK &&
+                       player->CanStoreItem(NULL_BAG, NULL_SLOT, dest, stone, false) == EQUIP_ERR_OK;
+        players.push_back(player);
+        members.push_back(member);
+    }
+
+    std::size_t const next = ItemUse::NextStone(members, sPlayerbotAIConfig.SpellDistance);
+    return next < players.size() ? players[next] : nullptr;
+}
+
+Unit* PartyMemberWithoutHealthstoneValue::Calculate() { return Handout::NextStone(botAI); }
 
 Unit* PartyMemberWithoutItemValue::Calculate()
 {

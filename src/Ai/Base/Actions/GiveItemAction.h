@@ -45,4 +45,15 @@ public:
     Unit* GetTarget() override;
 };
 
+// Item use WI21f2: a warlock hands its healthstone to a bot member without one (the bags hold one stone)
+class GiveHealthstoneAction : public InventoryAction
+{
+public:
+    GiveHealthstoneAction(PlayerbotAI* botAI) : InventoryAction(botAI, "give healthstone") {}
+
+    bool Execute(Event event) override;
+    bool isUseful() override;
+    Unit* GetTarget() override;
+};
+
 #endif

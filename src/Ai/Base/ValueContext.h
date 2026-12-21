@@ -293,6 +293,7 @@ public:
         creators["inside target"] = &ValueContext::inside_target;
         creators["party member without food"] = &ValueContext::party_member_without_food;
         creators["party member without water"] = &ValueContext::party_member_without_water;
+        creators["party member without healthstone"] = &ValueContext::party_member_without_healthstone;
         creators["death count"] = &ValueContext::death_count;
 
         creators["bg type"] = &ValueContext::bg_type;
@@ -391,6 +392,10 @@ private:
     static UntypedValue* party_member_without_food(PlayerbotAI* botAI)
     {
         return new PartyMemberWithoutFoodValue(botAI);
+    }
+    static UntypedValue* party_member_without_healthstone(PlayerbotAI* botAI)
+    {
+        return new PartyMemberWithoutHealthstoneValue(botAI);
     }
     static UntypedValue* inside_target(PlayerbotAI* botAI) { return new InsideTargetValue(botAI); }
     static UntypedValue* range(PlayerbotAI* botAI) { return new RangeValue(botAI); }

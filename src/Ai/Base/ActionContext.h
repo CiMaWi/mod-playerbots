@@ -197,6 +197,7 @@ public:
         creators["ra"] = &ActionContext::ra;
         creators["give food"] = &ActionContext::give_food;
         creators["give water"] = &ActionContext::give_water;
+        creators["give healthstone"] = &ActionContext::give_healthstone;
         creators["mount"] = &ActionContext::mount;
         creators["war stomp"] = &ActionContext::war_stomp;
         creators["blood fury"] = &ActionContext::blood_fury;
@@ -326,6 +327,7 @@ public:
 private:
     static Action* give_water(PlayerbotAI* botAI) { return new GiveWaterAction(botAI); }
     static Action* give_food(PlayerbotAI* botAI) { return new GiveFoodAction(botAI); }
+    static Action* give_healthstone(PlayerbotAI* botAI) { return new GiveHealthstoneAction(botAI); }
     static Action* ra(PlayerbotAI* botAI) { return new RemoveAuraAction(botAI); }
     static Action* mark_rti(PlayerbotAI* botAI) { return new MarkRtiAction(botAI); }
     static Action* set_return_position(PlayerbotAI* botAI) { return new SetReturnPositionAction(botAI); }

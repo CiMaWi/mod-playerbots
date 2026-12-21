@@ -1010,6 +1010,67 @@ void CablesCases(std::mt19937_64& rng)
     Check(wrong == 0 && used > 0, "cables: never on a pending body, a ready healer first, the walk bounded");
 }
 
+// WI21f2: a warlock's healthstone to its group (NextStone): never to a member that holds one, never beyond the range,
+// never to a dead, moving or real player's member; a healer first; nobody when nobody qualifies
+void StoneCases(std::mt19937_64& rng)
+{
+    constexpr float RANGE = 30.0f;
+    StoneMember open;
+    open.yards = 10.0f;
+    open.alive = open.bot = open.takes = true;
+    StoneMember holder = open;
+    holder.holds = true;
+    holder.takes = false;
+    StoneMember far = open;
+    far.yards = 31.0f;
+    StoneMember healer = open;
+    healer.healer = true;
+    std::vector<StoneMember> members = {holder, far};
+    Check(NextStone(members, RANGE) == members.size(), "a holder and a member beyond range: nobody");
+    members.push_back(open);
+    members.push_back(healer);
+    Check(NextStone(members, RANGE) == 3, "the healer first");
+    members.pop_back();
+    Check(NextStone(members, RANGE) == 2, "else the first that holds none");
+
+    int wrong = 0;
+    std::size_t given = 0;
+    for (int round = 0; round < 20000; ++round)
+    {
+        std::vector<StoneMember> r(rng() % 40);
+        for (StoneMember& m : r)
+        {
+            m.yards = Uniform(rng, 0.0f, 60.0f);
+            m.alive = rng() % 6 != 0;
+            m.moving = rng() % 5 == 0;
+            m.bot = rng() % 8 != 0;
+            m.holds = rng() % 2 == 0;
+            m.takes = !m.holds && rng() % 6 != 0;
+            m.healer = rng() % 4 == 0;
+        }
+        std::size_t const next = NextStone(r, RANGE);
+        bool any = false;
+        bool anyHealer = false;
+        for (StoneMember const& m : r)
+        {
+            bool const ok = m.bot && m.alive && !m.moving && m.yards <= RANGE && !m.holds && m.takes;
+            any = any || ok;
+            anyHealer = anyHealer || (ok && m.healer);
+        }
+        if (next == r.size())
+        {
+            wrong += any;
+            continue;
+        }
+        ++given;
+        StoneMember const& m = r[next];
+        wrong += m.holds || m.yards > RANGE || !m.alive || m.moving || !m.bot || !m.takes;
+        wrong += anyHealer && !m.healer;
+    }
+    std::cout << "stones: 20000 rounds, " << given << " hand-outs, " << wrong << " violations\n";
+    Check(wrong == 0 && given > 0, "stones: never to a holder or beyond range, a healer first");
+}
+
 int main(int argc, char** argv)
 {
     std::string const root = argc > 1 ? argv[1] : ".";
@@ -1080,6 +1141,7 @@ int main(int argc, char** argv)
     std::cout << "search seed " << seed << "\n";
     std::mt19937_64 rng(seed);
     CablesCases(rng);
+    StoneCases(rng);
     Counters c;
     constexpr std::size_t ROUNDS = 60000;
     for (std::size_t round = 0; round < ROUNDS; ++round)
