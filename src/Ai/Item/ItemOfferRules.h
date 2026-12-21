@@ -544,6 +544,25 @@ constexpr GroupVerdict GroupVerdictOf(GroupReach const& reach)
     return GroupVerdict::Use;
 }
 
+// CP6: a group item worth only its group is never used without a member who gains: the drums (the drums' exclusion
+// marks every TBC drum, Restoration's heal too) and the Boost, Move and LongBuff kinds. A party Protect or Heal item
+// (the TBC resistance pendants) answers the user's own need as well: then it takes the user's own rule
+inline bool GroupOnly(UsableEntry const& entry)
+{
+    if (!entry.partyArea)
+        return false;
+    if ((entry.coverAuras & GroupAuraBit(GroupAura::DrumsSpent)) != 0)
+        return true;
+    return entry.kind != Kind::Protect && entry.kind != Kind::Heal;
+}
+
+// The item is used for its group: a party item with a member who gains, the user not barred (the offer's group danger
+// and member count apply)
+inline bool GroupUse(Situation const& situation, UsableEntry const& entry)
+{
+    return entry.partyArea && GroupVerdictOf(GroupGain(situation, entry)) == GroupVerdict::Use;
+}
+
 // WI21a, the object rule (WI21c and WI21d read it): at most one group object of a kind (a feast, a soulwell, a
 // refreshment table) within GROUP_OBJECT_YARDS of another; the caller lists the objects near, the rule scans nothing
 constexpr float GROUP_OBJECT_YARDS = 40.0f;  // the sample's friend reach: a member near the one there walks to it
@@ -692,6 +711,16 @@ inline std::size_t NextStone(std::span<StoneMember const> members, float range)
     }
     return next;
 }
+
+// CP6: the soul shards a warlock keeps from its group's healthstones: one for its own next soulstone, one for its
+// pet's resummon (a Voidwalker, Succubus, Felhunter or Felguard takes one, the Imp none). It hands its stone out only
+// while it holds more (StoneSpare), so the stone it makes after each hand-out leaves the reserve
+constexpr std::uint32_t ShardReserve(bool soulstone, bool shardPet)
+{
+    return (soulstone ? 1u : 0u) + (shardPet ? 1u : 0u);
+}
+
+constexpr bool StoneSpare(std::uint32_t shards, std::uint32_t reserve) { return shards > reserve; }
 
 // GroupObjectKind::Count: not a group object
 constexpr GroupObjectKind GroupObjectKindOf(std::uint32_t entry)
@@ -1216,16 +1245,20 @@ inline bool AnswerTarget(Situation const& situation, UsableEntry const& entry, N
     hits = 1;
     Shape const shape = entry.shape;
 
-    // WI21a (WI.19): a group item is used for the others it reaches, never for the user alone, nor by a user the core
-    // refuses (WI21b); hits: those who gain
+    // WI21a (WI.19): a group item is used for the others it reaches (hits: those who gain), never by a user the core
+    // refuses (WI21b). One worth only its group is never used for the user alone; a party Protect or Heal item then
+    // takes the user's own rule below (CP6, GroupOnly)
     if (entry.partyArea && SelfNeed(need))
     {
         GroupReach const reach = GroupGain(situation, entry);
-        if (GroupVerdictOf(reach) != GroupVerdict::Use)
+        if (GroupVerdictOf(reach) == GroupVerdict::Use)
+        {
+            target = SelfTarget(situation, shape);
+            hits = static_cast<std::uint8_t>(std::min(reach.members + (reach.user ? 1 : 0), 255));
+            return true;
+        }
+        if (GroupOnly(entry))
             return false;
-        target = SelfTarget(situation, shape);
-        hits = static_cast<std::uint8_t>(std::min(reach.members + (reach.user ? 1 : 0), 255));
-        return true;
     }
 
     // a heal while the bot is whole goes to the most hurt friend in reach, by an item that can be aimed at one
@@ -1438,7 +1471,7 @@ inline Offer MakeOffer(Situation const& situation, std::span<UsableEntry const> 
             if (!AnswerTarget(situation, entry, need, target, hits))
                 continue;
             SpendCase const spendCase =
-                SpendCaseFor(situation, entry, entry.partyArea ? groupDanger : danger, hits, false);
+                SpendCaseFor(situation, entry, GroupUse(situation, entry) ? groupDanger : danger, hits, false);
             SpendVerdict const verdict = Spend(spendCase);
             if (!verdict.spend)
             {

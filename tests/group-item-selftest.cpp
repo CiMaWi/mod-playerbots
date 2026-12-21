@@ -8,7 +8,8 @@
 // (tests/fixtures/item-use-dump.txt) and built through EntryOf; a seeded search over parties of 1 to 5 and raids of
 // 10 (levels 60 to 80, members inside and beyond the radius, dead ones, group auras, danger, thrift and daring)
 // hunts counterexamples to the invariants, each counter must stay 0:
-//   (a) never a group item when no member besides the user gains;
+//   (a) never a drum (a group item worth only its group, GroupOnly) when no member besides the user gains; a party
+//       Protect or Heal item (the five TBC resistance pendants, CP6) then answers exactly as its user's own rule;
 //   (b) never one when every member in its reach is covered;
 //   (c) never two group objects of one kind within reach of each other (the object rule);
 //   (d) monotonic: more danger never turns a spend into a keep, more members never lower the worth, a thriftier
@@ -80,6 +81,13 @@ constexpr std::array<Drum, 6> DRUMS = {{{29528, WAR, Kind::Boost},
                                         {49633, KINGS, Kind::LongBuff},
                                         {49634, WILD, Kind::LongBuff}}};
 
+// CP6: the TBC resistance pendants (consumed, Protect, the party): a bot alone uses one by its own rule
+constexpr std::array<Drum, 5> PENDANTS = {{{24092, 30997, Kind::Protect},
+                                           {24093, 30994, Kind::Protect},
+                                           {24095, 30999, Kind::Protect},
+                                           {24097, 31000, Kind::Protect},
+                                           {24098, 31002, Kind::Protect}}};
+
 struct Item
 {
     UsableEntry entry;
@@ -89,6 +97,15 @@ struct Item
 
 std::vector<DumpRow> dump;
 std::array<Item, 6> drums;
+std::array<Item, 5> pendants;
+
+bool IsDrum(std::uint32_t spell)
+{
+    for (Drum const& drum : DRUMS)
+        if (drum.spell == spell)
+            return true;
+    return false;
+}
 
 float Dist(float ax, float ay, float az, float bx, float by, float bz)
 {
@@ -337,6 +354,12 @@ std::vector<Item> GenList(std::mt19937_64& rng)
         items.push_back(FreeOf(items.front()));
     if (rng() % 10 < 3)
         items.push_back(PotionItem());
+    if (rng() % 10 < 3)
+    {
+        Item pendant = pendants[rng() % pendants.size()];
+        pendant.entry.count = 1 + static_cast<std::uint32_t>(rng() % 3);
+        items.push_back(pendant);
+    }
     return items;
 }
 
@@ -380,6 +403,8 @@ struct Counters
     std::size_t barredSkipped{0};  // WI21b: group rounds where the user carries the drums' exclusion
     int h{0};                      // WI21b: a TBC drum offered to a user under the exclusion
     int verdictWrong{0};           // WI21b: the verdict disagrees with the offer's target or the reach
+    std::size_t pendantAlone{0};   // CP6: pendant offers with no member besides the user gaining
+    int ownWrong{0};               // CP6: a pendant not used for its group answers unlike its user's own rule
 };
 
 std::size_t DrumIndex(std::uint32_t spell)
@@ -452,14 +477,31 @@ void CheckRound(Situation const& s, std::vector<Item> const& items, std::mt19937
         if ((verdict == GroupVerdict::Alone) != (reached == 0) || reach.barred != barred ||
             (verdict == GroupVerdict::Use) != (reached > 0 && !barred && CountGain(s, item) > 0))
             ++c.verdictWrong;
+        bool const drum = IsDrum(item.spell);
+        if (GroupOnly(item.entry) != drum)
+            ++c.ownWrong;
         for (std::size_t n = 0; n < NEED_COUNT; ++n)
         {
             Need const need = static_cast<Need>(n);
+            if (!OfferDetail::SelfNeed(need) || !EntryAnswers(item.entry, need))
+                continue;
             Target target;
             std::uint8_t hits = 1;
-            if (OfferDetail::SelfNeed(need) && EntryAnswers(item.entry, need) &&
-                AnswerTarget(s, item.entry, need, target, hits) != (verdict == GroupVerdict::Use))
-                ++c.verdictWrong;
+            bool const answers = AnswerTarget(s, item.entry, need, target, hits);
+            if (drum || verdict == GroupVerdict::Use)
+            {
+                if (answers != (verdict == GroupVerdict::Use))
+                    ++c.verdictWrong;
+                continue;
+            }
+            // CP6: a pendant no other member gains answers as the same item without its party reach
+            UsableEntry own = item.entry;
+            own.partyArea = false;
+            Target ownTarget;
+            std::uint8_t ownHits = 1;
+            bool const ownAnswers = AnswerTarget(s, own, need, ownTarget, ownHits);
+            if (answers != ownAnswers || hits != ownHits || (answers && target.kind != ownTarget.kind))
+                ++c.ownWrong;
         }
     }
     // the raid drums through the same count (the fight offer does not list them: a long buff)
@@ -476,8 +518,10 @@ void CheckRound(Situation const& s, std::vector<Item> const& items, std::mt19937
             std::size_t const index = DrumIndex(chosen.spell);
             if (index < 4)
                 ++c.perDrum[index];
-            if (CountGain(s, chosen) == 0)
+            if (CountGain(s, chosen) == 0 && IsDrum(chosen.spell))
                 ++c.a;
+            else if (CountGain(s, chosen) == 0)
+                ++c.pendantAlone;
             if (TbcDrum(chosen.spell) && (s.selfCovered & GroupAuraBit(GroupAura::DrumsSpent)))
                 ++c.h;
             if (AllCovered(s, chosen))
@@ -527,7 +571,7 @@ void CheckRound(Situation const& s, std::vector<Item> const& items, std::mt19937
             Need const need = static_cast<Need>(n);
             Target target;
             std::uint8_t hits = 1;
-            if ((wanted & NeedBit(need)) && EntryAnswers(item.entry, need) &&
+            if (IsDrum(item.spell) && (wanted & NeedBit(need)) && EntryAnswers(item.entry, need) &&
                 !AnswerTarget(s, item.entry, need, target, hits) && CountGain(s, item) == 0)
                 ++c.refusedNoGain;
         }
@@ -1012,6 +1056,50 @@ void CablesCases(std::mt19937_64& rng)
 
 // WI21f2: a warlock's healthstone to its group (NextStone): never to a member that holds one, never beyond the range,
 // never to a dead, moving or real player's member; a healer first; nobody when nobody qualifies
+// CP6: a bot alone in a fight that asks for protection uses its resistance pendant by its own rule; the drums are
+// still never used alone; with a member in reach the pendant goes to the group (both gain)
+void PendantCases()
+{
+    Situation solo;
+    solo.level = 70;
+    solo.healthPct = 25.0f;
+    solo.maxHealth = 12000;
+    solo.healthLossPerSecond = 1500.0f;
+    solo.x = 100.0f;
+    solo.y = 200.0f;
+    solo.z = 10.0f;
+    solo.inFight = true;
+    solo.bursts = true;
+    solo.earnCopperPerMinute = 2000;
+    solo.repairCopper = 20000;
+    solo.groupSize = 1;
+    Push(solo, Enemy(solo, Rank::Boss, 95.0f, true));
+    Push(solo, Enemy(solo, Rank::Elite, 95.0f, true));
+
+    for (Item const& pendant : pendants)
+    {
+        Offer const offer = MakeOffer(solo, EntriesOf({pendant}));
+        std::cout << "PENDANT alone " << pendant.name << ": any " << offer.any << " need " << NeedWord(offer.need)
+                  << " spend " << offer.verdict.spend << " saves " << offer.verdict.savesCopper << " cost "
+                  << offer.verdict.costCopper << "\n";
+        Check(offer.any && offer.usable == 0 && offer.need == Need::Protect && offer.target.kind == TargetKind::Self,
+              "a pendant alone in a fight that asks for protection: offered by its own rule " + pendant.name);
+    }
+    for (std::size_t k = 0; k < 4; ++k)
+    {
+        Offer const offer = MakeOffer(solo, EntriesOf({drums[k]}));
+        Check(!offer.any, "a drum alone: never " + drums[k].name);
+    }
+
+    Situation party = solo;
+    party.groupSize = 2;
+    Push(party, Mate(party, 5.0f, 1.0f, 70, 0, 80.0f, true));
+    Target target;
+    std::uint8_t hits = 1;
+    Check(AnswerTarget(party, pendants[0].entry, Need::Protect, target, hits) && hits == 2,
+          "a pendant with a member in reach: for the group, both gain");
+}
+
 void StoneCases(std::mt19937_64& rng)
 {
     constexpr float RANGE = 30.0f;
@@ -1069,6 +1157,43 @@ void StoneCases(std::mt19937_64& rng)
     }
     std::cout << "stones: 20000 rounds, " << given << " hand-outs, " << wrong << " violations\n";
     Check(wrong == 0 && given > 0, "stones: never to a holder or beyond range, a healer first");
+
+    // CP6: the shard reserve, and the warlock's hand-out with the stone it makes after each (a shard each)
+    Check(ShardReserve(false, false) == 0 && ShardReserve(true, false) == 1 && ShardReserve(false, true) == 1 &&
+              ShardReserve(true, true) == 2,
+          "the shard reserve: one for the own soulstone, one for a shard pet's resummon");
+    Check(!StoneSpare(2, 2) && StoneSpare(3, 2) && !StoneSpare(0, 0) && StoneSpare(1, 0),
+          "a stone is handed out only while the shards exceed the reserve");
+    int reserveWrong = 0;
+    std::size_t handed = 0;
+    std::size_t held = 0;
+    for (int round = 0; round < 5000; ++round)
+    {
+        std::uint32_t const reserve = ShardReserve(rng() % 2 == 0, rng() % 2 == 0);
+        std::uint32_t const start = static_cast<std::uint32_t>(rng() % 12);
+        std::vector<StoneMember> party(1 + rng() % 4, open);
+        std::uint32_t shards = start;
+        std::uint32_t given = 0;
+        while (true)
+        {
+            std::size_t const next = NextStone(party, RANGE);
+            if (next == party.size() || !StoneSpare(shards, reserve))
+                break;
+            party[next].holds = true;
+            party[next].takes = false;
+            ++given;
+            --shards;  // the next stone made
+        }
+        std::uint32_t const want =
+            std::min<std::uint32_t>(static_cast<std::uint32_t>(party.size()), start > reserve ? start - reserve : 0);
+        reserveWrong += given != want || (start >= reserve && shards < reserve);
+        handed += given;
+        held += given < party.size() && start > 0;
+    }
+    std::cout << "shard reserve: 5000 warlocks, " << handed << " stones handed out, " << held
+              << " held back for the reserve, " << reserveWrong << " violations\n";
+    Check(reserveWrong == 0 && handed > 0 && held > 0,
+          "the hand-out and the stones made after it leave the soulstone's and the pet's shards");
 }
 
 int main(int argc, char** argv)
@@ -1113,6 +1238,24 @@ int main(int argc, char** argv)
         Check(e.topLevel == (LevelFiltered(DRUMS[k].spell) ? 80 : 0), "drum top level " + item->name);
         Check(FightListed(e) == !raid, "drum in the fight list (the raid drums are long buffs) " + item->name);
         Check(e.radiusYards > 0.0f, "drum radius " + item->name);
+        Check(GroupOnly(e), "a drum is never used alone (GroupOnly) " + item->name);
+    }
+    for (std::size_t k = 0; k < PENDANTS.size(); ++k)
+    {
+        std::optional<Item> const item = DrumOf(PENDANTS[k]);
+        Check(item.has_value(), "pendant in the dump: " + std::to_string(PENDANTS[k].entry));
+        if (!item)
+        {
+            allDrums = false;
+            continue;
+        }
+        pendants[k] = *item;
+        UsableEntry const& e = item->entry;
+        std::cout << "GROUP pendant " << PENDANTS[k].entry << " " << item->name << ": " << KindWord(e.kind)
+                  << " radius " << e.radiusYards << " partyArea " << e.partyArea << " consumed " << e.consumed
+                  << " covers " << CoverWords(e.coverAuras) << " fightListed " << FightListed(e) << "\n";
+        Check(e.kind == Kind::Protect && e.partyArea && e.consumed && FightListed(e) && !GroupOnly(e),
+              "a pendant: a consumed party Protect item, its own rule alone " + item->name);
     }
     if (!allDrums)
     {
@@ -1137,6 +1280,7 @@ int main(int argc, char** argv)
     Samples();
     ObjectCases();
     PlaceCases();
+    PendantCases();
 
     std::cout << "search seed " << seed << "\n";
     std::mt19937_64 rng(seed);
@@ -1170,9 +1314,10 @@ int main(int argc, char** argv)
               << " d_members=" << c.dMembers << " d_thrift=" << c.dThrift << " d_reach=" << c.dReach << " e=" << c.e
               << " f=" << c.f << " g=" << c.g << " count_wrong=" << c.countWrong << "\n";
     int const total = c.a + c.b + objectViolations + c.dDanger + c.dMembers + c.dThrift + c.dReach + c.e + c.f + c.g +
-                      c.countWrong + c.h + c.verdictWrong;
+                      c.countWrong + c.h + c.verdictWrong + c.ownWrong;
     std::cout << "WI21b: " << c.barredSkipped << " drum rounds under the exclusion, h=" << c.h
               << " verdict_wrong=" << c.verdictWrong << "\n";
+    std::cout << "CP6: " << c.pendantAlone << " pendant offers alone, own_wrong=" << c.ownWrong << "\n";
     std::cout << (total == 0 ? "no counterexample" : "COUNTEREXAMPLES FOUND") << "\n";
 
     Check(c.partyOffers > 0 && c.keeps > 0 && c.refusedNoGain > 0 && c.coveredSkipped > 0 && c.topSkipped > 0 &&
@@ -1195,6 +1340,8 @@ int main(int argc, char** argv)
     Check(c.barredSkipped > 0, "the search puts users under the drums' exclusion");
     Check(c.h == 0, "(h) no TBC drum for a user under the drums' exclusion (the core refuses its cast)");
     Check(c.verdictWrong == 0, "(i) the item_group verdict: alone, covered, use as the reach and the offer say");
+    Check(c.pendantAlone > 0, "the search offers a pendant alone");
+    Check(c.ownWrong == 0, "(a) a pendant no other member gains answers as its user's own rule; the drums only");
 
     GroupBuffCases();
 

@@ -942,13 +942,14 @@ void FreshGroupNotes(BotUsable& usable)
 
 void NoteGroup(Player* bot, BotUsable& usable, Situation const& situation)
 {
-    if (std::none_of(usable.fight.begin(), usable.fight.end(), [](UsableEntry const& e) { return e.partyArea; }))
+    // CP6: a party Protect or Heal item not used for its group takes the user's own rule, no group skip (GroupOnly)
+    if (std::none_of(usable.fight.begin(), usable.fight.end(), [](UsableEntry const& e) { return GroupOnly(e); }))
         return;
     FreshGroupNotes(usable);
     NeedMask const wanted = WantedNeeds(situation);
     for (UsableEntry const& entry : usable.fight)
     {
-        if (!entry.partyArea || !EntryUsable(situation, entry))
+        if (!GroupOnly(entry) || !EntryUsable(situation, entry))
             continue;
         for (std::size_t n = 0; n < NEED_COUNT; ++n)
         {
@@ -1061,7 +1062,8 @@ GroupReach GroupReachNow(Player* bot, UsableEntry const& entry)
 
 void FollowGroupUse(Player* bot, UsableEntry const& entry, std::uint32_t spellId, GroupReach const& asked)
 {
-    if (!bot || !entry.partyArea || !spellId || !WorldLog::Active())
+    // CP6: a party Protect or Heal item used for the user alone (no member gained) reaches nobody else to count
+    if (!bot || !entry.partyArea || !asked.members || !spellId || !WorldLog::Active())
         return;
     std::uint8_t const count = static_cast<std::uint8_t>(std::min(asked.members + (asked.user ? 1 : 0), 255));
     bot->m_Events.AddEvent(new GroupReachedEvent(bot, spellId, count, entry.item.entry),

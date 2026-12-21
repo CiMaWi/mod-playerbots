@@ -12,6 +12,24 @@
 #include "Playerbots.h"
 #include "WorldLog.h"
 
+namespace
+{
+// NQ28 and WI21f2: a conjured item moved to a member as a trade would move it, and the receiver's upkeep row
+void HandOver(Player* bot, Player* receiver, Item* give, ItemPosCountVec const& dest, std::string_view word)
+{
+    // Read before the move: the item may merge into the receiver's own stack and be gone
+    uint32 const entry = give->GetEntry();
+    float const count = static_cast<float>(give->GetCount());
+
+    bot->MoveItemFromInventory(give->GetBagSlot(), give->GetSlot(), true);
+    give->SetOwnerGUID(receiver->GetGUID());
+    receiver->MoveItemToInventory(dest, give, true);
+
+    WorldLog::Decision(receiver, WorldLogFormat::DecisionKind::Upkeep, "given", "conjured", count, {{word, count}},
+                       entry);
+}
+}  // namespace
+
 bool GiveItemAction::Execute(Event /*event*/)
 {
     Unit* target = GetTarget();
@@ -36,16 +54,7 @@ bool GiveItemAction::Execute(Event /*event*/)
     if (!give)
         return false;
 
-    // Read before the move: the item may merge into the receiver's own stack and be gone
-    uint32 const entry = give->GetEntry();
-    float const count = static_cast<float>(give->GetCount());
-
-    bot->MoveItemFromInventory(give->GetBagSlot(), give->GetSlot(), true);
-    give->SetOwnerGUID(receiver->GetGUID());
-    receiver->MoveItemToInventory(dest, give, true);
-
-    WorldLog::Decision(receiver, WorldLogFormat::DecisionKind::Upkeep, "given", "conjured", count,
-                       {{kind == Planner::UpkeepStock::Food ? "food" : "water", count}}, entry);
+    HandOver(bot, receiver, give, dest, kind == Planner::UpkeepStock::Food ? "food" : "water");
     return true;
 }
 
@@ -69,13 +78,7 @@ bool GiveHealthstoneAction::Execute(Event /*event*/)
         receiver->CanStoreItem(NULL_BAG, NULL_SLOT, dest, give, false) != EQUIP_ERR_OK)
         return false;
 
-    uint32 const entry = give->GetEntry();
-    bot->MoveItemFromInventory(give->GetBagSlot(), give->GetSlot(), true);
-    give->SetOwnerGUID(receiver->GetGUID());
-    receiver->MoveItemToInventory(dest, give, true);
-
-    WorldLog::Decision(receiver, WorldLogFormat::DecisionKind::Upkeep, "given", "conjured", 1.0f,
-                       {{"healthstone", 1.0f}}, entry);
+    HandOver(bot, receiver, give, dest, "healthstone");
     return true;
 }
 

@@ -81,6 +81,11 @@ Item* Handout::Stone(PlayerbotAI* botAI)
     return nullptr;
 }
 
+namespace
+{
+constexpr uint32 SOUL_SHARD = 6265;
+}
+
 Player* Handout::NextStone(PlayerbotAI* botAI)
 {
     Player* bot = botAI->GetBot();
@@ -90,6 +95,12 @@ Player* Handout::NextStone(PlayerbotAI* botAI)
 
     Item* stone = Stone(botAI);
     if (!stone)
+        return nullptr;
+
+    // CP6: the shards the warlock's own soulstone and its pet's resummon need stay (ItemUse::ShardReserve)
+    bool const shardPet = !botAI->HasStrategy("imp", BOT_STATE_NON_COMBAT) && botAI->HasSpell("summon voidwalker");
+    if (!ItemUse::StoneSpare(bot->GetItemCount(SOUL_SHARD, false),
+                             ItemUse::ShardReserve(botAI->HasSpell("create soulstone"), shardPet)))
         return nullptr;
 
     std::vector<Player*> players;
