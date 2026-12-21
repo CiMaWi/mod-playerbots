@@ -21,7 +21,7 @@ inline constexpr auto FrostRows = spec::Rows(
     // Survive: Ice Barrier at medium health
     SurviveRows, spec::Defensive("ice barrier", HealthTier::Medium),
     // Dispel, Interrupt, Move
-    CureRows, StealRow, InterruptRow, NovaRow, BlinkRow,
+    CureRows, StealRow, InterruptRows, NovaRow, BlinkRow,
     // Flight (awareness AS12b): the move tools, the racials, the hinders
     FleeMoveRows, race::RaceRows,
     // Rotation, at its head: Ice Barrier standing while attacked (KC.45), the wards (KC.25); the Water Elemental's

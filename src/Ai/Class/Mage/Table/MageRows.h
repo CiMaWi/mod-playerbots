@@ -39,9 +39,10 @@ inline constexpr auto CureRows =
 // Dispel: Spellsteal a magic buff off the enemy
 inline constexpr auto StealRow = spec::Rows(spec::Dispel("spellsteal", DispelOn::Enemy, DispelType::Magic));
 
-// Interrupt: Counterspell on an enemy healer's cast
-inline constexpr auto InterruptRow =
-    spec::Rows(spec::Interrupt("counterspell on enemy healer", spec::Who::EnemyHealer));
+// Interrupt (KC.46): Counterspell on the bot's own target first (the healer pick excludes it), then on an enemy
+// healer's cast
+inline constexpr auto InterruptRows = spec::Rows(
+    spec::Interrupt("counterspell"), spec::Interrupt("counterspell on enemy healer", spec::Who::EnemyHealer));
 
 // Move: Frost Nova as an enemy closes in, unless the bot walks in under "firestarter"
 inline constexpr auto NovaRow =
