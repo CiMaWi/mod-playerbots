@@ -295,24 +295,34 @@ struct WornSlot
     std::uint32_t itemLevel{0};
 };
 
-// The slot an auction visit's `no_offer` row names when the house has no line for the bot (PLAN 3.3 point 4: demand
-// without supply): the first empty slot, else the one whose worn item has the lowest item level (the first of
-// equals). Never the shirt, the tabard or a `blocked` slot (a bit per slot: the off hand under a two-hander without
-// titan grip, a slot an open bid fills); NO_SLOT when none is left
-inline std::uint8_t NoOfferSlot(std::array<WornSlot, EQUIPMENT_SLOTS> const& worn, std::uint32_t blocked)
+// An auction visit buys no gear for a bot with nothing to spend (EC32): the listings are not walked at all
+inline bool BuysNoGear(std::uint64_t spendable) { return spendable == 0; }
+
+// The slots an auction visit's `no_offer` rows name when the house has no line for the bot (PLAN 3.3 point 4: demand
+// without supply), in slot order: every slot with no worn item, and every slot whose worn item lags, that is whose item
+// level is below the mean of the worn items' levels (shirt, tabard and `blocked` slots left out of the mean and the
+// answer). `blocked` has a bit per slot: the off hand under a two-hander without titan grip, a slot an open bid fills.
+// Empty when nothing is left to fill
+inline std::vector<std::uint8_t> NoOfferSlots(std::array<WornSlot, EQUIPMENT_SLOTS> const& worn, std::uint32_t blocked)
 {
     blocked |= (1u << SLOT_SHIRT) | (1u << SLOT_TABARD);
-    std::uint8_t lowest = NO_SLOT;
+    std::uint64_t sum = 0;
+    std::uint64_t count = 0;
+    for (std::uint8_t slot = 0; slot < EQUIPMENT_SLOTS; ++slot)
+        if (!(blocked & (1u << slot)) && worn[slot].worn)
+        {
+            sum += worn[slot].itemLevel;
+            ++count;
+        }
+    std::vector<std::uint8_t> slots;
     for (std::uint8_t slot = 0; slot < EQUIPMENT_SLOTS; ++slot)
     {
         if (blocked & (1u << slot))
             continue;
-        if (!worn[slot].worn)
-            return slot;
-        if (lowest == NO_SLOT || worn[slot].itemLevel < worn[lowest].itemLevel)
-            lowest = slot;
+        if (!worn[slot].worn || static_cast<std::uint64_t>(worn[slot].itemLevel) * count < sum)
+            slots.push_back(slot);
     }
-    return lowest;
+    return slots;
 }
 }  // namespace GearWorth
 

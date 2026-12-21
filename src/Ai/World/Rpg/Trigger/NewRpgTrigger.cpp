@@ -15,6 +15,7 @@
 #include "GroupPurposeMgr.h"
 #include "InventorySlots.h"
 #include "ItemWorthRules.h"
+#include "NewRpgErrandInternal.h"
 #include "NewRpgInternal.h"
 #include "NewRpgTriggers.h"
 #include "PlannerService.h"
@@ -102,7 +103,8 @@ bool WorldTravel::SickGoalRuns(PlayerbotAI* botAI)
 {
     NewRpgStatus const status = botAI->rpgInfo.GetStatus();
     auto const* trip = status == RPG_TRAVEL ? botAI->GetTravel().Trip() : nullptr;
-    return Upkeep::SickGoal(status, trip && trip->bindInn, status == RPG_DO_QUEST && Planner::SafeRouteRuns(botAI));
+    return Upkeep::SickGoal(status, trip && trip->bindInn, status == RPG_DO_QUEST && Planner::SafeRouteRuns(botAI),
+                            (status == RPG_DO_GATHER || status == RPG_DO_FISH) && Planner::SafeGatherRuns(botAI));
 }
 
 void WorldTravel::LogLevelRose(Player* bot, char const* need, NeedLevel level)
@@ -126,8 +128,10 @@ bool WorldTravel::NeedErrandWanted(PlayerbotAI* botAI)
 {
     // The skill path's queued craft at a station (professions WR14b): the trip's craft provider weighs the walk against
     // the queue's worth; a craft without a station only joins a trip made anyway, so it asks for none
+    // (EC18: not when its product finds no room in the bags)
     float queueWorth = 0.0f;
-    if (BankMail::QueuedStationCraft(botAI, queueWorth) && queueWorth > 0.0f)
+    std::optional<BankMail::CraftOrder> const queued = BankMail::QueuedStationCraft(botAI, queueWorth);
+    if (queued && queueWorth > 0.0f && NewRpgInternal::QueuedCraftFindsRoom(botAI, *queued))
         return true;
 
     std::shared_ptr<Planner::UpkeepIndex const> const index =

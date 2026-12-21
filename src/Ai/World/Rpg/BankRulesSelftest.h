@@ -2325,6 +2325,17 @@ inline void CheckHolderKeeps(Checker& checker)
                       GuidIs(stays, 1, BankChoice::Keep, BankReason::ForAuction),
                   "AH11f: a carried stack a holder keeps is deposited before an auction stop; control: without the "
                   "keep it stays for_auction");
+
+    // EC29a: the same carried stack as the bot remembers it (CarriedKeeps): a held stack draws no auction gain, and
+    // stays a deposit slot the errand offers (stock's due level is above every level: the harness showed this holds
+    // without a change); the stack the holder does not keep still counts its gain
+    CarriedKeeps const heldKeeps = KeptInBags(ReadLots(carried, market));
+    CarriedKeeps const listedKeeps = KeptInBags(ReadLots(listed, market));
+    checker.Check(heldKeeps.items.size() == 1 && heldKeeps.auctionGain == 0 && DepositStacks(heldKeeps.items, 20) == 1,
+                  "EC29a: a carried stack a holder keeps draws no auction gain and is offered a deposit slot");
+    checker.Check(listedKeeps.items.size() == 1 && listedKeeps.auctionGain == STACK_20 * 9 &&
+                      DepositStacks(listedKeeps.items, 20) == 1,
+                  "EC29a: control: a stack the holder does not keep still counts its gain");
 }
 // AH24 (AH.29): a stack is a stock candidate as the reader decides it (AuctionRules::MayBeStock). A white weapon and a
 // white armour piece are none: a vendor stop sells the bags' one, none is kept for auction, and a banked one is not

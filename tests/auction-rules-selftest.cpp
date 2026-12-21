@@ -1326,7 +1326,7 @@ void CheckWhiteGear()
     entry.record = {20.0, 24.0};
     for (Kind const& kind : kinds)
     {
-        bool const white = IsWhiteGear(kind.itemClass, kind.quality, kind.inventoryType);
+        bool const white = NeverListed(kind.itemClass, kind.quality, kind.inventoryType, 47, 0, false);
         Market::View view;
         view.snapshot = snapshot;
         view.fees = FACTION_FEES;
@@ -1342,6 +1342,21 @@ void CheckWhiteGear()
               !MayBeStock(ITEM_CLASS_WEAPON, 1, 17, 0, 0, true),
           "white gear: control: a poor item, one no vendor pays for and the table does not value and one bound on "
           "pickup are no stock as before; white gear the table values neither");
+    // EC26: the view's vendorOnly is NeverListed, MayBeStock's negation: a bound-on-pickup or a poor product that a
+    // vendor pays for is never listed either, so its craft earns no first lot; the control lists the same product
+    // tradeable, common and not white gear
+    Check(NeverListed(ITEM_CLASS_TRADE_GOODS, 2, 0, 47, BONDING_ON_PICKUP, false) &&
+              NeverListed(ITEM_CLASS_TRADE_GOODS, 0, 0, 47, 0, false) &&
+              NeverListed(ITEM_CLASS_TRADE_GOODS, 2, 0, 0, 0, false) &&
+              !NeverListed(ITEM_CLASS_TRADE_GOODS, 2, 0, 47, 0, false) &&
+              !NeverListed(ITEM_CLASS_TRADE_GOODS, 2, 0, 0, 0, true),
+          "never listed: a bound-on-pickup and a poor product with a sell price are never listed; a tradeable one, "
+          "and one only the table values, is");
+    // EC27: a sell trip counts only what a vendor pays for; a vellum (sell price 0, usage vendor or auction) counts
+    // nothing, a grey item with a price does, and one such unit alone is no trip (the threshold stays above 1)
+    Check(!VendorBuys(true, 0) && VendorBuys(true, 3) && !VendorBuys(false, 3) && !SellTripWorthIt(1) &&
+              SellTripWorthIt(2),
+          "sell trip: a vellum (price 0) counts nothing, a priced item the usage sells counts, one unit is no trip");
 }
 
 bool Equal(AskResult const& a, AskResult const& b)
@@ -5147,6 +5162,24 @@ void CheckSellerStock()
                    !KeepsBanked(false, under, 0) && !intoLast && carriedKept && !keptOver && keptUnder,
                "holders' glue: no room without a holder or with a full bank; a carried lot banked under the memory, "
                "never into the last slot; a banked lot kept under it, never over it by the hold span");
+    // EC29b: a banked lot without a known price (no long or no short memory) is never kept; control: at a known
+    // price equal to the memory it is (the hold band's lower edge, BankSellChance(1.0, 0) == 0)
+    Seller unknown = SellerOf(7, {0.0, 0.8});
+    Seller noRecent = unknown;
+    noRecent.longPrice = 100;
+    Seller atMemory = noRecent;
+    atMemory.shortPrice = 100;
+    bool keptUnknown = false;
+    bool keptAtMemory = false;
+    for (std::uint64_t key = 1; key <= 2000; ++key)
+    {
+        unknown.listing = noRecent.listing = atMemory.listing = HoldKey(key, 0);
+        keptUnknown = keptUnknown || KeepsBanked(true, unknown, 0) || KeepsBanked(true, noRecent, 0);
+        keptAtMemory = keptAtMemory || KeepsBanked(true, atMemory, 0);
+    }
+    StockShown(!keptUnknown && SellChance(unknown, 0) == 1.0 && keptAtMemory && SellChance(atMemory, 0) == 0.0,
+               "holders' glue: a banked lot without a known price is never kept (wb-sale-stock's zero chance rows); "
+               "control: kept at a known price equal to the memory");
     StockShown(!BankHasRoom(0) && !BankHasRoom(1) && BankHasRoom(2),
                "stock never takes the bank's last free slot; control: the old rule (freeSlots != 0) gave room at 1");
     StockShown(HoldKey(41, 0) == HoldKey(41, HOLD_PERIOD - 1) && HoldKey(41, HOLD_PERIOD) != HoldKey(41, 0) &&
@@ -5623,6 +5656,66 @@ void CheckMadeLot()
                   std::to_string(skillLowest) + " after " + std::to_string(skillUnderAt) +
                   " unsold step(s); one made for sale never under " + std::to_string(saleLowest) + " over " +
                   std::to_string(config.RelistLimit + 1) + " steps, never held");
+
+    // EC47: a lot made for sale where the asks price the product first asks their limit, never under its marked-up
+    // paid materials, and never lists under the materials it paid for at any step, draw or size. Controls: the lot
+    // carried its materials' value under what was paid (the fault EC40a found), or read no asks (the rule before)
+    std::uint32_t lots = 0;
+    std::uint32_t underPaid = 0;
+    std::uint32_t firstUnderAsks = 0;
+    std::uint32_t valuedUnderPaid = 0;
+    std::uint32_t blindUnderAsks = 0;
+    std::uint32_t asksLots = 0;
+    for (std::uint64_t const paid : {50ull, 137ull, 390ull, 811ull, 2000ull})
+        for (std::uint64_t const asked : {0ull, paid / 2, paid, 3 * paid, 1500ull})
+            for (std::uint64_t bot = 1; bot <= 8; ++bot)
+                for (std::uint32_t const count : {1u, 5u})
+                    for (double const factor : {0.7, 1.0, 1.3})
+                        for (std::uint32_t steps = 0; steps <= config.RelistLimit; ++steps)
+                        {
+                            AskInput base = Lot(count, 10);
+                            base.itemRecord = ItemAtRate(1.0, config);
+                            base.expiredSteps = steps;
+                            base.beliefFactor = factor;
+                            AskInput made = base;
+                            AsMade(made, paid, true, bot, 3005, markUp, asked);
+                            AskInput valued = base;
+                            AsMade(valued, std::max<std::uint64_t>(paid / 3, 1), true, bot, 3005, markUp, asked);
+                            AskInput blind = base;
+                            AsMade(blind, paid, true, bot, 3005, markUp);
+                            std::uint64_t const paidLot = paid * count;
+                            AskResult const ask = Ask(made, config);
+                            ++lots;
+                            underPaid += ask.kind == AskResult::Kind::List && ask.ask < paidLot ? 1 : 0;
+                            AskResult const valuedAsk = Ask(valued, config);
+                            valuedUnderPaid += valuedAsk.kind == AskResult::Kind::List && valuedAsk.ask < paidLot;
+                            if (steps || factor != 1.0 || !asked)
+                                continue;
+                            ++asksLots;
+                            std::uint64_t const first =
+                                std::max<std::uint64_t>(asked, MarkedUpCost(paid, bot, 3005)) * count;
+                            firstUnderAsks += BeliefAsk(made, config) < first ? 1 : 0;
+                            blindUnderAsks += BeliefAsk(blind, config) < asked * count ? 1 : 0;
+                        }
+    RuleShown(lots && !underPaid && asksLots && !firstUnderAsks,
+              "made for sale (EC47): of " + std::to_string(lots) +
+                  " lots none lists under the materials it paid for; " + "of " + std::to_string(asksLots) +
+                  " first asks where the asks price it none under their limit " + "or its marked-up materials");
+    RuleShown(valuedUnderPaid > 0 && blindUnderAsks > 0,
+              "made for sale control (EC47): a lot carrying its materials' value, a third of what was paid, lists "
+              "under it " +
+                  std::to_string(valuedUnderPaid) + " times; a first ask reading no asks lies under their limit " +
+                  std::to_string(blindUnderAsks) + " times (caught)");
+    AskInput noAsks = Lot(1, 10);
+    AskInput withZero = noAsks;
+    AsMade(noAsks, MATERIALS, true, 11, 3004, markUp);
+    AsMade(withZero, MATERIALS, true, 11, 3004, markUp, 0);
+    AskInput skillAsked = Lot(1, 10);
+    AsMade(skillAsked, MATERIALS, false, 11, 3004, markUp, 5 * MATERIALS);
+    RuleShown(noAsks.costToMake == withZero.costToMake && noAsks.keepWorth == withZero.keepWorth &&
+                  skillAsked.costToMake == MATERIALS,
+              "made (EC47): without asks a lot made for sale keeps its marked-up cost; one made for skill reads no "
+              "asks");
 }
 
 // A buyer check with its numbers in the output
