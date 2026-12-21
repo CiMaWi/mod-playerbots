@@ -167,6 +167,14 @@ bool HoldsStone(Player* bot)
     return false;
 }
 
+// What the member lacks that the kind gives (the gain part of ObjectChoiceOf's facts); the click and the place read it
+void GainFactsOf(Player* member, ItemUse::GroupObjectKind kind, ItemUse::ObjectFacts& facts)
+{
+    facts.fed = kind == ItemUse::GroupObjectKind::Feast && WellFed(member);
+    facts.holdsStone = kind == ItemUse::GroupObjectKind::Soulwell && HoldsStone(member);
+    facts.provisioned = kind == ItemUse::GroupObjectKind::Table && Provisions::Provisioned(member);
+}
+
 ItemUse::ObjectFacts FactsOf(Player* bot, GameObject* object, ItemUse::GroupObjectKind kind, bool clicked)
 {
     ItemUse::ObjectFacts facts;
@@ -192,9 +200,7 @@ ItemUse::ObjectFacts FactsOf(Player* bot, GameObject* object, ItemUse::GroupObje
     // The party-only flag: the owner's group (GameObject::Use, GAMEOBJECT_TYPE_SPELLCASTER)
     Group* group = bot->GetGroup();
     facts.grouped = !ownerGuid || facts.owner || !info->spellcaster.partyOnly || (group && group->IsMember(ownerGuid));
-    facts.fed = kind == ItemUse::GroupObjectKind::Feast && WellFed(bot);
-    facts.holdsStone = kind == ItemUse::GroupObjectKind::Soulwell && HoldsStone(bot);
-    facts.provisioned = kind == ItemUse::GroupObjectKind::Table && Provisions::Provisioned(bot);
+    GainFactsOf(bot, kind, facts);
     return facts;
 }
 }  // namespace
@@ -350,20 +356,13 @@ Item* UsableFeast(Player* bot, Item* item)
     return item && FeastItem(item->GetTemplate()) && bot->CanUseItem(item) == EQUIP_ERR_OK ? item : nullptr;
 }
 
-// A member who gains from the kind, the click's gain test (FactsOf)
+// A member who would click the kind placed now: the click's own rule (ObjectChoiceOf) on its gain facts
 bool Gains(Player* member, ItemUse::GroupObjectKind kind)
 {
-    switch (kind)
-    {
-        case ItemUse::GroupObjectKind::Feast:
-            return !WellFed(member);
-        case ItemUse::GroupObjectKind::Soulwell:
-            return !HoldsStone(member);
-        case ItemUse::GroupObjectKind::Table:
-            return !Provisions::Provisioned(member);
-        default:
-            return false;
-    }
+    ItemUse::ObjectFacts facts;
+    facts.kind = kind;
+    GainFactsOf(member, kind, facts);
+    return ItemUse::ObjectChoiceOf(facts) == ItemUse::ObjectChoice::Click;
 }
 }  // namespace
 

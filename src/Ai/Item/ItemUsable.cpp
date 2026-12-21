@@ -855,8 +855,9 @@ bool FightHoldsRepair(PlayerbotAI* botAI)
 
 bool GearWantsRepair(Player* bot)
 {
+    // upkeep's one wear rule (RepairWear): any level of it is a repair wanted
     Planner::GearWear const wear = Planner::ReadGearWear(bot);
-    return wear.broken > 0 || wear.lowestPercent < UpkeepNeeds::REPAIR_WANTED_PERCENT;
+    return UpkeepNeeds::RepairWear(wear.broken, wear.lowestPercent) != WorldTravel::NeedLevel::None;
 }
 
 void NoteDamageTaken(PlayerbotAI* botAI, std::uint32_t amount)
