@@ -109,7 +109,8 @@ bool AcceptInvitationAction::NoteGroupedInvite(std::string const& inviterName)
     return true;
 }
 
-bool AcceptInvitationAction::AnswerPerson(PlayerbotAI* botAI, ObjectGuid inviterGuid, bool take, bool grouped)
+bool AcceptInvitationAction::AnswerPerson(PlayerbotAI* botAI, ObjectGuid inviterGuid, bool take, bool grouped,
+                                          std::string_view reply)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("AcceptInvitationAction::AnswerPerson");
     Player* bot = botAI->GetBot();
@@ -146,7 +147,7 @@ bool AcceptInvitationAction::AnswerPerson(PlayerbotAI* botAI, ObjectGuid inviter
         inviter->SendDirectMessage(&data);
         bot->UninviteFromGroup();
     }
-    StarterMgr::Instance().OnAnswer(bot, inviter);
+    StarterMgr::Instance().OnAnswer(bot, inviter, reply);
     return joined;
 }
 

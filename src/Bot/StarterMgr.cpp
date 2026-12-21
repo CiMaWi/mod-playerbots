@@ -27,6 +27,7 @@ namespace
 using StarterRules::Kind;
 
 static_assert(std::size(BridgeTexts::Starters::SENTENCES) == StarterRules::KIND_COUNT, "a starter sentence per kind");
+static_assert(std::size(BridgeTexts::Starters::DETAIL_LEADS) == StarterRules::KIND_COUNT, "a detail lead per kind");
 
 uint64 NowMs()
 {
@@ -98,7 +99,7 @@ void StarterMgr::OnLogout(Player* player)
 
     std::lock_guard<std::mutex> guard(_lock);
     _listeners.erase(std::remove(_listeners.begin(), _listeners.end(), player->GetGUID()), _listeners.end());
-    _queues.erase(player->GetGUID().GetCounter());
+    _inbox.Forget(player->GetGUID().GetCounter());
     _online.store(static_cast<uint32>(_listeners.size()), std::memory_order_release);
 }
 
@@ -116,7 +117,7 @@ void StarterMgr::OnEvent(Player* bot, EventLog::EventType type, std::string_view
     Offer(bot, *row, FactsOf(row->StarterKind, source, id, amount));
 }
 
-void StarterMgr::OnWish(Player* bot, StarterRules::Kind kind)
+void StarterMgr::OnWish(Player* bot, StarterRules::Kind kind, std::string_view what)
 {
     if (!Online() || !bot || IsRealPlayer(bot) || !bot->IsInWorld())
         return;
@@ -125,15 +126,16 @@ void StarterMgr::OnWish(Player* bot, StarterRules::Kind kind)
     if (index >= StarterRules::KIND_COUNT || (kind != Kind::Wish && kind != Kind::Suggest))
         return;
 
-    Offer(bot, StarterRules::TABLE[index], {});
+    Offer(bot, StarterRules::TABLE[index], {}, nullptr, StarterRules::Scope::Whisper, what);
 }
 
-void StarterMgr::OnAnswer(Player* bot, Player* person)
+void StarterMgr::OnAnswer(Player* bot, Player* person, std::string_view reply)
 {
     if (!Online() || !bot || !person || IsRealPlayer(bot) || !bot->IsInWorld())
         return;
 
-    Offer(bot, StarterRules::TABLE[static_cast<std::size_t>(Kind::Answer)], {}, person);
+    Offer(bot, StarterRules::TABLE[static_cast<std::size_t>(Kind::Answer)], {}, person, StarterRules::Scope::Whisper,
+          reply);
 }
 
 void StarterMgr::OnAsk(Player* bot, Player* person, bool yell)
@@ -146,7 +148,7 @@ void StarterMgr::OnAsk(Player* bot, Player* person, bool yell)
 }
 
 void StarterMgr::Offer(Player* bot, StarterRules::Row const& rowRef, StarterRules::Facts const& facts, Player* to,
-                       StarterRules::Scope toScope)
+                       StarterRules::Scope toScope, std::string_view detail)
 {
     StarterRules::Row const* row = &rowRef;
     std::vector<ObjectGuid> listeners;
@@ -202,7 +204,16 @@ void StarterMgr::Offer(Player* bot, StarterRules::Row const& rowRef, StarterRule
             _book.Note(botId, seen, row->StarterKind, now);
             // The listener may have logged out since the copy: its queue then waits for nobody
             if (std::find(_listeners.begin(), _listeners.end(), heard) != _listeners.end())
-                _queues[heard.GetCounter()].Push({botId, row->StarterKind, verdict.Salience, seen.Where, now});
+            {
+                StarterRules::Entry entry;
+                entry.Bot = botId;
+                entry.StarterKind = row->StarterKind;
+                entry.Salience = verdict.Salience;
+                entry.Where = seen.Where;
+                entry.AtMs = now;
+                entry.Detail = std::string(detail.substr(0, StarterRules::DETAIL_MAX));
+                _inbox.Push(heard.GetCounter(), std::move(entry));
+            }
         }
     }
 
@@ -215,12 +226,15 @@ void StarterMgr::Offer(Player* bot, StarterRules::Row const& rowRef, StarterRule
                        static_cast<int64>(row->StarterKind));
 }
 
-std::vector<StarterRules::Entry> StarterMgr::Queued(ObjectGuid listener) const
+std::vector<StarterRules::Entry> StarterMgr::Queued(ObjectGuid listener) const { return Since(listener, 0); }
+
+std::vector<StarterRules::Entry> StarterMgr::Since(ObjectGuid listener, uint64 afterSeq) const
+{
+    return _inbox.Since(listener.GetCounter(), afterSeq);
+}
+
+std::vector<ObjectGuid> StarterMgr::Listeners() const
 {
     std::lock_guard<std::mutex> guard(_lock);
-    auto const found = _queues.find(listener.GetCounter());
-    if (found == _queues.end())
-        return {};
-
-    return {found->second.Entries().begin(), found->second.Entries().end()};
+    return _listeners;
 }

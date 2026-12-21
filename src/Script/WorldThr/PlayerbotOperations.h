@@ -351,8 +351,8 @@ private:
 class PersonInviteAnswerOperation : public PlayerbotOperation
 {
 public:
-    PersonInviteAnswerOperation(ObjectGuid botGuid, ObjectGuid inviter, bool take, bool grouped)
-        : _botGuid(botGuid), _inviter(inviter), _take(take), _grouped(grouped)
+    PersonInviteAnswerOperation(ObjectGuid botGuid, ObjectGuid inviter, bool take, bool grouped, std::string_view reply)
+        : _botGuid(botGuid), _inviter(inviter), _take(take), _grouped(grouped), _reply(reply)
     {
     }
 
@@ -360,7 +360,7 @@ public:
     {
         Player* bot = ObjectAccessor::FindPlayer(_botGuid);
         PlayerbotAI* botAI = bot ? PlayerbotsMgr::instance().GetPlayerbotAI(bot) : nullptr;
-        return botAI && AcceptInvitationAction::AnswerPerson(botAI, _inviter, _take, _grouped);
+        return botAI && AcceptInvitationAction::AnswerPerson(botAI, _inviter, _take, _grouped, _reply);
     }
 
     ObjectGuid GetBotGuid() const override { return _botGuid; }
@@ -376,6 +376,7 @@ private:
     ObjectGuid _inviter;
     bool _take;
     bool _grouped;
+    std::string _reply;  // Groups-2 GR21: the reply word (the starter's detail)
 };
 
 // True when the leader leads a group of exactly requiredSize members, all connected and all members of the arena team:

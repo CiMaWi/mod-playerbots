@@ -35,8 +35,10 @@ public:
     bool NoteGroupedInvite(std::string const& inviterName);
     // Groups-2 GR18, the world thread: the planner's answer to the person's invitation (PersonInviteAnswerOperation).
     // A take accepts it; a grouped bot leaves its group of bots first (GroupLeave offer) and the person's invite is
-    // made again. A decline declines a pending invite. Either is said to the person (StarterMgr::OnAnswer, whisper)
-    static bool AnswerPerson(PlayerbotAI* botAI, ObjectGuid inviter, bool take, bool grouped);
+    // made again. A decline declines a pending invite. Either is said to the person (StarterMgr::OnAnswer, whisper;
+    // reply: the reply word of the `decision company invite` row, the starter's detail)
+    static bool AnswerPerson(PlayerbotAI* botAI, ObjectGuid inviter, bool take, bool grouped,
+                             std::string_view reply = {});
 
 private:
     // A person's invitation of this random bot, held for its plan (PersonInvites), which is asked at once

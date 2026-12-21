@@ -508,7 +508,8 @@ void AnswerPersonInvite(Player* bot, PersonInvites::Note const& note, Goals::Ran
                        {{"worth", priced.worth}, {"bar", priced.bar}, {"score", static_cast<float>(note.score)}},
                        note.inviter.GetCounter());
     PlayerbotWorldThreadProcessor::instance().QueueOperation(std::make_unique<PersonInviteAnswerOperation>(
-        bot->GetGUID(), note.inviter, priced.reply == CompanyRules::Reply::Take, note.grouped));
+        bot->GetGUID(), note.inviter, priced.reply == CompanyRules::Reply::Take, note.grouped,
+        CompanyRules::ReplyWord(priced.reply)));
 }
 
 // How long a planner goal's key stays blocked (GoalApply::BlockKey, questing WQ6b)
@@ -3199,7 +3200,8 @@ bool CompanyWishStep(PlayerbotAI* botAI, Player* bot, Group* group, bool& asks)
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Company, "wish", kind, wish.urgency,
                            {{CompanyRules::WishClassWord(cls), 0.0f}, {reason, 0.0f}}, id);
         StarterMgr::Instance().OnWish(
-            bot, cls == CompanyRules::WishClass::GroupChoice ? StarterRules::Kind::Suggest : StarterRules::Kind::Wish);
+            bot, cls == CompanyRules::WishClass::GroupChoice ? StarterRules::Kind::Suggest : StarterRules::Kind::Wish,
+            kind);
     }
     if (step.before != wish.state)
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Company, "wish_state",

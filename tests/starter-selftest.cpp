@@ -242,7 +242,7 @@ void CooldownChecks()
 
     Queue queue;
     for (uint32_t bot = 1; bot <= 20; ++bot)
-        queue.Push({bot, Kind::Quest, 35, Scope::Say, T0 + bot});
+        queue.Push({bot, Kind::Quest, 35, Scope::Say, T0 + bot, 0, {}});
     Check(queue.Entries().size() == QUEUE_CAP && queue.Entries().front().Bot == 20 - QUEUE_CAP + 1 &&
               queue.Entries().back().Bot == 20,
           "queue: at most QUEUE_CAP entries, the oldest pushed out");

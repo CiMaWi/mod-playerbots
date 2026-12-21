@@ -12,6 +12,7 @@
 #include <deque>
 #include <initializer_list>
 #include <iterator>
+#include <string>
 #include <string_view>
 #include <unordered_map>
 
@@ -87,6 +88,8 @@ constexpr uint8_t PRAISE_SALIENCE = 40;
 constexpr uint8_t WISH_SALIENCE = 50;
 // Offered starters a listener keeps for the chat module to read (LC28b); the oldest goes first
 constexpr std::size_t QUEUE_CAP = 8;
+// The longest detail word an entry carries (groups-2 GR21: a reply word, a wish's kind)
+constexpr std::size_t DETAIL_MAX = 32;
 // The book forgets entries older than every cooldown once it holds this many
 constexpr std::size_t BOOK_PRUNE_AT = 4096;
 
@@ -298,6 +301,11 @@ struct Entry
     uint8_t Salience = 0;
     Scope Where = Scope::Say;
     uint64_t AtMs = 0;
+    // Groups-2 GR21: the inbox's number of the entry (StarterInbox.h; never reused), the module's high-water mark
+    uint64_t Seq = 0;
+    // Groups-2 GR21: one word of what the bot says it about (answer: the reply word of `decision company invite`;
+    // wish and suggest: the wish's kind), at most DETAIL_MAX bytes; empty for the other kinds
+    std::string Detail;
 };
 
 // The starters offered to one listener, at most QUEUE_CAP; a new one past the cap pushes the oldest out
