@@ -2368,6 +2368,19 @@ void DemandStockNeeds()
     Check(line && line->outcome == ShopOutcome::Buy && line->item == ITEM_INSTANT_2 && line->units == 10 &&
               CopperWithinFunded(at),
           "at the poison vendor: the main hand's item, its hand's 10 units, within the share");
+    // EC44: the food a cook's path cooks counts as held in demand's branch too
+    NeedRates cooking = wants;
+    cooking.pathFood = 20;
+    NeedList const cooked = ComputeNeeds(bot, index, cooking);
+    Check(!Find(cooked, NeedOrder::FoodWater, UpkeepStock::Food),
+          "demand's food want of 20 and a path that cooks 20: no food need");
+    cooking.pathFood = 8;
+    NeedList const partly = ComputeNeeds(bot, index, cooking);
+    Need const* rest = Find(partly, NeedOrder::FoodWater, UpkeepStock::Food);
+    Check(rest && rest->units == 12, "a path that cooks 8 of demand's 20: the other 12 are the need");
+    cooking.pathFood = 0;
+    Check(Find(ComputeNeeds(bot, index, cooking), NeedOrder::FoodWater, UpkeepStock::Food),
+          "control: with no path food demand's want is still a need");
     NeedRates unanswered = plain;
     unanswered.stockWants[static_cast<std::size_t>(UpkeepStock::Food)].items = {ITEM_GOOD_BREAD};
     NeedList const same = ComputeNeeds(bot, index, unanswered);

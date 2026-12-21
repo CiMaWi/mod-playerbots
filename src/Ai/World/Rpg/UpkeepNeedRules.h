@@ -872,19 +872,22 @@ inline std::uint32_t UnitsOf(Need const& need, std::uint32_t item)
 // Food, water or poison from demand's want (WU37a, WU.27): the item the first of demand's a vendor offer fits; the
 // order, the due share, the reserve and the funding are AddStockNeed's (a bot must eat, so not paid last as use items)
 inline void AddDemandStockNeed(NeedList& list, UpkeepIndex const& index, Snapshot const& snapshot,
-                               StockWant const& want, UpkeepStock kind)
+                               NeedRates const& rates, StockWant const& want, UpkeepStock kind)
 {
-    VendorOffer const* offer =
-        want.units && want.held < want.target ? NamedOfferOf(index, snapshot, kind, want.items) : nullptr;
+    // A cook's food from its own meat and fish counts as held here as in AddStockNeed (EC44)
+    std::uint32_t const cooked = kind == UpkeepStock::Food ? rates.pathFood : 0;
+    std::uint32_t const held = want.held + cooked;
+    std::uint32_t const units = held >= want.target ? 0 : std::min(want.units, want.target - held);
+    VendorOffer const* offer = units ? NamedOfferOf(index, snapshot, kind, want.items) : nullptr;
     if (!offer)
         return;  // nothing demand would use is sold to the bot: no need it could meet
     Need need;
     need.order = OrderOf(kind);
     need.kind = KindOf(kind);
     need.stock = kind;
-    need.units = want.units;
+    need.units = units;
     need.copper = offer->PriceFor(need.units);
-    need.due = StockLevel(want.held, want.target, false) >= NeedLevel::Wanted;
+    need.due = StockLevel(held, want.target, false) >= NeedLevel::Wanted;
     need.item = offer->item;
     need.vendor = offer->vendorEntry;
     need.target = want.target;
@@ -2256,7 +2259,7 @@ inline NeedList ComputeNeeds(Snapshot const& snapshot, UpkeepIndex const& index,
     for (UpkeepStock const kind : {UpkeepStock::Ammo, UpkeepStock::Food, UpkeepStock::Water, UpkeepStock::PetFood,
                                    UpkeepStock::Reagent, UpkeepStock::Poison})
         if (StockWant const& want = rates.stockWants[static_cast<std::size_t>(kind)]; want.answered)
-            AddDemandStockNeed(list, index, snapshot, want, kind);
+            AddDemandStockNeed(list, index, snapshot, rates, want, kind);
         else
             AddStockNeed(list, index, snapshot, rates, kind);
     for (Need const& need : list.needs)
