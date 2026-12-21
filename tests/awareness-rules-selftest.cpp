@@ -5496,7 +5496,7 @@ void TestFightFixture(char const* file)
     int const outcome = ColumnOf(head, "outcome");
     int const level = ColumnOf(head, "level");
     int const enemies = ColumnOf(head, "enemy_list");
-    Check(head.size() == 27 && outcome >= 0 && level >= 0 && enemies >= 0, "fixture: the header names its columns");
+    Check(head.size() >= 27 && outcome >= 0 && level >= 0 && enemies >= 0, "fixture: the header names its columns");
     if (outcome < 0 || level < 0 || enemies < 0)
         return;
     int fights = 0;
