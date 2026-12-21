@@ -98,7 +98,11 @@ enum class Fault : std::uint8_t
     OtherFirst,        // 20: lets the other professions keep units before the chosen stretch claims its own (WPC31)
     BoundOff,          // 21: lets the other professions keep every unit their stretches use, past the bound (WPC31)
     UnpricedFirstLot,  // 22: a climb sells a product no vendor pays for and nobody lists for nothing (before WPC35b)
-    AsksBlind  // 23: crafts for sale blind to the asks buyers left unbought: what nobody asks for (before economy EC19)
+    AsksBlind,         // 23: crafts for sale blind to the asks buyers left unbought: what nobody asks for (before
+                       // economy EC19)
+    PerkAnyWorth,      // 24: a perk is claimed whatever its reagents cost (item use WI22e)
+    PerkUnclaimed,     // 25: a perk short of reagents leaves its held ones to the skill crafts (WI22e)
+    PerkUnwanted       // 26: a perk's lacking reagents are no wants (before WI22e: a spell use claimed nothing)
 };
 
 inline char const* FaultWord(Fault fault)
@@ -151,6 +155,12 @@ inline char const* FaultWord(Fault fault)
             return "unpriced_first_lot";
         case Fault::AsksBlind:
             return "asks_blind";
+        case Fault::PerkAnyWorth:
+            return "perk_any_worth";
+        case Fault::PerkUnclaimed:
+            return "perk_unclaimed";
+        case Fault::PerkUnwanted:
+            return "perk_unwanted";
         default:
             return "none";
     }
@@ -505,6 +515,9 @@ struct Claims
         std::uint32_t units{0};
     };
     std::map<std::uint32_t, Kept> keptForOthers;
+    // item use WI22e (WI.16): the reagents a perk's cast lacks beyond what the bags hold once the uses have claimed
+    // theirs; the path wants them like its next materials (Wants)
+    std::map<std::uint32_t, std::uint32_t> useWanted;
 };
 
 // Where the weigher's netting records the path's materials (WR12): the map, the stretch's skill and the skill they are
@@ -1079,6 +1092,28 @@ public:
                 material.otherCopperEach = otherUnit.Blocked() ? 0 : CopperOf(otherUnit.value);
             }
         }
+        // item use WI22e: a perk's reagents the bags lack, expanded like the stretch's into what the bot gets; they
+        // join the next town run's buys and open no trip of their own
+        if (!claims.useWanted.empty() && _world.fault != Fault::PerkUnwanted)
+        {
+            Materials::Bot const bot = MaterialBot(0, 0);
+            Materials::Pricer const pricer(_world.index, bot);
+            std::map<std::uint32_t, std::uint32_t> left = claims.afterUses;
+            std::map<std::uint32_t, std::uint64_t> wanted;
+            for (auto const& [item, units] : claims.useWanted)
+                Net(pricer, item, units, Materials::MAX_DEPTH, {}, left, wanted);
+            for (auto const& [item, count] : wanted)
+            {
+                std::uint32_t const units = static_cast<std::uint32_t>(std::min<std::uint64_t>(count, UINT32_MAX));
+                auto const same = std::find_if(wants.begin(), wants.end(),
+                                               [item = item](Want const& want) { return want.item == item; });
+                if (same == wants.end())
+                    wants.push_back({item, units, pricer.UnitCost(item).value});
+                else
+                    same->count = static_cast<std::uint32_t>(
+                        std::min<std::uint64_t>(static_cast<std::uint64_t>(same->count) + units, UINT32_MAX));
+            }
+        }
         if (materials)
             for (auto const& [item, material] : used)
                 materials->push_back(material);
@@ -1382,10 +1417,53 @@ public:
                 if (want.food)
                     claims.foodUnits += units;
             }
+            // item use WI22e (WI.16): a perk the bot knows is an upgrade of its own craft, cast once on its own gear
+            // outside the skill path when its worth beats its reagents at their cheapest source; the held reagents
+            // are its claims, and the units the bags lack are wanted (useWanted), so no cast is queued for them
+            std::optional<Materials::Bot> perkBot;
+            std::optional<Materials::Pricer> perkPricer;
             for (UseWant const& want : _uses)
-                if (want.item && !_held.count(want.item) && forUse(want.item, 1))
-                    claims.useWorth +=
-                        static_cast<double>(want.worthCopperEach) * _rates.exchange * UseWeight(want.level, _bot.level);
+            {
+                double const worth =
+                    static_cast<double>(want.worthCopperEach) * _rates.exchange * UseWeight(want.level, _bot.level);
+                if (want.item)
+                {
+                    if (!_held.count(want.item) && forUse(want.item, 1))
+                        claims.useWorth += worth;
+                    continue;
+                }
+                Recipes::Recipe const* recipe = want.spell ? KnownRecipe(want.spell) : nullptr;
+                if (!recipe || !(worth > 0.0))
+                    continue;
+                if (!perkPricer)
+                {
+                    perkBot.emplace(MaterialBot(0, 0));
+                    perkPricer.emplace(_world.index, *perkBot);
+                }
+                double cost = 0.0;
+                for (Recipes::ItemCount const& reagent : recipe->reagents)
+                {
+                    Materials::Cost const unit = perkPricer->UnitCost(reagent.item);
+                    cost += unit.Blocked() ? 0.0 : unit.value * reagent.count;
+                }
+                if (worth <= cost && _world.fault != Fault::PerkAnyWorth)
+                    continue;
+                std::size_t const before = claims.queue.size();
+                cast(*recipe, 1, false);
+                if (claims.queue.size() != before && claims.queue.back().spell == recipe->spell)
+                {
+                    claims.useWorth += worth;
+                    continue;
+                }
+                for (Recipes::ItemCount const& reagent : recipe->reagents)
+                {
+                    std::uint32_t const held = std::min(have(reagent.item), reagent.count);
+                    if (_world.fault != Fault::PerkUnclaimed)
+                        takeItem(reagent.item, held);
+                    if (reagent.count > held)
+                        claims.useWanted[reagent.item] += reagent.count - held;
+                }
+            }
         };
         auto const skill = [&]()
         {
@@ -1841,6 +1919,12 @@ private:
                 best = &recipe;
         }
         return best;
+    }
+
+    // The known recipe a spell casts on the bot's own gear (a perk, item use WI22e; never a scroll's key)
+    [[nodiscard]] Recipes::Recipe const* KnownRecipe(std::uint32_t spell) const
+    {
+        return _known.count(spell) && !Recipes::IsScrollKey(spell) ? _world.index.RecipeOf(spell) : nullptr;
     }
 
     // What the bot's uses make a recipe's product worth, value units at the neutral exchange

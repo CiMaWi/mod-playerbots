@@ -301,6 +301,8 @@ void WriteCraftRow(PlayerbotAI* botAI, Player* bot, CraftVisitData const& visit,
                           : indexLacks()              ? Reason::NoRecipe
                                                       : Reason::Locked;
     bool const lacked = !visit.made && end == VisitEnd::NoMaterials;
+    // item use WI22e (WI.16): an enchant the path queued for the bot's own gear outside the skill path, a perk
+    bool const perk = enchant && path && SkillPath::ForOwnUse(*path, visit.spell);
     std::shared_ptr<Recipes::RecipeIndex const> const index = Planner::CurrentRecipeIndex();
     // Economy EC15b: the town run's craft (TownRun) names its origin with the units it used beyond what the bot held
     // at the plan: bought in the visit
@@ -346,9 +348,11 @@ void WriteCraftRow(PlayerbotAI* botAI, Player* bot, CraftVisitData const& visit,
                                               {"made", static_cast<float>(visit.made)},
                                               {category ? "category"
                                                : lacked ? "missing"
+                                               : perk   ? "perk"
                                                         : "source",
                                                static_cast<float>(category ? missing.category
                                                                   : lacked ? missing.item
+                                                                  : perk   ? 1u
                                                                            : visit.source)}};
     if (enchant)
         alternatives.Add({"enchant", static_cast<float>(enchant)});

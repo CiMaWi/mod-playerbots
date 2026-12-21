@@ -234,6 +234,16 @@ inline double QueueWorth(Path const& path)
     return uses + taken.netWorth * std::min(1.0, queued / planned);
 }
 
+// The queue's craft of a recipe's spell is a cast for the bot's own use outside the skill path (item use WI22e: a
+// perk on its own gear, the craft row's `perk`): not for skill, sale or another profession's keep
+inline bool ForOwnUse(Path const& path, std::uint32_t spell)
+{
+    for (Craft const& craft : path.queue)
+        if (craft.spell == spell && !craft.source)
+            return !craft.forSkill && !craft.forSale && !craft.other;
+    return false;
+}
+
 // The queue's craft of a recipe's spell is a craft for sale (WA7b: the craft row's reason); a sale craft's spell is
 // never queued for another claim too
 inline bool ForSale(Path const& path, std::uint32_t spell)

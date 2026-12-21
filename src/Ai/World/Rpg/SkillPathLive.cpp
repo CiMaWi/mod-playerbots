@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -21,6 +22,7 @@
 #include "BotProfessionMgr.h"
 #include "Chat.h"
 #include "DBCStores.h"
+#include "EnchantPieces.h"
 #include "GameTime.h"
 #include "GatherLive.h"
 #include "GoalInterface.h"
@@ -281,6 +283,33 @@ struct UpgradeCandidate
     std::uint32_t item{0};
 };
 
+// Item use WI22e (WI.16, PLAN 3.18.5): each worn piece's best perk the bot knows, by the scroll chain's worth (the
+// gain over the present enchant times the hours the piece is worn, ScrollReader::TargetOf; an added socket's by the
+// best gem's gain), as a use of its own craft; none where the piece holds an enchant as good, so a perk cast drops
+// its want. The perks are the known enchant recipes, a few per enchanter: one read of the worn gear each. A bot under
+// the test constraint `nouse` upgrades nothing of its own, so it wants no perk either (a seller's one scroll's
+// reagents stay for the sale, wpc-scroll)
+void PerkUsesOf(PlayerbotAI* botAI, std::vector<std::uint32_t> const& perks, std::vector<SkillPath::UseWant>& uses)
+{
+    if (perks.empty() || !TestConstraints::UsesItemsOnItsOwn(botAI->testConstraints))
+        return;
+    EnchantPieces::ScrollReader const reader(botAI);
+    std::uint32_t const level = botAI->GetBot()->GetLevel();
+    std::map<ObjectGuid::LowType, SkillPath::UseWant> best;  // by the piece's guid: the order of the uses is fixed
+    for (std::uint32_t const spell : perks)
+    {
+        EnchantPieces::ScrollReader::Target const target = reader.TargetOf(spell);
+        if (!target.piece || !target.worth)
+            continue;
+        SkillPath::UseWant const want{0, spell, static_cast<float>(target.worth), level};
+        auto const [at, fresh] = best.try_emplace(target.piece->GetGUID().GetCounter(), want);
+        if (!fresh && want.worthCopperEach > at->second.worthCopperEach)
+            at->second = want;
+    }
+    for (auto const& [piece, want] : best)
+        uses.push_back(want);
+}
+
 std::vector<SkillPath::UseWant> UpgradeUsesOf(PlayerbotAI* botAI)
 {
     std::vector<SkillPath::UseWant> uses;
@@ -293,8 +322,16 @@ std::vector<SkillPath::UseWant> UpgradeUsesOf(PlayerbotAI* botAI)
     Player* bot = botAI->GetBot();
     std::uint32_t const level = bot->GetLevel();
     std::vector<UpgradeCandidate> candidates;
+    std::vector<std::uint32_t> perks;
     for (Recipes::Recipe const& recipe : index->Recipes())
     {
+        // item use WI22e (WI.16): an enchant the bot knows, cast on its own gear (a scroll's key makes an item)
+        if (recipe.effect == Recipes::Effect::Enchant)
+        {
+            if (!Recipes::IsScrollKey(recipe.spell) && !recipe.product && bot->HasSpell(recipe.spell))
+                perks.push_back(recipe.spell);
+            continue;
+        }
         if (recipe.effect != Recipes::Effect::Make || !recipe.product)
             continue;
         std::uint32_t const skill = bot->GetSkillValue(recipe.skill);
@@ -329,6 +366,7 @@ std::vector<SkillPath::UseWant> UpgradeUsesOf(PlayerbotAI* botAI)
                         static_cast<float>(ItemUsageValue::ItemWorth(proto, ITEM_USAGE_USE, 1, sellMultiplier)),
                         proto->RequiredLevel});
     }
+    PerkUsesOf(botAI, perks, uses);
     return uses;
 }
 
