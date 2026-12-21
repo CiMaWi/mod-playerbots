@@ -716,7 +716,7 @@ void RunOrder(Gen& gen, Gen& way, Gen& worth, World const& w, Invariants& inv, s
                 handedNow = handedIn.insert(quest).second || handedNow;
         std::uint32_t const handed = X::NoteHandIns(run, now, rewarded);
         if (handed)  // the caller counts the log again
-            run.lastCount = X::Stamp(now);
+            X::NoteCounted(run, now);
         if (handedNow)
             lastFound = k;
         // on the way the bot stands on the line from its start, short of the place
@@ -949,7 +949,7 @@ void RunOrder(Gen& gen, Gen& way, Gen& worth, World const& w, Invariants& inv, s
                 std::uint32_t const added = X::Note(run.marks, need.quest, ++progress[need.quest]);
                 ++gained[need.quest];
                 (run.arrivedAt ? run.placeCredits : run.wayCredits) += added;
-                run.lastCount = X::Stamp(now);  // a credit counts the log again
+                X::NoteCounted(run, now);  // a credit counts the log again
             }
         }
         if (gen.Chance(0.01f) && !progress.empty())  // a quest left the log (abandoned): its progress falls
@@ -2013,7 +2013,7 @@ Walked WalkOrder(QuestOrderRun& run, float x, float y, std::vector<X::Candidate>
                 --need.left;
                 std::uint32_t const added = X::Note(run.marks, need.quest, ++walked.progress[need.quest]);
                 (run.arrivedAt ? run.placeCredits : run.wayCredits) += added;
-                run.lastCount = X::Stamp(now);
+                X::NoteCounted(run, now);
             }
             candidates.erase(candidates.begin() + static_cast<std::ptrdiff_t>(*held));
             held.reset();

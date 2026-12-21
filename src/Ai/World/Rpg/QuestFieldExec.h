@@ -120,6 +120,14 @@ inline void NoteCloser(QuestOrderRun& run, float yards, std::uint32_t now)
     run.pausedAtCloser = run.pausedMs;
 }
 
+// A count of the bot's quest log (CountOrder): its moment and the bound's pause then are one fact (AU3d: the walk since
+// the last count leaves out the rests paused before it)
+inline void NoteCounted(QuestOrderRun& run, std::uint32_t now)
+{
+    run.lastCount = Stamp(now);
+    run.pausedAtCount = run.pausedMs;
+}
+
 // AU3d (AU.12): a sit within this long of a fight is its rest
 constexpr std::uint32_t REST_GRACE_MS = 10 * 1000;
 // and a rest pauses the bound for this long after the fight at most: every order ends

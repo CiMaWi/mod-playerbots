@@ -249,8 +249,7 @@ void CountOrder(Player* bot, Planner::QuestOrderRun& run, std::vector<Planner::Q
     AddHelps(bot, run);  // groups-guilds WS13b: after the takes, with their seeks
     // questing WQ33: a need's refused stand points stay counted until it gains a credit
     Planner::QuestFieldExec::CarryRefusals(before, run.open);
-    run.lastCount = Planner::QuestFieldExec::Stamp(getMSTime());
-    run.pausedAtCount = run.pausedMs;
+    Planner::QuestFieldExec::NoteCounted(run, getMSTime());
 }
 
 // questing WQ18b part 3: the spots of an order's expected hand-ins and takes on the bot's map: the enders and givers

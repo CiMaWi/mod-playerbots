@@ -719,6 +719,9 @@ void Stage::Update()
         // ghost run; the next tick comes before a human can release), the stage's phase kept
         if (StageFile::TickEnd(!died, false) == StageFile::End::Died)
         {
+            // The frame at death, taken here before the try is written: the death hook's frame did not reach a
+            // staged kill's file (AU42's run), and the revival below comes before a later one could
+            Scene::SamplePlayer(player, true);
             CloseTry(staging, player, StageFile::End::Died);
             if (!player->IsAlive())
             {
