@@ -59,4 +59,43 @@ public:
     bool IsActive() override;
 };
 
+// WI21c: a grouped member out of a fight with a group object (ItemUse::GroupObjectKindOf: a feast, a soulwell, a
+// refreshment table, a ritual) within GROUP_OBJECT_WALK_YARDS. Gate O(1): the group, the fight and life first; then the
+// cached "nearest game objects" (made at most once a second), every 2 s. The gain test is the action's
+class GroupObjectTrigger : public Trigger
+{
+public:
+    GroupObjectTrigger(PlayerbotAI* botAI) : Trigger(botAI, "item object", 2) {}
+
+    bool IsActive() override;
+};
+
+// WI21d: a grouped member out of a fight at the group's rest hold or set-out wait (ItemUse::AtGroupHold, noted by the
+// groups' code: O(1)) that can place the kind (a feast in its bags; the ritual's spell and reagent), every 2 s. The
+// place rule is the action's
+class GroupPlaceTrigger : public Trigger
+{
+public:
+    GroupPlaceTrigger(PlayerbotAI* botAI, std::string const& name, ItemUse::GroupObjectKind kind)
+        : Trigger(botAI, name, 2), kind(kind)
+    {
+    }
+
+    bool IsActive() override;
+
+private:
+    ItemUse::GroupObjectKind kind;
+};
+
+// WI21e: a member out of a fight with a repair bot near (ItemUse::RepairBotNear: its own or a mate's, within
+// GROUP_OBJECT_WALK_YARDS) whose gear wants a repair, every 2 s. Gate O(1) first (the fight, life, the cached "nearest
+// npcs"); the wear (O(19)) only beside a repair bot. Grouped or not: a summoner alone repairs at its own
+class RepairAtSummonedTrigger : public Trigger
+{
+public:
+    RepairAtSummonedTrigger(PlayerbotAI* botAI) : Trigger(botAI, "repair at summoned", 2) {}
+
+    bool IsActive() override;
+};
+
 #endif

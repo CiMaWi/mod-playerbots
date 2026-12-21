@@ -23,6 +23,7 @@
 #include "FoodActions.h"
 #include "GameObject.h"
 #include "Item.h"
+#include "ItemPackets.h"
 #include "ItemUsableRules.h"
 #include "ItemUseConfig.h"
 #include "ItemUseIndex.h"
@@ -686,7 +687,23 @@ UseResult Use(Player* bot, Request const& request)
     ObjectGuid const itemGuid = found.item->GetGUID();
     Signs const before = SignsOf(bot, found, itemGuid);
     WorldPacket packet = BuildPacket(found.item, spellId, record, found, request.target);
+    // WI26: the handler's own failure answer, kept for the refused:handler line below
+    PlayerbotAI* botAI = PlayerbotsMgr::instance().GetPlayerbotAI(bot);
+    if (botAI && !botAI->botItems)
+        botAI->botItems = std::make_unique<BotItems>();
+    BotItems* answer = botAI ? botAI->botItems.get() : nullptr;
+    if (answer)
+    {
+        answer->handlerArmed = true;
+        answer->handlerOpcode = 0;
+        answer->handlerSpell = 0;
+        answer->handlerResult = 0;
+    }
+    std::size_t const queuedBefore = bot->SpellQueue.size();
+    bool const movingBefore = bot->isMoving();
     bot->GetSession()->HandleUseItemOpcode(packet);
+    if (answer)
+        answer->handlerArmed = false;
     found.item = nullptr;  // a consumed item is gone now
     found.itemTarget = nullptr;
 
@@ -704,13 +721,22 @@ UseResult Use(Player* bot, Request const& request)
                  after.potion);
     if (!cast)
     {
+        // WI26: what the handler answered (opcode 0: nothing sent), and the state it read
+        LOG_INFO("playerbots",
+                 "ITEM handler: {} {} spell {} caller {} answer {} spell {} result {} queued={} moving={}->{} "
+                 "fight={} mounted={} form={} mover={} target={}",
+                 bot->GetName(), request.item.entry, spellId, CallerWord(request.caller),
+                 answer ? answer->handlerOpcode : 0, answer ? answer->handlerSpell : 0,
+                 answer ? answer->handlerResult : 0, bot->SpellQueue.size() > queuedBefore, movingBefore,
+                 bot->isMoving(), bot->IsInCombat(), bot->IsMounted(),
+                 static_cast<std::uint32_t>(bot->GetShapeshiftForm()), bot->m_mover == bot,
+                 static_cast<std::uint32_t>(request.target.kind));
         result.cause = Cause::Handler;
         WriteRow(bot, request.caller, RefusalWord(Cause::Handler, 0), request.item.entry, spellId, kind);
         return result;
     }
 
     // a cast time or a channel that runs: followed to its end (Update), the row comes then
-    PlayerbotAI* botAI = PlayerbotsMgr::instance().GetPlayerbotAI(bot);
     if ((record.castMs || record.channeled) && runs && botAI)
     {
         if (!botAI->botItems)
@@ -751,6 +777,125 @@ bool Allowed(Player* bot, Caller caller)
         return true;
     PlayerbotAI* botAI = PlayerbotsMgr::instance().GetPlayerbotAI(bot);
     return !botAI || TestConstraints::UsesItemsOnItsOwn(botAI->testConstraints);
+}
+
+Cause CheckSocket(Player* bot, SocketRequest const& request)
+{
+    if (!bot)
+        return Cause::NoTarget;
+    if (!bot->IsAlive())
+        return Cause::Dead;
+    if (Pending(bot))
+        return Cause::Busy;
+    Item* piece = bot->GetItemByGuid(ObjectGuid(request.pieceGuid));
+    ItemTemplate const* proto = piece ? piece->GetTemplate() : nullptr;
+    if (!proto)
+        return Cause::NoItem;
+
+    // the buckle's place: the first colourless template socket, with the prismatic enchant on
+    std::uint8_t firstPrismatic = 0;
+    while (firstPrismatic < MAX_GEM_SOCKETS && proto->Socket[firstPrismatic].Color)
+        ++firstPrismatic;
+    bool named = false;
+    for (std::uint8_t i = 0; i < MAX_GEM_SOCKETS; ++i)
+    {
+        std::uint64_t const guid = request.gemGuid[i];
+        if (!guid)
+            continue;
+        named = true;
+        for (std::uint8_t j = i + 1; j < MAX_GEM_SOCKETS; ++j)
+            if (request.gemGuid[j] == guid)
+                return Cause::BadTarget;
+        Item* gem = bot->GetItemByGuid(ObjectGuid(guid));
+        if (!gem)
+            return Cause::NoItem;
+        GemPropertiesEntry const* properties = sGemPropertiesStore.LookupEntry(gem->GetTemplate()->GemProperties);
+        if (!properties)
+            return Cause::BadTarget;
+        std::uint32_t const colour = proto->Socket[i].Color;
+        if (!colour && (!piece->GetEnchantmentId(PRISMATIC_ENCHANTMENT_SLOT) || i != firstPrismatic))
+            return Cause::BadTarget;
+        if ((colour == SOCKET_COLOR_META) != (properties->color == SOCKET_COLOR_META))
+            return Cause::BadTarget;
+    }
+    return named ? Cause::None : Cause::NoItem;
+}
+
+UseResult Socket(Player* bot, SocketRequest const& request)
+{
+    UseResult result;
+    if (!bot || !Allowed(bot, request.caller))
+        return result;
+
+    // the gems' entries and enchants, read before the send: the handler destroys the gem items
+    std::array<std::uint32_t, MAX_GEM_SOCKETS> entries{};
+    std::array<std::uint32_t, MAX_GEM_SOCKETS> enchants{};
+    std::uint32_t first = 0;
+    for (std::uint8_t i = 0; i < MAX_GEM_SOCKETS; ++i)
+    {
+        Item const* gem = request.gemGuid[i] ? bot->GetItemByGuid(ObjectGuid(request.gemGuid[i])) : nullptr;
+        if (!gem)
+            continue;
+        entries[i] = gem->GetEntry();
+        if (GemPropertiesEntry const* properties = sGemPropertiesStore.LookupEntry(gem->GetTemplate()->GemProperties))
+            enchants[i] = properties->spellitemenchantement;
+        if (!first)
+            first = entries[i];
+    }
+    Cause const cause = CheckSocket(bot, request);
+    if (cause != Cause::None)
+    {
+        result.cause = cause;
+        WriteRow(bot, request.caller, RefusalWord(cause, 0), first, 0, 0);
+        return result;
+    }
+
+    std::vector<std::uint8_t> const bytes = SocketPacketBytes(request.pieceGuid, request.gemGuid);
+    WorldPacket packet(CMSG_SOCKET_GEMS, bytes.size());
+    packet.append(bytes.data(), bytes.size());
+    WorldPackets::Item::SocketGems socket(std::move(packet));
+    socket.Read();
+    // WI26: the handler's own failure answer (a unique-equipped breach), kept for the refused:handler line below
+    PlayerbotAI* botAI = PlayerbotsMgr::instance().GetPlayerbotAI(bot);
+    if (botAI && !botAI->botItems)
+        botAI->botItems = std::make_unique<BotItems>();
+    BotItems* answer = botAI ? botAI->botItems.get() : nullptr;
+    if (answer)
+    {
+        answer->handlerArmed = true;
+        answer->handlerOpcode = 0;
+        answer->handlerSpell = 0;
+        answer->handlerResult = 0;
+    }
+    bot->GetSession()->HandleSocketOpcode(socket);
+    if (answer)
+        answer->handlerArmed = false;
+
+    Item const* piece = bot->GetItemByGuid(ObjectGuid(request.pieceGuid));
+    std::array<std::uint32_t, MAX_GEM_SOCKETS> now{};
+    bool socketed = piece != nullptr;
+    for (std::uint8_t i = 0; i < MAX_GEM_SOCKETS; ++i)
+    {
+        now[i] = piece ? piece->GetEnchantmentId(EnchantmentSlot(SOCK_ENCHANTMENT_SLOT + i)) : 0;
+        if (enchants[i] && now[i] != enchants[i])
+            socketed = false;
+    }
+    if (!socketed)
+    {
+        // the handler returns silently on most refusals: the piece, the gems and what the sockets hold now
+        LOG_INFO("playerbots",
+                 "ITEM handler: {} socket piece {} gems {} {} {} want {} {} {} now {} {} {} caller {} answer {} "
+                 "result {}",
+                 bot->GetName(), piece ? piece->GetEntry() : 0, entries[0], entries[1], entries[2], enchants[0],
+                 enchants[1], enchants[2], now[0], now[1], now[2], CallerWord(request.caller),
+                 answer ? answer->handlerOpcode : 0, answer ? answer->handlerResult : 0);
+        result.cause = Cause::Handler;
+        WriteRow(bot, request.caller, RefusalWord(Cause::Handler, 0), first, 0, 0);
+        return result;
+    }
+    result.outcome = Outcome::Used;
+    WriteRow(bot, request.caller, "used", first, 0, 0);
+    return result;
 }
 
 bool Pending(Player* bot)
@@ -818,6 +963,23 @@ void OnSpellCastCancel(Spell const* spell, Unit* caster)
     }
 }
 
+void NoteHandlerAnswer(BotItems* items, WorldPacket const& packet)
+{
+    if (!items || !items->handlerArmed || items->handlerOpcode)
+        return;
+    if (packet.GetOpcode() == SMSG_CAST_FAILED && packet.size() > 5)
+    {
+        items->handlerOpcode = SMSG_CAST_FAILED;
+        items->handlerSpell = packet.read<uint32>(1);
+        items->handlerResult = packet.read<uint8>(5);
+    }
+    else if (packet.GetOpcode() == SMSG_INVENTORY_CHANGE_FAILURE)
+    {
+        items->handlerOpcode = SMSG_INVENTORY_CHANGE_FAILURE;
+        items->handlerResult = packet.read<uint8>(0);
+    }
+}
+
 Request OnSelf(Item* item, Caller caller)
 {
     Request request;
@@ -870,6 +1032,34 @@ Request OnObject(Item* item, GameObject* target, Caller caller)
     request.target.kind = TargetKind::Object;
     request.target.guid = target ? target->GetGUID().GetRawValue() : 0;
     return request;
+}
+
+UseResult UseObject(Player* bot, GameObject* object, Caller caller)
+{
+    UseResult end;
+    if (!bot || !object || !Allowed(bot, caller))
+        return end;
+    GameObjectTemplate const* info = object->GetGOInfo();
+    std::uint32_t const entry = object->GetEntry();
+    if (info && info->type == GAMEOBJECT_TYPE_SPELLCASTER)
+        end.spellId = info->spellcaster.spellId;
+    else if (info && info->type == GAMEOBJECT_TYPE_SUMMONING_RITUAL)
+        end.spellId = info->summoningRitual.spellId;
+    if (!object->isSpawned() || !object->IsWithinDistInMap(bot, INTERACTION_DISTANCE))
+    {
+        end.cause = Cause::Range;
+        WriteRow(bot, caller, RefusalWord(end.cause, 0), entry, end.spellId, 0);
+        return end;
+    }
+    // A mounted player clicks on foot (the battleground flag's pattern)
+    if (bot->IsMounted())
+        bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
+    WorldPacket data(CMSG_GAMEOBJ_USE, 8);
+    data << object->GetGUID();
+    bot->GetSession()->HandleGameObjectUseOpcode(data);
+    end.outcome = Outcome::Used;
+    WriteRow(bot, caller, "used", entry, end.spellId, 0);
+    return end;
 }
 
 Request Worn(Player* bot, std::uint8_t slot, Caller caller)

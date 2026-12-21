@@ -1103,8 +1103,8 @@ BuyerAtVisit BuyerAt(PlayerbotAI* botAI, uint8 houseId)
 // and its price limit is drawn for the visit; the bot bids as its kind of bidder (AH.32, AH.34,
 // AuctionRules::ChooseAtVisit, as the market simulation's buyer); a buyout or bid goes out as the core's bid packet and
 // the step awaits its answer (true); a skip writes its rows (false). One bag, one gear and one resale purchase per
-// visit, and the scroll line's one (WPC36b: a gear line of a scroll, not capped by the gear purchase); the purse is
-// read at every line, so the gold spent counts
+// visit, and the upgrade line's one (WPC36b, WI22d: a gear line of a scroll or gem, not capped by the gear purchase);
+// the purse is read at every line, so the gold spent counts
 bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uint8 houseId,
                 AuctionIndex::Snapshot const& index, BuyerAtVisit const& at, AuctionRules::BuyLine const& line)
 {
@@ -1114,7 +1114,7 @@ bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uin
         return false;
     visit.decided.push_back(key);
     bool const bag = line.owner == AuctionRules::LineOwner::Bag;
-    bool const gear = line.owner == AuctionRules::LineOwner::Gear && !EnchantPieces::IsScroll(line.item);
+    bool const gear = line.owner == AuctionRules::LineOwner::Gear && !EnchantPieces::IsUpgrade(line.item);
     bool const resale = line.owner == AuctionRules::LineOwner::Resale;
     // The strength buy trip (SG7) buys gear for every slot behind
     if ((bag && visit.bagTaken) || (gear && Strength::GearCapped(visit.gearTaken, botAI->bankMail.strengthTrip.on)) ||
@@ -1240,8 +1240,8 @@ bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uin
 // The gear lines (gear WG7, PLAN 3.3, I4), once per visit after the buy list's lines, so the spendable gold and the
 // worn gear are current. Without a line, one no_offer row per slot the bot would fill (empty or lagging; EC32): demand
 // without supply, for the market's readers (item 0, the slot as the value). On the strength buy trip (SG7, PLAN 3.4)
-// only the lines of slots behind stay, the one that lags most first. Then the scroll line (profession coverage WPC36b,
-// EnchantPieces::ScrollLineAt), off the strength trip
+// only the lines of slots behind stay, the one that lags most first. Then the upgrade line of a scroll or gem
+// (profession coverage WPC36b, item use WI22d, EnchantPieces::ScrollLineAt), off the strength trip
 void BuildGearLines(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot const& index, uint8 houseId)
 {
     AuctionVisitData& visit = botAI->bankMail.auctionData;

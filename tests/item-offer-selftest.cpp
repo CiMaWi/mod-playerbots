@@ -586,7 +586,9 @@ void CheckOffer(Situation const& s, std::vector<Item> const& items, Counters& c)
     UsableEntry const& e = item.entry;
     if (e.consumed != o.consumed)
         ++c.o3;
-    if (RealCheck(item, s, o.target) != Cause::None)
+    // WI21f: a resurrection's body may lie up to CABLES_WALK_YARDS away: the cables' action walks into reach first
+    Cause const real = RealCheck(item, s, o.target);
+    if (real != Cause::None && !(o.need == Need::Resurrect && real == Cause::Range))
         ++c.o3;
     if (e.pvpTrinket)
         ++c.o5;
@@ -607,7 +609,8 @@ void CheckOffer(Situation const& s, std::vector<Item> const& items, Counters& c)
         ++c.g2;
     if (o.need == Need::Resurrect && s.inFight && !s.fightEnded)
         ++c.g3;
-    if (o.need == Need::Repair && (s.vendorNear || s.inFight))
+    // WI21e: nor with no member to repair (the bot broken, or a worn mate near)
+    if (o.need == Need::Repair && (s.vendorNear || s.inFight || RepairMembers(s) == 0))
         ++c.g4;
     // O9 (WI16): no consumed heal in an arena (the PvP tactics' potion gate)
     if (s.inArena && e.consumed && e.kind == Kind::Heal)
@@ -736,6 +739,9 @@ Situation GenSituation(std::mt19937_64& rng)
     s.dispelMask = Chance(rng, 0.15) ? static_cast<std::uint32_t>(1 + rng() % 31) : 0;
     s.gearBroken = Chance(rng, 0.15);
     s.vendorNear = Chance(rng, 0.3);
+    s.selfWorn = s.gearBroken || Chance(rng, 0.15);
+    s.matesWorn = Chance(rng, 0.2) ? static_cast<std::uint8_t>(1 + rng() % 4) : 0;
+    s.tripMinutes = Chance(rng, 0.2) ? 0.0f : Uniform(rng, 0.1f, 20.0f);
     s.potionDrunk = Chance(rng, 0.3);
     s.thrift = Uniform(rng, -1.0f, 1.0f);
     s.daring = Uniform(rng, -1.0f, 1.0f);
@@ -1022,10 +1028,23 @@ void GadgetCases(Item const& net)
     o = Run(after, items);
     Check(o.any && o.need == Need::Resurrect && o.target.guid == 77 && o.target.dead,
           "cables: a dead mate 4 yd off after the fight");
+    // WI21f: the cables' user walks up to CABLES_WALK_YARDS to a body (UseCablesAction), none beyond
     Situation away = after;
     away.units[0].x = 107.0f;
     o = Run(away, items);
-    Check(!o.any, "cables: the mate 7 yd off, beyond the reach: none (no walk to the corpse)");
+    Check(o.any && o.need == Need::Resurrect && o.target.guid == 77,
+          "cables: the mate 7 yd off: offered, after a walk");
+    away.units[0].x = 145.0f;
+    o = Run(away, items);
+    Check(!o.any, "cables: the mate 45 yd off, beyond the walk: none");
+    away.units[0].x = 104.0f;
+    away.units[0].rezPending = true;
+    o = Run(away, items);
+    Check(!o.any, "cables: the mate's resurrection pending: none");
+    away.units[0].rezPending = false;
+    away.healerRezReady = true;
+    o = Run(away, items);
+    Check(!o.any, "cables: a healer's resurrection ready: none (it goes first)");
     Situation during = after;
     during.inFight = true;
     during.fightEnded = false;
@@ -1043,11 +1062,61 @@ void GadgetCases(Item const& net)
     Check(o.any && o.need == Need::Repair && !o.consumed, "repair: Jeeves with broken gear and no vendor");
     items = {*bot74a};
     o = Run(broken, items);
-    Check(!o.any && o.consumed && o.verdict.reason == SpendReason::Won, "repair: the 74A kept out of a fight (won)");
+    Check(!o.any && o.consumed && o.verdict.reason == SpendReason::NotWorth,
+          "repair: the 74A kept out of a fight with no trip to spare (WI21e: no fight gate, the trips are the saving)");
     broken.vendorNear = true;
     items = {*jeeves};
     o = Run(broken, items);
     Check(!o.any, "repair: Jeeves not with a vendor near");
+
+    // WI21e: repair for the group. A whole bot places its Jeeves for worn mates near; none with nobody worn, with a
+    // vendor near, in a fight or with no repair gadget; a consumed bot's saving is the trips it spares, more with each
+    // worn member (monotone), spent once they are worth its price
+    Situation mates = Base();
+    mates.inFight = false;
+    mates.matesWorn = 2;
+    items = {*jeeves};
+    o = Run(mates, items);
+    Check(o.any && o.need == Need::Repair && !o.consumed, "repair: a whole bot places its Jeeves for two worn mates");
+    Situation whole = mates;
+    whole.matesWorn = 0;
+    whole.selfWorn = false;
+    o = Run(whole, items);
+    Check(!o.any && (WantedNeeds(whole) & NeedBit(Need::Repair)) == 0, "repair: nobody worn, no repair bot");
+    Situation vendor = mates;
+    vendor.vendorNear = true;
+    o = Run(vendor, items);
+    Check(!o.any, "repair: worn mates beside a vendor, no repair bot");
+    Situation fighting = mates;
+    fighting.inFight = true;
+    Check((WantedNeeds(fighting) & NeedBit(Need::Repair)) == 0, "repair: worn mates in a fight, no repair bot");
+    items = {*dragonling};
+    o = Run(mates, items);
+    Check(o.need != Need::Repair, "repair: worn mates and no repair gadget, no repair offer");
+    std::optional<Item> const scrapbot = Real("Scrapbot Construction Kit");
+    Check(scrapbot && scrapbot->entry.sub == static_cast<std::uint8_t>(Sub::Repair) && scrapbot->entry.consumed,
+          "repair: the Scrapbot kit is a consumed repair gadget (WI21e)");
+    Situation trips = Base();
+    trips.inFight = false;
+    trips.gearBroken = true;
+    trips.selfWorn = true;
+    trips.tripMinutes = 6.0f;
+    trips.earnCopperPerMinute = 400;
+    float lastSaves = -1.0f;
+    bool monotone = true;
+    bool spentAtSome = false;
+    for (std::uint8_t worn = 0; worn <= 4 && scrapbot; ++worn)
+    {
+        trips.matesWorn = worn;
+        SpendVerdict const verdict = Spend(SpendCaseFor(trips, scrapbot->entry, Danger(trips), 1, false));
+        monotone = monotone && verdict.savesCopper > lastSaves;
+        lastSaves = verdict.savesCopper;
+        spentAtSome = spentAtSome || verdict.spend;
+        std::cout << "repair trips: " << int(worn + 1) << " members, saves " << verdict.savesCopper << " c, costs "
+                  << verdict.costCopper << " c, " << (verdict.spend ? "spend" : "keep") << "\n";
+    }
+    Check(monotone && spentAtSome,
+          "repair: a repair bot's saving grows with each worn member and is spent at some count");
 }
 
 void HandCases()

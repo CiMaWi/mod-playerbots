@@ -7,6 +7,7 @@
 #ifndef _PLAYERBOT_ITEMUSEPACKET_H
 #define _PLAYERBOT_ITEMUSEPACKET_H
 
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <vector>
@@ -108,6 +109,18 @@ inline std::vector<std::uint8_t> UsePacketBytes(PacketFields const& fields)
         default:
             break;
     }
+    return out;
+}
+
+// CMSG_SOCKET_GEMS (WI22d, WorldPackets::Item::SocketGems::Read): the piece's guid, then one guid per socket, each a
+// full 8 bytes (not packed); 0 leaves that socket as it is
+inline std::vector<std::uint8_t> SocketPacketBytes(std::uint64_t itemGuid, std::array<std::uint64_t, 3> const& gemGuids)
+{
+    std::vector<std::uint8_t> out;
+    out.reserve(8 * 4);
+    Packet::PutU64(out, itemGuid);
+    for (std::uint64_t const gem : gemGuids)
+        Packet::PutU64(out, gem);
     return out;
 }
 }  // namespace ItemUse
