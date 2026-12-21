@@ -49,6 +49,7 @@
 #include "ItemUsageValue.h"
 #include "Log.h"
 #include "Map.h"
+#include "MarketRules.h"
 #include "NewRpgErrandInternal.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
@@ -683,9 +684,11 @@ LiveAsk LiveAskOf(PlayerbotAI* botAI, ItemTemplate const* proto, uint32 units, u
     AuctionMemory::ItemMemory const memory = AuctionMemory::Of(botLow, proto->ItemId);
     live.steps = AuctionRules::StepsOf(memory, now, facts.drawId, live.config.Imperfect);
     in.expiredSteps = live.steps.priced;
-    // A product the bot made carries its materials' cost (AH11g): a made lot's as the market simulation's
+    // A product the bot made carries its materials' cost (AH11g): a made lot's as the market simulation's; a lot made
+    // for sale first asks what the asks offered where they price it (EC47)
     AuctionMemory::MadeLot const made = AuctionMemory::MadeOf(botLow, proto->ItemId);
-    AuctionRules::AsMade(in, made.copperEach, made.forSale, facts.drawId, proto->ItemId, live.config.Imperfect);
+    AuctionRules::AsMade(in, made.copperEach, made.forSale, facts.drawId, proto->ItemId, live.config.Imperfect,
+                         index ? Market::AsksPriceEach(index->Find(proto->ItemId)) : 0);
     AuctionRules::WithDisenchant(in, ItemUsageValue::DisenchantSaleWorthEach(proto));
     AuctionIndex::Evidence evidence;
     if (index)
@@ -959,6 +962,8 @@ VisitTurn AwaitPurchase(PlayerbotAI* botAI, Player* bot)
             trip.spent += paid;
         }
         visit.resaleTaken = visit.resaleTaken || visit.awaitResale;
+        // EC47: the purchase answers the bot's ask of the item, if it left one
+        AuctionIndex::NoteServedAsk(visit.awaitingEntry, bot->GetGUID().GetCounter());
         // WPC18: the green line's purchase is marked to disenchant (BankMailState.h), a buyout and a bid alike
         if (visit.awaitGreen)
             MarkBoughtToDisenchant(botAI->bankMail, visit.awaitingEntry);
@@ -1198,7 +1203,7 @@ bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uin
             AuctionIndex::NoteUnmetAsk(
                 {line.item,
                  AuctionRules::UnmetLimitEach(AuctionRules::CeilingOf(drawn), limit, config.Imperfect.Demand),
-                 led.units, buyer.now});
+                 led.units, buyer.now, bot->GetGUID().GetCounter()});
         WriteBuyRow(bot, AuctionWords::Choice::Skip, choice.reason, price, ceiling, cost, spendable, line.item);
         WriteFactorRow(botAI, bot, choice.reason, FactorPercent(line), owner, worth, units, line.item);
         return false;

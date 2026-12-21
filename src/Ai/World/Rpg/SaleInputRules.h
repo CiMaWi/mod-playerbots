@@ -35,7 +35,7 @@ enum class Fault : std::uint8_t
     AsksIgnored,   // buys a lot's inputs for a product nobody asks for
     NoMargin,      // buys where the proceeds only beat the inputs
     ShareIgnored,  // spends all the bot may spend
-    OwnIgnored     // the crafter's own lots, held units and sales do not answer the asks (EC19's unit overcount)
+    OwnIgnored     // the crafter's own lots and held units do not answer the asks
 };
 
 inline char const* FaultWord(Fault fault)
@@ -70,13 +70,12 @@ constexpr std::array<char const*, REASON_COUNT> REASON_WORDS = {"buy",      "no_
                                                                 "no_offer", "margin",  "share"};
 
 // What the crafter has of the product already, each unit an answer to an ask: its lots standing in the house whatever
-// their price, the units it carries unlisted with the products its held inputs make, and the units of its lots sold
-// within the asks' window (an ask stays in the window after a sale answered it: EC19's overcount)
+// their price and the units it carries unlisted with the products its held inputs make. Its sales are none: a purchase
+// ends its buyer's ask (EC47), so the asks left are buyers still wanting
 struct Own
 {
     std::uint32_t standing{0};
     std::uint32_t held{0};
-    std::uint32_t sold{0};
 };
 
 // The units the asks still want: their units less the other sellers' standing units once the cheapest buyout lies
@@ -91,7 +90,7 @@ inline std::uint32_t OpenUnits(AuctionIndex::ItemEntry const& entry, Own const& 
     std::uint32_t const cheapest = entry.offers.cheapestUnitBuyout;
     bool const answered = cheapest && cheapest <= Market::AskedEach(entry.unmet);
     std::uint64_t const others = answered ? entry.offers.units - std::min(entry.offers.units, own.standing) : 0;
-    std::uint64_t const taken = others + own.standing + own.held + own.sold;
+    std::uint64_t const taken = others + own.standing + own.held;
     return entry.unmet.units > taken ? static_cast<std::uint32_t>(entry.unmet.units - taken) : 0;
 }
 

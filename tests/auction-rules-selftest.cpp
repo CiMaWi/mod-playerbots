@@ -5656,6 +5656,66 @@ void CheckMadeLot()
                   std::to_string(skillLowest) + " after " + std::to_string(skillUnderAt) +
                   " unsold step(s); one made for sale never under " + std::to_string(saleLowest) + " over " +
                   std::to_string(config.RelistLimit + 1) + " steps, never held");
+
+    // EC47: a lot made for sale where the asks price the product first asks their limit, never under its marked-up
+    // paid materials, and never lists under the materials it paid for at any step, draw or size. Controls: the lot
+    // carried its materials' value under what was paid (the fault EC40a found), or read no asks (the rule before)
+    std::uint32_t lots = 0;
+    std::uint32_t underPaid = 0;
+    std::uint32_t firstUnderAsks = 0;
+    std::uint32_t valuedUnderPaid = 0;
+    std::uint32_t blindUnderAsks = 0;
+    std::uint32_t asksLots = 0;
+    for (std::uint64_t const paid : {50ull, 137ull, 390ull, 811ull, 2000ull})
+        for (std::uint64_t const asked : {0ull, paid / 2, paid, 3 * paid, 1500ull})
+            for (std::uint64_t bot = 1; bot <= 8; ++bot)
+                for (std::uint32_t const count : {1u, 5u})
+                    for (double const factor : {0.7, 1.0, 1.3})
+                        for (std::uint32_t steps = 0; steps <= config.RelistLimit; ++steps)
+                        {
+                            AskInput base = Lot(count, 10);
+                            base.itemRecord = ItemAtRate(1.0, config);
+                            base.expiredSteps = steps;
+                            base.beliefFactor = factor;
+                            AskInput made = base;
+                            AsMade(made, paid, true, bot, 3005, markUp, asked);
+                            AskInput valued = base;
+                            AsMade(valued, std::max<std::uint64_t>(paid / 3, 1), true, bot, 3005, markUp, asked);
+                            AskInput blind = base;
+                            AsMade(blind, paid, true, bot, 3005, markUp);
+                            std::uint64_t const paidLot = paid * count;
+                            AskResult const ask = Ask(made, config);
+                            ++lots;
+                            underPaid += ask.kind == AskResult::Kind::List && ask.ask < paidLot ? 1 : 0;
+                            AskResult const valuedAsk = Ask(valued, config);
+                            valuedUnderPaid += valuedAsk.kind == AskResult::Kind::List && valuedAsk.ask < paidLot;
+                            if (steps || factor != 1.0 || !asked)
+                                continue;
+                            ++asksLots;
+                            std::uint64_t const first =
+                                std::max<std::uint64_t>(asked, MarkedUpCost(paid, bot, 3005)) * count;
+                            firstUnderAsks += BeliefAsk(made, config) < first ? 1 : 0;
+                            blindUnderAsks += BeliefAsk(blind, config) < asked * count ? 1 : 0;
+                        }
+    RuleShown(lots && !underPaid && asksLots && !firstUnderAsks,
+              "made for sale (EC47): of " + std::to_string(lots) +
+                  " lots none lists under the materials it paid for; " + "of " + std::to_string(asksLots) +
+                  " first asks where the asks price it none under their limit " + "or its marked-up materials");
+    RuleShown(valuedUnderPaid > 0 && blindUnderAsks > 0,
+              "made for sale control (EC47): a lot carrying its materials' value, a third of what was paid, lists "
+              "under it " +
+                  std::to_string(valuedUnderPaid) + " times; a first ask reading no asks lies under their limit " +
+                  std::to_string(blindUnderAsks) + " times (caught)");
+    AskInput noAsks = Lot(1, 10);
+    AskInput withZero = noAsks;
+    AsMade(noAsks, MATERIALS, true, 11, 3004, markUp);
+    AsMade(withZero, MATERIALS, true, 11, 3004, markUp, 0);
+    AskInput skillAsked = Lot(1, 10);
+    AsMade(skillAsked, MATERIALS, false, 11, 3004, markUp, 5 * MATERIALS);
+    RuleShown(noAsks.costToMake == withZero.costToMake && noAsks.keepWorth == withZero.keepWorth &&
+                  skillAsked.costToMake == MATERIALS,
+              "made (EC47): without asks a lot made for sale keeps its marked-up cost; one made for skill reads no "
+              "asks");
 }
 
 // A buyer check with its numbers in the output

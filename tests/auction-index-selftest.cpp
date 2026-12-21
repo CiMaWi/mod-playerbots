@@ -1193,6 +1193,41 @@ void CheckUnmetAsks()
     Snapshot unpruned;
     seen.Fill(unpruned, NOW, WINDOW);
     Check(Item(unpruned, 605) && Item(unpruned, 605)->unmet.Empty(), "unmet: a fill reads only the unmet window");
+
+    // EC47: one buyer is one ask, its purchase ends it
+    Book buyers;
+    buyers.Ask({606, 400, 2, NOW - 40, 7});
+    buyers.Ask({606, 500, 1, NOW - 30, 8});
+    buyers.Ask({606, 450, 3, NOW - 20, 7});  // buyer 7 again: replaces its first
+    buyers.Ask({607, 300, 1, NOW - 20, 7});  // another item: its own ask
+    snapshot = Take(buyers);
+    ItemEntry const* repeated = Item(snapshot, 606);
+    Check(repeated && repeated->unmet.asks == 2 && repeated->unmet.units == 4 &&
+              repeated->unmet.limits.front() == 450 && repeated->unmet.limits.back() == 500 && Item(snapshot, 607) &&
+              Item(snapshot, 607)->unmet.asks == 1,
+          "unmet: one buyer's repeated skips are one ask, with its newest limit, units and time");
+    Book anonymous;
+    anonymous.Ask({606, 400, 2, NOW - 40});
+    anonymous.Ask({606, 450, 3, NOW - 20});
+    snapshot = Take(anonymous);
+    Check(Item(snapshot, 606) && Item(snapshot, 606)->unmet.asks == 2 && Item(snapshot, 606)->unmet.units == 5,
+          "unmet control: asks without a buyer are each counted (the record before EC47, the fixture's asks)");
+    buyers.Served(606, 9);  // a buyer without an ask
+    buyers.Served(608, 7);  // an item without asks
+    snapshot = Take(buyers);
+    Check(Item(snapshot, 606) && Item(snapshot, 606)->unmet.asks == 2 && !Item(snapshot, 608),
+          "unmet control: a purchase by a buyer without an ask, or of an item without asks, ends none");
+    buyers.Served(606, 7);
+    buyers.Served(606, 0);  // no buyer: ends none
+    snapshot = Take(buyers);
+    Check(Item(snapshot, 606) && Item(snapshot, 606)->unmet.asks == 1 &&
+              Item(snapshot, 606)->unmet.limits.front() == 500 && Item(snapshot, 607) &&
+              Item(snapshot, 607)->unmet.asks == 1,
+          "unmet: a purchase removes its buyer's ask of the item; the other buyer's and its other item's stay");
+    buyers.Served(606, 8);
+    snapshot = Take(buyers);
+    Check(!Item(snapshot, 606) || Item(snapshot, 606)->unmet.Empty(),
+          "unmet: once every buyer bought the item, it has no ask left");
 }
 
 void TimePublish()

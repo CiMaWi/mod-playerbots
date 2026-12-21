@@ -745,10 +745,13 @@ inline std::uint64_t MadeKeepWorth(std::uint64_t materials, std::uint32_t units)
 }
 
 // A made lot's ask (AH.17, AH.32), one shape for the server's listing, the simulation's and a path's first lot (R4):
-// `materials` per unit (0: not made). Made for sale, the mark-up raises it to the least price and the lot is worth its
-// materials to the crafter; made for skill or use, the cost is a belief only and steps down past it
+// `materials` per unit, what the crafter paid for them where it bought them (0: not made). Made for sale, the mark-up
+// raises it to the least price and the lot is worth its materials to the crafter; made for skill or use, the cost is a
+// belief only and steps down past it. `askedEach` (EC47): where the asks buyers left unbought price the product
+// (Market::AsksPriceEach, their median limit per unit; 0 none), a lot made for sale first asks that, never under its
+// marked-up materials, and never lists under the materials
 inline void AsMade(AskInput& in, std::uint64_t materials, bool forSale, std::uint64_t bot, std::uint32_t item,
-                   AuctionImperfection const& on)
+                   AuctionImperfection const& on, std::uint64_t askedEach = 0)
 {
     if (!materials)
         return;
@@ -759,6 +762,8 @@ inline void AsMade(AskInput& in, std::uint64_t materials, bool forSale, std::uin
         in.costToMake = MarkedUpCost(materials, bot, item);
         in.keepWorth = MadeKeepWorth(materials, in.count);
     }
+    if (forSale)
+        in.costToMake = std::max(in.costToMake, std::min(askedEach, MAX_LOT_PRICE));
 }
 
 // ---- the buyer and the bidders (AH29, AH29b, AH.32, AH.34) ----
