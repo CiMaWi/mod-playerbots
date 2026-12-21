@@ -21,12 +21,12 @@ using spec::HealthTier;
 using spec::ManaTier;
 using spec::Subject;
 
-// Survive (KC.45): Ice Block at critical health while the core allows it (Hypothermia refuses it), Mana Shield at low
-// health with mana to hold it and none up, Invisibility on threat
-inline constexpr auto SurviveRows =
-    spec::Rows(spec::Defensive("ice block", HealthTier::Critical).When(spec::Lacks("hypothermia")),
-               spec::Defensive("mana shield", HealthTier::Low).When(spec::PowerAtLeast(40), spec::Lacks("mana shield")),
-               spec::Shed("invisibility"));
+// Survive (KC.45, KC.54): Ice Block at critical health while the core allows it (Hypothermia refuses it), Mana Shield
+// at low health while none is up, at any mana (a dry mage trades mana it cannot cast with for health; the power gate
+// still refuses a shield it cannot pay), Invisibility on threat
+inline constexpr auto SurviveRows = spec::Rows(
+    spec::Defensive("ice block", HealthTier::Critical).When(spec::Lacks("hypothermia")),
+    spec::Defensive("mana shield", HealthTier::Low).When(spec::Lacks("mana shield")), spec::Shed("invisibility"));
 
 // Rotation, at its head: the wards against a spell of their school the target casts at the bot (KC.25)
 inline constexpr auto WardRows = spec::Rows(spec::Renewal("fire ward", Subject::Self).When(spec::CastAtMe()),
@@ -65,8 +65,9 @@ inline constexpr auto BlinkRow =
                    .When(spec::Trigger("no firestarter strategy"), spec::TargetUnheld(), spec::Attackers(1)));
 
 // Rotation, at its head after the pet rows: a mana gem at high mana missing, the best gem held first (each action
-// is useful only with its gem in the bags), then Evocation at low mana with no attacker on the bot (KC.45: a hit breaks
-// the channel)
+// is useful only with its gem in the bags), then Evocation at low mana whenever it is ready (KC.54): its channel's
+// interrupt flags (Spell.dbc 12051, 0x7c0c) hold the pushback flag without take-damage, so a hit shortens the channel
+// and only the bot's own move, cast or melee ends it
 inline constexpr auto ManaRows =
     spec::Rows(spec::Recover("use mana sapphire", ManaTier::High).Requires(spec::Knows("conjure mana gem")),
                spec::Recover("use mana emerald", ManaTier::High).Requires(spec::Knows("conjure mana gem")),
@@ -74,16 +75,17 @@ inline constexpr auto ManaRows =
                spec::Recover("use mana citrine", ManaTier::High).Requires(spec::Knows("conjure mana gem")),
                spec::Recover("use mana jade", ManaTier::High).Requires(spec::Knows("conjure mana gem")),
                spec::Recover("use mana agate", ManaTier::High).Requires(spec::Knows("conjure mana gem")),
-               spec::Recover("evocation", ManaTier::Low).When(spec::Unattacked()));
+               spec::Recover("evocation", ManaTier::Low));
 
 // The hold: Polymorph on the hold's target
 inline constexpr auto CcRow = spec::Rows(spec::Control("polymorph"));
 
-// Option "aoe" (KC.49): Arcane Explosion on a pack around the bot, then Blizzard on a pack inside the bot's own
-// Flamestrike, then Flamestrike and Blizzard on a pack; Blizzard only with no attacker on the bot (a pack on the bot is
-// Arcane Explosion's, and a hit pushes the channel back)
+// Option "aoe" (KC.49, KC.55): Arcane Explosion on a pack around the bot with an attacker on it, then Blizzard on a
+// pack inside the bot's own Flamestrike, then Flamestrike and Blizzard on a pack; Blizzard only with no attacker on the
+// bot (a pack on the bot is Arcane Explosion's, and a hit pushes the channel back; a pack the tank holds is the
+// channel's and Flamestrike's from range, cheaper than Arcane Explosion's presses)
 inline constexpr auto AoeRows =
-    spec::Rows(spec::Aoe("arcane explosion", spec::Centre::Self, 3).Option("aoe"),
+    spec::Rows(spec::Aoe("arcane explosion", spec::Centre::Self, 3).When(spec::Attackers(1)).Option("aoe"),
                spec::Aoe("blizzard", spec::Centre::Ground, 3)
                    .When(spec::Trigger("flamestrike nearby"), spec::Unattacked())
                    .Option("aoe"),

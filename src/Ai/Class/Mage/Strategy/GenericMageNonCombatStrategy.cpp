@@ -39,9 +39,9 @@ void GenericMageNonCombatStrategy::InitTriggers(std::vector<TriggerNode*>& trigg
     triggers.push_back(new TriggerNode("no focus magic", { NextAction("focus magic on party", 19.0f) }));
     triggers.push_back(new TriggerNode("no mana gem", { NextAction("conjure mana gem", 20.0f) }));
     // A mage outside the food cheat makes its own food and water (PLAN 3.6); the triggers stay quiet under the cheat
-    // Conjure Refreshment (L75, food and drink in one) goes first once known (KC.52); unknown, its row is impossible
-    triggers.push_back(new TriggerNode(
-        "no drink", { NextAction("conjure refreshment", 16.5f), NextAction("conjure water", 16.0f) }));
+    // Conjure Refreshment (L75) goes first under "no food" once known (KC.52); unknown, its row is impossible. The bags
+    // count its pie and strudel as food only: under "no drink" it was a wasted cast before Conjure Water (KC.55)
+    triggers.push_back(new TriggerNode("no drink", { NextAction("conjure water", 16.0f) }));
     triggers.push_back(
         new TriggerNode("no food", { NextAction("conjure refreshment", 15.5f), NextAction("conjure food", 15.0f) }));
     // It hands a bot member that is short a stack (needs and errands NQ28), before it conjures more

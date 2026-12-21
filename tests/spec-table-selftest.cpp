@@ -1851,6 +1851,130 @@ void TestMageEscapeAttackers()
     Check(faulty == 0, "escape: every mage escape row passes the row check inside three terms");
 }
 
+// KC12f-fix (KC.54, KC.55): the survival rows in the real mage tables. A model reads a row as SpecRowTrigger does: its
+// kind's rule (a Defensive row at its health tier, a Recover row at its mana tier, a Self Aoe row on its count of
+// enemies around the bot), then its terms (PowerAtLeast and PowerBelow on the mana percent, Has and Lacks on the bot's
+// auras, Attackers and Unattacked on its attacker count); a term the model does not know fails the row, so a new term
+// shows here. Each check runs on the real row and on a mutant that brings the old term back (or drops the new one)
+struct MageSurviveState
+{
+    bool lowHealth = false;
+    bool lowMana = false;
+    uint32_t mana = 100;
+    uint32_t attackers = 0;
+    uint32_t around = 0;
+    std::set<std::string> auras;
+};
+
+bool MageRowDue(spec::Row const& row, MageSurviveState const& state)
+{
+    bool holds = false;
+    if (row.kind == spec::Kind::Defensive)
+        holds = row.health == spec::HealthTier::Low && state.lowHealth;
+    else if (row.kind == spec::Kind::Recover)
+        holds = row.mana == spec::ManaTier::Low && state.lowMana;
+    else if (row.kind == spec::Kind::Aoe)
+        holds = row.centre == spec::Centre::Self && state.around >= row.count;
+    for (uint8_t t = 0; t < row.whenCount; ++t)
+    {
+        spec::Term const& term = row.when[t];
+        std::string const name(term.name);
+        if (term.atom == spec::Atom::PowerAtLeast)
+            holds = holds && state.mana >= term.number;
+        else if (term.atom == spec::Atom::PowerBelow)
+            holds = holds && state.mana < term.number;
+        else if (term.atom == spec::Atom::Has)
+            holds = holds && state.auras.count(name);
+        else if (term.atom == spec::Atom::Lacks)
+            holds = holds && !state.auras.count(name);
+        else if (term.atom == spec::Atom::Attackers || term.atom == spec::Atom::Unattacked)
+            holds = holds && spec::AttackerTermHolds(term, state.attackers);
+        else
+            holds = false;
+    }
+    return holds;
+}
+
+spec::Row const* MageRow(spec::TableView const& table, std::string_view action, spec::Kind kind)
+{
+    for (size_t i = 0; i < table.count; ++i)
+        if (table.rows[i].action == action && table.rows[i].kind == kind)
+            return &table.rows[i];
+    return nullptr;
+}
+
+spec::Row WithoutTerm(spec::Row row, spec::Atom atom)
+{
+    spec::Row out = row;
+    out.whenCount = 0;
+    for (uint8_t t = 0; t < row.whenCount; ++t)
+        if (row.when[t].atom != atom)
+            out.when[out.whenCount++] = row.when[t];
+    return out;
+}
+
+void TestMageSurvivalRows()
+{
+    // Mana Shield: due at low health with 20 % mana and none up, not due with one up
+    auto const shieldDue = [](spec::Row const& row)
+    {
+        MageSurviveState dry;
+        dry.lowHealth = true;
+        dry.mana = 20;
+        dry.attackers = 1;
+        MageSurviveState held = dry;
+        held.auras.insert("mana shield");
+        return MageRowDue(row, dry) && !MageRowDue(row, held);
+    };
+    // Evocation: due at 10 % mana with one attacker on the bot
+    auto const evocationDue = [](spec::Row const& row)
+    {
+        MageSurviveState dry;
+        dry.lowMana = true;
+        dry.mana = 10;
+        dry.attackers = 1;
+        return MageRowDue(row, dry);
+    };
+    // Arcane Explosion: not due with three enemies around the bot and no attacker on it (a held pack), due with one
+    auto const explosionDue = [](spec::Row const& row)
+    {
+        MageSurviveState held;
+        held.around = 3;
+        MageSurviveState onMe = held;
+        onMe.attackers = 1;
+        return !MageRowDue(row, held) && MageRowDue(row, onMe);
+    };
+
+    for (spec::TableView const& table :
+         {mage::ArcaneTable.View(), mage::FireTable.View(), mage::FrostTable.View(), mage::FrostfireTable.View()})
+    {
+        std::string const name(table.name);
+        spec::Row const* shield = MageRow(table, "mana shield", spec::Kind::Defensive);
+        spec::Row const* evocation = MageRow(table, "evocation", spec::Kind::Recover);
+        spec::Row const* explosion = MageRow(table, "arcane explosion", spec::Kind::Aoe);
+        Check(shield && evocation && explosion, name + ": the table holds Mana Shield, Evocation and Arcane Explosion");
+        if (!shield || !evocation || !explosion)
+            continue;
+        for (spec::Row const* row : {shield, evocation, explosion})
+            Check(row->whenCount <= 1 && spec::CheckRow(*row) == spec::Fault::None && row->instead.empty(),
+                  name + ": " + std::string(row->action) + " passes the row check with one term at most, no Instead");
+
+        Check(shieldDue(*shield), name + ": Mana Shield due at low health and 20 % mana, not with one up");
+        Check(!shieldDue(shield->When(spec::PowerAtLeast(40))),
+              name + ": mutant: the 40 % mana term back refuses the dry shield");
+        Check(!shieldDue(WithoutTerm(*shield, spec::Atom::Lacks)),
+              name + ": mutant: without the Lacks term the shield is pressed over one up");
+
+        Check(evocationDue(*evocation), name + ": Evocation due at 10 % mana with an attacker on the bot");
+        Check(!evocationDue(evocation->When(spec::Unattacked())),
+              name + ": mutant: Unattacked back refuses Evocation under attack");
+
+        Check(explosionDue(*explosion), name + ": Arcane Explosion answers a pack on the bot, not a held one");
+        Check(!explosionDue(WithoutTerm(*explosion, spec::Atom::Attackers)),
+              name + ": mutant: without the attacker term a held pack takes Arcane Explosion");
+    }
+}
+
 int main()
 {
     TestInvariant();
@@ -1884,6 +2008,7 @@ int main()
     TestHeldAndUnattacked();
     TestArcaneBlastPhase();
     TestMageEscapeAttackers();
+    TestMageSurvivalRows();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }
