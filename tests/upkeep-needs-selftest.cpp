@@ -2378,6 +2378,9 @@ void DemandStockNeeds()
     NeedList const partly = ComputeNeeds(bot, index, cooking);
     Need const* rest = Find(partly, NeedOrder::FoodWater, UpkeepStock::Food);
     Check(rest && rest->units == 12, "a path that cooks 8 of demand's 20: the other 12 are the need");
+    std::vector<ShopLine> const shop = rest ? PlanShopping(partly, index, bot, rest->vendor) : std::vector<ShopLine>{};
+    ShopLine const* bread = Line(shop, UpkeepStock::Food);
+    Check(bread && bread->units == 12, "at its vendor the food line buys those 12, not demand's 20");
     cooking.pathFood = 0;
     Check(Find(ComputeNeeds(bot, index, cooking), NeedOrder::FoodWater, UpkeepStock::Food),
           "control: with no path food demand's want is still a need");

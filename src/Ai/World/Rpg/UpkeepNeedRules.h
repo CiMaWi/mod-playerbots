@@ -896,7 +896,9 @@ inline void AddDemandStockNeed(NeedList& list, UpkeepIndex const& index, Snapsho
     need.without = WithoutWord(kind);
     need.useSlot = want.slot;
     need.useItems = want.items;
-    need.useUnits = want.itemUnits;
+    // Each item's units never past what is left to buy (a cook's path food lowers it, EC44)
+    for (std::uint32_t const itemUnits : want.itemUnits)
+        need.useUnits.push_back(std::min(itemUnits, units));
     list.needs.push_back(need);
 }
 
