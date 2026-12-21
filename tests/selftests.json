@@ -173,6 +173,13 @@
             "success": "PASS \\d+ checks"
         },
         {
+            "file": "bridge-steps-selftest.cpp",
+            "includes": [
+                "src/Bot"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
             "file": "bridge-quiet-selftest.cpp",
             "includes": [
                 "src/Bot"

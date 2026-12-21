@@ -187,6 +187,13 @@ struct StepOutcome
     Refusal Why = Refusal::None;
 };
 
+// The group the next step of an order checks (groups-2 GR21c): the captured one, or after an applied join_group the
+// bot's group then. The join is the order's own group change, not a stale scope; "join me and follow" follows.
+constexpr uint64_t StepScope(Intent operation, Result result, uint64_t scope, uint64_t botGroup)
+{
+    return operation == Intent::JoinGroup && result == Result::Applied ? botGroup : scope;
+}
+
 // Construct only on the stack in OllamaBotRandomChatter::OnUpdate, after MapMgr::Update joins its workers.
 // Friendship restricts ingress; that exact construction site remains a source-audited integration requirement.
 class PostMapJoin final

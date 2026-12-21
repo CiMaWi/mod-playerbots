@@ -1335,7 +1335,7 @@ Refusal PersonAimWord(Player* bot, Player* person, uint32 questId)
 
     Group* group = bot->GetGroup();
     uint32 const groupId = group ? group->GetGUID().GetCounter() : 0;
-    GroupPurposeRules::Purpose const* company = groupId ? GroupPurposeMgr::Instance().ByGroup(groupId) : nullptr;
+    GroupPurposeRules::Purpose const* company = groupId ? GroupPurposeMgr::Instance().ByGroupNow(groupId) : nullptr;
     CompanyRules::AimAsk ask;
     ask.company = company && company->kind == GroupPurposeRules::Kind::Company;
     ask.owner = company && company->asker == person->GetGUID().GetCounter();
@@ -1369,7 +1369,7 @@ Result PersonFollow(PlayerbotAI* ai, Player* partner, Refusal& why)
     {
         Group* group = bot->GetGroup();
         uint32 const groupId = group ? group->GetGUID().GetCounter() : 0;
-        GroupPurposeRules::Purpose const* company = groupId ? GroupPurposeMgr::Instance().ByGroup(groupId) : nullptr;
+        GroupPurposeRules::Purpose const* company = groupId ? GroupPurposeMgr::Instance().ByGroupNow(groupId) : nullptr;
         if (company && company->kind == GroupPurposeRules::Kind::Company)
             return QuestGroupBoard::Instance().FollowReach(groupId, CompanyRules::FOLLOW_REACH_YARDS) ? Result::Applied
                                                                                                       : Result::Failed;
@@ -1872,7 +1872,7 @@ bool Malformed(AbilityRow const* row, Order const& order)
 }
 
 // One admitted step: its facts, its row, its event.
-Result RunStep(PostMapJoin const& phase, AbilityRow const& row, Order const& order, Refusal& why)
+Result RunStep(PostMapJoin const& phase, AbilityRow const& row, Order const& order, uint64_t scope, Refusal& why)
 {
     if (!phase.Current())
         return Result::Rejected;
@@ -1885,7 +1885,7 @@ Result RunStep(PostMapJoin const& phase, AbilityRow const& row, Order const& ord
     Group* group = bot ? bot->GetGroup() : nullptr;
     ObjectGuid const groupGuid = group ? group->GetGUID() : ObjectGuid();
     if (!bot || !bot->IsInWorld() || !ai || !ai->IsBotAI() || !PartnerAllowed(partner) ||
-        bot->GetTeamId() != partner->GetTeamId() || groupGuid != ObjectGuid(order.Group))
+        bot->GetTeamId() != partner->GetTeamId() || groupGuid != ObjectGuid(scope))
         return Result::Rejected;
 
     ActFacts act{phase, order, ai, bot, partner, group, nullptr, {}, 0};
@@ -1927,14 +1927,20 @@ Result ExecuteSteps(PostMapJoin const& phase, std::span<Order const> steps, std:
     if (!authorize || !authorize() || !phase.Current())
         return Result::Rejected;
 
-    // In order; a step that is not applied ends the order, and the later ones never run.
+    // In order; a step that is not applied ends the order, and the later ones never run. The group a step checks is
+    // the captured one until a join applies (StepScope).
+    uint64_t scope = first.Group;
     for (std::size_t index = 0; index < steps.size(); ++index)
     {
         Refusal why = Refusal::None;
-        Result const result = RunStep(phase, *rows[index], steps[index], why);
+        Result const result = RunStep(phase, *rows[index], steps[index], scope, why);
         outcomes.push_back({result, result == Result::Rejected ? why : Refusal::None});
         if (result != Result::Applied)
             return result;
+
+        Player* bot = ObjectAccessor::FindConnectedPlayer(ObjectGuid(first.Bot));
+        Group* group = bot ? bot->GetGroup() : nullptr;
+        scope = StepScope(steps[index].Operation, result, scope, group ? group->GetGUID().GetRawValue() : 0);
     }
     return Result::Applied;
 }

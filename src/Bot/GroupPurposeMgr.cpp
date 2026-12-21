@@ -504,6 +504,13 @@ bool GroupPurposeMgr::End(uint32 asker, EndReason reason, uint8 step)
     return EndPurpose(asker, reason, step, true);
 }
 
+GroupPurposeRules::Purpose const* GroupPurposeMgr::ByGroupNow(uint32 group)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::ByGroupNow");
+    Drain();
+    return _book.ByGroup(group);
+}
+
 void GroupPurposeMgr::ForgetBot(uint32 guid)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::ForgetBot");

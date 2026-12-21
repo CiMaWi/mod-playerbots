@@ -81,6 +81,9 @@ public:
     // World thread: the live purpose of a group id (0: none) or of an asker
     GroupPurposeRules::Purpose const* ByGroup(uint32 group) const { return _book.ByGroup(group); }
     GroupPurposeRules::Purpose const* ByAsker(uint32 asker) const { return _book.ByAsker(asker); }
+    // World thread: ByGroup after the member changes the hooks queued, so a join of this tick has its company (GR21c:
+    // a stepped order's follow or group_aim after its own join_group)
+    GroupPurposeRules::Purpose const* ByGroupNow(uint32 group);
     // World thread (and AssemblyMgr::Load at startup): every live purpose, in asker order
     std::vector<GroupPurposeRules::Purpose const*> All() const { return _book.All(); }
     // World thread (WS12b): assembly's needs and current step of a live purpose, saved asynchronously; not in the
