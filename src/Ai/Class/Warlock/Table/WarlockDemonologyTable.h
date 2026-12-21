@@ -42,7 +42,6 @@ inline constexpr auto DemonologyRows = spec::Rows(
     spec::Proc("incinerate", "molten core", spec::Subject::Target),
     // the old defaults
     spec::Spender("corruption"), spec::Spender("immolate"), spec::Spender("shadow bolt"), spec::Spender("incinerate"),
-    LastTapRow,
     // Filler
     FillerRows);
 

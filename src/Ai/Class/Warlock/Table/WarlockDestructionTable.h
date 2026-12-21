@@ -35,7 +35,7 @@ inline constexpr auto DestructionRows = spec::Rows(
     spec::Spender("immolate"), spec::Spender("incinerate"),
     spec::Renewal("corruption on attacker", Subject::Attacker).Effect("corruption"),
     spec::Renewal("corruption", Subject::TargetMine).When(spec::TargetLacks("seed of corruption", spec::Mine)),
-    spec::Spender("corruption"), spec::Spender("shadow bolt"), LastTapRow,
+    spec::Spender("corruption"), spec::Spender("shadow bolt"),
     // Filler
     FillerRows);
 

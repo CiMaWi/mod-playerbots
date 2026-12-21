@@ -5,23 +5,26 @@
  */
 
 #include "WarlockActions.h"
+
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
 #include "Event.h"
 #include "Item.h"
 #include "ObjectGuid.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "ServerFacade.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "Timer.h"
 #include "Unit.h"
 #include "Upkeep.h"
-#include "ReachRule.h"
-#include <mutex>
-#include <string>
-#include <unordered_map>
-#include <vector>
+#include "WarlockTap.h"
 
 const int ITEM_SOUL_SHARD = 6265;
 
@@ -40,8 +43,19 @@ bool CastDrainSoulAction::isUseful()
     return shards < DRAIN_SOUL_SHARD_CAP && !Upkeep::Granted(bot, UpkeepKind::Reagent);
 }
 
-// Checks if the bot's health is above a certain threshold, and if so, allows casting Life Tap
-bool CastLifeTapAction::isUseful() { return AI_VALUE2(uint8, "health", "self target") > sPlayerbotAIConfig.LowHealth; }
+// Life Tap costs health: allowed while health stands above the medium line (KC.33)
+bool CastLifeTapAction::isUseful()
+{
+    return WarlockTap::HealthAllows(AI_VALUE2(uint8, "health", "self target"), sPlayerbotAIConfig.MediumHealth);
+}
+
+// Dark Pact: the pet's mana for the bot's, when the tap may not (KC.33)
+bool CastDarkPactAction::isUseful()
+{
+    Pet* pet = bot->GetPet();
+    return WarlockTap::DarkPactAllows(pet && pet->IsAlive(), pet ? pet->GetPower(POWER_MANA) : 0,
+                                      AI_VALUE2(uint8, "health", "self target"), sPlayerbotAIConfig.MediumHealth);
+}
 
 // Banish holds only an elemental or a demon
 bool CastBanishOnCcAction::isPossible()
@@ -157,7 +171,7 @@ bool CreateSoulShardAction::isUseful()
         return false;
 
     uint32 currentShards = bot->GetItemCount(ITEM_SOUL_SHARD, false);  // false = only bags
-    const uint32 SHARD_CAP = 6;                                    // adjust as needed
+    const uint32 SHARD_CAP = 6;                                        // adjust as needed
 
     // Only allow if under cap AND there is space for a new shard
     ItemPosCountVec dest;
@@ -188,7 +202,7 @@ bool CastCreateSoulstoneAction::isUseful()
     for (uint32 id : soulstoneIds)
     {
         if (bot->GetItemCount(id, false) > 0)
-            return false;                      // Already has a soulstone
+            return false;  // Already has a soulstone
     }
 
     // Only need to check one soulstone type for bag space (usually the highest-tier)

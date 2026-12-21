@@ -1786,6 +1786,13 @@
                 "src/Ai/Class/Warrior/Table"
             ],
             "success": "spec-cast-at-me: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "warlock-tap-selftest.cpp",
+            "includes": [
+                "src/Ai/Class/Warlock"
+            ],
+            "success": "warlock-tap: \\d+ passed, 0 failed"
         }
     ]
 }

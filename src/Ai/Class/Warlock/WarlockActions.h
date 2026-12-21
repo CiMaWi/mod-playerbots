@@ -223,6 +223,15 @@ public:
     bool isUseful() override;
 };
 
+class CastDarkPactAction : public CastSpellAction
+{
+public:
+    CastDarkPactAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "dark pact") {}
+
+    std::string const GetTargetName() override { return "self target"; }
+    bool isUseful() override;
+};
+
 class DemonChargeAction : public CastSpellAction
 {
 public:

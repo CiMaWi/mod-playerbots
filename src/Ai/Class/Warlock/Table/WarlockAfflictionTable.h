@@ -23,18 +23,17 @@ inline constexpr auto AfflictionRows = spec::Rows(
     // Flight (awareness AS12b): the move tools, the racials, Drain Life (KC.31), the hinders
     race::RaceRows, DrainLifeRow, FleeHinderRows,
     // Rotation
-    TapRow, ShardRows, CcRows, GlyphTapRow, CurseRows, WardRow, TankRows, ImmolationAuraRow, AoeRows,
+    TapRow, DarkPactRow, ShardRows, CcRows, GlyphTapRow, CurseRows, WardRow, TankRows, ImmolationAuraRow, AoeRows,
     race::RaceCooldownRows, spec::Renewal("corruption on attacker", Subject::Attacker).Effect("corruption"),
     spec::Renewal("unstable affliction on attacker", Subject::Attacker), AgonyOnAttackerRow,
     spec::Renewal("corruption", Subject::TargetMine).When(spec::TargetLacks("seed of corruption", spec::Mine)),
-    spec::Renewal("unstable affliction", Subject::TargetMine), AgonyRow,
-    spec::Renewal("haunt", Subject::TargetMine),
+    spec::Renewal("unstable affliction", Subject::TargetMine), AgonyRow, spec::Renewal("haunt", Subject::TargetMine),
     // Shadow Bolt on a Shadow Trance (Nightfall), Drain Soul on a dying target
     spec::Proc("shadow bolt", "shadow trance", spec::Subject::Target),
     spec::Spender("drain soul").When(spec::Trigger("target critical health")),
     // the old defaults
     spec::Spender("corruption"), spec::Spender("unstable affliction"), spec::Spender("haunt"),
-    spec::Spender("shadow bolt"), LastTapRow,
+    spec::Spender("shadow bolt"),
     // Filler
     FillerRows);
 

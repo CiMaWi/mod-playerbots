@@ -42,8 +42,12 @@ inline constexpr auto DrainLifeLowRow = spec::Rows(spec::Heal("drain life", Heal
 inline constexpr auto FelhunterRows =
     spec::Rows(spec::Dispel("devour magic purge", DispelOn::Enemy, DispelType::Magic), spec::Interrupt("spell lock"));
 
-// Rotation, at its head after the pet rows: Life Tap at low mana
-inline constexpr auto TapRow = spec::Rows(spec::Recover("life tap", ManaTier::Low));
+// Rotation, at its head after the pet rows: the one Life Tap row, below the medium mana line (KC.33); the health bound
+// is the action's (WarlockTap::HealthAllows)
+inline constexpr auto TapRow = spec::Rows(spec::Recover("life tap", ManaTier::Medium));
+
+// Affliction: Dark Pact after the tap, the pet's mana when the tap may not (KC.33)
+inline constexpr auto DarkPactRow = spec::Rows(spec::Recover("dark pact", ManaTier::Medium));
 
 // Rotation: a soul shard made when none is held, shards destroyed when too many are
 inline constexpr auto ShardRows = spec::Rows(spec::Recover("create soul shard").Instead("no soul shard"),
@@ -87,9 +91,6 @@ inline constexpr auto AgonyOnAttackerRow =
     spec::Rows(spec::Renewal("curse of agony on attacker", Subject::Attacker).Option("curse of agony"));
 inline constexpr auto AgonyRow =
     spec::Rows(spec::Renewal("curse of agony", Subject::TargetMine).Option("curse of agony"));
-
-// Rotation's last row: Life Tap below the old mana mark while health allows
-inline constexpr auto LastTapRow = spec::Rows(spec::Recover("life tap").Instead("life tap"));
 
 // Filler: the wand below every spell, then melee
 inline constexpr auto FillerRows =

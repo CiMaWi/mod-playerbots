@@ -5,12 +5,14 @@
  */
 
 #include "WarlockTriggers.h"
+
 #include "GenericTriggers.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "TargetValue.h"
+#include "WarlockTap.h"
 
 static const uint32 SOUL_SHARD_ITEM_ID = 6265;
 
@@ -66,10 +68,7 @@ bool SoulLinkTrigger::IsActive()
     return !botAI->HasAura("soul link", target);
 }
 
-bool UnendingBreathTrigger::IsActive()
-{
-    return BuffTrigger::IsActive() && AI_VALUE2(bool, "swimming", "self target");
-}
+bool UnendingBreathTrigger::IsActive() { return BuffTrigger::IsActive() && AI_VALUE2(bool, "swimming", "self target"); }
 
 bool UnendingBreathOnPartyTrigger::IsActive()
 {
@@ -82,18 +81,11 @@ bool DecimationTrigger::IsActive()
     return aura && aura->GetDuration() > 3000;
 }
 
-// Checks if the bot's mana is below 85% and health is above a low health threshold
+// Checks if the bot's mana is below 85% and health is above the tap's bound (KC.33)
 bool LifeTapTrigger::IsActive()
 {
-    if (AI_VALUE2(uint8, "health", "self target") <= sPlayerbotAIConfig.LowHealth)
-        return false;
-
-    if (!AI_VALUE2(bool, "has mana", "self target"))
-        return false;
-    if (AI_VALUE2(uint8, "mana", "self target") >= 85)
-        return false;
-
-    return true;
+    return WarlockTap::UpkeepDue(AI_VALUE2(uint8, "health", "self target"), sPlayerbotAIConfig.MediumHealth,
+                                 AI_VALUE2(bool, "has mana", "self target"), AI_VALUE2(uint8, "mana", "self target"));
 }
 
 struct WarlockPetDef

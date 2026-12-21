@@ -244,6 +244,7 @@ public:
         creators["death coil"] = &WarlockAiObjectContextInternal::death_coil;
         creators["howl of terror"] = &WarlockAiObjectContextInternal::howl_of_terror;
         creators["life tap"] = &WarlockAiObjectContextInternal::life_tap;
+        creators["dark pact"] = &WarlockAiObjectContextInternal::dark_pact;
         creators["incinerate"] = &WarlockAiObjectContextInternal::incinerate;
         creators["conflagrate"] = &WarlockAiObjectContextInternal::conflagrate;
         creators["unstable affliction"] = &WarlockAiObjectContextInternal::unstable_affliction;
@@ -321,6 +322,7 @@ private:
     static Action* death_coil(PlayerbotAI* botAI) { return new CastWarlockDeathCoilAction(botAI); }
     static Action* howl_of_terror(PlayerbotAI* botAI) { return new CastHowlOfTerrorAction(botAI); }
     static Action* life_tap(PlayerbotAI* botAI) { return new CastLifeTapAction(botAI); }
+    static Action* dark_pact(PlayerbotAI* botAI) { return new CastDarkPactAction(botAI); }
     static Action* unstable_affliction(PlayerbotAI* botAI) { return new CastUnstableAfflictionAction(botAI); }
     static Action* unstable_affliction_on_attacker(PlayerbotAI* botAI)
     {
