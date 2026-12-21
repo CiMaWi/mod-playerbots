@@ -1419,31 +1419,39 @@ void TestHealYieldGate()
           "a Control or Defensive row has no yield gate");
 }
 
-// CF17c (CF.189, CF.190): the race heals are the self-heals of scope Self, under the defensive rule (no Instead), once
-// in every class table at the medium tier; no other Heal row has scope Self
+// CF17c (CF.189, CF.190): the race heals are self-heals of scope Self, under the defensive rule (no Instead), once in
+// every class table at the medium tier. KC.219: the druid's Regrowth and Healing Touch on the bot at the low tier in
+// Balance, Cat and Bear; no other Heal row has scope Self
 void TestSelfHealRows()
 {
     std::vector<spec::TableView> const tables = RealTables();
     std::vector<std::string> wrong;
     for (spec::TableView const& table : tables)
     {
-        size_t selfHeals = 0;
+        std::string const name(table.name);
+        bool const druidHeals = name == "balance" || name == "cat" || name == "bear";
+        size_t raceHeals = 0;
+        size_t classHeals = 0;
         for (size_t i = 0; i < table.count; ++i)
         {
             spec::Row const& row = table.rows[i];
             if (row.kind != spec::Kind::Heal || row.scope != spec::HealScope::Self)
                 continue;
-            ++selfHeals;
             std::string const action(row.action);
-            if ((action != "gift of the naaru" && action != "lifeblood") || !row.instead.empty() ||
-                row.health != spec::HealthTier::Medium)
-                wrong.push_back(std::string(table.name) + ":" + action);
+            bool const race = action == "gift of the naaru" || action == "lifeblood";
+            bool const druid = druidHeals && (action == "regrowth" || action == "healing touch");
+            spec::HealthTier const tier = race ? spec::HealthTier::Medium : spec::HealthTier::Low;
+            if ((!race && !druid) || !row.instead.empty() || row.health != tier)
+                wrong.push_back(name + ":" + action);
+            ++(race ? raceHeals : classHeals);
         }
-        if (selfHeals != 2)
-            wrong.push_back(std::string(table.name) + ": " + std::to_string(selfHeals) + " self-heals");
+        if (raceHeals != 2 || classHeals != (druidHeals ? 2u : 0u))
+            wrong.push_back(name + ": " + std::to_string(raceHeals) + " race and " + std::to_string(classHeals) +
+                            " class self-heals");
     }
     Check(!tables.empty() && wrong.empty(),
-          "every class table holds the two race heals of scope Self at the medium tier, without Instead" +
+          "every class table holds the two race heals of scope Self at the medium tier, the druid's Balance, Cat and "
+          "Bear its two self-heals at the low tier, without Instead" +
               (wrong.empty() ? std::string() : " (not: " + wrong.front() + ")"));
     spec::Row const self = spec::Heal("lifeblood", spec::HealthTier::Medium, spec::HealScope::Self);
     Check(spec::CheckRow(self) == spec::Fault::None && spec::GateOf(self) == spec::Gate::HealYield,

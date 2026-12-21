@@ -19,10 +19,10 @@
 namespace druid
 {
 inline constexpr auto BearRows = spec::Rows(
-    // Survive: Survival Instincts and Barkskin at low health, Barkskin at almost full; Frenzied Regeneration at medium
+    // Survive: Survival Instincts at low health, Barkskin and Frenzied Regeneration at medium
     InstinctsRows, BarkskinRow, spec::Defensive("frenzied regeneration", HealthTier::Medium),
-    // Dispel (option "cure")
-    CureRows,
+    // Dispel, solo: Remove Curse, Abolish Poison on the bot
+    FeralCureRows,
     // Interrupt: Bash, Bash on an enemy healer; Growl, then Faerie Fire (Feral), on an enemy that left the bear
     spec::Interrupt("bash"), spec::Interrupt("bash on enemy healer", spec::Who::EnemyHealer), spec::Taunt("growl"),
     spec::Taunt("faerie fire (feral)"),
@@ -32,8 +32,10 @@ inline constexpr auto BearRows = spec::Rows(
     spec::MoveTool("feral charge - bear", spec::Purpose::Close).Option("feral charge"),
     // Flight (awareness AS12b): the move tools, the racials, the hinders
     race::RaceRows,
-    // Rotation, at its head: the hold; Nature's Grasp; Berserk (option "boost")
-    CcRows, GraspRow, race::RaceCooldownRows, BerserkRow,
+    // Heal, solo: Regrowth on the bot at low health, Healing Touch before it
+    SoloSelfHealRows,
+    // Rotation, at its head: the hold; Berserk (option "boost")
+    CcRows, race::RaceCooldownRows, BerserkRow,
     // Challenging Roar on four enemies, Mangle while Berserk lasts, Demoralizing Roar on three, Swipe on two
     spec::Aoe("challenging roar", spec::Centre::Self, 4), spec::Proc("mangle (bear)", "berserk", spec::Subject::Target),
     spec::Aoe("demoralizing roar", spec::Centre::Self, 3), spec::Aoe("swipe (bear)", spec::Centre::Self, 2),

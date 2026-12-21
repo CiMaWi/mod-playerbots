@@ -6,24 +6,51 @@
 
 #include "DruidShapeshiftActions.h"
 #include "Playerbots.h"
+#include "SpellAuraEffects.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 
-std::vector<NextAction> druid::LeaveFormFor(PlayerbotAI* botAI, std::string const& spell)
+namespace
+{
+// The spell when the bot's form forbids it, else null (no form, an unknown spell, or the game's own test passes)
+SpellInfo const* ForbiddenInForm(PlayerbotAI* botAI, std::string const& spell)
 {
     ShapeshiftForm const form = botAI->GetBot()->GetShapeshiftForm();
     if (form == FORM_NONE)
-        return {};
+        return nullptr;
 
     uint32 const spellId = botAI->GetAiObjectContext()->GetValue<uint32>("spell id", spell)->Get();
     SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellId);
     if (!info || info->CheckShapeshift(form) == SPELL_CAST_OK)
+        return nullptr;
+
+    return info;
+}
+}  // namespace
+
+std::vector<NextAction> druid::LeaveFormFor(PlayerbotAI* botAI, std::string const& spell)
+{
+    if (!ForbiddenInForm(botAI, spell))
         return {};
 
-    if (form == FORM_TREE)
+    if (botAI->GetBot()->GetShapeshiftForm() == FORM_TREE)
         return {NextAction("cancel tree form")};
 
     return {NextAction("caster form")};
+}
+
+bool druid::CoversFormReturn(PlayerbotAI* botAI, std::string const& spell)
+{
+    SpellInfo const* const info = ForbiddenInForm(botAI, spell);
+    if (!info)
+        return true;
+
+    Player* const bot = botAI->GetBot();
+    Unit::AuraEffectList const& forms = bot->GetAuraEffectsByType(SPELL_AURA_MOD_SHAPESHIFT);
+    SpellInfo const* const form = forms.empty() ? nullptr : forms.front()->GetSpellInfo();
+    int32 const formCost = form ? std::max(0, form->CalcPowerCost(bot, form->GetSchoolMask())) : 0;
+    int32 const cost = std::max(0, info->CalcPowerCost(bot, info->GetSchoolMask())) + formCost;
+    return static_cast<int32>(bot->GetPower(POWER_MANA)) >= cost;
 }
 
 bool CastBearFormAction::isUseful()
@@ -79,8 +106,7 @@ bool CastCasterFormAction::Execute(Event /*event*/)
 bool CastCasterFormAction::isUseful()
 {
     return botAI->HasAnyAuraOf(GetTarget(), "dire bear form", "bear form", "cat form", "travel form", "aquatic form",
-                               "flight form", "swift flight form", "moonkin form", nullptr) &&
-           AI_VALUE2(uint8, "mana", "self target") > sPlayerbotAIConfig.MediumHealth;
+                               "flight form", "swift flight form", "moonkin form", nullptr);
 }
 
 bool CastCancelDruidAction::Execute(Event /*event*/)

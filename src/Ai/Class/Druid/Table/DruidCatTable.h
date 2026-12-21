@@ -20,10 +20,10 @@
 namespace druid
 {
 inline constexpr auto CatRows = spec::Rows(
-    // Survive: Survival Instincts and Barkskin at low health, Barkskin at almost full; Cower on threat
+    // Survive: Survival Instincts at low health, Barkskin at medium; Cower on threat
     InstinctsRows, BarkskinRow, spec::Shed("cower"),
-    // Dispel (option "cure")
-    CureRows,
+    // Dispel, solo: Remove Curse, Abolish Poison on the bot
+    FeralCureRows,
     // Move, at its head: Cat Form, then Prowl toward the engage target
     spec::Form("cat form"), spec::Form("prowl").Instead("prowl"),
     // the flag dashes; Feral Charge (option "feral charge") and Dash to close in
@@ -36,14 +36,16 @@ inline constexpr auto CatRows = spec::Rows(
     spec::Opener("pounce").When(spec::Trigger("combo points not full")),
     // Flight (awareness AS12b): the move tools and the racials
     FleeDashRow, race::RaceRows,
+    // Heal, solo: Regrowth on the bot at low health, Healing Touch before it
+    SoloSelfHealRows,
     // Heal (option "offheal"): Regrowth, then Healing Touch at critical health, Healing Touch at low, Rejuvenation at
     // medium
     spec::Heal("regrowth on party", HealthTier::Critical).Option("offheal"),
     spec::Heal("healing touch on party", HealthTier::Critical).Option("offheal"),
     spec::Heal("healing touch on party", HealthTier::Low).Option("offheal"),
     spec::Heal("rejuvenation on party", HealthTier::Medium).Option("offheal"),
-    // Rotation, at its head: the hold while Predator's Swiftness lasts; Nature's Grasp
-    CatCcRows, GraspRow,
+    // Rotation, at its head: the hold while Predator's Swiftness lasts
+    CatCcRows,
     // Innervate on a healer low on mana, Rebirth, Berserk (option "boost"), Tiger's Fury low on energy, Savage Roar
     spec::Cooldown("innervate on healer", spec::CooldownUse::Recover).When(spec::Trigger("healer low mana")),
     RebirthRow, race::RaceCooldownRows, BerserkRow,

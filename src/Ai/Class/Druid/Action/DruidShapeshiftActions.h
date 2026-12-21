@@ -16,6 +16,10 @@ namespace druid
 // The step out of the bot's form that a spell needs (combat-foundation INTERFACE 15.37): none where the form allows
 // the spell (the game's own test), `cancel tree form` in tree form, `caster form` in any other form
 std::vector<NextAction> LeaveFormFor(PlayerbotAI* botAI, std::string const& spell);
+
+// Whether the bot's mana pays for the spell and the form it steps out of for it, so the form's row can take the form
+// back after the cast (KC.219); true where the form allows the spell
+bool CoversFormReturn(PlayerbotAI* botAI, std::string const& spell);
 }  // namespace druid
 
 class CastBearFormAction : public CastBuffSpellAction

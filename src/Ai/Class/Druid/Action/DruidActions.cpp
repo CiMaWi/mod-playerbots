@@ -166,6 +166,53 @@ std::vector<NextAction> CastCycloneCcAction::getPrerequisites()
     return NextAction::merge(druid::LeaveFormFor(botAI, spell), CastCrowdControlSpellAction::getPrerequisites());
 }
 
+// The self heals and the cures step out of the bot's form as the party heals do, once the mana covers the spell and
+// the form's return (KC.219)
+bool CastRejuvenationAction::isUseful()
+{
+    return CastHealingSpellAction::isUseful() && druid::CoversFormReturn(botAI, spell);
+}
+
+std::vector<NextAction> CastRejuvenationAction::getPrerequisites()
+{
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell), CastHealingSpellAction::getPrerequisites());
+}
+
+bool CastRegrowthAction::isUseful()
+{
+    return CastHealingSpellAction::isUseful() && druid::CoversFormReturn(botAI, spell);
+}
+
+std::vector<NextAction> CastRegrowthAction::getPrerequisites()
+{
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell), CastHealingSpellAction::getPrerequisites());
+}
+
+bool CastHealingTouchAction::isUseful()
+{
+    return CastHealingSpellAction::isUseful() && druid::CoversFormReturn(botAI, spell);
+}
+
+std::vector<NextAction> CastHealingTouchAction::getPrerequisites()
+{
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell), CastHealingSpellAction::getPrerequisites());
+}
+
+bool CastCurePoisonOnPartyAction::isUseful()
+{
+    return CurePartyMemberAction::isUseful() && druid::CoversFormReturn(botAI, spell);
+}
+
+bool CastAbolishPoisonOnPartyAction::isUseful()
+{
+    return CurePartyMemberAction::isUseful() && druid::CoversFormReturn(botAI, spell);
+}
+
+bool CastDruidRemoveCurseOnPartyAction::isUseful()
+{
+    return CurePartyMemberAction::isUseful() && druid::CoversFormReturn(botAI, spell);
+}
+
 std::vector<NextAction> CastCurePoisonOnPartyAction::getPrerequisites()
 {
     return NextAction::merge(druid::LeaveFormFor(botAI, spell), CurePartyMemberAction::getPrerequisites());

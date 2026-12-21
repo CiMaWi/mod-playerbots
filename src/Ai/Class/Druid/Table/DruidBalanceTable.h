@@ -25,6 +25,8 @@ inline constexpr auto BalanceRows = spec::Rows(
     spec::MoveTool("typhoon", spec::Purpose::Escape).Option("aoe"),
     // Flight (awareness AS12b): the move tools, the racials, the hinders
     race::RaceRows,
+    // Heal: Regrowth on the bot at low health, Healing Touch before it (KC.219)
+    SelfHealRows,
     // Rotation, at its head: Force of Nature's treants, their stance set and spells toggled once per new treant
     // (option "boost", KC.19)
     spec::Pet("set pet stance", spec::PetUse::Order).Option("boost"),

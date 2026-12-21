@@ -30,18 +30,27 @@ class CastRejuvenationAction : public CastHealingSpellAction
 {
 public:
     CastRejuvenationAction(PlayerbotAI* botAI) : CastHealingSpellAction(botAI, "rejuvenation") {}
+
+    bool isUseful() override;
+    std::vector<NextAction> getPrerequisites() override;
 };
 
 class CastRegrowthAction : public CastHealingSpellAction
 {
 public:
     CastRegrowthAction(PlayerbotAI* botAI) : CastHealingSpellAction(botAI, "regrowth") {}
+
+    bool isUseful() override;
+    std::vector<NextAction> getPrerequisites() override;
 };
 
 class CastHealingTouchAction : public CastHealingSpellAction
 {
 public:
     CastHealingTouchAction(PlayerbotAI* botAI) : CastHealingSpellAction(botAI, "healing touch") {}
+
+    bool isUseful() override;
+    std::vector<NextAction> getPrerequisites() override;
 };
 
 class CastRejuvenationOnPartyAction : public HealPartyMemberAction
@@ -254,6 +263,7 @@ class CastCurePoisonOnPartyAction : public CurePartyMemberAction
 public:
     CastCurePoisonOnPartyAction(PlayerbotAI* botAI) : CurePartyMemberAction(botAI, "cure poison", DISPEL_POISON) {}
 
+    bool isUseful() override;
     std::vector<NextAction> getPrerequisites() override;
 };
 
@@ -271,6 +281,7 @@ public:
     {
     }
 
+    bool isUseful() override;
     std::vector<NextAction> getPrerequisites() override;
     std::vector<NextAction> getAlternatives() override;
 };
@@ -343,6 +354,7 @@ class CastDruidRemoveCurseOnPartyAction : public CurePartyMemberAction
 public:
     CastDruidRemoveCurseOnPartyAction(PlayerbotAI* botAI) : CurePartyMemberAction(botAI, "remove curse", DISPEL_CURSE) {}
 
+    bool isUseful() override;
     std::vector<NextAction> getPrerequisites() override;
 };
 
