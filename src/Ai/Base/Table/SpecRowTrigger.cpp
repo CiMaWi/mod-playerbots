@@ -423,7 +423,6 @@ public:
         facts.danger = fight.danger;
         facts.liveS = fight.liveS;
         facts.fightS = fight.fightS;
-        facts.topEnemyLeft = fight.topEnemyLeft;
         return DefensiveRules::Due(facts, big, [this]() { return OtherBigRuns(); });
     }
 

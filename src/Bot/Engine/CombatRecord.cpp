@@ -62,7 +62,8 @@ static_assert(DISPEL_MAGIC == 1 && DISPEL_CURSE == 2 && DISPEL_DISEASE == 3 && D
 
 // combat_known's classifier reads the core's numbers through CombatKinds::Data
 namespace KindData = CombatKinds::Data;
-static_assert(KindData::EFFECT_HEAL == SPELL_EFFECT_HEAL && KindData::EFFECT_LEAP == SPELL_EFFECT_LEAP &&
+static_assert(KindData::EFFECT_HEALTH_LEECH == SPELL_EFFECT_HEALTH_LEECH &&
+              KindData::EFFECT_HEAL == SPELL_EFFECT_HEAL && KindData::EFFECT_LEAP == SPELL_EFFECT_LEAP &&
               KindData::EFFECT_ENERGIZE == SPELL_EFFECT_ENERGIZE && KindData::EFFECT_DISPEL == SPELL_EFFECT_DISPEL &&
               KindData::EFFECT_JUMP == SPELL_EFFECT_JUMP && KindData::EFFECT_JUMP_DEST == SPELL_EFFECT_JUMP_DEST &&
               KindData::EFFECT_THREAT == SPELL_EFFECT_THREAT &&
@@ -1005,6 +1006,7 @@ CombatKinds::SpellFacts FactsOf(Player* bot, SpellInfo const* info)
         out.mechanic = effect.Mechanic;
         out.misc = effect.MiscValue;
         out.value = effect.CalcValue(bot);
+        out.amount = effect.BasePoints + effect.DieSides;
         out.aim = AimOf(effect);
         out.area = effect.IsTargetingArea();
         out.chain = effect.ChainTarget;
