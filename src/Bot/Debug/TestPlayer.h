@@ -66,6 +66,17 @@ public:
     // Invites a character as a client would (CMSG_GROUP_INVITE through the test player's session): the character's
     // answer decides; a bot's own trigger answers at once
     static bool HandleInviteCommand(ChatHandler* handler, char const* args);
+    // The person's other client actions, each through the test player's session (GR10): "leave" leaves its group
+    // (CMSG_GROUP_DISBAND), "decline" declines the pending invitation (CMSG_GROUP_DECLINE), "walk <x> <y> <z>|<place>"
+    // walks to a point of its map or to a .tele place of it (a motion, no teleport), "quest <id>" (also "accept quest
+    // <id>") takes a quest into its log, "attack <player>|creature <entry>" selects and attacks a unit
+    // (CMSG_SET_SELECTION, CMSG_ATTACKSWING). Each takes a leading as=<character> and prints one result line
+    static bool HandleLeaveCommand(ChatHandler* handler, char const* args);
+    static bool HandleDeclineCommand(ChatHandler* handler, char const* args);
+    static bool HandleWalkCommand(ChatHandler* handler, char const* args);
+    static bool HandleQuestCommand(ChatHandler* handler, char const* args);
+    static bool HandleAcceptCommand(ChatHandler* handler, char const* args);
+    static bool HandleAttackCommand(ChatHandler* handler, char const* args);
     // Queues a 2v2 arena (rated: in a 2v2 team with the character, founded if missing) grouped with a character;
     // "leave" leaves the queue. The test player accepts every battleground invite
     static bool HandleArenaQueueCommand(ChatHandler* handler, char const* args);
@@ -92,6 +103,11 @@ private:
         bool Party(ChatHandler* handler, std::string const& text);
         bool GroupWith(ChatHandler* handler, std::string const& target);
         bool Invite(ChatHandler* handler, std::string const& target);
+        bool Leave(ChatHandler* handler);
+        bool Decline(ChatHandler* handler);
+        bool Walk(ChatHandler* handler, std::string const& where);
+        bool TakeQuest(ChatHandler* handler, uint32 questId);
+        bool Attack(ChatHandler* handler, std::string const& target);
         bool ArenaQueue(ChatHandler* handler, std::string const& partnerName, bool rated);
         bool OpenReadyCheck(ChatHandler* handler, std::string const& target);
         void Update(uint32 diff);
