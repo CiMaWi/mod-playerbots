@@ -34,6 +34,10 @@ namespace QuestFieldExec
 struct PlaceNode;
 struct SpotChoice;
 }  // namespace QuestFieldExec
+namespace QuestGroupRules
+{
+struct Member;
+}  // namespace QuestGroupRules
 }  // namespace Planner
 
 // Questing groups (groups and guilds WS13a, plan section 3.9): bots that quest together as one group with the purpose
@@ -149,6 +153,10 @@ public:
         float margin = 0.0f;
     };
     Review CompanyReview(uint64 member);
+    // Groups-2 GR18 (plan 3.6): a member's figures on its group's published plan (shared and alone, the join rule's
+    // Member), for a person's ask into the group (CompanyRules::PersonJoins); false, `out` untouched: no plan holds
+    // it. Any thread (one atomic load while no group has a board entry)
+    bool MateOf(uint64 member, Planner::QuestGroupRules::Member& out);
     // Any thread, each planner tick of a questing member (one atomic load while no group has a board entry): true once
     // per version when its group published a newer plan than the one its last job read; true too while the member's
     // view of who is away (`known`, `away`, by the board's roster) differs from the board's, and once when the group's

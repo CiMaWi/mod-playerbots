@@ -128,7 +128,15 @@ void StarterMgr::OnWish(Player* bot, StarterRules::Kind kind)
     Offer(bot, StarterRules::TABLE[index], {});
 }
 
-void StarterMgr::Offer(Player* bot, StarterRules::Row const& rowRef, StarterRules::Facts const& facts)
+void StarterMgr::OnAnswer(Player* bot, Player* person)
+{
+    if (!Online() || !bot || !person || IsRealPlayer(bot) || !bot->IsInWorld())
+        return;
+
+    Offer(bot, StarterRules::TABLE[static_cast<std::size_t>(Kind::Answer)], {}, person);
+}
+
+void StarterMgr::Offer(Player* bot, StarterRules::Row const& rowRef, StarterRules::Facts const& facts, Player* to)
 {
     StarterRules::Row const* row = &rowRef;
     std::vector<ObjectGuid> listeners;
@@ -141,7 +149,14 @@ void StarterMgr::Offer(Player* bot, StarterRules::Row const& rowRef, StarterRule
     StarterRules::Seen seen;
     ObjectGuid heard;
     Group* const group = bot->GetGroup();
-    for (ObjectGuid const& guid : listeners)
+    if (to && to->IsInWorld())
+    {
+        seen.Perceived = true;
+        seen.Where = StarterRules::Scope::Whisper;
+        seen.ScopeKey = bot->GetGUID().GetCounter();
+        heard = to->GetGUID();
+    }
+    for (ObjectGuid const& guid : to ? std::vector<ObjectGuid>{} : listeners)
     {
         Player* const player = ObjectAccessor::FindConnectedPlayer(guid);
         // A watcher (BotWatch) is an observer at the bot's side, not a player it meets

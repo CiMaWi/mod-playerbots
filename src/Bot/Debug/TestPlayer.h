@@ -76,6 +76,10 @@ public:
     // Groups-2 GR16: `wish [as=<test player>] <bot> hold|go`, the person's word on a company member's wish as the
     // bridge's wish_hold and wish_go rows give it (CompanyWishes::Board::Answer), for cases with the bridge off
     static bool HandleWishCommand(ChatHandler* handler, char const* args);
+    // Groups-2 GR18: the bridge's join_group for a person into a bot's group of bots, for cases with the bridge off:
+    // the group's join rule (PlayerbotBridge::PersonJoinWord) refuses with its word, else the group's leader invites
+    // the test player and it accepts
+    static bool HandleJoinCommand(ChatHandler* handler, char const* args);
     static bool HandleWalkCommand(ChatHandler* handler, char const* args);
     static bool HandleQuestCommand(ChatHandler* handler, char const* args);
     static bool HandleAcceptCommand(ChatHandler* handler, char const* args);
@@ -109,6 +113,7 @@ private:
         bool Leave(ChatHandler* handler);
         bool Decline(ChatHandler* handler);
         bool Wish(ChatHandler* handler, std::string const& botName, std::string const& word);
+        bool Join(ChatHandler* handler, std::string const& botName);
         bool Walk(ChatHandler* handler, std::string const& where);
         bool TakeQuest(ChatHandler* handler, uint32 questId);
         bool Attack(ChatHandler* handler, std::string const& target);

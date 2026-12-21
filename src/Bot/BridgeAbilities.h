@@ -189,6 +189,9 @@ std::span<Refusal const> CommonRefusals();
 
 // The word and sentence of a refusal; None's sentence is empty, and an unknown value reads as None.
 RefusalText const& RefusalWords(Refusal reason);
+// Groups-2 GR18: join_group's rule for a person into the bot's group of bots (CompanyRules::PersonJoins), its
+// refusing term's word; None when the bot has no group or the group takes the person. World thread
+Refusal PersonJoinWord(Player* bot, Player* person);
 
 bool Takes(AbilityRow const& row, OrderField field);
 // The row's parameter carried in the field; null for none.

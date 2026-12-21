@@ -903,6 +903,14 @@ inline constexpr char const* UNKNOWN_NAME = "You know nothing by that name.";
 // What the model is told when the reason is no_wish (wish_hold, wish_go: the bot has said no wish now).
 inline constexpr char const* NO_WISH = "You have not said that you want anything right now.";
 
+// What the model is told when join_group answers a person's ask into the bot's group of bots (groups-2 GR18): full,
+// busy, level, gain, stranger.
+inline constexpr char const* GROUP_FULL = "Your group has no room for them.";
+inline constexpr char const* BUSY = "Your group is bound to something else right now.";
+inline constexpr char const* LEVEL_APART = "Your levels are too far apart for that.";
+inline constexpr char const* NO_GAIN = "It would cost your group more than it brings right now.";
+inline constexpr char const* STRANGER = "You do not know them well enough for that.";
+
 // ---------------------------------------------------------------------------------------------
 // Told by the chat module (mod-ollama-chat), not by the registry
 // ---------------------------------------------------------------------------------------------
@@ -952,7 +960,7 @@ inline constexpr char const* TIME_PASSED = "The time you meant to wait has passe
 namespace Starters
 {
 // One sentence per starter kind, in StarterRules::Kind order: loot, kill, quest, level, visit, need, praise, wish,
-// suggest.
+// suggest, answer.
 inline constexpr char const* SENTENCES[] = {"You just put on an item that is better than the one you wore.",
                                             "You just killed a rare creature.",
                                             "You just completed a quest.",
@@ -961,7 +969,8 @@ inline constexpr char const* SENTENCES[] = {"You just put on an item that is bet
                                             "You just found that you cannot afford something you need.",
                                             "You just saw the player beside you put on a better item they can use.",
                                             "You just felt you want to do something on your own or leave the group.",
-                                            "You just thought of something the group could do next."};
+                                            "You just thought of something the group could do next.",
+                                            "You just answered a player's invitation to join their group."};
 }  // namespace Starters
 
 // ---------------------------------------------------------------------------------------------

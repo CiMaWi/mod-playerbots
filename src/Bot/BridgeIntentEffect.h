@@ -113,7 +113,13 @@ enum class Refusal : uint8_t
     NothingHere,   // Errands, SetHearth, GrindHere, GatherHere: nothing to do here.
     AlreadyThere,  // GoTo, MeetAt: the bot is at the place.
     UnknownName,   // Attack, mark, focus healing, quest: nothing of that name the bot sees or has in its log.
-    NoWish         // WishHold, WishGo: the bot has no open wish (groups-2 GR16).
+    NoWish,        // WishHold, WishGo: the bot has no open wish (groups-2 GR16).
+    // JoinGroup, a person into a random bot's group of bots (groups-2 GR18, CompanyRules::PersonJoins), by its term:
+    GroupFull,   // a person is in it already, or it holds as many bots as a company may.
+    Busy,        // a seat holds the group (a dungeon or an elite party).
+    LevelApart,  // a bot's level is too far from the person's.
+    NoGain,      // a bot that knows the person would lose by it.
+    Stranger     // a bot that does not know the person would lose by it.
 };
 
 // Formation only: the wire shapes, mapped to playerbots formations (close -> near, spread -> far, line -> line).

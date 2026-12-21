@@ -1357,6 +1357,28 @@ QuestGroupBoard::Review QuestGroupBoard::CompanyReview(uint64 member)
     return review;
 }
 
+bool QuestGroupBoard::MateOf(uint64 member, Planner::QuestGroupRules::Member& out)
+{
+    if (!_members.load(std::memory_order_relaxed))
+        return false;
+    std::lock_guard<std::mutex> lock(_state->mutex);
+    auto const group = _state->memberGroup.find(member);
+    if (group == _state->memberGroup.end())
+        return false;
+    auto const found = _state->groups.find(group->second);
+    if (found == _state->groups.end() || !found->second.published)
+        return false;
+    Published const& published = *found->second.published;
+    for (size_t i = 0; i < published.roster.size() && i < published.figures.size(); ++i)
+        if (published.roster[i] == member)
+        {
+            out.shared = published.figures[i].shared;
+            out.alone = published.figures[i].alone;
+            return true;
+        }
+    return false;
+}
+
 QuestGroupBoard::Took QuestGroupBoard::Taken(uint64 member, uint32 firstNode)
 {
     Took took;

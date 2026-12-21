@@ -27,11 +27,14 @@
 #include "BridgeSpellRule.h"
 #include "BridgeTexts.h"
 #include "ChatShortcutActions.h"
+#include "CompanyJoinRules.h"
 #include "CompanyWishes.h"
+#include "DungeonAsk.h"
 #include "EmoteAction.h"
 #include "Event.h"
 #include "EventLog.h"
 #include "Formations.h"
+#include "FriendMgr.h"
 #include "Group.h"
 #include "GroupPurposeMgr.h"
 #include "InviteToGroupAction.h"
@@ -48,6 +51,8 @@
 #include "PullActions.h"
 #include "PullStrategy.h"
 #include "QuestDef.h"
+#include "QuestGroupBoard.h"
+#include "QuestGroupConfig.h"
 #include "QuestPackets.h"
 #include "RandomPlayerbotMgr.h"
 #include "ReadyCheckAction.h"
@@ -576,10 +581,56 @@ bool AcceptsLeaderOf(ActFacts const& act, Group* group)
     return leader && act.Ai->GetSecurity()->CheckLevelFor(PLAYERBOT_SECURITY_INVITE, true, leader);
 }
 
+// Groups-2 GR18 (plan 3.6, GR.10): a person asks into a random bot's group of bots: the group's join rule with the
+// person as the newcomer (CompanyRules::PersonJoins: each bot's figures from its group's published plan, its
+// acquaintance with the person), its refusing term as the refusal. None for any other partner, bot or group
+Refusal PersonJoinRefusal(Player* bot, Player* person, Group* own)
+{
+    if (!sRandomPlayerbotMgr.IsRandomBot(bot) || !IsPersonPlayer(person))
+        return Refusal::None;
+
+    CompanyRules::Asked asked;
+    asked.roster = GroupPurposeMgr::RosterOf(own);
+    asked.personLevel = static_cast<uint8>(person->GetLevel());
+    std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot);
+    if ((purpose && purpose->kind != GroupPurposeRules::Kind::Questing &&
+         purpose->kind != GroupPurposeRules::Kind::Meet) ||
+        own->isRaidGroup())
+        asked.standing = CompanyRules::Standing::Seated;
+    for (GroupReference* ref = own->GetFirstMember(); ref; ref = ref->next())
+    {
+        Player* member = ref->GetSource();
+        if (!member || IsPersonPlayer(member))
+            continue;
+
+        CompanyRules::Mate mate;
+        mate.member.level = static_cast<uint8>(member->GetLevel());
+        mate.member.seat = DungeonAsk::SeatOf(member);
+        QuestGroupBoard::Instance().MateOf(member->GetGUID().GetRawValue(), mate.member);
+        mate.score = FriendMgr::Knows(member->GetGUID().GetCounter(), person->GetGUID().GetCounter());
+        asked.mates.push_back(mate);
+    }
+    switch (CompanyRules::PersonJoins(asked, QuestGroupConfigStorage(), CompanyConfigStorage().KnowingOf()))
+    {
+        case CompanyRules::Reply::Full:
+            return Refusal::GroupFull;
+        case CompanyRules::Reply::Busy:
+            return Refusal::Busy;
+        case CompanyRules::Reply::Level:
+            return Refusal::LevelApart;
+        case CompanyRules::Reply::Gain:
+            return Refusal::NoGain;
+        case CompanyRules::Reply::Stranger:
+            return Refusal::Stranger;
+        default:
+            return Refusal::None;
+    }
+}
+
 // join_group: in the partner's group already; the partner's invitation it holds; the partner's group, when the
 // partner may invite and it has room, and the bot has none; else the bot invites the partner, from no group or one it
 // may invite into with room. Another group or invitation, a battleground queue, a full group or a leader the bot's
-// security does not admit: cannot_now.
+// security does not admit: cannot_now. A person into a random bot's group of bots: its join rule's word (GR18)
 Refusal JoinCheck(ActFacts const& act)
 {
     Player* bot = act.Bot;
@@ -603,14 +654,18 @@ Refusal JoinCheck(ActFacts const& act)
     if (partner->GetGroupInvite())
         return Refusal::CannotNow;
 
-    return !own || (MayInvite(own, bot) && !own->IsFull()) ? Refusal::None : Refusal::CannotNow;
+    if (!own)
+        return Refusal::None;
+
+    return MayInvite(own, bot) && !own->IsFull() ? PersonJoinRefusal(bot, partner, own) : Refusal::CannotNow;
 }
 
 // The accept of an invitation (AcceptInvitationAction: the leader as a random bot's master, the group strategies),
 // without its summon: a conversation's join never teleports (LC.8). Applied when the partner's group took the bot.
 Result AcceptInvite(ActFacts const& act)
 {
-    AcceptInvitationAction accept(act.Ai, false);
+    // The conversation's join is the bot's own answer (groups-2 GR18: not held for its plan)
+    AcceptInvitationAction accept(act.Ai, false, true);
     RunCommand(accept, "accept invitation", "", act.Partner);
     Group* group = act.Bot->GetGroup();
     return group && group->IsMember(act.Partner->GetGUID()) ? Result::Applied : Result::Failed;
@@ -773,7 +828,8 @@ constexpr Refusal ErrandRefusals[] = {Refusal::NotPlanner, Refusal::GoalHeld, Re
 constexpr Refusal HereRefusals[] = {Refusal::NotPlanner, Refusal::GoalHeld, Refusal::CannotNow, Refusal::NothingHere};
 constexpr Refusal PlanRefusals[] = {Refusal::NotPlanner, Refusal::GoalHeld};
 constexpr Refusal ReadyRefusals[] = {Refusal::CannotNow};
-constexpr Refusal JoinRefusals[] = {Refusal::CannotNow};
+constexpr Refusal JoinRefusals[] = {Refusal::CannotNow,  Refusal::GroupFull, Refusal::Busy,
+                                    Refusal::LevelApart, Refusal::NoGain,    Refusal::Stranger};
 constexpr Refusal QuestShareRefusals[] = {Refusal::NotInGroup, Refusal::UnknownName, Refusal::CannotNow};
 
 constexpr Refusal WishRefusals[] = {Refusal::NotWithYou, Refusal::NoWish};
@@ -810,7 +866,12 @@ constexpr RefusalText RefusalTexts[] = {
     {Refusal::NothingHere, "nothing_here", BridgeTexts::Refusals::NOTHING_HERE},
     {Refusal::AlreadyThere, "already_there", BridgeTexts::Refusals::ALREADY_THERE},
     {Refusal::UnknownName, "unknown_name", BridgeTexts::Refusals::UNKNOWN_NAME},
-    {Refusal::NoWish, "no_wish", BridgeTexts::Refusals::NO_WISH}};
+    {Refusal::NoWish, "no_wish", BridgeTexts::Refusals::NO_WISH},
+    {Refusal::GroupFull, "full", BridgeTexts::Refusals::GROUP_FULL},
+    {Refusal::Busy, "busy", BridgeTexts::Refusals::BUSY},
+    {Refusal::LevelApart, "level", BridgeTexts::Refusals::LEVEL_APART},
+    {Refusal::NoGain, "gain", BridgeTexts::Refusals::NO_GAIN},
+    {Refusal::Stranger, "stranger", BridgeTexts::Refusals::STRANGER}};
 
 constexpr bool RefusalTextsInOrder()
 {
@@ -818,7 +879,7 @@ constexpr bool RefusalTextsInOrder()
         if (static_cast<std::size_t>(RefusalTexts[index].Code) != index)
             return false;
 
-    return static_cast<std::size_t>(Refusal::NoWish) + 1 == std::size(RefusalTexts);
+    return static_cast<std::size_t>(Refusal::Stranger) + 1 == std::size(RefusalTexts);
 }
 static_assert(RefusalTextsInOrder(), "one text per Refusal, in the enum's order");
 
@@ -1186,6 +1247,12 @@ static_assert(std::size(Rows) + std::size(NoEffect) == IntentCount, "every Inten
 Result ExecuteSteps(PostMapJoin const& phase, std::span<Order const> steps, std::function<bool()> const& authorize,
                     std::vector<StepOutcome>& outcomes);
 }  // namespace
+
+Refusal PersonJoinWord(Player* bot, Player* person)
+{
+    Group* own = bot->GetGroup();
+    return own && !own->IsMember(person->GetGUID()) ? PersonJoinRefusal(bot, person, own) : Refusal::None;
+}
 
 Result Execute(PostMapJoin const& phase, Order const& order, std::function<bool()> const& authorize, Refusal* why)
 {

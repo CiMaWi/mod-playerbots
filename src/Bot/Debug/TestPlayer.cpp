@@ -16,6 +16,7 @@
 #include "ArenaTeam.h"
 #include "ArenaTeamMgr.h"
 #include "BattlegroundMgr.h"
+#include "BridgeAbilities.h"
 #include "CharacterCache.h"
 #include "Chat.h"
 #include "CompanyWishes.h"
@@ -350,6 +351,25 @@ bool TestPlayerMgr::HandleWalkCommand(ChatHandler* handler, char const* args)
     return character->Walk(handler, rest.substr(first, rest.find_last_not_of(" \t") - first + 1));
 }
 
+bool TestPlayerMgr::HandleJoinCommand(ChatHandler* handler, char const* args)
+{
+    if (!CheckEnabled(handler))
+        return false;
+
+    std::string rest(args ? args : "");
+    Character* character = Instance().Pick(handler, rest);
+    if (!character)
+        return false;
+
+    std::istringstream in(rest);
+    std::string botName;
+    in >> botName;
+    if (botName.empty())
+        return Fail(handler, "Usage: .playerbots testplayer join [as=<test player>] <bot>");
+
+    return character->Join(handler, botName);
+}
+
 bool TestPlayerMgr::HandleQuestCommand(ChatHandler* handler, char const* args)
 {
     if (!CheckEnabled(handler))
@@ -603,6 +623,50 @@ bool TestPlayerMgr::Character::Wish(ChatHandler* handler, std::string const& bot
 
     handler->PSendSysMessage("Test player {} answered wish_{} to {}", _name, word, botName);
     LOG_INFO("playerbots", "TestPlayer: {} answered wish_{} to {}", _name, word, botName);
+    return true;
+}
+
+// join_group's stand-in (groups-2 GR18): a refusal is the verb's result, said with its word, not a fault
+bool TestPlayerMgr::Character::Join(ChatHandler* handler, std::string const& botName)
+{
+    Player* player = OnlinePlayer();
+    if (!player)
+        return Fail(handler, "No test player is online");
+
+    Player* bot = ObjectAccessor::FindPlayerByName(botName);
+    Group* group = bot ? bot->GetGroup() : nullptr;
+    if (!group || group->IsMember(player->GetGUID()) || player->GetGroup())
+        return Fail(handler, Acore::StringFormat("{} has no group to join, or {} is grouped", botName, _name));
+
+    PlayerbotBridge::Refusal const why = PlayerbotBridge::PersonJoinWord(bot, player);
+    if (why != PlayerbotBridge::Refusal::None)
+    {
+        char const* const word = PlayerbotBridge::RefusalWords(why).Word;
+        handler->PSendSysMessage("Test player {} join_group {}: refused {}", _name, botName, word);
+        LOG_INFO("playerbots", "TestPlayer: {} join_group {}: refused {}", _name, botName, word);
+        return true;
+    }
+
+    Player* leader = ObjectAccessor::FindPlayer(group->GetLeaderGUID());
+    if (!leader || !leader->GetSession())
+        return Fail(handler, Acore::StringFormat("{}'s group has no leader online", botName));
+
+    // The leader's invite (JoinOnce: the bot's InviteToGroupAction), then the test player's accept
+    WorldPacket invite(CMSG_GROUP_INVITE, player->GetName().size() + 1 + 4);
+    invite << player->GetName();
+    invite << uint32(0);
+    leader->GetSession()->HandleGroupInviteOpcode(invite);
+    if (player->GetGroupInvite() != group)
+        return Fail(handler, Acore::StringFormat("{} got no invitation from {}'s group", _name, botName));
+
+    WorldPacket accept(CMSG_GROUP_ACCEPT, 4);
+    accept << uint32(0);
+    _session->HandleGroupAcceptOpcode(accept);
+    if (!group->IsMember(player->GetGUID()))
+        return Fail(handler, Acore::StringFormat("Test player {} could not join {}'s group", _name, botName));
+
+    handler->PSendSysMessage("Test player {} join_group {}: joined", _name, botName);
+    LOG_INFO("playerbots", "TestPlayer: {} join_group {}: joined", _name, botName);
     return true;
 }
 

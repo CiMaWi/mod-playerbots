@@ -37,6 +37,7 @@
 #include "Chat.h"
 #include "ClassQuestCompletion.h"
 #include "ClassQuestRules.h"
+#include "CompanyJoinRules.h"
 #include "CompanyWishes.h"
 #include "CraftVisit.h"
 #include "DBCStores.h"
@@ -78,6 +79,7 @@
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "PerfMonitor.h"
+#include "PersonInvites.h"
 #include "PlannerBotState.h"
 #include "PlannerIndexes.h"
 #include "PlannerPool.h"
@@ -87,6 +89,8 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
+#include "PlayerbotOperations.h"
+#include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
 #include "ProfessionConfig.h"
 #include "QuestFailRecord.h"
@@ -436,6 +440,74 @@ void SendAnswer(PlayerbotAI* botAI, Player* bot, uint32 asker, uint32 serial, bo
                         {"parts", static_cast<float>(plan->reasons.parts)}};
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Offer, take ? "take" : "decline", reason, worth, alternatives,
                        asker);
+}
+
+// Groups-2 GR18 (GR.10): where the bot stands when a person's invitation comes (CompanyRules::Standing): a dungeon,
+// elite or company purpose, a raid or a battleground holds its seat; an own need it put first is its interlude; a group
+// of bots is its pair
+CompanyRules::Standing StandingOf(Player* bot, GoalApply::BotGoals const* goals)
+{
+    Group* const group = bot->GetGroup();
+    if (group)
+    {
+        std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot);
+        if ((purpose && purpose->kind != GroupPurposeRules::Kind::Questing &&
+             purpose->kind != GroupPurposeRules::Kind::Meet) ||
+            group->isRaidGroup() || bot->InBattleground())
+            return CompanyRules::Standing::Seated;
+    }
+    if (goals && Goals::IsInterlude(goals->slot.Query().kind))
+        return CompanyRules::Standing::Interlude;
+    return group ? CompanyRules::Standing::Paired : CompanyRules::Standing::Free;
+}
+
+// Groups-2 GR18 (GR.10, plan 3.6): the bot's plan answers a person's invitation (PersonInvites), on its map thread at
+// the plan's take: the join rule's price (CompanyRules::Price) of its own plan's rate (the first ranked option's)
+// against its share with the person, that rate times the share of its open quests the person holds too (GR17's
+// overlap), with the person's facts the world thread noted. `ranked` null: the invitation waited past its bound and
+// is declined `busy`. Written as `decision company invite` (reason the reply word; value the worth over the own rate;
+// alternatives worth, bar and score; ref the person), the answer goes to the world thread (PersonInviteAnswerOperation)
+void AnswerPersonInvite(Player* bot, PersonInvites::Note const& note, Goals::Ranked const* ranked,
+                        GoalApply::BotGoals const* goals)
+{
+    CompanyRules::Invitation invitation;
+    CompanyRules::Priced priced;
+    if (!ranked)
+        priced.reply = CompanyRules::Reply::Busy;
+    else
+    {
+        if (ranked->ok && !ranked->options.empty())
+        {
+            float const rate = std::max(ranked->options.front().valuePerMinute, 0.0f);
+            invitation.own = {rate * 60.0f, 60.0f, false};
+            uint32 open = 0;
+            uint32 common = 0;
+            for (uint8 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
+                if (uint32 const quest = bot->GetQuestSlotQuestId(slot))
+                    if (bot->GetQuestStatus(quest) == QUEST_STATUS_INCOMPLETE)
+                    {
+                        ++open;
+                        common += std::find(note.quests.begin(), note.quests.end(), quest) != note.quests.end();
+                    }
+            float const overlap = open ? static_cast<float>(common) / static_cast<float>(open) : 0.0f;
+            invitation.shared = {invitation.own.worth * overlap, invitation.own.minutes, false};
+        }
+        invitation.level = static_cast<uint8>(bot->GetLevel());
+        invitation.seat = DungeonAsk::SeatOf(bot);
+        invitation.personLevel = note.personLevel;
+        invitation.party = note.party;
+        invitation.botSeats = note.botSeats;
+        invitation.score = note.score;
+        invitation.standing = StandingOf(bot, goals);
+        priced = CompanyRules::Price(invitation, QuestGroupConfigStorage(), CompanyConfigStorage().KnowingOf());
+    }
+    float const own = invitation.own.Rate();
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Company, "invite", CompanyRules::ReplyWord(priced.reply),
+                       own > 0.0f ? priced.worth / own : 0.0f,
+                       {{"worth", priced.worth}, {"bar", priced.bar}, {"score", static_cast<float>(note.score)}},
+                       note.inviter.GetCounter());
+    PlayerbotWorldThreadProcessor::instance().QueueOperation(std::make_unique<PersonInviteAnswerOperation>(
+        bot->GetGUID(), note.inviter, priced.reply == CompanyRules::Reply::Take, note.grouped));
 }
 
 // How long a planner goal's key stays blocked (GoalApply::BlockKey, questing WQ6b)
@@ -2311,6 +2383,10 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
     // aboard or an errand at its stop keeps its status: `target` (WS20a2, YieldOf)
     DeclineOffers(botAI, bot, ranked, !goals.planUsed && botAI->rpgInfo.GetStatus() == RPG_IDLE,
                   TargetInHand(botAI, goals) || YieldOf(botAI, bot, goals) == GoalApply::StatusYield::KeepsTarget);
+    // Groups-2 GR18: a person's invitation is answered by the plan taken after it came (one atomic load while none)
+    if (PersonInvites::Instance().Any())
+        if (std::optional<PersonInvites::Note> const note = PersonInvites::Instance().Take(bot->GetGUID().GetCounter()))
+            AnswerPersonInvite(bot, *note, &ranked, &goals);
     Publish(bot, goals);
 }
 
@@ -4667,6 +4743,12 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick, std::function
         if (state.goals)
             state.goals->situationChanged = true;
     }
+    // Groups-2 GR18: a person's invitation no plan answered within its bound is declined `busy` (one atomic load while
+    // none is held)
+    if (PersonInvites::Instance().Any())
+        if (std::optional<PersonInvites::Note> const late =
+                PersonInvites::Instance().TakeLate(bot->GetGUID().GetCounter(), getMSTime()))
+            AnswerPersonInvite(bot, *late, nullptr, nullptr);
     if (!(state.stateKey & STATE_SCOPE_BIT))
         return;
     // A test's hold on the planner (TestConstraints): no jobs, no goals taken
