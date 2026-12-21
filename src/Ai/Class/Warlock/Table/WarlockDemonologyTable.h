@@ -30,6 +30,8 @@ inline constexpr auto DemonologyRows = spec::Rows(
     PetRows, spec::Renewal("demonic empowerment", Subject::Pet), TapRow, ShardRows, CcRows, GlyphTapRow,
     race::RaceCooldownRows, spec::Cooldown("metamorphosis", spec::CooldownUse::Damage), WardRow, TankRows,
     ImmolationAuraRow,
+    // Shadow Cleave, Metamorphosis' area strike, on the target and one more enemy beside it (KC.39)
+    spec::Aoe("shadow cleave", spec::Centre::Target, 2).When(spec::Has("metamorphosis")).Option("aoe"),
     // Demon Charge while Immolation Aura is up, in a group only (KC.38)
     spec::Cooldown("demon charge", spec::CooldownUse::Move).When(spec::Has("immolation aura"), spec::Grouped()),
     AoeRows,

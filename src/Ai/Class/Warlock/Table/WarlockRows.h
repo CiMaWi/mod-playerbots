@@ -75,7 +75,8 @@ inline constexpr auto TankRows = spec::Rows(spec::Builder("searing pain").Option
 // Option "aoe": Immolation Aura on a pack around the bot (Metamorphosis only)
 inline constexpr auto ImmolationAuraRow = spec::Rows(spec::Aoe("immolation aura", spec::Centre::Self, 3).Option("aoe"));
 
-// Option "aoe": the other spells on a pack, then Rain of Fire (the base ends its channel, CF.81)
+// Option "aoe": the other spells on a pack, Seed of Corruption (an attacker without it, then the target), then Rain of
+// Fire, which follows Seed by this order (KC.39; the base ends its channel, CF.81)
 inline constexpr auto AoeRows =
     spec::Rows(spec::Aoe("shadowfury", spec::Centre::Ground, 3).Option("aoe"),
                spec::Aoe("shadowflame", spec::Centre::Self, 3).Option("aoe"),

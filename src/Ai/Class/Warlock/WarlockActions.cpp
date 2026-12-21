@@ -111,12 +111,6 @@ bool CastHowlOfTerrorAction::isUseful()
 }
 
 // Checks if the bot knows Seed of Corruption, and prevents the use of Rain of Fire if it does
-bool CastRainOfFireAction::isUseful()
-{
-    Unit* target = GetTarget();
-    return target && !botAI->HasSpell("seed of corruption");
-}
-
 // Checks if the enemies are close enough to use Hellfire
 bool CastHellfireAction::isUseful()
 {

@@ -513,12 +513,12 @@ public:
     ActionThreatType getThreatType() override { return ActionThreatType::Aoe; }
 };
 
+// Rain of Fire: no refusal of its own; it follows Seed of Corruption by the area rows' order (KC.39)
 class CastRainOfFireAction : public CastSpellAction
 {
 public:
     CastRainOfFireAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "rain of fire") {}
     ActionThreatType getThreatType() override { return ActionThreatType::Aoe; }
-    bool isUseful() override;
 };
 
 class CastHellfireAction : public CastSpellAction
