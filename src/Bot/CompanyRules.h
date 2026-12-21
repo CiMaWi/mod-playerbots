@@ -43,6 +43,29 @@ struct Member
 };
 using Roster = std::vector<Member>;  // in the group's member order
 
+// What the game knows of a group member (GroupPurposeMgr's roster, groups-2 GR12a): `person` is IsPersonPlayer (a
+// client or the test player), `selfBot` IsSelfBot, `randomBot` a random bot's account. An offline member is known by
+// its account only: a random bot's, else a person (a person's alts log out with their owner)
+struct Facts
+{
+    bool online = true;
+    bool person = false;
+    bool selfBot = false;
+    bool randomBot = false;
+};
+
+inline Who WhoOf(Facts const& facts)
+{
+    if (!facts.online)
+        return facts.randomBot ? Who::RandomBot : Who::Person;
+    if (facts.selfBot)
+        return Who::SelfBot;
+    if (facts.person)
+        return Who::Person;
+
+    return facts.randomBot ? Who::RandomBot : Who::AccountBot;
+}
+
 // A person's group holds this many bots at most: the cap counts bots, not members (WS.3, QuestGroupRules::MAX_MEMBERS)
 constexpr size_t MAX_BOTS = 4;
 
@@ -206,12 +229,23 @@ inline Outcome Step(Purpose const* held, Event event, Roster const& after)
     return outcome;
 }
 
+// The bot members leave with the company's end (GroupPurposeMgr::EndPurpose's release): only at its last person's
+// leave, as every purpose's end releases its members; a disbanded group is gone, and a lost random bot leaves the
+// person and their own bots together
+inline bool Releases(Outcome const& outcome)
+{
+    return outcome.move == Move::End && outcome.reason == EndReason::PersonLeft;
+}
+
+// Whether a bot takes a master at all (the accept, a real player's login beside it): never a random bot
+inline bool TakesMaster(Who bot) { return bot != Who::RandomBot; }
+
 // The master a bot takes in its group (PlayerbotAI::FindNewMaster outside a battleground): none for a random bot;
 // upstream's for the others: the leader when a person or a self bot leads, else the first other person or self bot in
 // group order; 0 for none
 inline uint32_t MasterFor(Who bot, uint32_t botGuid, Roster const& roster)
 {
-    if (bot == Who::RandomBot)
+    if (!TakesMaster(bot))
         return 0;
     auto const plays = [](Who who) { return who == Who::Person || who == Who::SelfBot; };
     auto const leader = std::find_if(roster.begin(), roster.end(), [](Member const& member) { return member.leader; });

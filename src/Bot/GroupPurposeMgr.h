@@ -14,6 +14,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "CompanyRules.h"
 #include "Define.h"
 #include "GroupPurposeRules.h"
 
@@ -136,6 +137,13 @@ public:
     // Any thread, O(1): counts the published views; a reader that keeps what it read with this number reads again
     // only when it changed
     uint32 Generation() const { return _generation.load(std::memory_order_acquire); }
+    // Groups-2 GR12a: what a player is as a group member (CompanyRules::WhoOf); the player's own thread or the world
+    // thread
+    static CompanyRules::Who WhoIs(Player* player);
+    // The group's members in its order, a logged-out one known by its account; the world thread, or a member's own
+    static CompanyRules::Roster RosterOf(Group const* group);
+    // The seats the quest-group cap counts (CompanyRules::BotSeats): every member but the persons
+    static uint32 BotSeats(Group const* group);
 
     // Any thread (the group hooks): queue only
     void QueueJoin(uint32 group, uint32 member, bool leader);
@@ -203,6 +211,10 @@ private:
     // WS13c: the asker left its questing group while two members or more stay: the purpose passes to the group's
     // leader (the core's pick after the leave), saved and published, so the one who left is free
     void Reseat(uint32 group, uint32 asker);
+    // Groups-2 GR12a: a member change of the group moves its company (CompanyRules::Step): set, replace the purpose it
+    // held, pass to the next person, or end
+    void ApplyCompany(uint32 group, CompanyRules::Event event);
+    void SetCompany(uint32 group, uint32 owner, CompanyRules::Aim const& aim);
     static void Release(uint32 group);
     static void RebuildMembers(uint32 group);
 

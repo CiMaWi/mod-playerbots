@@ -123,6 +123,28 @@ void LootAsParty(Group* group)
 // questing rule's four members
 constexpr char const* QUESTING_FULL_WORD = "full";
 
+// Groups-2 GR12a: the `GroupJoin` and `GroupLeave` cause of a person's own row
+constexpr char const* PERSON_WORD = "person";
+
+// A person's own join or leave row (the group's id), the row only: a person has no bot record. A logged-out member is
+// a person unless its account is a random bot's
+void EmitPerson(uint32 guid, EventLog::EventType type, uint32 group)
+{
+    WorldLogFormat::Place place;
+    if (Player* member = ObjectAccessor::FindConnectedPlayer(PlayerGuid(guid)))
+    {
+        if (!IsPersonPlayer(member))
+            return;
+        place.map = member->GetMapId();
+        place.x = member->GetPositionX();
+        place.y = member->GetPositionY();
+    }
+    else if (sPlayerbotAIConfig.IsInRandomAccountList(sCharacterCache->GetCharacterAccountIdByGuid(PlayerGuid(guid))))
+        return;
+
+    EventLog::EmitAt(guid, place, type, PERSON_WORD, group);
+}
+
 // The first word and the rest of a console line
 std::pair<std::string, std::string_view> SplitName(char const* args)
 {
@@ -498,6 +520,45 @@ bool GroupPurposeMgr::HoldsErrands(Player const* bot) const
     return !purpose || !GroupPurposeRules::MembersPlayFree(purpose->kind);
 }
 
+CompanyRules::Who GroupPurposeMgr::WhoIs(Player* player)
+{
+    CompanyRules::Facts facts;
+    facts.person = IsPersonPlayer(player);
+    facts.selfBot = IsSelfBot(player);
+    facts.randomBot = sRandomPlayerbotMgr.IsRandomBot(player);
+    return CompanyRules::WhoOf(facts);
+}
+
+CompanyRules::Roster GroupPurposeMgr::RosterOf(Group const* group)
+{
+    CompanyRules::Roster roster;
+    if (!group)
+        return roster;
+
+    ObjectGuid const leader = group->GetLeaderGUID();
+    for (Group::MemberSlot const& slot : group->GetMemberSlots())
+    {
+        CompanyRules::Who who;
+        if (Player* member = ObjectAccessor::FindConnectedPlayer(slot.guid))
+            who = WhoIs(member);
+        else
+        {
+            CompanyRules::Facts facts;
+            facts.online = false;
+            facts.randomBot =
+                sPlayerbotAIConfig.IsInRandomAccountList(sCharacterCache->GetCharacterAccountIdByGuid(slot.guid));
+            who = CompanyRules::WhoOf(facts);
+        }
+        roster.push_back({slot.guid.GetCounter(), who, slot.guid == leader});
+    }
+    return roster;
+}
+
+uint32 GroupPurposeMgr::BotSeats(Group const* group)
+{
+    return static_cast<uint32>(CompanyRules::BotSeats(RosterOf(group)));
+}
+
 std::optional<GroupPurposeMgr::ViewEntry> GroupPurposeMgr::PurposeIn(View const& view, Player const* bot)
 {
     if (Group const* group = bot->GetGroup())
@@ -576,30 +637,37 @@ void GroupPurposeMgr::Drain()
             case HookKind::Join:
             case HookKind::JoinLeader:
             {
-                // Rows per bot: a real player's join writes none
+                // Rows per bot, a person's own (groups-2 GR12a); then the group's company
                 Player* member = ObjectAccessor::FindConnectedPlayer(PlayerGuid(event.member));
                 if (IsBot(member))
                     EventLog::Emit(member, EventLog::EventType::GroupJoin,
                                    event.kind == HookKind::JoinLeader ? "leader" : "member", event.group);
+                else
+                    EmitPerson(event.member, EventLog::EventType::GroupJoin, event.group);
+                ApplyCompany(event.group, CompanyRules::Event::Join);
                 break;
             }
             case HookKind::Kick:
             case HookKind::Leave:
             {
-                if (event.kind == HookKind::Kick)
+                Player* member = ObjectAccessor::FindConnectedPlayer(PlayerGuid(event.member));
+                if (IsBot(member))
                 {
-                    Player* member = ObjectAccessor::FindConnectedPlayer(PlayerGuid(event.member));
-                    if (IsBot(member))
+                    if (event.kind == HookKind::Kick)
                         EventLog::Emit(member, EventLog::EventType::GroupLeave, "kick", event.group);
                 }
+                else
+                    EmitPerson(event.member, EventLog::EventType::GroupLeave, event.group);
                 // Assembly's next pass: a member is lost (its slot sought again), the asker's leave ends the request
-                if (Purpose const* purpose = _book.ByGroup(event.group))
+                Purpose const* purpose = _book.ByGroup(event.group);
+                if (purpose && purpose->kind != Kind::Company)
                 {
                     AssemblyMgr::Instance().PushLeft(purpose->asker, event.member);
                     // A questing group has no request to end (WS13c): the asker that left passes the purpose on
                     if (purpose->kind == Kind::Questing && purpose->asker == event.member)
                         Reseat(event.group, event.member);
                 }
+                ApplyCompany(event.group, CompanyRules::Event::Leave);
                 break;
             }
             case HookKind::Disband:
@@ -679,17 +747,19 @@ void GroupPurposeMgr::Publish()
 
 void GroupPurposeMgr::Emit(Purpose const& purpose, char const* source, int64 amount) const
 {
-    // The asker's row: on its map when online, else at the meeting place
-    if (Player* asker = ObjectAccessor::FindConnectedPlayer(PlayerGuid(purpose.asker)))
+    // The asker's row: on its map when online, else at the meeting place. A company's asker is a person (groups-2
+    // GR12a): the row only, a person has no bot record
+    Player* asker = ObjectAccessor::FindConnectedPlayer(PlayerGuid(purpose.asker));
+    if (IsBot(asker))
     {
         EventLog::Emit(asker, EventLog::EventType::Purpose, source, purpose.group, amount);
         return;
     }
 
     WorldLogFormat::Place place;
-    place.map = purpose.map;
-    place.x = purpose.x;
-    place.y = purpose.y;
+    place.map = asker ? asker->GetMapId() : purpose.map;
+    place.x = asker ? asker->GetPositionX() : purpose.x;
+    place.y = asker ? asker->GetPositionY() : purpose.y;
     EventLog::EmitAt(purpose.asker, place, EventLog::EventType::Purpose, source, purpose.group, amount);
 }
 
@@ -731,6 +801,9 @@ bool GroupPurposeMgr::EndPurpose(uint32 asker, EndReason reason, uint8 step, boo
         QuestGroupBoard::Instance().Forget(ended->group, static_cast<uint32>(EndCode(reason, ended->step)));
     if (release)
         Release(ended->group);
+    // Groups-2 GR12a: a group that lives on without its purpose and holds a person and a random bot is a company now
+    else if (ended->group && ended->kind != Kind::Company && reason != EndReason::Replaced)
+        ApplyCompany(ended->group, CompanyRules::Event::PurposeEnded);
 
     return true;
 }
@@ -1235,9 +1308,87 @@ void GroupPurposeMgr::Reseat(uint32 groupId, uint32 asker)
              NameOf(to));
 }
 
+// World thread, from Drain and EndPurpose (groups-2 GR12a): the member change against the group's purpose. A company's
+// person-left end releases its bots (CompanyRules::Releases); its owner passes as the questing owner does
+// (Book::Reseat)
+void GroupPurposeMgr::ApplyCompany(uint32 groupId, CompanyRules::Event event)
+{
+    if (!groupId)
+        return;
+
+    Group const* group = sGroupMgr->GetGroupByGUID(groupId);
+    CompanyRules::Roster const roster = RosterOf(group);
+    Purpose const* held = _book.ByGroup(groupId);
+    CompanyRules::Outcome const outcome = CompanyRules::Step(held, event, roster);
+    switch (outcome.move)
+    {
+        case CompanyRules::Move::None:
+            // A bot that joins a company is built as its member: no master, its own engines and planner
+            if (held && held->kind == Kind::Company && event == CompanyRules::Event::Join)
+                RebuildMembers(groupId);
+            break;
+        case CompanyRules::Move::End:
+            EndPurpose(held->asker, outcome.reason, 0, CompanyRules::Releases(outcome));
+            break;
+        case CompanyRules::Move::Reown:
+        {
+            uint32 const from = held->asker;
+            if (!_book.Reseat(from, outcome.owner))
+            {
+                LOG_INFO("playerbots", "Group purpose: company of group {} could not pass from {} to {}", groupId,
+                         NameOf(from), NameOf(outcome.owner));
+                break;
+            }
+            PlayerbotsDatabasePreparedStatement* stmt =
+                PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_DEL_GROUP_PURPOSE);
+            stmt->SetData(0, from);
+            PlayerbotsDatabase.Execute(stmt);
+            Save(*_book.ByAsker(outcome.owner));
+            Publish();
+            LOG_INFO("playerbots", "Group purpose: company of group {} passes from {} to {}", groupId, NameOf(from),
+                     NameOf(outcome.owner));
+            break;
+        }
+        case CompanyRules::Move::Replace:
+            EndPurpose(held->asker, EndReason::Replaced, 0, false);
+            SetCompany(groupId, outcome.owner, outcome.aim);
+            break;
+        case CompanyRules::Move::Set:
+            SetCompany(groupId, outcome.owner, outcome.aim);
+            break;
+    }
+}
+
+void GroupPurposeMgr::SetCompany(uint32 groupId, uint32 owner, CompanyRules::Aim const& aim)
+{
+    Purpose company = CompanyRules::MakeCompany(owner, groupId, aim);
+    if (Player* person = ObjectAccessor::FindConnectedPlayer(PlayerGuid(owner)))
+    {
+        company.map = person->GetMapId();
+        company.x = person->GetPositionX();
+        company.y = person->GetPositionY();
+        company.z = person->GetPositionZ();
+    }
+    Book::Result const result = _book.Set(company, Now());
+    if (result != Book::Result::Ok)
+    {
+        LOG_ERROR("playerbots", "Group purpose: company of {} for group {} refused ({})", NameOf(owner), groupId,
+                  static_cast<uint32>(result));
+        return;
+    }
+
+    Save(company);
+    Publish();
+    Emit(company, "set", 0);
+    RebuildMembers(groupId);
+    LOG_INFO("playerbots", "Group purpose: {} set company for group {}, aim {} {}", NameOf(owner), groupId,
+             KindWord(aim.kind), aim.target);
+}
+
 // World thread, after the purpose is published (WS1a): a party that existed before its purpose may hold members built
-// as followers (a bot master from an invite, the grouped engines of a login); each is built again as the purpose says:
-// no master from a bot, its own engines and planner. Console commands and the world tick run between map updates
+// as followers (a master from an invite or a real player, the grouped engines of a login); each random bot is built
+// again as the purpose says: no master (groups-2 GR12a: also none from a person), its own engines and planner. Console
+// commands and the world tick run between map updates
 void GroupPurposeMgr::RebuildMembers(uint32 groupId)
 {
     Group* group = groupId ? sGroupMgr->GetGroupByGUID(groupId) : nullptr;
@@ -1251,9 +1402,6 @@ void GroupPurposeMgr::RebuildMembers(uint32 groupId)
             continue;
 
         PlayerbotAI* botAI = GET_PLAYERBOT_AI(member);
-        if (botAI->HasGameClientMaster())
-            continue;
-
         bool rebuild = false;
         if (botAI->GetMaster())
         {

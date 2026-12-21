@@ -506,6 +506,223 @@ void Sequences()
         sets > 0 && replaces > 0 && personLeft > 0 && lostMember > 0 && cancelled > 0 && reowns > 0 && dungeonEnds > 0,
         "the sequences reach every move");
 }
+
+// GR12a: the manager's wiring from what the game knows of each member (WhoOf over Facts) to the move it makes and the
+// release it does, on a table of the groups a person meets; each row names what the manager does
+struct WiredMember
+{
+    uint32_t guid;
+    Facts facts;
+    bool leader;
+};
+
+struct WiredRow
+{
+    char const* name;
+    std::optional<Kind> held;
+    uint32_t heldAsker;
+    uint32_t heldTarget;
+    Event event;
+    std::vector<WiredMember> after;
+    Move move;
+    EndReason reason;
+    Kind aim;
+    uint32_t owner;
+    bool release;
+    size_t seats;
+};
+
+Roster RosterOf(std::vector<WiredMember> const& members)
+{
+    Roster roster;
+    for (WiredMember const& member : members)
+        roster.push_back({member.guid, WhoOf(member.facts), member.leader});
+    return roster;
+}
+
+void WiringTable()
+{
+    // online: person (a client or the test player), self bot, random bot, alt; offline: random bot, other
+    Facts const person{true, true, false, false};
+    Facts const selfBot{true, false, true, false};
+    Facts const randomBot{true, false, false, true};
+    Facts const alt{true, false, false, false};
+    Facts const offRandom{false, false, false, true};
+    Facts const offOther{false, false, false, false};
+
+    Check(WhoOf(person) == Who::Person && WhoOf(selfBot) == Who::SelfBot && WhoOf(randomBot) == Who::RandomBot &&
+              WhoOf(alt) == Who::AccountBot && WhoOf(offRandom) == Who::RandomBot && WhoOf(offOther) == Who::Person,
+          "wiring: each member's facts name its kind (offline by account)");
+    Check(!TakesMaster(Who::RandomBot) && TakesMaster(Who::SelfBot) && TakesMaster(Who::AccountBot),
+          "wiring: a random bot takes no master at the accept or a login; the others do");
+
+    std::vector<WiredRow> const rows = {
+        {"a person joins a bot-led questing pair",
+         Kind::Questing,
+         11,
+         0,
+         Event::Join,
+         {{11, randomBot, true}, {12, randomBot, false}, {1, person, false}},
+         Move::Replace,
+         EndReason::Replaced,
+         Kind::Questing,
+         1,
+         false,
+         2},
+        {"the test player forms a group with a random bot",
+         std::nullopt,
+         0,
+         0,
+         Event::Join,
+         {{1, person, true}, {11, randomBot, false}},
+         Move::Set,
+         EndReason::None,
+         Kind::Meet,
+         1,
+         false,
+         1},
+        {"a person joins an elite quest's group",
+         Kind::EliteQuest,
+         11,
+         ELITE_QUEST,
+         Event::Join,
+         {{11, randomBot, true}, {12, randomBot, false}, {1, person, false}},
+         Move::Replace,
+         EndReason::Replaced,
+         Kind::EliteQuest,
+         1,
+         false,
+         2},
+        {"a person joins a dungeon party",
+         Kind::Dungeon,
+         11,
+         0,
+         Event::Join,
+         {{11, randomBot, true}, {12, randomBot, false}, {1, person, false}},
+         Move::None,
+         EndReason::None,
+         Kind::Meet,
+         0,
+         false,
+         2},
+        {"a self bot with a random bot",
+         std::nullopt,
+         0,
+         0,
+         Event::Join,
+         {{5, selfBot, true}, {11, randomBot, false}},
+         Move::None,
+         EndReason::None,
+         Kind::Meet,
+         0,
+         false,
+         2},
+        {"a person with their alt",
+         std::nullopt,
+         0,
+         0,
+         Event::Join,
+         {{1, person, true}, {6, alt, false}},
+         Move::None,
+         EndReason::None,
+         Kind::Meet,
+         0,
+         false,
+         1},
+        {"a bot leaves the company, an offline random bot stays",
+         Kind::Company,
+         1,
+         0,
+         Event::Leave,
+         {{1, person, true}, {11, offRandom, false}},
+         Move::None,
+         EndReason::None,
+         Kind::Meet,
+         0,
+         false,
+         1},
+        {"the last person leaves: the bots go",
+         Kind::Company,
+         1,
+         0,
+         Event::Leave,
+         {{11, randomBot, true}, {12, randomBot, false}},
+         Move::End,
+         EndReason::PersonLeft,
+         Kind::Meet,
+         0,
+         true,
+         2},
+        {"the last random bot leaves: the person and their alt stay",
+         Kind::Company,
+         1,
+         0,
+         Event::Leave,
+         {{1, person, true}, {6, alt, false}},
+         Move::End,
+         EndReason::LostMember,
+         Kind::Meet,
+         0,
+         false,
+         1},
+        {"the owner leaves, a logged-out person stays",
+         Kind::Company,
+         1,
+         0,
+         Event::Leave,
+         {{2, offOther, true}, {11, randomBot, false}},
+         Move::Reown,
+         EndReason::None,
+         Kind::Meet,
+         2,
+         false,
+         1},
+        {"the company's group disbands",
+         Kind::Company,
+         1,
+         0,
+         Event::Disband,
+         {},
+         Move::End,
+         EndReason::Cancelled,
+         Kind::Meet,
+         0,
+         false,
+         0},
+        {"a person joins four bots",
+         Kind::Questing,
+         11,
+         0,
+         Event::Join,
+         {{11, randomBot, true},
+          {12, randomBot, false},
+          {13, randomBot, false},
+          {14, offRandom, false},
+          {1, person, false}},
+         Move::Replace,
+         EndReason::Replaced,
+         Kind::Questing,
+         1,
+         false,
+         4},
+    };
+    for (WiredRow const& row : rows)
+    {
+        std::optional<Purpose> held;
+        if (row.held)
+            held = Held(*row.held, row.heldAsker, row.heldTarget);
+        Roster const roster = RosterOf(row.after);
+        Outcome const outcome = Step(held ? &*held : nullptr, row.event, roster);
+        bool const ownerOk = row.move == Move::Set || row.move == Move::Replace || row.move == Move::Reown
+                                 ? outcome.owner == row.owner
+                                 : true;
+        Check(outcome.move == row.move && outcome.reason == row.reason && outcome.aim.kind == row.aim && ownerOk,
+              std::string("wiring move: ") + row.name);
+        Check(Releases(outcome) == row.release, std::string("wiring release: ") + row.name);
+        Check(BotSeats(roster) == row.seats && Full(roster) == (row.seats >= MAX_BOTS),
+              std::string("wiring seats: ") + row.name);
+    }
+}
 }  // namespace
 
 int main()
@@ -518,6 +735,7 @@ int main()
     StepTable();
     UnchangedRosters();
     Sequences();
+    WiringTable();
     std::cout << "company-rules: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

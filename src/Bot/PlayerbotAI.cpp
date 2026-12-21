@@ -5290,6 +5290,30 @@ Player* PlayerbotAI::FindNewMaster()
         return nullptr;
 
     Player* groupLeader = ReachRule::GroupLeaderAnyReach(this);
+    // Outside a battleground the user's group rules pick (groups-2 GR12a, CompanyRules::MasterFor): none for a random
+    // bot, else the leader or the first other person or self bot among the members in the world and the bot's raid
+    if (!bot->InBattleground())
+    {
+        if (!groupLeader)
+            return nullptr;
+        CompanyRules::Roster roster{{groupLeader->GetGUID().GetCounter(), GroupPurposeMgr::WhoIs(groupLeader), true}};
+        std::vector<Player*> players{groupLeader};
+        for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
+        {
+            Player* member = gref->GetSource();
+            if (!member || member == bot || member == groupLeader || !member->IsInWorld() ||
+                !member->IsInSameRaidWith(bot))
+                continue;
+            roster.push_back({member->GetGUID().GetCounter(), GroupPurposeMgr::WhoIs(member), false});
+            players.push_back(member);
+        }
+        uint32 const master = CompanyRules::MasterFor(GroupPurposeMgr::WhoIs(bot), bot->GetGUID().GetCounter(), roster);
+        for (size_t i = 0; master && i < roster.size(); ++i)
+            if (roster[i].guid == master)
+                return players[i];
+        return nullptr;
+    }
+
     PlayerbotAI* leaderBotAI = GET_PLAYERBOT_AI(groupLeader);
     if (!leaderBotAI || IsSelfBot(groupLeader))
         return groupLeader;

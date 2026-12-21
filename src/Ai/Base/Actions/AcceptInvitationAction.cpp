@@ -64,13 +64,15 @@ bool AcceptInvitationAction::Accept()
         return true;
     }
 
-    if (sRandomPlayerbotMgr.IsRandomBot(bot))
+    // A random bot takes no master from a person or a self bot and follows none (groups-2 GR12a,
+    // CompanyRules::TakesMaster): it keeps its own engines and planner, the company GroupPurposeMgr sets builds it so.
+    // A bot's invite outside a purpose stays upstream's
+    bool const fromBot = GET_PLAYERBOT_AI(inviter) && !IsSelfBot(inviter);
+    bool const takesMaster = fromBot || CompanyRules::TakesMaster(GroupPurposeMgr::WhoIs(bot));
+    if (fromBot && sRandomPlayerbotMgr.IsRandomBot(bot))
         botAI->SetMaster(inviter);
-    // else
-    // PlayerbotRepository::instance().Save(botAI);
-
     botAI->ResetStrategies();
-    botAI->ChangeStrategy("+follow,-lfg,-bg", BOT_STATE_NON_COMBAT);
+    botAI->ChangeStrategy(takesMaster ? "+follow,-lfg,-bg" : "-lfg,-bg", BOT_STATE_NON_COMBAT);
     botAI->Reset();
 
     botAI->TellMaster(PlayerbotTextMgr::instance().GetBotTextOrDefault("hello", "Hello", {}));

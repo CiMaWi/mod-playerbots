@@ -30,6 +30,7 @@
 #include "FleeManager.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
+#include "GroupPurposeMgr.h"
 #include "JsonUtils.h"
 #include "LFGMgr.h"
 #include "LadderMgr.h"
@@ -3829,7 +3830,9 @@ void RandomPlayerbotMgr::OnPlayerLogin(Player* player)
         {
             Player* member = gref->GetSource();
             PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
-            if (botAI && member == player && (!botAI->GetMaster() || GET_PLAYERBOT_AI(botAI->GetMaster())))
+            // Groups-2 GR12a: a random bot takes no master, not from a real player either (CompanyRules::TakesMaster)
+            if (botAI && member == player && CompanyRules::TakesMaster(GroupPurposeMgr::WhoIs(bot)) &&
+                (!botAI->GetMaster() || GET_PLAYERBOT_AI(botAI->GetMaster())))
             {
                 if (!bot->InBattleground())
                 {

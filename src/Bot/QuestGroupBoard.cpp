@@ -1795,7 +1795,7 @@ bool QuestGroupBoard::AskBotsSeen(Player* bot, Trigger cause, Planner::GoalsInpu
         int fit = 0;
         if (group)
         {
-            if (group->GetMembersCount() >= MAX_MEMBERS)
+            if (GroupPurposeMgr::BotSeats(group) >= MAX_MEMBERS)
                 return failed(4, "full");
             std::vector<Rules::Seat> seats;
             for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
@@ -1867,7 +1867,7 @@ void QuestGroupBoard::AtMoment(Player* bot, Planner::GoalsInputs const& inputs)
     // The friend trigger first, then the sight trigger when it asked nobody: one ask a moment
     auto const askFriend = [this, bot, &inputs]()
     {
-        if (Group const* group = bot->GetGroup(); group && group->GetMembersCount() >= MAX_MEMBERS)
+        if (Group const* group = bot->GetGroup(); group && GroupPurposeMgr::BotSeats(group) >= MAX_MEMBERS)
             return false;
         std::shared_ptr<FriendRules::FriendView const> const view = Friends::View();
         std::vector<std::pair<uint32, uint32>> const& pairs = view->Of(bot->GetGUID().GetCounter());
@@ -1941,7 +1941,7 @@ bool QuestGroupBoard::Ask(Player* asker, Player* candidate, Trigger trigger, Pla
     std::vector<uint64> roster;
     std::vector<Inputs> inputs;
     std::vector<uint8> levels;
-    bool const full = group && group->GetMembersCount() >= MAX_MEMBERS;
+    bool const full = group && GroupPurposeMgr::BotSeats(group) >= MAX_MEMBERS;
     if (group && !full)
     {
         std::lock_guard<std::mutex> lock(_state->mutex);
@@ -2369,7 +2369,7 @@ void QuestGroupBoard::Apply(FormAnswer const& answer)
             !GroupPurposeMgr::Instance().HasLivePurpose(answer.group) || group->isRaidGroup())
             return count(&State::dropped);
         // Grown or changed since the job read it: asked again (a full group answers full then)
-        if (group->GetMembersCount() >= MAX_MEMBERS || OnlineRoster(group) != answer.roster)
+        if (GroupPurposeMgr::BotSeats(group) >= MAX_MEMBERS || OnlineRoster(group) != answer.roster)
         {
             Player* member = nullptr;
             for (GroupReference* ref = group->GetFirstMember(); ref && !member; ref = ref->next())
