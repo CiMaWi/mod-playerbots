@@ -102,7 +102,9 @@ enum class Fault : std::uint8_t
                        // economy EC19)
     PerkAnyWorth,      // 24: a perk is claimed whatever its reagents cost (item use WI22e)
     PerkUnclaimed,     // 25: a perk short of reagents leaves its held ones to the skill crafts (WI22e)
-    PerkUnwanted       // 26: a perk's lacking reagents are no wants (before WI22e: a spell use claimed nothing)
+    PerkUnwanted,      // 26: a perk's lacking reagents are no wants (before WI22e: a spell use claimed nothing)
+    PerkSourceless     // 27: a perk wants a reagent the bags lack that nothing sells or makes, counted free (before
+                       // the WI22 review fix: the want waited forever)
 };
 
 inline char const* FaultWord(Fault fault)
@@ -161,6 +163,8 @@ inline char const* FaultWord(Fault fault)
             return "perk_unclaimed";
         case Fault::PerkUnwanted:
             return "perk_unwanted";
+        case Fault::PerkSourceless:
+            return "perk_sourceless";
         default:
             return "none";
     }
@@ -518,6 +522,7 @@ struct Claims
     // item use WI22e (WI.16): the reagents a perk's cast lacks beyond what the bags hold once the uses have claimed
     // theirs; the path wants them like its next materials (Wants)
     std::map<std::uint32_t, std::uint32_t> useWanted;
+    std::vector<PerkNote> perks;  // each perk use weighed, with its outcome (the path print)
 };
 
 // Where the weigher's netting records the path's materials (WR12): the map, the stretch's skill and the skill they are
@@ -1006,6 +1011,7 @@ public:
         path.materials = std::move(materials);
         path.useWorth = claims.useWorth;
         path.foodUnits = claims.foodUnits;
+        path.perks = claims.perks;
         path.saleSkips.clear();
         if (_world.fault == Fault::SaleFirst || _world.market.Empty())
         {
@@ -1419,7 +1425,8 @@ public:
             }
             // item use WI22e (WI.16): a perk the bot knows is an upgrade of its own craft, cast once on its own gear
             // outside the skill path when its worth beats its reagents at their cheapest source; the held reagents
-            // are its claims, and the units the bags lack are wanted (useWanted), so no cast is queued for them
+            // are its claims, and the units the bags lack are wanted (useWanted), so no cast is queued for them. A
+            // perk short of a reagent no source sells or makes is not wanted: nothing would ever end that want
             std::optional<Materials::Bot> perkBot;
             std::optional<Materials::Pricer> perkPricer;
             for (UseWant const& want : _uses)
@@ -1434,27 +1441,44 @@ public:
                 }
                 Recipes::Recipe const* recipe = want.spell ? KnownRecipe(want.spell) : nullptr;
                 if (!recipe || !(worth > 0.0))
+                {
+                    claims.perks.push_back({want.spell, recipe ? "no_worth" : "no_recipe", worth, 0.0});
                     continue;
+                }
                 if (!perkPricer)
                 {
                     perkBot.emplace(MaterialBot(0, 0));
                     perkPricer.emplace(_world.index, *perkBot);
                 }
                 double cost = 0.0;
+                bool sourceless = false;
                 for (Recipes::ItemCount const& reagent : recipe->reagents)
                 {
                     Materials::Cost const unit = perkPricer->UnitCost(reagent.item);
-                    cost += unit.Blocked() ? 0.0 : unit.value * reagent.count;
+                    if (!unit.Blocked())
+                        cost += unit.value * reagent.count;
+                    else if (have(reagent.item) < reagent.count)
+                        sourceless = true;
+                }
+                if (sourceless && _world.fault != Fault::PerkSourceless)
+                {
+                    claims.perks.push_back({want.spell, "no_source", worth, cost});
+                    continue;
                 }
                 if (worth <= cost && _world.fault != Fault::PerkAnyWorth)
+                {
+                    claims.perks.push_back({want.spell, "not_worth", worth, cost});
                     continue;
+                }
                 std::size_t const before = claims.queue.size();
                 cast(*recipe, 1, false);
                 if (claims.queue.size() != before && claims.queue.back().spell == recipe->spell)
                 {
                     claims.useWorth += worth;
+                    claims.perks.push_back({want.spell, "cast", worth, cost});
                     continue;
                 }
+                claims.perks.push_back({want.spell, "wanted", worth, cost});
                 for (Recipes::ItemCount const& reagent : recipe->reagents)
                 {
                     std::uint32_t const held = std::min(have(reagent.item), reagent.count);

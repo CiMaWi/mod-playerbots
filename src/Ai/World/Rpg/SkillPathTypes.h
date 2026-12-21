@@ -177,6 +177,17 @@ struct SecondChoice
     std::uint64_t money{0};  // copper above the reserve before the professions
 };
 
+// Item use WI22 review: a perk use the claims weighed (WI22e), its outcome's word (cast, wanted: the bags lack
+// reagents; not_worth: its worth does not beat the reagents' cost; no_source: a reagent the bags lack has no source;
+// no_recipe; no_worth), its worth and its reagents' cost at their cheapest source, in value units
+struct PerkNote
+{
+    std::uint32_t spell{0};
+    char const* word{""};
+    double worth{0.0};
+    double cost{0.0};
+};
+
 struct Path
 {
     std::uint32_t version{PATH_VERSION};
@@ -198,6 +209,8 @@ struct Path
     // Economy EC19: the known recipes the crafts for sale skipped, with the word why (the path print); spell 0 names
     // why none was weighed
     std::vector<std::pair<std::uint32_t, char const*>> saleSkips;
+    // Item use WI22 review: each perk use the claims weighed, with the word of its outcome (PerkNote), the path print
+    std::vector<PerkNote> perks;
 };
 
 // The path's material of an item, or null: a binary search over the few materials (the item usage's lookup)

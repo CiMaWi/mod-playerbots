@@ -39,6 +39,7 @@
 #include "ServerFacade.h"
 #include "SkillPathLive.h"
 #include "StatsWeightCalculator.h"
+#include "TestConstraints.h"
 #include "Upkeep.h"
 #include "UpkeepIndex.h"
 #include "UseBuffsStrategy.h"
@@ -189,8 +190,10 @@ ItemUsage ItemUsageValue::Calculate()
     if (equip != ITEM_USAGE_NONE)
         return equip;
 
-    // A gem the buff tick would put into a worn piece stays in the bags until it does (item-use WI22d)
-    if (proto->Class == ITEM_CLASS_GEM && GemReader::WouldSocket(bot, proto))
+    // A gem the buff tick would put into a worn piece stays in the bags until it does (item-use WI22d); a bot under
+    // the test constraint `nouse` sockets nothing, so it keeps no gem for it
+    if (proto->Class == ITEM_CLASS_GEM && TestConstraints::UsesItemsOnItsOwn(botAI->testConstraints) &&
+        GemReader::WouldSocket(bot, proto))
         return ITEM_USAGE_KEEP;
 
     // A weapon the bot will learn to use at a weapon master stays in the bags (WU15a): its visit needs it carried

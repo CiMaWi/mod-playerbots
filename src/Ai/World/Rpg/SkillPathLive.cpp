@@ -286,7 +286,8 @@ struct UpgradeCandidate
 // Item use WI22e (WI.16, PLAN 3.18.5): each worn piece's best perk the bot knows, by the scroll chain's worth (the
 // gain over the present enchant times the hours the piece is worn, ScrollReader::TargetOf; an added socket's by the
 // best gem's gain), as a use of its own craft; none where the piece holds an enchant as good, so a perk cast drops
-// its want. The perks are the known enchant recipes, a few per enchanter: one read of the worn gear each. A bot under
+// its want. The perks are the known enchant recipes, over a hundred for an enchanter at 450: one read of the worn gear
+// each (TargetOf: a CalculateEnchant per fitting piece), unmeasured (a PerfMonitor row would show it). A bot under
 // the test constraint `nouse` upgrades nothing of its own, so it wants no perk either (a seller's one scroll's
 // reagents stay for the sale, wpc-scroll)
 void PerkUsesOf(PlayerbotAI* botAI, std::vector<std::uint32_t> const& perks, std::vector<SkillPath::UseWant>& uses)
@@ -578,6 +579,19 @@ void TakeSecondChoice(PlayerbotAI* botAI, Player* bot, SkillPath::Path const* be
                        second.take ? second.take : second.craft);
 }
 
+namespace
+{
+// Item use WI22 review: each perk use the path weighed, its outcome, worth and reagents' cost (value units)
+std::string PerkText(SkillPath::Path const& path)
+{
+    std::string perks;
+    for (SkillPath::PerkNote const& perk : path.perks)
+        perks += Acore::StringFormat("{}{} {} (worth {:.0f}, reagents {:.0f})", perks.empty() ? "" : ", ", perk.spell,
+                                     perk.word, perk.worth, perk.cost);
+    return perks.empty() ? "none" : perks;
+}
+}  // namespace
+
 bool HandlePathCommand(ChatHandler* handler, std::string name, std::string const& verb)
 {
     bool const stock = verb == "stock";
@@ -650,8 +664,9 @@ bool HandlePathCommand(ChatHandler* handler, std::string name, std::string const
         {
             handler->SendErrorMessage(
                 "Skill path stock {}: refused, no craft queue ({}, {} stretches weighed, {} "
-                "items given, {} without room)",
-                bot->GetName(), SkillPath::ReasonWord(path->reason), path->weighed.size(), given, refused);
+                "items given, {} without room; perks: {})",
+                bot->GetName(), SkillPath::ReasonWord(path->reason), path->weighed.size(), given, refused,
+                PerkText(*path));
             return false;
         }
         handler->PSendSysMessage("Skill path stock {}: {} items given, {} without room, queue {} crafts, kept {}",
@@ -700,6 +715,7 @@ bool HandlePathCommand(ChatHandler* handler, std::string name, std::string const
     for (auto const& [spell, word] : path->saleSkips)
         skipped += Acore::StringFormat("{}{} {}", skipped.empty() ? "" : ", ", spell, word);
     handler->PSendSysMessage("  sale skips: {}", skipped.empty() ? "none" : skipped);
+    handler->PSendSysMessage("  perks: {}", PerkText(*path));
     // every material the path uses with its cheapest source (WR20a): kind and the item, zone or recipe it comes by
     std::string materials;
     for (SkillPath::Material const& material : path->materials)
