@@ -576,6 +576,9 @@ bool HandleTermCommand(ChatHandler* handler, std::string_view rest);
 // The record (AW5): world log rows FightScene, FightEnemy and DeathScene, read off the picture; bots only, while the
 // world log wants the type. The bot's own attack on a target it picked (AttackAction::Attack, the action's name)
 void NoteAttack(PlayerbotAI* botAI, std::uint64_t targetGuid, std::string_view action);
+// The walk's attack names its joiners (AU5a): the take's target and the joiners the engine would call on the current
+// picture, kept as the pick keeps them for the fight that opens on the target. Called before the attack; no row
+void NoteNamed(PlayerbotAI* botAI, std::uint64_t targetGuid);
 // The fight tally opened a fight (the core's enter edge): FightScene and a FightEnemy for each unit in the fight
 void OnFightOpen(PlayerbotAI* botAI);
 // AU3d (AU.12): how much of the span from `since` to `now` (the executor's last tick, 0 = none) the bot was in a fight,

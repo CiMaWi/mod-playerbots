@@ -1472,6 +1472,8 @@ void AttackWalk(PlayerbotAI* botAI, Player* bot, Store& store, SteeringRules::Wa
         if (executor)
             return NewRpgDoQuestAction::EngageOnWay(botAI);
         store.walkAttack = out.lead;
+        // The walk's own attack names the joiners it foresees, as the pick does (AU5a)
+        Awareness::NoteNamed(botAI, out.lead);
         bool const attacked = botAI->DoSpecificAction("new rpg attack quest target", Event(), true);
         store.walkAttack = 0;
         return attacked;

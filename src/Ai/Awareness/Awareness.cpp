@@ -1309,6 +1309,23 @@ AwarenessRules::TargetAnswer JudgeTarget(PlayerbotAI* botAI, std::uint64_t targe
     return answer;
 }
 
+namespace
+{
+// The take's target and its joiners kept for the fight that opens on it (OnFightOpen marks them in its rows): the
+// pick's and the walk's attack's, each overwriting the last
+void KeepNamed(Store& store, Picture const& picture, std::uint64_t target, AwarenessRules::UnitList const& joins)
+{
+    store.namedTarget = target;
+    store.namedCount = 0;
+    for (std::uint8_t i = 0; i < joins.size && store.namedCount < NAMED_KEPT; ++i)
+    {
+        std::int16_t const ref = joins.refs[i];
+        if (ref >= 0 && ref < picture.count)
+            store.namedJoiners[store.namedCount++] = picture.units[ref].guid;
+    }
+}
+}  // namespace
+
 TargetPick PickTarget(PlayerbotAI* botAI, TargetOffer const* offers, std::size_t count, bool waits)
 {
     PerfMonitorOperation* pmo =
@@ -1362,17 +1379,7 @@ TargetPick PickTarget(PlayerbotAI* botAI, TargetOffer const* offers, std::size_t
         }
     }
     if (pick.answer.act == AwarenessRules::PickAct::Take)
-    {
-        AwarenessRules::TargetAnswer const& taken = pick.answer.answers[pick.answer.index];
-        store.namedTarget = offers[pick.answer.index].guid;
-        store.namedCount = 0;
-        for (std::uint8_t i = 0; i < taken.joins.size && store.namedCount < NAMED_KEPT; ++i)
-        {
-            std::int16_t const ref = taken.joins.refs[i];
-            if (ref >= 0 && ref < picture.count)
-                store.namedJoiners[store.namedCount++] = picture.units[ref].guid;
-        }
-    }
+        KeepNamed(store, picture, offers[pick.answer.index].guid, pick.answer.answers[pick.answer.index].joins);
     if (waits)
         pick.rowDue = KeepWait(
             store, bot, AwarenessRules::GRIND_WAIT, pick.answer.clock, pick.answer.act == AwarenessRules::PickAct::Wait,
@@ -2714,6 +2721,20 @@ void JudgeOpenFight(Player* bot, Store& store, AwarenessRules::FightWhy why)
 }
 
 }  // namespace
+
+void NoteNamed(PlayerbotAI* botAI, std::uint64_t targetGuid)
+{
+    if (!botAI || !botAI->awareness || !EventLog::Wanted(EventLog::EventType::FightEnemy))
+        return;
+    Player* bot = botAI->GetBot();
+    if (!bot || !bot->IsInWorld())
+        return;
+    Picture const& picture = Read(botAI, true);
+    std::int16_t const slot = AwarenessRules::SlotOf(picture, targetGuid);
+    // The joiners on this same picture, as JudgeTarget names them; a target outside the picture names none
+    KeepNamed(*botAI->awareness, picture, targetGuid,
+              slot == AwarenessRules::NOT_IN_PICTURE ? AwarenessRules::UnitList{} : JoinersIn(bot, picture, slot));
+}
 
 void NoteAttack(PlayerbotAI* botAI, std::uint64_t targetGuid, std::string_view action)
 {
