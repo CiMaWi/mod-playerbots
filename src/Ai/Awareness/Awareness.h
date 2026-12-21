@@ -216,9 +216,13 @@ struct Store
     // AW17 (§3.10 parts 4, 5): the flight under way (its take to its end; the step runs while it holds, on the bot's
     // map thread), whether this fight had one (FightInput::fled: set at the take, from `fleeing` at the next open), its
     // clock, the two moments for AW58 (cleared at the end), the pets and guardians it holds passive, and what the end
-    // row reads: the map, the yards walked from the last place, the health at the take and the lowest since
+    // row reads: the map, the yards walked from the last place, the health at the take and the lowest since. AU3c: the
+    // fight's first take, what its lesson reads: the side's health then and the leave's `theirs` (reset at an open that
+    // is not a flight's)
     bool fleeing = false;
     bool fled = false;
+    float fightTakePct = -1.0f;
+    std::uint32_t fightStill = 0;
     AwarenessRules::FlightClock flight;
     AwarenessRules::FleeMoments moments;
     std::vector<EncounterHelpers::SavedMinionStance> stances;

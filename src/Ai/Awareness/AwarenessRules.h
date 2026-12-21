@@ -1087,80 +1087,118 @@ struct FightLesson
 {
     bool closed = false;         // it ended alive or died: not split by running or a logout
     bool died = false;           // it ended in the bot's death
+    bool fled = false;           // AU3c: it had a flight (Store::fled), a loss taught at the flight's take
     float startPct = 100.0f;     // the side's health as the fight began
     float lowestPct = -1.0f;     // its lowest health in the fight; below 0 when not known
+    float takePct = -1.0f;       // AU3c: the side's health at the flight's take; below 0 when not known
     bool beside = false;         // FightBeside: a group member or an ally in the scene (a group, in an instance)
     std::uint8_t enemies = 0;    // the fight's enemies
     bool creaturesOnly = true;   // every enemy a creature (no player, no pet)
     std::uint32_t strength = 0;  // F: the enemies' price (Price) as each entered (thousandths)
+    std::uint32_t still = 0;     // AU3c: T, the price of what still stood at the take (the leave's `theirs`)
 };
 
-// What the worth learns from (§3.9 part 1): a fight closed alive or died, begun at 90 % health or more, with nobody
-// beside the bot and only creatures among its enemies; a fight it lived through also needs its lowest health
+// What the worth learns from (§3.9 part 1, AU.8): a fight closed alive or died, with nobody beside the bot and only
+// creatures among its enemies. A won fight (alive, no flight) also begun at LEARN_FROM_PCT or more, with its lowest
+// health known; a lost one (a death or a flight) from any start, when it cost LOSS_COST_MIN of the side's health or
+// more (PLAN's C_MIN, tuning: a leave that cost almost nothing teaches nothing)
 constexpr float LEARN_FROM_PCT = 90.0f;
+constexpr double LOSS_COST_MIN = 0.05;
+
+constexpr bool Lost(FightLesson const& fight) { return fight.died || fight.fled; }
+
+// The health a lost fight cost, as a share of the side's: from the start to the flight's take (a flight that ended in
+// a death too: the take is where the fight was lost), the whole start at a death; below 0 when the take's is not known
+constexpr double LossCost(FightLesson const& fight)
+{
+    double const start = std::clamp(static_cast<double>(fight.startPct), 0.0, 100.0) / 100.0;
+    if (!fight.fled)
+        return start;
+    return fight.takePct < 0.0f
+               ? -1.0
+               : std::max(0.0, start - std::clamp(static_cast<double>(fight.takePct), 0.0, 100.0) / 100.0);
+}
 
 constexpr bool LearnsFrom(FightLesson const& fight)
 {
-    return fight.closed && fight.startPct >= LEARN_FROM_PCT && !fight.beside && fight.enemies > 0 &&
-           fight.creaturesOnly && (fight.died || fight.lowestPct >= 0.0f);
+    if (!fight.closed || fight.beside || fight.enemies == 0 || !fight.creaturesOnly)
+        return false;
+    if (Lost(fight))
+        return LossCost(fight) >= LOSS_COST_MIN;
+    return fight.startPct >= LEARN_FROM_PCT && fight.lowestPct >= 0.0f;
 }
 
-// AT61 (§3.13 rule 2): the bot's own time for a fight against one creature, what a way past is weighed against: the
-// plain mean of the fights it won against one (closed alive, not fled, one enemy, a creature), FIGHT_SECONDS_FIRST
-// before the first; from the login on (Awareness::Store, no table)
+// AT61 (§3.13 rule 2, AU.8): the bot's own time for a fight against one creature, what a way past is weighed against:
+// the plain mean of its closed fights against one (won, died or fled: a fled fight closes after the flight, so its
+// seconds hold the flight), FIGHT_SECONDS_FIRST before the first; from the login on (Awareness::Store, no table)
 constexpr float FIGHT_SECONDS_FIRST = 10.0f;  // the worlds' median fight is 9.5 s
 
 struct FightTime
 {
     double seconds = 0.0;
-    std::uint32_t won = 0;
+    std::uint32_t fights = 0;
 };
 
-constexpr bool TimesFight(FightLesson const& fight, bool fled)
+constexpr bool TimesFight(FightLesson const& fight)
 {
-    return fight.closed && !fight.died && !fled && fight.enemies == 1 && fight.creaturesOnly;
+    return fight.closed && fight.enemies == 1 && fight.creaturesOnly;
 }
 
-inline FightTime Timed(FightTime time, FightLesson const& fight, bool fled, std::uint32_t ms)
+inline FightTime Timed(FightTime time, FightLesson const& fight, std::uint32_t ms)
 {
-    if (TimesFight(fight, fled))
+    if (TimesFight(fight))
     {
         time.seconds += static_cast<double>(ms) / 1000.0;
-        ++time.won;
+        ++time.fights;
     }
     return time;
 }
 
 inline float FightSecondsOf(FightTime const& time)
 {
-    return time.won ? static_cast<float>(time.seconds / time.won) : FIGHT_SECONDS_FIRST;
+    return time.fights ? static_cast<float>(time.seconds / time.fights) : FIGHT_SECONDS_FIRST;
 }
 
-// The sums after a fight: unchanged for a fight it does not learn from; else both decay, the health it cost is added
-// (a lost fight costs its start health) and F^2 to the strength beaten, for a lost fight no more than W^2 times that
-// cost with W as it stood, so a lost fight never raises the worth
+// The sums after a fight: unchanged for a fight it does not learn from; else both decay and the health it cost is
+// added. A won fight adds F^2 to the strength beaten. A lost one (PLAN §3.3) adds min(F^2 - T^2, W^2 cost) with W as it
+// stood, T what still stood at the take (0 at a death): an upper bound on the worth, so a loss never raises it and one
+// that went exactly as W predicted leaves it unchanged
 inline Worth Learned(Worth const& worth, FightLesson const& fight)
 {
     if (!LearnsFrom(fight))
         return worth;
     double const w = WorthOf(worth);
     double const f = static_cast<double>(fight.strength) / 1000.0;
-    double const start = std::clamp(static_cast<double>(fight.startPct), 0.0, 100.0) / 100.0;
-    double const lowest = std::clamp(static_cast<double>(fight.lowestPct), 0.0, 100.0) / 100.0;
-    double const cost = fight.died ? start : std::max(0.0, start - lowest);
-    double const beaten = fight.died ? std::min(f * f, w * w * cost) : f * f;
+    double cost = 0.0;
+    double beaten = f * f;
+    if (Lost(fight))
+    {
+        double const t = fight.fled ? static_cast<double>(fight.still) / 1000.0 : 0.0;
+        cost = LossCost(fight);
+        beaten = std::min(std::max(0.0, f * f - t * t), w * w * cost);
+    }
+    else
+    {
+        double const start = std::clamp(static_cast<double>(fight.startPct), 0.0, 100.0) / 100.0;
+        double const lowest = std::clamp(static_cast<double>(fight.lowestPct), 0.0, 100.0) / 100.0;
+        cost = std::max(0.0, start - lowest);
+    }
     Worth next;
     next.beaten = WORTH_DECAY * worth.beaten + beaten;
     next.spent = WORTH_DECAY * worth.spent + cost;
     return next;
 }
 
-// AS.59: the `FightLesson` row of every closed fight. Its word: `learned`, else the first gate that kept the worth from
-// learning: `fled` (a flight in the fight), `many` (more enemies than the store keeps), `split`, `logout`, `hurt`
-// (begun below LEARN_FROM_PCT), `beside`, `player` (not creatures only), `unknown` (no enemy or no lowest health)
-inline char const* LessonWord(FightLesson const& fight, bool fled, bool many, bool split, bool logout)
+// AS.59: the `FightLesson` row of every closed fight. Its word: `learned` (a won fight), `lost` (AU3c: a death or a
+// flight it learned from), else the first gate that kept the worth from learning: `fled` (a flight that taught
+// nothing), `many` (more enemies than the store keeps), `split`, `logout`, `hurt` (a won fight begun below
+// LEARN_FROM_PCT, a death below LOSS_COST_MIN), `beside`, `player` (not creatures only), `unknown` (no enemy or no
+// lowest health)
+inline char const* LessonWord(FightLesson const& fight, bool many, bool split, bool logout)
 {
-    if (fled)
+    if (!many && Lost(fight) && LearnsFrom(fight))
+        return "lost";
+    if (fight.fled)
         return "fled";
     if (many)
         return "many";
@@ -1168,7 +1206,7 @@ inline char const* LessonWord(FightLesson const& fight, bool fled, bool many, bo
         return "split";
     if (logout)
         return "logout";
-    if (fight.startPct < LEARN_FROM_PCT)
+    if (fight.died ? LossCost(fight) < LOSS_COST_MIN : fight.startPct < LEARN_FROM_PCT)
         return "hurt";
     if (fight.beside)
         return "beside";

@@ -6309,8 +6309,8 @@ void TestWs18bBeside()
     lesson.beside = FightBeside(alone, false);
     FightLesson helped = lesson;
     helped.beside = FightBeside(member, false);
-    Check(LearnsFrom(lesson) && std::string(LessonWord(lesson, false, false, false, false)) == "learned" &&
-              !LearnsFrom(helped) && std::string(LessonWord(helped, false, false, false, false)) == "beside",
+    Check(LearnsFrom(lesson) && std::string(LessonWord(lesson, false, false, false)) == "learned" &&
+              !LearnsFrom(helped) && std::string(LessonWord(helped, false, false, false)) == "beside",
           "WS18b: a member alone in the world learns its worth from the fight; with its mate in the scene the "
           "lesson word is beside");
 }
@@ -6982,9 +6982,11 @@ void TestAw53Named()
         Worth const after = Learned(login, fight);
         unchanged = unchanged && !LearnsFrom(fight) && after.beaten == login.beaten && after.spent == login.spent;
     }
-    CheckAw53(unchanged && LearnsFrom(Lesson(2000, 90.0f, 75.0f)) && LearnsFrom(Lesson(2000, 100.0f, -1.0f, true)),
-              "named, the worth learns not from a fight begun under 90 %, split, helped, with a player, without its "
-              "lowest health or without enemies; a death needs no lowest health");
+    CheckAw53(
+        unchanged && LearnsFrom(Lesson(2000, 90.0f, 75.0f)) && LearnsFrom(Lesson(2000, 100.0f, -1.0f, true)) &&
+            LearnsFrom(Lesson(2000, 89.0f, 0.0f, true)),
+        "named, the worth learns not from a won fight begun under 90 %, split, helped, with a player, without its "
+        "lowest health or without enemies; a death needs no lowest health and no 90 % (AU.8)");
 
     // The reserve on a lone creature of the bot's level: the true edges
     auto lone = [](double worth, float health, bool careful)
@@ -7139,8 +7141,39 @@ FightLesson RandomLesson(Generator& generator)
     fight.enemies = static_cast<std::uint8_t>(generator.Next() % 10 == 0 ? 0 : 1 + generator.Next() % 5);
     fight.creaturesOnly = generator.Next() % 8 != 0;
     fight.strength = generator.Next() % 7000;
+    fight.fled = generator.Next() % 5 == 0;
+    fight.takePct = generator.Next() % 10 == 0 ? -1.0f : generator.Range(0.0f, fight.startPct);
+    fight.still = generator.Next() % 3 ? generator.Next() % (fight.strength + 1) : generator.Next() % 7000;
     return fight;
 }
+
+// AU3c: the worth's rule before it (AW53, AW54, AW17), I6's reference: wins and deaths begun at LEARN_FROM_PCT or
+// more, a death's beaten min(F^2, W^2 start); a fight with a flight taught nothing (OnFightClose skipped it)
+Worth OldLearned(Worth const& worth, FightLesson const& fight)
+{
+    bool const learns = fight.closed && !fight.fled && fight.startPct >= LEARN_FROM_PCT && !fight.beside &&
+                        fight.enemies > 0 && fight.creaturesOnly && (fight.died || fight.lowestPct >= 0.0f);
+    if (!learns)
+        return worth;
+    double const w = WorthOf(worth);
+    double const f = static_cast<double>(fight.strength) / 1000.0;
+    double const start = std::clamp(static_cast<double>(fight.startPct), 0.0, 100.0) / 100.0;
+    double const lowest = std::clamp(static_cast<double>(fight.lowestPct), 0.0, 100.0) / 100.0;
+    double const cost = fight.died ? start : std::max(0.0, start - lowest);
+    double const beaten = fight.died ? std::min(f * f, w * w * cost) : f * f;
+    Worth next;
+    next.beaten = WORTH_DECAY * worth.beaten + beaten;
+    next.spent = WORTH_DECAY * worth.spent + cost;
+    return next;
+}
+
+// And the fight time's: won fights against one creature only
+bool OldTimesFight(FightLesson const& fight)
+{
+    return fight.closed && !fight.died && !fight.fled && fight.enemies == 1 && fight.creaturesOnly;
+}
+
+bool SameWorth(Worth const& a, Worth const& b) { return a.beaten == b.beaten && a.spent == b.spent; }
 
 // Invariant 1: the worth
 void TestAw53Worth()
@@ -7171,9 +7204,9 @@ void TestAw53Worth()
             {
                 double const f = fight.strength / 1000.0;
                 double const start = fight.startPct / 100.0;
-                double const cost = fight.died ? start : std::max(0.0, start - std::max(0.0f, fight.lowestPct) / 100.0);
+                double const cost = std::max(0.0, start - std::max(0.0f, fight.lowestPct) / 100.0);
                 double const expected = (f / before) * (f / before);
-                if (fight.died)
+                if (Lost(fight))
                     rightWay = rightWay && now <= before + 1e-12;
                 else if (cost < expected * (1.0 - 1e-9))
                     rightWay = rightWay && now >= before - 1e-12;
@@ -7197,6 +7230,180 @@ void TestAw53Worth()
     ReportAw53("worth: cheaper than (F / W)^2 never lowers, dearer never raises, lost never raises", INVARIANT_CASES,
                direction, seed);
     ReportAw53("worth: the decay alone and a fight not learned from change nothing", INVARIANT_CASES, still, seed);
+}
+
+// AU3c (AU.8, PLAN §3.3): a lost fight teaches the worth an upper bound. A loss: a death or a flight alone against
+// creatures, beaten min(F^2 - T^2, W^2 cost) with the cost to the death or the take. I1 to I5 and I7 over generated
+// states and losses; W is read clamped (WorthOf), so I1 and I5 allow its flat ends (equal is never a counterexample)
+FightLesson RandomLoss(Generator& generator)
+{
+    FightLesson fight;
+    fight.closed = true;
+    fight.enemies = static_cast<std::uint8_t>(1 + generator.Next() % 4);
+    fight.fled = generator.Next() % 3 != 0;
+    fight.died = !fight.fled || generator.Next() % 4 == 0;
+    fight.startPct = generator.Next() % 3 ? generator.Range(90.0f, 100.0f) : generator.Range(1.0f, 100.0f);
+    fight.lowestPct = 0.0f;
+    fight.takePct = generator.Range(0.0f, fight.startPct);
+    fight.strength = 1 + generator.Next() % 8000;
+    fight.still = generator.Next() % 4 ? generator.Next() % (fight.strength + 1) : generator.Next() % 8000;
+    return fight;
+}
+
+// A state of the sums: the login's after up to 30 fights, won and lost
+Worth RandomState(Generator& generator)
+{
+    Worth worth;
+    int const fights = static_cast<int>(generator.Next() % 31);
+    for (int k = 0; k < fights; ++k)
+        worth = Learned(worth, generator.Next() % 3 ? RandomLesson(generator) : RandomLoss(generator));
+    return worth;
+}
+
+void TestAu3cLoss()
+{
+    constexpr std::uint32_t seed = SEED + 303;
+    Generator generator;
+    generator.state = seed;
+    constexpr double EPS = 1e-12;
+    int raises = 0;
+    int predicted = 0;
+    int stepped = 0;
+    int cheap = 0;
+    int monotone = 0;
+    int bounds = 0;
+    double deepest = 1.0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        Worth const state = RandomState(generator);
+        double const w = WorthOf(state);
+        FightLesson const loss = RandomLoss(generator);
+        Worth const after = Learned(state, loss);
+        double const now = WorthOf(after);
+        // I1: a loss never raises W
+        raises += now > w + EPS;
+        // I3: one loss lowers W by a bounded step: W' >= W sqrt(0.9 S / (0.9 S + c)), from beaten >= 0 (checked here,
+        // not trusted); a loss not learned from (cost under LOSS_COST_MIN) leaves the sums as they were
+        double const cost = LossCost(loss);
+        if (LearnsFrom(loss))
+        {
+            double const floorStep = std::sqrt(WORTH_DECAY * state.spent / (WORTH_DECAY * state.spent + cost));
+            stepped += now < w * floorStep - EPS;
+            deepest = std::min(deepest, now / w);
+        }
+        else
+            stepped += !SameWorth(after, state);
+        // I2: spent exactly as W predicts, F^2 - T^2 = W^2 cost (F rounded up to the next thousandth, so the bound
+        // binds): W unchanged
+        FightLesson exact = loss;
+        exact.died = false;
+        exact.fled = true;
+        exact.startPct = generator.Range(10.0f, 100.0f);
+        exact.takePct = generator.Range(0.0f, exact.startPct - 6.0f);
+        double const exactCost = LossCost(exact);
+        double const t = exact.still / 1000.0;
+        exact.strength = static_cast<std::uint32_t>(std::ceil(1000.0 * std::sqrt(w * w * exactCost + t * t)));
+        predicted += std::fabs(WorthOf(Learned(state, exact)) - w) > 1e-9;
+        // I4: a run of leaves that cost less than LOSS_COST_MIN leaves the sums unchanged
+        Worth run = state;
+        int const leaves = 1 + static_cast<int>(generator.Next() % 20);
+        for (int k = 0; k < leaves; ++k)
+        {
+            FightLesson free = RandomLoss(generator);
+            free.fled = true;
+            free.takePct = std::max(0.0f, free.startPct - generator.Range(0.0f, 4.99f));
+            run = Learned(run, free);
+        }
+        cheap += !SameWorth(run, state);
+        // I5: more spent never raises W (a lower take, a higher start at a death), more beaten never lowers it (a
+        // higher F, a lower T)
+        FightLesson dearer = loss;
+        if (loss.fled)
+            dearer.takePct = generator.Range(0.0f, loss.takePct);
+        else
+            dearer.startPct = generator.Range(loss.startPct, 100.0f);
+        FightLesson stronger = loss;
+        stronger.strength = loss.strength + generator.Next() % 3000;
+        stronger.still = static_cast<std::uint32_t>(generator.Next() % (loss.still + 1));
+        monotone += WorthOf(Learned(state, dearer)) > now + EPS;
+        monotone += WorthOf(Learned(state, stronger)) < now - EPS;
+        // I7: W stays in [WORTH_FLOOR, WORTH_TOP] over a sequence of wins and losses
+        Worth sequence = state;
+        bool inside = w >= WORTH_FLOOR && w <= WORTH_TOP;
+        for (int k = 0; k < 20; ++k)
+        {
+            sequence = Learned(sequence, generator.Next() % 2 ? RandomLesson(generator) : RandomLoss(generator));
+            double const x = WorthOf(sequence);
+            inside = inside && x >= WORTH_FLOOR && x <= WORTH_TOP && sequence.spent > 0.0 && std::isfinite(x);
+        }
+        bounds += !inside;
+    }
+    std::printf("AU3c the deepest one-loss step: W' / W >= %.3f\n", deepest);
+    ReportAw53("AU3c I1: a loss never raises the worth", INVARIANT_CASES, raises, seed);
+    ReportAw53("AU3c I2: a loss spent exactly as W predicts leaves it unchanged", INVARIANT_CASES, predicted, seed);
+    ReportAw53("AU3c I3: one loss lowers W by at most sqrt(0.9 S / (0.9 S + c)); one under C_MIN not at all",
+               INVARIANT_CASES, stepped, seed);
+    ReportAw53("AU3c I4: a run of leaves each costing under C_MIN leaves the worth unchanged", INVARIANT_CASES, cheap,
+               seed);
+    ReportAw53("AU3c I5: more spent never raises the worth, more beaten never lowers it", INVARIANT_CASES, monotone,
+               seed);
+    ReportAw53("AU3c I7: the worth stays within [1.25, 4] over wins and losses", INVARIANT_CASES, bounds, seed);
+
+    // Named, one per word a loss can write; each from the login (W 2.0, beaten 2.0, spent 0.5)
+    Worth const login;
+    auto worthAfter = [&login](FightLesson const& fight) { return WorthOf(Learned(login, fight)); };
+    auto word = [](FightLesson const& fight, bool many = false)
+    { return std::string(LessonWord(fight, many, false, false)); };
+    // A death begun at 89 %, F 1.5: beaten 2.25 (under W^2 0.89 = 3.56), W sqrt((1.8 + 2.25) / (0.45 + 0.89))
+    FightLesson const died89 = Lesson(1500, 89.0f, 0.0f, true);
+    // A flight from 100 % taken at 30 %, F 1.5, T 0.5: beaten F^2 - T^2 = 2.0 (under W^2 0.7 = 2.8)
+    FightLesson flight = Lesson(1500, 100.0f, 30.0f);
+    flight.fled = true;
+    flight.takePct = 30.0f;
+    flight.still = 500;
+    // The same flight dying later: still the take's lesson
+    FightLesson flightDied = flight;
+    flightDied.died = true;
+    flightDied.lowestPct = 0.0f;
+    // A death to what W said is stronger (F 3: F^2 9 above W^2 1.0 = 4): exactly as predicted, W unchanged
+    FightLesson const strongDeath = Lesson(3000, 100.0f, 0.0f, true);
+    FightLesson cheapLeave = flight;
+    cheapLeave.takePct = 96.0f;
+    FightLesson unknownTake = flight;
+    unknownTake.takePct = -1.0f;
+    FightLesson besideLeave = flight;
+    besideLeave.beside = true;
+    FightLesson besideDeath = strongDeath;
+    besideDeath.beside = true;
+    FightLesson const lowDeath = Lesson(1000, 4.0f, 0.0f, true);
+    bool const lostOk =
+        word(died89) == "lost" && std::fabs(worthAfter(died89) - std::sqrt((1.8 + 2.25) / (0.45 + 0.89))) < 1e-9 &&
+        word(flight) == "lost" && std::fabs(worthAfter(flight) - std::sqrt((1.8 + 2.0) / (0.45 + 0.7))) < 1e-9 &&
+        word(flightDied) == "lost" && worthAfter(flightDied) == worthAfter(flight) && word(strongDeath) == "lost" &&
+        std::fabs(worthAfter(strongDeath) - WORTH_START) < 1e-12;
+    CheckAw53(lostOk,
+              "AU3c named, lost: a death at 89 % and a flight taken at 30 % lower W by F^2 - T^2 against "
+              "W^2 cost; a flight that died later teaches its take; a death as W predicted leaves W 2.0");
+    bool const blockedOk = word(cheapLeave) == "fled" && word(unknownTake) == "fled" && word(besideLeave) == "fled" &&
+                           word(flight, true) == "fled" && word(strongDeath, true) == "many" &&
+                           word(besideDeath) == "beside" && word(lowDeath) == "hurt" &&
+                           word(Lesson(2000, 89.0f, 75.0f)) == "hurt" && word(Lesson(2000, 100.0f, 75.0f)) == "learned";
+    bool blockedSame = true;
+    for (FightLesson const& fight : {cheapLeave, unknownTake, besideLeave, besideDeath, lowDeath})
+        blockedSame = blockedSame && SameWorth(Learned(login, fight), login);
+    CheckAw53(
+        blockedOk && blockedSame,
+        "AU3c named, the gates keep their words: a leave under C_MIN, one with no take health, one beside, a "
+        "many fight's flight fled; a death beside beside, one from 4 % hurt; a win from 89 % hurt; nothing learned");
+    // The lone bot: a won fight gives the same next as before AU3c, and its seconds count as before; red on the old
+    // rule: the loss cases above would not have moved W (a flight and a death under 90 % taught nothing)
+    bool lone = true;
+    for (FightLesson const& won : {Lesson(2000, 100.0f, 75.0f), Lesson(1000, 95.0f, 20.0f), Lesson(4000, 90.0f, 1.0f)})
+        lone = lone && SameWorth(Learned(login, won), OldLearned(login, won)) && TimesFight(won) == OldTimesFight(won);
+    bool const oldRed = SameWorth(OldLearned(login, died89), login) && SameWorth(OldLearned(login, flight), login);
+    CheckAw53(lone && oldRed,
+              "AU3c named, a won fight learns and is timed as before; the old rule leaves the losses "
+              "untaught (the named lost case is red on it)");
 }
 
 // Invariants 2 and 3, and care: the take
@@ -8493,21 +8700,21 @@ struct WorthRow
     int nearby = 0;
     float lowest = 0.0f;
     std::vector<ReplayEnemy> enemies;
+    int cls = 0;              // AU3c: the bot's class
+    int segment = 0;          // the session's place in the file (a bot below the one before begins the next)
+    bool fled = false;        // a flight in the fight (take_s 0 or more)
+    float takePct = -1.0f;    // the side's health at the take, -1 not known
+    std::uint32_t still = 0;  // what still stood at the take, thousandths
 };
 
-// The replay of §3.9 (worth.py's row "learned, health less a third"): each bot's fights of the staged record in time
-// order, its worth from the fights it learns from (the header's Learned) read before each fight it is judged on
-// (chosen, closed alive or died, creatures only); whole and at the pull, ours the bot at its health less RESERVE plus
-// the scene's members at otherPlayer
-void TestAw53Replay(char const* file)
+// The fixture's rows (aw-fights.tsv, AU3b's aw-fights-fled.tsv: the same columns; a file without the flight columns
+// reads no flights). False: not read, or a column the replay reads is missing
+bool ReadWorthRows(char const* file, std::vector<WorthRow>& rows)
 {
     std::ifstream in(file);
     std::string line;
     if (!in || !std::getline(in, line))
-    {
-        Check(false, "AW53 replay: tests/data/aw-fights.tsv is read");
-        return;
-    }
+        return false;
     std::vector<std::string> const head = Cells(line, '\t');
     std::array<char const*, 10> const names{"bot",        "t",           "began",  "outcome",   "hp",
                                             "group_size", "scene_group", "nearby", "lowest_hp", "enemy_list"};
@@ -8516,13 +8723,17 @@ void TestAw53Replay(char const* file)
     {
         int const at = ColumnOf(head, names[k]);
         if (at < 0)
-        {
-            Check(false, "AW53 replay: the fixture names the columns the replay reads");
-            return;
-        }
+            return false;
         col[k] = static_cast<std::size_t>(at);
     }
-    std::vector<WorthRow> rows;
+    int const classAt = ColumnOf(head, "class");
+    int const takeAt = ColumnOf(head, "take_s");
+    int const takeHpAt = ColumnOf(head, "take_hp");
+    int const stillAt = ColumnOf(head, "still_price");
+    auto cellOf = [](std::vector<std::string> const& cells, int at, char const* none)
+    { return at >= 0 ? cells[static_cast<std::size_t>(at)].c_str() : none; };
+    int segment = 0;
+    long long last = -1;
     while (std::getline(in, line))
     {
         std::vector<std::string> const cells = Cells(line, '\t');
@@ -8539,6 +8750,13 @@ void TestAw53Replay(char const* file)
         row.members = std::atoi(cells[col[6]].c_str());
         row.nearby = std::atoi(cells[col[7]].c_str());
         row.lowest = static_cast<float>(std::atof(cells[col[8]].c_str()));
+        row.cls = std::atoi(cellOf(cells, classAt, "0"));
+        row.fled = std::atof(cellOf(cells, takeAt, "-1")) >= 0.0;
+        row.takePct = static_cast<float>(std::atof(cellOf(cells, takeHpAt, "-1")));
+        row.still = static_cast<std::uint32_t>(std::max(0LL, std::atoll(cellOf(cells, stillAt, "-1"))));
+        segment += row.bot < last;
+        last = row.bot;
+        row.segment = segment;
         for (std::string const& cell : Cells(cells[col[9]], ';'))
         {
             std::vector<std::string> const field = Cells(cell, ':');
@@ -8553,6 +8771,53 @@ void TestAw53Replay(char const* file)
             row.enemies.push_back(enemy);
         }
         rows.push_back(row);
+    }
+    return true;
+}
+
+// A row's lesson: its enemies at full health as F, creatures only, nobody beside (the staged record's: no member in
+// the scene and no group; `sceneOnly`, as FightBeside reads it since WS.61: no member in the scene); AU3c: its
+// flight's take and T
+FightLesson ReplayLesson(WorthRow const& row, bool sceneOnly = false)
+{
+    FightLesson fight;
+    fight.creaturesOnly = !row.enemies.empty();
+    for (ReplayEnemy const& enemy : row.enemies)
+    {
+        fight.creaturesOnly = fight.creaturesOnly && enemy.type == UnitType::Creature;
+        fight.strength += Strength(STRENGTH.rank[static_cast<std::size_t>(enemy.rank)], enemy.diff, 100.0f);
+    }
+    fight.closed = row.closed;
+    fight.died = row.died;
+    fight.fled = row.fled;
+    fight.startPct = row.hp;
+    fight.lowestPct = row.lowest;
+    fight.takePct = row.takePct;
+    fight.still = row.still;
+    fight.beside = row.members > 0 || (!sceneOnly && row.groupSize > 1);
+    fight.enemies = static_cast<std::uint8_t>(std::min<std::size_t>(255, row.enemies.size()));
+    return fight;
+}
+
+double MedianOf(std::vector<double> values)
+{
+    if (values.empty())
+        return 0.0;
+    std::nth_element(values.begin(), values.begin() + values.size() / 2, values.end());
+    return values[values.size() / 2];
+}
+
+// The replay of §3.9 (worth.py's row "learned, health less a third"): each bot's fights of the staged record in time
+// order, its worth from the fights it learns from (the header's Learned) read before each fight it is judged on
+// (chosen, closed alive or died, creatures only); whole and at the pull, ours the bot at its health less RESERVE plus
+// the scene's members at otherPlayer
+void TestAw53Replay(char const* file, char const* fledFile)
+{
+    std::vector<WorthRow> rows;
+    if (!ReadWorthRows(file, rows))
+    {
+        Check(false, "AW53 replay: tests/data/aw-fights.tsv is read, with the columns the replay reads");
+        return;
     }
     std::stable_sort(rows.begin(), rows.end(),
                      [](WorthRow const& a, WorthRow const& b) { return a.bot != b.bot ? a.bot < b.bot : a.t < b.t; });
@@ -8572,13 +8837,9 @@ void TestAw53Replay(char const* file)
             worth = Worth{};
             bot = row.bot;
         }
-        bool creatures = !row.enemies.empty();
-        std::uint32_t whole = 0;
-        for (ReplayEnemy const& enemy : row.enemies)
-        {
-            creatures = creatures && enemy.type == UnitType::Creature;
-            whole += weigh(enemy);
-        }
+        FightLesson const fight = ReplayLesson(row);
+        bool const creatures = fight.creaturesOnly;
+        std::uint32_t const whole = fight.strength;
         if (row.chosen && row.closed && creatures)
         {
             // The pull: the enemies in by 3.5 s and the target as often as 1 + nearby exceeds them; the target is the
@@ -8613,15 +8874,6 @@ void TestAw53Replay(char const* file)
             }
             ++(row.died ? lostFights : wonFights);
         }
-        FightLesson fight;
-        fight.closed = row.closed;
-        fight.died = row.died;
-        fight.startPct = row.hp;
-        fight.lowestPct = row.lowest;
-        fight.beside = row.members > 0 || row.groupSize > 1;
-        fight.enemies = static_cast<std::uint8_t>(std::min<std::size_t>(255, row.enemies.size()));
-        fight.creaturesOnly = creatures;
-        fight.strength = whole;
         worth = Learned(worth, fight);
     }
     double const aucWhole = Auc(scores[0]);
@@ -8637,6 +8889,108 @@ void TestAw53Replay(char const* file)
                   std::fabs(aucPull - 0.916) < 0.002,
               "replay: the staged record's counts equal worth.py's row learned, health less a third within a few "
               "fights");
+
+    // AU3c over the recorded fights, each session's bots in time order: I6, the won fights learn and are timed as
+    // before (each won fight from the won-only sums, the new rule against the old: equal, so is the sequence); I1 on
+    // the recorded losses; the median worth by class before (the old rule) and after, over every fight as the rows
+    // record it, nobody beside as FightBeside reads it (a member in the scene). The fled file holds only a bot's fled
+    // fights: its sequence from the login is a floor, and the step of one flight from its class's staged median state
+    // is what it teaches an ordinary bot
+    std::vector<WorthRow> fled;
+    if (!ReadWorthRows(fledFile, fled))
+    {
+        Check(false, "AU3c replay: tests/data/aw-fights-fled.tsv is read");
+        return;
+    }
+    struct Tally
+    {
+        std::vector<double> before;
+        std::vector<double> after;
+        std::vector<double> spent;
+        std::vector<double> step;
+        int lost = 0;
+        int cheap = 0;
+        int noTake = 0;
+    };
+    int differ = 0;
+    int raised = 0;
+    auto replay = [&differ, &raised](std::vector<WorthRow> sorted, std::map<int, Tally>& byClass)
+    {
+        std::stable_sort(sorted.begin(), sorted.end(), [](WorthRow const& a, WorthRow const& b)
+                         { return std::tie(a.segment, a.bot, a.t) < std::tie(b.segment, b.bot, b.t); });
+        Worth now;
+        Worth old;
+        Worth wins;
+        std::pair<int, long long> who{-1, -1};
+        for (WorthRow const& row : sorted)
+        {
+            if (std::make_pair(row.segment, row.bot) != who)
+            {
+                now = old = wins = Worth{};
+                who = {row.segment, row.bot};
+            }
+            FightLesson const fight = ReplayLesson(row, true);
+            if (fight.closed && !Lost(fight))
+            {
+                Worth const learned = Learned(wins, fight);
+                differ += !SameWorth(learned, OldLearned(wins, fight)) || TimesFight(fight) != OldTimesFight(fight);
+                wins = learned;
+            }
+            for (int key : {row.cls, 0})
+            {
+                Tally& tally = byClass[key];
+                if (Lost(fight))
+                {
+                    tally.lost += LearnsFrom(fight);
+                    tally.noTake += fight.fled && fight.takePct < 0.0f;
+                    tally.cheap += LossCost(fight) >= 0.0 && LossCost(fight) < LOSS_COST_MIN;
+                }
+            }
+            if (Lost(fight))
+                raised += WorthOf(Learned(now, fight)) > WorthOf(now) + 1e-12;
+            now = Learned(now, fight);
+            old = OldLearned(old, fight);
+            for (int key : {row.cls, 0})
+            {
+                byClass[key].before.push_back(WorthOf(old));
+                byClass[key].after.push_back(WorthOf(now));
+                byClass[key].spent.push_back(now.spent);
+            }
+        }
+    };
+    std::map<int, Tally> staged;
+    std::map<int, Tally> flights;
+    replay(rows, staged);
+    replay(fled, flights);
+    for (WorthRow const& row : fled)
+    {
+        FightLesson const fight = ReplayLesson(row, true);
+        for (int key : {row.cls, 0})
+        {
+            auto const at = staged.find(key);
+            if (at == staged.end())
+                continue;
+            double const w = MedianOf(at->second.after);
+            Worth typical;
+            typical.spent = MedianOf(at->second.spent);
+            typical.beaten = w * w * typical.spent;
+            if (LearnsFrom(fight))
+                flights[key].step.push_back(WorthOf(Learned(typical, fight)));
+        }
+    }
+    for (auto const& [key, tally] : staged)
+    {
+        Tally const& f = flights[key];
+        std::printf(
+            "AU3c replay class %d: staged %zu fights, worth median %.2f before, %.2f after (lost taught %d); "
+            "fled %zu fights (taught %d, under C_MIN %d, no take %d), from the login %.2f; one flight from "
+            "the staged median %.2f: %.2f (the taught ones)\n",
+            key, tally.after.size(), MedianOf(tally.before), MedianOf(tally.after), tally.lost, f.after.size(), f.lost,
+            f.cheap, f.noTake, MedianOf(f.after), MedianOf(tally.after), MedianOf(f.step));
+    }
+    CheckAw53(differ == 0,
+              "AU3c I6: over the recorded won fights the worth's sums and fight time equal the old rule's");
+    CheckAw53(raised == 0, "AU3c I1 on the recorded losses: none raised the worth");
 }
 
 // AW36b, known danger (DangerRules.h; INTERFACE.md §4.2, §4.3 and the invariants G1 to G10, H1 to H3 of §4.6)
@@ -11947,7 +12301,8 @@ void TestAw56Replay(char const* file)
         fight.enemies = static_cast<std::uint8_t>(std::min<std::size_t>(255, row.enemies.size()));
         fight.creaturesOnly = creatures;
         fight.strength = whole;
-        worth = Learned(worth, fight);
+        // retreat.py's record learned by the rule before AU3c (a death under 90 % taught nothing): its reference
+        worth = OldLearned(worth, fight);
     }
 
     int lost = 0;
@@ -12029,8 +12384,8 @@ void TestAw56Replay(char const* file)
 }
 
 // LT1b: the trail the bot keeps as it walks (it feeds the flight's entry)
-// AT61 (§3.13 rule 2): the bot's own fight time is the plain mean of its won fights against one creature, 10 s before
-// the first; a death, a flight, a split or logout, a second enemy or a player teach it nothing
+// AT61 (§3.13 rule 2, AU.8): the bot's own fight time is the plain mean of its closed fights against one creature
+// (won, died or fled), 10 s before the first; a split or logout, a second enemy or a player teach it nothing
 void TestAt61FightTime()
 {
     FightTime time;
@@ -12039,10 +12394,12 @@ void TestAt61FightTime()
     won.closed = true;
     won.enemies = 1;
     won.lowestPct = 60.0f;
-    time = Timed(time, won, false, 6000);
+    time = Timed(time, won, 6000);
     Check(FightSecondsOf(time) == 6.0f, "AT61: one won fight of 6 s does not give 6 s");
     FightLesson died = won;
     died.died = true;
+    FightLesson fled = won;
+    fled.fled = true;
     FightLesson split = won;
     split.closed = false;
     FightLesson two = won;
@@ -12050,13 +12407,14 @@ void TestAt61FightTime()
     FightLesson player = won;
     player.creaturesOnly = false;
     FightTime const kept = time;
-    for (FightLesson const& fight : {died, split, two, player})
-        time = Timed(time, fight, false, 30000);
-    time = Timed(time, won, true, 30000);
-    Check(time.won == kept.won && time.seconds == kept.seconds,
-          "AT61: a death, a split, a second enemy, a player or a flight counts toward the fight time");
-    time = Timed(time, won, false, 12000);
-    Check(FightSecondsOf(time) == 9.0f, "AT61: won fights of 6 s and 12 s do not give 9 s");
+    for (FightLesson const& fight : {split, two, player})
+        time = Timed(time, fight, 30000);
+    Check(time.fights == kept.fights && time.seconds == kept.seconds,
+          "AT61: a split, a second enemy or a player counts toward the fight time");
+    time = Timed(time, died, 12000);
+    Check(FightSecondsOf(time) == 9.0f, "AT61: a won fight of 6 s and a death after 12 s do not give 9 s");
+    time = Timed(time, fled, 30000);
+    Check(FightSecondsOf(time) == 16.0f, "AT61: with a fled fight of 30 s (its flight in it) the mean is not 16 s");
 }
 
 void TestLt1bTrail()
@@ -14487,16 +14845,16 @@ void TestAs34Side()
 
     // The row: its word names the first gate, its id and amount pack and unpack
     FightLesson rowLesson = SideLesson(1234, 0.45f, 100.0f, 80.0f, 100.0f, 40.0f);
+    FightLesson fledRow = rowLesson;
+    fledRow.fled = true;
     std::uint32_t const id = LessonId(rowLesson, 0.45f);
     std::uint64_t const amount = LessonAmount(rowLesson, 1.93, 100.0f, 80.0f);
     CheckAs34(
         (id & 127) == 100 && ((id >> 7) & 127) == 62 && ((id >> 14) & 127) == 45 && !((id >> 21) & 1) &&
             (amount & 0xFFFFFF) == 1234 && ((amount >> 24) & 511) == 193 && ((amount >> 33) & 127) == 100 &&
-            ((amount >> 40) & 127) == 80 &&
-            !std::strcmp(LessonWord(rowLesson, false, false, false, false), "learned") &&
-            !std::strcmp(LessonWord(rowLesson, true, true, false, false), "fled") &&
-            !std::strcmp(LessonWord(SideLesson(1000, 0.4f, 100.0f, 90.0f, 70.0f, 60.0f), false, false, false, false),
-                         "hurt"),
+            ((amount >> 40) & 127) == 80 && !std::strcmp(LessonWord(rowLesson, false, false, false), "learned") &&
+            !std::strcmp(LessonWord(fledRow, true, false, false), "fled") &&
+            !std::strcmp(LessonWord(SideLesson(1000, 0.4f, 100.0f, 90.0f, 70.0f, 60.0f), false, false, false), "hurt"),
         "the FightLesson row: side start | lowest << 7 | pet share << 14 | died << 21; F | worth << 24 | own "
         "start << 33 | own lowest << 40; the word the first gate");
 }
@@ -15378,6 +15736,7 @@ int main(int argc, char** argv)
     TestAw53Named();
     TestAs34Side();
     TestAw53Worth();
+    TestAu3cLoss();
     TestAw53Take();
     TestAw53Joins();
     TestAt1aNamed();
@@ -15387,7 +15746,9 @@ int main(int argc, char** argv)
     TestAw54dHold();
     TestAu2RanOut();
     TestAw54dOwner();
-    TestAw53Replay(argc > 2 ? argv[2] : "tests/data/aw-fights.tsv");
+    std::string const fixture = argc > 2 ? argv[2] : "tests/data/aw-fights.tsv";
+    std::string const fledFixture = fixture.substr(0, fixture.rfind(".tsv")) + "-fled.tsv";
+    TestAw53Replay(fixture.c_str(), fledFixture.c_str());
     TestRowDue();
     TestGroundFixed();
     TestGroundGenerated();

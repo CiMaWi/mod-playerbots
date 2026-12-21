@@ -2790,6 +2790,11 @@ void OnFightOpen(PlayerbotAI* botAI)
     store.finishWait = AwarenessRules::FinishWait{};
     store.fightRefs = CombatRefs(bot);
     store.fled = store.fleeing;
+    if (!store.fleeing)
+    {
+        store.fightTakePct = -1.0f;
+        store.fightStill = 0;
+    }
     // TT25: a fight the bot did not choose has no decision row; the watch gets the fact the scene's word carries,
     // ahead of the judgement's row, so "it attacked me" is said before a "Leaving the fight"
     if (!chosen)
@@ -2832,7 +2837,7 @@ void OnFightClose(PlayerbotAI* botAI)
     float const sideNow = AwarenessRules::SidePct(ownNow, store.fightPetShare, FightPetPct(bot, store));
     store.fightOpen = false;
     store.fightCloseMs = getMSTime();
-    // More enemies than the store keeps: an F it does not know; AW17: a fight with a flight teaches the worth nothing
+    // More enemies than the store keeps: an F it does not know. AU.8: a fight with a flight teaches as a loss (Learned)
     bool const many = store.fightEnemyCount >= FIGHT_ENEMIES_KEPT;
     // AW54 (§3.9 part 1): not from a fight the tally split (a running part lasts SPLIT_MS) or a logout closed
     bool const split = getMSTimeDiff(store.fightStartMs, getMSTime()) >= CombatTally::SPLIT_MS;
@@ -2840,25 +2845,26 @@ void OnFightClose(PlayerbotAI* botAI)
     AwarenessRules::FightLesson lesson;
     lesson.closed = !split && !logout;
     lesson.died = !bot->IsAlive();
+    lesson.fled = store.fled;
     lesson.startPct = store.fightStartPct;
     lesson.lowestPct = std::min(store.fightLowestPct, sideNow);
+    lesson.takePct = store.fightTakePct;
+    lesson.still = store.fightStill;
     lesson.beside = store.fightBeside;
     lesson.enemies = store.fightEnemyCount;
     lesson.creaturesOnly = store.fightCreaturesOnly;
     lesson.strength = AwarenessRules::Price(store.fightPriced.data(), store.fightEnemyCount);
-    AwarenessRules::Worth const next = many || store.fled ? store.worth : AwarenessRules::Learned(store.worth, lesson);
+    AwarenessRules::Worth const next = many ? store.worth : AwarenessRules::Learned(store.worth, lesson);
     // AS.59: a row for every closed fight, its word the first gate that kept the worth from learning
     if (EventLog::Wanted(EventLog::EventType::FightLesson))
-        EventLog::Emit(bot, EventLog::EventType::FightLesson,
-                       AwarenessRules::LessonWord(lesson, store.fled, many, split, logout),
+        EventLog::Emit(bot, EventLog::EventType::FightLesson, AwarenessRules::LessonWord(lesson, many, split, logout),
                        AwarenessRules::LessonId(lesson, store.fightPetShare),
                        static_cast<int64>(AwarenessRules::LessonAmount(lesson, AwarenessRules::WorthOf(next),
                                                                        store.fightOwnStartPct,
                                                                        std::min(store.fightOwnLowestPct, ownNow))));
     store.worth = next;
     // AT61: the fight's seconds, from its open to its close, toward the bot's own fight time
-    store.fightTime =
-        AwarenessRules::Timed(store.fightTime, lesson, store.fled, getMSTimeDiff(store.fightStartMs, getMSTime()));
+    store.fightTime = AwarenessRules::Timed(store.fightTime, lesson, getMSTimeDiff(store.fightStartMs, getMSTime()));
 }
 
 void OnFightTick(PlayerbotAI* botAI)
@@ -3559,6 +3565,13 @@ bool TakeFlight(PlayerbotAI* botAI, FlightCause cause)
     store->flightUnfightable = cause == FlightCause::Unfightable;
     store->flightTurnAskMs = nowMs;
     store->flightTurn = AwarenessRules::TargetAnswer{};
+    // AU3c: the fight's first take is what its lesson reads, the side's health and the leave's price of what stood
+    if (!store->fled)
+    {
+        store->fightTakePct =
+            AwarenessRules::SidePct(bot->GetHealthPct(), store->fightPetShare, FightPetPct(bot, *store));
+        store->fightStill = store->fightAnswer.theirs;
+    }
     store->fleeing = true;
     store->fled = true;
     store->fleeMapId = bot->GetMapId();
