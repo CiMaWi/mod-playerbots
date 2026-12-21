@@ -31,6 +31,7 @@
 #include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
 #include "RandomPlayerbotMgr.h"
+#include "SpellAuras.h"
 #include "StatsWeightCalculator.h"
 
 namespace Loadout
@@ -361,6 +362,14 @@ bool OwnsBuild(Player* bot)
 
 namespace
 {
+// The core refuses every item put on while stunned (CanEquipItem) and every weapon off or on a disarmed slot
+// (CanUnequipItem, CanEquipItem): a swap now would leave slots of the wrong set (loadouts WLOL3)
+bool GearLocked(Player const* bot)
+{
+    return bot->HasUnitState(UNIT_STATE_STUNNED) || !bot->CanUseAttackType(BASE_ATTACK) ||
+           !bot->CanUseAttackType(OFF_ATTACK) || !bot->CanUseAttackType(RANGED_ATTACK);
+}
+
 LoadoutRules::SwapInput InputOf(Player* bot, int8_t want)
 {
     LoadoutRules::SwapInput in;
@@ -373,6 +382,7 @@ LoadoutRules::SwapInput InputOf(Player* bot, int8_t want)
     in.inWorld = bot->IsInWorld();
     in.farTeleport = bot->IsBeingTeleportedFar();
     in.nearTeleport = bot->IsBeingTeleportedNear();
+    in.gearLocked = GearLocked(bot);
     return in;
 }
 }  // namespace
@@ -501,7 +511,7 @@ std::string DisplayNow(Player* bot, bool on, uint32_t id)
     in.inCombat = bot->IsInCombat();
     in.wearsPvp = WearsPvpSet(bot);
     in.holdsPvp = !LoadoutStore::StoredSlots(bot, LoadoutStoreRules::PVP_SET).empty();
-    in.settled = bot->IsInWorld() && !bot->IsBeingTeleported();
+    in.settled = bot->IsInWorld() && !bot->IsBeingTeleported() && !GearLocked(bot);
     DisplayRefusal const why = LoadoutRules::DisplayRefusalOf(in);
     if (why != DisplayRefusal::None)
     {
@@ -573,5 +583,15 @@ void OnMapChanged(Player* bot)
         return;
 
     QueueConverge(bot);
+}
+
+void OnAuraEnded(Player* bot, Aura const* aura)
+{
+    if (!bot || !aura)
+        return;
+
+    if (aura->HasEffectType(SPELL_AURA_MOD_STUN) || aura->HasEffectType(SPELL_AURA_MOD_DISARM) ||
+        aura->HasEffectType(SPELL_AURA_MOD_DISARM_OFFHAND) || aura->HasEffectType(SPELL_AURA_MOD_DISARM_RANGED))
+        OnMapChanged(bot);
 }
 }  // namespace Loadout

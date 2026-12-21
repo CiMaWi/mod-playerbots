@@ -13,6 +13,8 @@
 // Global progression GP45: the link rule (src/Mgr/Talent/TalentEraRules.h) and the era reset over today's links, with a
 // model of the factory's learn (PlayerbotFactory::LearnCapLink) and of Player::LearnTalent; the factory code itself is
 // proven live.
+// Loadouts WLO10: every premade link at 60, 70 and 80 holds the move-tool talents of its main tree (the fight tables'
+// spec::MoveTool rows that are talents) wherever the tree's points reach the talent's row.
 
 #include <algorithm>
 #include <array>
@@ -412,6 +414,101 @@ void EraCases(std::map<std::uint32_t, Tabs> const& classes, std::map<std::string
     Expect(checked >= 60, "era: specs with links at 60, 70 and 80: " + std::to_string(checked));
     std::cout << "era: " << checked << " specs through the five cases\n";
 }
+
+// WLO10. The move tools of the fight tables (spec::MoveTool rows in src/Ai/Class/*/Table and RaceRows.h) that are
+// talents; the others are trained spells or racials. Each is found by its id and checked by its rank-1 spell.
+struct MoveTool
+{
+    std::uint32_t cls = 0;
+    char const* name = "";
+    std::uint32_t talentId = 0;
+    std::uint32_t spell = 0;  // rank 1
+    std::uint32_t tab = 0;
+    std::uint32_t row = 0;
+};
+
+std::array<MoveTool, 7> const moveTools = {{
+    {1, "heroic fury", 1868, 60970, 1, 8},      // FuryTable.h
+    {6, "lichborne", 2215, 49039, 1, 2},        // DeathKnightRows.h FreeRows
+    {7, "thunderstorm", 2053, 51490, 0, 10},    // ShamanRows.h, ElementalTable.h
+    {8, "blast wave", 32, 11113, 1, 4},         // MageRows.h FireMoveRows
+    {8, "dragon's breath", 1735, 31661, 1, 8},  // MageRows.h FireMoveRows
+    {11, "typhoon", 1923, 50516, 0, 8},         // DruidBalanceTable.h
+    {11, "feral charge", 804, 49377, 1, 4},     // DruidCatTable.h
+}};
+
+// A link's main tree is the tab with the most points; it demands each move tool of that tab whose row its points there
+// reach (5 per row). The link holds it, the modelled learn under the link's cap holds it at the cap, and levelling from
+// 10 under that cap prints the first level it is held.
+void MoveToolCases(std::map<std::uint32_t, Tabs> const& classes, std::map<std::string, SpecLinks> const& specs,
+                   std::map<std::string, std::string> const& names,
+                   std::map<std::uint32_t, std::uint32_t> const& spellOf)
+{
+    for (MoveTool const& tool : moveTools)
+    {
+        TalentLinkRules::Talent const* talent =
+            classes.count(tool.cls) ? Find(classes.at(tool.cls), tool.tab, 0, 0, tool.talentId) : nullptr;
+        auto const spell = spellOf.find(tool.talentId);
+        Expect(talent && talent->row == tool.row && spell != spellOf.end() && spell->second == tool.spell,
+               std::string("move tools: ") + tool.name + " is talent " + std::to_string(tool.talentId) + " in tab " +
+                   std::to_string(tool.tab) + " row " + std::to_string(tool.row) + " with spell " +
+                   std::to_string(tool.spell));
+    }
+
+    int checked = 0;
+    int misses = 0;
+    for (auto const& [key, links] : specs)
+    {
+        std::uint32_t const cls = static_cast<std::uint32_t>(std::stoul(key));
+        if (!classes.count(cls))
+            continue;
+        Tabs const& tabs = classes.at(cls);
+        std::string const name = names.count(key) ? names.at(key) : "";
+        for (std::uint32_t const cap : {60u, 70u, 80u})
+        {
+            if (!links.count(cap))
+                continue;
+            auto const ranks = RanksOf(tabs, links.at(cap));
+            std::array<std::uint32_t, 3> points{};
+            for (std::size_t tab = 0; tab < 3; ++tab)
+                for (TalentLinkRules::Talent const& talent : tabs[tab])
+                    if (ranks.count(talent.id))
+                        points[tab] += ranks.at(talent.id);
+            std::size_t const main =
+                static_cast<std::size_t>(std::max_element(points.begin(), points.end()) - points.begin());
+            for (MoveTool const& tool : moveTools)
+            {
+                if (tool.cls != cls || tool.tab != main || points[main] < 5 * tool.row)
+                    continue;
+                ++checked;
+                bool const inLink = ranks.count(tool.talentId) != 0;
+                Bot bot;
+                bot.level = cap;
+                Learn(tabs, bot, links, cap);
+                bool const learned = Held(bot).count(tool.talentId) != 0;
+                Bot grow;
+                grow.level = 9;
+                std::uint32_t first = 0;
+                while (grow.level < cap)
+                {
+                    LevelTo(tabs, grow, links, cap, grow.level + 1);
+                    auto const it = grow.ranks.find(tool.talentId);
+                    if (!first && it != grow.ranks.end() && it->second)
+                        first = grow.level;
+                }
+                bool const ok = inLink && learned && first;
+                misses += !ok;
+                std::string const what = key + "." + std::to_string(cap) + " (" + name + ") " + tool.name + " (tab " +
+                                         std::to_string(main) + " " + std::to_string(points[main]) + " points)";
+                if (ok)
+                    std::cout << "move tools: " << what << " held from level " << first << "\n";
+                Expect(ok, "move tools: " + what + " missing: link " + (inLink ? "holds" : "lacks") + " it, learn " +
+                               (learned ? "holds" : "lacks") + " it");
+            }
+        }
+    }
+    std::cout << "move tools: " << checked << " checked, " << misses << " misses\n";
+}
 }  // namespace
 
 int main(int argc, char** argv)
@@ -576,6 +673,11 @@ int main(int argc, char** argv)
         specs[entry[0] + "." + entry[1]][static_cast<std::uint32_t>(std::stoul(entry[2]))] = entry[3];
     EraRules();
     EraCases(classes, specs);
+
+    std::map<std::uint32_t, std::uint32_t> spellOf;  // talent id -> rank-1 spell
+    for (auto const& row : ReadDbc(dbcDir / "Talent.dbc"))
+        spellOf[row[0]] = row[4];
+    MoveToolCases(classes, specs, names, spellOf);
 
     std::cout << "talent-link: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
