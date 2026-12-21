@@ -44,19 +44,25 @@ inline constexpr auto StealRow = spec::Rows(spec::Dispel("spellsteal", DispelOn:
 inline constexpr auto InterruptRows = spec::Rows(
     spec::Interrupt("counterspell"), spec::Interrupt("counterspell on enemy healer", spec::Who::EnemyHealer));
 
+// The escape rows (Frost Nova, Cone of Cold, Blink, Dragon's Breath, Blast Wave) answer a creature on the bot (KC.44):
+// a target in the dead zone that fights the tank is not the mage's to flee, so each row also needs an attacker on the
+// bot
+
 // Move: Frost Nova as an enemy closes in, unless the bot walks in under "firestarter"
-inline constexpr auto NovaRow =
-    spec::Rows(spec::MoveTool("frost nova", spec::Purpose::Escape).When(spec::Trigger("no firestarter strategy")));
+inline constexpr auto NovaRow = spec::Rows(spec::MoveTool("frost nova", spec::Purpose::Escape)
+                                               .When(spec::Trigger("no firestarter strategy"), spec::Attackers(1)));
 
 // Move, after Frost Nova (KC.43): while the target is held, frozen or rooted, no escape row is due, so the role's flee
 // steps away from a creature frozen in melee reach; once it is free and on the bot again, Cone of Cold slows it
-inline constexpr auto ConeRow = spec::Rows(spec::MoveTool("cone of cold", spec::Purpose::Escape)
-                                               .When(spec::Trigger("no firestarter strategy"), spec::TargetUnheld()));
+inline constexpr auto ConeRow =
+    spec::Rows(spec::MoveTool("cone of cold", spec::Purpose::Escape)
+                   .When(spec::Trigger("no firestarter strategy"), spec::TargetUnheld(), spec::Attackers(1)));
 
 // Move: Blink away in the dead zone from a target that is not held, above the role's flee on the same trigger
 // (INTERFACE 15.14, KC.43)
-inline constexpr auto BlinkRow = spec::Rows(spec::MoveTool("blink back", spec::Purpose::Escape)
-                                                .When(spec::Trigger("no firestarter strategy"), spec::TargetUnheld()));
+inline constexpr auto BlinkRow =
+    spec::Rows(spec::MoveTool("blink back", spec::Purpose::Escape)
+                   .When(spec::Trigger("no firestarter strategy"), spec::TargetUnheld(), spec::Attackers(1)));
 
 // Rotation, at its head after the pet rows: a mana gem at high mana missing, the best gem held first (each action
 // is useful only with its gem in the bags), then Evocation at low mana with no attacker on the bot (KC.45: a hit breaks
@@ -97,8 +103,8 @@ inline constexpr spec::ExtraRoles Firestarter =
 // Move, between Frost Nova and Cone of Cold: Dragon's Breath in the dead zone, Blast Wave as an enemy closes in, both
 // only at a target that is not held (KC.43)
 inline constexpr auto FireMoveRows =
-    spec::Rows(spec::MoveTool("dragon's breath", spec::Purpose::Escape).When(spec::TargetUnheld()),
-               spec::MoveTool("blast wave", spec::Purpose::Escape).When(spec::TargetUnheld()));
+    spec::Rows(spec::MoveTool("dragon's breath", spec::Purpose::Escape).When(spec::TargetUnheld(), spec::Attackers(1)),
+               spec::MoveTool("blast wave", spec::Purpose::Escape).When(spec::TargetUnheld(), spec::Attackers(1)));
 
 // Option "aoe": Flamestrike on a Firestarter proc, then Dragon's Breath and Blast Wave on a pack around the bot
 inline constexpr auto FireAoeRows =

@@ -1815,6 +1815,42 @@ void TestArcaneBlastPhase()
           "arcane: the proc rows, then the Missiles release, then Blast");
 }
 
+// KC12d-1 (KC.44): the mage's escape tools answer a creature on the bot. Every escape row of the three mage tables that
+// have them (Frost Nova, Cone of Cold, Blink, Dragon's Breath, Blast Wave) reads Attackers(1): the atom fails with no
+// attacker on the bot (a creature that fights the tank) and holds with one; the rows stay inside the three-term limit
+void TestMageEscapeAttackers()
+{
+    spec::Term const attackers = spec::Attackers(1);
+    Check(!spec::AttackerTermHolds(attackers, 0) && spec::AttackerTermHolds(attackers, 1) &&
+              spec::AttackerTermHolds(attackers, 4),
+          "escape: Attackers(1) fails with no attacker on the bot and holds with one or more");
+
+    int rows = 0;
+    int bare = 0;
+    int faulty = 0;
+    for (spec::TableView const& table :
+         {mage::ArcaneTable.View(), mage::FireTable.View(), mage::FrostTable.View(), mage::FrostfireTable.View()})
+    {
+        for (size_t i = 0; i < table.count; ++i)
+        {
+            spec::Row const& row = table.rows[i];
+            bool const tool =
+                row.kind == spec::Kind::MoveTool && row.purpose == spec::Purpose::Escape && row.instead.empty() &&
+                (row.action == "frost nova" || row.action == "cone of cold" || row.action == "blink back" ||
+                 row.action == "dragon's breath" || row.action == "blast wave");
+            if (!tool)
+                continue;
+            ++rows;
+            bare += HasTerm(row, spec::Atom::Attackers) ? 0 : 1;
+            faulty += spec::CheckRow(row) == spec::Fault::None && row.whenCount <= 3 ? 0 : 1;
+        }
+    }
+    // arcane: Nova, Cone, Blink; fire and frostfire: those and the two fire tools; frost: Nova and Blink
+    Check(rows == 3 + 5 + 2 + 5, "escape: the mage tables hold 15 escape rows (Nova, Cone, Blink, Breath, Wave)");
+    Check(bare == 0, "escape: every mage escape row reads the attackers on the bot");
+    Check(faulty == 0, "escape: every mage escape row passes the row check inside three terms");
+}
+
 int main()
 {
     TestInvariant();
@@ -1847,6 +1883,7 @@ int main()
     TestRelieveUse();
     TestHeldAndUnattacked();
     TestArcaneBlastPhase();
+    TestMageEscapeAttackers();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }
