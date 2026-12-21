@@ -94,6 +94,7 @@ public:
         creators["sinister strike"] = &RogueAiObjectContextInternal::sinister_strike;
         creators["gouge"] = &RogueAiObjectContextInternal::gouge;
         creators["kidney shot"] = &RogueAiObjectContextInternal::kidney_shot;
+        creators["kidney shot on snare target"] = &RogueAiObjectContextInternal::kidney_shot_on_snare_target;
         creators["rupture"] = &RogueAiObjectContextInternal::rupture;
         creators["slice and dice"] = &RogueAiObjectContextInternal::slice_and_dice;
         creators["hunger for blood"] = &RogueAiObjectContextInternal::hunger_for_blood;
@@ -137,6 +138,7 @@ private:
     }
     static Action* gouge(PlayerbotAI* botAI) { return new CastGougeAction(botAI); }
     static Action* kidney_shot(PlayerbotAI* botAI) { return new CastKidneyShotAction(botAI); }
+    static Action* kidney_shot_on_snare_target(PlayerbotAI* botAI) { return new CastKidneyShotReliefAction(botAI); }
     static Action* rupture(PlayerbotAI* botAI) { return new CastRuptureAction(botAI); }
     static Action* slice_and_dice(PlayerbotAI* botAI) { return new CastSliceAndDiceAction(botAI); }
     static Action* hunger_for_blood(PlayerbotAI* botAI)

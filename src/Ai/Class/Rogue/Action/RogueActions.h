@@ -64,10 +64,12 @@ public:
     CastKickAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "kick") {}
 };
 
-class CastFeintAction : public CastBuffSpellAction
+// KC.202: Feint lowers the bot's threat on its current target, in melee reach (a Shed row, as the druid's Cower)
+class CastFeintAction : public CastMeleeSpellAction
 {
 public:
-    CastFeintAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "feint") {}
+    CastFeintAction(PlayerbotAI* botAI) : CastMeleeSpellAction(botAI, "feint") {}
+    bool isUseful() override;
 };
 
 class CastColdBloodAction : public CastBuffSpellAction

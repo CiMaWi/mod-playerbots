@@ -19,10 +19,15 @@ namespace rogue
 using spec::HealthTier;
 using spec::Subject;
 
-// Survive: Evasion and Feint at low health, Cloak of Shadows at critical health, Vanish on threat
+// Survive (KC.202): Evasion at low health, Cloak of Shadows at critical health; on threat Feint (10 s), then Vanish
+// (3 min), each due only with an able tank
 inline constexpr auto SurviveRows =
-    spec::Rows(spec::Defensive("evasion", HealthTier::Low), spec::Defensive("feint", HealthTier::Low),
-               spec::Defensive("cloak of shadows", HealthTier::Critical), spec::Shed("vanish"));
+    spec::Rows(spec::Defensive("evasion", HealthTier::Low), spec::Defensive("cloak of shadows", HealthTier::Critical),
+               spec::Shed("feint"), spec::Shed("vanish"));
+
+// The rotation band's head (KC.202): Kidney Shot, the stun that saves health, on the base's relieve pick; kept for a
+// caster's cast while it is also the Interrupt row's spell (CF.318)
+inline constexpr auto ReliefRow = spec::Rows(spec::Control("kidney shot on snare target", spec::ControlUse::Relieve));
 
 // Interrupt: Kick, Kidney Shot (a stun stops any cast of a unit it lands on: CF.125), Kick on an enemy healer
 inline constexpr auto InterruptRows = spec::Rows(spec::Interrupt("kick"), spec::Interrupt("kidney shot"),

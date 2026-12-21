@@ -1613,8 +1613,12 @@ void TestRelieveUse()
 
     std::set<std::string> const absorbed = {"hamstring", "concussion blow", "shockwave on snare target",
                                             "concussive shot on snare target", "hammer of justice on snare target"};
-    std::set<std::string> const tools = {"hamstring", "concussion blow", "shockwave on snare target", "concussive shot",
-                                         "hammer of justice on snare target"};
+    std::set<std::string> const tools = {"hamstring",
+                                         "concussion blow",
+                                         "shockwave on snare target",
+                                         "concussive shot",
+                                         "hammer of justice on snare target",
+                                         "kidney shot on snare target"};
     std::vector<std::string> bad;
     std::map<spec::Row const*, std::set<std::string>> relieveIn;  // by table: two tables may share a name
     for (spec::TableView const& table : RealTables())
@@ -1648,6 +1652,9 @@ void TestRelieveUse()
               has(hunter::MarksmanshipTable.View(), "concussive shot") &&
               has(hunter::SurvivalTable.View(), "concussive shot"),
           "relieve: the hunter tables' concussive shot");
+    Check(has(rogue::AssassinationTable.View(), "kidney shot on snare target") &&
+              has(rogue::CombatTable.View(), "kidney shot on snare target"),
+          "relieve: the rogue tables' kidney shot");
 
     RelieveRowRules::mutant = RelieveRowRules::Mutant::RelieveAsCc;
     bool const caught = RuleOf(hamstring) == ControlRule::CcTarget;

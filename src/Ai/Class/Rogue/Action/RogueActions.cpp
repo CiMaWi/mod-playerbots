@@ -45,6 +45,12 @@ bool UnstealthAction::Execute(Event /*event*/)
     return true;
 }
 
+bool CastFeintAction::isUseful()
+{
+    Unit* const target = AI_VALUE(Unit*, "current target");
+    return CastMeleeSpellAction::isUseful() && !(target && target->IsPlayer());  // players have no threat
+}
+
 bool CastVanishAction::isUseful()
 {
     // do not use with WSG flag or EYE flag

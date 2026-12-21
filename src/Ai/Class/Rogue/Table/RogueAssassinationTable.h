@@ -26,8 +26,8 @@ inline constexpr auto AssassinationRows = spec::Rows(
     PositionalOpenerRows,
     // Flight (awareness AS12b): the move tools, the racials, the hinders
     FleeMoveRows, race::RaceRows, FleeHinderRows,
-    // Rotation
-    TricksRow, spec::Renewal("hunger for blood", Subject::Self), race::RaceCooldownRows,
+    // Rotation: the relieve stun first
+    ReliefRow, TricksRow, spec::Renewal("hunger for blood", Subject::Self), race::RaceCooldownRows,
     spec::Cooldown("cold blood", spec::CooldownUse::Damage).When(spec::Combo(4)),
     spec::Renewal("slice and dice", Subject::Self),
     // Envenom at four combo points, Eviscerate as its link

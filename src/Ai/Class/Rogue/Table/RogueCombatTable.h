@@ -26,9 +26,9 @@ inline constexpr auto CombatRows = spec::Rows(
     PositionalOpenerRows,
     // Flight (awareness AS12b): the move tools, the racials, the hinders
     FleeMoveRows, race::RaceRows, FleeHinderRows,
-    // Rotation
-    TricksRow, spec::Renewal("slice and dice", Subject::Self), FlurryAoeRow, race::RaceCooldownRows, FlurryBoostRow,
-    spec::Spender("riposte").When(spec::Trigger("riposte")),
+    // Rotation: the relieve stun first
+    ReliefRow, TricksRow, spec::Renewal("slice and dice", Subject::Self), FlurryAoeRow, race::RaceCooldownRows,
+    FlurryBoostRow, spec::Spender("riposte").When(spec::Trigger("riposte")),
     spec::Renewal("expose armor", Subject::Target).Instead("expose armor"), RushRow,
     spec::Spender("eviscerate").When(spec::Trigger("target with combo points almost dead")),
     // Rupture at five combo points, Eviscerate as its link
