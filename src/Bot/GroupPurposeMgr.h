@@ -90,6 +90,9 @@ public:
     // it takes the kind it goes on as, its needs and step are cleared, its deadline is now + seconds (0: none, for a
     // kind without one); saved and published. False when the book refuses it
     bool HandOver(uint32 asker, uint32 seconds);
+    // World thread (groups-2 GR20, group_aim): the company of `group` serves `aim` (Book::SetAim): saved, published,
+    // `Purpose aim`. False when the group holds no company
+    bool SetAim(uint32 group, CompanyRules::Aim const& aim);
     // World thread (WS3b): a questing group asks for an elite quest's helpers: its Ready purpose reopens as the
     // order's request (Book::Reopen); saved, published, `Purpose assembling`. False when the book refuses it
     bool Reopen(uint32 asker, GroupPurposeRules::SetOrder const& order);

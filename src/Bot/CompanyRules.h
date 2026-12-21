@@ -149,6 +149,61 @@ inline Purpose MakeCompany(uint32_t owner, uint32_t group, Aim aim)
     return company;
 }
 
+// Groups-2 GR20 (group_aim): what the person may name as its company's aim: questing (quest 0) or an elite quest of
+// the bot's log that asks a group. NotCompany: the bot's group holds no company; NotOwner: the person does not own it;
+// NotGroup: the named quest asks no group
+enum class AimReply : uint8_t
+{
+    Set,
+    NotCompany,
+    NotOwner,
+    NotGroup
+};
+
+struct AimAsk
+{
+    bool company = false;     // the bot's group holds a company
+    bool owner = false;       // the person owns it
+    uint32_t quest = 0;       // 0: questing
+    bool groupQuest = false;  // the quest asks a group (elite, or suggested for more than one player)
+};
+
+inline AimReply AimAsked(AimAsk const& ask)
+{
+    if (!ask.company)
+        return AimReply::NotCompany;
+    if (!ask.owner)
+        return AimReply::NotOwner;
+    if (ask.quest && !ask.groupQuest)
+        return AimReply::NotGroup;
+    return AimReply::Set;
+}
+
+// The aim group_aim sets: questing for quest 0, else the elite quest
+inline Aim AimFor(uint32_t quest) { return quest ? Aim{Kind::EliteQuest, quest} : Aim{Kind::Questing, 0}; }
+
+// Groups-2 GR20 (plan 3.7): a company whose aim is an elite quest keeps the member that still holds that quest open,
+// whatever its review said: the stay rule counts the aim's target. Without such an aim the review decides
+inline bool StaysFor(bool reviewStays, uint32_t aimQuest, bool aimQuestOpen)
+{
+    return reviewStays || (aimQuest && aimQuestOpen);
+}
+
+// Groups-2 GR20 (follow in a company): the reach its plan pins the members within around the person while the person
+// asked them to follow (QuestGroupBoard::FollowReach), instead of QuestGroup PersonReachYards. A tuning value the
+// nights read: above the key's floor of 10 yards, so the pin still finds a node
+constexpr float FOLLOW_REACH_YARDS = 30.0f;
+
+// Groups-2 GR20 (U3 review, Settle first 1): a person's invitation of a random bot passes the server's own gates before
+// the plan prices it, and the conversation's yes passes them too: invitations on (GroupInvitationPermission above 0)
+// and no battleground queue (a guild mate's invitation excepted, as PlayerbotSecurity::LevelFor has it). LevelFor's
+// level and gear terms are the price's (level, gain), so a priced invitation does not ask them; the caller declines
+// the other faction
+inline bool PersonInviteOpen(int32_t permission, bool bgQueued, bool sameGuild)
+{
+    return permission > 0 && (!bgQueued || sameGuild);
+}
+
 // PurposeEnded: the group's own purpose ended or returned (a dungeon's run end)
 enum class Event : uint8_t
 {

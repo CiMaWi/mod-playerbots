@@ -99,7 +99,8 @@ enum class Completion : uint8_t
 enum class QuestFrom : uint8_t
 {
     Log,
-    Shared
+    Shared,
+    Aim  // groups-2 GR20 (group_aim): a quest of the log, or the word questing (Acts::GROUP_AIM_QUESTING) or none: 0
 };
 
 struct ParamRow
@@ -177,7 +178,7 @@ bool IsUnavailable(Intent operation);
 
 // The number of Intent values: the rows' verbs and the three without one (BridgeAbilities.cpp checks it against the
 // table). A new verb is appended to Intent, given its row and counted here; mod-ollama-chat asserts its own count.
-constexpr std::size_t IntentCount = static_cast<std::size_t>(Intent::TakeSeat) + 1;
+constexpr std::size_t IntentCount = static_cast<std::size_t>(Intent::GroupAim) + 1;
 
 // The wire's verb of an operation: its row's name, else the word the three without a row have on the wire; empty for
 // a value outside the enum. FindIntent is the inverse: a row by name, then the three; none for any other word.
@@ -382,6 +383,12 @@ inline constexpr TopicRow TopicTable[] = {{.Topic = BotStateTopic::Inventory,
                                            .Sentence = BridgeTexts::Lookups::AUCTION_SENTENCE,
                                            .Params = {},
                                            .Limit = 8,
+                                           .Lines = true},
+                                          {.Topic = BotStateTopic::Group,
+                                           .Name = "group",
+                                           .Sentence = BridgeTexts::Lookups::GROUP_SENTENCE,
+                                           .Params = {},
+                                           .Limit = 8,
                                            .Lines = true}};
 
 constexpr bool TopicTableInOrder()
@@ -390,7 +397,7 @@ constexpr bool TopicTableInOrder()
         if (static_cast<std::size_t>(TopicTable[index].Topic) != index)
             return false;
 
-    return static_cast<std::size_t>(BotStateTopic::Auction) + 1 == std::size(TopicTable);
+    return static_cast<std::size_t>(BotStateTopic::Group) + 1 == std::size(TopicTable);
 }
 static_assert(TopicTableInOrder(), "one row per BotStateTopic, in the enum's order");
 static_assert(TopicRowsValid(TopicTable), "a topic takes at most one parameter, a name; a new one answers lines");

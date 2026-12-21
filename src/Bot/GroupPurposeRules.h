@@ -451,6 +451,19 @@ public:
         return Admit(purpose);
     }
 
+    // Groups-2 GR20 (group_aim): a live company's aim, its origin and target (CompanyRules::Aim), changes; its asker,
+    // group and state stay. False when the asker has none or it is no company
+    bool SetAim(uint32_t asker, Kind kind, uint32_t target)
+    {
+        auto const it = _byAsker.find(asker);
+        if (it == _byAsker.end() || it->second.kind != Kind::Company)
+            return false;
+
+        it->second.origin = kind;
+        it->second.target = target;
+        return true;
+    }
+
     // A legal move of a live purpose to a live state (Ended goes through End)
     bool Move(uint32_t asker, State to)
     {

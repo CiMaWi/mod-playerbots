@@ -3148,7 +3148,11 @@ void NoteCompanyWish(Player* bot, GoalApply::BotGoals const& goals)
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Company, "stay", review.stays ? "yes" : "no",
                            review.alone > 0.0f ? review.shared / review.alone : 0.0f,
                            {{"alone", review.alone}, {"shared", review.shared}, {"margin", review.margin}}, company);
-    input.stays = review.stays;
+    // GR20: an elite quest the company aims at keeps the member that still holds it open (CompanyRules::StaysFor)
+    std::optional<GroupPurposeMgr::ViewEntry> const aimView = GroupPurposeMgr::Instance().PurposeOf(bot);
+    uint32 const aimQuest = aimView && aimView->kind == GroupPurposeRules::Kind::Company ? aimView->target : 0;
+    input.stays = CompanyRules::StaysFor(review.stays, aimQuest,
+                                         aimQuest && bot->GetQuestStatus(aimQuest) == QUEST_STATUS_INCOMPLETE);
     CompanySide const side = CompanySideOf(bot, group);
     input.voice = side.voice;
     if (side.voice && side.person)

@@ -594,8 +594,9 @@ struct QuestGroupBoard::State
         uint64 inFlight = 0;  // the job out (its id), 0: none
         uint32 versions = 0;
         uint32 jobs = 0;
-        uint32 dropped = 0;  // answers for an older roster, not published
-        uint32 failed = 0;   // builds that gave no plan (members on two maps, data not ready)
+        uint32 dropped = 0;        // answers for an older roster, not published
+        uint32 failed = 0;         // builds that gave no plan (members on two maps, data not ready)
+        float followReach = 0.0f;  // groups-2 GR20: the person's pin reach since it asked to be followed; 0: tuning
         std::shared_ptr<Published const> published;
         // WS13b: who is away (bit i: roster[i]); the count of waits and the last one's stop; `moving`: the wait lasted
         // WaitSeconds (the hold's `waited`), the next plan leaves the members waited for out
@@ -763,6 +764,7 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
     uint32 jobReviewed = 0;  // WS13c: the members whose break the job reviews (bit i: jobRoster[i])
     std::vector<uint8> jobLevels;
     bool moving = false;
+    float followReach = 0.0f;
     uint32 leftNode = 0;
     uint32 serviceLeft = 0;  // WS18g: the service place a failed trip left (State::Entry::serviceLeft)
     Planner::UnderWay held;
@@ -932,6 +934,7 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
                 token = entry.token;
                 inputSeq = entry.inputSeq;
                 moving = entry.moving;
+                followReach = entry.followReach;
                 leftNode = entry.hold.Left();
                 held = {entry.hold.Held().word, entry.hold.Held().node};
                 serviceLeft = entry.serviceLeftEnds == entry.stopEnds ? entry.serviceLeft : 0;
@@ -965,8 +968,8 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
         social = SocialOf(jobRoster, jobLevels, ObjectAccessor::FindConnectedPlayer(ObjectGuid(member)));
     bool const posted = Planner::Pool().Post(
         [this, group, job, token, inputSeq, moving, leftOut, leftNode, held, heldFar, serviceLeft, jobAway, jobAsker,
-         jobReviewed, tuning, jobRoster = std::move(jobRoster), asked = std::move(asked), social = std::move(social),
-         data = std::move(data), route = std::move(route)]
+         jobReviewed, tuning, followReach, jobRoster = std::move(jobRoster), asked = std::move(asked),
+         social = std::move(social), data = std::move(data), route = std::move(route)]
         {
             auto const started = std::chrono::steady_clock::now();
             std::shared_ptr<Published> published;
@@ -980,9 +983,10 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
                     // WS20f2 (WS.84): a build that gives no plan (bad input, data not ready) is no answer (`failed`)
                     // and ends nothing; only a plan of every member whose shares give no member on its map an order
                     // ends the group (GroupRoute::NoPlan); WSL3g-fix: not while a member waited out is left out
-                    Planner::GroupRoute::Plan plan = BuildMembers(
-                        data, route, asked, leftNode, held, false, jobAway, serviceLeft, true,
-                        heldFar ? &*heldFar : nullptr, jobAsker, static_cast<float>(tuning.PersonReachYards));
+                    Planner::GroupRoute::Plan plan =
+                        BuildMembers(data, route, asked, leftNode, held, false, jobAway, serviceLeft, true,
+                                     heldFar ? &*heldFar : nullptr, jobAsker,
+                                     followReach > 0.0f ? followReach : static_cast<float>(tuning.PersonReachYards));
                     if (plan.members.size() == count)
                     {
                         published = std::make_shared<Published>();
@@ -1312,6 +1316,22 @@ QuestGroupBoard::Leave QuestGroupBoard::Leaving(uint64 member, bool activity, ui
     if (leave.word)
         state.leaving = true;
     return leave;
+}
+
+bool QuestGroupBoard::FollowReach(uint32 group, float yards)
+{
+    std::lock_guard<std::mutex> lock(_state->mutex);
+    auto const found = _state->groups.find(group);
+    if (found == _state->groups.end())
+        return false;
+
+    State::Entry& entry = found->second;
+    if (entry.followReach != yards)
+    {
+        entry.followReach = yards;
+        ++entry.inputSeq;
+    }
+    return true;
 }
 
 QuestGroupBoard::Review QuestGroupBoard::CompanyReview(uint64 member)

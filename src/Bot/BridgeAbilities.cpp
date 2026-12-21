@@ -119,10 +119,10 @@ static_assert(GoalOrderOf(Intent::GoTo) == BridgeOrder::GoTo && GoalOrderOf(Inte
               GoalOrderOf(Intent::PausePlan) == BridgeOrder::Pause &&
               GoalOrderOf(Intent::ResumePlan) == BridgeOrder::Resume);
 
-// The planner checks the bot's scope, the slot's holder and the order's own rule before it changes anything
-Result GoalOnce(ActFacts const& act, Refusal& why)
+// The planner's answer to a bridge goal as the act's result and refusal
+Result GoalAnswer(BridgeAnswer answer, Refusal& why)
 {
-    switch (Planner::BridgeGoal(act.Ai, act.Bot, GoalOrderOf(act.Request.Operation), act.Place, act.QuestId))
+    switch (answer)
     {
         case BridgeAnswer::Done:
             return Result::Applied;
@@ -145,6 +145,13 @@ Result GoalOnce(ActFacts const& act, Refusal& why)
         default:
             return Result::Failed;
     }
+}
+
+// The planner checks the bot's scope, the slot's holder and the order's own rule before it changes anything
+Result GoalOnce(ActFacts const& act, Refusal& why)
+{
+    return GoalAnswer(Planner::BridgeGoal(act.Ai, act.Bot, GoalOrderOf(act.Request.Operation), act.Place, act.QuestId),
+                      why);
 }
 
 char const* FormationName(FormationShape shape)
@@ -171,17 +178,32 @@ Result RunCommand(Action& action, char const* command, std::string const& param,
 
 // The "follow" command (FollowChatShortcutAction). Execute admitted only a partner of the bot's group outside
 // battlegrounds, so a masterless bot here is grouped. A random bot takes no master (groups-2 GR.6,
-// CompanyRules::TakesMaster), so the order fails for a masterless one: its follow path is GR20's. A masterless account
-// alt or self bot takes the partner as master, as PlayerbotAI::FindNewMaster picks a player of its group. A bot with a
-// master keeps it and follows that master, so Applied means "follows the partner" only while the user is the only
-// player (DS.12). An ungrouped bot never reaches this.
-Result FollowOnce(PlayerbotAI* ai, Player* partner)
+// CompanyRules::TakesMaster; GR20): in a company its plan keeps it beside the person, the board's pin within
+// CompanyRules::FOLLOW_REACH_YARDS (QuestGroupBoard::FollowReach: the keeping-up of plan 3.3 with a shorter reach);
+// in any other group the bridge's goal brings it to the partner's spot (BridgeOrder::GoTo, gated by not_planner and
+// goal_held). A masterless account alt or self bot takes the partner as master, as PlayerbotAI::FindNewMaster picks a
+// player of its group. A bot with a master keeps it and follows that master, so Applied means "follows the partner"
+// only while the user is the only player (DS.12). An ungrouped bot never reaches this.
+Result FollowOnce(ActFacts const& act, Refusal& why)
 {
+    PlayerbotAI* ai = act.Ai;
+    Player* partner = act.Partner;
+    if (!ai->GetMaster() && !CompanyRules::TakesMaster(GroupPurposeMgr::WhoIs(act.Bot)))
+    {
+        uint32 const groupId = act.BotGroup ? act.BotGroup->GetGUID().GetCounter() : 0;
+        GroupPurposeRules::Purpose const* company = groupId ? GroupPurposeMgr::Instance().ByGroup(groupId) : nullptr;
+        if (company && company->kind == GroupPurposeRules::Kind::Company)
+            return QuestGroupBoard::Instance().FollowReach(groupId, CompanyRules::FOLLOW_REACH_YARDS) ? Result::Applied
+                                                                                                      : Result::Failed;
+
+        std::string const spot =
+            Acore::StringFormat("{:.1f},{:.1f},{:.1f},{}", partner->GetPositionX(), partner->GetPositionY(),
+                                partner->GetPositionZ(), partner->GetMapId());
+        return GoalAnswer(Planner::BridgeGoal(ai, act.Bot, BridgeOrder::GoTo, spot, 0), why);
+    }
+
     if (!ai->GetMaster())
     {
-        if (!CompanyRules::TakesMaster(GroupPurposeMgr::WhoIs(ai->GetBot())))
-            return Result::Failed;
-
         ai->SetMaster(partner);
         ai->ResetStrategies();
     }
@@ -741,6 +763,53 @@ Refusal WishCheck(ActFacts const& act)
     return CompanyWishes::Board::Instance().Open(act.Bot->GetGUID().GetRawValue()) ? Refusal::None : Refusal::NoWish;
 }
 
+// take_seat's own rule (groups-2 GR20, U3 review): a person in another group cannot be seated (the join would fail
+// after the seat was taken, and the seat would be lost, AssemblyMgr::TakeSeat); a second take finds its offer gone
+// (no_offer, AssemblyRules::TakeSeat erases it) and a full request answers full, so nothing seats twice
+Refusal SeatCheck(ActFacts const& act)
+{
+    Group* theirs = act.Partner->GetGroup();
+    return theirs && theirs != act.BotGroup ? Refusal::CannotNow : Refusal::None;
+}
+
+// group_aim (groups-2 GR20): the person names what its company is for (CompanyRules::AimAsked): a company in the
+// bot's group, owned by the person, and questing or an elite quest of the bot's log (one that asks a group: elite, or
+// suggested for more than one player)
+Refusal AimCheck(ActFacts const& act)
+{
+    if (act.QuestId && act.Bot->FindQuestSlot(act.QuestId) >= act.Bot->GetQuestLogSize())
+        return Refusal::UnknownName;
+
+    uint32 const groupId = act.BotGroup ? act.BotGroup->GetGUID().GetCounter() : 0;
+    GroupPurposeRules::Purpose const* company = groupId ? GroupPurposeMgr::Instance().ByGroup(groupId) : nullptr;
+    CompanyRules::AimAsk ask;
+    ask.company = company && company->kind == GroupPurposeRules::Kind::Company;
+    ask.owner = company && company->asker == act.Partner->GetGUID().GetCounter();
+    ask.quest = act.QuestId;
+    Quest const* quest = act.QuestId ? sObjectMgr->GetQuestTemplate(act.QuestId) : nullptr;
+    ask.groupQuest = quest && (quest->GetType() == QUEST_TYPE_ELITE || quest->GetSuggestedPlayers() > 1);
+    switch (CompanyRules::AimAsked(ask))
+    {
+        case CompanyRules::AimReply::NotCompany:
+            return Refusal::NoCompany;
+        case CompanyRules::AimReply::NotOwner:
+            return Refusal::NotWithYou;
+        case CompanyRules::AimReply::NotGroup:
+            return Refusal::CannotNow;
+        default:
+            return Refusal::None;
+    }
+}
+
+// The company's aim (GroupPurposeMgr::SetAim), at once
+Result AimOnce(ActFacts const& act, Refusal&)
+{
+    return act.BotGroup && GroupPurposeMgr::Instance().SetAim(act.BotGroup->GetGUID().GetCounter(),
+                                                              CompanyRules::AimFor(act.QuestId))
+               ? Result::Applied
+               : Result::Failed;
+}
+
 // take_seat (groups-2 GR19b): the person takes the seat the bot's request offered it, on the world thread: seated in
 // the bot's group at once, else full, over or no_offer
 Result TakeSeatOnce(ActFacts const& act, Refusal& why)
@@ -819,6 +888,13 @@ constexpr ParamRow EmoteParams[] = {
     {"emote", ParamKind::Choice, OrderField::Choice, BridgeTexts::Acts::EMOTE_EMOTE, BridgeTexts::Acts::EMOTE_WORDS}};
 constexpr ParamRow ShareQuestParams[] = {
     {"quest", ParamKind::Quest, OrderField::QuestId, BridgeTexts::Acts::QUEST_QUEST, {}}};
+constexpr ParamRow AimParams[] = {{"quest",
+                                   ParamKind::Quest,
+                                   OrderField::QuestId,
+                                   BridgeTexts::Acts::GROUP_AIM_QUEST,
+                                   {},
+                                   UnitFilter::Anyone,
+                                   QuestFrom::Aim}};
 constexpr ParamRow AcceptQuestParams[] = {{"quest",
                                            ParamKind::Quest,
                                            OrderField::QuestId,
@@ -828,7 +904,9 @@ constexpr ParamRow AcceptQuestParams[] = {{"quest",
                                            QuestFrom::Shared}};
 
 // Each row's refusals besides the common ones, in check order.
-constexpr Refusal FollowRefusals[] = {Refusal::NotWithYou, Refusal::TooFar};
+constexpr Refusal FollowRefusals[] = {Refusal::NotWithYou,   Refusal::TooFar,      Refusal::NotPlanner,
+                                      Refusal::GoalHeld,     Refusal::NoRoute,     Refusal::CannotNow,
+                                      Refusal::AlreadyThere, Refusal::UnknownPlace};
 constexpr Refusal FleeRefusals[] = {Refusal::CannotNow};
 constexpr Refusal AttackRefusals[] = {Refusal::UnknownName, Refusal::TargetNotVisible, Refusal::NoTarget,
                                       Refusal::CannotNow};
@@ -855,7 +933,8 @@ constexpr Refusal JoinRefusals[] = {Refusal::CannotNow,  Refusal::GroupFull, Ref
 constexpr Refusal QuestShareRefusals[] = {Refusal::NotInGroup, Refusal::UnknownName, Refusal::CannotNow};
 
 constexpr Refusal WishRefusals[] = {Refusal::NotWithYou, Refusal::NoWish};
-constexpr Refusal SeatRefusals[] = {Refusal::GroupFull, Refusal::Over, Refusal::NoOffer};
+constexpr Refusal SeatRefusals[] = {Refusal::GroupFull, Refusal::Over, Refusal::NoOffer, Refusal::CannotNow};
+constexpr Refusal AimRefusals[] = {Refusal::NotWithYou, Refusal::NoCompany, Refusal::UnknownName, Refusal::CannotNow};
 
 constexpr Refusal Common[] = {Refusal::Battleground, Refusal::Travelling, Refusal::Dead};
 
@@ -896,7 +975,8 @@ constexpr RefusalText RefusalTexts[] = {
     {Refusal::NoGain, "gain", BridgeTexts::Refusals::NO_GAIN},
     {Refusal::Stranger, "stranger", BridgeTexts::Refusals::STRANGER},
     {Refusal::Over, "over", BridgeTexts::Refusals::SEAT_OVER},
-    {Refusal::NoOffer, "no_offer", BridgeTexts::Refusals::NO_OFFER}};
+    {Refusal::NoOffer, "no_offer", BridgeTexts::Refusals::NO_OFFER},
+    {Refusal::NoCompany, "no_company", BridgeTexts::Refusals::NO_COMPANY}};
 
 constexpr bool RefusalTextsInOrder()
 {
@@ -904,7 +984,7 @@ constexpr bool RefusalTextsInOrder()
         if (static_cast<std::size_t>(RefusalTexts[index].Code) != index)
             return false;
 
-    return static_cast<std::size_t>(Refusal::NoOffer) + 1 == std::size(RefusalTexts);
+    return static_cast<std::size_t>(Refusal::NoCompany) + 1 == std::size(RefusalTexts);
 }
 static_assert(RefusalTextsInOrder(), "one text per Refusal, in the enum's order");
 
@@ -918,7 +998,7 @@ constexpr AbilityRow Rows[] = {
      .GroupRefusal = Refusal::NotWithYou,
      .Check = FollowCheck,
      .Refusals = FollowRefusals,
-     .Effect = [](ActFacts const& act, Refusal&) { return FollowOnce(act.Ai, act.Partner); },
+     .Effect = FollowOnce,
      .Done = Completion::Holds,
      .StatePhrase = BridgeTexts::Acts::FOLLOW_STATE},
     {.Operation = Intent::Stay,
@@ -1238,11 +1318,23 @@ constexpr AbilityRow Rows[] = {
      .Params = {},
      .Group = GroupRule::None,
      .GroupRefusal = Refusal::None,
-     .Check = nullptr,
+     .Check = SeatCheck,
      .Refusals = SeatRefusals,
      .Effect = TakeSeatOnce,
      .Done = Completion::AtOnce,
      .StatePhrase = BridgeTexts::Acts::TAKE_SEAT_STATE},
+    // Groups-2 GR20: the person's company's aim; the person must be in the bot's group
+    {.Operation = Intent::GroupAim,
+     .Name = "group_aim",
+     .Sentence = BridgeTexts::Acts::GROUP_AIM_SENTENCE,
+     .Params = AimParams,
+     .Group = GroupRule::PartnerInGroup,
+     .GroupRefusal = Refusal::NotWithYou,
+     .Check = AimCheck,
+     .Refusals = AimRefusals,
+     .Effect = AimOnce,
+     .Done = Completion::AtOnce,
+     .StatePhrase = BridgeTexts::Acts::GROUP_AIM_STATE},
     // The old form's own-target attack (mod-ollama-chat's frozen verbs, LC.23); the catalogue offers attack.
     {.Operation = Intent::AttackOwnTarget,
      .Name = "attack_own_target",
@@ -1697,12 +1789,19 @@ Result RunRow(AbilityRow const& row, ActFacts& act, Refusal& why)
 
     if (ParamRow const* quest = ParamOf(row, OrderField::QuestId))
     {
-        if (quest->Quests == QuestFrom::Shared)
+        // GR20: an aim's quest may be the word questing, or none (0)
+        bool const questing =
+            quest->Quests == QuestFrom::Aim &&
+            (act.Request.QuestName.empty() ? !act.Request.QuestId
+                                           : act.Request.QuestName == BridgeTexts::Acts::GROUP_AIM_QUESTING);
+        if (questing)
+            act.QuestId = 0;
+        else if (quest->Quests == QuestFrom::Shared)
             act.QuestId = SharedQuestNamed(bot, act.BotGroup, act.Request.QuestId, act.Request.QuestName);
         else
             act.QuestId = act.Request.QuestName.empty() ? act.Request.QuestId : QuestNamed(bot, act.Request.QuestName);
 
-        if (!act.QuestId)
+        if (!act.QuestId && !questing)
             return Refuse(why, Refusal::UnknownName);
     }
 

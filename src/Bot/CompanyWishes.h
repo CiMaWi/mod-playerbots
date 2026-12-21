@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <iterator>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -132,6 +133,24 @@ public:
             return false;
         found->second.word = word;
         return true;
+    }
+
+    // Groups-2 GR20: the member's wish as the bridge tells it (its record, and the reason of the option behind it);
+    // none without an entry. Any thread
+    struct Told
+    {
+        CompanyRules::Wish wish;
+        std::string reason;
+    };
+    std::optional<Told> TellOf(std::uint64_t member) const
+    {
+        if (!Any())
+            return std::nullopt;
+        std::lock_guard<std::mutex> guard(_lock);
+        auto const found = _entries.find(member);
+        if (found == _entries.end())
+            return std::nullopt;
+        return Told{found->second.wish, found->second.errand.reason};
     }
 
     bool Open(std::uint64_t member) const

@@ -398,6 +398,25 @@ bool GroupPurposeMgr::SetNeeds(uint32 asker, std::string const& needs, uint8 ste
     return true;
 }
 
+bool GroupPurposeMgr::SetAim(uint32 groupId, CompanyRules::Aim const& aim)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::SetAim");
+    Purpose const* company = _book.ByGroup(groupId);
+    if (!company || company->kind != Kind::Company)
+        return false;
+
+    uint32 const asker = company->asker;
+    if (!_book.SetAim(asker, aim.kind, aim.target))
+        return false;
+
+    Purpose const& changed = *_book.ByAsker(asker);
+    Save(changed);
+    Publish();
+    Emit(changed, "aim", aim.target);
+    LOG_INFO("playerbots", "Group purpose: company of group {} aims at {} {}", groupId, KindWord(aim.kind), aim.target);
+    return true;
+}
+
 bool GroupPurposeMgr::HandOver(uint32 asker, uint32 seconds)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::HandOver");

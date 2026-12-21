@@ -15,6 +15,7 @@
 
 #include "BridgeAuctionTopic.h"
 #include "BridgeBotTopics.h"
+#include "BridgeGroupTopic.h"
 #include "BridgeItemsTopic.h"
 #include "BridgeNeedsTopic.h"
 #include "BridgeProfessionsTopic.h"
@@ -957,7 +958,103 @@ int main()
         mutant.wants[0].name = "Bandage 2";
         AuctionItems(mutant, rows);
         Check(digitsOutsideMoney(rows, {"90c"}), "auction: mutant, a digit outside the money, is seen by the guard");
-        static_assert(static_cast<std::size_t>(BotStateTopic::Auction) + 1 == std::size(TopicTable));
+        static_assert(static_cast<std::size_t>(BotStateTopic::Group) + 1 == std::size(TopicTable));
+    }
+
+    // Groups-2 GR20: the group topic and its open keys
+    {
+        std::vector<BotStateItem> items;
+        GroupInput alone;
+        GroupItems(alone, items);
+        Check(items.size() == 1 && items[0].code == static_cast<std::uint8_t>(GroupRow::None) &&
+                  items[0].word == "none" && !items[0].text.empty(),
+              "group: an ungrouped bot reads one none row");
+        Check(GroupKeys(alone).empty(), "group: an ungrouped bot without a purpose has no open key");
+
+        GroupInput in;
+        in.grouped = true;
+        char const* const names[] = {"Grcompa", "Bota", "Botb", "Botc", "Botd", "Bote", "Botf"};
+        for (std::uint32_t i = 0; i < 7; ++i)
+        {
+            GroupMember member;
+            member.name = names[i];
+            member.cls = 1;
+            member.level = 10 + i;
+            member.role = i == 2 ? "healer" : "tank";
+            member.leader = i == 0;
+            member.self = i == 1;
+            member.person = i == 0;
+            in.members.push_back(member);
+        }
+        in.purpose = "company";
+        in.aim = "Protect the Frontier";
+        in.aimQuest = 52;
+        in.wishKind = "errand";
+        in.wishReason = "repair 3";
+        in.wishState = "said";
+        GroupItems(in, items);
+        auto const row = [&items](GroupRow kind) -> BotStateItem const*
+        {
+            for (BotStateItem const& item : items)
+                if (item.code == static_cast<std::uint8_t>(kind))
+                    return &item;
+            return nullptr;
+        };
+        std::size_t members = 0;
+        bool numberless = true;
+        for (BotStateItem const& item : items)
+        {
+            members += item.code == static_cast<std::uint8_t>(GroupRow::Member);
+            numberless = numberless && item.text.find_first_of("0123456789") == std::string::npos;
+        }
+        Check(GROUP_SHOWN == Limit(BotStateTopic::Group) && items.size() == GROUP_SHOWN && members == GROUP_SHOWN - 3,
+              "group: seven members are cut so that purpose, aim and wish stay");
+        Check(!items.empty() && items[0].name == "Grcompa" && items[0].value == 10 && items[0].extra == 1 &&
+                  items[0].word == "member" && items[0].text.find("leads") != std::string::npos,
+              "group: the leader's member row: name, level, class, and that it leads");
+        Check(items.size() > 2 && items[2].text.find("healer") != std::string::npos &&
+                  items[2].text.find("leads") == std::string::npos,
+              "group: a member's role in its line");
+        Check(row(GroupRow::Purpose) && row(GroupRow::Purpose)->name == "company" &&
+                  row(GroupRow::Purpose)->word == "purpose",
+              "group: the purpose row");
+        Check(
+            row(GroupRow::Aim) && row(GroupRow::Aim)->name == "Protect the Frontier" && row(GroupRow::Aim)->value == 52,
+            "group: the aim row names the elite quest");
+        Check(row(GroupRow::Wish) && row(GroupRow::Wish)->name == "errand" &&
+                  row(GroupRow::Wish)->text.find("said") != std::string::npos && !row(GroupRow::Suggestion),
+              "group: the wish row: kind and state");
+        Check(numberless, "group: no text holds a number");
+
+        std::vector<StateKey> const keys = GroupKeys(in);
+        auto const key = [&keys](char const* name) -> std::string
+        {
+            for (StateKey const& k : keys)
+                if (k.key == name && std::holds_alternative<std::string>(k.value))
+                    return std::get<std::string>(k.value);
+            return "-";
+        };
+        Check(keys.size() == 4 && key("purpose") == "company" && key("aim") == "Protect the Frontier" &&
+                  key("wish") == "errand" && key("wish_state") == "said",
+              "group: the open keys purpose, aim, wish, wish_state");
+        bool wellFormed = keys.size() <= 8;
+        for (StateKey const& k : keys)
+            wellFormed = wellFormed && !k.key.empty() && k.key.size() <= 24 && k.key[0] >= 'a' && k.key[0] <= 'z' &&
+                         k.key.find_first_not_of("abcdefghijklmnopqrstuvwxyz_") == std::string::npos;
+        Check(wellFormed, "group: the keys fit the wire's form and count");
+
+        in.suggestion = true;
+        in.aim = "questing";
+        in.aimQuest = 0;
+        GroupItems(in, items);
+        Check(row(GroupRow::Suggestion) && !row(GroupRow::Wish) && row(GroupRow::Aim) &&
+                  row(GroupRow::Aim)->name == "questing" && row(GroupRow::Aim)->value == 0,
+              "group: a group choice reads as the suggestion; questing as the aim");
+        in.wishKind.clear();
+        in.wishState.clear();
+        GroupItems(in, items);
+        Check(!row(GroupRow::Wish) && !row(GroupRow::Suggestion) && GroupKeys(in).size() == 2,
+              "group: no wish: no wish row and no wish keys");
     }
 
     std::printf("bridge-bot-topics selftest: %d passed, %d failed\n", passed, failed);

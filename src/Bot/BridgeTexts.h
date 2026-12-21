@@ -634,6 +634,17 @@ inline constexpr char const* TAKE_SEAT_SENTENCE =
 // How the act take_seat reads in the bot's state.
 inline constexpr char const* TAKE_SEAT_STATE = "taking you into the party";
 
+// The catalogue's sentence of the act group_aim (groups-2 GR20): the person names what its company is for.
+inline constexpr char const* GROUP_AIM_SENTENCE =
+    "Set what the party you share with the person you are talking to is for: questing, or an elite quest of your log.";
+
+// The parameter quest of group_aim: an elite quest of the bot's log by name, or the word GROUP_AIM_QUESTING.
+inline constexpr char const* GROUP_AIM_QUEST = "The elite quest of your log the party is for, or questing.";
+inline constexpr char const* GROUP_AIM_QUESTING = "questing";
+
+// How the act group_aim reads in the bot's state. {quest} stands for the parameter of that name.
+inline constexpr char const* GROUP_AIM_STATE = "making {quest} the party's aim";
+
 // The catalogue's sentence of the act share_quest.
 inline constexpr char const* SHARE_QUEST_SENTENCE = "Share a quest of your log with your group.";
 
@@ -844,6 +855,27 @@ inline constexpr char const* NEEDS_RESERVE_HOLD = " back for what is coming and 
 // The saving entry: NEEDS_SAVING, the shortfall, NEEDS_SHORT_FOR, what the bot saves for.
 inline constexpr char const* NEEDS_SAVING = "I am saving: ";
 inline constexpr char const* NEEDS_SHORT_FOR = " short for ";
+
+// Groups-2 GR20: the group topic (BridgeGroupTopic.h). A member line: its name, GROUP_ME after the bot's own,
+// GROUP_OPEN, its class word, GROUP_AND and its role word, GROUP_PERSON for a player, GROUP_LEADS for the leader, a
+// full stop. The purpose, aim and wish lines: their start, the words, a full stop; a wish's reason in GROUP_REASON_*.
+inline constexpr char const* GROUP_SENTENCE =
+    "Your group: its members with class and role, who leads, what it is for, its aim, and the wish you said.";
+inline constexpr char const* GROUP_NONE = "I am in no group.";
+inline constexpr char const* GROUP_ME = " (me)";
+inline constexpr char const* GROUP_OPEN = ": ";
+inline constexpr char const* GROUP_AND = ", ";
+inline constexpr char const* GROUP_PERSON = ", a player";
+inline constexpr char const* GROUP_LEADS = ", leads the group";
+inline constexpr char const* GROUP_ROLE_TANK = "tank";
+inline constexpr char const* GROUP_ROLE_HEALER = "healer";
+inline constexpr char const* GROUP_ROLE_DAMAGE = "damage";
+inline constexpr char const* GROUP_PURPOSE = "The group's purpose: ";
+inline constexpr char const* GROUP_AIM = "The group's aim: ";
+inline constexpr char const* GROUP_WISH = "My wish: ";
+inline constexpr char const* GROUP_SUGGEST = "My suggestion for the group: ";
+inline constexpr char const* GROUP_REASON_OPEN = " (";
+inline constexpr char const* GROUP_REASON_CLOSE = ")";
 }  // namespace Lookups
 
 // ---------------------------------------------------------------------------------------------
@@ -922,6 +954,9 @@ inline constexpr char const* STRANGER = "You do not know them well enough for th
 // GROUP_FULL).
 inline constexpr char const* SEAT_OVER = "Your call for the party is over.";
 inline constexpr char const* NO_OFFER = "You have not asked them to join your party.";
+
+// What the model is told when group_aim finds no company in the bot's group (groups-2 GR20).
+inline constexpr char const* NO_COMPANY = "You and the person are not companions in one party.";
 
 // ---------------------------------------------------------------------------------------------
 // Told by the chat module (mod-ollama-chat), not by the registry
@@ -1173,6 +1208,13 @@ inline constexpr char const* ROW_NEED_PROVIDED = "provided";
 inline constexpr char const* ROW_NEED_NOTHING = "nothing";
 inline constexpr char const* ROW_NEED_PENDING = "pending";
 inline constexpr char const* ROW_NEED_DUE = "due";
+// Groups-2 GR20: the group topic's rows
+inline constexpr char const* ROW_GROUP_NONE = "none";
+inline constexpr char const* ROW_GROUP_MEMBER = "member";
+inline constexpr char const* ROW_GROUP_PURPOSE = "purpose";
+inline constexpr char const* ROW_GROUP_AIM = "aim";
+inline constexpr char const* ROW_GROUP_WISH = "wish";
+inline constexpr char const* ROW_GROUP_SUGGESTION = "suggestion";
 inline constexpr char const* ROW_NEED_PASSING = "passing";
 inline constexpr char const* ROW_NEED_RESERVE = "reserve";
 inline constexpr char const* ROW_NEED_SAVING = "saving";

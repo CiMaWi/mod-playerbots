@@ -1554,6 +1554,42 @@ void JoinTable()
         }
     }
 }
+// Groups-2 GR20: group_aim's rule, the aim it sets, the stay rule's aim term and a person's invitation gates
+void AimRules()
+{
+    AimAsk ask;
+    Check(AimAsked(ask) == AimReply::NotCompany, "aim: no company refuses first");
+    ask.company = true;
+    Check(AimAsked(ask) == AimReply::NotOwner, "aim: a company the person does not own refuses");
+    ask.owner = true;
+    Check(AimAsked(ask) == AimReply::Set, "aim: questing (quest 0) is set");
+    ask.quest = 52;
+    Check(AimAsked(ask) == AimReply::NotGroup, "aim: a quest that asks no group refuses");
+    ask.groupQuest = true;
+    Check(AimAsked(ask) == AimReply::Set, "aim: an elite quest is set");
+    Check(AimFor(0).kind == Kind::Questing && AimFor(0).target == 0, "aim: quest 0 is questing");
+    Check(AimFor(52).kind == Kind::EliteQuest && AimFor(52).target == 52, "aim: a quest is an elite quest's aim");
+
+    Check(StaysFor(true, 0, false) && !StaysFor(false, 0, false), "stay: without an aim the review decides");
+    Check(StaysFor(false, 52, true), "stay: the aim's quest still open keeps the member");
+    Check(!StaysFor(false, 52, false), "stay: the aim's quest done or dropped: the review decides");
+
+    Check(!PersonInviteOpen(0, false, false), "invite: GroupInvitationPermission 0 declines a person's invitation");
+    Check(PersonInviteOpen(1, false, false) && PersonInviteOpen(2, false, false), "invite: permission 1 or 2 opens");
+    Check(!PersonInviteOpen(2, true, false), "invite: a battleground queue declines");
+    Check(PersonInviteOpen(2, true, true), "invite: a guild mate's invitation passes the queue");
+    Check(!PersonInviteOpen(0, true, true), "invite: permission 0 declines a guild mate too");
+
+    Book book;
+    Check(book.Set(MakeCompany(7, 9, {Kind::Questing, 0}), 100) == Book::Result::Ok, "aim: a company is set");
+    Check(book.SetAim(7, Kind::EliteQuest, 1234) && book.ByAsker(7)->origin == Kind::EliteQuest &&
+              book.ByAsker(7)->target == 1234 && book.ByAsker(7)->asker == 7 && book.ByAsker(7)->group == 9,
+          "aim: SetAim changes the company's aim, not its owner or group");
+    Check(
+        book.SetAim(7, Kind::Questing, 0) && book.ByAsker(7)->origin == Kind::Questing && book.ByAsker(7)->target == 0,
+        "aim: back to questing");
+    Check(!book.SetAim(8, Kind::Questing, 0), "aim: an asker without a purpose refuses");
+}
 }  // namespace
 
 int main()
@@ -1577,6 +1613,7 @@ int main()
     JoinAgrees();
     PersonJoinRules();
     JoinTable();
+    AimRules();
     std::cout << "company-rules: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

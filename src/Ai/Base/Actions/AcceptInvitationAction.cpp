@@ -31,6 +31,17 @@
 #include "WorldPacket.h"
 #include "WorldSession.h"
 
+namespace
+{
+// Groups-2 GR20: CompanyRules::PersonInviteOpen on the bot's own facts
+bool PersonInviteOpen(Player* bot, Player* inviter)
+{
+    bool const sameGuild = bot->GetGuildId() && bot->GetGuildId() == inviter->GetGuildId();
+    return CompanyRules::PersonInviteOpen(sPlayerbotAIConfig.GroupInvitationPermission, bot->InBattlegroundQueue(),
+                                          sameGuild);
+}
+}  // namespace
+
 bool AcceptInvitationAction::Execute(Event event)
 {
     // Groups-2 GR18: the core's packet to an invitee already in a group carries the flag 0 and the inviter's name
@@ -88,7 +99,8 @@ bool AcceptInvitationAction::NoteGroupedInvite(std::string const& inviterName)
     Player* inviter = ObjectAccessor::FindPlayerByName(inviterName);
     Group* group = bot->GetGroup();
     if (!inviter || !group || group->IsMember(inviter->GetGUID()) || !sRandomPlayerbotMgr.IsRandomBot(bot) ||
-        !IsPersonPlayer(inviter) || botAI->IsOpposing(inviter) || bot->InBattleground() || group->isRaidGroup())
+        !IsPersonPlayer(inviter) || botAI->IsOpposing(inviter) || bot->InBattleground() || group->isRaidGroup() ||
+        !PersonInviteOpen(bot, inviter))
         return false;
     // A group of bots only: a person's company or another person's group holds the bot
     if (CompanyRules::Holds(GroupPurposeMgr::RosterOf(group), CompanyRules::Who::Person))
@@ -150,15 +162,18 @@ bool AcceptInvitationAction::Accept()
         return false;
 
     // Groups-2 GR18 (GR.10): a random bot prices a person's invitation by its plan; the level, gain and busy terms
-    // are the planner's (CompanyRules::Price), so LevelFor does not judge it. The other faction is declined at once
+    // are the planner's (CompanyRules::Price), so LevelFor does not judge it. The other faction is declined at once,
+    // and GR20 (U3 review): so is any while the server's own gates are shut (CompanyRules::PersonInviteOpen:
+    // invitations off, a battleground queue), for the plan's answer and the conversation's yes alike
     bool const personAsks = sRandomPlayerbotMgr.IsRandomBot(bot) && IsPersonPlayer(inviter);
-    if (personAsks && !answered && !botAI->IsOpposing(inviter))
+    bool const personDeclined = personAsks && (botAI->IsOpposing(inviter) || !PersonInviteOpen(bot, inviter));
+    if (personAsks && !answered && !personDeclined)
     {
         NotePersonInvite(inviter, false);
         return false;
     }
 
-    if ((personAsks && botAI->IsOpposing(inviter)) ||
+    if (personDeclined ||
         (!personAsks && !botAI->GetSecurity()->CheckLevelFor(PLAYERBOT_SECURITY_INVITE, false, inviter)))
     {
         WorldPacket data(SMSG_GROUP_DECLINE, 10);
