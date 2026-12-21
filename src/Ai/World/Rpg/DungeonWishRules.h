@@ -32,7 +32,8 @@
 //   the bot holds no lockout, and the party's minutes are finite (a walk to the entrance, or the finder: WD.15).
 // - The asker's option has a reason of its own only in its dungeon quests, counted by questing's worth (QU38's colour
 //   share with the item term, Take::PartsOf); the first visit adds to it and never makes one. The gear reason comes
-//   only through strength's remedy. No experience, no copper, no figure that compares with another place (WD.25).
+//   only through strength's remedy, built by GearOption. No experience, no copper, no figure that compares with
+//   another place (WD.25).
 // - The joiner's worth counts its reasons: its own dungeon quests, gear at least behind (Strength::LevelOf), a first
 //   visit, a friend or guild member as asker (WD.2's helping friends). It only orders offers among themselves.
 // - The request's needs: a tank, a healer and three damage dealers in the dungeon's band, less the asker's own role;
@@ -284,6 +285,22 @@ inline std::optional<Option> AskerOption(Dungeon const& dungeon, Bot const& bot,
 
     Option option;
     option.worth = quests + (bot.firstVisit ? tuning.firstVisitQuests : 0.0f);
+    option.minutes = *Minutes(dungeon, tuning);
+    return option;
+}
+
+// WE.6 (plan 3.6): the asker's gear reason, strength's remedy `dungeon`. No quest is needed: gear far behind
+// (Strength::PartLevel::FarBehind, not merely behind) and an eligible dungeon are the reason; worth is the joiner's
+// gear part (no loot worth, WD.25), minutes the party's. failedRecently as for AskerOption
+inline std::optional<Option> GearOption(Dungeon const& dungeon, Bot const& bot, bool failedRecently,
+                                        Tuning const& tuning)
+{
+    if (failedRecently || !Eligible(dungeon, bot.level, bot.lockedOut, tuning) ||
+        Strength::LevelOf(Strength::Part::Gear, bot.strength) != Strength::PartLevel::FarBehind)
+        return std::nullopt;
+
+    Option option;
+    option.worth = tuning.gearQuests;
     option.minutes = *Minutes(dungeon, tuning);
     return option;
 }

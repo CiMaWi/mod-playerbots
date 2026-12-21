@@ -339,7 +339,8 @@ inline PartLevel LevelOf(Part part, Parts const& parts)
 }
 
 // SG.9: a remedy holds when it ends within its part's bound: earning the missing sum, and for gear the way to the
-// auction house. First values: a step that finds them wrong changes them here and says so
+// auction house. The gear bound is not applied to the dungeon (WE.6).
+// First values: a step that finds them wrong changes them here and says so
 constexpr float GEAR_BOUND_MINUTES = 30.0f;
 constexpr float TRAIN_BOUND_MINUTES = 30.0f;
 constexpr float RIDE_BOUND_MINUTES = 60.0f;
@@ -356,7 +357,8 @@ enum class Remedy : std::uint8_t
     Train,  // needs and errands' trainer trip
     Ride,   // needs and errands' riding visit
     Buy,    // the auction house's buy trip
-    Earn
+    Earn,
+    Dungeon  // assembly's dungeon request (WE.6); gear only
 };
 
 enum class Reason : std::uint8_t
@@ -447,8 +449,10 @@ inline std::uint32_t PurseFor(Part part, Money const& money)
 }
 
 // A far-behind part's remedy, the first that holds: the visit or buy when the purse pays (a buy only with the way
-// within the bound), else earning the missing sum within the bound
-inline Choice RemedyFor(Part part, Parts const& parts, Money const& money, float wayMinutes)
+// within the bound), else for gear an eligible dungeon (WE.6: needs no money and no bound, so also with the price
+// unknown, the way far or the purse short), else earning the missing sum within the bound
+inline Choice RemedyFor(Part part, Parts const& parts, Money const& money, float wayMinutes,
+                        bool dungeonEligible = false)
 {
     Choice choice;
     choice.part = part;
@@ -456,10 +460,19 @@ inline Choice RemedyFor(Part part, Parts const& parts, Money const& money, float
     choice.cost = CostOf(part, money);
     choice.bound = BoundMinutes(part);
     choice.reason = Reason::NoRemedy;
+    std::uint32_t const purse = PurseFor(part, money);
+    bool const buys = choice.cost && purse >= choice.cost && (part != Part::Gear || wayMinutes <= choice.bound);
+    if (part == Part::Gear && dungeonEligible && !buys)
+    {
+        choice.remedy = Remedy::Dungeon;
+        choice.reason = Reason::Holds;
+        choice.bound = 0.0f;
+        return choice;
+    }
+
     if (!choice.cost)
         return choice;
 
-    std::uint32_t const purse = PurseFor(part, money);
     if (purse >= choice.cost)
     {
         choice.sum = choice.cost;
@@ -495,8 +508,10 @@ inline Choice RemedyFor(Part part, Parts const& parts, Money const& money, float
 }
 
 // The choice at a checkpoint (PLAN 3.3): the first far-behind part in CHOICE_ORDER whose remedy holds and that its
-// memory does not hold back; else the first far-behind part with its reason; else fine
-inline Choice Choose(Parts const& parts, Money const& money, float gearWayMinutes, Memory const& memory)
+// memory does not hold back; else the first far-behind part with its reason; else fine. dungeonEligible: an eligible
+// dungeon exists for the bot (WE.6), which gear's remedy then takes after the buy and before earning
+inline Choice Choose(Parts const& parts, Money const& money, float gearWayMinutes, Memory const& memory,
+                     bool dungeonEligible = false)
 {
     Choice first;
     for (Part const part : CHOICE_ORDER)
@@ -519,7 +534,7 @@ inline Choice Choose(Parts const& parts, Money const& money, float gearWayMinute
             choice.bound = BoundMinutes(part);
         }
         else
-            choice = RemedyFor(part, parts, money, gearWayMinutes);
+            choice = RemedyFor(part, parts, money, gearWayMinutes, dungeonEligible);
 
         if (choice.remedy != Remedy::None)
             return choice;
@@ -571,6 +586,8 @@ inline std::string_view RemedyWord(Remedy remedy)
             return "buy";
         case Remedy::Earn:
             return "earn";
+        case Remedy::Dungeon:
+            return "dungeon";
     }
 
     return "none";

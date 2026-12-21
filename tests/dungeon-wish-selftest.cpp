@@ -254,6 +254,57 @@ void AskedFromTargetBand()
     Check(DungeonWish::Check(ragefire, 15, false, tuning) == Refusal::None, "Ragefire Chasm: level 15 is in");
 }
 
+void GearOptions()
+{
+    Tuning const tuning;
+    Dungeon const dungeon = BaseDungeon();
+    QuestRecord const yellow = QuestAt(18);
+    std::vector<DungeonQuest> none;
+    Bot far = BotAt(18, none);
+    far.strength.gearLag = 12.0f;
+    Check(Strength::LevelOf(Strength::Part::Gear, far.strength) == Strength::PartLevel::FarBehind,
+          "the far gear fixture reads far behind");
+    std::optional<Option> option = GearOption(dungeon, far, false, tuning);
+    Check(option && Near(option->worth, tuning.gearQuests) && Near(option->minutes, 65.0f),
+          "far gear, no quest: the gear part, 65 min");
+    Check(!AskerOption(dungeon, far, false, tuning), "the same bot has no asker option");
+
+    Bot behind = far;
+    behind.strength.gearLag = 7.0f;
+    Check(Strength::LevelOf(Strength::Part::Gear, behind.strength) == Strength::PartLevel::Behind &&
+              !GearOption(dungeon, behind, false, tuning),
+          "gear only behind: no gear option");
+    Bot fine = far;
+    fine.strength.gearLag = 0.0f;
+    Check(!GearOption(dungeon, fine, false, tuning), "fine gear: no gear option");
+
+    Dungeon band = dungeon;
+    band.minLevel = 30;
+    band.maxLevel = 40;
+    Dungeon tier = dungeon;
+    tier.tierOpen = false;
+    Dungeon unoffered = dungeon;
+    unoffered.offered = false;
+    Dungeon noWay = dungeon;
+    noWay.walkMinutes = NOT_A_NUMBER;
+    for (Dungeon const& closed : {band, tier, unoffered, noWay})
+        Check(DungeonWish::Check(closed, far.level, false, tuning) != Refusal::None &&
+                  !GearOption(closed, far, false, tuning),
+              "far gear, a refused dungeon: no gear option");
+    Bot locked = far;
+    locked.lockedOut = true;
+    Check(!GearOption(dungeon, locked, false, tuning), "far gear, locked out: no gear option");
+    Check(!GearOption(dungeon, far, true, tuning), "far gear, a failed request in memory: no gear option");
+
+    std::vector<DungeonQuest> quests = {{&yellow, 10, 0.5f}};
+    Bot withQuest = far;
+    withQuest.quests = quests;
+    withQuest.firstVisit = true;
+    option = GearOption(dungeon, withQuest, false, tuning);
+    Check(option && Near(option->worth, tuning.gearQuests) && Near(option->minutes, 65.0f),
+          "far gear with a quest and a first visit: the same gear option");
+}
+
 void AskerOptions()
 {
     Tuning const tuning;
@@ -598,12 +649,15 @@ struct Invariant
     std::string first = "";
 };
 
-std::array<Invariant, 6> invariants = {{{"no asker option without a quest reason"},
-                                        {"no option or worth outside band, tier, catalogue, lockout or minutes"},
-                                        {"a joiner with a reason never 0, one without never above 0"},
-                                        {"a friend's offer is worth at least a stranger's"},
-                                        {"the option carries only quests and minutes; XP size and copper move nothing"},
-                                        {"a failed request is not repeated inside assembly's memory"}}};
+std::array<Invariant, 8> invariants = {
+    {{"no asker option without a quest reason"},
+     {"no option or worth outside band, tier, catalogue, lockout or minutes"},
+     {"a joiner with a reason never 0, one without never above 0"},
+     {"a friend's offer is worth at least a stranger's"},
+     {"the option carries only quests and minutes; XP size and copper move nothing"},
+     {"a failed request is not repeated inside assembly's memory"},
+     {"a gear option never exists outside Eligible, outside far gear or inside assembly's memory"},
+     {"a gear option does not move with the bot's quests, first visit or XP size"}}};
 
 std::string Describe(Dungeon const& dungeon, Bot const& bot)
 {
@@ -663,12 +717,30 @@ public:
         if (option)
             JudgeMemory(dungeon, bot, tuning);
 
+        JudgeGear(dungeon, bot, open, tuning);
+
         for (std::size_t i = 0; i < invariants.size(); ++i)
             if (_exercised[i] && !_brokenHere[i])
                 ++invariants[i].held;
     }
 
 private:
+    void JudgeGear(Dungeon const& dungeon, Bot const& bot, bool open, Tuning const& tuning)
+    {
+        bool const far = Strength::LevelOf(Strength::Part::Gear, bot.strength) == Strength::PartLevel::FarBehind;
+        std::optional<Option> const gear = GearOption(dungeon, bot, false, tuning);
+        Judge(6, !gear || (open && far), "a gear option outside Eligible or outside far gear");
+        Judge(6, !GearOption(dungeon, bot, true, tuning), "a gear option inside assembly's memory");
+        if (!gear)
+            return;
+        Bot other = bot;
+        other.quests = {};
+        other.firstVisit = !bot.firstVisit;
+        std::optional<Option> const moved = GearOption(dungeon, other, false, tuning);
+        Judge(7, moved && Near(moved->worth, gear->worth) && Near(moved->minutes, gear->minutes),
+              "the gear option moved with quests or the first visit");
+    }
+
     void Judge(std::size_t invariant, bool ok, char const* what)
     {
         _exercised[invariant] = true;
@@ -785,8 +857,8 @@ private:
     std::vector<QuestRecord> _records;
     std::vector<DungeonQuest> _quests;
     std::string _what;
-    std::array<bool, 6> _exercised{};
-    std::array<bool, 6> _brokenHere{};
+    std::array<bool, 8> _exercised{};
+    std::array<bool, 8> _brokenHere{};
 };
 
 // Dungeons WD5f: the set-out at the provisions place (WD.26), the exit's four cases and the edges
@@ -1136,6 +1208,7 @@ int main(int argc, char** argv)
     Refusals();
     AskedFromTargetBand();
     AskerOptions();
+    GearOptions();
     Joiners();
     Memory();
     NeedsText();
