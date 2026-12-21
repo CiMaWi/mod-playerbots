@@ -1690,8 +1690,9 @@ void WalkCases()
     Check(!walk(0.0f, 30), "walk: 29 s standing after the first tick is not yet a stall");
     Check(walk(0.0f, 1), "walk: 30 s standing still is a stall (negative control: a frozen bot ends)");
     fresh();
-    Check(!walk(0.0f, 20) && !walk(0.0f, 1, 6000) && !walk(0.0f, 10) && walk(0.0f, 1),
-          "walk: a 6 s pause is not counted, the clock is held, not restarted");
+    // EC12 (replaces "a 6 s pause is not counted, the clock is held"): a pause counts, at most WALK_GAP_MS
+    Check(!walk(0.0f, 21) && !walk(0.0f, 1, 6000) && !walk(0.0f, 4) && walk(0.0f, 1),
+          "walk: a 6 s pause counts as the 5 s gap cap, not zero and not 6 s");
     fresh();
     Check(!walk(0.0f, 25) && !walk(6.0f, 1) && !walk(0.0f, 29) && walk(0.0f, 1),
           "walk: moving 5 yd from the anchor restarts the clock");
@@ -1699,8 +1700,16 @@ void WalkCases()
     Check(!walk(1.0f, 30) && walk(0.0f, 30),
           "walk: steps of 1 yd that add up to 5 yd move the anchor; standing stalls");
     fresh();
-    Check(!walk(0.0f, 1) && !walk(0.0f, 10, 20000) && !walk(0.0f, 29) && walk(0.0f, 1),
-          "walk: ticks far apart (a fight in the combat engine) never count toward the stall");
+    // EC12 (replaces "ticks far apart never count toward the stall"): each far tick counts the gap cap, so a bot
+    // standing across sparse ticks still stalls
+    Check(!walk(0.0f, 1) && !walk(0.0f, 5, 20000) && walk(0.0f, 1, 20000),
+          "walk: control: ticks far apart count the 5 s gap cap each, a bot standing across them stalls");
+    fresh();
+    Check(!walk(0.0f, 25) && !walk(6.0f, 1, 20000) && !walk(0.0f, 29) && walk(0.0f, 1),
+          "walk: a far tick with 5 yd of movement credits it: the clock restarts (fails on the old gap rule)");
+    fresh();
+    Check(!walk(6.0f, 12, 20000) && !walk(0.0f, 29) && walk(0.0f, 1),
+          "walk: sparse ticks with movement between them, then dense standing, give no early stall");
     // AS18b: the ticks while the steering layer goes round a creature for the walk are a pause
     fresh();
     bool steeredFired = walk(0.0f, 25);

@@ -1340,18 +1340,19 @@ inline std::size_t PickCamp(std::vector<Camp> const& camps, Gatherer const& bot)
 
 // The walk to a stop and its watch (WR13d-2): the bot's own movement, never its distance to the stop, so a walk that
 // first leads away from the node (round a hill, to a road) keeps its stop. Moving WALK_MOVE_YARDS from the anchor moves
-// the anchor there and restarts the clock; a pause longer than WALK_GAP_MS between two ticks (a fight, the loot,
-// another action) is not counted, and after it the bot is measured from where it stands. `first`: the walk's first
-// tick (the anchor is set, the clock is 0). True: the bot walked toward the stop WALK_STALL_MS without moving
+// the anchor there and restarts the clock, whether the ticks lie close or far apart (EC12: a bot that moved is not
+// given up); a tick after a longer pause (a fight, the loot, another action) counts at most WALK_GAP_MS, as the quest
+// walk's watch does. `first`: the walk's first tick (the anchor is set, the clock is 0). True: the bot walked toward
+// the stop WALK_STALL_MS without moving
 constexpr std::uint32_t WALK_GAP_MS = 5000;
 constexpr std::uint32_t WALK_STALL_MS = 30000;
 constexpr float WALK_MOVE_YARDS = 5.0f;
 
-// A tick while the steering layer goes round a creature for the walk (`steered`, AS18b) is such a pause
+// A tick while the steering layer goes round a creature for the walk (`steered`, AS18b) counts nothing
 inline bool WalkStalled(std::array<float, 3>& anchor, std::uint32_t& stalledMs, bool first, std::uint32_t sinceLastMs,
                         std::array<float, 3> const& at, bool steered = false)
 {
-    if (first || steered || sinceLastMs > WALK_GAP_MS)
+    if (first || steered)
     {
         anchor = at;
         return stalledMs >= WALK_STALL_MS;
@@ -1365,7 +1366,7 @@ inline bool WalkStalled(std::array<float, 3>& anchor, std::uint32_t& stalledMs, 
         stalledMs = 0;
         return false;
     }
-    stalledMs += sinceLastMs;
+    stalledMs += std::min(sinceLastMs, WALK_GAP_MS);
     return stalledMs >= WALK_STALL_MS;
 }
 }  // namespace Gather
