@@ -25,6 +25,7 @@
 #include "FarTaste.h"
 #include "GoalInterface.h"
 #include "GoalModel.h"
+#include "InventorySlots.h"
 #include "NewRpgErrandInternal.h"
 #include "NewRpgInternal.h"
 #include "ObjectMgr.h"
@@ -208,6 +209,15 @@ uint32 CraftSlots(Player* bot, BankMail::CraftOrder const& order)
     bags.items[recipe->product] += recipe->productCount;
     uint32 const after = bags.SlotsUsed();
     return after > before ? after - before : 0;
+}
+
+bool QueuedCraftFindsRoom(PlayerbotAI* botAI, BankMail::CraftOrder const& order)
+{
+    Player* const bot = botAI->GetBot();
+    uint32 const slots = CraftSlots(bot, order);
+    uint32 const free = WorldTravel::FreeGeneralSlots(bot);
+    return WorldTravel::CraftFindsRoom(slots, free, 0) ||
+           WorldTravel::CraftFindsRoom(slots, free, SellableSlots(botAI));
 }
 
 namespace

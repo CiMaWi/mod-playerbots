@@ -727,6 +727,13 @@ inline bool KnownOnTrip(ErrandSnapshot const& snapshot)
 // bot the bank rule does not govern takes nothing at the town, so a craft of its without a station plans no run and
 // has no cause (its queued craft stays as before). A product that finds no room after the trip's sale plans no run
 // and has no cause (ProvideCraft's rule)
+// EC18: a craft's product finds room when its bag slots fit the free slots and the slots the trip's sale frees; a craft
+// whose product takes none always does. The town line, the queued craft and the errand trigger ask this one rule
+inline bool CraftFindsRoom(std::uint64_t productSlots, std::uint32_t freeSlots, std::uint32_t sellableSlots)
+{
+    return productSlots <= static_cast<std::uint64_t>(freeSlots) + sellableSlots;
+}
+
 inline CraftTown CraftTownOf(ErrandSnapshot const& snapshot)
 {
     CraftTown town;
@@ -770,7 +777,7 @@ inline CraftTown CraftTownOf(ErrandSnapshot const& snapshot)
         town.Cause = CraftCause::NoTown;
         return town;
     }
-    if (line.Slots > static_cast<uint64_t>(snapshot.FreeSlots) + snapshot.SellableSlots)
+    if (!CraftFindsRoom(line.Slots, snapshot.FreeSlots, snapshot.SellableSlots))
     {
         town.Casts = 0;
         return town;
@@ -813,7 +820,7 @@ inline void ProvideCraft(ErrandSnapshot const& snapshot, std::vector<ErrandOffer
         offers.push_back(craft);
     }
     // A product that finds no room even after the trip's sale is not planned
-    if (!snapshot.Craft.Spell || snapshot.Craft.Slots > snapshot.FreeSlots + snapshot.SellableSlots)
+    if (!snapshot.Craft.Spell || !CraftFindsRoom(snapshot.Craft.Slots, snapshot.FreeSlots, snapshot.SellableSlots))
         return;
 
     ErrandOffer offer;

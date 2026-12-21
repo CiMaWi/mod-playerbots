@@ -2560,7 +2560,7 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
     // a trip made anyway, or a lagging line's town run takes it: economy EC15a); no session crafts (economy EC42)
     float worthCopper = 0.0f;
     std::optional<BankMail::CraftOrder> const craft = BankMail::QueuedStationCraft(botAI, worthCopper);
-    if (!goals || !goals->path || !craft)
+    if (!goals || !goals->path || !craft || !NewRpgInternal::QueuedCraftFindsRoom(botAI, *craft))
         return;
     auto const station = [&](Service const& spot)
     { return spot.focus == craft->focus && FarTaste::HomeService(spot.zoneId, bot->getRace(), bot->GetLevel()); };

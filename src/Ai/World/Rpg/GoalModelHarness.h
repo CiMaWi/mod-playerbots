@@ -4595,6 +4595,22 @@ inline void TownRunErrand(std::vector<Check>& checks)
     Add(checks, "town run (EC42): the run's walk is to its farthest stop (the supply vendor beyond the town)",
         vendorRun.worthCopper > 0.0f && std::abs(vendorRun.walkMinutes - vendorWalk) < 0.01f,
         "walk " + std::to_string(vendorRun.walkMinutes) + " of " + std::to_string(vendorWalk));
+    // EC18: a product that finds no room (full bags, nothing to sell) gets no run; a sellable slot or a product that
+    // takes none gets it
+    WorldTravel::ErrandSnapshot full = lag;
+    full.FreeSlots = 0;
+    full.Craft.Line.Slots = 1;
+    WorldTravel::ErrandSnapshot sellable = full;
+    sellable.SellableSlots = 1;
+    WorldTravel::ErrandSnapshot slotless = full;
+    slotless.Craft.Line.Slots = 0;
+    Add(checks,
+        "town run (EC18): a product with no room gets no craft run; a sellable slot, or a product that takes no slot, "
+        "gets it",
+        runOf(full).worthCopper == 0.0f && !crafts(ranked(full)) && runOf(sellable).worthCopper > 0.0f &&
+            crafts(ranked(sellable)) && runOf(slotless).worthCopper > 0.0f,
+        "full " + std::to_string(runOf(full).worthCopper) + ", sellable " +
+            std::to_string(runOf(sellable).worthCopper));
 }
 
 // Economy EC2: the no-session row names per kind why it gave no session. Decide's causes by the furthest check a

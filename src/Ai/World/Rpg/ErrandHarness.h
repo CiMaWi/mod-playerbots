@@ -2657,6 +2657,13 @@ inline void CraftAfterSale(std::vector<Check>& checks)
         left.Stops.empty() && left.Refused.empty() && at(fits, ErrandKind::Craft) == 0,
         Describe(left) + "; " + Describe(fits));
 
+    // EC18: the one room rule the town line, the queued craft and the errand trigger share
+    Add(checks,
+        "craft room: a product fits the free slots and the sale's; none fits 0; a no-slot product always finds room",
+        CraftFindsRoom(1, 1, 0) && CraftFindsRoom(1, 0, 1) && CraftFindsRoom(0, 0, 0) && !CraftFindsRoom(1, 0, 0) &&
+            !CraftFindsRoom(3, 1, 1) && !CraftFindsRoom(UINT64_MAX, 0xFFFFFFFFu, 1),
+        "");
+
     ErrandSnapshot own = full;
     own.Craft = {CRAFT_SPELL, 0, 50000.0f, false, 1};
     TripStop route;
