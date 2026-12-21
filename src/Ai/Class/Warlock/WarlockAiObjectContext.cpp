@@ -77,6 +77,7 @@ public:
         creators["succubus"] = &WarlockPetStrategyFactoryInternal::succubus;
         creators["felhunter"] = &WarlockPetStrategyFactoryInternal::felhunter;
         creators["felguard"] = &WarlockPetStrategyFactoryInternal::felguard;
+        creators["pet choice"] = &WarlockPetStrategyFactoryInternal::pet_choice;
     }
 
 private:
@@ -85,6 +86,7 @@ private:
     static Strategy* succubus(PlayerbotAI* botAI) { return new SummonSuccubusStrategy(botAI); }
     static Strategy* felhunter(PlayerbotAI* botAI) { return new SummonFelhunterStrategy(botAI); }
     static Strategy* felguard(PlayerbotAI* botAI) { return new SummonFelguardStrategy(botAI); }
+    static Strategy* pet_choice(PlayerbotAI* botAI) { return new PetChoiceStrategy(botAI); }
 };
 
 class WarlockSoulstoneStrategyFactoryInternal : public NamedObjectContext<Strategy>
@@ -223,6 +225,7 @@ public:
         creators["summon felhunter"] = &WarlockAiObjectContextInternal::summon_felhunter;
         creators["summon succubus"] = &WarlockAiObjectContextInternal::summon_succubus;
         creators["summon imp"] = &WarlockAiObjectContextInternal::summon_imp;
+        creators["summon pet"] = &WarlockAiObjectContextInternal::summon_pet;
         creators["fel domination"] = &WarlockAiObjectContextInternal::fel_domination;
         creators["immolate"] = &WarlockAiObjectContextInternal::immolate;
         creators["immolate on attacker"] = &WarlockAiObjectContextInternal::immolate_on_attacker;
@@ -300,6 +303,7 @@ private:
     static Action* summon_felhunter(PlayerbotAI* botAI) { return new CastSummonFelhunterAction(botAI); }
     static Action* summon_imp(PlayerbotAI* botAI) { return new CastSummonImpAction(botAI); }
     static Action* summon_succubus(PlayerbotAI* botAI) { return new CastSummonSuccubusAction(botAI); }
+    static Action* summon_pet(PlayerbotAI* botAI) { return new CastSummonPetAction(botAI); }
     static Action* fel_domination(PlayerbotAI* botAI) { return new CastFelDominationAction(botAI); }
     static Action* corruption(PlayerbotAI* botAI) { return new CastCorruptionAction(botAI); }
     static Action* corruption_on_attacker(PlayerbotAI* botAI) { return new CastCorruptionOnAttackerAction(botAI); }

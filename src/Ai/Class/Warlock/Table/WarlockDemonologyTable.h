@@ -26,8 +26,8 @@ inline constexpr auto DemonologyRows = spec::Rows(
     SurviveRows, FelhunterRows,
     // Flight (awareness AS12b): the move tools, the racials, Drain Life (KC.31), the hinders
     race::RaceRows, DrainLifeLowRow, FleeHinderRows,
-    // Rotation: Demonic Empowerment on the pet first, then the mana and shard upkeep
-    spec::Renewal("demonic empowerment", Subject::Pet), TapRow, ShardRows, CcRows, GlyphTapRow, CurseRows,
+    // Rotation: a lost pet under Fel Domination, Demonic Empowerment on the pet, then the mana and shard upkeep
+    PetRows, spec::Renewal("demonic empowerment", Subject::Pet), TapRow, ShardRows, CcRows, GlyphTapRow, CurseRows,
     race::RaceCooldownRows, spec::Cooldown("metamorphosis", spec::CooldownUse::Damage), WardRow, TankRows,
     ImmolationAuraRow,
     // Demon Charge while Immolation Aura is up

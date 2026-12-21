@@ -593,12 +593,13 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
                 nonCombatEngine->addStrategy("dps assist", false);
             break;
         case CLASS_WARLOCK:
+            // the pet by band, spec and group for every warlock (class combat KC.34)
             if (tab == WARLOCK_TAB_AFFLICTION)
-                nonCombatEngine->addStrategiesNoInit("felhunter", "spellstone", nullptr);
+                nonCombatEngine->addStrategiesNoInit("pet choice", "spellstone", nullptr);
             else if (tab == WARLOCK_TAB_DEMONOLOGY)
-                nonCombatEngine->addStrategiesNoInit("felguard", "spellstone", nullptr);
+                nonCombatEngine->addStrategiesNoInit("pet choice", "spellstone", nullptr);
             else if (tab == WARLOCK_TAB_DESTRUCTION)
-                nonCombatEngine->addStrategiesNoInit("imp", "firestone", nullptr);
+                nonCombatEngine->addStrategiesNoInit("pet choice", "firestone", nullptr);
 
             nonCombatEngine->addStrategiesNoInit("dps assist", "ss self", nullptr);
             break;

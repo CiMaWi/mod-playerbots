@@ -92,66 +92,33 @@ bool LifeTapTrigger::IsActive()
 
 struct WarlockPetDef
 {
-    char const* strategy;  // The strategy string as recognized by the AI (e.g., "imp", "voidwalker", etc.)
-    uint32 spellId;        // The spell ID required to summon this pet
-    uint32 npcEntry;       // The NPC entry ID for the summoned pet creature
+    char const* strategy;      // the hand-set pet's strategy ("imp", "voidwalker", ...)
+    uint32 spellId;            // the summon spell
+    uint32 npcEntry;           // the summoned pet's creature entry
+    WarlockPetRule::Pet kind;  // the pet in the rule's terms
 };
 
-// Static array with all relevant Warlock pets and their data
-static const WarlockPetDef pets[] = {{"imp", 688, 416},
-                                     {"voidwalker", 697, 1860},
-                                     {"succubus", 712, 1863},
-                                     {"felhunter", 691, 417},
-                                     {"felguard", 30146, 17252}};
+static WarlockPetDef const pets[] = {{"imp", 688, 416, WarlockPetRule::Pet::Imp},
+                                     {"voidwalker", 697, 1860, WarlockPetRule::Pet::Voidwalker},
+                                     {"succubus", 712, 1863, WarlockPetRule::Pet::Succubus},
+                                     {"felhunter", 691, 417, WarlockPetRule::Pet::Felhunter},
+                                     {"felguard", 30146, 17252, WarlockPetRule::Pet::Felguard}};
 
-bool WrongPetTrigger::IsActive()
+static WarlockPetDef const* PetDefOf(WarlockPetRule::Pet kind)
 {
-    // Retrieve the bot player and its current pet (if any)
-    Player* bot = botAI->GetBot();
-    Pet* pet = bot->GetPet();
-
-    // Step 1: Count how many pet strategies are currently enabled for this bot.
-    //         While doing so, also remember which pet strategy is the only enabled one (if that's the case).
-    int enabledCount = 0;
-    WarlockPetDef const* enabledPet =
-        nullptr;  // Pointer to the pet definition of the enabled strategy, if only one is enabled
     for (WarlockPetDef const& pd : pets)
-    {
-        if (botAI->HasStrategy(pd.strategy, BOT_STATE_NON_COMBAT))
-        {
-            enabledCount++;
-            enabledPet = &pd;  // Save the pointer to last enabled pet
-        }
-    }
+        if (pd.kind == kind)
+            return &pd;
+    return nullptr;
+}
 
-    // Step 2: If not exactly one pet strategy is enabled, we should not trigger.
-    //         This prevents ambiguous or conflicting situations.
-    if (enabledCount != 1)
+// The pet's spell known, a shard where the spell takes one, the mana for the cast (KC.34, KC11d-1)
+static bool PetSummonable(Player* bot, WarlockPetDef const* pd)
+{
+    if (!pd)
         return false;
-
-    // Step 3: If there is no pet, do not trigger.
-    if (!pet)
-        return false;
-
-    // Step 4: At this point, we know only one pet strategy is enabled.
-    //         We check if the currently summoned pet matches the enabled strategy.
-    bool correctPet = false;
-    if (pet)
-    {
-        CreatureTemplate const* ct = pet->GetCreatureTemplate();
-        // Check if the pet's NPC entry matches the expected one for the enabled strategy
-        if (ct && ct->Entry == enabledPet->npcEntry)
-            correctPet = true;
-    }
-
-    // Step 5: If the correct pet is already summoned, the trigger should not activate.
-    if (correctPet)
-        return false;
-
-    // Step 6: Finally, the pet is summoned only when it can be: its spell known, a shard where the spell takes one,
-    //         the mana for the cast (KC.34). A pet that cannot be summoned stays out, which ends the retry loop.
-    SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(enabledPet->spellId);
-    if (!spellInfo || !bot->HasSpell(enabledPet->spellId))
+    SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(pd->spellId);
+    if (!spellInfo || !bot->HasSpell(pd->spellId))
         return false;
 
     bool takesShard = false;
@@ -162,3 +129,57 @@ bool WrongPetTrigger::IsActive()
     return WarlockPetRule::Summonable(true, takesShard, GetSoulShardCount(bot), bot->GetPower(POWER_MANA),
                                       cost > 0 ? static_cast<uint32>(cost) : 0);
 }
+
+uint32 WarlockPetSummonSpell(PlayerbotAI* botAI)
+{
+    Player* bot = botAI->GetBot();
+    WarlockPetRule::Facts facts;
+
+    // A hand-set pet strategy wins (the pet strategies are siblings, so at most one is on); without one the rule's
+    // strategy `pet choice` decides; without either no summon is the bot's
+    bool handSet = false;
+    for (WarlockPetDef const& pd : pets)
+        if (botAI->HasStrategy(pd.strategy, BOT_STATE_NON_COMBAT))
+        {
+            if (handSet)
+                return 0;
+            handSet = true;
+            facts.handSet = pd.kind;
+        }
+    if (!handSet && !botAI->HasStrategy("pet choice", BOT_STATE_NON_COMBAT))
+        return 0;
+
+    facts.level = bot->GetLevel();
+    facts.tab = botAI->HasStrategy("affli", BOT_STATE_COMBAT)    ? WarlockPetRule::Tab::Affliction
+                : botAI->HasStrategy("destro", BOT_STATE_COMBAT) ? WarlockPetRule::Tab::Destruction
+                                                                 : WarlockPetRule::Tab::Demonology;
+    facts.grouped = bot->GetGroup() != nullptr;
+    for (WarlockPetDef const& pd : pets)
+        facts.knows[static_cast<size_t>(pd.kind)] = bot->HasSpell(pd.spellId);
+    WarlockPetRule::Pet const wanted = WarlockPetRule::PetFor(facts);
+
+    // The pet out; one that is none of the five (an enslaved demon) stays
+    WarlockPetRule::Pet out = WarlockPetRule::Pet::None;
+    Pet* pet = bot->GetPet();
+    if (pet)
+    {
+        CreatureTemplate const* ct = pet->GetCreatureTemplate();
+        WarlockPetDef const* found = nullptr;
+        for (WarlockPetDef const& pd : pets)
+            if (ct && ct->Entry == pd.npcEntry)
+                found = &pd;
+        if (!found)
+            return 0;
+        out = found->kind;
+    }
+
+    WarlockPetRule::Pet const summon =
+        WarlockPetRule::SummonFor(wanted, out, pet != nullptr, PetSummonable(bot, PetDefOf(wanted)),
+                                  PetSummonable(bot, PetDefOf(WarlockPetRule::Pet::Imp)));
+    WarlockPetDef const* summonDef = PetDefOf(summon);
+    return summonDef ? summonDef->spellId : 0;
+}
+
+// The pet out is not the one the bot wants (the hand-set pet or the rule's), and the wanted one can be summoned: a
+// pet that cannot be summoned leaves the pet out, which ends the retry loop (KC.34)
+bool WrongPetTrigger::IsActive() { return botAI->GetBot()->GetPet() && WarlockPetSummonSpell(botAI) != 0; }

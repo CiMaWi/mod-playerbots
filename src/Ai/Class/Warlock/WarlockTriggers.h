@@ -131,6 +131,10 @@ public:
     HasHealthstoneTrigger(PlayerbotAI* botAI) : WarlockConjuredItemTrigger(botAI, "healthstone") {}
 };
 
+// The summon the bot casts now (0: none): the hand-set pet or the pet by band, spec and group, the Imp without any
+// pet (KC.34, WarlockPetRule)
+uint32 WarlockPetSummonSpell(PlayerbotAI* botAI);
+
 class WrongPetTrigger : public Trigger
 {
 public:

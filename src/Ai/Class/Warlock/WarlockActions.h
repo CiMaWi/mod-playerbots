@@ -163,6 +163,16 @@ class CastSummonSuccubusAction : public CastBuffSpellAction
 public:
     CastSummonSuccubusAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "summon succubus") {}
 };
+// The rule's summon (KC.34): the hand-set pet or the pet by band, spec and group, the Imp when the bot has no pet and
+// the wanted one cannot be summoned (WarlockPetSummonSpell)
+class CastSummonPetAction : public Action
+{
+public:
+    CastSummonPetAction(PlayerbotAI* botAI) : Action(botAI, "summon pet") {}
+    bool isUseful() override;
+    bool Execute(Event event) override;
+};
+
 class CastFelDominationAction : public CastBuffSpellAction
 {
 public:

@@ -42,6 +42,12 @@ inline constexpr auto DrainLifeLowRow = spec::Rows(spec::Heal("drain life", Heal
 inline constexpr auto FelhunterRows =
     spec::Rows(spec::Dispel("devour magic purge", DispelOn::Enemy, DispelType::Magic), spec::Interrupt("spell lock"));
 
+// Rotation, at its head: a pet lost in a fight comes back only on the shortened summon, Fel Domination's; the summon is
+// the rule's pet, else the Imp (KC.34)
+inline constexpr auto PetRows =
+    spec::Rows(spec::Pet("fel domination", spec::PetUse::Summon),
+               spec::Pet("summon pet", spec::PetUse::Summon).When(spec::Has("fel domination")));
+
 // Rotation, at its head after the pet rows: the one Life Tap row, below the medium mana line (KC.33); the health bound
 // is the action's (WarlockTap::HealthAllows)
 inline constexpr auto TapRow = spec::Rows(spec::Recover("life tap", ManaTier::Medium));

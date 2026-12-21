@@ -23,6 +23,7 @@
 #include "SpellMgr.h"
 #include "Timer.h"
 #include "Unit.h"
+#include "WarlockTriggers.h"
 #include "Upkeep.h"
 #include "WarlockShards.h"
 #include "WarlockTap.h"
@@ -461,4 +462,16 @@ bool CastCreateFirestoneAction::isUseful()
             return true;
     }
     return false;
+}
+
+bool CastSummonPetAction::isUseful()
+{
+    uint32 const spell = WarlockPetSummonSpell(botAI);
+    return spell && botAI->CanCastSpell(spell, bot);
+}
+
+bool CastSummonPetAction::Execute(Event /*event*/)
+{
+    uint32 const spell = WarlockPetSummonSpell(botAI);
+    return spell && botAI->CastSpell(spell, bot);
 }

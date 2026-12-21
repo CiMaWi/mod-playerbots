@@ -154,6 +154,17 @@ void SummonFelguardStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     triggers.push_back(new TriggerNode("wrong pet", { NextAction("summon felguard", 29.0f) }));
 }
 
+// Non-combat strategy for the pet by band, spec and group (KC.34, WarlockPetRule)
+// Enabled by default for every warlock; a hand-set pet ("nc +voidwalker") replaces it
+// To enable again, type "nc +pet choice"
+PetChoiceStrategy::PetChoiceStrategy(PlayerbotAI* botAI) : NonCombatStrategy(botAI) {}
+
+void PetChoiceStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
+{
+    triggers.push_back(new TriggerNode("no pet", {NextAction("summon pet", 29.0f)}));
+    triggers.push_back(new TriggerNode("wrong pet", {NextAction("summon pet", 29.0f)}));
+}
+
 // Non-combat strategy for selecting themselves to receive soulstone
 // Disabled by default
 // To enable, type "nc +ss self"

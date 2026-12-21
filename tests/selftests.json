@@ -1800,6 +1800,13 @@
                 "src/Ai/Class/Warlock"
             ],
             "success": "warlock-shards: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "warlock-pet-rule-selftest.cpp",
+            "includes": [
+                "src/Ai/Class/Warlock"
+            ],
+            "success": "warlock-pet-rule: \\d+ passed, 0 failed"
         }
     ]
 }
