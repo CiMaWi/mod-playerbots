@@ -1723,6 +1723,13 @@
                 "src/Bot/Debug"
             ],
             "success": "spec-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "stage-file-selftest.cpp",
+            "includes": [
+                "src/Bot/Debug"
+            ],
+            "success": "stage-file: \\d+ passed, 0 failed"
         }
     ]
 }

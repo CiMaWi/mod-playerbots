@@ -765,9 +765,47 @@ std::string_view Trimmed(std::string_view text)
 
 float AssistRadius() { return sWorld->getFloatConfig(CONFIG_CREATURE_FAMILY_ASSISTANCE_RADIUS); }
 
-// The engine's questions on the place test's answers: whether each would assist the target against the bot and
-// whether the target sees it. Slots of `picture`, which must be the bot's current picture
-AwarenessRules::UnitList JoinersIn(Player* bot, Picture const& picture, std::int16_t slot)
+// AU5c: the clauses of Creature::CanAssistTo (its faction branch), line for line in its order, read for a hidden bot
+AwarenessRules::AssistClauses ClausesOf(Creature const* callee, Creature const* caller, Unit const* enemy)
+{
+    AwarenessRules::AssistClauses clauses;
+    clauses.aggressive = callee->HasReactState(REACT_AGGRESSIVE);
+    clauses.alive = callee->IsAlive();
+    clauses.evading = callee->IsInEvadeMode();
+    clauses.enemyEvading = enemy->IsCreature() && enemy->ToCreature()->IsInEvadeMode();
+    clauses.civilian = callee->IsCivilian();
+    clauses.unselectable =
+        callee->HasUnitFlag(UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE) || callee->IsImmuneToNPC();
+    clauses.engaged = callee->IsEngaged();
+    clauses.owned = !callee->GetCharmerOrOwnerGUID().IsEmpty();
+    clauses.ignoresCalls =
+        callee->GetCreatureTemplate()->HasFlagsExtra(CREATURE_FLAG_EXTRA_IGNORE_ALL_ASSISTANCE_CALLS);
+    clauses.answersFaction = callee->GetFaction() == caller->GetFaction() && callee->RespondsToCallForHelp();
+    clauses.hostile = callee->IsHostileTo(enemy);
+    clauses.sees = callee->CanSeeOrDetect(enemy);
+    clauses.seesUnhidden = callee->CanSeeOrDetect(enemy, true);
+    return clauses;
+}
+
+// The engine's part of one call (Creature::CallAssistance, AnyAssistCreatureInRangeCheck): whether `callee` would
+// assist `caller` against the bot, and whether the one that calls sees it (`sight`: the caller, or the bot when the
+// target calls from the bot's place). AU5b: the one engine test of the call, asked per pair by the chain
+// AU5c (AU.15): asked as if the bot were seen. The engine answers first; only a refusal of a `hidden` bot (stealth or
+// invisibility, which its attack breaks before the call) is asked again by the clauses with the sight clause unhidden.
+// A core change to CanAssistTo can make that second answer drift only for a hidden bot, never for a seen one
+bool AnswersCall(Creature const* caller, Creature const* callee, WorldObject const* sight, Player const* bot,
+                 bool hidden)
+{
+    bool const answers = callee->CanAssistTo(caller, bot) ||
+                         (hidden && AwarenessRules::AnswersAsSeen(ClausesOf(callee, caller, bot), true));
+    return answers && sight->IsWithinLOSInMap(callee);
+}
+
+// The engine's questions on the place test's answers (AwarenessRules::CallChain): the target's call at its place, and
+// with `reach` Chain (AU5b, AU.15, the take) every creature the calls reach from there and from the bot's place when
+// it opens from range, each looked up once. Slots of `picture`, which must be the bot's current picture
+AwarenessRules::UnitList JoinersIn(Player* bot, Picture const& picture, std::int16_t slot,
+                                   AwarenessRules::CallReach reach = AwarenessRules::CallReach::OneHop)
 {
     AwarenessRules::UnitList joiners;
     if (slot < 0 || slot >= picture.count)
@@ -777,16 +815,29 @@ AwarenessRules::UnitList JoinersIn(Player* bot, Picture const& picture, std::int
     // The engine calls no help for a pet or a charmed creature
     if (!target || target->IsPet() || target->IsCharmed())
         return joiners;
-    float const radius = AssistRadius();
-    for (std::size_t i = 0; i < picture.count; ++i)
+    std::array<Creature*, AwarenessRules::PICTURE_SIZE> creatures{};
+    creatures[static_cast<std::size_t>(slot)] = target;
+    std::uint32_t found = AwarenessRules::UnitBit(static_cast<std::size_t>(slot));
+    auto creatureAt = [&](std::int16_t ref)
     {
-        Seen const& unit = picture.units[i];
-        if (!AwarenessRules::WouldAssistByPlace(unit, centre, radius))
-            continue;
-        Creature* neighbour = ObjectAccessor::GetCreature(*bot, ObjectGuid(unit.guid));
-        if (neighbour && neighbour->CanAssistTo(target, bot) && target->IsWithinLOSInMap(neighbour))
-            joiners.refs[joiners.size++] = static_cast<std::int16_t>(i);
-    }
+        std::size_t const at = static_cast<std::size_t>(ref);
+        if (!(found & AwarenessRules::UnitBit(at)))
+        {
+            found |= AwarenessRules::UnitBit(at);
+            creatures[at] = ObjectAccessor::GetCreature(*bot, ObjectGuid(picture.units[at].guid));
+        }
+        return creatures[at];
+    };
+    bool const hidden = bot->HasStealthAura() || bot->HasInvisibilityAura();
+    auto asks = [&](std::int16_t callerRef, std::int16_t calleeRef, bool atBot)
+    {
+        Creature const* caller = creatureAt(callerRef);
+        Creature const* callee = creatureAt(calleeRef);
+        return caller && callee &&
+               AnswersCall(caller, callee, atBot ? static_cast<WorldObject const*>(bot) : caller, bot, hidden);
+    };
+    bool const fromBot = reach == AwarenessRules::CallReach::Chain && AwarenessRules::OpensFromRange(picture.self.role);
+    joiners = AwarenessRules::CallChain(picture, slot, AssistRadius(), reach, fromBot, asks);
     // AT6a (AT.9): the target's formation, whatever its members' side and place (AwarenessRules::JoinFormation). Its
     // rule is the target's own row's, as the engine reads it at the engage; read through the group, never the
     // formation manager's map (its operator[] inserts)
@@ -959,7 +1010,7 @@ Join JoinOf(Player* bot, Picture const& picture, std::string_view text)
         return join;
     }
     Seen const& target = picture.units[join.target];
-    join.joiners = JoinersIn(bot, picture, join.target);
+    join.joiners = JoinersIn(bot, picture, join.target, AwarenessRules::CallReach::Chain);
     for (std::uint8_t i = 0; i < join.joiners.size; ++i)
     {
         Seen const& unit = picture.units[join.joiners.refs[i]];
@@ -1300,7 +1351,7 @@ AwarenessRules::TargetAnswer JudgeTarget(PlayerbotAI* botAI, std::uint64_t targe
     {
         // The joiners on this same picture: JoinersOf would Look again, and a rebuild between would renumber the slots
         std::int16_t const slot = AwarenessRules::SlotOf(picture, targetGuid);
-        AwarenessRules::UnitList const joins = JoinersIn(bot, picture, slot);
+        AwarenessRules::UnitList const joins = JoinersIn(bot, picture, slot, AwarenessRules::CallReach::Chain);
         answer = AwarenessRules::JudgeTarget(picture, AwarenessRules::THE_BOT, slot, joins, CareStretch(botAI),
                                              EndBlindIn(bot, picture, slot, joins));
     }
@@ -1308,6 +1359,23 @@ AwarenessRules::TargetAnswer JudgeTarget(PlayerbotAI* botAI, std::uint64_t targe
         pmo->finish();
     return answer;
 }
+
+namespace
+{
+// The take's target and its joiners kept for the fight that opens on it (OnFightOpen marks them in its rows): the
+// pick's and the walk's attack's, each overwriting the last
+void KeepNamed(Store& store, Picture const& picture, std::uint64_t target, AwarenessRules::UnitList const& joins)
+{
+    store.namedTarget = target;
+    store.namedCount = 0;
+    for (std::uint8_t i = 0; i < joins.size && store.namedCount < NAMED_KEPT; ++i)
+    {
+        std::int16_t const ref = joins.refs[i];
+        if (ref >= 0 && ref < picture.count)
+            store.namedJoiners[store.namedCount++] = picture.units[ref].guid;
+    }
+}
+}  // namespace
 
 TargetPick PickTarget(PlayerbotAI* botAI, TargetOffer const* offers, std::size_t count, bool waits)
 {
@@ -1333,7 +1401,7 @@ TargetPick PickTarget(PlayerbotAI* botAI, TargetOffer const* offers, std::size_t
     for (std::size_t i = 0; i < count; ++i)
     {
         std::int16_t const slot = AwarenessRules::SlotOf(picture, offers[i].guid);
-        AwarenessRules::UnitList const joins = JoinersIn(bot, picture, slot);
+        AwarenessRules::UnitList const joins = JoinersIn(bot, picture, slot, AwarenessRules::CallReach::Chain);
         candidates[i] =
             AwarenessRules::PickCandidate{slot, offers[i].tier, joins, EndBlindIn(bot, picture, slot, joins)};
     }
@@ -1362,17 +1430,7 @@ TargetPick PickTarget(PlayerbotAI* botAI, TargetOffer const* offers, std::size_t
         }
     }
     if (pick.answer.act == AwarenessRules::PickAct::Take)
-    {
-        AwarenessRules::TargetAnswer const& taken = pick.answer.answers[pick.answer.index];
-        store.namedTarget = offers[pick.answer.index].guid;
-        store.namedCount = 0;
-        for (std::uint8_t i = 0; i < taken.joins.size && store.namedCount < NAMED_KEPT; ++i)
-        {
-            std::int16_t const ref = taken.joins.refs[i];
-            if (ref >= 0 && ref < picture.count)
-                store.namedJoiners[store.namedCount++] = picture.units[ref].guid;
-        }
-    }
+        KeepNamed(store, picture, offers[pick.answer.index].guid, pick.answer.answers[pick.answer.index].joins);
     if (waits)
         pick.rowDue = KeepWait(
             store, bot, AwarenessRules::GRIND_WAIT, pick.answer.clock, pick.answer.act == AwarenessRules::PickAct::Wait,
@@ -1419,6 +1477,9 @@ AwarenessRules::HoldAct HoldOff(PlayerbotAI* botAI, bool left, std::uint32_t loo
         PerfMonitor::IsEnabled() ? sPerfMonitor.start(PERF_MON_VALUE, "awareness hold", nullptr) : nullptr;
     if (store.waitClock.set && !sameMap)
         EndWait(store, bot, AwarenessRules::ClockEvent::MapChange);
+    // AU2: a clock that ran out is its last owner's: another order's first look begins a clock of its own
+    if (store.waitClock.set && !AwarenessRules::ClockForOwner(store.waitClock, owner, store.waitOwner, now).set)
+        EndWait(store, bot, AwarenessRules::ClockEvent::RanOut);
     float const z = bot->GetPositionZ();
     auto const clearPoint = [botAI, z](float x, float y)
     { return FindSafePoint(botAI, Position(x, y, z), AwarenessRules::RISE_YARDS); };
@@ -2712,6 +2773,21 @@ void JudgeOpenFight(Player* bot, Store& store, AwarenessRules::FightWhy why)
 
 }  // namespace
 
+void NoteNamed(PlayerbotAI* botAI, std::uint64_t targetGuid)
+{
+    if (!botAI || !botAI->awareness || !EventLog::Wanted(EventLog::EventType::FightEnemy))
+        return;
+    Player* bot = botAI->GetBot();
+    if (!bot || !bot->IsInWorld())
+        return;
+    Picture const& picture = Read(botAI, true);
+    std::int16_t const slot = AwarenessRules::SlotOf(picture, targetGuid);
+    // The joiners on this same picture, as JudgeTarget names them; a target outside the picture names none
+    KeepNamed(*botAI->awareness, picture, targetGuid,
+              slot == AwarenessRules::NOT_IN_PICTURE ? AwarenessRules::UnitList{}
+                                                     : JoinersIn(bot, picture, slot, AwarenessRules::CallReach::Chain));
+}
+
 void NoteAttack(PlayerbotAI* botAI, std::uint64_t targetGuid, std::string_view action)
 {
     if (!botAI || !EventLog::Wanted(EventLog::EventType::FightScene))
@@ -2787,6 +2863,11 @@ void OnFightOpen(PlayerbotAI* botAI)
     store.finishWait = AwarenessRules::FinishWait{};
     store.fightRefs = CombatRefs(bot);
     store.fled = store.fleeing;
+    if (!store.fleeing)
+    {
+        store.fightTakePct = -1.0f;
+        store.fightStill = 0;
+    }
     // TT25: a fight the bot did not choose has no decision row; the watch gets the fact the scene's word carries,
     // ahead of the judgement's row, so "it attacked me" is said before a "Leaving the fight"
     if (!chosen)
@@ -2815,6 +2896,22 @@ void OnFightOpen(PlayerbotAI* botAI)
         Write(bot, lines[i]);
 }
 
+std::uint32_t FightedMs(PlayerbotAI* botAI, std::uint32_t since, std::uint32_t now)
+{
+    Player* const bot = botAI ? botAI->GetBot() : nullptr;
+    if (!bot || !since)
+        return 0;
+    if (!botAI->awareness)
+        return bot->IsInCombat() ? now - since : 0;
+    Store const& store = *botAI->awareness;
+    if (!store.fightStartMs)
+        return 0;
+    // the last fight: from its open to its close, or to now while it is open; the span's part of it
+    std::uint32_t const to = store.fightOpen ? now : store.fightCloseMs;
+    std::uint32_t const from = static_cast<std::int32_t>(store.fightStartMs - since) > 0 ? store.fightStartMs : since;
+    return static_cast<std::int32_t>(to - from) > 0 ? to - from : 0;
+}
+
 void OnFightClose(PlayerbotAI* botAI)
 {
     if (!botAI || !botAI->awareness)
@@ -2829,7 +2926,7 @@ void OnFightClose(PlayerbotAI* botAI)
     float const sideNow = AwarenessRules::SidePct(ownNow, store.fightPetShare, FightPetPct(bot, store));
     store.fightOpen = false;
     store.fightCloseMs = getMSTime();
-    // More enemies than the store keeps: an F it does not know; AW17: a fight with a flight teaches the worth nothing
+    // More enemies than the store keeps: an F it does not know. AU.8: a fight with a flight teaches as a loss (Learned)
     bool const many = store.fightEnemyCount >= FIGHT_ENEMIES_KEPT;
     // AW54 (§3.9 part 1): not from a fight the tally split (a running part lasts SPLIT_MS) or a logout closed
     bool const split = getMSTimeDiff(store.fightStartMs, getMSTime()) >= CombatTally::SPLIT_MS;
@@ -2837,25 +2934,26 @@ void OnFightClose(PlayerbotAI* botAI)
     AwarenessRules::FightLesson lesson;
     lesson.closed = !split && !logout;
     lesson.died = !bot->IsAlive();
+    lesson.fled = store.fled;
     lesson.startPct = store.fightStartPct;
     lesson.lowestPct = std::min(store.fightLowestPct, sideNow);
+    lesson.takePct = store.fightTakePct;
+    lesson.still = store.fightStill;
     lesson.beside = store.fightBeside;
     lesson.enemies = store.fightEnemyCount;
     lesson.creaturesOnly = store.fightCreaturesOnly;
     lesson.strength = AwarenessRules::Price(store.fightPriced.data(), store.fightEnemyCount);
-    AwarenessRules::Worth const next = many || store.fled ? store.worth : AwarenessRules::Learned(store.worth, lesson);
+    AwarenessRules::Worth const next = many ? store.worth : AwarenessRules::Learned(store.worth, lesson);
     // AS.59: a row for every closed fight, its word the first gate that kept the worth from learning
     if (EventLog::Wanted(EventLog::EventType::FightLesson))
-        EventLog::Emit(bot, EventLog::EventType::FightLesson,
-                       AwarenessRules::LessonWord(lesson, store.fled, many, split, logout),
+        EventLog::Emit(bot, EventLog::EventType::FightLesson, AwarenessRules::LessonWord(lesson, many, split, logout),
                        AwarenessRules::LessonId(lesson, store.fightPetShare),
                        static_cast<int64>(AwarenessRules::LessonAmount(lesson, AwarenessRules::WorthOf(next),
                                                                        store.fightOwnStartPct,
                                                                        std::min(store.fightOwnLowestPct, ownNow))));
     store.worth = next;
     // AT61: the fight's seconds, from its open to its close, toward the bot's own fight time
-    store.fightTime =
-        AwarenessRules::Timed(store.fightTime, lesson, store.fled, getMSTimeDiff(store.fightStartMs, getMSTime()));
+    store.fightTime = AwarenessRules::Timed(store.fightTime, lesson, getMSTimeDiff(store.fightStartMs, getMSTime()));
 }
 
 void OnFightTick(PlayerbotAI* botAI)
@@ -3556,6 +3654,13 @@ bool TakeFlight(PlayerbotAI* botAI, FlightCause cause)
     store->flightUnfightable = cause == FlightCause::Unfightable;
     store->flightTurnAskMs = nowMs;
     store->flightTurn = AwarenessRules::TargetAnswer{};
+    // AU3c: the fight's first take is what its lesson reads, the side's health and the leave's price of what stood
+    if (!store->fled)
+    {
+        store->fightTakePct =
+            AwarenessRules::SidePct(bot->GetHealthPct(), store->fightPetShare, FightPetPct(bot, *store));
+        store->fightStill = store->fightAnswer.theirs;
+    }
     store->fleeing = true;
     store->fled = true;
     store->fleeMapId = bot->GetMapId();

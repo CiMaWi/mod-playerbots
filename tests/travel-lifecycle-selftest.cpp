@@ -1529,7 +1529,7 @@ void CheckSuccessorAndPartialPaths()
     Check(now > WALK_BUDGET_MS && state.Reason() == Overdue::None,
           "valid chunks to one waypoint last over ninety eligible seconds without false recovery");
 
-    for (Owner owner : {Owner::Combat, Owner::Loot, Owner::Giver, Owner::Control, Owner::Steer})
+    for (Owner owner : {Owner::Combat, Owner::Loot, Owner::Giver, Owner::Control, Owner::Steer, Owner::Rest})
     {
         ++now;
         sample(owner);
@@ -1722,7 +1722,7 @@ void CheckGeometricDetoursAndBounds()
         }
     }
 
-    for (Owner owner : {Owner::Combat, Owner::Control, Owner::Loot, Owner::Giver, Owner::Steer})
+    for (Owner owner : {Owner::Combat, Owner::Control, Owner::Loot, Owner::Giver, Owner::Steer, Owner::Rest})
     {
         state = {};
         now += 1000;
@@ -1982,6 +1982,23 @@ void CheckOwner()
           "the steering layer going round a creature for the walk owns it and pauses its clocks (AS18b)");
     steered.combat = true;
     Check(OwnerOf(steered) == Owner::Combat, "a fight comes before the layer's detour");
+    OwnerFacts rest = leg;
+    rest.loot = false;
+    rest.rests = true;
+    Check(OwnerOf(rest) == Owner::Rest && std::string_view(ResumeWord(Owner::Rest)) == "rest",
+          "the rest after a fight owns the walk and pauses its clocks (AU3d)");
+    rest.combat = true;
+    Check(OwnerOf(rest) == Owner::Combat, "a fight comes before its rest");
+    {
+        State fighter;
+        fighter.Observe(1000, Owner::Walk, false, 0);
+        fighter.Observe(2000, Owner::Combat, true, 0);
+        Check(fighter.FoughtSinceWalk(), "a fight marks the rest that follows it (AU3d)");
+        fighter.Observe(5000, Owner::Walk, false, 0);
+        Check(fighter.FoughtSinceWalk(), "a walk within the grace of the fight keeps the mark: the sit may follow");
+        fighter.Observe(20000, Owner::Walk, false, 0);
+        Check(!fighter.FoughtSinceWalk(), "a walk past the grace clears it: a sit then is no rest");
+    }
     leg.external = true;
     Check(OwnerOf(leg) == Owner::Exempt, "a ride or a route wait owns nothing");
     leg.combat = true;

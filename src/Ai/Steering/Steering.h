@@ -14,6 +14,7 @@
 #include <string_view>
 
 #include "FightPlaceRules.h"
+#include "ObjectGuid.h"
 #include "SteeringRanks.h"
 #include "SteeringRules.h"
 
@@ -138,6 +139,8 @@ struct Store
     std::uint64_t pastAgain = 0;
     // AT61b: the last order of a walk that orders a carried piece of its way, and that walk's own end (NoteWalkEnd)
     SteeringRules::WalkEnd walkEnd;
+    // AU1: the creature the walk's caller walks to fight (NoteWalkGoal), while the stamp is renewed
+    SteeringRules::WalkGoal walkGoal;
     // The walk's holds (AS18c, §19.7): the bot kept at its spot, waiting for a creature that moves or after a danger
     // until its walk takes it; the danger's stamp the walk takes (TakeBlocked); the creature chosen to attack that the
     // fight cannot open on yet (AT62, SteeringRules::KeepChosen) and the one the walk's attack call names while it
@@ -270,6 +273,11 @@ void NoteRefusedAttack(PlayerbotAI* botAI, Unit const* target, char const* why);
 // own end, which the walk's choice judges a creature the bot can take on (SteeringRules::OrderEndOf). After the order
 // was given, on the bot's map thread
 void NoteWalkEnd(PlayerbotAI* botAI, float orderX, float orderY, float endX, float endY);
+// AU1: whoever orders a walk may name the creature it walks to fight. The walk neither goes round, waits for nor holds
+// off that creature (it is one of TargetsOf's slots), and never opens that fight itself: the caller pulls. The stamp
+// lapses SteeringRules::WALK_GOAL_MS after the last note, at a fight's begin and at the creature's death, so a
+// caller renews it each tick it walks and never clears it. On the bot's map thread
+void NoteWalkGoal(PlayerbotAI* botAI, ObjectGuid goal);
 
 // A raw order of the bot's AI: a move or a stop changes its motion; a turn in place launches a spline of its own,
 // which ends a move under way, so it counts as an order only while the bot moves

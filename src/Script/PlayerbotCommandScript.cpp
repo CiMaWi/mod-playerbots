@@ -101,6 +101,7 @@
 #include "Scene.h"
 #include "ScriptMgr.h"
 #include "SpecTableStrategy.h"
+#include "Stage.h"
 #include "Steering.h"
 #include "StrengthBuy.h"
 #include "StrengthRead.h"
@@ -151,6 +152,7 @@ public:
         static ChatCommandTable playerbotsTestPlayerCommandTable = {
             {"login", TestPlayerMgr::HandleLoginCommand, SEC_GAMEMASTER, Console::Yes},
             {"route", TestPlayerMgr::HandleRouteCommand, SEC_GAMEMASTER, Console::Yes},
+            {"walk", TestPlayerMgr::HandleWalkCommand, SEC_GAMEMASTER, Console::Yes},
             {"logout", TestPlayerMgr::HandleLogoutCommand, SEC_GAMEMASTER, Console::Yes},
             {"status", TestPlayerMgr::HandleStatusCommand, SEC_GAMEMASTER, Console::Yes},
             {"whisper", TestPlayerMgr::HandleWhisperCommand, SEC_GAMEMASTER, Console::Yes},
@@ -526,6 +528,8 @@ public:
             {"watch", playerbotsWatchCommandTable},
             // Awareness-3 AT3b: a player's own scene recording (only reads the player and the world)
             {"scene", Scene::HandleCommand, SEC_PLAYER, Console::Yes},
+            // Awareness-4 AU41: a player put into a recorded scene's moment (it changes the player: a cheat)
+            {"stage", Stage::HandleCommand, SEC_GAMEMASTER, Console::Yes},
             {"bridge", playerbotsBridgeCommandTable},
             {"item", playerbotsItemCommandTable},
             {"auction", playerbotsAuctionCommandTable},
