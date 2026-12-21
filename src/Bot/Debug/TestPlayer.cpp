@@ -15,6 +15,7 @@
 #include "AccountMgr.h"
 #include "ArenaTeam.h"
 #include "ArenaTeamMgr.h"
+#include "AssemblyMgr.h"
 #include "BattlegroundMgr.h"
 #include "BridgeAbilities.h"
 #include "CharacterCache.h"
@@ -370,6 +371,25 @@ bool TestPlayerMgr::HandleJoinCommand(ChatHandler* handler, char const* args)
     return character->Join(handler, botName);
 }
 
+bool TestPlayerMgr::HandleTakeCommand(ChatHandler* handler, char const* args)
+{
+    if (!CheckEnabled(handler))
+        return false;
+
+    std::string rest(args ? args : "");
+    Character* character = Instance().Pick(handler, rest);
+    if (!character)
+        return false;
+
+    std::istringstream in(rest);
+    std::string botName;
+    in >> botName;
+    if (botName.empty())
+        return Fail(handler, "Usage: .playerbots testplayer take [as=<test player>] <bot>");
+
+    return character->Take(handler, botName);
+}
+
 bool TestPlayerMgr::HandleQuestCommand(ChatHandler* handler, char const* args)
 {
     if (!CheckEnabled(handler))
@@ -631,6 +651,23 @@ bool TestPlayerMgr::Character::Wish(ChatHandler* handler, std::string const& bot
 
     handler->PSendSysMessage("Test player {} answered wish_{} to {}", _name, word, botName);
     LOG_INFO("playerbots", "TestPlayer: {} answered wish_{} to {}", _name, word, botName);
+    return true;
+}
+
+// take_seat's stand-in (groups-2 GR19b): every answer is the verb's result, said with its word
+bool TestPlayerMgr::Character::Take(ChatHandler* handler, std::string const& botName)
+{
+    Player* player = OnlinePlayer();
+    if (!player)
+        return Fail(handler, "No test player is online");
+
+    Player* bot = ObjectAccessor::FindPlayerByName(botName);
+    if (!bot)
+        return Fail(handler, Acore::StringFormat("{} is not online", botName));
+
+    std::string const word(AssemblyRules::SeatWord(AssemblyMgr::Instance().TakeSeat(bot, player)));
+    handler->PSendSysMessage("Test player {} take_seat {}: {}", _name, botName, word);
+    LOG_INFO("playerbots", "TestPlayer: {} take_seat {}: {}", _name, botName, word);
     return true;
 }
 

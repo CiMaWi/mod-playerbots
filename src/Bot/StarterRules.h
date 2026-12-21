@@ -35,13 +35,14 @@ enum class Kind : uint8_t
     Praise,
     Wish,     // groups-2 GR16: a company member says its wish (an own need, a leave: CompanyRules::Step's say)
     Suggest,  // groups-2 GR16: the member that speaks for the group suggests a group's choice (a share, a place)
-    Answer    // groups-2 GR18: a random bot answers a person's invitation (its take or its decline), to that person
+    Answer,   // groups-2 GR18: a random bot answers a person's invitation (its take or its decline), to that person
+    Ask  // groups-2 GR19b: a bot's assembly asks a person to take a seat in its party (whispered; yelled in earshot)
 };
 
-constexpr std::size_t KIND_COUNT = 10;
+constexpr std::size_t KIND_COUNT = 11;
 // Stable words (world-log.md, Starter); the index is the kind
-inline constexpr char const* KIND_WORDS[KIND_COUNT] = {"loot", "kill",   "quest", "level",   "visit",
-                                                       "need", "praise", "wish",  "suggest", "answer"};
+inline constexpr char const* KIND_WORDS[KIND_COUNT] = {"loot",   "kill", "quest",   "level",  "visit", "need",
+                                                       "praise", "wish", "suggest", "answer", "ask"};
 
 enum class Reason : uint8_t
 {
@@ -53,15 +54,17 @@ enum class Reason : uint8_t
 inline constexpr char const* REASON_WORDS[] = {"cooldown", "unperceived", "below_mark"};
 
 // Where a started line would be said: in the party the bot shares with the listener, else aloud beside it; a whisper
-// to one person (groups-2 GR18: the answer to its invitation, wherever it stands)
+// to one person (groups-2 GR18: the answer to its invitation, wherever it stands); a yell to those within earshot
+// (groups-2 GR19b: the earshot step's ask, WS.10)
 enum class Scope : uint8_t
 {
     Say,
     Party,
-    Whisper
+    Whisper,
+    Yell
 };
 
-inline constexpr char const* SCOPE_WORDS[] = {"say", "party", "whisper"};
+inline constexpr char const* SCOPE_WORDS[] = {"say", "party", "whisper", "yell"};
 
 inline char const* Word(Kind kind)
 {
@@ -153,7 +156,8 @@ struct Row
 // Visit is not an event row: BotRecordMgr hands a first entry to the starters under it. Praise waits for an event of
 // the player's own new item; Need is off (no event) until a shortfall fixture gives it a live case (NeedShort). Wish
 // and Suggest are computed, not events: the company's wish step offers them (StarterMgr::OnWish), the hold is their
-// cooldown. Answer too (groups-2 GR18, StarterMgr::OnAnswer): one per invitation, which is its cooldown.
+// cooldown. Answer too (groups-2 GR18, StarterMgr::OnAnswer): one per invitation, which is its cooldown; and Ask
+// (groups-2 GR19b, StarterMgr::OnAsk): one per person a request offers a seat, once per request.
 using EventLog::EventType;
 inline constexpr Row TABLE[KIND_COUNT] = {
     {Kind::Loot, EventType::Equip, LootSalience, RecordRules::LOW_MARK, BOT_COOLDOWN_MS, SCOPE_COOLDOWN_MS},
@@ -165,7 +169,8 @@ inline constexpr Row TABLE[KIND_COUNT] = {
     {Kind::Praise, EventType::Unknown, PraiseSalience, RecordRules::LOW_MARK, BOT_COOLDOWN_MS, SCOPE_COOLDOWN_MS},
     {Kind::Wish, EventType::Unknown, WishSalience, RecordRules::LOW_MARK, 0, 0},
     {Kind::Suggest, EventType::Unknown, WishSalience, RecordRules::LOW_MARK, 0, 0},
-    {Kind::Answer, EventType::Unknown, WishSalience, RecordRules::LOW_MARK, 0, 0}};
+    {Kind::Answer, EventType::Unknown, WishSalience, RecordRules::LOW_MARK, 0, 0},
+    {Kind::Ask, EventType::Unknown, WishSalience, RecordRules::LOW_MARK, 0, 0}};
 
 // The row an event type brings, or none (every other type, and the rows without an event)
 inline Row const* RowFor(EventType type)

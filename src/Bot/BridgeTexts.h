@@ -627,6 +627,13 @@ inline constexpr char const* JOIN_GROUP_SENTENCE =
 // How the act join_group reads in the bot's state.
 inline constexpr char const* JOIN_GROUP_STATE = "joining your group";
 
+// The catalogue's sentence of the act take_seat (groups-2 GR19b): the person says yes to the seat the bot offered.
+inline constexpr char const* TAKE_SEAT_SENTENCE =
+    "Take the person you are talking to into the party you asked them to join.";
+
+// How the act take_seat reads in the bot's state.
+inline constexpr char const* TAKE_SEAT_STATE = "taking you into the party";
+
 // The catalogue's sentence of the act share_quest.
 inline constexpr char const* SHARE_QUEST_SENTENCE = "Share a quest of your log with your group.";
 
@@ -911,6 +918,11 @@ inline constexpr char const* LEVEL_APART = "Your levels are too far apart for th
 inline constexpr char const* NO_GAIN = "It would cost your group more than it brings right now.";
 inline constexpr char const* STRANGER = "You do not know them well enough for that.";
 
+// What the model is told when take_seat finds no seat for the person (groups-2 GR19b): over, no_offer (full is
+// GROUP_FULL).
+inline constexpr char const* SEAT_OVER = "Your call for the party is over.";
+inline constexpr char const* NO_OFFER = "You have not asked them to join your party.";
+
 // ---------------------------------------------------------------------------------------------
 // Told by the chat module (mod-ollama-chat), not by the registry
 // ---------------------------------------------------------------------------------------------
@@ -960,7 +972,7 @@ inline constexpr char const* TIME_PASSED = "The time you meant to wait has passe
 namespace Starters
 {
 // One sentence per starter kind, in StarterRules::Kind order: loot, kill, quest, level, visit, need, praise, wish,
-// suggest, answer.
+// suggest, answer, ask.
 inline constexpr char const* SENTENCES[] = {"You just put on an item that is better than the one you wore.",
                                             "You just killed a rare creature.",
                                             "You just completed a quest.",
@@ -970,7 +982,8 @@ inline constexpr char const* SENTENCES[] = {"You just put on an item that is bet
                                             "You just saw the player beside you put on a better item they can use.",
                                             "You just felt you want to do something on your own or leave the group.",
                                             "You just thought of something the group could do next.",
-                                            "You just answered a player's invitation to join their group."};
+                                            "You just answered a player's invitation to join their group.",
+                                            "You just asked a player to join the party you are gathering."};
 }  // namespace Starters
 
 // ---------------------------------------------------------------------------------------------

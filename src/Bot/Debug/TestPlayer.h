@@ -80,6 +80,10 @@ public:
     // the group's join rule (PlayerbotBridge::PersonJoinWord) refuses with its word, else the group's leader invites
     // the test player and it accepts
     static bool HandleJoinCommand(ChatHandler* handler, char const* args);
+    // .playerbots testplayer take [as=<test player>] <bot>: take_seat's stand-in (groups-2 GR19b, lab tests have no
+    // bridge): the test player's yes to the seat the bot's request offered it (AssemblyMgr::TakeSeat); the answer
+    // (seated, full, over, no_offer) is the verb's result
+    static bool HandleTakeCommand(ChatHandler* handler, char const* args);
     static bool HandleWalkCommand(ChatHandler* handler, char const* args);
     static bool HandleQuestCommand(ChatHandler* handler, char const* args);
     static bool HandleAcceptCommand(ChatHandler* handler, char const* args);
@@ -114,6 +118,7 @@ private:
         bool Decline(ChatHandler* handler);
         bool Wish(ChatHandler* handler, std::string const& botName, std::string const& word);
         bool Join(ChatHandler* handler, std::string const& botName);
+        bool Take(ChatHandler* handler, std::string const& botName);
         bool Walk(ChatHandler* handler, std::string const& where);
         bool TakeQuest(ChatHandler* handler, uint32 questId);
         bool Attack(ChatHandler* handler, std::string const& target);

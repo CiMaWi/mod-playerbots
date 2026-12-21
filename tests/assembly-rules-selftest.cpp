@@ -1711,6 +1711,42 @@ void PersonOffers()
     End(late, EndReason::Cancelled);
     Check(late.persons.empty() && TakeSeat(late, {54, 0, true, MAGE, 20}, now) == SeatTake::Over,
           "GR19a: an ended request forgets its persons; a yes then is over");
+
+    // GR19b: a last step that is over while a person's offer is open waits for that yes until personSeconds after the
+    // latest person offer (never past the deadline), then fails; without a person's offer it fails at once
+    Request wait = MakeRequest({Role::Any}, 15, 25, Steps({Step::Earshot}), now + 600);
+    wait.kind = Kind::EliteQuest;
+    Begin(wait, memory, now, tuning);
+    RecordOffer(wait, {54, 0, true});
+    PersonsAsked(wait, now, tuning);
+    OffersMade(wait);
+    Request alone = wait;
+    alone.persons.clear();
+    alone.personUntil = 0;
+    Advance(alone, now, tuning);
+    Check(alone.state == State::Ended && alone.reason == EndReason::Failed,
+          "GR19b: a last step without a person's offer fails at its end");
+    Advance(wait, now, tuning);
+    Check(wait.state == State::Assembling && wait.personUntil == now + tuning.personSeconds &&
+              NextCheck(wait, now) == wait.personUntil,
+          "GR19b: a last step with a person's offer open waits for the yes until personSeconds");
+    Advance(wait, now + 1, tuning);
+    Check(wait.state == State::Assembling && TakeSeat(wait, {54, 0, true, MAGE, 20}, now + 1) == SeatTake::Seated,
+          "GR19b: the person's yes while the request waits takes the seat");
+    Check(Advance(wait, now + 1, tuning).taken.empty() && wait.state == State::Gathering,
+          "GR19b: the person's seat filling the last slot gathers the party");
+    Request lapse = MakeRequest({Role::Any}, 15, 25, Steps({Step::Earshot}), now + 30);
+    lapse.kind = Kind::EliteQuest;
+    Begin(lapse, memory, now, tuning);
+    RecordOffer(lapse, {54, 0, true});
+    PersonsAsked(lapse, now, tuning);
+    OffersMade(lapse);
+    Advance(lapse, now, tuning);
+    Check(lapse.state == State::Assembling && lapse.personUntil == std::min(now + tuning.personSeconds, now + 30),
+          "GR19b: the wait for a person ends at the deadline at the latest");
+    Advance(lapse, lapse.personUntil, tuning);
+    Check(!Live(lapse) && lapse.persons.empty(),
+          "GR19b: no yes by the wait's end: the request ends, its persons forgotten");
     Check(SeatWord(SeatTake::Seated) == "seated" && SeatWord(SeatTake::Full) == "full" &&
               SeatWord(SeatTake::Over) == "over" && SeatWord(SeatTake::NoOffer) == "no_offer",
           "GR19a: the seat words");
@@ -1731,6 +1767,8 @@ void PersonSearch()
     int waited = 0;
     int indexed = 0;
     int kept = 0;
+    int holds = 0;
+    int unheld = 0;
     std::string first;
     for (int index = 0; index < CASES; ++index)
     {
@@ -1817,6 +1855,7 @@ void PersonSearch()
                     if (RecordOffer(a, offer) && offer.person)
                     {
                         ++personOffers;
+                        PersonsAsked(a, now, tuning);
                         if (++offeredPersons[offer.guid] > 1)
                             fault(twice, "a person offered twice in a request");
                     }
@@ -1854,8 +1893,27 @@ void PersonSearch()
                 fault(diverged, "the step's end differs");
             if (!StepOver(a, now))
                 now = std::min(a.stepEnds, a.deadline);
+            bool const personOpen = !a.persons.empty() && now < std::min(a.personUntil, a.deadline);
             Advance(a, now, tuning);
             Change const change = Advance(b, now, tuning);
+            // GR19b: where the request without persons fails at its last step, the one with a person's offer open
+            // waits for the yes until personSeconds after that offer, then fails without one; else they stay alike
+            if (b.state == State::Ended && b.reason == EndReason::Failed)
+            {
+                if (personOpen != (Live(a) && a.state == State::Assembling))
+                    fault(unheld, personOpen ? "a person's open offer did not hold the request"
+                                             : "a request waited without a person's open offer");
+                if (personOpen)
+                {
+                    if (NextCheck(a, now) != std::min(a.personUntil, a.deadline))
+                        fault(unheld, "the wait for a person is not looked at its end");
+                    Advance(a, std::min(a.personUntil, a.deadline), tuning);
+                    if (Live(a))
+                        fault(unheld, "the wait for a person does not end");
+                    ++holds;
+                    break;
+                }
+            }
             if (a.state == State::Gathering && rng.Chance(400) && !change.taken.empty())
             {
                 Lose(a, change.taken.front(), now, tuning);
@@ -1880,12 +1938,14 @@ void PersonSearch()
     }
     std::cout << "GR19a search: " << compared << " looks compared, " << personOffers << " person offers; diverged "
               << diverged << ", wrong sets " << wrongSet << ", twice " << twice << ", waited " << waited << ", indexed "
-              << indexed << ", kept " << kept << (first.empty() ? "" : "; first: " + first) << "\n";
+              << indexed << ", kept " << kept << ", held " << holds << ", unheld " << unheld
+              << (first.empty() ? "" : "; first: " + first) << "\n";
     Check(diverged == 0, "GR19a: requests decide alike with and without persons in reach");
     Check(wrongSet == 0, "GR19a: the persons offered are exactly the truth's, with their acquaintance scores");
     Check(twice == 0 && waited == 0 && kept == 0,
           "GR19a: a person is offered once per request, never waited for, forgotten at the end");
     Check(indexed == 0, "GR19a: no person reaches the bots' index (entries, Find, InZone)");
+    Check(unheld == 0 && holds > 0, "GR19b: a person's open offer holds a failing request until personSeconds");
     Check(compared > 1000 && personOffers > 100, "GR19a: the search compares looks and offers persons");
 }
 

@@ -136,7 +136,17 @@ void StarterMgr::OnAnswer(Player* bot, Player* person)
     Offer(bot, StarterRules::TABLE[static_cast<std::size_t>(Kind::Answer)], {}, person);
 }
 
-void StarterMgr::Offer(Player* bot, StarterRules::Row const& rowRef, StarterRules::Facts const& facts, Player* to)
+void StarterMgr::OnAsk(Player* bot, Player* person, bool yell)
+{
+    if (!Online() || !bot || !person || IsRealPlayer(bot) || !bot->IsInWorld())
+        return;
+
+    Offer(bot, StarterRules::TABLE[static_cast<std::size_t>(Kind::Ask)], {}, person,
+          yell ? StarterRules::Scope::Yell : StarterRules::Scope::Whisper);
+}
+
+void StarterMgr::Offer(Player* bot, StarterRules::Row const& rowRef, StarterRules::Facts const& facts, Player* to,
+                       StarterRules::Scope toScope)
 {
     StarterRules::Row const* row = &rowRef;
     std::vector<ObjectGuid> listeners;
@@ -152,7 +162,7 @@ void StarterMgr::Offer(Player* bot, StarterRules::Row const& rowRef, StarterRule
     if (to && to->IsInWorld())
     {
         seen.Perceived = true;
-        seen.Where = StarterRules::Scope::Whisper;
+        seen.Where = toScope;
         seen.ScopeKey = bot->GetGUID().GetCounter();
         heard = to->GetGUID();
     }

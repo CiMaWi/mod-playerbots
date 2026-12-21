@@ -121,6 +121,9 @@ struct Tuning
     float yellRange = 300.0f;                 // the core's ListenRange.Yell
     uint32_t memorySeconds = 1800;            // a failed request is not asked again for so long
     Planner::QuestGroupRules::FitTuning fit;  // WS17d: the seating's fit points (Playerbots.QuestGroup.Fit*)
+    // Groups-2 GR19b: a request whose last step is over waits so long after its latest offer to a person for that
+    // person's yes (take_seat) before it fails; a person reads and answers slower than a planner
+    uint32_t personSeconds = 60;
 };
 
 struct Slot
@@ -195,6 +198,7 @@ struct Request
     // Groups-2 GR19a: the persons offered a seat in this request, each once (a new round keeps them). No planner
     // answers for a person, so it is in neither offered nor asked: no step waits for it, and its yes is TakeSeat
     std::unordered_set<uint32_t> persons;
+    uint32_t personUntil = 0;  // GR19b: until when the request waits for a person's yes at its last step (PersonsAsked)
     // An elite request's figures for its candidates' worth (WS3b): the asker's worth of the target in value units and
     // its work in minutes; not saved, so 0 after a restart (then only a test's joins takes)
     float worth = 0.0f;
@@ -413,6 +417,7 @@ inline void End(Request& request, EndReason reason)
     request.offered.clear();
     request.asked.clear();
     request.persons.clear();
+    request.personUntil = 0;
 }
 
 inline void Move(Request& request, State to)
@@ -597,6 +602,13 @@ inline bool RecordOffer(Request& request, Offer const& offer)
     request.asked.insert(offer.guid);
     request.offered[offer.guid].friendship = offer.friendship;
     return true;
+}
+
+// Groups-2 GR19b: the step's offers went to a person too: the request waits for a yes at its last step until
+// personSeconds from now, never past its deadline (Advance)
+inline void PersonsAsked(Request& request, uint32_t now, Tuning const& tuning)
+{
+    request.personUntil = std::min(now + tuning.personSeconds, request.deadline);
 }
 
 // The step's offers are out: from now, all of them answered ends the step early
@@ -969,6 +981,13 @@ inline Change Advance(Request& request, uint32_t now, Tuning const& tuning)
     Step const next = NextStep(request.steps, request.step);
     if (next == Step::None)
     {
+        // Groups-2 GR19b: a person's offer is open: the last step waits for its yes (TakeSeat) until personUntil
+        if (!request.persons.empty() && now < request.personUntil)
+        {
+            request.stepEnds = request.personUntil;
+            request.offersMade = true;
+            return change;
+        }
         End(request, EndReason::Failed);
         return change;
     }

@@ -161,6 +161,7 @@ public:
             {"decline", TestPlayerMgr::HandleDeclineCommand, SEC_GAMEMASTER, Console::Yes},
             {"wish", TestPlayerMgr::HandleWishCommand, SEC_GAMEMASTER, Console::Yes},
             {"join", TestPlayerMgr::HandleJoinCommand, SEC_GAMEMASTER, Console::Yes},
+            {"take", TestPlayerMgr::HandleTakeCommand, SEC_GAMEMASTER, Console::Yes},
             {"walk", TestPlayerMgr::HandleWalkCommand, SEC_GAMEMASTER, Console::Yes},
             {"quest", TestPlayerMgr::HandleQuestCommand, SEC_GAMEMASTER, Console::Yes},
             {"accept", TestPlayerMgr::HandleAcceptCommand, SEC_GAMEMASTER, Console::Yes},

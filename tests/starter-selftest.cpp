@@ -123,8 +123,12 @@ void TableChecks()
           "table: wish and suggest are computed rows with their words");
     // Groups-2 GR18: the answer to a person's invitation is a computed row (StarterMgr::OnAnswer), whispered to it
     Check(RowOf(Kind::Answer).Event == EventType::Unknown && std::string_view(Word(Kind::Answer)) == "answer" &&
-              std::string_view(Word(Scope::Whisper)) == "whisper" && KIND_COUNT == 10,
+              std::string_view(Word(Scope::Whisper)) == "whisper" && KIND_COUNT == 11,
           "table: answer is a computed row with its word, its scope the whisper");
+    // Groups-2 GR19b: a request's ask to a person is a computed row (StarterMgr::OnAsk), whispered or yelled
+    Check(RowOf(Kind::Ask).Event == EventType::Unknown && std::string_view(Word(Kind::Ask)) == "ask" &&
+              std::string_view(Word(Scope::Yell)) == "yell" && static_cast<int>(Scope::Yell) == 3,
+          "table: ask is a computed row with its word, its scopes the whisper and the yell");
 }
 
 void DecisionChecks()
@@ -146,17 +150,20 @@ void DecisionChecks()
 
     // Groups-2 GR16: a wish is said when its own clocks say so (CompanyRules::Step, once per hold): its rows are above
     // the mark and keep no cooldown of their own, so a wish said again after a hold is offered
-    for (Kind const kind : {Kind::Wish, Kind::Suggest, Kind::Answer})
+    for (Kind const kind : {Kind::Wish, Kind::Suggest, Kind::Answer, Kind::Ask})
     {
         Row const& row = RowOf(kind);
         Book book;
-        Seen const near = kind == Kind::Answer ? Near(Scope::Whisper, 7) : Near();
+        Seen const near = kind == Kind::Answer ? Near(Scope::Whisper, 7)
+                          : kind == Kind::Ask  ? Near(Scope::Yell, 7)
+                                               : Near();
         Verdict const first = Decide(row, Facts{}, 7, near, 1000, book);
         book.Note(7, near, kind, 1000);
         Verdict const again = Decide(row, Facts{}, 7, near, 1001, book);
         Check(first.Result == Outcome::Offer && again.Result == Outcome::Offer,
               kind == Kind::Wish     ? "wish rows: a wish is offered each time the wish says it"
               : kind == Kind::Answer ? "answer row: each invitation's answer is whispered, no cooldown"
+              : kind == Kind::Ask    ? "ask row: each person a request offers a seat is asked, no cooldown"
                                      : "wish rows: a suggestion is offered each time the wish says it");
     }
 

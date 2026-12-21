@@ -18,6 +18,7 @@
 
 #include "AcceptInvitationAction.h"
 #include "AcceptQuestAction.h"
+#include "AssemblyMgr.h"
 #include "AttackAction.h"
 #include "BridgeGoals.h"
 #include "BridgeItemRule.h"
@@ -740,6 +741,27 @@ Refusal WishCheck(ActFacts const& act)
     return CompanyWishes::Board::Instance().Open(act.Bot->GetGUID().GetRawValue()) ? Refusal::None : Refusal::NoWish;
 }
 
+// take_seat (groups-2 GR19b): the person takes the seat the bot's request offered it, on the world thread: seated in
+// the bot's group at once, else full, over or no_offer
+Result TakeSeatOnce(ActFacts const& act, Refusal& why)
+{
+    switch (AssemblyMgr::Instance().TakeSeat(act.Bot, act.Partner))
+    {
+        case AssemblyRules::SeatTake::Seated:
+            return Result::Applied;
+        case AssemblyRules::SeatTake::Full:
+            why = Refusal::GroupFull;
+            break;
+        case AssemblyRules::SeatTake::Over:
+            why = Refusal::Over;
+            break;
+        case AssemblyRules::SeatTake::NoOffer:
+            why = Refusal::NoOffer;
+            break;
+    }
+    return Result::Rejected;
+}
+
 Result WishOnce(ActFacts const& act, CompanyRules::Word word, Refusal& why)
 {
     if (CompanyWishes::Board::Instance().Answer(act.Bot->GetGUID().GetRawValue(), word))
@@ -833,6 +855,7 @@ constexpr Refusal JoinRefusals[] = {Refusal::CannotNow,  Refusal::GroupFull, Ref
 constexpr Refusal QuestShareRefusals[] = {Refusal::NotInGroup, Refusal::UnknownName, Refusal::CannotNow};
 
 constexpr Refusal WishRefusals[] = {Refusal::NotWithYou, Refusal::NoWish};
+constexpr Refusal SeatRefusals[] = {Refusal::GroupFull, Refusal::Over, Refusal::NoOffer};
 
 constexpr Refusal Common[] = {Refusal::Battleground, Refusal::Travelling, Refusal::Dead};
 
@@ -871,7 +894,9 @@ constexpr RefusalText RefusalTexts[] = {
     {Refusal::Busy, "busy", BridgeTexts::Refusals::BUSY},
     {Refusal::LevelApart, "level", BridgeTexts::Refusals::LEVEL_APART},
     {Refusal::NoGain, "gain", BridgeTexts::Refusals::NO_GAIN},
-    {Refusal::Stranger, "stranger", BridgeTexts::Refusals::STRANGER}};
+    {Refusal::Stranger, "stranger", BridgeTexts::Refusals::STRANGER},
+    {Refusal::Over, "over", BridgeTexts::Refusals::SEAT_OVER},
+    {Refusal::NoOffer, "no_offer", BridgeTexts::Refusals::NO_OFFER}};
 
 constexpr bool RefusalTextsInOrder()
 {
@@ -879,7 +904,7 @@ constexpr bool RefusalTextsInOrder()
         if (static_cast<std::size_t>(RefusalTexts[index].Code) != index)
             return false;
 
-    return static_cast<std::size_t>(Refusal::Stranger) + 1 == std::size(RefusalTexts);
+    return static_cast<std::size_t>(Refusal::NoOffer) + 1 == std::size(RefusalTexts);
 }
 static_assert(RefusalTextsInOrder(), "one text per Refusal, in the enum's order");
 
@@ -1206,6 +1231,18 @@ constexpr AbilityRow Rows[] = {
      .Effect = [](ActFacts const& act, Refusal& why) { return WishOnce(act, CompanyRules::Word::Go, why); },
      .Done = Completion::AtOnce,
      .StatePhrase = BridgeTexts::Acts::WISH_GO_STATE},
+    // No group rule: it seats the person in the bot's group (or makes the group)
+    {.Operation = Intent::TakeSeat,
+     .Name = "take_seat",
+     .Sentence = BridgeTexts::Acts::TAKE_SEAT_SENTENCE,
+     .Params = {},
+     .Group = GroupRule::None,
+     .GroupRefusal = Refusal::None,
+     .Check = nullptr,
+     .Refusals = SeatRefusals,
+     .Effect = TakeSeatOnce,
+     .Done = Completion::AtOnce,
+     .StatePhrase = BridgeTexts::Acts::TAKE_SEAT_STATE},
     // The old form's own-target attack (mod-ollama-chat's frozen verbs, LC.23); the catalogue offers attack.
     {.Operation = Intent::AttackOwnTarget,
      .Name = "attack_own_target",

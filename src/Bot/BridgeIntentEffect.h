@@ -45,6 +45,8 @@ namespace PlayerbotBridge
 // framework (ItemUse::Use, caller ability); a refusal is the framework's cause, collapsed onto these values.
 // The wish verbs (groups-2 GR16, GR.9): WishHold (wish_hold) the person asks a company member to wait with the wish it
 // said, WishGo (wish_go) the person agrees to it (CompanyWishes::Board::Answer); NoWish when it has said none now.
+// TakeSeat (take_seat, groups-2 GR19b) the person takes the seat the bot's assembly offered it (AssemblyMgr::TakeSeat):
+// GroupFull when no open slot takes it, Over when the request ended, NoOffer when it offered the person none.
 enum class Intent : uint8_t
 {
     Follow,
@@ -79,7 +81,8 @@ enum class Intent : uint8_t
     Cast,
     UseItem,
     WishHold,
-    WishGo
+    WishGo,
+    TakeSeat
 };
 
 enum class Result : uint8_t
@@ -119,7 +122,10 @@ enum class Refusal : uint8_t
     Busy,        // a seat holds the group (a dungeon or an elite party).
     LevelApart,  // a bot's level is too far from the person's.
     NoGain,      // a bot that knows the person would lose by it.
-    Stranger     // a bot that does not know the person would lose by it.
+    Stranger,    // a bot that does not know the person would lose by it.
+    // TakeSeat (groups-2 GR19b; full is GroupFull):
+    Over,    // the bot's call for its party ended.
+    NoOffer  // the bot offered the person no seat.
 };
 
 // Formation only: the wire shapes, mapped to playerbots formations (close -> near, spread -> far, line -> line).

@@ -44,6 +44,9 @@ public:
     // Groups-2 GR18, the world thread: a random bot answers a person's invitation (Kind::Answer), whispered to that
     // person wherever it stands
     void OnAnswer(Player* bot, Player* person);
+    // Groups-2 GR19b, the world thread: a bot's assembly asks a person to take a seat (Kind::Ask), whispered to it,
+    // yelled at the earshot step
+    void OnAsk(Player* bot, Player* person, bool yell);
     // Any thread: a real player is online (one atomic load)
     bool Online() const { return _online.load(std::memory_order_acquire) != 0; }
     // A copy of the starters offered to one real player, oldest first
@@ -54,7 +57,8 @@ private:
 
     // One starter of a row: who hears it, the decision, the book, the queue and the rows
     // `to`: the one listener of a whisper (else a party member, or the first that perceives the bot)
-    void Offer(Player* bot, StarterRules::Row const& row, StarterRules::Facts const& facts, Player* to = nullptr);
+    void Offer(Player* bot, StarterRules::Row const& row, StarterRules::Facts const& facts, Player* to = nullptr,
+               StarterRules::Scope toScope = StarterRules::Scope::Whisper);
 
     std::atomic<uint32> _online{0};
     mutable std::mutex _lock;

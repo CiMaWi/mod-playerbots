@@ -39,6 +39,7 @@
 #include "Playerbots.h"
 #include "QuestGroupConfig.h"
 #include "RandomPlayerbotMgr.h"
+#include "StarterMgr.h"
 #include "ThreadCheck.h"
 #include "TravelMgr.h"
 #include "World.h"
@@ -169,10 +170,14 @@ std::string SlotsText(Request const& request)
 // passes (WS20a2, WS.77: PurposeHolds, as the offer's Candidates): it leaves that group first (LeaveForOffer)
 char const* JoinRefusal(Player const* asker, Player* bot)
 {
-    if (!bot || !bot->IsInWorld() || bot->IsBeingTeleported() || !GET_PLAYERBOT_AI(bot))
+    bool const person = bot && IsPersonPlayer(bot);
+    if (!bot || !bot->IsInWorld() || bot->IsBeingTeleported() || (!person && !GET_PLAYERBOT_AI(bot)))
         return "not in the world";
     if (!bot->IsAlive())
         return "dead";
+    // Groups-2 GR19b: a person seated by its own yes (take_seat) joins only when it is in no group: it never leaves one
+    if (person && bot->GetGroup())
+        return "grouped meanwhile";
     std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot);
     bool const playing = purpose && !PurposeHolds(purpose->kind, purpose->state);
     if (bot->GetGroup() && (!playing || bot->GetGroup() == asker->GetGroup()))
@@ -521,15 +526,31 @@ bool AssemblyMgr::MakeOffers(Request& request, uint32 now, Tuning const& tuning)
     }
 
     uint32 made = 0;
+    std::vector<uint32> persons;
     std::vector<uint32>& offeredTo = _offeredBy[request.asker];
     for (Offer const& offer : offers)
     {
-        // A person's offer is the request's record only (Request::persons): no planner reads an inbox for a person
-        if (!RecordOffer(request, offer) || offer.person)
+        if (!RecordOffer(request, offer))
             continue;
+        // A person's offer is the request's record only (Request::persons): no planner reads an inbox for a person
+        if (offer.person)
+        {
+            persons.push_back(offer.guid);
+            continue;
+        }
         _inbox[offer.guid].push_back(note);
         offeredTo.push_back(offer.guid);
         ++made;
+    }
+    // Groups-2 GR19b: the asker asks each person (starter `ask`): a whisper, at the earshot step a yell; the request
+    // waits for a yes at its last step (PersonsAsked)
+    if (!persons.empty())
+    {
+        PersonsAsked(request, now, tuning);
+        Player* askerPlayer = ObjectAccessor::FindConnectedPlayer(PlayerGuid(request.asker));
+        for (uint32 const guid : persons)
+            StarterMgr::Instance().OnAsk(askerPlayer, ObjectAccessor::FindConnectedPlayer(PlayerGuid(guid)),
+                                         request.step == Step::Earshot);
     }
     OffersMade(request);
     if (made)
@@ -542,8 +563,11 @@ bool AssemblyMgr::MakeOffers(Request& request, uint32 now, Tuning const& tuning)
         pmo->finish();
 
     Emit(request, "step", static_cast<uint32>(request.step), made);
+    WorldLogFormat::Alternatives asked;
+    if (!persons.empty())
+        asked.Add({"persons", static_cast<float>(persons.size())});
     WorldLog::Decision(request.asker, WorldLogFormat::DecisionKind::Assemble, StepWord(request.step),
-                       KindWord(request.kind), static_cast<float>(made), {}, request.serial);
+                       KindWord(request.kind), static_cast<float>(made), asked, request.serial);
     LOG_DEBUG("playerbots", "Assembly: {} step {} offered to {} bots", NameOf(request.asker), StepWord(request.step),
               made);
     return true;
@@ -869,6 +893,49 @@ void AssemblyMgr::Join(uint32 askerGuid, std::vector<uint32> const& taken, uint3
         // The members' goal is now the way there; the look comes every GATHER_LOOK_SECONDS (LookAt schedules it)
         purposes.Move(askerGuid, State::Gathering);
     }
+}
+
+SeatTake AssemblyMgr::TakeSeat(Player* askerPlayer, Player* person)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("AssemblyMgr::TakeSeat");
+    if (!askerPlayer || !person)
+        return SeatTake::NoOffer;
+
+    uint32 const now = Now();
+    uint32 const askerGuid = askerPlayer->GetGUID().GetCounter();
+    uint32 const guid = person->GetGUID().GetCounter();
+    SeatTake result = SeatTake::NoOffer;
+    if (Request* request = _desk.Find(askerGuid))
+    {
+        Answer take;
+        take.guid = guid;
+        take.serial = request->serial;
+        take.take = true;
+        take.classId = person->getClass();
+        take.level = static_cast<uint8>(person->GetLevel());
+        // The roles its talents fill, as its offer read them (0: its class's)
+        if (std::shared_ptr<Planner::WhoSnapshot const> const who = Planner::Who())
+            for (Planner::WhoEntry const& entry : who->persons)
+                if (entry.guid == guid)
+                    take.roles = entry.roles;
+        result = AssemblyRules::TakeSeat(*request, take, now);
+        if (result == SeatTake::Seated)
+        {
+            // At once, by the person's own yes: no invitation round; a failed join loses it (never offered again)
+            Join(askerGuid, {guid}, now, TuningNow());
+            Group const* group = person->GetGroup();
+            if (!group || !group->IsMember(askerPlayer->GetGUID()))
+                result = SeatTake::NoOffer;
+            if (_desk.Find(askerGuid))
+                _desk.Schedule(askerGuid, now);
+        }
+    }
+
+    WorldLog::Decision(askerGuid, WorldLogFormat::DecisionKind::Assemble, "take_seat", SeatWord(result), 0.0f, {},
+                       guid);
+    LOG_INFO("playerbots", "Assembly: {} takes the seat {} offered: {}", person->GetName(), askerPlayer->GetName(),
+             SeatWord(result));
+    return result;
 }
 
 void AssemblyMgr::PushCannotCome(uint32 asker, uint32 guid)
