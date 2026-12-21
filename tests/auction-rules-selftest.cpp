@@ -1326,7 +1326,7 @@ void CheckWhiteGear()
     entry.record = {20.0, 24.0};
     for (Kind const& kind : kinds)
     {
-        bool const white = IsWhiteGear(kind.itemClass, kind.quality, kind.inventoryType);
+        bool const white = NeverListed(kind.itemClass, kind.quality, kind.inventoryType, 47, 0, false);
         Market::View view;
         view.snapshot = snapshot;
         view.fees = FACTION_FEES;
@@ -1342,6 +1342,21 @@ void CheckWhiteGear()
               !MayBeStock(ITEM_CLASS_WEAPON, 1, 17, 0, 0, true),
           "white gear: control: a poor item, one no vendor pays for and the table does not value and one bound on "
           "pickup are no stock as before; white gear the table values neither");
+    // EC26: the view's vendorOnly is NeverListed, MayBeStock's negation: a bound-on-pickup or a poor product that a
+    // vendor pays for is never listed either, so its craft earns no first lot; the control lists the same product
+    // tradeable, common and not white gear
+    Check(NeverListed(ITEM_CLASS_TRADE_GOODS, 2, 0, 47, BONDING_ON_PICKUP, false) &&
+              NeverListed(ITEM_CLASS_TRADE_GOODS, 0, 0, 47, 0, false) &&
+              NeverListed(ITEM_CLASS_TRADE_GOODS, 2, 0, 0, 0, false) &&
+              !NeverListed(ITEM_CLASS_TRADE_GOODS, 2, 0, 47, 0, false) &&
+              !NeverListed(ITEM_CLASS_TRADE_GOODS, 2, 0, 0, 0, true),
+          "never listed: a bound-on-pickup and a poor product with a sell price are never listed; a tradeable one, "
+          "and one only the table values, is");
+    // EC27: a sell trip counts only what a vendor pays for; a vellum (sell price 0, usage vendor or auction) counts
+    // nothing, a grey item with a price does, and one such unit alone is no trip (the threshold stays above 1)
+    Check(!VendorBuys(true, 0) && VendorBuys(true, 3) && !VendorBuys(false, 3) && !SellTripWorthIt(1) &&
+              SellTripWorthIt(2),
+          "sell trip: a vellum (price 0) counts nothing, a priced item the usage sells counts, one unit is no trip");
 }
 
 bool Equal(AskResult const& a, AskResult const& b)
