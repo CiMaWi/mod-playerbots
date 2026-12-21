@@ -399,7 +399,8 @@ std::vector<Goals::DungeonCandidate> DungeonsOf(Player* bot, TestConstraints::Se
         candidate.facts = DungeonCatalog::ToWish(entry, team, tierOpen, std::numeric_limits<float>::quiet_NaN());
         candidate.place = {meeting.mapId, meeting.x, meeting.y, meeting.z};
         candidate.firstVisit = !DungeonVisits::Finished(guid, entry.row.id);
-        candidate.blocked = atCap || inbox->DungeonBlocked(guid, entry.row.id, now);
+        candidate.blocked = inbox->DungeonBlocked(guid, entry.row.id, now);
+        candidate.capped = atCap;
         candidates.push_back(std::move(candidate));
     }
     return candidates;

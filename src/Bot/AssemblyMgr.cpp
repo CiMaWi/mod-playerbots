@@ -61,7 +61,7 @@ constexpr int64 REFUSED_RECENTLY_FAILED = 2;
 constexpr int64 REFUSED_NOT_RANDOM = 3;
 constexpr int64 REFUSED_GROUPED = 4;
 constexpr int64 REFUSED_PURPOSE = 5;
-// Dungeons WD5e-ii: the live dungeon purposes are at Playerbots.Assembly.DungeonParties
+// Dungeons WD5e-ii, WE4: the dungeon parties at Ready or later are at the limit (DungeonWish::PartyLimit)
 constexpr int64 REFUSED_CAP = 6;
 
 // A refusal's word in the asker's decision:dungeon row (the `Assembly refused` row's code)
@@ -117,7 +117,7 @@ uint32 LiveDungeonPurposes()
 {
     uint32 live = 0;
     for (GroupPurposeRules::Purpose const* purpose : GroupPurposeMgr::Instance().All())
-        if (purpose->kind == Kind::Dungeon)
+        if (GroupPurposeRules::CountsForCap(purpose->kind, purpose->state))
             ++live;
     return live;
 }
@@ -717,10 +717,10 @@ std::string AssemblyMgr::Ask(Player* asker, QueuedWant const& want)
     int64 code = 0;
     bool const dungeon = want.order.kind == Kind::Dungeon;
     // The map thread's view drops the option at the cap already; a want in flight can pass it
-    if (dungeon && LiveDungeonPurposes() >= sPlayerbotAIConfig.Assembly.DungeonParties)
+    if (dungeon && DungeonWish::AtLimit(LiveDungeonPurposes(), GroupPurposeMgr::Instance().DungeonPartyLimit()))
     {
         code = REFUSED_CAP;
-        refused = "the live dungeon parties are at the cap";
+        refused = "the running dungeon parties are at the cap";
         EventLog::Emit(asker, EventLog::EventType::Assembly, "refused", RowId(want.order.kind, 0), code);
         LOG_INFO("playerbots", "Assembly: {} refused, {}", asker->GetName(), refused);
     }

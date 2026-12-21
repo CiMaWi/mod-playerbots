@@ -377,6 +377,18 @@ inline std::vector<Check> DungeonChecks()
     Add(checks, "dungeon: no option when blocked, the tier closed, unoffered, no way, or the bot outside the band",
         refusals.empty(), refusals);
 
+    // WE4: a candidate the party cap holds back drops as `cap` (a real option only); uncapped it builds; a capped one
+    // that would be no option anyway (memory) drops nothing
+    DungeonCandidate capped = candidate;
+    capped.capped = true;
+    DungeonCandidate cappedBlocked = capped;
+    cappedBlocked.blocked = true;
+    Ranked const cappedRanked = Rank(bot, DungeonSituation({capped}));
+    Ranked const cappedBlockedRanked = Rank(bot, DungeonSituation({cappedBlocked}));
+    Add(checks, "dungeon WE4: a capped candidate drops as cap, builds none; uncapped it builds; blocked drops none",
+        !Has(cappedRanked, GoalKind::Dungeon) && droppedFor(cappedRanked, CAP_REASON) && dungeon &&
+            !droppedFor(alone, CAP_REASON) && !droppedFor(cappedBlockedRanked, CAP_REASON),
+        Summary(cappedRanked));
     // The bot's own state: sick (the sick gate), a live purpose (Add's), grouped or dead (none built)
     Snapshot sick = bot;
     sick.sickMs = 60000;

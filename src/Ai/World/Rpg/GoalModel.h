@@ -102,6 +102,7 @@ constexpr std::uint32_t BAG_BUDGET_PERCENT = 50;
 constexpr float DEATH_MINUTES = 5.0f;  // a corpse run
 constexpr float REST_MINUTES = 0.5f;
 constexpr float MINUTE_MS = 60000.0f;
+constexpr char const* CAP_REASON = "cap";    // a dungeon option the party cap held back (dungeons WE4)
 constexpr char const* SICK_REASON = "sick";  // a sick bot rests; the sick gate drops what it may not take (NR3)
 // NR3 (NR.4, NQ.6): a sick bot with no errand in reach, one wanted and its hearthstone ready:
 // it uses the stone, then runs its errand at the inn (the errand option's place is the bind)
@@ -757,7 +758,8 @@ struct DungeonCandidate
     DungeonWish::Dungeon facts;
     Place place;             // the meeting place (DungeonCatalog::MeetingOf, WD.26)
     bool firstVisit{false};  // no run of it finished yet (DungeonVisits)
-    bool blocked{false};     // assembly's memory of a failed request, or the party cap (dungeons WD5e-ii)
+    bool blocked{false};     // assembly's memory of a failed request (dungeons WD5e-ii)
+    bool capped{false};      // the running parties are at the limit (dungeons WE4): the option drops as `cap`
     // The dungeon quests the bot holds or can take there (DungeonWish::QuestsOn), pointing into the job's quest index
     std::vector<DungeonWish::DungeonQuest> quests;
 };
@@ -1940,6 +1942,13 @@ private:
                 continue;
             Option option;
             option.kind = GoalKind::Dungeon;
+            if (candidate.capped)
+            {
+                // WE4: a wish the party cap held back, counted as a drop (only a real option: no count of candidates)
+                option.target = candidate.id;
+                Drop(option, CAP_REASON);
+                continue;
+            }
             option.target = candidate.id;
             option.place = candidate.place;
             option.minutes = wish->minutes;

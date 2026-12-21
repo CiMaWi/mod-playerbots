@@ -94,6 +94,11 @@ inline std::string_view WordOf(std::array<std::string_view, N> const& words, uin
     return value < N ? words[value] : std::string_view("?");
 }
 
+// Dungeons WE4: the party cap counts a Dungeon purpose from Ready on (handed over: gathered, on its way, inside); an
+// ask (Assembling, Gathering) costs assembly a few offers within its own deadline and is never counted. The count is
+// checked at the ask only: a party that fills past the limit stays
+inline bool CountsForCap(Kind kind, State state) { return kind == Kind::Dungeon && state == State::Ready; }
+
 inline std::string_view KindWord(Kind kind) { return WordOf(KIND_WORDS, static_cast<uint8_t>(kind)); }
 inline std::string_view StateWord(State state) { return WordOf(STATE_WORDS, static_cast<uint8_t>(state)); }
 inline std::string_view EndWord(EndReason reason) { return WordOf(END_WORDS, static_cast<uint8_t>(reason)); }
