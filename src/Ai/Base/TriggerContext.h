@@ -89,6 +89,7 @@ public:
             creators[ItemUse::FightTriggerName(need)] = [need](PlayerbotAI* botAI)
             { return new ItemFightTrigger(botAI, need); };
         creators["item flight"] = [](PlayerbotAI* botAI) { return new ItemFlightTrigger(botAI); };
+        creators["item object"] = [](PlayerbotAI* botAI) { return new GroupObjectTrigger(botAI); };
         creators["fear sleep sap"] = &TriggerContext::fear_sleep_sap;
         creators["poison disease bleed"] = &TriggerContext::poison_disease_bleed;
 

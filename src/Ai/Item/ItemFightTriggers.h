@@ -59,4 +59,15 @@ public:
     bool IsActive() override;
 };
 
+// WI21c: a grouped member out of a fight with a group object (ItemUse::GroupObjectKindOf: a feast, a soulwell, a
+// refreshment table, a ritual) within GROUP_OBJECT_WALK_YARDS. Gate O(1): the group, the fight and life first; then the
+// cached "nearest game objects" (made at most once a second), every 2 s. The gain test is the action's
+class GroupObjectTrigger : public Trigger
+{
+public:
+    GroupObjectTrigger(PlayerbotAI* botAI) : Trigger(botAI, "item object", 2) {}
+
+    bool IsActive() override;
+};
+
 #endif

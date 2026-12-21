@@ -53,6 +53,10 @@ Request OnItem(Item* item, Item* target, Caller caller);
 Request OnTradeSlot(Item* item, Caller caller);
 Request AtSpot(Item* item, Position const& spot, Caller caller);
 Request OnObject(Item* item, GameObject* target, Caller caller);
+// WI21c: a click on a group object another member placed (a feast, a soulwell, a refreshment table, a ritual):
+// CMSG_GAMEOBJ_USE to the game's handler, one row (<caller>:used with the object's entry and its spell, or
+// <caller>:refused:range when it is gone or out of reach). Under the test's nouse no click and no row. Map thread
+UseResult UseObject(Player* bot, GameObject* object, Caller caller);
 // The piece worn in the equipment slot (a trinket, boots, gloves with a tinker); the record's shape decides the target
 Request Worn(Player* bot, std::uint8_t slot, Caller caller);
 

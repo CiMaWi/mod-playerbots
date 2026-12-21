@@ -20,6 +20,8 @@ namespace
 // spell" ACTION_HIGH) and the rotation, below the class's own interrupts (ACTION_INTERRUPT and up): at
 // ACTION_NORMAL + 3 a warrior chasing a runner and a caster between its casts never reached it (lab12 r2)
 constexpr float FLIGHT_RELEVANCE = ACTION_EMERGENCY + 2;
+// WI21c: a click on a group object, above the idle out-of-fight actions
+constexpr float OBJECT_RELEVANCE = ACTION_NORMAL + 2;
 
 float RelevanceOf(ItemUse::Need need)
 {
@@ -50,4 +52,6 @@ void ItemFightStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
         triggers.push_back(
             new TriggerNode(ItemUse::FightTriggerName(need), {NextAction("use item fight", RelevanceOf(need))}));
     triggers.push_back(new TriggerNode("item flight", {NextAction("use item fight", FLIGHT_RELEVANCE)}));
+    // WI21c: out of a fight (the trigger's gate), a group object another member placed; in both engines like the rest
+    triggers.push_back(new TriggerNode("item object", {NextAction("use group object", OBJECT_RELEVANCE)}));
 }

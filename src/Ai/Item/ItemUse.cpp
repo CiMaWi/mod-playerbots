@@ -1017,6 +1017,34 @@ Request OnObject(Item* item, GameObject* target, Caller caller)
     return request;
 }
 
+UseResult UseObject(Player* bot, GameObject* object, Caller caller)
+{
+    UseResult end;
+    if (!bot || !object || !Allowed(bot, caller))
+        return end;
+    GameObjectTemplate const* info = object->GetGOInfo();
+    std::uint32_t const entry = object->GetEntry();
+    if (info && info->type == GAMEOBJECT_TYPE_SPELLCASTER)
+        end.spellId = info->spellcaster.spellId;
+    else if (info && info->type == GAMEOBJECT_TYPE_SUMMONING_RITUAL)
+        end.spellId = info->summoningRitual.spellId;
+    if (!object->isSpawned() || !object->IsWithinDistInMap(bot, INTERACTION_DISTANCE))
+    {
+        end.cause = Cause::Range;
+        WriteRow(bot, caller, RefusalWord(end.cause, 0), entry, end.spellId, 0);
+        return end;
+    }
+    // A mounted player clicks on foot (the battleground flag's pattern)
+    if (bot->IsMounted())
+        bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
+    WorldPacket data(CMSG_GAMEOBJ_USE, 8);
+    data << object->GetGUID();
+    bot->GetSession()->HandleGameObjectUseOpcode(data);
+    end.outcome = Outcome::Used;
+    WriteRow(bot, caller, "used", entry, end.spellId, 0);
+    return end;
+}
+
 Request Worn(Player* bot, std::uint8_t slot, Caller caller)
 {
     Item* piece = bot && slot < EQUIPMENT_SLOT_END ? bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot) : nullptr;

@@ -9,6 +9,7 @@
 #include "AiObjectContext.h"
 #include "Awareness.h"
 #include "FleeRules.h"
+#include "GameObject.h"
 #include "Group.h"
 #include "ItemUsable.h"
 #include "Player.h"
@@ -58,4 +59,17 @@ bool ItemFlightTrigger::IsActive()
         return false;
     ItemUse::Offer const& offer = ItemUse::FightOffer(botAI);
     return offer.any && (offer.need == ItemUse::Need::Speed || offer.need == ItemUse::Need::Protect);
+}
+
+bool GroupObjectTrigger::IsActive()
+{
+    if (!bot->GetGroup() || bot->IsInCombat() || !bot->IsAlive() || bot->IsInFlight())
+        return false;
+    GuidVector const objects = *context->GetValue<GuidVector>("nearest game objects");
+    for (ObjectGuid const guid : objects)
+        if (GameObject* object = botAI->GetGameObject(guid))
+            if (ItemUse::GroupObjectKindOf(object->GetEntry()) != ItemUse::GroupObjectKind::Count &&
+                bot->GetExactDist(object) <= ItemUse::GROUP_OBJECT_WALK_YARDS)
+                return true;
+    return false;
 }

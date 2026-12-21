@@ -786,6 +786,65 @@ void GroupBuffCases()
 }
 }  // namespace
 
+// WI21c: the gain test at a group object, over every combination of its facts
+void ObjectCases()
+{
+    Check(GroupObjectKindOf(192625) == GroupObjectKind::Feast &&
+              GroupObjectKindOf(181621) == GroupObjectKind::Soulwell &&
+              GroupObjectKindOf(186812) == GroupObjectKind::Table &&
+              GroupObjectKindOf(186811) == GroupObjectKind::Ritual && GroupObjectKindOf(1) == GroupObjectKind::Count,
+          "the group objects by entry");
+    int wrong = 0;
+    std::size_t clicks = 0;
+    std::size_t combos = 0;
+    for (std::size_t k = 0; k < static_cast<std::size_t>(GroupObjectKind::Count); ++k)
+        for (std::uint32_t bits = 0; bits < (1u << 9); ++bits)
+            for (std::uint32_t users = 0; users <= 3; ++users)
+            {
+                ObjectFacts f;
+                f.kind = static_cast<GroupObjectKind>(k);
+                f.inFight = bits & 1;
+                f.busy = bits & 2;
+                f.clicked = bits & 4;
+                f.grouped = bits & 8;
+                f.fed = bits & 16;
+                f.holdsStone = bits & 32;
+                f.provisioned = bits & 64;
+                f.owner = bits & 128;
+                f.ownerChannels = bits & 256;
+                f.users = users;
+                f.needed = 3;
+                bool const ritual = f.kind == GroupObjectKind::Ritual;
+                bool gains = !f.inFight && !f.busy && !f.clicked && f.grouped;
+                if (f.kind == GroupObjectKind::Feast)
+                    gains = gains && !f.fed;
+                if (f.kind == GroupObjectKind::Soulwell)
+                    gains = gains && !f.holdsStone;
+                if (f.kind == GroupObjectKind::Table)
+                    gains = gains && !f.provisioned;
+                if (ritual)
+                    gains = gains && !f.owner && f.ownerChannels && f.users < f.needed;
+                ObjectChoice const choice = ObjectChoiceOf(f);
+                ++combos;
+                if ((choice == ObjectChoice::Click) != gains)
+                    ++wrong;
+                // the owner never clicks its ritual and says so; a fight writes no row
+                if (ritual && f.owner && !f.inFight && choice != ObjectChoice::Owner)
+                    ++wrong;
+                if (f.inFight && ObjectChoiceNoted(choice))
+                    ++wrong;
+                // a reason row only for what the member itself lacks no gain from, never once it clicked
+                if (f.clicked && !(ritual && f.owner) && ObjectChoiceNoted(choice))
+                    ++wrong;
+                clicks += choice == ObjectChoice::Click;
+            }
+    std::cout << "objects: " << combos << " fact sets, " << clicks << " clicks, " << wrong << " wrong\n";
+    Check(wrong == 0 && clicks > 0, "the gain test at a group object clicks exactly when the member gains");
+    Check(ObjectChoiceWord(ObjectChoice::Fed) == "skip:fed" && ObjectChoiceWord(ObjectChoice::Owner) == "skip:owner" &&
+              GroupObjectWord(GroupObjectKind::Ritual) == "ritual",
+          "the object words");
+}
+
 int main(int argc, char** argv)
 {
     std::string const root = argc > 1 ? argv[1] : ".";
@@ -850,6 +909,7 @@ int main(int argc, char** argv)
     Check(partyRecords >= 6, "the dump holds the party records");
 
     Samples();
+    ObjectCases();
 
     std::cout << "search seed " << seed << "\n";
     std::mt19937_64 rng(seed);

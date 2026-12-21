@@ -553,6 +553,7 @@ enum class GroupObjectKind : std::uint8_t
     Feast,
     Soulwell,
     Table,
+    Ritual,  // WI21c: a summoning ritual (a refreshment portal, a soul portal): its owner channels, others click
     Count
 };
 
@@ -581,6 +582,125 @@ inline bool AtMostOne(std::span<GroupObject const> objects, float reach = GROUP_
         if (ObjectInRange(objects[i].kind, objects.subspan(i + 1), objects[i].x, objects[i].y, objects[i].z, reach))
             return false;
     return true;
+}
+
+// WI21c, WI.19: an object another member placed is clicked by each member who gains, as an object use (no item, no
+// offer). The kinds by the objects' entries (gameobject_template: type 22 spellcasters with the party-only flag, type
+// 18 summoning rituals); WI21d's placing reads the same gain test
+constexpr std::array<std::uint32_t, 5> FEAST_OBJECTS = {192625, 192675, 193055, 193056, 195303};
+constexpr std::array<std::uint32_t, 6> SOULWELL_OBJECTS = {181621, 183510, 183511, 193169, 193170, 193171};
+constexpr std::array<std::uint32_t, 2> TABLE_OBJECTS = {186812, 193061};
+constexpr std::array<std::uint32_t, 4> RITUAL_OBJECTS = {186811, 193062, 181622, 193168};
+// The soulwell's stone spells (core go_soulwell: the owner's talent picks one); a member holding what any of them
+// creates holds a stone
+constexpr std::array<std::uint32_t, 6> SOULWELL_STONE_SPELLS = {34130, 34149, 34150, 58890, 58896, 58898};
+// A member walks to an object this near (out of it the object is another place's)
+constexpr float GROUP_OBJECT_WALK_YARDS = 20.0f;
+
+// GroupObjectKind::Count: not a group object
+constexpr GroupObjectKind GroupObjectKindOf(std::uint32_t entry)
+{
+    auto const in = [entry](auto const& list)
+    {
+        for (std::uint32_t const e : list)
+            if (e == entry)
+                return true;
+        return false;
+    };
+    if (in(FEAST_OBJECTS))
+        return GroupObjectKind::Feast;
+    if (in(SOULWELL_OBJECTS))
+        return GroupObjectKind::Soulwell;
+    if (in(TABLE_OBJECTS))
+        return GroupObjectKind::Table;
+    if (in(RITUAL_OBJECTS))
+        return GroupObjectKind::Ritual;
+    return GroupObjectKind::Count;
+}
+
+constexpr std::array<std::string_view, static_cast<std::size_t>(GroupObjectKind::Count)> GROUP_OBJECT_WORDS = {
+    "feast", "soulwell", "table", "ritual"};
+
+constexpr std::string_view GroupObjectWord(GroupObjectKind kind)
+{
+    std::size_t const index = static_cast<std::size_t>(kind);
+    return index < GROUP_OBJECT_WORDS.size() ? GROUP_OBJECT_WORDS[index] : std::string_view("none");
+}
+
+// What a member does at a group object. Click: it gains; Fed, Holds, Full, Owner: it does not gain (a row, once per
+// object); Fight, Busy, Done: not now or not any more (no row: the fight ends, the cast ends, the object was clicked)
+enum class ObjectChoice : std::uint8_t
+{
+    Click,
+    Fight,
+    Busy,
+    Done,
+    Fed,
+    Holds,
+    Full,
+    Owner,
+    Count
+};
+
+constexpr std::array<std::string_view, static_cast<std::size_t>(ObjectChoice::Count)> OBJECT_CHOICE_WORDS = {
+    "click", "skip:fight", "skip:busy", "skip:done", "skip:fed", "skip:holds", "skip:full", "skip:owner"};
+
+constexpr std::string_view ObjectChoiceWord(ObjectChoice choice)
+{
+    std::size_t const index = static_cast<std::size_t>(choice);
+    return index < OBJECT_CHOICE_WORDS.size() ? OBJECT_CHOICE_WORDS[index] : std::string_view("skip:none");
+}
+
+// The rows a choice writes: the member's own no-gain reasons
+constexpr bool ObjectChoiceNoted(ObjectChoice choice) { return choice >= ObjectChoice::Fed; }
+
+struct ObjectFacts
+{
+    GroupObjectKind kind{GroupObjectKind::Count};
+    bool inFight{false};
+    bool busy{false};         // casting or channelling
+    bool clicked{false};      // this member clicked the object before (one click per object and member)
+    bool grouped{true};       // the object takes this member's click: no owner, the owner, or the owner's party/raid
+    bool fed{false};          // under a well-fed buff (the feast's gain)
+    bool holdsStone{false};   // a soulwell's stone in the bags
+    bool provisioned{false};  // food and water held at the grouped amount's half (upkeep's Provisions::Provisioned)
+    bool owner{false};        // the ritual's summoner (it channels; the core takes no click of its own)
+    bool ownerChannels{false};
+    std::uint32_t users{0};   // the ritual's participants so far, the owner too
+    std::uint32_t needed{0};  // the ritual's participants needed (Data0)
+};
+
+// The gain test (pure; the action asks it at most once a second per member near an object)
+constexpr ObjectChoice ObjectChoiceOf(ObjectFacts const& f)
+{
+    if (f.kind == GroupObjectKind::Count || f.inFight)
+        return ObjectChoice::Fight;
+    if (f.kind == GroupObjectKind::Ritual && f.owner)
+        return ObjectChoice::Owner;
+    if (f.clicked || !f.grouped)
+        return ObjectChoice::Done;
+    switch (f.kind)
+    {
+        case GroupObjectKind::Feast:
+            if (f.fed)
+                return ObjectChoice::Fed;
+            break;
+        case GroupObjectKind::Soulwell:
+            if (f.holdsStone)
+                return ObjectChoice::Holds;
+            break;
+        case GroupObjectKind::Table:
+            if (f.provisioned)
+                return ObjectChoice::Full;
+            break;
+        case GroupObjectKind::Ritual:
+            if (!f.ownerChannels || f.users >= f.needed)
+                return ObjectChoice::Done;
+            break;
+        default:
+            break;
+    }
+    return f.busy ? ObjectChoice::Busy : ObjectChoice::Click;
 }
 
 // The needs the situation has, as bits (NeedBit); danger is Danger(situation)
