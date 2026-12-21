@@ -2115,7 +2115,7 @@ void TacticInterruptStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     switch (bot->getClass())
     {
         case CLASS_MAGE:
-            // the mage tables hold counterspell on enemy healer only
+            // the mage tables hold counterspell on the bot's own target and on an enemy healer (KC.46)
             if (knows("counterspell"))
                 add("tactic interrupt counterspell", "counterspell", ACTION_INTERRUPT + 1);
             break;
