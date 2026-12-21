@@ -103,7 +103,8 @@ bool WorldTravel::SickGoalRuns(PlayerbotAI* botAI)
 {
     NewRpgStatus const status = botAI->rpgInfo.GetStatus();
     auto const* trip = status == RPG_TRAVEL ? botAI->GetTravel().Trip() : nullptr;
-    return Upkeep::SickGoal(status, trip && trip->bindInn, status == RPG_DO_QUEST && Planner::SafeRouteRuns(botAI));
+    return Upkeep::SickGoal(status, trip && trip->bindInn, status == RPG_DO_QUEST && Planner::SafeRouteRuns(botAI),
+                            (status == RPG_DO_GATHER || status == RPG_DO_FISH) && Planner::SafeGatherRuns(botAI));
 }
 
 void WorldTravel::LogLevelRose(Player* bot, char const* need, NeedLevel level)

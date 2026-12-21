@@ -4225,6 +4225,15 @@ bool SafeRouteRuns(PlayerbotAI* botAI)
            !GoalApply::IsFarRoute(goals->slot.Query());
 }
 
+bool SafeGatherRuns(PlayerbotAI* botAI)
+{
+    GoalApply::BotGoals const* const goals = botAI->planner.goals.get();
+    if (!goals || !goals->plan || !goals->plan->ranked.sickGoal)
+        return false;
+    Goals::GoalKind const kind = goals->slot.Query().kind;
+    return kind == Goals::GoalKind::Gather || kind == Goals::GoalKind::Fish;
+}
+
 QuestFailRows::Sums& QuestStallsOf(PlayerbotAI* botAI, Player* bot) { return GoalsOf(botAI, bot).questStalls; }
 
 void ResetPlanner(PlayerbotAI* botAI, StatusEnd::ResetList const& list)

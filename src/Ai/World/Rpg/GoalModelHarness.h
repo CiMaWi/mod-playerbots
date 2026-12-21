@@ -2845,6 +2845,106 @@ inline void SickSafeAreas(std::vector<Check>& checks)
 // WN4: no option names the no-hub or no-camp marker (WN3's side fact: rows quest:4294967295). Searched over the
 // bot's level and money, the route (none, a near route, a far one beside it) and a grind spot: every option of every
 // ranking and every row word
+// Economy EC11 (NR.4): a sick bot recover handed over uses its time on a lap or a fishing trip that starts no fight in
+// its safe area (GatherNode::safe, SickSafeLap), instead of resting; every other lap stays dropped (sick)
+inline void SickGatherFish(std::vector<Check>& checks)
+{
+    Snapshot sick = Bot(30, FLUSH);
+    sick.sickMs = 60000;
+    sick.sickErrandOpen = true;
+    sick.hasHearthstone = false;
+    sick.skills = {{HERBALISM, 60, 75}, {FISHING_SKILL, 100, 150}};
+    Snapshot healthy = sick;
+    healthy.sickMs = 0;
+    healthy.sickErrandOpen = false;
+    GatherNode lap;
+    lap.id = 11;
+    lap.skill = HERBALISM;
+    lap.required = 50;
+    lap.gatherMinutes = 10.0f;
+    lap.copperWorth = 400.0f;
+    lap.skillPoints = 2.0f;
+    lap.stops = {11, 12, 13};
+    GatherNode water;
+    water.id = 40;
+    water.skill = FISHING_SKILL;
+    water.walkMinutes = 1.0f;
+    water.gatherMinutes = 10.0f;
+    water.copperWorth = 300.0f;
+    water.skillPoints = 2.0f;
+    // the level-30 bot's grey level is 22: creatures of 20 attack it not, 25 do
+    SickStop const quiet{true, 20.0f, 0.0f};
+    auto const marked = [](GatherNode node, std::vector<SickStop> const& stops)
+    {
+        node.safe = SickSafeLap(node, stops, 30);
+        return node;
+    };
+    auto const ranked =
+        [](Snapshot const& bot, std::vector<GatherNode> const& nodes, std::vector<GatherNode> const& waters)
+    {
+        Situation situation = Base(30);
+        situation.nodes = nodes;
+        situation.waters = waters;
+        return Rank(bot, situation);
+    };
+    auto const droppedSick = [](Ranked const& from, GoalKind kind)
+    {
+        return std::any_of(from.dropped.begin(), from.dropped.end(), [kind](Dropped const& dropped)
+                           { return dropped.kind == kind && dropped.reason == SICK_REASON; });
+    };
+    auto const goes = [](Ranked const& from, GoalKind kind)
+    {
+        Option const* top = Top(from);
+        return top && top->kind == kind && !top->forced && from.sickGoal && Has(from, GoalKind::SickWait);
+    };
+
+    GatherNode safeWater = water;
+    safeWater.safe = true;
+    Ranked const fishes = ranked(sick, {}, {safeWater});
+    Ranked const rests = ranked(sick, {}, {water});
+    Add(checks,
+        "sick EC11: a handed-over sick bot fishes at a spot in its safe area, the rest is the fallback; a spot outside "
+        "it is dropped (sick) and the bot rests (mutant: AddWaters sets no sick facts)",
+        goes(fishes, GoalKind::Fish) && droppedSick(rests, GoalKind::Fish) && Top(rests) &&
+            Top(rests)->kind == GoalKind::SickWait && Top(rests)->forced,
+        Summary(fishes) + " / " + Summary(rests));
+
+    GatherNode const safeLap = marked(lap, {quiet, quiet, quiet});
+    GatherNode const oneOutside = marked(lap, {quiet, {false, 20.0f, 0.0f}, quiet});
+    GatherNode const notGrey = marked(lap, {quiet, {true, 25.0f, 0.0f}, quiet});
+    GatherNode const elite = marked(lap, {quiet, {true, 20.0f, 0.2f}, quiet});
+    GatherNode kills = lap;
+    kills.stops = {11, Gather::StopKey(true, 12), 13};
+    GatherNode const killLap = marked(kills, {quiet, quiet, quiet});
+    GatherNode forcedKills = kills;
+    forcedKills.safe = true;  // a fill's mistake: the model still never lets a fighting lap pass
+    Ranked const gathers = ranked(sick, {safeLap}, {});
+    Add(checks,
+        "sick EC11: a lap whose stops all lie in the safe area among grey creatures is safe and taken while sick "
+        "(mutant: AddNodes sets no sick facts)",
+        safeLap.safe && goes(gathers, GoalKind::Gather), Summary(gathers));
+    bool allDropped = true;
+    std::string text;
+    for (GatherNode const& node : {oneOutside, notGrey, elite, killLap, forcedKills})
+    {
+        Ranked const from = ranked(sick, {node}, {});
+        allDropped = allDropped && droppedSick(from, GoalKind::Gather) && !Has(from, GoalKind::Gather) && Top(from) &&
+                     Top(from)->kind == GoalKind::SickWait;
+        text += (text.empty() ? "" : " / ") + Summary(from);
+    }
+    Add(checks,
+        "sick EC11: a lap with one stop outside the safe area, one among creatures not grey, one with an elite near, "
+        "one with a kill (even marked safe) is dropped (sick) and the bot rests",
+        !oneOutside.safe && !notGrey.safe && !elite.safe && !killLap.safe && allDropped, text);
+
+    // Control: a healthy bot's options do not read the sick facts
+    Ranked const plain = ranked(healthy, {lap}, {water});
+    Ranked const flagged = ranked(healthy, {safeLap}, {safeWater});
+    Add(checks, "sick EC11: a healthy bot's laps and fishing are unchanged by the safe marks",
+        SameList(plain, flagged) && Has(plain, GoalKind::Gather) && Has(plain, GoalKind::Fish) && !plain.sickGoal,
+        Summary(plain) + " / " + Summary(flagged));
+}
+
 inline void Targets(std::vector<Check>& checks)
 {
     std::size_t states = 0;
@@ -4939,6 +5039,7 @@ inline std::vector<Check> SyntheticChecks()
     RepairDuringQuest(checks);
     RepairFirst(checks);
     SickSafeAreas(checks);
+    SickGatherFish(checks);
     OwnStops(checks);
     Targets(checks);
     Routes(checks);
