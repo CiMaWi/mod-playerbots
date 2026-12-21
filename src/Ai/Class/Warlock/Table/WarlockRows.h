@@ -49,9 +49,9 @@ inline constexpr auto TapRow = spec::Rows(spec::Recover("life tap", ManaTier::Me
 // Affliction: Dark Pact after the tap, the pet's mana when the tap may not (KC.33)
 inline constexpr auto DarkPactRow = spec::Rows(spec::Recover("dark pact", ManaTier::Medium));
 
-// Rotation: a soul shard made when none is held, shards destroyed when too many are
-inline constexpr auto ShardRows = spec::Rows(spec::Recover("create soul shard").Instead("no soul shard"),
-                                             spec::Recover("destroy soul shard").Instead("too many soul shards"));
+// Rotation: a soul shard made when a cast was refused for lack of one (the handout, for a bot granted the Reagent
+// upkeep); the bags are the non-combat upkeep's (KC.35)
+inline constexpr auto ShardRows = spec::Rows(spec::Recover("create soul shard", spec::Resource::Reagent));
 
 // The hold: Banish, then Fear on the hold's target
 inline constexpr auto CcRows = spec::Rows(spec::Control("banish on cc"), spec::Control("fear on cc"));

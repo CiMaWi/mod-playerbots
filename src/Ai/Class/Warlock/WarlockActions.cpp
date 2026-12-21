@@ -24,23 +24,17 @@
 #include "Timer.h"
 #include "Unit.h"
 #include "Upkeep.h"
+#include "WarlockShards.h"
 #include "WarlockTap.h"
-
-const int ITEM_SOUL_SHARD = 6265;
-
-// The shards below which a Destruction or Demonology warlock drains for one
-static constexpr uint32 DRAIN_SOUL_SHARD_CAP = 6;
 
 // Affliction drains as its execute while under 26 shards. The other specs drain only for a shard (upkeep WU7b): a
 // warlock not granted the handed-out shard gets its shards from Drain Soul alone, up to a few for its pet, stones
 // and Shadowburn or Soul Fire; a granted one keeps today's rotation
 bool CastDrainSoulAction::isUseful()
 {
-    uint32 const shards = AI_VALUE2(uint32, "item count", "soul shard");
-    if (botAI->HasStrategy("affli", BOT_STATE_COMBAT))
-        return shards < 26;
-
-    return shards < DRAIN_SOUL_SHARD_CAP && !Upkeep::Granted(bot, UpkeepKind::Reagent);
+    return WarlockShards::DrainSoulAllows(botAI->HasStrategy("affli", BOT_STATE_COMBAT),
+                                          AI_VALUE2(uint32, "item count", "soul shard"),
+                                          Upkeep::Granted(bot, UpkeepKind::Reagent));
 }
 
 // Life Tap costs health: allowed while health stands above the medium line (KC.33)
@@ -150,19 +144,19 @@ bool CreateSoulShardAction::Execute(Event /*event*/)
 
     ItemPosCountVec dest;
     uint32 count = 1;
-    if (bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, ITEM_SOUL_SHARD, count) == EQUIP_ERR_OK)
+    if (bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, WarlockShards::ITEM, count) == EQUIP_ERR_OK)
     {
-        bot->StoreNewItem(dest, ITEM_SOUL_SHARD, true, Item::GenerateItemRandomPropertyId(ITEM_SOUL_SHARD));
+        bot->StoreNewItem(dest, WarlockShards::ITEM, true, Item::GenerateItemRandomPropertyId(WarlockShards::ITEM));
         SQLTransaction<CharacterDatabaseConnection> trans = CharacterDatabase.BeginTransaction();
         bot->SaveInventoryAndGoldToDB(trans);
         CharacterDatabase.CommitTransaction(trans);
-        Upkeep::Note(bot, UpkeepKind::Reagent, "soul_shard", ITEM_SOUL_SHARD, 1);
+        Upkeep::Note(bot, UpkeepKind::Reagent, "soul_shard", WarlockShards::ITEM, 1);
         return true;
     }
     return false;
 }
 
-// Checks if the bot has less than 6 soul shards, allowing the creation of a new one. A shard from nothing is a
+// Checks if the bot has fewer soul shards than the keep line, allowing a new one. A shard from nothing is a
 // handout: a warlock not granted Reagent (a persistent bot) drains its shards instead
 bool CreateSoulShardAction::isUseful()
 {
@@ -170,15 +164,14 @@ bool CreateSoulShardAction::isUseful()
     if (!bot || !Upkeep::Granted(bot, UpkeepKind::Reagent))
         return false;
 
-    uint32 currentShards = bot->GetItemCount(ITEM_SOUL_SHARD, false);  // false = only bags
-    const uint32 SHARD_CAP = 6;                                        // adjust as needed
+    uint32 currentShards = bot->GetItemCount(WarlockShards::ITEM, false);  // false = only bags
 
-    // Only allow if under cap AND there is space for a new shard
+    // Only allow if under the keep line AND there is space for a new shard
     ItemPosCountVec dest;
     uint32 count = 1;
-    bool hasSpace = (bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, ITEM_SOUL_SHARD, count) == EQUIP_ERR_OK);
+    bool hasSpace = (bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, WarlockShards::ITEM, count) == EQUIP_ERR_OK);
 
-    return (currentShards < SHARD_CAP) && hasSpace;
+    return WarlockShards::HandoutAllows(true, currentShards, hasSpace);
 }
 
 bool CastCreateSoulstoneAction::isUseful()
@@ -227,7 +220,7 @@ bool DestroySoulShardAction::Execute(Event /*event*/)
             {
                 if (Item* pItem = pBag->GetItemByPos(j))
                 {
-                    if (pItem->GetTemplate()->ItemId == ITEM_SOUL_SHARD)
+                    if (pItem->GetTemplate()->ItemId == WarlockShards::ITEM)
                     {
                         bot->DestroyItem(pItem->GetBagSlot(), pItem->GetSlot(), true);
                         return true;  // Only destroy one!
@@ -241,7 +234,7 @@ bool DestroySoulShardAction::Execute(Event /*event*/)
     {
         if (Item* pItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, i))
         {
-            if (pItem->GetTemplate()->ItemId == ITEM_SOUL_SHARD)
+            if (pItem->GetTemplate()->ItemId == WarlockShards::ITEM)
             {
                 bot->DestroyItem(pItem->GetBagSlot(), pItem->GetSlot(), true);
                 return true;

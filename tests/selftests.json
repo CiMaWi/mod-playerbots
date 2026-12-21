@@ -1793,6 +1793,13 @@
                 "src/Ai/Class/Warlock"
             ],
             "success": "warlock-tap: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "warlock-shards-selftest.cpp",
+            "includes": [
+                "src/Ai/Class/Warlock"
+            ],
+            "success": "warlock-shards: \\d+ passed, 0 failed"
         }
     ]
 }

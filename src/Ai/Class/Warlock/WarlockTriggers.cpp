@@ -11,14 +11,16 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
 #include "TargetValue.h"
+#include "WarlockPetRule.h"
+#include "WarlockShards.h"
 #include "WarlockTap.h"
-
-static const uint32 SOUL_SHARD_ITEM_ID = 6265;
 
 uint32 GetSoulShardCount(Player* bot)
 {
-    return bot->GetItemCount(SOUL_SHARD_ITEM_ID, false);  // false = only bags
+    return bot->GetItemCount(WarlockShards::ITEM, false);  // false = only bags
 }
 
 // List of all Soulstone item IDs
@@ -51,7 +53,7 @@ bool WarlockConjuredItemTrigger::IsActive()
 
 bool OutOfSoulShardsTrigger::IsActive() { return GetSoulShardCount(botAI->GetBot()) == 0; }
 
-bool TooManySoulShardsTrigger::IsActive() { return GetSoulShardCount(botAI->GetBot()) >= 26; }
+bool TooManySoulShardsTrigger::IsActive() { return WarlockShards::TooMany(GetSoulShardCount(botAI->GetBot())); }
 
 bool OutOfSoulstoneTrigger::IsActive() { return GetSoulstoneCount(botAI->GetBot()) == 0; }
 
@@ -146,11 +148,17 @@ bool WrongPetTrigger::IsActive()
     if (correctPet)
         return false;
 
-    // Step 6: Finally, check if the bot actually knows the spell to summon the desired pet.
-    //         If so, the trigger is active (bot should summon the correct pet).
-    if (bot->HasSpell(enabledPet->spellId))
-        return true;
+    // Step 6: Finally, the pet is summoned only when it can be: its spell known, a shard where the spell takes one,
+    //         the mana for the cast (KC.34). A pet that cannot be summoned stays out, which ends the retry loop.
+    SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(enabledPet->spellId);
+    if (!spellInfo || !bot->HasSpell(enabledPet->spellId))
+        return false;
 
-    // Step 7: If we get here, the bot doesn't know the spell required to support the active pet strategy
-    return false;
+    bool takesShard = false;
+    for (uint32 i = 0; i < MAX_SPELL_REAGENTS; ++i)
+        takesShard = takesShard || (spellInfo->Reagent[i] > 0 && spellInfo->Reagent[i] == WarlockShards::ITEM);
+
+    int32 const cost = spellInfo->CalcPowerCost(bot, spellInfo->GetSchoolMask());
+    return WarlockPetRule::Summonable(true, takesShard, GetSoulShardCount(bot), bot->GetPower(POWER_MANA),
+                                      cost > 0 ? static_cast<uint32>(cost) : 0);
 }
