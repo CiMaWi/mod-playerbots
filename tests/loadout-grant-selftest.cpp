@@ -147,6 +147,9 @@ void LadderRule()
     Check(LadderBot(true, team3v3), "ladder: a team in a real slot makes a ladder bot");
     Check(!LadderBot(false, team3v3), "ladder: not a random bot at the maximum level: no ladder bot");
     Check(!LadderBot(true, std::array<uint32_t, 3>{}), "ladder: no team: no ladder bot");
+    Check(!InArenaTeam(honorOnly), "arena team: honor in the fourth slot's field is no arena team");
+    Check(InArenaTeam(team3v3), "arena team: a team in a real slot is an arena team");
+    Check(!InArenaTeam(std::array<uint32_t, 3>{}), "arena team: no team: no arena team");
 }
 
 void SlotRule()

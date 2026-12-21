@@ -49,20 +49,24 @@ struct GateInput
 // the honor points, so a loop to MAX_ARENA_SLOT made every bot with honor an arena team member (WLO7c)
 constexpr uint8_t ARENA_TEAM_SLOTS = 3;
 
-// A ladder bot: a random bot at the maximum level in an arena team. teamIds: Player::GetArenaTeamId by slot; entries
-// past ARENA_TEAM_SLOTS are not team ids and are not read
+// In an arena team: teamIds by slot (Player::GetArenaTeamId or the cache's ArenaTeamId); entries past
+// ARENA_TEAM_SLOTS are not team ids and are not read
 template <size_t N>
-inline bool LadderBot(bool maxLevelRandomBot, std::array<uint32_t, N> const& teamIds)
+inline bool InArenaTeam(std::array<uint32_t, N> const& teamIds)
 {
     static_assert(N >= ARENA_TEAM_SLOTS);
-    if (!maxLevelRandomBot)
-        return false;
-
     for (uint8_t slot = 0; slot < ARENA_TEAM_SLOTS; ++slot)
         if (teamIds[slot])
             return true;
 
     return false;
+}
+
+// A ladder bot: a random bot at the maximum level in an arena team
+template <size_t N>
+inline bool LadderBot(bool maxLevelRandomBot, std::array<uint32_t, N> const& teamIds)
+{
+    return maxLevelRandomBot && InArenaTeam(teamIds);
 }
 
 // A server whose ladder bots get their PvP set from the grant (the old worn-rows path never runs there)
