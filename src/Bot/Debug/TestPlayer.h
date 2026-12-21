@@ -53,6 +53,8 @@ public:
 
     static bool HandleLoginCommand(ChatHandler* handler, char const* args);
     static bool HandleRouteCommand(ChatHandler* handler, char const* args);
+    // Leaves its route and walks to a point of its map (one MovePoint, as a route's leg; the stage's check, AU42)
+    static bool HandleWalkCommand(ChatHandler* handler, char const* args);
     static bool HandleLogoutCommand(ChatHandler* handler, char const* args);
     static bool HandleStatusCommand(ChatHandler* handler, char const* args);
     // Whispers a character through the chat opcode handler, as a client would (the chat hooks run)
@@ -92,6 +94,7 @@ private:
     // race and cls: those of a character it creates (the login watch's test, GP38); an existing one keeps its own
     bool Login(ChatHandler* handler, std::string name, std::string const& route, uint8 race, uint8 cls);
     bool SetRoute(ChatHandler* handler, std::string const& route);
+    bool Walk(ChatHandler* handler, float x, float y, float z);
     bool Logout(ChatHandler* handler);
     void Status(ChatHandler* handler);
     Player* OnlinePlayer() const;

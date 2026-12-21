@@ -1921,6 +1921,7 @@ void PlayerbotAI::HandleBotOutgoingPacket(WorldPacket const& packet)
     if (pvpTestCounting && packet.GetOpcode() == SMSG_CAST_FAILED && packet.size() > 5 &&
         packet.read<uint8>(5) == SPELL_FAILED_UNIT_NOT_INFRONT)
         CountTactic(TacticCounter::FaceFails);
+    ItemUse::NoteHandlerAnswer(botItems.get(), packet);  // WI26: the item handler's answer to a use in flight
 
     // The work chain (questing WQ55): the loot window the bot asked for is open, its next check takes the loot
     if (packet.GetOpcode() == SMSG_LOOT_RESPONSE)

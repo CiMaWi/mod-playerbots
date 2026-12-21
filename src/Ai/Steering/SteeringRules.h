@@ -131,6 +131,8 @@ enum class Mutant : std::uint8_t
     WalkOrderEndOnly,
     WalkPastNoReplan,
     WalkPastReplansAgain,
+    WalkGoalOpens,
+    WalkGoalNoLapse,
     FightRefuses
 };
 
@@ -2538,6 +2540,27 @@ inline bool TakeRefusedRow(RefusedRows& memo, std::uint64_t id, std::string_view
 constexpr float OPEN_YARDS = 30.0f;         // the quest executor's QUEST_ENGAGE_YARDS
 constexpr std::uint32_t CHOSEN_MS = 15000;  // the longest a creature stays chosen before it is answered afresh
 
+// AU1: the creature a walk's caller names as the one it walks to fight (Steering::NoteWalkGoal). The stamp holds
+// while it is renewed, WALK_GOAL_MS after the last note; it ends at a fight's begin and at the creature's death
+constexpr std::uint32_t WALK_GOAL_MS = 2000;
+
+struct WalkGoal
+{
+    std::uint64_t id = 0;
+    std::uint32_t atMs = 0;
+};
+
+inline bool WalkGoalHolds(WalkGoal const& noted, std::uint32_t now, bool fighting, bool alive)
+{
+    if (!noted.id || fighting || !alive)
+        return false;
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::WalkGoalNoLapse)
+        return true;
+#endif
+    return now - noted.atMs < WALK_GOAL_MS;
+}
+
 enum class Opener : std::uint8_t
 {
     Chosen,    // out of reach or sight: marked chosen, no call
@@ -2556,8 +2579,16 @@ inline bool Opens(float yards, bool sight)
 }
 
 // orderHeld: the creature is the order's held target; orderKills: its work is a kill (the executor would engage it)
-inline Opener OpenerOf(bool opens, bool orderHeld, bool orderKills)
+inline Opener OpenerOf(bool opens, bool orderHeld, bool orderKills, bool goal = false)
 {
+    // AU1: the walk's named goal is the caller's to pull; the walk never opens that fight
+    if (goal)
+    {
+#ifdef STEERING_RULES_MUTANTS
+        if (mutant != Mutant::WalkGoalOpens)
+#endif
+            return Opener::Leave;
+    }
     if (orderHeld && !orderKills)
         return Opener::Leave;
     if (!opens)

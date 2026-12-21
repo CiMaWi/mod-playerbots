@@ -47,6 +47,7 @@
 #include "PlannerIndexes.h"
 #include "PlannerPool.h"
 #include "PlannerService.h"
+#include "PlayerbotAIConfig.h"
 #include "ProfessionRules.h"
 #include "QuestIndex.h"
 #include "SpellInfo.h"
@@ -424,7 +425,7 @@ Recipes::Gather GatherRecipes()
         sources.push_back(std::move(row));
     }
 
-    // Vendors that sell a recipe item (every vendor creature entry with the item, spawned or not), and the spawned
+    // Vendors that sell a recipe item (every vendor entry with the item and a visitable spawn), and the spawned
     // vendors that sell a reagent or tool for gold, with or without a stock limit (WR9b, PLAN 3.6)
     std::unordered_set<uint32> materials;
     for (Recipes::SpellRow const& spell : gather.spells)
@@ -434,11 +435,17 @@ Recipes::Gather GatherRecipes()
         for (uint32 const tool : spell.tools)
             materials.insert(tool);
     }
+    // A vendor counts when it has a spawn the bots can visit: on a random-bot map, outside a game event (the upkeep
+    // index's filter, EC44: a recipe whose only vendor spawns for a holiday is no recipe a path may pick)
+    std::unordered_set<uint32> const botMaps(sPlayerbotAIConfig.RandomBotMaps.begin(),
+                                             sPlayerbotAIConfig.RandomBotMaps.end());
+    std::unordered_set<ObjectGuid::LowType> const creatureEvents = EventCreatureSpawns();
     std::unordered_set<uint32> spawned;
     for (auto const& [spawnId, data] : sObjectMgr->GetAllCreatureData())
-        for (uint32 const id : {data.id, data.id2, data.id3})
-            if (id)
-                spawned.insert(id);
+        if (botMaps.count(data.mapid) && !creatureEvents.count(spawnId))
+            for (uint32 const id : {data.id, data.id2, data.id3})
+                if (id)
+                    spawned.insert(id);
     std::unordered_map<uint32, uint32> vendors;
     std::map<uint32, Recipes::VendorRow> materialVendors;
     for (uint32 const entry : entries)
@@ -453,9 +460,11 @@ Recipes::Gather GatherRecipes()
         {
             if (!sold)
                 continue;
+            if (!spawned.count(entry))
+                continue;
             if (recipeItems.count(sold->item))
                 ++vendors[sold->item];
-            if (sold->ExtendedCost || !materials.count(sold->item) || !spawned.count(entry))
+            if (sold->ExtendedCost || !materials.count(sold->item))
                 continue;
             Recipes::VendorRow& row = materialVendors[sold->item];
             row.item = sold->item;

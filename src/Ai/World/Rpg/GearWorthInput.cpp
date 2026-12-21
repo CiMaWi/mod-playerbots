@@ -136,8 +136,7 @@ GearWorth::InputReader::InputReader(PlayerbotAI* botAI) : botAI(botAI), state(st
             continue;
 
         state->worn.proto[slot] = item->GetTemplate();
-        state->worn.score[slot] =
-            state->calculator.CalculateItem(item->GetEntry(), item->GetInt32Value(ITEM_FIELD_RANDOM_PROPERTIES_ID));
+        state->worn.score[slot] = state->calculator.CalculatePiece(item);
     }
 
     WorldTravelConfig const& config = sPlayerbotAIConfig.WorldTravel;
@@ -162,7 +161,8 @@ std::optional<GearWorth::LiveInput> GearWorth::InputReader::Read(ItemTemplate co
     if (dstSlot >= EQUIPMENT_SLOT_END)
         return std::nullopt;
 
-    // CalculateItem resets the calculator's stats for each item: the order of the reads does not matter
+    // CalculateItem resets the calculator's stats for each item: the order of the reads does not matter. The worn
+    // pieces count what is on them (item-use WI.17); a candidate here is a template (no copy is named)
     float const itemScore = state->calculator.CalculateItem(proto->ItemId, randomPropertyId);
     Worn const& worn = state->worn;
     SlotChoice const choice = ChooseSlot(bot, proto, dstSlot, itemScore, worn);

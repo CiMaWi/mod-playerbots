@@ -35,7 +35,8 @@ enum class Fault : std::uint8_t
     AsksIgnored,   // buys a lot's inputs for a product nobody asks for
     NoMargin,      // buys where the proceeds only beat the inputs
     ShareIgnored,  // spends all the bot may spend
-    OwnIgnored     // the crafter's own lots, held units and sales do not answer the asks (EC19's unit overcount)
+    OwnIgnored,    // the crafter's own lots and held units do not answer the asks
+    RelistIgnored  // buys inputs for a product the crafter lists no more (its relist limit passed)
 };
 
 inline char const* FaultWord(Fault fault)
@@ -50,6 +51,8 @@ inline char const* FaultWord(Fault fault)
             return "share_ignored";
         case Fault::OwnIgnored:
             return "own_ignored";
+        case Fault::RelistIgnored:
+            return "relist_ignored";
         default:
             return "none";
     }
@@ -63,20 +66,20 @@ enum class Reason : std::uint8_t
     Answered,  // the asks' units are answered: other sellers' offers within their price, the crafter's own
     NoOffer,   // an input stands nowhere in the house
     Margin,    // the proceeds do not beat the inputs by the margin
-    Share      // not one cast's inputs within the share
+    Share,     // not one cast's inputs within the share
+    GivenUp    // the crafter lists the product no more: its unsold steps on it passed the relist limit (EC47)
 };
-constexpr std::size_t REASON_COUNT = 6;
-constexpr std::array<char const*, REASON_COUNT> REASON_WORDS = {"buy",      "no_asks", "answered",
-                                                                "no_offer", "margin",  "share"};
+constexpr std::size_t REASON_COUNT = 7;
+constexpr std::array<char const*, REASON_COUNT> REASON_WORDS = {"buy",    "no_asks", "answered", "no_offer",
+                                                                "margin", "share",   "given_up"};
 
 // What the crafter has of the product already, each unit an answer to an ask: its lots standing in the house whatever
-// their price, the units it carries unlisted with the products its held inputs make, and the units of its lots sold
-// within the asks' window (an ask stays in the window after a sale answered it: EC19's overcount)
+// their price and the units it carries unlisted with the products its held inputs make. Its sales are none: a purchase
+// ends its buyer's ask (EC47), so the asks left are buyers still wanting
 struct Own
 {
     std::uint32_t standing{0};
     std::uint32_t held{0};
-    std::uint32_t sold{0};
 };
 
 // The units the asks still want: their units less the other sellers' standing units once the cheapest buyout lies
@@ -91,7 +94,7 @@ inline std::uint32_t OpenUnits(AuctionIndex::ItemEntry const& entry, Own const& 
     std::uint32_t const cheapest = entry.offers.cheapestUnitBuyout;
     bool const answered = cheapest && cheapest <= Market::AskedEach(entry.unmet);
     std::uint64_t const others = answered ? entry.offers.units - std::min(entry.offers.units, own.standing) : 0;
-    std::uint64_t const taken = others + own.standing + own.held + own.sold;
+    std::uint64_t const taken = others + own.standing + own.held;
     return entry.unmet.units > taken ? static_cast<std::uint32_t>(entry.unmet.units - taken) : 0;
 }
 
@@ -104,6 +107,10 @@ struct Input
     double inputsPerCast{0.0};         // copper: a cast's inputs at the visit's cheapest offers; 0 one stands nowhere
     std::uint64_t spendable{0};        // copper the bot may spend at the visit (AuctionRules::Spendable)
     std::uint64_t committed{0};        // copper of the share the visit's earlier products' inputs took
+    // The crafter would list the product: its unsold steps on it (AuctionRules::StepsOf, all of them) within the relist
+    // limit. Past it the seller holds or vendors every lot of it (WithinRelistLimit, StockWorthWithin), so what its
+    // inputs make would go to a vendor (EC47)
+    bool lists{true};
 };
 
 struct Choice
@@ -114,11 +121,11 @@ struct Choice
     Reason reason{Reason::NoAsks};
 };
 
-// The casts whose inputs a crafter buys for a product: none without asks, for asks the crafter's own answer, where an
-// input stands nowhere or the proceeds do not beat the inputs by the margin; else the casts of the units asked, at
-// most a lot (Market::MAX_LOT products), within the share of what the bot may spend less what the visit took before.
-// Each input's price may rise to its ratio before the margin is gone, and the share is counted at those prices, so
-// what the casts' inputs cost never passes it
+// The casts whose inputs a crafter buys for a product: none without asks, for asks the crafter's own answer, for a
+// product it lists no more, where an input stands nowhere or the proceeds do not beat the inputs by the margin; else
+// the casts of the units asked, at most a lot (Market::MAX_LOT products), within the share of what the bot may spend
+// less what the visit took before. Each input's price may rise to its ratio before the margin is gone, and the share is
+// counted at those prices, so what the casts' inputs cost never passes it
 inline Choice Decide(Input const& in, Fault fault = Fault::None, double margin = MARGIN, double share = SHARE)
 {
     Choice choice;
@@ -127,6 +134,11 @@ inline Choice Decide(Input const& in, Fault fault = Fault::None, double margin =
     if (!units)
     {
         choice.reason = in.askedUnits ? Reason::Answered : Reason::NoAsks;
+        return choice;
+    }
+    if (!in.lists && fault != Fault::RelistIgnored)
+    {
+        choice.reason = Reason::GivenUp;
         return choice;
     }
     if (!(in.inputsPerCast > 0.0))

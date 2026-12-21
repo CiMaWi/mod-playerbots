@@ -42,6 +42,7 @@ struct BotUsable
     float thrift{0.0f};  // the bot's traits, read at the rebuild (BotTraitMgr's cache)
     float daring{0.0f};
     std::uint32_t earnCopperPerMinute{0};  // the bot's earning rate (CurrentRates), read at the rebuild
+    float tripMinutes{0.0f};               // WI21e: the errand trip's minutes (CurrentRates), read at the rebuild
     HealthRing health;
     bool lastInFight{false};
     std::uint32_t sampledMs{0};
@@ -61,6 +62,9 @@ struct BotUsable
     std::uint32_t fightSerial{0};
     std::uint32_t spendFight{0};
     std::array<std::uint8_t, NEED_COUNT> spendNoted{};  // 0: none yet, else spend bit 0x80 | reason + 1
+    // WI21b: the item_group rows, as the item_spend ones: the fight and per need the group verdict last met in it
+    std::uint32_t groupFight{0};
+    std::array<std::uint8_t, NEED_COUNT> groupNoted{};  // 0: none yet, else GroupVerdict + 1
     // CF17a (CF.124): the fight's danger, own and group's, from the sample; made again after a second (DANGER_MS)
     FightDanger danger;
     std::uint32_t dangerMs{0};
@@ -84,6 +88,9 @@ KindMask UsableKindsOf(Player* bot);
 KindMask FightKindsOf(PlayerbotAI* botAI);
 // WI18: the fight list holds a repair gadget (the out-of-combat repair trigger's gate; a scan of the short list)
 bool FightHoldsRepair(PlayerbotAI* botAI);
+// WI21e: the gear wants a repair (upkeep's rule: a broken piece, or the most worn below REPAIR_WANTED_PERCENT). O(19),
+// the player's map thread
+bool GearWantsRepair(Player* bot);
 // CF.267: damage the bot's player takes (BotEvents' OnDamage, the victim's map thread) into its window; makes the cache
 void NoteDamageTaken(PlayerbotAI* botAI, std::uint32_t amount);
 // The damage the bot took a second over the window; 0 without the cache, which this never makes
@@ -112,6 +119,12 @@ Request FightRequest(Player* bot, Offer const& offer, UsableEntry const& entry);
 // Check refused the offered entry: the offer skips it for a while (a refusal that holds, as out of sight, must not
 // keep the entries of the later needs from their turn) and is made again now
 void BlockOffered(PlayerbotAI* botAI, UsableEntry const& entry, Cause cause);
+// WI21b: a group item's reach now (GroupGain over the group's members within its radius, the sample's MAX_NEAR), for
+// the buff picker's group long buffs at its read (at most once a BUFF_CHECK_MS); the bot's map thread
+GroupReach GroupReachNow(Player* bot, UsableEntry const& entry);
+// WI21b: a group item was used (its reach asked before the use): the item_group reached row follows REACHED_MS later,
+// one timer on the bot's own event processor per use (nothing while the world log is off)
+void FollowGroupUse(Player* bot, UsableEntry const& entry, std::uint32_t spellId, GroupReach const& asked);
 // The situation now, from values the AI has; the ready flags of the entries whose kind a wanted need reads are
 // refreshed. Two calls within one AI tick share the sample
 Situation SampleSituation(PlayerbotAI* botAI);

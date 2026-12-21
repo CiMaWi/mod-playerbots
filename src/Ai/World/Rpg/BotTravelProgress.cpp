@@ -44,6 +44,7 @@ void ObserveTravelProgress(BotTravel& block, Player& bot, HeldTrip& travel, uint
     facts.hasLeg = leg != nullptr;
     facts.walks = leg && (leg->type == TravelRoute::LegType::Walk || approach);
     facts.steered = Steering::Walks(GET_PLAYERBOT_AI(&bot));
+    facts.rests = progress.FoughtSinceWalk() && !bot.IsStandState() && !bot.IsMounted();
     Owner const owner = TravelProgress::OwnerOf(facts);
     bool const walkDue = progress.Reason() == TravelProgress::Overdue::Walk;
     auto const sample =

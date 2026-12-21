@@ -1043,8 +1043,7 @@ public:
                 continue;
             AuctionIndex::ItemEntry const* entry = snapshot.Find(recipe->product);
             SaleInputs::Own const mine{unitsOf(&own.standing, recipe->product),
-                                       unitsOf(&own.stock, recipe->product) + heldCasts * each,
-                                       unitsOf(&own.sold, recipe->product)};
+                                       unitsOf(&own.stock, recipe->product) + heldCasts * each};
             SaleInputs::Input in;
             in.askedUnits = entry ? entry->unmet.units : 0;
             in.openUnits = entry ? SaleInputs::OpenUnits(*entry, mine, _inputFault) : 0;
@@ -1053,6 +1052,7 @@ public:
             in.inputsPerCast = offered ? inputs : 0.0;
             in.spendable = spendable;
             in.committed = committed;
+            in.lists = !own.stepsOf || own.stepsOf(recipe->product) <= _config.RelistLimit;
             SaleInputs::Choice const choice = SaleInputs::Decide(in, _inputFault);
             plan.decisions.emplace_back(recipe->product, choice.reason);
             if (choice.reason == SaleInputs::Reason::NoOffer)
@@ -1238,6 +1238,16 @@ constexpr std::uint32_t SALE_MATERIAL_UNITS = 2;  // material units a cast uses
 inline Good const SALE_GOOD = {{SALE_PRODUCT, 0, 1, 300, 1200, 5, 15}, 5, 5, 0.25, 1.5};
 constexpr std::uint32_t SALE_CRAFTERS = 2;
 
+// Economy EC47: how the product's buyers own it. Used up: each buyer's need of it renews and a unit leaves the world
+// at use (the consumed-use model, EC40a's product). Binds at use: each buyer wants one unit once and keeps it, never
+// resold (gear that binds; the closest the model has: a one-unit use line held from the start, never renewed, listed
+// one a lot as gear stacks one)
+enum class ProductKind : std::uint8_t
+{
+    UsedUp,
+    BindsAtUse
+};
+
 // The recipe index fixture with the product's recipe: tailoring, SALE_MATERIAL_UNITS units of the material a cast, one
 // product. The dump's declared record count rises by one
 inline std::string ProductDump(std::string dump)
@@ -1256,18 +1266,26 @@ inline std::string ProductDump(std::string dump)
 }
 
 // A state's market (not the fresh world) with the product, its buyers and SALE_CRAFTERS crafters; `buys` off is the
-// paired run: the crafters hold nothing to make and buy nothing, so the asks stay unbought
+// paired run: the crafters hold nothing to make and buy nothing, so the asks stay unbought. `kind` how the buyers own
+// the product (EC47); the material stream is sized by the used-up product's demand for both kinds, so a state stays
+// the same market
 inline MarketSim::Market SaleInputMarket(Params const& params, std::shared_ptr<Recipes::RecipeIndex const> index,
                                          std::uint32_t seed, bool buys,
-                                         SaleInputs::Fault fault = SaleInputs::Fault::None)
+                                         SaleInputs::Fault fault = SaleInputs::Fault::None,
+                                         ProductKind kind = ProductKind::UsedUp)
 {
     MarketSim::Market market = StateMarket(params, seed);
     market.goods.push_back(SALE_GOOD.goods);
     double demand = 0.0;
+    auto const worth =
+        static_cast<std::uint32_t>(static_cast<double>(SALE_GOOD.goods.reference) * SALE_GOOD.worthShare);
     for (MarketSim::BotSetup& bot : market.bots)
         if (bot.type == MarketSim::BuyerType::Plain && bot.band == BUYER_BAND)
         {
-            bot.renewals.push_back(NeedOf(SALE_GOOD, SALE_GOOD.ratePerBuyer));
+            if (kind == ProductKind::UsedUp)
+                bot.renewals.push_back(NeedOf(SALE_GOOD, SALE_GOOD.ratePerBuyer));
+            else
+                bot.lines.push_back(AuctionRules::UseLine(SALE_PRODUCT, 1, worth, 0, SALE_GOOD.goods.sellPrice, {}));
             demand += SALE_GOOD.ratePerBuyer;
         }
     MarketSim::Band& band = market.bands[SELLER_BAND];
@@ -1293,7 +1311,9 @@ inline MarketSim::Market SaleInputMarket(Params const& params, std::shared_ptr<R
         sell[goods.item] = goods.sellPrice;
     market.crafts = std::make_shared<SaleCrafter>(
         std::move(index), tailor, sell, market.fees, market.config, SkillPath::Fault::None,
-        std::unordered_map<std::uint32_t, std::uint32_t>{{SALE_PRODUCT, SALE_GOOD.lotUnits}}, buys, fault);
+        std::unordered_map<std::uint32_t, std::uint32_t>{
+            {SALE_PRODUCT, kind == ProductKind::UsedUp ? SALE_GOOD.lotUnits : 1}},
+        buys, fault);
     return market;
 }
 
@@ -1309,6 +1329,9 @@ constexpr std::uint64_t PRODUCT_COST = 400;
 constexpr std::uint32_t PRODUCT_LOTS = 8;      // [E] the maker's first lots, one unit each
 constexpr std::uint32_t PRODUCT_WORTH = 1200;  // [E] a buyer's worth per unit
 constexpr double PRODUCT_HOURS = 96.0;
+// [E] the buyers come after the maker's first listing, so nobody has asked for the product then (EC47: where buyers
+// asked, their asks price a made lot's first ask, AuctionRules::AsMade)
+constexpr double PRODUCT_BUYERS_FROM = 12.0;
 
 inline MarketSim::Market FirstProductMarket(Arm const& arm, std::uint32_t seed, std::uint32_t worth = PRODUCT_WORTH,
                                             std::uint32_t cheapUnit = 0)
@@ -1343,7 +1366,8 @@ inline MarketSim::Market FirstProductMarket(Arm const& arm, std::uint32_t seed, 
     for (std::uint32_t buyer = 0; buyer < BUYERS / 2; ++buyer)
     {
         MarketSim::BotSetup bot = BotOf(MarketSim::BuyerType::Plain, BUYER_BAND, FLUSH_MONEY, RESERVE);
-        bot.lines.push_back(AuctionRules::UseLine(PRODUCT, 1, worth, 0, 30, {}));
+        bot.laterLines.push_back(AuctionRules::UseLine(PRODUCT, 1, worth, 0, 30, {}));
+        bot.laterFromHours = PRODUCT_BUYERS_FROM;
         bot.greed = -1.0 + 2.0 * static_cast<double>(buyer) / static_cast<double>(BUYERS / 2 - 1);
         market.bots.push_back(bot);
     }

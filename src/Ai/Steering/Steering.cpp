@@ -1144,13 +1144,54 @@ SteeringRules::Way WayNow(PlayerbotAI* botAI, Player* bot)
 // creature) and the creature the bot chose to attack (its selection, the AI's current target)
 struct Targets
 {
-    std::array<std::uint64_t, 4> id{};
+    std::array<std::uint64_t, 5> id{};  // id[4]: the walk's named goal while its stamp holds (AU1)
     bool Has(std::uint64_t unit) const { return unit && std::find(id.begin(), id.end(), unit) != id.end(); }
 };
+
+// AU1's test hook (`playerbots aw steer <bot> goal <entry>|off`): names the nearest creature of an entry as the
+// bot's walk goal, renewing the stamp as a caller would; the lapse rules are the production ones. The count keeps the
+// bots without a hook at one relaxed load
+std::mutex goalHooksLock;
+std::unordered_map<std::uint64_t, std::uint32_t> goalHooks;
+std::atomic<std::uint32_t> goalHookCount{0};
+
+void RenewTestGoal(PlayerbotAI* botAI, Player* bot, Store& store)
+{
+    std::uint32_t entry = 0;
+    {
+        std::lock_guard<std::mutex> guard(goalHooksLock);
+        auto const found = goalHooks.find(bot->GetGUID().GetRawValue());
+        if (found != goalHooks.end())
+            entry = found->second;
+    }
+    if (!entry || store.fightArmed)
+        return;
+    Unit const* held = store.walkGoal.id ? botAI->GetUnit(ObjectGuid(store.walkGoal.id)) : nullptr;
+    if (held && held->IsAlive())
+    {
+        store.walkGoal.atMs = getMSTime();
+        return;
+    }
+    if (Creature const* creature = bot->FindNearestCreature(entry, 250.0f))
+        NoteWalkGoal(botAI, creature->GetGUID());
+}
 
 Targets TargetsOf(PlayerbotAI* botAI, Player* bot)
 {
     Targets targets;
+    if (Store* store = botAI->steering.get())
+    {
+        if (goalHookCount.load(std::memory_order_relaxed))
+            RenewTestGoal(botAI, bot, *store);
+        if (store->walkGoal.id)
+        {
+            Unit const* goal = botAI->GetUnit(ObjectGuid(store->walkGoal.id));
+            if (SteeringRules::WalkGoalHolds(store->walkGoal, getMSTime(), store->fightArmed, goal && goal->IsAlive()))
+                targets.id[4] = store->walkGoal.id;
+            else
+                store->walkGoal = SteeringRules::WalkGoal{};
+        }
+    }
     if (auto const* quest = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data))
         targets.id[0] = quest->targetGuid.GetRawValue();
     if (auto const* gather = std::get_if<NewRpgInfo::DoGather>(&botAI->rpgInfo.data))
@@ -1410,12 +1451,14 @@ void AttackWalk(PlayerbotAI* botAI, Player* bot, Store& store, SteeringRules::Wa
     Unit const* unit = botAI->GetUnit(ObjectGuid(out.lead));
     if (!unit)
         return;
-    bool const held = TargetsOf(botAI, bot).id[0] == out.lead;
+    Targets const targets = TargetsOf(botAI, bot);
+    bool const held = targets.id[0] == out.lead;
+    bool const goal = targets.id[4] == out.lead;
     float const yards = bot->GetDistance(unit);
     bool const reach = yards <= SteeringRules::OPEN_YARDS;
     bool const sight = reach && bot->IsWithinLOSInMap(unit);
     SteeringRules::Opener const opener = SteeringRules::OpenerOf(SteeringRules::Opens(yards, sight), held,
-                                                                 held && NewRpgDoQuestAction::KillsHeld(botAI));
+                                                                 held && NewRpgDoQuestAction::KillsHeld(botAI), goal);
     if (opener == SteeringRules::Opener::Leave)
         return;
     if (opener == SteeringRules::Opener::Chosen)
@@ -1429,6 +1472,8 @@ void AttackWalk(PlayerbotAI* botAI, Player* bot, Store& store, SteeringRules::Wa
         if (executor)
             return NewRpgDoQuestAction::EngageOnWay(botAI);
         store.walkAttack = out.lead;
+        // The walk's own attack names the joiners it foresees, as the pick does (AU5a)
+        Awareness::NoteNamed(botAI, out.lead);
         bool const attacked = botAI->DoSpecificAction("new rpg attack quest target", Event(), true);
         store.walkAttack = 0;
         return attacked;
@@ -2555,6 +2600,7 @@ void BeginFight(PlayerbotAI* botAI)
         store.instanceId = bot->GetInstanceId();
     }
     ForgetFight(store);
+    store.walkGoal = SteeringRules::WalkGoal{};  // AU1: a fight's begin ends the named goal
     store.fightArmed = true;
     store.fightAllow = FightBit(FightRow::Danger);
     store.fightRole = RoleOf(bot);
@@ -2758,6 +2804,13 @@ void NoteWalkEnd(PlayerbotAI* botAI, float orderX, float orderY, float endX, flo
     StoreOf(botAI).walkEnd = {{orderX, orderY}, {endX, endY}, true};
 }
 
+void NoteWalkGoal(PlayerbotAI* botAI, ObjectGuid goal)
+{
+    if (!botAI || !goal)
+        return;
+    StoreOf(botAI).walkGoal = {goal.GetRawValue(), getMSTime()};
+}
+
 void NoteRefusedAttack(PlayerbotAI* botAI, Unit const* target, char const* why)
 {
     Store* store = botAI ? botAI->steering.get() : nullptr;
@@ -2896,6 +2949,23 @@ bool HandleCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_view re
         return true;
     }
 
+    if (words[0] == "goal" && words.size() == 2)
+    {
+        // AU1's test hook: the walk names the nearest creature of this entry as its goal until `off`
+        std::uint32_t const entry =
+            static_cast<std::uint32_t>(std::strtoul(std::string(words[1]).c_str(), nullptr, 10));
+        {
+            std::lock_guard<std::mutex> guard(goalHooksLock);
+            if (words[1] == "off" || !entry)
+                goalHooks.erase(bot->GetGUID().GetRawValue());
+            else
+                goalHooks[bot->GetGUID().GetRawValue()] = entry;
+            goalHookCount.store(static_cast<std::uint32_t>(goalHooks.size()), std::memory_order_relaxed);
+        }
+        handler->PSendSysMessage("AW steer: {} walk goal {}", bot->GetName(), std::string(words[1]));
+        return true;
+    }
+
     Post post;
     post.postedMs = getMSTime();
     if (words[0] == "clear")
@@ -2903,7 +2973,8 @@ bool HandleCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_view re
     else if (words[0] != "set" || !ParseItems(words, 1, post))
     {
         handler->SendErrorMessage(
-            "Usage: .playerbots aw steer <bot> [print [<tag>] | clear | set [free] [once <ms>] <item> ..]; items: "
+            "Usage: .playerbots aw steer <bot> [print [<tag>] | clear | goal <entry>|off | set [free] [once <ms>] "
+            "<item> ..]; items: "
             "place <x> "
             "<y> <range> | "
             "away <degrees> <yd> <range> | farther <entry> <yd> | within <entry> <yd> | hold");

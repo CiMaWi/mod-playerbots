@@ -347,7 +347,7 @@ inline std::int8_t ControlTarget(Situation const& situation)
     return best;
 }
 
-// The nearest dead friendly unit within reach; -1: none
+// The nearest dead friendly unit within reach whose resurrection is not pending already (WI.20); -1: none
 inline std::int8_t DeadFriend(Situation const& situation, float minRange, float reach)
 {
     std::int8_t best = -1;
@@ -355,7 +355,7 @@ inline std::int8_t DeadFriend(Situation const& situation, float minRange, float 
     for (std::size_t i = 0; i < UnitCount(situation); ++i)
     {
         NearUnit const& unit = situation.units[i];
-        if (!unit.friendly || Alive(unit))
+        if (!unit.friendly || Alive(unit) || unit.rezPending)
             continue;
         float const distance = BotDistance(situation, unit);
         if (InRange(distance, minRange, reach) && (best < 0 || distance < bestDistance))
@@ -473,6 +473,438 @@ inline bool DecoyTarget(Situation const& situation, UsableEntry const& entry, Ta
 }
 }  // namespace OfferDetail
 
+// WI21a (WI.19): whom a group item reaches and who gains. The core's own skips decide: a unit outside the party (a
+// party target in a raid reaches the user's subgroup only), beyond the radius, at the entry's top level or above, or
+// covered (GroupAura) is not reached; a covered member does not block the use, it only does not count. A heal gains
+// only the hurt. The sample lists MAX_NEAR units, so a big raid is clipped
+struct GroupReach
+{
+    std::uint8_t inReach{0};  // WI21b: the others it reaches, gaining or not
+    std::uint8_t members{0};  // the others who gain
+    bool user{false};         // the user gains too
+    bool barred{false};       // WI21b: the user carries the drums' exclusion, so the core refuses its cast (111)
+};
+
+inline bool GroupGains(UsableEntry const& entry, std::uint8_t level, std::uint8_t covered, float healthPct)
+{
+    if (entry.topLevel > 0 && level >= entry.topLevel)
+        return false;
+    if ((covered & entry.coverAuras) != 0)
+        return false;
+    return entry.kind != Kind::Heal || healthPct < HEAL_HEALTH_PCT;
+}
+
+inline GroupReach GroupGain(Situation const& situation, UsableEntry const& entry)
+{
+    using namespace OfferDetail;
+    GroupReach reach;
+    reach.user = GroupGains(entry, situation.level, situation.selfCovered, situation.healthPct);
+    reach.barred = (situation.selfCovered & entry.coverAuras & GroupAuraBit(GroupAura::DrumsSpent)) != 0;
+    for (std::size_t i = 0; i < UnitCount(situation); ++i)
+    {
+        NearUnit const& unit = situation.units[i];
+        if (!unit.friendly || !Alive(unit) || (!entry.raidArea && !unit.party))
+            continue;
+        if (entry.radiusYards > 0.0f && BotDistance(situation, unit) > entry.radiusYards)
+            continue;
+        if (reach.inReach < 255)
+            ++reach.inReach;
+        if (GroupGains(entry, unit.level, unit.coveredAuras, unit.healthPct) && reach.members < 255)
+            ++reach.members;
+    }
+    return reach;
+}
+
+// WI21b: the group verdict, the item_group row's word (world-log.md): use (another gains, the user may cast it),
+// alone (no other member in its reach), covered (the user carries the drums' exclusion, or no member in reach gains:
+// covered, of the top level, or whole for a heal). Words: use alone covered
+enum class GroupVerdict : std::uint8_t
+{
+    Use,
+    Alone,
+    Covered,
+    Count
+};
+
+constexpr std::array<std::string_view, static_cast<std::size_t>(GroupVerdict::Count)> GROUP_VERDICT_WORDS = {
+    "use", "alone", "covered"};
+
+constexpr std::string_view GroupVerdictWord(GroupVerdict verdict)
+{
+    std::size_t const index = static_cast<std::size_t>(verdict);
+    return index < GROUP_VERDICT_WORDS.size() ? GROUP_VERDICT_WORDS[index] : std::string_view("covered");
+}
+
+constexpr GroupVerdict GroupVerdictOf(GroupReach const& reach)
+{
+    if (reach.inReach == 0)
+        return GroupVerdict::Alone;
+    if (reach.barred || reach.members == 0)
+        return GroupVerdict::Covered;
+    return GroupVerdict::Use;
+}
+
+// CP6: a group item worth only its group is never used without a member who gains: the drums (the drums' exclusion
+// marks every TBC drum, Restoration's heal too) and the Boost, Move and LongBuff kinds. A party Protect or Heal item
+// (the TBC resistance pendants) answers the user's own need as well: then it takes the user's own rule
+inline bool GroupOnly(UsableEntry const& entry)
+{
+    if (!entry.partyArea)
+        return false;
+    if ((entry.coverAuras & GroupAuraBit(GroupAura::DrumsSpent)) != 0)
+        return true;
+    return entry.kind != Kind::Protect && entry.kind != Kind::Heal;
+}
+
+// The item is used for its group: a party item with a member who gains, the user not barred (the offer's group danger
+// and member count apply)
+inline bool GroupUse(Situation const& situation, UsableEntry const& entry)
+{
+    return entry.partyArea && GroupVerdictOf(GroupGain(situation, entry)) == GroupVerdict::Use;
+}
+
+// WI21a, the object rule (WI21c and WI21d read it): at most one group object of a kind (a feast, a soulwell, a
+// refreshment table) within GROUP_OBJECT_YARDS of another; the caller lists the objects near, the rule scans nothing
+constexpr float GROUP_OBJECT_YARDS = 40.0f;  // the sample's friend reach: a member near the one there walks to it
+
+enum class GroupObjectKind : std::uint8_t
+{
+    Feast,
+    Soulwell,
+    Table,
+    Ritual,  // WI21c: a summoning ritual (a refreshment portal, a soul portal): its owner channels, others click
+    Count
+};
+
+struct GroupObject
+{
+    GroupObjectKind kind{GroupObjectKind::Feast};
+    float x{0.0f};
+    float y{0.0f};
+    float z{0.0f};
+};
+
+// One of the kind already stands within reach of the spot: none is placed there
+inline bool ObjectInRange(GroupObjectKind kind, std::span<GroupObject const> objects, float x, float y, float z,
+                          float reach = GROUP_OBJECT_YARDS)
+{
+    for (GroupObject const& object : objects)
+        if (object.kind == kind && OfferDetail::Distance(object.x, object.y, object.z, x, y, z) <= reach)
+            return true;
+    return false;
+}
+
+// The rule's invariant over a world: no two objects of one kind within reach of each other
+inline bool AtMostOne(std::span<GroupObject const> objects, float reach = GROUP_OBJECT_YARDS)
+{
+    for (std::size_t i = 0; i < objects.size(); ++i)
+        if (ObjectInRange(objects[i].kind, objects.subspan(i + 1), objects[i].x, objects[i].y, objects[i].z, reach))
+            return false;
+    return true;
+}
+
+// WI21c, WI.19: an object another member placed is clicked by each member who gains, as an object use (no item, no
+// offer). The kinds by the objects' entries (gameobject_template: type 22 spellcasters with the party-only flag, type
+// 18 summoning rituals); WI21d's placing reads the same gain test
+constexpr std::array<std::uint32_t, 5> FEAST_OBJECTS = {192625, 192675, 193055, 193056, 195303};
+constexpr std::array<std::uint32_t, 6> SOULWELL_OBJECTS = {181621, 183510, 183511, 193169, 193170, 193171};
+constexpr std::array<std::uint32_t, 2> TABLE_OBJECTS = {186812, 193061};
+constexpr std::array<std::uint32_t, 4> RITUAL_OBJECTS = {186811, 193062, 181622, 193168};
+// The soulwell's stone spells (core go_soulwell: the owner's talent picks one); a member holding what any of them
+// creates holds a stone
+constexpr std::array<std::uint32_t, 6> SOULWELL_STONE_SPELLS = {34130, 34149, 34150, 58890, 58896, 58898};
+// A member walks to an object this near (out of it the object is another place's)
+constexpr float GROUP_OBJECT_WALK_YARDS = 20.0f;
+
+// WI21f (WI.20): the cables' user walks to a body this near, out of a fight only, and gives the walk this long
+constexpr float CABLES_WALK_YARDS = 40.0f;
+constexpr std::uint32_t CABLES_WALK_MS = 20000;
+// The first rank of each class resurrection the healer rule reads (priest Resurrection, paladin Redemption, shaman
+// Ancestral Spirit; spell_ranks, 7 ranks each). A druid's Rebirth is a fight's (reagent, cooldown): not counted
+constexpr std::array<std::uint32_t, 3> CLASS_REZ_SPELLS = {2006, 7328, 2008};
+
+// The cables' answer to the group's bodies within CABLES_WALK_YARDS: Use one; Healer: a ready class resurrection
+// goes first; Pending: every body has a resurrection offered; None: no body (no row)
+enum class RezChoice : std::uint8_t
+{
+    Use,
+    Healer,
+    Pending,
+    None,
+    Count
+};
+
+constexpr std::array<std::string_view, static_cast<std::size_t>(RezChoice::Count)> REZ_CHOICE_WORDS = {
+    "rez", "skip:healer", "skip:pending", "skip:none"};
+
+constexpr std::string_view RezChoiceWord(RezChoice choice)
+{
+    std::size_t const index = static_cast<std::size_t>(choice);
+    return index < REZ_CHOICE_WORDS.size() ? REZ_CHOICE_WORDS[index] : std::string_view("skip:none");
+}
+
+// The walk's step: Use in reach, Walk to the body, Stop (in a fight, beyond the walk's yards, or its time is up)
+enum class CablesStep : std::uint8_t
+{
+    Use,
+    Walk,
+    Stop
+};
+
+inline CablesStep CablesStepOf(float yards, float useReach, bool inFight, std::uint32_t walkedMs)
+{
+    if (inFight || yards > CABLES_WALK_YARDS)
+        return CablesStep::Stop;
+    if (yards <= useReach)
+        return CablesStep::Use;
+    return walkedMs >= CABLES_WALK_MS ? CablesStep::Stop : CablesStep::Walk;
+}
+
+// The cables' choice (WI.20) over the friendly bodies within CABLES_WALK_YARDS; bodies: how many lie there
+inline RezChoice RezChoiceOf(Situation const& situation, float minRange, std::uint8_t& bodies)
+{
+    using namespace OfferDetail;
+    bodies = 0;
+    bool open = false;
+    for (std::size_t i = 0; i < UnitCount(situation); ++i)
+    {
+        NearUnit const& unit = situation.units[i];
+        if (!unit.friendly || Alive(unit) || !InRange(BotDistance(situation, unit), minRange, CABLES_WALK_YARDS))
+            continue;
+        ++bodies;
+        open = open || !unit.rezPending;
+    }
+    if (!bodies || Fighting(situation))
+        return RezChoice::None;
+    if (situation.healerRezReady)
+        return RezChoice::Healer;
+    return open ? RezChoice::Use : RezChoice::Pending;
+}
+
+// WI21f2: a warlock hands its healthstone to a member without one (the mage hand-out's path, NQ28). The game lets
+// the bags hold one stone of this limit category, any rank, so the warlock holds one and a holder takes none
+constexpr std::uint32_t HEALTHSTONE_LIMIT_CATEGORY = 3;
+
+struct StoneMember
+{
+    float yards{0.0f};
+    bool alive{false};
+    bool moving{false};
+    bool bot{false};    // a real player asks or trades
+    bool holds{false};  // a stone of the limit category in its bags
+    bool takes{false};  // its level uses the warlock's stone and its bags have room
+    bool healer{false};
+};
+
+// Whom the warlock hands its stone next: a member alive, standing and within range that holds none and takes it, a
+// healer first, else the first in the group's order; members.size() when nobody. Outside a fight only (the caller)
+inline std::size_t NextStone(std::span<StoneMember const> members, float range)
+{
+    std::size_t next = members.size();
+    for (std::size_t at = 0; at < members.size(); ++at)
+    {
+        StoneMember const& member = members[at];
+        if (!member.bot || !member.alive || member.moving || member.yards > range || member.holds || !member.takes)
+            continue;
+        if (next == members.size() || (member.healer && !members[next].healer))
+            next = at;
+    }
+    return next;
+}
+
+// CP6: the soul shards a warlock keeps from its group's healthstones: one for its own next soulstone, one for its
+// pet's resummon (a Voidwalker, Succubus, Felhunter or Felguard takes one, the Imp none). It hands its stone out only
+// while it holds more (StoneSpare), so the stone it makes after each hand-out leaves the reserve
+constexpr std::uint32_t ShardReserve(bool soulstone, bool shardPet)
+{
+    return (soulstone ? 1u : 0u) + (shardPet ? 1u : 0u);
+}
+
+constexpr bool StoneSpare(std::uint32_t shards, std::uint32_t reserve) { return shards > reserve; }
+
+// GroupObjectKind::Count: not a group object
+constexpr GroupObjectKind GroupObjectKindOf(std::uint32_t entry)
+{
+    auto const in = [entry](auto const& list)
+    {
+        for (std::uint32_t const e : list)
+            if (e == entry)
+                return true;
+        return false;
+    };
+    if (in(FEAST_OBJECTS))
+        return GroupObjectKind::Feast;
+    if (in(SOULWELL_OBJECTS))
+        return GroupObjectKind::Soulwell;
+    if (in(TABLE_OBJECTS))
+        return GroupObjectKind::Table;
+    if (in(RITUAL_OBJECTS))
+        return GroupObjectKind::Ritual;
+    return GroupObjectKind::Count;
+}
+
+constexpr std::array<std::string_view, static_cast<std::size_t>(GroupObjectKind::Count)> GROUP_OBJECT_WORDS = {
+    "feast", "soulwell", "table", "ritual"};
+
+constexpr std::string_view GroupObjectWord(GroupObjectKind kind)
+{
+    std::size_t const index = static_cast<std::size_t>(kind);
+    return index < GROUP_OBJECT_WORDS.size() ? GROUP_OBJECT_WORDS[index] : std::string_view("none");
+}
+
+// What a member does at a group object. Click: it gains; Fed, Holds, Full, Owner: it does not gain (a row, once per
+// object); Fight, Busy, Done: not now or not any more (no row: the fight ends, the cast ends, the object was clicked)
+enum class ObjectChoice : std::uint8_t
+{
+    Click,
+    Fight,
+    Busy,
+    Done,
+    Fed,
+    Holds,
+    Full,
+    Owner,
+    Count
+};
+
+constexpr std::array<std::string_view, static_cast<std::size_t>(ObjectChoice::Count)> OBJECT_CHOICE_WORDS = {
+    "click", "skip:fight", "skip:busy", "skip:done", "skip:fed", "skip:holds", "skip:full", "skip:owner"};
+
+constexpr std::string_view ObjectChoiceWord(ObjectChoice choice)
+{
+    std::size_t const index = static_cast<std::size_t>(choice);
+    return index < OBJECT_CHOICE_WORDS.size() ? OBJECT_CHOICE_WORDS[index] : std::string_view("skip:none");
+}
+
+// The rows a choice writes: the member's own no-gain reasons
+constexpr bool ObjectChoiceNoted(ObjectChoice choice) { return choice >= ObjectChoice::Fed; }
+
+struct ObjectFacts
+{
+    GroupObjectKind kind{GroupObjectKind::Count};
+    bool inFight{false};
+    bool busy{false};         // casting or channelling
+    bool clicked{false};      // this member clicked the object before (one click per object and member)
+    bool grouped{true};       // the object takes this member's click: no owner, the owner, or the owner's party/raid
+    bool fed{false};          // under a well-fed buff (the feast's gain)
+    bool holdsStone{false};   // a soulwell's stone in the bags
+    bool provisioned{false};  // food and water held at the grouped amount's half (upkeep's Provisions::Provisioned)
+    bool owner{false};        // the ritual's summoner (it channels; the core takes no click of its own)
+    bool ownerChannels{false};
+    std::uint32_t users{0};   // the ritual's participants so far, the owner too
+    std::uint32_t needed{0};  // the ritual's participants needed (Data0)
+};
+
+// The gain test (pure; the action asks it at most once a second per member near an object)
+constexpr ObjectChoice ObjectChoiceOf(ObjectFacts const& f)
+{
+    if (f.kind == GroupObjectKind::Count || f.inFight)
+        return ObjectChoice::Fight;
+    if (f.kind == GroupObjectKind::Ritual && f.owner)
+        return ObjectChoice::Owner;
+    if (f.clicked || !f.grouped)
+        return ObjectChoice::Done;
+    switch (f.kind)
+    {
+        case GroupObjectKind::Feast:
+            if (f.fed)
+                return ObjectChoice::Fed;
+            break;
+        case GroupObjectKind::Soulwell:
+            if (f.holdsStone)
+                return ObjectChoice::Holds;
+            break;
+        case GroupObjectKind::Table:
+            if (f.provisioned)
+                return ObjectChoice::Full;
+            break;
+        case GroupObjectKind::Ritual:
+            if (!f.ownerChannels || f.users >= f.needed)
+                return ObjectChoice::Done;
+            break;
+        default:
+            break;
+    }
+    return f.busy ? ObjectChoice::Busy : ObjectChoice::Click;
+}
+
+// WI21d, WI.19: placing a group object at the group's rest hold or set-out wait (a feast from the bags, a mage's
+// Ritual of Refreshment, a warlock's Ritual of Souls): when GROUP_PLACE_GAINERS or more members near gain (the click's
+// gain test: not well fed, not provisioned, no stone), the group has that many, and none of the kind stands in range;
+// one place per kind and hold. The caller lists the objects near (PlacedKindOf) and counts the gainers
+constexpr std::uint8_t GROUP_PLACE_GAINERS = 3;
+
+// The rituals a member places: the kind its completion gives, the spells highest rank first, the reagent
+struct PlaceRitual
+{
+    GroupObjectKind kind{GroupObjectKind::Count};
+    std::array<std::uint32_t, 2> spells{};
+    std::uint32_t reagent{0};
+};
+constexpr std::array<PlaceRitual, 2> PLACE_RITUALS = {
+    {{GroupObjectKind::Table, {58659, 43987}, 17020}, {GroupObjectKind::Soulwell, {58887, 29893}, 6265}}};
+
+// The kind an object near stands for: a ritual portal for what its completion gives (the table, the soulwell), so a
+// started ritual counts as the object it becomes
+constexpr GroupObjectKind PlacedKindOf(std::uint32_t entry)
+{
+    if (entry == RITUAL_OBJECTS[0] || entry == RITUAL_OBJECTS[1])
+        return GroupObjectKind::Table;
+    if (entry == RITUAL_OBJECTS[2] || entry == RITUAL_OBJECTS[3])
+        return GroupObjectKind::Soulwell;
+    return GroupObjectKindOf(entry);
+}
+
+// Place: the member places one; Placed: it placed one this hold (no row); Present, Few: a row, once a hold
+enum class PlaceChoice : std::uint8_t
+{
+    Place,
+    Placed,
+    Present,
+    Few,
+    Count
+};
+
+constexpr std::array<std::string_view, static_cast<std::size_t>(PlaceChoice::Count)> PLACE_CHOICE_WORDS = {
+    "place", "skip:placed", "skip:present", "skip:few"};
+
+constexpr std::string_view PlaceChoiceWord(PlaceChoice choice)
+{
+    std::size_t const index = static_cast<std::size_t>(choice);
+    return index < PLACE_CHOICE_WORDS.size() ? PLACE_CHOICE_WORDS[index] : std::string_view("skip:none");
+}
+
+struct PlaceFacts
+{
+    GroupObjectKind kind{GroupObjectKind::Count};
+    std::uint8_t groupSize{0};  // the group's members
+    std::uint8_t gainers{0};    // the members within GROUP_OBJECT_YARDS who gain, the placer too
+    bool placed{false};         // the member placed one of the kind this hold
+    float x{0.0f};
+    float y{0.0f};
+    float z{0.0f};
+};
+
+// The place rule (pure; asked at a hold, at most once per trigger check)
+inline PlaceChoice PlaceFor(PlaceFacts const& f, std::span<GroupObject const> objects)
+{
+    if (f.placed)
+        return PlaceChoice::Placed;
+    if (ObjectInRange(f.kind, objects, f.x, f.y, f.z))
+        return PlaceChoice::Present;
+    if (f.groupSize < GROUP_PLACE_GAINERS || f.gainers < GROUP_PLACE_GAINERS)
+        return PlaceChoice::Few;
+    return PlaceChoice::Place;
+}
+
+// WI21e: the members a repair bot placed now would serve: the bot (broken, or worn below upkeep's wanted level) and
+// its worn mates near (the sampler's, out of a fight with a ready repair gadget)
+constexpr std::uint8_t RepairMembers(Situation const& situation)
+{
+    std::uint32_t const self = situation.gearBroken || situation.selfWorn ? 1 : 0;
+    return static_cast<std::uint8_t>(std::min<std::uint32_t>(self + situation.matesWorn, 255));
+}
+
 // The needs the situation has, as bits (NeedBit); danger is Danger(situation)
 inline NeedMask WantedNeeds(Situation const& situation, float danger)
 {
@@ -514,9 +946,11 @@ inline NeedMask WantedNeeds(Situation const& situation, float danger)
         mask |= NeedBit(Need::Helper);
     if (overwhelmed || (fighting && (situation.flees || situation.cornered)))
         mask |= NeedBit(Need::Decoy);
-    if (!fighting && situation.groupDead > 0)
+    // WI21f (WI.20): the cables are the fallback: a healer of the group with a ready resurrection goes first
+    if (!fighting && situation.groupDead > 0 && !situation.healerRezReady)
         mask |= NeedBit(Need::Resurrect);
-    if (situation.gearBroken && !situation.inFight && !situation.vendorNear)
+    // WI21e: broken gear of its own, or a worn mate near (a whole member places one for its mates, WI.19)
+    if ((situation.gearBroken || situation.matesWorn > 0) && !situation.inFight && !situation.vendorNear)
         mask |= NeedBit(Need::Repair);
     return mask;
 }
@@ -811,6 +1245,22 @@ inline bool AnswerTarget(Situation const& situation, UsableEntry const& entry, N
     hits = 1;
     Shape const shape = entry.shape;
 
+    // WI21a (WI.19): a group item is used for the others it reaches (hits: those who gain), never by a user the core
+    // refuses (WI21b). One worth only its group is never used for the user alone; a party Protect or Heal item then
+    // takes the user's own rule below (CP6, GroupOnly)
+    if (entry.partyArea && SelfNeed(need))
+    {
+        GroupReach const reach = GroupGain(situation, entry);
+        if (GroupVerdictOf(reach) == GroupVerdict::Use)
+        {
+            target = SelfTarget(situation, shape);
+            hits = static_cast<std::uint8_t>(std::min(reach.members + (reach.user ? 1 : 0), 255));
+            return true;
+        }
+        if (GroupOnly(entry))
+            return false;
+    }
+
     // a heal while the bot is whole goes to the most hurt friend in reach, by an item that can be aimed at one
     if (need == Need::Heal && situation.healthPct >= HEAL_HEALTH_PCT)
     {
@@ -875,8 +1325,9 @@ inline bool AnswerTarget(Situation const& situation, UsableEntry const& entry, N
         return true;
     }
 
-    // Resurrect: the nearest dead group member in reach
-    std::int8_t const index = DeadFriend(situation, entry.minRangeYards, UnitReach(entry.rangeFriendYards));
+    // Resurrect: the nearest dead group member in the walk's reach (WI21f: UseCablesAction walks up to it)
+    std::int8_t const index =
+        DeadFriend(situation, entry.minRangeYards, std::max(UnitReach(entry.rangeFriendYards), CABLES_WALK_YARDS));
     if (index < 0)
         return false;
     target = UnitTarget(situation.units[static_cast<std::size_t>(index)]);
@@ -902,7 +1353,14 @@ inline SpendCase SpendCaseFor(Situation const& situation, UsableEntry const& ent
         if (index >= 0 && situation.units[static_cast<std::size_t>(index)].flees)
             spendCase.minutesSaved = RUNNER_MINUTES;
     }
-    spendCase.hits = hits;
+    // WI21e: a repair bot spares each member who repairs at it the errand's trip, out of a fight (no death to weigh)
+    if (entry.kind == Kind::Summon && entry.sub == static_cast<std::uint8_t>(Sub::Repair))
+    {
+        spendCase.trip = true;
+        spendCase.minutesSaved = situation.tripMinutes * static_cast<float>(RepairMembers(situation));
+    }
+    spendCase.hits = entry.partyArea ? 1 : hits;  // WI21a: a group item's hits are its members
+    spendCase.members = entry.partyArea ? hits : 1;
     spendCase.stake = situation.stake;
     spendCase.won = OfferDetail::Won(situation);
     spendCase.deathCopper = DeathCopper(situation.earnCopperPerMinute, situation.repairCopper);
@@ -936,7 +1394,9 @@ inline Offer MakeOffer(Situation const& situation, std::span<UsableEntry const> 
 {
     using namespace OfferDetail;
     Offer offer;
-    float const danger = Danger(situation);
+    FightDanger const fight = FightDangerOf(situation);
+    float const danger = fight.danger;
+    float const groupDanger = std::max(danger, fight.groupDanger);  // WI21a: a group item weighs the group's
     NeedMask const wanted = WantedNeeds(situation, danger);
     if (wanted == 0)
         return offer;
@@ -1010,7 +1470,8 @@ inline Offer MakeOffer(Situation const& situation, std::span<UsableEntry const> 
             std::uint8_t hits = 1;
             if (!AnswerTarget(situation, entry, need, target, hits))
                 continue;
-            SpendCase const spendCase = SpendCaseFor(situation, entry, danger, hits, false);
+            SpendCase const spendCase =
+                SpendCaseFor(situation, entry, GroupUse(situation, entry) ? groupDanger : danger, hits, false);
             SpendVerdict const verdict = Spend(spendCase);
             if (!verdict.spend)
             {

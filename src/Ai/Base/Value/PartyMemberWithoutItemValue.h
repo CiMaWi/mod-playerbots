@@ -27,6 +27,27 @@ std::vector<Item*> Stacks(PlayerbotAI* botAI, Planner::UpkeepStock kind);
 Player* Next(PlayerbotAI* botAI, Planner::UpkeepStock kind);
 }  // namespace Handout
 
+// Item use WI21f2: a warlock's healthstone for its group, by the same hand-over (the rule ItemUse::NextStone)
+namespace Handout
+{
+// The warlock's healthstone (any rank: the bags hold one), or null
+Item* Stone(PlayerbotAI* botAI);
+// The bot member near the warlock that holds no stone and takes its one, or null. Outside combat only
+Player* NextStone(PlayerbotAI* botAI);
+}  // namespace Handout
+
+class PartyMemberWithoutHealthstoneValue : public PartyMemberValue
+{
+public:
+    PartyMemberWithoutHealthstoneValue(PlayerbotAI* botAI, std::string const name = "party member without healthstone")
+        : PartyMemberValue(botAI, name)
+    {
+    }
+
+protected:
+    Unit* Calculate() override;
+};
+
 // Whom the mage hands a stack of the kind now: Handout::Next while it holds a stack to spare
 class PartyMemberWithoutItemValue : public PartyMemberValue
 {

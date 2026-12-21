@@ -216,9 +216,13 @@ struct Store
     // AW17 (§3.10 parts 4, 5): the flight under way (its take to its end; the step runs while it holds, on the bot's
     // map thread), whether this fight had one (FightInput::fled: set at the take, from `fleeing` at the next open), its
     // clock, the two moments for AW58 (cleared at the end), the pets and guardians it holds passive, and what the end
-    // row reads: the map, the yards walked from the last place, the health at the take and the lowest since
+    // row reads: the map, the yards walked from the last place, the health at the take and the lowest since. AU3c: the
+    // fight's first take, what its lesson reads: the side's health then and the leave's `theirs` (reset at an open that
+    // is not a flight's)
     bool fleeing = false;
     bool fled = false;
+    float fightTakePct = -1.0f;
+    std::uint32_t fightStill = 0;
     AwarenessRules::FlightClock flight;
     AwarenessRules::FleeMoments moments;
     std::vector<EncounterHelpers::SavedMinionStance> stances;
@@ -572,8 +576,14 @@ bool HandleTermCommand(ChatHandler* handler, std::string_view rest);
 // The record (AW5): world log rows FightScene, FightEnemy and DeathScene, read off the picture; bots only, while the
 // world log wants the type. The bot's own attack on a target it picked (AttackAction::Attack, the action's name)
 void NoteAttack(PlayerbotAI* botAI, std::uint64_t targetGuid, std::string_view action);
+// The walk's attack names its joiners (AU5a): the take's target and the joiners the engine would call on the current
+// picture, kept as the pick keeps them for the fight that opens on the target. Called before the attack; no row
+void NoteNamed(PlayerbotAI* botAI, std::uint64_t targetGuid);
 // The fight tally opened a fight (the core's enter edge): FightScene and a FightEnemy for each unit in the fight
 void OnFightOpen(PlayerbotAI* botAI);
+// AU3d (AU.12): how much of the span from `since` to `now` (the executor's last tick, 0 = none) the bot was in a fight,
+// as the fight tally opened and closed it; 0 without a tally (the bot's own combat flag then). O(1)
+std::uint32_t FightedMs(PlayerbotAI* botAI, std::uint32_t since, std::uint32_t now);
 // The fight tally closed it (the leave edge): the note goes, and the worth learns from it (AW54, §3.9 part 1)
 void OnFightClose(PlayerbotAI* botAI);
 // At the start of an engine tick of an open fight: a FightEnemy for each unit that entered since the last tick; a

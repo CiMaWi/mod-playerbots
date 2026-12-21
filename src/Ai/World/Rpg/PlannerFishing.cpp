@@ -253,6 +253,9 @@ void FillFishWaters(Snapshot const& snapshot, SkillPath::Path const* path, Mater
         return;
     Goals::GatherNode option = Fish::TripOption(candidate.water, fisher, candidate.risk, pool, *nearest,
                                                 static_cast<float>(Gather::WalkMinutes(best, fisher.rates)));
+    // Economy EC11 (NR.4): a sick bot's trip to a spot in its safe area passes the sick gate (fishing fights nothing)
+    option.safe =
+        situation.sickSafePlace && situation.sickSafePlace(nearest->map, nearest->x, nearest->y, snapshot.zone, 0);
     if (option.id)
         situation.waters.push_back(std::move(option));
 }

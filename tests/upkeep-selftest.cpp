@@ -219,10 +219,11 @@ void CheckSickRests()
         Check(ground == !row.sickOpen, word + (row.sickOpen ? " stays" : " ends") + " while the bot is sick");
         Check(!air && !Upkeep::SickEndsStatus(row.status, true, true, true),
               word + ": a flight in the air lands first");
-        bool const handedOver = row.status == 11 || row.status == 10 || row.status == 5;
+        bool const handedOver =
+            row.status == 11 || row.status == 10 || row.status == 5 || row.status == 9 || row.status == 12;
         Check(sinceRise == (ground && !handedOver),
               word + (handedOver ? ": a sick bot keeps the goal it started after the rise (errand, bind walk, safe "
-                                   "route order)"
+                                   "route order, safe lap or fishing trip)"
                                  : ": the goal's start time does not keep it"));
         Check(!Upkeep::SickEndsStatus(row.status, false, false, false) &&
                   !Upkeep::SickEndsStatus(row.status, false, false, true),
@@ -369,16 +370,23 @@ void CheckSickRests()
     // Questing-3 QT8: a sick bot's order of a route built of safe hand-ins and takes (RoutePlan::safeVisits) is a goal
     // recover hands over: started after the rise it stays, one from before the death ends. An order of any other
     // route (field work), of the circuit or a delivery is no such goal, so the caller's goalSinceRise stays false
-    Check(Upkeep::SickGoal(5, false, true) && !Upkeep::SickEndsStatus(5, true, false, true),
+    Check(Upkeep::SickGoal(5, false, true, false) && !Upkeep::SickEndsStatus(5, true, false, true),
           "QT8: the order of a safe route started after the rise goes on while sick (mutant: it ends, sick)");
     Check(Upkeep::SickEndsStatus(5, true, false, false),
           "QT8: a quest order from before the death ends at the healer (mutant: goalSinceRise not asked)");
-    Check(!Upkeep::SickGoal(5, false, false) && !Upkeep::SickGoal(5, true, false),
+    Check(!Upkeep::SickGoal(5, false, false, false) && !Upkeep::SickGoal(5, true, false, true),
           "QT8: an order of a route with field work, the circuit or a delivery is no sick goal (mutant: any DO_QUEST)");
-    Check(Upkeep::SickGoal(11, false, false) && Upkeep::SickGoal(10, true, false) &&
-              !Upkeep::SickGoal(10, false, true) && !Upkeep::SickGoal(2, true, true) &&
-              !Upkeep::SickGoal(7, true, true),
+    Check(Upkeep::SickGoal(11, false, false, false) && Upkeep::SickGoal(10, true, false, false) &&
+              !Upkeep::SickGoal(10, false, true, true) && !Upkeep::SickGoal(2, true, true, true) &&
+              !Upkeep::SickGoal(7, true, true, true),
           "QT8: the errand and the bind walk stay sick goals; another trip, go camp or rest are none");
+    // Economy EC11 (NR.4): a lap or a fishing trip the sick gate passed (safe: no fight, the safe area) is a goal
+    // recover hands over; a gather or fishing status without that mark is none
+    Check(Upkeep::SickGoal(9, false, false, true) && Upkeep::SickGoal(12, false, false, true) &&
+              !Upkeep::SickGoal(9, true, true, false) && !Upkeep::SickGoal(12, true, true, false) &&
+              !Upkeep::SickEndsStatus(12, true, false, true) && Upkeep::SickEndsStatus(12, true, false, false),
+          "EC11: a safe lap or fishing trip started after the rise goes on while sick, an unmarked one is no sick goal "
+          "(mutant: the fishing trip ends, sick)");
     // The sickness over: rest times out and the pick offers every status again, the errand start too
     bool everyStatus = true;
     for (StatusRow const& row : STATUS_ROWS)

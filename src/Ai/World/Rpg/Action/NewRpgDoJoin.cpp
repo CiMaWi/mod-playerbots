@@ -21,6 +21,7 @@
 #include "Group.h"
 #include "GroupProvisions.h"
 #include "GroupPurposeMgr.h"
+#include "ItemBotFacts.h"
 #include "Map.h"
 #include "NewRpgInfo.h"
 #include "NewRpgStatusEnd.h"
@@ -227,6 +228,9 @@ bool NewRpgDoJoinAction::Hold(uint32 map, float x, float y, float z, uint32 aske
     // A failed walk ends the status by itself (GoTo's typed end) and is not cannot_come: the request is handed over,
     // the planner's Join starts the way again, and the provisions wait bounds it
     WorldPosition const place(map, x, y, z);
+    // Item use WI21d: the set-out wait is where a member places a feast or a ritual for the group (ItemUse::PlaceFor);
+    // a ritual's table spares the short ones their walk to the vendor
+    ItemUse::NoteGroupHold(botAI);
     if (!Provisions::Provisioned(bot))
     {
         GoTo(place, VENDOR_REACH_YARDS);

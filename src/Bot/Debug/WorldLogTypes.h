@@ -116,9 +116,12 @@ enum class DecisionKind : uint8_t
     HealDraw,         // combat foundation (CF18c, CF.325): a heal pick's draw ended (an unseen member the heal reach
                       // walked to see), choice end, reason seen, gone, other or contact, value its seconds; ref the
                       // member's guid
+    ItemGroup,        // item use (WI21b): a group item held for a wanted need and not used (skip:alone, skip:covered;
+                      // reason the need), and a use's reach a second on (reached; reason full or short, value the
+                      // members under its aura, asked); ref the item's entry
 };
 
-constexpr size_t DECISION_KIND_COUNT = 58;
+constexpr size_t DECISION_KIND_COUNT = 59;
 // clang-format off: a grid of five words per line
 constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS = {
     "rpg_status",      "route",           "trip",            "errand",          "inn",
@@ -132,9 +135,10 @@ constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS 
     "fight",           "engine",          "plan_moment",     "strength",        "qgroup",
     "share",           "follow",          "dungeon",         "walk",            "recover",
     "take",            "earn",            "combat_hold",     "combat_relieve",  "big_cooldown",
-    "threat_hold",     "threat_shift",    "heal_draw"};
+    "threat_hold",     "threat_shift",    "heal_draw",       "item_group"};
 // clang-format on
-static_assert(static_cast<size_t>(DecisionKind::HealDraw) + 1 == DECISION_KIND_COUNT, "a word for every decision kind");
+static_assert(static_cast<size_t>(DecisionKind::ItemGroup) + 1 == DECISION_KIND_COUNT,
+              "a word for every decision kind");
 
 // The alternatives a row holds (the last two came with awareness AT2a, their columns after `ref`); Offer keeps the
 // best OFFERED_ALTERNATIVES

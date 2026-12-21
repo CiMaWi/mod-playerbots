@@ -15,6 +15,7 @@
 #include "AuctionIndexRules.h"
 #include "Define.h"
 #include "EnchantRules.h"
+#include "GemRules.h"
 #include "ScrollWorthRules.h"
 
 class Item;
@@ -24,6 +25,11 @@ class SpellInfo;
 class StatsWeightCalculator;
 struct ItemTemplate;
 
+namespace GemReader
+{
+struct Worn;
+}
+
 // The worn pieces a permanent enchant may go on, read once for the cast and the scroll (profession coverage WPC34,
 // WPC36, DECISIONS WPC.25): the enchanter's own cast (CraftVisit.cpp's EnchantTarget), the auctioneer visit's scroll
 // line (AuctionVisit.cpp's BuildGearLines) and the scroll's use at the next safe moment (UseBuffsStrategy.cpp). The
@@ -31,17 +37,23 @@ struct ItemTemplate;
 // thread throughout
 namespace EnchantPieces
 {
-// The permanent enchant a spell puts on (its SPELL_EFFECT_ENCHANT_ITEM), 0 for none (a processing spell, a temporary
-// enchant)
+// The permanent enchant a spell puts on (its SPELL_EFFECT_ENCHANT_ITEM), or the socket it adds (its
+// SPELL_EFFECT_ENCHANT_ITEM_PRISMATIC: the buckle, a blacksmith's bracer or glove socket; item-use WI22e); 0 for none
+// (a processing spell, a temporary enchant)
 uint32 PermanentEnchantOf(uint32 spell);
+// The item's enchantment slot that enchant goes in: EnchantRules::PERMANENT_SLOT or PRISMATIC_SLOT
+uint8 EnchantSlotOf(uint32 spell);
 
-// The enchant rule's view of the spell: its enchant and the core's tier rule (BaseLevel, ALLOW_LOW_LEVEL_BUFF)
+// The enchant rule's view of the spell: its enchant, the core's tier rule (BaseLevel, ALLOW_LOW_LEVEL_BUFF) and slot
 EnchantRules::Enchant EnchantOf(SpellInfo const* info, uint32 enchantId);
 
-// A scroll's enchant spell: a consumable item enhancement whose first spell puts on a permanent enchant; 0 for any
-// other item
+// An enchanting item's spell: any item whose first spell puts a permanent enchant on a worn weapon or armor piece
+// (scrolls, kits, scopes, arcanums, inscriptions; WI22b); 0 for any other item (the mount items among them)
 uint32 ScrollSpellOf(ItemTemplate const* proto);
-bool IsScroll(uint32 entry);
+// An upgrade of a worn piece the visit's one upgrade line and the vendor's buy take: an enchanting item or a gem
+// (WI22d), not gear that fills a slot
+bool IsUpgrade(ItemTemplate const* proto);
+bool IsUpgrade(uint32 entry);
 
 // The worn pieces the spell fits, each with its level, item level and present enchant, and the item it is
 struct Worn
@@ -52,8 +64,10 @@ struct Worn
 
 // With a calculator every piece's new enchant is scored (a scroll's worth needs it); without one only where a
 // different present enchant is compared (the cast's choice, EnchantRules::PieceFor), on a calculator made at the
-// first such piece. The head is left out where `head` is false: a buff use's slot 0 names the bot itself
-Worn Read(Player* bot, SpellInfo const* info, uint32 enchantId, StatsWeightCalculator* calculator, bool head = true);
+// first such piece. The present enchant is the one in the slot the spell writes; an added socket is scored, with a
+// calculator and gems, by what the best of the gems gains in it (GemReader::SocketGainOf), never by a stat of its own
+Worn Read(Player* bot, SpellInfo const* info, uint32 enchantId, StatsWeightCalculator* calculator,
+          std::vector<GemRules::Gem> const* gems = nullptr);
 
 // One bot's scroll reads: gear's inputs (the worn score, the band's earning rate, the hours per level) and its copper
 // weight, read once for all of its scrolls
@@ -70,22 +84,31 @@ public:
         uint8 slot = 0;
         uint32 worth = 0;
     };
-    Target TargetOf(uint32 spell, bool head = true) const;
+    Target TargetOf(uint32 spell) const;
+    // An upgrade item's target and worth: a scroll's (TargetOf), a gem's the gem rule's gain on the piece it gains most
+    // on (GemReader::GainOf), worn as long as gear wears that piece (WI22d)
+    Target UpgradeOf(ItemTemplate const* proto) const;
     AuctionRules::CopperWeight Weight() const { return weight; }
 
 private:
+    // The gems an added socket is worth by: those the bot holds and the listed gems it would buy (WI22e)
+    std::vector<GemRules::Gem> const& SocketGems() const;
+
+    PlayerbotAI* ai;
     Player* bot;
     std::unique_ptr<StatsWeightCalculator> calculator;
+    mutable std::unique_ptr<GemReader::Worn> gemWorn;              // read at the first gem
+    mutable std::optional<std::vector<GemRules::Gem>> socketGems;  // read at the first added socket
     ScrollWorth::Bot worthBot;
     AuctionRules::CopperWeight weight;
 };
 
-// The visit's one scroll line (WPC36, PLAN 3.3): of this house's listed scrolls (`only` limits them, a test's filter),
-// the lot ScrollWorth::Pick buys, else the lot of the most worth (DecideLine then writes its skip row: the ceiling,
-// the gold); none when no scroll is worth anything to the bot or it keeps no possessions. A gear line under gear's
-// ceiling that names no auction: the lots of a scroll entry are alike, so where another buyer took the cheapest one
-// first the buy step takes the next within the ceiling, as a player clicks the next lot. A scroll entry the bot holds
-// is not bought again
+// The visit's one upgrade line (WPC36, PLAN 3.3, 3.18): of this house's listed scrolls and gems (`only` limits them, a
+// test's filter), the lot ScrollWorth::Pick buys, else the lot of the most worth (DecideLine then writes its skip row:
+// the ceiling, the gold); none when no upgrade is worth anything to the bot or it keeps no possessions. A gear line
+// under gear's ceiling that names no auction: the lots of an entry are alike, so where another buyer took the cheapest
+// one first the buy step takes the next within the ceiling, as a player clicks the next lot. An entry the bot holds is
+// not bought again
 std::optional<AuctionRules::BuyLine> ScrollLineAt(PlayerbotAI* botAI, AuctionIndex::Snapshot const& snapshot,
                                                   uint8 houseId, std::vector<uint32> const& only, uint64 spendable);
 

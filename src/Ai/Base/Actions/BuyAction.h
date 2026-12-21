@@ -34,6 +34,9 @@ private:
     // A bot that keeps its possessions buys from its spare gold, per equipment slot, the vendor's upgrade worth most
     // above its price, and wears it (gear WG5)
     void BuyGearByWorth(Creature* vendor, ObjectGuid vendorguid, VendorItemData const* tItems, GearVisit& visit);
+    // WI22b, WI22d: the same for the vendor's items that enchant a worn piece (an arcanum, an inscription) and gems:
+    // gold only, the bot's level and standing met, one a visit; the buff tick puts it on
+    void BuyUpgradesByWorth(Creature* vendor, ObjectGuid vendorguid, VendorItemData const* tItems, GearVisit& visit);
     // Buys one of the item at the slot of the offer the action chose, not the first slot with the item id (WCT4)
     bool BuyItem(VendorItemData const* tItems, ObjectGuid vendorguid, ItemTemplate const* proto,
                  VendorItem const* chosen);
