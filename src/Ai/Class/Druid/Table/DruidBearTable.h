@@ -34,8 +34,8 @@ inline constexpr auto BearRows = spec::Rows(
     race::RaceRows,
     // Heal, solo: Regrowth on the bot at low health, Healing Touch before it
     SoloSelfHealRows,
-    // Rotation, at its head: the hold; Berserk (option "boost")
-    CcRows, race::RaceCooldownRows, BerserkRow,
+    // Rotation, at its head: the hold while solo; Berserk (option "boost")
+    SoloCcRows, race::RaceCooldownRows, BerserkRow,
     // Challenging Roar on four enemies, Mangle while Berserk lasts, Demoralizing Roar on three, Swipe on two
     spec::Aoe("challenging roar", spec::Centre::Self, 4), spec::Proc("mangle (bear)", "berserk", spec::Subject::Target),
     spec::Aoe("demoralizing roar", spec::Centre::Self, 3), spec::Aoe("swipe (bear)", spec::Centre::Self, 2),

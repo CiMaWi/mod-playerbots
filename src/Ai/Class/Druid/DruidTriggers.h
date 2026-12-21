@@ -51,12 +51,6 @@ public:
     bool IsActive() override;
 };
 
-class PredatorsSwiftnessTrigger : public HasAuraTrigger
-{
-public:
-    PredatorsSwiftnessTrigger(PlayerbotAI* botAI) : HasAuraTrigger(botAI, "predator's swiftness") {}
-};
-
 class NaturesSwiftnessActiveTrigger : public HasAuraTrigger
 {
 public:

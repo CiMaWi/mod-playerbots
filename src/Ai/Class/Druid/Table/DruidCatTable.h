@@ -44,8 +44,8 @@ inline constexpr auto CatRows = spec::Rows(
     spec::Heal("healing touch on party", HealthTier::Critical).Option("offheal"),
     spec::Heal("healing touch on party", HealthTier::Low).Option("offheal"),
     spec::Heal("rejuvenation on party", HealthTier::Medium).Option("offheal"),
-    // Rotation, at its head: the hold while Predator's Swiftness lasts
-    CatCcRows,
+    // Rotation, at its head, solo: the hold
+    SoloCcRows,
     // Innervate on a healer low on mana, Rebirth, Berserk (option "boost"), Tiger's Fury low on energy, Savage Roar
     spec::Cooldown("innervate on healer", spec::CooldownUse::Recover).When(spec::Trigger("healer low mana")),
     RebirthRow, race::RaceCooldownRows, BerserkRow,

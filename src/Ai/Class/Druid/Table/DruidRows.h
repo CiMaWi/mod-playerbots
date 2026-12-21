@@ -59,11 +59,11 @@ inline constexpr auto DashRows =
 inline constexpr auto CcRows = spec::Rows(spec::Control("cyclone on cc"), spec::Control("hibernate on cc"),
                                           spec::Control("entangling roots on cc"));
 
-// The cat's: the same while Predator's Swiftness makes them instant
-inline constexpr auto CatCcRows =
-    spec::Rows(spec::Control("cyclone on cc").When(spec::Trigger("predator's swiftness")),
-               spec::Control("hibernate on cc").When(spec::Trigger("predator's swiftness")),
-               spec::Control("entangling roots on cc").When(spec::Trigger("predator's swiftness")));
+// Feral: the same while solo; the hold steps out of the form through its action's prerequisites (a solo feral spends
+// its form's power on it, a grouped one, above all a tank, keeps its form; KC.224)
+inline constexpr auto SoloCcRows =
+    spec::Rows(spec::Control("cyclone on cc").When(spec::Solo()), spec::Control("hibernate on cc").When(spec::Solo()),
+               spec::Control("entangling roots on cc").When(spec::Solo()));
 
 // Nature's Grasp while attacked (Balance, Restoration: the feral forms refuse it, and a melee druid wants its attacker
 // in reach; KC.219)
