@@ -55,6 +55,19 @@ struct Socketing
     float gain = 0.0f;
 };
 Socketing Best(Player* bot, Held const& held, StatsWeightCalculator& calculator);
+
+// The worn pieces with sockets, each with the rest of the body, read once for many gems (the visit's listed gems)
+struct Worn
+{
+    std::vector<Item*> items;
+    std::vector<uint8> slots;
+    std::vector<GemRules::Piece> pieces;
+    std::vector<GemRules::Body> bodies;
+};
+Worn WornOf(Player* bot, StatsWeightCalculator& calculator);
+// What one gem of the entry gains on the worn piece it gains most on (the auction line's and the vendor's worth of a
+// listed gem, WI22d); piece null when it gains nothing or the bot may not use it
+Socketing GainOf(Player* bot, Worn const& worn, ItemTemplate const* proto, StatsWeightCalculator& calculator);
 // Whether the gem fits a socket of a worn piece at all (a held gem that does not is no keep)
 bool FitsWorn(Player* bot, GemRules::Gem const& gem);
 // Whether one of these gems would go into a worn piece now: the bags keep it until the buff tick sockets it

@@ -465,16 +465,15 @@ void BuyAction::BuyUpgradesByWorth(Creature* vendor, ObjectGuid vendorguid, Vend
         for (VendorItem const* vendorItem : tItems->m_items)
         {
             ItemTemplate const* proto = sObjectMgr->GetItemTemplate(vendorItem->item);
-            uint32 const spell = EnchantPieces::ScrollSpellOf(proto);
             // gold only (a token or points offer is another purchase); CanUseItem reads level and reputation
-            if (!spell || vendorItem->ExtendedCost || bot->HasItemCount(proto->ItemId) ||
+            if (!EnchantPieces::IsUpgrade(proto) || vendorItem->ExtendedCost || bot->HasItemCount(proto->ItemId) ||
                 std::find(visit.failed.begin(), visit.failed.end(), proto->ItemId) != visit.failed.end() ||
                 bot->CanUseItem(proto) != EQUIP_ERR_OK || !CanAfford(vendorItem, proto, vendor, true))
                 continue;
 
             if (!reader)
                 reader.emplace(botAI);
-            EnchantPieces::ScrollReader::Target const target = reader->TargetOf(spell);
+            EnchantPieces::ScrollReader::Target const target = reader->UpgradeOf(proto);
             if (!target.worth)
                 continue;
             offers.push_back(ScrollWorth::OfferOf(proto->ItemId, target.slot, target.worth,

@@ -50,25 +50,22 @@ bool Usable(Player* bot, ItemTemplate const* proto, uint32 enchantId)
     return enchant->requiredLevel <= bot->GetLevel();
 }
 
-// The candidates' best piece; items null: the pick is not turned into gem items (the keep rule's question)
-Socketing BestOf(Player* bot, std::vector<GemRules::Gem> const& candidates,
-                 std::vector<std::vector<Item*>> const* items, StatsWeightCalculator& calculator)
+// The candidates' best piece of the worn ones; items null: the pick is not turned into gem items (the keep rule's
+// question, a listed gem's worth)
+Socketing BestOf(Worn const& worn, std::vector<GemRules::Gem> const& candidates,
+                 std::vector<std::vector<Item*>> const* items)
 {
     Socketing best;
     if (candidates.empty())
         return best;
-    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+    for (std::size_t p = 0; p < worn.items.size(); ++p)
     {
-        Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
-        if (!item || item->IsBroken() || !item->HasSocket())
-            continue;
-        GemRules::Pick const pick =
-            GemRules::Choose(PieceOf(item, calculator), BodyOf(bot, slot, &calculator), candidates);
+        GemRules::Pick const pick = GemRules::Choose(worn.pieces[p], worn.bodies[p], candidates);
         if (!pick.Any() || pick.gain <= best.gain)
             continue;
         best = Socketing();
-        best.piece = item;
-        best.slot = slot;
+        best.piece = worn.items[p];
+        best.slot = worn.slots[p];
         best.gain = pick.gain;
         if (!items)
             continue;
@@ -82,6 +79,7 @@ Socketing BestOf(Player* bot, std::vector<GemRules::Gem> const& candidates,
     }
     return best;
 }
+
 }  // namespace
 
 GemRules::Gem GemOf(ItemTemplate const* proto, uint32 enchantId, StatsWeightCalculator* calculator)
@@ -124,6 +122,22 @@ GemRules::Gem GemOfEnchant(uint32 enchantId, StatsWeightCalculator* calculator)
     return GemOf(sObjectMgr->GetItemTemplate(enchant->GemID), enchantId, calculator);
 }
 
+namespace
+{
+// A gem item as a candidate of one (a listed gem, a gem the keep rule asks about); entry 0 when the bot may not use it
+GemRules::Gem CandidateOf(Player* bot, ItemTemplate const* proto, StatsWeightCalculator& calculator)
+{
+    GemPropertiesEntry const* properties = bot && proto && proto->Class == ITEM_CLASS_GEM
+                                               ? sGemPropertiesStore.LookupEntry(proto->GemProperties)
+                                               : nullptr;
+    if (!properties || !Usable(bot, proto, properties->spellitemenchantement))
+        return GemRules::Gem();
+    GemRules::Gem gem = GemOf(proto, properties->spellitemenchantement, &calculator);
+    gem.held = 1;
+    return gem;
+}
+}  // namespace
+
 GemRules::Body BodyOf(Player* bot, uint8 exceptSlot, StatsWeightCalculator* calculator)
 {
     GemRules::Body body;
@@ -151,6 +165,22 @@ GemRules::Piece PieceOf(Item const* item, StatsWeightCalculator& calculator)
     piece.stats =
         GemRules::StatsOf(calculator.CalculatePiece(item->GetEntry(), item->GetItemRandomPropertyId(), bare), piece);
     return piece;
+}
+
+Worn WornOf(Player* bot, StatsWeightCalculator& calculator)
+{
+    Worn worn;
+    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+    {
+        Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+        if (!item || item->IsBroken() || !item->HasSocket())
+            continue;
+        worn.items.push_back(item);
+        worn.slots.push_back(slot);
+        worn.pieces.push_back(PieceOf(item, calculator));
+        worn.bodies.push_back(BodyOf(bot, slot, &calculator));
+    }
+    return worn;
 }
 
 Shares SharesOf(Item const* item, std::array<uint32, GemRules::SOCKETS> const& gemEnchants)
@@ -207,7 +237,17 @@ Held HeldOf(Player* bot, std::vector<Item*> const& gems, StatsWeightCalculator& 
 
 Socketing Best(Player* bot, Held const& held, StatsWeightCalculator& calculator)
 {
-    return BestOf(bot, held.candidates, &held.items, calculator);
+    if (held.candidates.empty())
+        return Socketing();
+    return BestOf(WornOf(bot, calculator), held.candidates, &held.items);
+}
+
+Socketing GainOf(Player* bot, Worn const& worn, ItemTemplate const* proto, StatsWeightCalculator& calculator)
+{
+    GemRules::Gem const gem = CandidateOf(bot, proto, calculator);
+    if (!gem.entry)
+        return Socketing();
+    return BestOf(worn, {gem}, nullptr);
 }
 
 bool FitsWorn(Player* bot, GemRules::Gem const& gem)
@@ -227,17 +267,13 @@ bool FitsWorn(Player* bot, GemRules::Gem const& gem)
 
 bool WouldSocket(Player* bot, ItemTemplate const* proto)
 {
-    GemPropertiesEntry const* properties = bot && proto && proto->Class == ITEM_CLASS_GEM
-                                               ? sGemPropertiesStore.LookupEntry(proto->GemProperties)
-                                               : nullptr;
-    if (!properties || !Usable(bot, proto, properties->spellitemenchantement))
+    if (!bot || !proto || proto->Class != ITEM_CLASS_GEM)
         return false;
     StatsWeightCalculator calculator(bot);
     calculator.SetUpForEquipCompare();
-    GemRules::Gem gem = GemOf(proto, properties->spellitemenchantement, &calculator);
+    GemRules::Gem const gem = CandidateOf(bot, proto, calculator);
     if (!gem.entry || !FitsWorn(bot, gem))
         return false;
-    gem.held = 1;
-    return BestOf(bot, {gem}, nullptr, calculator).piece != nullptr;
+    return BestOf(WornOf(bot, calculator), {gem}, nullptr).piece != nullptr;
 }
 }  // namespace GemReader

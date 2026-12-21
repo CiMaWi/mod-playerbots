@@ -13,6 +13,7 @@
 #include "AuctionIndex.h"
 #include "AuctionPricing.h"
 #include "GameTime.h"
+#include "GemReader.h"
 #include "Item.h"
 #include "ObjectMgr.h"
 #include "PlannerService.h"
@@ -57,7 +58,12 @@ uint32 EnchantPieces::ScrollSpellOf(ItemTemplate const* proto)
     return spell;
 }
 
-bool EnchantPieces::IsScroll(uint32 entry) { return ScrollSpellOf(sObjectMgr->GetItemTemplate(entry)) != 0; }
+bool EnchantPieces::IsUpgrade(ItemTemplate const* proto)
+{
+    return proto && ((proto->Class == ITEM_CLASS_GEM && proto->GemProperties) || ScrollSpellOf(proto));
+}
+
+bool EnchantPieces::IsUpgrade(uint32 entry) { return IsUpgrade(sObjectMgr->GetItemTemplate(entry)); }
 
 EnchantPieces::Worn EnchantPieces::Read(Player* bot, SpellInfo const* info, uint32 enchantId,
                                         StatsWeightCalculator* calculator)
@@ -139,6 +145,32 @@ EnchantPieces::ScrollReader::Target EnchantPieces::ScrollReader::TargetOf(uint32
     return target;
 }
 
+EnchantPieces::ScrollReader::Target EnchantPieces::ScrollReader::UpgradeOf(ItemTemplate const* proto) const
+{
+    if (uint32 const spell = ScrollSpellOf(proto))
+        return TargetOf(spell);
+    Target target;
+    if (!IsUpgrade(proto))
+        return target;
+    if (!gemWorn)
+        gemWorn = std::make_unique<GemReader::Worn>(GemReader::WornOf(bot, *calculator));
+    GemReader::Socketing const best = GemReader::GainOf(bot, *gemWorn, proto, *calculator);
+    if (!best.piece)
+        return target;
+    // gear's worth reads the piece's gain only: the piece now as 0, with the gem as the gem rule's gain on it
+    GearWorth::WorthInput in;
+    in.itemScore = best.gain;
+    in.summedScore = worthBot.summedScore + best.gain;
+    in.level = worthBot.level;
+    in.itemLevel = best.piece->GetTemplate()->ItemLevel;
+    in.earnCopperPerMinute = worthBot.earnCopperPerMinute;
+    in.hoursPerLevel = worthBot.hoursPerLevel;
+    target.piece = best.piece;
+    target.slot = best.slot;
+    target.worth = GearWorth::Worth(in);
+    return target;
+}
+
 std::optional<AuctionRules::BuyLine> EnchantPieces::ScrollLineAt(PlayerbotAI* botAI,
                                                                  AuctionIndex::Snapshot const& snapshot, uint8 houseId,
                                                                  std::vector<uint32> const& only, uint64 spendable)
@@ -148,15 +180,14 @@ std::optional<AuctionRules::BuyLine> EnchantPieces::ScrollLineAt(PlayerbotAI* bo
     Player* bot = botAI->GetBot();
     uint64 const ownGuid = bot->GetGUID().GetRawValue();
     int64 const now = static_cast<int64>(GameTime::GetGameTime().count());
-    std::optional<ScrollReader> reader;  // set up at the first scroll lot of this house
+    std::optional<ScrollReader> reader;  // set up at the first upgrade lot of this house
     std::vector<GearWorth::Offer> offers;
     for (auto const& [item, entry] : snapshot.items)
     {
         if (!only.empty() && std::find(only.begin(), only.end(), item) == only.end())
             continue;
         ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
-        uint32 const spell = ScrollSpellOf(proto);
-        if (!spell)
+        if (!IsUpgrade(proto))
             continue;
 
         std::optional<ScrollReader::Target> target;  // asked at the entry's first lot of this house
@@ -170,7 +201,7 @@ std::optional<AuctionRules::BuyLine> EnchantPieces::ScrollLineAt(PlayerbotAI* bo
                     break;
                 if (!reader)
                     reader.emplace(botAI);
-                target = reader->TargetOf(spell);
+                target = reader->UpgradeOf(proto);
             }
             if (!target->worth)
                 break;
