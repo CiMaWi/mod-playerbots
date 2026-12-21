@@ -1233,9 +1233,9 @@ bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uin
 }
 
 // The gear lines (gear WG7, PLAN 3.3, I4), once per visit after the buy list's lines, so the spendable gold and the
-// worn gear are current. Without a line, one no_offer row names the slot the bot would fill first: demand without
-// supply, for the market's readers (item 0, the slot as the value). On the strength buy trip (SG7, PLAN 3.4) only the
-// lines of slots behind stay, the one that lags most first. Then the scroll line (profession coverage WPC36b,
+// worn gear are current. Without a line, one no_offer row per slot the bot would fill (empty or lagging; EC32): demand
+// without supply, for the market's readers (item 0, the slot as the value). On the strength buy trip (SG7, PLAN 3.4)
+// only the lines of slots behind stay, the one that lags most first. Then the scroll line (profession coverage WPC36b,
 // EnchantPieces::ScrollLineAt), off the strength trip
 void BuildGearLines(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot const& index, uint8 houseId)
 {
@@ -1243,8 +1243,9 @@ void BuildGearLines(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot cons
     visit.gearBuilt = true;
     auto const started = std::chrono::steady_clock::now();
     uint64 const spendable = AuctionRules::Spendable(bot->GetMoney(), visit.kept, 0);
-    GearWorth::AuctionGear gear =
-        GearWorth::LinesAt(botAI, index, houseId, visit.only, visit.refusedAuctions, spendable);
+    GearWorth::AuctionGear gear;
+    if (!GearWorth::BuysNoGear(spendable))
+        gear = GearWorth::LinesAt(botAI, index, houseId, visit.only, visit.refusedAuctions, spendable);
     BankMail::StrengthTrip& trip = botAI->bankMail.strengthTrip;
     if (trip.on)
     {
@@ -1260,11 +1261,12 @@ void BuildGearLines(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot cons
     }
     visit.gearLines = std::move(gear.lines);
     RecordStep("auction gear lines", started);
-    if (visit.gearLines.empty() && gear.noOfferSlot != GearWorth::NO_SLOT && spendable > 0 && WorldLog::Active())
-        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Auction,
-                           AuctionWords::ChoiceWord(AuctionWords::Choice::Skip),
-                           AuctionWords::ReasonWord(AuctionWords::Reason::NoOffer),
-                           static_cast<float>(gear.noOfferSlot), {{"spendable", static_cast<float>(spendable)}}, 0);
+    if (visit.gearLines.empty() && spendable > 0 && WorldLog::Active())
+        for (uint8 const slot : gear.noOfferSlots)
+            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Auction,
+                               AuctionWords::ChoiceWord(AuctionWords::Choice::Skip),
+                               AuctionWords::ReasonWord(AuctionWords::Reason::NoOffer), static_cast<float>(slot),
+                               {{"spendable", static_cast<float>(spendable)}}, 0);
     if (trip.on)
         return;
     auto const scrollStarted = std::chrono::steady_clock::now();
