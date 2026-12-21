@@ -1123,6 +1123,17 @@ inline void UnspentScenarios(std::vector<Check>& checks)
     Add(checks, "unspent auction: more gain (a new stack, a better price), the auction offer returns",
         PlanOffers(gainUp, ErrandKind::Auction), Describe(gainUp));
 
+    // EC29a: a stack its holder keeps adds no gain to the bag stock (KeptInBags), so no auction stop is offered for
+    // it; control: the same 5000 c of stock a holder does not keep opens the stop
+    BankMail::UnspentRecord keeper;
+    TripPlan const keeps = UnspentPlan(keeper, UnspentNowOf(5, 0, 0, 0, 0), 0, 0, 0);
+    Add(checks, "unspent auction: a stack a holder keeps counts no gain and makes no auction offer",
+        !PlanOffers(keeps, ErrandKind::Auction), Describe(keeps));
+    BankMail::UnspentRecord sold;
+    TripPlan const listed = UnspentPlan(sold, UnspentNowOf(5, 0, 5000, 0, 0), 0, 5000, 0);
+    Add(checks, "unspent auction: control: the same stack a holder does not keep makes the auction offer",
+        PlanOffers(listed, ErrandKind::Auction), Describe(listed));
+
     // Wanted lines no live lot satisfied
     BankMail::UnspentRecord wanted;
     wanted.auction = BankMail::AuctionLeft(20, false, true);
