@@ -479,8 +479,10 @@ inline bool DecoyTarget(Situation const& situation, UsableEntry const& entry, Ta
 // only the hurt. The sample lists MAX_NEAR units, so a big raid is clipped
 struct GroupReach
 {
+    std::uint8_t inReach{0};  // WI21b: the others it reaches, gaining or not
     std::uint8_t members{0};  // the others who gain
     bool user{false};         // the user gains too
+    bool barred{false};       // WI21b: the user carries the drums' exclusion, so the core refuses its cast (111)
 };
 
 inline bool GroupGains(UsableEntry const& entry, std::uint8_t level, std::uint8_t covered, float healthPct)
@@ -497,6 +499,7 @@ inline GroupReach GroupGain(Situation const& situation, UsableEntry const& entry
     using namespace OfferDetail;
     GroupReach reach;
     reach.user = GroupGains(entry, situation.level, situation.selfCovered, situation.healthPct);
+    reach.barred = (situation.selfCovered & entry.coverAuras & GroupAuraBit(GroupAura::DrumsSpent)) != 0;
     for (std::size_t i = 0; i < UnitCount(situation); ++i)
     {
         NearUnit const& unit = situation.units[i];
@@ -504,10 +507,41 @@ inline GroupReach GroupGain(Situation const& situation, UsableEntry const& entry
             continue;
         if (entry.radiusYards > 0.0f && BotDistance(situation, unit) > entry.radiusYards)
             continue;
+        if (reach.inReach < 255)
+            ++reach.inReach;
         if (GroupGains(entry, unit.level, unit.coveredAuras, unit.healthPct) && reach.members < 255)
             ++reach.members;
     }
     return reach;
+}
+
+// WI21b: the group verdict, the item_group row's word (world-log.md): use (another gains, the user may cast it),
+// alone (no other member in its reach), covered (the user carries the drums' exclusion, or no member in reach gains:
+// covered, of the top level, or whole for a heal). Words: use alone covered
+enum class GroupVerdict : std::uint8_t
+{
+    Use,
+    Alone,
+    Covered,
+    Count
+};
+
+constexpr std::array<std::string_view, static_cast<std::size_t>(GroupVerdict::Count)> GROUP_VERDICT_WORDS = {
+    "use", "alone", "covered"};
+
+constexpr std::string_view GroupVerdictWord(GroupVerdict verdict)
+{
+    std::size_t const index = static_cast<std::size_t>(verdict);
+    return index < GROUP_VERDICT_WORDS.size() ? GROUP_VERDICT_WORDS[index] : std::string_view("covered");
+}
+
+constexpr GroupVerdict GroupVerdictOf(GroupReach const& reach)
+{
+    if (reach.inReach == 0)
+        return GroupVerdict::Alone;
+    if (reach.barred || reach.members == 0)
+        return GroupVerdict::Covered;
+    return GroupVerdict::Use;
 }
 
 // WI21a, the object rule (WI21c and WI21d read it): at most one group object of a kind (a feast, a soulwell, a
@@ -887,11 +921,12 @@ inline bool AnswerTarget(Situation const& situation, UsableEntry const& entry, N
     hits = 1;
     Shape const shape = entry.shape;
 
-    // WI21a (WI.19): a group item is used for the others it reaches, never for the user alone; hits: those who gain
+    // WI21a (WI.19): a group item is used for the others it reaches, never for the user alone, nor by a user the core
+    // refuses (WI21b); hits: those who gain
     if (entry.partyArea && SelfNeed(need))
     {
         GroupReach const reach = GroupGain(situation, entry);
-        if (reach.members == 0)
+        if (GroupVerdictOf(reach) != GroupVerdict::Use)
             return false;
         target = SelfTarget(situation, shape);
         hits = static_cast<std::uint8_t>(std::min(reach.members + (reach.user ? 1 : 0), 255));

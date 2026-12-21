@@ -37,7 +37,12 @@ bool UseItemFightAction::Execute(Event /*event*/)
               entry->item.entry, request.spellId, ItemUse::NeedWord(offer.need), static_cast<int>(offer.target.kind));
     // the entry's keys before the use: the list is not touched by it, but nothing after it reads the list
     ItemUse::UsableEntry const used = *entry;
+    // WI21b: a group item's reach before its use (an instant one covers the members at once), for its reached row
+    ItemUse::GroupReach const asked =
+        used.partyArea ? ItemUse::GroupGain(ItemUse::SampleSituation(botAI), used) : ItemUse::GroupReach{};
     ItemUse::UseResult const result = ItemUse::Use(bot, request);
+    if (used.partyArea && result.outcome != ItemUse::Outcome::Refused)
+        ItemUse::FollowGroupUse(bot, used, result.spellId, asked);
     // a refusal after Check said yes (the game's handler: Cause::Handler) blocks the entry as Check's would, so the
     // offer does not name it again at the next tick with a rebuild and a refused row each time
     if (result.outcome == ItemUse::Outcome::Refused && result.cause != ItemUse::Cause::None &&

@@ -15,6 +15,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_set>
+#include <utility>
 
 #include "AiObjectContext.h"
 #include "Awareness.h"
@@ -70,6 +71,7 @@ constexpr float FRIEND_YARDS = 40.0f;          // a group member this near is a 
 constexpr float VENDOR_YARDS = 60.0f;          // WI18 [E]: a repair vendor this near is "on the way": no repair gadget
 constexpr std::uint32_t RECENTLY_BANDAGED = 11196;  // the engine's aura after a bandage: no bandage while it lasts
 constexpr std::uint32_t DANGER_MS = 1000;           // CF17a: the fight's danger is made again this often
+constexpr std::uint32_t REACHED_MS = 1000;  // WI21b [E]: a group item's reach is read this long after its use (instant)
 
 constexpr std::array<std::string_view, 5> ROLE_WORDS = {"tank", "healer", "melee", "ranged", "caster"};
 
@@ -847,7 +849,119 @@ void NoteSpend(Player* bot, BotUsable& usable, Offer const& offer)
         {{"saves", verdict.savesCopper}, {"cost", verdict.costCopper}, {"danger", verdict.danger * 100.0f}},
         entry.item.entry);
 }
+
+// WI21b: the item_group row (world-log.md): per fight and need, a held group item that answers a wanted need and is
+// not used for its group (alone, covered); at the first verdict and again when it changes (a use counts as one, with
+// no row: its ItemUse row and the reached row tell it); the offer's 1 s cache bounds the rate
+void NoteGroup(Player* bot, BotUsable& usable, Situation const& situation)
+{
+    if (std::none_of(usable.fight.begin(), usable.fight.end(), [](UsableEntry const& e) { return e.partyArea; }))
+        return;
+    if (usable.groupFight != usable.fightSerial)
+    {
+        usable.groupFight = usable.fightSerial;
+        usable.groupNoted.fill(0);
+    }
+    NeedMask const wanted = WantedNeeds(situation);
+    for (UsableEntry const& entry : usable.fight)
+    {
+        if (!entry.partyArea || !EntryUsable(situation, entry))
+            continue;
+        for (std::size_t n = 0; n < NEED_COUNT; ++n)
+        {
+            Need const need = static_cast<Need>(n);
+            if (!(wanted & NeedBit(need)) || !OfferDetail::SelfNeed(need) || !EntryAnswers(entry, need))
+                continue;
+            GroupReach const reach = GroupGain(situation, entry);
+            GroupVerdict const verdict = GroupVerdictOf(reach);
+            std::uint8_t const mark = static_cast<std::uint8_t>(verdict) + 1;
+            if (std::exchange(usable.groupNoted[n], mark) == mark || verdict == GroupVerdict::Use ||
+                !WorldLog::Active())
+                continue;
+            std::string const choice = "skip:" + std::string(GroupVerdictWord(verdict));
+            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::ItemGroup, choice, NeedWord(need), reach.inReach,
+                               {{"gain", static_cast<float>(reach.members)}, {"barred", reach.barred ? 1.0f : 0.0f}},
+                               entry.item.entry);
+        }
+    }
+}
+
+// WI21b: the reached row's timer, on the user's own event processor (its map thread; dropped with the player): the
+// group's members on its map under the item's aura that the user cast, the user too, against those asked
+class GroupReachedEvent : public BasicEvent
+{
+public:
+    GroupReachedEvent(Player* bot, std::uint32_t spellId, std::uint8_t asked, std::uint32_t entry)
+        : bot_(bot), spellId_(spellId), asked_(asked), entry_(entry)
+    {
+    }
+
+    bool Execute(uint64 /*time*/, uint32 /*diff*/) override
+    {
+        ObjectGuid const caster = bot_->GetGUID();
+        std::uint32_t reached = bot_->HasAura(spellId_, caster) ? 1 : 0;
+        if (Group* group = bot_->GetGroup())
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* member = ref->GetSource();
+                if (member && member != bot_ && member->IsInWorld() && member->GetMap() == bot_->GetMap() &&
+                    member->HasAura(spellId_, caster))
+                    ++reached;
+            }
+        WorldLog::Decision(bot_, WorldLogFormat::DecisionKind::ItemGroup, "reached",
+                           reached < asked_ ? "short" : "full", static_cast<float>(reached),
+                           {{"asked", static_cast<float>(asked_)}}, entry_);
+        return true;
+    }
+
+private:
+    Player* bot_;
+    std::uint32_t spellId_;
+    std::uint8_t asked_;
+    std::uint32_t entry_;
+};
 }  // namespace
+
+GroupReach GroupReachNow(Player* bot, UsableEntry const& entry)
+{
+    Situation situation;
+    if (!bot)
+        return GroupReach{};
+    situation.level = static_cast<std::uint8_t>(std::min<std::uint32_t>(bot->GetLevel(), 255));
+    situation.healthPct = bot->GetHealthPct();
+    situation.x = bot->GetPositionX();
+    situation.y = bot->GetPositionY();
+    situation.z = bot->GetPositionZ();
+    situation.selfCovered = CoveredBy(bot, entry.coverAuras);
+    if (Group* group = bot->GetGroup())
+        for (GroupReference* ref = group->GetFirstMember(); ref && situation.unitCount < MAX_NEAR; ref = ref->next())
+        {
+            Player* member = ref->GetSource();
+            if (!member || member == bot || !member->IsInWorld() || member->GetMap() != bot->GetMap() ||
+                !member->IsAlive() || (entry.radiusYards > 0.0f && !bot->IsWithinDistInMap(member, entry.radiusYards)))
+                continue;
+            NearUnit& unit = situation.units[situation.unitCount++];
+            unit.guid = member->GetGUID().GetRawValue();
+            unit.x = member->GetPositionX();
+            unit.y = member->GetPositionY();
+            unit.z = member->GetPositionZ();
+            unit.level = static_cast<std::uint8_t>(std::min<std::uint32_t>(member->GetLevel(), 255));
+            unit.healthPct = std::max(member->GetHealthPct(), 0.1f);
+            unit.friendly = true;
+            unit.party = group->SameSubGroup(bot, member);
+            unit.coveredAuras = CoveredBy(member, entry.coverAuras);
+        }
+    return GroupGain(situation, entry);
+}
+
+void FollowGroupUse(Player* bot, UsableEntry const& entry, std::uint32_t spellId, GroupReach const& asked)
+{
+    if (!bot || !entry.partyArea || !spellId || !WorldLog::Active())
+        return;
+    std::uint8_t const count = static_cast<std::uint8_t>(std::min(asked.members + (asked.user ? 1 : 0), 255));
+    bot->m_Events.AddEvent(new GroupReachedEvent(bot, spellId, count, entry.item.entry),
+                           bot->m_Events.CalculateTime(REACHED_MS));
+}
 
 Offer const& FightOffer(PlayerbotAI* botAI)
 {
@@ -868,6 +982,7 @@ Offer const& FightOffer(PlayerbotAI* botAI)
     usable->offer = MakeOffer(situation, usable->fight);
     usable->offerMs = nowMs ? nowMs : 1;
     NoteSpend(botAI->GetBot(), *usable, usable->offer);
+    NoteGroup(botAI->GetBot(), *usable, situation);
     return usable->offer;
 }
 

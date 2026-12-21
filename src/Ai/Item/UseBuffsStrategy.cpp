@@ -26,6 +26,7 @@
 #include "ItemBotFacts.h"
 #include "ItemBuffRules.h"
 #include "ItemDemandRules.h"
+#include "ItemUsable.h"
 #include "ItemUse.h"
 #include "ItemUseIndex.h"
 #include "ItemUseKinds.h"
@@ -89,10 +90,11 @@ struct Holdings
     std::vector<ItemUse::Record> records;
     std::vector<std::uint32_t> auraGroups;
     std::vector<std::int32_t> auraAmounts;
-    std::array<std::uint32_t, 2> coat{};  // WI8b: the temporary enchantment on the main and the off hand, 0: none
-    std::vector<Item*> scrolls;           // WPC36b: the enchant scrolls in the bags (EnchantPieces::ScrollSpellOf)
-    std::vector<Item*> gems;              // WI22d: the gems in the bags
-    std::vector<std::uint32_t> worn;      // with a scroll or a gem held: the worn pieces, their enchants and gems
+    std::array<std::uint32_t, 2> coat{};    // WI8b: the temporary enchantment on the main and the off hand, 0: none
+    std::vector<Item*> scrolls;             // WPC36b: the enchant scrolls in the bags (EnchantPieces::ScrollSpellOf)
+    std::vector<Item*> gems;                // WI22d: the gems in the bags
+    std::vector<std::uint32_t> worn;        // with a scroll or a gem held: the worn pieces, their enchants and gems
+    std::vector<ItemUse::BuffReach> reach;  // WI21b: per list entry, a group buff's reach (ReadReach)
 };
 
 // The weapon slots a coating goes on, in order (the ranged slot's weapon is no melee weapon)
@@ -113,7 +115,9 @@ void AddItem(Player* bot, Item* item, ItemUseIndex const& index, Holdings& held)
 
     for (ItemUse::Record const& record : index.OfItem(proto->ItemId))
     {
-        if (!ItemUse::IsBuffSlot(record.exclude) && record.exclude != ItemUse::Exclude::Coating)
+        // WI21b: a group long buff (the raid drums) joins the slots' items and coatings
+        bool const slotted = ItemUse::IsBuffSlot(record.exclude) || record.exclude == ItemUse::Exclude::Coating;
+        if (!slotted && !ItemUse::PartyArea(record))
             continue;
 
         auto const same = std::find_if(held.list.begin(), held.list.end(), [&](ItemUse::UsableEntry const& entry)
@@ -125,6 +129,8 @@ void AddItem(Player* bot, Item* item, ItemUseIndex const& index, Holdings& held)
         }
 
         ItemUse::Classified const classified = ItemUse::Classify(record);
+        if (!slotted && classified.kind != ItemUse::Kind::LongBuff)
+            continue;
         ItemUse::UsableEntry entry;
         entry.record = index.IdOf(record);
         entry.item = ItemUse::ItemRef{proto->ItemId, item->GetGUID().GetRawValue(), ItemUse::SLOT_BAGS};
@@ -136,6 +142,13 @@ void AddItem(Player* bot, Item* item, ItemUseIndex const& index, Holdings& held)
         entry.replaceCopper = record.replaceCopper;
         entry.ready = !bot->HasSpellCooldown(record.spellId);
         entry.shape = record.shape;
+        if (!slotted)
+        {
+            entry.partyArea = true;
+            entry.raidArea = ItemUse::RaidArea(record);
+            entry.coverAuras = ItemUse::GroupItemAuraOf(record.spellId).covers;
+            entry.radiusYards = record.radiusYards;
+        }
         held.list.push_back(entry);
         held.records.push_back(record);
     }
@@ -193,6 +206,20 @@ void ReadAuras(Player* bot, Holdings& held)
     }
 }
 
+// WI21b: each held group buff's reach now (GroupGain over the members within its radius); nothing without one
+void ReadReach(Player* bot, Holdings& held)
+{
+    for (std::size_t i = 0; i < held.list.size(); ++i)
+    {
+        if (!ItemUse::GroupBuff(held.list[i], held.records[i]))
+            continue;
+        held.reach.resize(held.list.size());
+        ItemUse::GroupReach const reach = ItemUse::GroupReachNow(bot, held.list[i]);
+        held.reach[i] = {reach.inReach, reach.members,
+                         static_cast<std::uint8_t>(std::min(reach.members + (reach.user ? 1 : 0), 255))};
+    }
+}
+
 void ReadCoats(Player* bot, Holdings& held)
 {
     for (std::size_t i = 0; i < COAT_SLOTS.size(); ++i)
@@ -230,6 +257,8 @@ std::uint64_t SignatureOf(Holdings const& held)
     }
     for (std::uint32_t const value : held.worn)
         Mix(hash, value);
+    for (ItemUse::BuffReach const& reach : held.reach)
+        Mix(hash, static_cast<std::uint32_t>(reach.inReach) << 8 | reach.members);
     return hash;
 }
 
@@ -287,6 +316,7 @@ ItemUse::BuffBot BuffBotOf(PlayerbotAI* botAI, Player* bot, Holdings const& held
     buffBot.deathCopper = ItemUse::DeathCopper(buffBot.earnCopperPerMinute, 0);
     buffBot.control = InControl(botAI, bot);
     buffBot.classMask = 1u << (bot->getClass() - 1);
+    buffBot.reach = held.reach;
     return buffBot;
 }
 
@@ -474,7 +504,10 @@ bool UseBuffItemsAction::Execute(Event /*event*/)
     ReadBags(bot, held);
     ReadCoats(bot, held);
     if (!held.list.empty())
+    {
         ReadAuras(bot, held);
+        ReadReach(bot, held);
+    }
     std::uint64_t const signature = SignatureOf(held);
     bool const same = signature == state.signature;
     state.signature = signature;

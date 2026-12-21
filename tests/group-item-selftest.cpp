@@ -36,6 +36,7 @@
 #include <string>
 #include <vector>
 
+#include "ItemBuffRules.h"
 #include "ItemOfferRules.h"
 #include "ItemUsableRules.h"
 #include "ItemUseFacts.h"
@@ -376,6 +377,9 @@ struct Counters
     int f{0};
     int g{0};
     int countWrong{0};
+    std::size_t barredSkipped{0};  // WI21b: group rounds where the user carries the drums' exclusion
+    int h{0};                      // WI21b: a TBC drum offered to a user under the exclusion
+    int verdictWrong{0};           // WI21b: the verdict disagrees with the offer's target or the reach
 };
 
 std::size_t DrumIndex(std::uint32_t spell)
@@ -430,8 +434,34 @@ void CheckRound(Situation const& s, std::vector<Item> const& items, std::mt19937
         ++c.e;
 
     for (Item const& item : items)
+    {
         if (item.spell && GroupGain(s, item.entry).members != CountGain(s, item))
             ++c.countWrong;
+        if (!item.spell)
+            continue;
+        // WI21b: the verdict: alone iff nobody else is reached, use iff the offer would aim the item for its group
+        GroupReach const reach = GroupGain(s, item.entry);
+        GroupVerdict const verdict = GroupVerdictOf(reach);
+        int reached = 0;
+        for (std::size_t i = 0; i < s.unitCount; ++i)
+            if (Reached(s, s.units[i], item.spell, item.entry.radiusYards))
+                ++reached;
+        bool const barred = TbcDrum(item.spell) && (s.selfCovered & GroupAuraBit(GroupAura::DrumsSpent));
+        if (barred)
+            ++c.barredSkipped;
+        if ((verdict == GroupVerdict::Alone) != (reached == 0) || reach.barred != barred ||
+            (verdict == GroupVerdict::Use) != (reached > 0 && !barred && CountGain(s, item) > 0))
+            ++c.verdictWrong;
+        for (std::size_t n = 0; n < NEED_COUNT; ++n)
+        {
+            Need const need = static_cast<Need>(n);
+            Target target;
+            std::uint8_t hits = 1;
+            if (OfferDetail::SelfNeed(need) && EntryAnswers(item.entry, need) &&
+                AnswerTarget(s, item.entry, need, target, hits) != (verdict == GroupVerdict::Use))
+                ++c.verdictWrong;
+        }
+    }
     // the raid drums through the same count (the fight offer does not list them: a long buff)
     for (std::size_t k = 4; k < 6; ++k)
         if (GroupGain(s, drums[k].entry).members != CountGain(s, drums[k]))
@@ -448,6 +478,8 @@ void CheckRound(Situation const& s, std::vector<Item> const& items, std::mt19937
                 ++c.perDrum[index];
             if (CountGain(s, chosen) == 0)
                 ++c.a;
+            if (TbcDrum(chosen.spell) && (s.selfCovered & GroupAuraBit(GroupAura::DrumsSpent)))
+                ++c.h;
             if (AllCovered(s, chosen))
                 ++c.b;
             if (AnyCovered(s, chosen))
@@ -707,6 +739,51 @@ std::optional<Item> DrumOf(Drum const& drum)
     }
     return std::nullopt;
 }
+// WI21b: the buff picker's group arm on the raid drums: alone, covered, used for the group, never before anything is
+// ahead; one hand case each, the reach given as the caller's GroupGain gives it
+void GroupBuffCases()
+{
+    for (std::size_t k = 4; k < 6; ++k)
+    {
+        Item const& drum = drums[k];
+        Record const& record = dump[drum.entry.record].record;
+        std::vector<UsableEntry> const list = {drum.entry};
+        std::vector<Record> const records = {record};
+        Check(GroupBuff(drum.entry, record), "the raid drum is a group buff " + drum.name);
+        Check(BuffMinutes(record) == GROUP_BLESSING_MINUTES, "the raid drum lasts the blessing's minutes " + drum.name);
+        struct Case
+        {
+            char const* what;
+            Ahead ahead;
+            BuffReach reach;
+            bool use;
+            BuffReason reason;
+        };
+        std::array<Case, 4> const cases = {{
+            {"nothing ahead", Ahead::None, {3, 3, 4}, false, BuffReason::NothingAhead},
+            {"alone", Ahead::Dungeon, {0, 0, 1}, false, BuffReason::Alone},
+            {"covered", Ahead::Dungeon, {2, 0, 0}, false, BuffReason::Covered},
+            {"for the group", Ahead::Dungeon, {4, 3, 4}, true, BuffReason::AheadDungeon},
+        }};
+        for (Case const& c : cases)
+        {
+            BuffBot bot;
+            bot.level = 80;
+            bot.ahead = c.ahead;
+            bot.earnCopperPerMinute = 2000;
+            bot.deathCopper = DeathCopper(bot.earnCopperPerMinute, 0);
+            std::array<BuffReach, 1> const reach = {c.reach};
+            bot.reach = reach;
+            std::vector<BuffPick> const picks = PickBuffs(bot, list, records);
+            bool const one = picks.size() == 1 && picks[0].group;
+            std::cout << "BUFF group " << drum.name << " " << c.what << ": "
+                      << (one ? BuffChoice(picks[0]) + " " + std::string(BuffReasonWord(picks[0].reason)) : "no pick")
+                      << "\n";
+            Check(one && picks[0].use == c.use && picks[0].reason == c.reason,
+                  std::string("group buff ") + c.what + " " + drum.name);
+        }
+    }
+}
 }  // namespace
 
 int main(int argc, char** argv)
@@ -804,7 +881,9 @@ int main(int argc, char** argv)
               << " d_members=" << c.dMembers << " d_thrift=" << c.dThrift << " d_reach=" << c.dReach << " e=" << c.e
               << " f=" << c.f << " g=" << c.g << " count_wrong=" << c.countWrong << "\n";
     int const total = c.a + c.b + objectViolations + c.dDanger + c.dMembers + c.dThrift + c.dReach + c.e + c.f + c.g +
-                      c.countWrong;
+                      c.countWrong + c.h + c.verdictWrong;
+    std::cout << "WI21b: " << c.barredSkipped << " drum rounds under the exclusion, h=" << c.h
+              << " verdict_wrong=" << c.verdictWrong << "\n";
     std::cout << (total == 0 ? "no counterexample" : "COUNTEREXAMPLES FOUND") << "\n";
 
     Check(c.partyOffers > 0 && c.keeps > 0 && c.refusedNoGain > 0 && c.coveredSkipped > 0 && c.topSkipped > 0 &&
@@ -824,6 +903,11 @@ int main(int argc, char** argv)
     Check(c.f == 0, "(f) a level-80 member is never counted for War, Battle, Restoration");
     Check(c.g == 0, "(g) the free ready item of the same need wins");
     Check(c.countWrong == 0, "GroupGain equals the independent count");
+    Check(c.barredSkipped > 0, "the search puts users under the drums' exclusion");
+    Check(c.h == 0, "(h) no TBC drum for a user under the drums' exclusion (the core refuses its cast)");
+    Check(c.verdictWrong == 0, "(i) the item_group verdict: alone, covered, use as the reach and the offer say");
+
+    GroupBuffCases();
 
     std::cout << passed << " passed, " << failed << " failed\n";
     return failed == 0 ? 0 : 1;
