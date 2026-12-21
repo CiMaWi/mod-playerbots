@@ -359,7 +359,9 @@ bool WriteBankEnd(PlayerbotAI* botAI, Player* bot, VisitState const& state, Visi
     // is due; a visit that moved anything, or ended otherwise, stores no record (memory only)
     botAI->bankMail.unspent.bank =
         BankLeft(end == VisitEnd::Done && visit.deposited == 0 && visit.withdrawn == 0,
-                 WorldTravel::FreeGeneralSlots(bot), DueAt(botAI->bankMail.bank.kept, bot->GetLevel()).count);
+                 WorldTravel::FreeGeneralSlots(bot), DueAt(botAI->bankMail.bank.kept, bot->GetLevel()).count,
+                 std::min<uint32>(DepositStacks(botAI->bankMail.bank.carried.items, bot->GetLevel()),
+                                  botAI->bankMail.bank.freeSlots));
     visit = BankVisitData{};
     return withdrew;
 }

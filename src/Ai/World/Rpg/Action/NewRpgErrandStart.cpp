@@ -156,7 +156,7 @@ void AddBankMail(PlayerbotAI* botAI, Player* bot, float reachYards, WorldTravel:
                                    known.mail.waiting, known.mail.expectedCopper,
                                    gainKnown,          gainKnown ? known.bank.carried.auctionGain : 0,
                                    wanted.worth,       wanted.spendable,
-                                   due.count};
+                                   due.count,          std::min<uint32>(carried, known.bank.freeSlots)};
     BankMail::UnspentOffer const counts = BankMail::CountedOffer(
         known.unspent, now, {known.mail.seenCopper, gainKnown ? known.bank.carried.auctionGain : 0, wanted.worth});
     snapshot.MailSeenCopper = counts.seenCopper;

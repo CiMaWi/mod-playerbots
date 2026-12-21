@@ -54,6 +54,7 @@ struct UnspentBank
     bool on{false};
     std::uint32_t freeSlots{0};  // free general bag slots when the visit ended
     std::uint32_t due{0};        // kept items due at the bot's level then (BankMail::DueAt)
+    std::uint32_t deposit{0};    // slots the bank offer's deposit leg had then (carried stacks that fit the bank)
 };
 
 struct UnspentRecord
@@ -74,7 +75,8 @@ struct UnspentNow
     std::uint32_t stockGain{0};
     std::uint32_t wantedWorth{0};
     std::uint64_t spendable{0};
-    std::uint32_t bankDue{0};  // kept items due at the bot's level now
+    std::uint32_t bankDue{0};      // kept items due at the bot's level now
+    std::uint32_t bankDeposit{0};  // deposit slots the bank offer has now
 };
 
 // The worths the errand check asked for, and the ones that still count
@@ -106,17 +108,19 @@ inline bool MailStands(UnspentMail const& record, std::uint32_t freeSlots, std::
     return record.on && freeSlots <= record.freeSlots && waiting <= record.waiting && expected <= record.expected;
 }
 
-// A bank visit that moved nothing stores its room and due count; one that moved anything stores no record
-inline UnspentBank BankLeft(bool movedNothing, std::uint32_t freeSlots, std::uint32_t due)
+// A bank visit that moved nothing stores its room, due count and deposit slots; one that moved anything stores no
+// record
+inline UnspentBank BankLeft(bool movedNothing, std::uint32_t freeSlots, std::uint32_t due, std::uint32_t deposit)
 {
-    return movedNothing ? UnspentBank{true, freeSlots, due} : UnspentBank{};
+    return movedNothing ? UnspentBank{true, freeSlots, due, deposit} : UnspentBank{};
 }
 
-// The bank record still holds: no more room than the visit saw and nothing more due. A visit that moved nothing with
-// that room and that due list would move nothing again
-inline bool BankStands(UnspentBank const& record, std::uint32_t freeSlots, std::uint32_t due)
+// The bank record still holds: no more room than the visit saw, nothing more due and no more to deposit (kept stock
+// looted since gives the deposit leg slots the visit did not see). A visit that moved nothing with that room, that due
+// list and those deposit slots would move nothing again
+inline bool BankStands(UnspentBank const& record, std::uint32_t freeSlots, std::uint32_t due, std::uint32_t deposit)
 {
-    return record.on && freeSlots <= record.freeSlots && due <= record.due;
+    return record.on && freeSlots <= record.freeSlots && due <= record.due && deposit <= record.deposit;
 }
 
 // An auction visit that ran to its end replaces the record: held lots stay in the bags, and the wanted lines were
@@ -146,7 +150,7 @@ inline UnspentOffer CountedOffer(UnspentRecord& record, UnspentNow const& now, U
 
     if (record.bank.on)
     {
-        if (BankStands(record.bank, now.freeSlots, now.bankDue))
+        if (BankStands(record.bank, now.freeSlots, now.bankDue, now.bankDeposit))
             counts.bankHeld = true;
         else
             record.bank = UnspentBank{};

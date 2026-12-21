@@ -1043,7 +1043,8 @@ constexpr uint32_t AUCTIONEER_ID = 603;
 // Planner PW12: a visit that left its worth unspent is not offered again until something changes. The errand start
 // reads the record as AddBankMail does (BankMail::CountedOffer) and the plan then offers, or does not, the stop
 inline BankMail::UnspentNow UnspentNowOf(uint32_t freeSlots, uint32_t waiting, uint32_t stockGain, uint32_t wantedWorth,
-                                         uint64_t spendable, uint8_t level = 20, uint32_t bankDue = 0)
+                                         uint64_t spendable, uint8_t level = 20, uint32_t bankDue = 0,
+                                         uint32_t bankDeposit = 0)
 {
     BankMail::UnspentNow now;
     now.level = level;
@@ -1054,6 +1055,7 @@ inline BankMail::UnspentNow UnspentNowOf(uint32_t freeSlots, uint32_t waiting, u
     now.wantedWorth = wantedWorth;
     now.spendable = spendable;
     now.bankDue = bankDue;
+    now.bankDeposit = bankDeposit;
     return now;
 }
 
@@ -1141,7 +1143,7 @@ inline void UnspentScenarios(std::vector<Check>& checks)
     // EC43: a bank visit that moved nothing (a due withdrawal that cannot fit) is not offered again at the same room
     // and due list; a freed slot or one more due item offers it again; a visit that moved something stores no record
     BankMail::UnspentRecord bank;
-    bank.bank = BankMail::BankLeft(true, 0, 1);
+    bank.bank = BankMail::BankLeft(true, 0, 1, 0);
     TripPlan const bankSame = UnspentPlan(bank, UnspentNowOf(0, 0, 0, 0, 0, 20, 1), 0, 0, 0);
     Add(checks, "unspent bank: a visit that moved nothing, offered again at the same room and due: no bank stop",
         !PlanOffers(bankSame, ErrandKind::BankWithdraw), Describe(bankSame));
@@ -1156,8 +1158,20 @@ inline void UnspentScenarios(std::vector<Check>& checks)
     TripPlan const bankMore = UnspentPlan(bankDue, UnspentNowOf(0, 0, 0, 0, 0, 20, 2), 0, 0, 0);
     Add(checks, "unspent bank: one more item due, the bank offer returns",
         PlanOffers(bankMore, ErrandKind::BankWithdraw), Describe(bankMore));
+    // The visit had nothing to deposit; kept stock looted since gives the deposit leg a slot: offered again. The
+    // control, the same record at no more deposit slots, stays quiet
+    BankMail::UnspentRecord bankLooted = bank;
+    BankMail::UnspentOffer const lootedRead =
+        BankMail::CountedOffer(bankLooted, UnspentNowOf(0, 0, 0, 0, 0, 20, 1, 1), {0, 0, 0});
+    Add(checks, "unspent bank: deposit slots rose since the visit, the record ends and the bank is offered again",
+        !lootedRead.bankHeld && !bankLooted.bank.on, "held=" + std::to_string(lootedRead.bankHeld));
+    BankMail::UnspentRecord bankQuiet = bank;
+    BankMail::UnspentOffer const quietRead =
+        BankMail::CountedOffer(bankQuiet, UnspentNowOf(0, 0, 0, 0, 0, 20, 1, 0), {0, 0, 0});
+    Add(checks, "unspent bank: control: the same deposit slots keep the record",
+        quietRead.bankHeld && bankQuiet.bank.on, "held=" + std::to_string(quietRead.bankHeld));
     BankMail::UnspentRecord bankMoved;
-    bankMoved.bank = BankMail::BankLeft(false, 0, 1);
+    bankMoved.bank = BankMail::BankLeft(false, 0, 1, 0);
     TripPlan const bankNone = UnspentPlan(bankMoved, UnspentNowOf(0, 0, 0, 0, 0, 20, 1), 0, 0, 0);
     Add(checks, "unspent bank: control: a visit that moved something stores no record, the bank offer stands",
         PlanOffers(bankNone, ErrandKind::BankWithdraw), Describe(bankNone));
