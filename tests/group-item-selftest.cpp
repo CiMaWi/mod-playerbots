@@ -926,6 +926,90 @@ void PlaceCases()
           "the place words");
 }
 
+// WI21f (WI.20): cables after a class resurrection and the walk to the body
+NearUnit Body(float yards, bool pending)
+{
+    NearUnit u;
+    u.friendly = true;
+    u.healthPct = 0.0f;
+    u.x = yards;
+    u.rezPending = pending;
+    return u;
+}
+
+void CablesCases(std::mt19937_64& rng)
+{
+    std::uint8_t bodies = 0;
+    Situation s;
+    s.groupDead = 1;
+    Push(s, Body(4.0f, true));
+    Check(RezChoiceOf(s, 0.0f, bodies) == RezChoice::Pending && bodies == 1 &&
+              OfferDetail::DeadFriend(s, 0.0f, CABLES_WALK_YARDS) < 0,
+          "a body with a resurrection pending: no cables");
+    s.healerRezReady = true;
+    Check(RezChoiceOf(s, 0.0f, bodies) == RezChoice::Healer && !(WantedNeeds(s) & NeedBit(Need::Resurrect)),
+          "a healer with a ready resurrection goes first: no resurrection need");
+    s = Situation{};
+    s.groupDead = 2;
+    Push(s, Body(45.0f, false));
+    Check(RezChoiceOf(s, 0.0f, bodies) == RezChoice::None && OfferDetail::DeadFriend(s, 0.0f, CABLES_WALK_YARDS) < 0,
+          "a body beyond the walk's yards: none");
+    Push(s, Body(35.0f, false));
+    Check(RezChoiceOf(s, 0.0f, bodies) == RezChoice::Use && bodies == 1 &&
+              OfferDetail::DeadFriend(s, 0.0f, CABLES_WALK_YARDS) == 1 && (WantedNeeds(s) & NeedBit(Need::Resurrect)),
+          "a body at 35 yd: the cables, after a walk");
+    Check(CablesStepOf(20.0f, 4.0f, false, 0) == CablesStep::Walk &&
+              CablesStepOf(3.0f, 4.0f, false, CABLES_WALK_MS) == CablesStep::Use &&
+              CablesStepOf(20.0f, 4.0f, true, 0) == CablesStep::Stop &&
+              CablesStepOf(41.0f, 4.0f, false, 0) == CablesStep::Stop &&
+              CablesStepOf(20.0f, 4.0f, false, CABLES_WALK_MS) == CablesStep::Stop,
+          "the walk: out of a fight, within 40 yd, until its time is up");
+    Check(RezChoiceWord(RezChoice::Healer) == "skip:healer" && RezChoiceWord(RezChoice::Pending) == "skip:pending" &&
+              RezChoiceWord(RezChoice::Use) == "rez",
+          "the cables' words");
+
+    // seeded search: never cables on a pending body, a ready healer first, the walk bounded
+    int wrong = 0;
+    std::size_t used = 0;
+    for (int round = 0; round < 20000; ++round)
+    {
+        Situation r;
+        r.inFight = rng() % 5 == 0;
+        r.healerRezReady = rng() % 3 == 0;
+        int const count = static_cast<int>(rng() % 5);
+        bool open = false;
+        for (int i = 0; i < count; ++i)
+        {
+            float const yards = Uniform(rng, 0.0f, 60.0f);
+            bool const pending = rng() % 2 == 0;
+            Push(r, Body(yards, pending));
+            open = open || (!pending && yards <= CABLES_WALK_YARDS);
+        }
+        r.groupDead = static_cast<std::uint8_t>(count);
+        RezChoice const choice = RezChoiceOf(r, 0.0f, bodies);
+        bool const use = open && !r.inFight && !r.healerRezReady;
+        wrong += (choice == RezChoice::Use) != use;
+        std::int8_t const index = OfferDetail::DeadFriend(r, 0.0f, CABLES_WALK_YARDS);
+        if (index >= 0)
+        {
+            NearUnit const& body = r.units[static_cast<std::size_t>(index)];
+            wrong += body.rezPending || body.x > CABLES_WALK_YARDS;
+        }
+        wrong += (index >= 0) != open;
+        bool const wanted = (WantedNeeds(r) & NeedBit(Need::Resurrect)) != 0;
+        wrong += wanted && (r.healerRezReady || r.inFight || !count);
+        used += use;
+        float const yards = Uniform(rng, 0.0f, 60.0f);
+        std::uint32_t const walked = static_cast<std::uint32_t>(rng() % (2 * CABLES_WALK_MS));
+        CablesStep const step = CablesStepOf(yards, 4.0f, r.inFight, walked);
+        wrong += step != CablesStep::Stop && (r.inFight || yards > CABLES_WALK_YARDS);
+        wrong += step == CablesStep::Walk && walked >= CABLES_WALK_MS;
+        wrong += (step == CablesStep::Use) != (!r.inFight && yards <= 4.0f);
+    }
+    std::cout << "cables: 20000 rounds, " << used << " uses, " << wrong << " violations\n";
+    Check(wrong == 0 && used > 0, "cables: never on a pending body, a ready healer first, the walk bounded");
+}
+
 int main(int argc, char** argv)
 {
     std::string const root = argc > 1 ? argv[1] : ".";
@@ -995,6 +1079,7 @@ int main(int argc, char** argv)
 
     std::cout << "search seed " << seed << "\n";
     std::mt19937_64 rng(seed);
+    CablesCases(rng);
     Counters c;
     constexpr std::size_t ROUNDS = 60000;
     for (std::size_t round = 0; round < ROUNDS; ++round)

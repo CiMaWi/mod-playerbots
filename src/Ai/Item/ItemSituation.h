@@ -114,6 +114,8 @@ struct NearUnit
     // WI21a: a member's group facts (SampleGroup); the auras only while the fight list holds a group item
     std::uint8_t coveredAuras{0};  // GroupAura bits it carries
     bool party{false};             // in the bot's party (its subgroup in a raid)
+    // WI21f (WI.20): a member's body with a resurrection offered and not yet taken (isResurrectRequested)
+    bool rezPending{false};
 };
 
 constexpr std::size_t MAX_NEAR = 16;
@@ -145,6 +147,9 @@ struct Situation
     std::uint8_t groupSize{1};
     std::uint8_t groupHurt{0};
     std::uint8_t groupDead{0};
+    // WI21f (WI.20): read only with a body in the group: a priest, paladin or shaman of the group (the bot too) within
+    // the listing's yards, out of a fight, whose class resurrection is known and paid for (CLASS_REZ_SPELLS)
+    bool healerRezReady{false};
     std::uint32_t dispelMask{0};
     bool rooted{false};
     bool snared{false};

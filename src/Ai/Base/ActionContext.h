@@ -206,6 +206,7 @@ public:
         creators["stoneform"] = &ActionContext::stoneform;
         creators["escape artist"] = &ActionContext::escape_artist;
         creators["use item fight"] = &ActionContext::use_item_fight;
+        creators["use cables"] = &ActionContext::use_cables;
         creators["use group object"] = &ActionContext::use_group_object;
         creators["repair at summoned"] = &ActionContext::repair_at_summoned;
         creators["place feast"] = &ActionContext::place_feast;
@@ -442,6 +443,7 @@ private:
     static Action* stoneform(PlayerbotAI* botAI) { return new CastStoneformAction(botAI); }
     static Action* escape_artist(PlayerbotAI* botAI) { return new CastEscapeArtistAction(botAI); }
     static Action* use_item_fight(PlayerbotAI* botAI) { return new UseItemFightAction(botAI); }
+    static Action* use_cables(PlayerbotAI* botAI) { return new UseCablesAction(botAI); }
     static Action* use_group_object(PlayerbotAI* botAI) { return new UseGroupObjectAction(botAI); }
     static Action* repair_at_summoned(PlayerbotAI* botAI) { return new RepairAtSummonedAction(botAI); }
     static Action* place_feast(PlayerbotAI* botAI)

@@ -31,6 +31,25 @@ public:
     bool Boosts();
 };
 
+// WI21f, WI.20: the fight offer's resurrection (the cables on a group member's body, its resurrection not pending,
+// no healer's ready: the offer's rule) used after a walk of up to CABLES_WALK_YARDS, out of a fight only, and given
+// CABLES_WALK_MS (ItemUse::CablesStepOf); in reach it runs the use as "use item fight" does (its ItemUse row) and
+// writes one item_group row rez per use: reason walk|near, value the yards at the walk's start, field pending (the
+// body's request at the use: the night check cables_on_pending_rez). The "item fight resurrect" trigger gates it
+class UseCablesAction : public MovementAction
+{
+public:
+    UseCablesAction(PlayerbotAI* botAI) : MovementAction(botAI, "use cables") {}
+
+    bool Execute(Event event) override;
+
+private:
+    ObjectGuid walkBody;  // the body the walk goes to, since walkStartMs from walkYards away; walkSeenMs: its last tick
+    std::uint32_t walkStartMs{0};
+    std::uint32_t walkSeenMs{0};
+    float walkYards{0.0f};
+};
+
 class GameObject;
 
 // WI21c, WI.19: a click on a group object another member placed (a feast, a soulwell, a refreshment table, a ritual)

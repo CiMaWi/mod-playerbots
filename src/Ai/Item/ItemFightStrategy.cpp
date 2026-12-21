@@ -48,9 +48,11 @@ float RelevanceOf(ItemUse::Need need)
 
 void ItemFightStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    // WI21f: the cables walk to the body first (UseCablesAction); the other needs are used where the bot stands
     for (ItemUse::Need const need : ItemUse::FIGHT_NEEDS)
-        triggers.push_back(
-            new TriggerNode(ItemUse::FightTriggerName(need), {NextAction("use item fight", RelevanceOf(need))}));
+        triggers.push_back(new TriggerNode(
+            ItemUse::FightTriggerName(need),
+            {NextAction(need == ItemUse::Need::Resurrect ? "use cables" : "use item fight", RelevanceOf(need))}));
     triggers.push_back(new TriggerNode("item flight", {NextAction("use item fight", FLIGHT_RELEVANCE)}));
     // WI21c: out of a fight (the trigger's gate), a group object another member placed; in both engines like the rest
     triggers.push_back(new TriggerNode("item object", {NextAction("use group object", OBJECT_RELEVANCE)}));

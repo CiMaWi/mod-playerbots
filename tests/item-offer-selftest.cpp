@@ -586,7 +586,9 @@ void CheckOffer(Situation const& s, std::vector<Item> const& items, Counters& c)
     UsableEntry const& e = item.entry;
     if (e.consumed != o.consumed)
         ++c.o3;
-    if (RealCheck(item, s, o.target) != Cause::None)
+    // WI21f: a resurrection's body may lie up to CABLES_WALK_YARDS away: the cables' action walks into reach first
+    Cause const real = RealCheck(item, s, o.target);
+    if (real != Cause::None && !(o.need == Need::Resurrect && real == Cause::Range))
         ++c.o3;
     if (e.pvpTrinket)
         ++c.o5;
@@ -1026,10 +1028,23 @@ void GadgetCases(Item const& net)
     o = Run(after, items);
     Check(o.any && o.need == Need::Resurrect && o.target.guid == 77 && o.target.dead,
           "cables: a dead mate 4 yd off after the fight");
+    // WI21f: the cables' user walks up to CABLES_WALK_YARDS to a body (UseCablesAction), none beyond
     Situation away = after;
     away.units[0].x = 107.0f;
     o = Run(away, items);
-    Check(!o.any, "cables: the mate 7 yd off, beyond the reach: none (no walk to the corpse)");
+    Check(o.any && o.need == Need::Resurrect && o.target.guid == 77,
+          "cables: the mate 7 yd off: offered, after a walk");
+    away.units[0].x = 145.0f;
+    o = Run(away, items);
+    Check(!o.any, "cables: the mate 45 yd off, beyond the walk: none");
+    away.units[0].x = 104.0f;
+    away.units[0].rezPending = true;
+    o = Run(away, items);
+    Check(!o.any, "cables: the mate's resurrection pending: none");
+    away.units[0].rezPending = false;
+    away.healerRezReady = true;
+    o = Run(away, items);
+    Check(!o.any, "cables: a healer's resurrection ready: none (it goes first)");
     Situation during = after;
     during.inFight = true;
     during.fightEnded = false;

@@ -16,25 +16,21 @@
 #include "ItemUse.h"
 #include "ItemUseFacts.h"
 #include "Log.h"
+#include "ObjectAccessor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "TemporarySummon.h"
+#include "Timer.h"
 #include "WorldLog.h"
 
-bool UseItemFightAction::Execute(Event /*event*/)
+namespace
 {
-    // the test's nouse: no request of the bot's own
-    if (!ItemUse::Allowed(bot, ItemUse::Caller::Fight) || ItemUse::Pending(bot) || bot->IsNonMeleeSpellCast(true))
-        return false;
-
-    ItemUse::Offer const offer = ItemUse::FightOffer(botAI);
-    ItemUse::UsableEntry const* entry = ItemUse::OfferedEntry(botAI, offer);
-    if (!entry)
-        return false;
-
+// The fight offer's request through the item use path, Check first (UseItemFightAction, UseCablesAction)
+bool UseOffered(PlayerbotAI* botAI, Player* bot, ItemUse::Offer const& offer, ItemUse::UsableEntry const* entry)
+{
     ItemUse::Request const request = ItemUse::FightRequest(bot, offer, *entry);
     ItemUse::Cause const cause = ItemUse::Check(bot, request);
     if (cause != ItemUse::Cause::None)
@@ -63,6 +59,73 @@ bool UseItemFightAction::Execute(Event /*event*/)
     // the count, the cooldown and the offer change with the use: the list and the offer are made again
     ItemUse::MarkUsableDirty(botAI);
     return result.outcome != ItemUse::Outcome::Refused;
+}
+
+// WI21f: a cables walk not ticked for its whole time limit starts again; the engine runs the action again only once
+// a move has ended (seconds), so a shorter pause restarted the walk on arrival (lab8 run 3: a 32 yd walk noted near)
+constexpr std::uint32_t WALK_PAUSE_MS = ItemUse::CABLES_WALK_MS;
+
+// the test's nouse: no request of the bot's own
+bool MayUse(Player* bot)
+{
+    return ItemUse::Allowed(bot, ItemUse::Caller::Fight) && !ItemUse::Pending(bot) && !bot->IsNonMeleeSpellCast(true);
+}
+}  // namespace
+
+bool UseItemFightAction::Execute(Event /*event*/)
+{
+    if (!MayUse(bot))
+        return false;
+    ItemUse::Offer const offer = ItemUse::FightOffer(botAI);
+    ItemUse::UsableEntry const* entry = ItemUse::OfferedEntry(botAI, offer);
+    return entry && UseOffered(botAI, bot, offer, entry);
+}
+
+bool UseCablesAction::Execute(Event /*event*/)
+{
+    if (!MayUse(bot))
+        return false;
+    ItemUse::Offer const offer = ItemUse::FightOffer(botAI);
+    ItemUse::UsableEntry const* entry = ItemUse::OfferedEntry(botAI, offer);
+    if (!entry || offer.need != ItemUse::Need::Resurrect || offer.target.kind != ItemUse::TargetKind::Unit)
+        return false;
+    Player* body = ObjectAccessor::GetPlayer(*bot, ObjectGuid(offer.target.guid));
+    if (!body || body->IsAlive())
+        return false;
+
+    std::uint32_t const nowMs = getMSTime();
+    float const yards = bot->GetExactDist(body);
+    // a walk to another body, or after a pause (a fight, a healer who went first), starts again
+    if (walkBody != body->GetGUID() || getMSTimeDiff(walkSeenMs, nowMs) > WALK_PAUSE_MS)
+    {
+        walkBody = body->GetGUID();
+        walkStartMs = nowMs;
+        walkYards = yards;
+    }
+    walkSeenMs = nowMs;
+    // the use's reach less a yard (the body's place against the bot's as the engine measures it)
+    float const reach = ItemUse::OfferDetail::UnitReach(entry->rangeFriendYards) - 1.0f;
+    switch (ItemUse::CablesStepOf(yards, reach, bot->IsInCombat(), getMSTimeDiff(walkStartMs, nowMs)))
+    {
+        case ItemUse::CablesStep::Walk:
+            // to the body's own place on the path's mesh: MoveNear's points around it ask for a sight line from the
+            // bot, which a hill on the way denies (lab8 run 1: a body 35 yd off was never walked to)
+            return MoveTo(body->GetMapId(), body->GetPositionX(), body->GetPositionY(), body->GetPositionZ());
+        case ItemUse::CablesStep::Stop:
+            // the walk's time is up or the body is out of its yards: the entry rests as a refusal does
+            ItemUse::BlockOffered(botAI, *entry, ItemUse::Cause::Range);
+            return false;
+        case ItemUse::CablesStep::Use:
+            break;
+    }
+    bool const pending = body->isResurrectRequested();
+    std::uint32_t const item = entry->item.entry;
+    if (!UseOffered(botAI, bot, offer, entry))
+        return false;
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::ItemGroup, "rez", walkYards > reach ? "walk" : "near",
+                       walkYards, {{"pending", pending ? 1.0f : 0.0f}}, item);
+    walkBody = ObjectGuid::Empty;
+    return true;
 }
 
 bool UseItemFightAction::Boosts()

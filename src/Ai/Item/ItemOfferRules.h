@@ -347,7 +347,7 @@ inline std::int8_t ControlTarget(Situation const& situation)
     return best;
 }
 
-// The nearest dead friendly unit within reach; -1: none
+// The nearest dead friendly unit within reach whose resurrection is not pending already (WI.20); -1: none
 inline std::int8_t DeadFriend(Situation const& situation, float minRange, float reach)
 {
     std::int8_t best = -1;
@@ -355,7 +355,7 @@ inline std::int8_t DeadFriend(Situation const& situation, float minRange, float 
     for (std::size_t i = 0; i < UnitCount(situation); ++i)
     {
         NearUnit const& unit = situation.units[i];
-        if (!unit.friendly || Alive(unit))
+        if (!unit.friendly || Alive(unit) || unit.rezPending)
             continue;
         float const distance = BotDistance(situation, unit);
         if (InRange(distance, minRange, reach) && (best < 0 || distance < bestDistance))
@@ -597,6 +597,71 @@ constexpr std::array<std::uint32_t, 6> SOULWELL_STONE_SPELLS = {34130, 34149, 34
 // A member walks to an object this near (out of it the object is another place's)
 constexpr float GROUP_OBJECT_WALK_YARDS = 20.0f;
 
+// WI21f (WI.20): the cables' user walks to a body this near, out of a fight only, and gives the walk this long
+constexpr float CABLES_WALK_YARDS = 40.0f;
+constexpr std::uint32_t CABLES_WALK_MS = 20000;
+// The first rank of each class resurrection the healer rule reads (priest Resurrection, paladin Redemption, shaman
+// Ancestral Spirit; spell_ranks, 7 ranks each). A druid's Rebirth is a fight's (reagent, cooldown): not counted
+constexpr std::array<std::uint32_t, 3> CLASS_REZ_SPELLS = {2006, 7328, 2008};
+
+// The cables' answer to the group's bodies within CABLES_WALK_YARDS: Use one; Healer: a ready class resurrection
+// goes first; Pending: every body has a resurrection offered; None: no body (no row)
+enum class RezChoice : std::uint8_t
+{
+    Use,
+    Healer,
+    Pending,
+    None,
+    Count
+};
+
+constexpr std::array<std::string_view, static_cast<std::size_t>(RezChoice::Count)> REZ_CHOICE_WORDS = {
+    "rez", "skip:healer", "skip:pending", "skip:none"};
+
+constexpr std::string_view RezChoiceWord(RezChoice choice)
+{
+    std::size_t const index = static_cast<std::size_t>(choice);
+    return index < REZ_CHOICE_WORDS.size() ? REZ_CHOICE_WORDS[index] : std::string_view("skip:none");
+}
+
+// The walk's step: Use in reach, Walk to the body, Stop (in a fight, beyond the walk's yards, or its time is up)
+enum class CablesStep : std::uint8_t
+{
+    Use,
+    Walk,
+    Stop
+};
+
+inline CablesStep CablesStepOf(float yards, float useReach, bool inFight, std::uint32_t walkedMs)
+{
+    if (inFight || yards > CABLES_WALK_YARDS)
+        return CablesStep::Stop;
+    if (yards <= useReach)
+        return CablesStep::Use;
+    return walkedMs >= CABLES_WALK_MS ? CablesStep::Stop : CablesStep::Walk;
+}
+
+// The cables' choice (WI.20) over the friendly bodies within CABLES_WALK_YARDS; bodies: how many lie there
+inline RezChoice RezChoiceOf(Situation const& situation, float minRange, std::uint8_t& bodies)
+{
+    using namespace OfferDetail;
+    bodies = 0;
+    bool open = false;
+    for (std::size_t i = 0; i < UnitCount(situation); ++i)
+    {
+        NearUnit const& unit = situation.units[i];
+        if (!unit.friendly || Alive(unit) || !InRange(BotDistance(situation, unit), minRange, CABLES_WALK_YARDS))
+            continue;
+        ++bodies;
+        open = open || !unit.rezPending;
+    }
+    if (!bodies || Fighting(situation))
+        return RezChoice::None;
+    if (situation.healerRezReady)
+        return RezChoice::Healer;
+    return open ? RezChoice::Use : RezChoice::Pending;
+}
+
 // GroupObjectKind::Count: not a group object
 constexpr GroupObjectKind GroupObjectKindOf(std::uint32_t entry)
 {
@@ -821,7 +886,8 @@ inline NeedMask WantedNeeds(Situation const& situation, float danger)
         mask |= NeedBit(Need::Helper);
     if (overwhelmed || (fighting && (situation.flees || situation.cornered)))
         mask |= NeedBit(Need::Decoy);
-    if (!fighting && situation.groupDead > 0)
+    // WI21f (WI.20): the cables are the fallback: a healer of the group with a ready resurrection goes first
+    if (!fighting && situation.groupDead > 0 && !situation.healerRezReady)
         mask |= NeedBit(Need::Resurrect);
     // WI21e: broken gear of its own, or a worn mate near (a whole member places one for its mates, WI.19)
     if ((situation.gearBroken || situation.matesWorn > 0) && !situation.inFight && !situation.vendorNear)
@@ -1195,8 +1261,9 @@ inline bool AnswerTarget(Situation const& situation, UsableEntry const& entry, N
         return true;
     }
 
-    // Resurrect: the nearest dead group member in reach
-    std::int8_t const index = DeadFriend(situation, entry.minRangeYards, UnitReach(entry.rangeFriendYards));
+    // Resurrect: the nearest dead group member in the walk's reach (WI21f: UseCablesAction walks up to it)
+    std::int8_t const index =
+        DeadFriend(situation, entry.minRangeYards, std::max(UnitReach(entry.rangeFriendYards), CABLES_WALK_YARDS));
     if (index < 0)
         return false;
     target = UnitTarget(situation.units[static_cast<std::size_t>(index)]);
