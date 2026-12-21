@@ -15,6 +15,7 @@
 
 #include "AiFactory.h"
 #include "DBCStores.h"
+#include "GemReader.h"
 #include "Item.h"
 #include "ItemEnchantmentMgr.h"
 #include "ItemTemplate.h"
@@ -547,6 +548,7 @@ PieceEnchants PieceEnchants::Of(Item const* item)
         }
     }
     on.gemsFit = anyGem && item->GemsFitSockets();
+    on.shares = GemReader::SharesOf(item, on.gems);
     return on;
 }
 
@@ -601,9 +603,21 @@ float StatsWeightCalculator::Calculate(uint32 itemId, int32 randomPropertyIds, i
     if (on)
     {
         uint32 const ids[] = {on->permanent, on->gems[0], on->gems[1], on->gems[2]};
-        for (uint32 id : ids)
-            if (SpellItemEnchantmentEntry const* enchant = id ? sSpellItemEnchantmentStore.LookupEntry(id) : nullptr)
-                collector_->CollectEnchantStats(enchant, 0, proto->Delay, proto->IsRangedWeapon());
+        float const shares[] = {1.0f, on->shares[0], on->shares[1], on->shares[2]};
+        for (size_t k = 0; k < std::size(ids); ++k)
+        {
+            SpellItemEnchantmentEntry const* enchant =
+                ids[k] ? sSpellItemEnchantmentStore.LookupEntry(ids[k]) : nullptr;
+            if (!enchant)
+                continue;
+            // a meta gem that is off counts by its share (GemRules::Activation), as the gem pick values it (WI22d)
+            std::array<float, STATS_TYPE_MAX> before{};
+            std::copy(std::begin(collector_->stats), std::end(collector_->stats), before.begin());
+            collector_->CollectEnchantStats(enchant, 0, proto->Delay, proto->IsRangedWeapon());
+            if (shares[k] < 1.0f)
+                for (uint32 i = 0; i < STATS_TYPE_MAX; ++i)
+                    collector_->stats[i] = before[i] + shares[k] * (collector_->stats[i] - before[i]);
+        }
     }
 
     ApplyRacialWeaponBonus(proto);

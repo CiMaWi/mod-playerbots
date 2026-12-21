@@ -32,6 +32,9 @@ struct PieceEnchants
 {
     uint32 permanent = 0;
     std::array<uint32, MAX_GEM_SOCKETS> gems{};
+    // WI22d: the share of each gem the score counts, a meta gem's by its condition (GemReader::SharesOf, the gem
+    // rule's GemRules::Activation), 1 for every other
+    std::array<float, MAX_GEM_SOCKETS> shares{1.0f, 1.0f, 1.0f};
     bool gemsFit = false;
 
     static PieceEnchants Of(Item const* item);

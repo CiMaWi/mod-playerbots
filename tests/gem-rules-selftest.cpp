@@ -13,6 +13,7 @@
 // meta that is on stays on; caps and unique-equipped hold with the worn gems; every changed socket adds value; a bonus
 // is taken only when it gains; the pick equals a brute force over every candidate. Exit code 1 on a failed check.
 // Usage: gem-rules-selftest [seed] [draws]
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -730,6 +731,20 @@ int main(int argc, char** argv)
         chest.bonus = 1.0f;
         Gems const small = After(chest, three, GemRules::Choose(chest, Body(), three));
         Check(small[2].colour == RED, "(c) a small bonus loses to the raw best gem");
+
+        // Held gems (WI22d): a live bot puts in no more of a gem than it holds; the next best of the colour fills on
+        std::vector<Gem> heldOne = {cands[0], cands[1]};
+        heldOne[0].held = 1;
+        heldOne[1].held = 1;
+        chest.bonus = 0.0f;
+        Pick const heldPick = GemRules::Choose(chest, Body(), heldOne);
+        Gems const hg = After(chest, heldOne, heldPick);
+        int firsts = 0;
+        for (Gem const& g : hg)
+            firsts += g.entry == heldOne[0].entry ? 1 : 0;
+        Check(firsts == 1 && heldPick.Any(), "(c) one held gem goes in once");
+        Check(std::count_if(hg.begin(), hg.end(), [](Gem const& g) { return g.entry != 0; }) == 2,
+              "(c) two gems held once each fill two sockets");
 
         // Buckle place: a normal gem, never a meta
         Piece belt;

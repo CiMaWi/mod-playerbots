@@ -18,6 +18,7 @@
 #include "EventLogFormat.h"
 #include "DBCStores.h"
 #include "DBCStructure.h"
+#include "GemReader.h"
 #include "GemRules.h"
 #include "GuildMgr.h"
 #include "InventoryAction.h"
@@ -5649,88 +5650,6 @@ void PlayerbotFactory::ApplyEnchantTemplate(uint8 spec)
     // const SpellItemEnchantmentEntry* a = sSpellItemEnchantmentStore.LookupEntry(1);
 }
 
-// A gem as the gem rule reads it (GemRules.h)
-static GemRules::Gem GemOf(ItemTemplate const* proto, uint32 enchantId, StatsWeightCalculator& calculator)
-{
-    GemRules::Gem gem;
-    GemPropertiesEntry const* properties = proto ? sGemPropertiesStore.LookupEntry(proto->GemProperties) : nullptr;
-    SpellItemEnchantmentEntry const* enchant = enchantId ? sSpellItemEnchantmentStore.LookupEntry(enchantId) : nullptr;
-    if (!properties || !enchant)
-        return gem;
-
-    gem.entry = proto->ItemId;
-    gem.enchant = enchantId;
-    gem.colour = static_cast<uint8>(properties->color);
-    gem.score = calculator.CalculateEnchant(enchantId);
-    gem.unique = proto->HasFlag(ITEM_FLAG_UNIQUE_EQUIPPABLE);
-    if (ItemLimitCategoryEntry const* limit =
-            proto->ItemLimitCategory ? sItemLimitCategoryStore.LookupEntry(proto->ItemLimitCategory) : nullptr)
-    {
-        gem.limitCategory = proto->ItemLimitCategory;
-        gem.limitMax = limit->maxCount;
-    }
-    if (SpellItemEnchantmentConditionEntry const* condition =
-            enchant->EnchantmentCondition
-                ? sSpellItemEnchantmentConditionStore.LookupEntry(enchant->EnchantmentCondition)
-                : nullptr)
-    {
-        gem.conditionId = enchant->EnchantmentCondition;
-        for (size_t i = 0; i < GemRules::CONDITION_ROWS; ++i)
-            gem.condition[i] = {condition->Color[i], condition->Comparator[i], condition->CompareColor[i],
-                                condition->Value[i]};
-    }
-    return gem;
-}
-
-// The gem a socket's enchant stands for; entry 0 when it holds none
-static GemRules::Gem GemOfEnchant(uint32 enchantId, StatsWeightCalculator& calculator)
-{
-    SpellItemEnchantmentEntry const* enchant = enchantId ? sSpellItemEnchantmentStore.LookupEntry(enchantId) : nullptr;
-    if (!enchant || !enchant->GemID)
-        return GemRules::Gem();
-    return GemOf(sObjectMgr->GetItemTemplate(enchant->GemID), enchantId, calculator);
-}
-
-// The gems on the bot's equipped pieces but one, as the core counts them for metas and caps
-static GemRules::Body GemBodyOf(Player* bot, uint8 exceptSlot, StatsWeightCalculator& calculator)
-{
-    GemRules::Body body;
-    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
-    {
-        Item* item = slot == exceptSlot ? nullptr : bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
-        if (!item || item->IsBroken() || !item->HasSocket())
-            continue;
-        for (uint32 enchantSlot = SOCK_ENCHANTMENT_SLOT; enchantSlot <= PRISMATIC_ENCHANTMENT_SLOT; ++enchantSlot)
-            if (enchantSlot != BONUS_ENCHANTMENT_SLOT)
-                GemRules::Wear(body, GemOfEnchant(item->GetEnchantmentId(EnchantmentSlot(enchantSlot)), calculator));
-    }
-    return body;
-}
-
-// A piece's sockets, its gems and the rest of its worth (the template and permanent enchant, the socket bonus)
-static GemRules::Piece GemPieceOf(Item const* item, StatsWeightCalculator& calculator)
-{
-    ItemTemplate const* proto = item->GetTemplate();
-    GemRules::Piece piece;
-    // The buckle's place is the first colourless template socket (WorldSession::HandleSocketOpcode)
-    uint8 firstPrismatic = 0;
-    while (firstPrismatic < MAX_GEM_SOCKETS && proto->Socket[firstPrismatic].Color)
-        ++firstPrismatic;
-    bool const hasPrismatic = item->GetEnchantmentId(PRISMATIC_ENCHANTMENT_SLOT) != 0;
-    for (uint8 i = 0; i < MAX_GEM_SOCKETS; ++i)
-    {
-        piece.socket[i] = static_cast<uint8>(proto->Socket[i].Color);
-        piece.prismatic[i] = hasPrismatic && i == firstPrismatic;
-        piece.gem[i] = GemOfEnchant(item->GetEnchantmentId(EnchantmentSlot(SOCK_ENCHANTMENT_SLOT + i)), calculator);
-    }
-    piece.bonus = proto->socketBonus ? calculator.CalculateEnchant(proto->socketBonus) : 0.0f;
-    PieceEnchants bare;
-    bare.permanent = item->GetEnchantmentId(PERM_ENCHANTMENT_SLOT);
-    piece.stats =
-        GemRules::StatsOf(calculator.CalculatePiece(item->GetEntry(), item->GetItemRandomPropertyId(), bare), piece);
-    return piece;
-}
-
 static bool HasMetaSocket(ItemTemplate const* proto)
 {
     for (uint8 i = 0; i < MAX_GEM_SOCKETS; ++i)
@@ -5752,7 +5671,7 @@ static uint32 GemPiece(Player* bot, Item* item, uint8 slot,
             candidates.push_back(gem);
 
     GemRules::Pick const pick =
-        GemRules::Choose(GemPieceOf(item, calculator), GemBodyOf(bot, slot, calculator), candidates);
+        GemRules::Choose(GemReader::PieceOf(item, calculator), GemReader::BodyOf(bot, slot, &calculator), candidates);
     uint32 set = 0;
     for (uint8 i = 0; i < MAX_GEM_SOCKETS; ++i)
     {
@@ -5812,7 +5731,7 @@ void PlayerbotFactory::ApplyEnchantAndGemsNew(bool /*destroyOld*/)
         if (enchant->requiredLevel > bot->GetLevel())
             continue;
 
-        availableGems.emplace_back(GemOf(gemTemplate, enchant_id, calculator), gemTemplate->Quality);
+        availableGems.emplace_back(GemReader::GemOf(gemTemplate, enchant_id, &calculator), gemTemplate->Quality);
     }
     uint32 enchants = 0;  // profession coverage WPC36: the pass's permanent enchants and gems, for its honesty row
     uint32 gems = 0;

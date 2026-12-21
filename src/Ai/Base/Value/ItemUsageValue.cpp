@@ -18,6 +18,7 @@
 #include "BankMailState.h"
 #include "BankRulesInput.h"
 #include "ChatHelper.h"
+#include "GemReader.h"
 #include "GuildTaskMgr.h"
 #include "Item.h"
 #include "ItemDemand.h"
@@ -187,6 +188,10 @@ ItemUsage ItemUsageValue::Calculate()
     ItemUsage equip = QueryItemUsageForEquip(proto, randomPropertyId);
     if (equip != ITEM_USAGE_NONE)
         return equip;
+
+    // A gem the buff tick would put into a worn piece stays in the bags until it does (item-use WI22d)
+    if (proto->Class == ITEM_CLASS_GEM && GemReader::WouldSocket(bot, proto))
+        return ITEM_USAGE_KEEP;
 
     // A weapon the bot will learn to use at a weapon master stays in the bags (WU15a): its visit needs it carried
     if (!realMaster && Planner::WeaponToLearn(bot, proto))

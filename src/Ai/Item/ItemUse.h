@@ -56,6 +56,22 @@ Request OnObject(Item* item, GameObject* target, Caller caller);
 // The piece worn in the equipment slot (a trinket, boots, gloves with a tinker); the record's shape decides the target
 Request Worn(Player* bot, std::uint8_t slot, Caller caller);
 
+// WI22d, WI.18: a socket request. The piece (worn or in the bags) and per socket the gem item to put in, 0: the socket
+// stays as it is
+struct SocketRequest
+{
+    std::uint64_t pieceGuid{0};
+    std::array<std::uint64_t, 3> gemGuid{};
+    Caller caller{Caller::Buff};
+};
+// The first cause that refuses it, Cause::None when the bot may send it; the handler's silent refusals are asked here
+// (a gem for no socket, a meta gem against a normal one, one gem item twice). Writes no row
+Cause CheckSocket(Player* bot, SocketRequest const& request);
+// CheckSocket, then CMSG_SOCKET_GEMS to the game's handler, as a client sends it (C10). One ItemUse row with the first
+// gem's entry: used when every named socket holds its gem's enchant after, else refused:<cause> or refused:handler.
+// Instant, no pending state; a nouse bot sends none but the test's (no row)
+UseResult Socket(Player* bot, SocketRequest const& request);
+
 // The console's "auto" (playerbots item ahead): what is ahead comes from the live signals again
 constexpr std::uint8_t AHEAD_AUTO = 0xFF;
 
@@ -68,6 +84,10 @@ struct BuffUse
     std::uint64_t itemGuid{0};
     std::uint32_t entry{0};
     std::uint8_t slot{BUFF_SELF};  // BUFF_SELF: the bot itself; else the equipment slot of the piece (head = 0)
+    // WI22d: a socket request's gem items per socket; itemGuid is then the piece, entry the first gem
+    std::array<std::uint64_t, 3> gems{};
+
+    bool Socket() const { return gems[0] || gems[1] || gems[2]; }
 };
 
 // WI8a: the buff strategy's state (UseBuffsStrategy.cpp; the bot's map thread only)

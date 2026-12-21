@@ -65,6 +65,7 @@ struct Gem
     bool unique = false;              // ITEM_FLAG_UNIQUE_EQUIPPABLE
     std::uint32_t conditionId = 0;    // the enchant's condition, 0 = none (a meta's activation)
     Condition condition{};
+    std::uint32_t held = 0;  // how many the bot holds, 0 = no limit (the factory's list); a pick uses no more (WI22d)
 };
 
 struct LimitCount
@@ -326,11 +327,21 @@ inline std::vector<int> Shortlist(Body const& body, std::vector<Gem> const& cand
     {
         inGroup = (n > 0 && key(order[n]) == key(order[n - 1])) ? inGroup + 1 : 0;
         Gem const& gem = candidates[order[n]];
-        std::size_t const room = (gem.unique || gem.limitCategory) ? SOCKETS : 1;
+        std::size_t const room = (gem.unique || gem.limitCategory || (gem.held && gem.held < SOCKETS)) ? SOCKETS : 1;
         if (inGroup < room)
             kept.push_back(order[n]);
     }
     return kept;
+}
+
+// Whether the pick puts in a held gem more often than the bot holds it
+inline bool Overdrawn(std::array<int, SOCKETS> const& choice, std::vector<Gem> const& candidates)
+{
+    for (int c : choice)
+        if (c >= 0 && candidates[c].held &&
+            static_cast<std::uint32_t>(std::count(choice.begin(), choice.end(), c)) > candidates[c].held)
+            return true;
+    return false;
 }
 
 // The change of highest value for one piece: the factory asks it for every piece it fills, a live bot for the piece
@@ -367,7 +378,7 @@ inline Pick Choose(Piece const& piece, Body const& body, std::vector<Gem> const&
                         changed[i] = true;
                         ++changes;
                     }
-                if (!changes)
+                if (!changes || Overdrawn(choice, candidates))
                     continue;
                 float const value = ValueOf(piece, after, body);
                 float const key = value - SCORE_EPSILON * static_cast<float>(changes);
