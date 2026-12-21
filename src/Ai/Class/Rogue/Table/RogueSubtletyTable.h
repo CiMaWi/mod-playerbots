@@ -21,10 +21,10 @@ inline constexpr auto SubtletyRows = spec::Rows(
     // Survive, Interrupt
     SurviveRows, InterruptRows,
     // Move: Stealth first, then the stealth set's Sprint and Cheap Shot, Shadowstep onto the target (30 s) before
-    // Sprint (3 min), the openers: Premeditation's points, then Ambush and Garrote (their own weapon and position
-    // gates), Sprint on the approach, the openers by position
-    FormRows, StealthMoveRows, spec::MoveTool("shadowstep", spec::Purpose::Close), spec::Opener("premeditation"),
-    spec::Opener("ambush"), spec::Opener("garrote"), SprintRow, PositionalOpenerRows,
+    // Sprint (3 min), the openers: the Sap on a creature that would join (KC.209), Premeditation's points, then
+    // Ambush and Garrote (their own weapon and position gates), Sprint on the approach, the openers by position
+    FormRows, StealthMoveRows, spec::MoveTool("shadowstep", spec::Purpose::Close), spec::Opener("sap"),
+    spec::Opener("premeditation"), spec::Opener("ambush"), spec::Opener("garrote"), SprintRow, PositionalOpenerRows,
     // Flight (awareness AS12b): the move tools, the racials, the hold rows (Blind, Gouge: KC.203), the hinders
     FleeMoveRows, race::RaceRows, HoldRows, FleeHinderRows,
     // Rotation: the relieve stun first

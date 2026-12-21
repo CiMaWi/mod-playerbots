@@ -21,6 +21,7 @@
 
 #define SPEC_TABLE_MUTANTS
 #define RELIEVE_ROW_MUTANTS
+#define ROGUE_SAP_MUTANTS
 
 #include <array>
 #include <cstdint>
@@ -60,6 +61,7 @@
 #include "RetributionTable.h"
 #include "RogueAssassinationTable.h"
 #include "RogueCombatTable.h"
+#include "RogueSapRules.h"
 #include "RogueSubtletyTable.h"
 #include "ShadowTable.h"
 #include "SpecTable.h"
@@ -1732,6 +1734,77 @@ void TestRogueSubtlety()
           "mutant: Sprint above Shadowstep is caught");
 }
 
+// KC16e-3 (KC.209): the Sap opener heads every rogue table's openers (the stealth set's interrupting Cheap Shot, a
+// reaction to a cast, stays above it); its pick is a creature the bot may attack out of combat, of a sappable type, not
+// held, not the target, within the assistance radius of the target; the row is due only while the target does not fight
+// the bot. Mutants (the pick without the combat or the radius term, the Sap below Garrote) are caught
+void TestRogueSap()
+{
+    using rogue::SapRules::Joins;
+    using rogue::SapRules::Near;
+    // the Sap row is the first Opener row that answers no cast (the kick triggers' Cheap Shot rows)
+    auto const sapFirst = [](spec::TableView const& view)
+    {
+        for (size_t i = 0; i < view.count; ++i)
+        {
+            spec::Row const& row = view.rows[i];
+            if (row.kind != spec::Kind::Opener || !row.instead.empty())
+                continue;
+            bool kick = false;
+            for (uint8_t t = 0; t < row.whenCount; ++t)
+                kick = kick || (row.when[t].atom == spec::Atom::Trigger &&
+                                (row.when[t].name == "kick" || row.when[t].name == "kick on enemy healer"));
+            if (!kick)
+                return row.action == "sap" && row.whenCount == 0;
+        }
+        return false;
+    };
+    Check(sapFirst(rogue::AssassinationTable.View()) && sapFirst(rogue::CombatTable.View()) &&
+              sapFirst(rogue::SubtletyTable.View()),
+          "sap: the first opener of the assassin, combat and subtlety tables");
+    static constexpr auto sapBelow =
+        spec::Rows(spec::Opener("garrote").When(spec::PowerAtLeast(60)), spec::Opener("sap"), spec::Opener("ambush"));
+    Check(!sapFirst(spec::TableView{"mutant", spec::Role::Melee, 0, sapBelow.rows.data(), sapBelow.rows.size()}),
+          "mutant: the Sap below Garrote is caught");
+
+    float const radius = 10.0f;
+    Near add;
+    add.creature = add.alive = add.enemy = add.sappable = true;
+    add.toTarget = 6.0f;
+    Check(Joins(add, radius), "sap: an enemy sappable creature 6 yd from the target, out of combat, joins");
+    auto const without = [&](auto change)
+    {
+        Near unit = add;
+        change(unit);
+        return !Joins(unit, radius);
+    };
+    Check(without([](Near& u) { u.creature = false; }) && without([](Near& u) { u.alive = false; }) &&
+              without([](Near& u) { u.enemy = false; }) && without([](Near& u) { u.fighting = true; }) &&
+              without([](Near& u) { u.held = true; }) && without([](Near& u) { u.sappable = false; }) &&
+              without([](Near& u) { u.isTarget = true; }) && without([](Near& u) { u.toTarget = 10.5f; }),
+          "sap: a player, the dead, a friend of the bot, a fighter, one held, an unsappable type, the target, one "
+          "beyond the "
+          "radius are no pick");
+    Near edge = add;
+    edge.toTarget = 10.0f;
+    Check(Joins(edge, radius), "sap: the radius's edge joins");
+    Check(rogue::SapRules::Due(false) && !rogue::SapRules::Due(true),
+          "sap: due before the pull, not once the target fights the bot");
+
+    Near fighter = add;
+    fighter.fighting = true;
+    Near distant = add;
+    distant.toTarget = 25.0f;
+    rogue::SapRules::mutant = rogue::SapRules::Mutant::NoCombatTerm;
+    bool const combatCaught = Joins(fighter, radius);
+    rogue::SapRules::mutant = rogue::SapRules::Mutant::NoRadiusTerm;
+    bool const radiusCaught = Joins(distant, radius);
+    rogue::SapRules::mutant = rogue::SapRules::Mutant::None;
+    Check(combatCaught && radiusCaught, "mutants NoCombatTerm and NoRadiusTerm pick what the rules refuse");
+    Check(!Joins(fighter, radius) && !Joins(distant, radius),
+          "with the mutants off the fighter and the distant one stay out");
+}
+
 int main()
 {
     TestInvariant();
@@ -1763,6 +1836,7 @@ int main()
     TestThreatHold();
     TestRelieveUse();
     TestRogueSubtlety();
+    TestRogueSap();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

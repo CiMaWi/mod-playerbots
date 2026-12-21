@@ -129,6 +129,8 @@ public:
         creators["preparation"] = &RogueAiObjectContextInternal::preparation;
         creators["shadowstep"] = &RogueAiObjectContextInternal::shadowstep;
         creators["shadow dance"] = &RogueAiObjectContextInternal::shadow_dance;
+        creators["sap"] = &RogueAiObjectContextInternal::sap;
+        creators["reach sap target"] = &RogueAiObjectContextInternal::reach_sap_target;
     }
 
 private:
@@ -187,6 +189,18 @@ private:
     static Action* preparation(PlayerbotAI* botAI) { return new CastPreparationAction(botAI); }
     static Action* shadowstep(PlayerbotAI* botAI) { return new CastShadowstepAction(botAI); }
     static Action* shadow_dance(PlayerbotAI* botAI) { return new CastShadowDanceAction(botAI); }
+    static Action* sap(PlayerbotAI* botAI) { return new CastSapAction(botAI); }
+    static Action* reach_sap_target(PlayerbotAI* botAI) { return new ReachSapTargetAction(botAI); }
+};
+
+// KC16e-3 (KC.209): the Sap opener's pick
+class RogueValueContextInternal : public NamedObjectContext<UntypedValue>
+{
+public:
+    RogueValueContextInternal() { creators["sap target"] = &RogueValueContextInternal::sap_target; }
+
+private:
+    static UntypedValue* sap_target(PlayerbotAI* botAI) { return new SapTargetValue(botAI); }
 };
 
 SharedNamedObjectContextList<Strategy> RogueAiObjectContext::sharedStrategyContexts;
@@ -234,4 +248,5 @@ void RogueAiObjectContext::BuildSharedValueContexts(
     SharedNamedObjectContextList<UntypedValue>& valueContexts)
 {
     AiObjectContext::BuildSharedValueContexts(valueContexts);
+    valueContexts.Add(new RogueValueContextInternal());
 }
