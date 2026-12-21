@@ -244,6 +244,16 @@ inline WayIn WayInOf(Kind kind, State state, uint8_t step, uint32_t dungeonMap, 
     return finder ? WayIn::Finder : WayIn::Walk;
 }
 
+// Dungeons-2 WE3: a member that stands on its run's map holds no trip of its own. From its entry (the set-out step
+// onward, all in, running) the party is taken on by the driver; a join trip kept through the finder's teleport would
+// resume after a wipe's rise and walk the member out again. The map and the step decide, not the life: a ghost inside
+// is not out. A member on another map (a ghost on its way back, a leaver) keeps its behaviour. dungeonMap 0: the
+// purpose names no catalogue dungeon
+inline bool HoldsNoTrip(Kind kind, State state, uint8_t step, uint32_t dungeonMap, uint32_t botMap)
+{
+    return kind == Kind::Dungeon && state == State::Ready && step >= SET_OUT_STEP && dungeonMap && botMap == dungeonMap;
+}
+
 // Dungeons WD6c: what the world thread does for a set-out finder party at one pass
 enum class FinderMove : uint8_t
 {

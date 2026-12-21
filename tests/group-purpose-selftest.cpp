@@ -339,6 +339,23 @@ void GoInRules()
               WayInOf(Kind::Dungeon, State::Ready, ALL_IN_STEP, dungeon, outside, true) == WayIn::None,
           "inside, still waiting or all in: no way in by either");
 
+    // Dungeons-2 WE3: a member on the run's map holds no trip from its entry on; anywhere else the rule says nothing
+    for (uint8_t const step : {uint8_t(0), SET_OUT_STEP, ALL_IN_STEP, RUN_STEP})
+        for (uint32_t const botMap : {dungeon, outside})
+            for (State const state : {State::Ready, State::Gathering, State::Assembling})
+                for (Kind const kind : {Kind::Dungeon, Kind::Meet})
+                {
+                    bool const expected =
+                        kind == Kind::Dungeon && state == State::Ready && step >= SET_OUT_STEP && botMap == dungeon;
+                    Check(HoldsNoTrip(kind, state, step, dungeon, botMap) == expected,
+                          "a member inside its run holds no trip: step " + std::to_string(step) + ", map " +
+                              std::to_string(botMap) + ", state " + std::to_string(static_cast<int>(state)) +
+                              ", kind " + std::to_string(static_cast<int>(kind)));
+                }
+    Check(!HoldsNoTrip(Kind::Dungeon, State::Ready, RUN_STEP, 0, 0) &&
+              !HoldsNoTrip(Kind::Dungeon, State::Ready, RUN_STEP, 0, outside),
+          "a purpose without a catalogue dungeon: no rule");
+
     uint32_t const run = 14400;
     uint32_t const ready = 50000;
     Check(MinutesSinceReady(ready + run, run, ready + 125) == 2 && MinutesSinceReady(ready + run, run, ready) == 0,
