@@ -578,6 +578,9 @@ bool HandleTermCommand(ChatHandler* handler, std::string_view rest);
 void NoteAttack(PlayerbotAI* botAI, std::uint64_t targetGuid, std::string_view action);
 // The fight tally opened a fight (the core's enter edge): FightScene and a FightEnemy for each unit in the fight
 void OnFightOpen(PlayerbotAI* botAI);
+// AU3d (AU.12): how much of the span from `since` to `now` (the executor's last tick, 0 = none) the bot was in a fight,
+// as the fight tally opened and closed it; 0 without a tally (the bot's own combat flag then). O(1)
+std::uint32_t FightedMs(PlayerbotAI* botAI, std::uint32_t since, std::uint32_t now);
 // The fight tally closed it (the leave edge): the note goes, and the worth learns from it (AW54, §3.9 part 1)
 void OnFightClose(PlayerbotAI* botAI);
 // At the start of an engine tick of an open fight: a FightEnemy for each unit that entered since the last tick; a

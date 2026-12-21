@@ -24,6 +24,8 @@ constexpr std::uint32_t SAMPLE_MS = 1'000;
 constexpr std::uint32_t OFF_MESH_PROBE_MS = 2 * SAMPLE_MS;
 constexpr float ADVANCE_YARDS = 5.0f;
 constexpr float SPLINE_POSITION_TOLERANCE_YARDS = 1.0f;
+constexpr std::uint32_t REST_GRACE_MS = 10 * 1000;  // AU3d: a sit within this long of a fight is its rest
+constexpr std::uint32_t REST_MAX_MS = 60 * 1000;  // and a rest pauses the clocks for this long after the fight at most
 
 enum class Owner : std::uint8_t
 {
@@ -34,6 +36,7 @@ enum class Owner : std::uint8_t
     Combat,
     Control,
     Steer,  // AS18b: the steering layer goes round a creature for the walk (Steering::Walks)
+    Rest,   // AU3d: the bot sits at the rest that follows a fight (OwnerFacts::rests)
     Exempt
 };
 
@@ -79,6 +82,8 @@ inline char const* ResumeWord(Owner owner)
             return "control";
         case Owner::Steer:
             return "steer";
+        case Owner::Rest:
+            return "rest";
         default:
             return nullptr;
     }
@@ -101,6 +106,7 @@ struct OwnerFacts
     bool hasLeg{false};
     bool walks{false};    // the leg is a walk, or a transport leg's approach
     bool steered{false};  // the steering layer goes round a creature for the walk (AS18b, Steering::Walks)
+    bool rests{false};    // AU3d: it sits, and a fight lies behind it (State::FoughtSinceWalk)
 };
 
 constexpr Owner OwnerOf(OwnerFacts const& facts)
@@ -113,6 +119,8 @@ constexpr Owner OwnerOf(OwnerFacts const& facts)
         return Owner::Exempt;
     if (!facts.canMove)
         return Owner::Control;
+    if (facts.rests)
+        return Owner::Rest;
     if (facts.loot)
         return Owner::Loot;
     if (facts.giver)
@@ -162,6 +170,16 @@ public:
         }
         // A fight, control, loot, a giver or the layer's detour pauses the walk (its resume word): the balance stays,
         // its ground is not credited
+        // AU3d: a fight marks the rest that follows it; the walk, a REST_GRACE_MS after the fight, clears the mark
+        if (owner == Owner::Combat)
+        {
+            _fought = true;
+            _fightMs = now;
+        }
+        else if (_fought && ((owner == Owner::Walk || owner == Owner::Leg)
+                                 ? now - _fightMs >= REST_GRACE_MS
+                                 : owner == Owner::Rest && now - _fightMs >= REST_MAX_MS))
+            _fought = false;
         bool const paused = ResumeWord(owner) != nullptr;
         if (owner == Owner::Combat || (paused && _resume != Owner::Combat))
             _resume = owner;
@@ -301,6 +319,9 @@ public:
         ClearWalk();
     }
 
+    // AU3d: a fight lies behind the bot and it has not walked on since: a sit now is the rest after the fight
+    bool FoughtSinceWalk() const { return _fought; }
+
     char const* TakeResume() { return ResumeWord(std::exchange(_resume, Owner::Exempt)); }
 
     std::uint32_t RouteMs() const { return _routeMs; }
@@ -343,6 +364,8 @@ private:
     bool _sampled{false};
     bool _rebase{true};
     bool _interruptedWalk{false};
+    bool _fought{false};
+    std::uint32_t _fightMs{0};
     bool _ownsMotion{false};
     bool _attemptedWalk{false};
     bool _probed{false};

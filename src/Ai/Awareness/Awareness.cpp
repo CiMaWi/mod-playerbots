@@ -2823,6 +2823,22 @@ void OnFightOpen(PlayerbotAI* botAI)
         Write(bot, lines[i]);
 }
 
+std::uint32_t FightedMs(PlayerbotAI* botAI, std::uint32_t since, std::uint32_t now)
+{
+    Player* const bot = botAI ? botAI->GetBot() : nullptr;
+    if (!bot || !since)
+        return 0;
+    if (!botAI->awareness)
+        return bot->IsInCombat() ? now - since : 0;
+    Store const& store = *botAI->awareness;
+    if (!store.fightStartMs)
+        return 0;
+    // the last fight: from its open to its close, or to now while it is open; the span's part of it
+    std::uint32_t const to = store.fightOpen ? now : store.fightCloseMs;
+    std::uint32_t const from = static_cast<std::int32_t>(store.fightStartMs - since) > 0 ? store.fightStartMs : since;
+    return static_cast<std::int32_t>(to - from) > 0 ? to - from : 0;
+}
+
 void OnFightClose(PlayerbotAI* botAI)
 {
     if (!botAI || !botAI->awareness)

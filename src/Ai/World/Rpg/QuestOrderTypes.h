@@ -352,6 +352,15 @@ struct QuestOrderRun
     std::uint16_t lookPlayers{0};
     std::array<std::uint32_t, ORDER_CREDIT_STAMPS> creditAt{};  // WQ23: the last credits' times, a ring
     std::uint8_t creditNext{0};
+    // AU3d (AU.12): the walk's acting clock. pausedMs is the time before the arrival the bot could not walk (a fight,
+    // the rest after it, QuestFieldExec::NoteActing); the walk bound counts the wall time since a stamp less the pause
+    // since it: the pause at lastCount (the start's is 0) and at closerAt; the executor's last tick; the last tick that
+    // saw a fight, until the bot stands again (its rest pauses too)
+    std::uint32_t pausedMs{0};
+    std::uint32_t pausedAtCount{0};
+    std::uint32_t pausedAtCloser{0};
+    std::uint32_t tickAt{0};
+    std::uint32_t fightedAt{0};
     // WQ18b: the bot's failure record as the order last read it, with the record's version then (QuestFail::Reread):
     // read again only after a write, so the executor's tick copies no rows and takes no lock
     std::shared_ptr<QuestLog::Record const> fails;

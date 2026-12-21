@@ -250,6 +250,7 @@ void CountOrder(Player* bot, Planner::QuestOrderRun& run, std::vector<Planner::Q
     // questing WQ33: a need's refused stand points stay counted until it gains a credit
     Planner::QuestFieldExec::CarryRefusals(before, run.open);
     run.lastCount = Planner::QuestFieldExec::Stamp(getMSTime());
+    run.pausedAtCount = run.pausedMs;
 }
 
 // questing WQ18b part 3: the spots of an order's expected hand-ins and takes on the bot's map: the enders and givers
