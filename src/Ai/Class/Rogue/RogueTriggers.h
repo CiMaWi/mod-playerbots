@@ -56,21 +56,4 @@ public:
     bool IsActive() override;
 };
 
-class StealthTrigger : public Trigger
-{
-public:
-    StealthTrigger(PlayerbotAI* botAI) : Trigger(botAI, "stealth") {}
-
-    bool IsActive() override;
-};
-
-class SprintTrigger : public BuffTrigger
-{
-public:
-    SprintTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "sprint", 3) {}
-
-    bool IsPossible();
-    bool IsActive() override;
-};
-
 #endif

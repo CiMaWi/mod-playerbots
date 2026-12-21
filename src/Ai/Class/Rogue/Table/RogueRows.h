@@ -36,18 +36,16 @@ inline constexpr auto HoldRows = spec::Rows(spec::Control("blind"), spec::Contro
 inline constexpr auto InterruptRows = spec::Rows(spec::Interrupt("kick"), spec::Interrupt("kidney shot"),
                                                  spec::Interrupt("kick on enemy healer", spec::Who::EnemyHealer));
 
-// Move, at its head: Stealth on the engaged target (option "stealth") and on the approach to a target out of melee
-inline constexpr auto FormRows = spec::Rows(spec::Form("stealth").Instead("stealth").Option("stealth"),
-                                            spec::Form("stealth").When(spec::Trigger("enemy out of melee")));
+// Move, at its head: Stealth on the approach to a target out of melee
+inline constexpr auto FormRows = spec::Rows(spec::Form("stealth").When(spec::Trigger("enemy out of melee")));
 
-// Move: the stealth set's Sprint at an enemy flag carrier, Cheap Shot on a cast to interrupt, the set's Sprint
+// Move: the stealth set's Sprint at an enemy flag carrier, Cheap Shot on a cast to interrupt
 inline constexpr auto StealthMoveRows =
     spec::Rows(spec::MoveTool("sprint", spec::Purpose::Close).Instead("enemy flagcarrier near"),
                spec::Opener("cheap shot").When(spec::Trigger("kick")),
-               spec::Opener("cheap shot").When(spec::Trigger("kick on enemy healer")),
-               spec::MoveTool("sprint", spec::Purpose::Close).Instead("sprint"));
+               spec::Opener("cheap shot").When(spec::Trigger("kick on enemy healer")));
 
-// Move, after the spec openers: Sprint on the approach
+// Move, after the spec openers: Sprint on the approach, the one gap closer (KC.208)
 inline constexpr auto SprintRow = spec::Rows(spec::MoveTool("sprint", spec::Purpose::Close));
 
 // Move, its last rows: the stealth set's openers by position, Garrote as Ambush's link

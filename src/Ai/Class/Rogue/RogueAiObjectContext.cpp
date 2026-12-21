@@ -29,7 +29,6 @@ public:
         creators["pull"] = &RogueStrategyFactoryInternal::pull;
         creators["aoe"] = &RogueStrategyFactoryInternal::aoe;
         creators["boost"] = &RogueStrategyFactoryInternal::boost;
-        creators["stealth"] = &RogueStrategyFactoryInternal::stealth;
     }
 
 private:
@@ -37,7 +36,6 @@ private:
     static Strategy* aoe(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "aoe"); }
     static Strategy* nc(PlayerbotAI* botAI) { return new GenericRogueNonCombatStrategy(botAI); }
     static Strategy* pull(PlayerbotAI* botAI) { return new PullStrategy(botAI, "shoot"); }
-    static Strategy* stealth(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "stealth"); }
 };
 
 class RogueCombatStrategyFactoryInternal : public NamedObjectContext<Strategy>
@@ -68,8 +66,6 @@ public:
         creators["rupture for hunger"] = &RogueTriggerFactoryInternal::rupture_for_hunger;
         creators["kick on enemy healer"] = &RogueTriggerFactoryInternal::kick_on_enemy_healer;
         creators["unstealth"] = &RogueTriggerFactoryInternal::unstealth;
-        creators["stealth"] = &RogueTriggerFactoryInternal::stealth;
-        creators["sprint"] = &RogueTriggerFactoryInternal::sprint;
     }
 
 private:
@@ -85,8 +81,6 @@ private:
         return new KickInterruptEnemyHealerSpellTrigger(botAI);
     }
     static Trigger* unstealth(PlayerbotAI* botAI) { return new UnstealthTrigger(botAI); }
-    static Trigger* stealth(PlayerbotAI* botAI) { return new StealthTrigger(botAI); }
-    static Trigger* sprint(PlayerbotAI* botAI) { return new SprintTrigger(botAI); }
 };
 
 class RogueAiObjectContextInternal : public NamedObjectContext<Action>
