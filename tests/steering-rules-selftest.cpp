@@ -63,7 +63,7 @@ constexpr std::uint32_t RENEW_LAPSE_MS = 1500;
 constexpr std::uint8_t SOURCE_WALK = 0;
 constexpr std::uint8_t SOURCE_CAST = 1;
 constexpr float CLEARANCE_YARDS = 0.5f;
-constexpr int INVARIANTS = 56;
+constexpr int INVARIANTS = 57;
 constexpr int LIVE_INVARIANT = 12;  // §12's one movement: checked live (AS5d), not here
 constexpr float EPS = 1e-3f;
 // A fleeing bot (AS27a)
@@ -184,7 +184,8 @@ constexpr std::array<char const*, INVARIANTS + 1> OWN_CASE{"",
                                                            "past-piece",
                                                            "past-wide",
                                                            "order-end",
-                                                           "past-closed"};
+                                                           "past-closed",
+                                                           "walk-goal"};
 
 struct Tally
 {
@@ -4747,6 +4748,44 @@ void CaseChosen()
     }
 }
 
+// Invariant 57 (AU1): the walk's named goal. The stamp holds while it is renewed within WALK_GOAL_MS, across the
+// clock's wrap, and ends at the bound, at a fight's begin and at the creature's death; a creature the bot cannot take
+// that is the goal is not answered (no round, wait or danger), keeps no keep-out and is never opened by the walk
+void CaseWalkGoal()
+{
+    currentCase = "walk-goal";
+    WalkGoal const noted{9, 0xFFFFF000u};
+    Check(57, WalkGoalHolds(noted, 0xFFFFF000u + 10, false, true), "walk-goal: a stamp just noted does not hold");
+    Check(57, WalkGoalHolds(noted, 0xFFFFF000u + WALK_GOAL_MS - 1, false, true),
+          "walk-goal: a stamp ends before its bound");
+    Check(57, !WalkGoalHolds(noted, 0xFFFFF000u + WALK_GOAL_MS, false, true), "walk-goal: a stamp outlasts its bound");
+    Check(57, !WalkGoalHolds(noted, 0xFFFFF000u + 10, true, true), "walk-goal: a stamp holds into a fight");
+    Check(57, !WalkGoalHolds(noted, 0xFFFFF000u + 10, false, false), "walk-goal: a stamp holds past the death");
+    Check(57, !WalkGoalHolds(WalkGoal{}, 10, false, true), "walk-goal: no stamp holds");
+
+    for (int bits = 0; bits < 8; ++bits)
+        Check(57, OpenerOf(bits & 1, bits & 2, bits & 4, true) == Opener::Leave,
+              "walk-goal: the walk opens the fight on its named goal");
+
+    WalkWorld goal = HandWalk({60.0f, 0.0f}, false, 0.0f);
+    AddMet(goal, 1, {50.0f, 0.0f}, 30.0f, Judged::Leave, false);
+    goal.met[0].wanted = true;
+    WalkOut const named = LookWalk("a goal the bot cannot take, its place inside its reach", goal);
+    std::array<Entry, LIST_MAX> entries{};
+    std::size_t const count =
+        WalkEntries(named.point, goal.met.data(), goal.met.size(), RankOf(Rank::Walk), entries.data(), LIST_MAX);
+    bool dropped = false;
+    for (std::size_t i = 1; i < count; ++i)
+        dropped = dropped || (entries[i].unitId == 1 && entries[i].kind == Kind::DefaultDrop);
+    Check(57,
+          named.each[0].answer == WalkAnswer::Nothing && named.each[0].why == WalkWhy::Wanted && dropped &&
+              !InKeepOut({60.0f, 0.0f}, goal.units.data(), goal.units.size(), goal.met.data(), goal.met.size(), 0.0f),
+          "walk-goal: a named goal is gone round, waited for or held off, or keeps its keep-out");
+    goal.met[0].wanted = false;
+    WalkOut const unnamed = LookWalk("the same creature not named", goal);
+    Check(57, unnamed.each[0].why != WalkWhy::Wanted, "walk-goal: an unnamed creature is wanted");
+}
+
 // AS.32: the walk's one entry has the lowest rank, below the default keep-out and the wake's mark
 bool WalkRankHolds()
 {
@@ -4845,6 +4884,7 @@ void HandMade()
     CaseWalkHold();
     CasePast();
     CaseChosen();
+    CaseWalkGoal();
 }
 
 // A world from its seed: units that stand, move straight, turn, chase, blink and run home; walls, pockets, a void, an
@@ -5747,7 +5787,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 62> MUTANTS{{
+constexpr std::array<MutantRow, 64> MUTANTS{{
     {Mutant::NoGround, "takes the best candidate without asking the ground", 1},
     {Mutant::RanksReversed, "compares the ranks in reverse", 2},
     {Mutant::RanksSummed, "sums the ranks", 2},
@@ -5811,6 +5851,8 @@ constexpr std::array<MutantRow, 62> MUTANTS{{
     {Mutant::WalkOrderEndOnly, "takes the end of a walk's carried piece for the walk's end", 55},
     {Mutant::WalkPastNoReplan, "runs a detour whose way past another creature closed on to its time", 56},
     {Mutant::WalkPastReplansAgain, "plans a closed way past again without end", 56},
+    {Mutant::WalkGoalOpens, "opens the fight on the walk's named goal", 57},
+    {Mutant::WalkGoalNoLapse, "keeps the walk's named goal past its bound", 57},
     {Mutant::FightRefuses, "refuses raw orders while only the fight holds entries", 20},
 }};
 
