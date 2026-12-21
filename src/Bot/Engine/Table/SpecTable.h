@@ -253,7 +253,9 @@ enum class Atom : uint8_t
     Solo,
     Grouped,
     Trigger,
-    CastAtMe  // the current target casts at the bot in a school the row's spell stops (KC.25)
+    CastAtMe,      // the current target casts at the bot in a school the row's spell stops (KC.25)
+    TargetUnheld,  // the current target is neither frozen nor rooted (KC.43, the flee trigger's reading)
+    Unattacked     // no unit attacks the bot (KC.45: the bot's attacker count is 0)
 };
 
 struct Term
@@ -289,6 +291,17 @@ constexpr Term Solo() { return MakeTerm(Atom::Solo, 0); }
 constexpr Term Grouped() { return MakeTerm(Atom::Grouped, 0); }
 constexpr Term Trigger(std::string_view name) { return MakeTerm(Atom::Trigger, 0, name); }
 constexpr Term CastAtMe() { return MakeTerm(Atom::CastAtMe, 0); }
+constexpr Term TargetUnheld() { return MakeTerm(Atom::TargetUnheld, 0); }
+constexpr Term Unattacked() { return MakeTerm(Atom::Unattacked, 0); }
+
+// The attacker atoms on the bot's attacker count: Attackers(n) at n or more, Unattacked at none (KC12b-1)
+constexpr bool AttackerTermHolds(Term const& term, uint32_t attackers)
+{
+    return term.atom == Atom::Unattacked ? attackers == 0 : attackers >= term.number;
+}
+
+// TargetUnheld on the current target's state: a target that is there and neither frozen nor rooted (KC.43)
+constexpr bool UnheldTermHolds(bool hasTarget, bool frozen, bool rooted) { return hasTarget && !frozen && !rooted; }
 
 constexpr bool TermNeedsName(Atom atom)
 {

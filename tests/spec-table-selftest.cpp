@@ -1665,6 +1665,77 @@ void TestRelieveUse()
     Check(RuleOf(hamstring) == ControlRule::RelieveTarget, "with the mutant off the relieve use holds again");
 }
 
+// KC12b-1 (KC.43, KC.45): the atoms TargetUnheld (the current target neither frozen nor rooted, the flee trigger's
+// reading) and Unattacked (the bot's attacker count is 0); their reading through the pure functions the row trigger
+// asks; the mage's chain after Frost Nova in the real tables
+bool HasTerm(spec::Row const& row, spec::Atom atom)
+{
+    for (uint8_t t = 0; t < row.whenCount; ++t)
+        if (row.when[t].atom == atom)
+            return true;
+    return false;
+}
+
+void TestHeldAndUnattacked()
+{
+    spec::Term const unheld = spec::TargetUnheld();
+    spec::Term const unattacked = spec::Unattacked();
+    Check(unheld.atom == spec::Atom::TargetUnheld && unheld.name.empty() && !spec::TermNeedsName(unheld.atom),
+          "TargetUnheld is a nameless term");
+    Check(unattacked.atom == spec::Atom::Unattacked && unattacked.name.empty() && !spec::TermNeedsName(unattacked.atom),
+          "Unattacked is a nameless term");
+
+    spec::Row const three = spec::MoveTool("blink back", spec::Purpose::Escape)
+                                .When(spec::Trigger("no firestarter strategy"), unheld, spec::Attackers(1));
+    Check(three.whenCount == 3 && spec::CheckRow(three) == spec::Fault::None,
+          "a row of three terms with TargetUnheld passes the row check");
+    spec::Row const four = three.When(unattacked);
+    Check(spec::CheckRow(four) == spec::Fault::TooManyTerms, "a fourth term is still TooManyTerms");
+    Check(spec::CheckRow(spec::Recover("evocation", spec::ManaTier::Low).When(unattacked)) == spec::Fault::None,
+          "a Recover row with Unattacked passes the row check");
+
+    Check(spec::UnheldTermHolds(true, false, false), "TargetUnheld holds on a free target");
+    Check(!spec::UnheldTermHolds(true, true, false) && !spec::UnheldTermHolds(true, false, true) &&
+              !spec::UnheldTermHolds(true, true, true),
+          "TargetUnheld fails on a frozen or a rooted target");
+    Check(!spec::UnheldTermHolds(false, false, false), "TargetUnheld fails without a target");
+    Check(spec::AttackerTermHolds(unattacked, 0) && !spec::AttackerTermHolds(unattacked, 1) &&
+              !spec::AttackerTermHolds(unattacked, 3),
+          "Unattacked holds on 0 attackers only");
+    Check(!spec::AttackerTermHolds(spec::Attackers(1), 0) && spec::AttackerTermHolds(spec::Attackers(1), 1) &&
+              spec::AttackerTermHolds(spec::Attackers(2), 3) && !spec::AttackerTermHolds(spec::Attackers(2), 1),
+          "Attackers(n) still holds at n attackers or more");
+
+    // The chain (KC.43): Nova, then (Fire and Frostfire) Dragon's Breath and Blast Wave, Cone of Cold and Blink as
+    // escape rows that read TargetUnheld; Frost keeps Blink's term and no escape Cone
+    auto const escape = [](spec::TableView const& table, std::string const& action)
+    {
+        for (size_t i = 0; i < table.count; ++i)
+            if (table.rows[i].kind == spec::Kind::MoveTool && table.rows[i].purpose == spec::Purpose::Escape &&
+                table.rows[i].instead.empty() && table.rows[i].action == action)
+                return static_cast<int>(i);
+        return -1;
+    };
+    auto const unheldAt = [](spec::TableView const& table, int i)
+    { return i >= 0 && HasTerm(table.rows[i], spec::Atom::TargetUnheld); };
+    for (spec::TableView const& table : {mage::ArcaneTable.View(), mage::FireTable.View(), mage::FrostfireTable.View()})
+    {
+        int const nova = escape(table, "frost nova");
+        int const cone = escape(table, "cone of cold");
+        int const blink = escape(table, "blink back");
+        bool const fire = table.name != "arcane";
+        int const breath = escape(table, "dragon's breath");
+        int const wave = escape(table, "blast wave");
+        bool const order = nova >= 0 && nova < cone && cone < blink && (!fire || (nova < breath && wave < cone));
+        bool const terms = nova >= 0 && !HasTerm(table.rows[nova], spec::Atom::TargetUnheld) && unheldAt(table, cone) &&
+                           unheldAt(table, blink) && (!fire || (unheldAt(table, breath) && unheldAt(table, wave)));
+        Check(order && terms, std::string(table.name) + ": Nova, then the escape rows at a free target, Cone first");
+    }
+    spec::TableView const frost = mage::FrostTable.View();
+    Check(escape(frost, "cone of cold") < 0 && unheldAt(frost, escape(frost, "blink back")),
+          "frost: Blink reads TargetUnheld, Cone of Cold stays an area row");
+}
+
 int main()
 {
     TestInvariant();
@@ -1695,6 +1766,7 @@ int main()
     TestShedRedirectRows();
     TestThreatHold();
     TestRelieveUse();
+    TestHeldAndUnattacked();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

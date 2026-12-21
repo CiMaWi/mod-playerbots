@@ -19,7 +19,7 @@ namespace mage
 {
 inline constexpr auto ArcaneRows = spec::Rows(
     // Survive, Dispel, Interrupt, Move
-    SurviveRows, CureRows, StealRow, InterruptRow, NovaRow, BlinkRow,
+    SurviveRows, CureRows, StealRow, InterruptRow, NovaRow, ConeRow, BlinkRow,
     // Flight (awareness AS12b): the move tools, the racials, the hinders
     FleeMoveRows, race::RaceRows,
     // Rotation

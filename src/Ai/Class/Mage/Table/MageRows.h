@@ -45,9 +45,15 @@ inline constexpr auto InterruptRow =
 inline constexpr auto NovaRow =
     spec::Rows(spec::MoveTool("frost nova", spec::Purpose::Escape).When(spec::Trigger("no firestarter strategy")));
 
-// Move: Blink away in the dead zone, above the role's flee on the same trigger (INTERFACE 15.14)
+// Move, after Frost Nova (KC.43): while the target is held, frozen or rooted, no escape row is due, so the role's flee
+// steps away from a creature frozen in melee reach; once it is free and on the bot again, Cone of Cold slows it
+inline constexpr auto ConeRow = spec::Rows(spec::MoveTool("cone of cold", spec::Purpose::Escape)
+                                               .When(spec::Trigger("no firestarter strategy"), spec::TargetUnheld()));
+
+// Move: Blink away in the dead zone from a target that is not held, above the role's flee on the same trigger
+// (INTERFACE 15.14, KC.43)
 inline constexpr auto BlinkRow = spec::Rows(spec::MoveTool("blink back", spec::Purpose::Escape)
-                                                .When(spec::Trigger("no firestarter strategy")));
+                                                .When(spec::Trigger("no firestarter strategy"), spec::TargetUnheld()));
 
 // Rotation, at its head after the pet rows: a mana gem at high mana missing, the best gem held first (each action
 // is useful only with its gem in the bags), then Evocation at low mana
@@ -79,10 +85,11 @@ inline constexpr auto ArmorRows = spec::Rows(spec::Renewal("molten armor", Subje
 inline constexpr spec::ExtraRoles Firestarter =
     spec::Also(spec::OptionRole(spec::Role::Melee, "firestarter", "blast wave off cd and medium aoe"));
 
-// Move, between Frost Nova and Blink: Dragon's Breath in the dead zone, Blast Wave as an enemy closes in
+// Move, between Frost Nova and Cone of Cold: Dragon's Breath in the dead zone, Blast Wave as an enemy closes in, both
+// only at a target that is not held (KC.43)
 inline constexpr auto FireMoveRows =
-    spec::Rows(spec::MoveTool("dragon's breath", spec::Purpose::Escape),
-               spec::MoveTool("blast wave", spec::Purpose::Escape));
+    spec::Rows(spec::MoveTool("dragon's breath", spec::Purpose::Escape).When(spec::TargetUnheld()),
+               spec::MoveTool("blast wave", spec::Purpose::Escape).When(spec::TargetUnheld()));
 
 // Option "aoe": Flamestrike on a Firestarter proc, then Dragon's Breath and Blast Wave on a pack around the bot
 inline constexpr auto FireAoeRows =
