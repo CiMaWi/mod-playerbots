@@ -464,6 +464,8 @@ class CastSoulFireAction : public CastSpellAction
 {
 public:
     CastSoulFireAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "soul fire") {}
+
+    bool isUseful() override;
 };
 
 class CastShadowburnAction : public CastSpellAction

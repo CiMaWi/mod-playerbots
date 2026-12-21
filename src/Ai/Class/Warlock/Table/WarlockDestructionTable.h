@@ -26,11 +26,13 @@ inline constexpr auto DestructionRows = spec::Rows(
     PetRows, TapRow, ShardRows, CcRows, GlyphTapRow, WardRow, TankRows, ImmolationAuraRow, AoeRows,
     race::RaceCooldownRows, spec::Renewal("immolate", Subject::TargetMine),
     // Conflagrate and Chaos Bolt whenever they are ready (their old nodes named no trigger; Conflagrate needs its
-    // Immolate on the target, the spell's own state), then the curse and the attackers' Agony (KC.36, KC.37)
-    spec::Spender("conflagrate"), spec::Spender("chaos bolt"), CurseFamily, AgonyOnAttackerRow,
-    // Drain Soul and Shadowburn on a dying target
-    spec::Spender("drain soul").When(spec::Trigger("target critical health")),
+    // Immolate on the target, the spell's own state), Soul Fire on Decimation with time left (KC.40; the cast needs no
+    // shard then, WarlockShards::SoulFireAllows), then the curse and the attackers' Agony (KC.36, KC.37)
+    spec::Spender("conflagrate"), spec::Spender("chaos bolt"),
+    spec::Proc("soul fire", "decimation", spec::Subject::Target).Instead("decimation"), CurseFamily, AgonyOnAttackerRow,
+    // Shadowburn on a dying target, Drain Soul after it and only for a shard (KC.40)
     spec::Spender("shadowburn").When(spec::Trigger("target critical health")),
+    spec::Spender("drain soul").When(spec::Trigger("target critical health")),
     // the old defaults, the corruption renewals among them at their old place
     spec::Spender("immolate"), spec::Spender("incinerate"),
     spec::Renewal("corruption on attacker", Subject::Attacker).Effect("corruption"),

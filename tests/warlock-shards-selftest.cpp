@@ -51,6 +51,10 @@ int main()
     // the destroy line
     Check(!TooMany(25) && TooMany(26) && TooMany(27), "destroy from 26");
     Check(PET_RESERVE == 1 && KEEP == 6 && CAP == 26, "the lines");
+    // Soul Fire: one shard stays for the pet, except under Decimation (KC.35, KC.40)
+    Check(!SoulFireAllows(0, false) && !SoulFireAllows(1, false), "Soul Fire leaves the pet's shard");
+    Check(SoulFireAllows(2, false), "Soul Fire with a shard to spare");
+    Check(SoulFireAllows(0, true) && SoulFireAllows(1, true), "Soul Fire under Decimation takes no shard");
     // Summonable
     Check(Summonable(true, false, 0, 100, 50), "the imp (no shard) is summonable with none held");
     Check(!Summonable(true, true, 0, 100, 50), "the felguard is not summonable without a shard (the loop's end)");

@@ -35,6 +35,9 @@ constexpr bool HandoutAllows(bool handoutGranted, uint32_t shards, bool bagSpace
 }
 
 constexpr bool TooMany(uint32_t shards) { return shards >= CAP; }
+
+// Soul Fire leaves the pet's shard (KC.35), except under Decimation, whose buff spares the cast its shard (KC.40)
+constexpr bool SoulFireAllows(uint32_t shards, bool decimation) { return decimation || shards > PET_RESERVE; }
 }  // namespace WarlockShards
 
 #endif

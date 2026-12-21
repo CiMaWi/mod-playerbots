@@ -38,6 +38,13 @@ bool CastDrainSoulAction::isUseful()
                                           Upkeep::Granted(bot, UpkeepKind::Reagent));
 }
 
+// Soul Fire leaves the pet's shard, except under Decimation, where the cast takes none (KC.35, KC.40)
+bool CastSoulFireAction::isUseful()
+{
+    return WarlockShards::SoulFireAllows(AI_VALUE2(uint32, "item count", "soul shard"),
+                                         botAI->HasAura("decimation", bot));
+}
+
 // Life Tap costs health: allowed while health stands above the medium line (KC.33)
 bool CastLifeTapAction::isUseful()
 {
