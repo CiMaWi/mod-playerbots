@@ -106,7 +106,7 @@ struct HandCase
 // Real records of the dump, picked by entry and spell. A mount, a quest item, the trinkets, the glove tinker and
 // the repair bots were found by their facts (class, inventory type, shape, source), not by name
 constexpr Sub ANY = Sub::Count;
-std::array<HandCase, 46> const HAND_CASES = {{
+std::array<HandCase, 52> const HAND_CASES = {{
     {"healing potion (Major Healing Potion)", false, 13446, 17534, Kind::Heal, ANY},
     {"healing potion (Super Healing Potion)", false, 22829, 28495, Kind::Heal, ANY},
     {"mana potion (Major Mana Potion)", false, 13444, 17531, Kind::Mana, Sub::Mana},
@@ -148,6 +148,12 @@ std::array<HandCase, 46> const HAND_CASES = {{
     {"armor kit (Light Armor Kit)", false, 2304, 2831, Kind::Upgrade, ANY},
     {"key (Dull Iron Key)", false, 3467, 3366, Kind::Open, Sub::Lock},
     {"speed potion (Swiftness Potion)", false, 2459, 2379, Kind::Move, Sub::Speed},
+    {"drum (Drums of War)", false, 29528, 35475, Kind::Boost, ANY},
+    {"drum (Drums of Battle)", false, 29529, 35476, Kind::Boost, ANY},
+    {"drum (Drums of Speed)", false, 29530, 35477, Kind::Move, Sub::Speed},
+    {"drum (Drums of Restoration)", false, 29531, 35478, Kind::Heal, ANY},
+    {"drum script (Drums of Forgotten Kings)", false, 49633, 69378, Kind::LongBuff, ANY},
+    {"drum script (Drums of the Wild)", false, 49634, 69381, Kind::LongBuff, ANY},
     {"curing potion (Potion of Curing)", false, 3386, 26677, Kind::Dispel, ANY},
     {"absorb (Flame Deflector)", false, 4376, 4057, Kind::Protect, ANY},
     {"toy (Orb of Deception)", false, 1973, 16739, Kind::Toy, ANY},
@@ -247,6 +253,30 @@ int main(int argc, char** argv)
         Check(ok, std::string("hand case ") + hand.label + " is " + std::string(KindWord(hand.kind)) + ", got " +
                       Word(result) + (result.why.empty() ? "" : " (" + std::string(result.why) + ")"));
     }
+    // WI21a: the six drums are classified (none script_only) and reach the party; the area is read from the effects
+    // (PartyArea), not stored, so the dump's format is the same
+    constexpr std::array<std::pair<std::uint32_t, std::uint32_t>, 6> DRUMS = {
+        {{29528, 35475}, {29529, 35476}, {29530, 35477}, {29531, 35478}, {49633, 69378}, {49634, 69381}}};
+    int drumsClassified = 0;
+    int drumsParty = 0;
+    for (auto const& [entry, spellId] : DRUMS)
+    {
+        Record const* record = Find(rows, false, entry, spellId);
+        Check(record != nullptr, "drum in the dump: " + std::to_string(entry));
+        if (!record)
+            continue;
+        Classified const result = Classify(*record);
+        std::cout << "ITEM drum " << entry << ": " << Word(result) << " rank " << result.rank << " partyArea "
+                  << PartyArea(*record) << " why '" << result.why << "'\n";
+        drumsClassified += result.kind != Kind::Unclassified ? 1 : 0;
+        drumsParty += PartyArea(*record) ? 1 : 0;
+    }
+    Check(drumsClassified == 6, "WI21a: all six drums are classified, none script_only");
+    Check(drumsParty == 6, "WI21a: all six drums reach the party area");
+    int partyOthers = 0;
+    for (DumpRow const& row : rows)
+        partyOthers += PartyArea(row.record) ? 1 : 0;
+    std::cout << "ITEM census party area: " << partyOthers << " records\n";
     for (KnownGap const& gap : KNOWN_GAPS)
     {
         Record const* record = Find(rows, false, gap.entry, gap.spellId);
