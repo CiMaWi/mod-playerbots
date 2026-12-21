@@ -22,6 +22,7 @@ class Player;
 class PlayerbotAI;
 class Spell;
 class Unit;
+class WorldPacket;
 struct Position;
 
 // The use path (item-use plan WI3, INTERFACE.md 2.2): one function checks a use, one place builds the packet, and the
@@ -192,6 +193,9 @@ void EndPending(PlayerbotAI* botAI, Player* bot, UseEvent event);
 // no use is pending anywhere
 void OnSpellCast(Spell const* spell, Unit* caster);
 void OnSpellCastCancel(Spell const* spell, Unit* caster);
+// WI26: the bot's outgoing packets (PlayerbotAI::HandleBotOutgoingPacket): the item handler's first failure answer
+// (SMSG_CAST_FAILED or SMSG_INVENTORY_CHANGE_FAILURE) to the use Use is making, noted only while that call arms it
+void NoteHandlerAnswer(BotItems* items, WorldPacket const& packet);
 
 // The console's order (playerbots item use): parsed on the world thread, resolved and used on the bot's map thread
 enum class OrderTarget : std::uint8_t

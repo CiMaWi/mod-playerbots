@@ -963,6 +963,23 @@ void OnSpellCastCancel(Spell const* spell, Unit* caster)
     }
 }
 
+void NoteHandlerAnswer(BotItems* items, WorldPacket const& packet)
+{
+    if (!items || !items->handlerArmed || items->handlerOpcode)
+        return;
+    if (packet.GetOpcode() == SMSG_CAST_FAILED && packet.size() > 5)
+    {
+        items->handlerOpcode = SMSG_CAST_FAILED;
+        items->handlerSpell = packet.read<uint32>(1);
+        items->handlerResult = packet.read<uint8>(5);
+    }
+    else if (packet.GetOpcode() == SMSG_INVENTORY_CHANGE_FAILURE)
+    {
+        items->handlerOpcode = SMSG_INVENTORY_CHANGE_FAILURE;
+        items->handlerResult = packet.read<uint8>(0);
+    }
+}
+
 Request OnSelf(Item* item, Caller caller)
 {
     Request request;
