@@ -3140,6 +3140,37 @@ inline void TownVisit(std::vector<Check>& checks)
         loose.Cause == CraftCause::None && !loose.Casts && queuedOnly && governedRun.Casts > 0,
         std::string("ungoverned: cause ") + CraftCauseWord(loose.Cause) + ", " + std::to_string(loose.Casts) +
             " casts; governed: " + std::to_string(governedRun.Casts) + " casts");
+
+    // EC45: the path's next recipe is unknown and the trip's profession learn teaches it, at a trainer past the town:
+    // the run counts it known and crafts after the trainer's stop. Controls: no learn on the trip, or a learn of
+    // another spell, names no_recipe and plans no craft; with no trainer in reach the craft stays off the trip
+    ErrandSnapshot taught = TownAfter(tailor, TOWN_POINTS_LARGE);
+    taught.Craft.Spell = 0;
+    taught.Craft.Line.Known = false;
+    taught.Craft.Line.TaughtBy = tailor.Recipe;
+    taught.Profession = {tailor.Recipe, true};
+    ErrandSnapshot unreached = taught;
+    taught.Stops.push_back({PROFESSION_TRAINER, At(450.0f, 0.0f), SERVICE_PROFESSION_TRAINER});
+    ErrandSnapshot noLearn = taught;
+    noLearn.Profession = {};
+    ErrandSnapshot otherLearn = taught;
+    otherLearn.Profession = {tailor.Recipe + 1, true};
+    TripPlan const taughtTrip = Plan(taught, Request(taught), TripProviders());
+    TripPlan const noLearnTrip = Plan(noLearn, Request(noLearn), TripProviders());
+    TripPlan const otherTrip = Plan(otherLearn, Request(otherLearn), TripProviders());
+    TripPlan const unreachedTrip = Plan(unreached, Request(unreached), TripProviders());
+    std::size_t const learnAt = StepOfKind(taughtTrip, ErrandKind::Profession);
+    std::size_t const craftAt = StepOfKind(taughtTrip, ErrandKind::Craft);
+    Add(checks,
+        "town: a recipe the trip's trainer teaches counts as known: the run crafts after the trainer's stop "
+        "(controls: no learn or another spell's names no_recipe and plans no craft; no trainer in reach, no craft)",
+        CraftTownOf(taught).Casts > 0 && learnAt != none && craftAt != none && learnAt < craftAt &&
+            CraftAfterItsSupply(taughtTrip) && CraftTownOf(noLearn).Cause == CraftCause::NoRecipe &&
+            !PlanHasKind(noLearnTrip, ErrandKind::Craft) && CraftTownOf(otherLearn).Cause == CraftCause::NoRecipe &&
+            !PlanHasKind(otherTrip, ErrandKind::Craft) && !PlanHasKind(unreachedTrip, ErrandKind::Craft),
+        "taught:" + TownSteps(taughtTrip) + "; no learn: " + CraftCauseWord(CraftTownOf(noLearn).Cause) +
+            TownSteps(noLearnTrip) + "; other learn:" + TownSteps(otherTrip) +
+            "; no trainer:" + TownSteps(unreachedTrip));
 }
 
 // ---- The record of failed attempts at the trip start (NR9; NR8: stops planned where a trip had just died) ----

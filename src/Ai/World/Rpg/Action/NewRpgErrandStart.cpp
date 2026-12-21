@@ -189,7 +189,7 @@ void AddBankMail(PlayerbotAI* botAI, Player* bot, float reachYards, WorldTravel:
     // (SERVICE_TOWN), and the banker when its reagents lie in the bank. noauction (AH20): no auctioneer joins for the
     // run either (a craft without a station then has no town, no_town); a station run still takes its bank units
     WorldTravel::CraftLine const& line = snapshot.Craft.Line;
-    bool const run = line.LagPoints && line.Recipe && line.Known;
+    bool const run = line.LagPoints && line.Recipe && WorldTravel::KnownOnTrip(snapshot);
     bool const town = run && TestConstraints::AuctionStopsOffered(botAI->testConstraints);
     bool const townBank = run && std::any_of(line.Reagents.begin(), line.Reagents.end(),
                                              [](WorldTravel::CraftReagent const& unit) { return unit.Bank > 0; });
