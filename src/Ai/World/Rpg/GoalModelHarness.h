@@ -3463,6 +3463,76 @@ inline void QuestingOnly(std::vector<Check>& checks)
             std::to_string(noneRows.size()) + " rows");
 }
 
+// Groups-2 GR1a (GR.3): a questing member's pressing need passes the group. A blocking repair ranks as for the bot
+// alone, needs below pressing and the grind stay the group's and are named in one skipped:qgroup row
+inline void QuestingMember(std::vector<Check>& checks)
+{
+    constexpr float RUN = 7.0f;
+    Situation live = Base();
+    FillErrandInputs(live, {{77, 60.0f, false}, {78, 400.0f, true}}, {}, RUN, 4);
+    live.spots = {Spot(11, 75.0f, 10.0f)};
+    Snapshot worn = Bot(10, FLUSH);
+    worn.durabilityPercent = 5;
+    worn.lowestDurabilityPercent = 0;
+    worn.brokenItems = 1;
+    worn.repairCheapest = 40;
+    auto const member = [](Snapshot bot)
+    {
+        bot.purpose = true;
+        bot.purposeKind = PURPOSE_KIND_QUESTING;
+        bot.purposeState = PURPOSE_READY;
+        return bot;
+    };
+    auto const repairOf = [](Ranked const& ranked) -> Option const*
+    {
+        for (Option const& option : ranked.options)
+            if (option.kind == GoalKind::Errand && option.reason == "repair")
+                return &option;
+        return nullptr;
+    };
+    auto const droppedQgroup = [](Ranked const& ranked, GoalKind kind)
+    {
+        return std::any_of(ranked.dropped.begin(), ranked.dropped.end(), [kind](Dropped const& entry)
+                           { return entry.kind == kind && entry.reason == QUESTING_GROUP_REASON; });
+    };
+    Ranked const alone = Rank(worn, live);
+    Ranked const grouped = Rank(member(worn), live);
+    Option const* const lone = repairOf(alone);
+    Option const* const taken = repairOf(grouped);
+    Add(checks, "questing member: a blocking repair ranks as for the bot alone",
+        lone && taken && lone->target == taken->target && lone->level == taken->level &&
+            lone->level >= NeedLevel::Pressing && lone->valuePerMinute == taken->valuePerMinute,
+        Summary(alone) + " | " + Summary(grouped));
+    Snapshot const sound = Bot(10, FLUSH);
+    Ranked const soundAlone = Rank(sound, live);
+    Ranked const soundGrouped = Rank(member(sound), live);
+    bool const grindAlone = Has(soundAlone, GoalKind::Grind);
+    Add(checks, "questing member: no pressing need, its grind stays the group's (dropped qgroup)",
+        grindAlone && !Has(soundGrouped, GoalKind::Grind) && droppedQgroup(soundGrouped, GoalKind::Grind),
+        Summary(soundGrouped));
+    Snapshot bagless = Bot(10, FLUSH);
+    bagless.bagFree = 0;
+    Snapshot const baglessMember = member(bagless);
+    Ranked const baglessRanked = Rank(baglessMember, live);
+    bool const errandsLeft =
+        std::none_of(baglessRanked.options.begin(), baglessRanked.options.end(),
+                     [](Option const& option)
+                     {
+                         return (option.kind == GoalKind::Errand || option.kind == GoalKind::BuyBag) &&
+                                option.level < NeedLevel::Pressing;
+                     });
+    Add(checks, "questing member: an errand below pressing stays the group's", errandsLeft, Summary(baglessRanked));
+    std::vector<GoalLog::Row> const rows = GoalLog::Rows(soundGrouped);
+    bool const row = rows.size() == 2 && rows[1].choice == "skipped:qgroup" &&
+                     rows[1].reason == QUESTING_GROUP_REASON && rows[1].value >= 1.0f &&
+                     !rows[1].alternatives.empty() && rows[1].alternatives[0].choice == "grind:11";
+    std::vector<GoalLog::Row> const groupedRows = GoalLog::Rows(grouped);
+    bool const quiet = std::none_of(groupedRows.begin(), groupedRows.end(),
+                                    [](GoalLog::Row const& entry) { return entry.choice == "skipped:questing_only"; });
+    Add(checks, "questing member: the goal rows name the group's options in one skipped:qgroup row", row && quiet,
+        std::to_string(rows.size()) + " rows");
+}
+
 // NR14 (NR.14): riding, class training or a hunter's pet that upkeep's need rules make due and the gold pays is an
 // errand goal of its own, through NeedBridge as the planner's job fills it. The rule is upkeep's (R1): the goal model
 // offers what the needs list says and ranks it as the due repair
@@ -4928,6 +4998,7 @@ inline std::vector<Check> SyntheticChecks()
     Routes(checks);
     HeldFromQuests(checks);
     QuestingOnly(checks);
+    QuestingMember(checks);
     return checks;
 }
 

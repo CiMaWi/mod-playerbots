@@ -609,8 +609,10 @@ inline std::vector<Check> OfferChecks()
                                                                 {LogWord(SICK_REASON), 1.0f},
                                                                 {"too_risky", 1.0f},
                                                                 {"bad_input", 1.0f}};
-    bool namesDrops = dropRows.size() == 1 && dropRows[0].choice == "none:0" && dropRows[0].reason == "no_options" &&
-                      dropRows[0].alternatives.size() == counted.size() && counted.size() == GoalLog::DROP_REASONS;
+    // GR1a: the group's two drops also follow as one skipped:qgroup row
+    bool namesDrops = dropRows.size() == 2 && dropRows[0].choice == "none:0" && dropRows[0].reason == "no_options" &&
+                      dropRows[0].alternatives.size() == counted.size() && counted.size() == GoalLog::DROP_REASONS &&
+                      dropRows[1].choice == "skipped:qgroup" && dropRows[1].value == 2.0f;
     for (std::size_t i = 0; namesDrops && i < counted.size(); ++i)
         namesDrops = dropRows[0].alternatives[i].choice == counted[i].first &&
                      dropRows[0].alternatives[i].value == counted[i].second;

@@ -3441,8 +3441,11 @@ void QuestingMember()
     using namespace Goals;
     auto const ofGroup = [](Option const& option)
     {
-        return option.kind == GoalKind::Errand || option.kind == GoalKind::BuyBag || option.kind == GoalKind::Grind ||
-               option.kind == GoalKind::MoveZone || option.reason.rfind(ROUTE_FAR_REASON, 0) == 0;
+        // GR1a: an errand or bag buy of a pressing need passes the group
+        return ((option.kind == GoalKind::Errand || option.kind == GoalKind::BuyBag) &&
+                option.level < NeedLevel::Pressing) ||
+               option.kind == GoalKind::Grind || option.kind == GoalKind::MoveZone ||
+               option.reason.rfind(ROUTE_FAR_REASON, 0) == 0;
     };
     auto const near = [](Ranked const& ranked)
     {
@@ -3901,11 +3904,12 @@ void NoOptionHome()
         Ranked const alone = H::Rank(lone, situationAt(true));
         bool const repairAlone = std::any_of(alone.options.begin(), alone.options.end(), [](Option const& option)
                                              { return option.kind == GoalKind::Errand && option.reason == "repair"; });
-        bool const repairDropped = std::any_of(grouped.dropped.begin(), grouped.dropped.end(), [](auto const& drop)
-                                               { return std::string(drop.reason) == QUESTING_GROUP_REASON; });
-        Check(leadsHome(grouped, member) && leadsHome(alone, lone) && repairAlone && repairDropped,
-              "PW1: a questing member is offered the stone home first while its repair errand stays the group's "
-              "(mutant d: LeftToGroup drops it)");
+        // Groups-2 GR1a (GR.3): the broken item is a blocking need, so its repair passes the group and ranks as alone
+        bool const repairKept = std::any_of(grouped.options.begin(), grouped.options.end(), [](Option const& option)
+                                            { return option.kind == GoalKind::Errand && option.reason == "repair"; });
+        Check(leadsHome(grouped, member) && leadsHome(alone, lone) && repairAlone && repairKept,
+              "PW1: a questing member is offered the stone home first and its blocking repair errand passes the "
+              "group (mutant d: LeftToGroup drops it)");
         Situation questing = situationAt(true);
         questing.questingOnly = true;
         Check(leadsHome(H::Rank(ready, questing), ready),

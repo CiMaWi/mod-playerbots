@@ -1685,6 +1685,15 @@ private:
         _ranked.dropped.push_back({option.kind, option.target, reason});
     }
 
+    // Groups-2 GR1a (GR.3): a member's own pressing need passes the group like the forced hearth: an errand (or bag
+    // buy) whose need is at least Pressing, the level a lone bot's repair gate reads (AddErrand), is the member's own
+    // and ranks as for the bot alone; the member is then on an interlude for the board
+    static bool PassesGroup(Option const& option)
+    {
+        return (option.kind == GoalKind::Errand || option.kind == GoalKind::BuyBag) &&
+               option.level >= NeedLevel::Pressing;
+    }
+
     // Groups-guilds WS18f (WS.65, WS.66): the options that are the group's to decide while the bot is in a questing
     // group: every errand (the craft station and the pet too) and bag buy, a grind, a zone move and its own far route.
     // The group's far stop arrives as the member's near share and stays. A sick bot keeps the sick gate's options.
@@ -1692,7 +1701,7 @@ private:
     bool LeftToGroup(Option const& option) const
     {
         if (!_bot.purpose || _bot.purposeKind != PURPOSE_KIND_QUESTING || Sick() ||
-            option.reason == BOUND_HEARTH_REASON)
+            option.reason == BOUND_HEARTH_REASON || PassesGroup(option))
             return false;
         switch (option.kind)
         {
