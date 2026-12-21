@@ -443,8 +443,9 @@ void SendAnswer(PlayerbotAI* botAI, Player* bot, uint32 asker, uint32 serial, bo
 }
 
 // Groups-2 GR18 (GR.10): where the bot stands when a person's invitation comes (CompanyRules::Standing): a dungeon,
-// elite or company purpose, a raid or a battleground holds its seat; an own need it put first is its interlude; a group
-// of bots is its pair
+// elite or company purpose, a raid or a battleground holds its seat; an own need it put first is its interlude (the
+// running goal's; the plan's first option is no standing: GR18b run 1, bots on a far quest trip answered busy by it);
+// a group of bots is its pair
 CompanyRules::Standing StandingOf(Player* bot, GoalApply::BotGoals const* goals)
 {
     Group* const group = bot->GetGroup();

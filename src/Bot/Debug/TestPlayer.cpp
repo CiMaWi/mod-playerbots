@@ -579,6 +579,14 @@ bool TestPlayerMgr::Character::Invite(ChatHandler* handler, std::string const& t
         LOG_INFO("playerbots", "TestPlayer: {} invited {}: refused, the group is full", _name, member->GetName());
         return true;
     }
+    // A member of another group: the core refused the client (ERR_ALREADY_IN_GROUP_S) and told the invitee it was
+    // invited (SMSG_GROUP_INVITE, flag 0); a random bot's plan answers that too (groups-2 GR18, invite-pair)
+    Group const* const theirs = member->GetGroup();
+    if (!joined && theirs && theirs != group)
+    {
+        handler->PSendSysMessage("Test player {} invited {}, who is in a group", _name, member->GetName());
+        return true;
+    }
     if (!joined && !member->GetGroupInvite())
         return Fail(handler, Acore::StringFormat("{} got no invitation", member->GetName()));
 
