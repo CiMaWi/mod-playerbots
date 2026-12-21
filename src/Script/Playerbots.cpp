@@ -89,6 +89,7 @@
 #include "ScriptMgr.h"
 #include "ServerScript.h"
 #include "SessionScript.h"
+#include "Stage.h"
 #include "StallLog.h"
 #include "WorldLogBotState.h"
 #include "WorldLogWriter.h"
@@ -464,6 +465,9 @@ public:
         // A player's scene recording is written and ends (awareness-3 AT3b)
         if (Scene::AnyPlayer())
             Scene::OnLogout(player);
+        // A staging player's copies go and its phase comes back (awareness-4 AU41)
+        if (Stage::Any())
+            Stage::OnLogout(player);
 
         // G0j-b: a lab copy logged out by another path than LogoutPlayerBot, before the logout's save
         LabCopyMgr::Instance().OnLogout(player);
@@ -946,6 +950,9 @@ public:
             // A player's scene recording that reached thirty minutes is written (awareness-3 AT3b)
             if (Scene::AnyPlayer())
                 Scene::UpdatePlayers();
+            // A staging player's phase held and its copies summoned once it has landed (awareness-4 AU41)
+            if (Stage::Any())
+                Stage::Update();
             // The world log's state pass and writer start; returns at once when the world log is off
             TimeHookCall("WorldHook WorldLog", [diff] { WorldLogWriter::Instance().Update(diff); });
             // Bots and players per area for the planner; a timer add between refreshes
