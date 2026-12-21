@@ -47,10 +47,12 @@ namespace
 {
 using CompanyRow = ConfigRow<CompanyConfig>;
 
-constexpr std::array<CompanyRow, 2> CompanyRows = {{
+constexpr std::array<CompanyRow, 3> CompanyRows = {{
     {"GraceSeconds", &CompanyConfig::graceSeconds, CompanyRules::GRACE_SECONDS_MIN, CompanyRules::GRACE_SECONDS_MAX,
      ConfigKind::TuningListed},
     {"HoldSeconds", &CompanyConfig::holdSeconds, CompanyRules::HOLD_SECONDS_MIN, CompanyRules::HOLD_SECONDS_MAX,
+     ConfigKind::TuningListed},
+    {"KnowScore", &CompanyConfig::knowScore, CompanyRules::KNOW_SCORE_MIN, CompanyRules::KNOW_SCORE_MAX,
      ConfigKind::TuningListed},
 }};
 }  // namespace

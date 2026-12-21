@@ -629,7 +629,10 @@
         {
             "file": "company-rules-selftest.cpp",
             "includes": [
-                "src/Bot"
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "success": "company-rules: \\d+ passed, 0 failed"
         },

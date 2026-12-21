@@ -12,11 +12,14 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <iostream>
 #include <optional>
 #include <string>
 #include <vector>
 
+#include "CompanyJoinRules.h"
 #include "CompanyRules.h"
 #include "CompanyWishes.h"
 
@@ -1216,6 +1219,341 @@ void WishSearch()
     Check(stuck.broken.find("no exit") != std::string::npos,
           "wish search finds the mutant whose held wish has no exit: " + stuck.broken);
 }
+
+// Groups-2 GR17: a person's invitation priced (CompanyJoinRules.h). The table's bot has a long own plan (ten quests'
+// worth over an hour); its share with the person holds `overlap` of it
+QGR::Tuning const JOIN_TUNING{};
+Knowing const KNOWING{};
+constexpr std::array<float, 5> OVERLAPS = {0.0f, 0.25f, 0.5f, 0.75f, 1.0f};
+constexpr std::array<uint32_t, 7> SCORES = {0, 30, 60, 100, 200, 400, 600};
+constexpr uint8_t PERSON_LEVEL = 30;
+constexpr int MOST_GAP = 6;
+constexpr uint8_t CLASS_WARRIOR_ID = 1;
+constexpr uint8_t CLASS_PRIEST_ID = 5;
+
+Invitation Invited(float overlap, int gap, uint32_t score, Standing standing = Standing::Free)
+{
+    Invitation invitation;
+    invitation.own = {10.0f, 60.0f, false};
+    invitation.shared = {10.0f * overlap, 60.0f, false};
+    invitation.level = static_cast<uint8_t>(PERSON_LEVEL + gap);
+    invitation.personLevel = PERSON_LEVEL;
+    invitation.party = {QGR::Seat{}};
+    invitation.score = score;
+    invitation.standing = standing;
+    return invitation;
+}
+
+Reply ReplyOf(Invitation const& invitation) { return Price(invitation, JOIN_TUNING, KNOWING).reply; }
+
+char Letter(Reply reply)
+{
+    constexpr std::array<char, static_cast<size_t>(Reply::Count)> LETTERS = {'T', 'F', 'B', 'L', 'G', 'S'};
+    return LETTERS[static_cast<size_t>(reply)];
+}
+
+void JoinWords()
+{
+    std::vector<std::string> words;
+    for (size_t i = 0; i < static_cast<size_t>(Reply::Count); ++i)
+        words.push_back(ReplyWord(static_cast<Reply>(i)));
+    Check(words == std::vector<std::string>{"take", "full", "busy", "level", "gain", "stranger"},
+          "join words: take and GR.11's five reason words, one per refusing term");
+}
+
+void JoinInvariants()
+{
+    uint32_t const gapLimit = JOIN_TUNING.LevelGap;
+    bool levelExact = true;
+    bool levelFirst = true;
+    bool overlapRaises = true;
+    bool overlapTakes = true;
+    bool scoreRaises = true;
+    bool scoreTakes = true;
+    bool strangerExact = true;
+    bool topNoStranger = true;
+    bool pure = true;
+    bool busyAll = true;
+    bool fullAll = true;
+    bool pairedAbove = true;
+    bool pairedSubset = true;
+    bool pairedStricter = false;
+    bool knownWins = false;
+    for (int gap = -MOST_GAP; gap <= MOST_GAP; ++gap)
+        for (size_t s = 0; s < SCORES.size(); ++s)
+            for (size_t o = 0; o < OVERLAPS.size(); ++o)
+            {
+                Invitation const invitation = Invited(OVERLAPS[o], gap, SCORES[s]);
+                Priced const priced = Price(invitation, JOIN_TUNING, KNOWING);
+                Priced const again = Price(invitation, JOIN_TUNING, KNOWING);
+                pure = pure && priced.reply == again.reply && priced.worth == again.worth && priced.bar == again.bar;
+                bool const apart = static_cast<uint32_t>(std::abs(gap)) > gapLimit;
+                levelExact = levelExact && ((priced.reply == Reply::Level) == apart);
+                bool const take = priced.reply == Reply::Take;
+                if (!apart && (priced.reply == Reply::Gain || priced.reply == Reply::Stranger))
+                    strangerExact =
+                        strangerExact && ((priced.reply == Reply::Stranger) == (SCORES[s] < KNOWING.knowScore));
+                if (!apart && SCORES[s] == SCORES.back())
+                    topNoStranger = topNoStranger && priced.reply != Reply::Stranger;
+                if (!apart && o > 0)
+                {
+                    Priced const less = Price(Invited(OVERLAPS[o - 1], gap, SCORES[s]), JOIN_TUNING, KNOWING);
+                    overlapRaises = overlapRaises && priced.worth > less.worth;
+                    overlapTakes = overlapTakes && (less.reply != Reply::Take || take);
+                }
+                if (!apart && s > 0)
+                {
+                    Priced const lower = Price(Invited(OVERLAPS[o], gap, SCORES[s - 1]), JOIN_TUNING, KNOWING);
+                    scoreRaises = scoreRaises && priced.worth >= lower.worth;
+                    scoreTakes = scoreTakes && (lower.reply != Reply::Take || take);
+                    if (SCORES[s] == SCORES.back() && ReplyOf(Invited(OVERLAPS[o], gap, 0)) != Reply::Take && take)
+                        knownWins = true;
+                }
+                for (Standing const standing : {Standing::Interlude, Standing::Seated})
+                {
+                    Reply const busy = ReplyOf(Invited(OVERLAPS[o], gap, SCORES[s], standing));
+                    busyAll = busyAll && busy == Reply::Busy;
+                    levelFirst = levelFirst && busy != Reply::Level;
+                    Invitation full = Invited(OVERLAPS[o], gap, SCORES[s], standing);
+                    full.botSeats = MAX_BOTS;
+                    fullAll = fullAll && ReplyOf(full) == Reply::Full;
+                }
+                Invitation full = invitation;
+                full.botSeats = MAX_BOTS;
+                Invitation three = invitation;
+                three.botSeats = MAX_BOTS - 1;
+                fullAll = fullAll && ReplyOf(full) == Reply::Full && ReplyOf(three) != Reply::Full;
+                Priced const paired =
+                    Price(Invited(OVERLAPS[o], gap, SCORES[s], Standing::Paired), JOIN_TUNING, KNOWING);
+                if (!apart)
+                {
+                    bool const pairedTake = paired.reply == Reply::Take;
+                    pairedAbove = pairedAbove && pairedTake == (paired.worth > invitation.own.Rate());
+                    pairedSubset = pairedSubset && (!pairedTake || take);
+                    pairedStricter = pairedStricter || (take && !pairedTake);
+                }
+            }
+    Check(levelExact,
+          "join: the gap -6..+6 refuses `level` exactly beyond Playerbots.QuestGroup.LevelGap, at every "
+          "overlap and score");
+    Check(levelFirst && busyAll, "join: a bot in an interlude or a held seat says `busy`, before the level");
+    Check(fullAll, "join: four bots in the person's group give `full` before every other term; three leave room");
+    Check(overlapRaises && overlapTakes,
+          "join: more overlap with the person raises the worth, and a take stays a take");
+    Check(scoreRaises && scoreTakes, "join: a higher score never lowers the worth, and a take stays a take");
+    Check(strangerExact, "join: a refusal on worth is `stranger` exactly below the knowing threshold, else `gain`");
+    Check(topNoStranger, "join: at the top score no refusal is for the score");
+    Check(knownWins, "join: a bot that knows the person well takes at an overlap a stranger's invitation does not win");
+    Check(pure, "join: the same invitation gives the same verdict and figures");
+    Check(pairedAbove && pairedSubset && pairedStricter,
+          "join: a bot in a questing pair takes only when the company ranks above its share; it takes less often");
+    Check(ReplyOf(Invited(0.0f, 0, 0)) == Reply::Stranger &&
+              ReplyOf(Invited(0.0f, 0, KNOWING.knowScore)) == Reply::Gain &&
+              ReplyOf(Invited(0.0f, 0, SCORES.back())) == Reply::Gain,
+          "join: no overlap with a long own plan: `stranger` for a stranger, `gain` for a bot that knows the person");
+    Check(ReplyOf(Invited(1.0f, 0, 0)) == Reply::Take,
+          "join: a stranger takes when the company pays on its own (the large gain)");
+
+    Invitation idle = Invited(0.0f, 0, KNOWING.knowScore);
+    idle.own = {};
+    Invitation idleStranger = idle;
+    idleStranger.score = 0;
+    Invitation idleShared = idleStranger;
+    idleShared.shared = {2.0f, 60.0f, false};
+    Check(
+        ReplyOf(idle) == Reply::Take && ReplyOf(idleStranger) == Reply::Stranger && ReplyOf(idleShared) == Reply::Take,
+        "join: with nothing of its own, a bot that knows the person takes, a stranger only for shared work");
+
+    Invitation healer = Invited(0.75f, 0, 0);
+    healer.seat = {CLASS_PRIEST_ID, 2, true};
+    healer.party = {QGR::Seat{CLASS_WARRIOR_ID, 1, false}};
+    Check(Price(healer, JOIN_TUNING, KNOWING).bar < Price(Invited(0.75f, 0, 0), JOIN_TUNING, KNOWING).bar,
+          "join: the fit lowers the bar (a healer for a person's group without one)");
+}
+
+// Exhaustive over a closed grid: a stranger's verdict is the join rule's with the person as a member that has no
+// figures of its own (QuestGroupRules::Join): take, level_gap, gain
+void JoinAgrees()
+{
+    std::array<QGR::Seat, 3> const seats = {QGR::Seat{}, QGR::Seat{CLASS_WARRIOR_ID, 1, false},
+                                            QGR::Seat{CLASS_PRIEST_ID, 2, true}};
+    uint32_t cases = 0;
+    uint32_t differ = 0;
+    uint32_t takes = 0;
+    std::string first;
+    for (int gap = -MOST_GAP; gap <= MOST_GAP; ++gap)
+        for (int step = 0; step <= 20; ++step)
+            for (float const ownWorth : {0.0f, 5.0f, 10.0f})
+                for (float const ownMinutes : {30.0f, 60.0f})
+                    for (float const sharedMinutes : {20.0f, 60.0f})
+                        for (bool const sharedIdle : {false, true})
+                            for (QGR::Seat const& seat : seats)
+                                for (QGR::Seat const& personSeat : seats)
+                                    for (uint32_t const score : {0u, KNOWING.knowScore - 1})
+                                    {
+                                        Invitation invitation;
+                                        invitation.own = {ownWorth, ownMinutes, false};
+                                        float const worth = sharedIdle ? 0.0f : 0.5f * static_cast<float>(step);
+                                        invitation.shared = {worth, sharedMinutes, sharedIdle};
+                                        invitation.level = static_cast<uint8_t>(PERSON_LEVEL + gap);
+                                        invitation.personLevel = PERSON_LEVEL;
+                                        invitation.seat = seat;
+                                        invitation.party = {personSeat};
+                                        invitation.score = score;
+                                        QGR::Member newcomer;
+                                        newcomer.shared = invitation.shared;
+                                        newcomer.alone = invitation.own;
+                                        newcomer.level = invitation.level;
+                                        newcomer.seat = seat;
+                                        QGR::Member person;
+                                        person.shared.idle = true;
+                                        person.level = PERSON_LEVEL;
+                                        person.seat = personSeat;
+                                        std::array<QGR::Member, 1> const members = {person};
+                                        QGR::Answer const answer = QGR::Join(newcomer, false, members, JOIN_TUNING);
+                                        Reply const expected = answer == QGR::Answer::Join  ? Reply::Take
+                                                               : answer == QGR::Answer::Gap ? Reply::Level
+                                                                                            : Reply::Stranger;
+                                        Reply const got = ReplyOf(invitation);
+                                        ++cases;
+                                        takes += got == Reply::Take;
+                                        if (got != expected && !differ++)
+                                            first = "gap " + std::to_string(gap) + " step " + std::to_string(step) +
+                                                    " own " + std::to_string(ownWorth) + ": " + ReplyWord(got) +
+                                                    " against " + QGR::Word(answer);
+                                    }
+    std::cout << "info: join agrees: " << cases << " cases, " << takes << " takes, " << differ << " differ\n";
+    Check(differ == 0 && takes > 0 && takes < cases,
+          "join agrees with the quest groups' join rule for a stranger over " + std::to_string(cases) + " cases (" +
+              std::to_string(takes) + " takes)" + (differ ? ", first differing: " + first : ""));
+}
+
+QGR::Member MateOf(float shareOfOwn, uint8_t level = PERSON_LEVEL)
+{
+    QGR::Member member;
+    member.alone = {10.0f, 60.0f, false};
+    member.shared = {10.0f * shareOfOwn, 60.0f, false};
+    member.level = level;
+    return member;
+}
+
+Asked AskedOf(std::vector<Mate> mates)
+{
+    Asked asked;
+    asked.personLevel = PERSON_LEVEL;
+    for (size_t i = 0; i < mates.size(); ++i)
+        asked.roster.push_back(Member{static_cast<uint32_t>(10 + i), Who::RandomBot, i == 0});
+    asked.mates = std::move(mates);
+    return asked;
+}
+
+Reply Joins(Asked const& asked) { return PersonJoins(asked, JOIN_TUNING, KNOWING); }
+
+void PersonJoinRules()
+{
+    Mate const keen{MateOf(1.0f), 0};
+    Asked four = AskedOf({keen, keen, keen, keen});
+    std::array<QGR::Member, 4> const fourMembers = {keen.member, keen.member, keen.member, keen.member};
+    QGR::Member newcomer = MateOf(2.0f);
+    Check(Joins(four) == Reply::Take && QGR::Join(newcomer, false, fourMembers, JOIN_TUNING) == QGR::Answer::Full,
+          "person joins: four bots let a person in (the cap does not count the person), where a fifth bot is full");
+    Asked withPerson = AskedOf({keen});
+    withPerson.roster.push_back(Member{99, Who::Person, false});
+    Check(Joins(withPerson) == Reply::Full, "person joins: a group that holds a person already is full for another");
+    Asked seated = AskedOf({keen, keen});
+    seated.standing = Standing::Seated;
+    Check(Joins(seated) == Reply::Busy, "person joins: a group held by a dungeon or elite party is busy");
+    Asked apart = AskedOf({keen, Mate{MateOf(1.0f, PERSON_LEVEL + 5), 0}});
+    Check(
+        Joins(apart) == Reply::Level && Joins(AskedOf({keen, Mate{MateOf(1.0f, PERSON_LEVEL - 4), 0}})) == Reply::Take,
+        "person joins: a member beyond the level gap refuses `level`, one at the gap takes");
+    Check(Joins(AskedOf({keen, Mate{MateOf(0.5f), 0}})) == Reply::Stranger &&
+              Joins(AskedOf({keen, Mate{MateOf(0.5f), SCORES.back()}})) == Reply::Take &&
+              Joins(AskedOf({keen, Mate{MateOf(0.0f), SCORES.back()}})) == Reply::Gain,
+          "person joins: a member that loses by the person says `stranger`; knowing the person carries it; no work "
+          "with the person at all is `gain`");
+    QGR::Member idleMate = MateOf(0.0f);
+    idleMate.shared.idle = true;
+    Check(Joins(AskedOf({keen, Mate{idleMate, 0}})) == Reply::Stranger,
+          "person joins: a member with no stop near the person has no pass (its time there earns nothing, GR16d)");
+
+    // Exhaustive for strangers: the group takes exactly when every member passes the join rule's stay test at the size
+    // with the person in (QuestGroupRules::Stays)
+    std::array<float, 5> const shares = {0.0f, 0.5f, 0.8f, 0.9f, 1.0f};
+    uint32_t cases = 0;
+    uint32_t differ = 0;
+    uint32_t takes = 0;
+    std::vector<QGR::Member> variants;
+    for (float const share : shares)
+        for (uint32_t const friendScore : {0u, 200u})
+            for (float const sociability : {0.0f, 1.0f})
+            {
+                QGR::Member member = MateOf(share);
+                member.friendScore = friendScore;
+                member.sociability = sociability;
+                variants.push_back(member);
+            }
+    for (size_t count = 1; count <= 3; ++count)
+    {
+        size_t total = 1;
+        for (size_t i = 0; i < count; ++i)
+            total *= variants.size();
+        for (size_t code = 0; code < total; ++code)
+        {
+            std::vector<Mate> mates;
+            bool allStay = true;
+            for (size_t i = 0, rest = code; i < count; ++i, rest /= variants.size())
+            {
+                QGR::Member const& member = variants[rest % variants.size()];
+                mates.push_back(Mate{member, KNOWING.knowScore - 1});
+                allStay = allStay && QGR::Stays(member, JOIN_TUNING, count + 1);
+            }
+            Reply const got = Joins(AskedOf(mates));
+            ++cases;
+            takes += got == Reply::Take;
+            differ += (got == Reply::Take) != allStay || (got != Reply::Take && got != Reply::Stranger);
+        }
+    }
+    std::cout << "info: person joins agrees: " << cases << " groups, " << takes << " take, " << differ << " differ\n";
+    Check(differ == 0 && takes > 0 && takes < cases,
+          "person joins agrees with the stay term of the join rule for strangers over " + std::to_string(cases) +
+              " groups (" + std::to_string(takes) + " take)");
+}
+
+// The decision table for the user's reading (NOTES, Facts GR17): T take, L level, G gain, S stranger
+void JoinTable()
+{
+    std::cout
+        << "info: join table, a lone bot invited by a person alone (own plan 10 quests/60 min, share = overlap of "
+           "it), KnowScore "
+        << KNOWING.knowScore << ", CloseFriendScore " << JOIN_TUNING.CloseFriendScore << ", LevelGap "
+        << JOIN_TUNING.LevelGap << "; columns: gap -6..+6 (bot minus person)\n";
+    for (uint32_t const score : SCORES)
+        for (float const overlap : OVERLAPS)
+        {
+            std::string row;
+            for (int gap = -MOST_GAP; gap <= MOST_GAP; ++gap)
+                row += std::string(row.empty() ? "" : " ") + Letter(ReplyOf(Invited(overlap, gap, score)));
+            std::cout << "info: join score " << score << " overlap " << overlap << ": " << row << "\n";
+        }
+    for (Standing const standing : {Standing::Free, Standing::Paired})
+    {
+        std::cout << "info: join " << (standing == Standing::Free ? "lone" : "paired")
+                  << " within the gap, rows overlap 0/0.25/0.5/0.75/1, columns score 0/30/60/100/200/400/600\n";
+        for (float const overlap : OVERLAPS)
+        {
+            std::string row;
+            for (uint32_t const score : SCORES)
+            {
+                Priced const priced = Price(Invited(overlap, 0, score, standing), JOIN_TUNING, KNOWING);
+                char worth[16];
+                std::snprintf(worth, sizeof(worth), "%.2f", priced.worth / Invited(0.0f, 0, 0).own.Rate());
+                row += std::string(row.empty() ? "" : "  ") + Letter(priced.reply) + " " + worth;
+            }
+            std::cout << "info: join overlap " << overlap << ": " << row << "\n";
+        }
+    }
+}
 }  // namespace
 
 int main()
@@ -1234,6 +1572,11 @@ int main()
     WishTable();
     WishSearch();
     WishBoard();
+    JoinWords();
+    JoinInvariants();
+    JoinAgrees();
+    PersonJoinRules();
+    JoinTable();
     std::cout << "company-rules: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

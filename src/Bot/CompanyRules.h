@@ -533,6 +533,15 @@ inline Clocks Bounded(Clocks clocks)
     return clocks;
 }
 
+// Groups-2 GR17 (GR.10): the acquaintance score (FriendMgr::Knows) from which a bot knows a person; below it the person
+// is a stranger, above it knowing raises a join's worth (CompanyJoinRules.h). A tuning value (Playerbots.Company.*)
+struct Knowing
+{
+    uint32_t knowScore = 60;
+};
+constexpr uint32_t KNOW_SCORE_MIN = 1;
+constexpr uint32_t KNOW_SCORE_MAX = 1000000;
+
 // Said, held (on the person's wish_hold), going (after the grace or on wish_go), done (its act ended, the person
 // dismissed the member) or lapsed (its reason is gone: silently; a group's choice nobody answered within a hold)
 enum class WishState : uint8_t

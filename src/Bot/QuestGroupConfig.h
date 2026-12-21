@@ -36,9 +36,14 @@ extern ConfigFamily<QuestGroupConfig> const QuestGroupFamily;
 QuestGroupConfig& QuestGroupConfigStorage();
 
 // Groups-2 GR16 (GR.9): a company member's wish clocks (Playerbots.Company.*: GraceSeconds, HoldSeconds; defaults and
-// bounds CompanyRules::Clocks, Bounded), read at config load; a scenario overlay sets them to seconds
+// bounds CompanyRules::Clocks, Bounded), read at config load; a scenario overlay sets them to seconds. GR17 (GR.10):
+// KnowScore, the score from which a bot knows a person (CompanyRules::Knowing). A member of its own, not a second base:
+// MSVC fails on a config row's member pointer through a second base
 struct CompanyConfig : CompanyRules::Clocks
 {
+    uint32_t knowScore = CompanyRules::Knowing{}.knowScore;
+
+    CompanyRules::Knowing KnowingOf() const { return {knowScore}; }
 };
 
 extern ConfigFamily<CompanyConfig> const CompanyFamily;
