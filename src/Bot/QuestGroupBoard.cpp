@@ -100,6 +100,8 @@ struct Inputs
 {
     std::shared_ptr<Planner::Snapshot const> snapshot;
     std::shared_ptr<Planner::Goals::Situation const> situation;
+    bool person = false;  // groups-2 GR14: a company's person (QuestGroupBoard::Write)
+    uint32 pinNode = 0;   // its place's nearest node (playerbots_travelnode.id; 0: none, no pin)
 };
 
 // A roster member's name for the console (its guid while it is offline)
@@ -139,11 +141,13 @@ uint32 FirstNode(Planner::Goals::RoutePlan const* route)
 // zones, the members' seen zones joined); the alone builds and the ask's shared build feed the one rule's figures and
 // stay without it. `heldFar`: the held far stop while a present member is short of it, the plan's first stop
 // (GroupRoute::Build). WS20f2 (WS.84): `asker` (bit i: asked[i]), the group's purpose asker, whose map the plan's is
-// at a tie (QuestGroupRules::PlanMap)
+// at a tie (QuestGroupRules::PlanMap). Groups-2 GR14 (GR.8): a person's inputs make a person member, pinned at its
+// node within `personReach` yards (QuestGroupRules::Tuning::PersonReachYards)
 Planner::GroupRoute::Plan BuildMembers(Planner::QuestJobData const& data, Planner::RouteCostInputs const& route,
                                        std::vector<Inputs> const& asked, uint32 leftNode, Planner::UnderWay const& held,
                                        bool alone, uint8 away = 0, uint32 serviceLeft = 0, bool farLane = false,
-                                       Planner::QuestOrder const* heldFar = nullptr, uint8 asker = 0)
+                                       Planner::QuestOrder const* heldFar = nullptr, uint8 asker = 0,
+                                       float personReach = 0.0f)
 {
     TravelGraph const& graph = TravelGraph::Instance();
     size_t const count = asked.size();
@@ -175,9 +179,14 @@ Planner::GroupRoute::Plan BuildMembers(Planner::QuestJobData const& data, Planne
             Planner::Goals::RouteWeightsFor(Planner::Goals::Prepare(snapshots.back(), situations.back()));
     }
     for (size_t i = 0; i < count; ++i)
+    {
         members.push_back({&snapshots[i], &contexts[i], &situations[i],
                            Planner::GroupRoute::MemberSearch(graph, snapshots[i].route, route, count),
                            i < 8 && ((away >> i) & 1), i < 8 && ((asker >> i) & 1)});
+        members.back().person = asked[i].person;
+        if (asked[i].person && asked[i].pinNode && personReach > 0.0f)
+            members.back().pin = {asked[i].pinNode, snapshots[i].position, personReach};
+    }
     Planner::GoalRoute::Depth depth;
     Planner::FarTaste::Numbers numbers = Planner::FarTaste::FIRST_NUMBERS;
     std::vector<uint32> seenZones;
@@ -722,7 +731,7 @@ QuestGroupBoard::~QuestGroupBoard() = default;
 
 QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::vector<uint64> roster, uint8 known,
                                               uint8 away, bool atBreak, Planner::Snapshot const& snapshot,
-                                              Planner::Goals::Situation const& situation, uint32 asker)
+                                              Planner::Goals::Situation const& situation, uint32 asker, bool person)
 {
     Share share;
     if (!group || std::find(roster.begin(), roster.end(), member) == roster.end())
@@ -732,7 +741,17 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
     // Groups and guilds WS17b: what the shared plan reads of the member, without its place, an open counter or its
     // running order's node (QuestGroupKey); the objectives' counts come from the published quest index
     std::shared_ptr<Planner::QuestIndex const> const quests = Planner::QuestsReady() ? Planner::Quests() : nullptr;
-    uint64 const key = Planner::QuestGroupKey::InputsKey(snapshot, situation, quests.get());
+    uint64 key = Planner::QuestGroupKey::InputsKey(snapshot, situation, quests.get());
+    // Groups-2 GR14: a person's place is its plan's pin, so its nearest node is part of what the plan reads
+    if (person)
+    {
+        inputs.person = true;
+        TravelGraph const& graph = TravelGraph::Instance();
+        std::vector<uint32> const nearest =
+            graph.NearestNodes(snapshot.position.map, snapshot.position.x, snapshot.position.y, snapshot.position.z, 1);
+        inputs.pinNode = nearest.empty() ? 0 : graph.GetNode(nearest.front()).id;
+        key = (key ^ (static_cast<uint64>(inputs.pinNode) + 1)) * 0x100000001b3ull;
+    }
 
     std::vector<Inputs> asked;  // the job's inputs in roster order, when one goes out
     std::vector<uint64> jobRoster;
@@ -957,9 +976,9 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
                     // WS20f2 (WS.84): a build that gives no plan (bad input, data not ready) is no answer (`failed`)
                     // and ends nothing; only a plan of every member whose shares give no member on its map an order
                     // ends the group (GroupRoute::NoPlan); WSL3g-fix: not while a member waited out is left out
-                    Planner::GroupRoute::Plan plan =
-                        BuildMembers(data, route, asked, leftNode, held, false, jobAway, serviceLeft, true,
-                                     heldFar ? &*heldFar : nullptr, jobAsker);
+                    Planner::GroupRoute::Plan plan = BuildMembers(
+                        data, route, asked, leftNode, held, false, jobAway, serviceLeft, true,
+                        heldFar ? &*heldFar : nullptr, jobAsker, static_cast<float>(tuning.PersonReachYards));
                     if (plan.members.size() == count)
                     {
                         published = std::make_shared<Published>();

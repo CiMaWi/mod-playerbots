@@ -47,7 +47,8 @@ struct SpotChoice;
 class QuestGroupBoard
 {
 public:
-    // A questing group's size: two to four members (WS.28)
+    // A questing group's size: two to four members (WS.28). Groups-2 GR14: the cap counts bot seats (a company's
+    // person sits beside them, GroupRoute::Seated; the asks count GroupPurposeMgr::BotSeats)
     static constexpr uint32 MIN_MEMBERS = 2;
     static constexpr uint32 MAX_MEMBERS = 4;
 
@@ -108,9 +109,13 @@ public:
     // the next job makes (the one rule on its shared and its own figures, QuestGroupRules). WS20f2 (WS.84): `asker`,
     // the group's purpose asker (GroupPurposeMgr, characters.guid; 0: none known), whose map the plan's is at a tie
     // (QuestGroupRules::PlanMap). A member off the plan's map (GroupRoute::MemberShare::offMap) is away by map from
-    // that plan's publish; a plan that gives no member on its map an order (GroupRoute::NoPlan) ends the group (Update)
+    // that plan's publish; a plan that gives no member on its map an order (GroupRoute::NoPlan) ends the group
+    // (Update). Groups-2 GR14 (GR.8): `person`, a company's person (PlannerService's PersonWrite, its own map thread):
+    // a member whose needs the plan merges and whose share nobody runs; its place's nearest node pins the plan within
+    // PersonReachYards (GroupRoute::Pin), and a new pin node marks the plan old as new needs do
     Share Write(uint32 group, uint64 member, std::vector<uint64> roster, uint8 known, uint8 away, bool atBreak,
-                Planner::Snapshot const& snapshot, Planner::Goals::Situation const& situation, uint32 asker = 0);
+                Planner::Snapshot const& snapshot, Planner::Goals::Situation const& situation, uint32 asker = 0,
+                bool person = false);
     // Why a member leaves its group (WS.36), or that the one rule kept it at a break; `word` null and `reviewed` false:
     // nothing to say. The figures are the member's rates (worth per minute) on the shared plan and alone and its margin
     struct Leave

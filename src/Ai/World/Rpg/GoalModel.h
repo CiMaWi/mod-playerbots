@@ -23,6 +23,7 @@
 
 #include "AssemblyRules.h"
 #include "AuctionBuyList.h"
+#include "CompanyRules.h"
 #include "DungeonWishRules.h"
 #include "ErrandRules.h"
 #include "FarTaste.h"
@@ -142,6 +143,8 @@ constexpr std::uint8_t PURPOSE_KIND_QUESTING = 1;
 constexpr std::uint8_t PURPOSE_KIND_COMPANY = 4;
 // Groups-guilds WS18f (WS.65, WS.66): what a questing group's member's own plan leaves to the group's
 constexpr char const* QUESTING_GROUP_REASON = "qgroup";
+// Groups-2 GR14 (GR.7, plan 3.4): what a company member's own plan leaves outside the company set (LeftToCompany)
+constexpr char const* COMPANY_REASON = "company";
 
 // Needs-and-errands-4 NQ1 (NQ.1, plan 3.2): an inn is worth binding at when this many quests of the log call the bot
 // back near it (HomeRating; a first value); an inn in the bot's own capital is rated this at least
@@ -1534,6 +1537,16 @@ inline Model Prepare(Snapshot const& bot, Situation const& situation)
     return model;
 }
 
+// Groups-2 GR14 (GR.7, plan 3.4): a company member's option as its company sees it (CompanyRules::PlanOption): its
+// near route is its share of the board's plan near the person (the way to the person once the person left the reach
+// is that share's far order), every other option is outside. The fight at hand is the quest look's, no option
+inline CompanyRules::PlanOption CompanyOptionOf(Option const& option)
+{
+    return option.kind == GoalKind::Quest && option.targetType == TargetType::Route && option.reason == ROUTE_REASON
+               ? CompanyRules::PlanOption::Share
+               : CompanyRules::PlanOption::Outside;
+}
+
 class GoalBuilder
 {
 public:
@@ -1719,13 +1732,27 @@ private:
         }
     }
 
+    // GR14: what a company member's own plan does not start (GR15 makes it a wish): every option outside the company
+    // set (CompanyRules::CompanySet), as a questing member's group decides its own (LeftToGroup). A sick bot keeps the
+    // sick gate's options; the stone home at the no-option bound and a pressing need pass as for a questing member
+    bool LeftToCompany(Option const& option) const
+    {
+        if (!_bot.purpose || _bot.purposeKind != PURPOSE_KIND_COMPANY || Sick() ||
+            option.reason == BOUND_HEARTH_REASON || PassesGroup(option) || option.kind == GoalKind::SickWait)
+            return false;
+        return !CompanyRules::CompanySet(CompanyOptionOf(option));
+    }
+
     // Groups and guilds WS20f (WS.84; WS18f's service stop): a questing member's near route is its share of its
     // group's plan and stays its route option also when it earns nothing (help orders only, the service stop, the trip
-    // to the group's stop from another map): worth nothing, so no figure (QuestGroupRules::Figures::idle)
+    // to the group's stop from another map): worth nothing, so no figure (QuestGroupRules::Figures::idle). GR14: a
+    // company member's share too (the way to the person, the pin's order)
     bool GroupShare(Option const& option) const
     {
-        return _bot.purpose && _bot.purposeKind == PURPOSE_KIND_QUESTING && option.kind == GoalKind::Quest &&
-               option.targetType == TargetType::Route && option.reason == ROUTE_REASON;
+        return _bot.purpose &&
+               (_bot.purposeKind == PURPOSE_KIND_QUESTING || _bot.purposeKind == PURPOSE_KIND_COMPANY) &&
+               option.kind == GoalKind::Quest && option.targetType == TargetType::Route &&
+               option.reason == ROUTE_REASON;
     }
 
     // The questing test's keep list (questing WQ37, WQ.50 item 5): quests, a move to another zone or hub, rest, the
@@ -1763,7 +1790,8 @@ private:
             return;
         }
         // A live purpose (WS12d): only Join and the sick wait; a sick bot keeps the sick gate below. A questing group's
-        // member plans as a bot alone (WS13a) but for what its group decides (LeftToGroup); a company's (GR12a) alone
+        // member plans as a bot alone (WS13a) but for what its group decides (LeftToGroup); a company's (GR12a) but
+        // for what is outside its company set (GR14, LeftToCompany)
         if (_bot.purpose && _bot.purposeKind != PURPOSE_KIND_QUESTING && _bot.purposeKind != PURPOSE_KIND_COMPANY &&
             !Sick() && option.kind != GoalKind::Join && option.kind != GoalKind::SickWait)
         {
@@ -1773,6 +1801,11 @@ private:
         if (LeftToGroup(option))
         {
             Drop(option, QUESTING_GROUP_REASON);
+            return;
+        }
+        if (LeftToCompany(option))
+        {
+            Drop(option, COMPANY_REASON);
             return;
         }
         if (_situation.questingOnly && !ServesLevelling(option))

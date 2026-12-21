@@ -2934,11 +2934,15 @@ AwayView AwayViewOf(Player* bot, Group* group)
 // Groups and guilds WS13a: a member of a questing group writes its inputs to the board (QuestGroupBoard::Write) and
 // gets its share of the group's published plan, set as the inputs' route; null for any other bot. The roster is every
 // online member, from every member's side the same; WS13b: with the bot's view of who is away; WS13c: `atBreak`, its
-// planner's checkpoint not yet planned (the one rule's natural break)
+// planner's checkpoint not yet planned (the one rule's natural break). Groups-2 GR14 (GR.7): a company's member too,
+// its share near its person; it asks no review (a company never ends by the one rule: GR15's wish leaves it)
 std::shared_ptr<Goals::RoutePlan const> QuestShare(Player* bot, GoalsInputs& inputs, bool atBreak)
 {
-    if (!inputs.snapshot.purpose || inputs.snapshot.purposeKind != Goals::PURPOSE_KIND_QUESTING)
+    if (!inputs.snapshot.purpose || (inputs.snapshot.purposeKind != Goals::PURPOSE_KIND_QUESTING &&
+                                     inputs.snapshot.purposeKind != Goals::PURPOSE_KIND_COMPANY))
         return nullptr;
+    if (inputs.snapshot.purposeKind == Goals::PURPOSE_KIND_COMPANY)
+        atBreak = false;
     Group* group = bot->GetGroup();
     if (!group)
         return nullptr;
@@ -2982,6 +2986,10 @@ void NoteShareTaken(Player* bot, GoalApply::BotGoals const& goals)
 // rates and the margin; ref the group) and, on a leave, the GroupLeave row with the cause as it leaves. True: it leaves
 bool QuestGroupLeave(PlayerbotAI* botAI, Player* bot, Group* group, GoalApply::BotGoals const* goals)
 {
+    // Groups-2 GR14 (GR.7): a company's member stays by no verdict of the board (its leave is GR15's wish)
+    if (std::optional<GroupPurposeMgr::ViewEntry> const own = GroupPurposeMgr::Instance().PurposeOf(bot);
+        own && own->kind == GroupPurposeRules::Kind::Company)
+        return false;
     bool activity = false;
     uint32 started = 0;
     char const* kind = Goals::KindWord(Goals::GoalKind::None);
@@ -3094,8 +3102,10 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
     // Item use's answer is a map-thread cache: the path's share of it is copied into the job here (WR11)
     {
         RowTimer const situationTimer("planner situation");  // logic cost LG4: the situation's own share of a submit
-        inputs.situation = SituationOf(
-            botAI, bot, inputs.snapshot.purpose && inputs.snapshot.purposeKind == Goals::PURPOSE_KIND_QUESTING);
+        inputs.situation =
+            SituationOf(botAI, bot,
+                        inputs.snapshot.purpose && (inputs.snapshot.purposeKind == Goals::PURPOSE_KIND_QUESTING ||
+                                                    inputs.snapshot.purposeKind == Goals::PURPOSE_KIND_COMPANY));
     }
     // planner-4 PW1: the job offers the stone home
     inputs.situation.bound = GoalApply::AtBound(goals, NoOptionBoundOf(botAI->testConstraints));
@@ -3550,6 +3560,79 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion)
             snapshot.route.flyOutland = snapshot.route.flyNorthrend = false;
     }
     return snapshot;
+}
+
+namespace
+{
+// GR14: how often a person's inputs are looked at, and the longest a written person goes without a write (the board
+// entry and the away view stay fresh); the place's cell for the change key (a quarter of the default pin reach)
+constexpr uint32 PERSON_LOOK_MS = 2000;
+constexpr uint32 PERSON_REFRESH_MS = 30000;
+constexpr float PERSON_CELL_YARDS = 25.0f;
+
+struct PersonMark
+{
+    uint32 lookedMs = 0;
+    uint32 writtenMs = 0;
+    uint64 key = 0;
+};
+
+uint64 Mix(uint64 key, uint64 value) { return (key ^ value) * 0x100000001b3ull; }
+
+// What the board's plan reads of a person, cheaply: level, map, the place's cell and the quest log's slots
+uint64 PersonKey(Player* person)
+{
+    uint64 key = 0xcbf29ce484222325ull;
+    key = Mix(key, person->GetLevel());
+    key = Mix(key, person->GetMapId());
+    key = Mix(key, static_cast<uint64>(static_cast<int64>(std::floor(person->GetPositionX() / PERSON_CELL_YARDS))));
+    key = Mix(key, static_cast<uint64>(static_cast<int64>(std::floor(person->GetPositionY() / PERSON_CELL_YARDS))));
+    key = Mix(key, person->IsAlive() ? 1 : 0);
+    for (uint16 slot = 0; slot < person->GetQuestLogSize(); ++slot)
+        if (uint32 const quest = person->GetQuestSlotQuestId(slot))
+        {
+            key = Mix(key, quest);
+            key = Mix(key, person->GetQuestSlotState(slot));
+            for (uint8 counter = 0; counter < QUEST_OBJECTIVES_COUNT; ++counter)
+                key = Mix(key, person->GetQuestSlotCounter(slot, counter));
+        }
+    return key;
+}
+}  // namespace
+
+void PersonWrite(Player* person)
+{
+    Group* const group = person->GetGroup();
+    if (!group)
+        return;
+    // Per map thread: a person that changes threads is looked at anew once (a write more, no harm)
+    thread_local std::unordered_map<uint64, PersonMark> marks;
+    uint64 const guid = person->GetGUID().GetRawValue();
+    uint32 const now = std::max<uint32>(getMSTime(), 1);
+    PersonMark& mark = marks[guid];
+    if (mark.lookedMs && getMSTimeDiff(mark.lookedMs, now) < PERSON_LOOK_MS)
+        return;
+    mark.lookedMs = now;
+    std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(person);
+    if (!purpose || purpose->kind != GroupPurposeRules::Kind::Company ||
+        purpose->group != group->GetGUID().GetCounter() || group->isRaidGroup())
+        return;
+    uint64 const key = PersonKey(person);
+    if (mark.writtenMs && key == mark.key && getMSTimeDiff(mark.writtenMs, now) < PERSON_REFRESH_MS)
+        return;
+    PerfMonitorScope const row(
+        PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "planner company person write") : nullptr);
+    mark.key = key;
+    mark.writtenMs = now;
+    // No planner state exists for a person: its inputs carry no errands, no danger memory and no taste (plan 3.4)
+    Snapshot const snapshot = FillSnapshot(person, 0);
+    Goals::Situation situation;
+    situation.seenZones = SeenZones(person);
+    situation.dead = !person->IsAlive();
+    AwayView const view = AwayViewOf(person, group);
+    std::vector<uint64> roster(view.roster.begin(), view.roster.begin() + view.count);
+    QuestGroupBoard::Instance().Write(group->GetGUID().GetCounter(), guid, std::move(roster), view.known, view.away,
+                                      false, snapshot, situation, purpose->asker, true);
 }
 
 RouteCostInputs RouteCostInputsNow()

@@ -55,7 +55,8 @@ constexpr std::size_t DROP_REASONS = 5;
 // The questing test's skipped options (questing WQ37): one more row after the ranking's when the setting dropped any,
 // choice skipped:questing_only, value their count, alternatives the first ones as <kind>:<target> at 0. Never a goal.
 // Groups-2 GR1a: the same row for the options a questing group took from its member, skipped:qgroup (the purpose
-// kind is the questing group's: LeftToGroup drops nothing for another)
+// kind is the questing group's: LeftToGroup drops nothing for another); groups-2 GR14: skipped:company, the options
+// outside a company member's company set (LeftToCompany)
 inline void AddSkipped(Goals::Ranked const& ranked, std::vector<Row>& rows, char const* reason)
 {
     Row row;
@@ -80,6 +81,7 @@ inline void AddSkipped(Goals::Ranked const& ranked, std::vector<Row>& rows)
 {
     AddSkipped(ranked, rows, Goals::QUESTING_ONLY_REASON);
     AddSkipped(ranked, rows, Goals::QUESTING_GROUP_REASON);
+    AddSkipped(ranked, rows, Goals::COMPANY_REASON);
 }
 
 // WS20f (WS.84): a none row's alternatives, how many options each reason dropped: <reason> at its count, the most

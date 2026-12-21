@@ -320,7 +320,9 @@ inline std::vector<Check> OfferChecks()
             droppedFor(idle, PURPOSE_REASON),
         Summary(asker) + " | " + Summary(idle));
 
-    // Groups-2 GR12a (GR.6): a company's member keeps its planner, every option a bot alone has; an offer it declines
+    // Groups-2 GR12a (GR.6): a company's member keeps its planner; an offer it declines. GR14 (GR.7): what is outside
+    // its company set (a healthy bot's options here: none is its share) is dropped for the company, none for the
+    // purpose
     Snapshot inCompany = bot;
     inCompany.purpose = true;
     inCompany.purposeKind = PURPOSE_KIND_COMPANY;
@@ -328,9 +330,11 @@ inline std::vector<Check> OfferChecks()
     inCompany.groupSize = 2;
     Ranked const companyIdle = Rank(inCompany, healthy);
     Ranked const companyOffered = Rank(inCompany, offered);
-    Add(checks, "GR12a: a company's member keeps its options (none dropped for the purpose) and declines an offer",
-        !companyIdle.options.empty() && !droppedFor(companyIdle, PURPOSE_REASON) &&
-            AnswerOf(companyOffered) == "purpose",
+    Add(checks,
+        "GR12a, GR14: a company's member drops nothing for the purpose, the options outside its company set for the "
+        "company, and declines an offer",
+        !companyIdle.dropped.empty() && !droppedFor(companyIdle, PURPOSE_REASON) &&
+            droppedFor(companyIdle, COMPANY_REASON) && AnswerOf(companyOffered) == "purpose",
         Summary(companyIdle) + " | " + Summary(companyOffered));
 
     // The step city (WS12e): the asker alone gets the forced Join, to the nearest capital by the route
