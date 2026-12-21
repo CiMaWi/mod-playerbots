@@ -729,7 +729,9 @@ struct SessionPlan
 // Strength (SG6, PLAN 3.3): what Strength::Choose reads. The job fills the parts and the prices from its needs list
 // (StrengthRead.h CompleteParts, MoneyOf; read unset while it has none: training and riding would read fine), the map
 // thread copies the bot's memory in (GoalApply::BotGoals::strength) and, with gear far behind, the walk to the nearest
-// auctioneer of the bot's side (SG7, Planner::AuctioneerWalkMinutes; none known stays infinite: the buy is bound)
+// auctioneer of the bot's side (SG7, Planner::AuctioneerWalkMinutes; none known stays infinite: the buy is bound).
+// Dungeons-2 WE9 (WE.6): the job fills the gear remedy's figure, whether an eligible dungeon exists, the best one and
+// its party minutes (FillStrengthDungeon, from its own walks); the map thread fills none of it
 struct StrengthInputs
 {
     bool read{false};
@@ -737,13 +739,16 @@ struct StrengthInputs
     Strength::Money money;
     float gearWayMinutes{std::numeric_limits<float>::infinity()};
     Strength::Memory memory{};
+    bool dungeonOk{false};
+    std::uint32_t dungeonId{0};
+    float dungeonMinutes{std::numeric_limits<float>::infinity()};
 };
 
 // The choice at a checkpoint from its inputs (SG6): a part that reads fine loses its memory first. The job asks it
-// too, for the earning's circuit (SG8), so both read the same choice
+// too, for the earning's circuit (SG8), so both read the same choice; WE9: gear's dungeon from the job's figure
 inline Strength::Choice ChoiceOf(StrengthInputs const& in)
 {
-    return Strength::Choose(in.parts, in.money, in.gearWayMinutes, Strength::Forget(in.memory, in.parts));
+    return Strength::Choose(in.parts, in.money, in.gearWayMinutes, Strength::Forget(in.memory, in.parts), in.dungeonOk);
 }
 
 // The inputs the Snapshot lacks; the harness fills them, WT16 fills them live
@@ -1042,6 +1047,8 @@ constexpr char const* ROUTE_REASON = "route";  // the option of the quest route 
 constexpr char const* ROUTE_FAR_REASON = "route_far";
 // Dungeons WD5e: the asker's Dungeon option, its reason of its own its dungeon quests (the gear reason is strength's)
 constexpr char const* DUNGEON_QUESTS_REASON = "quests";
+// Dungeons-2 WE9 (WE.6): strength's gear remedy, gear far behind; equals DungeonAsk::REASON_GEAR
+constexpr char const* DUNGEON_GEAR_REASON = "gear";
 // LT1a: a grind or a kill circuit a bot in its first zone is not offered (FarTaste::InFirstZone)
 constexpr char const* FIRST_ZONE_REASON = "first_zone";
 
@@ -1563,6 +1570,7 @@ public:
         AddErrand();
         AddBoundHearthErrand();
         AddStrengthBuy();
+        AddStrengthDungeon();
         AddStrengthEarn();
         ChooseSession();
         AddBagOffers();
@@ -1584,7 +1592,8 @@ private:
 
     // Strength (SG6, PLAN 3.3): at a checkpoint, with the parts read, a part that reads fine loses its memory and
     // Choose names the remedy (ChoiceOf). Its options: the needs' trainer or riding trip (AddErrand marks it,
-    // StrengthStop), the buy trip (AddStrengthBuy, SG7), the earning's circuit (AddStrengthEarn, SG8)
+    // StrengthStop), the buy trip (AddStrengthBuy, SG7), the dungeon (AddStrengthDungeon, WE9), the earning's circuit
+    // (AddStrengthEarn, SG8). A dungeon's minutes are the party's (the job's figure; Choose leaves them 0)
     void ChooseStrength()
     {
         StrengthInputs const& in = _situation.strength;
@@ -1593,6 +1602,8 @@ private:
         StrengthPlan plan;
         plan.parts = in.parts;
         plan.choice = ChoiceOf(in);
+        if (plan.choice.remedy == Strength::Remedy::Dungeon)
+            plan.choice.minutes = in.dungeonMinutes;
         _ranked.strength = plan;
     }
 
@@ -2412,6 +2423,48 @@ private:
         Add(std::move(option), {});
     }
 
+    // Dungeons-2 WE9 (WE.6, plan 3.6): the dungeon Choose named for gear far behind, the candidate of the job's figure
+    // (FillStrengthDungeon), asked through the request entry the quest reason uses with the reason `gear`. Its worth is
+    // the joiner's gear part (DungeonWish::GearOption, no loot worth), its minutes the party's. A lone bot's alone:
+    // none with a live purpose (a questing one too) or in a group, dead or sick. The rule is checked again here, so a
+    // figure that no longer holds (capped, blocked, outside Eligible) makes no option
+    void AddStrengthDungeon()
+    {
+        if (!_ranked.strength || _ranked.strength->choice.remedy != Strength::Remedy::Dungeon || Sick() ||
+            _situation.dead || _bot.purpose || _bot.groupSize)
+            return;
+
+        std::uint32_t const id = _situation.strength.dungeonId;
+        auto const candidate = std::find_if(_situation.dungeons.begin(), _situation.dungeons.end(),
+                                            [id](DungeonCandidate const& listed) { return listed.id == id; });
+        if (candidate == _situation.dungeons.end() || candidate->capped)
+            return;
+
+        DungeonWish::Tuning const tuning;
+        DungeonWish::Bot facts;
+        facts.level = _bot.level;
+        facts.lockedOut = false;  // as AddDungeons
+        facts.firstVisit = candidate->firstVisit;
+        facts.strength = _bot.strength;
+        std::optional<DungeonWish::Option> const wish =
+            DungeonWish::GearOption(candidate->facts, facts, candidate->blocked, tuning);
+        if (!wish)
+            return;
+
+        Option option;
+        option.strength = true;
+        option.kind = GoalKind::Dungeon;
+        option.target = candidate->id;
+        option.place = candidate->place;
+        option.minutes = wish->minutes;
+        option.expected = wish->worth;
+        option.reason = DUNGEON_GEAR_REASON;
+        // The figures the request's decision:dungeon row carries: the worth in units, no quests
+        option.takes = 0.0f;
+        option.units = wish->worth;
+        Add(std::move(option), RiskInput{});
+    }
+
     // Strength SG8 (PLAN 3.6, SG.9): the earning Choose named, a Money goal on the circuit around the bot with the
     // most copper per lap (Situation::earn), its target the circuit's first stop. Its minutes are the most it may run,
     // one and a half bounds (Strength::EndOf ends it first; the overrun rule twice that); its tier ranks it, worth the
@@ -2952,9 +3005,52 @@ inline void FillOfferWays(Snapshot const& bot, RouteContext const& context, floa
             offer.walkMinutes = WayMinutes(bot, context, runSpeed, offer.place);
 }
 
+// Dungeons-2 WE9 (WE.6): the bot may ask for a dungeon for its gear: at a checkpoint with the parts read, gear far
+// behind, alive, alone and without a purpose (a questing group's asker asks for its quests)
+inline bool GearDungeonAsked(Snapshot const& bot, Situation const& situation)
+{
+    return situation.strengthAsked && situation.strength.read && !situation.dead && !bot.purpose && !bot.groupSize &&
+           Strength::LevelOf(Strength::Part::Gear, bot.strength) == Strength::PartLevel::FarBehind;
+}
+
+// Dungeons-2 WE9 (WE.6, plan 3.6): gear's dungeon figure for Choose (ChoiceOf) and AddStrengthDungeon, from the walks
+// FillDungeons searched: the candidate DungeonWish::GearOption makes an option for (in band, tier open, offered, a
+// way, not blocked by assembly's memory) and the party cap does not hold back, the soonest the party finishes, ties
+// the lowest id. None leaves no dungeon eligible. The job's: the walk is its search, so the map thread fills nothing
+inline void FillStrengthDungeon(Snapshot const& bot, Situation& situation)
+{
+    StrengthInputs& in = situation.strength;
+    in.dungeonOk = false;
+    in.dungeonId = 0;
+    in.dungeonMinutes = std::numeric_limits<float>::infinity();
+    if (!GearDungeonAsked(bot, situation))
+        return;
+
+    DungeonWish::Tuning const tuning;
+    DungeonWish::Bot facts;
+    facts.level = bot.level;
+    facts.strength = bot.strength;
+    for (DungeonCandidate const& candidate : situation.dungeons)
+    {
+        if (candidate.capped)
+            continue;
+        std::optional<DungeonWish::Option> const wish =
+            DungeonWish::GearOption(candidate.facts, facts, candidate.blocked, tuning);
+        if (!wish)
+            continue;
+        if (in.dungeonOk &&
+            (wish->minutes > in.dungeonMinutes || (wish->minutes == in.dungeonMinutes && candidate.id > in.dungeonId)))
+            continue;
+        in.dungeonOk = true;
+        in.dungeonId = candidate.id;
+        in.dungeonMinutes = wish->minutes;
+    }
+}
+
 // Dungeons WD5e: each candidate's dungeon quests from the job's quest index (the joiner's collection,
 // DungeonWish::QuestsOn), then the walk to its meeting place, as an offer's, only for one with a quest and no block:
-// the other candidates ask no search. A harness hands in candidates with both filled
+// the other candidates ask no search. Dungeons-2 WE9: for a bot asking for its gear (GearDungeonAsked) also one
+// without a quest, not capped; then gear's figure (FillStrengthDungeon). A harness hands in candidates with both filled
 inline void FillDungeons(Snapshot const& bot, RouteContext const& context, float runSpeed, Situation& situation)
 {
     // Dungeons WD26: a grouped asker's quests are its group's (its plan's); without that plan it asks nothing, so no
@@ -2962,14 +3058,17 @@ inline void FillDungeons(Snapshot const& bot, RouteContext const& context, float
     RouteParty const* const party = DungeonPartyOf(bot, situation);
     if (bot.groupSize && !party)
         return;
+    bool const gearAsked = GearDungeonAsked(bot, situation);
     for (DungeonCandidate& candidate : situation.dungeons)
     {
         if (candidate.quests.empty() && context.quests)
             candidate.quests = party ? DungeonWish::QuestsOn(*context.quests, party->dungeonQuests, candidate.facts.map)
                                      : DungeonWish::QuestsOn(*context.quests, bot, candidate.facts.map);
-        if (std::isnan(candidate.facts.walkMinutes) && !candidate.quests.empty() && !candidate.blocked)
+        if (std::isnan(candidate.facts.walkMinutes) && !candidate.blocked &&
+            (!candidate.quests.empty() || (gearAsked && !candidate.capped)))
             candidate.facts.walkMinutes = WayMinutes(bot, context, runSpeed, candidate.place);
     }
+    FillStrengthDungeon(bot, situation);
 }
 
 // The decline's word of an offer whose Join the plan ranked but did not start (groups and guilds WS12c): busy when
