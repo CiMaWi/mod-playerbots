@@ -343,6 +343,8 @@ struct SharedFrom
 // second (a share waits for a place, not for a moment of the planner)
 constexpr float SHARE_YARDS = 30.0f;
 constexpr uint32 SHARE_CHECK_MS = IN_MILLISECONDS;
+// Groups-2 GR3b: the questing groups without a board plan are looked at this often (CheckPlans)
+constexpr uint32 PLAN_CHECK_MS = 5 * IN_MILLISECONDS;
 }  // namespace
 
 namespace QuestShare
@@ -695,6 +697,9 @@ struct QuestGroupBoard::State
     std::vector<PendingShare> pendingShares;  // WS13d, under `mutex`
     std::vector<uint32> noPlanEnds;           // WS20f2: the groups to end (Update), under `mutex`
     uint32 lastShareCheck = 0;                // the world thread's
+    // GR3b: the world thread's own (CheckPlans): the questing groups seen without a plan, their clocks
+    uint32 lastPlanCheck = 0;
+    std::unordered_map<uint32, Planner::QuestGroupRules::PlanBound> planBounds;
 
     // WS13c, forming (its own lock: asks come from every map thread, answers go to the world thread): the pairs asked
     // (a newcomer and the lone bot or group it was asked about), the answers waiting and the counters for the console
@@ -2146,6 +2151,8 @@ void QuestGroupBoard::Update()
                     it->second.ending = false;
         }
     }
+    if (getMSTimeDiff(_state->lastPlanCheck, now) >= PLAN_CHECK_MS)
+        CheckPlans(now);
     {
         if (!_state->answersWaiting.load(std::memory_order_acquire) &&
             !_state->againWaiting.load(std::memory_order_acquire) &&
@@ -2182,6 +2189,48 @@ void QuestGroupBoard::Update()
         std::lock_guard<std::mutex> lock(_state->formMutex);
         _state->again.insert(_state->again.end(), kept.begin(), kept.end());
         _state->againWaiting.store(true, std::memory_order_release);
+    }
+}
+
+void QuestGroupBoard::CheckPlans(uint32 now)
+{
+    _state->lastPlanCheck = now;
+    std::shared_ptr<GroupPurposeMgr::View const> const view = GroupPurposeMgr::Instance().CurrentView();
+    uint32 const seconds = QuestGroupConfigStorage().PlanSeconds;
+    // GR3a: a purpose restored at a start (GroupPurposeMgr::Load) whose group the board never planned stayed for hours;
+    // the bound ends it whatever kept the plan out. Only groups with a member online count (a stored group whose bots
+    // are offline keeps its purpose, WS.7)
+    std::vector<std::pair<uint32, uint32>> due;  // group, asker
+    std::unordered_map<uint32, Planner::QuestGroupRules::PlanBound> kept;
+    for (auto const& [id, purpose] : view->byGroup)
+    {
+        if (!id || purpose.kind != Kind::Questing || purpose.state != GroupPurposeRules::State::Ready)
+            continue;
+        Group* group = sGroupMgr->GetGroupByGUID(id);
+        bool online = false;
+        for (GroupReference* ref = group ? group->GetFirstMember() : nullptr; ref && !online; ref = ref->next())
+            online = ref->GetSource() && ref->GetSource()->IsInWorld();
+        if (!online)
+            continue;
+        bool planned = false;
+        {
+            std::lock_guard<std::mutex> lock(_state->mutex);
+            auto const entry = _state->groups.find(id);
+            planned = entry != _state->groups.end() && entry->second.published;
+        }
+        auto const known = _state->planBounds.find(id);
+        Planner::QuestGroupRules::PlanBound bound =
+            known != _state->planBounds.end() ? known->second : Planner::QuestGroupRules::PlanBound{};
+        if (bound.Due(planned, now, seconds * IN_MILLISECONDS))
+            due.emplace_back(id, purpose.asker);
+        if (bound.since)
+            kept.emplace(id, bound);
+    }
+    _state->planBounds.swap(kept);
+    for (auto const& [id, asker] : due)
+    {
+        LOG_INFO("playerbots", "Quest group: {} ends, no board plan for {} s", id, seconds);
+        GroupPurposeMgr::Instance().End(asker, GroupPurposeRules::EndReason::NoPlan);
     }
 }
 

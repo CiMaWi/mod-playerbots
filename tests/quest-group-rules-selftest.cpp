@@ -1503,6 +1503,49 @@ void AwayByMap()
               (first.empty() ? std::string() : "; first: " + first));
 }
 
+// Groups-2 GR3b (GR.5): a questing purpose has a board plan or ends `no_plan`. The board's sweep every 5 s gives
+// PlanBound `planned` (its entry holds a published plan); the cases are the causes GR3a's reading found or allows
+void PlanBoundTable()
+{
+    constexpr std::uint32_t STEP = 5000;
+    constexpr std::uint32_t BOUND = 600000;
+    // `planned(i)` at sweep i from `start`: the sweeps at which the end is due
+    auto const run = [](std::uint32_t start, std::size_t sweeps, std::function<bool(std::size_t)> const& planned)
+    {
+        PlanBound bound;
+        std::vector<std::size_t> due;
+        for (std::size_t i = 0; i < sweeps; ++i)
+            if (bound.Due(planned(i), start + static_cast<std::uint32_t>(i) * STEP, BOUND))
+                due.push_back(i);
+        return due;
+    };
+    constexpr std::size_t perBound = BOUND / STEP;
+    // A restored group split over maps whose build keeps failing (`failed` rises, no plan published) and a group
+    // whose entry is absent (no member wrote) read the same: never planned
+    std::vector<std::size_t> const never = run(1000, perBound + 2, [](std::size_t) { return false; });
+    Check(never.size() == 1 && never[0] == perBound,
+          "split at start / entry absent (invariants 1, 2): never planned, the end is due once, the first sweep a "
+          "bound after the first that saw no plan");
+    std::vector<std::size_t> const twice = run(1000, 2 * perBound + 2, [](std::size_t) { return false; });
+    Check(twice.size() == 2 && twice[1] - twice[0] == perBound,
+          "idempotent end (invariant 4): due at no sweep after it until another bound has passed (a refused end)");
+    Check(run(1000, 3 * perBound, [](std::size_t) { return true; }).empty(),
+          "group of one, or any group, that plans (invariant 3): a published plan is never ended by the bound");
+    Check(run(1000, 3 * perBound, [](std::size_t i) { return i < 10 || i > perBound - 2; }).empty(),
+          "a roster change (the plan goes until the members wrote again) shorter than the bound ends nothing");
+    constexpr std::size_t lostAt = perBound / 2 + 5;
+    std::vector<std::size_t> const again =
+        run(1000, 3 * perBound, [](std::size_t i) { return i >= perBound / 2 && i < lostAt; });
+    Check(again.size() == 2 && again[0] == lostAt + perBound,
+          "a plan back stops the clock: lost again, the bound counts from then");
+    std::vector<std::size_t> const wrapped =
+        run(0xFFFFFFFFu - 2 * STEP, perBound + 2, [](std::size_t) { return false; });
+    Check(wrapped.size() == 1 && wrapped[0] == perBound, "the millisecond clock's wrap counts on");
+    Tuning const tuning;
+    Check(tuning.PlanSeconds > tuning.WaitSeconds,
+          "the bound lies beyond a stop's wait: a group waiting for a member keeps its plan meanwhile");
+}
+
 int main()
 {
     Table();
@@ -1519,6 +1562,7 @@ int main()
     RestHoldTable();
     SightLooks();
     AwayByMap();
+    PlanBoundTable();
     std::printf("quest-group-rules: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

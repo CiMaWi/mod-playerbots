@@ -315,6 +315,9 @@ private:
     // (the core's push to its party) and every bot it reached accepts by its own check. Each member is offered a quest
     // once per group; a share whose holder no longer holds it, or whose recipient left or took the quest, goes
     void GiveShares(uint32 now);
+    // World thread (groups-2 GR3b, GR.5): every PLAN_CHECK_MS, each questing group at ready with a member online whose
+    // entry holds no published plan for PlanSeconds ends `no_plan` (QuestGroupRules::PlanBound)
+    void CheckPlans(uint32 now);
 
     std::unique_ptr<State> _state;
     std::atomic<uint32> _members{0};    // members with a board entry: ShareWaiting's fast path

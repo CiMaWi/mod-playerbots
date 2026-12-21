@@ -46,6 +46,7 @@ struct Tuning : FitTuning
     std::uint32_t AwaySeconds = 900;       // 1..86400: a member in an interlude this long leaves
     std::uint32_t AskSeconds = 600;        // 1..604800: a refused pair is not asked again in this time
     std::uint32_t EliteFillSeconds = 300;  // 1..3600: WS3a, the expected wait for the members an elite quest lacks
+    std::uint32_t PlanSeconds = 600;       // 1..86400: groups-2 GR3b, a group with no board plan this long ends
 };
 
 // What a route earns over its minutes (MemberRoute's worth and minutes: the shared plan's and, from a group of one
@@ -395,6 +396,34 @@ constexpr Use AwayUse(Use use, bool offMap) { return offMap && use == Use::Quest
 // MayForm's side (WS.84): a bot under way on its own far trip (its far route's goal, GoalApply::IsFarRoute, whose order
 // runs) neither asks nor is asked. A member's trip to its group's stop is its group's share, not its own far trip
 constexpr bool FreeOfFarTrip(bool ownFarGoal, bool orderRuns) { return !(ownFarGoal && orderRuns); }
+
+// Groups-2 GR3b (decision GR.5, WS.84: no plan, no group): a questing purpose has a board plan or ends `no_plan`. The
+// board's world-thread sweep reads each questing group at ready with a member online; `planned`: its board entry holds
+// a published plan. Whatever kept it out (no member wrote, a build that keeps failing, a member that never writes) the
+// clock starts at the first sweep without a plan and stops at one with it; once the bound has passed the end is due,
+// once: a refused end is due again a bound later. A group no sweep sees (no member online) keeps no clock
+struct PlanBound
+{
+    std::uint32_t since{0};  // ms (getMSTime), 0: no clock
+
+    bool Due(bool planned, std::uint32_t now, std::uint32_t boundMs)
+    {
+        if (planned)
+        {
+            since = 0;
+            return false;
+        }
+        if (!since)
+        {
+            since = std::max<std::uint32_t>(now, 1);
+            return false;
+        }
+        if (now - since < boundMs)  // unsigned: the clock's wrap counts on
+            return false;
+        since = std::max<std::uint32_t>(now, 1);
+        return true;
+    }
+};
 
 // Groups and guilds WS17b (plan 3.11 points 1 and 5; decisions WS.46, WS.48, WS.52): the group's one held stop. The
 // board's entry holds it from the plan that first leads there until StopOver says it is over, and GroupRoute::Build

@@ -1709,6 +1709,8 @@ Playerbots.Dungeon.RestoreWaitSeconds = 300
 # a free seat it sees within this many yards, whatever either targets (5..100; no farther than the bots' sight).
 # SightSeconds: a lone bot working a quest's field order looks for such players at most this often, seconds, between
 # its planner's moments (1..600).
+# PlanSeconds: a questing group at ready with a member online whose board holds no plan of it this long (no member
+# wrote, or every build gave none) ends `no_plan`, seconds (1..86400; a scenario overlay sets seconds).
 #
 Playerbots.QuestGroup.StayMarginPercent = 10
 Playerbots.QuestGroup.MaxStayMarginPercent = 25
@@ -1727,6 +1729,7 @@ Playerbots.QuestGroup.FitSameSpec = 5
 Playerbots.QuestGroup.FreeForming = 1
 Playerbots.QuestGroup.AskYards = 100
 Playerbots.QuestGroup.SightSeconds = 30
+Playerbots.QuestGroup.PlanSeconds = 600
 
 # Runtime arena team moves (with Playerbots.Ladder.Role = 1 or 2, below)
 # The GM/console commands .playerbots ladder depart <arenaTeamId> | arrive <arenaTeamId> | status [<id>] move
