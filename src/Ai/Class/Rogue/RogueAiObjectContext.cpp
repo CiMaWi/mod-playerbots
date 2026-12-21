@@ -65,6 +65,7 @@ public:
         creators["kick"] = &RogueTriggerFactoryInternal::kick;
         creators["riposte"] = &RogueTriggerFactoryInternal::riposte;
         creators["target dies before next point"] = &RogueTriggerFactoryInternal::target_dies_before_next_point;
+        creators["rupture for hunger"] = &RogueTriggerFactoryInternal::rupture_for_hunger;
         creators["kick on enemy healer"] = &RogueTriggerFactoryInternal::kick_on_enemy_healer;
         creators["unstealth"] = &RogueTriggerFactoryInternal::unstealth;
         creators["stealth"] = &RogueTriggerFactoryInternal::stealth;
@@ -78,6 +79,7 @@ private:
     {
         return new TargetDiesBeforeNextPointTrigger(botAI);
     }
+    static Trigger* rupture_for_hunger(PlayerbotAI* botAI) { return new RuptureForHungerTrigger(botAI); }
     static Trigger* kick_on_enemy_healer(PlayerbotAI* botAI)
     {
         return new KickInterruptEnemyHealerSpellTrigger(botAI);

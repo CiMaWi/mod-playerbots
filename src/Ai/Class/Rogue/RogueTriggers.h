@@ -32,6 +32,16 @@ public:
     bool IsActive() override;
 };
 
+// A Rupture at low points supplies Hunger for Blood's bleed (KC.205; the port of upstream #3082, a5c2f40e8): Hunger
+// for Blood known, its self aura missing or in its last 5 s, the target not bleeding, a point held
+class RuptureForHungerTrigger : public Trigger
+{
+public:
+    RuptureForHungerTrigger(PlayerbotAI* botAI) : Trigger(botAI, "rupture for hunger") {}
+
+    bool IsActive() override;
+};
+
 class KickInterruptEnemyHealerSpellTrigger : public InterruptEnemyHealerTrigger
 {
 public:

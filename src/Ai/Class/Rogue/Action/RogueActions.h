@@ -30,6 +30,7 @@ public:
     CastHungerForBloodAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "hunger for blood") {}
 
     std::string const GetTargetName() override { return "current target"; }
+    bool isUseful() override;
 };
 
 class CastSprintAction : public CastBuffSpellAction
@@ -134,7 +135,6 @@ public:
     CastEnvenomAction(PlayerbotAI* botAI) : CastMeleeSpellAction(botAI, "envenom") {}
 
     bool isUseful() override;
-    bool isPossible() override;
 };
 
 class CastTricksOfTheTradeOnMainTankAction : public BuffOnMainTankAction

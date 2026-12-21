@@ -9,11 +9,32 @@
 #include "Playerbots.h"
 #include "RogueFinishRules.h"
 #include "ServerFacade.h"
+#include "SpellAuras.h"
 
 namespace
 {
 constexpr uint32 SPELL_STEALTH = 1784;
 constexpr uint32 SPELL_SPRINT_RANK_1 = 2983;
+constexpr uint32 SPELL_HUNGER_FOR_BLOOD = 51662;
+constexpr uint32 SPELL_HUNGER_FOR_BLOOD_AURA = 63848;
+// Hunger for Blood is renewed in its last 5 s (upstream's HFB_REFRESH_EARLY_MS)
+constexpr int32 HUNGER_FOR_BLOOD_RENEW_MS = 5 * IN_MILLISECONDS;
+}  // namespace
+
+bool RuptureForHungerTrigger::IsActive()
+{
+    if (!bot->HasSpell(SPELL_HUNGER_FOR_BLOOD))
+        return false;
+
+    Aura const* hunger = bot->GetAura(SPELL_HUNGER_FOR_BLOOD_AURA, bot->GetGUID());
+    if (hunger && hunger->GetDuration() > HUNGER_FOR_BLOOD_RENEW_MS)
+        return false;
+
+    Unit* target = AI_VALUE(Unit*, "current target");
+    if (!target || !target->IsAlive() || target->HasAuraState(AURA_STATE_BLEEDING))
+        return false;
+
+    return AI_VALUE2(uint8, "combo", "current target") > 0;
 }
 
 // bool AdrenalineRushTrigger::isPossible()

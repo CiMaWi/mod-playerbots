@@ -27,16 +27,21 @@ inline constexpr auto AssassinationRows = spec::Rows(
     // Flight (awareness AS12b): the move tools, the racials, the hold rows (Blind, Gouge: KC.203), the hinders
     FleeMoveRows, race::RaceRows, HoldRows, FleeHinderRows,
     // Rotation: the relieve stun first
-    ReliefRow, TricksRow, spec::Renewal("hunger for blood", Subject::Self), race::RaceCooldownRows,
-    spec::Cooldown("cold blood", spec::CooldownUse::Damage).When(spec::Combo(4)),
+    ReliefRow, TricksRow, race::RaceCooldownRows,
     // The points held on a target that dies before the next point (KC.201), above Slice and Dice: a dying target
     // takes none
     spec::Spender("envenom").When(spec::Trigger("target dies before next point")),
     spec::Spender("eviscerate").When(spec::Trigger("target dies before next point")),
     spec::Renewal("slice and dice", Subject::Self),
-    // Envenom at four combo points, Eviscerate as its link; no Expose Armor (KC.204: the points are Envenom's)
-    spec::Spender("envenom").When(spec::Combo(4)), spec::Spender("eviscerate").When(spec::Combo(4)), FlurryAoeRow,
-    FlurryBoostRow, RushRow, KnivesRow,
+    // Hunger for Blood's bleed (KC.205, the port of upstream #3082): a Rupture at low points when the buff is due and
+    // the target does not bleed, then the buff (its action needs the bleed)
+    spec::Spender("rupture").When(spec::Trigger("rupture for hunger")),
+    spec::Renewal("hunger for blood", Subject::Self),
+    spec::Cooldown("cold blood", spec::CooldownUse::Damage).When(spec::Combo(4)),
+    // Envenom at four combo points (its action needs the bot's own Deadly Poison on the target), Rupture on a durable
+    // target (the action's 6 s life gate), Eviscerate as their link; no Expose Armor (KC.204)
+    spec::Spender("envenom").When(spec::Combo(4)), spec::Spender("rupture").When(spec::Combo(4)),
+    spec::Spender("eviscerate").When(spec::Combo(4)), FlurryAoeRow, FlurryBoostRow, RushRow, KnivesRow,
     // Mutilate and Backstab when the bot can pay (the cast gate), Sinister Strike at high energy as their link
     spec::Builder("mutilate"), spec::Builder("backstab"), spec::Builder("sinister strike").When(spec::PowerAtLeast(60)),
     // Filler

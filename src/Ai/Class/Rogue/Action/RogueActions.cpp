@@ -16,7 +16,6 @@ namespace
 constexpr uint32 BG_WS_SPELL_WARSONG_FLAG = 23333;
 constexpr uint32 BG_WS_SPELL_SILVERWING_FLAG = 23335;
 constexpr uint32 BG_EY_NETHERSTORM_FLAG_SPELL = 34976;
-constexpr uint32 SPELL_MASTER_POISONER_RANK_3 = 58410;
 }
 
 bool CastStealthAction::isUseful()
@@ -58,13 +57,22 @@ bool CastVanishAction::isUseful()
            !bot->HasAura(BG_EY_NETHERSTORM_FLAG_SPELL);
 }
 
-// The energy is the cast gate's (CF9): the former 35 restated the spell's cost and skipped the gate's evidence
-bool CastEnvenomAction::isUseful() { return CastMeleeSpellAction::isUseful(); }
-
-bool CastEnvenomAction::isPossible()
+// Envenom only while the bot's own Deadly Poison is on the target, read as the core reads it for Envenom's damage
+// (SpellEffects.cpp, any rank; KC.205, B-D094): no talent gate. The energy is the cast gate's (CF9)
+bool CastEnvenomAction::isUseful()
 {
-    // alternate to eviscerate if talents unlearned; CanCastSpell asks cooldown, cost and the test cast (CF9)
-    return bot->HasAura(SPELL_MASTER_POISONER_RANK_3) && CastMeleeSpellAction::isPossible();
+    Unit* const target = GetTarget();
+    return target &&
+           target->GetAuraEffect(SPELL_AURA_PERIODIC_DAMAGE, SPELLFAMILY_ROGUE, 0x00010000, 0, 0, bot->GetGUID()) &&
+           CastMeleeSpellAction::isUseful();
+}
+
+// Hunger for Blood needs a bleeding target (KC.205; the port of upstream #3082): the Rupture of `rupture for hunger`
+// supplies the bleed
+bool CastHungerForBloodAction::isUseful()
+{
+    Unit* const target = GetTarget();
+    return target && target->HasAuraState(AURA_STATE_BLEEDING) && CastBuffSpellAction::isUseful();
 }
 
 bool CastTricksOfTheTradeOnMainTankAction::isUseful()
