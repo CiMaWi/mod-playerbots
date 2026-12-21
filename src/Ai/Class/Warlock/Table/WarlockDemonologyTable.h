@@ -24,11 +24,12 @@ inline constexpr std::string_view MetaFleeTrigger = "meta melee flee check";
 inline constexpr auto DemonologyRows = spec::Rows(
     // Survive, Dispel, Interrupt
     SurviveRows, FelhunterRows,
-    // Flight (awareness AS12b): the move tools, the racials, the hinders
-    race::RaceRows, FleeHinderRows,
+    // Flight (awareness AS12b): the move tools, the racials, Drain Life (KC.31), the hinders
+    race::RaceRows, DrainLifeLowRow, FleeHinderRows,
     // Rotation: Demonic Empowerment on the pet first, then the mana and shard upkeep
     spec::Renewal("demonic empowerment", Subject::Pet), TapRow, ShardRows, CcRows, GlyphTapRow, CurseRows,
-    race::RaceCooldownRows, spec::Cooldown("metamorphosis", spec::CooldownUse::Damage), TankRows, ImmolationAuraRow,
+    race::RaceCooldownRows, spec::Cooldown("metamorphosis", spec::CooldownUse::Damage), WardRow, TankRows,
+    ImmolationAuraRow,
     // Demon Charge while Immolation Aura is up
     spec::Cooldown("demon charge", spec::CooldownUse::Move).Instead("immolation aura active"), AoeRows,
     spec::Renewal("corruption on attacker", Subject::Attacker).Effect("corruption"),

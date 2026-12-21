@@ -9,10 +9,11 @@
 // spells.js): Fire Ward (543 .. 43010) a school absorb and a school reflect of fire, Frost Ward (6143 .. 43012) the
 // same of frost, Spell Reflection (23920) a reflect-spells aura (every magic school). The atom: a fire cast at the bot
 // makes fire ward's atom true, a frost cast does not, a fire cast at another unit does not, a finished cast does not,
-// reflection takes any magic school and no physical one. Over the class tables: the three rows are Self renewals of the
-// rotation band with one CastAtMe term and no Instead, no row keeps an absorbed deflect trigger, the atom sits on no
-// other row, no table has a fault. Mutants: the school check dropped (fire ward against a frost cast), the target
-// check dropped (a ward against a bolt at another unit). Exit code 1 on a failed check.
+// reflection takes any magic school and no physical one; KC11b-1 (KC.32): Shadow Ward (6229 .. 47891) a school absorb
+// of shadow. Over the class tables: the four rows (the three of KC5a-8 and each warlock table's Shadow Ward) are Self
+// renewals of the rotation band with one CastAtMe term and no Instead, no row keeps an absorbed deflect trigger, the
+// atom sits on no other row, no table has a fault. Mutants: the school check dropped (fire ward against a frost cast),
+// the target check dropped (a ward against a bolt at another unit). Exit code 1 on a failed check.
 
 #define SPEC_CAST_AT_ME_MUTANTS
 
@@ -97,6 +98,7 @@ constexpr uint32_t MOD_RESISTANCE = 22;
 std::array<Effect, 3> FireWard() { return {{{SCHOOL_ABSORB, 4}, {REFLECT_SPELLS_SCHOOL, 4}, {}}}; }
 std::array<Effect, 3> FrostWard() { return {{{SCHOOL_ABSORB, 16}, {REFLECT_SPELLS_SCHOOL, 16}, {}}}; }
 std::array<Effect, 3> SpellReflection() { return {{{REFLECT_SPELLS, 0}, {}, {}}}; }
+std::array<Effect, 3> ShadowWard() { return {{{SCHOOL_ABSORB, 32}, {}, {}}}; }
 
 Cast At(uint32_t schools, bool atBot = true, bool casting = true) { return {casting, atBot, schools}; }
 
@@ -104,6 +106,7 @@ void Schools()
 {
     Check(StoppedSchools(FireWard()) == FIRE, "schools: fire ward stops fire");
     Check(StoppedSchools(FrostWard()) == FROST, "schools: frost ward stops frost");
+    Check(StoppedSchools(ShadowWard()) == SHADOW, "schools: shadow ward stops shadow");
     Check(StoppedSchools(SpellReflection()) == (HOLY | FIRE | NATURE | FROST | SHADOW | ARCANE),
           "schools: spell reflection stops every magic school");
     Check(!(StoppedSchools(SpellReflection()) & PHYSICAL), "schools: spell reflection stops no physical blow");
@@ -133,6 +136,9 @@ void Atom()
     Check(!Holds(reflect, At(PHYSICAL)), "atom: reflection takes no physical cast");
     Check(!Holds(reflect, At(SHADOW, false)), "atom: reflection not against a cast at another unit");
     Check(!Holds(0, At(FIRE)), "atom: a row spell that stops nothing never holds");
+    uint32_t const shadow = StoppedSchools(ShadowWard());
+    Check(Holds(shadow, At(SHADOW)) && !Holds(shadow, At(FIRE)) && !Holds(shadow, At(SHADOW, false)),
+          "atom: shadow ward takes a shadow cast at the bot, not fire, not a cast at another unit");
 }
 
 std::vector<spec::TableView> RealTables()
@@ -175,6 +181,7 @@ bool IsCastAtMeRow(spec::TableView const& table, std::string_view action)
 void Tables()
 {
     std::set<std::string> const absorbed = {"fire ward", "frost ward", "spell reflection"};
+    std::set<std::string> const atomRows = {"fire ward", "frost ward", "spell reflection", "shadow ward"};
     std::vector<std::string> bad;
     for (spec::TableView const& table : RealTables())
     {
@@ -186,19 +193,22 @@ void Tables()
             if (!row.instead.empty() && absorbed.count(std::string(row.instead)))
                 bad.push_back(std::string(table.name) + ":" + std::string(row.action) + " keeps " +
                               std::string(row.instead));
-            if (HasCastAtMe(row) && !absorbed.count(std::string(row.action)))
+            if (HasCastAtMe(row) && !atomRows.count(std::string(row.action)))
                 bad.push_back(std::string(table.name) + ":" + std::string(row.action) + " carries CastAtMe");
         }
     }
     for (std::string const& line : bad)
         std::cout << "  " << line << "\n";
-    Check(bad.empty(), "no row keeps an absorbed deflect trigger; only the three rows carry the atom");
+    Check(bad.empty(), "no row keeps an absorbed deflect trigger; only the four rows carry the atom");
     for (spec::TableView const& table :
          {mage::ArcaneTable.View(), mage::FireTable.View(), mage::FrostTable.View(), mage::FrostfireTable.View()})
         Check(IsCastAtMeRow(table, "fire ward") && IsCastAtMeRow(table, "frost ward"),
               std::string(table.name) + ": fire ward and frost ward are cast-at-me renewals");
     Check(IsCastAtMeRow(warrior::ProtectionTable.View(), "spell reflection"),
           "prot: spell reflection is a cast-at-me renewal");
+    for (spec::TableView const& table :
+         {warlock::AfflictionTable.View(), warlock::DemonologyTable.View(), warlock::DestructionTable.View()})
+        Check(IsCastAtMeRow(table, "shadow ward"), std::string(table.name) + ": shadow ward is a cast-at-me renewal");
 }
 
 void Mutants()

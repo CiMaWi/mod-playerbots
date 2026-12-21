@@ -12,6 +12,8 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "ServerFacade.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
 #include "Timer.h"
 #include "Unit.h"
 #include "Upkeep.h"
@@ -82,6 +84,21 @@ bool CastShadowflameAction::isUseful()
     bool facingTarget = AI_VALUE2(bool, "facing", "current target");
     bool targetClose = bot->IsWithinCombatRange(target, 7.0f);  // 7 yard cone
     return facingTarget && targetClose;
+}
+
+// KC.32: the radius is the first effect's, read from the spell the bot knows, so a rank's own radius holds
+bool CastHowlOfTerrorAction::isUseful()
+{
+    if (!CastSpellAction::isUseful())
+        return false;
+
+    Unit* target = GetTarget();
+    uint32 const spellId = AI_VALUE2(uint32, "spell id", getSpell());
+    SpellInfo const* info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+    if (!target || !info || !info->Effects[EFFECT_0].HasRadius())
+        return false;
+
+    return bot->IsWithinDistInMap(target, info->Effects[EFFECT_0].CalcRadius(bot));
 }
 
 // Checks if the bot knows Seed of Corruption, and prevents the use of Rain of Fire if it does

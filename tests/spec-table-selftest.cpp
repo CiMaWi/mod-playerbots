@@ -1412,31 +1412,40 @@ void TestHealYieldGate()
           "a Control or Defensive row has no yield gate");
 }
 
-// CF17c (CF.189, CF.190): the race heals are the self-heals of scope Self, under the defensive rule (no Instead), once
-// in every class table at the medium tier; no other Heal row has scope Self
+// CF17c (CF.189, CF.190): the race heals are self-heals of scope Self, under the defensive rule (no Instead), once in
+// every class table at the medium tier. KC11b-1 (KC.31): the warlock's Drain Life is the one class self-heal, without
+// Instead, at the medium tier in Affliction and the low tier in Demonology and Destruction; no other Heal row has
+// scope Self
 void TestSelfHealRows()
 {
     std::vector<spec::TableView> const tables = RealTables();
     std::vector<std::string> wrong;
     for (spec::TableView const& table : tables)
     {
-        size_t selfHeals = 0;
+        std::string const name(table.name);
+        bool const warlock = name == "affli" || name == "demo" || name == "destro";
+        size_t raceHeals = 0;
+        size_t drains = 0;
         for (size_t i = 0; i < table.count; ++i)
         {
             spec::Row const& row = table.rows[i];
             if (row.kind != spec::Kind::Heal || row.scope != spec::HealScope::Self)
                 continue;
-            ++selfHeals;
             std::string const action(row.action);
-            if ((action != "gift of the naaru" && action != "lifeblood") || !row.instead.empty() ||
-                row.health != spec::HealthTier::Medium)
-                wrong.push_back(std::string(table.name) + ":" + action);
+            bool const race = action == "gift of the naaru" || action == "lifeblood";
+            spec::HealthTier const tier = race || name == "affli" ? spec::HealthTier::Medium : spec::HealthTier::Low;
+            raceHeals += race ? 1 : 0;
+            drains += action == "drain life" ? 1 : 0;
+            if ((!race && (action != "drain life" || !warlock)) || !row.instead.empty() || row.health != tier)
+                wrong.push_back(name + ":" + action);
         }
-        if (selfHeals != 2)
-            wrong.push_back(std::string(table.name) + ": " + std::to_string(selfHeals) + " self-heals");
+        if (raceHeals != 2 || drains != (warlock ? 1u : 0u))
+            wrong.push_back(name + ": " + std::to_string(raceHeals) + " race heals, " + std::to_string(drains) +
+                            " drains");
     }
     Check(!tables.empty() && wrong.empty(),
-          "every class table holds the two race heals of scope Self at the medium tier, without Instead" +
+          "every class table holds the two race heals of scope Self at the medium tier and each warlock table its "
+          "Drain Life at its spec's tier, without Instead" +
               (wrong.empty() ? std::string() : " (not: " + wrong.front() + ")"));
     spec::Row const self = spec::Heal("lifeblood", spec::HealthTier::Medium, spec::HealScope::Self);
     Check(spec::CheckRow(self) == spec::Fault::None && spec::GateOf(self) == spec::Gate::HealYield,

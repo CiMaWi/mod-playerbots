@@ -26,8 +26,16 @@ using spec::Subject;
 // CF.119, CF.120)
 inline constexpr spec::ExtraRoles MetaMelee = spec::Also(spec::StateRole(spec::Role::Melee, "immolation aura active"));
 
-// Survive: Soulshatter on threat
-inline constexpr auto SurviveRows = spec::Rows(spec::Shed("soulshatter"));
+// Survive: Soulshatter on threat; at the low line Death Coil (its damage heals the bot) and, with two attackers on the
+// bot, Howl of Terror (KC.32)
+inline constexpr auto SurviveRows =
+    spec::Rows(spec::Shed("soulshatter"), spec::Defensive("death coil", HealthTier::Low),
+               spec::Defensive("howl of terror", HealthTier::Low).When(spec::Attackers(2)));
+
+// Heal, after the racial heals: Drain Life on the bot itself, a channel under the defensive rule (KC.31); Affliction's
+// at the medium line (its drain-and-tap cycle), the other specs' at the low line
+inline constexpr auto DrainLifeRow = spec::Rows(spec::Heal("drain life", HealthTier::Medium, spec::HealScope::Self));
+inline constexpr auto DrainLifeLowRow = spec::Rows(spec::Heal("drain life", HealthTier::Low, spec::HealScope::Self));
 
 // Dispel and Interrupt: the felhunter's Devour Magic on an enemy's magic buff, its Spell Lock on a cast (known only
 // while the felhunter is out)
@@ -57,9 +65,11 @@ inline constexpr auto CurseRows =
                spec::Renewal("curse of tongues", Subject::TargetMine).Option("curse of tongues"),
                spec::Renewal("curse of weakness", Subject::Target).Option("curse of weakness"));
 
-// Option "tank": Shadow Ward, then Searing Pain for threat
-inline constexpr auto TankRows = spec::Rows(spec::Cooldown("shadow ward", spec::CooldownUse::Guard).Option("tank"),
-                                            spec::Builder("searing pain").Option("tank"));
+// Shadow Ward on a shadow spell cast at the bot (KC.25, KC.32), for every warlock
+inline constexpr auto WardRow = spec::Rows(spec::Renewal("shadow ward", Subject::Self).When(spec::CastAtMe()));
+
+// Option "tank": Searing Pain for threat
+inline constexpr auto TankRows = spec::Rows(spec::Builder("searing pain").Option("tank"));
 
 // Option "aoe": Immolation Aura on a pack around the bot (Metamorphosis only)
 inline constexpr auto ImmolationAuraRow = spec::Rows(spec::Aoe("immolation aura", spec::Centre::Self, 3).Option("aoe"));

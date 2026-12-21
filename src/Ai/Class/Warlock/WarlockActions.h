@@ -530,6 +530,15 @@ public:
     CastWarlockDeathCoilAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "death coil") {}
 };
 
+// Howl of Terror (a fear on the enemies round the caster, KC.32): useful only while the current target stands within
+// the spell's radius
+class CastHowlOfTerrorAction : public CastSpellAction
+{
+public:
+    CastHowlOfTerrorAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "howl of terror") {}
+    bool isUseful() override;
+};
+
 class CastImmolationAuraAction : public CastSpellAction
 {
 public:

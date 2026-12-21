@@ -20,11 +20,11 @@ namespace warlock
 inline constexpr auto DestructionRows = spec::Rows(
     // Survive, Dispel, Interrupt
     SurviveRows, FelhunterRows,
-    // Flight (awareness AS12b): the move tools, the racials, the hinders
-    race::RaceRows, FleeHinderRows,
+    // Flight (awareness AS12b): the move tools, the racials, Drain Life (KC.31), the hinders
+    race::RaceRows, DrainLifeLowRow, FleeHinderRows,
     // Rotation
-    TapRow, ShardRows, CcRows, GlyphTapRow, CurseRows, TankRows, ImmolationAuraRow, AoeRows, race::RaceCooldownRows,
-    spec::Renewal("immolate", Subject::TargetMine),
+    TapRow, ShardRows, CcRows, GlyphTapRow, CurseRows, WardRow, TankRows, ImmolationAuraRow, AoeRows,
+    race::RaceCooldownRows, spec::Renewal("immolate", Subject::TargetMine),
     // Conflagrate and Chaos Bolt whenever they are ready (their old nodes named no trigger; Conflagrate needs its
     // Immolate on the target, the spell's own state)
     spec::Spender("conflagrate"), spec::Spender("chaos bolt"), AgonyOnAttackerRow,

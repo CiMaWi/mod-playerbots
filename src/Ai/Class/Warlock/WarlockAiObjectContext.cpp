@@ -242,6 +242,7 @@ public:
         creators["hellfire"] = &WarlockAiObjectContextInternal::hellfire;
         creators["shadowfury"] = &WarlockAiObjectContextInternal::shadowfury;
         creators["death coil"] = &WarlockAiObjectContextInternal::death_coil;
+        creators["howl of terror"] = &WarlockAiObjectContextInternal::howl_of_terror;
         creators["life tap"] = &WarlockAiObjectContextInternal::life_tap;
         creators["incinerate"] = &WarlockAiObjectContextInternal::incinerate;
         creators["conflagrate"] = &WarlockAiObjectContextInternal::conflagrate;
@@ -318,6 +319,7 @@ private:
     static Action* hellfire(PlayerbotAI* botAI) { return new CastHellfireAction(botAI); }
     static Action* shadowfury(PlayerbotAI* botAI) { return new CastShadowfuryAction(botAI); }
     static Action* death_coil(PlayerbotAI* botAI) { return new CastWarlockDeathCoilAction(botAI); }
+    static Action* howl_of_terror(PlayerbotAI* botAI) { return new CastHowlOfTerrorAction(botAI); }
     static Action* life_tap(PlayerbotAI* botAI) { return new CastLifeTapAction(botAI); }
     static Action* unstable_affliction(PlayerbotAI* botAI) { return new CastUnstableAfflictionAction(botAI); }
     static Action* unstable_affliction_on_attacker(PlayerbotAI* botAI)
