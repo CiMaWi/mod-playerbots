@@ -1940,16 +1940,21 @@ GoalApply::StatusYield YieldOf(PlayerbotAI* botAI, Player* bot, GoalApply::BotGo
     at.aboard = bot->GetTransport() != nullptr;
     NewRpgInfo::Errands const* errands = std::get_if<NewRpgInfo::Errands>(&botAI->rpgInfo.data);
     at.targetInHand = errands && errands->arrived;
-    // Groups-2 GR16 (GR.9): a company member's own need whose wish went leads the fresh plan and is not running yet
-    if (CompanyWishes::Board::Instance().Any() && goals.plan && goals.plan->ranked.ok &&
+    // Groups-2 GR16 (GR.9): a company member's own need whose wish went leads the fresh plan and is not running yet;
+    // the board is read for a company member only (U2: a bot whose company ended keeps an inert entry)
+    Group const* group = bot->GetGroup();
+    if (group && CompanyWishes::Board::Instance().Any() && goals.plan && goals.plan->ranked.ok &&
         !goals.plan->ranked.options.empty())
-    {
-        CompanyWishes::Errand const going = CompanyWishes::Board::Instance().Going(bot->GetGUID().GetRawValue());
-        Goals::Option const& first = goals.plan->ranked.options.front();
-        GoalApply::Active const& running = goals.slot.Query();
-        at.wishGoes = going.kind && static_cast<uint8>(first.kind) == going.kind && first.reason == going.reason &&
-                      !(running.kind == first.kind && running.reason == first.reason);
-    }
+        if (std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot);
+            purpose && purpose->kind == GroupPurposeRules::Kind::Company)
+        {
+            CompanyWishes::Errand const going =
+                CompanyWishes::Board::Instance().Going(bot->GetGUID().GetRawValue(), group->GetGUID().GetCounter());
+            Goals::Option const& first = goals.plan->ranked.options.front();
+            GoalApply::Active const& running = goals.slot.Query();
+            at.wishGoes = going.kind && static_cast<uint8>(first.kind) == going.kind && first.reason == going.reason &&
+                          !(running.kind == first.kind && running.reason == first.reason);
+        }
     return GoalApply::YieldAtPlan(at);
 }
 
@@ -3054,6 +3059,7 @@ void NoteCompanyWish(Player* bot, GoalApply::BotGoals const& goals)
     if (!purpose || purpose->kind != GroupPurposeRules::Kind::Company)
         return;
     uint64 const guid = bot->GetGUID().GetRawValue();
+    uint32 const company = group->GetGUID().GetCounter();
     CompanyWishes::Board& board = CompanyWishes::Board::Instance();
     Goals::Ranked const& ranked = goals.plan->ranked;
     Goals::Option const* top = ranked.wish ? &*ranked.wish : nullptr;
@@ -3064,8 +3070,7 @@ void NoteCompanyWish(Player* bot, GoalApply::BotGoals const& goals)
     if (review.reviewed)
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Company, "stay", review.stays ? "yes" : "no",
                            review.alone > 0.0f ? review.shared / review.alone : 0.0f,
-                           {{"alone", review.alone}, {"shared", review.shared}, {"margin", review.margin}},
-                           group->GetGUID().GetCounter());
+                           {{"alone", review.alone}, {"shared", review.shared}, {"margin", review.margin}}, company);
     input.stays = review.stays;
     CompanySide const side = CompanySideOf(bot, group);
     input.voice = side.voice;
@@ -3075,7 +3080,7 @@ void NoteCompanyWish(Player* bot, GoalApply::BotGoals const& goals)
             input.free.share = true;
             input.free.shareQuest = quest;
         }
-    CompanyWishes::Errand const going = board.Going(guid);
+    CompanyWishes::Errand const going = board.Going(guid, company);
     GoalApply::Active const& running = goals.slot.Query();
     auto const isGoing = [&going](Goals::GoalKind kind, std::string const& reason)
     { return going.kind && static_cast<uint8>(kind) == going.kind && reason == going.reason; };
@@ -3085,7 +3090,7 @@ void NoteCompanyWish(Player* bot, GoalApply::BotGoals const& goals)
     CompanyWishes::Errand errand;
     if (top)
         errand = {static_cast<uint8>(top->kind), top->reason};
-    board.NotePlan(guid, CompanyRules::WishOf(input), std::move(errand), runs);
+    board.NotePlan(guid, company, CompanyRules::WishOf(input), std::move(errand), runs);
 }
 
 // Groups-2 GR16 (GR.9, plan 3.5): a company member's wish step at its planner tick (CompanyWishes::Board::Tick). Rows:
@@ -3102,9 +3107,9 @@ bool CompanyWishStep(PlayerbotAI* botAI, Player* bot, Group* group, bool& asks)
     uint64 const guid = bot->GetGUID().GetRawValue();
     CompanySide const side = CompanySideOf(bot, group);
     bool const back = side.person && bot->GetDistance(side.person) <= CompanyWishes::BACK_YARDS;
-    CompanyWishes::Ticked const step = board.Tick(guid, getMSTime(), back, CompanyConfigStorage());
-    CompanyRules::Wish const& wish = step.wish;
     uint32 const id = group->GetGUID().GetCounter();
+    CompanyWishes::Ticked const step = board.Tick(guid, id, getMSTime(), back, CompanyConfigStorage());
+    CompanyRules::Wish const& wish = step.wish;
     std::string_view const kind = CompanyRules::WishKindWord(wish.kind);
     CompanyRules::WishClass const cls = CompanyRules::ClassOf(wish.kind);
     if (step.say)
@@ -3277,8 +3282,10 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
                                                     inputs.snapshot.purposeKind == Goals::PURPOSE_KIND_COMPANY));
     }
     // Groups-2 GR16 (GR.9): a company member's own need whose wish is going passes the company gate (LeftToCompany)
-    if (inputs.snapshot.purpose && inputs.snapshot.purposeKind == Goals::PURPOSE_KIND_COMPANY)
-        if (CompanyWishes::Errand going = CompanyWishes::Board::Instance().Going(bot->GetGUID().GetRawValue());
+    if (Group const* group = bot->GetGroup();
+        group && inputs.snapshot.purpose && inputs.snapshot.purposeKind == Goals::PURPOSE_KIND_COMPANY)
+        if (CompanyWishes::Errand going =
+                CompanyWishes::Board::Instance().Going(bot->GetGUID().GetRawValue(), group->GetGUID().GetCounter());
             going.kind)
             inputs.situation.wishGoing = {static_cast<Goals::GoalKind>(going.kind), std::move(going.reason)};
     // planner-4 PW1: the job offers the stone home

@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "CompanyRules.h"
+#include "CompanyWishes.h"
 
 namespace
 {
@@ -1068,6 +1069,121 @@ Stepped NeverEnds(Wish const& wish, Tick const& tick, Clocks const& clocks)
     return out;
 }
 
+// Groups-2 U2 (the GR16 review): each member's wish on the board (src/Bot/CompanyWishes.h) over its own clock. An
+// errand said and going after the grace stays going while its plan runs it, even near the person; once its plan
+// gives it no more, its way back stays going away from the person and ends done within reach of it (GR.9: an
+// errand ends with it coming back), and nothing is said again until a plan gives a new wish; the option that went
+// passes the company gate, not a later top of the plan; a wish belongs to its company (the member's group)
+void WishBoard()
+{
+    using CompanyWishes::Board;
+    using CompanyWishes::Errand;
+    using CompanyWishes::Ticked;
+    Clocks const clocks{10, 30};
+    WishNow const repair{WishKind::Errand, 0, 2};
+    WishNow const none{};
+    WishNow const classQuest{WishKind::ClassQuest, 0, 1};
+    WishNow const share{WishKind::Share, 33, 0};
+    Errand const mend{1, "repair"};
+    Errand const elsewhere{2, "class"};
+    constexpr uint64_t MEMBER = 7;
+    constexpr uint32_t COMPANY = 5;
+    constexpr uint32_t OTHER = 6;
+    auto const same = [](Errand const& a, Errand const& b) { return a.kind == b.kind && a.reason == b.reason; };
+    auto const goes = [&](Board& board)
+    {
+        board.NotePlan(MEMBER, COMPANY, repair, mend, false);
+        Ticked const said = board.Tick(MEMBER, COMPANY, 1000, false, clocks);
+        Ticked const went = board.Tick(MEMBER, COMPANY, 11000, false, clocks);
+        return said.say && said.wish.state == WishState::Said && same(said.errand, mend) &&
+               went.before == WishState::Said && went.wish.state == WishState::Going;
+    };
+    {
+        Board board;
+        bool const empty = !board.Any();
+        Check(empty && goes(board) && board.Any() && same(board.Going(MEMBER, COMPANY), mend),
+              "wish board: an errand said with its option, going after the grace, passes the company gate");
+        board.NotePlan(MEMBER, COMPANY, repair, mend, true);
+        Ticked const near = board.Tick(MEMBER, COMPANY, 12000, true, clocks);
+        Check(near.wish.state == WishState::Going,
+              "wish board: within reach of the person while its plan still runs the errand, the wish stays going");
+        board.NotePlan(MEMBER, COMPANY, classQuest, elsewhere, false);  // the errand done: another top
+        Check(same(board.Going(MEMBER, COMPANY), mend),
+              "wish board: on its way back the errand that went passes the gate, not the plan's new top");
+        Ticked const away = board.Tick(MEMBER, COMPANY, 13000, false, clocks);
+        Ticked const back = board.Tick(MEMBER, COMPANY, 14000, true, clocks);
+        Check(away.wish.state == WishState::Going && back.before == WishState::Going &&
+                  back.wish.state == WishState::Done && !board.Going(MEMBER, COMPANY).kind,
+              "wish board: the way back stays going away from the person and ends done back within reach (GR.9)");
+        Ticked const next = board.Tick(MEMBER, COMPANY, 15000, true, clocks);
+        Check(next.say && next.wish.kind == WishKind::ClassQuest && same(next.errand, elsewhere),
+              "wish board: the plan's next wish is said after the return, with its own option");
+    }
+    {
+        Board board;
+        goes(board);
+        Errand const sell{1, "sell"};
+        board.NotePlan(MEMBER, COMPANY, repair, sell, false);  // the repair done, the same errand wish: the sale
+        Ticked const bundle = board.Tick(MEMBER, COMPANY, 12000, true, clocks);
+        Check(
+            bundle.wish.state == WishState::Going && same(board.Going(MEMBER, COMPANY), sell),
+            "wish board: a going errand wish goes on with the plan's next errand of the bundle, which passes the gate");
+    }
+    {
+        Board board;
+        goes(board);
+        board.NotePlan(MEMBER, COMPANY, none, {}, false);  // the errand done, the plan gives no wish
+        bool away = true;
+        for (uint32_t at = 12000; at < 60000; at += 1000)
+            away = away && board.Tick(MEMBER, COMPANY, at, false, clocks).wish.state == WishState::Going;
+        Ticked const back = board.Tick(MEMBER, COMPANY, 60000, true, clocks);
+        bool quiet = true;
+        for (uint32_t at = 61000; at <= 180000; at += 1000)  // beyond the hold, no new plan
+        {
+            Ticked const later = board.Tick(MEMBER, COMPANY, at, true, clocks);
+            quiet = quiet && !later.say && later.wish.state == WishState::Done;
+        }
+        Check(away && back.wish.state == WishState::Done && quiet && !board.Going(MEMBER, COMPANY).kind,
+              "wish board: an errand back with its person stays done until a plan gives a new wish (no say, no going "
+              "again)");
+    }
+    {
+        Board board;
+        board.NotePlan(MEMBER, COMPANY, repair, mend, false);
+        board.Tick(MEMBER, COMPANY, 1000, false, clocks);
+        bool const answered = board.Answer(MEMBER, Word::Hold);
+        Ticked const held = board.Tick(MEMBER, COMPANY, 2000, false, clocks);
+        Ticked const still = board.Tick(MEMBER, COMPANY, 20000, false, clocks);
+        Check(answered && held.wish.state == WishState::Held && still.wish.state == WishState::Held &&
+                  !board.Going(MEMBER, COMPANY).kind && !board.Answer(MEMBER + 1, Word::Go),
+              "wish board: wish_hold in the grace holds the errand past it; a member with no wish refuses the word");
+    }
+    {
+        Board board;
+        board.NotePlan(MEMBER, COMPANY, share, {}, false);
+        board.Tick(MEMBER, COMPANY, 1000, false, clocks);
+        board.Answer(MEMBER, Word::Go);
+        Ticked const went = board.Tick(MEMBER, COMPANY, 2000, false, clocks);
+        bool const passes = board.Going(MEMBER, COMPANY).kind != 0;
+        board.Acted(MEMBER);
+        Ticked const done = board.Tick(MEMBER, COMPANY, 3000, false, clocks);
+        Check(went.wish.state == WishState::Going && !passes && done.wish.state == WishState::Done,
+              "wish board: a group's choice goes on wish_go, passes no gate and ends done at its act");
+    }
+    {
+        Board board;
+        goes(board);
+        Check(!board.Going(MEMBER, OTHER).kind && !board.Going(MEMBER, 0).kind,
+              "wish board: outside its company (another group or none) a member's going errand passes no gate");
+        board.NotePlan(MEMBER, OTHER, none, {}, false);
+        Ticked const fresh = board.Tick(MEMBER, OTHER, 12000, true, clocks);
+        Check(fresh.before == WishState::None && fresh.wish.state == WishState::None && !fresh.say,
+              "wish board: in a new company the member starts without the old company's wish");
+        board.Forget(MEMBER);
+        Check(!board.Any(), "wish board: a forgotten member leaves no entry");
+    }
+}
+
 void WishSearch()
 {
     constexpr uint64_t SEED = 0xC0FFEE1520261222ull;
@@ -1110,6 +1226,7 @@ int main()
     CompanySetRules();
     WishTable();
     WishSearch();
+    WishBoard();
     std::cout << "company-rules: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }
