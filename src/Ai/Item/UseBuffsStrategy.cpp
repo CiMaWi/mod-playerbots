@@ -98,10 +98,13 @@ constexpr std::array<std::uint8_t, 2> COAT_SLOTS = {EQUIPMENT_SLOT_MAINHAND, EQU
 void AddItem(Player* bot, Item* item, ItemUseIndex const& index, Holdings& held)
 {
     ItemTemplate const* proto = item ? item->GetTemplate() : nullptr;
-    if (!proto || proto->Class != ITEM_CLASS_CONSUMABLE)
+    if (!proto)
         return;
+    // WI22b: scopes (class 7) and arcanums (class 12) are enchanting items too; the rest is consumables only
     if (EnchantPieces::ScrollSpellOf(proto))
         held.scrolls.push_back(item);
+    if (proto->Class != ITEM_CLASS_CONSUMABLE)
+        return;
 
     for (ItemUse::Record const& record : index.OfItem(proto->ItemId))
     {
@@ -307,8 +310,9 @@ bool UseNext(Player* bot, ItemUse::BuffState& state, std::uint32_t nowMs)
         Item* item = bot->GetItemByGuid(ObjectGuid(next.itemGuid));
         if (!item)
             item = bot->GetItemByEntry(next.entry);
-        Item* weapon = next.slot ? bot->GetItemByPos(INVENTORY_SLOT_BAG_0, next.slot) : nullptr;
-        if (!item || (next.slot && !weapon) || getMSTimeDiff(state.queuedMs, nowMs) > ItemUse::BUFF_QUEUE_MS)
+        bool const onPiece = next.slot != ItemUse::BUFF_SELF;
+        Item* weapon = onPiece ? bot->GetItemByPos(INVENTORY_SLOT_BAG_0, next.slot) : nullptr;
+        if (!item || (onPiece && !weapon) || getMSTimeDiff(state.queuedMs, nowMs) > ItemUse::BUFF_QUEUE_MS)
         {
             state.queue.erase(state.queue.begin());
             continue;
@@ -448,7 +452,7 @@ bool UseBuffItemsAction::Execute(Event /*event*/)
         if (!pick.use)
             continue;
         // a buff food is eaten sitting: any later use would stand the bot up, so it comes last
-        ItemUse::BuffUse const use{entry.item.guid, entry.item.entry, 0};
+        ItemUse::BuffUse const use{entry.item.guid, entry.item.entry, ItemUse::BUFF_SELF};
         if (pick.slot == ItemUse::Exclude::WellFed)
             food = use;
         else

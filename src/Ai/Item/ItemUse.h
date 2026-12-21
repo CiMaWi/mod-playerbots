@@ -59,12 +59,15 @@ Request Worn(Player* bot, std::uint8_t slot, Caller caller);
 // The console's "auto" (playerbots item ahead): what is ahead comes from the live signals again
 constexpr std::uint8_t AHEAD_AUTO = 0xFF;
 
+// WI22b: the slot of a buff use that names the bot itself (a piece's slot is 0, the head, up)
+constexpr std::uint8_t BUFF_SELF = 0xFF;
+
 // WI8a: one buff the strategy picked and has not used yet
 struct BuffUse
 {
     std::uint64_t itemGuid{0};
     std::uint32_t entry{0};
-    std::uint8_t slot{0};  // WI8b: 0, the bot itself; else the equipment slot of the weapon a coating goes on
+    std::uint8_t slot{BUFF_SELF};  // BUFF_SELF: the bot itself; else the equipment slot of the piece (head = 0)
 };
 
 // WI8a: the buff strategy's state (UseBuffsStrategy.cpp; the bot's map thread only)

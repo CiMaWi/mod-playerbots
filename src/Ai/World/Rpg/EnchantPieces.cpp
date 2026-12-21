@@ -44,22 +44,29 @@ EnchantRules::Enchant EnchantPieces::EnchantOf(SpellInfo const* info, uint32 enc
 
 uint32 EnchantPieces::ScrollSpellOf(ItemTemplate const* proto)
 {
-    if (!proto || proto->Class != ITEM_CLASS_CONSUMABLE || proto->SubClass != ITEM_SUBCLASS_ITEM_ENHANCEMENT)
+    if (!proto)
         return 0;
     uint32 const spell = static_cast<uint32>(std::max(proto->Spells[0].SpellId, 0));
-    return spell && PermanentEnchantOf(spell) ? spell : 0;
+    if (!spell || !PermanentEnchantOf(spell))
+        return 0;
+    // WI22b: any item class (scrolls, scopes, arcanums, inscriptions); not the mount items, whose target is no worn
+    // weapon or armor piece
+    SpellInfo const* info = sSpellMgr->GetSpellInfo(spell);
+    if (!info || (info->EquippedItemClass != ITEM_CLASS_WEAPON && info->EquippedItemClass != ITEM_CLASS_ARMOR))
+        return 0;
+    return spell;
 }
 
 bool EnchantPieces::IsScroll(uint32 entry) { return ScrollSpellOf(sObjectMgr->GetItemTemplate(entry)) != 0; }
 
 EnchantPieces::Worn EnchantPieces::Read(Player* bot, SpellInfo const* info, uint32 enchantId,
-                                        StatsWeightCalculator* calculator, bool head)
+                                        StatsWeightCalculator* calculator)
 {
     Worn worn;
     if (!bot || !info || !enchantId)
         return worn;
     std::unique_ptr<StatsWeightCalculator> compare;  // the cast's: made at the first compared piece
-    for (uint8 slot = head ? EQUIPMENT_SLOT_START : EQUIPMENT_SLOT_START + 1; slot < EQUIPMENT_SLOT_END; ++slot)
+    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
     {
         Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
         if (!item || !item->IsFitToSpellRequirements(info))
@@ -115,14 +122,14 @@ EnchantPieces::ScrollReader::ScrollReader(PlayerbotAI* botAI)
 
 EnchantPieces::ScrollReader::~ScrollReader() = default;
 
-EnchantPieces::ScrollReader::Target EnchantPieces::ScrollReader::TargetOf(uint32 spell, bool head) const
+EnchantPieces::ScrollReader::Target EnchantPieces::ScrollReader::TargetOf(uint32 spell) const
 {
     Target target;
     uint32 const enchantId = PermanentEnchantOf(spell);
     SpellInfo const* info = enchantId ? sSpellMgr->GetSpellInfo(spell) : nullptr;
     if (!info)
         return target;
-    Worn const worn = Read(bot, info, enchantId, calculator.get(), head);
+    Worn const worn = Read(bot, info, enchantId, calculator.get());
     ScrollWorth::Target const best = ScrollWorth::Best(worn.pieces, EnchantOf(info, enchantId), worthBot);
     if (best.piece == ScrollWorth::NO_PIECE)
         return target;
@@ -195,8 +202,7 @@ std::vector<EnchantPieces::ScrollUse> EnchantPieces::ScrollUsesOf(PlayerbotAI* b
             continue;
         ScrollUse use;
         use.scroll = scroll;
-        // slot 0 of a buff use is the bot itself: no head piece (no scroll of the classic game enchants a head)
-        ScrollReader::Target const target = reader.TargetOf(ScrollSpellOf(scroll->GetTemplate()), false);
+        ScrollReader::Target const target = reader.TargetOf(ScrollSpellOf(scroll->GetTemplate()));
         use.slot = target.slot;
         use.worth = target.worth;
         AuctionIndex::ItemEntry const* market = index ? index->Find(entry) : nullptr;

@@ -38,8 +38,8 @@ uint32 PermanentEnchantOf(uint32 spell);
 // The enchant rule's view of the spell: its enchant and the core's tier rule (BaseLevel, ALLOW_LOW_LEVEL_BUFF)
 EnchantRules::Enchant EnchantOf(SpellInfo const* info, uint32 enchantId);
 
-// A scroll's enchant spell: a consumable item enhancement whose first spell puts on a permanent enchant; 0 for any
-// other item
+// An enchanting item's spell: any item whose first spell puts a permanent enchant on a worn weapon or armor piece
+// (scrolls, kits, scopes, arcanums, inscriptions; WI22b); 0 for any other item (the mount items among them)
 uint32 ScrollSpellOf(ItemTemplate const* proto);
 bool IsScroll(uint32 entry);
 
@@ -52,8 +52,8 @@ struct Worn
 
 // With a calculator every piece's new enchant is scored (a scroll's worth needs it); without one only where a
 // different present enchant is compared (the cast's choice, EnchantRules::PieceFor), on a calculator made at the
-// first such piece. The head is left out where `head` is false: a buff use's slot 0 names the bot itself
-Worn Read(Player* bot, SpellInfo const* info, uint32 enchantId, StatsWeightCalculator* calculator, bool head = true);
+// first such piece
+Worn Read(Player* bot, SpellInfo const* info, uint32 enchantId, StatsWeightCalculator* calculator);
 
 // One bot's scroll reads: gear's inputs (the worn score, the band's earning rate, the hours per level) and its copper
 // weight, read once for all of its scrolls
@@ -70,7 +70,7 @@ public:
         uint8 slot = 0;
         uint32 worth = 0;
     };
-    Target TargetOf(uint32 spell, bool head = true) const;
+    Target TargetOf(uint32 spell) const;
     AuctionRules::CopperWeight Weight() const { return weight; }
 
 private:
