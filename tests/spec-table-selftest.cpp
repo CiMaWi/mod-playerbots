@@ -11,7 +11,7 @@
 // merge and end-of-tick rules of fresh pushes; two rows on one interval trigger; the static checks; executed
 // relevances back to rows; the startup row checks on fake resolvers; CFK2's additions (INTERFACE §15.11): the Form
 // band and wait with the queue's count of actions pushed again, the Opener rule, a row whose action is no spell, and
-// the role nodes another role or an option adds; CF9f's Builder and Recover rules (I-C2, I-C3) and, over the 33 real
+// the role nodes another role or an option adds; CF9f's Builder and Recover rules (I-C2, I-C3) and, over the 34 real
 // class tables (compiled with tests/stubs/table's Strategy.h), every Builder of a resource has a Spender of it;
 // CF14d3's yield gate of the Heal rows (CF.153); KC5a-8's relieve use of Control (KC.23, src/Ai/Base/Table/
 // RelieveRowRules.h) with its mutant.
@@ -60,6 +60,7 @@
 #include "RetributionTable.h"
 #include "RogueAssassinationTable.h"
 #include "RogueCombatTable.h"
+#include "RogueSubtletyTable.h"
 #include "ShadowTable.h"
 #include "SpecTable.h"
 #include "SurvivalTable.h"
@@ -1151,10 +1152,13 @@ std::map<std::string, Built> const BUILDS = {{"blood strike", Built::RunicPower}
                                              {"obliterate", Built::RunicPower},
                                              {"plague strike", Built::RunicPower},
                                              {"scourge strike", Built::RunicPower},
+                                             {"ambush", Built::Combo},
                                              {"backstab", Built::Combo},
                                              {"claw", Built::Combo},
+                                             {"hemorrhage", Built::Combo},
                                              {"mangle (cat)", Built::Combo},
                                              {"mutilate", Built::Combo},
+                                             {"premeditation", Built::Combo},
                                              {"shred", Built::Combo},
                                              {"sinister strike", Built::Combo},
                                              {"searing pain", Built::Nothing}};
@@ -1172,20 +1176,21 @@ std::map<std::string, Built> const SPENDS = {{"corpse explosion", Built::RunicPo
 
 std::vector<spec::TableView> RealTables()
 {
-    return {deathknight::BloodTable.View(),  deathknight::FrostTable.View(),   deathknight::UnholyTable.View(),
-            druid::BalanceTable.View(),      druid::BearTable.View(),          druid::CatTable.View(),
-            druid::RestoTable.View(),        hunter::BeastMasteryTable.View(), hunter::MarksmanshipTable.View(),
-            hunter::SurvivalTable.View(),    mage::ArcaneTable.View(),         mage::FireTable.View(),
-            mage::FrostTable.View(),         mage::FrostfireTable.View(),      paladin::HolyTable.View(),
-            paladin::OffhealTable.View(),    paladin::ProtectionTable.View(),  paladin::RetributionTable.View(),
-            priest::DiscTable.View(),        priest::HolyDpsTable.View(),      priest::HolyHealTable.View(),
-            priest::ShadowTable.View(),      rogue::AssassinationTable.View(), rogue::CombatTable.View(),
-            shaman::ElementalTable.View(),   shaman::EnhancementTable.View(),  shaman::RestoTable.View(),
-            warlock::AfflictionTable.View(), warlock::DemonologyTable.View(),  warlock::DestructionTable.View(),
-            warrior::ArmsTable.View(),       warrior::FuryTable.View(),        warrior::ProtectionTable.View()};
+    return {deathknight::BloodTable.View(),   deathknight::FrostTable.View(),   deathknight::UnholyTable.View(),
+            druid::BalanceTable.View(),       druid::BearTable.View(),          druid::CatTable.View(),
+            druid::RestoTable.View(),         hunter::BeastMasteryTable.View(), hunter::MarksmanshipTable.View(),
+            hunter::SurvivalTable.View(),     mage::ArcaneTable.View(),         mage::FireTable.View(),
+            mage::FrostTable.View(),          mage::FrostfireTable.View(),      paladin::HolyTable.View(),
+            paladin::OffhealTable.View(),     paladin::ProtectionTable.View(),  paladin::RetributionTable.View(),
+            priest::DiscTable.View(),         priest::HolyDpsTable.View(),      priest::HolyHealTable.View(),
+            priest::ShadowTable.View(),       rogue::AssassinationTable.View(), rogue::CombatTable.View(),
+            rogue::SubtletyTable.View(),      shaman::ElementalTable.View(),    shaman::EnhancementTable.View(),
+            shaman::RestoTable.View(),        warlock::AfflictionTable.View(),  warlock::DemonologyTable.View(),
+            warlock::DestructionTable.View(), warrior::ArmsTable.View(),        warrior::FuryTable.View(),
+            warrior::ProtectionTable.View()};
 }
 
-// CF9f's harness over the 33 class tables: every Builder is known, every table with a Builder of a resource has a
+// CF9f's harness over the 34 class tables: every Builder is known, every table with a Builder of a resource has a
 // Spender of it; I-C3's input: every Recover row has a mana tier or names its resource, but the class-combat Instead
 // rows (soul shards, the last Life Tap)
 void TestRealTables()
@@ -1235,7 +1240,7 @@ void TestRealTables()
             if (!spent.count(resource))
                 unspent.push_back(std::string(table.name));
     }
-    Check(tables.size() == 33 && builders > 0, "the harness reads the 33 class tables and their Builder rows");
+    Check(tables.size() == 34 && builders > 0, "the harness reads the 34 class tables and their Builder rows");
     Check(unknown.empty(), "every Builder row of the class tables is a known builder" +
                                (unknown.empty() ? std::string() : " (unknown: " + unknown.front() + ")"));
     Check(unspent.empty(), "every table with a Builder of a resource has a Spender of it" +
@@ -1488,7 +1493,7 @@ void TestFreeRows()
           "the class tools: berserker rage in the three warrior tables, heroic fury in fury, blink in the four mage "
           "tables, hand of freedom in the four paladin tables, lichborne in the three death knight tables");
 }
-// CF17e (CF.216, CF.218, CF.221): over the 33 class tables, no Cooldown row of use Damage carries Instead (the rule
+// CF17e (CF.216, CF.218, CF.221): over the 34 class tables, no Cooldown row of use Damage carries Instead (the rule
 // owns every one; the rows of other uses may), and every table holds the racial damage rows once, in the Rotation band;
 // the death knight tables add the runic power Arcane Torrent, no other table has a row of it
 void TestCooldownRows()
@@ -1653,7 +1658,8 @@ void TestRelieveUse()
               has(hunter::SurvivalTable.View(), "concussive shot"),
           "relieve: the hunter tables' concussive shot");
     Check(has(rogue::AssassinationTable.View(), "kidney shot on snare target") &&
-              has(rogue::CombatTable.View(), "kidney shot on snare target"),
+              has(rogue::CombatTable.View(), "kidney shot on snare target") &&
+              has(rogue::SubtletyTable.View(), "kidney shot on snare target"),
           "relieve: the rogue tables' kidney shot");
 
     RelieveRowRules::mutant = RelieveRowRules::Mutant::RelieveAsCc;
@@ -1661,6 +1667,69 @@ void TestRelieveUse()
     RelieveRowRules::mutant = RelieveRowRules::Mutant::None;
     Check(caught, "mutant RelieveAsCc (hamstring waits for a crowd-control pick) is caught");
     Check(RuleOf(hamstring) == ControlRule::RelieveTarget, "with the mutant off the relieve use holds again");
+}
+
+// KC16e-2 (KC.206, KC.207): the Subtlety table. The dance's stealth abilities are Rotation rows stated on its aura,
+// above the dance at 80 energy and the builders; Shadowstep closes before Sprint; Hemorrhage builds, Sinister Strike
+// only while Hemorrhage is unknown. Mutants (the dance rows without the Has term, Sprint above Shadowstep) are caught
+void TestRogueSubtlety()
+{
+    spec::TableView const table = rogue::SubtletyTable.View();
+    // a row of the action and kind on its kind's rule (an Instead row, as the flag carrier's Sprint, is another row)
+    auto const index = [](spec::TableView const& view, std::string_view action, spec::Kind kind)
+    {
+        for (size_t i = 0; i < view.count; ++i)
+            if (view.rows[i].action == action && view.rows[i].kind == kind && view.rows[i].instead.empty())
+                return static_cast<int>(i);
+        return -1;
+    };
+    auto const hasTerm = [](spec::Row const& row, spec::Atom atom, std::string_view name, uint32_t number)
+    {
+        for (uint8_t i = 0; i < row.whenCount; ++i)
+            if (row.when[i].atom == atom && row.when[i].name == name && (number == 0 || row.when[i].number == number))
+                return true;
+        return false;
+    };
+    auto const danceRowsHold = [&](spec::TableView const& view)
+    {
+        int const premeditation = index(view, "premeditation", spec::Kind::Builder);
+        int const ambush = index(view, "ambush", spec::Kind::Builder);
+        int const dance = index(view, "shadow dance", spec::Kind::Cooldown);
+        int const hemorrhage = index(view, "hemorrhage", spec::Kind::Builder);
+        return premeditation >= 0 && ambush > premeditation && dance > ambush && hemorrhage > dance &&
+               hasTerm(view.rows[premeditation], spec::Atom::Has, "shadow dance", 0) &&
+               hasTerm(view.rows[ambush], spec::Atom::Has, "shadow dance", 0) &&
+               hasTerm(view.rows[dance], spec::Atom::PowerAtLeast, {}, 80);
+    };
+    auto const stepBeforeSprint = [&](spec::TableView const& view)
+    {
+        int const step = index(view, "shadowstep", spec::Kind::MoveTool);
+        int const sprint = index(view, "sprint", spec::Kind::MoveTool);
+        return step >= 0 && sprint > step && view.rows[step].purpose == spec::Purpose::Close;
+    };
+    Check(std::string_view(table.name) == "subtlety" && table.role == spec::Role::Melee, "subtlety: name and role");
+    Check(danceRowsHold(table), "subtlety: Premeditation and Ambush under the dance's aura, then the dance at 80");
+    Check(stepBeforeSprint(table), "subtlety: Shadowstep is the Close tool above Sprint");
+    int const sinister = index(table, "sinister strike", spec::Kind::Builder);
+    Check(sinister > index(table, "hemorrhage", spec::Kind::Builder) && table.rows[sinister].needCount == 1 &&
+              table.rows[sinister].needs[0].need == spec::Need::NotKnows &&
+              table.rows[sinister].needs[0].spell == "hemorrhage",
+          "subtlety: Sinister Strike below Hemorrhage, only while Hemorrhage is unknown");
+    Check(index(table, "preparation", spec::Kind::Cooldown) >= 0 &&
+              table.rows[index(table, "preparation", spec::Kind::Cooldown)].use == spec::CooldownUse::Reset,
+          "subtlety: Preparation is a Reset cooldown");
+
+    static constexpr auto noHas =
+        spec::Rows(spec::Builder("premeditation"), spec::Builder("ambush"),
+                   spec::Cooldown("shadow dance", spec::CooldownUse::Damage).When(spec::PowerAtLeast(80)),
+                   spec::Builder("hemorrhage"));
+    Check(!danceRowsHold(spec::TableView{"mutant", spec::Role::Melee, 0, noHas.rows.data(), noHas.rows.size()}),
+          "mutant: dance rows without the aura term are caught");
+    static constexpr auto sprintFirst =
+        spec::Rows(rogue::SprintRow, spec::MoveTool("shadowstep", spec::Purpose::Close));
+    Check(!stepBeforeSprint(
+              spec::TableView{"mutant", spec::Role::Melee, 0, sprintFirst.rows.data(), sprintFirst.rows.size()}),
+          "mutant: Sprint above Shadowstep is caught");
 }
 
 int main()
@@ -1693,6 +1762,7 @@ int main()
     TestShedRedirectRows();
     TestThreatHold();
     TestRelieveUse();
+    TestRogueSubtlety();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

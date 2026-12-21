@@ -16,6 +16,7 @@
 #include "RogueComboActions.h"
 #include "RogueFinishingActions.h"
 #include "RogueOpeningActions.h"
+#include "RogueSubtletyTable.h"
 #include "RogueTriggers.h"
 #include "SpecTableStrategy.h"
 #include "Strategy.h"
@@ -45,6 +46,7 @@ public:
     {
         creators["combat"] = &RogueCombatStrategyFactoryInternal::combat;
         creators["assassin"] = &RogueCombatStrategyFactoryInternal::assassin;
+        creators["subtlety"] = &RogueCombatStrategyFactoryInternal::subtlety;
     }
 
 private:
@@ -53,6 +55,7 @@ private:
     {
         return new SpecTableStrategy(botAI, rogue::AssassinationTable.View());
     }
+    static Strategy* subtlety(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, rogue::SubtletyTable.View()); }
 };
 
 class RogueTriggerFactoryInternal : public NamedObjectContext<Trigger>
