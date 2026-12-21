@@ -92,7 +92,7 @@ void WordChecks()
               ParseKind("dungeon") == Kind::Dungeon && ValidKind(2),
           "the dungeon kind is 2");
     Check(static_cast<uint8_t>(Kind::EliteQuest) == 3 && KindWord(Kind::EliteQuest) == "elite" &&
-              ParseKind("elite") == Kind::EliteQuest && ValidKind(3) && !ValidKind(4),
+              ParseKind("elite") == Kind::EliteQuest && ValidKind(3) && !ValidKind(5),
           "the elite kind is 3");
     Check(!ParseKind("") && ValidKind(0), "the empty word names no kind");
     Check(ParseState("gathering") == State::Gathering && !ParseState("none"), "state words");

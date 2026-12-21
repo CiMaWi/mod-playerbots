@@ -627,6 +627,13 @@
             "success": "group-purpose: \\d+ passed, 0 failed"
         },
         {
+            "file": "company-rules-selftest.cpp",
+            "includes": [
+                "src/Bot"
+            ],
+            "success": "company-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "group-claims-selftest.cpp",
             "includes": [
                 "src/Bot/Engine",
