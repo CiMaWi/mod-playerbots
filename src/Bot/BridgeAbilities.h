@@ -21,6 +21,8 @@
 #include "BridgeIntentEffect.h"
 #include "BridgeTexts.h"
 
+class PlayerbotAI;
+
 // The abilities a conversation partner can ask a bot for, one row each: the acts Execute runs and the topics
 // ReadBotStateTopic reads. A new verb is one Intent value and one row (with its check and effect) in
 // BridgeAbilities.cpp; a new topic is one BotStateTopic value, one row below and its reader in BridgeBotState.cpp.
@@ -193,6 +195,13 @@ RefusalText const& RefusalWords(Refusal reason);
 // Groups-2 GR18: join_group's rule for a person into the bot's group of bots (CompanyRules::PersonJoins), its
 // refusing term's word; None when the bot has no group or the group takes the person. World thread
 Refusal PersonJoinWord(Player* bot, Player* person);
+// Groups-2 GR20: group_aim's rule (CompanyRules::AimAsked) for the person and a quest of the bot's log (0: questing),
+// its refusing term's word; None when the person may set that aim. World thread
+Refusal PersonAimWord(Player* bot, Player* person, uint32_t questId);
+// Groups-2 GR20: follow's effect for a person of the bot's group, after the row's group checks: a random bot in a
+// company keeps the person in follow reach, in another group a bridge goal to the person, never a master; an alt
+// takes the person as master. World thread
+Result PersonFollow(PlayerbotAI* ai, Player* person, Refusal& why);
 
 bool Takes(AbilityRow const& row, OrderField field);
 // The row's parameter carried in the field; null for none.

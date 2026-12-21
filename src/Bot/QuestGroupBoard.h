@@ -155,7 +155,7 @@ public:
     Review CompanyReview(uint64 member);
     // Groups-2 GR20 (follow in a company): the company plan of `group` pins its members within `yards` of the person
     // instead of PersonReachYards (GroupRoute::Pin), until the group's board entry goes; a new plan is asked. World
-    // thread (the bridge's follow); false when the group has no board entry yet
+    // thread (the bridge's follow); a group with no board entry yet gets one (its first plan keeps the reach)
     bool FollowReach(uint32 group, float yards);
     // Groups-2 GR18 (plan 3.6): a member's figures on its group's published plan (shared and alone, the join rule's
     // Member), for a person's ask into the group (CompanyRules::PersonJoins); false, `out` untouched: no plan holds

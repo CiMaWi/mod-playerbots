@@ -176,41 +176,9 @@ Result RunCommand(Action& action, char const* command, std::string const& param,
     return action.Execute(Event(command, param, partner)) ? Result::Applied : Result::Failed;
 }
 
-// The "follow" command (FollowChatShortcutAction). Execute admitted only a partner of the bot's group outside
-// battlegrounds, so a masterless bot here is grouped. A random bot takes no master (groups-2 GR.6,
-// CompanyRules::TakesMaster; GR20): in a company its plan keeps it beside the person, the board's pin within
-// CompanyRules::FOLLOW_REACH_YARDS (QuestGroupBoard::FollowReach: the keeping-up of plan 3.3 with a shorter reach);
-// in any other group the bridge's goal brings it to the partner's spot (BridgeOrder::GoTo, gated by not_planner and
-// goal_held). A masterless account alt or self bot takes the partner as master, as PlayerbotAI::FindNewMaster picks a
-// player of its group. A bot with a master keeps it and follows that master, so Applied means "follows the partner"
-// only while the user is the only player (DS.12). An ungrouped bot never reaches this.
-Result FollowOnce(ActFacts const& act, Refusal& why)
-{
-    PlayerbotAI* ai = act.Ai;
-    Player* partner = act.Partner;
-    if (!ai->GetMaster() && !CompanyRules::TakesMaster(GroupPurposeMgr::WhoIs(act.Bot)))
-    {
-        uint32 const groupId = act.BotGroup ? act.BotGroup->GetGUID().GetCounter() : 0;
-        GroupPurposeRules::Purpose const* company = groupId ? GroupPurposeMgr::Instance().ByGroup(groupId) : nullptr;
-        if (company && company->kind == GroupPurposeRules::Kind::Company)
-            return QuestGroupBoard::Instance().FollowReach(groupId, CompanyRules::FOLLOW_REACH_YARDS) ? Result::Applied
-                                                                                                      : Result::Failed;
-
-        std::string const spot =
-            Acore::StringFormat("{:.1f},{:.1f},{:.1f},{}", partner->GetPositionX(), partner->GetPositionY(),
-                                partner->GetPositionZ(), partner->GetMapId());
-        return GoalAnswer(Planner::BridgeGoal(ai, act.Bot, BridgeOrder::GoTo, spot, 0), why);
-    }
-
-    if (!ai->GetMaster())
-    {
-        ai->SetMaster(partner);
-        ai->ResetStrategies();
-    }
-
-    FollowChatShortcutAction follow(ai);
-    return RunCommand(follow, "follow", "", partner);
-}
+// The "follow" command after the row's group checks: PersonFollow below (the test player's follow stand-in calls it
+// too). Execute admitted only a partner of the bot's group outside battlegrounds, so the bot is grouped.
+Result FollowOnce(ActFacts const& act, Refusal& why) { return PersonFollow(act.Ai, act.Partner, why); }
 
 // The "stay" command (StayChatShortcutAction); a masterless bot stays for its requester.
 Result StayOnce(PlayerbotAI* ai, Player* partner)
@@ -772,34 +740,8 @@ Refusal SeatCheck(ActFacts const& act)
     return theirs && theirs != act.BotGroup ? Refusal::CannotNow : Refusal::None;
 }
 
-// group_aim (groups-2 GR20): the person names what its company is for (CompanyRules::AimAsked): a company in the
-// bot's group, owned by the person, and questing or an elite quest of the bot's log (one that asks a group: elite, or
-// suggested for more than one player)
-Refusal AimCheck(ActFacts const& act)
-{
-    if (act.QuestId && act.Bot->FindQuestSlot(act.QuestId) >= act.Bot->GetQuestLogSize())
-        return Refusal::UnknownName;
-
-    uint32 const groupId = act.BotGroup ? act.BotGroup->GetGUID().GetCounter() : 0;
-    GroupPurposeRules::Purpose const* company = groupId ? GroupPurposeMgr::Instance().ByGroup(groupId) : nullptr;
-    CompanyRules::AimAsk ask;
-    ask.company = company && company->kind == GroupPurposeRules::Kind::Company;
-    ask.owner = company && company->asker == act.Partner->GetGUID().GetCounter();
-    ask.quest = act.QuestId;
-    Quest const* quest = act.QuestId ? sObjectMgr->GetQuestTemplate(act.QuestId) : nullptr;
-    ask.groupQuest = quest && (quest->GetType() == QUEST_TYPE_ELITE || quest->GetSuggestedPlayers() > 1);
-    switch (CompanyRules::AimAsked(ask))
-    {
-        case CompanyRules::AimReply::NotCompany:
-            return Refusal::NoCompany;
-        case CompanyRules::AimReply::NotOwner:
-            return Refusal::NotWithYou;
-        case CompanyRules::AimReply::NotGroup:
-            return Refusal::CannotNow;
-        default:
-            return Refusal::None;
-    }
-}
+// group_aim (groups-2 GR20): PersonAimWord below (the test player's aim stand-in calls it too)
+Refusal AimCheck(ActFacts const& act) { return PersonAimWord(act.Bot, act.Partner, act.QuestId); }
 
 // The company's aim (GroupPurposeMgr::SetAim), at once
 Result AimOnce(ActFacts const& act, Refusal&)
@@ -1381,6 +1323,71 @@ Refusal PersonJoinWord(Player* bot, Player* person)
 {
     Group* own = bot->GetGroup();
     return own && !own->IsMember(person->GetGUID()) ? PersonJoinRefusal(bot, person, own) : Refusal::None;
+}
+
+// group_aim (groups-2 GR20): the person names what its company is for (CompanyRules::AimAsked): a company in the
+// bot's group, owned by the person, and questing or an elite quest of the bot's log (one that asks a group: elite, or
+// suggested for more than one player)
+Refusal PersonAimWord(Player* bot, Player* person, uint32 questId)
+{
+    if (questId && bot->FindQuestSlot(questId) >= bot->GetQuestLogSize())
+        return Refusal::UnknownName;
+
+    Group* group = bot->GetGroup();
+    uint32 const groupId = group ? group->GetGUID().GetCounter() : 0;
+    GroupPurposeRules::Purpose const* company = groupId ? GroupPurposeMgr::Instance().ByGroup(groupId) : nullptr;
+    CompanyRules::AimAsk ask;
+    ask.company = company && company->kind == GroupPurposeRules::Kind::Company;
+    ask.owner = company && company->asker == person->GetGUID().GetCounter();
+    ask.quest = questId;
+    Quest const* quest = questId ? sObjectMgr->GetQuestTemplate(questId) : nullptr;
+    ask.groupQuest = quest && (quest->GetType() == QUEST_TYPE_ELITE || quest->GetSuggestedPlayers() > 1);
+    switch (CompanyRules::AimAsked(ask))
+    {
+        case CompanyRules::AimReply::NotCompany:
+            return Refusal::NoCompany;
+        case CompanyRules::AimReply::NotOwner:
+            return Refusal::NotWithYou;
+        case CompanyRules::AimReply::NotGroup:
+            return Refusal::CannotNow;
+        default:
+            return Refusal::None;
+    }
+}
+
+// The "follow" command (FollowChatShortcutAction) for a person of the bot's group. A random bot takes no master
+// (groups-2 GR.6, CompanyRules::TakesMaster; GR20): in a company its plan keeps it beside the person, the board's pin
+// within CompanyRules::FOLLOW_REACH_YARDS (QuestGroupBoard::FollowReach: the keeping-up of plan 3.3 with a shorter
+// reach); in any other group the bridge's goal brings it to the partner's spot (BridgeOrder::GoTo, gated by
+// not_planner and goal_held). A masterless account alt or self bot takes the partner as master, as
+// PlayerbotAI::FindNewMaster picks a player of its group. A bot with a master keeps it and follows that master, so
+// Applied means "follows the partner" only while the user is the only player (DS.12).
+Result PersonFollow(PlayerbotAI* ai, Player* partner, Refusal& why)
+{
+    Player* bot = ai->GetBot();
+    if (!ai->GetMaster() && !CompanyRules::TakesMaster(GroupPurposeMgr::WhoIs(bot)))
+    {
+        Group* group = bot->GetGroup();
+        uint32 const groupId = group ? group->GetGUID().GetCounter() : 0;
+        GroupPurposeRules::Purpose const* company = groupId ? GroupPurposeMgr::Instance().ByGroup(groupId) : nullptr;
+        if (company && company->kind == GroupPurposeRules::Kind::Company)
+            return QuestGroupBoard::Instance().FollowReach(groupId, CompanyRules::FOLLOW_REACH_YARDS) ? Result::Applied
+                                                                                                      : Result::Failed;
+
+        std::string const spot =
+            Acore::StringFormat("{:.1f},{:.1f},{:.1f},{}", partner->GetPositionX(), partner->GetPositionY(),
+                                partner->GetPositionZ(), partner->GetMapId());
+        return GoalAnswer(Planner::BridgeGoal(ai, bot, BridgeOrder::GoTo, spot, 0), why);
+    }
+
+    if (!ai->GetMaster())
+    {
+        ai->SetMaster(partner);
+        ai->ResetStrategies();
+    }
+
+    FollowChatShortcutAction follow(ai);
+    return RunCommand(follow, "follow", "", partner);
 }
 
 Result Execute(PostMapJoin const& phase, Order const& order, std::function<bool()> const& authorize, Refusal* why)

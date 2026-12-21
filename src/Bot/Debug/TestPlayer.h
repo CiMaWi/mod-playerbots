@@ -84,6 +84,12 @@ public:
     // bridge): the test player's yes to the seat the bot's request offered it (AssemblyMgr::TakeSeat); the answer
     // (seated, full, over, no_offer) is the verb's result
     static bool HandleTakeCommand(ChatHandler* handler, char const* args);
+    // Groups-2 GR20, stand-ins of two bridge rows for cases with the bridge off: `aim [as=<test player>] <bot>
+    // questing|<quest id>` is group_aim (PlayerbotBridge::PersonAimWord, then GroupPurposeMgr::SetAim), `follow
+    // [as=<test player>] <bot>` is follow (PlayerbotBridge::PersonFollow); each answers applied, failed or refused
+    // <word>
+    static bool HandleAimCommand(ChatHandler* handler, char const* args);
+    static bool HandleFollowCommand(ChatHandler* handler, char const* args);
     static bool HandleWalkCommand(ChatHandler* handler, char const* args);
     static bool HandleQuestCommand(ChatHandler* handler, char const* args);
     static bool HandleAcceptCommand(ChatHandler* handler, char const* args);
@@ -119,6 +125,8 @@ private:
         bool Wish(ChatHandler* handler, std::string const& botName, std::string const& word);
         bool Join(ChatHandler* handler, std::string const& botName);
         bool Take(ChatHandler* handler, std::string const& botName);
+        bool Aim(ChatHandler* handler, std::string const& botName, uint32 questId);
+        bool Follow(ChatHandler* handler, std::string const& botName);
         bool Walk(ChatHandler* handler, std::string const& where);
         bool TakeQuest(ChatHandler* handler, uint32 questId);
         bool Attack(ChatHandler* handler, std::string const& target);

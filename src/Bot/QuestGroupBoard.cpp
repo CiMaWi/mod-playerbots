@@ -1320,12 +1320,13 @@ QuestGroupBoard::Leave QuestGroupBoard::Leaving(uint64 member, bool activity, ui
 
 bool QuestGroupBoard::FollowReach(uint32 group, float yards)
 {
-    std::lock_guard<std::mutex> lock(_state->mutex);
-    auto const found = _state->groups.find(group);
-    if (found == _state->groups.end())
+    // A company's member asked before its first plan (a person's "follow me" at the join) makes the entry: its first
+    // Write keeps the reach (a new roster resets the plan, not the reach), and the company's end forgets it
+    if (!group)
         return false;
 
-    State::Entry& entry = found->second;
+    std::lock_guard<std::mutex> lock(_state->mutex);
+    State::Entry& entry = _state->groups[group];
     if (entry.followReach != yards)
     {
         entry.followReach = yards;

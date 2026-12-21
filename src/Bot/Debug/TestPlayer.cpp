@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <map>
 #include <memory>
 #include <sstream>
@@ -20,11 +21,13 @@
 #include "BridgeAbilities.h"
 #include "CharacterCache.h"
 #include "Chat.h"
+#include "CompanyRules.h"
 #include "CompanyWishes.h"
 #include "Creature.h"
 #include "DatabaseEnv.h"
 #include "Group.h"
 #include "GroupMgr.h"
+#include "GroupPurposeMgr.h"
 #include "LadderMgr.h"
 #include "Log.h"
 #include "Matchmaker.h"
@@ -390,6 +393,48 @@ bool TestPlayerMgr::HandleTakeCommand(ChatHandler* handler, char const* args)
     return character->Take(handler, botName);
 }
 
+bool TestPlayerMgr::HandleAimCommand(ChatHandler* handler, char const* args)
+{
+    if (!CheckEnabled(handler))
+        return false;
+
+    std::string rest(args ? args : "");
+    Character* character = Instance().Pick(handler, rest);
+    if (!character)
+        return false;
+
+    std::istringstream in(rest);
+    std::string botName;
+    std::string aim;
+    in >> botName >> aim;
+    uint32 questId = 0;
+    if (aim != BridgeTexts::Acts::GROUP_AIM_QUESTING)
+        questId = static_cast<uint32>(std::strtoul(aim.c_str(), nullptr, 10));
+    if (botName.empty() || (aim != BridgeTexts::Acts::GROUP_AIM_QUESTING && !questId))
+        return Fail(handler, "Usage: .playerbots testplayer aim [as=<test player>] <bot> questing|<quest id>");
+
+    return character->Aim(handler, botName, questId);
+}
+
+bool TestPlayerMgr::HandleFollowCommand(ChatHandler* handler, char const* args)
+{
+    if (!CheckEnabled(handler))
+        return false;
+
+    std::string rest(args ? args : "");
+    Character* character = Instance().Pick(handler, rest);
+    if (!character)
+        return false;
+
+    std::istringstream in(rest);
+    std::string botName;
+    in >> botName;
+    if (botName.empty())
+        return Fail(handler, "Usage: .playerbots testplayer follow [as=<test player>] <bot>");
+
+    return character->Follow(handler, botName);
+}
+
 bool TestPlayerMgr::HandleQuestCommand(ChatHandler* handler, char const* args)
 {
     if (!CheckEnabled(handler))
@@ -712,6 +757,66 @@ bool TestPlayerMgr::Character::Join(ChatHandler* handler, std::string const& bot
 
     handler->PSendSysMessage("Test player {} join_group {}: joined", _name, botName);
     LOG_INFO("playerbots", "TestPlayer: {} join_group {}: joined", _name, botName);
+    return true;
+}
+
+// group_aim's stand-in (groups-2 GR20): the row's group rule (the person in the bot's group), its rule
+// (PlayerbotBridge::PersonAimWord) and its effect (GroupPurposeMgr::SetAim); a refusal is the verb's result, said with
+// its word
+bool TestPlayerMgr::Character::Aim(ChatHandler* handler, std::string const& botName, uint32 questId)
+{
+    Player* player = OnlinePlayer();
+    if (!player)
+        return Fail(handler, "No test player is online");
+
+    Player* bot = ObjectAccessor::FindPlayerByName(botName);
+    if (!bot)
+        return Fail(handler, Acore::StringFormat("{} is not online", botName));
+
+    Group* group = bot->GetGroup();
+    PlayerbotBridge::Refusal why = group && group->IsMember(player->GetGUID())
+                                       ? PlayerbotBridge::PersonAimWord(bot, player, questId)
+                                       : PlayerbotBridge::Refusal::NotWithYou;
+    std::string word = "applied";
+    if (why != PlayerbotBridge::Refusal::None)
+        word = Acore::StringFormat("refused {}", PlayerbotBridge::RefusalWords(why).Word);
+    else if (!GroupPurposeMgr::Instance().SetAim(group->GetGUID().GetCounter(), CompanyRules::AimFor(questId)))
+        word = "failed";
+
+    handler->PSendSysMessage("Test player {} group_aim {} {}: {}", _name, botName, questId, word);
+    LOG_INFO("playerbots", "TestPlayer: {} group_aim {} {}: {}", _name, botName, questId, word);
+    return true;
+}
+
+// follow's stand-in (groups-2 GR20): the row's group rules (the person in the bot's group, on its map and instance)
+// and its effect (PlayerbotBridge::PersonFollow); the outcome is the verb's result, said with its word
+bool TestPlayerMgr::Character::Follow(ChatHandler* handler, std::string const& botName)
+{
+    Player* player = OnlinePlayer();
+    if (!player)
+        return Fail(handler, "No test player is online");
+
+    Player* bot = ObjectAccessor::FindPlayerByName(botName);
+    PlayerbotAI* ai = bot ? GET_PLAYERBOT_AI(bot) : nullptr;
+    if (!ai)
+        return Fail(handler, Acore::StringFormat("{} is not an online bot", botName));
+
+    Group* group = bot->GetGroup();
+    PlayerbotBridge::Refusal why = PlayerbotBridge::Refusal::None;
+    if (!group || !group->IsMember(player->GetGUID()))
+        why = PlayerbotBridge::Refusal::NotWithYou;
+    else if (player->GetMapId() != bot->GetMapId() || player->GetInstanceId() != bot->GetInstanceId())
+        why = PlayerbotBridge::Refusal::TooFar;
+
+    PlayerbotBridge::Result const result = why == PlayerbotBridge::Refusal::None
+                                               ? PlayerbotBridge::PersonFollow(ai, player, why)
+                                               : PlayerbotBridge::Result::Rejected;
+    std::string word = result == PlayerbotBridge::Result::Applied ? "applied" : "failed";
+    if (why != PlayerbotBridge::Refusal::None)
+        word = Acore::StringFormat("refused {}", PlayerbotBridge::RefusalWords(why).Word);
+
+    handler->PSendSysMessage("Test player {} follow {}: {}", _name, botName, word);
+    LOG_INFO("playerbots", "TestPlayer: {} follow {}: {}", _name, botName, word);
     return true;
 }
 

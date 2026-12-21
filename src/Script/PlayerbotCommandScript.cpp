@@ -11,9 +11,11 @@
 #include <cstdlib>
 #include <limits>
 #include <list>
+#include <map>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 #include "AcquaintanceMgr.h"
@@ -162,6 +164,8 @@ public:
             {"wish", TestPlayerMgr::HandleWishCommand, SEC_GAMEMASTER, Console::Yes},
             {"join", TestPlayerMgr::HandleJoinCommand, SEC_GAMEMASTER, Console::Yes},
             {"take", TestPlayerMgr::HandleTakeCommand, SEC_GAMEMASTER, Console::Yes},
+            {"aim", TestPlayerMgr::HandleAimCommand, SEC_GAMEMASTER, Console::Yes},
+            {"follow", TestPlayerMgr::HandleFollowCommand, SEC_GAMEMASTER, Console::Yes},
             {"walk", TestPlayerMgr::HandleWalkCommand, SEC_GAMEMASTER, Console::Yes},
             {"quest", TestPlayerMgr::HandleQuestCommand, SEC_GAMEMASTER, Console::Yes},
             {"accept", TestPlayerMgr::HandleAcceptCommand, SEC_GAMEMASTER, Console::Yes},
@@ -404,6 +408,7 @@ public:
         // record test's fixture, LC6; LC18g's sides: every town's and service NPC's side, Planner::HandleSidesCommand)
         static ChatCommandTable playerbotsBridgeCommandTable = {
             {"state", HandleBridgeStateCommand, SEC_GAMEMASTER, Console::Yes},
+            {"check", HandleBridgeCheckCommand, SEC_GAMEMASTER, Console::Yes},
             {"facts", HandleBridgeFactsCommand, SEC_GAMEMASTER, Console::Yes},
             {"traits", HandleBridgeTraitsCommand, SEC_GAMEMASTER, Console::Yes},
             {"learnflight", HandleBridgeLearnFlightCommand, SEC_GAMEMASTER, Console::Yes},
@@ -1857,10 +1862,11 @@ public:
     // LC8: the bot's state facts as the conversation bridge reads them (lab tests; the wire carries `around` from
     // LC10): "AROUND <bot> <n> <kind> <detail> x<count> <name>" per entry ("AROUNDKEY <bot> <n> <key> <value>" per
     // open text key, LC18d), then "SERVANT <bot> <name|none>" and
-    // "MOUNT <bot> <name|none>", then "DEED <bot> <sentence>" per recent deed (LC7). Console: ReadBotState reads only
-    // on the world thread, which a game client's command is not on. With a topic word (the ability table's name, then
-    // its argument if it takes one; professions WR18): that topic's entries as the wire gets them, "TOPIC <bot> <n>
-    // code <code> word <word> name <name> value <value> extra <extra> text <text>" per entry.
+    // "MOUNT <bot> <name|none>", then "DEED <bot> <sentence>" per recent deed (LC7), then "STATEKEY <bot> <key>
+    // <value>" per open state key (groups-2 GR20: purpose, aim, wish, wish_state). Console: ReadBotState reads only on
+    // the world thread, which a game client's command is not on. With a topic word (the ability table's name, then its
+    // argument if it takes one; professions WR18): that topic's entries as the wire gets them, "TOPIC <bot> <n> code
+    // <code> word <word> name <name> value <value> extra <extra> text <text>" per entry.
     static bool HandleBridgeStateCommand(ChatHandler* handler, PlayerIdentifier target, Tail topic)
     {
         PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
@@ -1894,6 +1900,113 @@ public:
         handler->PSendSysMessage("MOUNT {} {}", target.GetName(), facts.mountName.empty() ? "none" : facts.mountName);
         for (std::string const& deed : facts.deeds)
             handler->PSendSysMessage("DEED {} {}", target.GetName(), deed);
+        for (PlayerbotBridge::StateKey const& key : facts.open)
+            handler->PSendSysMessage("STATEKEY {} {} {}", target.GetName(), key.key, StateKeyText(key));
+        return true;
+    }
+
+    static std::string StateKeyText(PlayerbotBridge::StateKey const& key)
+    {
+        if (bool const* flag = std::get_if<bool>(&key.value))
+            return *flag ? "true" : "false";
+        if (int64_t const* number = std::get_if<int64_t>(&key.value))
+            return std::to_string(*number);
+        return std::get<std::string>(key.value);
+    }
+
+    // A check term's words: underscores read as spaces
+    static std::string CheckSpaced(std::string_view word)
+    {
+        std::string out(word);
+        std::replace(out.begin(), out.end(), '_', ' ');
+        return out;
+    }
+
+    // Groups-2 GR20: a test's check of what the bridge reads of a bot, in the fixture check form ("FIXTURE check <bot>:
+    // ok|gap, ...", a row of the scenario runner). Terms: <key>=<value> an open state key (ReadBotState's open; none:
+    // absent, *: present), <topic>.<row>=<name>[/<word>...] an entry of the topic (name * any) whose text holds each
+    // word, <topic>.<row>#<value> an entry with that value; underscores read as spaces. Console only, like `bridge
+    // state`
+    static bool HandleBridgeCheckCommand(ChatHandler* handler, PlayerIdentifier target, Tail terms)
+    {
+        PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
+        if (!botAI)
+            return false;
+
+        PlayerbotBridge::BotStateFacts facts;
+        if (!PlayerbotBridge::ReadBotState(target.GetGUID(), ObjectGuid::Empty, facts))
+        {
+            handler->PSendSysMessage("FIXTURE check {}: error, no state", target.GetName());
+            return true;
+        }
+
+        std::string keys;
+        for (PlayerbotBridge::StateKey const& key : facts.open)
+            keys += (keys.empty() ? "" : " ") + key.key + "=" + StateKeyText(key);
+        std::map<std::string, std::vector<PlayerbotBridge::BotStateItem>> topics;
+        std::string gaps;
+        std::istringstream in{std::string(terms)};
+        for (std::string term; in >> term;)
+        {
+            std::size_t const dot = term.find('.');
+            std::size_t const mark = term.find_first_of("=#");
+            if (mark == std::string::npos || mark == 0)
+            {
+                handler->PSendSysMessage("FIXTURE check {}: error, bad term {}", target.GetName(), term);
+                return true;
+            }
+
+            std::string const want = term.substr(mark + 1);
+            bool met = false;
+            if (dot == std::string::npos || dot > mark)
+            {
+                auto const found = std::find_if(facts.open.begin(), facts.open.end(),
+                                                [&term, mark](PlayerbotBridge::StateKey const& key)
+                                                { return key.key == std::string_view(term).substr(0, mark); });
+                met = want == "none" ? found == facts.open.end()
+                      : want == "*"  ? found != facts.open.end()
+                                     : found != facts.open.end() && StateKeyText(*found) == CheckSpaced(want);
+            }
+            else
+            {
+                std::string const topic = term.substr(0, dot);
+                std::string const row = term.substr(dot + 1, mark - dot - 1);
+                PlayerbotBridge::TopicRow const* topicRow = PlayerbotBridge::FindTopic(topic);
+                if (!topicRow)
+                {
+                    handler->PSendSysMessage("FIXTURE check {}: error, no topic {}", target.GetName(), topic);
+                    return true;
+                }
+
+                auto [entry, fresh] = topics.try_emplace(topic);
+                if (fresh)
+                    PlayerbotBridge::ReadBotStateTopic(target.GetGUID(), topicRow->Topic, "", entry->second);
+                std::vector<std::string> words;
+                std::istringstream parts(want);
+                for (std::string part; std::getline(parts, part, '/');)
+                    words.push_back(CheckSpaced(part));
+                for (PlayerbotBridge::BotStateItem const& item : entry->second)
+                {
+                    if (item.word != row)
+                        continue;
+                    if (term[mark] == '#')
+                        met = met || std::to_string(item.value) == want;
+                    else if (!words.empty() && (words[0] == "*" || item.name == words[0]))
+                        met = met || std::all_of(words.begin() + 1, words.end(), [&item](std::string const& word)
+                                                 { return item.text.find(word) != std::string::npos; });
+                }
+            }
+            if (!met)
+                gaps += " " + term;
+        }
+
+        std::string seen;
+        for (auto const& [topic, items] : topics)
+            for (PlayerbotBridge::BotStateItem const& item : items)
+                seen += Acore::StringFormat(" {}.{}={}#{}", topic, item.word, item.name, item.value);
+        handler->PSendSysMessage("FIXTURE check {}: {}, keys [{}] topics [{}]{}", target.GetName(),
+                                 gaps.empty() ? "ok" : "gap", keys, seen.empty() ? "" : seen.substr(1),
+                                 gaps.empty() ? "" : " wants" + gaps);
         return true;
     }
 
