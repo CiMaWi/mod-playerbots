@@ -282,6 +282,13 @@
             "success": "loadout-grant: \\d+ passed, 0 failed"
         },
         {
+            "file": "loadout-fill-selftest.cpp",
+            "includes": [
+                "src/Bot/Factory"
+            ],
+            "success": "loadout-fill: \\d+ passed, 0 failed"
+        },
+        {
             "file": "spell-id-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Value"

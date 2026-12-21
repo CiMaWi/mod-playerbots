@@ -8,6 +8,7 @@
 #define _PLAYERBOT_LOADOUTRULES_H
 
 #include <cstdint>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -505,6 +506,18 @@ constexpr char const* SwapStepName(SwapStep step)
         default:
             return "nothing";
     }
+}
+// WLO13: the lowest level the factory fills a slot from (the core's EquipmentSlots numbers, Player.h: 0 head, 1 neck,
+// 2 shoulders, 3 body, 4 chest, 5 waist, 6 legs, 7 feet, 8 wrists, 9 hands, 10-11 rings, 12-13 trinkets, 14 back,
+// 15 main hand, 16 off hand, 17 ranged, 18 tabard). Below it the factory leaves the slot empty: neck and head 30,
+// rings and shoulders 20 (no shoulder is searched below 20, as no ring), trinkets 50. Waist, wrists, hands and back
+// wait for 5; chest, legs, feet, the weapons and the ranged slot are filled from 1, as they were before. The body
+// and the tabard are never filled (0; the callers skip them). The factory's two gear loops and the fixture's
+// soft-slot rule (Fixture.cpp SlotsOf) all read this table.
+inline uint32_t FilledFromLevel(uint8_t slot)
+{
+    constexpr uint32_t FilledFrom[] = {30, 30, 20, 0, 1, 5, 1, 1, 5, 5, 20, 20, 50, 50, 5, 1, 1, 1, 0};
+    return slot < std::size(FilledFrom) ? FilledFrom[slot] : 1;
 }
 }  // namespace LoadoutRules
 
