@@ -1052,6 +1052,7 @@ public:
             in.inputsPerCast = offered ? inputs : 0.0;
             in.spendable = spendable;
             in.committed = committed;
+            in.lists = !own.stepsOf || own.stepsOf(recipe->product) <= _config.RelistLimit;
             SaleInputs::Choice const choice = SaleInputs::Decide(in, _inputFault);
             plan.decisions.emplace_back(recipe->product, choice.reason);
             if (choice.reason == SaleInputs::Reason::NoOffer)

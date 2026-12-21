@@ -202,6 +202,8 @@ struct CrafterOwn
     std::map<std::uint32_t, std::uint32_t> standing;
     std::map<std::uint32_t, std::uint32_t> stock;
     std::map<std::uint32_t, std::uint32_t> const* reagents{nullptr};
+    // EC47: the crafter's unsold steps on an item, all of them (AuctionRules::StepsOf); none: no memory
+    std::function<std::uint32_t(std::uint32_t)> stepsOf;
 };
 
 // An input line and the product it is bought for (its owner Resale: a purchase for resale through a craft keeps its
@@ -385,6 +387,7 @@ struct ItemTally
     // Economy EC47: by buyer (its guid), whether its last word on the item was an ask left unbought (true) or a
     // purchase (false): the buyers that asked, and those whose ask the record should still hold
     std::map<std::uint64_t, bool> asked;
+    std::uint64_t crafterVendored{0};  // units the crafters that buy inputs took to a vendor (EC47)
 };
 
 // One kind of the sale chance (class, quality and level band, AuctionIndex::KindOf) in one model hour
@@ -429,6 +432,8 @@ struct HourTally
     std::map<std::uint32_t, std::uint32_t> asking;
     std::map<std::uint32_t, std::uint64_t> saleUnits;
     std::map<std::uint32_t, std::uint64_t> saleCopper;
+    // the units the crafters that buy inputs have of an item at the hour's end: their lots standing and carried
+    std::map<std::uint32_t, std::uint32_t> own;
 };
 
 // A buyer type's purchases over the run: the sales it won, their units, and the units its lines wanted (held at the
@@ -1266,6 +1271,8 @@ private:
         bot.money += payout;
         _result.vendorIncome += payout;
         _result.unitsVendored += lot.units;
+        if (bot.buysInputs)
+            _result.items[lot.item].crafterVendored += lot.units;
         if (lot.listed)
             ++_result.vendoredListed;
         if (lot.listed > 1)
@@ -1597,6 +1604,7 @@ private:
             return;
         CrafterOwn own;
         own.reagents = &bot.reagents;
+        own.stepsOf = [this, &bot, now](std::uint32_t item) { return StepsOf(bot, item, now); };
         for (auto const& [id, auction] : _house)
             if (auction.seller == index)
                 own.standing[auction.facts.item] += AuctionRules::Units(auction.facts.count);
@@ -2033,7 +2041,12 @@ private:
     {
         HourTally& tally = _result.hours[std::min(static_cast<std::size_t>(hour), _result.hours.size() - 1)];
         for (Bot const& bot : _bots)
+        {
             tally.crafterGold += bot.buysInputs ? bot.money : 0;
+            if (bot.buysInputs)
+                for (Lot const& lot : bot.stock)
+                    tally.own[lot.item] += lot.units;
+        }
         std::map<std::uint32_t, std::vector<std::uint32_t>> unitAsks;
         std::map<std::uint32_t, std::uint64_t> atFloor;
         for (auto const& [id, auction] : _house)
@@ -2042,6 +2055,8 @@ private:
                 ++atFloor[auction.facts.item];
             ++tally.kinds[ClassOf(auction.facts.item)].standing;
             ++tally.levelKinds[LevelKindOf(auction.facts.item).code].standing;
+            if (auction.seller < _bots.size() && _bots[auction.seller].buysInputs)
+                tally.own[auction.facts.item] += AuctionRules::Units(auction.facts.count);
             if (auction.facts.buyout)
                 unitAsks[auction.facts.item].push_back(auction.facts.buyout / AuctionRules::Units(auction.facts.count));
         }

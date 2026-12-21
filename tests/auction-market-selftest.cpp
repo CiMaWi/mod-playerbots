@@ -3546,6 +3546,12 @@ void CheckSaleInputRule()
     Check(SaleInputs::Decide(in).reason == Reason::Answered, "sale inputs rule: asks answered buy nothing");
     in.askedUnits = 0;
     Check(SaleInputs::Decide(in).reason == Reason::NoAsks, "sale inputs rule: no asks buy nothing");
+    in.askedUnits = 10;
+    in.openUnits = 10;
+    in.lists = false;
+    Check(SaleInputs::Decide(in).reason == Reason::GivenUp && SaleInputs::Decide(in, Fault::RelistIgnored).casts == 10,
+          "sale inputs rule: a product the crafter lists no more (its relist limit passed) buys nothing; control "
+          "relist_ignored buys (caught)");
     // the crafter's own answer (EC19's overcount): 16 asks of a unit at 5000 each
     AuctionIndex::ItemEntry entry;
     entry.unmet.asks = 16;
@@ -3573,7 +3579,8 @@ void CheckSaleInputRule()
 // nobody asks for pants); then an invented market with the product (glut-flush), twice on one seed
 // Economy EC47: an item's published asks left unbought over a run, read at the hours' ends: the most at once and at
 // the end, the most by which they passed the buyers still asking then; the last hour with one standing and the last
-// hour a crafter bought an input (-1: none)
+// hour a crafter bought an input (-1: none); the units of it the crafters had at the end (standing and carried) and
+// took to a vendor
 struct AskPath
 {
     std::uint32_t peak{0};
@@ -3581,6 +3588,8 @@ struct AskPath
     std::int64_t over{0};
     int lastAsk{-1};
     int lastBuy{-1};
+    std::uint32_t ownEnd{0};
+    std::uint64_t vendored{0};
 };
 
 AskPath AskPathOf(Result const& run, std::uint32_t item)
@@ -3602,16 +3611,34 @@ AskPath AskPathOf(Result const& run, std::uint32_t item)
     {
         auto const found = run.hours.back().unmet.find(item);
         path.end = found == run.hours.back().unmet.end() ? 0 : found->second;
+        auto const own = run.hours.back().own.find(item);
+        path.ownEnd = own == run.hours.back().own.end() ? 0 : own->second;
     }
+    if (auto const found = run.items.find(item); found != run.items.end())
+        path.vendored = found->second.crafterVendored;
     return path;
 }
 
-// Input buying ends with the asks: the asks left the record before the run's last hour and no input was bought after
-// the publication that followed (a purchase reads the snapshot, an hour old at most)
-bool BuyingEnds(AskPath const& path, std::size_t hours)
+// Input buying ends with the asks (EC47b): nothing the crafters made was made for nobody. Every product made was
+// bought, or at the run's end stands or is carried for an ask still open; none went to a vendor. Read at the end, so
+// no publication lag enters it. Ended: the crafters' own units answer every ask left (none left: all served); Open:
+// buyers still ask for more than the crafters have (a need the market does not meet, not buying past it); Runs: a
+// product went to a vendor, or the crafters hold more than the asks left
+enum class Ending : std::uint8_t
 {
-    return path.lastAsk + 1 < static_cast<int>(hours) && path.lastBuy <= path.lastAsk + 1;
+    Ended,
+    Open,
+    Runs
+};
+
+Ending EndingOf(AskPath const& path)
+{
+    if (path.vendored || path.ownEnd > path.end)
+        return Ending::Runs;
+    return path.ownEnd == path.end ? Ending::Ended : Ending::Open;
 }
+
+bool BuyingEnds(AskPath const& path) { return EndingOf(path) != Ending::Runs; }
 
 // The Linen Bag's inputs as the tailor paid for them (the recipe dump: 3 bolts and 3 thread), copper
 constexpr std::uint64_t BAG_INPUTS = 3 * MarketStates::INPUT_BOLT + 3 * MarketStates::INPUT_THREAD;
@@ -3708,8 +3735,30 @@ void CheckSaleInputs(std::string const& repo)
               std::to_string(keptAsks.over) + " asks over the buyers still asking)");
     Check(ruled.crafted > 0 && ruled.lowestUnitAsk >= BAG_INPUTS,
           "sale inputs, bag market (EC47): a made-for-sale bag never lists under its paid inputs");
-    Check(BuyingEnds(ruledAsks, runs[1].hours.size()),
+    Check(BuyingEnds(ruledAsks),
           "sale inputs, bag market (EC47): input buying ends by itself once the asks are served");
+    Check(!BuyingEnds(AskPathOf(runs[3], MarketStates::LINEN_BAG)),
+          "sale inputs, bag market (EC47): control asks_ignored, its buying outlives the asks (caught)");
+    // EC47b: seed 6 lists its first bags over the buyers' limits at their next visits, they expire past the relist
+    // limit and the tailor would vendor every bag it makes after; it buys no input for them (given up). Control:
+    // relist_ignored makes bags for a vendor
+    Result const givenUp =
+        Sim(MarketStates::AskedBagMarket(index, SkillPath::Fault::None, 6, SaleInputs::Fault::None)).Run();
+    Result const relisted =
+        Sim(MarketStates::AskedBagMarket(index, SkillPath::Fault::None, 6, SaleInputs::Fault::RelistIgnored)).Run();
+    AskPath const givenUpAsks = AskPathOf(givenUp, MarketStates::LINEN_BAG);
+    AskPath const relistedAsks = AskPathOf(relisted, MarketStates::LINEN_BAG);
+    std::cout << "sale inputs, bag market seed 6 (EC47b): given up "
+              << givenUp.inputReasons[Slot(SaleInputs::Reason::GivenUp)] << ", input units " << givenUp.inputUnits
+              << ", bags made " << tally(givenUp, MarketStates::LINEN_BAG).crafted << ", sold "
+              << tally(givenUp, MarketStates::LINEN_BAG).sales << ", to a vendor " << givenUpAsks.vendored
+              << ", last input purchase hour " << givenUpAsks.lastBuy << "; control relist_ignored: input units "
+              << relisted.inputUnits << ", bags made " << tally(relisted, MarketStates::LINEN_BAG).crafted
+              << ", to a vendor " << relistedAsks.vendored << "\n";
+    Check(givenUp.inputReasons[Slot(SaleInputs::Reason::GivenUp)] > 0 && givenUp.inputUnits < relisted.inputUnits,
+          "sale inputs, bag market seed 6 (EC47b): the tailor buys no input for bags it lists no more");
+    Check(!BuyingEnds(relistedAsks),
+          "sale inputs, bag market seed 6 (EC47b): control relist_ignored makes bags for a vendor (caught)");
     // an invented market with the product, at the live clock and deposit, twice on one seed
     auto const product = std::make_shared<Recipes::RecipeIndex>();
     Check(Recipes::RecipeIndex::Parse(
@@ -3757,7 +3806,7 @@ struct KindSeed
     std::uint64_t sold{0};                       // product units sold
     std::array<double, 3> dayPrice{-1, -1, -1};  // copper a unit sold on day 1, day 7 and the last day; -1 none
     AskPath asks;
-    bool ends{false};
+    Ending ending{Ending::Open};
     bool climb{false};
     bool fell{false};
     std::uint64_t lowestListed{0};  // the lowest unit buyout listed; 0 none
@@ -3799,7 +3848,7 @@ KindSeed KindSeedOf(Result const& off, Result const& on, std::uint32_t product)
         seed.dayPrice[i] = units ? static_cast<double>(copper) / static_cast<double>(units) : -1.0;
     }
     seed.asks = AskPathOf(on, product);
-    seed.ends = BuyingEnds(seed.asks, on.hours.size());
+    seed.ending = EndingOf(seed.asks);
     MarketStates::Trend const offTrend = MarketStates::TrendFrom(off, MarketStates::MATERIAL, from);
     MarketStates::Trend const onTrend = MarketStates::TrendFrom(on, MarketStates::MATERIAL, from);
     bool const climbs = onTrend.fitted && onTrend.perDay > MarketStates::DRIFT_LIMIT &&
@@ -3874,8 +3923,12 @@ void SaleInputReport(std::string const& repo, std::uint32_t seedCount)
               << "- The bag: EC19's asked-bag market, " << MarketStates::BAG_BUYERS << " buyers each want one bag "
               << "(worth " << MarketStates::BAG_WORTH << "), a tailor buys bolts and thread (" << BAG_INPUTS
               << " copper a bag), " << MarketStates::ASK_HOURS << " model hours.\n"
-              << "- Gold is both crafters' together; prices are copper a unit sold over the day; 'ends' = the asks "
-              << "left the record before the run's end and no input was bought after the next publication.\n";
+              << "- Gold is both crafters' together; prices are copper a unit sold over the day; input buying "
+              << "ends with the asks when nothing was made for nobody: every product made was bought, or at the end "
+              << "stands or is carried for an ask still open, and none went to a vendor. 'ended' = at the end the "
+              << "crafters' own units answer every ask left (none left: all served); 'still asked' = buyers still ask "
+              << "for more than the crafters have; 'runs on' = a product went to a vendor, or the crafters hold more "
+              << "than the asks left.\n";
     struct KindRow
     {
         std::string name;
@@ -3891,9 +3944,10 @@ void SaleInputReport(std::string const& repo, std::uint32_t seedCount)
         bool const keeps = kind.kind == MarketStates::ProductKind::UsedUp;
         std::cout << "\n## " << kind.name << "\n\n"
                   << "| market | crafters' gold start / end, median (copper) | gold change a crafter, median (copper) "
-                  << "| seeds gold falls | input units bought / products made / sold (all seeds) | price day 1 / 7 / "
-                  << "21, median (copper a unit) | lowest listed / paid inputs a product, median (copper) | asks open "
-                  << "at the end, median | input buying ends with the asks | material climbs without sales |\n"
+                  << "| seeds gold falls | input units bought / products made / sold / to a vendor (all seeds) | price "
+                  << "day 1 / 7 / 21, median (copper a unit) | lowest listed / paid inputs a product, median (copper) "
+                  << "| asks open at the end, median | input buying and the asks: ended / still asked / runs on "
+                  << "(seeds) | material climbs without sales |\n"
                   << "|---|---|---|---|---|---|---|---|---|---|\n";
         for (Row const& row : rows)
         {
@@ -3921,6 +3975,9 @@ void SaleInputReport(std::string const& repo, std::uint32_t seedCount)
             std::uint32_t falls = 0;
             std::uint32_t climbs = 0;
             std::uint32_t endsWith = 0;
+            std::uint32_t stillAsked = 0;
+            std::uint32_t runsOn = 0;
+            std::uint64_t vendored = 0;
             std::uint64_t inputs = 0;
             std::uint64_t made = 0;
             std::uint64_t sold = 0;
@@ -3934,7 +3991,10 @@ void SaleInputReport(std::string const& repo, std::uint32_t seedCount)
             {
                 falls += seed.fell ? 1 : 0;
                 climbs += seed.climb ? 1 : 0;
-                endsWith += seed.ends ? 1 : 0;
+                endsWith += seed.ending == Ending::Ended ? 1 : 0;
+                stillAsked += seed.ending == Ending::Open ? 1 : 0;
+                runsOn += seed.ending == Ending::Runs ? 1 : 0;
+                vendored += seed.asks.vendored;
                 inputs += seed.inputUnits;
                 made += seed.made;
                 sold += seed.sold;
@@ -3952,23 +4012,24 @@ void SaleInputReport(std::string const& repo, std::uint32_t seedCount)
             }
             bool const goldFires = keeps && falls * 2 >= seedCount;
             bool const climbFires = climbs * 2 >= seedCount;
-            bool const endsFires = !keeps && made && endsWith * 2 < seedCount;
+            bool const endsFires = !keeps && made && runsOn * 2 >= seedCount;
             bool const rowFires = goldFires || climbFires || endsFires;
             fired = fired || rowFires;
             std::string const ending =
-                std::to_string(endsWith) + " of " + std::to_string(seedCount) + " seeds" +
+                std::to_string(endsWith) + " / " + std::to_string(stillAsked) + " / " + std::to_string(runsOn) +
+                " of " + std::to_string(seedCount) + " seeds" +
                 (lastBuy.empty() ? std::string(", nothing bought")
                                  : ", last purchase hour " + Whole(MedianOf(lastBuy)) + " median");
             std::cout << "| " << row.name << " | " << start << " / " << Whole(MedianOf(ends)) << " | "
                       << Whole(MedianOf(change)) << " | " << falls << " of " << seedCount << " ("
                       << Whole(100.0 * falls / seedCount) << " %) | " << inputs << " / " << made << " / " << sold
-                      << " | " << CopperOrDash(MedianOf(prices[0])) << " / " << CopperOrDash(MedianOf(prices[1]))
-                      << " / " << CopperOrDash(MedianOf(prices[2])) << " | " << CopperOrDash(MedianOf(lowest)) << " / "
-                      << CopperOrDash(MedianOf(paid)) << " | " << Whole(MedianOf(open)) << " | " << ending << " | "
-                      << climbs << " of " << seedCount << " |\n";
+                      << " / " << vendored << " | " << CopperOrDash(MedianOf(prices[0])) << " / "
+                      << CopperOrDash(MedianOf(prices[1])) << " / " << CopperOrDash(MedianOf(prices[2])) << " | "
+                      << CopperOrDash(MedianOf(lowest)) << " / " << CopperOrDash(MedianOf(paid)) << " | "
+                      << Whole(MedianOf(open)) << " | " << ending << " | " << climbs << " of " << seedCount << " |\n";
             verdicts += "- " + kind.name + ", " + row.name + ": gold falls in " + std::to_string(falls) + " of " +
                         std::to_string(seedCount) + " seeds (median " + Whole(MedianOf(change)) +
-                        " copper a crafter), input buying ends with the asks in " + ending +
+                        " copper a crafter), input buying and the asks ended / still asked / runs on in " + ending +
                         ", material climbs without sales in " + std::to_string(climbs) + ": " +
                         (rowFires ? "FIRES" : "does not fire") + ".\n";
         }
@@ -3978,10 +4039,12 @@ void SaleInputReport(std::string const& repo, std::uint32_t seedCount)
           "sale inputs print: the recipe index dump parses: " + error);
     std::cout << "\n## The bag (one need a buyer; saturates)\n\n"
               << "| seed | input units bought (copper) | bags made / sold | bag price day 1 / day 2 (copper a bag) | "
-              << "lowest bag listed (copper) | published asks most / at the end | input buying ends with the asks | "
-              << "tailor's gold start / end (copper) |\n|---|---|---|---|---|---|---|---|\n";
+              << "lowest bag listed (copper) | published asks most / at the end | input buying and the asks | bags "
+              << "to a vendor | tailor's gold start / end (copper) |\n|---|---|---|---|---|---|---|---|---|\n";
     std::uint32_t bagFalls = 0;
     std::uint32_t bagEnds = 0;
+    std::uint32_t bagOpen = 0;
+    std::uint32_t bagRuns = 0;
     std::vector<double> bagGold;
     for (std::uint32_t seed = 1; seed <= seedCount; ++seed)
     {
@@ -3993,7 +4056,7 @@ void SaleInputReport(std::string const& repo, std::uint32_t seedCount)
         auto const item = run.items.find(MarketStates::LINEN_BAG);
         ItemTally const bag = item == run.items.end() ? ItemTally{} : item->second;
         AskPath const asks = AskPathOf(run, MarketStates::LINEN_BAG);
-        bool const ends = BuyingEnds(asks, run.hours.size());
+        Ending const ending = EndingOf(asks);
         std::array<std::string, 2> day;
         for (std::size_t d = 0; d < day.size(); ++d)
         {
@@ -4010,7 +4073,9 @@ void SaleInputReport(std::string const& repo, std::uint32_t seedCount)
         }
         bool const fell = run.crafterMoneyEnd < run.crafterMoneyStart;
         bagFalls += fell ? 1 : 0;
-        bagEnds += ends ? 1 : 0;
+        bagEnds += ending == Ending::Ended ? 1 : 0;
+        bagOpen += ending == Ending::Open ? 1 : 0;
+        bagRuns += ending == Ending::Runs ? 1 : 0;
         bagGold.push_back(static_cast<double>(run.crafterMoneyEnd) - static_cast<double>(run.crafterMoneyStart));
         std::cout << "| " << seed << " | " << run.inputUnits << " (" << run.inputCopper << ") | " << bag.crafted
                   << " / " << bag.sales << " | " << day[0] << " / " << day[1] << " | "
@@ -4018,15 +4083,18 @@ void SaleInputReport(std::string const& repo, std::uint32_t seedCount)
                           ? std::string("-")
                           : std::to_string(bag.lowestUnitAsk))
                   << " | " << asks.peak << " / " << asks.end << " | "
-                  << (ends ? "yes, last purchase hour " + std::to_string(asks.lastBuy) : std::string("no")) << " | "
-                  << run.crafterMoneyStart << " / " << run.crafterMoneyEnd << " |\n";
+                  << (ending == Ending::Ended  ? "ended, last purchase hour " + std::to_string(asks.lastBuy)
+                      : ending == Ending::Open ? "still asked, last purchase hour " + std::to_string(asks.lastBuy)
+                                               : "runs on, last purchase hour " + std::to_string(asks.lastBuy))
+                  << " | " << asks.vendored << " | " << run.crafterMoneyStart << " / " << run.crafterMoneyEnd << " |\n";
     }
-    bool const bagFires = bagEnds * 2 < seedCount;
+    bool const bagFires = bagRuns * 2 >= seedCount;
     fired = fired || bagFires;
-    std::string const bagSummary = "gold falls in " + std::to_string(bagFalls) + " of " + std::to_string(seedCount) +
-                                   " seeds (median " + Whole(MedianOf(bagGold)) +
-                                   " copper), input buying ends with the asks in " + std::to_string(bagEnds) + " of " +
-                                   std::to_string(seedCount) + ": " + (bagFires ? "FIRES" : "does not fire");
+    std::string const bagSummary =
+        "gold falls in " + std::to_string(bagFalls) + " of " + std::to_string(seedCount) + " seeds (median " +
+        Whole(MedianOf(bagGold)) + " copper), input buying and the asks ended / still asked / runs on in " +
+        std::to_string(bagEnds) + " / " + std::to_string(bagOpen) + " / " + std::to_string(bagRuns) + " of " +
+        std::to_string(seedCount) + ": " + (bagFires ? "FIRES" : "does not fire");
     std::cout << "\nSummary: " << bagSummary << ".\n";
     verdicts += "- the bag: " + bagSummary + ".\n";
     std::cout << "\n## Stop condition (PLAN EC47): " << (fired ? "FIRED" : "NOT FIRED") << "\n\n" << verdicts;
