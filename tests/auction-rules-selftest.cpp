@@ -5162,6 +5162,24 @@ void CheckSellerStock()
                    !KeepsBanked(false, under, 0) && !intoLast && carriedKept && !keptOver && keptUnder,
                "holders' glue: no room without a holder or with a full bank; a carried lot banked under the memory, "
                "never into the last slot; a banked lot kept under it, never over it by the hold span");
+    // EC29b: a banked lot without a known price (no long or no short memory) is never kept; control: at a known
+    // price equal to the memory it is (the hold band's lower edge, BankSellChance(1.0, 0) == 0)
+    Seller unknown = SellerOf(7, {0.0, 0.8});
+    Seller noRecent = unknown;
+    noRecent.longPrice = 100;
+    Seller atMemory = noRecent;
+    atMemory.shortPrice = 100;
+    bool keptUnknown = false;
+    bool keptAtMemory = false;
+    for (std::uint64_t key = 1; key <= 2000; ++key)
+    {
+        unknown.listing = noRecent.listing = atMemory.listing = HoldKey(key, 0);
+        keptUnknown = keptUnknown || KeepsBanked(true, unknown, 0) || KeepsBanked(true, noRecent, 0);
+        keptAtMemory = keptAtMemory || KeepsBanked(true, atMemory, 0);
+    }
+    StockShown(!keptUnknown && SellChance(unknown, 0) == 1.0 && keptAtMemory && SellChance(atMemory, 0) == 0.0,
+               "holders' glue: a banked lot without a known price is never kept (wb-sale-stock's zero chance rows); "
+               "control: kept at a known price equal to the memory");
     StockShown(!BankHasRoom(0) && !BankHasRoom(1) && BankHasRoom(2),
                "stock never takes the bank's last free slot; control: the old rule (freeSlots != 0) gave room at 1");
     StockShown(HoldKey(41, 0) == HoldKey(41, HOLD_PERIOD - 1) && HoldKey(41, HOLD_PERIOD) != HoldKey(41, 0) &&

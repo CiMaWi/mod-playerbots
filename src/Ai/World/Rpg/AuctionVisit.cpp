@@ -430,7 +430,7 @@ bool HolderKeeps(PlayerbotAI* botAI, Item const* item, bool inBank)
     // under it in the bank), the stock lots banked and the side (1 the bank); ref = the item entry
     if (view.holds && WorldLog::Active())
     {
-        double const chance = inBank          ? AuctionRules::BankSellChance(toMemory, view.banked)
+        double const chance = inBank          ? AuctionRules::SellChance(view.seller, view.banked)
                               : view.bankFull ? 0.0
                                               : AuctionRules::KeepChance(toMemory, view.banked);
         double const draw = inBank ? AuctionRules::SellDraw(view.seller) : AuctionRules::KeepDraw(view.seller);

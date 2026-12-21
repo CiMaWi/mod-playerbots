@@ -661,9 +661,19 @@ inline bool KeepsInBank(Seller const& seller, std::size_t banked)
     return KeepDraw(seller) < KeepChance(PriceToMemory(seller), banked);
 }
 
+// A holder waits only for a price it knows: without both memories of the item there is none to wait for, and
+// PriceToMemory's neutral 1 would keep a banked lot for good on an empty bank (EC29b)
+inline bool KnowsPrice(Seller const& seller) { return seller.longPrice && seller.shortPrice; }
+
+// The chance a holder takes this banked lot out to list: BankSellChance, every lot without a known price
+inline double SellChance(Seller const& seller, std::size_t banked)
+{
+    return KnowsPrice(seller) ? BankSellChance(PriceToMemory(seller), banked) : 1.0;
+}
+
 inline bool SellsFromBank(Seller const& seller, std::size_t banked)
 {
-    return SellDraw(seller) < BankSellChance(PriceToMemory(seller), banked);
+    return SellDraw(seller) < SellChance(seller, banked);
 }
 
 // The glue the server and the market simulation share (AH11f, R4); `holds` is Holder's answer (a test may force it)
