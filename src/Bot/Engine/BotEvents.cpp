@@ -10,6 +10,7 @@
 #include "FoodActions.h"
 #include "Group.h"
 #include "ItemUsable.h"
+#include "LoadoutSwap.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
@@ -110,6 +111,7 @@ public:
             {
                 botAI->Notify(BotEvents::AuraOff);
                 RestToFullAction::NoteCut(botAI, unit->ToPlayer(), aurApp, mode);
+                Loadout::OnAuraEnded(unit->ToPlayer(), aurApp->GetBase());  // a context swap waiting for its gear
             }
 
         // An aura a player had put on another unit: its caster on this map hears of its end

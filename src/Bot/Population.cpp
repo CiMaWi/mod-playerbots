@@ -31,6 +31,7 @@
 #include "LFGMgr.h"
 #include "LadderMgr.h"
 #include "LifecycleRules.h"
+#include "LoadoutGrantRules.h"
 #include "Log.h"
 #include "Map.h"
 #include "ObjectAccessor.h"
@@ -145,7 +146,7 @@ bool InArenaTeam(Player* bot)
     if (!bot)
         return false;
 
-    for (uint8 slot = 0; slot < MAX_ARENA_SLOT; ++slot)
+    for (uint8 slot = 0; slot < LoadoutGrantRules::ARENA_TEAM_SLOTS; ++slot)
         if (bot->GetArenaTeamId(slot))
             return true;
 
@@ -309,14 +310,7 @@ Retire& GetRetire()
 }
 
 // Whether the character cache has the character in an arena team
-bool InArenaTeam(CharacterCacheEntry const& entry)
-{
-    for (uint32 const teamId : entry.ArenaTeamId)
-        if (teamId)
-            return true;
-
-    return false;
-}
+bool InArenaTeam(CharacterCacheEntry const& entry) { return LoadoutGrantRules::InArenaTeam(entry.ArenaTeamId); }
 
 // The protections the world thread knows without a query: online, away, a clone account, and the character cache's
 // arena teams and group (the pass's query checks those again in the DB)
@@ -2094,7 +2088,7 @@ PopulationPolicy::LogoutFacts Population::LogoutFactsOf(Player* bot)
     facts.inBattlefield = bot->InBattlefield();
     facts.lfgActive = sLFGMgr->GetState(bot->GetGUID()) != lfg::LFG_STATE_NONE;
     // Logged in over the cap by a ladder move (PvP gear comes off before a depart), or its team arrives or departs
-    for (uint8 slot = 0; slot < MAX_ARENA_SLOT && !facts.ladderMoving; ++slot)
+    for (uint8 slot = 0; slot < LoadoutGrantRules::ARENA_TEAM_SLOTS && !facts.ladderMoving; ++slot)
     {
         uint32 const teamId = bot->GetArenaTeamId(slot);
         facts.ladderMoving = teamId && LadderMgr::Instance().IsMoving(teamId);

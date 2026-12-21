@@ -20,6 +20,7 @@
 #include "GameTime.h"
 #include "Group.h"
 #include "LadderConfig.h"
+#include "LoadoutGrantRules.h"
 #include "Log.h"
 #include "Matchmaker.h"
 #include "ObjectAccessor.h"
@@ -39,7 +40,6 @@
 namespace
 {
 constexpr uint32 CheckIntervalMs = 1000;
-constexpr uint8 ArenaSlotCount = 3;  // 2v2, 3v3, 5v5
 constexpr uint32 PoolCheckIntervalMs = 30 * IN_MILLISECONDS;
 constexpr uint32 PoolBuildPerCheck = 10;
 constexpr uint32 RelogoutIntervalMs = 10 * IN_MILLISECONDS;  // a member still online after the logouts
@@ -336,7 +336,7 @@ bool LadderMgr::IsQueueBlocked(Player* bot)
     // Drained: every arena team member is blocked, the set is not needed
     if (_draining.load(std::memory_order_relaxed))
     {
-        for (uint8 slot = 0; slot < ArenaSlotCount; ++slot)
+        for (uint8 slot = 0; slot < LoadoutGrantRules::ARENA_TEAM_SLOTS; ++slot)
             if (bot->GetArenaTeamId(slot))
                 return true;
 
@@ -347,7 +347,7 @@ bool LadderMgr::IsQueueBlocked(Player* bot)
         return false;
 
     std::lock_guard<std::mutex> guard(_blockedLock);
-    for (uint8 slot = 0; slot < ArenaSlotCount; ++slot)
+    for (uint8 slot = 0; slot < LoadoutGrantRules::ARENA_TEAM_SLOTS; ++slot)
     {
         uint32 const teamId = bot->GetArenaTeamId(slot);
         if (teamId && _blockedTeams.contains(teamId))
@@ -729,7 +729,7 @@ bool LadderMgr::HandleDepartCommand(ChatHandler* handler, char const* args)
             return Refuse(handler, Acore::StringFormat("Team {}: {} is no random bot", *teamId, member.Name));
 
         // The roster has one row per bot, and the away set one team per bot
-        for (uint8 slot = 0; slot < ArenaSlotCount; ++slot)
+        for (uint8 slot = 0; slot < LoadoutGrantRules::ARENA_TEAM_SLOTS; ++slot)
         {
             uint32 const otherTeamId = sCharacterCache->GetCharacterArenaTeamIdByGuid(member.Guid, slot);
             if (slot != team->GetSlot() && otherTeamId)
@@ -1095,7 +1095,7 @@ bool LadderMgr::IsPoolTeam(ArenaTeam* team)
         if (!entry || entry->Level < maxLevel || !sPlayerbotAIConfig.IsInRandomAccountList(entry->AccountId))
             return false;
 
-        for (uint8 other = 0; other < ArenaSlotCount; ++other)
+        for (uint8 other = 0; other < LoadoutGrantRules::ARENA_TEAM_SLOTS; ++other)
             if (other != slot && entry->ArenaTeamId[other])
                 return false;
     }
@@ -1159,7 +1159,7 @@ bool LadderMgr::IsFreePoolBot(ObjectGuid guid, uint8 maxLevel) const
     if (sPlayerbotAIConfig.DisableDeathKnightLogin && entry->Class == CLASS_DEATH_KNIGHT)
         return false;
 
-    for (uint8 slot = 0; slot < ArenaSlotCount; ++slot)
+    for (uint8 slot = 0; slot < LoadoutGrantRules::ARENA_TEAM_SLOTS; ++slot)
         if (entry->ArenaTeamId[slot])
             return false;
 
@@ -1167,7 +1167,7 @@ bool LadderMgr::IsFreePoolBot(ObjectGuid guid, uint8 maxLevel) const
     if (!player)
         return true;
 
-    for (uint8 slot = 0; slot < ArenaSlotCount; ++slot)
+    for (uint8 slot = 0; slot < LoadoutGrantRules::ARENA_TEAM_SLOTS; ++slot)
         if (player->GetArenaTeamId(slot))
             return false;
 
@@ -1317,7 +1317,7 @@ bool LadderMgr::IsBrokenPoolTeam(ArenaTeam* team) const
     if (!entry || entry->Level < MaxLevel() || !sPlayerbotAIConfig.IsInRandomAccountList(entry->AccountId))
         return false;
 
-    for (uint8 slot = 0; slot < ArenaSlotCount; ++slot)
+    for (uint8 slot = 0; slot < LoadoutGrantRules::ARENA_TEAM_SLOTS; ++slot)
         if (slot != team->GetSlot() && entry->ArenaTeamId[slot])
             return false;
 

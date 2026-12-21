@@ -52,8 +52,14 @@ std::int64_t accruedAt = 0;  // world thread only: game time of the last listing
 // drains them into the book
 constexpr std::size_t UNMET_INBOX_MAX = 4096;  // [E] asks waiting for the next publication; more are dropped
 std::mutex unmetLock;
-std::vector<UnmetAsk> unmetInbox;  // under unmetLock
-std::uint64_t unmetDropped = 0;    // under unmetLock: asks dropped since the last publication
+// An inbox note (EC39, EC47): an ask left unbought, or a buyer's purchase that ends its ask of the item (served)
+struct AskNote
+{
+    UnmetAsk ask;
+    bool served = false;
+};
+std::vector<AskNote> unmetInbox;  // under unmetLock, in the visits' order
+std::uint64_t unmetDropped = 0;   // under unmetLock: asks dropped since the last publication
 // The auctions removed since they were read (EC24): the world thread's removal hook writes a slot per auction id, the
 // buyers read it; ids, no pointers, so a relaxed store and load suffice
 constexpr std::size_t GONE_SLOTS = 4096;  // [E] a power of two: removals marked at once before one overwrites another
@@ -125,15 +131,20 @@ void Publish()
         });
     std::int64_t const now = GameNow();
     std::int64_t const window = WindowSeconds();
-    std::vector<UnmetAsk> asks;
+    std::vector<AskNote> notes;
     std::uint64_t dropped = 0;
     {
         std::lock_guard<std::mutex> const guard(unmetLock);
-        asks.swap(unmetInbox);
+        notes.swap(unmetInbox);
         std::swap(dropped, unmetDropped);
     }
-    for (UnmetAsk const& ask : asks)
-        book.Ask(ask);
+    for (AskNote const& note : notes)
+    {
+        if (note.served)
+            book.Served(note.ask.item, note.ask.buyer);
+        else
+            book.Ask(note.ask);
+    }
     if (dropped)
         LOG_INFO("playerbots", "Auction index: {} asks left unbought dropped, the inbox was full ({})", dropped,
                  UNMET_INBOX_MAX);
@@ -463,7 +474,7 @@ bool Gone(std::uint32_t auctionId)
     return auctionId && gone[auctionId & (GONE_SLOTS - 1)].load(std::memory_order_relaxed) == auctionId;
 }
 
-void NoteUnmetAsk(UnmetAsk const& ask)
+static void NoteAsk(AskNote const& note)
 {
     std::lock_guard<std::mutex> const guard(unmetLock);
     if (unmetInbox.size() >= UNMET_INBOX_MAX)
@@ -471,7 +482,15 @@ void NoteUnmetAsk(UnmetAsk const& ask)
         ++unmetDropped;
         return;
     }
-    unmetInbox.push_back(ask);
+    unmetInbox.push_back(note);
+}
+
+void NoteUnmetAsk(UnmetAsk const& ask) { NoteAsk({ask, false}); }
+
+void NoteServedAsk(std::uint32_t item, std::uint64_t buyer)
+{
+    if (item && buyer)
+        NoteAsk({{item, 0, 0, 0, buyer}, true});
 }
 
 UnmetAsks CreditAsks(std::uint32_t item, std::uint32_t limitEach, std::uint32_t units, std::uint32_t count)

@@ -638,7 +638,7 @@ static_assert(uint32(RPG_GO_GRIND) == Upkeep::RPG_STATUS_GO_GRIND &&
 static_assert(uint32(RPG_IDLE) == Upkeep::RPG_STATUS_IDLE && uint32(RPG_GO_CAMP) == Upkeep::RPG_STATUS_GO_CAMP &&
                   uint32(RPG_WANDER_NPC) == Upkeep::RPG_STATUS_WANDER_NPC &&
                   uint32(RPG_REST) == Upkeep::RPG_STATUS_REST && uint32(RPG_ERRANDS) == Upkeep::RPG_STATUS_ERRANDS &&
-                  uint32(RPG_TRAVEL) == Upkeep::RPG_STATUS_TRAVEL,
+                  uint32(RPG_TRAVEL) == Upkeep::RPG_STATUS_TRAVEL && uint32(RPG_DO_FISH) == Upkeep::RPG_STATUS_DO_FISH,
               "UpkeepRules.h's errand statuses follow NewRpgStatus");
 
 bool NewRpgBaseAction::RandomChangeStatus(std::vector<NewRpgStatus> candidateStatus, char const* reason, uint32 ref)

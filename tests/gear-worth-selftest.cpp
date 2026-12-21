@@ -766,31 +766,37 @@ void CheckPick()
 
 void CheckNoOfferSlot()
 {
-    using GearWorth::NO_SLOT;
-    using GearWorth::NoOfferSlot;
+    using GearWorth::NoOfferSlots;
     using GearWorth::WornSlot;
+    using Slots = std::vector<std::uint8_t>;
     using Worn = std::array<WornSlot, GearWorth::EQUIPMENT_SLOTS>;
 
     Worn full;
     for (WornSlot& slot : full)
         slot = {true, 50};
+    Check(NoOfferSlots(full, 0).empty(), "no_offer: all equal, none lags");
     Worn gap = full;
     gap[9] = {};
     gap[2].itemLevel = 10;
-    Check(NoOfferSlot(gap, 0) == 9, "no_offer: an empty slot before a low one");
+    Check(NoOfferSlots(gap, 0) == Slots{2, 9}, "no_offer: every empty and every lagging slot, in slot order");
     Worn low = full;
     low[7].itemLevel = 20;
     low[12].itemLevel = 20;
-    Check(NoOfferSlot(low, 0) == 7, "no_offer: the lowest item level, the first of equals");
+    Check(NoOfferSlots(low, 0) == Slots{7, 12}, "no_offer: all the lagging slots, not only the first");
+    Check(NoOfferSlots(low, 1u << 7) == Slots{12}, "no_offer: a blocked slot is left out");
 
     Worn bare = full;
     bare[GearWorth::SLOT_SHIRT] = {};
     bare[GearWorth::SLOT_TABARD] = {};
     bare[GearWorth::SLOT_OFF_HAND] = {};
     bare[4].itemLevel = 30;
-    Check(NoOfferSlot(bare, 1u << GearWorth::SLOT_OFF_HAND) == 4, "no_offer: never shirt, tabard, blocked off hand");
-    Check(NoOfferSlot(bare, 0) == GearWorth::SLOT_OFF_HAND, "no_offer: an unblocked empty off hand");
-    Check(NoOfferSlot(full, 0x7FFFFu) == NO_SLOT, "no_offer: none fillable");
+    Check(NoOfferSlots(bare, 1u << GearWorth::SLOT_OFF_HAND) == Slots{4},
+          "no_offer: never shirt, tabard, blocked off hand");
+    Check(NoOfferSlots(bare, 0) == Slots{4, GearWorth::SLOT_OFF_HAND}, "no_offer: an unblocked empty off hand");
+    Check(NoOfferSlots(full, 0x7FFFFu).empty(), "no_offer: none fillable");
+
+    Check(GearWorth::BuysNoGear(0), "gate: nothing spendable buys no gear");
+    Check(!GearWorth::BuysNoGear(1), "gate: a copper is spendable, the listings are walked");
 }
 
 // ---- scrolls (profession coverage WPC36, ScrollWorthRules.h) ----
