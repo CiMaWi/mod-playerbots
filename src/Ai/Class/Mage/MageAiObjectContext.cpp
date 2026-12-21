@@ -138,6 +138,7 @@ public:
         creators["ice lance"] = &MageAiObjectContextInternal::ice_lance;
         creators["deep freeze"] = &MageAiObjectContextInternal::deep_freeze;
         creators["blizzard"] = &MageAiObjectContextInternal::blizzard;
+        creators["arcane explosion"] = &MageAiObjectContextInternal::arcane_explosion;
         creators["cone of cold"] = &MageAiObjectContextInternal::cone_of_cold;
         creators["frost nova"] = &MageAiObjectContextInternal::frost_nova;
         creators["arcane intellect"] = &MageAiObjectContextInternal::arcane_intellect;
@@ -202,6 +203,7 @@ private:
     static Action* ice_lance(PlayerbotAI* botAI) { return new CastIceLanceAction(botAI); }
     static Action* deep_freeze(PlayerbotAI* botAI) { return new CastDeepFreezeAction(botAI); }
     static Action* blizzard(PlayerbotAI* botAI) { return new CastBlizzardAction(botAI); }
+    static Action* arcane_explosion(PlayerbotAI* botAI) { return new CastArcaneExplosionAction(botAI); }
     static Action* cone_of_cold(PlayerbotAI* botAI) { return new CastConeOfColdAction(botAI); }
     static Action* frost_nova(PlayerbotAI* botAI) { return new CastFrostNovaAction(botAI); }
     static Action* arcane_intellect(PlayerbotAI* botAI) { return new CastArcaneIntellectAction(botAI); }

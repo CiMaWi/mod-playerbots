@@ -374,6 +374,15 @@ public:
     CastIceLanceAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "ice lance") {}
 };
 
+// KC.49: useful while the target stands inside the spell's own radius around the bot
+class CastArcaneExplosionAction : public CastSpellAction
+{
+public:
+    CastArcaneExplosionAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "arcane explosion") {}
+    ActionThreatType getThreatType() override { return ActionThreatType::Aoe; }
+    bool isUseful() override;
+};
+
 class CastBlizzardAction : public CastSpellAction
 {
 public:

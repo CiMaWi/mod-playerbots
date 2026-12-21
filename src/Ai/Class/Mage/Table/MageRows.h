@@ -73,11 +73,16 @@ inline constexpr auto ManaRows =
 // The hold: Polymorph on the hold's target
 inline constexpr auto CcRow = spec::Rows(spec::Control("polymorph"));
 
-// Option "aoe": Blizzard on a pack inside the bot's own Flamestrike, then Flamestrike and Blizzard on a pack
+// Option "aoe" (KC.49): Arcane Explosion on a pack around the bot, then Blizzard on a pack inside the bot's own
+// Flamestrike, then Flamestrike and Blizzard on a pack; Blizzard only with no attacker on the bot (a pack on the bot is
+// Arcane Explosion's, and a hit pushes the channel back)
 inline constexpr auto AoeRows =
-    spec::Rows(spec::Aoe("blizzard", spec::Centre::Ground, 3).When(spec::Trigger("flamestrike nearby")).Option("aoe"),
+    spec::Rows(spec::Aoe("arcane explosion", spec::Centre::Self, 3).Option("aoe"),
+               spec::Aoe("blizzard", spec::Centre::Ground, 3)
+                   .When(spec::Trigger("flamestrike nearby"), spec::Unattacked())
+                   .Option("aoe"),
                spec::Aoe("flamestrike", spec::Centre::Ground, 3).Option("aoe"),
-               spec::Aoe("blizzard", spec::Centre::Ground, 3).Option("aoe"));
+               spec::Aoe("blizzard", spec::Centre::Ground, 3).When(spec::Unattacked()).Option("aoe"));
 
 // Options "bdps" and "bmana": the armor family (KC.21); casting one replaces any other armor of the mage
 inline constexpr auto ArmorRows = spec::Rows(spec::Renewal("molten armor", Subject::Self).Option("bdps"),
