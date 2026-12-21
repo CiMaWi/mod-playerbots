@@ -7,6 +7,7 @@
 #include "ItemFightActions.h"
 
 #include "AiObjectContext.h"
+#include "Bag.h"
 #include "GameObject.h"
 #include "Group.h"
 #include "GroupProvisions.h"
@@ -211,4 +212,127 @@ bool UseGroupObjectAction::Execute(Event /*event*/)
         SetDuration(ItemUse::BUFF_MEAL_MS);
     }
     return result.outcome == ItemUse::Outcome::Used;
+}
+
+namespace
+{
+// A feast's use spell summons one of the feast objects (a wild object or a door-like one)
+bool FeastItem(ItemTemplate const* proto)
+{
+    for (auto const& itemSpell : proto->Spells)
+        if (SpellInfo const* info = itemSpell.SpellId > 0 ? sSpellMgr->GetSpellInfo(itemSpell.SpellId) : nullptr)
+            for (std::uint8_t i = 0; i < MAX_SPELL_EFFECTS; ++i)
+                if ((info->Effects[i].Effect == SPELL_EFFECT_SUMMON_OBJECT_WILD ||
+                     info->Effects[i].Effect == SPELL_EFFECT_TRANS_DOOR) &&
+                    ItemUse::GroupObjectKindOf(static_cast<std::uint32_t>(info->Effects[i].MiscValue)) ==
+                        ItemUse::GroupObjectKind::Feast)
+                    return true;
+    return false;
+}
+
+Item* UsableFeast(Player* bot, Item* item)
+{
+    return item && FeastItem(item->GetTemplate()) && bot->CanUseItem(item) == EQUIP_ERR_OK ? item : nullptr;
+}
+
+// A member who gains from the kind, the click's gain test (FactsOf)
+bool Gains(Player* member, ItemUse::GroupObjectKind kind)
+{
+    switch (kind)
+    {
+        case ItemUse::GroupObjectKind::Feast:
+            return !WellFed(member);
+        case ItemUse::GroupObjectKind::Soulwell:
+            return !HoldsStone(member);
+        case ItemUse::GroupObjectKind::Table:
+            return !Provisions::Provisioned(member);
+        default:
+            return false;
+    }
+}
+}  // namespace
+
+Item* ItemUse::FeastItemOf(Player* bot)
+{
+    for (std::uint8_t slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
+        if (Item* item = UsableFeast(bot, bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot)))
+            return item;
+    for (std::uint8_t bagSlot = INVENTORY_SLOT_BAG_START; bagSlot < INVENTORY_SLOT_BAG_END; ++bagSlot)
+        if (Bag* bag = bot->GetBagByPos(bagSlot))
+            for (std::uint32_t slot = 0; slot < bag->GetBagSize(); ++slot)
+                if (Item* item = UsableFeast(bot, bag->GetItemByPos(static_cast<std::uint8_t>(slot))))
+                    return item;
+    return nullptr;
+}
+
+std::uint32_t ItemUse::RitualSpellOf(Player* bot, GroupObjectKind kind)
+{
+    for (PlaceRitual const& ritual : PLACE_RITUALS)
+        if (ritual.kind == kind && bot->HasItemCount(ritual.reagent, 1))
+            for (std::uint32_t const spellId : ritual.spells)
+                if (bot->HasSpell(spellId))
+                    return spellId;
+    return 0;
+}
+
+bool PlaceGroupObjectAction::isUseful()
+{
+    return bot->GetGroup() && !bot->IsInCombat() && !bot->IsNonMeleeSpellCast(true) &&
+           ItemUse::AtGroupHold(botAI, static_cast<std::uint8_t>(kind));
+}
+
+bool PlaceGroupObjectAction::Execute(Event /*event*/)
+{
+    Group* group = bot->GetGroup();
+    Item* feast = kind == ItemUse::GroupObjectKind::Feast ? ItemUse::FeastItemOf(bot) : nullptr;
+    std::uint32_t const spellId = kind == ItemUse::GroupObjectKind::Feast ? 0 : ItemUse::RitualSpellOf(bot, kind);
+    if (!group || (!feast && !spellId))
+        return false;
+    // The members near who gain (the placer too), on the bot's map: the same map thread
+    ItemUse::PlaceFacts facts;
+    facts.kind = kind;
+    facts.groupSize = static_cast<std::uint8_t>(std::min<std::uint32_t>(group->GetMembersCount(), 255));
+    facts.x = bot->GetPositionX();
+    facts.y = bot->GetPositionY();
+    facts.z = bot->GetPositionZ();
+    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+    {
+        Player* member = ref->GetSource();
+        if (member && member->IsInWorld() && member->GetMap() == bot->GetMap() && member->IsAlive() &&
+            bot->IsWithinDistInMap(member, ItemUse::GROUP_OBJECT_YARDS) && Gains(member, kind) && facts.gainers < 255)
+            ++facts.gainers;
+    }
+    std::vector<ItemUse::GroupObject> objects;
+    GuidVector const nearObjects = *context->GetValue<GuidVector>("nearest game objects");
+    for (ObjectGuid const guid : nearObjects)
+    {
+        GameObject* object = botAI->GetGameObject(guid);
+        if (!object || !object->isSpawned())
+            continue;
+        ItemUse::GroupObjectKind const standing = ItemUse::PlacedKindOf(object->GetEntry());
+        if (standing != ItemUse::GroupObjectKind::Count)
+            objects.push_back({standing, object->GetPositionX(), object->GetPositionY(), object->GetPositionZ()});
+    }
+    std::uint8_t& noted = ItemUse::ItemsOf(botAI).holdNoted[static_cast<std::size_t>(kind)];
+    ItemUse::PlaceChoice const choice = ItemUse::PlaceFor(facts, objects);
+    std::uint32_t const entry = feast ? feast->GetEntry() : spellId;
+    if (choice == ItemUse::PlaceChoice::Place)
+    {
+        bool placed = false;
+        if (feast)
+            placed =
+                ItemUse::Use(bot, ItemUse::OnSelf(feast, ItemUse::Caller::Object)).outcome == ItemUse::Outcome::Used;
+        else
+            placed = botAI->CastSpell(spellId, bot);
+        if (!placed)
+            return false;
+        noted = static_cast<std::uint8_t>(ItemUse::PlaceChoice::Placed);
+    }
+    else if (noted == static_cast<std::uint8_t>(choice))
+        return false;
+    else
+        noted = static_cast<std::uint8_t>(choice);
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::ItemGroup, ItemUse::PlaceChoiceWord(choice),
+                       ItemUse::GroupObjectWord(kind), static_cast<float>(facts.gainers), {}, entry);
+    return choice == ItemUse::PlaceChoice::Place;
 }

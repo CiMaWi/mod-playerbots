@@ -55,4 +55,33 @@ private:
     std::vector<std::pair<ObjectGuid, ItemUse::ObjectChoice>> seen;
 };
 
+class Item;
+
+namespace ItemUse
+{
+// WI21d: a feast in the bags the member may use (its level and cooking), nullptr: none. Map thread
+Item* FeastItemOf(Player* bot);
+// WI21d: the highest rank the member knows of the kind's ritual (PLACE_RITUALS) with its reagent in the bags, 0: none
+std::uint32_t RitualSpellOf(Player* bot, GroupObjectKind kind);
+}  // namespace ItemUse
+
+// WI21d, WI.19: a group object placed for the group at its rest hold or the dungeon set-out wait (ItemUse::PlaceFor):
+// a feast from the bags (an item use, row object:used with the feast's entry) or a ritual cast (a mage's Ritual of
+// Refreshment, a warlock's Ritual of Souls; the others' "use group object" completes it). One decision row
+// item_group place|skip:present|skip:few, reason the kind, once per kind and hold. At the bot's feet: no walk
+class PlaceGroupObjectAction : public Action
+{
+public:
+    PlaceGroupObjectAction(PlayerbotAI* botAI, std::string const& name, ItemUse::GroupObjectKind kind)
+        : Action(botAI, name), kind(kind)
+    {
+    }
+
+    bool Execute(Event event) override;
+    bool isUseful() override;
+
+private:
+    ItemUse::GroupObjectKind kind;
+};
+
 #endif

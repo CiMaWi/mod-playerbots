@@ -207,6 +207,9 @@ public:
         creators["escape artist"] = &ActionContext::escape_artist;
         creators["use item fight"] = &ActionContext::use_item_fight;
         creators["use group object"] = &ActionContext::use_group_object;
+        creators["place feast"] = &ActionContext::place_feast;
+        creators["ritual of refreshment"] = &ActionContext::ritual_of_refreshment;
+        creators["ritual of souls"] = &ActionContext::ritual_of_souls;
         creators["auto talents"] = &ActionContext::auto_talents;
         creators["auto share quest"] = &ActionContext::auto_share_quest;
         creators["auto maintenance on levelup"] = &ActionContext::auto_maintenance_on_levelup;
@@ -439,6 +442,18 @@ private:
     static Action* escape_artist(PlayerbotAI* botAI) { return new CastEscapeArtistAction(botAI); }
     static Action* use_item_fight(PlayerbotAI* botAI) { return new UseItemFightAction(botAI); }
     static Action* use_group_object(PlayerbotAI* botAI) { return new UseGroupObjectAction(botAI); }
+    static Action* place_feast(PlayerbotAI* botAI)
+    {
+        return new PlaceGroupObjectAction(botAI, "place feast", ItemUse::GroupObjectKind::Feast);
+    }
+    static Action* ritual_of_refreshment(PlayerbotAI* botAI)
+    {
+        return new PlaceGroupObjectAction(botAI, "ritual of refreshment", ItemUse::GroupObjectKind::Table);
+    }
+    static Action* ritual_of_souls(PlayerbotAI* botAI)
+    {
+        return new PlaceGroupObjectAction(botAI, "ritual of souls", ItemUse::GroupObjectKind::Soulwell);
+    }
     static Action* auto_talents(PlayerbotAI* botAI) { return new AutoSetTalentsAction(botAI); }
     static Action* auto_share_quest(PlayerbotAI* botAI) { return new AutoShareQuestAction(botAI); }
     static Action* auto_maintenance_on_levelup(PlayerbotAI* botAI) { return new AutoMaintenanceOnLevelupAction(botAI); }

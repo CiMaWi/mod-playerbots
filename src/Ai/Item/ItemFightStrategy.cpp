@@ -54,4 +54,6 @@ void ItemFightStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     triggers.push_back(new TriggerNode("item flight", {NextAction("use item fight", FLIGHT_RELEVANCE)}));
     // WI21c: out of a fight (the trigger's gate), a group object another member placed; in both engines like the rest
     triggers.push_back(new TriggerNode("item object", {NextAction("use group object", OBJECT_RELEVANCE)}));
+    // WI21d: at the group's rest hold or set-out wait, a feast placed for the group, before the clicks
+    triggers.push_back(new TriggerNode("item place", {NextAction("place feast", OBJECT_RELEVANCE + 1)}));
 }

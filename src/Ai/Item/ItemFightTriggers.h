@@ -70,4 +70,21 @@ public:
     bool IsActive() override;
 };
 
+// WI21d: a grouped member out of a fight at the group's rest hold or set-out wait (ItemUse::AtGroupHold, noted by the
+// groups' code: O(1)) that can place the kind (a feast in its bags; the ritual's spell and reagent), every 2 s. The
+// place rule is the action's
+class GroupPlaceTrigger : public Trigger
+{
+public:
+    GroupPlaceTrigger(PlayerbotAI* botAI, std::string const& name, ItemUse::GroupObjectKind kind)
+        : Trigger(botAI, name, 2), kind(kind)
+    {
+    }
+
+    bool IsActive() override;
+
+private:
+    ItemUse::GroupObjectKind kind;
+};
+
 #endif

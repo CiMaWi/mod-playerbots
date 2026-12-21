@@ -133,6 +133,8 @@ struct OwnCooldown
 
 // A timed use between its start and its row (at most one per bot; PlayerbotAI::botItems); WI8a: the buff strategy's
 // state and the console's Ahead, both written on the bot's map thread; WI9a: the demand answer (ItemDemand.h)
+constexpr std::uint8_t HOLD_NONE = 0xFF;
+
 struct BotItems
 {
     PendingUse pending;
@@ -161,6 +163,10 @@ struct BotItems
     std::uint16_t handlerOpcode{0};
     std::uint32_t handlerSpell{0};
     std::uint8_t handlerResult{0};
+    // WI21d: the group's rest hold or set-out wait (NoteGroupHold, the groups' code): when it was noted last, and per
+    // group object kind the place verdict written in the present hold (HOLD_NONE: none)
+    std::uint32_t holdMs{0};
+    std::array<std::uint8_t, 4> holdNoted{HOLD_NONE, HOLD_NONE, HOLD_NONE, HOLD_NONE};
 };
 
 // WI10b: what the bot carries (bags and worn) that has a use effect of a known kind, one entry per item; one read walks

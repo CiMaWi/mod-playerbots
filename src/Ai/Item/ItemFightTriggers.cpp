@@ -11,6 +11,8 @@
 #include "FleeRules.h"
 #include "GameObject.h"
 #include "Group.h"
+#include "ItemBotFacts.h"
+#include "ItemFightActions.h"
 #include "ItemUsable.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -72,4 +74,13 @@ bool GroupObjectTrigger::IsActive()
                 bot->GetExactDist(object) <= ItemUse::GROUP_OBJECT_WALK_YARDS)
                 return true;
     return false;
+}
+
+bool GroupPlaceTrigger::IsActive()
+{
+    if (!bot->GetGroup() || bot->IsInCombat() || !bot->IsAlive() || bot->IsInFlight() ||
+        !ItemUse::AtGroupHold(botAI, static_cast<std::uint8_t>(kind)))
+        return false;
+    return kind == ItemUse::GroupObjectKind::Feast ? ItemUse::FeastItemOf(bot) != nullptr
+                                                   : ItemUse::RitualSpellOf(bot, kind) != 0;
 }

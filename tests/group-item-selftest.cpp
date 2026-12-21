@@ -845,6 +845,87 @@ void ObjectCases()
           "the object words");
 }
 
+// WI21d: the place rule. Every fact set: a place exactly when nothing was placed this hold, none of the kind stands in
+// range and 3+ of 3+ members gain. Seeded holds: members place in turn, each placed object joins the world; never a
+// second of a kind in range (AtMostOne), and a placed kind never places again, also when the member forgot it placed
+void PlaceCases()
+{
+    Check(PlacedKindOf(186811) == GroupObjectKind::Table && PlacedKindOf(181622) == GroupObjectKind::Soulwell &&
+              PlacedKindOf(193168) == GroupObjectKind::Soulwell && PlacedKindOf(192625) == GroupObjectKind::Feast &&
+              PlacedKindOf(1) == GroupObjectKind::Count,
+          "a ritual portal counts as the object it completes");
+    int wrong = 0;
+    std::size_t places = 0;
+    for (std::uint8_t size = 0; size <= 6; ++size)
+        for (std::uint8_t gainers = 0; gainers <= size; ++gainers)
+            for (int bits = 0; bits < 4; ++bits)
+            {
+                PlaceFacts f;
+                f.kind = GroupObjectKind::Feast;
+                f.groupSize = size;
+                f.gainers = gainers;
+                f.placed = bits & 1;
+                std::vector<GroupObject> objects;
+                if (bits & 2)
+                    objects.push_back({GroupObjectKind::Feast, 10.0f, 0.0f, 0.0f});
+                objects.push_back({GroupObjectKind::Soulwell, 1.0f, 1.0f, 0.0f});  // another kind never blocks
+                PlaceChoice const choice = PlaceFor(f, objects);
+                bool const place = !f.placed && !(bits & 2) && size >= 3 && gainers >= 3;
+                wrong += (choice == PlaceChoice::Place) != place;
+                wrong += size < 3 && choice == PlaceChoice::Place;
+                wrong += f.placed && choice != PlaceChoice::Placed;
+                places += choice == PlaceChoice::Place;
+            }
+    Check(wrong == 0 && places > 0, "the place rule places exactly when 3+ of 3+ gain and none of the kind is near");
+    std::mt19937_64 rng(2112);
+    int violations = 0;
+    std::size_t placed = 0;
+    std::size_t holds = 0;
+    for (int seed = 0; seed < 1000; ++seed)
+    {
+        std::vector<GroupObject> world;
+        // a few objects standing before the hold, kept by the rule's own invariant
+        for (int k = 0; k < 3; ++k)
+        {
+            GroupObject o{static_cast<GroupObjectKind>(rng() % 3), Uniform(rng, 0.0f, 80.0f), Uniform(rng, 0.0f, 80.0f),
+                          0.0f};
+            if (!ObjectInRange(o.kind, world, o.x, o.y, o.z))
+                world.push_back(o);
+        }
+        std::uint8_t const size = static_cast<std::uint8_t>(1 + rng() % 5);
+        float const hx = Uniform(rng, 0.0f, 80.0f);
+        float const hy = Uniform(rng, 0.0f, 80.0f);
+        std::array<bool, 3> placedKind{};
+        // members at the hold in turn, each with a feast and both rituals, asked again at every trigger check
+        for (int turn = 0; turn < 4 * size; ++turn)
+        {
+            std::size_t const k = rng() % 3;
+            PlaceFacts f;
+            f.kind = static_cast<GroupObjectKind>(k);
+            f.groupSize = size;
+            f.gainers = static_cast<std::uint8_t>(rng() % (size + 1));
+            f.placed = (rng() % 2) && placedKind[k];  // a member that placed it may or may not be the one asked
+            f.x = hx + Uniform(rng, -5.0f, 5.0f);
+            f.y = hy + Uniform(rng, -5.0f, 5.0f);
+            if (PlaceFor(f, world) != PlaceChoice::Place)
+                continue;
+            if (placedKind[k] || size < 3)
+                ++violations;
+            placedKind[k] = true;
+            world.push_back({f.kind, f.x, f.y, f.z});
+            ++placed;
+        }
+        if (!AtMostOne(world))
+            ++violations;
+        ++holds;
+    }
+    std::cout << "place: " << holds << " holds, " << placed << " placed, " << violations << " violations\n";
+    Check(violations == 0 && placed > 0, "a hold places at most one object of a kind, never a second in range");
+    Check(PlaceChoiceWord(PlaceChoice::Few) == "skip:few" && PlaceChoiceWord(PlaceChoice::Present) == "skip:present" &&
+              PlaceChoiceWord(PlaceChoice::Place) == "place",
+          "the place words");
+}
+
 int main(int argc, char** argv)
 {
     std::string const root = argc > 1 ? argv[1] : ".";
@@ -910,6 +991,7 @@ int main(int argc, char** argv)
 
     Samples();
     ObjectCases();
+    PlaceCases();
 
     std::cout << "search seed " << seed << "\n";
     std::mt19937_64 rng(seed);

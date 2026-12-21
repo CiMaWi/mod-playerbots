@@ -703,6 +703,75 @@ constexpr ObjectChoice ObjectChoiceOf(ObjectFacts const& f)
     return f.busy ? ObjectChoice::Busy : ObjectChoice::Click;
 }
 
+// WI21d, WI.19: placing a group object at the group's rest hold or set-out wait (a feast from the bags, a mage's
+// Ritual of Refreshment, a warlock's Ritual of Souls): when GROUP_PLACE_GAINERS or more members near gain (the click's
+// gain test: not well fed, not provisioned, no stone), the group has that many, and none of the kind stands in range;
+// one place per kind and hold. The caller lists the objects near (PlacedKindOf) and counts the gainers
+constexpr std::uint8_t GROUP_PLACE_GAINERS = 3;
+
+// The rituals a member places: the kind its completion gives, the spells highest rank first, the reagent
+struct PlaceRitual
+{
+    GroupObjectKind kind{GroupObjectKind::Count};
+    std::array<std::uint32_t, 2> spells{};
+    std::uint32_t reagent{0};
+};
+constexpr std::array<PlaceRitual, 2> PLACE_RITUALS = {
+    {{GroupObjectKind::Table, {58659, 43987}, 17020}, {GroupObjectKind::Soulwell, {58887, 29893}, 6265}}};
+
+// The kind an object near stands for: a ritual portal for what its completion gives (the table, the soulwell), so a
+// started ritual counts as the object it becomes
+constexpr GroupObjectKind PlacedKindOf(std::uint32_t entry)
+{
+    if (entry == RITUAL_OBJECTS[0] || entry == RITUAL_OBJECTS[1])
+        return GroupObjectKind::Table;
+    if (entry == RITUAL_OBJECTS[2] || entry == RITUAL_OBJECTS[3])
+        return GroupObjectKind::Soulwell;
+    return GroupObjectKindOf(entry);
+}
+
+// Place: the member places one; Placed: it placed one this hold (no row); Present, Few: a row, once a hold
+enum class PlaceChoice : std::uint8_t
+{
+    Place,
+    Placed,
+    Present,
+    Few,
+    Count
+};
+
+constexpr std::array<std::string_view, static_cast<std::size_t>(PlaceChoice::Count)> PLACE_CHOICE_WORDS = {
+    "place", "skip:placed", "skip:present", "skip:few"};
+
+constexpr std::string_view PlaceChoiceWord(PlaceChoice choice)
+{
+    std::size_t const index = static_cast<std::size_t>(choice);
+    return index < PLACE_CHOICE_WORDS.size() ? PLACE_CHOICE_WORDS[index] : std::string_view("skip:none");
+}
+
+struct PlaceFacts
+{
+    GroupObjectKind kind{GroupObjectKind::Count};
+    std::uint8_t groupSize{0};  // the group's members
+    std::uint8_t gainers{0};    // the members within GROUP_OBJECT_YARDS who gain, the placer too
+    bool placed{false};         // the member placed one of the kind this hold
+    float x{0.0f};
+    float y{0.0f};
+    float z{0.0f};
+};
+
+// The place rule (pure; asked at a hold, at most once per trigger check)
+inline PlaceChoice PlaceFor(PlaceFacts const& f, std::span<GroupObject const> objects)
+{
+    if (f.placed)
+        return PlaceChoice::Placed;
+    if (ObjectInRange(f.kind, objects, f.x, f.y, f.z))
+        return PlaceChoice::Present;
+    if (f.groupSize < GROUP_PLACE_GAINERS || f.gainers < GROUP_PLACE_GAINERS)
+        return PlaceChoice::Few;
+    return PlaceChoice::Place;
+}
+
 // The needs the situation has, as bits (NeedBit); danger is Danger(situation)
 inline NeedMask WantedNeeds(Situation const& situation, float danger)
 {

@@ -90,6 +90,12 @@ public:
             { return new ItemFightTrigger(botAI, need); };
         creators["item flight"] = [](PlayerbotAI* botAI) { return new ItemFlightTrigger(botAI); };
         creators["item object"] = [](PlayerbotAI* botAI) { return new GroupObjectTrigger(botAI); };
+        creators["item place"] = [](PlayerbotAI* botAI)
+        { return new GroupPlaceTrigger(botAI, "item place", ItemUse::GroupObjectKind::Feast); };
+        creators["ritual of refreshment"] = [](PlayerbotAI* botAI)
+        { return new GroupPlaceTrigger(botAI, "ritual of refreshment", ItemUse::GroupObjectKind::Table); };
+        creators["ritual of souls"] = [](PlayerbotAI* botAI)
+        { return new GroupPlaceTrigger(botAI, "ritual of souls", ItemUse::GroupObjectKind::Soulwell); };
         creators["fear sleep sap"] = &TriggerContext::fear_sleep_sap;
         creators["poison disease bleed"] = &TriggerContext::poison_disease_bleed;
 
