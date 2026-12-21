@@ -79,3 +79,14 @@ bool CastTricksOfTheTradeOnMainTankAction::isUseful()
 {
     return CastSpellAction::isUseful() && AI_VALUE2(float, "distance", GetTargetName()) < 20.0f;
 }
+
+bool CastPremeditationAction::isUseful() { return bot->GetComboPoints() == 0 && CastSpellAction::isUseful(); }
+
+bool CastPreparationAction::isUseful()
+{
+    // Evasion (5277, 26669) and Vanish (1856, 1857, 26889) by rank: the cooldown sits on the rank that was cast
+    for (uint32 const spellId : {5277u, 26669u, 1856u, 1857u, 26889u})
+        if (bot->HasSpellCooldown(spellId))
+            return CastBuffSpellAction::isUseful();
+    return false;
+}

@@ -121,6 +121,11 @@ public:
         creators["fan of knives"] = &RogueAiObjectContextInternal::fan_of_knives;
         creators["killing spree"] = &RogueAiObjectContextInternal::killing_spree;
         creators["cold blood"] = &RogueAiObjectContextInternal::cold_blood;
+        creators["hemorrhage"] = &RogueAiObjectContextInternal::hemorrhage;
+        creators["premeditation"] = &RogueAiObjectContextInternal::premeditation;
+        creators["preparation"] = &RogueAiObjectContextInternal::preparation;
+        creators["shadowstep"] = &RogueAiObjectContextInternal::shadowstep;
+        creators["shadow dance"] = &RogueAiObjectContextInternal::shadow_dance;
     }
 
 private:
@@ -174,6 +179,11 @@ private:
     static Action* fan_of_knives(PlayerbotAI* botAI) { return new FanOfKnivesAction(botAI); }
     static Action* killing_spree(PlayerbotAI* botAI) { return new CastKillingSpreeAction(botAI); }
     static Action* cold_blood(PlayerbotAI* botAI) { return new CastColdBloodAction(botAI); }
+    static Action* hemorrhage(PlayerbotAI* botAI) { return new CastHemorrhageAction(botAI); }
+    static Action* premeditation(PlayerbotAI* botAI) { return new CastPremeditationAction(botAI); }
+    static Action* preparation(PlayerbotAI* botAI) { return new CastPreparationAction(botAI); }
+    static Action* shadowstep(PlayerbotAI* botAI) { return new CastShadowstepAction(botAI); }
+    static Action* shadow_dance(PlayerbotAI* botAI) { return new CastShadowDanceAction(botAI); }
 };
 
 SharedNamedObjectContextList<Strategy> RogueAiObjectContext::sharedStrategyContexts;

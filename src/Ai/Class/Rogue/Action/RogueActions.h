@@ -153,4 +153,42 @@ public:
     ActionThreatType getThreatType() override { return ActionThreatType::Aoe; }
 };
 
+// KC16e-1, Subtlety: Hemorrhage is the builder of the tree, in melee reach
+class CastHemorrhageAction : public CastMeleeSpellAction
+{
+public:
+    CastHemorrhageAction(PlayerbotAI* botAI) : CastMeleeSpellAction(botAI, "hemorrhage") {}
+};
+
+// Premeditation gives two combo points on the current target: useful with none held (the spell's own range gate)
+class CastPremeditationAction : public CastSpellAction
+{
+public:
+    CastPremeditationAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "premeditation") {}
+
+    bool isUseful() override;
+};
+
+// Preparation resets the escapes: useful only while Evasion or Vanish is on cooldown
+class CastPreparationAction : public CastBuffSpellAction
+{
+public:
+    CastPreparationAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "preparation") {}
+
+    bool isUseful() override;
+};
+
+// Shadowstep closes on the current target
+class CastShadowstepAction : public CastSpellAction
+{
+public:
+    CastShadowstepAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "shadowstep") {}
+};
+
+class CastShadowDanceAction : public CastBuffSpellAction
+{
+public:
+    CastShadowDanceAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "shadow dance") {}
+};
+
 #endif
