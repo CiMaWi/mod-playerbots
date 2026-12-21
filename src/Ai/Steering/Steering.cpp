@@ -2637,8 +2637,10 @@ bool FightAllow(PlayerbotAI* botAI, FightRow row, bool on, std::uint64_t anchorI
         std::uint64_t const selected = botAI->GetBot()->GetTarget().GetRawValue();
         if (bit & FIGHT_LATCHED)
         {
+            // I-FP7: a reach of the other kind on another anchor is refused; the action orders its own path
             FightPlaceRules::Latch latch = LatchOf(*store);
-            FightPlaceRules::Allow(latch, bit, selected, anchorId, reach, melee);
+            if (!FightPlaceRules::Allow(latch, bit, selected, anchorId, reach, melee))
+                return false;
             SetLatch(*store, latch);
         }
         else

@@ -119,7 +119,8 @@ enum class Mutant : std::uint8_t
     WalkFirstOff,            // CF.122: a walk to a melee reach never refuses the casts a move breaks
     WalkFirstAnyReach,       // CF.122: ... a walk to any reach does, a spell's or a heal's too
     WalkFirstForever,        // CF.122: ... and the walk that gains nothing never gives them back
-    WalkClockUnderHold       // CF.122: the walk's clock runs while a cast holds the bot
+    WalkClockUnderHold,      // CF.122: the walk's clock runs while a cast holds the bot
+    ReachTakesOtherKind      // I-FP7 (AU13): a reach grant takes the latch from another kind's reach and anchor
 };
 
 inline Mutant mutant = Mutant::None;
@@ -409,11 +410,20 @@ inline void Select(Latch& latch, std::uint64_t selected)
 }
 
 // An action switches a latched row on for the selected target, with its anchor and reach (0 keeps the last), the reach
-// a melee one or not
-inline void Allow(Latch& latch, std::uint8_t row, std::uint64_t selected, std::uint64_t anchor, float reach,
+// a melee one or not. I-FP7 (AU13): a reach of the other kind than the latched one, on another anchor, is refused
+// (false, the latch kept), so its action orders its own path instead of being served on the other reach's anchor
+inline bool Allow(Latch& latch, std::uint8_t row, std::uint64_t selected, std::uint64_t anchor, float reach,
                   bool melee = false)
 {
     Select(latch, selected);
+    bool otherKind = reach > 0.0f && latch.rows && latch.reach > 0.0f && latch.melee != melee && latch.anchor &&
+                     anchor != latch.anchor;
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+    if (mutant == Mutant::ReachTakesOtherKind)
+        otherKind = false;
+#endif
+    if (otherKind)
+        return false;
     latch.rows = static_cast<std::uint8_t>(latch.rows | row);
     if (anchor)
         latch.anchor = anchor;
@@ -422,6 +432,7 @@ inline void Allow(Latch& latch, std::uint8_t row, std::uint64_t selected, std::u
         latch.reach = reach;
         latch.melee = melee;
     }
+    return true;
 }
 
 // CF.120: the extra role's node that named the reach is no longer due: anchor and reach return to the role's, the

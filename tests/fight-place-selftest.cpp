@@ -10,7 +10,8 @@
 // target that can be reached is reached (the entries above FightReach together never close its region, FightDanger's
 // case excepted), I-FP3 from a cast's start to its end the layer starts no move unless FightDanger or a test row
 // breaks, I-FP4 Fight's entries end with the target, the fight, death, a flight or "stay", I-FP5 in reach with nothing
-// broken the bot stands, I-FP6 a step out of an area ends outside it and in no other known one. Invariant 0 is a case's
+// broken the bot stands, I-FP6 a step out of an area ends outside it and in no other known one, I-FP7 a reach reported
+// granted is served by the layer's next step or taken by a later grant of its own kind. Invariant 0 is a case's
 // own expectation. Then generated fights (part b): seeded fights of every role, played forward in 0.2 s steps with
 // the target moving and turning, casts, harmful areas, free creatures, creatures fighting the group, foreign moves and
 // stops, target changes, flight, stay and walls, every invariant checked at each step it applies to, and a calm tail
@@ -40,7 +41,7 @@ namespace SR = SteeringRules;
 using Steering::Rank;
 using Steering::RankValue;
 
-constexpr int INVARIANTS = 6;
+constexpr int INVARIANTS = 7;
 
 struct Tally
 {
@@ -897,6 +898,99 @@ void PlaceBackFacts()
     Check(4, Find(s, Rank::FightPlace, SR::Kind::Within) < 0, "no place row outlives its target");
 }
 
+// AU13 (I-FP7): one step's interval of reach grants, in turn, as an off-healer makes them: the heal reach on a patient
+// and the melee reach on the target, into the one latch
+struct ReachGrant
+{
+    std::uint64_t anchor;
+    float reach;
+    bool melee;
+};
+
+// Whether every grant the action reports is served by the step after the interval (its anchor and reach, by
+// Steering's FightAnchor) or taken by a later grant of its own kind; a refused grant orders its own path
+bool IntervalServed(FP::Latch& latch, std::uint64_t selected, ReachGrant const* grants, std::size_t count)
+{
+    constexpr std::uint8_t REACH = 1u << 1;
+    std::array<bool, 4> reported{};
+    for (std::size_t i = 0; i < count; ++i)
+        reported[i] = FP::Allow(latch, REACH, selected, grants[i].anchor, grants[i].reach, grants[i].melee);
+    std::uint64_t const served = latch.rows && latch.anchor ? latch.anchor : selected;
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        if (!reported[i])
+            continue;
+        bool ownKindLater = false;
+        for (std::size_t j = i + 1; j < count; ++j)
+            ownKindLater = ownKindLater || (reported[j] && grants[j].melee == grants[i].melee);
+        bool const stepServes =
+            served == grants[i].anchor && latch.reach == grants[i].reach && latch.melee == grants[i].melee;
+        if (!stepServes && !ownKindLater)
+            return false;
+    }
+    return true;
+}
+
+void ReachKinds()
+{
+    currentCase = "reach-kinds";
+    constexpr std::uint8_t PLACE = 1u << 2;
+    constexpr std::uint64_t TARGET = 1;
+    constexpr std::uint64_t PATIENT = 9;
+    ReachGrant const melee{TARGET, 5.0f, true};
+    ReachGrant const heal{PATIENT, 38.5f, false};
+
+    FP::Latch meleeOnly;
+    std::array<ReachGrant, 2> const swings{melee, ReachGrant{TARGET, 5.5f, true}};
+    Check(7, IntervalServed(meleeOnly, TARGET, swings.data(), swings.size()) && meleeOnly.reach == 5.5f,
+          "a melee bot's grants on its target are served as before");
+    FP::Latch healOnly;
+    std::array<ReachGrant, 2> const patients{heal, ReachGrant{8, 38.5f, false}};
+    Check(7, IntervalServed(healOnly, TARGET, patients.data(), patients.size()) && healOnly.anchor == 8,
+          "a healer's grants on two patients are served as before, the last one by the step");
+
+    FP::Latch healFirst;
+    std::array<ReachGrant, 2> const healThenMelee{heal, melee};
+    Check(7, IntervalServed(healFirst, TARGET, healThenMelee.data(), healThenMelee.size()),
+          "heal then melee reach: each grant reported is served");
+    Check(7, healFirst.anchor == PATIENT && !healFirst.melee,
+          "a melee grant on another reach's anchor leaves the latch to it and orders its own path");
+    FP::Latch meleeFirst;
+    std::array<ReachGrant, 2> const meleeThenHeal{melee, heal};
+    Check(7, IntervalServed(meleeFirst, TARGET, meleeThenHeal.data(), meleeThenHeal.size()),
+          "melee then heal reach: each grant reported is served");
+    Check(7, meleeFirst.anchor == TARGET && meleeFirst.melee, "so does a heal grant on the melee reach's");
+
+    FP::Latch inTurn;
+    bool served = true;
+    for (int interval = 0; interval < 4; ++interval)
+    {
+        std::array<ReachGrant, 1> const one{interval % 2 ? melee : heal};
+        served = served && IntervalServed(inTurn, TARGET, one.data(), one.size());
+    }
+    Check(7, served, "heal and melee reach in turn, a step between: every grant reported is served");
+
+    FP::Latch ended;
+    std::array<ReachGrant, 1> const healOne{heal};
+    std::array<ReachGrant, 1> const meleeOne{melee};
+    IntervalServed(ended, TARGET, healOne.data(), healOne.size());
+    FP::RoleReach(ended);
+    bool const afterNode = IntervalServed(ended, TARGET, meleeOne.data(), meleeOne.size());
+    Check(7, afterNode && ended.anchor == TARGET && ended.melee,
+          "after the heal node's reach ended, the melee grant takes the latch");
+    FP::Latch reselected;
+    IntervalServed(reselected, TARGET, healOne.data(), healOne.size());
+    std::array<ReachGrant, 1> const newTarget{ReachGrant{2, 5.0f, true}};
+    Check(7, IntervalServed(reselected, 2, newTarget.data(), newTarget.size()) && reselected.anchor == 2,
+          "a new selection ends the heal reach; the melee grant on it takes the latch");
+
+    FP::Latch placed;
+    FP::Allow(placed, PLACE, TARGET, PATIENT, 38.5f);
+    bool const refused = !FP::Allow(placed, 1u << 1, TARGET, TARGET, 5.0f, true);
+    Check(7, refused && placed.rows == PLACE && placed.anchor == PATIENT,
+          "a refused grant switches no row on and keeps the latched anchor");
+}
+
 // CF.122: walk first. A melee reach row on, beyond it, under Fight's order: the gate refuses the casts a move breaks;
 // in reach, under no order, or for a spell or heal reach: not. A bot that steps without casting 3 s and gains under
 // 0.5 yd gets its casts back until a gain or a new anchor or reach; a step a cast holds runs no clock
@@ -1592,6 +1686,7 @@ void HandMade()
     PlaceYields();
     BackGains();
     PlaceBackFacts();
+    ReachKinds();
     WalkFirst();
     Full();
 }
@@ -1604,7 +1699,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 18> MUTANTS{{
+constexpr std::array<MutantRow, 19> MUTANTS{{
     {FP::Mutant::RefusesForeign, "refuses a movement that is not the layer's", 1},
     {FP::Mutant::KeepOutsAlone, "tests each keep-out alone", 2},
     {FP::Mutant::HoldBelowReach, "holds the cast below the reach", 3},
@@ -1623,6 +1718,7 @@ constexpr std::array<MutantRow, 18> MUTANTS{{
     {FP::Mutant::WalkFirstAnyReach, "walks first to any reach", 0},
     {FP::Mutant::WalkFirstForever, "walks first without end", 0},
     {FP::Mutant::WalkClockUnderHold, "runs the walk's clock under a cast's hold", 0},
+    {FP::Mutant::ReachTakesOtherKind, "lets a reach grant take another kind's reach and anchor", 7},
 }};
 
 void Mutants()
