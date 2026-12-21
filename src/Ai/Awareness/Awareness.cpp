@@ -37,6 +37,7 @@
 #include "EventWanted.h"
 #include "GameGraveyard.h"
 #include "GameTime.h"
+#include "GearLevelRules.h"
 #include "GenericSpellActions.h"
 #include "GhostWait.h"
 #include "GridNotifiers.h"
@@ -582,6 +583,25 @@ void FillSide(Player* bot, Store const* store, float& petShare, float& petPct)
     petPct = pet ? pet->GetHealthPct() : 0.0f;
 }
 
+// AU23: the item level of what the bot wears; a broken item counts nothing, as the engine removes its stats
+uint32 WornItemLevel(Player* bot)
+{
+    GearLevelRules::Worn worn;
+    worn.titanGrip = bot->HasAura(49152);  // SPELL_TITAN_GRIP
+    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+    {
+        Item const* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+        if (!item)
+            continue;
+        GearLevelRules::Slot& out = worn.slots[slot];
+        out.present = true;
+        out.itemLevel = item->GetTemplate()->ItemLevel;
+        out.broken = item->IsBroken();
+        out.twoHand = item->GetTemplate()->InventoryType == INVTYPE_2HWEAPON;
+    }
+    return GearLevelRules::AverageItemLevel(worn);
+}
+
 void FillSelf(PlayerbotAI* botAI, Player* bot, AwarenessRules::Self& self)
 {
     self.guid = bot->GetGUID().GetRawValue();
@@ -594,7 +614,7 @@ void FillSelf(PlayerbotAI* botAI, Player* bot, AwarenessRules::Self& self)
     self.healthPct = bot->GetHealthPct();
     self.powerPct = bot->GetPowerPct(bot->getPowerType());
     // A player (botAI null, the scene's AT3b) keeps the item level and worth defaults
-    self.avgItemLevel = botAI ? static_cast<float>(botAI->GetEquipGearScore(bot)) : 0.0f;
+    self.avgItemLevel = botAI ? static_cast<float>(WornItemLevel(bot)) : 0.0f;
     self.speed = bot->GetSpeed(MOVE_RUN);  // AT1b: a bot runs to its target, mounted or not
     Unit* victim = bot->GetVictim();
     self.fightsGuid = victim ? victim->GetGUID().GetRawValue() : 0;
