@@ -88,6 +88,34 @@ inline Gate GateOf(GateInput const& in)
 // and for every other bot nothing changes
 inline bool BuysAtVendor(bool grantServer, bool ladderBot) { return !(grantServer && ladderBot); }
 
+// A test server's PvP purchase is virtual (WLO.15): it raises the bot's spent total kept on that server (two lasting
+// bot events, honor and arena points) and leaves the character's points as they are, so the ladder's return copies
+// only what the bot earned. The wallet is the points less that total, never below 0: a copied-in value below the
+// total buys nothing until the bot earns more (what earlier returns took is not given back).
+constexpr std::array<char const*, 2> SpentEvent = {"pvp_spent_honor", "pvp_spent_arena"};
+
+struct Spent
+{
+    uint32_t Honor = 0;
+    uint32_t ArenaPoints = 0;
+};
+
+inline uint32_t WalletOf(uint32_t points, uint32_t spent) { return points > spent ? points - spent : 0; }
+
+inline uint32_t SpentAfter(uint32_t spent, uint32_t price)
+{
+    return price > UINT32_MAX - spent ? UINT32_MAX : spent + price;
+}
+
+// A purchase's only currency effect: the total rises by the price (the points are not an input, so they stay)
+inline Spent Paid(Spent const& spent, uint32_t honor, uint32_t arenaPoints)
+{
+    Spent after;
+    after.Honor = SpentAfter(spent.Honor, honor);
+    after.ArenaPoints = SpentAfter(spent.ArenaPoints, arenaPoints);
+    return after;
+}
+
 // The equipment slots whose items depend on each other: two rings, two trinkets (a unique item twice), the main and
 // the off hand (a two-hander's empty off hand)
 constexpr std::array<std::array<uint8_t, 2>, 3> PAIRED_SLOTS = {{{10, 11}, {12, 13}, {15, 16}}};

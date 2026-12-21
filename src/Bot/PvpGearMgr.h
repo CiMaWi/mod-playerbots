@@ -36,7 +36,8 @@ struct PvpStepItem;
 // store's set 1 hold its items, and the context swap wears that set in arenas and battlegrounds; nothing is created
 // or destroyed for a match. World thread only (startup, the login hook, the GM commands, the grant, the buying),
 // except the queue calls of the battleground hooks. Buying (Playerbots.PvpGear.Buy.Enable, always on with
-// Playerbots.Ladder.Role = 2; test servers only) changes the loadout in memory and the bot's honor and arena points.
+// Playerbots.Ladder.Role = 2; test servers only) changes the loadout in memory and raises the bot's spent total on
+// that server; the bot's honor and arena points stay (WLO.15, LoadoutGrantRules::WalletOf).
 class PvpGearMgr
 {
 public:
