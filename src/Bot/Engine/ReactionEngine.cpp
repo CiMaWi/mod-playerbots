@@ -16,6 +16,7 @@
 #include "CombatTrace.h"
 #include "Event.h"
 #include "GenericSpellActions.h"
+#include "OwnCastAnswer.h"
 #include "PerfMonitor.h"
 #include "PetCast.h"
 #include "PlayerbotAI.h"
@@ -132,12 +133,19 @@ bool ReactionEngine::FindReaction(bool minimal, bool canControlSelf, OwnCastNow 
                                 !InterruptBreaksNow(reaction, own->leftMs))
                                 reaction = nullptr;
                             // The cast in progress is the answer itself (a Howl of Terror cast with a cast time): a
-                            // row never breaks its own spell's cast to start it again (KC11f: a 30 ms stop-start loop)
-                            if (reaction && !byPet && asker->spellId && own->spell && own->spell->GetSpellInfo())
+                            // row never breaks its own spell's cast to start it again (KC11f: a 30 ms stop-start loop).
+                            // A spell cast at a unit is the same answer only at the row's unit (OwnCastAnswer.h)
+                            SpellInfo const* const ownInfo = own->spell ? own->spell->GetSpellInfo() : nullptr;
+                            if (reaction && !byPet && asker->spellId && ownInfo)
                             {
                                 uint32 const askId = asker->spellId->Get();
-                                if (askId && sSpellMgr->GetFirstSpellInChain(own->spell->GetSpellInfo()->Id) ==
-                                                 sSpellMgr->GetFirstSpellInChain(askId))
+                                uint32 const ownFirst = sSpellMgr->GetFirstSpellInChain(ownInfo->Id);
+                                uint32 const askFirst = askId ? sSpellMgr->GetFirstSpellInChain(askId) : 0;
+                                bool const needsUnit = ownInfo->NeedsExplicitUnitTarget();
+                                // the row's unit is read only for the same spell cast at a unit
+                                bool const atRowUnit = ownFirst == askFirst && needsUnit &&
+                                                       own->spell->m_targets.GetUnitTarget() == reaction->GetTarget();
+                                if (CastBreak::OwnCastAnswers(ownFirst, askFirst, needsUnit, atRowUnit))
                                     reaction = nullptr;
                             }
                         }

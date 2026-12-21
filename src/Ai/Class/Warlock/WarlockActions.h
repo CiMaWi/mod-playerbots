@@ -251,7 +251,8 @@ class CastDarkPactAction : public CastSpellAction
 public:
     CastDarkPactAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "dark pact") {}
 
-    std::string const GetTargetName() override { return "self target"; }
+    // The spell's target is the pet (a demon only): a test cast at the bot fails TARGET_IS_PLAYER (KC11f)
+    std::string const GetTargetName() override { return "pet target"; }
     bool isUseful() override;
 };
 

@@ -16,6 +16,9 @@
 //  5. I-C6 as CF.90 amends it: an answer the bot's pet casts (Spell Lock) never breaks, a Defensive or an Interrupt,
 //     over a hard cast or a channel, the GCD running or not, the enemy's time left from 0 to beyond the own cast's;
 //     the same asks without it decide as before.
+//  6. KC11f: a cast reaction whose answer the own cast already is (the same spell chain, no unit target or cast at
+//     the row's own unit) does not break it; the same spell at another unit (a Holy Light on a party member against
+//     the paladin's own Defensive Holy Light) or another spell still does; the reaction engine asks that rule.
 // Reads files relative to the current directory (the module root, as the selftests runner sets it).
 // Build (Git Bash, module root):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Bot/Engine /I src/Bot/Tactics /I <core>/src/common
@@ -30,6 +33,7 @@
 #include <string>
 
 #include "CastBreakRules.h"
+#include "OwnCastAnswer.h"
 
 namespace
 {
@@ -269,6 +273,36 @@ void TestPet()
           "the own answers in those cases break");
 }
 
+// KC11f: the own cast that already answers a row is kept; another unit or another spell still breaks it
+void TestOwnAnswer()
+{
+    std::uint32_t const howl = 5484;      // Howl of Terror, rank 1: an area at the caster
+    std::uint32_t const holyLight = 635;  // Holy Light, rank 1: cast at a unit
+    std::uint32_t const coil = 6789;      // Death Coil, rank 1
+    Check(CastBreak::OwnCastAnswers(howl, howl, false, false), "howl cast in progress answers its Defensive row");
+    Check(!CastBreak::OwnCastAnswers(holyLight, holyLight, true, false),
+          "holy light on a party member yields to the own Defensive holy light at self");
+    Check(CastBreak::OwnCastAnswers(holyLight, holyLight, true, true), "holy light already at the row's unit is kept");
+    Check(!CastBreak::OwnCastAnswers(coil, howl, false, false), "another spell's row still breaks the cast");
+    Check(!CastBreak::OwnCastAnswers(coil, howl, true, true), "another spell at the same unit still breaks");
+    Check(!CastBreak::OwnCastAnswers(0, 0, false, false), "no spell on either side answers nothing");
+    Check(!CastBreak::OwnCastAnswers(howl, 0, false, false), "a row with no spell id answers nothing");
+    // a channel at a unit: kept while the row names that unit, broken once the row's unit changed
+    Check(CastBreak::OwnCastAnswers(coil, coil, true, true) && !CastBreak::OwnCastAnswers(coil, coil, true, false),
+          "a cast at a unit: kept at the row's unit, broken at another");
+
+    // The reaction engine asks the rule with the chains' first ranks, the spell's unit need and the row's unit
+    std::ifstream in("src/Bot/Engine/ReactionEngine.cpp", std::ios::binary);
+    std::stringstream text;
+    text << in.rdbuf();
+    std::string const s = text.str();
+    for (char const* needle :
+         {"CastBreak::OwnCastAnswers(ownFirst, askFirst, needsUnit, atRowUnit)",
+          "sSpellMgr->GetFirstSpellInChain(ownInfo->Id)", "sSpellMgr->GetFirstSpellInChain(askId)",
+          "ownInfo->NeedsExplicitUnitTarget()", "own->spell->m_targets.GetUnitTarget() == reaction->GetTarget()"})
+        Check(s.find(needle) != std::string::npos, std::string("ReactionEngine.cpp asks the rule: ") + needle);
+}
+
 // The grep: the class rows and triggers the area rule replaced are gone (comments included)
 void TestGrep()
 {
@@ -311,6 +345,7 @@ int main()
     TestInvariant();
     TestNoteOne();
     TestPet();
+    TestOwnAnswer();
     TestGrep();
     std::printf("cast-break selftest: %d passed, %d failed\n", passed, failed);
     return failed == 0 ? 0 : 1;
