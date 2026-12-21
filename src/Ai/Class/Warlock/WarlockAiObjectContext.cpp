@@ -235,6 +235,8 @@ public:
         creators["fear on cc"] = &WarlockAiObjectContextInternal::fear_on_cc;
         creators["spell lock"] = &WarlockAiObjectContextInternal::spell_lock;
         creators["devour magic purge"] = &WarlockAiObjectContextInternal::devour_magic_purge;
+        creators["devour magic on party"] = &WarlockAiObjectContextInternal::devour_magic_on_party;
+        creators["health funnel"] = &WarlockAiObjectContextInternal::health_funnel;
         creators["seed of corruption"] = &WarlockAiObjectContextInternal::seed_of_corruption;
         creators["seed of corruption on attacker"] = &WarlockAiObjectContextInternal::seed_of_corruption_on_attacker;
         creators["rain of fire"] = &WarlockAiObjectContextInternal::rain_of_fire;
@@ -311,6 +313,8 @@ private:
     static Action* fear_on_cc(PlayerbotAI* botAI) { return new CastFearOnCcAction(botAI); }
     static Action* spell_lock(PlayerbotAI* botAI) { return new CastSpellLockAction(botAI); }
     static Action* devour_magic_purge(PlayerbotAI* botAI) { return new CastDevourMagicPurgeAction(botAI); }
+    static Action* devour_magic_on_party(PlayerbotAI* botAI) { return new CastDevourMagicOnPartyAction(botAI); }
+    static Action* health_funnel(PlayerbotAI* botAI) { return new CastHealthFunnelAction(botAI); }
     static Action* seed_of_corruption(PlayerbotAI* botAI) { return new CastSeedOfCorruptionAction(botAI); }
     static Action* seed_of_corruption_on_attacker(PlayerbotAI* botAI)
     {

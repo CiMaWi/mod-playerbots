@@ -21,7 +21,7 @@ inline constexpr auto AfflictionRows = spec::Rows(
     // Survive, Dispel, Interrupt
     SurviveRows, FelhunterRows,
     // Flight (awareness AS12b): the move tools, the racials, Drain Life (KC.31), the hinders
-    race::RaceRows, DrainLifeRow, FleeHinderRows,
+    race::RaceRows, DrainLifeRow, HealthFunnelRow, FleeHinderRows,
     // Rotation
     PetRows, TapRow, DarkPactRow, ShardRows, CcRows, GlyphTapRow, WardRow, TankRows, ImmolationAuraRow, AoeRows,
     race::RaceCooldownRows,

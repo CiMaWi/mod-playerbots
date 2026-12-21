@@ -107,6 +107,7 @@ std::unordered_map<std::string, SkillNoticeCategory> const& CategoryTable()
         {"mass dispel", C::Dispel},
         {"purge", C::Dispel},
         {"devour magic purge", C::Dispel},
+        {"devour magic on party", C::Dispel},
         {"tranquilizing shot", C::Dispel},
         {"cleanse magic", C::Dispel},
         {"cleanse magic on party", C::Dispel},

@@ -209,6 +209,19 @@ public:
     std::string const GetTargetName() override { return "current target"; }
 };
 
+// The felhunter's Devour Magic on a party member's magic effect (KC.41): the pet presses it from where it stands
+CURE_PARTY_ACTION(CastDevourMagicOnPartyAction, "devour magic", DISPEL_MAGIC);
+
+// Health Funnel: the bot's health for the pet's, while the bot's health allows (KC.41, KC.33's bound)
+class CastHealthFunnelAction : public CastSpellAction
+{
+public:
+    CastHealthFunnelAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "health funnel") {}
+
+    std::string const GetTargetName() override { return "pet target"; }
+    bool isUseful() override;
+};
+
 // Utility Spells
 
 class CastShadowWardAction : public CastBuffSpellAction

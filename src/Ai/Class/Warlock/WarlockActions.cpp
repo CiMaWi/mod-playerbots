@@ -59,6 +59,14 @@ bool CastDarkPactAction::isUseful()
                                       AI_VALUE2(uint8, "health", "self target"), sPlayerbotAIConfig.MediumHealth);
 }
 
+// Health Funnel costs the bot's health: allowed while health stands above the medium line, as the tap (KC.41)
+bool CastHealthFunnelAction::isUseful()
+{
+    Pet* pet = bot->GetPet();
+    return pet && pet->IsAlive() &&
+           WarlockTap::HealthAllows(AI_VALUE2(uint8, "health", "self target"), sPlayerbotAIConfig.MediumHealth);
+}
+
 // Banish holds only an elemental or a demon
 bool CastBanishOnCcAction::isPossible()
 {

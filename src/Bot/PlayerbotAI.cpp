@@ -4269,7 +4269,17 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
         if (PetBarSpell(spellId))
         {
             if (!PetPressable(pet, spellInfo, target))
-                return false;
+            {
+                // KC.41: a press the pet's global cooldown alone refuses (its autocast takes every one) is the core's
+                // pending pet cast, as a press out of range: the pet casts it at its first update after the cooldown,
+                // before its autocast, then turns back to its victim
+                if (!PetWaitsForGlobalCooldown(pet, spellInfo, target))
+                    return false;
+                Unit* const victim = pet->GetVictim();
+                pet->CastWhenWillAvailable(spellId, target, victim ? victim->GetGUID() : ObjectGuid::Empty,
+                                           bot->IsFriendlyTo(target));
+                return true;
+            }
             // CF.125: the pet's press claims for its owner, read before it runs (it may stop the cast it claims)
             GroupClaims::Press const claimPress = GroupClaims::ReadPress(pet, spellInfo, target);
             bot->GetSession()->HandlePetActionHelper(pet, pet->GetGUID(), spellId, ACT_ENABLED, target->GetGUID());

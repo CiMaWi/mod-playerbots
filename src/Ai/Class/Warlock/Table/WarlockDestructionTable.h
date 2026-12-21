@@ -21,7 +21,7 @@ inline constexpr auto DestructionRows = spec::Rows(
     // Survive, Dispel, Interrupt
     SurviveRows, FelhunterRows,
     // Flight (awareness AS12b): the move tools, the racials, Drain Life (KC.31), the hinders
-    race::RaceRows, DrainLifeLowRow, FleeHinderRows,
+    race::RaceRows, DrainLifeLowRow, HealthFunnelRow, FleeHinderRows,
     // Rotation
     PetRows, TapRow, ShardRows, CcRows, GlyphTapRow, WardRow, TankRows, ImmolationAuraRow, AoeRows,
     race::RaceCooldownRows, spec::Renewal("immolate", Subject::TargetMine),

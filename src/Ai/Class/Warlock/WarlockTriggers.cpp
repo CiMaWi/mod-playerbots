@@ -57,11 +57,15 @@ bool TooManySoulShardsTrigger::IsActive() { return WarlockShards::TooMany(GetSou
 
 bool OutOfSoulstoneTrigger::IsActive() { return GetSoulstoneCount(botAI->GetBot()) == 0; }
 
+// The best armor the bot knows is missing (KC.41): Fel Armor, else Demon Armor, else Demon Skin; a lesser armor on the
+// bot is upgraded
 bool DemonArmorTrigger::IsActive()
 {
     Unit* target = GetTarget();
-    return !botAI->HasAura("demon skin", target) && !botAI->HasAura("demon armor", target) &&
-           !botAI->HasAura("fel armor", target);
+    for (char const* armor : {"fel armor", "demon armor", "demon skin"})
+        if (AI_VALUE2(uint32, "spell id", armor))
+            return !botAI->HasAura(armor, target);
+    return false;
 }
 
 bool SoulLinkTrigger::IsActive()
