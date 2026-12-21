@@ -493,7 +493,10 @@ bool AssemblyMgr::MakeOffers(Request& request, uint32 now, Tuning const& tuning)
         std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::PurposeIn(*purposes, bot);
         return purpose && PurposeHolds(purpose->kind, purpose->state);
     };
-    std::vector<Offer> const offers = Candidates(request, *asker, *who, friends->Of(request.asker), held, tuning);
+    // GR19a: a person's acquaintance score with the asker (the world thread's store)
+    auto const knows = [&request](uint32 guid) { return FriendMgr::Knows(request.asker, guid); };
+    std::vector<Offer> const offers =
+        Candidates(request, *asker, *who, friends->Of(request.asker), held, knows, tuning);
 
     GroupPurposeRules::Purpose const* purpose = GroupPurposeMgr::Instance().ByAsker(request.asker);
     OfferNote note;
@@ -521,7 +524,8 @@ bool AssemblyMgr::MakeOffers(Request& request, uint32 now, Tuning const& tuning)
     std::vector<uint32>& offeredTo = _offeredBy[request.asker];
     for (Offer const& offer : offers)
     {
-        if (!RecordOffer(request, offer))
+        // A person's offer is the request's record only (Request::persons): no planner reads an inbox for a person
+        if (!RecordOffer(request, offer) || offer.person)
             continue;
         _inbox[offer.guid].push_back(note);
         offeredTo.push_back(offer.guid);
