@@ -579,7 +579,7 @@ static_assert(spec::Check(NoFiller) == spec::Fault::NoFinalFiller);
 static_assert(spec::Check(ConditionalFiller) == spec::Fault::FinalFillerConditional);
 static_assert(spec::Check(WhenFiller) == spec::Fault::FinalFillerConditional);
 static_assert(spec::Check(OptionFiller) == spec::Fault::FinalFillerConditional);
-static_assert(spec::Check(ReservedKind) == spec::Fault::ReservedWithoutInstead);
+static_assert(spec::Check(ReservedKind) == spec::Fault::PetWithoutUse);
 static_assert(spec::Check(HoldRow) == spec::Fault::None);
 static_assert(spec::Check(ControlWithInstead) == spec::Fault::None);
 static_assert(spec::Check(FormHeadsMove) == spec::Fault::None);
@@ -718,7 +718,7 @@ void TestHoldRow()
     Check(!spec::IsReserved(hinder) && hinder.instead == "fleeing in reach" &&
               spec::CheckRow(hinder) == spec::Fault::None,
           "a Control row with Instead keeps its trigger");
-    Check(spec::IsReserved(spec::Pet("set pet stance")), "Pet stays reserved");
+    Check(!spec::IsReserved(spec::Pet("set pet stance")), "Pet is no longer reserved (KC.19)");
 }
 
 // CFK2 item 2: an Opener row without Instead is due only while the bot is stealthed, its When terms after that
@@ -872,7 +872,7 @@ void TestRoleNodes()
     resolve.spell = [](std::string_view) { return spec::SpellName::Active; };
     resolve.actionSpell = [](std::string_view) { return std::string(); };
     resolve.inSiblingGroup = [](std::string_view) { return true; };
-    resolve.keepsLifeTime = [](std::string_view) { return true; };
+    resolve.lifeKept = [](std::string_view) { return true; };
     std::vector<spec::RowFinding> const catFound = spec::RowChecks(CatTable.View(), resolve);
     std::vector<spec::RowFinding> const fireFound = spec::RowChecks(FireTable.View(), resolve);
     Check(catFound.empty() && fireFound.size() == 1 && fireFound[0].kind == "row-option" &&
@@ -941,7 +941,7 @@ void TestRowChecks()
         return action == "melee" ? std::string() : (action == "lightning bolt" ? "lightnin bolt" : std::string(action));
     };
     resolve.inSiblingGroup = [](std::string_view) { return true; };
-    resolve.keepsLifeTime = [](std::string_view) { return true; };
+    resolve.lifeKept = [](std::string_view) { return true; };
 
     std::vector<std::string> found;
     for (spec::RowFinding const& finding : spec::RowChecks(CheckedTable.View(), resolve))
@@ -963,7 +963,7 @@ void TestRowChecks()
 
     resolve.inSiblingGroup = [](std::string_view) { return true; };
     resolve.handWritten = {};
-    resolve.keepsLifeTime = [](std::string_view action) { return action == "flame shock"; };
+    resolve.lifeKept = [](std::string_view action) { return action == "flame shock"; };
     found.clear();
     for (spec::RowFinding const& finding : spec::RowChecks(LifeTable.View(), resolve))
         if (finding.kind == "row-life")
@@ -971,6 +971,87 @@ void TestRowChecks()
     Check(found == std::vector<std::string>{"row-life:life#1"},
           "a target renewal whose action keeps no life time is listed; one that keeps it, an Instead row and a self "
           "renewal are not");
+}
+
+// KC5a-1 (INTERFACE section 16): the header forms, the Pet fault and the row-life damage clause, each with its mutant
+void TestKc5a1()
+{
+    spec::Row const summon = spec::Pet("summon imp", spec::PetUse::Summon);
+    spec::Row const order = spec::Pet("set pet stance", spec::PetUse::Order);
+    spec::Row const bare = spec::Pet("set pet stance");
+    spec::Row const old = spec::Pet("set pet stance").Instead("has pet");
+    Check(summon.petUse == spec::PetUse::Summon && order.petUse == spec::PetUse::Order &&
+              bare.petUse == spec::PetUse::None,
+          "a Pet row carries its use");
+    Check(spec::CheckRow(summon) == spec::Fault::None && spec::CheckRow(order) == spec::Fault::None &&
+              spec::CheckRow(old) == spec::Fault::None && !spec::IsReserved(summon),
+          "a Pet row with a use, or with Instead, is valid and Pet is not reserved");
+    Check(spec::CheckRow(bare) == spec::Fault::PetWithoutUse,
+          "a Pet row with neither a use nor Instead is PetWithoutUse");
+    spec::mutant = spec::Mutant::PetStillReserved;
+    bool const reservedCaught = spec::CheckRow(summon) == spec::Fault::ReservedWithoutInstead;
+    spec::mutant = spec::Mutant::PetFaultDropped;
+    bool const faultCaught = spec::CheckRow(bare) == spec::Fault::None;
+    spec::mutant = spec::Mutant::None;
+    Check(reservedCaught, "mutant PetStillReserved (Pet reserved again) is caught");
+    Check(faultCaught, "mutant PetFaultDropped (a bare Pet row passes) is caught");
+
+    Check(spec::IsReserved(spec::Renewal("searing totem", spec::Subject::Totem)) &&
+              !spec::IsReserved(spec::Renewal("mend pet", spec::Subject::Pet)) &&
+              !spec::IsReserved(spec::Renewal("beacon of light", spec::Subject::Tank)),
+          "Subject Totem stays reserved; Pet and Tank are not");
+    Check(spec::Heal("mend pet", spec::HealthTier::Medium, spec::HealScope::Pet).scope == spec::HealScope::Pet &&
+              spec::Heal("hand of protection", spec::HealthTier::Critical, spec::HealScope::Protect).scope ==
+                  spec::HealScope::Protect,
+          "Heal takes the Pet and Protect scopes");
+    Check(spec::Control("polymorph").controlUse == spec::ControlUse::Cc &&
+              spec::Control("hand of freedom", spec::ControlUse::Relieve).controlUse == spec::ControlUse::Relieve,
+          "Control defaults to Cc and takes Relieve");
+    spec::Row const ward = spec::Renewal("fire ward", spec::Subject::Self).When(spec::CastAtMe());
+    Check(ward.whenCount == 1 && ward.when[0].atom == spec::Atom::CastAtMe && spec::CheckRow(ward) == spec::Fault::None,
+          "the CastAtMe atom is a nameless term of a valid row");
+    Check(static_cast<uint32_t>(spec::DispelType::Enrage) == 9 &&
+              spec::CheckRow(spec::Dispel("tranquilizing shot", spec::DispelOn::Enemy, spec::DispelType::Enrage)) ==
+                  spec::Fault::None,
+          "DispelType::Enrage is the core's 9");
+
+    // KC.30: the damage-on-cast clause
+    Check(spec::DealsDamageOnCast({2, 0, 0}) && spec::DealsDamageOnCast({6, 31, 0}) &&
+              spec::DealsDamageOnCast({0, 0, 121}) && spec::DealsDamageOnCast({17, 0, 0}) &&
+              spec::DealsDamageOnCast({58, 0, 0}),
+          "DealsDamageOnCast is true for school, weapon and normalized weapon damage");
+    Check(!spec::DealsDamageOnCast({6, 0, 0}) && !spec::DealsDamageOnCast({6, 3, 0}) &&
+              !spec::DealsDamageOnCast({0, 0, 0}),
+          "DealsDamageOnCast is false for an aura-only spell");
+    using Ranks = std::vector<std::array<uint32_t, 3>>;
+    Ranks const hits = {{6, 0, 0}, {2, 6, 0}};
+    Ranks const dot = {{6, 0, 0}};
+    Check(spec::LifeKeptBy(true, {}) && spec::LifeKeptBy(false, hits) && !spec::LifeKeptBy(false, dot) &&
+              !spec::LifeKeptBy(false, {}),
+          "a debuff action keeps the life; a plain action does when a rank deals damage, not for a pure dot");
+    spec::RowResolvers resolve;
+    resolve.hasTrigger = [](std::string_view) { return true; };
+    resolve.hasStrategy = [](std::string_view) { return true; };
+    resolve.spell = [](std::string_view) { return spec::SpellName::Active; };
+    resolve.actionSpell = [](std::string_view) { return std::string(); };
+    resolve.inSiblingGroup = [](std::string_view) { return true; };
+    // "flame shock" is a plain cast that deals damage, "rend" a plain pure dot
+    resolve.lifeKept = [&](std::string_view action)
+    { return spec::LifeKeptBy(false, action == "flame shock" ? hits : dot); };
+    std::vector<std::string> found;
+    for (spec::RowFinding const& finding : spec::RowChecks(LifeTable.View(), resolve))
+        if (finding.kind == "row-life")
+            found.push_back(std::string(finding.name));
+    Check(found == std::vector<std::string>{"life#1"},
+          "row-life passes a plain cast that deals damage and lists a plain pure dot");
+    spec::mutant = spec::Mutant::DamageClauseDropped;
+    found.clear();
+    for (spec::RowFinding const& finding : spec::RowChecks(LifeTable.View(), resolve))
+        if (finding.kind == "row-life")
+            found.push_back(std::string(finding.name));
+    spec::mutant = spec::Mutant::None;
+    Check(found == std::vector<std::string>{"life#0", "life#1"},
+          "mutant DamageClauseDropped lists the damaging plain cast too, so the clause is what passes it");
 }
 
 // CF9f, I-C2 (INTERFACE §3.1): a Builder is held only while every resource its spell builds is full
@@ -1521,6 +1602,7 @@ int main()
     TestFormWait();
     TestAgainCount();
     TestHoldRow();
+    TestKc5a1();
     TestOpener();
     TestNonSpellRow();
     TestRoleNodes();

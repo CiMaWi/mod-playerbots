@@ -56,6 +56,7 @@ static_assert(static_cast<uint32>(spec::DispelType::Magic) == DISPEL_MAGIC);
 static_assert(static_cast<uint32>(spec::DispelType::Curse) == DISPEL_CURSE);
 static_assert(static_cast<uint32>(spec::DispelType::Disease) == DISPEL_DISEASE);
 static_assert(static_cast<uint32>(spec::DispelType::Poison) == DISPEL_POISON);
+static_assert(static_cast<uint32>(spec::DispelType::Enrage) == DISPEL_ENRAGE);
 // its mechanics the core's
 static_assert(static_cast<uint32>(spec::Mechanic::Charm) == MECHANIC_CHARM);
 static_assert(static_cast<uint32>(spec::Mechanic::Disoriented) == MECHANIC_DISORIENTED);
