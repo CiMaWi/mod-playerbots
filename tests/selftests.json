@@ -824,6 +824,23 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "group-item-selftest.cpp",
+            "includes": [
+                "src/Ai/Item",
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
+            ],
+            "args": [
+                "{repo}"
+            ],
+            "needs": [
+                "{repo}/tests/fixtures/item-use-dump.txt"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
             "file": "item-usable-selftest.cpp",
             "includes": [
                 "src/Ai/Item",

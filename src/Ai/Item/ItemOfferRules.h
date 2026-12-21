@@ -473,6 +473,82 @@ inline bool DecoyTarget(Situation const& situation, UsableEntry const& entry, Ta
 }
 }  // namespace OfferDetail
 
+// WI21a (WI.19): whom a group item reaches and who gains. The core's own skips decide: a unit outside the party (a
+// party target in a raid reaches the user's subgroup only), beyond the radius, at the entry's top level or above, or
+// covered (GroupAura) is not reached; a covered member does not block the use, it only does not count. A heal gains
+// only the hurt. The sample lists MAX_NEAR units, so a big raid is clipped
+struct GroupReach
+{
+    std::uint8_t members{0};  // the others who gain
+    bool user{false};         // the user gains too
+};
+
+inline bool GroupGains(UsableEntry const& entry, std::uint8_t level, std::uint8_t covered, float healthPct)
+{
+    if (entry.topLevel > 0 && level >= entry.topLevel)
+        return false;
+    if ((covered & entry.coverAuras) != 0)
+        return false;
+    return entry.kind != Kind::Heal || healthPct < HEAL_HEALTH_PCT;
+}
+
+inline GroupReach GroupGain(Situation const& situation, UsableEntry const& entry)
+{
+    using namespace OfferDetail;
+    GroupReach reach;
+    reach.user = GroupGains(entry, situation.level, situation.selfCovered, situation.healthPct);
+    for (std::size_t i = 0; i < UnitCount(situation); ++i)
+    {
+        NearUnit const& unit = situation.units[i];
+        if (!unit.friendly || !Alive(unit) || (!entry.raidArea && !unit.party))
+            continue;
+        if (entry.radiusYards > 0.0f && BotDistance(situation, unit) > entry.radiusYards)
+            continue;
+        if (GroupGains(entry, unit.level, unit.coveredAuras, unit.healthPct) && reach.members < 255)
+            ++reach.members;
+    }
+    return reach;
+}
+
+// WI21a, the object rule (WI21c and WI21d read it): at most one group object of a kind (a feast, a soulwell, a
+// refreshment table) within GROUP_OBJECT_YARDS of another; the caller lists the objects near, the rule scans nothing
+constexpr float GROUP_OBJECT_YARDS = 40.0f;  // the sample's friend reach: a member near the one there walks to it
+
+enum class GroupObjectKind : std::uint8_t
+{
+    Feast,
+    Soulwell,
+    Table,
+    Count
+};
+
+struct GroupObject
+{
+    GroupObjectKind kind{GroupObjectKind::Feast};
+    float x{0.0f};
+    float y{0.0f};
+    float z{0.0f};
+};
+
+// One of the kind already stands within reach of the spot: none is placed there
+inline bool ObjectInRange(GroupObjectKind kind, std::span<GroupObject const> objects, float x, float y, float z,
+                          float reach = GROUP_OBJECT_YARDS)
+{
+    for (GroupObject const& object : objects)
+        if (object.kind == kind && OfferDetail::Distance(object.x, object.y, object.z, x, y, z) <= reach)
+            return true;
+    return false;
+}
+
+// The rule's invariant over a world: no two objects of one kind within reach of each other
+inline bool AtMostOne(std::span<GroupObject const> objects, float reach = GROUP_OBJECT_YARDS)
+{
+    for (std::size_t i = 0; i < objects.size(); ++i)
+        if (ObjectInRange(objects[i].kind, objects.subspan(i + 1), objects[i].x, objects[i].y, objects[i].z, reach))
+            return false;
+    return true;
+}
+
 // The needs the situation has, as bits (NeedBit); danger is Danger(situation)
 inline NeedMask WantedNeeds(Situation const& situation, float danger)
 {
@@ -811,6 +887,17 @@ inline bool AnswerTarget(Situation const& situation, UsableEntry const& entry, N
     hits = 1;
     Shape const shape = entry.shape;
 
+    // WI21a (WI.19): a group item is used for the others it reaches, never for the user alone; hits: those who gain
+    if (entry.partyArea && SelfNeed(need))
+    {
+        GroupReach const reach = GroupGain(situation, entry);
+        if (reach.members == 0)
+            return false;
+        target = SelfTarget(situation, shape);
+        hits = static_cast<std::uint8_t>(std::min(reach.members + (reach.user ? 1 : 0), 255));
+        return true;
+    }
+
     // a heal while the bot is whole goes to the most hurt friend in reach, by an item that can be aimed at one
     if (need == Need::Heal && situation.healthPct >= HEAL_HEALTH_PCT)
     {
@@ -902,7 +989,8 @@ inline SpendCase SpendCaseFor(Situation const& situation, UsableEntry const& ent
         if (index >= 0 && situation.units[static_cast<std::size_t>(index)].flees)
             spendCase.minutesSaved = RUNNER_MINUTES;
     }
-    spendCase.hits = hits;
+    spendCase.hits = entry.partyArea ? 1 : hits;  // WI21a: a group item's hits are its members
+    spendCase.members = entry.partyArea ? hits : 1;
     spendCase.stake = situation.stake;
     spendCase.won = OfferDetail::Won(situation);
     spendCase.deathCopper = DeathCopper(situation.earnCopperPerMinute, situation.repairCopper);
@@ -936,7 +1024,9 @@ inline Offer MakeOffer(Situation const& situation, std::span<UsableEntry const> 
 {
     using namespace OfferDetail;
     Offer offer;
-    float const danger = Danger(situation);
+    FightDanger const fight = FightDangerOf(situation);
+    float const danger = fight.danger;
+    float const groupDanger = std::max(danger, fight.groupDanger);  // WI21a: a group item weighs the group's
     NeedMask const wanted = WantedNeeds(situation, danger);
     if (wanted == 0)
         return offer;
@@ -1010,7 +1100,8 @@ inline Offer MakeOffer(Situation const& situation, std::span<UsableEntry const> 
             std::uint8_t hits = 1;
             if (!AnswerTarget(situation, entry, need, target, hits))
                 continue;
-            SpendCase const spendCase = SpendCaseFor(situation, entry, danger, hits, false);
+            SpendCase const spendCase =
+                SpendCaseFor(situation, entry, entry.partyArea ? groupDanger : danger, hits, false);
             SpendVerdict const verdict = Spend(spendCase);
             if (!verdict.spend)
             {

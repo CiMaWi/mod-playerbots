@@ -300,9 +300,34 @@ bool AddUnit(Situation& situation, Player* bot, Unit* unit, bool sightKnown = fa
 // WI18: a member's body lies where it died (not released: a ghost stands at the graveyard)
 bool LiesDead(Player* member) { return member->getDeathState() == DeathState::Corpse; }
 
+// WI21a: the group auras the fight list's group items ask about; 0 (none held): no aura is read
+std::uint8_t CoverBitsOf(std::vector<UsableEntry> const& fight)
+{
+    std::uint8_t bits = 0;
+    for (UsableEntry const& entry : fight)
+        if (entry.partyArea)
+            bits |= entry.coverAuras;
+    return bits;
+}
+
+// WI21a: which of the asked group auras the unit carries
+std::uint8_t CoveredBy(Unit* unit, std::uint8_t bits)
+{
+    std::uint8_t covered = 0;
+    if (!bits)
+        return covered;
+    for (GroupAuraSpell const& row : GROUP_AURA_SPELLS)
+    {
+        std::uint8_t const bit = GroupAuraBit(row.aura);
+        if ((bits & bit) && !(covered & bit) && unit->HasAura(row.spell))
+            covered |= bit;
+    }
+    return covered;
+}
+
 // The group's members near; withDead (WI18: the fight list holds a resurrection) adds the bodies near too, a friendly
-// unit with no health that only the resurrection need reads
-void SampleGroup(Situation& situation, Player* bot, bool withDead)
+// unit with no health that only the resurrection need reads. WI21a: each with its party and the asked auras
+void SampleGroup(Situation& situation, Player* bot, bool withDead, std::uint8_t coverBits)
 {
     Group* group = bot->GetGroup();
     if (!group)
@@ -317,9 +342,14 @@ void SampleGroup(Situation& situation, Player* bot, bool withDead)
             ++situation.groupDead;
         else if (member->GetHealthPct() < HEAL_HEALTH_PCT)
             ++situation.groupHurt;
-        if ((member->IsAlive() || (withDead && LiesDead(member))) && bot->IsWithinDistInMap(member, FRIEND_YARDS) &&
-            AddUnit(situation, bot, member) && !member->IsAlive())
-            situation.units[situation.unitCount - 1].healthPct = 0.0f;
+        if (!(member->IsAlive() || (withDead && LiesDead(member))) || !bot->IsWithinDistInMap(member, FRIEND_YARDS) ||
+            !AddUnit(situation, bot, member))
+            continue;
+        NearUnit& listed = situation.units[situation.unitCount - 1];
+        if (!member->IsAlive())
+            listed.healthPct = 0.0f;
+        listed.party = group->SameSubGroup(bot, member);
+        listed.coveredAuras = CoveredBy(member, coverBits);
     }
 }
 
@@ -633,7 +663,9 @@ Situation Sample(PlayerbotAI* botAI, Player* bot, BotUsable& usable, std::uint32
         if (other && other->IsAlive() && !other->IsTotem())
             AddUnit(situation, bot, other);
     }
-    SampleGroup(situation, bot, (usable.fightKinds & KindBit(Kind::Resurrect)) != 0);
+    std::uint8_t const coverBits = CoverBitsOf(usable.fight);
+    situation.selfCovered = CoveredBy(bot, coverBits);
+    SampleGroup(situation, bot, (usable.fightKinds & KindBit(Kind::Resurrect)) != 0, coverBits);
     // WI17: the units an area item could pull, only in a fight with one held
     if (situation.inFight)
         if (float const reach = AimReachOf(usable.fight); reach > 0.0f)

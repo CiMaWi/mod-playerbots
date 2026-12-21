@@ -78,6 +78,68 @@ constexpr bool StopsCast(Record const& record)
     return false;
 }
 
+// WI21a: the use reaches the raid around the user, not only the user's party (a raid target)
+constexpr bool RaidArea(Record const& record)
+{
+    std::size_t const count = std::min<std::size_t>(record.effectCount, record.effects.size());
+    for (std::size_t i = 0; i < count; ++i)
+        if (record.effects[i].targetA == KindIds::TARGET_UNIT_CASTER_AREA_RAID ||
+            record.effects[i].targetB == KindIds::TARGET_UNIT_CASTER_AREA_RAID)
+            return true;
+    return false;
+}
+
+// WI21a: the group items whose auras the core checks. A unit carrying a covering aura gains nothing: the drums'
+// exclusion 51120 is skipped by the core (SpellInfoCorrections: ExcludeTargetAuraSpell on 35475-35478), the own
+// aura only refreshes. topLevel: spell_gen_filter_party_level_80 drops units of level 80 from Drums of War, Battle
+// and Restoration (not Speed). The script drums' blessings (72586, 72588) do not stack with a paladin's or druid's
+struct GroupItemAura
+{
+    std::uint32_t useSpell;
+    std::uint8_t covers;
+    std::uint8_t topLevel;
+};
+
+constexpr std::uint8_t DRUMS_SPENT_BIT = GroupAuraBit(GroupAura::DrumsSpent);
+constexpr std::uint8_t DRUMS_TOP_LEVEL = 80;
+constexpr std::array<GroupItemAura, 6> GROUP_ITEM_AURAS = {{
+    {35475, static_cast<std::uint8_t>(DRUMS_SPENT_BIT | GroupAuraBit(GroupAura::War)), DRUMS_TOP_LEVEL},
+    {35476, static_cast<std::uint8_t>(DRUMS_SPENT_BIT | GroupAuraBit(GroupAura::Battle)), DRUMS_TOP_LEVEL},
+    {35477, static_cast<std::uint8_t>(DRUMS_SPENT_BIT | GroupAuraBit(GroupAura::Speed)), 0},
+    {35478, static_cast<std::uint8_t>(DRUMS_SPENT_BIT | GroupAuraBit(GroupAura::Restoration)), DRUMS_TOP_LEVEL},
+    {69378, GroupAuraBit(GroupAura::Kings), 0},
+    {69381, GroupAuraBit(GroupAura::Wild), 0},
+}};
+
+// WI21a: the auras behind each GroupAura bit, as the sampler asks a unit for them (HasAura)
+struct GroupAuraSpell
+{
+    std::uint32_t spell;
+    GroupAura aura;
+};
+
+constexpr std::array<GroupAuraSpell, 11> GROUP_AURA_SPELLS = {{
+    {51120, GroupAura::DrumsSpent},
+    {35475, GroupAura::War},
+    {35476, GroupAura::Battle},
+    {35477, GroupAura::Speed},
+    {35478, GroupAura::Restoration},
+    {72586, GroupAura::Kings},  // Blessing of Forgotten Kings
+    {20217, GroupAura::Kings},  // Blessing of Kings
+    {25898, GroupAura::Kings},  // Greater Blessing of Kings
+    {72588, GroupAura::Wild},   // Gift of the Wild (the drums')
+    {48469, GroupAura::Wild},   // Mark of the Wild, the top rank (the drums' equal)
+    {48470, GroupAura::Wild},   // Gift of the Wild, the top rank
+}};
+
+constexpr GroupItemAura GroupItemAuraOf(std::uint32_t useSpell)
+{
+    for (GroupItemAura const& row : GROUP_ITEM_AURAS)
+        if (row.useSpell == useSpell)
+            return row;
+    return GroupItemAura{useSpell, 0, 0};
+}
+
 // The record's entry as the list keeps it; count and pvpTrinket from the bot's item, ready from the sampling
 inline UsableEntry EntryOf(Record const& record, Classified const& classified, std::uint32_t recordId, ItemRef ref,
                            std::uint32_t count, bool pvpTrinket)
@@ -100,6 +162,11 @@ inline UsableEntry EntryOf(Record const& record, Classified const& classified, s
     entry.pvpTrinket = pvpTrinket || PvpTrinketSpell(record.spellId);
     entry.channeled = record.channeled;
     entry.stopsCast = classified.kind == Kind::Control && StopsCast(record);
+    entry.partyArea = PartyArea(record);
+    entry.raidArea = entry.partyArea && RaidArea(record);
+    GroupItemAura const aura = GroupItemAuraOf(record.spellId);
+    entry.coverAuras = entry.partyArea ? aura.covers : 0;
+    entry.topLevel = entry.partyArea ? aura.topLevel : 0;
     return entry;
 }
 
@@ -133,10 +200,12 @@ constexpr bool RolelessSummon(UsableEntry const& entry)
            (entry.sub == static_cast<std::uint8_t>(Sub::None) || entry.sub == static_cast<std::uint8_t>(Sub::Object));
 }
 
-// The fight offer's list (WI16): every free entry, and the consumed ones of the kinds above; no roleless summon
+// The fight offer's list (WI16): every free entry, and the consumed ones of the kinds above (WI21a: and a group
+// boost, the drums); no roleless summon
 constexpr bool FightListed(UsableEntry const& entry)
 {
-    return !RolelessSummon(entry) && (!entry.consumed || (CONSUMED_FIGHT_KINDS & KindBit(entry.kind)) != 0);
+    return !RolelessSummon(entry) && (!entry.consumed || (CONSUMED_FIGHT_KINDS & KindBit(entry.kind)) != 0 ||
+                                      (entry.partyArea && entry.kind == Kind::Boost));
 }
 
 inline std::vector<UsableEntry> KeepFight(std::span<UsableEntry const> list)

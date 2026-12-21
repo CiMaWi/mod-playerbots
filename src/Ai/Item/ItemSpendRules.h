@@ -137,6 +137,7 @@ struct SpendCase
     float thrift{0.0f};
     float daring{0.0f};
     bool control{false};
+    std::uint8_t members{1};  // WI21a: a group item's members who gain (the user too); its share is per member
 };
 
 struct SpendVerdict
@@ -358,6 +359,7 @@ inline SpendVerdict Spend(SpendCase const& spendCase)
     float share = DeathShare(spendCase.kind);
     if (spendCase.kind == Kind::DamageArea)
         share *= static_cast<float>(spendCase.hits);
+    share *= static_cast<float>(std::max<std::uint8_t>(spendCase.members, 1));
     float const chance = std::min(danger * share, danger);
 
     float const death = chance * static_cast<float>(spendCase.deathCopper) *

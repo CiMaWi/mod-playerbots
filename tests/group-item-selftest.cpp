@@ -1,0 +1,830 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+// Item use plan WI21a: group items (WI.19). The six drums are read from the committed dump of the item use index
+// (tests/fixtures/item-use-dump.txt) and built through EntryOf; a seeded search over parties of 1 to 5 and raids of
+// 10 (levels 60 to 80, members inside and beyond the radius, dead ones, group auras, danger, thrift and daring)
+// hunts counterexamples to the invariants, each counter must stay 0:
+//   (a) never a group item when no member besides the user gains;
+//   (b) never one when every member in its reach is covered;
+//   (c) never two group objects of one kind within reach of each other (the object rule);
+//   (d) monotonic: more danger never turns a spend into a keep, more members never lower the worth, a thriftier
+//       bot never spends where a less thrifty one keeps; one more uncovered member in reach is one more member;
+//   (e) the same input gives the same verdict;
+//   (f) a member of level 80 is never counted for Drums of War, Battle or Restoration;
+//   (g) a free ready item of the same need still wins.
+// Reading pinned for "never one while a member is already under it": the core skips a covered member and applies
+// the aura to the others (ExcludeTargetAuraSpell, the aura's own stacking), so a covered member does not block the
+// use, it only does not count; the use is refused when nobody besides the user gains, and spent only when the gain
+// summed over those who gain is worth the item. The search counts the offers made while a member was covered.
+// The member counts are checked against an independent count written here from the core's rules (keyed by the
+// drum's spell, not by the entry's fields). Choices for sample parties are always printed.
+// Run: group-item-selftest <module root> [seed]
+
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <fstream>
+#include <iostream>
+#include <optional>
+#include <random>
+#include <span>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "ItemOfferRules.h"
+#include "ItemUsableRules.h"
+#include "ItemUseFacts.h"
+
+using namespace ItemUse;
+
+namespace
+{
+int passed = 0;
+int failed = 0;
+
+void Check(bool ok, std::string const& what)
+{
+    if (ok)
+        ++passed;
+    else
+    {
+        ++failed;
+        std::cout << "FAIL: " << what << "\n";
+    }
+}
+
+constexpr std::uint32_t WAR = 35475;
+constexpr std::uint32_t BATTLE = 35476;
+constexpr std::uint32_t SPEED = 35477;
+constexpr std::uint32_t RESTORATION = 35478;
+constexpr std::uint32_t KINGS = 69378;
+constexpr std::uint32_t WILD = 69381;
+
+struct Drum
+{
+    std::uint32_t entry;
+    std::uint32_t spell;
+    Kind kind;
+};
+
+constexpr std::array<Drum, 6> DRUMS = {{{29528, WAR, Kind::Boost},
+                                        {29529, BATTLE, Kind::Boost},
+                                        {29530, SPEED, Kind::Move},
+                                        {29531, RESTORATION, Kind::Heal},
+                                        {49633, KINGS, Kind::LongBuff},
+                                        {49634, WILD, Kind::LongBuff}}};
+
+struct Item
+{
+    UsableEntry entry;
+    std::uint32_t spell{0};  // 0: not a drum
+    std::string name;
+};
+
+std::vector<DumpRow> dump;
+std::array<Item, 6> drums;
+
+float Dist(float ax, float ay, float az, float bx, float by, float bz)
+{
+    float const dx = ax - bx;
+    float const dy = ay - by;
+    float const dz = az - bz;
+    return std::sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+// ---- The independent count, from the core's rules ----
+std::uint8_t OwnBit(std::uint32_t spell)
+{
+    switch (spell)
+    {
+        case WAR:
+            return GroupAuraBit(GroupAura::War);
+        case BATTLE:
+            return GroupAuraBit(GroupAura::Battle);
+        case SPEED:
+            return GroupAuraBit(GroupAura::Speed);
+        case RESTORATION:
+            return GroupAuraBit(GroupAura::Restoration);
+        case KINGS:
+            return GroupAuraBit(GroupAura::Kings);
+        case WILD:
+            return GroupAuraBit(GroupAura::Wild);
+        default:
+            return 0;
+    }
+}
+
+bool TbcDrum(std::uint32_t spell) { return spell == WAR || spell == BATTLE || spell == SPEED || spell == RESTORATION; }
+
+// spell_gen_filter_party_level_80 is on War, Battle and Restoration only
+bool LevelFiltered(std::uint32_t spell) { return spell == WAR || spell == BATTLE || spell == RESTORATION; }
+
+bool Gains(std::uint32_t spell, std::uint8_t level, std::uint8_t covered, float healthPct)
+{
+    if (LevelFiltered(spell) && level >= 80)
+        return false;
+    if (covered & OwnBit(spell))
+        return false;
+    if (TbcDrum(spell) && (covered & GroupAuraBit(GroupAura::DrumsSpent)))
+        return false;
+    return spell != RESTORATION || healthPct < HEAL_HEALTH_PCT;
+}
+
+bool Reached(Situation const& s, NearUnit const& u, std::uint32_t spell, float radius)
+{
+    bool const raid = spell == KINGS || spell == WILD;
+    return u.friendly && u.healthPct > 0.0f && (raid || u.party) && Dist(s.x, s.y, s.z, u.x, u.y, u.z) <= radius;
+}
+
+int CountGain(Situation const& s, Item const& item)
+{
+    int n = 0;
+    for (std::size_t i = 0; i < s.unitCount; ++i)
+    {
+        NearUnit const& u = s.units[i];
+        if (Reached(s, u, item.spell, item.entry.radiusYards) && Gains(item.spell, u.level, u.coveredAuras, u.healthPct))
+            ++n;
+    }
+    return n;
+}
+
+// Every member the item reaches is covered (and at least one is reached)
+bool AllCovered(Situation const& s, Item const& item)
+{
+    int reached = 0;
+    for (std::size_t i = 0; i < s.unitCount; ++i)
+    {
+        NearUnit const& u = s.units[i];
+        if (!Reached(s, u, item.spell, item.entry.radiusYards))
+            continue;
+        ++reached;
+        bool const covered =
+            (u.coveredAuras & OwnBit(item.spell)) ||
+            (TbcDrum(item.spell) && (u.coveredAuras & GroupAuraBit(GroupAura::DrumsSpent)));
+        if (!covered)
+            return false;
+    }
+    return reached > 0;
+}
+
+bool AnyCovered(Situation const& s, Item const& item)
+{
+    for (std::size_t i = 0; i < s.unitCount; ++i)
+    {
+        NearUnit const& u = s.units[i];
+        if (Reached(s, u, item.spell, item.entry.radiusYards) && (u.coveredAuras & item.entry.coverAuras))
+            return true;
+    }
+    return false;
+}
+
+bool AnyTop(Situation const& s, Item const& item)
+{
+    for (std::size_t i = 0; i < s.unitCount; ++i)
+    {
+        NearUnit const& u = s.units[i];
+        if (Reached(s, u, item.spell, item.entry.radiusYards) && u.level >= 80)
+            return true;
+    }
+    return false;
+}
+
+// ---- The draws ----
+float Uniform(std::mt19937_64& rng, float lo, float hi)
+{
+    return std::uniform_real_distribution<float>(lo, hi)(rng);
+}
+
+std::uint8_t RandomCover(std::mt19937_64& rng)
+{
+    std::uint8_t bits = 0;
+    for (std::size_t b = 0; b < static_cast<std::size_t>(GroupAura::Count); ++b)
+        if (rng() % 5 == 0)
+            bits |= GroupAuraBit(static_cast<GroupAura>(b));
+    return bits;
+}
+
+std::uint8_t RandomLevel(std::mt19937_64& rng) { return rng() % 4 == 0 ? 80 : static_cast<std::uint8_t>(60 + rng() % 20); }
+
+NearUnit Enemy(Situation const& s, Rank rank, float healthPct, bool onBot)
+{
+    NearUnit u;
+    u.guid = 1000 + s.unitCount;
+    u.x = s.x + 6.0f;
+    u.y = s.y + 2.0f * static_cast<float>(s.unitCount);
+    u.z = s.z;
+    u.level = s.level;
+    u.rank = rank;
+    u.healthPct = healthPct;
+    u.inFight = true;
+    u.onBot = onBot;
+    u.onGroup = true;
+    return u;
+}
+
+NearUnit Mate(Situation const& s, float distance, float angle, std::uint8_t level, std::uint8_t covered,
+              float healthPct, bool party)
+{
+    NearUnit u;
+    u.guid = 2000 + s.unitCount;
+    u.x = s.x + distance * std::cos(angle);
+    u.y = s.y + distance * std::sin(angle);
+    u.z = s.z;
+    u.level = level;
+    u.healthPct = healthPct;
+    u.inFight = true;
+    u.friendly = true;
+    u.party = party;
+    u.coveredAuras = covered;
+    return u;
+}
+
+void Push(Situation& s, NearUnit const& u)
+{
+    if (s.unitCount < MAX_NEAR)
+        s.units[s.unitCount++] = u;
+}
+
+constexpr std::array<std::uint8_t, 6> SIZES = {1, 2, 3, 4, 5, 10};
+
+Situation GenSituation(std::mt19937_64& rng)
+{
+    Situation s;
+    s.level = RandomLevel(rng);
+    s.healthPct = Uniform(rng, 10.0f, 100.0f);
+    s.maxHealth = 20000;
+    s.healthLossPerSecond = rng() % 3 == 0 ? Uniform(rng, 0.0f, 1500.0f) : 0.0f;
+    s.x = 100.0f;
+    s.y = 200.0f;
+    s.z = 10.0f;
+    s.inFight = rng() % 10 != 0;
+    s.bursts = rng() % 10 < 7;
+    s.holdsBurst = rng() % 10 == 0;
+    s.flees = rng() % 6 == 0;
+    s.chases = rng() % 10 == 0;
+    s.stake = rng() % 10 == 0 ? Stake::Player : Stake::Ordinary;
+    s.thrift = Uniform(rng, -1.0f, 1.0f);
+    s.daring = Uniform(rng, -1.0f, 1.0f);
+    s.earnCopperPerMinute = 50 + static_cast<std::uint32_t>(rng() % 5000);
+    s.repairCopper = static_cast<std::uint32_t>(rng() % 20000);
+    s.selfCovered = RandomCover(rng);
+    if (s.inFight)
+    {
+        std::size_t const enemies = 1 + rng() % 4;
+        for (std::size_t i = 0; i < enemies; ++i)
+        {
+            std::uint64_t const r = rng() % 10;
+            Rank const rank = r == 0 ? Rank::Boss : (r < 4 ? Rank::Elite : Rank::Normal);
+            Push(s, Enemy(s, rank, Uniform(rng, 5.0f, 100.0f), rng() % 2 == 0));
+        }
+    }
+    std::uint8_t const size = SIZES[rng() % SIZES.size()];
+    s.groupSize = size;
+    for (std::uint8_t m = 1; m < size; ++m)
+    {
+        float const health = rng() % 10 == 0 ? 0.0f : Uniform(rng, 10.0f, 100.0f);
+        Push(s, Mate(s, Uniform(rng, 0.0f, 60.0f), Uniform(rng, 0.0f, 6.28f), RandomLevel(rng), RandomCover(rng), health,
+                     m < 5));
+    }
+    return s;
+}
+
+Item FreeOf(Item const& drum)
+{
+    Item free;
+    free.entry.kind = drum.entry.kind;
+    free.entry.sub = drum.entry.sub;
+    free.entry.rank = 10;
+    free.entry.count = 1;
+    free.entry.ready = true;
+    free.entry.shape = Shape::Self;
+    free.name = "free " + std::string(KindWord(drum.entry.kind));
+    return free;
+}
+
+Item PotionItem()
+{
+    Item potion;
+    potion.entry.kind = Kind::Heal;
+    potion.entry.rank = 2000;
+    potion.entry.count = 3;
+    potion.entry.consumed = true;
+    potion.entry.potion = true;
+    potion.entry.replaceCopper = 4000;
+    potion.entry.ready = true;
+    potion.entry.shape = Shape::Self;
+    potion.name = "healing potion";
+    return potion;
+}
+
+std::vector<Item> GenList(std::mt19937_64& rng)
+{
+    std::vector<Item> items;
+    std::size_t const count = 1 + rng() % 2;
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        Item drum = drums[rng() % 4];  // the fight drums
+        drum.entry.count = 1 + static_cast<std::uint32_t>(rng() % 5);
+        items.push_back(drum);
+    }
+    if (rng() % 10 < 3)
+        items.push_back(FreeOf(items.front()));
+    if (rng() % 10 < 3)
+        items.push_back(PotionItem());
+    return items;
+}
+
+std::vector<UsableEntry> EntriesOf(std::vector<Item> const& items)
+{
+    std::vector<UsableEntry> list;
+    for (Item const& item : items)
+        list.push_back(item.entry);
+    return list;
+}
+
+bool SameOffer(Offer const& a, Offer const& b)
+{
+    return a.any == b.any && a.need == b.need && a.usable == b.usable && a.consumed == b.consumed &&
+           a.verdict.spend == b.verdict.spend && a.verdict.reason == b.verdict.reason &&
+           a.verdict.savesCopper == b.verdict.savesCopper && a.verdict.costCopper == b.verdict.costCopper &&
+           a.target.kind == b.target.kind;
+}
+
+struct Counters
+{
+    std::size_t rounds{0};
+    std::size_t partyOffers{0};
+    std::array<std::size_t, 4> perDrum{};
+    std::size_t keeps{0};
+    std::size_t refusedNoGain{0};
+    std::size_t coveredSkipped{0};
+    std::size_t topSkipped{0};
+    std::size_t raidRounds{0};
+    std::size_t freeWins{0};
+    int a{0};
+    int b{0};
+    int dDanger{0};
+    int dMembers{0};
+    int dThrift{0};
+    int dReach{0};
+    int e{0};
+    int f{0};
+    int g{0};
+    int countWrong{0};
+};
+
+std::size_t DrumIndex(std::uint32_t spell)
+{
+    for (std::size_t i = 0; i < 4; ++i)
+        if (DRUMS[i].spell == spell)
+            return i;
+    return 4;
+}
+
+void CheckMonotone(Situation const& s, Item const& item, std::mt19937_64& rng, Counters& c)
+{
+    GroupReach const reach = GroupGain(s, item.entry);
+    if (reach.members == 0)
+        return;
+    std::uint8_t const hits = static_cast<std::uint8_t>(reach.members + (reach.user ? 1 : 0));
+    float const d = Uniform(rng, 0.0f, 1.0f);
+    SpendCase const base = SpendCaseFor(s, item.entry, d, hits, false);
+    SpendVerdict const v = Spend(base);
+
+    SpendCase more = base;
+    more.danger = d + Uniform(rng, 0.0f, 1.0f) * (1.0f - d);
+    if (v.spend && !Spend(more).spend)
+        ++c.dDanger;
+
+    SpendCase wider = base;
+    wider.members = static_cast<std::uint8_t>(base.members + 1);
+    SpendVerdict const w = Spend(wider);
+    if (w.savesCopper < v.savesCopper || (v.spend && !w.spend))
+        ++c.dMembers;
+
+    SpendCase thrifty = base;
+    thrifty.thrift = base.thrift + Uniform(rng, 0.0f, 1.0f) * (1.0f - base.thrift);
+    if (Spend(thrifty).spend && !v.spend)
+        ++c.dThrift;
+
+    if (s.unitCount < MAX_NEAR)
+    {
+        Situation plus = s;
+        Push(plus, Mate(plus, 5.0f, 1.0f, 70, 0, 40.0f, true));
+        if (GroupGain(plus, item.entry).members != reach.members + 1)
+            ++c.dReach;
+    }
+}
+
+void CheckRound(Situation const& s, std::vector<Item> const& items, std::mt19937_64& rng, Counters& c)
+{
+    std::vector<UsableEntry> const list = EntriesOf(items);
+    Offer const offer = MakeOffer(s, list);
+    std::vector<UsableEntry> const copy = list;
+    if (!SameOffer(offer, MakeOffer(Situation(s), copy)))
+        ++c.e;
+
+    for (Item const& item : items)
+        if (item.spell && GroupGain(s, item.entry).members != CountGain(s, item))
+            ++c.countWrong;
+    // the raid drums through the same count (the fight offer does not list them: a long buff)
+    for (std::size_t k = 4; k < 6; ++k)
+        if (GroupGain(s, drums[k].entry).members != CountGain(s, drums[k]))
+            ++c.countWrong;
+
+    if (offer.any && offer.usable < items.size())
+    {
+        Item const& chosen = items[offer.usable];
+        if (chosen.entry.partyArea)
+        {
+            ++c.partyOffers;
+            std::size_t const index = DrumIndex(chosen.spell);
+            if (index < 4)
+                ++c.perDrum[index];
+            if (CountGain(s, chosen) == 0)
+                ++c.a;
+            if (AllCovered(s, chosen))
+                ++c.b;
+            if (AnyCovered(s, chosen))
+                ++c.coveredSkipped;
+            if (LevelFiltered(chosen.spell) && AnyTop(s, chosen))
+                ++c.topSkipped;
+            // (f): the same party with every member at level 80 never takes a level-filtered drum
+            if (LevelFiltered(chosen.spell))
+            {
+                Situation top = s;
+                for (std::size_t i = 0; i < top.unitCount; ++i)
+                    if (top.units[i].friendly)
+                        top.units[i].level = 80;
+                Offer const again = MakeOffer(top, list);
+                if (again.any && again.usable < items.size() && items[again.usable].entry.partyArea &&
+                    LevelFiltered(items[again.usable].spell))
+                    ++c.f;
+            }
+        }
+        // (g): a consumed offer while a free ready item answers the same need
+        if (offer.consumed)
+            for (std::size_t i = 0; i < list.size(); ++i)
+            {
+                UsableEntry const& entry = list[i];
+                Target target;
+                std::uint8_t hits = 1;
+                if (!entry.consumed && EntryUsable(s, entry) && EntryAnswers(entry, offer.need) &&
+                    AnswerTarget(s, entry, offer.need, target, hits))
+                    ++c.g;
+            }
+        else if (!chosen.spell)
+            ++c.freeWins;
+    }
+    else if (!offer.any && offer.consumed && offer.usable < items.size() && items[offer.usable].entry.partyArea)
+        ++c.keeps;
+
+    // a group item that answers a wanted need and is refused because nobody else gains
+    NeedMask const wanted = WantedNeeds(s);
+    for (Item const& item : items)
+    {
+        if (!item.spell)
+            continue;
+        for (std::size_t n = 0; n < NEED_COUNT; ++n)
+        {
+            Need const need = static_cast<Need>(n);
+            Target target;
+            std::uint8_t hits = 1;
+            if ((wanted & NeedBit(need)) && EntryAnswers(item.entry, need) &&
+                !AnswerTarget(s, item.entry, need, target, hits) && CountGain(s, item) == 0)
+                ++c.refusedNoGain;
+        }
+        CheckMonotone(s, item, rng, c);
+    }
+}
+
+// (c): members place objects of three kinds at random spots, each asking the rule first
+void CheckObjects(std::mt19937_64& rng, int& violations, std::size_t& placed, std::size_t& refused,
+                  std::size_t& mixedNear)
+{
+    std::vector<GroupObject> world;
+    for (int attempt = 0; attempt < 30; ++attempt)
+    {
+        GroupObject object;
+        object.kind = static_cast<GroupObjectKind>(rng() % static_cast<std::size_t>(GroupObjectKind::Count));
+        object.x = Uniform(rng, 0.0f, 150.0f);
+        object.y = Uniform(rng, 0.0f, 150.0f);
+        object.z = Uniform(rng, 0.0f, 5.0f);
+        if (ObjectInRange(object.kind, world, object.x, object.y, object.z))
+        {
+            ++refused;
+            continue;
+        }
+        for (GroupObject const& other : world)
+            if (other.kind != object.kind &&
+                Dist(other.x, other.y, other.z, object.x, object.y, object.z) <= GROUP_OBJECT_YARDS)
+                ++mixedNear;
+        world.push_back(object);
+        ++placed;
+    }
+    for (std::size_t i = 0; i < world.size(); ++i)
+        for (std::size_t j = i + 1; j < world.size(); ++j)
+            if (world[i].kind == world[j].kind &&
+                Dist(world[i].x, world[i].y, world[i].z, world[j].x, world[j].y, world[j].z) <= GROUP_OBJECT_YARDS)
+                ++violations;
+    if (!AtMostOne(world))
+        ++violations;
+}
+
+// ---- Samples ----
+struct SampleMate
+{
+    float distance;
+    std::uint8_t level;
+    std::uint8_t covered;
+    float healthPct;
+    bool party;
+};
+
+Situation SampleParty(std::uint8_t level, float healthPct, std::vector<SampleMate> const& mates, Rank enemy, bool bursts)
+{
+    Situation s;
+    s.level = level;
+    s.healthPct = healthPct;
+    s.maxHealth = 20000;
+    s.x = 100.0f;
+    s.y = 200.0f;
+    s.z = 10.0f;
+    s.inFight = true;
+    s.bursts = bursts;
+    s.earnCopperPerMinute = 1500;
+    s.repairCopper = 5000;
+    s.groupSize = static_cast<std::uint8_t>(mates.size() + 1);
+    Push(s, Enemy(s, enemy, 90.0f, true));
+    float angle = 0.3f;
+    for (SampleMate const& m : mates)
+    {
+        Push(s, Mate(s, m.distance, angle, m.level, m.covered, m.healthPct, m.party));
+        angle += 1.1f;
+    }
+    return s;
+}
+
+std::string CoverWords(std::uint8_t bits)
+{
+    constexpr std::array<char const*, 7> WORDS = {"spent", "war", "battle", "speed", "restoration", "kings", "wild"};
+    std::string words;
+    for (std::size_t b = 0; b < WORDS.size(); ++b)
+        if (bits & (1u << b))
+            words += (words.empty() ? "" : "+") + std::string(WORDS[b]);
+    return words.empty() ? "-" : words;
+}
+
+std::string PartyWords(Situation const& s)
+{
+    std::ostringstream out;
+    out << "user L" << int(s.level) << " " << int(s.healthPct) << "% " << CoverWords(s.selfCovered) << "; mates";
+    int mates = 0;
+    for (std::size_t i = 0; i < s.unitCount; ++i)
+    {
+        NearUnit const& u = s.units[i];
+        if (!u.friendly)
+            continue;
+        ++mates;
+        out << " [L" << int(u.level) << " " << int(Dist(s.x, s.y, s.z, u.x, u.y, u.z)) << "yd " << int(u.healthPct)
+            << "% " << CoverWords(u.coveredAuras) << (u.party ? "" : " other-subgroup") << "]";
+    }
+    if (mates == 0)
+        out << " none";
+    return out.str();
+}
+
+void Sample(std::string const& label, Situation const& s, std::vector<Item> const& items)
+{
+    std::vector<UsableEntry> const list = EntriesOf(items);
+    Offer const offer = MakeOffer(s, list);
+    std::ostringstream out;
+    out << "SAMPLE " << label << ": " << PartyWords(s) << "\n  ";
+    for (Item const& item : items)
+        if (item.entry.partyArea)
+        {
+            GroupReach const reach = GroupGain(s, item.entry);
+            out << item.name << " reaches " << int(reach.members) << (reach.user ? " + user" : "") << "; ";
+        }
+    if (offer.any)
+        out << "-> " << NeedWord(offer.need) << " by " << items[offer.usable].name
+            << (offer.consumed ? " (spend " + std::string(SpendReasonWord(offer.verdict.reason)) + ", saves " +
+                                     std::to_string(int(offer.verdict.savesCopper)) + " > cost " +
+                                     std::to_string(int(offer.verdict.costCopper)) + ")"
+                               : " (free)");
+    else if (offer.consumed)
+        out << "-> keep " << items[offer.usable].name << " (" << SpendReasonWord(offer.verdict.reason) << ", saves "
+            << int(offer.verdict.savesCopper) << " <= cost " << int(offer.verdict.costCopper) << ")";
+    else
+        out << "-> no group item (nobody else gains, or no need)";
+    std::cout << out.str() << "\n";
+}
+
+void Samples()
+{
+    Item const& war = drums[0];
+    Item const& speed = drums[2];
+    Item const& resto = drums[3];
+    std::uint8_t const spent = GroupAuraBit(GroupAura::DrumsSpent);
+    std::uint8_t const warAura = GroupAuraBit(GroupAura::War);
+    std::vector<SampleMate> const five = {
+        {8.0f, 72, 0, 90.0f, true}, {12.0f, 74, 0, 90.0f, true}, {6.0f, 70, 0, 90.0f, true}, {20.0f, 75, 0, 90.0f, true}};
+    std::vector<SampleMate> const fiveTop = {
+        {8.0f, 80, 0, 90.0f, true}, {12.0f, 80, 0, 90.0f, true}, {6.0f, 80, 0, 90.0f, true}, {20.0f, 80, 0, 90.0f, true}};
+
+    Sample("1 solo, boss, burst", SampleParty(72, 80.0f, {}, Rank::Boss, true), {war});
+    Sample("2 party of 5 at 70-75, boss, burst", SampleParty(72, 80.0f, five, Rank::Boss, true), {war});
+    Sample("3 party of 5 at 80, boss, burst", SampleParty(80, 80.0f, fiveTop, Rank::Boss, true), {war});
+    Situation flee = SampleParty(80, 40.0f, fiveTop, Rank::Elite, false);
+    flee.flees = true;
+    Sample("4 party of 5 at 80, fleeing an elite", flee, {speed});
+    Sample("5 party of 5, every mate spent",
+           SampleParty(72, 80.0f,
+                       {{8.0f, 72, spent, 90.0f, true},
+                        {12.0f, 74, spent, 90.0f, true},
+                        {6.0f, 70, spent, 90.0f, true},
+                        {20.0f, 75, spent, 90.0f, true}},
+                       Rank::Boss, true),
+           {war});
+    Sample("6 party of 5, two mates under it (pinned reading)",
+           SampleParty(72, 80.0f,
+                       {{8.0f, 72, warAura, 90.0f, true},
+                        {12.0f, 74, spent, 90.0f, true},
+                        {6.0f, 70, 0, 90.0f, true},
+                        {20.0f, 75, 0, 90.0f, true}},
+                       Rank::Boss, true),
+           {war});
+    Sample("7 party of 5, mates beyond 40 yd",
+           SampleParty(72, 80.0f,
+                       {{45.0f, 72, 0, 90.0f, true},
+                        {50.0f, 74, 0, 90.0f, true},
+                        {55.0f, 70, 0, 90.0f, true},
+                        {58.0f, 75, 0, 90.0f, true}},
+                       Rank::Boss, true),
+           {war});
+    std::vector<SampleMate> raid = {{8.0f, 72, spent, 90.0f, true},  {9.0f, 72, spent, 90.0f, true},
+                                    {10.0f, 72, spent, 90.0f, true}, {11.0f, 72, spent, 90.0f, true},
+                                    {8.0f, 72, 0, 90.0f, false},     {9.0f, 72, 0, 90.0f, false},
+                                    {10.0f, 72, 0, 90.0f, false},    {11.0f, 72, 0, 90.0f, false},
+                                    {12.0f, 72, 0, 90.0f, false}};
+    Sample("8 raid of 10, own subgroup spent", SampleParty(72, 80.0f, raid, Rank::Boss, true), {war, drums[4]});
+    Sample("9 restoration, only the user hurt", SampleParty(72, 40.0f, five, Rank::Elite, false), {resto});
+    std::vector<SampleMate> hurt = five;
+    hurt[0].healthPct = 30.0f;
+    hurt[2].healthPct = 50.0f;
+    Sample("10 restoration, two mates hurt", SampleParty(72, 40.0f, hurt, Rank::Elite, false), {resto});
+    Sample("11 free boost trinket ready beside the drum", SampleParty(72, 80.0f, five, Rank::Boss, true),
+           {war, FreeOf(war)});
+    Situation easy = SampleParty(72, 100.0f, five, Rank::Normal, true);
+    easy.units[0].healthPct = 20.0f;
+    easy.units[0].onBot = false;
+    easy.thrift = 1.0f;
+    easy.daring = -1.0f;
+    Sample("12 a weak normal enemy, thrifty bot", easy, {war});
+    Sample("13 no burst", SampleParty(72, 80.0f, five, Rank::Boss, false), {war});
+}
+
+std::optional<Item> DrumOf(Drum const& drum)
+{
+    for (std::size_t i = 0; i < dump.size(); ++i)
+    {
+        Record const& r = dump[i].record;
+        if (r.itemEntry != drum.entry || r.spellId != drum.spell)
+            continue;
+        Item item;
+        ItemRef ref;
+        ref.entry = r.itemEntry;
+        item.entry = EntryOf(r, Classify(r), static_cast<std::uint32_t>(i), ref, 5, false);
+        item.entry.ready = true;
+        item.spell = drum.spell;
+        item.name = dump[i].name;
+        return item;
+    }
+    return std::nullopt;
+}
+}  // namespace
+
+int main(int argc, char** argv)
+{
+    std::string const root = argc > 1 ? argv[1] : ".";
+    std::uint64_t seed = 20261221;
+    if (argc > 2)
+        seed = std::stoull(argv[2]);
+
+    std::ifstream in(root + "/tests/fixtures/item-use-dump.txt", std::ios::binary);
+    Check(static_cast<bool>(in), "the dump opens");
+    std::string line;
+    std::getline(in, line);
+    std::getline(in, line);
+    while (std::getline(in, line))
+        if (std::optional<DumpRow> row = ParseDumpLine(line))
+            dump.push_back(*row);
+    Check(dump.size() > 7000, "the dump loads");
+
+    // The six drums through EntryOf
+    bool allDrums = true;
+    for (std::size_t k = 0; k < DRUMS.size(); ++k)
+    {
+        std::optional<Item> const item = DrumOf(DRUMS[k]);
+        Check(item.has_value(), "drum in the dump: " + std::to_string(DRUMS[k].entry));
+        if (!item)
+        {
+            allDrums = false;
+            continue;
+        }
+        drums[k] = *item;
+        UsableEntry const& e = item->entry;
+        bool const raid = DRUMS[k].spell == KINGS || DRUMS[k].spell == WILD;
+        std::uint8_t const covers =
+            static_cast<std::uint8_t>(OwnBit(DRUMS[k].spell) | (raid ? 0 : GroupAuraBit(GroupAura::DrumsSpent)));
+        std::cout << "GROUP drum " << DRUMS[k].entry << " " << item->name << ": " << KindWord(e.kind) << " sub "
+                  << SubWord(e.sub) << " radius " << e.radiusYards << " partyArea " << e.partyArea << " raidArea "
+                  << e.raidArea << " covers " << CoverWords(e.coverAuras) << " topLevel " << int(e.topLevel)
+                  << " fightListed " << FightListed(e) << "\n";
+        Check(e.kind == DRUMS[k].kind, "drum kind " + item->name);
+        Check(e.partyArea && e.raidArea == raid && e.coverAuras == covers, "drum group facts " + item->name);
+        Check(e.topLevel == (LevelFiltered(DRUMS[k].spell) ? 80 : 0), "drum top level " + item->name);
+        Check(FightListed(e) == !raid, "drum in the fight list (the raid drums are long buffs) " + item->name);
+        Check(e.radiusYards > 0.0f, "drum radius " + item->name);
+    }
+    if (!allDrums)
+    {
+        std::cout << passed << " passed, " << failed << " failed\n";
+        return 1;
+    }
+
+    // Every record of the dump that reaches the party, with its kind (the census's party area)
+    int partyRecords = 0;
+    for (DumpRow const& row : dump)
+    {
+        if (!PartyArea(row.record))
+            continue;
+        ++partyRecords;
+        Classified const c = Classify(row.record);
+        std::cout << "PARTY " << row.record.itemEntry << " spell " << row.record.spellId << " " << row.name << ": "
+                  << KindWord(c.kind) << " raid " << RaidArea(row.record) << " consumed " << row.record.consumed
+                  << "\n";
+    }
+    Check(partyRecords >= 6, "the dump holds the party records");
+
+    Samples();
+
+    std::cout << "search seed " << seed << "\n";
+    std::mt19937_64 rng(seed);
+    Counters c;
+    constexpr std::size_t ROUNDS = 60000;
+    for (std::size_t round = 0; round < ROUNDS; ++round)
+    {
+        Situation const s = GenSituation(rng);
+        ++c.rounds;
+        if (s.groupSize > 5)
+            ++c.raidRounds;
+        CheckRound(s, GenList(rng), rng, c);
+    }
+    int objectViolations = 0;
+    std::size_t placed = 0;
+    std::size_t refused = 0;
+    std::size_t mixedNear = 0;
+    for (int world = 0; world < 5000; ++world)
+        CheckObjects(rng, objectViolations, placed, refused, mixedNear);
+
+    std::cout << "search: " << c.rounds << " parties (" << c.raidRounds << " raids), " << c.partyOffers
+              << " group offers (war " << c.perDrum[0] << ", battle " << c.perDrum[1] << ", speed " << c.perDrum[2]
+              << ", restoration " << c.perDrum[3] << "), " << c.keeps << " group keeps, " << c.refusedNoGain
+              << " refused (nobody else gains), " << c.coveredSkipped << " offers past a covered member, "
+              << c.topSkipped << " past a level-80 member, " << c.freeWins << " free wins\n";
+    std::cout << "objects: " << placed << " placed, " << refused << " refused, " << mixedNear
+              << " near one of another kind\n";
+    std::cout << "counterexamples: a=" << c.a << " b=" << c.b << " c=" << objectViolations << " d_danger=" << c.dDanger
+              << " d_members=" << c.dMembers << " d_thrift=" << c.dThrift << " d_reach=" << c.dReach << " e=" << c.e
+              << " f=" << c.f << " g=" << c.g << " count_wrong=" << c.countWrong << "\n";
+    int const total = c.a + c.b + objectViolations + c.dDanger + c.dMembers + c.dThrift + c.dReach + c.e + c.f + c.g +
+                      c.countWrong;
+    std::cout << (total == 0 ? "no counterexample" : "COUNTEREXAMPLES FOUND") << "\n";
+
+    Check(c.partyOffers > 0 && c.keeps > 0 && c.refusedNoGain > 0 && c.coveredSkipped > 0 && c.topSkipped > 0 &&
+              c.freeWins > 0 && c.raidRounds > 0,
+          "the search is not empty");
+    for (std::size_t k = 0; k < 4; ++k)
+        Check(c.perDrum[k] > 0, "the search offers drum " + std::to_string(DRUMS[k].entry));
+    Check(placed > 0 && refused > 0 && mixedNear > 0, "the object search places, refuses and mixes kinds");
+    Check(c.a == 0, "(a) no group item when nobody else gains");
+    Check(c.b == 0, "(b) no group item when every member in reach is covered");
+    Check(objectViolations == 0, "(c) never two objects of one kind in reach");
+    Check(c.dDanger == 0, "(d) more danger never keeps");
+    Check(c.dMembers == 0, "(d) more members never lower the worth");
+    Check(c.dThrift == 0, "(d) a thriftier bot never spends more");
+    Check(c.dReach == 0, "(d) one more uncovered member in reach is one more member");
+    Check(c.e == 0, "(e) same input, same verdict");
+    Check(c.f == 0, "(f) a level-80 member is never counted for War, Battle, Restoration");
+    Check(c.g == 0, "(g) the free ready item of the same need wins");
+    Check(c.countWrong == 0, "GroupGain equals the independent count");
+
+    std::cout << passed << " passed, " << failed << " failed\n";
+    return failed == 0 ? 0 : 1;
+}
