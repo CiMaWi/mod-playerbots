@@ -688,7 +688,7 @@ LiveAsk LiveAskOf(PlayerbotAI* botAI, ItemTemplate const* proto, uint32 units, u
     // for sale first asks what the asks offered where they price it (EC47)
     AuctionMemory::MadeLot const made = AuctionMemory::MadeOf(botLow, proto->ItemId);
     AuctionRules::AsMade(in, made.copperEach, made.forSale, facts.drawId, proto->ItemId, live.config.Imperfect,
-                         index ? Market::AsksPriceEach(index->Find(proto->ItemId)) : 0);
+                         made.forSale && index ? Market::AsksPriceEach(index->Find(proto->ItemId)) : 0);
     AuctionRules::WithDisenchant(in, ItemUsageValue::DisenchantSaleWorthEach(proto));
     AuctionIndex::Evidence evidence;
     if (index)

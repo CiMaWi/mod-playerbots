@@ -745,11 +745,13 @@ inline std::uint64_t MadeKeepWorth(std::uint64_t materials, std::uint32_t units)
 }
 
 // A made lot's ask (AH.17, AH.32), one shape for the server's listing, the simulation's and a path's first lot (R4):
-// `materials` per unit, what the crafter paid for them where it bought them (0: not made). Made for sale, the mark-up
-// raises it to the least price and the lot is worth its materials to the crafter; made for skill or use, the cost is a
-// belief only and steps down past it. `askedEach` (EC47): where the asks buyers left unbought price the product
-// (Market::AsksPriceEach, their median limit per unit; 0 none), a lot made for sale first asks that, never under its
-// marked-up materials, and never lists under the materials
+// `materials` per unit (0: not made): what the crafter paid where it bought them, as the simulation passes it. The
+// server's made lot still carries the path's valued cost (SkillPathLive RememberMade, below what was paid for a bought
+// input); EC40b feeds it the paid copper. Made for sale, the mark-up raises it to the least price and the lot is worth
+// its materials to the crafter; made for skill or use, the cost is a belief only and steps down past it. `askedEach`
+// (EC47): where the asks buyers left unbought price the product (Market::AsksPriceEach, their median limit per unit;
+// 0 none), a lot made for sale first asks that, never under its marked-up materials, and never lists under the
+// materials
 inline void AsMade(AskInput& in, std::uint64_t materials, bool forSale, std::uint64_t bot, std::uint32_t item,
                    AuctionImperfection const& on, std::uint64_t askedEach = 0)
 {
