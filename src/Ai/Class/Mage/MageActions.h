@@ -185,6 +185,13 @@ public:
     CastConjureFoodAction(PlayerbotAI* botAI) : CastConjureConsumableAction(botAI, "conjure food") {}
 };
 
+// Food and drink in one (L75), made before the plain food and water once known (KC.52)
+class CastConjureRefreshmentAction : public CastConjureConsumableAction
+{
+public:
+    CastConjureRefreshmentAction(PlayerbotAI* botAI) : CastConjureConsumableAction(botAI, "conjure refreshment") {}
+};
+
 class CastConjureWaterAction : public CastConjureConsumableAction
 {
 public:

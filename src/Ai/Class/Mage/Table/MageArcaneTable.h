@@ -26,6 +26,8 @@ inline constexpr auto ArcaneRows = spec::Rows(
     WardRows, ManaRows, CcRow,
     // option "boost": Arcane Power, Icy Veins (only a build that took the talent knows it), Mirror Image
     race::RaceCooldownRows, spec::Cooldown("arcane power", spec::CooldownUse::Damage).Option("boost"),
+    // Presence of Mind while Arcane Power is not up (KC.52, MAGE-02)
+    spec::Cooldown("presence of mind", spec::CooldownUse::Damage).When(spec::Lacks("arcane power")).Option("boost"),
     spec::Cooldown("icy veins", spec::CooldownUse::Damage).Option("boost"),
     spec::Cooldown("mirror image", spec::CooldownUse::Damage).Option("boost"), AoeRows, ArmorRows,
     // Missile Barrage on four Arcane Blast stacks, and on any proc where Arcane Blast is not learned yet (KC.47)
