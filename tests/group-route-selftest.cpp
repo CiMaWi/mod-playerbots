@@ -38,6 +38,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <random>
@@ -1012,6 +1013,229 @@ void FarStop()
     GroupRoute::Plan const one = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, single), depth);
     Check(SameRoute(one.route, slow) && !one.route.farRoutes.empty(),
           "far stop: a group of one keeps its own far routes, its own planner's choice");
+}
+
+// Groups-2 GR2 (GR.4): the far move against the near route, the lone bot's comparison
+// (GroupRoute::Detail::FarBeatsNear) over any figures: far by more than the replan margin, equal stays, the near
+// minutes at least MIN_OPTION_MINUTES, a figure that is not finite never moves, monotone in both figures
+void FarRule()
+{
+    using GroupRoute::Detail::FarBeatsNear;
+    float const margin = Goals::REPLAN_MARGIN;
+    Check(!FarBeatsNear(1.0f, 2.0f, 0.5f * (1.0f + margin)) &&
+              FarBeatsNear(1.0f, 2.0f, std::nextafter(0.5f * (1.0f + margin), 1.0f)) && !FarBeatsNear(1.0f, 2.0f, 0.6f),
+          "far rule: a far move equal to the near rate times the margin stays near, one above it moves");
+    Check(FarBeatsNear(0.5f, 0.0f, 1.3f) == FarBeatsNear(0.5f, Goals::MIN_OPTION_MINUTES, 1.3f) &&
+              FarBeatsNear(0.5f, 0.1f, 1.3f) && !FarBeatsNear(0.5f, 0.1f, 1.2f),
+          "far rule: a near route of no minutes counts MIN_OPTION_MINUTES (mutant: worth over 0 minutes)");
+    float const nan = std::numeric_limits<float>::quiet_NaN();
+    float const inf = std::numeric_limits<float>::infinity();
+    Check(!FarBeatsNear(nan, 2.0f, 5.0f) && !FarBeatsNear(1.0f, nan, 5.0f) && !FarBeatsNear(1.0f, 2.0f, nan) &&
+              !FarBeatsNear(1.0f, inf, 5.0f) && !FarBeatsNear(1.0f, 2.0f, inf) && !FarBeatsNear(1.0f, 2.0f, 0.0f) &&
+              !FarBeatsNear(0.0f, 2.0f, -1.0f) && !FarBeatsNear(1.0f, 2.0f, 5.0f, nan),
+          "far rule: a figure that is not finite, or no far worth, never moves");
+    Check(FarBeatsNear(0.0f, 2.0f, 0.01f) && FarBeatsNear(-1.0f, 2.0f, 0.01f),
+          "far rule: a near route that earns nothing loses to any far worth");
+    Check(FarBeatsNear(1.0f, 2.0f, 0.7f) == FarBeatsNear(1.0f, 2.0f, 0.7f, margin) &&
+              FarBeatsNear(1.0f, 2.0f, 0.55f, 0.0f) && !FarBeatsNear(1.0f, 2.0f, 0.55f),
+          "far rule: the margin is the lone bot's base REPLAN_MARGIN");
+    // The lone switch (Goals::Planner) adds a break-off term, near rate x BREAK_OFF_MINUTES / far minutes; a group has
+    // none: near 0.2/min, far 0.27/min over 4 minutes moves the group, the lone bot's term would keep it near
+    float const nearRate = 2.0f / 10.0f;
+    float const loneRequired = nearRate * (1.0f + margin) + nearRate * Goals::BREAK_OFF_MINUTES / 4.0f;
+    Check(FarBeatsNear(2.0f, 10.0f, 0.27f) && !(0.27f > loneRequired),
+          "far rule: the group's comparison has no break-off term (the plan's rule)");
+    bool monotone = true;
+    std::array<float, 7> const worths{0.0f, 0.1f, 0.5f, 1.0f, 2.5f, 7.0f, 40.0f};
+    std::array<float, 6> const minutes{0.0f, 0.3f, 1.0f, 4.0f, 20.0f, 90.0f};
+    std::array<float, 9> const fars{0.0f, 0.001f, 0.01f, 0.05f, 0.1f, 0.3f, 0.6f, 2.0f, 30.0f};
+    for (std::size_t w = 0; w < worths.size(); ++w)
+        for (std::size_t m = 0; m < minutes.size(); ++m)
+            for (std::size_t f = 0; f < fars.size(); ++f)
+            {
+                bool const moves = FarBeatsNear(worths[w], minutes[m], fars[f]);
+                if (moves && f + 1 < fars.size() && !FarBeatsNear(worths[w], minutes[m], fars[f + 1]))
+                    monotone = false;
+                if (!moves && w + 1 < worths.size() && FarBeatsNear(worths[w + 1], minutes[m], fars[f]))
+                    monotone = false;
+                if (!moves && m > 0 && FarBeatsNear(worths[w], minutes[m - 1], fars[f]))
+                    monotone = false;
+            }
+    Check(monotone,
+          "far rule: a richer far move never stays where a poorer one moved; a richer or shorter near route "
+          "never moves where a poorer one stayed");
+}
+
+// Groups-2 GR2 (GR.4): the group weighs its far move. The members at node 1 hold two quests worked far east (node 2,
+// beyond each step's bound, their ender there) and near work at node 3: in the poor world one quest of one spawn and
+// many kills, in the rich world two quests of many spawns, their ender at node 1. The far stop leads where the far
+// move's worth per minute beats the near route's by the margin, exactly where the comparison on the plan's own figures
+// says, and only there
+void PlantWeigh(World& world, bool richNear)
+{
+    world.Node(1, 0.0f);
+    world.Node(3, 150.0f);
+    world.Node(2, 12000.0f);
+    world.Link(1, 3);
+    world.Link(3, 2);
+    world.Spawn(2, FIRST_CREATURE, 8);
+    world.Spawn(2, FIRST_CREATURE + 2, 8);
+    world.Spawn(2, FIRST_CREATURE + 3, 8);
+    world.Npc(2, FIRST_NPC);
+    world.Npc(1, FIRST_NPC + 1);
+    world.Quest(FIRST_QUEST, 2, {{FIRST_CREATURE, 4}}, FIRST_NPC, FIRST_NPC);
+    world.Quest(FIRST_QUEST + 2, 2, {{FIRST_CREATURE + 2, 4}}, FIRST_NPC, FIRST_NPC);
+    world.Quest(FIRST_QUEST + 3, 2, {{FIRST_CREATURE + 3, 4}}, FIRST_NPC, FIRST_NPC);
+    if (richNear)
+    {
+        world.Spawn(3, FIRST_CREATURE + 4, 8);
+        world.Spawn(3, FIRST_CREATURE + 5, 8);
+        world.Quest(FIRST_QUEST + 4, 2, {{FIRST_CREATURE + 4, 4}}, FIRST_NPC + 1, FIRST_NPC + 1);
+        world.Quest(FIRST_QUEST + 5, 2, {{FIRST_CREATURE + 5, 4}}, FIRST_NPC + 1, FIRST_NPC + 1);
+    }
+    else
+    {
+        world.Spawn(3, FIRST_CREATURE + 1, 1);
+        world.Quest(FIRST_QUEST + 1, 2, {{FIRST_CREATURE + 1, 16}}, FIRST_NPC + 1, FIRST_NPC + 1);
+    }
+}
+
+void FarWeigh()
+{
+    World poorWorld;
+    PlantWeigh(poorWorld, false);
+    World richWorld;
+    PlantWeigh(richWorld, true);
+    Check(poorWorld.Plant() && richWorld.Plant(), "far weigh: the graphs plant");
+    auto const depthOf = [](World const& world, bool zones)
+    {
+        GoalRoute::Depth depth;
+        depth.farPlaces = 2;
+        depth.zones = zones ? &*world.zones : nullptr;
+        depth.taste = zones ? &FarTaste::FIRST_NUMBERS : nullptr;
+        return depth;
+    };
+    GoalRoute::Depth const poorDepth = depthOf(poorWorld, true);
+    GoalRoute::Depth const richDepth = depthOf(richWorld, true);
+    std::vector<QuestSlot> const poorLog = {Slot(FIRST_QUEST), Slot(FIRST_QUEST + 2), Slot(FIRST_QUEST + 1)};
+    std::vector<QuestSlot> const richLog = {Slot(FIRST_QUEST), Slot(FIRST_QUEST + 2), Slot(FIRST_QUEST + 4),
+                                            Slot(FIRST_QUEST + 5)};
+    auto const group = [](World const& world, std::vector<QuestSlot> const& log, std::uint8_t secondLevel = 10)
+    {
+        std::vector<Bot> bots = {MakeBot(world, 11, 10, 1, log), MakeBot(world, 12, secondLevel, 1, log)};
+        for (Bot& bot : bots)
+            bot.snapshot.zone = ZONE_WEST;
+        return bots;
+    };
+    auto const build = [](World const& world, std::vector<Bot> const& bots, GoalRoute::Depth const& depth)
+    { return GroupRoute::Build(world.graph, *world.targets, MembersOf(world, bots), depth); };
+    auto const leadsFar = [](Goals::RoutePlan const& route)
+    { return !route.orders.empty() && route.orders.front().stop == QuestStopKind::Far; };
+    // The comparison's figures as the build holds them: the near route without the far lane, the far move a member's
+    // nearspent takes (the best far route)
+    struct Figures
+    {
+        float nearWorth{0.0f};
+        float nearMinutes{0.0f};
+        float farPerMinute{0.0f};
+        bool beats{false};
+    };
+    auto const figures = [&](World const& world, std::vector<Bot> bots)
+    {
+        Figures out;
+        GroupRoute::Plan const nearOnly = build(world, bots, depthOf(world, false));
+        out.nearWorth = nearOnly.route.worth;
+        out.nearMinutes = nearOnly.route.minutes;
+        bots.front().situation.nearSpent = true;
+        GroupRoute::Plan const forced = build(world, bots, depthOf(world, true));
+        out.farPerMinute = leadsFar(forced.route) ? forced.route.move.perMinute : 0.0f;
+        out.beats = GroupRoute::Detail::FarBeatsNear(out.nearWorth, out.nearMinutes, out.farPerMinute);
+        return out;
+    };
+    auto const text = [](Figures const& f)
+    {
+        char line[128];
+        std::snprintf(line, sizeof(line), "near %.2f in %.1f min, far %.3f/min", f.nearWorth, f.nearMinutes,
+                      f.farPerMinute);
+        return std::string(line);
+    };
+
+    std::vector<Bot> const poor = group(poorWorld, poorLog);
+    Figures const poorFigures = figures(poorWorld, poor);
+    GroupRoute::Plan const poorPlan = build(poorWorld, poor, poorDepth);
+    std::string why;
+    Check(poorFigures.nearWorth > 0.0f && poorFigures.beats && leadsFar(poorPlan.route) &&
+              poorPlan.route.orders.front().node == 2 && poorPlan.route.farRoutes.empty() && Covers(poorPlan, why),
+          "far weigh: near work that pays less per minute than the far move by the margin moves the group (mutant: "
+          "only a spent area moves): " +
+              text(poorFigures) + "; " + OrdersText(poorPlan.route) + " " + why);
+    Check(SameRoute(build(poorWorld, poor, poorDepth).route, poorPlan.route),
+          "far weigh: two builds of the same inputs choose alike");
+
+    std::vector<Bot> const rich = group(richWorld, richLog);
+    Figures const richFigures = figures(richWorld, rich);
+    GroupRoute::Plan const richPlan = build(richWorld, rich, richDepth);
+    Check(richFigures.farPerMinute > 0.0f && !richFigures.beats && !leadsFar(richPlan.route) &&
+              !richPlan.route.orders.empty() && richPlan.route.orders.front().node != 2 &&
+              richPlan.route.farRoutes.empty(),
+          "far weigh: near work that pays more per minute than the far move keeps the group in its area: " +
+              text(richFigures) + "; " + OrdersText(richPlan.route));
+    std::vector<Bot> richSpent = rich;
+    richSpent[1].situation.nearSpent = true;
+    GroupRoute::Plan const richForced = build(richWorld, richSpent, richDepth);
+    Check(leadsFar(richForced.route) && richForced.route.orders.front().node == 2,
+          "far weigh: a member's nearspent still takes the far stop beside rich near work");
+
+    // The held far stop leads whatever the comparison says, the same on every build (no flip)
+    if (leadsFar(richForced.route))
+    {
+        QuestOrder const heldOrder = richForced.route.orders.front();
+        UnderWay const heldStop{heldOrder.word, heldOrder.node};
+        GroupRoute::Plan const kept = GroupRoute::Build(richWorld.graph, *richWorld.targets, MembersOf(richWorld, rich),
+                                                        richDepth, nullptr, true, heldStop, &heldOrder);
+        GroupRoute::Plan const keptAgain =
+            GroupRoute::Build(richWorld.graph, *richWorld.targets, MembersOf(richWorld, rich), richDepth, nullptr, true,
+                              heldStop, &heldOrder);
+        Check(leadsFar(kept.route) && kept.route.orders.front().node == 2 && SameRoute(kept.route, keptAgain.route),
+              "far weigh: a held far stop leads beside near work that pays more, on every build (mutant: the "
+              "comparison decides a held stop): " +
+                  OrdersText(kept.route));
+    }
+
+    // A member below the far lane's level bound keeps the group near: no far route it may not take is weighed
+    std::vector<Bot> const low = group(poorWorld, poorLog, 5);
+    GroupRoute::Plan const lowPlan = build(poorWorld, low, poorDepth);
+    Check(!lowPlan.route.orders.empty() && !leadsFar(lowPlan.route) && lowPlan.route.orders.front().node != 2,
+          "far weigh: a member below the far lane's level bound keeps the group near: " + OrdersText(lowPlan.route));
+
+    // Without the far lane (no zones, the depth of a board that passes none) the plan is today's
+    GroupRoute::Plan const today = build(poorWorld, poor, depthOf(poorWorld, false));
+    GroupRoute::Plan const plain = build(poorWorld, poor, {});
+    Check(!leadsFar(today.route) && SameOrders(today.route.orders, plain.route.orders),
+          "far weigh: without the far lane's zones the group's plan stays near, as without far places");
+
+    // A group of one is the bot's own route with its far routes (its own planner ranks them); twins (a pair of the
+    // same bot) choose as the lone bot's comparison on its own figures, both ways
+    for (bool const richNear : {false, true})
+    {
+        World const& world = richNear ? richWorld : poorWorld;
+        GoalRoute::Depth const& depth = richNear ? richDepth : poorDepth;
+        std::vector<Bot> const twins = group(world, richNear ? richLog : poorLog);
+        std::vector<Bot> const single = {twins.front()};
+        std::vector<GroupRoute::Member> const members = MembersOf(world, single);
+        GroupRoute::Plan const one = GroupRoute::Build(world.graph, *world.targets, members, depth);
+        Goals::RoutePlan const lone =
+            GoalRoute::Build(world.graph, *world.targets, members.front().search, single.front().snapshot,
+                             single.front().context, single.front().situation, {}, nullptr, depth);
+        Goals::RoutePlan const* best = Goals::BestFarRoute(lone, HUMAN, 10);
+        bool const loneMoves = best && GroupRoute::Detail::FarBeatsNear(lone.worth, lone.minutes, best->move.perMinute);
+        Check(SameRoute(one.route, lone) && !one.route.farRoutes.empty() && !leadsFar(one.route),
+              "far weigh: a group of one is the bot's own route, its far routes beside it");
+        GroupRoute::Plan const pair = build(world, twins, depth);
+        Check(best && leadsFar(pair.route) == loneMoves && loneMoves == !richNear,
+              "far weigh: twins choose the far stop exactly where the lone bot's comparison does (" +
+                  std::string(richNear ? "rich" : "poor") + " near): " + OrdersText(pair.route));
+    }
 }
 
 // Groups-guilds WS16b (WS.40, WS.42): the danger memory. A node's fight needs are listed only when the side holds
@@ -2681,6 +2905,8 @@ int main(int argc, char** argv)
     HeldStops();
     ServiceStops();
     FarStop();
+    FarRule();
+    FarWeigh();
     SlowestWalk();
     ShareTakes();
     ShareGreen();

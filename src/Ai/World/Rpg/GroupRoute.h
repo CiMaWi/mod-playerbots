@@ -539,13 +539,26 @@ inline void Along(MemberRoute& route, Goals::RoutePlan const& plan)
 // otherwise; node 0 is the build of before, and a group of one never reads it. WS17e (WS.50): a member away
 // (Member::away) adds nothing to the side (Plan::side) and keeps its needs and share. WS18f (WS.55, WS.65, WS.66): a
 // group's plan holds a service stop first when a member's errand is due (Detail::ServiceStopOf) and the far stop when
-// the area is spent (QuestOrder::stop); a depth with zones and far places is the board's to pass (WS18h). WS18h:
+// the area is spent or, groups-2 GR2 (GR.4), the best far move beats the near route by the replan margin
+// (Detail::FarBeatsNear) (QuestOrder::stop); a depth with zones and far places is the board's to pass (WS18h). WS18h:
 // `heldFar`, the group's held far stop (its order when the hold took it) while a present member is short of it: the
 // plan's first stop stays that node until the hold ends it (a member crossing a zone border asks a plan from mid-way,
 // whose far pick may differ): the far route there as priced now, else the held order itself. WS20f (WS.84): this is
 // Detail::BuildOn, for the members on the plan's map in a group of `groupSize`; Build (below) splits them by map
 namespace Detail
 {
+// Groups-2 GR2 (GR.4): the lone bot's comparison on a group's figures: the far move's worth per minute
+// (Goals::FarMove::perMinute) beats the near route's (its minutes at least Goals::MIN_OPTION_MINUTES) by the margin.
+// Equal within the margin stays near; a figure that is not finite never moves
+inline bool FarBeatsNear(float nearWorth, float nearMinutes, float farPerMinute, float margin = Goals::REPLAN_MARGIN)
+{
+    if (!std::isfinite(nearWorth) || !std::isfinite(nearMinutes) || !std::isfinite(farPerMinute) ||
+        !std::isfinite(margin) || !(farPerMinute > 0.0f))
+        return false;
+    float const nearRate = std::max(nearWorth, 0.0f) / std::max(nearMinutes, Goals::MIN_OPTION_MINUTES);
+    return farPerMinute > nearRate * (1.0f + std::max(margin, 0.0f));
+}
+
 inline Plan BuildOn(TravelGraph const& graph, NodeTargets const& targets, std::span<Member const> members,
                     std::size_t groupSize, GoalRoute::Depth const& depth, NodeRoute::Meter* meter, bool eliteAllowed,
                     UnderWay const& held, QuestOrder const* heldFar)
@@ -768,8 +781,10 @@ inline Plan BuildOn(TravelGraph const& graph, NodeTargets const& targets, std::s
         // WS18f (WS.56, WS.66; R1): the far lane is the group's. Its moves are priced as a lone bot's (PriceMoves) by
         // the lowest member's facts and prices with no member's taste, over the merged needs, from the group's start
         // (the group's search); a zone a member may not move to is none. Once the area is spent (no near stop with
-        // quest work) the best move (Goals::BestFarRoute) is the plan's route, its first order the far stop. No far
-        // route stays beside the plan's, so no member picks one of its own
+        // quest work) or, groups-2 GR2 (GR.4), the best move (Goals::BestFarRoute) earns more per minute than the near
+        // route by the replan margin (Detail::FarBeatsNear, the lone bot's comparison on the group's figures), that
+        // move is the plan's route, its first order the far stop. No far route stays beside the plan's, so no member
+        // picks one of its own
         if (depth.zones && !result.route.farRoutes.empty())
         {
             auto pricing = listings[lowest].pricing;
@@ -800,8 +815,13 @@ inline Plan BuildOn(TravelGraph const& graph, NodeTargets const& targets, std::s
                 { return !route.orders.empty() && route.orders.front().node == heldFar->node; });
             best = there != result.route.farRoutes.end() ? &*there : nullptr;
         }
-        else if (spent && depth.zones)
-            best = Goals::BestFarRoute(result.route, members[lowest].bot->race, result.level);
+        else if (depth.zones)
+        {
+            Goals::RoutePlan const* bestFar =
+                Goals::BestFarRoute(result.route, members[lowest].bot->race, result.level);
+            if (bestFar && (spent || FarBeatsNear(result.route.worth, result.route.minutes, bestFar->move.perMinute)))
+                best = bestFar;
+        }
         if (best)
         {
             Goals::RoutePlan chosen = *best;
