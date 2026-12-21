@@ -22,17 +22,6 @@ namespace
 // Written on the world thread at config load, read on every map thread: relaxed, as nothing else is published with it
 std::atomic<bool> s_livingWorld{false};
 std::atomic<bool> s_followsTargets{false};
-
-BotKindRules::MasterKind MasterKindOf(Player* master)
-{
-    if (!master)
-        return BotKindRules::MasterKind::None;
-
-    if (IsRealPlayer(master))
-        return BotKindRules::MasterKind::RealPlayer;
-
-    return IsSelfBot(master) ? BotKindRules::MasterKind::SelfBot : BotKindRules::MasterKind::Bot;
-}
 }  // namespace
 
 bool BotKind::LivingWorld() { return s_livingWorld.load(std::memory_order_relaxed); }
@@ -86,9 +75,6 @@ bool PlayerbotAI::IsPersistentBot() const
     return BotKindRules::IsPersistentBot(BotKind::LivingWorld(), randomBot.load(std::memory_order_relaxed));
 }
 
-bool PlayerbotAI::KeepsPossessions()
-{
-    // The master is looked up only for a persistent bot
-    bool const persistent = IsPersistentBot();
-    return persistent && BotKindRules::KeepsPossessions(persistent, MasterKindOf(master));
-}
+// A persistent bot keeps what it owns (upkeep, bank, mail, planner) whoever leads its group: a random bot takes no
+// master (groups-2 GR.6), so no person takes its possessions and plans out of its hands
+bool PlayerbotAI::KeepsPossessions() { return IsPersistentBot(); }

@@ -68,7 +68,8 @@ bool AcceptInvitationAction::Accept()
     // CompanyRules::TakesMaster): it keeps its own engines and planner, the company GroupPurposeMgr sets builds it so.
     // A bot's invite outside a purpose stays upstream's
     bool const fromBot = GET_PLAYERBOT_AI(inviter) && !IsSelfBot(inviter);
-    bool const takesMaster = fromBot || CompanyRules::TakesMaster(GroupPurposeMgr::WhoIs(bot));
+    bool const kindTakesMaster = CompanyRules::TakesMaster(GroupPurposeMgr::WhoIs(bot));
+    bool const takesMaster = fromBot || kindTakesMaster;
     if (fromBot && sRandomPlayerbotMgr.IsRandomBot(bot))
         botAI->SetMaster(inviter);
     botAI->ResetStrategies();
@@ -77,7 +78,9 @@ bool AcceptInvitationAction::Accept()
 
     botAI->TellMaster(PlayerbotTextMgr::instance().GetBotTextOrDefault("hello", "Hello", {}));
 
-    if (summon && sPlayerbotAIConfig.SummonWhenGroup && bot->GetDistance(inviter) > sPlayerbotAIConfig.SightDistance)
+    // No random bot is summoned to a group (groups-2 C10): it travels by itself; account alts keep the summon
+    if (summon && kindTakesMaster && sPlayerbotAIConfig.SummonWhenGroup &&
+        bot->GetDistance(inviter) > sPlayerbotAIConfig.SightDistance)
     {
         Teleport(inviter, bot, true);
     }

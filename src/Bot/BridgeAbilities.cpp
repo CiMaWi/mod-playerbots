@@ -32,6 +32,7 @@
 #include "EventLog.h"
 #include "Formations.h"
 #include "Group.h"
+#include "GroupPurposeMgr.h"
 #include "InviteToGroupAction.h"
 #include "ItemUse.h"
 #include "Log.h"
@@ -162,14 +163,18 @@ Result RunCommand(Action& action, char const* command, std::string const& param,
 }
 
 // The "follow" command (FollowChatShortcutAction). Execute admitted only a partner of the bot's group outside
-// battlegrounds, so a masterless bot here is grouped and takes the partner as master, as PlayerbotAI::FindNewMaster
-// picks a player of its group. A bot with a master keeps it and follows that master, so Applied means "follows the
-// partner" only because the user is the only player (DS.12) and, outside battlegrounds, playerbots gives a bot a real
-// player as master; with several players this would need the partner as master. An ungrouped bot never reaches this.
+// battlegrounds, so a masterless bot here is grouped. A random bot takes no master (groups-2 GR.6,
+// CompanyRules::TakesMaster), so the order fails for a masterless one: its follow path is GR20's. A masterless account
+// alt or self bot takes the partner as master, as PlayerbotAI::FindNewMaster picks a player of its group. A bot with a
+// master keeps it and follows that master, so Applied means "follows the partner" only while the user is the only
+// player (DS.12). An ungrouped bot never reaches this.
 Result FollowOnce(PlayerbotAI* ai, Player* partner)
 {
     if (!ai->GetMaster())
     {
+        if (!CompanyRules::TakesMaster(GroupPurposeMgr::WhoIs(ai->GetBot())))
+            return Result::Failed;
+
         ai->SetMaster(partner);
         ai->ResetStrategies();
     }

@@ -1342,10 +1342,26 @@ void PlayerbotAI::HandleCommands()
     }
 }
 
+namespace
+{
+// A random bot obeys no chat command, not even an unsecured one: only a GM's test commands and its own (`.playerbots
+// exec` from the console) pass (groups-2 GR.6, CompanyRules::CommandLevel). Silent: the bot is no one's servant to
+// answer. The invitation level is a different question and stays PlayerbotSecurity::LevelFor's (the accept asks it).
+bool RefusesCommand(Player* bot, Player* from)
+{
+    if (!bot || !from || from == bot)
+        return false;
+
+    std::optional<CompanyRules::Level> const level =
+        CompanyRules::CommandLevel(GroupPurposeMgr::WhoIs(bot), from->CanBeGameMaster());
+    return level && *level < CompanyRules::Level::Invite;
+}
+}  // namespace
+
 std::map<std::string, ChatMsg> chatMap;
 void PlayerbotAI::HandleCommand(uint32 type, std::string const& text, Player& fromPlayer, const uint32 lang)
 {
-    if (!bot)
+    if (!bot || RefusesCommand(bot, &fromPlayer))
         return;
 
     std::string filtered = text;
@@ -1729,7 +1745,8 @@ bool PlayerbotAI::IsAllowedCommand(std::string const text)
 
 void PlayerbotAI::HandleCommand(uint32 type, std::string const text, Player* fromPlayer)
 {
-    if (!GetSecurity()->CheckLevelFor(PLAYERBOT_SECURITY_INVITE, type != CHAT_MSG_WHISPER, fromPlayer))
+    if (RefusesCommand(bot, fromPlayer) ||
+        !GetSecurity()->CheckLevelFor(PLAYERBOT_SECURITY_INVITE, type != CHAT_MSG_WHISPER, fromPlayer))
         return;
 
     if (type == CHAT_MSG_ADDON)
