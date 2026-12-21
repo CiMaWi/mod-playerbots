@@ -128,6 +128,12 @@ struct BotItems
     std::uint8_t lastHead{0};
     std::uint8_t lastCount{0};
     std::array<OwnCooldown, OWN_COOLDOWNS> ownCooldowns;  // not persisted: a relog keeps the engine's alone
+    // WI26: the item handler's first failure answer (SMSG_CAST_FAILED or SMSG_INVENTORY_CHANGE_FAILURE) while Use
+    // calls it; armed only inside that call (PlayerbotAI::HandleBotOutgoingPacket), read on a refused:handler row
+    bool handlerArmed{false};
+    std::uint16_t handlerOpcode{0};
+    std::uint32_t handlerSpell{0};
+    std::uint8_t handlerResult{0};
 };
 
 // WI10b: what the bot carries (bags and worn) that has a use effect of a known kind, one entry per item; one read walks

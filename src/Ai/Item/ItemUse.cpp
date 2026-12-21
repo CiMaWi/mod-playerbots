@@ -686,7 +686,23 @@ UseResult Use(Player* bot, Request const& request)
     ObjectGuid const itemGuid = found.item->GetGUID();
     Signs const before = SignsOf(bot, found, itemGuid);
     WorldPacket packet = BuildPacket(found.item, spellId, record, found, request.target);
+    // WI26: the handler's own failure answer, kept for the refused:handler line below
+    PlayerbotAI* botAI = PlayerbotsMgr::instance().GetPlayerbotAI(bot);
+    if (botAI && !botAI->botItems)
+        botAI->botItems = std::make_unique<BotItems>();
+    BotItems* answer = botAI ? botAI->botItems.get() : nullptr;
+    if (answer)
+    {
+        answer->handlerArmed = true;
+        answer->handlerOpcode = 0;
+        answer->handlerSpell = 0;
+        answer->handlerResult = 0;
+    }
+    std::size_t const queuedBefore = bot->SpellQueue.size();
+    bool const movingBefore = bot->isMoving();
     bot->GetSession()->HandleUseItemOpcode(packet);
+    if (answer)
+        answer->handlerArmed = false;
     found.item = nullptr;  // a consumed item is gone now
     found.itemTarget = nullptr;
 
@@ -704,13 +720,22 @@ UseResult Use(Player* bot, Request const& request)
                  after.potion);
     if (!cast)
     {
+        // WI26: what the handler answered (opcode 0: nothing sent), and the state it read
+        LOG_INFO("playerbots",
+                 "ITEM handler: {} {} spell {} caller {} answer {} spell {} result {} queued={} moving={}->{} "
+                 "fight={} mounted={} form={} mover={} target={}",
+                 bot->GetName(), request.item.entry, spellId, CallerWord(request.caller),
+                 answer ? answer->handlerOpcode : 0, answer ? answer->handlerSpell : 0,
+                 answer ? answer->handlerResult : 0, bot->SpellQueue.size() > queuedBefore, movingBefore,
+                 bot->isMoving(), bot->IsInCombat(), bot->IsMounted(),
+                 static_cast<std::uint32_t>(bot->GetShapeshiftForm()), bot->m_mover == bot,
+                 static_cast<std::uint32_t>(request.target.kind));
         result.cause = Cause::Handler;
         WriteRow(bot, request.caller, RefusalWord(Cause::Handler, 0), request.item.entry, spellId, kind);
         return result;
     }
 
     // a cast time or a channel that runs: followed to its end (Update), the row comes then
-    PlayerbotAI* botAI = PlayerbotsMgr::instance().GetPlayerbotAI(bot);
     if ((record.castMs || record.channeled) && runs && botAI)
     {
         if (!botAI->botItems)

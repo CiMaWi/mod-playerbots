@@ -1922,6 +1922,22 @@ void PlayerbotAI::HandleBotOutgoingPacket(WorldPacket const& packet)
         packet.read<uint8>(5) == SPELL_FAILED_UNIT_NOT_INFRONT)
         CountTactic(TacticCounter::FaceFails);
 
+    // WI26: the item handler's first failure answer to the use ItemUse::Use is making (armed only inside that call)
+    if (botItems && botItems->handlerArmed && !botItems->handlerOpcode)
+    {
+        if (packet.GetOpcode() == SMSG_CAST_FAILED && packet.size() > 5)
+        {
+            botItems->handlerOpcode = SMSG_CAST_FAILED;
+            botItems->handlerSpell = packet.read<uint32>(1);
+            botItems->handlerResult = packet.read<uint8>(5);
+        }
+        else if (packet.GetOpcode() == SMSG_INVENTORY_CHANGE_FAILURE)
+        {
+            botItems->handlerOpcode = SMSG_INVENTORY_CHANGE_FAILURE;
+            botItems->handlerResult = packet.read<uint8>(0);
+        }
+    }
+
     // The work chain (questing WQ55): the loot window the bot asked for is open, its next check takes the loot
     if (packet.GetOpcode() == SMSG_LOOT_RESPONSE)
         Notify(BotEvents::Packet);
