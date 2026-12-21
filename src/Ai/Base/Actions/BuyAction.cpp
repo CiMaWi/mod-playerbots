@@ -250,13 +250,8 @@ bool BuyAction::Execute(Event event)
                     uint8 dstSlot = botAI->FindEquipSlot(proto, NULL_SLOT, true);
                     Item* oldItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, dstSlot);
 
-                    float oldScore = 0.0f;
-                    if (oldItem)
-                    {
-                        ItemTemplate const* oldItemProto = oldItem->GetTemplate();
-                        if (oldItemProto)
-                            oldScore = calculator.CalculateItem(oldItemProto->ItemId);
-                    }
+                    // The worn piece as it is (item-use WI.17): its enchant and gems count
+                    float const oldScore = oldItem ? calculator.CalculatePiece(oldItem) : 0.0f;
 
                     // Skip if the bot already has a better or equal item equipped
                     if (oldScore > newScore)

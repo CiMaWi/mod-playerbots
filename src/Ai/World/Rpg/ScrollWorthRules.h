@@ -44,7 +44,7 @@ struct Piece
 // The bot as gear's worth reads it, but for the item
 struct Bot
 {
-    float summedScore = 0.0f;  // the positive scores of everything worn, the present enchants included
+    float summedScore = 0.0f;  // the positive scores of everything worn, as it is (enchants and gems included)
     std::uint32_t level = 0;
     float earnCopperPerMinute = 0.0f;  // the band's e (WorldTravel::SlotRates)
     float hoursPerLevel = 0.0f;        // GearWorth::HoursPerLevel(level)

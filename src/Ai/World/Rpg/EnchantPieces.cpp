@@ -102,9 +102,7 @@ EnchantPieces::ScrollReader::ScrollReader(PlayerbotAI* botAI)
     calculator->SetUpForEquipCompare();
     for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
         if (Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
-            worthBot.summedScore += std::max(
-                calculator->CalculateItem(item->GetEntry(), item->GetInt32Value(ITEM_FIELD_RANDOM_PROPERTIES_ID)),
-                0.0f);
+            worthBot.summedScore += std::max(calculator->CalculatePiece(item), 0.0f);
     WorldTravelConfig const& config = sPlayerbotAIConfig.WorldTravel;
     WorldTravel::SlotRates const rates = WorldTravel::CurrentRates(
         botAI->GetAiObjectContext()->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet(),

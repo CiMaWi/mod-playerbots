@@ -34,7 +34,7 @@ void StatsCollector::Reset()
     }
 }
 
-void StatsCollector::CollectItemStats(ItemTemplate const* proto)
+void StatsCollector::CollectItemStats(ItemTemplate const* proto, bool socketBonus)
 {
     // Heirlooms and other scaling items hold their real stats in DBC, keyed by wearer level (Player::_ApplyItemBonuses)
     ScalingStatDistributionEntry const* ssd =
@@ -101,7 +101,7 @@ void StatsCollector::CollectItemStats(ItemTemplate const* proto)
         }
     }
 
-    if (proto->socketBonus)
+    if (socketBonus && proto->socketBonus)
     {
         if (SpellItemEnchantmentEntry const* enchant = sSpellItemEnchantmentStore.LookupEntry(proto->socketBonus))
             CollectEnchantStats(enchant, 0, proto->Delay, proto->IsRangedWeapon());

@@ -282,6 +282,13 @@
             "success": "loadout-grant: \\d+ passed, 0 failed"
         },
         {
+            "file": "piece-worth-selftest.cpp",
+            "includes": [
+                "src/Mgr/Item"
+            ],
+            "success": "piece-worth: \\d+ passed, 0 failed"
+        },
+        {
             "file": "spell-id-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Value"
