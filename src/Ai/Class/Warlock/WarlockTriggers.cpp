@@ -77,6 +77,9 @@ bool UnendingBreathOnPartyTrigger::IsActive()
     return BuffOnPartyTrigger::IsActive() && AI_VALUE2(bool, "swimming", "self target");
 }
 
+// The Demonology melee state holds only in a group; solo the bot stays a caster in Metamorphosis (KC.38)
+bool ImmolationAuraActiveTrigger::IsActive() { return bot->GetGroup() && HasAuraTrigger::IsActive(); }
+
 bool DecimationTrigger::IsActive()
 {
     Aura* aura = botAI->GetAura(getName(), GetTarget(), false, true);

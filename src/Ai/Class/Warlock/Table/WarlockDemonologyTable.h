@@ -14,7 +14,7 @@
 // The Demonology warlock's combat (combat-foundation CFK10), one table at every level (every warlock below level 10
 // plays it): rows in band order, the rotation in the old list's order; a spell not learned yet stands unknown and the
 // next row plays. The flee answers an enemy too close only out of Metamorphosis; the table's state walks into melee
-// while Immolation Aura is up
+// while Immolation Aura is up in a group (a solo warlock stays a caster, KC.38)
 
 namespace warlock
 {
@@ -30,8 +30,9 @@ inline constexpr auto DemonologyRows = spec::Rows(
     PetRows, spec::Renewal("demonic empowerment", Subject::Pet), TapRow, ShardRows, CcRows, GlyphTapRow,
     race::RaceCooldownRows, spec::Cooldown("metamorphosis", spec::CooldownUse::Damage), WardRow, TankRows,
     ImmolationAuraRow,
-    // Demon Charge while Immolation Aura is up
-    spec::Cooldown("demon charge", spec::CooldownUse::Move).Instead("immolation aura active"), AoeRows,
+    // Demon Charge while Immolation Aura is up, in a group only (KC.38)
+    spec::Cooldown("demon charge", spec::CooldownUse::Move).When(spec::Has("immolation aura"), spec::Grouped()),
+    AoeRows,
     // The target's own damage over time and the curse, then the attackers' (KC.37)
     spec::Renewal("corruption", Subject::TargetMine).When(spec::TargetLacks("seed of corruption", spec::Mine)),
     spec::Renewal("immolate", Subject::TargetMine), CurseFamily,

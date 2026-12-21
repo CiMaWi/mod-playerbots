@@ -157,6 +157,7 @@ class ImmolationAuraActiveTrigger : public HasAuraTrigger
 {
 public:
     ImmolationAuraActiveTrigger(PlayerbotAI* botAI) : HasAuraTrigger(botAI, "immolation aura") {}
+    bool IsActive() override;
 };
 
 class DecimationTrigger : public HasAuraTrigger
