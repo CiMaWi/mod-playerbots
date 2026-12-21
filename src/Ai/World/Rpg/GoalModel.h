@@ -1838,7 +1838,11 @@ private:
     void Add(Option option, RiskInput const& risk)
     {
         ++_ranked.considered;
-        if (_situation.questsHeld && (option.kind == GoalKind::Quest || option.kind == GoalKind::EliteQuest))
+        // A test's noquest holds the quest goals the bot would choose. Groups-2 GR16d: a company member's share is its
+        // way to its person (plan 3.3, keeping up), not a quest goal of its own: it stays
+        if (_situation.questsHeld && (option.kind == GoalKind::Quest || option.kind == GoalKind::EliteQuest) &&
+            !(_bot.purpose && _bot.purposeKind == PURPOSE_KIND_COMPANY &&
+              CompanyRules::CompanySet(CompanyOptionOf(option))))
         {
             Drop(option, "noquest");
             return;

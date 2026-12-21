@@ -112,10 +112,12 @@ public:
     // that plan's publish; a plan that gives no member on its map an order (GroupRoute::NoPlan) ends the group
     // (Update). Groups-2 GR14 (GR.8): `person`, a company's person (PlannerService's PersonWrite, its own map thread):
     // a member whose needs the plan merges and whose share nobody runs; its place's nearest node pins the plan within
-    // PersonReachYards (GroupRoute::Pin), and a new pin node marks the plan old as new needs do
+    // PersonReachYards (GroupRoute::Pin), and a new pin node marks the plan old as new needs do. GR16d (plan 3.4(c)):
+    // `joinReview`, a company member's first write asks its review as a break does (the one rule compares at a join
+    // and at the breaks, WS.34; CompanyReview reads it)
     Share Write(uint32 group, uint64 member, std::vector<uint64> roster, uint8 known, uint8 away, bool atBreak,
                 Planner::Snapshot const& snapshot, Planner::Goals::Situation const& situation, uint32 asker = 0,
-                bool person = false);
+                bool person = false, bool joinReview = false);
     // Why a member leaves its group (WS.36), or that the one rule kept it at a break; `word` null and `reviewed` false:
     // nothing to say. The figures are the member's rates (worth per minute) on the shared plan and alone and its margin
     struct Leave
@@ -133,6 +135,20 @@ public:
     // when its review at a break found it the member
     // that falls shortest of the one rule (QuestGroupRules::Leaver); once per leave. A review it passed is said once
     Leave Leaving(uint64 member, bool activity, uint32 goalStartedMs);
+    // Groups-2 GR16d (plan 3.4(c), WS.36 with the person a member): a company member's stay rule. The board reviews it
+    // as a questing member (its share's figure AtPerson; the person is never reviewed, so never the leaver), and its
+    // plan's take reads the review here instead of Leaving: `stays` false once a review found it the member that falls
+    // shortest, until a later review finds otherwise. `reviewed`: this call read a new review (its figures set). The
+    // member's map thread, at its plan's take (one atomic load while no group has a board entry)
+    struct Review
+    {
+        bool reviewed = false;
+        bool stays = true;
+        float shared = 0.0f;
+        float alone = 0.0f;
+        float margin = 0.0f;
+    };
+    Review CompanyReview(uint64 member);
     // Any thread, each planner tick of a questing member (one atomic load while no group has a board entry): true once
     // per version when its group published a newer plan than the one its last job read; true too while the member's
     // view of who is away (`known`, `away`, by the board's roster) differs from the board's, and once when the group's

@@ -565,6 +565,7 @@ struct QuestGroupBoard::State
         uint64 reviewSeq = 0;
         bool atBreak = false;
         bool leaving = false;
+        bool companyNo = false;  // groups-2 GR16d: a company member's last review found it the leaver (CompanyReview)
         // WS13d: the quests it was offered in this group (by a share named for it or with its party): each once
         std::vector<uint32> offered;
         // WS20f2 (WS.84): off the newest plan's map since then (getMSTime, never 0; 0: on it), away by map
@@ -731,7 +732,8 @@ QuestGroupBoard::~QuestGroupBoard() = default;
 
 QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::vector<uint64> roster, uint8 known,
                                               uint8 away, bool atBreak, Planner::Snapshot const& snapshot,
-                                              Planner::Goals::Situation const& situation, uint32 asker, bool person)
+                                              Planner::Goals::Situation const& situation, uint32 asker, bool person,
+                                              bool joinReview)
 {
     Share share;
     if (!group || std::find(roster.begin(), roster.end(), member) == roster.end())
@@ -809,6 +811,7 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
         if (asker)
             entry.asker = asker;
         State::Member& own = entry.members[member];  // element references outlive the map's rehashes
+        bool const joined = !own.since;
         if (!own.since)
         {
             own.since = std::max<uint32>(getMSTime(), 1);
@@ -859,8 +862,9 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
             own.writtenKey = key;
         }
         // WS13c: a break asks one review of the member, made by a job that reads its inputs from now on (the rule
-        // compares at a join and at the natural breaks only, WS.34); an away member is reviewed once it is back
-        if (atBreak && !own.atBreak && !own.reviewSeq && !own.leaving)
+        // compares at a join and at the natural breaks only, WS.34); an away member is reviewed once it is back.
+        // GR16d: a company member at its join too (`joinReview`)
+        if (((atBreak && !own.atBreak) || (joined && joinReview && !person)) && !own.reviewSeq && !own.leaving)
         {
             ++entry.inputSeq;
             own.reviewSeq = entry.inputSeq;
@@ -914,7 +918,7 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
                     jobAway |= static_cast<uint8>(1u << jobRoster.size());
                 if (entry.asker && ObjectGuid(guid).GetCounter() == entry.asker && jobRoster.size() < 8)
                     jobAsker |= static_cast<uint8>(1u << jobRoster.size());
-                if (mate.reviewSeq && !mate.away && !mate.leaving && jobRoster.size() < 32)
+                if (mate.reviewSeq && !mate.away && !mate.leaving && !mate.inputs.person && jobRoster.size() < 32)
                     jobReviewed |= 1u << jobRoster.size();
                 jobRoster.push_back(guid);
                 jobLevels.push_back(static_cast<uint8>(mate.inputs.snapshot->level));
@@ -1047,6 +1051,10 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
                         }
                         // WS13c, the one rule at the members' breaks: each one's rate on this plan beside its own
                         // route's, built the same way from the same prices; only the one that falls shortest leaves
+                        // GR16d (plan 3.4(c)): a company's members (a person is among them) by their share's
+                        // figure at the person (QuestGroupRules::AtPerson)
+                        bool const company =
+                            std::any_of(asked.begin(), asked.end(), [](Inputs const& one) { return one.person; });
                         if (jobReviewed && social.size() == count)
                         {
                             published->figures = social;
@@ -1059,7 +1067,9 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
                                     BuildMembers(data, route, {asked[i]}, 0, {}, true);
                                 if (alone.members.size() != 1)
                                     continue;
-                                published->figures[i].shared = FiguresOf(plan.members[i].route);
+                                published->figures[i].shared =
+                                    company ? Planner::QuestGroupRules::AtPerson(FiguresOf(plan.members[i].route))
+                                            : FiguresOf(plan.members[i].route);
                                 published->figures[i].alone = FiguresOf(alone.members[0].route);
                                 published->margins[i] =
                                     Planner::QuestGroupRules::Margin(published->figures[i], tuning, count);
@@ -1302,6 +1312,49 @@ QuestGroupBoard::Leave QuestGroupBoard::Leaving(uint64 member, bool activity, ui
     if (leave.word)
         state.leaving = true;
     return leave;
+}
+
+QuestGroupBoard::Review QuestGroupBoard::CompanyReview(uint64 member)
+{
+    Review review;
+    if (!_members.load(std::memory_order_relaxed))
+        return review;
+    std::lock_guard<std::mutex> lock(_state->mutex);
+    auto const group = _state->memberGroup.find(member);
+    if (group == _state->memberGroup.end())
+        return review;
+    auto const found = _state->groups.find(group->second);
+    if (found == _state->groups.end())
+        return review;
+    State::Entry& entry = found->second;
+    auto const own = entry.members.find(member);
+    if (own == entry.members.end())
+        return review;
+    State::Member& state = own->second;
+    review.stays = !state.companyNo;
+    Published const* published = entry.published.get();
+    if (!state.reviewSeq || !published || published->inputSeq < state.reviewSeq)
+        return review;
+    Planner::QuestGroupRules::Tuning const& tuning = QuestGroupConfigStorage();
+    for (size_t i = 0; i < published->roster.size() && i < 32; ++i)
+    {
+        if (published->roster[i] != member || !((published->reviewed >> i) & 1u))
+            continue;
+        // As Leaving: one that fails behind the leaver is reviewed again on a later plan; its verdict holds till then
+        bool const leaver = published->leaver == static_cast<int>(i);
+        if (!leaver &&
+            Planner::QuestGroupRules::Shortfall(published->figures[i], tuning, published->figures.size()) > 0.0f)
+            return review;
+        review.reviewed = true;
+        review.shared = published->figures[i].shared.Rate();
+        review.alone = published->figures[i].alone.Rate();
+        review.margin = published->margins[i];
+        state.companyNo = leaver;
+    }
+    // A plan that could not review it ends the review: the next break asks again
+    state.reviewSeq = 0;
+    review.stays = !state.companyNo;
+    return review;
 }
 
 QuestGroupBoard::Took QuestGroupBoard::Taken(uint64 member, uint32 firstNode)

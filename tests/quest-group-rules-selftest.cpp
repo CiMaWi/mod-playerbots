@@ -127,6 +127,18 @@ void Table()
     Check(Leaver(reviewed, 0b1111u, tuning) == 3, "a member reviewed too and shorter still leaves first");
     Check(Leaver(reviewed, 0b0100u, tuning) == -1 && Leaver(reviewed, 0u, tuning) == -1,
           "nobody leaves when those reviewed stay");
+    // Groups-2 GR16d (plan 3.4(c)): a company member with nothing of its own near its person and work of its own
+    // elsewhere does not stay and is the leaver; one with no work of its own anywhere stays; the person, never
+    // reviewed, is never the leaver
+    Member elsewhere = Idle(10.0f);
+    elsewhere.shared = AtPerson(elsewhere.shared);
+    Member nowhere = Idle(0.0f);
+    nowhere.shared = AtPerson(nowhere.shared);
+    std::vector<Member> const company{Idle(0.0f), elsewhere, nowhere};
+    Check(!Stays(elsewhere, tuning, 3) && Shortfall(elsewhere, tuning, 3) == 1.0f && Stays(nowhere, tuning, 3),
+          "a company member with nothing near its person and its own work elsewhere does not stay");
+    Check(Leaver(company, 0b110u, tuning) == 1 && Leaver(company, 0b100u, tuning) == -1,
+          "of a company's reviewed members the one with its work elsewhere leaves; the person is never reviewed");
 
     // WS18c (WS.57): a pair's bar lies the pair bonus (10) below alone; a third raises it by the join step (5), a
     // fourth by the fourth step (10) more

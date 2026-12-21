@@ -2948,14 +2948,14 @@ AwayView AwayViewOf(Player* bot, Group* group)
 // gets its share of the group's published plan, set as the inputs' route; null for any other bot. The roster is every
 // online member, from every member's side the same; WS13b: with the bot's view of who is away; WS13c: `atBreak`, its
 // planner's checkpoint not yet planned (the one rule's natural break). Groups-2 GR14 (GR.7): a company's member too,
-// its share near its person; it asks no review (a company never ends by the one rule: GR15's wish leaves it)
-std::shared_ptr<Goals::RoutePlan const> QuestShare(Player* bot, GoalsInputs& inputs, bool atBreak)
+// its share near its person. GR16d (plan 3.4(c)): it is reviewed at its breaks and at its join (`reviews`: a test's
+// noleave asks none), and its stay rule reads the review as its wish (NoteCompanyWish), never as a leave of the board
+std::shared_ptr<Goals::RoutePlan const> QuestShare(Player* bot, GoalsInputs& inputs, bool atBreak, bool reviews)
 {
     if (!inputs.snapshot.purpose || (inputs.snapshot.purposeKind != Goals::PURPOSE_KIND_QUESTING &&
                                      inputs.snapshot.purposeKind != Goals::PURPOSE_KIND_COMPANY))
         return nullptr;
-    if (inputs.snapshot.purposeKind == Goals::PURPOSE_KIND_COMPANY)
-        atBreak = false;
+    bool const company = inputs.snapshot.purposeKind == Goals::PURPOSE_KIND_COMPANY;
     Group* group = bot->GetGroup();
     if (!group)
         return nullptr;
@@ -2964,8 +2964,8 @@ std::shared_ptr<Goals::RoutePlan const> QuestShare(Player* bot, GoalsInputs& inp
     // WS20f2 (WS.84): the purpose asker, whose map the group's plan is made for at a tie
     std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot);
     QuestGroupBoard::Share const share = QuestGroupBoard::Instance().Write(
-        group->GetGUID().GetCounter(), bot->GetGUID().GetRawValue(), std::move(roster), view.known, view.away, atBreak,
-        inputs.snapshot, inputs.situation, purpose ? purpose->asker : 0);
+        group->GetGUID().GetCounter(), bot->GetGUID().GetRawValue(), std::move(roster), view.known, view.away,
+        atBreak && reviews, inputs.snapshot, inputs.situation, purpose ? purpose->asker : 0, false, company && reviews);
     inputs.situation.route = share.route.get();
     return share.route;
 }
@@ -3040,9 +3040,10 @@ uint32 QuestToSuggest(Player* bot, Player* person)
 
 // Groups-2 GR16 (GR.9, plan 3.5): the wish a company member's plan gives, as it takes the plan (CompanyRules::WishOf):
 // the plan's wish (Goals::Ranked::wish: WantOf, its need level the urgency); the stay rule at its person (WS.36 with
-// the person a member): staying no longer pays when the member's share holds no quest work and its own first option
-// is elsewhere; the voice's suggestion, a quest to share. A going own need still kept in the plan or running stays
-// itself (CompanyWishes::Board::NotePlan)
+// the person a member): GR16d, the board's review of the member (QuestGroupBoard::CompanyReview: its share at the
+// person beside its own route, by the one rule), a new one written as `decision company stay` (yes or no, value the
+// shared rate over its own, alternatives both rates and the margin); the voice's suggestion, a quest to share. A going
+// own need still kept in the plan or running stays itself (CompanyWishes::Board::NotePlan)
 void NoteCompanyWish(Player* bot, GoalApply::BotGoals const& goals)
 {
     if (!goals.plan || !goals.plan->ranked.ok)
@@ -3059,10 +3060,13 @@ void NoteCompanyWish(Player* bot, GoalApply::BotGoals const& goals)
     CompanyRules::WishInput input;
     input.top = top ? Goals::WantOf(*top) : CompanyRules::Want::None;
     input.urgency = top ? static_cast<uint8>(top->level) : 0;
-    auto const& orders = goals.plan->route.orders;
-    bool const work =
-        std::any_of(orders.begin(), orders.end(), [](auto const& order) { return !order.expected.empty(); });
-    input.stays = input.top != CompanyRules::Want::Other || work;
+    QuestGroupBoard::Review const review = QuestGroupBoard::Instance().CompanyReview(guid);
+    if (review.reviewed)
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Company, "stay", review.stays ? "yes" : "no",
+                           review.alone > 0.0f ? review.shared / review.alone : 0.0f,
+                           {{"alone", review.alone}, {"shared", review.shared}, {"margin", review.margin}},
+                           group->GetGUID().GetCounter());
+    input.stays = review.stays;
     CompanySide const side = CompanySideOf(bot, group);
     input.voice = side.voice;
     if (side.voice && side.person)
@@ -3150,7 +3154,8 @@ bool CompanyWishStep(PlayerbotAI* botAI, Player* bot, Group* group, bool& asks)
 // rates and the margin; ref the group) and, on a leave, the GroupLeave row with the cause as it leaves. True: it leaves
 bool QuestGroupLeave(PlayerbotAI* botAI, Player* bot, Group* group, GoalApply::BotGoals const* goals, bool& asks)
 {
-    // Groups-2 GR14 (GR.7): a company's member stays by no verdict of the board; GR16: its leave is its wish's
+    // Groups-2 GR14 (GR.7): a company's member stays by no verdict of the board; GR16: its leave is its wish's (GR16d:
+    // the board's review is its stay rule, NoteCompanyWish)
     if (std::optional<GroupPurposeMgr::ViewEntry> const own = GroupPurposeMgr::Instance().PurposeOf(bot);
         own && own->kind == GroupPurposeRules::Kind::Company)
         return CompanyWishStep(botAI, bot, group, asks);
@@ -3206,7 +3211,7 @@ void SubmitGoals(PlayerbotAI* botAI, Player* bot, Planner::BotState& state, uint
     // which the compute holds (Situation::route is not owned)
     // (a test's `noleave` row: its breaks ask no review, so it never leaves by the one rule)
     std::shared_ptr<Goals::RoutePlan const> const share =
-        QuestShare(bot, inputs, goals.checkpoint && !TestConstraints::KeepsQuestGroup(botAI->testConstraints));
+        QuestShare(bot, inputs, goals.checkpoint, !TestConstraints::KeepsQuestGroup(botAI->testConstraints));
     // Groups and guilds WS13c, trigger 2 (WS.34): at the bot's moment, a friend online in its zone within the level gap
     // is asked about
     QuestGroupBoard::Instance().AtMoment(bot, inputs);

@@ -222,6 +222,16 @@ inline float Shortfall(Member const& member, Tuning const& tuning, std::size_t s
     return needed > 0.0f && shared < needed ? 1.0f - shared / needed : 0.0f;
 }
 
+// Groups-2 GR16d (plan 3.4(c), WS.36 with the person a member): a company member's figure on its share near its
+// person. WS.56's pass (a member with no stop of its own stays) is a questing group's, formed for shared work; a
+// company member's time with its person earns what its own work there earns, so a share with no stop of its own earns
+// nothing beside the member's own route
+inline Figures AtPerson(Figures shared)
+{
+    shared.idle = false;
+    return shared;
+}
+
 // Of the members reviewed at one shared plan (bit i of `reviewed`: members[i], the group's whole roster), the one that
 // leaves by the rule: the one that falls shortest (WS.36, groups and guilds WS13c). The others that fail are reviewed
 // again on the plan made without it, which no longer holds its stops; -1: everyone reviewed stays

@@ -3763,6 +3763,31 @@ inline void CompanyWishes(std::vector<Check>& checks)
     Add(checks, "company wishes: an outside option by what it is (WantOf)", table, "");
 }
 
+// Groups-2 GR16d: a test's noquest holds the quest goals a company member would choose, never its share (the way to
+// its person: wish-errand's return after its errand); a questing member's share stays held
+inline void CompanyShareHeld(std::vector<Check>& checks)
+{
+    Snapshot const sound = Bot(10, FLUSH);
+    Situation held = Base();
+    RoutePlan const nearRoute = NearRoute(sound, held, 1500.0f, 200.0f, 20.0f);
+    held.route = &nearRoute;
+    held.questsHeld = true;
+    Snapshot company = sound;
+    company.purpose = true;
+    company.purposeKind = PURPOSE_KIND_COMPANY;
+    company.purposeState = PURPOSE_READY;
+    Snapshot questing = company;
+    questing.purposeKind = PURPOSE_KIND_QUESTING;
+    Ranked const member = Rank(company, held);
+    Ranked const grouped = Rank(questing, held);
+    bool const kept = std::any_of(member.options.begin(), member.options.end(), [](Option const& option)
+                                  { return CompanyRules::CompanySet(CompanyOptionOf(option)); });
+    bool const groupHeld = std::none_of(grouped.options.begin(), grouped.options.end(),
+                                        [](Option const& option) { return option.kind == GoalKind::Quest; });
+    Add(checks, "company member: noquest keeps its share (its way to its person); a questing member's is held",
+        kept && groupHeld, Summary(member) + " | " + Summary(grouped));
+}
+
 // NR14 (NR.14): riding, class training or a hunter's pet that upkeep's need rules make due and the gold pays is an
 // errand goal of its own, through NeedBridge as the planner's job fills it. The rule is upkeep's (R1): the goal model
 // offers what the needs list says and ranks it as the due repair
@@ -5231,6 +5256,7 @@ inline std::vector<Check> SyntheticChecks()
     QuestingMember(checks);
     CompanyMember(checks);
     CompanyWishes(checks);
+    CompanyShareHeld(checks);
     return checks;
 }
 

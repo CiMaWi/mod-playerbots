@@ -221,7 +221,7 @@ constexpr Row ROWS[] = {
     {"hearth", Kind::Hold, HEARTH, "trip and planner hearth, class teleport, off-mesh hearth"},
     {"noquest", Kind::Hold, NOQUEST,
      "rpg quest pick and a bag item's quest: no quest accepted, none dropped by the log upkeep; planner: no quest "
-     "goal offered or kept"},
+     "goal offered or kept (a company's share stays: the way to its person)"},
     {"nofight", Kind::Other, NOFIGHT, "immune to NPCs (bot and its pets), no grind or enemy player pick"},
     {"nodamage", Kind::Other, NODAMAGE, "god mode (CHEAT_GOD)"},
     {"flyfail", Kind::Other, FLYFAIL, "fly follower: the fly leg fails in the air past its middle, the trip replans"},
