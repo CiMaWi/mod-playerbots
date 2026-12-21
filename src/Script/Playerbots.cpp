@@ -462,12 +462,13 @@ public:
             NaturalTrace::OnLogout(player);
         if (CombatRecord::Any())
             CombatRecord::OnLogout(player);
+        // A staging player's try is written, its copies go and its phase comes back (awareness-4 AU41/AU42); first, so
+        // the try's recording goes to the stage's file and not to an ordinary scene named logout
+        if (Stage::Any())
+            Stage::OnLogout(player);
         // A player's scene recording is written and ends (awareness-3 AT3b)
         if (Scene::AnyPlayer())
             Scene::OnLogout(player);
-        // A staging player's copies go and its phase comes back (awareness-4 AU41)
-        if (Stage::Any())
-            Stage::OnLogout(player);
 
         // G0j-b: a lab copy logged out by another path than LogoutPlayerBot, before the logout's save
         LabCopyMgr::Instance().OnLogout(player);
@@ -943,6 +944,10 @@ public:
             TimeHookCall("WorldHook UpdateSessions", [] { sRandomPlayerbotMgr.UpdateSessions(); });
             // Where each grouped player is (map chunks MC35): every map has finished, none runs until the next tick
             TimeHookCall("WorldHook GroupPlaces", [] { GroupPlaces::Update(); });
+            // A staging player's phase held, its copies placed once it has landed, its try run and ended (awareness-4
+            // AU41/AU42); before the test player's update, so a staged death is the stage's (its revive on the spot)
+            if (Stage::Any())
+                Stage::Update();
             // Headless test player; returns at once when there is none
             TimeHookCall("WorldHook TestPlayer", [diff] { TestPlayerMgr::Instance().Update(diff); });
             // The watch (questing WQ53); returns at once while no bot is watched
@@ -950,9 +955,6 @@ public:
             // A player's scene recording that reached thirty minutes is written (awareness-3 AT3b)
             if (Scene::AnyPlayer())
                 Scene::UpdatePlayers();
-            // A staging player's phase held and its copies summoned once it has landed (awareness-4 AU41)
-            if (Stage::Any())
-                Stage::Update();
             // The world log's state pass and writer start; returns at once when the world log is off
             TimeHookCall("WorldHook WorldLog", [diff] { WorldLogWriter::Instance().Update(diff); });
             // Bots and players per area for the planner; a timer add between refreshes

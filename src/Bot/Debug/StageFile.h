@@ -7,12 +7,16 @@
 #ifndef _PLAYERBOT_STAGEFILE_H
 #define _PLAYERBOT_STAGEFILE_H
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <istream>
 #include <sstream>
 #include <string>
 #include <string_view>
 #include <vector>
+
+#include "SceneFormat.h"
 
 // The stage's case file (awareness-4 AU40/AU41): `<store>/stage/<list>.txt`, written by the hub's
 // `tools/awareness/scene.js stage <list>`. Player-free, so a selftest reads it (tests/stage-file-selftest.cpp).
@@ -195,6 +199,169 @@ inline Parsed Parse(std::istream& file)
 
 // The sealed rule (hub AGENTS.md): a case in an instance or in Northrend is staged only when the user said yes
 inline bool NeedsYes(std::uint32_t map, bool instanceable) { return instanceable || map == NORTHREND_MAP; }
+
+// The run's rules (awareness-4 AU42): the first step, the goal, the case's map, a try's end, the copies' record, the
+// goal's direction and the try's file and result line
+constexpr float RELEASE_YARDS = 0.5f;
+constexpr float ARRIVE_YARDS = 3.0f;
+// The pace of a recorded leg is kept within a walk's and a run's bounds (yards per second)
+constexpr float PACE_MIN = 1.0f;
+constexpr float PACE_MAX = 14.0f;
+
+inline float Flat(float ax, float ay, float bx, float by) { return std::hypot(ax - bx, ay - by); }
+
+// The player's first step: more than half a yard (flat) from where it stood when the copies were placed
+inline bool Released(float fromX, float fromY, float x, float y) { return Flat(fromX, fromY, x, y) > RELEASE_YARDS; }
+
+// At the case's goal: within 3 yd flat (as the hub's trailStats); a case without a goal never arrives
+inline bool Arrived(Case const& c, float x, float y)
+{
+    return c.hasGoal && Flat(c.goalX, c.goalY, x, y) <= ARRIVE_YARDS;
+}
+
+// A placed case stays on its map and instance: a player that left them (hearth, teleport, summon, battleground) ends
+// the stage, its copies removed on the case's map
+inline bool LeftCase(std::uint32_t caseMap, std::uint32_t caseInstance, std::uint32_t map, std::uint32_t instance)
+{
+    return map != caseMap || instance != caseInstance;
+}
+
+enum class End
+{
+    None,
+    Arrived,
+    Done,
+    Died,
+    Logout,
+    Skip
+};
+
+inline char const* EndWord(End end)
+{
+    switch (end)
+    {
+        case End::Arrived:
+            return "arrived";
+        case End::Done:
+            return "done";
+        case End::Died:
+            return "died";
+        case End::Logout:
+            return "logout";
+        case End::Skip:
+            return "skip";
+        default:
+            return "none";
+    }
+}
+
+// The world tick's end of a released try: death first (its frame is the point), then the goal
+inline End TickEnd(bool alive, bool arrived)
+{
+    if (!alive)
+        return End::Died;
+    return arrived ? End::Arrived : End::None;
+}
+
+// The index past a copy's track points due `elapsedMs` after the release (T is the release): from `next` on, every
+// point whose time has come; the copy moves to the last of them, so a slow tick skips points and does not lag
+inline std::size_t DuePast(std::vector<TrackPoint> const& track, std::size_t next, std::uint64_t elapsedMs)
+{
+    while (next < track.size() && track[next].dtMs <= elapsedMs)
+        ++next;
+    return next;
+}
+
+// The case's record ends at its last track point: a copy stands or follows its places until then
+inline std::uint32_t RecordEndMs(Case const& c)
+{
+    std::uint32_t end = 0;
+    for (Unit const& unit : c.units)
+        if (!unit.track.empty())
+            end = std::max(end, unit.track.back().dtMs);
+    return end;
+}
+
+// The recorded pace of a leg (yards per second), between a walk's and a run's
+inline float Pace(float fromX, float fromY, float fromZ, std::uint32_t fromMs, TrackPoint const& to)
+{
+    float const yards = std::hypot(std::hypot(to.x - fromX, to.y - fromY), to.z - fromZ);
+    float const seconds = to.dtMs > fromMs ? static_cast<float>(to.dtMs - fromMs) / 1000.0f : 0.0f;
+    if (seconds <= 0.0f)
+        return PACE_MAX;
+    return std::clamp(yards / seconds, PACE_MIN, PACE_MAX);
+}
+
+// The goal's direction from the player in eight words (the map's x is north, y west)
+inline char const* Compass(float fromX, float fromY, float toX, float toY)
+{
+    static char const* const words[] = {"north", "north-east", "east", "south-east",
+                                        "south", "south-west", "west", "north-west"};
+    float const north = toX - fromX;
+    float const east = fromY - toY;
+    if (north == 0.0f && east == 0.0f)
+        return "here";
+    float degrees = std::atan2(east, north) * 57.29578f;
+    if (degrees < 0.0f)
+        degrees += 360.0f;
+    return words[static_cast<std::size_t>((degrees + 22.5f) / 45.0f) % 8];
+}
+
+// A try's file: "<utc>-<ms>-stage-<list>-<case>-<try>.jsonl"; the milliseconds keep two tries of one second (the same
+// case after a list was loaded again) apart, since the writer renames over a target of the same name
+inline std::string TryFileName(std::uint64_t ms, std::string_view list, std::string_view caseName,
+                               std::uint32_t tryNumber)
+{
+    std::string millis = std::to_string(ms % 1000);
+    millis.insert(millis.begin(), 3 - millis.size(), '0');
+    return SceneFormat::UtcStamp(ms) + "-" + millis + "-stage-" + SceneFormat::SafeName(list) + "-" +
+           SceneFormat::SafeName(caseName) + "-" + std::to_string(tryNumber) + ".jsonl";
+}
+
+namespace Detail
+{
+inline std::string JsonText(std::string_view text)
+{
+    std::string out = "\"";
+    for (char const c : text)
+    {
+        if (c == '"' || c == '\\')
+        {
+            out.push_back('\\');
+            out.push_back(c);
+        }
+        else if (static_cast<unsigned char>(c) >= 0x20)
+            out.push_back(c);
+    }
+    return out + "\"";
+}
+}  // namespace Detail
+
+struct Result
+{
+    std::string list;
+    std::string caseName;
+    std::uint32_t tryNumber = 0;
+    End end = End::None;
+    // From the placement to the first step; negative: no step
+    std::int64_t firstMoveMs = -1;
+    // From the placement to the end
+    std::uint64_t ms = 0;
+    // The try's scene file; empty: nothing recorded (no step, or another recording ran)
+    std::string file;
+    std::string source;
+    std::uint64_t tMs = 0;
+};
+
+// One line of `<list>-results.jsonl`
+inline std::string ResultLine(Result const& r)
+{
+    return "{\"list\":" + Detail::JsonText(r.list) + ",\"case\":" + Detail::JsonText(r.caseName) +
+           ",\"try\":" + std::to_string(r.tryNumber) + ",\"end\":\"" + EndWord(r.end) +
+           "\",\"firstMoveMs\":" + (r.firstMoveMs < 0 ? std::string("null") : std::to_string(r.firstMoveMs)) +
+           ",\"ms\":" + std::to_string(r.ms) + ",\"file\":" + (r.file.empty() ? "null" : Detail::JsonText(r.file)) +
+           ",\"source\":" + Detail::JsonText(r.source) + ",\"t\":" + std::to_string(r.tMs) + "}";
+}
 }  // namespace StageFile
 
 #endif

@@ -159,6 +159,21 @@ bool TestPlayerMgr::HandleRouteCommand(ChatHandler* handler, char const* args)
     return Instance().SetRoute(handler, route);
 }
 
+bool TestPlayerMgr::HandleWalkCommand(ChatHandler* handler, char const* args)
+{
+    if (!CheckEnabled(handler))
+        return false;
+
+    std::istringstream in(args ? args : "");
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    if (!(in >> x >> y >> z))
+        return Fail(handler, "Usage: .playerbots testplayer walk <x> <y> <z> (a point of its map)");
+
+    return Instance().Walk(handler, x, y, z);
+}
+
 bool TestPlayerMgr::HandleLogoutCommand(ChatHandler* handler, char const* /*args*/)
 {
     if (!CheckEnabled(handler))
@@ -870,6 +885,24 @@ bool TestPlayerMgr::SetRoute(ChatHandler* handler, std::string const& route)
     StartRoute(player);
     handler->PSendSysMessage("Test player {} walks route {} ({} waypoints)", _name, route, waypoints->size());
     LOG_INFO("playerbots", "TestPlayer: {} walks route {}", _name, route);
+    return true;
+}
+
+bool TestPlayerMgr::Walk(ChatHandler* handler, float x, float y, float z)
+{
+    Player* player = _state == State::Online ? _session->GetPlayer() : nullptr;
+    if (!player)
+        return Fail(handler, "No test player is online");
+
+    if (player->IsBeingTeleported())
+        return Fail(handler, "The test player is being teleported; try again");
+
+    _route = nullptr;
+    _routeName.clear();
+    player->GetMotionMaster()->Clear(true);
+    player->GetMotionMaster()->MovePoint(0, x, y, z, FORCED_MOVEMENT_NONE, 0.0f, 0.0f, true);
+    handler->PSendSysMessage("Test player {} walks to {:.1f} {:.1f} {:.1f} ({:.1f} yd)", _name, x, y, z,
+                             player->GetExactDist(x, y, z));
     return true;
 }
 

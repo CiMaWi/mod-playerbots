@@ -10,6 +10,7 @@
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #include "StageFile.h"
 
@@ -95,6 +96,78 @@ int main()
     Check(StageFile::NeedsYes(571, false) && StageFile::NeedsYes(36, true) && !StageFile::NeedsYes(0, false) &&
               !StageFile::NeedsYes(1, false) && !StageFile::NeedsYes(530, false),
           "instances and Northrend need the user's yes, the open world of 0, 1 and 530 does not");
+
+    // AU42: the run's rules
+    Check(!StageFile::Released(10.0f, 20.0f, 10.3f, 20.3f) && StageFile::Released(10.0f, 20.0f, 10.4f, 20.4f),
+          "the first step is more than half a yard flat (0.42 holds, 0.57 releases)");
+    StageFile::Case goal;
+    goal.hasGoal = true;
+    goal.goalX = 100.0f;
+    goal.goalY = 50.0f;
+    Check(StageFile::Arrived(goal, 102.9f, 50.0f) && !StageFile::Arrived(goal, 103.1f, 50.0f) &&
+              StageFile::Arrived(goal, 102.0f, 52.0f),
+          "the goal within 3 yd flat");
+    goal.hasGoal = false;
+    Check(!StageFile::Arrived(goal, 100.0f, 50.0f), "a case without a goal never arrives");
+    Check(!StageFile::LeftCase(0, 0, 0, 0) && StageFile::LeftCase(0, 0, 1, 0) && StageFile::LeftCase(36, 4, 36, 5),
+          "another map or instance leaves the case (its copies stay on the case's map)");
+    Check(StageFile::TickEnd(false, true) == StageFile::End::Died &&
+              StageFile::TickEnd(true, true) == StageFile::End::Arrived &&
+              StageFile::TickEnd(true, false) == StageFile::End::None,
+          "death before the goal, the goal, else the try goes on");
+    Check(std::string(StageFile::EndWord(StageFile::End::Arrived)) == "arrived" &&
+              std::string(StageFile::EndWord(StageFile::End::Died)) == "died" &&
+              std::string(StageFile::EndWord(StageFile::End::Skip)) == "skip" &&
+              std::string(StageFile::EndWord(StageFile::End::Logout)) == "logout" &&
+              std::string(StageFile::EndWord(StageFile::End::Done)) == "done",
+          "the results' end words");
+
+    std::vector<StageFile::TrackPoint> track = {{650, 1, 0, 0}, {1150, 2, 0, 0}, {1650, 3, 0, 0}, {5000, 9, 0, 0}};
+    Check(StageFile::DuePast(track, 0, 0) == 0 && StageFile::DuePast(track, 0, 650) == 1 &&
+              StageFile::DuePast(track, 1, 1700) == 3 && StageFile::DuePast(track, 3, 4999) == 3 &&
+              StageFile::DuePast(track, 3, 60000) == 4 && StageFile::DuePast(track, 4, 60000) == 4,
+          "no point before its time, a slow tick jumps to the last point due, the end stays the end");
+    StageFile::Case record;
+    record.units.resize(3);
+    record.units[1].track = track;
+    record.units[2].track = {{700, 0, 0, 0}};
+    Check(StageFile::RecordEndMs(record) == 5000 && StageFile::RecordEndMs(StageFile::Case{}) == 0,
+          "the record ends at the case's last point");
+    Check(StageFile::Pace(0, 0, 0, 0, {1000, 3, 4, 0}) == 5.0f &&
+              StageFile::Pace(0, 0, 0, 0, {1000, 0.1f, 0, 0}) == StageFile::PACE_MIN &&
+              StageFile::Pace(0, 0, 0, 500, {500, 3, 0, 0}) == StageFile::PACE_MAX,
+          "the recorded pace, a walk's floor, no time is a run's ceiling");
+    Check(std::string(StageFile::Compass(0, 0, 10, 0)) == "north" &&
+              std::string(StageFile::Compass(0, 0, 0, -10)) == "east" &&
+              std::string(StageFile::Compass(0, 0, -10, 10)) == "south-west" &&
+              std::string(StageFile::Compass(0, 0, 10, -10)) == "north-east" &&
+              std::string(StageFile::Compass(0, 0, 0, 0)) == "here",
+          "the goal's direction (x north, y west)");
+
+    // 2026-12-16 14:39:56.007 and .981 UTC: one second, the same case and try after a reload
+    std::string const early = StageFile::TryFileName(1797431996007ULL, "w8", "murloc-camp", 1);
+    std::string const late = StageFile::TryFileName(1797431996981ULL, "w8", "murloc-camp", 1);
+    Check(early == "20261216-143956-007-stage-w8-murloc-camp-1.jsonl" && late != early,
+          "the try's file names the milliseconds: two tries in one second do not collide");
+    StageFile::Result r;
+    r.list = "w8";
+    r.caseName = "murloc-camp";
+    r.tryNumber = 2;
+    r.end = StageFile::End::Died;
+    r.firstMoveMs = 1500;
+    r.ms = 4200;
+    r.file = "D:/store/stage/tries/murloc-camp/x.jsonl";
+    r.source = "lab31\\a \"b\"";
+    r.tMs = 7;
+    Check(StageFile::ResultLine(r) ==
+              "{\"list\":\"w8\",\"case\":\"murloc-camp\",\"try\":2,\"end\":\"died\",\"firstMoveMs\":1500,\"ms\":4200,"
+              "\"file\":\"D:/store/stage/tries/murloc-camp/x.jsonl\",\"source\":\"lab31\\\\a \\\"b\\\"\",\"t\":7}",
+          "a result line, quotes and backslashes escaped");
+    r.firstMoveMs = -1;
+    r.file.clear();
+    Check(StageFile::ResultLine(r).find("\"firstMoveMs\":null") != std::string::npos &&
+              StageFile::ResultLine(r).find("\"file\":null") != std::string::npos,
+          "a try without a step has no first move and no file");
 
     std::cout << "stage-file: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;

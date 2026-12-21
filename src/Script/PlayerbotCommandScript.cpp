@@ -152,6 +152,7 @@ public:
         static ChatCommandTable playerbotsTestPlayerCommandTable = {
             {"login", TestPlayerMgr::HandleLoginCommand, SEC_GAMEMASTER, Console::Yes},
             {"route", TestPlayerMgr::HandleRouteCommand, SEC_GAMEMASTER, Console::Yes},
+            {"walk", TestPlayerMgr::HandleWalkCommand, SEC_GAMEMASTER, Console::Yes},
             {"logout", TestPlayerMgr::HandleLogoutCommand, SEC_GAMEMASTER, Console::Yes},
             {"status", TestPlayerMgr::HandleStatusCommand, SEC_GAMEMASTER, Console::Yes},
             {"whisper", TestPlayerMgr::HandleWhisperCommand, SEC_GAMEMASTER, Console::Yes},
