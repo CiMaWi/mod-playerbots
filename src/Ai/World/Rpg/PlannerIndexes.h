@@ -921,6 +921,9 @@ struct WhoEntry
     std::uint8_t level{0};
     std::uint8_t classId{0};
     std::uint8_t team{0};  // TeamId: 0 Alliance, 1 Horde
+    // The role its spec fills, one AssemblyRules::RoleBit (DungeonAsk::SpecRoles); 0: unknown, the offers then go by
+    // the class (AssemblyRules::ClassRoles)
+    std::uint8_t roles{0};
     // A live purpose held the bot at the refresh (its group's, its leader's as a lone asker, or its own), with its kind
     // and state (GroupPurposeRules' numbers; groups-guilds WS20a: a questing group that plays holds nobody against an
     // offer, AssemblyRules::WhoHeld). The purpose view has its own update, so they may be one refresh old: a step that
