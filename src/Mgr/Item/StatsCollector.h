@@ -71,7 +71,8 @@ public:
     StatsCollector(CollectorType type, int32 cls = -1, int32 lvl = -1);
     StatsCollector(StatsCollector& stats) = default;
     void Reset();
-    void CollectItemStats(ItemTemplate const* proto);
+    // socketBonus false: the template's socket bonus is left out (a piece whose gems do not activate it)
+    void CollectItemStats(ItemTemplate const* proto, bool socketBonus = true);
     void CollectSpellStats(uint32 spellId, float multiplier = 1.0f, Milliseconds spellCooldown = -1ms);
     void CollectEnchantStats(SpellItemEnchantmentEntry const* enchant, uint32 default_enchant_amount = 0, uint32 weaponDelay = 0, bool isRanged = false);
     bool CanBeTriggeredByType(SpellInfo const* spellInfo, uint32 procFlags, bool strict = true);

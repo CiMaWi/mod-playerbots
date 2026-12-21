@@ -6,6 +6,7 @@
 
 #include "StatsWeightCalculator.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <initializer_list>
@@ -14,10 +15,12 @@
 
 #include "AiFactory.h"
 #include "DBCStores.h"
+#include "GemReader.h"
 #include "Item.h"
 #include "ItemEnchantmentMgr.h"
 #include "ItemTemplate.h"
 #include "ObjectMgr.h"
+#include "PieceWorthRules.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotFactory.h"
 #include "RandomItemMgr.h"
@@ -524,7 +527,56 @@ void StatsWeightCalculator::Reset()
     }
 }
 
+static_assert(MAX_GEM_SOCKETS == PieceWorth::SOCKETS, "PieceWorthRules.h counts the core's gem sockets");
+
+PieceEnchants PieceEnchants::Of(Item const* item)
+{
+    PieceEnchants on;
+    if (!item)
+        return on;
+
+    on.permanent = item->GetEnchantmentId(PERM_ENCHANTMENT_SLOT);
+    bool anyGem = false;
+    for (uint8 i = 0; i < MAX_GEM_SOCKETS; ++i)
+    {
+        uint32 const id = item->GetEnchantmentId(EnchantmentSlot(SOCK_ENCHANTMENT_SLOT + i));
+        SpellItemEnchantmentEntry const* enchant = id ? sSpellItemEnchantmentStore.LookupEntry(id) : nullptr;
+        if (enchant && enchant->GemID)
+        {
+            on.gems[i] = id;
+            anyGem = true;
+        }
+    }
+    on.gemsFit = anyGem && item->GemsFitSockets();
+    on.shares = GemReader::SharesOf(item, on.gems);
+    return on;
+}
+
+bool PieceEnchants::Any() const
+{
+    return permanent || std::any_of(gems.begin(), gems.end(), [](uint32 gem) { return gem != 0; });
+}
+
 float StatsWeightCalculator::CalculateItem(uint32 itemId, int32 randomPropertyIds, int32 slot)
+{
+    return Calculate(itemId, randomPropertyIds, slot, nullptr);
+}
+
+float StatsWeightCalculator::CalculatePiece(Item const* item, int32 slot)
+{
+    if (!item)
+        return 0.0f;
+
+    PieceEnchants const on = PieceEnchants::Of(item);
+    return Calculate(item->GetEntry(), item->GetItemRandomPropertyId(), slot, &on);
+}
+
+float StatsWeightCalculator::CalculatePiece(uint32 itemId, int32 randomPropertyId, PieceEnchants const& on, int32 slot)
+{
+    return Calculate(itemId, randomPropertyId, slot, &on);
+}
+
+float StatsWeightCalculator::Calculate(uint32 itemId, int32 randomPropertyIds, int32 slot, PieceEnchants const* on)
 {
     ItemTemplate const* proto = &sObjectMgr->GetItemTemplateStore()->at(itemId);
 
@@ -533,10 +585,40 @@ float StatsWeightCalculator::CalculateItem(uint32 itemId, int32 randomPropertyId
 
     Reset();
 
-    collector_->CollectItemStats(proto);
+    // The sockets as the piece holds them (PieceWorthRules.h); a template has none filled
+    PieceWorth::Sockets sockets;
+    for (uint8 i = 0; i < MAX_GEM_SOCKETS; ++i)
+    {
+        sockets.socket[i] = proto->Socket[i].Color != 0;
+        sockets.gem[i] = on && on->gems[i];
+    }
+    sockets.gemsFit = on && on->gemsFit;
+    PieceWorth::Counted const counted = PieceWorth::CountOf(sockets);
+
+    collector_->CollectItemStats(proto, counted.bonus);
 
     if (randomPropertyIds != 0)
         CalculateRandomProperty(randomPropertyIds, itemId);
+
+    if (on)
+    {
+        uint32 const ids[] = {on->permanent, on->gems[0], on->gems[1], on->gems[2]};
+        float const shares[] = {1.0f, on->shares[0], on->shares[1], on->shares[2]};
+        for (size_t k = 0; k < std::size(ids); ++k)
+        {
+            SpellItemEnchantmentEntry const* enchant =
+                ids[k] ? sSpellItemEnchantmentStore.LookupEntry(ids[k]) : nullptr;
+            if (!enchant)
+                continue;
+            // a meta gem that is off counts by its share (GemRules::Activation), as the gem pick values it (WI22d)
+            std::array<float, STATS_TYPE_MAX> before{};
+            std::copy(std::begin(collector_->stats), std::end(collector_->stats), before.begin());
+            collector_->CollectEnchantStats(enchant, 0, proto->Delay, proto->IsRangedWeapon());
+            if (shares[k] < 1.0f)
+                for (uint32 i = 0; i < STATS_TYPE_MAX; ++i)
+                    collector_->stats[i] = before[i] + shares[k] * (collector_->stats[i] - before[i]);
+        }
+    }
 
     ApplyRacialWeaponBonus(proto);
 
@@ -598,7 +680,7 @@ float StatsWeightCalculator::CalculateItem(uint32 itemId, int32 randomPropertyId
     if (enable_item_set_bonus_ && !setBonusValued)
         CalculateItemSetMod(player_, proto);
 
-    CalculateSocketBonus(player_, proto);
+    CalculateSocketBonus(counted.flatSockets);
 
     // Apply weapon speed governance if slot is provided and this is a weapon
     if (sPlayerbotAIConfig.PreferredSpecWeapons && slot >= 0 && proto->Class == ITEM_CLASS_WEAPON)
@@ -868,23 +950,12 @@ void StatsWeightCalculator::CalculateItemSetMod(Player* player, ItemTemplate con
     weight_ *= multiplier;
 }
 
-void StatsWeightCalculator::CalculateSocketBonus(Player* /*player*/, ItemTemplate const* proto)
+// Each socket without a gem counts flat (PieceWorthRules.h): a gem in it counts by its own stats instead
+void StatsWeightCalculator::CalculateSocketBonus(uint32 flatSockets)
 {
-    uint32 socketNum = 0;
-    for (uint32 enchant_slot = SOCK_ENCHANTMENT_SLOT; enchant_slot < SOCK_ENCHANTMENT_SLOT + MAX_GEM_SOCKETS;
-         ++enchant_slot)
-    {
-        uint8 socketColor = proto->Socket[enchant_slot - SOCK_ENCHANTMENT_SLOT].Color;
-
-        if (!socketColor)  // no socket slot
-            continue;
-
-        socketNum++;
-    }
-
-    float multiplier = 1.0f + socketNum * 0.03f;  // 3% bonus for socket
-
-    weight_ *= multiplier;
+    PieceWorth::Counted counted;
+    counted.flatSockets = flatSockets;
+    weight_ *= PieceWorth::FlatFactor(counted);
 }
 
 void StatsWeightCalculator::CalculateItemTypePenalty(ItemTemplate const* proto)

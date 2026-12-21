@@ -103,7 +103,8 @@ public:
 class UseSoulstoneSelfAction : public UseSpellItemAction
 {
 public:
-    UseSoulstoneSelfAction(PlayerbotAI* botAI) : UseSpellItemAction(botAI, "soulstone") {}
+    // WI26: a soulstone on the bot itself is a buff use, as on a friend; the fight list never offers it
+    UseSoulstoneSelfAction(PlayerbotAI* botAI) : UseSpellItemAction(botAI, "soulstone", false, ItemUse::Caller::Buff) {}
     bool Execute(Event event) override;
 };
 

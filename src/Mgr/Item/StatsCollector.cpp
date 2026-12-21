@@ -34,7 +34,7 @@ void StatsCollector::Reset()
     }
 }
 
-void StatsCollector::CollectItemStats(ItemTemplate const* proto)
+void StatsCollector::CollectItemStats(ItemTemplate const* proto, bool socketBonus)
 {
     // Heirlooms and other scaling items hold their real stats in DBC, keyed by wearer level (Player::_ApplyItemBonuses)
     ScalingStatDistributionEntry const* ssd =
@@ -101,7 +101,7 @@ void StatsCollector::CollectItemStats(ItemTemplate const* proto)
         }
     }
 
-    if (proto->socketBonus)
+    if (socketBonus && proto->socketBonus)
     {
         if (SpellItemEnchantmentEntry const* enchant = sSpellItemEnchantmentStore.LookupEntry(proto->socketBonus))
             CollectEnchantStats(enchant, 0, proto->Delay, proto->IsRangedWeapon());
@@ -348,6 +348,15 @@ void StatsCollector::CollectEnchantStats(SpellItemEnchantmentEntry const* enchan
             case ITEM_ENCHANTMENT_TYPE_EQUIP_SPELL:
             {
                 CollectSpellStats(enchant_spell_id, 1.0f);
+                break;
+            }
+            case ITEM_ENCHANTMENT_TYPE_USE_SPELL:
+            {
+                // Item use WI22 review: an on-use enchant (an engineer's tinker) counts as an item's on-use spell, by
+                // its cooldown; without it a tinker was worth nothing and no engineer cast one on its own gear
+                if (SpellInfo const* use = sSpellMgr->GetSpellInfo(enchant_spell_id))
+                    CollectSpellStats(enchant_spell_id, 1.0f,
+                                      Milliseconds(std::max(use->RecoveryTime, use->CategoryRecoveryTime)));
                 break;
             }
             case ITEM_ENCHANTMENT_TYPE_STAT:

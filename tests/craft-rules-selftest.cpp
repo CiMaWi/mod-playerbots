@@ -476,6 +476,28 @@ void CheckEnchantTarget()
     worn = {};
     Check(!PieceFor(worn, minorHealth), "enchant: no worn piece offers nothing");
 
+    // WI22e: an added socket (the buckle, a blacksmith's socket) writes the prismatic slot, which the core overwrites
+    // without a word: it goes only on a piece without one, whatever the scores
+    Enchant const socket{3717, 0, false, EnchantRules::PRISMATIC_SLOT};
+    Piece open = bare;
+    open.score = 2.0f;
+    worn = {head, open};
+    Check(PieceFor(worn, socket) == std::optional<std::size_t>(1),
+          "enchant: an added socket goes on a fitting piece without one");
+    Piece socketed = open;
+    socketed.present = socket.id;
+    worn = {head, socketed};
+    Check(!PieceFor(worn, socket) && naive(worn), "enchant: an added socket is not cast over itself");
+    Piece buckled = open;
+    buckled.present = 3729;  // the buckle's socket, scored below the new one: a permanent enchant would replace it
+    buckled.presentScore = 0.0f;
+    buckled.score = 9.0f;
+    worn = {head, buckled};
+    Enchant permanent = socket;
+    permanent.slot = EnchantRules::PERMANENT_SLOT;
+    Check(!PieceFor(worn, socket) && PieceFor(worn, permanent) == std::optional<std::size_t>(1),
+          "enchant: an added socket never replaces another (control: a permanent enchant of that worth would)");
+
     Enchant const highTier{1886, 35, false};
     Piece low = bare;
     low.level = 20;

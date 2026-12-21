@@ -28,8 +28,8 @@
 // (EnchantRules::Takes: it fits, its level is the spell's, its present enchant is none or worth less), so a scroll is
 // worth nothing over an equal or better enchant. The price follows from the worth as gear's does (GearWorth::CeilingOf,
 // AH.19's share: never more than the worth in the bot's own value), and no other way of getting the scroll is counted
-// (no vendor sells one; WPC.27's lower of the two is then the worth). Pure and std only: tests/gear-worth-selftest.cpp
-// checks this code and prints its worths by level and slot
+// (a vendor sale is the same rule, BuyAction::BuyUpgradesByWorth; WPC.27's lower of the two is then the worth).
+// Pure and std only: tests/gear-worth-selftest.cpp checks this code and prints its worths by level and slot
 namespace ScrollWorth
 {
 constexpr std::size_t NO_PIECE = std::numeric_limits<std::size_t>::max();
@@ -44,7 +44,7 @@ struct Piece
 // The bot as gear's worth reads it, but for the item
 struct Bot
 {
-    float summedScore = 0.0f;  // the positive scores of everything worn, the present enchants included
+    float summedScore = 0.0f;  // the positive scores of everything worn, as it is (enchants and gems included)
     std::uint32_t level = 0;
     float earnCopperPerMinute = 0.0f;  // the band's e (WorldTravel::SlotRates)
     float hoursPerLevel = 0.0f;        // GearWorth::HoursPerLevel(level)
