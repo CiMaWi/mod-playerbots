@@ -715,6 +715,7 @@ bool GroupPurposeMgr::EndPurpose(uint32 asker, EndReason reason, uint8 step, boo
     DungeonQuests::Forget(asker);
     _entries.erase(asker);
     _finderJoins.erase(asker);
+    _setOutAt.erase(asker);
     // The purpose's dungeon run goes with it, and its saved row (WD9c)
     DungeonRunMgr::Instance().NotePurposeEnded(asker);
 
@@ -844,7 +845,8 @@ void GroupPurposeMgr::SetOutParties(uint32 now)
 // map after it was seen off it (GroupPurposeRules::LookAtEntry), with the whole minutes since the party's Ready. One
 // row per member and purpose, whatever its status did on the way (a reset at the portal's far teleport included); a
 // member between maps is looked at in a later pass. Walks the set-out parties with a catalogue target only, and moves
-// a party whose members all stand inside to ALL_IN_STEP (WD6b)
+// a party whose members all stand inside to ALL_IN_STEP (WD6b). Dungeons-2 WE5: a party not all inside
+// Playerbots.Assembly.DungeonEntrySeconds after its set-out ends failed, never_in (EntryBoundPassed)
 void GroupPurposeMgr::NoteEntries(uint32 now)
 {
     std::vector<uint32> const out = _book.SetOutDungeons();
@@ -855,6 +857,8 @@ void GroupPurposeMgr::NoteEntries(uint32 now)
         return;
 
     uint32 const runSeconds = sPlayerbotAIConfig.Assembly.DungeonRunSeconds;
+    uint32 const entryBound = sPlayerbotAIConfig.Assembly.DungeonEntrySeconds;
+    std::vector<uint32> neverIn;
     for (uint32 const asker : out)
     {
         Purpose const* purpose = _book.ByAsker(asker);
@@ -882,11 +886,21 @@ void GroupPurposeMgr::NoteEntries(uint32 now)
         // places, not from _entries, whose Inside stays after a member left
         if (AllInside(purpose->group, entry->mapId, MemberPlaces(purpose->group)) && _book.AllIn(asker))
         {
+            _setOutAt.erase(asker);
             Save(*purpose);
             Publish();
             LOG_INFO("playerbots", "Group purpose: the dungeon party of {} (group {}) is all in map {}", NameOf(asker),
                      purpose->group, entry->mapId);
         }
+        else if (EntryBoundPassed(purpose->step, _setOutAt.try_emplace(asker, now).first->second, now, entryBound))
+            neverIn.push_back(asker);
+    }
+    // After the walk: an end drops the asker's entries
+    for (uint32 const asker : neverIn)
+    {
+        LOG_INFO("playerbots", "Group purpose: the dungeon party of {} is not all inside {} s after its set-out",
+                 NameOf(asker), entryBound);
+        EndPurpose(asker, EndReason::NeverIn, 0, true);
     }
 }
 
@@ -1060,18 +1074,19 @@ std::vector<MemberPlace> GroupPurposeMgr::MemberPlaces(uint32 groupId)
 }
 
 // World thread (dungeons WD6b): the driver started the all-in party's run, RUN_STEP, saved and published; false when
-// the asker's party is not all in
+// the asker's party is not all in. Dungeons-2 WE5: the purpose's deadline becomes DungeonRunSeconds from now
 bool GroupPurposeMgr::NoteRunStarted(uint32 asker)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::NoteRunStarted");
-    if (!_book.RunStarted(asker))
+    uint32 const runSeconds = sPlayerbotAIConfig.Assembly.DungeonRunSeconds;
+    if (!_book.RunStarted(asker, Now() + runSeconds))
         return false;
 
     Purpose const* purpose = _book.ByAsker(asker);
     Save(*purpose);
     Publish();
-    LOG_INFO("playerbots", "Group purpose: the driver started the dungeon run of {} (group {})", NameOf(asker),
-             purpose->group);
+    LOG_INFO("playerbots", "Group purpose: the driver started the dungeon run of {} (group {}), {} s to its deadline",
+             NameOf(asker), purpose->group, runSeconds);
     // The run is tracked for a stop (WD9c): its map and instance from a member inside
     DungeonRunMgr::Instance().NoteRunStarted(asker, purpose->group);
     return true;
@@ -1149,7 +1164,11 @@ bool GroupPurposeMgr::QuestOn(uint32 asker, EndReason reason, uint8 step)
         DungeonQuests::Forget(asker);
         _entries.erase(asker);
         _finderJoins.erase(asker);
+        _setOutAt.erase(asker);
         DungeonRunMgr::Instance().NotePurposeEnded(asker);
+        // Dungeons-2 WE5: the group leaves the dungeon finder (a queue, or the dungeon it played: no member stands in
+        // it now, so the finder drops it), so its next finder party joins afresh
+        sLFGMgr->LeaveLfg(group->GetGUID());
     }
     Save(purpose);
     Publish();

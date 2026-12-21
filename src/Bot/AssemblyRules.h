@@ -311,7 +311,11 @@ inline std::string Validate(Request const& request, uint32_t now)
     return "";
 }
 
-inline bool CountsAsFailed(EndReason reason) { return reason == EndReason::Failed || reason == EndReason::Deadline; }
+// Dungeons-2 WE5: a party that never got in failed too
+inline bool CountsAsFailed(EndReason reason)
+{
+    return reason == EndReason::Failed || reason == EndReason::Deadline || reason == EndReason::NeverIn;
+}
 
 // Per asker, kind and target: until when a new request is refused. Plain memory (not kept over a restart); Prune
 // drops what has expired

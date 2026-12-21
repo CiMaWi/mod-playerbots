@@ -229,6 +229,9 @@ private:
     // Dungeons WD6c: each set-out finder party's joins of the dungeon finder in this server run (by asker; the queue is
     // not stored, a restart joins again); EndPurpose drops an asker's entry
     std::unordered_map<uint32, uint32> _finderJoins;
+    // Dungeons-2 WE5: when each set-out party was first seen set out (game seconds, by asker), the entry bound's
+    // start; a restart starts it again; dropped at all in and by EndPurpose
+    std::unordered_map<uint32, uint32> _setOutAt;
     bool _inDrain = false;
     uint32 _passElapsed = 0;
     bool _checkGroups = true;

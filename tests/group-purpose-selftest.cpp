@@ -119,8 +119,12 @@ void WordChecks()
     Check(!ParseKind("") && ValidKind(0), "the empty word names no kind");
     Check(ParseState("gathering") == State::Gathering && !ParseState("none"), "state words");
     Check(EndWord(EndReason::Deadline) == "deadline" && EndWord(EndReason::LostMember) == "lost_member", "end words");
+    // 8 and 9: groups-2's codes, on its unlanded branch
     for (uint8_t r = 1; r < END_WORDS.size(); ++r)
-        Check(r == HANDED_OVER_SLOT || !END_WORDS[r].empty(), "every end reason has a word");
+        Check(r == HANDED_OVER_SLOT || r == 8 || r == 9 || !END_WORDS[r].empty(), "every end reason has a word");
+    Check(EndWord(EndReason::NeverIn) == "never_in" && EndCode(EndReason::NeverIn, SET_OUT_STEP) == 10 &&
+              ParseWord<EndReason>(END_WORDS, "never_in") == EndReason::NeverIn,
+          "WE5: never_in is code 10, no step above it");
     Check(EndWord(EndReason::NoPlan) == "no_plan" && END_WORDS[HANDED_OVER_SLOT].empty(),
           "WS20f2: no_plan is code 7, the hand-over's 6 no purpose end");
     Check(EndCode(EndReason::Deadline, 9) == 3 && EndCode(EndReason::Failed, 2) == 2 + 512, "end codes");
@@ -465,27 +469,52 @@ void AllInRules()
     Check(book.Set(party, now) == Book::Result::Ok && book.Move(2, State::Ready) && book.HandOver(2, now + 600, now),
           "the dungeon party is ready and handed over");
     Purpose const* held = book.ByAsker(2);
-    Check(!book.AllIn(2) && !book.RunStarted(2) && held->step == 0, "a held party is not all in and starts no run");
-    Check(book.SetOut(2) && !book.RunStarted(2), "set out: no run before the party is all in");
-    Check(book.AllIn(2) && held->step == ALL_IN_STEP && !book.AllIn(2), "all in once");
+    Check(!book.AllIn(2) && !book.RunStarted(2, now + 900) && held->step == 0 && held->deadline == now + 600,
+          "a held party is not all in and starts no run; its deadline stays the hand-over's");
+    Check(book.SetOut(2) && !book.RunStarted(2, now + 900) && held->deadline == now + 600,
+          "set out: no run before the party is all in, the deadline unchanged");
+    Check(book.AllIn(2) && held->step == ALL_IN_STEP && !book.AllIn(2) && held->deadline == now + 600,
+          "all in once, the deadline unchanged");
     Check(book.SetOutDungeons().empty() && book.WaitingToSetOut().empty() && !book.SetOut(2),
           "all in: no longer set out, never sets out again");
     int starts = 0;
     for (int pass = 0; pass < 3; ++pass)
-        starts += book.RunStarted(2) ? 1 : 0;
+        starts += book.RunStarted(2, now + 900 + static_cast<uint32_t>(pass)) ? 1 : 0;
     Check(starts == 1 && held->step == RUN_STEP && !book.AllIn(2), "the run is started once per purpose");
+    Check(held->deadline == now + 900, "WE5: at the start the deadline is the start's run seconds, set once");
+    Check(book.Due(now + 899).empty() && book.Due(now + 900) == std::vector<uint32_t>{2},
+          "WE5: the started run is due at the start's deadline, not the hand-over's");
 
     Book restarted;
     Check(restarted.Admit(*held) == Book::Result::Ok && restarted.ByAsker(2)->step == RUN_STEP &&
-              !restarted.RunStarted(2) && !restarted.AllIn(2) && restarted.WaitingToSetOut().empty(),
-          "a restart keeps a started run started");
+              !restarted.RunStarted(2, now + 5000) && !restarted.AllIn(2) && restarted.WaitingToSetOut().empty() &&
+              restarted.ByAsker(2)->deadline == now + 900,
+          "a restart keeps a started run started, with its saved deadline");
     std::optional<Purpose> const ended = book.End(2, EndReason::Done);
     Check(ended && EndCode(EndReason::Done, ended->step) == 1, "the run's steps are not an end's");
 
     Book meet;
     Check(meet.Set(Make(1, 10, now + 60), now) == Book::Result::Ok && meet.Move(1, State::Ready) && !meet.AllIn(1) &&
-              !meet.RunStarted(1),
+              !meet.RunStarted(1, now + 900),
           "another kind is never all in");
+}
+
+// Dungeons-2 WE5: a set-out party not all inside within the entry bound ends never_in; only the set-out step counts
+void EntryBoundRules()
+{
+    uint32_t const out = 1000;
+    uint32_t const bound = 60;
+    Check(!EntryBoundPassed(SET_OUT_STEP, out, out, bound) && !EntryBoundPassed(SET_OUT_STEP, out, out + 59, bound),
+          "before the bound: not passed");
+    Check(EntryBoundPassed(SET_OUT_STEP, out, out + 60, bound) && EntryBoundPassed(SET_OUT_STEP, out, out + 600, bound),
+          "at and after the bound: passed");
+    for (uint8_t const step : {uint8_t(0), ALL_IN_STEP, RUN_STEP})
+        Check(!EntryBoundPassed(step, out, out + 600, bound), "never at another step (held, all in, running)");
+    Check(!EntryBoundPassed(SET_OUT_STEP, out + 10, out, bound),
+          "a set-out time after now (a clock set back): not passed");
+    // The manager starts the clock at its first look at a set-out party, so a restart's party starts it again
+    Check(!EntryBoundPassed(SET_OUT_STEP, out + 600, out + 600, bound),
+          "a restart's first look: the clock starts again");
 }
 
 // Dungeons WD5c: the driver's run end reaches a dungeon purpose only, and ends it once the members are out or at
@@ -643,7 +672,7 @@ void DungeonReturnRules()
         if (end.moves >= 4)
             moved = moved && book.AllIn(3);
         if (end.moves >= 5)
-            moved = moved && book.RunStarted(3);
+            moved = moved && book.RunStarted(3, now + 3600);
         Purpose const before = *book.ByAsker(3);
         Book restarted;
         Check(moved && before.origin == Kind::Questing && restarted.Admit(before) == Book::Result::Ok &&
@@ -776,6 +805,7 @@ int main()
     GoInRules();
     FinderRules();
     AllInRules();
+    EntryBoundRules();
     RunEndRules();
     EliteRules();
     DungeonReturnRules();

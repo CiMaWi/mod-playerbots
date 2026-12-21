@@ -21,6 +21,7 @@
 #include "Group.h"
 #include "GroupProvisions.h"
 #include "GroupPurposeMgr.h"
+#include "Map.h"
 #include "NewRpgInfo.h"
 #include "NewRpgStatusEnd.h"
 #include "ObjectAccessor.h"
@@ -335,6 +336,10 @@ bool NewRpgDoJoinAction::EndTripInside(PlayerbotAI* botAI)
     BotTravel& travel = botAI->GetTravel();
     if (!data || !travel.Trip() || travel.TripHolder() != static_cast<uint32>(botAI->rpgInfo.GetStatus()))
         return false;
+    // Outside an instance a join trip costs nothing more here
+    Map const* const map = botAI->GetBot()->GetMap();
+    if (!map || !map->IsDungeon())
+        return false;
     std::shared_ptr<GroupPurposeMgr::View const> const view = GroupPurposeMgr::Instance().CurrentView();
     auto const found = view->byAsker.find(data->asker);
     if (found == view->byAsker.end() || found->second.kind != GroupPurposeRules::Kind::Dungeon || !found->second.target)
@@ -344,8 +349,13 @@ bool NewRpgDoJoinAction::EndTripInside(PlayerbotAI* botAI)
     if (!entry || !GroupPurposeRules::HoldsNoTrip(found->second.kind, found->second.state, found->second.step,
                                                   entry->mapId, botAI->GetBot()->GetMapId()))
         return false;
-    RpgStatus::TripEnded(botAI, StatusEnd::Outcome::Interrupted,
-                         {.word = "abort", .source = "abort:status", .text = "a member inside its run"});
+    // A walked entry's trip went to the run's own map: it arrived. Another trip (to the meeting place) was overtaken by
+    // the finder's teleport
+    if (travel.Trip()->dest.GetMapId() == entry->mapId)
+        RpgStatus::TripEnded(botAI, StatusEnd::Outcome::Arrived);
+    else
+        RpgStatus::TripEnded(botAI, StatusEnd::Outcome::Interrupted,
+                             {.word = "abort", .source = "abort:status", .text = "a member inside its run"});
     return true;
 }
 

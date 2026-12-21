@@ -58,11 +58,14 @@ enum class EndReason : uint8_t
     // Groups and guilds WS20f2 (WS.84): a questing group whose newest plan gives no member on its map an order
     // (QuestGroupRules::NoPlan, NO_PLAN_CAUSE). 6 is no purpose's: the `Assembly end` row's hand-over
     // (AssemblyRules HANDED_OVER_CODE), so its word stays empty
-    NoPlan = 7
+    NoPlan = 7,
+    // Dungeons-2 WE5: a set-out dungeon party not all inside within Playerbots.Assembly.DungeonEntrySeconds
+    // (EntryBoundPassed). 8 and 9 are taken on an unlanded plan branch (groups-2)
+    NeverIn = 10
 };
 constexpr uint8_t HANDED_OVER_SLOT = 6;  // END_WORDS' empty slot: the hand-over's code, no end reason
-constexpr std::array<std::string_view, 8> END_WORDS = {"",          "done",        "failed", "deadline",
-                                                       "cancelled", "lost_member", "",       "no_plan"};
+constexpr std::array<std::string_view, 11> END_WORDS = {"", "done",    "failed", "deadline", "cancelled", "lost_member",
+                                                        "", "no_plan", "",       "",         "never_in"};
 
 // A console `group purpose` set without seconds; an assembly's default is Playerbots.Assembly.DeadlineSeconds
 constexpr uint32_t DEFAULT_DEADLINE_SECONDS = 3600;
@@ -257,6 +260,14 @@ inline WayIn WayInOf(Kind kind, State state, uint8_t step, uint32_t dungeonMap, 
 inline bool HoldsNoTrip(Kind kind, State state, uint8_t step, uint32_t dungeonMap, uint32_t botMap)
 {
     return kind == Kind::Dungeon && state == State::Ready && step >= SET_OUT_STEP && dungeonMap && botMap == dungeonMap;
+}
+
+// Dungeons-2 WE5: a set-out party (SET_OUT_STEP) whose members are not all inside boundSeconds after its set-out
+// fails (EndReason::NeverIn), whatever kept a member out; the set-out time is the manager's memory, so a restart starts
+// the clock again. Other steps never pass it
+inline bool EntryBoundPassed(uint8_t step, uint32_t setOutAt, uint32_t now, uint32_t boundSeconds)
+{
+    return step == SET_OUT_STEP && now >= setOutAt && now - setOutAt >= boundSeconds;
 }
 
 // Dungeons WD6c: what the world thread does for a set-out finder party at one pass
@@ -636,8 +647,15 @@ public:
     bool AllIn(uint32_t asker) { return Advance(asker, SET_OUT_STEP, ALL_IN_STEP); }
 
     // Dungeons WD6b: the driver started the all-in party's run, RUN_STEP; once per purpose. False when the asker has
-    // none or its party is not all in
-    bool RunStarted(uint32_t asker) { return Advance(asker, ALL_IN_STEP, RUN_STEP); }
+    // none or its party is not all in. Dungeons-2 WE5: the run's own deadline counts from here (the start row), not
+    // from the hand-over at Ready, whose deadline bounded the way in
+    bool RunStarted(uint32_t asker, uint32_t deadline)
+    {
+        if (!Advance(asker, ALL_IN_STEP, RUN_STEP))
+            return false;
+        _byAsker.find(asker)->second.deadline = deadline;
+        return true;
+    }
 
     // Takes the live purpose out and returns it ended with its reason; nothing when there is none (an end of an end)
     std::optional<Purpose> End(uint32_t asker, EndReason reason, uint8_t step = 0)

@@ -32,6 +32,9 @@ struct AssemblyConfig
     // 1..3600 (dungeons WD5c): the run's end ends the purpose once no bot member stands in a dungeon, at the latest
     // this long after the run ended (a walk out takes up to about 9 minutes)
     uint32 DungeonLeaveSeconds = 900;
+    // 10..3600 (dungeons-2 WE5): a set-out dungeon party whose members are not all inside this long after its set-out
+    // ends failed, never_in (the nights' longest entry after a set-out: about 30 minutes)
+    uint32 DungeonEntrySeconds = 1800;
     // 1..1000 (dungeons WD5e-ii, WE4): the dungeon parties running at once (purposes at Ready or later; an ask is not
     // counted) never fall below this; a bot's own request at the limit is refused and its option dropped as `cap`
     uint32 DungeonParties = 10;
