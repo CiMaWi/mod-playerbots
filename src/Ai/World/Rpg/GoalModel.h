@@ -138,6 +138,8 @@ constexpr char const* QUESTING_ONLY_REASON = "questing_only";
 // (WS13a, WS.33) keeps every option: GroupPurposeRules::Kind::Questing's number (PlannerService checks both agree)
 constexpr char const* PURPOSE_REASON = "purpose";
 constexpr std::uint8_t PURPOSE_KIND_QUESTING = 1;
+// Groups-2 GR12a (GR.6): a company's members keep their planners as a questing group's do, with no group plan
+constexpr std::uint8_t PURPOSE_KIND_COMPANY = 4;
 // Groups-guilds WS18f (WS.65, WS.66): what a questing group's member's own plan leaves to the group's
 constexpr char const* QUESTING_GROUP_REASON = "qgroup";
 
@@ -1761,9 +1763,9 @@ private:
             return;
         }
         // A live purpose (WS12d): only Join and the sick wait; a sick bot keeps the sick gate below. A questing group's
-        // member plans as a bot alone (WS13a) but for what its group decides (LeftToGroup)
-        if (_bot.purpose && _bot.purposeKind != PURPOSE_KIND_QUESTING && !Sick() && option.kind != GoalKind::Join &&
-            option.kind != GoalKind::SickWait)
+        // member plans as a bot alone (WS13a) but for what its group decides (LeftToGroup); a company's (GR12a) alone
+        if (_bot.purpose && _bot.purposeKind != PURPOSE_KIND_QUESTING && _bot.purposeKind != PURPOSE_KIND_COMPANY &&
+            !Sick() && option.kind != GoalKind::Join && option.kind != GoalKind::SickWait)
         {
             Drop(option, PURPOSE_REASON);
             return;

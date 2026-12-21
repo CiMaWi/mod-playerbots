@@ -56,7 +56,8 @@ Planner::SharedSlot<GroupPurposeMgr::View> viewSlot;
 
 constexpr uint32 PASS_MS = 1000;
 constexpr char const* CHECK_USAGE =
-    "GROUP check: wants <bot> members=N purpose=<kind>|none state=<state> roles=<tanks>/<healers>/<damage>";
+    "GROUP check: wants <bot> members=N purpose=<kind>|none state=<state> roles=<tanks>/<healers>/<damage> "
+    "leader=<name> master=none";
 
 uint32 Now() { return static_cast<uint32>(GameTime::GetGameTime().count()); }
 
@@ -123,12 +124,14 @@ void LootAsParty(Group* group)
 // questing rule's four members
 constexpr char const* QUESTING_FULL_WORD = "full";
 
-// Groups-2 GR12a: the `GroupJoin` and `GroupLeave` cause of a person's own row
+// Groups-2 GR12a: the `GroupJoin` and `GroupLeave` cause of a person's own row; `leader` when a bot-led company passes
+// its lead to the person
 constexpr char const* PERSON_WORD = "person";
+constexpr char const* PERSON_LEAD_WORD = "leader";
 
 // A person's own join or leave row (the group's id), the row only: a person has no bot record. A logged-out member is
 // a person unless its account is a random bot's
-void EmitPerson(uint32 guid, EventLog::EventType type, uint32 group)
+void EmitPerson(uint32 guid, EventLog::EventType type, uint32 group, char const* cause = PERSON_WORD)
 {
     WorldLogFormat::Place place;
     if (Player* member = ObjectAccessor::FindConnectedPlayer(PlayerGuid(guid)))
@@ -142,7 +145,7 @@ void EmitPerson(uint32 guid, EventLog::EventType type, uint32 group)
     else if (sPlayerbotAIConfig.IsInRandomAccountList(sCharacterCache->GetCharacterAccountIdByGuid(PlayerGuid(guid))))
         return;
 
-    EventLog::EmitAt(guid, place, type, PERSON_WORD, group);
+    EventLog::EmitAt(guid, place, type, cause, group);
 }
 
 // The first word and the rest of a console line
@@ -169,9 +172,13 @@ Player* OnlineBot(ChatHandler* handler, std::string const& name, char const* wha
 
 std::string Describe(Purpose const& purpose, uint32 now)
 {
-    return Acore::StringFormat("purpose {} state {} left {}s asker {} place {} {:.1f} {:.1f} {:.1f}",
-                               KindWord(purpose.kind), StateWord(purpose.state), SecondsLeft(purpose, now),
-                               NameOf(purpose.asker), purpose.map, purpose.x, purpose.y, purpose.z);
+    std::string text = Acore::StringFormat("purpose {} state {} left {}s asker {} place {} {:.1f} {:.1f} {:.1f}",
+                                           KindWord(purpose.kind), StateWord(purpose.state), SecondsLeft(purpose, now),
+                                           NameOf(purpose.asker), purpose.map, purpose.x, purpose.y, purpose.z);
+    // A company's aim (groups-2 GR12a): the purpose it replaced, meet for none, and an elite quest's id
+    if (purpose.kind == Kind::Company)
+        text += Acore::StringFormat(" aim {} {}", KindWord(purpose.origin), purpose.target);
+    return text;
 }
 
 class GroupPurposeGroupScript : public GroupScript
@@ -1357,6 +1364,26 @@ void GroupPurposeMgr::ApplyCompany(uint32 groupId, CompanyRules::Event event)
             SetCompany(groupId, outcome.owner, outcome.aim);
             break;
     }
+
+    // The person leads (WS.4): a person who joins a bot-led company takes the lead here, between map updates, never in
+    // the hook (it runs inside AddMember). The bot that led keeps its own engines and planner
+    if (event != CompanyRules::Event::Join)
+        return;
+    Purpose const* company = _book.ByGroup(groupId);
+    uint32 const lead = CompanyRules::LeadTo(roster);
+    Group* led = sGroupMgr->GetGroupByGUID(groupId);
+    if (!company || company->kind != Kind::Company || !lead || !led)
+        return;
+    ObjectGuid const person = PlayerGuid(lead);
+    // ChangeLeader refuses an offline member and sends no update itself
+    if (!led->IsMember(person) || led->GetLeaderGUID() == person || !ObjectAccessor::FindConnectedPlayer(person))
+        return;
+    uint32 const from = led->GetLeaderGUID().GetCounter();
+    led->ChangeLeader(person);
+    led->SendUpdate();
+    EmitPerson(lead, EventLog::EventType::GroupJoin, groupId, PERSON_LEAD_WORD);
+    LOG_INFO("playerbots", "Group purpose: company of group {} is led by {} (was {})", groupId, NameOf(lead),
+             NameOf(from));
 }
 
 void GroupPurposeMgr::SetCompany(uint32 groupId, uint32 owner, CompanyRules::Aim const& aim)
@@ -1586,8 +1613,22 @@ bool GroupPurposeMgr::HandleCheckCommand(ChatHandler* handler, char const* args)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::HandleCheckCommand");
     auto const [name, rest] = SplitName(args);
+    // Groups-2 GR12a: leader=<name> (the group's leader) and master=none (the bot's master, as the bridge state reads
+    // it) are the company's words; the others are the rules' (ParseCheck)
+    std::string leaderWant;
+    bool masterNone = false;
+    std::string ruleWords;
+    for (std::string_view const word : Words(rest))
+    {
+        if (word.rfind("leader=", 0) == 0)
+            leaderWant = std::string(word.substr(7));
+        else if (word == "master=none")
+            masterNone = true;
+        else
+            ruleWords += (ruleWords.empty() ? "" : " ") + std::string(word);
+    }
     CheckWants wants;
-    if (!ParseCheck(rest, wants))
+    if (!ParseCheck(ruleWords, wants))
     {
         handler->SendErrorMessage(CHECK_USAGE);
         return false;
@@ -1629,7 +1670,15 @@ bool GroupPurposeMgr::HandleCheckCommand(ChatHandler* handler, char const* args)
     std::string const facts =
         Acore::StringFormat("members {} group {} roles {} {}", members, id, RoleText(roles),
                             purpose ? Describe(*purpose, Now()) : std::string("purpose none state none"));
-    std::string const gaps = CheckGaps(wants, members, purpose, roles);
+    std::string gaps = CheckGaps(wants, members, purpose, roles);
+    auto const gap = [&gaps](std::string const& part) { gaps += gaps.empty() ? part : "; " + part; };
+    std::string const leader = group ? NameOf(group->GetLeaderGUID().GetCounter()) : std::string("none");
+    if (!leaderWant.empty() && leader != leaderWant)
+        gap("leader want " + leaderWant + " got " + leader);
+    PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
+    Player* const master = botAI ? botAI->GetMaster() : nullptr;
+    if (masterNone && master)
+        gap("master want none got " + master->GetName());
     std::string const reply = gaps.empty()
                                   ? Acore::StringFormat("FIXTURE check {}: ok, {}", bot->GetName(), facts)
                                   : Acore::StringFormat("FIXTURE check {}: gap, {}; {}", bot->GetName(), gaps, facts);

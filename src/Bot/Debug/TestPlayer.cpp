@@ -531,6 +531,13 @@ bool TestPlayerMgr::Character::Invite(ChatHandler* handler, std::string const& t
     _session->HandleGroupInviteOpcode(packet);
     Group* group = player->GetGroup();
     bool const joined = group && group->IsMember(member->GetGUID());
+    // A full party is the core's answer to a client too (ERR_GROUP_FULL): the verb's result, not a fault
+    if (!joined && group && group->IsFull())
+    {
+        handler->PSendSysMessage("Test player {} invited {}: refused, the group is full", _name, member->GetName());
+        LOG_INFO("playerbots", "TestPlayer: {} invited {}: refused, the group is full", _name, member->GetName());
+        return true;
+    }
     if (!joined && !member->GetGroupInvite())
         return Fail(handler, Acore::StringFormat("{} got no invitation", member->GetName()));
 

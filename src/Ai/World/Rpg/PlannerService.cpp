@@ -147,6 +147,8 @@ static_assert(QUEST_COUNTERS == QUEST_OBJECTIVES_COUNT, "one counter per quest o
 static_assert(QUEST_ITEMS == QUEST_ITEM_OBJECTIVES_COUNT, "one held count per item objective");
 static_assert(Goals::PURPOSE_KIND_QUESTING == static_cast<std::uint8_t>(GroupPurposeRules::Kind::Questing),
               "the goal model's questing kind is GroupPurposeRules' (WS13a)");
+static_assert(Goals::PURPOSE_KIND_COMPANY == static_cast<std::uint8_t>(GroupPurposeRules::Kind::Company),
+              "the goal model's company kind is GroupPurposeRules' (groups-2 GR12a)");
 static_assert(Goals::PURPOSE_KIND_ELITE == static_cast<std::uint8_t>(GroupPurposeRules::Kind::EliteQuest) &&
                   Goals::PURPOSE_KIND_ELITE < Goals::OFFER_KINDS,
               "the goal model's elite kind is GroupPurposeRules' and has a provider slot (WS3b)");
