@@ -1458,6 +1458,44 @@ void TestSelfHealRows()
           "a Heal row of scope Self passes the row checks and keeps the yield gate of every Heal row");
 }
 
+// KC.218: the bear's rage. Mangle (Bear) is a spender above the area rows; Maul is two rows (at its cost until Mangle
+// (Bear) is known, then from 45 rage); Enrage only below 20 rage; no Instead on any of them
+void TestBearRage()
+{
+    spec::TableView const table = druid::BearTable.View();
+    size_t mangle = table.count;
+    size_t swipe = table.count;
+    size_t unknownMangleMaul = 0;
+    size_t gatedMaul = 0;
+    size_t enrageGated = 0;
+    size_t instead = 0;
+    for (size_t i = 0; i < table.count; ++i)
+    {
+        spec::Row const& row = table.rows[i];
+        std::string const action(row.action);
+        if (action == "mangle (bear)" || action == "maul" || action == "enrage")
+            instead += row.instead.empty() ? 0 : 1;
+        if (action == "mangle (bear)" && row.kind == spec::Kind::Spender)
+            mangle = std::min(mangle, i);
+        else if (action == "swipe (bear)")
+            swipe = std::min(swipe, i);
+        else if (action == "maul" && row.needCount == 1 && row.needs[0].need == spec::Need::NotKnows &&
+                 row.needs[0].spell == "mangle (bear)" && row.whenCount == 0)
+            ++unknownMangleMaul;
+        else if (action == "maul" && row.needCount == 0 && row.whenCount == 1 &&
+                 row.when[0].atom == spec::Atom::PowerAtLeast && row.when[0].number == 45)
+            ++gatedMaul;
+        else if (action == "enrage" && row.whenCount == 1 && row.when[0].atom == spec::Atom::PowerBelow &&
+                 row.when[0].number == 20)
+            ++enrageGated;
+    }
+    Check(mangle < swipe && swipe < table.count, "the bear's Mangle is a spender above its Swipe row");
+    Check(unknownMangleMaul == 1 && gatedMaul == 1,
+          "the bear's Maul: one row while Mangle (Bear) is unknown, one from 45 rage");
+    Check(enrageGated == 1 && instead == 0,
+          "the bear's Enrage only below 20 rage; Mangle, Maul, Enrage without Instead");
+}
+
 // CF.191, CF.192: every class table's freeing tools are Free rows with their masks and without Instead; the racials,
 // Will of the Forsaken among them, in every table; the class tools in theirs
 void TestFreeRows()
@@ -1883,6 +1921,7 @@ int main()
     TestFillers();
     TestHealYieldGate();
     TestSelfHealRows();
+    TestBearRage();
     TestFreeRows();
     TestCooldownRows();
     TestShedRedirectRows();

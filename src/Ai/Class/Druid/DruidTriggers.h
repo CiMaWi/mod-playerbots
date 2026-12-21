@@ -132,20 +132,6 @@ public:
     StarfallTrigger(PlayerbotAI* botAI) : SpellNoCooldownTrigger(botAI, "starfall") {}
 };
 
-class MangleBearTrigger : public DebuffTrigger
-{
-public:
-    MangleBearTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "mangle (bear)") {}
-
-    bool IsActive() override
-    {
-        if (!bot->IsInCombat() || !botAI->HasAnyAuraOf(bot, "bear form", "dire bear form", nullptr))
-            return false;
-        Unit* target = GetTarget();
-        return target && target->IsAlive() && target->IsInWorld();
-    }
-};
-
 class LacerateTrigger : public DebuffTrigger
 {
 public:

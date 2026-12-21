@@ -36,19 +36,17 @@ inline constexpr auto BearRows = spec::Rows(
     SoloSelfHealRows,
     // Rotation, at its head: the hold while solo; Berserk (option "boost")
     SoloCcRows, race::RaceCooldownRows, BerserkRow,
-    // Challenging Roar on four enemies, Mangle while Berserk lasts, Demoralizing Roar on three, Swipe on two
-    spec::Aoe("challenging roar", spec::Centre::Self, 4), spec::Proc("mangle (bear)", "berserk", spec::Subject::Target),
+    // Challenging Roar on four enemies; Mangle (a spender, its cooldown leaves the area rows the gaps); Demoralizing
+    // Roar on three, Swipe on two; Faerie Fire (Feral); Lacerate to five stacks; Demoralizing Roar on the target (the
+    // core's AP-debuff group keeps it off a target a Curse of Weakness, Demoralizing Shout or Vindication holds, KC.21)
+    spec::Aoe("challenging roar", spec::Centre::Self, 4), spec::Spender("mangle (bear)"),
     spec::Aoe("demoralizing roar", spec::Centre::Self, 3), spec::Aoe("swipe (bear)", spec::Centre::Self, 2),
-    // Mangle, Faerie Fire (Feral), Lacerate and its Maul, Demoralizing Roar on the target
-    spec::Renewal("mangle (bear)", Subject::Target).Instead("mangle (bear)"),
-    spec::Renewal("faerie fire (feral)", Subject::Target).Instead("faerie fire (feral)"),
-    spec::Renewal("lacerate", Subject::TargetMine).Stacks(5),
-    spec::Spender("maul").When(spec::Trigger("lacerate")),
-    spec::Renewal("demoralizing roar", Subject::Target)
-        .When(spec::TargetLacks("curse of weakness", spec::Any), spec::TargetLacks("demoralizing shout", spec::Any),
-              spec::TargetLacks("vindication", spec::Any)),
-    // the old defaults: Maul, Enrage
-    spec::Spender("maul"), spec::Cooldown("enrage", spec::CooldownUse::Recover),
+    spec::Spender("faerie fire (feral)"), spec::Renewal("lacerate", Subject::TargetMine).Stacks(5),
+    spec::Renewal("demoralizing roar", Subject::Target),
+    // Maul: the one rage spender before Mangle (Bear) is known, then only from 45 rage, so the rage stays for Mangle,
+    // Lacerate and Swipe (KC.218); Enrage only below 20 rage (its armour cost)
+    spec::Spender("maul").Requires(spec::NotKnows("mangle (bear)")), spec::Spender("maul").When(spec::PowerAtLeast(45)),
+    spec::Cooldown("enrage", spec::CooldownUse::Recover).When(spec::PowerBelow(20)),
     // Filler
     FillerRow);
 
