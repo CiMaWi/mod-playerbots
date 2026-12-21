@@ -421,7 +421,37 @@ struct GatherNode
     float units{0.0f};
     float fightMinutes{0.0f};
     bool observed{false};  // the circuit's minutes per take are an observed estimate (WPC13b), not the static prior
+    // Economy EC11 (NR.4), a sick bot's only: the lap starts no fight and keeps to the bot's safe area (SickSafeLap);
+    // a fishing trip's spot lies in that area. Such an option passes the sick gate (AddNodes, AddWaters)
+    bool safe{false};
 };
+
+// A gather option whose takes are kills (WR20b): a circuit of creature stops, with or without a skin
+inline bool GatherFights(GatherNode const& node)
+{
+    return node.fightMinutes > 0.0f || !node.skill ||
+           std::any_of(node.stops.begin(), node.stops.end(), Gather::IsCreatureStop);
+}
+
+// Economy EC11 (NR.4): one stop of a sick bot's lap as the fill sees it: whether it lies in the bot's safe area
+// (Situation::sickSafePlace) and the hostile creatures around it, the spawn point's danger the stop's risk is read
+// from (GatherNodeSpawn: their mean level and elite share)
+struct SickStop
+{
+    bool safeArea{false};
+    float mobLevel{0.0f};
+    float eliteShare{0.0f};
+};
+
+// A sick bot's lap is safe (GatherNode::safe) when it kills nothing and every stop lies in the bot's safe area among
+// creatures grey to it (GreyLevel: they attack no bot of the level) with no elite among them. `stops`: one per stop
+inline bool SickSafeLap(GatherNode const& lap, std::vector<SickStop> const& stops, std::uint32_t level)
+{
+    float const grey = static_cast<float>(GreyLevel(level));
+    return !GatherFights(lap) && !stops.empty() &&
+           std::all_of(stops.begin(), stops.end(), [grey](SickStop const& stop)
+                       { return stop.safeArea && stop.mobLevel <= grey && stop.eliteShare <= 0.0f; });
+}
 
 struct Vendor
 {
@@ -1983,12 +2013,7 @@ private:
                            { return option.kind == GoalKind::Quest && option.targetType == TargetType::Route; });
     }
 
-    // A gather option whose takes are kills (WR20b): a circuit of creature stops, with or without a skin
-    static bool Fights(GatherNode const& node)
-    {
-        return node.fightMinutes > 0.0f || !node.skill ||
-               std::any_of(node.stops.begin(), node.stops.end(), Gather::IsCreatureStop);
-    }
+    static bool Fights(GatherNode const& node) { return GatherFights(node); }
 
     void AddSpots()
     {
@@ -2097,6 +2122,9 @@ private:
             option.units = node.units;
             option.fightMinutes = node.fightMinutes;
             option.observed = node.observed;
+            // Economy EC11 (NR.4): a sick bot's safe lap passes the sick gate; one that fights never does
+            option.peaceful = node.safe && !Fights(node);
+            option.safeStops = node.safe;
             // A circuit counts its skill points by the engine's colours; one node by the range above its requirement
             bool const skillUp = skill && skill->value < skill->max && node.skillPoints > 0.0f &&
                                  (!node.stops.empty() || skill->value < node.required + SKILLUP_RANGE);
@@ -2138,6 +2166,9 @@ private:
                                               water.id});
             option.place = water.place;
             option.minutes = water.walkMinutes + water.gatherMinutes;
+            // Economy EC11 (NR.4): fishing starts no fight; a spot in a sick bot's safe area passes the sick gate
+            option.peaceful = water.safe;
+            option.safeStops = water.safe;
             option.takes = water.takes;
             option.units = water.units;
             option.copper = water.copperWorth;

@@ -240,13 +240,15 @@ Market::View MarketView()
                 ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
                 return proto ? proto->GetMaxStackSize() : 1u;
             },
-            // never listed: white gear, or a good no vendor pays for that the reference table does not value
-            // (MayBeStock's `valued`), so a first lot is never counted for what no bot posts (WPC35b)
+            // never listed (AuctionRules::NeverListed, MayBeStock's negation: white gear, a poor or bound-on-pickup good, one
+            // no vendor pays for that the table does not value), so a first lot is never counted for what no bot posts
+            // (WPC35b, EC26)
             [reference = AuctionReference::Current()](std::uint32_t item)
             {
                 ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
-                return proto && (AuctionRules::IsWhiteGear(proto->Class, proto->Quality, proto->InventoryType) ||
-                                 (!proto->SellPrice && !(reference && reference->Values(item))));
+                return proto && AuctionRules::NeverListed(proto->Class, proto->Quality, proto->InventoryType,
+                                                          proto->SellPrice, proto->Bonding,
+                                                          reference && reference->Values(item));
             }};
 }
 
