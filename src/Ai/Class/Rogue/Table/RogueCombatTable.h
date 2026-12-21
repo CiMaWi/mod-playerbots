@@ -24,8 +24,8 @@ inline constexpr auto CombatRows = spec::Rows(
     // approach, the openers by position
     FormRows, StealthMoveRows, spec::Opener("garrote").When(spec::PowerAtLeast(60)), spec::Opener("ambush"), SprintRow,
     PositionalOpenerRows,
-    // Flight (awareness AS12b): the move tools, the racials, the hinders
-    FleeMoveRows, race::RaceRows, FleeHinderRows,
+    // Flight (awareness AS12b): the move tools, the racials, the hold rows (Blind, Gouge: KC.203), the hinders
+    FleeMoveRows, race::RaceRows, HoldRows, FleeHinderRows,
     // Rotation: the relieve stun first
     ReliefRow, TricksRow, spec::Renewal("slice and dice", Subject::Self), FlurryAoeRow, race::RaceCooldownRows,
     FlurryBoostRow, spec::Spender("riposte").When(spec::Trigger("riposte")),
