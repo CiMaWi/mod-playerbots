@@ -131,6 +131,15 @@ bool ReactionEngine::FindReaction(bool minimal, bool canControlSelf, OwnCastNow 
                             if (!byPet && asker->asker == CastBreak::Asker::Interrupt &&
                                 !InterruptBreaksNow(reaction, own->leftMs))
                                 reaction = nullptr;
+                            // The cast in progress is the answer itself (a Howl of Terror cast with a cast time): a
+                            // row never breaks its own spell's cast to start it again (KC11f: a 30 ms stop-start loop)
+                            if (reaction && !byPet && asker->spellId && own->spell && own->spell->GetSpellInfo())
+                            {
+                                uint32 const askId = asker->spellId->Get();
+                                if (askId && sSpellMgr->GetFirstSpellInChain(own->spell->GetSpellInfo()->Id) ==
+                                                 sSpellMgr->GetFirstSpellInChain(askId))
+                                    reaction = nullptr;
+                            }
                         }
                     }
                     asksToBreak = breakWhy != CastBreak::Reason::None && !byPet;
