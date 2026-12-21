@@ -141,7 +141,8 @@ void MinutesTable()
     Tuning const tuning;
     Dungeon dungeon = BaseDungeon();
     std::optional<float> minutes = DungeonWish::Minutes(dungeon, tuning);
-    Check(minutes && Near(*minutes, 12.0f + 10.0f + 40.0f + 0.5f * 6.0f), "walk + wait + run + wipes");
+    Check(minutes && Near(*minutes, 12.0f + tuning.partyWaitMinutes + 40.0f + 0.5f * 6.0f),
+          "walk + wait + run + wipes");
 
     dungeon.walkMinutes = -1.0f;
     Check(!DungeonWish::Minutes(dungeon, tuning), "no walk and no finder: no minutes");
@@ -151,10 +152,12 @@ void MinutesTable()
     Check(!DungeonWish::Minutes(dungeon, tuning), "an endless walk: no minutes");
     dungeon.finder = true;
     minutes = DungeonWish::Minutes(dungeon, tuning);
-    Check(minutes && Near(*minutes, FINDER_TRAVEL_MINUTES + 10.0f + 40.0f + 3.0f), "no walk: the finder's minutes");
+    Check(minutes && Near(*minutes, FINDER_TRAVEL_MINUTES + tuning.partyWaitMinutes + 40.0f + 3.0f),
+          "no walk: the finder's minutes");
     dungeon.walkMinutes = 7.0f;
     minutes = DungeonWish::Minutes(dungeon, tuning);
-    Check(minutes && Near(*minutes, 7.0f + 10.0f + 40.0f + 3.0f), "a walk and the finder: the walk counts");
+    Check(minutes && Near(*minutes, 7.0f + tuning.partyWaitMinutes + 40.0f + 3.0f),
+          "a walk and the finder: the walk counts");
 
     dungeon = BaseDungeon();
     dungeon.runMinutes = 0.0f;
@@ -265,8 +268,9 @@ void GearOptions()
     Check(Strength::LevelOf(Strength::Part::Gear, far.strength) == Strength::PartLevel::FarBehind,
           "the far gear fixture reads far behind");
     std::optional<Option> option = GearOption(dungeon, far, false, tuning);
-    Check(option && Near(option->worth, tuning.gearQuests) && Near(option->minutes, 65.0f),
-          "far gear, no quest: the gear part, 65 min");
+    Check(option && Near(option->worth, tuning.gearQuests) &&
+              Near(option->minutes, 12.0f + tuning.partyWaitMinutes + 40.0f + 3.0f),
+          "far gear, no quest: the gear part, 56 min");
     Check(!AskerOption(dungeon, far, false, tuning), "the same bot has no asker option");
 
     Bot behind = far;
@@ -301,7 +305,8 @@ void GearOptions()
     withQuest.quests = quests;
     withQuest.firstVisit = true;
     option = GearOption(dungeon, withQuest, false, tuning);
-    Check(option && Near(option->worth, tuning.gearQuests) && Near(option->minutes, 65.0f),
+    Check(option && Near(option->worth, tuning.gearQuests) &&
+              Near(option->minutes, 12.0f + tuning.partyWaitMinutes + 40.0f + 3.0f),
           "far gear with a quest and a first visit: the same gear option");
 }
 
@@ -320,7 +325,8 @@ void AskerOptions()
     std::vector<DungeonQuest> quests = {{&yellow, 0, 0.0f}};
     Bot bot = BotAt(18, quests);
     std::optional<Option> option = AskerOption(dungeon, bot, false, tuning);
-    Check(option && Near(option->worth, 1.0f) && Near(option->minutes, 65.0f), "a yellow quest: one quest, 65 min");
+    Check(option && Near(option->worth, 1.0f) && Near(option->minutes, 12.0f + tuning.partyWaitMinutes + 40.0f + 3.0f),
+          "a yellow quest: one quest, 56 min");
 
     bot.firstVisit = true;
     option = AskerOption(dungeon, bot, false, tuning);

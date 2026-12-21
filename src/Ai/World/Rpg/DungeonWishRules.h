@@ -43,11 +43,11 @@ namespace DungeonWish
 // Plain defaults, all above 0, until a later step wires them to the config
 struct Tuning
 {
-    float firstVisitQuests = 1.0f;   // the first visit, counted in quests (the asker's worth and the joiner's part)
-    float gearQuests = 1.0f;         // the joiner's gear part
-    float friendQuests = 1.0f;       // the joiner's part for a friend or guild member as asker
-    float partyWaitMinutes = 10.0f;  // the expected wait for a party, until nights read it from Assembly's fill times
-    float wipeMinutes = 6.0f;        // a wipe's cost: the walk back and the pull again
+    float firstVisitQuests = 1.0f;  // the first visit, counted in quests (the asker's worth and the joiner's part)
+    float gearQuests = 1.0f;        // the joiner's gear part
+    float friendQuests = 1.0f;      // the joiner's part for a friend or guild member as asker
+    float partyWaitMinutes = 1.0f;  // the nights' median wait of a filled ask (0.23 min, 151 asks), 1 at least: WE11
+    float wipeMinutes = 6.0f;       // a wipe's cost: the walk back and the pull again
 };
 
 // A faction that reaches a dungeon only by the finder walks nowhere (no figure in the plan, Unclear 4)

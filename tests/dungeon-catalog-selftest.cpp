@@ -509,6 +509,23 @@ void Wish()
           "a target minimum of 15: the wish asks from 15, the entry keeps 13");
     Check(DungeonWish::Minutes(horde, DungeonWish::Tuning{}).has_value(), "the finder gives minutes");
 
+    // Dungeons-2 WE11: the nights' figures (Ragefire Chasm: 31 minutes, 0.08 wipes per run) are a sound row, the wish
+    // carries them, and its minutes are the walk, the wait for a party, the run and its wipes
+    Row nights = BaseRow();
+    nights.runMinutes = 31.0f;
+    nights.wipeRate = 0.08f;
+    Check(CheckRow(nights, BaseFinder(), BaseTrigger()) == RowRefusal::None, "the nights' figures make a sound row");
+    Entry nightsEntry = EntryOf(nights, BaseFinder(), BaseTrigger());
+    nightsEntry.row.reach = {static_cast<std::uint8_t>(Reach::Walk), static_cast<std::uint8_t>(Reach::Finder)};
+    DungeonWish::Dungeon const measured = ToWish(nightsEntry, Team::Alliance, true, 12.0f);
+    DungeonWish::Tuning const tuning;
+    std::optional<float> const nightsMinutes = DungeonWish::Minutes(measured, tuning);
+    Check(measured.runMinutes == 31.0f && measured.wipeRate == 0.08f && nightsMinutes.has_value() &&
+              std::fabs(*nightsMinutes - (12.0f + tuning.partyWaitMinutes + 31.0f + 0.08f * tuning.wipeMinutes)) <
+                  0.001f &&
+              std::fabs(*nightsMinutes - 44.48f) < 0.001f,
+          "the wish's minutes are the walk, the party wait, the nights' run and its wipes: 44.48");
+
     // Dungeons WD6c: a finder row's party meets in the capital nearest to the asker, a walk row's as before
     entry.provisions[static_cast<std::size_t>(Team::Horde)] = Provisions{};
     entry.provisions[static_cast<std::size_t>(Team::Horde)].found = true;
