@@ -31,12 +31,12 @@ inline constexpr spec::ExtraRoles TrapWeave =
 // Survive and Dispel: Deterrence at low health, Feign Death on threat, Tranquilizing Shot on an enrage or a magic buff
 inline constexpr auto DefenceRows = spec::Rows(
     spec::Defensive("deterrence", spec::HealthTier::Low), spec::Shed("feign death"),
-    spec::Dispel("tranquilizing shot", DispelOn::Enemy, DispelType::Magic).Instead("tranquilizing shot enrage"),
+    spec::Dispel("tranquilizing shot", DispelOn::Enemy, DispelType::Enrage),
     spec::Dispel("tranquilizing shot", DispelOn::Enemy, DispelType::Magic));
 
-// Move: Disengage in the dead zone, above the role's flee on the same trigger
-inline constexpr auto EscapeRows =
-    spec::Rows(spec::MoveTool("disengage", spec::Purpose::Escape).Instead("enemy too close for auto shot"));
+// Move: Disengage and Wing Clip in the dead zone, above the role's flee on the same trigger
+inline constexpr auto EscapeRows = spec::Rows(spec::MoveTool("disengage", spec::Purpose::Escape),
+                                              spec::MoveTool("wing clip", spec::Purpose::Escape));
 
 // The pet's rows, at the head of every hunter table's Rotation: Mend Pet at medium and at low pet health (INTERFACE
 // 15.6); calling, feeding and the pet's spells stay with the non-combat "pet" list
@@ -61,7 +61,6 @@ inline constexpr auto UtilityRows = spec::Rows(
     spec::Spender("mongoose bite").When(spec::Trigger("enemy within melee")),
     spec::Spender("raptor strike").When(spec::Trigger("enemy within melee")),
     spec::Aoe("multi-shot", spec::Centre::Target, 2).Option("aoe"),
-    spec::Control("wing clip").Instead("enemy within melee"),
     // one aspect switch group: the factory's "bdps", the hand-set "bspeed" and "rnature" (INTERFACE 15.4, 15.25)
     spec::Renewal("aspect of the dragonhawk", Subject::Self).Instead("aspect of the dragonhawk").Option("bdps"),
     spec::Renewal("aspect of the hawk", Subject::Self).Instead("aspect of the dragonhawk").Option("bdps"),

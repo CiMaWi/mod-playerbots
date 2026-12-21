@@ -137,12 +137,6 @@ public:
     AutoShotTrigger(PlayerbotAI* botAI) : Trigger(botAI, "auto shot") {}
 };
 
-class TargetRemoveEnrageTrigger : public TargetAuraDispelTrigger
-{
-public:
-    TargetRemoveEnrageTrigger(PlayerbotAI* botAI) : TargetAuraDispelTrigger(botAI, "tranquilizing shot", DISPEL_ENRAGE) {}
-};
-
 class ImmolationTrapNoCdTrigger : public SpellNoCooldownTrigger
 {
 public:

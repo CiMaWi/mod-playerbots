@@ -36,14 +36,7 @@ inline constexpr auto UnholyRows = spec::Rows(
     spec::Cooldown("arcane torrent", spec::CooldownUse::Damage),
     spec::Cooldown("army of the dead", spec::CooldownUse::Damage),
     spec::Cooldown("death and decay", spec::CooldownUse::Damage), spec::Renewal("bone shield", Subject::Self),
-    spec::Renewal("icy touch", Subject::TargetMine)
-        .Instead("icy touch 3s")
-        .When(spec::Trigger("death and decay cooldown")),
-    EmpowerRow,
-    spec::Renewal("plague strike", Subject::TargetMine)
-        .Instead("plague strike 3s")
-        .When(spec::Trigger("death and decay cooldown")),
-    PestilenceAoeRow, BloodBoilAoeRow, spec::Builder("icy touch").When(spec::Trigger("high frost rune")),
+    DiseaseRows, EmpowerRow, PestilenceAoeRow, BloodBoilAoeRow, spec::Builder("icy touch").When(spec::Trigger("high frost rune")),
     spec::Aoe("corpse explosion", spec::Centre::Target, 3).Option("unholy aoe"),
     spec::Builder("blood strike").When(spec::Trigger("high blood rune")), HornRows,
     spec::Builder("plague strike").When(spec::Trigger("high unholy rune")),

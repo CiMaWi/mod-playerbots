@@ -33,8 +33,8 @@ inline constexpr auto ProtectionRows = spec::Rows(
     spec::MoveTool("charge", spec::Purpose::Close),
     // Flight (awareness AS12b): the move tools, the class's and the race's freeing tools, the hinders
     BerserkerRage, race::RaceRows, FleeConcussionRow,
-    // Rotation; Thunder Clap's action is no debuff action: the old trigger keeps the rule
-    spec::Renewal("thunder clap", spec::Subject::Target).Instead("thunder clap"),
+    // Rotation
+    spec::Renewal("thunder clap", spec::Subject::Target),
     spec::Renewal("shield block", spec::Subject::Self), spec::Control("concussion blow").Instead("concussion blow"),
     race::RaceCooldownRows, spec::Spender("victory rush").When(spec::Trigger("victory rush")),
     spec::Proc("shield slam", "sword and board", spec::Subject::Target),

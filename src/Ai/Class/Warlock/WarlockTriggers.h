@@ -152,12 +152,6 @@ public:
     }
 };
 
-class HauntTrigger : public DebuffTrigger
-{
-public:
-    HauntTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "haunt", 1, true, 0) {}
-};
-
 class CurseOfAgonyTrigger : public DebuffTrigger
 {
 public:

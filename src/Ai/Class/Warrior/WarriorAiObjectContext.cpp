@@ -64,8 +64,6 @@ public:
         creators["sunder armor"] = &WarriorTriggerFactoryInternal::sunder_armor;
         creators["revenge"] = &WarriorTriggerFactoryInternal::revenge;
         creators["overpower"] = &WarriorTriggerFactoryInternal::overpower;
-        creators["mortal strike"] = &WarriorTriggerFactoryInternal::mortal_strike;
-        creators["thunder clap"] = &WarriorTriggerFactoryInternal::thunder_clap;
         creators["tactic interrupt pummel"] = &WarriorTriggerFactoryInternal::tactic_interrupt_pummel;
         creators["tactic interrupt pummel on enemy healer"] =
             &WarriorTriggerFactoryInternal::tactic_interrupt_pummel_on_enemy_healer;
@@ -97,8 +95,6 @@ private:
     {
         return new TacticInterruptTrigger(botAI, new PummelInterruptEnemyHealerSpellTrigger(botAI));
     }
-    static Trigger* thunder_clap(PlayerbotAI* botAI) { return new ThunderClapTrigger(botAI); }
-    static Trigger* mortal_strike(PlayerbotAI* botAI) { return new MortalStrikeDebuffTrigger(botAI); }
     static Trigger* overpower(PlayerbotAI* botAI) { return new OverpowerAvailableTrigger(botAI); }
     static Trigger* revenge(PlayerbotAI* botAI) { return new RevengeAvailableTrigger(botAI); }
     static Trigger* sunder_armor(PlayerbotAI* botAI) { return new SunderArmorDebuffTrigger(botAI); }

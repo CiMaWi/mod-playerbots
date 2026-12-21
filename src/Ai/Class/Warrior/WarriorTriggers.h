@@ -18,7 +18,6 @@ public:
 };
 
 DEBUFF_TRIGGER(SunderArmorDebuffTrigger, "sunder armor");
-DEBUFF_TRIGGER(MortalStrikeDebuffTrigger, "mortal strike");
 // DEBUFF_ENEMY_TRIGGER(RendDebuffOnAttackerTrigger, "rend");
 
 class RendDebuffOnAttackerTrigger : public DebuffOnMeleeAttackerTrigger
@@ -43,7 +42,6 @@ class HamstringTrigger : public RelieveTargetTrigger
 public:
     HamstringTrigger(PlayerbotAI* botAI) : RelieveTargetTrigger(botAI, "hamstring") {}
 };
-DEBUFF_TRIGGER(ThunderClapTrigger, "thunder clap");
 SNARE_TRIGGER(TauntSnareTrigger, "taunt");
 class ShockwaveSnareTrigger : public RelieveTargetTrigger
 {

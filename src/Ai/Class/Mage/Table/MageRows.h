@@ -46,7 +46,6 @@ inline constexpr auto NovaRow =
 
 // Move: Blink away in the dead zone, above the role's flee on the same trigger (INTERFACE 15.14)
 inline constexpr auto BlinkRow = spec::Rows(spec::MoveTool("blink back", spec::Purpose::Escape)
-                                                .Instead("enemy too close for spell")
                                                 .When(spec::Trigger("no firestarter strategy")));
 
 // Rotation, at its head after the pet rows: a mana gem at high mana missing, the best gem held first (each action
@@ -82,7 +81,7 @@ inline constexpr spec::ExtraRoles Firestarter =
 
 // Move, between Frost Nova and Blink: Dragon's Breath in the dead zone, Blast Wave as an enemy closes in
 inline constexpr auto FireMoveRows =
-    spec::Rows(spec::MoveTool("dragon's breath", spec::Purpose::Escape).Instead("enemy too close for spell"),
+    spec::Rows(spec::MoveTool("dragon's breath", spec::Purpose::Escape),
                spec::MoveTool("blast wave", spec::Purpose::Escape));
 
 // Option "aoe": Flamestrike on a Firestarter proc, then Dragon's Breath and Blast Wave on a pack around the bot
