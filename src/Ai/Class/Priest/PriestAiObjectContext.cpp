@@ -87,7 +87,6 @@ public:
         creators["vampiric embrace"] = &PriestTriggerFactoryInternal::vampiric_embrace;
         creators["shadow protection"] = &PriestTriggerFactoryInternal::shadow_protection;
         creators["shadow protection on party"] = &PriestTriggerFactoryInternal::shadow_protection_on_party;
-        creators["fear ward on main tank"] = &PriestTriggerFactoryInternal::fear_ward_on_main_tank;
         creators["tactic interrupt silence"] = &PriestTriggerFactoryInternal::tactic_interrupt_silence;
         creators["tactic interrupt silence on enemy healer"] =
             &PriestTriggerFactoryInternal::tactic_interrupt_silence_on_enemy_healer;
@@ -107,7 +106,6 @@ private:
     static Trigger* inner_fire(PlayerbotAI* botAI) { return new InnerFireTrigger(botAI); }
     static Trigger* shadow_protection_on_party(PlayerbotAI* botAI) { return new ShadowProtectionOnPartyTrigger(botAI); }
     static Trigger* shadow_protection(PlayerbotAI* botAI) { return new ShadowProtectionTrigger(botAI); }
-    static Trigger* fear_ward_on_main_tank(PlayerbotAI* botAI) { return new FearWardOnMainTankTrigger(botAI); }
     static Trigger* tactic_interrupt_silence(PlayerbotAI* botAI)
     {
         return new TacticInterruptTrigger(botAI, new SilenceTrigger(botAI));

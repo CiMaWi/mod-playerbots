@@ -18,6 +18,7 @@
 #include "DefensiveTacticStrategy.h"
 #include "GroupClaimsBot.h"
 #include "ItemUsable.h"
+#include "MemberRowRules.h"
 #include "ObjectAccessor.h"
 #include "Playerbots.h"
 #include "ReachRule.h"
@@ -473,8 +474,7 @@ Unit* PartyMemberToProtect::Calculate()
     if (!group)
         return nullptr;
 
-    constexpr float protectHealthPct = 30.0f;
-    MinValueCalculator calc(protectHealthPct);
+    MinValueCalculator calc(MemberRowRules::PROTECT_HEALTH_PCT);
 
     for (Player* player : ReachRule::MembersInReach(bot))
     {
@@ -482,13 +482,14 @@ Unit* PartyMemberToProtect::Calculate()
             continue;
         if (player->IsGameMaster() || !player->IsAlive())
             continue;
-        if (player->HasAura(BG_WS_SPELL_WARSONG_FLAG) || player->HasAura(BG_WS_SPELL_SILVERWING_FLAG) ||
-            player->HasAura(BG_EY_NETHERSTORM_FLAG_SPELL))
-            continue;
 
+        // KC.24: the save scope's unit (MemberRowRules::Protectable, decided by the selftest spec-member)
         float health = player->GetHealthPct();
-        if (health < calc.minValue && player->IsInMap(bot) && !player->getAttackers().empty() &&
-            !PlayerbotAI::IsTank(player) && Check(player))
+        MemberRowRules::Member const member{health, !player->getAttackers().empty(), PlayerbotAI::IsTank(player),
+                                            player->HasAura(BG_WS_SPELL_WARSONG_FLAG) ||
+                                                player->HasAura(BG_WS_SPELL_SILVERWING_FLAG) ||
+                                                player->HasAura(BG_EY_NETHERSTORM_FLAG_SPELL)};
+        if (health < calc.minValue && MemberRowRules::Protectable(member) && player->IsInMap(bot) && Check(player))
             calc.probe(health, player);
     }
 

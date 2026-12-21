@@ -53,13 +53,4 @@ public:
         : BuffOnPartyTrigger(botAI, "divine spirit", 8 * IN_MILLISECONDS) {}
 };
 
-class FearWardOnMainTankTrigger : public BuffOnMainTankTrigger
-{
-public:
-    FearWardOnMainTankTrigger(PlayerbotAI* botAI)
-        : BuffOnMainTankTrigger(botAI, "fear ward", false, 2 * IN_MILLISECONDS) {}
-
-    bool IsActive() override;
-};
-
 #endif

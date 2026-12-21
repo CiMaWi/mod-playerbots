@@ -88,8 +88,8 @@ struct Amount
 
 using Amounts = std::array<Amount, 3>;
 
-// The unit whose effects a row's rule reads. Target and TargetMine name the bot's target, one unit; Party and Tank pick
-// their member elsewhere and have no family or siblings here
+// The unit whose effects a row's rule reads. Target and TargetMine name the bot's target, one unit; Tank the `main
+// tank` value's (KC.22); Party picks its member elsewhere and has no family or siblings here
 enum class Unit : uint8_t
 {
     None,
@@ -97,7 +97,8 @@ enum class Unit : uint8_t
     Target,
     TargetMine,  // only the selftest's mutant gives it
     Pet,
-    Attacker
+    Attacker,
+    Tank
 };
 
 inline Unit UnitOf(spec::Subject subject)
@@ -118,6 +119,8 @@ inline Unit UnitOf(spec::Subject subject)
             return Unit::Pet;
         case spec::Subject::Attacker:
             return Unit::Attacker;
+        case spec::Subject::Tank:
+            return Unit::Tank;
         default:
             return Unit::None;
     }

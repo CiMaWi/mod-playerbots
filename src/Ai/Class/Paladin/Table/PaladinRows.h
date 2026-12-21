@@ -47,7 +47,7 @@ inline constexpr auto InterruptRows = spec::Rows(
 
 // Heal, at its head: Hand of Protection and Lay on Hands on a party member (INTERFACE 15.16)
 inline constexpr auto ProtectRows =
-    spec::Rows(spec::Heal("hand of protection on party", HealthTier::Critical).Instead("protect party member"),
+    spec::Rows(spec::Heal("hand of protection on party", HealthTier::Critical, spec::HealScope::Protect),
                spec::Heal("lay on hands on party", HealthTier::Critical));
 
 // Rotation, at its head: Hammer of Justice on a fleeing or chasing enemy

@@ -40,7 +40,7 @@ inline constexpr auto ProtectionRows = spec::Rows(
     spec::Proc("shield slam", "sword and board", spec::Subject::Target),
     spec::Renewal("commanding shout", spec::Subject::Self),
     spec::Renewal("battle shout", spec::Subject::Self).When(spec::Lacks("commanding shout")),
-    spec::Renewal("vigilance", spec::Subject::Party).Instead("vigilance"), SweepingStrikesAoe, BladestormAoe,
+    spec::Renewal("vigilance", spec::Subject::Party), SweepingStrikesAoe, BladestormAoe,
     ThunderClapAoe, ShockwaveOnSnareTarget, ShockwaveAoe, spec::Aoe("challenging shout", spec::Centre::Self, 4),
     spec::Recover("bloodrage", spec::Resource::Rage).When(spec::Trigger("bloodrage")),
     spec::Spender("devastate").When(spec::Trigger("sunder armor")),

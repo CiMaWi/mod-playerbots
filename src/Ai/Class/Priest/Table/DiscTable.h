@@ -27,7 +27,7 @@ inline constexpr auto DiscRows = spec::Rows(
     // Flight (awareness AS12b): the move tools and the racials
     race::RaceRows,
     // Heal: a party member the old list protected first (15.16), then the group heals and the tiers
-    spec::Heal("pain suppression on party", HealthTier::Critical).Instead("protect party member"),
+    spec::Heal("pain suppression on party", HealthTier::Critical, spec::HealScope::Protect),
     spec::Heal("divine hymn", HealthTier::Low, spec::HealScope::GroupHard),
     spec::Heal("prayer of mending on party", HealthTier::Low, spec::HealScope::GroupHard),
     spec::Heal("power word: shield on not full", HealthTier::Low, spec::HealScope::GroupHard),

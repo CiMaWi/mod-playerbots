@@ -36,6 +36,7 @@
 #include "GroupClaimsBot.h"
 #include "ItemUsable.h"
 #include "Log.h"
+#include "MemberRowRules.h"
 #include "PartyMemberToDispel.h"
 #include "PartyMemberToHeal.h"
 #include "Pet.h"
@@ -288,6 +289,45 @@ std::vector<ExclusiveRowRules::Sibling> SiblingsOf(uint32 firstRank)
     return siblings;
 }
 
+static_assert(static_cast<uint32>(MemberRowRules::PeriodicAura::PeriodicDamage) == SPELL_AURA_PERIODIC_DAMAGE);
+static_assert(static_cast<uint32>(MemberRowRules::PeriodicAura::PeriodicHeal) == SPELL_AURA_PERIODIC_HEAL);
+static_assert(static_cast<uint32>(MemberRowRules::PeriodicAura::ObsModHealth) == SPELL_AURA_OBS_MOD_HEALTH);
+static_assert(static_cast<uint32>(MemberRowRules::PeriodicAura::ObsModPower) == SPELL_AURA_OBS_MOD_POWER);
+static_assert(static_cast<uint32>(MemberRowRules::PeriodicAura::PeriodicTriggerSpell) ==
+              SPELL_AURA_PERIODIC_TRIGGER_SPELL);
+static_assert(static_cast<uint32>(MemberRowRules::PeriodicAura::PeriodicEnergize) == SPELL_AURA_PERIODIC_ENERGIZE);
+static_assert(static_cast<uint32>(MemberRowRules::PeriodicAura::PeriodicLeech) == SPELL_AURA_PERIODIC_LEECH);
+static_assert(static_cast<uint32>(MemberRowRules::PeriodicAura::PowerBurn) == SPELL_AURA_POWER_BURN);
+static_assert(static_cast<uint32>(MemberRowRules::PeriodicAura::PeriodicManaLeech) == SPELL_AURA_PERIODIC_MANA_LEECH);
+static_assert(static_cast<uint32>(MemberRowRules::PeriodicAura::PeriodicDummy) == SPELL_AURA_PERIODIC_DUMMY);
+static_assert(static_cast<uint32>(MemberRowRules::PeriodicAura::PeriodicTriggerSpellWithValue) ==
+              SPELL_AURA_PERIODIC_TRIGGER_SPELL_WITH_VALUE);
+
+// KC.22: a spell's facts for the stack answer and the single-target clause, read when the bot's rank changes (the
+// spell_group bounds are a map lookup; no set is built)
+MemberRowRules::StackFacts StackFactsOf(uint32 id)
+{
+    MemberRowRules::StackFacts facts;
+    SpellInfo const* const info = id ? sSpellMgr->GetSpellInfo(id) : nullptr;
+    if (!info)
+        return facts;
+    facts.channeled = info->IsChanneled();
+    facts.dotStacking = info->HasAttribute(SPELL_ATTR3_DOT_STACKING_RULE);
+    facts.paladinAura = info->GetSpellSpecific() == SPELL_SPECIFIC_AURA;
+    facts.perTarget = ScopeOf(info) == ExclusiveRowRules::Scope::PerTarget;
+    facts.singleTarget = info->IsSingleTarget();
+    for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+        facts.effects[i] = {static_cast<uint32>(info->Effects[i].ApplyAuraName), info->Effects[i].IsTargetingArea()};
+    SpellSpellGroupMapBounds const groups = sSpellMgr->GetSpellSpellGroupMapBounds(info->GetFirstRankSpell()->Id);
+    for (auto group = groups.first; group != groups.second && !facts.exclusiveGroup; ++group)
+    {
+        SpellGroupStackRule const rule = sSpellMgr->GetSpellGroupStackRule(group->second);
+        facts.exclusiveGroup =
+            rule == SPELL_GROUP_STACK_RULE_EXCLUSIVE || rule == SPELL_GROUP_STACK_RULE_EXCLUSIVE_HIGHEST;
+    }
+    return facts;
+}
+
 // The effect a row's rule counts: its `.Effect`, else the spell its action casts
 std::string RowEffectOf(AiObjectContext* context, spec::Row const& row)
 {
@@ -301,7 +341,8 @@ std::string RowEffectOf(AiObjectContext* context, spec::Row const& row)
 // with at most the lead of the row's spell left (spec::RenewalDue). Party reads the member the old trigger picked, Pet
 // the bot's pet (KC.19), Attacker the unit its action's own target value names, set at Resolve (KC.20, ActOn); the
 // target's life time stays the action's (CF.18). KC.21 (b): a missing effect the unit's other effects exclude is not
-// due
+// due. KC.22: Tank reads the `main tank` value and counts the bot's own effect where the spell stacks from two casters;
+// a Party row of a single-target effect is due only while the bot's own is on no unit
 class RenewalTrigger : public Trigger
 {
 public:
@@ -317,8 +358,13 @@ public:
         spellId = context->GetValue<uint32>("spell id", cast.empty() ? effect : cast);
         if (subject == spec::Subject::Party)
             unit = context->GetValue<Unit*>("party member without aura", ai::buff::MakeAuraQualifierForBuff(effect));
+        else if (subject == spec::Subject::Tank)
+            unit = context->GetValue<Unit*>("main tank");
         else if (subject != spec::Subject::Self && subject != spec::Subject::Pet && subject != spec::Subject::Attacker)
             unit = context->GetValue<Unit*>("current target");
+        // KC.22: a Tank row's count and a Party row's single-target clause read the effect's spell once per rank
+        if (subject == spec::Subject::Tank || subject == spec::Subject::Party)
+            stackSpell = context->GetValue<uint32>("spell id", effect);
     }
 
     // An Attacker row's unit (KC.20): the row action's own target value; without one the row is never due
@@ -326,7 +372,8 @@ public:
 
     bool IsBuffTrigger() override
     {
-        return subject == spec::Subject::Self || subject == spec::Subject::Party || subject == spec::Subject::Pet;
+        return subject == spec::Subject::Self || subject == spec::Subject::Party || subject == spec::Subject::Pet ||
+               subject == spec::Subject::Tank;
     }
     bool IsDebuffTrigger() override { return !IsBuffTrigger(); }
 
@@ -342,9 +389,12 @@ public:
         effectId = effectSpellId;
     }
 
-    // The unit the rule reads, alive and in the world; nullptr none
+    // The unit the rule reads, alive and in the world; nullptr none. Reads the stack facts first (KC.22), so a family
+    // member asked before its own check counts its effect right
     Unit* On() const
     {
+        if (stackSpell)
+            ReadStack();
         Unit* const on = subject == spec::Subject::Pet    ? bot->GetPet()
                          : unit                           ? unit->Get()
                          : subject == spec::Subject::Self ? bot
@@ -408,6 +458,8 @@ public:
         Unit* const on = On();
         if (!on)
             return false;
+        if (!MemberRowRules::SingleCastFree(subject, singleTarget, singleTarget && OwnSingleCastOut()))
+            return false;
         if (subject == spec::Subject::Party && ai::buff::ShouldDeferPartyBuffEvaluationForRecentLogin(bot, on, effect))
             return false;
 
@@ -430,6 +482,29 @@ public:
     }
 
 private:
+    // KC.22: whose effect a Tank row counts and whether the effect is single-target, read when the bot's rank of the
+    // effect changes (one value read per check)
+    void ReadStack() const
+    {
+        uint32 const id = stackSpell->Get();
+        if (id == stackId)
+            return;
+        stackId = id;
+        MemberRowRules::StackFacts const facts = StackFactsOf(id);
+        mine = MemberRowRules::CountsOwn(subject, facts);
+        singleTarget = facts.singleTarget;
+        stackFirst = id ? sSpellMgr->GetFirstSpellInChain(id) : 0;
+    }
+
+    // The bot's own effect of the row's chain is on some unit: the bot's single-cast auras (a handful)
+    bool OwnSingleCastOut() const
+    {
+        for (Aura const* const aura : bot->GetSingleCastAuras())
+            if (aura->GetSpellInfo()->GetFirstRankSpell()->Id == stackFirst)
+                return true;
+        return false;
+    }
+
     // The row's amounts: the bot's rank of the effect's chain where it knows one, else the first rank
     ExclusiveRowRules::Amounts RowAmounts(Unit* on) const
     {
@@ -450,9 +525,14 @@ private:
     std::string effect;
     spec::Subject subject;
     uint32 stackTarget;
-    bool mine;
+    mutable bool mine;
     Value<uint32>* spellId = nullptr;
     Value<Unit*>* unit = nullptr;
+    // KC.22: the effect's spell id value (Tank and Party rows), the rank last read, its first rank, single-target
+    Value<uint32>* stackSpell = nullptr;
+    mutable uint32 stackId = 0;
+    mutable uint32 stackFirst = 0;
+    mutable bool singleTarget = false;
     ExclusiveRowRules::SpellFacts facts;
     std::vector<ExclusiveRowRules::Sibling> siblings;
     std::vector<uint32> chains;
@@ -987,7 +1067,12 @@ Rule Make(PlayerbotAI* botAI, spec::Row const& row, std::string const& spell, st
             else if (row.scope == spec::HealScope::Pet)
                 rule.owned.reset(new PetHealTrigger(botAI, row.health));  // KC.19
             else
-                rule.registered = std::string("party member ") + HealthWord(row.health);
+            {
+                // KC.24: the save scope is due by the protect pick, the unit its action casts on
+                std::string const tier = std::string("party member ") + HealthWord(row.health);
+                rule.registered =
+                    row.scope == spec::HealScope::Protect ? std::string(MemberRowRules::ProtectRule(tier)) : tier;
+            }
             break;
         case spec::Kind::Form:
             owned(new BuffTrigger(botAI, spell));

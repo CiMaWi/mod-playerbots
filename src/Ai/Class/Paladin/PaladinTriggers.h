@@ -117,20 +117,6 @@ public:
     bool IsActive() override;
 };
 
-class BeaconOfLightOnMainTankTrigger : public BuffOnMainTankTrigger
-{
-public:
-    BeaconOfLightOnMainTankTrigger(PlayerbotAI* botAI)
-        : BuffOnMainTankTrigger(botAI, "beacon of light", true) {}
-};
-
-class SacredShieldOnMainTankTrigger : public BuffOnMainTankTrigger
-{
-public:
-    SacredShieldOnMainTankTrigger(PlayerbotAI* botAI)
-        : BuffOnMainTankTrigger(botAI, "sacred shield", false) {}
-};
-
 class HandOfFreedomOnPartyTrigger : public Trigger
 {
 public:
