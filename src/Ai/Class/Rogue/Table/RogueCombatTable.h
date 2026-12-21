@@ -29,7 +29,8 @@ inline constexpr auto CombatRows = spec::Rows(
     // Rotation: the relieve stun first
     // The points held on a target that dies before the next point (KC.201), above Slice and Dice: a dying target
     // takes none
-    ReliefRow, TricksRow, spec::Spender("eviscerate").When(spec::Trigger("target dies before next point")),
+    ReliefRow, TricksRow, TricksDpsRow,
+    spec::Spender("eviscerate").When(spec::Trigger("target dies before next point")),
     spec::Renewal("slice and dice", Subject::Self), FlurryAoeRow, race::RaceCooldownRows, FlurryBoostRow,
     spec::Spender("riposte").When(spec::Trigger("riposte")),
     // Expose Armor grouped at five points (KC.204): the action's 25 s life gate keeps it to a durable target, the

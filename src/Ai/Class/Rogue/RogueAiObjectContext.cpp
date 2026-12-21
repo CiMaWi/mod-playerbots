@@ -5,6 +5,7 @@
  */
 
 #include "RogueAiObjectContext.h"
+
 #include "AiObjectContext.h"
 #include "GenericRogueNonCombatStrategy.h"
 #include "NamedObjectContext.h"
@@ -79,10 +80,7 @@ private:
         return new TargetDiesBeforeNextPointTrigger(botAI);
     }
     static Trigger* rupture_for_hunger(PlayerbotAI* botAI) { return new RuptureForHungerTrigger(botAI); }
-    static Trigger* kick_on_enemy_healer(PlayerbotAI* botAI)
-    {
-        return new KickInterruptEnemyHealerSpellTrigger(botAI);
-    }
+    static Trigger* kick_on_enemy_healer(PlayerbotAI* botAI) { return new KickInterruptEnemyHealerSpellTrigger(botAI); }
     static Trigger* unstealth(PlayerbotAI* botAI) { return new UnstealthTrigger(botAI); }
 };
 
@@ -119,8 +117,9 @@ public:
         creators["blind"] = &RogueAiObjectContextInternal::blind;
         creators["unstealth"] = &RogueAiObjectContextInternal::unstealth;
         creators["envenom"] = &RogueAiObjectContextInternal::envenom;
-        creators["tricks of the trade on main tank"] =
-            &RogueAiObjectContextInternal::tricks_of_the_trade_on_main_tank;
+        creators["tricks of the trade on dps"] = &RogueAiObjectContextInternal::tricks_of_the_trade_on_dps;
+        creators["dismantle"] = &RogueAiObjectContextInternal::dismantle;
+        creators["tricks of the trade on main tank"] = &RogueAiObjectContextInternal::tricks_of_the_trade_on_main_tank;
         creators["fan of knives"] = &RogueAiObjectContextInternal::fan_of_knives;
         creators["killing spree"] = &RogueAiObjectContextInternal::killing_spree;
         creators["cold blood"] = &RogueAiObjectContextInternal::cold_blood;
@@ -134,41 +133,26 @@ public:
     }
 
 private:
-    static Action* adrenaline_rush(PlayerbotAI* botAI)
-    {
-        return new CastAdrenalineRushAction(botAI);
-    }
+    static Action* adrenaline_rush(PlayerbotAI* botAI) { return new CastAdrenalineRushAction(botAI); }
     static Action* blade_flurry(PlayerbotAI* botAI) { return new CastBladeFlurryAction(botAI); }
     static Action* riposte(PlayerbotAI* botAI) { return new CastRiposteAction(botAI); }
     static Action* mutilate(PlayerbotAI* botAI) { return new CastMutilateAction(botAI); }
-    static Action* sinister_strike(PlayerbotAI* botAI)
-    {
-        return new CastSinisterStrikeAction(botAI);
-    }
+    static Action* sinister_strike(PlayerbotAI* botAI) { return new CastSinisterStrikeAction(botAI); }
     static Action* gouge(PlayerbotAI* botAI) { return new CastGougeAction(botAI); }
     static Action* kidney_shot(PlayerbotAI* botAI) { return new CastKidneyShotAction(botAI); }
     static Action* kidney_shot_on_snare_target(PlayerbotAI* botAI) { return new CastKidneyShotReliefAction(botAI); }
     static Action* rupture(PlayerbotAI* botAI) { return new CastRuptureAction(botAI); }
     static Action* slice_and_dice(PlayerbotAI* botAI) { return new CastSliceAndDiceAction(botAI); }
-    static Action* hunger_for_blood(PlayerbotAI* botAI)
-    {
-        return new CastHungerForBloodAction(botAI);
-    }
+    static Action* hunger_for_blood(PlayerbotAI* botAI) { return new CastHungerForBloodAction(botAI); }
     static Action* eviscerate(PlayerbotAI* botAI) { return new CastEviscerateAction(botAI); }
     static Action* vanish(PlayerbotAI* botAI) { return new CastVanishAction(botAI); }
     static Action* evasion(PlayerbotAI* botAI) { return new CastEvasionAction(botAI); }
-    static Action* cloak_of_shadows(PlayerbotAI* botAI)
-    {
-        return new CastCloakOfShadowsAction(botAI);
-    }
+    static Action* cloak_of_shadows(PlayerbotAI* botAI) { return new CastCloakOfShadowsAction(botAI); }
     static Action* kick(PlayerbotAI* botAI) { return new CastKickAction(botAI); }
     static Action* feint(PlayerbotAI* botAI) { return new CastFeintAction(botAI); }
     static Action* backstab(PlayerbotAI* botAI) { return new CastBackstabAction(botAI); }
     static Action* expose_armor(PlayerbotAI* botAI) { return new CastExposeArmorAction(botAI); }
-    static Action* kick_on_enemy_healer(PlayerbotAI* botAI)
-    {
-        return new CastKickOnEnemyHealerAction(botAI);
-    }
+    static Action* kick_on_enemy_healer(PlayerbotAI* botAI) { return new CastKickOnEnemyHealerAction(botAI); }
     static Action* ambush(PlayerbotAI* botAI) { return new CastAmbushAction(botAI); }
     static Action* stealth(PlayerbotAI* botAI) { return new CastStealthAction(botAI); }
     static Action* sprint(PlayerbotAI* botAI) { return new CastSprintAction(botAI); }
@@ -181,6 +165,8 @@ private:
     {
         return new CastTricksOfTheTradeOnMainTankAction(botAI);
     }
+    static Action* tricks_of_the_trade_on_dps(PlayerbotAI* botAI) { return new CastTricksOfTheTradeOnDpsAction(botAI); }
+    static Action* dismantle(PlayerbotAI* botAI) { return new CastDismantleAction(botAI); }
     static Action* fan_of_knives(PlayerbotAI* botAI) { return new FanOfKnivesAction(botAI); }
     static Action* killing_spree(PlayerbotAI* botAI) { return new CastKillingSpreeAction(botAI); }
     static Action* cold_blood(PlayerbotAI* botAI) { return new CastColdBloodAction(botAI); }
@@ -197,10 +183,15 @@ private:
 class RogueValueContextInternal : public NamedObjectContext<UntypedValue>
 {
 public:
-    RogueValueContextInternal() { creators["sap target"] = &RogueValueContextInternal::sap_target; }
+    RogueValueContextInternal()
+    {
+        creators["sap target"] = &RogueValueContextInternal::sap_target;
+        creators["tricks dps target"] = &RogueValueContextInternal::tricks_dps_target;
+    }
 
 private:
     static UntypedValue* sap_target(PlayerbotAI* botAI) { return new SapTargetValue(botAI); }
+    static UntypedValue* tricks_dps_target(PlayerbotAI* botAI) { return new TricksDpsTargetValue(botAI); }
 };
 
 SharedNamedObjectContextList<Strategy> RogueAiObjectContext::sharedStrategyContexts;
@@ -209,8 +200,7 @@ SharedNamedObjectContextList<Trigger> RogueAiObjectContext::sharedTriggerContext
 SharedNamedObjectContextList<UntypedValue> RogueAiObjectContext::sharedValueContexts;
 
 RogueAiObjectContext::RogueAiObjectContext(PlayerbotAI* botAI)
-    : AiObjectContext(botAI, sharedStrategyContexts, sharedActionContexts,
-                      sharedTriggerContexts, sharedValueContexts)
+    : AiObjectContext(botAI, sharedStrategyContexts, sharedActionContexts, sharedTriggerContexts, sharedValueContexts)
 {
 }
 
@@ -222,30 +212,26 @@ void RogueAiObjectContext::BuildSharedContexts()
     BuildSharedValueContexts(sharedValueContexts);
 }
 
-void RogueAiObjectContext::BuildSharedStrategyContexts(
-    SharedNamedObjectContextList<Strategy>& strategyContexts)
+void RogueAiObjectContext::BuildSharedStrategyContexts(SharedNamedObjectContextList<Strategy>& strategyContexts)
 {
     AiObjectContext::BuildSharedStrategyContexts(strategyContexts);
     strategyContexts.Add(new RogueStrategyFactoryInternal());
     strategyContexts.Add(new RogueCombatStrategyFactoryInternal());
 }
 
-void RogueAiObjectContext::BuildSharedActionContexts(
-    SharedNamedObjectContextList<Action>& actionContexts)
+void RogueAiObjectContext::BuildSharedActionContexts(SharedNamedObjectContextList<Action>& actionContexts)
 {
     AiObjectContext::BuildSharedActionContexts(actionContexts);
     actionContexts.Add(new RogueAiObjectContextInternal());
 }
 
-void RogueAiObjectContext::BuildSharedTriggerContexts(
-    SharedNamedObjectContextList<Trigger>& triggerContexts)
+void RogueAiObjectContext::BuildSharedTriggerContexts(SharedNamedObjectContextList<Trigger>& triggerContexts)
 {
     AiObjectContext::BuildSharedTriggerContexts(triggerContexts);
     triggerContexts.Add(new RogueTriggerFactoryInternal());
 }
 
-void RogueAiObjectContext::BuildSharedValueContexts(
-    SharedNamedObjectContextList<UntypedValue>& valueContexts)
+void RogueAiObjectContext::BuildSharedValueContexts(SharedNamedObjectContextList<UntypedValue>& valueContexts)
 {
     AiObjectContext::BuildSharedValueContexts(valueContexts);
     valueContexts.Add(new RogueValueContextInternal());

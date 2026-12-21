@@ -27,7 +27,7 @@ inline constexpr auto AssassinationRows = spec::Rows(
     // Flight (awareness AS12b): the move tools, the racials, the hold rows (Blind, Gouge: KC.203), the hinders
     FleeMoveRows, race::RaceRows, HoldRows, FleeHinderRows,
     // Rotation: the relieve stun first
-    ReliefRow, TricksRow, race::RaceCooldownRows,
+    ReliefRow, TricksRow, TricksDpsRow, race::RaceCooldownRows,
     // The points held on a target that dies before the next point (KC.201), above Slice and Dice: a dying target
     // takes none
     spec::Spender("envenom").When(spec::Trigger("target dies before next point")),

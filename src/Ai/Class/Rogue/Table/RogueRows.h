@@ -23,7 +23,7 @@ using spec::Subject;
 // (3 min), each due only with an able tank
 inline constexpr auto SurviveRows =
     spec::Rows(spec::Defensive("evasion", HealthTier::Low), spec::Defensive("cloak of shadows", HealthTier::Critical),
-               spec::Shed("feint"), spec::Shed("vanish"));
+               spec::Defensive("dismantle", HealthTier::Medium), spec::Shed("feint"), spec::Shed("vanish"));
 
 // The rotation band's head (KC.202): Kidney Shot, the stun that saves health, on the base's relieve pick; kept for a
 // caster's cast while it is also the Interrupt row's spell (CF.318)
@@ -56,6 +56,11 @@ inline constexpr auto PositionalOpenerRows =
 
 // Tricks of the Trade on the main tank: a Redirect row (CF.255)
 inline constexpr auto TricksRow = spec::Rows(spec::Redirect("tricks of the trade on main tank"));
+
+// KC16e-4: Tricks of the Trade on a damage dealer of the group in reach, below the tank's Redirect row (the tank's
+// threat first); the cooldown rows' cast gate is the spell's 30 s
+inline constexpr auto TricksDpsRow =
+    spec::Rows(spec::Cooldown("tricks of the trade on dps", spec::CooldownUse::Damage).When(spec::Grouped()));
 
 // Option "aoe": Blade Flurry on two enemies around the bot
 inline constexpr auto FlurryAoeRow = spec::Rows(spec::Aoe("blade flurry", spec::Centre::Self, 2).Option("aoe"));

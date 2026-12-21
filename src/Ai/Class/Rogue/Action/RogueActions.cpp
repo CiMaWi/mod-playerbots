@@ -5,6 +5,7 @@
  */
 
 #include "RogueActions.h"
+
 #include "Event.h"
 #include "ObjectGuid.h"
 #include "Player.h"
@@ -16,7 +17,7 @@ namespace
 constexpr uint32 BG_WS_SPELL_WARSONG_FLAG = 23333;
 constexpr uint32 BG_WS_SPELL_SILVERWING_FLAG = 23335;
 constexpr uint32 BG_EY_NETHERSTORM_FLAG_SPELL = 34976;
-}
+}  // namespace
 
 bool CastStealthAction::isUseful()
 {
@@ -79,6 +80,40 @@ bool CastTricksOfTheTradeOnMainTankAction::isUseful()
 {
     return CastSpellAction::isUseful() && AI_VALUE2(float, "distance", GetTargetName()) < 20.0f;
 }
+
+bool CastDismantleAction::isUseful()
+{
+    Unit* const target = GetTarget();
+    if (!target || target->HasUnitFlag(UNIT_FLAG_DISARMED))
+        return false;
+    bool const armed = target->IsPlayer() ? target->ToPlayer()->GetWeaponForAttack(BASE_ATTACK, true) != nullptr
+                                          : target->GetUInt32Value(UNIT_VIRTUAL_ITEM_SLOT_ID + BASE_ATTACK) != 0;
+    return armed && CastSpellAction::isUseful();
+}
+
+Unit* TricksDpsTargetValue::Calculate()
+{
+    Group* const group = bot->GetGroup();
+    if (!group)
+        return nullptr;
+    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+    {
+        Player* const member = ref->GetSource();
+        if (!member || member == bot || !member->IsAlive() || !member->IsInWorld() ||
+            member->GetMapId() != bot->GetMapId() || !PlayerbotAI::IsDps(member) || bot->GetDistance(member) >= 20.0f ||
+            !bot->IsWithinLOSInMap(member))
+            continue;
+        return member;
+    }
+    return nullptr;
+}
+
+Value<Unit*>* CastTricksOfTheTradeOnDpsAction::GetTargetValue()
+{
+    return context->GetValue<Unit*>("tricks dps target");
+}
+
+bool CastTricksOfTheTradeOnDpsAction::isUseful() { return GetTarget() && CastBuffSpellAction::isUseful(); }
 
 bool CastPremeditationAction::isUseful() { return bot->GetComboPoints() == 0 && CastSpellAction::isUseful(); }
 

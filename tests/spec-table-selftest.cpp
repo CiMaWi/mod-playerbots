@@ -1734,6 +1734,51 @@ void TestRogueSubtlety()
           "mutant: Sprint above Shadowstep is caught");
 }
 
+// KC16e-4: the utility rows. Tricks of the Trade on a damage dealer stands in every rogue table below the tank's
+// Redirect row, a grouped Damage cooldown; Dismantle is a Medium Defensive row. Mutants (the dps row above the tank's,
+// no grouped term) are caught
+void TestRogueUtility()
+{
+    auto const index = [](spec::TableView const& view, std::string_view action, spec::Kind kind)
+    {
+        for (size_t i = 0; i < view.count; ++i)
+            if (view.rows[i].action == action && view.rows[i].kind == kind)
+                return static_cast<int>(i);
+        return -1;
+    };
+    auto const tricksOk = [&](spec::TableView const& view)
+    {
+        int const tank = index(view, "tricks of the trade on main tank", spec::Kind::Redirect);
+        int const dps = index(view, "tricks of the trade on dps", spec::Kind::Cooldown);
+        if (tank < 0 || dps <= tank)
+            return false;
+        spec::Row const& row = view.rows[dps];
+        return row.use == spec::CooldownUse::Damage && row.whenCount == 1 && row.when[0].atom == spec::Atom::Grouped;
+    };
+    auto const dismantleOk = [&](spec::TableView const& view)
+    {
+        int const at = index(view, "dismantle", spec::Kind::Defensive);
+        return at >= 0 && view.rows[at].health == spec::HealthTier::Medium;
+    };
+    spec::TableView const views[] = {rogue::AssassinationTable.View(), rogue::CombatTable.View(),
+                                     rogue::SubtletyTable.View()};
+    for (spec::TableView const& view : views)
+    {
+        Check(tricksOk(view), std::string(view.name) + ": Tricks on a damage dealer below the tank's, grouped");
+        Check(dismantleOk(view), std::string(view.name) + ": Dismantle is a Medium Defensive row");
+    }
+    static constexpr auto dpsFirst =
+        spec::Rows(spec::Cooldown("tricks of the trade on dps", spec::CooldownUse::Damage).When(spec::Grouped()),
+                   spec::Redirect("tricks of the trade on main tank"));
+    Check(!tricksOk(spec::TableView{"mutant", spec::Role::Melee, 0, dpsFirst.rows.data(), dpsFirst.rows.size()}),
+          "mutant: the dps Tricks above the tank's is caught");
+    static constexpr auto ungrouped =
+        spec::Rows(spec::Redirect("tricks of the trade on main tank"),
+                   spec::Cooldown("tricks of the trade on dps", spec::CooldownUse::Damage));
+    Check(!tricksOk(spec::TableView{"mutant", spec::Role::Melee, 0, ungrouped.rows.data(), ungrouped.rows.size()}),
+          "mutant: the dps Tricks without the grouped term is caught");
+}
+
 // KC16e-3 (KC.209): the Sap opener heads every rogue table's openers (the stealth set's interrupting Cheap Shot, a
 // reaction to a cast, stays above it); its pick is a creature the bot may attack out of combat, of a sappable type, not
 // held, not the target, within the assistance radius of the target; the row is due only while the target does not fight
@@ -1837,6 +1882,7 @@ int main()
     TestRelieveUse();
     TestRogueSubtlety();
     TestRogueSap();
+    TestRogueUtility();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

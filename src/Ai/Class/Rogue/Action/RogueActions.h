@@ -79,10 +79,14 @@ public:
     CastColdBloodAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "cold blood") {}
 };
 
+// KC16e-4: Dismantle, a Defensive row's cast, useful only on a current target that wields a weapon and is not yet
+// disarmed (the core's own check of a disarm, SpellInfo.cpp: a mechanic disarm needs a weapon to take)
 class CastDismantleAction : public CastSpellAction
 {
 public:
     CastDismantleAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "dismantle") {}
+
+    bool isUseful() override;
 };
 
 class CastDistractAction : public CastSpellAction
@@ -140,9 +144,38 @@ public:
 class CastTricksOfTheTradeOnMainTankAction : public BuffOnMainTankAction
 {
 public:
-    CastTricksOfTheTradeOnMainTankAction(PlayerbotAI* botAI) : BuffOnMainTankAction(botAI, "tricks of the trade", true) {}
+    CastTricksOfTheTradeOnMainTankAction(PlayerbotAI* botAI) : BuffOnMainTankAction(botAI, "tricks of the trade", true)
+    {
+    }
 
     bool isUseful() override;
+};
+
+// KC16e-4: the group's damage dealer in reach (20 yd) other than the bot, the first by the group's order
+class TricksDpsTargetValue : public UnitCalculatedValue
+{
+public:
+    TricksDpsTargetValue(PlayerbotAI* botAI) : UnitCalculatedValue(botAI, "tricks dps target") {}
+
+    Unit* Calculate() override;
+};
+
+// Tricks of the Trade on a damage dealer (its row: below the tank's Redirect row); the cast is the same spell
+class CastTricksOfTheTradeOnDpsAction : public CastBuffSpellAction
+{
+public:
+    CastTricksOfTheTradeOnDpsAction(PlayerbotAI* botAI)
+        : CastBuffSpellAction(botAI, "tricks of the trade", true), actionName("tricks of the trade on dps")
+    {
+    }
+
+    Value<Unit*>* GetTargetValue() override;
+    std::string const GetTargetName() override { return "tricks dps target"; }
+    std::string const& getName() override { return actionName; }
+    bool isUseful() override;
+
+private:
+    std::string actionName;
 };
 
 class FanOfKnivesAction : public CastMeleeSpellAction
