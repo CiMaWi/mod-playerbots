@@ -22,6 +22,7 @@
 #define SPEC_TABLE_MUTANTS
 #define RELIEVE_ROW_MUTANTS
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -1736,6 +1737,84 @@ void TestHeldAndUnattacked()
           "frost: Blink reads TargetUnheld, Cone of Cold stays an area row");
 }
 
+// KC12c-3 (KC.48): the Arcane Blast phase in the real Arcane table. A model walks its Arcane Missiles and Arcane Blast
+// rows in order as SpecRowTrigger reads them: a Proc row only on its proc, the NotKnows requirement, Has with a stack
+// count (that many stacks or more, PlayerbotAI::GetAura's checkStack) and PowerBelow on the mana percent; a term the
+// model does not know fails the row, so a new term shows here. Above the 40 % line Blast at any stack count, below it
+// four stacks go to Missiles and fewer to Blast
+struct BlastState
+{
+    uint32_t mana = 100;
+    uint32_t stacks = 0;
+    bool barrage = false;
+    bool blastKnown = true;
+};
+
+std::string_view FirstBlastPhaseSpell(spec::TableView const& table, BlastState const& state)
+{
+    for (size_t i = 0; i < table.count; ++i)
+    {
+        spec::Row const& row = table.rows[i];
+        bool const spell = row.action == "arcane missiles" || row.action == "arcane blast";
+        if (!spell || (row.kind != spec::Kind::Spender && row.kind != spec::Kind::Proc))
+            continue;
+        bool holds = (row.action != "arcane blast" || state.blastKnown) &&
+                     (row.kind != spec::Kind::Proc || (row.effect == "missile barrage" && state.barrage));
+        for (uint8_t n = 0; n < row.needCount; ++n)
+            holds = holds && row.needs[n].need == spec::Need::NotKnows && row.needs[n].spell == "arcane blast" &&
+                    !state.blastKnown;
+        for (uint8_t t = 0; t < row.whenCount; ++t)
+        {
+            spec::Term const& term = row.when[t];
+            if (term.atom == spec::Atom::Has && term.name == "arcane blast")
+                holds = holds && state.stacks >= std::max<uint32_t>(term.number, 1);
+            else if (term.atom == spec::Atom::PowerBelow)
+                holds = holds && state.mana < term.number;
+            else
+                holds = false;
+        }
+        if (holds)
+            return row.action;
+    }
+    return {};
+}
+
+void TestArcaneBlastPhase()
+{
+    spec::TableView const arcane = mage::ArcaneTable.View();
+    auto const first = [&](uint32_t mana, uint32_t stacks, bool barrage = false, bool known = true)
+    { return std::string(FirstBlastPhaseSpell(arcane, BlastState{mana, stacks, barrage, known})); };
+    Check(first(100, 0) == "arcane blast" && first(100, 4) == "arcane blast" && first(50, 4) == "arcane blast",
+          "arcane: above the 40 % line Blast at any stack count");
+    Check(first(40, 4) == "arcane blast", "arcane: at 40 % mana four stacks still take Blast (the line is below 40)");
+    Check(first(39, 4) == "arcane missiles" && first(10, 4) == "arcane missiles",
+          "arcane: below the 40 % line four stacks are released by Missiles");
+    Check(first(30, 0) == "arcane blast" && first(30, 3) == "arcane blast",
+          "arcane: below the line fewer than four stacks take Blast");
+    Check(first(100, 4, true) == "arcane missiles" && first(100, 3, true) == "arcane blast",
+          "arcane: Missile Barrage releases four stacks above the line and waits for them below four");
+    Check(first(30, 0, true, false) == "arcane missiles" && first(30, 0, false, false).empty(),
+          "arcane: without Blast learned only the proc casts Missiles (KC.47)");
+
+    // The release row stands between the proc rows and Blast's
+    int barrage = -1;
+    int release = -1;
+    int blast = -1;
+    for (size_t i = 0; i < arcane.count; ++i)
+    {
+        spec::Row const& row = arcane.rows[i];
+        if (row.action == "arcane missiles" && row.kind == spec::Kind::Proc)
+            barrage = static_cast<int>(i);
+        else if (row.action == "arcane missiles" && row.kind == spec::Kind::Spender && release < 0)
+            release = static_cast<int>(i);
+        else if (row.action == "arcane blast" && row.kind == spec::Kind::Spender && blast < 0)
+            blast = static_cast<int>(i);
+    }
+    bool const order = barrage >= 0 && barrage < release && release < blast;
+    Check(order && spec::CheckRow(arcane.rows[release]) == spec::Fault::None,
+          "arcane: the proc rows, then the Missiles release, then Blast");
+}
+
 int main()
 {
     TestInvariant();
@@ -1767,6 +1846,7 @@ int main()
     TestThreatHold();
     TestRelieveUse();
     TestHeldAndUnattacked();
+    TestArcaneBlastPhase();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

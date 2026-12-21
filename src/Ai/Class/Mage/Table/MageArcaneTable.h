@@ -31,6 +31,9 @@ inline constexpr auto ArcaneRows = spec::Rows(
     // Missile Barrage on four Arcane Blast stacks, and on any proc where Arcane Blast is not learned yet (KC.47)
     spec::Proc("arcane missiles", "missile barrage", spec::Subject::Target).When(spec::Has("arcane blast", 4)),
     spec::Proc("arcane missiles", "missile barrage", spec::Subject::Target).Requires(spec::NotKnows("arcane blast")),
+    // The Arcane Blast phase (KC.48): above 40 % mana Blast at any stack count; below it four stacks are released by
+    // Arcane Missiles before the next Blast
+    spec::Spender("arcane missiles").When(spec::Has("arcane blast", 4), spec::PowerBelow(40)),
     // Arcane Blast, Arcane Barrage where it cannot be cast, then Fire Blast and Frostbolt as the levelling filler
     spec::Spender("arcane blast"), spec::Spender("arcane barrage"), spec::Spender("fire blast"),
     spec::Spender("frostbolt"),
