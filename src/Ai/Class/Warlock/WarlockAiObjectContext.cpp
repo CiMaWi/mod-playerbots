@@ -112,8 +112,6 @@ class WarlockCurseStrategyFactoryInternal : public NamedObjectContext<Strategy>
 public:
     WarlockCurseStrategyFactoryInternal() : NamedObjectContext<Strategy>(false, true)
     {
-        creators["curse of agony"] = &WarlockCurseStrategyFactoryInternal::curse_of_agony;
-        creators["curse of elements"] = &WarlockCurseStrategyFactoryInternal::curse_of_elements;
         creators["curse of doom"] = &WarlockCurseStrategyFactoryInternal::curse_of_doom;
         creators["curse of exhaustion"] = &WarlockCurseStrategyFactoryInternal::curse_of_exhaustion;
         creators["curse of tongues"] = &WarlockCurseStrategyFactoryInternal::curse_of_tongues;
@@ -121,8 +119,6 @@ public:
     }
 
 private:
-    static Strategy* curse_of_agony(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "curse of agony"); }
-    static Strategy* curse_of_elements(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "curse of elements"); }
     static Strategy* curse_of_doom(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "curse of doom"); }
     static Strategy* curse_of_exhaustion(PlayerbotAI* botAI)
     {

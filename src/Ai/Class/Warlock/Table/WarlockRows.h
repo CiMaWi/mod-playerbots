@@ -11,8 +11,8 @@
 #include "SpecTable.h"
 
 // Warlock row groups (combat-foundation INTERFACE §9): the old generic list, which every spec played, with the options
-// (aoe, cc, tank, the six curses), cut where the spec tables' rows fall between its old numbers. The damage over time
-// and curse rows read their old triggers (the actions skip the debuff action's life test, INTERFACE 15.31)
+// (aoe, cc, tank, the four hand-set curses), cut where the spec tables' rows fall between its old numbers. The damage
+// over time and curse rows read their old triggers (the actions skip the debuff action's life test, INTERFACE 15.31)
 
 namespace warlock
 {
@@ -66,15 +66,6 @@ inline constexpr auto CcRows = spec::Rows(spec::Control("banish on cc"), spec::C
 inline constexpr auto GlyphTapRow =
     spec::Rows(spec::Renewal("life tap", Subject::Self).When(spec::Has("glyph of life tap")));
 
-// The curses other than Agony, each under its own strategy (one curse at a time), one family with Agony (KC.21):
-// Elements and Weakness count anyone's and yield to a debuff that covers them (spell_group)
-inline constexpr auto CurseRows =
-    spec::Rows(spec::Renewal("curse of doom", Subject::TargetMine).Option("curse of doom"),
-               spec::Renewal("curse of the elements", Subject::Target).Option("curse of elements"),
-               spec::Renewal("curse of exhaustion", Subject::TargetMine).Option("curse of exhaustion"),
-               spec::Renewal("curse of tongues", Subject::TargetMine).Option("curse of tongues"),
-               spec::Renewal("curse of weakness", Subject::Target).Option("curse of weakness"));
-
 // Shadow Ward on a shadow spell cast at the bot (KC.25, KC.32), for every warlock
 inline constexpr auto WardRow = spec::Rows(spec::Renewal("shadow ward", Subject::Self).When(spec::CastAtMe()));
 
@@ -92,11 +83,21 @@ inline constexpr auto AoeRows =
                spec::Aoe("seed of corruption", spec::Centre::Target, 3).Option("aoe"),
                spec::Aoe("rain of fire", spec::Centre::Ground, 3).Option("aoe"));
 
-// Option "curse of agony": the curse on an attacker without it, then on the target, among the specs' renewals
+// One curse by context, every spec the same, after the target's own damage over time (KC.36): a curse set by hand
+// (each under its own strategy, one at a time), else in a group the Curse of the Elements, else the Curse of Agony.
+// One family (KC.21): only the first row that holds can be due; Elements and Weakness count anyone's, so with another
+// warlock's or a covering debuff (spell_group) on the target the turn passes to the next curse
+inline constexpr auto CurseFamily =
+    spec::Rows(spec::Renewal("curse of doom", Subject::TargetMine).Option("curse of doom"),
+               spec::Renewal("curse of exhaustion", Subject::TargetMine).Option("curse of exhaustion"),
+               spec::Renewal("curse of tongues", Subject::TargetMine).Option("curse of tongues"),
+               spec::Renewal("curse of weakness", Subject::Target).Option("curse of weakness"),
+               spec::Renewal("curse of the elements", Subject::Target).When(spec::Grouped()),
+               spec::Renewal("curse of agony", Subject::TargetMine));
+
+// The Curse of Agony on an attacker without it, after the target's own (KC.37)
 inline constexpr auto AgonyOnAttackerRow =
-    spec::Rows(spec::Renewal("curse of agony on attacker", Subject::Attacker).Option("curse of agony"));
-inline constexpr auto AgonyRow =
-    spec::Rows(spec::Renewal("curse of agony", Subject::TargetMine).Option("curse of agony"));
+    spec::Rows(spec::Renewal("curse of agony on attacker", Subject::Attacker).Effect("curse of agony"));
 
 // Filler: the wand below every spell, then melee
 inline constexpr auto FillerRows =

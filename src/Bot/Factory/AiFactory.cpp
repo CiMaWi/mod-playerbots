@@ -403,11 +403,11 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
 
         case CLASS_WARLOCK:
             if (tab == WARLOCK_TAB_AFFLICTION)
-                engine->addStrategiesNoInit("affli", "curse of agony", nullptr);
+                engine->addStrategiesNoInit("affli", nullptr);
             else if (tab == WARLOCK_TAB_DEMONOLOGY)
-                engine->addStrategiesNoInit("demo", "curse of agony", nullptr);
+                engine->addStrategiesNoInit("demo", nullptr);
             else // if (tab == WARLOCK_TAB_DESTRUCTION)
-                engine->addStrategiesNoInit("destro", "curse of elements", nullptr);
+                engine->addStrategiesNoInit("destro", nullptr);
             engine->addStrategiesNoInit("dps assist", "aoe", nullptr);
             break;
 
