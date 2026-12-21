@@ -1439,6 +1439,32 @@ private:
     std::array<bool, 7> _brokenHere{};
 };
 
+// Groups-2 GR6: the `asked` row's amount carries the open roles above the seconds (mutant: the mask of every slot, the
+// filled ones too)
+void AskedRows()
+{
+    std::vector<Slot> slots(4);
+    slots[0].role = Role::Tank;
+    slots[1].role = Role::Healer;
+    slots[2].role = Role::Damage;
+    slots[3].role = Role::Damage;
+    uint8_t const all = OpenRoleMask(slots);
+    int64_t const amount = AskedAmount(60, all);
+    Check(all == 14 && AskedRoles(amount) == 14 && AskedSeconds(amount) == 60 && amount == 14 * 65536 + 60,
+          "asked row: tank, healer, two damage open: mask 14 and the seconds 60 decode back from one amount");
+    slots[1].member = 77;
+    uint8_t const without = OpenRoleMask(slots);
+    Check(without == 10 && AskedRoles(AskedAmount(30, without)) == 10 && AskedSeconds(AskedAmount(30, without)) == 30,
+          "asked row: a filled slot's role is left out of the mask (mutant: every slot's role)");
+    std::vector<Slot> any(2);
+    Check(OpenRoleMask(any) == RoleBit(Role::Any) && OpenRoleMask(any) == 1 && OpenRoleMask({}) == 0 &&
+              AskedAmount(45, 0) == 45 && AskedRoles(45) == 0,
+          "asked row: an any slot sets the any bit, no slot gives 0, a mask of 0 leaves the seconds alone");
+    Check(AskedSeconds(AskedAmount(70000, 2)) == 65535 && AskedRoles(AskedAmount(70000, 2)) == 2 &&
+              AskedSeconds(AskedAmount(-5, 2)) == 0 && AskedRoles(AskedAmount(-5, 2)) == 2,
+          "asked row: seconds past 65535 clamp to it, below 0 to 0, and never spill into the mask");
+}
+
 void Search()
 {
     questingOffered = 0;
@@ -1478,6 +1504,7 @@ int main()
     RequestMoves();
     Memory();
     Needs();
+    AskedRows();
     Search();
 
     std::cout << "assembly-rules: " << passed << " passed, " << failed << " failed\n";

@@ -2890,6 +2890,47 @@ void EliteReach()
           "those on whole searches, alone and as a group of one (asked " +
               std::to_string(listedAsked) + "; wide:" + text(wideOwn.eliteOffers) +
               " | whole:" + text(wholeOwn.eliteOffers) + " | group:" + text(wideGroup.route.eliteOffers) + ")");
+
+    // Groups-2 GR6 (the WSL3g landing's note): the same for two members that start in different places. At the group's
+    // start every member's search is asked for the listed nodes and the reach's, not only the slowest's (mutant: the
+    // group's search passes the others no nodes: their searches go on as whole ones and the check of what they were
+    // asked fails), and the offers are those on whole searches
+    // (the second adds nothing to hold, as in invariant 5, so the pair lacks slots and offers)
+    std::vector<Bot> twoBots = {MakeBot(world, 64, LEVEL, 1, {Slot(NEAR_Q), Slot(PLAIN_Q)}, RUN_SPEED / 2.0f),
+                                MakeBot(world, 65, LEVEL, 2, {})};
+    twoBots[1].snapshot.healthPct = 1;
+    std::vector<GroupRoute::Member> wideTwo = MembersOf(world, twoBots);
+    std::vector<GroupRoute::Member> wholeTwo = wideTwo;
+    std::array<std::vector<std::vector<std::uint32_t>>, 2> askedOf;  // per member: the nodes each search was asked for
+    for (std::size_t i = 0; i < wideTwo.size(); ++i)
+    {
+        wholeTwo[i].search =
+            [inner = wideTwo[i].search](Place const& from, float boundSeconds, std::span<std::uint32_t const>)
+        { return inner(from, boundSeconds, {}); };
+        wideTwo[i].search = [inner = wideTwo[i].search, &askedOf, i](Place const& from, float boundSeconds,
+                                                                     std::span<std::uint32_t const> wanted)
+        {
+            askedOf[i].emplace_back(wanted.begin(), wanted.end());
+            return inner(from, boundSeconds, wanted);
+        };
+    }
+    GroupRoute::Plan const wideBoth = GroupRoute::Build(world.graph, *world.targets, wideTwo, wide);
+    GroupRoute::Plan const wholeBoth = GroupRoute::Build(world.graph, *world.targets, wholeTwo, wide);
+    auto const firstAsked = [&](std::size_t member)
+    {
+        std::vector<std::uint32_t> const& nodes =
+            askedOf[member].empty() ? std::vector<std::uint32_t>{} : askedOf[member].front();
+        return std::find(nodes.begin(), nodes.end(), indexOf(2)) != nodes.end() &&
+               std::find(nodes.begin(), nodes.end(), indexOf(3)) != nodes.end();
+    };
+    Check(wideBoth.slowest == 0 && firstAsked(0) && firstAsked(1) && quests(wideBoth.route.eliteOffers) == reached &&
+              sameOffers(wideBoth.route.eliteOffers, wholeBoth.route.eliteOffers),
+          "elite reach (GR6): a pair with the far lane: every member's search is asked for the listed nodes and the "
+          "reach's at the group's start, and the offers are those on whole searches (slowest " +
+              std::to_string(wideBoth.slowest) + "; calls " + std::to_string(askedOf[0].size()) + "/" +
+              std::to_string(askedOf[1].size()) + "; first asked " + std::to_string(firstAsked(0)) + "/" +
+              std::to_string(firstAsked(1)) + "; wide:" + text(wideBoth.route.eliteOffers) +
+              " | whole:" + text(wholeBoth.route.eliteOffers) + ")");
 }
 
 int main(int argc, char** argv)

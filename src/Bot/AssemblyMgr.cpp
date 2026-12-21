@@ -407,7 +407,8 @@ std::string AssemblyMgr::Want(Player* asker, WantOrder const& order, int64* refu
         return refuse(REFUSED_PURPOSE, busy);
 
     _desk.Add(request, now);
-    Emit(request, "asked", static_cast<uint32>(request.slots.size()), set.seconds);
+    Emit(request, "asked", static_cast<uint32>(request.slots.size()),
+         AssemblyRules::AskedAmount(set.seconds, AssemblyRules::OpenRoleMask(request.slots)));
     LOG_INFO("playerbots", "Assembly: {} asked {} target {}, {}, {} s{}", asker->GetName(), KindWord(request.kind),
              request.target, set.needs, set.seconds,
              reopens ? " for its questing group, asker " + NameOf(request.asker) : std::string());

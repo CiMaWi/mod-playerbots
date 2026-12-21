@@ -508,7 +508,7 @@ struct QuestGroupBoard::Published
 
 struct QuestGroupBoard::State
 {
-    struct Member
+    struct Member : Planner::QuestGroupRules::AwayMarks
     {
         Inputs inputs;
         uint64 key = 0;           // InputsKey of the inputs it last marked the plan old with
@@ -518,11 +518,8 @@ struct QuestGroupBoard::State
         uint32 heldNode = 0;      // that plan's first stop
         uint32 heldMs = 0;        // when it took it (getMSTime, never 0; `qgroup check stop=mine`)
         bool shareAsked = false;  // ShareWaiting asked its plan for a newer share; the next Write clears it
-        // WS13b: away by the board's view, since when (getMSTime, 0: present; WS13c's leave reads it), and whether a
-        // wait for it ended (the plan moved on): left out of the jobs until it is back
-        bool away = false;
-        uint32 awaySince = 0;
-        bool waitedOut = false;
+        // WS13b: `away` by the board's view, `awaySince` (getMSTime, 0: present; WS13c's leave reads it) and whether
+        // a wait for it ended (`waitedOut`: the plan moved on, left out of the jobs until it is back): AwayMarks
         // WS17f (WS.50): its party wait at the held stop began then (getMSTime, never 0; 0: none), and whether such a
         // wait marked it away (missing at the spot): left out of the side until its look reaches the spot or the stop
         // ends (Member::away in the jobs; the members' views of who is away do not clear it)
@@ -780,7 +777,7 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
             entry.ending = false;
             for (auto& [guid, mate] : entry.members)
             {
-                mate.away = false;
+                mate.NewRoster();
                 mate.offMap = false;
                 mate.offMapSince = 0;
                 mate.partyWaitMs = 0;
@@ -808,17 +805,10 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
             {
                 State::Member& mate = entry.members[roster[i]];
                 bool const gone = (newAway >> i) & 1;
-                if (gone && !mate.away)
-                {
-                    mate.awaySince = now;
+                bool const wentAway = gone && !mate.away;
+                mate.Seen(gone, now);
+                if (wentAway)
                     _state->ReleaseSpot(entry, roster[i], member);  // WS17f: an away member's busy mark lapses
-                }
-                if (!gone)
-                {
-                    mate.awaySince = 0;
-                    mate.waitedOut = false;
-                }
-                mate.away = gone;
             }
             entry.away = newAway;
             ++entry.inputSeq;
@@ -896,9 +886,9 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
             for (uint64 guid : roster)
             {
                 State::Member const& mate = entry.members[guid];
-                if (!mate.inputs.snapshot || (mate.away && mate.waitedOut))
+                if (!mate.inputs.snapshot || mate.LeftOut())
                 {
-                    leftOut = leftOut || (mate.inputs.snapshot && mate.away && mate.waitedOut);
+                    leftOut = leftOut || (mate.inputs.snapshot && mate.LeftOut());
                     continue;
                 }
                 if ((mate.away || mate.partyAway) && jobRoster.size() < 8)

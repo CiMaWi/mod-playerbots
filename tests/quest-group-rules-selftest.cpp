@@ -1406,6 +1406,30 @@ void AwayByMap()
             !NoPlan(std::vector<PlanShare>{{false, true}}, true),
         "no plan (WSL3g-fix): a member waited out (left out of the plan, away with work) keeps the group (mutant: the "
         "plan after the wait ends it at once)");
+    {
+        // Groups-2 GR6 (the WSL3g landing's note): a roster change clears the waited-out mark with the others. Waited
+        // out, a new roster, away again (no wait ended for it this time): not left out, so its work is not the
+        // group's plan and the jobs take it (mutant: the roster reset keeps `waitedOut`)
+        AwayMarks marks;
+        marks.Seen(true, 100);
+        marks.waitedOut = true;
+        bool const out = marks.LeftOut();
+        marks.NewRoster();
+        bool const cleared = !marks.away && !marks.waitedOut && marks.awaySince == 0 && !marks.LeftOut();
+        marks.Seen(true, 500);
+        Check(out && cleared && marks.away && marks.awaySince == 500 && !marks.waitedOut && !marks.LeftOut() &&
+                  NoPlan(std::vector<PlanShare>{{true, false}}, marks.LeftOut()),
+              "away marks (GR6): waited out, a roster change, away again: not left out, the clock restarts");
+        AwayMarks back;
+        back.Seen(true, 10);
+        back.waitedOut = true;
+        bool const keeps = back.LeftOut() && back.awaySince == 10;
+        back.Seen(true, 20);
+        bool const stays = back.LeftOut() && back.awaySince == 10;
+        back.Seen(false, 30);
+        Check(keeps && stays && !back.away && !back.waitedOut && back.awaySince == 0 && !back.LeftOut(),
+              "away marks (GR6): a waited-out member stays left out while away and is clean once seen back");
+    }
 
     Tuning const tuning;
     Member member;

@@ -14,6 +14,7 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -777,6 +778,29 @@ constexpr int64_t HANDED_OVER_CODE = 6;
 // The id of an `Assembly` row: the row's own id (a step, the slots) with the request's kind above it, so a meet's
 // rows keep their ids
 inline uint32_t RowId(Kind kind, uint32_t id) { return id + 256 * static_cast<uint32_t>(kind); }
+
+// Groups-2 GR6 (the WSL3g landing's note): the `Assembly asked` row's amount is the seconds to the request's deadline
+// (below 65536; more clamps to 65535) plus 65536 times the mask of the open slots' roles (OpenRoleMask: RoleBit of
+// each slot no member holds yet: any 1, tank 2, healer 4, damage 8). The amount, not the row id, carries it: the id's
+// range decoders (kind by id / 256, the slots by id % 256) stay as they are. A row older than this build reads mask 0
+constexpr int64_t ASKED_ROLE_UNIT = 65536;
+
+inline uint8_t OpenRoleMask(std::span<Slot const> slots)
+{
+    uint8_t mask = 0;
+    for (Slot const& slot : slots)
+        if (!slot.member)
+            mask = static_cast<uint8_t>(mask | RoleBit(slot.role));
+    return mask;
+}
+
+inline int64_t AskedAmount(int64_t seconds, uint8_t openRoles)
+{
+    return std::clamp<int64_t>(seconds, 0, ASKED_ROLE_UNIT - 1) + ASKED_ROLE_UNIT * openRoles;
+}
+
+constexpr uint8_t AskedRoles(int64_t amount) { return static_cast<uint8_t>((amount / ASKED_ROLE_UNIT) & 0xFF); }
+constexpr int64_t AskedSeconds(int64_t amount) { return amount % ASKED_ROLE_UNIT; }
 
 struct Change
 {

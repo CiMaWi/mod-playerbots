@@ -774,40 +774,29 @@ bool Placed(Player* bot, Place const& place, bool sameMap)
 
 // WS20b2 (WS.80): where an elite ask is made, once at the goal's start. Awareness refuses any trip whose goal lies in
 // deadly ground (DangerRules::Refuses), and a weak bot's elite usually stands in such ground, so the place is the
-// offer's node when its ground is not deadly for the bot, else the nearest point toward the bot within earshot of the
-// node (the core's yell range, the one AssemblyRules' earshot step uses) whose ground is not deadly: the straight
-// line from the node to the bot, at most ASK_PLACE_STEPS steps of a danger cell, each point's height the ground's.
-// None within earshot: no ask (a request made where no bot that works at the elite hears it helps nobody)
-constexpr uint32 ASK_PLACE_STEPS = 12;
-
-std::optional<WorldPosition> AskPlace(Player* bot, Place const& node)
+// offer's node when its ground is not deadly, else the nearest point toward the bot within earshot of the node (the
+// core's yell range, the one AssemblyRules' earshot step uses) whose ground is not deadly: the straight line from the
+// node to the bot, at most ASK_PLACE_STEPS steps of a danger cell, each point's height the ground's. None within
+// earshot: no ask (a request made where no bot that works at the elite hears it helps nobody). Groups-2 GR6 (GR.15):
+// the ground is judged at the band's floor, the weakest member the ask would call (EliteQuest::AskLine), not at the
+// bot's own level; a bot below the floor is judged at the floor too
+std::optional<WorldPosition> AskPlace(Player* bot, Place const& node, uint8 level, uint8 gap)
 {
-    float const dx = bot->GetPositionX() - node.x;
-    float const dy = bot->GetPositionY() - node.y;
-    float const dz = bot->GetPositionZ() - node.z;
-    float const yards = std::sqrt(dx * dx + dy * dy + dz * dz);
-    float const reach = std::min(sWorld->getFloatConfig(CONFIG_LISTEN_RANGE_YELL), yards);
-    float const step = static_cast<float>(DangerRules::CELL_YARDS);
-    uint8 const level = static_cast<uint8>(std::min<uint32>(bot->GetLevel(), UINT8_MAX));
-    for (uint32 i = 0; i <= ASK_PLACE_STEPS; ++i)
-    {
-        float const along = std::min(static_cast<float>(i) * step, reach);
-        float const share = yards > 0.0f ? along / yards : 0.0f;
-        float const x = node.x + dx * share;
-        float const y = node.y + dy * share;
-        float z = node.z + dz * share;
-        if (i)
+    Map* const map = bot->GetMap();
+    TeamId const team = bot->GetTeamId();
+    std::optional<Planner::EliteQuest::AskPoint> const point = Planner::EliteQuest::AskLine(
+        {node.x, node.y, node.z}, {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()},
+        sWorld->getFloatConfig(CONFIG_LISTEN_RANGE_YELL), static_cast<float>(DangerRules::CELL_YARDS), level, gap,
+        [&node, team](float x, float y, float z, uint8 judged)
+        { return Awareness::GroundAt(node.map, x, y, z, judged, team) == DangerRules::Ground::Deadly; },
+        [bot, map](float x, float y, float z) -> std::optional<float>
         {
-            float const ground = bot->GetMap()->GetHeight(bot->GetPhaseMask(), x, y, z + 5.0f);
-            if (ground > INVALID_HEIGHT)
-                z = ground;
-        }
-        if (Awareness::GroundAt(node.map, x, y, z, level, bot->GetTeamId()) != DangerRules::Ground::Deadly)
-            return WorldPosition(node.map, x, y, z);
-        if (along >= reach)
-            break;
-    }
-    return std::nullopt;
+            float const ground = map->GetHeight(bot->GetPhaseMask(), x, y, z + 5.0f);
+            return ground > INVALID_HEIGHT ? std::optional<float>(ground) : std::nullopt;
+        });
+    if (!point)
+        return std::nullopt;
+    return WorldPosition(node.map, point->x, point->y, point->z);
 }
 
 // The bot's log quests a delivery may start DO_QUEST on: complete ones to turn in
@@ -1321,12 +1310,12 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
             if (!goal.slots || !goal.target || !bot->IsAlive() || bot->GetMap()->Instanceable() ||
                 !Placed(bot, goal.place, true))
                 return false;
-            std::optional<WorldPosition> const place = AskPlace(bot, goal.place);
+            uint8 const level = goal.bandLevel ? goal.bandLevel : static_cast<uint8>(bot->GetLevel());
+            uint8 const gap = static_cast<uint8>(std::min<uint32>(QuestGroupConfigStorage().LevelGap, UINT8_MAX));
+            std::optional<WorldPosition> const place = AskPlace(bot, goal.place, level, gap);
             if (!place)
                 return false;
             uint32 const now = static_cast<uint32>(GameTime::GetGameTime().count());
-            uint8 const level = goal.bandLevel ? goal.bandLevel : static_cast<uint8>(bot->GetLevel());
-            uint8 const gap = static_cast<uint8>(std::min<uint32>(QuestGroupConfigStorage().LevelGap, UINT8_MAX));
             uint8 const top =
                 static_cast<uint8>(std::min<uint32>(sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL), UINT8_MAX));
             AssemblyRules::WantOrder order =

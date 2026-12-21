@@ -389,6 +389,40 @@ inline bool NoPlan(std::span<PlanShare const> shares, bool leftOut = false)
                                     [](PlanShare const& share) { return !share.offMap && share.ordered; });
 }
 
+// Groups-2 GR6 (the WSL3g landing's note, WS13b, WS.84): a board member's away marks. `away`: away by the board's view
+// since `awaySince` (the board's clock, 0: present); `waitedOut`: a wait for it ended (the plan moved on), so the jobs
+// leave it out until it is back (LeftOut, NoPlan's `leftOut`). A new roster starts every mark clean: a waited-out mark
+// kept across it would leave the member out the moment it is away again, with no wait having ended for it. The
+// awaySince clock is read only while `away` is set, so clearing it with the rest is the same
+struct AwayMarks
+{
+    bool away{false};
+    std::uint32_t awaySince{0};
+    bool waitedOut{false};
+
+    void NewRoster()
+    {
+        away = false;
+        awaySince = 0;
+        waitedOut = false;
+    }
+
+    // The board's view of the member this pass: gone (away) or present
+    void Seen(bool gone, std::uint32_t now)
+    {
+        if (gone && !away)
+            awaySince = now;
+        if (!gone)
+        {
+            awaySince = 0;
+            waitedOut = false;
+        }
+        away = gone;
+    }
+
+    bool LeftOut() const { return away && waitedOut; }
+};
+
 // A member off its plan's map is away like one on an errand: its quest goal (the trip to the group's stop) counts as
 // an interlude, so it leaves at AwaySeconds (Review); an activity leaves at once, as on the plan's map
 constexpr Use AwayUse(Use use, bool offMap) { return offMap && use == Use::Quest ? Use::Interlude : use; }

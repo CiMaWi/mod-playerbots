@@ -8,9 +8,11 @@
 #define _PLAYERBOT_ELITEQUESTRULES_H
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <span>
 
 #include "AwarenessRules.h"
@@ -115,6 +117,48 @@ inline std::uint8_t BandFloor(std::uint8_t level, std::uint8_t gap)
 inline std::uint8_t BandTop(std::uint8_t level, std::uint8_t gap, std::uint8_t maxLevel)
 {
     return static_cast<std::uint8_t>(std::clamp<int>(level + gap, std::max<int>(level, 1), std::max<int>(maxLevel, 1)));
+}
+
+// Groups-2 GR6 (WS.80, GR.15): where an elite ask is made, once at the goal's start. The offer's node when its ground
+// is not deadly, else the nearest point toward the asker within `yell` (the core's yell range) whose ground is not
+// deadly: the straight line from the node to the asker, at most ASK_PLACE_STEPS steps of `step` yards, each point's
+// height the ground's (`height`: its z, none where the map has none). The ground is judged at BandFloor(level, gap),
+// the weakest member the ask would call (the level the slots are counted at), whatever the asker's own level: a member
+// at the band's floor may find a place deadly that a stronger asker does not. `deadly(x, y, z, level)` reads
+// awareness's ground. None within reach: no ask
+constexpr std::uint32_t ASK_PLACE_STEPS = 12;
+
+struct AskPoint
+{
+    float x{0.0f};
+    float y{0.0f};
+    float z{0.0f};
+};
+
+template <class Deadly, class Height>
+std::optional<AskPoint> AskLine(AskPoint node, AskPoint asker, float yell, float step, std::uint8_t level,
+                                std::uint8_t gap, Deadly const& deadly, Height const& height)
+{
+    float const dx = asker.x - node.x;
+    float const dy = asker.y - node.y;
+    float const dz = asker.z - node.z;
+    float const yards = std::sqrt(dx * dx + dy * dy + dz * dz);
+    float const reach = std::min(yell, yards);
+    std::uint8_t const judged = BandFloor(level, gap);
+    for (std::uint32_t i = 0; i <= ASK_PLACE_STEPS; ++i)
+    {
+        float const along = std::min(static_cast<float>(i) * step, reach);
+        float const share = yards > 0.0f ? along / yards : 0.0f;
+        AskPoint point{node.x + dx * share, node.y + dy * share, node.z + dz * share};
+        if (i)
+            if (std::optional<float> const ground = height(point.x, point.y, point.z))
+                point.z = *ground;
+        if (!deadly(point.x, point.y, point.z, judged))
+            return point;
+        if (along >= reach)
+            break;
+    }
+    return std::nullopt;
 }
 
 // The party with `count` newcomers of the band at its floor (BandFloor of the party's level and `gap`): each another
