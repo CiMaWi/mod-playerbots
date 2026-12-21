@@ -25,22 +25,46 @@
 #include "StatsWeightCalculator.h"
 #include "WorldTravelConfig.h"
 
-uint32 EnchantPieces::PermanentEnchantOf(uint32 spell)
+static_assert(EnchantRules::PERMANENT_SLOT == PERM_ENCHANTMENT_SLOT &&
+                  EnchantRules::PRISMATIC_SLOT == PRISMATIC_ENCHANTMENT_SLOT,
+              "EnchantRules.h names the core's enchantment slots");
+
+namespace
 {
-    SpellInfo const* info = sSpellMgr->GetSpellInfo(spell);
+// A spell's enchant on a worn piece: the permanent enchant, or the socket it adds (WI22e); id 0 for none
+struct EnchantEffect
+{
+    uint32 id = 0;
+    uint8 slot = EnchantRules::PERMANENT_SLOT;
+};
+
+EnchantEffect EnchantEffectOf(SpellInfo const* info)
+{
     if (!info)
-        return 0;
+        return {};
     for (SpellEffectInfo const& effect : info->Effects)
-        if (effect.Effect == SPELL_EFFECT_ENCHANT_ITEM && effect.MiscValue > 0)
-            return static_cast<uint32>(effect.MiscValue);
-    return 0;
+    {
+        if (effect.MiscValue <= 0)
+            continue;
+        if (effect.Effect == SPELL_EFFECT_ENCHANT_ITEM)
+            return {static_cast<uint32>(effect.MiscValue), EnchantRules::PERMANENT_SLOT};
+        if (effect.Effect == SPELL_EFFECT_ENCHANT_ITEM_PRISMATIC)
+            return {static_cast<uint32>(effect.MiscValue), EnchantRules::PRISMATIC_SLOT};
+    }
+    return {};
 }
+}  // namespace
+
+uint32 EnchantPieces::PermanentEnchantOf(uint32 spell) { return EnchantEffectOf(sSpellMgr->GetSpellInfo(spell)).id; }
+
+uint8 EnchantPieces::EnchantSlotOf(uint32 spell) { return EnchantEffectOf(sSpellMgr->GetSpellInfo(spell)).slot; }
 
 EnchantRules::Enchant EnchantPieces::EnchantOf(SpellInfo const* info, uint32 enchantId)
 {
     if (!info)
         return {};
-    return {enchantId, info->BaseLevel, info->HasAttribute(SPELL_ATTR2_ALLOW_LOW_LEVEL_BUFF)};
+    return {enchantId, info->BaseLevel, info->HasAttribute(SPELL_ATTR2_ALLOW_LOW_LEVEL_BUFF),
+            EnchantEffectOf(info).slot};
 }
 
 uint32 EnchantPieces::ScrollSpellOf(ItemTemplate const* proto)
@@ -66,11 +90,12 @@ bool EnchantPieces::IsUpgrade(ItemTemplate const* proto)
 bool EnchantPieces::IsUpgrade(uint32 entry) { return IsUpgrade(sObjectMgr->GetItemTemplate(entry)); }
 
 EnchantPieces::Worn EnchantPieces::Read(Player* bot, SpellInfo const* info, uint32 enchantId,
-                                        StatsWeightCalculator* calculator)
+                                        StatsWeightCalculator* calculator, std::vector<GemRules::Gem> const* gems)
 {
     Worn worn;
     if (!bot || !info || !enchantId)
         return worn;
+    uint8 const enchantSlot = EnchantOf(info, enchantId).slot;
     std::unique_ptr<StatsWeightCalculator> compare;  // the cast's: made at the first compared piece
     for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
     {
@@ -82,8 +107,17 @@ EnchantPieces::Worn EnchantPieces::Read(Player* bot, SpellInfo const* info, uint
         piece.piece.slot = slot;
         piece.piece.fits = true;
         piece.piece.level = proto->RequiredLevel ? proto->RequiredLevel : proto->ItemLevel;
-        piece.piece.present = item->GetEnchantmentId(PERM_ENCHANTMENT_SLOT);
+        piece.piece.present = item->GetEnchantmentId(EnchantmentSlot(enchantSlot));
         piece.itemLevel = proto->ItemLevel;
+        if (enchantSlot == EnchantRules::PRISMATIC_SLOT)
+        {
+            // an added socket: no present one is compared (EnchantRules::Takes refuses it), its worth is a gem's
+            if (calculator && gems && !piece.piece.present)
+                piece.piece.score = GemReader::SocketGainOf(bot, item, *gems, *calculator);
+            worn.pieces.push_back(piece);
+            worn.items.push_back(item);
+            continue;
+        }
         bool const compared = piece.piece.present && piece.piece.present != enchantId;
         StatsWeightCalculator* scorer = calculator;
         if (!scorer && compared)
@@ -109,7 +143,7 @@ EnchantPieces::Worn EnchantPieces::Read(Player* bot, SpellInfo const* info, uint
 }
 
 EnchantPieces::ScrollReader::ScrollReader(PlayerbotAI* botAI)
-    : bot(botAI->GetBot()), calculator(std::make_unique<StatsWeightCalculator>(botAI->GetBot()))
+    : ai(botAI), bot(botAI->GetBot()), calculator(std::make_unique<StatsWeightCalculator>(botAI->GetBot()))
 {
     // gear's inputs as GearWorth::InputReader reads them (GearWorthInput.cpp): the positive scores of what is worn
     calculator->SetUpForEquipCompare();
@@ -135,14 +169,49 @@ EnchantPieces::ScrollReader::Target EnchantPieces::ScrollReader::TargetOf(uint32
     SpellInfo const* info = enchantId ? sSpellMgr->GetSpellInfo(spell) : nullptr;
     if (!info)
         return target;
-    Worn const worn = Read(bot, info, enchantId, calculator.get());
-    ScrollWorth::Target const best = ScrollWorth::Best(worn.pieces, EnchantOf(info, enchantId), worthBot);
+    EnchantRules::Enchant const enchant = EnchantOf(info, enchantId);
+    bool const socket = enchant.slot == EnchantRules::PRISMATIC_SLOT;
+    Worn const worn = Read(bot, info, enchantId, calculator.get(), socket ? &SocketGems() : nullptr);
+    ScrollWorth::Target const best = ScrollWorth::Best(worn.pieces, enchant, worthBot);
     if (best.piece == ScrollWorth::NO_PIECE)
         return target;
     target.piece = worn.items[best.piece];
     target.slot = worn.pieces[best.piece].piece.slot;
     target.worth = best.worth;
     return target;
+}
+
+// PLAN 3.18.4: an added socket is worth the gain of the best gem the bot holds or would buy for it. Would buy: a gem
+// listed at the auction house whose cheapest buyout the bot can pay now, one of each entry. A bot with neither leaves
+// the buckle in its bags (worth nothing) and so loses no buckle to a socket it cannot fill
+std::vector<GemRules::Gem> const& EnchantPieces::ScrollReader::SocketGems() const
+{
+    if (socketGems)
+        return *socketGems;
+    std::vector<Item*> bagGems;
+    for (Item* item : ai->GetInventoryItems())
+        if (item && item->GetTemplate()->Class == ITEM_CLASS_GEM)
+            bagGems.push_back(item);
+    std::vector<GemRules::Gem> gems = GemReader::HeldOf(bot, bagGems, *calculator).candidates;
+    if (std::shared_ptr<AuctionIndex::Snapshot const> const index = AuctionIndex::Current())
+    {
+        uint64 const money = bot->GetMoney();
+        for (auto const& [entry, listed] : index->items)
+        {
+            uint32 const price = listed.offers.cheapestUnitBuyout;
+            if (!price || price > money ||
+                std::any_of(gems.begin(), gems.end(), [entry](GemRules::Gem const& gem) { return gem.entry == entry; }))
+                continue;
+            ItemTemplate const* proto = sObjectMgr->GetItemTemplate(entry);
+            if (!proto || proto->Class != ITEM_CLASS_GEM)
+                continue;
+            GemRules::Gem const gem = GemReader::CandidateOf(bot, proto, *calculator);
+            if (gem.entry)
+                gems.push_back(gem);
+        }
+    }
+    socketGems = std::move(gems);
+    return *socketGems;
 }
 
 EnchantPieces::ScrollReader::Target EnchantPieces::ScrollReader::UpgradeOf(ItemTemplate const* proto) const

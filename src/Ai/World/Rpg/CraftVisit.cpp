@@ -409,7 +409,8 @@ std::optional<VisitEnd> CheckCast(Player* bot, CraftVisitData& visit, Item*& tar
             LOG_DEBUG("playerbots",
                       "[Professions] {} craft visit enchants its worn item {} (slot {}): enchant {} over {}",
                       bot->GetName(), target->GetEntry(), static_cast<uint32>(target->GetSlot()),
-                      PermanentEnchantOf(visit.spell), target->GetEnchantmentId(PERM_ENCHANTMENT_SLOT));
+                      PermanentEnchantOf(visit.spell),
+                      target->GetEnchantmentId(EnchantmentSlot(EnchantPieces::EnchantSlotOf(visit.spell))));
         }
         // WPC35b: a scroll's recipe casts its enchant on a vellum stack of the bot's own (the core refuses another's
         // and destroys one of the stack as it creates the scroll); the craft rules above counted the vellum as a

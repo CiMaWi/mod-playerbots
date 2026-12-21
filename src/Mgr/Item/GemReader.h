@@ -45,6 +45,8 @@ struct Held
     std::vector<std::vector<Item*>> items;  // per candidate, the bag items of the entry
 };
 Held HeldOf(Player* bot, std::vector<Item*> const& gems, StatsWeightCalculator& calculator);
+// A gem item as a candidate of one (a listed gem, a gem the keep rule asks about); entry 0 when the bot may not use it
+GemRules::Gem CandidateOf(Player* bot, ItemTemplate const* proto, StatsWeightCalculator& calculator);
 
 // The one worn piece the held gems gain most on, and the gem item for each socket that changes (null: as it is)
 struct Socketing
@@ -72,6 +74,10 @@ Socketing GainOf(Player* bot, Worn const& worn, ItemTemplate const* proto, Stats
 bool FitsWorn(Player* bot, GemRules::Gem const& gem);
 // Whether one of these gems would go into a worn piece now: the bags keep it until the buff tick sockets it
 bool WouldSocket(Player* bot, ItemTemplate const* proto);
+// What a socket added to the worn piece gains with these candidates (GemRules::SocketGain; item-use WI22e): the
+// buckle's and a blacksmith's socket are worth the best gem the bot holds or would buy for it
+float SocketGainOf(Player* bot, Item const* item, std::vector<GemRules::Gem> const& candidates,
+                   StatsWeightCalculator& calculator);
 }  // namespace GemReader
 
 #endif

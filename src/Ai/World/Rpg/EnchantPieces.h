@@ -15,6 +15,7 @@
 #include "AuctionIndexRules.h"
 #include "Define.h"
 #include "EnchantRules.h"
+#include "GemRules.h"
 #include "ScrollWorthRules.h"
 
 class Item;
@@ -36,11 +37,14 @@ struct Worn;
 // thread throughout
 namespace EnchantPieces
 {
-// The permanent enchant a spell puts on (its SPELL_EFFECT_ENCHANT_ITEM), 0 for none (a processing spell, a temporary
-// enchant)
+// The permanent enchant a spell puts on (its SPELL_EFFECT_ENCHANT_ITEM), or the socket it adds (its
+// SPELL_EFFECT_ENCHANT_ITEM_PRISMATIC: the buckle, a blacksmith's bracer or glove socket; item-use WI22e); 0 for none
+// (a processing spell, a temporary enchant)
 uint32 PermanentEnchantOf(uint32 spell);
+// The item's enchantment slot that enchant goes in: EnchantRules::PERMANENT_SLOT or PRISMATIC_SLOT
+uint8 EnchantSlotOf(uint32 spell);
 
-// The enchant rule's view of the spell: its enchant and the core's tier rule (BaseLevel, ALLOW_LOW_LEVEL_BUFF)
+// The enchant rule's view of the spell: its enchant, the core's tier rule (BaseLevel, ALLOW_LOW_LEVEL_BUFF) and slot
 EnchantRules::Enchant EnchantOf(SpellInfo const* info, uint32 enchantId);
 
 // An enchanting item's spell: any item whose first spell puts a permanent enchant on a worn weapon or armor piece
@@ -60,8 +64,10 @@ struct Worn
 
 // With a calculator every piece's new enchant is scored (a scroll's worth needs it); without one only where a
 // different present enchant is compared (the cast's choice, EnchantRules::PieceFor), on a calculator made at the
-// first such piece
-Worn Read(Player* bot, SpellInfo const* info, uint32 enchantId, StatsWeightCalculator* calculator);
+// first such piece. The present enchant is the one in the slot the spell writes; an added socket is scored, with a
+// calculator and gems, by what the best of the gems gains in it (GemReader::SocketGainOf), never by a stat of its own
+Worn Read(Player* bot, SpellInfo const* info, uint32 enchantId, StatsWeightCalculator* calculator,
+          std::vector<GemRules::Gem> const* gems = nullptr);
 
 // One bot's scroll reads: gear's inputs (the worn score, the band's earning rate, the hours per level) and its copper
 // weight, read once for all of its scrolls
@@ -85,9 +91,14 @@ public:
     AuctionRules::CopperWeight Weight() const { return weight; }
 
 private:
+    // The gems an added socket is worth by: those the bot holds and the listed gems it would buy (WI22e)
+    std::vector<GemRules::Gem> const& SocketGems() const;
+
+    PlayerbotAI* ai;
     Player* bot;
     std::unique_ptr<StatsWeightCalculator> calculator;
-    mutable std::unique_ptr<GemReader::Worn> gemWorn;  // read at the first gem
+    mutable std::unique_ptr<GemReader::Worn> gemWorn;              // read at the first gem
+    mutable std::optional<std::vector<GemRules::Gem>> socketGems;  // read at the first added socket
     ScrollWorth::Bot worthBot;
     AuctionRules::CopperWeight weight;
 };

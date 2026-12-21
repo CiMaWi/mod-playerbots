@@ -754,6 +754,38 @@ int main(int argc, char** argv)
         Gems const bl = After(belt, cands, GemRules::Choose(belt, Body(), cands));
         Check(bl[1].entry && bl[1].colour != META && !bl[2].entry, "(c) the buckle place takes a normal gem");
 
+        // (e) WI22e: an added socket is worth what the candidates gain with it above what they gain without it
+        Piece plain;
+        plain.stats = 60.0f;
+        Check(GemRules::SocketGain(plain, Body(), {}) == 0.0f, "(e) an added socket is worth nothing without a gem");
+        std::vector<Gem> oneGem = {cands[0]};
+        oneGem[0].held = 1;
+        Piece plainOpened = plain;
+        plainOpened.prismatic = {true, false, false};
+        float const opened = GemRules::SocketGain(plain, Body(), oneGem);
+        Check(opened > 0.0f && std::fabs(opened - GemRules::Choose(plainOpened, Body(), oneGem).gain) < 1e-4f,
+              "(e) an added socket on a piece without sockets is worth the held gem's gain in it");
+        Check(GemRules::SocketGain(plainOpened, Body(), oneGem) == 0.0f &&
+                  GemRules::Choose(plainOpened, Body(), oneGem).Any(),
+              "(e) a piece that has the socket gains nothing from another (control: its socket takes the gem)");
+        Piece coloured;
+        coloured.socket = {RED, YELLOW, BLUE};
+        coloured.stats = 100.0f;
+        Check(GemRules::SocketGain(coloured, Body(), cands) == 0.0f,
+              "(e) a piece with three coloured sockets has no place for an added one");
+        // An empty coloured socket the one held gem could fill: the added socket is worth less than the gem there (the
+        // empty socket keeps only its flat factor, PieceWorthRules.h), and a second held gem raises it (control)
+        Piece yellowBelt;
+        yellowBelt.socket = {YELLOW, 0, 0};
+        yellowBelt.stats = 60.0f;
+        float const oneHeld = GemRules::SocketGain(yellowBelt, Body(), oneGem);
+        Check(oneHeld < GemRules::Choose(yellowBelt, Body(), oneGem).gain,
+              "(e) one held gem an empty socket takes anyway makes the added socket worth less than the gem");
+        std::vector<Gem> twoGems = oneGem;
+        twoGems[0].held = 2;
+        Check(GemRules::SocketGain(yellowBelt, Body(), twoGems) > oneHeld + 1.0f,
+              "(e) a second held gem makes the added socket worth a gem more (control of the line above)");
+
         // Unique: the tear only once
         std::vector<Gem> tear = {cands[21]};
         tear[0].score = 500.0f;

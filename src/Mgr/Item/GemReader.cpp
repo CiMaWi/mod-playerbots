@@ -122,8 +122,6 @@ GemRules::Gem GemOfEnchant(uint32 enchantId, StatsWeightCalculator* calculator)
     return GemOf(sObjectMgr->GetItemTemplate(enchant->GemID), enchantId, calculator);
 }
 
-namespace
-{
 // A gem item as a candidate of one (a listed gem, a gem the keep rule asks about); entry 0 when the bot may not use it
 GemRules::Gem CandidateOf(Player* bot, ItemTemplate const* proto, StatsWeightCalculator& calculator)
 {
@@ -136,7 +134,6 @@ GemRules::Gem CandidateOf(Player* bot, ItemTemplate const* proto, StatsWeightCal
     gem.held = 1;
     return gem;
 }
-}  // namespace
 
 GemRules::Body BodyOf(Player* bot, uint8 exceptSlot, StatsWeightCalculator* calculator)
 {
@@ -275,5 +272,13 @@ bool WouldSocket(Player* bot, ItemTemplate const* proto)
     if (!gem.entry || !FitsWorn(bot, gem))
         return false;
     return BestOf(WornOf(bot, calculator), {gem}, nullptr).piece != nullptr;
+}
+
+float SocketGainOf(Player* bot, Item const* item, std::vector<GemRules::Gem> const& candidates,
+                   StatsWeightCalculator& calculator)
+{
+    if (!bot || !item || item->IsBroken() || candidates.empty())
+        return 0.0f;
+    return GemRules::SocketGain(PieceOf(item, calculator), BodyOf(bot, item->GetSlot(), &calculator), candidates);
 }
 }  // namespace GemReader

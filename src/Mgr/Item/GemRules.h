@@ -390,6 +390,25 @@ inline Pick Choose(Piece const& piece, Body const& body, std::vector<Gem> const&
             }
     return best;
 }
+
+// What an added socket gains on the piece (item-use WI22e, PLAN 3.18.4): the buckle's or a blacksmith's socket opens
+// the buckle's place (the first colourless socket, Fits) and is worth the best change the candidates make with it
+// above the best change they make without it. 0 where the piece has that place already (the core overwrites it, and
+// its gem with it), where all its sockets are coloured (the place would be beyond the last), or no candidate gains
+inline float SocketGain(Piece const& piece, Body const& body, std::vector<Gem> const& candidates)
+{
+    bool const hasPlace = std::any_of(piece.prismatic.begin(), piece.prismatic.end(), [](bool open) { return open; });
+    if (candidates.empty() || hasPlace)
+        return 0.0f;
+    std::size_t place = 0;
+    while (place < SOCKETS && piece.socket[place])
+        ++place;
+    if (place == SOCKETS)
+        return 0.0f;
+    Piece opened = piece;
+    opened.prismatic[place] = true;
+    return std::max(Choose(opened, body, candidates).gain - Choose(piece, body, candidates).gain, 0.0f);
+}
 }  // namespace GemRules
 
 #endif
