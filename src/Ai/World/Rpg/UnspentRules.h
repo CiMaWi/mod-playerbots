@@ -47,10 +47,20 @@ struct UnspentAuction
     std::uint64_t spendable{0};    // the gold the market could spend: more of it can buy what the visit could not
 };
 
+// A bank visit that ran to its end and moved nothing (deposited and withdrew none): what it saw of the bot's room and
+// of the kept items due at its level. The stop is offered again when the bags have more room or more is due
+struct UnspentBank
+{
+    bool on{false};
+    std::uint32_t freeSlots{0};  // free general bag slots when the visit ended
+    std::uint32_t due{0};        // kept items due at the bot's level then (BankMail::DueAt)
+};
+
 struct UnspentRecord
 {
     UnspentMail mail;
     UnspentAuction auction;
+    UnspentBank bank;
 };
 
 // What the bot is now, as one errand check reads it
@@ -64,6 +74,7 @@ struct UnspentNow
     std::uint32_t stockGain{0};
     std::uint32_t wantedWorth{0};
     std::uint64_t spendable{0};
+    std::uint32_t bankDue{0};  // kept items due at the bot's level now
 };
 
 // The worths the errand check asked for, and the ones that still count
@@ -72,6 +83,7 @@ struct UnspentOffer
     std::uint32_t seenCopper{0};
     std::uint32_t stockGain{0};
     std::uint32_t wantedWorth{0};
+    bool bankHeld{false};  // the bank record stands: the due items and deposit slots count toward no offer
 };
 
 // A mail plan's leaves that came from a full bag: a Refused or Unique leave has another cause that room does not end
@@ -92,6 +104,19 @@ inline bool MailStands(UnspentMail const& record, std::uint32_t freeSlots, std::
                        std::uint32_t expected)
 {
     return record.on && freeSlots <= record.freeSlots && waiting <= record.waiting && expected <= record.expected;
+}
+
+// A bank visit that moved nothing stores its room and due count; one that moved anything stores no record
+inline UnspentBank BankLeft(bool movedNothing, std::uint32_t freeSlots, std::uint32_t due)
+{
+    return movedNothing ? UnspentBank{true, freeSlots, due} : UnspentBank{};
+}
+
+// The bank record still holds: no more room than the visit saw and nothing more due. A visit that moved nothing with
+// that room and that due list would move nothing again
+inline bool BankStands(UnspentBank const& record, std::uint32_t freeSlots, std::uint32_t due)
+{
+    return record.on && freeSlots <= record.freeSlots && due <= record.due;
 }
 
 // An auction visit that ran to its end replaces the record: held lots stay in the bags, and the wanted lines were
@@ -117,6 +142,14 @@ inline UnspentOffer CountedOffer(UnspentRecord& record, UnspentNow const& now, U
             counts.seenCopper = 0;
         else
             record.mail = UnspentMail{};
+    }
+
+    if (record.bank.on)
+    {
+        if (BankStands(record.bank, now.freeSlots, now.bankDue))
+            counts.bankHeld = true;
+        else
+            record.bank = UnspentBank{};
     }
 
     UnspentAuction& auction = record.auction;

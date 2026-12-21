@@ -28,7 +28,8 @@ inline char const* VisitStartRefusal(BotBankMail const& state, VisitKind kind)
 
 // What can start a trip without full bags (WB8b, the errand trigger): worth the bot saw or expects in its mail, or a
 // kept item come due at the level. Unopened mail alone never pays a detour (WB.4), so it only joins trips. A seen worth
-// that a visit left for want of room (the unspent record) waits for room or new mail; freeSlots reads the bot's free
+// that a visit left for want of room (the unspent record) waits for room or new mail, and a due list a bank visit could
+// not move (EC43) for more room or more due; freeSlots reads the bot's free
 // general slots and runs only then
 template <typename FreeSlots>
 inline bool ErrandWaits(BotBankMail const& state, uint8 level, FreeSlots const& freeSlots)
@@ -36,7 +37,9 @@ inline bool ErrandWaits(BotBankMail const& state, uint8 level, FreeSlots const& 
     bool const seen = state.mail.seenCopper &&
                       !(state.unspent.mail.on &&
                         MailStands(state.unspent.mail, freeSlots(), state.mail.waiting, state.mail.expectedCopper));
-    return seen || state.mail.expectedCopper || DueAt(state.bank.kept, level).count;
+    uint32 const due = DueAt(state.bank.kept, level).count;
+    bool const bankDue = due && !(state.unspent.bank.on && BankStands(state.unspent.bank, freeSlots(), due));
+    return seen || state.mail.expectedCopper || bankDue;
 }
 
 // A far teleport or a PlayerbotAI::Reset(true) renews NewRpgInfo (RpgStatus::Reset keeps only the route

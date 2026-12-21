@@ -1043,7 +1043,7 @@ constexpr uint32_t AUCTIONEER_ID = 603;
 // Planner PW12: a visit that left its worth unspent is not offered again until something changes. The errand start
 // reads the record as AddBankMail does (BankMail::CountedOffer) and the plan then offers, or does not, the stop
 inline BankMail::UnspentNow UnspentNowOf(uint32_t freeSlots, uint32_t waiting, uint32_t stockGain, uint32_t wantedWorth,
-                                         uint64_t spendable, uint8_t level = 20)
+                                         uint64_t spendable, uint8_t level = 20, uint32_t bankDue = 0)
 {
     BankMail::UnspentNow now;
     now.level = level;
@@ -1053,6 +1053,7 @@ inline BankMail::UnspentNow UnspentNowOf(uint32_t freeSlots, uint32_t waiting, u
     now.stockGain = stockGain;
     now.wantedWorth = wantedWorth;
     now.spendable = spendable;
+    now.bankDue = bankDue;
     return now;
 }
 
@@ -1065,9 +1066,12 @@ inline TripPlan UnspentPlan(BankMail::UnspentRecord& record, BankMail::UnspentNo
     bot.MailSeenCopper = counts.seenCopper;
     bot.AuctionStockWorth = counts.stockGain;
     bot.AuctionWantedWorth = counts.wantedWorth;
-    WithServices(
-        bot, {},
-        {{MAILBOX_ID, At(400.0f, 0.0f), SERVICE_MAILBOX}, {AUCTIONEER_ID, At(300.0f, 100.0f), SERVICE_AUCTIONEER}});
+    bot.BankDueCount = counts.bankHeld ? 0 : now.bankDue;
+    bot.BankDueWorth = counts.bankHeld ? 0 : now.bankDue * 5000;
+    WithServices(bot, {},
+                 {{MAILBOX_ID, At(400.0f, 0.0f), SERVICE_MAILBOX},
+                  {AUCTIONEER_ID, At(300.0f, 100.0f), SERVICE_AUCTIONEER},
+                  {BANKER_ID, At(200.0f, 0.0f), SERVICE_BANKER}});
     return Plan(bot, Request(bot), TripProviders());
 }
 
@@ -1133,6 +1137,30 @@ inline void UnspentScenarios(std::vector<Check>& checks)
     TripPlan const listed = UnspentPlan(sold, UnspentNowOf(5, 0, 5000, 0, 0), 0, 5000, 0);
     Add(checks, "unspent auction: control: the same stack a holder does not keep makes the auction offer",
         PlanOffers(listed, ErrandKind::Auction), Describe(listed));
+
+    // EC43: a bank visit that moved nothing (a due withdrawal that cannot fit) is not offered again at the same room
+    // and due list; a freed slot or one more due item offers it again; a visit that moved something stores no record
+    BankMail::UnspentRecord bank;
+    bank.bank = BankMail::BankLeft(true, 0, 1);
+    TripPlan const bankSame = UnspentPlan(bank, UnspentNowOf(0, 0, 0, 0, 0, 20, 1), 0, 0, 0);
+    Add(checks, "unspent bank: a visit that moved nothing, offered again at the same room and due: no bank stop",
+        !PlanOffers(bankSame, ErrandKind::BankWithdraw), Describe(bankSame));
+    TripPlan const bankAgain = UnspentPlan(bank, UnspentNowOf(0, 0, 0, 0, 0, 20, 1), 0, 0, 0);
+    Add(checks, "unspent bank: and at a later check as well", !PlanOffers(bankAgain, ErrandKind::BankWithdraw),
+        Describe(bankAgain));
+    BankMail::UnspentRecord bankFreed = bank;
+    TripPlan const bankSlot = UnspentPlan(bankFreed, UnspentNowOf(1, 0, 0, 0, 0, 20, 1), 0, 0, 0);
+    Add(checks, "unspent bank: one slot freed, the bank offer returns and the record ends",
+        PlanOffers(bankSlot, ErrandKind::BankWithdraw) && !bankFreed.bank.on, Describe(bankSlot));
+    BankMail::UnspentRecord bankDue = bank;
+    TripPlan const bankMore = UnspentPlan(bankDue, UnspentNowOf(0, 0, 0, 0, 0, 20, 2), 0, 0, 0);
+    Add(checks, "unspent bank: one more item due, the bank offer returns",
+        PlanOffers(bankMore, ErrandKind::BankWithdraw), Describe(bankMore));
+    BankMail::UnspentRecord bankMoved;
+    bankMoved.bank = BankMail::BankLeft(false, 0, 1);
+    TripPlan const bankNone = UnspentPlan(bankMoved, UnspentNowOf(0, 0, 0, 0, 0, 20, 1), 0, 0, 0);
+    Add(checks, "unspent bank: control: a visit that moved something stores no record, the bank offer stands",
+        PlanOffers(bankNone, ErrandKind::BankWithdraw), Describe(bankNone));
 
     // Wanted lines no live lot satisfied
     BankMail::UnspentRecord wanted;

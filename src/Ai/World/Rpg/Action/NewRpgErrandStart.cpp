@@ -147,9 +147,6 @@ void AddBankMail(PlayerbotAI* botAI, Player* bot, float reachYards, WorldTravel:
     snapshot.MailWaiting = known.mail.waiting;
     snapshot.MailDefaultWorth = sPlayerbotAIConfig.BankMail.MailDefaultWorthCopper;
     snapshot.MailExpectedCopper = known.mail.expectedCopper;
-    snapshot.BankDueCount = due.count;
-    snapshot.BankDueWorth = due.worth;
-    snapshot.BankDepositSlots = std::min<uint32>(carried, known.bank.freeSlots);
     // The bag stock's gain over a vendor, as SellableSlots' refresh just decided it at this level (WA3b)
     bool const gainKnown = known.bank.carried.level == bot->GetLevel();
     WantedRead const wanted = WantedWorthOf(botAI, bot);
@@ -158,12 +155,18 @@ void AddBankMail(PlayerbotAI* botAI, Player* bot, float reachYards, WorldTravel:
     BankMail::UnspentNow const now{bot->GetLevel(),    WorldTravel::FreeGeneralSlots(bot),
                                    known.mail.waiting, known.mail.expectedCopper,
                                    gainKnown,          gainKnown ? known.bank.carried.auctionGain : 0,
-                                   wanted.worth,       wanted.spendable};
+                                   wanted.worth,       wanted.spendable,
+                                   due.count};
     BankMail::UnspentOffer const counts = BankMail::CountedOffer(
         known.unspent, now, {known.mail.seenCopper, gainKnown ? known.bank.carried.auctionGain : 0, wanted.worth});
     snapshot.MailSeenCopper = counts.seenCopper;
     snapshot.AuctionStockWorth = counts.stockGain;
     snapshot.AuctionWantedWorth = counts.wantedWorth;
+    // EC43: a bank visit that moved nothing leaves the due items and the deposit slots out until room or the due list
+    // grows
+    snapshot.BankDueCount = counts.bankHeld ? 0 : due.count;
+    snapshot.BankDueWorth = counts.bankHeld ? 0 : due.worth;
+    snapshot.BankDepositSlots = counts.bankHeld ? 0 : std::min<uint32>(carried, known.bank.freeSlots);
     // Strength SG7: the buy trip claims the auctioneer at a typical upgrade's price for the bot's level, read from the
     // market now; at least a copper, so the ordered stop joins while the market knows no price for the band
     if (strengthGear)
