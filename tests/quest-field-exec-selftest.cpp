@@ -3532,6 +3532,20 @@ void ActingWalk()
     Check(!X::End(closer, at + boundMs - 30000, false).has_value() &&
               X::End(closer, at + boundMs - 30000 + 1000 + 29000, false) == QuestOrderEnd::Time,
           "AU3d: a fight after the restart extends it by its span");
+    // the rest's pause is capped: a bot that sits for ten minutes after a fight is paused REST_MAX_MS at most
+    QuestOrderRun sitter = fresh(start);
+    std::uint32_t sat = start;
+    X::NoteActing(sitter, sat, 0, false);
+    sat += 1000;
+    X::NoteActing(sitter, sat, 1000, false);  // a fight of 1 s
+    for (int second = 0; second < 600; ++second)
+    {
+        sat += 1000;
+        X::NoteActing(sitter, sat, 0, true);
+    }
+    Check(sitter.pausedMs >= X::REST_MAX_MS - 2000 && sitter.pausedMs <= 1000 + X::REST_MAX_MS + 1000 &&
+              X::End(sitter, sat, false) == QuestOrderEnd::Time,
+          "AU3d: a rest pauses the bound for REST_MAX_MS after the fight at most (every order ends)");
     // after the arrival the stay stays on the wall clock
     QuestOrderRun there = fresh(start);
     X::NoteActing(there, start + 1000, 0, false);
