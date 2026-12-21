@@ -8297,6 +8297,124 @@ void TestAw54dHold()
               "hold: its words are the pick's (the rows `decision target wait|crowded`)");
 }
 
+// AU2: a wait's clock that ran out is not inherited by another owner (the store's last owner: the grind's pick or
+// an order's hold). The store of the sequences below, and one look of an owner on it (`inherit`: the old rule, the
+// mutant the check must catch)
+struct Au2Store
+{
+    WaitClock clock;
+    bool waiting = false;
+    std::uint32_t owner = GRIND_WAIT;
+};
+
+HoldAct Au2Look(Au2Store& store, std::uint32_t owner, std::int64_t now, float x, float y, HoldPoint const& search,
+                bool inherit)
+{
+    if (owner == GRIND_WAIT)
+    {
+        WaitStep const step = WaitAnswer(store.clock, now, x, y, search);
+        store.clock = step.clock;
+        store.waiting = step.wait;
+        store.owner = owner;
+        return step.wait ? HoldAct::Wait : HoldAct::Crowded;
+    }
+    WaitClock const clock = inherit ? store.clock : ClockForOwner(store.clock, owner, store.owner, now);
+    HoldStep const hold = HoldAnswer(true, store.waiting, clock, now, x, y, search);
+    store.clock = hold.clock;
+    store.waiting = hold.act == HoldAct::Wait;
+    store.owner = owner;
+    return hold.act;
+}
+
+// Sequences of orders and grind picks at places within WAIT_AWAY_YARDS of each other, every look leaving a creature
+// and a clear point always found: the first look of an order whose owner is not the store's last owner is never
+// `crowded` (an order is not ended in the tick it began). Returns the counterexamples
+int Au2Sequences(Generator& generator, bool inherit, int cases)
+{
+    int bad = 0;
+    for (int i = 0; i < cases; ++i)
+    {
+        Au2Store store;
+        std::int64_t now = 1000;
+        float x = generator.Range(-20.0f, 20.0f);
+        float y = generator.Range(-20.0f, 20.0f);
+        std::uint32_t next = 1;
+        for (int order = 0; order < 6; ++order)
+        {
+            HoldPoint search;
+            search.yards = generator.Range(0.0f, RISE_YARDS);
+            search.angle = generator.Range(0.0f, 6.28f);
+            std::uint32_t const owner = generator.Next() % 4 == 0 ? GRIND_WAIT : next++;
+            bool first = owner != GRIND_WAIT && owner != store.owner;
+            for (int look = 0; look < 40; ++look)
+            {
+                HoldAct const act = Au2Look(store, owner, now, x, y, search, inherit);
+                if (first && act == HoldAct::Crowded)
+                    ++bad;
+                first = false;
+                if (act == HoldAct::Crowded)
+                    break;
+                now += static_cast<std::int64_t>(generator.Next() % 9);
+            }
+            now += static_cast<std::int64_t>(generator.Next() % 40);
+            x += generator.Range(-12.0f, 12.0f);
+            y += generator.Range(-12.0f, 12.0f);
+        }
+    }
+    return bad;
+}
+
+void TestAu2RanOut()
+{
+    constexpr std::uint32_t seed = SEED + 91;
+    Generator generator;
+    generator.state = seed;
+    HoldPoint clear;
+    clear.yards = 3.0f;
+
+    // (a) two orders at one place: the first ends `crowded`, the second's first look waits on a clock of its own
+    Au2Store store;
+    HoldAct const first = Au2Look(store, 11, 1000, 5.0f, 5.0f, clear, false);
+    std::int64_t const began = store.clock.since;
+    HoldAct const ran = Au2Look(store, 11, 1000 + TARGET_WAIT_SECONDS, 5.0f, 5.0f, clear, false);
+    HoldAct const same = Au2Look(store, 11, 1001 + TARGET_WAIT_SECONDS, 5.0f, 5.0f, clear, false);
+    HoldAct const second = Au2Look(store, 12, 1002 + TARGET_WAIT_SECONDS, 6.0f, 6.0f, clear, false);
+    CheckAw53(first == HoldAct::Wait && began == 1000 && ran == HoldAct::Crowded && same == HoldAct::Crowded &&
+                  second == HoldAct::Wait && store.clock.set && store.clock.since == 1002 + TARGET_WAIT_SECONDS,
+              "au2: an order after a ran-out wait waits on its own clock (the first's own `crowded` stays)");
+    Au2Store old;
+    Au2Look(old, 11, 1000, 5.0f, 5.0f, clear, true);
+    Au2Look(old, 11, 1000 + TARGET_WAIT_SECONDS, 5.0f, 5.0f, clear, true);
+    CheckAw53(Au2Look(old, 12, 1002 + TARGET_WAIT_SECONDS, 6.0f, 6.0f, clear, true) == HoldAct::Crowded,
+              "au2: the old rule ends the second order in its first look (the fault)");
+
+    // (b) a wait that still runs is inherited by an order within WAIT_AWAY_YARDS (AW.42 (b)), not from beyond
+    Au2Store running;
+    Au2Look(running, 21, 2000, 0.0f, 0.0f, clear, false);
+    HoldAct const near = Au2Look(running, 22, 2010, 30.0f, 0.0f, clear, false);
+    Au2Store away;
+    Au2Look(away, 21, 2000, 0.0f, 0.0f, clear, false);
+    HoldAct const far = Au2Look(away, 22, 2010, 60.0f, 0.0f, clear, false);
+    CheckAw53(near == HoldAct::Wait && running.clock.since == 2000 && far == HoldAct::Wait && away.clock.since == 2010,
+              "au2: a running wait is inherited within WAIT_AWAY_YARDS, a new one begins beyond");
+
+    // (c) a grind pick that ran out, then an order: a fresh clock; the grind after the order's own wait is its own
+    Au2Store grind;
+    Au2Look(grind, GRIND_WAIT, 3000, 1.0f, 1.0f, clear, false);
+    HoldAct const out = Au2Look(grind, GRIND_WAIT, 3000 + TARGET_WAIT_SECONDS, 1.0f, 1.0f, clear, false);
+    HoldAct const order = Au2Look(grind, 31, 3001 + TARGET_WAIT_SECONDS, 2.0f, 2.0f, clear, false);
+    CheckAw53(out == HoldAct::Crowded && order == HoldAct::Wait && grind.clock.since == 3001 + TARGET_WAIT_SECONDS,
+              "au2: a grind's ran-out wait is not an order's clock");
+
+    // (d) generated sequences: no order is ended in the tick it began; the old rule is caught
+    int const bad = Au2Sequences(generator, false, INVARIANT_CASES);
+    generator.state = seed;
+    int const mutant = Au2Sequences(generator, true, INVARIANT_CASES);
+    ReportAw54d("au2: no order ends in the tick it began (a ran-out clock is not inherited)", INVARIANT_CASES, bad,
+                seed);
+    CheckAw53(mutant > 0, "au2: the mutant 'inherit a ran-out clock' is caught by the sequences");
+}
+
 // AW54d review: the wait's owner. Random answers by the grind and two orders' holds on a clock that now and then
 // begins again, against a model that keeps the answers since the clock or the caller last changed: a row is due
 // exactly at a caller's first `wait` and first `crowded` of that stretch (so a hold answering on a clock it did not
@@ -15267,6 +15385,7 @@ int main(int argc, char** argv)
     TestAt1bEndRays();
     TestAw53Pick();
     TestAw54dHold();
+    TestAu2RanOut();
     TestAw54dOwner();
     TestAw53Replay(argc > 2 ? argv[2] : "tests/data/aw-fights.tsv");
     TestRowDue();

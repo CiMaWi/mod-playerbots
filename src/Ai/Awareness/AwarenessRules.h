@@ -4915,7 +4915,8 @@ constexpr char const* Word(PickAct act)
 
 // The wait's clock (the store's): set at the first `wait` with the bot's place then; cleared at a take, a fight's open,
 // a death, a map change, a quest look that leaves nothing while the bot waits (ClockAfter) and when the bot stands
-// more than WAIT_AWAY_YARDS from that place (ClockAt); nothing else clears it, `crowded` neither
+// more than WAIT_AWAY_YARDS from that place (ClockAt) and when it ran out and another owner asks (AU2, ClockForOwner:
+// a ran-out clock is not inherited); the owner's own `crowded` keeps it
 struct WaitClock
 {
     bool set = false;
@@ -4931,6 +4932,7 @@ enum class ClockEvent : std::uint8_t
     Death,
     MapChange,
     NoneLeft,  // AW54d: the quest executor's look left nothing (HoldAnswer)
+    RanOut,    // AU2: the clock ran out and another owner asks (ClockForOwner)
     Count
 };
 
@@ -4945,6 +4947,15 @@ inline WaitClock ClockAt(WaitClock const& clock, float x, float y)
 constexpr bool WaitOpen(WaitClock const& clock, std::int64_t now)
 {
     return !clock.set || now - clock.since < TARGET_WAIT_SECONDS;
+}
+
+// AU2: the clock `owner` asks on, the store's clock when `lastOwner` kept it last. A clock that ran out (not WaitOpen)
+// is its last owner's alone: another owner begins a clock of its own (ClockEvent::RanOut), so an order is not ended in
+// the tick it began. A running clock is inherited (AW.42 (b)); the last owner's own ran-out clock stays
+constexpr WaitClock ClockForOwner(WaitClock const& clock, std::uint32_t owner, std::uint32_t lastOwner,
+                                  std::int64_t now)
+{
+    return clock.set && !WaitOpen(clock, now) && owner != lastOwner ? ClockAfter(clock, ClockEvent::RanOut) : clock;
 }
 
 struct PickAnswer
@@ -5058,7 +5069,8 @@ HoldStep HoldAnswer(bool left, bool waiting, WaitClock const& clock, std::int64_
 
 // AW54d review: who answered the store's wait last, its owner (the store's waitOwner): the grind's pick, or an order's
 // hold named by the order's start stamp (HoldOwner; never GRIND_WAIT). One clock serves both (AW.42 (b)): an order
-// that begins within WAIT_AWAY_YARDS of a running wait goes on with its clock
+// that begins within WAIT_AWAY_YARDS of a running wait goes on with its clock; a clock that ran out stays its last
+// owner's (AU2, ClockForOwner)
 constexpr std::uint32_t GRIND_WAIT = 0;
 
 constexpr std::uint32_t HoldOwner(std::uint32_t orderStart) { return orderStart != GRIND_WAIT ? orderStart : 1; }

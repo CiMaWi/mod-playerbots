@@ -1419,6 +1419,9 @@ AwarenessRules::HoldAct HoldOff(PlayerbotAI* botAI, bool left, std::uint32_t loo
         PerfMonitor::IsEnabled() ? sPerfMonitor.start(PERF_MON_VALUE, "awareness hold", nullptr) : nullptr;
     if (store.waitClock.set && !sameMap)
         EndWait(store, bot, AwarenessRules::ClockEvent::MapChange);
+    // AU2: a clock that ran out is its last owner's: another order's first look begins a clock of its own
+    if (store.waitClock.set && !AwarenessRules::ClockForOwner(store.waitClock, owner, store.waitOwner, now).set)
+        EndWait(store, bot, AwarenessRules::ClockEvent::RanOut);
     float const z = bot->GetPositionZ();
     auto const clearPoint = [botAI, z](float x, float y)
     { return FindSafePoint(botAI, Position(x, y, z), AwarenessRules::RISE_YARDS); };
