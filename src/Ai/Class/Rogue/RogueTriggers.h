@@ -23,11 +23,13 @@ public:
     RiposteAvailableTrigger(PlayerbotAI* botAI) : SpellCanBeCastTrigger(botAI, "riposte") {}
 };
 
-class ExposeArmorTrigger : public DebuffTrigger
+// The points held are spent once the target would die before the next point can be built (KC.201, RogueFinishRules.h)
+class TargetDiesBeforeNextPointTrigger : public Trigger
 {
 public:
-    ExposeArmorTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "expose armor") {}
-    virtual bool IsActive() override;
+    TargetDiesBeforeNextPointTrigger(PlayerbotAI* botAI) : Trigger(botAI, "target dies before next point") {}
+
+    bool IsActive() override;
 };
 
 class KickInterruptEnemyHealerSpellTrigger : public InterruptEnemyHealerTrigger

@@ -27,10 +27,14 @@ inline constexpr auto CombatRows = spec::Rows(
     // Flight (awareness AS12b): the move tools, the racials, the hold rows (Blind, Gouge: KC.203), the hinders
     FleeMoveRows, race::RaceRows, HoldRows, FleeHinderRows,
     // Rotation: the relieve stun first
-    ReliefRow, TricksRow, spec::Renewal("slice and dice", Subject::Self), FlurryAoeRow, race::RaceCooldownRows,
-    FlurryBoostRow, spec::Spender("riposte").When(spec::Trigger("riposte")),
-    spec::Renewal("expose armor", Subject::Target).Instead("expose armor"), RushRow,
-    spec::Spender("eviscerate").When(spec::Trigger("target with combo points almost dead")),
+    // The points held on a target that dies before the next point (KC.201), above Slice and Dice: a dying target
+    // takes none
+    ReliefRow, TricksRow, spec::Spender("eviscerate").When(spec::Trigger("target dies before next point")),
+    spec::Renewal("slice and dice", Subject::Self), FlurryAoeRow, race::RaceCooldownRows, FlurryBoostRow,
+    spec::Spender("riposte").When(spec::Trigger("riposte")),
+    // Expose Armor grouped at five points (KC.204): the action's 25 s life gate keeps it to a durable target, the
+    // exclusive rule (KC.21) off a target with an armor debuff at least as strong
+    spec::Renewal("expose armor", Subject::Target).When(spec::Grouped(), spec::Combo(5)), RushRow,
     // Rupture at five combo points, Eviscerate as its link
     spec::Spender("rupture").When(spec::Combo(5)), spec::Spender("eviscerate").When(spec::Combo(5)), KnivesRow,
     spec::Builder("sinister strike").When(spec::PowerAtLeast(60)),

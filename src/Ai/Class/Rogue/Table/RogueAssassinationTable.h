@@ -29,12 +29,14 @@ inline constexpr auto AssassinationRows = spec::Rows(
     // Rotation: the relieve stun first
     ReliefRow, TricksRow, spec::Renewal("hunger for blood", Subject::Self), race::RaceCooldownRows,
     spec::Cooldown("cold blood", spec::CooldownUse::Damage).When(spec::Combo(4)),
+    // The points held on a target that dies before the next point (KC.201), above Slice and Dice: a dying target
+    // takes none
+    spec::Spender("envenom").When(spec::Trigger("target dies before next point")),
+    spec::Spender("eviscerate").When(spec::Trigger("target dies before next point")),
     spec::Renewal("slice and dice", Subject::Self),
-    // Envenom at four combo points, Eviscerate as its link
+    // Envenom at four combo points, Eviscerate as its link; no Expose Armor (KC.204: the points are Envenom's)
     spec::Spender("envenom").When(spec::Combo(4)), spec::Spender("eviscerate").When(spec::Combo(4)), FlurryAoeRow,
-    spec::Spender("envenom").When(spec::Trigger("target with combo points almost dead")),
-    spec::Spender("eviscerate").When(spec::Trigger("target with combo points almost dead")), FlurryBoostRow,
-    spec::Renewal("expose armor", Subject::Target).Instead("expose armor"), RushRow, KnivesRow,
+    FlurryBoostRow, RushRow, KnivesRow,
     // Mutilate and Backstab when the bot can pay (the cast gate), Sinister Strike at high energy as their link
     spec::Builder("mutilate"), spec::Builder("backstab"), spec::Builder("sinister strike").When(spec::PowerAtLeast(60)),
     // Filler

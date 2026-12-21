@@ -64,7 +64,7 @@ public:
     {
         creators["kick"] = &RogueTriggerFactoryInternal::kick;
         creators["riposte"] = &RogueTriggerFactoryInternal::riposte;
-        creators["expose armor"] = &RogueTriggerFactoryInternal::expose_armor;
+        creators["target dies before next point"] = &RogueTriggerFactoryInternal::target_dies_before_next_point;
         creators["kick on enemy healer"] = &RogueTriggerFactoryInternal::kick_on_enemy_healer;
         creators["unstealth"] = &RogueTriggerFactoryInternal::unstealth;
         creators["stealth"] = &RogueTriggerFactoryInternal::stealth;
@@ -74,7 +74,10 @@ public:
 private:
     static Trigger* kick(PlayerbotAI* botAI) { return new KickInterruptSpellTrigger(botAI); }
     static Trigger* riposte(PlayerbotAI* botAI) { return new RiposteAvailableTrigger(botAI); }
-    static Trigger* expose_armor(PlayerbotAI* botAI) { return new ExposeArmorTrigger(botAI); }
+    static Trigger* target_dies_before_next_point(PlayerbotAI* botAI)
+    {
+        return new TargetDiesBeforeNextPointTrigger(botAI);
+    }
     static Trigger* kick_on_enemy_healer(PlayerbotAI* botAI)
     {
         return new KickInterruptEnemyHealerSpellTrigger(botAI);
