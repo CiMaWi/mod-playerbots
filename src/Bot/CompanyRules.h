@@ -300,6 +300,25 @@ inline std::optional<Level> CommandLevel(Who bot, bool senderIsGM)
 
     return std::nullopt;
 }
+
+// Groups-2 GR13 (plan 3.3, GR.7): what a company member's planner option is to its company. The company set is run
+// without asking: its share near the person (the board's plan: quest targets, takes and hand-ins within the pin's
+// reach, GroupRoute::Build), the way to the person (the share once the person left the reach) and the fight at hand
+// (a mate's or the person's, through the quest look). Every other option (an errand, a zone or far move, a grind, a
+// gather, a join, a dungeon, leaving) is outside: the member does not start it (GR15 makes it a wish)
+enum class PlanOption : uint8_t
+{
+    Share,
+    ToPerson,
+    FightAtHand,
+    Outside,
+    Count
+};
+
+inline bool CompanySet(PlanOption option)
+{
+    return option == PlanOption::Share || option == PlanOption::ToPerson || option == PlanOption::FightAtHand;
+}
 }  // namespace CompanyRules
 
 #endif

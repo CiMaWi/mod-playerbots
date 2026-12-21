@@ -14,9 +14,10 @@ namespace
 {
 using QuestGroupRow = ConfigRow<QuestGroupConfig>;
 
-// Every key is listed in conf.dist: a scenario overlay sets the clocks to seconds. A pair bonus, a join step and a
-// fourth step of at least 1 keep a pair below alone and each seat beyond it harder than the one before
-constexpr std::array<QuestGroupRow, 18> QuestGroupRows = {{
+// Every key but PersonReachYards (a value the nights tune) is listed in conf.dist: a scenario overlay sets the clocks
+// to seconds. A pair bonus, a join step and a fourth step of at least 1 keep a pair below alone and each seat beyond it
+// harder than the one before
+constexpr std::array<QuestGroupRow, 19> QuestGroupRows = {{
     {"StayMarginPercent", &QuestGroupConfig::StayMarginPercent, 0, 50, ConfigKind::TuningListed},
     {"MaxStayMarginPercent", &QuestGroupConfig::MaxStayMarginPercent, 0, 50, ConfigKind::TuningListed},
     {"JoinStepPercent", &QuestGroupConfig::JoinStepPercent, 1, 50, ConfigKind::TuningListed},
@@ -35,6 +36,7 @@ constexpr std::array<QuestGroupRow, 18> QuestGroupRows = {{
     {"AskYards", &QuestGroupConfig::AskYards, 5, 100, ConfigKind::TuningListed},
     {"SightSeconds", &QuestGroupConfig::SightSeconds, 1, 600, ConfigKind::TuningListed},
     {"PlanSeconds", &QuestGroupConfig::PlanSeconds, 1, 86400, ConfigKind::TuningListed},
+    {"PersonReachYards", &QuestGroupConfig::PersonReachYards, 10, 500, ConfigKind::Tuning},
 }};
 
 }  // namespace

@@ -757,6 +757,19 @@ void AfterRules()
               SameAim(back.aim, Aim{Kind::Questing, 0}) && back.owner == 1 && keeps,
           "after end: back to questing beside a person replaces it by a company, bots alone keep questing");
 }
+
+// Groups-2 GR13 (plan 3.3): the company set is the share, the way to the person and the fight at hand; every other
+// option, and every number beyond the named ones, is outside
+void CompanySetRules()
+{
+    Check(CompanySet(PlanOption::Share) && CompanySet(PlanOption::ToPerson) && CompanySet(PlanOption::FightAtHand),
+          "company set: the share, the way to the person and the fight at hand are run without asking");
+    std::size_t inside = 0;
+    for (unsigned value = 0; value <= 255; ++value)
+        inside += CompanySet(static_cast<PlanOption>(value));
+    Check(!CompanySet(PlanOption::Outside) && !CompanySet(PlanOption::Count) && inside == 3,
+          "company set: everything else is outside, " + std::to_string(inside) + " of 256 values inside");
+}
 }  // namespace
 
 int main()
@@ -771,6 +784,7 @@ int main()
     Sequences();
     WiringTable();
     AfterRules();
+    CompanySetRules();
     std::cout << "company-rules: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

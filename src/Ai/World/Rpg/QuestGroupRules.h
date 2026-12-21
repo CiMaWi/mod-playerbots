@@ -47,6 +47,9 @@ struct Tuning : FitTuning
     std::uint32_t AskSeconds = 600;        // 1..604800: a refused pair is not asked again in this time
     std::uint32_t EliteFillSeconds = 300;  // 1..3600: WS3a, the expected wait for the members an elite quest lacks
     std::uint32_t PlanSeconds = 600;       // 1..86400: groups-2 GR3b, a group with no board plan this long ends
+    // 10..500: groups-2 GR13 (GR.8), how far from the person a company's bots work (GroupRoute::Pin::reachYards); a
+    // node's reach (the travel graph's nodes lie about 100 yd apart)
+    std::uint32_t PersonReachYards = 100;
 };
 
 // What a route earns over its minutes (MemberRoute's worth and minutes: the shared plan's and, from a group of one
@@ -369,11 +372,13 @@ inline std::uint32_t PlanMap(std::span<MapStand const> members, std::optional<st
     return best;
 }
 
-// What the newest plan gives a member: whether it stands off the plan's map and whether its share has an order
+// What the newest plan gives a member: whether it stands off the plan's map and whether its share has an order;
+// groups-2 GR13: `person`, the company's person's share
 struct PlanShare
 {
     bool offMap{false};
     bool ordered{false};
+    bool person{false};
 };
 
 constexpr char const* NO_PLAN_CAUSE = "no_plan";  // the group's end (`QuestGroup ended`, cause no_plan)
@@ -382,11 +387,12 @@ constexpr char const* NO_PLAN_CAUSE = "no_plan";  // the group's end (`QuestGrou
 // each member plans alone again. A member's no-option answer asks the plan anew first (the board's). WSL3g-fix
 // (WS13b, WS.84): `leftOut`, a member waited out (away with work at the stop, left out of the plans after WaitSeconds)
 // is still the group's and its work the group's plan, so the group does not end until it is back or leaves
-// (AwaySeconds)
+// (AwaySeconds). Groups-2 GR13 (GR.7, GR.8): a company never ends by its plan, the person decides: a plan with the
+// person's share is never no plan
 inline bool NoPlan(std::span<PlanShare const> shares, bool leftOut = false)
 {
-    return !leftOut && std::none_of(shares.begin(), shares.end(),
-                                    [](PlanShare const& share) { return !share.offMap && share.ordered; });
+    return !leftOut && std::none_of(shares.begin(), shares.end(), [](PlanShare const& share)
+                                    { return share.person || (!share.offMap && share.ordered); });
 }
 
 // Groups-2 GR6 (the WSL3g landing's note, WS13b, WS.84): a board member's away marks. `away`: away by the board's view
