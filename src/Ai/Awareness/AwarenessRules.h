@@ -3052,10 +3052,11 @@ inline FlightForecast ForecastFlight(FlightChasers const& chasers, FlightSelf co
 }
 
 // The forecast's cost per second (AS11b moved it here from the leave judgement's fixed price, AS.27): thousandths of
-// the maximum health lost per chaser-second to a normal creature of the bot's level while it flees, by class id (the
-// median over a class's bare walks); AW16 measured warrior, rogue, hunter (pet off) and mage, AW17 the other six; an id
-// without a class takes the mage's
-constexpr std::array<double, 12> FLIGHT_RATE{19.4, 7.7, 9.2, 6.0, 8.9, 3.5, 8.1, 9.4, 19.4, 16.5, 19.4, 8.1};
+// the maximum health lost per chaser-second to a normal creature of the bot's level while it flees, by class id.
+// Measured from the nights' real flights (AU.14, AU6a: 86,303 flights of two sessions, a death counted as all the
+// health the bot had at the take; per class the sum of the health lost over the sum of seconds x strength, which
+// weights the long flights). The death knight takes the warrior's, an id without a class of its own the mage's
+constexpr std::array<double, 12> FLIGHT_RATE{12.2, 10.8, 9.7, 7.7, 14.1, 11.0, 10.8, 12.2, 12.2, 7.8, 12.2, 8.8};
 
 inline double FlightRate(std::uint8_t playerClass)
 {

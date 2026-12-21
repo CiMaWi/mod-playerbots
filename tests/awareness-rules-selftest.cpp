@@ -11922,38 +11922,10 @@ FightReference ReferenceFight(FightInput const& fight)
         int const level = std::max(1, fight.level + unit.levelDiff);
         ref.timer = std::max<std::uint32_t>(ref.timer, static_cast<std::uint32_t>(11 + std::max(0, level / 10 - 2)));
     }
-    // By class id as measured (AW16: warrior, hunter, rogue, mage; AW17: the other six); any other id the mage's
-    double rate = 19.4;
-    switch (fight.playerClass)
-    {
-        case 1:
-            rate = 7.7;
-            break;
-        case 2:
-            rate = 9.2;
-            break;
-        case 3:
-            rate = 6.0;
-            break;
-        case 4:
-            rate = 8.9;
-            break;
-        case 5:
-            rate = 3.5;
-            break;
-        case 6:
-        case 11:
-            rate = 8.1;
-            break;
-        case 7:
-            rate = 9.4;
-            break;
-        case 9:
-            rate = 16.5;
-            break;
-        default:
-            break;
-    }
+    // By class id as measured from the nights' flights (AU.14, AU6a), written out again here as the reference; any
+    // other id the mage's
+    constexpr std::array<double, 12> REFERENCE_RATE{12.2, 10.8, 9.7, 7.7, 14.1, 11.0, 10.8, 12.2, 12.2, 7.8, 12.2, 8.8};
+    double const rate = fight.playerClass < REFERENCE_RATE.size() ? REFERENCE_RATE[fight.playerClass] : 12.2;
     double const stay = (ref.theirs / 1000.0 / worth) * (ref.theirs / 1000.0 / worth);
     // AS.27: each unit costs its rate until its own reset, its timer from now (the bot struck it); within 30 yd of its
     // home at the run pace the lead (at most 30 / 7 s) is shorter than every timer
@@ -12057,10 +12029,11 @@ void TestAw56Named()
     fight.count = 1;
     fight.units[0].guid = 7;
     FightAnswer answer = JudgeFight(fight);
-    Check(answer.verdict == FightVerdict::Stay && std::fabs(answer.stayEnd - 0.75) < 1e-9 &&
-              std::fabs(answer.leaveEnd - (1.0 - 0.0077 * 11)) < 1e-9 && answer.timerSeconds == 11 &&
-              answer.chaserCount == 1 && answer.chasers[0] == 7 && answer.theirs == 1000,
-          "AW56 named: a warrior at full health stays against one creature of its level (25 % to kill, 8.5 % to flee)");
+    Check(
+        answer.verdict == FightVerdict::Stay && std::fabs(answer.stayEnd - 0.75) < 1e-9 &&
+            std::fabs(answer.leaveEnd - (1.0 - 0.0108 * 11)) < 1e-9 && answer.timerSeconds == 11 &&
+            answer.chaserCount == 1 && answer.chasers[0] == 7 && answer.theirs == 1000,
+        "AW56 named: a warrior at full health stays against one creature of its level (25 % to kill, 11.9 % to flee)");
     fight.healthPct = 40.0f;
     answer = JudgeFight(fight);
     Check(answer.verdict == FightVerdict::Stay && answer.scope == FightScope::Judged && !LeaveRefused(answer),
@@ -12708,7 +12681,7 @@ void TestAw56Replay(char const* file)
     double const shareSummed = 100.0 * survivedSummed / std::max(1, n);
     std::printf(
         "AW56 replay, the summed price: %d judged (%d lost); lost left %d, won left %d, survived %.2f %% (retreat.py, "
-        "take 0, AW17's rates: 9174 (222), 189, 528, 99.55)\n",
+        "take 0, AW17's rates: 9174 (222), 189, 528, 99.55; AU6b's table above)\n",
         n, lost, lostLeftSummed, wonLeftSummed, shareSummed);
     std::printf("AW56 replay, AT4a's price and AT5a's leave: lost left %d, won left %d, survived %.2f %%\n", lostLeft,
                 wonLeft, share);
@@ -12721,13 +12694,15 @@ void TestAw56Replay(char const* file)
     Check(withCasters > 0 && turnedStay[0] == 0 && turnedStay[1] == 0 && turnedLeave[1] == 0,
           "AS28 replay: a slower caster turns no leave to stay (it costs no more), one as fast as the bot changes no "
           "verdict (it costs as a melee chaser)");
-    Check(n == 9174 && lost == 222 && lostLeftSummed == 189 && wonLeftSummed == 528 &&
-              std::fabs(shareSummed - 99.55) < 0.005,
-          "AW56 replay: the staged record's row equals retreat.py's with AW17's rates (189 of 222 lost fights left, "
-          "528 of 8,952 won ones, 99.55 % survived)");
-    Check(lostLeft == 158 && wonLeft == 193 && std::fabs(share - 99.23) < 0.005,
-          "AW56 replay, AT4a's price and AT5a's leave (margin, no rule (a)): 158 of 222 lost fights left, 193 won "
-          "ones, 99.23 % survived (AT4a's price with rule (a): 181, 430, 99.46 %)");
+    // AU6b: the rates are the measured table's (before it, AW17's: 189 of 222 lost fights left, 528 won ones, 99.55 %
+    // survived, which retreat.py's numbers were; AT4a's price and AT5a's leave: 158, 193, 99.23 %)
+    Check(n == 9174 && lost == 222 && lostLeftSummed == 182 && wonLeftSummed == 605 &&
+              std::fabs(shareSummed - 99.47) < 0.005,
+          "AW56 replay: the staged record with AU6b's measured table (182 of 222 lost fights left, 605 of 8,952 won "
+          "ones, 99.47 % survived)");
+    Check(lostLeft == 157 && wonLeft == 212 && std::fabs(share - 99.21) < 0.005,
+          "AW56 replay, AT4a's price and AT5a's leave (margin, no rule (a)) with AU6b's table: 157 of 222 lost fights "
+          "left, 212 won ones, 99.21 % survived");
 }
 
 // LT1b: the trail the bot keeps as it walks (it feeds the flight's entry)
@@ -13093,8 +13068,8 @@ void TestAs11aNamed()
     Check(LeashTimerSeconds(8) == 11 && LeashTimerSeconds(43) == 13 && LeashTimerSeconds(69) == 15 &&
               LeashTimerSeconds(70) == 16,
           "flight: the leash timer by the template's minlevel is AS2's 11, 13, 15 and 16 s");
-    Check(std::fabs(FlightCostEstimate(1, Rank::Normal, 0) - 0.0077) < 1e-9 &&
-              std::fabs(FlightCostEstimate(2, Rank::Normal, 1) - 0.0092 * 1.2) < 1e-6,
+    Check(std::fabs(FlightCostEstimate(1, Rank::Normal, 0) - 0.0108) < 1e-9 &&
+              std::fabs(FlightCostEstimate(2, Rank::Normal, 1) - 0.0097 * 1.2) < 1e-6,
           "flight: the estimate is the class's flight rate times the chaser's strength at full health");
     // The take: the judgement's leave with the forecast in place of the price per class
     FightAnswer judged;
@@ -13392,6 +13367,59 @@ void TestAs11aGenerated()
           "never within it");
     Check(!broken.ranks, "flight: 2000 generated flights, the entries keep AS.26's ranks and skip other fights");
     Check(!broken.pull, "flight: 2000 generated flights, a pull never makes the forecast better");
+}
+
+// AU6b (AU.14): the table is measured from the nights' real flights (AU6a: the sum of the health lost, a death counted
+// as all the health at the take, over the sum of seconds x strength, per class, 86,303 flights). Named: the numbers
+// and the slots without a class of their own; generated: a higher rate never makes a leave more likely. The reversed
+// mutant (a higher rate costs less) must be caught
+bool FlightLeavesAtRate(double stayEnd, double health, std::array<float, 3> const& strength, std::size_t count,
+                        double rate, bool reversed)
+{
+    FightAnswer judged;
+    judged.chaserCount = static_cast<std::uint8_t>(count);
+    judged.stayEnd = stayEnd;
+    FlightChasers chasers;
+    for (std::size_t i = 0; i < count; ++i)
+        chasers.units[chasers.count++] =
+            FlightChaserAt(i + 1, 0.0f, 0.0f, 11, 0, (reversed ? 25.0 - rate : rate) / 1000.0 * strength[i]);
+    return TakesFlight(judged, ForecastFlight(chasers, FlightSelfOf(health), FlightTools{}, 0));
+}
+
+int FlightRateCounterexamples(bool reversed)
+{
+    Generator generator;
+    int counterexamples = 0;
+    for (int i = 0; i < 4000; ++i)
+    {
+        double const stayEnd = generator.Range(-1.0f, 0.05f);
+        double const health = generator.Range(0.3f, 1.0f);
+        std::size_t const count = 1 + generator.Next() % 3;
+        std::array<float, 3> const strength{generator.Range(0.5f, 3.0f), generator.Range(0.5f, 3.0f),
+                                            generator.Range(0.5f, 3.0f)};
+        double const low = generator.Range(3.0f, 22.0f);
+        double const high = generator.Range(static_cast<float>(low), 22.0f);
+        counterexamples += FlightLeavesAtRate(stayEnd, health, strength, count, high, reversed) &&
+                           !FlightLeavesAtRate(stayEnd, health, strength, count, low, reversed);
+    }
+    return counterexamples;
+}
+
+void TestAu6bRate()
+{
+    // Class ids as AU6a's record: 0 and 10 the mage's, 6 (death knight) the warrior's
+    constexpr std::array<double, 12> measured{12.2, 10.8, 9.7, 7.7, 14.1, 11.0, 10.8, 12.2, 12.2, 7.8, 12.2, 8.8};
+    bool same = true;
+    for (std::uint8_t id = 0; id < measured.size(); ++id)
+        same = same && FlightRate(id) == measured[id];
+    Check(same, "AU6b named: the rate table is AU6a's measured one (pooled: loss over seconds x strength)");
+    Check(FlightRate(200) == FlightRate(8), "AU6b named: an id without a class takes the mage's");
+    Check(FlightRate(9) < FlightRate(5) && FlightRate(5) > 3.5,
+          "AU6b named: the priest (dies in a third of its flights) is no longer the lowest, the warlock is");
+    int const cases = FlightRateCounterexamples(false);
+    std::printf("AU6b invariant rate-leave: 4000 cases, %d counterexamples\n", cases);
+    Check(cases == 0, "AU6b: 4000 generated judgements, a higher rate never makes a leave more likely");
+    Check(FlightRateCounterexamples(true) > 0, "AU6b: the mutant (a higher rate costs less) is caught");
 }
 
 // PLAN AS11a's three wrong rules: each must fail its named case (and the slow and the ranks their generated ones)
@@ -16138,6 +16166,7 @@ int main(int argc, char** argv)
     TestAs27bNamed();
     TestAs11aGenerated();
     TestAs11aMutants();
+    TestAu6bRate();
     TestAs28Caster();
     TestAs11aReplay(argc > 4 ? argv[4] : "tests/data/as-chase-cases.tsv", argc > 5 ? argv[5] : nullptr);
     TestAs12aAttacksRefused();
