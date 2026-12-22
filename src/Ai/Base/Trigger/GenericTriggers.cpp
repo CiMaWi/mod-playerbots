@@ -17,6 +17,7 @@
 #include "Corpse.h"
 #include "CreatureAI.h"
 #include "DefensiveTacticStrategy.h"
+#include "GatherPassBy.h"
 #include "GenericBuffUtils.h"
 #include "GroupClaimsBot.h"
 #include "ItemUsable.h"
@@ -92,6 +93,10 @@ bool PetAttackTrigger::IsActive()
     facts.dungeonOutOfCombat = bot->GetMap()->IsDungeon() && bot->GetGroup() && !target->IsInCombat();
     // The unit's own state first: the control reading (an aura, then the group's claims) only when it decides
     if (!PetRules::Orders(facts))
+        return false;
+
+    // Economy EC9b: at a kill on the way the bot hits first, or it has no right to the loot
+    if (GatherPassBy::WayPetWaits(botAI, target->GetGUID()))
         return false;
 
     facts.targetHeld = CombatTarget::BreakableControl(botAI, target);

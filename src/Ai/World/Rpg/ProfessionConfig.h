@@ -76,12 +76,13 @@ enum class Choice : std::uint8_t
     Estimate,  // WR25a: a circuit's or fishing trip's plan, written beside its start row
     TimedOut,  // WPC8: the trace of a stop written off timed_out at a live node, written beside its stop row
     Town,      // economy EC15b: a lagging line's town run planned, or why none is (a trip's plan, once per change)
-    Reagent    // economy EC15b: a town run's reagents bought at its supply vendor
+    Reagent,   // economy EC15b: a town run's reagents bought at its supply vendor
+    Kill       // economy EC9b: a creature killed on the way for a material the skill path lacks
 };
-constexpr std::size_t CHOICE_COUNT = 14;
+constexpr std::size_t CHOICE_COUNT = 15;
 constexpr std::array<std::string_view, CHOICE_COUNT> CHOICE_WORDS = {
-    "learn", "rank", "recipe",     "tool",     "craft",     "gather", "fish",
-    "keep",  "skip", "disenchant", "estimate", "timed_out", "town",   "reagent"};
+    "learn", "rank",       "recipe",   "tool",      "craft", "gather",  "fish", "keep",
+    "skip",  "disenchant", "estimate", "timed_out", "town",  "reagent", "kill"};
 
 enum class Reason : std::uint8_t
 {
@@ -112,9 +113,11 @@ enum class Reason : std::uint8_t
     Bought,             // WPC18: a disenchant of a green the bot bought at auction for its skill path
     WithinReachByLine,  // economy EC2b: WithinReach's status split by gathering line (above skill, no room, untaken)
     Planned,            // economy EC15b: the town row of a run the trip makes
-    Taught              // economy EC17: a trainer taught the learn, rank or recipe (before it `access`, as a refusal)
+    Taught,             // economy EC17: a trainer taught the learn, rank or recipe (before it `access`, as a refusal)
+    Killed,  // economy EC9b: the creature taken on the way is dead by the bot (value: minutes since the pick)
+    Lost     // economy EC9b: the pick ended without a kill (value: minutes; the last alternative names the cause)
 };
-constexpr std::size_t REASON_COUNT = 28;
+constexpr std::size_t REASON_COUNT = 30;
 constexpr std::array<std::string_view, REASON_COUNT> REASON_WORDS = {
     "use_soon",       "held_recipe",
     "access",         "income",
@@ -130,6 +133,7 @@ constexpr std::array<std::string_view, REASON_COUNT> REASON_WORDS = {
     "not_ready",      "within_reach",
     "bought",         "within_reach_by_line",
     "planned",        "taught",
+    "killed",         "lost",
 };
 
 constexpr std::string_view ChoiceWord(Choice choice)

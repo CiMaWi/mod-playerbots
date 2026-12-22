@@ -42,6 +42,7 @@
 #include "CatchUpRules.h"
 #include "GatherMemoryState.h"
 #include "GatherRules.h"
+#include "WayKillRules.h"
 #include "economy-cases.h"
 
 using Gather::Circuit;
@@ -3560,6 +3561,146 @@ void WayKillSearch()
           "way control: a hide counted at any skill is caught");
 }
 
+// Economy EC9b: the pick a bot holds (WayKillRules.h). The lacks: a material the path holds enough of, or has no price
+// for, is none, and units taken since the plan count. Then a seeded walk over random facts for the invariants: a step
+// comes only for the held creature, never an attack while the bot may not fight or fights, on a dead creature, on one
+// another fights, or out of reach; a kill is reported once and only for a creature the bot tapped; every pick ends
+// within its bounds. Two controls (no gate, no clock) must be caught
+struct WayRunBreaks
+{
+    int attack{0};
+    int kill{0};
+    int unended{0};
+};
+
+template <typename Rule>
+WayRunBreaks WayRunSearch(Rule rule, std::array<int, Gather::WAY_ENDS>& ends)
+{
+    WayRunBreaks breaks;
+    std::mt19937 rng(WAY_SEED);
+    auto const chance = [&rng](int percent) { return static_cast<int>(rng() % 100) < percent; };
+    constexpr std::uint32_t TICK_MS = 1000;
+    for (int run = 0; run < 3000; ++run)
+    {
+        Gather::WayHold hold;
+        hold.target = 1 + rng() % 9;
+        std::uint32_t const start = rng();  // the clock may wrap during the run
+        hold.sinceMs = start;
+        int const quirk = static_cast<int>(rng() % 4);  // 0: nothing goes wrong, the creature is never reached
+        bool alive = true;
+        bool mine = false;
+        int kills = 0;
+        bool ended = false;
+        for (std::uint32_t now = start; now - start <= Gather::WAY_KILL_MS + Gather::WAY_LOOT_MS + 2 * TICK_MS;
+             now += TICK_MS)
+        {
+            Gather::WayFacts facts;
+            facts.mayFight = !quirk || !chance(3);
+            facts.inCombat = quirk && chance(20);
+            facts.exists = !quirk || !chance(2);
+            if (alive && quirk && chance(8))
+            {
+                alive = false;
+                mine = chance(70);
+            }
+            facts.alive = alive;
+            facts.mine = mine;
+            facts.others = alive && quirk && chance(3);
+            facts.lootable = !alive && chance(80);
+            facts.skinnable = !alive && chance(60);
+            facts.yards = quirk ? static_cast<float>(rng() % 100) : 90.0f;
+            facts.inSight = chance(70);
+            if (quirk == 1 && chance(20))
+                hold.refusals += 5;
+            Gather::WayAnswer const answer = rule(hold, facts, now);
+            if (answer.step == Gather::WayStep::Attack || answer.step == Gather::WayStep::Walk)
+                breaks.attack += !facts.mayFight || facts.inCombat || !facts.exists || !facts.alive || facts.others;
+            if (answer.step == Gather::WayStep::Attack)
+                breaks.attack += facts.yards > 30.0f || !facts.inSight;
+            if (answer.killed)
+                breaks.kill += ++kills > 1 || !mine || alive;
+            if (answer.step == Gather::WayStep::End)
+            {
+                breaks.kill += (answer.end == Gather::WayEnd::Done) != (kills == 1);
+                ++ends[static_cast<std::size_t>(answer.end)];
+                ended = true;
+                break;
+            }
+        }
+        // A fight has no bound of its own here: only a run whose last look was in a fight may go on
+        breaks.unended += !ended && !quirk;
+    }
+    return breaks;
+}
+
+void WayRunCases()
+{
+    std::vector<SkillPath::Material> materials(3);
+    materials[0] = {LINEN, 20, 6, 60};
+    materials[1] = {LIGHT_LEATHER, 10, 0, 40};  // held: the path uses it and lacks none
+    materials[2] = {GREY_LOOT, 5, 5, 0};        // no price
+    std::vector<Gather::WayLack> const lacks = Gather::LackedBy(materials, [](std::uint32_t) { return 4u; });
+    Check(lacks.size() == 1 && lacks[0].item == LINEN, "way pick: only a lacking material with a price is a lack");
+    Check(Gather::StillLacking(lacks[0], 4) == 6 && Gather::StillLacking(lacks[0], 9) == 1 &&
+              Gather::StillLacking(lacks[0], 10) == 0 && Gather::StillLacking(lacks[0], 0) == 6,
+          "way pick: units taken since the plan count, a sold unit lacks no more than the plan asked");
+    Gather::Yield const held = Gather::LackingYield(LIGHT_LEATHER, 1.0, lacks);
+    Gather::Yield const lacked = Gather::LackingYield(LINEN, 0.5, lacks);
+    Check(!held.pathCopper && !held.vendorCopper && !held.otherCopper && lacked.pathCopper == 60,
+          "way pick: a kill is priced by what the path lacks alone");
+
+    Gather::WayHold none;
+    Gather::WayFacts open;
+    open.mayFight = open.exists = open.alive = open.inSight = true;
+    Check(Gather::Next(none, open, 5).step == Gather::WayStep::None, "way pick: no pick, no step");
+
+    Gather::WayHold fight;
+    fight.target = 7;
+    Check(!Gather::PetWaits(fight, 7, 500), "way pet: no wait before the bot's attack");
+    fight.fightMs = 1000;
+    Check(Gather::PetWaits(fight, 7, 1500) && !Gather::PetWaits(fight, 8, 1500) && !Gather::PetWaits(none, 0, 1500),
+          "way pet: it waits at the pick alone");
+    Check(!Gather::PetWaits(fight, 7, 1000 + Gather::WAY_PET_WAIT_MS), "way pet: the wait ends without a hit");
+    fight.hit = true;
+    Check(!Gather::PetWaits(fight, 7, 1500), "way pet: the bot's own hit ends the wait");
+
+    Gather::WayPassed passed;
+    passed.Note(7, 1000);
+    Check(passed.Has(7, 2000) && !passed.Has(8, 2000) && !passed.Has(0, 2000) &&
+              !passed.Has(7, 1000 + Gather::WAY_PASS_MS),
+          "way pick: a creature left without a kill is left for a while");
+
+    std::array<int, Gather::WAY_ENDS> ends{};
+    WayRunBreaks const real = WayRunSearch([](Gather::WayHold& hold, Gather::WayFacts const& facts, std::uint32_t now)
+                                           { return Gather::Next(hold, facts, now); }, ends);
+    Check(real.attack == 0, "way run: no step toward a creature the bot may not take now");
+    Check(real.kill == 0, "way run: a kill is the bot's own and reported once; only a killed pick is done");
+    Check(real.unended == 0, "way run: every pick ends");
+    bool everyEnd = ends[static_cast<std::size_t>(Gather::WayEnd::None)] == 0;
+    for (Gather::WayEnd const end : {Gather::WayEnd::Done, Gather::WayEnd::Taken, Gather::WayEnd::Gone,
+                                     Gather::WayEnd::TimedOut, Gather::WayEnd::Held, Gather::WayEnd::Refused})
+        everyEnd = everyEnd && ends[static_cast<std::size_t>(end)] > 0;
+    Check(everyEnd, "way run: every end is exercised");
+    std::array<int, Gather::WAY_ENDS> ignored{};
+    Check(WayRunSearch(
+              [](Gather::WayHold& hold, Gather::WayFacts facts, std::uint32_t now)
+              {
+                  facts.mayFight = true;
+                  return Gather::Next(hold, facts, now);
+              },
+              ignored)
+                  .attack > 0,
+          "way run control: the gate ignored is caught");
+    Check(WayRunSearch(
+              [](Gather::WayHold& hold, Gather::WayFacts const& facts, std::uint32_t now)
+              {
+                  hold.sinceMs = now;
+                  return Gather::Next(hold, facts, now);
+              },
+              ignored)
+                  .unended > 0,
+          "way run control: no clock is caught");
+}
 }  // namespace
 
 int main(int argc, char** argv)
@@ -3598,6 +3739,7 @@ int main(int argc, char** argv)
     CreatureSearch();
     WayKillCases();
     WayKillSearch();
+    WayRunCases();
     RateCases();
     MarketSearch();
     GatherRateSearch();

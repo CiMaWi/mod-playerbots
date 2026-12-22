@@ -8,11 +8,18 @@
 
 #include <algorithm>
 #include <array>
+#include <initializer_list>
 #include <limits>
+#include <memory>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
 
+#include "AttackersValue.h"
+#include "Awareness.h"
+#include "AwarenessRules.h"
+#include "BankMailState.h"
 #include "Creature.h"
 #include "DBCStores.h"
 #include "GameObject.h"
@@ -21,18 +28,25 @@
 #include "GatherRules.h"
 #include "GoalInterface.h"
 #include "InventorySlots.h"
+#include "Log.h"
 #include "LootObjectStack.h"
 #include "MoveSpline.h"
 #include "NewRpgInfo.h"
+#include "NewRpgSoughtTarget.h"
 #include "ObjectMgr.h"
 #include "PlannerBotState.h"
+#include "PlannerRecipes.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "ProfessionConfig.h"
+#include "RecipeIndex.h"
 #include "SkillPathLive.h"
+#include "TestConstraints.h"
 #include "Timer.h"
+#include "UpkeepRules.h"
+#include "WayKillRules.h"
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
 
@@ -515,5 +529,349 @@ void NoteStatusEnd(PlayerbotAI* botAI, std::uint32_t oldStatus)
                                oldStatus);
         }
     }
+}
+
+namespace
+{
+// The bot may take a creature on the way now: GoalApply::WayPickAllowed's inputs. A bot that follows a master leaves
+// the fights to it
+bool MayTakeKill(PlayerbotAI* botAI, Player* bot, BotGoals const* goals)
+{
+    Player const* master = botAI->GetMaster();
+    return Planner::GoalApply::WayPickAllowed(goals && (!master || master == bot), !bot->GetMap()->Instanceable(),
+                                              TestConstraints::StartsFights(botAI->testConstraints),
+                                              bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS));
+}
+
+// The status leaves room for a kill on the way: no flight, battle, shore or joined work, no visit, no target of its
+// own (a quest's, a creature stop's). A trip only while it walks: a stop may be the wait for a ship
+bool StatusTakesKill(PlayerbotAI* botAI, Player* bot)
+{
+    if (!bot->IsAlive() || bot->IsInFlight() || bot->GetTransport() || bot->GetVehicle() || bot->IsInWater() ||
+        BankMail::VisitRuns(botAI->bankMail) || !SoughtTarget::Held(botAI->rpgInfo).IsEmpty())
+        return false;
+    if (auto const* gather = std::get_if<NewRpgInfo::DoGather>(&botAI->rpgInfo.data); gather && gather->creatureEntry)
+        return false;
+    switch (botAI->rpgInfo.GetStatus())
+    {
+        case RPG_TRAVEL_FLIGHT:
+        case RPG_OUTDOOR_PVP:
+        case RPG_DO_FISH:
+        case RPG_DO_JOIN:
+            return false;
+        case RPG_TRAVEL:
+            return bot->isMoving();
+        default:
+            return true;
+    }
+}
+
+// The path's lacks and the zone's drop rows that give one, made once per plan, zone and skinning state
+void RefreshLacks(Gather::WayKills& kills, Player* bot, BotGoals const& goals, Recipes::RecipeIndex const& index)
+{
+    uint32 const zone = bot->GetZoneId();
+    bool const skins = bot->GetSkillValue(SKILL_SKINNING) > 0 && HoldsSkinningTool(bot);
+    if (kills.path == goals.path && kills.zone == zone && kills.skins == skins)
+        return;
+    if (kills.path != goals.path)
+        kills.lacks =
+            Gather::LackedBy(goals.path->materials, [bot](uint32 item) { return bot->GetItemCount(item, false); });
+    kills.path = goals.path;
+    kills.zone = zone;
+    kills.skins = skins;
+    kills.rows.clear();
+    kills.entries.clear();
+    for (Gather::WayLack const& lack : kills.lacks)
+        for (std::size_t const at : index.DropsOf(lack.item))
+        {
+            Recipes::DropRow const& row = index.Drops()[at];
+            if (row.zone != zone || (row.kind == Recipes::DropKind::Skin && (!skins || row.skill != Gather::SKINNING)))
+                continue;
+            kills.rows.push_back(static_cast<uint32>(at));
+            kills.entries.push_back(row.entry);
+        }
+    std::sort(kills.entries.begin(), kills.entries.end());
+    kills.entries.erase(std::unique(kills.entries.begin(), kills.entries.end()), kills.entries.end());
+}
+
+// Awareness takes the fight with this one creature now (the joiners, the bot's health and care): no wait
+bool FightTaken(PlayerbotAI* botAI, Creature const* creature)
+{
+    Awareness::TargetOffer const offer{creature->GetGUID().GetRawValue(), 0};
+    return Awareness::PickTarget(botAI, &offer, 1, false).answer.act == AwarenessRules::PickAct::Take;
+}
+
+bool OthersFight(Player* bot, Creature const* creature)
+{
+    return creature->hasLootRecipient() ? !creature->isTappedBy(bot)
+                                        : creature->IsInCombat() && creature->GetVictim() != bot;
+}
+
+// The rows of a pick (`kill`, ref the creature's entry), alternatives item and skill (the material's line) first
+void WayRow(Player* bot, Gather::WayHold const& hold, Professions::Reason reason, float value,
+            std::initializer_list<std::pair<std::string_view, float>> more)
+{
+    WorldLogFormat::Alternatives alternatives{{"item", static_cast<float>(hold.item)},
+                                              {"skill", static_cast<float>(hold.skill)}};
+    for (auto const& [word, amount] : more)
+        alternatives.Add({word, amount});
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Profession,
+                       Professions::ChoiceWord(Professions::Choice::Kill), Professions::ReasonWord(reason), value,
+                       alternatives, hold.entry);
+}
+
+float MinutesSince(uint32 thenMs)
+{
+    return static_cast<float>(GetMSTimeDiffToNow(thenMs)) / (MINUTE * IN_MILLISECONDS);
+}
+}  // namespace
+
+void LookForKill(PlayerbotAI* botAI)
+{
+    BotGoals* goals = RatedGoals(botAI);
+    if (!goals || !goals->path || goals->path->materials.empty())
+        return;
+    Player* bot = botAI->GetBot();
+    if (!goals->wayKills)
+        goals->wayKills = std::make_shared<Gather::WayKills>();
+    Gather::WayKills& kills = *goals->wayKills;
+    uint32 const now = getMSTime();
+    if (kills.hold.target || getMSTimeDiff(kills.lookMs, now) < Gather::WAY_LOOK_MS || bot->IsInCombat())
+        return;
+    kills.lookMs = now;
+    // A test bot's trace of a look that holds nothing, a held one's too (TestProbe::On leaves those out); a line only
+    // when the answer changes
+    auto const traces = [botAI, &kills](std::string_view why, uint32 kind)
+    {
+        if (!botAI->testConstraints || (kills.traced == why && kills.tracedKind == kind))
+            return false;
+        kills.traced = why;
+        kills.tracedKind = kind;
+        return true;
+    };
+    auto const probe = [bot, &kills, &traces](std::string_view why)
+    {
+        if (traces(why, 0))
+            LOG_INFO("playerbots", "[Probe] {} way kill none: {}, zone {}, lacks {}, kinds {}", bot->GetName(), why,
+                     kills.zone, kills.lacks.size(), kills.entries.size());
+    };
+    std::shared_ptr<Recipes::RecipeIndex const> const index = Planner::CurrentRecipeIndex();
+    if (!index)
+        return;
+    if (!MayTakeKill(botAI, bot, goals) || !StatusTakesKill(botAI, bot))
+        return probe("held");
+    RefreshLacks(kills, bot, *goals, *index);
+    if (kills.entries.empty())
+        return probe("no kind here");
+    // What it still lacks now, with the units taken since the plan
+    std::vector<Gather::WayLack> lacks;
+    for (Gather::WayLack const& lack : kills.lacks)
+        if (Gather::StillLacking(lack, bot->GetItemCount(lack.item, false)))
+            lacks.push_back(lack);
+    if (lacks.empty())
+        return probe("lacks nothing now");
+
+    std::vector<Creature*> creatures;
+    std::size_t candidates = 0;
+    SoughtTarget::Nearest(
+        bot, kills.entries, sPlayerbotAIConfig.SightDistance,
+        [bot, &kills, now](Creature* creature)
+        {
+            return SoughtTarget::Open(bot, creature) && !creature->IsCritter() && bot->IsValidAttackTarget(creature) &&
+                   !kills.passed.Has(creature->GetGUID().GetRawValue(), now);
+        },
+        [&creatures](Creature* creature)
+        {
+            creatures.push_back(creature);
+            return creatures.size() >= Gather::WAY_CANDIDATES;
+        },
+        candidates);
+    if (creatures.empty())
+        return probe("no creature in sight");
+
+    Gather::Gatherer gatherer = GathererOf(bot, *goals->gatherRates);
+    gatherer.level = bot->GetLevel();
+    gatherer.side = Materials::SideBit(bot->GetTeamId());
+    std::vector<Gather::WayCreature> seen;
+    std::vector<GatherYield> materials;
+    for (Creature* creature : creatures)
+    {
+        Gather::WayCreature way;
+        way.othersFight = OthersFight(bot, creature);
+        Gather::Node& node = way.seen.node;
+        node.kind = Gather::StopKind::Creature;
+        node.id = creature->GetSpawnId();
+        node.creature.minLevel = node.creature.maxLevel = creature->GetLevel();
+        node.creature.eliteShare = creature->isElite() ? 1.0f : 0.0f;
+        uint16 hostiles = 0;
+        node.risk = LiveRisk(botAI, bot, creature, hostiles);
+        for (uint32 const at : kills.rows)
+        {
+            Recipes::DropRow const& row = index->Drops()[at];
+            if (row.entry != creature->GetEntry())
+                continue;
+            Gather::Yield const yield = Gather::LackingYield(row.item, row.perKill, lacks);
+            if (!yield.pathCopper)
+                continue;
+            (row.kind == Recipes::DropKind::Skin ? node.creature.hide : node.yields).push_back(yield);
+            materials.push_back({row.item, row.perKill});
+        }
+        way.seen.detourYards = DetourYards(bot, creature);
+        seen.push_back(std::move(way));
+    }
+    Gather::KillGate gate;
+    gate.room = RoomOf(botAI, goals, &materials);
+    std::size_t const pick = Gather::KillOnTheWay(seen, gate, gatherer);
+    if (pick == Gather::NO_PICK)
+    {
+        // The creature nearest to an offer: the best net of those judged by their worth, else the nearest
+        std::size_t best = 0;
+        Gather::WayKill shown = Gather::JudgeWayKill(seen[0], gate, gatherer);
+        for (std::size_t at = 1; at < seen.size(); ++at)
+        {
+            Gather::WayKill const kill = Gather::JudgeWayKill(seen[at], gate, gatherer);
+            if (kill.cause == Gather::WayKillCause::NotWorthIt &&
+                (shown.cause != Gather::WayKillCause::NotWorthIt || kill.net > shown.net))
+            {
+                best = at;
+                shown = kill;
+            }
+        }
+        if (traces("refused", creatures[best]->GetEntry() * 16 + static_cast<uint32>(shown.cause)))
+            LOG_INFO("playerbots",
+                     "[Probe] {} way kill refused {} level {}: cause {}, net {:.2f}, minutes {:.2f}, detour {:.0f}",
+                     bot->GetName(), creatures[best]->GetEntry(), creatures[best]->GetLevel(),
+                     static_cast<uint32>(shown.cause), shown.net, Gather::WayKillMinutes(seen[best].seen, gatherer),
+                     seen[best].seen.detourYards);
+        return;
+    }
+    if (!bot->IsWithinLOSInMap(creatures[pick]))
+        return probe("no line of sight");
+    if (!FightTaken(botAI, creatures[pick]))
+        return probe("awareness refuses");
+
+    // The material of the pick: the one its kill is worth the most for
+    Gather::Node const& node = seen[pick].seen.node;
+    std::vector<Gather::Yield> given = node.yields;
+    if (Gather::SkinsAtSkill(node, gatherer))
+        given.insert(given.end(), node.creature.hide.begin(), node.creature.hide.end());
+    auto const main = std::max_element(given.begin(), given.end(), [](Gather::Yield const& a, Gather::Yield const& b)
+                                       { return a.perNode * a.pathCopper < b.perNode * b.pathCopper; });
+    if (main == given.end())
+        return;
+    auto const lack = std::find_if(lacks.begin(), lacks.end(),
+                                   [main](Gather::WayLack const& candidate) { return candidate.item == main->item; });
+    kills.hold = Gather::WayHold{};
+    kills.hold.target = creatures[pick]->GetGUID().GetRawValue();
+    kills.hold.entry = creatures[pick]->GetEntry();
+    kills.hold.item = main->item;
+    kills.hold.skill = lack->skill;
+    kills.hold.sinceMs = now;
+    WayRow(bot, kills.hold, Professions::Reason::OnTheWay,
+           static_cast<float>(Gather::JudgeWayKill(seen[pick], gate, gatherer).net),
+           {{"lacking", static_cast<float>(Gather::StillLacking(*lack, bot->GetItemCount(lack->item, false)))},
+            {"detour", seen[pick].seen.detourYards}});
+}
+
+bool HoldsKill(PlayerbotAI* botAI)
+{
+    BotGoals const* goals = botAI->planner.goals.get();
+    return goals && goals->wayKills && goals->wayKills->hold.target;
+}
+
+Gather::WayStep NextWayStep(PlayerbotAI* botAI, Creature*& creature)
+{
+    creature = nullptr;
+    if (!HoldsKill(botAI))
+        return Gather::WayStep::None;
+    Player* bot = botAI->GetBot();
+    BotGoals* goals = botAI->planner.goals.get();
+    Gather::WayKills& kills = *goals->wayKills;
+    creature = botAI->GetCreature(ObjectGuid(kills.hold.target));
+    Gather::WayFacts facts;
+    facts.mayFight = bot->IsAlive() && MayTakeKill(botAI, bot, RatedGoals(botAI));
+    facts.inCombat = bot->IsInCombat();
+    facts.exists = creature && creature->IsInWorld();
+    if (facts.exists)
+    {
+        facts.alive = creature->IsAlive();
+        facts.mine = creature->isTappedBy(bot);
+        facts.others = OthersFight(bot, creature);
+        facts.lootable = creature->HasFlag(UNIT_DYNAMIC_FLAGS, UNIT_DYNFLAG_LOOTABLE);
+        facts.skinnable = kills.skins && creature->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_SKINNABLE);
+        facts.yards = bot->GetDistance(creature);
+        facts.inSight = facts.yards <= Gather::WAY_ENGAGE_YARDS && bot->IsWithinLOSInMap(creature);
+    }
+    uint32 const now = getMSTime();
+    Gather::WayAnswer answer = Gather::Next(kills.hold, facts, now);
+    // The fight is asked once more as it begins: others may have come near since the pick
+    if (answer.step == Gather::WayStep::Attack &&
+        (!AttackersValue::IsPossibleTarget(creature, bot) || !FightTaken(botAI, creature)))
+        answer = {Gather::WayStep::End, Gather::WayEnd::Crowded, false};
+    if (botAI->testConstraints && facts.exists && !facts.alive &&
+        (answer.killed || answer.end == Gather::WayEnd::Taken))
+        LOG_INFO("playerbots", "[Probe] {} way kill dead {}: mine {}, own hit {}, loot right {}, fight {} ms",
+                 bot->GetName(), kills.hold.entry, facts.mine, kills.hold.hit,
+                 creature->IsDamageEnoughForLootingAndReward(),
+                 kills.hold.fightMs ? getMSTimeDiff(kills.hold.fightMs, now) : 0);
+    if (answer.killed)
+    {
+        WayRow(bot, kills.hold, Professions::Reason::Killed, MinutesSince(kills.hold.sinceMs), {});
+        // A ranged bot stands farther off than the loot distance: the corpse gets the look's reach
+        botAI->GetAiObjectContext()
+            ->GetValue<LootObjectStack*>("available loot")
+            ->Get()
+            ->Add(creature->GetGUID(), sPlayerbotAIConfig.SightDistance);
+    }
+    if (answer.step == Gather::WayStep::End)
+    {
+        if (answer.end != Gather::WayEnd::Done)
+        {
+            WayRow(bot, kills.hold, Professions::Reason::Lost, MinutesSince(kills.hold.sinceMs),
+                   {{Gather::WAY_END_WORDS[static_cast<std::size_t>(answer.end)], 1.0f}});
+            kills.passed.Note(kills.hold.target, now);
+        }
+        kills.hold = Gather::WayHold{};
+    }
+    return answer.step;
+}
+
+void NoteWayRefusal(PlayerbotAI* botAI)
+{
+    if (HoldsKill(botAI))
+        ++botAI->planner.goals->wayKills->hold.refusals;
+}
+
+bool AttackWayTarget(PlayerbotAI* botAI)
+{
+    if (!HoldsKill(botAI))
+        return false;
+    // The attack can run other actions: keep the state alive over the call
+    std::shared_ptr<Gather::WayKills> const kills = botAI->planner.goals->wayKills;
+    kills->hold.attacking = true;
+    bool const attacked = botAI->DoSpecificAction("new rpg attack quest target", Event(), true);
+    kills->hold.attacking = false;
+    if (attacked && !kills->hold.fightMs)
+        kills->hold.fightMs = std::max<uint32>(getMSTime(), 1);
+    return attacked;
+}
+
+ObjectGuid WayTarget(PlayerbotAI* botAI)
+{
+    if (!HoldsKill(botAI) || !botAI->planner.goals->wayKills->hold.attacking)
+        return ObjectGuid::Empty;
+    return ObjectGuid(botAI->planner.goals->wayKills->hold.target);
+}
+
+void NoteWayHit(PlayerbotAI* botAI, ObjectGuid victim)
+{
+    if (HoldsKill(botAI) && botAI->planner.goals->wayKills->hold.target == victim.GetRawValue())
+        botAI->planner.goals->wayKills->hold.hit = true;
+}
+
+bool WayPetWaits(PlayerbotAI* botAI, ObjectGuid target)
+{
+    return HoldsKill(botAI) &&
+           Gather::PetWaits(botAI->planner.goals->wayKills->hold, target.GetRawValue(), getMSTime());
 }
 }  // namespace GatherPassBy

@@ -11,13 +11,15 @@
 
 #include "ObjectGuid.h"
 
+class Creature;
 class LootObject;
 class PlayerbotAI;
 
 namespace Gather
 {
 struct PushOut;
-}
+enum class WayStep : std::uint8_t;
+}  // namespace Gather
 
 // Passing by (professions plan WR13c, DECISIONS WR.14): the gather rules (GatherRules.h JudgeNode, JudgeHide) in front
 // of the loot stack, for a persistent bot whose newest plan brought gather rates (in every status, a trip's too);
@@ -51,6 +53,30 @@ void NoteStatusEnd(PlayerbotAI* botAI, std::uint32_t oldStatus);
 // player master: room for its single take (economy EC5, DECISIONS EC.11, Gather::TakeRoom), no bag fill limit. A bot
 // that keeps no possessions keeps the bag fill limit its loot is stored by (StoreLootAction)
 bool HasRoom(PlayerbotAI* botAI, ObjectGuid guid);
+
+// Kills on the way (economy EC9b, WayKillRules.h), on the bot's map thread
+// AddAllLootAction's look, at most every WAY_LOOK_MS: the best creature in sight that gives a material the skill path
+// lacks (Gather::KillOnTheWay) becomes the bot's one named pick. No creature search while the path lacks nothing here
+void LookForKill(PlayerbotAI* botAI);
+
+// The bot holds a pick (the trigger). O(1)
+bool HoldsKill(PlayerbotAI* botAI);
+
+// The pick's next step and its creature; writes the pick's end row and clears it at an end
+Gather::WayStep NextWayStep(PlayerbotAI* botAI, Creature*& creature);
+
+// A walk or an attack of the pick failed
+void NoteWayRefusal(PlayerbotAI* botAI);
+
+// "new rpg attack quest target" on the pick; WayTarget names it to the attack while the call runs (else empty)
+bool AttackWayTarget(PlayerbotAI* botAI);
+ObjectGuid WayTarget(PlayerbotAI* botAI);
+
+// BotEvents' OnDamage: the bot itself damaged the unit. O(1)
+void NoteWayHit(PlayerbotAI* botAI, ObjectGuid victim);
+
+// "pet should attack": the pet is not sent at the pick before the bot's own hit (Gather::PetWaits). O(1)
+bool WayPetWaits(PlayerbotAI* botAI, ObjectGuid target);
 }  // namespace GatherPassBy
 
 // LootAction.cpp: what the bot's full bags may push out for a take (DestroyForLoot's rule without its destroy, EC5)
