@@ -161,17 +161,25 @@ void AbortTrip(PlayerbotAI* botAI, HeldTrip const& data, Outcome outcome, Status
                        {{"replans", static_cast<float>(data.trip.replans)}}, data.tripId);
 }
 
+// A holder as a word: a status's own, `follow` or `ghost` for the two that are none
+char const* HolderWord(uint32 holder)
+{
+    if (holder == RpgStatus::FOLLOW_HOLDER)
+        return "follow";
+    if (holder == RpgStatus::GHOST_HOLDER)
+        return "ghost";
+    return WorldLog::NewRpgStatusWord(static_cast<int32>(holder));
+}
+
 // PT2 (the check givers_passed_per_100_trips): the givers in reach the follower skipped on this trip, one row at its
 // end, only where there were some; the reason is the holder's word, the value the count
 void NoteGiversPassed(PlayerbotAI* botAI, HeldTrip const& data)
 {
     if (!data.giversSkipped)
         return;
-    uint32 const holder = botAI->GetTravel().TripHolder();
-    char const* const word =
-        holder == RpgStatus::FOLLOW_HOLDER ? "follow" : WorldLog::NewRpgStatusWord(static_cast<int32>(holder));
-    WorldLog::Decision(botAI->GetBot(), WorldLogFormat::DecisionKind::Trip, "givers", word,
-                       static_cast<float>(data.giversSkipped), {}, data.tripId);
+    WorldLog::Decision(botAI->GetBot(), WorldLogFormat::DecisionKind::Trip, "givers",
+                       HolderWord(botAI->GetTravel().TripHolder()), static_cast<float>(data.giversSkipped), {},
+                       data.tripId);
 }
 
 // A trip that ends with its bot in the air lands it, whatever ended it (pathing PA31, the cause of PA30's group A: a
@@ -189,6 +197,10 @@ void LandsItsBot(PlayerbotAI* botAI, HeldTrip const& trip)
 void Change(PlayerbotAI* botAI, NewRpgInfo::RpgData next, Outcome outcome, StatusEnd::Note const& note,
             char const* word)
 {
+    // A ghost's trip is no status's: its caller reads that a status took the bot
+    if (botAI->GetTravel().HoldsGhostTrip())
+        RpgStatus::TripEnded(botAI, Outcome::Interrupted,
+                             {.word = "abort", .source = "abort:status", .text = "a status took the ghost"});
     NewRpgInfo& info = botAI->rpgInfo;
     NewRpgStatus const oldStatus = info.GetStatus();
     bool const toIdle = std::holds_alternative<NewRpgInfo::Idle>(next);
@@ -360,6 +372,26 @@ bool RpgStatus::BeginFollowTrip(PlayerbotAI* botAI, WorldPosition const& dest)
     return BeginHeldTrip(botAI, dest, FOLLOW_HOLDER);
 }
 
+bool RpgStatus::BeginGhostTrip(PlayerbotAI* botAI, WorldPosition const& dest)
+{
+    Player const* const bot = botAI->GetBot();
+    BotTravel& travel = botAI->GetTravel();
+    if (bot->IsAlive() || !bot->HasPlayerFlag(PLAYER_FLAGS_GHOST) || travel.HoldsGhostTrip())
+        return false;
+    // What the living bot left open would hold the follower: its loot is never finished, its trip never stepped
+    travel.CancelLootInteraction("ghost");
+    TripEnded(botAI, Outcome::Interrupted,
+              {.word = "abort", .source = "abort:ghost", .text = "its ghost begins a trip of its own"});
+    return BeginHeldTrip(botAI, dest, GHOST_HOLDER);
+}
+
+void RpgStatus::GhostRevived(PlayerbotAI* botAI)
+{
+    if (botAI->GetTravel().HoldsGhostTrip())
+        TripEnded(botAI, Outcome::Interrupted,
+                  {.word = "abort", .source = "abort:revived", .text = "the ghost lives again"});
+}
+
 void RpgStatus::TripEnded(PlayerbotAI* botAI, StatusEnd::Outcome outcome, StatusEnd::Note note)
 {
     BotTravel& travel = botAI->GetTravel();
@@ -396,14 +428,12 @@ void RpgStatus::TripEnded(PlayerbotAI* botAI, StatusEnd::Outcome outcome, Status
 char const* RpgStatus::TripGoal(PlayerbotAI* botAI, bool inn)
 {
     // Awareness AW38b: the walk out of ground the bot cannot survive (INTERFACE.md §3.6)
-    if (!inn && Awareness::LeaveWalks(botAI))
-        return "leave";
     uint32 const holder = botAI->GetTravel().TripHolder();
+    if (!inn && holder != GHOST_HOLDER && Awareness::LeaveWalks(botAI))
+        return "leave";
     if (inn || StatusEnd::TripEndsHolder(holder))
         return inn ? "inn" : "order";
-    if (holder == FOLLOW_HOLDER)
-        return "follow";
-    return WorldLog::NewRpgStatusWord(static_cast<int32>(holder));
+    return HolderWord(holder);
 }
 
 std::optional<StatusEnd::TripEnd> RpgStatus::TakeTripEnd(PlayerbotAI* botAI)
@@ -414,6 +444,11 @@ std::optional<StatusEnd::TripEnd> RpgStatus::TakeTripEnd(PlayerbotAI* botAI)
 std::optional<StatusEnd::TripEnd> RpgStatus::TakeFollowTripEnd(PlayerbotAI* botAI)
 {
     return RpgStatusCore::Hold(botAI->GetTravel()).TakeEnd(FOLLOW_HOLDER);
+}
+
+std::optional<StatusEnd::TripEnd> RpgStatus::TakeGhostTripEnd(PlayerbotAI* botAI)
+{
+    return RpgStatusCore::Hold(botAI->GetTravel()).TakeEnd(GHOST_HOLDER);
 }
 
 NewRpgInfo::Travel RpgStatus::TripTo(WorldPosition dest, std::string place)

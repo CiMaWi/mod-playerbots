@@ -34,7 +34,7 @@ void ObserveTravelProgress(BotTravel& block, Player& bot, HeldTrip& travel, uint
         leg && leg->type == TravelRoute::LegType::Transport && travel.trip.boarding == TravelLegs::Boarding::Approach;
     TravelProgress::OwnerFacts facts;
     facts.combat = combat;
-    facts.alive = bot.IsAlive();
+    facts.alive = StatusEnd::FollowerSteps(block.TripHolder(), bot.IsAlive());  // a ghost's own trip has its clocks
     facts.external = external;
     facts.canMove = canMove;
     facts.loot = block.HasLootInteraction();

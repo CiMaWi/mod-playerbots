@@ -82,6 +82,9 @@ public:
     // PA76 (G414): the bound of a rider that cannot get off (TravelLegs::StrandedStep), across trips
     TravelLegs::Stranded& StrandedRider() { return strandedRider; }
     uint32 TripHolder() const { return hold.Holder(); }
+    // The held trip is a ghost's (RpgStatus::BeginGhostTrip): the dead engine steps it, and the dead's own walk and
+    // reclaim yield to it. O(1)
+    bool HoldsGhostTrip() const { return Trip() && TripHolder() == StatusEnd::GHOST_HOLDER; }
     // UpdateAI's travel hook ahead of the AI's delays: passenger check, aboard placement, pending dismount, loot
     // interaction and trip progress, mount trace
     void PreGate(uint32 maintenanceMs, HeldTrip* travel, std::optional<TravelTraceIdentity> const& traceTravel);
