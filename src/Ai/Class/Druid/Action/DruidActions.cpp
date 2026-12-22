@@ -290,6 +290,30 @@ bool CastRejuvenationOnNotFullAction::isUseful()
     return GetTarget();
 }
 
+// KC.221: the patient where it carries the bot's Rejuvenation or Regrowth, else the member in reach at Low health or
+// below that carries one and has the least health; none makes the cast impossible
+Unit* CastPartySwiftmendAction::GetTarget()
+{
+    auto const carriesOwnHot = [this](Unit* unit)
+    { return botAI->GetAura("rejuvenation", unit, true) || botAI->GetAura("regrowth", unit, true); };
+
+    Unit* const patient = HealPartyMemberAction::GetTarget();
+    if (patient && patient->IsAlive() && carriesOwnHot(patient))
+        return patient;
+
+    Player* best = nullptr;
+    for (Player* member : ReachRule::MembersInReach(bot))
+    {
+        if (!member || member == patient || !member->IsAlive() ||
+            member->GetHealthPct() > sPlayerbotAIConfig.LowHealth ||
+            bot->GetDistance(member) > sPlayerbotAIConfig.SpellDistance || !carriesOwnHot(member))
+            continue;
+        if (!best || member->GetHealthPct() < best->GetHealthPct())
+            best = member;
+    }
+    return best;
+}
+
 // --- Blanket HoT actions ---
 
 ObjectGuid BlanketHotTargetValue::Calculate()

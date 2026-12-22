@@ -149,19 +149,7 @@ public:
     }
 };
 
-class NoHealerDpsStrategyTrigger : public Trigger
-{
-public:
-    NoHealerDpsStrategyTrigger(PlayerbotAI* botAI) : Trigger(botAI, "no healer dps strategy") {}
-
-    bool IsActive() override
-    {
-        return !botAI->HasStrategy("healer dps", BOT_STATE_COMBAT);
-    }
-};
-
-// Blanketing and healer dps compete for a druid in tree form, so healer dps does not take effect
-// for a grouped resto druid with tree form.
+// KC.220: no healer dps for a grouped druid that knows Tree of Life (the name is the old one)
 class HealerShouldAttackAndNotBlanketingTrigger : public HealerShouldAttackTrigger
 {
 public:
@@ -173,19 +161,6 @@ public:
         return value;
     }
     bool IsActive() override;
-};
-
-class BlanketHotTrigger : public Trigger
-{
-public:
-    BlanketHotTrigger(PlayerbotAI* botAI, std::string const& name, std::string const& spell)
-        : Trigger(botAI, name), _spell(spell) {}
-
-    Unit* GetTarget() override;
-    bool IsActive() override;
-
-private:
-    std::string _spell;
 };
 
 class ProwlTrigger : public Trigger

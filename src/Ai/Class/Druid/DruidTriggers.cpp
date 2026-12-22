@@ -23,22 +23,14 @@ bool TreeFormTrigger::IsActive()
     return !bot->HasAura(SPELL_TREE_OF_LIFE);
 }
 
+// KC.220: a grouped druid that knows Tree of Life heals in the form and does no healer damage (each damage spell would
+// leave the form and the next heal retake it)
 bool HealerShouldAttackAndNotBlanketingTrigger::IsActive()
 {
-    if (bot->GetGroup() && bot->HasSpell(SPELL_TREE_OF_LIFE) && botAI->HasStrategy("blanketing", BOT_STATE_COMBAT))
+    if (bot->GetGroup() && bot->HasSpell(SPELL_TREE_OF_LIFE))
         return false;
 
     return HealerShouldAttackTrigger::IsActive();
-}
-
-Unit* BlanketHotTrigger::GetTarget() { return botAI->GetUnit(AI_VALUE2(ObjectGuid, "blanket hot target", _spell)); }
-
-bool BlanketHotTrigger::IsActive()
-{
-    if (!bot->GetGroup() || !botAI->HasStrategy("resto", BOT_STATE_COMBAT))
-        return false;
-
-    return GetTarget();
 }
 
 bool AquaticFormTrigger::IsActive()

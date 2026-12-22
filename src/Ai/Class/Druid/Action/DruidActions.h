@@ -339,6 +339,9 @@ public:
         : HealPartyMemberAction(botAI, "swiftmend", 15.0f, HealingManaEfficiency::MEDIUM)
     {
     }
+
+    // KC.221: a hurt member carrying the bot's Rejuvenation or Regrowth, which Swiftmend consumes
+    Unit* GetTarget() override;
 };
 
 class CastPartyNourishAction : public HealPartyMemberAction

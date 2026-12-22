@@ -1532,6 +1532,77 @@ void TestBalanceEclipse()
     Check(innervateLow == 1, "Balance's Innervate at Low mana");
 }
 
+// KC.220, KC.221: Restoration. One tree form row while grouped (the only Instead); Wild Growth one group row; Swiftmend
+// at Critical and Low only; medium Rejuvenation, Nourish, Regrowth; almost full Rejuvenation (and the instant Healing
+// Touch); Innervate at Low mana; Lifebloom a Renewal row on the tank at three stacks; the blankets Renewal rows on the
+// party while grouped
+void TestRestoLadder()
+{
+    using spec::HealScope;
+    spec::TableView const table = druid::RestoTable.View();
+    auto const grouped = [](spec::Row const& row)
+    {
+        for (uint8_t t = 0; t < row.whenCount; ++t)
+            if (row.when[t].atom == spec::Atom::Grouped)
+                return true;
+        return false;
+    };
+    size_t tree = 0;
+    size_t treeGrouped = 0;
+    size_t instead = 0;
+    size_t wildGroup = 0;
+    size_t wildOther = 0;
+    size_t swiftWrong = 0;
+    size_t swift = 0;
+    size_t innervateLow = 0;
+    size_t lifebloom = 0;
+    size_t blankets = 0;
+    std::vector<std::string> medium;
+    std::vector<std::string> almostFull;
+    for (size_t i = 0; i < table.count; ++i)
+    {
+        spec::Row const& row = table.rows[i];
+        std::string const action(row.action);
+        if (!row.instead.empty())
+            ++instead;
+        if (row.kind == spec::Kind::Form && action == "tree form")
+        {
+            ++tree;
+            treeGrouped += grouped(row) ? 1 : 0;
+        }
+        if (action == "wild growth on party")
+            ++(row.kind == spec::Kind::Heal && row.scope == HealScope::Group ? wildGroup : wildOther);
+        if (action == "swiftmend on party")
+        {
+            ++swift;
+            swiftWrong += row.health == spec::HealthTier::Critical || row.health == spec::HealthTier::Low ? 0 : 1;
+        }
+        if (row.kind == spec::Kind::Heal && row.scope == HealScope::One && row.health == spec::HealthTier::Medium)
+            medium.push_back(action);
+        if (row.kind == spec::Kind::Heal && row.scope == HealScope::One && row.health == spec::HealthTier::AlmostFull &&
+            row.whenCount == 0)
+            almostFull.push_back(action);
+        if (action == "innervate" && row.kind == spec::Kind::Recover && row.mana == spec::ManaTier::Low)
+            ++innervateLow;
+        if (action == "lifebloom on main tank" && row.kind == spec::Kind::Renewal &&
+            row.subject == spec::Subject::Tank && row.stacks == 3 && row.whenCount == 0)
+            ++lifebloom;
+        if ((action == "wild growth blanket" || action == "rejuvenation blanket") && row.kind == spec::Kind::Renewal &&
+            row.subject == spec::Subject::Party && row.instead.empty() && grouped(row) && row.option == "blanketing")
+            ++blankets;
+    }
+    Check(tree == 1 && treeGrouped == 1 && instead == 1,
+          "Restoration: one tree form row while grouped, the only Instead");
+    Check(wildGroup == 1 && wildOther == 0,
+          "Restoration: Wild Growth one group-scope row, out of the single-target ladders");
+    Check(swift == 2 && swiftWrong == 0, "Restoration: Swiftmend at Critical and Low only");
+    Check(medium == std::vector<std::string>{"rejuvenation on party", "nourish on party", "regrowth on party"} &&
+              almostFull == std::vector<std::string>{"rejuvenation on party"},
+          "Restoration: medium Rejuvenation, Nourish, Regrowth; almost full Rejuvenation");
+    Check(innervateLow == 1 && lifebloom == 1 && blankets == 2,
+          "Restoration: Innervate at Low mana, Lifebloom rolling on the tank, the blankets as party Renewal rows");
+}
+
 // CF.191, CF.192: every class table's freeing tools are Free rows with their masks and without Instead; the racials,
 // Will of the Forsaken among them, in every table; the class tools in theirs
 void TestFreeRows()
@@ -1670,7 +1741,7 @@ void TestShedRedirectRows()
 void TestThreatHold()
 {
     ThreatRules::ActionHold const lifebloom = ThreatRules::Classify(druid::RestoTable.View(), "lifebloom on main tank");
-    Check(!lifebloom.byTarget && !lifebloom.byAnyEnemy, "a Proc row on the party (resto's Lifebloom) is free");
+    Check(!lifebloom.byTarget && !lifebloom.byAnyEnemy, "a Renewal row on the tank (resto's Lifebloom) is free");
     ThreatRules::ActionHold const shred = ThreatRules::Classify(druid::CatTable.View(), "shred");
     Check(shred.byTarget && !shred.byAnyEnemy, "a Proc row on the target (cat's shred) is held by its target");
     ThreatRules::ActionHold const spree = ThreatRules::Classify(rogue::CombatTable.View(), "killing spree");
@@ -1959,6 +2030,7 @@ int main()
     TestSelfHealRows();
     TestBearRage();
     TestBalanceEclipse();
+    TestRestoLadder();
     TestFreeRows();
     TestCooldownRows();
     TestShedRedirectRows();

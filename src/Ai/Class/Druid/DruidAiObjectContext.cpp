@@ -98,13 +98,10 @@ public:
         creators["lacerate"] = &DruidTriggerFactoryInternal::lacerate_trigger;
         creators["ferocious bite time"] = &DruidTriggerFactoryInternal::ferocious_bite_time;
         creators["target dies before next point"] = &DruidTriggerFactoryInternal::target_dies_before_next_point;
-        creators["no healer dps strategy"] = &DruidTriggerFactoryInternal::no_healer_dps_strategy;
         creators["starfall"] = &DruidTriggerFactoryInternal::starfall;
         creators["prowl"] = &DruidTriggerFactoryInternal::prowl_trigger;
         creators["wrath eclipse turn"] = &DruidTriggerFactoryInternal::wrath_eclipse_turn;
         creators["starfire eclipse turn"] = &DruidTriggerFactoryInternal::starfire_eclipse_turn;
-        creators["rejuvenation blanket"] = &DruidTriggerFactoryInternal::rejuvenation_blanket;
-        creators["wild growth blanket"] = &DruidTriggerFactoryInternal::wild_growth_blanket;
         creators["healer should attack and not blanketing"] =
             &DruidTriggerFactoryInternal::healer_should_attack_and_not_blanketing;
         creators["aquatic form"] = &DruidTriggerFactoryInternal::aquatic_form;
@@ -125,7 +122,6 @@ private:
     {
         return new ComboFinishTrigger(botAI, {"mangle (cat)", "claw"});
     }
-    static Trigger* no_healer_dps_strategy(PlayerbotAI* botAI) { return new NoHealerDpsStrategyTrigger(botAI); }
     static Trigger* starfall(PlayerbotAI* botAI) { return new StarfallTrigger(botAI); }
     static Trigger* prowl_trigger(PlayerbotAI* botAI) { return new ProwlTrigger(botAI); }
     static Trigger* wrath_eclipse_turn(PlayerbotAI* botAI)
@@ -135,14 +131,6 @@ private:
     static Trigger* starfire_eclipse_turn(PlayerbotAI* botAI)
     {
         return new EclipseTurnTrigger(botAI, "starfire eclipse turn", true);
-    }
-    static Trigger* rejuvenation_blanket(PlayerbotAI* botAI)
-    {
-        return new BlanketHotTrigger(botAI, "rejuvenation blanket", "rejuvenation");
-    }
-    static Trigger* wild_growth_blanket(PlayerbotAI* botAI)
-    {
-        return new BlanketHotTrigger(botAI, "wild growth blanket", "wild growth");
     }
     static Trigger* healer_should_attack_and_not_blanketing(PlayerbotAI* botAI)
     {

@@ -97,9 +97,11 @@ bool CastTravelFormAction::isUseful()
            !botAI->HasAura("dash", bot);
 }
 
+// The form's aura by type: RemoveShapeshift reads each form's name through the spellbook and misses a form whose spell
+// the bot no longer knows (Bear Form once Dire Bear Form is learned), which left a druid casting nothing in it
 bool CastCasterFormAction::Execute(Event /*event*/)
 {
-    botAI->RemoveShapeshift();
+    bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
     return true;
 }
 
