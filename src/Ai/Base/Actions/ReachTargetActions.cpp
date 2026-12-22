@@ -96,7 +96,7 @@ void StopReachPath(PlayerbotAI* botAI)
 {
     constexpr float sameEndYards = 0.5f;
     Player* const bot = botAI->GetBot();
-    Steering::Store const* const store = botAI->steering.get();
+    Steering::Store* const store = botAI->steering.get();
     if (!store || !store->fightPath || bot->movespline->Finalized())
         return;
     G3D::Vector3 const end = bot->movespline->FinalDestination();
@@ -105,6 +105,9 @@ void StopReachPath(PlayerbotAI* botAI)
     botAI->GetAiObjectContext()->GetValue<LastMovement&>("last movement")->Get().clear();
     bot->GetMotionMaster()->Clear(false);
     bot->StopMoving();
+    // The layer's own stop: a foreign one would switch its rows off, the harmful areas' with them (FP3)
+    ++store->stops;
+    store->fightPath = false;
 }
 
 // FP2 (CF13c): in a fight the action is a permission. It switches the fight source's reach row on for its anchor (the

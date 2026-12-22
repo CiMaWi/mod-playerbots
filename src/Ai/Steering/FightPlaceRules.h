@@ -1000,9 +1000,13 @@ inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_
         // The next step still waits for a cast (AU60c)
         BackStep back = m.back;
         EndBack(back, f.nowMs);
+        // The areas' clock and a crossing under way are the bot's (VP2); the way it waits before was the old target's
+        Edge edge = m.edge;
+        edge.waits = false;
         m = Memory{};
         m.targetId = f.targetId;
         m.back = back;
+        m.edge = edge;
 #ifdef FIGHT_PLACE_RULES_MUTANTS
         if (mutant == Mutant::RowOutlivesTarget && first)
             m.targetId = first;
