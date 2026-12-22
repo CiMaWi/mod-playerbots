@@ -5,23 +5,151 @@
  */
 
 #include "AcceptInvitationAction.h"
+
+#include <algorithm>
+
+#include "DungeonAsk.h"
 #include "Event.h"
+#include "EventLog.h"
+#include "FriendMgr.h"
+#include "Group.h"
 #include "GroupPurposeMgr.h"
 #include "ObjectAccessor.h"
+#include "PersonInvites.h"
+#include "PlannerBotState.h"
+#include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotOperations.h"
 #include "PlayerbotSecurity.h"
 #include "PlayerbotTextMgr.h"
 #include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
+#include "RandomPlayerbotMgr.h"
+#include "StarterMgr.h"
 #include "ThreadCheck.h"
+#include "Timer.h"
 #include "WorldPacket.h"
+#include "WorldSession.h"
 
-bool AcceptInvitationAction::Execute(Event /*event*/)
+namespace
 {
+// Groups-2 GR20: CompanyRules::PersonInviteOpen on the bot's own facts
+bool PersonInviteOpen(Player* bot, Player* inviter)
+{
+    bool const sameGuild = bot->GetGuildId() && bot->GetGuildId() == inviter->GetGuildId();
+    return CompanyRules::PersonInviteOpen(sPlayerbotAIConfig.GroupInvitationPermission, bot->InBattlegroundQueue(),
+                                          sameGuild);
+}
+}  // namespace
+
+bool AcceptInvitationAction::Execute(Event event)
+{
+    // Groups-2 GR18: the core's packet to an invitee already in a group carries the flag 0 and the inviter's name
+    // (WorldSession::HandleGroupInviteOpcode); a random bot notes a person's such invite for its plan
+    WorldPacket packet = event.getPacket();
+    if (packet.GetOpcode() == SMSG_GROUP_INVITE && packet.size() > 1)
+    {
+        packet.rpos(0);
+        uint8 invited = 1;
+        packet >> invited;
+        if (!invited)
+        {
+            std::string name;
+            packet >> name;
+            return PlayerbotWorldThreadProcessor::instance().RunNowOrQueue(
+                std::make_unique<GroupAcceptOperation>(bot->GetGUID(), summon, false, name));
+        }
+    }
     // From a map thread the bot is a member a world update later; the invite itself may still be queued (LfgAction)
     return PlayerbotWorldThreadProcessor::instance().RunNowOrQueue(
-        std::make_unique<GroupAcceptOperation>(bot->GetGUID(), summon));
+        std::make_unique<GroupAcceptOperation>(bot->GetGUID(), summon, answered));
+}
+
+// The person's facts the bot's map thread may not read, here on the world thread: its level, its group's seats and
+// bots, the quests open in its log, how well the bot knows it
+void AcceptInvitationAction::NotePersonInvite(Player* inviter, bool grouped)
+{
+    PersonInvites::Note note;
+    note.inviter = inviter->GetGUID();
+    note.personLevel = static_cast<uint8>(inviter->GetLevel());
+    note.grouped = grouped;
+    note.atMs = std::max<uint32>(getMSTime(), 1);
+    note.score = FriendMgr::Knows(bot->GetGUID().GetCounter(), inviter->GetGUID().GetCounter());
+    Group* group = inviter->GetGroup();
+    if (!group)
+        note.party.push_back(DungeonAsk::SeatOf(inviter));
+    else
+    {
+        note.botSeats = CompanyRules::BotSeats(GroupPurposeMgr::RosterOf(group));
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            if (Player* member = ref->GetSource())
+                note.party.push_back(DungeonAsk::SeatOf(member));
+    }
+    for (uint8 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
+        if (uint32 const quest = inviter->GetQuestSlotQuestId(slot))
+            if (inviter->GetQuestStatus(quest) == QUEST_STATUS_INCOMPLETE)
+                note.quests.push_back(quest);
+    PersonInvites::Instance().Put(bot->GetGUID().GetCounter(), std::move(note));
+    botAI->planner.AskPlan(Planner::ASK_OTHER);
+}
+
+bool AcceptInvitationAction::NoteGroupedInvite(std::string const& inviterName)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("AcceptInvitationAction::NoteGroupedInvite");
+    Player* inviter = ObjectAccessor::FindPlayerByName(inviterName);
+    Group* group = bot->GetGroup();
+    if (!inviter || !group || group->IsMember(inviter->GetGUID()) || !sRandomPlayerbotMgr.IsRandomBot(bot) ||
+        !IsPersonPlayer(inviter) || botAI->IsOpposing(inviter) || bot->InBattleground() || group->isRaidGroup() ||
+        !PersonInviteOpen(bot, inviter))
+        return false;
+    // A group of bots only: a person's company or another person's group holds the bot
+    if (CompanyRules::Holds(GroupPurposeMgr::RosterOf(group), CompanyRules::Who::Person))
+        return false;
+    NotePersonInvite(inviter, true);
+    return true;
+}
+
+bool AcceptInvitationAction::AnswerPerson(PlayerbotAI* botAI, ObjectGuid inviterGuid, bool take, bool grouped,
+                                          std::string_view reply)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("AcceptInvitationAction::AnswerPerson");
+    Player* bot = botAI->GetBot();
+    Player* inviter = ObjectAccessor::FindPlayer(inviterGuid);
+    if (!inviter)
+        return false;
+
+    bool joined = false;
+    if (take && grouped)
+    {
+        // WS.77: the take owns the leave; the row while it is still a member, then the person's invite again
+        if (Group* group = bot->GetGroup(); group && !group->IsMember(inviterGuid))
+        {
+            EventLog::Emit(bot, EventLog::EventType::GroupLeave, "offer", group->GetGUID().GetCounter());
+            group->RemoveMember(bot->GetGUID());
+        }
+        if (!bot->GetGroup() && inviter->GetSession())
+        {
+            WorldPacket packet(CMSG_GROUP_INVITE, bot->GetName().size() + 1 + 4);
+            packet << bot->GetName();
+            packet << uint32(0);
+            inviter->GetSession()->HandleGroupInviteOpcode(packet);
+        }
+    }
+    if (take && bot->GetGroupInvite())
+    {
+        AcceptInvitationAction accept(botAI, false, true);
+        joined = accept.Accept();
+    }
+    else if (!take && !grouped && bot->GetGroupInvite())
+    {
+        WorldPacket data(SMSG_GROUP_DECLINE, 10);
+        data << bot->GetName();
+        inviter->SendDirectMessage(&data);
+        bot->UninviteFromGroup();
+    }
+    if (CompanyRules::AnswerSaid(take, joined))
+        StarterMgr::Instance().OnAnswer(bot, inviter, reply);
+    return joined;
 }
 
 bool AcceptInvitationAction::Accept()
@@ -35,7 +163,20 @@ bool AcceptInvitationAction::Accept()
     if (!inviter)
         return false;
 
-    if (!botAI->GetSecurity()->CheckLevelFor(PLAYERBOT_SECURITY_INVITE, false, inviter))
+    // Groups-2 GR18 (GR.10): a random bot prices a person's invitation by its plan; the level, gain and busy terms
+    // are the planner's (CompanyRules::Price), so LevelFor does not judge it. The other faction is declined at once,
+    // and GR20 (U3 review): so is any while the server's own gates are shut (CompanyRules::PersonInviteOpen:
+    // invitations off, a battleground queue), for the plan's answer and the conversation's yes alike
+    bool const personAsks = sRandomPlayerbotMgr.IsRandomBot(bot) && IsPersonPlayer(inviter);
+    bool const personDeclined = personAsks && (botAI->IsOpposing(inviter) || !PersonInviteOpen(bot, inviter));
+    if (personAsks && !answered && !personDeclined)
+    {
+        NotePersonInvite(inviter, false);
+        return false;
+    }
+
+    if (personDeclined ||
+        (!personAsks && !botAI->GetSecurity()->CheckLevelFor(PLAYERBOT_SECURITY_INVITE, false, inviter)))
     {
         WorldPacket data(SMSG_GROUP_DECLINE, 10);
         data << bot->GetName();
@@ -64,18 +205,23 @@ bool AcceptInvitationAction::Accept()
         return true;
     }
 
-    if (sRandomPlayerbotMgr.IsRandomBot(bot))
+    // A random bot takes no master from a person or a self bot and follows none (groups-2 GR12a,
+    // CompanyRules::TakesMaster): it keeps its own engines and planner, the company GroupPurposeMgr sets builds it so.
+    // A bot's invite outside a purpose stays upstream's
+    bool const fromBot = GET_PLAYERBOT_AI(inviter) && !IsSelfBot(inviter);
+    bool const kindTakesMaster = CompanyRules::TakesMaster(GroupPurposeMgr::WhoIs(bot));
+    bool const takesMaster = fromBot || kindTakesMaster;
+    if (fromBot && sRandomPlayerbotMgr.IsRandomBot(bot))
         botAI->SetMaster(inviter);
-    // else
-    // PlayerbotRepository::instance().Save(botAI);
-
     botAI->ResetStrategies();
-    botAI->ChangeStrategy("+follow,-lfg,-bg", BOT_STATE_NON_COMBAT);
+    botAI->ChangeStrategy(takesMaster ? "+follow,-lfg,-bg" : "-lfg,-bg", BOT_STATE_NON_COMBAT);
     botAI->Reset();
 
     botAI->TellMaster(PlayerbotTextMgr::instance().GetBotTextOrDefault("hello", "Hello", {}));
 
-    if (summon && sPlayerbotAIConfig.SummonWhenGroup && bot->GetDistance(inviter) > sPlayerbotAIConfig.SightDistance)
+    // No random bot is summoned to a group (groups-2 C10): it travels by itself; account alts keep the summon
+    if (summon && kindTakesMaster && sPlayerbotAIConfig.SummonWhenGroup &&
+        bot->GetDistance(inviter) > sPlayerbotAIConfig.SightDistance)
     {
         Teleport(inviter, bot, true);
     }

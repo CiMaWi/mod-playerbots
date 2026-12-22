@@ -114,14 +114,13 @@ void WordChecks()
               ParseKind("dungeon") == Kind::Dungeon && ValidKind(2),
           "the dungeon kind is 2");
     Check(static_cast<uint8_t>(Kind::EliteQuest) == 3 && KindWord(Kind::EliteQuest) == "elite" &&
-              ParseKind("elite") == Kind::EliteQuest && ValidKind(3) && !ValidKind(4),
+              ParseKind("elite") == Kind::EliteQuest && ValidKind(3) && !ValidKind(5),
           "the elite kind is 3");
     Check(!ParseKind("") && ValidKind(0), "the empty word names no kind");
     Check(ParseState("gathering") == State::Gathering && !ParseState("none"), "state words");
     Check(EndWord(EndReason::Deadline) == "deadline" && EndWord(EndReason::LostMember) == "lost_member", "end words");
-    // 8 and 9: groups-2's codes, on its unlanded branch
     for (uint8_t r = 1; r < END_WORDS.size(); ++r)
-        Check(r == HANDED_OVER_SLOT || r == 8 || r == 9 || !END_WORDS[r].empty(), "every end reason has a word");
+        Check(r == HANDED_OVER_SLOT || !END_WORDS[r].empty(), "every end reason has a word");
     Check(EndWord(EndReason::NeverIn) == "never_in" && EndCode(EndReason::NeverIn, SET_OUT_STEP) == 10 &&
               ParseWord<EndReason>(END_WORDS, "never_in") == EndReason::NeverIn,
           "WE5: never_in is code 10, no step above it");

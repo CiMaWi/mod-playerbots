@@ -1,0 +1,57 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+// Offline proof of a stepped order's scope (groups-2 GR21c, BridgeIntentEffect.h StepScope): every step checks the
+// group captured with the order, until a join_group applies; the steps after it check the group the bot joined, so
+// "join me, follow me" is not refused as a stale scope. A refused or failed join, and any other verb, keep the scope.
+// Build (Git Bash, module root, inside vcvars64): clang-cl /std:c++20 /EHsc /W4 /WX /I src/Bot
+// tests/bridge-steps-selftest.cpp
+#include <cstdint>
+#include <cstdio>
+
+#include "BridgeIntentEffect.h"
+
+using PlayerbotBridge::Intent;
+using PlayerbotBridge::Result;
+using PlayerbotBridge::StepScope;
+
+namespace
+{
+int checks = 0;
+int failed = 0;
+
+void Check(bool value, char const* label)
+{
+    ++checks;
+    if (!value)
+    {
+        ++failed;
+        std::printf("FAIL %s\n", label);
+    }
+}
+
+constexpr uint64_t Captured = 0;  // the order came while the bot had no group
+constexpr uint64_t Joined = 0x1F10000000000042ull;
+}  // namespace
+
+int main()
+{
+    Check(StepScope(Intent::JoinGroup, Result::Applied, Captured, Joined) == Joined,
+          "an applied join: the next step checks the joined group");
+    Check(StepScope(Intent::JoinGroup, Result::Rejected, Captured, Joined) == Captured,
+          "a refused join keeps the captured group");
+    Check(StepScope(Intent::JoinGroup, Result::Failed, Captured, Joined) == Captured,
+          "a failed join keeps the captured group");
+    Check(StepScope(Intent::Follow, Result::Applied, Captured, Joined) == Captured,
+          "another verb never rebinds: a group change it did not make is a stale scope");
+    Check(StepScope(Intent::LeaveGroup, Result::Applied, Joined, Captured) == Joined,
+          "a leave keeps the captured group: the steps after it are stale");
+    Check(StepScope(Intent::JoinGroup, Result::Applied, Joined, Joined) == Joined,
+          "a join in the partner's group already: the same group");
+
+    std::printf("%d passed, %d failed\n", checks - failed, failed);
+    return failed ? 1 : 0;
+}

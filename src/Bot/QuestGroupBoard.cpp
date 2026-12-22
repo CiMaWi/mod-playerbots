@@ -100,6 +100,8 @@ struct Inputs
 {
     std::shared_ptr<Planner::Snapshot const> snapshot;
     std::shared_ptr<Planner::Goals::Situation const> situation;
+    bool person = false;  // groups-2 GR14: a company's person (QuestGroupBoard::Write)
+    uint32 pinNode = 0;   // its place's nearest node (playerbots_travelnode.id; 0: none, no pin)
 };
 
 // A roster member's name for the console (its guid while it is offline)
@@ -139,11 +141,13 @@ uint32 FirstNode(Planner::Goals::RoutePlan const* route)
 // zones, the members' seen zones joined); the alone builds and the ask's shared build feed the one rule's figures and
 // stay without it. `heldFar`: the held far stop while a present member is short of it, the plan's first stop
 // (GroupRoute::Build). WS20f2 (WS.84): `asker` (bit i: asked[i]), the group's purpose asker, whose map the plan's is
-// at a tie (QuestGroupRules::PlanMap)
+// at a tie (QuestGroupRules::PlanMap). Groups-2 GR14 (GR.8): a person's inputs make a person member, pinned at its
+// node within `personReach` yards (QuestGroupRules::Tuning::PersonReachYards)
 Planner::GroupRoute::Plan BuildMembers(Planner::QuestJobData const& data, Planner::RouteCostInputs const& route,
                                        std::vector<Inputs> const& asked, uint32 leftNode, Planner::UnderWay const& held,
                                        bool alone, uint8 away = 0, uint32 serviceLeft = 0, bool farLane = false,
-                                       Planner::QuestOrder const* heldFar = nullptr, uint8 asker = 0)
+                                       Planner::QuestOrder const* heldFar = nullptr, uint8 asker = 0,
+                                       float personReach = 0.0f)
 {
     TravelGraph const& graph = TravelGraph::Instance();
     size_t const count = asked.size();
@@ -175,16 +179,23 @@ Planner::GroupRoute::Plan BuildMembers(Planner::QuestJobData const& data, Planne
             Planner::Goals::RouteWeightsFor(Planner::Goals::Prepare(snapshots.back(), situations.back()));
     }
     for (size_t i = 0; i < count; ++i)
+    {
         members.push_back({&snapshots[i], &contexts[i], &situations[i],
                            Planner::GroupRoute::MemberSearch(graph, snapshots[i].route, route, count),
                            i < 8 && ((away >> i) & 1), i < 8 && ((asker >> i) & 1)});
+        members.back().person = asked[i].person;
+        if (asked[i].person && asked[i].pinNode && personReach > 0.0f)
+            members.back().pin = {asked[i].pinNode, snapshots[i].position, personReach};
+    }
     Planner::GoalRoute::Depth depth;
     Planner::FarTaste::Numbers numbers = Planner::FarTaste::FIRST_NUMBERS;
     std::vector<uint32> seenZones;
     if (farLane && !alone && data.zones)
     {
-        if (data.crowding)
-            numbers.draws = data.crowding->zoneDraws;
+        // GR24e: a member under nodraw holds the group's zone draws
+        bool const noDraw = std::any_of(situations.begin(), situations.end(),
+                                        [](Planner::Goals::Situation const& situation) { return situation.noDraw; });
+        numbers.draws = Planner::GoalRoute::DrawsFor(noDraw, data.crowding ? &data.crowding->zoneDraws : nullptr);
         for (Planner::Goals::Situation const& situation : situations)
             seenZones.insert(seenZones.end(), situation.seenZones.begin(), situation.seenZones.end());
         std::sort(seenZones.begin(), seenZones.end());
@@ -343,6 +354,8 @@ struct SharedFrom
 // second (a share waits for a place, not for a moment of the planner)
 constexpr float SHARE_YARDS = 30.0f;
 constexpr uint32 SHARE_CHECK_MS = IN_MILLISECONDS;
+// Groups-2 GR3b: the questing groups without a board plan are looked at this often (CheckPlans)
+constexpr uint32 PLAN_CHECK_MS = 5 * IN_MILLISECONDS;
 }  // namespace
 
 namespace QuestShare
@@ -506,7 +519,7 @@ struct QuestGroupBoard::Published
 
 struct QuestGroupBoard::State
 {
-    struct Member
+    struct Member : Planner::QuestGroupRules::AwayMarks
     {
         Inputs inputs;
         uint64 key = 0;           // InputsKey of the inputs it last marked the plan old with
@@ -516,11 +529,8 @@ struct QuestGroupBoard::State
         uint32 heldNode = 0;      // that plan's first stop
         uint32 heldMs = 0;        // when it took it (getMSTime, never 0; `qgroup check stop=mine`)
         bool shareAsked = false;  // ShareWaiting asked its plan for a newer share; the next Write clears it
-        // WS13b: away by the board's view, since when (getMSTime, 0: present; WS13c's leave reads it), and whether a
-        // wait for it ended (the plan moved on): left out of the jobs until it is back
-        bool away = false;
-        uint32 awaySince = 0;
-        bool waitedOut = false;
+        // WS13b: `away` by the board's view, `awaySince` (getMSTime, 0: present; WS13c's leave reads it) and whether
+        // a wait for it ended (`waitedOut`: the plan moved on, left out of the jobs until it is back): AwayMarks
         // WS17f (WS.50): its party wait at the held stop began then (getMSTime, never 0; 0: none), and whether such a
         // wait marked it away (missing at the spot): left out of the side until its look reaches the spot or the stop
         // ends (Member::away in the jobs; the members' views of who is away do not clear it)
@@ -557,6 +567,7 @@ struct QuestGroupBoard::State
         uint64 reviewSeq = 0;
         bool atBreak = false;
         bool leaving = false;
+        bool companyNo = false;  // groups-2 GR16d: a company member's last review found it the leaver (CompanyReview)
         // WS13d: the quests it was offered in this group (by a share named for it or with its party): each once
         std::vector<uint32> offered;
         // WS20f2 (WS.84): off the newest plan's map since then (getMSTime, never 0; 0: on it), away by map
@@ -585,8 +596,9 @@ struct QuestGroupBoard::State
         uint64 inFlight = 0;  // the job out (its id), 0: none
         uint32 versions = 0;
         uint32 jobs = 0;
-        uint32 dropped = 0;  // answers for an older roster, not published
-        uint32 failed = 0;   // builds that gave no plan (members on two maps, data not ready)
+        uint32 dropped = 0;        // answers for an older roster, not published
+        uint32 failed = 0;         // builds that gave no plan (members on two maps, data not ready)
+        float followReach = 0.0f;  // groups-2 GR20: the person's pin reach since it asked to be followed; 0: tuning
         std::shared_ptr<Published const> published;
         // WS13b: who is away (bit i: roster[i]); the count of waits and the last one's stop; `moving`: the wait lasted
         // WaitSeconds (the hold's `waited`), the next plan leaves the members waited for out
@@ -695,6 +707,9 @@ struct QuestGroupBoard::State
     std::vector<PendingShare> pendingShares;  // WS13d, under `mutex`
     std::vector<uint32> noPlanEnds;           // WS20f2: the groups to end (Update), under `mutex`
     uint32 lastShareCheck = 0;                // the world thread's
+    // GR3b: the world thread's own (CheckPlans): the questing groups seen without a plan, their clocks
+    uint32 lastPlanCheck = 0;
+    std::unordered_map<uint32, Planner::QuestGroupRules::PlanBound> planBounds;
 
     // WS13c, forming (its own lock: asks come from every map thread, answers go to the world thread): the pairs asked
     // (a newcomer and the lone bot or group it was asked about), the answers waiting and the counters for the console
@@ -720,7 +735,8 @@ QuestGroupBoard::~QuestGroupBoard() = default;
 
 QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::vector<uint64> roster, uint8 known,
                                               uint8 away, bool atBreak, Planner::Snapshot const& snapshot,
-                                              Planner::Goals::Situation const& situation, uint32 asker)
+                                              Planner::Goals::Situation const& situation, uint32 asker, bool person,
+                                              bool joinReview)
 {
     Share share;
     if (!group || std::find(roster.begin(), roster.end(), member) == roster.end())
@@ -730,7 +746,17 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
     // Groups and guilds WS17b: what the shared plan reads of the member, without its place, an open counter or its
     // running order's node (QuestGroupKey); the objectives' counts come from the published quest index
     std::shared_ptr<Planner::QuestIndex const> const quests = Planner::QuestsReady() ? Planner::Quests() : nullptr;
-    uint64 const key = Planner::QuestGroupKey::InputsKey(snapshot, situation, quests.get());
+    uint64 key = Planner::QuestGroupKey::InputsKey(snapshot, situation, quests.get());
+    // Groups-2 GR14: a person's place is its plan's pin, so its nearest node is part of what the plan reads
+    if (person)
+    {
+        inputs.person = true;
+        TravelGraph const& graph = TravelGraph::Instance();
+        std::vector<uint32> const nearest =
+            graph.NearestNodes(snapshot.position.map, snapshot.position.x, snapshot.position.y, snapshot.position.z, 1);
+        inputs.pinNode = nearest.empty() ? 0 : graph.GetNode(nearest.front()).id;
+        key = (key ^ (static_cast<uint64>(inputs.pinNode) + 1)) * 0x100000001b3ull;
+    }
 
     std::vector<Inputs> asked;  // the job's inputs in roster order, when one goes out
     std::vector<uint64> jobRoster;
@@ -740,6 +766,7 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
     uint32 jobReviewed = 0;  // WS13c: the members whose break the job reviews (bit i: jobRoster[i])
     std::vector<uint8> jobLevels;
     bool moving = false;
+    float followReach = 0.0f;
     uint32 leftNode = 0;
     uint32 serviceLeft = 0;  // WS18g: the service place a failed trip left (State::Entry::serviceLeft)
     Planner::UnderWay held;
@@ -775,7 +802,7 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
             entry.ending = false;
             for (auto& [guid, mate] : entry.members)
             {
-                mate.away = false;
+                mate.NewRoster();
                 mate.offMap = false;
                 mate.offMapSince = 0;
                 mate.partyWaitMs = 0;
@@ -788,6 +815,7 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
         if (asker)
             entry.asker = asker;
         State::Member& own = entry.members[member];  // element references outlive the map's rehashes
+        bool const joined = !own.since;
         if (!own.since)
         {
             own.since = std::max<uint32>(getMSTime(), 1);
@@ -803,17 +831,10 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
             {
                 State::Member& mate = entry.members[roster[i]];
                 bool const gone = (newAway >> i) & 1;
-                if (gone && !mate.away)
-                {
-                    mate.awaySince = now;
+                bool const wentAway = gone && !mate.away;
+                mate.Seen(gone, now);
+                if (wentAway)
                     _state->ReleaseSpot(entry, roster[i], member);  // WS17f: an away member's busy mark lapses
-                }
-                if (!gone)
-                {
-                    mate.awaySince = 0;
-                    mate.waitedOut = false;
-                }
-                mate.away = gone;
             }
             entry.away = newAway;
             ++entry.inputSeq;
@@ -845,8 +866,9 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
             own.writtenKey = key;
         }
         // WS13c: a break asks one review of the member, made by a job that reads its inputs from now on (the rule
-        // compares at a join and at the natural breaks only, WS.34); an away member is reviewed once it is back
-        if (atBreak && !own.atBreak && !own.reviewSeq && !own.leaving)
+        // compares at a join and at the natural breaks only, WS.34); an away member is reviewed once it is back.
+        // GR16d: a company member at its join too (`joinReview`)
+        if (((atBreak && !own.atBreak) || (joined && joinReview && !person)) && !own.reviewSeq && !own.leaving)
         {
             ++entry.inputSeq;
             own.reviewSeq = entry.inputSeq;
@@ -891,16 +913,16 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
             for (uint64 guid : roster)
             {
                 State::Member const& mate = entry.members[guid];
-                if (!mate.inputs.snapshot || (mate.away && mate.waitedOut))
+                if (!mate.inputs.snapshot || mate.LeftOut())
                 {
-                    leftOut = leftOut || (mate.inputs.snapshot && mate.away && mate.waitedOut);
+                    leftOut = leftOut || (mate.inputs.snapshot && mate.LeftOut());
                     continue;
                 }
                 if ((mate.away || mate.partyAway) && jobRoster.size() < 8)
                     jobAway |= static_cast<uint8>(1u << jobRoster.size());
                 if (entry.asker && ObjectGuid(guid).GetCounter() == entry.asker && jobRoster.size() < 8)
                     jobAsker |= static_cast<uint8>(1u << jobRoster.size());
-                if (mate.reviewSeq && !mate.away && !mate.leaving && jobRoster.size() < 32)
+                if (mate.reviewSeq && !mate.away && !mate.leaving && !mate.inputs.person && jobRoster.size() < 32)
                     jobReviewed |= 1u << jobRoster.size();
                 jobRoster.push_back(guid);
                 jobLevels.push_back(static_cast<uint8>(mate.inputs.snapshot->level));
@@ -914,6 +936,7 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
                 token = entry.token;
                 inputSeq = entry.inputSeq;
                 moving = entry.moving;
+                followReach = entry.followReach;
                 leftNode = entry.hold.Left();
                 held = {entry.hold.Held().word, entry.hold.Held().node};
                 serviceLeft = entry.serviceLeftEnds == entry.stopEnds ? entry.serviceLeft : 0;
@@ -947,8 +970,8 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
         social = SocialOf(jobRoster, jobLevels, ObjectAccessor::FindConnectedPlayer(ObjectGuid(member)));
     bool const posted = Planner::Pool().Post(
         [this, group, job, token, inputSeq, moving, leftOut, leftNode, held, heldFar, serviceLeft, jobAway, jobAsker,
-         jobReviewed, tuning, jobRoster = std::move(jobRoster), asked = std::move(asked), social = std::move(social),
-         data = std::move(data), route = std::move(route)]
+         jobReviewed, tuning, followReach, jobRoster = std::move(jobRoster), asked = std::move(asked),
+         social = std::move(social), data = std::move(data), route = std::move(route)]
         {
             auto const started = std::chrono::steady_clock::now();
             std::shared_ptr<Published> published;
@@ -964,7 +987,8 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
                     // ends the group (GroupRoute::NoPlan); WSL3g-fix: not while a member waited out is left out
                     Planner::GroupRoute::Plan plan =
                         BuildMembers(data, route, asked, leftNode, held, false, jobAway, serviceLeft, true,
-                                     heldFar ? &*heldFar : nullptr, jobAsker);
+                                     heldFar ? &*heldFar : nullptr, jobAsker,
+                                     followReach > 0.0f ? followReach : static_cast<float>(tuning.PersonReachYards));
                     if (plan.members.size() == count)
                     {
                         published = std::make_shared<Published>();
@@ -1033,6 +1057,10 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
                         }
                         // WS13c, the one rule at the members' breaks: each one's rate on this plan beside its own
                         // route's, built the same way from the same prices; only the one that falls shortest leaves
+                        // GR16d (plan 3.4(c)): a company's members (a person is among them) by their share's
+                        // figure at the person (QuestGroupRules::AtPerson)
+                        bool const company =
+                            std::any_of(asked.begin(), asked.end(), [](Inputs const& one) { return one.person; });
                         if (jobReviewed && social.size() == count)
                         {
                             published->figures = social;
@@ -1045,7 +1073,9 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
                                     BuildMembers(data, route, {asked[i]}, 0, {}, true);
                                 if (alone.members.size() != 1)
                                     continue;
-                                published->figures[i].shared = FiguresOf(plan.members[i].route);
+                                published->figures[i].shared =
+                                    company ? Planner::QuestGroupRules::AtPerson(FiguresOf(plan.members[i].route))
+                                            : FiguresOf(plan.members[i].route);
                                 published->figures[i].alone = FiguresOf(alone.members[0].route);
                                 published->margins[i] =
                                     Planner::QuestGroupRules::Margin(published->figures[i], tuning, count);
@@ -1288,6 +1318,88 @@ QuestGroupBoard::Leave QuestGroupBoard::Leaving(uint64 member, bool activity, ui
     if (leave.word)
         state.leaving = true;
     return leave;
+}
+
+bool QuestGroupBoard::FollowReach(uint32 group, float yards)
+{
+    // A company's member asked before its first plan (a person's "follow me" at the join) makes the entry: its first
+    // Write keeps the reach (a new roster resets the plan, not the reach), and the company's end forgets it
+    if (!group)
+        return false;
+
+    std::lock_guard<std::mutex> lock(_state->mutex);
+    State::Entry& entry = _state->groups[group];
+    if (entry.followReach != yards)
+    {
+        entry.followReach = yards;
+        ++entry.inputSeq;
+    }
+    return true;
+}
+
+QuestGroupBoard::Review QuestGroupBoard::CompanyReview(uint64 member)
+{
+    Review review;
+    if (!_members.load(std::memory_order_relaxed))
+        return review;
+    std::lock_guard<std::mutex> lock(_state->mutex);
+    auto const group = _state->memberGroup.find(member);
+    if (group == _state->memberGroup.end())
+        return review;
+    auto const found = _state->groups.find(group->second);
+    if (found == _state->groups.end())
+        return review;
+    State::Entry& entry = found->second;
+    auto const own = entry.members.find(member);
+    if (own == entry.members.end())
+        return review;
+    State::Member& state = own->second;
+    review.stays = !state.companyNo;
+    Published const* published = entry.published.get();
+    if (!state.reviewSeq || !published || published->inputSeq < state.reviewSeq)
+        return review;
+    Planner::QuestGroupRules::Tuning const& tuning = QuestGroupConfigStorage();
+    for (size_t i = 0; i < published->roster.size() && i < 32; ++i)
+    {
+        if (published->roster[i] != member || !((published->reviewed >> i) & 1u))
+            continue;
+        // As Leaving: one that fails behind the leaver is reviewed again on a later plan; its verdict holds till then
+        bool const leaver = published->leaver == static_cast<int>(i);
+        if (!leaver &&
+            Planner::QuestGroupRules::Shortfall(published->figures[i], tuning, published->figures.size()) > 0.0f)
+            return review;
+        review.reviewed = true;
+        review.shared = published->figures[i].shared.Rate();
+        review.alone = published->figures[i].alone.Rate();
+        review.margin = published->margins[i];
+        state.companyNo = leaver;
+    }
+    // A plan that could not review it ends the review: the next break asks again
+    state.reviewSeq = 0;
+    review.stays = !state.companyNo;
+    return review;
+}
+
+bool QuestGroupBoard::MateOf(uint64 member, Planner::QuestGroupRules::Member& out)
+{
+    if (!_members.load(std::memory_order_relaxed))
+        return false;
+    std::lock_guard<std::mutex> lock(_state->mutex);
+    auto const group = _state->memberGroup.find(member);
+    if (group == _state->memberGroup.end())
+        return false;
+    auto const found = _state->groups.find(group->second);
+    if (found == _state->groups.end() || !found->second.published)
+        return false;
+    Published const& published = *found->second.published;
+    for (size_t i = 0; i < published.roster.size() && i < published.figures.size(); ++i)
+        if (published.roster[i] == member)
+        {
+            out.shared = published.figures[i].shared;
+            out.alone = published.figures[i].alone;
+            return true;
+        }
+    return false;
 }
 
 QuestGroupBoard::Took QuestGroupBoard::Taken(uint64 member, uint32 firstNode)
@@ -1800,7 +1912,7 @@ bool QuestGroupBoard::AskBotsSeen(Player* bot, Trigger cause, Planner::GoalsInpu
         int fit = 0;
         if (group)
         {
-            if (group->GetMembersCount() >= MAX_MEMBERS)
+            if (GroupPurposeMgr::BotSeats(group) >= MAX_MEMBERS)
                 return failed(4, "full");
             std::vector<Rules::Seat> seats;
             for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
@@ -1872,7 +1984,7 @@ void QuestGroupBoard::AtMoment(Player* bot, Planner::GoalsInputs const& inputs)
     // The friend trigger first, then the sight trigger when it asked nobody: one ask a moment
     auto const askFriend = [this, bot, &inputs]()
     {
-        if (Group const* group = bot->GetGroup(); group && group->GetMembersCount() >= MAX_MEMBERS)
+        if (Group const* group = bot->GetGroup(); group && GroupPurposeMgr::BotSeats(group) >= MAX_MEMBERS)
             return false;
         std::shared_ptr<FriendRules::FriendView const> const view = Friends::View();
         std::vector<std::pair<uint32, uint32>> const& pairs = view->Of(bot->GetGUID().GetCounter());
@@ -1946,7 +2058,7 @@ bool QuestGroupBoard::Ask(Player* asker, Player* candidate, Trigger trigger, Pla
     std::vector<uint64> roster;
     std::vector<Inputs> inputs;
     std::vector<uint8> levels;
-    bool const full = group && group->GetMembersCount() >= MAX_MEMBERS;
+    bool const full = group && GroupPurposeMgr::BotSeats(group) >= MAX_MEMBERS;
     if (group && !full)
     {
         std::lock_guard<std::mutex> lock(_state->mutex);
@@ -2146,6 +2258,8 @@ void QuestGroupBoard::Update()
                     it->second.ending = false;
         }
     }
+    if (getMSTimeDiff(_state->lastPlanCheck, now) >= PLAN_CHECK_MS)
+        CheckPlans(now);
     {
         if (!_state->answersWaiting.load(std::memory_order_acquire) &&
             !_state->againWaiting.load(std::memory_order_acquire) &&
@@ -2182,6 +2296,48 @@ void QuestGroupBoard::Update()
         std::lock_guard<std::mutex> lock(_state->formMutex);
         _state->again.insert(_state->again.end(), kept.begin(), kept.end());
         _state->againWaiting.store(true, std::memory_order_release);
+    }
+}
+
+void QuestGroupBoard::CheckPlans(uint32 now)
+{
+    _state->lastPlanCheck = now;
+    std::shared_ptr<GroupPurposeMgr::View const> const view = GroupPurposeMgr::Instance().CurrentView();
+    uint32 const seconds = QuestGroupConfigStorage().PlanSeconds;
+    // GR3a: a purpose restored at a start (GroupPurposeMgr::Load) whose group the board never planned stayed for hours;
+    // the bound ends it whatever kept the plan out. Only groups with a member online count (a stored group whose bots
+    // are offline keeps its purpose, WS.7)
+    std::vector<std::pair<uint32, uint32>> due;  // group, asker
+    std::unordered_map<uint32, Planner::QuestGroupRules::PlanBound> kept;
+    for (auto const& [id, purpose] : view->byGroup)
+    {
+        if (!id || purpose.kind != Kind::Questing || purpose.state != GroupPurposeRules::State::Ready)
+            continue;
+        Group* group = sGroupMgr->GetGroupByGUID(id);
+        bool online = false;
+        for (GroupReference* ref = group ? group->GetFirstMember() : nullptr; ref && !online; ref = ref->next())
+            online = ref->GetSource() && ref->GetSource()->IsInWorld();
+        if (!online)
+            continue;
+        bool planned = false;
+        {
+            std::lock_guard<std::mutex> lock(_state->mutex);
+            auto const entry = _state->groups.find(id);
+            planned = entry != _state->groups.end() && entry->second.published;
+        }
+        auto const known = _state->planBounds.find(id);
+        Planner::QuestGroupRules::PlanBound bound =
+            known != _state->planBounds.end() ? known->second : Planner::QuestGroupRules::PlanBound{};
+        if (bound.Due(planned, now, seconds * IN_MILLISECONDS))
+            due.emplace_back(id, purpose.asker);
+        if (bound.since)
+            kept.emplace(id, bound);
+    }
+    _state->planBounds.swap(kept);
+    for (auto const& [id, asker] : due)
+    {
+        LOG_INFO("playerbots", "Quest group: {} ends, no board plan for {} s", id, seconds);
+        GroupPurposeMgr::Instance().End(asker, GroupPurposeRules::EndReason::NoPlan);
     }
 }
 
@@ -2330,7 +2486,7 @@ void QuestGroupBoard::Apply(FormAnswer const& answer)
             !GroupPurposeMgr::Instance().HasLivePurpose(answer.group) || group->isRaidGroup())
             return count(&State::dropped);
         // Grown or changed since the job read it: asked again (a full group answers full then)
-        if (group->GetMembersCount() >= MAX_MEMBERS || OnlineRoster(group) != answer.roster)
+        if (GroupPurposeMgr::BotSeats(group) >= MAX_MEMBERS || OnlineRoster(group) != answer.roster)
         {
             Player* member = nullptr;
             for (GroupReference* ref = group->GetFirstMember(); ref && !member; ref = ref->next())

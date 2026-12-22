@@ -127,6 +127,18 @@ void Table()
     Check(Leaver(reviewed, 0b1111u, tuning) == 3, "a member reviewed too and shorter still leaves first");
     Check(Leaver(reviewed, 0b0100u, tuning) == -1 && Leaver(reviewed, 0u, tuning) == -1,
           "nobody leaves when those reviewed stay");
+    // Groups-2 GR16d (plan 3.4(c)): a company member with nothing of its own near its person and work of its own
+    // elsewhere does not stay and is the leaver; one with no work of its own anywhere stays; the person, never
+    // reviewed, is never the leaver
+    Member elsewhere = Idle(10.0f);
+    elsewhere.shared = AtPerson(elsewhere.shared);
+    Member nowhere = Idle(0.0f);
+    nowhere.shared = AtPerson(nowhere.shared);
+    std::vector<Member> const company{Idle(0.0f), elsewhere, nowhere};
+    Check(!Stays(elsewhere, tuning, 3) && Shortfall(elsewhere, tuning, 3) == 1.0f && Stays(nowhere, tuning, 3),
+          "a company member with nothing near its person and its own work elsewhere does not stay");
+    Check(Leaver(company, 0b110u, tuning) == 1 && Leaver(company, 0b100u, tuning) == -1,
+          "of a company's reviewed members the one with its work elsewhere leaves; the person is never reviewed");
 
     // WS18c (WS.57): a pair's bar lies the pair bonus (10) below alone; a third raises it by the join step (5), a
     // fourth by the fourth step (10) more
@@ -1406,6 +1418,30 @@ void AwayByMap()
             !NoPlan(std::vector<PlanShare>{{false, true}}, true),
         "no plan (WSL3g-fix): a member waited out (left out of the plan, away with work) keeps the group (mutant: the "
         "plan after the wait ends it at once)");
+    {
+        // Groups-2 GR6 (the WSL3g landing's note): a roster change clears the waited-out mark with the others. Waited
+        // out, a new roster, away again (no wait ended for it this time): not left out, so its work is not the
+        // group's plan and the jobs take it (mutant: the roster reset keeps `waitedOut`)
+        AwayMarks marks;
+        marks.Seen(true, 100);
+        marks.waitedOut = true;
+        bool const out = marks.LeftOut();
+        marks.NewRoster();
+        bool const cleared = !marks.away && !marks.waitedOut && marks.awaySince == 0 && !marks.LeftOut();
+        marks.Seen(true, 500);
+        Check(out && cleared && marks.away && marks.awaySince == 500 && !marks.waitedOut && !marks.LeftOut() &&
+                  NoPlan(std::vector<PlanShare>{{true, false}}, marks.LeftOut()),
+              "away marks (GR6): waited out, a roster change, away again: not left out, the clock restarts");
+        AwayMarks back;
+        back.Seen(true, 10);
+        back.waitedOut = true;
+        bool const keeps = back.LeftOut() && back.awaySince == 10;
+        back.Seen(true, 20);
+        bool const stays = back.LeftOut() && back.awaySince == 10;
+        back.Seen(false, 30);
+        Check(keeps && stays && !back.away && !back.waitedOut && back.awaySince == 0 && !back.LeftOut(),
+              "away marks (GR6): a waited-out member stays left out while away and is clean once seen back");
+    }
 
     Tuning const tuning;
     Member member;
@@ -1503,6 +1539,49 @@ void AwayByMap()
               (first.empty() ? std::string() : "; first: " + first));
 }
 
+// Groups-2 GR3b (GR.5): a questing purpose has a board plan or ends `no_plan`. The board's sweep every 5 s gives
+// PlanBound `planned` (its entry holds a published plan); the cases are the causes GR3a's reading found or allows
+void PlanBoundTable()
+{
+    constexpr std::uint32_t STEP = 5000;
+    constexpr std::uint32_t BOUND = 600000;
+    // `planned(i)` at sweep i from `start`: the sweeps at which the end is due
+    auto const run = [](std::uint32_t start, std::size_t sweeps, std::function<bool(std::size_t)> const& planned)
+    {
+        PlanBound bound;
+        std::vector<std::size_t> due;
+        for (std::size_t i = 0; i < sweeps; ++i)
+            if (bound.Due(planned(i), start + static_cast<std::uint32_t>(i) * STEP, BOUND))
+                due.push_back(i);
+        return due;
+    };
+    constexpr std::size_t perBound = BOUND / STEP;
+    // A restored group split over maps whose build keeps failing (`failed` rises, no plan published) and a group
+    // whose entry is absent (no member wrote) read the same: never planned
+    std::vector<std::size_t> const never = run(1000, perBound + 2, [](std::size_t) { return false; });
+    Check(never.size() == 1 && never[0] == perBound,
+          "split at start / entry absent (invariants 1, 2): never planned, the end is due once, the first sweep a "
+          "bound after the first that saw no plan");
+    std::vector<std::size_t> const twice = run(1000, 2 * perBound + 2, [](std::size_t) { return false; });
+    Check(twice.size() == 2 && twice[1] - twice[0] == perBound,
+          "idempotent end (invariant 4): due at no sweep after it until another bound has passed (a refused end)");
+    Check(run(1000, 3 * perBound, [](std::size_t) { return true; }).empty(),
+          "group of one, or any group, that plans (invariant 3): a published plan is never ended by the bound");
+    Check(run(1000, 3 * perBound, [](std::size_t i) { return i < 10 || i > perBound - 2; }).empty(),
+          "a roster change (the plan goes until the members wrote again) shorter than the bound ends nothing");
+    constexpr std::size_t lostAt = perBound / 2 + 5;
+    std::vector<std::size_t> const again =
+        run(1000, 3 * perBound, [](std::size_t i) { return i >= perBound / 2 && i < lostAt; });
+    Check(again.size() == 2 && again[0] == lostAt + perBound,
+          "a plan back stops the clock: lost again, the bound counts from then");
+    std::vector<std::size_t> const wrapped =
+        run(0xFFFFFFFFu - 2 * STEP, perBound + 2, [](std::size_t) { return false; });
+    Check(wrapped.size() == 1 && wrapped[0] == perBound, "the millisecond clock's wrap counts on");
+    Tuning const tuning;
+    Check(tuning.PlanSeconds > tuning.WaitSeconds,
+          "the bound lies beyond a stop's wait: a group waiting for a member keeps its plan meanwhile");
+}
+
 int main()
 {
     Table();
@@ -1519,6 +1598,7 @@ int main()
     RestHoldTable();
     SightLooks();
     AwayByMap();
+    PlanBoundTable();
     std::printf("quest-group-rules: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

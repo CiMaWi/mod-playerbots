@@ -30,6 +30,7 @@
 #include "BankMailService.h"
 #include "Battleground.h"
 #include "BotEvents.h"
+#include "BotKind.h"
 #include "BotStepRows.h"
 #include "EquipPushRecord.h"
 #include "BotRpgState.h"
@@ -1345,7 +1346,7 @@ void PlayerbotAI::HandleCommands()
 std::map<std::string, ChatMsg> chatMap;
 void PlayerbotAI::HandleCommand(uint32 type, std::string const& text, Player& fromPlayer, const uint32 lang)
 {
-    if (!bot)
+    if (!bot || BotKind::RefusesCommand(bot, &fromPlayer))
         return;
 
     std::string filtered = text;
@@ -1729,7 +1730,8 @@ bool PlayerbotAI::IsAllowedCommand(std::string const text)
 
 void PlayerbotAI::HandleCommand(uint32 type, std::string const text, Player* fromPlayer)
 {
-    if (!GetSecurity()->CheckLevelFor(PLAYERBOT_SECURITY_INVITE, type != CHAT_MSG_WHISPER, fromPlayer))
+    if (BotKind::RefusesCommand(bot, fromPlayer) ||
+        !GetSecurity()->CheckLevelFor(PLAYERBOT_SECURITY_INVITE, type != CHAT_MSG_WHISPER, fromPlayer))
         return;
 
     if (type == CHAT_MSG_ADDON)
@@ -5243,49 +5245,6 @@ bool IsAlliance(uint8 race)
         return false;
 
     return Player::TeamIdForRace(race) == TEAM_ALLIANCE;
-}
-
-Player* PlayerbotAI::FindNewMaster()
-{
-    // Ideally we want to have the leader as master.
-    Group* group = bot->GetGroup();
-    // Only allow real players as masters unless in battleground.
-    if (!group)
-        return nullptr;
-
-    Player* groupLeader = ReachRule::GroupLeaderAnyReach(this);
-    PlayerbotAI* leaderBotAI = GET_PLAYERBOT_AI(groupLeader);
-    if (!leaderBotAI || IsSelfBot(groupLeader))
-        return groupLeader;
-
-    // Find the real player in group
-    for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
-    {
-        Player* member = gref->GetSource();
-        if (!member || member == bot || !member->IsInWorld() || !member->IsInSameRaidWith(bot))
-            continue;
-
-        PlayerbotAI* memberBotAI = GET_PLAYERBOT_AI(member);
-        if ((!memberBotAI || IsSelfBot(member)) && !bot->InBattleground())
-            return member;
-
-        if (bot->InBattleground() && bot->GetBattleground() &&
-            bot->GetBattleground()->GetBgTypeID(true) == BATTLEGROUND_AV && !GET_PLAYERBOT_AI(member) &&
-            member->InBattleground() && bot->GetMapId() == member->GetMapId())
-        {
-            // Skip if same BG but same subgroup or lower level
-            if (!group->SameSubGroup(bot, member) || member->GetLevel() < bot->GetLevel())
-                continue;
-
-            // Follow real player only if higher honor points
-            uint32 honorpts = member->GetHonorPoints();
-            if (bot->GetHonorPoints() && honorpts < bot->GetHonorPoints())
-                continue;
-
-            return member;
-        }
-    }
-    return nullptr;
 }
 
 // An altbot is a bot whose master is client-based (a regular player or a SelfBot), and is not a randombot, and is not a SelfBot.

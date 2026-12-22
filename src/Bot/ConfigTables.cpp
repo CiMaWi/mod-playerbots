@@ -387,6 +387,7 @@ std::vector<ConfigTableEntry> BuildRegistry()
         MakeEntry(FriendsFamily, sPlayerbotAIConfig.Friends),
         MakeEntry(AssemblyFamily, sPlayerbotAIConfig.Assembly),
         MakeEntry(QuestGroupFamily, QuestGroupConfigStorage()),
+        MakeEntry(CompanyFamily, CompanyConfigStorage()),
         MakeEntry(DungeonRunFamily, DungeonRunConfigStorage()),
         MakeEntry(MatchLogFamily, sPlayerbotAIConfig.MatchLog),
         MakeEntry(PvpTestFamily, sPlayerbotAIConfig.PvpTest),

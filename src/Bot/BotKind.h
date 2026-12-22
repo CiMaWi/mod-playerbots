@@ -27,6 +27,10 @@ void LoadLivingWorld();
 bool IsPersistentBot(Player* bot);
 bool KeepsPossessions(Player* bot);
 
+// A random bot obeys no chat command from a non-GM other than itself (groups-2 GR.6, CompanyRules::CommandLevel); the
+// definition is in BotKind.cpp beside PlayerbotAI::FindNewMaster, the master rule of the same kinds
+bool RefusesCommand(Player* bot, Player* from);
+
 // BotKindRules::NoClientPlays for a character that is loading (PlayerScript::OnPlayerLoadFromDB): it needs no AI
 bool NoClientPlays(Player const* player);
 }  // namespace BotKind

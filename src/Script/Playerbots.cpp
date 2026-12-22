@@ -589,6 +589,8 @@ public:
             // A recording player's scene frame (awareness-3 AT3b): one relaxed load while no player records
             if (Scene::AnyPlayer())
                 Scene::SamplePlayer(player);
+            // Groups-2 GR14: a person in a company writes its inputs to the board (one pointer check ungrouped)
+            Planner::PersonWrite(player);
         }
 
         if (PlayerbotMgr* playerbotMgr = GET_PLAYERBOT_MGR(player))

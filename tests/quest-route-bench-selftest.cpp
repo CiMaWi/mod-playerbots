@@ -1810,6 +1810,7 @@ constexpr std::size_t GROUP_LEVEL_GAP = 4;       // WS.3, WS.28: about the yello
 constexpr std::uint64_t TWIN_GUID = 1ull << 40;  // added to a state's guid for its twin
 constexpr float TWIN_TOLERANCE = 0.001f;         // a twin below its own rate by more is below
 constexpr std::size_t TWIN_ROWS = 6;             // the twins below alone printed with their routes
+constexpr std::size_t FAR_LONE_ROWS = 12;        // groups-2 GR2: the lone states with a far move printed
 constexpr std::size_t TABLE_PAIRS = 60;          // WS18c: pairs built per overlap class, spread over those found
 constexpr std::size_t TABLE_GROUPS = 150;        // WS18c: cycling groups of the size table
 
@@ -1953,6 +1954,24 @@ struct Groups
     std::array<Tally, OVERLAPS> pairsDanger{};  // the same pairs with a danger entry at that stop's node
     std::array<std::size_t, OVERLAPS> dangerWorked{};
     std::array<Tally, GroupRoute::MAX_MEMBERS + 1> sizes{};
+    // Groups-2 GR2 (GR.4), with --far: per build the near route's worth and minutes beside the best far move's worth
+    // per minute, with the far lane as the board passes a group's (FarDepth)
+    struct FarFigures
+    {
+        float nearWorth{0.0f};
+        float nearMinutes{0.0f};
+        float farPerMinute{0.0f};  // 0: no far move
+        bool beats{false};         // GroupRoute::Detail::FarBeatsNear on these figures
+        bool takes{false};         // a group's plan leads with a far stop
+        float planRate{0.0f};      // the plan's worth per minute as built with the far lane
+    };
+    std::vector<FarFigures> farLone{};    // per state: its group of one, the bot's own far lane
+    std::vector<FarFigures> farGroups{};  // per group of the table
+    std::vector<float> twinNearRatio{};   // a twin pair's near rate over the lone bot's
+    std::vector<float> twinFarRatio{};    // a twin pair's far worth per minute over the lone bot's
+    std::size_t twinFarChecked{0};
+    std::size_t twinFarSame{0};  // the pair's comparison answers as the lone bot's does
+    std::vector<std::string> farRows{};
 
     std::uint32_t ZoneAt(std::uint32_t map, float x, float y, float z) const
     {
@@ -1991,8 +2010,10 @@ struct Groups
         return out;
     }
 
-    std::pair<GroupRoute::Plan, double> Together(std::vector<GroupMemberData const*> const& data, int times = 0) const
+    std::pair<GroupRoute::Plan, double> Together(std::vector<GroupMemberData const*> const& data, int times = 0,
+                                                 GoalRoute::Depth const* with = nullptr) const
     {
+        GoalRoute::Depth const& asked = with ? *with : depth;
         int const builds = times ? times : repeats;
         std::vector<GroupRoute::Member> list;
         for (GroupMemberData const* one : data)
@@ -2003,12 +2024,76 @@ struct Groups
         for (int r = 0; r < builds; ++r)
         {
             NodeRoute::Meter meter;
-            out.first = GroupRoute::Build(graph, world.nodes, list, depth, &meter);
+            out.first = GroupRoute::Build(graph, world.nodes, list, asked, &meter);
         }
         auto const took = std::chrono::steady_clock::now() - started;
         out.second =
             static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(took).count()) / 1000.0 / builds;
         return out;
+    }
+
+    // Groups-2 GR2: the far lane as the board passes a group's (QuestGroupBoard): the zones, the first numbers and the
+    // members' seen zones, held in `seen`
+    GoalRoute::Depth FarDepth(std::vector<GroupMemberData const*> const& data, std::vector<std::uint32_t>& seen) const
+    {
+        GoalRoute::Depth far = depth;
+        for (GroupMemberData const* one : data)
+            seen.insert(seen.end(), one->situation.seenZones.begin(), one->situation.seenZones.end());
+        std::sort(seen.begin(), seen.end());
+        seen.erase(std::unique(seen.begin(), seen.end()), seen.end());
+        far.zones = &zones;
+        far.taste = &FarTaste::FIRST_NUMBERS;
+        far.seenZones = seen;
+        return far;
+    }
+
+    // Groups-2 GR2: a build's far figures. A group of one is the bot's own: its near route beside its best far route
+    // (Goals::BestFarRoute, as AddFarRoute ranks it). A group's near route is its plan without the far lane, its far
+    // move the plan a member's nearspent takes (the best far route), and its choice the plan with the far lane
+    FarFigures FarOf(std::vector<GroupMemberData const*> const& data) const
+    {
+        std::vector<std::uint32_t> seen;
+        GoalRoute::Depth const far = FarDepth(data, seen);
+        FarFigures out;
+        auto const leadsFar = [](GroupRoute::Plan const& plan)
+        { return !plan.route.orders.empty() && plan.route.orders.front().stop == QuestStopKind::Far; };
+        if (data.size() == 1)
+        {
+            GroupRoute::Plan const plan = Together(data, 1, &far).first;
+            out.nearWorth = plan.route.worth;
+            out.nearMinutes = plan.route.minutes;
+            out.planRate = RouteRate(plan.route);
+            if (Goals::RoutePlan const* best =
+                    Goals::BestFarRoute(plan.route, data.front()->bot.race, data.front()->bot.level))
+                out.farPerMinute = best->move.perMinute;
+        }
+        else
+        {
+            GroupRoute::Plan const nearOnly = Together(data, 1).first;
+            out.nearWorth = nearOnly.route.worth;
+            out.nearMinutes = nearOnly.route.minutes;
+            GroupMemberData spentLead = *data.front();
+            spentLead.situation.nearSpent = true;
+            std::vector<GroupMemberData const*> spent = data;
+            spent.front() = &spentLead;
+            GroupRoute::Plan const forced = Together(spent, 1, &far).first;
+            if (leadsFar(forced))
+                out.farPerMinute = forced.route.move.perMinute;
+            GroupRoute::Plan const plan = Together(data, 1, &far).first;
+            out.takes = leadsFar(plan);
+            out.planRate = RouteRate(plan.route);
+        }
+        out.beats = GroupRoute::Detail::FarBeatsNear(out.nearWorth, out.nearMinutes, out.farPerMinute);
+        return out;
+    }
+
+    static std::string FarText(FarFigures const& far)
+    {
+        char text[160];
+        std::snprintf(text, sizeof(text), "near %.2f quests in %.1f min (%.3f/min), far %.3f/min: beats %s, takes %s",
+                      far.nearWorth, far.nearMinutes, far.nearMinutes > 0.0f ? far.nearWorth / far.nearMinutes : 0.0f,
+                      far.farPerMinute, far.beats ? "yes" : "no", far.takes ? "yes" : "no");
+        return text;
     }
 
     // Groups of one map, zone and side, by level: windows of 2, 3 and 4 distinct bots within the level gap
@@ -2335,6 +2420,19 @@ struct Groups
             if (plan.members.size() != 2)
                 continue;
             ++twinStates;
+            // Groups-2 GR2: the pair's far figures against the lone bot's, the units' check
+            if (i < farLone.size())
+            {
+                FarFigures const& lone = farLone[i];
+                FarFigures const pairFar = FarOf({all[i].get(), twin.get()});
+                float const loneNear = lone.nearMinutes > 0.0f ? lone.nearWorth / lone.nearMinutes : 0.0f;
+                if (loneNear > 0.0f && pairFar.nearMinutes > 0.0f)
+                    twinNearRatio.push_back(pairFar.nearWorth / pairFar.nearMinutes / loneNear);
+                if (lone.farPerMinute > 0.0f && pairFar.farPerMinute > 0.0f)
+                    twinFarRatio.push_back(pairFar.farPerMinute / lone.farPerMinute);
+                ++twinFarChecked;
+                twinFarSame += pairFar.beats == lone.beats ? 1 : 0;
+            }
             float const own = all[i]->aloneRate;
             bool below = false;
             for (GroupRoute::MemberShare const& share : plan.members)
@@ -2393,6 +2491,8 @@ struct Groups
             oneDiffer += Canon(one.route) == Canon(alones.back()) ? 0 : 1;
             data->aloneRate = one.members.size() == 1 ? MemberRate(one.members.front().route) : 0.0f;
             data->routeRate = RouteRate(alones.back());
+            if (depth.farPlaces)
+                farLone.push_back(FarOf({data.get()}));
         }
         Twins(states, all, alones);
         Tables(all);
@@ -2466,6 +2566,12 @@ struct Groups
                           "  single build %.0f us per member; far: ", singles / static_cast<double>(group.size()));
             rows.push_back(text + FarPlace(plan.route));
             routes.push_back("route " + std::to_string(built) + ": " + PlanColumns(plan.route));
+            if (depth.farPlaces)
+            {
+                farGroups.push_back(FarOf(group));
+                farRows.push_back("far group " + std::to_string(built) + " size " + std::to_string(group.size()) +
+                                  ": " + FarText(farGroups.back()));
+            }
         }
     }
 
@@ -2532,7 +2638,57 @@ struct Groups
             twinAlone / std::max(1.0, 2.0 * twinStates));
         for (std::string const& line : twinRows)
             std::printf("%s\n", line.c_str());
+        PrintFar();
         PrintTables();
+    }
+
+    // Groups-2 GR2 (GR.4): the far choice of the groups beside the lone bots' by the same comparison
+    // (GroupRoute::Detail::FarBeatsNear), and the units: a twin pair's figures over the lone bot's
+    void PrintFar() const
+    {
+        if (!depth.farPlaces)
+            return;
+        auto const count = [](std::vector<FarFigures> const& figures, auto const& test)
+        { return static_cast<std::size_t>(std::count_if(figures.begin(), figures.end(), test)); };
+        auto const share = [](std::size_t part, std::size_t whole)
+        { return whole ? 100.0 * static_cast<double>(part) / static_cast<double>(whole) : 0.0; };
+        auto const hasFar = [](FarFigures const& far) { return far.farPerMinute > 0.0f; };
+        auto const beats = [](FarFigures const& far) { return far.beats; };
+        auto const takes = [](FarFigures const& far) { return far.takes; };
+        std::size_t const loneFar = count(farLone, beats);
+        std::size_t const groupTakes = count(farGroups, takes);
+        double nearRates = 0.0;
+        double planRates = 0.0;
+        for (FarFigures const& far : farGroups)
+        {
+            nearRates += far.nearMinutes > 0.0f ? far.nearWorth / far.nearMinutes : 0.0f;
+            planRates += far.planRate;
+        }
+        double const groups = static_cast<double>(std::max<std::size_t>(farGroups.size(), 1));
+        std::printf(
+            "groups far (GR2): lone states %zu, with a far move %zu, far beats near %zu (%.1f %%); groups %zu, with "
+            "a far move %zu, far beats near %zu, taking a far route %zu of %zu (%.1f %%) beside lone far %.1f %%; "
+            "group plan %.3f/min mean against near %.3f/min\n",
+            farLone.size(), count(farLone, hasFar), loneFar, share(loneFar, farLone.size()), farGroups.size(),
+            count(farGroups, hasFar), count(farGroups, beats), groupTakes, farGroups.size(),
+            share(groupTakes, farGroups.size()), share(loneFar, farLone.size()), planRates / groups,
+            nearRates / groups);
+        auto const [nearMedian, nearP90] = MedianP90(twinNearRatio);
+        auto const [farMedian, farP90] = MedianP90(twinFarRatio);
+        std::printf(
+            "groups far units (twins over the lone bot): near rate median %.3f p90 %.3f of %zu; far per minute "
+            "median %.3f p90 %.3f of %zu; the same comparison's answer %zu of %zu\n",
+            nearMedian, nearP90, twinNearRatio.size(), farMedian, farP90, twinFarRatio.size(), twinFarSame,
+            twinFarChecked);
+        std::size_t printed = 0;
+        for (std::size_t i = 0; i < farLone.size() && printed < FAR_LONE_ROWS; ++i)
+            if (farLone[i].farPerMinute > 0.0f)
+            {
+                ++printed;
+                std::printf("far lone state %zu: %s\n", i, FarText(farLone[i]).c_str());
+            }
+        for (std::string const& line : farRows)
+            std::printf("%s\n", line.c_str());
     }
 
     void Checks() const

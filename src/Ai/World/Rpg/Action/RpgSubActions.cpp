@@ -369,7 +369,8 @@ std::vector<Item*> RpgTradeUsefulAction::CanGiveItems(GuidPosition guidPosition)
 
     std::vector<Item*> giveItems;
 
-    if (IsRealPlayer(botAI->GetMaster()) || !GET_PLAYERBOT_AI(player))
+    // A bot a person plays beside (an account alt) gives none of its items away; a random bot has no master (GR.6)
+    if (botAI->HasGameClientMaster() || !GET_PLAYERBOT_AI(player))
         return giveItems;
 
     std::vector<ItemUsage> myUsages = {ITEM_USAGE_NONE, ITEM_USAGE_VENDOR, ITEM_USAGE_AH, ITEM_USAGE_DISENCHANT};
