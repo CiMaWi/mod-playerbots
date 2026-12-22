@@ -890,6 +890,14 @@ private:
     static void _fillGearScoreData(Player* player, Item* item, std::vector<uint32>* gearScore, uint32& twoHandScore,
                                    bool mixed = false);
     bool IsTellAllowed(PlayerbotSecurityLevel securityLevel = PLAYERBOT_SECURITY_ALLOW_ALL);
+    // UpdateAI's stages in their order; a bool stage returns true where the update ends in it
+    struct UpdateFrame;                                                 // what they share (PlayerbotAI.cpp)
+    bool TestWork(UpdateFrame const& frame);                            // a lab test's orders, item uses and walks
+    void Observe(uint32 elapsed, UpdateFrame& frame);                   // the records: position, episode, tallies
+    bool Gates(uint32 elapsed, bool minimal, UpdateFrame& frame);       // what holds the check back
+    bool CastWait(UpdateFrame& frame);                                  // the bot's own cast or channel
+    void Step(uint32 elapsed, bool minimal, UpdateFrame const& frame);  // the engine, the work chain, the sleep
+    void YieldQueued(uint32 nowMs, uint32 remainingMs);
     void UpdateAIGroupMaster();
     // The counts behind CountPvpTestOwnBreak, CountPvpTestPartnerDispel and CountTactic, once the flag is set
     // (PvpTestCounters.cpp)
