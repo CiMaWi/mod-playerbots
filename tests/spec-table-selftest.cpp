@@ -1496,6 +1496,42 @@ void TestBearRage()
           "the bear's Enrage only below 20 rage; Mangle, Maul, Enrage without Instead");
 }
 
+// KC.225: Balance's Eclipse cycle. The two Proc rows read their Eclipse and carry the turn terms that record it;
+// between Eclipses Wrath on its turn, then Starfire, then Wrath as the fallback; Innervate at Low mana
+void TestBalanceEclipse()
+{
+    spec::TableView const table = druid::BalanceTable.View();
+    auto const turn = [](spec::Row const& row, std::string_view name)
+    { return row.whenCount == 1 && row.when[0].atom == spec::Atom::Trigger && row.when[0].name == name; };
+    size_t solarProc = 0;
+    size_t lunarProc = 0;
+    size_t wrathTurn = table.count;
+    size_t starfire = table.count;
+    size_t wrath = table.count;
+    size_t innervateLow = 0;
+    for (size_t i = 0; i < table.count; ++i)
+    {
+        spec::Row const& row = table.rows[i];
+        std::string const action(row.action);
+        if (row.kind == spec::Kind::Proc && action == "wrath" && turn(row, "wrath eclipse turn"))
+            ++solarProc;
+        else if (row.kind == spec::Kind::Proc && action == "starfire" && turn(row, "starfire eclipse turn"))
+            ++lunarProc;
+        else if (row.kind == spec::Kind::Spender && action == "wrath" && turn(row, "wrath eclipse turn"))
+            wrathTurn = std::min(wrathTurn, i);
+        else if (row.kind == spec::Kind::Spender && action == "starfire" && row.whenCount == 0)
+            starfire = std::min(starfire, i);
+        else if (row.kind == spec::Kind::Spender && action == "wrath" && row.whenCount == 0 && i > starfire)
+            wrath = std::min(wrath, i);
+        else if (action == "innervate" && row.mana == spec::ManaTier::Low)
+            ++innervateLow;
+    }
+    Check(solarProc == 1 && lunarProc == 1, "Balance's Eclipse Proc rows carry the turn terms that record the Eclipse");
+    Check(wrathTurn < starfire && starfire < wrath && wrath < table.count,
+          "Balance between Eclipses: Wrath on its turn, then Starfire, then Wrath as the fallback");
+    Check(innervateLow == 1, "Balance's Innervate at Low mana");
+}
+
 // CF.191, CF.192: every class table's freeing tools are Free rows with their masks and without Instead; the racials,
 // Will of the Forsaken among them, in every table; the class tools in theirs
 void TestFreeRows()
@@ -1922,6 +1958,7 @@ int main()
     TestHealYieldGate();
     TestSelfHealRows();
     TestBearRage();
+    TestBalanceEclipse();
     TestFreeRows();
     TestCooldownRows();
     TestShedRedirectRows();

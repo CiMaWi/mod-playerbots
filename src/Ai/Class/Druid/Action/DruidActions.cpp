@@ -13,9 +13,6 @@
 #include "TargetValue.h"
 #include "ReachRule.h"
 
-constexpr uint32 SPELL_ECLIPSE_SOLAR = 48517;
-constexpr uint32 SPELL_ECLIPSE_LUNAR = 48518;
-
 namespace
 {
     bool PrepareThornsTarget(PlayerbotAI* botAI, Unit* target)
@@ -67,72 +64,6 @@ bool CastThornsOnPartyAction::Execute(Event event)
 bool CastThornsOnMainTankAction::Execute(Event event)
 {
     return PrepareThornsTarget(botAI, GetTarget()) && BuffOnMainTankAction::Execute(event);
-}
-
-bool CastWrathAction::isUseful()
-{
-    time_t now = time(nullptr);
-    time_t solarTime = context->GetValue<time_t>("eclipse solar proc time")->Get();
-    time_t lunarTime = context->GetValue<time_t>("eclipse lunar proc time")->Get();
-
-    // --- Update Solar Eclipse tracking ---
-    // Wrath has the table's Solar Eclipse proc row, so the proc is reliably seen here.
-    if (bot->HasAura(SPELL_ECLIPSE_SOLAR) && !solarTime)
-        context->GetValue<time_t>("eclipse solar proc time")->Set(now);
-    // Lunar procced — Solar fishing window is over, new cycle begins
-    if (bot->HasAura(SPELL_ECLIPSE_LUNAR) && solarTime)
-        context->GetValue<time_t>("eclipse solar proc time")->Set(0);
-    // 30 s cooldown window expired
-    if (solarTime && (now - solarTime) >= 30)
-        context->GetValue<time_t>("eclipse solar proc time")->Set(0);
-
-    // --- Update Lunar Eclipse tracking (belt-and-suspenders in case Starfire isn't evaluated) ---
-    if (bot->HasAura(SPELL_ECLIPSE_LUNAR) && !lunarTime)
-        context->GetValue<time_t>("eclipse lunar proc time")->Set(now);
-    // Solar procced — Lunar fishing window is over
-    if (bot->HasAura(SPELL_ECLIPSE_SOLAR) && lunarTime)
-        context->GetValue<time_t>("eclipse lunar proc time")->Set(0);
-    if (lunarTime && (now - lunarTime) >= 30)
-        context->GetValue<time_t>("eclipse lunar proc time")->Set(0);
-
-    // Block Wrath while in Lunar Eclipse / post-Lunar fishing window
-    if (context->GetValue<time_t>("eclipse lunar proc time")->Get())
-        return false;
-
-    return CastSpellAction::isUseful();
-}
-
-bool CastStarfireAction::isUseful()
-{
-    time_t now = time(nullptr);
-    time_t solarTime = context->GetValue<time_t>("eclipse solar proc time")->Get();
-    time_t lunarTime = context->GetValue<time_t>("eclipse lunar proc time")->Get();
-
-    // --- Update Lunar Eclipse tracking ---
-    // Starfire has the table's Lunar Eclipse proc row, so the proc is reliably seen here.
-    if (bot->HasAura(SPELL_ECLIPSE_LUNAR) && !lunarTime)
-        context->GetValue<time_t>("eclipse lunar proc time")->Set(now);
-    // Solar procced — Lunar fishing window is over, new cycle begins
-    if (bot->HasAura(SPELL_ECLIPSE_SOLAR) && lunarTime)
-        context->GetValue<time_t>("eclipse lunar proc time")->Set(0);
-    // 30 s cooldown window expired
-    if (lunarTime && (now - lunarTime) >= 30)
-        context->GetValue<time_t>("eclipse lunar proc time")->Set(0);
-
-    // --- Update Solar Eclipse tracking (belt-and-suspenders in case Wrath isn't evaluated) ---
-    if (bot->HasAura(SPELL_ECLIPSE_SOLAR) && !solarTime)
-        context->GetValue<time_t>("eclipse solar proc time")->Set(now);
-    // Lunar procced — Solar fishing window is over
-    if (bot->HasAura(SPELL_ECLIPSE_LUNAR) && solarTime)
-        context->GetValue<time_t>("eclipse solar proc time")->Set(0);
-    if (solarTime && (now - solarTime) >= 30)
-        context->GetValue<time_t>("eclipse solar proc time")->Set(0);
-
-    // Block Starfire while in Solar Eclipse / post-Solar fishing window
-    if (context->GetValue<time_t>("eclipse solar proc time")->Get())
-        return false;
-
-    return CastSpellAction::isUseful();
 }
 
 // Tree of Life refuses Moonfire, Wrath and Starfire: the healer dps rows step out of it (INTERFACE 15.4)

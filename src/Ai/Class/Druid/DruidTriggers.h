@@ -196,4 +196,22 @@ public:
     bool IsActive() override;
 };
 
+// KC.225, Balance's Eclipse cycle by the last Eclipse seen: a Wrath crit procs Eclipse (Lunar), a Starfire crit Eclipse
+// (Solar), each with its own 30 s cooldown (the core's spell_dru_eclipse). Wrath's turn runs until a Lunar has come,
+// Starfire's after it until a Solar; every check records the Eclipse on the bot ("last eclipse"), so the Proc rows that
+// read the auras record it too. A bot without the talent has no Wrath turn: Starfire stays its neutral cast
+class EclipseTurnTrigger : public Trigger
+{
+public:
+    EclipseTurnTrigger(PlayerbotAI* botAI, std::string const name, bool starfireTurn)
+        : Trigger(botAI, name), starfireTurn(starfireTurn)
+    {
+    }
+
+    bool IsActive() override;
+
+private:
+    bool const starfireTurn;
+};
+
 #endif

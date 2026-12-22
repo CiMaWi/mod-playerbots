@@ -163,7 +163,6 @@ class CastWrathAction : public CastSpellAction
 {
 public:
     CastWrathAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "wrath") {}
-    bool isUseful() override;
     std::vector<NextAction> getPrerequisites() override;
 };
 
@@ -209,7 +208,6 @@ class CastStarfireAction : public CastSpellAction
 {
 public:
     CastStarfireAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "starfire") {}
-    bool isUseful() override;
     std::vector<NextAction> getPrerequisites() override;
 };
 
@@ -438,16 +436,11 @@ public:
     }
 };
 
-class EclipseSolarProcTimeValue : public ManualSetValue<time_t>
+// KC.225: the last Eclipse aura seen on the bot (its spell id, 0 before the first), written by EclipseTurnTrigger
+class LastEclipseValue : public ManualSetValue<uint32>
 {
 public:
-    EclipseSolarProcTimeValue(PlayerbotAI* botAI) : ManualSetValue<time_t>(botAI, 0) {}
-};
-
-class EclipseLunarProcTimeValue : public ManualSetValue<time_t>
-{
-public:
-    EclipseLunarProcTimeValue(PlayerbotAI* botAI) : ManualSetValue<time_t>(botAI, 0) {}
+    LastEclipseValue(PlayerbotAI* botAI) : ManualSetValue<uint32>(botAI, 0, "last eclipse") {}
 };
 
 #endif

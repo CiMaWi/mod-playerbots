@@ -101,6 +101,8 @@ public:
         creators["no healer dps strategy"] = &DruidTriggerFactoryInternal::no_healer_dps_strategy;
         creators["starfall"] = &DruidTriggerFactoryInternal::starfall;
         creators["prowl"] = &DruidTriggerFactoryInternal::prowl_trigger;
+        creators["wrath eclipse turn"] = &DruidTriggerFactoryInternal::wrath_eclipse_turn;
+        creators["starfire eclipse turn"] = &DruidTriggerFactoryInternal::starfire_eclipse_turn;
         creators["rejuvenation blanket"] = &DruidTriggerFactoryInternal::rejuvenation_blanket;
         creators["wild growth blanket"] = &DruidTriggerFactoryInternal::wild_growth_blanket;
         creators["healer should attack and not blanketing"] =
@@ -126,6 +128,14 @@ private:
     static Trigger* no_healer_dps_strategy(PlayerbotAI* botAI) { return new NoHealerDpsStrategyTrigger(botAI); }
     static Trigger* starfall(PlayerbotAI* botAI) { return new StarfallTrigger(botAI); }
     static Trigger* prowl_trigger(PlayerbotAI* botAI) { return new ProwlTrigger(botAI); }
+    static Trigger* wrath_eclipse_turn(PlayerbotAI* botAI)
+    {
+        return new EclipseTurnTrigger(botAI, "wrath eclipse turn", false);
+    }
+    static Trigger* starfire_eclipse_turn(PlayerbotAI* botAI)
+    {
+        return new EclipseTurnTrigger(botAI, "starfire eclipse turn", true);
+    }
     static Trigger* rejuvenation_blanket(PlayerbotAI* botAI)
     {
         return new BlanketHotTrigger(botAI, "rejuvenation blanket", "rejuvenation");
@@ -380,14 +390,12 @@ class DruidValueContextInternal : public NamedObjectContext<UntypedValue>
 public:
     DruidValueContextInternal()
     {
-        creators["eclipse solar proc time"] = &DruidValueContextInternal::eclipse_solar_proc_time;
-        creators["eclipse lunar proc time"] = &DruidValueContextInternal::eclipse_lunar_proc_time;
+        creators["last eclipse"] = &DruidValueContextInternal::last_eclipse;
         creators["blanket hot target"] = &DruidValueContextInternal::blanket_hot_target;
     }
 
 private:
-    static UntypedValue* eclipse_solar_proc_time(PlayerbotAI* botAI) { return new EclipseSolarProcTimeValue(botAI); }
-    static UntypedValue* eclipse_lunar_proc_time(PlayerbotAI* botAI) { return new EclipseLunarProcTimeValue(botAI); }
+    static UntypedValue* last_eclipse(PlayerbotAI* botAI) { return new LastEclipseValue(botAI); }
     static UntypedValue* blanket_hot_target(PlayerbotAI* botAI) { return new BlanketHotTargetValue(botAI); }
 };
 

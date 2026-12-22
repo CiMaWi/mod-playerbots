@@ -79,3 +79,33 @@ bool ProwlTrigger::IsActive()
 
     return target && ServerFacade::instance().GetDistance2d(bot, target) < distance;
 }
+
+namespace
+{
+constexpr uint32 SPELL_ECLIPSE_SOLAR = 48517;
+constexpr uint32 SPELL_ECLIPSE_LUNAR = 48518;
+// the talent's three ranks (Spell.dbc: proc chance 33, 66, 100)
+constexpr uint32 SPELL_ECLIPSE_RANKS[] = {48516, 48521, 48525};
+}  // namespace
+
+bool EclipseTurnTrigger::IsActive()
+{
+    Value<uint32>* const last = context->GetValue<uint32>("last eclipse");
+    if (bot->HasAura(SPELL_ECLIPSE_LUNAR))
+        last->Set(SPELL_ECLIPSE_LUNAR);
+    else if (bot->HasAura(SPELL_ECLIPSE_SOLAR))
+        last->Set(SPELL_ECLIPSE_SOLAR);
+
+    bool const afterLunar = last->Get() == SPELL_ECLIPSE_LUNAR;
+    if (starfireTurn)
+        return afterLunar;
+
+    if (afterLunar)
+        return false;
+
+    for (uint32 const rank : SPELL_ECLIPSE_RANKS)
+        if (bot->HasAura(rank))
+            return true;
+
+    return false;
+}
