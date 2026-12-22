@@ -6,9 +6,11 @@
 
 #include "TargetTrial.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <fstream>
 #include <map>
+#include <mutex>
 #include <sstream>
 
 #include "Log.h"
@@ -58,7 +60,9 @@ Table Load()
                                                     {"poolM", &v.poolM},
                                                     {"poolR", &v.poolR},
                                                     {"onMe", &v.onMe},
-                                                    {"onHealer", &v.onHealer}};
+                                                    {"onHealer", &v.onHealer},
+                                                    {"hold", &v.hold},
+                                                    {"quiet", &v.quiet}};
         std::string word;
         while (words >> word)
         {
@@ -129,4 +133,32 @@ float TargetTrial::Extra(PlayerbotAI* botAI, Variant const& v, Unit* unit)
             if (member != bot && (victim == member || selected == member->GetGUID()) && PlayerbotAI::IsHeal(member))
                 extra += v.onHealer;
     return extra;
+}
+
+uint32 TargetTrial::Held(PlayerbotAI* botAI, uint32 changedMs)
+{
+    float const hold = Of(botAI).hold;
+    return hold <= 0.0f ? TargetRules::HOLD_MS
+                        : static_cast<uint32>(std::min(static_cast<float>(changedMs) * 3.0f / hold, 1.0e9f));
+}
+
+bool TargetTrial::Quiet(PlayerbotAI* botAI) { return Of(botAI).quiet > 0.0f; }
+
+bool TargetTrial::MayMark(PlayerbotAI* botAI, Unit* target)
+{
+    struct Mark
+    {
+        ObjectGuid target;
+        uint32 ms = 0;
+    };
+    static std::mutex lock;
+    static std::map<ObjectGuid, Mark> marks;
+    std::lock_guard<std::mutex> const guard(lock);
+    Mark& mark = marks[botAI->GetBot()->GetGUID()];
+    uint32 const now = getMSTime();
+    uint32 const since = getMSTimeDiff(mark.ms, now);
+    if (mark.target == target->GetGUID() && since < 20000)
+        return since < 2000;
+    mark = {target->GetGUID(), now};
+    return true;
 }

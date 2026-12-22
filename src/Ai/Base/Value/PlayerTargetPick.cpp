@@ -440,7 +440,8 @@ void Decide(PlayerbotAI* botAI, State& state, uint32 nowMs)
     if (candidates.players.empty())
         return;
 
-    uint32 const changedMs = state.sinceMs ? getMSTimeDiff(state.sinceMs, nowMs) : TargetRules::HOLD_MS;
+    uint32 const changedMs =
+        state.sinceMs ? TargetTrial::Held(botAI, getMSTimeDiff(state.sinceMs, nowMs)) : TargetRules::HOLD_MS;
     // The step from a player to a creature or back has its own hold: changes among creatures do not renew it
     bool const held = state.crossedMs && getMSTimeDiff(state.crossedMs, nowMs) < TargetRules::HOLD_MS &&
                       candidates.heldGuid && state.target == candidates.heldGuid;

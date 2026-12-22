@@ -36,10 +36,15 @@ struct Variant
     float poolR = 0.0f;
     float onMe = 0.0f;      // it attacks the bot
     float onHealer = 0.0f;  // it attacks a healer of the bot's group
+    float hold = 3.0f;      // seconds between two switches (TargetRules::HOLD_MS)
+    float quiet = 0.0f;     // 1: no dispel of the lowest worth, no new mark on the same enemy for 20 s
 };
 
 Variant const& Of(PlayerbotAI* botAI);
 float Extra(PlayerbotAI* botAI, Variant const& variant, Unit* unit);
+uint32 Held(PlayerbotAI* botAI, uint32 changedMs);  // on the scale of HOLD_MS
+bool Quiet(PlayerbotAI* botAI);
+bool MayMark(PlayerbotAI* botAI, Unit* target);
 }  // namespace TargetTrial
 
 #endif
