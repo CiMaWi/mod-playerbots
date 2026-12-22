@@ -281,6 +281,9 @@ constexpr uint32_t SOCIAL_TARGET = 60;
 constexpr uint32_t RAID_SIZE_PERCENT = 140;
 constexpr uint64_t TARGET_SALT = 0x5A7E0F6D1C3B29ULL;
 
+// The largest raid of the tier that ends at `levelCap`: 40 up to 60, 25 above (the tier is known by its cap alone)
+inline uint32_t LargestRaid(uint32_t levelCap) { return levelCap <= 60 ? 40 : 25; }
+
 // The tier's largest raid plus 40 %: 56 for a raid of 40
 inline uint32_t RaidSize(uint32_t largestRaid) { return (largestRaid * RAID_SIZE_PERCENT + 50) / 100; }
 

@@ -928,9 +928,9 @@ Playerbots.Population.Rotation.MinSessionMinutes = 30
 # real player knows, so new level-1 bots can take their place: from the max-level range above
 # Retire.TestTarget (0: nothing is retired). A bot is kept
 # when a real player has met it (any acquaintance score), it is in a guild with a real player's
-# character, on a real player's friend list, in any arena team or group, leads a guild, is named in
-# a ladder roster, is away on an arena server, is online, or sits on a lab-bots clone account. A
-# range never falls below its target. Only
+# character, on a real player's friend list, in any arena team or group, leads a guild, is a member
+# of a raiding bot guild, is named in a ladder roster, is away on an arena server, is online, or sits
+# on a lab-bots clone account. A range never falls below its target. Only
 # random bot characters are deleted (completely: also their playerbots and mod-ollama-chat rows),
 # never another character; the account stays, and a new bot of the same class (level 1; a death
 # knight at its start level) is created on it right after, so the character count stays constant.
@@ -970,8 +970,9 @@ Playerbots.Population.Retire.TestTarget = 0
 # without a burst. Re-read on ".reload config"; a changed rate gives no burst either.
 # At the ceiling it goes on at Stream.PerHour (never the opening's pace) by deleting a character for each new one:
 # an offline random bot at the level cap that no real player has met (no acquaintance, guild with a real player,
-# friend list, arena team, group, guild leadership or ladder roster), of the race and class furthest above its
-# share; it waits at the ceiling while there is none. While it is on, the bots at the level cap go offline first.
+# friend list, arena team, group, guild leadership, raiding bot guild or ladder roster), of the race and class
+# furthest above its share; it waits at the ceiling while there is none. While it is on, the bots at the level cap
+# go offline first.
 
 # Playerbots.Population.Stream.PerHour
 # Description: New level-1 bots per running hour. 0 = off (the opening too).

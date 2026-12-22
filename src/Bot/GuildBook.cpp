@@ -53,7 +53,6 @@
 
 namespace
 {
-constexpr uint32 LARGEST_RAID = 40;
 constexpr size_t LIST_LIMIT = 100;
 constexpr size_t SWEEP_BOTS = 50;            // per world tick
 constexpr uint32 SWEEP_EVERY_SECONDS = 5;    // between two sweeps: one place per faction each
@@ -189,7 +188,7 @@ uint32 TargetOf(Guild const& guild, GuildRules::Aim aim)
     for (auto const& [guid, member] : guild.GetUnorderedMembers())
         if (GuildRules::NearCap(member.GetLevel(), cap))
             ++nearCap;
-    return GuildRules::Target(aim, guild.GetId(), guild.GetMemberCount(), nearCap, LARGEST_RAID);
+    return GuildRules::Target(aim, guild.GetId(), guild.GetMemberCount(), nearCap, GuildRules::LargestRaid(cap));
 }
 
 std::vector<uint32> LevelsOf(Guild const& guild)

@@ -273,6 +273,9 @@ std::vector<std::string> CaseFails(Rules const& rules, int& cases)
            "target: rises with the members near the cap");
     expect(rules.target(Aim::Raiding, 1, 30, 30, 10) == rules.target(Aim::Questing, 1, 30, 30, 10),
            "target: a small raid asks for no smaller guild");
+    expect(RaidSize(LargestRaid(60)) == 56 && RaidSize(LargestRaid(70)) == 35 && RaidSize(LargestRaid(80)) == 35,
+           "target: a raid of 40 at the cap of 60, of 25 above");
+    expect(rules.target(Aim::Raiding, 1, 30, 30, LargestRaid(80)) == 35, "target: 35 at the cap of 80");
     expect(rules.target(Aim::Social, 1, 9, 0, 40) == 60, "target: social 60");
     expect(NearCap(55, 60) && !NearCap(54, 60) && LevelsNear(10, 15) && LevelsNear(15, 10) && !LevelsNear(16, 10),
            "levels: near is five apart");

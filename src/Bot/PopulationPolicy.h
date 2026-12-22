@@ -464,8 +464,9 @@ private:
 // H4a: retiring never-met random bots (Playerbots.Population.Retire.*). In a level range persistently over its target
 // (H3), offline roster bots no real player knows are deleted: acquaintance score at most maxScore (0: never met;
 // DH.2), in no guild with a real player, on no real player's friend list, in no arena team, in no group,
-// no guild leader, not in a ladder roster, not away on an arena server and not on a lab clone account. At most a few
-// per pass and per hour, never so many that a range falls below its target (DH.3).
+// no guild leader, not in a ladder roster, not away on an arena server and not on a lab clone account. A member of a
+// raiding bot guild stays too (guilds WGU.6). At most a few per pass and per hour, never so many that a range falls
+// below its target (DH.3). Global progression's replacement at the ceiling (GP52) uses the same protections.
 
 enum RetireProtect : uint32_t
 {
@@ -478,9 +479,10 @@ enum RetireProtect : uint32_t
     RetireLadderRoster = 1u << 6,   // named in playerbots_ladder_roster
     RetireGrouped = 1u << 7,        // in a group (saved groups outlive a logout)
     RetireClone = 1u << 8,          // on a lab-bots clone account, or no account known
+    RetireRaidGuild = 1u << 9,      // in a raiding bot guild of the guild book (guilds WGU.6)
 };
 
-constexpr uint32_t RetireProtectBits = 9;
+constexpr uint32_t RetireProtectBits = 10;
 
 // One bot the pass looks at: its level, its highest acquaintance score with a real player and its protections
 struct RetireCandidate
@@ -600,7 +602,7 @@ inline std::vector<uint32_t> SelectRetirees(std::vector<RetireCandidate> const& 
 inline std::string RetireReasons(uint32_t protect, uint32_t score, uint32_t maxScore)
 {
     static char const* const names[RetireProtectBits] = {"online", "away",   "guild", "friend", "arena",
-                                                         "leader", "ladder", "group", "clone"};
+                                                         "leader", "ladder", "group", "clone",  "raid"};
     std::string text;
     for (uint32_t bit = 0; bit < RetireProtectBits; ++bit)
         if (protect & (1u << bit))
