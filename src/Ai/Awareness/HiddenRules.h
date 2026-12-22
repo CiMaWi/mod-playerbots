@@ -124,7 +124,13 @@ enum class Mutant : std::uint8_t
     CastableNotAsked,
     FirstLookWins,
     GuidInPicture,
-    MomentLeaks
+    MomentLeaks,
+    StealthTakesRays,
+    StealthWaits,
+    LossNeedsSight,
+    LossEachStep,
+    CallNamesFirst,
+    MovesLate
 };
 
 #ifdef HIDDEN_RULES_MUTANTS
@@ -905,7 +911,8 @@ inline std::size_t RayFor(Memory const& memory, std::span<Look const> looks, std
         for (std::size_t w = 0; w < memory.watchCount; ++w)
             if (memory.watches[w].key == looks[i].key && memory.watches[w].rayMs)
                 wait = nowMs - memory.watches[w].rayMs;
-        bool const stealth = ray == 0 && looks[i].stealthed;
+        bool const stealth =
+            (ray == 0 || Wrong(Mutant::StealthTakesRays)) && looks[i].stealthed && !Wrong(Mutant::StealthWaits);
         if (best != looks.size() && (stealth != bestStealth ? bestStealth : wait <= bestWait))
             continue;
         best = i;
@@ -922,7 +929,9 @@ inline bool LostNow(Memory const& memory, Look const& look, std::uint32_t lastSt
         return false;
     for (std::size_t i = 0; i < memory.watchCount; ++i)
         if (memory.watches[i].key == look.key)
-            return static_cast<std::int32_t>(memory.watches[i].knownMs - lastStepMs) >= 0;
+            return (static_cast<std::int32_t>(memory.watches[i].knownMs - lastStepMs) >= 0 ||
+                    Wrong(Mutant::LossEachStep)) &&
+                   (memory.watches[i].hasLast || !Wrong(Mutant::LossNeedsSight));
     return false;
 }
 
@@ -930,7 +939,7 @@ inline bool LostNow(Memory const& memory, Look const& look, std::uint32_t lastSt
 inline std::size_t AllyNear(std::span<Mate const> allies, Point seen)
 {
     std::size_t best = 0;
-    for (std::size_t i = 1; i < allies.size(); ++i)
+    for (std::size_t i = 1; i < allies.size() && !Wrong(Mutant::CallNamesFirst); ++i)
         if (YardsBetween(allies[i].x, allies[i].y, seen.x, seen.y) <
             YardsBetween(allies[best].x, allies[best].y, seen.x, seen.y))
             best = i;
@@ -943,7 +952,7 @@ inline std::size_t AllyNear(std::span<Mate const> allies, Point seen)
 inline bool MovesDue(Memory const& memory, std::uint32_t nowMs)
 {
     for (Record const& record : memory.records)
-        if (record.placed && nowMs - record.movedMs >= MOVE_MS)
+        if (record.placed && nowMs - record.movedMs >= MOVE_MS + (Wrong(Mutant::MovesLate) ? 1 : 0))
             return true;
     return false;
 }

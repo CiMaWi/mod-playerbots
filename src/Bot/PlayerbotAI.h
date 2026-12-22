@@ -435,6 +435,7 @@ enum : uint32
     ItemUsable = 1u << 12,  // a test's usable print waits (playerbots item usable; ItemUse::TakeUsablePrints)
     Steer = 1u << 13,       // the steering layer has entries, or a test post waits for it (Steering::Update)
     Hidden = 1u << 14,      // an enemy that can hide is near, or was (HiddenMemory::Update clears it)
+    Last = Hidden,          // the highest bit: WorkTally.cpp names each up to it
 };
 }  // namespace BotWork
 

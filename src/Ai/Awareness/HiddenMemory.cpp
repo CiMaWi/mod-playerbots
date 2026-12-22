@@ -436,7 +436,9 @@ void TakeStep(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowMs
     for (std::size_t i = 0; i < step.count; ++i)
     {
         Look const& look = step.looks[i];
-        CheckSample(bot, step.enemies[i], memory, look.key, nowMs);
+        // Not of every look: a cast's sample may be of this very millisecond, and its enemy hidden by now
+        if (look.inSight)
+            CheckSample(bot, step.enemies[i], memory, look.key, nowMs);
         Sample told;
         // A duel is nobody else's
         if (HiddenRules::CallDue(memory, look, nowMs, told) && !(look.key == store.duel))
@@ -482,7 +484,7 @@ void Meet(PlayerbotAI* botAI, Unit* unit)
     if (other->HasUnitState(UNIT_STATE_STUNNED) && bot->IsAlive() && bot->IsInSameGroupWith(other) &&
         other->HasAuraWithMechanic(1ULL << MECHANIC_SAPPED))
         NoteSapped(botAI, bot, other);
-    else if (!(botAI->GetWork() & BotWork::Hidden) && CanHide(other) && Attackable(bot, other))
+    else if (!(botAI->GetWork() & BotWork::Hidden) && CanHide(other) && Perceives(bot, other) && Attackable(bot, other))
         botAI->AddWork(BotWork::Hidden);
 }
 
