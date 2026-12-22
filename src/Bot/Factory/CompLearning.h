@@ -460,19 +460,43 @@ struct Value
     double Number = 0.0;
     std::string Text;
     std::vector<Value> Items;
-    std::vector<std::pair<std::string, Value>> Fields;
+    // Field holds a Value, so it is complete only after this class (clang with libstdc++ needs it that way)
+    struct Field;
+    std::vector<Field> Fields;
 
-    Value const* Get(std::string const& key) const
-    {
-        for (auto const& [name, value] : Fields)
-        {
-            if (name == key)
-                return &value;
-        }
+    Value();
+    Value(Value const&);
+    Value(Value&&) noexcept;
+    Value& operator=(Value const&);
+    Value& operator=(Value&&) noexcept;
+    ~Value();
 
-        return nullptr;
-    }
+    Value const* Get(std::string const& key) const;
 };
+
+struct Value::Field
+{
+    std::string Name;
+    Value Content;
+};
+
+inline Value::Value() = default;
+inline Value::Value(Value const&) = default;
+inline Value::Value(Value&&) noexcept = default;
+inline Value& Value::operator=(Value const&) = default;
+inline Value& Value::operator=(Value&&) noexcept = default;
+inline Value::~Value() = default;
+
+inline Value const* Value::Get(std::string const& key) const
+{
+    for (Field const& field : Fields)
+    {
+        if (field.Name == key)
+            return &field.Content;
+    }
+
+    return nullptr;
+}
 
 class Parser
 {
