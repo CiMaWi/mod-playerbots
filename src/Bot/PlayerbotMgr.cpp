@@ -466,9 +466,10 @@ void PlayerbotHolder::LogoutPlayerBot(ObjectGuid guid)
             return;
 
         Planner::ClassQuestCompletion::Forget(bot);
-        // Queue group cleanup operation for world thread
-        auto cleanupOp = std::make_unique<BotLogoutGroupCleanupOperation>(guid);
-        PlayerbotWorldThreadProcessor::instance().QueueOperation(std::move(cleanupOp));
+        // Now, not queued: the bot is gone when the queue runs
+        Group* group = bot->GetGroup();
+        if (group && !bot->InBattleground() && !bot->InBattlegroundQueue() && IsRealPlayer(botAI->GetMaster()))
+            PlayerbotRepository::instance().Save(botAI);
 
         LOG_DEBUG("playerbots", "Bot {} logging out", bot->GetName().c_str());
 
@@ -679,7 +680,7 @@ void PlayerbotHolder::OnBotLogin(Player* const bot)
     // LC18e: the login's zone is a visit (the login's own zone entry ran before the bot had its AI)
     BotRecordMgr::Instance().OnZoneEnter(bot, bot->GetZoneId(), bot->GetAreaId());
 
-    // The loaded strategies were saved at the bot's last strategy change and can include another
+    // The loaded strategies were saved at the bot's last strategy change or logout and can include another
     // instance's strategy, so apply the current map's again.
     if (sPlayerbotAIConfig.ApplyInstanceStrategies)
         botAI->ApplyInstanceStrategies(bot->GetMapId());
