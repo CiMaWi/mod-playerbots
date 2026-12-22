@@ -165,6 +165,8 @@ private:
     std::optional<Position> WsgTaskGoal(BgSide::Task const& task);
     // Where the side's task leads in Arathi Basin
     std::optional<Position> ArathiTaskGoal();
+    // Whether the bot leaves their flag at its stand for now, because the room is not ours yet
+    bool FightsForFlagFirst(GameObject const* flag);
     bool selectObjective(bool reset = false);
 
 protected:

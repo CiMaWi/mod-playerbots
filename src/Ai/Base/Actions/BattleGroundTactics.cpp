@@ -4540,6 +4540,25 @@ bool BGTactics::startNewPathFree(std::vector<BattleBotPath*> const& vPaths)
  * @param vFlagIds Vector of flag/base GameObjects that can be captured
  * @return true if handling a flag/base action, false otherwise
  */
+bool BGTactics::FightsForFlagFirst(GameObject const* flag)
+{
+    std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
+    if (!task || !task->Spare || task->Key.Kind != BgSide::TaskKind::Take)
+        return false;
+    auto const around = [&](GuidVector const& guids)
+    {
+        return std::count_if(guids.begin(), guids.end(),
+                             [&](ObjectGuid const& guid)
+                             {
+                                 Player const* const player = ObjectAccessor::GetPlayer(*bot, guid);
+                                 return player && player != bot && player->IsAlive() &&
+                                        player->IsWithinDist(flag, BgSide::AT_PLACE);
+                             });
+    };
+    auto const enemies = around(AI_VALUE(GuidVector, "nearest enemy players"));
+    return enemies && around(AI_VALUE(GuidVector, "nearest friendly players")) + 1 < enemies + task->Spare - 1;
+}
+
 bool BGTactics::atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<uint32> const& vFlagIds)
 {
     // Basic sanity checks
@@ -4852,6 +4871,9 @@ bool BGTactics::atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<ui
                         }
                         return true;
                     }
+
+                    if (go->GetEntry() == vFlagsWS[bg->GetOtherTeamId(bot->GetTeamId())] && FightsForFlagFirst(go))
+                        return false;
 
                     // Dismount before picking up flag
                     if (bot->IsMounted())

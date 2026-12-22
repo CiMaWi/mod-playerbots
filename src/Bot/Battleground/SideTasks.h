@@ -25,6 +25,7 @@ struct MapRules
     uint8_t LeadHomeGuards = 4;
     uint8_t Runners = 3;  // for a flag: the carrier, a healer, one who controls
     uint8_t Escorts = 2;
+    uint8_t TakeSpare = 0;  // Task::Spare of their flag
     uint8_t PlacesForFlag = 0;     // held before a flag is worth the trip
     float KillSeconds = 22.0f;     // one player needs for one other
     float CastSeconds = 8.0f;      // of the capture
@@ -298,6 +299,7 @@ private:
                                      TaskEnd::FlagTaken);
                     MarkFlag(task, flag);
                     task.Together = true;
+                    task.Spare = _rules.TakeSpare;
                     return;
                 }
                 int const enemies = _state.Enemies(flag.At).Number;
