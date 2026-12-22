@@ -136,6 +136,7 @@ std::vector<Spell> const& Spells()
         {"serpent sting", 1978, STING, Scope::PerCaster, {}},
         {"scorpid sting", 3043, STING, Scope::PerCaster, {}},
         {"viper sting", 3034, STING, Scope::PerCaster, {}},
+        {"wyvern sting", 19386, STING, Scope::PerCaster, {}},
         {"curse of doom", 603, CURSE, Scope::PerCaster, {}},
         {"curse of the elements", 1490, CURSE, Scope::PerCaster,
          Two(MOD_DAMAGE_PERCENT_TAKEN, 13, MOD_RESISTANCE, -165)},
@@ -596,6 +597,10 @@ void Stings()
     world.effects = {{"scorpid sting", Place::Attacker, false, 15000}};
     Check(Model(bm, world).DueWith("serpent sting on attacker") == Due{"serpent sting on attacker"},
           "serpent sting: another hunter's scorpid sting does not stop it");
+    // KC.82: a sleeper keeps the bot's one sting, so no Serpent Sting wakes it
+    world.effects = {{"wyvern sting", Place::Attacker, true, 25000}};
+    Check(Model(bm, world).DueWith("serpent sting on attacker").empty(),
+          "serpent sting: not due on an attacker the bot's Wyvern Sting holds");
     world.effects = {{"serpent sting", Place::Attacker, true, 12000}};
     Check(Model(bm, world).DueWith("serpent sting on attacker").empty(),
           "serpent sting: not due where the bot's own runs");

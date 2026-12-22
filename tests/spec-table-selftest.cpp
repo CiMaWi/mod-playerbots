@@ -3060,6 +3060,38 @@ bool HunterOwnHolds(std::vector<spec::Row> const& rows, bool beastMastery)
     return intimidations == (beastMastery ? 1u : 0u) && readiness == 1 && instead == 2;
 }
 
+// KC15e-1 (KC.82): Survival holds the second enemy with Wyvern Sting, above Freezing Trap; the other specs have no row
+bool HunterControlHolds(std::vector<spec::Row> const& rows)
+{
+    auto const at = [&](std::string_view action)
+    {
+        return std::find_if(rows.begin(), rows.end(), [&](spec::Row const& row) { return row.action == action; });
+    };
+    auto const sting = at("wyvern sting");
+    auto const trap = at("freezing trap on cc");
+    return sting != rows.end() && trap != rows.end() && sting < trap && sting->kind == spec::Kind::Control;
+}
+
+void TestHunterControl()
+{
+    for (spec::TableView const& table :
+         {hunter::BeastMasteryTable.View(), hunter::MarksmanshipTable.View(), hunter::SurvivalTable.View()})
+    {
+        std::string const name(table.name);
+        std::vector<spec::Row> const rows = RowsOf(table);
+        auto const isSting = [](spec::Row const& row) { return row.action == "wyvern sting"; };
+        if (name != "surv")
+        {
+            Check(std::none_of(rows.begin(), rows.end(), isSting), name + ": no Wyvern Sting row");
+            continue;
+        }
+        Check(HunterControlHolds(rows), name + ": Wyvern Sting as a hold above Freezing Trap");
+        std::vector<spec::Row> mutant = rows;
+        std::stable_partition(mutant.begin(), mutant.end(), [&](spec::Row const& row) { return !isSting(row); });
+        Check(!HunterControlHolds(mutant), name + ": mutant: the row below Freezing Trap fails the rule");
+    }
+}
+
 void TestHunterOwn()
 {
     for (spec::TableView const& table :
@@ -3137,6 +3169,7 @@ int main()
     TestHunterTraps();
     TestHunterShots();
     TestHunterOwn();
+    TestHunterControl();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

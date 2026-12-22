@@ -131,11 +131,10 @@ public:
     Value<Unit*>* GetTargetValue() override;
 };
 
-class CastWyvernStingAction : public CastDebuffSpellAction
+class CastWyvernStingAction : public CastCrowdControlSpellAction
 {
 public:
-    CastWyvernStingAction(PlayerbotAI* botAI) :
-        CastDebuffSpellAction(botAI, "wyvern sting", true) {}
+    CastWyvernStingAction(PlayerbotAI* botAI) : CastCrowdControlSpellAction(botAI, "wyvern sting") {}
 };
 
 class CastSilencingShotAction : public CastSpellAction
