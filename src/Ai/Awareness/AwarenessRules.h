@@ -2456,8 +2456,8 @@ inline PricedUnit PricedOf(FightUnit const& unit)
 constexpr std::size_t FIGHT_COOLDOWNS_MAX = 4;   // AU22a: a spec has 1 to 4 big Damage rows
 constexpr std::uint8_t COOLDOWN_USE_DAMAGE = 0;  // the table row's CooldownUse::Damage (SpecTable.h, not included here)
 
-// AU22a (§3.9): one of the bot's big cooldowns as the caller reads it. `presses`: CooldownRules::Decide answers use
-// now; its hold (Short at a fight's open too) counts nothing, as it is not pressed
+// AU22a (§3.9): one of the bot's big cooldowns as the caller reads it. `presses`: CooldownRules::Decide answers use on
+// item use's knowledge as it stands, a fight not sampled yet asked at its floor length (AU22b); a hold counts nothing
 struct FightCooldown
 {
     std::uint8_t use = COOLDOWN_USE_DAMAGE;  // the row's CooldownUse
@@ -2495,7 +2495,7 @@ struct FightInput
     // AT5a: the finishing wait this fight has had (KeptWait): the unit it began on (0: none) and the time since then
     std::uint64_t waitTarget = 0;
     std::uint32_t waitedMs = 0;
-    // AU22a: the bot's big cooldowns, the first cooldownCount (no game code fills them yet: AU22b)
+    // AU22a: the bot's big cooldowns, the first cooldownCount (AU22b: the table's big Damage rows, FightInputOf)
     std::array<FightCooldown, FIGHT_COOLDOWNS_MAX> cooldowns{};
     std::uint8_t cooldownCount = 0;
     // AU51a: the units beside the bot, the first memberCount (no game code fills them yet: AU51b)
@@ -2522,6 +2522,7 @@ struct FightAnswer
     std::uint8_t chaserCount = 0;
     bool finishing = false;   // AT5a: a leave that waits for the kill of the bot's target (the verdict is stay)
     std::uint32_t still = 0;  // AT5a: the chasers (bit i: chasers[i]) that could not act, watched for the edge `acts`
+    bool owed = false;        // AU22b: a stay the counted cooldowns make: without them the same input leaves
 
     bool operator==(FightAnswer const&) const = default;
 };
@@ -3346,7 +3347,8 @@ inline double StayShare(FightInput const& fight, double worth, double health)
     return own / (own + others);
 }
 
-inline FightAnswer JudgeFight(FightInput const& fight)
+// The judgement without `owed` (JudgeFight names the stay the cooldowns make)
+inline FightAnswer JudgeFightPlain(FightInput const& fight)
 {
     FightAnswer answer;
     answer.why = fight.why;
@@ -3379,6 +3381,21 @@ inline FightAnswer JudgeFight(FightInput const& fight)
     {
         answer.finishing = Finishing(fight);
         answer.verdict = answer.finishing ? FightVerdict::Stay : FightVerdict::Leave;
+    }
+    return answer;
+}
+
+// AU22b: the judgement, and whether its stay is owed to the counted cooldowns (one more judgement, only with one
+// counted; the verdict is the plain one)
+inline FightAnswer JudgeFight(FightInput const& fight)
+{
+    FightAnswer answer = JudgeFightPlain(fight);
+    if (answer.verdict == FightVerdict::Stay && answer.scope == FightScope::Judged && !answer.finishing &&
+        CountedCooldowns(fight) > 0)
+    {
+        FightInput bare = fight;
+        bare.cooldownCount = 0;
+        answer.owed = JudgeFightPlain(bare).verdict == FightVerdict::Leave;
     }
     return answer;
 }

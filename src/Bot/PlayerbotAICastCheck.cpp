@@ -14,6 +14,7 @@
 #include "AttackersValue.h"
 #include "BotTactics.h"
 #include "CastBreakRules.h"
+#include "CastPayNow.h"
 #include "CastPayRules.h"
 #include "CcState.h"
 #include "DBCStores.h"
@@ -247,6 +248,11 @@ static bool CanPayFor(Player* bot, SpellInfo const* spellInfo, Item* castItem, C
     if (pmo)
         pmo->finish();
     return !lack;
+}
+
+bool CanPayNow(Player* bot, SpellInfo const* spellInfo)
+{
+    return bot && spellInfo && !CastPay::FirstLack(CastCostOf(bot, spellInfo, nullptr));
 }
 
 // The "Cast test" row (CF.194, N2; CF.198): a test cast of the bot's own spell, the spell object and CheckCast only

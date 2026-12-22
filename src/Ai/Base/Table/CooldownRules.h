@@ -136,6 +136,16 @@ constexpr Result Decide(Facts const& facts, Deadly&& deadly, Guarded&& guarded)
     return {true, Reason::EasyPlace};
 }
 
+// AU22b (awareness §3.9): Decide as the fight's leave asks it. A fight item use has not sampled yet (fightS 0: no
+// sample holds an enemy of it) is asked at the shortest length the rule presses in, so it is never Short
+template <typename Deadly, typename Guarded>
+constexpr Result DecideForLeave(Facts facts, Deadly&& deadly, Guarded&& guarded)
+{
+    if (facts.fightS <= 0.0f)
+        facts.fightS = FloorS(facts.effectMs);
+    return Decide(facts, deadly, guarded);
+}
+
 // The last time an earlier fight sampled its raw danger (no error, no caution) at HARD_DANGER or more. The current
 // fight is left out, so the memory never tells a misjudging bot the truth about the fight it misjudges (CF.202)
 struct HardMemory

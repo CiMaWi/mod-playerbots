@@ -21,9 +21,11 @@
 #include "BotEvents.h"
 #include "BotTravel.h"
 #include "BotWatch.h"
+#include "CastPayNow.h"
 #include "CellImpl.h"
 #include "Chat.h"
 #include "ChatHelper.h"
+#include "CombatRecord.h"
 #include "CombatTally.h"
 #include "Corpse.h"
 #include "Creature.h"
@@ -44,6 +46,7 @@
 #include "GridNotifiersImpl.h"
 #include "Group.h"
 #include "HeldTrip.h"
+#include "ItemUsable.h"
 #include "LastSpellCastValue.h"
 #include "Log.h"
 #include "Map.h"
@@ -2678,6 +2681,48 @@ AwarenessRules::FlightSelf BotFlightSelf(Player* bot)
     return self;
 }
 
+// AU22b (§3.9): the table's big Damage rows (an Instead row's own trigger decides it), each spell once, as the leave
+// counts them: ready (off its cooldown; a school lockout is one), castable by the bot's own state (known, paid, not
+// silenced, pacified or held; range and facing are not asked, the fight brings the target in reach), running (its aura
+// on the bot) and presses (item use's answer on its knowledge as it stands, asked only for an entry that could count).
+// Per judgement, O(rows)
+void FillCooldowns(Player* bot, Unit* target, AwarenessRules::FightInput& fight)
+{
+    PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
+    SpecTableStrategy* const strategy = botAI ? SpecTableStrategy::Of(botAI) : nullptr;
+    if (!strategy)
+        return;
+    AiObjectContext* const context = botAI->GetAiObjectContext();
+    spec::TableView const& view = strategy->Table();
+    uint32 const now = getMSTime();
+    bool const held = bot->HasUnitState(UNIT_STATE_CONTROLLED);
+    std::array<uint32, AwarenessRules::FIGHT_COOLDOWNS_MAX> ids{};
+    for (std::size_t i = 0; i < view.count && fight.cooldownCount < AwarenessRules::FIGHT_COOLDOWNS_MAX; ++i)
+    {
+        spec::Row const& row = view.rows[i];
+        if (row.kind != spec::Kind::Cooldown || row.use != spec::CooldownUse::Damage || !row.instead.empty())
+            continue;
+        CastSpellAction* const cast = dynamic_cast<CastSpellAction*>(context->GetAction(std::string(row.action)));
+        uint32 const id = cast ? context->GetValue<uint32>("spell id", cast->getSpell())->Get() : 0;
+        SpellInfo const* const info = id ? sSpellMgr->GetSpellInfo(id) : nullptr;
+        if (!CombatRecord::BigCooldown(info) ||
+            std::find(ids.begin(), ids.begin() + fight.cooldownCount, id) != ids.begin() + fight.cooldownCount)
+            continue;
+        AwarenessRules::FightCooldown& cooldown = fight.cooldowns[fight.cooldownCount];
+        cooldown.use = static_cast<std::uint8_t>(row.use);
+        cooldown.ready = !bot->HasSpellCooldown(id);
+        cooldown.castable =
+            strategy->StandingAt(i, now) == spec::Standing::Known && !held &&
+            !(info->PreventionType == SPELL_PREVENTION_TYPE_SILENCE && bot->HasUnitFlag(UNIT_FLAG_SILENCED)) &&
+            !(info->PreventionType == SPELL_PREVENTION_TYPE_PACIFY && bot->HasUnitFlag(UNIT_FLAG_PACIFIED)) &&
+            CanPayNow(bot, info);
+        cooldown.running = bot->HasAura(id);
+        cooldown.presses =
+            cooldown.ready && cooldown.castable && !cooldown.running && ItemUse::PressesForLeave(botAI, target, id);
+        ids[fight.cooldownCount++] = id;
+    }
+}
+
 AwarenessRules::FightInput FightInputOf(Player* bot, Store& store, AwarenessRules::FightWhy why)
 {
     AwarenessRules::FightInput fight;
@@ -2737,6 +2782,7 @@ AwarenessRules::FightInput FightInputOf(Player* bot, Store& store, AwarenessRule
     fight.target = victim ? victim->GetGUID().GetRawValue() : bot->GetTarget().GetRawValue();
     fight.waitTarget = store.finishWait.target;
     fight.waitedMs = getMSTime() - store.finishWait.sinceMs;
+    FillCooldowns(bot, fight.target ? ObjectAccessor::GetUnit(*bot, ObjectGuid(fight.target)) : nullptr, fight);
     return fight;
 }
 
@@ -2756,9 +2802,10 @@ bool ActsAgain(Player* bot, Store const& store)
 }
 
 // Asks the fight judgement and keeps its answer; a `decision fight` row when the verdict changed (the open's start
-// value is stay): choice the verdict, reason the moment (open, joined, hurt) or, for a stay the scope answered, the
-// scope's word, value the units' strength, alternatives the two ends and the bot's worth (ours follows from the three),
-// ref the units judged
+// value is stay; AU22b: or the stay's debt to the cooldowns changed): choice the verdict, reason the moment (open,
+// joined, hurt) or, for a stay the scope answered, the scope's word, `cooldown` for a stay the counted cooldowns make,
+// value the units' strength, alternatives the two ends, the bot's worth (ours follows from the three) and the counted
+// cooldowns, ref the units judged
 void JudgeOpenFight(Player* bot, Store& store, AwarenessRules::FightWhy why)
 {
     PerfMonitorOperation* pmo =
@@ -2766,7 +2813,8 @@ void JudgeOpenFight(Player* bot, Store& store, AwarenessRules::FightWhy why)
     AwarenessRules::FightInput const input = FightInputOf(bot, store, why);
     AwarenessRules::FightAnswer const answer = AwarenessRules::JudgeFight(input);
     // AT5a: a finishing wait begun or ended writes its row too (stay `finishing`; at the kill leave, or stay dropped)
-    bool const changed = answer.verdict != store.fightAnswer.verdict || answer.finishing != store.fightAnswer.finishing;
+    bool const changed = answer.verdict != store.fightAnswer.verdict ||
+                         answer.finishing != store.fightAnswer.finishing || answer.owed != store.fightAnswer.owed;
     double const worth = AwarenessRules::WorthOf(store.worth);
     // The leave the forecast refused (once, when the state turns true; a refused take already wrote its row)
     if (AwarenessRules::LeaveRefused(answer) && !AwarenessRules::LeaveRefused(store.fightAnswer))
@@ -2779,12 +2827,14 @@ void JudgeOpenFight(Player* bot, Store& store, AwarenessRules::FightWhy why)
     {
         char const* reason = answer.scope != AwarenessRules::FightScope::Judged ? AwarenessRules::Word(answer.scope)
                              : answer.finishing                                 ? "finishing"
+                             : answer.owed                                      ? "cooldown"
                                                                                 : AwarenessRules::Word(answer.why);
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Fight, AwarenessRules::Word(answer.verdict), reason,
                            static_cast<float>(Figure(answer.theirs)),
                            {{"stay", static_cast<float>(answer.stayEnd)},
                             {"leave", static_cast<float>(answer.leaveEnd)},
-                            {"worth", static_cast<float>(worth)}},
+                            {"worth", static_cast<float>(worth)},
+                            {"cd", static_cast<float>(AwarenessRules::CountedCooldowns(input))}},
                            answer.chaserCount);
     }
     if (pmo)

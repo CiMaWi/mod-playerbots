@@ -12568,6 +12568,137 @@ void ReportAu22aTwin(int fights, int multi)
           "au22a replay: with no cooldown ready and nobody beside the recorded fights judge exactly as before");
 }
 
+// AU22b (design note 2026-12-22): the leave asks the cooldown rule on the press's facts, except that a fight item use
+// has not sampled yet is asked at the rule's floor length; `owed` names a stay the counted cooldowns make
+CooldownRules::Facts Au22bFacts(Generator& generator, bool sampled, bool& deadly, bool& guarded)
+{
+    CooldownRules::Facts facts;
+    facts.danger = generator.Range(0.0f, 1.0f);
+    facts.fightS =
+        sampled ? generator.Range(0.001f, 40.0f) : (generator.Next() % 2 ? 0.0f : -generator.Range(0.0f, 5.0f));
+    facts.effectMs = (generator.Next() % 5) * 10000;
+    facts.skill = generator.Next() % 100;
+    facts.guid = generator.Next();
+    facts.serial = generator.Next();
+    facts.caution = generator.Range(-1.0f, 1.0f);
+    facts.instance = generator.Next() % 4 == 0;
+    facts.recentHard = generator.Next() % 4 == 0;
+    deadly = generator.Next() % 4 == 0;
+    guarded = generator.Next() % 4 == 0;
+    return facts;
+}
+
+void ReportAu22b(char const* name, int cases, int counterexamples, std::uint32_t seed)
+{
+    std::printf("au22b invariant %s: %d cases, %d counterexamples (seed %u)\n", name, cases, counterexamples, seed);
+    Check(cases >= INVARIANT_CASES && counterexamples == 0, name);
+}
+
+void TestAu22bLeave()
+{
+    constexpr std::uint32_t seed = SEED + 2202;
+    Generator generator;
+    generator.state = seed;
+    using CooldownRules::Facts;
+    using CooldownRules::Result;
+    auto same = [](Result const& a, Result const& b) { return a.use == b.use && a.reason == b.reason; };
+    auto press = [](Facts const& facts, bool deadly, bool guarded)
+    { return CooldownRules::Decide(facts, [deadly]() { return deadly; }, [guarded]() { return guarded; }); };
+    auto leave = [](Facts const& facts, bool deadly, bool guarded)
+    { return CooldownRules::DecideForLeave(facts, [deadly]() { return deadly; }, [guarded]() { return guarded; }); };
+
+    // I1: a sampled fight: the leave's answer is the press's
+    int bad = 0;
+    int shortHeld = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        bool deadly = false;
+        bool guarded = false;
+        Facts const facts = Au22bFacts(generator, true, deadly, guarded);
+        Result const pressed = press(facts, deadly, guarded);
+        bad += !same(leave(facts, deadly, guarded), pressed);
+        shortHeld += pressed.reason == CooldownRules::Reason::Short;
+    }
+    Check(shortHeld > 0, "au22b: the draws reach sampled fights the rule holds as short");
+    ReportAu22b("sampled: for fightS > 0 the leave's answer is CooldownRules::Decide's on the same facts",
+                INVARIANT_CASES, bad, seed);
+
+    // I2: an unsampled fight is asked at FloorS(effectMs), never Short; with a search over the effect's length
+    bad = 0;
+    int cases = 0;
+    int todayShort = 0;
+    int halfShort = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        bool deadly = false;
+        bool guarded = false;
+        Facts const facts = Au22bFacts(generator, false, deadly, guarded);
+        Facts floored = facts;
+        floored.fightS = CooldownRules::FloorS(facts.effectMs);
+        Result const asked = leave(facts, deadly, guarded);
+        bad += !same(asked, press(floored, deadly, guarded)) || asked.reason == CooldownRules::Reason::Short;
+        todayShort += press(facts, deadly, guarded).reason == CooldownRules::Reason::Short;
+        Facts half = floored;
+        half.fightS = floored.fightS / 2.0f;
+        halfShort += press(half, deadly, guarded).reason == CooldownRules::Reason::Short;
+        ++cases;
+    }
+    for (std::uint32_t effectMs = 0; effectMs <= 120000; effectMs += 250)
+        for (float const fightS : {0.0f, -0.5f, -30.0f})
+        {
+            Facts facts;
+            facts.effectMs = effectMs;
+            facts.fightS = fightS;
+            bad += leave(facts, false, false).reason == CooldownRules::Reason::Short;
+            ++cases;
+        }
+    ReportAu22b("unsampled: for fightS <= 0 the leave asks Decide at FloorS(effectMs) and never answers Short", cases,
+                bad, seed);
+
+    // I3, I4: with nothing counted `owed` is false and the answer today's; `owed` implies stay and a leave without the
+    // cooldowns, and changes nothing else of the answer
+    std::uint64_t guid = 22200000;
+    int none = 0;
+    int owedSeen = 0;
+    int mutantOwed = 0;
+    bad = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        FightInput const fight = RandomFightInput(generator, guid, 1);
+        FightInput const held = WithHeld(fight, generator.Next(), FIGHT_COOLDOWNS_MAX - 2);
+        none += JudgeFight(held).owed || !(JudgeFight(held) == JudgeFightToday(fight));
+        FightInput counted = WithCooldown(held, COUNTED_COOLDOWN);
+        if (generator.Next() % 2)
+            counted = WithCooldown(counted, COUNTED_COOLDOWN);
+        FightInput bare = counted;
+        bare.cooldownCount = 0;
+        FightAnswer const answer = JudgeFight(counted);
+        FightAnswer const plain = JudgeFightPlain(counted);
+        FightAnswer unnamed = answer;
+        unnamed.owed = false;
+        bool const leaves = JudgeFight(bare).verdict == FightVerdict::Leave;
+        bool const expected = plain.verdict == FightVerdict::Stay && plain.scope == FightScope::Judged &&
+                              !plain.finishing && CountedCooldowns(counted) > 0 && leaves;
+        bad += !(unnamed == plain) || answer.owed != expected;
+        bad += answer.owed && (answer.verdict != FightVerdict::Stay || !leaves);
+        owedSeen += answer.owed;
+        // mutant: owed for any stay with a counted cooldown
+        mutantOwed += plain.verdict == FightVerdict::Stay && CountedCooldowns(counted) > 0 && !leaves;
+    }
+    std::printf("au22b reading: %d of %d fights with a counted cooldown stay owed to it\n", owedSeen, INVARIANT_CASES);
+    Check(owedSeen > 0, "au22b: the draws reach a stay owed to the cooldowns");
+    ReportAu22b("none: with no cooldown counted `owed` is false and the judgement equals today's", INVARIANT_CASES,
+                none, seed);
+    ReportAu22b("owed: `owed` implies stay and a leave without the cooldowns, and changes nothing else",
+                INVARIANT_CASES, bad, seed);
+
+    std::printf(
+        "au22b mutants: the press's Decide for an unsampled fight %d, half the floor %d, owed for any counted "
+        "stay %d counterexamples\n",
+        todayShort, halfShort, mutantOwed);
+    Check(todayShort > 0 && halfShort > 0 && mutantOwed > 0, "au22b: every mutant is caught");
+}
+
 // AU51a (§3.9; the formula note of 2026-12-22, which settled the brief's Unclear 1): the side's strength in the leave
 // and the credit of a grouped fight. A unit's strength squared at its health is e = W^2 h (StrengthOf's W h^0.5).
 // Judgement: A = the sum of e over the bot (FoughtWorth, the side's health), the units that fight and the members that
@@ -17024,6 +17155,7 @@ int main(int argc, char** argv)
     TestLt1bTrail();
     TestAt61FightTime();
     TestAu22aCooldowns();
+    TestAu22bLeave();
     TestAw56Replay(argc > 2 ? argv[2] : "tests/data/aw-fights.tsv");
     int const au22aFights = au22aTwin.judged;
     TestAt4bReplay(argc > 4 ? argv[4] : "tests/data/aw-fights-multi.tsv");

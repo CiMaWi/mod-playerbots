@@ -132,6 +132,12 @@ Situation SampleSituation(PlayerbotAI* botAI);
 // CF17a (CF.124, DE 3.1): how dangerous the bot's fight is, its own and its group's, sampled at most once a second
 // from item use's sample for every bot that asks, whatever it carries; combat reads this and never recomputes it
 FightDanger const& GetFightDanger(PlayerbotAI* botAI);
+// AU22b: what GetFightDanger would return now without making a sample: the cached one while it is younger than a
+// second, else none (fightS 0). Writes nothing
+FightDanger FightDangerKnown(PlayerbotAI* botAI);
+// AU22b (awareness §3.9): the burst rule's answer for the fight's leave, on FightDangerKnown: a fight not sampled yet
+// is asked at the rule's floor length (CooldownRules::DecideForLeave). Writes no big_cooldown row and stamps no memory
+bool PressesForLeave(PlayerbotAI* botAI, Unit* target, std::uint32_t spellId);
 
 // playerbots item usable / item spend: the bot's map thread, from its AI update while BotWork::ItemUsable is set:
 // prints the list, the situation and the offer (`ITEM usable:`), then each weighed consumed candidate with its spend
