@@ -1,0 +1,292 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#include "FightCover.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <vector>
+
+#include "Map.h"
+#include "ObjectAccessor.h"
+#include "PathGenerator.h"
+#include "PerfMonitor.h"
+#include "Player.h"
+#include "PvpValues.h"
+#include "Steering.h"
+#include "Timer.h"
+
+namespace FightCover
+{
+namespace
+{
+using FightCoverRules::Cell;
+using FightCoverRules::Point;
+
+constexpr std::uint32_t FLOOR_MS = 1000;      // the floor is asked anew at most this often
+constexpr float SPOT_EYE_YARDS = 1.0f;        // a spot is looked at this high over its ground
+constexpr float STRAIGHT_SLACK_YARDS = 0.1f;  // a straight walk may end this short of its point ...
+constexpr std::size_t STAND_RAYS = 3 * FightCoverRules::TRIES_MAX;
+static_assert(STAND_RAYS <= FightCoverRules::RAYS_STEP, "a stand is solved within one step");
+
+PerformanceData* RowOf(char const* name)
+{
+    return PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, name) : nullptr;
+}
+
+Cell CellOf(WorldObject const* object)
+{
+    return {object->GetPositionX(), object->GetPositionY(), object->GetPositionZ()};
+}
+Point PointOf(WorldObject const* object) { return {object->GetPositionX(), object->GetPositionY()}; }
+
+Unit* UnitOf(Player* bot, std::uint64_t id)
+{
+    Unit* const unit = id ? ObjectAccessor::GetUnit(*bot, ObjectGuid(id)) : nullptr;
+    return unit && unit->IsAlive() && !IsHiddenEnemyPlayer(bot, unit) ? unit : nullptr;
+}
+
+// The ground question: a straight walk from one place to the other stays on the bot's floor
+struct Ground
+{
+    Player* bot;
+
+    bool Straight(Cell from, Cell to) const
+    {
+        float const yards = FightCoverRules::Apart(FightCoverRules::Flat(from), FightCoverRules::Flat(to));
+        if (yards < STRAIGHT_SLACK_YARDS)
+            return true;
+        PathGenerator::StraightLine const line = PathGenerator::StraightStep(
+            bot, G3D::Vector3(from.x, from.y, from.z), std::atan2(to.y - from.y, to.x - from.x), yards);
+        return line.ground == Acore::Straight::Ground::FLOOR && line.yards >= yards - STRAIGHT_SLACK_YARDS &&
+               std::fabs(line.end.z - to.z) <= FightCoverRules::START_HEIGHT;
+    }
+};
+
+// The rays, from the bot's eye over a cell. Out of an enemy's sight always means its cast's, so a tree is no cover
+struct Asks : Ground
+{
+    FightCoverRules::Floor const& floor;
+    Unit const* enemy = nullptr;
+    Unit const* anchor = nullptr;
+    Unit const* healer = nullptr;
+    Cell spot;
+    std::size_t& rays;
+
+    bool Ray(std::uint16_t cell, Unit const* unit, bool castSight) const
+    {
+        ++rays;
+        Cell const& at = floor.cells[cell];
+        return Steering::SeesFromPoint(bot, at.x, at.y, at.z, unit, castSight);
+    }
+    bool Hidden(std::uint16_t cell, std::size_t) const { return !Ray(cell, enemy, true); }
+    bool SeesHealer(std::uint16_t cell) const { return Ray(cell, healer, true); }
+    bool SeesAnchor(std::uint16_t cell) const
+    {
+        if (anchor)
+            return Ray(cell, anchor, bot->IsFriendlyTo(anchor));  // the flags of the fight's own look
+        ++rays;
+        Cell const& at = floor.cells[cell];
+        return bot->GetMap()->isInLineOfSight(at.x, at.y, at.z + bot->GetCollisionHeight(), spot.x, spot.y,
+                                              spot.z + SPOT_EYE_YARDS, bot->GetPhaseMask(), LINEOFSIGHT_ALL_CHECKS,
+                                              VMAP::ModelIgnoreFlags::M2);
+    }
+};
+
+// The lattice's shift from `centre` to whole yards of the world, in [0, 1)
+float Shift(float centre)
+{
+    float const shift = std::ceil(centre / FightCoverRules::CELL_YARDS) * FightCoverRules::CELL_YARDS - centre;
+    return shift < FightCoverRules::CELL_YARDS ? shift : 0.0f;
+}
+
+void AskFloor(Player* bot, Store& store, std::uint32_t nowMs)
+{
+    PerfMonitorScope const scope(RowOf("steering cover floor"));
+    PathRegion region;
+    region.centre = G3D::Vector3(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+    region.greatest = FightCoverRules::FLOOR_YARDS;
+    region.below = region.above = FightCoverRules::FLOOR_BAND_YARDS;
+    std::vector<PathRegion::Point> const points = PathGenerator::FloorPoints(
+        bot->GetMap(), region, FightCoverRules::CELL_YARDS, Shift(bot->GetPositionX()), Shift(bot->GetPositionY()));
+    std::vector<Cell> cells;
+    cells.reserve(points.size());
+    for (PathRegion::Point const& point : points)
+        cells.push_back({point.at.x, point.at.y, point.at.z});
+    FightCoverRules::Build(store.floor, cells, PointOf(bot), bot->GetPositionZ());
+    store.hasFloor = !cells.empty();
+    store.floorMs = nowMs;
+    store.main.live = store.caster.live = false;  // their cells are the old floor's
+}
+
+void KeepFloor(Player* bot, Store& store, std::uint32_t nowMs)
+{
+    bool const asked = store.floorMs != 0;
+    if (asked && getMSTimeDiff(store.floorMs, nowMs) < FLOOR_MS)
+        return;
+    if (!store.hasFloor ||
+        FightCoverRules::Apart(store.floor.centre, PointOf(bot)) >= FightCoverRules::FLOOR_MOVED_YARDS ||
+        std::fabs(store.floor.z - bot->GetPositionZ()) >= FightCoverRules::FLOOR_MOVED_YARDS)
+        AskFloor(bot, store, nowMs);
+}
+
+void BeginLook(Player* bot, Store& store, Look& look, Unit const* enemy, std::span<FightCoverRules::Circle const> shut,
+               std::uint32_t nowMs)
+{
+    KeepFloor(bot, store, nowMs);
+    if (!store.hasFloor)
+        return;
+    FightCoverRules::WalkFrom(store.floor, CellOf(bot), shut, store.walks);
+    FightCoverRules::Begin(look.sweep, store.floor, store.walks, enemy->GetGUID().GetRawValue(), PointOf(enemy),
+                           enemy->GetPositionZ());
+    look.botAt = PointOf(bot);
+    look.beganMs = nowMs;
+    look.live = true;
+}
+
+bool Moved(Point from, Point to) { return FightCoverRules::Apart(from, to) >= FightCoverRules::SWEEP_MOVED_YARDS; }
+
+// The look at the main enemy is worn: it is another one, or one of the two has moved since
+bool Worn(Player* bot, Look const& look, Unit const* enemy, std::uint32_t nowMs)
+{
+    if (!look.live || look.sweep.enemy != enemy->GetGUID().GetRawValue())
+        return true;
+    return look.sweep.done && getMSTimeDiff(look.beganMs, nowMs) >= FightCoverRules::SWEEP_MS &&
+           (Moved(look.botAt, PointOf(bot)) || Moved(look.sweep.at, PointOf(enemy)));
+}
+
+void Ask(Player* bot, Store& store, Look& look, Unit const* enemy, std::size_t left, std::uint32_t nowMs,
+         std::size_t& rays)
+{
+    Asks const asks{{bot}, store.floor, enemy, nullptr, nullptr, {}, rays};
+    FightCoverRules::Advance(look.sweep, store.floor, store.walks, left - rays, nowMs,
+                             [&asks](std::uint16_t cell) { return !asks.Hidden(cell, 0); });
+}
+
+void SolveExit(Player* bot, Store& store, Look& look, Unit const* enemy, std::span<FightCoverRules::Circle const> shut,
+               std::size_t left, std::size_t& rays)
+{
+    std::uint64_t const id = enemy->GetGUID().GetRawValue();
+    bool const known = store.exitKnown && store.exitFrom == id && store.exitSweepMs == look.beganMs;
+    if (!look.live || !look.sweep.halved || (known && (store.exitWhole || !look.sweep.done)) ||
+        left - rays < FightCoverRules::TRIES_MAX)
+        return;
+    FightCoverRules::WalkFrom(store.floor, CellOf(bot), shut, store.walks);
+    std::array<FightCoverRules::Sweep*, 1> const sweeps{&look.sweep};
+    Asks const asks{{bot}, store.floor, enemy, nullptr, nullptr, {}, rays};
+    store.exit = FightCoverRules::Exit(store.floor, store.walks, sweeps, shut, asks);
+    store.exitKnown = true;
+    store.exitFrom = id;
+    store.exitSweepMs = look.beganMs;
+    store.exitWhole = look.sweep.done;
+}
+}  // namespace
+
+std::size_t Step(Player* bot, Store& store, Wants const& wants, FightCoverRules::Wish const& wish,
+                 std::span<FightCoverRules::Circle const> shut, bool anchorSeen, std::size_t left, std::uint32_t nowMs)
+{
+    PerfMonitorScope const scope(RowOf("steering cover"));
+    left = std::min(left, FightCoverRules::RAYS_STEP);
+    std::size_t rays = 0;
+    Unit* const enemy = UnitOf(bot, wants.mainEnemy);
+    Unit* const caster = UnitOf(bot, wants.caster);
+    Unit* const anchor = UnitOf(bot, wants.anchor);
+    Unit* const healer = UnitOf(bot, wants.healer);
+
+    // What the bot no longer perceives goes with its answers
+    if (!enemy)
+        store.main.live = false;
+    if (!caster || caster == enemy)
+        store.caster.live = false;
+    if (!caster || store.exitFrom != wants.caster)
+        store.exitKnown = false;
+    bool const canStand = wants.stand && (anchor || !wants.anchor);
+    std::uint64_t const hidesFrom = enemy ? wants.mainEnemy : 0;
+    if (!canStand)
+        store.searched = store.hereDue = store.bestDue = false;
+    else if ((!store.searched && !store.hereDue && !store.bestDue) || store.anchor != wants.anchor ||
+             store.hidesFrom != hidesFrom)
+    {
+        store.searched = false;
+        store.hereDue = store.bestDue = true;
+        store.anchor = wants.anchor;
+        store.hidesFrom = hidesFrom;
+    }
+
+    // The caster first: its cast runs
+    bool const again = wants.casterAgain && store.exitKnown;
+    if (caster && caster != enemy && (!store.caster.live || store.caster.sweep.enemy != wants.caster || again))
+    {
+        store.exitKnown = false;
+        BeginLook(bot, store, store.caster, caster, shut, nowMs);
+    }
+    if (enemy && (Worn(bot, store.main, enemy, nowMs) || (again && caster == enemy)))
+    {
+        BeginLook(bot, store, store.main, enemy, shut, nowMs);
+        store.hereDue = store.bestDue = true;
+        if (again && caster == enemy)
+            store.exitKnown = false;
+    }
+    if (caster)
+    {
+        Look& look = caster == enemy ? store.main : store.caster;
+        if (look.live)
+            Ask(bot, store, look, caster, left, nowMs, rays);
+        SolveExit(bot, store, look, caster, shut, left, rays);
+    }
+    if (store.main.live)
+        Ask(bot, store, store.main, enemy, left, nowMs, rays);
+    if (!canStand)
+        return rays;
+
+    Point const at = PointOf(bot);
+    bool const waited = getMSTimeDiff(store.solvedMs, nowMs) >= FightCoverRules::SWEEP_MS;
+    if (wants.standAgain ||
+        (waited && (Moved(store.solvedAnchor, wish.anchor) || (!enemy && Moved(store.solvedAt, at)))))
+        store.hereDue = store.bestDue = true;
+    if (enemy && (!store.main.live || !store.main.sweep.done))
+        return rays;
+    if (!enemy)
+        KeepFloor(bot, store, nowMs);
+    if (!store.hasFloor)
+        return rays;
+
+    FightCoverRules::Sweep* const sweep = enemy ? &store.main.sweep : nullptr;
+    FightCoverRules::Wish asked = wish;
+    asked.hasHealer = wish.hasHealer && healer;
+    Asks const asks{{bot}, store.floor, enemy, anchor, healer, {wish.anchor.x, wish.anchor.y, wants.spotZ}, rays};
+    if (store.bestDue && left - rays >= STAND_RAYS)
+    {
+        FightCoverRules::WalkFrom(store.floor, CellOf(bot), shut, store.walks);
+        store.best = FightCoverRules::Best(store.floor, store.walks, sweep, shut, asked, asks);
+        store.bestDue = false;
+        store.solvedMs = nowMs;
+        store.solvedAt = at;
+        store.solvedAnchor = wish.anchor;
+    }
+    if (store.hereDue && rays < left)
+    {
+        bool healerSees = true;
+        if (asked.hasHealer && asked.healerCost > 0.0f)
+        {
+            ++rays;
+            healerSees = Steering::SeesFromPoint(bot, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(),
+                                                 healer, true);
+        }
+        store.here =
+            FightCoverRules::Judge(store.floor, anchorSeen ? sweep : nullptr, CellOf(bot), healerSees, asked, shut);
+        store.hereDue = false;
+    }
+    store.searched = store.searched || (!store.hereDue && !store.bestDue);
+    return rays;
+}
+
+FightCoverRules::Aimed AimOn(Player* bot, FightCoverRules::Place const& place)
+{
+    return FightCoverRules::Aim(place, CellOf(bot), Ground{bot});
+}
+}  // namespace FightCover
