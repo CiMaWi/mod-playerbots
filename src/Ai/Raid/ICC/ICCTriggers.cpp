@@ -13,6 +13,7 @@
 #include "ObjectAccessor.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "Timer.h"
 #include "Trigger.h"
 #include "Vehicle.h"
 
@@ -285,11 +286,11 @@ bool IccRotfaceMoveAwayFromExplosionTrigger::IsActive()
     {
         _wasCasting = false;
         if (_castEndTime == 0)
-            _castEndTime = time(nullptr);
+            _castEndTime = GetEpochTime().count();
     }
 
     // Stay active for 6 seconds after cast ended (2s wait + return movement)
-    if (_castEndTime > 0 && time(nullptr) - _castEndTime < 6)
+    if (_castEndTime > 0 && GetEpochTime().count() - _castEndTime < 6)
         return true;
 
     _castEndTime = 0;

@@ -50,6 +50,7 @@
 #include "RandomPlayerbotMgr.h"
 #include "SharedDefines.h"
 #include "ThreadCheck.h"
+#include "Timer.h"
 #include "WorldSession.h"
 #include "WorldSessionMgr.h"
 #include <algorithm>
@@ -1893,7 +1894,7 @@ void PlayerbotMgr::TellError(std::string const botName, std::string const text)
 
 void PlayerbotMgr::CheckTellErrors(uint32 /*elapsed*/)
 {
-    time_t now = time(nullptr);
+    time_t now = GetEpochTime().count();
     if ((now - lastErrorTell) < sPlayerbotAIConfig.ErrorDelay / 1000)
         return;
 
