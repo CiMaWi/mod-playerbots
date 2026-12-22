@@ -2156,6 +2156,31 @@ void TestPriestSurvival()
     Check(!ShadowHealsHold(mutant), "shadow: mutant: a heal row without the Lacks term fails the rule");
 }
 
+// KC.61: the Holy damage table holds no Devouring Plague and no Vampiric Touch row (the attacker's one included)
+bool HolyDpsHasNoShadowDots(std::vector<spec::Row> const& rows)
+{
+    for (spec::Row const& row : rows)
+        if (row.action.starts_with("devouring plague") || row.action.starts_with("vampiric touch"))
+            return false;
+    return true;
+}
+
+void TestHolyDpsNoPlague()
+{
+    std::vector<spec::Row> const rows = RowsOf(priest::HolyDpsTable.View());
+    Check(HolyDpsHasNoShadowDots(rows), "holy dps: no Devouring Plague and no Vampiric Touch row");
+    bool hasPain = false;
+    for (spec::Row const& row : rows)
+        hasPain = hasPain || row.action == "shadow word: pain";
+    Check(hasPain, "holy dps: Shadow Word: Pain stays");
+    std::vector<spec::Row> mutant = rows;
+    mutant.push_back(spec::Renewal("devouring plague", spec::Subject::TargetMine));
+    Check(!HolyDpsHasNoShadowDots(mutant), "holy dps: mutant: the Devouring Plague row back fails the rule");
+    mutant = rows;
+    mutant.push_back(spec::Renewal("vampiric touch on attacker", spec::Subject::Attacker));
+    Check(!HolyDpsHasNoShadowDots(mutant), "holy dps: mutant: the attacker's Vampiric Touch row back fails the rule");
+}
+
 int main()
 {
     TestInvariant();
@@ -2192,6 +2217,7 @@ int main()
     TestMageSurvivalRows();
     TestPriestManaLine();
     TestPriestSurvival();
+    TestHolyDpsNoPlague();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }
