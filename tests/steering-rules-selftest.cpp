@@ -77,7 +77,7 @@ constexpr float ENTERED_YARDS = 0.01f;    // invariants 14 and 16: deeper than t
 // Invariant 19: the decisions of the hand-made cases and the search at bf74acc9, before AS27a (none of them flees);
 // renewed at AT60, whose rule 1 drops the disc of a creature that fights someone else or runs home (0x87badffee98cb64f
 // before it), and at the reach that waits for no enemy that does not come (invariant 60; 0x9740c7259145deac before it)
-constexpr std::uint64_t NON_FLEEING_FINGERPRINT = 0x01ea8bc31c177cfeull;
+constexpr std::uint64_t NON_FLEEING_FINGERPRINT = 0xa0bdc814c67bdbdcull;
 // The watch (AS16)
 constexpr std::uint32_t WATCH_SEED = 20261214;
 constexpr int WATCH_WORLDS = 4000;
@@ -1838,6 +1838,7 @@ void CaseComesNow()
     Check(60, first(true, 0.0f) == Move::Go, "the bot waits for an enemy that targets it and runs from it");
     Check(60, first(true, 0.25f * TWO_PI) == Move::Go, "the bot waits for an enemy that targets it and walks past it");
     Check(60, first(false, 0.0f, true) == Move::Go, "the bot waits for the enemy at whose side its place is");
+    Check(60, first(true, 0.5f * TWO_PI, true) == Move::Stand, "the bot walks to its place at an enemy that comes");
     Check(60, first(true, 0.5f * TWO_PI) == Move::Stand, "the bot walks into an enemy that comes to it");
 }
 

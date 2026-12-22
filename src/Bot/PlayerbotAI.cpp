@@ -4356,8 +4356,8 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
 
     ObjectGuid oldSel = bot->GetSelectedUnit() ? bot->GetSelectedUnit()->GetGUID() : ObjectGuid();
     // G4e: the own target before the cast (the focus act line, while the harness counts or the tactic is on here),
-    // and an action on the focus target (never the own target), which gives the selection back after the cast, a
-    // failed one too (FocusSelectionAfterCast)
+    // and an action on the focus target (never the own target), which gives the selection back after the cast
+    // (FocusSelectionAfterCast)
     bool const notesFocus = target != bot && (pvpTestCounting || TacticEnabledHere(TacticId::FocusTarget));
     bool const onFocus = tactics->focusState && tactics->focusState->Target.Is(target->GetGUID());
     ObjectGuid ownBefore;
@@ -4370,10 +4370,11 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     bool const focusAct = onFocus && ClassifyFocusAct(target->GetGUID().GetRawValue(), ownBefore.GetRawValue(),
                                                       tactics->focusState->Target.Pick.Guid) == FocusAct::Focus;
     // A refused cast gives back the selection it found: the steering layer keeps the walk to the target by it, so a bot
-    // left with itself selected would stand
-    auto const refuse = [this, &oldSel]()
+    // left with itself selected would stand. With none found the bot's own target stays selected
+    auto const refuse = [this, &oldSel, target, focusAct]()
     {
-        bot->SetSelection(oldSel);
+        if (oldSel || focusAct || target != aiObjectContext->GetValue<Unit*>("current target")->Get())
+            bot->SetSelection(oldSel);
         return false;
     };
 
