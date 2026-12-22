@@ -41,6 +41,7 @@
 #include "ObjectAccessor.h"
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
+#include "ObjectiveTokens.h"
 #include "PlannerIndexes.h"
 #include "PlannerService.h"
 #include "Player.h"
@@ -390,6 +391,7 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
         {
             ShopAtVendor(botAI, vendor, repaired, stop.mountRank);
             PvpAtVendor(botAI, vendor);
+            ObjectiveTokens::BuyAt(botAI, vendor);
             // NR21: the ordered bag must leave the visit's upkeep reserve and what the trip's plan still gives the
             // later stops (MarketKept, PN32), read after the shopping (ErrandNeeds refreshes on the money it spent)
             std::shared_ptr<Planner::UpkeepIndex const> const index =

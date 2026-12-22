@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <vector>
 
 #include "ObjectiveStateRules.h"
 #include "ObjectiveTable.h"
@@ -25,6 +26,7 @@ struct Errand
 {
     float worth{0.0f};                         // of the quests it holds open and the ones it can take, in quests
     std::optional<Planner::QuestPlace> giver;  // the nearest giver of one it can take, on the area's map
+    std::vector<std::uint32_t> quests;         // the ones `worth` counts
 };
 
 // `known`: what the bot freshly knows of the area (empty: nothing); an open quest whose points have no work for the

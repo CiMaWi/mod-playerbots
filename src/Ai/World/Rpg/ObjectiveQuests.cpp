@@ -108,6 +108,7 @@ Errand Of(PlayerbotAI* botAI, Objectives::AreaRow const& row, std::optional<Obje
             if (!given)
                 continue;
         }
+        errand.quests.push_back(entry.id);
         errand.worth += Planner::Take::Worth(index.get(), *facts, bot->GetLevel(), bot->getRace(), bot->getClass(), 0,
                                              [](std::uint32_t) { return 0.0f; });
     }

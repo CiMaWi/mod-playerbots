@@ -1431,6 +1431,13 @@
             "success": "objective-table: \\d+ passed, 0 failed"
         },
         {
+            "file": "objective-token-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg"
+            ],
+            "success": "objective-token: \\d+ passed, 0 failed"
+        },
+        {
             "file": "objective-wish-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg"

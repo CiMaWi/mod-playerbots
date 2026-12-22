@@ -162,6 +162,10 @@ int main()
     WishFacts buyer = Bot();
     buyer.currencyMinutes = 30.0f;
     Check(std::string(WishFor(desert, buyer).reason) == "reward", "a reward it has a use for is the reason");
+    Check(WayRefusal(WishFor(desert, buyer), 30.0f) == Refusal::None, "and worth a longer way");
+    WishFacts greedy = buyer;
+    greedy.currencyMinutes = 4000.0f;
+    Check(WishFor(desert, greedy).minutes < 60.0f, "a reward's worth has a limit");
 
     Check(WishFor(towers, Bot(80)).minutes < WishFor(towers, Bot(60)).minutes, "a grown bot finds little in it");
     WishFacts driven = Bot();

@@ -41,7 +41,8 @@ struct WishTuning
     float failedMinutes{120.0f};  // an area a visit failed at
     float partyPleasure{1.5f};    // the pleasure of an area that takes a group
     float pastimeWalk{15.0f};     // minutes: nobody walks farther for the fun of it
-    float questWalk{60.0f};       // or for one of its quests
+    float questWalk{60.0f};       // or for one of its quests, or for a reward it saves up for
+    float rewardMinutes{40.0f};   // the most a visit's honor and tokens count
 };
 
 enum class Refusal : std::uint8_t
@@ -184,7 +185,8 @@ inline Refusal WayRefusal(Wish const& wish, float walkMinutes, WishTuning const&
 {
     if (!(walkMinutes >= 0.0f))
         return Refusal::NoWay;
-    return walkMinutes > (wish.quests > 0.0f ? tuning.questWalk : tuning.pastimeWalk) ? Refusal::TooFar : Refusal::None;
+    bool const errand = wish.quests > 0.0f || wish.reason == std::string_view(REASON_REWARD);
+    return walkMinutes > (errand ? tuning.questWalk : tuning.pastimeWalk) ? Refusal::TooFar : Refusal::None;
 }
 
 // Whether the wish is a reason of the bot's own, which puts the area before its other pastimes. `crowded`: the side has
@@ -216,7 +218,7 @@ inline Wish WishFor(AreaRow const& row, WishFacts const& bot, WishTuning const& 
     // An attack seen a while ago is over
     bool const attacked = bot.known && !bot.knownMinutesAgo && Detail::UnderAttack(row, *bot.known, bot.side);
     float const defend = attacked ? tuning.defendMinutes * Detail::Span(bot.traits.factionZeal, tuning.zealSpan) : 0.0f;
-    float const reward = std::max(bot.currencyMinutes, 0.0f);
+    float const reward = std::clamp(bot.currencyMinutes, 0.0f, tuning.rewardMinutes);
     wish.quests = std::max(bot.questWorth, 0.0f);
     wish.minutes = pleasure + defend + reward;
     wish.stayMinutes = StayMinutes(bot.traits.drive, tuning);

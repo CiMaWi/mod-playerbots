@@ -84,6 +84,7 @@
 #include "ObjectiveCrowd.h"
 #include "ObjectiveMemory.h"
 #include "ObjectiveQuests.h"
+#include "ObjectiveTokens.h"
 #include "ObjectiveWishRules.h"
 #include "PerfMonitor.h"
 #include "PersonInvites.h"
@@ -2999,6 +3000,8 @@ std::vector<Goals::ObjectiveCandidate> ObjectivesOf(PlayerbotAI* botAI, Player* 
         ObjectiveQuests::Errand const errand =
             ObjectiveQuests::Of(botAI, row, Objectives::Fresh(facts) ? facts.known : std::nullopt);
         facts.questWorth = errand.worth;
+        if (facts.usable && bot->GetLevel() >= row.minLevel)
+            facts.currencyMinutes = ObjectiveTokens::MinutesOf(botAI, row, errand.quests);
         if (errand.giver)  // a quest not taken yet: the visit's first way
             candidate.place = {errand.giver->mapId, errand.giver->x, errand.giver->y, errand.giver->z};
         candidates.push_back(std::move(candidate));

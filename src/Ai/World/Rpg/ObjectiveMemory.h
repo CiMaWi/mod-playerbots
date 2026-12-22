@@ -10,9 +10,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <vector>
 
 #include "ObjectiveStateRules.h"
 #include "ObjectiveTable.h"
+#include "ObjectiveTokenRules.h"
 
 // What one bot remembers of the outdoor PvP areas (outdoor-pvp-objectives WOP11, plan section 3.1): the state it saw
 // when it was last in the zone, and when its last visits ended. Plain data, on the bot's own map thread; a reset keeps
@@ -30,6 +32,8 @@ struct Memory
 {
     std::array<AreaMemory, AREA_COUNT> areas{};
     std::uint32_t results{0};  // points it helped to take and loads it delivered: its visits' progress
+    std::vector<TokenWant> wants;  // ObjectiveTokens: the pieces honor and tokens would buy it
+    std::uint32_t wantsMs{0};      // when it last looked
 
     AreaMemory& Of(Area area) { return areas[static_cast<std::size_t>(area)]; }
     AreaMemory const& Of(Area area) const { return areas[static_cast<std::size_t>(area)]; }
