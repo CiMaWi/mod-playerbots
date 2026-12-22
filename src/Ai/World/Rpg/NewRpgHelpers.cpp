@@ -416,6 +416,15 @@ ObjectGuid FindQuestGiver(PlayerbotAI* botAI, float distanceLimit)
         return CanInteractWithQuestGiver(bot, object) &&
                HasQuestToAcceptOrReward(bot, object, botAI->testConstraints, take ? &*take : nullptr);
     };
+    // The giver the bot walks to stays its giver, also past the limit and past a nearer one (QuestExec::GiverHeld)
+    RpgMemos const& memo = botAI->rpgMemos;
+    if (distanceLimit && !memo.questGiver.IsEmpty() && Planner::QuestExec::GiverHeld(memo.questGiverLastTry, now) &&
+        !Planner::QuestExec::GiverSkipped(skipped, memo.questGiver, now))
+    {
+        object = ObjectAccessor::GetWorldObject(*bot, memo.questGiver);
+        if (object && object->IsInWorld() && offers(memo.questGiver))
+            return memo.questGiver;
+    }
     // QuestExec::TakeNearer over one cache's list (logic-cost LG7): the list is sorted by the exact distance yardsTo
     // returns, so once an entry is not nearer than the best none after it is, and no yardsTo or offers is asked of the
     // rest; only yardsTo's skip clock still runs over them, as the pass over the whole list did

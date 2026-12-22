@@ -283,9 +283,8 @@ private:
 protected:
     /* FOR QUEST GIVER */
     // Time on one giver, walking and interacting, after which it is skipped until the next IDLE.
+    // A pause longer than QuestExec::GIVER_HELD_MS (combat, eating) starts the timer over.
     const uint32 questGiverGiveUpTime = 60 * IN_MILLISECONDS;
-    // A longer pause (combat, eating) starts the timer over.
-    const uint32 questGiverRetryGap = 5 * IN_MILLISECONDS;
 };
 
 #endif

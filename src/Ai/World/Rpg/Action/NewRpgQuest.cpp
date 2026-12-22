@@ -992,7 +992,7 @@ bool NewRpgBaseAction::SearchQuestGiverAndAcceptOrReward()
         return false;
 
     RpgMemos& memo = botAI->rpgMemos;
-    if (memo.questGiver != npcOrGo || GetMSTimeDiffToNow(memo.questGiverLastTry) > questGiverRetryGap)
+    if (memo.questGiver != npcOrGo || !Planner::QuestExec::GiverHeld(memo.questGiverLastTry, getMSTime()))
     {
         memo.questGiver = npcOrGo;
         memo.questGiverSince = getMSTime();
