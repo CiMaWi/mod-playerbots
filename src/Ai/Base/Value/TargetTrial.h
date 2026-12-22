@@ -15,6 +15,7 @@
 #include "TargetRules.h"
 
 class PlayerbotAI;
+class SpellInfo;
 class Unit;
 
 // Trials of the plan pvp/targets, never for a landing: 32 variants of the target weights, chosen per side by the
@@ -43,6 +44,7 @@ struct Variant
     float held = 0.0f;       // it is stunned or otherwise without control, and stays so under damage
     float press = 3.0f;      // seconds of way at which a big cooldown is pressed (TargetRules::NEAR_S)
     float lust = 0.5f;       // the share of damage dealers that must profit from the team's haste
+    float gap = 0.0f;        // seconds without a dispel or mark after one, but for a lost control or an immunity
     float quiet = 0.0f;     // 1: no dispel of the lowest worth, no new mark on the same enemy for 20 s
 };
 
@@ -51,6 +53,8 @@ float Extra(PlayerbotAI* botAI, Variant const& variant, Unit* unit);
 uint32 Held(PlayerbotAI* botAI, uint32 changedMs);  // on the scale of HOLD_MS
 float Press(PlayerbotAI* botAI);
 float Lust(PlayerbotAI* botAI);
+bool MayDispel(PlayerbotAI* botAI, SpellInfo const* info, Unit* target);
+void NoteCast(PlayerbotAI* botAI, SpellInfo const* info);
 bool Quiet(PlayerbotAI* botAI);
 bool MayMark(PlayerbotAI* botAI, Unit* target);
 }  // namespace TargetTrial

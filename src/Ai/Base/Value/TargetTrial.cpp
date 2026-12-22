@@ -13,10 +13,13 @@
 #include <mutex>
 #include <sstream>
 
+#include "DispelFacts.h"
 #include "Log.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "ReachRule.h"
+#include "SpellAuraDefines.h"
+#include "SpellInfo.h"
 
 namespace
 {
@@ -68,6 +71,7 @@ Table Load()
                                                     {"held", &v.held},
                                                     {"press", &v.press},
                                                     {"lust", &v.lust},
+                                                    {"gap", &v.gap},
                                                     {"quiet", &v.quiet}};
         std::string word;
         while (words >> word)
@@ -205,4 +209,42 @@ bool TargetTrial::MayMark(PlayerbotAI* botAI, Unit* target)
         return since < 2000;
     mark = {target->GetGUID(), now};
     return true;
+}
+
+namespace
+{
+std::mutex dispelLock;
+std::map<ObjectGuid, uint32> dispels;  // each bot's last one
+
+bool Counts(SpellInfo const* info)
+{
+    return info && (info->HasEffect(SPELL_EFFECT_DISPEL) || info->HasEffect(SPELL_EFFECT_STEAL_BENEFICIAL_BUFF) ||
+                    info->HasAura(SPELL_AURA_RANGED_ATTACK_POWER_ATTACKER_BONUS));
+}
+}  // namespace
+
+bool TargetTrial::MayDispel(PlayerbotAI* botAI, SpellInfo const* info, Unit* target)
+{
+    float const gap = Of(botAI).gap;
+    if (gap <= 0.0f || !Counts(info))
+        return true;
+    {
+        std::lock_guard<std::mutex> const guard(dispelLock);
+        auto const last = dispels.find(botAI->GetBot()->GetGUID());
+        if (last == dispels.end() || getMSTimeDiff(last->second, getMSTime()) >= static_cast<uint32>(gap * 1000.0f))
+            return true;
+    }
+    for (SpellEffectInfo const& effect : info->Effects)
+        if (effect.IsEffect(SPELL_EFFECT_DISPEL) &&
+            DispelFacts::WorstTier(botAI, target, effect.MiscValue) == DispelRules::Tier::Control)
+            return true;
+    return false;
+}
+
+void TargetTrial::NoteCast(PlayerbotAI* botAI, SpellInfo const* info)
+{
+    if (Of(botAI).gap <= 0.0f || !Counts(info))
+        return;
+    std::lock_guard<std::mutex> const guard(dispelLock);
+    dispels[botAI->GetBot()->GetGUID()] = getMSTime();
 }

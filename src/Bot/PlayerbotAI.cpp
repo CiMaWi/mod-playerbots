@@ -136,6 +136,7 @@
 #include "SpellMgr.h"
 #include "StallLog.h"
 #include "Steering.h"
+#include "TargetTrial.h"
 #include "TestConstraintStates.h"
 #include "TestConstraints.h"
 #include "TestOrders.h"
@@ -4577,6 +4578,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
 
     // WaitForSpellCast(spell);
     CombatRecord::PressDone(this, press);
+    TargetTrial::NoteCast(this, spellInfo);
 
     aiObjectContext->GetValue<LastSpellCast&>("last spell cast")
         ->Get()

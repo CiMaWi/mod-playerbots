@@ -33,6 +33,7 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "Steering.h"
+#include "TargetTrial.h"
 #include "Timer.h"
 #include "Value.h"
 
@@ -350,6 +351,12 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
                 target->GetName(), spellid, bot->GetName());
 
         castRefusal = CombatTally::CastRefusal::NotKnown;
+        return false;
+    }
+
+    if (!TargetTrial::MayDispel(this, sSpellMgr->GetSpellInfo(spellid), target))
+    {
+        castRefusal = CombatTally::CastRefusal::Cooldown;
         return false;
     }
 
