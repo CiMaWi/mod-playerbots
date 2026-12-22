@@ -20,13 +20,39 @@ using spec::DispelType;
 using spec::HealthTier;
 using spec::Subject;
 
-// Survive: the heals while bubbled, Lay on Hands, then Divine Shield and its fall-back Divine Protection while no
-// bubble is up (INTERFACE 15.22, 15.25)
-inline constexpr auto SurviveRows = spec::Rows(
-    spec::Defensive("flash of light", HealthTier::Critical).Instead("divine shield low health"),
-    spec::Defensive("holy light", HealthTier::Critical).Instead("divine shield low health"),
-    spec::Defensive("lay on hands", HealthTier::Critical), spec::Defensive("divine shield", HealthTier::Critical),
-    spec::Defensive("divine protection", HealthTier::Critical).When(spec::Lacks("divine shield")));
+// Survive (KC.228): Divine Shield first, Divine Protection in its place before it is learned, then Lay on Hands. The
+// three exclude each other for 2 min (Forbearance), so the long-cooldown heal stays the reserve; the heals under the
+// shield are BubbleHealRows
+inline constexpr auto SurviveRows =
+    spec::Rows(spec::Defensive("divine shield", HealthTier::Critical),
+               spec::Defensive("divine protection", HealthTier::Critical).Requires(spec::NotKnows("divine shield")),
+               spec::Defensive("lay on hands", HealthTier::Critical));
+
+// Protection's survive (KC.228): Divine Protection at low health, Lay on Hands at critical, the shield only solo (a
+// grouped tank's shield drops its enemies' aggro). Divine Protection's Forbearance holds the other two back for 2 min
+inline constexpr auto ProtSurviveRows = spec::Rows(
+    spec::Defensive("divine protection", HealthTier::Low), spec::Defensive("lay on hands", HealthTier::Critical),
+    spec::Defensive("divine shield", HealthTier::Critical).When(spec::Solo()));
+
+// Heal (KC.228, PAL-13): the bot's own heal at low health: the instant Flash of Light on The Art of War, Holy Light,
+// Flash of Light where Holy Light cannot be paid
+inline constexpr auto SelfHealRows =
+    spec::Rows(spec::Heal("flash of light", HealthTier::Low, spec::HealScope::Self).When(spec::Has("the art of war")),
+               spec::Heal("holy light", HealthTier::Low, spec::HealScope::Self),
+               spec::Heal("flash of light", HealthTier::Low, spec::HealScope::Self));
+
+// Protection's self-heal: the same, only solo (a grouped tank has a healer and does not stand in a 2.5 s cast)
+inline constexpr auto SoloSelfHealRows =
+    spec::Rows(spec::Heal("flash of light", HealthTier::Low, spec::HealScope::Self)
+                   .When(spec::Has("the art of war"), spec::Solo()),
+               spec::Heal("holy light", HealthTier::Low, spec::HealScope::Self).When(spec::Solo()),
+               spec::Heal("flash of light", HealthTier::Low, spec::HealScope::Self).When(spec::Solo()));
+
+// Rotation, at its head (KC.228): the heals under Divine Shield. The bot's danger is nil while it is immune, so the
+// defensive rule cannot carry them; the old trigger's terms do
+inline constexpr auto BubbleHealRows =
+    spec::Rows(spec::Spender("holy light").When(spec::Has("divine shield"), spec::HealthBelow(80)),
+               spec::Spender("flash of light").When(spec::Has("divine shield"), spec::HealthBelow(80)));
 
 // Option "cure": Cleanse, Purify below it where Cleanse is not known yet; the party pick holds the bot itself (CF.278)
 inline constexpr auto CureRows =

@@ -18,23 +18,22 @@
 namespace paladin
 {
 inline constexpr auto OffhealRows = spec::Rows(
-    // Survive: the generic rows, then the bot's own Holy Light at low health
-    SurviveRows, spec::Defensive("holy light", HealthTier::Low),
-    // Dispel, Interrupt
-    CureRows, FreedomRows, InterruptRows,
+    // Survive, Dispel, Interrupt
+    SurviveRows, CureRows, FreedomRows, InterruptRows,
     // Flight (awareness AS12b): the move tools and the racials
     FleeMoveRows, race::RaceRows,
-    // Heal: Hand of Protection and Lay on Hands, then Holy Shock and Holy Light; Flash of Light at medium and near
-    // full health, Holy Light standing in for it
-    ProtectRows, spec::Heal("holy shock on party", HealthTier::Critical),
+    // Heal: Hand of Protection and Lay on Hands, the bot's own heal, then Holy Shock and Holy Light; Flash of Light at
+    // medium and near full health, Holy Light standing in for it
+    ProtectRows, SelfHealRows, spec::Heal("holy shock on party", HealthTier::Critical),
     spec::Heal("holy light on party", HealthTier::Critical), spec::Heal("holy light on party", HealthTier::Low),
     spec::Heal("flash of light on party", HealthTier::Medium), spec::Heal("holy light on party", HealthTier::Medium),
     spec::Heal("flash of light on party", HealthTier::AlmostFull),
     spec::Heal("holy light on party", HealthTier::AlmostFull),
     // Flight (awareness AS12b): the hinders
     FleeHinderRows,
-    // Rotation: Beacon of Light on the main tank, the low-mana seal swap and Divine Plea, the cooldowns
-    SnareRows, spec::Renewal("beacon of light on main tank", Subject::Tank), ThreatRows, SealRows,
+    // Rotation: the heals under the shield, Beacon of Light on the main tank, the low-mana seal swap and Divine Plea,
+    // the cooldowns
+    BubbleHealRows, SnareRows, spec::Renewal("beacon of light on main tank", Subject::Tank), ThreatRows, SealRows,
     spec::Recover("divine plea", spec::ManaTier::Low), spec::Aoe("divine storm", spec::Centre::Self, 3),
     spec::Aoe("consecration", spec::Centre::Self, 3), race::RaceCooldownRows,
     spec::Cooldown("avenging wrath", spec::CooldownUse::Damage), CcRows,

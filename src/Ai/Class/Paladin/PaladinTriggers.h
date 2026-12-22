@@ -95,14 +95,6 @@ public:
         : PartyMemberNeedCureTrigger(botAI, "cleanse", DISPEL_MAGIC) {}
 };
 
-class DivineShieldLowHealthTrigger : public Trigger
-{
-public:
-    DivineShieldLowHealthTrigger(PlayerbotAI* botAI) : Trigger(botAI, "divine shield low health") {}
-
-    bool IsActive() override;
-};
-
 class NotSensingUndeadTrigger : public BuffTrigger
 {
 public:

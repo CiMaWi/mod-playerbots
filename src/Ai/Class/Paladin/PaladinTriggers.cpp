@@ -15,11 +15,6 @@ bool CrusaderAuraTrigger::IsActive()
     return AI_VALUE2(bool, "mounted", "self target") && !botAI->HasAura("crusader aura", target);
 }
 
-bool DivineShieldLowHealthTrigger::IsActive()
-{
-    return botAI->HasAura("divine shield", bot) && AI_VALUE2(uint8, "health", "self target") < 80;
-}
-
 Unit* HandOfFreedomOnPartyTrigger::GetTarget()
 {
     bool const selfImpaired = botAI->IsMovementImpaired(bot);

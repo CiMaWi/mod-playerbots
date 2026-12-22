@@ -1421,7 +1421,8 @@ void TestHealYieldGate()
 
 // CF17c (CF.189, CF.190): the race heals are self-heals of scope Self, under the defensive rule (no Instead), once in
 // every class table at the medium tier. KC.219: the druid's Regrowth and Healing Touch on the bot at the low tier in
-// Balance, Cat and Bear; no other Heal row has scope Self
+// Balance, Cat and Bear. KC.228: the paladin's Flash of Light (on The Art of War and plain) and Holy Light on the bot
+// at the low tier in Retribution, Protection and the offheal table; no other Heal row has scope Self
 void TestSelfHealRows()
 {
     std::vector<spec::TableView> const tables = RealTables();
@@ -1430,6 +1431,9 @@ void TestSelfHealRows()
     {
         std::string const name(table.name);
         bool const druidHeals = name == "balance" || name == "cat" || name == "bear";
+        bool const paladinHeals = table.rows == paladin::RetributionTable.View().rows ||
+                                  table.rows == paladin::ProtectionTable.View().rows ||
+                                  table.rows == paladin::OffhealTable.View().rows;
         size_t raceHeals = 0;
         size_t classHeals = 0;
         for (size_t i = 0; i < table.count; ++i)
@@ -1440,22 +1444,98 @@ void TestSelfHealRows()
             std::string const action(row.action);
             bool const race = action == "gift of the naaru" || action == "lifeblood";
             bool const druid = druidHeals && (action == "regrowth" || action == "healing touch");
+            bool const paladin = paladinHeals && (action == "holy light" || action == "flash of light");
             spec::HealthTier const tier = race ? spec::HealthTier::Medium : spec::HealthTier::Low;
-            if ((!race && !druid) || !row.instead.empty() || row.health != tier)
+            if ((!race && !druid && !paladin) || !row.instead.empty() || row.health != tier)
                 wrong.push_back(name + ":" + action);
             ++(race ? raceHeals : classHeals);
         }
-        if (raceHeals != 2 || classHeals != (druidHeals ? 2u : 0u))
+        size_t const expected = druidHeals ? 2u : paladinHeals ? 3u : 0u;
+        if (raceHeals != 2 || classHeals != expected)
             wrong.push_back(name + ": " + std::to_string(raceHeals) + " race and " + std::to_string(classHeals) +
                             " class self-heals");
     }
     Check(!tables.empty() && wrong.empty(),
           "every class table holds the two race heals of scope Self at the medium tier, the druid's Balance, Cat and "
-          "Bear its two self-heals at the low tier, without Instead" +
+          "Bear its two self-heals and the paladin's Retribution, Protection and offheal tables their three at the low "
+          "tier, without Instead" +
               (wrong.empty() ? std::string() : " (not: " + wrong.front() + ")"));
     spec::Row const self = spec::Heal("lifeblood", spec::HealthTier::Medium, spec::HealScope::Self);
     Check(spec::CheckRow(self) == spec::Fault::None && spec::GateOf(self) == spec::Gate::HealYield,
           "a Heal row of scope Self passes the row checks and keeps the yield gate of every Heal row");
+}
+
+// KC.228: the paladin's survival. Retribution, Holy and offheal take Divine Shield first at critical health, Divine
+// Protection only while the shield is unknown, then Lay on Hands; Protection takes Divine Protection at low health,
+// Lay on Hands at critical and the shield only solo, its self-heals only solo. The heals under the shield are Spender
+// rows at the head of the Rotation band (has the shield, health below 80); no row keeps the old trigger
+void TestPaladinSurvival()
+{
+    auto const has = [](spec::Row const& row, spec::Atom atom, std::string_view name, uint32_t number)
+    {
+        for (size_t t = 0; t < row.whenCount; ++t)
+            if (row.when[t].atom == atom && row.when[t].name == name && row.when[t].number == number)
+                return true;
+        return false;
+    };
+    auto const index = [](spec::TableView const& table, spec::Kind kind, std::string_view action) -> size_t
+    {
+        for (size_t i = 0; i < table.count; ++i)
+            if (table.rows[i].kind == kind && table.rows[i].action == action)
+                return i;
+        return table.count;
+    };
+    std::vector<std::string> wrong;
+    for (spec::TableView const& table : {paladin::RetributionTable.View(), paladin::HolyTable.View(),
+                                         paladin::OffhealTable.View(), paladin::ProtectionTable.View()})
+    {
+        std::string const name(table.name);
+        bool const prot = name == "prot";
+        size_t const shield = index(table, spec::Kind::Defensive, "divine shield");
+        size_t const protection = index(table, spec::Kind::Defensive, "divine protection");
+        size_t const hands = index(table, spec::Kind::Defensive, "lay on hands");
+        if (shield == table.count || protection == table.count || hands == table.count)
+        {
+            wrong.push_back(name + ": a survive row missing");
+            continue;
+        }
+        spec::Row const& dp = table.rows[protection];
+        spec::Row const& ds = table.rows[shield];
+        if (prot)
+        {
+            if (dp.health != spec::HealthTier::Low || !(protection < hands && hands < shield) ||
+                !has(ds, spec::Atom::Solo, {}, 0))
+                wrong.push_back(name + ": Divine Protection low, Lay on Hands, the shield solo");
+        }
+        else if (!(shield < protection && protection < hands) || dp.needCount != 1 ||
+                 dp.needs[0].need != spec::Need::NotKnows || dp.needs[0].spell != "divine shield")
+            wrong.push_back(name + ": the shield, Divine Protection while it is unknown, Lay on Hands");
+        // the two bubble heals right above the Rotation band's first row, the relieve stun (SnareRows)
+        size_t const holyLight = index(table, spec::Kind::Spender, "holy light");
+        bool bubbleOk = holyLight + 2 < table.count && table.rows[holyLight + 1].kind == spec::Kind::Spender &&
+                        table.rows[holyLight + 1].action == "flash of light" &&
+                        table.rows[holyLight + 2].kind == spec::Kind::Control &&
+                        table.rows[holyLight + 2].controlUse == spec::ControlUse::Relieve;
+        for (size_t b = 0; bubbleOk && b < 2; ++b)
+            bubbleOk = has(table.rows[holyLight + b], spec::Atom::Has, "divine shield", 1) &&
+                       has(table.rows[holyLight + b], spec::Atom::HealthBelow, {}, 80);
+        if (!bubbleOk)
+            wrong.push_back(name + ": the bubble heals");
+        for (size_t i = 0; i < table.count; ++i)
+        {
+            spec::Row const& row = table.rows[i];
+            if (row.instead == "divine shield low health" ||
+                (row.kind == spec::Kind::Defensive && (row.action == "holy light" || row.action == "flash of light")))
+                wrong.push_back(name + ": an old heal row " + std::string(row.action));
+            if (prot && row.kind == spec::Kind::Heal && row.scope == spec::HealScope::Self &&
+                (row.action == "holy light" || row.action == "flash of light") && !has(row, spec::Atom::Solo, {}, 0))
+                wrong.push_back(name + ": a self-heal not solo");
+        }
+    }
+    Check(wrong.empty(),
+          "the paladin's survive rows in the KC.228 order, its bubble heals at the Rotation band's head "
+          "and Protection's shield and self-heals only solo" +
+              (wrong.empty() ? std::string() : " (not: " + wrong.front() + ")"));
 }
 
 // KC.218: the bear's rage. Mangle (Bear) is a spender above the area rows; Maul is two rows (at its cost until Mangle
@@ -2075,6 +2155,7 @@ int main()
     TestFillers();
     TestHealYieldGate();
     TestSelfHealRows();
+    TestPaladinSurvival();
     TestBearRage();
     TestBalanceEclipse();
     TestRestoLadder();

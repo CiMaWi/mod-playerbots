@@ -22,12 +22,12 @@ inline constexpr auto RetributionRows = spec::Rows(
     SurviveRows, CureRows, FreedomRows, InterruptRows,
     // Flight (awareness AS12b): the move tools and the racials
     FleeMoveRows, race::RaceRows,
-    // Heal
-    ProtectRows,
+    // Heal: the party's protection, then the bot's own heal
+    ProtectRows, SelfHealRows,
     // Flight (awareness AS12b): the hinders
     FleeHinderRows,
-    // Rotation
-    SnareRows, ThreatRows, SealRows, spec::Aoe("divine storm", spec::Centre::Self, 3),
+    // Rotation: the heals under the shield first
+    BubbleHealRows, SnareRows, ThreatRows, SealRows, spec::Aoe("divine storm", spec::Centre::Self, 3),
     spec::Aoe("consecration", spec::Centre::Self, 3), race::RaceCooldownRows,
     spec::Cooldown("avenging wrath", spec::CooldownUse::Damage), UtilityRows, AuraRows,
     // the old defaults, each "healer dps" row right above the default of its old number; Judgement of Light stands
