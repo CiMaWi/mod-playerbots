@@ -91,9 +91,9 @@ struct Additions
 
 struct Event
 {
-    Key What;  // as first seen: the draw's seed
-    uint32 SeenStartMs = 0;
-    uint32 SeenId = 0;
+    Key What;                // as first seen: the draw's seed
+    uint32 SeenStartMs = 0;  // the start the next look is held against: moves on with a push, not with the wavering
+    uint32 SeenId = 0;       // the band last seen, before the answer the worst one
     uint32 LastLookMs = 0;
     uint32 AtMs = 0;     // dated from
     uint32 DueMs = 0;    // the answer reaches the server
@@ -127,8 +127,8 @@ struct Event
 
 // VS.15: what the plan calls start values, settled by VS16
 constexpr size_t RingSize = 16;
-// A start worked out from the time left moves with the server tick it is read in. Nobody breaks a cast off and has the
-// next one running this soon after the first began
+// A start worked out from the time left moves with the server tick it is read in. A cast broken off and begun again
+// this soon after the first began is taken for the first: a human's answer to that one is already under way
 constexpr uint32 SameStartMs = 200;
 // Damage moves a cast's start later by up to 500 ms and does so twice at most (core Spell::Delayed)
 constexpr uint32 PushbackReachMs = 1000;
@@ -255,15 +255,14 @@ inline Match MatchOf(Event const& event, Key const& key, uint32 nowMs)
     if (!HasVisibleStart(key.Type))
         return Match::Same;
 
-    // What began before the bot's last look was there then: the same bar, its start moved by damage (a cast's later, a
-    // channel's earlier), or the same spell of another caster
-    uint32 const apart =
-        Before(key.StartMs, event.SeenStartMs) ? event.SeenStartMs - key.StartMs : key.StartMs - event.SeenStartMs;
-    if (apart <= SameStartMs || Before(key.StartMs, event.LastLookMs))
+    // What began well before the bot's last look was there then: the same bar, its start moved by damage (a cast's
+    // later, a channel's earlier), or the same spell of another caster. A start just before the look says nothing: a
+    // spell cast right after the last one, or put on again right after its dispel, is dated up to a tick too early
+    if (!Before(event.SeenStartMs + SameStartMs, key.StartMs) || Before(key.StartMs, event.LastLookMs - SameStartMs))
         return Match::Same;
 
-    // A bar that began after it is a new one, unless damage can have moved a young bar that far. A break the bot was
-    // not told of (Ended) looks the same, so either way the answer waits for the human minimum after the new start.
+    // Any other is a new one, unless damage can have moved a young bar that far. A break the bot was not told of
+    // (Ended) looks the same, so either way the answer waits for the human minimum after the new start.
     if (key.Type == Kind::Cast && key.StartMs - event.What.StartMs <= PushbackReachMs)
         return Match::Changed;
 
@@ -311,8 +310,12 @@ inline Event& Open(Ring& ring, Bot const& bot, ReactionParams const& params, Key
             event.DueMs = Later(event.DueMs, event.FloorMs);
         }
 
-        event.SeenStartMs = key.StartMs;
-        event.SeenId = key.Id;
+        // Moved with every look, the start would follow a caster that breaks off and begins again all the time
+        if (Before(event.SeenStartMs + SameStartMs, key.StartMs))
+            event.SeenStartMs = key.StartMs;
+
+        // The worst band until the answer: health that wavers over a band's edge would put the answer off for good
+        event.SeenId = event.Answered ? key.Id : std::min(event.SeenId, key.Id);
         event.LastLookMs = nowMs;
         return event;
     }
@@ -348,11 +351,11 @@ inline Event& Open(Ring& ring, Bot const& bot, ReactionParams const& params, Key
     return event;
 }
 
-// The price of the answer, once per event
+// The price of the answer, once per event and none once an answer has passed: the reaction is over
 inline void Add(Ring& ring, Event& event, Bot const& bot, ReactionParams const& params, Additions const& additions,
                 uint32 nowMs)
 {
-    if (event.Added)
+    if (event.Added || event.Answered)
         return;
 
     bool const predicted = additions.Predicted && bot.Types.AnticipateShare > 0.0f;
@@ -398,8 +401,9 @@ inline bool Passes(Ring& ring, Event& event, uint32 nowMs)
 
 // The bar the event is about was gone at goneMs; it would have run to barEndMs. A press the bot could no longer hold
 // back still goes out: one due within the lag, the time to see that the bar is gone and to stop. Nothing goes out after
-// a bar that ran its time, or for anything else that is gone (an aura: barEndMs = goneMs). A bar that went before the
-// one in view began was an older one.
+// a bar that ran its time, or for anything else that is gone (an aura: barEndMs = goneMs), nor after a bar the bot had
+// not looked at for QuietGapMs: that one ended unseen, and what is gone now is another. A bar that went before the one
+// in view began was an older one.
 inline void Ended(Event& event, Bot const& bot, ReactionParams const& params, uint32 goneMs, uint32 barEndMs)
 {
     if (!event.Used || event.Closed || event.BarGone || Before(goneMs, event.SeenStartMs))
@@ -410,7 +414,8 @@ inline void Ended(Event& event, Bot const& bot, ReactionParams const& params, ui
     ReactionState const stop{std::log(median), StopSigma};
     event.BarGone = true;
     event.GoneMs = goneMs;
-    event.RanOut = !Before(goneMs, barEndMs - params.Memory.EndToleranceMs);
+    event.RanOut =
+        !Before(goneMs, barEndMs - params.Memory.EndToleranceMs) || Before(event.LastLookMs + QuietGapMs, goneMs);
     event.LagMs = TransitMs(params) + ReactionMs(stop, 0, SplitMix64(KeyHash(bot, event.What) ^ Salt::Stop));
 }
 
@@ -456,13 +461,15 @@ inline bool AnyDue(Ring const& ring, Kind kind, uint32 nowMs)
     return false;
 }
 
-// The last the bot saw of the kind about the unit, its bar gone or not; nullptr for none
+// The last the bot saw of the kind about the unit, its bar gone or not, the running one first (a bar lost from view
+// and seen again has the same start as before); nullptr for none
 inline Event* Latest(Ring& ring, Kind kind, uint64 unit)
 {
     Event* latest = nullptr;
     for (Event& event : ring.Events)
         if (event.Used && !event.Closed && event.What.Type == kind && event.What.Unit == unit &&
-            (!latest || Before(latest->AtMs, event.AtMs)))
+            (!latest || (latest->BarGone && !event.BarGone) ||
+             (latest->BarGone == event.BarGone && Before(latest->AtMs, event.AtMs))))
             latest = &event;
 
     return latest;

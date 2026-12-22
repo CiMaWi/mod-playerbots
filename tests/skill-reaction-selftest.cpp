@@ -261,6 +261,62 @@ void RunRestart()
     Check(!second.BarGone, "an older bar's end closes the running one");
 }
 
+// Bars one after the other that nobody told the bot about. The next is dated up to a tick before the last look at the
+// one before it, and answered as a bar of its own all the same
+void RunBackToBack()
+{
+    unsigned wrong = 0;
+    for (uint8 skill : {uint8(1), uint8(99)})
+        for (uint32 length : {600u, 1000u, 1500u, 2500u})
+            for (uint32 early = 0; early <= SR::SameStartMs; early += 20)
+                for (uint64 guid = 1; guid <= 20; ++guid)
+                {
+                    SR::Bot const bot = MakeBot(skill, guid);
+                    SR::Ring ring;
+                    for (uint32 age = 0; age <= length; age += 100)
+                        SR::Passes(ring, Look(ring, bot, Cast(base), base + age), base + age);
+
+                    uint32 const next = base + length - early;
+                    SR::Event& second = Look(ring, bot, Cast(next), base + length + 50);
+                    wrong += SR::Before(second.DueMs, next + SOONEST);
+                    wrong += next - base > SR::PushbackReachMs && (second.AtMs != next || second.Answered);
+                }
+
+    Check(wrong == 0, "a bar right after another takes over its answer: " + std::to_string(wrong));
+
+    // Broken off and begun again all the time: no answer sooner than the minimum after a bar at most SameStartMs older
+    // than the one in view, and not one event for good
+    for (uint32 step : {50u, 100u, 150u, 200u, 250u})
+    {
+        SR::Bot const bot = MakeBot(99);
+        SR::Ring ring;
+        unsigned early = 0;
+        for (uint32 now = base; now != base + 6000; now += 50)
+        {
+            uint32 const start = now - (now - base) % step;
+            SR::Event& event = Look(ring, bot, Cast(start), now);
+            early += SR::Passes(ring, event, now) && SR::Before(now, start - SR::SameStartMs + SOONEST);
+        }
+
+        Check(early == 0 && UsedSlots(ring) > 1, "begun again every " + std::to_string(step) + " ms");
+    }
+
+    // Lost from view and seen again: the bar in view is the one that ends
+    SR::Bot const bot = MakeBot(99);
+    SR::Ring ring;
+    SR::Event& lost = Look(ring, bot, Cast(base), base);
+    uint32 const due = lost.DueMs;
+    SR::Ended(lost, bot, PARAMS, base + 100, base + 2500);
+    SR::Event& again = Look(ring, bot, Cast(base), base + 200);
+    Check(&again != &lost && again.DueMs == due && SR::Latest(ring, SR::Kind::Cast, CASTER) == &again,
+          "a bar seen again");
+
+    // Picked, ended unseen, and long after it the unit breaks off a cast the bot never looked at
+    SR::Pick(again);
+    SR::Ended(again, bot, PARAMS, base + 60000, base + 61000);
+    Check(SR::LatePick(ring, base + 60000) == nullptr, "a press for a bar of long ago");
+}
+
 // Damage moves the start of a running bar: still the same event with its draw
 void RunPushback()
 {
@@ -276,7 +332,8 @@ void RunPushback()
     // A cast's start moves later: by the whole step on a bar in view for longer, to the hit on a young one; two hits
     // between two looks; a channel's moves earlier (moved wraps below 0)
     for (Row const& row :
-         {Row{"one hit", 1100, 500, 1200, true}, Row{"two hits", 1100, 1000, 1200, true},
+         {Row{"one hit", 1100, 500, 1200, true}, Row{"two hits", 1300, 1000, 1400, true},
+          Row{"two hits, to just before the look", 1100, 1000, 1200, false},
           Row{"a young bar to its start", 100, 180, 200, true}, Row{"a young bar", 0, 400, 500, false},
           Row{"two hits unseen", 20, 1000, 1500, false}, Row{"a channel", 900, static_cast<uint32>(-1250), 1000, true},
           Row{"a channel twice", 900, static_cast<uint32>(-2500), 1000, true}})
@@ -302,7 +359,7 @@ void RunPushback()
     unsigned other = 0;
     for (uint32 age = 100; age <= 3500; age += 100)
     {
-        uint32 const start = base + (age >= 1300 ? 1000 : (age >= 800 ? 500 : 0));
+        uint32 const start = base + (age >= 1400 ? 1000 : (age >= 900 ? 500 : 0));
         SR::Event& event = Look(ring, bot, Cast(start), base + age);
         other += &event != &first || event.DueMs != due;
     }
@@ -542,6 +599,13 @@ void RunAdditions()
     uint32 const due = event.DueMs;
     Check(SR::Passes(ring, event, due) && ring.Focus.Category == 4 && ring.Focus.AtMs == due, "focus at the pass");
     Check(SR::Passes(ring, event, due + 400) && ring.Focus.AtMs == due, "focus held by asking again");
+    SR::Ring unpriced;
+    SR::Event& answered = Look(unpriced, bot, Cast(base), base);
+    uint32 const bare = answered.DueMs;
+    SR::Passes(unpriced, answered, bare);
+    additions.Behind = true;
+    SR::Add(unpriced, answered, bot, PARAMS, additions, bare);
+    Check(answered.DueMs == bare && SR::Passes(unpriced, answered, bare), "a price after the answer takes it back");
     SR::Event& hit = Look(ring, bot, {SR::Kind::Hit, 77, 0, due}, due);
     Check(SR::Passes(ring, hit, hit.DueMs) && ring.Focus.Category == 4, "an answer without a category moves the focus");
 }
@@ -605,6 +669,14 @@ void RunAuras()
         SR::Event& other = Look(ring, bot, {kind, FRIEND, BOLT, base + 640}, base + 650);
         Check(other.AtMs == base + 640 && SR::OpenEvents(ring, base + 650) == 2, "another spell: not its own event");
 
+        // Off and on again between two looks, dated by the tick to just before the last one
+        SR::Ring dispelled;
+        SR::Event& taken = Look(dispelled, bot, {kind, FRIEND, SHEEP, base}, base + 2000);
+        Check(SR::Passes(dispelled, taken, SR::Later(taken.DueMs, base + 2000)), "an aura answered");
+        SR::Key const renewed{kind, FRIEND, SHEEP, base + 1990};
+        SR::Event& fresh = Look(dispelled, bot, renewed, base + 2050);
+        Check(fresh.AtMs == base + 1990 && !fresh.Answered, "put on again at once: the old answer");
+
         // Gone (off, or run out): no answer any more
         uint32 const due = other.DueMs;
         SR::Ended(other, bot, PARAMS, base + 700, base + 700);
@@ -649,6 +721,19 @@ void RunFriendHealth()
     }
 
     Check(wrong == 0, "a friend's health: wrong " + std::to_string(wrong));
+
+    // Wavering over a band's edge does not put the answer off
+    SR::Bot const bot = MakeBot(99);
+    SR::Ring ring;
+    uint32 now = base;
+    uint32 const due = Look(ring, bot, band(4, now), now).DueMs;
+    for (uint32 look = 1; SR::Before(now, due); ++look)
+    {
+        now += 100;
+        Look(ring, bot, band(4 + look % 2, now), now);
+    }
+
+    Check(SR::Passes(ring, *SR::Latest(ring, SR::Kind::FriendHealth, FRIEND), now), "health wavering over an edge");
 }
 
 // Sixteen events; the seventeenth takes the place of the oldest that is done with, else of the oldest
@@ -771,6 +856,7 @@ int main()
         base = start;
         RunDraws();
         RunRestart();
+        RunBackToBack();
         RunPushback();
         RunMinimum();
         RunMiss();
