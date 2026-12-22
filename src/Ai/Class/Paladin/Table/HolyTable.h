@@ -48,9 +48,10 @@ inline constexpr auto HolyRows = spec::Rows(
     // Divine Plea halves the heals for 15 s: below the medium line only, and it sits after the heals
     spec::Recover("divine plea", spec::ManaTier::Medium), HolySealRows, AuraRows,
     // option "healer dps", the ranged spells only (Shield of Righteousness and Consecration need melee), then the old
-    // default
+    // default on the mana line: a drained healer regains the Judgement's 5 % of base mana before a heal's 7 %, so
+    // without the line the Judgement took the mana of the next heal
     HealerDpsHammerOfWrath, HealerDpsHolyShock, HealerDpsJudgementOfLight, HealerDpsExorcism,
-    spec::Spender("judgement of light"),
+    spec::Spender("judgement of light").When(DamageManaLine),
     // Filler
     spec::Filler("melee"));
 

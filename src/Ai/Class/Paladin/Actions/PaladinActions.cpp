@@ -30,11 +30,23 @@ Value<Unit*>* CastTurnUndeadAction::GetTargetValue()
     return context->GetValue<Unit*>("cc target", getName());
 }
 
+bool CastLayOnHandsAction::isUseful()
+{
+    return !ai::paladin::OwnLayOnHandsRefused(bot) && CastHealingSpellAction::isUseful();
+}
+
+bool CastDivineProtectionAction::isUseful()
+{
+    return !ai::paladin::ShieldRefused(bot) && CastBuffSpellAction::isUseful();
+}
+
+bool CastDivineShieldAction::isUseful() { return !ai::paladin::ShieldRefused(bot) && CastBuffSpellAction::isUseful(); }
+
 bool CastHandOfSacrificeOnPartyAction::isUseful()
 {
     Unit* target = GetTarget();
-    return target && target != bot && !ai::paladin::HasAnyPaladinHandFromCaster(target, bot) &&
-           HealPartyMemberAction::isUseful();
+    return target && target != bot && bot->GetHealthPct() >= sPlayerbotAIConfig.LowHealth &&
+           !ai::paladin::HasAnyPaladinHandFromCaster(target, bot) && HealPartyMemberAction::isUseful();
 }
 
 // The row counts any enemies in the area; the spell damages and stuns undead and demons only (its creature types)

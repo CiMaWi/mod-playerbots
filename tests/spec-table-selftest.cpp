@@ -1675,13 +1675,14 @@ void TestPaladinShieldSingle()
 }
 
 // KC.234: Holy's own rows. Divine Favor is a Heal row at critical health between Holy Shock and Holy Light (no Recover
-// row), Divine Plea waits for the medium mana line, and the two melee "healer dps" rows are Retribution's only
+// row), Divine Plea waits for the medium mana line, the two melee "healer dps" rows are Retribution's only, and the
+// plain Judgement of Light keeps the damage mana line (40 %): below it the mana is the next heal's
 void TestPaladinHolyRows()
 {
     spec::TableView const holy = paladin::HolyTable.View();
     size_t shock = holy.count, favor = holy.count, light = holy.count;
     std::vector<std::string> wrong;
-    bool plea = false, judgement = false;
+    bool plea = false, judgement = false, line = false;
     for (size_t i = 0; i < holy.count; ++i)
     {
         spec::Row const& row = holy.rows[i];
@@ -1703,11 +1704,15 @@ void TestPaladinHolyRows()
         if (!row.option.empty() && (row.action == "shield of righteousness" || row.action == "consecration"))
             wrong.push_back("no melee healer dps row (" + std::string(row.action) + ")");
         judgement = judgement || (row.action == "judgement of light" && row.option == "healer dps");
+        line = line || (row.action == "judgement of light" && row.option.empty() && row.whenCount == 1 &&
+                        row.when[0].atom == spec::Atom::PowerAtLeast && row.when[0].number == 40);
     }
     if (favor == holy.count || shock > favor || favor > light)
         wrong.push_back("Divine Favor between Holy Shock and Holy Light at critical health");
     if (!plea || !judgement)
         wrong.push_back("Divine Plea and the healer dps Judgement stay");
+    if (!line)
+        wrong.push_back("the plain Judgement of Light on the 40 % mana line");
     Check(wrong.empty(), "Holy's own rows" + (wrong.empty() ? std::string() : " (not: " + wrong.front() + ")"));
 }
 

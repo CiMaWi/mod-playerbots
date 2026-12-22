@@ -120,6 +120,8 @@ class CastLayOnHandsAction : public CastHealingSpellAction
 {
 public:
     CastLayOnHandsAction(PlayerbotAI* botAI) : CastHealingSpellAction(botAI, "lay on hands") {}
+
+    bool isUseful() override;
 };
 
 class CastLayOnHandsOnPartyAction : public HealPartyMemberAction
@@ -132,6 +134,8 @@ class CastDivineProtectionAction : public CastBuffSpellAction
 {
 public:
     CastDivineProtectionAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "divine protection") {}
+
+    bool isUseful() override;
 };
 
 class CastDivineProtectionOnPartyAction : public HealPartyMemberAction
@@ -150,6 +154,8 @@ class CastDivineShieldAction : public CastBuffSpellAction
 {
 public:
     CastDivineShieldAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "divine shield") {}
+
+    bool isUseful() override;
 };
 
 class CastHolyWrathAction : public CastMeleeSpellAction
@@ -350,7 +356,8 @@ public:
 };
 
 // Hand of Sacrifice on the heal pick (KC.235), the tank among its patients: 30 % of the member's damage goes to the
-// paladin. The spell cannot take its caster, and a new hand would replace the paladin's own one on the member
+// paladin, so not while the paladin is itself at low health. The spell cannot take its caster, and a new hand would
+// replace the paladin's own one on the member
 class CastHandOfSacrificeOnPartyAction : public HealPartyMemberAction
 {
 public:
