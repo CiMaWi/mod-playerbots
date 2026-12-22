@@ -219,6 +219,16 @@ inline bool Misses(std::uint64_t reader, Key const& key, std::uint32_t missPerce
     return SplitMix64((reader << 32) ^ KeyHash(key) ^ MISS_SALT) % 100 < missPercent;
 }
 
+// The same draw for a mate's goal: once per reader, mate and goal, whatever its upkeep
+inline bool MissesGoal(std::uint64_t reader, std::uint64_t mate, Intent intent, Goal const& goal,
+                       std::uint32_t missPercent, bool exempt)
+{
+    if (exempt || !missPercent)
+        return false;
+    std::uint64_t const about = SplitMix64(goal.unit ^ (static_cast<std::uint64_t>(intent) << 56)) ^ goal.sinceMs;
+    return SplitMix64((reader << 32) ^ mate ^ SplitMix64(about) ^ MISS_SALT) % 100 < missPercent;
+}
+
 // Whether the reader sees a live claim on the key among the stores of the other bots of its group on its map
 inline bool Seen(std::span<Store const* const> others, Key const& key, std::uint64_t reader, std::uint32_t missPercent,
                  bool exempt, std::uint32_t nowMs)

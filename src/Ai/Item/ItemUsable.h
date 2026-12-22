@@ -109,6 +109,8 @@ void MarkUsableDirty(PlayerbotAI* botAI);
 // (holds: it is), for the team's haste in a fight with players the team. A big spell's verdict is a big_cooldown
 // decision row
 bool BurstsNow(PlayerbotAI* botAI, Unit* target, std::uint32_t spellId, bool* holds = nullptr);
+// PvP targets VG10: the burst rule's last answer on this big damage cooldown was its use on an enemy player
+bool BurstOnPlayer(PlayerbotAI* botAI, std::uint32_t spellId);
 // CF.208: a fight opens (CombatTally::OnEnter, beside awareness's open): the bot's fight serial advances, so the
 // ground, the hard-fight memory, the error's seed and the item_spend and big_cooldown marks are the fight's own. Never
 // makes the cache (a bot without one has nothing keyed to an earlier fight)

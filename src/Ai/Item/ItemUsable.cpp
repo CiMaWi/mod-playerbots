@@ -35,6 +35,7 @@
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "Group.h"
+#include "GroupIntentsBot.h"
 #include "Item.h"
 #include "ItemOfferRules.h"
 #include "ItemSpendRules.h"
@@ -696,19 +697,6 @@ bool TeamHaste(SpellInfo const* info, Player* bot, float& radius)
     return false;
 }
 
-// Whom the player fights, when it is an enemy player; one of its own group (a duel, a mate under control) is none
-Unit* EnemyPlayerOf(Player* player)
-{
-    if (!player->IsInCombat())
-        return nullptr;
-    Unit* const selected = player->GetSelectedUnit();
-    Unit* const unit = selected && player->IsValidAttackTarget(selected) ? selected : player->GetVictim();
-    return unit && unit->IsPlayer() && unit->IsAlive() && !player->IsInSameRaidWith(unit->ToPlayer()) &&
-                   player->IsValidAttackTarget(unit)
-               ? unit
-               : nullptr;
-}
-
 // PvP targets VG11 (3.7): who of the team near gains from the haste, read again after TEAM_MS. False when nobody of it
 // fights a player
 bool TeamAgainstPlayers(Player* bot, BotUsable& usable, float radius)
@@ -725,7 +713,7 @@ bool TeamAgainstPlayers(Player* bot, BotUsable& usable, float radius)
     {
         if (!member->IsAlive() || (radius > 0.0f && !bot->IsWithinDist(member, radius)))
             continue;
-        Unit* const enemy = EnemyPlayerOf(member);
+        Unit* const enemy = GroupIntents::EnemyPlayerOf(member);
         fights = fights || enemy;
         if (!PlayerbotAI::IsDps(member))
             continue;
@@ -990,6 +978,18 @@ void MarkUsableDirty(PlayerbotAI* botAI)
         botAI->botUsable->dirty = true;
         botAI->botUsable->offerMs = 0;
     }
+}
+
+bool BurstOnPlayer(PlayerbotAI* botAI, std::uint32_t spellId)
+{
+    BotUsable const* const usable = botAI->botUsable.get();
+    if (!usable || usable->bigFight != usable->fightSerial)
+        return false;
+    std::uint8_t const mark = static_cast<std::uint8_t>(0x80 | (static_cast<int>(CooldownRules::Reason::Player) + 1));
+    for (std::size_t i = 0; i < BIG_NOTED; ++i)
+        if (usable->bigSpells[i] == spellId)
+            return usable->bigNoted[i] == mark;
+    return false;
 }
 
 bool BurstsNow(PlayerbotAI* botAI, Unit* target, std::uint32_t spellId, bool* holds)

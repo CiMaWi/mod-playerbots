@@ -574,6 +574,30 @@ void IntentChecks()
     Check(press.Find(CastKey(99, 5, 6), 1600) && !press.Find(UnitKey(Kind::Control, 1), 1600) &&
               press.Find(UnitKey(Kind::Control, 2), 1600),
           "one press more takes the place of the claim that ends first");
+
+    // The draw of a missed goal: its share, the same while the goal is kept up, new for another mate, goal or start
+    std::uint32_t missed = 0;
+    std::uint32_t mateDiffers = 0;
+    std::uint32_t startDiffers = 0;
+    bool steady = true;
+    for (std::uint64_t reader = 1; reader <= 10000; ++reader)
+    {
+        Goal goal{true, 77, 1000, 4000, IntentEnd::None};
+        bool const miss = MissesGoal(reader, 5, Intent::Target, goal, 30, false);
+        missed += miss;
+        goal.endMs = 9000;
+        steady = steady && miss == MissesGoal(reader, 5, Intent::Target, goal, 30, false);
+        mateDiffers += miss != MissesGoal(reader, 6, Intent::Target, goal, 30, false);
+        goal.sinceMs = 1001;
+        startDiffers += miss != MissesGoal(reader, 5, Intent::Target, goal, 30, false);
+    }
+    Check(missed > 2800 && missed < 3200, "a goal is missed as often as the skill says");
+    Check(steady, "keeping a goal up draws nothing new");
+    Check(mateDiffers > 3500 && startDiffers > 3500, "each mate and each goal has its own draw");
+    Goal const missable{true, 77, 1000, 4000, IntentEnd::None};
+    Check(
+        !MissesGoal(1, 5, Intent::Target, missable, 100, true) && !MissesGoal(1, 5, Intent::Target, missable, 0, false),
+        "an exempt or a full reader misses none");
 }
 }  // namespace
 

@@ -13,8 +13,10 @@
 
 #include "AiFactory.h"
 #include "Battleground.h"
+#include "CombatRecord.h"
 #include "CombatTarget.h"
 #include "Group.h"
+#include "GroupIntentsBot.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
@@ -230,6 +232,34 @@ float ReachSeconds(Player* bot, Unit* unit)
     return gap / std::max(1.0f, bot->GetSpeed(MOVE_RUN));
 }
 
+// The weights in use. A lean toward mates may cost more than it helps, so it is off until it is compared (VG.7, arms
+// VG15 and VG16; the test bench's keys target.mate and target.burst go in here)
+constexpr TargetRules::Weights LiveWeights()
+{
+    TargetRules::Weights weights;
+    weights.mate = 0.0f;
+    weights.moreMates = 0.0f;
+    weights.burst = 0.0f;
+    return weights;
+}
+constexpr TargetRules::Weights LIVE = LiveWeights();
+static_assert(TargetRules::Sound(LIVE));
+constexpr bool LEANS = LIVE.mate > 0.0f || LIVE.burst > 0.0f;
+
+// What the group does, for one weighing of the enemies
+GroupIntents::Seen ReadGroup(PlayerbotAI* botAI, State& state, uint32 nowMs)
+{
+    GroupIntents::Seen const seen = GroupIntents::Read(botAI, LEANS);
+    // A person who only looks through the enemies asks for none of them
+    ObjectGuid const human = seen.HumanOn();
+    if (human != state.humanOn)
+    {
+        state.humanOn = human;
+        state.humanMs = nowMs;
+    }
+    return seen;
+}
+
 // What the group's icon asks for
 ObjectGuid MarkOf(PlayerbotAI* botAI)
 {
@@ -240,7 +270,7 @@ ObjectGuid MarkOf(PlayerbotAI* botAI)
     return index >= 0 ? group->GetTargetIcon(index) : ObjectGuid::Empty;
 }
 
-// Whether the icon or an order asks for the unit. Whose mark it is comes with the intents (VG7)
+// Whether the icon or an order asks for the unit
 bool Wished(PlayerbotAI* botAI, ObjectGuid unit)
 {
     AiObjectContext* const context = botAI->GetAiObjectContext();
@@ -269,9 +299,11 @@ Facts ActFactsOf(PlayerbotAI* botAI, State& state, Unit* unit, bool seen, uint32
     return facts;
 }
 
-Facts FactsOf(PlayerbotAI* botAI, State& state, Unit* unit, std::span<Unit* const> enemies, bool seen, uint32 nowMs)
+Facts FactsOf(PlayerbotAI* botAI, State& state, Unit* unit, GroupIntents::Seen const& mates,
+              std::span<Unit* const> enemies, bool seen, uint32 nowMs)
 {
     Player* const bot = botAI->GetBot();
+    ObjectGuid const guid = unit->GetGUID();
     Facts facts = ActFactsOf(botAI, state, unit, seen, nowMs);
     facts.health = unit->GetHealthPct() / 100.0f;
 
@@ -283,7 +315,14 @@ Facts FactsOf(PlayerbotAI* botAI, State& state, Unit* unit, std::span<Unit* cons
         sight.healReadMs = nowMs;
     }
     facts.healed = sight.healed;
-    facts.human = Wished(botAI, unit->GetGUID());
+    // A player's mark comes from a person or, in a group of bots, from an older plan's tactic: then it asks for nothing
+    facts.human = (Wished(botAI, guid) && (mates.hasHuman || MarkOf(botAI) != guid)) ||
+                  (state.humanOn == guid && getMSTimeDiff(state.humanMs, nowMs) >= TargetPick::HUMAN_DWELL_MS);
+    if constexpr (LEANS)
+    {
+        facts.mates = mates.MatesOn(guid);
+        facts.burst = mates.BurstOn(guid) && CombatRecord::BigCooldownReady(bot);
+    }
     if (Group* const group = bot->GetGroup())
         facts.moon = group->GetTargetIcon(RtiTargetValue::moonIndex) == unit->GetGUID();
     facts.onBot = unit->GetVictim() == bot || (unit->IsInCombat() && unit->GetTarget() == bot->GetGUID());
@@ -399,6 +438,7 @@ void Decide(PlayerbotAI* botAI, State& state, uint32 nowMs)
 
     std::array<Facts, ENEMIES_MAX> facts;
     std::size_t const count = std::min(candidates.players.size(), facts.size());
+    GroupIntents::Seen const mates = ReadGroup(botAI, state, nowMs);
     // Beside creatures only the players are weighed for whom the bot leaves these aside
     std::array<Facts, ENEMIES_MAX> weighed;
     std::array<Unit*, ENEMIES_MAX> units;
@@ -408,7 +448,7 @@ void Decide(PlayerbotAI* botAI, State& state, uint32 nowMs)
     {
         bool const current = static_cast<int>(i) == candidates.current;
         // The door has just asked the others' sight; the held one may be out of it
-        facts[i] = FactsOf(botAI, state, candidates.players[i], candidates.players, !current, nowMs);
+        facts[i] = FactsOf(botAI, state, candidates.players[i], mates, candidates.players, !current, nowMs);
         bool const act = TargetRules::CanAct(facts[i]);
         if (act && CarrierFirst(botAI, candidates.players[i], current))
         {
@@ -431,8 +471,8 @@ void Decide(PlayerbotAI* botAI, State& state, uint32 nowMs)
         return;
 
     bool const hadTarget = state.target && getMSTimeDiff(state.lastMs, nowMs) < TargetPick::COMMITMENT_GAP_MS;
-    TargetRules::Choice const choice =
-        TargetRules::Pick(std::span<Facts const>(weighed.data(), weighedCount), weighedCurrent, hadTarget, changedMs);
+    TargetRules::Choice const choice = TargetRules::Pick(std::span<Facts const>(weighed.data(), weighedCount),
+                                                         weighedCurrent, hadTarget, changedMs, LIVE);
     state.players = true;
     state.answer = units[choice.index]->GetGUID();
     state.reason = choice.reason;
@@ -472,6 +512,8 @@ TargetPick::Answer TargetPick::Pick(PlayerbotAI* botAI, GuidSet* exclusions)
         unit = state->answer ? botAI->GetUnit(state->answer) : nullptr;
         if (current && currentGuid == state->target)
             state->lastMs = nowMs;
+        if (current && current->IsPlayer() && botAI->GetBot()->IsInCombat())
+            GroupIntents::WriteTarget(botAI, current);  // confirmed while the bot fights it
     }
 
     if (!state->players && exclusions)
@@ -497,10 +539,11 @@ void TargetPick::Order(PlayerbotAI* botAI, std::vector<Unit*>& enemies)
     std::vector<std::pair<Facts, Unit*>> weighed;
     weighed.reserve(count);
     std::span<Unit* const> const near(enemies.data(), count);
+    GroupIntents::Seen const mates = ReadGroup(botAI, state, nowMs);
     for (Unit* unit : near)
-        weighed.emplace_back(FactsOf(botAI, state, unit, near, false, nowMs), unit);
+        weighed.emplace_back(FactsOf(botAI, state, unit, mates, near, false, nowMs), unit);
     std::sort(weighed.begin(), weighed.end(), [](auto const& left, auto const& right)
-              { return TargetRules::Before(left.first, false, right.first, false, {}); });
+              { return TargetRules::Before(left.first, false, right.first, false, LIVE); });
     for (std::size_t i = 0; i < count; ++i)
         enemies[i] = weighed[i].second;
     // Whom the attack door refuses goes behind: the bot would stand before it. Asked only until one passes
@@ -552,6 +595,7 @@ void TargetPick::NoteTarget(PlayerbotAI* botAI, Unit* target)
     if (!target || (!botAI->targetPick && !target->IsPlayer()))
         return;
 
+    GroupIntents::WriteTarget(botAI, target->IsPlayer() ? target : nullptr);
     State& state = StateOf(botAI);
     ObjectGuid const guid = target->GetGUID();
     uint32 const nowMs = getMSTime();
@@ -626,7 +670,7 @@ void TargetPick::Sample(PlayerbotAI* botAI, uint32 nowMs)
                 enemies.push_back(unit);
 
     uint32 const passedMs = getMSTimeDiff(last, nowMs);
-    Facts const facts = FactsOf(botAI, state, target, enemies, false, nowMs);
+    Facts const facts = FactsOf(botAI, state, target, {}, enemies, false, nowMs);
     if (!TargetRules::Seen(facts) || (facts.stuck && !TargetRules::InReach(facts)))
         botAI->CountTactic(TacticCounter::TargetIdleMs, passedMs);
     if (facts.passes <= 0.5f)

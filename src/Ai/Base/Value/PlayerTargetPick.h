@@ -27,6 +27,7 @@ constexpr std::size_t ENEMIES_MAX = 8;           // as many as the list of fight
 constexpr std::size_t SIGHTS = 2 * ENEMIES_MAX;  // room for enemies that come and go
 constexpr uint32 KEEP_MS = 250;           // [E] an answer is kept this long: "dps target" is read several times a tick
 constexpr uint32 SHARES_KEEP_MS = 60000;  // how often the spec's kinds of damage are read again
+constexpr uint32 HUMAN_DWELL_MS = 1000;   // [E] a person has an enemy selected this long in a fight: it wants it dead
 constexpr uint32 RETURN_MS = 5000;        // a target taken again within this counts as a return
 constexpr uint32 COMMITMENT_GAP_MS = 10000;  // no target for longer: the next one is a new fight's first
 
@@ -73,6 +74,10 @@ struct State
     // The last Order's enemies
     std::array<ObjectGuid, ENEMIES_MAX> ordered;
     uint32 orderedMs = 0;
+
+    // Whom the group's person fights
+    ObjectGuid humanOn;
+    uint32 humanMs = 0;
 
     // The last PressOn, kept KEEP_MS: every ready cooldown asks it each tick
     ObjectGuid pressFor;
