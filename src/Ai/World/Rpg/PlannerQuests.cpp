@@ -36,6 +36,7 @@
 #include "GoalRoute.h"
 #include "Log.h"
 #include "NeedGoalBridge.h"
+#include "NewRpgHelpers.h"
 #include "ObjectMgr.h"
 #include "PerfMonitor.h"
 #include "PlannerFishing.h"
@@ -119,7 +120,7 @@ uint16 FlagsOf(Quest const* quest)
         flags |= QuestFlag::WEEKLY;
     if (quest->IsRepeatable())
         flags |= QuestFlag::REPEATABLE;
-    if (quest->IsSeasonal())
+    if (quest->IsSeasonal() && !NewRpgHelpers::HolidayRuns(quest))
         flags |= QuestFlag::SEASONAL;
     if (quest->HasFlag(QUEST_FLAGS_SHARABLE))
         flags |= QuestFlag::SHAREABLE;
@@ -143,6 +144,8 @@ QuestRecord RecordOf(Quest const* quest)
     int32 const level = record.level > 0 ? record.level : static_cast<int32>(record.minLevel);
     uint8 const at = static_cast<uint8>(std::clamp<int32>(level, 1, std::numeric_limits<uint8>::max()));
     record.xpBase = quest->XPValue(at);
+    record.holidayPays =
+        NewRpgHelpers::HolidayRuns(quest) && (quest->GetRewItemsCount() || quest->GetRewChoiceItemsCount());
     record.copperReward = quest->GetRewOrReqMoney(at);
     record.prev = quest->GetPrevQuestId();
     record.prevAny.assign(quest->prevQuests.begin(), quest->prevQuests.end());
@@ -839,8 +842,8 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
         targets.insert(Detail::EntryKey(hit.creature, false));
     for (CreatorObject const& creator : input.uses.creators)
         targets.insert(Detail::EntryKey(creator.object, true));
-    // Game event spawns exist only while their event runs, as for the services
-    std::unordered_set<uint32> const creatureEvents = EventCreatureSpawns();
+    // Game event spawns exist only while their event runs; the holidays that run now do so until the next start
+    std::unordered_set<uint32> const creatureEvents = AbsentEventCreatureSpawns();
     for (auto const& [guid, data] : sObjectMgr->GetAllCreatureData())
         if (!creatureEvents.count(guid))
         {
@@ -848,7 +851,7 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
             if (std::optional<FieldSpawn> const field = FieldCreature(guid, data))
                 fields.push_back(*field);
         }
-    std::unordered_set<uint32> const objectEvents = EventObjectSpawns();
+    std::unordered_set<uint32> const objectEvents = AbsentEventObjectSpawns();
     for (auto const& [guid, data] : sObjectMgr->GetAllGOData())
         if (!objectEvents.count(guid))
         {

@@ -248,7 +248,7 @@ std::uint32_t ChainUpgrade(QuestIndex const& index, QuestRecord const& opener, s
             std::find(walked.begin(), walked.begin() + link, quest->id) != walked.begin() + link)
             break;
         walked[link] = quest->id;
-        float const share = quest->xpBase ? ColourShare(ColourOf(*quest, level)) : 0.0f;
+        float const share = quest->Counts() ? ColourShare(ColourOf(*quest, level)) : 0.0f;
         if (share > 0.0f)
             best = std::max(best, share * static_cast<float>(lagOf(*quest)));
     }
@@ -256,17 +256,18 @@ std::uint32_t ChainUpgrade(QuestIndex const& index, QuestRecord const& opener, s
 }
 
 // A quest's worth to the bot, the one formula of the route's needs (QuestFields::QuestWorth), counted in quests
-// (questing-4 QU38, QU.18): a quest with the game's XP counts one quest, plus the class quest's bonus (bonusOf(id), in
-// quests), times its colour's share (ColourShare: yellow 1, green and orange 0.3), whatever its size, level or money;
-// experience and money are in no questing decision. Plus CHAIN_SHARE of its follow-up's count when the bot (race, cls)
-// may work it (Follows); no index: no follow-up. QS5 (d), SG9: plus its reward item's upgrade (upgradeTenths: the lag
-// the item closes on its slot, tenths of a weighted level, Strength::ClosedLag) by the quest's colour, one weighted
-// level one yellow quest, doubled while the gear part is behind (gearBehind, SG.5): the one term that may lift an
-// orange quest above a green one or one yellow quest above another (the user, QS.6, QU.18). A slot at the reference
-// closes nothing and counts nothing. QU.4: the item adds at most ITEM_CEILING_QUESTS quests. A quest without XP gains
-// nothing from its item. QU12: followUp also holds CHAIN_SHARE of the best upgrade further down the chain (chainTenths,
-// ChainUpgrade's, already by its quest's colour), doubled and bounded the same way. The worth is the
-// sum of its parts (WorthParts): the one formula, which the route's print lists by term
+// (questing-4 QU38, QU.18): a quest with the game's XP (or a running holiday's that pays an item) counts one quest,
+// plus the class quest's bonus (bonusOf(id), in quests), times its colour's share (ColourShare: yellow 1, green and
+// orange 0.3), whatever its size, level or money; experience and money are in no questing decision. Plus CHAIN_SHARE of
+// its follow-up's count when the bot (race, cls) may work it (Follows); no index: no follow-up. QS5 (d), SG9: plus its
+// reward item's upgrade (upgradeTenths: the lag the item closes on its slot, tenths of a weighted level,
+// Strength::ClosedLag) by the quest's colour, one weighted level one yellow quest, doubled while the gear part is
+// behind (gearBehind, SG.5): the one term that may lift an orange quest above a green one or one yellow quest above
+// another (the user, QS.6, QU.18). A slot at the reference closes nothing and counts nothing. QU.4: the item adds at
+// most ITEM_CEILING_QUESTS quests. A quest without XP gains nothing from its item. QU12: followUp also holds
+// CHAIN_SHARE of the best upgrade further down the chain (chainTenths, ChainUpgrade's, already by its quest's colour),
+// doubled and bounded the same way. The worth is the sum of its parts (WorthParts): the one formula, which the route's
+// print lists by term
 struct WorthParts
 {
     float count{0.0f};        // 1 for a quest with the game's XP, plus the class quest's bonus, as a yellow quest
@@ -283,7 +284,8 @@ WorthParts PartsOf(QuestIndex const* index, QuestRecord const& quest, std::uint8
                    std::uint8_t cls, std::uint32_t upgradeTenths, BonusOf const& bonusOf,
                    float itemCeiling = ITEM_CEILING_QUESTS, std::uint32_t chainTenths = 0, bool gearBehind = false)
 {
-    auto const countOf = [&](QuestRecord const& record) { return (record.xpBase ? 1.0f : 0.0f) + bonusOf(record.id); };
+    auto const countOf = [&](QuestRecord const& record)
+    { return (record.Counts() ? 1.0f : 0.0f) + bonusOf(record.id); };
     float const questsPerTenth = (gearBehind ? BEHIND_FACTOR : 1.0f) / LAG_UNITS;
     WorthParts parts;
     parts.count = countOf(quest);
@@ -293,7 +295,7 @@ WorthParts PartsOf(QuestIndex const* index, QuestRecord const& quest, std::uint8
         parts.followUp = CHAIN_SHARE * ColourShare(ColourOf(*next, level)) * countOf(*next);
     if (chainTenths)
         parts.followUp += CHAIN_SHARE * std::min(static_cast<float>(chainTenths) * questsPerTenth, itemCeiling);
-    if (upgradeTenths && quest.xpBase)
+    if (upgradeTenths && quest.Counts())
         parts.item = std::min(static_cast<float>(upgradeTenths) * parts.colourShare * questsPerTenth, itemCeiling);
     return parts;
 }
