@@ -48,9 +48,8 @@ public:
 // step stamp stands (StepKeptValue.h); "all targets" and the enemy players' list compute at every read as before
 using KeptPossibleTargetsValue = StepKeptValue<GuidVector, PossibleTargetsValue>;
 
-// Awareness AU62a (§3.10): "possible targets" alone (the creator in ValueContext). It still returns the grid's list;
-// while PerfMonitor is on it puts the picture's list beside it and counts each difference by its cause (the rows
-// "Candidates shadow: <cause>"). FromPicture is the list AU62b reads
+// Awareness AU62a/AU62b (§3.10): "possible targets" alone (the creator in ValueContext). On an open-world map it reads
+// the picture's list (FromPicture); in an instance, or where the picture cannot answer, the grid's
 class PictureTargetsValue : public PossibleTargetsValue
 {
 public:
@@ -62,7 +61,6 @@ private:
     // The picture's possible targets through the same checks as the grid's (AcceptUnit; inSight for the sight), or
     // the reason it cannot answer and the grid must (out is then left empty)
     AwarenessRules::GridReason FromPicture(AwarenessRules::Picture const& picture, GuidVector& out);
-    void CompareWithPicture(GuidVector const& grid);
 };
 
 using KeptPictureTargetsValue = StepKeptValue<GuidVector, PictureTargetsValue>;
