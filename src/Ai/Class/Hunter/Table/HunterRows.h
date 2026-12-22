@@ -38,9 +38,11 @@ inline constexpr auto DefenceRows =
                spec::Dispel("tranquilizing shot", DispelOn::Enemy, DispelType::Enrage),
                spec::Dispel("tranquilizing shot", DispelOn::Enemy, DispelType::Magic));
 
-// Move: Disengage and Wing Clip in the dead zone, above the role's flee on the same trigger
-inline constexpr auto EscapeRows = spec::Rows(spec::MoveTool("disengage", spec::Purpose::Escape),
-                                              spec::MoveTool("wing clip", spec::Purpose::Escape));
+// Move: Disengage and Wing Clip in the dead zone, above the role's flee on the same trigger. Wing Clip only while a
+// creature attacks the hunter and it is hurt (KC.78): the hard fights, which the kiting rule steps out of
+inline constexpr auto EscapeRows =
+    spec::Rows(spec::MoveTool("disengage", spec::Purpose::Escape),
+               spec::MoveTool("wing clip", spec::Purpose::Escape).When(spec::Attackers(1), spec::HealthBelow(65)));
 
 // The pet's row, a heal right above every hunter table's Rotation: Mend Pet below the medium line (KC.19; the low line
 // it had too lies under it); feeding, reviving and the pet's spells stay with the non-combat "pet" list
@@ -71,13 +73,13 @@ inline constexpr auto UpkeepRows = spec::Rows(
     spec::Renewal("aspect of the monkey", Subject::Self).Option("bdps"));
 
 // Misdirection, the options' rows at their old places, the melee answers, the snares last
-inline constexpr auto UtilityRows = spec::Rows(
-    spec::Redirect("misdirection on main tank"), spec::Control("scare beast on cc"),
-    spec::Control("freezing trap on cc"), spec::Aoe("volley", spec::Centre::Ground, 3).Option("aoe"),
-    spec::Spender("mongoose bite").When(spec::Trigger("enemy within melee")),
-    spec::Spender("raptor strike").When(spec::Trigger("enemy within melee")),
-    spec::Aoe("multi-shot", spec::Centre::Target, 2).Option("aoe"),
-    spec::Control("concussive shot").Instead("has aggro"), spec::Control("concussive shot", spec::ControlUse::Relieve));
+inline constexpr auto UtilityRows =
+    spec::Rows(spec::Redirect("misdirection on main tank"), spec::Control("scare beast on cc"),
+               spec::Control("freezing trap on cc"), spec::Aoe("volley", spec::Centre::Ground, 3).Option("aoe"),
+               spec::Spender("mongoose bite").When(spec::Trigger("enemy within melee")),
+               spec::Spender("raptor strike").When(spec::Trigger("enemy within melee")),
+               spec::Aoe("multi-shot", spec::Centre::Target, 2).Option("aoe"),
+               spec::Control("concussive shot", spec::ControlUse::Relieve));
 
 // Flight (awareness AS12b, AS.28): Concussive Shot, then Wing Clip, on the nearest chaser in strike reach
 inline constexpr auto FleeHinderRows = spec::Rows(spec::Control("concussive shot").Instead("fleeing in reach"),

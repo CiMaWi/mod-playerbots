@@ -2805,6 +2805,71 @@ void TestHunterFeign()
     }
 }
 
+// Wing Clip and Concussive Shot (KC.78): each hunter table's Escape Wing Clip asks for an attacker and health below
+// 65 %, the flight's two hinder rows ask for nothing, and one Concussive Shot row, of use Relieve, stands beside its
+// flight row
+bool HunterEscapeHolds(std::vector<spec::Row> const& rows)
+{
+    size_t escape = 0, flight = 0, relieve = 0, concussive = 0;
+    for (spec::Row const& row : rows)
+    {
+        bool const fleeing = row.instead == "fleeing in reach";
+        if (row.action == "wing clip" && !fleeing)
+        {
+            if (row.purpose != spec::Purpose::Escape || row.whenCount != 2 || row.needCount ||
+                !HasNumberedTerm(row, spec::Atom::Attackers, 1) || !HasNumberedTerm(row, spec::Atom::HealthBelow, 65))
+                return false;
+            ++escape;
+        }
+        if (row.action != "wing clip" && row.action != "concussive shot")
+            continue;
+        if (fleeing)
+        {
+            if (row.whenCount || row.needCount)
+                return false;
+            ++flight;
+        }
+        else if (row.action == "concussive shot")
+        {
+            relieve += row.controlUse == spec::ControlUse::Relieve && row.instead.empty();
+            ++concussive;
+        }
+    }
+    return escape == 1 && flight == 2 && concussive == 1 && relieve == 1;
+}
+
+void TestHunterEscape()
+{
+    for (spec::TableView const& table :
+         {hunter::BeastMasteryTable.View(), hunter::MarksmanshipTable.View(), hunter::SurvivalTable.View()})
+    {
+        std::string const name(table.name);
+        std::vector<spec::Row> const rows = RowsOf(table);
+        Check(HunterEscapeHolds(rows), name + ": Wing Clip when attacked and hurt, one Concussive Shot relieve row");
+
+        auto const clip = [](std::vector<spec::Row>& list, bool fleeing)
+        {
+            return std::find_if(
+                list.begin(), list.end(), [&](spec::Row const& row)
+                { return row.action == "wing clip" && (row.instead == "fleeing in reach") == fleeing; });
+        };
+        std::vector<spec::Row> mutant = rows;
+        if (clip(mutant, false) == mutant.end() || clip(mutant, true) == mutant.end())
+            continue;
+        *clip(mutant, false) = WithoutTerm(*clip(mutant, false), spec::Atom::HealthBelow);
+        Check(!HunterEscapeHolds(mutant), name + ": mutant: Wing Clip without its health term fails the rule");
+        mutant = rows;
+        *clip(mutant, false) = WithoutTerm(*clip(mutant, false), spec::Atom::Attackers);
+        Check(!HunterEscapeHolds(mutant), name + ": mutant: Wing Clip without its attacker term fails the rule");
+        mutant = rows;
+        *clip(mutant, true) = clip(mutant, true)->When(spec::HealthBelow(65));
+        Check(!HunterEscapeHolds(mutant), name + ": mutant: a term on the flight's Wing Clip fails the rule");
+        mutant = rows;
+        mutant.push_back(spec::Control("concussive shot").Instead("has aggro"));
+        Check(!HunterEscapeHolds(mutant), name + ": mutant: the second Concussive Shot row back fails the rule");
+    }
+}
+
 int main()
 {
     TestInvariant();
@@ -2852,6 +2917,7 @@ int main()
     TestShamanEmergency();
     TestHunterPet();
     TestHunterFeign();
+    TestHunterEscape();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }
