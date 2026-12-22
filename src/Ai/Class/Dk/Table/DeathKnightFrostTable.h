@@ -19,16 +19,15 @@ namespace deathknight
 {
 inline constexpr auto FrostRows = spec::Rows(
     // Survive: Death Strike heals only with a disease of the bot's on the target
-    SurviveHeadRows, ShellRow,
-    spec::Defensive("death strike", HealthTier::Low).When(spec::TargetHas("frost fever", spec::Mine)),
+    SurviveHeadRows, spec::Defensive("death strike", HealthTier::Low).When(spec::TargetHas("frost fever", spec::Mine)),
     // Interrupt
     InterruptRows,
     // Move: Blood Presence
     spec::Form("blood presence"),
-    // Flight (awareness AS12b): the move tools, the class's and the race's freeing tools, the hinders
-    FreeRows, race::RaceRows, FleeHinderRows,
-    // Rotation
-    AoeHeadRows, race::RaceCooldownRows,
+    // Flight (awareness AS12b): the class's freeing tool, the closing tools, the race's freeing tools, the hinders
+    FreeRows, CloseRows, race::RaceRows, FleeHinderRows,
+    // Rotation: first the answers to a cast at the bot and to a member's chaser
+    ShellRow, ChainsReliefRow, AoeHeadRows, race::RaceCooldownRows,
     // the runic power Arcane Torrent: the mana and energy forms share its name and keep the racials strategy
     // (CF.218)
     spec::Cooldown("arcane torrent", spec::CooldownUse::Damage),

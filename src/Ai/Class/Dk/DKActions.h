@@ -140,10 +140,24 @@ public:
     CastAntiMagicZoneAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "anti-magic zone") {}
 };
 
-class CastChainsOfIceAction : public CastSpellAction
+// Chains of Ice as a relieve tool, at `relieve target`'s pick; in a flight that is the flight's aim (KC20b-2)
+class CastChainsOfIceAction : public CastRelieveSpellAction
 {
 public:
-    CastChainsOfIceAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "chains of ice") {}
+    CastChainsOfIceAction(PlayerbotAI* botAI) : CastRelieveSpellAction(botAI, "chains of ice") {}
+};
+
+// Chains of Ice on the bot's own target when it gets away
+class CastChainsOfIceOnTargetAction : public CastSpellAction
+{
+public:
+    CastChainsOfIceOnTargetAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "chains of ice") {}
+
+    std::string const& getName() override
+    {
+        static std::string const value("chains of ice on target");
+        return value;
+    }
 };
 
 class CastHungeringColdAction : public CastMeleeSpellAction

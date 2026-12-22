@@ -30,11 +30,19 @@ inline constexpr auto SurviveHeadRows =
                    .Requires(spec::Knows("death pact")),
                spec::Defensive("death pact", HealthTier::Critical));
 
-// Survive: Anti-Magic Shell at low health
-inline constexpr auto ShellRow = spec::Rows(spec::Defensive("anti-magic shell", HealthTier::Low));
+// Interrupt (KC20b-2): Mind Freeze (melee reach, 10 s), then Strangulate (30 yards, 2 minutes), whose actions refuse
+// while Mind Freeze can answer; each on the target's cast, then on an enemy healer's
+inline constexpr auto InterruptRows =
+    spec::Rows(spec::Interrupt("mind freeze"), spec::Interrupt("mind freeze on enemy healer", spec::Who::EnemyHealer),
+               spec::Interrupt("strangulate"), spec::Interrupt("strangulate on enemy healer", spec::Who::EnemyHealer));
 
-// Interrupt: Mind Freeze on a cast
-inline constexpr auto InterruptRows = spec::Rows(spec::Interrupt("mind freeze"));
+// Rotation, at its very head: Anti-Magic Shell on a magic cast at the bot that no interrupt stopped (KC.25)
+inline constexpr auto ShellRow = spec::Rows(spec::Renewal("anti-magic shell", Subject::Self).When(spec::CastAtMe()));
+
+// Rotation: Chains of Ice on an enemy on its way to a group member (KC.23); one that runs at the bot itself only saves
+// it the way. Not for the tank, which answers with its taunts
+inline constexpr auto ChainsReliefRow =
+    spec::Rows(spec::Control("chains of ice", spec::ControlUse::Relieve).When(spec::Trigger("chaser of a member")));
 
 // Rotation, at its head: Death and Decay on a pack; Pestilence while the glyph is up and a disease of the bot's is
 // about to end
@@ -63,6 +71,12 @@ inline constexpr auto DiseaseRows =
 inline constexpr auto FreeRows =
     spec::Rows(spec::MoveTool("lichborne", spec::Purpose::Free)
                    .Frees(spec::MechanicMask(spec::Mechanic::Charm, spec::Mechanic::Fear, spec::Mechanic::Sleep)));
+
+// Move (KC20b-2): the target brought back to the bot. Death Grip where it takes nothing from a tank, Chains of Ice on a
+// target that gets away
+inline constexpr auto CloseRows =
+    spec::Rows(spec::MoveTool("death grip", spec::Purpose::Close).When(spec::Trigger("grip wanted")),
+               spec::MoveTool("chains of ice on target", spec::Purpose::Close).When(spec::Trigger("target gets away")));
 
 // Flight (awareness AS12b, AS.28): Chains of Ice on the nearest chaser in strike reach
 inline constexpr auto FleeHinderRows = spec::Rows(spec::Control("chains of ice").Instead("fleeing in reach"));

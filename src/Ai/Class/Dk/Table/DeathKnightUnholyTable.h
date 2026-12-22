@@ -20,7 +20,7 @@ namespace deathknight
 inline constexpr auto UnholyRows = spec::Rows(
     // Survive: Death Strike heals by each disease of the bot's on the target; no glyph renews both here, so the row
     // steps aside while one is missing and the disease rows play. Then Anti-Magic Zone, an unholy talent
-    SurviveHeadRows, ShellRow,
+    SurviveHeadRows,
     spec::Defensive("death strike", HealthTier::Low)
         .When(spec::TargetHas("frost fever", spec::Mine), spec::TargetHas("blood plague", spec::Mine)),
     spec::Defensive("anti-magic zone", HealthTier::Low),
@@ -28,9 +28,11 @@ inline constexpr auto UnholyRows = spec::Rows(
     InterruptRows,
     // Move: Blood Presence
     spec::Form("blood presence"),
-    // Flight (awareness AS12b): the move tools, the class's and the race's freeing tools, the hinders
-    FreeRows, race::RaceRows, FleeHinderRows,
-    // Rotation, at its head: the ghoul raised when missing, its stance and spells set once per new ghoul (KC.19)
+    // Flight (awareness AS12b): the class's freeing tool, the closing tools, the race's freeing tools, the hinders
+    FreeRows, CloseRows, race::RaceRows, FleeHinderRows,
+    // Rotation: the answers to a cast at the bot and to a member's chaser
+    ShellRow, ChainsReliefRow,
+    // the ghoul raised when missing, its stance and spells set once per new ghoul (KC.19)
     spec::Pet("raise dead", spec::PetUse::Summon), spec::Pet("set pet stance", spec::PetUse::Order),
     spec::Pet("toggle pet spell", spec::PetUse::Order),
     // Rotation

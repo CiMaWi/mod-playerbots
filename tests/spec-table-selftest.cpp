@@ -2112,7 +2112,7 @@ void TestThreatHold()
 
 // KC5a-8 (KC.23): a Relieve row resolves to the relieve trigger and a Cc row to `cc target`; an Instead row keeps its
 // registered trigger; over the class tables the six relieve rows are Control rows of use Relieve without Instead, no
-// row keeps an absorbed relieve trigger, and every relieve row is one of the six tools (the long heals yield to them)
+// row keeps an absorbed relieve trigger, and every relieve row is one of the seven tools (the long heals yield to them)
 void TestRelieveUse()
 {
     using RelieveRowRules::ControlRule;
@@ -2135,6 +2135,7 @@ void TestRelieveUse()
                                          "concussion blow",
                                          "shockwave on snare target",
                                          "concussive shot",
+                                         "chains of ice",
                                          "hammer of justice on snare target",
                                          "kidney shot on snare target"};
     std::vector<std::string> bad;
@@ -2174,6 +2175,10 @@ void TestRelieveUse()
               has(rogue::CombatTable.View(), "kidney shot on snare target") &&
               has(rogue::SubtletyTable.View(), "kidney shot on snare target"),
           "relieve: the rogue tables' kidney shot");
+    Check(has(deathknight::FrostTable.View(), "chains of ice") &&
+              has(deathknight::UnholyTable.View(), "chains of ice") &&
+              !has(deathknight::BloodTable.View(), "chains of ice"),
+          "relieve: Frost's and Unholy's chains of ice, not the Blood tank's");
 
     RelieveRowRules::mutant = RelieveRowRules::Mutant::RelieveAsCc;
     bool const caught = RuleOf(hamstring) == ControlRule::CcTarget;

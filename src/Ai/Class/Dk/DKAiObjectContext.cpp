@@ -73,6 +73,9 @@ public:
         creators["no rune"] = &DeathKnightTriggerFactoryInternal::no_rune;
         creators["no desolation"] = &DeathKnightTriggerFactoryInternal::no_desolation;
         creators["death and decay cooldown"] = &DeathKnightTriggerFactoryInternal::death_and_decay_cooldown;
+        creators["chaser of a member"] = &DeathKnightTriggerFactoryInternal::chaser_of_a_member;
+        creators["grip wanted"] = &DeathKnightTriggerFactoryInternal::grip_wanted;
+        creators["target gets away"] = &DeathKnightTriggerFactoryInternal::target_gets_away;
     }
 
 private:
@@ -93,6 +96,9 @@ private:
     static Trigger* no_rune(PlayerbotAI* botAI) { return new NoRuneTrigger(botAI); }
     static Trigger* no_desolation(PlayerbotAI* botAI) { return new DesolationTrigger(botAI); }
     static Trigger* death_and_decay_cooldown(PlayerbotAI* botAI) { return new DeathAndDecayCooldownTrigger(botAI); }
+    static Trigger* chaser_of_a_member(PlayerbotAI* botAI) { return new ChaserOfAMemberTrigger(botAI); }
+    static Trigger* grip_wanted(PlayerbotAI* botAI) { return new GripWantedTrigger(botAI); }
+    static Trigger* target_gets_away(PlayerbotAI* botAI) { return new TargetGetsAwayTrigger(botAI); }
 };
 
 class DeathKnightAiObjectContextInternal : public NamedObjectContext<Action>
@@ -126,6 +132,7 @@ public:
         creators["howling blast"] = &DeathKnightAiObjectContextInternal::howling_blast;
         creators["frost strike"] = &DeathKnightAiObjectContextInternal::frost_strike;
         creators["chains of ice"] = &DeathKnightAiObjectContextInternal::chains_of_ice;
+        creators["chains of ice on target"] = &DeathKnightAiObjectContextInternal::chains_of_ice_on_target;
         creators["rune strike"] = &DeathKnightAiObjectContextInternal::rune_strike;
         // creators["icy clutch"] = &DeathKnightAiObjectContextInternal::icy_clutch;
         creators["horn of winter"] = &DeathKnightAiObjectContextInternal::horn_of_winter;
@@ -134,6 +141,7 @@ public:
         creators["deathchill"] = &DeathKnightAiObjectContextInternal::deathchill;
         creators["icebound fortitude"] = &DeathKnightAiObjectContextInternal::icebound_fortitude;
         creators["mind freeze"] = &DeathKnightAiObjectContextInternal::mind_freeze;
+        creators["mind freeze on enemy healer"] = &DeathKnightAiObjectContextInternal::mind_freeze_on_enemy_healer;
         creators["empower rune weapon"] = &DeathKnightAiObjectContextInternal::empower_rune_weapon;
         creators["hungering cold"] = &DeathKnightAiObjectContextInternal::hungering_cold;
         creators["unbreakable armor"] = &DeathKnightAiObjectContextInternal::unbreakable_armor;
@@ -184,6 +192,7 @@ private:
     static Action* howling_blast(PlayerbotAI* botAI) { return new CastHowlingBlastAction(botAI); }
     static Action* frost_strike(PlayerbotAI* botAI) { return new CastFrostStrikeAction(botAI); }
     static Action* chains_of_ice(PlayerbotAI* botAI) { return new CastChainsOfIceAction(botAI); }
+    static Action* chains_of_ice_on_target(PlayerbotAI* botAI) { return new CastChainsOfIceOnTargetAction(botAI); }
     static Action* rune_strike(PlayerbotAI* botAI) { return new CastRuneStrikeAction(botAI); }
     // static Action* icy_clutch(PlayerbotAI* botAI) { return new CastIcyClutchAction(botAI); }
     static Action* horn_of_winter(PlayerbotAI* botAI) { return new CastHornOfWinterAction(botAI); }

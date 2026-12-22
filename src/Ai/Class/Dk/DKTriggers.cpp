@@ -5,10 +5,26 @@
  */
 
 #include "DKTriggers.h"
+
+#include <string>
+
 #include "GenericTriggers.h"
 #include "Playerbots.h"
 #include "SharedDefines.h"
-#include <string>
+#include "ThreatValues.h"
+
+namespace
+{
+// spell_dk_death_grip refuses a player nearer than this (its CheckCast, which the cast gate does not run)
+constexpr float GRIP_PLAYER_MIN_YARDS = 8.0f;
+
+// A creature that runs from the fight: in panic, or to fetch help
+bool RunsAway(Unit* unit)
+{
+    MovementGeneratorType const type = unit->GetMotionMaster()->GetCurrentMovementGeneratorType();
+    return ThreatFleeing(unit) || type == ASSISTANCE_MOTION_TYPE;
+}
+}  // namespace
 
 bool PestilenceGlyphTrigger::IsActive()
 {
@@ -67,4 +83,30 @@ bool DeathAndDecayCooldownTrigger::IsActive()
         return true;
 
     return bot->GetSpellCooldownDelay(spellId) >= 2000;
+}
+
+bool ChaserOfAMemberTrigger::IsActive()
+{
+    Unit* const chaser = AI_VALUE2(Unit*, "relieve target", "chains of ice");
+    return chaser && chaser->GetVictim() && chaser->GetVictim() != bot;
+}
+
+bool GripWantedTrigger::IsActive()
+{
+    Unit* const target = AI_VALUE(Unit*, "current target");
+    if (!target)
+        return false;
+    if (target->IsPlayer())
+        return bot->GetExactDist(target) >= GRIP_PLAYER_MIN_YARDS;
+    return !bot->GetGroup() || target->GetCharmerOrOwnerPlayerOrPlayerItself();
+}
+
+bool TargetGetsAwayTrigger::IsActive()
+{
+    Unit* const target = AI_VALUE(Unit*, "current target");
+    if (!target || bot->IsWithinMeleeRange(target))
+        return false;
+    // a feared enemy is held already
+    bool const leaves = target->IsPlayer() || (RunsAway(target) && !target->HasAuraType(SPELL_AURA_MOD_FEAR));
+    return leaves && !target->HasAuraType(SPELL_AURA_MOD_ROOT) && !target->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED);
 }

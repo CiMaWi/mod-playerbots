@@ -80,4 +80,29 @@ public:
     bool IsActive() override;
 };
 
+// The enemy `relieve target` picked for Chains of Ice goes for a group member, not for the bot
+class ChaserOfAMemberTrigger : public Trigger
+{
+public:
+    ChaserOfAMemberTrigger(PlayerbotAI* botAI) : Trigger(botAI, "chaser of a member") {}
+    bool IsActive() override;
+};
+
+// Death Grip may bring the target: a player's side, or any creature while the bot has no group (in a group the grip
+// takes a creature from the tank)
+class GripWantedTrigger : public Trigger
+{
+public:
+    GripWantedTrigger(PlayerbotAI* botAI) : Trigger(botAI, "grip wanted") {}
+    bool IsActive() override;
+};
+
+// The target leaves the bot's melee reach and nothing slows it: a player, or a creature that runs from the fight
+class TargetGetsAwayTrigger : public Trigger
+{
+public:
+    TargetGetsAwayTrigger(PlayerbotAI* botAI) : Trigger(botAI, "target gets away") {}
+    bool IsActive() override;
+};
+
 #endif

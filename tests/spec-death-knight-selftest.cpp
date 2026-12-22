@@ -61,16 +61,34 @@ struct Price
     uint32_t runic = 0;
 };
 
-std::map<std::string, Price> const PRICES = {
-    {"anti-magic shell", {0, 0, 0, 20}}, {"anti-magic zone", {0, 0, 1, 0}},      {"army of the dead", {1, 1, 1, 0}},
-    {"blood boil", {1, 0, 0, 0}},        {"blood strike", {1, 0, 0, 0}},         {"bone shield", {0, 0, 1, 0}},
-    {"chains of ice", {0, 1, 0, 0}},     {"dancing rune weapon", {0, 0, 0, 60}}, {"death and decay", {1, 1, 1, 0}},
-    {"death coil", {0, 0, 0, 40}},       {"death pact", {0, 0, 0, 40}},          {"death strike", {0, 1, 1, 0}},
-    {"frost strike", {0, 0, 0, 40}},     {"ghoul frenzy", {0, 0, 1, 0}},         {"heart strike", {1, 0, 0, 0}},
-    {"howling blast", {0, 1, 1, 0}},     {"icebound fortitude", {0, 0, 0, 20}},  {"icy touch", {0, 1, 0, 0}},
-    {"mark of blood", {1, 0, 0, 0}},     {"obliterate", {0, 1, 1, 0}},           {"pestilence", {1, 0, 0, 0}},
-    {"plague strike", {0, 0, 1, 0}},     {"rune strike", {0, 0, 0, 20}},         {"rune tap", {1, 0, 0, 0}},
-    {"scourge strike", {0, 1, 1, 0}},    {"summon gargoyle", {0, 0, 0, 60}},     {"unbreakable armor", {0, 1, 0, 0}}};
+std::map<std::string, Price> const PRICES = {{"anti-magic shell", {0, 0, 0, 20}},
+                                             {"anti-magic zone", {0, 0, 1, 0}},
+                                             {"army of the dead", {1, 1, 1, 0}},
+                                             {"blood boil", {1, 0, 0, 0}},
+                                             {"blood strike", {1, 0, 0, 0}},
+                                             {"bone shield", {0, 0, 1, 0}},
+                                             {"chains of ice", {0, 1, 0, 0}},
+                                             {"chains of ice on target", {0, 1, 0, 0}},
+                                             {"dancing rune weapon", {0, 0, 0, 60}},
+                                             {"death and decay", {1, 1, 1, 0}},
+                                             {"death coil", {0, 0, 0, 40}},
+                                             {"death pact", {0, 0, 0, 40}},
+                                             {"death strike", {0, 1, 1, 0}},
+                                             {"frost strike", {0, 0, 0, 40}},
+                                             {"ghoul frenzy", {0, 0, 1, 0}},
+                                             {"heart strike", {1, 0, 0, 0}},
+                                             {"howling blast", {0, 1, 1, 0}},
+                                             {"icebound fortitude", {0, 0, 0, 20}},
+                                             {"icy touch", {0, 1, 0, 0}},
+                                             {"mark of blood", {1, 0, 0, 0}},
+                                             {"obliterate", {0, 1, 1, 0}},
+                                             {"pestilence", {1, 0, 0, 0}},
+                                             {"plague strike", {0, 0, 1, 0}},
+                                             {"rune strike", {0, 0, 0, 20}},
+                                             {"rune tap", {1, 0, 0, 0}},
+                                             {"scourge strike", {0, 1, 1, 0}},
+                                             {"summon gargoyle", {0, 0, 0, 60}},
+                                             {"unbreakable armor", {0, 1, 0, 0}}};
 
 // The Damage cooldowns of 2 minutes or more: the big cooldown rule keeps them for a hard fight
 std::set<std::string> const BIG = {"army of the dead", "hysteria", "raise dead", "summon gargoyle"};
@@ -94,9 +112,12 @@ struct Moment
     std::set<std::string> triggers;  // trigger terms and Instead triggers that hold, beside the modelled ones
     uint32_t enemies = 1;
     bool grouped = false;
-    bool hard = false;     // a hard fight, as the big cooldown rule reads it
-    bool refused = false;  // a cast was just refused for runes
-    bool pet = true;       // the ghoul is up, with Ghoul Frenzy on it
+    bool castAtBot = false;   // the target casts a spell of magic at the bot, and no interrupt is at hand
+    bool relief = false;      // `relieve target` has a unit for Chains of Ice
+    bool outOfReach = false;  // the target is out of melee reach
+    bool hard = false;        // a hard fight, as the big cooldown rule reads it
+    bool refused = false;     // a cast was just refused for runes
+    bool pet = true;          // the ghoul is up, with Ghoul Frenzy on it
     bool ghoulFrenzy = true;
 };
 
@@ -165,6 +186,8 @@ bool TermHolds(Moment const& moment, spec::Term const& term)
             return !moment.grouped;
         case spec::Atom::Grouped:
             return moment.grouped;
+        case spec::Atom::CastAtMe:
+            return moment.castAtBot;
         case spec::Atom::Trigger:
             return TriggerHolds(moment, name);
         default:
@@ -203,11 +226,15 @@ bool RuleHolds(Moment const& moment, spec::Row const& row)
             return moment.enemies >= row.count;
         case spec::Kind::Pet:
             return row.petUse == spec::PetUse::Summon && !moment.pet;
+        case spec::Kind::Control:
+            return row.controlUse == spec::ControlUse::Relieve && moment.relief;
+        case spec::Kind::MoveTool:
+            return row.purpose == spec::Purpose::Close && moment.outOfReach;
         case spec::Kind::Builder:
         case spec::Kind::Spender:
         case spec::Kind::Filler:
             return true;
-        default:  // interrupts, taunts, move tools, race heals: no such event in a moment
+        default:  // interrupts, taunts, race heals: no such event in a moment
             return false;
     }
 }
@@ -278,7 +305,6 @@ void TestSurvival()
     Moment low;
     low.health = 40.0f;
     low.runic = 60;
-    low.cooling.insert("anti-magic shell");
     Expect(blood, low, "vampiric blood", "low health");
     low.cooling.insert("vampiric blood");
     low.auras.insert("vampiric blood");
@@ -294,7 +320,6 @@ void TestSurvival()
     Moment critical;
     critical.health = 20.0f;
     critical.cooling.insert("icebound fortitude");
-    critical.cooling.insert("anti-magic shell");
     critical.runic = 60;
     Expect(frost, critical, "raise dead", "critical health with the power for Death Pact");
     critical.cooling.insert("raise dead");
@@ -308,8 +333,8 @@ void TestSurvival()
 
     Moment hurt;
     hurt.health = 40.0f;
-    hurt.cooling.insert({"icebound fortitude", "anti-magic shell", "anti-magic zone", "death and decay",
-                         "vampiric blood", "rune tap", "mark of blood"});
+    hurt.cooling.insert(
+        {"icebound fortitude", "anti-magic zone", "death and decay", "vampiric blood", "rune tap", "mark of blood"});
     Expect(frost, hurt, "death strike", "Death Strike heals at low health");
     Expect(unholy, hurt, "death strike", "Death Strike heals at low health");
     hurt.bloodPlagueMs = -1;
@@ -322,11 +347,57 @@ void TestSurvival()
     hurt.cooling.erase("mark of blood");
     Expect(blood, hurt, "mark of blood", "Mark of Blood at medium health");
 }
+
+// KC20b-2: the answers to a cast, to a member's chaser and to a target out of reach
+void TestAnswers()
+{
+    for (spec::TableView const& table :
+         {deathknight::BloodTable.View(), deathknight::FrostTable.View(), deathknight::UnholyTable.View()})
+    {
+        std::string const name(table.name);
+        std::vector<std::string> interrupts;
+        for (size_t i = 0; i < table.count; ++i)
+            if (table.rows[i].kind == spec::Kind::Interrupt)
+                interrupts.push_back(std::string(table.rows[i].action));
+        Check(interrupts == std::vector<std::string>{"mind freeze", "mind freeze on enemy healer", "strangulate",
+                                                     "strangulate on enemy healer"},
+              name + ": Mind Freeze, then Strangulate, each on the target and on an enemy healer");
+
+        Moment cast;
+        cast.runic = 60;
+        cast.castAtBot = true;
+        Expect(table, cast, "anti-magic shell", "a magic cast at the bot");
+        cast.castAtBot = false;
+        cast.health = 40.0f;
+        cast.cooling.insert({"icebound fortitude", "anti-magic zone", "vampiric blood", "rune tap", "mark of blood",
+                             "army of the dead"});
+        Check(PlaysName(table, cast) != "anti-magic shell", name + ": no shell for low health alone");
+
+        Moment away;
+        away.outOfReach = true;
+        Check(PlaysName(table, away) != "death grip", name + ": no grip that is not wanted");
+        away.triggers = {"grip wanted", "target gets away"};
+        Expect(table, away, "death grip", "the target out of reach");
+        away.cooling.insert("death grip");
+        Expect(table, away, "chains of ice on target", "Death Grip cools and the target gets away");
+
+        bool const tank = table.role == spec::Role::Tank;
+        Moment chaser;
+        chaser.grouped = true;
+        chaser.relief = true;
+        Check(PlaysName(table, chaser) != "chains of ice",
+              name + ": an enemy that runs at the bot itself is not slowed");
+        chaser.triggers.insert("chaser of a member");
+        Check((PlaysName(table, chaser) == "chains of ice") == !tank,
+              name + ": a member's chaser is slowed, not by a tank");
+    }
+}
 }  // namespace
 
 int main()
 {
     TestSurvival();
+    TestAnswers();
     std::cout << "spec-death-knight: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }
