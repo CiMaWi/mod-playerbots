@@ -69,6 +69,7 @@
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "GroupClaimsBot.h"
+#include "GroupIntentsBot.h"
 #include "GroupPurposeMgr.h"
 #include "GuildMgr.h"
 #include "HeldTrip.h"
@@ -105,6 +106,7 @@
 #include "PetCast.h"
 #include "PetsAction.h"
 #include "Player.h"
+#include "PlayerTargetPick.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotGuildMgr.h"
 #include "PlayerbotMgr.h"
@@ -4618,6 +4620,9 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
         fightTally.NoteInterrupt(interruptVain);
     if (fightTally.IsOpen() && CombatRecord::BigCooldown(spellInfo))
         fightTally.NoteBigCooldown();
+    if (ItemUse::BurstOnPlayer(this, spellId))
+        GroupIntents::WriteBurst(this, aiObjectContext->GetValue<Unit*>("current target")->Get(),
+                                 static_cast<uint32>(std::max(spellInfo->GetMaxDuration(), 0)));
 
     tactics->AfterCast(spellId, spellInfo, spell, target,
                        {.oldSel = oldSel,

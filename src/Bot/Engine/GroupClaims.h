@@ -16,8 +16,8 @@
 #include "SplitMix64.h"
 
 // The group's claims (combat-foundation CF15, CF.125), free of core objects so tests/group-claims-selftest.cpp proves
-// them offline: a press's claim by its effect, a bot's four claims, a reader's stable miss, which cast a tool stops
-// and which cast it takes first.
+// them offline: a press's claim by its effect, a bot's claims and goals, a reader's stable miss, which cast a tool
+// stops and which cast it takes first.
 namespace GroupClaims
 {
 // The core's numbers (SPELL_EFFECT_*, SPELL_AURA_*; the wiring static_asserts them where the core is included)
@@ -33,7 +33,12 @@ constexpr std::uint32_t AURA_MOD_STUN = 12;
 constexpr std::uint32_t AURA_MOD_ROOT = 26;
 constexpr std::uint32_t AURA_MOD_SILENCE = 27;
 
-constexpr std::size_t SLOTS = 4;
+// Six: a control's claim may last as long as the control (PvP targets VG6), beside an interrupt, a dispel and a taunt
+constexpr std::size_t SLOTS = 6;
+// A goal not confirmed for this long is no longer one
+constexpr std::uint32_t INTENT_KEEP_MS = 3000;
+// The same goal taken up again so soon after it ran out is the old one: a long cast confirms nothing
+constexpr std::uint32_t INTENT_GAP_MS = 5000;
 // A claim lasts the press's cast time and this
 constexpr std::uint32_t CLAIM_MARGIN_MS = 1000;
 // A cast this long, or a channel, ranks as long
@@ -90,6 +95,34 @@ struct Claim
     Key key;
     std::uint32_t spellId = 0;  // the press's spell, so a reader can ask what it does
     std::uint32_t endMs = 0;
+};
+
+// What a bot is after, as its mates see it (PvP targets VG6): one goal of a kind at a time, beside the claims of its
+// presses, so neither ever takes the other's place
+enum class Intent : std::uint8_t
+{
+    Target = 0,  // the enemy it fights
+    Burst,       // the enemy it spends a big cooldown on
+    Protect,     // the mate it protects (plan VR)
+    Retreat,     // it breaks off (plan VR)
+    Count
+};
+
+enum class IntentEnd : std::uint8_t
+{
+    None = 0,    // it runs, or it ran out
+    Reached,     // done
+    Impossible,  // it cannot be done any more
+    Dropped      // something else matters more
+};
+
+struct Goal
+{
+    bool set = false;
+    std::uint64_t unit = 0;  // 0 for a goal without one (Retreat)
+    std::uint32_t sinceMs = 0;
+    std::uint32_t endMs = 0;
+    IntentEnd end = IntentEnd::None;
 };
 
 // One bot's claims, written only by its own presses (one map, one thread: no lock). Nothing clears a claim: it ends
@@ -151,8 +184,36 @@ public:
                 visit(claim);
     }
 
+    // A goal begun or confirmed: it lasts for keepMs more, never shorter than before. The same unit keeps its start,
+    // another one replaces it.
+    // True when it is a new goal
+    bool WriteIntent(Intent intent, std::uint64_t unit, std::uint32_t nowMs, std::uint32_t keepMs = INTENT_KEEP_MS)
+    {
+        if (!unit && intent != Intent::Retreat)
+            return false;
+        Goal& goal = _goals[static_cast<std::size_t>(intent)];
+        bool const same = goal.set && goal.unit == unit && goal.end == IntentEnd::None &&
+                          Live(goal.endMs + INTENT_GAP_MS, nowMs);
+        std::uint32_t const endMs = nowMs + keepMs;
+        if (!same)
+            goal = Goal{true, unit, nowMs, endMs, IntentEnd::None};
+        else if (static_cast<std::int32_t>(endMs - goal.endMs) > 0)
+            goal.endMs = endMs;
+        return !same;
+    }
+
+    void EndIntent(Intent intent, IntentEnd why) { _goals[static_cast<std::size_t>(intent)].end = why; }
+
+    // The running goal of a kind, nullptr when it has none
+    Goal const* IntentOf(Intent intent, std::uint32_t nowMs) const
+    {
+        Goal const& goal = _goals[static_cast<std::size_t>(intent)];
+        return goal.set && goal.end == IntentEnd::None && Live(goal.endMs, nowMs) ? &goal : nullptr;
+    }
+
 private:
     std::array<Claim, SLOTS> _slots{};
+    std::array<Goal, static_cast<std::size_t>(Intent::Count)> _goals{};
 };
 
 // Whether a reader misses another's claim: the skill layer's notice miss chance (the claim's kind is its category),
@@ -162,6 +223,16 @@ inline bool Misses(std::uint64_t reader, Key const& key, std::uint32_t missPerce
     if (exempt || key.kind == Kind::Taunt || !missPercent)
         return false;
     return SplitMix64((reader << 32) ^ KeyHash(key) ^ MISS_SALT) % 100 < missPercent;
+}
+
+// The same draw for a mate's goal: once per reader, mate and goal, whatever its upkeep
+inline bool MissesGoal(std::uint64_t reader, std::uint64_t mate, Intent intent, Goal const& goal,
+                       std::uint32_t missPercent, bool exempt)
+{
+    if (exempt || !missPercent)
+        return false;
+    std::uint64_t const about = SplitMix64(goal.unit ^ (static_cast<std::uint64_t>(intent) << 56)) ^ goal.sinceMs;
+    return SplitMix64((reader << 32) ^ mate ^ SplitMix64(about) ^ MISS_SALT) % 100 < missPercent;
 }
 
 // Whether the reader sees a live claim on the key among the stores of the other bots of its group on its map

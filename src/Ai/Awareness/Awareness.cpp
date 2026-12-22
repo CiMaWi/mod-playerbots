@@ -25,6 +25,7 @@
 #include "CellImpl.h"
 #include "Chat.h"
 #include "ChatHelper.h"
+#include "CombatManager.h"
 #include "CombatRecord.h"
 #include "CombatTally.h"
 #include "Corpse.h"
@@ -1439,6 +1440,11 @@ std::uint64_t FightsWhom(Player* bot, Unit* unit) { return FightsGuidOf(bot, uni
 
 Picture const* OpenWorldPicture(PlayerbotAI* botAI)
 {
+    Player* const fighter = botAI->GetBot();
+    if (fighter && fighter->IsInWorld() && !fighter->GetMap()->Instanceable() &&
+        fighter->GetCombatManager().HasPvPCombat())
+        return &Read(botAI, false);
+
     Store const* const store = botAI->awareness.get();
     Player const* const bot = botAI->GetBot();
     if (!store || !store->built || !bot || !bot->IsInWorld() || bot->GetMap()->Instanceable() ||
