@@ -206,7 +206,7 @@ struct Unit
     bool moving = false;
     float moveAngle = 0.0f;     // the direction of the server's current move (a player's: keys and facing)
     float allowedSpeed = 0.0f;  // the speed it moves with now, its effects counted (AllowedSpeed); 0 if it cannot move
-    bool targetsBot = false;    // fill for enemies only: a unit that targets the bot is predicted as chasing
+    bool targetsBot = false;    // fill for enemies only: it may be chasing the bot (AnchorChases)
     UnitState state = UnitState::Free;
     float aggroReach = 0.0f;  // against this bot's level; 0 if it would not attack on sight
     float closesTo = 0.0f;    // how near its chase comes to the bot: the engine's melee chase ends at both hitboxes
@@ -730,8 +730,9 @@ inline bool Chases(Unit const& unit)
 
 constexpr float CLOSING_COS = 0.5f;  // a move within 60 degrees of the way to the bot closes on it
 
-// Whether an entry's track lets its unit close on the bot. Where the bot wants to be near the unit only one that comes
-// now does: an enemy that targets the bot may stand and cast, run from it, or wait for it as it waits for the enemy
+// Whether an entry's track lets its unit close on the bot. Where the bot wants to be near the unit, or near a place
+// that moves with it, only one that comes now does: an enemy that targets the bot may stand and cast, run from it, or
+// wait for it as it waits for the enemy
 inline bool AnchorChases(Entry const& entry, Unit const& unit, Point bot)
 {
     if (!Chases(unit))
@@ -740,7 +741,7 @@ inline bool AnchorChases(Entry const& entry, Unit const& unit, Point bot)
     if (mutant == Mutant::WaitsForAnyChaser)
         return true;
 #endif
-    if (entry.kind != Kind::Within || entry.anchor != Anchor::Unit)
+    if (entry.kind != Kind::Within)
         return true;
     Point const way = Sub(bot, Point{unit.x, unit.y});
     Point const velocity = Velocity(unit);
