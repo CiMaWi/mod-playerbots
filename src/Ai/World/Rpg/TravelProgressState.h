@@ -34,7 +34,7 @@ enum class Owner : std::uint8_t
     Combat,
     Control,
     Steer,  // AS18b: the steering layer goes round a creature for the walk (Steering::Walks)
-    Rest,   // AU26: a recovery or a rest to full (OwnerFacts::rests)
+    Rest,   // AU.26: a recovery or a rest to full (OwnerFacts::rests)
     Exempt
 };
 
@@ -104,7 +104,7 @@ struct OwnerFacts
     bool hasLeg{false};
     bool walks{false};    // the leg is a walk, or a transport leg's approach
     bool steered{false};  // the steering layer goes round a creature for the walk (AS18b, Steering::Walks)
-    bool rests{false};    // AU26: the bot's recovery or its rest to full runs (RestClock::Pauses)
+    bool rests{false};    // AU.26: the bot's recovery or its rest to full runs (RestClock::Pauses)
 };
 
 constexpr Owner OwnerOf(OwnerFacts const& facts)

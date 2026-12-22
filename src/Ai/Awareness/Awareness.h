@@ -213,6 +213,8 @@ struct Store
     float fightPetShare = 0.0f;
     float fightOwnStartPct = 100.0f;
     float fightOwnLowestPct = 100.0f;
+    // AU23b: the gear's factor at the open; the durability a death takes must not reach the fight's lesson
+    double fightGear = 1.0;
     // AW57 (§3.10 part 1): the fight judgement's last answer (stay at the open, before the first), the bot's health it
     // was judged at, and the combat references counted at the last tick (a join past the kept enemies raises it)
     AwarenessRules::FightAnswer fightAnswer;
@@ -286,7 +288,7 @@ struct Store
     // AS15 (AS.30, AS.58): the one recovery after a survived flight end or a rise (begun, or due at the combat flag's
     // fall), stepped at the bot's update (OnFlightTick)
     AwarenessRules::Recovery recovery;
-    // AU26: the walk clocks' and the quest order's one fact, a recovery or a rest to full (NoteRest)
+    // AU.26: the walk clocks' and the quest order's one fact, a recovery or a rest to full (NoteRest)
     TravelProgress::RestClock rest;
     bool restingToFull = false;
     bool recoverArm = false;  // a rise's recovery: the layer's watch arms at the next update (RecoveryTick)
@@ -433,7 +435,8 @@ bool WaitPoint(PlayerbotAI* botAI, Position& point);
 AwarenessRules::HoldAct HoldOff(PlayerbotAI* botAI, bool left, std::uint32_t look, std::uint32_t order,
                                 Position& point);
 
-// The bot's learned worth in hundredths (the `target` rows' ref); its start before the store exists
+// The worth the bot fights with in hundredths (the `target` rows' ref): learned (its start before the store exists),
+// times its gear's factor (AU23b). The map thread of the bot
 std::uint32_t WorthHundredths(PlayerbotAI* botAI);
 
 // AT61 (§3.13 rule 2): the bot's own seconds for a fight against one creature (AwarenessRules::FightSecondsOf); their
@@ -593,7 +596,7 @@ void OnFightOpen(PlayerbotAI* botAI);
 // AU3d (AU.12): how much of the span from `since` to `now` (the executor's last tick, 0 = none) the bot was in a fight,
 // as the fight tally opened and closed it; 0 without a tally (the bot's own combat flag then). O(1)
 std::uint32_t FightedMs(PlayerbotAI* botAI, std::uint32_t since, std::uint32_t now);
-// AU26: a recovery and a rest to full are not walking time. The rest to full tells its state at each evaluation
+// AU.26: a recovery and a rest to full are not walking time. The rest to full tells its state at each evaluation
 // (NoteRestToFull); NoteRest reads it with the recovery into the bot's rest clock. O(1)
 void NoteRestToFull(PlayerbotAI* botAI, bool resting);
 void NoteRest(PlayerbotAI* botAI);

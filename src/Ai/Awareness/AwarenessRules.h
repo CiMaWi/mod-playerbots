@@ -375,7 +375,7 @@ struct Self
     float speed = 0.0f;         // AT1a: the speed it approaches a target at, yd/s; 0 when unknown
     std::uint64_t fightsGuid = 0;
     std::int16_t fightsIndex = NOT_IN_PICTURE;
-    double worth = WORTH_START;  // AW53: its strength at full health, learned from its own fights (WorthOf)
+    double worth = WORTH_START;  // AW53: its strength at full health, learned from its own fights, by its gear (AU23b)
     // AS.59: its side's pet (Awareness's SidePet; the open fight's pet while a fight is open): the pet's maximum health
     // over the side's, 0 with no pet, and the pet's health in percent, 0 when it died or went
     float petShare = 0.0f;
@@ -1172,6 +1172,7 @@ struct FightLesson
     // counts those that fought)
     std::array<FightMember, FIGHT_MEMBERS_MAX> members{};
     std::uint8_t memberCount = 0;
+    double gear = 1.0;  // AU23b: GearLevelRules::GearFactor as the fight began
 };
 
 // What the worth learns from (§3.9 part 1, AU.8): a fight closed alive or died, with no ally of unknown strength
@@ -1206,10 +1207,11 @@ constexpr bool LearnsFrom(FightLesson const& fight)
 }
 
 // AU51a (§3.9): the bot's share of a fight's credit, sigma = e_bot / the sum of e over the bot and the units that
-// fought beside it (MemberTerm): the bot at its learned worth and the side's start, each unit at its worth and health
-// as it entered. A won fight spent as the side's strength predicts costs unit j h_j F^2 / A, so a credit of F^2 sigma
-// leaves each member's worth where it was (AU3c's I2, per member). A unit that only stood by takes no share; another
-// player's goes to nobody: no credit is created. 1 with nobody, by branch: the lone lesson is as before
+// fought beside it (MemberTerm): the bot at the worth it fought with (AU23b: its gear's factor in) and the side's
+// start, each unit at its worth and health as it entered. A won fight spent as the side's strength predicts costs unit
+// j h_j F^2 / A, so a credit of F^2 sigma leaves each member's worth where it was (AU3c's I2, per member). A unit that
+// only stood by takes no share; another player's goes to nobody: no credit is created. 1 with nobody, by branch: the
+// lone lesson is as before
 inline double LessonShare(Worth const& worth, FightLesson const& fight)
 {
     double others = 0.0;
@@ -1219,7 +1221,7 @@ inline double LessonShare(Worth const& worth, FightLesson const& fight)
             others += MemberTerm(fight.members[i]);
     if (others <= 0.0)
         return 1.0;
-    double const w = WorthOf(worth);
+    double const w = WorthOf(worth) * fight.gear;
     double const own = w * w * (std::clamp(static_cast<double>(fight.startPct), 0.0, 100.0) / 100.0);
     return own / (own + others);
 }
@@ -1258,19 +1260,20 @@ inline float FightSecondsOf(FightTime const& time)
 // The sums after a fight: unchanged for a fight it does not learn from; else both decay and the health it cost is
 // added. A won fight adds F^2 sigma to the strength beaten (sigma the bot's share, LessonShare: 1 alone). A lost one
 // (PLAN §3.3) adds min((F^2 - T^2) sigma, W^2 cost) with W as it stood, T what still stood at the take (0 at a death):
-// an upper bound on the worth, so a loss never raises it and one that went exactly as W predicted leaves it unchanged
+// an upper bound on the worth, so a loss never raises it and one that went exactly as W predicted leaves it unchanged.
+// AU23b (AU.25): F and T are divided by the gear's factor, so a fight in broken gear teaches the whole-geared worth
 inline Worth Learned(Worth const& worth, FightLesson const& fight)
 {
     if (!LearnsFrom(fight))
         return worth;
     double const w = WorthOf(worth);
-    double const f = static_cast<double>(fight.strength) / 1000.0;
+    double const f = static_cast<double>(fight.strength) / 1000.0 / fight.gear;
     double const share = LessonShare(worth, fight);
     double cost = 0.0;
     double beaten = f * f * share;
     if (Lost(fight))
     {
-        double const t = fight.fled ? static_cast<double>(fight.still) / 1000.0 : 0.0;
+        double const t = fight.fled ? static_cast<double>(fight.still) / 1000.0 / fight.gear : 0.0;
         cost = LossCost(fight);
         beaten = std::min(std::max(0.0, (f * f - t * t) * share), w * w * cost);
     }
@@ -2521,6 +2524,7 @@ struct FightInput
     FightWhy why = FightWhy::Open;
     float healthPct = 100.0f;    // the bot's
     double worth = WORTH_START;  // W, the store's (WorthOf)
+    double gear = 1.0;           // AU23b: GearLevelRules::GearFactor now
     // AS.59: the side's pet as in Self (the open fight's pet): its share of the side's maximum health and its health
     float petShare = 0.0f;
     float petPct = 0.0f;
@@ -3364,7 +3368,8 @@ inline std::uint8_t CountedCooldowns(FightInput const& fight)
 }
 
 // AU22a: the worth the fight is fought with: the learned worth held, times (1 + g) per counted cooldown (their damage
-// multiplies, so do their gains), held at WORTH_TOP. With none counted it is the learned worth held, as before
+// multiplies, so do their gains), held at WORTH_TOP. With none counted it is the learned worth held, as before. AU23b:
+// then times the gear's factor, after the holds, which would undo it
 inline double FoughtWorth(FightInput const& fight)
 {
     double worth = std::clamp(fight.worth, WORTH_FLOOR, WORTH_TOP);
@@ -3372,7 +3377,7 @@ inline double FoughtWorth(FightInput const& fight)
     for (std::size_t i = 0; i < count; ++i)
         if (CooldownCounts(fight.cooldowns[i]))
             worth *= 1.0 + CooldownGain(fight.cooldowns[i].use);
-    return std::min(worth, WORTH_TOP);
+    return std::min(worth, WORTH_TOP) * fight.gear;
 }
 
 // AU51a: who the leave counts beside the bot: a unit that fights and a group member that stands by
@@ -3865,7 +3870,7 @@ struct DeadFacts
     // facts describe for the bot as that revive leaves it (sick, or at half health where the resurrection is granted)
     Ground corpseGround = Ground::Quiet;
     Ground graveGround = Ground::Quiet;
-    double worth = WORTH_START;  // AW55: the bot's own worth (Self::worth), the rise's line (RiseLine)
+    double worth = WORTH_START;  // AW55: the worth it fights with (Self::worth), the rise's line (RiseLine)
 };
 
 // The steps: none; the corpse's way; the healer's way; the bound's

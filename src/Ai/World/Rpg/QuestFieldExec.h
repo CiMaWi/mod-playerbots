@@ -130,8 +130,8 @@ inline void NoteCounted(QuestOrderRun& run, std::uint32_t now)
 
 // The walk's acting clock, each executor tick before the arrival: the span since the last tick is not walking time as
 // far as a fight (`fightedMs` of it, as the glue reads the fight's open and close) or a recovery or a rest to full
-// (AU26: `restedMs` is the bot's rest clock now, RestClock::PausedMs; its advance since the last tick) lay in it. A bot
-// with neither loses nothing: its bound is the wall clock's. After the arrival nothing counts
+// (AU.26: `restedMs` is the bot's rest clock now, RestClock::PausedMs; its advance since the last tick) lay in it. A
+// bot with neither loses nothing: its bound is the wall clock's. After the arrival nothing counts
 inline void NoteActing(QuestOrderRun& run, std::uint32_t now, std::uint32_t fightedMs, std::uint32_t restedMs)
 {
     if (run.arrivedAt)
@@ -920,7 +920,7 @@ inline std::optional<QuestOrderEnd> End(QuestOrderRun const& run, std::uint32_t 
             return std::nullopt;
         float const bound = std::min(WALK_SLACK * order.walkMinutes + order.minutes, MAX_MINUTES);
         // the start counts the log, so its count is the start's stamp until a credit comes
-        // AU3d, AU26: the time the bot could not walk (a fight, a recovery or rest) since the stamp is not counted
+        // AU3d, AU.26: the time the bot could not walk (a fight, a recovery or rest) since the stamp is not counted
         auto const since = [&run, now](std::uint32_t stamp, std::uint32_t pausedAt)
         {
             std::uint32_t const wall = now - stamp;

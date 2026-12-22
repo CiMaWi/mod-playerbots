@@ -20,8 +20,12 @@ namespace GearLevelRules
 constexpr uint8_t SLOT_BODY = 3;
 constexpr uint8_t SLOT_MAINHAND = 15;
 constexpr uint8_t SLOT_OFFHAND = 16;
+constexpr uint8_t SLOT_RANGED = 17;
 constexpr uint8_t SLOT_TABARD = 18;
 constexpr uint8_t SLOT_END = 19;
+// Two of the engine's class ids (Classes)
+constexpr uint8_t HUNTER = 3;
+constexpr uint8_t DRUID = 11;
 
 struct Slot
 {
@@ -56,6 +60,52 @@ inline uint32_t AverageItemLevel(Worn const& worn)
             sum += slot.itemLevel;
     }
     return sum / (ignoreOffhand ? 16u : 17u);
+}
+
+// AU23b (AU.25): what broken gear takes from the learned worth. Tuning values, from a measurement over the worn items
+// of 1,051 bots at levels 18-22 and 58-62 (worth squared is damage times health): with every durable item broken a role
+// that fights with its weapon keeps 0.38-0.60 of its worth, a caster 0.87-0.93 before its lost mana
+constexpr double GEAR_SHARE_LOSS = 0.2;      // lost with the whole item level broken
+constexpr double BROKEN_WEAPON_KEEPS = 0.6;  // kept besides, with the weapon the role fights with broken
+constexpr double GEAR_FACTOR_FLOOR = (1.0 - GEAR_SHARE_LOSS) * BROKEN_WEAPON_KEEPS;  // everything broken
+
+// The slot of the weapon the bot's damage comes from, SLOT_END for none. `close`: a tank's or melee role. A druid's
+// forms ignore the weapon's damage
+constexpr uint8_t WeaponSlotOf(bool close, uint8_t playerClass)
+{
+    if (playerClass == HUNTER)
+        return SLOT_RANGED;
+    return close && playerClass != DRUID ? SLOT_MAINHAND : SLOT_END;
+}
+
+inline bool AnyBroken(Worn const& worn)
+{
+    for (Slot const& slot : worn.slots)
+        if (slot.present && slot.broken)
+            return true;
+    return false;
+}
+
+// The share of its learned worth the bot fights with: exactly 1 with nothing broken, never below GEAR_FACTOR_FLOOR
+inline double GearFactor(Worn const& worn, uint8_t weaponSlot)
+{
+    uint32_t total = 0;
+    uint32_t broken = 0;
+    for (uint8_t i = 0; i < SLOT_END; ++i)
+    {
+        Slot const& slot = worn.slots[i];
+        if (i == SLOT_BODY || i == SLOT_TABARD || !slot.present)
+            continue;
+        total += slot.itemLevel;
+        if (slot.broken)
+            broken += slot.itemLevel;
+    }
+    double factor = 1.0;
+    if (broken)
+        factor -= GEAR_SHARE_LOSS * broken / total;
+    if (weaponSlot < SLOT_END && worn.slots[weaponSlot].present && worn.slots[weaponSlot].broken)
+        factor *= BROKEN_WEAPON_KEEPS;
+    return factor;
 }
 }  // namespace GearLevelRules
 

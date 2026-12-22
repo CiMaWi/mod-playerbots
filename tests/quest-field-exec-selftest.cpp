@@ -3446,8 +3446,8 @@ void WalkWhileClosing(std::uint32_t seed)
           "L4: no generated walk ends time within a bound of its last new best (" + std::to_string(closing) + ")");
 }
 
-// AU3d, AU26: the order's walk bound counts only the time the bot could walk: the span of a fight, of a recovery and of
-// a rest to full is not counted (the bot's one rest clock, noted each second while the executor may be held); a bot
+// AU3d, AU.26: the order's walk bound counts only the time the bot could walk: the span of a fight, of a recovery and
+// of a rest to full is not counted (the bot's one rest clock, noted each second while the executor may be held); a bot
 // with neither ends at the bound it always had; a restart (NoteCloser, a count) restarts the acting count
 void ActingWalk()
 {
@@ -3510,14 +3510,14 @@ void ActingWalk()
         walk.Walks(27);
         Check(!walk.early && walk.now - start > 200000 && walk.run.pausedMs >= 178000 &&
                   X::End(twin, walk.now, false) == QuestOrderEnd::Time,
-              std::string("AU26: a recovery of 180 s ") + (fought ? "after a fight" : "after a rise") +
+              std::string("AU.26: a recovery of 180 s ") + (fought ? "after a fight" : "after a rise") +
                   " does not end the order time (wall clock would)");
         std::uint32_t const paused = walk.run.pausedMs;
         while (!X::End(walk.run, walk.now, false).has_value() && walk.now - start < 10 * boundMs)
             walk.Walks(1);
         std::uint32_t const acted = walk.now - start - walk.run.pausedMs;
         Check(walk.run.pausedMs == paused && acted >= boundMs && acted < boundMs + 2000,
-              "AU26: then the order ends time once the acting walk reaches the bound");
+              "AU.26: then the order ends time once the acting walk reaches the bound");
     }
     // a bot with no fight and no rest, however it stands: today's bound, to the millisecond
     QuestOrderRun idle = fresh(start);
@@ -3532,7 +3532,7 @@ void ActingWalk()
     }
     Check(same && idle.pausedMs == 0 && X::End(idle, start + boundMs, false) == QuestOrderEnd::Time &&
               !X::End(idle, start + boundMs - 1, false).has_value(),
-          "AU26: a bot that stalls with no rest ends at today's bound");
+          "AU.26: a bot that stalls with no rest ends at today's bound");
     // one continuous rest pauses the bound REST_PAUSE_MAX_MS at most: every order ends
     Walk sitter{fresh(start), {}, start};
     sitter.Walks(1);
@@ -3541,7 +3541,7 @@ void ActingWalk()
     X::NoteActing(sitter.run, sitter.now, 0, sitter.clock.PausedMs(sitter.now));
     Check(sitter.run.pausedMs == TravelProgress::REST_PAUSE_MAX_MS &&
               X::End(sitter.run, sitter.now, false) == QuestOrderEnd::Time,
-          "AU26: a rest that never ends pauses the bound REST_PAUSE_MAX_MS at most");
+          "AU.26: a rest that never ends pauses the bound REST_PAUSE_MAX_MS at most");
     // a restart restarts the acting count: the closer's pause stamp is the pause so far, a later fight extends it
     QuestOrderRun closer = fresh(start);
     at = start + 20000;
@@ -3557,13 +3557,13 @@ void ActingWalk()
     X::NoteActing(closer, at, 0, 30000);  // a rest of 30 s after the restart
     Check(!X::End(closer, at + boundMs - 30000, false).has_value() &&
               X::End(closer, at + boundMs, false) == QuestOrderEnd::Time,
-          "AU26: a rest after the restart extends it by its span");
+          "AU.26: a rest after the restart extends it by its span");
     // after the arrival the stay stays on the wall clock
     QuestOrderRun there = fresh(start);
     X::NoteActing(there, start + 1000, 0, 0);
     there.arrivedAt = start + 2000;
     X::NoteActing(there, start + 1000 + 50000, 50000, 50000);
-    Check(there.pausedMs == 0, "AU26: no pause is counted after the arrival (the stay is on the wall clock)");
+    Check(there.pausedMs == 0, "AU.26: no pause is counted after the arrival (the stay is on the wall clock)");
     // generated: the pause never exceeds the wall span, the end is never earlier than the wall clock's, every order
     // ends
     Gen gen{std::mt19937(0xA2600002u)};
@@ -3587,7 +3587,7 @@ void ActingWalk()
         bad += walk.early ? 0 : 1;
     }
     Check(bad == 0,
-          "AU26: generated walks: the pause stays within the wall span, no end before the wall clock's, "
+          "AU.26: generated walks: the pause stays within the wall span, no end before the wall clock's, "
           "every order ends");
 }
 

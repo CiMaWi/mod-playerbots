@@ -1949,7 +1949,7 @@ namespace Rests
 {
 using namespace TravelProgress;
 
-// AU26: a recovery and a rest to full are not walking time. A held trip sampled each second (the walk budget), the
+// AU.26: a recovery and a rest to full are not walking time. A held trip sampled each second (the walk budget), the
 // bot's one rest clock noted with it
 struct RestingTrip
 {
@@ -1999,19 +1999,19 @@ void RestsAreNoWalk()
         facts.steered = kind.steered;
         trip.Run(180, false, true, facts);
         Check(!trip.GivenUp() && trip.state.WalkMs() == before,
-              std::string("AU26: a recovery of 180 s ") + kind.name + " leaves the walk's budget untouched");
+              std::string("AU.26: a recovery of 180 s ") + kind.name + " leaves the walk's budget untouched");
         trip.Run(5, false, false);
         Check(!trip.GivenUp() && trip.state.WalkMs() >= before + 3000 && trip.state.WalkMs() <= before + 5000,
-              std::string("AU26: the walk that resumes ") + kind.name + " is not given up");
+              std::string("AU.26: the walk that resumes ") + kind.name + " is not given up");
     }
     RestingTrip stalled;
     stalled.Run(200, false, false);
     Check(stalled.GivenUp() && stalled.state.WalkMs() == WALK_BUDGET_MS,
-          "AU26: a walk that stalls with no recovery is given up at 90 s as today");
+          "AU.26: a walk that stalls with no recovery is given up at 90 s as today");
     RestingTrip forever;
     forever.Run(1000, false, true);
     Check(forever.GivenUp() && forever.seconds <= (REST_PAUSE_MAX_MS + WALK_BUDGET_MS) / 1000 + 3,
-          "AU26: a rest that never ends pauses the walk REST_PAUSE_MAX_MS at most");
+          "AU.26: a rest that never ends pauses the walk REST_PAUSE_MAX_MS at most");
     std::uint32_t random = 0xA2600001u;
     auto const next = [&random] { return random = random * 1664525u + 1013904223u; };
     int bad = 0;
@@ -2036,7 +2036,7 @@ void RestsAreNoWalk()
         }
         bad += !trip.GivenUp() || walking != WALK_BUDGET_MS ? 1 : 0;
     }
-    Check(bad == 0, "AU26: over random walking, fights and rests every trip ends, and no rest within the cap counts");
+    Check(bad == 0, "AU.26: over random walking, fights and rests every trip ends, and no rest within the cap counts");
 }
 }  // namespace Rests
 
@@ -2082,7 +2082,7 @@ void CheckOwner()
     rest.loot = false;
     rest.rests = true;
     Check(OwnerOf(rest) == Owner::Rest && std::string_view(ResumeWord(Owner::Rest)) == "rest",
-          "a recovery or a rest to full owns the walk and pauses its clocks (AU26)");
+          "a recovery or a rest to full owns the walk and pauses its clocks (AU.26)");
     rest.combat = true;
     Check(OwnerOf(rest) == Owner::Combat, "a fight comes before its rest");
     Rests::RestsAreNoWalk();

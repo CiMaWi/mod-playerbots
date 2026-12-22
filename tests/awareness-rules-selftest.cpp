@@ -42,6 +42,7 @@
 #include "DeathEdgeRules.h"
 #include "DeathRowRules.h"
 #include "FlightGateRules.h"
+#include "GearLevelRules.h"
 #include "RouteRules.h"
 #include "SpecTable.h"
 #include "UpkeepRules.h"
@@ -12325,12 +12326,27 @@ struct Au22aTwin
 };
 Au22aTwin au22aTwin;
 
+// AU23b: the factor of a set with nothing broken, drawn from `seed`
+double WholeGear(std::uint32_t seed)
+{
+    Generator generator;
+    generator.state = seed * 2654435761u | 1u;
+    GearLevelRules::Worn worn;
+    for (GearLevelRules::Slot& slot : worn.slots)
+        slot = {generator.Next() % 5 != 0, generator.Next() % 280, false, false};
+    return GearLevelRules::GearFactor(
+        worn, GearLevelRules::WeaponSlotOf(generator.Next() % 2 == 0, static_cast<std::uint8_t>(seed % 12)));
+}
+
 FightAnswer JudgeTwinned(FightInput const& fight)
 {
     FightAnswer const answer = JudgeFight(fight);
     ++au22aTwin.judged;
     std::uint32_t const seed = static_cast<std::uint32_t>(au22aTwin.judged);
-    au22aTwin.differ += !(answer == JudgeFightToday(fight)) || !(answer == JudgeFight(WithHeld(fight, seed))) ||
+    FightInput whole = fight;
+    whole.gear = WholeGear(seed);
+    au22aTwin.differ += !(answer == JudgeFightToday(fight)) || !(answer == JudgeFight(whole)) ||
+                        !(answer == JudgeFight(WithHeld(fight, seed))) ||
                         !(answer == JudgeFight(WithIdle(fight, seed)));
     return answer;
 }
@@ -13157,8 +13173,8 @@ void TestAu51aReplay(char const* file, char const* fledFile)
             }
             for (bool const sceneOnly : {true, false})
             {
-                FightLesson const lesson = ReplayLesson(row, sceneOnly);
-                ++lessons;
+                FightLesson lesson = ReplayLesson(row, sceneOnly);
+                lesson.gear = WholeGear(static_cast<std::uint32_t>(++lessons));
                 differ += !SameWorth(Learned(now, lesson), Au51aLearnedToday(now, lesson));
             }
             FightLesson const lesson = ReplayLesson(row, true);
@@ -13201,6 +13217,117 @@ void TestAu51aReplay(char const* file, char const* fledFile)
         "scene, %d would leave now (helped: none did), %d judge a higher stay end, %d lessons learn now\n",
         lessons, differ, grouped, leaveNow, raised, learnNow);
     Check(lessons > 0 && differ == 0, "au51a replay: with nobody beside the recorded lessons learn exactly as before");
+}
+
+// AU23b (AU.25): the gear's factor on the worth the bot fights with, and its square out of the lesson. The recorded
+// fights carry it too: JudgeTwinned and TestAu51aReplay judge and teach each with a whole set's factor
+template <typename LearnFn>
+int Au23bPredictedBreaks(LearnFn learn, std::uint32_t seed)
+{
+    Generator generator;
+    generator.state = seed;
+    int bad = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        // A state held at an end is drawn again: its sums are not W's
+        Worth state = RandomState(generator);
+        while (std::fabs(std::sqrt(state.beaten / state.spent) - WorthOf(state)) > 1e-9)
+            state = RandomState(generator);
+        double const w = WorthOf(state);
+        double const gear = generator.Range(static_cast<float>(GearLevelRules::GEAR_FACTOR_FLOOR), 0.99f);
+        // Priced so that the fight costs 6 to 90 % at the worth fought with; every other one beside a member
+        double const cost = generator.Range(0.06f, 0.9f);
+        FightLesson fight = Lesson(0, 100.0f, static_cast<float>(100.0 * (1.0 - cost)));
+        if (i % 2)
+            fight = WithMember(fight, FightMember{RandomHundredths(generator), 100.0f, true, true, false});
+        double side = w * gear * w * gear;
+        for (std::uint8_t k = 0; k < fight.memberCount; ++k)
+            side += MemberTerm(fight.members[k]);
+        fight.strength = static_cast<std::uint32_t>(std::lround(1000.0 * std::sqrt(cost * side)));
+        fight.gear = gear;
+        FightLesson fled = fight;
+        fled.fled = true;
+        fled.takePct = fight.lowestPct;
+        // The strength is whole thousandths, so the worth may move by that rounding
+        double const slack = 2.0 * w / fight.strength;
+        bad +=
+            std::fabs(WorthOf(learn(state, fight)) - w) > slack || std::fabs(WorthOf(learn(state, fled)) - w) > slack;
+    }
+    return bad;
+}
+
+void ReportAu23b(char const* name, int cases, int counterexamples, std::uint32_t seed)
+{
+    std::printf("au23b invariant %s: %d cases, %d counterexamples (seed %u)\n", name, cases, counterexamples, seed);
+    Check(cases >= INVARIANT_CASES && counterexamples == 0, name);
+}
+
+void TestAu23bGear()
+{
+    constexpr std::uint32_t seed = SEED + 232;
+    Generator generator;
+    generator.state = seed;
+    std::uint64_t guid = 1;
+    int whole = 0;
+    int taught = 0;
+    int raises = 0;
+    int below = 0;
+    int clampedAway = 0;
+    int above = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        std::uint32_t const draw = generator.Next();
+        FightInput fight = RandomFightInput(generator, guid, 1);
+        whole += !(JudgeFightToday(fight) ==
+                   [&]
+                   {
+                       FightInput geared = fight;
+                       geared.gear = WholeGear(draw);
+                       return JudgeFight(geared);
+                   }());
+        std::uint32_t const entries = generator.Next() % (FIGHT_COOLDOWNS_MAX + 1);
+        for (std::uint32_t k = 0; k < entries; ++k)
+            fight = WithCooldown(fight, generator.Next() % 2 ? COUNTED_COOLDOWN : RandomCooldown(generator));
+        for (std::uint32_t k = generator.Next() % 3; k > 0; --k)
+            fight = WithMember(fight, RandomMember(generator));
+        fight.gear = WholeGear(draw);
+        whole += FoughtWorth(fight) != Au22aWorth(fight);
+
+        Worth const state = RandomState(generator);
+        FightLesson lesson = generator.Next() % 2 ? RandomLesson(generator) : RandomLoss(generator);
+        lesson.gear = WholeGear(draw);
+        taught += !SameWorth(Learned(state, lesson), Au51aLearnedToday(state, lesson));
+
+        FightInput higher = fight;
+        FightInput lower = fight;
+        higher.gear = generator.Range(static_cast<float>(GearLevelRules::GEAR_FACTOR_FLOOR), 1.0f);
+        lower.gear =
+            generator.Range(static_cast<float>(GearLevelRules::GEAR_FACTOR_FLOOR), static_cast<float>(higher.gear));
+        FightAnswer const high = JudgeFight(higher);
+        FightAnswer const low = JudgeFight(lower);
+        raises += low.stayEnd > high.stayEnd + 1e-12 || low.ours > high.ours;
+        below += std::fabs(FoughtWorth(lower) - Au22aWorth(lower) * lower.gear) > 1e-12;
+        clampedAway += FoughtWorth(lower) < WORTH_FLOOR;
+        lesson.gear = lower.gear;
+        above += Lost(lesson) && WorthOf(Learned(state, lesson)) > WorthOf(state) + 1e-12;
+    }
+    ReportAu23b("whole gear: every judgement and the worth fought with equal the rule before", INVARIANT_CASES, whole,
+                seed);
+    ReportAu23b("whole gear: every lesson equals the rule before", INVARIANT_CASES, taught, seed);
+    ReportAu23b("a lower factor never raises the stay end or `ours`", INVARIANT_CASES, raises, seed);
+    ReportAu23b("the factor applies after the worth's holds", INVARIANT_CASES, below, seed);
+    Check(clampedAway > 0, "au23b: the draws reach worths below the learned worth's floor");
+    ReportAu23b("a fight lost in broken gear never raises the learned worth", INVARIANT_CASES, above, seed);
+    ReportAu23b("a fight in broken gear that went as predicted leaves the learned worth", INVARIANT_CASES,
+                Au23bPredictedBreaks(Learned, seed + 1), seed + 1);
+    int const caught = Au23bPredictedBreaks(
+        [](Worth const& worth, FightLesson fight)
+        {
+            fight.gear = 1.0;
+            return Learned(worth, fight);
+        },
+        seed + 1);
+    Check(caught > 0, "au23b mutant: a lesson that ignores the gear is caught");
 }
 
 // The judgement with the price before AT4a, each unit's strength summed whatever its state, and otherwise as
@@ -17404,6 +17531,7 @@ int main(int argc, char** argv)
     ReportAu22aTwin(au22aFights, au22aMulti);
     TestAu51aSide();
     TestAu51aReplay(fixture.c_str(), fledFixture.c_str());
+    TestAu23bGear();
     TestAt6aNamed();
     TestAt6aGenerated();
     TestAt6bGenerated();

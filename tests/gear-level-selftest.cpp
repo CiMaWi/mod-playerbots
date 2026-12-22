@@ -12,10 +12,17 @@
 //   4. a classic two-hander ignores the off-hand slot (divisor 16), a broken two-hander too; Titan's Grip does not;
 //   5. a broken off-hand under a one-hand main keeps divisor 17;
 //   6. monotone: breaking an item never raises the value.
+// AU23b (AU.25), the factor on the learned worth (GearFactor), over 10,000 random sets and every weapon slot:
+//   7. exactly 1 with nothing broken; never above 1;
+//   8. one more broken item never raises it;
+//   9. never below GEAR_FACTOR_FLOOR, which everything broken reaches in a role with a weapon;
+//  10. the broken weapon costs a role that fights with it more than any other item of its item level or less (a ring);
+//      in a role that does not, it counts as any item of its item level.
 // Build (Git Bash, module root):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/Awareness tests/gear-level-selftest.cpp
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -142,6 +149,80 @@ void Divisor()
     Check(AverageItemLevel(m) == sumO / 17, "1H main broken, off-hand worn: divisor 17");
 }
 
+uint32_t Next()
+{
+    static uint32_t state = 20261222u;
+    state ^= state << 13;
+    state ^= state >> 17;
+    state ^= state << 5;
+    return state;
+}
+
+Worn RandomWorn(bool whole)
+{
+    Worn w;
+    for (Slot& slot : w.slots)
+    {
+        slot.present = Next() % 5 != 0;
+        slot.itemLevel = Next() % 20 ? 1 + Next() % 280 : 0;
+        slot.broken = !whole && Next() % 3 == 0;
+    }
+    return w;
+}
+
+void Factor()
+{
+    constexpr int CASES = 10000;
+    constexpr double EPS = 1e-12;
+    int whole = 0;
+    int rises = 0;
+    int outside = 0;
+    int weapon = 0;
+    int others = 0;
+    for (int i = 0; i < CASES; ++i)
+        for (uint8_t weaponSlot : {SLOT_MAINHAND, SLOT_RANGED, SLOT_END})
+        {
+            whole += GearFactor(RandomWorn(true), weaponSlot) != 1.0;
+            Worn w = RandomWorn(false);
+            double const before = GearFactor(w, weaponSlot);
+            outside += before > 1.0 || before < GEAR_FACTOR_FLOOR - EPS;
+            w.slots[Next() % SLOT_END].broken = true;
+            rises += GearFactor(w, weaponSlot) > before;
+
+            Worn ring = RandomWorn(true);
+            uint8_t const at = weaponSlot == SLOT_END ? SLOT_MAINHAND : weaponSlot;
+            constexpr uint8_t SLOT_FINGER = 10;
+            ring.slots[at] = {true, 100, false, false};
+            ring.slots[SLOT_FINGER] = {true, weaponSlot == SLOT_END ? 100 : 100 + Next() % 180, false, false};
+            Worn blade = ring;
+            blade.slots[at].broken = true;
+            ring.slots[SLOT_FINGER].broken = true;
+            double const withBlade = GearFactor(blade, weaponSlot);
+            double const withRing = GearFactor(ring, weaponSlot);
+            if (weaponSlot == SLOT_END)
+                others += withBlade != withRing;
+            else
+                weapon += withBlade >= withRing;
+        }
+    Check(whole == 0, "factor: exactly 1 with nothing broken");
+    Check(rises == 0, "factor: one more broken item never raises it");
+    Check(outside == 0, "factor: within its floor and 1");
+    Check(weapon == 0, "factor: the broken weapon costs its role more than a ring, a better ring too");
+    Check(others == 0, "factor: a role that does not fight with it loses as for any item");
+
+    Worn all = Full(false);
+    BreakAll(all);
+    Check(std::fabs(GearFactor(all, SLOT_MAINHAND) - GEAR_FACTOR_FLOOR) < EPS, "factor: everything broken, the floor");
+    Check(GearFactor(Worn{}, SLOT_MAINHAND) == 1.0, "factor: nothing worn is nothing broken");
+
+    constexpr uint8_t WARRIOR = 1;
+    constexpr uint8_t MAGE = 8;
+    Check(WeaponSlotOf(true, WARRIOR) == SLOT_MAINHAND && WeaponSlotOf(false, HUNTER) == SLOT_RANGED &&
+              WeaponSlotOf(true, HUNTER) == SLOT_RANGED && WeaponSlotOf(true, DRUID) == SLOT_END &&
+              WeaponSlotOf(false, MAGE) == SLOT_END,
+          "factor: the weapon by role: main hand, a hunter's ranged, none for druids and casters");
+}
+
 void Monotone()
 {
     for (bool twoHand : {false, true})
@@ -168,6 +249,7 @@ int main()
     AllBroken();
     Divisor();
     Monotone();
+    Factor();
     std::printf("gear-level: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

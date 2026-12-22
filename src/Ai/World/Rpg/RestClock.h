@@ -10,7 +10,7 @@
 #include <algorithm>
 #include <cstdint>
 
-// awareness AU26: a recovery and a rest to full are not walking time. The one fact both walk clocks and the quest
+// awareness AU.26: a recovery and a rest to full are not walking time. The one fact both walk clocks and the quest
 // order's bound read: the bot's recovery runs, or its rest to full does. Pure, so the selftests compile it
 namespace TravelProgress
 {

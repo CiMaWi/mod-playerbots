@@ -586,8 +586,7 @@ void FillSide(Player* bot, Store const* store, float& petShare, float& petPct)
     petPct = pet ? pet->GetHealthPct() : 0.0f;
 }
 
-// AU23: the item level of what the bot wears; a broken item counts nothing, as the engine removes its stats
-uint32 WornItemLevel(Player* bot)
+GearLevelRules::Worn WornBy(Player* bot)
 {
     GearLevelRules::Worn worn;
     worn.titanGrip = bot->HasAura(49152);  // SPELL_TITAN_GRIP
@@ -602,7 +601,29 @@ uint32 WornItemLevel(Player* bot)
         out.broken = item->IsBroken();
         out.twoHand = item->GetTemplate()->InventoryType == INVTYPE_2HWEAPON;
     }
-    return GearLevelRules::AverageItemLevel(worn);
+    return worn;
+}
+
+double GearFactorOf(Player* bot, GearLevelRules::Worn const& worn)
+{
+    if (!GearLevelRules::AnyBroken(worn))
+        return 1.0;
+    Role const role = RoleOf(bot);
+    return GearLevelRules::GearFactor(
+        worn, GearLevelRules::WeaponSlotOf(role == Role::Tank || role == Role::Melee, bot->getClass()));
+}
+
+// AU23b (AU.25): the worth the bot fights with (Self::worth): the learned one, its start before the store exists, times
+// its gear's factor
+double GearedWorth(Store const* store, double gear)
+{
+    return (store ? AwarenessRules::WorthOf(store->worth) : AwarenessRules::WORTH_START) * gear;
+}
+
+double WorthNow(PlayerbotAI* botAI)
+{
+    Player* const bot = botAI ? botAI->GetBot() : nullptr;
+    return bot ? GearedWorth(botAI->awareness.get(), GearFactorOf(bot, WornBy(bot))) : AwarenessRules::WORTH_START;
 }
 
 void FillSelf(PlayerbotAI* botAI, Player* bot, AwarenessRules::Self& self)
@@ -617,12 +638,13 @@ void FillSelf(PlayerbotAI* botAI, Player* bot, AwarenessRules::Self& self)
     self.healthPct = bot->GetHealthPct();
     self.powerPct = bot->GetPowerPct(bot->getPowerType());
     // A player (botAI null, the scene's AT3b) keeps the item level and worth defaults
-    self.avgItemLevel = botAI ? static_cast<float>(WornItemLevel(bot)) : 0.0f;
+    GearLevelRules::Worn const worn = botAI ? WornBy(bot) : GearLevelRules::Worn{};
+    self.avgItemLevel = static_cast<float>(GearLevelRules::AverageItemLevel(worn));
     self.speed = bot->GetSpeed(MOVE_RUN);  // AT1b: a bot runs to its target, mounted or not
     Unit* victim = bot->GetVictim();
     self.fightsGuid = victim ? victim->GetGUID().GetRawValue() : 0;
     Store const* const own = botAI ? botAI->awareness.get() : nullptr;
-    self.worth = own ? AwarenessRules::WorthOf(own->worth) : AwarenessRules::WORTH_START;
+    self.worth = GearedWorth(own, GearFactorOf(bot, worn));
     FillSide(bot, own, self.petShare, self.petPct);
 }
 
@@ -1260,12 +1282,6 @@ std::vector<std::string_view> Words(std::string_view text)
         text = space == std::string_view::npos ? std::string_view() : Trimmed(text.substr(space));
     }
     return words;
-}
-
-// The bot's learned worth (Self::worth); its start before the store exists
-double WorthNow(PlayerbotAI* botAI)
-{
-    return botAI && botAI->awareness ? AwarenessRules::WorthOf(botAI->awareness->worth) : AwarenessRules::WORTH_START;
 }
 
 // AW55: `takeable` is the rise's one line at the bot's worth (AwarenessRules::TakeableAtRise)
@@ -2733,6 +2749,7 @@ AwarenessRules::FightInput FightInputOf(Player* bot, Store& store, AwarenessRule
     fight.why = why;
     fight.healthPct = bot->GetHealthPct();
     fight.worth = AwarenessRules::WorthOf(store.worth);
+    fight.gear = GearFactorOf(bot, WornBy(bot));
     FillSide(bot, &store, fight.petShare, fight.petPct);
     fight.playerClass = bot->getClass();
     fight.level = static_cast<std::uint8_t>(bot->GetLevel());
@@ -2876,7 +2893,7 @@ void JudgeOpenFight(Player* bot, Store& store, AwarenessRules::FightWhy why)
     // AT5a: a finishing wait begun or ended writes its row too (stay `finishing`; at the kill leave, or stay dropped)
     bool const changed = answer.verdict != store.fightAnswer.verdict ||
                          answer.finishing != store.fightAnswer.finishing || answer.owed != store.fightAnswer.owed;
-    double const worth = AwarenessRules::WorthOf(store.worth);
+    double const worth = GearedWorth(&store, input.gear);
     // The leave the forecast refused (once, when the state turns true; a refused take already wrote its row)
     if (AwarenessRules::LeaveRefused(answer) && !AwarenessRules::LeaveRefused(store.fightAnswer))
         EventLog::Emit(bot, EventLog::EventType::Retreat, "refused", answer.chaserCount,
@@ -2956,7 +2973,7 @@ void OnFightOpen(PlayerbotAI* botAI)
     store.notedTarget = 0;
     store.fightEnemyCount = 0;
     store.fightStartMs = nowMs;
-    store.rest.Note(nowMs, false);  // AU26: a fight ends the rest; its own time is FightedMs's
+    store.rest.Note(nowMs, false);  // AU.26: a fight ends the rest; its own time is FightedMs's
     // AW54: the fight as the worth reads it, kept whether or not a row is wanted; a fight's open ends the pick's wait
     store.fightOpen = true;
     store.fightCreaturesOnly = true;
@@ -2969,6 +2986,7 @@ void OnFightOpen(PlayerbotAI* botAI)
     store.fightStartPct =
         AwarenessRules::SidePct(store.fightOwnStartPct, store.fightPetShare, pet ? pet->GetHealthPct() : 0.0f);
     store.fightLowestPct = store.fightStartPct;
+    store.fightGear = GearFactorOf(bot, WornBy(bot));
     EndWait(store, bot, AwarenessRules::ClockEvent::FightOpen);
 
     // The units in the fight now, judged against the picture before it (Look rebuilds it below)
@@ -3049,7 +3067,7 @@ std::uint32_t FightedMs(PlayerbotAI* botAI, std::uint32_t since, std::uint32_t n
 }
 
 static_assert(TravelProgress::REST_PAUSE_MAX_MS >= AwarenessRules::RECOVER_NET_SECONDS * 1000,
-              "a whole recovery is not walking time (AU26)");
+              "a whole recovery is not walking time (AU.26)");
 
 void NoteRest(PlayerbotAI* botAI)
 {
@@ -3110,6 +3128,7 @@ void OnFightClose(PlayerbotAI* botAI)
     lesson.instanced = bot->GetMap() && bot->GetMap()->Instanceable();
     lesson.members = store.fightMembers;
     lesson.memberCount = store.fightMemberCount;
+    lesson.gear = store.fightGear;
     lesson.enemies = store.fightEnemyCount;
     lesson.creaturesOnly = store.fightCreaturesOnly;
     lesson.strength = AwarenessRules::Price(store.fightPriced.data(), store.fightEnemyCount);
@@ -3706,7 +3725,7 @@ void EndFlight(PlayerbotAI* botAI, Player* bot, Store& store, AwarenessRules::Fl
         botAI->Notify(BotEvents::Work);
     }
     float const flightSeconds = static_cast<float>(getMSTimeDiff(store.flight.takeMs, getMSTime()) / 1000);
-    float const worth = static_cast<float>(AwarenessRules::WorthOf(store.worth));
+    float const worth = static_cast<float>(WorthNow(GET_PLAYERBOT_AI(bot)));
     if (end == AwarenessRules::FlightOutcome::Turned)
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Fight, AwarenessRules::Word(end), "flight", flightSeconds,
                            {{"ours", static_cast<float>(Figure(store.flightTurn.ours))},
@@ -3792,10 +3811,9 @@ bool TakeFlight(PlayerbotAI* botAI, FlightCause cause)
     if (cause != FlightCause::Unfightable && !AwarenessRules::TakesFlight(store->fightAnswer, forecast))
     {
         store->fightAnswer.verdict = AwarenessRules::FightVerdict::Stay;
-        EventLog::Emit(
-            bot, EventLog::EventType::Retreat, "refused", forecast.chasing,
-            AwarenessRules::RetreatRefusedAmount(forecast.healthEnd, store->fightAnswer.stayEnd,
-                                                 store->fightAnswer.theirs, AwarenessRules::WorthOf(store->worth)));
+        EventLog::Emit(bot, EventLog::EventType::Retreat, "refused", forecast.chasing,
+                       AwarenessRules::RetreatRefusedAmount(forecast.healthEnd, store->fightAnswer.stayEnd,
+                                                            store->fightAnswer.theirs, WorthNow(botAI)));
         if (pmo)
             pmo->finish();
         return false;
@@ -3911,7 +3929,7 @@ void OnFlightTick(PlayerbotAI* botAI)
     if (!store->fleeing)
     {
         RecoveryTick(botAI, bot, *store);
-        NoteRest(botAI);  // AU26
+        NoteRest(botAI);  // AU.26
         return;
     }
     std::uint32_t const nowMs = getMSTime();
