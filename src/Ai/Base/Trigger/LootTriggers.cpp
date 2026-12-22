@@ -8,6 +8,7 @@
 #include "LootObjectStack.h"
 #include "Playerbots.h"
 #include "ServerFacade.h"
+#include "Upkeep.h"
 
 bool LootAvailableTrigger::IsActive()
 {
@@ -41,7 +42,8 @@ bool FarFromCurrentLootTrigger::IsActive()
         !AI_VALUE(LootObjectStack*, "available loot")->CanAttemptLoot(loot.guid))
         return false;
 
-    return loot.IsLootPossible(bot);
+    // A target chosen before the sickness is not walked to either
+    return !Upkeep::LeavesLoot(botAI) && loot.IsLootPossible(bot);
 }
 
 bool CanLootTrigger::IsActive() { return AI_VALUE(bool, "can loot"); }
