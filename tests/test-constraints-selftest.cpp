@@ -52,6 +52,7 @@ struct Order
     bool field{false};
     float minutes{0.0f};
     float detour{0.0f};
+    bool ghost{false};
     std::string status;
     std::uint32_t entry{0};
     bool flush{false};
