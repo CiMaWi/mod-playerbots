@@ -74,8 +74,9 @@ constexpr float WISH_CONFIDENCE = 0.35f;
 constexpr float WISH_SOCIABILITY = 0.25f;
 constexpr float WISH_BAR = 0.15f;  // about three bots in ten
 constexpr uint32_t FOUNDER_FRIENDS = 2;
-constexpr uint32_t FOUNDER_COPPER = 1000;  // the charter's 10 silver
-constexpr uint32_t CHARTER_LIFE = 7 * DAY;
+constexpr uint32_t FOUNDER_COPPER = 1000;   // the charter's 10 silver
+constexpr uint32_t CHARTER_LIFE = 7 * DAY;  // Playerbots.Guilds.CharterSeconds
+constexpr uint32_t GRANT_LIFE = DAY;        // a place granted and no charter bought for it
 
 struct FounderFacts
 {
@@ -100,11 +101,11 @@ inline float Wish(TraitRules::BotTraits const& traits)
 }
 
 // A founder whose charter lapsed waits another charter's life, so the strongest wish can't hold a place forever
-inline bool MayFound(FounderFacts const& facts)
+inline bool MayFound(FounderFacts const& facts, uint32_t charterLife)
 {
     return facts.open && !facts.inGuild && !facts.promised && facts.wish >= WISH_BAR &&
            facts.openGuildlessFriends >= FOUNDER_FRIENDS && facts.copper >= facts.reserveCopper + FOUNDER_COPPER &&
-           facts.sinceLapsedCharter >= CHARTER_LIFE;
+           facts.sinceLapsedCharter >= charterLife;
 }
 
 // The order of asking while more bots wish than there are places
@@ -120,13 +121,34 @@ enum class CharterState : uint8_t
     Lapsed
 };
 
-inline CharterState JudgeCharter(uint32_t signatures, uint32_t signaturesNeeded, uint32_t age)
+// A full charter has a second life to be turned in, so it ends too when its founder never comes
+inline CharterState JudgeCharter(uint32_t signatures, uint32_t signaturesNeeded, uint32_t age, uint32_t charterLife)
 {
-    if (signatures >= signaturesNeeded)
-        return CharterState::Full;
+    bool const full = signatures >= signaturesNeeded;
+    if (age >= charterLife && (!full || age - charterLife >= charterLife))
+        return CharterState::Lapsed;
 
-    return age >= CHARTER_LIFE ? CharterState::Lapsed : CharterState::Running;
+    return full ? CharterState::Full : CharterState::Running;
 }
+
+inline bool GrantLapsed(uint32_t age, uint32_t charterLife) { return age >= std::min(GRANT_LIFE, charterLife); }
+
+// What the book holds of a founder; the first two take a place
+enum class CharterStage : uint8_t
+{
+    Granted,  // it may buy its charter
+    Bought,
+    Lapsed  // it waits before it may ask again
+};
+constexpr std::size_t CHARTER_STAGE_COUNT = 3;
+constexpr std::array<std::string_view, CHARTER_STAGE_COUNT> CHARTER_STAGE_WORDS = {"granted", "bought", "lapsed"};
+
+constexpr std::string_view CharterStageWord(CharterStage stage)
+{
+    return CHARTER_STAGE_WORDS[static_cast<std::size_t>(stage)];
+}
+
+constexpr bool TakesPlace(CharterStage stage) { return stage != CharterStage::Lapsed; }
 
 // ---- Aim
 

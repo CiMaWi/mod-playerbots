@@ -73,6 +73,7 @@ inline constexpr BotRow BotRows[] = {
     {BotRowDb::Playerbots, "playerbots_loadout_store", "guid", false, BotRowOwner::Playerbots},
     {BotRowDb::Playerbots, "playerbots_ladder_roster", "guid", false, BotRowOwner::Playerbots},
     {BotRowDb::Playerbots, "playerbots_preferred_mounts", "guid", false, BotRowOwner::Playerbots},
+    {BotRowDb::Playerbots, "playerbots_guild_charter", "owner", false, BotRowOwner::Playerbots},
     {BotRowDb::Playerbots, "playerbots_guild_tasks", "owner", false, BotRowOwner::Playerbots},
     {BotRowDb::Playerbots, "playerbots_custom_strategy", "owner", false, BotRowOwner::Playerbots},
 };

@@ -981,7 +981,7 @@ public:
         AssemblyMgr::Instance().Load();
         FriendMgr::Instance().Load();  // The bots' friendships (WS11a): one query, before any bot logs in
         BotStores::RegisterForget("friendship", [](uint32 guid) { FriendMgr::Instance().ForgetBot(guid); });
-        GuildBook::Instance().Load();  // The bots' guilds (WGU1b): one query, after the core's guilds
+        GuildBook::Instance().Load();  // The bots' guilds and charters: two queries, after the core's guilds
         BotStores::RegisterForget("guild book", [](uint32 guid) { GuildBook::Instance().ForgetBot(guid); });
         PvpGearMgr::Instance().Load();  // Catalogue from the PvP vendors (the loadouts are memory only)
         LoadoutStore::Load();  // The loadout store (WLO4): one query, before any bot logs in; registers its forget
@@ -1067,7 +1067,7 @@ public:
             TimeHookCall("WorldHook QuestGroup", [] { QuestGroupBoard::Instance().Update(); });
             // The bots' friendships: a pass over the groups every group sample, a write every FlushSeconds
             TimeHookCall("WorldHook Friends", [diff] { FriendMgr::Instance().Update(diff); });
-            // The guild book: one guild judged per tick, a write when something changed
+            // The guild book: one guild, one charter and a few wishes judged per tick, a write when something changed
             TimeHookCall("WorldHook GuildBook", [] { GuildBook::Instance().Update(); });
             // Loadouts WLO6b: the PvP buy picks, every online random bot once per 300 s, a few per tick
             TimeHookCall("WorldHook LoadoutBuy", [diff] { Loadout::UpdateBuyPicks(diff); });

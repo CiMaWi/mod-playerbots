@@ -231,6 +231,14 @@ void PlayerbotsDatabaseConnection::DoPrepareStatements()
                      CONNECTION_ASYNC);
     PrepareStatement(PLAYERBOTS_DEL_GUILD_BOOK, "DELETE FROM playerbots_guild_book WHERE guild_id = ?",
                      CONNECTION_ASYNC);
+    PrepareStatement(PLAYERBOTS_SEL_GUILD_CHARTER_ALL,
+                     "SELECT owner, petition, name, stage, since FROM playerbots_guild_charter", CONNECTION_SYNCH);
+    PrepareStatement(PLAYERBOTS_REP_GUILD_CHARTER,
+                     "REPLACE INTO playerbots_guild_charter (owner, petition, name, stage, since) "
+                     "VALUES (?, ?, ?, ?, ?)",
+                     CONNECTION_ASYNC);
+    PrepareStatement(PLAYERBOTS_DEL_GUILD_CHARTER, "DELETE FROM playerbots_guild_charter WHERE owner = ?",
+                     CONNECTION_ASYNC);
     PrepareStatement(PLAYERBOTS_SEL_LADDER_ROSTER_ALL, "SELECT guid, team_id, state FROM playerbots_ladder_roster",
                      CONNECTION_SYNCH);
     PrepareStatement(PLAYERBOTS_REP_LADDER_ROSTER,

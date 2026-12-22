@@ -21,6 +21,8 @@ struct GuildsConfig
     uint32 BotsPerGuild = GuildRules::DEFAULT_BOTS_PER_GUILD;
     // 0..100: the percentage of bots that stay out of every bot guild
     uint32 ReservedPercent = GuildRules::DEFAULT_RESERVED_PERCENT;
+    // 1..31536000 seconds of running time: a charter that is not full by then is given up. A test sets it short
+    uint32 CharterSeconds = GuildRules::CHARTER_LIFE;
 };
 
 template <typename Struct>

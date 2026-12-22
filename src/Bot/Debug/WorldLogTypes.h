@@ -122,8 +122,9 @@ enum class DecisionKind : uint8_t
     Company,          // groups-2 (GR16, GR.9): a company member's wish: wish (said: reason its kind, value the urgency;
                       // its class and the option's reason) and wish_state (reason the new state, value the urgency;
                       // its kind); ref the group
-    Guild,            // guilds (WGU1b; no writer yet): a bot's or a guild's choice (found, join, change, attend), its
-                      // reason; ref the guild id
+    Guild,            // guilds: a bot's or a guild's choice in guild life. WGU1c, ref 0: found (a place granted to a
+                      // founder, value its wish) and lapse (its charter given up, reason the cause, value the
+                      // signatures); join, change, attend (no writer yet): ref the guild id
 };
 
 constexpr size_t DECISION_KIND_COUNT = 61;

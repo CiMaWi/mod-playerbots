@@ -24,6 +24,8 @@ public:
     void Init();
     std::string AssignToGuild(Player* player);
     void LoadGuildNames();
+    // The curated list in the start's random order, taken names included
+    std::vector<std::string> const& Names() const { return _shuffled_guild_keys; }
     void ValidateGuildCache();
     void ResetGuildCache();
     bool CreateGuild(Player* player, std::string guildName);

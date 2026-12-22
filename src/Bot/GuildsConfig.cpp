@@ -14,10 +14,11 @@ namespace
 {
 using GuildsRow = ConfigRow<GuildsConfig>;
 
-constexpr std::array<GuildsRow, 3> GuildsRows = {{
+constexpr std::array<GuildsRow, 4> GuildsRows = {{
     {"Enable", &GuildsConfig::Enable, 0, 0},
     {"BotsPerGuild", &GuildsConfig::BotsPerGuild, 1, 1000},
     {"ReservedPercent", &GuildsConfig::ReservedPercent, 0, 100},
+    {"CharterSeconds", &GuildsConfig::CharterSeconds, 1, 31536000},
 }};
 
 }  // namespace

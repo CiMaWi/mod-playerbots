@@ -63,9 +63,9 @@ struct Rules
     uint32_t (*places)(uint32_t, uint32_t) = Places;
     uint32_t (*freePlaces)(uint32_t, uint32_t, uint32_t) = FreePlaces;
     float (*wish)(BotTraits const&) = Wish;
-    bool (*mayFound)(FounderFacts const&) = MayFound;
+    bool (*mayFound)(FounderFacts const&, uint32_t) = MayFound;
     bool (*asksSooner)(FounderFacts const&, FounderFacts const&) = AsksSooner;
-    CharterState (*judgeCharter)(uint32_t, uint32_t, uint32_t) = JudgeCharter;
+    CharterState (*judgeCharter)(uint32_t, uint32_t, uint32_t, uint32_t) = JudgeCharter;
     bool (*signs)(bool, bool, bool, bool, float) = Signs;
     Aim (*aimOf)(BotTraits const&) = AimOf;
     uint32_t (*target)(Aim, uint32_t, uint32_t, uint32_t, uint32_t) = Target;
@@ -170,28 +170,31 @@ std::vector<std::string> CaseFails(Rules const& rules, int& cases)
     expect(std::fabs(rules.wish(With({{Trait::Drive, 100}, {Trait::Confidence, 100}, {Trait::Sociability, 100}})) -
                      1.0f) < 0.001f,
            "wish: at most 1");
-    expect(rules.mayFound(Founder()), "founder: open, guildless, two friends, 10 silver over its reserve");
+    expect(rules.mayFound(Founder(), CHARTER_LIFE),
+           "founder: open, guildless, two friends, 10 silver over its reserve");
     FounderFacts founder = Founder();
     founder.open = false;
-    expect(!rules.mayFound(founder), "founder: not a reserved bot");
+    expect(!rules.mayFound(founder, CHARTER_LIFE), "founder: not a reserved bot");
     founder = Founder();
     founder.inGuild = true;
-    expect(!rules.mayFound(founder), "founder: not a guild's member");
+    expect(!rules.mayFound(founder, CHARTER_LIFE), "founder: not a guild's member");
     founder = Founder();
     founder.promised = true;
-    expect(!rules.mayFound(founder), "founder: not one with a charter");
+    expect(!rules.mayFound(founder, CHARTER_LIFE), "founder: not one with a charter");
     founder = Founder();
     founder.openGuildlessFriends = 1;
-    expect(!rules.mayFound(founder), "founder: not with one friend");
+    expect(!rules.mayFound(founder, CHARTER_LIFE), "founder: not with one friend");
     founder = Founder();
     founder.copper = 5999;
-    expect(!rules.mayFound(founder), "founder: not under its reserve");
+    expect(!rules.mayFound(founder, CHARTER_LIFE), "founder: not under its reserve");
     founder = Founder();
     founder.wish = 0.1f;
-    expect(!rules.mayFound(founder), "founder: not without the wish");
+    expect(!rules.mayFound(founder, CHARTER_LIFE), "founder: not without the wish");
     founder = Founder();
     founder.sinceLapsedCharter = 6 * DAY;
-    expect(!rules.mayFound(founder), "founder: not in the week after its lapsed charter");
+    expect(!rules.mayFound(founder, CHARTER_LIFE), "founder: not in the week after its lapsed charter");
+    expect(rules.mayFound(founder, 6 * DAY) && !rules.mayFound(founder, 6 * DAY + 1),
+           "founder: the wait is as long as a charter's life");
     FounderFacts stronger = Founder();
     stronger.guid = 9;
     stronger.wish = 0.6f;
@@ -202,9 +205,20 @@ std::vector<std::string> CaseFails(Rules const& rules, int& cases)
     expect(rules.asksSooner(Founder(), twin) && !rules.asksSooner(twin, Founder()), "founder: one order for a tie");
 
     // The charter
-    expect(rules.judgeCharter(8, 9, 7 * DAY - 1) == CharterState::Running, "charter: runs for its life");
-    expect(rules.judgeCharter(8, 9, 7 * DAY) == CharterState::Lapsed, "charter: lapses after seven days");
-    expect(rules.judgeCharter(9, 9, DAY) == CharterState::Full, "charter: full with nine");
+    expect(rules.judgeCharter(8, 9, 7 * DAY - 1, CHARTER_LIFE) == CharterState::Running, "charter: runs for its life");
+    expect(rules.judgeCharter(8, 9, 7 * DAY, CHARTER_LIFE) == CharterState::Lapsed, "charter: lapses after seven days");
+    expect(rules.judgeCharter(9, 9, DAY, CHARTER_LIFE) == CharterState::Full, "charter: full with nine");
+    expect(rules.judgeCharter(9, 9, 14 * DAY - 1, CHARTER_LIFE) == CharterState::Full &&
+               rules.judgeCharter(9, 9, 14 * DAY, CHARTER_LIFE) == CharterState::Lapsed,
+           "charter: a full one has a second life to be turned in");
+    expect(rules.judgeCharter(0, 9, 59, 60) == CharterState::Running &&
+               rules.judgeCharter(0, 9, 60, 60) == CharterState::Lapsed,
+           "charter: its life is the caller's");
+    expect(!GrantLapsed(DAY - 1, CHARTER_LIFE) && GrantLapsed(DAY, CHARTER_LIFE) && !GrantLapsed(59, 60) &&
+               GrantLapsed(60, 60),
+           "grant: unused for a day, or for a shorter charter's life");
+    expect(TakesPlace(CharterStage::Granted) && TakesPlace(CharterStage::Bought) && !TakesPlace(CharterStage::Lapsed),
+           "charter: granted and bought ones hold a place");
     expect(rules.signs(true, true, false, false, 0.5f), "signer: an open guildless bot that likes it");
     expect(!rules.signs(true, false, false, false, 0.5f), "signer: not a reserved bot");
     expect(!rules.signs(false, true, false, false, 0.5f) && !rules.signs(true, true, true, false, 0.5f) &&
@@ -1009,7 +1023,7 @@ private:
                     continue;
 
                 FounderFacts const facts = FounderOf(slot);
-                if (_rules.mayFound(facts))
+                if (_rules.mayFound(facts, CHARTER_LIFE))
                     wishing.push_back({facts, slot});
             }
             std::sort(wishing.begin(), wishing.end(),
@@ -1095,7 +1109,7 @@ private:
             }
 
             CharterState const state = _rules.judgeCharter(static_cast<uint32_t>(charter.signers.size()), SIGNATURES,
-                                                           (_hour - charter.since) * HOUR);
+                                                           (_hour - charter.since) * HOUR, CHARTER_LIFE);
             if (state == CharterState::Lapsed)
             {
                 founder.lapsedAt = _hour;
@@ -1591,11 +1605,11 @@ constexpr Control CONTROLS[] = {
     {"founders without friends",
      [](Rules& r)
      {
-         r.mayFound = [](FounderFacts const& facts)
+         r.mayFound = [](FounderFacts const& facts, uint32_t life)
          {
              FounderFacts friendly = facts;
              friendly.openGuildlessFriends = 5;
-             return MayFound(friendly);
+             return MayFound(friendly, life);
          };
      },
      true},
@@ -1604,12 +1618,19 @@ constexpr Control CONTROLS[] = {
     {"charters without end",
      [](Rules& r)
      {
-         r.judgeCharter = [](uint32_t signatures, uint32_t needed, uint32_t)
-         { return JudgeCharter(signatures, needed, 0); };
+         r.judgeCharter = [](uint32_t signatures, uint32_t needed, uint32_t, uint32_t life)
+         { return JudgeCharter(signatures, needed, 0, life); };
          // Nobody signs, so every charter runs to its end
          r.signs = [](bool, bool, bool, bool, float) { return false; };
      },
      true},
+    {"full charters without end",
+     [](Rules& r)
+     {
+         r.judgeCharter = [](uint32_t signatures, uint32_t needed, uint32_t age, uint32_t life)
+         { return signatures >= needed ? CharterState::Full : JudgeCharter(signatures, needed, age, life); };
+     },
+     false},
     {"reserved bots sign",
      [](Rules& r)
      {
