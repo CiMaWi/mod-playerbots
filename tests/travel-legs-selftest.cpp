@@ -5121,6 +5121,217 @@ void CheckShortcuts()
           "a failure past the joined node is the route's: a counted replan");
 }
 
+// pathing-2 PB12: a join goes to the near side of a link that comes back (the invariant above PairYards)
+void CheckJoinComesBack()
+{
+    using TravelLegs::JoinCandidate;
+    using TravelLegs::Waypoint;
+    // The route's nodes: 0 before the link (3 yd from it: one place would be one waypoint), 1 its start, 2 its end, 3
+    // beyond; before: the yards of the pair 0 to 1
+    struct Asked
+    {
+        Trip trip;
+        std::vector<JoinCandidate> candidates;
+    };
+    auto const askOf =
+        [](std::vector<Point> const& points, bool reversed, bool first, float before, bool roadLink, Point const& bot)
+    {
+        Point const& a = points.front();
+        Point const& b = points.back();
+        std::vector<Point> const nodes = {{a.mapId, a.x + 3.0f, a.y, a.z}, a, b, {a.mapId, b.x + 900.0f, b.y, b.z}};
+        auto const at = [&nodes](std::uint32_t node) { return nodes[node]; };
+        auto const yards = [&](Waypoint const& from, Waypoint const& to)
+        { return from.node == 0 && to.node == 1 ? before : -1.0f; };
+        auto const linkOf = [&](Waypoint const& from, Waypoint const& to)
+        {
+            TravelLegs::StoredLink link;
+            if (from.node != 1 || to.node != 2)
+                return link;
+            link.points = points;
+            link.reversed = reversed;
+            link.road = roadLink;
+            if (reversed)
+                std::reverse(link.points.begin(), link.points.end());
+            return link;
+        };
+        Asked asked;
+        std::vector<std::uint32_t> const route =
+            first ? std::vector<std::uint32_t>{1, 2, 3} : std::vector<std::uint32_t>{0, 1, 2, 3};
+        asked.trip.legs = {MakeLeg(LegType::Walk, bot, {a.mapId, b.x + 900.0f, b.y + 50.0f, b.z}, route, 400.0f)};
+        TravelLegs::StartLeg(asked.trip, 0, 1000, at);
+        asked.candidates = TravelLegs::AskJoinOn(asked.trip, bot, yards, linkOf);
+        return asked;
+    };
+
+    // Two links of the graph that come back by the start (nodes 6268 to 12343 and 3096 to 14837), and the one of
+    // trips 722 and 735, which runs away from it
+    std::vector<Point> const hill = {
+        {0, -9216.0f, -2216.0f, 66.0f}, {0, -9217.0f, -2213.0f, 66.0f}, {0, -9219.0f, -2209.0f, 66.0f},
+        {0, -9220.0f, -2206.0f, 66.0f}, {0, -9222.0f, -2203.0f, 66.0f}, {0, -9223.0f, -2200.0f, 66.0f},
+        {0, -9225.0f, -2197.0f, 66.0f}, {0, -9227.0f, -2197.0f, 66.0f}, {0, -9230.0f, -2198.0f, 65.0f},
+        {0, -9231.0f, -2201.0f, 65.0f}, {0, -9231.0f, -2204.0f, 66.0f}, {0, -9232.0f, -2207.0f, 66.0f},
+        {0, -9235.0f, -2208.0f, 66.0f}, {0, -9239.0f, -2210.0f, 66.0f}, {0, -9242.0f, -2210.0f, 66.0f},
+        {0, -9246.0f, -2211.0f, 66.0f}, {0, -9249.0f, -2212.0f, 66.0f}, {0, -9252.0f, -2213.0f, 65.0f},
+        {0, -9256.0f, -2214.0f, 64.0f}, {0, -9258.0f, -2216.0f, 64.0f}, {0, -9260.0f, -2217.0f, 64.0f},
+        {0, -9261.0f, -2219.0f, 64.0f}, {0, -9261.0f, -2221.0f, 64.0f}, {0, -9260.0f, -2224.0f, 64.0f},
+        {0, -9259.0f, -2227.0f, 64.0f}, {0, -9259.0f, -2230.0f, 64.0f}, {0, -9258.0f, -2233.0f, 64.0f},
+        {0, -9256.0f, -2236.0f, 64.0f}, {0, -9253.0f, -2237.0f, 64.0f}, {0, -9251.0f, -2239.0f, 64.0f},
+        {0, -9250.0f, -2239.0f, 64.0f}, {0, -9249.0f, -2242.0f, 64.0f}, {0, -9248.0f, -2245.0f, 67.0f},
+        {0, -9248.0f, -2248.0f, 64.0f}, {0, -9246.0f, -2251.0f, 64.0f}, {0, -9244.0f, -2254.0f, 64.0f},
+        {0, -9242.0f, -2258.0f, 64.0f}, {0, -9240.0f, -2261.0f, 64.0f}, {0, -9238.0f, -2264.0f, 64.0f},
+        {0, -9237.0f, -2268.0f, 64.0f}, {0, -9235.0f, -2271.0f, 65.0f}, {0, -9233.0f, -2274.0f, 67.0f},
+        {0, -9231.0f, -2278.0f, 69.0f}, {0, -9229.0f, -2281.0f, 72.0f}, {0, -9227.0f, -2284.0f, 75.0f},
+        {0, -9225.0f, -2288.0f, 79.0f}, {0, -9223.0f, -2290.0f, 83.0f}};
+    std::vector<Point> const coast = {
+        {1, 958.0f, -4740.0f, 29.0f}, {1, 956.0f, -4743.0f, 28.0f}, {1, 954.0f, -4747.0f, 28.0f},
+        {1, 951.0f, -4750.0f, 27.0f}, {1, 949.0f, -4753.0f, 25.0f}, {1, 947.0f, -4756.0f, 24.0f},
+        {1, 945.0f, -4759.0f, 24.0f}, {1, 942.0f, -4762.0f, 24.0f}, {1, 939.0f, -4764.0f, 24.0f},
+        {1, 937.0f, -4767.0f, 24.0f}, {1, 934.0f, -4769.0f, 24.0f}, {1, 931.0f, -4772.0f, 24.0f},
+        {1, 929.0f, -4774.0f, 23.0f}, {1, 926.0f, -4777.0f, 23.0f}, {1, 923.0f, -4779.0f, 23.0f},
+        {1, 921.0f, -4781.0f, 22.0f}, {1, 918.0f, -4783.0f, 22.0f}, {1, 915.0f, -4786.0f, 22.0f},
+        {1, 913.0f, -4788.0f, 20.0f}, {1, 910.0f, -4790.0f, 20.0f}, {1, 907.0f, -4792.0f, 19.0f},
+        {1, 905.0f, -4794.0f, 18.0f}, {1, 902.0f, -4796.0f, 16.0f}, {1, 899.0f, -4798.0f, 15.0f},
+        {1, 896.0f, -4800.0f, 15.0f}, {1, 893.0f, -4802.0f, 17.0f}, {1, 889.0f, -4803.0f, 18.0f},
+        {1, 885.0f, -4805.0f, 18.0f}, {1, 882.0f, -4807.0f, 17.0f}, {1, 878.0f, -4808.0f, 17.0f},
+        {1, 875.0f, -4810.0f, 16.0f}, {1, 871.0f, -4811.0f, 16.0f}, {1, 867.0f, -4813.0f, 15.0f},
+        {1, 864.0f, -4813.0f, 14.0f}, {1, 861.0f, -4813.0f, 14.0f}, {1, 857.0f, -4813.0f, 13.0f},
+        {1, 854.0f, -4813.0f, 11.0f}, {1, 851.0f, -4813.0f, 11.0f}, {1, 847.0f, -4812.0f, 11.0f},
+        {1, 844.0f, -4812.0f, 11.0f}, {1, 841.0f, -4812.0f, 11.0f}, {1, 838.0f, -4811.0f, 11.0f},
+        {1, 835.0f, -4810.0f, 11.0f}, {1, 835.0f, -4810.0f, 11.0f}, {1, 835.0f, -4810.0f, 11.0f}};
+    std::vector<Point> const straight = {
+        {0, -9074.0f, -344.0f, 74.0f}, {0, -9071.0f, -342.0f, 74.0f}, {0, -9068.0f, -341.0f, 74.0f},
+        {0, -9065.0f, -339.0f, 74.0f}, {0, -9061.0f, -337.0f, 74.0f}, {0, -9058.0f, -335.0f, 74.0f},
+        {0, -9055.0f, -333.0f, 74.0f}, {0, -9052.0f, -331.0f, 74.0f}, {0, -9049.0f, -329.0f, 74.0f},
+        {0, -9045.0f, -327.0f, 74.0f}, {0, -9042.0f, -325.0f, 74.0f}, {0, -9039.0f, -323.0f, 74.0f},
+        {0, -9036.0f, -322.0f, 74.0f}, {0, -9033.0f, -320.0f, 74.0f}, {0, -9030.0f, -319.0f, 74.0f},
+        {0, -9028.0f, -317.0f, 74.0f}, {0, -9024.0f, -316.0f, 74.0f}, {0, -9020.0f, -314.0f, 74.0f},
+        {0, -9017.0f, -313.0f, 74.0f}, {0, -9013.0f, -312.0f, 74.0f}, {0, -9009.0f, -310.0f, 74.0f},
+        {0, -9006.0f, -309.0f, 73.0f}, {0, -9002.0f, -308.0f, 72.0f}, {0, -8999.0f, -306.0f, 72.0f},
+        {0, -8996.0f, -303.0f, 71.0f}, {0, -8993.0f, -301.0f, 72.0f}, {0, -8990.0f, -298.0f, 72.0f},
+        {0, -8987.0f, -295.0f, 72.0f}, {0, -8985.0f, -292.0f, 72.0f}, {0, -8982.0f, -290.0f, 71.0f},
+        {0, -8979.0f, -287.0f, 72.0f}, {0, -8978.0f, -283.0f, 73.0f}, {0, -8978.0f, -279.0f, 73.0f},
+        {0, -8977.0f, -275.0f, 74.0f}, {0, -8977.0f, -271.0f, 74.0f}, {0, -8976.0f, -267.0f, 74.0f},
+        {0, -8975.0f, -263.0f, 76.0f}, {0, -8975.0f, -259.0f, 77.0f}, {0, -8974.0f, -256.0f, 74.0f},
+        {0, -8972.0f, -252.0f, 74.0f}, {0, -8971.0f, -248.0f, 74.0f}, {0, -8970.0f, -244.0f, 75.0f},
+        {0, -8969.0f, -240.0f, 75.0f}, {0, -8967.0f, -237.0f, 76.0f}, {0, -8966.0f, -233.0f, 76.0f},
+        {0, -8965.0f, -229.0f, 76.0f}, {0, -8964.0f, -225.0f, 77.0f}, {0, -8963.0f, -221.0f, 77.0f},
+        {0, -8961.0f, -218.0f, 77.0f}, {0, -8960.0f, -214.0f, 77.0f}, {0, -8959.0f, -210.0f, 77.0f},
+        {0, -8958.0f, -206.0f, 78.0f}, {0, -8957.0f, -202.0f, 78.0f}};
+
+    // The yards before the link that leave its point `last` the route's yards `bound` (the trip's join row)
+    auto const beforeOf = [](std::vector<Point> const& points, std::uint32_t last, float bound, Point const& bot)
+    {
+        float yards = TravelRoute::Distance(bot, {points[0].mapId, points[0].x + 3.0f, points[0].y, points[0].z});
+        for (std::uint32_t index = 1; index <= last; ++index)
+            yards += TravelRoute::Distance(points[index - 1], points[index]);
+        return bound - yards;
+    };
+    Point const hillStart{0, -9275.8f, -2283.4f, 64.0f};
+    Asked hillJoin = askOf(hill, false, false, beforeOf(hill, 4, 149.5f, hillStart), false, hillStart);
+    Check(hillJoin.candidates.size() >= 2 && hillJoin.candidates[0].ask.point == 39 &&
+              hillJoin.candidates[1].ask.point == 4 && hillJoin.candidates[0].ask.boundYards == TravelLegs::LEAVE_YARDS,
+          "join, a link that comes back: its near side is asked before the farthest point of the route's yards");
+    Trip hillRound = hillJoin.trip;
+    Check(TravelLegs::TakeJoin(hillJoin.trip, hillJoin.candidates, {45.0f, 120.0f}) &&
+              hillJoin.trip.waypoints[1].node == 1 && hillJoin.trip.waypoints[1].at.x == hill[39].x &&
+              hillJoin.trip.waypoints[2].node == 2,
+          "join, a link that comes back: the walk joins it at its near side and goes on to its far node");
+    Check(TravelLegs::TakeJoin(hillRound, hillJoin.candidates, {std::nullopt, 120.0f}) &&
+              hillRound.waypoints[1].at.x == hill[4].x,
+          "join, a link that comes back: no way to its near side (a wall): the farthest point, as before");
+    Point const coastStart{coast[0].mapId, 865.6f, -4813.6f, 14.0f};
+    Asked const coastJoin = askOf(coast, false, false, beforeOf(coast, 5, 149.0f, coastStart), false, coastStart);
+    std::cout << "join, links that come back: points " << hillJoin.candidates[0].ask.point << " and "
+              << coastJoin.candidates[0].ask.point << "\n";
+    Check(coastJoin.candidates.size() >= 2 && coastJoin.candidates[0].ask.point == 33 &&
+              coastJoin.candidates[1].ask.point == 5,
+          "join, a link that comes back within 2 yd of the start: that point first");
+    Asked const trip722 = askOf(straight, false, true, 0.0f, false, {straight[0].mapId, -9070.2f, -305.8f, 73.9f});
+    Asked const trip735 = askOf(straight, false, true, 0.0f, false, {straight[0].mapId, -9064.7f, -320.6f, 73.9f});
+    std::cout << "join, trips 722 and 735: points " << trip722.candidates[0].ask.point << " and "
+              << trip735.candidates[0].ask.point << "\n";
+    Check(trip722.candidates.size() == 1 && trip722.candidates[0].ask.point == 37 && trip735.candidates.size() == 1 &&
+              trip735.candidates[0].ask.point == 40,
+          "join, a link that runs away: trips 722 and 735 join where they did, by one ask");
+
+    // Searched over drawn links with bends and hairpins: a mesh with ways to some points only
+    int joins = 0;
+    int cameBack = 0;
+    int broken = 0;
+    int extraAsks = 0;
+    int order = 0;
+    for (int seed = 0; seed < 20000; ++seed)
+    {
+        std::mt19937 random(static_cast<std::uint32_t>(seed));
+        auto const draw = [&random](float low, float high)
+        { return std::uniform_real_distribution<float>(low, high)(random); };
+        std::vector<Point> points = {{0, 0.0f, 0.0f, 0.0f}};
+        float heading = draw(0.0f, 6.2831853f);
+        int const count = 10 + static_cast<int>(random() % 90);
+        while (static_cast<int>(points.size()) < count)
+        {
+            Point const last = points.back();
+            points.push_back({0, last.x + 4.0f * std::cos(heading), last.y + 4.0f * std::sin(heading), 0.0f});
+            unsigned const turn = random() % 20;
+            heading += turn == 0 ? 3.0f : turn == 1 ? draw(-1.6f, 1.6f) : draw(-0.1f, 0.1f);
+        }
+        Point const bot{0, draw(-90.0f, 90.0f), draw(-90.0f, 90.0f), 0.0f};
+        bool const first = random() % 2 != 0;
+        Asked asked = askOf(points, random() % 2 != 0, first, draw(0.0f, 60.0f), random() % 4 == 0, bot);
+        std::uint32_t const salt = random();
+        auto const mesh = [&](Point const& to) -> std::optional<float>
+        {
+            std::uint32_t const drawn = (static_cast<std::uint32_t>(std::fabs(to.x) * 977.0f) ^
+                                         static_cast<std::uint32_t>(std::fabs(to.y) * 1553.0f) ^ salt) *
+                                            2654435761u >>
+                                        28;
+            if (drawn < 3)
+                return std::nullopt;
+            return TravelRoute::Distance(bot, to) * (1.0f + 0.1f * static_cast<float>(drawn - 3));
+        };
+        std::vector<std::optional<float>> walked;
+        int stored = 0;
+        for (JoinCandidate const& candidate : asked.candidates)
+        {
+            walked.push_back(mesh(candidate.ask.to));
+            stored += candidate.ask.point != TravelWalk::NO_POINT;
+        }
+        extraAsks += stored == 2;
+        order += stored > 2 || (stored == 2 && asked.candidates[0].ask.point <= asked.candidates[1].ask.point &&
+                                asked.candidates[0].ask.point != TravelWalk::NO_POINT &&
+                                asked.candidates[1].ask.point != TravelWalk::NO_POINT);
+        if (!TravelLegs::TakeJoin(asked.trip, asked.candidates, walked) || asked.trip.waypoints[1].node != 1)
+            continue;
+        Point const& at = asked.trip.waypoints[1].at;
+        std::size_t joined = points.size();
+        for (std::size_t index = 0; index < points.size() && joined == points.size(); ++index)
+            if (TravelRoute::Distance(points[index], at) < 0.001f)
+                joined = index;
+        if (joined == points.size() || joined == 0)
+            continue;  // the link's start is its node, no stored point's join
+        ++joins;
+        std::size_t nearest = joined;
+        for (std::size_t index = joined + 1; index < points.size(); ++index)
+            if (TravelRoute::Distance(bot, points[index]) < TravelRoute::Distance(bot, points[nearest]))
+                nearest = index;
+        if (TravelRoute::Distance(bot, points[nearest]) >= TravelRoute::Distance(bot, at) - TravelWalk::REACH_YARDS)
+            continue;
+        ++cameBack;
+        // A later point nearer to the bot: right only where its way is none or over the bound (at most LEAVE_YARDS, or
+        // the route's yards to it, which are no less than the joined point's and the points' between)
+        std::optional<float> const way = mesh(points[nearest]);
+        float yards = TravelRoute::Distance(bot, at);
+        for (std::size_t index = joined + 1; index <= nearest; ++index)
+            yards += TravelRoute::Distance(points[index - 1], points[index]);
+        broken += way && *way <= std::min(yards, TravelLegs::LEAVE_YARDS);
+    }
+    std::cout << "join, drawn links: " << joins << " joins at a stored point, " << extraAsks << " with a second ask, "
+              << cameBack << " with a nearer later point the mesh had no way to, " << broken << " broken\n";
+    Check(joins > 2000 && extraAsks > 500 && cameBack > 50, "join, drawn links: both kinds of link are drawn");
+    Check(!broken, "join, drawn links: no later point of the joined link is 10 yd nearer unless the mesh had no way");
+    Check(!order, "join, drawn links: at most one more ask a link, its later point first");
+}
+
 // pathing-2 PB13f: a portal's own use forgets the walk's order, so its landing moves nothing; a foreign teleport
 // before the use, or on a walk, is measured from the order and still moves the trip
 void CheckPortalLanding()
@@ -5635,6 +5846,7 @@ int main()
     CheckNextDeadline();
     CheckWalkStartWord();
     CheckShortcuts();
+    CheckJoinComesBack();
     CheckThroughNodes();
     std::cout << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;

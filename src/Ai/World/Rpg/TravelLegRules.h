@@ -2205,6 +2205,9 @@ inline FailReason OverdueWalkReason(Trip const& trip, bool attempted, bool offMe
 //   of the route's part it replaces (RouteRestYards, RouteYardsTo: a lower bound, straight where no walked yards are
 //   known, so doubt stays on the route; the held link's piece in hand by its stored points from the bot onward,
 //   StoredYardsLeft, pathing G509);
+// - a join goes to the near side of a link that comes back (pathing-2 PB12): no later stored point of the joined link
+//   lies more than REACH_YARDS nearer to the bot than the joined one, unless the mesh had no way to it within the
+//   lesser of its route yards and LEAVE_YARDS;
 // - each is asked at most once per waypoint of a leg (AskLeave, AskJoin mark it; StartLeg clears the marks, so a new
 //   route asks anew);
 // - only over walk legs: a leave when every leg left is a walk, a join within the walk leg in hand from its start off
@@ -2600,7 +2603,8 @@ struct JoinCandidate
 // leg's start off the graph (waypoints[0], no node) for its first waypoint, the join was not asked on this leg, none
 // failed on the trip and no change is in hand: each graph node after the first waypoint on this leg whose route up to
 // it (RouteYardsTo) is below LEAVE_YARDS, that length its bound, and per link the farthest stored point ahead of the
-// bot's foot below it (PA163; the invariant above; linkOf(from, to) -> StoredLink). Asking marks the waypoint
+// bot's foot below it (PA163; the invariant above; linkOf(from, to) -> StoredLink). Where the link comes back towards
+// the bot after that point, its later point nearest to the bot is asked before it (PB12). Asking marks the waypoint
 // (Trip::joinAsked), so an empty answer is not asked again. O(the leg's waypoints and stored points), once per leg
 template <class KnownYards, class LinkOf>
 std::vector<JoinCandidate> AskJoinOn(Trip& trip, Point const& bot, KnownYards const& knownYards, LinkOf const& linkOf)
@@ -2624,20 +2628,35 @@ std::vector<JoinCandidate> AskJoinOn(Trip& trip, Point const& bot, KnownYards co
         // The link's farthest stored point whose route yards are below LEAVE_YARDS, a point before its node; the first
         // link after the bot's start (waypoints[1] is where it heads) counts from the bot's foot on it
         std::optional<JoinCandidate> stored;
+        std::optional<JoinCandidate> back;  // the later point nearest to the bot; its route yards may be over the bound
+        float backAway = 0.0f;
         ForStoredAhead(link.points, link.reversed, bot, index == 2, real, weighted, factor, 1.0f,
                        [&](std::uint32_t at, float pointReal, float pointWeighted)
                        {
-                           if (pointWeighted >= LEAVE_YARDS)
+                           bool const within = pointWeighted < LEAVE_YARDS;
+                           if (!within && !stored)
                                return false;
                            Point const p = PointOfStored(TravelWalk::PointAt(link.points, link.reversed, at));
-                           if (TravelWalk::Distance(p, point.at) > WAYPOINT_YARDS)
+                           JoinCandidate const candidate{index, point.node, {p, pointReal, from.node, point.node, at}};
+                           float const away = Distance(bot, p);
+                           if (within && Distance(p, point.at) > WAYPOINT_YARDS)
                            {
-                               stored = JoinCandidate{index, point.node, {p, pointReal, from.node, point.node, at}};
+                               stored = candidate;
+                               back.reset();
+                               backAway = away - TravelWalk::REACH_YARDS;
+                           }
+                           else if (stored && away < backAway)
+                           {
+                               back = candidate;
+                               back->ask.boundYards = std::min(pointReal, LEAVE_YARDS);
+                               backAway = away;
                            }
                            return true;
                        });
         if (stored)
             candidates.push_back(*stored);
+        if (back)
+            candidates.push_back(*back);  // asked first: the list is turned round below
         float const pair = PairYards(from, point, knownYards);
         real += pair;
         weighted += pair * factor;
