@@ -71,6 +71,12 @@ struct AreaState
     bool operator==(AreaState const&) const = default;
 };
 
+// A Plant area's side may fetch its standard: it holds both points and not the graveyard
+inline bool StandardDue(AreaState const& state, std::uint8_t side)
+{
+    return state.holdsBoth == side && state.graveyard && *state.graveyard != side;
+}
+
 namespace StateIds
 {
 constexpr std::int32_t SCORE_ALLIANCE = 2313;

@@ -82,6 +82,26 @@ struct Depot
     float z{0.0f};
 };
 
+// A side's standard for a Plant area's graveyard: the scout who hands it out while the side holds both points, and the
+// carrier's aura
+struct Standard
+{
+    std::uint32_t scout{0};
+    float x{0.0f};
+    float y{0.0f};
+    float z{0.0f};
+    std::uint32_t aura{0};
+};
+
+// Where a standard is planted: the banner there is one of these objects, by its owner
+struct Graveyard
+{
+    std::array<std::uint32_t, 3> banners{};
+    float x{0.0f};
+    float y{0.0f};
+    float z{0.0f};
+};
+
 // What a Carry area's bots carry: the object a load is taken from, the one a lost load leaves, the carrier's aura
 struct Load
 {
@@ -113,6 +133,8 @@ struct AreaRow
     std::span<ObjectiveQuest const> quests;
     std::array<Depot, SIDES> depots{};
     Load load{};
+    std::array<Standard, SIDES> standards{};
+    Graveyard graveyard{};
 };
 
 inline constexpr Point PLAGUELANDS_POINTS[] = {
@@ -181,7 +203,21 @@ inline constexpr std::array<AreaRow, AREA_COUNT> AREAS = {{
     {Area::HellfirePeninsula, "hellfire_peninsula", 530, 3483, 1, Work::Hold, 55, 5, 1, HELLFIRE_POINTS,
      HELLFIRE_QUESTS},
     {Area::TerokkarForest, "terokkar_forest", 530, 3519, 3, Work::Hold, 62, 5, 1, TEROKKAR_POINTS, TEROKKAR_QUESTS},
-    {Area::Zangarmarsh, "zangarmarsh", 530, 3521, 4, Work::Plant, 60, 5, 1, ZANGARMARSH_POINTS, {}},
+    {Area::Zangarmarsh,
+     "zangarmarsh",
+     530,
+     3521,
+     4,
+     Work::Plant,
+     60,
+     5,
+     1,
+     ZANGARMARSH_POINTS,
+     {},
+     {},
+     {},
+     {{{18581, 374.395f, 6230.08f, 22.8351f, 32430}, {18564, 296.625f, 7818.4f, 42.6294f, 32431}}},
+     {{182529, 182527, 182528}, 253.54f, 7083.81f, 36.7728f}},
     {Area::Halaa, "halaa", 530, 3518, 2, Work::Town, 64, 10, 5, HALAA_POINTS, HALAA_QUESTS},
     {Area::VentureBay, "venture_bay", 571, 394, 7, Work::Hold, 73, 5, 1, VENTURE_BAY_POINTS, VENTURE_BAY_QUESTS},
 }};

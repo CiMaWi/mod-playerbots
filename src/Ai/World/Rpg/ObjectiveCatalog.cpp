@@ -84,6 +84,7 @@ struct LoadedWorld
     }
 
     bool HasObject(std::uint32_t entry) const { return sObjectMgr->GetGameObjectTemplate(entry); }
+    bool HasCreature(std::uint32_t entry) const { return sObjectMgr->GetCreatureTemplate(entry); }
     bool HasSpell(std::uint32_t id) const { return sSpellMgr->GetSpellInfo(id); }
 };
 

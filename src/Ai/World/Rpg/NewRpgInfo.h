@@ -208,6 +208,11 @@ struct NewRpgInfo
         uint32 actedMs{0};           // it last clicked a load or handed one in
         uint8 source{NO_SOURCE};     // the source it walks to
         bool carrying{false};        // at the last tick
+        // Plant (WOP21); `carrying`, `load`, `passed`, `actedMs` and `tries` serve the standard and its banner too
+        uint8 standard{0};     // the StandardStep of the last tick
+        uint32 standardMs{0};  // the last look at whether the standard is due
+        bool standardDue{false};
+        bool noStandard{false};      // the scout had none for the bot
         Objectives::CrowdSeat seat;  // counts the bot among the area's visitors (WOP14)
     };
     // RPG_DO_GATHER

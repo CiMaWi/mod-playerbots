@@ -8,6 +8,7 @@
 
 #include "NewRpgBaseAction.h"
 #include "NewRpgInfo.h"
+#include "ObjectiveRunRules.h"
 #include "ObjectiveStateRules.h"
 #include "StatusEndTypes.h"
 
@@ -58,6 +59,16 @@ private:
     bool Seek(NewRpgInfo::OutdoorPvP& data, Objectives::AreaRow const& row, uint32 now);
     // To the load, off the mount, then its opening spell as a client casts it; a few tries
     bool Take(NewRpgInfo::OutdoorPvP& data, uint32 now);
+    // Down, off the mount and out of a form, and still. True: it is not yet
+    bool GetsReady();
+    // The second half of a Plant area's work (WOP21): the standard from the side's scout to the graveyard. Empty: the
+    // visit works the points
+    std::optional<bool> PlantStandard(NewRpgInfo::OutdoorPvP& data, Objectives::AreaRow const& row, uint32 now);
+    // What changed about the standard since the last tick, and the step now. Also run by the status update, as
+    // WatchCarry
+    static Objectives::StandardVerdict WatchStandard(PlayerbotAI* botAI, NewRpgInfo::OutdoorPvP& data,
+                                                     Objectives::AreaRow const& row, uint32 now);
+    bool AskForStandard(NewRpgInfo::OutdoorPvP& data, Objectives::AreaRow const& row, uint32 now);
     bool HandIn(NewRpgInfo::OutdoorPvP& data, Objectives::AreaRow const& row, uint32 now);
 };
 

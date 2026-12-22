@@ -132,7 +132,7 @@ inline bool AreaHasWork(AreaRow const& row, AreaState const& state, std::uint8_t
     for (std::size_t at = 0; at < row.points.size() && at < MAX_POINTS; ++at)
         if (HasWork(state.points[at], side))
             return true;
-    return row.work == Work::Plant && state.holdsBoth == side && state.graveyard && *state.graveyard != side;
+    return row.work == Work::Plant && StandardDue(state, side);
 }
 
 // The other side is taking ground there. An own point and one that was never owned look alike to the client then; both

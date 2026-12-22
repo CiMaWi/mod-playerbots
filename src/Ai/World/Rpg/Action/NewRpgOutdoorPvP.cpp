@@ -190,7 +190,26 @@ void Note(Player* bot, Visit const& data, std::string_view choice, std::string_v
     Objectives::AreaRow const& row = Objectives::RowOf(data.area);
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Objective, choice, reason, value,
                        {{row.word, static_cast<float>(static_cast<uint8>(row.area))}},
-                       data.point < row.points.size() ? row.points[data.point].entry : row.load.source);
+                       data.point < row.points.size()        ? row.points[data.point].entry
+                       : row.work == Objectives::Work::Plant ? row.standards[bot->GetTeamId()].scout
+                                                             : row.load.source);
+}
+
+// The place the visit walks to is not its goal any more: its trip ends, and its end is read at once, so that no later
+// walk takes it for its own
+void DropTrip(PlayerbotAI* botAI, char const* text)
+{
+    BotTravel& travel = botAI->GetTravel();
+    if (!travel.Trip() || travel.TripHolder() != static_cast<uint32>(RPG_OUTDOOR_PVP) || botAI->GetBot()->IsInFlight())
+        return;
+    RpgStatus::TripEnded(botAI, StatusEnd::Outcome::Interrupted, {.word = "objective", .text = text});
+    RpgStatus::TakeTripEnd(botAI);
+}
+
+bool StandardIsDue(PlayerbotAI* botAI, Visit const& data, Objectives::AreaRow const& row)
+{
+    return row.work == Objectives::Work::Plant && !data.single && !data.noStandard &&
+           Objectives::StandardDue(Seen(botAI, row), static_cast<uint8>(botAI->GetBot()->GetTeamId()));
 }
 }  // namespace
 
@@ -217,6 +236,8 @@ bool NewRpgOutdoorPvpAction::Execute(Event /*event*/)
         return *fetching;
     if (row.work == Objectives::Work::Carry)
         return Carry(data, row, now);
+    if (std::optional<bool> const planting = PlantStandard(data, row, now))
+        return *planting;
     if (data.point == Visit::NO_POINT && !Choose(data, row, now))
     {
         if (data.taken)
@@ -247,9 +268,10 @@ bool NewRpgOutdoorPvpAction::Execute(Event /*event*/)
             }
             data.tried |= static_cast<uint8>(1u << data.point);
             if (data.single ||
-                !Objectives::GoesOn(data.taken,
-                                    Objectives::WantedLeft(row, Seen(botAI, row), static_cast<uint8>(bot->GetTeamId()),
-                                                           Wanted(bot, data, row), data.tried)))
+                (!StandardIsDue(botAI, data, row) &&
+                 !Objectives::GoesOn(data.taken,
+                                     Objectives::WantedLeft(row, Seen(botAI, row), static_cast<uint8>(bot->GetTeamId()),
+                                                            Wanted(bot, data, row), data.tried))))
             {
                 RpgStatus::End(botAI, StatusEnd::Outcome::Finished, {.word = verdict.word});
                 return true;
@@ -429,8 +451,13 @@ bool NewRpgOutdoorPvpAction::WithUnflaggedPerson(Player* bot)
 
 bool NewRpgOutdoorPvpAction::Carries(Player const* bot)
 {
-    return std::any_of(Objectives::AREAS.begin(), Objectives::AREAS.end(),
-                       [bot](Objectives::AreaRow const& row) { return row.load.aura && bot->HasAura(row.load.aura); });
+    return std::any_of(
+        Objectives::AREAS.begin(), Objectives::AREAS.end(),
+        [bot](Objectives::AreaRow const& row)
+        {
+            return (row.load.aura && bot->HasAura(row.load.aura)) ||
+                   (row.work == Objectives::Work::Plant && bot->HasAura(row.standards[bot->GetTeamId()].aura));
+        });
 }
 
 void NewRpgOutdoorPvpAction::WatchCarry(PlayerbotAI* botAI, Visit& data, Objectives::AreaRow const& row, uint32 now)
@@ -464,14 +491,7 @@ void NewRpgOutdoorPvpAction::WatchCarry(PlayerbotAI* botAI, Visit& data, Objecti
         changed = true;
     if (!changed)
         return;
-    BotTravel& travel = botAI->GetTravel();
-    if (travel.Trip() && travel.TripHolder() == static_cast<uint32>(RPG_OUTDOOR_PVP) && !bot->IsInFlight())
-    {
-        // Its end is read at once, so that no later walk takes it for its own
-        RpgStatus::TripEnded(botAI, StatusEnd::Outcome::Interrupted,
-                             {.word = "objective", .text = "the load changed where the visit goes"});
-        RpgStatus::TakeTripEnd(botAI);
-    }
+    DropTrip(botAI, "the load changed where the visit goes");
 }
 
 bool NewRpgOutdoorPvpAction::Carry(Visit& data, Objectives::AreaRow const& row, uint32 now)
@@ -583,6 +603,23 @@ bool NewRpgOutdoorPvpAction::Take(Visit& data, uint32 now)
         case ::GoTo::Answer::There:
             break;
     }
+    if (GetsReady())
+        return true;
+    GameObject* const load = botAI->GetGameObject(data.load);
+    SpellInfo const* const opening = load ? sSpellMgr->GetSpellInfo(OpeningSpell(bot, load)) : nullptr;
+    if (!opening)
+        return passOver();
+    data.actedMs = now;
+    // The spell deletes itself. The object has a lock, so the core takes no plain use of it (CanBeUsedDirectlyBy)
+    Spell* const spell = new Spell(bot, opening, TRIGGERED_NONE);
+    spell->m_targets.SetGOTarget(load);
+    if (SpellCastResult const result = spell->prepare(&spell->m_targets); result != SPELL_CAST_OK)
+        Note(bot, data, "refused", "load", static_cast<float>(result));
+    return true;
+}
+
+bool NewRpgOutdoorPvpAction::GetsReady()
+{
     if (GetToGround(Ground::Origin::Pick))
         return true;
     if (bot->IsMounted())
@@ -597,17 +634,150 @@ bool NewRpgOutdoorPvpAction::Take(Visit& data, uint32 now)
     }
     if (bot->isMoving() && !Steering::Refuses(botAI))
         bot->StopMoving();
-    GameObject* const load = botAI->GetGameObject(data.load);
-    SpellInfo const* const opening = load ? sSpellMgr->GetSpellInfo(OpeningSpell(bot, load)) : nullptr;
-    if (!opening)
-        return passOver();
+    return false;
+}
+
+Objectives::StandardVerdict NewRpgOutdoorPvpAction::WatchStandard(PlayerbotAI* botAI, Visit& data,
+                                                                  Objectives::AreaRow const& row, uint32 now)
+{
+    if (row.work != Objectives::Work::Plant)
+        return {};
+    Player* const bot = botAI->GetBot();
+    uint8 const side = static_cast<uint8>(bot->GetTeamId());
+    bool const carrying = bot->HasAura(row.standards[side].aura);
+    bool const changed = carrying != data.carrying;
+    if (changed || !data.standardMs || getMSTimeDiff(data.standardMs, now) >= LOOK_MS)
+    {
+        data.standardMs = now;
+        data.standardDue = StandardIsDue(botAI, data, row);
+    }
+    if (changed)
+    {
+        data.carrying = carrying;
+        data.load.Clear();
+        data.actedMs = 0;
+        data.tries = 0;
+        if (carrying)
+        {
+            Note(bot, data, "arrive", "standard", data.taken);
+            if (!data.arrivedMs)
+                data.arrivedMs = now;
+        }
+        else if (Seen(botAI, row).graveyard == side)
+        {
+            ++data.taken;
+            ++botAI->objectiveMemory.results;
+            Note(bot, data, "taken", "standard", data.taken);
+        }
+        else
+            Note(bot, data, "lost", "standard", data.taken);
+    }
+    Objectives::StandardFacts facts;
+    facts.carrying = carrying;
+    facts.due = data.standardDue;
+    facts.refused = data.noStandard;
+    facts.switchedOff = !IsOn(row.area);
+    facts.grouped = WithUnflaggedPerson(bot);
+    facts.deaths = data.deaths;
+    facts.stepMs = data.standard ? Since(data.setOutMs, now) : 0;
+    facts.visitMs = Since(data.arrivedMs, now);
+    facts.stayMs = data.stayMs;
+    facts.wayMs = data.wayMs;
+    Objectives::StandardVerdict const verdict = Objectives::JudgeStandard(facts);
+    if (static_cast<uint8>(verdict.step) != data.standard)
+    {
+        data.standard = static_cast<uint8>(verdict.step);
+        data.setOutMs = now;
+        data.giverMs = 0;
+        data.point = Visit::NO_POINT;
+        data.inside = false;
+        DropTrip(botAI, "the standard changed where the visit goes");
+    }
+    return verdict;
+}
+
+std::optional<bool> NewRpgOutdoorPvpAction::PlantStandard(Visit& data, Objectives::AreaRow const& row, uint32 now)
+{
+    Objectives::StandardVerdict const verdict = WatchStandard(botAI, data, row, now);
+    switch (verdict.step)
+    {
+        case Objectives::StandardStep::None:
+            return std::nullopt;
+        case Objectives::StandardStep::End:
+            RpgStatus::End(botAI, verdict.outcome, {.word = verdict.word});
+            return true;
+        case Objectives::StandardStep::Fetch:
+            return AskForStandard(data, row, now);
+        case Objectives::StandardStep::Plant:
+            break;
+    }
+    // A failed walk ends the status, and `data` with it
+    if (std::optional<bool> const walk =
+            Away(WorldPosition(row.map, row.graveyard.x, row.graveyard.y, row.graveyard.z), GIVER_SIGHT_YARDS))
+        return *walk;
+    if (data.load.IsEmpty())
+    {
+        std::list<GameObject*> banners;
+        bot->GetGameObjectListWithEntryInGrid(
+            banners, std::vector<uint32>(row.graveyard.banners.begin(), row.graveyard.banners.end()),
+            GIVER_SEARCH_YARDS);
+        auto const banner =
+            std::find_if(banners.begin(), banners.end(), [](GameObject* object) { return object->isSpawned(); });
+        if (banner == banners.end() ||
+            std::find(data.passed.begin(), data.passed.end(), (*banner)->GetGUID()) != data.passed.end())
+        {
+            RpgStatus::End(botAI, StatusEnd::Outcome::Stuck, {.word = "no_banner"});
+            return true;
+        }
+        data.load = (*banner)->GetGUID();
+    }
+    return Take(data, now);
+}
+
+bool NewRpgOutdoorPvpAction::AskForStandard(Visit& data, Objectives::AreaRow const& row, uint32 now)
+{
+    Objectives::Standard const& own = row.standards[bot->GetTeamId()];
+    // A failed walk ends the status, and `data` with it
+    if (std::optional<bool> const walk = Away(WorldPosition(row.map, own.x, own.y, own.z), GIVER_SIGHT_YARDS))
+        return *walk;
+    if (!data.giverMs)
+        data.giverMs = now;
+    auto const without = [&](char const* why)
+    {
+        Note(bot, data, "refused", why, data.tries);
+        data.noStandard = true;
+        return true;
+    };
+    Creature* const scout = bot->FindNearestCreature(own.scout, GIVER_SEARCH_YARDS);
+    ::GoTo::Answer const way = scout ? Approach(scout->GetGUID(), GIVER_REACH_YARDS) : ::GoTo::Answer::Failed;
+    if (way == ::GoTo::Answer::Going)
+        return true;
+    if (way == ::GoTo::Answer::Failed)
+        return getMSTimeDiff(data.giverMs, now) < GIVER_WAIT_MS ? ForceToWait(urand(STAND_MIN_MS, STAND_MAX_MS))
+                                                                : without("no_scout");
+    if (GetsReady())
+        return true;
+    if (data.actedMs && getMSTimeDiff(data.actedMs, now) < ACT_AGAIN_MS)
+        return true;
+    if (data.tries >= TAKE_TRIES)
+        return without("standard");
     data.actedMs = now;
-    // The spell deletes itself. The object has a lock, so the core takes no plain use of it (CanBeUsedDirectlyBy)
-    Spell* const spell = new Spell(bot, opening, TRIGGERED_NONE);
-    spell->m_targets.SetGOTarget(load);
-    if (SpellCastResult const result = spell->prepare(&spell->m_targets); result != SPELL_CAST_OK)
-        Note(bot, data, "refused", "load", static_cast<float>(result));
-    return true;
+    ++data.tries;
+    // As a client asks: the scout shows the option only while the standard can be had (OutdoorPvP::CanTalkTo)
+    WorldPacket hello(CMSG_GOSSIP_HELLO, 8);
+    hello << scout->GetGUID();
+    bot->GetSession()->HandleGossipHelloOpcode(hello);
+    GossipMenu const& menu = bot->PlayerTalkClass->GetGossipMenu();
+    for (auto const& [option, item] : menu.GetMenuItems())
+        if (item.OptionType == GOSSIP_OPTION_OUTDOORPVP)
+        {
+            WorldPacket select(CMSG_GOSSIP_SELECT_OPTION, 8 + 4 + 4);
+            select << scout->GetGUID() << static_cast<uint32>(menu.GetMenuId()) << static_cast<uint32>(option);
+            bot->GetSession()->HandleGossipSelectOptionOpcode(select);
+            return true;
+        }
+    bot->PlayerTalkClass->SendCloseGossip();
+    return without("standard");
 }
 
 bool NewRpgOutdoorPvpAction::HandIn(Visit& data, Objectives::AreaRow const& row, uint32 now)
@@ -652,6 +822,17 @@ bool NewRpgOutdoorPvpAction::EndOverdue(PlayerbotAI* botAI)
         RpgStatus::End(botAI, verdict.outcome, {.word = verdict.word});
         return true;
     }
+    if (!Fetches(*data))
+    {
+        Objectives::StandardVerdict const standard = WatchStandard(botAI, *data, Objectives::RowOf(data->area), Now());
+        if (standard.step == Objectives::StandardStep::End)
+        {
+            RpgStatus::End(botAI, standard.outcome, {.word = standard.word});
+            return true;
+        }
+        if (standard.step != Objectives::StandardStep::None)
+            return false;
+    }
     // The point's result and the bar's rest are the visit's own ticks'
     Objectives::RunFacts facts = FactsOf(botAI->GetBot(), *data, Now());
     facts.owner.reset();
@@ -676,6 +857,8 @@ void NewRpgOutdoorPvpAction::EndVisit(PlayerbotAI* botAI, Visit const& data, Sta
     // the bot off every mount and flight
     if (Objectives::AreaRow const& row = Objectives::RowOf(data.area); row.load.aura)
         botAI->GetBot()->RemoveAurasDueToSpell(row.load.aura);
+    else if (row.work == Objectives::Work::Plant)
+        botAI->GetBot()->RemoveAurasDueToSpell(row.standards[botAI->GetBot()->GetTeamId()].aura);
     if (!StatusEnd::Judged(outcome))
         return;
     Objectives::AreaMemory& memory = botAI->objectiveMemory.Of(data.area);
@@ -690,10 +873,10 @@ void NewRpgOutdoorPvpAction::OnDeath(Player* player)
     Visit* const data = botAI ? VisitOf(botAI) : nullptr;
     if (!data || !data->arrivedMs || data->deaths == std::numeric_limits<uint8>::max())
         return;
-    // A Carry visit's place is its whole zone: a carrier can be met anywhere on its way
+    // A carrier's place is its whole zone: it can be met anywhere on its way
     Objectives::AreaRow const& row = Objectives::RowOf(data->area);
-    if (row.work == Objectives::Work::Carry ? player->GetZoneId() == row.zone
-                                            : Inside(player, row, data->point, DEATH_SHARE))
+    if (row.work == Objectives::Work::Carry || data->standard ? player->GetZoneId() == row.zone
+                                                              : Inside(player, row, data->point, DEATH_SHARE))
         ++data->deaths;
 }
 

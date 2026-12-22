@@ -64,6 +64,7 @@ struct TableWorld
     }
 
     bool HasObject(std::uint32_t entry) const { return entry != 1; }
+    bool HasCreature(std::uint32_t entry) const { return entry != 1; }
     bool HasSpell(std::uint32_t id) const { return id != 1; }
 };
 

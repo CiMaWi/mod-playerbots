@@ -123,6 +123,32 @@ int main()
     Check(!ChoosePoint(row, state, SIDE_ALLIANCE, facts), "none is left");
     Check(!ChoosePoint(RowOf(Area::Silithus), state, SIDE_ALLIANCE, facts), "an area without points has none");
 
+    AreaState twin;
+    Check(!StandardDue(twin, SIDE_HORDE), "standard: nothing known, nothing due");
+    twin.holdsBoth = SIDE_HORDE;
+    twin.graveyard = SIDE_ALLIANCE;
+    Check(StandardDue(twin, SIDE_HORDE) && !StandardDue(twin, SIDE_ALLIANCE), "standard: due to who holds both");
+    twin.graveyard = SIDE_HORDE;
+    Check(!StandardDue(twin, SIDE_HORDE), "standard: planted already");
+    StandardFacts standard;
+    Check(JudgeStandard(standard).step == StandardStep::None, "standard: not due, the points are worked");
+    standard.due = true;
+    Check(JudgeStandard(standard).step == StandardStep::Fetch, "standard: due, it is fetched");
+    standard.refused = true;
+    Check(JudgeStandard(standard).step == StandardStep::None, "standard: another one carries it");
+    standard.carrying = true;
+    Check(JudgeStandard(standard).step == StandardStep::Plant, "standard: in hand, it is planted");
+    standard.stayMs = 1000;
+    standard.visitMs = 2000;
+    Check(JudgeStandard(standard).step == StandardStep::Plant, "standard: planted whatever the time");
+    standard.carrying = standard.refused = false;
+    Check(std::string(JudgeStandard(standard).word) == "stay_over", "standard: not fetched after the visit's time");
+    standard.stayMs = 0;
+    standard.stepMs = 30 * 60 * 1000;
+    Check(std::string(JudgeStandard(standard).word) == "never_arrived", "standard: the way has a limit");
+    standard.grouped = true;
+    Check(std::string(JudgeStandard(standard).word) == "grouped", "standard: not for an unflagged person's group");
+
     CarryFacts carry;
     carry.placeLeft = true;
     carry.grouped = true;

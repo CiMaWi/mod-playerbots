@@ -219,6 +219,58 @@ inline CarryVerdict JudgeCarry(CarryFacts const& carry, RunTuning const& tuning 
                            : CarryVerdict{CarryStep::End, Outcome::Abandoned, "no_load"};
 }
 
+// Plant (outdoor-pvp-objectives WOP21): with both points held the standard is fetched from the side's scout and planted
+// at the graveyard. The points themselves are Judge's
+enum class StandardStep : std::uint8_t
+{
+    None,   // nothing to fetch: the visit works the points
+    Fetch,  // to the scout, and ask for it
+    Plant,  // to the graveyard's banner with it
+    End
+};
+
+struct StandardVerdict
+{
+    StandardStep step{StandardStep::None};
+    StatusEnd::Outcome outcome{StatusEnd::Outcome::Finished};
+    char const* word{""};
+};
+
+struct StandardFacts
+{
+    bool carrying{false};
+    bool due{false};      // StandardDue
+    bool refused{false};  // the scout had none for the bot in this visit: another one carries it
+    bool switchedOff{false};
+    bool grouped{false};  // as RunFacts'
+    std::uint32_t deaths{0};
+    std::uint32_t stepMs{0};   // since it set out to the scout, or with the standard
+    std::uint32_t visitMs{0};  // as RunFacts'
+    std::uint32_t stayMs{0};
+    std::uint32_t wayMs{0};
+};
+
+// The rules in order, as JudgeCarry's: a standard in hand is planted whatever the time
+inline StandardVerdict JudgeStandard(StandardFacts const& standard, RunTuning const& tuning = {})
+{
+    using StatusEnd::Outcome;
+    if (!standard.carrying && (!standard.due || standard.refused))
+        return {};
+    if (standard.switchedOff)
+        return {StandardStep::End, Outcome::Abandoned, "off"};
+    if (standard.grouped)
+        return {StandardStep::End, Outcome::Abandoned, "grouped"};
+    if (standard.deaths >= tuning.maxDeaths)
+        return {StandardStep::End, Outcome::Abandoned, "deaths"};
+    if (standard.stepMs >= std::max(standard.wayMs, tuning.setOutMs))
+        return {StandardStep::End, Outcome::Stuck, "never_arrived"};
+    if (standard.carrying)
+        return {StandardStep::Plant, Outcome::Finished, "plant"};
+    if (standard.stayMs && standard.visitMs >= standard.stayMs)
+        return {StandardStep::End, Outcome::TimedOut, "stay_over"};
+    return {StandardStep::Fetch, Outcome::Finished, "fetch"};
+}
+
 // The nearest place not looked at yet; empty: none is left
 inline std::optional<std::size_t> ChooseSource(std::span<Source const> sources, std::uint32_t looked, float x, float y)
 {

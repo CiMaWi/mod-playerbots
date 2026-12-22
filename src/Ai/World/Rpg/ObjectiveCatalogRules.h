@@ -43,7 +43,8 @@ constexpr float TRIGGER_YARDS = 5.0f;  // the table's place of a depot lies this
 
 // The first thing of the row that does not hold; empty: the row is usable.
 // World: float RadiusOf(entry), 0 when it is no capture point; std::optional<QuestFacts> QuestOf(id);
-// std::optional<TriggerFacts> TriggerOf(id); bool HasObject(entry); bool HasSpell(id)
+// std::optional<TriggerFacts> TriggerOf(id); bool HasObject(entry); bool HasCreature(entry);
+// bool HasSpell(id)
 template <class World>
 std::optional<Flaw> FlawOf(AreaRow const& row, World const& world)
 {
@@ -77,6 +78,18 @@ std::optional<Flaw> FlawOf(AreaRow const& row, World const& world)
             return Flaw{"load", entry};
     if (row.load.aura && !world.HasSpell(row.load.aura))
         return Flaw{"load_aura", row.load.aura};
+    if (row.work != Work::Plant)
+        return std::nullopt;
+    for (Standard const& standard : row.standards)
+    {
+        if (!world.HasCreature(standard.scout))
+            return Flaw{"scout", standard.scout};
+        if (!world.HasSpell(standard.aura))
+            return Flaw{"standard_aura", standard.aura};
+    }
+    for (std::uint32_t const banner : row.graveyard.banners)
+        if (!world.HasObject(banner))
+            return Flaw{"banner", banner};
     return std::nullopt;
 }
 }  // namespace Objectives
