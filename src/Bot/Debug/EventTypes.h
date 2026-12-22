@@ -57,6 +57,7 @@ enum class EventType : uint8_t
     GoldOut,
     GroupJoin,   // groups and guilds WS10: a bot joined a group
     GroupLeave,  // a bot left a group, with the cause
+    Guild,       // guilds WGU1b: a bot guild was founded, joined, left, dissolved (src the word, amount its members)
     Hearth,
     Inventory,
     ItemIn,
@@ -209,6 +210,7 @@ constexpr std::array<TypeRow, EVENT_TYPE_COUNT> TYPES = {{
     {EventType::GoldOut, "GoldOut", ROW_ONLY},
     {EventType::GroupJoin, "GroupJoin", ROW_ONLY},
     {EventType::GroupLeave, "GroupLeave", ROW_ONLY},
+    {EventType::Guild, "Guild", ROW_ONLY},
     {EventType::Hearth, "Hearth", ROW_ONLY},
     {EventType::Inventory, "Inventory", ROW_ONLY},
     {EventType::ItemIn, "ItemIn", ROW_ONLY},

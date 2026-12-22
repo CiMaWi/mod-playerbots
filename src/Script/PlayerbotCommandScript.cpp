@@ -63,6 +63,7 @@
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "GroupPurposeMgr.h"
+#include "GuildBook.h"
 #include "GuildTaskMgr.h"
 #include "ItemFightCommands.h"
 #include "ItemUseCommands.h"
@@ -466,6 +467,17 @@ public:
             {"", FriendMgr::HandleListCommand, SEC_PLAYER, Console::Yes},
         };
 
+        // Guilds WGU1b: the guild book. list, show and check read; the others are fixtures that change the world
+        static ChatCommandTable playerbotsGuildCommandTable = {
+            {"list", GuildBook::HandleListCommand, SEC_PLAYER, Console::Yes},
+            {"show", GuildBook::HandleShowCommand, SEC_PLAYER, Console::Yes},
+            {"check", GuildBook::HandleCheckCommand, SEC_PLAYER, Console::Yes},
+            {"found", GuildBook::HandleFoundCommand, SEC_GAMEMASTER, Console::Yes},
+            {"join", GuildBook::HandleJoinCommand, SEC_GAMEMASTER, Console::Yes},
+            {"leave", GuildBook::HandleLeaveCommand, SEC_GAMEMASTER, Console::Yes},
+            {"aim", GuildBook::HandleAimCommand, SEC_GAMEMASTER, Console::Yes},
+        };
+
         // Groups and guilds WS12b: a bot's request for members; want changes the world, list reads
         static ChatCommandTable playerbotsAssemblyCommandTable = {
             {"want", AssemblyMgr::HandleWantCommand, SEC_GAMEMASTER, Console::Yes},
@@ -514,6 +526,7 @@ public:
             {"past", BotPastMgr::HandlePastCommand, SEC_GAMEMASTER, Console::Yes},
             {"acquaintances", AcquaintanceMgr::HandleCommand, SEC_GAMEMASTER, Console::Yes},
             {"friends", playerbotsFriendsCommandTable},
+            {"guild", playerbotsGuildCommandTable},
             {"debug", playerbotsDebugCommandTable},
             {"account", playerbotsAccountCommandTable},
             {"testplayer", playerbotsTestPlayerCommandTable},

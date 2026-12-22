@@ -45,6 +45,7 @@
 #include "FlightMap.h"
 #include "FocusStrategy.h"
 #include "FriendMgr.h"
+#include "GuildBook.h"
 #include "PlayerbotsDatabase.h"
 #include "RouteCheck.h"
 #include "PlayerbotsRequiredTables.h"
@@ -980,6 +981,8 @@ public:
         AssemblyMgr::Instance().Load();
         FriendMgr::Instance().Load();  // The bots' friendships (WS11a): one query, before any bot logs in
         BotStores::RegisterForget("friendship", [](uint32 guid) { FriendMgr::Instance().ForgetBot(guid); });
+        GuildBook::Instance().Load();  // The bots' guilds (WGU1b): one query, after the core's guilds
+        BotStores::RegisterForget("guild book", [](uint32 guid) { GuildBook::Instance().ForgetBot(guid); });
         PvpGearMgr::Instance().Load();  // Catalogue from the PvP vendors (the loadouts are memory only)
         LoadoutStore::Load();  // The loadout store (WLO4): one query, before any bot logs in; registers its forget
         BotStores::RegisterForget("pvp gear", [](uint32 guid) { PvpGearMgr::Instance().ForgetBot(guid); });
@@ -1064,6 +1067,8 @@ public:
             TimeHookCall("WorldHook QuestGroup", [] { QuestGroupBoard::Instance().Update(); });
             // The bots' friendships: a pass over the groups every group sample, a write every FlushSeconds
             TimeHookCall("WorldHook Friends", [diff] { FriendMgr::Instance().Update(diff); });
+            // The guild book: one guild judged per tick, a write when something changed
+            TimeHookCall("WorldHook GuildBook", [] { GuildBook::Instance().Update(); });
             // Loadouts WLO6b: the PvP buy picks, every online random bot once per 300 s, a few per tick
             TimeHookCall("WorldHook LoadoutBuy", [diff] { Loadout::UpdateBuyPicks(diff); });
             // The dungeon catalogue's provisions places: once, when the indexes are built; afterwards one bool
@@ -1118,6 +1123,7 @@ public:
         WorldLogWriter::Instance().Shutdown();
         AcquaintanceMgr::Instance().Shutdown();
         FriendMgr::Instance().Shutdown();
+        GuildBook::Instance().Shutdown();
         // The natural traces end before the writer they share with the pvptest records stops
         NaturalTrace::Shutdown();
         PvpTestMgr::Instance().Shutdown();

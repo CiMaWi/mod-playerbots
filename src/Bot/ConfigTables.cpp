@@ -31,6 +31,7 @@
 #include "DungeonRunConfig.h"
 #include "FleeConfig.h"
 #include "FriendsConfig.h"
+#include "GuildsConfig.h"
 #include "ItemUseConfig.h"
 #include "LadderConfig.h"
 #include "Log.h"
@@ -389,6 +390,7 @@ std::vector<ConfigTableEntry> BuildRegistry()
         MakeEntry(QuestGroupFamily, QuestGroupConfigStorage()),
         MakeEntry(CompanyFamily, CompanyConfigStorage()),
         MakeEntry(DungeonRunFamily, DungeonRunConfigStorage()),
+        MakeEntry(GuildsFamily, GuildsConfigStorage()),
         MakeEntry(MatchLogFamily, sPlayerbotAIConfig.MatchLog),
         MakeEntry(PvpTestFamily, sPlayerbotAIConfig.PvpTest),
         MakeEntry(TestPlayerFamily, sPlayerbotAIConfig.TestPlayer),

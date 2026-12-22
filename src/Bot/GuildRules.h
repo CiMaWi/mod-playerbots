@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <string_view>
 #include <vector>
 
 #include "TraitRules.h"
@@ -137,6 +138,21 @@ enum class Aim : uint8_t
     Social
 };
 constexpr std::size_t AIM_COUNT = 4;
+constexpr std::array<std::string_view, AIM_COUNT> AIM_WORDS = {"questing", "raiding", "professions", "social"};
+
+constexpr std::string_view AimWord(Aim aim) { return AIM_WORDS[static_cast<std::size_t>(aim)]; }
+
+constexpr bool ParseAim(std::string_view word, Aim& aim)
+{
+    for (std::size_t i = 0; i < AIM_COUNT; ++i)
+        if (AIM_WORDS[i] == word)
+        {
+            aim = static_cast<Aim>(i);
+            return true;
+        }
+
+    return false;
+}
 
 // What each aim's raw score is for a bot of a given wish (base + perWish * wish) and its spread around that, fitted
 // over the bots that wish to found (the selftest measures it). A founder's score is what it has beyond that, so the
@@ -232,12 +248,12 @@ inline uint32_t Target(Aim aim, uint32_t guildId, uint32_t members, uint32_t mem
     if (aim == Aim::Social)
         return SOCIAL_TARGET;
 
-    uint32_t const small = SmallTarget(guildId);
+    uint32_t const smallest = SmallTarget(guildId);
     uint32_t const raid = RaidSize(largestRaid);
-    if (aim != Aim::Raiding || !members || raid <= small)
-        return small;
+    if (aim != Aim::Raiding || !members || raid <= smallest)
+        return smallest;
 
-    return small + (raid - small) * std::min(membersNearCap, members) / members;
+    return smallest + (raid - smallest) * std::min(membersNearCap, members) / members;
 }
 
 // ---- What a guild lacks
