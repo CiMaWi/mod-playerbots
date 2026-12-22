@@ -93,6 +93,7 @@
 #include "NaturalTurn.h"
 #include "NewRpgAction.h"
 #include "NewRpgDoFish.h"
+#include "NewRpgDoJoin.h"
 #include "NewRpgHelpers.h"
 #include "NewRpgStatusEnd.h"
 #include "NewRpgStrategy.h"
@@ -977,6 +978,12 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
 
     // Update the bot's group status (moved to helper function)
     UpdateAIGroupMaster();
+
+    // Dungeons-3 WF13 (WF.6): a member inside its run has the status join and no trip. Asked here and not only in the
+    // status update: the run's driver acts ahead of that action nearly each tick. Two flags and one read outside an
+    // instance
+    if (bot->IsAlive() && !bot->IsInCombat())
+        NewRpgDoJoinAction::HoldInside(this);
 
     // Update internal AI
     // LG3: the check's state before its step, for the `Scheduler step:` row after it (counters only)

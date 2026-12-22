@@ -132,12 +132,6 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
     Planner::PlannerHook(botAI, bot, sick, workable);
     // Planner PN54: an idle test bot's pass is traced to its exit (ProbeIdle); one compare for any other bot
     bool const probeIdle = TestProbe::On(botAI->testConstraints) && info.GetStatus() == RPG_IDLE;
-    // Dungeons-3 WF13 (WF.6): a member inside its run has the status join and no trip, before a trip's scheduled work
-    // can step one it brought along
-    using GroupPurposeRules::InsideMove;
-    InsideMove const inside = NewRpgDoJoinAction::HoldInside(botAI);
-    if (inside == InsideMove::Join || inside == InsideMove::EndTrip)
-        return true;
     // GM orders were taken before the engine ran (TravelOrders::TakeAndApply in PlayerbotAI::UpdateAI)
     if (NewRpgTravelAction::ConsumeScheduledWork(botAI))
     {
@@ -145,9 +139,10 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
             ProbeIdle(botAI, "scheduled", "-", nullptr);
         return true;
     }
-    // Inside, the purpose alone ends that status (NewRpgDoJoinAction::Execute): no rest for the sickness, no way
-    // blocked, no deadline here. The run's driver leads the member
-    if (inside == InsideMove::Keep)
+    // Dungeons-3 WF13 (WF.6): a member inside its run has the status join (PlayerbotAI::UpdateAI gave it), and the
+    // purpose alone ends it (NewRpgDoJoinAction::Execute): no rest for the sickness, no way blocked, no deadline here.
+    // The run's driver leads the member
+    if (NewRpgDoJoinAction::HoldInside(botAI) != GroupPurposeRules::InsideMove::Outside)
         return false;
     NewRpgStatus status = info.GetStatus();
     // Resurrection sickness (upkeep §3.5): a sick bot rests until the sickness ends. Any other status ends, an errand
