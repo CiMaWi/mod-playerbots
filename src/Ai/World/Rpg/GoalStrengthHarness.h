@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include "GoalDungeonHarness.h"
 #include "GoalInterface.h"
 #include "GoalModelHarness.h"
 #include "StrengthRead.h"
@@ -160,6 +161,132 @@ inline bool Marked(Ranked const& ranked)
                        [](Option const& option) { return option.strength; });
 }
 }  // namespace StrengthBench
+
+// Dungeons-2 WE9 (WE.6, plan 3.6): strength's gear remedy `dungeon` in the planner. The search: a gear option only at
+// strength's place (strength, its tier, the choice `dungeon`, a checkpoint with the parts read), never while a
+// purpose lives or in a group. The rows: buy, then the dungeon, then earn; a request that ended is not repeated inside
+// strength's memory, nor one assembly's memory blocks; a capped candidate leaves the choice to earn
+inline void GearDungeonChecks(std::vector<Check>& checks, GatherNode const& circuit)
+{
+    using Strength::Reason;
+    using Strength::Remedy;
+    using StrengthBench::ChoiceText;
+    using StrengthBench::TopWord;
+    Draws draw{GEAR_SEED + 1};
+    std::uint32_t made = 0;
+    std::uint32_t lives = 0;
+    std::string misplaced;
+    std::string living;
+    for (std::uint32_t index = 0; index < GEAR_CASES; ++index)
+    {
+        GearCase const gear = GearCaseOf(draw);
+        Situation const filled = FilledGear(gear.bot, gear.situation);
+        Ranked const ranked = Rank(gear.bot, filled);
+        bool const chose = ranked.strength && ranked.strength->choice.remedy == Remedy::Dungeon;
+        bool const asked = gear.situation.strengthAsked && gear.situation.strength.read;
+        for (Option const& option : ranked.options)
+            if (IsGear(option))
+            {
+                ++made;
+                if (!option.strength || TierOf(option) != Tier::Strength || !chose || !asked)
+                    NoteCase(misplaced, index);
+            }
+        if ((!asked && chose) || (!gear.situation.strengthAsked && GearFor(ranked)))
+            NoteCase(misplaced, index);
+        if (gear.bot.purpose || gear.bot.groupSize)
+        {
+            if (asked && Strength::LevelOf(Strength::Part::Gear, gear.bot.strength) == Strength::PartLevel::FarBehind)
+                ++lives;
+            if (GearFor(ranked) || chose || filled.strength.dungeonOk)
+                NoteCase(living, index);
+        }
+    }
+    Add(checks,
+        "strength WE9 (search): a gear option is strength's, in its tier, only with the choice dungeon at a checkpoint "
+        "with the parts read",
+        made > 0 && misplaced.empty(),
+        std::to_string(GEAR_CASES) + " cases, " + std::to_string(made) + " gear options" +
+            (misplaced.empty() ? "" : "; misplaced:" + misplaced));
+    Add(checks,
+        "strength WE9 (search): never while a purpose lives or in a group: no figure, no choice dungeon, no option",
+        lives > 0 && living.empty(),
+        std::to_string(lives) + " far behind with a purpose or a group" + (living.empty() ? "" : "; living:" + living));
+
+    // The order (WE.6): a purse that pays and an auctioneer near buy; a short purse with an earn circuit and an
+    // eligible dungeon asks for it (so does a full purse with the auctioneer beyond the bound); with the candidate
+    // blocked (assembly's memory) or capped (the party limit) the figure stays empty and the bot earns
+    Snapshot const poor = GearBot(12, GEAR_POOR, GEAR_FAR);
+    Snapshot const rich = GearBot(12, GEAR_RICH, GEAR_FAR);
+    DungeonCandidate const near = CandidateOf({}, 2.0f);
+    DungeonCandidate blocked = near;
+    blocked.blocked = true;
+    DungeonCandidate capped = near;
+    capped.capped = true;
+    auto const situationOf =
+        [&circuit](Snapshot const& bot, DungeonCandidate const& candidate, float way, Strength::Memory const& memory)
+    {
+        Situation situation = DungeonSituation({candidate});
+        AskStrength(bot, situation, way);
+        situation.strength.memory = memory;
+        situation.earn = circuit;
+        return FilledGear(bot, situation);
+    };
+    float const noAuctioneer = std::numeric_limits<float>::infinity();
+    auto const remedyOf = [](Ranked const& ranked)
+    { return ranked.strength ? ranked.strength->choice.remedy : Remedy::None; };
+    auto const buyErrand = [](Ranked const& ranked)
+    {
+        return std::any_of(ranked.options.begin(), ranked.options.end(), [](Option const& option)
+                           { return option.kind == GoalKind::Errand && option.reason == STRENGTH_GEAR_REASON; });
+    };
+    Ranked const buys = Rank(rich, situationOf(rich, near, NEAR_AUCTIONEER, {}));
+    Ranked const farBuy = Rank(rich, situationOf(rich, near, noAuctioneer, {}));
+    Situation const askedSituation = situationOf(poor, near, noAuctioneer, {});
+    Ranked const asks = Rank(poor, askedSituation);
+    Situation const blockedSituation = situationOf(poor, blocked, noAuctioneer, {});
+    Ranked const earns = Rank(poor, blockedSituation);
+    Situation const cappedSituation = situationOf(poor, capped, noAuctioneer, {});
+    Ranked const cappedEarns = Rank(poor, cappedSituation);
+    Add(checks,
+        "strength WE9: gear far behind buys with the purse and an auctioneer near; asks for an eligible dungeon with a "
+        "short purse or the auctioneer far, first, no earning; blocked or capped no figure and it earns",
+        remedyOf(buys) == Remedy::Buy && buyErrand(buys) && !GearFor(buys) && remedyOf(farBuy) == Remedy::Dungeon &&
+            GearFor(farBuy) && remedyOf(asks) == Remedy::Dungeon && askedSituation.strength.dungeonOk &&
+            Top(asks) == GearFor(asks, DUNGEON_ID) && !Has(asks, GoalKind::Money) &&
+            asks.strength->choice.reason == Reason::Holds && remedyOf(earns) == Remedy::Earn &&
+            !blockedSituation.strength.dungeonOk && Has(earns, GoalKind::Money) && !GearFor(earns) &&
+            remedyOf(cappedEarns) == Remedy::Earn && !cappedSituation.strength.dungeonOk &&
+            Has(cappedEarns, GoalKind::Money) && !GearFor(cappedEarns),
+        TopWord(buys) + " / " + TopWord(farBuy) + " / " + ChoiceText(asks) + ": " + TopWord(asks) + " / " +
+            ChoiceText(earns) + ": " + TopWord(earns) + " / " + TopWord(cappedEarns));
+
+    // Strength's memory (SG.5): the dungeon taken and ended, however (refused, the grace passed, the run done), the
+    // same checkpoint is not_again, no gear option and no earning for the part; its lag grown by NOT_AGAIN_LAG asks
+    // again
+    GoalApply::BotGoals goals;
+    GoalPlan plan;
+    plan.ranked = asks;
+    GoalApply::TakePlan(goals, std::make_shared<GoalPlan const>(std::move(plan)), 0);
+    bool began = false;
+    if (Option const* const gearOption = GearFor(goals.plan->ranked))
+    {
+        goals.slot.Set(GoalApply::FromOption(*gearOption, GoalApply::Source::Planner, 100));
+        GoalApply::StartStrength(goals, *gearOption, 100);
+        began = goals.strengthRun && goals.strengthRun->choice.remedy == Remedy::Dungeon;
+        GoalApply::NoteStrengthEnd(goals);
+    }
+    Ranked const repeated = Rank(poor, situationOf(poor, near, noAuctioneer, goals.strength));
+    Snapshot const grown = GearBot(12, GEAR_POOR, GEAR_FAR + Strength::NOT_AGAIN_LAG);
+    Ranked const again = Rank(grown, situationOf(grown, near, noAuctioneer, goals.strength));
+    Add(checks,
+        "strength WE9: a dungeon request that ended is not asked again at the same lag (not_again, no gear option, no "
+        "earning); its lag grown by NOT_AGAIN_LAG it is",
+        began && !goals.strengthRun && repeated.strength && repeated.strength->choice.reason == Reason::NotAgain &&
+            !GearFor(repeated) && !Has(repeated, GoalKind::Money) && remedyOf(again) == Remedy::Dungeon &&
+            GearFor(again),
+        std::string(began ? "began" : "not begun") + " / " + ChoiceText(repeated) + ": " + TopWord(repeated) + " / " +
+            ChoiceText(again) + ": " + TopWord(again));
+}
 
 inline std::vector<Check> StrengthChecks()
 {
@@ -583,6 +710,7 @@ inline std::vector<Check> StrengthChecks()
         "plan makes the choice (an earning with its option) and spends the flag",
         buyGap && earnGap, buyText + " / " + earnText);
 
+    GearDungeonChecks(checks, circuit);
     return checks;
 }
 }  // namespace GoalHarness

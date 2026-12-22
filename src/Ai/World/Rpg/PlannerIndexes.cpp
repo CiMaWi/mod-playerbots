@@ -24,6 +24,7 @@
 #include "Chat.h"
 #include "CraftRules.h"
 #include "DBCStores.h"
+#include "DungeonAsk.h"
 #include "FlightMap.h"
 #include "GameEventMgr.h"
 #include "GameObjectData.h"
@@ -645,7 +646,7 @@ bool ListedInWho(Player* player, PlayerbotAI const* botAI)
 }
 
 // World thread, inside the crowding pass: a random bot's who entry; its zone is the pass's
-WhoEntry WhoOf(Player const* player, uint32 zoneId, GroupPurposeMgr::View const& purposes)
+WhoEntry WhoOf(Player* player, uint32 zoneId, GroupPurposeMgr::View const& purposes)
 {
     WhoEntry entry;
     entry.guid = player->GetGUID().GetCounter();
@@ -659,6 +660,10 @@ WhoEntry WhoOf(Player const* player, uint32 zoneId, GroupPurposeMgr::View const&
     entry.level = player->GetLevel();
     entry.classId = player->getClass();
     entry.team = static_cast<std::uint8_t>(player->GetTeamId());
+    // A class that can only deal damage needs no talent read; a hybrid answers by its spec, as it will answer an offer
+    entry.roles = AssemblyRules::ClassRoles(entry.classId) == AssemblyRules::RoleBit(AssemblyRules::Role::Damage)
+                      ? AssemblyRules::RoleBit(AssemblyRules::Role::Damage)
+                      : DungeonAsk::SpecRoles(player);
     if (std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::PurposeIn(purposes, player))
     {
         entry.purpose = true;
@@ -668,20 +673,15 @@ WhoEntry WhoOf(Player const* player, uint32 zoneId, GroupPurposeMgr::View const&
     return entry;
 }
 
-// Groups-2 GR19a: a person's who entry (IsPersonPlayer), for assembly's seat offers. Its roles by its talents (none
-// spent: 0, its class's), and whether it is in a group at all, which holds it against an offer
+// Groups-2 GR19a: a person's who entry (IsPersonPlayer), for assembly's seat offers. Its roles by its spec as a bot's
+// (none spent: 0, its class's), and whether it is in a group at all, which holds it against an offer
 WhoEntry PersonOf(Player* player, uint32 zoneId, GroupPurposeMgr::View const& purposes)
 {
     WhoEntry entry = WhoOf(player, zoneId, purposes);
     entry.person = true;
     entry.grouped = player->GetGroup() != nullptr;
-    if (player->CalculateTalentsPoints() > player->GetFreeTalentPoints())
-    {
-        using AssemblyRules::Role;
-        entry.roles = AssemblyRules::RoleBit(PlayerbotAI::IsTank(player, true)   ? Role::Tank
-                                             : PlayerbotAI::IsHeal(player, true) ? Role::Healer
-                                                                                 : Role::Damage);
-    }
+    if (player->CalculateTalentsPoints() <= player->GetFreeTalentPoints())
+        entry.roles = 0;
     return entry;
 }
 }  // namespace

@@ -122,9 +122,9 @@ public:
     // thread calls Want
     void PushWant(QueuedWant want);
     void PushWant(uint32 guid, AssemblyRules::WantOrder const& order) { PushWant(QueuedWant{guid, order}); }
-    // World thread (the queued wants, the console): a dungeon request beyond the cap of live dungeon purposes
-    // (Playerbots.Assembly.DungeonParties) is refused, any other goes to Want; the bot's decision:dungeon row says
-    // want or refused. Empty on success, else why
+    // World thread (the queued wants, the console): a dungeon request at the cap of running dungeon parties
+    // (purposes at Ready or later, DungeonWish::PartyLimit; WE4) is refused, any other goes to Want; the bot's
+    // decision:dungeon row says want or refused. Empty on success, else why
     std::string Ask(Player* asker, QueuedWant const& want);
     // World thread, GroupPurposeMgr::EndPurpose: every end of a purpose (assembly's own failure comes back here too)
     void OnPurposeEnded(uint32 asker, AssemblyRules::EndReason reason, uint8 step);

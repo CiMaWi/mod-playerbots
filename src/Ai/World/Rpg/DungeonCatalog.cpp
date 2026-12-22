@@ -59,6 +59,9 @@ FinderFacts FinderOf(std::uint32_t id)
     facts.mapId = dungeon->MapID;
     facts.minLevel = dungeon->MinLevel;
     facts.maxLevel = dungeon->MaxLevel;
+    facts.targetLevel = dungeon->TargetLevel;
+    facts.targetMin = dungeon->TargetLevelMin;
+    facts.targetMax = dungeon->TargetLevelMax;
     facts.typeId = dungeon->TypeID;
     facts.difficulty = dungeon->Difficulty;
     facts.expansion = dungeon->ExpansionLevel;
@@ -420,11 +423,12 @@ bool HandleCatalogueCommand(ChatHandler* handler, char const* args)
             continue;
         ++shown;
         handler->PSendSysMessage(
-            "DUNGEON {} {} '{}' map {} band {}-{} offered {} trigger {} at {} {:.1f} {:.1f} {:.1f} run {:.0f}min "
+            "DUNGEON {} {} '{}' map {} band {}-{} target {}-{} ask {} offered {} trigger {} at {} {:.1f} {:.1f} {:.1f} "
+            "run {:.0f}min "
             "wipes {:.2f} reach a {} h {} {} {} {} {} quests {}",
             entry.row.id, entry.row.wing.empty() ? "-" : entry.row.wing, entry.name, entry.mapId, entry.minLevel,
-            entry.maxLevel, entry.row.offered ? "yes" : "no", entry.row.trigger, entry.outsideMapId, entry.x, entry.y,
-            entry.z, entry.row.runMinutes, entry.row.wipeRate,
+            entry.maxLevel, entry.targetMin, entry.targetMax, entry.askFrom, entry.row.offered ? "yes" : "no",
+            entry.row.trigger, entry.outsideMapId, entry.x, entry.y, entry.z, entry.row.runMinutes, entry.row.wipeRate,
             REACH_WORDS[static_cast<std::size_t>(entry.ReachOf(Team::Alliance))],
             REACH_WORDS[static_cast<std::size_t>(entry.ReachOf(Team::Horde))],
             ProvisionsText(*catalogue, entry, Team::Alliance), ProvisionsText(*catalogue, entry, Team::Horde),

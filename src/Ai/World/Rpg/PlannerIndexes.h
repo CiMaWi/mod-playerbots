@@ -921,6 +921,9 @@ struct WhoEntry
     std::uint8_t level{0};
     std::uint8_t classId{0};
     std::uint8_t team{0};  // TeamId: 0 Alliance, 1 Horde
+    // The role its spec fills, one AssemblyRules::RoleBit (DungeonAsk::SpecRoles); 0: unknown, the offers then go by
+    // the class (AssemblyRules::ClassRoles)
+    std::uint8_t roles{0};
     // A live purpose held the bot at the refresh (its group's, its leader's as a lone asker, or its own), with its kind
     // and state (GroupPurposeRules' numbers; groups-guilds WS20a: a questing group that plays holds nobody against an
     // offer, AssemblyRules::WhoHeld). The purpose view has its own update, so they may be one refresh old: a step that
@@ -929,11 +932,10 @@ struct WhoEntry
     std::uint8_t purposeKind{0};
     std::uint8_t purposeState{0};
     // Groups-2 GR19a: a person (IsPersonPlayer: a client's player or the test player), never a bot: no planner answers
-    // for it. Its roles by its talents (AssemblyRules::RoleBit; 0: none spent, its class's) and whether it is in a
-    // group at all; a bot's entry leaves both 0
+    // for it. Its `roles` by its spec like a bot's, 0 (its class's) while it has no talent spent; whether it is in a
+    // group at all; a bot's entry leaves both flags false
     bool person{false};
     bool grouped{false};
-    std::uint8_t roles{0};
 };
 
 // The online random bots per zone, filled in the crowding pass (no second pass over the players) and published with

@@ -548,6 +548,76 @@ void CheckChoiceGear()
           "gear short by a large sum: quests on");
 }
 
+// WE.6 (plan 3.6): gear far behind may name a dungeon: buy first, then the dungeon, then earn; the 30-minute bound is
+// not applied to it, and the not-again memory holds it back like any remedy
+void CheckChoiceDungeon()
+{
+    Memory const none{};
+    constexpr bool DUNGEON = true;
+    Parts const gear = FarGear(FineParts());
+    Choice const asked = Strength::Choose(gear, Purse(0, 0), NEAR_WAY, none, DUNGEON);
+    Check(Is(asked, Part::Gear, Remedy::Dungeon, Reason::Holds, 0) && Near(asked.minutes, 0.0f) &&
+              Near(asked.bound, 0.0f) && asked.cost == GEAR_PRICE,
+          "dungeon: gear far, nothing to buy, an eligible dungeon: it, with no bound");
+    Check(Is(Strength::Choose(gear, Purse(GEAR_PRICE, GEAR_PRICE), NEAR_WAY, none, DUNGEON), Part::Gear, Remedy::Buy,
+             Reason::Holds, GEAR_PRICE),
+          "dungeon: the purse covers the price and the way is near: buy first");
+    Check(Is(Strength::Choose(gear, Purse(GEAR_PRICE, GEAR_PRICE), FAR_WAY, none, DUNGEON), Part::Gear, Remedy::Dungeon,
+             Reason::Holds, 0),
+          "dungeon: the buy's way is beyond its bound: the dungeon");
+    Check(Is(Strength::Choose(gear, Purse(0, 1000), NEAR_WAY, none, DUNGEON), Part::Gear, Remedy::Dungeon,
+             Reason::Holds, 0) &&
+              Is(Strength::Choose(gear, Purse(0, 1000), NEAR_WAY, none, false), Part::Gear, Remedy::Earn, Reason::Holds,
+                 1000),
+          "dungeon: before earning a short purse; without a dungeon, earn");
+    Money noPrice = Purse(0, 0);
+    noPrice.gearPrice = 0;
+    Check(Is(Strength::Choose(gear, noPrice, NEAR_WAY, none, DUNGEON), Part::Gear, Remedy::Dungeon, Reason::Holds, 0) &&
+              Is(Strength::Choose(gear, noPrice, NEAR_WAY, none, false), Part::Gear, Remedy::None, Reason::NoRemedy, 0),
+          "dungeon: an unknown gear price still asks for it (no money needed); without, no remedy");
+    Check(Is(Strength::Choose(gear, Purse(0, 0), NEAR_WAY, none), Part::Gear, Remedy::Earn, Reason::Holds, 2000),
+          "dungeon: no dungeon input (the default) leaves the old choice");
+
+    Parts behind = FineParts();
+    behind.gearLag = 6.0f;
+    Choice const onlyBehind = Strength::Choose(behind, Purse(0, 0), NEAR_WAY, none, DUNGEON);
+    Check(!onlyBehind.part && onlyBehind.remedy == Remedy::None && onlyBehind.reason == Reason::Fine,
+          "dungeon: gear only behind: nothing");
+
+    Parts const training = FarTraining(FineParts());
+    Check(Is(Strength::Choose(FarGear(training), Purse(TRAIN_COST, 0), NEAR_WAY, none, DUNGEON), Part::Training,
+             Remedy::Train, Reason::Holds, TRAIN_COST),
+          "dungeon: training far and payable comes first");
+    Money trainStuck = Purse(0, 0);
+    trainStuck.trainCost = 100000;
+    Check(Is(Strength::Choose(FarGear(training), trainStuck, NEAR_WAY, none, DUNGEON), Part::Gear, Remedy::Dungeon,
+             Reason::Holds, 0),
+          "dungeon: training with no remedy that holds: the dungeon for gear");
+    Check(Is(Strength::Choose(FarRiding(gear), Purse(0, 0), NEAR_WAY, none, DUNGEON), Part::Gear, Remedy::Dungeon,
+             Reason::Holds, 0),
+          "dungeon: gear and riding far: gear first");
+    Check(Is(Strength::Choose(training, Purse(1000, 1000), NEAR_WAY, none, DUNGEON), Part::Training, Remedy::Earn,
+             Reason::Holds, 500),
+          "dungeon: training far only: the input changes nothing");
+
+    Memory const remembered = Strength::Remember(none, asked, gear);
+    Choice const held = Strength::Choose(gear, Purse(0, 0), NEAR_WAY, remembered, DUNGEON);
+    Check(held.part && *held.part == Part::Gear && held.remedy == Remedy::None && held.reason == Reason::NotAgain,
+          "dungeon: after a request the same inputs choose nothing, reason not_again");
+    Parts grown = gear;
+    grown.gearLag = GEAR_FAR_LAG + 1.0f;
+    Check(Is(Strength::Choose(grown, Purse(0, 0), NEAR_WAY, remembered, DUNGEON), Part::Gear, Remedy::Dungeon,
+             Reason::Holds, 0),
+          "dungeon: chosen again once the gear lag grew by a level");
+    Check(Is(Strength::Choose(gear, Purse(GEAR_PRICE, GEAR_PRICE), NEAR_WAY, remembered, DUNGEON), Part::Gear,
+             Remedy::None, Reason::NotAgain, 0),
+          "dungeon: a remembered request is not undone by a full purse (lag only)");
+    Parts fine = gear;
+    fine.gearLag = 2.0f;
+    Check(!Strength::Forget(remembered, fine)[static_cast<std::size_t>(Part::Gear)].kept,
+          "dungeon: gear reading fine clears the memory of the request");
+}
+
 void CheckChoiceRiding()
 {
     Memory const none{};
@@ -718,7 +788,7 @@ void CheckChoiceWords()
 {
     Check(Strength::RemedyWord(Remedy::None) == "none" && Strength::RemedyWord(Remedy::Train) == "train" &&
               Strength::RemedyWord(Remedy::Ride) == "ride" && Strength::RemedyWord(Remedy::Buy) == "buy" &&
-              Strength::RemedyWord(Remedy::Earn) == "earn",
+              Strength::RemedyWord(Remedy::Earn) == "earn" && Strength::RemedyWord(Remedy::Dungeon) == "dungeon",
           "remedy words");
     Check(Strength::ReasonWord(Reason::Holds) == "holds" && Strength::ReasonWord(Reason::Fine) == "fine" &&
               Strength::ReasonWord(Reason::NoRemedy) == "no_remedy" && Strength::ReasonWord(Reason::Bound) == "bound" &&
@@ -739,6 +809,12 @@ void CheckChoiceInvariants()
     bool farOnly = true;
     bool bounded = true;
     bool notAgain = true;
+    bool dungeonGearOnly = true;
+    bool buyFirst = true;
+    bool flagOffOld = true;
+    bool dungeonNeedsFar = true;
+    bool dungeonNotAgain = true;
+    std::uint32_t dungeonChoices = 0;
     for (std::uint32_t round = 0; round < RANDOM_ROUNDS; ++round)
     {
         Parts parts;
@@ -767,6 +843,29 @@ void CheckChoiceInvariants()
         if (choice.remedy == Remedy::Buy && way > Strength::GEAR_BOUND_MINUTES)
             bounded = false;
 
+        Choice const asked = Strength::Choose(parts, money, way, none, true);
+        if (asked.remedy == Remedy::Dungeon)
+        {
+            ++dungeonChoices;
+            if (!asked.part || *asked.part != Part::Gear)
+                dungeonGearOnly = false;
+            bool anyFar = false;
+            for (Part const part : Strength::CHOICE_ORDER)
+                anyFar = anyFar || Strength::LevelOf(part, parts) == PartLevel::FarBehind;
+            if (!anyFar)
+                dungeonNeedsFar = false;
+            Memory const asking = Strength::Remember(none, asked, parts);
+            Choice const repeat = Strength::Choose(parts, money, way, asking, true);
+            if (repeat.part == asked.part && repeat.remedy != Remedy::None)
+                dungeonNotAgain = false;
+        }
+        if (asked.part && *asked.part == Part::Gear && asked.remedy == Remedy::Earn)
+            buyFirst = false;
+        if (choice.remedy == Remedy::Buy && (asked.remedy != Remedy::Buy || asked.part != choice.part))
+            buyFirst = false;
+        if (choice.remedy == Remedy::Dungeon)
+            flagOffOld = false;
+
         if (choice.remedy == Remedy::None)
             continue;
 
@@ -780,6 +879,14 @@ void CheckChoiceInvariants()
     Check(farOnly, "choice invariant: only a far-behind part is named, and no part means fine");
     Check(bounded, "choice invariant: no named remedy breaks its bound");
     Check(notAgain, "choice invariant: right after Remember the same inputs never name the part again");
+    std::cout << "choice invariants with a dungeon: " << RANDOM_ROUNDS << " rounds, " << dungeonChoices
+              << " dungeon choices\n";
+    Check(dungeonChoices > 0, "choice invariant: the dungeon is chosen in some rounds");
+    Check(dungeonGearOnly, "choice invariant: a dungeon is named only for gear");
+    Check(buyFirst, "choice invariant: buy stays first, and gear never earns while a dungeon is eligible");
+    Check(flagOffOld, "choice invariant: without a dungeon input the old choice (never a dungeon)");
+    Check(dungeonNeedsFar, "choice invariant: a dungeon is never named while no part is far behind");
+    Check(dungeonNotAgain, "choice invariant: right after Remember a dungeon request is not named again");
 }
 // The buy trip (SG7, PLAN 3.4): the typical price of a green piece of the bot's band, the lines' order, the
 // one-purchase cap off only on the trip, the end's word, and Remember after either end holds the part back at the next
@@ -868,6 +975,7 @@ int main()
     CheckChoiceFine();
     CheckChoiceTraining();
     CheckChoiceGear();
+    CheckChoiceDungeon();
     CheckChoiceRiding();
     CheckChoiceNoPrice();
     CheckChoiceOrder();

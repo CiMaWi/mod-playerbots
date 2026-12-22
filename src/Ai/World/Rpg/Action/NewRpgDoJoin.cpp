@@ -13,6 +13,7 @@
 #include "AssemblyConfig.h"
 #include "AssemblyMgr.h"
 #include "AssemblyRules.h"
+#include "BotTravel.h"
 #include "DungeonCatalog.h"
 #include "DungeonQuests.h"
 #include "GameTime.h"
@@ -21,6 +22,7 @@
 #include "GroupProvisions.h"
 #include "GroupPurposeMgr.h"
 #include "ItemBotFacts.h"
+#include "Map.h"
 #include "NewRpgInfo.h"
 #include "NewRpgStatusEnd.h"
 #include "ObjectAccessor.h"
@@ -126,6 +128,7 @@ bool NewRpgDoJoinAction::Execute(Event /*event*/)
                     case GroupPurposeRules::WayIn::Finder:
                         return Stand(purpose->map, purpose->x, purpose->y, purpose->z);
                     case GroupPurposeRules::WayIn::None:
+                        EndTripInside(botAI);
                         break;
                 }
                 return true;
@@ -328,6 +331,35 @@ bool NewRpgDoJoinAction::GoIn(uint32 map, float x, float y, float z)
     // trigger (UsePortal), and the far teleport keeps the status that holds the trip. A refused or failed trip ends the
     // status by itself with its typed end (GoTo); the planner's Join (GoesIn) starts it again
     GoTo(WorldPosition(map, x, y, z), INSIDE_REACH_YARDS);
+    return true;
+}
+
+bool NewRpgDoJoinAction::EndTripInside(PlayerbotAI* botAI)
+{
+    auto const* const data = std::get_if<NewRpgInfo::DoJoin>(&botAI->rpgInfo.data);
+    BotTravel& travel = botAI->GetTravel();
+    if (!data || !travel.Trip() || travel.TripHolder() != static_cast<uint32>(botAI->rpgInfo.GetStatus()))
+        return false;
+    // Outside an instance a join trip costs nothing more here
+    Map const* const map = botAI->GetBot()->GetMap();
+    if (!map || !map->IsDungeon())
+        return false;
+    std::shared_ptr<GroupPurposeMgr::View const> const view = GroupPurposeMgr::Instance().CurrentView();
+    auto const found = view->byAsker.find(data->asker);
+    if (found == view->byAsker.end() || found->second.kind != GroupPurposeRules::Kind::Dungeon || !found->second.target)
+        return false;
+    std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = DungeonCatalog::Current();
+    DungeonCatalog::Entry const* const entry = catalogue ? catalogue->Find(found->second.target) : nullptr;
+    if (!entry || !GroupPurposeRules::HoldsNoTrip(found->second.kind, found->second.state, found->second.step,
+                                                  entry->mapId, botAI->GetBot()->GetMapId()))
+        return false;
+    // A walked entry's trip went to the run's own map: it arrived. Another trip (to the meeting place) was overtaken by
+    // the finder's teleport
+    if (travel.Trip()->dest.GetMapId() == entry->mapId)
+        RpgStatus::TripEnded(botAI, StatusEnd::Outcome::Arrived);
+    else
+        RpgStatus::TripEnded(botAI, StatusEnd::Outcome::Interrupted,
+                             {.word = "abort", .source = "abort:status", .text = "a member inside its run"});
     return true;
 }
 
