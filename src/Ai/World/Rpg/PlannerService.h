@@ -380,9 +380,6 @@ std::vector<Goals::InnSeen> InnsNear(Player* bot, PlannerIndexes const& indexes,
                                      std::uint32_t onlyHub = std::numeric_limits<std::uint32_t>::max());
 
 // The goal model (WT14, GoalModel.h): the ranked goals with reasons
-// World thread: the synthetic checks plus the real-data scenarios (Goldshire, the Crossroads, Grom'gol; synthetic
-// spots)
-bool RunGoalsHarness(ChatHandler* handler);
 // The calling thread: a goals job (PlanGoals) over the published data. Answers a GoalsAnswer, also for a failed
 // ranking; none when the quest index was not ready. The rates (BotNeedRates, map thread) let the job compute the needs
 // list for the need factor (upkeep WU16) The skill path's inputs (professions WR11, SkillPathLive.h PathInputsOf) are
