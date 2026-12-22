@@ -5,7 +5,6 @@
  */
 
 #include "UldBossHelper.h"
-
 #include "GameObject.h"
 #include "Group.h"
 #include "ObjectAccessor.h"

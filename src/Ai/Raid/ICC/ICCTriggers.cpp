@@ -5,7 +5,6 @@
  */
 
 #include "ICCTriggers.h"
-
 #include "GenericTriggers.h"
 #include "GridNotifiers.h"
 #include "ICCActions.h"

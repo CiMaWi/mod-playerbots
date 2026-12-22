@@ -94,8 +94,8 @@ float GateValue(AwarenessRules::WalkGate gate, Awareness::DeadMemo const& dead)
 
 // AS33 (AS32 fault 6): where a corpse walk MoveTo refused goes (AwarenessRules::CorpseNearPoint): the walk's own path
 // search to each point of the corpse's line in turn (the corpse at its own height, the others on the ground below
-// it), the end of the first path that is a way to the corpse (ReachesCorpse); none: no way there
-std::optional<G3D::Vector3> CorpseNearWay(Player* bot, float x, float y, float z)
+// it), the first path that is a way to the corpse (ReachesCorpse; its last point is where the walk goes); none: no way
+std::optional<Movement::PointsArray> CorpseNearWay(Player* bot, float x, float y, float z)
 {
     constexpr float GROUND_ABOVE_YARDS = 2.0f;
     for (std::uint32_t n = 0; n < AwarenessRules::CORPSE_NEAR_POINTS; ++n)
@@ -116,7 +116,7 @@ std::optional<G3D::Vector3> CorpseNearWay(Player* bot, float x, float y, float z
         uint32 const type = path.GetPathType();
         bool const found = (type & (PATHFIND_NORMAL | PATHFIND_INCOMPLETE)) && !(type & PATHFIND_NOPATH);
         if (AwarenessRules::ReachesCorpse(found, AwarenessRules::PlanarDistance(end.x, end.y, x, y)))
-            return end;
+            return path.GetPath();
     }
     return std::nullopt;
 }
@@ -325,13 +325,15 @@ bool FindCorpseAction::Execute(Event /*event*/)
             StopGhost(bot);
         else if (moved && !AwarenessRules::WalkGoesOn(bot->isMoving(), before, dead->last, pointMoved))
         {
+            // PB15a: the walk is judged by the way its order goes (Awareness::WalkStalled)
+            Movement::PointsArray way;
             // A move refused only because the last order's delay still runs (at most MaxWaitForMove) or repeats it is
             // a walk under way, not a failed one: a teleported or stopped ghost walks once the delay has passed
             if (act == DeadAct::WalkPoint && dead->last.reason == AwarenessRules::DeadReason::Leader && !to)
                 moved = false;
             else if (IsWaitingForLastMove(MovementPriority::MOVEMENT_NORMAL) || IsDuplicateMove(x, y, z))
                 moved = true;
-            else if (!(moved = MoveTo(to ? to->GetMapId() : bot->GetMapId(), x, y, z, false, false)))
+            else if (!(moved = MoveKeepingPath(to ? to->GetMapId() : bot->GetMapId(), x, y, z, way)))
             {
                 // AW50a: why the order was refused, read here at awareness's own call (MoveTo's own tests unchanged)
                 gate = bot->IsBeingTeleported() ? AwarenessRules::WalkGate::Teleport
@@ -345,19 +347,24 @@ bool FindCorpseAction::Execute(Event /*event*/)
                 if (gate == AwarenessRules::WalkGate::NoPath && act == DeadAct::WalkCorpse && to &&
                     !lastSearch.nodeLimit)
                 {
-                    std::optional<G3D::Vector3> way;
+                    std::optional<Movement::PointsArray> nearWay;
                     {
                         PerfMonitorScope wayScope(PerfMonitor::IsEnabled()
                                                       ? sPerfMonitor.acquire(PERF_MON_TOTAL, "find corpse near way")
                                                       : nullptr);
-                        way = CorpseNearWay(bot, x, y, z);
+                        nearWay = CorpseNearWay(bot, x, y, z);
                     }
-                    if (way)
-                        moved = MoveTo(to->GetMapId(), way->x, way->y, way->z, false, false, false, true);
+                    if (nearWay && !nearWay->empty())
+                        moved = MoveTo(to->GetMapId(), nearWay->back().x, nearWay->back().y, nearWay->back().z, false,
+                                       false, false, true);
                     if (moved)
+                    {
                         gate = AwarenessRules::WalkGate::None;
+                        way = std::move(*nearWay);
+                    }
                 }
             }
+            Awareness::NoteWalkWay(botAI, way, x, y);
         }
         if (moved)
         {
@@ -681,7 +688,10 @@ bool SpiritHealerAction::Execute(Event event)
             return true;
         if (bot->IsWithinLOS(grave->x, grave->y, grave->z))
             return MoveNear(grave->Map, grave->x, grave->y, grave->z, 0.0);
-        return MoveTo(grave->Map, grave->x, grave->y, grave->z, false, false);
+        Movement::PointsArray way;
+        bool const ordered = MoveKeepingPath(grave->Map, grave->x, grave->y, grave->z, way);
+        Awareness::NoteWalkWay(botAI, way, grave->x, grave->y);
+        return ordered;
     };
     if (dead->last.act == DeadAct::WalkGrave && grave)
     {
@@ -752,26 +762,37 @@ bool RecoverAction::Execute(Event event)
 {
     AwarenessRules::RecoverFacts facts;
     if (!Awareness::RecoverFactsOf(botAI, facts) || !AwarenessRules::Recovering(facts))
+    {
+        _tracedWord = nullptr;
         return false;
+    }
     bool const hold = !facts.sick;
     // A creature near: the layer's stay is active and steps the bot out of reach; the bot stands meanwhile
     if (Steering::Active(botAI))
     {
         if (bot->getStandState() != UNIT_STAND_STATE_STAND)
             bot->SetStandState(UNIT_STAND_STATE_STAND);
+        Trace("layer_stay");
         return hold;
     }
     // AW41, AS.57: a sick bot has the same recovery and the same end of it; past that end the layer's stay keeps it
     // from a creature that comes near, and upkeep's sickness rule rests it
     if (AwarenessRules::RecoveryOver(facts))
+    {
+        Trace("over");
         return false;
+    }
     // AS.6: while the core's combat flag is up (the reset's gap) it waits standing, without a meal
     if (bot->IsInCombat())
+    {
+        Trace("combat");
         return hold;
+    }
     // Mounted it can neither eat nor drink
     if (bot->IsMounted())
     {
         bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
+        Trace("mounted");
         return hold;
     }
     if (bot->isMoving() && !Steering::Refuses(botAI))
@@ -780,10 +801,20 @@ bool RecoverAction::Execute(Event event)
         bot->StopMoving();
     }
     // Needs and errands' meals (AS.57: RestToFullAction's step, a drink before food), then it sits
-    RestToFullAction::Meal(botAI, bot, event, ItemUse::Caller::Recover);
+    Trace(RestToFullAction::Meal(botAI, bot, event, ItemUse::Caller::Recover) ? "meal" : "meal_none");
     if (bot->getStandState() == UNIT_STAND_STATE_STAND)
         bot->SetStandState(UNIT_STAND_STATE_SIT);
     return hold;
+}
+
+// AU25: a casttrace bot writes the branch its recover tick ended in, once per change, as the rest trace's row
+// `rest_hold recover:<word>` (RestToFullAction::NoteHold, so one row per word a rest); any other bot reads one bit
+void RecoverAction::Trace(char const* word)
+{
+    if (!TestConstraints::RecoverTraced(botAI->testConstraints) || _tracedWord == word)
+        return;
+    _tracedWord = word;
+    RestToFullAction::NoteHold(botAI, bot, "recover:", word);
 }
 
 bool RecoverAction::isUseful() { return bot->IsAlive(); }

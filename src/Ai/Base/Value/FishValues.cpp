@@ -5,7 +5,6 @@
  */
 
 #include "FishValues.h"
-
 #include "FishingAction.h"
 #include "Map.h"
 #include "PlayerbotAI.h"

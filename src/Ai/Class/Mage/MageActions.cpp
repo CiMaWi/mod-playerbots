@@ -5,9 +5,6 @@
  */
 
 #include "MageActions.h"
-
-#include <cmath>
-
 #include "LeapLanding.h"
 #include "NaturalTurn.h"
 #include "PlayerbotAIConfig.h"
@@ -17,6 +14,7 @@
 #include "SpellMgr.h"
 #include "Timer.h"
 #include "UseItemAction.h"
+#include <cmath>
 
 std::vector<NextAction> CastMoltenArmorAction::getAlternatives()
 {

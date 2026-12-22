@@ -1085,7 +1085,8 @@ bool StartRoute(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uin
         return StartFar(botAI, bot, goals, target, memory, log, now, word);
     std::function<bool(QuestOrderNeed const&)> const open = NewRpgInternal::OrderNeedOpen(botAI, bot);
     std::optional<QuestOrder> const before = goals.route.replaced ? std::nullopt : goals.route.running;
-    GoalApply::RouteNext const next = GoalApply::NextOrderOnMap(goals, open, memory, bot->GetMapId());
+    GoalApply::RouteNext const next =
+        GoalApply::NextOrderOnMap(goals, open, memory, bot->GetMapId(), !bot->GetMap()->Instanceable());
     // Planner-4 PW1: a refusal names the step that refused (NoteNotStarted)
     goals.notStarted.path = GoalApply::Refusal::RouteDone;
     if (next.step == GoalApply::RouteStep::Done)

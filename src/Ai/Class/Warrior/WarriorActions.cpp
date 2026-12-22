@@ -5,12 +5,11 @@
  */
 
 #include "WarriorActions.h"
-
 #include "AiFactory.h"
 #include "Playerbots.h"
-#include "ReachRule.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "ReachRule.h"
 #include "Timer.h"
 
 namespace

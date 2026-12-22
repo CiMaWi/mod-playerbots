@@ -5,9 +5,6 @@
  */
 
 #include "ChooseRpgTargetAction.h"
-
-#include <random>
-
 #include "BudgetValues.h"
 #include "ChatHelper.h"
 #include "Event.h"
@@ -19,6 +16,7 @@
 #include "RpgSubActions.h"
 #include "ServerFacade.h"
 #include "Timer.h"
+#include <random>
 
 bool ChooseRpgTargetAction::HasSameTarget(ObjectGuid guid, uint32 max, GuidVector const& nearGuids)
 {

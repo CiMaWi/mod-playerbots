@@ -14,7 +14,6 @@
  */
 
 #include "PullStrategy.h"
-
 #include "AiObjectContext.h"
 #include "ObjectMgr.h"
 #include "PassiveMultiplier.h"

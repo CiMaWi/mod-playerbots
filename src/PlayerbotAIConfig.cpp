@@ -5,14 +5,6 @@
  */
 
 #include "PlayerbotAIConfig.h"
-
-#include <algorithm>
-#include <cctype>
-#include <cstdio>
-#include <iostream>
-#include <sstream>
-#include <utility>
-
 #include "AcquaintanceConfig.h"
 #include "ArenaCcConfig.h"
 #include "ArenaCoverConfig.h"
@@ -70,6 +62,12 @@
 #include "UpkeepConfig.h"
 #include "WorldPvp.h"
 #include "WorldTravelConfig.h"
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <iostream>
+#include <sstream>
+#include <utility>
 
 template <class T>
 void LoadList(std::string const value, T& list)

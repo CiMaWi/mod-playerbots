@@ -19,6 +19,7 @@
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
 #include "ServerFacade.h"
+#include "Steering.h"
 #include "TravelMgr.h"
 #include "WaitForAttackStrategy.h"
 #include <algorithm>
@@ -60,8 +61,8 @@ WorldPosition GetBestPoint(AiObjectContext* context, Player* bot, Unit* target,
             point.setZ(groundZ);
 
             // Check line of sight to target
-            if (!target->IsWithinLOS(point.GetPositionX(), point.GetPositionY(),
-                                     point.GetPositionZ() + bot->GetCollisionHeight()))
+            if (!Steering::SeesFromPoint(bot, point.GetPositionX(), point.GetPositionY(), point.GetPositionZ(), target,
+                                         false))
                 continue;
 
             // Check if enemies are close to this point

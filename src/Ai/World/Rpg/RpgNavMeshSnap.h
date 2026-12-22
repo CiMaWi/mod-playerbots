@@ -7,10 +7,13 @@
 #ifndef _PLAYERBOT_RPGNAVMESHSNAP_H
 #define _PLAYERBOT_RPGNAVMESHSNAP_H
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <vector>
 
+#include "DetourCommon.h"
+#include "MMapMgr.h"
 #include "Map.h"
 #include "MapCollisionData.h"
 #include "PathGenerator.h"
@@ -64,6 +67,75 @@ inline Result Nearest(Map* map, float& x, float& y, float& z, float across, floa
     y = nearest[0];
     z = nearest[1];
     return Result::Found;
+}
+
+// The bots' floor within `reach` yd of a point: for each of its pieces (the floor no link joins to the rest,
+// CornerPath::Pieces) the place nearest the point, the nearest piece first. For the rare rescue of a stuck bot only: it
+// looks at every polygon in the box. Empty without a mesh or its tables. The map's query: the thread rule above holds
+inline std::vector<WorldTravel::FloorPlace> FloorsNear(Map* map, float x, float y, float z, float reach)
+{
+    std::vector<WorldTravel::FloorPlace> places;
+    if (!map)
+        return places;
+    MMapData& mmap = map->GetMapCollisionData().GetMMapData();
+    dtNavMeshQuery const* query = mmap.GetNavMeshQuery();
+    MMAP::MeshTables const* tables = mmap.GetMeshTables();
+    if (!mmap.GetNavMesh() || !query || !tables)
+        return places;
+
+    struct Pieces final : dtPolyQuery
+    {
+        struct Piece
+        {
+            dtPolyRef ref;
+            float pos[3];
+            float yards;
+        };
+
+        Pieces(dtNavMeshQuery const& query, MMAP::MeshTables const& tables, float const* point, float reach)
+            : query(query), tables(tables), point(point), reach(reach)
+        {
+        }
+
+        void process(dtMeshTile const*, dtPoly**, dtPolyRef* refs, int count) override
+        {
+            for (int i = 0; i < count; ++i)
+            {
+                Piece at{refs[i], {0.0f, 0.0f, 0.0f}, 0.0f};
+                if (dtStatusFailed(query.closestPointOnPoly(refs[i], point, at.pos, nullptr)))
+                    continue;
+                at.yards = dtVdist(at.pos, point);
+                if (at.yards > reach)
+                    continue;
+                auto const known = std::find_if(found.begin(), found.end(), [&](Piece const& piece)
+                                                { return tables.cornerFloor.Same(piece.ref, at.ref); });
+                if (known == found.end())
+                    found.push_back(at);
+                else if (at.yards < known->yards)
+                    *known = at;
+            }
+        }
+
+        dtNavMeshQuery const& query;
+        MMAP::MeshTables const& tables;
+        float const* point;
+        float reach;
+        std::vector<Piece> found;
+    };
+
+    float const point[3] = {y, z, x};
+    float const extents[3] = {reach, reach, reach};
+    dtQueryFilter filter;
+    filter.setIncludeFlags(NAV_GROUND | NAV_WATER);
+    filter.setExcludeFlags(TravelWalk::BOT_EXCLUDE_FLAGS);
+    Pieces pieces(*query, *tables, point, reach);
+    query->queryPolygons(point, extents, &filter, &pieces);
+    std::sort(pieces.found.begin(), pieces.found.end(),
+              [](Pieces::Piece const& a, Pieces::Piece const& b) { return a.yards < b.yards; });
+    places.reserve(pieces.found.size());
+    for (Pieces::Piece const& piece : pieces.found)
+        places.push_back({piece.pos[2], piece.pos[0], piece.pos[1], piece.yards});
+    return places;
 }
 
 // Why a target has no floor to stand on: steep ground (a polygon the bots' filter leaves out, area NAV_GROUND_STEEP)

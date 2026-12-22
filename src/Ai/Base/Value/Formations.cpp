@@ -5,7 +5,6 @@
  */
 
 #include "Formations.h"
-
 #include "Arrow.h"
 #include "ChunkPass.h"
 #include "Event.h"

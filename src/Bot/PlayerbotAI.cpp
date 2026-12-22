@@ -31,15 +31,15 @@
 #include "Battleground.h"
 #include "BotEvents.h"
 #include "BotKind.h"
-#include "BotRpgState.h"
 #include "BotStepRows.h"
+#include "EquipPushRecord.h"
+#include "BotRpgState.h"
 #include "BotTactics.h"
 #include "BotTacticsInternal.h"
 #include "BotTravel.h"
 #include "BotTravelInternal.h"
 #include "BridgeQuiet.h"
 #include "BudgetValues.h"
-#include "CastBreakRules.h"
 #include "CcState.h"
 #include "CellImpl.h"
 #include "ChannelMgr.h"
@@ -48,6 +48,7 @@
 #include "ChunkPass.h"
 #include "ClassQuestCompletion.h"
 #include "CombatNames.h"
+#include "CastBreakRules.h"
 #include "CombatRecord.h"
 #include "CombatTrace.h"
 #include "Common.h"
@@ -55,14 +56,13 @@
 #include "DBCStores.h"
 #include "EmoteAction.h"
 #include "Engine.h"
-#include "EquipPushRecord.h"
 #include "EventLog.h"
 #include "EventProcessor.h"
 #include "ExternalEventHelper.h"
+#include "FoodActions.h"
 #include "FightEnthusiasm.h"
 #include "FleeRules.h"
 #include "FocusState.h"
-#include "FoodActions.h"
 #include "GameObjectData.h"
 #include "GameTime.h"
 #include "GhostWait.h"
@@ -97,9 +97,9 @@
 #include "NewRpgStatusEnd.h"
 #include "NewRpgStrategy.h"
 #include "ObjectAccessor.h"
+#include "PartyMemberToHeal.h"
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
-#include "PartyMemberToHeal.h"
 #include "PathGenerator.h"
 #include "PerfMonitor.h"
 #include "PetCast.h"
@@ -1291,9 +1291,8 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
     // test's passive bot (no engine runs) records its joiners too; AW57: on awareness's own fight, with the log off too
     if (awareness && awareness->fightOpen)
         Awareness::OnFightTick(this);
-    // LT1b: the way the bot came, a flight's fallback point (not while it flees)
-    if (awareness)
-        Awareness::KeepTrail(this);
+    // LT1b: the way the bot came, a flight's fallback point and a lead's way back (not while it flees)
+    Awareness::KeepTrail(this);
 
     DoNextAction(minimal);
 
@@ -1592,7 +1591,7 @@ void PlayerbotAI::HandleTeleportAck()
         // follower (it yields at once, NewRpgTravelAction::Execute); a trip row for it would name the walk for a
         // jump it did not make, and the trip ends at the revive (`abort:death`)
         if (HeldTrip* trip = bot->IsAlive() ? botTravel->Trip() : nullptr)
-            if (LogNearTeleport(bot, *trip) > TravelRoute::DIRECT_YARDS)
+            if (TravelLegs::TeleportMoves(LogNearTeleport(bot, *trip)))
                 trip->walkRefused = TravelLegs::FailReason::Moved;
 
         WorldPacket p(MSG_MOVE_TELEPORT_ACK, 20);

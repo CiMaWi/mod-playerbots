@@ -5,16 +5,14 @@
  */
 
 #include "SayAction.h"
-
-#include <regex>
-#include <string>
-
 #include "AiFactory.h"
 #include "Event.h"
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
 #include "ReachRule.h"
 #include "Timer.h"
+#include <regex>
+#include <string>
 
 static const std::unordered_set<std::string> noReplyMsgs = {
     "join",

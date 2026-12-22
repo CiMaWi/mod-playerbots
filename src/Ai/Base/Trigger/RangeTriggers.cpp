@@ -14,11 +14,21 @@
 #include "ReachRule.h"
 #include "Steering.h"
 
+// The victim condition of a ranged bot's step out of its target's reach (the flee action, FightBack): the target is
+// after another unit or held, as before, or (AU60a) it casts (a caster that casts stands, F7) or an interrupt of the
+// bot's needs distance, or (AU60c) it is slower than the bot; FightPlaceRules' FightBack then decides whether a step
+// gains and how far it goes
+static bool StepMayGain(PlayerbotAI* botAI, Player* bot, Unit* target)
+{
+    return target->GetVictim() != bot || target->isFrozen() || target->HasRootAura() || Steering::EnemyCasts(target) ||
+           Steering::NeedsDistance(botAI, getMSTime()) || target->GetSpeed(MOVE_RUN) < bot->GetSpeed(MOVE_RUN);
+}
+
 bool EnemyTooCloseForSpellTrigger::IsActive()
 {
     Unit* target = AI_VALUE(Unit*, "current target");
-    return target && (target->GetVictim() != bot || target->isFrozen() || target->HasRootAura()) &&
-           target->GetObjectSize() <= 10.0f && target->IsWithinCombatRange(bot, MIN_MELEE_REACH);
+    return target && StepMayGain(botAI, bot, target) && target->GetObjectSize() <= 10.0f &&
+           target->IsWithinCombatRange(bot, MIN_MELEE_REACH);
     //     Unit* target = AI_VALUE(Unit*, "current target");
     //     if (!target)
     //     {
@@ -68,8 +78,7 @@ bool EnemyTooCloseForAutoShotTrigger::IsActive()
     if (spellId && bot->GetSpellHistory()->HasCooldown(spellId))
         trapToCast = false;
 
-    return !trapToCast && (target->GetVictim() != bot || target->isFrozen() || target->HasRootAura()) &&
-           bot->IsWithinMeleeRange(target);
+    return !trapToCast && StepMayGain(botAI, bot, target) && bot->IsWithinMeleeRange(target);
 
     // if (target->GetTarget() == bot->GetGUID() && !bot->GetGroup() && !target->HasUnitState(UNIT_STATE_ROOT) &&
     // GetSpeedInMotion(target) > GetSpeedInMotion(bot) * 0.65f)

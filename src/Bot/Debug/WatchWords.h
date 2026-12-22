@@ -472,6 +472,14 @@ constexpr Line TABLE[] = {
     {Kind::Walk, REFUSED, "", "Cannot attack {who|a creature} from here{:why}", Why::Refused},
     {Kind::Walk, "back", "spent", "Going round took too long[ (priced at {#price} s)]: back on my way to fight"},
     {Kind::Walk, "back", "", "Back on my way"},
+    // The fight led away from a creature that is not in it
+    {Kind::Shift, "lead", "clear",
+     "Leading the fight {#value} yd away from {who|a creature}: it must not join[ (it is {#call} yd away)]"},
+    {Kind::Shift, "lead", "back",
+     "Leading the fight {#value} yd back the way I came: {who|a creature} must not join[ (it is {#call} yd away)]"},
+    {Kind::Shift, "end", "arrived", "Far enough from {who|the creature}: fighting on here"},
+    {Kind::Shift, "end", "cause_joined", "{who|The creature} has joined the fight"},
+    {Kind::Shift, "end", "", "Fighting on here"},
     // Recovery after a flight or a rise
     {Kind::Recover, "begin", "reset", "Got away: recovering[ (health {#health} %)]"},
     {Kind::Recover, "begin", "rise", "Back on my feet: recovering[ (health {#health} %)]"},

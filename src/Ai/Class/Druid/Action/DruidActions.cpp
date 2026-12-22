@@ -5,14 +5,13 @@
  */
 
 #include "DruidActions.h"
-
 #include "AoeValues.h"
 #include "DruidShapeshiftActions.h"
 #include "Event.h"
 #include "Playerbots.h"
-#include "ReachRule.h"
 #include "ServerFacade.h"
 #include "TargetValue.h"
+#include "ReachRule.h"
 #include "Timer.h"
 
 constexpr uint32 SPELL_ECLIPSE_SOLAR = 48517;

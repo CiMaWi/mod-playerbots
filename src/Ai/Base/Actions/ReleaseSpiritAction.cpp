@@ -5,8 +5,6 @@
  */
 
 #include "ReleaseSpiritAction.h"
-
-#include "Awareness.h"
 #include "CheckMountStateAction.h"
 #include "Corpse.h"
 #include "Event.h"
@@ -24,10 +22,11 @@
 #include "RandomPlayerbotMgr.h"
 #include "ServerFacade.h"
 #include "TestConstraints.h"
-#include "Timer.h"
 #include "TravelLegRules.h"
 #include "Upkeep.h"
 #include "WorldLog.h"
+#include "Awareness.h"
+#include "Timer.h"
 
 namespace
 {

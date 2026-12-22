@@ -5,9 +5,6 @@
  */
 
 #include "RpgAction.h"
-
-#include <random>
-
 #include "ChatHelper.h"
 #include "EmoteAction.h"
 #include "Event.h"
@@ -17,6 +14,7 @@
 #include "RpgSubActions.h"
 #include "ServerFacade.h"
 #include "Timer.h"
+#include <random>
 
 bool RpgAction::Execute(Event /*event*/)
 {
