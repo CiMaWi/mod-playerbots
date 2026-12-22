@@ -852,9 +852,10 @@ constexpr uint8 BUY_LINE_UPGRADE = static_cast<uint8>(AuctionRules::LineOwner::U
 // The `auction` decision row of a buy-list line (WA4b): value = the price (a skip: its nearest offer's, 0 with none);
 // the ceiling for the units the lot covers, the line cost, the gold the market could spend and the line that bought
 // beside it (the `factor` row's owner number, BUY_LINE_UPGRADE for a scroll or gem upgrade line), and a use or buff
-// line's slot (ItemUse::DemandSlot's number, economy EC59b); ref = the item
+// line's slot (ItemUse::DemandSlot's number, economy EC59b); `asked`: the visit's ask for a bag or a piece of gear a
+// crafter could make (economy EC55b), noted in the index; ref = the item
 void WriteBuyRow(Player* bot, AuctionWords::Choice choice, AuctionWords::Reason reason, uint64 price, uint64 ceiling,
-                 uint64 cost, uint64 spendable, uint8 owner, uint8 useSlot, uint32 entry)
+                 uint64 cost, uint64 spendable, uint8 owner, uint8 useSlot, uint32 entry, bool asked = false)
 {
     if (!WorldLog::Active())
         return;
@@ -866,6 +867,8 @@ void WriteBuyRow(Player* bot, AuctionWords::Choice choice, AuctionWords::Reason 
                                               {"line", static_cast<float>(line)}};
     if (useSlot != AuctionRules::NO_USE_SLOT)
         alternatives.Add({"slot", static_cast<float>(useSlot)});
+    if (asked)
+        alternatives.Add({"asked", 1.0f});
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Auction, AuctionWords::ChoiceWord(choice),
                        AuctionWords::ReasonWord(reason), static_cast<float>(price), alternatives, entry);
 }
@@ -1243,13 +1246,21 @@ bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uin
             lostRace = AuctionRules::ChooseAtVisit(offers, drawn, houseId, visit.refusedAuctions, buyer, limit,
                                                    config.Imperfect.Demand)
                            .kind != AuctionRules::BuyKind::Skip;
-        if (AuctionRules::IsUnmetAsk(choice, line.owner, lostRace))
+        // Economy EC55b: of the bags a crafter could make the bot asks for the visit's one alone, else every asked bag
+        // the index knows would be asked for by each later bot too
+        std::vector<CraftedUses::Piece> const& pieces = GearWorth::PiecesNow();
+        bool const otherBag = bag && line.item != visit.bagAsk &&
+                              std::any_of(pieces.begin(), pieces.end(), [&line](CraftedUses::Piece const& piece)
+                                          { return piece.bag && piece.item == line.item; });
+        bool const asks = AuctionRules::IsUnmetAsk(choice, line.owner, lostRace) && !otherBag;
+        if (asks)
             AuctionIndex::NoteUnmetAsk(
                 {line.item,
                  AuctionRules::UnmetLimitEach(AuctionRules::CeilingOf(drawn), limit, config.Imperfect.Demand),
                  led.units, buyer.now, bot->GetGUID().GetCounter()});
         WriteBuyRow(bot, AuctionWords::Choice::Skip, choice.reason, price, ceiling, cost, spendable, owner,
-                    line.useSlot, line.item);
+                    line.useSlot, line.item,
+                    asks && ((bag && line.item == visit.bagAsk) || (gear && line.item == visit.gearAsk)));
         WriteFactorRow(botAI, bot, choice.reason, FactorPercent(line), owner, worth, units, line.item);
         return false;
     }
@@ -1286,8 +1297,10 @@ bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uin
 // The gear lines (gear WG7, PLAN 3.3, I4), once per visit after the buy list's lines, so the spendable gold and the
 // worn gear are current. Without a line, one no_offer row per slot the bot would fill (empty or lagging; EC32): demand
 // without supply, for the market's readers (item 0, the slot as the value). On the strength buy trip (SG7, PLAN 3.4)
-// only the lines of slots behind stay, the one that lags most first. Then the upgrade line of a scroll or gem
-// (profession coverage WPC36b, item use WI22d, EnchantPieces::ScrollLineAt), off the strength trip
+// only the lines of slots behind stay, the one that lags most first. Off the strength trip then the upgrade line of a
+// scroll or gem (profession coverage WPC36b, item use WI22d, EnchantPieces::ScrollLineAt), and last the piece of gear a
+// crafter could make that the bot asks for (economy EC55b, GearWorth::AskAt): a line that finds no offer within its
+// limit and leaves the ask, after a gear purchase of the visit none
 void BuildGearLines(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot const& index, uint8 houseId)
 {
     AuctionVisitData& visit = botAI->bankMail.auctionData;
@@ -1311,6 +1324,7 @@ void BuildGearLines(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot cons
         gear.lines = std::move(behind);
     }
     visit.gearLines = std::move(gear.lines);
+    visit.gearOffered |= gear.offered;
     RecordStep("auction gear lines", started);
     if (visit.gearLines.empty() && spendable > 0 && WorldLog::Active())
         for (uint8 const slot : gear.noOfferSlots)
@@ -1325,6 +1339,61 @@ void BuildGearLines(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot cons
             EnchantPieces::ScrollLineAt(botAI, index, houseId, visit.only, spendable))
         visit.gearLines.push_back(*scroll);
     RecordStep("auction scroll line", scrollStarted);
+    if (GearWorth::BuysNoGear(spendable))
+        return;
+    auto const askStarted = std::chrono::steady_clock::now();
+    if (std::optional<CraftedAsks::Ask> const ask =
+            GearWorth::AskAt(botAI, index, houseId, visit.only, visit.gearOffered, spendable))
+    {
+        ItemTemplate const* proto = sObjectMgr->GetItemTemplate(ask->item);
+        AuctionRules::BuyLine line = GearWorth::GearLine(ask->item, ask->worth, 0, Planner::CopperWeightOf(botAI));
+        line.excessUnitWorth = proto ? proto->SellPrice : 0;
+        visit.gearAsk = ask->item;
+        visit.gearLines.push_back(line);
+    }
+    RecordStep("auction craftable asks", askStarted);
+}
+
+// The bag a crafter could make that the bot asks for at this visit (economy EC55b, CraftedAsks::BagAsk), chosen once
+// before the buy list's lines are decided, off the strength trip: none where a bag line has an offer within its
+// ceiling. The index may not know the bag, so it has no line of the buy list: then `lines` gets it (BuyNext)
+void ChooseBagAsk(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot const& index, uint8 houseId,
+                  std::vector<AuctionRules::BuyLine> const& lines)
+{
+    AuctionVisitData& visit = botAI->bankMail.auctionData;
+    visit.bagAskBuilt = true;
+    if (botAI->bankMail.strengthTrip.on || !botAI->KeepsPossessions())
+        return;
+    auto const started = std::chrono::steady_clock::now();
+    uint64 const ownGuid = bot->GetGUID().GetRawValue();
+    auto const looksAt = [&visit](uint32 item)
+    { return visit.only.empty() || std::find(visit.only.begin(), visit.only.end(), item) != visit.only.end(); };
+    bool const offered = std::any_of(lines.begin(), lines.end(),
+                                     [&](AuctionRules::BuyLine const& line)
+                                     {
+                                         uint64 const price =
+                                             line.owner == AuctionRules::LineOwner::Bag && looksAt(line.item)
+                                                 ? GearWorth::CheapestLotHere(index, line.item, houseId, ownGuid)
+                                                 : 0;
+                                         return price && price <= AuctionRules::CeilingOf(line);
+                                     });
+    std::function<uint32(ItemTemplate const*)> const worthOf = Planner::BagWorthOf(botAI);
+    auto const read = [&](CraftedUses::Piece const& piece)
+    {
+        CraftedAsks::Read out;
+        ItemTemplate const* proto = sObjectMgr->GetItemTemplate(piece.item);
+        if (proto && looksAt(piece.item))
+            out = {worthOf(proto), 0, GearWorth::CheapestLotHere(index, piece.item, houseId, ownGuid)};
+        return out;
+    };
+    uint64 const spendable = AuctionRules::Spendable(bot->GetMoney(), visit.kept, 0);
+    if (std::optional<CraftedAsks::Ask> const ask = CraftedAsks::BagAsk(
+            GearWorth::PiecesNow(), {bot->GetLevel(), spendable, Planner::CopperWeightOf(botAI)}, offered, read))
+    {
+        visit.bagAsk = ask->item;
+        visit.bagAskWorth = ask->worth;
+    }
+    RecordStep("auction craftable asks", started);
 }
 
 // Profession coverage WPC18 (PLAN 3.9, DECISIONS WPC.27): an enchanter's green line, once per visit after the gear
@@ -1626,8 +1695,13 @@ VisitTurn BuyNext(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, u
     }
 
     auto const started = std::chrono::steady_clock::now();
-    std::vector<AuctionRules::BuyLine> const lines = BuyListHere(botAI, bot, *index, houseId);
+    std::vector<AuctionRules::BuyLine> lines = BuyListHere(botAI, bot, *index, houseId);
     RecordStep("auction buy list", started);
+    if (!visit.bagAskBuilt)
+        ChooseBagAsk(botAI, bot, *index, houseId, lines);
+    if (visit.bagAsk && std::none_of(lines.begin(), lines.end(),
+                                     [&visit](AuctionRules::BuyLine const& line) { return line.item == visit.bagAsk; }))
+        lines.push_back(AuctionRules::BagLine(visit.bagAsk, visit.bagAskWorth, 0, Planner::CopperWeightOf(botAI)));
     BuyerAtVisit const at = BuyerAt(botAI, houseId);
     auto const buysOf = [&](bool buffs)
     {

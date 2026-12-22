@@ -14,6 +14,7 @@
 #include <tuple>
 #include <vector>
 
+#include "AuctionPricing.h"
 #include "AuctionRules.h"
 #include "ProfessionRules.h"
 #include "RecipeIndex.h"
@@ -162,8 +163,9 @@ struct Piece
 };
 
 // Every bag and wearable piece of gear a recipe makes, each once (by its lowest recipe spell), the bags first, then by
-// item. Left out: what no player can trade (bound on pickup: it has no reference value) and what a vendor always
-// stocks, which a bot buys there. None without the reference table
+// item. Left out: what no player can trade (bound on pickup: it has no reference value), what a vendor always stocks,
+// which a bot buys there, and what no bot ever lists (AuctionRules::NeverListed: white gear), which an ask would wait
+// for in vain. None without the reference table
 inline std::vector<Piece> Pieces(Recipes::RecipeIndex const& index, AuctionRules::Table const* reference)
 {
     std::vector<Piece> pieces;
@@ -175,7 +177,9 @@ inline std::vector<Piece> Pieces(Recipes::RecipeIndex const& index, AuctionRules
             continue;
         AuctionRules::ItemInput const* item = reference->Input(recipe.product);
         AuctionRules::ItemReference const* value = reference->Find(recipe.product);
-        if (!item || !value || !value->copper || item->vendorStocked)
+        if (!item || !value || !value->copper || item->vendorStocked ||
+            AuctionRules::NeverListed(item->classId, item->quality, item->inventoryType, item->sellPrice, item->bonding,
+                                      true))
             continue;
         bool const bag = item->classId == CLASS_CONTAINER && item->subClass == SUBCLASS_BAG;
         bool const gear = item->classId == CLASS_WEAPON || item->classId == CLASS_ARMOR;

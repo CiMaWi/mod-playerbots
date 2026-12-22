@@ -423,6 +423,10 @@ UpkeepNeeds::NeedRates BotNeedRates(PlayerbotAI* botAI, Snapshot const& snapshot
 // (WA.12). houseCopper: an item's cheapest unit in the house, given at the auctioneer alone (WA.4); without it the
 // index's typical price stands in, 0 where none is known. The caller includes AuctionBuyList.h
 std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI, std::function<uint32(uint32)> const& houseCopper = {});
+// The bot's thread: what a bag is worth to the bot now (ItemWorthRules.h BagWorth over its smallest worn bag, at its
+// measured rates), copper; 0 for one no larger or one waiting in its mail (read before: BankMail::ReadMailUnits). Valid
+// while its bags stay as they are
+std::function<uint32(ItemTemplate const*)> BagWorthOf(PlayerbotAI* botAI);
 // The bot's thread: the copper weight its purchases are paid at (auction house AH9): its newest plan's need at the
 // money it holds now (Goals::NeedAt); {} without a plan (the reserve's share). The caller includes AuctionBuyList.h
 AuctionRules::CopperWeight CopperWeightOf(PlayerbotAI* botAI);

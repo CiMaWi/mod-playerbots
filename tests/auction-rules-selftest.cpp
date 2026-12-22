@@ -6647,23 +6647,30 @@ void CheckPieces(std::string const& root)
         Recipe const* recipe = index.RecipeOf(piece.spell);
         bool const kind = piece.bag ? item.classId == 1 && item.subClass == 0 && !piece.slots
                                     : (item.classId == 2 || item.classId == 4) && piece.slots;
+        // economy EC55b: what no bot ever lists (white gear) would be asked for in vain
+        bad += NeverListed(item.classId, item.quality, item.inventoryType, item.sellPrice, item.bonding, true);
         bad += !kind || item.bonding == 1 || item.bonding == 4 || item.vendorStocked || !piece.copper || !recipe ||
                recipe->product != piece.item || piece.requiredLevel != item.requiredLevel || ++seen[piece.item] > 1;
         ++bySkill[piece.skill];
         bags += piece.bag;
     }
-    // The control: bound gear that recipes make is there to leave out
+    // The controls: bound gear and white gear that recipes make are there to leave out
     int bound = 0;
+    int white = 0;
     for (Recipe const& recipe : index.Recipes())
         if (ItemInput const* item = recipe.product ? table.Input(recipe.product) : nullptr)
-            bound += (item->classId == 2 || item->classId == 4) && item->bonding == 1 && !seen.count(item->id);
+        {
+            bool const gear = (item->classId == 2 || item->classId == 4) && !seen.count(item->id);
+            bound += gear && item->bonding == 1;
+            white += gear && item->bonding != 1 && IsWhiteGear(item->classId, item->quality, item->inventoryType);
+        }
     std::cout << "crafted pieces: " << bags << " bags, " << pieces.size() - static_cast<std::size_t>(bags)
               << " pieces of gear; by skill:";
     for (auto const& [skill, count] : bySkill)
         std::cout << ' ' << skill << '=' << count;
-    std::cout << "; bound pieces left out " << bound << '\n';
-    Check(bad == 0 && bags > 10 && pieces.size() > 500 && bound > 50,
-          "pieces: every bag and piece of gear can be traded and worn, once, with its recipe and value");
+    std::cout << "; bound pieces left out " << bound << ", white ones " << white << '\n';
+    Check(bad == 0 && bags > 10 && pieces.size() > 500 && bound > 50 && white > 20,
+          "pieces: every bag and piece of gear can be listed and worn, once, with its recipe and value");
     for (Skill const skill :
          {Skill::Blacksmithing, Skill::Leatherworking, Skill::Tailoring, Skill::Engineering, Skill::Jewelcrafting})
         Check(bySkill[static_cast<std::uint16_t>(skill)] > 0, "pieces: every maker of gear has some");

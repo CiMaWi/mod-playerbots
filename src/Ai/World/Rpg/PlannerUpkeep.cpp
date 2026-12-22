@@ -992,8 +992,9 @@ void FillUseWants(UpkeepNeeds::NeedRates& rates, PlayerbotAI* botAI)
 
 namespace
 {
-// The bag lines' candidates (WA4b): the generic bags any class and race may carry that a player can trade, read once
-// from the item templates (immutable after the load), so a buy list looks up a few dozen entries, never the index
+// The bag lines' candidates (WA4b): the generic bags any class and race may carry that a player can trade, of every
+// quality (economy EC55b: a bot asks for the best bag a tailor can make), read once from the item templates (immutable
+// after the load), so a buy list looks up a few dozen entries, never the index
 std::vector<ItemTemplate const*> const& BagCandidates()
 {
     static std::vector<ItemTemplate const*> const bags = []
@@ -1002,8 +1003,7 @@ std::vector<ItemTemplate const*> const& BagCandidates()
         for (auto const& [entry, proto] : *sObjectMgr->GetItemTemplateStore())
             if (proto.Class == ITEM_CLASS_CONTAINER && proto.SubClass == ITEM_SUBCLASS_CONTAINER &&
                 proto.ContainerSlots > 0 && proto.BuyPrice > 0 && proto.AllowableClass == -1 &&
-                proto.AllowableRace == -1 && proto.Bonding != BIND_WHEN_PICKED_UP &&
-                proto.Quality <= ITEM_QUALITY_UNCOMMON)
+                proto.AllowableRace == -1 && proto.Bonding != BIND_WHEN_PICKED_UP)
                 found.push_back(&proto);
         return found;
     }();
@@ -1019,6 +1019,23 @@ AuctionRules::CopperWeight CopperWeightOf(PlayerbotAI* botAI)
         return {};
     Planner::Goals::Need const need = Planner::Goals::NeedAt(goals->plan->ranked.need, bot->GetMoney());
     return {need.exchange, need.factor};
+}
+
+std::function<uint32(ItemTemplate const*)> BagWorthOf(PlayerbotAI* botAI)
+{
+    Player* bot = botAI->GetBot();
+    WorldTravel::SlotBand const& band =
+        sPlayerbotAIConfig.WorldTravel.SlotBands[WorldTravel::LevelBand(bot->GetLevel())];
+    WorldTravel::SlotRates const rates = WorldTravel::CurrentRates(
+        botAI->GetAiObjectContext()->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet(), band);
+    uint32 const freeSlots = WorldTravel::FreeGeneralSlots(bot);
+    uint32 const smallest = ItemUsageValue::SmallestBagSize(bot);
+    return [botAI, rates, freeSlots, smallest, horizon = band.BagHorizonHours](ItemTemplate const* proto) -> uint32
+    {
+        if (proto->ContainerSlots <= smallest || BankMail::UnitsOf(botAI->bankMail.mail.units, proto->ItemId))
+            return 0;
+        return WorldTravel::BagWorth(rates, freeSlots, proto->ContainerSlots, smallest, horizon);
+    };
 }
 
 std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI, std::function<uint32(uint32)> const& houseCopper)
@@ -1077,23 +1094,11 @@ std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI, std::function<u
     // The bags the index knows that add slots: each by its worth, its ceiling at most a stocking vendor's price
     if (index)
     {
-        WorldTravelConfig const& config = sPlayerbotAIConfig.WorldTravel;
-        WorldTravel::SlotBand const& band = config.SlotBands[WorldTravel::LevelBand(bot->GetLevel())];
-        WorldTravel::SlotRates const rates = WorldTravel::CurrentRates(
-            botAI->GetAiObjectContext()->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet(), band);
-        uint32 const freeSlots = WorldTravel::FreeGeneralSlots(bot);
-        uint32 const smallest = ItemUsageValue::SmallestBagSize(bot);
+        std::function<uint32(ItemTemplate const*)> const worthOf = BagWorthOf(botAI);
         for (ItemTemplate const* proto : BagCandidates())
-        {
-            if (proto->ContainerSlots <= smallest || !index->Find(proto->ItemId) ||
-                BankMail::UnitsOf(mail.units, proto->ItemId))
-                continue;
-            uint32 const worth =
-                WorldTravel::BagWorth(rates, freeSlots, proto->ContainerSlots, smallest, band.BagHorizonHours);
-            if (worth)
+            if (uint32 const worth = index->Find(proto->ItemId) ? worthOf(proto) : 0)
                 lines.push_back(
                     AuctionRules::BagLine(proto->ItemId, worth, stockedCopper(proto->ItemId, proto->BuyPrice), weight));
-        }
     }
 
     // The skill path's materials (auction house WA7b and AH8, profession coverage WPC15, PLAN 3.7): the kept path's
