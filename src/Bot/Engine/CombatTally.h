@@ -181,6 +181,15 @@ constexpr std::uint64_t MoreAmount(Summary const& s)
            std::uint64_t{std::min(s.pullPowerPct, PERCENT)} << (3 * TIME_BITS + PERCENT_BITS);
 }
 
+// The fighter's skill third, bits 59-61 of the FightMore amount (a measurement record): 1 = no skill, 2 = 1-35,
+// 3 = 36-65, 4 = 66-99; 0 = a row written before the field
+constexpr std::uint32_t MORE_SKILL_SHIFT = 59;
+constexpr std::uint64_t SkillBand(std::uint32_t skill)
+{
+    std::uint64_t const band = !skill ? 1 : skill <= 35 ? 2 : skill <= 65 ? 3 : 4;
+    return band << MORE_SKILL_SHIFT;
+}
+
 // FightActs (CFD1, MEASURES §6.3), the third row of a fight, after its FightMore, the same src. Counts saturate at
 // their field's cap; the swinging tenths never exceed the Fight row's idle.
 // id: idle swinging tenths | interrupts << 15 | vain << 21 | top rank << 27 | big ready << 29 | version << 30
