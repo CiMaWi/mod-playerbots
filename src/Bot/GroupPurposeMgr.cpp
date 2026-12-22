@@ -74,6 +74,30 @@ std::string NameOf(uint32 guid)
 // A bot of any kind but a self bot (a person's own character under its AI)
 bool IsBot(Player* player) { return player && GET_PLAYERBOT_AI(player) && !IsSelfBot(player); }
 
+// An online player stands on a dungeon map or is between maps (a teleport out not finished yet)
+bool InDungeonOrBetween(Player* player)
+{
+    if (!player->IsInWorld() || player->IsBeingTeleportedFar())
+        return true;
+    Map* map = player->FindMap();
+    return map && map->IsDungeon();
+}
+
+// World thread, at a done run's end (dungeons-3 WF3, WF.7): the group resets its dungeons as a player who leads does.
+// The group's own reset does nothing for a group that used the dungeon finder, so this is the leader's player reset. It
+// unbinds every member. A person who leads decides alone, and a member still inside keeps the instance: the core
+// deletes the saved data even of a map that refuses the reset
+void ResetAsLeader(Group const* group)
+{
+    Player* leader = ObjectAccessor::FindConnectedPlayer(group->GetLeaderGUID());
+    if (!IsBot(leader))
+        return;
+    for (Group::MemberSlot const& slot : group->GetMemberSlots())
+        if (Player* member = ObjectAccessor::FindConnectedPlayer(slot.guid); member && InDungeonOrBetween(member))
+            return;
+    Player::ResetInstances(leader->GetGUID(), INSTANCE_RESET_ALL, false);
+}
+
 // World thread, between map updates (dungeons WD25-i, WD.39): an online bot member of the group is in a fight. A
 // finished dungeon party stays together outside until it is safe to part: out of the instance and nobody fighting.
 bool AnyBotFighting(uint32 groupId)
@@ -986,7 +1010,7 @@ void GroupPurposeMgr::NoteEntries(uint32 now)
                 member->GetTeamId() == TEAM_HORDE ? DungeonCatalog::Team::Horde : DungeonCatalog::Team::Alliance;
             EventLog::DungeonRun(member, entry->mapId,
                                  entry->ReachOf(team) == DungeonCatalog::Reach::Finder ? "enter finder" : "enter walk",
-                                 0, MinutesSinceReady(purpose->deadline, runSeconds, now));
+                                 member->GetInstanceId(), MinutesSinceReady(purpose->deadline, runSeconds, now));
         }
         // Dungeons WD6b: once every member of the group stands in one instance of the dungeon, the party is all in,
         // the driver's cue (mod-dungeon-clear starts the run and calls NoteRunStarted). Read from the members' current
@@ -1238,11 +1262,7 @@ bool GroupPurposeMgr::AnyBotInDungeon(uint32 groupId)
     for (Group::MemberSlot const& slot : group->GetMemberSlots())
     {
         Player* member = ObjectAccessor::FindConnectedPlayer(slot.guid);
-        if (!IsBot(member))
-            continue;
-        if (!member->IsInWorld() || member->IsBeingTeleportedFar())
-            return true;
-        if (Map* map = member->FindMap(); map && map->IsDungeon())
+        if (IsBot(member) && InDungeonOrBetween(member))
             return true;
     }
     return false;
@@ -1273,6 +1293,9 @@ bool GroupPurposeMgr::QuestOn(uint32 asker, EndReason reason, uint8 step)
         _finderJoins.erase(asker);
         _setOutAt.erase(asker);
         DungeonRunMgr::Instance().NotePurposeEnded(asker);
+        // A finished dungeon is reset, so the group's next run of it is a fresh one (WF3)
+        if (reason == EndReason::Done)
+            ResetAsLeader(group);
         // Dungeons-2 WE5: the group leaves the dungeon finder (a queue, or the dungeon it played: no member stands in
         // it now, so the finder drops it), so its next finder party joins afresh
         sLFGMgr->LeaveLfg(group->GetGUID());
