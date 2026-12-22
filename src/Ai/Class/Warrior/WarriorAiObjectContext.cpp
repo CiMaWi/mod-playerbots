@@ -5,6 +5,7 @@
  */
 
 #include "WarriorAiObjectContext.h"
+
 #include "ArmsTable.h"
 #include "FuryTable.h"
 #include "GenericWarriorNonCombatStrategy.h"
@@ -67,6 +68,7 @@ public:
         creators["instant slam"] = &WarriorTriggerFactoryInternal::instant_slam;
         // creators["slam"] = &WarriorTriggerFactoryInternal::slam;
         creators["vigilance"] = &WarriorTriggerFactoryInternal::vigilance;
+        creators["enrage wanted"] = &WarriorTriggerFactoryInternal::enrage_wanted;
         creators["shattering throw trigger"] = &WarriorTriggerFactoryInternal::shattering_throw_trigger;
     }
 
@@ -88,6 +90,7 @@ private:
     static Trigger* sunder_armor(PlayerbotAI* botAI) { return new SunderArmorDebuffTrigger(botAI); }
     // static Trigger* slam(PlayerbotAI* botAI) { return new SlamTrigger(botAI); }
     static Trigger* vigilance(PlayerbotAI* botAI) { return new VigilanceTrigger(botAI); }
+    static Trigger* enrage_wanted(PlayerbotAI* botAI) { return new EnrageWantedTrigger(botAI); }
     static Trigger* shattering_throw_trigger(PlayerbotAI* botAI) { return new ShatteringThrowTrigger(botAI); }
 };
 

@@ -20,6 +20,15 @@ INTERRUPT_HEALER_TRIGGER(PummelInterruptEnemyHealerSpellTrigger, "pummel");
 INTERRUPT_TRIGGER(PummelInterruptSpellTrigger, "pummel");
 HAS_AURA_TRIGGER(SlamInstantTrigger, "slam!");
 
+// Enraged Regeneration is ready and no Enrage is on the bot (KC.242)
+class EnrageWantedTrigger : public Trigger
+{
+public:
+    EnrageWantedTrigger(PlayerbotAI* botAI) : Trigger(botAI, "enrage wanted") {}
+
+    bool IsActive() override;
+};
+
 class VigilanceTrigger : public BuffTrigger
 {
 public:

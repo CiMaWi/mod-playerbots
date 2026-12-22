@@ -1442,6 +1442,9 @@ void TestSelfHealRows()
             if (row.kind != spec::Kind::Heal || row.scope != spec::HealScope::Self)
                 continue;
             std::string const action(row.action);
+            // the warrior's Low self-heal (KC.242), held by TestWarriorSurvival
+            if (action == "enraged regeneration" && row.health == spec::HealthTier::Low && row.instead.empty())
+                continue;
             bool const race = action == "gift of the naaru" || action == "lifeblood";
             bool const druid = druidHeals && (action == "regrowth" || action == "healing touch");
             bool const paladin = paladinHeals && (action == "holy light" || action == "flash of light");
@@ -1463,6 +1466,111 @@ void TestSelfHealRows()
     spec::Row const self = spec::Heal("lifeblood", spec::HealthTier::Medium, spec::HealScope::Self);
     Check(spec::CheckRow(self) == spec::Fault::None && spec::GateOf(self) == spec::Gate::HealYield,
           "a Heal row of scope Self passes the row checks and keeps the yield gate of every Heal row");
+}
+
+// KC.242, KC.243: the warrior's survival. Every table presses Berserker Rage for Enraged Regeneration (Survive, Low,
+// only with the spell known), heals with it at the low tier and shouts against a pack of two or at critical health,
+// alone only; Retaliation is pressed from medium health, Last Stand waits for Shield Wall above 15 % health, and Fury's
+// Berserker Rage frees it at every level
+std::vector<std::string> WarriorSurvivalFaults(spec::TableView const& table)
+{
+    std::string const name(table.name);
+    auto const has = [](spec::Row const& row, spec::Atom atom, std::string_view text, uint32_t number)
+    {
+        for (size_t t = 0; t < row.whenCount; ++t)
+            if (row.when[t].atom == atom && row.when[t].name == text && row.when[t].number == number)
+                return true;
+        return false;
+    };
+    std::vector<std::string> wrong;
+    size_t enrage = table.count;
+    size_t heal = table.count;
+    size_t shoutPack = table.count;
+    size_t shoutCritical = table.count;
+    size_t stand = 0;
+    for (size_t i = 0; i < table.count; ++i)
+    {
+        spec::Row const& row = table.rows[i];
+        std::string const action(row.action);
+        bool const defensive = row.kind == spec::Kind::Defensive;
+        if (action == "enraged regeneration")
+        {
+            if (row.kind != spec::Kind::Heal || row.health != spec::HealthTier::Low)
+                wrong.push_back(name + ": enraged regeneration is no Low self-heal");
+            heal = i;
+        }
+        else if (action == "berserker rage" && defensive)
+        {
+            if (row.health != spec::HealthTier::Low || !has(row, spec::Atom::Trigger, "enrage wanted", 0) ||
+                row.needCount != 1 || row.needs[0].need != spec::Need::Knows ||
+                row.needs[0].spell != "enraged regeneration")
+                wrong.push_back(name + ": the Enrage row");
+            enrage = i;
+        }
+        else if (action == "berserker rage" && row.needCount)
+            wrong.push_back(name + ": the Free Berserker Rage asks a spell");
+        else if (action == "retaliation" && row.health != spec::HealthTier::Medium)
+            wrong.push_back(name + ": retaliation's tier");
+        else if (action == "intimidating shout")
+        {
+            if (!has(row, spec::Atom::Solo, "", 0) || row.needCount)
+                wrong.push_back(name + ": a shout row not alone only, or gated on a spell");
+            if (row.health == spec::HealthTier::Low && has(row, spec::Atom::Attackers, "", 2) &&
+                has(row, spec::Atom::Lacks, "retaliation", 0))
+                shoutPack = i;
+            else if (row.health == spec::HealthTier::Critical)
+                shoutCritical = i;
+            else
+                wrong.push_back(name + ": a shout row of another shape");
+        }
+        else if (action == "last stand")
+        {
+            bool const alone = has(row, spec::Atom::Lacks, "shield wall", 0);
+            bool const beside =
+                has(row, spec::Atom::Has, "shield wall", 1) && has(row, spec::Atom::HealthBelow, "", 15);
+            if (alone == beside)
+                wrong.push_back(name + ": last stand beside shield wall");
+            ++stand;
+        }
+    }
+    if (enrage >= heal || heal >= table.count)
+        wrong.push_back(name + ": the Enrage row's place before the self-heal");
+    if (shoutPack >= table.count || shoutCritical >= table.count)
+        wrong.push_back(name + ": the two shout rows");
+    if (stand != (name == "prot" ? 2u : 0u))
+        wrong.push_back(name + ": last stand's rows");
+    return wrong;
+}
+
+void TestWarriorSurvival()
+{
+    std::vector<std::string> wrong;
+    for (spec::TableView const& table :
+         {warrior::ArmsTable.View(), warrior::FuryTable.View(), warrior::ProtectionTable.View()})
+    {
+        for (std::string const& fault : WarriorSurvivalFaults(table))
+            wrong.push_back(fault);
+        // the mutant: the Enrage row behind the self-heal it arms
+        std::vector<spec::Row> rows(table.rows, table.rows + table.count);
+        size_t enrage = rows.size();
+        size_t heal = rows.size();
+        for (size_t i = 0; i < rows.size(); ++i)
+        {
+            if (rows[i].kind == spec::Kind::Defensive && rows[i].action == "berserker rage")
+                enrage = i;
+            if (rows[i].action == "enraged regeneration")
+                heal = i;
+        }
+        if (enrage >= rows.size() || heal >= rows.size())
+            continue;
+        std::swap(rows[enrage], rows[heal]);
+        spec::TableView mutant = table;
+        mutant.rows = rows.data();
+        Check(!WarriorSurvivalFaults(mutant).empty(),
+              "warrior survival: the Enrage row's mutant is caught in " + std::string(table.name));
+    }
+    Check(wrong.empty(), "warrior survival: Enrage, self-heal, shout, Retaliation and Last Stand rows" +
+                             (wrong.empty() ? std::string() : " (not: " + wrong.front() + ")"));
 }
 
 // KC.228: the paladin's survival. Retribution, Holy and offheal take Divine Shield first at critical health, Divine
@@ -2386,6 +2494,7 @@ int main()
     TestFillers();
     TestHealYieldGate();
     TestSelfHealRows();
+    TestWarriorSurvival();
     TestPaladinSurvival();
     TestPaladinHold();
     TestPaladinIdle();

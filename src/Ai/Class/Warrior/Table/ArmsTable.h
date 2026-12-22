@@ -17,18 +17,16 @@
 namespace warrior
 {
 inline constexpr auto ArmsRows = spec::Rows(
-    // Survive: Retaliation while the bot's health is between medium and almost full (its action asks for two melee
-    // attackers, WARRIOR-03); Enraged Regeneration at critical health (WARRIOR-04)
-    spec::Defensive("retaliation", spec::HealthTier::AlmostFull),
-    spec::Defensive("intimidating shout", spec::HealthTier::Critical),
-    spec::Defensive("enraged regeneration", spec::HealthTier::Critical),
+    // Survive: Retaliation from medium health (its action asks for two melee attackers, WARRIOR-03), the shout against
+    // a pack (KC.243), the Enrage for Enraged Regeneration (KC.242)
+    spec::Defensive("retaliation", spec::HealthTier::Medium), ShoutRows, BerserkerRageEnrage,
     // Dispel: an enemy's magic shield broken before the approach (INTERFACE 15.13)
     spec::Dispel("shattering throw", spec::DispelOn::Enemy, spec::DispelType::Magic)
         .Instead("shattering throw trigger"),
     // Move: the stance heads it, then Charge; walking is the role's node
     spec::Form("battle stance"), spec::MoveTool("charge", spec::Purpose::Close),
     // Flight (awareness AS12b): the move tools, the class's and the race's freeing tools, the hinders
-    BerserkerRage, race::RaceRows, FleeHamstringRow,
+    BerserkerRage, race::RaceRows, EnragedRegeneration, FleeHamstringRow,
     // Rotation
     spec::Spender("victory rush").When(spec::Trigger("victory rush")),
     spec::Renewal("battle shout", spec::Subject::Self), spec::Renewal("rend", spec::Subject::TargetMine),

@@ -19,9 +19,11 @@ namespace warrior
 {
 inline constexpr auto ProtectionRows = spec::Rows(
     // Survive: Shield Wall from low health, before the critical tier's answers (WARRIOR-01)
-    spec::Defensive("shield wall", spec::HealthTier::Low), spec::Defensive("last stand", spec::HealthTier::Critical),
-    spec::Defensive("intimidating shout", spec::HealthTier::Critical),
-    spec::Defensive("enraged regeneration", spec::HealthTier::Critical),
+    spec::Defensive("shield wall", spec::HealthTier::Low),
+    // Last Stand waits while Shield Wall runs, but for the last seventh of the health (KC.242)
+    spec::Defensive("last stand", spec::HealthTier::Critical).When(spec::Lacks("shield wall")),
+    spec::Defensive("last stand", spec::HealthTier::Critical).When(spec::Has("shield wall"), spec::HealthBelow(15)),
+    ShoutRows, BerserkerRageEnrage,
     // Interrupt: the taunts, then the interrupts
     spec::Taunt("taunt"), spec::Taunt("heroic throw"), spec::Taunt("shield slam"),
     spec::Taunt("heroic throw on snare target").Instead("taunt on snare target"),
@@ -31,7 +33,7 @@ inline constexpr auto ProtectionRows = spec::Rows(
     spec::Form("defensive stance"), spec::MoveTool("heroic throw", spec::Purpose::Close),
     spec::MoveTool("charge", spec::Purpose::Close),
     // Flight (awareness AS12b): the move tools, the class's and the race's freeing tools, the hinders
-    BerserkerRage, race::RaceRows,
+    BerserkerRage, race::RaceRows, EnragedRegeneration,
     // Rotation, at its head: Spell Reflection against a magic spell the target casts at the bot (KC.25)
     spec::Renewal("spell reflection", spec::Subject::Self).When(spec::CastAtMe()), FleeConcussionRow,
     // Rotation

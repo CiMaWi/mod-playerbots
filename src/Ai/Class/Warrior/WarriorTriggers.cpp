@@ -5,22 +5,30 @@
  */
 
 #include "WarriorTriggers.h"
+
 #include "Playerbots.h"
 #include "ReachRule.h"
 
 namespace
 {
+constexpr uint32 SPELL_ENRAGED_REGENERATION = 55694;
 constexpr uint32 SPELL_VIGILANCE = 50720;
 constexpr uint32 SPELL_SHATTERING_THROW = 64382;
 constexpr uint32 SPELL_DIVINE_SHIELD = 642;
 constexpr uint32 SPELL_ICE_BLOCK = 45438;
 constexpr uint32 SPELL_BLESSING_OF_PROTECTION = 41450;
-}
+}  // namespace
 
 bool BloodrageBuffTrigger::IsActive()
 {
     return AI_VALUE2(uint8, "health", "self target") >= sPlayerbotAIConfig.MediumHealth &&
            AI_VALUE2(uint8, "rage", "self target") < 20;
+}
+
+bool EnrageWantedTrigger::IsActive()
+{
+    return bot->HasSpell(SPELL_ENRAGED_REGENERATION) && !bot->HasSpellCooldown(SPELL_ENRAGED_REGENERATION) &&
+           !bot->HasAuraState(AURA_STATE_ENRAGE);
 }
 
 bool VigilanceTrigger::IsActive()
@@ -60,8 +68,7 @@ bool ShatteringThrowTrigger::IsActive()
             continue;
 
         if (bot->IsWithinDistInMap(enemy, 25.0f) &&
-            (enemy->HasAura(SPELL_DIVINE_SHIELD) ||
-             enemy->HasAura(SPELL_ICE_BLOCK) ||
+            (enemy->HasAura(SPELL_DIVINE_SHIELD) || enemy->HasAura(SPELL_ICE_BLOCK) ||
              enemy->HasAura(SPELL_BLESSING_OF_PROTECTION)))
         {
             return true;

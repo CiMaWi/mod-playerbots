@@ -9,6 +9,7 @@
 
 #include "SpecTable.h"
 #include "Strategy.h"
+#include "WarriorRows.h"
 
 // The Fury warrior's combat (combat-foundation CF7), one table at every level: rows in band order, the rotation in
 // the old list's order at level 80. Whirlwind decides the stance: before it a Fury warrior has no Berserker kit and
@@ -21,12 +22,10 @@ using spec::Knows;
 using spec::NotKnows;
 
 inline constexpr auto FuryRows = spec::Rows(
-    // Survive: before Whirlwind, the Arms list's two answers to damage as it had them (CF.20): Retaliation while the
-    // bot's health is between medium and almost full (its action asks for two melee attackers, WARRIOR-03), the fear at
-    // critical health (WARRIOR-09)
-    spec::Defensive("retaliation", spec::HealthTier::AlmostFull).Requires(NotKnows("whirlwind")),
-    spec::Defensive("intimidating shout", spec::HealthTier::Critical).Requires(NotKnows("whirlwind")),
-    spec::Defensive("enraged regeneration", spec::HealthTier::Critical),
+    // Survive: before Whirlwind, Retaliation from medium health (its action asks for two melee attackers,
+    // WARRIOR-03); at every level the shout against a pack (KC.243) and the Enrage for Enraged Regeneration (KC.242)
+    spec::Defensive("retaliation", spec::HealthTier::Medium).Requires(NotKnows("whirlwind")), ShoutRows,
+    BerserkerRageEnrage,
     // Interrupt
     spec::Interrupt("pummel"), spec::Interrupt("pummel on enemy healer", spec::Who::EnemyHealer),
     // Move: the stance heads it (a form comes before the approach, CF.41), then Charge from Battle Stance and
@@ -37,9 +36,8 @@ inline constexpr auto FuryRows = spec::Rows(
     spec::MoveTool("intercept", spec::Purpose::Close).Requires(Knows("whirlwind")),
     // Flight (awareness AS12b): the move tools, the class's freeing tools (Heroic Fury a root, CF.192) and the race's,
     // the hinders
-    BerserkerRage.Requires(Knows("whirlwind")),
-    spec::MoveTool("heroic fury", spec::Purpose::Free).Frees(spec::MechanicMask(spec::Mechanic::Root)), race::RaceRows,
-    FleeHamstringRow,
+    BerserkerRage, spec::MoveTool("heroic fury", spec::Purpose::Free).Frees(spec::MechanicMask(spec::Mechanic::Root)),
+    race::RaceRows, EnragedRegeneration, FleeHamstringRow,
     // Rotation
     spec::Spender("victory rush").When(spec::Trigger("victory rush")),
     // the old trigger also skips the shout when a stronger attack power buff is on the bot
