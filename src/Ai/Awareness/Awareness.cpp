@@ -78,6 +78,7 @@
 #include "StringFormat.h"
 #include "TestConstraints.h"
 #include "Timer.h"
+#include "Tokenize.h"
 #include "TravelGraph.h"
 #include "TravelLegRules.h"
 #include "TravelMgr.h"
@@ -395,6 +396,10 @@ std::uint64_t FightsGuidOf(Player* bot, Unit* unit)
     facts.selected = selected.GetRawValue();
     facts.selectedIsFoe = other->IsAlive() && unit->IsValidAttackTarget(other);
     facts.acts.reference = (OfBotsSide(bot, unit) || OfBotsSide(bot, other)) && unit->IsInCombatWith(other);
+    // A fight with the bot's pet is one with the bot, and the other way round
+    if (other->GetCharmerOrOwnerPlayerOrPlayerItself() == bot)
+        facts.acts.reference =
+            facts.acts.reference || unit->IsInCombatWith(bot) || (bot->GetPet() && unit->IsInCombatWith(bot->GetPet()));
     facts.acts.cast = CastsHarm(unit);
     return FightLinkRules::FightsWhom(facts);
 }
@@ -1282,6 +1287,19 @@ Picture const& Read(PlayerbotAI* botAI, bool strict)
     if (!store.built || !AwarenessRules::IsFresh(getMSTimeDiff(store.picture.builtMs, nowMs), inFight))
         Fill(botAI, bot, store, nowMs);
     return store.picture;
+}
+
+std::uint64_t FightsWhom(Player* bot, Unit* unit) { return FightsGuidOf(bot, unit); }
+
+Picture const* OpenWorldPicture(PlayerbotAI* botAI)
+{
+    Store const* const store = botAI->awareness.get();
+    Player const* const bot = botAI->GetBot();
+    if (!store || !store->built || !bot || !bot->IsInWorld() || bot->GetMap()->Instanceable() ||
+        !AwarenessRules::IsFresh(getMSTimeDiff(store->picture.builtMs, getMSTime()),
+                                 bot->IsInCombat() || !bot->IsAlive()))
+        return nullptr;
+    return &store->picture;
 }
 
 // The search's walkable test of one candidate from the centre; `ground` gets the map's height there

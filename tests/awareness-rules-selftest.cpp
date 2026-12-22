@@ -17283,7 +17283,7 @@ void TestAt6bGenerated()
 }
 
 // AU62a (§3.10): the picture's possible targets. The reference is written apart from the rule: a picture that left an
-// enemy or a neutral out, or holds a player of either of those sides, asks the grid; otherwise every unit of side
+// enemy or a neutral out asks the grid; otherwise every unit of side
 // Enemy or Neither that is neither the bot nor a critter, in the picture's order. inSight and the unit's age are not
 // the rule's (the value checks sight; the stored picture's age is its caller's), so they are drawn and must not matter
 struct Au62aExpect
@@ -17299,12 +17299,9 @@ Au62aExpect Au62aReference(Picture const& picture)
     auto const end = begin + picture.count;
     bool const capped = picture.leftOut[static_cast<std::size_t>(Side::Enemy)] != 0 ||
                         picture.leftOut[static_cast<std::size_t>(Side::Neither)] != 0;
-    bool const player = std::any_of(
-        begin, end, [](Seen const& unit)
-        { return unit.type == UnitType::Player && (unit.side == Side::Enemy || unit.side == Side::Neither); });
-    if (capped || player)
+    if (capped)
     {
-        expect.reason = capped ? GridReason::Cap : GridReason::Player;
+        expect.reason = GridReason::Cap;
         return expect;
     }
     for (auto it = begin; it != end; ++it)
@@ -17314,8 +17311,8 @@ Au62aExpect Au62aReference(Picture const& picture)
     return expect;
 }
 
-// The rule with one fault each, for the mutants: 0 none, 1 no cap, 2 an ally's leftOut caps, 3 no player reason,
-// 4 an ally player asks too, 5 allies kept, 6 the bot kept, 7 critters kept, 8 the order reversed
+// The rule with one fault each, for the mutants: 0 none, 1 no cap, 2 an ally's leftOut caps, 3 players of
+// the other sides left out, 4 an ally player kept, 5 allies kept, 6 the bot kept, 7 critters kept, 8 the order reversed
 CandidateList Au62aMutant(Picture const& picture, int mutant)
 {
     CandidateList list;
@@ -17328,17 +17325,14 @@ CandidateList Au62aMutant(Picture const& picture, int mutant)
         list.askGrid = GridReason::Cap;
         return list;
     }
-    for (std::size_t i = 0; i < picture.count && mutant != 3; ++i)
-        if (picture.units[i].type == UnitType::Player && (mutant == 4 || picture.units[i].side != Side::Ally))
-        {
-            list.askGrid = GridReason::Player;
-            return list;
-        }
     for (std::size_t i = 0; i < picture.count; ++i)
     {
         Seen const& unit = picture.units[i];
-        if ((unit.side == Side::Ally && mutant != 5) || (unit.guid == picture.self.guid && mutant != 6) ||
-            (unit.creatureType == CRITTER_TYPE && mutant != 7))
+        bool const player = unit.type == UnitType::Player;
+        if (mutant == 3 && player)
+            continue;
+        if ((unit.side == Side::Ally && mutant != 5 && !(mutant == 4 && player)) ||
+            (unit.guid == picture.self.guid && mutant != 6) || (unit.creatureType == CRITTER_TYPE && mutant != 7))
             continue;
         list.slots[list.count++] = static_cast<std::uint8_t>(i);
     }
@@ -17426,7 +17420,7 @@ void TestAu62aCandidates()
     full.leftOut[static_cast<std::size_t>(Side::Neither)] = 0;
     full.leftOut[static_cast<std::size_t>(Side::Enemy)] = 1;
     Check(Candidates(full).askGrid == GridReason::Cap, "AU62a: an enemy left out asks the grid (cap)");
-    // Players: an ally player changes nothing, a player of side Enemy or Neither asks the grid; a pet is listed
+    // Players: an ally player changes nothing, a player of side Enemy or Neither is listed (VW3), as a pet is
     Picture players;
     players.self.guid = 1;
     players.count = 3;
@@ -17437,10 +17431,10 @@ void TestAu62aCandidates()
     Check(pets.askGrid == GridReason::None && pets.count == 1 && pets.slots[0] == 1,
           "AU62a: an ally player asks no grid; an enemy pet is listed, a neutral critter is not");
     players.units[0].side = Side::Neither;
-    Check(Candidates(players).askGrid == GridReason::Player && Candidates(players).count == 0,
-          "AU62a: a neutral player asks the grid (player, AU.13), with no list");
+    Check(Candidates(players).askGrid == GridReason::None && Candidates(players).count == 2,
+          "AU62a: a neutral player is listed");
     players.units[0].side = Side::Enemy;
-    Check(Candidates(players).askGrid == GridReason::Player, "AU62a: an enemy player asks the grid (player)");
+    Check(Candidates(players).count == 2 && Candidates(players).slots[0] == 0, "AU62a: an enemy player is listed");
     // Generated: the rule equals the reference; the shapes the plan names are all met
     Generator generator;
     generator.state = SEED ^ 0x62A;
@@ -17451,6 +17445,7 @@ void TestAu62aCandidates()
     int thirtyOnes = 0;
     int fulls = 0;
     int listed = 0;
+    int playersListed = 0;
     for (int i = 0; i < 4000; ++i)
     {
         Picture const picture = Au62aDraw(generator);
@@ -17463,20 +17458,23 @@ void TestAu62aCandidates()
         thirtyOnes += picture.count == 31 ? 1 : 0;
         fulls += picture.count == PICTURE_SIZE ? 1 : 0;
         listed += list.count;
+        for (std::size_t j = 0; j < list.count; ++j)
+            playersListed += picture.units[list.slots[j]].type == UnitType::Player ? 1 : 0;
     }
     std::printf(
         "AU62a candidates: 4000 generated pictures (%d empty, %d of 31, %d full), %d answered with %d units, "
-        "%d cap, %d player; %d differ from the reference, %d out of order\n",
-        empties, thirtyOnes, fulls, reasons[0], listed, reasons[1], reasons[2], wrong, unordered);
+        "%d cap, %d players listed; %d differ from the reference, %d out of order\n",
+        empties, thirtyOnes, fulls, reasons[0], listed, reasons[1], playersListed, wrong, unordered);
     Check(!wrong && !unordered, "AU62a: generated, the list equals the reference filter, in the picture's order");
-    Check(empties > 100 && thirtyOnes > 100 && fulls > 500 && reasons[0] > 1000 && reasons[1] > 200 && reasons[2] > 200,
+    Check(empties > 100 && thirtyOnes > 100 && fulls > 500 && reasons[0] > 1000 && reasons[1] > 200 &&
+              playersListed > 200,
           "AU62a: generated, empty, 31 and full pictures, answers, caps and players all reached");
 }
 
 void TestAu62aMutants()
 {
     char const* const names[] = {
-        "none",        "no cap",       "an ally's leftOut caps", "no player reason", "an ally player asks",
+        "none",        "no cap",       "an ally's leftOut caps", "no players",    "an ally player kept",
         "allies kept", "the bot kept", "critters kept",          "order reversed"};
     std::array<int, 9> broken{};
     Generator generator;

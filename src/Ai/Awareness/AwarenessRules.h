@@ -324,7 +324,7 @@ struct Seen
     float homeZ = 0.0f;
     float reachYards = 0.0f;  // a creature's aggro reach against this bot; 0 when it would not attack (a player)
     Busy busy = Busy::Idle;
-    std::uint64_t fightsGuid = 0;               // whom it fights, 0 for nobody
+    std::uint64_t fightsGuid = 0;               // whom it fights (FightLinkRules.h), 0 for nobody
     std::int16_t fightsIndex = NOT_IN_PICTURE;  // that unit's place in the array, or THE_BOT
     bool taggedByOther = false;
     bool inSight = true;  // line of sight; a unit behind a wall stays in the picture
@@ -575,8 +575,7 @@ inline void Admit(Picture& picture, Seen const& unit, std::size_t capacity = PIC
 enum class GridReason : std::uint8_t
 {
     None,
-    Cap,     // the full array left an enemy or a neutral out: the picture does not hold every unit near
-    Player,  // it holds a player of side Enemy or Neither: players stay the grid list's (AU.13, until AV10)
+    Cap,  // the full array left an enemy or a neutral out: the picture does not hold every unit near
     Count
 };
 
@@ -591,8 +590,8 @@ struct CandidateList
 };
 
 // The picture's possible targets before the value's own checks (attackable, the player rules, sight): every unit of
-// side Enemy or Neither that is neither the bot nor a critter, in the picture's order. A picture that left an enemy or
-// a neutral out, or holds such a player, lists nothing and asks the grid (Cap before Player)
+// side Enemy or Neither that is neither the bot nor a critter, in the picture's order, players among them (VW3). A
+// picture that left an enemy or a neutral out lists nothing and asks the grid
 inline CandidateList Candidates(Picture const& picture)
 {
     CandidateList list;
@@ -604,12 +603,6 @@ inline CandidateList Candidates(Picture const& picture)
         return list;
     }
     for (std::size_t i = 0; i < picture.count; ++i)
-        if (picture.units[i].type == UnitType::Player && picture.units[i].side != Side::Ally)
-        {
-            list.askGrid = GridReason::Player;
-            return list;
-        }
-    for (std::size_t i = 0; i < picture.count; ++i)
     {
         Seen const& unit = picture.units[i];
         if (unit.side == Side::Ally || unit.guid == picture.self.guid || unit.creatureType == CRITTER_TYPE)
@@ -617,6 +610,12 @@ inline CandidateList Candidates(Picture const& picture)
         list.slots[list.count++] = static_cast<std::uint8_t>(i);
     }
     return list;
+}
+
+// The full array left nobody out: every unit the bot sees within PICTURE_YARDS is in it
+inline bool HoldsEveryone(Picture const& picture)
+{
+    return std::all_of(picture.leftOut.begin(), picture.leftOut.end(), [](std::uint16_t count) { return count == 0; });
 }
 
 // Sets every link's slot from its guid, once after the last Admit: the bot is THE_BOT, a unit not kept NOT_IN_PICTURE
