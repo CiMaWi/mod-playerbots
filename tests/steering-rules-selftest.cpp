@@ -4763,6 +4763,22 @@ void CaseWalkGoal()
     Check(57, !WalkGoalHolds(noted, 0xFFFFF000u + 10, false, false), "walk-goal: a stamp holds past the death");
     Check(57, !WalkGoalHolds(WalkGoal{}, 10, false, true), "walk-goal: no stamp holds");
 
+    // PI1: the creatures named beside the goal: each once, until it is gone; past the bound the oldest goes
+    WalkBeside beside{};
+    for (std::uint64_t id = 1; id <= WALK_BESIDE_MAX; ++id)
+        NameBeside(beside, id);
+    auto const slots = [&beside](std::uint64_t id) { return std::count(beside.begin(), beside.end(), id); };
+    Check(57, slots(0) == 0 && beside.front() == 1 && beside.back() == WALK_BESIDE_MAX,
+          "walk-goal: the creatures beside do not fill the slots in order");
+    NameBeside(beside, 1);
+    NameBeside(beside, 0);
+    Check(57, slots(1) == 1 && slots(0) == 0, "walk-goal: a creature beside is not named once");
+    beside[3] = 0;  // gone
+    NameBeside(beside, 98);
+    Check(57, slots(1) == 1 && slots(98) == 1 && slots(0) == 0, "walk-goal: a gone one's slot is not taken first");
+    NameBeside(beside, 99);
+    Check(57, slots(1) == 0 && slots(2) == 1 && beside.back() == 99, "walk-goal: the oldest beside does not go");
+
     for (int bits = 0; bits < 8; ++bits)
         Check(57, OpenerOf(bits & 1, bits & 2, bits & 4, true) == Opener::Leave,
               "walk-goal: the walk opens the fight on its named goal");
