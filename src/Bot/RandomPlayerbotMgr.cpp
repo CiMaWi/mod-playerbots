@@ -7,6 +7,7 @@
 #include "RandomPlayerbotMgr.h"
 #include "ArenaOnlyConfig.h"
 #include "LoneKeys.h"
+#include "PlannerIndexViews.h"
 #include "PlayerbotsDatabase.h"
 #include "AiFactory.h"
 #include "ArenaTeam.h"

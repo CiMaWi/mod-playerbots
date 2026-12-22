@@ -33,6 +33,7 @@
 #include "PvpTriggers.h"
 #include "PvpValues.h"
 #include "Random.h"
+#include "RandomPlayerbotMgr.h"
 #include "ServerFacade.h"
 #include "Steering.h"
 #include "TargetedMovementGenerator.h"

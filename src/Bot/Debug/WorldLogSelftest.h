@@ -16,8 +16,8 @@
 #include "WorldLogRecorder.h"
 #include "WorldLogStatus.h"
 
-// Checks of WorldLogFormat.h without files or server objects; shared by "playerbots worldlog selftest" and
-// tests/world-log-selftest.cpp. Returns the number of checks and appends one line per failure.
+// Checks of WorldLogFormat.h without files or server objects; for tests/world-log-selftest.cpp.
+// Returns the number of checks and appends one line per failure.
 namespace WorldLogFormat
 {
 namespace SelftestDetail

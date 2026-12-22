@@ -9,6 +9,7 @@
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
+#include "RandomPlayerbotMgr.h"
 #include "ReachRule.h"
 
 bool LeaveGroupAction::Execute(Event event)

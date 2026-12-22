@@ -1134,7 +1134,6 @@ void TalkVerdicts()
     Check(!CreditsTrigger(false, false, true, false), "another map: none");
     Check(!CreditsTrigger(false, true, false, false), "outside the trigger: none");
     Check(!CreditsTrigger(true, true, true, false), "in combat: none");
-    Check(CREDIT_QUESTS_MAX == 25, "at most 25 quests of the log are looked at");
     // Mutants: each one drops a rule, and a row above must then fail
     auto const dropsCombat = [](bool, bool sameMap, bool inside, bool explored)
     { return sameMap && inside && !explored; };
@@ -1567,6 +1566,12 @@ void EnderAway(AwayRules const& rules)
     constexpr std::uint32_t QUEST = 39;
     constexpr std::uint64_t HOLD = 50000;
     auto const inLog = [](std::uint32_t) { return true; };
+    {
+        QuestAway::Book book;
+        for (std::uint32_t quest = 1; quest <= 40; ++quest)
+            rules.judge(book, quest, 1000, HOLD);
+        Check(rules.held(book, 1000, inLog).size() == 40, "away: a log of 40 quests holds all 40, none dropped");
+    }
     {
         QuestAway::Book book;
         Check(rules.judge(book, QUEST, 1000, HOLD) == Verdict::Away, "away: no living ender is Away");

@@ -14,6 +14,7 @@
 #include "PlayerbotFactory.h"
 #include "Playerbots.h"
 #include "RandomItemMgr.h"
+#include "RandomPlayerbotMgr.h"
 #include "ServerFacade.h"
 #include "Timer.h"
 

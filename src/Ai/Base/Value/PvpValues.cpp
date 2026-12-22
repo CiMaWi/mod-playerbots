@@ -16,6 +16,7 @@
 #include "ObjectAccessor.h"
 #include "Playerbots.h"
 #include "PositionValue.h"
+#include "RandomPlayerbotMgr.h"
 #include "ReachRule.h"
 #include "ServerFacade.h"
 
