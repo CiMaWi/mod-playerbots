@@ -14,6 +14,8 @@
 #include "TotemsShamanStrategy.h"
 #include "Unit.h"
 #include "ReachRule.h"
+#include "TotemRecallRules.h"
+#include <array>
 #include <ctime>
 #include <utility>
 
@@ -152,12 +154,8 @@ bool CallOfTheElementsTrigger::IsActive()
            botAI->CanCastSpell(SPELL_CALL_OF_THE_ELEMENTS, bot, true);
 }
 
-// Totemic Recall - Prevents the trigger firing under the following circumstances:
-// 1. The bot does not have Totemic Recall (level 30).
-// 2. The bot is in an instance and any boss encounter is in progress.
-// 3. Any group member or their pet is in combat.
-// 4. If Mana Tide Totem or Fire Elemental Totem is active and within 30 yards of the bot.
-// 5. Finally, if any totem summon slot is not empty, the trigger will fire.
+// Totemic Recall (KC.69): the bot knows it (level 30), no boss encounter is in progress, no group member or their pet
+// is in combat, and every standing totem is out of reach (TotemRecallRules.h; Mana Tide and Fire Elemental are kept)
 bool TotemicRecallTrigger::IsActive()
 {
     if (!bot->HasSpell(SPELL_TOTEMIC_RECALL))
@@ -194,44 +192,27 @@ bool TotemicRecallTrigger::IsActive()
         }
     }
 
-    ObjectGuid guid = bot->m_SummonSlot[SUMMON_SLOT_TOTEM_WATER];
-    if (!guid.IsEmpty())
+    static constexpr std::array<uint8, 4> SLOTS = {SUMMON_SLOT_TOTEM_EARTH, SUMMON_SLOT_TOTEM_FIRE,
+                                                   SUMMON_SLOT_TOTEM_WATER, SUMMON_SLOT_TOTEM_AIR};
+    std::array<shaman::TotemStand, 4> totems{};
+    for (size_t slot = 0; slot < SLOTS.size(); ++slot)
     {
-        Creature* totem = bot->GetMap()->GetCreature(guid);
-        uint32 currentSpell = 0;
-        if (totem)
-        {
-            currentSpell = totem->GetUInt32Value(UNIT_CREATED_BY_SPELL);
-        }
+        ObjectGuid const guid = bot->m_SummonSlot[SLOTS[slot]];
+        Creature* const totem = guid.IsEmpty() ? nullptr : bot->GetMap()->GetCreature(guid);
+        if (!totem)
+            continue;
 
+        uint32 const spell = totem->GetUInt32Value(UNIT_CREATED_BY_SPELL);
+        bool keeps = false;
         for (size_t i = 0; i < MANA_TIDE_TOTEM_COUNT; ++i)
-        {
-            if (currentSpell == MANA_TIDE_TOTEM[i] && totem && totem->GetDistance(bot) <= 30.0f)
-                return false;
-        }
-    }
-
-    guid = bot->m_SummonSlot[SUMMON_SLOT_TOTEM_FIRE];
-    if (!guid.IsEmpty())
-    {
-        Creature* totem = bot->GetMap()->GetCreature(guid);
-        uint32 currentSpell = 0;
-        if (totem)
-        {
-            currentSpell = totem->GetUInt32Value(UNIT_CREATED_BY_SPELL);
-        }
-
+            keeps = keeps || spell == MANA_TIDE_TOTEM[i];
         for (size_t i = 0; i < FIRE_ELEMENTAL_TOTEM_COUNT; ++i)
-        {
-            if (currentSpell == FIRE_ELEMENTAL_TOTEM[i] && totem && totem->GetDistance(bot) <= 30.0f)
-                return false;
-        }
+            keeps = keeps || spell == FIRE_ELEMENTAL_TOTEM[i];
+
+        totems[slot] = {true, keeps, totem->GetDistance(bot)};
     }
 
-    return !bot->m_SummonSlot[SUMMON_SLOT_TOTEM_EARTH].IsEmpty() ||
-           !bot->m_SummonSlot[SUMMON_SLOT_TOTEM_FIRE].IsEmpty() ||
-           !bot->m_SummonSlot[SUMMON_SLOT_TOTEM_WATER].IsEmpty() ||
-           !bot->m_SummonSlot[SUMMON_SLOT_TOTEM_AIR].IsEmpty();
+    return shaman::RecallTotems(totems);
 }
 
 // Find the active totem strategy for this slot, and return the highest-rank spellId the bot knows for it

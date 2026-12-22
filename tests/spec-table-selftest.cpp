@@ -68,6 +68,7 @@
 #include "SpecTable.h"
 #include "SurvivalTable.h"
 #include "ThreatRules.h"
+#include "TotemRecallRules.h"
 #include "WarlockAfflictionTable.h"
 #include "WarlockDemonologyTable.h"
 #include "WarlockDestructionTable.h"
@@ -2618,6 +2619,48 @@ void TestShamanFireTotem()
     Check(!ShamanFireOptionHolds(factory), "enh: mutant: the fire option Magma Totem fails the rule");
 }
 
+using Recall = bool (*)(std::array<shaman::TotemStand, 4> const&);
+
+bool ShamanRecallHolds(Recall recall)
+{
+    shaman::TotemStand const none{};
+    shaman::TotemStand const near{true, false, 30.0f};
+    shaman::TotemStand const far{true, false, 31.0f};
+    shaman::TotemStand const kept{true, true, 80.0f};
+    return !recall({none, none, none, none}) && recall({none, far, none, none}) && recall({far, far, far, far}) &&
+           !recall({far, near, none, none}) && !recall({near, none, none, none}) && !recall({far, kept, none, none});
+}
+
+void TestShamanTotemRecall()
+{
+    Check(ShamanRecallHolds(&shaman::RecallTotems),
+          "shaman: Totemic Recall only with every standing totem out of reach, Mana Tide and Fire Elemental kept");
+    Check(!ShamanRecallHolds([](std::array<shaman::TotemStand, 4> const& totems)
+          {
+              for (shaman::TotemStand const& totem : totems)
+                  if (totem.standing)
+                      return true;
+              return false;
+          }),
+          "shaman: mutant: recall of any standing totem fails the rule");
+    Check(!ShamanRecallHolds([](std::array<shaman::TotemStand, 4> const& totems)
+          {
+              bool any = false;
+              for (shaman::TotemStand const& totem : totems)
+                  any = any || (totem.standing && totem.distance > shaman::TOTEM_USE_RANGE);
+              return any;
+          }),
+          "shaman: mutant: one totem out of reach is enough fails the rule");
+    Check(!ShamanRecallHolds([](std::array<shaman::TotemStand, 4> const& totems)
+          {
+              std::array<shaman::TotemStand, 4> bare = totems;
+              for (shaman::TotemStand& totem : bare)
+                  totem.keeps = false;
+              return shaman::RecallTotems(bare);
+          }),
+          "shaman: mutant: Mana Tide and Fire Elemental recalled fails the rule");
+}
+
 int main()
 {
     TestInvariant();
@@ -2661,6 +2704,7 @@ int main()
     TestShamanHex();
     TestShamanOrderAndLust();
     TestShamanFireTotem();
+    TestShamanTotemRecall();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

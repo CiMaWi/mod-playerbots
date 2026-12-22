@@ -372,6 +372,9 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
     // before the actions run, so the action that starts the combat engine keeps its ran row
     bool const offTraced = casttrace && botAI->fightTally.IsOpen() && botAI->GetState() != BOT_STATE_COMBAT &&
                            this == botAI->GetCurrentEngine();
+    // casttrace: a cast of the non-combat engine with no fight open (KC.69)
+    bool const restTraced = casttrace && !botAI->fightTally.IsOpen() && botAI->GetState() == BOT_STATE_NON_COMBAT &&
+                            this == botAI->GetCurrentEngine();
     // the cast test's refusal and the prepare result, read by either
     bool const castRead = watched || offTraced;
     bool noPower = false;
@@ -552,6 +555,8 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                         CombatTrace::Executed(botAI, action, relevance);
                     if (offTraced)
                         CombatTrace::OffEngineRan(botAI, action, relevance);
+                    if (restTraced && CombatTally::IsCast(action))
+                        CombatTrace::OffEngineRest(botAI, action, relevance);
                     MultiplyAndPush(actionNode->getContinuers(), relevance, false, event, "cont");
                     lastRelevance = relevance;
                     queue.FreeNode(actionNode);  // Safe memory management

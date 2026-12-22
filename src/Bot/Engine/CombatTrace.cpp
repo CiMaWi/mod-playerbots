@@ -50,6 +50,7 @@ constexpr std::string_view CHOICE_STACKS = "stacks";  // a Renewal row's stack t
 constexpr std::string_view OFFENGINE_OPEN = "open";
 constexpr std::string_view OFFENGINE_STILL = "still";
 constexpr std::string_view OFFENGINE_RAN = "ran";
+constexpr std::string_view OFFENGINE_REST = "rest";
 constexpr std::string_view OFFENGINE_UNIT = "unit";
 constexpr std::string_view OFFENGINE_RETURN = "return";
 constexpr std::string_view OFFENGINE_CAST_WAIT = "cast_wait";
@@ -591,6 +592,19 @@ void OffEngineRan(PlayerbotAI* botAI, Action* action, float relevance)
         return;
 
     WorldLog::Decision(botAI->GetBot(), WorldLogFormat::DecisionKind::CombatOffengine, name, OFFENGINE_RAN, relevance,
+                       {}, SpellOf(botAI, action));
+}
+
+void OffEngineRest(PlayerbotAI* botAI, Action* action, float relevance)
+{
+    if (!action || !WorldLog::Active())
+        return;
+
+    std::string const name = action->getName();
+    if (!OffEngineDue(botAI, name, REJECT_WORDS.size()))
+        return;
+
+    WorldLog::Decision(botAI->GetBot(), WorldLogFormat::DecisionKind::CombatOffengine, name, OFFENGINE_REST, relevance,
                        {}, SpellOf(botAI, action));
 }
 

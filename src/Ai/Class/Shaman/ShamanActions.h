@@ -443,6 +443,9 @@ class CastTotemicRecallAction : public CastSpellAction
 public:
     CastTotemicRecallAction(PlayerbotAI* botAI) :
         CastSpellAction(botAI, "totemic recall") {}
+
+    // It destroys the totems and needs no target; the current target is empty out of a fight (KC.69)
+    std::string const GetTargetName() override { return "self target"; }
 };
 
 class CastStrengthOfEarthTotemAction : public CastTotemAction
