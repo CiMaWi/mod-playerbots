@@ -257,7 +257,7 @@ private:
             answer.requestId = job.request.snapshot.requestId;
             if (!job.params.flightMaps)
                 RefuseFlying(job.request);  // no flight maps yet: no fly edges and no air links (Search)
-            answer.result = Search(_graph, job.request, *stuck, job.params);
+            answer.result = SearchWithoutRoundabout(_graph, job.request, *stuck, job.params);
             std::uint32_t const searchUs = Micros(Clock::now() - picked);
             std::uint32_t const waitUs = Micros(picked - job.submitted);
             std::uint32_t const flightSearches = answer.result.flightSearches;

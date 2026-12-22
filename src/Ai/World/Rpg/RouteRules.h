@@ -454,6 +454,7 @@ struct Result
     std::uint32_t expandedNodes{0};
     std::uint32_t flightSearches{0};  // the fly legs' FlightRules::Search calls and their time (Search)
     float flightMicros{0.0f};
+    float roundabout{0.0f};  // SearchWithoutRoundabout: the dropped stone way's seconds; 0 = Search's own answer
 };
 
 // The search without a goal (CostsFrom): its bound and what it found
@@ -1586,6 +1587,52 @@ inline Result Search(TravelGraph const& graph, Request const& request, StuckEdge
         }
     }
     return spent;  // not reached: the last search flies no edge
+}
+
+// The route of a bot's trip (pathing PB54, PB.16): Search, but the stone or a class teleport is no way round deadly
+// ground to a goal on the bot's own map. A deadly link costs an hour, so a goal close by is else reached over the bind
+// point and a ship or a portal. Where the same search without the danger term needs neither stone nor teleport, the
+// roundabout was taken for the danger alone: the answer is then the priced search without them, a safe way by land
+// where there is one, else the deadly way, which the trip's caller judges (Awareness::JudgeTripWay)
+inline Result SearchWithoutRoundabout(TravelGraph const& graph, Request const& request, StuckEdges const& stuck,
+                                      Params const& params)
+{
+    Result answer = Search(graph, request, stuck, params);
+    auto const casts = [](Leg const& leg) { return leg.type == LegType::Hearth || leg.type == LegType::Teleport; };
+    auto const carries = [](Leg const& leg)
+    { return leg.type == LegType::Transport || leg.type == LegType::Portal || leg.type == LegType::StaticPortal; };
+    if (!answer.ok || answer.legs.empty() || !casts(answer.legs.front()) ||
+        request.goal.mapId != request.snapshot.position.mapId ||
+        std::none_of(answer.legs.begin() + 1, answer.legs.end(), carries))
+        return answer;
+
+    auto const counted = [](Result& into, Result const& from)
+    {
+        into.expandedNodes += from.expandedNodes;
+        into.flightSearches += from.flightSearches;
+        into.flightMicros += from.flightMicros;
+    };
+    Result plain;
+    {
+        DangerRules::Unpriced const unpriced;  // this thread's searches alone
+        plain = Search(graph, request, stuck, params);
+    }
+    counted(answer, plain);
+    if (!plain.ok || std::any_of(plain.legs.begin(), plain.legs.end(), casts))
+        return answer;
+
+    Request stayed = request;
+    stayed.snapshot.hasHearthstone = false;
+    stayed.snapshot.teleports.clear();
+    Result way = Search(graph, stayed, stuck, params);
+    counted(way, answer);
+    if (!way.ok)
+    {
+        counted(answer, way);
+        return answer;
+    }
+    way.roundabout = answer.totalSeconds;
+    return way;
 }
 
 // The search without a goal (questing QS20, QS.17): GraphSearch from the bot's position, the seconds to every graph

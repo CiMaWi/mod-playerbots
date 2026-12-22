@@ -69,9 +69,13 @@ void LogRouteDecision(Player* bot, HeldTrip const& data, TravelRoute::Result con
         alternatives.Add({"walk_direct", WorldLogFormat::WalkSeconds(yards, bot->GetSpeed(MOVE_RUN))});
     }
     alternatives.Add({"legs", static_cast<float>(legs)});
-    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Route, legs ? chain.View() : "here",
-                       data.trip.replans || data.trip.spotFails ? "replan" : "search", route.totalSeconds, alternatives,
-                       data.tripId);
+    if (route.roundabout > 0.0f)
+        alternatives.Add({"stone", route.roundabout});
+    char const* const reason = route.roundabout > 0.0f                    ? "no_roundabout"
+                               : data.trip.replans || data.trip.spotFails ? "replan"
+                                                                          : "search";
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Route, legs ? chain.View() : "here", reason,
+                       route.totalSeconds, alternatives, data.tripId);
 }
 
 // The Travel row of a start's rescue (PA160): the off-mesh recovery it took
