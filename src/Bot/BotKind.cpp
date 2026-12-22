@@ -9,13 +9,18 @@
 #include <atomic>
 
 #include "ArenaOnlyConfig.h"
+#include "Battleground.h"
 #include "BotKindRules.h"
+#include "CompanyRules.h"
+#include "Group.h"
+#include "GroupPurposeMgr.h"
 #include "LadderConfig.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "Population.h"
 #include "RandomPlayerbotMgr.h"
+#include "ReachRule.h"
 
 namespace
 {
@@ -78,3 +83,84 @@ bool PlayerbotAI::IsPersistentBot() const
 // A persistent bot keeps what it owns (upkeep, bank, mail, planner) whoever leads its group: a random bot takes no
 // master (groups-2 GR.6), so no person takes its possessions and plans out of its hands
 bool PlayerbotAI::KeepsPossessions() { return IsPersistentBot(); }
+
+// A random bot obeys no chat command, not even an unsecured one: only a GM's test commands and its own (`.playerbots
+// exec` from the console) pass (groups-2 GR.6, CompanyRules::CommandLevel). Silent: the bot is no one's servant to
+// answer. The invitation level is a different question and stays PlayerbotSecurity::LevelFor's (the accept asks it).
+bool BotKind::RefusesCommand(Player* bot, Player* from)
+{
+    if (!bot || !from || from == bot)
+        return false;
+
+    std::optional<CompanyRules::Level> const level =
+        CompanyRules::CommandLevel(GroupPurposeMgr::WhoIs(bot), from->CanBeGameMaster());
+    return level && *level < CompanyRules::Level::Invite;
+}
+
+// Who a bot in a group follows as its master (moved here from PlayerbotAI.cpp with groups-2's random-bot rule, GRL1)
+Player* PlayerbotAI::FindNewMaster()
+{
+    // Ideally we want to have the leader as master.
+    Group* group = bot->GetGroup();
+    // Only allow real players as masters unless in battleground.
+    if (!group)
+        return nullptr;
+
+    Player* groupLeader = ReachRule::GroupLeaderAnyReach(this);
+    // Outside a battleground the user's group rules pick (groups-2 GR12a, CompanyRules::MasterFor): none for a random
+    // bot, else the leader or the first other person or self bot among the members in the world and the bot's raid
+    if (!bot->InBattleground())
+    {
+        if (!groupLeader)
+            return nullptr;
+        CompanyRules::Roster roster{{groupLeader->GetGUID().GetCounter(), GroupPurposeMgr::WhoIs(groupLeader), true}};
+        std::vector<Player*> players{groupLeader};
+        for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
+        {
+            Player* member = gref->GetSource();
+            if (!member || member == bot || member == groupLeader || !member->IsInWorld() ||
+                !member->IsInSameRaidWith(bot))
+                continue;
+            roster.push_back({member->GetGUID().GetCounter(), GroupPurposeMgr::WhoIs(member), false});
+            players.push_back(member);
+        }
+        uint32 const master = CompanyRules::MasterFor(GroupPurposeMgr::WhoIs(bot), bot->GetGUID().GetCounter(), roster);
+        for (size_t i = 0; master && i < roster.size(); ++i)
+            if (roster[i].guid == master)
+                return players[i];
+        return nullptr;
+    }
+
+    PlayerbotAI* leaderBotAI = GET_PLAYERBOT_AI(groupLeader);
+    if (!leaderBotAI || IsSelfBot(groupLeader))
+        return groupLeader;
+
+    // Find the real player in group
+    for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
+    {
+        Player* member = gref->GetSource();
+        if (!member || member == bot || !member->IsInWorld() || !member->IsInSameRaidWith(bot))
+            continue;
+
+        PlayerbotAI* memberBotAI = GET_PLAYERBOT_AI(member);
+        if ((!memberBotAI || IsSelfBot(member)) && !bot->InBattleground())
+            return member;
+
+        if (bot->InBattleground() && bot->GetBattleground() &&
+            bot->GetBattleground()->GetBgTypeID(true) == BATTLEGROUND_AV && !GET_PLAYERBOT_AI(member) &&
+            member->InBattleground() && bot->GetMapId() == member->GetMapId())
+        {
+            // Skip if same BG but same subgroup or lower level
+            if (!group->SameSubGroup(bot, member) || member->GetLevel() < bot->GetLevel())
+                continue;
+
+            // Follow real player only if higher honor points
+            uint32 honorpts = member->GetHonorPoints();
+            if (bot->GetHonorPoints() && honorpts < bot->GetHonorPoints())
+                continue;
+
+            return member;
+        }
+    }
+    return nullptr;
+}
