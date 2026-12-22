@@ -17,6 +17,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "Awareness.h"
+#include "AwarenessRules.h"
 #include "BotTraitMgr.h"
 #include "CellImpl.h"
 #include "Chat.h"
@@ -30,6 +32,7 @@
 #include "GridNotifiersImpl.h"
 #include "Group.h"
 #include "Map.h"
+#include "ObjectAccessor.h"
 #include "PerfMonitor.h"
 #include "Pet.h"
 #include "Player.h"
@@ -228,7 +231,7 @@ void ReadContext(PlayerbotAI* botAI, Player* bot, BotEnthusiasm& state, uint32 n
 
 // LocalBalance over the living players within balanceYards: the bot, its side and the enemies it sees. The lists are
 // the thread's, kept between calls
-float BalanceAround(Player* bot, EnthusiasmValues const& values)
+float BalanceAround(PlayerbotAI* botAI, Player* bot, EnthusiasmValues const& values)
 {
     PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "WorldPvp balance")
                                                     : nullptr);
@@ -237,8 +240,25 @@ float BalanceAround(Player* bot, EnthusiasmValues const& values)
     players.clear();
     entries.clear();
     Acore::AnyPlayerInObjectRangeCheck check(bot, values.balanceYards, true, true);
-    Acore::PlayerListSearcher<Acore::AnyPlayerInObjectRangeCheck> searcher(bot, players, check);
-    Cell::VisitObjects(bot, searcher, values.balanceYards);
+    // The picture's players while it holds everyone near (VW4), else the search
+    AwarenessRules::Picture const* const picture = Awareness::OpenWorldPicture(botAI);
+    if (picture && AwarenessRules::HoldsEveryone(*picture) && values.balanceYards <= AwarenessRules::PICTURE_YARDS)
+    {
+        for (std::size_t i = 0; i < picture->count; ++i)
+        {
+            AwarenessRules::Seen const& seen = picture->units[i];
+            Player* const player = seen.type == AwarenessRules::UnitType::Player
+                                       ? ObjectAccessor::GetPlayer(*bot, ObjectGuid(seen.guid))
+                                       : nullptr;
+            if (player && check(player))
+                players.push_back(player);
+        }
+    }
+    else
+    {
+        Acore::PlayerListSearcher<Acore::AnyPlayerInObjectRangeCheck> searcher(bot, players, check);
+        Cell::VisitObjects(bot, searcher, values.balanceYards);
+    }
     uint32 const level = bot->GetLevel();
     entries.push_back({true, Colour::Yellow, bot->GetHealthPct() / 100.0f});
     for (Player* const player : players)
@@ -345,7 +365,8 @@ void Refresh(PlayerbotAI* botAI, Player* bot, BotEnthusiasm& state, uint32 nowMs
         NewGroup(state, GroupEngagedAround(bot, values), nowMs, values);
     if (force || (BalanceDue(state, nowMs) && (state.engaged || !SkipsScan(state, nowMs, values))))
     {
-        NewBalance(state, BalanceAround(bot, values), GraveyardYards(bot) <= values.graveyardYards, nowMs, values);
+        NewBalance(state, BalanceAround(botAI, bot, values), GraveyardYards(bot) <= values.graveyardYards, nowMs,
+                   values);
         state.attacked = state.engaged && AttackersOf(bot) != 0;
     }
 }
