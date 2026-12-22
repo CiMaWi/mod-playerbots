@@ -162,10 +162,10 @@ inline CarryVerdict JudgeCarry(CarryFacts const& carry, RunTuning const& tuning 
         return {CarryStep::End, Outcome::Abandoned, "off"};
     if (carry.deaths >= tuning.maxDeaths)
         return {CarryStep::End, Outcome::Abandoned, "deaths"};
-    if (carry.carrying && carry.atDepot)
-        return {CarryStep::HandIn, Outcome::Finished, "hand_in"};
     if (carry.stepMs >= tuning.setOutMs)
         return {CarryStep::End, Outcome::Stuck, "never_arrived"};
+    if (carry.carrying && carry.atDepot)
+        return {CarryStep::HandIn, Outcome::Finished, "hand_in"};
     if (carry.carrying)
         return {CarryStep::Deliver, Outcome::Finished, "deliver"};
     if (carry.delivered && !carry.goesOn)

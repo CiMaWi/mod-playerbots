@@ -190,8 +190,10 @@ struct NewRpgInfo
         bool locked{false};
         // Carry (WOP17); `point` stays NO_POINT, `setOutMs` is when it began to look for a load or to carry one
         static constexpr uint8 NO_SOURCE = 0xFF;
-        ObjectGuid load;          // the load in sight it goes to
-        ObjectGuid passed;        // a load it could not reach or take
+        ObjectGuid load;                      // the load in sight it goes to
+        std::array<ObjectGuid, 4> passed{};   // the last loads it could not reach or take since the last delivery
+        uint8 passedNext{0};
+        uint8 tries{0};           // clicks on `load` that brought nothing
         uint32 looked{0};         // a bit per source looked at since the last delivery
         uint32 actedMs{0};        // it last clicked a load or handed one in
         uint8 source{NO_SOURCE};  // the source it walks to

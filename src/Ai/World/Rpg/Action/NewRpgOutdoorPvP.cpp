@@ -15,7 +15,9 @@
 #include <variant>
 #include <vector>
 
+#include "BotTravel.h"
 #include "CheckMountStateAction.h"
+#include "DBCStores.h"
 #include "GameObject.h"
 #include "GroundRules.h"
 #include "MountRules.h"
@@ -30,7 +32,11 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "Spell.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
 #include "StatusEndRules.h"
+#include "Steering.h"
 #include "Timer.h"
 #include "WorldLog.h"
 #include "WorldLogTypes.h"
@@ -52,6 +58,7 @@ constexpr float LOAD_REACH_YARDS = 4.0f;     // it clicks a load from this near 
 constexpr float SOURCE_REACH_YARDS = 20.0f;  // from this near it sees whether a load lies at a source
 constexpr float DEPOT_REACH_YARDS = 2.0f;    // the depots' triggers have a radius of 4
 constexpr uint32 ACT_AGAIN_MS = 3 * IN_MILLISECONDS;  // after a click or a hand-in the server has answered by then
+constexpr uint8 TAKE_TRIES = 3;
 constexpr uint32 SPOT_MIN_MS = 15 * IN_MILLISECONDS;
 constexpr uint32 SPOT_MAX_MS = 45 * IN_MILLISECONDS;
 constexpr uint32 STAND_MIN_MS = 2 * IN_MILLISECONDS;
@@ -85,6 +92,31 @@ bool Inside(Player* bot, Objectives::AreaRow const& row, uint8 point, float shar
         return false;
     Objectives::Point const& place = row.points[point];
     return bot->GetExactDist(place.x, place.y, place.z) <= share * ObjectiveCatalog::RadiusOf(row.area, point);
+}
+
+// What opens the object for the bot, as its client would pick it: a spell it knows for the object's kind of lock, else
+// the configured one for plain objects (OpenLootAction::GetOpeningSpell does the same for loot)
+uint32 OpeningSpell(Player* bot, GameObject const* object)
+{
+    LockEntry const* const lock = sLockStore.LookupEntry(object->GetGOInfo()->GetLockId());
+    if (!lock)
+        return sPlayerbotAIConfig.OpenGoSpell;
+    for (uint8 at = 0; at < MAX_LOCK_CASE; ++at)
+    {
+        if (lock->Type[at] != LOCK_KEY_SKILL)
+            continue;
+        for (auto const& [spellId, known] : bot->GetSpellMap())
+        {
+            SpellInfo const* const info =
+                known->State != PLAYERSPELL_REMOVED && known->Active ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+            if (!info)
+                continue;
+            for (SpellEffectInfo const& effect : info->GetEffects())
+                if (effect.Effect == SPELL_EFFECT_OPEN_LOCK && static_cast<uint32>(effect.MiscValue) == lock->Index[at])
+                    return spellId;
+        }
+    }
+    return sPlayerbotAIConfig.OpenGoSpell;
 }
 
 bool AtDepot(Player* bot, Objectives::AreaRow const& row)
@@ -297,25 +329,50 @@ bool NewRpgOutdoorPvpAction::Carries(Player const* bot)
                        [bot](Objectives::AreaRow const& row) { return row.load.aura && bot->HasAura(row.load.aura); });
 }
 
-bool NewRpgOutdoorPvpAction::Carry(Visit& data, Objectives::AreaRow const& row, uint32 now)
+void NewRpgOutdoorPvpAction::WatchCarry(PlayerbotAI* botAI, Visit& data, Objectives::AreaRow const& row, uint32 now)
 {
+    Player* const bot = botAI->GetBot();
     bool const carrying = bot->HasAura(row.load.aura);
+    bool changed = false;
     if (!data.setOutMs || carrying != data.carrying)
     {
+        changed = data.setOutMs;
         data.setOutMs = now;
         data.actedMs = 0;
+        data.tries = 0;
         data.load.Clear();
         if (carrying)
+        {
             Note(bot, data, "arrive", "load", data.taken);
+            if (!data.arrivedMs)
+                data.arrivedMs = now;
+        }
         else if (data.carrying)
-            Note(bot, data, "lost", "load", data.taken);  // a delivery clears `carrying` itself (HandIn)
+        {
+            // A delivery clears `carrying` itself (HandIn). Its load lies where it fell, and the sources fill again
+            Note(bot, data, "lost", "load", data.taken);
+            data.looked = 0;
+            data.source = Visit::NO_SOURCE;
+        }
         data.carrying = carrying;
-        if (carrying && !data.arrivedMs)
-            data.arrivedMs = now;
     }
-    if (!carrying)
-        LookForLoad(data, row, now);
+    if (!carrying && LookForLoad(bot, data, row, now))
+        changed = true;
+    if (!changed)
+        return;
+    BotTravel& travel = botAI->GetTravel();
+    if (travel.Trip() && travel.TripHolder() == static_cast<uint32>(RPG_OUTDOOR_PVP) && !bot->IsInFlight())
+    {
+        // Its end is read at once, so that no later walk takes it for its own
+        RpgStatus::TripEnded(botAI, StatusEnd::Outcome::Interrupted,
+                             {.word = "objective", .text = "the load changed where the visit goes"});
+        RpgStatus::TakeTripEnd(botAI);
+    }
+}
 
+bool NewRpgOutdoorPvpAction::Carry(Visit& data, Objectives::AreaRow const& row, uint32 now)
+{
+    WatchCarry(botAI, data, row, now);
     Objectives::CarryVerdict const verdict = Objectives::JudgeCarry(CarryFactsOf(bot, data, row, now));
     switch (verdict.step)
     {
@@ -338,30 +395,37 @@ bool NewRpgOutdoorPvpAction::Carry(Visit& data, Objectives::AreaRow const& row, 
     return false;
 }
 
-void NewRpgOutdoorPvpAction::LookForLoad(Visit& data, Objectives::AreaRow const& row, uint32 now)
+bool NewRpgOutdoorPvpAction::LookForLoad(Player* bot, Visit& data, Objectives::AreaRow const& row, uint32 now)
 {
     // A clicked load is held until its answer (Take)
     if (data.actedMs || (data.readMs && getMSTimeDiff(data.readMs, now) < LOOK_MS))
-        return;
+        return false;
     data.readMs = now;
+    ObjectGuid const before = data.load;
     data.load.Clear();
-    if (bot->GetZoneId() != row.zone)
-        return;
+    if (bot->GetZoneId() != row.zone || bot->IsInFlight())
+        return false;
     std::list<GameObject*> loads;
     bot->GetGameObjectListWithEntryInGrid(loads, std::vector<uint32>{row.load.source, row.load.dropped},
                                           sPlayerbotAIConfig.SightDistance);
     float nearest = std::numeric_limits<float>::max();
     for (GameObject const* load : loads)
     {
+        ObjectGuid const guid = load->GetGUID();
         if (!load->isSpawned() || load->HasGameObjectFlag(GO_FLAG_IN_USE | GO_FLAG_NOT_SELECTABLE) ||
-            load->GetGUID() == data.passed || !bot->InSamePhase(load))
+            std::find(data.passed.begin(), data.passed.end(), guid) != data.passed.end() || !bot->InSamePhase(load))
             continue;
-        if (float const yards = bot->GetExactDist(load); yards < nearest)
+        float const yards = guid == before ? 0.0f : bot->GetExactDist(load);
+        if (yards < nearest)
         {
             nearest = yards;
-            data.load = load->GetGUID();
+            data.load = guid;
         }
     }
+    if (data.load.IsEmpty() || data.load == before)
+        return false;
+    data.tries = 0;
+    return true;
 }
 
 bool NewRpgOutdoorPvpAction::Seek(Visit& data, Objectives::AreaRow const& row, uint32 now)
@@ -391,24 +455,27 @@ bool NewRpgOutdoorPvpAction::Seek(Visit& data, Objectives::AreaRow const& row, u
 
 bool NewRpgOutdoorPvpAction::Take(Visit& data, uint32 now)
 {
-    // The click's answer is the aura, seen by the next tick; a load still without it is passed over
-    if (data.actedMs)
+    auto const passOver = [&data]
     {
-        if (getMSTimeDiff(data.actedMs, now) < ACT_AGAIN_MS)
-            return true;
-        data.actedMs = 0;
-        data.passed = data.load;
+        data.passed[data.passedNext] = data.load;
+        data.passedNext = static_cast<uint8>((data.passedNext + 1) % data.passed.size());
         data.load.Clear();
         return true;
+    };
+    // The click's answer is the aura, seen by the next tick; the cast may be broken by a hit, so it tries again
+    if (data.actedMs)
+    {
+        if (bot->IsNonMeleeSpellCast(false) || getMSTimeDiff(data.actedMs, now) < ACT_AGAIN_MS)
+            return true;
+        data.actedMs = 0;
+        return ++data.tries < TAKE_TRIES || passOver();
     }
     switch (Approach(data.load, LOAD_REACH_YARDS))
     {
         case ::GoTo::Answer::Going:
             return true;
         case ::GoTo::Answer::Failed:
-            data.passed = data.load;
-            data.load.Clear();
-            return true;
+            return passOver();
         case ::GoTo::Answer::There:
             break;
     }
@@ -424,10 +491,18 @@ bool NewRpgOutdoorPvpAction::Take(Visit& data, uint32 now)
         bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
         return true;
     }
+    if (bot->isMoving() && !Steering::Refuses(botAI))
+        bot->StopMoving();
+    GameObject* const load = botAI->GetGameObject(data.load);
+    SpellInfo const* const opening = load ? sSpellMgr->GetSpellInfo(OpeningSpell(bot, load)) : nullptr;
+    if (!opening)
+        return passOver();
     data.actedMs = now;
-    WorldPacket packet(CMSG_GAMEOBJ_USE, 8);
-    packet << data.load;
-    bot->GetSession()->HandleGameObjectUseOpcode(packet);
+    // The spell deletes itself. The object has a lock, so the core takes no plain use of it (CanBeUsedDirectlyBy)
+    Spell* const spell = new Spell(bot, opening, TRIGGERED_NONE);
+    spell->m_targets.SetGOTarget(load);
+    if (SpellCastResult const result = spell->prepare(&spell->m_targets); result != SPELL_CAST_OK)
+        Note(bot, data, "refused", "load", static_cast<float>(result));
     return true;
 }
 
@@ -448,18 +523,19 @@ bool NewRpgOutdoorPvpAction::HandIn(Visit& data, Objectives::AreaRow const& row,
     // The sources fill again on their own: every one is worth a look
     data.looked = 0;
     data.source = Visit::NO_SOURCE;
-    data.passed.Clear();
+    data.passed = {};
     Note(bot, data, "taken", "load", data.taken);
     return true;
 }
 
 bool NewRpgOutdoorPvpAction::EndOverdue(PlayerbotAI* botAI)
 {
-    Visit const* const data = VisitOf(botAI);
+    Visit* const data = VisitOf(botAI);
     if (!data || data->area >= Objectives::Area::Count)
         return false;
     if (Objectives::AreaRow const& row = Objectives::RowOf(data->area); row.work == Objectives::Work::Carry)
     {
+        WatchCarry(botAI, *data, row, Now());
         // Where the next load is, is the visit's own ticks'
         Objectives::CarryFacts carry = CarryFactsOf(botAI->GetBot(), *data, row, Now());
         carry.loadInSight = true;
@@ -488,6 +564,10 @@ void NewRpgOutdoorPvpAction::EndVisit(PlayerbotAI* botAI, Visit const& data, Sta
         return;
     std::string_view const end = word ? word : StatusEnd::Word(outcome);
     Note(botAI->GetBot(), data, "end", end, data.taken);
+    // With no visit left to bring it home the load goes back to the ground, as a player would drop it: it would keep
+    // the bot off every mount and flight
+    if (Objectives::AreaRow const& row = Objectives::RowOf(data.area); row.load.aura)
+        botAI->GetBot()->RemoveAurasDueToSpell(row.load.aura);
     if (!StatusEnd::Judged(outcome))
         return;
     Objectives::AreaMemory& memory = botAI->objectiveMemory.Of(data.area);

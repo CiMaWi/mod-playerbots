@@ -43,10 +43,15 @@ private:
     bool Hold(NewRpgInfo::OutdoorPvP& data, Objectives::AreaRow const& row, uint32 now);
     // One tick of a Carry area's visit (WOP17): seek, take, bring home, hand in
     bool Carry(NewRpgInfo::OutdoorPvP& data, Objectives::AreaRow const& row, uint32 now);
-    // The nearest load the bot sees, once a second
-    void LookForLoad(NewRpgInfo::OutdoorPvP& data, Objectives::AreaRow const& row, uint32 now);
+    // What changed since the last tick: a load taken or lost, one come in sight (LookForLoad). Also run by the status
+    // update, because a held trip takes the visit's own ticks: a trip that lost its sense ends here
+    static void WatchCarry(PlayerbotAI* botAI, NewRpgInfo::OutdoorPvP& data, Objectives::AreaRow const& row,
+                           uint32 now);
+    // The nearest load the bot sees, once a second; it keeps the one it has. True: another one
+    static bool LookForLoad(Player* bot, NewRpgInfo::OutdoorPvP& data, Objectives::AreaRow const& row, uint32 now);
     // To the next source; there, with no load in sight, it is marked as looked at
     bool Seek(NewRpgInfo::OutdoorPvP& data, Objectives::AreaRow const& row, uint32 now);
+    // To the load, off the mount, then its opening spell as a client casts it; a few tries
     bool Take(NewRpgInfo::OutdoorPvP& data, uint32 now);
     bool HandIn(NewRpgInfo::OutdoorPvP& data, Objectives::AreaRow const& row, uint32 now);
 };

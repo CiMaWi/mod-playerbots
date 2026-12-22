@@ -119,7 +119,9 @@ int main()
     carry.stepMs = 20 * 60 * 1000;
     Check(JudgeCarry(carry).outcome == Outcome::Stuck, "carry: never arrived");
     carry.atDepot = true;
-    Check(JudgeCarry(carry).step == CarryStep::HandIn, "carry: at the depot it hands in, also at the last moment");
+    Check(JudgeCarry(carry).step == CarryStep::End, "carry: a hand-in that is never taken ends too");
+    carry.stepMs = 0;
+    Check(JudgeCarry(carry).step == CarryStep::HandIn, "carry: at the depot it hands in");
     carry.deaths = 3;
     Check(std::string(JudgeCarry(carry).word) == "deaths", "carry: too many deaths");
     carry = {};
