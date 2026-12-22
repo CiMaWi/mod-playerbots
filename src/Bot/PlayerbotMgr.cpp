@@ -7,6 +7,7 @@
 #include "PlayerbotMgr.h"
 #include "LoneKeys.h"
 #include "PlayerbotsDatabase.h"
+#include "AccountMgr.h"
 #include "BankMailState.h"
 #include "BotKind.h"
 #include "BotProfessionMgr.h"
@@ -2071,15 +2072,12 @@ void PlayerbotMgr::HandleSetSecurityKeyCommand(Player* player, std::string const
 
 void PlayerbotMgr::HandleLinkAccountCommand(Player* player, std::string const& accountName, std::string const& key)
 {
-    QueryResult result = LoginDatabase.Query("SELECT id FROM account WHERE username = '{}'", accountName);
-    if (!result)
+    uint32 const linkedAccountId = AccountMgr::GetId(accountName);
+    if (!linkedAccountId)
     {
         ChatHandler(player->GetSession()).PSendSysMessage("Account not found.");
         return;
     }
-
-    Field* fields = result->Fetch();
-    uint32 linkedAccountId = fields[0].Get<uint32>();
 
     PlayerbotsDatabasePreparedStatement* keyStmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_SEL_ACCOUNT_KEY);
     keyStmt->SetData(0, linkedAccountId);
@@ -2156,15 +2154,13 @@ void PlayerbotMgr::HandleViewLinkedAccountsCommand(Player* player)
 
 void PlayerbotMgr::HandleUnlinkAccountCommand(Player* player, std::string const& accountName)
 {
-    QueryResult result = LoginDatabase.Query("SELECT id FROM account WHERE username = '{}'", accountName);
-    if (!result)
+    uint32 const linkedAccountId = AccountMgr::GetId(accountName);
+    if (!linkedAccountId)
     {
         ChatHandler(player->GetSession()).PSendSysMessage("Account not found.");
         return;
     }
 
-    Field* fields = result->Fetch();
-    uint32 linkedAccountId = fields[0].Get<uint32>();
     uint32 accountId = player->GetSession()->GetAccountId();
 
     PlayerbotsDatabasePreparedStatement* stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_DEL_ACCOUNT_LINK);
