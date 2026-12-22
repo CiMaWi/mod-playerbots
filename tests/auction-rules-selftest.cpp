@@ -15,6 +15,8 @@
 // as markdown for the user. Exit code 1 on a failed check.
 // WA2b (AuctionPricing.h): the economy reference's auction cases as fixed values, planted asks and purchases, a
 // seeded search over markets and bots for ten invariants with their controls, and the printed decisions.
+// Economy EC55a (CraftedUses.h Pieces, CraftedAsks.h): the bags and gear of the dumped recipes, and with
+// `<exe> <repo> --asks <worn.tsv> <items.tsv>` what a pool of bots would ask for, as markdown (PrintAsks).
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -22,12 +24,14 @@
 #include <ctime>
 #include <fstream>
 #include <functional>
+#include <initializer_list>
 #include <iomanip>
 #include <iostream>
 #include <iterator>
 #include <limits>
 #include <map>
 #include <numeric>
+#include <optional>
 #include <random>
 #include <sstream>
 #include <string>
@@ -41,10 +45,12 @@
 #include "AuctionPricing.h"
 #include "AuctionRules.h"
 #include "AuctionSeller.h"
+#include "CraftedAsks.h"
 #include "GearWorthRules.h"
 #include "MarketRules.h"
 #include "ProfessionRules.h"
 #include "RecipeIndex.h"
+#include "StrengthRules.h"
 #include "TraitRules.h"
 
 using namespace AuctionRules;
@@ -6607,8 +6613,468 @@ void CheckSpread()
           "spread race: buyers one after another who leave out the gone lots are never refused");
 }
 
+namespace
+{
+// ---- what a crafter could make for a buyer (economy EC55a) ----
+bool LoadDumps(std::string const& root, RecipeIndex& index, Table& table)
+{
+    std::string error;
+    std::string core;
+    std::vector<ItemInput> inputs;
+    if (!RecipeIndex::Parse(ReadFile(root + "/tests/fixtures/recipe-index-dump.txt"), index, error) ||
+        !ParseInputs(ReadFile(root + "/tests/fixtures/auction-reference-inputs.txt"), inputs, core, error))
+        return false;
+    table = Build(inputs, index);
+    return true;
+}
+
+void CheckPieces(std::string const& root)
+{
+    RecipeIndex index;
+    Table table;
+    bool const loaded = LoadDumps(root, index, table);
+    Check(loaded, "pieces: the dumps parse");
+    if (!loaded)
+        return;
+    std::vector<CraftedUses::Piece> const pieces = CraftedUses::Pieces(index, &table);
+    int bad = 0;
+    int bags = 0;
+    std::map<std::uint16_t, int> bySkill;
+    std::map<std::uint32_t, int> seen;
+    for (CraftedUses::Piece const& piece : pieces)
+    {
+        ItemInput const& item = *table.Input(piece.item);
+        Recipe const* recipe = index.RecipeOf(piece.spell);
+        bool const kind = piece.bag ? item.classId == 1 && item.subClass == 0 && !piece.slots
+                                    : (item.classId == 2 || item.classId == 4) && piece.slots;
+        bad += !kind || item.bonding == 1 || item.bonding == 4 || item.vendorStocked || !piece.copper || !recipe ||
+               recipe->product != piece.item || piece.requiredLevel != item.requiredLevel || ++seen[piece.item] > 1;
+        ++bySkill[piece.skill];
+        bags += piece.bag;
+    }
+    // The control: bound gear that recipes make is there to leave out
+    int bound = 0;
+    for (Recipe const& recipe : index.Recipes())
+        if (ItemInput const* item = recipe.product ? table.Input(recipe.product) : nullptr)
+            bound += (item->classId == 2 || item->classId == 4) && item->bonding == 1 && !seen.count(item->id);
+    std::cout << "crafted pieces: " << bags << " bags, " << pieces.size() - static_cast<std::size_t>(bags)
+              << " pieces of gear; by skill:";
+    for (auto const& [skill, count] : bySkill)
+        std::cout << ' ' << skill << '=' << count;
+    std::cout << "; bound pieces left out " << bound << '\n';
+    Check(bad == 0 && bags > 10 && pieces.size() > 500 && bound > 50,
+          "pieces: every bag and piece of gear can be traded and worn, once, with its recipe and value");
+    for (Skill const skill :
+         {Skill::Blacksmithing, Skill::Leatherworking, Skill::Tailoring, Skill::Engineering, Skill::Jewelcrafting})
+        Check(bySkill[static_cast<std::uint16_t>(skill)] > 0, "pieces: every maker of gear has some");
+    Check(CraftedUses::Pieces(index, nullptr).empty(), "pieces: none before the reference table is built");
+}
+
+// The print's model of a bot [E]: gear scored by a few stat weights, chosen by the main stat of what it wears. The
+// server scores with StatsWeightCalculator; the print only shows the rule's choices over the pool's real gear
+constexpr std::uint8_t BAG_SLOT_FIRST = 19;
+constexpr std::uint8_t BAG_SLOT_END = 23;
+constexpr std::uint32_t BACKPACK_SLOTS = 16;
+
+struct AskItem
+{
+    std::uint32_t cls{0};
+    std::uint32_t sub{0};
+    std::uint32_t inventory{0};
+    std::uint32_t itemLevel{0};
+    std::int64_t classes{-1};
+    std::uint32_t bagSlots{0};
+    double armor{0.0};
+    double dps{0.0};
+    std::array<std::pair<std::uint32_t, double>, 5> stats{};
+};
+
+struct AskBot
+{
+    std::uint32_t cls{0};
+    std::uint32_t level{0};
+    std::array<std::uint32_t, BAG_SLOT_END> worn{};  // item entries
+};
+
+enum class Lean : std::uint8_t
+{
+    Strength,
+    Agility,
+    Caster
+};
+
+double AskScore(AskItem const& item, Lean lean)
+{
+    bool const caster = lean == Lean::Caster;
+    double score = item.armor * 0.02 + (caster ? 0.0 : item.dps * 3.0);
+    for (auto const& [type, value] : item.stats)
+        switch (type)
+        {
+            case 3:  // agility
+                score += value * (lean == Lean::Agility ? 2.0 : lean == Lean::Strength ? 0.8 : 0.0);
+                break;
+            case 4:  // strength
+                score += value * (lean == Lean::Strength ? 2.0 : lean == Lean::Agility ? 0.8 : 0.0);
+                break;
+            case 5:   // intellect
+            case 45:  // spell power
+                score += caster ? value : 0.0;
+                break;
+            case 6:   // spirit
+            case 43:  // mana regeneration
+                score += caster ? value * 0.6 : 0.0;
+                break;
+            case 7:  // stamina
+                score += value * 0.5;
+                break;
+            case 31:  // hit, crit and haste rating
+            case 32:
+            case 36:
+                score += value * 0.8;
+                break;
+            case 37:  // expertise, attack power
+            case 38:
+                score += caster ? 0.0 : value * 0.8;
+                break;
+            default:
+                break;
+        }
+    return score;
+}
+
+// The weapon sub classes a class may use, a bit each (ItemSubclassWeapon)
+std::uint32_t WeaponMask(std::uint32_t cls)
+{
+    auto const bits = [](std::initializer_list<int> subs)
+    {
+        std::uint32_t mask = 0;
+        for (int const sub : subs)
+            mask |= 1u << sub;
+        return mask;
+    };
+    switch (cls)
+    {
+        case 1:
+            return bits({0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 13, 15, 16, 18});
+        case 2:
+            return bits({0, 1, 4, 5, 6, 7, 8});
+        case 3:
+            return bits({0, 1, 2, 3, 6, 7, 8, 10, 13, 15, 18});
+        case 4:
+            return bits({0, 2, 3, 4, 7, 13, 15, 16, 18});
+        case 5:
+            return bits({4, 10, 15, 19});
+        case 6:
+            return bits({0, 1, 4, 5, 6, 7, 8});
+        case 7:
+            return bits({0, 1, 4, 5, 10, 13, 15});
+        case 8:
+        case 9:
+            return bits({7, 10, 15, 19});
+        case 11:
+            return bits({4, 5, 6, 10, 13, 15});
+        default:
+            return 0;
+    }
+}
+
+bool AskWears(AskItem const& item, AskBot const& bot)
+{
+    if (!(item.classes & (std::int64_t{1} << (bot.cls - 1))))
+        return false;
+    if (item.cls == 2)
+        return (WeaponMask(bot.cls) >> item.sub & 1u) != 0;
+    if (item.sub == 6)
+        return bot.cls == 1 || bot.cls == 2 || bot.cls == 7;
+    if (item.sub == 0 || item.sub > 4)
+        return item.sub == 0;
+    std::uint32_t const best = bot.cls == 1 || bot.cls == 2 || bot.cls == 6 ? (bot.level >= 40 ? 4 : 3)
+                               : bot.cls == 3 || bot.cls == 7               ? (bot.level >= 40 ? 3 : 2)
+                               : bot.cls == 4 || bot.cls == 11              ? 2
+                                                                            : 1;
+    return item.sub <= best;
+}
+
+std::vector<std::vector<std::string>> TsvRows(std::string const& path)
+{
+    std::vector<std::vector<std::string>> rows;
+    std::istringstream in(ReadFile(path));
+    std::string line;
+    std::getline(in, line);  // the header
+    while (std::getline(in, line))
+    {
+        std::istringstream fields(line);
+        std::vector<std::string>& row = rows.emplace_back();
+        for (std::string field; std::getline(fields, field, '\t');)
+            row.push_back(field);
+    }
+    return rows;
+}
+
+// By class and level band of a pool of bots, the bag and the gear asked for, with the limit and the materials' cost.
+// worn.tsv: guid, class, level, money, slot, item; items.tsv: entry, class, subclass, inventory type, quality, item
+// level, required level, allowable class, bag slots, armor, dps, five stat types and values (`ac.js db query`)
+void PrintAsks(std::string const& root, std::string const& wornPath, std::string const& itemsPath)
+{
+    RecipeIndex index;
+    Table table;
+    if (!LoadDumps(root, index, table))
+        return;
+    std::vector<CraftedUses::Piece> const pieces = CraftedUses::Pieces(index, &table);
+    auto const number = [](std::string const& text) { return static_cast<std::uint32_t>(std::stoul(text)); };
+    std::map<std::uint32_t, AskItem> items;
+    for (std::vector<std::string> const& row : TsvRows(itemsPath))
+    {
+        if (row.size() < 21)
+            continue;
+        AskItem& item = items[number(row[0])];
+        item.cls = number(row[1]);
+        item.sub = number(row[2]);
+        item.inventory = number(row[3]);
+        item.itemLevel = number(row[5]);
+        item.classes = std::stoll(row[7]);
+        item.bagSlots = number(row[8]);
+        item.armor = std::stod(row[9]);
+        item.dps = std::stod(row[10]);
+        for (std::size_t i = 0; i < item.stats.size(); ++i)
+            item.stats[i] = {number(row[11 + 2 * i]), std::stod(row[12 + 2 * i])};
+    }
+    std::map<std::uint32_t, AskBot> bots;
+    for (std::vector<std::string> const& row : TsvRows(wornPath))
+    {
+        if (row.size() < 6 || number(row[4]) >= BAG_SLOT_END)
+            continue;
+        AskBot& bot = bots[number(row[0])];
+        bot.cls = number(row[1]);
+        bot.level = number(row[2]);
+        bot.worn[number(row[4])] = number(row[5]);
+    }
+
+    auto const materialsOf = [&](std::uint32_t spell)
+    {
+        std::uint64_t copper = 0;
+        for (ItemCount const& reagent : index.RecipeOf(spell)->reagents)
+        {
+            ItemReference const* value = table.Find(reagent.item);
+            ItemInput const* input = table.Input(reagent.item);
+            copper += (value ? value->copper : input ? input->sellPrice : 0) * reagent.count;
+        }
+        return copper;
+    };
+    struct Asked
+    {
+        std::vector<std::uint32_t> limits;
+        CraftedAsks::Ask ask;
+    };
+    struct Cell
+    {
+        int bots{0};
+        int bagAsks{0};
+        int gearAsks{0};
+        std::map<std::uint32_t, Asked> bags;
+        std::map<std::uint32_t, Asked> gear;
+    };
+    std::map<std::pair<std::uint32_t, std::uint32_t>, Cell> cells;  // (class, band)
+    std::map<std::uint16_t, std::pair<int, std::map<std::uint32_t, int>>> bySkill;
+    int bagAsks = 0;
+    int gearAsks = 0;
+    for (auto const& [guid, bot] : bots)
+    {
+        std::uint32_t const band = WorldTravel::LevelBand(bot.level);
+        WorldTravel::SlotRates const rates =
+            WorldTravel::CurrentRates(WorldTravel::SlotMeasure{}, WorldTravel::DEFAULT_SLOT_BANDS[band]);
+        auto const itemOf = [&items](std::uint32_t entry) -> AskItem const*
+        {
+            auto const found = entry ? items.find(entry) : items.end();
+            return found == items.end() ? nullptr : &found->second;
+        };
+        std::uint32_t smallest = std::numeric_limits<std::uint32_t>::max();
+        std::uint32_t general = BACKPACK_SLOTS;
+        for (std::uint8_t slot = BAG_SLOT_FIRST; slot < BAG_SLOT_END; ++slot)
+        {
+            AskItem const* bag = itemOf(bot.worn[slot]);
+            if (bot.worn[slot] && !bag)
+                continue;  // a quiver: no general bag, and it stays
+            smallest = std::min(smallest, bag ? bag->bagSlots : 0u);
+            general += bag ? bag->bagSlots : 0;
+        }
+        Lean lean = Lean::Caster;
+        std::array<double, 3> sums{};
+        Strength::Gear gear;
+        gear.level = bot.level;
+        gear.playerClass = bot.cls;
+        for (std::uint8_t slot = 0; slot < GearWorth::EQUIPMENT_SLOTS; ++slot)
+            if (AskItem const* item = itemOf(bot.worn[slot]))
+            {
+                gear.slots[slot] = {true, item->itemLevel};
+                for (auto const& [type, value] : item->stats)
+                    sums[type == 4 ? 0 : type == 3 ? 1 : 2] += type == 4 || type == 3 || type == 5 ? value : 0.0;
+            }
+        if (bot.cls == 1 || bot.cls == 6 || (bot.cls == 2 && sums[0] >= sums[2]))
+            lean = Lean::Strength;
+        else if (bot.cls == 3 || bot.cls == 4 || ((bot.cls == 7 || bot.cls == 11) && sums[1] >= sums[2]))
+            lean = Lean::Agility;
+        AskItem const* const mainHand = itemOf(bot.worn[15]);
+        bool const twoHand = mainHand && mainHand->inventory == 17;
+        gear.mainHandFillsOffHand = twoHand;
+        std::array<double, GearWorth::EQUIPMENT_SLOTS> score{};
+        double summed = 0.0;
+        for (std::uint8_t slot = 0; slot < GearWorth::EQUIPMENT_SLOTS; ++slot)
+            if (AskItem const* item = itemOf(bot.worn[slot]))
+                summed += score[slot] = AskScore(*item, lean);
+        std::array<float, GearWorth::EQUIPMENT_SLOTS> lags{};
+        Strength::GearLagResult const lag = Strength::GearLag(gear);
+        for (std::uint8_t slot = 0; slot < GearWorth::EQUIPMENT_SLOTS; ++slot)
+            lags[slot] = lag.slots[slot].lag;
+
+        auto const read = [&](CraftedUses::Piece const& piece)
+        {
+            CraftedAsks::Read out;
+            AskItem const* item = itemOf(piece.item);
+            if (!item)
+                return out;
+            if (piece.bag)
+            {
+                out.worth = WorldTravel::BagWorth(rates, general / 2, item->bagSlots, smallest,
+                                                  WorldTravel::DEFAULT_SLOT_BANDS[band].BagHorizonHours);
+                return out;
+            }
+            if (!AskWears(*item, bot))
+                return out;
+            while (!(piece.slots >> out.slot & 1u))
+                ++out.slot;
+            // of two fingers or trinkets the weaker; a one-hand weapon goes to the main hand
+            if ((out.slot == 10 || out.slot == 12) && score[out.slot + 1] < score[out.slot])
+                ++out.slot;
+            if (out.slot == 16 && twoHand)
+                return out;
+            GearWorth::WorthInput in;
+            in.itemScore = static_cast<float>(AskScore(*item, lean));
+            double const worn = score[out.slot] + (item->inventory == 17 ? score[16] : 0.0);
+            in.wornScore = static_cast<float>(worn);
+            in.summedScore = static_cast<float>(summed - worn) + in.itemScore;
+            in.level = bot.level;
+            in.itemLevel = item->itemLevel;
+            in.earnCopperPerMinute = rates.EarnCopperPerMinute;
+            in.hoursPerLevel = GearWorth::HoursPerLevel(bot.level);
+            in.emptySlot = !bot.worn[out.slot];
+            out.worth = GearWorth::Worth(in);
+            return out;
+        };
+        CraftedAsks::Buyer const buyer{bot.level, std::numeric_limits<std::uint64_t>::max(), {}};
+        std::optional<CraftedAsks::Ask> const bag = CraftedAsks::BagAsk(pieces, buyer, false, read);
+        std::optional<CraftedAsks::Ask> const piece =
+            CraftedAsks::GearAsk(pieces, buyer, lags, 0, read, [](CraftedUses::Piece const&) { return true; });
+        Cell& cell = cells[{bot.cls, band}];
+        ++cell.bots;
+        auto const count = [&](std::optional<CraftedAsks::Ask> const& ask, std::map<std::uint32_t, Asked>& into)
+        {
+            if (!ask)
+                return 0;
+            into[ask->item].ask = *ask;
+            into[ask->item].limits.push_back(ask->limit);
+            auto& skill = bySkill[index.RecipeOf(ask->spell)->skill];
+            ++skill.first;
+            ++skill.second[ask->item];
+            return 1;
+        };
+        int const bagAsk = count(bag, cell.bags);
+        int const gearAsk = count(piece, cell.gear);
+        cell.bagAsks += bagAsk;
+        cell.gearAsks += gearAsk;
+        bagAsks += bagAsk;
+        gearAsks += gearAsk;
+    }
+
+    constexpr std::array<char const*, 12> CLASSES = {"",       "warrior",      "paladin", "hunter", "rogue",
+                                                     "priest", "death knight", "shaman",  "mage",   "warlock",
+                                                     "",       "druid"};
+    constexpr std::array<char const*, 5> BANDS = {"1-19", "20-39", "40-59", "60-69", "70-80"};
+    constexpr std::array<char const*, 19> SLOTS = {
+        "head",   "neck",   "shoulders", "shirt",   "chest", "waist",     "legs",     "feet",   "wrists", "hands",
+        "finger", "finger", "trinket",   "trinket", "back",  "main hand", "off hand", "ranged", "tabard"};
+    auto const gold = [](std::uint64_t copper)
+    {
+        std::ostringstream out;
+        out << std::fixed << std::setprecision(2) << static_cast<double>(copper) / 10000.0;
+        return out.str();
+    };
+    std::cout
+        << "\n<!-- asks -->\n# EC55a print: the bags and gear bots would ask crafters for\n\n"
+        << "Printed by `tests/auction-rules-selftest.cpp --asks` (CraftedAsks.h over CraftedUses.h Pieces) from the "
+        << "committed recipe and price dumps and the worn gear and bags of a lab's pool.\n\n"
+        << "- " << bots.size() << " bots; " << bagAsks << " ask for a bag, " << gearAsks
+        << " for a piece of gear. The pieces to choose from: "
+        << std::count_if(pieces.begin(), pieces.end(), [](CraftedUses::Piece const& one) { return one.bag; })
+        << " bags, "
+        << std::count_if(pieces.begin(), pieces.end(), [](CraftedUses::Piece const& one) { return !one.bag; })
+        << " of gear, of every tier.\n"
+        << "- Nothing is listed in the house, every bot can pay, at a need factor of 1 (the limit is the worth); "
+        << "earnings and bag use are the level band's defaults, half the bag space is free [E].\n"
+        << "- Gear is scored with a few hand-set stat weights [E], not the server's calculator: which piece wins "
+        << "a slot is indicative. Random suffixes and equip effects are not counted.\n"
+        << "- The pool's bots carry four 24-slot bags, which no crafted bag here beats: the bag asks come from hunters "
+        << "(one bag slot empty) and death knights (all four empty).\n"
+        << "- Gold. Limit: the median over the bots that ask. Materials: the reagents at their reference values. "
+        << "Reference: the piece's own reference value.\n\n## By profession\n\n"
+        << "| maker | asks | most asked |\n|---|---|---|\n";
+    auto const nameOf = [&table](std::uint32_t item) { return table.Input(item)->name; };
+    for (auto const& [skill, asked] : bySkill)
+    {
+        std::vector<std::pair<int, std::uint32_t>> most;
+        for (auto const& [item, times] : asked.second)
+            most.emplace_back(-times, item);
+        std::sort(most.begin(), most.end());
+        auto const maker =
+            std::find_if(std::begin(ProfessionRules::PROFESSIONS), std::end(ProfessionRules::PROFESSIONS),
+                         [skill = skill](ProfessionRules::ProfessionInfo const& info)
+                         { return static_cast<std::uint16_t>(info.Which) == skill; });
+        std::cout << "| " << (maker == std::end(ProfessionRules::PROFESSIONS) ? "other" : maker->Name) << " | "
+                  << asked.first << " |";
+        for (std::size_t i = 0; i < std::min<std::size_t>(most.size(), 5); ++i)
+            std::cout << (i ? ", " : " ") << nameOf(most[i].second) << " (" << -most[i].first << ')';
+        std::cout << " |\n";
+    }
+    std::cout
+        << "\n## By class and level band\n\nThe most asked piece of each kind; in brackets how many different "
+           "ones the group asks for.\n\n"
+        << "| class | levels | bots | bag asks | bag | limit | materials | reference | gear asks | piece | slot | "
+           "limit | materials | reference |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n";
+    for (auto& [key, cell] : cells)
+    {
+        std::cout << "| " << CLASSES[key.first] << " | " << BANDS[key.second] << " | " << cell.bots;
+        for (bool const bag : {true, false})
+        {
+            std::map<std::uint32_t, Asked>& asked = bag ? cell.bags : cell.gear;
+            std::cout << " | " << (bag ? cell.bagAsks : cell.gearAsks);
+            Asked* most = nullptr;
+            for (auto& [item, one] : asked)
+                if (!most || one.limits.size() > most->limits.size())
+                    most = &one;
+            if (!most)
+            {
+                std::cout << (bag ? " | none | | | " : " | none | | | | ");
+                continue;
+            }
+            std::sort(most->limits.begin(), most->limits.end());
+            std::cout << " | " << nameOf(most->ask.item) << " x" << most->limits.size() << " (" << asked.size() << ')';
+            if (!bag)
+                std::cout << " | " << SLOTS[most->ask.slot];
+            std::cout << " | " << gold(most->limits[most->limits.size() / 2]) << " | "
+                      << gold(materialsOf(most->ask.spell)) << " | " << gold(most->ask.reference);
+        }
+        std::cout << " |\n";
+    }
+}
+}  // namespace
+
 int main(int argc, char** argv)
 {
+    if (argc > 4 && std::string(argv[2]) == "--asks")
+    {
+        PrintAsks(argv[1], argv[3], argv[4]);
+        return 0;
+    }
     CheckHand();
     Search();
     CheckCases();
@@ -6646,6 +7112,7 @@ int main(int argc, char** argv)
     SearchChance();
     SearchBuying();
     SearchNeedWorth();
+    CheckPieces(argc > 1 ? argv[1] : ".");
     Tables(argc > 1 ? argv[1] : ".", argc > 2 && std::string(argv[2]) == "--rows");
     std::cout << "auction-rules: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;

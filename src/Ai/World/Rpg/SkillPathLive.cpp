@@ -11,6 +11,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
@@ -25,6 +26,7 @@
 #include "EnchantPieces.h"
 #include "GameTime.h"
 #include "GatherLive.h"
+#include "GearWorthInput.h"
 #include "GoalInterface.h"
 #include "ItemDemand.h"
 #include "ItemUsageValue.h"
@@ -40,7 +42,6 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "ProfessionConfig.h"
-#include "RandomPlayerbotMgr.h"
 #include "SkillPathBridge.h"
 #include "StringFormat.h"
 #include "TestConstraints.h"
@@ -273,9 +274,9 @@ PathData PathDataNow()
 
 namespace
 {
-// Professions WR12: the products of the bot's professions it would wear as upgrades are uses for the path. The most
-// demanding ones the bot's level allows are asked (the upgrade check builds an item), within the skill the path's
-// nearness reaches
+// Professions WR12: the products of the bot's professions it would wear as upgrades are uses for the path, each worth
+// what the same piece is worth to it at the auction (economy EC55a: GearWorth::Worth). The most demanding ones the
+// bot's level allows are asked (the upgrade check builds an item), within the skill the path's nearness reaches
 constexpr std::size_t UPGRADE_CANDIDATES = 24;
 constexpr std::uint32_t UPGRADE_SKILL_REACH = 75;
 
@@ -354,7 +355,7 @@ std::vector<SkillPath::UseWant> UpgradeUsesOf(PlayerbotAI* botAI)
     if (candidates.size() > UPGRADE_CANDIDATES)
         candidates.resize(UPGRADE_CANDIDATES);
 
-    float const sellMultiplier = static_cast<float>(sRandomPlayerbotMgr.GetSellMultiplier(bot));
+    std::optional<GearWorth::InputReader> reader;  // set up at the first upgrade
     for (UpgradeCandidate const& candidate : candidates)
     {
         ItemTemplate const* proto = sObjectMgr->GetItemTemplate(candidate.item);
@@ -365,9 +366,12 @@ std::vector<SkillPath::UseWant> UpgradeUsesOf(PlayerbotAI* botAI)
         ItemUsage const usage = check.Calculate();
         if (usage != ITEM_USAGE_EQUIP && usage != ITEM_USAGE_REPLACE)
             continue;
-        uses.push_back({candidate.item, 0,
-                        static_cast<float>(ItemUsageValue::ItemWorth(proto, ITEM_USAGE_USE, 1, sellMultiplier)),
-                        proto->RequiredLevel});
+        if (!reader)
+            reader.emplace(botAI);
+        std::optional<GearWorth::LiveInput> const input = reader->Read(proto, 0);
+        std::uint32_t const worth = input ? GearWorth::Worth(input->worth) : 0;
+        if (worth)
+            uses.push_back({candidate.item, 0, static_cast<float>(worth), proto->RequiredLevel, input->slots});
     }
     PerkUsesOf(botAI, perks, uses);
     return uses;
@@ -625,13 +629,15 @@ void TakeSecondChoice(PlayerbotAI* botAI, Player* bot, SkillPath::Path const* be
 
 namespace
 {
-// Item use WI22 review: each perk use the path weighed, its outcome, worth and reagents' cost (value units)
+// Item use WI22 review: each perk use the path weighed, its outcome, worth and reagents' cost (value units); a piece
+// of gear made to wear (economy EC55a) with its item
 std::string PerkText(SkillPath::Path const& path)
 {
     std::string perks;
     for (SkillPath::PerkNote const& perk : path.perks)
-        perks += Acore::StringFormat("{}{} {} (worth {:.0f}, reagents {:.0f})", perks.empty() ? "" : ", ", perk.spell,
-                                     perk.word, perk.worth, perk.cost);
+        perks += Acore::StringFormat("{}{}{} {} (worth {:.0f}, reagents {:.0f})", perks.empty() ? "" : ", ", perk.spell,
+                                     perk.item ? Acore::StringFormat(" item {}", perk.item) : std::string(), perk.word,
+                                     perk.worth, perk.cost);
     return perks.empty() ? "none" : perks;
 }
 }  // namespace

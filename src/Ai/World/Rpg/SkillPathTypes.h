@@ -179,13 +179,17 @@ struct SecondChoice
 
 // Item use WI22 review: a perk use the claims weighed (WI22e), its outcome's word (cast, wanted: the bags lack
 // reagents; not_worth: its worth does not beat the reagents' cost; no_source: a reagent the bags lack has no source;
-// no_recipe; no_worth), its worth and its reagents' cost at their cheapest source, in value units
+// no_recipe; no_worth), its worth and its reagents' cost at their cheapest source, in value units. Economy EC55a: a
+// piece of gear the bot makes for itself is noted alike with its item (0: a perk); slot_filled: another piece it makes
+// or holds takes the slot
 struct PerkNote
 {
     std::uint32_t spell{0};
     char const* word{""};
     double worth{0.0};
     double cost{0.0};
+    std::uint32_t item{0};
+    bool claimed{false};  // cast or wanted
 };
 
 struct Path
@@ -288,6 +292,7 @@ struct UseWant
     std::uint32_t spell{0};
     float worthCopperEach{0.0f};
     std::uint32_t level{0};  // the level it is used from
+    std::uint32_t slots{0};  // gear: a bit per slot it takes, one piece made for each (economy EC55a); 0: none
 };
 
 // The bot's own listings a path's crafts for sale read (auction house AH11g): the seller's memory as the bot's thread

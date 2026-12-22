@@ -1829,7 +1829,7 @@ void CheckPerkUse()
     {
         for (Material const& material : path.materials)
             if (material.item == item)
-                return material.used;
+                return material.used - material.wanted;  // of the bags
         return 0u;
     };
 
@@ -1856,11 +1856,12 @@ void CheckPerkUse()
     std::cout << "perk use (WI22e): 3 dust held " << QueueText(lacking.queue) << ", wants dust "
               << wantOf(lacking, DUST) << " essence " << wantOf(lacking, ESSENCE) << ", dust kept "
               << usedOf(lacking, DUST) << "; controls perk_unwanted " << unwanted.wants.size()
-              << " wants, perk_unclaimed dust kept " << usedOf(unclaimed, DUST) << "\n";
+              << " wants, perk_unclaimed wants dust " << wantOf(unclaimed, DUST) << "\n";
     Check(!castOf(lacking) && wantOf(lacking, DUST) == 5 && wantOf(lacking, ESSENCE) == 1 && usedOf(lacking, DUST) == 3,
           "perk (b): short of reagents nothing is cast; the held dust is kept, the lacking units are wants");
     Check(unwanted.wants.empty(), "control perk_unwanted: the rule before WI22e wants no perk reagent (caught)");
-    Check(usedOf(unclaimed, DUST) == 0, "control perk_unclaimed: the held dust is no material, free to sell (caught)");
+    Check(wantOf(unclaimed, DUST) == 2,
+          "control perk_unclaimed: the held dust stays free for the skill crafts and the wants count on it (caught)");
 
     PathBot cheap = holds;
     cheap.uses = {{0, R_RING, 1.0f, 1}};
@@ -1893,6 +1894,103 @@ void CheckPerkUse()
           "perk (d): with that reagent held the perk is still cast");
     Check(wantOf(sourcelessOld, ESSENCE) == 1,
           "control perk_sourceless: the essence nothing sells is wanted, counted free (caught)");
+}
+
+// Economy EC55a (EC.22): a known recipe whose piece of gear beats its materials is cast once to wear, as a perk is. Two
+// chests and a pair of gloves a capped smith can make: the chest most worth above its bars takes the slot, the gloves
+// theirs; short of bars the lacking ones are wanted; a piece not worth its bars is neither made nor wanted
+void CheckOwnPiece()
+{
+    constexpr std::uint32_t BARS = 2840;
+    constexpr std::uint32_t CHEST_A = 2851;
+    constexpr std::uint32_t CHEST_B = 2852;
+    constexpr std::uint32_t GLOVES = 2853;
+    constexpr std::uint32_t R_CHEST_A = 9101;
+    constexpr std::uint32_t R_CHEST_B = 9102;
+    constexpr std::uint32_t R_GLOVES = 9103;
+    constexpr std::uint32_t SLOT_CHEST = 1u << 4;
+    constexpr std::uint32_t SLOT_HANDS = 1u << 9;
+    World world;
+    world.recipes = {MakeRecipe(SMITH, R_CHEST_A, CHEST_A, {{BARS, 4}}, 20, 40, 3000),
+                     MakeRecipe(SMITH, R_CHEST_B, CHEST_B, {{BARS, 6}}, 20, 40, 3000),
+                     MakeRecipe(SMITH, R_GLOVES, GLOVES, {{BARS, 2}}, 20, 40, 3000)};
+    for (std::uint32_t const id : {BARS, CHEST_A, CHEST_B, GLOVES})
+        world.items.push_back(Fact(id));
+    world.vendors = {{BARS, 20, 1, 1, 0}};
+    RecipeIndex const index = world.Index();
+    PathBot bot = HandBot();
+    bot.skills = {{SMITH, 450, 450}};
+    bot.knownRecipes = {R_CHEST_A, R_CHEST_B, R_GLOVES};
+    bot.held = {{BARS, 20}};
+    bot.uses = {{CHEST_A, 0, 40000.0f, 1, SLOT_CHEST},
+                {CHEST_B, 0, 50000.0f, 1, SLOT_CHEST},
+                {GLOVES, 0, 30000.0f, 1, SLOT_HANDS}};
+    auto const pathOf = [&](PathBot const& who, Fault fault)
+    {
+        PathWorld const paths = WorldOf(index, world, fault);
+        return Weigher(who, paths).Weigh();
+    };
+    auto const castsOf = [](Path const& path, std::uint32_t spell)
+    {
+        std::uint32_t casts = 0;
+        for (Craft const& craft : path.queue)
+            if (craft.spell == spell && !craft.forSale)
+                casts += craft.casts;
+        return casts;
+    };
+    auto const wordOf = [](Path const& path, std::uint32_t item) -> std::string
+    {
+        for (SkillPath::PerkNote const& note : path.perks)
+            if (note.item == item)
+                return note.word;
+        return "";
+    };
+    auto const barsWanted = [](Path const& path)
+    {
+        std::uint32_t count = 0;
+        for (Want const& want : path.wants)
+            count += want.item == BARS ? want.count : 0;
+        return count;
+    };
+    Path const made = pathOf(bot, Fault::None);
+    std::cout << "own piece (EC55a): " << QueueText(made.queue) << "\n";
+    Check(castsOf(made, R_CHEST_B) == 1 && castsOf(made, R_GLOVES) == 1 && !castsOf(made, R_CHEST_A) &&
+              SkillPath::ForOwnUse(made, R_CHEST_B) && made.wants.empty(),
+          "own piece (a): one piece for each slot, the one most worth above its materials, once");
+    Check(wordOf(made, CHEST_A) == "slot_filled" && wordOf(made, CHEST_B) == "cast", "own piece (a): the notes say so");
+    Path const every = pathOf(bot, Fault::PieceEverySlot);
+    Check(castsOf(every, R_CHEST_A) && castsOf(every, R_CHEST_B),
+          "control piece_every_slot: both chests are made for one slot (caught)");
+
+    PathBot holds = bot;
+    holds.held.push_back({CHEST_A, 1});
+    Path const held = pathOf(holds, Fault::None);
+    Check(!castsOf(held, R_CHEST_A) && !castsOf(held, R_CHEST_B) && castsOf(held, R_GLOVES) == 1,
+          "own piece (b): a held upgrade takes its slot until it is worn; no second one is made");
+
+    PathBot shortOf = bot;
+    shortOf.held = {{BARS, 3}};
+    shortOf.uses = {{CHEST_B, 0, 50000.0f, 1, SLOT_CHEST}};
+    Path const lacking = pathOf(shortOf, Fault::None);
+    Check(!castsOf(lacking, R_CHEST_B) && barsWanted(lacking) == 3 && wordOf(lacking, CHEST_B) == "wanted",
+          "own piece (c): three of six bars held, the other three are wanted");
+    SkillPath::Material const* const bars = MaterialOf(lacking, BARS);
+    Check(bars && bars->used == 6 && bars->wanted == 3 && bars->copperEach > 0 && bars->source,
+          "own piece (c): the bars are a material of the path, with their source and price, so the bot gets them");
+
+    PathBot cheap = bot;
+    cheap.uses = {{CHEST_B, 0, 1.0f, 1, SLOT_CHEST}};
+    PathBot cheapShort = cheap;
+    cheapShort.held = {};
+    Check(!castsOf(pathOf(cheap, Fault::None), R_CHEST_B) && !barsWanted(pathOf(cheapShort, Fault::None)),
+          "own piece (d): a piece worth less than its materials is neither made nor wanted");
+    Check(castsOf(pathOf(cheap, Fault::PerkAnyWorth), R_CHEST_B) == 1,
+          "control perk_any_worth: the worthless piece is made (caught)");
+    PathBot dearer = bot;
+    dearer.uses = {{CHEST_A, 0, 1.0f, 1, SLOT_CHEST}, {CHEST_B, 0, 50000.0f, 1, SLOT_CHEST}};
+    std::reverse(dearer.uses.begin(), dearer.uses.end());
+    Check(castsOf(pathOf(dearer, Fault::None), R_CHEST_B) == 1,
+          "own piece (e): a refused piece leaves its slot to another, whatever the wants' order");
 }
 
 // WPC35b: a product no vendor pays for and nobody lists sells in a climb as its crafter's first lot (AH11g), as
@@ -2406,6 +2504,17 @@ void CheckFirstLot()
           "first lot (f1): the stretch's skill casts of an unpriced ring stand while its sale is blocked");
     Check(ringOf(useQueue, false) && !ringOf(useQueue, true) && !ringOf(upgradeQueue, true),
           "first lot (f2): a ring the bot keeps for use or upgrade is never a craft for sale");
+    PathBot refuser = bot;
+    refuser.uses = {{RING, 0, 0.5f, 1}};
+    Check(ringOf(queueOf(world, market, own, refuser, {}), true),
+          "first lot (f3): a ring not worth making for itself is still made for a buyer (EC55a)");
+    PathWorld keptPaths = WorldOf(index, world, Fault::PieceKept);
+    keptPaths.market = market;
+    keptPaths.own = own;
+    Weigher const keeper(refuser, keptPaths);
+    Path keptPath;
+    keeper.TakeClaims(keptPath, keeper.Claim(keptPath));
+    Check(!ringOf(keptPath.queue, true), "control piece_kept: the refused ring is no craft for sale (caught)");
 }
 
 // Auction item 10 (profession coverage WPC11): a held food the bot keeps for its own use is also a recipe's reagent;
@@ -3930,6 +4039,7 @@ int main(int argc, char** argv)
     CheckSharedOthers();
     CheckScrollClaims();
     CheckPerkUse();
+    CheckOwnPiece();
     CheckScrollFirstLot();
     std::ostringstream search;
     Search(search);

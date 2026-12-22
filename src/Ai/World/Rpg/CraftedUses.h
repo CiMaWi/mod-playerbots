@@ -19,7 +19,8 @@
 #include "RecipeIndex.h"
 
 // The use items a recipe makes (economy EC59a, EC.26): read once per recipe index and reference table, for what a
-// crafter makes itself (ItemDemand.cpp AddMade) and for what a bot may want from a market (ItemMarketRules.h). The
+// crafter makes itself (ItemDemand.cpp AddMade) and for what a bot may want from a market (ItemMarketRules.h). The bags
+// and gear a recipe makes are a list of their own (Pieces), for the asks of a visit (CraftedAsks.h). The
 // server's tier needs no test of its own here: the index is built without the recipes the tier locks (RecipeIndex.h
 // LeaveOutLocked). Pure and std only
 namespace CraftedUses
@@ -84,7 +85,7 @@ inline std::vector<Row> Rows(Recipes::RecipeIndex const& index, AuctionRules::Ta
 }
 
 // The use items a player can make and trade, each once, by required level, then item: a bot's market candidates beside
-// the vendors' offers. EC55a adds bags and gear here
+// the vendors' offers
 struct Good
 {
     std::uint32_t item{0};
@@ -103,6 +104,94 @@ inline std::vector<Good> Goods(std::vector<Row> const& rows)
     goods.erase(std::unique(goods.begin(), goods.end(), [](Good const& a, Good const& b) { return a.item == b.item; }),
                 goods.end());
     return goods;
+}
+
+constexpr std::uint32_t CLASS_CONTAINER = 1;  // the core's ItemClass
+constexpr std::uint32_t CLASS_WEAPON = 2;
+constexpr std::uint32_t CLASS_ARMOR = 4;
+constexpr std::uint32_t SUBCLASS_BAG = 0;  // a bag for anything (ItemSubclassContainer)
+
+// The equipment slots a piece of an inventory type may take, a bit each (EQUIPMENT_SLOT_*, INVTYPE_*); 0: none that
+// counts (shirt, tabard, ammunition). Which of two the bot would change is the caller's read of the piece
+constexpr std::uint32_t SlotsOf(std::uint32_t inventoryType)
+{
+    constexpr std::array<std::uint32_t, 29> SLOTS = {
+        0,                    // not equipped
+        1u << 0,              // head
+        1u << 1,              // neck
+        1u << 2,              // shoulders
+        0,                    // shirt
+        1u << 4,              // chest
+        1u << 5,              // waist
+        1u << 6,              // legs
+        1u << 7,              // feet
+        1u << 8,              // wrists
+        1u << 9,              // hands
+        1u << 10 | 1u << 11,  // finger
+        1u << 12 | 1u << 13,  // trinket
+        1u << 15 | 1u << 16,  // one-hand weapon
+        1u << 16,             // shield
+        1u << 17,             // ranged
+        1u << 14,             // cloak
+        1u << 15 | 1u << 16,  // two-hand weapon (the off hand with titan grip)
+        0,                    // bag
+        0,                    // tabard
+        1u << 4,              // robe
+        1u << 15,             // main hand
+        1u << 16,             // off hand
+        1u << 16,             // held in the off hand
+        0,                    // ammunition
+        1u << 17,             // thrown
+        1u << 17,             // ranged, right hand
+        0,                    // quiver
+        1u << 17,             // relic
+    };
+    return inventoryType < SLOTS.size() ? SLOTS[inventoryType] : 0;
+}
+
+// A bag or a piece of gear a player can make and trade
+struct Piece
+{
+    std::uint32_t item{0};
+    std::uint32_t spell{0};
+    std::uint16_t skill{0};
+    bool bag{false};
+    std::uint32_t slots{0};  // gear: SlotsOf
+    std::uint32_t requiredLevel{0};
+    std::uint32_t copper{0};  // the reference value
+};
+
+// Every bag and wearable piece of gear a recipe makes, each once (by its lowest recipe spell), the bags first, then by
+// item. Left out: what no player can trade (bound on pickup: it has no reference value) and what a vendor always
+// stocks, which a bot buys there. None without the reference table
+inline std::vector<Piece> Pieces(Recipes::RecipeIndex const& index, AuctionRules::Table const* reference)
+{
+    std::vector<Piece> pieces;
+    if (!reference)
+        return pieces;
+    for (Recipes::Recipe const& recipe : index.Recipes())
+    {
+        if (!recipe.product || Recipes::IsScrollKey(recipe.spell) || recipe.effect != Recipes::Effect::Make)
+            continue;
+        AuctionRules::ItemInput const* item = reference->Input(recipe.product);
+        AuctionRules::ItemReference const* value = reference->Find(recipe.product);
+        if (!item || !value || !value->copper || item->vendorStocked)
+            continue;
+        bool const bag = item->classId == CLASS_CONTAINER && item->subClass == SUBCLASS_BAG;
+        bool const gear = item->classId == CLASS_WEAPON || item->classId == CLASS_ARMOR;
+        std::uint32_t const slots = gear ? SlotsOf(item->inventoryType) : 0;
+        if (!bag && !slots)
+            continue;
+        pieces.push_back({recipe.product, recipe.spell, recipe.skill, bag, slots, item->requiredLevel,
+                          static_cast<std::uint32_t>(
+                              std::min<std::uint64_t>(value->copper, std::numeric_limits<std::uint32_t>::max()))});
+    }
+    std::sort(pieces.begin(), pieces.end(), [](Piece const& a, Piece const& b)
+              { return std::tie(b.bag, a.item, a.spell) < std::tie(a.bag, b.item, b.spell); });
+    pieces.erase(
+        std::unique(pieces.begin(), pieces.end(), [](Piece const& a, Piece const& b) { return a.item == b.item; }),
+        pieces.end());
+    return pieces;
 }
 }  // namespace CraftedUses
 
