@@ -837,18 +837,26 @@ void ProbeEnd(Player* bot, VisitState const& state, char const* how)
              bot->GetPositionZ(), getMSTimeDiff(state.startedMs, getMSTime()) / IN_MILLISECONDS);
 }
 
+// The `line` of a buy row from an upgrade line (a gear owner's scroll or gem), one past the last LineOwner
+constexpr uint8 BUY_LINE_UPGRADE = static_cast<uint8>(AuctionRules::LineOwner::Resale) + 1;
+
 // The `auction` decision row of a buy-list line (WA4b): value = the price (a skip: its nearest offer's, 0 with none);
-// the ceiling for the units the lot covers, the line cost and the gold the market could spend beside it; ref = the item
+// the ceiling for the units the lot covers, the line cost, the gold the market could spend and the line that bought
+// beside it (the `factor` row's owner number, BUY_LINE_UPGRADE for a scroll or gem upgrade line); ref = the item
 void WriteBuyRow(Player* bot, AuctionWords::Choice choice, AuctionWords::Reason reason, uint64 price, uint64 ceiling,
-                 uint64 cost, uint64 spendable, uint32 entry)
+                 uint64 cost, uint64 spendable, uint8 owner, uint32 entry)
 {
-    if (WorldLog::Active())
-        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Auction, AuctionWords::ChoiceWord(choice),
-                           AuctionWords::ReasonWord(reason), static_cast<float>(price),
-                           {{"ceiling", static_cast<float>(ceiling)},
-                            {"cost", static_cast<float>(cost)},
-                            {"spendable", static_cast<float>(spendable)}},
-                           entry);
+    if (!WorldLog::Active())
+        return;
+    bool const upgrade = owner == static_cast<uint8>(AuctionRules::LineOwner::Gear) && EnchantPieces::IsUpgrade(entry);
+    uint8 const line = upgrade ? BUY_LINE_UPGRADE : owner;
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Auction, AuctionWords::ChoiceWord(choice),
+                       AuctionWords::ReasonWord(reason), static_cast<float>(price),
+                       {{"ceiling", static_cast<float>(ceiling)},
+                        {"cost", static_cast<float>(cost)},
+                        {"spendable", static_cast<float>(spendable)},
+                        {"line", static_cast<float>(line)}},
+                       entry);
 }
 
 // Economy EC2: the skill line a path line buys for, the factor row's `skill`: the profession of the path's first step
@@ -978,7 +986,7 @@ VisitTurn AwaitPurchase(PlayerbotAI* botAI, Player* bot)
         AuctionWords::Reason const reason =
             buyout ? AuctionWords::Reason::UnderCeiling : static_cast<AuctionWords::Reason>(visit.awaitReason);
         WriteBuyRow(bot, buyout ? AuctionWords::Choice::Buy : AuctionWords::Choice::Bid, reason, visit.awaitPrice,
-                    visit.awaitCeiling, visit.awaitCost, visit.awaitSpendable, visit.awaitingEntry);
+                    visit.awaitCeiling, visit.awaitCost, visit.awaitSpendable, visit.awaitOwner, visit.awaitingEntry);
         WriteFactorRow(botAI, bot, reason, visit.awaitFactor, visit.awaitOwner, visit.awaitWorth, visit.awaitUnits,
                        visit.awaitingEntry);
     }
@@ -1204,7 +1212,7 @@ bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uin
                 {line.item,
                  AuctionRules::UnmetLimitEach(AuctionRules::CeilingOf(drawn), limit, config.Imperfect.Demand),
                  led.units, buyer.now, bot->GetGUID().GetCounter()});
-        WriteBuyRow(bot, AuctionWords::Choice::Skip, choice.reason, price, ceiling, cost, spendable, line.item);
+        WriteBuyRow(bot, AuctionWords::Choice::Skip, choice.reason, price, ceiling, cost, spendable, owner, line.item);
         WriteFactorRow(botAI, bot, choice.reason, FactorPercent(line), owner, worth, units, line.item);
         return false;
     }
