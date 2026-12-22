@@ -108,7 +108,8 @@ struct Input
     std::uint64_t spendable{0};        // copper the bot may spend at the visit (AuctionRules::Spendable)
     std::uint64_t committed{0};        // copper of the share the visit's earlier products' inputs took
     // The crafter would list the product: its unsold steps on it (AuctionRules::StepsOf, all of them) within the relist
-    // limit. Past it the seller holds or vendors every lot of it (WithinRelistLimit, StockWorthWithin), so what its
+    // limit. Past it the seller holds or vendors every lot of it but for one last listing at cost (EC52;
+    // WithinRelistLimit, StockWorthWithin), so what its
     // inputs make would go to a vendor (EC47)
     bool lists{true};
 };

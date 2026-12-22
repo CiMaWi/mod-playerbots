@@ -3456,9 +3456,9 @@ void CheckMemory()
           "memory: two expiries are two steps, their listings gone");
     Check(memory.Of(78).expiredSteps == 0, "memory: an item never expired has no step");
     memory.Listed(3, 77, 200000, 200000 + 48 * 3600);
-    memory.Sold(3, 77);
+    memory.Sold(3, 77, AuctionConfig{}.RelistLimit);
     Check(memory.Of(77).expiredSteps == 0 && memory.Empty(), "memory: a sale clears the item; nothing is left");
-    memory.Sold(9, 78);
+    memory.Sold(9, 78, AuctionConfig{}.RelistLimit);
     Check(memory.Empty(), "memory: a sale of an unknown listing leaves nothing");
     memory.Held(79);
     Check(memory.Of(79).expiredSteps == 1, "memory: a held stack counts a step");
@@ -3479,7 +3479,7 @@ void CheckMemory()
     own.Listed(12, 81, 1000, 1000 + 24 * 3600);
     own.Listed(13, 82, 1000, 1000 + 24 * 3600);
     bool const listedBoth = standing(81) && standing(82) && !standing(83);
-    own.Sold(11, 81);
+    own.Sold(11, 81, AuctionConfig{}.RelistLimit);
     bool const oneLeft = standing(81);
     own.Expired(12, 81);
     own.Drop(13);
@@ -3487,7 +3487,7 @@ void CheckMemory()
           "memory: a listing stands by its item until its sale, expiry or removal; control: another item's not");
     own.Made(81, 120, true);
     own.Listed(14, 81, 3000, 3000 + 24 * 3600);
-    own.Sold(14, 81);
+    own.Sold(14, 81, AuctionConfig{}.RelistLimit);
     AuctionMemory::MadeLot const kept = own.MadeOf(81);
     own.Made(81, 90, false);
     AuctionMemory::MadeLot const newer = own.MadeOf(81);
@@ -4859,7 +4859,7 @@ void CheckUnsoldSteps()
     Check(same.all == 2 && same.priced == 1 && off.all == 2 && off.priced == 2,
           "unsold steps: after a \"same\" the price reads 1 of 2 steps, the limit all; control: the reaction off, 2 "
           "and 2");
-    memory.Sold(9, ITEM);
+    memory.Sold(9, ITEM, AuctionConfig{}.RelistLimit);
     Check(memory.Of(ITEM).kept == 0 && memory.Of(ITEM).lastStepAt == 0 && memory.Of(ITEM).expiredSteps == 0,
           "unsold steps: a sale forgets the steps, the time and the steps listed the same");
 
@@ -4888,8 +4888,8 @@ void CheckUnsoldSteps()
             AskInput atVisit = lot;
             atVisit.shelf = &empty;
             atVisit.expiredSteps = counted.priced;
-            visitLists =
-                WithinRelistLimit(SellerAsk(atVisit, seller, live), counted.all, live).kind == AskResult::Kind::List;
+            visitLists = WithinRelistLimit(SellerAsk(atVisit, seller, live), atVisit, counted.all, live).kind ==
+                         AskResult::Kind::List;
             AskInput away = lot;
             away.expiredSteps = counted.priced;
             awayKeeps = StockWorthWithin(away, seller, counted.all, live) > lot.vendorPayout;
@@ -4954,7 +4954,7 @@ void CheckDisenchantFloor()
             lot.beliefFactor = factor;
             lot.shelf = shelf;
             lot.expiredSteps = priced;
-            AskResult const result = WithinRelistLimit(SellerAsk(lot, seller, live), all, live);
+            AskResult const result = WithinRelistLimit(SellerAsk(lot, seller, live), lot, all, live);
             bool const lists = result.kind == AskResult::Kind::List;
             under += lists && base.disenchantWorth && result.ask < base.disenchantWorth ? 1 : 0;
             return result;
@@ -5083,8 +5083,9 @@ void CheckSellerStock()
     AuctionConfig const config;
     AskResult listing;
     listing.kind = AskResult::Kind::List;
-    StockShown(WithinRelistLimit(listing, config.RelistLimit + 1, config).kind == AskResult::Kind::Hold &&
-                   WithinRelistLimit(listing, config.RelistLimit, config).kind == AskResult::Kind::List &&
+    AskInput const plain;
+    StockShown(WithinRelistLimit(listing, plain, config.RelistLimit + 1, config).kind == AskResult::Kind::Hold &&
+                   WithinRelistLimit(listing, plain, config.RelistLimit, config).kind == AskResult::Kind::List &&
                    PricedSteps(3, 1) == 2 && PricedSteps(1, 3) == 0,
                "unsold: the price reads the steps not listed the same after, the relist limit all of them");
 
@@ -5706,6 +5707,56 @@ void CheckMadeLot()
               "under it " +
                   std::to_string(valuedUnderPaid) + " times; a first ask reading no asks lies under their limit " +
                   std::to_string(blindUnderAsks) + " times (caught)");
+    // EC52: a lot made for sale has one listing past the limit, at its paid materials, then none; away it is stock at
+    // the same step. Controls: a looted lot and one made for skill get none
+    std::uint32_t const past = config.RelistLimit + 1;
+    AskInput last = Lot(1, 10);
+    last.itemRecord = ItemAtRate(1.0, config);
+    AskInput looted = last;
+    AskInput forSkill = last;
+    AsMade(last, MATERIALS, true, 11, 3004, markUp, 5 * MATERIALS);
+    AsMade(forSkill, MATERIALS, false, 11, 3004, markUp);
+    AskResult refused;
+    Seller const seller = SellerOf(11, {});
+    AuctionMemory::SellerMemory memory;
+    std::uint32_t listings = 0;
+    for (std::uint32_t expiry = 1; expiry <= past + 3; ++expiry)
+    {
+        memory.Expired(expiry, 3004);
+        AskInput lot = last;
+        lot.listedSteps = memory.Of(3004).listedSteps;
+        std::uint32_t const steps = memory.Of(3004).expiredSteps;
+        if (steps >= past && WithinRelistLimit(refused, lot, steps, config).kind == AskResult::Kind::List)
+        {
+            ++listings;
+            memory.Listed(100 + expiry, 3004, 0, 1);
+        }
+    }
+    // the sale of that listing leaves the item given up; control: a sale within the limit clears it
+    std::uint32_t const spentSteps = memory.Of(3004).expiredSteps;
+    memory.Listed(200, 3004, 0, 1);
+    memory.Sold(200, 3004, config.RelistLimit);
+    AuctionMemory::SellerMemory within;
+    within.Held(3004);
+    within.Listed(1, 3004, 0, 1);
+    within.Sold(1, 3004, config.RelistLimit);
+    RuleShown(
+        spentSteps > config.RelistLimit && memory.Of(3004).expiredSteps == spentSteps && !within.Of(3004).expiredSteps,
+        "made for sale (EC52): the sale of a listing past the limit keeps the item given up");
+    AskInput spent = last;
+    spent.listedSteps = past;
+    AskResult const terms = WithinRelistLimit(refused, last, past, config);
+    RuleShown(listings == 1 && terms.ask == MATERIALS && terms.floor == MATERIALS && terms.startBid == MATERIALS &&
+                  StockWorthWithin(last, seller, past, config) > last.vendorPayout &&
+                  StockWorthWithin(last, seller, past + 2, config) > last.vendorPayout &&
+                  !StockWorthWithin(spent, seller, past + 2, config),
+              "made for sale (EC52): one listing past the limit, at " + std::to_string(terms.ask) +
+                  " copper, the paid materials, then none; steps that pass the limit by two keep it, and away it is "
+                  "stock until it is spent");
+    RuleShown(WithinRelistLimit(refused, looted, past, config).kind == AskResult::Kind::Hold &&
+                  WithinRelistLimit(refused, forSkill, past, config).kind == AskResult::Kind::Hold &&
+                  !StockWorthWithin(looted, seller, past, config),
+              "made for sale control (EC52): a looted lot and one made for skill get no listing past the limit");
     AskInput noAsks = Lot(1, 10);
     AskInput withZero = noAsks;
     AsMade(noAsks, MATERIALS, true, 11, 3004, markUp);

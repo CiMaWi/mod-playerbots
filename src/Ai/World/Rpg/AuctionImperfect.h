@@ -580,9 +580,53 @@ inline void BeforeStep(AuctionMemory::SellerMemory& memory, std::uint32_t entry,
         item.kept = 0;
 }
 
-// The relist limit over all the unsold steps where the price read fewer: past it no lot lists (QueueTerms' hold)
-inline AskResult WithinRelistLimit(AskResult result, std::uint32_t steps, AuctionConfig const& config)
+// A made lot is worth its materials' cost to its crafter, who could have sold them: undrawn, so no listing of it lies
+// under that cost and no draw moves its floor (R11)
+inline std::uint64_t MadeKeepWorth(std::uint64_t materials, std::uint32_t units)
 {
+    double const worth = static_cast<double>(materials) * static_cast<double>(Units(units));
+    return worth >= static_cast<double>(MAX_LOT_PRICE) ? MAX_LOT_PRICE : static_cast<std::uint64_t>(worth);
+}
+
+// A lot made for sale has one listing past the relist limit and none after (EC52). The steps are the item's, so lots
+// that end unsold together may pass the limit by more than one: what spends the listing is a listing past the limit
+inline bool LastListing(AskInput const& in, std::uint32_t steps, AuctionConfig const& config)
+{
+    return in.madeForSale && in.paidEach && steps > config.RelistLimit && in.listedSteps <= config.RelistLimit;
+}
+
+// The terms of that last listing: floor, ask and start bid the paid materials, at the state's length. The mark-up, the
+// asks' price, the belief's steps and draw and the seller's chances all leave it. It lists only where listing beats
+// what a vendor pays, at the visit and away alike
+inline AskResult LastListingTerms(AskInput const& in, AuctionConfig const& config)
+{
+    std::uint32_t const units = Units(in.count);
+    QueueView const view = ViewQueue(in, config);
+    AskResult result;
+    result.state = view.state;
+    result.hours = view.hours;
+    result.belief = view.belief;
+    result.reason = AuctionWords::Reason::Expired;
+    result.ask = MadeKeepWorth(in.paidEach, units);
+    result.floor = result.ask;
+    result.startBid = result.ask;
+    result.p =
+        QueueChance(view.queue.Ahead((result.ask + units / 2) / units), ExpectedSales(view, in, config, result.hours));
+    result.deposit = Deposit(in.fees, in.sellPrice, units, result.hours * SECONDS_PER_HOUR);
+    result.cut = Cut(in.fees, static_cast<std::uint32_t>(result.ask));
+    result.expected = ListingValue(result.p, result.ask, result.cut, result.deposit, in.vendorPayout);
+    if (result.expected > static_cast<double>(in.vendorPayout))
+        result.kind = AskResult::Kind::List;
+    return result;
+}
+
+// The relist limit over all the unsold steps where the price read fewer: past it no lot lists (QueueTerms' hold), but
+// a lot made for sale has its last listing (EC52)
+inline AskResult WithinRelistLimit(AskResult result, AskInput const& in, std::uint32_t steps,
+                                   AuctionConfig const& config)
+{
+    if (LastListing(in, steps, config))
+        return LastListingTerms(in, config);
     if (result.kind == AskResult::Kind::List && steps > config.RelistLimit)
     {
         result.kind = AskResult::Kind::Hold;
@@ -593,11 +637,13 @@ inline AskResult WithinRelistLimit(AskResult result, std::uint32_t steps, Auctio
 
 // What a lot is worth as stock away from the auctioneer under the relist limit over all the unsold steps (AH.37): the
 // seller's own terms at its belief with the shelf unread (R1), at the length it draws, then the state's, as SellerAsk
-// orders them, so a lot the visit would list is not sent to a vendor. Nothing past the limit; with the seller's
-// chances off StockWorth's
+// orders them, so a lot the visit would list is not sent to a vendor. Nothing past the limit but a made lot's last
+// listing (EC52); with the seller's chances off StockWorth's
 inline std::uint32_t StockWorthWithin(AskInput const& in, Seller const& seller, std::uint32_t steps,
                                       AuctionConfig const& config)
 {
+    if (LastListing(in, steps, config))
+        return ListedWorth(LastListingTerms(in, config));
     if (steps > config.RelistLimit)
         return 0;
     if (!SellerChances(config.Imperfect))
@@ -736,14 +782,6 @@ inline std::uint64_t MarkedUpCost(std::uint64_t materials, std::uint64_t bot, st
     return cost >= static_cast<double>(MAX_LOT_PRICE) ? MAX_LOT_PRICE : static_cast<std::uint64_t>(cost);
 }
 
-// A made lot is worth its materials' cost to its crafter, who could have sold them: undrawn, so no listing of it lies
-// under that cost and no draw moves its floor (R11)
-inline std::uint64_t MadeKeepWorth(std::uint64_t materials, std::uint32_t units)
-{
-    double const worth = static_cast<double>(materials) * static_cast<double>(Units(units));
-    return worth >= static_cast<double>(MAX_LOT_PRICE) ? MAX_LOT_PRICE : static_cast<std::uint64_t>(worth);
-}
-
 // A made lot's ask (AH.17, AH.32), one shape for the server's listing, the simulation's and a path's first lot (R4):
 // `materials` per unit (0: not made): what the crafter paid where it bought them, as the simulation passes it. The
 // server's made lot still carries the path's valued cost (SkillPathLive RememberMade, below what was paid for a bought
@@ -759,6 +797,7 @@ inline void AsMade(AskInput& in, std::uint64_t materials, bool forSale, std::uin
         return;
     in.costToMake = materials;
     in.madeForSale = forSale;
+    in.paidEach = forSale ? materials : 0;
     if (forSale && on.MarkUp)
     {
         in.costToMake = MarkedUpCost(materials, bot, item);

@@ -245,6 +245,8 @@ struct AskInput
     std::uint8_t houseId{0};  // 0: the shelf's lots of every house
     std::uint64_t costToMake{0};
     bool madeForSale{false};
+    std::uint64_t paidEach{0};     // a unit of a lot made for sale: the materials its crafter paid (EC52); 0 else
+    std::uint32_t listedSteps{0};  // the unsold steps at the bot's latest listing of the item (EC52)
     double beliefFactor{1.0};
 };
 
@@ -693,8 +695,8 @@ constexpr bool MayBeStock(std::uint32_t itemClass, std::uint32_t quality, std::u
            !IsWhiteGear(itemClass, quality, inventoryType);
 }
 
-// Economy EC26: a product no bot ever lists (the negation of MayBeStock): a craft is not learned or made for the first-lot
-// worth of it, a vendor's price being all it fetches
+// Economy EC26: a product no bot ever lists (the negation of MayBeStock): a craft is not learned or made for the
+// first-lot worth of it, a vendor's price being all it fetches
 constexpr bool NeverListed(std::uint32_t itemClass, std::uint32_t quality, std::uint32_t inventoryType,
                            std::uint32_t sellPrice, std::uint32_t bonding, bool valued)
 {

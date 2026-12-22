@@ -302,7 +302,7 @@ void Sold(AuctionEntry const* auction)
         std::unique_lock<std::shared_mutex> const guard(sellersLock);
         auto const found = sellers.find(auction->owner.GetCounter());
         if (found != sellers.end())
-            found->second.Sold(auction->Id, auction->item_template);
+            found->second.Sold(auction->Id, auction->item_template, sPlayerbotAIConfig.Auction.RelistLimit);
         ClearMarks(auction->owner.GetCounter(), auction->item_template);
     }
     if (Player* seller = OnlineSeller(auction))
@@ -684,6 +684,7 @@ LiveAsk LiveAskOf(PlayerbotAI* botAI, ItemTemplate const* proto, uint32 units, u
     AuctionMemory::ItemMemory const memory = AuctionMemory::Of(botLow, proto->ItemId);
     live.steps = AuctionRules::StepsOf(memory, now, facts.drawId, live.config.Imperfect);
     in.expiredSteps = live.steps.priced;
+    in.listedSteps = memory.listedSteps;
     // A product the bot made carries its materials' cost (AH11g): a made lot's as the market simulation's; a lot made
     // for sale first asks what the asks offered where they price it (EC47)
     AuctionMemory::MadeLot const made = AuctionMemory::MadeOf(botLow, proto->ItemId);
@@ -726,7 +727,7 @@ AuctionRules::AskResult AskFor(PlayerbotAI* botAI, Item const* item, uint32 unit
     notes.disenchant = static_cast<uint32>(std::min(live.in.disenchantWorth, AuctionRules::MAX_LOT_PRICE));
     // `index` holds the shelf while the rule reads it
     AuctionRules::AskResult const ask = AuctionRules::SellerAsk(live.in, live.seller, live.config);
-    return live.config.Imperfect.Unsold ? AuctionRules::WithinRelistLimit(ask, live.steps.all, live.config) : ask;
+    return AuctionRules::WithinRelistLimit(ask, live.in, live.steps.all, live.config);
 }
 
 // The `auction` decision row of a stack: value = its ask, the floor and the deposit beside it, and for a stack posted
@@ -1699,7 +1700,6 @@ uint32 AwayWorth(PlayerbotAI* botAI, ItemTemplate const* proto, uint32 units, ui
 {
     LiveAsk live = LiveAskOf(botAI, proto, units, vendorPayout, fees, 0, reference, index, false);
     live.in.expiredSteps = live.steps.priced + extraSteps;
-    uint32 const steps = live.config.Imperfect.Unsold ? live.steps.all + extraSteps : 0;
-    return AuctionRules::StockWorthWithin(live.in, live.seller, steps, live.config);
+    return AuctionRules::StockWorthWithin(live.in, live.seller, live.steps.all + extraSteps, live.config);
 }
 }  // namespace BankMail

@@ -1150,6 +1150,7 @@ private:
         }
         AuctionMemory::ItemMemory const memory = bot.memory.Of(lot.item);
         in.expiredSteps = AuctionRules::StepsOf(memory, now, bot.drawId, _market.config.Imperfect).priced;
+        in.listedSteps = memory.listedSteps;
         in.fees = _market.fees;
         in.houseId = _market.houseId;
         // every made lot here is a sale craft's; where the asks price the product it first asks theirs (EC47)
@@ -1204,9 +1205,7 @@ private:
             AuctionRules::SellerChances(_market.config.Imperfect)
                 ? AuctionRules::SellerAsk(in, SellerOf(bot, lot.item, now), _market.config)
                 : AuctionRules::Ask(in, _market.config);
-        if (!_market.config.Imperfect.Unsold)
-            return ask;
-        return AuctionRules::WithinRelistLimit(ask, StepsOf(bot, lot.item, now), _market.config);
+        return AuctionRules::WithinRelistLimit(ask, in, StepsOf(bot, lot.item, now), _market.config);
     }
 
     // BankRulesInput.cpp ReadAuction: away from the auctioneer a lot is stock while it may be
@@ -1227,8 +1226,8 @@ private:
     std::uint32_t StockWorthOf(Bot const& bot, Lot const& lot, AuctionRules::AskInput const& away,
                                std::int64_t now) const
     {
-        std::uint32_t const steps = _market.config.Imperfect.Unsold ? StepsOf(bot, lot.item, now) : 0;
-        return AuctionRules::StockWorthWithin(away, SellerOf(bot, lot.item, now), steps, _market.config);
+        return AuctionRules::StockWorthWithin(away, SellerOf(bot, lot.item, now), StepsOf(bot, lot.item, now),
+                                              _market.config);
     }
 
     // AH28's trace line of a lot's decision (it comes, goes to a vendor, is held, or is listed from stock at a visit):
@@ -1884,7 +1883,7 @@ private:
         _feesKept += cut;
         _book.Sale(auction.facts, now);
         _book.Remove(id);
-        seller.memory.Sold(id, auction.facts.item);
+        seller.memory.Sold(id, auction.facts.item, _market.config.RelistLimit);
         Bot& buyer = _bots[BotOf(auction.facts.bidder)];
         if (buyer.buysInputs &&
             std::find(buyer.inputItems.begin(), buyer.inputItems.end(), auction.facts.item) != buyer.inputItems.end())
