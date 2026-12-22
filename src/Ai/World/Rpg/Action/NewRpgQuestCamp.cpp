@@ -438,8 +438,12 @@ bool NewRpgDoQuestAction::StepToSpot(NewRpgInfo::DoQuest& data)
     BotTravel& travel = botAI->GetTravel();
     HeldTrip const* const trip = travel.Trip();
     bool const tripHeld = trip && travel.TripHolder() == static_cast<uint32>(botAI->rpgInfo.GetStatus());
+    // GR26a: only a trip that is a walk to the spot goes on by nearing it; any other ends unless it ends at the spot
+    bool const toSpot = tripHeld && trip->dest == data.spotWalk && trip->dest.GetMapId() == bot->GetMapId();
+    float const memberToSpot = toSpot ? bot->GetExactDist2d(spotX, spotY) : 0.0f;
     bool const tripEnds = Planner::QuestFieldExec::SpotEndsTrip(
-        word, tripHeld, tripHeld ? trip->dest.GetExactDist2d(spotX, spotY) : 0.0f, reach);
+        word, tripHeld, tripHeld ? trip->dest.GetExactDist2d(spotX, spotY) : 0.0f, memberToSpot,
+        toSpot ? bot->GetExactDist2d(trip->dest.GetPositionX(), trip->dest.GetPositionY()) : 0.0f, reach);
     if (tripEnds)
     {
         // an interrupted trip's row names who dropped it (AbortTrip): `trip abort spot`, Travel abort:interrupted
@@ -471,8 +475,11 @@ bool NewRpgDoQuestAction::StepToSpot(NewRpgInfo::DoQuest& data)
     // quiet ended the order dry on a 195 yd walk, and with it the group's stop). The quiet counts from the arrival
     data.order->lastFound = Planner::QuestFieldExec::Stamp(getMSTime());
     // One aim per spot: the walk is begun once (one `to_spot` row), not anew each tick
-    bool const walking = data.walkDest != WorldPosition() && !data.walkToTarget &&
-                         std::hypot(data.walkDest.GetPositionX() - spotX, data.walkDest.GetPositionY() - spotY) <= 1.0f;
+    bool const walking = data.walkDest != WorldPosition() && !data.walkToTarget && data.walkDest == data.spotWalk &&
+                         data.walkDest.GetMapId() == bot->GetMapId() &&
+                         Planner::QuestFieldExec::SpotWalkServes(
+                             data.walkDest.GetExactDist2d(spotX, spotY), bot->GetExactDist2d(spotX, spotY),
+                             bot->GetExactDist2d(data.walkDest.GetPositionX(), data.walkDest.GetPositionY()), reach);
     WorldPosition dest = data.walkDest;
     if (!walking)
     {
@@ -484,6 +491,7 @@ bool NewRpgDoQuestAction::StepToSpot(NewRpgInfo::DoQuest& data)
         dest = WorldPosition(bot->GetMapId(), spotX, spotY, ground > INVALID_HEIGHT ? ground : bot->GetPositionZ());
         Trace(bot, "to_spot", run.order.party ? "party" : "group", bot->GetExactDist2d(spotX, spotY), data.questId,
               {{"x", spotX}, {"y", spotY}, {"node", static_cast<float>(run.order.node)}});
+        data.spotWalk = dest;
     }
     return WalkOn(data, dest, bot->GetDistance(dest), false, 0, reach);
 }

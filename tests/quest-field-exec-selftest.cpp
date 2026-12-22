@@ -4983,23 +4983,120 @@ SpotCounts SpotRuns(std::uint32_t seed, SpotMutant mutant, std::size_t runs)
     return counts;
 }
 
-// WS17f round 9 (SpotEndsTrip): a spot answer that holds the member ends the order's own trip unless it is a Walk to
-// the spot already (run 8: the party lead's Stay left its trip running, and the follower walked it on to the elite)
+// Groups GR26a: a walker over a spot that moves (step lengths as the two nights: p10 40, median 90, p90 600 yd; yards
+// to go median 171), deciding by `serves` whether its walk goes on. It stops within reach of its end, not on it
+struct SpotStrolls
+{
+    int lost{0};     // never within reach of the spot's last place
+    int dropped{0};  // walks ended though their end lay nearer to the spot and the walker was not at it yet
+    int farther{0};  // kept walks that end neither at the spot nor nearer than the walker stands
+};
+
+template <typename Serves>
+SpotStrolls SpotStroll(std::uint32_t seed, Serves serves)
+{
+    constexpr float REACH = 15.0f;
+    constexpr float SPEED = 7.0f;
+    std::mt19937 random(seed ^ 0x51A7F00Du);
+    auto const real = [&random](float low, float high)
+    { return std::uniform_real_distribution<float>(low, high)(random); };
+    auto const step = [&real]
+    {
+        float const roll = real(0.0f, 1.0f);
+        if (roll < 0.1f)
+            return real(5.0f, 40.0f);
+        if (roll < 0.5f)
+            return real(40.0f, 90.0f);
+        return roll < 0.9f ? real(90.0f, 600.0f) : real(600.0f, 900.0f);
+    };
+    SpotStrolls out;
+    for (int run = 0; run < 2000; ++run)
+    {
+        float const way = real(0.0f, 6.283f);
+        float const toGo = 171.0f * std::exp(real(-1.2f, 1.2f));
+        float x = toGo * std::cos(way);
+        float y = toGo * std::sin(way);
+        float spotX = 0.0f;
+        float spotY = 0.0f;
+        float endX = 0.0f;
+        float endY = 0.0f;
+        int moves = static_cast<int>(real(0.0f, 5.99f));
+        int next = static_cast<int>(real(1.0f, 40.0f));
+        bool arrived = false;
+        for (int tick = 0; tick < 3000 && !arrived; ++tick)
+        {
+            if (moves && tick == next)
+            {
+                float const angle = real(0.0f, 6.283f);
+                float const yards = step();
+                spotX += yards * std::cos(angle);
+                spotY += yards * std::sin(angle);
+                --moves;
+                next += static_cast<int>(real(1.0f, 40.0f));
+            }
+            float const toSpot = std::hypot(x - spotX, y - spotY);
+            if (!moves && toSpot <= REACH)
+            {
+                arrived = true;
+                break;
+            }
+            float const endToSpot = std::hypot(endX - spotX, endY - spotY);
+            float const toEnd = std::hypot(x - endX, y - endY);
+            if (!serves(endToSpot, toSpot, toEnd, REACH))
+            {
+                out.dropped += toEnd > REACH && endToSpot < toSpot;
+                endX = spotX;
+                endY = spotY;
+            }
+            else if (toEnd > REACH)
+                out.farther += endToSpot > REACH && endToSpot >= toSpot;
+            float const d = std::hypot(endX - x, endY - y);
+            float const move = std::min(SPEED, std::max(0.0f, d - REACH * 0.9f));
+            if (move > 0.0f)
+            {
+                x += (endX - x) / d * move;
+                y += (endY - y) / d * move;
+            }
+        }
+        out.lost += !arrived;
+    }
+    return out;
+}
+
+// WS17f round 9 (SpotEndsTrip): a spot answer that holds the member ends the order's own trip unless it is a Walk the
+// trip still serves (GR26a; run 8: the party lead's Stay left its trip running, and the follower walked it on)
 void SpotTrips()
 {
     using X::SpotWord;
     constexpr float REACH = 15.0f;
-    Check(X::SpotEndsTrip(SpotWord::Stay, true, 0.0f, REACH) && X::SpotEndsTrip(SpotWord::Stay, true, 80.0f, REACH),
+    SpotStrolls const stroll = SpotStroll(1u, X::SpotWalkServes);
+    Check(!stroll.lost, "spot walk: the walker reaches the spot's last place (" + std::to_string(stroll.lost) + ")");
+    Check(!stroll.farther, "spot walk: a kept walk ends at the spot or nearer to it than the walker stands");
+    Check(!stroll.dropped, "spot walk: no walk is ended while its end lies nearer than the walker stands (" +
+                               std::to_string(stroll.dropped) + ")");
+    SpotStrolls const today = SpotStroll(1u, [](float end, float, float, float reach) { return end <= reach; });
+    Check(today.dropped > 0, "spot walk: mutant today's rule (only an end at the spot serves) is killed");
+    SpotStrolls const keeping = SpotStroll(1u, [](float, float, float, float) { return true; });
+    Check(keeping.lost > 0, "spot walk: mutant always keep is killed");
+
+    Check(X::SpotEndsTrip(SpotWord::Stay, true, 0.0f, 0.0f, 0.0f, REACH) &&
+              X::SpotEndsTrip(SpotWord::Stay, true, 80.0f, 200.0f, 100.0f, REACH),
           "spot trip: a Stay ends the held trip wherever it goes (mutant: the Stay left to the trip, run 8)");
     Check(
-        X::SpotEndsTrip(SpotWord::Walk, true, REACH + 0.1f, REACH) &&
-            !X::SpotEndsTrip(SpotWord::Walk, true, REACH, REACH) && !X::SpotEndsTrip(SpotWord::Walk, true, 0.0f, REACH),
+        X::SpotEndsTrip(SpotWord::Walk, true, REACH + 0.1f, 0.0f, 0.0f, REACH) &&
+            !X::SpotEndsTrip(SpotWord::Walk, true, REACH, 0.0f, 0.0f, REACH) &&
+            !X::SpotEndsTrip(SpotWord::Walk, true, 0.0f, 0.0f, 0.0f, REACH),
         "spot trip: a Walk ends a trip to elsewhere and keeps one to the spot (mutant: every walk's trip begun anew)");
+    Check(!X::SpotEndsTrip(SpotWord::Walk, true, 90.0f, 200.0f, 110.0f, REACH) &&
+              X::SpotEndsTrip(SpotWord::Walk, true, 90.0f, 80.0f, 110.0f, REACH) &&
+              X::SpotEndsTrip(SpotWord::Walk, true, 12.0f, 20.0f, 10.0f, REACH),
+          "spot trip: a walk goes on while its end is nearer than the member; not farther, not past its end");
     bool none = true;
     for (SpotWord const word : {SpotWord::Take, SpotWord::Move, SpotWord::Walk, SpotWord::Stay})
         for (float const yards : {0.0f, 80.0f})
-            none = none && !X::SpotEndsTrip(word, false, yards, REACH) &&
-                   (word == SpotWord::Walk || word == SpotWord::Stay || !X::SpotEndsTrip(word, true, yards, REACH));
+            none = none && !X::SpotEndsTrip(word, false, yards, 0.0f, 0.0f, REACH) &&
+                   (word == SpotWord::Walk || word == SpotWord::Stay ||
+                    !X::SpotEndsTrip(word, true, yards, 0.0f, 0.0f, REACH));
     Check(none, "spot trip: no trip held ends nothing, and a Take or Move keeps the trip (the engage owns the walk)");
 }
 

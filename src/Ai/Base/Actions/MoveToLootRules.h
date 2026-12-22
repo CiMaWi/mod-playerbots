@@ -10,7 +10,7 @@
 #include <algorithm>
 #include <cstdint>
 
-// The progress watch of MoveToLootAction: when a loot target the bot gets no nearer to is given up.
+// The rules of MoveToLootAction: when a loot target is given up (no progress, beyond its reach, no way to it).
 // Player-free for the selftest (tests/move-to-loot-rules-selftest.cpp)
 namespace MoveToLootRules
 {
@@ -55,6 +55,37 @@ inline bool GiveUp(Watch& watch, std::uint64_t target, float distance, std::uint
 // path search to it can hold the map update for most of a second (planner PN41). The pickup's own bound
 // (LootObjectStack::GetNearest) uses the same distance and limit, so a target is never beyond it when picked.
 inline bool Beyond(float distance, float lootYards, float reach) { return distance > std::max(lootYards, reach); }
+
+// How an order to move ended: NoWay the mesh has no way within the approach's bound; Held no answer about the way (the
+// last move still runs or is repeated, a passenger, no point in sight)
+enum class Order : std::uint8_t
+{
+    Moved,
+    NoWay,
+    Held
+};
+
+enum class Next : std::uint8_t
+{
+    Walk,       // the bot is on its way
+    AskTarget,  // order the move to the target itself
+    Drop,       // give the target up at once
+    Keep        // ask again next tick
+};
+
+// After the order to the target itself
+inline Next AfterTarget(Order order)
+{
+    return order == Order::Moved ? Next::Walk : order == Order::NoWay ? Next::Drop : Next::Keep;
+}
+
+// After the order to a point round the target. A target with a reach of its own (passed by, GatherPassBy) is fetched
+// from afar, where no point round it need be in sight (the way rounded a rise): the order then goes to the target
+// itself, which the bot saw when it was admitted (WR30), and only that one judges the way
+inline Next AfterNear(Order order, float reach)
+{
+    return order != Order::Moved && reach > 0.0f ? Next::AskTarget : AfterTarget(order);
+}
 }  // namespace MoveToLootRules
 
 #endif

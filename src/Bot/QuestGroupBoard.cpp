@@ -515,6 +515,8 @@ struct QuestGroupBoard::Published
     // no member on its map has an order (GroupRoute::NoPlan), the group ends
     uint8 offMap = 0;
     bool noPlan = false;
+    // Groups-2 GR26b: the map its first stop lies on (FirstStop), the plan's own map without one
+    std::optional<uint32> stopMap;
 };
 
 struct QuestGroupBoard::State
@@ -630,6 +632,9 @@ struct QuestGroupBoard::State
         // was no plan: the group's end is asked once (Update ends its purpose)
         uint32 asker = 0;
         bool ending = false;
+
+        // Groups-2 GR26b: the map of the group's stop; none before its first plan
+        std::optional<uint32> StopMap() const { return hold.StopMap(published ? published->stopMap : std::nullopt); }
     };
 
     // WS17c: the hold's answer. A stop over is written as `stop_over` by every present member at its next take (a
@@ -1005,6 +1010,8 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
                         bool presentWork = false;
                         uint32 awayWork = 0;
                         size_t const firstStop = FirstStop(plan.route.orders);
+                        published->stopMap =
+                            firstStop < plan.route.orders.size() ? plan.route.orders[firstStop].mapId : plan.map;
                         for (size_t i = 0; i < count; ++i)
                         {
                             Planner::GroupRoute::MemberRoute const& own = plan.members[i].route;
@@ -1256,7 +1263,8 @@ bool QuestGroupBoard::NoteNoOptions(uint64 member)
     return true;
 }
 
-QuestGroupBoard::Leave QuestGroupBoard::Leaving(uint64 member, bool activity, uint32 goalStartedMs)
+QuestGroupBoard::Leave QuestGroupBoard::Leaving(uint64 member, bool activity, uint32 goalStartedMs,
+                                                std::optional<uint32> ownTrip)
 {
     Leave leave;
     if (!_members.load(std::memory_order_relaxed))
@@ -1276,9 +1284,12 @@ QuestGroupBoard::Leave QuestGroupBoard::Leaving(uint64 member, bool activity, ui
     Planner::QuestGroupRules::Tuning const& tuning = QuestGroupConfigStorage();
     uint32 const now = getMSTime();
 
-    // An activity leaves at once, when it was chosen as a member (a goal of before the join is not the group's choice)
-    if (activity && static_cast<int32>(goalStartedMs - state.since) >= 0)
-        leave.word = Planner::QuestGroupRules::Word(Planner::QuestGroupRules::Verdict::Activity);
+    // An activity leaves at once, when it was chosen as a member (a goal of before the join is not the group's choice);
+    // groups-2 GR26b: a trip of its own to another continent than the group's stop, whenever it was chosen
+    Planner::QuestGroupRules::Verdict const ownGoal = Planner::QuestGroupRules::OwnGoal(
+        activity, static_cast<int32>(goalStartedMs - state.since) >= 0, ownTrip, entry.StopMap());
+    if (ownGoal != Planner::QuestGroupRules::Verdict::Stay)
+        leave.word = Planner::QuestGroupRules::Word(ownGoal);
     // An interlude keeps the member up to AwaySeconds, by the board's view of when it went away; WS20f2 (WS.84): so
     // does a member off its plan's map (AwayUse), from that plan's publish
     else if (uint32 const since = state.away ? state.awaySince : state.offMapSince;
@@ -1318,6 +1329,43 @@ QuestGroupBoard::Leave QuestGroupBoard::Leaving(uint64 member, bool activity, ui
     if (leave.word)
         state.leaving = true;
     return leave;
+}
+
+char const* QuestGroupBoard::LeavesApart(uint64 member, uint32 map)
+{
+    if (!_members.load(std::memory_order_relaxed))
+        return nullptr;
+    std::lock_guard<std::mutex> lock(_state->mutex);
+    State::Member* own = nullptr;
+    State::Entry const* const entry = _state->EntryOf(member, &own);
+    if (!entry || own->leaving || !Planner::QuestGroupRules::Apart(map, entry->StopMap()))
+        return nullptr;
+    own->leaving = true;
+    return Planner::QuestGroupRules::Word(Planner::QuestGroupRules::Verdict::Apart);
+}
+
+bool QuestGroupBoard::JoinsApart(Player* newcomer, Player* other, Group* group) const
+{
+    auto const ownTrip = [](Player* bot) -> std::optional<uint32>
+    {
+        PlayerbotAI* const ai = GET_PLAYERBOT_AI(bot);
+        Planner::GoalApply::BotGoals const* const goals = ai ? ai->planner.goals.get() : nullptr;
+        return goals ? Planner::QuestGroupRules::OwnTripMap(goals->slot.Query()) : std::nullopt;
+    };
+    uint32 const here = newcomer->GetMapId();
+    std::optional<uint32> const own = ownTrip(newcomer);
+    if (!group)
+        return Planner::QuestGroupRules::JoinsApart(own, std::nullopt, here) ||
+               Planner::QuestGroupRules::JoinsApart(ownTrip(other), std::nullopt, here);
+    if (!own)
+        return false;
+    std::optional<uint32> stop;
+    {
+        std::lock_guard<std::mutex> lock(_state->mutex);
+        if (auto const found = _state->groups.find(group->GetGUID().GetCounter()); found != _state->groups.end())
+            stop = found->second.StopMap();
+    }
+    return Planner::QuestGroupRules::JoinsApart(own, stop, here);
 }
 
 bool QuestGroupBoard::FollowReach(uint32 group, float yards)
@@ -1909,6 +1957,9 @@ bool QuestGroupBoard::AskBotsSeen(Player* bot, Trigger cause, Planner::GoalsInpu
             return failed(2, "level");
         if (!FreeToQuest(other, group))
             return failed(3, "free");
+        // Before the seats: neither side may be on a trip of its own to another continent (groups-2 GR26b)
+        if (JoinsApart(bot, other, group))
+            return failed(4, "apart");
         int fit = 0;
         if (group)
         {
@@ -2047,6 +2098,9 @@ bool QuestGroupBoard::Ask(Player* asker, Player* candidate, Trigger trigger, Pla
     // An ask again is about a group (a lone side's inputs are read on its map thread only)
     if (again && (!group || newcomer != asker))
         return refuse("again");
+    // Groups-2 GR26b (GR.19): a refusal that writes nothing and takes no ask, as an interlude's
+    if (JoinsApart(newcomer, other, group))
+        return refuse("apart");
     uint64 const self = newcomer->GetGUID().GetRawValue();
     uint64 const side = group ? group->GetGUID().GetRawValue() : other->GetGUID().GetRawValue();
     uint32 const ref = group ? group->GetGUID().GetCounter() : other->GetGUID().GetCounter();
@@ -2466,6 +2520,8 @@ void QuestGroupBoard::Apply(FormAnswer const& answer)
             return count(&State::dropped);
         if (otherGroup)
             return askAgain(other);
+        if (JoinsApart(newcomer, other, nullptr))  // a trip begun while the job ran
+            return count(&State::dropped);
         // The asker forms the group and holds the game's leader flag, which decides nothing (WS.23)
         std::vector<Player*> const bots = answer.asker == answer.newcomer ? std::vector<Player*>{newcomer, other}
                                                                           : std::vector<Player*>{other, newcomer};
@@ -2498,7 +2554,7 @@ void QuestGroupBoard::Apply(FormAnswer const& answer)
         bool close = false;
         for (GroupReference* ref = group->GetFirstMember(); ref && !close; ref = ref->next())
             close = ref->GetSource() && ref->GetSource()->GetMap() == newcomer->GetMap();
-        if (!close || !group->AddMember(newcomer))
+        if (!close || JoinsApart(newcomer, nullptr, group) || !group->AddMember(newcomer))
             return count(&State::dropped);
         joined = group;
         uint32 const members = group->GetMembersCount();
