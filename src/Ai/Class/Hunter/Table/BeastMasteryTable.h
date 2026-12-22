@@ -26,6 +26,7 @@ inline constexpr auto BeastMasteryRows = spec::Rows(
     race::RaceCooldownRows, UpkeepRows, UtilityRows, spec::Cooldown("bestial wrath", spec::CooldownUse::Damage),
     spec::Cooldown("kill command", spec::CooldownUse::Damage).When(spec::Lacks("kill command")),
     spec::Spender("kill shot").When(spec::Trigger("target critical health")),
+    spec::Spender("immolation trap").When(spec::Trigger("enemy within melee")),
     spec::Recover("viper sting", spec::ManaTier::Low),
     spec::Renewal("serpent sting", Subject::TargetMine)
         .When(spec::TargetLacks("scorpid sting", spec::Mine), spec::TargetLacks("viper sting", spec::Mine)),

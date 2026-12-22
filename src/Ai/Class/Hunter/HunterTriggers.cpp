@@ -16,14 +16,6 @@
 #include "TargetValue.h"
 #include "Upkeep.h"
 
-bool BlackArrowTrigger::IsActive()
-{
-    if (botAI->HasStrategy("trap weave", BOT_STATE_COMBAT))
-        return false;
-
-    return DebuffTrigger::IsActive();
-}
-
 bool HunterAspectOfTheDragonhawkTrigger::IsActive()
 {
     Unit* target = GetTarget();

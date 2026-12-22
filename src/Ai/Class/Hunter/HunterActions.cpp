@@ -46,12 +46,6 @@ bool CastArcaneShotAction::isUseful()
     return true;
 }
 
-bool CastImmolationTrapAction::isUseful()
-{
-    Unit* target = GetTarget();
-    return target && !botAI->HasSpell("explosive trap");
-}
-
 Value<Unit*>* CastFreezingTrap::GetTargetValue()
 {
     return context->GetValue<Unit*>("cc target", "freezing trap");

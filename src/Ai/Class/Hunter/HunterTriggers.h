@@ -102,13 +102,6 @@ public:
 
 // DoT/Debuff Triggers
 
-class BlackArrowTrigger : public DebuffTrigger
-{
-public:
-    BlackArrowTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "black arrow", 1, true) {}
-    bool IsActive() override;
-};
-
 // Damage/Combat Triggers
 
 class AutoShotTrigger : public Trigger

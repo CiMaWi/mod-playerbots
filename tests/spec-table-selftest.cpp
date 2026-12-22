@@ -2870,6 +2870,75 @@ void TestHunterEscape()
     }
 }
 
+// The traps by the number of enemies (KC.79): each hunter table has one Explosive Trap row, an area row of two round the
+// bot under the option, and one Immolation Trap row below it for the single enemy in melee; in Survival one Black Arrow
+// row, without Instead, stands above Immolation Trap, whose cooldown it shares
+bool HunterTrapsHolds(std::vector<spec::Row> const& rows, bool survival)
+{
+    size_t explosive = 0, immolation = 0, arrow = 0;
+    size_t explosiveAt = 0, immolationAt = 0, arrowAt = 0;
+    for (size_t i = 0; i < rows.size(); ++i)
+    {
+        spec::Row const& row = rows[i];
+        if (row.action == "explosive trap")
+        {
+            if (row.kind != spec::Kind::Aoe || row.centre != spec::Centre::Self || row.count != 2 ||
+                row.option != "aoe" || row.whenCount || !row.instead.empty())
+                return false;
+            explosiveAt = i;
+            ++explosive;
+        }
+        else if (row.action == "immolation trap")
+        {
+            if (row.kind != spec::Kind::Spender || row.whenCount != 1 ||
+                !HasNamedTerm(row, spec::Atom::Trigger, "enemy within melee") || !row.instead.empty())
+                return false;
+            immolationAt = i;
+            ++immolation;
+        }
+        else if (row.action == "black arrow")
+        {
+            if (row.kind != spec::Kind::Renewal || !row.instead.empty())
+                return false;
+            arrowAt = i;
+            ++arrow;
+        }
+    }
+    if (explosive != 1 || immolation != 1 || explosiveAt > immolationAt || arrow != (survival ? 1u : 0u))
+        return false;
+    return !survival || arrowAt < immolationAt;
+}
+
+void TestHunterTraps()
+{
+    for (spec::TableView const& table :
+         {hunter::BeastMasteryTable.View(), hunter::MarksmanshipTable.View(), hunter::SurvivalTable.View()})
+    {
+        std::string const name(table.name);
+        bool const survival = name == "surv";
+        std::vector<spec::Row> const rows = RowsOf(table);
+        Check(HunterTrapsHolds(rows, survival),
+              name + ": Explosive Trap for two, Immolation Trap below it, Black Arrow above it");
+
+        auto const at = [](std::vector<spec::Row>& list, std::string_view action)
+        { return std::find_if(list.begin(), list.end(), [&](spec::Row const& row) { return row.action == action; }); };
+        std::vector<spec::Row> mutant = rows;
+        if (at(mutant, "explosive trap") == mutant.end() || at(mutant, "immolation trap") == mutant.end())
+            continue;
+        *at(mutant, "explosive trap") =
+            spec::Spender("explosive trap").When(spec::Trigger("enemy within melee"));
+        Check(!HunterTrapsHolds(mutant, survival), name + ": mutant: Explosive Trap for a single enemy fails the rule");
+        mutant = rows;
+        std::iter_swap(at(mutant, "explosive trap"), at(mutant, "immolation trap"));
+        Check(!HunterTrapsHolds(mutant, survival), name + ": mutant: the traps' order swapped fails the rule");
+        if (!survival || at(mutant, "black arrow") == mutant.end())
+            continue;
+        mutant = rows;
+        std::iter_swap(at(mutant, "black arrow"), at(mutant, "immolation trap"));
+        Check(!HunterTrapsHolds(mutant, survival), name + ": mutant: Immolation Trap above Black Arrow fails the rule");
+    }
+}
+
 int main()
 {
     TestInvariant();
@@ -2918,6 +2987,7 @@ int main()
     TestHunterPet();
     TestHunterFeign();
     TestHunterEscape();
+    TestHunterTraps();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

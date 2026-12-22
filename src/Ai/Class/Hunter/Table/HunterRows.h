@@ -52,11 +52,9 @@ inline constexpr auto PetRows =
 // The head of every hunter table's Rotation: a pet that is not out is called in the fight too (KC.76)
 inline constexpr auto CallPetRows = spec::Rows(spec::Pet("call pet", spec::PetUse::Summon));
 
-// The traps at an enemy in melee, ammunition, the mark, Rapid Fire and the aspects; Survival's Lock and Load rows
+// Ammunition, the mark, Rapid Fire and the aspects; Survival's Lock and Load rows
 // follow them
 inline constexpr auto UpkeepRows = spec::Rows(
-    spec::Spender("explosive trap").When(spec::Trigger("enemy within melee")),
-    spec::Spender("immolation trap").When(spec::Trigger("enemy within melee")),
     // the ammunition the shots spend, equipped in the fight on a cast refused for it (CF.57, CF.78)
     spec::Recover("equip upgrades packet action", spec::Resource::Ammo).When(spec::Trigger("no ammo")),
     spec::Renewal("hunter's mark", Subject::TargetMine), spec::Cooldown("rapid fire", spec::CooldownUse::Damage),
@@ -72,10 +70,12 @@ inline constexpr auto UpkeepRows = spec::Rows(
     spec::Renewal("aspect of the hawk", Subject::Self).Option("bdps"),
     spec::Renewal("aspect of the monkey", Subject::Self).Option("bdps"));
 
-// Misdirection, the options' rows at their old places, the melee answers, the snares last
+// Misdirection, the options' rows at their old places, Explosive Trap for two or more enemies around the hunter (one
+// enemy gets Immolation Trap, lower in each table; KC.79), the melee answers, the snares last
 inline constexpr auto UtilityRows =
     spec::Rows(spec::Redirect("misdirection on main tank"), spec::Control("scare beast on cc"),
                spec::Control("freezing trap on cc"), spec::Aoe("volley", spec::Centre::Ground, 3).Option("aoe"),
+               spec::Aoe("explosive trap", spec::Centre::Self, 2).Option("aoe"),
                spec::Spender("mongoose bite").When(spec::Trigger("enemy within melee")),
                spec::Spender("raptor strike").When(spec::Trigger("enemy within melee")),
                spec::Aoe("multi-shot", spec::Centre::Target, 2).Option("aoe"),

@@ -361,7 +361,6 @@ class CastImmolationTrapAction : public CastSpellAction
 public:
     CastImmolationTrapAction(PlayerbotAI* botAI) :
         CastSpellAction(botAI, "immolation trap") {}
-    bool isUseful() override;
 };
 
 class CastExplosiveTrapAction : public CastSpellAction
@@ -380,8 +379,7 @@ public:
     {
         if (botAI->HasStrategy("trap weave", BOT_STATE_COMBAT))
             return false;
-        // Bypass TTL check
-        return CastAuraSpellAction::isUseful();
+        return CastDebuffSpellAction::isUseful();
     }
 };
 
