@@ -805,14 +805,6 @@ void RandomPlayerbotMgr::AssignAccountTypes()
              currentAssignments.size() - rndBotTypeAccounts.size() - addClassTypeAccounts.size());
 }
 
-bool RandomPlayerbotMgr::IsAccountType(uint32 accountId, uint8 accountType)
-{
-    PlayerbotsDatabasePreparedStatement* stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_SEL_ACCOUNT_TYPE_BY_ACCOUNT_AND_TYPE);
-    stmt->SetData(0, accountId);
-    stmt->SetData(1, accountType);
-    return PlayerbotsDatabase.Query(stmt) != nullptr;
-}
-
 bool RandomPlayerbotMgr::IsAddClassAccount(uint32 accountId) const
 {
     return std::find(addClassTypeAccounts.begin(), addClassTypeAccounts.end(), accountId) !=
@@ -3159,34 +3151,11 @@ bool RandomPlayerbotMgr::IsAddclassBot(Player* bot)
     return false;
 }
 
+// From memory only: map threads ask too. The account list changes only on the world thread (AssignAccountTypes)
 bool RandomPlayerbotMgr::IsAddclassBot(ObjectGuid::LowType bot)
 {
-    ObjectGuid guid = ObjectGuid::Create<HighGuid::Player>(bot);
-
-    // Check the cache with faction considerations
-    for (uint8 claz = CLASS_WARRIOR; claz <= CLASS_DRUID; claz++)
-    {
-        if (claz == 10)
-            continue;
-
-        for (uint8 isAlliance = 0; isAlliance <= 1; isAlliance++)
-        {
-            if (addclassCache[GetTeamClassIdx(isAlliance, claz)].find(guid) !=
-                addclassCache[GetTeamClassIdx(isAlliance, claz)].end())
-            {
-                return true;
-            }
-        }
-    }
-
-    // If not in cache, check the account type
-    uint32 accountId = sCharacterCache->GetCharacterAccountIdByGuid(guid);
-    if (accountId && IsAccountType(accountId, 2)) // Type 2 = AddClass
-    {
-        return true;
-    }
-
-    return false;
+    uint32 const accountId = sCharacterCache->GetCharacterAccountIdByGuid(ObjectGuid::Create<HighGuid::Player>(bot));
+    return accountId && IsAddClassAccount(accountId);
 }
 
 void RandomPlayerbotMgr::LadderLogout(uint32 bot)
