@@ -2721,8 +2721,9 @@ void NoteTooClose(PlayerbotAI* botAI)
 
 bool NeedsDistance(PlayerbotAI* botAI, std::uint32_t nowMs)
 {
-    Store const& store = StoreOf(botAI);
-    return store.fightTooClose && getMSTimeDiff(store.fightTooCloseMs, nowMs) <= FightPlaceRules::TOO_CLOSE_MS;
+    Store const* store = botAI->steering.get();
+    return store && store->fightTooClose &&
+           getMSTimeDiff(store->fightTooCloseMs, nowMs) <= FightPlaceRules::TOO_CLOSE_MS;
 }
 
 void FightRoleReach(PlayerbotAI* botAI, std::uint32_t node)

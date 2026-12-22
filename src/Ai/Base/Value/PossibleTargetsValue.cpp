@@ -5,17 +5,30 @@
  */
 
 #include "PossibleTargetsValue.h"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <string>
+
 #include "AreaDefines.h"
 #include "AttackersValue.h"
+#include "Awareness.h"
+#include "AwarenessRules.h"
 #include "CellImpl.h"
 #include "DBCStructure.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
+#include "Log.h"
+#include "Map.h"
+#include "ObjectAccessor.h"
+#include "PerfMonitor.h"
 #include "Playerbots.h"
 #include "SharedDefines.h"
 #include "SpellAuraDefines.h"
 #include "SpellAuraEffects.h"
 #include "SpellMgr.h"
+#include "Timer.h"
 #include "Unit.h"
 #include "WorldPvp.h"
 
@@ -150,6 +163,180 @@ bool PossibleTargetsValue::AcceptUnit(Unit* unit)
     }
 
     return true;
+}
+
+namespace
+{
+// AU62a's compare (PerfMonitor on; it goes at AU62b): why a unit is in one list and not the other
+enum class ShadowCause : std::uint8_t
+{
+    Age,
+    Admission,
+    Sight,
+    Range,
+    Other,
+    Count
+};
+
+constexpr std::size_t SHADOW_CAUSES = static_cast<std::size_t>(ShadowCause::Count);
+constexpr char const* SHADOW_WORDS[SHADOW_CAUSES] = {"age", "admission", "sight", "range", "other"};
+// The picture's reach, Awareness.cpp's SIGHT_YARDS: a 2D distance, where the grid measures 3D with both reaches
+constexpr float PICTURE_SIGHT_YARDS = 100.0f;
+// The first lines per cause and server run that reach the log; the counts go on in the rows
+constexpr std::uint32_t SHADOW_LINES = 5;
+std::array<std::atomic<std::uint32_t>, SHADOW_CAUSES> shadowLines{};
+
+struct ShadowRows
+{
+    PerformanceData* timed = nullptr;
+    PerformanceData* compared = nullptr;
+    PerformanceData* same = nullptr;
+    PerformanceData* stale = nullptr;
+    PerformanceData* unbuilt = nullptr;
+    PerformanceData* instance = nullptr;
+    PerformanceData* cap = nullptr;
+    PerformanceData* player = nullptr;
+    std::array<PerformanceData*, SHADOW_CAUSES> causes{};
+};
+
+ShadowRows const& Rows()
+{
+    static ShadowRows const rows = []()
+    {
+        auto const row = [](char const* word)
+        { return sPerfMonitor.acquire(PERF_MON_TOTAL, std::string("Candidates shadow: ") + word); };
+        ShadowRows made;
+        made.timed = sPerfMonitor.acquire(PERF_MON_TOTAL, "Candidates shadow");
+        made.compared = row("compared");
+        made.same = row("same");
+        made.stale = row("stale");
+        made.unbuilt = row("unbuilt");
+        made.instance = row("instance");
+        made.cap = row("cap");
+        made.player = row("player");
+        for (std::size_t i = 0; i < SHADOW_CAUSES; ++i)
+            made.causes[i] = row(SHADOW_WORDS[i]);
+        return made;
+    }();
+    return rows;
+}
+
+// What the picture's admission (Awareness.cpp, Offer) refuses this unit now
+bool PictureRefuses(Player* bot, Unit* unit)
+{
+    Creature* creature = unit->ToCreature();
+    return !unit->InSamePhase(bot) || (creature && creature->IsTrigger()) ||
+           unit->HasUnitFlag(UNIT_FLAG_NON_ATTACKABLE) || unit->HasUnitFlag(UNIT_FLAG_NON_ATTACKABLE_2) ||
+           (unit->IsCritter() && !unit->IsInCombat()) ||
+           !(bot->IsAlive() ? bot->CanSeeOrDetect(unit) : bot->CanSeeOrDetect(unit, false, true));
+}
+}  // namespace
+
+GuidVector PictureTargetsValue::Calculate()
+{
+    GuidVector grid = PossibleTargetsValue::Calculate();
+    if (PerfMonitor::IsEnabled())
+        CompareWithPicture(grid);
+    return grid;
+}
+
+AwarenessRules::GridReason PictureTargetsValue::FromPicture(AwarenessRules::Picture const& picture, GuidVector& out)
+{
+    AwarenessRules::CandidateList const list = AwarenessRules::Candidates(picture);
+    if (list.askGrid != AwarenessRules::GridReason::None)
+        return list.askGrid;
+    for (std::size_t i = 0; i < list.count; ++i)
+    {
+        AwarenessRules::Seen const& seen = picture.units[list.slots[i]];
+        Unit* unit = ObjectAccessor::GetUnit(*bot, ObjectGuid(seen.guid));
+        if (unit && AcceptUnit(unit) && (ignoreLos || seen.inSight))
+            out.push_back(unit->GetGUID());
+    }
+    return AwarenessRules::GridReason::None;
+}
+
+// I2: it writes no value, reads the stored picture as it is (no Look, so no fresher picture than the bot has) and
+// sets nothing but its rows and its first lines
+void PictureTargetsValue::CompareWithPicture(GuidVector const& grid)
+{
+    ShadowRows const& rows = Rows();
+    PerfMonitorScope scope(rows.timed);
+    if (bot->GetMap()->Instanceable())
+    {
+        PerfMonitor::CountCall(rows.instance);
+        return;
+    }
+    Awareness::Store const* store = botAI->awareness.get();
+    if (!store || !store->built)
+    {
+        PerfMonitor::CountCall(rows.unbuilt);
+        return;
+    }
+    // Fresh as Read judges it for this bot (Awareness.cpp): a fight or a dead bot needs the younger picture
+    std::uint32_t const ageMs = getMSTimeDiff(store->picture.builtMs, getMSTime());
+    if (!AwarenessRules::IsFresh(ageMs, bot->IsInCombat() || !bot->IsAlive()))
+    {
+        PerfMonitor::CountCall(rows.stale);
+        return;
+    }
+    GuidVector picked;
+    AwarenessRules::GridReason const reason = FromPicture(store->picture, picked);
+    if (reason != AwarenessRules::GridReason::None)
+    {
+        PerfMonitor::CountCall(reason == AwarenessRules::GridReason::Cap ? rows.cap : rows.player);
+        return;
+    }
+    PerfMonitor::CountCall(rows.compared);
+    AwarenessRules::Picture const& picture = store->picture;
+    bool same = true;
+    auto const differ = [&](ObjectGuid guid, bool inGrid)
+    {
+        same = false;
+        Unit* unit = ObjectAccessor::GetUnit(*bot, guid);
+        std::uint64_t const raw = guid.GetRawValue();
+        AwarenessRules::Seen const* seen = nullptr;
+        for (std::size_t i = 0; i < picture.count && !seen; ++i)
+            if (picture.units[i].guid == raw)
+                seen = &picture.units[i];
+        ShadowCause cause = ShadowCause::Age;
+        if (!unit)
+            cause = ShadowCause::Age;
+        else if (inGrid)
+        {
+            if (!seen && unit->GetExactDist2d(bot) > PICTURE_SIGHT_YARDS)
+                cause = ShadowCause::Range;
+            else if (!seen && PictureRefuses(bot, unit))
+                cause = ShadowCause::Admission;
+            else if (seen && !seen->inSight)
+                cause = ShadowCause::Sight;
+        }
+        else if (!bot->IsWithinLOSInMap(unit))
+            cause = ShadowCause::Sight;
+        else if (!bot->IsWithinDistInMap(unit, range))
+            cause = ShadowCause::Range;
+        else if (!unit->IsFriendlyTo(bot) && unit->IsAlive() && !unit->IsCritter())
+            cause = ShadowCause::Other;
+        std::size_t const index = static_cast<std::size_t>(cause);
+        PerfMonitor::CountCall(rows.causes[index]);
+        if (shadowLines[index].fetch_add(1, std::memory_order_relaxed) >= SHADOW_LINES)
+            return;
+        LOG_INFO(
+            "playerbots",
+            "Candidates shadow: {} bot {} unit {} entry {} only in the {} list, 2D {:.1f} yd, 3D {:.1f} yd, picture "
+            "age {} ms, in the picture {}, inSight {}, sight now {}",
+            SHADOW_WORDS[index], bot->GetName(), raw, unit ? unit->GetEntry() : 0, inGrid ? "grid" : "picture",
+            unit ? unit->GetExactDist2d(bot) : -1.0f, unit ? unit->GetExactDist(bot) : -1.0f, ageMs,
+            seen ? "yes" : "no", seen ? (seen->inSight ? "yes" : "no") : "-",
+            unit ? (bot->IsWithinLOSInMap(unit) ? "yes" : "no") : "-");
+    };
+    for (ObjectGuid const& guid : grid)
+        if (std::find(picked.begin(), picked.end(), guid) == picked.end())
+            differ(guid, true);
+    for (ObjectGuid const& guid : picked)
+        if (std::find(grid.begin(), grid.end(), guid) == grid.end())
+            differ(guid, false);
+    if (same)
+        PerfMonitor::CountCall(rows.same);
 }
 
 void PossibleTriggersValue::FindUnits(std::list<Unit*>& targets)

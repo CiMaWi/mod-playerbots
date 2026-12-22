@@ -571,6 +571,54 @@ inline void Admit(Picture& picture, Seen const& unit, std::size_t capacity = PIC
         picture.units[static_cast<std::size_t>(farthest - picture.units.data())] = unit;
 }
 
+// AU62a (§3.10): why the picture cannot stand in for the grid's list of possible targets; None when it can
+enum class GridReason : std::uint8_t
+{
+    None,
+    Cap,     // the full array left an enemy or a neutral out: the picture does not hold every unit near
+    Player,  // it holds a player of side Enemy or Neither: players stay the grid list's (AU.13, until AV10)
+    Count
+};
+
+// The engine's creature type of a critter (CREATURE_TYPE_CRITTER): the grid's list never takes one
+constexpr std::uint32_t CRITTER_TYPE = 8;
+
+struct CandidateList
+{
+    GridReason askGrid = GridReason::None;
+    std::uint8_t count = 0;
+    std::array<std::uint8_t, PICTURE_SIZE> slots{};  // the picture's slots, in the picture's order
+};
+
+// The picture's possible targets before the value's own checks (attackable, the player rules, sight): every unit of
+// side Enemy or Neither that is neither the bot nor a critter, in the picture's order. A picture that left an enemy or
+// a neutral out, or holds such a player, lists nothing and asks the grid (Cap before Player)
+inline CandidateList Candidates(Picture const& picture)
+{
+    CandidateList list;
+    std::uint32_t const outside = picture.leftOut[static_cast<std::size_t>(Side::Enemy)] +
+                                  picture.leftOut[static_cast<std::size_t>(Side::Neither)];
+    if (outside > 0)
+    {
+        list.askGrid = GridReason::Cap;
+        return list;
+    }
+    for (std::size_t i = 0; i < picture.count; ++i)
+        if (picture.units[i].type == UnitType::Player && picture.units[i].side != Side::Ally)
+        {
+            list.askGrid = GridReason::Player;
+            return list;
+        }
+    for (std::size_t i = 0; i < picture.count; ++i)
+    {
+        Seen const& unit = picture.units[i];
+        if (unit.side == Side::Ally || unit.guid == picture.self.guid || unit.creatureType == CRITTER_TYPE)
+            continue;
+        list.slots[list.count++] = static_cast<std::uint8_t>(i);
+    }
+    return list;
+}
+
 // Sets every link's slot from its guid, once after the last Admit: the bot is THE_BOT, a unit not kept NOT_IN_PICTURE
 inline void LinkUp(Picture& picture)
 {
