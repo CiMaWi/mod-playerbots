@@ -758,12 +758,16 @@ bool BurstsWith(PlayerbotAI* botAI, BotUsable& usable, Unit* target, std::uint32
 
     Player* bot = botAI->GetBot();
     // PvP targets VG11: the team's haste is the team's question, whatever the caster's own target
+    float trialRadius = 0.0f;
     bool const onPlayer = target && target->ToPlayer();
     bool const cooling = info && bot->GetSpellHistory()->HasCooldown(spellId);
+    if (onPlayer && !botAI->TacticEnabledHere(TacticId::TargetSpend) &&
+        !(info && botAI->TacticEnabledHere(TacticId::TargetLust) && TeamHaste(info, bot, trialRadius)))
+        return true;
     if (onPlayer && cooling)
         return false;  // nothing to press: no reading, no row
     float radius = 0.0f;
-    if (info && !cooling && TeamHaste(info, bot, radius) && (TeamAgainstPlayers(bot, usable, radius) || onPlayer))
+    if (info && !cooling && botAI->TacticEnabledHere(TacticId::TargetLust) && TeamHaste(info, bot, radius) && (TeamAgainstPlayers(bot, usable, radius) || onPlayer))
     {
         CooldownRules::TeamFacts const& team = usable.team;
         CooldownRules::Result const result = CooldownRules::DecideForTeam(team);
