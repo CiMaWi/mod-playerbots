@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string_view>
 
 #include "ObjectiveStateRules.h"
@@ -93,7 +94,7 @@ constexpr bool Progressed(std::uint32_t before, std::uint32_t now, std::uint8_t 
 inline bool Failed(StatusEnd::Outcome outcome, std::string_view word)
 {
     return outcome == StatusEnd::Outcome::Stuck || outcome == StatusEnd::Outcome::Danger || word == "deaths" ||
-           word == "no_progress";
+           word == "no_progress" || word == "no_load";
 }
 
 // Whether the visit goes on to another point after a result: a quest still wants one, or it has not taken enough yet
@@ -109,6 +110,92 @@ constexpr std::uint32_t Paused(std::uint32_t since, std::uint32_t lastTick, std:
 {
     std::uint32_t const gap = now - lastTick;
     return lastTick && gap > gapMs ? since + gap : since;
+}
+
+// Carry (outdoor-pvp-objectives WOP17): fetch a load, bring it to the own depot, again
+constexpr std::size_t MAX_SOURCES = 32;  // places a load comes up at, one bit each in the visit
+
+struct Source
+{
+    float x{0.0f};
+    float y{0.0f};
+    float z{0.0f};
+};
+
+enum class CarryStep : std::uint8_t
+{
+    Seek,     // walk to the next place loads come up at
+    Take,     // a load is in sight: go and click it
+    Deliver,  // walk to the own depot with it
+    HandIn,   // inside the depot's trigger
+    End
+};
+
+struct CarryVerdict
+{
+    CarryStep step{CarryStep::Seek};
+    StatusEnd::Outcome outcome{StatusEnd::Outcome::Finished};
+    char const* word{""};
+};
+
+struct CarryFacts
+{
+    bool carrying{false};
+    bool atDepot{false};  // inside the own depot's trigger
+    bool loadInSight{false};
+    bool placeLeft{false};  // a place not looked at since the last delivery
+    bool goesOn{false};     // GoesOn after the last delivery
+    bool switchedOff{false};
+    std::uint32_t delivered{0};
+    std::uint32_t deaths{0};
+    std::uint32_t stepMs{0};   // since it began to look for a load, or to carry one
+    std::uint32_t visitMs{0};  // since it came to the first load or place
+    std::uint32_t stayMs{0};   // as RunFacts'
+};
+
+// The rules in order: what makes the visit senseless; a load in hand is brought home whatever the time; then the
+// visit's work and length; then the next load
+inline CarryVerdict JudgeCarry(CarryFacts const& carry, RunTuning const& tuning = {})
+{
+    using StatusEnd::Outcome;
+    if (carry.switchedOff)
+        return {CarryStep::End, Outcome::Abandoned, "off"};
+    if (carry.deaths >= tuning.maxDeaths)
+        return {CarryStep::End, Outcome::Abandoned, "deaths"};
+    if (carry.carrying && carry.atDepot)
+        return {CarryStep::HandIn, Outcome::Finished, "hand_in"};
+    if (carry.stepMs >= tuning.setOutMs)
+        return {CarryStep::End, Outcome::Stuck, "never_arrived"};
+    if (carry.carrying)
+        return {CarryStep::Deliver, Outcome::Finished, "deliver"};
+    if (carry.delivered && !carry.goesOn)
+        return {CarryStep::End, Outcome::Finished, "delivered"};
+    if (carry.stayMs && carry.visitMs >= carry.stayMs)
+        return {CarryStep::End, Outcome::TimedOut, "stay_over"};
+    if (carry.loadInSight)
+        return {CarryStep::Take, Outcome::Finished, "take"};
+    if (carry.placeLeft)
+        return {CarryStep::Seek, Outcome::Finished, "seek"};
+    return carry.delivered ? CarryVerdict{CarryStep::End, Outcome::Finished, "delivered"}
+                           : CarryVerdict{CarryStep::End, Outcome::Abandoned, "no_load"};
+}
+
+// The nearest place not looked at yet; empty: none is left
+inline std::optional<std::size_t> ChooseSource(std::span<Source const> sources, std::uint32_t looked, float x, float y)
+{
+    std::optional<std::size_t> best;
+    float bestSquare = 0.0f;
+    for (std::size_t at = 0; at < std::min(sources.size(), MAX_SOURCES); ++at)
+    {
+        float const dx = sources[at].x - x;
+        float const dy = sources[at].y - y;
+        float const square = dx * dx + dy * dy;
+        if (((looked >> at) & 1u) || (best && square >= bestSquare))
+            continue;
+        best = at;
+        bestSquare = square;
+    }
+    return best;
 }
 
 struct PointFacts

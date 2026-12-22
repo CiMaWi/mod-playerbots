@@ -62,6 +62,9 @@ struct TableWorld
                     return TriggerFacts{row.map, depot.x, depot.y};
         return std::nullopt;
     }
+
+    bool HasObject(std::uint32_t entry) const { return entry != 1; }
+    bool HasSpell(std::uint32_t id) const { return id != 1; }
 };
 
 int main()
@@ -74,6 +77,8 @@ int main()
         Check(RowOfZone(row.zone) == &row, name + ": found by its zone");
         Check(row.minLevel >= 55 && row.minLevel <= 80, name + ": a level");
         Check(row.party >= 1 && row.company >= row.party, name + ": its company holds its party");
+        Check((row.work == Work::Carry) == (row.load.source && row.load.dropped && row.load.aura),
+              name + ": carrying has a load");
         Check((row.work == Work::Carry) == row.points.empty(), name + ": every work but carrying has points");
         Check((row.work == Work::Carry) == (row.depots[SIDE_ALLIANCE].trigger && row.depots[SIDE_HORDE].trigger),
               name + ": carrying has a depot for each side");
@@ -129,6 +134,12 @@ int main()
     copy = RowOf(Area::Silithus);
     copy.depots[SIDE_HORDE].x += 50.0f;
     Check(flaw(copy, {}) == "area_trigger 4168", "a depot away from its trigger is refused");
+    copy = RowOf(Area::Silithus);
+    copy.load.dropped = 1;
+    Check(flaw(copy, {}) == "load 1", "a load's object that is missing is refused");
+    copy.load.dropped = 181597;
+    copy.load.aura = 1;
+    Check(flaw(copy, {}) == "load_aura 1", "a load's aura that is missing is refused");
 
     std::cout << "objective-table: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;

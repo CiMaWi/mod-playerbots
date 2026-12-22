@@ -75,6 +75,14 @@ struct Depot
     float z{0.0f};
 };
 
+// What a Carry area's bots carry: the object a load is taken from, the one a lost load leaves, the carrier's aura
+struct Load
+{
+    std::uint32_t source{0};
+    std::uint32_t dropped{0};
+    std::uint32_t aura{0};
+};
+
 struct ObjectiveQuest
 {
     std::uint32_t id;
@@ -97,6 +105,7 @@ struct AreaRow
     std::span<Point const> points;
     std::span<ObjectiveQuest const> quests;
     std::array<Depot, SIDES> depots{};
+    Load load{};
 };
 
 inline constexpr Point PLAGUELANDS_POINTS[] = {
@@ -163,7 +172,8 @@ inline constexpr std::array<AreaRow, AREA_COUNT> AREAS = {{
      1,
      {},
      SILITHUS_QUESTS,
-     {{{4162, -7142.04f, 1397.92f, 4.32689f}, {4168, -7588.48f, 756.806f, -16.4248f}}}},
+     {{{4162, -7142.04f, 1397.92f, 4.32689f}, {4168, -7588.48f, 756.806f, -16.4248f}}},
+     {181598, 181597, 29519}},
     {Area::HellfirePeninsula, "hellfire_peninsula", 530, 3483, 1, Work::Hold, 55, 5, 1, HELLFIRE_POINTS,
      HELLFIRE_QUESTS},
     {Area::TerokkarForest, "terokkar_forest", 530, 3519, 3, Work::Hold, 62, 5, 1, TEROKKAR_POINTS, TEROKKAR_QUESTS},

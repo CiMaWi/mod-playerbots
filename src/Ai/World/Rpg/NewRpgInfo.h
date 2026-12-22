@@ -188,6 +188,14 @@ struct NewRpgInfo
         uint32 bar{50};
         std::optional<uint8> owner;  // by the last look
         bool locked{false};
+        // Carry (WOP17); `point` stays NO_POINT, `setOutMs` is when it began to look for a load or to carry one
+        static constexpr uint8 NO_SOURCE = 0xFF;
+        ObjectGuid load;          // the load in sight it goes to
+        ObjectGuid passed;        // a load it could not reach or take
+        uint32 looked{0};         // a bit per source looked at since the last delivery
+        uint32 actedMs{0};        // it last clicked a load or handed one in
+        uint8 source{NO_SOURCE};  // the source it walks to
+        bool carrying{false};     // at the last tick
     };
     // RPG_DO_GATHER
     struct DoGather

@@ -360,6 +360,7 @@ MountRules::Verdict CheckMountStateAction::AskMountPolicy(Player* bot, Playerbot
     facts.lootNear = botAI->HasStrategy("loot", BOT_STATE_NON_COMBAT) &&
                      botAI->GetAiObjectContext()->GetValue<bool>("has available loot")->Get();
     facts.noMount = !TestConstraints::MountsOnItsOwn(botAI->testConstraints);
+    facts.carrying = NewRpgOutdoorPvpAction::Carries(bot);
     // A transport leg (waiting at the dock, boarding, aboard), a tame, a craft visit (a recipe is not cast mounted;
     // professions WR8), a fishing trip near its stand (WR16b), an objective's radius (WOP13b) or the recovery (AW9, AS15: after a rise or a flight's
     // end; a mounted bot can neither eat nor drink) keeps the bot on foot

@@ -913,6 +913,13 @@ void CheckMountPolicy()
         Check(!test.allowed && !test.waits && std::string_view(test.why) == "nomount",
               name + ": test constraint nomount: refused, ahead of the on-foot rule");
 
+        Facts carrying;
+        carrying.carrying = true;
+        carrying.onFoot = true;
+        MountRules::Verdict const load = Policy(carrying, path);
+        Check(!load.allowed && !load.waits && std::string_view(load.why) == "carrying",
+              name + ": an objective's load: refused with its own word");
+
         Facts all = noMount;
         all.lootNear = true;
         Check(std::string_view(Policy(all, path).why) == "loot", name + ": loot first: the bot loots, then rides");

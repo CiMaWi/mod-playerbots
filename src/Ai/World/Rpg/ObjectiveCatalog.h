@@ -8,7 +8,9 @@
 
 #include <cstddef>
 #include <string>
+#include <vector>
 
+#include "ObjectiveRunRules.h"
 #include "ObjectiveTable.h"
 
 // The objectives' table against the loaded world (outdoor-pvp-objectives WOP10; rules in ObjectiveCatalogRules.h). A
@@ -25,6 +27,9 @@ void TryResolve();
 bool Usable(Objectives::Area area);
 // Any thread after Load: a point's radius in yards by its game object template; 0 when it is no capture point
 float RadiusOf(Objectives::Area area, std::size_t point);
+// Any thread after Load: where a Carry area's loads come up (the source object's spawns), at most
+// Objectives::MAX_SOURCES; empty for the other areas
+std::vector<Objectives::Source> const& SourcesOf(Objectives::Area area);
 // World thread: the area's row in words (usable or its flaw, the ways found)
 std::string Text(Objectives::Area area);
 }  // namespace ObjectiveCatalog

@@ -37,7 +37,7 @@ namespace
 {
 // `route start` (tests, WT64e): a status started at the order's place with what its own pick would give it. grind,
 // camp: the spot; quest: the quest in the bot's log, its first open objective at the place; gather: the node's spawn;
-// pvp: the capture point's object entry (0: the area of the place's zone); flight: the bot's nearest flight master,
+// pvp: the capture point's object entry, or a load's source object for one delivery (0: the area of the place's zone); flight: the bot's nearest flight master,
 // which must be the order's (the case starts the bot at that master's town), and one of its flights; vendor, trainer,
 // banker, mail: an errand trip of one stop; wander_npc, roam: no place (the status picks around the bot's start); fish:
 // a fishing trip at the place, the entry its minutes (0: Fish::TRIP_MINUTES)
@@ -104,6 +104,9 @@ std::optional<NewRpgInfo::RpgData> OrderedStatus(Player* bot, TravelOrder const&
             for (std::size_t at = 0; at < row.points.size(); ++at)
                 if (order.entry && row.points[at].entry == order.entry)
                     return NewRpgInfo::OutdoorPvP{.area = row.area, .point = static_cast<uint8>(at), .single = true};
+        for (Objectives::AreaRow const& row : Objectives::AREAS)
+            if (order.entry && row.load.source == order.entry)
+                return NewRpgInfo::OutdoorPvP{.area = row.area, .single = true};
         Objectives::AreaRow const* const row =
             order.entry ? nullptr : Objectives::RowOfZone(sMapMgr->GetZoneId(PHASEMASK_NORMAL, order.dest));
         if (!row)

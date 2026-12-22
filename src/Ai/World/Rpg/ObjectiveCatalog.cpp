@@ -21,6 +21,7 @@
 #include "RouteRules.h"
 #include "RouteService.h"
 #include "SharedDefines.h"
+#include "SpellMgr.h"
 #include "StringFormat.h"
 #include "ThreadCheck.h"
 #include "TravelGraph.h"
@@ -34,6 +35,7 @@ struct AreaFacts
 {
     std::optional<Flaw> flaw;
     std::array<float, MAX_POINTS> radius{};
+    std::vector<Source> sources;
     std::uint32_t ways{0};     // searched
     std::uint32_t wayless{0};  // of them, without a route
 };
@@ -80,7 +82,21 @@ struct LoadedWorld
         AreaTrigger const* const trigger = sObjectMgr->GetAreaTrigger(id);
         return trigger ? std::optional<TriggerFacts>({trigger->map, trigger->x, trigger->y}) : std::nullopt;
     }
+
+    bool HasObject(std::uint32_t entry) const { return sObjectMgr->GetGameObjectTemplate(entry); }
+    bool HasSpell(std::uint32_t id) const { return sSpellMgr->GetSpellInfo(id); }
 };
+
+// The spawns of every Carry area's source object, one pass over the world's objects
+void FindSources()
+{
+    for (auto const& [spawnId, object] : sObjectMgr->GetAllGOData())
+        for (AreaRow const& row : AREAS)
+            if (row.load.source && object.id == row.load.source && object.mapid == row.map)
+                if (std::vector<Source>& sources = _areas[static_cast<std::size_t>(row.area)].sources;
+                    sources.size() < MAX_SOURCES)
+                    sources.push_back({object.posX, object.posY, object.posZ});
+}
 
 // The side's flight master in the zone nearest to the place
 std::optional<TravelRoute::Point> MasterNear(std::uint32_t zone, std::uint8_t side, TravelRoute::Point const& to)
@@ -138,6 +154,7 @@ void ObjectiveCatalog::Load()
         }
     }
     _loaded = true;
+    FindSources();
     LOG_INFO("server.loading", "Outdoor PvP objectives: {} of {} areas usable", usable, AREA_COUNT);
 }
 
@@ -176,6 +193,12 @@ bool ObjectiveCatalog::Usable(Area area)
 float ObjectiveCatalog::RadiusOf(Area area, std::size_t point)
 {
     return area < Area::Count && point < MAX_POINTS ? _areas[static_cast<std::size_t>(area)].radius[point] : 0.0f;
+}
+
+std::vector<Source> const& ObjectiveCatalog::SourcesOf(Area area)
+{
+    static std::vector<Source> const none;
+    return area < Area::Count ? _areas[static_cast<std::size_t>(area)].sources : none;
 }
 
 std::string ObjectiveCatalog::Text(Area area)

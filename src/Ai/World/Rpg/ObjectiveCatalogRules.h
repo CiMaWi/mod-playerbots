@@ -15,7 +15,7 @@
 #include "ObjectiveTable.h"
 
 // Whether a row of the objectives' table holds in the loaded world (outdoor-pvp-objectives WOP10). Game-free: the world
-// is a type with the three lookups below. tests/objective-table-selftest.cpp checks it.
+// is a type with the lookups below. tests/objective-table-selftest.cpp checks it.
 namespace Objectives
 {
 struct QuestFacts
@@ -43,7 +43,7 @@ constexpr float TRIGGER_YARDS = 5.0f;  // the table's place of a depot lies this
 
 // The first thing of the row that does not hold; empty: the row is usable.
 // World: float RadiusOf(entry), 0 when it is no capture point; std::optional<QuestFacts> QuestOf(id);
-// std::optional<TriggerFacts> TriggerOf(id)
+// std::optional<TriggerFacts> TriggerOf(id); bool HasObject(entry); bool HasSpell(id)
 template <class World>
 std::optional<Flaw> FlawOf(AreaRow const& row, World const& world)
 {
@@ -72,6 +72,11 @@ std::optional<Flaw> FlawOf(AreaRow const& row, World const& world)
         if (!facts || facts->map != row.map || std::hypot(facts->x - depot.x, facts->y - depot.y) > TRIGGER_YARDS)
             return Flaw{"area_trigger", depot.trigger};
     }
+    for (std::uint32_t const entry : {row.load.source, row.load.dropped})
+        if (entry && !world.HasObject(entry))
+            return Flaw{"load", entry};
+    if (row.load.aura && !world.HasSpell(row.load.aura))
+        return Flaw{"load_aura", row.load.aura};
     return std::nullopt;
 }
 }  // namespace Objectives

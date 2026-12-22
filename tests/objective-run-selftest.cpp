@@ -106,6 +106,41 @@ int main()
     Check(!ChoosePoint(row, state, SIDE_ALLIANCE, facts), "none is left");
     Check(!ChoosePoint(RowOf(Area::Silithus), state, SIDE_ALLIANCE, facts), "an area without points has none");
 
+    CarryFacts carry;
+    carry.placeLeft = true;
+    Check(JudgeCarry(carry).step == CarryStep::Seek, "carry: no load in sight, it seeks");
+    carry.loadInSight = true;
+    Check(JudgeCarry(carry).step == CarryStep::Take, "carry: a load in sight is taken");
+    carry.stayMs = 1000;
+    carry.visitMs = 1000;
+    Check(JudgeCarry(carry).outcome == Outcome::TimedOut, "carry: the time is over before the next load");
+    carry.carrying = true;
+    Check(JudgeCarry(carry).step == CarryStep::Deliver, "carry: a load in hand is brought home whatever the time");
+    carry.stepMs = 20 * 60 * 1000;
+    Check(JudgeCarry(carry).outcome == Outcome::Stuck, "carry: never arrived");
+    carry.atDepot = true;
+    Check(JudgeCarry(carry).step == CarryStep::HandIn, "carry: at the depot it hands in, also at the last moment");
+    carry.deaths = 3;
+    Check(std::string(JudgeCarry(carry).word) == "deaths", "carry: too many deaths");
+    carry = {};
+    carry.loadInSight = carry.placeLeft = true;
+    carry.delivered = 1;
+    Check(std::string(JudgeCarry(carry).word) == "delivered", "carry: done after its work");
+    carry.goesOn = true;
+    Check(JudgeCarry(carry).step == CarryStep::Take, "carry: the wish holds, it goes on");
+    carry.loadInSight = carry.placeLeft = false;
+    Check(JudgeCarry(carry).outcome == Outcome::Finished, "carry: no more loads after a delivery is a result");
+    carry.delivered = 0;
+    Check(JudgeCarry(carry).outcome == Outcome::Abandoned && Failed(Outcome::Abandoned, JudgeCarry(carry).word),
+          "carry: no load at all speaks against the area");
+    carry.switchedOff = true;
+    Check(std::string(JudgeCarry(carry).word) == "off", "carry: switched off");
+
+    Source const sources[] = {{0.0f, 0.0f, 0.0f}, {100.0f, 0.0f, 0.0f}, {300.0f, 0.0f, 0.0f}};
+    Check(ChooseSource(sources, 0, 90.0f, 0.0f) == 1u, "carry: the nearest source");
+    Check(ChooseSource(sources, 0b010, 90.0f, 0.0f) == 0u, "carry: one looked at is passed");
+    Check(!ChooseSource(sources, 0b111, 0.0f, 0.0f), "carry: none is left");
+
     std::cout << "objective-run: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

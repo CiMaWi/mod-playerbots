@@ -13,7 +13,8 @@
 
 // A visit to an outdoor PvP area (outdoor-pvp-objectives WOP13b, plan section 3.4; the rules are ObjectiveRunRules.h):
 // the bot walks to a point of the area with work for its side, stays inside its radius on foot and in sight until the
-// point is its side's, goes on to another or ends. The bar is read only inside the radius (ObjectiveBoard)
+// point is its side's, goes on to another or ends. The bar is read only inside the radius (ObjectiveBoard). In a Carry
+// area it fetches a load it sees and walks it to its side's depot
 class NewRpgOutdoorPvpAction : public NewRpgBaseAction
 {
 public:
@@ -30,6 +31,8 @@ public:
     static void OnDeath(Player* player);
     // Inside a point's radius the bot stays on foot (the mount policy, CheckMountStateAction::AskMountPolicy)
     static bool KeepsOnFoot(PlayerbotAI* botAI);
+    // The bot carries an objective's load (its aura), whatever status it is in: no mount, flight or teleport. O(1)
+    static bool Carries(Player const* bot);
 
 private:
     // The area's state and, inside the radius, the bar: once a second
@@ -38,6 +41,14 @@ private:
     bool Choose(NewRpgInfo::OutdoorPvP& data, Objectives::AreaRow const& row, uint32 now);
     // On foot and in sight at the point, a new spot now and then
     bool Hold(NewRpgInfo::OutdoorPvP& data, Objectives::AreaRow const& row, uint32 now);
+    // One tick of a Carry area's visit (WOP17): seek, take, bring home, hand in
+    bool Carry(NewRpgInfo::OutdoorPvP& data, Objectives::AreaRow const& row, uint32 now);
+    // The nearest load the bot sees, once a second
+    void LookForLoad(NewRpgInfo::OutdoorPvP& data, Objectives::AreaRow const& row, uint32 now);
+    // To the next source; there, with no load in sight, it is marked as looked at
+    bool Seek(NewRpgInfo::OutdoorPvP& data, Objectives::AreaRow const& row, uint32 now);
+    bool Take(NewRpgInfo::OutdoorPvP& data, uint32 now);
+    bool HandIn(NewRpgInfo::OutdoorPvP& data, Objectives::AreaRow const& row, uint32 now);
 };
 
 #endif
