@@ -12266,7 +12266,58 @@ FightInput WithCooldown(FightInput fight, FightCooldown const& cooldown)
     return fight;
 }
 
-// AU22a: the judgements the replays make, each also judged by today's rule and with held entries filled in
+// AU51a: a unit beside the bot, drawn: mostly a group member (a worth within the floor and the top, or 0: not
+// known), else another player; alive or dead; fighting, standing by (members only), both or neither
+std::uint32_t RandomHundredths(Generator& generator)
+{
+    return static_cast<std::uint32_t>(
+        std::lround(generator.Range(static_cast<float>(WORTH_FLOOR), static_cast<float>(WORTH_TOP)) * 100.0f));
+}
+
+FightMember RandomMember(Generator& generator)
+{
+    FightMember member;
+    member.inGroup = generator.Next() % 4 != 0;
+    member.worthHundredths = generator.Next() % 6 == 0 ? 0 : RandomHundredths(generator);
+    member.healthPct = generator.Next() % 8 == 0 ? 0.0f : generator.Range(1.0f, 100.0f);
+    member.fights = generator.Next() % 2 == 0;
+    member.standsBy = member.inGroup && generator.Next() % 2 == 0;
+    return member;
+}
+
+// One that counts in nothing: dead, or neither fighting nor standing by
+FightMember IdleMember(Generator& generator)
+{
+    FightMember member = RandomMember(generator);
+    if (generator.Next() % 2)
+        member.healthPct = 0.0f;
+    else
+        member.fights = member.standsBy = false;
+    return member;
+}
+
+template <typename Fight>
+Fight WithMember(Fight fight, FightMember const& member)
+{
+    if (fight.memberCount < FIGHT_MEMBERS_MAX)
+        fight.members[fight.memberCount++] = member;
+    return fight;
+}
+
+// 1 to FIGHT_MEMBERS_MAX idle units, drawn from `seed`
+template <typename Fight>
+Fight WithIdle(Fight fight, std::uint32_t seed)
+{
+    Generator generator;
+    generator.state = seed * 2654435761u | 1u;
+    std::uint32_t const count = 1 + generator.Next() % FIGHT_MEMBERS_MAX;
+    for (std::uint32_t i = 0; i < count; ++i)
+        fight = WithMember(fight, IdleMember(generator));
+    return fight;
+}
+
+// AU22a: the judgements the replays make, each also judged by today's rule, with held entries filled in and (AU51a)
+// with idle units beside the bot
 struct Au22aTwin
 {
     int judged = 0;
@@ -12278,8 +12329,9 @@ FightAnswer JudgeTwinned(FightInput const& fight)
 {
     FightAnswer const answer = JudgeFight(fight);
     ++au22aTwin.judged;
-    au22aTwin.differ += !(answer == JudgeFightToday(fight)) ||
-                        !(answer == JudgeFight(WithHeld(fight, static_cast<std::uint32_t>(au22aTwin.judged))));
+    std::uint32_t const seed = static_cast<std::uint32_t>(au22aTwin.judged);
+    au22aTwin.differ += !(answer == JudgeFightToday(fight)) || !(answer == JudgeFight(WithHeld(fight, seed))) ||
+                        !(answer == JudgeFight(WithIdle(fight, seed)));
     return answer;
 }
 
@@ -12510,10 +12562,491 @@ void ReportAu22aTwin(int fights, int multi)
     int const fled = au22aTwin.judged - fights - multi;
     std::printf(
         "au22a replay: %d judgements (aw-fights %d, aw-fights-multi %d, aw-fights-fled %d), %d differ from "
-        "today's rule or with held cooldowns\n",
+        "today's rule, with held cooldowns or (au51a) with idle units beside\n",
         au22aTwin.judged, fights, multi, fled, au22aTwin.differ);
     Check(fights > 0 && multi > 0 && fled > 0 && au22aTwin.differ == 0,
-          "au22a replay: with no cooldown ready the recorded fights judge exactly as before");
+          "au22a replay: with no cooldown ready and nobody beside the recorded fights judge exactly as before");
+}
+
+// AU51a (§3.9; the formula note of 2026-12-22, which settled the brief's Unclear 1): the side's strength in the leave
+// and the credit of a grouped fight. A unit's strength squared at its health is e = W^2 h (StrengthOf's W h^0.5).
+// Judgement: A = the sum of e over the bot (FoughtWorth, the side's health), the units that fight and the members that
+// stand by; the stay is (T / W)^2 e_0 / A, so every unit of one side ends at h (1 - T^2 / A). Credit: the bot's share
+// sigma = e_0 / the sum of e over the bot (learned worth, start health) and the units that fought; won F^2 sigma, lost
+// min(max(0, (F^2 - T^2) sigma), W^2 cost). With nobody beside, both are the rules before, bit for bit
+
+// Learned and LearnsFrom before AU51a (9edc1d6e5), written out again: the lone lesson's reference
+Worth Au51aLearnedToday(Worth const& worth, FightLesson const& fight)
+{
+    bool learns = fight.closed && !fight.beside && fight.enemies > 0 && fight.creaturesOnly;
+    if (learns)
+        learns = Lost(fight) ? LossCost(fight) >= LOSS_COST_MIN
+                             : fight.startPct >= LEARN_FROM_PCT && fight.lowestPct >= 0.0f;
+    if (!learns)
+        return worth;
+    double const w = WorthOf(worth);
+    double const f = static_cast<double>(fight.strength) / 1000.0;
+    double cost = 0.0;
+    double beaten = f * f;
+    if (Lost(fight))
+    {
+        double const t = fight.fled ? static_cast<double>(fight.still) / 1000.0 : 0.0;
+        cost = LossCost(fight);
+        beaten = std::min(std::max(0.0, f * f - t * t), w * w * cost);
+    }
+    else
+    {
+        double const start = std::clamp(static_cast<double>(fight.startPct), 0.0, 100.0) / 100.0;
+        double const lowest = std::clamp(static_cast<double>(fight.lowestPct), 0.0, 100.0) / 100.0;
+        cost = std::max(0.0, start - lowest);
+    }
+    Worth next;
+    next.beaten = WORTH_DECAY * worth.beaten + beaten;
+    next.spent = WORTH_DECAY * worth.spent + cost;
+    return next;
+}
+
+void ReportAu51a(char const* name, int cases, int counterexamples, std::uint32_t seed)
+{
+    std::printf("au51a invariant %s: %d cases, %d counterexamples (seed %u)\n", name, cases, counterexamples, seed);
+    Check(cases >= INVARIANT_CASES && counterexamples == 0, name);
+}
+
+// A unit's worth as the bot: a member's (MemberWorth), another player's
+double Au51aWorthOf(FightMember const& unit)
+{
+    return unit.inGroup ? MemberWorth(unit.worthHundredths) : STRENGTH.otherPlayer;
+}
+
+// Sums holding the worth `w` exactly (beaten w^2 over spent 1)
+Worth WorthAt(double w)
+{
+    Worth worth;
+    worth.beaten = w * w;
+    worth.spent = 1.0;
+    return worth;
+}
+
+// A side of 2 to 5 units at 1 to 100 % health, the first fighting, each other one fighting or not
+std::vector<FightMember> RandomSide(Generator& generator)
+{
+    std::vector<FightMember> side(2 + generator.Next() % 4);
+    for (FightMember& unit : side)
+    {
+        unit = RandomMember(generator);
+        unit.healthPct = generator.Range(1.0f, 100.0f);
+        unit.worthHundredths = RandomHundredths(generator);
+    }
+    side[0].fights = true;
+    return side;
+}
+
+// The fight as unit k of `side` judges it: k is the bot, at its worth and health with no pet and no cooldown, the
+// others beside it
+FightInput Rotated(FightInput fight, std::vector<FightMember> const& side, std::size_t k)
+{
+    fight.worth = Au51aWorthOf(side[k]);
+    fight.healthPct = side[k].healthPct;
+    fight.petShare = 0.0f;
+    fight.petPct = 0.0f;
+    fight.cooldownCount = 0;
+    fight.memberCount = 0;
+    for (std::size_t j = 0; j < side.size(); ++j)
+        if (j != k)
+            fight = WithMember(fight, side[j]);
+    return fight;
+}
+
+// And its lesson: `lesson` at k's start health with the others beside it
+FightLesson RotatedLesson(FightLesson lesson, std::vector<FightMember> const& side, std::size_t k)
+{
+    lesson.startPct = side[k].healthPct;
+    lesson.memberCount = 0;
+    for (std::size_t j = 0; j < side.size(); ++j)
+        if (j != k)
+            lesson = WithMember(lesson, side[j]);
+    return lesson;
+}
+
+void TestAu51aSide()
+{
+    constexpr std::uint32_t seed = SEED + 5101;
+    Generator generator;
+    generator.state = seed;
+    std::uint64_t guid = 51000000;
+    auto health = [](FightInput const& fight)
+    { return static_cast<double>(SidePct(fight.healthPct, fight.petShare, fight.petPct)) / 100.0; };
+
+    // I1: nobody beside (no unit, or only idle ones): the judgement and the lesson are the rules before, bit for bit;
+    // the plan's literal "h - (T / W)^2 / h" would not be
+    int bad = 0;
+    int literal = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        FightInput const fight = RandomFightInput(generator, guid);
+        FightAnswer const today = JudgeFightToday(fight);
+        bad += !(JudgeFight(fight) == today) || !(JudgeFight(WithIdle(fight, generator.Next())) == today);
+        double const w = std::clamp(fight.worth, WORTH_FLOOR, WORTH_TOP);
+        double const h = health(fight);
+        literal +=
+            today.theirs > 0 && h < 1.0 &&
+            std::fabs((h - (today.theirs / 1000.0 / w) * (today.theirs / 1000.0 / w) / h) - today.stayEnd) > 1e-12;
+        Worth const state = RandomState(generator);
+        FightLesson lesson = generator.Next() % 2 ? RandomLesson(generator) : RandomLoss(generator);
+        FightMember stood = RandomMember(generator);
+        stood.fights = false;
+        Worth const before = Au51aLearnedToday(state, lesson);
+        bad += !SameWorth(Learned(state, lesson), before) ||
+               !SameWorth(Learned(state, WithIdle(lesson, generator.Next())), before) ||
+               !SameWorth(Learned(state, WithMember(lesson, stood)), before) || LessonShare(state, lesson) != 1.0;
+    }
+    ReportAu51a("lone: with nobody beside the judgement and the lesson equal the rules before, bit for bit",
+                INVARIANT_CASES, bad, seed);
+    Check(literal > 0, "au51a mutant: the plan's literal h - (T / W)^2 / h is caught by the lone invariant");
+
+    // I2: one side judged by each of its units in turn ends each at the same share of its health, 1 - T^2 / A; the
+    // brief's proposal (the bot's own term W^2, unweighted by its health) is caught
+    bad = 0;
+    int unweighted = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        FightInput const fight = RandomFightInput(generator, guid, 1);
+        std::vector<FightMember> side = RandomSide(generator);
+        for (FightMember& unit : side)
+            unit.fights = true;
+        double first = 0.0;
+        double firstMutant = 0.0;
+        for (std::size_t k = 0; k < side.size(); ++k)
+        {
+            FightInput const rotated = Rotated(fight, side, k);
+            FightAnswer const answer = JudgeFight(rotated);
+            double const h = health(rotated);
+            double const ratio = answer.stayEnd / h;
+            double const w = Au51aWorthOf(side[k]);
+            double others = 0.0;
+            for (std::uint8_t j = 0; j < rotated.memberCount; ++j)
+                others += MemberTerm(rotated.members[j]);
+            double const t = answer.theirs / 1000.0;
+            double const mutant = (h - (t / w) * (t / w) * (w * w / (w * w + others))) / h;
+            if (k == 0)
+            {
+                first = ratio;
+                firstMutant = mutant;
+            }
+            // relative: 1 - T^2 / A reaches thousands against a strong pull
+            bad += std::fabs(ratio - first) > 1e-12 * std::max(1.0, std::fabs(first)) || answer.stayEnd > h;
+            unweighted += std::fabs(mutant - firstMutant) > 1e-12 * std::max(1.0, std::fabs(firstMutant));
+        }
+    }
+    ReportAu51a("symmetry: each unit of one side, judging it, ends at the same share of its health", INVARIANT_CASES,
+                bad, seed);
+    Check(unweighted > 0, "au51a mutant: the bot's own term unweighted by its health is caught by the symmetry");
+
+    // I3, I4: a unit that fights (a member at its worth, another player at otherPlayer) never lowers the stay end and
+    // raises it when there is a price, a stronger one more; a dead or idle one adds exactly nothing; the end never
+    // passes the bot's own health; nothing but the stay end moves, and never stay to leave
+    bad = 0;
+    int turned = 0;
+    int leaves = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        FightInput fight = RandomFightInput(generator, guid, 1);
+        std::uint32_t const already = generator.Next() % 4;
+        for (std::uint32_t k = 0; k < already; ++k)
+            fight = WithMember(fight, RandomMember(generator));
+        fight.helped = false;
+        FightMember add = RandomMember(generator);
+        add.fights = !add.inGroup || generator.Next() % 3 != 0;
+        add.standsBy = add.inGroup && !add.fights;
+        add.healthPct = generator.Range(1.0f, 50.0f);
+        FightMember stronger = add;
+        stronger.healthPct = add.healthPct + generator.Range(1.0f, 50.0f);
+        FightMember dead = add;
+        dead.healthPct = 0.0f;
+        FightMember idle = add;
+        idle.fights = idle.standsBy = false;
+        FightAnswer const base = JudgeFight(fight);
+        FightAnswer const with = JudgeFight(WithMember(fight, add));
+        FightAnswer const more = JudgeFight(WithMember(fight, stronger));
+        double const h = health(fight);
+        bad += with.stayEnd < base.stayEnd || more.stayEnd < with.stayEnd;
+        bad += base.theirs > 0 && (!(with.stayEnd > base.stayEnd) || !(more.stayEnd > with.stayEnd));
+        bad += !(JudgeFight(WithMember(fight, dead)) == base) || !(JudgeFight(WithMember(fight, idle)) == base);
+        for (FightAnswer const& answer : {base, with, more})
+            bad += answer.stayEnd > h;
+        for (FightAnswer const& answer : {with, more})
+        {
+            bad += answer.leaveEnd != base.leaveEnd || answer.cost != base.cost || answer.theirs != base.theirs ||
+                   answer.scope != base.scope || answer.chasers != base.chasers || answer.ours != base.ours ||
+                   answer.timerSeconds != base.timerSeconds || answer.still != base.still;
+            bad += answer.verdict == FightVerdict::Leave && base.verdict != FightVerdict::Leave;
+        }
+        turned += base.verdict == FightVerdict::Leave && with.verdict == FightVerdict::Stay;
+        leaves += with.verdict == FightVerdict::Leave;
+    }
+    std::printf("au51a reading: a unit beside turned %d of %d leaves to stay; %d fights with one beside still left\n",
+                turned, INVARIANT_CASES, leaves);
+    Check(turned > 0 && leaves > 0,
+          "au51a: the draws see a unit beside turn a leave, and a bot with a known ally beside still leave");
+    ReportAu51a(
+        "help: a unit beside never lowers the stay end, raises it, a stronger more, a dead or idle one "
+        "nothing; the end stays at or below the bot's health; never stay to leave",
+        INVARIANT_CASES, bad, seed);
+
+    // I5: no credit is created: over one side, the shares of the units that fought sum to 1; the members' F_i^2 sum
+    // to F^2 at most, exactly with no other player among them. Mutants: credited whole to each, a member counted twice
+    bad = 0;
+    int whole = 0;
+    int twice = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        std::vector<FightMember> const side = RandomSide(generator);
+        FightLesson const lesson = Lesson(1 + generator.Next() % 8000, 100.0f, generator.Range(0.0f, 90.0f));
+        double const f = lesson.strength / 1000.0;
+        double sum = 0.0;
+        double members = 0.0;
+        double doubled = 0.0;
+        int credited = 0;
+        bool other = false;
+        for (std::size_t k = 0; k < side.size(); ++k)
+        {
+            if (!side[k].fights)
+                continue;
+            FightLesson const rotated = RotatedLesson(lesson, side, k);
+            Worth const state = WorthAt(Au51aWorthOf(side[k]));
+            double const share = LessonShare(state, rotated);
+            sum += share;
+            ++credited;
+            other = other || !side[k].inGroup;
+            if (side[k].inGroup)
+            {
+                members += f * f * share;
+                if (rotated.startPct >= LEARN_FROM_PCT)
+                    bad += std::fabs((Learned(state, rotated).beaten - WORTH_DECAY * state.beaten) - f * f * share) >
+                           1e-9 * std::max(1.0, f * f);
+            }
+            doubled += LessonShare(state, WithMember(rotated, side[(k + 1) % side.size()]));
+        }
+        bad += std::fabs(sum - 1.0) > 1e-12 || members > f * f * (1.0 + 1e-12) ||
+               (!other && std::fabs(members - f * f) > 1e-12 * std::max(1.0, f * f));
+        whole += credited > 1 && std::fabs(credited - 1.0) > 1e-12;
+        twice += std::fabs(doubled - 1.0) > 1e-12;
+    }
+    ReportAu51a("credit: the shares of the units that fought sum to 1, the members' F_i^2 to F^2 at most",
+                INVARIANT_CASES, bad, seed);
+    std::printf("au51a mutants: credited whole to each %d, a member counted twice %d counterexamples\n", whole, twice);
+    Check(whole > 0 && twice > 0, "au51a mutants: whole credit to each and a member counted twice are caught");
+
+    // I6: two equal bots at equal health each learn against F^2 / 2
+    bad = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        std::uint32_t const hundredths = RandomHundredths(generator);
+        float const pct = generator.Range(90.0f, 100.0f);
+        FightLesson const lesson = WithMember(Lesson(1 + generator.Next() % 8000, pct, generator.Range(0.0f, pct)),
+                                              FightMember{hundredths, pct, true, true, false});
+        Worth const state = WorthAt(MemberWorth(hundredths));
+        double const f = lesson.strength / 1000.0;
+        bad += std::fabs(LessonShare(state, lesson) - 0.5) > 1e-12 ||
+               std::fabs((Learned(state, lesson).beaten - WORTH_DECAY * state.beaten) - f * f / 2.0) >
+                   1e-9 * std::max(1.0, f * f);
+    }
+    ReportAu51a("pair: two equal bots at equal health each learn against F^2 / 2", INVARIANT_CASES, bad, seed);
+
+    // I7 (AU3c's I2 and I1, per member): a fight spent as the side's strength predicts, c_k = h_k F^2 / A won or
+    // h_k (F^2 - T^2) / A lost, leaves each member's worth where it was, at unequal healths (within 1e-6: the lesson
+    // holds its healths in float percent); a loss never raises a worth. The brief's credit over the unweighted W^2 is
+    // caught
+    bad = 0;
+    int checked = 0;
+    int plain = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        std::vector<FightMember> side = RandomSide(generator);
+        for (FightMember& unit : side)
+            unit.fights = true;
+        double sum = 0.0;
+        double squares = 0.0;
+        for (FightMember const& unit : side)
+        {
+            sum += MemberTerm(unit);
+            squares += Au51aWorthOf(unit) * Au51aWorthOf(unit);
+        }
+        std::uint32_t const strength = std::max<std::uint32_t>(
+            1, static_cast<std::uint32_t>(
+                   std::lround(1000.0 * std::sqrt(static_cast<double>(generator.Range(0.1f, 0.9f)) * sum))));
+        double const f = strength / 1000.0;
+        std::uint32_t const still = static_cast<std::uint32_t>(
+            std::lround(1000.0 * f * std::sqrt(static_cast<double>(generator.Range(0.0f, 0.9f)))));
+        double const t = still / 1000.0;
+        for (std::size_t k = 0; k < side.size(); ++k)
+        {
+            if (!side[k].inGroup)
+                continue;
+            double const w = Au51aWorthOf(side[k]);
+            double const h = side[k].healthPct / 100.0;
+            Worth const state = WorthAt(w);
+            double const won = h * f * f / sum;
+            FightLesson wonLesson = Lesson(strength, side[k].healthPct, side[k].healthPct - 100.0f * won);
+            wonLesson = RotatedLesson(wonLesson, side, k);
+            if (LearnsFrom(wonLesson))
+            {
+                ++checked;
+                bad += std::fabs(WorthOf(Learned(state, wonLesson)) - w) > 1e-6 * w;
+                double const share = w * w / squares;
+                double const mutant = std::sqrt((WORTH_DECAY * w * w + f * f * share) / (WORTH_DECAY + won));
+                plain += std::fabs(mutant - w) > 1e-6 * w;
+            }
+            double const lost = h * (f * f - t * t) / sum;
+            FightLesson lostLesson = Lesson(strength, side[k].healthPct, 0.0f);
+            lostLesson.fled = true;
+            lostLesson.still = still;
+            lostLesson.takePct = side[k].healthPct - 100.0f * static_cast<float>(lost);
+            lostLesson = RotatedLesson(lostLesson, side, k);
+            if (LearnsFrom(lostLesson))
+            {
+                ++checked;
+                bad += std::fabs(WorthOf(Learned(state, lostLesson)) - w) > 1e-6 * w;
+            }
+        }
+        Worth const state = RandomState(generator);
+        FightLesson loss = RandomLoss(generator);
+        std::uint32_t const beside = 1 + generator.Next() % 4;
+        for (std::uint32_t k = 0; k < beside; ++k)
+            loss = WithMember(loss, RandomMember(generator));
+        bad += WorthOf(Learned(state, loss)) > WorthOf(state) + 1e-12;
+    }
+    std::printf("au51a reading: %d member lessons spent as predicted; the unweighted credit moved %d of them\n",
+                checked, plain);
+    Check(checked > INVARIANT_CASES && plain > 0,
+          "au51a: the draws reach member lessons, and the unweighted credit mutant is caught");
+    ReportAu51a("predicted: a fight spent as the side predicts leaves each member's worth; a loss never raises one",
+                INVARIANT_CASES, bad, seed);
+
+    // I8: a member that stands by counts in the judgement and not in the credit; an ally of unknown strength
+    // (`helped`) keeps the scope; a fight in an instance and one with a player among the enemies teach nothing
+    bad = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        FightInput fight = RandomFightInput(generator, guid, 1);
+        fight.helped = false;
+        FightMember stood = RandomMember(generator);
+        stood.inGroup = true;
+        stood.fights = false;
+        stood.standsBy = true;
+        stood.healthPct = generator.Range(1.0f, 100.0f);
+        FightAnswer const lone = JudgeFight(fight);
+        FightAnswer const beside = JudgeFight(WithMember(fight, stood));
+        bad += lone.theirs > 0 && !(beside.stayEnd > lone.stayEnd);
+        FightInput helped = WithMember(fight, stood);
+        helped.helped = true;
+        FightAnswer const unknown = JudgeFight(helped);
+        bad += !fight.player && (unknown.scope != FightScope::Helped || unknown.verdict == FightVerdict::Leave);
+        Worth const state = RandomState(generator);
+        FightLesson lesson = generator.Next() % 2 ? RandomLesson(generator) : RandomLoss(generator);
+        bad += !SameWorth(Learned(state, WithMember(lesson, stood)), Learned(state, lesson));
+        lesson.beside = false;
+        lesson.creaturesOnly = true;
+        FightMember fought = stood;
+        fought.fights = true;
+        FightLesson grouped = WithMember(lesson, fought);
+        grouped.beside = false;
+        FightLesson instanced = grouped;
+        instanced.instanced = true;
+        FightLesson player = grouped;
+        player.creaturesOnly = false;
+        bad += LearnsFrom(instanced) || LearnsFrom(player) || !SameWorth(Learned(state, instanced), state) ||
+               !SameWorth(Learned(state, player), state);
+        bad += LearnsFrom(grouped) != LearnsFrom(lesson);
+    }
+    FightLesson const won = WithMember(Lesson(2000, 100.0f, 60.0f), FightMember{300, 100.0f, true, true, false});
+    FightLesson instancedWon = won;
+    instancedWon.instanced = true;
+    bad += std::strcmp(LessonWord(won, false, false, false), "learned") != 0 ||
+           std::strcmp(LessonWord(instancedWon, false, false, false), "instance") != 0;
+    ReportAu51a(
+        "sets: standing by counts in the judgement, not the credit; unknown help keeps the scope; an instance "
+        "and a player teach nothing",
+        INVARIANT_CASES, bad, seed);
+}
+
+// AU51a over the recorded fights (aw-fights.tsv, aw-fights-fled.tsv), each bot's fights in time order: every lesson
+// as the rows record it (nobody beside: the members only as `beside`) learns as before, bit for bit. Grouped rows (a
+// member in the scene) are counted apart: judged with the members at the prior worth and full health, and taught
+// with them, against the rules before (helped: never left; beside: never learned)
+void TestAu51aReplay(char const* file, char const* fledFile)
+{
+    int lessons = 0;
+    int differ = 0;
+    int grouped = 0;
+    int leaveNow = 0;
+    int raised = 0;
+    int learnNow = 0;
+    for (char const* path : {file, fledFile})
+    {
+        std::vector<WorthRow> rows;
+        if (!ReadWorthRows(path, rows))
+        {
+            Check(false, "au51a replay: the recorded-fight files are read");
+            return;
+        }
+        std::stable_sort(rows.begin(), rows.end(), [](WorthRow const& a, WorthRow const& b)
+                         { return std::tie(a.segment, a.bot, a.t) < std::tie(b.segment, b.bot, b.t); });
+        Worth now;
+        std::pair<int, long long> who{-1, -1};
+        for (WorthRow const& row : rows)
+        {
+            if (std::make_pair(row.segment, row.bot) != who)
+            {
+                now = Worth{};
+                who = {row.segment, row.bot};
+            }
+            for (bool const sceneOnly : {true, false})
+            {
+                FightLesson const lesson = ReplayLesson(row, sceneOnly);
+                ++lessons;
+                differ += !SameWorth(Learned(now, lesson), Au51aLearnedToday(now, lesson));
+            }
+            FightLesson const lesson = ReplayLesson(row, true);
+            if (row.members > 0)
+            {
+                ++grouped;
+                FightInput fight;
+                fight.worth = WorthOf(now);
+                fight.healthPct = row.hp;
+                for (ReplayEnemy const& enemy : row.enemies)
+                {
+                    if (fight.count >= FIGHT_UNITS_MAX)
+                        break;
+                    FightUnit& unit = fight.units[fight.count];
+                    unit.guid = ++fight.count;
+                    unit.levelDiff = static_cast<std::int16_t>(enemy.diff);
+                    unit.rank = enemy.rank;
+                }
+                fight.player = !lesson.creaturesOnly;
+                FightInput side = fight;
+                FightLesson taught = lesson;
+                taught.beside = false;
+                for (int k = 0; k < row.members; ++k)
+                {
+                    side = WithMember(side, FightMember{0, 100.0f, true, true, false});
+                    taught = WithMember(taught, FightMember{0, row.hp, true, true, false});
+                }
+                fight.helped = true;
+                FightAnswer const sided = JudgeFight(side);
+                leaveNow += sided.verdict == FightVerdict::Leave;
+                fight.helped = false;
+                raised += sided.stayEnd > JudgeFight(fight).stayEnd;
+                learnNow += LearnsFrom(taught) && !LearnsFrom(lesson);
+            }
+            now = Learned(now, lesson);
+        }
+    }
+    std::printf(
+        "au51a replay: %d lessons, %d differ from the rule before; grouped apart: %d rows with a member in the "
+        "scene, %d would leave now (helped: none did), %d judge a higher stay end, %d lessons learn now\n",
+        lessons, differ, grouped, leaveNow, raised, learnNow);
+    Check(lessons > 0 && differ == 0, "au51a replay: with nobody beside the recorded lessons learn exactly as before");
 }
 
 // The judgement with the price before AT4a, each unit's strength summed whatever its state, and otherwise as
@@ -16500,6 +17033,8 @@ int main(int argc, char** argv)
     int const au22aMulti = au22aTwin.judged - au22aFights;
     TestAu22aFled(fledFixture.c_str());
     ReportAu22aTwin(au22aFights, au22aMulti);
+    TestAu51aSide();
+    TestAu51aReplay(fixture.c_str(), fledFixture.c_str());
     TestAt6aNamed();
     TestAt6aGenerated();
     TestAt6bGenerated();
