@@ -283,6 +283,8 @@ public:
         creators["shamanistic rage"] = &ShamanAiObjectContextInternal::shamanistic_rage;
         creators["feral spirit"] = &ShamanAiObjectContextInternal::feral_spirit;
         creators["spirit walk"] = &ShamanAiObjectContextInternal::spirit_walk;
+        creators["nature's swiftness"] = &ShamanAiObjectContextInternal::natures_swiftness;
+        creators["tidal force"] = &ShamanAiObjectContextInternal::tidal_force;
         creators["call of the elements"] = &ShamanAiObjectContextInternal::call_of_the_elements;
         creators["totemic recall"] = &ShamanAiObjectContextInternal::totemic_recall;
         creators["strength of earth totem"] = &ShamanAiObjectContextInternal::strength_of_earth_totem;
@@ -330,6 +332,8 @@ private:
     static Action* bloodlust(PlayerbotAI* botAI) { return new CastBloodlustAction(botAI); }
     static Action* elemental_mastery(PlayerbotAI* botAI) { return new CastElementalMasteryAction(botAI); }
     static Action* thunderstorm(PlayerbotAI* botAI) { return new CastThunderstormAction(botAI); }
+    static Action* natures_swiftness(PlayerbotAI* botAI) { return new CastNaturesSwiftnessShamanAction(botAI); }
+    static Action* tidal_force(PlayerbotAI* botAI) { return new CastTidalForceAction(botAI); }
     static Action* lightning_bolt(PlayerbotAI* botAI) { return new CastLightningBoltAction(botAI); }
     static Action* chain_lightning(PlayerbotAI* botAI) { return new CastChainLightningAction(botAI); }
     static Action* frost_shock(PlayerbotAI* botAI) { return new CastFrostShockAction(botAI); }

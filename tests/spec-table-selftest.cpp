@@ -2661,6 +2661,51 @@ void TestShamanTotemRecall()
           "shaman: mutant: Mana Tide and Fire Elemental recalled fails the rule");
 }
 
+// KC14e-1 (KC.72): Restoration's Heal band starts with Nature's Swiftness, Tidal Force and the instant Healing Wave
+// under it at any patient below almost full, and at the critical tier Lesser Healing Wave is above Healing Wave
+bool ShamanEmergencyHolds(std::vector<spec::Row> const& rows)
+{
+    std::vector<spec::Row> heals;
+    for (spec::Row const& row : rows)
+        if (row.kind == spec::Kind::Heal && row.scope != spec::HealScope::Self)
+            heals.push_back(row);
+    auto const critical = [&](std::string_view action)
+    {
+        for (std::size_t i = 0; i < heals.size(); ++i)
+            if (heals[i].action == action && heals[i].health == spec::HealthTier::Critical)
+                return static_cast<int>(i);
+        return -1;
+    };
+    return heals.size() > 3 && critical("nature's swiftness") == 0 && critical("tidal force") == 1 &&
+           heals[2].action == "healing wave on party" && heals[2].health == spec::HealthTier::AlmostFull &&
+           HasNamedTerm(heals[2], spec::Atom::Has, "nature's swiftness") &&
+           critical("riptide on party") < critical("lesser healing wave on party") &&
+           critical("lesser healing wave on party") < critical("healing wave on party");
+}
+
+void TestShamanEmergency()
+{
+    std::vector<spec::Row> const resto = RowsOf(shaman::RestoTable.View());
+    Check(ShamanEmergencyHolds(resto),
+          "resto: the two cooldowns and the instant Healing Wave head the Heal band; Lesser Healing Wave before "
+          "Healing Wave at the critical tier");
+
+    std::vector<spec::Row> mutant = resto;
+    auto const at = [&](std::string_view action)
+    {
+        return std::find_if(mutant.begin(), mutant.end(), [&](spec::Row const& row)
+                            { return row.action == action && row.health == spec::HealthTier::Critical; });
+    };
+    std::iter_swap(at("lesser healing wave on party"), at("healing wave on party"));
+    Check(!ShamanEmergencyHolds(mutant), "resto: mutant: Healing Wave above Lesser Healing Wave fails the rule");
+    mutant = resto;
+    for (spec::Row& row : mutant)
+        if (row.action == "healing wave on party" && HasNamedTerm(row, spec::Atom::Has, "nature's swiftness"))
+            row.health = spec::HealthTier::Critical;
+    Check(!ShamanEmergencyHolds(mutant),
+          "resto: mutant: the Nature's Swiftness heal at the critical tier fails the rule");
+}
+
 int main()
 {
     TestInvariant();
@@ -2705,6 +2750,7 @@ int main()
     TestShamanOrderAndLust();
     TestShamanFireTotem();
     TestShamanTotemRecall();
+    TestShamanEmergency();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }
