@@ -34,6 +34,7 @@
 #include "PlayerbotSpellRepository.h"
 #include "Playerbots.h"
 #include "RandomPlayerbotMgr.h"
+#include "RoomCandidates.h"
 #include "SellAction.h"
 #include "ServerFacade.h"
 #include "Steering.h"
@@ -45,8 +46,6 @@
 
 namespace
 {
-// ItemLimitCategory.dbc's "Mana Gem": the mage's six conjured mana gems (and the unused 36799), nothing else
-constexpr uint32 MANA_GEM_LIMIT_CATEGORY = 4;
 // From the autostore requests to the bot's next check (questing WQ55)
 constexpr uint32 LOOT_TAKE_MS = 300;
 
@@ -70,53 +69,8 @@ int32 FindVictim(PlayerbotAI* botAI, AiObjectContext* context, std::vector<Item*
         return WorldTravel::NO_VICTIM;
 
     Player* bot = botAI->GetBot();
-    // Gear kept for a later level counts at its later worth, from what the bags hold now
-    BankMail::RefreshCarriedKeeps(botAI);
-    CollectItemsVisitor visitor;
-    // The bags' items in InventoryAction::IterateItemsInBags' order
-    for (uint32 i = INVENTORY_SLOT_ITEM_START; i < INVENTORY_SLOT_ITEM_END; ++i)
-        if (Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, i))
-            visitor.Visit(item);
-    for (uint32 i = KEYRING_SLOT_START; i < KEYRING_SLOT_END; ++i)
-        if (Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, i))
-            visitor.Visit(item);
-    for (uint32 i = INVENTORY_SLOT_BAG_START; i < INVENTORY_SLOT_BAG_END; ++i)
-        if (Bag* bag = bot->GetBagByPos(i))
-            for (uint32 j = 0; j < bag->GetBagSize(); ++j)
-                if (Item* item = bag->GetItemByPos(j))
-                    visitor.Visit(item);
-
-    float const sellMultiplier = static_cast<float>(sRandomPlayerbotMgr.GetSellMultiplier(bot));
-    std::vector<WorldTravel::SpaceCandidate> candidates;
-    candidates.reserve(visitor.items.size());
-    // The kept stock (planner PN49): a stack the kept units not yet met reach into stays whole
-    ItemUse::KeptStacks keptStock(botAI);
-    for (Item* item : visitor.items)
-    {
-        WorldTravel::SpaceCandidate candidate;
-        // A conjured food, water, healthstone or mana gem the bot can use is kept: worth nothing at a vendor, it
-        // would be the first victim, and its caster conjures it again as soon as a slot is free (NR6); an unusable
-        // one may go. Mana gems carry no conjured flag; their limit category (ItemLimitCategory.dbc 4) holds them all
-        ItemTemplate const* proto = item->GetTemplate();
-        bool const conjured = proto->IsConjuredConsumable() || proto->ItemLimitCategory == MANA_GEM_LIMIT_CATEGORY;
-        bool const inKeptStock = keptStock.Take(item);
-        candidate.Protected = inKeptStock || !WorldTravel::InGeneralSlot(bot, item) ||
-                              (conjured && bot->CanUseItem(proto) == EQUIP_ERR_OK);
-        if (!candidate.Protected)
-        {
-            ItemUsage const usage = AI_VALUE2(ItemUsage, "item usage", item->GetEntry());
-            candidate.Worth = ItemUsageValue::ItemWorth(
-                item->GetTemplate(), usage, item->GetCount(), sellMultiplier,
-                BankMail::CarriedWorthEach(botAI, item->GetEntry()), ItemUse::DemandWorthEach(botAI, item->GetEntry()),
-                usage == ITEM_USAGE_DISENCHANT
-                    ? ItemUsageValue::DisenchantOutletOf(botAI, item->GetTemplate()).worthEach
-                    : 0);
-        }
-
-        candidates.push_back(candidate);
-    }
-
-    int32 const victim = WorldTravel::LowestWorthVictim(candidates);
+    WorldTravel::RoomCandidates carried = WorldTravel::CarriedCandidates(botAI);
+    int32 const victim = WorldTravel::LowestWorthVictim(carried.stacks);
     if (victim == WorldTravel::NO_VICTIM)
         return victim;
 
@@ -134,9 +88,9 @@ int32 FindVictim(PlayerbotAI* botAI, AiObjectContext* context, std::vector<Item*
                                        WorldTravel::FreeGeneralSlots(bot), SellAction(botAI).ReadSale().slots,
                                        walkMinutes, config.ErrandNextStopMinutes));
     }
-    input.VictimWorth = candidates[victim].Worth;
+    input.VictimWorth = carried.stacks[victim].Worth;
     input.MarginPercent = sPlayerbotAIConfig.WorldTravel.DestroyMarginPercent;
-    items = std::move(visitor.items);
+    items = std::move(carried.items);
     return victim;
 }
 

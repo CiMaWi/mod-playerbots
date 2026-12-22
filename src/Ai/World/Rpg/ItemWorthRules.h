@@ -151,11 +151,45 @@ inline uint32_t DisenchantWorth(std::span<OutletYield const> yields)
 // An enchanter disenchants an item only when its materials are worth more than the item sells for now
 inline bool DisenchantPays(uint32_t disenchantWorth, uint32_t sellNow) { return disenchantWorth > sellNow; }
 
+// What a carried item is, for whether full bags may give it up at all, whatever it is worth
+struct RoomFacts
+{
+    bool OwnedQuestItem = false;  // a quest item the bot owns (OwnedQuestItem)
+    bool QuestItem = false;       // a quest item by its template; one the bot does not own is an ordinary item
+    bool Tool = false;            // a profession's tool
+    bool Bag = false;             // a bag or a quiver
+    bool Key = false;
+    bool Hearthstone = false;
+    bool Conjured = false;
+    bool Usable = false;
+    bool VendorPrice = false;
+};
+
+// An item no destroy for room takes. A usable conjured one is worth nothing at a vendor and would go first, and its
+// caster conjures it again as soon as a slot is free (NR6); an unusable one may go. Any other thing without a vendor
+// price is often one the bot cannot get back
+constexpr bool StaysInBags(RoomFacts const& facts)
+{
+    if (facts.OwnedQuestItem || facts.Tool || facts.Bag || facts.Key || facts.Hearthstone)
+        return true;
+    if (facts.Conjured)
+        return facts.Usable;
+
+    return !facts.VendorPrice && !facts.QuestItem;
+}
+
 struct SpaceCandidate
 {
     uint32_t Worth = 0;
-    bool Protected = false;  // priceless or a slot that cannot take the loot
+    bool Protected = false;  // an item that stays (StaysInBags, the kept stock) or a slot that cannot take the loot
+    bool ForLater = false;   // gear the bank rule keeps for a later level: its worth is its later worth
 };
+
+// A quest's reward pushes out no upgrade and no gear for a later level; better loot may push out the latter
+constexpr bool StaysAtHandIn(SpaceCandidate const& candidate)
+{
+    return candidate.Protected || candidate.ForLater || candidate.Worth == WORTH_PRICELESS;
+}
 
 constexpr int32_t NO_VICTIM = -1;
 
