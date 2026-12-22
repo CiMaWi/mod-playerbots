@@ -1729,11 +1729,6 @@ void PlayerbotAI::Reset(bool full, bool farTeleport)
         aiObjectContext->GetValue<LastMovement&>("last movement")->Get().Set(nullptr);
         aiObjectContext->GetValue<LastMovement&>("last area trigger")->Get().Set(nullptr);
         aiObjectContext->GetValue<LastMovement&>("last taxi")->Get().Set(nullptr);
-        aiObjectContext->GetValue<TravelTarget*>("travel target")
-            ->Get()
-            ->setTarget(TravelMgr::instance().nullTravelDestination, TravelMgr::instance().nullWorldPosition, true);
-        aiObjectContext->GetValue<TravelTarget*>("travel target")->Get()->setStatus(TRAVEL_STATUS_EXPIRED);
-        aiObjectContext->GetValue<TravelTarget*>("travel target")->Get()->setExpireIn(1000);
         resetRpgState();
     }
 
@@ -5985,49 +5980,6 @@ std::string const PlayerbotAI::HandleRemoteCommand(std::string const command)
         return "constraints " + TestConstraints::Format(testConstraints);
     else if (command == "hold")
         return "hold " + TestConstraints::Format(testConstraints & TestConstraints::HOLD);
-    else if (command == "travel")
-    {
-        std::ostringstream out;
-
-        TravelTarget* target = GetAiObjectContext()->GetValue<TravelTarget*>("travel target")->Get();
-        if (target->getDestination())
-        {
-            out << "Destination = " << target->getDestination()->getName();
-
-            out << ": " << target->getDestination()->getTitle();
-
-            out << " v: " << target->getDestination()->getVisitors();
-
-            if (!(*target->getPosition() == WorldPosition()))
-            {
-                out << "(" << target->getPosition()->getAreaName() << ")";
-                out << " distance: " << target->getPosition()->distance(bot) << "y";
-                out << " v: " << target->getPosition()->getVisitors();
-            }
-        }
-
-        out << " Status = ";
-
-        if (target->getStatus() == TRAVEL_STATUS_NONE)
-            out << " none";
-        else if (target->getStatus() == TRAVEL_STATUS_PREPARE)
-            out << " prepare";
-        else if (target->getStatus() == TRAVEL_STATUS_TRAVEL)
-            out << " travel";
-        else if (target->getStatus() == TRAVEL_STATUS_WORK)
-            out << " work";
-        else if (target->getStatus() == TRAVEL_STATUS_COOLDOWN)
-            out << " cooldown";
-        else if (target->getStatus() == TRAVEL_STATUS_EXPIRED)
-            out << " expired";
-
-        if (target->getStatus() != TRAVEL_STATUS_EXPIRED)
-            out << " Expire in " << (target->getTimeLeft() / 1000) << "s";
-
-        out << " Retry " << target->getRetryCount(true) << "/" << target->getRetryCount(false);
-
-        return out.str();
-    }
     else if (command == "budget")
     {
         std::ostringstream out;

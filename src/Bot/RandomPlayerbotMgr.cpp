@@ -1975,10 +1975,6 @@ bool RandomPlayerbotMgr::IsBusy(Player* bot)
     if (!botAI)
         return false;
 
-    bool legacyIdle = true;
-    if (TravelTarget* target = botAI->GetAiObjectContext()->GetValue<TravelTarget*>("travel target")->Get())
-        legacyIdle = target->getTravelState() == TravelState::TRAVEL_STATE_IDLE;
-
     NewRpgStatus const status = botAI->rpgInfo.GetStatus();
     WorldTravel::BusyInput in;
     in.Honest = botAI->IsPersistentBot();
@@ -1990,7 +1986,6 @@ bool RandomPlayerbotMgr::IsBusy(Player* bot)
     in.Grouped = bot->GetGroup() != nullptr;
     in.InInstance = bot->FindMap() && bot->FindMap()->Instanceable();
     in.MidActivity = status == RPG_TRAVEL_FLIGHT || status == RPG_TRAVEL || status == RPG_ERRANDS;
-    in.LegacyIdle = legacyIdle;
     return WorldTravel::IsBusy(in);
 }
 
