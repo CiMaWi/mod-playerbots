@@ -9,6 +9,7 @@
 
 #include "BotSkillProfile.h"
 #include "Define.h"
+#include "SkillChoice.h"
 
 class Player;
 class PlayerbotAI;
@@ -28,6 +29,9 @@ public:
     // Full ability, the one question: skill 0, or a creature fight with Playerbots.Skill.FullAbilityInPvE, or an
     // exempt master's bot. Asks the live fight (PlayerbotAI::IsPvpFight).
     bool Full() const;
+    // Whether the bot takes this choice on this occasion (SkillChoice.h): the same answer each time it asks. The
+    // occasion is the caller's key, such as this cast, this fight or this opening.
+    bool Uses(Choice const& choice, uint64 occasion) const;
     // The part of Full that is true in a creature fight with the option on
     bool PveFullAbility() const;
     // Reaction-delay factor from the hidden skill (Playerbots.Skill.React*). 1.0 when the skill system or the factor

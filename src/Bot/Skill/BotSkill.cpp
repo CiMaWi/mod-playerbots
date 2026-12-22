@@ -35,6 +35,24 @@ bool BotSkill::Full() const
     return botAI->IsSkillExempt();
 }
 
+bool BotSkill::Uses(Choice const& choice, uint64 occasion) const
+{
+    // The scope first: it costs less than Full, and full ability does not open it
+    TacticContext const context = botAI->GetTacticContext();
+    if (!ScopeAllows(choice.scope, context))
+        return false;
+
+    ChoiceBot asker;
+    asker.skill = botAI->GetPvpSkill();
+    asker.knowledge = profile.attributes.Get(BotAttribute::Knowledge);
+    asker.discipline = profile.attributes.Get(BotAttribute::Discipline);
+    asker.botGuid = bot->GetGUID().GetCounter();
+    asker.drawGuid = attributeTemplate ? attributeTemplate : asker.botGuid;
+    asker.knowledgeSpread = sPlayerbotAIConfig.SkillGate.KnowledgeSpread;
+    asker.curveExponent = sPlayerbotAIConfig.SkillGate.CurveExponent;
+    return ChoiceAnswer(choice, asker, context, Full(), occasion);
+}
+
 bool BotSkill::PveFullAbility() const { return sPlayerbotAIConfig.Skill.FullAbilityInPvE && !botAI->IsPvpFight(); }
 
 float BotSkill::GetEffectiveSkillReactFactor(bool stretchOff) const

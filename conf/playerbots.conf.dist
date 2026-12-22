@@ -1923,7 +1923,7 @@ Playerbots.Natural.Reaction.DisplayMs = 30
 Playerbots.Natural.Reaction.ServerTickMs = -1
 
 # Reaction types (G0h3): their prices (Choice, Load, Ease, Think, Anticipate, Queue, Reeval, Memory) are tuning
-# values without a line here; they are documented at ReactionParams (src/Bot/Tactics/NaturalReactionConfig.h) and
+# values without a line here; they are documented at ReactionParams (src/Bot/Skill/NaturalReactionConfig.h) and
 # `playerbots config Playerbots.Natural.Reaction` prints each with its default and bounds. Listed: FocusDexterity
 # (1-99: below it an action on the focus target costs a new target's price) and Reeval.Enable (an opt-in stand-in until
 # G5b's judgement, see Reeval at ReactionParams). Default: FocusDexterity 40, Reeval.Enable 0
@@ -2420,7 +2420,7 @@ Playerbots.Skill.StyleSpread = 0
 # logout <bot> logs a random bot out); pvptest arena copyA=<template> / copyB=<template> does it for a match, and the
 # match records carry copyOf (the template's guid). A crash while pinned leaves the template's talents on the copy.
 # Loading.<Name> and Spread.<Name> are config table rows, documented at BotAttributeParams
-# (src/Bot/Tactics/BotAttributeTypes.h); ".playerbots config Playerbots.Skill.Attributes." prints them.
+# (src/Bot/Skill/BotAttributeTypes.h); ".playerbots config Playerbots.Skill.Attributes." prints them.
 Playerbots.Skill.Attributes.Corr.Wisdom-Teamwork = 0.3
 Playerbots.Skill.Attributes.Corr.Wisdom-Patience = 0.3
 Playerbots.Skill.Attributes.Corr.Speed-Dexterity = 0.3
