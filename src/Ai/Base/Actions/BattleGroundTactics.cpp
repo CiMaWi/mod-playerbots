@@ -35,6 +35,7 @@
 #include "PvpValues.h"
 #include "Random.h"
 #include "ServerFacade.h"
+#include "SideTypes.h"
 #include "Steering.h"
 #include "TargetedMovementGenerator.h"
 #include "TestConstraints.h"

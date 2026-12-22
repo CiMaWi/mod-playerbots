@@ -94,7 +94,6 @@
 #include "RtiTargetValue.h"
 #include "RtiValue.h"
 #include "SelfTargetValue.h"
-#include "SideTaskValue.h"
 #include "SkipSpellsListValue.h"
 #include "SnareTargetValue.h"
 #include "SpellCastUsefulValue.h"
@@ -575,7 +574,7 @@ private:
     static UntypedValue* bg_role(PlayerbotAI* botAI) { return new BgRoleValue(botAI); }
     static UntypedValue* wsg_route(PlayerbotAI* botAI) { return new WsgRouteStateValue(botAI); }
     static UntypedValue* place_hold(PlayerbotAI* botAI) { return new PlaceHoldValue(botAI); }
-    static UntypedValue* side_task(PlayerbotAI* botAI) { return new SideTaskValue(botAI); }
+    static UntypedValue* side_task(PlayerbotAI* botAI);  // SideTaskValue.cpp
     static UntypedValue* wsg_team_assignment(PlayerbotAI* botAI) { return new WsgTeamAssignmentValue(botAI); }
     static UntypedValue* wsg_support_target(PlayerbotAI* botAI) { return new WsgSupportTargetValue(botAI); }
     static UntypedValue* wsg_follow_carrier(PlayerbotAI* botAI)

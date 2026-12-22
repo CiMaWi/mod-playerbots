@@ -9,10 +9,14 @@
 
 #include "NamedObjectContext.h"
 #include "SharedDefines.h"
-#include "SideTypes.h"
 #include "Value.h"
 #include <map>
 #include <vector>
+
+namespace BgSide
+{
+struct Task;
+}
 
 class Player;
 class PlayerbotAI;

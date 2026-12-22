@@ -7,6 +7,10 @@
 
 #include "Playerbots.h"
 #include "SidePlan.h"
+#include "ValueContext.h"
+
+// Here, so that a change of the side plan's types does not reach everybody who includes ValueContext.h
+UntypedValue* ValueContext::side_task(PlayerbotAI* botAI) { return new SideTaskValue(botAI); }
 
 SidePlan* SideTaskValue::Plan()
 {

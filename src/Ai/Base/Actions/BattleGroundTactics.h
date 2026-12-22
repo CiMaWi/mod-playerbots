@@ -11,8 +11,12 @@
 #include "BattlegroundAV.h"
 #include "ChooseTargetActions.h"
 #include "MovementActions.h"
-#include "SideTypes.h"
 #include "WsgRouteState.h"
+
+namespace BgSide
+{
+struct Task;
+}
 
 class ChatHandler;
 class Battleground;
