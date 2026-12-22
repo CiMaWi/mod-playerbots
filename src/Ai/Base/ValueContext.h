@@ -301,7 +301,6 @@ public:
         creators["team flag carrier"] = &ValueContext::team_fc;
 
         creators["home bind"] = &ValueContext::home_bind;
-        creators["last long move"] = &ValueContext::last_long_move;
 
         creators["free quest log slots"] = &ValueContext::free_quest_log_slots;
         creators["dialog status"] = &ValueContext::dialog_status;
@@ -580,7 +579,6 @@ private:
     static UntypedValue* team_fc(PlayerbotAI* botAI) { return new FlagCarrierValue(botAI, true, true); }
     static UntypedValue* enemy_fc(PlayerbotAI* botAI) { return new FlagCarrierValue(botAI, false, true); }
 
-    static UntypedValue* last_long_move(PlayerbotAI* botAI) { return new LastLongMoveValue(botAI); }
     static UntypedValue* home_bind(PlayerbotAI* botAI) { return new HomeBindValue(botAI); }
 
     static UntypedValue* free_quest_log_slots(PlayerbotAI* botAI) { return new FreeQuestLogSlotValue(botAI); }

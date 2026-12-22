@@ -5,6 +5,10 @@
  */
 
 #include "WorldPosition.h"
+
+#include <iomanip>
+#include <numeric>
+
 #include "CellImpl.h"
 #include "Corpse.h"
 #include "Creature.h"
@@ -15,9 +19,6 @@
 #include "PathGenerator.h"
 #include "Playerbots.h"
 #include "TravelMgr.h"
-#include "TravelNode.h"
-#include <iomanip>
-#include <numeric>
 
 WorldPosition::WorldPosition(std::string const str)
 {
@@ -234,18 +235,16 @@ float WorldPosition::distance(WorldPosition* center)
     if (GetMapId() == center->GetMapId())
         return GetExactDist(center->GetPositionX(), center->GetPositionY(), center->GetPositionZ());
 
-    // this -> mapTransfer | mapTransfer -> center
-    return TravelMgr::instance().mapTransDistance(*this, *center);
-};
+    return ANOTHER_MAP_YARDS;
+}
 
 float WorldPosition::fDist(WorldPosition* center)
 {
     if (GetMapId() == center->GetMapId())
         return GetExactDist2d(center->GetPositionX(), center->GetPositionY());
 
-    // this -> mapTransfer | mapTransfer -> center
-    return TravelMgr::instance().fastMapTransDistance(*this, *center);
-};
+    return ANOTHER_MAP_YARDS;
+}
 
 // When moving from this along list return last point that falls within range.
 // Distance is move distance along path.
@@ -408,12 +407,6 @@ void WorldPosition::printWKT(std::vector<WorldPosition> points, std::ostringstre
         out << points.front().getDisplayX() << " " << points.front().getDisplayY();
 
     out << (dim == 2 ? "))\"," : ")\",");
-}
-
-WorldPosition WorldPosition::getDisplayLocation()
-{
-    WorldPosition pos = TravelNodeMap::instance().getMapOffset(GetMapId());
-    return offset(const_cast<WorldPosition*>(&pos));
 }
 
 uint16 WorldPosition::getAreaId()
@@ -614,62 +607,6 @@ std::vector<WorldPosition> WorldPosition::frommGridCoord(mGridCoord GridCoord)
 void WorldPosition::loadMapAndVMap(uint32 mapId, uint8 x, uint8 y)
 {
     std::string const fileName = "load_map_grid.csv";
-/*
-    if (isOverworld() && false || false)
-    {
-        if (!MMAP::MMapFactory::createOrGetMMapMgr()->loadMap(mapId, x, y))
-            if (sPlayerbotAIConfig.HasLog(fileName))
-            {
-                std::ostringstream out;
-                out << sPlayerbotAIConfig.GetTimestampStr();
-                out << "+00,\"mmap\", " << x << "," << y << "," << (TravelMgr::instance().isBadMmap(mapId, x, y) ? "0" : "1")
-                    << ",";
-                printWKT(fromGridCoord(GridCoord(x, y)), out, 1, true);
-                sPlayerbotAIConfig.Log(fileName, out.str().c_str());
-            }
-    }
-    else
-    {
-        // This needs to be disabled or maps will not load.
-        // Needs more testing to check for impact on movement.
-        if (false)
-            if (!TravelMgr::instance().isBadVmap(mapId, x, y))
-            {
-                // load VMAPs for current map/grid...
-                const MapEntry* i_mapEntry = sMapStore.LookupEntry(mapId);
-                //const char* mapName = i_mapEntry ? i_mapEntry->name[sWorld->GetDefaultDbcLocale()] : "UNNAMEDMAP\x0"; //not used, (usage are commented out below), line marked for removal.
-
-                int vmapLoadResult = VMAP::VMapFactory::createOrGetVMapMgr()->loadMap(
-                    (sWorld->GetDataPath() + "vmaps").c_str(), mapId, x, y);
-                switch (vmapLoadResult)
-                {
-                    case VMAP::VMAP_LOAD_RESULT_OK:
-                        // LOG_ERROR("playerbots", "VMAP loaded name:{}, id:{}, x:{}, y:{} (vmap rep.: x:{}, y:{})",
-                        // mapName, mapId, x, y, x, y);
-                        break;
-                    case VMAP::VMAP_LOAD_RESULT_ERROR:
-                        // LOG_ERROR("playerbots", "Could not load VMAP name:{}, id:{}, x:{}, y:{} (vmap rep.: x:{},
-                        // y:{})", mapName, mapId, x, y, x, y);
-                        TravelMgr::instance().addBadVmap(mapId, x, y);
-                        break;
-                    case VMAP::VMAP_LOAD_RESULT_IGNORED:
-                        TravelMgr::instance().addBadVmap(mapId, x, y);
-                        // LOG_INFO("playerbots", "Ignored VMAP name:{}, id:{}, x:{}, y:{} (vmap rep.: x:{}, y:{})",
-                        // mapName, mapId, x, y, x, y);
-                        break;
-                }
-
-                if (sPlayerbotAIConfig.HasLog(fileName))
-                {
-                    std::ostringstream out;
-                    out << sPlayerbotAIConfig.GetTimestampStr();
-                    out << "+00,\"vmap\", " << x << "," << y << ", " << (TravelMgr::instance().isBadVmap(mapId, x, y) ? "0" : "1")
-                        << ",";
-                    printWKT(frommGridCoord(mGridCoord(x, y)), out, 1, true);
-                    sPlayerbotAIConfig.Log(fileName, out.str().c_str());
-                }
-            }
-*/
     if (!TravelMgr::instance().isBadMmap(mapId, x, y))
     {
         // load navmesh
@@ -715,7 +652,7 @@ std::vector<WorldPosition> WorldPosition::getPathStepFrom(WorldPosition startPos
     // Load mmaps and vmaps between the two points.
     loadMapAndVMaps(startPos);
 
-    // Caller other, no search bound (SearchBound.h): the travel nodes' path building (TravelNode::buildPath)
+    // Caller other, no search bound (SearchBound.h): asked by WaitForAttackAction (canPathTo)
     PathGenerator path(bot);
     path.CalculatePath(startPos.GetPositionX(), startPos.GetPositionY(), startPos.GetPositionZ());
 

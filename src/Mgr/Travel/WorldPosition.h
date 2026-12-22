@@ -7,17 +7,17 @@
 #ifndef PLAYERBOTS_WORLDPOSITION_H
 #define PLAYERBOTS_WORLDPOSITION_H
 
+#include <algorithm>
+#include <set>
+#include <sstream>
+#include <vector>
+
 #include "Cell.h"
 #include "CreatureData.h"
 #include "GameObject.h"
 #include "GridDefines.h"
 #include "ObjectGuid.h"
 #include "PlayerbotAIConfig.h"
-#include <algorithm>
-#include <atomic>
-#include <set>
-#include <sstream>
-#include <vector>
 
 class Creature;
 class Player;
@@ -47,7 +47,7 @@ public:
     // Constructors
     WorldPosition() : WorldLocation(){};
     WorldPosition(WorldLocation const& loc) : WorldLocation(loc) {}
-    WorldPosition(WorldPosition const& pos) : WorldLocation(pos), visitors(LoadVisitors(pos)) {}
+    WorldPosition(WorldPosition const& pos) : WorldLocation(pos) {}
     WorldPosition(std::string const str);
     WorldPosition(uint32 mapid, float x, float y, float z = 0.f, float orientation = 0.f)
         : WorldLocation(mapid, x, y, z, orientation)
@@ -71,11 +71,6 @@ public:
     void setZ(float z);
     void setO(float o);
 
-    // A destination's point is shared: bots on any map or chunk count themselves in and out (TravelTarget)
-    void addVisitor() { std::atomic_ref<uint32>(visitors).fetch_add(1, std::memory_order_relaxed); }
-
-    void remVisitor() { std::atomic_ref<uint32>(visitors).fetch_sub(1, std::memory_order_relaxed); }
-
     // Getters
     operator bool() const;
     friend bool operator==(WorldPosition const& p1, WorldPosition const& p2);
@@ -84,7 +79,6 @@ public:
     WorldPosition& operator=(WorldPosition const& pos)
     {
         WorldLocation::operator=(pos);
-        visitors = LoadVisitors(pos);
         return *this;
     }
     WorldPosition& operator+=(WorldPosition const& p1);
@@ -99,8 +93,6 @@ public:
     void printWKT(std::vector<WorldPosition> points, std::ostringstream& out, uint32 dim = 0, bool loop = false);
     void printWKT(std::ostringstream& out) { printWKT({*this}, out); }
 
-    uint32 getVisitors() { return LoadVisitors(*this); }
-
     bool isOverworld();
     bool isInWater();
     bool isUnderWater();
@@ -110,7 +102,9 @@ public:
     WorldPosition offset(WorldPosition* center);
     float size();
 
-    // Slow distance function using possible map transfers.
+    // The distance to a place on another map
+    static constexpr float ANOTHER_MAP_YARDS = 200000.0f;
+
     float distance(WorldPosition* center);
     float distance(WorldPosition center) { return distance(&center); }
 
@@ -243,10 +237,9 @@ public:
     void loadMapAndVMaps(WorldPosition secondPos);
 
     // Display functions
-    WorldPosition getDisplayLocation();
-    float getDisplayX() { return getDisplayLocation().GetPositionY() * -1.0; }
+    float getDisplayX() { return GetPositionY() * -1.0; }
 
-    float getDisplayY() { return getDisplayLocation().GetPositionX(); }
+    float getDisplayY() { return GetPositionX(); }
 
     uint16 getAreaId();
     AreaTableEntry const* getArea();
@@ -293,44 +286,7 @@ public:
 
     // GameObjects
     std::vector<GameObjectData const*> getGameObjectsNear(float radius = 0, uint32 entry = 0);
-
-private:
-    static uint32 LoadVisitors(WorldPosition const& pos)
-    {
-        return std::atomic_ref<uint32>(const_cast<uint32&>(pos.visitors)).load(std::memory_order_relaxed);
-    }
-
-    uint32 visitors = 0;  // written and read only through std::atomic_ref
 };
-
-inline ByteBuffer& operator<<(ByteBuffer& b, WorldPosition& guidP)
-{
-    b << guidP.GetMapId();
-    b << guidP.GetPositionX();
-    b << guidP.GetPositionY();
-    b << guidP.GetPositionZ();
-    b << guidP.GetOrientation();
-    b << guidP.getVisitors();
-    return b;
-}
-
-inline ByteBuffer& operator>>(ByteBuffer& b, [[maybe_unused]] WorldPosition& g)
-{
-    uint32 mapid;
-    float coord_x;
-    float coord_y;
-    float coord_z;
-    float orientation;
-    uint32 visitors = 0;
-    b >> mapid;
-    b >> coord_x;
-    b >> coord_y;
-    b >> coord_z;
-    b >> orientation;
-    b >> visitors;
-
-    return b;
-}
 
 // Generic creature finder
 class FindPointCreatureData

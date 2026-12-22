@@ -4306,7 +4306,7 @@ Playerbots.Professions.Bias.Druid.Enchanting = 1
 #
 
 # Custom config to allow logfiles to be created.
-# Example: Playerbots.AllowedLogFiles = travelNodes.csv,travelPaths.csv,TravelNodeStore.h,bot_movement.csv,bot_location.csv
+# Example: Playerbots.AllowedLogFiles = player_location.csv,pathfind_attempt.csv
 Playerbots.AllowedLogFiles = ""
 
 #
