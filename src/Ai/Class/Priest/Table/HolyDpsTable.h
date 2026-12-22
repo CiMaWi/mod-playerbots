@@ -13,7 +13,7 @@
 
 // The Holy priest's damage combat (combat-foundation CF7; a solo Holy or Discipline priest plays it), one table at
 // every level. It keeps its party heals; Mana Burn and Starshards are gone (PRIEST-11), Mind Blast stands above
-// Smite (PRIEST-12)
+// Smite (PRIEST-12). The damage rows hold the mana line (KC.56, "damage mana"): below it the heals and the wand spend
 
 namespace priest
 {
@@ -32,20 +32,31 @@ inline constexpr auto HolyDpsRows = spec::Rows(
     // Flight (awareness AS12b): the hinders
     FleeHinderRows,
     // Rotation
-    race::RaceCooldownRows, RotationRows, ManaRows,
+    ShieldRows, race::RaceCooldownRows, RotationRows, ManaRows,
     // option "shadow aoe"
-    spec::Aoe("mind sear", spec::Centre::Target, 3).Option("shadow aoe"),
+    spec::Aoe("mind sear", spec::Centre::Target, 3).When(spec::Trigger("damage mana")).Option("shadow aoe"),
     // option "shadow debuff"
-    spec::Renewal("vampiric touch", spec::Subject::TargetMine).Option("shadow debuff"),
-    spec::Renewal("devouring plague", spec::Subject::TargetMine).Option("shadow debuff"),
-    spec::Renewal("shadow word: pain", spec::Subject::TargetMine).Option("shadow debuff"),
-    spec::Renewal("holy fire", spec::Subject::TargetMine),
+    spec::Renewal("vampiric touch", spec::Subject::TargetMine)
+        .When(spec::Trigger("damage mana"))
+        .Option("shadow debuff"),
+    spec::Renewal("devouring plague", spec::Subject::TargetMine)
+        .When(spec::Trigger("damage mana"))
+        .Option("shadow debuff"),
+    spec::Renewal("shadow word: pain", spec::Subject::TargetMine)
+        .When(spec::Trigger("damage mana"))
+        .Option("shadow debuff"),
+    spec::Renewal("holy fire", spec::Subject::TargetMine).When(spec::Trigger("damage mana")),
     // option "shadow aoe": the other attackers
     spec::Renewal("shadow word: pain on attacker", spec::Subject::Attacker)
         .Effect("shadow word: pain")
+        .When(spec::Trigger("damage mana"))
         .Option("shadow aoe"),
-    spec::Renewal("vampiric touch on attacker", spec::Subject::Attacker).Effect("vampiric touch").Option("shadow aoe"),
-    spec::Spender("mind blast"), spec::Spender("smite"),
+    spec::Renewal("vampiric touch on attacker", spec::Subject::Attacker)
+        .Effect("vampiric touch")
+        .When(spec::Trigger("damage mana"))
+        .Option("shadow aoe"),
+    spec::Spender("mind blast").When(spec::Trigger("damage mana")),
+    spec::Spender("smite").When(spec::Trigger("damage mana")),
     // Filler: the wand, then the staff or mace
     spec::Filler("shoot").Requires(spec::Wields(spec::Gear::Wand)), spec::Filler("melee"));
 

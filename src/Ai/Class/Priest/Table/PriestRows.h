@@ -19,12 +19,17 @@ using spec::DispelOn;
 using spec::DispelType;
 using spec::HealthTier;
 
-// Survive: the shield on being attacked joins the bot's own survival; Fade drops threat above both shield rows, as
-// the old lists had it (fade 55 over the shield's 20; CFLK1: under them it was live and untried in groups)
+// Survive: Fade drops threat above the shield, as the old lists had it (fade 55 over the shield's 20; CFLK1: under it
+// it was live and untried in groups); the low-health shield waits out Weakened Soul, which the core refuses (KC.58)
 inline constexpr auto SurviveRows =
     spec::Rows(spec::Defensive("desperate prayer", HealthTier::Critical), spec::Shed("fade"),
-               spec::Defensive("power word: shield", HealthTier::Low),
-               spec::Defensive("power word: shield", HealthTier::Low).Instead("being attacked"));
+               spec::Defensive("power word: shield", HealthTier::Low).When(spec::Lacks("weakened soul")));
+
+// Rotation, at its head: the shield standing on the bot while attacked, without Weakened Soul and behind the mana
+// line (KC.58; the old "being attacked" Instead row, KC.26's end 3 as the mage's Ice Barrier)
+inline constexpr auto ShieldRows =
+    spec::Rows(spec::Renewal("power word: shield", spec::Subject::Self)
+                   .When(spec::Attackers(1), spec::Lacks("weakened soul"), spec::Trigger("damage mana")));
 
 // Option "cure": Abolish Disease, Cure Disease below it; the party pick holds the bot itself (CF.278)
 inline constexpr auto CureRows =

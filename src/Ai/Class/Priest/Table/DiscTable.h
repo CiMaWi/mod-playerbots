@@ -53,7 +53,7 @@ inline constexpr auto DiscRows = spec::Rows(
     // Flight (awareness AS12b): the hinders
     FleeHinderRows,
     // Rotation
-    race::RaceCooldownRows, RotationRows, ManaRows,
+    ShieldRows, race::RaceCooldownRows, RotationRows, ManaRows,
     // option "healer dps"
     HealerDpsRows,
     // Filler: the wand, then the staff or mace

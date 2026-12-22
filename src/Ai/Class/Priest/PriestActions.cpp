@@ -23,6 +23,12 @@ bool CastFadeAction::isUseful()
 
 bool CastRemoveShadowformAction::isUseful() { return botAI->HasAura("shadowform", AI_VALUE(Unit*, "self target")); }
 
+bool CastPowerWordShieldOnPartyAction::isUseful()
+{
+    Unit* const target = GetTarget();
+    return target && !botAI->HasAura("weakened soul", target) && HealPartyMemberAction::isUseful();
+}
+
 Unit* CastPowerWordShieldOnAlmostFullHealthBelowAction::GetTarget()
 {
     for (Player* player : ReachRule::MembersInReach(bot))

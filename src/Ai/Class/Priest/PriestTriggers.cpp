@@ -9,7 +9,14 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "PriestManaLine.h"
 #include "TargetValue.h"
+
+bool DamageManaTrigger::IsActive()
+{
+    return priest::SpendsOnDamage(botAI->HasAura("shadowform", bot), AI_VALUE2(uint8, "mana", "self target"),
+                                  sPlayerbotAIConfig.MediumMana);
+}
 
 bool ShadowProtectionTrigger::IsActive()
 {

@@ -297,6 +297,14 @@ void AddTacticStrategies(Player* player, PlayerbotAI* const facade, Engine* engi
             engine->addStrategy(row.Strategy, false);
     }
 }
+
+// KC.57: a solo priest that is not Shadow plays "holy dps" (below) and takes no "save mana", which vetoes Flash Heal
+// below 60 % mana at any health: its damage rows hold the mana line instead (KC.56). A grouped heal spec keeps it
+bool PlaysSoloHolyDps(Player* player, uint8 tab)
+{
+    return player->getClass() == CLASS_PRIEST && tab != PRIEST_TAB_SHADOW && !player->GetGroup() &&
+           (IsSelfBot(player) || sRandomPlayerbotMgr.IsRandomBot(player));
+}
 }  // namespace
 
 void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const facade, Engine* engine)
@@ -429,7 +437,7 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
 
     if (PlayerbotAI::IsHeal(player, true))
     {
-        if (sPlayerbotAIConfig.AutoSaveMana)
+        if (sPlayerbotAIConfig.AutoSaveMana && !PlaysSoloHolyDps(player, tab))
             engine->addStrategy("save mana", false);
         if (!sPlayerbotAIConfig.IsRestrictedHealerDPSMap(player->GetMapId()))
             engine->addStrategy("healer dps", false);
@@ -623,7 +631,7 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
                                              "world pvp", "retreat", "item fight", nullptr);
     }
 
-    if (sPlayerbotAIConfig.AutoSaveMana && PlayerbotAI::IsHeal(player, true))
+    if (sPlayerbotAIConfig.AutoSaveMana && PlayerbotAI::IsHeal(player, true) && !PlaysSoloHolyDps(player, tab))
         nonCombatEngine->addStrategy("save mana", false);
 
     if ((sRandomPlayerbotMgr.IsRandomBot(player)) && !player->InBattleground())

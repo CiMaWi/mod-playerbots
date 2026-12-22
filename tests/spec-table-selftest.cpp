@@ -55,6 +55,7 @@
 #include "MarksmanshipTable.h"
 #include "OffhealTable.h"
 #include "PaladinProtectionTable.h"
+#include "PriestManaLine.h"
 #include "ProtectionTable.h"
 #include "RelieveRowRules.h"
 #include "RestoTable.h"
@@ -1975,6 +1976,116 @@ void TestMageSurvivalRows()
     }
 }
 
+// KC13b-1 (KC.56, KC.58): the priest's mana line over the real tables. SpendsOnDamage over (form, mana) pairs; in Holy
+// dps and Shadow every damage row (a Spender, an Aoe, a Renewal on the target or an attacker) carries the "damage
+// mana" term and no Heal, Defensive, Filler or Recover row does; in the four priest tables the standing shield is a
+// Renewal on the bot with an attacker, without Weakened Soul and behind the line, the low-health shield holds the
+// Weakened Soul term without the line, and no shield row has an Instead. Each check also runs on a mutant that fails
+bool HasNamedTerm(spec::Row const& row, spec::Atom atom, std::string_view name)
+{
+    for (uint8_t t = 0; t < row.whenCount; ++t)
+        if (row.when[t].atom == atom && row.when[t].name == name)
+            return true;
+    return false;
+}
+
+using ManaLineRule = bool (*)(bool, uint32_t, uint32_t);
+
+bool ManaLineRuleHolds(ManaLineRule rule)
+{
+    return !rule(false, 0, 40) && !rule(false, 39, 40) && rule(false, 40, 40) && rule(false, 100, 40) &&
+           rule(true, 0, 40) && rule(true, 39, 40) && !rule(false, 49, 50);
+}
+
+bool PriestLineHolds(std::vector<spec::Row> const& rows)
+{
+    bool damage = false;
+    for (spec::Row const& row : rows)
+    {
+        bool const line = HasNamedTerm(row, spec::Atom::Trigger, "damage mana");
+        bool const damageRow = row.kind == spec::Kind::Spender || row.kind == spec::Kind::Aoe ||
+                               (row.kind == spec::Kind::Renewal &&
+                                (row.subject == spec::Subject::TargetMine || row.subject == spec::Subject::Target ||
+                                 row.subject == spec::Subject::Attacker));
+        bool const spareRow = row.kind == spec::Kind::Heal || row.kind == spec::Kind::Defensive ||
+                              row.kind == spec::Kind::Filler || row.kind == spec::Kind::Recover;
+        if ((damageRow && !line) || (spareRow && line))
+            return false;
+        damage = damage || damageRow;
+    }
+    return damage;
+}
+
+bool PriestShieldHolds(std::vector<spec::Row> const& rows)
+{
+    spec::Row const* standing = nullptr;
+    spec::Row const* low = nullptr;
+    for (spec::Row const& row : rows)
+    {
+        if (row.action != "power word: shield")
+            continue;
+        if (!row.instead.empty())
+            return false;
+        if (row.kind == spec::Kind::Renewal && row.subject == spec::Subject::Self)
+            standing = &row;
+        if (row.kind == spec::Kind::Defensive && row.health == spec::HealthTier::Low)
+            low = &row;
+    }
+    if (!standing || !low || spec::CheckRow(*standing) != spec::Fault::None)
+        return false;
+    bool attacked = false;
+    for (uint8_t t = 0; t < standing->whenCount; ++t)
+        attacked = attacked || (standing->when[t].atom == spec::Atom::Attackers && standing->when[t].number == 1);
+    return attacked && HasNamedTerm(*standing, spec::Atom::Lacks, "weakened soul") &&
+           HasNamedTerm(*standing, spec::Atom::Trigger, "damage mana") &&
+           HasNamedTerm(*low, spec::Atom::Lacks, "weakened soul") &&
+           !HasNamedTerm(*low, spec::Atom::Trigger, "damage mana");
+}
+
+std::vector<spec::Row> RowsOf(spec::TableView const& table) { return {table.rows, table.rows + table.count}; }
+
+void TestPriestManaLine()
+{
+    Check(ManaLineRuleHolds(&priest::SpendsOnDamage),
+          "priest: damage spends at or above the line or in Shadowform, not below it outside the form");
+    Check(!ManaLineRuleHolds([](bool form, uint32_t mana, uint32_t line) { return !form && mana >= line; }),
+          "priest: mutant: the form clause flipped fails the line rule");
+
+    for (spec::TableView const& table : {priest::HolyDpsTable.View(), priest::ShadowTable.View()})
+    {
+        std::string const name(table.name);
+        std::vector<spec::Row> const rows = RowsOf(table);
+        Check(PriestLineHolds(rows), name + ": every damage row holds the mana line, no spare row does");
+        std::vector<spec::Row> mutant = rows;
+        bool found = false;
+        for (spec::Row& row : mutant)
+            if (row.kind == spec::Kind::Spender && row.action == "smite")
+            {
+                row = WithoutTerm(row, spec::Atom::Trigger);
+                found = true;
+            }
+        Check(found && !PriestLineHolds(mutant), name + ": mutant: Smite without the line fails it");
+    }
+
+    for (spec::TableView const& table : {priest::DiscTable.View(), priest::HolyHealTable.View(),
+                                         priest::HolyDpsTable.View(), priest::ShadowTable.View()})
+    {
+        std::string const name(table.name);
+        std::vector<spec::Row> const rows = RowsOf(table);
+        Check(PriestShieldHolds(rows), name + ": both shield rows wait out Weakened Soul, the standing one the line");
+        std::vector<spec::Row> mutant = rows;
+        bool found = false;
+        for (spec::Row& row : mutant)
+            if (row.kind == spec::Kind::Defensive && row.action == "power word: shield")
+            {
+                row = WithoutTerm(row, spec::Atom::Lacks);
+                found = true;
+            }
+        Check(found && !PriestShieldHolds(mutant),
+              name + ": mutant: the low-health shield without Weakened Soul's term fails it");
+    }
+}
+
 int main()
 {
     TestInvariant();
@@ -2009,6 +2120,7 @@ int main()
     TestArcaneBlastPhase();
     TestMageEscapeAttackers();
     TestMageSurvivalRows();
+    TestPriestManaLine();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

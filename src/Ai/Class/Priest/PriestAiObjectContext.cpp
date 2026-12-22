@@ -87,12 +87,14 @@ public:
         creators["vampiric embrace"] = &PriestTriggerFactoryInternal::vampiric_embrace;
         creators["shadow protection"] = &PriestTriggerFactoryInternal::shadow_protection;
         creators["shadow protection on party"] = &PriestTriggerFactoryInternal::shadow_protection_on_party;
+        creators["damage mana"] = &PriestTriggerFactoryInternal::damage_mana;
         creators["tactic interrupt silence"] = &PriestTriggerFactoryInternal::tactic_interrupt_silence;
         creators["tactic interrupt silence on enemy healer"] =
             &PriestTriggerFactoryInternal::tactic_interrupt_silence_on_enemy_healer;
     }
 
 private:
+    static Trigger* damage_mana(PlayerbotAI* botAI) { return new DamageManaTrigger(botAI); }
     static Trigger* vampiric_embrace(PlayerbotAI* botAI) { return new VampiricEmbraceTrigger(botAI); }
     static Trigger* dispel_magic(PlayerbotAI* botAI) { return new DispelMagicTrigger(botAI); }
     static Trigger* dispel_magic_party_member(PlayerbotAI* botAI) { return new DispelMagicPartyMemberTrigger(botAI); }
