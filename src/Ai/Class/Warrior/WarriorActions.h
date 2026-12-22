@@ -210,6 +210,9 @@ class CastShatteringThrowAction : public CastSpellAction
 public:
     CastShatteringThrowAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "shattering throw") {}
 
+    // An enemy in the bot's fights, in reach, under an immunity the throw removes
+    static Unit* ImmuneEnemy(Player* bot);
+
     bool Execute(Event event) override;
     bool isUseful() override;
     bool isPossible() override;

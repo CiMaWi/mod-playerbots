@@ -6,6 +6,9 @@
 
 #include "WarriorActions.h"
 
+#include <algorithm>
+#include <iterator>
+
 #include "AiFactory.h"
 #include "Playerbots.h"
 #include "ReachRule.h"
@@ -15,9 +18,9 @@
 namespace
 {
 constexpr uint32 SPELL_RETALIATION = 20230;
-constexpr uint32 SPELL_DIVINE_SHIELD = 642;
-constexpr uint32 SPELL_ICE_BLOCK = 45438;
-constexpr uint32 SPELL_BLESSING_OF_PROTECTION = 41450;
+// Divine Shield, Ice Block, the Blessing of Protection of creatures and the paladin's three ranks
+constexpr uint32 SHATTERED_IMMUNITIES[] = {642, 45438, 41450, 1022, 5599, 10278};
+constexpr float SHATTERING_THROW_YARDS = 25.0f;
 constexpr uint32 SPELL_VIGILANCE = 50720;
 constexpr uint32 SPELL_SHATTERING_THROW = 64382;
 constexpr uint32 SPELL_STANCE_MASTERY = 12678;
@@ -140,26 +143,27 @@ bool CastRetaliationAction::isUseful()
     return meleeAttackers >= 2;
 }
 
-Unit* CastShatteringThrowAction::GetTarget()
+// Read from the bot's own fights: the target lists leave an enemy out while it is immune
+Unit* CastShatteringThrowAction::ImmuneEnemy(Player* bot)
 {
-    GuidVector enemies = AI_VALUE(GuidVector, "possible targets");
-
-    for (ObjectGuid const& guid : enemies)
+    auto const immune = [bot](Unit* enemy)
     {
-        Unit* enemy = botAI->GetUnit(guid);
-        if (!enemy || !enemy->IsAlive() || enemy->IsFriendlyTo(bot))
-            continue;
+        return enemy && enemy->IsAlive() && !enemy->IsFriendlyTo(bot) &&
+               bot->IsWithinDistInMap(enemy, SHATTERING_THROW_YARDS) &&
+               std::any_of(std::begin(SHATTERED_IMMUNITIES), std::end(SHATTERED_IMMUNITIES),
+                           [enemy](uint32 spellId) { return enemy->HasAura(spellId); });
+    };
 
-        if (bot->IsWithinDistInMap(enemy, 25.0f) &&
-            (enemy->HasAura(SPELL_DIVINE_SHIELD) || enemy->HasAura(SPELL_ICE_BLOCK) ||
-             enemy->HasAura(SPELL_BLESSING_OF_PROTECTION)))
-        {
+    for (auto const& [guid, ref] : bot->GetCombatManager().GetPvPCombatRefs())
+        if (Unit* const enemy = ref->GetOther(bot); immune(enemy))
             return enemy;
-        }
-    }
-
+    for (auto const& [guid, ref] : bot->GetCombatManager().GetPvECombatRefs())
+        if (Unit* const enemy = ref->GetOther(bot); immune(enemy))
+            return enemy;
     return nullptr;
 }
+
+Unit* CastShatteringThrowAction::GetTarget() { return ImmuneEnemy(bot); }
 
 bool CastShatteringThrowAction::Execute(Event /*event*/)
 {
@@ -172,26 +176,7 @@ bool CastShatteringThrowAction::Execute(Event /*event*/)
 
 bool CastShatteringThrowAction::isUseful()
 {
-    if (!bot->HasSpell(SPELL_SHATTERING_THROW) || bot->HasSpellCooldown(SPELL_SHATTERING_THROW))
-        return false;
-
-    GuidVector enemies = AI_VALUE(GuidVector, "possible targets");
-
-    for (ObjectGuid const& guid : enemies)
-    {
-        Unit* enemy = botAI->GetUnit(guid);
-        if (!enemy || !enemy->IsAlive() || enemy->IsFriendlyTo(bot))
-            continue;
-
-        if (bot->IsWithinDistInMap(enemy, 25.0f) &&
-            (enemy->HasAura(SPELL_DIVINE_SHIELD) || enemy->HasAura(SPELL_ICE_BLOCK) ||
-             enemy->HasAura(SPELL_BLESSING_OF_PROTECTION)))
-        {
-            return true;
-        }
-    }
-
-    return false;
+    return bot->HasSpell(SPELL_SHATTERING_THROW) && !bot->HasSpellCooldown(SPELL_SHATTERING_THROW) && GetTarget();
 }
 
 bool CastShatteringThrowAction::isPossible()

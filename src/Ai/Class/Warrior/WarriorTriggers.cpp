@@ -9,6 +9,7 @@
 #include "ChargeStanceRules.h"
 #include "Playerbots.h"
 #include "ReachRule.h"
+#include "WarriorActions.h"
 
 namespace
 {
@@ -16,9 +17,6 @@ constexpr uint32 SPELL_ENRAGED_REGENERATION = 55694;
 constexpr uint32 SPELL_WARBRINGER = 57499;
 constexpr uint32 SPELL_VIGILANCE = 50720;
 constexpr uint32 SPELL_SHATTERING_THROW = 64382;
-constexpr uint32 SPELL_DIVINE_SHIELD = 642;
-constexpr uint32 SPELL_ICE_BLOCK = 45438;
-constexpr uint32 SPELL_BLESSING_OF_PROTECTION = 41450;
 
 constexpr float LONG_LIFE_SECONDS = 30.0f;
 
@@ -90,24 +88,6 @@ bool LongTargetLifeTrigger::IsActive()
 
 bool ShatteringThrowTrigger::IsActive()
 {
-    if (!bot->HasSpell(SPELL_SHATTERING_THROW) || bot->HasSpellCooldown(SPELL_SHATTERING_THROW))
-        return false;
-
-    GuidVector enemies = AI_VALUE(GuidVector, "possible targets");
-
-    for (ObjectGuid const& guid : enemies)
-    {
-        Unit* enemy = botAI->GetUnit(guid);
-        if (!enemy || !enemy->IsAlive() || enemy->IsFriendlyTo(bot))
-            continue;
-
-        if (bot->IsWithinDistInMap(enemy, 25.0f) &&
-            (enemy->HasAura(SPELL_DIVINE_SHIELD) || enemy->HasAura(SPELL_ICE_BLOCK) ||
-             enemy->HasAura(SPELL_BLESSING_OF_PROTECTION)))
-        {
-            return true;
-        }
-    }
-
-    return false;
+    return bot->HasSpell(SPELL_SHATTERING_THROW) && !bot->HasSpellCooldown(SPELL_SHATTERING_THROW) &&
+           CastShatteringThrowAction::ImmuneEnemy(bot);
 }

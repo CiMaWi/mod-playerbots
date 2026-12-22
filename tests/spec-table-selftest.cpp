@@ -942,7 +942,8 @@ void TestRowChecks()
         return active.count(key) ? spec::SpellName::Active
                                  : (passive.count(key) ? spec::SpellName::Passive : spec::SpellName::Unknown);
     };
-    resolve.actionSpell = [](std::string_view action) {
+    resolve.actionSpell = [](std::string_view action)
+    {
         return action == "melee" ? std::string() : (action == "lightning bolt" ? "lightnin bolt" : std::string(action));
     };
     resolve.inSiblingGroup = [](std::string_view) { return true; };
