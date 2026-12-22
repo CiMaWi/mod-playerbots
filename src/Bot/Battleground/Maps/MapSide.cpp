@@ -15,13 +15,13 @@ using BgSide::MapRules;
 struct HeadsRule
 {
     std::string_view Name;
-    uint8_t MapRules::* Field;
+    uint8_t MapRules::*Field;
 };
 
 struct NumberRule
 {
     std::string_view Name;
-    float MapRules::* Field;
+    float MapRules::*Field;
 };
 
 constexpr std::array HEADS_RULES = {HeadsRule{"quietguards", &MapRules::QuietGuards},
