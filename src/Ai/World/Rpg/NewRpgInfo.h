@@ -174,6 +174,13 @@ struct NewRpgInfo
         Objectives::Area area{Objectives::Area::Count};  // Count: the area of the zone the bot is in
         uint8 point{NO_POINT};                           // the place in the area's points it goes to or holds
         bool single{false};                              // an order for this point alone
+        bool quests{false};                              // it takes the area's quests first and works them
+        // The giver of a quest the bot came for (WOP15, ObjectiveQuests.h), before the area's own work
+        bool gotQuests{false};  // the giver was seen to, or none was due
+        WorldPosition giver{};  // invalid until chosen
+        uint32 giverEntry{0};
+        bool giverIsObject{false};
+        uint32 giverMs{0};                               // it came to the giver's place
         uint32 stayMs{0};                                // the visit's length from its first arrival; 0: its work's
         uint32 wayMs{0};                                 // the time its way may take; 0: the rules' default
         uint8 tried{0};                                  // a bit per point done or given up in this visit

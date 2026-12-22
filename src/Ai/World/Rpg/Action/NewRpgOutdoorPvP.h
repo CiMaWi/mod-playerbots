@@ -38,6 +38,8 @@ public:
     static bool WithUnflaggedPerson(Player* bot);
 
 private:
+    // A visit for the area's quests goes to their giver first (WOP15). Empty: nothing to fetch, or it is done
+    std::optional<bool> FetchQuests(NewRpgInfo::OutdoorPvP& data, Objectives::AreaRow const& row, uint32 now);
     // The area's state and, inside the radius, the bar: once a second
     void Look(NewRpgInfo::OutdoorPvP& data, Objectives::AreaRow const& row, uint32 now);
     // The next point with work; false: none is left

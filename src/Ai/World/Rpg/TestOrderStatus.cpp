@@ -115,7 +115,7 @@ std::optional<NewRpgInfo::RpgData> OrderedStatus(Player* bot, TravelOrder const&
             refusal = order.entry ? "no such capture point" : "no objective in the zone";
             return std::nullopt;
         }
-        return NewRpgInfo::OutdoorPvP{.area = row->area};
+        return NewRpgInfo::OutdoorPvP{.area = row->area, .quests = true};
     }
     if (word == "fish")
         return NewRpgInfo::DoFish{.shore = order.dest, .planMs = order.entry * MINUTE * IN_MILLISECONDS};

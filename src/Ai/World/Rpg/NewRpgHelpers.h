@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <vector>
 
 #include "ObjectGuid.h"
@@ -89,7 +90,11 @@ void KeepLogKillValues(PlayerbotAI* botAI, Player* bot, std::uint64_t& log);
 class LogAccept
 {
 public:
-    explicit LogAccept(Player* bot) : _bot(bot) {}
+    // `objectiveQuests`: as Take::Facts'; empty: those of the outdoor PvP visit the bot is on (WOP15)
+    explicit LogAccept(Player* bot, std::span<std::uint32_t const> objectiveQuests = {})
+        : _bot(bot), _objectiveQuests(objectiveQuests)
+    {
+    }
     LogAccept(LogAccept const&) = delete;
     LogAccept& operator=(LogAccept const&) = delete;
 
@@ -103,6 +108,7 @@ private:
     std::int32_t _grayLevel{0};
     std::uint32_t _yellowTakes{0};
     std::vector<std::uint32_t> _givenUp;
+    std::span<std::uint32_t const> _objectiveQuests;
     std::shared_ptr<Planner::QuestIndex const> _index;  // null while it builds
 };
 

@@ -155,6 +155,20 @@ int main()
     Check(ChooseSource(sources, 0b010, 90.0f, 0.0f) == 0u, "carry: one looked at is passed");
     Check(!ChooseSource(sources, 0b111, 0.0f, 0.0f), "carry: none is left");
 
+    // What the bot's quests still want (WOP15)
+    AreaRow const& towers = RowOf(Area::EasternPlaguelands);
+    AreaState seen;
+    Check(WantedLeft(towers, seen, SIDE_HORDE, 0b0010, 0), "a lacked point nothing is known of is worth a look");
+    Check(!WantedLeft(towers, seen, SIDE_HORDE, 0b0010, 0b0010), "a tried one is not");
+    Check(!WantedLeft(towers, seen, SIDE_HORDE, 0, 0), "a quest that lacks nothing wants nothing");
+    seen.points[1].owner = SIDE_HORDE;
+    Check(!WantedLeft(towers, seen, SIDE_HORDE, 0b0010, 0), "the own side's point gives no credit");
+    Check(WantedLeft(towers, seen, SIDE_HORDE, ALL_WANTED, 0), "any other does where all are wanted");
+    Check(WantedLeft(RowOf(Area::Silithus), {}, SIDE_HORDE, ALL_WANTED, 0) &&
+              !WantedLeft(RowOf(Area::Silithus), {}, SIDE_HORDE, 0, 0),
+          "carrying: as long as a quest wants a delivery");
+    Check(Failed(Outcome::Abandoned, "no_quest"), "a giver that gave nothing keeps it away for a while");
+
     std::cout << "objective-run: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

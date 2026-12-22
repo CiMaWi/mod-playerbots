@@ -7,10 +7,12 @@
 #ifndef _PLAYERBOT_OBJECTIVETABLE_H
 #define _PLAYERBOT_OBJECTIVETABLE_H
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <vector>
 
 // The outdoor PvP objectives (outdoor-pvp-objectives WOP10, plan section 3.2): what each of the seven areas is made
 // of. Plain data, game-free; ObjectiveCatalog compares it with the loaded world at startup and switches a row off that
@@ -64,6 +66,7 @@ struct Point
     float z;
     char const* word;
     PointStates states;
+    std::uint32_t credit{0};  // the creature its capture counts as in the area's quests; 0: none of its own
 };
 
 // A place where a load is handed over: an area trigger
@@ -88,7 +91,6 @@ struct ObjectiveQuest
     std::uint32_t id;
     std::uint8_t side;
     bool repeats;       // a daily
-    bool visitCredits;  // a script gives the credit at the objective: the quest executors call it unsupported
 };
 
 struct AreaRow
@@ -109,17 +111,17 @@ struct AreaRow
 };
 
 inline constexpr Point PLAGUELANDS_POINTS[] = {
-    {182097, 2574.51f, -4794.89f, 144.704f, "eastwall", {2361, 2354, 2356, 2359, 2360}},
-    {181899, 3181.08f, -4379.36f, 174.123f, "northpass", {2352, 2372, 2373, 2362, 2363}},
+    {182097, 2574.51f, -4794.89f, 144.704f, "eastwall", {2361, 2354, 2356, 2359, 2360}, 17690},
+    {181899, 3181.08f, -4379.36f, 174.123f, "northpass", {2352, 2372, 2373, 2362, 2363}, 17696},
     // The client has no icon of its own for the horde taking it: the core sends the neutral one's id twice,
     // the last time as 0, so a player there sees no icon at all and a bot reads "unknown"
-    {182098, 2962.71f, -3042.31f, 154.789f, "plaguewood", {2353, 2370, 2371, 2366, 0}},
-    {182096, 1860.85f, -3731.23f, 196.716f, "crownguard", {2355, 2378, 2379, 2374, 2375}},
+    {182098, 2962.71f, -3042.31f, 154.789f, "plaguewood", {2353, 2370, 2371, 2366, 0}, 17698},
+    {182096, 1860.85f, -3731.23f, 196.716f, "crownguard", {2355, 2378, 2379, 2374, 2375}, 17689},
 };
 inline constexpr Point HELLFIRE_POINTS[] = {
-    {182175, -471.462f, 3451.09f, 34.6432f, "broken_hill", {2485, 2483, 2484}},
-    {182174, -184.889f, 3476.93f, 38.205f, "overlook", {2482, 2480, 2481}},
-    {182173, -290.016f, 3702.42f, 56.6729f, "stadium", {2472, 2471, 2470}},
+    {182175, -471.462f, 3451.09f, 34.6432f, "broken_hill", {2485, 2483, 2484}, 19032},
+    {182174, -184.889f, 3476.93f, 38.205f, "overlook", {2482, 2480, 2481}, 19028},
+    {182173, -290.016f, 3702.42f, 56.6729f, "stadium", {2472, 2471, 2470}, 19029},
 };
 inline constexpr Point TEROKKAR_POINTS[] = {
     {183104, -3081.65f, 5335.03f, 17.1853f, "northwest", {2681, 2683, 2682}},
@@ -140,21 +142,17 @@ inline constexpr Point VENTURE_BAY_POINTS[] = {
     {189310, 2483.68f, -1873.6f, 10.6877f, "lighthouse", {}},
 };
 
-inline constexpr ObjectiveQuest PLAGUELANDS_QUESTS[] = {{9664, SIDE_ALLIANCE, false, false},
-                                                        {9665, SIDE_HORDE, false, false}};
-inline constexpr ObjectiveQuest SILITHUS_QUESTS[] = {{9419, SIDE_ALLIANCE, false, false},
-                                                     {9422, SIDE_HORDE, false, false}};
+inline constexpr ObjectiveQuest PLAGUELANDS_QUESTS[] = {{9664, SIDE_ALLIANCE, false}, {9665, SIDE_HORDE, false}};
+inline constexpr ObjectiveQuest SILITHUS_QUESTS[] = {{9419, SIDE_ALLIANCE, false}, {9422, SIDE_HORDE, false}};
 inline constexpr ObjectiveQuest HELLFIRE_QUESTS[] = {
-    {13408, SIDE_ALLIANCE, false, false}, {13410, SIDE_ALLIANCE, false, false}, {10106, SIDE_ALLIANCE, true, false},
-    {13409, SIDE_HORDE, false, false},    {13411, SIDE_HORDE, false, false},    {10110, SIDE_HORDE, true, false},
+    {13408, SIDE_ALLIANCE, false}, {13410, SIDE_ALLIANCE, false}, {10106, SIDE_ALLIANCE, true},
+    {13409, SIDE_HORDE, false},    {13411, SIDE_HORDE, false},    {10110, SIDE_HORDE, true},
 };
-inline constexpr ObjectiveQuest TEROKKAR_QUESTS[] = {{11505, SIDE_ALLIANCE, true, true},
-                                                     {11506, SIDE_HORDE, true, true}};
-inline constexpr ObjectiveQuest HALAA_QUESTS[] = {{11502, SIDE_ALLIANCE, true, false},
-                                                  {11503, SIDE_HORDE, true, false}};
+inline constexpr ObjectiveQuest TEROKKAR_QUESTS[] = {{11505, SIDE_ALLIANCE, true}, {11506, SIDE_HORDE, true}};
+inline constexpr ObjectiveQuest HALAA_QUESTS[] = {{11502, SIDE_ALLIANCE, true}, {11503, SIDE_HORDE, true}};
 inline constexpr ObjectiveQuest VENTURE_BAY_QUESTS[] = {
-    {12316, SIDE_ALLIANCE, true, false},
-    {12317, SIDE_HORDE, true, false},
+    {12316, SIDE_ALLIANCE, true},
+    {12317, SIDE_HORDE, true},
 };
 
 // In Area's order
@@ -191,6 +189,20 @@ constexpr AreaRow const* RowOfZone(std::uint32_t zone)
         if (row.zone == zone)
             return &row;
     return nullptr;
+}
+// The quests of every area, sorted: what the take rules let through for a bot that visits for them
+inline std::vector<std::uint32_t> const& QuestIds()
+{
+    static std::vector<std::uint32_t> const ids = []
+    {
+        std::vector<std::uint32_t> all;
+        for (AreaRow const& row : AREAS)
+            for (ObjectiveQuest const& quest : row.quests)
+                all.push_back(quest.id);
+        std::sort(all.begin(), all.end());
+        return all;
+    }();
+    return ids;
 }
 }  // namespace Objectives
 

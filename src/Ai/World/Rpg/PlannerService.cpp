@@ -83,6 +83,7 @@
 #include "ObjectiveCatalog.h"
 #include "ObjectiveCrowd.h"
 #include "ObjectiveMemory.h"
+#include "ObjectiveQuests.h"
 #include "ObjectiveWishRules.h"
 #include "PerfMonitor.h"
 #include "PersonInvites.h"
@@ -1335,6 +1336,7 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
             float const drive = traits ? TraitRules::Unit(*traits, TraitRules::Trait::Drive) : 0.0f;
             NewRpgInfo::OutdoorPvP visit;
             visit.area = row->area;
+            visit.quests = goal.reason == Objectives::REASON_QUEST;
             float const stay = Objectives::StayMinutes(drive);
             visit.stayMs = static_cast<uint32>(stay * MINUTE * IN_MILLISECONDS);
             visit.wayMs = Objectives::WayMs(goal.minutes - stay);
@@ -2994,6 +2996,15 @@ std::vector<Goals::ObjectiveCandidate> ObjectivesOf(PlayerbotAI* botAI, Player* 
         facts.knownMinutesAgo = static_cast<uint32>(minutesAgo(memory.seenMs).value_or(0.0f));
         facts.leftMinutesAgo = minutesAgo(memory.leftMs);
         facts.failedMinutesAgo = minutesAgo(memory.failedMs);
+        if (!TestConstraints::QuestChoicesAllowed(botAI->testConstraints))
+        {
+            candidates.push_back(std::move(candidate));
+            continue;
+        }
+        ObjectiveQuests::Errand const errand = ObjectiveQuests::Of(botAI, row, facts.known);
+        facts.questWorth = errand.worth;
+        if (errand.giver)  // a quest not taken yet: the visit's first way
+            candidate.place = {errand.giver->mapId, errand.giver->x, errand.giver->y, errand.giver->z};
         candidates.push_back(std::move(candidate));
     }
     return candidates;

@@ -29,6 +29,7 @@
 #include "ObjectiveBoard.h"
 #include "ObjectiveCatalog.h"
 #include "ObjectiveMemory.h"
+#include "ObjectiveQuests.h"
 #include "ObjectiveRunRules.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -60,6 +61,10 @@ constexpr int SPOT_TRIES = 4;
 constexpr uint32 LOOK_MS = 1000;
 constexpr float LOAD_REACH_YARDS = 4.0f;     // it clicks a load from this near (the core allows INTERACTION_DISTANCE)
 constexpr float SOURCE_REACH_YARDS = 20.0f;  // from this near it sees whether a load lies at a source
+constexpr float GIVER_SIGHT_YARDS = 15.0f;   // the walk to a quest's giver ends this near its place
+constexpr float GIVER_SEARCH_YARDS = 40.0f;  // it may have walked off its place
+constexpr float GIVER_REACH_YARDS = 3.0f;
+constexpr uint32 GIVER_WAIT_MS = 2 * MINUTE * IN_MILLISECONDS;
 constexpr float DEPOT_REACH_YARDS = 2.0f;    // the depots' triggers have a radius of 4
 constexpr uint32 ACT_AGAIN_MS = 3 * IN_MILLISECONDS;  // after a click or a hand-in the server has answered by then
 constexpr uint8 TAKE_TRIES = 3;
@@ -111,6 +116,14 @@ bool Inside(Player* bot, Objectives::AreaRow const& row, uint8 point, float shar
     return bot->GetExactDist(place.x, place.y, place.z) <= share * ObjectiveCatalog::RadiusOf(row.area, point);
 }
 
+// The points the bot's quests lack (ObjectiveQuests::Wanted), on a visit for them
+uint8 Wanted(Player* bot, Visit const& data, Objectives::AreaRow const& row)
+{
+    return data.quests ? ObjectiveQuests::Wanted(bot, row) : uint8(0);
+}
+
+bool Fetches(Visit const& data) { return data.quests && !data.gotQuests; }
+
 // What opens the object for the bot, as its client would pick it: a spell it knows for the object's kind of lock, else
 // the configured one for plain objects (OpenLootAction::GetOpeningSpell does the same for loot)
 uint32 OpeningSpell(Player* bot, GameObject const* object)
@@ -150,8 +163,7 @@ Objectives::CarryFacts CarryFactsOf(Player* bot, Visit const& data, Objectives::
     facts.loadInSight = !data.load.IsEmpty();
     facts.placeLeft =
         Objectives::ChooseSource(ObjectiveCatalog::SourcesOf(row.area), data.looked, 0.0f, 0.0f).has_value();
-    // The quests that want a delivery come with outdoor-pvp-objectives WOP15
-    facts.goesOn = !data.single && Objectives::GoesOn(data.taken, false);
+    facts.goesOn = !data.single && Objectives::GoesOn(data.taken, Wanted(bot, data, row) != 0);
     facts.switchedOff = !IsOn(row.area);
     facts.grouped = NewRpgOutdoorPvpAction::WithUnflaggedPerson(bot);
     facts.delivered = data.taken;
@@ -201,6 +213,8 @@ bool NewRpgOutdoorPvpAction::Execute(Event /*event*/)
     }
     Attend(botAI, data);
     Objectives::AreaRow const& row = Objectives::RowOf(data.area);
+    if (std::optional<bool> const fetching = FetchQuests(data, row, now))
+        return *fetching;
     if (row.work == Objectives::Work::Carry)
         return Carry(data, row, now);
     if (data.point == Visit::NO_POINT && !Choose(data, row, now))
@@ -231,13 +245,15 @@ bool NewRpgOutdoorPvpAction::Execute(Event /*event*/)
                 ++botAI->objectiveMemory.results;
                 Note(bot, data, "taken", row.points[data.point].word, data.taken);
             }
-            // The quests that want a point come with outdoor-pvp-objectives WOP15
-            if (data.single || !Objectives::GoesOn(data.taken, false))
+            data.tried |= static_cast<uint8>(1u << data.point);
+            if (data.single ||
+                !Objectives::GoesOn(data.taken,
+                                    Objectives::WantedLeft(row, Seen(botAI, row), static_cast<uint8>(bot->GetTeamId()),
+                                                           Wanted(bot, data, row), data.tried)))
             {
                 RpgStatus::End(botAI, StatusEnd::Outcome::Finished, {.word = verdict.word});
                 return true;
             }
-            data.tried |= static_cast<uint8>(1u << data.point);
             data.point = Visit::NO_POINT;
             return true;
         case Objectives::Step::Go:
@@ -251,6 +267,56 @@ bool NewRpgOutdoorPvpAction::Execute(Event /*event*/)
             return Hold(data, row, now);
     }
     return false;
+}
+
+std::optional<bool> NewRpgOutdoorPvpAction::FetchQuests(Visit& data, Objectives::AreaRow const& row, uint32 now)
+{
+    if (!Fetches(data))
+        return std::nullopt;
+    auto const done = [&data]
+    {
+        data.gotQuests = true;
+        data.setOutMs = 0;  // the way to the area's own work begins
+    };
+    if (!data.giverEntry)
+    {
+        ObjectiveQuests::Errand const errand = ObjectiveQuests::Of(botAI, row, std::nullopt);
+        if (!errand.giver)
+        {
+            done();
+            return std::nullopt;
+        }
+        data.giver = WorldPosition(errand.giver->mapId, errand.giver->x, errand.giver->y, errand.giver->z);
+        data.giverEntry = errand.giver->entry;
+        data.giverIsObject = errand.giver->isObject;
+        data.setOutMs = now;
+        Note(bot, data, "go", "giver", bot->GetExactDist(data.giver));
+    }
+    // A failed walk ends the status, and `data` with it: nothing is read after this
+    if (!data.giverMs)
+    {
+        if (std::optional<bool> const walk = Away(data.giver, GIVER_SIGHT_YARDS))
+            return *walk;
+        data.giverMs = now;
+    }
+    WorldObject* giver = nullptr;
+    if (data.giverIsObject)
+        giver = bot->FindNearestGameObject(data.giverEntry, GIVER_SEARCH_YARDS);
+    else
+        giver = bot->FindNearestCreature(data.giverEntry, GIVER_SEARCH_YARDS);
+    ::GoTo::Answer const way = giver ? Approach(giver->GetGUID(), GIVER_REACH_YARDS) : ::GoTo::Answer::Failed;
+    if (way == ::GoTo::Answer::Going)
+        return true;
+    bool const talked = way == ::GoTo::Answer::There && InteractWithNpcOrGameObjectForQuest(giver->GetGUID());
+    // Away, dead or busy: it waits a while for the giver
+    if (!talked && getMSTimeDiff(data.giverMs, now) < GIVER_WAIT_MS)
+        return ForceToWait(urand(STAND_MIN_MS, STAND_MAX_MS));
+    Note(bot, data, "quest", talked ? "asked" : "no_giver", ObjectiveQuests::Wanted(bot, row) ? 1.0f : 0.0f);
+    done();
+    if (ObjectiveQuests::Wanted(bot, row))
+        return true;
+    RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned, {.word = "no_quest"});
+    return true;
 }
 
 void NewRpgOutdoorPvpAction::Look(Visit& data, Objectives::AreaRow const& row, uint32 now)
@@ -288,11 +354,13 @@ void NewRpgOutdoorPvpAction::Look(Visit& data, Objectives::AreaRow const& row, u
 bool NewRpgOutdoorPvpAction::Choose(Visit& data, Objectives::AreaRow const& row, uint32 now)
 {
     std::array<Objectives::PointFacts, Objectives::MAX_POINTS> facts{};
+    uint8 const wanted = Wanted(bot, data, row);
     for (std::size_t at = 0; at < row.points.size() && at < facts.size(); ++at)
     {
         Objectives::Point const& place = row.points[at];
         facts[at].yards = bot->GetMapId() == row.map ? bot->GetExactDist(place.x, place.y, place.z) : 0.0f;
         facts[at].skip = (data.tried >> at) & 1u;
+        facts[at].wanted = (wanted >> at) & 1u;
     }
     std::optional<std::size_t> const best =
         Objectives::ChoosePoint(row, Seen(botAI, row), static_cast<uint8>(bot->GetTeamId()), facts);
@@ -565,7 +633,8 @@ bool NewRpgOutdoorPvpAction::EndOverdue(PlayerbotAI* botAI)
     if (!data || data->area >= Objectives::Area::Count)
         return false;
     Attend(botAI, *data);
-    if (Objectives::AreaRow const& row = Objectives::RowOf(data->area); row.work == Objectives::Work::Carry)
+    if (Objectives::AreaRow const& row = Objectives::RowOf(data->area);
+        row.work == Objectives::Work::Carry && !Fetches(*data))
     {
         WatchCarry(botAI, *data, row, Now());
         // Where the next load is, is the visit's own ticks'

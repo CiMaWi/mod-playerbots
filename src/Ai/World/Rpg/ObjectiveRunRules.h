@@ -104,7 +104,22 @@ constexpr bool Progressed(std::uint32_t before, std::uint32_t now, std::uint8_t 
 inline bool Failed(StatusEnd::Outcome outcome, std::string_view word)
 {
     return outcome == StatusEnd::Outcome::Stuck || outcome == StatusEnd::Outcome::Danger || word == "deaths" ||
-           word == "no_progress" || word == "no_load";
+           word == "no_progress" || word == "no_load" || word == "no_quest";
+}
+
+inline constexpr std::uint8_t ALL_WANTED = 0xFF;
+
+// Whether the bot's quests still want something of the area: a point they lack that has work for the side and was not
+// tried yet. `wanted`: a bit per point the quests lack, all of them where the points give no credit of their own
+inline bool WantedLeft(AreaRow const& row, AreaState const& state, std::uint8_t side, std::uint8_t wanted,
+                       std::uint8_t tried)
+{
+    if (row.work == Work::Carry)
+        return wanted != 0;
+    for (std::size_t at = 0; at < std::min(row.points.size(), MAX_POINTS); ++at)
+        if (((wanted >> at) & 1u) && !((tried >> at) & 1u) && HasWork(state.points[at], side))
+            return true;
+    return false;
 }
 
 // Whether the visit goes on to another point after a result: a quest still wants one, or it has not taken enough yet

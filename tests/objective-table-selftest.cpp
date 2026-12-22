@@ -103,6 +103,14 @@ int main()
             Check(AREAS[other].zone != row.zone && AREAS[other].scriptType != row.scriptType,
                   name + ": its zone and script are its own");
     }
+    Check(std::is_sorted(QuestIds().begin(), QuestIds().end()) && QuestIds().size() == 16,
+          "every area's quests, sorted");
+    for (AreaRow const& row : AREAS)
+        for (Point const& point : row.points)
+            for (Point const& twin : row.points)
+                Check(
+                    &twin == &point || (!twin.credit == !point.credit && (!twin.credit || twin.credit != point.credit)),
+                    std::string(row.word) + ": all its points have a credit of their own, or none has");
     Check(!RowOfZone(1), "a zone without an objective has no row");
 
     // The startup check: a world built from the table holds; one wrong id is named
@@ -118,14 +126,14 @@ int main()
     AreaRow copy = plaguelands;
     copy.points = broken;
     Check(flaw(copy, {}) == "capture_point 1", "a wrong capture point is refused");
-    ObjectiveQuest const missing[] = {{2, SIDE_ALLIANCE, false, false}};
+    ObjectiveQuest const missing[] = {{2, SIDE_ALLIANCE, false}};
     copy = plaguelands;
     copy.quests = missing;
     Check(flaw(copy, {}) == "quest 2", "a wrong quest is refused");
-    ObjectiveQuest const swapped[] = {{9664, SIDE_HORDE, false, false}};
+    ObjectiveQuest const swapped[] = {{9664, SIDE_HORDE, false}};
     copy.quests = swapped;
     Check(flaw(copy, {}) == "quest_side 9664", "a quest of the other side is refused");
-    ObjectiveQuest const daily[] = {{9664, SIDE_ALLIANCE, true, false}};
+    ObjectiveQuest const daily[] = {{9664, SIDE_ALLIANCE, true}};
     copy.quests = daily;
     Check(flaw(copy, {}) == "quest_repeats 9664", "a daily that is none is refused");
     copy = plaguelands;
