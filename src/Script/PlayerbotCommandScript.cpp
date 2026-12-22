@@ -83,6 +83,7 @@
 #include "ObjectMgr.h"
 #include "Opcodes.h"
 #include "PerfMonitor.h"
+#include "PlannerCommands.h"
 #include "PlannerService.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"

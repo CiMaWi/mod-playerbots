@@ -21,7 +21,7 @@
 #include "GameObject.h"
 #include "Map.h"
 #include "ObjectMgr.h"
-#include "PlannerService.h"
+#include "PlannerIndexViews.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"

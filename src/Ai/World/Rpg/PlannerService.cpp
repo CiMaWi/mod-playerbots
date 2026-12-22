@@ -50,6 +50,8 @@
 #include "PerfMonitor.h"
 #include "PersonInvites.h"
 #include "PlannerBotState.h"
+#include "PlannerCommands.h"
+#include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
 #include "PlannerInternal.h"
 #include "PlannerPool.h"

@@ -13,6 +13,7 @@
 #include "Item.h"
 #include "ItemTemplate.h"
 #include "PerfMonitor.h"
+#include "PlannerIndexViews.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "SharedDefines.h"

@@ -25,6 +25,7 @@
 #include "ItemWorthRules.h"
 #include "LoadoutSwap.h"
 #include "NewRpgErrandInternal.h"
+#include "PlannerIndexViews.h"
 #include "PlannerService.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
