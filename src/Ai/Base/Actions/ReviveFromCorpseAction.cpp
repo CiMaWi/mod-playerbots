@@ -81,22 +81,14 @@ bool GhostWithoutCorpse(PlayerbotAI* botAI, Player* bot)
            !bot->GetCorpse();
 }
 
-// AW50a: a refused walk's gate as one number, gate * 1000 + the path type (PathGenerator's, from the bot to the
-// walk's target, computed only when a row is written and the gate is no_path; 0 otherwise); 0 for no refusal. `gate`
-// is this tick's (the row the refusal leads to) or (AW50) the death's last (the revive row)
-float GateValue(Player* bot, AwarenessRules::WalkGate gate, Awareness::DeadMemo const& dead)
+// AW50a: a refused walk's gate as one number, gate * 1000 + the type of the path search that refused it (0 where none
+// did); 0 for no refusal. `gate` is this tick's (the row the refusal leads to) or (AW50) the death's last (the revive
+// row); the memo's type belongs to both
+float GateValue(AwarenessRules::WalkGate gate, Awareness::DeadMemo const& dead)
 {
     if (gate == AwarenessRules::WalkGate::None)
         return 0.0f;
-    std::uint32_t pathType = 0;
-    if (gate == AwarenessRules::WalkGate::NoPath)
-    {
-        PathGenerator path(bot);
-        path.SetCaller(Acore::CornerPath::Caller::Corpse);
-        path.CalculatePath(dead.gateX, dead.gateY, dead.gateZ, false);
-        pathType = path.GetPathType();
-    }
-    return static_cast<float>(static_cast<std::uint32_t>(gate) * 1000 + pathType);
+    return static_cast<float>(static_cast<std::uint32_t>(gate) * 1000 + dead.gatePathType);
 }
 
 // AS33 (AS32 fault 6): where a corpse walk MoveTo refused goes (AwarenessRules::CorpseNearPoint): the walk's own path
@@ -186,7 +178,7 @@ void LogGhostWay(PlayerbotAI* botAI, Player* bot, Corpse const* corpse, Awarenes
     {
         if (WorldLog::Active())
         {
-            weighed.Add({"gate", GateValue(bot, dead.gate, dead)});
+            weighed.Add({"gate", GateValue(dead.gate, dead)});
             weighed.Add(healerWait ? WorldLogFormat::Alternative{"grave_yards", graveYards}
                                    : WorldLogFormat::Alternative{"corpse_yards", corpseYards});
             weighed.Add(healerWait ? WorldLogFormat::Alternative{"found", static_cast<float>(dead.healerFound)}
@@ -327,6 +319,7 @@ bool FindCorpseAction::Execute(Event /*event*/)
         // A test's ghoststall stands the ghost and takes the walk as under way
         bool moved = !Awareness::WalkStalled(botAI, AwarenessRules::WalkKind::Corpse, x, y);
         AwarenessRules::WalkGate gate = moved ? AwarenessRules::WalkGate::None : AwarenessRules::WalkGate::Stalled;
+        std::uint32_t refusedType = 0;
         if (moved && TestConstraints::GhostWalksStand(botAI->testConstraints))
             StopGhost(bot);
         else if (moved && !AwarenessRules::WalkGoesOn(bot->isMoving(), before, dead->last, pointMoved))
@@ -343,9 +336,13 @@ bool FindCorpseAction::Execute(Event /*event*/)
                 gate = bot->IsBeingTeleported() ? AwarenessRules::WalkGate::Teleport
                        : !IsMovingAllowed()     ? AwarenessRules::WalkGate::CannotMove
                                                 : AwarenessRules::WalkGate::NoPath;
+                if (gate == AwarenessRules::WalkGate::NoPath)
+                    refusedType = lastSearch.pathType;
                 // AS33 (AS32 fault 6): MoveTo's search reaches only the ground under the corpse; the walk's own path
-                // search goes to the corpse or beside it (CorpseNearWay), along the core's path to that exact point
-                if (gate == AwarenessRules::WalkGate::NoPath && act == DeadAct::WalkCorpse && to)
+                // search goes to the corpse or beside it (CorpseNearWay), along the core's path to that exact point.
+                // A search that ended at the node limit would end there again: these points lie beside the same corpse
+                if (gate == AwarenessRules::WalkGate::NoPath && act == DeadAct::WalkCorpse && to &&
+                    !lastSearch.nodeLimit)
                 {
                     std::optional<G3D::Vector3> way;
                     {
@@ -375,7 +372,7 @@ bool FindCorpseAction::Execute(Event /*event*/)
             return true;
         }
         if (gate != AwarenessRules::WalkGate::None)
-            Awareness::NoteWalkRefused(botAI, gate, x, y, z);
+            Awareness::NoteWalkRefused(botAI, gate, refusedType);
         // The walk could not start or stalled: the rule once more, which takes the healer's way (no_path); AW50,
         // Addendum 3: a walk to look from the corpse is the look, and line 8 goes on
         dead = &Awareness::NextOfDeadWalkFailed(botAI);
@@ -561,7 +558,7 @@ bool ReviveAtGrave(PlayerbotAI* botAI, Player* bot, AiObjectContext* context, ch
     Awareness::DeadMemo const* dead = Awareness::LastOfDead(botAI);
     float const gate =
         botAI->KeepsPossessions() && WorldLog::Active() && dead && dead->lastGate != AwarenessRules::WalkGate::None
-            ? GateValue(bot, dead->lastGate, *dead)
+            ? GateValue(dead->lastGate, *dead)
             : 0.0f;
     bool const granted = Upkeep::Granted(bot, UpkeepKind::Resurrect);
     bot->ResurrectPlayer(0.5f, !granted);

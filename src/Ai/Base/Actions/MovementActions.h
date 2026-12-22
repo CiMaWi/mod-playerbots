@@ -65,7 +65,7 @@ protected:
         Duplicate,   // MoveTo: the last move's point again
         Waiting,     // MoveTo: the last move of this priority or above still runs
         Passenger,   // MoveTo: a vehicle seat that does not steer
-        NoHeight,    // MoveTo: no ground under the point
+        NoHeight,    // MoveTo: no ground at the point has a way (lastSearch)
         Here         // MoveTo: the bot stands at the point
     };
     Refusal refusal = Refusal::None;
@@ -133,7 +133,7 @@ private:
     // float SearchBestGroundZForPath(float x, float y, float z, bool generatePath, float range = 20.0f, bool
     // normal_only = false, float step = 8.0f);
     // The shortest way to a ground at x, y near z: modified_z is that ground and best holds the way's search;
-    // INVALID_HEIGHT when no ground has a way
+    // INVALID_HEIGHT when no ground has a way. Its searches take no way dearer than wayBound
     void SearchForBestPath(float x, float y, float z, float& modified_z, std::optional<PathGenerator>& best,
                            int maxSearchCount = 5, float step = 8.0f);
     // The kind a move counts as in MoveTo(Unit*) and MoveTo (WT71): MoveToLOS sets Combat around its own move
@@ -151,6 +151,15 @@ private:
 protected:
     // Who SearchForBestPath's searches count for (SearchBound.h): an action of its own walk sets its word
     Acore::CornerPath::Caller pathCaller = Acore::CornerPath::Caller::MoveTo;
+    // The dearest way (the search's cost in yards) MoveTo's own search takes, 0 for any: set around the calls it is for
+    float wayBound = 0.0f;
+    // How the last MoveTo's own search ended; empty when that call searched nothing
+    struct SearchEnd
+    {
+        uint32 pathType = 0;     // of the way walked, or of the search to the point's own ground when none has a way
+        bool nodeLimit = false;  // that search ended at the node limit
+    };
+    SearchEnd lastSearch;
 };
 
 class FleeAction : public MovementAction

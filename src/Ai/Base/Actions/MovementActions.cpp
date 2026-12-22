@@ -24,6 +24,7 @@
 #include "FleeManager.h"
 #include "G3D/Vector3.h"
 #include "GameObject.h"
+#include "GoToRules.h"
 #include "GroupPlaces.h"
 #include "LastMovementValue.h"
 #include "Log.h"
@@ -590,6 +591,7 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
                             bool /*normal_only*/, bool exact_waypoint, MovementPriority priority, bool lessDelay,
                             bool backwards)
 {
+    lastSearch = SearchEnd{};
     if (Steering::Refuses(botAI))
     {
         refusal = Refusal::Refused;
@@ -676,6 +678,8 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
         if (!way)
         {
             SearchForBestPath(x, y, z, modifiedZ, best, sPlayerbotAIConfig.MaxMovementSearchTime);
+            lastSearch.pathType = best->GetPathType();
+            lastSearch.nodeLimit = dtStatusDetail(best->GetSearchStatus(), DT_OUT_OF_NODES);
             if (modifiedZ == INVALID_HEIGHT)
             {
                 refusal = Refusal::NoHeight;
@@ -1814,16 +1818,30 @@ void MovementAction::SearchForBestPath(float x, float y, float z, float& modifie
 {
     constexpr int typeOk = PATHFIND_NORMAL | PATHFIND_INCOMPLETE;
     modified_z = INVALID_HEIGHT;
+    auto const search = [&](PathGenerator& path, float ground)
+    {
+        path.SetCaller(pathCaller);
+        path.SetPathCostLimit(wayBound);
+        path.CalculatePath(x, y, ground);
+    };
     float const nearZ = bot->GetMapHeight(x, y, z);
+    bool const pointsGround = std::fabs(nearZ - z) < 0.5f;
     best.emplace(bot);
-    best->SetCaller(pathCaller);
-    best->CalculatePath(x, y, nearZ);
+    search(*best, nearZ);
     float min_length = best->getPathLength();
     if (best->GetPathType() & typeOk)
     {
         modified_z = nearZ;
-        if (std::fabs(nearZ - z) < 0.5f)
+        if (pointsGround)
             return;
+    }
+    else if (wayBound > 0.0f && dtStatusDetail(best->GetSearchStatus(), DT_BUFFER_TOO_SMALL))
+    {
+        // The point's own ground is too far on foot, and another floor is not the point. Elsewhere the length of the
+        // refused search is the straight line's, which no way of a probe would be shorter than
+        if (pointsGround)
+            return;
+        min_length = std::numeric_limits<float>::max();
     }
 
     // The grounds above and below the point. One searched before has its answer already: the lookup from several
@@ -1839,8 +1857,7 @@ void MovementAction::SearchForBestPath(float x, float y, float z, float& modifie
 
         searched.push_back(ground);
         PathGenerator gen(bot);
-        gen.SetCaller(pathCaller);
-        gen.CalculatePath(x, y, ground);
+        search(gen, ground);
         CountSearchProbe(pathCaller);
         if ((gen.GetPathType() & typeOk) && gen.getPathLength() < min_length)
         {
@@ -2528,16 +2545,36 @@ bool MoveToLootAction::Execute(Event /*event*/)
                                 sPlayerbotAIConfig.ContactDistance, loot.chest))
         return drop("no_progress");
 
+    // Loot is worth no longer a way than an approach (PC.4)
+    struct BoundScope
+    {
+        float& bound;
+        BoundScope(float& b, float yards) : bound(b) { bound = yards; }
+        ~BoundScope() { bound = 0.0f; }
+    } const boundScope(wayBound, ::GoTo::ApproachBound(distance));
+
+    // MoveNear may order no move at all (no point in sight), so the refusal read below is cleared first
+    auto const ended = [&](bool moved)
+    {
+        if (moved)
+            return MoveToLootRules::Order::Moved;
+        return refusal == Refusal::NoHeight ? MoveToLootRules::Order::NoWay : MoveToLootRules::Order::Held;
+    };
+    float const reach = availableLoot->Reach(loot.guid);
+
     // One failed path search ends the walk round the target: an unreachable one costs a search, not nine (PN41)
-    if (MoveNear(target, sPlayerbotAIConfig.ContactDistance, MovementPriority::MOVEMENT_NORMAL, 1))
-        return true;
-
-    // A target passed by (GatherPassBy) is fetched from afar, where no point round it need be in sight (the way rounded
-    // a rise): the path then goes to the target itself, which the bot saw when it was admitted (WR30)
-    if (availableLoot->Reach(loot.guid) <= 0.0f)
-        return false;
-
-    return MoveTo(target->GetMapId(), target->GetPositionX(), target->GetPositionY(), target->GetPositionZ());
+    refusal = Refusal::None;
+    MoveToLootRules::Next next = MoveToLootRules::AfterNear(
+        ended(MoveNear(target, sPlayerbotAIConfig.ContactDistance, MovementPriority::MOVEMENT_NORMAL, 1)), reach);
+    if (next == MoveToLootRules::Next::AskTarget)
+    {
+        refusal = Refusal::None;
+        next = MoveToLootRules::AfterTarget(
+            ended(MoveTo(target->GetMapId(), target->GetPositionX(), target->GetPositionY(), target->GetPositionZ())));
+    }
+    if (next == MoveToLootRules::Next::Drop)
+        return drop("no_way");
+    return next == MoveToLootRules::Next::Walk;
 }
 
 bool MoveOutOfEnemyContactAction::Execute(Event /*event*/)
