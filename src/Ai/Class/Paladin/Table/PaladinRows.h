@@ -62,8 +62,8 @@ inline constexpr auto CureRows =
                spec::Dispel("purify poison on party", DispelOn::Party, DispelType::Poison).Option("cure"),
                spec::Dispel("cleanse magic on party", DispelOn::Party, DispelType::Magic).Option("cure"));
 
-// Dispel, after the cures: Hand of Freedom on the bot or a party member whose movement is impaired; the trigger picks
-// the target (combat-foundation CF.59 Q4)
+// Dispel, after the cures: Hand of Freedom on a party member whose movement is impaired; the trigger picks the target,
+// since the dispel pick reads Magic only and many roots are not magic (KC.235). The bot's own root is FleeMoveRows'
 inline constexpr auto FreedomRows = spec::Rows(
     spec::Dispel("hand of freedom on party", DispelOn::Party, DispelType::Magic).Instead("hand of freedom on party"));
 
@@ -71,10 +71,12 @@ inline constexpr auto FreedomRows = spec::Rows(
 inline constexpr auto InterruptRows = spec::Rows(
     spec::Interrupt("hammer of justice"), spec::Interrupt("hammer of justice on enemy healer", spec::Who::EnemyHealer));
 
-// Heal, at its head: Hand of Protection and Lay on Hands on a party member (INTERFACE 15.16)
+// Heal, at its head: Hand of Protection and Lay on Hands on a party member (INTERFACE 15.16), then Hand of Sacrifice at
+// low health on the heal pick (KC.235), a tank too: the protect pick names no tank and only a member under 30 %
 inline constexpr auto ProtectRows =
     spec::Rows(spec::Heal("hand of protection on party", HealthTier::Critical, spec::HealScope::Protect),
-               spec::Heal("lay on hands on party", HealthTier::Critical));
+               spec::Heal("lay on hands on party", HealthTier::Critical),
+               spec::Heal("hand of sacrifice on party", HealthTier::Low));
 
 // Rotation, at its head: Hammer of Justice on a fleeing or chasing enemy
 inline constexpr auto SnareRows =

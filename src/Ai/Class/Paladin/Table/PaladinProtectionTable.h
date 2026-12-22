@@ -34,11 +34,13 @@ inline constexpr auto ProtectionRows = spec::Rows(
     // Rotation: the heals under the shield first; Holy Shield's trigger renews it early: it keeps the rule
     BubbleHealRows, SnareRows, spec::Renewal("holy shield", Subject::Self),
     spec::Spender("hammer of wrath").When(spec::Trigger("target critical health")), ProtSealRows, ThreatRows,
-    spec::Aoe("consecration", spec::Centre::Self, 3), spec::Aoe("avenger's shield", spec::Centre::Target, 3),
-    spec::Aoe("judgement of wisdom", spec::Centre::Target, 3), spec::Aoe("judgement of light", spec::Centre::Target, 3),
-    spec::Aoe("avenger's shield", spec::Centre::Target, 2), spec::Aoe("judgement of wisdom", spec::Centre::Target, 2),
-    spec::Aoe("judgement of light", spec::Centre::Target, 2), spec::Spender("consecration").When(DamageManaLine),
-    race::RaceCooldownRows, spec::Cooldown("avenging wrath", spec::CooldownUse::Damage), UtilityRows, AuraRows,
+    // Holy Wrath's action asks for an undead or a demon in its reach (KC.236)
+    spec::Aoe("consecration", spec::Centre::Self, 3), spec::Aoe("holy wrath", spec::Centre::Self, 2),
+    spec::Aoe("avenger's shield", spec::Centre::Target, 3), spec::Aoe("judgement of wisdom", spec::Centre::Target, 3),
+    spec::Aoe("judgement of light", spec::Centre::Target, 3), spec::Aoe("avenger's shield", spec::Centre::Target, 2),
+    spec::Aoe("judgement of wisdom", spec::Centre::Target, 2), spec::Aoe("judgement of light", spec::Centre::Target, 2),
+    spec::Spender("consecration").When(DamageManaLine), race::RaceCooldownRows,
+    spec::Cooldown("avenging wrath", spec::CooldownUse::Damage), UtilityRows, AuraRows,
     // the old defaults; Judgement of Light stands in for Judgement of Wisdom; Avenger's Shield on one target (KC.232)
     // after Hammer of the Righteous; then Exorcism on the mana line (KC.227)
     spec::Spender("shield of righteousness"), spec::Spender("hammer of the righteous"),

@@ -1711,6 +1711,59 @@ void TestPaladinHolyRows()
     Check(wrong.empty(), "Holy's own rows" + (wrong.empty() ? std::string() : " (not: " + wrong.front() + ")"));
 }
 
+// KC.235, KC.236: Hand of Sacrifice is a Low Heal row on the heal pick (scope One, a tank among its patients) right
+// below Hand of Protection (scope Protect) and Lay on Hands in the four paladin tables; Holy Wrath is an Aoe row at two
+// around the bot right below Consecration's in Retribution and Protection, in no other table
+void TestPaladinHands()
+{
+    std::vector<std::string> wrong;
+    for (spec::TableView const& table : {paladin::RetributionTable.View(), paladin::HolyTable.View(),
+                                         paladin::OffhealTable.View(), paladin::ProtectionTable.View()})
+    {
+        std::string const name(table.name);
+        size_t sacrifice = table.count;
+        size_t wrath = table.count;
+        for (size_t i = 0; i < table.count; ++i)
+        {
+            if (table.rows[i].action == "hand of sacrifice on party")
+                sacrifice = i;
+            if (table.rows[i].action == "holy wrath")
+                wrath = i;
+        }
+        bool ok = sacrifice < table.count && sacrifice >= 2;
+        if (ok)
+        {
+            spec::Row const& row = table.rows[sacrifice];
+            spec::Row const& lay = table.rows[sacrifice - 1];
+            spec::Row const& protection = table.rows[sacrifice - 2];
+            ok = row.kind == spec::Kind::Heal && row.health == spec::HealthTier::Low &&
+                 row.scope == spec::HealScope::One && row.instead.empty() && lay.action == "lay on hands on party" &&
+                 lay.health == spec::HealthTier::Critical && lay.scope == spec::HealScope::One &&
+                 protection.action == "hand of protection on party" && protection.scope == spec::HealScope::Protect;
+        }
+        if (!ok)
+            wrong.push_back(name + ": Hand of Protection, Lay on Hands, Hand of Sacrifice at low health");
+        if (name != "ret" && name != "prot")
+        {
+            if (wrath != table.count)
+                wrong.push_back(name + ": no Holy Wrath row");
+            continue;
+        }
+        ok = wrath < table.count && wrath >= 1;
+        if (ok)
+        {
+            spec::Row const& row = table.rows[wrath];
+            spec::Row const& above = table.rows[wrath - 1];
+            ok = row.kind == spec::Kind::Aoe && row.centre == spec::Centre::Self && row.count == 2 &&
+                 above.kind == spec::Kind::Aoe && above.action == "consecration";
+        }
+        if (!ok)
+            wrong.push_back(name + ": Holy Wrath at two right below the Consecration area row");
+    }
+    Check(wrong.empty(), "the paladin's hands on the party and Holy Wrath's area row" +
+                             (wrong.empty() ? std::string() : " (not: " + wrong.front() + ")"));
+}
+
 // KC.218: the bear's rage. Mangle (Bear) is a spender above the area rows; Maul is two rows (at its cost until Mangle
 // (Bear) is known, then from 45 rage); Enrage only below 20 rage; no Instead on any of them
 void TestBearRage()
@@ -2334,6 +2387,7 @@ int main()
     TestPaladinShieldSingle();
     TestPaladinSealAndAura();
     TestPaladinHolyRows();
+    TestPaladinHands();
     TestBearRage();
     TestBalanceEclipse();
     TestRestoLadder();

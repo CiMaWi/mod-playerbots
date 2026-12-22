@@ -226,6 +226,7 @@ public:
         creators["sense undead"] = &PaladinAiObjectContextInternal::sense_undead;
         creators["turn undead"] = &PaladinAiObjectContextInternal::turn_undead;
         creators["hand of protection on party"] = &PaladinAiObjectContextInternal::hand_of_protection_on_party;
+        creators["hand of sacrifice on party"] = &PaladinAiObjectContextInternal::hand_of_sacrifice_on_party;
         creators["righteous defense"] = &PaladinAiObjectContextInternal::righteous_defense;
         creators["repentance"] = &PaladinAiObjectContextInternal::repentance;
         creators["repentance on snare target"] = &PaladinAiObjectContextInternal::repentance_on_snare_target;
@@ -249,6 +250,10 @@ private:
     static Action* hand_of_protection_on_party(PlayerbotAI* botAI)
     {
         return new CastHandOfProtectionOnPartyAction(botAI);
+    }
+    static Action* hand_of_sacrifice_on_party(PlayerbotAI* botAI)
+    {
+        return new CastHandOfSacrificeOnPartyAction(botAI);
     }
     static Action* sense_undead(PlayerbotAI* botAI) { return new CastSenseUndeadAction(botAI); }
     static Action* turn_undead(PlayerbotAI* botAI) { return new CastTurnUndeadAction(botAI); }

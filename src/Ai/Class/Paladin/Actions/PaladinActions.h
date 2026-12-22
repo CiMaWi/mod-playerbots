@@ -156,6 +156,8 @@ class CastHolyWrathAction : public CastMeleeSpellAction
 {
 public:
     CastHolyWrathAction(PlayerbotAI* botAI) : CastMeleeSpellAction(botAI, "holy wrath") {}
+
+    bool isUseful() override;
 };
 
 class CastHammerOfJusticeAction : public CastMeleeSpellAction
@@ -325,13 +327,13 @@ public:
     CastHandOfFreedomAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "hand of freedom") {}
 };
 
+// Hand of Freedom on a party member; the bot's own root or slow is the Free row's above
 class CastHandOfFreedomOnPartyAction : public CastBuffSpellAction, public PartyMemberActionNameSupport
 {
 public:
     CastHandOfFreedomOnPartyAction(PlayerbotAI* botAI)
         : CastBuffSpellAction(botAI, "hand of freedom"), PartyMemberActionNameSupport("hand of freedom") {}
 
-    Unit* GetTarget() override;
     Value<Unit*>* GetTargetValue() override;
     std::string const GetTargetName() override { return "party member snared target"; }
     std::string const& getName() override { return PartyMemberActionNameSupport::getName(); }
@@ -345,6 +347,16 @@ public:
         : CastProtectSpellAction(botAI, "hand of protection"), PartyMemberActionNameSupport("hand of protection") {}
 
     std::string const& getName() override { return PartyMemberActionNameSupport::getName(); }
+};
+
+// Hand of Sacrifice on the heal pick (KC.235), the tank among its patients: 30 % of the member's damage goes to the
+// paladin. The spell cannot take its caster, and a new hand would replace the paladin's own one on the member
+class CastHandOfSacrificeOnPartyAction : public HealPartyMemberAction
+{
+public:
+    CastHandOfSacrificeOnPartyAction(PlayerbotAI* botAI) : HealPartyMemberAction(botAI, "hand of sacrifice") {}
+
+    bool isUseful() override;
 };
 
 class CastDivinePleaAction : public CastBuffSpellAction

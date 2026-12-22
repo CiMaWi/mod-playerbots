@@ -19,6 +19,7 @@ static constexpr uint32 SPELL_HAND_OF_FREEDOM = 1044;
 static constexpr uint32 SPELL_HAND_OF_SACRIFICE = 6940;
 
 static constexpr uint32 HOLY_SHIELD_REFRESH_MS = 2000;
+static constexpr float HOLY_WRATH_RADIUS = 10.0f;
 
 inline bool HasHandFromCaster(Unit* target, Unit* caster, std::initializer_list<uint32> spellIds)
 {

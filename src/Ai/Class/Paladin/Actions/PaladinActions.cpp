@@ -11,6 +11,9 @@
 #include "Pet.h"
 #include "Playerbots.h"
 #include "SharedDefines.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
+#include <algorithm>
 
 CastHolyShieldAction::CastHolyShieldAction(PlayerbotAI* botAI)
     : CastBuffSpellAction(botAI, "holy shield", false, ai::paladin::HOLY_SHIELD_REFRESH_MS)
@@ -27,24 +30,31 @@ Value<Unit*>* CastTurnUndeadAction::GetTargetValue()
     return context->GetValue<Unit*>("cc target", getName());
 }
 
-Unit* CastHandOfFreedomOnPartyAction::GetTarget()
+bool CastHandOfSacrificeOnPartyAction::isUseful()
 {
-    bool const selfImpaired = botAI->IsMovementImpaired(bot);
-    bool const hasSelfHand =
-        selfImpaired && ai::paladin::HasAnyPaladinHandFromCaster(bot, bot);
+    Unit* target = GetTarget();
+    return target && target != bot && !ai::paladin::HasAnyPaladinHandFromCaster(target, bot) &&
+           HealPartyMemberAction::isUseful();
+}
 
-    if (!bot->GetGroup())
-    {
-        if (selfImpaired && !hasSelfHand)
-            return bot;
+// The row counts any enemies in the area; the spell damages and stuns undead and demons only (its creature types)
+bool CastHolyWrathAction::isUseful()
+{
+    if (!CastSpellAction::isUseful())
+        return false;
 
-        return nullptr;
-    }
+    SpellInfo const* const info = sSpellMgr->GetSpellInfo(AI_VALUE2(uint32, "spell id", spell));
+    if (!info)
+        return false;
 
-    if (selfImpaired && !hasSelfHand)
-        return bot;
-
-    return CastBuffSpellAction::GetTarget();
+    GuidVector const attackers = AI_VALUE(GuidVector, "attackers");
+    return std::any_of(attackers.begin(), attackers.end(),
+                       [&](ObjectGuid const guid)
+                       {
+                           Unit* const unit = botAI->GetUnit(guid);
+                           return unit && unit->IsAlive() && info->CheckTargetCreatureType(unit) &&
+                                  bot->IsWithinDistInMap(unit, ai::paladin::HOLY_WRATH_RADIUS);
+                       });
 }
 
 Value<Unit*>* CastHandOfFreedomOnPartyAction::GetTargetValue()

@@ -28,8 +28,9 @@ inline constexpr auto RetributionRows = spec::Rows(
     FleeHinderRows,
     // Rotation: the heals under the shield first
     BubbleHealRows, SnareRows, ThreatRows, SealRows, spec::Aoe("divine storm", spec::Centre::Self, 3),
-    spec::Aoe("consecration", spec::Centre::Self, 3), race::RaceCooldownRows,
-    spec::Cooldown("avenging wrath", spec::CooldownUse::Damage), UtilityRows, AuraRows,
+    // Holy Wrath's action asks for an undead or a demon in its reach (KC.236)
+    spec::Aoe("consecration", spec::Centre::Self, 3), spec::Aoe("holy wrath", spec::Centre::Self, 2),
+    race::RaceCooldownRows, spec::Cooldown("avenging wrath", spec::CooldownUse::Damage), UtilityRows, AuraRows,
     // the old defaults, each "healer dps" row right above the default of its old number; Judgement of Light stands
     // in for Judgement of Wisdom. Exorcism damages any enemy as a cast from 20 (KC.227), not only on The Art of War;
     // it and the tail's Consecration keep the mana line
