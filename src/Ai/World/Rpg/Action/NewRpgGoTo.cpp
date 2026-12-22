@@ -328,9 +328,12 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
                       "[Route] {} approach to {} spawn {} refused: an unreached spawn ({}), {:.1f} yd from its spawn "
                       "point, {:.0f} yd away",
                       bot->GetName(), object->GetEntry(), spawn, listed, offSpawn, bot->GetExactDist(object));
-            WorldLog::Decision(
-                bot, WorldLogFormat::DecisionKind::Trip, "unreached_spawn", listed, offSpawn,
-                {{"bot_yd", bot->GetExactDist(object)}, {"entry", static_cast<float>(object->GetEntry())}}, spawn);
+            // ref 0: the row names no trip; the spawn id is an alternative (pathing-2 PB10)
+            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Trip, "unreached_spawn", listed, offSpawn,
+                               {{"bot_yd", bot->GetExactDist(object)},
+                                {"entry", static_cast<float>(object->GetEntry())},
+                                {"spawn", static_cast<float>(spawn)}},
+                               0);
             EventLog::Emit(bot, EventLog::EventType::Stuck, refused.word,
                            static_cast<uint32>(botAI->rpgInfo.GetStatus()));
             NoteLocalFailure(refused.word, WorldPosition(object));

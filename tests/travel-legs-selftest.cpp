@@ -2554,7 +2554,12 @@ std::vector<std::pair<bool, std::string>> StartRowsCase(StartRule rule)
                         "start rows: a trip refused at its first ask has its goal and no start event");
     checks.emplace_back(rows({false, true, false, true}) == std::make_pair(1, 1),
                         "start rows: none, then a route: one goal, one start");
-    checks.emplace_back(rows({}) == std::make_pair(0, 0), "start rows: no answer, no rows");
+    checks.emplace_back(rows({}) == std::make_pair(0, 0), "start rows: no answer yet, no rows");
+    // PB10: the trip's end asks again with routed false (NoteUnanswered)
+    checks.emplace_back(rows({false}) == std::make_pair(1, 0), "start rows: ended with no answer: one goal, no start");
+    checks.emplace_back(rows({false, false}) == std::make_pair(1, 0), "start rows: none, then ended: one goal");
+    checks.emplace_back(rows({true, false}) == std::make_pair(1, 1),
+                        "start rows: routed, then ended: one goal, one start");
     return checks;
 }
 
