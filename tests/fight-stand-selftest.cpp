@@ -1297,6 +1297,8 @@ void RunJoint(std::uint32_t seed, JointSum& sum, bool tracing)
     int changesStill = 0;
     float walkedAlone = 0.0f;
     std::uint32_t entryMs = 0;
+    std::uint32_t sightMs = 0;
+    bool sight = false;
     for (int step = 0; step < LIVELY + STILL; ++step, now += 200)
     {
         currentStep = step;
@@ -1375,7 +1377,13 @@ void RunJoint(std::uint32_t seed, JointSum& sum, bool tracing)
         ff.role = pick.role;
         ff.targetId = anchor.id;
         ff.reach = reach;
-        ff.targetInSight = arena.Sees(bot, anchor.at);
+        // As old as the layer's (Steering's AnchorInSight)
+        if (now - sightMs >= SR::SIGHT_RECHECK_MS)
+        {
+            sightMs = now;
+            sight = arena.Sees(bot, anchor.at);
+        }
+        ff.targetInSight = sight;
         ff.units = units.data();
         ff.unitCount = units.size();
         ff.fightsUs = fightsUs.data();
