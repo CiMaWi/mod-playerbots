@@ -412,8 +412,9 @@ void Creatures()
     Check(BeforeCreatures(facts, false), "one that attacks the bot does");
     facts.passes = 0.0f;
     Check(!BeforeCreatures(facts, false), "not when it cannot be hurt");
-    Check(FinishesCreature(3.0f) && FinishesCreature(0.0f), "a creature with 3 s to live is finished first");
-    Check(!FinishesCreature(3.1f), "one that lives longer is not");
+    Check(FinishesCreature(3.0f, 0) && FinishesCreature(0.0f, 4999), "a creature with 3 s to live is finished first");
+    Check(!FinishesCreature(3.1f, 0), "one that lives longer is not");
+    Check(!FinishesCreature(1.0f, 5000), "a player waits no longer than that for it");
 }
 
 // Two bots, two equal enemies 2 s away, and a healer who heals whom the first bot hits: how often a bot switches

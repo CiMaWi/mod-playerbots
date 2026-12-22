@@ -173,9 +173,14 @@ constexpr bool BeforeCreatures(Facts const& facts, bool current)
 }
 
 // A creature nearly dead is finished before a player that attacks (open-world fights VW7): turning away would leave it
-// on the bot. leftS: how long it lives under the damage of the bot's side
-constexpr float FINISH_CREATURE_S = 3.0f;  // [E]
-constexpr bool FinishesCreature(float leftS) { return leftS <= FINISH_CREATURE_S; }
+// on the bot. leftS: how long it lives under the damage of the bot's side, an estimate, so the player waits no longer
+// than FINISH_WAIT_MS (waitedMs)
+constexpr float FINISH_CREATURE_S = 3.0f;       // [E]
+constexpr std::uint32_t FINISH_WAIT_MS = 5000;  // [E]
+constexpr bool FinishesCreature(float leftS, std::uint32_t waitedMs)
+{
+    return leftS <= FINISH_CREATURE_S && waitedMs < FINISH_WAIT_MS;
+}
 
 constexpr int NONE = -1;
 

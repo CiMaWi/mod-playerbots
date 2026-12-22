@@ -449,6 +449,22 @@ Candidates PlayerTargets(PlayerbotAI* botAI)
     return candidates;
 }
 
+// The bot is on a creature that is about to die, and no player has waited too long for that (open world)
+bool Finishes(PlayerbotAI* botAI, State& state, Candidates const& candidates, uint32 nowMs)
+{
+    if (!candidates.creatures || !candidates.heldGuid || candidates.heldGuid.IsPlayer() ||
+        botAI->GetBot()->GetMap()->Instanceable())
+        return false;
+    if (state.finished != candidates.heldGuid)
+    {
+        state.finished = candidates.heldGuid;
+        state.finishedMs = nowMs;
+    }
+    return TargetRules::FinishesCreature(
+        botAI->GetAiObjectContext()->GetValue<float>("estimated lifetime", "current target")->Get(),
+        getMSTimeDiff(state.finishedMs, nowMs));
+}
+
 void Decide(PlayerbotAI* botAI, State& state, uint32 nowMs)
 {
     state.players = false;
@@ -465,11 +481,7 @@ void Decide(PlayerbotAI* botAI, State& state, uint32 nowMs)
     bool const held = state.crossedMs && getMSTimeDiff(state.crossedMs, nowMs) < TargetRules::HOLD_MS &&
                       candidates.heldGuid && state.target == candidates.heldGuid;
     bool const onCreature = held && !candidates.heldGuid.IsPlayer();
-    bool const finishes =
-        candidates.creatures && candidates.heldGuid && !candidates.heldGuid.IsPlayer() &&
-        !botAI->GetBot()->GetMap()->Instanceable() &&
-        TargetRules::FinishesCreature(
-            botAI->GetAiObjectContext()->GetValue<float>("estimated lifetime", "current target")->Get());
+    bool const finishes = Finishes(botAI, state, candidates, nowMs);
 
     std::array<Facts, ENEMIES_MAX> facts;
     std::size_t const count = std::min(candidates.players.size(), facts.size());
