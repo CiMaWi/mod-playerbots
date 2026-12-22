@@ -163,6 +163,8 @@ private:
     bool moveToStart(bool force = false);
     // Where the side's task leads in Warsong Gulch; nothing where the task's goal moves or has many spots
     std::optional<Position> WsgTaskGoal(BgSide::Task const& task);
+    // Where the side's task leads in Arathi Basin
+    std::optional<Position> ArathiTaskGoal();
     bool selectObjective(bool reset = false);
 
 protected:

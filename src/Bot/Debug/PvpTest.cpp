@@ -90,10 +90,29 @@ std::array<ArenaMap, 5> const ArenaMaps = {{
     {"rv", BATTLEGROUND_RV},
 }};
 
-// loadouts WLO3b: the one battleground the harness forces (map=ws, test only; never drawn by map=random). The match
-// goes by the arena's recipe, with the battleground's own template and queue and no arena type.
-constexpr BattlegroundTypeId HarnessBattleground = BATTLEGROUND_WS;
-constexpr size_t BattlegroundRoster = 10;
+// loadouts WLO3b: the battlegrounds the harness forces (map=ws|ab, test only; never drawn by map=random). The match goes
+// by the arena's recipe, with the battleground's own template and queue and no arena type.
+struct ForcedGround
+{
+    char const* Key;
+    BattlegroundTypeId Type;
+    size_t Roster;  // of a full side
+};
+
+constexpr std::array<ForcedGround, 2> ForcedGrounds = {{{"ws", BATTLEGROUND_WS, 10}, {"ab", BATTLEGROUND_AB, 15}}};
+
+bool IsForcedGround(BattlegroundTypeId type)
+{
+    return std::any_of(ForcedGrounds.begin(), ForcedGrounds.end(),
+                       [type](ForcedGround const& ground) { return ground.Type == type; });
+}
+
+ForcedGround const* FindForcedGround(std::string const& key)
+{
+    auto const itr = std::find_if(ForcedGrounds.begin(), ForcedGrounds.end(),
+                                  [&key](ForcedGround const& ground) { return key == ground.Key; });
+    return itr == ForcedGrounds.end() ? nullptr : &*itr;
+}
 
 constexpr char const* PlanUsage =
     "Usage: .playerbots pvptest plan start total=<n> [concurrency=<n>] [seed=<base>] [map=na|be|rl|ds|rv|random] "
@@ -102,10 +121,11 @@ constexpr char const* PlanUsage =
     "contains spaces; tactics edits start from the empty mask, an empty value means no tactic)";
 
 constexpr char const* Usage =
-    "Usage: .playerbots pvptest arena <teamA|name,name[,..]> <teamB|name,name[,..]> (a roster of 2, 3 or 5 names, 10 "
-    "with map=ws, sets the size, a team plays 2v2) [map=na|be|rl|ds|rv|ws|random] (ws: a Warsong Gulch battleground) [rated=0|1] "
+    "Usage: .playerbots pvptest arena <teamA|name,name[,..]> <teamB|name,name[,..]> (a roster of 2, 3 or 5 names, a "
+    "full side in a battleground, sets the size, a team plays 2v2) [map=na|be|rl|ds|rv|ws|ab|random] (ws, ab: Warsong "
+    "Gulch, Arathi Basin) [rated=0|1] "
     "[seed=<n>] [skillA=<1-99>] [skillB=<1-99>] [tacticsA=<+name,-name>] [tacticsB=<+name,-name>] [trace=0|1] "
-    "[planA=off|<rule>:<n>,..] [planB=..] (map=ws: the side plays without the side plan, or with other numbers) "
+    "[planA=off|<rule>:<n>,..] [planB=..] (battlegrounds: the side plays without the side plan, or with other numbers) "
     "[copyA=<template>] [copyB=<template>] (quote team names with spaces; tactics edits start from the empty mask, "
     "an empty value means no tactic; copyX: the side plays as lab copies of the template, which gives the skill)";
 
@@ -199,15 +219,15 @@ bool ResolveSide(std::string const& spec, uint8 arenaType, PvpTestSide& side, st
 // Fills in the map: a named arena, or one drawn from the seed among the arenas this server has
 bool ChooseMap(std::string const& key, PvpTestArenaParams& params, std::string& error)
 {
-    if (key == "ws")
+    if (ForcedGround const* const ground = FindForcedGround(key))
     {
-        if (!sBattlegroundMgr->GetBattlegroundTemplate(HarnessBattleground))
+        if (!sBattlegroundMgr->GetBattlegroundTemplate(ground->Type))
         {
-            error = "Warsong Gulch is not available on this server";
+            error = Acore::StringFormat("Battleground '{}' is not available on this server", key);
             return false;
         }
 
-        params.Map = HarnessBattleground;
+        params.Map = ground->Type;
         return true;
     }
 
@@ -217,7 +237,7 @@ bool ChooseMap(std::string const& key, PvpTestArenaParams& params, std::string& 
             std::find_if(ArenaMaps.begin(), ArenaMaps.end(), [&key](ArenaMap const& map) { return key == map.Key; });
         if (itr == ArenaMaps.end())
         {
-            error = Acore::StringFormat("Unknown map '{}' (na, be, rl, ds, rv, ws, random)", key);
+            error = Acore::StringFormat("Unknown map '{}' (na, be, rl, ds, rv, ws, ab, random)", key);
             return false;
         }
 
@@ -603,9 +623,9 @@ bool PvpTestArenaJob::FormGroup(PvpTestSide& side)
 // WorldSession::HandleBattlemasterJoinArena, without the queue wait
 bool PvpTestArenaJob::StartArena(std::string& error)
 {
-    // WLO3b: map=ws queues and invites the groups for the battleground itself, with no arena type
-    bool const battleground = _params.Map == HarnessBattleground;
-    BattlegroundTypeId const queueBgTypeId = battleground ? HarnessBattleground : BATTLEGROUND_AA;
+    // WLO3b: a battleground queues and invites the groups for the battleground itself, with no arena type
+    bool const battleground = IsForcedGround(_params.Map);
+    BattlegroundTypeId const queueBgTypeId = battleground ? _params.Map : BATTLEGROUND_AA;
     uint8 const arenaType = battleground ? 0 : _params.ArenaType;
     Battleground* bgTemplate = sBattlegroundMgr->GetBattlegroundTemplate(queueBgTypeId);
     Group* groupA = sGroupMgr->GetGroupByGUID(_sideA.GroupId);
@@ -804,7 +824,7 @@ void PvpTestArenaJob::SetCounting(bool on)
 // the arena; its scores stay zero.
 void PvpTestArenaJob::CaptureScores(Battleground const* arena)
 {
-    if (_bgTypeId == HarnessBattleground)
+    if (IsForcedGround(_bgTypeId))
         _record.Score = {arena->GetTeamScore(TEAM_ALLIANCE), arena->GetTeamScore(TEAM_HORDE)};
     auto const* scores = arena->GetPlayerScores();
     for (PvpTestSideRecord& sideRecord : _record.Sides)
@@ -1035,7 +1055,7 @@ void PvpTestArenaJob::SendAcceptFallback()
             continue;
 
         WorldPacket packet(CMSG_BATTLEFIELD_PORT, 20);
-        uint8 const arenaType = _bgTypeId == HarnessBattleground ? 0 : _params.ArenaType;  // WLO3b: a battleground
+        uint8 const arenaType = IsForcedGround(_bgTypeId) ? 0 : _params.ArenaType;  // WLO3b: a battleground
         packet << arenaType << uint8(0) << uint32(_bgTypeId) << BattlefieldPortUnknown << BattlefieldPortAccept;
         player->GetSession()->QueuePacket(new WorldPacket(packet));
         LOG_INFO("playerbots", "PVPTEST arena {} vs {}: {} had not entered after {} s, accept sent", _sideA.Label,
@@ -2107,9 +2127,10 @@ bool PvpTestMgr::HandleArenaCommand(ChatHandler* handler, char const* args)
     if (sides[0].find(',') != std::string::npos)
     {
         size_t const size = 1 + std::count(sides[0].begin(), sides[0].end(), ',');
-        if (size != 2 && size != 3 && size != 5 && (size != BattlegroundRoster || mapKey != "ws"))
+        ForcedGround const* const ground = FindForcedGround(mapKey);
+        if (size != 2 && size != 3 && size != 5 && (!ground || size != ground->Roster))
             return CommandFail(handler, Acore::StringFormat("A roster of {} names: a match is 2v2, 3v3 or 5v5, or "
-                                                            "10v10 with map=ws",
+                                                            "a full side with map=ws|ab",
                                                             size));
         params.ArenaType = static_cast<uint8>(size);
     }
@@ -2131,11 +2152,11 @@ bool PvpTestMgr::HandleArenaCommand(ChatHandler* handler, char const* args)
     if (!ChooseMap(mapKey, params, error) || !PvpTestArenaJob::Resolve(params, sideA, sideB, error))
         return CommandFail(handler, error);
 
-    if (params.Rated && params.Map == HarnessBattleground)
-        return CommandFail(handler, "map=ws plays unrated");
+    if (params.Rated && IsForcedGround(params.Map))
+        return CommandFail(handler, "a battleground plays unrated");
 
-    if ((params.PlanA || params.PlanB) && params.Map != HarnessBattleground)
-        return CommandFail(handler, "planA / planB only with map=ws");
+    if ((params.PlanA || params.PlanB) && !IsForcedGround(params.Map))
+        return CommandFail(handler, "planA / planB only with map=ws|ab");
 
     std::set<ObjectGuid> const inUse = manager.MembersInUse();
     for (PvpTestSide const* side : {&sideA, &sideB})
@@ -2293,8 +2314,8 @@ bool PvpTestMgr::HandlePlanStartCommand(ChatHandler* handler, char const* args)
     if (!ChooseMap(plan->MapKey, scratch, error))
         return CommandFail(handler, error);
 
-    if (scratch.Map == HarnessBattleground)
-        return CommandFail(handler, "map=ws is for single matches (.playerbots pvptest arena)");
+    if (IsForcedGround(scratch.Map))
+        return CommandFail(handler, "map=ws|ab is for single matches (.playerbots pvptest arena)");
 
     // The pool: "random", "teams:<team>;<team>;..." or "bots:<name>,<name>,..."
     size_t const colon = poolSpec.find(':');

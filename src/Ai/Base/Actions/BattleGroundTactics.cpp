@@ -2152,6 +2152,19 @@ std::optional<Position> BGTactics::WsgTaskGoal(BgSide::Task const& task)
     return goal;
 }
 
+std::optional<Position> BGTactics::ArathiTaskGoal()
+{
+    std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
+    if (!task)
+        return std::nullopt;
+    if (task->Key.Place < BG_AB_DYNAMIC_NODES_COUNT)
+    {
+        float const* const place = BG_AB_NodePositions[task->Key.Place];
+        return Position(place[0], place[1], place[2]);
+    }
+    return Position(task->At.X, task->At.Y, bot->GetMap()->GetHeight(task->At.X, task->At.Y, MAX_HEIGHT));
+}
+
 bool BGTactics::selectObjective(bool reset)
 {
     Battleground* bg = bot->GetBattleground();
@@ -2720,6 +2733,16 @@ bool BGTactics::selectObjective(bool reset)
         {
             if (!bg)
                 break;
+
+            if (std::optional<Position> const goal = ArathiTaskGoal())
+            {
+                constexpr float nearest = 5.0f;
+                constexpr float farthest = 15.0f;
+                Position const spot = bot->GetRandomPoint(*goal, frand(nearest, farthest));
+                pos.Set(spot.GetPositionX(), spot.GetPositionY(), spot.GetPositionZ(), bot->GetMapId());
+                posMap["bg objective"] = pos;
+                return true;
+            }
 
             BattlegroundAB* ab = static_cast<BattlegroundAB*>(bg);
             TeamId team = bot->GetTeamId();
@@ -3583,6 +3606,13 @@ bool BGTactics::moveToObjective(bool ignoreDist)
         bgType = bg->GetBgTypeID(true);
 
     PositionInfo pos = context->GetValue<PositionMap&>("position")->Get()["bg objective"];
+    // The side has another task for this bot than the one it is under way for
+    if (std::optional<Position> const goal = bgType == BATTLEGROUND_AB && pos.isSet() ? ArathiTaskGoal() : std::nullopt;
+        goal && goal->GetExactDist2d(pos.x, pos.y) > BgSide::AT_PLACE)
+    {
+        resetObjective();
+        pos = context->GetValue<PositionMap&>("position")->Get()["bg objective"];
+    }
     if (!pos.isSet())
         return selectObjective();
     else
