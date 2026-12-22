@@ -276,11 +276,6 @@ void GroupPurposeMgr::Update(uint32 diff)
     if (_passElapsed < PASS_MS)
         return;
     _passElapsed = 0;
-    // Dungeons WE4: the party limit follows the online bots (before the empty-book return: no stale limit)
-    _dungeonLimit.store(
-        DungeonWish::PartyLimit(sPlayerbotAIConfig.Assembly.DungeonParties, sRandomPlayerbotMgr.GetPlayerbotsCount(),
-                                sPlayerbotAIConfig.Assembly.DungeonPartiesPerHundred),
-        std::memory_order_relaxed);
     if (!_book.Size())
     {
         _checkGroups = false;
@@ -773,8 +768,6 @@ void GroupPurposeMgr::Publish()
                               purpose->deadline, purpose->map,   purpose->x,     purpose->y,
                               purpose->z,        purpose->step,  purpose->target};
         view->byAsker.emplace(purpose->asker, entry);
-        if (GroupPurposeRules::CountsForCap(purpose->kind, purpose->state))
-            ++view->dungeons;
         if (purpose->group)
             view->byGroup.emplace(purpose->group, entry);
     }

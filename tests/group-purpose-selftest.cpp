@@ -50,28 +50,6 @@ Purpose Make(uint32_t asker, uint32_t group, uint32_t deadline)
     return purpose;
 }
 
-// Dungeons WE4: the party cap counts a dungeon purpose from Ready on, never an ask, never another kind
-void CapRules()
-{
-    State const all[] = {State::Assembling, State::Gathering, State::Ready, State::Ended};
-    Kind const kinds[] = {Kind::Meet, Kind::Questing, Kind::Dungeon, Kind::EliteQuest};
-    int counted = 0;
-    bool others = false;
-    for (Kind const kind : kinds)
-        for (State const state : all)
-        {
-            counted += CountsForCap(kind, state);
-            others = others || (kind != Kind::Dungeon && CountsForCap(kind, state));
-        }
-    Check(counted == 1 && CountsForCap(Kind::Dungeon, State::Ready) && !others, "cap: only a Ready dungeon counts");
-    Check(!CountsForCap(Kind::Dungeon, State::Assembling) && !CountsForCap(Kind::Dungeon, State::Gathering) &&
-              !CountsForCap(Kind::Dungeon, State::Ended),
-          "cap: asking (assembling, gathering) and ended dungeons never count");
-    // A questing group's purpose that reopens as a dungeon request is Assembling again: not counted while it asks
-    Check(!CountsForCap(Kind::Dungeon, InitialState(0)) && CountsForCap(Kind::Dungeon, State::Ready),
-          "cap: a reopened request is not counted; a Ready one stays counted whatever the limit (no hand-over test)");
-}
-
 void Moves()
 {
     State const all[] = {State::Assembling, State::Gathering, State::Ready, State::Ended};
@@ -796,7 +774,6 @@ void Grammars()
 int main()
 {
     Moves();
-    CapRules();
     WordChecks();
     BookRules();
     HandOverRules();
