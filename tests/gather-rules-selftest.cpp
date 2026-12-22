@@ -410,6 +410,25 @@ void PassCases()
     kept.Judge(14, pays, 0.0f, Gather::SKINNING);
     Check(kept.Flush().lines[skinLine].Of(PassCause::None) == 2,
           "ring: control: both hides left as let through count untaken (EC7)");
+    // Economy EC57: each target counted untaken has one trace row: those the ring pushes out and those it holds at the
+    // flush are together causes[None]; a look keeps the first let-through and the nearest yards
+    Gather::Passes traced;
+    std::uint32_t rows = 0;
+    for (std::uint64_t target = 1; target <= Gather::PASS_RING + 5; ++target)
+        for (float const yards : {80.0f, 60.0f, 70.0f})
+        {
+            if (Gather::PassEntry const* out = traced.PushedOut(target); out && out->Untaken())
+                ++rows;
+            traced.Judge(target, target % 4 ? pays : pass, 10.0f, 0, 0, 0,
+                         {static_cast<std::uint32_t>(target), yards, Gather::PassStep::Queued});
+        }
+    traced.Take(Gather::PASS_RING + 5);
+    Gather::PassEntry const& seen = traced.ring[(traced.next + Gather::PASS_RING - 1) % Gather::PASS_RING];
+    Check(seen.firstLet.yards == 80.0f && seen.nearestYards == 60.0f && seen.last.yards == 70.0f,
+          "ring: a target keeps its first let-through, its nearest and its last look (EC57)");
+    for (Gather::PassEntry const& entry : traced.ring)
+        rows += entry.Untaken() ? 1 : 0;
+    Check(rows > 0 && rows == traced.Flush().Of(PassCause::None), "ring: one trace per untaken target (EC57)");
     Gather::Passes causes;
     causes.Judge(9, {false, PassCause::Fight, 0.0}, 0.0f);
     causes.Judge(9, pass, 0.0f);

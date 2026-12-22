@@ -31,6 +31,7 @@
 #include "Log.h"
 #include "LootObjectStack.h"
 #include "MoveSpline.h"
+#include "NewRpgDoGather.h"
 #include "NewRpgInfo.h"
 #include "NewRpgSoughtTarget.h"
 #include "ObjectMgr.h"
@@ -283,6 +284,96 @@ bool HasRoom(PlayerbotAI* botAI, ObjectGuid guid)
 
 namespace
 {
+// What the bot does about the target now, before this look's own add to the stack (EC57)
+Gather::PassStep StepOf(PlayerbotAI* botAI, ObjectGuid guid)
+{
+    if (botAI->GetBot()->IsInCombat())
+        return Gather::PassStep::Fight;
+    AiObjectContext* const context = botAI->GetAiObjectContext();
+    LootObjectStack const* const stack = context->GetValue<LootObjectStack*>("available loot")->Get();
+    if (stack->IsDeferred(guid))
+        return Gather::PassStep::GivenUp;
+    if (context->GetValue<LootObject>("loot target")->Get().guid == guid)
+        return Gather::PassStep::Fetched;
+    return stack->Holds(guid) ? Gather::PassStep::Queued : Gather::PassStep::New;
+}
+
+// Economy EC57, the trace of a target let through and never taken, one row as it is counted (the status's end, or
+// pushed out of the ring). Its word: the node went since it was let through, by another bot's cast (taken_other), by
+// the bot's own (own_take) or unseen (gone); else what the bot did about it at its last look. A corpse another skinned
+// counts nothing and has no row (ForgetSkinnedByOther)
+void NoteUntaken(PlayerbotAI* botAI, Gather::PassEntry const& entry)
+{
+    if (!entry.Untaken() || !WorldLog::Active())
+        return;
+    Player* const bot = botAI->GetBot();
+    ObjectGuid const guid(entry.target);
+    GameObject* const go = guid.IsGameObject() ? botAI->GetGameObject(guid) : nullptr;
+    Creature* const creature = guid.IsGameObject() ? nullptr : botAI->GetCreature(guid);
+    WorldObject const* const at = go ? static_cast<WorldObject const*>(go) : creature;
+    uint32 const spawnId = entry.last.spawnId;
+    std::string_view word;
+    uint32 const letMs = GetMSTimeDiffToNow(entry.firstLet.ms);
+    if (uint32 const taker = guid.IsGameObject() && spawnId ? NewRpgDoGatherAction::LastHarvester(spawnId, letMs) : 0)
+        word = taker == bot->GetGUID().GetCounter() ? "own_take" : "taken_other";
+    else if (!at || (go && !go->isSpawned()) || (creature && creature->IsAlive()))
+        word = "gone";
+    else
+        switch (entry.last.step)
+        {
+            case Gather::PassStep::New:
+                word = "one_look";
+                break;
+            case Gather::PassStep::Queued:
+                word = "queued";
+                break;
+            case Gather::PassStep::Fetched:
+                word = "fetched";
+                break;
+            case Gather::PassStep::GivenUp:
+                word = "given_up";
+                break;
+            case Gather::PassStep::Fight:
+                word = "fight";
+                break;
+        }
+    using namespace Professions;
+    // Value the bot's yards to it now (-1: it is gone); the word with the seconds since the last look, the seconds
+    // since it was first let through, the yards then and the nearest at a look; ref the spawn (0: none)
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Profession, ChoiceWord(Choice::Skip),
+                       ReasonWord(Reason::Untaken), at ? bot->GetExactDist(at) : -1.0f,
+                       {{word, static_cast<float>(GetMSTimeDiffToNow(entry.last.ms)) / IN_MILLISECONDS},
+                        {guid.IsGameObject() ? "entry" : "skin", static_cast<float>(guid.GetEntry())},
+                        {"let", static_cast<float>(letMs) / IN_MILLISECONDS},
+                        {"first", entry.firstLet.yards},
+                        {"nearest", entry.nearestYards}},
+                       spawnId);
+}
+
+// A judgement of a new target pushes the ring's oldest out: its trace is written then
+void NotePushedOut(PlayerbotAI* botAI, BotGoals const& goals, ObjectGuid guid)
+{
+    if (Gather::PassEntry const* const entry = goals.passes.PushedOut(guid.GetRawValue()))
+        NoteUntaken(botAI, *entry);
+}
+
+// Passes::Judge with the look itself (EC57)
+Gather::PassEntry const& JudgeSeen(PlayerbotAI* botAI, BotGoals& goals, ObjectGuid guid, Gather::Verdict const& verdict,
+                                   float detourYards, std::uint16_t skill, std::uint32_t freeSlots = 0,
+                                   std::uint16_t hostiles = 0)
+{
+    NotePushedOut(botAI, goals, guid);
+    GameObject* const go = guid.IsGameObject() ? botAI->GetGameObject(guid) : nullptr;
+    Creature* const creature = guid.IsGameObject() ? nullptr : botAI->GetCreature(guid);
+    WorldObject const* const at = go ? static_cast<WorldObject const*>(go) : creature;
+    Gather::PassLook const look{std::max<uint32>(getMSTime(), 1), at ? botAI->GetBot()->GetExactDist(at) : 0.0f,
+                                StepOf(botAI, guid),
+                                go         ? go->GetSpawnId()
+                                : creature ? creature->GetSpawnId()
+                                           : 0};
+    return goals.passes.Judge(guid.GetRawValue(), verdict, detourYards, skill, freeSlots, hostiles, look);
+}
+
 // WPC29d: a target of a held gathering skill the stack leaves is counted: above the skill, or no room for its single
 // take (HasRoom: nothing could be pushed out, economy EC5); one left for another cause (no tool, height) counts
 // nothing. True when it counted
@@ -292,7 +383,7 @@ bool CountRefused(PlayerbotAI* botAI, BotGoals& goals, ObjectGuid guid, uint16 s
     uint16 const held = skill ? bot->GetSkillValue(skill) : 0;
     if (held && held < required)
     {
-        goals.passes.Judge(guid.GetRawValue(), {false, Gather::PassCause::AboveSkill, 0.0}, 0.0f, skill);
+        JudgeSeen(botAI, goals, guid, {false, Gather::PassCause::AboveSkill, 0.0}, 0.0f, skill);
         return true;
     }
     if (!held || HasRoom(botAI, guid))
@@ -300,15 +391,15 @@ bool CountRefused(PlayerbotAI* botAI, BotGoals& goals, ObjectGuid guid, uint16 s
     // the bag's free slots only for the line's first no-room judgement, the one the line keeps
     std::size_t const line = Gather::PassLine(skill);
     bool const first = line < Gather::PASS_LINES && goals.passes.counted.lines[line].noRoomFree < 0;
-    goals.passes.Judge(guid.GetRawValue(), {false, Gather::PassCause::NoRoom, 0.0}, 0.0f, skill,
-                       first ? bot->GetFreeInventorySpace() : 0);
+    JudgeSeen(botAI, goals, guid, {false, Gather::PassCause::NoRoom, 0.0}, 0.0f, skill,
+              first ? bot->GetFreeInventorySpace() : 0);
     return true;
 }
 
 // A corpse another skinned first (the engine opens its skin loot, then removes the corpse): a race lost, not a hide the
 // bot left, so its entry let through and not taken is judged again as not the bot's (no cause, not let through), which
 // counts nothing (economy EC7)
-void ForgetSkinnedByOther(BotGoals& goals, Creature const* creature)
+void ForgetSkinnedByOther(PlayerbotAI* botAI, BotGoals& goals, Creature const* creature)
 {
     if (creature->loot.loot_type != LOOT_SKINNING)
         return;
@@ -317,7 +408,7 @@ void ForgetSkinnedByOther(BotGoals& goals, Creature const* creature)
         if (entry.target == target)
         {
             if (entry.admitted && !entry.taken)
-                goals.passes.Judge(target, Gather::Verdict{}, 0.0f, Gather::SKINNING);
+                JudgeSeen(botAI, goals, creature->GetGUID(), Gather::Verdict{}, 0.0f, Gather::SKINNING);
             return;
         }
 }
@@ -358,6 +449,7 @@ bool Admit(PlayerbotAI* botAI, ObjectGuid guid, float& reach, LootObject const* 
                 Gather::HeightRefuses(bot->GetExactDist2d(go), go->GetPositionZ() - bot->GetPositionZ(),
                                       INTERACTION_DISTANCE, false))
             {
+                NotePushedOut(botAI, *goals, guid);
                 goals->passes.Unreachable(guid.GetRawValue(), skill);
                 return false;
             }
@@ -380,7 +472,7 @@ bool Admit(PlayerbotAI* botAI, ObjectGuid guid, float& reach, LootObject const* 
         seen.detourYards = DetourYards(bot, go);
         Gather::Verdict const verdict = Gather::JudgeNode(seen, GathererOf(bot, *goals->gatherRates));
         Gather::PassEntry const& entry =
-            goals->passes.Judge(guid.GetRawValue(), verdict, seen.detourYards, seen.node.skill, 0, hostiles);
+            JudgeSeen(botAI, *goals, guid, verdict, seen.detourYards, seen.node.skill, 0, hostiles);
         if (!verdict.take || !entry.admitted)  // a take of a node refused for height earlier in the status is none
             return false;
         reach = sPlayerbotAIConfig.SightDistance;
@@ -392,7 +484,7 @@ bool Admit(PlayerbotAI* botAI, ObjectGuid guid, float& reach, LootObject const* 
         return true;
     if (!creature->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_SKINNABLE))
     {
-        ForgetSkinnedByOther(*goals, creature);
+        ForgetSkinnedByOther(botAI, *goals, creature);
         return true;
     }
     if (creature->HasFlag(UNIT_DYNAMIC_FLAGS, UNIT_DYNFLAG_LOOTABLE) ||
@@ -413,7 +505,7 @@ bool Admit(PlayerbotAI* botAI, ObjectGuid guid, float& reach, LootObject const* 
     }
     uint16 hostiles = 0;
     Gather::Verdict const verdict = JudgeCorpse(botAI, bot, *goals, creature, bot->IsInCombat(), hostiles);
-    goals->passes.Judge(guid.GetRawValue(), verdict, 0.0f, Gather::SKINNING, 0, hostiles);  // no room: 0 free
+    JudgeSeen(botAI, *goals, guid, verdict, 0.0f, Gather::SKINNING, 0, hostiles);  // no room: 0 free
     return verdict.take;
 }
 
@@ -471,7 +563,7 @@ bool LootsEmpty(PlayerbotAI* botAI, ObjectGuid corpse)
     // Judged as after the fight: a corpse looted in part can never be skinned, so a hide left here is passed
     uint16 hostiles = 0;
     Gather::Verdict const verdict = JudgeCorpse(botAI, botAI->GetBot(), *goals, creature, false, hostiles);
-    goals->passes.Judge(corpse.GetRawValue(), verdict, 0.0f, Gather::SKINNING, 0, hostiles);
+    JudgeSeen(botAI, *goals, corpse, verdict, 0.0f, Gather::SKINNING, 0, hostiles);
     return verdict.take;
 }
 
@@ -486,7 +578,7 @@ bool Skins(PlayerbotAI* botAI, ObjectGuid corpse)
     Player* bot = botAI->GetBot();
     uint16 hostiles = 0;
     Gather::Verdict const verdict = JudgeCorpse(botAI, bot, *goals, creature, bot->IsInCombat(), hostiles);
-    goals->passes.Judge(corpse.GetRawValue(), verdict, 0.0f, Gather::SKINNING, 0, hostiles);
+    JudgeSeen(botAI, *goals, corpse, verdict, 0.0f, Gather::SKINNING, 0, hostiles);
     return verdict.take;
 }
 
@@ -494,6 +586,8 @@ void NoteStatusEnd(PlayerbotAI* botAI, std::uint32_t oldStatus)
 {
     if (!botAI->KeepsPossessions() || !botAI->planner.goals)
         return;
+    for (Gather::PassEntry const& entry : botAI->planner.goals->passes.ring)
+        NoteUntaken(botAI, entry);
     Gather::PassTally const tally = botAI->planner.goals->passes.Flush();
     uint32 const reach = tally.WithinReach();
     if (!reach)

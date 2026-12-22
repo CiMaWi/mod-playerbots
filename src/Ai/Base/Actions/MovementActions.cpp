@@ -2495,12 +2495,16 @@ bool MoveToLootAction::Execute(Event /*event*/)
         lootWatch = MoveToLootRules::Watch{};
         availableLoot->DeferLoot(loot.guid, "walk");
         if (WorldLog::Active())
-            EventLog::Emit(bot, EventLog::EventType::TravelLootDefer, why, 0,
+            EventLog::Emit(bot, EventLog::EventType::TravelLootDefer, why, static_cast<uint32>(refusal),
                            static_cast<int64>(loot.guid.GetRawValue()));
         if (AI_VALUE(LootObject, "loot target").guid == loot.guid)
             context->GetValue<LootObject>("loot target")->Set(LootObject());
         return false;
     };
+
+    // Economy EC57: the last refused move to this target goes with its drop (None: every move was ordered)
+    if (lootWatch.target != loot.guid.GetRawValue())
+        refusal = Refusal::None;
 
     // A target beyond its reach (the bot carried or walked away from it) is dropped before any path search (PN41)
     float const distance = bot->GetDistance(target);
@@ -2513,15 +2517,12 @@ bool MoveToLootAction::Execute(Event /*event*/)
         return drop("no_progress");
 
     // One failed path search ends the walk round the target: an unreachable one costs a search, not nine (PN41)
-    if (MoveNear(target, sPlayerbotAIConfig.ContactDistance, MovementPriority::MOVEMENT_NORMAL, 1))
-        return true;
-
+    bool moved = MoveNear(target, sPlayerbotAIConfig.ContactDistance, MovementPriority::MOVEMENT_NORMAL, 1);
     // A target passed by (GatherPassBy) is fetched from afar, where no point round it need be in sight (the way rounded
     // a rise): the path then goes to the target itself, which the bot saw when it was admitted (WR30)
-    if (availableLoot->Reach(loot.guid) <= 0.0f)
-        return false;
-
-    return MoveTo(target->GetMapId(), target->GetPositionX(), target->GetPositionY(), target->GetPositionZ());
+    if (!moved && availableLoot->Reach(loot.guid) > 0.0f)
+        moved = MoveTo(target->GetMapId(), target->GetPositionX(), target->GetPositionY(), target->GetPositionZ());
+    return moved;
 }
 
 bool MoveOutOfEnemyContactAction::Execute(Event /*event*/)

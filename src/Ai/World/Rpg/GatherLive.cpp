@@ -672,7 +672,11 @@ void OfferSessionGoal(Snapshot const& snapshot, SkillPath::Path const* path, Pat
     Goals::SessionGoal const& goal = *situation.sessionGoal;
     if (std::any_of(situation.nodes.begin(), situation.nodes.end(), [&goal](Goals::GatherNode const& node)
                     { return Goals::SessionHolds(goal, Goals::GoalKind::Gather, node.id, node.skill, node.zone); }))
+    {
+        situation.sessionOffer = Goals::SessionOffer::Held;
         return;
+    }
+    situation.sessionOffer = Goals::SessionOffer::NoPlace;
     std::shared_ptr<TripTable const> const table = TripTableOf(data);
     if (!table)
         return;
@@ -683,6 +687,7 @@ void OfferSessionGoal(Snapshot const& snapshot, SkillPath::Path const* path, Pat
     uint16 const line = goal.skill ? goal.skill : place.skill;
     if (!gatherer.Find(line))
         return;
+    situation.sessionOffer = Goals::SessionOffer::NoStop;
     bool const away = place.zone != snapshot.zone;
     std::vector<Gather::Node> const nodes =
         LineNodes(snapshot, path, data, gatherer, situation, line, place.zone, place.at);
@@ -696,6 +701,7 @@ void OfferSessionGoal(Snapshot const& snapshot, SkillPath::Path const* path, Pat
         option.walkMinutes =
             static_cast<float>(CatchUp::StraightMinutes(HereOf(snapshot), place.at, gatherer.rates.runSpeed));
     option.zone = goal.zone;  // the session's identity: a trip's zone, 0 for a lap where the bot stood
+    situation.sessionOffer = Goals::SessionOffer::Offered;
     situation.nodes.push_back(std::move(option));
 }
 
@@ -752,8 +758,11 @@ void FillGatherCircuit(Snapshot const& snapshot, SkillPath::Path const* path, Ma
                  std::make_move_iterator(creatures.stops.end()));
     // No circuit in a zone whose gathering ended for danger within the block time (WPC27c); refusals are still named,
     // and no trip from there (cause Stalled)
+    bool const sessionRuns = situation.sessionGoal && situation.sessionGoal->kind == Goals::GoalKind::Gather;
     if (snapshot.gatherStalled)
     {
+        if (sessionRuns)
+            situation.sessionOffer = Goals::SessionOffer::Stalled;
         unoffered(SessionRules::Cause::Stalled);
         return;
     }
@@ -765,6 +774,8 @@ void FillGatherCircuit(Snapshot const& snapshot, SkillPath::Path const* path, Ma
     {
         if (hadStops)
             situation.gatherBagsFull = Gather::BagUsedPercent(snapshot.bagSlots, snapshot.bagFree);
+        if (sessionRuns)
+            situation.sessionOffer = Goals::SessionOffer::Bags;
         unoffered(SessionRules::Cause::Bags);
         return;
     }

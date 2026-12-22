@@ -36,6 +36,10 @@ public:
     // stop rows' causes (WR13d)
     static void NoteHarvestCast(PlayerbotAI* botAI, ObjectGuid node);
 
+    // Who last cast a gather spell at the node spawn within the last withinMs (the record above): the bot's guid
+    // counter, 0 for none noted (economy EC57)
+    static ObjectGuid::LowType LastHarvester(ObjectGuid::LowType spawnId, uint32 withinMs);
+
 protected:
     // Release the loot pipeline's target if it points at the given spawn.
     // Called whenever the gather action abandons a node, so a half-done

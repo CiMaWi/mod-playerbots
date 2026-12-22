@@ -150,6 +150,9 @@ public:
     bool CanAttemptLoot(ObjectGuid guid) const;
     // True when the bot already left an item of this target for lack of room (its worth was counted then)
     bool WasLeft(ObjectGuid guid) const;
+    // Put off: after a failed attempt, or left for room the bags do not have yet
+    bool IsDeferred(ObjectGuid guid) const;
+    bool Holds(ObjectGuid guid) const { return availableLoot.contains(LootTarget(guid)); }
     // The yards a target may be fetched from beyond the loot distance (the pass-by gate's, GatherPassBy), 0: none
     float Reach(ObjectGuid guid) const;
 
@@ -163,7 +166,6 @@ public:
 
 private:
     LootObject GetNearest(float maxDistance = 0);
-    bool IsDeferred(ObjectGuid guid) const;
     void LeaveLoot(ObjectGuid guid, uint32 stored);
     void Finish();
     void ClearSelection(ObjectGuid guid);

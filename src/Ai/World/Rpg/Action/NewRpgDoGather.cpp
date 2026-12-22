@@ -597,6 +597,13 @@ void NewRpgDoGatherAction::NoteHarvestCast(PlayerbotAI* botAI, ObjectGuid node)
     harvestNotes[go->GetSpawnId()] = {botAI->GetBot()->GetGUID().GetCounter(), std::max<uint32>(getMSTime(), 1)};
 }
 
+ObjectGuid::LowType NewRpgDoGatherAction::LastHarvester(ObjectGuid::LowType spawnId, uint32 withinMs)
+{
+    std::lock_guard<std::mutex> lock(harvestNotesMutex);
+    auto const note = harvestNotes.find(spawnId);
+    return note != harvestNotes.end() && GetMSTimeDiffToNow(note->second.ms) <= withinMs ? note->second.bot : 0;
+}
+
 void NewRpgDoGatherAction::ResolveStop(NewRpgInfo::DoGather& data, bool taken, bool writeOff, std::string_view cause)
 {
     using namespace Professions;

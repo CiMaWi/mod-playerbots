@@ -871,6 +871,25 @@ constexpr std::size_t PassLine(std::uint16_t skill)
     return PASS_LINES;
 }
 
+// What the bot did about a target as it looked at it (economy EC57)
+enum class PassStep : std::uint8_t
+{
+    New,      // not on the loot stack yet: its first look
+    Queued,   // on the stack, not the loot target
+    Fetched,  // the loot target: the bot walks to it, unless its status's own moves win
+    GivenUp,  // on the stack, put off after a failed walk or open
+    Fight     // the bot in combat
+};
+
+// One look at a target (EC57): when (ms, 0: not told), how far, what the bot did about it and its spawn (0: none)
+struct PassLook
+{
+    std::uint32_t ms{0};
+    float yards{0.0f};
+    PassStep step{PassStep::New};
+    std::uint32_t spawnId{0};
+};
+
 struct PassEntry
 {
     std::uint64_t target{0};  // the object's guid
@@ -882,6 +901,27 @@ struct PassEntry
     std::uint16_t skill{0};     // its gathering line (EC2b), 0 when the judge did not name one
     std::uint16_t hostiles{0};  // the hostile creatures seen near it at its last look (PW17)
     bool unreachable{false};    // refused for height within its reach: let through by no later look (Unreachable)
+    // EC57, the trace of a target let through and never taken: the look that first let it through, the last look, and
+    // the nearest the bot was at a look between
+    PassLook firstLet{};
+    PassLook last{};
+    float nearestYards{0.0f};
+
+    void Look(PassLook const& look)
+    {
+        last = look;
+        if (!admitted)
+            return;
+        if (!firstLet.ms)
+        {
+            firstLet = look;
+            nearestYards = look.yards;
+        }
+        nearestYards = std::min(nearestYards, look.yards);
+    }
+
+    // Counted as let through and never taken (PassCounts, causes[None])
+    [[nodiscard]] bool Untaken() const { return target && !taken && admitted && cause == PassCause::None; }
 };
 
 // Targets within reach (WPC29d): the taken ones, the rest by their last cause; causes[None] the ones let through and
@@ -952,7 +992,7 @@ struct Passes
     PushOutMemo pushOut{};
 
     PassEntry const& Judge(std::uint64_t target, Verdict const& verdict, float detourYards, std::uint16_t skill = 0,
-                           std::uint32_t freeSlots = 0, std::uint16_t hostiles = 0)
+                           std::uint32_t freeSlots = 0, std::uint16_t hostiles = 0, PassLook const& look = {})
     {
         if (std::size_t const line = PassLine(skill);
             verdict.cause == PassCause::NoRoom && line < PASS_LINES && counted.lines[line].noRoomFree < 0)
@@ -967,6 +1007,7 @@ struct Passes
                     entry.detourYards = detourYards;
                     entry.admitted = verdict.take && !entry.unreachable;
                     entry.hostiles = hostiles;
+                    entry.Look(look);
                 }
                 return entry;
             }
@@ -974,7 +1015,17 @@ struct Passes
         next = (next + 1) % PASS_RING;
         Count(slot);
         slot = {target, verdict.cause, false, verdict.net, detourYards, verdict.take, skill, hostiles};
+        slot.Look(look);
         return slot;
+    }
+
+    // The entry a judgement of this target pushes out of the ring; null when the ring holds the target already
+    [[nodiscard]] PassEntry const* PushedOut(std::uint64_t target) const
+    {
+        for (PassEntry const& entry : ring)
+            if (entry.target == target)
+                return nullptr;
+        return &ring[next];
     }
 
     // A target the bot stands within reach of on the ground and still cannot reach above or below (HeightRefuses): not
