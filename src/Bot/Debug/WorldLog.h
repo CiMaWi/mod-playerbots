@@ -61,7 +61,6 @@ void Decision(uint32 botKey, WorldLogFormat::DecisionKind kind, std::string_view
 void ServerDecision(WorldLogFormat::DecisionKind kind, std::string_view choice, std::string_view reason, float value,
                     WorldLogFormat::Alternatives const& alternatives = {}, uint32 ref = 0);
 
-bool HandleSelftestCommand(ChatHandler* handler, char const* args);
 // WL8: "playerbots worldlog case <bot>": a case of the named bot at its next position push (trigger mark, detail
 // console; a mark ignores the case limit)
 bool HandleCaseCommand(ChatHandler* handler, char const* args);

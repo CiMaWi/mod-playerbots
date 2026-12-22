@@ -55,7 +55,7 @@ bool HoldsChannel(PlayerbotAI* botAI, Player* bot, Spell const* channel)
 // What holds the bot (step 3), the first that applies
 EngineRules::Held HeldOf(PlayerbotAI* botAI, Player* bot, bool holdsChannel)
 {
-    uint64 const constraints = botAI->testConstraints;
+    TestConstraints::Set const constraints = botAI->testConstraints;
     // leaving: a flight under way, the judgement's leave not yet taken, world PvP's leave, constraints flee,
     // nofight, passive
     if (Awareness::Fleeing(botAI) || Awareness::LeaveWaits(botAI) || WorldPvp::LeavesFlee(botAI) ||
