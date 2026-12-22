@@ -25,14 +25,16 @@ inline constexpr auto HolyRows = spec::Rows(
     // Flight (awareness AS12b): the move tools and the racials
     FleeMoveRows, race::RaceRows,
     // Heal: Hand of Protection and Lay on Hands, then Holy Shock; Divine Sacrifice for the group and for a member at
-    // critical health, cancelled right after it is up
+    // critical health, cancelled right after it is up; Divine Favor (its crit on the next heal, part of the cost back
+    // by Illumination) just before Holy Light on a critical member
     ProtectRows, spec::Heal("holy shock on party", HealthTier::Critical),
     spec::Heal("divine sacrifice", HealthTier::Low, HealScope::GroupHard),
     spec::Heal("cancel divine sacrifice", HealthTier::Low, HealScope::GroupHard).When(spec::Has("divine sacrifice")),
     spec::Heal("divine sacrifice", HealthTier::Critical),
     spec::Heal("cancel divine sacrifice", HealthTier::Critical).When(spec::Has("divine sacrifice")),
-    spec::Heal("holy light on party", HealthTier::Critical), spec::Heal("holy light on party", HealthTier::Low),
-    spec::Heal("holy light on party", HealthTier::Medium), spec::Heal("flash of light on party", HealthTier::Medium),
+    spec::Heal("divine favor", HealthTier::Critical), spec::Heal("holy light on party", HealthTier::Critical),
+    spec::Heal("holy light on party", HealthTier::Low), spec::Heal("holy light on party", HealthTier::Medium),
+    spec::Heal("flash of light on party", HealthTier::Medium),
     // near full health Flash of Light, Holy Light standing in for it
     spec::Heal("flash of light on party", HealthTier::AlmostFull),
     spec::Heal("holy light on party", HealthTier::AlmostFull),
@@ -43,10 +45,12 @@ inline constexpr auto HolyRows = spec::Rows(
     spec::Renewal("sacred shield on main tank", Subject::Tank), ThreatRows, race::RaceCooldownRows,
     spec::Cooldown("avenging wrath", spec::CooldownUse::Damage).When(spec::Trigger("medium group heal setting")),
     spec::Recover("divine illumination", spec::ManaTier::Medium), HoldRows,
-    spec::Recover("divine favor", spec::ManaTier::Low), PleaRows, HolySealRows, AuraRows,
-    // option "healer dps", then the old default
-    HealerDpsHammerOfWrath, HealerDpsHolyShock, HealerDpsShieldOfRighteousness, HealerDpsJudgementOfLight,
-    HealerDpsConsecration, HealerDpsExorcism, spec::Spender("judgement of light"),
+    // Divine Plea halves the heals for 15 s: below the medium line only, and it sits after the heals
+    spec::Recover("divine plea", spec::ManaTier::Medium), HolySealRows, AuraRows,
+    // option "healer dps", the ranged spells only (Shield of Righteousness and Consecration need melee), then the old
+    // default
+    HealerDpsHammerOfWrath, HealerDpsHolyShock, HealerDpsJudgementOfLight, HealerDpsExorcism,
+    spec::Spender("judgement of light"),
     // Filler
     spec::Filler("melee"));
 

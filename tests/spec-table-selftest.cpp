@@ -1674,6 +1674,43 @@ void TestPaladinShieldSingle()
                              (wrong.empty() ? std::string() : " (not: " + wrong.front() + ")"));
 }
 
+// KC.234: Holy's own rows. Divine Favor is a Heal row at critical health between Holy Shock and Holy Light (no Recover
+// row), Divine Plea waits for the medium mana line, and the two melee "healer dps" rows are Retribution's only
+void TestPaladinHolyRows()
+{
+    spec::TableView const holy = paladin::HolyTable.View();
+    size_t shock = holy.count, favor = holy.count, light = holy.count;
+    std::vector<std::string> wrong;
+    bool plea = false, judgement = false;
+    for (size_t i = 0; i < holy.count; ++i)
+    {
+        spec::Row const& row = holy.rows[i];
+        bool const critical = row.kind == spec::Kind::Heal && row.health == spec::HealthTier::Critical;
+        if (critical && row.action == "holy shock on party")
+            shock = i;
+        if (critical && row.action == "divine favor")
+            favor = i;
+        if (critical && row.action == "holy light on party")
+            light = i;
+        if (row.action == "divine favor" && !critical)
+            wrong.push_back("Divine Favor only as a critical Heal row");
+        if (row.action == "divine plea")
+        {
+            if (row.kind != spec::Kind::Recover || row.mana != spec::ManaTier::Medium)
+                wrong.push_back("Divine Plea below the medium mana line");
+            plea = true;
+        }
+        if (!row.option.empty() && (row.action == "shield of righteousness" || row.action == "consecration"))
+            wrong.push_back("no melee healer dps row (" + std::string(row.action) + ")");
+        judgement = judgement || (row.action == "judgement of light" && row.option == "healer dps");
+    }
+    if (favor == holy.count || shock > favor || favor > light)
+        wrong.push_back("Divine Favor between Holy Shock and Holy Light at critical health");
+    if (!plea || !judgement)
+        wrong.push_back("Divine Plea and the healer dps Judgement stay");
+    Check(wrong.empty(), "Holy's own rows" + (wrong.empty() ? std::string() : " (not: " + wrong.front() + ")"));
+}
+
 // KC.218: the bear's rage. Mangle (Bear) is a spender above the area rows; Maul is two rows (at its cost until Mangle
 // (Bear) is known, then from 45 rage); Enrage only below 20 rage; no Instead on any of them
 void TestBearRage()
@@ -2296,6 +2333,7 @@ int main()
     TestPaladinIdle();
     TestPaladinShieldSingle();
     TestPaladinSealAndAura();
+    TestPaladinHolyRows();
     TestBearRage();
     TestBalanceEclipse();
     TestRestoLadder();
