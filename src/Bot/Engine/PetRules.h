@@ -86,14 +86,17 @@ inline bool FocusShort(std::uint32_t focus) { return focus < GROWL_FOCUS + STRIK
 
 inline constexpr std::uint8_t FOCUS_INPUT = 8;
 
-// The rule's three inputs as one key, never 0 (0: nothing applied yet), so a trigger compares the last applied ones
-inline std::uint8_t Inputs(bool ableTank, bool held, bool focusShort)
+// The rule's three inputs and the pet they were applied to as one key, never 0 (0: nothing applied yet), so a trigger
+// compares the last applied ones. The pet's counter is part of it: a pet that comes out in a fight has the core's
+// default autocasts, whatever was applied to the one before
+inline std::uint64_t Inputs(std::uint32_t petCounter, bool ableTank, bool held, bool focusShort)
 {
-    return static_cast<std::uint8_t>(1 | (ableTank ? 2 : 0) | (held ? 4 : 0) | (focusShort ? FOCUS_INPUT : 0));
+    return (static_cast<std::uint64_t>(petCounter) << 8) | 1 | (ableTank ? 2 : 0) | (held ? 4 : 0) |
+           (focusShort ? FOCUS_INPUT : 0);
 }
 
 // The focus input flips every few seconds: a change of it alone does not resend the pet bar
-inline bool ResendsBar(std::uint8_t applied, std::uint8_t now) { return (applied ^ now) != FOCUS_INPUT; }
+inline bool ResendsBar(std::uint64_t applied, std::uint64_t now) { return (applied ^ now) != FOCUS_INPUT; }
 }  // namespace PetRules
 
 #endif

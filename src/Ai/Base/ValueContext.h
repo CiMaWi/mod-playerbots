@@ -536,7 +536,7 @@ private:
     // CF.307 (3): PetRules::Inputs as last applied to the pet's autocasts, 0 before the first
     static UntypedValue* pet_autocast_inputs(PlayerbotAI* botAI)
     {
-        return new ManualSetValue<uint8>(botAI, 0, "pet autocast inputs");
+        return new ManualSetValue<uint64>(botAI, 0, "pet autocast inputs");
     }
     static UntypedValue* combat(PlayerbotAI* botAI) { return new IsInCombatValue(botAI); }
     static UntypedValue* lfg_proposal(PlayerbotAI* botAI) { return new LfgProposalValue(botAI); }

@@ -216,10 +216,18 @@ bool TogglePetAutocast(Pet* pet, bool ableTank, bool held, bool focusShort)
 }
 }  // namespace
 
-uint8 PetAutocastInputs(PlayerbotAI* botAI)
+bool TakesPetOrders(Guardian const* pet, Unit const* unit)
 {
+    return unit == pet ||
+           (unit->GetEntry() == pet->GetEntry() && unit->HasUnitTypeMask(UNIT_MASK_CONTROLLABLE_GUARDIAN));
+}
+
+uint64 PetAutocastInputs(PlayerbotAI* botAI)
+{
+    Player* bot = botAI->GetBot();
     bool const ableTank = botAI->GetAiObjectContext()->GetValue<bool>("able tank")->Get();
-    return PetRules::Inputs(ableTank, HeldInFight(botAI), TauntNeedsFocus(botAI->GetBot(), ableTank));
+    return PetRules::Inputs(bot->GetPetGUID().GetCounter(), ableTank, HeldInFight(botAI),
+                            TauntNeedsFocus(bot, ableTank));
 }
 
 bool ApplyPetAutocast(PlayerbotAI* botAI)
@@ -237,8 +245,8 @@ bool ApplyPetAutocast(PlayerbotAI* botAI)
             toggled |= ToggleGuardianAutocast(unit, ableTank, held, focusShort);
     }
 
-    Value<uint8>* const applied = botAI->GetAiObjectContext()->GetValue<uint8>("pet autocast inputs");
-    uint8 const inputs = PetRules::Inputs(ableTank, held, focusShort);
+    Value<uint64>* const applied = botAI->GetAiObjectContext()->GetValue<uint64>("pet autocast inputs");
+    uint64 const inputs = PetRules::Inputs(bot->GetPetGUID().GetCounter(), ableTank, held, focusShort);
     // The client only redraws the pet bar from SMSG_PET_SPELLS; a charm bar takes precedence, as in Unit::SetMinion.
     if (toggled && PetRules::ResendsBar(applied->Get(), inputs) && !bot->GetCharmGUID())
     {
@@ -599,11 +607,7 @@ bool TogglePetSpellAutoCastAction::Execute(Event /*event*/)
 bool PetAttackAction::Execute(Event /*event*/)
 {
     Guardian* pet = bot->GetGuardianPet();
-    if (!pet || !pet->IsAlive() || !pet->GetCharmInfo())
-        return false;
-
-    // Do not attack if the pet's stance is set to "passive".
-    if (pet->GetReactState() == REACT_PASSIVE)
+    if (!pet)
         return false;
 
     Unit* target = AI_VALUE(Unit*, "current target");
@@ -618,9 +622,23 @@ bool PetAttackAction::Execute(Event /*event*/)
 
     // CF.306 (1): the pet bar's Attack, as a player's click (CF.90's path). The core checks pacify, a valid target and
     // CanCreatureAttack, sets the command attack and clears stay, follow and returning; a master's chat order is the
-    // same click
-    bot->GetSession()->HandlePetActionHelper(pet, pet->GetGUID(), COMMAND_ATTACK, ACT_COMMAND, target->GetGUID());
-    return pet->GetVictim() == target;
+    // same click. It reaches every unit of the pet's kind; one already on the target keeps its swing. Copied first: an
+    // attack may change the bot's controlled units
+    std::vector<Guardian*> ordered;
+    for (Unit* unit : bot->m_Controlled)
+        if (TakesPetOrders(pet, unit))
+            ordered.push_back(static_cast<Guardian*>(unit));
+
+    bool attacks = false;
+    for (Guardian* unit : ordered)
+    {
+        if (!unit->IsInWorld() || !unit->IsAlive() || !unit->GetCharmInfo() || unit->GetVictim() == target ||
+            unit->GetReactState() == REACT_PASSIVE)
+            continue;
+        bot->GetSession()->HandlePetActionHelper(unit, unit->GetGUID(), COMMAND_ATTACK, ACT_COMMAND, target->GetGUID());
+        attacks |= unit->GetVictim() == target;
+    }
+    return attacks;
 }
 
 bool SetPetStanceAction::Execute(Event /*event*/)

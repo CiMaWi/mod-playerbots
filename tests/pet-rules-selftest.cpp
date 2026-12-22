@@ -9,8 +9,8 @@
 // its way back, a held target, the pet's own channel, the bot not attacking, the same victim, the dungeon clause) and
 // a mutant per guard that the cases refuse; the autocast rule (a taunt off by an able tank, an area damage off while
 // the fight holds a unit, another focus spell off while the pet's taunt needs the focus, the disabled list) with its
-// mutants; the focus line; the area damage test over effect facts; the inputs' key and what resends the pet bar. Exit
-// code 1 on a failed check.
+// mutants; the focus line; the area damage test over effect facts; the inputs' key (another pet is another key) and
+// what resends the pet bar. Exit code 1 on a failed check.
 #include <array>
 #include <functional>
 #include <iostream>
@@ -265,15 +265,15 @@ void AreaDamage()
 
 void InputsKey()
 {
-    using Key = std::function<std::uint8_t(bool, bool, bool)>;
+    using Key = std::function<std::uint64_t(bool, bool, bool)>;
     auto const keysOf = [](Key const& key)
     {
-        std::vector<std::uint8_t> keys;
+        std::vector<std::uint64_t> keys;
         for (unsigned bits = 0; bits < 8; ++bits)
             keys.push_back(key(bits & 1, bits & 2, bits & 4));
         return keys;
     };
-    auto const distinct = [](std::vector<std::uint8_t> const& keys)
+    auto const distinct = [](std::vector<std::uint64_t> const& keys)
     {
         for (std::size_t i = 0; i < keys.size(); ++i)
             for (std::size_t j = i + 1; j < keys.size(); ++j)
@@ -281,21 +281,40 @@ void InputsKey()
                     return false;
         return true;
     };
-    std::vector<std::uint8_t> const keys = keysOf(Inputs);
+    auto const now = [](bool tank, bool held, bool focus) { return Inputs(7, tank, held, focus); };
+    std::vector<std::uint64_t> const keys = keysOf(now);
     Check(distinct(keys), "the eight inputs have eight keys");
-    Check(!distinct(keysOf([](bool tank, bool held, bool) { return Inputs(tank, held, false); })),
+    Check(!distinct(keysOf([&](bool tank, bool held, bool) { return now(tank, held, false); })),
           "mutant refused: the focus missing from the key");
     bool nonzero = true;
-    for (std::uint8_t const k : keys)
+    for (std::uint64_t const k : keys)
         nonzero = nonzero && k != 0;
+    nonzero = nonzero && Inputs(0, false, false, false) != 0;
     Check(nonzero, "no key reads as never applied (0): a new bot's first inputs apply");
 
-    std::uint8_t const alone = Inputs(false, false, false);
-    std::uint8_t const aloneShort = Inputs(false, false, true);
+    // KC33: a pet summoned in the fight, the inputs unchanged (a unit held before and after)
+    auto const newPetApplies = [&](std::function<std::uint64_t(std::uint32_t, bool, bool, bool)> const& key)
+    {
+        bool applies = true;
+        for (unsigned bits = 0; bits < 8; ++bits)
+            for (std::uint32_t const other : {0u, 6u, 8u, 7u + 256u, 7u + (1u << 24)})
+                applies = applies && key(7, bits & 1, bits & 2, bits & 4) != key(other, bits & 1, bits & 2, bits & 4);
+        return applies;
+    };
+    Check(newPetApplies(Inputs), "another pet under the same inputs: another key, so the rule is applied to it");
+    Check(!newPetApplies([](std::uint32_t, bool tank, bool held, bool focus) { return Inputs(0, tank, held, focus); }),
+          "mutant refused: the pet missing from the key");
+    Check(!newPetApplies([](std::uint32_t pet, bool tank, bool held, bool focus)
+                         { return Inputs(pet & 0xFF, tank, held, focus); }),
+          "mutant refused: the pet's counter cut to a byte");
+
+    std::uint64_t const alone = now(false, false, false);
+    std::uint64_t const aloneShort = now(false, false, true);
     Check(!ResendsBar(alone, aloneShort) && !ResendsBar(aloneShort, alone), "the focus alone: no new pet bar");
-    Check(ResendsBar(alone, Inputs(true, false, false)), "an able tank: a new pet bar");
-    Check(ResendsBar(aloneShort, Inputs(false, true, false)), "a held unit and the focus: a new pet bar");
-    Check(ResendsBar(alone, alone), "the same inputs (a new pet's spells): a new pet bar");
+    Check(ResendsBar(alone, now(true, false, false)), "an able tank: a new pet bar");
+    Check(ResendsBar(aloneShort, now(false, true, false)), "a held unit and the focus: a new pet bar");
+    Check(ResendsBar(alone, alone), "the same inputs (a spell learned): a new pet bar");
+    Check(ResendsBar(alone, Inputs(8, false, false, true)), "another pet and the focus: a new pet bar");
     Check(ResendsBar(0, aloneShort), "nothing applied yet: a new pet bar");
 }
 }  // namespace
