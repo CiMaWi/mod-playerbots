@@ -199,6 +199,11 @@ struct Store
     std::array<AwarenessRules::PricedUnit, FIGHT_ENEMIES_KEPT> fightPriced{};
     bool fightCreaturesOnly = true;
     bool fightBeside = false;
+    // AU51b (§3.9): the units that fought beside the bot (FightInputOf's members with `fights`), each at its worth and
+    // health as it first fought, the first fightMemberCount, and their guids; what the lesson credits (LessonShare)
+    std::array<AwarenessRules::FightMember, AwarenessRules::FIGHT_MEMBERS_MAX> fightMembers{};
+    std::array<std::uint64_t, AwarenessRules::FIGHT_MEMBERS_MAX> fightMemberGuids{};
+    std::uint8_t fightMemberCount = 0;
     // AS.59: the side's health (the bot and the fight's pet) at the start and its lowest; the fight's pet, fixed at the
     // open (0: none), and its share of the side's maximum health then; the bot's own start and lowest, for the row
     float fightStartPct = 100.0f;

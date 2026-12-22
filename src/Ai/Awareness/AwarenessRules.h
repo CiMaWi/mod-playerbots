@@ -1080,7 +1080,7 @@ inline double WorthOf(Worth const& worth)
     return std::clamp(std::sqrt(ratio), WORTH_FLOOR, WORTH_TOP);
 }
 
-// AU51a (§3.9): a unit beside the bot in its fight, as the caller reads it (AU51b fills the lists): a group member at
+// AU51a (§3.9): a unit beside the bot in its fight, as the caller reads it (AU51b: FightInputOf): a group member at
 // its learned worth (MemberWorth), another player at STRENGTH.otherPlayer, each at its health; a dead one at 0
 constexpr std::size_t FIGHT_MEMBERS_MAX = 8;
 
@@ -1112,8 +1112,8 @@ struct FightLesson
     float startPct = 100.0f;  // the side's health as the fight began
     float lowestPct = -1.0f;  // its lowest health in the fight; below 0 when not known
     float takePct = -1.0f;    // AU3c: the side's health at the flight's take; below 0 when not known
-    // An ally beside the bot whose strength is not known (AU51a: one of known strength is a member; until AU51b fills
-    // the members, FightBeside: a group member or an ally in the scene, a group in an instance)
+    // An ally beside the bot whose strength is not known (AU51a, AU51b: a striker the picture does not weigh at any
+    // judgement of the fight; a group member or another player is a member)
     bool beside = false;
     std::uint8_t enemies = 0;    // the fight's enemies
     bool creaturesOnly = true;   // every enemy a creature (no player, no pet)
@@ -2481,8 +2481,8 @@ struct FightInput
     std::array<FightUnit, FIGHT_UNITS_MAX> units{};
     std::uint8_t count = 0;
     bool player = false;  // a player or a player's pet among the enemies
-    // An ally whose strength is not known fights beside the bot (its own pet is the bot's side; AU51a: one of known
-    // strength is a member; until AU51b fills the members, anyone beside)
+    // An ally whose strength is not known fights beside the bot now (its own pet is the bot's side; AU51a, AU51b: a
+    // striker the picture does not weigh; a group member or another player is a member)
     bool helped = false;
     bool instanced = false;  // dungeon, raid, battleground or arena
     bool fled = false;       // this fight had a flight
@@ -2499,7 +2499,7 @@ struct FightInput
     // AU22a: the bot's big cooldowns, the first cooldownCount (AU22b: the table's big Damage rows, FightInputOf)
     std::array<FightCooldown, FIGHT_COOLDOWNS_MAX> cooldowns{};
     std::uint8_t cooldownCount = 0;
-    // AU51a: the units beside the bot, the first memberCount (no game code fills them yet: AU51b)
+    // AU51a: the units beside the bot, the first memberCount (AU51b: FightInputOf, from the picture)
     std::array<FightMember, FIGHT_MEMBERS_MAX> members{};
     std::uint8_t memberCount = 0;
 };
