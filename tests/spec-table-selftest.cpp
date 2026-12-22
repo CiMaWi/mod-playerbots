@@ -3028,6 +3028,64 @@ void TestHunterShots()
     }
 }
 
+// KC15d-1 (KC.81): Intimidation is a Threat Cooldown that waits for its trigger and an attacker; Readiness a Reset
+// Cooldown that waits for Rapid Fire to cool with its effect over; the two flight rows are the only Instead rows
+bool HunterOwnHolds(std::vector<spec::Row> const& rows, bool beastMastery)
+{
+    size_t intimidations = 0, readiness = 0, instead = 0;
+    for (spec::Row const& row : rows)
+    {
+        if (!row.instead.empty())
+        {
+            if (row.instead != "fleeing in reach" || row.kind != spec::Kind::Control)
+                return false;
+            ++instead;
+        }
+        if (row.action == "intimidation")
+        {
+            if (row.kind != spec::Kind::Cooldown || row.use != spec::CooldownUse::Threat || row.whenCount != 2 ||
+                !HasNamedTerm(row, spec::Atom::Trigger, "intimidation") || !HasTerm(row, spec::Atom::Attackers))
+                return false;
+            ++intimidations;
+        }
+        else if (row.action == "readiness")
+        {
+            if (row.kind != spec::Kind::Cooldown || row.use != spec::CooldownUse::Reset || row.whenCount != 2 ||
+                !HasNamedTerm(row, spec::Atom::Trigger, "rapid fire on cd") ||
+                !HasNamedTerm(row, spec::Lacks("rapid fire").atom, "rapid fire"))
+                return false;
+            ++readiness;
+        }
+    }
+    return intimidations == (beastMastery ? 1u : 0u) && readiness == 1 && instead == 2;
+}
+
+void TestHunterOwn()
+{
+    for (spec::TableView const& table :
+         {hunter::BeastMasteryTable.View(), hunter::MarksmanshipTable.View(), hunter::SurvivalTable.View()})
+    {
+        std::string const name(table.name);
+        bool const beastMastery = name == "bm";
+        std::vector<spec::Row> const rows = RowsOf(table);
+        Check(HunterOwnHolds(rows, beastMastery),
+              name + ": Intimidation and Readiness by their terms, two Instead rows");
+        if (!beastMastery)
+            continue;
+        std::vector<spec::Row> mutant = rows;
+        for (spec::Row& row : mutant)
+            if (row.action == "intimidation")
+                row = spec::Cooldown("intimidation", spec::CooldownUse::Threat).When(spec::Trigger("intimidation"));
+        Check(!HunterOwnHolds(mutant, beastMastery),
+              name + ": mutant: Intimidation without an attacker fails the rule");
+        mutant = rows;
+        for (spec::Row& row : mutant)
+            if (row.action == "readiness")
+                row = spec::Cooldown("readiness", spec::CooldownUse::Reset).Instead("rapid fire");
+        Check(!HunterOwnHolds(mutant, beastMastery), name + ": mutant: Readiness on the Rapid Fire trigger fails");
+    }
+}
+
 int main()
 {
     TestInvariant();
@@ -3078,6 +3136,7 @@ int main()
     TestHunterEscape();
     TestHunterTraps();
     TestHunterShots();
+    TestHunterOwn();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

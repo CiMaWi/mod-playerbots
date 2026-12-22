@@ -22,7 +22,9 @@ inline constexpr auto BeastMasteryRows = spec::Rows(
     // Flight (awareness AS12b): the move tools, the racials, the hinders; between them the Heal band's Mend Pet (KC.19)
     race::RaceRows, PetRows, FleeHinderRows,
     // Rotation
-    CallPetRows, spec::Cooldown("intimidation", spec::CooldownUse::Threat).Instead("intimidation"),
+    CallPetRows,
+    // only while an enemy is on the hunter, and never beside a tank (the trigger, CF.307; KC.81)
+    spec::Cooldown("intimidation", spec::CooldownUse::Threat).When(spec::Trigger("intimidation"), spec::Attackers(1)),
     race::RaceCooldownRows, KillShotRows, UpkeepRows, UtilityRows,
     spec::Cooldown("bestial wrath", spec::CooldownUse::Damage),
     spec::Cooldown("kill command", spec::CooldownUse::Damage).When(spec::Lacks("kill command")),

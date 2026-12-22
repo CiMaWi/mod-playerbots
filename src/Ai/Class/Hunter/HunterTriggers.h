@@ -71,10 +71,10 @@ public:
 
 // Cooldown Triggers
 
-class RapidFireTrigger : public BoostTrigger
+class RapidFireCooldownTrigger : public SpellCooldownTrigger
 {
 public:
-    RapidFireTrigger(PlayerbotAI* botAI) : BoostTrigger(botAI, "rapid fire") {}
+    RapidFireCooldownTrigger(PlayerbotAI* botAI) : SpellCooldownTrigger(botAI, "rapid fire") {}
 };
 
 class BestialWrathTrigger : public BuffTrigger

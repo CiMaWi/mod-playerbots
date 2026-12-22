@@ -62,7 +62,9 @@ inline constexpr auto UpkeepRows = spec::Rows(
     // the ammunition the shots spend, equipped in the fight on a cast refused for it (CF.57, CF.78)
     spec::Recover("equip upgrades packet action", spec::Resource::Ammo).When(spec::Trigger("no ammo")),
     spec::Renewal("hunter's mark", Subject::TargetMine), spec::Cooldown("rapid fire", spec::CooldownUse::Damage),
-    spec::Cooldown("readiness", spec::CooldownUse::Reset).Instead("rapid fire"),
+    // Readiness once Rapid Fire cools and its effect is over, so that it is ready for the next hard fight (KC.81)
+    spec::Cooldown("readiness", spec::CooldownUse::Reset)
+        .When(spec::Trigger("rapid fire on cd"), spec::Lacks("rapid fire")),
     // one aspect family (KC.21): the hand-set "bspeed" and "rnature" first, the mana aspect under half the low-mana
     // line and held under 60 % once up, then the factory's "bdps" (INTERFACE 15.4, 15.25)
     spec::Renewal("aspect of the pack", Subject::Self).Option("bspeed"),
