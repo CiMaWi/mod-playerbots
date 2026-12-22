@@ -17109,12 +17109,9 @@ Au62aExpect Au62aReference(Picture const& picture)
     auto const end = begin + picture.count;
     bool const capped = picture.leftOut[static_cast<std::size_t>(Side::Enemy)] != 0 ||
                         picture.leftOut[static_cast<std::size_t>(Side::Neither)] != 0;
-    bool const player = std::any_of(begin, end,
-                                    [](Seen const& unit)
-                                    {
-                                        return unit.type == UnitType::Player &&
-                                               (unit.side == Side::Enemy || unit.side == Side::Neither);
-                                    });
+    bool const player = std::any_of(
+        begin, end, [](Seen const& unit)
+        { return unit.type == UnitType::Player && (unit.side == Side::Enemy || unit.side == Side::Neither); });
     if (capped || player)
     {
         expect.reason = capped ? GridReason::Cap : GridReason::Player;
@@ -17277,26 +17274,20 @@ void TestAu62aCandidates()
         fulls += picture.count == PICTURE_SIZE ? 1 : 0;
         listed += list.count;
     }
-    std::printf("AU62a candidates: 4000 generated pictures (%d empty, %d of 31, %d full), %d answered with %d units, "
-                "%d cap, %d player; %d differ from the reference, %d out of order\n",
-                empties, thirtyOnes, fulls, reasons[0], listed, reasons[1], reasons[2], wrong, unordered);
+    std::printf(
+        "AU62a candidates: 4000 generated pictures (%d empty, %d of 31, %d full), %d answered with %d units, "
+        "%d cap, %d player; %d differ from the reference, %d out of order\n",
+        empties, thirtyOnes, fulls, reasons[0], listed, reasons[1], reasons[2], wrong, unordered);
     Check(!wrong && !unordered, "AU62a: generated, the list equals the reference filter, in the picture's order");
-    Check(empties > 100 && thirtyOnes > 100 && fulls > 500 && reasons[0] > 1000 && reasons[1] > 200 &&
-              reasons[2] > 200,
+    Check(empties > 100 && thirtyOnes > 100 && fulls > 500 && reasons[0] > 1000 && reasons[1] > 200 && reasons[2] > 200,
           "AU62a: generated, empty, 31 and full pictures, answers, caps and players all reached");
 }
 
 void TestAu62aMutants()
 {
-    char const* const names[] = {"none",
-                                 "no cap",
-                                 "an ally's leftOut caps",
-                                 "no player reason",
-                                 "an ally player asks",
-                                 "allies kept",
-                                 "the bot kept",
-                                 "critters kept",
-                                 "order reversed"};
+    char const* const names[] = {
+        "none",        "no cap",       "an ally's leftOut caps", "no player reason", "an ally player asks",
+        "allies kept", "the bot kept", "critters kept",          "order reversed"};
     std::array<int, 9> broken{};
     Generator generator;
     generator.state = SEED ^ 0x62B;
