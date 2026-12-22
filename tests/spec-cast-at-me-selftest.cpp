@@ -186,13 +186,13 @@ void Tables()
             if (!row.instead.empty() && absorbed.count(std::string(row.instead)))
                 bad.push_back(std::string(table.name) + ":" + std::string(row.action) + " keeps " +
                               std::string(row.instead));
-            if (HasCastAtMe(row) && !absorbed.count(std::string(row.action)))
+            if (HasCastAtMe(row) && !absorbed.count(std::string(row.action)) && row.action != "anti-magic shell")
                 bad.push_back(std::string(table.name) + ":" + std::string(row.action) + " carries CastAtMe");
         }
     }
     for (std::string const& line : bad)
         std::cout << "  " << line << "\n";
-    Check(bad.empty(), "no row keeps an absorbed deflect trigger; only the three rows carry the atom");
+    Check(bad.empty(), "no row keeps an absorbed deflect trigger; only their rows and the shell carry the atom");
     for (spec::TableView const& table :
          {mage::ArcaneTable.View(), mage::FireTable.View(), mage::FrostTable.View(), mage::FrostfireTable.View()})
         Check(IsCastAtMeRow(table, "fire ward") && IsCastAtMeRow(table, "frost ward"),

@@ -19,4 +19,9 @@ void GenericDKNonCombatStrategy::InitTriggers(std::vector<TriggerNode*>& trigger
         new TriggerNode("horn of winter", { NextAction("horn of winter", 21.0f) }));
     triggers.push_back(
         new TriggerNode("bone shield", { NextAction("bone shield", 21.0f) }));
+    // the ghoul and the presence before the next fight, not in it (KC20d-2)
+    triggers.push_back(new TriggerNode("ghoul missing", {NextAction("raise dead", 60.0f)}));
+    triggers.push_back(
+        new TriggerNode("new pet", {NextAction("set pet stance", 60.0f), NextAction("toggle pet spell", 60.0f)}));
+    triggers.push_back(new TriggerNode("presence at rest", {NextAction("presence at rest", 22.0f)}));
 }

@@ -5,15 +5,22 @@
  */
 
 #include "DKActions.h"
-#include "Duration.h"
+
+#include <algorithm>
+
 #include "GenericSpellActions.h"
 #include "Playerbots.h"
-#include "SpellInfo.h"
-#include "SpellMgr.h"
 #include "ReachRule.h"
+#include "SpecTableStrategy.h"
 
 namespace
 {
+constexpr uint32 SPELL_HYSTERIA = 49016;
+constexpr float HYSTERIA_MEMBER_PCT = 70.0f;
+constexpr float HYSTERIA_SELF_PCT = 80.0f;
+// the action answers with the unit it cast on for this long; the spell's own cooldown is minutes
+constexpr uint32 HYSTERIA_NAMED_MS = 100;
+
 // Strangulate as an interrupt (G5c): the target is out of mind freeze's melee range, or mind freeze cannot be cast now
 bool StrangulateIsWorthIt(PlayerbotAI* botAI, Unit* target)
 {
@@ -38,6 +45,14 @@ std::vector<NextAction> CastUnbreakableArmorAction::getPrerequisites()
     return NextAction::merge({NextAction("blood tap")}, CastBuffSpellAction::getPrerequisites());
 }
 
+// One ghoul at a time: the spell's own checks do not ask for the one that is out, and a second cast raises nothing
+bool CastRaiseDeadAction::isUseful()
+{
+    return !bot->GetPet() && !bot->GetGuardianPet() && CastBuffSpellAction::isUseful();
+}
+
+// The core starts this spell's cooldown on an event, and its script then takes the hold off again: without a cooldown
+// of our own a row would press it on every tick
 bool CastRaiseDeadAction::Execute(Event event)
 {
     const bool result = CastBuffSpellAction::Execute(event);
@@ -52,53 +67,57 @@ bool CastRaiseDeadAction::Execute(Event event)
     return true;
 }
 
+char const* CastPresenceAtRestAction::PresenceOf(PlayerbotAI* botAI)
+{
+    SpecTableStrategy* const table = SpecTableStrategy::Of(botAI);
+    if (!table)
+        return nullptr;
+    bool const tank = table->Table().role == spec::Role::Tank;
+    return tank && botAI->GetAiObjectContext()->GetValue<uint32>("spell id", "frost presence")->Get()
+               ? "frost presence"
+               : "blood presence";
+}
+
+bool CastPresenceAtRestAction::isUseful()
+{
+    char const* const presence = PresenceOf(botAI);
+    if (!presence)
+        return false;
+    spell = presence;
+    return CastBuffSpellAction::isUseful();
+}
+
 Unit* CastHysteriaAction::GetTarget()
 {
-    Group* group = bot->GetGroup();
-    if (!group)
+    if (!castOn.IsEmpty() && GetMSTimeDiffToNow(castMs) < HYSTERIA_NAMED_MS)
+        return ObjectAccessor::GetUnit(*bot, castOn);
+
+    if (!bot->GetGroup())
+        return bot->GetHealthPct() >= HYSTERIA_SELF_PCT && !bot->HasAura(SPELL_HYSTERIA) ? bot : nullptr;
+
+    Unit* const target = AI_VALUE(Unit*, "current target");
+    GuidVector const attackers = AI_VALUE(GuidVector, "attackers");
+    for (Player* const member : ReachRule::MembersInReach(bot))
     {
-        if (!bot->HasAura(49016))
-            return bot;
-        return nullptr;
-    }
-
-    Unit* rangedDps = nullptr;
-    Unit* tank = nullptr;
-
-    for (Player* member : ReachRule::MembersInReach(bot))
-    {
-        if (!member || !member->IsAlive())
+        if (!member || member == bot || !member->IsAlive() || member->GetHealthPct() < HYSTERIA_MEMBER_PCT ||
+            member->HasAura(SPELL_HYSTERIA) || !PlayerbotAI::IsMelee(member) || !PlayerbotAI::IsDps(member))
             continue;
-
-        if (member->GetMap() != bot->GetMap() || bot->GetDistance(member) > sPlayerbotAIConfig.SpellDistance)
+        Unit* const victim = member->GetVictim();
+        if (!victim || !member->IsWithinMeleeRange(victim) ||
+            bot->GetDistance(member) > sPlayerbotAIConfig.SpellDistance)
             continue;
-
-        // Skip if already has hysteria
-        if (member->HasAura(49016))
-            continue;
-
-        // Priority 1: Melee DPS
-        if (PlayerbotAI::IsMelee(member) && PlayerbotAI::IsDps(member))
+        if (victim == target || std::find(attackers.begin(), attackers.end(), victim->GetGUID()) != attackers.end())
             return member;
-
-        // Priority 2: Ranged DPS (physical, not casters)
-        if (!rangedDps && PlayerbotAI::IsRanged(member) && PlayerbotAI::IsDps(member) && !PlayerbotAI::IsCaster(member))
-            rangedDps = member;
-
-        // Priority 3: Tank
-        if (!tank && PlayerbotAI::IsTank(member))
-            tank = member;
     }
-
-    if (rangedDps)
-        return rangedDps;
-
-    if (tank)
-        return tank;
-
-    // Fallback to self if no hysteria
-    if (!bot->HasAura(49016))
-        return bot;
-
     return nullptr;
+}
+
+bool CastHysteriaAction::Execute(Event /*event*/)
+{
+    Unit* const target = GetTarget();
+    if (!target || !botAI->CastSpell(spell, target))
+        return false;
+    castOn = target->GetGUID();
+    castMs = getMSTime();
+    return true;
 }

@@ -1788,6 +1788,17 @@
             "success": "spec-cast-at-me: \\d+ passed, 0 failed"
         },
         {
+            "file": "spec-death-knight-selftest.cpp",
+            "includes": [
+                "src/Bot/Engine",
+                "src/Bot/Engine/Table",
+                "src/Ai/Base/Table",
+                "tests/stubs/table",
+                "src/Ai/Class/Dk/Table"
+            ],
+            "success": "spec-death-knight: \\d+ passed, 0 failed"
+        },
+        {
             "file": "rogue-finish-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Trigger"
