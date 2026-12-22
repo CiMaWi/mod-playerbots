@@ -5769,6 +5769,105 @@ void CheckMadeLot()
               "asks");
 }
 
+// EC53 (EC.21): the asks left unbought raise any seller's ask, never over their price, and lower none. Random lots,
+// shelves, sellers and switches, each with and without asks; a raised ask over the asks' price is only its own floor.
+// Controls: the same lots with the asks' price raised by a tenth pass the unraised one, and a lot without asks asks
+// what it asked before the rule. A few copper rise: a unit sold at 6 is asked at 9 where buyers offered 9
+void CheckAskedPrice()
+{
+    std::uint64_t lots = 0;
+    std::uint64_t raised = 0;
+    std::uint64_t lowered = 0;
+    std::uint64_t over = 0;
+    std::uint64_t controlOver = 0;
+    std::uint64_t awayLower = 0;
+    std::uint64_t beliefUnder = 0;
+    for (std::uint32_t const seed : SEEDS)
+    {
+        std::mt19937 rng(seed + 53);
+        Dice dice{rng};
+        for (int trial = 0; trial < 4000; ++trial)
+        {
+            AskInput blind = RandomAsk(dice);
+            AuctionConfig config = LiveAuctionConfig();
+            if (dice.Pick(20))
+                config.Imperfect = {};
+            blind.beliefFactor = dice.Real(0.5, 1.5);
+            std::uint64_t const own = std::max<std::uint64_t>(OwnBelief(blind, config) / Units(blind.count), 1);
+            AuctionIndex::CurrentOffers shelf;
+            for (std::uint32_t lot = dice.Pick(40) ? 0 : dice.Range(1, 6); lot; --lot)
+            {
+                AuctionIndex::OfferLine line;
+                line.id = lot;
+                line.houseId = 7;
+                line.count = blind.count;
+                line.buyout =
+                    static_cast<std::uint32_t>(std::max<double>(static_cast<double>(own) * dice.Real(0.4, 2.0), 1.0)) *
+                    blind.count;
+                shelf.cheapest.push_back(line);
+                ++shelf.auctions;
+                shelf.units += line.count;
+            }
+            blind.shelf = &shelf;
+            AskInput asked = blind;
+            asked.askedEach =
+                std::max<std::uint64_t>(static_cast<std::uint64_t>(static_cast<double>(own) * dice.Real(0.3, 4.0)), 1);
+            AskInput control = asked;
+            control.askedEach += control.askedEach / 10 + 1;
+            Seller seller;
+            seller.bot = rng();
+            seller.listing = rng();
+            seller.patience = dice.Real(-1.0, 1.0);
+            seller.thrift = dice.Real(-1.0, 1.0);
+            seller.thoroughness = dice.Real(-1.0, 1.0);
+            seller.weight = {1.0f, static_cast<float>(dice.Real(0.05, 5.0))};
+            std::uint64_t const most = asked.askedEach * Units(asked.count);
+            QueueView const view = ViewQueue(asked, config);
+            QueueView const ownView = ViewQueue(blind, config);
+            std::uint64_t const before = DrawPrice(blind, seller, config, ownView).ask;
+            std::uint64_t const after = DrawPrice(asked, seller, config, view).ask;
+            std::uint64_t const wrong = DrawPrice(control, seller, config, ViewQueue(control, config)).ask;
+            AskResult const terms = SellerAsk(asked, seller, config);
+            AskResult const ownTerms = SellerAsk(blind, seller, config);
+            ++lots;
+            raised += after > before ? 1 : 0;
+            lowered += after < before ? 1 : 0;
+            over += (after > before && after > most) ||
+                            (terms.ask > ownTerms.ask && terms.ask > most && terms.ask > terms.floor)
+                        ? 1
+                        : 0;
+            controlOver += wrong > before && wrong > most ? 1 : 0;
+            beliefUnder += BeliefAsk(asked, config) < std::min(most, MAX_LOT_PRICE) ? 1 : 0;
+            AuctionConfig rule = config;
+            rule.Imperfect = {};
+            asked.shelf = nullptr;
+            blind.shelf = nullptr;
+            awayLower += StockWorth(asked, rule) < StockWorth(blind, rule) ? 1 : 0;
+        }
+    }
+    RuleShown(raised && !lowered && !over && !beliefUnder && !awayLower,
+              "asks (EC53): of " + std::to_string(lots) + " random lots the asks raise " + std::to_string(raised) +
+                  ", lower " + std::to_string(lowered) + ", put " + std::to_string(over) + " over their price, leave " +
+                  std::to_string(beliefUnder) + " beliefs under it and " + std::to_string(awayLower) +
+                  " lots worth less as stock");
+    RuleShown(controlOver > 0, "asks control (EC53): a price a tenth over the asks' passes it " +
+                                   std::to_string(controlOver) + " times (caught)");
+
+    AuctionConfig config;
+    AuctionIndex::CurrentOffers const empty;
+    AskInput ore = Lot(1, 5);
+    ore.typical = {6, 9, 9.0};
+    ore.itemRecord = ItemAtRate(1.0, config);
+    ore.shelf = &empty;
+    std::uint64_t const oreBefore = Ask(ore, config).ask;
+    ore.askedEach = 9;
+    AskResult const oreAsked = Ask(ore, config);
+    RuleShown(oreBefore == 6 && oreAsked.ask == 9 && oreAsked.kind == AskResult::Kind::List,
+              "asks (EC53): a unit that sold at 6 copper is asked at " + std::to_string(oreAsked.ask) +
+                  " where buyers left without one offered 9; before the rule at " + std::to_string(oreBefore) +
+                  ", 5 % of a few copper being none");
+}
+
 // A buyer check with its numbers in the output
 void BuyerShown(bool ok, std::string const& what)
 {
@@ -6538,6 +6637,7 @@ int main(int argc, char** argv)
     ProbeLinenStock();
     CheckWorthShare();
     CheckMadeLot();
+    CheckAskedPrice();
     CheckBuyer();
     CheckFlipperRules();
     CheckRecipeMarket();

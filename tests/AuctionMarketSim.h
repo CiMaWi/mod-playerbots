@@ -19,6 +19,7 @@
 #include <optional>
 #include <queue>
 #include <random>
+#include <set>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -289,6 +290,7 @@ struct Market
     double demandAnchor{1.0};             // the reference value demand reads, a share of the goods' (AH29b's arms)
     std::shared_ptr<CraftSource> crafts;  // empty: no sale crafts
     std::shared_ptr<UseSource> uses;      // empty: no use wants (economy EC59a)
+    bool sellersSeeAsks{false};           // economy EC53: the asks no offer answers raise every seller's belief
     // The reference value sellers read by item, a share of the goods' (AH14b's cold starts); an item absent reads 1
     std::map<std::uint32_t, double> sellerReference;
     // AH28's trace: every lot decision of model hour traceHour, line by line; empty: none
@@ -312,7 +314,9 @@ enum class Fault : std::uint8_t
     AskWithoutBuyer,     // an ask left unbought carries no buyer, so each skip of one buyer is another ask (EC47)
     ServedKept,          // a purchase leaves the buyer's ask in the record (EC47)
     BuffsFirst,          // buffs and coatings are funded with the other use items, before bags, path and gear (EC59a)
-    InputsFirst          // a crafter buys its sale crafts' inputs before what it wants itself (EC59a)
+    InputsFirst,         // a crafter buys its sale crafts' inputs before what it wants itself (EC59a)
+    AsksTopLimit,        // the asks raise a seller's belief to their highest limit, not their median (EC53)
+    ServedAsksRaise      // asks that offers answer go on raising it (EC53)
 };
 
 enum class Invariant : std::uint8_t
@@ -417,6 +421,8 @@ struct ItemTally
     // Economy EC47: by buyer (its guid), whether its last word on the item was an ask left unbought (true) or a
     // purchase (false): the buyers that asked, and those whose ask the record should still hold
     std::map<std::uint64_t, bool> asked;
+    std::uint64_t vendored{0};         // units a vendor took
+    std::uint64_t raised{0};           // listings the asks raised over the seller's own ask (EC53)
     std::uint64_t crafterVendored{0};  // units the crafters that buy inputs took to a vendor (EC47)
 };
 
@@ -462,6 +468,9 @@ struct HourTally
     std::map<std::uint32_t, std::uint32_t> asking;
     std::map<std::uint32_t, std::uint64_t> saleUnits;
     std::map<std::uint32_t, std::uint64_t> saleCopper;
+    // Economy EC53: the items whose asks count as open at the hour's end though as many units as they want stand, all
+    // dearer than their median limit
+    std::set<std::uint32_t> openBesideStock;
     // the units the crafters that buy inputs have of an item at the hour's end: their lots standing and carried
     std::map<std::uint32_t, std::uint32_t> own;
 };
@@ -555,6 +564,10 @@ struct Result
     std::uint64_t outOfOrder{0};
     std::uint64_t crafterMoneyStart{0};
     std::uint64_t crafterMoneyEnd{0};
+    // Economy EC53: of the listings the asks raised (ItemTally::raised), those over the asks' median limit and over the
+    // floor that backs them (none under the rule); and what each band's purses gained over the run
+    std::uint64_t raisedOverAsks{0};
+    std::array<std::int64_t, WorldTravel::LEVEL_BAND_COUNT> bandGold{};
 
     bool Clean() const
     {
@@ -691,6 +704,7 @@ public:
         {
             Schedule(index, false, 0.0);
             Schedule(index, true, 0.0);
+            _result.bandGold[_bots[index].band] -= static_cast<std::int64_t>(_bots[index].money);
         }
         Publish(0);
         WeighPaths();
@@ -735,6 +749,7 @@ public:
         for (Bot const& bot : _bots)
         {
             _result.moneyEnd += bot.money;
+            _result.bandGold[bot.band] += static_cast<std::int64_t>(bot.money);
             _result.crafterMoneyEnd += bot.buysInputs ? bot.money : 0;
             _result.gearUnitsLeft += GearUnits(bot.lines);
         }
@@ -1189,11 +1204,35 @@ private:
         in.listedSteps = memory.listedSteps;
         in.fees = _market.fees;
         in.houseId = _market.houseId;
-        // every made lot here is a sale craft's; where the asks price the product it first asks theirs (EC47)
+        // every made lot here is a sale craft's; without the switch it alone reads the asks (EC47)
         AuctionRules::AsMade(in, lot.costToMake, true, bot.drawId, lot.item, _market.config.Imperfect,
-                             ::Market::AsksPriceEach(_snapshot.Find(lot.item)));
+                             _market.sellersSeeAsks ? 0 : ::Market::AsksPriceEach(_snapshot.Find(lot.item)));
+        if (_market.sellersSeeAsks)
+            in.askedEach = AsksEachOf(lot.item);
         in.beliefFactor = AuctionRules::SellerDraw(bot.drawId, bot.greed, now, lot.item, in, _market.config);
         return in;
+    }
+
+    // What the asks no offer answers add to every seller's belief (EC53), or a fault's reading of them
+    std::uint64_t AsksEachOf(std::uint32_t item) const
+    {
+        AuctionIndex::ItemEntry const* entry = _snapshot.Find(item);
+        if (entry && !entry->unmet.Empty() && _fault == Fault::ServedAsksRaise)
+            return ::Market::AskedEach(entry->unmet);
+        std::uint32_t const each = ::Market::OpenAsksEach(entry);
+        return each && _fault == Fault::AsksTopLimit ? entry->unmet.topLimit : each;
+    }
+
+    // Counts a listing the asks raised: over the ask the same seller draws without them; it must not lie over their
+    // median limit unless its floor does
+    void CountRaised(Bot const& bot, Lot const& lot, AuctionRules::AskResult const& ask, std::int64_t now)
+    {
+        std::uint32_t const median = ::Market::OpenAsksEach(_snapshot.Find(lot.item));
+        if (!_market.sellersSeeAsks || !median || ask.ask <= AskAt(bot, lot, now, true).ask)
+            return;
+        ++_result.items[lot.item].raised;
+        std::uint64_t const most = static_cast<std::uint64_t>(median) * AuctionRules::Units(lot.units);
+        _result.raisedOverAsks += ask.ask > most && ask.ask > ask.floor ? 1 : 0;
     }
 
     // The unsold steps a bot counts on an item, all of them (AuctionImperfect.h StepsOf, the server's rule)
@@ -1233,10 +1272,13 @@ public:
     }
 
 private:
-    // What a bot asks at the auctioneer: the rule's ask, with the seller's chances on (AH27) its own
-    AuctionRules::AskResult AskAt(Bot const& bot, Lot const& lot, std::int64_t now) const
+    // What a bot asks at the auctioneer: the rule's ask, with the seller's chances on (AH27) its own; `blind` without
+    // the asks (EC53)
+    AuctionRules::AskResult AskAt(Bot const& bot, Lot const& lot, std::int64_t now, bool blind = false) const
     {
-        AuctionRules::AskInput const in = AskOf(bot, lot, true, now);
+        AuctionRules::AskInput in = AskOf(bot, lot, true, now);
+        if (blind)
+            in.askedEach = 0;
         AuctionRules::AskResult const ask =
             AuctionRules::SellerChances(_market.config.Imperfect)
                 ? AuctionRules::SellerAsk(in, SellerOf(bot, lot.item, now), _market.config)
@@ -1306,6 +1348,7 @@ private:
         bot.money += payout;
         _result.vendorIncome += payout;
         _result.unitsVendored += lot.units;
+        _result.items[lot.item].vendored += lot.units;
         if (bot.buysInputs)
             _result.items[lot.item].crafterVendored += lot.units;
         if (lot.listed)
@@ -1378,6 +1421,7 @@ private:
                 continue;
             }
             Trace(bot, lot, now, "listed");
+            CountRaised(bot, lot, ask, now);
             List(index, lot, ask, now);
         }
         bot.stock = std::move(remaining);
@@ -2191,6 +2235,8 @@ private:
             if (!entry || !entry->unmet.asks)
                 continue;
             tally.unmet[item] = entry->unmet.asks;
+            if (::Market::OpenAskedUnits(*entry) && entry->offers.units >= entry->unmet.units)
+                tally.openBesideStock.insert(item);
             if (auto const asked = _result.items.find(item); asked != _result.items.end())
                 tally.asking[item] =
                     static_cast<std::uint32_t>(std::count_if(asked->second.asked.begin(), asked->second.asked.end(),

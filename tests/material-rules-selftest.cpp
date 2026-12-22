@@ -1142,6 +1142,29 @@ void CheckProceeds()
                 before = proceeds;
             }
         }
+    // EC53: with the switch a unit is expected to fetch what the open asks offered; off, or answered, as before
+    auto const asksOf = [&](std::uint32_t price, std::uint32_t offered, bool sees)
+    {
+        auto snapshot = std::make_shared<AuctionIndex::Snapshot>();
+        AuctionIndex::ItemEntry& entry = snapshot->items[LINEN];
+        if (price)
+            entry.typical = {price, 9, 9.0};
+        entry.unmet = {3, 3, 2000, {2000, 1000, 900}};
+        entry.offers.units = offered;
+        entry.offers.cheapestUnitBuyout = offered ? 1000 : 0;
+        Market::View view;
+        view.snapshot = snapshot;
+        view.fees = shared;
+        view.config = config;
+        view.sellersSeeAsks = sees;
+        return view.ProceedsOf(LINEN, 250);
+    };
+    double const atAsks = asksOf(300, 0, true);
+    Check(atAsks > asksOf(300, 0, false) && atAsks > 250.0 && asksOf(0, 0, true) == atAsks,
+          "EC53: an item buyers were left without fetches what they offered, sold before or not");
+    Check(asksOf(0, 0, false) == 0.0 && asksOf(300, 3, true) == asksOf(300, 3, false) &&
+              asksOf(3000, 0, true) == asksOf(3000, 0, false),
+          "EC53 controls: off, answered by an offer, or under the item's own price the asks add nothing");
     std::cout << "proceeds: " << listed << " listings worth more than the vendor; counterexamples: " << belowVendor
               << " below the vendor's price, " << falls << " lower at a higher typical price\n";
     Check(listed > 0 && belowVendor == 0 && falls == 0,
