@@ -90,6 +90,7 @@
 #include "ServerScript.h"
 #include "SessionScript.h"
 #include "Stage.h"
+#include "Steering.h"
 #include "StallLog.h"
 #include "WorldLogBotState.h"
 #include "WorldLogWriter.h"
@@ -381,6 +382,8 @@ public:
         NoteDefensiveCast(player, spell);
         // G5e: a kick seen used (the kick memory of the bots that see it, tactics.kicksBaited)
         NoteFakeKickCast(player, spell);
+        // awareness-4 AU60d: a kiting step's cast went off (Steer `kite end`)
+        Steering::NoteCastDone(player, spell);
     }
 
     void OnPlayerVictimRewardAfter(Player* player, Player* victim, uint32& /*killerTitle*/, int32& /*victimRank*/,

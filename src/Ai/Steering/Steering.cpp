@@ -380,6 +380,58 @@ void DangerRows(Player* bot, Store& store, bool danger, std::uint32_t now)
         EventLog::Emit(bot, EventLog::EventType::Steer, "danger", static_cast<std::uint32_t>(FactAreas(store)), 0);
 }
 
+// `kite end <word>` (AU60d): what came of the step; id the tenths of a yard to the enemy, amount ms since the step
+// began
+void KiteEndRow(Player* bot, Store& store, FightPlaceRules::KiteEnd end, float apart)
+{
+    using FightPlaceRules::KiteEnd;
+    if (EventLog::Wanted(EventLog::EventType::Steer))
+    {
+        char const* const text = end == KiteEnd::Cast      ? "kite end cast"
+                                 : end == KiteEnd::Reached ? "kite end reached"
+                                 : end == KiteEnd::Late    ? "kite end late"
+                                                           : "kite end left";
+        EventLog::Emit(bot, EventLog::EventType::Steer, text, static_cast<std::uint32_t>(apart * 10.0f),
+                       getMSTimeDiff(store.kiteFromMs, getMSTime()));
+    }
+    store.kiteEnemy = 0;
+}
+
+// The `kite` rows of FightBack's step from a held or slower enemy (AU60d): `kite held`, `kite slowed` or `kite slow`
+// (by nature) where it begins (id the tenths of a yard to the enemy, amount the tenths it goes to), then one `kite end`
+void KiteRows(Player* bot, Store& store, FightPlaceRules::Facts const& f, FightPlaceRules::BackStep const& step,
+              std::uint32_t now)
+{
+    using FightPlaceRules::KiteEnd;
+    bool const walks = step.yards > 0.0f;
+    if (!walks && !store.kiteEnemy)
+        return;
+    FightPlaceRules::Unit const* const enemy = FightPlaceRules::Find(f, f.enemyId);
+    float const apart = enemy ? std::hypot(enemy->x - f.x, enemy->y - f.y) : 0.0f;
+    if (walks && (!store.kiteEnemy || store.kiteFromMs != step.beganMs))
+    {
+        if (store.kiteEnemy)
+            KiteEndRow(bot, store, KiteEnd::Left, apart);
+        store.kiteEnemy = step.enemyId;
+        store.kiteFromMs = step.beganMs;
+        store.kiteWalks = true;
+        store.kiteChannel = false;
+        if (EventLog::Wanted(EventLog::EventType::Steer))
+            EventLog::Emit(bot, EventLog::EventType::Steer,
+                           !f.enemyMoves                                         ? "kite held"
+                           : f.slowLeftSeconds < FightPlaceRules::NO_END_SECONDS ? "kite slowed"
+                                                                                 : "kite slow",
+                           static_cast<std::uint32_t>(apart * 10.0f), static_cast<std::int64_t>(step.yards * 10.0f));
+        return;
+    }
+    store.kiteWalks = walks;
+    KiteEnd const end =
+        FightPlaceRules::KiteEnds(walks, enemy && f.enemyId == store.kiteEnemy, apart <= f.enemyReach,
+                                  store.kiteChannel && !f.casting, getMSTimeDiff(store.kiteFromMs, now));
+    if (end != KiteEnd::None)
+        KiteEndRow(bot, store, end, apart);
+}
+
 // `danger wait` once per stretch in which the bot has had danger rows and its target out of reach for DANGER_WAIT_MS
 // (CF.108, CF.117); id the areas in the facts, amount the ms
 void DangerWaitRow(Player* bot, Store& store, bool waiting, std::uint32_t now)
@@ -1054,6 +1106,8 @@ void ForgetShift(Player* bot, Store& store, FightShiftRules::End why)
 void ForgetFight(Player* bot, Store& store)
 {
     ForgetShift(bot, store, FightShiftRules::End::FightOver);
+    if (store.kiteEnemy)
+        KiteEndRow(bot, store, FightPlaceRules::KiteEnd::Left, 0.0f);
     SteeringRules::Clear(store.list, SourceValue(Source::Fight));
     store.fightArmed = false;
     store.fightAllow = 0;
@@ -2173,6 +2227,7 @@ FightPlaceRules::Why KeepFight(PlayerbotAI* botAI, Player* bot, Store& store, st
     FightPlaceRules::Result const result =
         FightPlaceRules::Entries(f, store.fightMemory, entries.data(), entries.size());
     PlaceRestRow(bot, store.fightMemory, result.memory);
+    KiteRows(bot, store, f, result.memory.back, now);
     store.fightMemory = result.memory;
     // CF.122: the cast gate reads the step's walk first; the bound's end writes its row
     store.fightWalkFirst = result.walkFirst;
@@ -3048,6 +3103,28 @@ void NoteTooClose(PlayerbotAI* botAI)
     Store& store = StoreOf(botAI);
     store.fightTooClose = true;
     store.fightTooCloseMs = getMSTime();
+}
+
+void NoteCastDone(Player* caster, Spell* spell)
+{
+    bool const channel = spell->GetSpellInfo()->IsChanneled();
+    if (!channel && spell->GetCastTime() <= 0)
+        return;
+    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(caster);
+    Store* const store = botAI ? botAI->steering.get() : nullptr;
+    if (!store || !store->kiteEnemy || store->kiteWalks)
+        return;
+    if (channel)
+    {
+        store->kiteChannel = true;
+        return;
+    }
+    Unit const* const enemy = ObjectAccessor::GetUnit(*caster, ObjectGuid(store->kiteEnemy));
+    float const apart = enemy ? enemy->GetExactDist2d(caster) : 0.0f;
+    KiteEndRow(
+        caster, *store,
+        FightPlaceRules::KiteEnds(false, enemy != nullptr, enemy && apart <= enemy->GetMeleeRange(caster), true, 0),
+        apart);
 }
 
 bool NeedsDistance(PlayerbotAI* botAI, std::uint32_t nowMs)

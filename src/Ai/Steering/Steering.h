@@ -22,6 +22,7 @@
 class ChatHandler;
 class Multiplier;
 class Player;
+class Spell;
 class PlayerbotAI;
 class SpellInfo;
 class Unit;
@@ -193,6 +194,12 @@ struct Store
     // AU60c: the length of the bot's last cast that a move breaks, in this fight; 0 for none yet
     std::uint32_t fightCastMs = 0;
     FightPlaceRules::CastWait fightCastWait;
+    // AU60d: the step from a held or slower enemy whose `kite` rows are open: the enemy (0: none), when it began,
+    // whether the bot still walks, and whether a channel has begun since
+    std::uint64_t kiteEnemy = 0;
+    std::uint32_t kiteFromMs = 0;
+    bool kiteWalks = false;
+    bool kiteChannel = false;
     bool fightForeign = false;
     std::uint32_t fightForeignMs = 0;
     bool fightRaw = false;
@@ -369,6 +376,9 @@ bool SeesPoint(Player* bot, float x, float y, float z);
 bool EnemyCasts(Unit const* unit);
 void NoteTooClose(PlayerbotAI* botAI);
 bool NeedsDistance(PlayerbotAI* botAI, std::uint32_t nowMs);
+// AU60d: a cast of any player's is over, or its channel begins (OnPlayerSpellCast, the caster's map thread): the
+// outcome of a bot's step from a held or slower enemy (`Steer` rows `kite`)
+void NoteCastDone(Player* caster, Spell* spell);
 // FP2: the row is on (the engine asks the action that switched it on about a veto at each check)
 bool FightRowOn(PlayerbotAI* botAI, FightRow row);
 // CF.120: the extra role's node that granted the reach row (its `node`-th role node) is no longer due: reach and

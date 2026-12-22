@@ -105,6 +105,7 @@ constexpr std::uint32_t TOO_CLOSE_MS = 1000;      // AU60a: an interrupt refused
 constexpr float OUTER_RING = 0.95f;               // the outer samples of the reach region, inside its edge
 constexpr std::array<std::size_t, 3> RING_SAMPLES{6, 12, 18};
 constexpr std::size_t REACH_SAMPLES = 1 + 6 + 12 + 18;
+constexpr std::uint32_t KITE_WATCH_MS = 10000;  // AU60d: a step's outcome is watched this long after it began
 constexpr std::uint32_t NEVER_MS = std::numeric_limits<std::uint32_t>::max();  // a "since" of what never happened
 constexpr float NO_END_SECONDS = 1.0e6f;  // AU60c: what remains of a slow without end
 constexpr float RUN_SPEED = 7.0f;         // yd/s
@@ -652,6 +653,35 @@ inline float KeepBack(Facts const& f, Unit const& target, Unit const& enemy, Bac
     }
     return yards;
 }
+
+// AU60d: what came of a step of BackYards', for its `Steer` row. Left: the enemy or the fight went
+enum class KiteEnd : std::uint8_t
+{
+    None,
+    Cast,     // the bot's next cast went off with the enemy out of its reach
+    Reached,  // the enemy was in reach first
+    Left,
+    Late  // neither came within KITE_WATCH_MS
+};
+
+// `here`: the step's enemy is still the one the bot keeps out of; `cast`: a cast (or a channel) of the bot's is over
+constexpr KiteEnd KiteEnds(bool walks, bool here, bool inReach, bool cast, std::uint32_t sinceMs)
+{
+    if (!here)
+        return KiteEnd::Left;
+    if (walks)
+        return KiteEnd::None;
+    if (inReach)
+        return KiteEnd::Reached;
+    if (cast)
+        return KiteEnd::Cast;
+    return sinceMs >= KITE_WATCH_MS ? KiteEnd::Late : KiteEnd::None;
+}
+static_assert(KiteEnds(true, false, true, true, 0) == KiteEnd::Left);
+static_assert(KiteEnds(true, true, true, false, KITE_WATCH_MS) == KiteEnd::None);
+static_assert(KiteEnds(false, true, true, true, 0) == KiteEnd::Reached);
+static_assert(KiteEnds(false, true, false, true, 0) == KiteEnd::Cast);
+static_assert(KiteEnds(false, true, false, false, KITE_WATCH_MS) == KiteEnd::Late);
 
 // FP2's latch (I-FP4): the rows an action switched on (reach, place, back) with the anchor and the reach it named,
 // all of the target selected when they went on
