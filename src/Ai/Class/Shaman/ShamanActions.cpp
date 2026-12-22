@@ -16,12 +16,9 @@
 #include "TotemsShamanStrategy.h"
 #include <list>
 
-bool CastTotemAction::isUseful()
-{
-    return CastBuffSpellAction::isUseful()
-        && !AI_VALUE2(bool, "has totem", name)
-        && !botAI->HasAura(buff, bot);
-}
+// Only the bot's own standing totem makes the drop useless. An aura of the totem's name says nothing about it: a
+// glyph's buff (Totem of Wrath, 63283) outlasts the totem, and a race passive carries a resistance totem's name
+bool CastTotemAction::isUseful() { return CastSpellAction::isUseful() && !AI_VALUE2(bool, "has totem", name); }
 
 // The burst comes from the fire totem: it needs a live one with an enemy of the fight beside it (KC.67)
 bool CastFireNovaAction::isUseful()
