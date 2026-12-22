@@ -2087,17 +2087,30 @@ Playerbots.WorldTravel.Traits.AllowEdit = 0
 # keep no possessions (not persistent, or led by a master at a game client) still get the handouts. No option.
 
 # The PvP flag of persistent bots. With Enable = 1 such a bot uses its flag as a player does with /pvp: it raises the
-# flag while it has a reason (a person's chat order `flag pvp on`, an outdoor PvP objective), and lowers it when it has
-# none and has seen no enemy player for 10 seconds. The server's five minutes then run. With 0 no bot raises its flag
-# and the realm type sets it at login, as for other random bots. `.playerbots fight flag <bot>` shows a bot's flag.
+# flag while it has a reason (its own choice, the flag of a person in its group, a person's chat order `flag pvp on`, an
+# outdoor PvP objective), and lowers it when it has none and has seen no enemy player for 10 seconds. The server's five
+# minutes then run. Its own choice: it raises the flag when it sets out on something, not on a rest, while its
+# enthusiasm (below) is above its fight line and no enemy player is in view, and takes it back when its enthusiasm falls
+# below that line, when it leaves a fight and when a player kills it. In a person's group it does as that person does.
+# Only a bot that wants to fight begins one, on any realm type. With 0 no bot raises its flag, the realm type sets it at
+# login as for other random bots, and no fight needs a choice. `.playerbots fight flag <bot>` shows a bot's flag.
 # (Range: 0-1.) Default: 1
 Playerbots.WorldPvp.Enable = 1
+
+# How far, in points of enthusiasm, a persistent bot must be above its fight line before it raises its flag: higher
+# means fewer flagged bots. A bot's fight line is the higher of JoinBase - JoinAggression x aggression and its flee
+# threshold plus what an even fight drains in 20 s (Enthusiasm's thresholds, below); a bot whose line is the scale's
+# top never raises its flag. (Range: 0-1000.) Default: 0
+Playerbots.WorldPvp.Flag.Margin = 0
 
 # World PvP of persistent bots in the open world (battlegrounds, arenas, dungeons, other bots and PvpTest's fighters
 # keep today's attack on sight). Such a bot attacks another player only in PvP combat it is in or when it enters a
 # fight by its enthusiasm (Enthusiasm's thresholds, below) on an enemy player within ScanYards; within GraveyardYards
-# of a graveyard or spirit healer its join threshold rises by Enthusiasm.JoinGraveyard. (Ranges: ScanYards 1-200;
-# GraveyardYards 0-2000.) Defaults: 40, 80
+# of a graveyard or spirit healer its join threshold rises by Enthusiasm.JoinGraveyard. It begins a fight only with its
+# flag up by its own choice (above), on an enemy whose flag is up, and only if its enthusiasm was high enough before an
+# enemy player came in view: waiting beside an enemy starts no fight. It joins a fight of its faction or its group with
+# its flag down too. In a person's group it begins none. (Ranges: ScanYards 1-200; GraveyardYards 0-2000.)
+# Defaults: 40, 80
 
 # The flight from enemy players (FleeAttackersAction). A bot that flees runs from the enemy players in PvP combat with
 # it. Its flight ends as escaped when it is out of PvP combat or Flee.EscapeYards from every one of them; as cornered

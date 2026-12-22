@@ -383,7 +383,7 @@ public:
 
         // World PvP (WP23): enthusiasm shows a bot's value and thresholds and sets the value. list (VW5): who is in a
         // bot's fight, with the names of players around it, so it is for game masters. flag (WP58): the bot's PvP flag
-        // and why; it also raises the flag for a test
+        // and why; it also raises the flag for a test, and the bot's own choice (WP59)
         static ChatCommandTable playerbotsFightCommandTable = {
             {"enthusiasm", HandleFightEnthusiasmCommand, SEC_GAMEMASTER, Console::Yes},
             {"list", HandleFightListCommand, SEC_GAMEMASTER, Console::Yes},
@@ -959,9 +959,9 @@ public:
         return true;
     }
 
-    // `playerbots fight enthusiasm <bot> [set <0..100>]`: the bot's enthusiasm, its thresholds and the cached terms;
-    // `set` writes the value (a cheat). The world thread runs commands between map updates, so the bot's AI is read
-    // and written here directly
+    // `playerbots fight enthusiasm <bot> [set|rise <0..100>]`: the bot's enthusiasm, its thresholds and the cached
+    // terms; `set` and `rise` write the value (a cheat). The world thread runs commands between map updates, so the
+    // bot's AI is read and written here directly
     static bool HandleFightEnthusiasmCommand(ChatHandler* handler, PlayerIdentifier target, Tail rest)
     {
         PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
@@ -975,7 +975,7 @@ public:
         return botAI && FightListValue::HandleCommand(handler, botAI, std::string_view(rest));
     }
 
-    // `playerbots fight flag <bot> [test on|off]` (WP58): the bot's PvP flag, its reasons and timer (PvpFlag.h)
+    // `playerbots fight flag <bot> [test|willing on|off]` (WP58): the bot's PvP flag, its reasons and timer (PvpFlag.h)
     static bool HandleFightFlagCommand(ChatHandler* handler, PlayerIdentifier target, Tail rest)
     {
         PlayerbotAI* botAI = GetOnlineBotAI(handler, target);

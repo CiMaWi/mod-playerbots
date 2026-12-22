@@ -134,6 +134,13 @@ constexpr bool DurationIsNormalEnd(std::uint32_t status)
     return status < STATUS_COUNT && STATUS_ROWS[status].durationIsNormalEnd;
 }
 
+// Whether a bot that takes `status` sets out on work or a trip: every status but idle and a rest (the bot's own, a sick
+// one's, the leaving of awareness)
+constexpr bool SetsOut(std::uint32_t status)
+{
+    return status < STATUS_COUNT && status != STATUS_IDLE && status != STATUS_REST;
+}
+
 // The reset rule: a reset ends the status as Interrupted, except that a held trip keeps its holder's status across a
 // far teleport.
 constexpr bool KeepsStatus(bool farTeleport, bool holdsTrip) { return farTeleport && holdsTrip; }

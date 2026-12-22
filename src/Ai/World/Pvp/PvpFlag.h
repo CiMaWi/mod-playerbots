@@ -30,11 +30,19 @@ void Drop(PlayerbotAI* botAI, FlagReason reason);
 // The reasons that hold now, a set of FlagReason bits (HasReason)
 uint8_t Reasons(PlayerbotAI const* botAI);
 
-// PlayerbotAI::UpdateAI, every bot tick: a few compares for a bot with nothing to do
+// Playerbots.WorldPvp.Enable. Off: no reason raises a flag, and a fight needs no choice of the bot
+bool Enabled();
+// The bot's map thread: an alive enemy player the bot sees within the picture's yards, flagged or not. From a fresh
+// picture that holds everyone, else by a search
+bool EnemyPlayerNear(PlayerbotAI* botAI, Player* bot);
+
+// PlayerbotAI::UpdateAI, every bot tick: a few compares for a bot with nothing to do. The bot's choice first
+// (WorldPvp.h, NoteChoice)
 void UpdateFlag(PlayerbotAI* botAI, Player* bot, uint32_t nowMs);
 // RandomPlayerbotMgr's login and refresh: the flag from the realm type, for the bots this owner does not keep
 void SetRealmFlag(Player* bot);
-// `playerbots fight flag <bot> [test on|off]` (world thread, between map updates)
+// `playerbots fight flag <bot> [test|willing on|off]` (world thread, between map updates): `willing` is the bot's own
+// choice as a test sets it; the rules take it back as any other (DropsWilling)
 bool HandleFlagCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_view rest);
 }  // namespace WorldPvp
 

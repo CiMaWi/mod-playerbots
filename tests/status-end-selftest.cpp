@@ -56,6 +56,10 @@ char const* const EXPECTED_WORDS[StatusEnd::OUTCOME_COUNT] = {
 constexpr bool EXPECTED_DURATION_NORMAL[StatusEnd::STATUS_COUNT] = {false, false, false, true,  true,  false, false,
                                                                     true,  true,  false, false, false, false, false};
 
+// World PvP WP59: a bot sets out on every status but idle and a rest
+constexpr bool EXPECTED_SETS_OUT[StatusEnd::STATUS_COUNT] = {false, true, true, true, true, true, true,
+                                                             false, true, true, true, true, true, true};
+
 struct Counts
 {
     int passed = 0;
@@ -108,7 +112,11 @@ int main()
         bool const normal = StatusEnd::DurationIsNormalEnd(status);
         std::snprintf(detail, sizeof(detail), "%s: %s", STATUS_NAMES[status], normal ? "normal end" : "not done");
         counts.Check(normal == EXPECTED_DURATION_NORMAL[status], "timeout", detail);
+        bool const setsOut = StatusEnd::SetsOut(status);
+        std::snprintf(detail, sizeof(detail), "%s: %s", STATUS_NAMES[status], setsOut ? "sets out" : "stays");
+        counts.Check(setsOut == EXPECTED_SETS_OUT[status], "sets out", detail);
     }
+    counts.Check(!StatusEnd::SetsOut(StatusEnd::STATUS_COUNT), "sets out", "no status past the last");
 
     for (int farTeleport = 0; farTeleport < 2; ++farTeleport)
     {
