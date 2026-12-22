@@ -2357,7 +2357,7 @@ Playerbots.Skill.ExemptRealMasterBots = 1
 # .playerbots skill <bot> shows the first roll and the potential,
 # .playerbots skill the growth counters, .playerbots tactics selftest growth checks the curve.
 # GainPerMatch, RealPlayerFactor, PotentialMin and PotentialMax are config table rows, documented at
-# SkillGrowthParams (src/Bot/Tactics/SkillGrowthConfig.h).
+# SkillGrowthParams (src/Bot/Skill/SkillGrowthConfig.h).
 Playerbots.Skill.Growth.Enable = 0
 
 # Skill curve. Every lerp from AtSkill1 to AtSkill99 (the reaction factor, the notice miss chance and delay, the
