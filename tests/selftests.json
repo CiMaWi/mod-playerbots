@@ -1511,6 +1511,16 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "spec-warrior-selftest.cpp",
+            "includes": [
+                "src/Bot/Engine/Table",
+                "src/Ai/Base/Table",
+                "tests/stubs/table",
+                "src/Ai/Class/Warrior/Table"
+            ],
+            "success": "spec-warrior: \\d+ passed, 0 failed"
+        },
+        {
             "file": "spec-table-selftest.cpp",
             "includes": [
                 "src/Bot/Engine/Table",

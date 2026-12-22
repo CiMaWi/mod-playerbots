@@ -11,8 +11,9 @@
 #include "Strategy.h"
 #include "WarriorRows.h"
 
-// The Arms warrior's combat (combat-foundation CFK3), one table at every level: rows in band order, the rotation in
-// the old list's order at level 80, the `aoe` option's rows placed among it
+// The Arms warrior's combat (combat-foundation CFK3), one table at every level: rows in band order, the `aoe` option's
+// rows placed among the rotation. Rage is held only for a button the warrior knows (KC.240): a gate is the cost of the
+// button held for plus the row's own, and stands once that button is known
 
 namespace warrior
 {
@@ -41,16 +42,22 @@ inline constexpr auto ArmsRows = spec::Rows(
     spec::Spender("execute").When(spec::TargetHealthBelow(20)),
     spec::Proc("execute", "sudden death", spec::Subject::Target), ShockwaveAoe,
     spec::Spender("overpower").When(spec::Trigger("overpower")),
-    spec::Proc("overpower", "taste for blood", spec::Subject::Target),
-    spec::Renewal("mortal strike", spec::Subject::Target),
+    // due when it is ready, not when its debuff ends (KC.241)
+    spec::Spender("mortal strike"),
     // Bloodrage on a cast refused for rage, above its health bound (CF.78)
     spec::Recover("bloodrage", spec::Resource::Rage).When(spec::Trigger("bloodrage")), race::RaceCooldownRows,
     spec::Cooldown("death wish", spec::CooldownUse::Damage), DemoralizingShoutAoe,
-    spec::Spender("slam").When(spec::PowerAtLeast(60)), spec::Spender("heroic strike").When(spec::PowerAtLeast(60)),
+    // Mortal Strike's 30 stays behind Slam's 15; before it Slam leaves one cheap button
+    spec::Spender("slam").When(spec::PowerAtLeast(45)).Requires(spec::Knows("mortal strike")),
+    spec::Spender("slam").When(spec::PowerAtLeast(25)).Requires(spec::NotKnows("mortal strike")),
+    spec::Spender("heroic strike").When(spec::PowerAtLeast(30)).Requires(spec::NotKnows("slam")),
+    spec::Spender("heroic strike").When(spec::PowerAtLeast(60)).Requires(spec::Knows("slam")),
     // the snare of an enemy that runs or goes for a group member, answered with Hamstring alone (WARRIOR-08, CF.20)
-    spec::Control("hamstring", spec::ControlUse::Relieve), CleaveAoe,
+    spec::Control("hamstring", spec::ControlUse::Relieve),
+    CleaveAoe.When(spec::PowerAtLeast(50)).Requires(spec::Knows("mortal strike")),
+    CleaveAoe.Requires(spec::NotKnows("mortal strike")),
     // the old default actions
-    spec::Spender("bladestorm"), spec::Spender("mortal strike"), spec::Spender("sunder armor"),
+    spec::Spender("bladestorm"), spec::Spender("sunder armor"),
     // Filler
     spec::Filler("melee"));
 

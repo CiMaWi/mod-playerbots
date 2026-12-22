@@ -42,8 +42,9 @@ inline constexpr auto FuryRows = spec::Rows(
     // Rotation
     spec::Spender("victory rush").When(spec::Trigger("victory rush")),
     // the old trigger also skips the shout when a stronger attack power buff is on the bot
-    spec::Renewal("battle shout", spec::Subject::Self), spec::Renewal("bloodthirst", spec::Subject::Self),
-    spec::Spender("whirlwind"), spec::Spender("slam").When(spec::Trigger("instant slam")),
+    spec::Renewal("battle shout", spec::Subject::Self),
+    // due when it is ready, not when its buff ends (KC.241)
+    spec::Spender("bloodthirst"), spec::Spender("whirlwind"), spec::Spender("slam").When(spec::Trigger("instant slam")),
     // before Whirlwind: the Arms rows
     spec::Renewal("rend", spec::Subject::TargetMine).Requires(NotKnows("whirlwind")),
     // the Arms list's Rend on the other attackers, which Fury played below Whirlwind (CF.19)
@@ -54,13 +55,15 @@ inline constexpr auto FuryRows = spec::Rows(
     spec::Aoe("cleave", spec::Centre::Target, 2).Option("aoe"),
     spec::Recover("bloodrage", spec::Resource::Rage).When(spec::Trigger("bloodrage")), race::RaceCooldownRows,
     spec::Cooldown("death wish", spec::CooldownUse::Damage), spec::Cooldown("recklessness", spec::CooldownUse::Damage),
-    spec::Spender("slam").When(spec::PowerAtLeast(60)).Requires(NotKnows("whirlwind")), spec::Spender("bloodthirst"),
     // above Sunder Armor (WARRIOR-10); Execute works below a fifth of the target's health
     spec::Spender("execute").When(spec::TargetHealthBelow(20)),
     // before Whirlwind, the Arms list's snare of an enemy that runs or goes for a group member, answered with
     // Hamstring alone (WARRIOR-08, CF.20)
     spec::Control("hamstring", spec::ControlUse::Relieve).Requires(NotKnows("whirlwind")),
-    spec::Spender("sunder armor"), spec::Spender("heroic strike").When(spec::PowerAtLeast(40)),
+    spec::Spender("sunder armor"),
+    // rage is held only for a button the warrior knows (KC.240)
+    spec::Spender("heroic strike").When(spec::PowerAtLeast(30)).Requires(NotKnows("whirlwind")),
+    spec::Spender("heroic strike").When(spec::PowerAtLeast(40)).Requires(Knows("whirlwind")),
     // Filler
     spec::Filler("melee"));
 
