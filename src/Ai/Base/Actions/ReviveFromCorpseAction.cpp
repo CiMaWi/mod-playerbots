@@ -34,6 +34,7 @@
 #include "StartingHistoryRules.h"
 #include "Steering.h"
 #include "TestConstraints.h"
+#include "Timer.h"
 #include "Upkeep.h"
 #include "World.h"
 #include "WorldLog.h"
@@ -44,7 +45,7 @@ namespace
 // The seconds since the bot's death (the corpse's ghost time; a test's agedeath constraint ages it)
 int64 DeadSeconds(PlayerbotAI* botAI, Corpse const* corpse)
 {
-    return TestConstraints::DeathAgeSeconds(time(nullptr) - corpse->GetGhostTime(), botAI->testConstraints);
+    return TestConstraints::DeathAgeSeconds(GetEpochTime().count() - corpse->GetGhostTime(), botAI->testConstraints);
 }
 
 // The event that hands a step of the healer's way or of the bound to the spirit healer action (its other caller is a

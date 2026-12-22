@@ -402,7 +402,7 @@ void Executed(PlayerbotAI* botAI, Action* action, float relevance)
     {
         LastSpellCast const& last = botAI->GetAiObjectContext()->GetValue<LastSpellCast&>("last spell cast")->Get();
         if (last.id == spellId && !last.target.IsEmpty() && last.target != bot->GetGUID() &&
-            last.timer + 1 >= time(nullptr))
+            last.timer + 1 >= GetEpochTime().count())
         {
             target = ObjectAccessor::GetUnit(*bot, last.target);
             pressed = true;

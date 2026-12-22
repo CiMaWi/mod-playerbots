@@ -5,12 +5,14 @@
  */
 
 #include "WaitForAttackStrategy.h"
+
 #include "Action.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "Strategy.h"
 #include "TestConstraints.h"
+#include "Timer.h"
 
 void WaitForAttackStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
@@ -50,11 +52,11 @@ bool WaitForAttackStrategy::ShouldWait(PlayerbotAI* botAI)
             {
                 if (combatStartTime == 0)
                 {
-                    combatStartTime = time(nullptr);
+                    combatStartTime = GetEpochTime().count();
                     context->GetValue<time_t>("combat start time")->Set(combatStartTime);
                 }
 
-                return time(nullptr) - combatStartTime < GetWaitTime(botAI);
+                return GetEpochTime().count() - combatStartTime < GetWaitTime(botAI);
             }
         }
     }

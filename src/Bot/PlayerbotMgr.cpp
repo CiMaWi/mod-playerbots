@@ -5,8 +5,19 @@
  */
 
 #include "PlayerbotMgr.h"
-#include "LoneKeys.h"
-#include "PlayerbotsDatabase.h"
+
+#include <openssl/sha.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <iomanip>
+#include <memory>
+#include <optional>
+#include <string>
+#include <unordered_set>
+#include <vector>
+
 #include "BankMailState.h"
 #include "BotKind.h"
 #include "BotProfessionMgr.h"
@@ -29,6 +40,7 @@
 #include "GroupPurposeMgr.h"
 #include "GuildMgr.h"
 #include "LabCopies.h"
+#include "LoneKeys.h"
 #include "Mail.h"
 #include "ObjectAccessor.h"
 #include "ObjectGuid.h"
@@ -43,24 +55,16 @@
 #include "PlayerbotTextMgr.h"
 #include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
-#include "ReachCounter.h"
+#include "PlayerbotsDatabase.h"
 #include "PvpGearMgr.h"
 #include "PvpTestUtil.h"
 #include "RandomPlayerbotMgr.h"
+#include "ReachCounter.h"
 #include "SharedDefines.h"
 #include "ThreadCheck.h"
+#include "Timer.h"
 #include "WorldSession.h"
 #include "WorldSessionMgr.h"
-#include <algorithm>
-#include <cstdio>
-#include <cstring>
-#include <iomanip>
-#include <memory>
-#include <optional>
-#include <openssl/sha.h>
-#include <string>
-#include <vector>
-#include <unordered_set>
 
 class BotInitGuard
 {
@@ -494,26 +498,25 @@ void PlayerbotHolder::LogoutPlayerBot(ObjectGuid guid)
 
         // TODO: Review whether or not to implement timed logout.
         // Unused block. Useful only for timed logout.
-/*
-        // check for instant logout
-        bool logout = botWorldSessionPtr->ShouldLogOut(time(nullptr));
+        /*
+                // check for instant logout
+                bool logout = botWorldSessionPtr->ShouldLogOut(GetEpochTime().count());
 
-        if (masterWorldSessionPtr && masterWorldSessionPtr->ShouldLogOut(time(nullptr)))
-            logout = true;
+                if (masterWorldSessionPtr && masterWorldSessionPtr->ShouldLogOut(GetEpochTime().count()))
+                    logout = true;
 
-        if (masterWorldSessionPtr && !masterWorldSessionPtr->GetPlayer())
-            logout = true;
+                if (masterWorldSessionPtr && !masterWorldSessionPtr->GetPlayer())
+                    logout = true;
 
-        if (bot->HasFlag(PLAYER_FLAGS, PLAYER_FLAGS_RESTING) || bot->HasUnitState(UNIT_STATE_IN_FLIGHT) ||
-            botWorldSessionPtr->GetSecurity() >= (AccountTypes)sWorld->getIntConfig(CONFIG_INSTANT_LOGOUT))
-            logout = true;
+                if (bot->HasFlag(PLAYER_FLAGS, PLAYER_FLAGS_RESTING) || bot->HasUnitState(UNIT_STATE_IN_FLIGHT) ||
+                    botWorldSessionPtr->GetSecurity() >= (AccountTypes)sWorld->getIntConfig(CONFIG_INSTANT_LOGOUT))
+                    logout = true;
 
-        if (master &&
-            (master->HasFlag(PLAYER_FLAGS, PLAYER_FLAGS_RESTING) || master->HasUnitState(UNIT_STATE_IN_FLIGHT) ||
-             (masterWorldSessionPtr &&
-              masterWorldSessionPtr->GetSecurity() >= (AccountTypes)sWorld->getIntConfig(CONFIG_INSTANT_LOGOUT))))
-            logout = true;
-*/
+                if (master &&
+                    (master->HasFlag(PLAYER_FLAGS, PLAYER_FLAGS_RESTING) || master->HasUnitState(UNIT_STATE_IN_FLIGHT)
+           || (masterWorldSessionPtr && masterWorldSessionPtr->GetSecurity() >=
+           (AccountTypes)sWorld->getIntConfig(CONFIG_INSTANT_LOGOUT)))) logout = true;
+        */
         // Instant logout (the only option right now)
         {
             std::string message = PlayerbotTextMgr::instance().GetBotTextOrDefault(
@@ -1892,7 +1895,7 @@ void PlayerbotMgr::TellError(std::string const botName, std::string const text)
 
 void PlayerbotMgr::CheckTellErrors(uint32 /*elapsed*/)
 {
-    time_t now = time(nullptr);
+    time_t now = GetEpochTime().count();
     if ((now - lastErrorTell) < sPlayerbotAIConfig.ErrorDelay / 1000)
         return;
 

@@ -5,6 +5,7 @@
  */
 
 #include "PossibleTargetsValue.h"
+
 #include "AreaDefines.h"
 #include "AttackersValue.h"
 #include "CellImpl.h"
@@ -16,6 +17,7 @@
 #include "SpellAuraDefines.h"
 #include "SpellAuraEffects.h"
 #include "SpellMgr.h"
+#include "Timer.h"
 #include "Unit.h"
 #include "WorldPvp.h"
 
@@ -128,7 +130,7 @@ bool PossibleTargetsValue::AcceptUnit(Unit* unit)
         if (attackChance < 100)
         {
             // Decisions remain stable for ATTACK_DECISION_TIME_WINDOW.
-            time_t timeWindow = time(nullptr) / ATTACK_DECISION_TIME_WINDOW;
+            time_t timeWindow = GetEpochTime().count() / ATTACK_DECISION_TIME_WINDOW;
 
             // FNV-1a hash used to deterministically convert botGUID, targetGUID, and timeWindow
             // into a consistent percentage chance without needing to cache previous decisions.

@@ -5,6 +5,7 @@
  */
 
 #include "Formations.h"
+
 #include "Arrow.h"
 #include "ChunkPass.h"
 #include "Event.h"
@@ -14,6 +15,7 @@
 #include "ReachCounter.h"
 #include "ReachRule.h"
 #include "ServerFacade.h"
+#include "Timer.h"
 
 WorldLocation Formation::NullLocation = WorldLocation();
 
@@ -192,7 +194,7 @@ private:
     // A new jitter every 3 s
     void Renew()
     {
-        time_t now = time(nullptr);
+        time_t now = GetEpochTime().count();
         if (lastChangeTime && now - lastChangeTime < 3)
             return;
 

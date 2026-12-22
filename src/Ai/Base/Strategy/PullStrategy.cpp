@@ -14,6 +14,7 @@
  */
 
 #include "PullStrategy.h"
+
 #include "AiObjectContext.h"
 #include "ObjectMgr.h"
 #include "PassiveMultiplier.h"
@@ -21,6 +22,7 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "SpellMgr.h"
+#include "Timer.h"
 
 class PullStrategyActionNodeFactory : public NamedObjectFactory<ActionNode>
 {
@@ -182,7 +184,7 @@ void PullStrategy::RequestPull(Unit* target, bool resetTime)
     SetTarget(target);
     pendingToStart = true;
     if (resetTime)
-        pullStartTime = time(nullptr);
+        pullStartTime = GetEpochTime().count();
 }
 
 void PullStrategy::OnPullStarted() { pendingToStart = false; }

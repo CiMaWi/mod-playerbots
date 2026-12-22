@@ -5,6 +5,8 @@
  */
 
 #include "ReleaseSpiritAction.h"
+
+#include "Awareness.h"
 #include "CheckMountStateAction.h"
 #include "Corpse.h"
 #include "Event.h"
@@ -22,10 +24,10 @@
 #include "RandomPlayerbotMgr.h"
 #include "ServerFacade.h"
 #include "TestConstraints.h"
+#include "Timer.h"
 #include "TravelLegRules.h"
 #include "Upkeep.h"
 #include "WorldLog.h"
-#include "Awareness.h"
 
 namespace
 {
@@ -194,7 +196,7 @@ bool AutoReleaseSpiritAction::isUseful()
 bool AutoReleaseSpiritAction::HandleBattlegroundSpiritHealer()
 {
     constexpr uint32_t RESURRECT_DELAY = 15;
-    const time_t now = time(nullptr);
+    const time_t now = GetEpochTime().count();
 
     if ((now - m_bgGossipTime < RESURRECT_DELAY) &&
         bot->HasAura(SPELL_WAITING_FOR_RESURRECT))
@@ -276,7 +278,7 @@ bool AutoReleaseSpiritAction::ShouldDelayBattlegroundRelease() const
     }
 
     // Delay release to spirit.
-    const time_t now = time(nullptr);
+    const time_t now = GetEpochTime().count();
     constexpr time_t RELEASE_DELAY = 6;
 
     if (botAI->bgReleaseAttemptTime == 0)
@@ -316,7 +318,8 @@ bool RepopAction::isUseful()
 int64 RepopAction::CalculateDeadTime() const
 {
     if (Corpse* corpse = bot->GetCorpse())
-        return TestConstraints::DeathAgeSeconds(time(nullptr) - corpse->GetGhostTime(), botAI->testConstraints);
+        return TestConstraints::DeathAgeSeconds(GetEpochTime().count() - corpse->GetGhostTime(),
+                                                botAI->testConstraints);
 
     return bot->isDead() ? 0 : 60 * MINUTE;
 }

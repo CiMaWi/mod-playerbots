@@ -5,10 +5,12 @@
  */
 
 #include "StuckTriggers.h"
+
 #include "CellImpl.h"
 #include "MapCollisionData.h"
 #include "PathGenerator.h"
 #include "Playerbots.h"
+#include "Timer.h"
 
 bool MoveStuckTrigger::IsActive()
 {
@@ -36,7 +38,7 @@ bool MoveStuckTrigger::IsActive()
 
     for (auto tPos : posVal->ValueLog())
     {
-        uint32 timePassed = time(0) - tPos.second;
+        uint32 timePassed = GetEpochTime().count() - tPos.second;
 
         if (timePassed > 10 * MINUTE)
         {
@@ -120,7 +122,7 @@ bool MoveLongStuckTrigger::IsActive()
 
     for (auto tPos : posVal->ValueLog())
     {
-        uint32 timePassed = time(0) - tPos.second;
+        uint32 timePassed = GetEpochTime().count() - tPos.second;
 
         if (timePassed > 15 * MINUTE)
         {

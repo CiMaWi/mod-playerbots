@@ -5,6 +5,14 @@
  */
 
 #include "PlayerbotAIConfig.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <iostream>
+#include <sstream>
+#include <utility>
+
 #include "AcquaintanceConfig.h"
 #include "ArenaCcConfig.h"
 #include "ArenaCoverConfig.h"
@@ -57,16 +65,11 @@
 #include "Talentspec.h"
 #include "TestPlayerConfig.h"
 #include "ThreadCheck.h"
+#include "Timer.h"
 #include "TravelMgr.h"
 #include "UpkeepConfig.h"
 #include "WorldPvp.h"
 #include "WorldTravelConfig.h"
-#include <algorithm>
-#include <cctype>
-#include <cstdio>
-#include <iostream>
-#include <sstream>
-#include <utility>
 
 template <class T>
 void LoadList(std::string const value, T& list)
@@ -1212,7 +1215,7 @@ bool PlayerbotAIConfig::IsRestrictedHealerDPSMap(uint32 mapId) const
 
 std::string const PlayerbotAIConfig::GetTimestampStr()
 {
-    time_t t = time(nullptr);
+    time_t t = GetEpochTime().count();
     tm* aTm = localtime(&t);
     //       YYYY   year
     //       MM     month (2 digits 01-12)
