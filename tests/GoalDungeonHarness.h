@@ -21,8 +21,7 @@
 #include "GoalModelHarness.h"
 #include "GoalOfferHarness.h"
 
-// The asker's goal Dungeon (dungeons WD5e, plan section 3.4), run by goal-model-selftest beside OfferChecks. A header
-// of its own for GoalOfferHarness.h's reason (GoalModelHarness.h's object file is near MSVC's section limit)
+// The asker's goal Dungeon (dungeons WD5e, plan section 3.4), run by goal-model-selftest beside OfferChecks
 namespace Planner
 {
 namespace GoalHarness
