@@ -17,6 +17,7 @@
 #include "Playerbots.h"
 #include "PositionValue.h"
 #include "ServerFacade.h"
+#include "SidePlan.h"
 
 bool IsUnavailableCombatTarget(Player const* player, Unit const* target)
 {
@@ -117,6 +118,36 @@ bool IsWsgSupportTarget(PlayerbotAI* botAI, Unit const* target)
            bot->IsWithinLOSInMap(target);
 }
 
+// The side's task in the words of the old assignment, for its readers outside selectObjective (they go with VB11b)
+WsgTeamAssignment WsgTeamAssignmentValue::FromTask(BgSide::Task const& task) const
+{
+    using enum BgSide::TaskKind;
+    WsgTeamAssignment assignment;
+    assignment.Valid = true;
+    assignment.Escort = task.Key.Kind == Escort;
+    assignment.Defender = task.Key.Kind == Guard || task.Key.Kind == Relieve;
+    assignment.Attacker = task.Key.Kind == Take;
+    assignment.Returner = task.Key.Kind == Recover;
+    std::shared_ptr<SidePlan> const plan = SidePlans::Of(bot);
+    if (!plan)
+        return assignment;
+    for (auto const& [guid, player] : bot->GetBattleground()->GetPlayers())
+    {
+        if (player->GetBgTeamId() != bot->GetBgTeamId() || !player->IsAlive() || guid == bot->GetGUID())
+            continue;
+        assignment.Role += guid < bot->GetGUID();
+        std::optional<BgSide::Task> const other = plan->TaskOf(player);
+        if (!other)
+            continue;
+        assignment.Defenders += other->Key.Kind == Guard;
+        assignment.Escorts += other->Key.Kind == Escort;
+        assignment.EscortIndex += assignment.Escort && other->Key.Kind == Escort && guid < bot->GetGUID();
+    }
+    assignment.Defenders += assignment.Defender;
+    assignment.Escorts += assignment.Escort;
+    return assignment;
+}
+
 WsgTeamAssignment WsgTeamAssignmentValue::Calculate()
 {
     WsgTeamAssignment assignment;
@@ -139,6 +170,8 @@ WsgTeamAssignment WsgTeamAssignmentValue::Calculate()
     }
     if (bg->GetStatus() != STATUS_IN_PROGRESS)
         return assignment;
+    if (std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task"))
+        return FromTask(*task);
 
     BattlegroundWS* warsong = static_cast<BattlegroundWS*>(bg);
     ObjectGuid carrierGuid = warsong->GetFlagPickerGUID(bg->GetOtherTeamId(bot->GetTeamId()));

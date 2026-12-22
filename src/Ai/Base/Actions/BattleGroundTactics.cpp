@@ -2125,6 +2125,33 @@ bool BGTactics::ShouldYieldWsgTactics(PlayerbotAI* botAI)
            player->IsWithinLOSInMap(healTarget);
 }
 
+std::optional<Position> BGTactics::WsgTaskGoal(BgSide::Task const& task)
+{
+    using BgSide::TaskKind;
+    BattlegroundWS const* const warsong = bot->GetBattleground()->ToBattlegroundWS();
+    if (task.Key.AboutFlag && (task.Key.Kind == TaskKind::Recover || task.Key.Kind == TaskKind::Take))
+    {
+        TeamId const team = bot->GetTeamId();
+        TeamId const owner = task.Key.FlagOf == BgSide::Side::Us ? team : Battleground::GetOtherTeamId(team);
+        if (warsong->GetFlagState(owner) != BG_WS_FLAG_STATE_ON_GROUND)
+            return std::nullopt;
+        GameObject const* const dropped = bot->GetMap()->GetGameObject(warsong->GetDroppedFlagGUID(owner));
+        return dropped && dropped->isSpawned() ? std::optional(dropped->GetPosition()) : std::nullopt;
+    }
+    if (task.Key.Kind != TaskKind::Carry && task.Key.Kind != TaskKind::Reserve)
+        return std::nullopt;
+
+    constexpr float roomRadius = 80.0f;
+    constexpr float reserveSpread = 15.0f;
+    Position goal(task.At.X, task.At.Y, WS_ROAM_POS.GetPositionZ());
+    for (Position const& stand : {WS_FLAG_POS_ALLIANCE, WS_FLAG_POS_HORDE})
+        if (stand.GetExactDist2d(goal) < roomRadius)
+            goal.m_positionZ = stand.GetPositionZ();
+    if (task.Key.Kind == TaskKind::Reserve)
+        goal = bot->GetRandomPoint(goal, reserveSpread);
+    return goal;
+}
+
 bool BGTactics::selectObjective(bool reset)
 {
     Battleground* bg = bot->GetBattleground();
@@ -2528,6 +2555,8 @@ bool BGTactics::selectObjective(bool reset)
             uint8 enemyFlagState = warsong->GetFlagState(enemyTeam);
             bool carryingEnemyFlag = warsong->GetFlagPickerGUID(enemyTeam) == bot->GetGUID();
             WsgTeamAssignment assignment = context->GetValue<WsgTeamAssignment>("wsg team assignment")->Get();
+            std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
+            std::optional<Position> const taskGoal = task ? WsgTaskGoal(*task) : std::nullopt;
             uint32 role = assignment.Valid ? assignment.Role : context->GetValue<uint32>("bg role")->Get();
             uint8 defendersCount = assignment.Valid ? assignment.Defenders : GetWsgDefenderCount(bot);
             constexpr uint32 fallbackEscortRoles = 2;
@@ -2581,7 +2610,9 @@ bool BGTactics::selectObjective(bool reset)
             bool enemyObserved = enemyCarrier && bot->CanSeeOrDetect(enemyCarrier, false, true);
             bool pursueEnemyCarrier = returnerRole;
 
-            if (carryingEnemyFlag)
+            if (taskGoal)
+                target.Relocate(*taskGoal);
+            else if (carryingEnemyFlag)
             {
                 // A carrier can score only when its own flag is home.
                 GameObject* ownBaseFlag =

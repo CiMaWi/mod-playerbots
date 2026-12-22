@@ -10,6 +10,7 @@
 #include <atomic>
 #include <memory>
 #include <optional>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -39,6 +40,10 @@ public:
     void Fell(Player const* killer, Player const* killed);
     std::optional<BgSide::Task> TaskOf(Player const* member) const;
 
+    // World thread, before the first pass of a test match: "off" leaves this side to play without a plan, else
+    // rule:number pairs with commas between them. False when it names no rule.
+    bool Order(TeamId team, std::string const& order);
+
     // Any thread: the match is over
     void End() { _ended = true; }
     bool Ended() const { return _ended; }
@@ -60,6 +65,7 @@ private:
         BgSide::SightingBoard Sightings;
         std::unordered_map<BgSide::MemberId, Holder> Holders;
         std::vector<BgSide::Task> Tasks;
+        bool Off = false;
     };
 
     // True when somebody came, left, died or stood up
@@ -84,6 +90,9 @@ namespace SidePlans
 void Update(Battleground* bg);
 void End(uint32 match);     // any thread
 void Remove(uint32 match);  // world thread
+
+// World thread: how the sides of a test match play, before its first pass (SidePlan::Order). False: a bad order.
+bool Order(Battleground* bg, TeamId team, std::string const& order);
 
 // The killer's map thread; anything but an enemy's kill in a match is passed over
 void NoteKill(Player const* killer, Player const* killed);

@@ -13,7 +13,9 @@
 #include "PerfMonitor.h"
 #include "Player.h"
 #include "Playerbots.h"
+#include "StringConvert.h"
 #include "Timer.h"
+#include "Tokenize.h"
 #include "World.h"
 #include "WorldLog.h"
 
@@ -156,7 +158,24 @@ void SidePlan::Update(Battleground& bg)
 
     _nextPassMs = nowMs + PASS_MS;
     for (TeamId const team : {TEAM_ALLIANCE, TEAM_HORDE})
-        Pass(bg, team, nowMs);
+        if (!_sides[team].Off)
+            Pass(bg, team, nowMs);
+}
+
+bool SidePlan::Order(TeamId team, std::string const& order)
+{
+    _sides[team].Off = order == "off";
+    if (_sides[team].Off)
+        return true;
+    for (std::string_view const token : Acore::Tokenize(order, ',', false))
+    {
+        size_t const colon = token.find(':');
+        Optional<uint32> const value =
+            colon == std::string_view::npos ? std::nullopt : Acore::StringTo<uint32>(token.substr(colon + 1));
+        if (!value || !_map->SetRule(team, token.substr(0, colon), static_cast<float>(*value)))
+            return false;
+    }
+    return true;
 }
 
 bool SidePlan::TakeMembers(Battleground const& bg, uint32 nowMs)
@@ -334,6 +353,30 @@ std::shared_ptr<SidePlan> Find(uint32 match)
 }
 }  // namespace
 
+namespace
+{
+// The match's plan, made when it has none yet; null on a map without one
+std::shared_ptr<SidePlan> Make(Battleground const& bg)
+{
+    uint32 const match = bg.GetInstanceID();
+    if (std::shared_ptr<SidePlan> const plan = Find(match))
+        return plan;
+    std::unique_ptr<MapSide> map = MapSide::For(bg);
+    if (!map)
+        return nullptr;
+    std::shared_ptr<SidePlan> plan = std::make_shared<SidePlan>(match, std::move(map));
+    std::lock_guard<std::mutex> const lock(plansMutex);
+    plans[match] = plan;
+    return plan;
+}
+}  // namespace
+
+bool SidePlans::Order(Battleground* bg, TeamId team, std::string const& order)
+{
+    std::shared_ptr<SidePlan> const plan = Make(*bg);
+    return plan && plan->Order(team, order);
+}
+
 void SidePlans::Update(Battleground* bg)
 {
     uint32 const match = bg->GetInstanceID();
@@ -346,16 +389,9 @@ void SidePlans::Update(Battleground* bg)
     }
     if (!running || !bg->FindBgMap())
         return;
-    if (!plan)
-    {
-        std::unique_ptr<MapSide> map = MapSide::For(*bg);
-        if (!map)
-            return;
-        plan = std::make_shared<SidePlan>(match, std::move(map));
-        std::lock_guard<std::mutex> const lock(plansMutex);
-        plans[match] = plan;
-    }
-    plan->Update(*bg);
+    plan = Make(*bg);
+    if (plan)
+        plan->Update(*bg);
 }
 
 void SidePlans::End(uint32 match)

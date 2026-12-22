@@ -11,6 +11,7 @@
 #include "BattlegroundAV.h"
 #include "ChooseTargetActions.h"
 #include "MovementActions.h"
+#include "SideTypes.h"
 #include "WsgRouteState.h"
 
 class ChatHandler;
@@ -160,6 +161,8 @@ private:
 
     static std::string const HandleConsoleCommandPrivate(WorldSession* session, char const* args);
     bool moveToStart(bool force = false);
+    // Where the side's task leads in Warsong Gulch; nothing where the task's goal moves or has many spots
+    std::optional<Position> WsgTaskGoal(BgSide::Task const& task);
     bool selectObjective(bool reset = false);
 
 protected:

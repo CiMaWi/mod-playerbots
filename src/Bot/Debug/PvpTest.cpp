@@ -52,6 +52,7 @@
 #include "PvpTestConfig.h"
 #include "Random.h"
 #include "RandomPlayerbotMgr.h"
+#include "SidePlan.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "StringConvert.h"
@@ -92,6 +93,7 @@ std::array<ArenaMap, 5> const ArenaMaps = {{
 // loadouts WLO3b: the one battleground the harness forces (map=ws, test only; never drawn by map=random). The match
 // goes by the arena's recipe, with the battleground's own template and queue and no arena type.
 constexpr BattlegroundTypeId HarnessBattleground = BATTLEGROUND_WS;
+constexpr size_t BattlegroundRoster = 10;
 
 constexpr char const* PlanUsage =
     "Usage: .playerbots pvptest plan start total=<n> [concurrency=<n>] [seed=<base>] [map=na|be|rl|ds|rv|random] "
@@ -100,9 +102,10 @@ constexpr char const* PlanUsage =
     "contains spaces; tactics edits start from the empty mask, an empty value means no tactic)";
 
 constexpr char const* Usage =
-    "Usage: .playerbots pvptest arena <teamA|name,name[,..]> <teamB|name,name[,..]> (a roster of 2, 3 or 5 names sets "
-    "the size, a team plays 2v2) [map=na|be|rl|ds|rv|ws|random] (ws: a Warsong Gulch battleground) [rated=0|1] "
+    "Usage: .playerbots pvptest arena <teamA|name,name[,..]> <teamB|name,name[,..]> (a roster of 2, 3 or 5 names, 10 "
+    "with map=ws, sets the size, a team plays 2v2) [map=na|be|rl|ds|rv|ws|random] (ws: a Warsong Gulch battleground) [rated=0|1] "
     "[seed=<n>] [skillA=<1-99>] [skillB=<1-99>] [tacticsA=<+name,-name>] [tacticsB=<+name,-name>] [trace=0|1] "
+    "[planA=off|<rule>:<n>,..] [planB=..] (map=ws: the side plays without the side plan, or with other numbers) "
     "[copyA=<template>] [copyB=<template>] (quote team names with spaces; tactics edits start from the empty mask, "
     "an empty value means no tactic; copyX: the side plays as lab copies of the template, which gives the skill)";
 
@@ -583,6 +586,8 @@ bool PvpTestArenaJob::FormGroup(PvpTestSide& side)
         return false;
     }
 
+    if (players.size() > MAXGROUPSIZE)
+        group->ConvertToRaid();
     sGroupMgr->AddGroup(group);
     side.GroupId = group->GetGUID().GetCounter();
     for (size_t index = 1; index < players.size(); ++index)
@@ -686,6 +691,13 @@ bool PvpTestArenaJob::StartArena(std::string& error)
     if (!arena)
     {
         error = "could not create the arena";
+        return false;
+    }
+
+    if ((_params.PlanA && !SidePlans::Order(arena, TEAM_ALLIANCE, *_params.PlanA)) ||
+        (_params.PlanB && !SidePlans::Order(arena, TEAM_HORDE, *_params.PlanB)))
+    {
+        error = "planA / planB names an unknown rule";
         return false;
     }
 
@@ -876,6 +888,10 @@ void PvpTestArenaJob::UpdateMonitor(bool slowTick)
         PvPTeamId const winner = arena->GetWinner();
         _result.FightMs = _fightStarted ? _totalMs - _fightStartMs : 0;
         CaptureScores(arena);
+        if (_bgTypeId == HarnessBattleground)
+            LOG_INFO("playerbots", "PVPTEST score: instance {} seed {}: {} to {} after {} s", _instanceId, _params.Seed,
+                     arena->GetTeamScore(TEAM_ALLIANCE), arena->GetTeamScore(TEAM_HORDE),
+                     _result.FightMs / MsPerSecond);
         if (winner == PVP_TEAM_ALLIANCE)
         {
             _result.Outcome = "winner";
@@ -2063,6 +2079,8 @@ bool PvpTestMgr::HandleArenaCommand(ChatHandler* handler, char const* args)
             if (!ParseTactics(value, key == "tacticsa" ? params.TacticsA : params.TacticsB, tacticsError))
                 return CommandFail(handler, Acore::StringFormat("Bad option '{}': {}", token, tacticsError));
         }
+        else if ((key == "plana" || key == "planb") && !value.empty())
+            (key == "plana" ? params.PlanA : params.PlanB) = ToLower(value);
         else if (key == "trace" && (value == "0" || value == "1"))
         {
             if (value == "1" && !sPlayerbotAIConfig.NaturalTraceConfig.Enable)
@@ -2091,8 +2109,10 @@ bool PvpTestMgr::HandleArenaCommand(ChatHandler* handler, char const* args)
     if (sides[0].find(',') != std::string::npos)
     {
         size_t const size = 1 + std::count(sides[0].begin(), sides[0].end(), ',');
-        if (size != 2 && size != 3 && size != 5)
-            return CommandFail(handler, Acore::StringFormat("A roster of {} names: a match is 2v2, 3v3 or 5v5", size));
+        if (size != 2 && size != 3 && size != 5 && (size != BattlegroundRoster || mapKey != "ws"))
+            return CommandFail(handler, Acore::StringFormat("A roster of {} names: a match is 2v2, 3v3 or 5v5, or "
+                                                            "10v10 with map=ws",
+                                                            size));
         params.ArenaType = static_cast<uint8>(size);
     }
 
@@ -2115,6 +2135,9 @@ bool PvpTestMgr::HandleArenaCommand(ChatHandler* handler, char const* args)
 
     if (params.Rated && params.Map == HarnessBattleground)
         return CommandFail(handler, "map=ws plays unrated");
+
+    if ((params.PlanA || params.PlanB) && params.Map != HarnessBattleground)
+        return CommandFail(handler, "planA / planB only with map=ws");
 
     std::set<ObjectGuid> const inUse = manager.MembersInUse();
     for (PvpTestSide const* side : {&sideA, &sideB})

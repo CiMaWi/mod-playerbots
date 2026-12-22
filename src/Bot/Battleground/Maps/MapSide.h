@@ -9,6 +9,7 @@
 
 #include <array>
 #include <memory>
+#include <string_view>
 
 #include "SharedDefines.h"
 #include "SideTasks.h"
@@ -19,7 +20,7 @@ class Battleground;
 class MapSide
 {
 public:
-    explicit MapSide(BgSide::MapRules const& rules) : _rules(rules) {}
+    explicit MapSide(BgSide::MapRules const& rules) : _rules{rules, rules} {}
     virtual ~MapSide() = default;
 
     // Once a second; true when a flag, a place or the score changed
@@ -27,10 +28,13 @@ public:
     // Fills Places, Flags, Home and Extra for this team, and says what the score asks of it
     virtual BgSide::Aim Read(Battleground& bg, TeamId team, BgSide::SideState& state) const = 0;
     // The numbers for this pass, and what the state's flags still need; after Read
-    virtual BgSide::MapRules Decide(TeamId /*team*/, BgSide::Aim const& /*aim*/, BgSide::SideState& /*state*/)
+    virtual BgSide::MapRules Decide(TeamId team, BgSide::Aim const& /*aim*/, BgSide::SideState& /*state*/)
     {
-        return _rules;
+        return _rules[team];
     }
+
+    // For a test match: another number for one side; false when there is no rule of this name
+    bool SetRule(TeamId team, std::string_view name, float value);
 
     // Null for a map that has not moved onto the side plan, and for arenas
     static std::unique_ptr<MapSide> For(Battleground const& bg);
@@ -43,7 +47,7 @@ protected:
         return team == ours ? BgSide::Side::Us : BgSide::Side::Them;
     }
 
-    BgSide::MapRules const _rules;
+    std::array<BgSide::MapRules, PVP_TEAMS_COUNT> _rules;
 };
 
 std::unique_ptr<MapSide> MakeWarsongSide();

@@ -85,7 +85,7 @@ public:
             theirs.CarryTo = CarryTo(state, ours, theirs, HIDING[team], _spots[team]);
         else
             _spots[team] = {};
-        return WarsongRulesFor(_rules, _bothOutSinceMs ? std::optional(state.NowMs - *_bothOutSinceMs) : std::nullopt,
+        return WarsongRulesFor(_rules[team], _bothOutSinceMs ? std::optional(state.NowMs - *_bothOutSinceMs) : std::nullopt,
                                aim, state.Members.size());
     }
 

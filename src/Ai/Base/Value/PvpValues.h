@@ -9,6 +9,7 @@
 
 #include "NamedObjectContext.h"
 #include "SharedDefines.h"
+#include "SideTypes.h"
 #include "Value.h"
 #include <map>
 #include <vector>
@@ -62,6 +63,8 @@ public:
     WsgTeamAssignment Calculate() override;
 
 private:
+    WsgTeamAssignment FromTask(BgSide::Task const& task) const;
+
     std::vector<ObjectGuid> _escortGuids;
 };
 

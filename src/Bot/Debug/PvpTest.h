@@ -50,6 +50,9 @@ struct PvpTestArenaParams
     // G0c: the tactic mask edit of each side ("+x,-y" on the empty mask, "" = no tactic), unset = no tactics row
     std::optional<std::string> TacticsA;
     std::optional<std::string> TacticsB;
+    // battlegrounds VB11a, map=ws: how each side plays (SidePlan::Order), unset = by the side plan as it is
+    std::optional<std::string> PlanA;
+    std::optional<std::string> PlanB;
     // G0e: trace=1: the bots leave a natural trace (when Playerbots.Natural.Trace.SampleEvery chooses the match)
     bool Trace = false;
     // G0j-b: copyA= / copyB=: the side's bots play as lab copies of this template (LabCopyMgr; its guid, 0 = none),
