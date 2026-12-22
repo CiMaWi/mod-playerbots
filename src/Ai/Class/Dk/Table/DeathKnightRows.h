@@ -54,6 +54,10 @@ inline constexpr auto AoeHeadRows =
 inline constexpr auto EmpowerRow =
     spec::Rows(spec::Recover("empower rune weapon", spec::Resource::Runes).When(spec::Trigger("no rune")));
 
+// Blood Tap on a cast refused for runes while a blood rune has a while to cool (KC.x3)
+inline constexpr auto BloodTapRow =
+    spec::Rows(spec::Recover("blood tap", spec::Resource::Runes).When(spec::Trigger("blood rune cooling")));
+
 // Pestilence and Blood Boil on a pack, each at its own old number
 inline constexpr auto PestilenceAoeRow = spec::Rows(spec::Aoe("pestilence", spec::Centre::Target, 3));
 inline constexpr auto BloodBoilAoeRow = spec::Rows(spec::Aoe("blood boil", spec::Centre::Self, 3));

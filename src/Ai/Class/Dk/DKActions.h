@@ -119,9 +119,6 @@ public:
     std::string const GetTargetName() override { return "pet target"; }
 };
 
-BEGIN_MELEE_SPELL_ACTION(CastCorpseExplosionAction, "corpse explosion")
-END_SPELL_ACTION()
-
 class CastAntiMagicShellAction : public CastBuffSpellAction
 {
 public:

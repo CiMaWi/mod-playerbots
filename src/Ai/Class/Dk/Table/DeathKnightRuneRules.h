@@ -54,6 +54,35 @@ constexpr bool BloodCooling(Slots const& slots)
             return true;
     return false;
 }
+
+// The hold for Death and Decay (KC.x8). In a pack the other rows leave their runes from shortly before the spell is
+// ready until it is cast, but not longer than a few seconds after: the area rule may refuse it (a crowd-controlled or
+// an idle creature stands in it). The moment it came ready is kept from the last look at its cooldown
+struct DecayHold
+{
+    static constexpr std::size_t PACK = 3;  // the count of the Death and Decay row
+    static constexpr std::int32_t BEFORE_MS = 2000;
+    static constexpr std::int32_t AFTER_MS = 4000;
+
+    constexpr bool Holds(std::uint32_t cooldownLeftMs, std::uint32_t nowMs, std::size_t enemies)
+    {
+        if (cooldownLeftMs)
+        {
+            readyAtMs = nowMs + cooldownLeftMs;
+            seen = true;
+        }
+        if (!seen || enemies < PACK)
+            return false;
+        std::int32_t const sinceReady = static_cast<std::int32_t>(nowMs - readyAtMs);
+        // a hold that is over stays over until the next cast
+        if (sinceReady > AFTER_MS)
+            seen = false;
+        return sinceReady >= -BEFORE_MS && sinceReady <= AFTER_MS;
+    }
+
+    std::uint32_t readyAtMs = 0;
+    bool seen = false;
+};
 }  // namespace deathknight::RuneRules
 
 #endif

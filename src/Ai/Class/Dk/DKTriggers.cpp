@@ -8,7 +8,6 @@
 
 #include <string>
 
-#include "DeathKnightRuneRules.h"
 #include "GenericTriggers.h"
 #include "Playerbots.h"
 #include "SharedDefines.h"
@@ -60,22 +59,6 @@ bool PestilenceGlyphTrigger::IsActive()
     return false;
 }
 
-// Based on runeSlotTypes
-bool HighBloodRuneTrigger::IsActive()
-{
-    return bot->GetRuneCooldown(0) <= 2000 && bot->GetRuneCooldown(1) <= 2000;
-}
-
-bool HighFrostRuneTrigger::IsActive()
-{
-    return bot->GetRuneCooldown(4) <= 2000 && bot->GetRuneCooldown(5) <= 2000;
-}
-
-bool HighUnholyRuneTrigger::IsActive()
-{
-    return bot->GetRuneCooldown(2) <= 2000 && bot->GetRuneCooldown(3) <= 2000;
-}
-
 bool BloodRuneReadyTrigger::IsActive() { return RuneRules::Ready(SlotsOf(bot), RuneRules::BLOOD) > 0; }
 
 bool BloodRuneCoolingTrigger::IsActive() { return RuneRules::BloodCooling(SlotsOf(bot)); }
@@ -94,18 +77,12 @@ bool NoRuneTrigger::IsActive()
     return true;
 }
 
-bool DesolationTrigger::IsActive()
+bool NoDecaySoonTrigger::IsActive()
 {
-    return bot->HasAura(66817) && BuffTrigger::IsActive();
-}
-
-bool DeathAndDecayCooldownTrigger::IsActive()
-{
-    uint32 spellId = AI_VALUE2(uint32, "spell id", name);
+    uint32 const spellId = AI_VALUE2(uint32, "spell id", "death and decay");
     if (!spellId)
         return true;
-
-    return bot->GetSpellCooldownDelay(spellId) >= 2000;
+    return !hold.Holds(bot->GetSpellCooldownDelay(spellId), getMSTime(), AI_VALUE(GuidVector, "attackers").size());
 }
 
 bool ChaserOfAMemberTrigger::IsActive()

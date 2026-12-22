@@ -104,6 +104,7 @@ struct Moment
     std::set<std::string> auras = {"horn of winter", "bone shield", "blood presence", "frost presence"};
     std::set<std::string> cooling = {"blood fury", "berserking", "arcane torrent"};
     std::set<std::string> unknown;
+    std::set<std::string> options;   // strategies on the combat engine
     std::set<std::string> triggers;  // trigger terms and Instead triggers that hold, beside the modelled ones
     uint32_t enemies = 1;
     bool grouped = false;
@@ -256,7 +257,7 @@ size_t Plays(spec::TableView const& table, Moment const& moment)
         std::string const action(row.action);
         if (moment.unknown.count(action) || moment.cooling.count(action))
             continue;
-        bool stands = true;
+        bool stands = row.option.empty() || moment.options.count(std::string(row.option));
         for (size_t n = 0; n < row.needCount; ++n)
         {
             bool const known = !moment.unknown.count(std::string(row.needs[n].spell));
@@ -406,6 +407,59 @@ void TestFrost()
     Expect(frost, WithReady(rich, {Frost, Unholy}), "obliterate", "the pair before Rime's free Howling Blast");
 }
 
+// KC20c-2: the hold for Death and Decay, from 2 s before it is ready to 4 s after, in a pack only
+void TestDecayHold()
+{
+    using deathknight::RuneRules::DecayHold;
+    DecayHold hold;
+    Check(!hold.Holds(0, 1000, 5), "hold: never cast, never held");
+    Check(!hold.Holds(15000, 1000, 5), "hold: just cast, the runes are free");
+    Check(!hold.Holds(2100, 13900, 5), "hold: more than 2 s to go");
+    Check(hold.Holds(1900, 14100, 3), "hold: 2 s before it is ready");
+    Check(!hold.Holds(1900, 14100, 2), "hold: not for two enemies");
+    Check(hold.Holds(0, 19000, 3), "hold: 3 s after it came ready and not cast yet");
+    Check(!hold.Holds(0, 21000, 3), "hold: refused for 5 s, the runes are free again");
+    Check(!hold.Holds(0, 19000, 3), "hold: a hold that is over stays over");
+    // the mutants: a hold that ends as the spell comes ready misses the cast, one without an end starves the rows
+    Check(DecayHold::AFTER_MS >= 1600, "hold: half of the casts come 1.6 s or more after it is ready");
+    DecayHold wrap;
+    wrap.Holds(3000, 0xFFFFFF00u, 3);
+    Check(wrap.Holds(0, 3000, 3), "hold: the clock wraps round");
+}
+
+// KC20c-2: Unholy's strikes no longer wait for Death and Decay on one target
+void TestUnholy()
+{
+    spec::TableView const unholy = deathknight::UnholyTable.View();
+    Moment one;
+    one.cooling.insert("horn of winter");
+    one.triggers = {"no decay soon"};
+    Expect(unholy, one, "scourge strike", "one target, all runes ready");
+    Moment early = one;
+    early.unknown = {"scourge strike", "bone shield", "summon gargoyle"};
+    Expect(unholy, early, "death strike", "before Scourge Strike's talent");
+    Expect(unholy, WithReady(one, {Blood}), "blood strike", "a blood rune alone");
+    Expect(unholy, WithReady(one, {Death}), "melee", "a death rune alone waits for the pair");
+    Moment coil = WithReady(one, {});
+    coil.runic = 60;
+    Expect(unholy, coil, "death coil", "no rune, runic power to spend");
+    Moment frenzy = one;
+    frenzy.ghoulFrenzy = false;
+    Expect(unholy, frenzy, "ghoul frenzy", "the frenzy is off the ghoul");
+
+    Moment pack = one;
+    pack.enemies = 4;
+    Expect(unholy, pack, "death and decay", "a pack");
+    pack.cooling.insert("death and decay");
+    pack.triggers.clear();
+    pack.auras.insert("horn of winter");
+    pack.cooling.insert("pestilence");
+    Expect(unholy, pack, "melee", "a pack with Death and Decay due: every rune is left for it");
+    pack.triggers = {"no decay soon"};
+    pack.options.insert("unholy aoe");
+    Expect(unholy, pack, "blood boil", "a pack with Death and Decay far off");
+}
+
 // KC20b-2: the answers to a cast, to a member's chaser and to a target out of reach
 void TestAnswers()
 {
@@ -458,6 +512,8 @@ int main()
     TestAnswers();
     TestRunes();
     TestFrost();
+    TestDecayHold();
+    TestUnholy();
     std::cout << "spec-death-knight: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

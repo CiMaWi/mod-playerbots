@@ -11,9 +11,8 @@
 #include "SpecTable.h"
 #include "Strategy.h"
 
-// The Unholy death knight's combat (combat-foundation CFK8), one table at every level: rows in band order, the
-// rotation in the old list's order at level 80; a spell not learned yet stands unknown and the next row plays. Death
-// and Decay is cast whenever it is ready; most rune rows wait while it is 2 s or less from ready, saving its runes
+// The Unholy death knight's combat (combat-foundation CFK8, class combat KC20c-2), one table at every level: rows in
+// band order; a spell not learned yet stands unknown and the next row plays. Death and Decay is for a pack (KC.x8)
 
 namespace deathknight
 {
@@ -41,23 +40,20 @@ inline constexpr auto UnholyRows = spec::Rows(
     // (CF.218)
     spec::Cooldown("arcane torrent", spec::CooldownUse::Damage),
     spec::Cooldown("army of the dead", spec::CooldownUse::Damage),
-    spec::Cooldown("death and decay", spec::CooldownUse::Damage), spec::Renewal("bone shield", Subject::Self),
-    DiseaseRows, EmpowerRow, PestilenceAoeRow, BloodBoilAoeRow,
-    spec::Builder("icy touch").When(spec::Trigger("high frost rune")),
-    spec::Aoe("corpse explosion", spec::Centre::Target, 3).Option("unholy aoe"),
-    spec::Builder("blood strike").When(spec::Trigger("high blood rune")), HornRows,
-    spec::Builder("plague strike").When(spec::Trigger("high unholy rune")),
-    spec::Spender("corpse explosion").Instead("loot available").Option("unholy aoe"),
-    // the rune spenders while Death and Decay is more than 2 s from ready, Ghoul Frenzy first (the old node's order)
-    spec::Pet("ghoul frenzy").Instead("death and decay cooldown"),
-    spec::Builder("scourge strike").When(spec::Trigger("death and decay cooldown")),
-    spec::Builder("blood strike").When(spec::Trigger("death and decay cooldown"), spec::Trigger("no desolation")),
-    spec::Builder("icy touch").When(spec::Trigger("death and decay cooldown")),
-    spec::Builder("blood strike").When(spec::Trigger("death and decay cooldown")),
-    spec::Builder("plague strike").When(spec::Trigger("death and decay cooldown")),
-    // the old defaults
-    spec::Cooldown("summon gargoyle", spec::CooldownUse::Damage), spec::Builder("horn of winter"),
+    spec::Cooldown("summon gargoyle", spec::CooldownUse::Damage), spec::Renewal("bone shield", Subject::Self),
+    DiseaseRows, EmpowerRow, BloodTapRow, PestilenceAoeRow,
+    // Blood Boil as the other tables have it, but it leaves its rune for Death and Decay too
+    spec::Aoe("blood boil", spec::Centre::Self, 3).Option("unholy aoe").When(spec::Trigger("no decay soon")), HornRows,
+    spec::Renewal("ghoul frenzy", Subject::Pet),
+    // the rune spenders, held in a pack while Death and Decay is due (it needs one rune of each kind at once). Before
+    // Scourge Strike's talent Death Strike takes the pair; a blood rune turns up often enough to keep Desolation up
+    spec::Builder("scourge strike").When(spec::Trigger("no decay soon")),
+    spec::Builder("death strike").When(spec::Trigger("no decay soon")).Requires(spec::NotKnows("scourge strike")),
+    spec::Builder("blood strike").When(spec::Trigger("blood rune ready"), spec::Trigger("no decay soon")),
     spec::Spender("death coil"),
+    spec::Builder("icy touch").When(spec::Trigger("frost pair ready"), spec::Trigger("no decay soon")),
+    spec::Builder("plague strike").When(spec::Trigger("unholy pair ready"), spec::Trigger("no decay soon")),
+    spec::Builder("horn of winter"),
     // Filler
     spec::Filler("melee"));
 

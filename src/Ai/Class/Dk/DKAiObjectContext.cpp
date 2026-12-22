@@ -67,16 +67,12 @@ public:
         creators["tactic interrupt strangulate"] = &DeathKnightTriggerFactoryInternal::tactic_interrupt_strangulate;
         creators["tactic interrupt strangulate on enemy healer"] =
             &DeathKnightTriggerFactoryInternal::tactic_interrupt_strangulate_on_enemy_healer;
-        creators["high blood rune"] = &DeathKnightTriggerFactoryInternal::high_blood_rune;
-        creators["high frost rune"] = &DeathKnightTriggerFactoryInternal::high_frost_rune;
-        creators["high unholy rune"] = &DeathKnightTriggerFactoryInternal::high_unholy_rune;
         creators["blood rune ready"] = &DeathKnightTriggerFactoryInternal::blood_rune_ready;
         creators["blood rune cooling"] = &DeathKnightTriggerFactoryInternal::blood_rune_cooling;
         creators["frost pair ready"] = &DeathKnightTriggerFactoryInternal::frost_pair_ready;
         creators["unholy pair ready"] = &DeathKnightTriggerFactoryInternal::unholy_pair_ready;
         creators["no rune"] = &DeathKnightTriggerFactoryInternal::no_rune;
-        creators["no desolation"] = &DeathKnightTriggerFactoryInternal::no_desolation;
-        creators["death and decay cooldown"] = &DeathKnightTriggerFactoryInternal::death_and_decay_cooldown;
+        creators["no decay soon"] = &DeathKnightTriggerFactoryInternal::no_decay_soon;
         creators["chaser of a member"] = &DeathKnightTriggerFactoryInternal::chaser_of_a_member;
         creators["grip wanted"] = &DeathKnightTriggerFactoryInternal::grip_wanted;
         creators["target gets away"] = &DeathKnightTriggerFactoryInternal::target_gets_away;
@@ -94,16 +90,12 @@ private:
     {
         return new TacticInterruptTrigger(botAI, new StrangulateOnEnemyHealerTrigger(botAI));
     }
-    static Trigger* high_blood_rune(PlayerbotAI* botAI) { return new HighBloodRuneTrigger(botAI); }
-    static Trigger* high_frost_rune(PlayerbotAI* botAI) { return new HighFrostRuneTrigger(botAI); }
-    static Trigger* high_unholy_rune(PlayerbotAI* botAI) { return new HighUnholyRuneTrigger(botAI); }
     static Trigger* blood_rune_ready(PlayerbotAI* botAI) { return new BloodRuneReadyTrigger(botAI); }
     static Trigger* blood_rune_cooling(PlayerbotAI* botAI) { return new BloodRuneCoolingTrigger(botAI); }
     static Trigger* frost_pair_ready(PlayerbotAI* botAI) { return new FrostPairReadyTrigger(botAI); }
     static Trigger* unholy_pair_ready(PlayerbotAI* botAI) { return new UnholyPairReadyTrigger(botAI); }
     static Trigger* no_rune(PlayerbotAI* botAI) { return new NoRuneTrigger(botAI); }
-    static Trigger* no_desolation(PlayerbotAI* botAI) { return new DesolationTrigger(botAI); }
-    static Trigger* death_and_decay_cooldown(PlayerbotAI* botAI) { return new DeathAndDecayCooldownTrigger(botAI); }
+    static Trigger* no_decay_soon(PlayerbotAI* botAI) { return new NoDecaySoonTrigger(botAI); }
     static Trigger* chaser_of_a_member(PlayerbotAI* botAI) { return new ChaserOfAMemberTrigger(botAI); }
     static Trigger* grip_wanted(PlayerbotAI* botAI) { return new GripWantedTrigger(botAI); }
     static Trigger* target_gets_away(PlayerbotAI* botAI) { return new TargetGetsAwayTrigger(botAI); }
@@ -132,7 +124,6 @@ public:
         creators["anti-magic zone"] = &DeathKnightAiObjectContextInternal::anti_magic_zone;
         creators["lichborne"] = &DeathKnightAiObjectContextInternal::lichborne;
         creators["ghoul frenzy"] = &DeathKnightAiObjectContextInternal::ghoul_frenzy;
-        creators["corpse explosion"] = &DeathKnightAiObjectContextInternal::corpse_explosion;
         // Frost
         creators["icy touch"] = &DeathKnightAiObjectContextInternal::icy_touch;
         creators["icy touch on attacker"] = &DeathKnightAiObjectContextInternal::icy_touch_on_attacker;
@@ -192,7 +183,6 @@ private:
     static Action* anti_magic_zone(PlayerbotAI* botAI) { return new CastAntiMagicZoneAction(botAI); }
     static Action* lichborne(PlayerbotAI* botAI) { return new CastLichborneAction(botAI); }
     static Action* ghoul_frenzy(PlayerbotAI* botAI) { return new CastGhoulFrenzyAction(botAI); }
-    static Action* corpse_explosion(PlayerbotAI* botAI) { return new CastCorpseExplosionAction(botAI); }
     // Frost
     static Action* icy_touch(PlayerbotAI* botAI) { return new CastIcyTouchAction(botAI); }
     static Action* icy_touch_on_attacker(PlayerbotAI* botAI) { return new CastIcyTouchOnAttackerAction(botAI); }

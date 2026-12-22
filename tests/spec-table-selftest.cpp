@@ -1165,8 +1165,7 @@ std::map<std::string, Built> const BUILDS = {{"blood strike", Built::RunicPower}
                                              {"sinister strike", Built::Combo},
                                              {"searing pain", Built::Nothing}};
 
-std::map<std::string, Built> const SPENDS = {{"corpse explosion", Built::RunicPower},
-                                             {"death coil", Built::RunicPower},
+std::map<std::string, Built> const SPENDS = {{"death coil", Built::RunicPower},
                                              {"frost strike", Built::RunicPower},
                                              {"rune strike", Built::RunicPower},
                                              {"envenom", Built::Combo},

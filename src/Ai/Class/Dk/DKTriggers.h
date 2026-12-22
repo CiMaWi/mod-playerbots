@@ -7,6 +7,7 @@
 #ifndef PLAYERBOTS_DKTRIGGERS_H
 #define PLAYERBOTS_DKTRIGGERS_H
 
+#include "DeathKnightRuneRules.h"
 #include "GenericTriggers.h"
 
 class PlayerbotAI;
@@ -36,27 +37,6 @@ class StrangulateOnEnemyHealerTrigger : public InterruptEnemyHealerTrigger
 {
 public:
     StrangulateOnEnemyHealerTrigger(PlayerbotAI* botAI) : InterruptEnemyHealerTrigger(botAI, "strangulate") {}
-};
-
-class HighBloodRuneTrigger : public Trigger
-{
-public:
-    HighBloodRuneTrigger(PlayerbotAI* botAI) : Trigger(botAI, "high blood rune") {}
-    bool IsActive() override;
-};
-
-class HighFrostRuneTrigger : public Trigger
-{
-public:
-    HighFrostRuneTrigger(PlayerbotAI* botAI) : Trigger(botAI, "high frost rune") {}
-    bool IsActive() override;
-};
-
-class HighUnholyRuneTrigger : public Trigger
-{
-public:
-    HighUnholyRuneTrigger(PlayerbotAI* botAI) : Trigger(botAI, "high unholy rune") {}
-    bool IsActive() override;
 };
 
 // The rune conditions of the tables, by the kind a rune has now (DeathKnightRuneRules.h)
@@ -95,18 +75,15 @@ public:
     bool IsActive() override;
 };
 
-class DesolationTrigger : public BuffTrigger
+// No other row has to leave its runes for Death and Decay (DecayHold)
+class NoDecaySoonTrigger : public Trigger
 {
 public:
-    DesolationTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "desolation", 1, false, true, 10000) {}
+    NoDecaySoonTrigger(PlayerbotAI* botAI) : Trigger(botAI, "no decay soon") {}
     bool IsActive() override;
-};
 
-class DeathAndDecayCooldownTrigger : public SpellCooldownTrigger
-{
-public:
-    DeathAndDecayCooldownTrigger(PlayerbotAI* botAI) : SpellCooldownTrigger(botAI, "death and decay") {}
-    bool IsActive() override;
+private:
+    deathknight::RuneRules::DecayHold hold;
 };
 
 // The enemy `relieve target` picked for Chains of Ice goes for a group member, not for the bot
