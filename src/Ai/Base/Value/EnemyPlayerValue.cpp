@@ -14,6 +14,7 @@
 #include "GridNotifiersImpl.h"
 #include "ObjectAccessor.h"
 #include "PerfMonitor.h"
+#include "PlayerTargetPick.h"
 #include "Playerbots.h"
 #include "PvpValues.h"
 #include "ServerFacade.h"
@@ -185,11 +186,8 @@ Unit* EnemyPlayerValue::Calculate()
 
     if (!targets.empty())
     {
-        std::sort(targets.begin(), targets.end(),
-                  [&](Unit const* pUnit1, Unit const* pUnit2)
-                  { return bot->GetDistance(pUnit1) < bot->GetDistance(pUnit2); });
-
-        return *targets.begin();
+        TargetPick::Order(botAI, targets);
+        return targets.front();
     }
 
     // A test's nofight bot starts no fight with a player either (TestConstraints::StartsFights), nor joins one; it
@@ -239,10 +237,15 @@ Unit* EnemyPlayerValue::Calculate()
         if (!bot->IsWithinDist(pTarget, aggroDistance))
             continue;
 
-        // A rule bot's candidates passed MayEnter (nearest enemy players): the first in reach
-        if (controllingCannon ? bot->IsWithinLOSInMap(pTarget) : WorldPvp::Reaches(bot, pTarget))
-            return pTarget;
+        targets.push_back(pTarget);
     }
+
+    // The filters say whom the bot may attack, the one rule of every chooser whom first (PvP targets VG3). A rule
+    // bot's candidates passed MayEnter (nearest enemy players). Reach is asked in that order: it costs a sight check
+    TargetPick::Order(botAI, targets);
+    for (Unit* target : targets)
+        if (controllingCannon ? bot->IsWithinLOSInMap(target) : WorldPvp::Reaches(bot, target))
+            return target;
 
     // 3. Check party attackers. A bot entering by enthusiasm joins its group's fight by step 2 (the group row of its
     // join threshold), not unasked here
