@@ -1790,11 +1790,12 @@ void LogFirstStop(Player* bot, GoalApply::RouteGoal const& held, Goals::RoutePla
 {
     // An errand holds the slot (PW10): the plan is only the quest goal's candidate and the order is planned again at
     // the errand's end, so its first stop is no route taken
-    if (interlude || route.orders.empty() || held.farOrder)
+    // Planner-5 PY17a: the first order the route gives (RouteGoal::given), which is not its front when the memory or
+    // the log passes the front over
+    if (interlude || !held.given || held.given > route.orders.size() || held.farOrder)
         return;
-    QuestOrder const& first = route.orders.front();
-    if (first.word == QuestOrderWord::Way || first.expected.empty() ||
-        (held.running && SameOrder(first, *held.running)))
+    QuestOrder const& first = route.orders[held.given - 1];
+    if (first.word == QuestOrderWord::Way || first.expected.empty() || held.goesOn)
         return;
     QuestOrderNeed need = first.expected.front();
     char const* choice = need.objective == ORDER_HAND_IN ? "first_hand_in" : "first_take";
@@ -1808,12 +1809,12 @@ void LogFirstStop(Player* bot, GoalApply::RouteGoal const& held, Goals::RoutePla
                 break;
             }
     }
-    std::string reason = NodeRoute::TIE_WORDS[route.tie];
-    if (route.tieService)
+    std::uint8_t const tie = held.given == 1 ? route.tie : 0;  // the tie is the front's
+    std::string reason = NodeRoute::TIE_WORDS[tie];
+    if (tie && route.tieService)
         reason = std::string("need_") + WorldTravel::ErrandKindName(route.tieService->Kind);
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, choice, reason, 0.0f,
-                       {{"quest", static_cast<float>(need.quest)}, {"node", static_cast<float>(first.node)}},
-                       route.tie);
+                       {{"quest", static_cast<float>(need.quest)}, {"node", static_cast<float>(first.node)}}, tie);
 }
 
 void LogRoute(Player* bot, GoalApply::RouteGoal const& held, Goals::GoalPlan const& plan, bool interlude)
@@ -2308,7 +2309,17 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
                QuestGroupBoard::Instance().ReadShare(bot->GetGUID().GetRawValue());
     if (at.share)
         at.targetInHand = TargetInHand(botAI, goals);
-    GoalApply::TakePlan(goals, answer->plan, result.takenMs, at);
+    // Planner-5 PY17a: the new route's orders are tested as StartRoute tests them. The log is read once a take, and
+    // only for a running order or the row that names the first order (LogFirstStop)
+    at.mapId = bot->GetMapId();
+    if ((goals.route.running && !goals.route.farOrder) || WorldLog::Active())
+    {
+        LapseDanger(bot, goals, now);
+        at.memory = GoalApply::RememberedNodes(goals, LogNow(bot), now, BlockMs());
+        at.open = NewRpgInternal::OrderNeedOpen(botAI, bot);
+        at.inLog = [bot](uint32 quest) { return bot->FindQuestSlot(quest) < MAX_QUEST_LOG_SIZE; };
+    }
+    GoalApply::TakePlan(goals, answer->plan, result.takenMs, std::move(at));
     goals.planVersion = result.stateVersion;
     // NQ32: the repair's level, the needs list's wanted stock and training rise at the plan that first finds them: the
     // rise row, as the pressure trigger writes it for the bags (WorldTravel::LogLevelRose). The repair's here too: a
@@ -5076,9 +5087,10 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
     GoalApply::NoteFallback(goals, reason, now);
     Publish(bot, goals);
     // Planner-4 PW1: a held stone on cooldown keeps rest in the list past the bound (only read there)
-    bool const stoneCooling =
-        reason == GoalApply::Fallback::NoOptionStuck && TestConstraints::HearthAllowed(botAI->testConstraints) &&
-        bot->GetSpellHistory()->HasCooldown(SPELL_HEARTHSTONE) && bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1);
+    bool const stoneCooling = reason == GoalApply::Fallback::NoOptionStuck &&
+                              TestConstraints::HearthAllowed(botAI->testConstraints) &&
+                              bot->GetSpellHistory()->HasCooldown(SPELL_HEARTHSTONE) &&
+                              bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1);
     return {false, false, GoalApply::FallbackWord(reason), true, note, GoalApply::BoundMoves(reason, stoneCooling)};
 }
 

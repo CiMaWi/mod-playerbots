@@ -699,13 +699,13 @@ void RouteRules()
         // Questing-4 QU34 (rule 1): a walk under way and a fresh route with another first stop that still works its
         // quest: the walk goes on, and at its own end the fresh route's first order follows; the kept order's own place
         // in that route is passed over
-        auto const walking = [&](std::vector<QuestOrder> fresh)
+        auto const walking = [&](std::vector<QuestOrder> fresh, OrderAtPlan const& at = {})
         {
             BotGoals held;
             TakePlan(held, RouteOf({x, y}), 1000);
             BeginRun(held, routeKey, LOG0);
             AdvanceRoute(held, anyOpen, {});
-            TakePlan(held, RouteOf(std::move(fresh)), 2000);
+            TakePlan(held, RouteOf(std::move(fresh)), 2000, at);
             return held;
         };
         BotGoals moved = walking({y, z, x});
@@ -721,18 +721,23 @@ void RouteRules()
         EndOrder(worded, QuestOrderEnd::Done, LOG0, 3000, BLOCK_MS);
         bool const handInNext = sameAs(AdvanceRoute(worded, anyOpen, {}), handIn);
         BotGoals gone = walking({y, z});
-        BotGoals emptied = walking({});
+        OrderAtPlan dropped;  // planner-5 PY17a: the order's quest left the log
+        dropped.open = [](QuestOrderNeed const&) { return false; };
+        dropped.inLog = [](std::uint32_t) { return false; };
+        BotGoals emptied = walking({}, dropped);
+        BotGoals const nothingNow = walking({});
         BotGoals idle;
         TakePlan(idle, RouteOf({x, y}), 1000);
         TakePlan(idle, RouteOf({y, x}), 2000);
         Check(goesOn && thenFirst && wordedKept && handInNext && gone.route.replaced &&
                   sameAs(AdvanceRoute(gone, anyOpen, {}), y) && emptied.route.replaced &&
-                  AdvanceRoute(emptied, anyOpen, {}).step == RouteStep::Done && !idle.route.replaced &&
-                  sameAs(AdvanceRoute(idle, anyOpen, {}), y),
+                  AdvanceRoute(emptied, anyOpen, {}).step == RouteStep::Done && nothingNow.route.held &&
+                  !nothingNow.route.replaced && !idle.route.replaced && sameAs(AdvanceRoute(idle, anyOpen, {}), y),
               "route: a new route that begins elsewhere but works the running order's quest lets the walk go on to "
               "its own end, then gives its first order and passes the kept order's own place over; a route without "
-              "the order's quest, or with no order, replaces it; no order running, nothing is replaced (mutant: the "
-              "rule before QU34, every route that begins elsewhere replaces)");
+              "the order's quest replaces it, one with no order only when the quest left the log (PY17a); no order "
+              "running, nothing is replaced (mutant: the rule before QU34, every route that begins elsewhere "
+              "replaces)");
 
         // Every pair of a held and a refreshed route over three cells, two of them one quest's
         std::vector<QuestOrder> const all = {x, y, xElsewhere};
@@ -762,7 +767,7 @@ void RouteRules()
                 bool const questIn = std::any_of(after.begin(), after.end(), [quest](QuestOrder const& order)
                                                  { return order.expected.front().quest == quest; });
                 ++pairs;
-                wrong += pair.route.replaced != (!same && !questIn);
+                wrong += pair.route.replaced != (!after.empty() && !same && !questIn);
                 if (pair.route.replaced)
                     continue;
                 EndOrder(pair, QuestOrderEnd::Time, LOG0, 3000, BLOCK_MS);
@@ -770,9 +775,11 @@ void RouteRules()
                      next = AdvanceRoute(pair, anyOpen, {}))
                     wrong += SameOrder(*next.order, before.front());
             }
-        Check(pairs > 600 && wrong == 0,
-              "route: over every pair of a held and a refreshed route the running order is replaced exactly when the "
-              "new route begins elsewhere and works none of its quests, and a kept one is never given again");
+        Check(
+            pairs > 600 && wrong == 0,
+            "route: over every pair of a held and a refreshed route the running order is replaced exactly when the "
+            "new route begins elsewhere and works none of its quests (PY17a: one with no order replaces nothing), and "
+            "a kept one is never given again");
     }
 
     // A new goal starts the route's progress anew; a refused start and an interlude keep it
@@ -1787,7 +1794,7 @@ void RouteSwitch()
 
         // The breaking moments: each ends the order when the route begins elsewhere, none when it begins with it
         std::size_t breaks = 0;
-        for (OrderAtPlan const at :
+        for (OrderAtPlan const& at :
              {OrderAtPlan{.died = true}, OrderAtPlan{.emptied = true}, OrderAtPlan{.stalled = true}})
         {
             BotGoals broken = running({a, b});
@@ -1885,8 +1892,13 @@ void RouteSwitch()
         bool const resumes = sameAs(NextOrder(taken, anyOpen, none), a) && IsRouteOrder(taken, a);
         EndRouteOrder(taken, a, QuestOrderEnd::Done, LOG0, 3000, BLOCK_MS);
         bool const thenFirst = sameAs(NextOrder(taken, anyOpen, none), c);
+        OrderAtPlan dropped;  // planner-5 PY17a: the order's quest left the log
+        dropped.open = [](QuestOrderNeed const&) { return false; };
+        dropped.inLog = [](std::uint32_t) { return false; };
         BotGoals emptied = running({a, b});
-        TakePlan(emptied, RouteOf({}), 2000);
+        TakePlan(emptied, RouteOf({}), 2000, dropped);
+        BotGoals nothingNow = running({a, b});
+        TakePlan(nothingNow, RouteOf({}), 2000);
         BotGoals dry = running({a, b});
         TakePlan(dry, RouteOf({c, a}), 2000);
         bool const remembered = EndRouteOrder(dry, a, QuestOrderEnd::Dry, LOG0, 3000, BLOCK_MS);
@@ -1902,10 +1914,11 @@ void RouteSwitch()
         bool const notAgain = NextOrder(timed, anyOpen, none).step == RouteStep::Done;
         BotGoals idle;
         TakePlan(idle, RouteOf({a, b}), 1000);
-        Check(resumes && thenFirst && OrderReplaced(emptied) && remembered && first && passedOver && notAgain &&
-                  !OrderReplaced(idle) && sameAs(NextOrder(idle, anyOpen, none), a),
+        Check(resumes && thenFirst && OrderReplaced(emptied) && !OrderReplaced(nothingNow) && remembered && first &&
+                  passedOver && notAgain && !OrderReplaced(idle) && sameAs(NextOrder(idle, anyOpen, none), a),
               "hold: a held order an interlude took the bot from is given again, and the new route's first order "
-              "follows its end; a route with no order replaces it; a held order's dry end remembers its node, and its "
+              "follows its end; a route with no order replaces it only when its quest left the log (PY17a); a held "
+              "order's dry end remembers its node, and its "
               "own place later in the route is passed over at any end; no order running, nothing is held (mutant: "
               "ResumeRoute without the held order)");
 
@@ -2078,7 +2091,7 @@ void RouteSwitch()
                     std::uint32_t const quest = before.front().expected.front().quest;
                     bool const questIn = std::any_of(after.begin(), after.end(), [quest](QuestOrder const& order)
                                                      { return order.expected.front().quest == quest; });
-                    bool const replaced = !same && (at.Breaks() || asked || !questIn);
+                    bool const replaced = !same && (at.Breaks() || (!after.empty() && (asked || !questIn)));
                     ++pairs;
                     wrong += OrderReplaced(pair) != replaced;
                     // the order's end, its own or as replaced, gives the new route's orders behind it, or from its
@@ -2097,7 +2110,8 @@ void RouteSwitch()
         Check(pairs > 10000 && wrong == 0,
               "hold: over every pair of a held and a refreshed route and every state of the breaking moments and of "
               "an order begun while the plan was asked, the running order is replaced exactly when the new route "
-              "begins elsewhere and a moment came, the order was the plan's, or the route works none of its quests; "
+              "begins elsewhere and a moment came, the order was the plan's, or the route works none of its quests "
+              "(PY17a: one with no order, only at a moment); "
               "its end gives the new route's orders and a held order is never given again");
     }
     {
@@ -3415,9 +3429,14 @@ void ShareRefresh()
                           tripHeld.route.held && !OrderReplaced(tripHeld) && !tripHeld.route.toTargetEnd &&
                           tripHeld.route.next == 0;
     bool const tripReplaced = tripMoved.route.running && OrderReplaced(tripMoved) && !tripMoved.route.held;
-    Check(tripKept && tripReplaced,
+    // Planner-5 PY17a: the trip crosses to its stop's map, so that stop keeps it though the bot stands on another
+    OrderAtPlan across = share;
+    across.mapId = atStop.mapId + 1;
+    bool const tripCrosses = take(trip, {service, atStop}, across).route.held;
+    Check(tripKept && tripReplaced && tripCrosses,
           "share (WS20f2): a trip to the group's stop is kept by a newer share that names that stop, its order there "
-          "after the arrival, and replaced by one that names another (mutants: tripKept never, tripKept at any node)");
+          "after the arrival, and replaced by one that names another; a stop on another map keeps it too (mutants: "
+          "tripKept never, tripKept at any node, the stop judged on the bot's map)");
 
     // The search: random running orders and fresh routes of three nodes and two words, random breaking moments, marks
     // and targets in hand
@@ -3448,8 +3467,14 @@ void ShareRefresh()
         at.stalled = pick(0, 5) == 0;
         bool const provisional = pick(0, 3) == 0;
         std::shared_ptr<Goals::GoalPlan const> const plan = RouteOf(fresh);
-        bool const sameFirst = !fresh.empty() && SameOrder(fresh.front(), running);
-        bool const replacedBefore = !sameFirst && (at.Breaks() || provisional || !QuestInRoute(&plan->route, running));
+        // Planner-5 PY17a: one hand-in named at another node is the same order (one need each here, all open)
+        bool const sameFirst =
+            !fresh.empty() && (SameOrder(fresh.front(), running) ||
+                               (fresh.front().word == Word::HandIn && running.word == Word::HandIn &&
+                                fresh.front().expected.front().quest == running.expected.front().quest));
+        // Planner-5 PY17a: a route that gives nothing ends an order (its quest is in the log here) only at a break
+        bool const replacedBefore =
+            !sameFirst && (at.Breaks() || (!fresh.empty() && (provisional || !QuestInRoute(&plan->route, running))));
         bool const elsewhere = !fresh.empty() && !sameFirst && fresh.front().node != running.node;
         BotGoals goals = take(running, fresh, at, provisional);
         if (!goals.route.running)
@@ -3482,6 +3507,169 @@ void ShareRefresh()
           "share (WS17b invariant 4): after a take no member without a target in hand keeps an order elsewhere, one "
           "with keeps it to its target's end; at the first node the rule of before holds (the rule of before broke it "
           "in some takes)");
+}
+
+// Planner-5 PY17a (PLAN 3.1): no plan ends an order and gives the same order next, and none that gives nothing ends an
+// order whose quest is in the log, unless the bot died, saw the node empty or stalled. The search draws routes whose
+// front expects nothing, has no open need, lies at a node the memory shuts or on another map, and holds each take
+// against the order the route then starts (NextOrderOnMap, the memory as StartRoute builds it)
+void PlanGivesNoOrderAgain()
+{
+    constexpr std::uint64_t LOG0 = 11;
+    constexpr std::uint32_t AGAIN_SEED = 20261222;
+    constexpr std::size_t AGAIN_SEARCHES = 60000;
+    constexpr std::uint32_t OTHER_MAP = 1;
+    constexpr std::uint32_t PLAN_MS = 2000;
+    using Word = QuestOrderWord;
+    std::uint64_t const routeKey =
+        GoalKey(Typed(Goals::GoalKind::Quest, Goals::TargetType::Route, Goals::ROUTE_REASON, 0), Executor::Route);
+    std::mt19937 random(AGAIN_SEED);
+    auto const pick = [&random](int low, int high) { return std::uniform_int_distribution<int>(low, high)(random); };
+    auto const drawn = [&pick](std::vector<QuestOrder> const& from)
+    { return from[static_cast<std::size_t>(pick(0, static_cast<int>(from.size()) - 1))]; };
+    std::vector<QuestOrder> pool;
+    for (std::int32_t cell = 0; cell < 3; ++cell)
+        for (Word const word : {Word::Field, Word::HandIn})
+            for (std::uint32_t quest = 1; quest <= 2; ++quest)
+                pool.push_back(OrderAt(cell, 0, word, {{quest, word == Word::HandIn ? ORDER_HAND_IN : 0, 1}}));
+    std::vector<QuestOrder> routes = pool;
+    for (std::int32_t cell = 0; cell < 3; ++cell)
+    {
+        routes.push_back(OrderAt(cell, 0, Word::Field, {}));  // a group's stop the member has nothing at
+        routes.push_back(OrderAt(cell, 0, Word::Field, {{1, 0, 1}}, OTHER_MAP));
+    }
+    std::size_t again = 0;
+    std::size_t forNothing = 0;
+    std::size_t wrongRule = 0;
+    std::size_t wrongGiven = 0;
+    std::size_t wrongMinutes = 0;
+    std::size_t skippedFronts = 0;
+    std::size_t gaveNothing = 0;
+    std::size_t replacedCount = 0;
+    std::size_t otherNode = 0;
+    for (std::size_t n = 0; n < AGAIN_SEARCHES; ++n)
+    {
+        QuestOrder const running = drawn(pool);
+        std::vector<QuestOrder> fresh;
+        for (int k = pick(0, 4); k > 0; --k)
+        {
+            fresh.push_back(drawn(routes));
+            fresh.back().pricedMinutes = static_cast<float>(k);
+        }
+        // What is open now, the quests in the log and the memory: dry and shut nodes, a danger entry the plan weighed
+        // or a newer one
+        bool const kills = pick(0, 3) > 0;
+        bool const handIns = pick(0, 3) > 0;
+        std::uint32_t const gone = static_cast<std::uint32_t>(pick(0, 7));  // 1, 2: that quest left the log
+        auto const open = [=](QuestOrderNeed const& need)
+        { return need.quest != gone && (need.objective == ORDER_HAND_IN ? handIns : kills); };
+        NodeMemory memory;
+        if (pick(0, 3) == 0)
+            memory.shut.push_back(drawn(pool).node);
+        if (pick(0, 3) == 0)
+            memory.dry.push_back(drawn(pool).node);
+        OrderAtPlan at;
+        at.open = open;
+        at.memory = memory;
+        at.mapId = 0;
+        at.inLog = [=](std::uint32_t quest) { return quest != gone; };
+        at.share = pick(0, 1) == 1;
+        at.targetInHand = pick(0, 1) == 1;
+        at.died = pick(0, 9) == 0;
+        at.emptied = pick(0, 9) == 0;
+        at.stalled = pick(0, 9) == 0;
+
+        BotGoals goals;
+        TakePlan(goals, RouteOf({running}), 1000);
+        BeginRun(goals, routeKey, LOG0);
+        AdvanceRoute(goals, [](QuestOrderNeed const&) { return true; }, {});
+        goals.route.provisional = pick(0, 3) == 0;
+        bool const provisional = goals.route.provisional;
+        if (pick(0, 2) == 0)
+            goals.danger.push_back({{drawn(pool).node, 5, 10}, pick(0, 1) ? PLAN_MS - 500 : PLAN_MS + 500});
+        TakePlan(goals, RouteOf(fresh), PLAN_MS, at);
+
+        // The order the route gives, by the start's own walk
+        NodeMemory const held = HeldPlanMemory(goals, memory);
+        BotGoals fromStart = goals;
+        fromStart.route = {};
+        RouteNext const first = NextOrderOnMap(fromStart, open, held, 0);
+        std::optional<QuestOrder> const gives =
+            first.step == RouteStep::Order ? std::optional<QuestOrder>(*first.order) : std::nullopt;
+        std::size_t const place = gives ? fromStart.route.next : 0;
+        skippedFronts += place > 1;
+        gaveNothing += !gives && !fresh.empty();
+        wrongGiven += goals.route.given != place;
+
+        // The same order: at its place, or a hand-in with the same visit still open, whichever node names it
+        auto const sameAs = [&](QuestOrder const& order)
+        {
+            QuestOrderNeed const& need = running.expected.front();
+            return SameOrder(order, running) ||
+                   (order.word == Word::HandIn && running.word == Word::HandIn && open(need) &&
+                    std::any_of(order.expected.begin(), order.expected.end(), [&need](QuestOrderNeed const& other)
+                                { return other.quest == need.quest && other.objective == need.objective; }));
+        };
+        bool const same = gives && sameAs(*gives);
+        otherNode += same && gives->node != running.node;
+        bool const elsewhere = at.share && gives && !same && gives->node != running.node;
+        Goals::RoutePlan const& route = goals.plan->route;
+        bool const replaced = OrderReplaced(goals);
+        bool const expected =
+            !same &&
+            (at.Breaks() || (gives ? provisional || !QuestInRoute(&route, running) || (elsewhere && !at.targetInHand)
+                                   : running.expected.front().quest == gone));
+        wrongRule += replaced != expected || goals.route.held != (!same && !expected) ||
+                     goals.route.toTargetEnd != (!same && !expected && elsewhere);
+        std::optional<float> const minutes = KeptMinutes(goals);
+        wrongMinutes += minutes != (same ? std::optional<float>(gives->pricedMinutes) : std::nullopt) ||
+                        KeptBy(goals) != (replaced ? OrderKept::None
+                                          : same   ? OrderKept::First
+                                                   : OrderKept::Working);
+
+        bool const ends = replaced || (goals.route.toTargetEnd && TargetEnded(goals.route));
+        if (!ends)
+            continue;
+        ++replacedCount;
+        RouteNext const next = NextOrderOnMap(goals, open, held, 0);
+        if (next.step == RouteStep::Order)
+            again += sameAs(*next.order) ? 1 : 0;
+        else
+            forNothing += !at.Breaks() && running.expected.front().quest != gone ? 1 : 0;
+    }
+    // A stop's visits: one named at another node is the running order's only while a visit of it is open there
+    auto const namedAgain = [&](std::uint32_t closed)
+    {
+        BotGoals goals;
+        TakePlan(goals, RouteOf({OrderAt(0, 0, Word::HandIn, {{1, ORDER_HAND_IN, 1}, {2, ORDER_HAND_IN, 1}})}), 1000);
+        BeginRun(goals, routeKey, LOG0);
+        AdvanceRoute(goals, [](QuestOrderNeed const&) { return true; }, {});
+        OrderAtPlan at;
+        at.open = [closed](QuestOrderNeed const& need) { return need.quest != closed; };
+        TakePlan(goals, RouteOf({OrderAt(1, 0, Word::HandIn, {{1, ORDER_HAND_IN, 1}, {3, ORDER_HAND_IN, 1}})}), PLAN_MS,
+                 at);
+        return KeptBy(goals);
+    };
+    Check(namedAgain(0) == OrderKept::First && namedAgain(1) == OrderKept::Working,
+          "order again (PY17a): a hand-in stop named at another node is the running order only when a visit both hold "
+          "is open (mutants: the node alone is the identity; a closed visit counts)");
+    std::printf(
+        "info: order-again search seed=%u: %zu takes, %zu orders ended, %zu fronts passed over, %zu routes that "
+        "give nothing, %zu hand-ins named at another node; %zu given again, %zu ended for nothing, %zu rule, %zu "
+        "place, %zu stay faults\n",
+        AGAIN_SEED, AGAIN_SEARCHES, replacedCount, skippedFronts, gaveNothing, otherNode, again, forNothing, wrongRule,
+        wrongGiven, wrongMinutes);
+    Check(
+        skippedFronts > 1000 && gaveNothing > 1000 && replacedCount > 1000 && otherNode > 1000 && again == 0,
+        "order again (PY17a): no plan ends an order and gives the same order next (mutants: the front instead of the "
+        "first order given; the memory ignored; the open test ignored; the bot's map ignored; the memory read against "
+        "the plan before; a hand-in named at another node taken for a new order)");
+    Check(forNothing == 0,
+          "order again (PY17a): a route that gives nothing now ends no order whose quest is in the log, except at a "
+          "breaking moment (mutant: such a route replaces as one that begins elsewhere)");
+    Check(wrongRule == 0 && wrongGiven == 0 && wrongMinutes == 0,
+          "order again (PY17a): the first order given decides whether the order goes on, is held, to its target's end "
+          "or not, and the kept order's stay (mutant: KeptMinutes reads the front)");
 }
 
 // Groups-guilds WS18f (WS.65, WS.66): over bots broke to rich, whole and broken, bags free to full, with and without
@@ -4108,6 +4296,7 @@ int main()
     RouteSwitch();
     HeldAsk();
     ShareRefresh();
+    PlanGivesNoOrderAgain();
     JoinEndsTrip();
     CompanyWish();
     OrderToItsEnd();
