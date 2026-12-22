@@ -10,6 +10,7 @@
 
 #include "Battleground.h"
 #include "BotTactics.h"
+#include "CombatManager.h"
 #include "FightListValue.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -42,6 +43,9 @@ GuidVector FightEnemiesValue::Calculate()
                 break;
             case TacticContext::Battleground:
                 AddAttackers(candidates, true);
+                break;
+            case TacticContext::OpenWorldPvp:
+                AddInstancePlayers(candidates);
                 break;
             default:
                 AddAttackers(candidates, false);
@@ -104,6 +108,15 @@ void FightEnemiesValue::AddArenaEnemies(std::vector<Unit*>& candidates)
         if (player && player->GetBgTeamId() != team && IsFightEnemy(bot, player))
             candidates.push_back(player);
     }
+}
+
+// A fight with a player inside a dungeon or raid (a charmed member): the players and pets alone, as in the open world
+void FightEnemiesValue::AddInstancePlayers(std::vector<Unit*>& candidates)
+{
+    AddAttackers(candidates, true);
+    for (auto const& [guid, reference] : bot->GetCombatManager().GetPvPCombatRefs())
+        if (Unit* const unit = reference->GetOther(bot); IsFightEnemy(bot, unit))
+            candidates.push_back(unit);
 }
 
 void FightEnemiesValue::AddAttackers(std::vector<Unit*>& candidates, bool playersOnly)

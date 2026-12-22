@@ -377,13 +377,13 @@ bool IsFoeOf(Player* bot, Unit* unit, Unit* other)
            unit->IsValidAttackTarget(other);
 }
 
-// The foe a player's harmful cast is aimed at, nullptr for none. The spell's own target, not the selection: the two
-// differ when the caster selects somebody else during the cast
+// The foe a player's harmful cast (or its wand or automatic shots) is aimed at, nullptr for none. The spell's own
+// target, not the selection: the two differ when the caster selects somebody else during the cast
 Unit* CastsAt(Player* bot, Unit* unit)
 {
     if (!unit->IsPlayer())
         return nullptr;
-    for (CurrentSpellTypes const type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
+    for (CurrentSpellTypes const type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL, CURRENT_AUTOREPEAT_SPELL})
     {
         Spell const* const spell = unit->GetCurrentSpell(type);
         if (!spell || spell->IsTriggered() || !spell->GetSpellInfo() || spell->GetSpellInfo()->IsPositive())
