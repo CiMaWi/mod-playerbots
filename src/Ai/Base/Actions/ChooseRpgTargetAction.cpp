@@ -280,11 +280,6 @@ bool ChooseRpgTargetAction::isUseful()
     if (guidP && guidP.distance(bot) < sPlayerbotAIConfig.ReactDistance * 2)
         return false;
 
-    // TravelTarget* travelTarget = AI_VALUE(TravelTarget*, "travel target"); //not used, line marked for removal.
-
-    //if (travelTarget->isTraveling() && AI_VALUE2(bool, "can free move to", *travelTarget->getPosition()))
-        //return false;
-
     if (AI_VALUE(GuidVector, "possible rpg targets").empty())
         return false;
 
