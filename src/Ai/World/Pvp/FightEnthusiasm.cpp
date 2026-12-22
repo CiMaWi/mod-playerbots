@@ -17,11 +17,14 @@
 #include <unordered_map>
 #include <vector>
 
+#include "Awareness.h"
+#include "AwarenessRules.h"
 #include "BotTraitMgr.h"
 #include "CellImpl.h"
 #include "Chat.h"
 #include "Creature.h"
 #include "EventLog.h"
+#include "FightLinkRules.h"
 #include "FleeRules.h"
 #include "GameGraveyard.h"
 #include "GhostWait.h"
@@ -29,6 +32,7 @@
 #include "GridNotifiersImpl.h"
 #include "Group.h"
 #include "Map.h"
+#include "ObjectAccessor.h"
 #include "PerfMonitor.h"
 #include "Pet.h"
 #include "Player.h"
@@ -37,7 +41,6 @@
 #include "Playerbots.h"
 #include "Random.h"
 #include "ScriptMgr.h"
-#include "ShareSlot.h"
 #include "StringConvert.h"
 #include "StringFormat.h"
 #include "TestConstraints.h"
@@ -139,15 +142,14 @@ bool EngagedNow(PlayerbotAI* botAI, Player* bot)
     return EngagedBy(openWorld, pvpCombat, enemy && enemy->IsAlive() && enemy->GetTeamId() != bot->GetTeamId());
 }
 
-// Whether `unit` attacks `bot`: its victim is the bot or one of its pets, or its selected target is the bot or its
-// pet (a caster has no victim)
+// Whether `unit`, in PvP combat with `bot`, attacks it (FightLinkRules::Threatens): its victim is the bot or one of its
+// pets, or its selected target is the bot or its pet (a caster has no victim)
 bool Threatens(Unit* unit, Player* bot)
 {
     Unit* const victim = unit->GetVictim();
-    if (victim && victim->GetCharmerOrOwnerPlayerOrPlayerItself() == bot)
-        return true;
-    ObjectGuid const target = unit->GetTarget();
-    return target && (target == bot->GetGUID() || target == bot->GetPetGUID());
+    return FightLinkRules::Threatens(victim && victim->GetCharmerOrOwnerPlayerOrPlayerItself() == bot,
+                                     unit->GetTarget().GetRawValue(), bot->GetGUID().GetRawValue(),
+                                     bot->GetPetGUID().GetRawValue());
 }
 
 // The enemy players (alive, of the other team, on the bot's map) in PvP combat with the bot that attack it, by
@@ -174,13 +176,15 @@ uint32 AttackersOf(Player* bot)
 }
 
 // The group row: a member other than the bot, in the world on the bot's map (this thread's), alive, within
-// groupHoldYards and in PvP combat (GroupMemberHolds). Engine state only, never a member's AI
-bool GroupEngagedAround(Player* bot, EnthusiasmValues const& values)
+// groupHoldYards and in PvP combat (GroupMemberHolds), and whether one of them is a person. Engine state only, never a
+// member's AI
+GroupHold GroupHoldAround(Player* bot, EnthusiasmValues const& values)
 {
     Group* const group = bot->GetGroup();
     Map const* const map = bot->GetMap();
+    GroupHold hold;
     if (!group || !map || map->Instanceable())
-        return false;
+        return hold;
     for (GroupReference* reference = group->GetFirstMember(); reference; reference = reference->next())
     {
         Player* const member = reference->GetSource();
@@ -190,10 +194,12 @@ bool GroupEngagedAround(Player* bot, EnthusiasmValues const& values)
         entry.alive = member->IsAlive();
         entry.yards = bot->GetExactDist(member);
         entry.engaged = !member->GetCombatManager().GetPvPCombatRefs().empty();
-        if (GroupMemberHolds(entry, values))
-            return true;
+        entry.person = entry.engaged && IsPersonPlayer(member);
+        hold.Add(entry, values);
+        if (hold.person)
+            break;
     }
-    return false;
+    return hold;
 }
 
 // The bot's enthusiasm, made and seeded at random on first use
@@ -223,12 +229,11 @@ void ReadContext(PlayerbotAI* botAI, Player* bot, BotEnthusiasm& state, uint32 n
     NewTraits(state, aggression, caution, helpfulness, confidence, nowMs, values);
     state.realMaster = RealMasterOf(botAI).has;
     state.prohibitedZone = sPlayerbotAIConfig.IsPvpProhibited(bot->GetZoneId(), bot->GetAreaId());
-    state.inShare = BotShare::InShare(bot->GetGUID().GetCounter(), values.startCostShare);
 }
 
 // LocalBalance over the living players within balanceYards: the bot, its side and the enemies it sees. The lists are
 // the thread's, kept between calls
-float BalanceAround(Player* bot, EnthusiasmValues const& values)
+float BalanceAround(PlayerbotAI* botAI, Player* bot, EnthusiasmValues const& values)
 {
     PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "WorldPvp balance")
                                                     : nullptr);
@@ -237,8 +242,25 @@ float BalanceAround(Player* bot, EnthusiasmValues const& values)
     players.clear();
     entries.clear();
     Acore::AnyPlayerInObjectRangeCheck check(bot, values.balanceYards, true, true);
-    Acore::PlayerListSearcher<Acore::AnyPlayerInObjectRangeCheck> searcher(bot, players, check);
-    Cell::VisitObjects(bot, searcher, values.balanceYards);
+    // The picture's players while it holds everyone near (VW4), else the search
+    AwarenessRules::Picture const* const picture = Awareness::OpenWorldPicture(botAI);
+    if (picture && AwarenessRules::HoldsEveryone(*picture) && values.balanceYards <= AwarenessRules::PICTURE_YARDS)
+    {
+        for (std::size_t i = 0; i < picture->count; ++i)
+        {
+            AwarenessRules::Seen const& seen = picture->units[i];
+            Player* const player = seen.type == AwarenessRules::UnitType::Player
+                                       ? ObjectAccessor::GetPlayer(*bot, ObjectGuid(seen.guid))
+                                       : nullptr;
+            if (player && check(player))
+                players.push_back(player);
+        }
+    }
+    else
+    {
+        Acore::PlayerListSearcher<Acore::AnyPlayerInObjectRangeCheck> searcher(bot, players, check);
+        Cell::VisitObjects(bot, searcher, values.balanceYards);
+    }
     uint32 const level = bot->GetLevel();
     entries.push_back({true, Colour::Yellow, bot->GetHealthPct() / 100.0f});
     for (Player* const player : players)
@@ -342,10 +364,11 @@ void Refresh(PlayerbotAI* botAI, Player* bot, BotEnthusiasm& state, uint32 nowMs
     if (force || ContextDue(state, nowMs))
         ReadContext(botAI, bot, state, nowMs, values);
     if (force || GroupDue(state, nowMs))
-        NewGroup(state, GroupEngagedAround(bot, values), nowMs, values);
+        NewGroup(state, GroupHoldAround(bot, values), nowMs, values);
     if (force || (BalanceDue(state, nowMs) && (state.engaged || !SkipsScan(state, nowMs, values))))
     {
-        NewBalance(state, BalanceAround(bot, values), GraveyardYards(bot) <= values.graveyardYards, nowMs, values);
+        NewBalance(state, BalanceAround(botAI, bot, values), GraveyardYards(bot) <= values.graveyardYards, nowMs,
+                   values);
         state.attacked = state.engaged && AttackersOf(bot) != 0;
     }
 }
@@ -439,7 +462,7 @@ void RecordLeave(Player* bot, BotEnthusiasm const& state, double value, uint32 a
 void CheckLeave(PlayerbotAI* botAI, Player* bot, BotEnthusiasm& state, uint32 nowMs, EnthusiasmValues const& values)
 {
     // Cheap first: the flags, then the value, then the rules
-    if (!state.engaged || state.left || state.realMaster)
+    if (!state.engaged || state.left || state.realMaster || state.personEngaged)
         return;
     double const value = ValueAt(state, nowMs, values);
     if (!Leaves(state, value, bot->IsAlive(), StartsByRules(botAI)))
@@ -472,9 +495,6 @@ void EditOne(Player* player, EditCause cause, uint32 nowMs, EnthusiasmValues con
     BotEnthusiasm& state = Of(botAI, nowMs, values);
     if (ContextDue(state, nowMs))
         ReadContext(botAI, player, state, nowMs, values);
-    // A bot in the start-cost share gets no kill edit (WP.20): its starts cost instead
-    if (cause == EditCause::Kill && state.inShare)
-        return;
     double const before = EditBy(state, cause, nowMs, values);
     double const after = ValueAt(state, nowMs, values);
     EventLog::Emit(player, EventLog::EventType::PvpEnthusiasm, Word(cause), static_cast<uint32>(std::lround(before)),
@@ -485,8 +505,7 @@ void EditOne(Player* player, EditCause cause, uint32 nowMs, EnthusiasmValues con
                            std::lround(PlainJoin(state, false, false, state.nearGraveyard, Colour::Yellow, values))));
 }
 
-// The PvP-kill edits (the killed player's map thread): the victim's death, the killer's kill and the victim's
-// group members' group death
+// The PvP-kill edits (the killed player's map thread): the victim's death and the victim's group members' group death
 void NoteEnthusiasmDeath(Player* killer, Player* killed)
 {
     if (!killer || !killed || killer == killed)
@@ -494,7 +513,6 @@ void NoteEnthusiasmDeath(Player* killer, Player* killed)
     uint32 const nowMs = getMSTime();
     EnthusiasmValues const& values = Values();
     EditOne(killed, EditCause::Death, nowMs, values);
-    EditOne(killer, EditCause::Kill, nowMs, values);
     // Only members on the victim's map: it is this thread's; a member elsewhere is another map thread's
     Group* const group = killed->GetGroup();
     if (!group)
@@ -732,8 +750,7 @@ bool HandleEnthusiasmCommand(ChatHandler* handler, PlayerbotAI* botAI, std::stri
                              state.joinShift);
     handler->PSendSysMessage("{} engaged {} for {} s", prefix, state.engaged ? 1 : 0,
                              state.engaged ? (nowMs - state.engagedMs) / IN_MILLISECONDS : 0);
-    handler->PSendSysMessage("{} share {} slot {} cost {:.2f}", prefix, state.inShare ? 1 : 0,
-                             BotShare::ShareSlot(bot->GetGUID().GetCounter()), values.startCost);
+    handler->PSendSysMessage("{} cost {:.2f}", prefix, values.startCost);
     bool const picked = IsPick(state, state.pickGuid, nowMs);
     handler->PSendSysMessage("{} pick {} left {} s", prefix, picked ? ObjectGuid(state.pickGuid).GetCounter() : 0,
                              picked ? (PICK_MS - (nowMs - state.pickMs)) / IN_MILLISECONDS : 0);

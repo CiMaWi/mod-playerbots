@@ -11,12 +11,15 @@
 #include <memory>
 #include <vector>
 
+#include "Awareness.h"
+#include "AwarenessRules.h"
 #include "CellImpl.h"
 #include "Corpse.h"
 #include "EventLog.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "Map.h"
+#include "ObjectAccessor.h"
 #include "PerfMonitor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -38,17 +41,37 @@ PvpMemory& MemoryOf(PlayerbotAI* botAI)
     return *memory;
 }
 
-// The yards from the corpse to the nearest alive enemy player within range, FAR_YARDS when there is none
-float NearestEnemyYards(Player* bot, Corpse const* corpse, float range)
+// The yards from the corpse to the nearest alive enemy player within range that the ghost is shown, FAR_YARDS when
+// there is none (VW4). The picture is centred on the ghost: it answers while it reaches over the whole ring around the
+// corpse
+float NearestEnemyYards(PlayerbotAI* botAI, Player* bot, Corpse const* corpse, float range)
 {
     std::vector<Player*> players;
     Acore::AnyPlayerInObjectRangeCheck check(corpse, range, true, true);
-    Acore::PlayerListSearcher<Acore::AnyPlayerInObjectRangeCheck> searcher(corpse, players, check);
-    Cell::VisitObjects(corpse, searcher, range);
+    AwarenessRules::Picture const* const picture = Awareness::OpenWorldPicture(botAI);
+    if (picture && AwarenessRules::HoldsEveryone(*picture) &&
+        bot->GetExactDist2d(corpse) + range <= AwarenessRules::PICTURE_YARDS)
+    {
+        for (std::size_t i = 0; i < picture->count; ++i)
+        {
+            AwarenessRules::Seen const& seen = picture->units[i];
+            Player* const player = seen.type == AwarenessRules::UnitType::Player
+                                       ? ObjectAccessor::GetPlayer(*bot, ObjectGuid(seen.guid))
+                                       : nullptr;
+            if (player && check(player))
+                players.push_back(player);
+        }
+    }
+    else
+    {
+        Acore::PlayerListSearcher<Acore::AnyPlayerInObjectRangeCheck> searcher(corpse, players, check);
+        Cell::VisitObjects(corpse, searcher, range);
+    }
     float nearest = FAR_YARDS;
     for (Player* const player : players)
     {
-        if (player->GetTeamId() != bot->GetTeamId())
+        // The engine's question for what a dead player's client is shown (Awareness' fill asks the same)
+        if (player->GetTeamId() != bot->GetTeamId() && bot->CanSeeOrDetect(player, false, true))
             nearest = std::min(nearest, corpse->GetExactDist(player));
     }
     return nearest;
@@ -105,7 +128,7 @@ GhostPlan PlanGhostFor(PlayerbotAI* botAI, Corpse const* corpse)
     uint32 const ghostMs =
         now > released ? static_cast<uint32>(std::min<time_t>(now - released, DAY)) * IN_MILLISECONDS : 0;
     GhostTurn const turn =
-        GhostChecked(memory, NearestEnemyYards(bot, corpse, values.enemyYards), ghostMs, nowMs, values);
+        GhostChecked(memory, NearestEnemyYards(botAI, bot, corpse, values.enemyYards), ghostMs, nowMs, values);
     if (turn.row)
         EventLog::Emit(bot, EventLog::EventType::GhostWait, turn.row, 0, turn.amount);
     return turn.plan;

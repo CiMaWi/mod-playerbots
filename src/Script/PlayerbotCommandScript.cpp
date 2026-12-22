@@ -57,6 +57,7 @@
 #include "DungeonRunMgr.h"
 #include "EventLog.h"
 #include "EventLogFormat.h"
+#include "FightListValue.h"
 #include "Fixture.h"
 #include "FriendMgr.h"
 #include "GearSweep.h"
@@ -91,6 +92,7 @@
 #include "PlayerbotFactory.h"
 #include "PlayerbotMgr.h"
 #include "Population.h"
+#include "PvpFlag.h"
 #include "PvpGearMgr.h"
 #include "PvpTest.h"
 #include "QuestGroupBoard.h"
@@ -379,9 +381,13 @@ public:
             {"status", WorldLog::HandleStatusCommand, SEC_GAMEMASTER, Console::Yes},
         };
 
-        // World PvP (WP23): enthusiasm shows a bot's value and thresholds and sets the value
+        // World PvP (WP23): enthusiasm shows a bot's value and thresholds and sets the value. list (VW5): who is in a
+        // bot's fight, with the names of players around it, so it is for game masters. flag (WP58): the bot's PvP flag
+        // and why; it also raises the flag for a test
         static ChatCommandTable playerbotsFightCommandTable = {
             {"enthusiasm", HandleFightEnthusiasmCommand, SEC_GAMEMASTER, Console::Yes},
+            {"list", HandleFightListCommand, SEC_GAMEMASTER, Console::Yes},
+            {"flag", HandleFightFlagCommand, SEC_GAMEMASTER, Console::Yes},
         };
 
         // Awareness AW3: a bot's picture (look), a test's check of it and the counters (stats). look and check show
@@ -960,6 +966,20 @@ public:
     {
         PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
         return botAI && WorldPvp::HandleEnthusiasmCommand(handler, botAI, std::string_view(rest));
+    }
+
+    // `playerbots fight list <bot> [expect=..]` (VW5): who is in the bot's fight and why (FightListValue.h)
+    static bool HandleFightListCommand(ChatHandler* handler, PlayerIdentifier target, Tail rest)
+    {
+        PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
+        return botAI && FightListValue::HandleCommand(handler, botAI, std::string_view(rest));
+    }
+
+    // `playerbots fight flag <bot> [test on|off]` (WP58): the bot's PvP flag, its reasons and timer (PvpFlag.h)
+    static bool HandleFightFlagCommand(ChatHandler* handler, PlayerIdentifier target, Tail rest)
+    {
+        PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
+        return botAI && WorldPvp::HandleFlagCommand(handler, botAI, std::string_view(rest));
     }
 
     // `playerbots aw look <bot> [target=<..>]`: the bot's picture, rebuilt first when it is older than its age, and

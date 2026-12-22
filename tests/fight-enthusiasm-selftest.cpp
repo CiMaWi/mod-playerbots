@@ -176,20 +176,15 @@ void TestEnters()
     Check(Near(EnterFloor(35.0f, v), 35.0 + margin) && !Enters(weak + 0.01, weak, 35.0f, v) &&
               Enters(EnterFloor(35.0f, v), weak, 35.0f, v),
           "enters: at Caution 1 the floor (41.67) decides above the weakened row (40)");
-    // Starting costs enthusiasm (WP34): the AI's state says who pays; a join, an engaged bot and one outside the
-    // share pay nothing
+    // Starting costs enthusiasm (WP34): the AI's state says who pays; a join and an engaged bot pay nothing
     BotEnthusiasm starter = At(50.0, 0);
-    starter.inShare = true;
     JoinFacts const start;
     JoinFacts joins;
     joins.targetAttacksFaction = true;
     bool const paysIdle = PaysStart(starter, start) && !PaysStart(starter, joins);
     starter.engaged = true;
-    bool const paysEngaged = PaysStart(starter, start);
-    starter.engaged = false;
-    starter.inShare = false;
-    Check(paysIdle && !paysEngaged && !PaysStart(starter, start),
-          "enters: a start pays in the share while not engaged; a join, an engaged bot and a bot outside pay nothing");
+    Check(paysIdle && !PaysStart(starter, start),
+          "enters: a start pays while not engaged; a join and an engaged bot pay nothing");
 }
 
 void TestSkip()
@@ -201,11 +196,11 @@ void TestSkip()
     Check(Near(bot.lowestJoin, LowestJoinThreshold(0.0f, 0.0f, v)) && Near(bot.flee, 15.0f),
           "skip: the cached thresholds of the traits");
     Check(SkipsScan(bot, 0, v), "skip: below the flee threshold the bot can enter nothing");
-    NewGroup(bot, true, 0, v);
+    NewGroup(bot, GroupHold{true, false}, 0, v);
     Check(Near(bot.fleeNow, 0.0f) && !SkipsScan(bot, 0, v), "skip: a group member's fight lowers it, the bot scans");
     Check(!GroupDue(bot, BALANCE_REFRESH_MS - 1) && GroupDue(bot, BALANCE_REFRESH_MS),
           "skip: the group hold is read again at the balance's cadence");
-    NewGroup(bot, false, 0, v);
+    NewGroup(bot, GroupHold{false, false}, 0, v);
     bot.state.value = 15.0;
     Check(SkipsScan(bot, 0, v), "skip: at the flee threshold it can enter nothing");
     bot.state.value = 15.0 + EnterMargin(v);
@@ -217,7 +212,7 @@ void TestSkip()
     Check(cautious.lowestJoin < 30.0f && Near(cautious.flee, 35.0f) && Near(cautious.fleeLowest, 20.0f) &&
               SkipsScan(cautious, 0, v),
           "skip: the higher of the lowest join and the flee threshold");
-    NewGroup(cautious, true, 0, v);
+    NewGroup(cautious, GroupHold{true, false}, 0, v);
     Check(!SkipsScan(cautious, 0, v) && Enters(30.0, cautious.lowestJoin, cautious.fleeNow, v),
           "skip: with the group hold the same value scans and may enter");
     // An open pick keeps the scan
@@ -234,7 +229,6 @@ void TestPickNote()
 {
     EnthusiasmValues const v = Defaults();
     BotEnthusiasm bot = At(50.0, 0);
-    bot.inShare = true;
     int checks = 0;
     Entering start;
     start.enters = true;
@@ -281,10 +275,10 @@ void TestEdits()
     NewTraits(bot, 0.0f, 0.0f, 0.0f, 1.0f, 0, v);
     double const before = EditBy(bot, EditCause::Death, HOUR, v);
     Check(Near(before, 75.0) && Near(ValueAt(bot, HOUR, v), 50.0), "edit: a confident bot's death settles, -25");
-    Check(Near(EditBy(bot, EditCause::Kill, HOUR, v), 50.0) && Near(ValueAt(bot, HOUR, v), 60.0), "edit: kill +10");
+    Check(Near(EditBy(bot, EditCause::Start, HOUR, v), 50.0) && Near(ValueAt(bot, HOUR, v), 45.0), "edit: start, -5");
     NewTraits(bot, 0.0f, 0.0f, 0.0f, 0.0f, HOUR, v);
     EditBy(bot, EditCause::GroupDeath, HOUR, v);
-    Check(Near(ValueAt(bot, HOUR, v), 45.0), "edit: group death, 30% of 50");
+    Check(Near(ValueAt(bot, HOUR, v), 30.0), "edit: group death, 30% of 50");
     EditBy(bot, EditCause::Death, HOUR, v);
     Check(ValueAt(bot, HOUR, v) == 0.0, "edit: held at 0");
 }
@@ -438,16 +432,16 @@ void TestLeave()
           "leave: the disengaged edge clears it");
     Observe(bot, true, 4 * SECOND, v);
     Check(Leaves(bot, ValueAt(bot, 4 * SECOND, v), true, true), "leave: a new engaged episode checks again");
-    // A kill while left does not undo the leave
+    // An edit while left does not undo the leave
     MarkLeft(bot, false, 4 * SECOND);
-    EditBy(bot, EditCause::Kill, 5 * SECOND, v);
-    Check(bot.left, "leave: a kill edit leaves the leave alone");
+    EditBy(bot, EditCause::GroupDeath, 5 * SECOND, v);
+    Check(bot.left, "leave: an edit leaves the leave alone");
     // A flee threshold of 0 or below never fires: the value stops at 0
     BotEnthusiasm daring = Engaged(0.0, -1.0f, 0, v);
     Check(Near(daring.fleeNow, -5.0f) && !Leaves(daring, ValueAt(daring, HOUR, v), true, true),
           "leave: Caution -1 (threshold -5) never leaves");
     BotEnthusiasm held = Engaged(0.0, 0.0f, 0, v);
-    NewGroup(held, true, 0, v);
+    NewGroup(held, GroupHold{true, false}, 0, v);
     Check(Near(held.fleeNow, 0.0f) && !Leaves(held, ValueAt(held, HOUR, v), true, true),
           "leave: Caution 0 with the group hold (threshold 0) never leaves");
 }
@@ -514,15 +508,36 @@ void TestGroup()
     BotEnthusiasm bot = Engaged(8.0, 0.0f, 0, v);
     Check(Near(bot.flee, 15.0f) && Near(bot.fleeLowest, 0.0f) && Near(bot.fleeNow, 15.0f),
           "group: plain 15, held 0, now plain");
-    NewGroup(bot, true, 0, v);
+    NewGroup(bot, GroupHold{true, false}, 0, v);
     Check(Near(bot.fleeNow, 0.0f) && !Leaves(bot, 8.0, true, true), "group: held, below the plain threshold it stays");
     float const lowestJoin = LowestJoinThreshold(0.0f, 0.0f, v);
     Check(Enters(8.0, lowestJoin, bot.fleeNow, v) && !Enters(8.0, lowestJoin, bot.flee, v),
           "group: the entering check uses the threshold as it holds now");
-    NewGroup(bot, false, SECOND, v);
+    NewGroup(bot, GroupHold{false, false}, SECOND, v);
     Check(Near(bot.fleeNow, 15.0f) && Leaves(bot, 8.0, true, true), "group: the hold faded, it leaves");
+    // Open-world fights VW8: the bot stays in a person's fight, whatever is left of its value, until the person is out
+    // of it, dead or away; a bot of the group holds by the threshold alone
+    BotEnthusiasm companion = Engaged(8.0, 0.0f, 0, v);
+    NewTraits(companion, 0.0f, 1.0f, 0.0f, 0.0f, 0, v);
+    GroupMember friendBot{true, 10.0f, true, false};
+    GroupMember person{true, 10.0f, true, true};
+    auto const holdOf = [&v](GroupMember const& first, GroupMember const& second)
+    {
+        GroupHold hold;
+        hold.Add(first, v);
+        hold.Add(second, v);
+        return hold;
+    };
+    NewGroup(companion, holdOf(friendBot, person), 0, v);
+    Check(!Leaves(companion, 0.0, true, true), "person: the bot stays in the person's fight");
+    NewGroup(companion, holdOf(friendBot, {false, 10.0f, true, true}), 0, v);
+    Check(companion.groupEngaged && Leaves(companion, 8.0, true, true), "person: dead, the bot may leave");
+    NewGroup(companion, holdOf({true, 40.5f, true, true}, friendBot), 0, v);
+    Check(companion.groupEngaged && Leaves(companion, 8.0, true, true), "person: away, the bot may leave");
+    NewGroup(companion, holdOf({true, 10.0f, false, true}, friendBot), 0, v);
+    Check(companion.groupEngaged && Leaves(companion, 8.0, true, true), "person: out of the fight, the bot may leave");
     // A trait change keeps the hold
-    NewGroup(bot, true, 2 * SECOND, v);
+    NewGroup(bot, GroupHold{true, false}, 2 * SECOND, v);
     NewTraits(bot, 0.0f, 1.0f, 0.0f, 0.0f, 0, v);
     Check(Near(bot.flee, 35.0f) && Near(bot.fleeNow, 20.0f), "group: new traits keep the cached hold");
 }
