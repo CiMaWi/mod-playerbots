@@ -192,8 +192,10 @@ Planner::GroupRoute::Plan BuildMembers(Planner::QuestJobData const& data, Planne
     std::vector<uint32> seenZones;
     if (farLane && !alone && data.zones)
     {
-        if (data.crowding)
-            numbers.draws = data.crowding->zoneDraws;
+        // GR24e: a member under nodraw holds the group's zone draws
+        bool const noDraw = std::any_of(situations.begin(), situations.end(),
+                                        [](Planner::Goals::Situation const& situation) { return situation.noDraw; });
+        numbers.draws = Planner::GoalRoute::DrawsFor(noDraw, data.crowding ? &data.crowding->zoneDraws : nullptr);
         for (Planner::Goals::Situation const& situation : situations)
             seenZones.insert(seenZones.end(), situation.seenZones.begin(), situation.seenZones.end());
         std::sort(seenZones.begin(), seenZones.end());

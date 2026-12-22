@@ -145,7 +145,8 @@ constexpr Set REDIRECT = Set{1} << 47;
 constexpr Set CLIENTLOG = Set{1} << 48;  // 46 is taken on an unlanded plan branch
 // the steering layer's test source adds its entries (`aw steer`, awareness-2 AS5b; bit 49: 46 is another branch's)
 constexpr Set STEER = Set{1} << 49;
-// the bot is in the questing draw's control group: its route draws nothing (questing-4 QU49; bit 50)
+// the bot is in the questing draw's control group: its route draws nothing (questing-4 QU49; bit 50); its far taste
+// reads no zone balance draws either (groups-2 GR24e: the table has no free bit)
 constexpr Set NODRAW = Set{1} << 50;
 // the bot's field orders end a few times sooner: their stay, paid wait and look time are QuestFieldExec::QUICK_DIVISOR
 // times shorter, so a test's order ends `time` or `dry` in a minute or two (questing-4 QU55; bit 51)
@@ -296,7 +297,8 @@ constexpr Row ROWS[] = {
     {"redirect", Kind::Other, REDIRECT,
      "scripted mover (AwarenessRedirect.cpp, awareness-2 AS1): `aw redirect` runs only under it; nothing to apply"},
     {"nodraw", Kind::Other, NODRAW,
-     "planner route build (GoalRoute::Build): the bot draws nothing among equal new starts, as the control group"},
+     "planner route build (GoalRoute::Build, QuestGroupBoard): the bot draws nothing among equal new starts, as the "
+     "control group, and its far taste reads no zone draws"},
     {"quickorder", Kind::Other, QUICKORDER,
      "quest executor (QuestFieldExec::End, BeginPaidWait): a field order's stay, paid wait and look time are a quarter "
      "as long"},
