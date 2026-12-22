@@ -27,6 +27,7 @@
 #include <iterator>
 #include <optional>
 #include <random>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -943,6 +944,19 @@ void Causes(Counts& c)
                 GoTo::OutcomeOf(nullptr) == Outcome::Abandoned,
             "causes: an unknown word is a failure (Abandoned) and listed as unknown");
     c.Check(GoTo::OutcomeOf("abort:no_route") == GoTo::OutcomeOf("no_route"), "causes: the abort prefix is dropped");
+    // Pathing-2 PB18: the record's refusal has a word of its own, and every reader of the outcome sees the cause
+    auto const refused = [](std::string_view cause)
+    {
+        char const* const word = GoTo::RefusedWord(cause);
+        return std::string_view(word) == std::string(GoTo::REFUSED_PREFIX) + std::string(cause) &&
+               GoTo::CauseOf(word) == cause && GoTo::OutcomeOf(word) == GoTo::OutcomeOf(cause.data());
+    };
+    bool all = true;
+    for (GoTo::CauseRow const& row : GoTo::CAUSES)
+        all = all && refused(row.word);
+    for (std::string_view const word : GoTo::RECORD_ONLY_WORDS)
+        all = all && refused(word);
+    c.Check(all, "causes: refused:<cause> keeps the cause and the outcome of every word");
 }
 
 // A trip asked for and not begun (another holder's trip is held) is an end with its word, at once: no wait without a

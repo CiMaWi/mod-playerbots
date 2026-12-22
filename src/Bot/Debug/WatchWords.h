@@ -274,6 +274,10 @@ inline std::string_view GoalWhy(std::string_view reason)
 
 inline std::string_view WhyWords(Why why, std::string_view reason)
 {
+    // An order the record of failed attempts refuses (GoTo::REFUSED_PREFIX, pathing-2 PB18)
+    if (reason.starts_with("refused:"))
+        return "tried before, waits";
+
     switch (why)
     {
         case Why::Goal:

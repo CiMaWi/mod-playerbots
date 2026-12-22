@@ -25,7 +25,10 @@
 // and the route follower's order on its leg (LegCarried).
 
 #include <algorithm>
+#include <array>
+#include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <optional>
 #include <string_view>
 
@@ -310,13 +313,54 @@ inline constexpr CauseRow CAUSES[] = {
 
 constexpr std::string_view ABORT_PREFIX = "abort:";
 
-// The word without a trip's "abort:" prefix
+// The prefix of a place or start the record of failed attempts refuses (pathing-2 PB18): tried before, waits
+constexpr std::string_view REFUSED_PREFIX = "refused:";
+
+// The word without a trip's "abort:" or the record's "refused:" prefix
 constexpr std::string_view CauseOf(char const* word)
 {
     std::string_view bare = word ? std::string_view(word) : std::string_view();
-    if (bare.substr(0, ABORT_PREFIX.size()) == ABORT_PREFIX)
-        bare.remove_prefix(ABORT_PREFIX.size());
+    for (std::string_view const prefix : {ABORT_PREFIX, REFUSED_PREFIX})
+        if (bare.substr(0, prefix.size()) == prefix)
+            bare.remove_prefix(prefix.size());
     return bare;
+}
+
+// The record's words that are no GoTo cause (an inn trip's own, FailedAttempts::CAUSES)
+inline constexpr std::string_view RECORD_ONLY_WORDS[] = {"inn_failed", "inn_no_walk"};
+inline constexpr std::size_t REFUSED_WORD_COUNT = std::size(CAUSES) + std::size(RECORD_ONLY_WORDS);
+
+struct RefusedText
+{
+    char text[32]{};
+};
+
+// "refused:<cause>" for every word the record can hold, built at compile time: a row's word is a literal
+constexpr std::array<RefusedText, REFUSED_WORD_COUNT> MakeRefusedWords()
+{
+    std::array<RefusedText, REFUSED_WORD_COUNT> words{};
+    for (std::size_t i = 0; i < REFUSED_WORD_COUNT; ++i)
+    {
+        std::string_view const cause =
+            i < std::size(CAUSES) ? CAUSES[i].word : RECORD_ONLY_WORDS[i - std::size(CAUSES)];
+        std::size_t n = 0;
+        for (char const c : REFUSED_PREFIX)
+            words[i].text[n++] = c;
+        for (char const c : cause)
+            words[i].text[n++] = c;
+    }
+    return words;
+}
+
+inline constexpr std::array<RefusedText, REFUSED_WORD_COUNT> REFUSED_WORDS = MakeRefusedWords();
+
+// The end word of an order the record refuses with that cause; a word it cannot hold comes back as it is
+constexpr char const* RefusedWord(std::string_view cause)
+{
+    for (RefusedText const& word : REFUSED_WORDS)
+        if (CauseOf(word.text) == cause)
+            return word.text;
+    return cause.data();
 }
 
 // The table's outcome of a word; none for a word the table lacks (a bug: the selftest lists every source's words)

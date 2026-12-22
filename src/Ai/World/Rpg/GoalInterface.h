@@ -24,6 +24,7 @@
 #include "EarnRules.h"
 #include "EliteQuestRules.h"
 #include "GatherRules.h"
+#include "GoToRules.h"
 #include "GoalModel.h"
 #include "InterludeInputs.h"
 #include "QuestAside.h"
@@ -2450,7 +2451,7 @@ inline void NoteInterludeEnd(BotGoals& goals, Goals::GoalKind kind, StatusEnd::O
     }
     else if (StatusEnd::Judged(outcome))
     {
-        if (kind != Goals::GoalKind::Errand || !endWord || std::string_view(endWord) != "trip_deaths")
+        if (kind != Goals::GoalKind::Errand || !endWord || ::GoTo::CauseOf(endWord) != "trip_deaths")
             failed = std::max<std::uint32_t>(nowMs, 1);
         NoteMissed(goals, goal, level, nowMs);
     }

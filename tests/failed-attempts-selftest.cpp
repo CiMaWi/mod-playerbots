@@ -607,6 +607,12 @@ void Table(Counts& counts)
         goTo = goTo &&
                (InGoToCauses(row.word) || row.word == "none" || row.word == "inn_failed" || row.word == "inn_no_walk");
     counts.Check(goTo, "table: in step with GoTo::CAUSES");
+    // Pathing-2 PB18: every word an entry can hold has its refused word
+    bool said = true;
+    for (CauseRow const& row : FailedAttempts::CAUSES)
+        said = said && (row.target == Target::None ||
+                        std::string_view(GoTo::RefusedWord(row.word)).starts_with(GoTo::REFUSED_PREFIX));
+    counts.Check(said, "table: every cause with a target has a refused word");
 
     // An end from outside, a service or the bot's own mishap writes nothing (awareness AS18c's way_blocked ends a trip
     // `danger` and blames its leg: a creature on the way the bot cannot pass)

@@ -149,6 +149,7 @@
         {
             "file": "bridge-bot-topics-selftest.cpp",
             "includes": [
+                "{core}/src/common/Navigation",
                 "src/Bot",
                 "src/Ai/World/Rpg",
                 "src/Mgr/Travel",
@@ -349,6 +350,7 @@
         {
             "file": "class-quest-selftest.cpp",
             "includes": [
+                "{core}/src/common/Navigation",
                 "src/Ai/World/Rpg",
                 "src/Bot",
                 "src/Mgr/Travel",
@@ -812,6 +814,7 @@
         {
             "file": "goal-apply-selftest.cpp",
             "includes": [
+                "{core}/src/common/Navigation",
                 "src/Ai/World/Rpg",
                 "src/Bot",
                 "src/Mgr/Travel",
@@ -822,6 +825,7 @@
         {
             "file": "goal-model-selftest.cpp",
             "includes": [
+                "{core}/src/common/Navigation",
                 "src/Ai/World/Rpg",
                 "src/Bot",
                 "src/Mgr/Travel",
@@ -1026,6 +1030,7 @@
         {
             "file": "planner-need-selftest.cpp",
             "includes": [
+                "{core}/src/common/Navigation",
                 "src/Ai/World/Rpg",
                 "src/Bot",
                 "src/Mgr/Travel",
@@ -1284,6 +1289,7 @@
         {
             "file": "node-route-selftest.cpp",
             "includes": [
+                "{core}/src/common/Navigation",
                 "src/Ai/World/Rpg",
                 "src/Bot",
                 "src/Mgr/Travel",

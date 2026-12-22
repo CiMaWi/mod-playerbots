@@ -5489,6 +5489,11 @@ int main()
             !RetryWaits(camp, Goals::GoalKind::Errand, NOW + 1) && MissedWaits(camp, campRepair, 19, NOW + 1, 1000) &&
                 !MissedWaits(camp, townRepair, 19, NOW + 1, 1000),
             "PN11: an errand abandoned on deaths holds its own stop only (mutant: the kind stamp holds every errand)");
+        BotGoals refused;
+        refused.slot.Set(campRepair);
+        NoteInterludeEnd(refused, Goals::GoalKind::Errand, Outcome::Abandoned, NOW, true, 19, "refused:trip_deaths");
+        Check(!RetryWaits(refused, Goals::GoalKind::Errand, NOW + 1),
+              "PB18: a refused place's end stamps as its cause does (trip_deaths holds its own stop only)");
         BotGoals walkless;
         walkless.slot.Set(campRepair);
         NoteInterludeEnd(walkless, Goals::GoalKind::Errand, Outcome::Abandoned, NOW, true, 19, "no_walk");

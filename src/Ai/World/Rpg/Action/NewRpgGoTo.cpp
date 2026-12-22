@@ -339,7 +339,8 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
             NoteLocalFailure(refused.word, WorldPosition(object));
         }
         if (refused.word)
-            return FailGoTo(walk, endsStatus, refused.word, ::GoTo::OutcomeOf(refused.word));
+            return FailGoTo(walk, endsStatus, refused.listed ? refused.word : ::GoTo::RefusedWord(refused.word),
+                            ::GoTo::OutcomeOf(refused.word));
         SightFloor::Live const liveTarget = SightFloor::Of(object, bot->GetObjectSize(), distance);
         StandRules::Target target = liveTarget.target;
         // an object's floor (pathing PA161d): its base may lie under the floor it rises through (a smithy's forge)
@@ -734,9 +735,9 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
         WorldTravel::SightPoint const here = SightOf(WorldPosition(bot));
         std::string_view const refused = FailedAttempts::Refusal(record, SightOf(place), here, now);
         if (!refused.empty())
-            facts.refused = refused.data();  // the cause table's literal
+            facts.refused = ::GoTo::RefusedWord(refused);
         else if (std::string_view const route = FailedAttempts::StartRefusedBy(record, here, now, true); !route.empty())
-            facts.routeRefused = route.data();
+            facts.routeRefused = ::GoTo::RefusedWord(route);
     }
 
     // The move stamp changes when the bot's motion is no longer the local order given here (another action moved
