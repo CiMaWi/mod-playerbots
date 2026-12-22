@@ -154,6 +154,12 @@ public:
 
 // CC, Interrupt, and Dispel Actions
 
+class CastHexAction : public CastCrowdControlSpellAction
+{
+public:
+    CastHexAction(PlayerbotAI* botAI) : CastCrowdControlSpellAction(botAI, "hex") {}
+};
+
 class CastWindShearAction : public CastSpellAction
 {
 public:

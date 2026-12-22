@@ -235,6 +235,7 @@ public:
     {
         creators["water shield"] = &ShamanAiObjectContextInternal::water_shield;
         creators["lightning shield"] = &ShamanAiObjectContextInternal::lightning_shield;
+        creators["hex"] = &ShamanAiObjectContextInternal::hex;
         creators["wind shear"] = &ShamanAiObjectContextInternal::wind_shear;
         creators["wind shear on enemy healer"] = &ShamanAiObjectContextInternal::wind_shear_on_enemy_healer;
         creators["rockbiter weapon main hand"] = &ShamanAiObjectContextInternal::rockbiter_weapon_main_hand;
@@ -345,6 +346,7 @@ private:
     static Action* water_shield(PlayerbotAI* botAI) { return new CastWaterShieldAction(botAI); }
     static Action* lightning_shield(PlayerbotAI* botAI) { return new CastLightningShieldAction(botAI); }
     static Action* fire_nova(PlayerbotAI* botAI) { return new CastFireNovaAction(botAI); }
+    static Action* hex(PlayerbotAI* botAI) { return new CastHexAction(botAI); }
     static Action* wind_shear(PlayerbotAI* botAI) { return new CastWindShearAction(botAI); }
     static Action* rockbiter_weapon_main_hand(PlayerbotAI* botAI) { return new CastRockbiterWeaponMainHandAction(botAI); }
     static Action* flametongue_weapon_main_hand(PlayerbotAI* botAI) { return new CastFlametongueWeaponMainHandAction(botAI); }

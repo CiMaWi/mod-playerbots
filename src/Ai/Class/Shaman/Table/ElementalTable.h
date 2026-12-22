@@ -29,8 +29,9 @@ inline constexpr auto ElementalRows = spec::Rows(
     FleeThunderstormRow, race::RaceRows,
     // Heal: the bot's own at the low tier (KC.65)
     SelfHealRows,
-    // Rotation
-    PetRows, spec::Renewal("call of the elements", Subject::Totem).Instead("call of the elements"), CasterTotemRows,
+    // Rotation: the hold heads it (KC.71)
+    spec::Control("hex"), PetRows,
+    spec::Renewal("call of the elements", Subject::Totem).Instead("call of the elements"), CasterTotemRows,
     race::RaceCooldownRows, spec::Cooldown("heroism", spec::CooldownUse::Damage).Option("boost"),
     spec::Cooldown("bloodlust", spec::CooldownUse::Damage).Option("boost"),
     spec::Cooldown("elemental mastery", spec::CooldownUse::Damage).When(spec::Trigger("elemental mastery")),

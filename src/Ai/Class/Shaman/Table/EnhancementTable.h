@@ -29,8 +29,8 @@ inline constexpr auto EnhancementRows = spec::Rows(
     race::RaceRows,
     // Heal: the bot's own at the low tier (KC.65)
     MaelstromHealRows,
-    // Rotation: the pet's rows head it, Spirit Walk with them (INTERFACE 15.6)
-    PetRows, spec::Pet("spirit walk").Instead("spirit walk ready"),
+    // Rotation: the hold heads it (KC.71), then the pet's rows, Spirit Walk with them (INTERFACE 15.6)
+    spec::Control("hex"), PetRows, spec::Pet("spirit walk").Instead("spirit walk ready"),
     spec::Renewal("call of the elements", Subject::Totem)
         .Instead("call of the elements")
         .When(spec::Trigger("enemy within melee")),

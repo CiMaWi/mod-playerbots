@@ -2454,6 +2454,41 @@ void TestShamanSelfHeal()
     Check(!ShamanStoneclawHolds(mutant), "enh: mutant: Stoneclaw at the medium tier fails the rule");
 }
 
+// KC14b-2 (KC.71): Elemental and Enhancement hold the hold's row on Hex, above every damage, pet and totem row;
+// Restoration holds none
+bool ShamanHexHolds(std::vector<spec::Row> const& rows)
+{
+    for (spec::Row const& row : rows)
+    {
+        if (row.action == "hex")
+            return row.kind == spec::Kind::Control && row.controlUse == spec::ControlUse::Cc && row.instead.empty() &&
+                   spec::CheckRow(row) == spec::Fault::None;
+        if (row.kind == spec::Kind::Pet || row.kind == spec::Kind::Renewal || row.kind == spec::Kind::Cooldown ||
+            row.kind == spec::Kind::Aoe || row.kind == spec::Kind::Spender || row.kind == spec::Kind::Filler)
+            return false;
+    }
+    return false;
+}
+
+void TestShamanHex()
+{
+    std::vector<spec::Row> const ele = RowsOf(shaman::ElementalTable.View());
+    std::vector<spec::Row> const enh = RowsOf(shaman::EnhancementTable.View());
+    std::vector<spec::Row> const resto = RowsOf(shaman::RestoTable.View());
+    auto const isHex = [](spec::Row const& row) { return row.action == "hex"; };
+    Check(ShamanHexHolds(ele) && ShamanHexHolds(enh), "ele and enh: the hold on Hex heads the Rotation band");
+    Check(std::none_of(resto.begin(), resto.end(), isHex), "resto: no Hex row");
+
+    std::vector<spec::Row> mutant = ele;
+    for (spec::Row& row : mutant)
+        if (isHex(row))
+            row = row.Instead("fleeing in reach");
+    Check(!ShamanHexHolds(mutant), "ele: mutant: a Hex row with Instead fails the rule");
+    mutant = enh;
+    std::stable_partition(mutant.begin(), mutant.end(), [&](spec::Row const& row) { return !isHex(row); });
+    Check(!ShamanHexHolds(mutant), "enh: mutant: the Hex row below the damage rows fails the rule");
+}
+
 int main()
 {
     TestInvariant();
@@ -2494,6 +2529,7 @@ int main()
     TestPriestOwnRules();
     TestPriestDisciplineDepth();
     TestShamanSelfHeal();
+    TestShamanHex();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

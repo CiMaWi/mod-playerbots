@@ -140,6 +140,7 @@ std::unordered_map<std::string, SkillNoticeCategory> const& CategoryTable()
         {"abolish poison on party", C::Dispel},
         // Crowd control (every name ending " on cc" too, see LookupCategory)
         {"polymorph", C::CrowdControl},
+        {"hex", C::CrowdControl},
         {"sap", C::CrowdControl},
         {"shackle undead", C::CrowdControl},
         {"blind", C::CrowdControl},
