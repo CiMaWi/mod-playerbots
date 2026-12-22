@@ -25,6 +25,7 @@
 #include "Creature.h"
 #include "EventLog.h"
 #include "FightLinkRules.h"
+#include "FleeConfig.h"
 #include "FleeRules.h"
 #include "GameGraveyard.h"
 #include "GhostWait.h"
@@ -683,7 +684,9 @@ bool LeftAlone(PlayerbotAI* botAI, Unit* unit)
     if (!side || !StartsByRules(botAI))
         return false;
     Player* const bot = botAI->GetBot();
-    return LeftAloneBy(*state, Threatens(unit, bot) || (side != unit && Threatens(side, bot)));
+    // One that is as far away as a flight goes attacks nobody: the bot would walk back to it and flee again
+    bool const close = bot->GetExactDist2d(unit) < static_cast<float>(sPlayerbotAIConfig.Flee.EscapeYards);
+    return LeftAloneBy(*state, close && (Threatens(unit, bot) || (side != unit && Threatens(side, bot))));
 }
 
 bool LeavesFlee(PlayerbotAI* botAI)
