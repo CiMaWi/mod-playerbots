@@ -14,6 +14,7 @@
 #include "PlayerbotFactory.h"
 #include "Playerbots.h"
 #include "RandomItemMgr.h"
+#include "RandomPlayerbotMgr.h"
 #include "ServerFacade.h"
 
 char* strstri(char const* str1, char const* str2);

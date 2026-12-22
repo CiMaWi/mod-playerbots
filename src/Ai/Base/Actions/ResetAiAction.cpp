@@ -10,6 +10,7 @@
 #include "ObjectGuid.h"
 #include "PlayerbotRepository.h"
 #include "Playerbots.h"
+#include "RandomPlayerbotMgr.h"
 #include "WorldPacket.h"
 
 bool ResetAiAction::Execute(Event event)
