@@ -7,7 +7,6 @@
 #include "BridgeBotState.h"
 
 #include <algorithm>
-#include <chrono>
 #include <list>
 #include <optional>
 #include <thread>
@@ -21,6 +20,7 @@
 #include "BotKind.h"
 #include "BotPastMgr.h"
 #include "BotRecordMgr.h"
+#include "BotTravel.h"
 #include "BridgeAbilities.h"
 #include "BridgeAround.h"
 #include "BridgeAuctionTopic.h"
@@ -47,6 +47,7 @@
 #include "GameTime.h"
 #include "Group.h"
 #include "GroupPurposeMgr.h"
+#include "HeldTrip.h"
 #include "ItemDemand.h"
 #include "ItemUse.h"
 #include "ItemUseKinds.h"
@@ -252,8 +253,8 @@ void ReadPlaces(Player* bot, std::vector<BotStateItem>& items)
     Topics::PlacesItems(in, items);
 }
 
-// One search on this thread, as a route worker would run it (RouteService.h): its PerfMonitor row is the cost
-void ReadRoute(Player* bot, std::string const& argument, std::vector<BotStateItem>& items)
+// The bot's own trip when it leads to the place asked, else one search on this thread
+void ReadRoute(Player* bot, PlayerbotAI* ai, std::string const& argument, std::vector<BotStateItem>& items)
 {
     Topics::RouteInput in;
     std::optional<TravelRoute::Point> const goal = TravelPlaces::Resolve(argument);
@@ -262,18 +263,18 @@ void ReadRoute(Player* bot, std::string const& argument, std::vector<BotStateIte
     in.place = named ? named->name : BridgeTexts::Lookups::ROUTE_LITERAL_PLACE;
     if (goal)
     {
-        auto const started = std::chrono::steady_clock::now();
-        TravelRoute::Request const request(TravelRoute::FillSnapshot(bot, 0), *goal);
-        std::shared_ptr<TravelRoute::StuckEdges const> const stuck = TravelRoute::StuckBook::Instance().Current();
-        // Without flight maps a flyer's fly legs are priced, not flown: flight searches run only on the route
-        // service's workers (contract C3)
-        TravelRoute::Params params = TravelRoute::ConfiguredParams();
-        params.flightMaps = nullptr;
-        in.route = TravelRoute::Search(TravelGraph::Instance(), request, *stuck, params);
-        auto const us =
-            std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started).count();
-        if (PerformanceData* row = sPerfMonitor.acquire(PERF_MON_TOTAL, "bridge route topic"))
-            row->Record(static_cast<uint64>(std::max<long long>(us, 0)));
+        in.goal = *goal;
+        if (HeldTrip const* held = ai->GetTravel().Trip())
+        {
+            in.tripEnd = {held->dest.GetMapId(), held->dest.GetPositionX(), held->dest.GetPositionY(),
+                          held->dest.GetPositionZ()};
+            in.tripLegs = held->trip.legs;
+            in.tripLeg = held->trip.legIdx;
+            in.legGoneSeconds = held->trip.legStartMs ? GetMSTimeDiffToNow(held->trip.legStartMs) / IN_MILLISECONDS : 0;
+            in.farePaid = held->trip.taxiActivated;
+        }
+        if (!Topics::OnTheWay(in))
+            in.route = TravelRoute::SearchNow(bot, *goal, "bridge route topic");
     }
     Topics::RouteItems(in, items);
 }
@@ -1008,7 +1009,7 @@ constexpr TopicReader Readers[] = {
      [](TopicSource const& in, Items& items) { Topics::PlanItems(PlanInputOf(in.Bot, in.Ai), items); }},
     {BotStateTopic::Options,
      [](TopicSource const& in, Items& items) { Topics::OptionsItems(PlanInputOf(in.Bot, in.Ai), items); }},
-    {BotStateTopic::Route, [](TopicSource const& in, Items& items) { ReadRoute(in.Bot, in.Argument, items); }},
+    {BotStateTopic::Route, [](TopicSource const& in, Items& items) { ReadRoute(in.Bot, in.Ai, in.Argument, items); }},
     {BotStateTopic::QuestPlan,
      [](TopicSource const& in, Items& items) { Topics::QuestPlanItems(PlanInputOf(in.Bot, in.Ai), items); }},
     {BotStateTopic::Bags, [](TopicSource const& in, Items& items) { ReadBags(in.Bot, in.Ai, items); }},

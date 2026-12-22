@@ -1157,6 +1157,12 @@ inline constexpr char const* BAGS_BANK_FREE = "bank_free";
 // The route topic's failure word for a place the bot does not know.
 inline constexpr char const* ROUTE_UNKNOWN_PLACE = "unknown_place";
 
+// The route topic's sentence when the legs are those of the trip the bot is on.
+inline constexpr char const* ROUTE_WAY_TAKING = "This is the way you are taking now.";
+
+// The route topic's sentence when the bot is not on its way there.
+inline constexpr char const* ROUTE_WAY_WOULD = "This is the way you would take; you are not on your way there.";
+
 // The needs topic's row word for a bot the upkeep rules do not govern.
 inline constexpr char const* NEEDS_ROW_PROVIDED = "provided";
 
@@ -1183,6 +1189,7 @@ inline constexpr char const* ROW_CURRENT = "current";
 inline constexpr char const* ROW_TOTAL = "total";
 inline constexpr char const* ROW_LEG = "leg";
 inline constexpr char const* ROW_FAILED = "failed";
+inline constexpr char const* ROW_WAY = "way";
 inline constexpr char const* ROW_TAKE = "take";
 inline constexpr char const* ROW_TASK = "task";
 inline constexpr char const* ROW_TURN_IN = "turn_in";

@@ -461,11 +461,43 @@ int main()
             in.route.legs.push_back(leg);
         }
         RouteItems(in, items);
-        Check(items.size() == 4 && items[0].name == "thunderbluff" && Is(items[0], RouteRow::Total) &&
+        Check(items.size() == 5 && items[0].name == "thunderbluff" && Is(items[0], RouteRow::Total) &&
                   items[0].value == 401 && items[0].extra == 150 && items[1].name == "walk" &&
                   items[2].name == "flight" && items[2].value == 101 && items[2].extra == 150 &&
-                  Is(items[3], RouteRow::Leg),
-              "route: total (seconds, fare), then the legs in order");
+                  Is(items[3], RouteRow::Leg) && Is(items[4], RouteRow::Way) &&
+                  items[4].text == BridgeTexts::Lookups::ROUTE_WAY_WOULD,
+              "route: total (seconds, fare), the legs in order, then that it is the way it would take");
+        {
+            RouteInput trip = in;
+            trip.goal = {1, 100.0f, 100.0f, 0.0f};
+            trip.tripEnd = {1, 110.0f, 100.0f, 0.0f};
+            for (float seconds : {10.0f, 200.0f, 30.0f, 40.0f})
+            {
+                TravelRoute::Leg leg;
+                leg.type = TravelRoute::LegType::Flight;
+                leg.seconds = seconds;
+                leg.fareCopper = 100;
+                trip.tripLegs.push_back(leg);
+            }
+            trip.tripLeg = 1;
+            trip.legGoneSeconds = 50;
+            trip.farePaid = true;
+            RouteItems(trip, items);
+            Check(
+                items.size() == 5 && Is(items[0], RouteRow::Total) && items[0].value == 220 && items[0].extra == 200 &&
+                    items[1].value == 150 && items[1].extra == 0 && items[3].value == 40 &&
+                    items[4].text == BridgeTexts::Lookups::ROUTE_WAY_TAKING,
+                "route: on its second of four legs to the place: three legs and the time left, the paid fare not due");
+            trip.tripEnd = {1, 300.0f, 100.0f, 0.0f};
+            RouteItems(trip, items);
+            Check(items[0].value == 401 && items.back().text == BridgeTexts::Lookups::ROUTE_WAY_WOULD,
+                  "route: a trip to another place gives the search's answer");
+            trip.tripEnd = trip.goal;
+            trip.tripLegs.clear();
+            trip.tripLeg = 0;
+            RouteItems(trip, items);
+            Check(items[0].value == 401, "route: a trip without legs gives the search's answer");
+        }
         for (std::uint32_t i = 0; i < 20; ++i)
             in.route.legs.push_back(in.route.legs.front());
         RouteItems(in, items);

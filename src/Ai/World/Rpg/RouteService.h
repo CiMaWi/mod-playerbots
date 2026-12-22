@@ -312,6 +312,10 @@ Snapshot FillSnapshot(Player const* bot, std::uint32_t requestId);
 // spell_target_position) and its cast as listed (no haste); cooldown 0. A spell the core lacks is left out
 std::vector<Teleport> ClassTeleports(std::uint8_t classId);
 Params ConfiguredParams();
+// One search on the calling thread, as the route topic and the go_to check run it: the stuck edges, the config's
+// values and no flight maps (a flyer's fly legs are priced, not flown; flight searches run only on the route workers,
+// contract C3). Recorded in the PerfMonitor row perfRow
+Result SearchNow(Player const* bot, Point const& goal, char const* perfRow);
 // World thread: starts RouteService::Instance() with WorldTravel.RouteThreads workers and its PerfMonitor rows
 void StartRouteService();
 // One line for `playerbots route status`: the service's counters and the stuck edges flagged now
