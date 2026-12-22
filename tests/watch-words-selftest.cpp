@@ -1,5 +1,5 @@
 // Standalone check of the watch's plain words (src/Bot/Debug/WatchWords.h, test tools TT25): each table row gives its
-// sentence, an unknown row none, a repeat none, a player only the name, and every goal reason of GoalModel.h has
+// sentence, an unknown row none, a repeat none, a player only the name, and every goal reason of the goal model has
 // words (the files are read, so a new reason without words fails). Every decision word of the kinds target, walk,
 // fight, recover, of an order's end and of a failed leg that the rules can write has a sentence (awareness AT2a: the
 // word tables are walked). Run from the repository root.
