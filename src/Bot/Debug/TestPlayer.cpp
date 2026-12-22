@@ -35,6 +35,8 @@
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Opcodes.h"
+#include "PetitionMgr.h"
+#include "PetitionPackets.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -1027,6 +1029,64 @@ void TestPlayerMgr::CountQuestPacket(uint16 opcode)
                                  : opcode == SMSG_QUESTUPDATE_ADD_ITEM ? _questItems
                                                                        : _questCompletes;
     count.fetch_add(1, std::memory_order_relaxed);
+}
+
+bool TestPlayerMgr::HandleCharterCommand(ChatHandler* handler, char const* args)
+{
+    if (!CheckEnabled(handler))
+        return false;
+
+    std::string rest(args ? args : "");
+    Character* character = Instance().Pick(handler, rest);
+    if (!character)
+        return false;
+
+    std::istringstream in(rest);
+    std::string botName;
+    std::string kind;
+    std::string mode;
+    in >> botName >> kind >> mode;
+    if (botName.empty() || (kind != "guild" && kind != "arena") || (!mode.empty() && mode != "check"))
+        return Fail(handler, "Usage: .playerbots testplayer charter [as=<test player>] <bot> guild|arena [check]");
+
+    return character->Charter(handler, botName, kind == "guild" ? GUILD_CHARTER_TYPE : ARENA_TEAM_2v2, mode == "check");
+}
+
+bool TestPlayerMgr::Character::Charter(ChatHandler* handler, std::string const& botName, uint8 type, bool check)
+{
+    Player* player = OnlinePlayer();
+    if (!player)
+        return Fail(handler, "No test player is online");
+
+    Player* bot = ObjectAccessor::FindPlayerByName(botName);
+    if (!bot)
+        return Fail(handler, Acore::StringFormat("{} is not online", botName));
+
+    char const* const kind = type == GUILD_CHARTER_TYPE ? "guild" : "arena";
+    Petition const* petition = sPetitionMgr->GetPetitionByOwnerWithType(player->GetGUID(), type);
+    if (check)
+    {
+        Signatures const* signatures = petition ? sPetitionMgr->GetSignature(petition->petitionGuid) : nullptr;
+        bool const signedIt = signatures && signatures->signatureMap.contains(bot->GetGUID());
+        std::string const reply =
+            Acore::StringFormat("FIXTURE check {}: {}, {} charter of {} {}", botName, signedIt ? "ok" : "gap", kind,
+                                _name, signedIt ? "signed" : "unsigned");
+        LOG_INFO("playerbots", "{}", reply);
+        handler->SendSysMessage(reply);
+        return true;
+    }
+
+    if (petition)
+        sPetitionMgr->RemovePetition(petition->petitionGuid);
+    ObjectGuid const charter =
+        ObjectGuid::Create<HighGuid::Item>(sObjectMgr->GetGenerator<HighGuid::Item>().Generate());
+    sPetitionMgr->AddPetition(charter, player->GetGUID(), _name + kind, type, sPetitionMgr->GeneratePetitionId());
+
+    WorldPacket packet = PetitionPackets::Offer(charter, bot->GetGUID());
+    _session->HandleOfferPetitionOpcode(packet);
+    handler->PSendSysMessage("Test player {} offered its {} charter to {}", _name, kind, botName);
+    LOG_INFO("playerbots", "TestPlayer: {} offered its {} charter to {}", _name, kind, botName);
+    return true;
 }
 
 bool TestPlayerMgr::HandleArenaQueueCommand(ChatHandler* handler, char const* args)
