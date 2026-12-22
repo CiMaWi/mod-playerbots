@@ -528,6 +528,50 @@ void DispelSeenChecks()
                      [](Claim const&) { return true; }),
           "alone nothing is seen");
 }
+// PvP targets VG6: goals live beside the claims
+void IntentChecks()
+{
+    Store store;
+    Check(!store.IntentOf(Intent::Target, 0), "a new store has no goal");
+    Check(store.WriteIntent(Intent::Target, 7, 1000), "a first goal is new");
+    Check(!store.WriteIntent(Intent::Target, 7, 2000), "the same one confirmed is not");
+    Goal const* goal = store.IntentOf(Intent::Target, 4999);
+    Check(goal && goal->unit == 7 && goal->sinceMs == 1000, "confirmed, it keeps its start and lasts longer");
+    Check(!store.IntentOf(Intent::Target, 5000), "unconfirmed, it ends");
+    Check(store.WriteIntent(Intent::Target, 7, 6000), "taken up after its end, it is new");
+    Check(store.WriteIntent(Intent::Target, 8, 6500) && store.IntentOf(Intent::Target, 6600)->unit == 8,
+          "another unit replaces it");
+    Check(!store.IntentOf(Intent::Burst, 6600), "a kind does not answer for another");
+    store.EndIntent(Intent::Target, IntentEnd::Reached);
+    Check(!store.IntentOf(Intent::Target, 6600), "an ended goal is none");
+    Check(!store.WriteIntent(Intent::Burst, 0, 6600), "no unit, no goal");
+
+    // The clock wraps
+    Check(store.WriteIntent(Intent::Burst, 9, 0xFFFFFF00u, 1000) && store.IntentOf(Intent::Burst, 100) &&
+              !store.IntentOf(Intent::Burst, 1000),
+          "a goal across the clock's turn");
+
+    // Neither pushes the other out
+    Store full;
+    full.WriteIntent(Intent::Target, 7, 1000, 60000);
+    full.WriteIntent(Intent::Burst, 8, 1000, 60000);
+    for (std::uint64_t unit = 1; unit <= 3 * SLOTS; ++unit)
+        full.Write(UnitKey(Kind::Control, unit), 1, 1000, 30000 + static_cast<std::uint32_t>(unit));
+    Check(full.IntentOf(Intent::Target, 2000) && full.IntentOf(Intent::Burst, 2000), "presses evict no goal");
+    Store press;
+    for (std::uint64_t unit = 1; unit <= SLOTS; ++unit)
+        press.Write(UnitKey(Kind::Control, unit), 1, 1000, 30000 + static_cast<std::uint32_t>(unit));
+    for (std::uint32_t i = 0; i < static_cast<std::uint32_t>(Intent::Count); ++i)
+        press.WriteIntent(static_cast<Intent>(i), 50 + i, 1000);
+    std::size_t kept = 0;
+    for (std::uint64_t unit = 1; unit <= SLOTS; ++unit)
+        kept += press.Find(UnitKey(Kind::Control, unit), 2000) ? 1 : 0;
+    Check(kept == SLOTS, "goals evict no press");
+    press.Write(CastKey(99, 5, 6), 1, 1500, 0);
+    Check(press.Find(CastKey(99, 5, 6), 1600) && !press.Find(UnitKey(Kind::Control, 1), 1600) &&
+              press.Find(UnitKey(Kind::Control, 2), 1600),
+          "one press more takes the place of the claim that ends first");
+}
 }  // namespace
 
 int main()
@@ -539,6 +583,7 @@ int main()
     GroupChecks();
     RankChecks();
     DispelSeenChecks();
+    IntentChecks();
 
     std::cout << "group-claims: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
