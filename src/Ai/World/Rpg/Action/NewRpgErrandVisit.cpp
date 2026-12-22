@@ -539,6 +539,27 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
         return true;
     }
 
+    // The guild master's part of the stop (guilds WGU1c): he stands there, the bot walks into reach and does what it
+    // came for
+    if (stop.guildMasterEntry)
+    {
+        Creature* master =
+            bot->FindNearestCreature(stop.guildMasterEntry, WorldTravel::STOP_JOIN_YARDS + VENDOR_SEARCH_YARDS);
+        // The one rule of a use (PA148): the master is used once its approach answered There
+        ::GoTo::Answer const approach = master ? Approach(master->GetGUID()) : ::GoTo::Answer::Failed;
+        if (master && (approach == ::GoTo::Answer::Going ||
+                       (approach == ::GoTo::Answer::Failed && IsWaitingForLastMove(MovementPriority::MOVEMENT_NORMAL))))
+            return true;
+        if (approach != ::GoTo::Answer::There)
+            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "skip", "guild_master", 0.0f, {},
+                               stop.guildMasterEntry);
+        else if (!ActAtGuildMaster(botAI, master, stop))
+            return true;
+        stop.guildMasterEntry = 0;
+        data->visited = true;
+        return true;
+    }
+
     // The tame part of the stop: the stop is the beast's spawn (WU21b). A walk to the picked beast that fails gives
     // the tame up
     if (stop.tameEntry)
@@ -667,8 +688,8 @@ bool NewRpgInternal::OrderedStop(ErrandOrder const& order, std::optional<NewRpgI
         auto const bare = [](NewRpgInfo::ErrandStop const& other)
         {
             return !other.vendorEntry && !other.trainerEntry && !other.mountRank && !other.tameEntry &&
-                   !other.stableEntry && other.turnIns.empty() && !other.bankBefore && !other.bankAfter &&
-                   !other.mail && !other.craft && !other.auction;
+                   !other.stableEntry && !other.guildMasterEntry && other.turnIns.empty() && !other.bankBefore &&
+                   !other.bankAfter && !other.mail && !other.craft && !other.auction;
         };
         return WorldTravel::PutOrderedTrainerFirst(stops, order.trainer, spot ? &*spot : nullptr, bare, lead);
     }

@@ -224,6 +224,25 @@ std::vector<std::string> CaseFails(Rules const& rules, int& cases)
     expect(!rules.signs(false, true, false, false, 0.5f) && !rules.signs(true, true, true, false, 0.5f) &&
                !rules.signs(true, true, false, true, 0.5f) && !rules.signs(true, true, false, false, 0.1f),
            "signer: one faction, guildless, one charter, only what it likes");
+    expect(JudgeOffer(false, false, true, true, 0.0f) == SignAnswer::OtherSide &&
+               JudgeOffer(true, false, true, true, 0.0f) == SignAnswer::Reserved &&
+               JudgeOffer(true, true, false, false, 0.1f) == SignAnswer::LowWorth &&
+               SignAnswerWord(SignAnswer::LowWorth) == "low_worth" && SignAnswerWord(SignAnswer::Signs) == "signs",
+           "signer: its answer names the first reason against");
+    expect(OfferedSooner({true, 90.0f}, {false, 1.0f}) && OfferedSooner({false, 1.0f}, {false, 2.0f}) &&
+               !OfferedSooner({false, 2.0f}, {true, 90.0f}),
+           "offer: friends first, then the nearest");
+    expect(MayOffer({true, 100.0f}, false, 100.0f) && !MayOffer({true, 101.0f}, true, 100.0f) &&
+               MayOffer({false, 5.0f}, true, 100.0f) && !MayOffer({false, 5.0f}, false, 100.0f),
+           "offer: only in sight, a stranger only in a city");
+
+    // At the guild master
+    expect(Affords(MasterTask::BuyCharter, 6000, 5000) && !Affords(MasterTask::BuyCharter, 5999, 5000) &&
+               !Affords(MasterTask::BuyCharter, 999, 0) && !Affords(MasterTask::BuyCharter, 5000, ~uint64_t(0)),
+           "guild master: the charter's 10 silver above the reserve");
+    expect(Affords(MasterTask::BuyEmblem, 105000, 5000) && !Affords(MasterTask::BuyEmblem, 104999, 5000),
+           "guild master: the emblem's 10 gold above the reserve");
+    expect(Affords(MasterTask::TurnIn, 0, 5000), "guild master: a full charter is turned in for nothing");
 
     // The aim
     expect(rules.aimOf(With({{Trait::Curiosity, 80}, {Trait::Patience, 80}})) == Aim::Questing, "aim: questing");

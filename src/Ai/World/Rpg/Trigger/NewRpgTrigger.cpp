@@ -13,6 +13,7 @@
 #include "CraftVisit.h"
 #include "GoalModel.h"
 #include "GroupPurposeMgr.h"
+#include "GuildBook.h"
 #include "InventorySlots.h"
 #include "ItemWorthRules.h"
 #include "NewRpgErrandInternal.h"
@@ -220,6 +221,18 @@ bool InventoryPressureTrigger::IsActive()
     {
         if (probe)
             ProbeCheck(botAI, "fired bankmail");
+        return true;
+    }
+
+    // Something to do at a guild master (guilds WGU1c): a view lookup, its price only for a bot that has it
+    uint32 const guid = bot->GetGUID().GetCounter();
+    uint8 const masterTask = Guilds::MasterTaskOf(guid) == GuildRules::MasterTask::None
+                                 ? 0
+                                 : NewRpgInternal::PayableMasterTask(bot, NewRpgInternal::CopperKept(botAI));
+    if (WorldTravel::LevelRose(measure.MasterSpoken, static_cast<WorldTravel::NeedLevel>(masterTask)))
+    {
+        if (probe)
+            ProbeCheck(botAI, "fired guild_master");
         return true;
     }
 

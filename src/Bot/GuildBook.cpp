@@ -15,6 +15,9 @@
 #include "BotTraitMgr.h"
 #include "CharacterCache.h"
 #include "Chat.h"
+#include "Creature.h"
+#include "DBCStores.h"
+#include "DatabaseEnv.h"
 #include "EventLog.h"
 #include "FriendMgr.h"
 #include "FriendsConfig.h"
@@ -27,11 +30,14 @@
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "PetitionMgr.h"
+#include "PetitionPackets.h"
 #include "PlannerIndexes.h"
 #include "PlannerService.h"
 #include "Player.h"
+#include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotGuildMgr.h"
+#include "Playerbots.h"
 #include "PlayerbotsDatabase.h"
 #include "RandomPlayerbotMgr.h"
 #include "StringFormat.h"
@@ -39,6 +45,7 @@
 #include "Timer.h"
 #include "World.h"
 #include "WorldLog.h"
+#include "WorldSession.h"
 
 namespace
 {
@@ -57,13 +64,80 @@ constexpr char const* AIM_USAGE = "GUILDS aim: wants <member or guild name> <que
 constexpr char const* RESERVE_USAGE = "GUILDS reserve: wants <bot>";
 
 Planner::SharedSlot<Guilds::GuildView> guildViewSlot;
-Planner::SharedSlot<Guilds::CharterView> charterViewSlot;
+Planner::SharedSlot<Guilds::MasterTasks> masterTaskSlot;
 
 uint32 Now() { return static_cast<uint32>(GameTime::GetGameTime().count()); }
 
 uint32 Since(uint32 then, uint32 now) { return now > then ? now - then : 0; }
 
 ObjectGuid PlayerGuid(uint32 guid) { return ObjectGuid::Create<HighGuid::Player>(guid); }
+
+ObjectGuid ItemGuid(uint32 guid) { return ObjectGuid::Create<HighGuid::Item>(guid); }
+
+uint32 SignaturesOf(ObjectGuid petition)
+{
+    Signatures const* signatures = sPetitionMgr->GetSignature(petition);
+    return signatures ? static_cast<uint32>(signatures->signatureMap.size()) : 0;
+}
+
+bool InCity(Player const* player)
+{
+    AreaTableEntry const* zone = sAreaTableStore.LookupEntry(player->GetZoneId());
+    return zone && (zone->flags & AREA_FLAG_CAPITAL);
+}
+
+// The core keeps a guild's emblem protected and offers no reader
+struct EmblemReader : Guild
+{
+    static EmblemInfo const& Of(Guild const& guild) { return guild.*(&EmblemReader::m_emblemInfo); }
+};
+
+bool HasEmblem(Guild const& guild)
+{
+    EmblemInfo const& emblem = EmblemReader::Of(guild);
+    return emblem.GetStyle() || emblem.GetColor() || emblem.GetBorderStyle() || emblem.GetBorderColor() ||
+           emblem.GetBackgroundColor();
+}
+
+// Any that the client's designer offers but style 0, so a guild with all zeros has none
+EmblemInfo DrawEmblem()
+{
+    uint32 const style = urand(1, 180);
+    uint32 const color = urand(0, 17);
+    uint32 const borderStyle = urand(0, 7);
+    uint32 const borderColor = urand(0, 17);
+    return EmblemInfo(style, color, borderStyle, borderColor, urand(0, 51));
+}
+
+// The core's side of a charter given up: the petition with its signatures, and the item
+void EndPetition(uint32 owner, ObjectGuid charter)
+{
+    CharacterDatabaseTransaction transaction = CharacterDatabase.BeginTransaction();
+    if (Petition const* petition = sPetitionMgr->GetPetition(charter))
+    {
+        for (CharacterDatabaseStatements const statement : {CHAR_DEL_PETITION_BY_ID, CHAR_DEL_PETITION_SIGNATURE_BY_ID})
+        {
+            CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(statement);
+            stmt->SetData(0, petition->petitionId);
+            transaction->Append(stmt);
+        }
+        sPetitionMgr->RemovePetition(charter);
+    }
+
+    if (Player* player = ObjectAccessor::FindConnectedPlayer(PlayerGuid(owner)))
+    {
+        if (Item* item = player->GetItemByGuid(charter))
+            player->DestroyItem(item->GetBagSlot(), item->GetSlot(), true);
+    }
+    else
+        for (CharacterDatabaseStatements const statement : {CHAR_DEL_CHAR_INVENTORY_BY_ITEM, CHAR_DEL_ITEM_INSTANCE})
+        {
+            CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(statement);
+            stmt->SetData(0, charter.GetCounter());
+            transaction->Append(stmt);
+        }
+    CharacterDatabase.CommitTransaction(transaction);
+}
 
 char const* YesNo(bool yes) { return yes ? "yes" : "no"; }
 
@@ -194,11 +268,14 @@ std::shared_ptr<Guilds::GuildView const> Guilds::View()
     return view ? view : empty;
 }
 
-std::shared_ptr<Guilds::CharterView const> Guilds::Charters()
+GuildRules::MasterTask Guilds::MasterTaskOf(uint32 bot)
 {
-    static std::shared_ptr<CharterView const> const empty = std::make_shared<CharterView const>();
-    std::shared_ptr<CharterView const> view = charterViewSlot.Current();
-    return view ? view : empty;
+    std::shared_ptr<MasterTasks const> const tasks = masterTaskSlot.Current();
+    if (!tasks)
+        return GuildRules::MasterTask::None;
+
+    auto const task = tasks->find(bot);
+    return task == tasks->end() ? GuildRules::MasterTask::None : task->second;
 }
 
 void GuildBook::Load()
@@ -307,7 +384,7 @@ void GuildBook::ForgetBot(uint32 bot)
         }
 
     // The delete clears the row itself (BotRows)
-    _charters.erase(bot);
+    _viewStale = _charters.erase(bot) || _viewStale;
     _dirtyCharters.erase(bot);
     _reserved.erase(bot);
 }
@@ -329,7 +406,7 @@ bool GuildBook::IsPromised(uint32 bot) const
         if (charter.stage != GuildRules::CharterStage::Bought)
             continue;
 
-        Signatures const* signatures = sPetitionMgr->GetSignature(ObjectGuid::Create<HighGuid::Item>(charter.petition));
+        Signatures const* signatures = sPetitionMgr->GetSignature(ItemGuid(charter.petition));
         if (signatures && signatures->signatureMap.contains(guid))
             return true;
     }
@@ -509,18 +586,28 @@ void GuildBook::JudgeCharter(uint32 owner, uint32 now)
         }
         case CharterStage::Bought:
         {
-            ObjectGuid const item = ObjectGuid::Create<HighGuid::Item>(charter.petition);
-            if (!sPetitionMgr->GetPetition(item))
+            ObjectGuid const item = ItemGuid(charter.petition);
+            Player const* founder = ObjectAccessor::FindPlayer(guid);
+            uint32 const signatures = SignaturesOf(item);
+            if (!sPetitionMgr->GetPetition(item) || (founder && !founder->GetItemByGuid(item)))
             {
-                Lapse(owner, "lost", 0, now);
+                Lapse(owner, "lost", signatures, now);
                 break;
             }
 
-            Signatures const* signers = sPetitionMgr->GetSignature(item);
-            uint32 const signatures = signers ? static_cast<uint32>(signers->signatureMap.size()) : 0;
             uint32 const needed = sWorld->getIntConfig(CONFIG_MIN_PETITION_SIGNS);
-            if (GuildRules::JudgeCharter(signatures, needed, age, life) == GuildRules::CharterState::Lapsed)
+            GuildRules::CharterState const state = GuildRules::JudgeCharter(signatures, needed, age, life);
+            if (state == GuildRules::CharterState::Lapsed)
+            {
                 Lapse(owner, signatures >= needed ? "unclaimed" : "short", signatures, now);
+                break;
+            }
+
+            bool const full = state == GuildRules::CharterState::Full;
+            _viewStale = _viewStale || full != charter.full;
+            charter.full = full;
+            if (!full)
+                OfferCharter(owner, charter, now);
             break;
         }
         case CharterStage::Lapsed:
@@ -533,9 +620,13 @@ void GuildBook::JudgeCharter(uint32 owner, uint32 now)
 void GuildBook::Lapse(uint32 owner, char const* why, uint32 signatures, uint32 now)
 {
     Charter& charter = _charters.at(owner);
+    if (charter.petition)
+        EndPetition(owner, ItemGuid(charter.petition));
     charter.stage = GuildRules::CharterStage::Lapsed;
     charter.petition = 0;
     charter.since = now;
+    charter.full = false;
+    charter.asked.clear();
     _dirtyCharters.insert(owner);
     WorldLog::Decision(owner, WorldLogFormat::DecisionKind::Guild, "lapse", why, static_cast<float>(signatures));
 }
@@ -545,6 +636,213 @@ void GuildBook::RemoveCharter(uint32 owner)
     _charters.erase(owner);
     _dirtyCharters.erase(owner);
     _deletedCharters.insert(owner);
+}
+
+void GuildBook::OfferCharter(uint32 owner, Charter& charter, uint32 now)
+{
+    if (now < charter.nextOffer)
+        return;
+
+    charter.nextOffer = now + GuildRules::OFFER_EVERY;
+    Player* founder = ObjectAccessor::FindPlayer(PlayerGuid(owner));
+    std::shared_ptr<Planner::WhoSnapshot const> const who = Planner::Who();
+    if (!founder || !who || !founder->IsAlive() || founder->IsInCombat() || founder->IsInFlight() ||
+        founder->GetMap()->Instanceable())
+        return;
+
+    std::unordered_set<uint32> friends;
+    for (auto const& [mate, score] : Friends::View()->Of(owner))
+        if (score >= sPlayerbotAIConfig.Friends.FriendScore)
+            friends.insert(mate);
+
+    bool const inCity = InCity(founder);
+    float const sight = sPlayerbotAIConfig.SightDistance;
+    Player* pick = nullptr;
+    GuildRules::OfferCandidate best;
+    for (Planner::WhoEntry const& entry : who->entries)
+    {
+        if (entry.mapId != founder->GetMapId() || entry.team != founder->GetTeamId() || entry.guid == owner ||
+            charter.asked.contains(entry.guid))
+            continue;
+
+        // The snapshot is some seconds old: it only spares the lookup of who is far away
+        GuildRules::OfferCandidate candidate;
+        candidate.isFriend = friends.contains(entry.guid);
+        candidate.yards = founder->GetExactDist2d(entry.x, entry.y);
+        if (!GuildRules::MayOffer(candidate, inCity, 2.0f * sight))
+            continue;
+
+        Player* bot = ObjectAccessor::FindPlayer(PlayerGuid(entry.guid));
+        if (!bot || bot->GetMap() != founder->GetMap() || bot->GetGuildId() || bot->GetGuildIdInvited() ||
+            !bot->IsAlive() || !bot->InSamePhase(founder))
+            continue;
+
+        candidate.yards = founder->GetExactDist(bot);
+        PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
+        // A bot in a person's service is not the book's
+        if (!botAI || botAI->HasGameClientMaster() || !GuildRules::MayOffer(candidate, inCity, sight))
+            continue;
+
+        if (!pick || GuildRules::OfferedSooner(candidate, best))
+        {
+            pick = bot;
+            best = candidate;
+        }
+    }
+
+    if (!pick)
+        return;
+
+    uint32 const guid = pick->GetGUID().GetCounter();
+    charter.asked.insert(guid);
+    // Its signature from before a restart stands
+    Signatures const* signatures = sPetitionMgr->GetSignature(ItemGuid(charter.petition));
+    if (signatures && signatures->signatureMap.contains(pick->GetGUID()))
+        return;
+
+    WorldPacket packet = PetitionPackets::Offer(ItemGuid(charter.petition), pick->GetGUID());
+    founder->GetSession()->HandleOfferPetitionOpcode(packet);
+}
+
+float GuildBook::WorthToSigner(uint32 bot, uint32 owner, uint32 petition) const
+{
+    std::vector<uint32> members = {owner};
+    if (Signatures const* signatures = sPetitionMgr->GetSignature(ItemGuid(petition)))
+        for (auto const& [signer, account] : signatures->signatureMap)
+            members.push_back(signer.GetCounter());
+
+    GuildRules::GuildFacts guild;
+    guild.members = static_cast<uint32>(members.size());
+    uint32 const level = sCharacterCache->GetCharacterLevelByGuid(PlayerGuid(bot));
+    for (uint32 const member : members)
+        if (GuildRules::LevelsNear(level, sCharacterCache->GetCharacterLevelByGuid(PlayerGuid(member))))
+            ++guild.membersNear;
+
+    GuildRules::CandidateFacts candidate;
+    for (auto const& [mate, score] : Friends::View()->Of(bot))
+        if (score >= sPlayerbotAIConfig.Friends.FriendScore &&
+            std::find(members.begin(), members.end(), mate) != members.end())
+            ++candidate.friendsInside;
+
+    std::optional<TraitRules::BotTraits> const founder = BotTraitMgr::instance().Find(owner);
+    std::optional<TraitRules::BotTraits> const signer = BotTraitMgr::instance().Find(bot);
+    if (founder && signer)
+        candidate.aimFit = GuildRules::AimFit(*signer, GuildRules::AimOf(*founder));
+    return GuildRules::WorthToBot(guild, candidate);
+}
+
+void GuildBook::AnswerOffer(Player* bot, ObjectGuid petitionGuid)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GuildBook::AnswerOffer");
+    Petition const* petition = sPetitionMgr->GetPetition(petitionGuid);
+    if (!petition)
+        return;
+
+    uint32 const guid = bot->GetGUID().GetCounter();
+    uint32 const owner = petition->ownerGuid.GetCounter();
+    float const worth = WorthToSigner(guid, owner, petitionGuid.GetCounter());
+    GuildRules::SignAnswer const answer =
+        GuildRules::JudgeOffer(sCharacterCache->GetCharacterTeamByGuid(petition->ownerGuid) == bot->GetTeamId(),
+                               IsOpen(guid), bot->GetGuildId() || bot->GetGuildIdInvited(), IsPromised(guid), worth);
+
+    bool const signs = answer == GuildRules::SignAnswer::Signs;
+    WorldPacket packet = signs ? PetitionPackets::Sign(petitionGuid) : PetitionPackets::Decline(petitionGuid);
+    if (signs)
+        bot->GetSession()->HandlePetitionSignOpcode(packet);
+    else
+        bot->GetSession()->HandlePetitionDeclineOpcode(packet);
+
+    // The core can refuse a signature
+    Signatures const* signatures = sPetitionMgr->GetSignature(petitionGuid);
+    bool const signedIt = signatures && signatures->signatureMap.contains(bot->GetGUID());
+    uint32 const count = SignaturesOf(petitionGuid);
+    Emit(bot, signedIt ? "sign" : "decline", 0, count);
+    WorldLog::Decision(guid, WorldLogFormat::DecisionKind::Guild, "sign",
+                       signs && !signedIt ? std::string_view("refused") : GuildRules::SignAnswerWord(answer), worth,
+                       {{"signatures", static_cast<float>(count)}}, owner);
+}
+
+void GuildBook::ActAtMaster(Player* bot, ObjectGuid master)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GuildBook::ActAtMaster");
+    Creature* creature = bot->GetNPCIfCanInteractWith(master, UNIT_NPC_FLAG_PETITIONER);
+    if (!creature || !creature->IsTabardDesigner())
+        return;
+
+    uint32 const owner = bot->GetGUID().GetCounter();
+    auto const found = _charters.find(owner);
+    if (found != _charters.end() && !bot->GetGuildId())
+    {
+        Charter const& charter = found->second;
+        if (charter.stage == GuildRules::CharterStage::Granted)
+        {
+            EventLog::SourceScope const source("guild_charter");
+            WorldPacket packet = PetitionPackets::Buy(master, charter.name);
+            bot->GetSession()->HandlePetitionBuyOpcode(packet);
+            JudgeCharter(owner, Now());
+        }
+        else if (charter.stage == GuildRules::CharterStage::Bought && charter.full)
+            TurnIn(bot, ItemGuid(charter.petition));
+    }
+    else if (_entries.contains(bot->GetGuildId()) && _entries.at(bot->GetGuildId()).emblemFor == owner)
+    {
+        uint32 const id = bot->GetGuildId();
+        Guild* guild = sGuildMgr->GetGuildById(id);
+        if (guild && !HasEmblem(*guild))
+        {
+            EventLog::SourceScope const source("guild_emblem");
+            guild->HandleSetEmblem(bot->GetSession(), DrawEmblem());
+            if (HasEmblem(*guild))
+                Emit(bot, "emblem", id, guild->GetMemberCount());
+        }
+        Judge(id);
+    }
+
+    Flush();
+}
+
+void GuildBook::TurnIn(Player* bot, ObjectGuid charter)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GuildBook::TurnIn");
+    // A second turn-in queued before the first ran finds the bot in a guild already
+    if (bot->GetGuildId())
+        return;
+
+    Petition const* petition = sPetitionMgr->GetPetition(charter);
+    uint32 const petitionId = petition ? petition->petitionId : 0;
+    WorldPacket packet = PetitionPackets::TurnIn(charter);
+    bot->GetSession()->HandleTurnInPetitionOpcode(packet);
+    Guild* guild = sGuildMgr->GetGuildById(bot->GetGuildId());
+    if (!guild)
+        return;
+
+    // The core forgets the petition while it makes the guild and leaves the signatures' rows, which a later petition
+    // with the same id would get at a restart
+    CharacterDatabasePreparedStatement* stmt =
+        CharacterDatabase.GetPreparedStatement(CHAR_DEL_PETITION_SIGNATURE_BY_ID);
+    stmt->SetData(0, petitionId);
+    CharacterDatabase.Execute(stmt);
+
+    AddEntry(bot, *guild);
+    if (_charters.contains(bot->GetGUID().GetCounter()))
+        RemoveCharter(bot->GetGUID().GetCounter());
+    Flush();
+    Emit(bot, "found", guild->GetId(), guild->GetMemberCount());
+}
+
+void GuildBook::AddEntry(Player* founder, Guild& guild)
+{
+    uint32 const id = guild.GetId();
+    Entry& entry = _entries[id];
+    std::optional<TraitRules::BotTraits> const traits = BotTraitMgr::instance().Find(founder->GetGUID().GetCounter());
+    if (traits)
+        entry.aim = GuildRules::AimOf(*traits);
+    entry.founder = founder->GetGUID().GetCounter();
+    entry.founded = static_cast<uint32>(guild.GetCreatedDate());
+    _dirty.insert(id);
+    guild.HandleSetRankInfo(static_cast<uint8>(GuildRules::Rank::Veteran), {},
+                            GR_RIGHT_GCHATLISTEN | GR_RIGHT_GCHATSPEAK | GR_RIGHT_INVITE);
+    Judge(id);
 }
 
 // No thread check here and below: Load runs before the world thread is known; the other callers check themselves
@@ -571,6 +869,10 @@ void GuildBook::Judge(uint32 id)
     if (entry.name != guild->GetName())
         entry.name = guild->GetName();
 
+    uint32 const emblemFor = HasEmblem(*guild) ? 0 : guild->GetLeaderGUID().GetCounter();
+    _viewStale = _viewStale || emblemFor != entry.emblemFor;
+    entry.emblemFor = emblemFor;
+
     uint32 const target = TargetOf(*guild, entry.aim);
     if (target != entry.target)
     {
@@ -593,7 +895,11 @@ void GuildBook::Drop(uint32 id, char const* why)
 void GuildBook::Flush()
 {
     if (_dirty.empty() && _deletes.empty() && _dirtyCharters.empty() && _deletedCharters.empty())
+    {
+        if (_viewStale)
+            PublishView();
         return;
+    }
 
     PlayerbotsDatabaseTransaction transaction = PlayerbotsDatabase.BeginTransaction();
     for (uint32 const id : _deletes)
@@ -650,17 +956,26 @@ void GuildBook::Flush()
 void GuildBook::PublishView()
 {
     _viewEnabled = GuildsConfigStorage().Enable;
+    _viewStale = false;
     auto view = std::make_shared<Guilds::GuildView>();
     if (_viewEnabled)
         for (auto const& [id, entry] : _entries)
             view->emplace(id, Guilds::ViewRow{entry.aim, entry.target, entry.nextEvent});
     guildViewSlot.Publish(std::move(view));
 
-    auto charters = std::make_shared<Guilds::CharterView>();
+    auto tasks = std::make_shared<Guilds::MasterTasks>();
     if (_viewEnabled)
+    {
         for (auto const& [owner, charter] : _charters)
-            charters->emplace(owner, Guilds::CharterRow{charter.stage, charter.name});
-    charterViewSlot.Publish(std::move(charters));
+            if (charter.stage == GuildRules::CharterStage::Granted)
+                tasks->emplace(owner, GuildRules::MasterTask::BuyCharter);
+            else if (charter.full)
+                tasks->emplace(owner, GuildRules::MasterTask::TurnIn);
+        for (auto const& [id, entry] : _entries)
+            if (entry.emblemFor)
+                tasks->emplace(entry.emblemFor, GuildRules::MasterTask::BuyEmblem);
+    }
+    masterTaskSlot.Publish(std::move(tasks));
 }
 
 GuildBook::Subject GuildBook::Find(std::string_view text) const
@@ -843,12 +1158,11 @@ bool GuildBook::HandleFoundCommand(ChatHandler* handler, char const* args)
 
     std::string const name(Span(words[1], words.back()));
     char const* refusal = nullptr;
-    std::optional<TraitRules::BotTraits> const traits = BotTraitMgr::instance().Find(bot->GetGUID().GetCounter());
     if (!GuildsConfigStorage().Enable)
         refusal = "Playerbots.Guilds.Enable is 0";
     else if (bot->GetGuildId())
         refusal = "it has a guild";
-    else if (!traits)
+    else if (!BotTraitMgr::instance().Find(bot->GetGUID().GetCounter()))
         refusal = "it has no traits";
     else if (!ObjectMgr::IsValidCharterName(name))
         refusal = "not a valid guild name";
@@ -870,15 +1184,9 @@ bool GuildBook::HandleFoundCommand(ChatHandler* handler, char const* args)
     sGuildMgr->AddGuild(guild);
 
     GuildBook& book = Instance();
-    uint32 const id = guild->GetId();
-    Entry& entry = book._entries[id];
-    entry.aim = GuildRules::AimOf(*traits);
-    entry.founder = bot->GetGUID().GetCounter();
-    entry.founded = static_cast<uint32>(guild->GetCreatedDate());
-    book._dirty.insert(id);
-    book.Judge(id);
+    book.AddEntry(bot, *guild);
     book.Flush();
-    Emit(bot, "found", id, guild->GetMemberCount());
+    Emit(bot, "found", guild->GetId(), guild->GetMemberCount());
     handler->PSendSysMessage("GUILDS found {}: ok, {}", bot->GetName(), book.Describe(book.Find(name)));
     return true;
 }

@@ -43,10 +43,16 @@ constexpr std::uint32_t REPAIR = 0x00001000;
 constexpr std::uint32_t FLIGHTMASTER = 0x00002000;
 constexpr std::uint32_t INNKEEPER = 0x00010000;
 constexpr std::uint32_t BANKER = 0x00020000;
+constexpr std::uint32_t PETITIONER = 0x00040000;
+constexpr std::uint32_t TABARDDESIGNER = 0x00080000;
+constexpr std::uint32_t GUILDMASTER = PETITIONER | TABARDDESIGNER;  // both: a petitioner alone sells arena charters
 constexpr std::uint32_t AUCTIONEER = 0x00200000;
 constexpr std::uint32_t STABLEMASTER = 0x00400000;
 constexpr std::uint32_t SERVICES = QUESTGIVER | TRAINER | TRAINER_CLASS | TRAINER_PROFESSION | VENDOR | REPAIR |
                                    FLIGHTMASTER | INNKEEPER | BANKER | AUCTIONEER | STABLEMASTER;
+
+// The creature is a service of the index
+constexpr bool IsService(std::uint32_t flags) { return (flags & SERVICES) || (flags & GUILDMASTER) == GUILDMASTER; }
 }  // namespace NpcFlag
 
 enum class ServiceKind : std::uint8_t
@@ -63,6 +69,7 @@ enum class ServiceKind : std::uint8_t
     QuestGiver,
     StableMaster,  // no hub input: the travel planner's hubs stay as they were (BuildHubs)
     Station,       // a spell focus gameobject (forge, anvil, cooking fire ...): no hub input either
+    GuildMaster,   // sells guild charters and emblems: no hub input either
     Count
 };
 constexpr std::size_t SERVICE_KINDS = static_cast<std::size_t>(ServiceKind::Count);
@@ -80,7 +87,8 @@ constexpr std::array<char const*, SERVICE_KINDS> SERVICE_NAMES = {
     "auctioneer",
     "questgiver",
     "stablemaster",
-    "station"};
+    "station",
+    "guildmaster"};
 // clang-format on
 
 inline char const* ServiceName(ServiceKind kind) { return SERVICE_NAMES[static_cast<std::size_t>(kind)]; }
@@ -396,6 +404,8 @@ inline std::vector<ServiceKind> KindsOf(std::uint32_t flags, std::uint8_t bagSlo
         kinds.push_back(ServiceKind::QuestGiver);
     if (flags & NpcFlag::STABLEMASTER)
         kinds.push_back(ServiceKind::StableMaster);
+    if ((flags & NpcFlag::GUILDMASTER) == NpcFlag::GUILDMASTER)
+        kinds.push_back(ServiceKind::GuildMaster);
     return kinds;
 }
 
@@ -753,7 +763,8 @@ private:
     // a hub. Services are in a canonical order: the result does not depend on the input order
     void BuildHubs()
     {
-        // A stable master alone is no hub input (it joined the index for the errands; hubs keep their old members)
+        // A stable master or a guild master alone is no hub input (they joined the index for the errands; hubs keep
+        // their old members)
         std::vector<std::uint32_t> clustered;
         clustered.reserve(services.size());
         for (std::uint32_t i = 0; i < services.size(); ++i)

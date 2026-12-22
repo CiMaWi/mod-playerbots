@@ -69,7 +69,9 @@ static_assert(NpcFlag::QUESTGIVER == UNIT_NPC_FLAG_QUESTGIVER && NpcFlag::TRAINE
                   NpcFlag::FLIGHTMASTER == UNIT_NPC_FLAG_FLIGHTMASTER &&
                   NpcFlag::INNKEEPER == UNIT_NPC_FLAG_INNKEEPER && NpcFlag::BANKER == UNIT_NPC_FLAG_BANKER &&
                   NpcFlag::AUCTIONEER == UNIT_NPC_FLAG_AUCTIONEER &&
-                  NpcFlag::STABLEMASTER == UNIT_NPC_FLAG_STABLEMASTER,
+                  NpcFlag::STABLEMASTER == UNIT_NPC_FLAG_STABLEMASTER &&
+                  NpcFlag::PETITIONER == UNIT_NPC_FLAG_PETITIONER &&
+                  NpcFlag::TABARDDESIGNER == UNIT_NPC_FLAG_TABARDDESIGNER,
               "the planner's npcflag bits are the core's");
 
 namespace
@@ -287,7 +289,7 @@ GatherInput GatherWorld()
             if (ResolveArea(data.mapid, data.posX, data.posY, data.posZ, zoneId, areaId))
                 ++input.zoneMobs[zoneId];
         }
-        if (!(creature->npcflag & NpcFlag::SERVICES))
+        if (!NpcFlag::IsService(creature->npcflag))
             continue;
         SpawnRecord spawn;
         spawn.mapId = data.mapid;
@@ -593,17 +595,18 @@ void StartPlannerIndexes()
                 indexes->stats.buildMs = MsSince(buildStart);
                 IndexStats const& s = indexes->stats;
                 auto const kind = [&s](ServiceKind k) { return s.perKind[static_cast<std::size_t>(k)]; };
-                LOG_INFO("playerbots",
-                         "Planner indexes built in {} ms on a worker: {} zones, {} hubs, {} services (vendors {}, bag "
-                         "vendors {}, repairers {}, trainers {}, innkeepers {}, flight masters {}, bankers {}, "
-                         "mailboxes {}, auctioneers {}, quest givers {}, stable masters {}, stations {}), about {:.1f} "
-                         "MB (estimate)",
-                         s.buildMs, indexes->zones.size(), indexes->hubs.size(), indexes->services.size(),
-                         kind(ServiceKind::Vendor), kind(ServiceKind::BagVendor), kind(ServiceKind::Repairer),
-                         kind(ServiceKind::Trainer), kind(ServiceKind::Innkeeper), kind(ServiceKind::FlightMaster),
-                         kind(ServiceKind::Banker), kind(ServiceKind::Mailbox), kind(ServiceKind::Auctioneer),
-                         kind(ServiceKind::QuestGiver), kind(ServiceKind::StableMaster), kind(ServiceKind::Station),
-                         static_cast<double>(s.estimatedBytes) / BYTES_PER_MB);
+                LOG_INFO(
+                    "playerbots",
+                    "Planner indexes built in {} ms on a worker: {} zones, {} hubs, {} services (vendors {}, bag "
+                    "vendors {}, repairers {}, trainers {}, innkeepers {}, flight masters {}, bankers {}, "
+                    "mailboxes {}, auctioneers {}, quest givers {}, stable masters {}, stations {}, guild masters {}), "
+                    "about {:.1f} MB (estimate)",
+                    s.buildMs, indexes->zones.size(), indexes->hubs.size(), indexes->services.size(),
+                    kind(ServiceKind::Vendor), kind(ServiceKind::BagVendor), kind(ServiceKind::Repairer),
+                    kind(ServiceKind::Trainer), kind(ServiceKind::Innkeeper), kind(ServiceKind::FlightMaster),
+                    kind(ServiceKind::Banker), kind(ServiceKind::Mailbox), kind(ServiceKind::Auctioneer),
+                    kind(ServiceKind::QuestGiver), kind(ServiceKind::StableMaster), kind(ServiceKind::Station),
+                    kind(ServiceKind::GuildMaster), static_cast<double>(s.estimatedBytes) / BYTES_PER_MB);
                 HubRadii const radii = indexes->RadiusStats();
                 LOG_INFO("playerbots",
                          "Planner hubs: radius p50 {:.0f} yd, p95 {:.0f} yd, max {:.0f} yd, {} of {} above {:.0f} yd "

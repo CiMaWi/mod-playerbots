@@ -115,6 +115,7 @@ constexpr Word GOAL_WORDS[] = {{"sick", "sick"},
                                {"training", "new training is due"},
                                {"riding", "time to learn to ride"},
                                {"pet", "the pet needs seeing to"},
+                               {"charter", "business of a guild"},
                                {"route", "on the quest route"},
                                {"route_far", "better quests farther away"},
                                {"class_quest", "a class quest"},
@@ -157,6 +158,7 @@ constexpr Word ERRAND_WORDS[] = {{"repair_due", "gear is damaged"},
                                  {"ride_due", "time to learn to ride"},
                                  {"pet_swap", "swapping pets"},
                                  {"pet_due", "needs a pet"},
+                                 {"charter_due", "business of a guild"},
                                  {"worth_it", "worth the trip"}};
 
 constexpr Word ABORT_WORDS[] = {
@@ -391,6 +393,7 @@ constexpr Line TABLE[] = {
     {Kind::Errand, "tame", "", "Going on an errand: {why}", Why::Errand},
     {Kind::Errand, "stable", "", "Going on an errand: {why}", Why::Errand},
     {Kind::Errand, "craft", "", "Going on an errand: {why}", Why::Errand},
+    {Kind::Errand, "charter", "", "Going to the guild master: {why}", Why::Errand},
     {Kind::Fight, "leave", "open", "Leaving the fight: too many enemies"},
     {Kind::Fight, "leave", "joined", "Leaving the fight: another enemy joined"},
     {Kind::Fight, "leave", "hurt", "Leaving the fight: hurt"},

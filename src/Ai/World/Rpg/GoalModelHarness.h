@@ -3897,6 +3897,7 @@ inline void OwnStops(std::vector<Check>& checks)
     constexpr std::uint32_t RIDING_TRAINER = 4732;
     constexpr std::uint32_t MOUNT_VENDOR = 384;
     constexpr std::uint32_t BEAST = 2956;
+    constexpr std::uint32_t GUILD_KEEPER = 4974;
     constexpr std::uint32_t TAME_BEAST = 1515;
     constexpr std::uint32_t RIDING_PRICE = 40000;
     constexpr std::uint32_t SPELL_PRICE = 100;
@@ -4067,6 +4068,24 @@ inline void OwnStops(std::vector<Check>& checks)
             dropped(sickRanked, SICK_REASON) && !Has(heldRanked, GoalKind::Errand) &&
             dropped(heldRanked, NOFIGHT_REASON),
         Summary(tamed) + " / " + Summary(sickRanked) + " / " + Summary(heldRanked));
+
+    // Guilds WGU1c: a founder's charter at the guild master is a trip of its own while the gold above what the needs
+    // keep pays it; a full charter is turned in whatever the gold
+    Situation charter = base;
+    charter.guildMaster = {true, GUILD_KEEPER, {0, 100.0f, 0.0f, 0.0f}, 0, WALK, false};
+    charter.guildMasterCopper = 1000;
+    charter.bagKept = bot.money - 1000;
+    Situation shortCharter = charter;
+    shortCharter.bagKept = bot.money - 999;
+    Situation turnIn = shortCharter;
+    turnIn.guildMasterCopper = 0;
+    Ranked const buys = Rank(bot, charter);
+    Ranked const waits = Rank(bot, shortCharter);
+    Ranked const brings = Rank(bot, turnIn);
+    Add(checks, "own stop: the guild master's trip, bought only with the gold above what the needs keep",
+        TopIs(buys, GoalKind::Errand, GUILD_KEEPER, CHARTER_REASON) && !Has(waits, GoalKind::Errand) &&
+            TopIs(brings, GoalKind::Errand, GUILD_KEEPER, CHARTER_REASON),
+        Summary(buys) + " / " + Summary(waits) + " / " + Summary(brings));
 
     // Riding and training pass the sick gate like any errand: peaceful, and offered when the stop is in the safe area
     Snapshot sickBot = bot;

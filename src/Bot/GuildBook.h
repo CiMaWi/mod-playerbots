@@ -18,9 +18,11 @@
 
 #include "Define.h"
 #include "GuildRules.h"
+#include "ObjectGuid.h"
 
 class ChatHandler;
 class Guild;
+class Player;
 
 namespace Planner
 {
@@ -42,16 +44,12 @@ using GuildView = std::unordered_map<uint32, ViewRow>;  // by guild id
 // Playerbots.Guilds.Enable = 0). A reader keeps its copy alive
 std::shared_ptr<GuildView const> View();
 
-struct CharterRow
-{
-    GuildRules::CharterStage stage = GuildRules::CharterStage::Granted;
-    std::string name;  // what the guild will be called
-};
-using CharterView = std::unordered_map<uint32, CharterRow>;  // by the founder's guid counter
+using MasterTasks = std::unordered_map<uint32, GuildRules::MasterTask>;  // by the bot's guid counter
 
-// Any thread, as View: who may buy a charter, holds one, or waits after a lapsed one. A founder's own needs are not
-// known to the book: it buys only with the price above its reserve
-std::shared_ptr<CharterView const> Charters();
+// Any thread, from the same publish as View: what the bot has to do at a guild master: a granted charter to buy, a full
+// one to turn in, the emblem its guild lacks. Its own needs are not known to the book: it pays only from what they
+// leave (GuildRules::Affords)
+GuildRules::MasterTask MasterTaskOf(uint32 bot);
 }  // namespace Guilds
 
 // The owner of the bots' guild life (rules GuildRules.h): `playerbots_guild_book`, one entry per guild led by a random
@@ -60,7 +58,7 @@ std::shared_ptr<CharterView const> Charters();
 // the same tick (guilds change rarely). Other threads read Guilds::View().
 // It also grants the founders' places: a sweep over the online random bots gives a faction's free place to its
 // strongest wish, `playerbots_guild_charter` holds the place until the guild stands or the charter lapses, one row per
-// founder. That a charter was bought is read from the core's petitions.
+// founder. That a charter was bought is read from the core's petitions, and a bought one is offered from here.
 class GuildBook
 {
 public:
@@ -72,6 +70,7 @@ public:
         uint32 target = 0;
         uint32 nextEvent = 0;  // game time, 0 = none
         std::string name;      // memory only: names a guild that is gone
+        uint32 emblemFor = 0;  // memory only: the leader that has an emblem to buy, 0 once the guild has one
     };
 
     struct Charter
@@ -80,6 +79,10 @@ public:
         uint32 petition = 0;  // the charter's item guid counter, 0 until it is bought
         uint32 since = 0;     // game time, when the stage began
         std::string name;
+        // Memory only: after a restart the bots in sight are asked again
+        bool full = false;
+        uint32 nextOffer = 0;              // game time
+        std::unordered_set<uint32> asked;  // one offer per bot and charter
     };
 
     static GuildBook& Instance()
@@ -98,6 +101,14 @@ public:
     void Shutdown();
     // World thread. A deleted bot (BotStores): its guilds have no founder from now on, its charter is gone
     void ForgetBot(uint32 bot);
+
+    // World thread. The bot stands at a guild master: it does there what it has to do (Guilds::MasterTaskOf), through
+    // the core's handlers and for its own money
+    void ActAtMaster(Player* bot, ObjectGuid master);
+    // World thread. The bot turns in a guild charter; the guild it makes gets its entry
+    void TurnIn(Player* bot, ObjectGuid charter);
+    // World thread. A random bot's guild charter was offered to the bot: it signs or declines
+    void AnswerOffer(Player* bot, ObjectGuid petition);
 
     // .playerbots guild list: the counters and every entry
     static bool HandleListCommand(ChatHandler* handler, char const* args);
@@ -136,6 +147,8 @@ private:
     // Drops the entry of a guild that is gone or that a person leads, else renews its name and target
     void Judge(uint32 id);
     void Drop(uint32 id, char const* why);
+    // A guild the bot just made: its entry, and the veterans' right to invite
+    void AddEntry(Player* founder, Guild& guild);
     // The changed rows and the views, when there are any
     void Flush();
     void PublishView();
@@ -152,6 +165,10 @@ private:
     // A name no guild and no charter has, empty when the list is used up
     std::string PickName() const;
     void JudgeCharter(uint32 owner, uint32 now);
+    // One offer of the charter to a guildless bot in sight, by the game's own packet: the bot answers when it reads it
+    void OfferCharter(uint32 owner, Charter& charter, uint32 now);
+    // What the guild the charter would make is worth to the bot
+    float WorthToSigner(uint32 bot, uint32 owner, uint32 petition) const;
     void Lapse(uint32 owner, char const* why, uint32 signatures, uint32 now);
     void RemoveCharter(uint32 owner);
 
@@ -170,6 +187,7 @@ private:
     uint32 _sweepAt = 0;                                                // game time of the next one
     std::array<std::optional<GuildRules::FounderFacts>, 2> _strongest;  // by TeamId
     std::array<uint32, 2> _teamBots{};                                  // of the last sweep, by TeamId
+    bool _viewStale = false;  // a bot's task at the guild master changed without a row
     uint64 _rowsWritten = 0;
     uint64 _rowsDeleted = 0;
     bool _viewEnabled = false;  // Playerbots.Guilds.Enable at the last publish

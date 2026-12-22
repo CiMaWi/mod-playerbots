@@ -150,6 +150,34 @@ constexpr std::string_view CharterStageWord(CharterStage stage)
 
 constexpr bool TakesPlace(CharterStage stage) { return stage != CharterStage::Lapsed; }
 
+constexpr uint32_t CHARTER_ITEM = 5863;
+constexpr uint32_t OFFER_EVERY = 3;  // seconds between two offers of one charter
+
+// ---- At the guild master
+
+// What a bot has to do at a guild master, in the order of a founding
+enum class MasterTask : uint8_t
+{
+    None,
+    BuyCharter,
+    TurnIn,
+    BuyEmblem
+};
+
+constexpr uint32_t EMBLEM_COPPER = 100000;  // the core's 10 gold
+
+constexpr uint32_t PriceOf(MasterTask task)
+{
+    return task == MasterTask::BuyCharter ? FOUNDER_COPPER : task == MasterTask::BuyEmblem ? EMBLEM_COPPER : 0;
+}
+
+// The price above what the bot's own needs keep; a full charter is turned in for nothing
+constexpr bool Affords(MasterTask task, uint64_t copper, uint64_t reserveCopper)
+{
+    uint32_t const price = PriceOf(task);
+    return !price || (copper >= price && copper - price >= reserveCopper);
+}
+
 // ---- Aim
 
 enum class Aim : uint8_t
@@ -532,10 +560,57 @@ inline std::optional<std::size_t> PickInvite(std::vector<InviteCandidate> const&
     return best;
 }
 
+// Who is offered a charter first: the founder's friends, then the nearest. A stranger only in a city
+struct OfferCandidate
+{
+    bool isFriend = false;
+    float yards = 0.0f;
+};
+
+inline bool OfferedSooner(OfferCandidate const& a, OfferCandidate const& b)
+{
+    return a.isFriend != b.isFriend ? a.isFriend : a.yards < b.yards;
+}
+
+inline bool MayOffer(OfferCandidate const& candidate, bool inCity, float sightYards)
+{
+    return (candidate.isFriend || inCity) && candidate.yards <= sightYards;
+}
+
 // Both sides of a charter's offer: the signer judges the founder and the signers so far as the guild they will be
+enum class SignAnswer : uint8_t
+{
+    Signs,
+    OtherSide,
+    Reserved,
+    InGuild,
+    Promised,
+    LowWorth
+};
+constexpr std::array<std::string_view, 6> SIGN_ANSWER_WORDS = {"signs",    "other_side", "reserved",
+                                                               "in_guild", "promised",   "low_worth"};
+
+constexpr std::string_view SignAnswerWord(SignAnswer answer)
+{
+    return SIGN_ANSWER_WORDS[static_cast<std::size_t>(answer)];
+}
+
+inline SignAnswer JudgeOffer(bool sameFaction, bool open, bool inGuild, bool promised, float worthToBot)
+{
+    if (!sameFaction)
+        return SignAnswer::OtherSide;
+    if (!open)
+        return SignAnswer::Reserved;
+    if (inGuild)
+        return SignAnswer::InGuild;
+    if (promised)
+        return SignAnswer::Promised;
+    return BotWants(worthToBot) ? SignAnswer::Signs : SignAnswer::LowWorth;
+}
+
 inline bool Signs(bool sameFaction, bool open, bool inGuild, bool promised, float worthToBot)
 {
-    return sameFaction && open && !inGuild && !promised && BotWants(worthToBot);
+    return JudgeOffer(sameFaction, open, inGuild, promised, worthToBot) == SignAnswer::Signs;
 }
 
 // ---- Changing

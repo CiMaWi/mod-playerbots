@@ -1289,7 +1289,7 @@ struct WhereService
     char const* What;
     std::array<char const*, 5> Asked;
 };
-inline constexpr std::array<WhereService, 12> WHERE_SERVICES = {{
+inline constexpr std::array<WhereService, 13> WHERE_SERVICES = {{
     {"vendor", {"vendor", "vendors", "merchant", "shop", "trader"}},
     {"bag vendor", {"bag vendor", "bags", "bag", "", ""}},
     {"repairs", {"repairs", "repair", "armorer", "", ""}},
@@ -1302,6 +1302,7 @@ inline constexpr std::array<WhereService, 12> WHERE_SERVICES = {{
     {"quest giver", {"quest giver", "quest givers", "quests", "", ""}},
     {"stable master", {"stable master", "stables", "stable", "", ""}},
     {"crafting station", {"", "", "", "", ""}},
+    {"guild master", {"guild master", "guild charter", "tabard designer", "", ""}},
 }};
 
 // The who, what and zone topics (LC18b, BridgeLookupRules.h): who a person is, what an item or a quest is, what a land

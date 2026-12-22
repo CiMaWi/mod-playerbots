@@ -62,6 +62,7 @@
 #include "GoalsJobInputs.h"
 #include "Group.h"
 #include "GroupPurposeMgr.h"
+#include "GuildBook.h"
 #include "InterludeInputs.h"
 #include "InventorySlots.h"
 #include "ItemUsageValue.h"
@@ -2700,6 +2701,32 @@ float AuctioneerWalkMinutes(PlayerbotAI* botAI, Player* bot)
     return std::numeric_limits<float>::infinity();
 }
 
+// Guilds WGU1c: the nearest guild master of the bot's side within the errand walk, for a bot with something to do there
+// (a view lookup for every other bot)
+void FillGuildMaster(Player* bot, PlannerIndexes const& indexes, Goals::Situation& situation,
+                     Upkeep::SafeAreas const* sick)
+{
+    GuildRules::MasterTask const task = Guilds::MasterTaskOf(bot->GetGUID().GetCounter());
+    if (task == GuildRules::MasterTask::None)
+        return;
+
+    float const runSpeed = bot->GetSpeed(MOVE_RUN);
+    auto const keep = [bot](Service const& spawn) { return Usable(bot, spawn.factionTemplate, spawn.zoneId); };
+    std::vector<Nearby> const found =
+        indexes.NearestWhere(ServiceKind::GuildMaster, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
+                             bot->GetPositionZ(), 1, keep, WorldTravel::ERRAND_MAX_WALK_MINUTES * MINUTE * runSpeed);
+    if (found.empty())
+        return;
+
+    Service const& spawn = indexes.services[found.front().index];
+    situation.guildMaster.due = true;
+    situation.guildMaster.target = spawn.entry;
+    situation.guildMaster.place = {spawn.mapId, spawn.x, spawn.y, spawn.z};
+    situation.guildMaster.walkMinutes = WorldTravel::WalkMinutes(found.front().distance, runSpeed);
+    situation.guildMaster.safe = sick && SafeWalk(bot, indexes, *sick, spawn);
+    situation.guildMasterCopper = GuildRules::PriceOf(task);
+}
+
 // NR14: the stops of the planner's errands of their own within the errand walk that trade with the bot, nearest
 // first, as the errand start finds them (TrainerSpawns, its mount vendors in reach): the riding trainers, the vendors
 // that sell a mount for gold; a sick bot's (`sick`, NR3) safe when its walk stays in its safe area. NQ7 (NQ.20): the
@@ -2974,6 +3001,8 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
         FillErrandSeen(botAI, bot, *indexes, situation, sick ? &*sick : nullptr, questing);
         GoalApply::BotGoals const* const goals = botAI->planner.goals.get();
         FillOwnStopsSeen(bot, *indexes, goals ? goals->plan.get() : nullptr, situation, sick ? &*sick : nullptr);
+        if (situation.governed)
+            FillGuildMaster(bot, *indexes, situation, sick ? &*sick : nullptr);
         // WS18g: its class trainers on its map within the errand walk and its riding trainers in reach, as services
         if (questing && !sick)
         {

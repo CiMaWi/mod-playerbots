@@ -6136,7 +6136,8 @@ int main()
             return RetryWaits(goals, GoalKind::Errand, NOW + 1);
         };
         bool ownMissed = true;
-        for (char const* reason : {Goals::TRAINING_REASON, Goals::RIDING_REASON, Goals::PET_REASON})
+        for (char const* reason :
+             {Goals::TRAINING_REASON, Goals::RIDING_REASON, Goals::PET_REASON, Goals::CHARTER_REASON})
             ownMissed = ownMissed && ownEnd(reason, false, Outcome::Finished) &&
                         !ownEnd(reason, true, Outcome::Finished) && !ownEnd(reason, false, Outcome::Interrupted);
         Check(ownMissed && !ownEnd("repair", false, Outcome::Finished),

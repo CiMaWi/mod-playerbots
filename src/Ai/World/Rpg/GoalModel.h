@@ -120,6 +120,7 @@ inline bool HearthErrandReason(std::string_view reason)
 constexpr char const* TRAINING_REASON = "training";
 constexpr char const* RIDING_REASON = "riding";
 constexpr char const* PET_REASON = "pet";
+constexpr char const* CHARTER_REASON = "charter";  // guilds WGU1c: what the guild book has it do at a guild master
 // NQ32 (NQ.18): wanted stock bought at a vendor at hand (the repair and the training at hand keep their own words)
 constexpr char const* STOCK_REASON = "stock";
 constexpr char const* NOFIGHT_REASON = "nofight";  // a test's nofight (Situation::fightsHeld) leaves the tame out
@@ -130,7 +131,7 @@ constexpr char const* STRENGTH_EARN_REASON = "earn";
 
 inline bool OwnStopReason(std::string_view reason)
 {
-    return reason == TRAINING_REASON || reason == RIDING_REASON || reason == PET_REASON;
+    return reason == TRAINING_REASON || reason == RIDING_REASON || reason == PET_REASON || reason == CHARTER_REASON;
 }
 constexpr float HEARTH_CAST_MINUTES = 10.0f / 60.0f;  // the hearthstone's cast
 // The questing test's setting (Playerbots.Test.QuestingOnly, questing WQ37): an option that does not serve levelling
@@ -857,6 +858,10 @@ struct Situation
     OwnStop training;         // NR14: the class trainer
     OwnStop riding;           // the riding trainer, or the mount vendor for a known rank
     OwnStop pet;              // a hunter's beast to tame
+    // Guilds WGU1c: the nearest guild master within the errand walk while the bot has something to do there; the map
+    // thread's, all of it. It is due only with its price above what the needs keep (bagKept)
+    OwnStop guildMaster;
+    std::uint32_t guildMasterCopper{0};
     // The stops the own stops' walks come from (NeedBridge::PlaceOwnStops), nearest first: the riding trainers and the
     // vendors that sell a mount for gold within the errand walk; the class trainers of the bot's class on every map,
     // map by map (the bot's map, the bind's, the others), each map's nearest first (NQ7: no walk cut, the job prices
@@ -2387,11 +2392,13 @@ private:
         NeedLevel const bagsLevel = ErrandBagsLevel(_bot, bags, W());
         // The level a sick bot's stone errand answers (AddSickHearthErrand): bags with nothing to sell ask no trip
         NeedLevel const sickLevel = std::max(repairLevel, bags.sellableSlots ? bagsLevel : NeedLevel::None);
-        // NR14 (NR.14): the stops of their own upkeep makes due, in the needs' fixed order (training, riding, the pet);
+        // NR14 (NR.14): the stops of their own upkeep makes due, in the needs' fixed order (training, riding, the pet),
+        // and the guild master's;
         // the first known one names the trip when nothing above does, the trip takes the others as any trip does. The
         // tame fights: a sick bot or one under a test's nofight is not offered it (NR.4)
-        OwnStop const* const owns[] = {&_situation.training, &_situation.riding, &_situation.pet};
-        char const* const ownReasons[] = {TRAINING_REASON, RIDING_REASON, PET_REASON};
+        OwnStop const* const owns[] = {&_situation.training, &_situation.riding, &_situation.pet,
+                                       &_situation.guildMaster};
+        char const* const ownReasons[] = {TRAINING_REASON, RIDING_REASON, PET_REASON, CHARTER_REASON};
         std::size_t first = std::size(owns);
         std::uint32_t ownDue = 0;
         bool strengthStop = false;  // the trip takes the visit Choose named (SG6): it is the strength option
@@ -2407,6 +2414,9 @@ private:
                 continue;
             }
             if (stop.walkMinutes < 0.0f || !std::isfinite(stop.walkMinutes) || (sick && !stop.safe))
+                continue;
+            std::uint32_t const price = owns[i] == &_situation.guildMaster ? _situation.guildMasterCopper : 0;
+            if (price && (_bot.money < price || _bot.money - price < _situation.bagKept))
                 continue;
             ++ownDue;
             first = std::min(first, i);

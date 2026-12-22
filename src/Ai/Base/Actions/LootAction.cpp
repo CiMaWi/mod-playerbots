@@ -19,6 +19,7 @@
 #include "GatherRules.h"
 #include "Group.h"
 #include "GuildMgr.h"
+#include "GuildRules.h"
 #include "GuildTaskMgr.h"
 #include "InventorySlots.h"
 #include "ItemDemand.h"
@@ -99,7 +100,9 @@ int32 FindVictim(PlayerbotAI* botAI, AiObjectContext* context, std::vector<Item*
         ItemTemplate const* proto = item->GetTemplate();
         bool const conjured = proto->IsConjuredConsumable() || proto->ItemLimitCategory == MANA_GEM_LIMIT_CATEGORY;
         bool const inKeptStock = keptStock.Take(item);
-        candidate.Protected = inKeptStock || !WorldTravel::InGeneralSlot(bot, item) ||
+        // A guild charter is worth nothing either, and the founder's guild hangs on it (guilds WGU1c)
+        candidate.Protected = inKeptStock || proto->ItemId == GuildRules::CHARTER_ITEM ||
+                              !WorldTravel::InGeneralSlot(bot, item) ||
                               (conjured && bot->CanUseItem(proto) == EQUIP_ERR_OK);
         if (!candidate.Protected)
         {

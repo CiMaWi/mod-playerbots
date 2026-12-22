@@ -279,6 +279,10 @@ struct NewRpgInfo
         WorldPosition stableBeastAt{};
         uint32 stableSinceMs{0};
         uint32 tameStabled{0};
+        // The guild master at this stop (guilds WGU1c): what the bot asked the guild book to do there, and when
+        uint32 guildMasterEntry{0};
+        uint8 masterTask{0};  // GuildRules::MasterTask; 0 = not asked yet
+        uint32 masterAskedMs{0};
         std::vector<ErrandTurnIn> turnIns;
         // The bank and mail errands of the stop (WB8b), each cleared when its visit starts: a banker visit before
         // the vendor part when it withdraws (it deposits in the same visit), after it when it only deposits; the

@@ -79,21 +79,21 @@ using namespace NewRpgInternal;
 
 namespace
 {
-// The stable masters on the bot's map that trade with it (WU21c), the nearest STABLE_STOPS within reach
-std::vector<Planner::Service const*> StableMasterSpawns(Player* bot, Planner::PlannerIndexes const& indexes,
-                                                        float reachYards)
+// The spawns of a kind on the bot's map that trade with it, the nearest KIND_STOPS within reach: the stable masters
+// (WU21c), the guild masters (guilds WGU1c)
+std::vector<Planner::Service const*> KindSpawns(Player* bot, Planner::PlannerIndexes const& indexes,
+                                                Planner::ServiceKind kind, float reachYards)
 {
-    constexpr std::size_t STABLE_STOPS = 3;
+    constexpr std::size_t KIND_STOPS = 3;
     std::vector<Planner::Service const*> result;
-    for (Planner::Nearby const& found :
-         indexes.NearestAll(Planner::ServiceKind::StableMaster, bot->GetMapId(), bot->GetPositionX(),
-                            bot->GetPositionY(), bot->GetPositionZ(), reachYards))
+    for (Planner::Nearby const& found : indexes.NearestAll(kind, bot->GetMapId(), bot->GetPositionX(),
+                                                           bot->GetPositionY(), bot->GetPositionZ(), reachYards))
     {
         Planner::Service const& spawn = indexes.services[found.index];
         if (!Planner::Usable(bot, spawn.factionTemplate, spawn.zoneId))
             continue;
         result.push_back(&spawn);
-        if (result.size() == STABLE_STOPS)
+        if (result.size() == KIND_STOPS)
             break;
     }
     return result;
@@ -584,7 +584,8 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
     bool const bankMailWanted =
         !botAI->HasGameClientMaster() &&
         BankMail::ErrandWaits(botAI->bankMail, bot->GetLevel(), [bot] { return WorldTravel::FreeGeneralSlots(bot); });
-    if (!WorldTravel::ErrandCheckPlans(nearest != nullptr, trainerWanted || bankMailWanted || pet))
+    uint8 const masterTask = visit ? PayableMasterTask(bot, UpkeepNeeds::MarketKept(needs)) : 0;
+    if (!WorldTravel::ErrandCheckPlans(nearest != nullptr, trainerWanted || bankMailWanted || pet || masterTask))
     {
         LOG_DEBUG("playerbots", "[New RPG] {} errands: no vendor on map {} ({} vendors, {} not usable)", bot->GetName(),
                   mapId, vendors.size(), refused);
@@ -736,8 +737,12 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
         AddProfessionTeachers(bot, *indexes, *index, profession->item, reachYards, snapshot.Stops);
     // The stable masters for a swap of the hunter's pet (WU21c)
     if (pet && pet->swap)
-        AddTrainerStops(StableMasterSpawns(bot, *indexes, reachYards), WorldTravel::SERVICE_STABLE_MASTER,
-                        snapshot.Stops);
+        AddTrainerStops(KindSpawns(bot, *indexes, Planner::ServiceKind::StableMaster, reachYards),
+                        WorldTravel::SERVICE_STABLE_MASTER, snapshot.Stops);
+    snapshot.MasterTask = masterTask;
+    if (masterTask)
+        AddTrainerStops(KindSpawns(bot, *indexes, Planner::ServiceKind::GuildMaster, reachYards),
+                        WorldTravel::SERVICE_GUILD_MASTER, snapshot.Stops);
     AddCompletedQuests(bot, snapshot.Completed);
     // Economy EC15b: the lagging line's town run, before the bank and mail part, which adds its town's stops
     AddCraftLine(botAI, bot, *indexes, reachYards, snapshot);
@@ -874,6 +879,9 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
                     stop.stableBeastAt = WorldPosition(snapshot.Stable.Place.MapId, snapshot.Stable.Place.X,
                                                        snapshot.Stable.Place.Y, snapshot.Stable.Place.Z);
                     break;
+                case WorldTravel::ErrandKind::Charter:
+                    stop.guildMasterEntry = tripStop.Id;
+                    break;
                 default:
                     break;
             }
@@ -985,6 +993,7 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
                                : dueOnTrip(WorldTravel::ErrandKind::Ride)       ? "ride_due"
                                : dueOnTrip(WorldTravel::ErrandKind::Stable)     ? "pet_swap"
                                : dueOnTrip(WorldTravel::ErrandKind::Tame)       ? "pet_due"
+                               : dueOnTrip(WorldTravel::ErrandKind::Charter)    ? "charter_due"
                                : order.reason                                   ? order.reason
                                                                                 : "worth_it";
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, tripWord, reason, tripMinutes * MINUTE, weighed);

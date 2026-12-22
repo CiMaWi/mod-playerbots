@@ -67,6 +67,7 @@ constexpr uint32_t CRAFT_SPELL = 2660;       // Rough Sharpening Stone
 constexpr uint32_t CRAFT_FOCUS = 1;          // the anvil's spell focus
 constexpr uint32_t WEAPON_SPELL = 198;       // One-Handed Maces
 constexpr uint32_t BEAST = 299;              // a tameable beast's creature entry (WU21b)
+constexpr uint32_t GUILD_MASTER = 9989;      // sells guild charters (guilds WGU1c)
 constexpr uint32_t STABLE_MASTER = 9988;     // a stable master's creature entry (WU21c)
 constexpr uint8_t RACE_HUMAN = 1;
 constexpr uint8_t RACE_ORC = 2;
@@ -2431,11 +2432,43 @@ inline void StableTrip(std::vector<Check>& checks)
             static_cast<uint8_t>(ErrandKind::Auction) == 17 && ServiceBitsDistinct() &&
             !(TRAINER_SERVICES & SERVICE_AUCTIONEER),
         "");
-    // The loadouts plan's kind and service (WLO6b): appended last, named, the PvP vendor a bit of its own, no trainer
-    Add(checks, "pvp gear: the errand kind is named pvp_gear and appended last, the PvP vendor's bit distinct",
-        std::string(ErrandKindName(ErrandKind::PvpGear)) == "pvp_gear" && ERRAND_KIND_COUNT == 19 &&
-            static_cast<uint8_t>(ErrandKind::PvpGear) + 1 == ERRAND_KIND_COUNT && ServiceBitsDistinct() &&
+    // The loadouts plan's kind and service (WLO6b): appended, named, the PvP vendor a bit of its own, no trainer
+    Add(checks, "pvp gear: the errand kind is named pvp_gear and appended, the PvP vendor's bit distinct",
+        std::string(ErrandKindName(ErrandKind::PvpGear)) == "pvp_gear" &&
+            static_cast<uint8_t>(ErrandKind::PvpGear) == 18 && ServiceBitsDistinct() &&
             SERVICE_PVP_VENDOR < (1u << SERVICE_STOCK_SHIFT) && !(TRAINER_SERVICES & SERVICE_PVP_VENDOR),
+        "");
+}
+
+// Guilds WGU1c: what the bot has to do at a guild master is a trip of its own there, past a nearer vendor; without a
+// task none is offered, and without a guild master in reach it is refused
+inline void GuildMasterTrip(std::vector<Check>& checks)
+{
+    ErrandSnapshot bot = Bot(10, 0);
+    bot.MasterTask = 1;
+    bot.Stops = {{PLAIN_VENDOR, At(60.0f, 0.0f), SERVICE_VENDOR},
+                 {GUILD_MASTER, At(600.0f, 0.0f), SERVICE_GUILD_MASTER}};
+    TripPlan const plan = Plan(bot, Request(bot));
+    bool const own = plan.Stops.size() == 1 && plan.Stops[0].Id == GUILD_MASTER &&
+                     HasErrand(plan.Stops[0], ErrandKind::Charter) && plan.Stops[0].Errands[0].Due &&
+                     plan.Refused.empty();
+    Add(checks, "guild master: a trip of its own to buy or turn in the charter", own, Describe(plan));
+
+    ErrandSnapshot idle = bot;
+    idle.MasterTask = 0;
+    TripPlan const none = Plan(idle, Request(idle));
+    ErrandSnapshot away = bot;
+    away.Stops.pop_back();
+    TripPlan const refused = Plan(away, Request(away));
+    Add(checks, "guild master: nothing to do there, no trip; none in reach, the errand refused",
+        none.Stops.empty() && none.Refused.empty() && refused.Stops.empty() && refused.Refused.size() == 1 &&
+            refused.Refused[0].Offer.Kind == ErrandKind::Charter,
+        Describe(none) + " / " + Describe(refused));
+
+    Add(checks, "guild master: the errand kind is named charter and appended last, its service bit distinct",
+        std::string(ErrandKindName(ErrandKind::Charter)) == "charter" && ERRAND_KIND_COUNT == 20 &&
+            ServiceBitsDistinct() && SERVICE_GUILD_MASTER < (1u << SERVICE_STOCK_SHIFT) &&
+            !(TRAINER_SERVICES & SERVICE_GUILD_MASTER),
         "");
 }
 
@@ -3605,6 +3638,7 @@ inline std::vector<Check> SyntheticChecks(uint64_t seed = DEFAULT_SEED)
     RidingWithoutVendor(checks);
     RidingCrowded(checks);
     PvpGearTrip(checks);
+    GuildMasterTrip(checks);
     WeaponTrip(checks);
     WeaponAtVendor(checks);
     ProfessionTrips(checks);

@@ -8,16 +8,15 @@
 #include "ArenaTeam.h"
 #include "BudgetValues.h"
 #include "Event.h"
-#include "EventLog.h"
+#include "GuildBook.h"
 #include "GuildMgr.h"
+#include "PetitionPackets.h"
 #include "PlayerbotOperations.h"
 #include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
 #include "RandomPlayerbotFactory.h"
 #include "ServerFacade.h"
 #include "SharedDefines.h"
-#include "ThreadCheck.h"
-#include "Upkeep.h"
 
 namespace
 {
@@ -28,47 +27,11 @@ void SendOnWorldThread(Player* bot, WorldPacket packet)
         std::make_unique<BotPacketOperation>(bot->GetGUID(), std::move(packet)));
 }
 
-// The new guild's emblem and veteran rights follow the charter turn-in, on the world thread
-void SetUpNewGuild(Player* bot)
-{
-    PLAYERBOT_CHECK_WORLD_THREAD("PetitionTurnIn SetUpNewGuild");
-    Guild* guild = sGuildMgr->GetGuildById(bot->GetGuildId());
-    if (!guild)
-        return;
-
-    // Ensure that bot has at least 10g for HandleSetEmblem can be managed core side
-    // (EMBLEM_PRICE = 10 * GOLD in core)
-    static constexpr uint32 REQUIRED = 10 * GOLD;
-    uint32 have = bot->GetMoney();  // actual money earned by bot in copper
-    if (have < REQUIRED && Upkeep::Granted(bot, UpkeepKind::Gold))
-    {
-        Upkeep::Note(bot, UpkeepKind::Gold, "guild_charter", 0, int64(REQUIRED - have));
-        // A grant, no income (EventLog::CountsAsIncome)
-        EventLog::SourceScope const grant("mgr_upkeep");
-        bot->ModifyMoney(int32(REQUIRED - have));  // add only the missing amount to bot to reach 10g
-    }
-
-    uint32 st, cl, br, bc, bg;
-    bg = urand(0, 51);
-    bc = urand(0, 17);
-    cl = urand(0, 17);
-    br = urand(0, 7);
-    st = urand(0, 180);
-    EmblemInfo emblemInfo(st, cl, br, bc, bg);
-
-    // A bot that keeps its possessions and cannot pay the price leaves the guild without an emblem
-    if (bot->GetMoney() >= REQUIRED)
-        guild->HandleSetEmblem(emblemInfo);  // official core handling
-
-    // LANG_GUILD_VETERAN -> can invite
-    guild->HandleSetRankInfo(2, {}, GR_RIGHT_GCHATLISTEN | GR_RIGHT_GCHATSPEAK | GR_RIGHT_INVITE);
-}
-
-// The charter turn-in makes the guild; what the action did with it right after now runs once the guild exists
+// The charter turn-in makes the guild, which gets its entry in the guild book
 class PetitionTurnInOperation : public PlayerbotOperation
 {
 public:
-    PetitionTurnInOperation(ObjectGuid botGuid, WorldPacket packet) : _botGuid(botGuid), _packet(std::move(packet)) {}
+    PetitionTurnInOperation(ObjectGuid botGuid, ObjectGuid charter) : _botGuid(botGuid), _charter(charter) {}
 
     bool Execute() override
     {
@@ -76,14 +39,7 @@ public:
         if (!bot)
             return false;
 
-        // A second turn-in queued before the first ran finds the bot in a guild already: only the one that made it
-        // sets it up
-        bool const hadGuild = bot->GetGuildId() != 0;
-        _packet.rpos(0);
-        bot->GetSession()->HandleTurnInPetitionOpcode(_packet);
-        if (!hadGuild && bot->GetGuildId())
-            SetUpNewGuild(bot);
-
+        GuildBook::Instance().TurnIn(bot, _charter);
         return true;
     }
 
@@ -97,7 +53,7 @@ public:
 
 private:
     ObjectGuid _botGuid;
-    WorldPacket _packet;
+    ObjectGuid _charter;
 };
 }  // namespace
 
@@ -115,32 +71,7 @@ bool BuyPetitionAction::Execute(Event /*event*/)
         if (guildName.empty())
             continue;
 
-        WorldPacket data(CMSG_PETITION_BUY);
-
-        data << pCreature->GetGUID();
-        data << uint32(0);
-        data << uint64(0);
-        data << guildName.c_str();
-        data << std::string("");
-        data << uint32(0);
-        data << uint32(0);
-        data << uint32(0);
-        data << uint32(0);
-        data << uint32(0);
-        data << uint32(0);
-        data << uint32(0);
-        data << uint16(0);
-        data << uint32(0);
-        data << uint32(0);
-        data << uint32(0);
-
-        for (uint8 i = 0; i < 10; ++i)
-            data << std::string("");
-
-        data << uint32(0);  // index
-        data << uint32(0);
-
-        SendOnWorldThread(bot, std::move(data));
+        SendOnWorldThread(bot, PetitionPackets::Buy(pCreature->GetGUID(), guildName));
 
         return true;
     }
@@ -210,27 +141,8 @@ bool PetitionOfferAction::Execute(Event event)
     if (!player)
         return false;
 
-    WorldPacket data(CMSG_OFFER_PETITION);
-
-    data << uint32(0);
-    data << petitions.front()->GetGUID();
-    data << guid;
-
-    QueryResult result =
-        CharacterDatabase.Query("SELECT playerguid FROM petition_sign WHERE player_account = {} AND petitionguid = {}",
-                                player->GetSession()->GetAccountId(), petitions.front()->GetGUID().GetCounter());
-    if (result)
-    {
-        return false;
-    }
-
-    SendOnWorldThread(bot, std::move(data));
-
-    result = CharacterDatabase.Query("SELECT playerguid FROM petition_sign WHERE petitionguid = {}",
-                                     petitions.front()->GetGUID().GetCounter());
-    uint8 signs = result ? (uint8)result->GetRowCount() : 0;
-
-    context->GetValue<uint8>("petition signs")->Set(signs);
+    SendOnWorldThread(bot, PetitionPackets::Offer(petitions.front()->GetGUID(), guid));
+    context->GetValue<uint8>("petition signs")->Reset();
 
     return true;
 }
@@ -309,17 +221,13 @@ bool PetitionTurnInAction::Execute(Event /*event*/)
         if (!pCreature)
             continue;
 
-        WorldPacket data(CMSG_TURN_IN_PETITION, 8);
-
         Item* petition = petitions.front();
 
         if (!petition)
             return false;
 
-        data << petition->GetGUID();
-
         PlayerbotWorldThreadProcessor::instance().RunNowOrQueue(
-            std::make_unique<PetitionTurnInOperation>(bot->GetGUID(), std::move(data)));
+            std::make_unique<PetitionTurnInOperation>(bot->GetGUID(), petition->GetGUID()));
 
         return true;
     }
