@@ -22,6 +22,7 @@
 #include "Chat.h"
 #include "Creature.h"
 #include "EventLog.h"
+#include "FightLinkRules.h"
 #include "FleeRules.h"
 #include "GameGraveyard.h"
 #include "GhostWait.h"
@@ -139,15 +140,14 @@ bool EngagedNow(PlayerbotAI* botAI, Player* bot)
     return EngagedBy(openWorld, pvpCombat, enemy && enemy->IsAlive() && enemy->GetTeamId() != bot->GetTeamId());
 }
 
-// Whether `unit` attacks `bot`: its victim is the bot or one of its pets, or its selected target is the bot or its
-// pet (a caster has no victim)
+// Whether `unit`, in PvP combat with `bot`, attacks it (FightLinkRules::Threatens): its victim is the bot or one of its
+// pets, or its selected target is the bot or its pet (a caster has no victim)
 bool Threatens(Unit* unit, Player* bot)
 {
     Unit* const victim = unit->GetVictim();
-    if (victim && victim->GetCharmerOrOwnerPlayerOrPlayerItself() == bot)
-        return true;
-    ObjectGuid const target = unit->GetTarget();
-    return target && (target == bot->GetGUID() || target == bot->GetPetGUID());
+    return FightLinkRules::Threatens(victim && victim->GetCharmerOrOwnerPlayerOrPlayerItself() == bot,
+                                     unit->GetTarget().GetRawValue(), bot->GetGUID().GetRawValue(),
+                                     bot->GetPetGUID().GetRawValue());
 }
 
 // The enemy players (alive, of the other team, on the bot's map) in PvP combat with the bot that attack it, by

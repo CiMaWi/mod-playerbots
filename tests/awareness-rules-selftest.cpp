@@ -41,6 +41,7 @@
 #include "DangerRules.h"
 #include "DeathEdgeRules.h"
 #include "DeathRowRules.h"
+#include "FightLinkRules.h"
 #include "FlightGateRules.h"
 #include "GearLevelRules.h"
 #include "RouteRules.h"
@@ -101,7 +102,7 @@ bool AllWordsDistinct()
 }
 
 template <typename Enum, typename Field>
-bool AllStored(Field Seen::* field)
+bool AllStored(Field Seen::*field)
 {
     for (int i = 0; i < static_cast<int>(Enum::Count); ++i)
     {
@@ -428,6 +429,68 @@ void Shuffle(std::vector<Item>& items, Generator& generator)
 {
     for (std::size_t i = items.size(); i > 1; --i)
         std::swap(items[i - 1], items[generator.Next() % i]);
+}
+
+// VW1: whom a unit fights. The old rule was the victim alone
+void TestFightLink()
+{
+    using FightLinkRules::FightsWhom;
+    using FightLinkRules::HostileActs;
+    using FightLinkRules::LinkFacts;
+    constexpr std::uint64_t FOE = 31;
+    constexpr std::uint64_t OTHER = 32;
+    auto const caster = [](std::uint64_t victim, std::uint64_t selected, HostileActs const& acts)
+    { return LinkFacts{true, true, victim, selected, true, acts}; };
+    HostileActs const none{};
+    HostileActs const reference{true, false, false};
+    HostileActs const cast{false, false, true};
+
+    Check(FightsWhom(caster(0, FOE, reference)) == FOE,
+          "link: a caster with no victim, in PvP combat with its selection");
+    Check(FightsWhom(caster(0, FOE, cast)) == FOE, "link: a caster in its first cast");
+    Check(FightsWhom(caster(OTHER, FOE, cast)) == FOE, "link: the selection goes before a stale victim");
+    Check(FightsWhom(caster(0, FOE, none)) == 0, "link: a bystander who only selects");
+    // An enemy who fights a creature with the bot selected: its creature stays its link
+    Check(FightsWhom(caster(OTHER, FOE, none)) == OTHER, "link: busy with a creature, the bot selected");
+    LinkFacts calm = caster(0, FOE, reference);
+    calm.inCombat = false;
+    Check(FightsWhom(calm) == 0, "link: out of combat a selection is none");
+    LinkFacts healer = caster(OTHER, FOE, cast);
+    healer.selectedIsFoe = false;
+    Check(FightsWhom(healer) == OTHER, "link: a friend selected leaves the victim");
+    healer.victim = 0;
+    Check(FightsWhom(healer) == 0, "link: a healer who only heals is not linked");
+
+    // A pet and a creature go by their victim on every input
+    bool same = true;
+    for (std::uint32_t bits = 0; bits < 64; ++bits)
+    {
+        LinkFacts facts{false,
+                        (bits & 1) != 0,
+                        (bits & 2) ? OTHER : 0,
+                        (bits & 4) ? FOE : 0,
+                        (bits & 8) != 0,
+                        {(bits & 16) != 0, (bits & 32) != 0, (bits & 16) != 0}};
+        same = same && FightsWhom(facts) == facts.victim;
+    }
+    Check(same, "link: a creature and a pet as before");
+
+    Check(!FightLinkRules::Hostile(none) && FightLinkRules::Hostile({false, true, false}), "link: hostile acts");
+    // World PvP's question keeps its meaning: the victim or the selection, whichever
+    using FightLinkRules::Threatens;
+    Check(Threatens(true, OTHER, BOT, 0), "threatens: swings at the bot while selecting another");
+    Check(Threatens(false, BOT, BOT, 0) && Threatens(false, 77, BOT, 77), "threatens: the bot or its pet selected");
+    Check(!Threatens(false, OTHER, BOT, 77) && !Threatens(false, 0, BOT, 0),
+          "threatens: no pet is not selected by none");
+
+    // Two casters without a victim close one fight for whoever of the two is asked, and a third beside them joins it
+    std::uint64_t const mage = FightsWhom(caster(0, BOT, reference));
+    std::uint64_t const own = FightsWhom(caster(0, 21, reference));
+    Picture picture = Build({Unit(21, Side::Enemy, mage), Unit(11, Side::Ally, FightsWhom(caster(0, 21, cast))),
+                             Unit(22, Side::Enemy, FightsWhom(caster(0, BOT, none)))},
+                            own);
+    Check(SidesAre(picture, BOT, {11}, {21}) && SidesAre(picture, 21, {}, {11, BOT}) && InNoList(picture, 22),
+          "link: a fight of casters has both its sides");
 }
 
 // Case 2, the lists: only a fighting unit's link is a fight, and a dead unit is in no list
@@ -17441,6 +17504,7 @@ int main(int argc, char** argv)
     TestAge();
     TestLeavesOut();
     TestReasons();
+    TestFightLink();
     TestBusyInLists();
     TestTwoFights();
     TestPlayers();
