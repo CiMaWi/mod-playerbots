@@ -4369,13 +4369,12 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
 
     bool const focusAct = onFocus && ClassifyFocusAct(target->GetGUID().GetRawValue(), ownBefore.GetRawValue(),
                                                       tactics->focusState->Target.Pick.Guid) == FocusAct::Focus;
-    // After the cast and after a refused one alike: a bot left with another selection (itself, after a refused cast on
-    // itself) loses the walk to its target, which the steering layer keeps by the selection
-    auto const restoreSelection = [this, &oldSel, target, focusAct]()
+    // A refused cast gives back the selection it found: the steering layer keeps the walk to the target by it, so a bot
+    // left with itself selected would stand
+    auto const refuse = [this, &oldSel]()
     {
-        if (oldSel || focusAct)
-            bot->SetSelection(ObjectGuid(
-                FocusSelectionAfterCast(oldSel.GetRawValue(), target->GetGUID().GetRawValue(), focusAct)));
+        bot->SetSelection(oldSel);
+        return false;
     };
 
     bot->SetSelection(target->GetGUID());
@@ -4393,8 +4392,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
             tactics->GetTurnState().NoteCastWait(target->GetGUID().GetRawValue(), getMSTime());
 
             SetNextCheckDelay(sPlayerbotAIConfig.NaturalFacing.CastRetryMs);
-            restoreSelection();
-            return false;
+            return refuse();
         }
         // failWithDelay = true;
     }
@@ -4404,8 +4402,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     if (failWithDelay)
     {
         SetNextCheckDelay(sPlayerbotAIConfig.ReactDelay);
-        restoreSelection();
-        return false;
+        return refuse();
     }
 
     Spell* spell = new Spell(bot, spellInfo, TRIGGERED_NONE);
@@ -4513,8 +4510,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
         Steering::FightMoveRefused(this);
         SetNextCheckDelay(sPlayerbotAIConfig.ReactDelay);
         delete spell;
-        restoreSelection();
-        return false;
+        return refuse();
     }
 
     // spell->m_targets.SetUnitTarget(target);
@@ -4624,8 +4620,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
             TellMasterNoFacing(out);
         }
 
-        restoreSelection();
-        return false;
+        return refuse();
     }
     // if (spellInfo->Effects[0].Effect == SPELL_EFFECT_OPEN_LOCK || spellInfo->Effects[0].Effect ==
     // SPELL_EFFECT_SKINNING)
@@ -4652,7 +4647,9 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
 
     aiObjectContext->GetValue<PositionMap&>("position")->Get()["random"].Reset();
 
-    restoreSelection();
+    if (oldSel || focusAct)
+        bot->SetSelection(
+            ObjectGuid(FocusSelectionAfterCast(oldSel.GetRawValue(), target->GetGUID().GetRawValue(), focusAct)));
 
     if (HasStrategy("debug spell", BOT_STATE_NON_COMBAT))
     {
