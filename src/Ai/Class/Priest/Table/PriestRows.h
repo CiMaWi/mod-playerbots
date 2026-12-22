@@ -51,6 +51,16 @@ inline constexpr auto ManaRows = spec::Rows(spec::Recover("shadowfiend", spec::M
                                             spec::Recover("inner focus", spec::ManaTier::Medium),
                                             spec::Recover("hymn of hope", spec::ManaTier::Low));
 
+// Rotation, right after ManaRows: Inner Fire back on the bot in a fight at the mana line (KC.64): it lasts 30 minutes
+// but runs out of charges when hit, and the out-of-fight buff comes only once the fight is over
+inline constexpr auto InnerFireRows =
+    spec::Rows(spec::Renewal("inner fire", spec::Subject::Self).When(spec::Trigger("damage mana")));
+
+// Dispel, right after CureRows of the damage tables: Dispel Magic takes a magic buff off the creature (KC.64; the
+// base's target aura trigger, as the mage's Spellsteal)
+inline constexpr auto PurgeRows =
+    spec::Rows(spec::Dispel("dispel magic on target", DispelOn::Enemy, DispelType::Magic));
+
 // Rotation, option "healer dps" of the heal tables: damage while nobody needs a heal; Mind Blast above Smite
 // (PRIEST-12)
 inline constexpr auto HealerDpsRows = spec::Rows(

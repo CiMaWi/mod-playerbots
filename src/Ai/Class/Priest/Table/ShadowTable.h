@@ -23,7 +23,7 @@ inline constexpr auto ShadowRows = spec::Rows(
     // Survive: Dispersion beside Desperate Prayer, which the old list held at the same relevance
     spec::Defensive("dispersion", HealthTier::Critical), SurviveRows,
     // Dispel
-    CureRows,
+    CureRows, PurgeRows,
     // Interrupt
     spec::Interrupt("silence"), spec::Interrupt("silence on enemy healer", spec::Who::EnemyHealer),
     // Move: the shield needs no step out of Shadowform, which the spell allows (15.4)
@@ -37,6 +37,7 @@ inline constexpr auto ShadowRows = spec::Rows(
     spec::Heal("renew on party", HealthTier::Medium).When(spec::Lacks("shadowform")), FleeHinderRows,
     // Rotation
     ShieldRows, race::RaceCooldownRows, RotationRows, spec::Recover("dispersion", spec::ManaTier::Low), ManaRows,
+    InnerFireRows,
     // option "shadow aoe"
     spec::Aoe("mind sear", spec::Centre::Target, 3).When(spec::Trigger("damage mana")).Option("shadow aoe"),
     // option "shadow debuff"

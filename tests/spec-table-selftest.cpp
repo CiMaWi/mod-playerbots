@@ -2181,6 +2181,78 @@ void TestHolyDpsNoPlague()
     Check(!HolyDpsHasNoShadowDots(mutant), "holy dps: mutant: the attacker's Vampiric Touch row back fails the rule");
 }
 
+// KC13d-1 (KC.64): Inner Fire stands in the Rotation band right after the mana rows of the four priest tables, behind
+// the mana line; Dispel Magic on the creature follows the cure rows of the two damage tables
+spec::Row const* PriestRowAt(std::vector<spec::Row> const& rows, std::string_view action, size_t& at)
+{
+    for (size_t i = 0; i < rows.size(); ++i)
+        if (rows[i].action == action)
+        {
+            at = i;
+            return &rows[i];
+        }
+    return nullptr;
+}
+
+bool PriestInnerFireHolds(std::vector<spec::Row> const& rows)
+{
+    size_t at = 0;
+    spec::Row const* fire = PriestRowAt(rows, "inner fire", at);
+    if (!fire || fire->kind != spec::Kind::Renewal || fire->subject != spec::Subject::Self || !fire->instead.empty() ||
+        spec::CheckRow(*fire) != spec::Fault::None || !HasNamedTerm(*fire, spec::Atom::Trigger, "damage mana"))
+        return false;
+    size_t hymn = 0;
+    return PriestRowAt(rows, "hymn of hope", hymn) && hymn < at;
+}
+
+bool PriestPurgeHolds(std::vector<spec::Row> const& rows)
+{
+    size_t at = 0;
+    spec::Row const* purge = PriestRowAt(rows, "dispel magic on target", at);
+    size_t cure = 0;
+    return purge && purge->kind == spec::Kind::Dispel && purge->dispelOn == spec::DispelOn::Enemy &&
+           purge->dispelType == spec::DispelType::Magic && PriestRowAt(rows, "cure disease on party", cure) &&
+           cure < at;
+}
+
+void TestPriestOwnRules()
+{
+    for (spec::TableView const& table : {priest::DiscTable.View(), priest::HolyHealTable.View(),
+                                         priest::HolyDpsTable.View(), priest::ShadowTable.View()})
+    {
+        std::string const name(table.name);
+        std::vector<spec::Row> const rows = RowsOf(table);
+        Check(PriestInnerFireHolds(rows), name + ": Inner Fire after the mana rows, behind the mana line");
+        std::vector<spec::Row> mutant = rows;
+        for (spec::Row& row : mutant)
+            if (row.action == "inner fire")
+                row = WithoutTerm(row, spec::Atom::Trigger);
+        Check(!PriestInnerFireHolds(mutant), name + ": mutant: Inner Fire without the mana line fails it");
+        mutant = rows;
+        mutant.erase(std::remove_if(mutant.begin(), mutant.end(),
+                                    [](spec::Row const& row) { return row.action == "inner fire"; }),
+                     mutant.end());
+        Check(!PriestInnerFireHolds(mutant), name + ": mutant: no Inner Fire row fails it");
+    }
+
+    for (spec::TableView const& table : {priest::HolyDpsTable.View(), priest::ShadowTable.View()})
+    {
+        std::string const name(table.name);
+        std::vector<spec::Row> const rows = RowsOf(table);
+        Check(PriestPurgeHolds(rows), name + ": Dispel Magic on the creature after the cure rows");
+        std::vector<spec::Row> mutant = rows;
+        for (spec::Row& row : mutant)
+            if (row.action == "dispel magic on target")
+                row.dispelOn = spec::DispelOn::Party;
+        Check(!PriestPurgeHolds(mutant), name + ": mutant: the purge row on the party fails it");
+        mutant = rows;
+        mutant.erase(std::remove_if(mutant.begin(), mutant.end(),
+                                    [](spec::Row const& row) { return row.action == "dispel magic on target"; }),
+                     mutant.end());
+        Check(!PriestPurgeHolds(mutant), name + ": mutant: no purge row fails it");
+    }
+}
+
 int main()
 {
     TestInvariant();
@@ -2218,6 +2290,7 @@ int main()
     TestPriestManaLine();
     TestPriestSurvival();
     TestHolyDpsNoPlague();
+    TestPriestOwnRules();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

@@ -22,7 +22,7 @@ inline constexpr auto HolyDpsRows = spec::Rows(
     // Survive
     SurviveRows,
     // Dispel
-    CureRows,
+    CureRows, PurgeRows,
     // Flight (awareness AS12b): the move tools and the racials
     race::RaceRows,
     // Heal: below Flash Heal its old alternatives (Greater Heal, then Heal, then Lesser Heal) as the next rows, tried
@@ -33,7 +33,7 @@ inline constexpr auto HolyDpsRows = spec::Rows(
     // Flight (awareness AS12b): the hinders
     FleeHinderRows,
     // Rotation
-    ShieldRows, race::RaceCooldownRows, RotationRows, ManaRows,
+    ShieldRows, race::RaceCooldownRows, RotationRows, ManaRows, InnerFireRows,
     // option "shadow aoe"
     spec::Aoe("mind sear", spec::Centre::Target, 3).When(spec::Trigger("damage mana")).Option("shadow aoe"),
     // option "shadow debuff"
