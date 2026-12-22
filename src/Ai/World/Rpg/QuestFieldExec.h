@@ -641,7 +641,7 @@ inline bool RefuseNeed(std::span<QuestOrderOpen> open, std::size_t need)
 }
 
 // Questing-3 QT32 (QT.20): an open explore need of an order at its area trigger, the trigger's map and centre. The
-// executor lists the needs whose quest has not explored yet (the log slot does not carry the flag)
+// executor lists the needs whose quest has not explored yet (an explored slot has no explore need)
 struct TriggerSpot
 {
     std::uint32_t need{0};  // into QuestOrderRun::open

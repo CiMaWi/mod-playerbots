@@ -636,7 +636,10 @@ void FillSlots(Player* bot, std::vector<QuestSlot>& quests)
             entry.counters[counter] = bot->GetQuestSlotCounter(slot, counter);
         auto const it = statuses.find(quest);
         if (it != statuses.end())
+        {
             std::copy(std::begin(it->second.ItemCount), std::end(it->second.ItemCount), entry.items.begin());
+            entry.explored = it->second.Explored;
+        }
         quests.push_back(entry);
     }
 }
