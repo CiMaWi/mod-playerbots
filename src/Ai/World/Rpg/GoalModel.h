@@ -23,6 +23,7 @@
 
 #include "AssemblyRules.h"
 #include "AuctionBuyList.h"
+#include "CompanyRules.h"
 #include "DungeonWishRules.h"
 #include "ErrandRules.h"
 #include "FarTaste.h"
@@ -139,8 +140,12 @@ constexpr char const* QUESTING_ONLY_REASON = "questing_only";
 // (WS13a, WS.33) keeps every option: GroupPurposeRules::Kind::Questing's number (PlannerService checks both agree)
 constexpr char const* PURPOSE_REASON = "purpose";
 constexpr std::uint8_t PURPOSE_KIND_QUESTING = 1;
+// Groups-2 GR12a (GR.6): a company's members keep their planners as a questing group's do, with no group plan
+constexpr std::uint8_t PURPOSE_KIND_COMPANY = 4;
 // Groups-guilds WS18f (WS.65, WS.66): what a questing group's member's own plan leaves to the group's
 constexpr char const* QUESTING_GROUP_REASON = "qgroup";
+// Groups-2 GR14 (GR.7, plan 3.4): what a company member's own plan leaves outside the company set (LeftToCompany)
+constexpr char const* COMPANY_REASON = "company";
 
 // Needs-and-errands-4 NQ1 (NQ.1, plan 3.2): an inn is worth binding at when this many quests of the log call the bot
 // back near it (HomeRating; a first value); an inn in the bot's own capital is rated this at least
@@ -836,6 +841,13 @@ struct Situation
     bool questsHeld{false};              // a test's noquest (TestConstraints): no quest goal is offered
     bool fightsHeld{false};              // a test's nofight (TestConstraints): no creature stop is offered
     bool bound{false};  // planner-4 PW1: at or past the no-option bound (GoalApply::AtBound): the stone home is offered
+    // Groups-2 GR15 (GR.9): a company member's own need whose wish is going (CompanyRules::Passes): the options of its
+    // kind and reason pass the company gate (LeftToCompany); kind None: none
+    struct WishGoing
+    {
+        GoalKind kind{GoalKind::None};
+        std::string reason;
+    } wishGoing;
     // The questing test's setting (questing WQ37, WQ.50 item 5), copied from the config on the map thread: only the
     // options that serve levelling are kept (GoalBuilder::Add)
     bool questingOnly{false};
@@ -1144,6 +1156,9 @@ struct Ranked
     // and the bot's chance to take it as variation at a checkpoint (VariationChance); none: no draw
     std::optional<Option> variation;
     float variationChance{0.0f};
+    // Groups-2 GR15 (GR.9, plan 3.3): a company member's first-ranked option outside the company set, when it ranks
+    // before every kept option: the member's wish (WantOf, CompanyRules::WishOf); none: no wish from its own plan
+    std::optional<Option> wish;
     std::optional<StrengthPlan> strength;  // asked at a checkpoint with the parts read (GoalBuilder::ChooseStrength)
     std::optional<SessionPlan> session;    // WPC29: asked at a checkpoint, chosen or why none (ChooseSession)
 };
@@ -1571,6 +1586,48 @@ inline Model Prepare(Snapshot const& bot, Situation const& situation)
     return model;
 }
 
+// Groups-2 GR14 (GR.7, plan 3.4): a company member's option as its company sees it (CompanyRules::PlanOption): its
+// near route is its share of the board's plan near the person (the way to the person once the person left the reach
+// is that share's far order), every other option is outside. The fight at hand is the quest look's, no option
+inline CompanyRules::PlanOption CompanyOptionOf(Option const& option)
+{
+    return option.kind == GoalKind::Quest && option.targetType == TargetType::Route && option.reason == ROUTE_REASON
+               ? CompanyRules::PlanOption::Share
+               : CompanyRules::PlanOption::Outside;
+}
+
+// Groups-2 GR15 (plan 3.5): an outside option by what it is to a wish (CompanyRules::Want): an errand or bag buy (the
+// stone home at the bound too), a class quest, the hearth, a Join to an offer, another purpose's party (a dungeon, an
+// elite quest); the rest (a grind, a gather, fishing, a trip, a zone or far move) has no wish of its own. A share is
+// none: it is the company set
+inline CompanyRules::Want WantOf(Option const& option)
+{
+    using CompanyRules::Want;
+    switch (option.kind)
+    {
+        case GoalKind::Errand:
+        case GoalKind::BuyBag:
+            return Want::Errand;
+        case GoalKind::Hearth:
+            return Want::Hearth;
+        case GoalKind::Join:
+            return Want::Offer;
+        case GoalKind::Dungeon:
+        case GoalKind::EliteQuest:
+            return Want::Purpose;
+        case GoalKind::Quest:
+            if (option.reason == ClassQuests::REASON_WORD)
+                return Want::ClassQuest;
+            return CompanyRules::CompanySet(CompanyOptionOf(option)) ? Want::None : Want::Other;
+        case GoalKind::None:
+        case GoalKind::SickWait:
+        case GoalKind::Count:
+            return Want::None;
+        default:
+            return Want::Other;
+    }
+}
+
 class GoalBuilder
 {
 public:
@@ -1728,6 +1785,15 @@ private:
         _ranked.dropped.push_back({option.kind, option.target, reason});
     }
 
+    // Groups-2 GR1a (GR.3): a member's own pressing need passes the group like the forced hearth: an errand (or bag
+    // buy) whose need is at least Pressing, the level a lone bot's repair gate reads (AddErrand), is the member's own
+    // and ranks as for the bot alone; the member is then on an interlude for the board
+    static bool PassesGroup(Option const& option)
+    {
+        return (option.kind == GoalKind::Errand || option.kind == GoalKind::BuyBag) &&
+               option.level >= NeedLevel::Pressing;
+    }
+
     // Groups-guilds WS18f (WS.65, WS.66): the options that are the group's to decide while the bot is in a questing
     // group: every errand (the craft station and the pet too) and bag buy, a grind, a zone move and its own far route.
     // The group's far stop arrives as the member's near share and stays. A sick bot keeps the sick gate's options.
@@ -1735,7 +1801,7 @@ private:
     bool LeftToGroup(Option const& option) const
     {
         if (!_bot.purpose || _bot.purposeKind != PURPOSE_KIND_QUESTING || Sick() ||
-            option.reason == BOUND_HEARTH_REASON)
+            option.reason == BOUND_HEARTH_REASON || PassesGroup(option))
             return false;
         switch (option.kind)
         {
@@ -1751,13 +1817,39 @@ private:
         }
     }
 
+    // GR14: what a company member's own plan does not start: every option outside the company set
+    // (CompanyRules::CompanySet), as a questing member's group decides its own (LeftToGroup). A sick bot keeps the sick
+    // gate's options. GR15 (GR.9): an own need, pressing or not, and the stone home at the bound are the member's wish
+    // (Ranked::wish) and pass only once that wish is going (Situation::wishGoing, as a pressing need passes a questing
+    // group). O(1)
+    bool LeftToCompany(Option const& option) const
+    {
+        if (!_bot.purpose || _bot.purposeKind != PURPOSE_KIND_COMPANY || Sick() || option.kind == GoalKind::SickWait)
+            return false;
+        if (CompanyRules::CompanySet(CompanyOptionOf(option)))
+            return false;
+        Situation::WishGoing const& going = _situation.wishGoing;
+        return !(CompanyRules::OwnNeed(WantOf(option)) && going.kind != GoalKind::None && option.kind == going.kind &&
+                 option.reason == going.reason);
+    }
+
+    // GR15 (plan 3.3): an option the company gate dropped, valued as any: the first-ranked is kept as the wish
+    void KeepOutside(Option option)
+    {
+        if (!_outside || RankBefore(option, *_outside))
+            _outside = std::move(option);
+    }
+
     // Groups and guilds WS20f (WS.84; WS18f's service stop): a questing member's near route is its share of its
     // group's plan and stays its route option also when it earns nothing (help orders only, the service stop, the trip
-    // to the group's stop from another map): worth nothing, so no figure (QuestGroupRules::Figures::idle)
+    // to the group's stop from another map): worth nothing, so no figure (QuestGroupRules::Figures::idle). GR14: a
+    // company member's share too (the way to the person, the pin's order)
     bool GroupShare(Option const& option) const
     {
-        return _bot.purpose && _bot.purposeKind == PURPOSE_KIND_QUESTING && option.kind == GoalKind::Quest &&
-               option.targetType == TargetType::Route && option.reason == ROUTE_REASON;
+        return _bot.purpose &&
+               (_bot.purposeKind == PURPOSE_KIND_QUESTING || _bot.purposeKind == PURPOSE_KIND_COMPANY) &&
+               option.kind == GoalKind::Quest && option.targetType == TargetType::Route &&
+               option.reason == ROUTE_REASON;
     }
 
     // The questing test's keep list (questing WQ37, WQ.50 item 5): quests, a move to another zone or hub, rest, the
@@ -1789,15 +1881,20 @@ private:
     void Add(Option option, RiskInput const& risk)
     {
         ++_ranked.considered;
-        if (_situation.questsHeld && (option.kind == GoalKind::Quest || option.kind == GoalKind::EliteQuest))
+        // A test's noquest holds the quest goals the bot would choose. Groups-2 GR16d: a company member's share is its
+        // way to its person (plan 3.3, keeping up), not a quest goal of its own: it stays
+        if (_situation.questsHeld && (option.kind == GoalKind::Quest || option.kind == GoalKind::EliteQuest) &&
+            !(_bot.purpose && _bot.purposeKind == PURPOSE_KIND_COMPANY &&
+              CompanyRules::CompanySet(CompanyOptionOf(option))))
         {
             Drop(option, "noquest");
             return;
         }
         // A live purpose (WS12d): only Join and the sick wait; a sick bot keeps the sick gate below. A questing group's
-        // member plans as a bot alone (WS13a) but for what its group decides (LeftToGroup)
-        if (_bot.purpose && _bot.purposeKind != PURPOSE_KIND_QUESTING && !Sick() && option.kind != GoalKind::Join &&
-            option.kind != GoalKind::SickWait)
+        // member plans as a bot alone (WS13a) but for what its group decides (LeftToGroup); a company's (GR12a) but
+        // for what is outside its company set (GR14, LeftToCompany)
+        if (_bot.purpose && _bot.purposeKind != PURPOSE_KIND_QUESTING && _bot.purposeKind != PURPOSE_KIND_COMPANY &&
+            !Sick() && option.kind != GoalKind::Join && option.kind != GoalKind::SickWait)
         {
             Drop(option, PURPOSE_REASON);
             return;
@@ -1807,6 +1904,9 @@ private:
             Drop(option, QUESTING_GROUP_REASON);
             return;
         }
+        // GR15: an option outside the company set is valued as any (the first-ranked is the member's wish) and dropped
+        // with reason company once it would be kept
+        bool const outside = LeftToCompany(option);
         if (_situation.questingOnly && !ServesLevelling(option))
         {
             Drop(option, QUESTING_ONLY_REASON);
@@ -1846,6 +1946,12 @@ private:
             (option.value <= 0.0f && option.level < NeedLevel::Pressing && !GroupShare(option)))
         {
             Drop(option, option.value <= 0.0f ? "no_value" : "bad_input");
+            return;
+        }
+        if (outside)
+        {
+            Drop(option, COMPANY_REASON);
+            KeepOutside(std::move(option));
             return;
         }
         _options.push_back(std::move(option));
@@ -2808,6 +2914,9 @@ private:
         }
         // While sick the only rest is the sickness rest (AddSickRest): any other best option passed the sick gate
         _ranked.sickGoal = Sick() && !_ranked.options.empty() && _ranked.options.front().kind != GoalKind::SickWait;
+        // GR15 (plan 3.3): the first-ranked outside option is the member's wish when it ranks before every kept one
+        if (_outside && (_ranked.options.empty() || RankBefore(*_outside, _ranked.options.front())))
+            _ranked.wish = std::move(_outside);
         _ranked.ok = true;
         return std::move(_ranked);
     }
@@ -2817,7 +2926,8 @@ private:
     Model const _model;
     Ranked _ranked;
     std::vector<Option> _options;
-    bool _routed{false};  // the route's option is kept (AddRoute)
+    std::optional<Option> _outside;  // GR15: the first-ranked option the company gate dropped
+    bool _routed{false};             // the route's option is kept (AddRoute)
     // WPC29: the laps and fishing trips the profession options offer, for ChooseSession
     struct SessionCandidate
     {

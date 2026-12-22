@@ -33,8 +33,10 @@ enum class Kind : uint8_t
     Dungeon = 2,     // a dungeon run (dungeons WD5c): goes on past Ready, its run's end ends it
     EliteQuest = 3,  // recruit what an elite quest lacks (WS3b, section 3.9 point 8): a lone bot's request, or its
                      // questing group's purpose reopened; goes on as Questing at Ready
+    Company = 4,     // a person's group with a random bot (groups-2 GR11, CompanyRules): owned by the person, set and
+                     // ended by membership; origin (and target) hold its aim, the purpose it replaced
 };
-constexpr std::array<std::string_view, 4> KIND_WORDS = {"meet", "questing", "dungeon", "elite"};
+constexpr std::array<std::string_view, 5> KIND_WORDS = {"meet", "questing", "dungeon", "elite", "company"};
 
 // Stored as the number (playerbots_group_purpose.state)
 enum class State : uint8_t
@@ -59,13 +61,15 @@ enum class EndReason : uint8_t
     // (QuestGroupRules::NoPlan, NO_PLAN_CAUSE). 6 is no purpose's: the `Assembly end` row's hand-over
     // (AssemblyRules HANDED_OVER_CODE), so its word stays empty
     NoPlan = 7,
+    PersonLeft = 8,  // a company's last person left (groups-2 GR11)
+    Replaced = 9,    // a purpose a company took over (its aim)
     // Dungeons-2 WE5: a set-out dungeon party not all inside within Playerbots.Assembly.DungeonEntrySeconds
-    // (EntryBoundPassed). 8 and 9 are taken on an unlanded plan branch (groups-2)
+    // (EntryBoundPassed)
     NeverIn = 10
 };
 constexpr uint8_t HANDED_OVER_SLOT = 6;  // END_WORDS' empty slot: the hand-over's code, no end reason
-constexpr std::array<std::string_view, 11> END_WORDS = {"", "done",    "failed", "deadline", "cancelled", "lost_member",
-                                                        "", "no_plan", "",       "",         "never_in"};
+constexpr std::array<std::string_view, 11> END_WORDS = {
+    "", "done", "failed", "deadline", "cancelled", "lost_member", "", "no_plan", "person_left", "replaced", "never_in"};
 
 // A console `group purpose` set without seconds; an assembly's default is Playerbots.Assembly.DeadlineSeconds
 constexpr uint32_t DEFAULT_DEADLINE_SECONDS = 3600;
@@ -87,7 +91,8 @@ struct Purpose
     uint8_t step = 0;   // an assembly's current step while live; at a Failed end the failed one (failed:<step>)
     std::string needs;  // an assembly's needs (section 3.5), empty in WS10
     // Dungeons WD26: the kind a reopened purpose came from (ReopensAs: Questing), which it returns to at its end
-    // (ReturnsAs); Meet, stored 0, for a purpose set as it is or back to its first kind
+    // (ReturnsAs); Meet, stored 0, for a purpose set as it is or back to its first kind. A Company's aim (groups-2
+    // GR11): the kind it replaced, with an elite quest's id in target
     Kind origin = Kind::Meet;
 };
 
@@ -155,14 +160,20 @@ inline bool ReopensAs(Kind from, Kind to)
     return from == Kind::Questing && (to == Kind::EliteQuest || to == Kind::Dungeon);
 }
 // The kind a purpose that ends while its group lives goes on as (GroupPurposeMgr::QuestOn): its origin when it was
-// reopened, else the kind it goes on as at Ready. The kind itself: it ends
+// reopened, else the kind it goes on as at Ready. The kind itself: it ends (a Company always: its origin is its aim)
 inline Kind ReturnsAs(Purpose const& purpose)
 {
+    if (purpose.kind == Kind::Company)
+        return Kind::Company;
+
     return purpose.origin != Kind::Meet ? purpose.origin : AfterReady(purpose.kind);
 }
-// The origin a stored purpose may hold: none, or the kind it reopened from
+// The origin a stored purpose may hold: none, the kind it reopened from, or a Company's aim (questing, an elite quest)
 inline bool OriginFits(Purpose const& purpose)
 {
+    if (purpose.kind == Kind::Company)
+        return purpose.origin == Kind::Meet || purpose.origin == Kind::Questing || purpose.origin == Kind::EliteQuest;
+
     return purpose.origin == Kind::Meet || ReopensAs(purpose.origin, purpose.kind);
 }
 
@@ -183,15 +194,15 @@ inline std::vector<size_t> QuestingLeavers(std::vector<bool> const& removable, s
     return leavers;
 }
 
-// A kind with assembly seeks and gathers its members; one without (Questing) is set for a party that exists, at Ready
-// at once: its owner takes over from the start
-inline bool Assembles(Kind kind) { return kind != Kind::Questing; }
-// A kind with no deadline stores 0 (WS13a: Questing ends by its members, never by time; lab-clock shifts only
-// deadlines above 0)
-inline bool HasDeadline(Kind kind) { return kind != Kind::Questing; }
-// A kind whose members plan as bots alone, every option and every errand (WS13a, WS.33); the others keep their members
-// to Join and the sick wait while they live
-inline bool MembersPlayFree(Kind kind) { return kind == Kind::Questing; }
+// A kind with assembly seeks and gathers its members; one without (Questing, Company) is set for a party that exists,
+// at Ready at once: its owner takes over from the start
+inline bool Assembles(Kind kind) { return kind != Kind::Questing && kind != Kind::Company; }
+// A kind with no deadline stores 0 (WS13a: Questing and Company end by their members, never by time; lab-clock shifts
+// only deadlines above 0)
+inline bool HasDeadline(Kind kind) { return kind != Kind::Questing && kind != Kind::Company; }
+// A kind whose members plan as bots alone, every option and every errand (WS13a, WS.33; a company's keep their planner,
+// groups-2 3.3); the others keep their members to Join and the sick wait while they live
+inline bool MembersPlayFree(Kind kind) { return kind == Kind::Questing || kind == Kind::Company; }
 // The group is gone (the core disbands it when one member would remain): a kind that ends at fewer than two members is
 // done there, the others are cancelled
 inline EndReason DisbandReason(Kind kind) { return kind == Kind::Questing ? EndReason::Done : EndReason::Cancelled; }
@@ -464,6 +475,19 @@ public:
             return Result::NoDeadline;
 
         return Admit(purpose);
+    }
+
+    // Groups-2 GR20 (group_aim): a live company's aim, its origin and target (CompanyRules::Aim), changes; its asker,
+    // group and state stay. False when the asker has none or it is no company
+    bool SetAim(uint32_t asker, Kind kind, uint32_t target)
+    {
+        auto const it = _byAsker.find(asker);
+        if (it == _byAsker.end() || it->second.kind != Kind::Company)
+            return false;
+
+        it->second.origin = kind;
+        it->second.target = target;
+        return true;
     }
 
     // A legal move of a live purpose to a live state (Ended goes through End)

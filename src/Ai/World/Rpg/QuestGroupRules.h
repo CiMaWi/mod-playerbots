@@ -46,6 +46,10 @@ struct Tuning : FitTuning
     std::uint32_t AwaySeconds = 900;       // 1..86400: a member in an interlude this long leaves
     std::uint32_t AskSeconds = 600;        // 1..604800: a refused pair is not asked again in this time
     std::uint32_t EliteFillSeconds = 300;  // 1..3600: WS3a, the expected wait for the members an elite quest lacks
+    std::uint32_t PlanSeconds = 600;       // 1..86400: groups-2 GR3b, a group with no board plan this long ends
+    // 10..500: groups-2 GR13 (GR.8), how far from the person a company's bots work (GroupRoute::Pin::reachYards); a
+    // node's reach (the travel graph's nodes lie about 100 yd apart)
+    std::uint32_t PersonReachYards = 100;
 };
 
 // What a route earns over its minutes (MemberRoute's worth and minutes: the shared plan's and, from a group of one
@@ -218,6 +222,16 @@ inline float Shortfall(Member const& member, Tuning const& tuning, std::size_t s
     return needed > 0.0f && shared < needed ? 1.0f - shared / needed : 0.0f;
 }
 
+// Groups-2 GR16d (plan 3.4(c), WS.36 with the person a member): a company member's figure on its share near its
+// person. WS.56's pass (a member with no stop of its own stays) is a questing group's, formed for shared work; a
+// company member's time with its person earns what its own work there earns, so a share with no stop of its own earns
+// nothing beside the member's own route
+inline Figures AtPerson(Figures shared)
+{
+    shared.idle = false;
+    return shared;
+}
+
 // Of the members reviewed at one shared plan (bit i of `reviewed`: members[i], the group's whole roster), the one that
 // leaves by the rule: the one that falls shortest (WS.36, groups and guilds WS13c). The others that fail are reviewed
 // again on the plan made without it, which no longer holds its stops; -1: everyone reviewed stays
@@ -368,11 +382,13 @@ inline std::uint32_t PlanMap(std::span<MapStand const> members, std::optional<st
     return best;
 }
 
-// What the newest plan gives a member: whether it stands off the plan's map and whether its share has an order
+// What the newest plan gives a member: whether it stands off the plan's map and whether its share has an order;
+// groups-2 GR13: `person`, the company's person's share
 struct PlanShare
 {
     bool offMap{false};
     bool ordered{false};
+    bool person{false};
 };
 
 constexpr char const* NO_PLAN_CAUSE = "no_plan";  // the group's end (`QuestGroup ended`, cause no_plan)
@@ -381,12 +397,47 @@ constexpr char const* NO_PLAN_CAUSE = "no_plan";  // the group's end (`QuestGrou
 // each member plans alone again. A member's no-option answer asks the plan anew first (the board's). WSL3g-fix
 // (WS13b, WS.84): `leftOut`, a member waited out (away with work at the stop, left out of the plans after WaitSeconds)
 // is still the group's and its work the group's plan, so the group does not end until it is back or leaves
-// (AwaySeconds)
+// (AwaySeconds). Groups-2 GR13 (GR.7, GR.8): a company never ends by its plan, the person decides: a plan with the
+// person's share is never no plan
 inline bool NoPlan(std::span<PlanShare const> shares, bool leftOut = false)
 {
-    return !leftOut && std::none_of(shares.begin(), shares.end(),
-                                    [](PlanShare const& share) { return !share.offMap && share.ordered; });
+    return !leftOut && std::none_of(shares.begin(), shares.end(), [](PlanShare const& share)
+                                    { return share.person || (!share.offMap && share.ordered); });
 }
+
+// Groups-2 GR6 (the WSL3g landing's note, WS13b, WS.84): a board member's away marks. `away`: away by the board's view
+// since `awaySince` (the board's clock, 0: present); `waitedOut`: a wait for it ended (the plan moved on), so the jobs
+// leave it out until it is back (LeftOut, NoPlan's `leftOut`). A new roster starts every mark clean: a waited-out mark
+// kept across it would leave the member out the moment it is away again, with no wait having ended for it. The
+// awaySince clock is read only while `away` is set, so clearing it with the rest is the same
+struct AwayMarks
+{
+    bool away{false};
+    std::uint32_t awaySince{0};
+    bool waitedOut{false};
+
+    void NewRoster()
+    {
+        away = false;
+        awaySince = 0;
+        waitedOut = false;
+    }
+
+    // The board's view of the member this pass: gone (away) or present
+    void Seen(bool gone, std::uint32_t now)
+    {
+        if (gone && !away)
+            awaySince = now;
+        if (!gone)
+        {
+            awaySince = 0;
+            waitedOut = false;
+        }
+        away = gone;
+    }
+
+    bool LeftOut() const { return away && waitedOut; }
+};
 
 // A member off its plan's map is away like one on an errand: its quest goal (the trip to the group's stop) counts as
 // an interlude, so it leaves at AwaySeconds (Review); an activity leaves at once, as on the plan's map
@@ -395,6 +446,34 @@ constexpr Use AwayUse(Use use, bool offMap) { return offMap && use == Use::Quest
 // MayForm's side (WS.84): a bot under way on its own far trip (its far route's goal, GoalApply::IsFarRoute, whose order
 // runs) neither asks nor is asked. A member's trip to its group's stop is its group's share, not its own far trip
 constexpr bool FreeOfFarTrip(bool ownFarGoal, bool orderRuns) { return !(ownFarGoal && orderRuns); }
+
+// Groups-2 GR3b (decision GR.5, WS.84: no plan, no group): a questing purpose has a board plan or ends `no_plan`. The
+// board's world-thread sweep reads each questing group at ready with a member online; `planned`: its board entry holds
+// a published plan. Whatever kept it out (no member wrote, a build that keeps failing, a member that never writes) the
+// clock starts at the first sweep without a plan and stops at one with it; once the bound has passed the end is due,
+// once: a refused end is due again a bound later. A group no sweep sees (no member online) keeps no clock
+struct PlanBound
+{
+    std::uint32_t since{0};  // ms (getMSTime), 0: no clock
+
+    bool Due(bool planned, std::uint32_t now, std::uint32_t boundMs)
+    {
+        if (planned)
+        {
+            since = 0;
+            return false;
+        }
+        if (!since)
+        {
+            since = std::max<std::uint32_t>(now, 1);
+            return false;
+        }
+        if (now - since < boundMs)  // unsigned: the clock's wrap counts on
+            return false;
+        since = std::max<std::uint32_t>(now, 1);
+        return true;
+    }
+};
 
 // Groups and guilds WS17b (plan 3.11 points 1 and 5; decisions WS.46, WS.48, WS.52): the group's one held stop. The
 // board's entry holds it from the plan that first leads there until StopOver says it is over, and GroupRoute::Build

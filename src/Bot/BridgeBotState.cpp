@@ -25,6 +25,7 @@
 #include "BridgeAuctionTopic.h"
 #include "BridgeBotFacts.h"
 #include "BridgeBotTopics.h"
+#include "BridgeGroupTopic.h"
 #include "BridgeItemsTopic.h"
 #include "BridgeKnowledgeRules.h"
 #include "BridgeLookupRules.h"
@@ -36,12 +37,14 @@
 #include "BridgeProfessionsTopic.h"
 #include "BridgeTexts.h"
 #include "CharacterCache.h"
+#include "CompanyWishes.h"
 #include "Creature.h"
 #include "DBCStores.h"
 #include "Formulas.h"
 #include "GameObject.h"
 #include "GameTime.h"
 #include "Group.h"
+#include "GroupPurposeMgr.h"
 #include "ItemDemand.h"
 #include "ItemUse.h"
 #include "ItemUseKinds.h"
@@ -806,6 +809,66 @@ void ReadProfessions(Player* bot, PlayerbotAI* ai, std::vector<BotStateItem>& it
 static_assert(TopicTable[static_cast<std::size_t>(BotStateTopic::Professions)].Limit == Topics::PROFESSIONS_SHOWN,
               "the rules cut at the topic row's limit");
 
+// Groups-2 GR20: the bot's group as the group topic and the open keys tell it (BridgeGroupTopic.h): its members in
+// group order, the purpose it serves (GroupPurposeMgr's view), a company's aim (its book entry: the readers run on the
+// world thread) and the bot's own wish (CompanyWishes::Board). The member scan is the group's own list
+Topics::GroupInput GroupInputOf(Player* bot)
+{
+    namespace L = BridgeTexts::Lookups;
+    Topics::GroupInput in;
+    Group* group = bot->GetGroup();
+    if (group)
+    {
+        in.grouped = true;
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->GetSource();
+            if (!member)
+                continue;
+            Topics::GroupMember seat;
+            seat.name = member->GetName();
+            seat.cls = member->getClass();
+            seat.level = member->GetLevel();
+            seat.role = PlayerbotAI::IsTank(member)   ? L::GROUP_ROLE_TANK
+                        : PlayerbotAI::IsHeal(member) ? L::GROUP_ROLE_HEALER
+                                                      : L::GROUP_ROLE_DAMAGE;
+            seat.leader = group->IsLeader(member->GetGUID());
+            seat.person = !GET_PLAYERBOT_AI(member);
+            seat.self = member == bot;
+            in.members.push_back(std::move(seat));
+        }
+    }
+    if (std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot))
+        in.purpose = std::string(GroupPurposeRules::KindWord(purpose->kind));
+    GroupPurposeRules::Purpose const* company =
+        group ? GroupPurposeMgr::Instance().ByGroup(group->GetGUID().GetCounter()) : nullptr;
+    if (company && company->kind == GroupPurposeRules::Kind::Company)
+    {
+        if (company->origin == GroupPurposeRules::Kind::Questing)
+            in.aim = BridgeTexts::Acts::GROUP_AIM_QUESTING;
+        else if (Quest const* quest = company->origin == GroupPurposeRules::Kind::EliteQuest
+                                          ? sObjectMgr->GetQuestTemplate(company->target)
+                                          : nullptr)
+        {
+            in.aim = quest->GetTitle();
+            in.aimQuest = company->target;
+        }
+    }
+    if (std::optional<CompanyWishes::Board::Told> const told =
+            CompanyWishes::Board::Instance().TellOf(bot->GetGUID().GetRawValue());
+        told && told->wish.kind != CompanyRules::WishKind::None && told->wish.state != CompanyRules::WishState::None)
+    {
+        in.wishKind = CompanyRules::WishKindWord(told->wish.kind);
+        in.wishReason = told->reason;
+        in.wishState = CompanyRules::WishStateWord(told->wish.state);
+        in.suggestion = CompanyRules::ClassOf(told->wish.kind) == CompanyRules::WishClass::GroupChoice;
+    }
+    return in;
+}
+
+static_assert(TopicTable[static_cast<std::size_t>(BotStateTopic::Group)].Limit == Topics::GROUP_SHOWN,
+              "the group topic's row limit is its formatter's");
+
 // WA9: what the bot has listed, looks for and has bid on, worded by BridgeAuctionTopic.h. The listings are a scan of
 // the distinct houses' auctions by owner (AuctionIndex::Houses: one under the two-side switch, WAL1): O(all auctions)
 // per ask, on demand only (the console or a wire ask, never a tick), and complete after a restart (the core's auctions
@@ -949,7 +1012,9 @@ constexpr TopicReader Readers[] = {
     {BotStateTopic::Mounts, [](TopicSource const& in, Items& items) { ReadMounts(in.Bot, items); }},
     {BotStateTopic::Recipes, [](TopicSource const& in, Items& items) { ReadRecipes(in.Bot, in.Argument, items); }},
     {BotStateTopic::Professions, [](TopicSource const& in, Items& items) { ReadProfessions(in.Bot, in.Ai, items); }},
-    {BotStateTopic::Auction, [](TopicSource const& in, Items& items) { ReadAuction(in.Bot, in.Ai, items); }}};
+    {BotStateTopic::Auction, [](TopicSource const& in, Items& items) { ReadAuction(in.Bot, in.Ai, items); }},
+    {BotStateTopic::Group,
+     [](TopicSource const& in, Items& items) { Topics::GroupItems(GroupInputOf(in.Bot), items); }}};
 
 constexpr bool ReadersInOrder()
 {
@@ -1172,6 +1237,8 @@ bool ReadBotState(ObjectGuid const& botGuid, ObjectGuid const& partnerGuid, BotS
     facts.guard = ai->HasStrategy("guard", BOT_STATE_NON_COMBAT);
     facts.grind = ai->HasStrategy("grind", BOT_STATE_NON_COMBAT);
     facts.passive = ai->HasStrategy("passive", BOT_STATE_NON_COMBAT);
+    // Groups-2 GR20: the group's open keys (purpose, aim, wish, wish_state)
+    facts.open = Topics::GroupKeys(GroupInputOf(bot));
     // The defaults are FormationValue's chaos formation and ManaSaveLevelValue's 1.0; nothing is stored here.
     if (UntypedValue* formation = context->GetUntypedValue("formation"))
         facts.formation = formation->Save() != "chaos";

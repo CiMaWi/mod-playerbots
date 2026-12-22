@@ -11,6 +11,7 @@
 #include "EventLog.h"
 #include "GameGraveyard.h"
 #include "GridTerrainData.h"
+#include "GroupPurposeMgr.h"
 #include "Log.h"
 #include "Map.h"
 #include "NearestNpcsValue.h"
@@ -247,11 +248,12 @@ bool AutoReleaseSpiritAction::ShouldAutoRelease() const
     if (!groupLeader || groupLeader == bot)
         return true;
 
-    if (!IsRealPlayer(botAI->GetMaster()))
+    // Groups-2 U1: a random bot has no master, so in a person's group (a company) it waits as a person's bot does
+    if (!CompanyRules::WaitsForRaise(GroupPurposeMgr::WhoIs(bot), IsRealPlayer(botAI->GetMaster()),
+                                     GroupPurposeMgr::RosterOf(bot->GetGroup())))
         return true;
 
-    if (IsRealPlayer(botAI->GetMaster()) &&
-        groupLeader->GetMapId() == bot->GetMapId() &&
+    if (groupLeader->GetMapId() == bot->GetMapId() &&
         bot->GetMap() &&
         (bot->GetMap()->IsRaid() || bot->GetMap()->IsDungeon()))
     {

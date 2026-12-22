@@ -611,8 +611,7 @@ bool NewRpgDoQuestAction::TakeAssist(NewRpgInfo::DoQuest& data)
     std::vector<Planner::QuestGroupRules::AssistFoe> foes;
     std::vector<Creature*> creatures;
     uint32 mates = 0;
-    for (GroupReference* ref = group->GetFirstMember(); ref && mates + 1 < QuestGroupBoard::MAX_MEMBERS;
-         ref = ref->next())
+    for (GroupReference* ref = group->GetFirstMember(); ref && mates + 1 < MAXGROUPSIZE; ref = ref->next())
     {
         Player* const member = ref->GetSource();
         if (!Present(bot, member))

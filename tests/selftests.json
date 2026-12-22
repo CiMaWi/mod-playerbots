@@ -173,6 +173,13 @@
             "success": "PASS \\d+ checks"
         },
         {
+            "file": "bridge-steps-selftest.cpp",
+            "includes": [
+                "src/Bot"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
             "file": "bridge-quiet-selftest.cpp",
             "includes": [
                 "src/Bot"
@@ -653,6 +660,27 @@
                 "src/Bot"
             ],
             "success": "group-purpose: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "person-invites-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness",
+                "tests/stubs/guid"
+            ],
+            "success": "person-invites: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "company-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
+            ],
+            "success": "company-rules: \\d+ passed, 0 failed"
         },
         {
             "file": "group-claims-selftest.cpp",

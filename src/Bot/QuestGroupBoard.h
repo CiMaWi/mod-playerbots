@@ -34,6 +34,10 @@ namespace QuestFieldExec
 struct PlaceNode;
 struct SpotChoice;
 }  // namespace QuestFieldExec
+namespace QuestGroupRules
+{
+struct Member;
+}  // namespace QuestGroupRules
 }  // namespace Planner
 
 // Questing groups (groups and guilds WS13a, plan section 3.9): bots that quest together as one group with the purpose
@@ -47,7 +51,8 @@ struct SpotChoice;
 class QuestGroupBoard
 {
 public:
-    // A questing group's size: two to four members (WS.28)
+    // A questing group's size: two to four members (WS.28). Groups-2 GR14: the cap counts bot seats (a company's
+    // person sits beside them, GroupRoute::Seated; the asks count GroupPurposeMgr::BotSeats)
     static constexpr uint32 MIN_MEMBERS = 2;
     static constexpr uint32 MAX_MEMBERS = 4;
 
@@ -108,9 +113,15 @@ public:
     // the next job makes (the one rule on its shared and its own figures, QuestGroupRules). WS20f2 (WS.84): `asker`,
     // the group's purpose asker (GroupPurposeMgr, characters.guid; 0: none known), whose map the plan's is at a tie
     // (QuestGroupRules::PlanMap). A member off the plan's map (GroupRoute::MemberShare::offMap) is away by map from
-    // that plan's publish; a plan that gives no member on its map an order (GroupRoute::NoPlan) ends the group (Update)
+    // that plan's publish; a plan that gives no member on its map an order (GroupRoute::NoPlan) ends the group
+    // (Update). Groups-2 GR14 (GR.8): `person`, a company's person (PlannerService's PersonWrite, its own map thread):
+    // a member whose needs the plan merges and whose share nobody runs; its place's nearest node pins the plan within
+    // PersonReachYards (GroupRoute::Pin), and a new pin node marks the plan old as new needs do. GR16d (plan 3.4(c)):
+    // `joinReview`, a company member's first write asks its review as a break does (the one rule compares at a join
+    // and at the breaks, WS.34; CompanyReview reads it)
     Share Write(uint32 group, uint64 member, std::vector<uint64> roster, uint8 known, uint8 away, bool atBreak,
-                Planner::Snapshot const& snapshot, Planner::Goals::Situation const& situation, uint32 asker = 0);
+                Planner::Snapshot const& snapshot, Planner::Goals::Situation const& situation, uint32 asker = 0,
+                bool person = false, bool joinReview = false);
     // Why a member leaves its group (WS.36), or that the one rule kept it at a break; `word` null and `reviewed` false:
     // nothing to say. The figures are the member's rates (worth per minute) on the shared plan and alone and its margin
     struct Leave
@@ -128,6 +139,28 @@ public:
     // when its review at a break found it the member
     // that falls shortest of the one rule (QuestGroupRules::Leaver); once per leave. A review it passed is said once
     Leave Leaving(uint64 member, bool activity, uint32 goalStartedMs);
+    // Groups-2 GR16d (plan 3.4(c), WS.36 with the person a member): a company member's stay rule. The board reviews it
+    // as a questing member (its share's figure AtPerson; the person is never reviewed, so never the leaver), and its
+    // plan's take reads the review here instead of Leaving: `stays` false once a review found it the member that falls
+    // shortest, until a later review finds otherwise. `reviewed`: this call read a new review (its figures set). The
+    // member's map thread, at its plan's take (one atomic load while no group has a board entry)
+    struct Review
+    {
+        bool reviewed = false;
+        bool stays = true;
+        float shared = 0.0f;
+        float alone = 0.0f;
+        float margin = 0.0f;
+    };
+    Review CompanyReview(uint64 member);
+    // Groups-2 GR20 (follow in a company): the company plan of `group` pins its members within `yards` of the person
+    // instead of PersonReachYards (GroupRoute::Pin), until the group's board entry goes; a new plan is asked. World
+    // thread (the bridge's follow); a group with no board entry yet gets one (its first plan keeps the reach)
+    bool FollowReach(uint32 group, float yards);
+    // Groups-2 GR18 (plan 3.6): a member's figures on its group's published plan (shared and alone, the join rule's
+    // Member), for a person's ask into the group (CompanyRules::PersonJoins); false, `out` untouched: no plan holds
+    // it. Any thread (one atomic load while no group has a board entry)
+    bool MateOf(uint64 member, Planner::QuestGroupRules::Member& out);
     // Any thread, each planner tick of a questing member (one atomic load while no group has a board entry): true once
     // per version when its group published a newer plan than the one its last job read; true too while the member's
     // view of who is away (`known`, `away`, by the board's roster) differs from the board's, and once when the group's
@@ -315,6 +348,9 @@ private:
     // (the core's push to its party) and every bot it reached accepts by its own check. Each member is offered a quest
     // once per group; a share whose holder no longer holds it, or whose recipient left or took the quest, goes
     void GiveShares(uint32 now);
+    // World thread (groups-2 GR3b, GR.5): every PLAN_CHECK_MS, each questing group at ready with a member online whose
+    // entry holds no published plan for PlanSeconds ends `no_plan` (QuestGroupRules::PlanBound)
+    void CheckPlans(uint32 now);
 
     std::unique_ptr<State> _state;
     std::atomic<uint32> _members{0};    // members with a board entry: ShareWaiting's fast path

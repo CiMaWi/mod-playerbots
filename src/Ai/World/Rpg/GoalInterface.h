@@ -2830,6 +2830,7 @@ struct StatusAtPlan
     bool joinLeads{false};
     bool aboard{false};        // on a transport
     bool targetInHand{false};  // the errand's vendor or trainer
+    bool wishGoes{false};      // groups-2 GR15: a company member's own need just went (CompanyRules::Passes)
 };
 
 enum class StatusBreak : std::uint8_t
@@ -2863,9 +2864,19 @@ inline StatusYield YieldAtPlan(StatusAtPlan const& at)
     StatusBreak const row = at.status < StatusEnd::STATUS_COUNT ? STATUS_BREAKS[at.status] : StatusBreak::Never;
     if (row == StatusBreak::Any)
         return StatusYield::Breaks;
-    if (row == StatusBreak::Never || !at.joinLeads)
+    // Groups-2 GR15: an own need's wish that just went yields as a leading Join (its errand is the member's interlude)
+    if (row == StatusBreak::Never || !(at.joinLeads || at.wishGoes))
         return StatusYield::Keeps;
     return at.aboard || at.targetInHand ? StatusYield::KeepsTarget : StatusYield::Breaks;
+}
+
+// Groups-2 GR15 (GR.9, plan 3.5): a company member's leave is its wish to leave once going (CompanyRules::Leaves): the
+// GroupLeave cause `wish`; nullptr: it stays
+constexpr char const* WISH_LEAVE_CAUSE = "wish";
+
+inline char const* CompanyLeaveCause(CompanyRules::Wish const& wish)
+{
+    return CompanyRules::Leaves(wish) ? WISH_LEAVE_CAUSE : nullptr;
 }
 
 // The bridge's goal orders (WT18a, BridgeGoals.h). The planner's goal and the bridge's own give way

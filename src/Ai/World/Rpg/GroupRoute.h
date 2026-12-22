@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <memory>
 #include <optional>
 #include <span>
 #include <tuple>
@@ -47,12 +48,26 @@ namespace Planner
 namespace GroupRoute
 {
 constexpr std::size_t MAX_MEMBERS = EliteQuest::MAX_PARTY;  // WS.3: a quest group is at most four
-static_assert(MAX_MEMBERS <= QuestFields::MEMBER_BITS);
+// Groups-2 GR13 (GR.8): a company's plan holds its person beside up to four bots (Seated)
+constexpr std::size_t MAX_PERSONS = 1;
+constexpr std::size_t MAX_SEATS = MAX_MEMBERS + MAX_PERSONS;
+static_assert(MAX_SEATS <= QuestFields::MEMBER_BITS);
+
+// Groups-2 GR13 (GR.8): where a company's plan stands, the person's node (its id) and place, and the reach its bots
+// work within (QuestGroupRules::Tuning::PersonReachYards); node 0: no pin
+struct Pin
+{
+    std::uint32_t node{0};
+    Place place;
+    float reachYards{0.0f};
+};
 
 // A member as the plan reads it: its snapshot, its route context (prices, the quest index, the crowd), its situation
 // and its walk's search (MemberSearch); they outlive the build. WS17e (WS.50): `away`, a member away during a wait,
 // adds nothing to the side's strength and keeps its needs and its share. WS20f (WS.84): `asker`, the group's purpose
-// asker (the board knows it, GroupPurposeMgr), whose map the plan's is at a tie (QuestGroupRules::PlanMap)
+// asker (the board knows it, GroupPurposeMgr), whose map the plan's is at a tie (QuestGroupRules::PlanMap).
+// Groups-2 GR13 (GR.8): `person`, the company's person (the board's snapshot of the user's character): its needs are
+// merged, its share has no order, and its `pin` is where the plan stands (Build)
 struct Member
 {
     Snapshot const* bot{nullptr};
@@ -61,7 +76,27 @@ struct Member
     NodeRoute::Search search;
     bool away{false};
     bool asker{false};
+    bool person{false};
+    Pin pin{};
 };
+
+// Groups-2 GR13 (GR.8): whom a plan is made for: one to MAX_MEMBERS bots and at most MAX_PERSONS persons, so a
+// company's person beside four bots is planned (a party of five) and a person alone is not
+inline bool Seated(std::span<Member const> members)
+{
+    std::size_t const persons = static_cast<std::size_t>(
+        std::count_if(members.begin(), members.end(), [](Member const& member) { return member.person; }));
+    std::size_t const bots = members.size() - persons;
+    return bots && bots <= MAX_MEMBERS && persons <= MAX_PERSONS;
+}
+
+// GR13: the company's pinned person, the plan's stand (Build); null without one
+inline Member const* PinnedOf(std::span<Member const> members)
+{
+    auto const pinned = std::find_if(members.begin(), members.end(),
+                                     [](Member const& member) { return member.person && member.pin.node; });
+    return pinned == members.end() ? nullptr : &*pinned;
+}
 
 // A member's search in a group of `members`: NodeSearch over its route snapshot, without its hearthstone in a group of
 // more than one (WS.35: the group's walks count none); alone its own route's, hearthstone and all
@@ -111,6 +146,7 @@ struct MemberShare
     // WS20f (WS.84): the member stands off the plan's map (Plan::map), away by map; its route is one far order, the
     // trip to the group's stop (Detail::FarShare), or none with no stop
     bool offMap{false};
+    bool person{false};  // groups-2 GR13: the person's share, which has no order: nobody is asked to run it
 };
 
 // The group's plan: its route (each order's needs marked with their members, QuestOrderNeed::members), the group's
@@ -129,16 +165,20 @@ struct Plan
     std::vector<std::uint32_t> eliteListed;
     EliteQuest::Party side;  // WS17e (WS.50): the strength the plan was made for, the members not away
     std::uint32_t map{0};    // WS20f (WS.84): the map the plan is made for (QuestGroupRules::PlanMap)
+    // Groups-2 GR13 (GR.8): a pinned plan's free plan, the plan of the same members without the pin (what the group
+    // would do if free: GR15's suggestion and stay rule read it); null on every other plan
+    std::shared_ptr<Plan const> freePlan;
 };
 
 // WS20f (WS.84): no plan, no group (QuestGroupRules::NoPlan over the plan's shares): no member on the plan's map has
-// an order, also a plan of no member; `leftOut`: a member waited out is still the group's (QuestGroupRules::NoPlan)
+// an order, also a plan of no member; `leftOut`: a member waited out is still the group's (QuestGroupRules::NoPlan).
+// Groups-2 GR13 (GR.8): a plan with the person's share is a company's, never no plan
 inline bool NoPlan(Plan const& plan, bool leftOut = false)
 {
-    std::array<QuestGroupRules::PlanShare, MAX_MEMBERS> shares{};
-    std::size_t const count = std::min(plan.members.size(), MAX_MEMBERS);
+    std::array<QuestGroupRules::PlanShare, MAX_SEATS> shares{};
+    std::size_t const count = std::min(plan.members.size(), MAX_SEATS);
     for (std::size_t i = 0; i < count; ++i)
-        shares[i] = {plan.members[i].offMap, !plan.members[i].route.orders.empty()};
+        shares[i] = {plan.members[i].offMap, !plan.members[i].route.orders.empty(), plan.members[i].person};
     return QuestGroupRules::NoPlan(std::span<QuestGroupRules::PlanShare const>(shares.data(), count), leftOut);
 }
 
@@ -520,6 +560,47 @@ inline void Along(MemberRoute& route, Goals::RoutePlan const& plan)
     route.minutes = minutes;
     route.worth = worth;
 }
+
+// Groups-2 GR13 (GR.8): whether a place lies within the pin's reach, on its map and flat (a node's height and the
+// person's differ by the ground, not the way)
+inline bool WithinPin(Pin const& pin, std::uint32_t map, float x, float y)
+{
+    return map == pin.place.map && std::hypot(x - pin.place.x, y - pin.place.y) <= pin.reachYards;
+}
+
+// GR13: the pin as a company's first stop: the way to the person's place, ended on arrival, with no work there
+inline QuestOrder PinOrder(Pin const& pin)
+{
+    QuestOrder order;
+    order.word = QuestOrderWord::Way;
+    order.end = QuestOrderEnd::Arrived;
+    order.node = pin.node;
+    order.mapId = pin.place.map;
+    order.x = pin.place.x;
+    order.y = pin.place.y;
+    order.z = pin.place.z;
+    order.cell = FieldCellKeyAt(pin.place.map, pin.place.x, pin.place.y);
+    return order;
+}
+
+// GR13: a company's walks, the slowest bot's from where the group stands, with every node beyond the pin's reach
+// unreached, so each stop of its plan lies within the reach (the held stop's, WS.46). O(nodes) beside each search
+inline NodeRoute::Search PinSearch(TravelGraph const& graph, NodeRoute::Search walk, Pin const& pin)
+{
+    return [&graph, walk = std::move(walk), pin](Place const& from, float boundSeconds,
+                                                 std::span<std::uint32_t const> wanted)
+    {
+        TravelRoute::NodeCosts costs = walk(from, boundSeconds, wanted);
+        std::size_t const nodes = std::min<std::size_t>(costs.seconds.size(), graph.NodeCount());
+        for (std::size_t node = 0; node < nodes; ++node)
+        {
+            TravelGraphNode const& at = graph.GetNode(static_cast<std::uint32_t>(node));
+            if (!WithinPin(pin, at.mapId, at.x, at.y))
+                costs.seconds[node] = TravelRoute::UNREACHED;
+        }
+        return costs;
+    };
+}
 }  // namespace Detail
 
 // The group's plan (Plan) of up to MAX_MEMBERS members on one map. The members' lists are their own routes' (by their
@@ -539,20 +620,33 @@ inline void Along(MemberRoute& route, Goals::RoutePlan const& plan)
 // otherwise; node 0 is the build of before, and a group of one never reads it. WS17e (WS.50): a member away
 // (Member::away) adds nothing to the side (Plan::side) and keeps its needs and share. WS18f (WS.55, WS.65, WS.66): a
 // group's plan holds a service stop first when a member's errand is due (Detail::ServiceStopOf) and the far stop when
-// the area is spent (QuestOrder::stop); a depth with zones and far places is the board's to pass (WS18h). WS18h:
+// the area is spent or, groups-2 GR2 (GR.4), the best far move beats the near route by the replan margin
+// (Detail::FarBeatsNear) (QuestOrder::stop); a depth with zones and far places is the board's to pass (WS18h). WS18h:
 // `heldFar`, the group's held far stop (its order when the hold took it) while a present member is short of it: the
 // plan's first stop stays that node until the hold ends it (a member crossing a zone border asks a plan from mid-way,
 // whose far pick may differ): the far route there as priced now, else the held order itself. WS20f (WS.84): this is
 // Detail::BuildOn, for the members on the plan's map in a group of `groupSize`; Build (below) splits them by map
 namespace Detail
 {
+// Groups-2 GR2 (GR.4): the lone bot's comparison on a group's figures: the far move's worth per minute
+// (Goals::FarMove::perMinute) beats the near route's (its minutes at least Goals::MIN_OPTION_MINUTES) by the margin.
+// Equal within the margin stays near; a figure that is not finite never moves
+inline bool FarBeatsNear(float nearWorth, float nearMinutes, float farPerMinute, float margin = Goals::REPLAN_MARGIN)
+{
+    if (!std::isfinite(nearWorth) || !std::isfinite(nearMinutes) || !std::isfinite(farPerMinute) ||
+        !std::isfinite(margin) || !(farPerMinute > 0.0f))
+        return false;
+    float const nearRate = std::max(nearWorth, 0.0f) / std::max(nearMinutes, Goals::MIN_OPTION_MINUTES);
+    return farPerMinute > nearRate * (1.0f + std::max(margin, 0.0f));
+}
+
 inline Plan BuildOn(TravelGraph const& graph, NodeTargets const& targets, std::span<Member const> members,
                     std::size_t groupSize, GoalRoute::Depth const& depth, NodeRoute::Meter* meter, bool eliteAllowed,
                     UnderWay const& held, QuestOrder const* heldFar)
 {
     Plan result;
     std::size_t const count = members.size();
-    if (!count || count > MAX_MEMBERS)
+    if (!Seated(members))
         return result;
     for (Member const& member : members)
         if (!member.bot || !member.context || !member.situation || !member.context->quests || !member.search ||
@@ -563,10 +657,21 @@ inline Plan BuildOn(TravelGraph const& graph, NodeTargets const& targets, std::s
         meter = &own;
     std::uint32_t const deadlyBefore = meter->deadlyNodes;
     QuestIndex const& index = *members.front().context->quests;
-    std::size_t slowest = 0;
-    std::size_t lowest = 0;
-    for (std::size_t i = 1; i < count; ++i)
+    // Groups-2 GR13 (GR.8): the plan's walks and level are its bots'; a pinned person's place is where it stands, its
+    // lists and walks start there, and it holds no stop of before (the pin is the stop) and no far place: a far
+    // move, like an errand, is the person's to choose
+    Member const* const pinned = PinnedOf(members);
+    if (pinned)
+        heldFar = nullptr;
+    std::size_t const firstBot = static_cast<std::size_t>(
+        std::find_if(members.begin(), members.end(), [](Member const& member) { return !member.person; }) -
+        members.begin());
+    std::size_t slowest = firstBot;
+    std::size_t lowest = firstBot;
+    for (std::size_t i = firstBot + 1; i < count; ++i)
     {
+        if (members[i].person)
+            continue;
         if (NodeSearchSpeed(members[i].bot->route) < NodeSearchSpeed(members[slowest].bot->route))
             slowest = i;
         if (members[i].bot->level < members[lowest].bot->level)
@@ -583,15 +688,23 @@ inline Plan BuildOn(TravelGraph const& graph, NodeTargets const& targets, std::s
     std::vector<GoalRoute::Listing> listings;
     listings.reserve(count);
     for (Member const& member : members)
+    {
         listings.push_back(GoalRoute::ListingOf(*member.bot, *member.context, *member.situation, depth));
+        // GR13: no taste or danger entry is read from the person
+        if (member.person)
+        {
+            listings.back().pricing.taste = nullptr;
+            listings.back().remembered = {};
+        }
+    }
     // WS16b: each member alone, a party of one (ListingOf), and the side, the bot alone or the party; WS17e
-    // (WS.50): the party of the members not away
+    // (WS.50): the party of the members not away; groups-2 GR13: the person adds nothing to it
     std::vector<EliteQuest::Party> soloParties;
     std::vector<EliteQuest::Fighter> fighters;
     for (Member const& member : members)
     {
         std::array<EliteQuest::Fighter, 1> const self{GoalRoute::FighterOf(*member.bot)};
-        if (!member.away)
+        if (!member.away && !member.person)
             fighters.push_back(self.front());
         soloParties.push_back(EliteQuest::FightStrength(self));
     }
@@ -611,6 +724,8 @@ inline Plan BuildOn(TravelGraph const& graph, NodeTargets const& targets, std::s
         std::vector<std::uint32_t> ownNodes;
         for (std::size_t i = 0; i < count; ++i)
         {
+            if (members[i].person)
+                continue;  // GR13: no errand, danger entry, sickness or field of the person's
             Goals::Situation const& situation = *members[i].situation;
             sick = sick || static_cast<bool>(situation.sickSafePlace);
             ownNodes.push_back(situation.fieldOrderNode);
@@ -637,6 +752,15 @@ inline Plan BuildOn(TravelGraph const& graph, NodeTargets const& targets, std::s
         ask.safe = nullptr;
         ask.farPick = nullptr;
         ask.draw = nullptr;
+        if (pinned)
+        {
+            ask.mapId = pinned->pin.place.map;
+            ask.x = pinned->pin.place.x;
+            ask.y = pinned->pin.place.y;
+            ask.z = pinned->pin.place.z;
+            ask.held = {};
+            ask.farPlaces = 0;
+        }
     }
     std::vector<Route::MemberAsk> memberAsks;
     std::vector<Route::Ask> ownAsks;
@@ -654,13 +778,29 @@ inline Plan BuildOn(TravelGraph const& graph, NodeTargets const& targets, std::s
     ask.members = memberAsks;
 
     for (std::size_t i = 0; i < count; ++i)
-        GoalRoute::ListNeeds(listings[i], index, *members[i].bot, *members[i].situation, listedSize, ask.mapId, ask.x,
-                             ask.y, ask.farPlaces, *meter);
+    {
+        if (!members[i].person)
+        {
+            GoalRoute::ListNeeds(listings[i], index, *members[i].bot, *members[i].situation, listedSize, ask.mapId,
+                                 ask.x, ask.y, ask.farPlaces, *meter);
+            continue;
+        }
+        // GR13: the person's needs are its log's, never a sick bot's safe visits, and it offers no elite quest (an
+        // assembly is no company's choice)
+        Goals::Situation quiet = *members[i].situation;
+        quiet.sickSafePlace = nullptr;
+        GoalRoute::ListNeeds(listings[i], index, *members[i].bot, quiet, listedSize, ask.mapId, ask.x, ask.y,
+                             ask.farPlaces, *meter);
+        listings[i].eliteOffers.clear();
+    }
     result.members.resize(count);
     for (std::size_t i = 0; i < count; ++i)
         result.members[i].yellowTakes = listings[i].yellowTakes;
+    // GR13: the person takes no shared quest and shares none: a share is a bot's quest share, at the first stop
     for (std::size_t i = 0; i < count && !alone; ++i)
     {
+        if (members[i].person)
+            continue;
         Take::Facts const facts = GoalRoute::FactsOf(*members[i].bot, *members[i].situation, listings[i]);
         std::vector<SharedQuest>& shares = result.members[i].shares;
         // WS20c (WS.81): a share is a take, the receiver's own log rule decides (the green rule of ListNeeds)
@@ -673,7 +813,7 @@ inline Plan BuildOn(TravelGraph const& graph, NodeTargets const& targets, std::s
         for (std::size_t k = 0; k < count; ++k)
             for (QuestSlot const& slot : members[k].bot->quests)
             {
-                if (k == i)
+                if (k == i || members[k].person)
                     break;
                 QuestRecord const* quest = slot.quest ? index.Find(slot.quest) : nullptr;
                 if (!quest || !(quest->flags & QuestFlag::SHAREABLE) || Take::May(*quest, facts) || green(*quest) ||
@@ -734,12 +874,14 @@ inline Plan BuildOn(TravelGraph const& graph, NodeTargets const& targets, std::s
     farTakes.erase(std::unique(farTakes.begin(), farTakes.end()), farTakes.end());
     ask.farTakes = farTakes;
 
-    NodeRoute::Search const search =
-        alone ? members.front().search : Detail::GroupSearch(members, slowest, lead.position);
+    NodeRoute::Search const search = alone    ? members.front().search
+                                     : pinned ? Detail::PinSearch(graph, members[slowest].search, pinned->pin)
+                                              : Detail::GroupSearch(members, slowest, lead.position);
     // Groups and guilds WS20b (WS.80): the offers' reach from the group's first search, as a bot alone at its place
     std::vector<Snapshot const*> bots;
     for (Member const& member : members)
-        bots.push_back(member.bot);
+        if (!member.person)
+            bots.push_back(member.bot);
     GoalRoute::EliteReach reach = GoalRoute::EliteReachOf(graph, targets, index, eliteOffers, bots, ask.mapId);
     NodeRoute::Search const reaching =
         eliteOffers.empty() ? NodeRoute::Search{} : GoalRoute::ReachingSearch(search, reach);
@@ -768,8 +910,10 @@ inline Plan BuildOn(TravelGraph const& graph, NodeTargets const& targets, std::s
         // WS18f (WS.56, WS.66; R1): the far lane is the group's. Its moves are priced as a lone bot's (PriceMoves) by
         // the lowest member's facts and prices with no member's taste, over the merged needs, from the group's start
         // (the group's search); a zone a member may not move to is none. Once the area is spent (no near stop with
-        // quest work) the best move (Goals::BestFarRoute) is the plan's route, its first order the far stop. No far
-        // route stays beside the plan's, so no member picks one of its own
+        // quest work) or, groups-2 GR2 (GR.4), the best move (Goals::BestFarRoute) earns more per minute than the near
+        // route by the replan margin (Detail::FarBeatsNear, the lone bot's comparison on the group's figures), that
+        // move is the plan's route, its first order the far stop. No far route stays beside the plan's, so no member
+        // picks one of its own
         if (depth.zones && !result.route.farRoutes.empty())
         {
             auto pricing = listings[lowest].pricing;
@@ -788,8 +932,9 @@ inline Plan BuildOn(TravelGraph const& graph, NodeTargets const& targets, std::s
                 });
         }
         // WS18h-c: a member's test constraint nearspent reads the near route as spent (Situation::nearSpent)
-        bool const testSpent = std::any_of(members.begin(), members.end(), [](Member const& member)
-                                           { return member.situation && member.situation->nearSpent; });
+        bool const testSpent =
+            std::any_of(members.begin(), members.end(), [](Member const& member)
+                        { return !member.person && member.situation && member.situation->nearSpent; });
         bool const spent = testSpent || std::none_of(result.route.orders.begin(), result.route.orders.end(),
                                                      [](QuestOrder const& order) { return !order.expected.empty(); });
         Goals::RoutePlan const* best = nullptr;
@@ -800,8 +945,13 @@ inline Plan BuildOn(TravelGraph const& graph, NodeTargets const& targets, std::s
                 { return !route.orders.empty() && route.orders.front().node == heldFar->node; });
             best = there != result.route.farRoutes.end() ? &*there : nullptr;
         }
-        else if (spent && depth.zones)
-            best = Goals::BestFarRoute(result.route, members[lowest].bot->race, result.level);
+        else if (depth.zones && !pinned)
+        {
+            Goals::RoutePlan const* bestFar =
+                Goals::BestFarRoute(result.route, members[lowest].bot->race, result.level);
+            if (bestFar && (spent || FarBeatsNear(result.route.worth, result.route.minutes, bestFar->move.perMinute)))
+                best = bestFar;
+        }
         if (best)
         {
             Goals::RoutePlan chosen = *best;
@@ -830,11 +980,13 @@ inline Plan BuildOn(TravelGraph const& graph, NodeTargets const& targets, std::s
     // out (Project)
     float const figureMinutes = result.route.minutes;
     Detail::ServiceStop service;
-    if (!alone && !sick)
+    if (!alone && !sick && !pinned)
     {
         std::vector<Detail::ServiceAsk> asks;
         for (Member const& member : members)
-            asks.push_back({Goals::GroupErrandsOf(*member.bot, *member.situation), member.situation->servicePlaces});
+            asks.push_back(member.person ? Detail::ServiceAsk{}
+                                         : Detail::ServiceAsk{Goals::GroupErrandsOf(*member.bot, *member.situation),
+                                                              member.situation->servicePlaces});
         service = Detail::ServiceStopOf(asks, lead.position, result.runSpeed);
         if (service.covered)
         {
@@ -844,6 +996,9 @@ inline Plan BuildOn(TravelGraph const& graph, NodeTargets const& targets, std::s
         }
     }
 
+    // GR13: the pinned plan's first stop is the pin
+    if (pinned)
+        result.route.orders.insert(result.route.orders.begin(), Detail::PinOrder(pinned->pin));
     std::vector<MemberRoute> nearShares =
         Detail::Project(index, result.route.orders, figureMinutes, ownNeeds, ownAsks, ask.team);
     Detail::MarkParty(index, result.route.orders, ask.dangerNodes, soloParties, ask.team, nearShares);
@@ -859,6 +1014,17 @@ inline Plan BuildOn(TravelGraph const& graph, NodeTargets const& targets, std::s
         }
         if (!alone)
             Along(nearShares[i], result.route);  // WSL3g-fix: a share that seeks nothing goes to the group's stop
+        // GR13: a bot beyond the pin's reach goes to the pin; the person's share has no order
+        Snapshot const& bot = *members[i].bot;
+        if (pinned && !members[i].person &&
+            !Detail::WithinPin(pinned->pin, bot.position.map, bot.position.x, bot.position.y))
+            nearShares[i] = Detail::FarShare(result.route.orders.front());
+        if (members[i].person)
+        {
+            nearShares[i] = MemberRoute{};
+            nearShares[i].idle = true;
+            result.members[i].person = true;
+        }
         result.members[i].route = std::move(nearShares[i]);
     }
     for (std::size_t f = 0; f < result.route.farRoutes.size(); ++f)
@@ -868,7 +1034,8 @@ inline Plan BuildOn(TravelGraph const& graph, NodeTargets const& targets, std::s
             Detail::Project(index, farRoute.orders, farRoute.minutes, ownNeeds, ownAsks, ask.team);
         Detail::MarkParty(index, farRoute.orders, ask.dangerNodes, soloParties, ask.team, projected);
         for (std::size_t i = 0; i < count; ++i)
-            result.members[i].farShares.push_back(std::move(projected[i]));
+            if (!members[i].person)
+                result.members[i].farShares.push_back(std::move(projected[i]));
     }
     return result;
 }
@@ -883,7 +1050,34 @@ inline std::optional<std::uint32_t> HeldMap(TravelGraph const& graph, UnderWay c
         return std::nullopt;
     return graph.GetNode(index).mapId;
 }
-}  // namespace Detail
+
+// Groups-2 GR13 (GR.8): a company's plan with no bot on the person's map: the pin is its one stop and each bot's share
+// the way there
+inline Plan PinOnly(std::span<Member const> members, Pin const& pin, std::uint32_t map)
+{
+    Plan plan;
+    plan.map = map;
+    plan.route.orders.push_back(PinOrder(pin));
+    plan.route.party.members = static_cast<std::uint8_t>(members.size());
+    plan.members.resize(members.size());
+    bool slowest = false;
+    for (std::size_t i = 0; i < members.size(); ++i)
+    {
+        MemberShare& share = plan.members[i];
+        share.person = members[i].person;
+        if (share.person)
+        {
+            share.route.idle = true;
+            continue;
+        }
+        share.offMap = members[i].bot->position.map != map;
+        share.route = FarShare(plan.route.orders.front());
+        if (!slowest)
+            plan.slowest = i;
+        slowest = true;
+    }
+    return plan;
+}
 
 // Groups and guilds WS20f (plan 3.14 point 8, decision WS.84): the group's plan for members on any maps. It is made for
 // the members on the plan's map (QuestGroupRules::PlanMap: the held stop's while a member not away stands there, else
@@ -891,37 +1085,43 @@ inline std::optional<std::uint32_t> HeldMap(TravelGraph const& graph, UnderWay c
 // elsewhere is away by map (MemberShare::offMap): it adds nothing to the side and lists nothing, and its share is one
 // far order, the trip to the group's stop (Detail::FarShare). The plan names its members in the members' order (the
 // needs' marks, the shared quests' givers, the slowest) and its party (Goals::RouteParty) is every member's. With every
-// member on one map the plan is BuildOn's as before. O(members) beside the build; no search of its own
-inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, std::span<Member const> members,
-                  GoalRoute::Depth const& depth = {}, NodeRoute::Meter* meter = nullptr, bool eliteAllowed = true,
-                  UnderWay const& held = {}, QuestOrder const* heldFar = nullptr)
+// member on one map the plan is BuildOn's as before. O(members) beside the build; no search of its own. Groups-2 GR13
+// (GR.8): a person decides the map only by its pin (the pin's map, else it stands as one away); with no bot there the
+// plan is the pin alone (PinOnly)
+inline Plan OnMaps(TravelGraph const& graph, NodeTargets const& targets, std::span<Member const> members,
+                   GoalRoute::Depth const& depth, NodeRoute::Meter* meter, bool eliteAllowed, UnderWay const& held,
+                   QuestOrder const* heldFar)
 {
     std::size_t const count = members.size();
-    if (!count || count > MAX_MEMBERS ||
-        std::any_of(members.begin(), members.end(), [](Member const& member) { return !member.bot; }))
-        return {};
-    std::array<QuestGroupRules::MapStand, MAX_MEMBERS> stands{};
+    Member const* const pinned = PinnedOf(members);
+    std::array<QuestGroupRules::MapStand, MAX_SEATS> stands{};
     for (std::size_t i = 0; i < count; ++i)
-        stands[i] = {members[i].bot->position.map, members[i].away, members[i].asker};
-    std::uint32_t const map = QuestGroupRules::PlanMap(std::span<QuestGroupRules::MapStand const>(stands.data(), count),
-                                                       Detail::HeldMap(graph, held, heldFar));
-    std::array<Member, MAX_MEMBERS> present;
-    std::array<std::size_t, MAX_MEMBERS> at{};
+        stands[i] = {members[i].bot->position.map, members[i].away || members[i].person, members[i].asker};
+    std::uint32_t const map =
+        pinned ? pinned->pin.place.map
+               : QuestGroupRules::PlanMap(std::span<QuestGroupRules::MapStand const>(stands.data(), count),
+                                          HeldMap(graph, held, heldFar));
+    std::array<Member, MAX_SEATS> present;
+    std::array<std::size_t, MAX_SEATS> at{};
     std::size_t on = 0;
+    bool botOn = false;
     for (std::size_t i = 0; i < count; ++i)
         if (members[i].bot->position.map == map)
         {
+            botOn = botOn || !members[i].person;
             present[on] = members[i];
             at[on++] = i;
         }
+    if (pinned && !botOn)
+        return PinOnly(members, pinned->pin, map);
     if (on == count)
     {
-        Plan plan = Detail::BuildOn(graph, targets, members, count, depth, meter, eliteAllowed, held, heldFar);
+        Plan plan = BuildOn(graph, targets, members, count, depth, meter, eliteAllowed, held, heldFar);
         plan.map = map;
         return plan;
     }
-    Plan plan = Detail::BuildOn(graph, targets, std::span<Member const>(present.data(), on), count, depth, meter,
-                                eliteAllowed, held, heldFar);
+    Plan plan = BuildOn(graph, targets, std::span<Member const>(present.data(), on), count, depth, meter, eliteAllowed,
+                        held, heldFar);
     plan.map = map;
     if (plan.members.size() != on)
         return plan;
@@ -929,8 +1129,8 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, std::spa
     {
         std::uint8_t out = 0;
         for (std::size_t p = 0; p < on; ++p)
-            if (bits & Detail::Bit(p))
-                out |= Detail::Bit(at[p]);
+            if (bits & Bit(p))
+                out |= Bit(at[p]);
         return out;
     };
     auto const rename = [&named](std::vector<QuestOrder>& orders)
@@ -951,13 +1151,16 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, std::spa
             shared.from = static_cast<std::uint8_t>(at[shared.from]);
         shares[at[p]] = std::move(share);
     }
-    QuestOrder const* const stop = Detail::GroupStop(plan.route);
+    QuestOrder const* const stop = GroupStop(plan.route);
     for (std::size_t i = 0; i < count; ++i)
         if (members[i].bot->position.map != map)
         {
             shares[i].offMap = true;
-            if (stop)
-                shares[i].route = Detail::FarShare(*stop);
+            shares[i].person = members[i].person;  // GR13: the person's share has no order, here or away
+            if (stop && !members[i].person)
+                shares[i].route = FarShare(*stop);
+            else if (members[i].person)
+                shares[i].route.idle = true;
         }
     plan.members = std::move(shares);
     plan.slowest = at[plan.slowest];
@@ -972,6 +1175,33 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, std::spa
         party.maxLevel = std::max(party.maxLevel, member.bot->level);
         DungeonWish::AddPartyQuests(*present.front().context->quests, *member.bot, party.dungeonQuests);
     }
+    return plan;
+}
+}  // namespace Detail
+
+// The group's plan for members on any maps (Detail::OnMaps) of one to MAX_MEMBERS bots. Groups-2 GR13 (GR.8, plan 3.3):
+// and at most one person (Member::person, Seated): its needs are merged and its share has no order (nobody runs it);
+// no errand, danger entry, sickness, taste or fight strength of the person's is read. With the person's pin the plan
+// stands there: its first stop is the pin, its stops lie within the pin's reach and a bot beyond the reach goes to the
+// pin; it holds no far stop, no service stop and no held stop, and it is never no plan (NoPlan). The plan of the same
+// members without the pin, what the group would do if free, is kept beside it (Plan::freePlan)
+inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, std::span<Member const> members,
+                  GoalRoute::Depth const& depth = {}, NodeRoute::Meter* meter = nullptr, bool eliteAllowed = true,
+                  UnderWay const& held = {}, QuestOrder const* heldFar = nullptr)
+{
+    if (!Seated(members) ||
+        std::any_of(members.begin(), members.end(), [](Member const& member) { return !member.bot; }))
+        return {};
+    if (!PinnedOf(members))
+        return Detail::OnMaps(graph, targets, members, depth, meter, eliteAllowed, held, heldFar);
+    std::array<Member, MAX_SEATS> loose;
+    std::copy(members.begin(), members.end(), loose.begin());
+    for (Member& member : loose)
+        member.pin = {};
+    std::span<Member const> const free(loose.data(), members.size());
+    Plan plan = Detail::OnMaps(graph, targets, members, depth, meter, eliteAllowed, held, heldFar);
+    plan.freePlan =
+        std::make_shared<Plan const>(Detail::OnMaps(graph, targets, free, depth, meter, eliteAllowed, held, heldFar));
     return plan;
 }
 

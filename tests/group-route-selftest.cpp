@@ -38,6 +38,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <random>
@@ -1012,6 +1013,229 @@ void FarStop()
     GroupRoute::Plan const one = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, single), depth);
     Check(SameRoute(one.route, slow) && !one.route.farRoutes.empty(),
           "far stop: a group of one keeps its own far routes, its own planner's choice");
+}
+
+// Groups-2 GR2 (GR.4): the far move against the near route, the lone bot's comparison
+// (GroupRoute::Detail::FarBeatsNear) over any figures: far by more than the replan margin, equal stays, the near
+// minutes at least MIN_OPTION_MINUTES, a figure that is not finite never moves, monotone in both figures
+void FarRule()
+{
+    using GroupRoute::Detail::FarBeatsNear;
+    float const margin = Goals::REPLAN_MARGIN;
+    Check(!FarBeatsNear(1.0f, 2.0f, 0.5f * (1.0f + margin)) &&
+              FarBeatsNear(1.0f, 2.0f, std::nextafter(0.5f * (1.0f + margin), 1.0f)) && !FarBeatsNear(1.0f, 2.0f, 0.6f),
+          "far rule: a far move equal to the near rate times the margin stays near, one above it moves");
+    Check(FarBeatsNear(0.5f, 0.0f, 1.3f) == FarBeatsNear(0.5f, Goals::MIN_OPTION_MINUTES, 1.3f) &&
+              FarBeatsNear(0.5f, 0.1f, 1.3f) && !FarBeatsNear(0.5f, 0.1f, 1.2f),
+          "far rule: a near route of no minutes counts MIN_OPTION_MINUTES (mutant: worth over 0 minutes)");
+    float const nan = std::numeric_limits<float>::quiet_NaN();
+    float const inf = std::numeric_limits<float>::infinity();
+    Check(!FarBeatsNear(nan, 2.0f, 5.0f) && !FarBeatsNear(1.0f, nan, 5.0f) && !FarBeatsNear(1.0f, 2.0f, nan) &&
+              !FarBeatsNear(1.0f, inf, 5.0f) && !FarBeatsNear(1.0f, 2.0f, inf) && !FarBeatsNear(1.0f, 2.0f, 0.0f) &&
+              !FarBeatsNear(0.0f, 2.0f, -1.0f) && !FarBeatsNear(1.0f, 2.0f, 5.0f, nan),
+          "far rule: a figure that is not finite, or no far worth, never moves");
+    Check(FarBeatsNear(0.0f, 2.0f, 0.01f) && FarBeatsNear(-1.0f, 2.0f, 0.01f),
+          "far rule: a near route that earns nothing loses to any far worth");
+    Check(FarBeatsNear(1.0f, 2.0f, 0.7f) == FarBeatsNear(1.0f, 2.0f, 0.7f, margin) &&
+              FarBeatsNear(1.0f, 2.0f, 0.55f, 0.0f) && !FarBeatsNear(1.0f, 2.0f, 0.55f),
+          "far rule: the margin is the lone bot's base REPLAN_MARGIN");
+    // The lone switch (Goals::Planner) adds a break-off term, near rate x BREAK_OFF_MINUTES / far minutes; a group has
+    // none: near 0.2/min, far 0.27/min over 4 minutes moves the group, the lone bot's term would keep it near
+    float const nearRate = 2.0f / 10.0f;
+    float const loneRequired = nearRate * (1.0f + margin) + nearRate * Goals::BREAK_OFF_MINUTES / 4.0f;
+    Check(FarBeatsNear(2.0f, 10.0f, 0.27f) && !(0.27f > loneRequired),
+          "far rule: the group's comparison has no break-off term (the plan's rule)");
+    bool monotone = true;
+    std::array<float, 7> const worths{0.0f, 0.1f, 0.5f, 1.0f, 2.5f, 7.0f, 40.0f};
+    std::array<float, 6> const minutes{0.0f, 0.3f, 1.0f, 4.0f, 20.0f, 90.0f};
+    std::array<float, 9> const fars{0.0f, 0.001f, 0.01f, 0.05f, 0.1f, 0.3f, 0.6f, 2.0f, 30.0f};
+    for (std::size_t w = 0; w < worths.size(); ++w)
+        for (std::size_t m = 0; m < minutes.size(); ++m)
+            for (std::size_t f = 0; f < fars.size(); ++f)
+            {
+                bool const moves = FarBeatsNear(worths[w], minutes[m], fars[f]);
+                if (moves && f + 1 < fars.size() && !FarBeatsNear(worths[w], minutes[m], fars[f + 1]))
+                    monotone = false;
+                if (!moves && w + 1 < worths.size() && FarBeatsNear(worths[w + 1], minutes[m], fars[f]))
+                    monotone = false;
+                if (!moves && m > 0 && FarBeatsNear(worths[w], minutes[m - 1], fars[f]))
+                    monotone = false;
+            }
+    Check(monotone,
+          "far rule: a richer far move never stays where a poorer one moved; a richer or shorter near route "
+          "never moves where a poorer one stayed");
+}
+
+// Groups-2 GR2 (GR.4): the group weighs its far move. The members at node 1 hold two quests worked far east (node 2,
+// beyond each step's bound, their ender there) and near work at node 3: in the poor world one quest of one spawn and
+// many kills, in the rich world two quests of many spawns, their ender at node 1. The far stop leads where the far
+// move's worth per minute beats the near route's by the margin, exactly where the comparison on the plan's own figures
+// says, and only there
+void PlantWeigh(World& world, bool richNear)
+{
+    world.Node(1, 0.0f);
+    world.Node(3, 150.0f);
+    world.Node(2, 12000.0f);
+    world.Link(1, 3);
+    world.Link(3, 2);
+    world.Spawn(2, FIRST_CREATURE, 8);
+    world.Spawn(2, FIRST_CREATURE + 2, 8);
+    world.Spawn(2, FIRST_CREATURE + 3, 8);
+    world.Npc(2, FIRST_NPC);
+    world.Npc(1, FIRST_NPC + 1);
+    world.Quest(FIRST_QUEST, 2, {{FIRST_CREATURE, 4}}, FIRST_NPC, FIRST_NPC);
+    world.Quest(FIRST_QUEST + 2, 2, {{FIRST_CREATURE + 2, 4}}, FIRST_NPC, FIRST_NPC);
+    world.Quest(FIRST_QUEST + 3, 2, {{FIRST_CREATURE + 3, 4}}, FIRST_NPC, FIRST_NPC);
+    if (richNear)
+    {
+        world.Spawn(3, FIRST_CREATURE + 4, 8);
+        world.Spawn(3, FIRST_CREATURE + 5, 8);
+        world.Quest(FIRST_QUEST + 4, 2, {{FIRST_CREATURE + 4, 4}}, FIRST_NPC + 1, FIRST_NPC + 1);
+        world.Quest(FIRST_QUEST + 5, 2, {{FIRST_CREATURE + 5, 4}}, FIRST_NPC + 1, FIRST_NPC + 1);
+    }
+    else
+    {
+        world.Spawn(3, FIRST_CREATURE + 1, 1);
+        world.Quest(FIRST_QUEST + 1, 2, {{FIRST_CREATURE + 1, 16}}, FIRST_NPC + 1, FIRST_NPC + 1);
+    }
+}
+
+void FarWeigh()
+{
+    World poorWorld;
+    PlantWeigh(poorWorld, false);
+    World richWorld;
+    PlantWeigh(richWorld, true);
+    Check(poorWorld.Plant() && richWorld.Plant(), "far weigh: the graphs plant");
+    auto const depthOf = [](World const& world, bool zones)
+    {
+        GoalRoute::Depth depth;
+        depth.farPlaces = 2;
+        depth.zones = zones ? &*world.zones : nullptr;
+        depth.taste = zones ? &FarTaste::FIRST_NUMBERS : nullptr;
+        return depth;
+    };
+    GoalRoute::Depth const poorDepth = depthOf(poorWorld, true);
+    GoalRoute::Depth const richDepth = depthOf(richWorld, true);
+    std::vector<QuestSlot> const poorLog = {Slot(FIRST_QUEST), Slot(FIRST_QUEST + 2), Slot(FIRST_QUEST + 1)};
+    std::vector<QuestSlot> const richLog = {Slot(FIRST_QUEST), Slot(FIRST_QUEST + 2), Slot(FIRST_QUEST + 4),
+                                            Slot(FIRST_QUEST + 5)};
+    auto const group = [](World const& world, std::vector<QuestSlot> const& log, std::uint8_t secondLevel = 10)
+    {
+        std::vector<Bot> bots = {MakeBot(world, 11, 10, 1, log), MakeBot(world, 12, secondLevel, 1, log)};
+        for (Bot& bot : bots)
+            bot.snapshot.zone = ZONE_WEST;
+        return bots;
+    };
+    auto const build = [](World const& world, std::vector<Bot> const& bots, GoalRoute::Depth const& depth)
+    { return GroupRoute::Build(world.graph, *world.targets, MembersOf(world, bots), depth); };
+    auto const leadsFar = [](Goals::RoutePlan const& route)
+    { return !route.orders.empty() && route.orders.front().stop == QuestStopKind::Far; };
+    // The comparison's figures as the build holds them: the near route without the far lane, the far move a member's
+    // nearspent takes (the best far route)
+    struct Figures
+    {
+        float nearWorth{0.0f};
+        float nearMinutes{0.0f};
+        float farPerMinute{0.0f};
+        bool beats{false};
+    };
+    auto const figures = [&](World const& world, std::vector<Bot> bots)
+    {
+        Figures out;
+        GroupRoute::Plan const nearOnly = build(world, bots, depthOf(world, false));
+        out.nearWorth = nearOnly.route.worth;
+        out.nearMinutes = nearOnly.route.minutes;
+        bots.front().situation.nearSpent = true;
+        GroupRoute::Plan const forced = build(world, bots, depthOf(world, true));
+        out.farPerMinute = leadsFar(forced.route) ? forced.route.move.perMinute : 0.0f;
+        out.beats = GroupRoute::Detail::FarBeatsNear(out.nearWorth, out.nearMinutes, out.farPerMinute);
+        return out;
+    };
+    auto const text = [](Figures const& f)
+    {
+        char line[128];
+        std::snprintf(line, sizeof(line), "near %.2f in %.1f min, far %.3f/min", f.nearWorth, f.nearMinutes,
+                      f.farPerMinute);
+        return std::string(line);
+    };
+
+    std::vector<Bot> const poor = group(poorWorld, poorLog);
+    Figures const poorFigures = figures(poorWorld, poor);
+    GroupRoute::Plan const poorPlan = build(poorWorld, poor, poorDepth);
+    std::string why;
+    Check(poorFigures.nearWorth > 0.0f && poorFigures.beats && leadsFar(poorPlan.route) &&
+              poorPlan.route.orders.front().node == 2 && poorPlan.route.farRoutes.empty() && Covers(poorPlan, why),
+          "far weigh: near work that pays less per minute than the far move by the margin moves the group (mutant: "
+          "only a spent area moves): " +
+              text(poorFigures) + "; " + OrdersText(poorPlan.route) + " " + why);
+    Check(SameRoute(build(poorWorld, poor, poorDepth).route, poorPlan.route),
+          "far weigh: two builds of the same inputs choose alike");
+
+    std::vector<Bot> const rich = group(richWorld, richLog);
+    Figures const richFigures = figures(richWorld, rich);
+    GroupRoute::Plan const richPlan = build(richWorld, rich, richDepth);
+    Check(richFigures.farPerMinute > 0.0f && !richFigures.beats && !leadsFar(richPlan.route) &&
+              !richPlan.route.orders.empty() && richPlan.route.orders.front().node != 2 &&
+              richPlan.route.farRoutes.empty(),
+          "far weigh: near work that pays more per minute than the far move keeps the group in its area: " +
+              text(richFigures) + "; " + OrdersText(richPlan.route));
+    std::vector<Bot> richSpent = rich;
+    richSpent[1].situation.nearSpent = true;
+    GroupRoute::Plan const richForced = build(richWorld, richSpent, richDepth);
+    Check(leadsFar(richForced.route) && richForced.route.orders.front().node == 2,
+          "far weigh: a member's nearspent still takes the far stop beside rich near work");
+
+    // The held far stop leads whatever the comparison says, the same on every build (no flip)
+    if (leadsFar(richForced.route))
+    {
+        QuestOrder const heldOrder = richForced.route.orders.front();
+        UnderWay const heldStop{heldOrder.word, heldOrder.node};
+        GroupRoute::Plan const kept = GroupRoute::Build(richWorld.graph, *richWorld.targets, MembersOf(richWorld, rich),
+                                                        richDepth, nullptr, true, heldStop, &heldOrder);
+        GroupRoute::Plan const keptAgain =
+            GroupRoute::Build(richWorld.graph, *richWorld.targets, MembersOf(richWorld, rich), richDepth, nullptr, true,
+                              heldStop, &heldOrder);
+        Check(leadsFar(kept.route) && kept.route.orders.front().node == 2 && SameRoute(kept.route, keptAgain.route),
+              "far weigh: a held far stop leads beside near work that pays more, on every build (mutant: the "
+              "comparison decides a held stop): " +
+                  OrdersText(kept.route));
+    }
+
+    // A member below the far lane's level bound keeps the group near: no far route it may not take is weighed
+    std::vector<Bot> const low = group(poorWorld, poorLog, 5);
+    GroupRoute::Plan const lowPlan = build(poorWorld, low, poorDepth);
+    Check(!lowPlan.route.orders.empty() && !leadsFar(lowPlan.route) && lowPlan.route.orders.front().node != 2,
+          "far weigh: a member below the far lane's level bound keeps the group near: " + OrdersText(lowPlan.route));
+
+    // Without the far lane (no zones, the depth of a board that passes none) the plan is today's
+    GroupRoute::Plan const today = build(poorWorld, poor, depthOf(poorWorld, false));
+    GroupRoute::Plan const plain = build(poorWorld, poor, {});
+    Check(!leadsFar(today.route) && SameOrders(today.route.orders, plain.route.orders),
+          "far weigh: without the far lane's zones the group's plan stays near, as without far places");
+
+    // A group of one is the bot's own route with its far routes (its own planner ranks them); twins (a pair of the
+    // same bot) choose as the lone bot's comparison on its own figures, both ways
+    for (bool const richNear : {false, true})
+    {
+        World const& world = richNear ? richWorld : poorWorld;
+        GoalRoute::Depth const& depth = richNear ? richDepth : poorDepth;
+        std::vector<Bot> const twins = group(world, richNear ? richLog : poorLog);
+        std::vector<Bot> const single = {twins.front()};
+        std::vector<GroupRoute::Member> const members = MembersOf(world, single);
+        GroupRoute::Plan const one = GroupRoute::Build(world.graph, *world.targets, members, depth);
+        Goals::RoutePlan const lone =
+            GoalRoute::Build(world.graph, *world.targets, members.front().search, single.front().snapshot,
+                             single.front().context, single.front().situation, {}, nullptr, depth);
+        Goals::RoutePlan const* best = Goals::BestFarRoute(lone, HUMAN, 10);
+        bool const loneMoves = best && GroupRoute::Detail::FarBeatsNear(lone.worth, lone.minutes, best->move.perMinute);
+        Check(SameRoute(one.route, lone) && !one.route.farRoutes.empty() && !leadsFar(one.route),
+              "far weigh: a group of one is the bot's own route, its far routes beside it");
+        GroupRoute::Plan const pair = build(world, twins, depth);
+        Check(best && leadsFar(pair.route) == loneMoves && loneMoves == !richNear,
+              "far weigh: twins choose the far stop exactly where the lone bot's comparison does (" +
+                  std::string(richNear ? "rich" : "poor") + " near): " + OrdersText(pair.route));
+    }
 }
 
 // Groups-guilds WS16b (WS.40, WS.42): the danger memory. A node's fight needs are listed only when the side holds
@@ -2290,6 +2514,500 @@ void GeneratedWorlds(std::uint32_t seed)
               std::to_string(twinAlone / std::max(1.0, 2.0 * static_cast<double>(twinRouted))) + " alone" +
               (firstTwin.empty() ? "" : "; first: " + firstTwin));
 }
+
+// --- Groups-2 GR13 (GR.8, plan 3.3): the person on the board. A company's plan merges the person's needs and gives
+// the person a share nobody runs; it stands at the person's pin, its stops within the pin's reach and the share of a
+// bot beyond it the way to the pin; the plan without the pin is kept beside it; a company's plan never says no plan.
+// A lone route and a bot group's plan are the build of before, byte for byte
+
+constexpr std::uint32_t UNCHANGED_SEED = 20261221;
+constexpr std::size_t UNCHANGED_WORLDS = 80;
+// The hash of UnchangedPlans' builds at a9c5c356f (groups-2 U1 fix 1), before the person: the lone and bot groups'
+// plans after it hash the same
+constexpr std::uint64_t UNCHANGED_HASH = 0x6f11286f90711a12ull;
+constexpr std::uint32_t PERSON_SEED = 20261222;
+constexpr std::size_t PERSON_WORLDS = 80;
+constexpr float PERSON_REACH = 200.0f;  // yards: the planted pin's reach, the neighbour node within it
+
+// FNV-1a over a plan's every number and word, floats by their bits: two builds that hash the same made the same plan
+struct Digest
+{
+    std::uint64_t hash{14695981039346656037ull};
+
+    void Byte(std::uint8_t byte) { hash = (hash ^ byte) * 1099511628211ull; }
+    void Word(std::uint64_t value)
+    {
+        for (int i = 0; i < 8; ++i)
+            Byte(static_cast<std::uint8_t>(value >> (8 * i)));
+    }
+    void Real(float value) { Word(std::bit_cast<std::uint32_t>(value)); }
+
+    void Orders(std::vector<QuestOrder> const& orders)
+    {
+        Word(orders.size());
+        for (QuestOrder const& order : orders)
+        {
+            Word(order.node);
+            Word(static_cast<std::uint64_t>(order.word));
+            Word(static_cast<std::uint64_t>(order.end));
+            Word(static_cast<std::uint64_t>(order.stop));
+            Word(order.mapId);
+            Real(order.x);
+            Real(order.y);
+            Real(order.z);
+            Word(order.cell);
+            Real(order.walkMinutes);
+            Real(order.minutes);
+            Real(order.pricedMinutes);
+            Real(order.worthPerMinute);
+            Word(order.crowdBots);
+            Word(order.services);
+            Word(order.party);
+            Word(order.expected.size());
+            for (QuestOrderNeed const& need : order.expected)
+            {
+                Word(need.quest);
+                Word(need.objective);
+                Word(need.credits);
+                Word(need.members);
+            }
+        }
+    }
+
+    void Share(GroupRoute::MemberRoute const& route)
+    {
+        Orders(route.orders);
+        for (bool const help : route.help)
+            Byte(help);
+        for (bool const party : route.party)
+            Byte(party);
+        for (float const stop : route.stops)
+            Real(stop);
+        Real(route.worth);
+        Real(route.minutes);
+        Byte(route.idle);
+    }
+
+    void Plan(GroupRoute::Plan const& plan)
+    {
+        Orders(plan.route.orders);
+        Real(plan.route.worth);
+        Real(plan.route.minutes);
+        Byte(plan.route.noWay);
+        Byte(plan.route.cutShort);
+        Word(plan.route.farRoutes.size());
+        for (Goals::RoutePlan const& far : plan.route.farRoutes)
+        {
+            Orders(far.orders);
+            Real(far.worth);
+            Real(far.move.perMinute);
+        }
+        Word(plan.route.eliteOffers.size());
+        Word(plan.route.party.members);
+        Word(plan.route.party.minLevel);
+        Word(plan.route.party.maxLevel);
+        Byte(plan.route.safeVisits);
+        Word(plan.route.deadlyFields);
+        Word(plan.members.size());
+        for (GroupRoute::MemberShare const& share : plan.members)
+        {
+            Share(share.route);
+            Word(share.farShares.size());
+            for (GroupRoute::MemberRoute const& far : share.farShares)
+                Share(far);
+            for (GroupRoute::SharedQuest const& shared : share.shares)
+            {
+                Word(shared.quest);
+                Word(shared.from);
+            }
+            Word(share.yellowTakes);
+            Byte(share.offMap);
+            Byte(share.person);
+        }
+        Word(plan.level);
+        Real(plan.runSpeed);
+        Word(plan.slowest);
+        Word(plan.mergedNeeds);
+        for (std::uint32_t const quest : plan.eliteListed)
+            Word(quest);
+        Word(plan.side.whole);
+        Word(plan.side.drop);
+        Word(plan.side.level);
+        Word(plan.side.size);
+        Word(plan.map);
+        Byte(GroupRoute::NoPlan(plan));
+    }
+};
+
+std::uint64_t HashOf(GroupRoute::Plan const& plan)
+{
+    Digest digest;
+    digest.Plan(plan);
+    return digest.hash;
+}
+
+// Invariant 6: on generated worlds (their own generator, so the checks before keep their seed's worlds) lone bots and
+// bot groups of two to four, some away, with crowds, held stops, full bags and the far lane, plan as before: the hash
+// of every plan is the one recorded before the person
+void UnchangedPlans()
+{
+    Gen gen{std::mt19937(UNCHANGED_SEED)};
+    Digest all;
+    std::size_t lone = 0;
+    std::size_t groups = 0;
+    for (std::size_t w = 0; w < UNCHANGED_WORLDS; ++w)
+    {
+        World world;
+        Generate(gen, world);
+        if (!world.Plant())
+        {
+            Check(false, "unchanged: world " + std::to_string(w) + " plants");
+            continue;
+        }
+        int const nodes = static_cast<int>(world.nodes.size());
+        auto const anyNode = [&gen, nodes]() { return static_cast<std::uint32_t>(gen.Int(1, nodes)); };
+        GoalRoute::Depth depth;
+        if (gen.Chance(0.4f))
+        {
+            depth.farPlaces = 2;
+            depth.zones = &*world.zones;
+            depth.taste = &FarTaste::FIRST_NUMBERS;
+        }
+        CrowdingSnapshot crowding;
+        for (int c = gen.Int(0, 2); c > 0; --c)
+            crowding.fieldBots[anyNode()] += 1;
+        int const size = gen.Int(1, 4);
+        std::vector<Bot> bots;
+        for (int b = 0; b < size; ++b)
+        {
+            std::uint32_t const start = anyNode();
+            Bot bot = GenerateBot(gen, world, 5000 + w * 8 + static_cast<std::uint64_t>(b), start);
+            bot.snapshot.zone = world.zones->ZoneOf(world.graph.IndexOfId(start));
+            if (gen.Chance(0.2f))
+                FullBags(bot);
+            if (!crowding.fieldBots.empty())
+                bot.context.crowding = &crowding;
+            bots.push_back(std::move(bot));
+        }
+        std::vector<GroupRoute::Member> members = MembersOf(world, bots);
+        if (size > 1)
+            for (GroupRoute::Member& member : members)
+                member.away = gen.Chance(0.15f);
+        members.front().asker = true;
+        UnderWay held;
+        if (gen.Chance(0.3f))
+            held = {QuestOrderWord::Field, anyNode()};
+        all.Word(HashOf(GroupRoute::Build(world.graph, *world.targets, members, depth, nullptr, true, held)));
+        ++(size == 1 ? lone : groups);
+    }
+    std::printf("info: unchanged: %zu lone and %zu group plans hash %016llx\n", lone, groups,
+                static_cast<unsigned long long>(all.hash));
+    Check(all.hash == UNCHANGED_HASH && lone > 0 && groups > 0,
+          "unchanged (GR13 invariant 6): lone routes and bot groups' plans are the build of before, byte for byte");
+}
+
+// A company's person as the board passes it: a snapshot, context and situation like a bot's and its search; pinned
+// at `node` with the reach unless node is 0
+GroupRoute::Member PersonOf(World const& world, Bot const& person, std::size_t members, std::uint32_t node, float reach)
+{
+    GroupRoute::Member member{&person.snapshot, &person.context, &person.situation,
+                              GroupRoute::MemberSearch(world.graph, person.snapshot.route, {}, members)};
+    member.person = true;
+    if (node)
+        member.pin = {node, world.PlaceOf(node), reach};
+    return member;
+}
+
+std::vector<GroupRoute::Member> Unpinned(std::vector<GroupRoute::Member> members)
+{
+    for (GroupRoute::Member& member : members)
+        member.pin = {};
+    return members;
+}
+
+bool Within(World const& world, std::uint32_t node, GroupRoute::Pin const& pin)
+{
+    World::At const& at = world.Find(node);
+    return at.map == pin.place.map && std::hypot(at.x - pin.place.x, at.y - pin.place.y) <= pin.reachYards;
+}
+
+// The share is the way to the pin: one far order there and no work (GroupRoute::Detail::FarShare)
+bool WayToPin(GroupRoute::MemberRoute const& route, GroupRoute::Pin const& pin)
+{
+    return route.orders.size() == 1 && route.orders.front().stop == QuestStopKind::Far &&
+           route.orders.front().node == pin.node && route.orders.front().expected.empty() && route.idle;
+}
+
+// What a pinned plan holds (invariants 1 and 2), the failure's words or empty: the person's share has no order; the
+// route's first stop is the pin, its other stops within the reach; a bot's share holds only stops within it, or is
+// the way to the pin, which a bot beyond the reach gets; a company's plan is never no plan
+std::string PinnedFault(World const& world, GroupRoute::Plan const& plan, std::span<GroupRoute::Member const> members,
+                        GroupRoute::Pin const& pin)
+{
+    if (plan.members.size() != members.size())
+        return "members " + std::to_string(plan.members.size());
+    std::vector<QuestOrder> const& orders = plan.route.orders;
+    if (orders.empty() || orders.front().node != pin.node || orders.front().word != QuestOrderWord::Way ||
+        orders.front().end != QuestOrderEnd::Arrived || orders.front().x != pin.place.x ||
+        orders.front().y != pin.place.y || !orders.front().expected.empty())
+        return "the first stop is not the pin: " + OrdersText(plan.route);
+    for (QuestOrder const& order : orders)
+        if (!order.node || !Within(world, order.node, pin))
+            return "a stop beyond the reach: " + OrdersText(plan.route);
+    for (std::size_t m = 0; m < members.size(); ++m)
+    {
+        GroupRoute::MemberShare const& share = plan.members[m];
+        if (members[m].person)
+        {
+            if (!share.person || !share.route.orders.empty() || !share.route.idle || !share.shares.empty() ||
+                !share.farShares.empty())
+                return "the person's share has an order";
+            continue;
+        }
+        if (share.person)
+            return "a bot's share is the person's";
+        bool const beyond = std::hypot(members[m].bot->position.x - pin.place.x,
+                                       members[m].bot->position.y - pin.place.y) > pin.reachYards;
+        if (beyond || share.offMap)
+        {
+            if (!WayToPin(share.route, pin))
+                return "a bot beyond the reach does not go to the pin";
+            continue;
+        }
+        if (WayToPin(share.route, pin))
+            continue;
+        for (QuestOrder const& order : share.route.orders)
+            if (!order.node || !Within(world, order.node, pin))
+                return "a bot's share holds a stop beyond the reach";
+    }
+    for (GroupRoute::MemberShare const& share : plan.members)
+        for (GroupRoute::SharedQuest const& shared : share.shares)
+            if (members[shared.from].person)
+                return "a quest shared from the person";
+    if (GroupRoute::NoPlan(plan))
+        return "the company's plan is no plan";
+    return {};
+}
+
+// The plan's needs that name the member
+bool Names(GroupRoute::Plan const& plan, std::size_t member, std::uint32_t quest)
+{
+    for (QuestOrder const& order : plan.route.orders)
+        for (QuestOrderNeed const& need : order.expected)
+            if (need.quest == quest && (need.members & GroupRoute::Detail::Bit(member)))
+                return true;
+    return false;
+}
+
+// A line 1 - 2 - 3 - 4 at 0, 150, 300 and 600 yd: the person's wolves (quest 100, shareable) at 2, a bot's boars
+// (quest 102) at 1, the bots' bears (quest 101) at 4, their giver and ender at 3. The person stands at 1, pinned there
+// with a reach of 200 yd (nodes 1 and 2); bot 0 at 1 holds 101 and 102, bot 2 at 2 holds 101, bot 3 at 4 holds 101
+void PersonPlans()
+{
+    World world;
+    world.Node(1, 0.0f);
+    world.Node(2, 150.0f);
+    world.Node(3, 300.0f);
+    world.Node(4, 600.0f);
+    world.Link(1, 2);
+    world.Link(2, 3);
+    world.Link(3, 4);
+    world.Spawn(2, FIRST_CREATURE, 8);
+    world.Spawn(4, FIRST_CREATURE + 1, 8);
+    world.Spawn(1, FIRST_CREATURE + 2, 8);
+    world.Npc(3, FIRST_NPC);
+    world.Quest(FIRST_QUEST, 2, {{FIRST_CREATURE, 6}}, FIRST_NPC, FIRST_NPC, QuestFlag::SHAREABLE);
+    world.Quest(FIRST_QUEST + 1, 2, {{FIRST_CREATURE + 1, 6}}, FIRST_NPC, FIRST_NPC);
+    world.Quest(FIRST_QUEST + 2, 2, {{FIRST_CREATURE + 2, 6}}, FIRST_NPC, FIRST_NPC);
+    Check(world.Plant(), "person: the graph plants");
+    Bot const person = MakeBot(world, 1, 10, 1, {Slot(FIRST_QUEST)});
+    std::vector<Bot> bots = {MakeBot(world, 11, 10, 1, {Slot(FIRST_QUEST + 1), Slot(FIRST_QUEST + 2)}),
+                             MakeBot(world, 12, 10, 2, {Slot(FIRST_QUEST + 1)}),
+                             MakeBot(world, 13, 10, 4, {Slot(FIRST_QUEST + 1)})};
+    auto const company = [&world, &bots](Bot const& who, std::uint32_t pin)
+    {
+        std::vector<GroupRoute::Member> members = MembersOf(world, bots);
+        for (GroupRoute::Member& member : members)
+            member.search = GroupRoute::MemberSearch(world.graph, member.bot->route, {}, 4);
+        members.insert(members.begin() + 1, PersonOf(world, who, 4, pin, PERSON_REACH));
+        return members;
+    };
+    std::vector<GroupRoute::Member> const members = company(person, 1);
+    GroupRoute::Pin const pin = members[1].pin;
+    GroupRoute::Plan const plan = GroupRoute::Build(world.graph, *world.targets, members);
+    std::string const fault = PinnedFault(world, plan, members, pin);
+    Check(fault.empty(),
+          "person (GR13 invariant 2): the first stop is the pin, every stop and share within its reach, "
+          "the bot beyond it goes to the pin: " +
+              fault);
+    Check(Names(plan, 1, FIRST_QUEST) && plan.members.size() == 4 && plan.members[1].person &&
+              plan.members[1].route.orders.empty(),
+          "person (GR13 invariant 1): the person's wolves are the plan's, its share has no order: " +
+              OrdersText(plan.route));
+    Check(plan.members.size() == 4 && WayToPin(plan.members[3].route, pin) && !Names(plan, 0, FIRST_QUEST + 1) &&
+              Names(plan, 0, FIRST_QUEST + 2),
+          "person (GR13 invariant 2): the bears beyond the reach are no stop, the boars within it bot 0's: " +
+              OrdersText(plan.route));
+    std::vector<EliteQuest::Fighter> fighters;
+    for (Bot const& bot : bots)
+        fighters.push_back(GoalRoute::FighterOf(bot.snapshot));
+    Check(plan.side.Ours() == EliteQuest::FightStrength(fighters).Ours(),
+          "person: the person adds nothing to the side");
+
+    // Invariant 3: the free plan beside the pinned one is the build without the pin, and it goes beyond the reach
+    GroupRoute::Plan const free = GroupRoute::Build(world.graph, *world.targets, Unpinned(members));
+    Check(plan.freePlan && HashOf(*plan.freePlan) == HashOf(free) && !free.freePlan,
+          "person (GR13 invariant 3): the free plan is the build without the pin");
+    Check(
+        Names(free, 0, FIRST_QUEST + 1) && Names(free, 1, FIRST_QUEST) && free.members.size() == 4 &&
+            free.members[1].person && free.members[1].route.orders.empty() && !GroupRoute::NoPlan(free),
+        "person (GR13 invariant 3): the free plan works the bears beyond the reach, the person's share has no order: " +
+            OrdersText(free.route));
+
+    // Invariant 1: the person's errands, danger entries, sickness and wanted services are not read
+    Bot busy = person;
+    FullBags(busy);
+    Broken(busy);
+    busy.snapshot.worthHundredths = 100000;
+    Place const town = world.PlaceOf(3);
+    busy.situation.wantedServices = {ServiceAt(WorldTravel::ErrandKind::Sell, VENDOR, town),
+                                     ServiceAt(WorldTravel::ErrandKind::Repair, VENDOR, town)};
+    busy.situation.servicePlaces = busy.situation.wantedServices;
+    busy.situation.remembered.danger = {DangerNode{2, 1000000, 80}};
+    busy.situation.sickSafePlace = [](std::uint32_t, float, float, std::uint32_t, std::uint32_t) { return true; };
+    std::vector<GroupRoute::Member> const busyMembers = company(busy, 1);
+    GroupRoute::Plan const busyPlan = GroupRoute::Build(world.graph, *world.targets, busyMembers);
+    Check(HashOf(busyPlan) == HashOf(plan) && busyPlan.freePlan && plan.freePlan &&
+              HashOf(*busyPlan.freePlan) == HashOf(*plan.freePlan),
+          "person (GR13 invariant 1): no errand, danger entry or sickness of the person's is read: " +
+              OrdersText(busyPlan.route));
+
+    // Invariant 4: a company with no stop for any bot within the reach (their takes and the person's lie at 3) stands
+    // at the pin and is not no plan; the rule: shares with no order are no plan in a bot group, not with the person's
+    std::vector<Bot> idle = {MakeBot(world, 21, 10, 1, {}), MakeBot(world, 22, 10, 2, {})};
+    Bot const empty = MakeBot(world, 2, 10, 1, {});
+    std::vector<GroupRoute::Member> idleMembers = MembersOf(world, idle);
+    GroupRoute::Plan botsOnly;
+    botsOnly.members.resize(3);
+    GroupRoute::Plan withPerson = botsOnly;
+    withPerson.members[2].person = true;
+    idleMembers.push_back(PersonOf(world, empty, 3, 1, PERSON_REACH));
+    for (GroupRoute::Member& member : idleMembers)
+        member.search = GroupRoute::MemberSearch(world.graph, member.bot->route, {}, 3);
+    GroupRoute::Plan const quiet = GroupRoute::Build(world.graph, *world.targets, idleMembers);
+    Check(GroupRoute::NoPlan(botsOnly) && !GroupRoute::NoPlan(withPerson) && !GroupRoute::NoPlan(quiet) &&
+              quiet.route.orders.size() == 1 &&
+              PinnedFault(world, quiet, idleMembers, idleMembers.back().pin).empty() && quiet.members.size() == 3 &&
+              WayToPin(quiet.members[0].route, idleMembers.back().pin),
+          "person (GR13 invariant 4): a company with no order for a bot stands at the pin and is not no plan; a bot "
+          "group with none is: " +
+              PinnedFault(world, quiet, idleMembers, idleMembers.back().pin));
+
+    // Invariant 5: the person beside four bots plans; five bots, two persons or the person alone do not
+    std::vector<Bot> four;
+    for (std::uint64_t guid = 31; guid <= 35; ++guid)
+        four.push_back(MakeBot(world, guid, 10, 1, {Slot(FIRST_QUEST + 2)}));
+    std::vector<GroupRoute::Member> five = MembersOf(world, four);
+    GroupRoute::Plan const fiveBots = GroupRoute::Build(world.graph, *world.targets, five);
+    five.pop_back();
+    five.push_back(PersonOf(world, person, 5, 1, PERSON_REACH));
+    GroupRoute::Plan const seated = GroupRoute::Build(world.graph, *world.targets, five);
+    std::vector<GroupRoute::Member> twoPersons = {five[0], PersonOf(world, person, 3, 1, PERSON_REACH),
+                                                  PersonOf(world, empty, 3, 1, PERSON_REACH)};
+    std::vector<GroupRoute::Member> const alone = {PersonOf(world, person, 1, 1, PERSON_REACH)};
+    Check(seated.members.size() == 5 && PinnedFault(world, seated, five, five.back().pin).empty() &&
+              Names(seated, 4, FIRST_QUEST) && fiveBots.members.empty() &&
+              GroupRoute::Build(world.graph, *world.targets, twoPersons).members.empty() &&
+              GroupRoute::Build(world.graph, *world.targets, alone).members.empty(),
+          "person (GR13 invariant 5): the person and four bots plan (" + std::to_string(seated.members.size()) +
+              " shares), five bots, two persons and the person alone do not: " +
+              PinnedFault(world, seated, five, five.back().pin));
+}
+
+// Invariants 1 to 4 on generated worlds (their own generator): a person and one to four bots at random nodes, the pin
+// the person's node with a reach of one to three node spacings, the far lane on some
+void PersonsAcross()
+{
+    Gen gen{std::mt19937(PERSON_SEED)};
+    std::size_t plans = 0;
+    std::size_t named = 0;    // plans with a need of the person's
+    std::size_t away = 0;     // bots beyond the reach, gone to the pin
+    std::size_t working = 0;  // bots with a share within the reach
+    std::size_t faults = 0;
+    std::size_t freeOff = 0;
+    std::string first;
+    for (std::size_t w = 0; w < PERSON_WORLDS; ++w)
+    {
+        World world;
+        Generate(gen, world);
+        if (!world.Plant())
+        {
+            Check(false, "persons: world " + std::to_string(w) + " plants");
+            continue;
+        }
+        int const nodes = static_cast<int>(world.nodes.size());
+        auto const anyNode = [&gen, nodes]() { return static_cast<std::uint32_t>(gen.Int(1, nodes)); };
+        GoalRoute::Depth depth;
+        if (gen.Chance(0.4f))
+        {
+            depth.farPlaces = 2;
+            depth.zones = &*world.zones;
+            depth.taste = &FarTaste::FIRST_NUMBERS;
+        }
+        int const size = gen.Int(1, 4);
+        std::uint32_t const at = anyNode();
+        Bot const person = GenerateBot(gen, world, 7000 + w * 8, at);
+        std::vector<Bot> bots;
+        for (int b = 0; b < size; ++b)
+        {
+            std::uint32_t const start = anyNode();
+            Bot bot = GenerateBot(gen, world, 7001 + w * 8 + static_cast<std::uint64_t>(b), start);
+            bot.snapshot.zone = world.zones->ZoneOf(world.graph.IndexOfId(start));
+            if (gen.Chance(0.2f))
+                FullBags(bot);
+            bots.push_back(std::move(bot));
+        }
+        std::size_t const seats = bots.size() + 1;
+        std::vector<GroupRoute::Member> members = MembersOf(world, bots);
+        for (GroupRoute::Member& member : members)
+            member.search = GroupRoute::MemberSearch(world.graph, member.bot->route, {}, seats);
+        std::size_t const slot = static_cast<std::size_t>(gen.Int(0, size));
+        float const reach = SPACING * static_cast<float>(gen.Int(1, 3)) + 1.0f;
+        members.insert(members.begin() + static_cast<std::ptrdiff_t>(slot), PersonOf(world, person, seats, at, reach));
+        GroupRoute::Pin const pin = members[slot].pin;
+        GroupRoute::Plan const plan = GroupRoute::Build(world.graph, *world.targets, members, depth);
+        ++plans;
+        std::string const fault = PinnedFault(world, plan, members, pin);
+        if (!fault.empty())
+        {
+            ++faults;
+            if (first.empty())
+                first = "world " + std::to_string(w) + ": " + fault;
+        }
+        GroupRoute::Plan const free = GroupRoute::Build(world.graph, *world.targets, Unpinned(members), depth);
+        if (!plan.freePlan || HashOf(*plan.freePlan) != HashOf(free) || GroupRoute::NoPlan(free))
+            ++freeOff;
+        bool names = false;
+        for (GroupRoute::Plan const* made : {&plan, &free})
+            for (QuestOrder const& order : made->route.orders)
+                for (QuestOrderNeed const& need : order.expected)
+                    names = names || (need.members & GroupRoute::Detail::Bit(slot));
+        named += names;
+        for (std::size_t m = 0; m < members.size() && m < plan.members.size(); ++m)
+            if (!members[m].person)
+                ++(WayToPin(plan.members[m].route, pin) ? away : working);
+    }
+    std::printf(
+        "info: persons: %zu plans, %zu name the person's needs, %zu bots go to the pin, %zu work within the "
+        "reach\n",
+        plans, named, away, working);
+    Check(faults == 0 && named > plans / 4 && away > 0 && working > 0,
+          "persons (GR13 invariants 1, 2 and 4): every pinned plan stands at the pin, within its reach, and the "
+          "person's share has no order; " +
+              std::to_string(faults) + " plans off" + (first.empty() ? "" : "; first: " + first));
+    Check(freeOff == 0, "persons (GR13 invariant 3): every free plan is the build without the pin and never no plan; " +
+                            std::to_string(freeOff) + " off");
+}
 }  // namespace
 
 // Groups and guilds WS3a: elite quests against the party's fight strength. Level-10 members at the login prior and full
@@ -2666,6 +3384,60 @@ void EliteReach()
           "those on whole searches, alone and as a group of one (asked " +
               std::to_string(listedAsked) + "; wide:" + text(wideOwn.eliteOffers) +
               " | whole:" + text(wholeOwn.eliteOffers) + " | group:" + text(wideGroup.route.eliteOffers) + ")");
+
+    // Groups-2 GR6 (the WSL3g landing's note): the same for two members that start in different places. At the group's
+    // start every member's search is asked for the listed nodes and the reach's, not only the slowest's (mutant: the
+    // group's search passes the others no nodes: their searches go on as whole ones and the check of what they were
+    // asked fails), and the offers are those on whole searches
+    // (the second adds nothing to hold, as in invariant 5, so the pair lacks slots and offers)
+    std::vector<Bot> twoBots = {MakeBot(world, 64, LEVEL, 1, {Slot(NEAR_Q), Slot(PLAIN_Q)}, RUN_SPEED / 2.0f),
+                                MakeBot(world, 65, LEVEL, 2, {})};
+    twoBots[1].snapshot.healthPct = 1;
+    std::vector<GroupRoute::Member> wideTwo = MembersOf(world, twoBots);
+    std::vector<GroupRoute::Member> wholeTwo = wideTwo;
+    std::array<std::vector<std::vector<std::uint32_t>>, 2> askedOf;  // per member: the nodes each search was asked for
+    for (std::size_t i = 0; i < wideTwo.size(); ++i)
+    {
+        wholeTwo[i].search =
+            [inner = wideTwo[i].search](Place const& from, float boundSeconds, std::span<std::uint32_t const>)
+        { return inner(from, boundSeconds, {}); };
+        wideTwo[i].search = [inner = wideTwo[i].search, &askedOf, i](Place const& from, float boundSeconds,
+                                                                     std::span<std::uint32_t const> wanted)
+        {
+            askedOf[i].emplace_back(wanted.begin(), wanted.end());
+            return inner(from, boundSeconds, wanted);
+        };
+    }
+    GroupRoute::Plan const wideBoth = GroupRoute::Build(world.graph, *world.targets, wideTwo, wide);
+    GroupRoute::Plan const wholeBoth = GroupRoute::Build(world.graph, *world.targets, wholeTwo, wide);
+    auto const firstAsked = [&](std::size_t member)
+    {
+        std::vector<std::uint32_t> const& nodes =
+            askedOf[member].empty() ? std::vector<std::uint32_t>{} : askedOf[member].front();
+        return std::find(nodes.begin(), nodes.end(), indexOf(2)) != nodes.end() &&
+               std::find(nodes.begin(), nodes.end(), indexOf(3)) != nodes.end();
+    };
+    Check(wideBoth.slowest == 0 && firstAsked(0) && firstAsked(1) && quests(wideBoth.route.eliteOffers) == reached &&
+              sameOffers(wideBoth.route.eliteOffers, wholeBoth.route.eliteOffers),
+          "elite reach (GR6): a pair with the far lane: every member's search is asked for the listed nodes and the "
+          "reach's at the group's start, and the offers are those on whole searches (slowest " +
+              std::to_string(wideBoth.slowest) + "; calls " + std::to_string(askedOf[0].size()) + "/" +
+              std::to_string(askedOf[1].size()) + "; first asked " + std::to_string(firstAsked(0)) + "/" +
+              std::to_string(firstAsked(1)) + "; wide:" + text(wideBoth.route.eliteOffers) +
+              " | whole:" + text(wholeBoth.route.eliteOffers) + ")");
+}
+
+// Groups-2 GR24e: the constraint nodraw holds the zone balance's draws too: a far taste under it reads none (every
+// zone draws 1), one without it the crowding pass's, and no crowding pass reads none
+void ZoneDrawsHeld()
+{
+    std::vector<Planner::FarTaste::ZoneDraw> const crowding{{12, 0.5f, 0.4f}, {40, 2.0f, 3.0f}};
+    Check(Planner::GoalRoute::DrawsFor(true, &crowding).empty(), "nodraw: the far taste reads no zone draws");
+    std::vector<Planner::FarTaste::ZoneDraw> const free = Planner::GoalRoute::DrawsFor(false, &crowding);
+    Check(
+        free.size() == 2 && Planner::FarTaste::DrawOf(free, 12) == 0.5f && Planner::FarTaste::DrawOf(free, 40) == 2.0f,
+        "a free bot reads the crowding pass's zone draws");
+    Check(Planner::GoalRoute::DrawsFor(false, nullptr).empty(), "no crowding pass: no zone draws");
 }
 
 int main(int argc, char** argv)
@@ -2681,6 +3453,8 @@ int main(int argc, char** argv)
     HeldStops();
     ServiceStops();
     FarStop();
+    FarRule();
+    FarWeigh();
     SlowestWalk();
     ShareTakes();
     ShareGreen();
@@ -2689,6 +3463,10 @@ int main(int argc, char** argv)
     DangerMemory();
     CampAsk();
     GeneratedWorlds(seed);
+    UnchangedPlans();
+    PersonPlans();
+    PersonsAcross();
+    ZoneDrawsHeld();
     std::printf("group-route: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }
