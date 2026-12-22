@@ -183,6 +183,7 @@ enum class Mutant : std::uint8_t
     BackTargetOnly,          // I-FP12 (VP4): a ranged bot keeps out of its target's reach only
     BackFromAnybodys,        // I-FP12: ... or out of an enemy's that a tank or a pet holds
     BackFromCasters,         // I-FP12: ... or out of a caster's
+    LeapsAnywhere,           // I-FP12: a leap away from the target is taken whoever stands in the bot's reach
     HardOnlyJudged,          // I-FP13 (VP4): a fight with an enemy player is hard only by a forecast
     HardByUnseen             // I-FP13: a player the bot does not perceive makes it hard
 };
@@ -602,6 +603,17 @@ struct BackPick
         return chaser;
     }
 };
+
+// VP4: whether a leap away from the target serves against a chaser that is not the target: it must end out of the
+// chaser's reach and keep the target within the bot's own reach (a target already beyond it no farther). Centre yards
+inline bool LeapServes(float chaserAfter, float chaserReach, float targetNow, float targetAfter, float reach)
+{
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+    if (mutant == Mutant::LeapsAnywhere)
+        return true;
+#endif
+    return chaserAfter > chaserReach + BACK_MARGIN_YARDS && targetAfter <= std::max(reach, targetNow);
+}
 
 // VP4: whether an enemy player (or its pet) can hurt the bot: perceived, allowed to attack it, and not so low that
 // its level is grey to the bot

@@ -928,6 +928,18 @@ void BackPicks()
     }
 }
 
+// I-FP12 (VP4): a leap away from the target against a chaser that is another enemy
+void Leaps()
+{
+    currentCase = "leaps";
+    // The bot at 5 yd from its target, both enemies at it: 20 yd away leaves both and keeps the target
+    Check(12, FP::LeapServes(20.0f, 5.0f, 5.0f, 25.0f, 28.0f), "a leap that leaves the chaser and keeps the target");
+    Check(12, !FP::LeapServes(20.0f, 5.0f, 25.0f, 45.0f, 28.0f), "none that takes the bot out of its own reach");
+    Check(12, !FP::LeapServes(4.0f, 5.0f, 5.0f, 9.0f, 28.0f), "none that ends in the chaser's reach");
+    Check(12, FP::LeapServes(20.0f, 5.0f, 35.0f, 33.0f, 28.0f) && !FP::LeapServes(20.0f, 5.0f, 35.0f, 40.0f, 28.0f),
+          "from beyond its own reach none that leads farther off");
+}
+
 // I-FP13 (VP4): a fight with an enemy player that can hurt the bot is hard, whatever is judged; and both rules at once:
 // the slowed player that chases the bot while it fights another one
 void HardFights()
@@ -2656,6 +2668,7 @@ void HandMade()
     BackCounts();
     PlaceBackFacts();
     BackPicks();
+    Leaps();
     HardFights();
     ReachKinds();
     WalkFirst();
@@ -2677,7 +2690,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 49> MUTANTS{{
+constexpr std::array<MutantRow, 50> MUTANTS{{
     {FP::Mutant::RefusesForeign, "refuses a movement that is not the layer's", 1},
     {FP::Mutant::KeepOutsAlone, "tests each keep-out alone", 2},
     {FP::Mutant::HoldBelowReach, "holds the cast below the reach", 3},
@@ -2725,6 +2738,7 @@ constexpr std::array<MutantRow, 49> MUTANTS{{
     {FP::Mutant::BackTargetOnly, "keeps out of the target's reach only", 12},
     {FP::Mutant::BackFromAnybodys, "backs from an enemy that another unit holds", 12},
     {FP::Mutant::BackFromCasters, "backs from a caster as from a melee attacker", 12},
+    {FP::Mutant::LeapsAnywhere, "leaps from the target out of the bot's own reach", 12},
     {FP::Mutant::HardOnlyJudged, "knows a hard fight only by its forecast", 13},
     {FP::Mutant::HardByUnseen, "counts a player the bot does not perceive", 13},
 }};

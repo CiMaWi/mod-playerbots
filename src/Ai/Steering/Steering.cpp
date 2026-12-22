@@ -3285,6 +3285,19 @@ Unit* BackEnemy(PlayerbotAI* botAI)
     return enemy ? ObjectAccessor::GetUnit(*bot, ObjectGuid(enemy)) : nullptr;
 }
 
+bool LeapServes(Player* bot, Unit const* target, float x, float y)
+{
+    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
+    if (!botAI || bot->HasUnitState(UNIT_STATE_CONTROLLED | UNIT_STATE_ROOT))
+        return true;
+    Store const& store = StoreOf(botAI);
+    Unit const* const enemy = Flees(botAI, store) ? nullptr : BackEnemy(botAI);
+    return !enemy || enemy == target ||
+           FightPlaceRules::LeapServes(enemy->GetExactDist2d(x, y), enemy->GetMeleeRange(bot),
+                                       target->GetExactDist2d(bot), target->GetExactDist2d(x, y),
+                                       ReachNow(store, nullptr));
+}
+
 bool EnemyCasts(Unit const* unit) { return unit->IsNonMeleeSpellCast(false, false, true); }
 
 void NoteTooClose(PlayerbotAI* botAI)
