@@ -82,6 +82,11 @@ constexpr bool DropsHeld(Cause cause, bool enemyPlayer)
 // it: unavailable, nofight, left_alone, then the predicate (Refusal). `invalid target` and the attack door
 // (AttackAction::Attack) ask it and nothing beside it, so the door admits no unit the value drops in one state
 Cause InvalidCause(PlayerbotAI* botAI, Unit* target);
+// The bot leaves the unit alone for lastMs (EngineRules::DropMarks): every pick, the attack door and `invalid target`
+// refuse it until then. For a module that knows the unit is no fight (mod-dungeon-clear: a creature nobody can reach)
+void LeaveAlone(PlayerbotAI* botAI, Unit* unit, std::uint32_t lastMs);
+// The unit is a fight again before that time
+void EndLeaveAlone(PlayerbotAI* botAI, Unit* unit);
 // The master's order exempts the unit (CF.88: the "ordered target" value)
 bool Ordered(PlayerbotAI* botAI, Unit* unit);
 // The one per-unit control test (CF.88, CF.126 5): the unit is held by a control damage breaks (the core's
