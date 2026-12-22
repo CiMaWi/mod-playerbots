@@ -376,6 +376,17 @@ void TestUnasked()
     idle.Run(600 * SECOND);
     Check(!idle.requests && !idle.enemyAsks && idle.rows.empty(), "a bot with nothing to do asks nothing");
 
+    World tested;
+    tested.enemy = true;
+    tested.Raise(FlagReason::Test);
+    tested.Tick();
+    tested.Drop(FlagReason::Test);
+    tested.Run(SECOND);
+    Check(!tested.wish, "a test's reason goes at once");
+    tested.Request(true);
+    tested.Run(90 * SECOND);
+    Check(tested.wish && tested.state.phase == FlagPhase::Lowering, "a wish found after a test waits like any other");
+
     World taken;
     taken.enemy = true;
     taken.Raise(FlagReason::Order);

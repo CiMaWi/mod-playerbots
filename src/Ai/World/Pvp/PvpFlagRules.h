@@ -231,6 +231,8 @@ FlagTurn FlagStep(FlagState& state, FlagFacts const& facts, uint32_t zone, uint3
         state.lookedMs = nowMs;
         state.lookedZone = zone;
         state.heldBy = 0;
+        // An earlier test's reason does not speak for this wish
+        state.skipsWait = false;
         if (facts.wish)
             BeginLowering(state, turn, nowMs);
         return turn;
