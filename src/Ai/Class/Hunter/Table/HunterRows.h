@@ -28,11 +28,15 @@ inline constexpr std::string_view FleeTrigger = "enemy too close for auto shot";
 inline constexpr spec::ExtraRoles TrapWeave =
     spec::Also(spec::OptionRole(spec::Role::Melee, "trap weave", "immolation trap no cd"));
 
-// Survive and Dispel: Deterrence at low health, Feign Death on threat, Tranquilizing Shot on an enrage or a magic buff
-inline constexpr auto DefenceRows = spec::Rows(
-    spec::Defensive("deterrence", spec::HealthTier::Low), spec::Shed("feign death"),
-    spec::Dispel("tranquilizing shot", DispelOn::Enemy, DispelType::Enrage),
-    spec::Dispel("tranquilizing shot", DispelOn::Enemy, DispelType::Magic));
+// Survive and Dispel: at low health Feign Death hands the enemy to the pet; at critical health it ends the fight, so it
+// stands above Deterrence, the other answer at low health. All three ask for an attacker, since Feign Death takes it
+// off without healing (KC.77, KC.84). On threat Feign Death sheds it. Then Tranquilizing Shot on enrage or magic buff
+inline constexpr auto DefenceRows =
+    spec::Rows(spec::Defensive("feign death", spec::HealthTier::Low).When(spec::Trigger("has pet"), spec::Attackers(1)),
+               spec::Defensive("feign death", spec::HealthTier::Critical).When(spec::Attackers(1)),
+               spec::Defensive("deterrence", spec::HealthTier::Low).When(spec::Attackers(1)), spec::Shed("feign death"),
+               spec::Dispel("tranquilizing shot", DispelOn::Enemy, DispelType::Enrage),
+               spec::Dispel("tranquilizing shot", DispelOn::Enemy, DispelType::Magic));
 
 // Move: Disengage and Wing Clip in the dead zone, above the role's flee on the same trigger
 inline constexpr auto EscapeRows = spec::Rows(spec::MoveTool("disengage", spec::Purpose::Escape),

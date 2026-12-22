@@ -1549,8 +1549,8 @@ void TestCooldownRows()
 }
 
 // CF16b1 (CF.253): the six threat sheds are Shed rows and the two redirects Redirect rows in the class tables, none
-// left a Defensive or a Cooldown, none on an Instead trigger; Intimidation stays a Cooldown of use Threat (CF19b's);
-// the kind words
+// left a Defensive or a Cooldown, none on an Instead trigger; only Feign Death has Defensive rows beside its Shed row,
+// one per hunter table (KC.77); Intimidation stays a Cooldown of use Threat (CF19b's); the kind words
 void TestShedRedirectRows()
 {
     std::vector<spec::TableView> const tables = RealTables();
@@ -1567,7 +1567,8 @@ void TestShedRedirectRows()
                                 action == "fade" || action == "vanish" || action == "soulshatter";
             bool const isRedirect =
                 action == "misdirection on main tank" || action == "tricks of the trade on main tank";
-            if (isShed)
+            // Feign Death's Defensive rows are TestHunterFeign's
+            if (isShed && !(action == "feign death" && row.kind == spec::Kind::Defensive))
             {
                 ++shed[action];
                 if (row.kind != spec::Kind::Shed || !row.instead.empty() ||
@@ -1584,7 +1585,7 @@ void TestShedRedirectRows()
             if (action == "intimidation")
                 intimidation = row.kind == spec::Kind::Cooldown && row.use == spec::CooldownUse::Threat;
         }
-    Check(shed.size() == 6 && redirect.size() == 2 && faults.empty(),
+    Check(shed.size() == 6 && shed["feign death"] == 3 && redirect.size() == 2 && faults.empty(),
           "the six sheds are Shed rows and the two redirects Redirect rows in every table, no Instead" +
               (faults.empty() ? std::string() : " (not: " + faults.front() + ")"));
     Check(intimidation, "Intimidation is still a Cooldown row of use Threat (CF19b's)");
@@ -2749,6 +2750,61 @@ void TestHunterPet()
     }
 }
 
+// Feign Death (KC.77, KC.84): each hunter table answers low health with it while a pet is out, critical health with it
+// in any case, else low health with Deterrence, all three only under an attacker; and keeps its one Shed row
+bool HunterFeignHolds(std::vector<spec::Row> const& rows)
+{
+    std::vector<spec::Row> list;
+    for (spec::Row const& row : rows)
+        if (row.action == "feign death" || row.action == "deterrence")
+            list.push_back(row);
+    auto const isRow = [&](size_t i, std::string_view action, spec::Kind kind, uint8_t terms)
+    {
+        return list[i].action == action && list[i].kind == kind && list[i].whenCount == terms && !list[i].needCount &&
+               list[i].instead.empty() && list[i].option.empty();
+    };
+    return list.size() == 4 && isRow(0, "feign death", spec::Kind::Defensive, 2) &&
+           list[0].health == spec::HealthTier::Low && HasNamedTerm(list[0], spec::Atom::Trigger, "has pet") &&
+           HasNumberedTerm(list[0], spec::Atom::Attackers, 1) && isRow(1, "feign death", spec::Kind::Defensive, 1) &&
+           list[1].health == spec::HealthTier::Critical && HasNumberedTerm(list[1], spec::Atom::Attackers, 1) &&
+           isRow(2, "deterrence", spec::Kind::Defensive, 1) && list[2].health == spec::HealthTier::Low &&
+           HasNumberedTerm(list[2], spec::Atom::Attackers, 1) && isRow(3, "feign death", spec::Kind::Shed, 0);
+}
+
+void TestHunterFeign()
+{
+    for (spec::TableView const& table :
+         {hunter::BeastMasteryTable.View(), hunter::MarksmanshipTable.View(), hunter::SurvivalTable.View()})
+    {
+        std::string const name(table.name);
+        std::vector<spec::Row> const rows = RowsOf(table);
+        Check(HunterFeignHolds(rows), name + ": Feign Death with a pet, Feign Death at critical, Deterrence, its Shed");
+
+        auto const at = [](std::vector<spec::Row>& list, std::string_view action)
+        { return std::find_if(list.begin(), list.end(), [&](spec::Row const& row) { return row.action == action; }); };
+        auto const critical = [](std::vector<spec::Row>& list)
+        {
+            return std::find_if(list.begin(), list.end(), [](spec::Row const& row)
+                                { return row.action == "feign death" && row.health == spec::HealthTier::Critical; });
+        };
+        std::vector<spec::Row> mutant = rows;
+        if (at(mutant, "deterrence") == mutant.end() || at(mutant, "feign death") == mutant.end() ||
+            critical(mutant) == mutant.end())
+            continue;
+        *at(mutant, "deterrence") = spec::Defensive("deterrence", spec::HealthTier::Low);
+        Check(!HunterFeignHolds(mutant), name + ": mutant: Deterrence without its attacker term fails the rule");
+        mutant = rows;
+        *critical(mutant) = spec::Defensive("feign death", spec::HealthTier::Critical);
+        Check(!HunterFeignHolds(mutant), name + ": mutant: the critical Feign Death without its attacker term fails");
+        mutant = rows;
+        std::iter_swap(critical(mutant), at(mutant, "deterrence"));
+        Check(!HunterFeignHolds(mutant), name + ": mutant: Deterrence above the critical Feign Death fails the rule");
+        mutant = rows;
+        *at(mutant, "feign death") = spec::Defensive("feign death", spec::HealthTier::Low).When(spec::Attackers(1));
+        Check(!HunterFeignHolds(mutant), name + ": mutant: the low Feign Death without a pet fails the rule");
+    }
+}
+
 int main()
 {
     TestInvariant();
@@ -2795,6 +2851,7 @@ int main()
     TestShamanTotemRecall();
     TestShamanEmergency();
     TestHunterPet();
+    TestHunterFeign();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }
