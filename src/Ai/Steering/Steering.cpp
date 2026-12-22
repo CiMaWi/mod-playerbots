@@ -2723,7 +2723,12 @@ void KeepStand(PlayerbotAI* botAI, Player* bot, Store& store, FightPlaceRules::W
     f.steers = !Flees(botAI, store) && !CannotOrder(bot) && TestConstraints::ActsOnItsOwn(botAI->testConstraints) &&
                !SteeringRules::Holds(store.list, SourceValue(Source::Test));
     f.enemyPlayer = BackNow(botAI, bot, store, now).playerCanHurt;
-    f.ordered = stand.orders.Take(store.fightForeign) || botAI->HasStrategy("stay", BOT_STATE_COMBAT);
+    f.ordered = stand.orders.Take(store.fightForeign);
+    if (!f.ordered && botAI->HasStrategy("stay", BOT_STATE_COMBAT))
+    {
+        f.ordered = true;
+        stand.orderName = "stay";
+    }
     f.walksElse = ForeignHas(bot, store, now) || why == Why::Path || why == Why::ForeignMove ||
                   why == Why::ForeignStop || store.fightPathYields || store.fightMemory.edge.waits;
     f.at = {me.x, me.y};

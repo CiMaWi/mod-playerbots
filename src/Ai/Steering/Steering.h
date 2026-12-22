@@ -348,8 +348,8 @@ bool Refuses(PlayerbotAI* botAI, Raw raw = Raw::Move, std::string_view name = {}
 // The same where only the player is at hand; a player no bot AI drives is never refused
 bool Refuses(Player* bot, Raw raw = Raw::Move);
 // Positioning §1.8: a person, an objective or a task wants something else of the bot: its stance against enemy players
-// ends at the next step. Refuses notes each Raw::Order; an order that does not walk (attack, cast) is noted by its
-// action. Without a stance's store nothing is noted
+// ends at the next step. Refuses notes each Raw::Order it lets through; an order that does not walk (attack, cast) is
+// noted by its action. Without a stance's store nothing is noted
 void NoteOrder(PlayerbotAI* botAI, std::string_view name);
 // A spell's movement carries the bot (AT.8): the engine's controlled slot is busy (a charge, an intercept, a leap, a
 // jump, a knockback, a fear, a distract). The layer gives no order and no stop then, and no flight is taken
