@@ -3281,6 +3281,100 @@ inline std::pair<std::uint32_t, std::uint32_t> StuckEdge(Trip const& trip)
     return {from, to};
 }
 
+static_assert(WAYPOINT_YARDS == TravelWalk::NODE_PASS_YARDS, "a node is passed where the follower reaches it");
+
+// The graph link after the one in hand, within the same walk leg (pathing-2 PB11); {NO_NODE, NO_NODE} where the leg or
+// the graph ends at the next waypoint: a portal, dock, flight master, map edge or the goal's walk follows there
+inline std::pair<std::uint32_t, std::uint32_t> NextWalkLink(Trip const& trip)
+{
+    std::pair<std::uint32_t, std::uint32_t> const none{NO_NODE, NO_NODE};
+    if (trip.legIdx >= trip.legs.size() || trip.legs[trip.legIdx].type != LegType::Walk || trip.next == 0 ||
+        trip.next + 1 >= trip.waypoints.size())
+        return none;
+    std::uint32_t const from = trip.waypoints[trip.next].node;
+    std::uint32_t const to = trip.waypoints[trip.next + 1].node;
+    if (from == NO_NODE || to == NO_NODE)
+        return none;
+    return {from, to};
+}
+
+// A walk link's stored points as the follower holds them (TravelWalk::PickRows): NO_LINK and no points where it has
+// none
+template <class Points>
+struct LinkRowOf
+{
+    Points points{};
+    bool reversed{false};
+    std::uint32_t link{TravelWalk::NO_LINK};
+};
+
+// An order through the node in hand (TravelWalk::ThroughTarget): the next link's point and its place
+struct ThroughOrder
+{
+    std::uint32_t point{TravelWalk::NO_POINT};
+    Point at;
+};
+
+// The order through the next waypoint's node, or none (the order is the link's own). linkOf(from, to) -> LinkRowOf
+template <class LinkOf>
+std::optional<ThroughOrder> OrderThrough(Trip const& trip, Point const& bot, LinkOf const& linkOf)
+{
+    auto const [from, to] = NextWalkLink(trip);
+    auto const held = StuckEdge(trip);
+    if (from == NO_NODE || held.first == NO_NODE || !trip.walk.On(held.first, held.second))
+        return std::nullopt;
+    Point const& farAt = trip.waypoints[trip.next + 1].at;
+    auto const row = linkOf(from, to);
+    std::optional<std::uint32_t> const point =
+        TravelWalk::ThroughTarget(trip.walk, bot, trip.waypoints[trip.next].at, row.points, row.reversed, farAt);
+    if (!point)
+        return std::nullopt;
+    if (*point == TravelWalk::NO_POINT)
+        return ThroughOrder{*point, farAt};
+    auto const& at = TravelWalk::PointAt(row.points, row.reversed, *point);
+    return ThroughOrder{*point, Point{farAt.mapId, at.x, at.y, at.z}};
+}
+
+// The node an order ran through counts as passed (TravelWalk::PastNode): the trip goes on to the next link, whose walk
+// begins at the bot's foot on it, never at a point behind. Returns the walk of the link left, whose outcome the caller
+// books. The follower calls it before anything that fails a leg, so that a failure names the link the bot is on
+template <class LinkOf>
+std::optional<TravelWalk::LinkWalk> NotePassed(Trip& trip, Point const& bot, LinkOf const& linkOf)
+{
+    auto const [from, to] = NextWalkLink(trip);
+    auto const held = StuckEdge(trip);
+    if (!trip.walk.through || from == NO_NODE || !trip.walk.On(held.first, held.second) ||
+        bot.mapId != trip.waypoints[trip.next].at.mapId)
+        return std::nullopt;
+    Point const& start = trip.waypoints[trip.next - 1].at;
+    Point const& node = trip.waypoints[trip.next].at;
+    Point const& farAt = trip.waypoints[trip.next + 1].at;
+    auto const before = linkOf(held.first, held.second);
+    auto const next = linkOf(from, to);
+    TravelWalk::LineFoot const foot = TravelWalk::FootOn(next.points, next.reversed, bot, node, farAt);
+    float const orderYards =
+        trip.walk.throughPoint == TravelWalk::NO_POINT
+            ? TravelWalk::Distance(bot, farAt)
+            : TravelWalk::Distance(bot, TravelWalk::PointAt(next.points, next.reversed, trip.walk.throughPoint));
+    if (!TravelWalk::PastNode(TravelWalk::FootOn(before.points, before.reversed, bot, start, node), foot,
+                              TravelWalk::Distance(bot, node), orderYards))
+        return std::nullopt;
+    TravelWalk::LinkWalk const left = trip.walk;
+    ++trip.next;
+    TravelWalk::Begin(trip.walk, from, to, next.link, next.points, next.reversed, node, farAt);
+    if (trip.walk.mode == TravelWalk::Mode::Stored && foot.along > 0.0f)
+    {
+        std::uint32_t const last = foot.ahead ? foot.ahead - 1 : TravelWalk::NO_POINT;
+        trip.walk.point = TravelWalk::NextPoint(next.points, next.reversed, last, bot, farAt);
+        trip.walk.after =
+            trip.walk.point == TravelWalk::NO_POINT
+                ? TravelWalk::NO_POINT
+                : TravelWalk::NextPoint(next.points, next.reversed, trip.walk.point,
+                                        TravelWalk::PointAt(next.points, next.reversed, trip.walk.point), farAt);
+    }
+    return left;
+}
+
 // The trip's next route request: the bot's snapshot and the plain copy of its record's live entries
 // (FailedAttempts::LiveEntries, taken on the map thread: CONTRACT C3). What this trip's failed legs and the bot's
 // earlier trips failed at is in it (a graph link, a walk off the graph, a takeoff spot, a place, flying, the

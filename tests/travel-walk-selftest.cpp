@@ -680,6 +680,93 @@ int main()
               "PA54: orders without progress fall back, word no progress");
     }
 
+    // Pathing-2 PB11a: an order through a node. A bot before the node (0, 0) on a link along x; the next link leaves it
+    // at every bend, with stored points every 5 yd. On open ground the mesh's way is the straight line, behind a ridge
+    // it runs round the node
+    {
+        auto const straightLink = [](float bend, float length)
+        {
+            std::vector<P> points;
+            for (float at = 0.0f; at <= length; at += 5.0f)
+                points.push_back({at * std::cos(bend), at * std::sin(bend), 0.0f});
+            return points;
+        };
+        P const node{};
+        bool onlyByNode = true;
+        bool ahead = true;
+        bool roundTaken = true;
+        bool refusedOnce = true;
+        int cut = 0;
+        int through = 0;
+        for (int degrees = 0; degrees <= 180; degrees += 5)
+            for (float before = 6.0f; before <= 90.0f; before += 7.0f)
+                for (float length : {20.0f, 60.0f, 200.0f})
+                {
+                    std::vector<P> const next =
+                        straightLink(static_cast<float>(degrees) * 3.14159265f / 180.0f, length);
+                    P const bot{-before, 0.0f, 0.0f};
+                    LinkWalk walk;
+                    walk.mode = Mode::Nodes;
+                    std::optional<std::uint32_t> const point = ThroughTarget(walk, bot, node, next, false, next.back());
+                    ahead = ahead && point && (*point == NO_POINT || *point > 0);
+                    if (!point)
+                        continue;
+                    P const to = *point == NO_POINT ? next.back() : next[*point];
+                    LinkWalk round = walk;
+                    roundTaken = roundTaken &&
+                                 JudgeThrough(round, *point, Answer(NORMAL), std::vector<P>{bot, node, to}, node) &&
+                                 round.through && round.moves == 1;
+                    // The straight way's nearest yards to the node, by its own geometry
+                    float const cross = std::abs((to.x - bot.x) * bot.y - (to.y - bot.y) * bot.x);
+                    float const line = cross / std::max(Distance(bot, to), 0.001f);
+                    bool const between = bot.x * (bot.x - to.x) + bot.y * (bot.y - to.y) > 0.0f &&
+                                         to.x * (to.x - bot.x) + to.y * (to.y - bot.y) > 0.0f;
+                    float const nearest = between ? line : std::min(Distance(bot, node), Distance(to, node));
+                    bool const taken = JudgeThrough(walk, *point, Answer(NORMAL), std::vector<P>{bot, to}, node);
+                    if (std::abs(nearest - NODE_PASS_YARDS) > 0.01f)
+                        onlyByNode = onlyByNode && taken == (nearest < NODE_PASS_YARDS);
+                    ++(taken ? through : cut);
+                    if (!taken)
+                        refusedOnce = refusedOnce && !ThroughTarget(walk, bot, node, next, false, next.back());
+                }
+        check(ahead, "PB11a: with no stored point left and the node in reach the order is a point of the next link");
+        check(roundTaken, "PB11a: a way round the node is walked at every bend");
+        check(onlyByNode && cut > 0 && through > 0, "PB11a: a way that cuts the node's corner is refused, no other");
+        check(refusedOnce, "PB11a: a refused node is not asked again");
+
+        // (a): not while a stored point is left, not from beyond the look-ahead, not on a refused link
+        std::vector<P> const next = straightLink(0.0f, 200.0f);
+        LinkWalk stored;
+        stored.mode = Mode::Stored;
+        stored.point = 3;
+        check(!ThroughTarget(stored, P{-20.0f}, node, next, false, next.back()),
+              "PB11a: a stored point left goes first");
+        stored.point = NO_POINT;
+        check(ThroughTarget(stored, P{-20.0f}, node, next, false, next.back()).has_value(),
+              "PB11a: the last stored point behind it, the order runs on");
+        check(!ThroughTarget(stored, P{-91.0f}, node, next, false, next.back()), "PB11a: a node beyond the look-ahead");
+        LinkWalk refused;
+        refused.mode = Mode::Refused;
+        check(!ThroughTarget(refused, P{-20.0f}, node, next, false, next.back()) &&
+                  !ThroughTarget(LinkWalk{}, P{-20.0f}, node, next, false, next.back()),
+              "PB11a: no order through the end of a refused link or of no link");
+
+        // A refusal beyond never refuses the link, and the last point given stays the order while the mesh has a way
+        LinkWalk given = stored;
+        std::vector<P> const by{{-20.0f}, {30.0f}};
+        std::vector<P> const past{{40.0f}, {80.0f}};
+        check(JudgeThrough(given, 6, Answer(NORMAL), by, node) &&
+                  !JudgeThrough(given, 12, Answer(NORMAL), past, node) && given.mode == Mode::Stored &&
+                  ThroughTarget(given, P{40.0f}, node, next, false, next.back()) == 6u &&
+                  JudgeThrough(given, 6, Answer(NORMAL), past, node),
+              "PB11a: past the node the order given stays, whatever its way");
+        check(!JudgeThrough(given, 6, Answer(PATH_NOPATH), past, node) && given.mode == Mode::Stored &&
+                  !ThroughTarget(given, P{40.0f}, node, next, false, next.back()),
+              "PB11a: no way to the point given: the order is the node");
+        LinkWalk partial = stored;
+        check(!JudgeThrough(partial, 6, Answer(NORMAL | INCOMPLETE), by, node), "PB11a: a partial way is refused");
+    }
+
     std::cout << "travel-walk-selftest: " << (checks - failures) << "/" << checks << " passed\n";
     return failures ? 1 : 0;
 }
