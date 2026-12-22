@@ -47,7 +47,7 @@ bool NewRpgTravelAction::UsePortal(HeldTrip& data)
     packet << triggerId;
     packet.rpos(0);
     bot->GetSession()->HandleAreaTriggerOpcode(packet);
-    data.trip.triggered = true;
+    TravelLegs::UsePortalNote(data.trip, data.walkOrderAt);
     return true;
 }
 
@@ -86,7 +86,7 @@ bool NewRpgTravelAction::UseStaticPortal(HeldTrip& data)
     WorldPacket use(CMSG_GAMEOBJ_USE, 8);
     use << portal->GetGUID();
     bot->GetSession()->HandleGameObjectUseOpcode(use);
-    data.trip.triggered = true;
+    TravelLegs::UsePortalNote(data.trip, data.walkOrderAt);
     return true;
 }
 

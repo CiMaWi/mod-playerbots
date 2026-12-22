@@ -191,11 +191,13 @@ inline bool ArrivedAtGiver(bool tripEndsOnGiver, float botToGiverYards)
     return tripEndsOnGiver && botToGiverYards <= ARRIVED_YARDS;
 }
 
-// The bound an approach's judge takes (pathing PA199c, G538): the one its region search was given, the straight line
-// to the target, so that a shorter line to the end found does not refuse the way it found; the line judged without one
-inline float JudgeBound(float searchBound, float straightYards)
+// The bound an approach's judge takes (pathing PA199c, G538, PB13j): the region search's rule, ApproachBound of the
+// straight line to the target, for the farther of the search's place and the bot's now. So a shorter line to the end
+// found, or to the target along a way round, does not refuse the way found, and a bot taken farther off keeps a way
+// back. Without a search (searchBound 0): the line judged
+inline float JudgeBound(float searchBound, float targetYards, float straightYards)
 {
-    return searchBound > 0.0f ? searchBound : ApproachBound(straightYards);
+    return searchBound > 0.0f ? std::max(searchBound, ApproachBound(targetYards)) : ApproachBound(straightYards);
 }
 
 // Whether a failed end writes its marks (WT64i): the Stuck row and the place refused for a while (step 2). A quiet

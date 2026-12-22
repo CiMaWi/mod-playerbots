@@ -13,6 +13,7 @@
 #include "Pet.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "Timer.h"
 #include "Upkeep.h"
 
 bool CastViperStingAction::isUseful()
@@ -106,7 +107,7 @@ bool FeedPetAction::isUseful()
         pet->HasAura(SPELL_FEED_PET_EFFECT) || !bot->HasSpell(SPELL_FEED_PET))
         return false;
 
-    time_t const now = time(nullptr);
+    time_t const now = GetEpochTime().count();
     if (now < nextFoodSearch)
         return false;
 

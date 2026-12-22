@@ -95,6 +95,7 @@
 #include "Stage.h"
 #include "Steering.h"
 #include "StallLog.h"
+#include "StepTrace.h"
 #include "WorldLogBotState.h"
 #include "WorldLogWriter.h"
 #include "TestPlayer.h"
@@ -647,6 +648,9 @@ public:
         if (botAI != nullptr)
         {
             botAI->UpdateAI(diff);
+            // A traced bot's place, after the orders of this update (pathing-2 PB31)
+            if (StepTrace::Any())
+                StepTrace::Sample(botAI, player);
         }
         else
         {
@@ -776,8 +780,8 @@ public:
 
     bool OnPlayerBeforeAchievementComplete(Player* player, AchievementEntry const* achievement) override
     {
-        if ((sRandomPlayerbotMgr.IsRandomBot(player) || sRandomPlayerbotMgr.IsAddclassBot(player)) &&
-            (achievement->flags & (ACHIEVEMENT_FLAG_REALM_FIRST_REACH | ACHIEVEMENT_FLAG_REALM_FIRST_KILL)))
+        if ((achievement->flags & (ACHIEVEMENT_FLAG_REALM_FIRST_REACH | ACHIEVEMENT_FLAG_REALM_FIRST_KILL)) &&
+            (sRandomPlayerbotMgr.IsRandomBot(player) || sRandomPlayerbotMgr.IsAddclassBot(player)))
         {
             return false;
         }
@@ -850,6 +854,9 @@ public:
 
         if (botAI != nullptr)
             botAI->HandleBotOutgoingPacket(packet);
+
+        if (StepTrace::Any())
+            StepTrace::OnPacket(player, botAI != nullptr, packet);
 
         // A ready check answer, to whichever leader the test seam opened a check for; a chat line that reached a player
         // without a bot AI, of which the test seam keeps the test player's
@@ -968,6 +975,8 @@ public:
         BotStores::RegisterForget("preferred mounts", CheckMountStateAction::ForgetBot);
         Awareness::LoadCasting();  // AS28: the creature kinds that keep a spell's range, from the scripts just loaded
 
+        // pathing PA199e: one query, an immutable table before any bot runs; the gather index asks it (PB13g)
+        UnreachedSpawns::Load();
         LOG_INFO("server.loading", "Loading gather node index...");
         GatherNodeMgr::instance().Load();
         BotProfileMgr::instance().Load();  // One query for all rows, before any bot logs in; registers its forget
@@ -1002,7 +1011,6 @@ public:
             Planner::StartPlanner();
             Planner::StartPlannerIndexes();  // gathers on this thread, builds on a planner worker
             Planner::LoadNodeTargets();      // QS23: one query per table; built from the quest gather, below
-            UnreachedSpawns::Load();         // pathing PA199e: one query, an immutable table before any bot runs
             Planner::StartQuestIndex();      // the same for the quest index
             // On this thread, from the loaded stores; immutable afterwards. Before the upkeep index, whose gather reads
             // which food and water restore something (NE8a)

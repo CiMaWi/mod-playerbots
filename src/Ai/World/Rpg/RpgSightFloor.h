@@ -64,7 +64,14 @@ struct Floor
     std::vector<PathRegion::Point> seen;   // on their polygons; the own place with ref 0
     std::vector<PathRegion::Point> blind;  // the others asked: with the seen ones, the ends of an ask without sight
     std::size_t asked{0};                  // the points asked; none seen of some asked is "no floor sees it"
+    // A fire only: the blind points standing in the fire's own room, its ends without sight (HasRoom)
+    std::vector<PathRegion::Point> room;
 };
+
+// Whether a fire has floor in its own room (PB.13): the room is the building part (WMO instance and group) the fire's
+// base stands in, an interior one (mogp flag 0x8 unset); outside, or behind an outer wall, there is none. Fills
+// floor.room from floor.blind when still empty. The map's thread
+bool HasRoom(Map* map, StandRules::Target const& target, Floor& floor);
 
 // The sighted floor of `target` (its stand target, its lift set) with its `body`, in the ring `ring` and the target's
 // band, for an eye `eye` yards over the floor, in the phase `phaseMask`: the grid's points at the offset
