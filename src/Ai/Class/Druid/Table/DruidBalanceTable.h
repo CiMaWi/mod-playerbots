@@ -22,8 +22,7 @@ inline constexpr auto BalanceRows = spec::Rows(
     BarkskinRow, CureRows,
     // Move, at its head: Moonkin Form, then taken again against a root or snare (KC.222); Typhoon to make room from an
     // enemy in melee (option "aoe")
-    spec::Form("moonkin form"), MoonkinReshiftRow,
-    spec::MoveTool("typhoon", spec::Purpose::Escape).Option("aoe"),
+    spec::Form("moonkin form"), MoonkinReshiftRow, spec::MoveTool("typhoon", spec::Purpose::Escape).Option("aoe"),
     // Flight (awareness AS12b): the move tools, the racials, the hinders
     race::RaceRows,
     // Heal: Regrowth on the bot at low health, Healing Touch before it (KC.219)

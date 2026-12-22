@@ -8,7 +8,6 @@
 #include "DynamicObject.h"
 #include "Player.h"
 #include "Playerbots.h"
-#include "ServerFacade.h"
 #include "TargetValue.h"
 
 bool MarkOfTheWildTrigger::IsActive()

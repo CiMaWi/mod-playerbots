@@ -170,7 +170,7 @@ public:
 class EclipseTurnTrigger : public Trigger
 {
 public:
-    EclipseTurnTrigger(PlayerbotAI* botAI, std::string const name, bool starfireTurn)
+    EclipseTurnTrigger(PlayerbotAI* botAI, std::string const& name, bool starfireTurn)
         : Trigger(botAI, name), starfireTurn(starfireTurn)
     {
     }
