@@ -112,9 +112,8 @@ void PlayerbotHolder::AddPlayerBot(ObjectGuid playerGuid, uint32 masterAccountId
     if (botLoading.find(playerGuid) != botLoading.end())
         return;
 
-    // has bot already been added?
-    Player* bot = ObjectAccessor::FindConnectedPlayer(playerGuid);
-    if (bot && bot->IsInWorld())
+    // Connected is enough: during a far teleport or a login the character is loaded but not in the world
+    if (ObjectAccessor::FindConnectedPlayer(playerGuid))
         return;
 
     uint32 accountId = sCharacterCache->GetCharacterAccountIdByGuid(playerGuid);
@@ -843,7 +842,7 @@ std::string const PlayerbotHolder::ProcessBotCommand(std::string const cmd, Obje
 
     if (cmd == "add" || cmd == "addaccount" || cmd == "login")
     {
-        if (ObjectAccessor::FindPlayer(guid))
+        if (ObjectAccessor::FindConnectedPlayer(guid))
             return "player already logged in";
 
         // For addaccount command, verify it's an account name
