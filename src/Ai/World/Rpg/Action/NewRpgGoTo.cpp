@@ -768,7 +768,12 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
             searched
                 ? std::move(*walk.searched)
                 : NewRpgInternal::AskTravelPath(
-                      bot, from, to, ::GoTo::JudgeBound(trips ? 0.0f : walk.bound, TravelWalk::Distance(from, to)));
+                      bot, from, to,
+                      ::GoTo::JudgeBound(trips ? 0.0f : walk.bound,
+                                         TravelWalk::Distance(from, TravelWalk::ProbePoint{walk.anchor.GetPositionX(),
+                                                                                           walk.anchor.GetPositionY(),
+                                                                                           walk.anchor.GetPositionZ()}),
+                                         TravelWalk::Distance(from, to)));
         walk.searched.reset();
         // A place off the joined floor (pathing PA129, GoTo::AsksPlaceRegion): the region round it within the reach,
         // searched from the bot; a region end taken is the walk's (its way judged and ordered below as the place's)
