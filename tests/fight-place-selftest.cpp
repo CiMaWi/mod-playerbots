@@ -2610,6 +2610,21 @@ void PathTrips()
     gone.areas[0].y = 9.0f;
     Step(gone, s, false);
     Check(11, s.r.why == FP::Why::Path, "the way is free: the path goes on");
+    // Another target each second (a healer's patients) starts no new wait: the bound is the bot's
+    Fight other = w;
+    int held = 0;
+    for (; held < 60; ++held)
+    {
+        other.f.targetId = held / 5 % 2 ? 8 : 9;
+        other.f.wayCount = 0;
+        Step(other, s, false);
+        std::array<SR::Point, 2> const way{SR::Point{0.0f, 0.0f}, SR::Point{3.5f, 0.0f}};
+        if (s.r.why == FP::Why::Path && !FP::PathWaits(other.memory, other.areas.data(), other.areaCount, way.data(),
+                                                       way.size(), nullptr, other.f.nowMs))
+            break;
+        other.f.nowMs += 200;
+    }
+    Check(11, held >= 35 && held <= 41, "targets that change by turns do not make the wait longer");
     // The bot that crosses and cannot get on leaves the area after the time a crossing takes
     Fight stuck = w;
     stuck.f.x = 6.0f;
