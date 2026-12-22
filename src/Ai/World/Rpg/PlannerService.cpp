@@ -3256,8 +3256,10 @@ bool CompanyWishStep(PlayerbotAI* botAI, Player* bot, Group* group, bool& asks)
 // Groups and guilds WS13c (WS.36): a questing member's verdict (QuestGroupBoard::Leaving). Its chosen goal by questing
 // 4's kinds: an activity (the class quest, grind, a zone move or a trip elsewhere, an interest, an offer of another
 // purpose) leaves at once; an interlude keeps it up to AwaySeconds; the quest goal stays while the one rule holds at
-// its breaks. Writes `decision:qgroup` (stay or leave, the cause; value the shared rate over its own, alternatives both
-// rates and the margin; ref the group) and, on a leave, the GroupLeave row with the cause as it leaves. True: it leaves
+// its breaks; groups-2 GR26b: its own trip to another continent than the group's stop leaves `apart` (the class quest
+// here, the stone home before its cast: StartSickHearth). Writes `decision:qgroup` (stay or leave, the cause; value the
+// shared rate over its own, alternatives both rates and the margin; ref the group) and, on a leave, the GroupLeave row
+// with the cause as it leaves. True: it leaves
 bool QuestGroupLeave(PlayerbotAI* botAI, Player* bot, Group* group, GoalApply::BotGoals const* goals, bool& asks)
 {
     // Groups-2 GR14 (GR.7): a company's member stays by no verdict of the board; GR16: its leave is its wish's (GR16d:
@@ -3267,11 +3269,12 @@ bool QuestGroupLeave(PlayerbotAI* botAI, Player* bot, Group* group, GoalApply::B
         return CompanyWishStep(botAI, bot, group, asks);
     bool activity = false;
     uint32 started = 0;
+    std::optional<uint32> ownTrip;
     char const* kind = Goals::KindWord(Goals::GoalKind::None);
     if (goals)
     {
         GoalApply::Active const& goal = goals->slot.Query();
-        bool const classQuest = goal.kind == Goals::GoalKind::Quest && goal.reason == ClassQuests::REASON_WORD;
+        bool const classQuest = QuestGroupRules::IsClassQuest(goal);
         // WS3b: a Join to its own purpose's asker is the way to its own group's meeting place (an elite request)
         std::optional<GroupPurposeMgr::ViewEntry> const purpose =
             goal.kind == Goals::GoalKind::Join ? GroupPurposeMgr::Instance().PurposeOf(bot) : std::nullopt;
@@ -3282,10 +3285,11 @@ bool QuestGroupLeave(PlayerbotAI* botAI, Player* bot, Group* group, GoalApply::B
         activity = !offerJoin && QuestGroupRules::Classify(goal.kind, classQuest, false, ownPurpose) ==
                                      QuestGroupRules::Use::Activity;
         started = goal.startedMs;
+        ownTrip = QuestGroupRules::OwnTripMap(goal);
         kind = Goals::KindWord(goal.kind);
     }
     QuestGroupBoard::Leave const leave =
-        QuestGroupBoard::Instance().Leaving(bot->GetGUID().GetRawValue(), activity, started);
+        QuestGroupBoard::Instance().Leaving(bot->GetGUID().GetRawValue(), activity, started, ownTrip);
     if (!leave.word && !leave.reviewed)
         return false;
 
@@ -3382,6 +3386,10 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
                         inputs.snapshot.purpose && (inputs.snapshot.purposeKind == Goals::PURPOSE_KIND_QUESTING ||
                                                     inputs.snapshot.purposeKind == Goals::PURPOSE_KIND_COMPANY));
     }
+    // Groups-2 GR26b (GR.19): a bot on a trip of its own to another continent takes no request of a questing group here
+    for (Goals::JoinOffer& offer : inputs.situation.offers)
+        offer.apart = offer.kind == Goals::PURPOSE_KIND_ELITE &&
+                      QuestGroupRules::Apart(QuestGroupRules::OwnTripMap(current), offer.place.map);
     // Groups-2 GR16 (GR.9): a company member's own need whose wish is going passes the company gate (LeftToCompany)
     if (Group const* group = bot->GetGroup();
         group && inputs.snapshot.purpose && inputs.snapshot.purposeKind == Goals::PURPOSE_KIND_COMPANY)
@@ -5076,9 +5084,10 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
     GoalApply::NoteFallback(goals, reason, now);
     Publish(bot, goals);
     // Planner-4 PW1: a held stone on cooldown keeps rest in the list past the bound (only read there)
-    bool const stoneCooling =
-        reason == GoalApply::Fallback::NoOptionStuck && TestConstraints::HearthAllowed(botAI->testConstraints) &&
-        bot->GetSpellHistory()->HasCooldown(SPELL_HEARTHSTONE) && bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1);
+    bool const stoneCooling = reason == GoalApply::Fallback::NoOptionStuck &&
+                              TestConstraints::HearthAllowed(botAI->testConstraints) &&
+                              bot->GetSpellHistory()->HasCooldown(SPELL_HEARTHSTONE) &&
+                              bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1);
     return {false, false, GoalApply::FallbackWord(reason), true, note, GoalApply::BoundMoves(reason, stoneCooling)};
 }
 

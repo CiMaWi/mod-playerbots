@@ -239,8 +239,10 @@ constexpr Word TIE_WORDS_SAID[] = {{"at_hand", "it is right here"},    {"under_w
                                    {"need_shop", "a shop is there"},   {"yellow", "more quests to hand in"},
                                    {"walk", "it is nearest"},          {"draw", "it felt like it"}};
 
-constexpr Word LEAVE_WORDS[] = {
-    {"rule", "better off alone"}, {"activity", "something else to do"}, {"away", "away too long"}};
+constexpr Word LEAVE_WORDS[] = {{"rule", "better off alone"},
+                                {"activity", "something else to do"},
+                                {"away", "away too long"},
+                                {"apart", "off to another continent"}};
 
 // The core's push checks and the quest log's rule (QuestGroupBoard's share rows)
 constexpr Word SHARE_WORDS[] = {{"have", "already has it"},

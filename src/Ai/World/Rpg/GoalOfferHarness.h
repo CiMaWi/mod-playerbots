@@ -139,6 +139,13 @@ inline std::vector<Check> OfferChecks()
             !Has(deadRanked, GoalKind::Join),
         AnswerOf(groupedRanked) + " " + AnswerOf(deadRanked));
 
+    // Groups-2 GR26b (GR.19): a bot on its own trip to another continent declines an elite request here
+    JoinOffer apart = OfferOf(1.0f);
+    apart.apart = true;
+    Ranked const apartRanked = Rank(bot, OfferSituation({apart}, false));
+    Add(checks, "offers: a bot on a trip of its own apart from the request declines",
+        AnswerOf(apartRanked) == "apart" && !Has(apartRanked, GoalKind::Join), Summary(apartRanked));
+
     // Groups-guilds WS20a (WS.77): a questing group that plays (Questing at Ready) holds nobody: its member, its asker
     // too, takes an offer like a lone bot (the take leaves the group). Every other kind and state holds its members, a
     // questing group that asks for itself (reopened as an elite request) too; a group without a purpose stays grouped
