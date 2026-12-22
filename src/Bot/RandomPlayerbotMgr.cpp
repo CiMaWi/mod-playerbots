@@ -806,6 +806,15 @@ void RandomPlayerbotMgr::AssignAccountTypes()
              currentAssignments.size() - rndBotTypeAccounts.size() - addClassTypeAccounts.size());
 }
 
+// A synchronous query, kept for mod-ale's Lua binding only: the module's own code asks IsAddClassAccount
+bool RandomPlayerbotMgr::IsAccountType(uint32 accountId, uint8 accountType)
+{
+    PlayerbotsDatabasePreparedStatement* stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_SEL_ACCOUNT_TYPE_BY_ACCOUNT_AND_TYPE);
+    stmt->SetData(0, accountId);
+    stmt->SetData(1, accountType);
+    return PlayerbotsDatabase.Query(stmt) != nullptr;
+}
+
 bool RandomPlayerbotMgr::IsAddClassAccount(uint32 accountId) const
 {
     return std::find(addClassTypeAccounts.begin(), addClassTypeAccounts.end(), accountId) !=
