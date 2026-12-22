@@ -10,7 +10,7 @@
 
 #include "Battleground.h"
 #include "BotTactics.h"
-#include "CombatManager.h"
+#include "FightListValue.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
@@ -28,19 +28,20 @@ bool IsFightEnemy(Player* bot, Unit* unit)
 
 GuidVector FightEnemiesValue::Calculate()
 {
+    TacticContext const tacticContext = PlayerbotAI::ProbeTacticContext(bot);
+    if (tacticContext == TacticContext::OpenWorldPvp)
+        return OpenWorldView();
+
     std::vector<Unit*> candidates;
     if (botAI->AllowActivity(ALL_ACTIVITY))
     {
-        switch (PlayerbotAI::ProbeTacticContext(bot))
+        switch (tacticContext)
         {
             case TacticContext::Arena:
                 AddArenaEnemies(candidates);
                 break;
             case TacticContext::Battleground:
                 AddAttackers(candidates, true);
-                break;
-            case TacticContext::OpenWorldPvp:
-                AddOpenWorldEnemies(candidates);
                 break;
             default:
                 AddAttackers(candidates, false);
@@ -78,6 +79,18 @@ GuidVector FightEnemiesValue::Calculate()
     return result;
 }
 
+GuidVector FightEnemiesValue::OpenWorldView()
+{
+    // Built now, so the view is no older than its own interval
+    Value<FightListRules::List>* const list = context->GetValue<FightListRules::List>("fight list");
+    list->Reset();
+    GuidVector result;
+    for (std::uint64_t const guid : FightListRules::TacticView(list->RefGet(), TACTIC_FIGHT_ENEMIES_MAX))
+        result.push_back(ObjectGuid(guid));
+    botAI->GetTactics().SetFightEnemiesSnapshot(result);
+    return result;
+}
+
 void FightEnemiesValue::AddArenaEnemies(std::vector<Unit*>& candidates)
 {
     Battleground* arena = bot->GetBattleground();
@@ -99,29 +112,6 @@ void FightEnemiesValue::AddAttackers(std::vector<Unit*>& candidates, bool player
     {
         Unit* unit = botAI->GetUnit(guid);
         if (unit && unit->IsInWorld() && (!playersOnly || unit->IsPlayer()))
-            candidates.push_back(unit);
-    }
-}
-
-void FightEnemiesValue::AddOpenWorldEnemies(std::vector<Unit*>& candidates)
-{
-    std::vector<Unit*> sources;
-    if (Unit* attacker = bot->getAttackerForHelper())
-        sources.push_back(attacker->GetCharmerOrOwnerPlayerOrPlayerItself());
-
-    for (auto const& entry : bot->GetCombatManager().GetPvPCombatRefs())
-    {
-        if (entry.second)
-            sources.push_back(entry.second->GetOther(bot));
-    }
-
-    if (bot->duel && bot->duel->Opponent)
-        sources.push_back(bot->duel->Opponent);
-
-    sources.push_back(AI_VALUE(Unit*, "enemy player target"));
-    for (Unit* unit : sources)
-    {
-        if (IsFightEnemy(bot, unit))
             candidates.push_back(unit);
     }
 }

@@ -532,6 +532,11 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "fight-list-rules-selftest.cpp",
+            "includes": ["src/Ai/Base/Value"],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
             "file": "buy-price-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Actions"
