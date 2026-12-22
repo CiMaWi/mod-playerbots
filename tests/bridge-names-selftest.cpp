@@ -11,6 +11,7 @@
 // tests/bridge-names-selftest.cpp
 #include <cstdio>
 #include <cstdlib>
+#include <utility>
 #include <vector>
 
 #include "BridgeNames.h"
@@ -69,6 +70,18 @@ int main()
     Check(Is(ResolveName("ox", units), NameMatch::Exact, 4) && ResolveName("de", units).Kind == NameMatch::None &&
               ResolveName("box", units).Kind == NameMatch::None,
           "a name of fewer than three letters matches only exactly, and is never a part");
+
+    // Boars, the nearer claimed by another player (Refused): the free one is meant, whatever their order
+    std::vector<NameCandidate> boars = {{"Stonetusk Boar", 31, 8.0f, true},
+                                        {"Stonetusk Boar", 32, 14.0f},
+                                        {"Stonetusk Boar", 33, 20.0f},
+                                        {"Elder Stonetusk Boar", 34, 2.0f}};
+    Check(Is(ResolveName("Stonetusk Boar", boars), NameMatch::Exact, 1), "the nearest free one before a claimed one");
+    std::swap(boars[0], boars[1]);
+    Check(Is(ResolveName("Stonetusk Boar", boars), NameMatch::Exact, 0), "a claimed one read later wins nothing");
+    boars[0].Refused = boars[2].Refused = true;
+    Check(Is(ResolveName("Stonetusk Boar", boars), NameMatch::Exact, 1),
+          "all of the name claimed: the nearest of them, never a free one that only holds the name");
 
     // Items in the bags (Id the entry) and spells in the spellbook (Id the spell id): no distance.
     std::vector<NameCandidate> const items = {

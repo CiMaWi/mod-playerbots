@@ -1122,7 +1122,7 @@ bool Fresh(Player* bot, uint32& mails)
     for (uint16 const skill : skills)
         bot->SetSkill(skill, 0, 0, 0);
     bot->resetSpells();
-    bot->RemoveAllSpellCooldown();
+    bot->GetSpellHistory()->ResetAllCooldowns();
 
     // The outfit, as Player::Create gives it
     if (CharStartOutfitEntry const* const outfit =

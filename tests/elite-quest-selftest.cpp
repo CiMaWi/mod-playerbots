@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <optional>
 #include <random>
 #include <string>
 #include <vector>
@@ -386,6 +387,77 @@ void PartyStops()
         "party stops: a foe the three hold and the pair present does not (level " + std::to_string(strong.level) + ")");
 }
 
+// Groups-2 GR6 (WS.80, GR.15): the ask's place is judged at the band's floor, the weakest member the ask would call.
+// The ground: a zone from the node (x = 0) to x = 35 that is deadly below level 18, at the asker's x = 200
+void AskPlaces()
+{
+    constexpr float YELL = 300.0f;
+    constexpr float STEP = 10.0f;
+    AskPoint const node{0.0f, 0.0f, 5.0f};
+    AskPoint const asker{200.0f, 0.0f, 5.0f};
+    std::vector<int> seen;  // the levels every probe was asked at
+    auto const zone = [&seen](float x, float, float, std::uint8_t level)
+    {
+        seen.push_back(level);
+        return x < 35.0f && level < 18;
+    };
+    auto const flat = [](float, float, float) { return std::optional<float>(7.0f); };
+
+    // A level 20 asker, gap 5: floor 15, the zone deadly there: the first quiet point along the line (x = 40), never
+    // the node, which the asker's own level 20 would take (mutant: the ground judged at the asker's level)
+    std::optional<AskPoint> const first = AskLine(node, asker, YELL, STEP, 20, 5, zone, flat);
+    bool onlyFloor = !seen.empty();
+    for (int const level : seen)
+        onlyFloor = onlyFloor && level == 15;
+    Check(
+        first && first->x == 40.0f && first->z == 7.0f && onlyFloor && seen.size() == 5,
+        "ask place: judged at the band's floor (15), the first quiet point is x 40, not the node; every probe's level "
+        "is the floor (probes " +
+            std::to_string(seen.size()) + ")");
+
+    // Quiet at the floor: the node itself, one probe, its own height
+    seen.clear();
+    auto const mild = [&seen](float, float, float, std::uint8_t level)
+    {
+        seen.push_back(level);
+        return level < 10;
+    };
+    std::optional<AskPoint> const here = AskLine(node, asker, YELL, STEP, 20, 5, mild, flat);
+    Check(here && here->x == 0.0f && here->z == 5.0f && seen == std::vector<int>{15},
+          "ask place: a node quiet at the floor is the place, probed once, its height as given");
+
+    // Deadly all along: none within the line's reach; within a short yell range none, and it stops at that range
+    seen.clear();
+    auto const always = [&seen](float, float, float, std::uint8_t level)
+    {
+        seen.push_back(level);
+        return true;
+    };
+    Check(!AskLine(node, asker, YELL, STEP, 20, 5, always, flat) && seen.size() == ASK_PLACE_STEPS + 1,
+          "ask place: deadly all along the line: no ask, after ASK_PLACE_STEPS + 1 probes");
+    seen.clear();
+    Check(!AskLine(node, asker, 25.0f, STEP, 20, 5, always, flat) && seen.size() == 4,
+          "ask place: deadly within the yell range (25 yd: points 0, 10, 20, 25): no ask");
+    Check(!AskLine(node, asker, 30.0f, STEP, 20, 5, zone, flat),
+          "ask place: the first quiet point lies beyond the yell range (30 yd): no ask");
+
+    // A level at or below the gap judges at level 1; the asker at the node asks there
+    Check(BandFloor(5, 5) == 1 && BandFloor(3, 5) == 1 && BandFloor(20, 5) == 15 && BandFloor(20, 0) == 20 &&
+              BandFloor(1, 4) == 1,
+          "ask place: the band's floor is level less gap, at least 1");
+    seen.clear();
+    AskLine(node, asker, YELL, STEP, 4, 5, mild, flat);
+    bool const allOne = !seen.empty() && std::all_of(seen.begin(), seen.end(), [](int level) { return level == 1; });
+    std::optional<AskPoint> const atNode = AskLine(node, node, YELL, STEP, 20, 5, mild, flat);
+    Check(allOne && atNode && atNode->x == 0.0f,
+          "ask place: a party level at or below the gap is judged at level 1; an asker at the node asks there");
+    // No ground height (none on the map): the line's own z
+    std::optional<AskPoint> const noHeight =
+        AskLine(node, asker, YELL, STEP, 20, 5, zone, [](float, float, float) { return std::optional<float>(); });
+    Check(noHeight && noHeight->x == 40.0f && noHeight->z == 5.0f,
+          "ask place: with no height from the map the point keeps the line's z");
+}
+
 int main(int argc, char** argv)
 {
     std::uint32_t seed = DEFAULT_SEED;
@@ -396,6 +468,7 @@ int main(int argc, char** argv)
     Random(seed);
     OneNumber(seed);
     PartyStops();
+    AskPlaces();
     std::printf("elite-quest: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

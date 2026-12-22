@@ -109,6 +109,7 @@ using Word = std::pair<std::string_view, std::string_view>;
 
 // Every goal reason of GoalModel.h but the filters' (the selftest reads the file)
 constexpr Word GOAL_WORDS[] = {{"sick", "sick"},
+                               {"cap", "too many dungeon parties already"},
                                {"sick_hearth", "sick, and the inn is safe"},
                                {"bound_hearth", "nothing to do here, home by the stone"},
                                {"training", "new training is due"},
@@ -142,6 +143,7 @@ constexpr Word GOAL_WORDS[] = {{"sick", "sick"},
                                {"gathering", "others are gathering"},
                                {"city", "to the city"},
                                {"quests", "my quests lead into a dungeon"},
+                               {"gear", "my gear needs a dungeon"},
                                {"bind_far", "the inn is far from here"},
                                {"home", "quests call me back here"},
                                {"capital", "the capital is a good home"},
@@ -237,8 +239,10 @@ constexpr Word TIE_WORDS_SAID[] = {{"at_hand", "it is right here"},    {"under_w
                                    {"need_shop", "a shop is there"},   {"yellow", "more quests to hand in"},
                                    {"walk", "it is nearest"},          {"draw", "it felt like it"}};
 
-constexpr Word LEAVE_WORDS[] = {
-    {"rule", "better off alone"}, {"activity", "something else to do"}, {"away", "away too long"}};
+constexpr Word LEAVE_WORDS[] = {{"rule", "better off alone"},
+                                {"activity", "something else to do"},
+                                {"away", "away too long"},
+                                {"apart", "off to another continent"}};
 
 // The core's push checks and the quest log's rule (QuestGroupBoard's share rows)
 constexpr Word SHARE_WORDS[] = {{"have", "already has it"},

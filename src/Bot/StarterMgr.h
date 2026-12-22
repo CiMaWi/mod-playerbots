@@ -15,6 +15,7 @@
 
 #include "Define.h"
 #include "ObjectGuid.h"
+#include "StarterInbox.h"
 #include "StarterRules.h"
 
 class Player;
@@ -22,8 +23,9 @@ class Player;
 // Conversation starters (living-conversation LC28a): an event of a bot reaches StarterRules where a real player
 // perceives the bot or shares its group. The real players online are a short list kept at login and logout, so no
 // bot is scanned; with none online an event costs one atomic load. Offered starters are a world-log row `Starter` and
-// an entry in the listener's bounded queue (read by the chat module from LC28b on); a dropped one is a `StarterDrop`
-// row with its reason. Thread-safe: events come from the map threads, the list changes on the world thread.
+// an entry in the listener's bounded queue (StarterInbox; read by the chat module, groups-2 GR21 = LC28b's module
+// part); a dropped one is a `StarterDrop` row with its reason. Thread-safe: events come from the map threads, the list
+// changes on the world thread. Lock order: _lock, then the inbox's; a reader takes only one of them at a time.
 class StarterMgr
 {
 public:
@@ -38,19 +40,37 @@ public:
     // An event of a starter type (EventTypes.h), source, id and amount as the event row has them; a first visit comes
     // as EventType::Visit
     void OnEvent(Player* bot, EventLog::EventType type, std::string_view source, uint32 id, int64 amount);
+    // Groups-2 GR16, the bot's map thread: a company member says its wish (Kind::Wish) or the group's choice
+    // (Kind::Suggest) at its wish's say (CompanyRules::Step); its party's person hears it. what: the wish's kind word
+    void OnWish(Player* bot, StarterRules::Kind kind, std::string_view what = {});
+    // Groups-2 GR18, the world thread: a random bot answers a person's invitation (Kind::Answer), whispered to that
+    // person wherever it stands. reply: the reply word of its `decision company invite` row
+    void OnAnswer(Player* bot, Player* person, std::string_view reply = {});
+    // Groups-2 GR19b, the world thread: a bot's assembly asks a person to take a seat (Kind::Ask), whispered to it,
+    // yelled at the earshot step
+    void OnAsk(Player* bot, Player* person, bool yell);
     // Any thread: a real player is online (one atomic load)
     bool Online() const { return _online.load(std::memory_order_acquire) != 0; }
     // A copy of the starters offered to one real player, oldest first
     std::vector<StarterRules::Entry> Queued(ObjectGuid listener) const;
+    // Groups-2 GR21, any thread: the starters offered to one real player after the reader's mark (Entry::Seq)
+    std::vector<StarterRules::Entry> Since(ObjectGuid listener, uint64 afterSeq) const;
+    // Groups-2 GR21, any thread: a copy of the real players online (a short list)
+    std::vector<ObjectGuid> Listeners() const;
 
 private:
     StarterMgr() = default;
+
+    // One starter of a row: who hears it, the decision, the book, the queue and the rows
+    // `to`: the one listener of a whisper (else a party member, or the first that perceives the bot)
+    void Offer(Player* bot, StarterRules::Row const& row, StarterRules::Facts const& facts, Player* to = nullptr,
+               StarterRules::Scope toScope = StarterRules::Scope::Whisper, std::string_view detail = {});
 
     std::atomic<uint32> _online{0};
     mutable std::mutex _lock;
     std::vector<ObjectGuid> _listeners;
     StarterRules::Book _book;
-    std::unordered_map<ObjectGuid::LowType, StarterRules::Queue> _queues;
+    StarterRules::Inbox _inbox;
 };
 
 #endif

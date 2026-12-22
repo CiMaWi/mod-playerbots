@@ -341,7 +341,8 @@ void LookAt(Desk& desk, uint32_t asker, uint32_t now, Tuning const& tuning, uint
             hooks.Close(asker, request->reason, request->step);
             return;
         }
-        if (!change.taken.empty())
+        // Groups-2 GR19b: a person's seat (TakeSeat) may fill the last slot: the party gathers with no new taker
+        if (!change.taken.empty() || request->state == State::Gathering)
         {
             hooks.Taken(*request, change.taken);
             request = desk.Find(asker);

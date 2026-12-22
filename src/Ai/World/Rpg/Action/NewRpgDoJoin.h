@@ -37,6 +37,9 @@ public:
 
     // The status core's deadline of the wait (NewRpgStatus.cpp)
     static bool PastDeadline(PlayerbotAI* botAI);
+    // Dungeons-2 WE3 (GroupPurposeRules::HoldsNoTrip): a member standing on its run's map holds no join trip; the trip
+    // it kept through the finder's teleport ends here (the status stays). True when it ended one. One view read, O(1)
+    static bool EndTripInside(PlayerbotAI* botAI);
     // The time the world thread has after the step's end to seat the takers and join them
     static constexpr uint32 JOIN_GRACE_SECONDS = 30;
     // An asker's want (WS3b) reaches the world thread's next pass; past this its purpose never began (the want was

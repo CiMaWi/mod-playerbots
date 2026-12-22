@@ -935,7 +935,7 @@ void LeaveStranded(PlayerbotAI* botAI, Player* bot, TravelLegs::Trip& trip, Trav
     if (!ends && TestConstraints::HearthAllowed(botAI->testConstraints) &&
         bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1, false))
         stone =
-            bot->HasSpellCooldown(HEARTHSTONE_SPELL) || bot->IsNonMeleeSpellCast(false) ? Stone::Cooling : Stone::Ready;
+            bot->GetSpellHistory()->HasCooldown(HEARTHSTONE_SPELL) || bot->IsNonMeleeSpellCast(false) ? Stone::Cooling : Stone::Ready;
     TravelLegs::Stranded& stranded = botAI->GetTravel().StrandedRider();
     TravelLegs::StrandedExit const exit =
         TravelLegs::StrandedStep(stranded, trip.offFirst, step, boxed, seen.offset, stone);

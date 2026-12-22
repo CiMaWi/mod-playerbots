@@ -99,7 +99,7 @@ struct DeadMemo
     bool boundGraveChosen = false;  // AW38a: the bound's grave was chosen (boundGrave; 0: the game's)
     std::uint32_t boundGrave = 0;
     // AW50a: the walk-start rows (the last start's step and target; the yards of the starts since the first Wait step)
-    // and this tick's refused walk (its gate and target, read by the row the refusal leads to)
+    // and this tick's refused walk (its gate, read by the row the refusal leads to)
     AwarenessRules::DeadStep walkStep;
     bool walkStarted = false;
     float walkX = 0.0f;
@@ -107,13 +107,12 @@ struct DeadMemo
     bool waited = false;
     float walked = 0.0f;
     AwarenessRules::WalkGate gate = AwarenessRules::WalkGate::None;
-    float gateX = 0.0f;
-    float gateY = 0.0f;
-    float gateZ = 0.0f;
-    // AW50: the death's last refused walk (the revive row's gate, its target above), the kept waiting point and when
+    // AW50: the death's last refused walk (the revive row's gate) and how its search ended (the PathGenerator type, 0
+    // when the refusal searched nothing), the kept waiting point and when
     // it was chosen (AwarenessRules::KeepPoint), the bound's steps taken where no way was left (boundTaken), the look
     // around of line 8 made (AwarenessRules::LooksAround)
     AwarenessRules::WalkGate lastGate = AwarenessRules::WalkGate::None;
+    std::uint32_t gatePathType = 0;
     AwarenessRules::SafePoint point;
     std::uint32_t pointMs = 0;
     bool boundTaken = false;
@@ -463,8 +462,9 @@ DeadMemo const& NextOfDeadWalkFailed(PlayerbotAI* botAI);
 // AW50a: the walk of the last step goes to x, y this tick, `yards` from the ghost (planar); `stepChanged` is the step
 // against the last tick's. Due marks the start in the memo and adds its yards to `walked` after the first Wait step
 WalkStart NoteWalkOrder(PlayerbotAI* botAI, bool stepChanged, float x, float y, float yards);
-// AW50a: why the walk of the last step to x, y, z was refused this tick (cleared by the next NextOfDead)
-void NoteWalkRefused(PlayerbotAI* botAI, AwarenessRules::WalkGate gate, float x, float y, float z);
+// AW50a: why the walk of the last step was refused this tick (cleared by the next NextOfDead), with the type of the
+// path search that refused it (0: none ran)
+void NoteWalkRefused(PlayerbotAI* botAI, AwarenessRules::WalkGate gate, std::uint32_t pathType);
 // AW33b: a tick of the walk the last step named, to the target at x, y (the walk to the corpse, a point or the leader,
 // or to the grave): true when the ghost came less than WALK_PROGRESS_YARDS nearer over the last WALK_PROGRESS_SECONDS
 // (AwarenessRules::WatchWalk, WalkStalled), which the caller reports as the walk's failure

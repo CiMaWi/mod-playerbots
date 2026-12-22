@@ -122,9 +122,9 @@ public:
     // thread calls Want
     void PushWant(QueuedWant want);
     void PushWant(uint32 guid, AssemblyRules::WantOrder const& order) { PushWant(QueuedWant{guid, order}); }
-    // World thread (the queued wants, the console): a dungeon request beyond the cap of live dungeon purposes
-    // (Playerbots.Assembly.DungeonParties) is refused, any other goes to Want; the bot's decision:dungeon row says
-    // want or refused. Empty on success, else why
+    // World thread (the queued wants, the console): a dungeon request at the cap of running dungeon parties
+    // (purposes at Ready or later, DungeonWish::PartyLimit; WE4) is refused, any other goes to Want; the bot's
+    // decision:dungeon row says want or refused. Empty on success, else why
     std::string Ask(Player* asker, QueuedWant const& want);
     // World thread, GroupPurposeMgr::EndPurpose: every end of a purpose (assembly's own failure comes back here too)
     void OnPurposeEnded(uint32 asker, AssemblyRules::EndReason reason, uint8 step);
@@ -137,6 +137,11 @@ public:
     // World thread (GroupPurposeMgr's drain): a bot left the group of the asker's purpose some other way; a member is
     // lost the same way (no row, no removal), the asker's leave ends the request cancelled while the group lives
     void PushLeft(uint32 asker, uint32 guid);
+    // World thread (the bridge row take_seat, the test player's `take`; groups-2 GR19b): a person's yes to the seat the
+    // asker's request offered it. Seated: the person joins the asker's group at once (a party filled by it gathers at
+    // the next pass); else full, over or no_offer (no request, never offered, or the join failed). One
+    // `decision:assemble take_seat <word>` row on the asker
+    AssemblyRules::SeatTake TakeSeat(Player* asker, Player* person);
     // World thread (`playerbots route crew`, test-tools-4 TV.8): the asker's live request and its standing offers take
     // its new test crew. A crew is not saved, so a request loaded after a restart has none until its asker's crew is
     // posted again (group-restart.js); the offers are published at the next pass

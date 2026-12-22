@@ -19,12 +19,15 @@
 #include "BankMailService.h"
 #include "BankMailState.h"
 #include "BotKind.h"
+#include "BotPastMgr.h"
 #include "BotRecordMgr.h"
 #include "BridgeAbilities.h"
 #include "BridgeAround.h"
 #include "BridgeAuctionTopic.h"
 #include "BridgeBotFacts.h"
 #include "BridgeBotTopics.h"
+#include "BridgeBotTraits.h"
+#include "BridgeGroupTopic.h"
 #include "BridgeItemsTopic.h"
 #include "BridgeKnowledgeRules.h"
 #include "BridgeLookupRules.h"
@@ -36,12 +39,14 @@
 #include "BridgeProfessionsTopic.h"
 #include "BridgeTexts.h"
 #include "CharacterCache.h"
+#include "CompanyWishes.h"
 #include "Creature.h"
 #include "DBCStores.h"
 #include "Formulas.h"
 #include "GameObject.h"
 #include "GameTime.h"
 #include "Group.h"
+#include "GroupPurposeMgr.h"
 #include "ItemDemand.h"
 #include "ItemUse.h"
 #include "ItemUseKinds.h"
@@ -133,10 +138,10 @@ void ReadQuests(Player* bot, std::vector<BotStateItem>& items)
 
 void ReadCooldowns(Player* bot, std::vector<BotStateItem>& items)
 {
-    for (auto const& [spellId, cooldown] : bot->GetSpellCooldownMap())
+    for (auto const& [spellId, cooldown] : bot->GetSpellHistory()->GetSpellCooldowns())
     {
         SpellInfo const* spell = sSpellMgr->GetSpellInfo(spellId);
-        uint32 const left = bot->GetSpellCooldownDelay(spellId);
+        uint32 const left = bot->GetSpellHistory()->GetRemainingCooldown(spellId);
         if (!spell || !left || spell->HasAttribute(SPELL_ATTR0_DO_NOT_DISPLAY) || !spell->SpellName[0])
             continue;
         items.push_back({spell->SpellName[0], (left + 999) / 1000});
@@ -366,9 +371,23 @@ void ReadRecord(Player* bot, RecordReader reader, char const* (*word)(uint8_t), 
     uint32 const self = bot->GetGUID().GetCounter();
     std::vector<RecordRules::Row> const rows = BotRecordMgr::Instance().Rows(self);
     uint32 const now = static_cast<uint32>(GameTime::GetGameTime().count());
+    std::vector<PastRules::Colour> colours;  // LC20a: a major event row carries the bot's colour line of it
+    bool coloursRead = false;
     for (RecordWords::Entry& entry : reader(rows, self, now, GameLookup()))
-        items.push_back(
-            {std::move(entry.Name), entry.Value, entry.Extra, entry.Code, std::move(entry.Text), word(entry.Code)});
+    {
+        BotStateItem item{std::move(entry.Name), entry.Value,     entry.Extra, entry.Code,
+                          std::move(entry.Text), word(entry.Code)};
+        if (entry.EventId)
+        {
+            if (!coloursRead)
+                colours = BotPastMgr::Instance().Colours(self);
+            coloursRead = true;
+            item.event = entry.EventId;
+            if (PastRules::Colour const* colour = PastRules::ColourOf(colours, entry.EventId))
+                item.colour = colour->Text;
+        }
+        items.push_back(std::move(item));
+    }
 }
 
 std::vector<RecordWords::Entry> LatelyEntries(std::vector<RecordRules::Row> const& rows, uint32 self, uint32 now,
@@ -806,6 +825,66 @@ void ReadProfessions(Player* bot, PlayerbotAI* ai, std::vector<BotStateItem>& it
 static_assert(TopicTable[static_cast<std::size_t>(BotStateTopic::Professions)].Limit == Topics::PROFESSIONS_SHOWN,
               "the rules cut at the topic row's limit");
 
+// Groups-2 GR20: the bot's group as the group topic and the open keys tell it (BridgeGroupTopic.h): its members in
+// group order, the purpose it serves (GroupPurposeMgr's view), a company's aim (its book entry: the readers run on the
+// world thread) and the bot's own wish (CompanyWishes::Board). The member scan is the group's own list
+Topics::GroupInput GroupInputOf(Player* bot)
+{
+    namespace L = BridgeTexts::Lookups;
+    Topics::GroupInput in;
+    Group* group = bot->GetGroup();
+    if (group)
+    {
+        in.grouped = true;
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->GetSource();
+            if (!member)
+                continue;
+            Topics::GroupMember seat;
+            seat.name = member->GetName();
+            seat.cls = member->getClass();
+            seat.level = member->GetLevel();
+            seat.role = PlayerbotAI::IsTank(member)   ? L::GROUP_ROLE_TANK
+                        : PlayerbotAI::IsHeal(member) ? L::GROUP_ROLE_HEALER
+                                                      : L::GROUP_ROLE_DAMAGE;
+            seat.leader = group->IsLeader(member->GetGUID());
+            seat.person = !GET_PLAYERBOT_AI(member);
+            seat.self = member == bot;
+            in.members.push_back(std::move(seat));
+        }
+    }
+    if (std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot))
+        in.purpose = std::string(GroupPurposeRules::KindWord(purpose->kind));
+    GroupPurposeRules::Purpose const* company =
+        group ? GroupPurposeMgr::Instance().ByGroup(group->GetGUID().GetCounter()) : nullptr;
+    if (company && company->kind == GroupPurposeRules::Kind::Company)
+    {
+        if (company->origin == GroupPurposeRules::Kind::Questing)
+            in.aim = BridgeTexts::Acts::GROUP_AIM_QUESTING;
+        else if (Quest const* quest = company->origin == GroupPurposeRules::Kind::EliteQuest
+                                          ? sObjectMgr->GetQuestTemplate(company->target)
+                                          : nullptr)
+        {
+            in.aim = quest->GetTitle();
+            in.aimQuest = company->target;
+        }
+    }
+    if (std::optional<CompanyWishes::Board::Told> const told =
+            CompanyWishes::Board::Instance().TellOf(bot->GetGUID().GetRawValue());
+        told && told->wish.kind != CompanyRules::WishKind::None && told->wish.state != CompanyRules::WishState::None)
+    {
+        in.wishKind = CompanyRules::WishKindWord(told->wish.kind);
+        in.wishReason = told->reason;
+        in.wishState = CompanyRules::WishStateWord(told->wish.state);
+        in.suggestion = CompanyRules::ClassOf(told->wish.kind) == CompanyRules::WishClass::GroupChoice;
+    }
+    return in;
+}
+
+static_assert(TopicTable[static_cast<std::size_t>(BotStateTopic::Group)].Limit == Topics::GROUP_SHOWN,
+              "the group topic's row limit is its formatter's");
+
 // WA9: what the bot has listed, looks for and has bid on, worded by BridgeAuctionTopic.h. The listings are a scan of
 // the distinct houses' auctions by owner (AuctionIndex::Houses: one under the two-side switch, WAL1): O(all auctions)
 // per ask, on demand only (the console or a wire ask, never a tick), and complete after a restart (the core's auctions
@@ -949,7 +1028,9 @@ constexpr TopicReader Readers[] = {
     {BotStateTopic::Mounts, [](TopicSource const& in, Items& items) { ReadMounts(in.Bot, items); }},
     {BotStateTopic::Recipes, [](TopicSource const& in, Items& items) { ReadRecipes(in.Bot, in.Argument, items); }},
     {BotStateTopic::Professions, [](TopicSource const& in, Items& items) { ReadProfessions(in.Bot, in.Ai, items); }},
-    {BotStateTopic::Auction, [](TopicSource const& in, Items& items) { ReadAuction(in.Bot, in.Ai, items); }}};
+    {BotStateTopic::Auction, [](TopicSource const& in, Items& items) { ReadAuction(in.Bot, in.Ai, items); }},
+    {BotStateTopic::Group,
+     [](TopicSource const& in, Items& items) { Topics::GroupItems(GroupInputOf(in.Bot), items); }}};
 
 constexpr bool ReadersInOrder()
 {
@@ -1172,11 +1253,11 @@ bool ReadBotState(ObjectGuid const& botGuid, ObjectGuid const& partnerGuid, BotS
     facts.guard = ai->HasStrategy("guard", BOT_STATE_NON_COMBAT);
     facts.grind = ai->HasStrategy("grind", BOT_STATE_NON_COMBAT);
     facts.passive = ai->HasStrategy("passive", BOT_STATE_NON_COMBAT);
-    // The defaults are FormationValue's chaos formation and ManaSaveLevelValue's 1.0; nothing is stored here.
+    // Groups-2 GR20: the group's open keys (purpose, aim, wish, wish_state)
+    facts.open = Topics::GroupKeys(GroupInputOf(bot));
+    // The defaults are FormationValue's chaos formation; nothing is stored here.
     if (UntypedValue* formation = context->GetUntypedValue("formation"))
         facts.formation = formation->Save() != "chaos";
-    if (Value<double>* level = context->GetValue<double>("mana save level"))
-        facts.saveMana = level->Get() > 1.0;
     if (Value<std::list<ObjectGuid>>* targets = context->GetValue<std::list<ObjectGuid>>("focus heal targets"))
         facts.focusHeal = !targets->Get().empty();
     facts.freeBagSlots = bot->GetFreeInventorySpace();
@@ -1280,5 +1361,49 @@ std::vector<NameCandidate> KnownSpellNames(Player* bot)
         candidates.push_back({spell->SpellName[0], spellId, 0.0f});
     }
     return candidates;
+}
+
+bool ReadPastEvent(ObjectGuid const& botGuid, uint32_t eventId, PastEvent& event)
+{
+    event = PastEvent{};
+    if (std::this_thread::get_id() != PlayerbotThreadCheck::worldThread.load(std::memory_order_relaxed) ||
+        !botGuid.IsPlayer())
+        return false;
+
+    uint32 const self = botGuid.GetCounter();
+    std::vector<RecordRules::Row> const rows = BotRecordMgr::Instance().Rows(self);
+    auto const row = std::find_if(rows.begin(), rows.end(), [eventId](RecordRules::Row const& held)
+                                  { return held.EventId == eventId && !held.Expires; });
+    if (row == rows.end())
+        return false;
+
+    GameLookup lookup;
+    uint32 const now = static_cast<uint32>(GameTime::GetGameTime().count());
+    event.eventId = eventId;
+    event.kind = RecordRules::Word(row->EventKind);
+    event.text = RecordWords::Sentence(*row, self, lookup);
+    event.daysAgo = RecordWords::Age(row->Time, now) / RecordWords::SECONDS_PER_DAY;
+    // The participants are the event's bots (one event id for all of them); a real player of the row is none
+    std::vector<uint32> guids{self};
+    for (RecordWords::Token const& token : RecordWords::Tokens(row->Others))
+        if (token.Type == 'b' && std::find(guids.begin(), guids.end(), token.Id) == guids.end())
+            guids.push_back(token.Id);
+    for (uint32 const guid : guids)
+    {
+        std::optional<RecordWords::Person> const person = lookup.Character(guid);
+        if (!person)
+            continue;
+
+        PastParticipant who;
+        who.name = person->Name;
+        BotPersonality personality;
+        if (ReadBotPersonality(ObjectGuid::Create<HighGuid::Player>(guid), personality))
+            who.traits = std::move(personality.words);
+        std::vector<PastRules::Colour> const colours = BotPastMgr::Instance().Colours(guid);
+        if (PastRules::Colour const* colour = PastRules::ColourOf(colours, eventId))
+            who.colour = colour->Text;
+        event.participants.push_back(std::move(who));
+    }
+    return true;
 }
 }  // namespace PlayerbotBridge

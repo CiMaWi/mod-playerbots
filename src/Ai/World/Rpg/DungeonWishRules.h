@@ -32,7 +32,8 @@
 //   the bot holds no lockout, and the party's minutes are finite (a walk to the entrance, or the finder: WD.15).
 // - The asker's option has a reason of its own only in its dungeon quests, counted by questing's worth (QU38's colour
 //   share with the item term, Take::PartsOf); the first visit adds to it and never makes one. The gear reason comes
-//   only through strength's remedy. No experience, no copper, no figure that compares with another place (WD.25).
+//   only through strength's remedy, built by GearOption. No experience, no copper, no figure that compares with
+//   another place (WD.25).
 // - The joiner's worth counts its reasons: its own dungeon quests, gear at least behind (Strength::LevelOf), a first
 //   visit, a friend or guild member as asker (WD.2's helping friends). It only orders offers among themselves.
 // - The request's needs: a tank, a healer and three damage dealers in the dungeon's band, less the asker's own role;
@@ -42,11 +43,11 @@ namespace DungeonWish
 // Plain defaults, all above 0, until a later step wires them to the config
 struct Tuning
 {
-    float firstVisitQuests = 1.0f;   // the first visit, counted in quests (the asker's worth and the joiner's part)
-    float gearQuests = 1.0f;         // the joiner's gear part
-    float friendQuests = 1.0f;       // the joiner's part for a friend or guild member as asker
-    float partyWaitMinutes = 10.0f;  // the expected wait for a party, until nights read it from Assembly's fill times
-    float wipeMinutes = 6.0f;        // a wipe's cost: the walk back and the pull again
+    float firstVisitQuests = 1.0f;  // the first visit, counted in quests (the asker's worth and the joiner's part)
+    float gearQuests = 1.0f;        // the joiner's gear part
+    float friendQuests = 1.0f;      // the joiner's part for a friend or guild member as asker
+    float partyWaitMinutes = 1.0f;  // the nights' median wait of a filled ask (0.23 min, 151 asks), 1 at least: WE11
+    float wipeMinutes = 6.0f;       // a wipe's cost: the walk back and the pull again
 };
 
 // A faction that reaches a dungeon only by the finder walks nowhere (no figure in the plan, Unclear 4)
@@ -62,7 +63,9 @@ constexpr std::uint8_t PARTY_SIZE = PARTY_TANKS + PARTY_HEALERS + PARTY_DAMAGE;
 struct Dungeon
 {
     std::uint32_t map = 0;
-    std::uint8_t minLevel = 0;  // the designed band; 0 or above maxLevel: no band, never eligible
+    // The level asked from (the target band's lowest, dungeons-2 WE7, WE.2) up to maxLevel, the finder's highest; 0 or
+    // above maxLevel: no band, never eligible
+    std::uint8_t minLevel = 0;
     std::uint8_t maxLevel = 0;
     bool tierOpen = false;      // the tier has the map open (global progression's disables)
     bool offered = false;       // the catalogue offers it (WD.14)
@@ -217,7 +220,7 @@ inline std::optional<float> Minutes(Dungeon const& dungeon, Tuning const& tuning
     return minutes;
 }
 
-// The level lies in the dungeon's designed band
+// The level lies in the band the dungeon is asked for: asked-from level (WE.2) up to the finder's highest
 inline bool InBand(Dungeon const& dungeon, std::uint8_t level)
 {
     return dungeon.minLevel && dungeon.minLevel <= dungeon.maxLevel && level >= dungeon.minLevel &&
@@ -282,6 +285,22 @@ inline std::optional<Option> AskerOption(Dungeon const& dungeon, Bot const& bot,
 
     Option option;
     option.worth = quests + (bot.firstVisit ? tuning.firstVisitQuests : 0.0f);
+    option.minutes = *Minutes(dungeon, tuning);
+    return option;
+}
+
+// WE.6 (plan 3.6): the asker's gear reason, strength's remedy `dungeon`. No quest is needed: gear far behind
+// (Strength::PartLevel::FarBehind, not merely behind) and an eligible dungeon are the reason; worth is the joiner's
+// gear part (no loot worth, WD.25), minutes the party's. failedRecently as for AskerOption
+inline std::optional<Option> GearOption(Dungeon const& dungeon, Bot const& bot, bool failedRecently,
+                                        Tuning const& tuning)
+{
+    if (failedRecently || !Eligible(dungeon, bot.level, bot.lockedOut, tuning) ||
+        Strength::LevelOf(Strength::Part::Gear, bot.strength) != Strength::PartLevel::FarBehind)
+        return std::nullopt;
+
+    Option option;
+    option.worth = tuning.gearQuests;
     option.minutes = *Minutes(dungeon, tuning);
     return option;
 }
@@ -463,6 +482,18 @@ inline std::vector<Take> TakeList(Planner::QuestIndex const& index, std::span<Ta
                      { return a.yards < b.yards || (a.yards == b.yards && a.quest < b.quest); });
     return takes;
 }
+
+// Dungeons WE4: the most dungeon parties running at once: the larger of the configured count and a share of the online
+// bots (`perHundred` parties per hundred bots, integer, 64-bit product). A safety bound on instances, not a throttle
+constexpr std::uint32_t PartyLimit(std::uint32_t configured, std::uint32_t onlineBots, std::uint32_t perHundred)
+{
+    std::uint64_t const share = static_cast<std::uint64_t>(onlineBots) * perHundred / 100;
+    std::uint64_t const limit = share > configured ? share : configured;
+    return limit > 0xFFFFFFFFull ? 0xFFFFFFFFu : static_cast<std::uint32_t>(limit);
+}
+
+// The ask is refused when the running parties have reached the limit (only the ask tests it, never the hand-over)
+constexpr bool AtLimit(std::uint32_t live, std::uint32_t limit) { return live >= limit; }
 }  // namespace DungeonWish
 
 #endif

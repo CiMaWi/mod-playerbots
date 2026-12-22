@@ -140,7 +140,7 @@ void AddItem(Player* bot, Item* item, ItemUseIndex const& index, Holdings& held)
         entry.count = item->GetCount();
         entry.consumed = record.consumed;
         entry.replaceCopper = record.replaceCopper;
-        entry.ready = !bot->HasSpellCooldown(record.spellId);
+        entry.ready = !bot->GetSpellHistory()->HasCooldown(record.spellId, proto->ItemId);
         entry.shape = record.shape;
         if (!slotted)
         {

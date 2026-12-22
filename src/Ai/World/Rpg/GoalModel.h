@@ -23,6 +23,7 @@
 
 #include "AssemblyRules.h"
 #include "AuctionBuyList.h"
+#include "CompanyRules.h"
 #include "DungeonWishRules.h"
 #include "ErrandRules.h"
 #include "FarTaste.h"
@@ -102,6 +103,7 @@ constexpr std::uint32_t BAG_BUDGET_PERCENT = 50;
 constexpr float DEATH_MINUTES = 5.0f;  // a corpse run
 constexpr float REST_MINUTES = 0.5f;
 constexpr float MINUTE_MS = 60000.0f;
+constexpr char const* CAP_REASON = "cap";    // a dungeon option the party cap held back (dungeons WE4)
 constexpr char const* SICK_REASON = "sick";  // a sick bot rests; the sick gate drops what it may not take (NR3)
 // NR3 (NR.4, NQ.6): a sick bot with no errand in reach, one wanted and its hearthstone ready:
 // it uses the stone, then runs its errand at the inn (the errand option's place is the bind)
@@ -138,8 +140,12 @@ constexpr char const* QUESTING_ONLY_REASON = "questing_only";
 // (WS13a, WS.33) keeps every option: GroupPurposeRules::Kind::Questing's number (PlannerService checks both agree)
 constexpr char const* PURPOSE_REASON = "purpose";
 constexpr std::uint8_t PURPOSE_KIND_QUESTING = 1;
+// Groups-2 GR12a (GR.6): a company's members keep their planners as a questing group's do, with no group plan
+constexpr std::uint8_t PURPOSE_KIND_COMPANY = 4;
 // Groups-guilds WS18f (WS.65, WS.66): what a questing group's member's own plan leaves to the group's
 constexpr char const* QUESTING_GROUP_REASON = "qgroup";
+// Groups-2 GR14 (GR.7, plan 3.4): what a company member's own plan leaves outside the company set (LeftToCompany)
+constexpr char const* COMPANY_REASON = "company";
 
 // Needs-and-errands-4 NQ1 (NQ.1, plan 3.2): an inn is worth binding at when this many quests of the log call the bot
 // back near it (HomeRating; a first value); an inn in the bot's own capital is rated this at least
@@ -642,6 +648,9 @@ struct JoinOffer
     float worth{0.0f};
     float workMinutes{0.0f};
     bool credit{false};
+    // Groups-2 GR26b (GR.19), an elite request's, which goes on as a questing group: the bot is on a trip of its own to
+    // another continent than the meeting place (QuestGroupRules::OwnTripMap; the map thread's)
+    bool apart{false};
 };
 
 // Groups and guilds WS3a (plan 3.9 point 8): an elite or group quest the route's party does not hold against
@@ -758,7 +767,9 @@ struct SessionPlan
 // Strength (SG6, PLAN 3.3): what Strength::Choose reads. The job fills the parts and the prices from its needs list
 // (StrengthRead.h CompleteParts, MoneyOf; read unset while it has none: training and riding would read fine), the map
 // thread copies the bot's memory in (GoalApply::BotGoals::strength) and, with gear far behind, the walk to the nearest
-// auctioneer of the bot's side (SG7, Planner::AuctioneerWalkMinutes; none known stays infinite: the buy is bound)
+// auctioneer of the bot's side (SG7, Planner::AuctioneerWalkMinutes; none known stays infinite: the buy is bound).
+// Dungeons-2 WE9 (WE.6): the job fills the gear remedy's figure, whether an eligible dungeon exists, the best one and
+// its party minutes (FillStrengthDungeon, from its own walks); the map thread fills none of it
 struct StrengthInputs
 {
     bool read{false};
@@ -766,13 +777,16 @@ struct StrengthInputs
     Strength::Money money;
     float gearWayMinutes{std::numeric_limits<float>::infinity()};
     Strength::Memory memory{};
+    bool dungeonOk{false};
+    std::uint32_t dungeonId{0};
+    float dungeonMinutes{std::numeric_limits<float>::infinity()};
 };
 
 // The choice at a checkpoint from its inputs (SG6): a part that reads fine loses its memory first. The job asks it
-// too, for the earning's circuit (SG8), so both read the same choice
+// too, for the earning's circuit (SG8), so both read the same choice; WE9: gear's dungeon from the job's figure
 inline Strength::Choice ChoiceOf(StrengthInputs const& in)
 {
-    return Strength::Choose(in.parts, in.money, in.gearWayMinutes, Strength::Forget(in.memory, in.parts));
+    return Strength::Choose(in.parts, in.money, in.gearWayMinutes, Strength::Forget(in.memory, in.parts), in.dungeonOk);
 }
 
 // The inputs the Snapshot lacks; the harness fills them, WT16 fills them live
@@ -787,7 +801,8 @@ struct DungeonCandidate
     DungeonWish::Dungeon facts;
     Place place;             // the meeting place (DungeonCatalog::MeetingOf, WD.26)
     bool firstVisit{false};  // no run of it finished yet (DungeonVisits)
-    bool blocked{false};     // assembly's memory of a failed request, or the party cap (dungeons WD5e-ii)
+    bool blocked{false};     // assembly's memory of a failed request (dungeons WD5e-ii)
+    bool capped{false};      // the running parties are at the limit (dungeons WE4): the option drops as `cap`
     // The dungeon quests the bot holds or can take there (DungeonWish::QuestsOn), pointing into the job's quest index
     std::vector<DungeonWish::DungeonQuest> quests;
 };
@@ -829,6 +844,13 @@ struct Situation
     bool questsHeld{false};              // a test's noquest (TestConstraints): no quest goal is offered
     bool fightsHeld{false};              // a test's nofight (TestConstraints): no creature stop is offered
     bool bound{false};  // planner-4 PW1: at or past the no-option bound (GoalApply::AtBound): the stone home is offered
+    // Groups-2 GR15 (GR.9): a company member's own need whose wish is going (CompanyRules::Passes): the options of its
+    // kind and reason pass the company gate (LeftToCompany); kind None: none
+    struct WishGoing
+    {
+        GoalKind kind{GoalKind::None};
+        std::string reason;
+    } wishGoing;
     // The questing test's setting (questing WQ37, WQ.50 item 5), copied from the config on the map thread: only the
     // options that serve levelling are kept (GoalBuilder::Add)
     bool questingOnly{false};
@@ -946,8 +968,8 @@ inline bool PlaysInQuestingGroup(Snapshot const& bot)
 
 // The candidate's own check of an offer (groups and guilds WS12c, plan section 3.6): nullptr when the bot may take it,
 // else the decline's reason. Alive and not sick, held by no purpose, in no group (assembly never adds a grouped bot)
-// but a questing group that plays (PlaysInQuestingGroup), and one open slot holds both the bot's level and a role its
-// spec fills
+// but a questing group that plays (PlaysInQuestingGroup), on no trip of its own apart from an elite request's place,
+// and one open slot holds both the bot's level and a role its spec fills
 inline char const* OfferRefusal(JoinOffer const& offer, Snapshot const& bot, Situation const& situation)
 {
     if (situation.dead)
@@ -959,6 +981,8 @@ inline char const* OfferRefusal(JoinOffer const& offer, Snapshot const& bot, Sit
         return "purpose";
     if (bot.groupSize && !playing)
         return "grouped";
+    if (offer.apart)
+        return "apart";
 
     bool inBand = false;
     for (OfferSlot const& slot : offer.slots)
@@ -1070,6 +1094,8 @@ constexpr char const* ROUTE_REASON = "route";  // the option of the quest route 
 constexpr char const* ROUTE_FAR_REASON = "route_far";
 // Dungeons WD5e: the asker's Dungeon option, its reason of its own its dungeon quests (the gear reason is strength's)
 constexpr char const* DUNGEON_QUESTS_REASON = "quests";
+// Dungeons-2 WE9 (WE.6): strength's gear remedy, gear far behind; equals DungeonAsk::REASON_GEAR
+constexpr char const* DUNGEON_GEAR_REASON = "gear";
 // LT1a: a grind or a kill circuit a bot in its first zone is not offered (FarTaste::InFirstZone)
 constexpr char const* FIRST_ZONE_REASON = "first_zone";
 
@@ -1135,6 +1161,9 @@ struct Ranked
     // and the bot's chance to take it as variation at a checkpoint (VariationChance); none: no draw
     std::optional<Option> variation;
     float variationChance{0.0f};
+    // Groups-2 GR15 (GR.9, plan 3.3): a company member's first-ranked option outside the company set, when it ranks
+    // before every kept option: the member's wish (WantOf, CompanyRules::WishOf); none: no wish from its own plan
+    std::optional<Option> wish;
     std::optional<StrengthPlan> strength;  // asked at a checkpoint with the parts read (GoalBuilder::ChooseStrength)
     std::optional<SessionPlan> session;    // WPC29: asked at a checkpoint, chosen or why none (ChooseSession)
 };
@@ -1562,6 +1591,48 @@ inline Model Prepare(Snapshot const& bot, Situation const& situation)
     return model;
 }
 
+// Groups-2 GR14 (GR.7, plan 3.4): a company member's option as its company sees it (CompanyRules::PlanOption): its
+// near route is its share of the board's plan near the person (the way to the person once the person left the reach
+// is that share's far order), every other option is outside. The fight at hand is the quest look's, no option
+inline CompanyRules::PlanOption CompanyOptionOf(Option const& option)
+{
+    return option.kind == GoalKind::Quest && option.targetType == TargetType::Route && option.reason == ROUTE_REASON
+               ? CompanyRules::PlanOption::Share
+               : CompanyRules::PlanOption::Outside;
+}
+
+// Groups-2 GR15 (plan 3.5): an outside option by what it is to a wish (CompanyRules::Want): an errand or bag buy (the
+// stone home at the bound too), a class quest, the hearth, a Join to an offer, another purpose's party (a dungeon, an
+// elite quest); the rest (a grind, a gather, fishing, a trip, a zone or far move) has no wish of its own. A share is
+// none: it is the company set
+inline CompanyRules::Want WantOf(Option const& option)
+{
+    using CompanyRules::Want;
+    switch (option.kind)
+    {
+        case GoalKind::Errand:
+        case GoalKind::BuyBag:
+            return Want::Errand;
+        case GoalKind::Hearth:
+            return Want::Hearth;
+        case GoalKind::Join:
+            return Want::Offer;
+        case GoalKind::Dungeon:
+        case GoalKind::EliteQuest:
+            return Want::Purpose;
+        case GoalKind::Quest:
+            if (option.reason == ClassQuests::REASON_WORD)
+                return Want::ClassQuest;
+            return CompanyRules::CompanySet(CompanyOptionOf(option)) ? Want::None : Want::Other;
+        case GoalKind::None:
+        case GoalKind::SickWait:
+        case GoalKind::Count:
+            return Want::None;
+        default:
+            return Want::Other;
+    }
+}
+
 class GoalBuilder
 {
 public:
@@ -1591,6 +1662,7 @@ public:
         AddErrand();
         AddBoundHearthErrand();
         AddStrengthBuy();
+        AddStrengthDungeon();
         AddStrengthEarn();
         ChooseSession();
         AddBagOffers();
@@ -1612,7 +1684,8 @@ private:
 
     // Strength (SG6, PLAN 3.3): at a checkpoint, with the parts read, a part that reads fine loses its memory and
     // Choose names the remedy (ChoiceOf). Its options: the needs' trainer or riding trip (AddErrand marks it,
-    // StrengthStop), the buy trip (AddStrengthBuy, SG7), the earning's circuit (AddStrengthEarn, SG8)
+    // StrengthStop), the buy trip (AddStrengthBuy, SG7), the dungeon (AddStrengthDungeon, WE9), the earning's circuit
+    // (AddStrengthEarn, SG8). A dungeon's minutes are the party's (the job's figure; Choose leaves them 0)
     void ChooseStrength()
     {
         StrengthInputs const& in = _situation.strength;
@@ -1621,6 +1694,8 @@ private:
         StrengthPlan plan;
         plan.parts = in.parts;
         plan.choice = ChoiceOf(in);
+        if (plan.choice.remedy == Strength::Remedy::Dungeon)
+            plan.choice.minutes = in.dungeonMinutes;
         _ranked.strength = plan;
     }
 
@@ -1715,6 +1790,15 @@ private:
         _ranked.dropped.push_back({option.kind, option.target, reason});
     }
 
+    // Groups-2 GR1a (GR.3): a member's own pressing need passes the group like the forced hearth: an errand (or bag
+    // buy) whose need is at least Pressing, the level a lone bot's repair gate reads (AddErrand), is the member's own
+    // and ranks as for the bot alone; the member is then on an interlude for the board
+    static bool PassesGroup(Option const& option)
+    {
+        return (option.kind == GoalKind::Errand || option.kind == GoalKind::BuyBag) &&
+               option.level >= NeedLevel::Pressing;
+    }
+
     // Groups-guilds WS18f (WS.65, WS.66): the options that are the group's to decide while the bot is in a questing
     // group: every errand (the craft station and the pet too) and bag buy, a grind, a zone move and its own far route.
     // The group's far stop arrives as the member's near share and stays. A sick bot keeps the sick gate's options.
@@ -1722,7 +1806,7 @@ private:
     bool LeftToGroup(Option const& option) const
     {
         if (!_bot.purpose || _bot.purposeKind != PURPOSE_KIND_QUESTING || Sick() ||
-            option.reason == BOUND_HEARTH_REASON)
+            option.reason == BOUND_HEARTH_REASON || PassesGroup(option))
             return false;
         switch (option.kind)
         {
@@ -1738,13 +1822,39 @@ private:
         }
     }
 
+    // GR14: what a company member's own plan does not start: every option outside the company set
+    // (CompanyRules::CompanySet), as a questing member's group decides its own (LeftToGroup). A sick bot keeps the sick
+    // gate's options. GR15 (GR.9): an own need, pressing or not, and the stone home at the bound are the member's wish
+    // (Ranked::wish) and pass only once that wish is going (Situation::wishGoing, as a pressing need passes a questing
+    // group). O(1)
+    bool LeftToCompany(Option const& option) const
+    {
+        if (!_bot.purpose || _bot.purposeKind != PURPOSE_KIND_COMPANY || Sick() || option.kind == GoalKind::SickWait)
+            return false;
+        if (CompanyRules::CompanySet(CompanyOptionOf(option)))
+            return false;
+        Situation::WishGoing const& going = _situation.wishGoing;
+        return !(CompanyRules::OwnNeed(WantOf(option)) && going.kind != GoalKind::None && option.kind == going.kind &&
+                 option.reason == going.reason);
+    }
+
+    // GR15 (plan 3.3): an option the company gate dropped, valued as any: the first-ranked is kept as the wish
+    void KeepOutside(Option option)
+    {
+        if (!_outside || RankBefore(option, *_outside))
+            _outside = std::move(option);
+    }
+
     // Groups and guilds WS20f (WS.84; WS18f's service stop): a questing member's near route is its share of its
     // group's plan and stays its route option also when it earns nothing (help orders only, the service stop, the trip
-    // to the group's stop from another map): worth nothing, so no figure (QuestGroupRules::Figures::idle)
+    // to the group's stop from another map): worth nothing, so no figure (QuestGroupRules::Figures::idle). GR14: a
+    // company member's share too (the way to the person, the pin's order)
     bool GroupShare(Option const& option) const
     {
-        return _bot.purpose && _bot.purposeKind == PURPOSE_KIND_QUESTING && option.kind == GoalKind::Quest &&
-               option.targetType == TargetType::Route && option.reason == ROUTE_REASON;
+        return _bot.purpose &&
+               (_bot.purposeKind == PURPOSE_KIND_QUESTING || _bot.purposeKind == PURPOSE_KIND_COMPANY) &&
+               option.kind == GoalKind::Quest && option.targetType == TargetType::Route &&
+               option.reason == ROUTE_REASON;
     }
 
     // The questing test's keep list (questing WQ37, WQ.50 item 5): quests, a move to another zone or hub, rest, the
@@ -1776,15 +1886,20 @@ private:
     void Add(Option option, RiskInput const& risk)
     {
         ++_ranked.considered;
-        if (_situation.questsHeld && (option.kind == GoalKind::Quest || option.kind == GoalKind::EliteQuest))
+        // A test's noquest holds the quest goals the bot would choose. Groups-2 GR16d: a company member's share is its
+        // way to its person (plan 3.3, keeping up), not a quest goal of its own: it stays
+        if (_situation.questsHeld && (option.kind == GoalKind::Quest || option.kind == GoalKind::EliteQuest) &&
+            !(_bot.purpose && _bot.purposeKind == PURPOSE_KIND_COMPANY &&
+              CompanyRules::CompanySet(CompanyOptionOf(option))))
         {
             Drop(option, "noquest");
             return;
         }
         // A live purpose (WS12d): only Join and the sick wait; a sick bot keeps the sick gate below. A questing group's
-        // member plans as a bot alone (WS13a) but for what its group decides (LeftToGroup)
-        if (_bot.purpose && _bot.purposeKind != PURPOSE_KIND_QUESTING && !Sick() && option.kind != GoalKind::Join &&
-            option.kind != GoalKind::SickWait)
+        // member plans as a bot alone (WS13a) but for what its group decides (LeftToGroup); a company's (GR12a) but
+        // for what is outside its company set (GR14, LeftToCompany)
+        if (_bot.purpose && _bot.purposeKind != PURPOSE_KIND_QUESTING && _bot.purposeKind != PURPOSE_KIND_COMPANY &&
+            !Sick() && option.kind != GoalKind::Join && option.kind != GoalKind::SickWait)
         {
             Drop(option, PURPOSE_REASON);
             return;
@@ -1794,6 +1909,9 @@ private:
             Drop(option, QUESTING_GROUP_REASON);
             return;
         }
+        // GR15: an option outside the company set is valued as any (the first-ranked is the member's wish) and dropped
+        // with reason company once it would be kept
+        bool const outside = LeftToCompany(option);
         if (_situation.questingOnly && !ServesLevelling(option))
         {
             Drop(option, QUESTING_ONLY_REASON);
@@ -1833,6 +1951,12 @@ private:
             (option.value <= 0.0f && option.level < NeedLevel::Pressing && !GroupShare(option)))
         {
             Drop(option, option.value <= 0.0f ? "no_value" : "bad_input");
+            return;
+        }
+        if (outside)
+        {
+            Drop(option, COMPANY_REASON);
+            KeepOutside(std::move(option));
             return;
         }
         _options.push_back(std::move(option));
@@ -1970,6 +2094,13 @@ private:
                 continue;
             Option option;
             option.kind = GoalKind::Dungeon;
+            if (candidate.capped)
+            {
+                // WE4: a wish the party cap held back, counted as a drop (only a real option: no count of candidates)
+                option.target = candidate.id;
+                Drop(option, CAP_REASON);
+                continue;
+            }
             option.target = candidate.id;
             option.place = candidate.place;
             option.minutes = wish->minutes;
@@ -2434,6 +2565,48 @@ private:
         Add(std::move(option), {});
     }
 
+    // Dungeons-2 WE9 (WE.6, plan 3.6): the dungeon Choose named for gear far behind, the candidate of the job's figure
+    // (FillStrengthDungeon), asked through the request entry the quest reason uses with the reason `gear`. Its worth is
+    // the joiner's gear part (DungeonWish::GearOption, no loot worth), its minutes the party's. A lone bot's alone:
+    // none with a live purpose (a questing one too) or in a group, dead or sick. The rule is checked again here, so a
+    // figure that no longer holds (capped, blocked, outside Eligible) makes no option
+    void AddStrengthDungeon()
+    {
+        if (!_ranked.strength || _ranked.strength->choice.remedy != Strength::Remedy::Dungeon || Sick() ||
+            _situation.dead || _bot.purpose || _bot.groupSize)
+            return;
+
+        std::uint32_t const id = _situation.strength.dungeonId;
+        auto const candidate = std::find_if(_situation.dungeons.begin(), _situation.dungeons.end(),
+                                            [id](DungeonCandidate const& listed) { return listed.id == id; });
+        if (candidate == _situation.dungeons.end() || candidate->capped)
+            return;
+
+        DungeonWish::Tuning const tuning;
+        DungeonWish::Bot facts;
+        facts.level = _bot.level;
+        facts.lockedOut = false;  // as AddDungeons
+        facts.firstVisit = candidate->firstVisit;
+        facts.strength = _bot.strength;
+        std::optional<DungeonWish::Option> const wish =
+            DungeonWish::GearOption(candidate->facts, facts, candidate->blocked, tuning);
+        if (!wish)
+            return;
+
+        Option option;
+        option.strength = true;
+        option.kind = GoalKind::Dungeon;
+        option.target = candidate->id;
+        option.place = candidate->place;
+        option.minutes = wish->minutes;
+        option.expected = wish->worth;
+        option.reason = DUNGEON_GEAR_REASON;
+        // The figures the request's decision:dungeon row carries: the worth in units, no quests
+        option.takes = 0.0f;
+        option.units = wish->worth;
+        Add(std::move(option), RiskInput{});
+    }
+
     // Strength SG8 (PLAN 3.6, SG.9): the earning Choose named, a Money goal on the circuit around the bot with the
     // most copper per lap (Situation::earn), its target the circuit's first stop. Its minutes are the most it may run,
     // one and a half bounds (Strength::EndOf ends it first; the overrun rule twice that); its tier ranks it, worth the
@@ -2746,6 +2919,9 @@ private:
         }
         // While sick the only rest is the sickness rest (AddSickRest): any other best option passed the sick gate
         _ranked.sickGoal = Sick() && !_ranked.options.empty() && _ranked.options.front().kind != GoalKind::SickWait;
+        // GR15 (plan 3.3): the first-ranked outside option is the member's wish when it ranks before every kept one
+        if (_outside && (_ranked.options.empty() || RankBefore(*_outside, _ranked.options.front())))
+            _ranked.wish = std::move(_outside);
         _ranked.ok = true;
         return std::move(_ranked);
     }
@@ -2755,7 +2931,8 @@ private:
     Model const _model;
     Ranked _ranked;
     std::vector<Option> _options;
-    bool _routed{false};  // the route's option is kept (AddRoute)
+    std::optional<Option> _outside;  // GR15: the first-ranked option the company gate dropped
+    bool _routed{false};             // the route's option is kept (AddRoute)
     // WPC29: the laps and fishing trips the profession options offer, for ChooseSession
     struct SessionCandidate
     {
@@ -2974,9 +3151,52 @@ inline void FillOfferWays(Snapshot const& bot, RouteContext const& context, floa
             offer.walkMinutes = WayMinutes(bot, context, runSpeed, offer.place);
 }
 
+// Dungeons-2 WE9 (WE.6): the bot may ask for a dungeon for its gear: at a checkpoint with the parts read, gear far
+// behind, alive, alone and without a purpose (a questing group's asker asks for its quests)
+inline bool GearDungeonAsked(Snapshot const& bot, Situation const& situation)
+{
+    return situation.strengthAsked && situation.strength.read && !situation.dead && !bot.purpose && !bot.groupSize &&
+           Strength::LevelOf(Strength::Part::Gear, bot.strength) == Strength::PartLevel::FarBehind;
+}
+
+// Dungeons-2 WE9 (WE.6, plan 3.6): gear's dungeon figure for Choose (ChoiceOf) and AddStrengthDungeon, from the walks
+// FillDungeons searched: the candidate DungeonWish::GearOption makes an option for (in band, tier open, offered, a
+// way, not blocked by assembly's memory) and the party cap does not hold back, the soonest the party finishes, ties
+// the lowest id. None leaves no dungeon eligible. The job's: the walk is its search, so the map thread fills nothing
+inline void FillStrengthDungeon(Snapshot const& bot, Situation& situation)
+{
+    StrengthInputs& in = situation.strength;
+    in.dungeonOk = false;
+    in.dungeonId = 0;
+    in.dungeonMinutes = std::numeric_limits<float>::infinity();
+    if (!GearDungeonAsked(bot, situation))
+        return;
+
+    DungeonWish::Tuning const tuning;
+    DungeonWish::Bot facts;
+    facts.level = bot.level;
+    facts.strength = bot.strength;
+    for (DungeonCandidate const& candidate : situation.dungeons)
+    {
+        if (candidate.capped)
+            continue;
+        std::optional<DungeonWish::Option> const wish =
+            DungeonWish::GearOption(candidate.facts, facts, candidate.blocked, tuning);
+        if (!wish)
+            continue;
+        if (in.dungeonOk &&
+            (wish->minutes > in.dungeonMinutes || (wish->minutes == in.dungeonMinutes && candidate.id > in.dungeonId)))
+            continue;
+        in.dungeonOk = true;
+        in.dungeonId = candidate.id;
+        in.dungeonMinutes = wish->minutes;
+    }
+}
+
 // Dungeons WD5e: each candidate's dungeon quests from the job's quest index (the joiner's collection,
 // DungeonWish::QuestsOn), then the walk to its meeting place, as an offer's, only for one with a quest and no block:
-// the other candidates ask no search. A harness hands in candidates with both filled
+// the other candidates ask no search. Dungeons-2 WE9: for a bot asking for its gear (GearDungeonAsked) also one
+// without a quest, not capped; then gear's figure (FillStrengthDungeon). A harness hands in candidates with both filled
 inline void FillDungeons(Snapshot const& bot, RouteContext const& context, float runSpeed, Situation& situation)
 {
     // Dungeons WD26: a grouped asker's quests are its group's (its plan's); without that plan it asks nothing, so no
@@ -2984,14 +3204,17 @@ inline void FillDungeons(Snapshot const& bot, RouteContext const& context, float
     RouteParty const* const party = DungeonPartyOf(bot, situation);
     if (bot.groupSize && !party)
         return;
+    bool const gearAsked = GearDungeonAsked(bot, situation);
     for (DungeonCandidate& candidate : situation.dungeons)
     {
         if (candidate.quests.empty() && context.quests)
             candidate.quests = party ? DungeonWish::QuestsOn(*context.quests, party->dungeonQuests, candidate.facts.map)
                                      : DungeonWish::QuestsOn(*context.quests, bot, candidate.facts.map);
-        if (std::isnan(candidate.facts.walkMinutes) && !candidate.quests.empty() && !candidate.blocked)
+        if (std::isnan(candidate.facts.walkMinutes) && !candidate.blocked &&
+            (!candidate.quests.empty() || (gearAsked && !candidate.capped)))
             candidate.facts.walkMinutes = WayMinutes(bot, context, runSpeed, candidate.place);
     }
+    FillStrengthDungeon(bot, situation);
 }
 
 // The decline's word of an offer whose Join the plan ranked but did not start (groups and guilds WS12c): busy when

@@ -25,7 +25,8 @@
 //   value   the option's value per minute (a quest option's in quests, the others' in XP-equivalent units), 0 for
 //           an unusable number
 // A failed ranking gives none:0 with the failure as the reason. Trait numbers never appear (C4). With the questing
-// test's setting a second row may follow: skipped:questing_only (AddSkipped), the options the setting dropped.
+// test's setting a second row may follow: skipped:questing_only (AddSkipped), the options the setting dropped; a
+// questing member's: skipped:qgroup, the options its group took.
 namespace Planner::GoalLog
 {
 constexpr std::size_t ALTERNATIVES = 3;
@@ -52,13 +53,16 @@ inline float Safe(float value) { return std::isfinite(value) ? value : 0.0f; }
 constexpr std::size_t DROP_REASONS = 5;
 
 // The questing test's skipped options (questing WQ37): one more row after the ranking's when the setting dropped any,
-// choice skipped:questing_only, value their count, alternatives the first ones as <kind>:<target> at 0. Never a goal
-inline void AddSkipped(Goals::Ranked const& ranked, std::vector<Row>& rows)
+// choice skipped:questing_only, value their count, alternatives the first ones as <kind>:<target> at 0. Never a goal.
+// Groups-2 GR1a: the same row for the options a questing group took from its member, skipped:qgroup (the purpose
+// kind is the questing group's: LeftToGroup drops nothing for another); groups-2 GR14: skipped:company, the options
+// outside a company member's company set (LeftToCompany)
+inline void AddSkipped(Goals::Ranked const& ranked, std::vector<Row>& rows, char const* reason)
 {
     Row row;
     for (Goals::Dropped const& dropped : ranked.dropped)
     {
-        if (dropped.reason != Goals::QUESTING_ONLY_REASON)
+        if (dropped.reason != reason)
             continue;
         row.value += 1.0f;
         if (row.alternatives.size() < ALTERNATIVES)
@@ -68,9 +72,16 @@ inline void AddSkipped(Goals::Ranked const& ranked, std::vector<Row>& rows)
     }
     if (row.value <= 0.0f)
         return;
-    row.choice = std::string("skipped:") + Goals::QUESTING_ONLY_REASON;
-    row.reason = Goals::QUESTING_ONLY_REASON;
+    row.choice = std::string("skipped:") + reason;
+    row.reason = reason;
     rows.push_back(std::move(row));
+}
+
+inline void AddSkipped(Goals::Ranked const& ranked, std::vector<Row>& rows)
+{
+    AddSkipped(ranked, rows, Goals::QUESTING_ONLY_REASON);
+    AddSkipped(ranked, rows, Goals::QUESTING_GROUP_REASON);
+    AddSkipped(ranked, rows, Goals::COMPANY_REASON);
 }
 
 // WS20f (WS.84): a none row's alternatives, how many options each reason dropped: <reason> at its count, the most

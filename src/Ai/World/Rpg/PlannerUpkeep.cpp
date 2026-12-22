@@ -813,7 +813,7 @@ StockDecision StockFor(Player* bot, PlayerbotAI* botAI, ItemTemplate const* prot
 {
     StockDecision decision;
     std::shared_ptr<UpkeepIndex const> const index = UpkeepIndexReady() ? CurrentUpkeepIndex() : nullptr;
-    if (!index || !proto || !botAI->KeepsPossessions() || IsRealPlayer(botAI->GetMaster()))
+    if (!index || !proto || !botAI->KeepsPossessions())
         return decision;
     uint8 const cls = bot->getClass();
     UpkeepItemFacts const facts = FactsOf(proto);

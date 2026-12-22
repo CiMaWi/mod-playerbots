@@ -96,13 +96,14 @@ DungeonCatalog::Meeting MeetingFor(Player* bot, DungeonCatalog::Entry const& ent
 
 bool AtCap()
 {
-    return GroupPurposeMgr::Instance().CurrentView()->dungeons >= sPlayerbotAIConfig.Assembly.DungeonParties;
+    GroupPurposeMgr const& purposes = GroupPurposeMgr::Instance();
+    return DungeonWish::AtLimit(purposes.CurrentView()->dungeons, purposes.DungeonPartyLimit());
 }
 
 std::string Request(Player* bot, uint32 dungeon, std::string const& reason, Figures const& figures)
 {
     if (AtCap())
-        return "the live dungeon parties are at the cap";
+        return "the running dungeon parties are at the cap";
 
     AssemblyMgr::QueuedWant want;
     want.asker = bot->GetGUID().GetCounter();

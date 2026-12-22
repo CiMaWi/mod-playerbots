@@ -343,7 +343,7 @@ bool RezReady(Player* member)
             if (member->HasSpell(id))
                 known = id;
         SpellInfo const* info = known ? sSpellMgr->GetSpellInfo(known) : nullptr;
-        if (info && !member->HasSpellCooldown(known) &&
+        if (info && !member->GetSpellHistory()->HasCooldown(known) &&
             info->CalcPowerCost(member, info->GetSchoolMask()) <=
                 static_cast<std::int32_t>(member->GetPower(POWER_MANA)))
             return true;
@@ -650,7 +650,7 @@ void NoteBigCooldown(Player* bot, BotUsable& usable, std::uint32_t spellId, Cool
                         {"skill", static_cast<float>(facts.skill)},
                         {"fight", std::floor(facts.fightS)},
                         {"place", place},
-                        {"ready", bot->HasSpellCooldown(spellId) ? 0.0f : 1.0f}},
+                        {"ready", bot->GetSpellHistory()->HasCooldown(spellId) ? 0.0f : 1.0f}},
                        spellId);
 }
 

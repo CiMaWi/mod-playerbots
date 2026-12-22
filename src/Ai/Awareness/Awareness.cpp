@@ -2747,7 +2747,7 @@ void FillCooldowns(Player* bot, Unit* target, AwarenessRules::FightInput& fight)
             continue;
         AwarenessRules::FightCooldown& cooldown = fight.cooldowns[fight.cooldownCount];
         cooldown.use = static_cast<std::uint8_t>(row.use);
-        cooldown.ready = !bot->HasSpellCooldown(id);
+        cooldown.ready = !bot->GetSpellHistory()->HasCooldown(id);
         cooldown.castable =
             strategy->StandingAt(i, now) == spec::Standing::Known && !held &&
             !(info->PreventionType == SPELL_PREVENTION_TYPE_SILENCE && bot->HasUnitFlag(UNIT_FLAG_SILENCED)) &&
@@ -3459,7 +3459,7 @@ void ReadFlightTools(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_
         CastSpellAction* const cast = dynamic_cast<CastSpellAction*>(context->GetAction(std::string(row.action)));
         uint32 const id = cast ? context->GetValue<uint32>("spell id", cast->getSpell())->Get() : 0;
         SpellInfo const* const info = id ? sSpellMgr->GetSpellInfo(id) : nullptr;
-        if (!info || info->CalcCastTime(bot) > 0 || info->IsChanneled() || bot->HasSpellCooldown(id) ||
+        if (!info || info->CalcCastTime(bot) > 0 || info->IsChanneled() || bot->GetSpellHistory()->HasCooldown(id) ||
             (bot->IsMounted() && !info->HasAttribute(SPELL_ATTR0_ALLOW_WHILE_MOUNTED)))
             continue;
         if (getFree)
@@ -4203,14 +4203,12 @@ WalkStart NoteWalkOrder(PlayerbotAI* botAI, bool stepChanged, float x, float y, 
     return {true, memo.walked};
 }
 
-void NoteWalkRefused(PlayerbotAI* botAI, AwarenessRules::WalkGate gate, float x, float y, float z)
+void NoteWalkRefused(PlayerbotAI* botAI, AwarenessRules::WalkGate gate, std::uint32_t pathType)
 {
     DeadMemo& memo = OwnStore(botAI).dead;
     memo.gate = gate;
     memo.lastGate = gate;
-    memo.gateX = x;
-    memo.gateY = y;
-    memo.gateZ = z;
+    memo.gatePathType = pathType;
 }
 
 bool WalkStalled(PlayerbotAI* botAI, AwarenessRules::WalkKind kind, float x, float y)

@@ -139,6 +139,13 @@ inline std::vector<Check> OfferChecks()
             !Has(deadRanked, GoalKind::Join),
         AnswerOf(groupedRanked) + " " + AnswerOf(deadRanked));
 
+    // Groups-2 GR26b (GR.19): a bot on its own trip to another continent declines an elite request here
+    JoinOffer apart = OfferOf(1.0f);
+    apart.apart = true;
+    Ranked const apartRanked = Rank(bot, OfferSituation({apart}, false));
+    Add(checks, "offers: a bot on a trip of its own apart from the request declines",
+        AnswerOf(apartRanked) == "apart" && !Has(apartRanked, GoalKind::Join), Summary(apartRanked));
+
     // Groups-guilds WS20a (WS.77): a questing group that plays (Questing at Ready) holds nobody: its member, its asker
     // too, takes an offer like a lone bot (the take leaves the group). Every other kind and state holds its members, a
     // questing group that asks for itself (reopened as an elite request) too; a group without a purpose stays grouped
@@ -319,6 +326,23 @@ inline std::vector<Check> OfferChecks()
         asker.options.empty() && droppedFor(asker, PURPOSE_REASON) && idle.options.empty() &&
             droppedFor(idle, PURPOSE_REASON),
         Summary(asker) + " | " + Summary(idle));
+
+    // Groups-2 GR12a (GR.6): a company's member keeps its planner; an offer it declines. GR14 (GR.7): what is outside
+    // its company set (a healthy bot's options here: none is its share) is dropped for the company, none for the
+    // purpose
+    Snapshot inCompany = bot;
+    inCompany.purpose = true;
+    inCompany.purposeKind = PURPOSE_KIND_COMPANY;
+    inCompany.purposeState = PURPOSE_READY;
+    inCompany.groupSize = 2;
+    Ranked const companyIdle = Rank(inCompany, healthy);
+    Ranked const companyOffered = Rank(inCompany, offered);
+    Add(checks,
+        "GR12a, GR14: a company's member drops nothing for the purpose, the options outside its company set for the "
+        "company, and declines an offer",
+        !companyIdle.dropped.empty() && !droppedFor(companyIdle, PURPOSE_REASON) &&
+            droppedFor(companyIdle, COMPANY_REASON) && AnswerOf(companyOffered) == "purpose",
+        Summary(companyIdle) + " | " + Summary(companyOffered));
 
     // The step city (WS12e): the asker alone gets the forced Join, to the nearest capital by the route
     Snapshot seeking = asking;
@@ -609,8 +633,10 @@ inline std::vector<Check> OfferChecks()
                                                                 {LogWord(SICK_REASON), 1.0f},
                                                                 {"too_risky", 1.0f},
                                                                 {"bad_input", 1.0f}};
-    bool namesDrops = dropRows.size() == 1 && dropRows[0].choice == "none:0" && dropRows[0].reason == "no_options" &&
-                      dropRows[0].alternatives.size() == counted.size() && counted.size() == GoalLog::DROP_REASONS;
+    // GR1a: the group's two drops also follow as one skipped:qgroup row
+    bool namesDrops = dropRows.size() == 2 && dropRows[0].choice == "none:0" && dropRows[0].reason == "no_options" &&
+                      dropRows[0].alternatives.size() == counted.size() && counted.size() == GoalLog::DROP_REASONS &&
+                      dropRows[1].choice == "skipped:qgroup" && dropRows[1].value == 2.0f;
     for (std::size_t i = 0; namesDrops && i < counted.size(); ++i)
         namesDrops = dropRows[0].alternatives[i].choice == counted[i].first &&
                      dropRows[0].alternatives[i].value == counted[i].second;

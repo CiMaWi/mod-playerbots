@@ -75,7 +75,7 @@ bool EnemyTooCloseForAutoShotTrigger::IsActive()
     if (!spellId)
         trapToCast = false;
 
-    if (spellId && bot->HasSpellCooldown(spellId))
+    if (spellId && bot->GetSpellHistory()->HasCooldown(spellId))
         trapToCast = false;
 
     return !trapToCast && StepMayGain(botAI, bot, target) && bot->IsWithinMeleeRange(target);

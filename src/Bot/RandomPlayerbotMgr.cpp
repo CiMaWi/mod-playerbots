@@ -30,6 +30,7 @@
 #include "FleeManager.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
+#include "GroupPurposeMgr.h"
 #include "JsonUtils.h"
 #include "LFGMgr.h"
 #include "LadderMgr.h"
@@ -2177,7 +2178,7 @@ void RandomPlayerbotMgr::RandomTeleport(Player* bot, std::vector<WorldLocation>&
         if (botAI)
             botAI->Reset(true);
         bot->RemoveAurasWithInterruptFlags(AURA_INTERRUPT_FLAG_TELEPORTED | AURA_INTERRUPT_FLAG_CHANGE_MAP);
-        bot->TeleportTo(loc.GetMapId(), x, y, z, 0);
+        bot->TeleportTo(loc.GetMapId(), x, y, z, loc.GetOrientation());
         EventLog::Honesty(bot, EventLog::HonestyKind::Teleport, EventLog::CurrentSource(), loc.GetMapId());
         bot->SendMovementFlagUpdate();
 
@@ -3832,7 +3833,9 @@ void RandomPlayerbotMgr::OnPlayerLogin(Player* player)
         {
             Player* member = gref->GetSource();
             PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
-            if (botAI && member == player && (!botAI->GetMaster() || GET_PLAYERBOT_AI(botAI->GetMaster())))
+            // Groups-2 GR12a: a random bot takes no master, not from a real player either (CompanyRules::TakesMaster)
+            if (botAI && member == player && CompanyRules::TakesMaster(GroupPurposeMgr::WhoIs(bot)) &&
+                (!botAI->GetMaster() || GET_PLAYERBOT_AI(botAI->GetMaster())))
             {
                 if (!bot->InBattleground())
                 {

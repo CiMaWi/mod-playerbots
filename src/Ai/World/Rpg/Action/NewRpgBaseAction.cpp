@@ -155,7 +155,7 @@ bool NewRpgBaseAction::CastHearth(char const*& refusal, float& castResult)
     state.mounted = bot->IsMounted();
     state.flightForm = bot->GetShapeshiftForm() == FORM_FLIGHT || bot->GetShapeshiftForm() == FORM_FLIGHT_EPIC;
     state.moving = bot->isMoving();
-    state.cooldown = bot->HasSpellCooldown(HEARTHSTONE_CAST_SPELL);
+    state.cooldown = bot->GetSpellHistory()->HasCooldown(HEARTHSTONE_CAST_SPELL);
     refusal = WorldTravel::HearthRefusalWord(state);
     // Only for a refusal nothing above explains: the core's own check names it (as PlayerbotAI::CanCastSpell asks it)
     SpellInfo const* info = sSpellMgr->GetSpellInfo(HEARTHSTONE_CAST_SPELL);
@@ -182,7 +182,7 @@ WorldTravel::OffMeshRecovery NewRpgBaseAction::RecoverOffMesh()
                           (botAI->GetMaster() && botAI->HasStrategy("follow", BOT_STATE_NON_COMBAT));
     bool const hearthReady = !follower && TestConstraints::HearthAllowed(botAI->testConstraints) &&
                              bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1, false) &&
-                             !bot->HasSpellCooldown(HEARTHSTONE_CAST_SPELL) && !bot->IsInCombat() &&
+                             !bot->GetSpellHistory()->HasCooldown(HEARTHSTONE_CAST_SPELL) && !bot->IsInCombat() &&
                              !bot->IsNonMeleeSpellCast(false);
     bool const hearthCast = hearthReady && CastHearth(refusal, castResult);
     float x = bot->GetPositionX();
@@ -309,7 +309,7 @@ bool NewRpgBaseAction::OrderRoamSample(float x, float y, float z, MovementPriori
     float const endYards = std::sqrt((end.x - x) * (end.x - x) + (end.y - y) * (end.y - y) + (end.z - z) * (end.z - z));
     if (!::GoTo::RoamCarried(type, lastStep, endYards))
         return false;
-    return MoveCounted(bot->GetMapId(), x, y, z, MeshMove::Kind::Other, type, lastStep, false, priority);
+    return MoveCounted(bot->GetMapId(), x, y, z, MeshMove::Kind::Other, path, false, priority);
 }
 
 bool NewRpgBaseAction::ForceToWait(uint32 duration, MovementPriority priority)

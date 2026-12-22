@@ -50,28 +50,21 @@ void CheckPredicate()
     Check(Upkeep::Granted(false), "a non-persistent bot gets a handout");
     Check(!Upkeep::Granted(true), "a persistent bot gets no handout");
 
-    using BotKindRules::MasterKind;
-    MasterKind const masters[] = {MasterKind::None, MasterKind::Bot, MasterKind::RealPlayer, MasterKind::SelfBot};
+    // Who leads the bot is no input (a random bot takes no master since groups-2 GR12b)
     bool persistentNever = true;
     bool otherAlways = true;
-    bool oldRuleGranted = false;
     for (bool livingWorld : {false, true})
         for (bool randomBot : {false, true})
-            for (MasterKind master : masters)
-            {
-                bool const persistent = BotKindRules::IsPersistentBot(livingWorld, randomBot);
-                bool const granted = Upkeep::Granted(persistent);
-                if (persistent)
-                    persistentNever = persistentNever && !granted;
-                else
-                    otherAlways = otherAlways && granted;
-                // The old rule read who leads the bot: a persistent bot a game client leads was granted
-                if (persistent && Upkeep::Granted(BotKindRules::KeepsPossessions(persistent, master)))
-                    oldRuleGranted = true;
-            }
-    Check(persistentNever, "a persistent bot gets no handout whoever leads it (none, bot, player, selfbot)");
-    Check(otherAlways, "a bot that is not persistent gets a handout whoever leads it");
-    Check(oldRuleGranted, "the old rule granted a persistent bot a client leads: the new rule differs");
+        {
+            bool const persistent = BotKindRules::IsPersistentBot(livingWorld, randomBot);
+            bool const granted = Upkeep::Granted(persistent);
+            if (persistent)
+                persistentNever = persistentNever && !granted;
+            else
+                otherAlways = otherAlways && granted;
+        }
+    Check(persistentNever, "a persistent bot gets no handout");
+    Check(otherAlways, "a bot that is not persistent gets a handout");
 }
 
 // The guid mix of ShareSlot.h (world PvP's start-cost share; its only test)

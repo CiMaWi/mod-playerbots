@@ -9,7 +9,9 @@
 #include <cmath>
 #include <cstdlib>
 #include <iomanip>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include "ArenaCoverConfig.h"
 #include "Battleground.h"
@@ -21,6 +23,7 @@
 #include "EventLog.h"
 #include "G3D/Vector3.h"
 #include "GameObject.h"
+#include "GoToRules.h"
 #include "GroupPlaces.h"
 #include "LastMovementValue.h"
 #include "Log.h"
@@ -41,6 +44,7 @@
 #include "PerfMonitor.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
+#include "PlayerbotRepository.h"
 #include "Playerbots.h"
 #include "Position.h"
 #include "PositionValue.h"
@@ -51,7 +55,6 @@
 #include "SharedDefines.h"
 #include "SpellAuraEffects.h"
 #include "SpellInfo.h"
-#include "Stances.h"
 #include "Steering.h"
 #include "Timer.h"
 #include "Unit.h"
@@ -74,6 +77,41 @@ void AskBoundedPath(PathGenerator& path, BotTravel& travel, ObjectGuid target, A
     path.SetCaller(caller);  // the mark lives here only
     if (told)
         toldTarget = target;
+}
+
+// SearchForBestPath's second and third searches (its probes above and below the point), by caller
+void CountSearchProbe(Acore::CornerPath::Caller caller)
+{
+    if (!PerfMonitor::IsEnabled())
+        return;
+
+    static std::atomic<PerformanceData*> rows[Acore::CornerPath::CALLER_COUNT]{};
+    std::atomic<PerformanceData*>& kept = rows[std::size_t(caller)];
+    PerformanceData* data = kept.load(std::memory_order_acquire);
+    if (!data)
+    {
+        data = PerfMonitor::instance().acquire(
+            PERF_MON_TOTAL, std::string("SearchForBestPath probe by ") + Acore::CornerPath::CallerWord(caller));
+        kept.store(data, std::memory_order_release);
+    }
+
+    if (data)
+        data->Record(0);
+}
+
+// Orders the bot to a point over the ground: the way at hand is walked as it is when the corner search found it from
+// the bot's place to that point (pathing-cost PC4); else the point generator searches its own
+void OrderGroundPoint(MotionMaster& mm, Player const& bot, float x, float y, float z, ForcedMovement forced,
+                      PathGenerator const* way)
+{
+    constexpr float SAME_PLACE_SQ = 0.1f * 0.1f;
+    if (way && way->IsCornerSearch() && !(way->GetPathType() & PATHFIND_NOPATH) && way->GetPath().size() >= 2 &&
+        bot.GetExactDistSq(way->GetStartPosition().x, way->GetStartPosition().y, way->GetStartPosition().z) <
+            SAME_PLACE_SQ &&
+        (way->GetPath().back() - G3D::Vector3(x, y, z)).squaredLength() < SAME_PLACE_SQ)
+        mm.MoveCornerWay(0, *way, forced);
+    else
+        mm.MovePoint(0, x, y, z, forced, 0.0f, 0.0f, true, false);
 }
 }  // namespace
 
@@ -329,8 +367,8 @@ void EndNaturalWalk(PlayerbotAI* botAI, Player* bot)
 // G2c: MoveTo's natural path where NaturalPathHere says so: a walked short leg out of combat, a hop along a run in a
 // fight (the chase or the kite repeats its move after the landing), or the wandering (and curved) path, sent through
 // MoveSplinePath; false sends the straight mmap path as before
-bool NaturalPathMove(PlayerbotAI* botAI, Player* bot, AiObjectContext* context, Movement::PointsArray const& found,
-                     uint32 mapId, float x, float y, float z, float distance, MovementPriority priority, bool lessDelay)
+bool NaturalPathMove(PlayerbotAI* botAI, Player* bot, AiObjectContext* context, PathGenerator const& way, uint32 mapId,
+                     float x, float y, float z, float distance, MovementPriority priority, bool lessDelay)
 {
     uint32 const nowMs = getMSTime();
     if (!NaturalPathHere(botAI, nowMs))
@@ -354,7 +392,7 @@ bool NaturalPathMove(PlayerbotAI* botAI, Player* bot, AiObjectContext* context, 
     if (PathWalkLeg(config, inCombat, distance))
     {
         mm.Clear();
-        mm.MovePoint(0, x, y, z, FORCED_MOVEMENT_WALK, 0.0f, 0.0f, true, false);
+        OrderGroundPoint(mm, *bot, x, y, z, FORCED_MOVEMENT_WALK, &way);
         state.Walking = true;
         ++state.Walks;
         lastMove.Set(mapId, x, y, z, bot->GetOrientation(), delayMs(distance, bot->GetSpeed(MOVE_WALK)), priority);
@@ -362,6 +400,7 @@ bool NaturalPathMove(PlayerbotAI* botAI, Player* bot, AiObjectContext* context, 
     }
 
     // The path as found, from the bot to the destination (else the straight move)
+    Movement::PointsArray const& found = way.GetPath();
     if (found.size() < 2 || bot->GetExactDist2d(found.front().x, found.front().y) > PATH_FRONT_YARDS ||
         std::hypot(found.back().x - x, found.back().y - y) > PATH_FRONT_YARDS)
         return false;
@@ -547,9 +586,11 @@ void TraceOtherMiss(Player* bot, BotTravel const& travel, std::string const& cal
 }
 }  // namespace
 
-bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle*/, bool /*react*/, bool normal_only,
-                            bool exact_waypoint, MovementPriority priority, bool lessDelay, bool backwards)
+bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle*/, bool /*react*/,
+                            bool /*normal_only*/, bool exact_waypoint, MovementPriority priority, bool lessDelay,
+                            bool backwards)
 {
+    lastSearch = SearchEnd{};
     if (Steering::Refuses(botAI))
     {
         refusal = Refusal::Refused;
@@ -616,7 +657,7 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
 
             // bot->CastStop();
 
-            DoMovePoint(bot, x, y, z, generatePath, backwards);
+            DoMovePoint(bot, x, y, z, generatePath, backwards, ownWay);
             float delay = IN_MILLISECONDS * MoveDelay(distance, backwards);
             if (lessDelay)
             {
@@ -631,26 +672,27 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
     else
     {
         float modifiedZ = z;
-        uint32 pathType = 0;
-        Movement::PointsArray path;
-        if (ownPath)
-            path = *ownPath;
-        else
+        std::optional<PathGenerator> best;
+        PathGenerator const* way = ownWay;
+        if (!way)
         {
-            path = SearchForBestPath(x, y, z, modifiedZ, sPlayerbotAIConfig.MaxMovementSearchTime, normal_only, 8.0f,
-                                     &pathType);
+            SearchForBestPath(x, y, z, modifiedZ, best, sPlayerbotAIConfig.MaxMovementSearchTime);
+            lastSearch.pathType = best->GetPathType();
+            lastSearch.nodeLimit = dtStatusDetail(best->GetSearchStatus(), DT_OUT_OF_NODES);
             if (modifiedZ == INVALID_HEIGHT)
             {
                 refusal = Refusal::NoHeight;
                 return false;
             }
+            way = &*best;
         }
         float distance = bot->GetExactDist(x, y, modifiedZ);
         if (distance > 0.01f)
         {
             if (!meshSkip)
             {
-                float const lastStep = MeshMove::LastStep(path);
+                uint32 const pathType = way->GetPathType();
+                float const lastStep = MeshMove::LastStep(way->GetPath());
                 botAI->GetTravel().NoteMeshMove(meshKind, pathType, lastStep);
                 TraceOtherMiss(bot, botAI->GetTravel(), getName(), meshKind, pathType, lastStep, x, y, modifiedZ);
             }
@@ -661,10 +703,10 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
 
             // G2c: the natural path (a walked leg, a hop or the wandering path) where NaturalPathHere says so
             if (!backwards && sPlayerbotAIConfig.NaturalPath.Enable &&
-                NaturalPathMove(botAI, bot, context, path, mapId, x, y, modifiedZ, distance, priority, lessDelay))
+                NaturalPathMove(botAI, bot, context, *way, mapId, x, y, modifiedZ, distance, priority, lessDelay))
                 return true;
 
-            DoMovePoint(bot, x, y, modifiedZ, generatePath, backwards);
+            DoMovePoint(bot, x, y, modifiedZ, generatePath, backwards, way);
             float delay = IN_MILLISECONDS * MoveDelay(distance, backwards);
             if (lessDelay)
             {
@@ -698,7 +740,11 @@ bool MovementAction::MoveCounted(uint32 mapId, float x, float y, float z, MeshMo
 bool MovementAction::MoveCounted(uint32 mapId, float x, float y, float z, MeshMove::Kind kind,
                                  PathGenerator const& path, bool counted, MovementPriority priority)
 {
-    return MoveCounted(mapId, x, y, z, kind, path.GetPathType(), MeshMove::LastStep(path.GetPath()), counted, priority);
+    ownWay = &path;
+    bool const moved =
+        MoveCounted(mapId, x, y, z, kind, path.GetPathType(), MeshMove::LastStep(path.GetPath()), counted, priority);
+    ownWay = nullptr;
+    return moved;
 }
 
 bool MovementAction::MoveTo(WorldObject* target, float distance, MovementPriority priority)
@@ -885,10 +931,10 @@ bool MovementAction::ReachCombatTo(Unit* target, float distance)
 
     bool const skipWas = meshSkip;
     meshSkip = true;
-    ownPath = &path.GetPath();
+    ownWay = &path;
     bool const moved = MoveTo(target->GetMapId(), endPos.x, endPos.y, endPos.z, false, false, false, false,
                               MovementPriority::MOVEMENT_COMBAT, true);
-    ownPath = nullptr;
+    ownWay = nullptr;
     meshSkip = skipWas;
     if (moved)
         botAI->GetTravel().NoteMeshMove(meshKind == MeshMove::Kind::Other ? MeshMove::Kind::Follow : meshKind, meshType,
@@ -1600,83 +1646,68 @@ bool MovementAction::MoveInside(uint32 mapId, float x, float y, float z, float d
 //     return current_z;
 // }
 
-const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y, float z, float& modified_z,
-                                                              int maxSearchCount, bool normal_only, float step,
-                                                              uint32* pathType)
+void MovementAction::SearchForBestPath(float x, float y, float z, float& modified_z, std::optional<PathGenerator>& best,
+                                       int maxSearchCount, float step)
 {
-    bool found = false;
+    constexpr int typeOk = PATHFIND_NORMAL | PATHFIND_INCOMPLETE;
     modified_z = INVALID_HEIGHT;
-    float tempZ = bot->GetMapHeight(x, y, z);
-    PathGenerator gen(bot);
-    gen.CalculatePath(x, y, tempZ);
-    Movement::PointsArray result = gen.GetPath();
-    float min_length = gen.getPathLength();
-    if (pathType)
-        *pathType = gen.GetPathType();
-    int typeOk = PATHFIND_NORMAL | PATHFIND_INCOMPLETE;
-    if ((gen.GetPathType() & typeOk) && abs(tempZ - z) < 0.5f)
+    auto const search = [&](PathGenerator& path, float ground)
     {
-        modified_z = tempZ;
-        return result;
-    }
-    // Start searching
-    if (gen.GetPathType() & typeOk)
+        path.SetCaller(pathCaller);
+        path.SetPathCostLimit(wayBound);
+        path.CalculatePath(x, y, ground);
+    };
+    float const nearZ = bot->GetMapHeight(x, y, z);
+    bool const pointsGround = std::fabs(nearZ - z) < 0.5f;
+    best.emplace(bot);
+    search(*best, nearZ);
+    float min_length = best->getPathLength();
+    if (best->GetPathType() & typeOk)
     {
-        modified_z = tempZ;
-        found = true;
+        modified_z = nearZ;
+        if (pointsGround)
+            return;
     }
+    else if (wayBound > 0.0f && dtStatusDetail(best->GetSearchStatus(), DT_BUFFER_TOO_SMALL))
+    {
+        // The point's own ground is too far on foot, and another floor is not the point. Elsewhere the length of the
+        // refused search is the straight line's, which no way of a probe would be shorter than
+        if (pointsGround)
+            return;
+        min_length = std::numeric_limits<float>::max();
+    }
+
+    // The grounds above and below the point. One searched before has its answer already: the lookup from several
+    // heights often finds the same floor
+    std::vector<float> searched{nearZ};
+    auto const probe = [&](float delta)
+    {
+        constexpr float SAME_GROUND = 0.05f;
+        float const ground = bot->GetMapHeight(x, y, z + delta);
+        if (ground == INVALID_HEIGHT || std::any_of(searched.begin(), searched.end(), [ground](float known)
+                                                    { return std::fabs(known - ground) < SAME_GROUND; }))
+            return;
+
+        searched.push_back(ground);
+        PathGenerator gen(bot);
+        search(gen, ground);
+        CountSearchProbe(pathCaller);
+        if ((gen.GetPathType() & typeOk) && gen.getPathLength() < min_length)
+        {
+            min_length = gen.getPathLength();
+            best.emplace(gen);
+            modified_z = ground;
+        }
+    };
     int count = 1;
     for (float delta = step; count < maxSearchCount / 2 + 1; count++, delta += step)
-    {
-        tempZ = bot->GetMapHeight(x, y, z + delta);
-        if (tempZ == INVALID_HEIGHT)
-        {
-            continue;
-        }
-        PathGenerator gen(bot);
-        gen.CalculatePath(x, y, tempZ);
-        if ((gen.GetPathType() & typeOk) && gen.getPathLength() < min_length)
-        {
-            found = true;
-            min_length = gen.getPathLength();
-            result = gen.GetPath();
-            modified_z = tempZ;
-            if (pathType)
-                *pathType = gen.GetPathType();
-        }
-    }
+        probe(delta);
     for (float delta = -step; count < maxSearchCount; count++, delta -= step)
-    {
-        tempZ = bot->GetMapHeight(x, y, z + delta);
-        if (tempZ == INVALID_HEIGHT)
-        {
-            continue;
-        }
-        PathGenerator gen(bot);
-        gen.CalculatePath(x, y, tempZ);
-        if ((gen.GetPathType() & typeOk) && gen.getPathLength() < min_length)
-        {
-            found = true;
-            min_length = gen.getPathLength();
-            result = gen.GetPath();
-            modified_z = tempZ;
-            if (pathType)
-                *pathType = gen.GetPathType();
-        }
-    }
-    if (!found && normal_only)
-    {
-        modified_z = INVALID_HEIGHT;
-        return Movement::PointsArray{};
-    }
-    if (!found && !normal_only)
-    {
-        return result;
-    }
-    return result;
+        probe(delta);
 }
 
-void MovementAction::DoMovePoint(Unit* unit, float x, float y, float z, bool generatePath, bool backwards)
+void MovementAction::DoMovePoint(Unit* unit, float x, float y, float z, bool generatePath, bool backwards,
+                                 PathGenerator const* way)
 {
     if (!unit)
         return;
@@ -1702,6 +1733,8 @@ void MovementAction::DoMovePoint(Unit* unit, float x, float y, float z, bool gen
             /*forceDestination*/ false);
         return;
     }
+    else if (generatePath && unit == bot)
+        OrderGroundPoint(*mm, *bot, x, y, z, FORCED_MOVEMENT_NONE, way);
     else
     {
         mm->MovePoint(
@@ -1753,6 +1786,16 @@ bool FleeAction::isUseful()
 
     return true;
 }
+
+namespace
+{
+void PruneFleeInfo(std::list<FleeInfo>& infoList)
+{
+    uint32 const curTS = getMSTime();
+    while (!infoList.empty() && (infoList.size() > 10 || infoList.front().timestamp + 5000 < curTS))
+        infoList.pop_front();
+}
+}  // namespace
 
 Position MovementAction::BestPositionForMeleeToFlee(Position pos, float radius)
 {
@@ -1910,40 +1953,25 @@ bool MovementAction::FleePosition(Position pos, float radius, uint32 minInterval
         if (MoveTo(bot->GetMapId(), bestPos.GetPositionX(), bestPos.GetPositionY(), bestPos.GetPositionZ(), false,
                    false, true, false, MovementPriority::MOVEMENT_COMBAT))
         {
-            uint32 curTS = getMSTime();
-            while (!infoList.empty())
-            {
-                if (infoList.size() > 10 || infoList.front().timestamp + 5000 < curTS)
-                {
-                    infoList.pop_front();
-                }
-                else
-                {
-                    break;
-                }
-            }
-            infoList.push_back({pos, radius, bot->GetAngle(&bestPos), curTS});
+            RecordFlee(pos, radius, bot->GetAngle(&bestPos));
             return true;
         }
     }
     return false;
 }
 
+void MovementAction::RecordFlee(Position const& pos, float radius, float angle)
+{
+    std::list<FleeInfo>& infoList = AI_VALUE(std::list<FleeInfo>&, "recently flee info");
+    PruneFleeInfo(infoList);
+    infoList.push_back({pos, radius, angle, getMSTime()});
+}
+
 bool MovementAction::CheckLastFlee(float curAngle, std::list<FleeInfo>& infoList)
 {
     uint32 curTS = getMSTime();
     curAngle = Position::NormalizeOrientation(curAngle);
-    while (!infoList.empty())
-    {
-        if (infoList.size() > 10 || infoList.front().timestamp + 5000 < curTS)
-        {
-            infoList.pop_front();
-        }
-        else
-        {
-            break;
-        }
-    }
+    PruneFleeInfo(infoList);
     for (FleeInfo& info : infoList)
     {
         // more than 5 sec
@@ -2222,6 +2250,7 @@ bool DisperseSetAction::Execute(Event event)
     if (text == "disable")
     {
         RESET_AI_VALUE(float, "disperse distance");
+        PlayerbotRepository::instance().Save(botAI);
         botAI->TellMasterNoFacing("Disable disperse");
         return true;
     }
@@ -2235,6 +2264,7 @@ bool DisperseSetAction::Execute(Event event)
         {
             SET_AI_VALUE(float, "disperse distance", DEFAULT_DISPERSE_DISTANCE_RANGED);
         }
+        PlayerbotRepository::instance().Save(botAI);
         float dis = AI_VALUE(float, "disperse distance");
         std::ostringstream out;
         out << "Enable disperse distance " << std::setprecision(2) << dis;
@@ -2253,6 +2283,7 @@ bool DisperseSetAction::Execute(Event event)
         }
         dis += 1.0f;
         SET_AI_VALUE(float, "disperse distance", dis);
+        PlayerbotRepository::instance().Save(botAI);
         out << "Increase disperse distance to " << std::setprecision(2) << dis;
         botAI->TellMasterNoFacing(out.str());
         return true;
@@ -2266,6 +2297,7 @@ bool DisperseSetAction::Execute(Event event)
             dis += 1.0f;
         }
         SET_AI_VALUE(float, "disperse distance", dis);
+        PlayerbotRepository::instance().Save(botAI);
         std::ostringstream out;
         out << "Increase disperse distance to " << std::setprecision(2) << dis;
         botAI->TellMasterNoFacing(out.str());
@@ -2284,6 +2316,7 @@ bool DisperseSetAction::Execute(Event event)
         else
         {
             SET_AI_VALUE(float, "disperse distance", dis);
+            PlayerbotRepository::instance().Save(botAI);
             out << "Set disperse distance to " << std::setprecision(2) << dis;
         }
         botAI->TellMasterNoFacing(out.str());
@@ -2343,16 +2376,36 @@ bool MoveToLootAction::Execute(Event /*event*/)
                                 sPlayerbotAIConfig.ContactDistance, loot.chest))
         return drop("no_progress");
 
+    // Loot is worth no longer a way than an approach (PC.4)
+    struct BoundScope
+    {
+        float& bound;
+        BoundScope(float& b, float yards) : bound(b) { bound = yards; }
+        ~BoundScope() { bound = 0.0f; }
+    } const boundScope(wayBound, ::GoTo::ApproachBound(distance));
+
+    // MoveNear may order no move at all (no point in sight), so the refusal read below is cleared first
+    auto const ended = [&](bool moved)
+    {
+        if (moved)
+            return MoveToLootRules::Order::Moved;
+        return refusal == Refusal::NoHeight ? MoveToLootRules::Order::NoWay : MoveToLootRules::Order::Held;
+    };
+    float const reach = availableLoot->Reach(loot.guid);
+
     // One failed path search ends the walk round the target: an unreachable one costs a search, not nine (PN41)
-    if (MoveNear(target, sPlayerbotAIConfig.ContactDistance, MovementPriority::MOVEMENT_NORMAL, 1))
-        return true;
-
-    // A target passed by (GatherPassBy) is fetched from afar, where no point round it need be in sight (the way rounded
-    // a rise): the path then goes to the target itself, which the bot saw when it was admitted (WR30)
-    if (availableLoot->Reach(loot.guid) <= 0.0f)
-        return false;
-
-    return MoveTo(target->GetMapId(), target->GetPositionX(), target->GetPositionY(), target->GetPositionZ());
+    refusal = Refusal::None;
+    MoveToLootRules::Next next = MoveToLootRules::AfterNear(
+        ended(MoveNear(target, sPlayerbotAIConfig.ContactDistance, MovementPriority::MOVEMENT_NORMAL, 1)), reach);
+    if (next == MoveToLootRules::Next::AskTarget)
+    {
+        refusal = Refusal::None;
+        next = MoveToLootRules::AfterTarget(
+            ended(MoveTo(target->GetMapId(), target->GetPositionX(), target->GetPositionY(), target->GetPositionZ())));
+    }
+    if (next == MoveToLootRules::Next::Drop)
+        return drop("no_way");
+    return next == MoveToLootRules::Next::Walk;
 }
 
 bool MoveOutOfEnemyContactAction::Execute(Event /*event*/)

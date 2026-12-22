@@ -201,6 +201,10 @@ bool StatusOver(PlayerbotAI* botAI, std::uint32_t status, bool timerOver, bool s
 // rechecks its result, tracks its state version and submits a job when one is due; a taken plan may start its goal
 // at once (a switch, ConsiderSwitch). `workable` as for OnIdle. O(1) unless a snapshot is built or a plan is taken
 void PlannerHook(PlayerbotAI* botAI, Player* bot, bool sick, std::function<bool(std::uint32_t)> const& workable);
+// Groups-2 GR14 (GR.8, plan 3.4): a person (a player without a bot AI) in a company writes its inputs to the board
+// (QuestGroupBoard::Write as a person): level, class, place and quest log, a snapshot of its own character on its own
+// map thread (C3), on a change and at most every few seconds. One pointer check while the person is in no group
+void PersonWrite(Player* person);
 // The status core (RpgStatus::End) on the bot's map thread, for every status that ends: an end to idle makes a
 // snapshot due and ends a wait for a plan; the goal's run learns the outcome and its note (a literal: the trip's
 // source or the Status row's word; GoalApply::NoteStatusEnd). O(1)

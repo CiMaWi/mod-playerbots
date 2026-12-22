@@ -1286,8 +1286,16 @@ SteeringRules::Way WayNow(PlayerbotAI* botAI, Player* bot)
 // creature) and the creature the bot chose to attack (its selection, the AI's current target)
 struct Targets
 {
-    std::array<std::uint64_t, 5> id{};  // id[4]: the walk's named goal while its stamp holds (AU1)
-    bool Has(std::uint64_t unit) const { return unit && std::find(id.begin(), id.end(), unit) != id.end(); }
+    std::array<std::uint64_t, 5> id{};   // id[4]: the walk's named goal while its stamp holds (AU1)
+    SteeringRules::WalkBeside beside{};  // PI1: the creatures named beside that goal, out of a fight
+    bool Beside(std::uint64_t unit) const
+    {
+        return unit && std::find(beside.begin(), beside.end(), unit) != beside.end();
+    }
+    bool Has(std::uint64_t unit) const
+    {
+        return unit && (std::find(id.begin(), id.end(), unit) != id.end() || Beside(unit));
+    }
 };
 
 // AU1's test hook (`playerbots aw steer <bot> goal <entry>|off`): names the nearest creature of an entry as the
@@ -1333,6 +1341,16 @@ Targets TargetsOf(PlayerbotAI* botAI, Player* bot)
             else
                 store->walkGoal = SteeringRules::WalkGoal{};
         }
+        for (std::uint64_t& named : store->walkBeside)
+        {
+            if (!named)
+                continue;
+            Unit const* unit = botAI->GetUnit(ObjectGuid(named));
+            if (!unit || !unit->IsAlive())
+                named = 0;
+        }
+        if (!store->fightArmed)
+            targets.beside = store->walkBeside;
     }
     if (auto const* quest = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data))
         targets.id[0] = quest->targetGuid.GetRawValue();
@@ -1595,7 +1613,7 @@ void AttackWalk(PlayerbotAI* botAI, Player* bot, Store& store, SteeringRules::Wa
         return;
     Targets const targets = TargetsOf(botAI, bot);
     bool const held = targets.id[0] == out.lead;
-    bool const goal = targets.id[4] == out.lead;
+    bool const goal = targets.id[4] == out.lead || targets.Beside(out.lead);
     float const yards = bot->GetDistance(unit);
     bool const reach = yards <= SteeringRules::OPEN_YARDS;
     bool const sight = reach && bot->IsWithinLOSInMap(unit);
@@ -3254,6 +3272,12 @@ void NoteWalkGoal(PlayerbotAI* botAI, ObjectGuid goal)
     StoreOf(botAI).walkGoal = {goal.GetRawValue(), getMSTime()};
 }
 
+void NoteWalkBeside(PlayerbotAI* botAI, ObjectGuid unit)
+{
+    if (botAI && unit)
+        SteeringRules::NameBeside(StoreOf(botAI).walkBeside, unit.GetRawValue());
+}
+
 void NoteRefusedAttack(PlayerbotAI* botAI, Unit const* target, char const* why)
 {
     Store* store = botAI ? botAI->steering.get() : nullptr;
@@ -3272,7 +3296,7 @@ void NoteRefusedAttack(PlayerbotAI* botAI, Unit const* target, char const* why)
     WalkRow(bot, *store, "refused", why, bot->GetExactDist2d(target), guid);
 }
 
-bool TakeBlocked(PlayerbotAI* botAI)
+bool TakeBlocked(PlayerbotAI* botAI, std::vector<ObjectGuid>* by)
 {
     Store* store = botAI ? botAI->steering.get() : nullptr;
     if (!store || !store->blockedMs)
@@ -3280,6 +3304,10 @@ bool TakeBlocked(PlayerbotAI* botAI)
     std::uint32_t const now = getMSTime();
     bool const fresh = getMSTimeDiff(store->blockedMs, now) <= SteeringRules::BLOCKED_HOLD_MS;
     store->blockedMs = 0;
+    if (by && fresh)
+        for (std::size_t i = 0; i < store->walkSeenCount; ++i)
+            if (store->walkSeen[i].last == SteeringRules::WalkAnswer::Danger)
+                by->push_back(ObjectGuid(store->walkSeen[i].id));
     if (store->hold == SteeringRules::WalkHold::Blocked && SteeringRules::Holds(store->list, SourceValue(Source::Walk)))
     {
         WalkRow(botAI->GetBot(), *store, "back", "taken", static_cast<float>(getMSTimeDiff(store->walkBeginMs, now)),
