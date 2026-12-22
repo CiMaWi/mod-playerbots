@@ -152,8 +152,8 @@ inline EnthusiasmValues FromConfig(WorldPvpConfig const& config)
 // --- The value ---
 
 // A bot's enthusiasm: the value at its last change and that change's time. A read applies recovery or depletion for
-// the time since; entering or leaving the engaged state and every edit settle it first. Not saved: a login starts it
-// with StartValue
+// the time since; entering or leaving the engaged state and every edit settle it first. A login starts it with
+// the saved value (PvpKeep.h), or with StartValue when none is saved
 struct Enthusiasm
 {
     double value = 0.0;

@@ -11,10 +11,12 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <vector>
 
 #include "Enthusiasm.h"
 #include "GhostWait.h"
+#include "PvpKeepRules.h"
 
 // A bot's enthusiasm as its AI holds it (WP23, PlayerbotAI::enthusiasm) and the steps the glue (FightEnthusiasm.cpp)
 // takes on it: who starts by the rules, the reach test, the seed, the engaged edges, the cached traits, local balance
@@ -157,6 +159,8 @@ struct BotEnthusiasm
     bool seedShown = false;
     // The value came from the saved table, not from the random seed (WP60)
     bool restored = false;
+    // The players who killed the bot lately (WP60)
+    PvpKeep::Killers killers{};
     // The traits (-1..+1) and what follows from them alone, read at ENTHUSIASM_CONTEXT_MS
     bool contextKnown = false;
     uint32_t contextMs = 0;
@@ -295,6 +299,23 @@ inline void Seed(BotEnthusiasm& bot, uint32_t random, uint32_t nowMs, Enthusiasm
     bot.seed = StartValue(random, values);
     bot.state = {bot.seed, nowMs};
     bot.seeded = true;
+}
+
+// The first use of a bot with a saved state (WP60), before Seed, which then does nothing: the saved value from now on,
+// and the killers still known. A saved state without a value leaves the value to Seed
+inline void Restore(BotEnthusiasm& bot, PvpKeep::Kept const& kept, uint32_t nowMs, uint32_t nowSeconds,
+                    EnthusiasmValues const& values)
+{
+    if (bot.seeded)
+        return;
+    bot.killers = PvpKeep::Live(kept.killers, nowSeconds);
+    std::optional<double> const start = PvpKeep::StartOf(kept, values.max);
+    if (!start)
+        return;
+    bot.seed = *start;
+    bot.state = {bot.seed, nowMs};
+    bot.seeded = true;
+    bot.restored = true;
 }
 
 inline double ValueAt(BotEnthusiasm const& bot, uint32_t nowMs, EnthusiasmValues const& values)

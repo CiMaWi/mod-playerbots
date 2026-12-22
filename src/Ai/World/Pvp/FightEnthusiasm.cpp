@@ -27,6 +27,7 @@
 #include "FightLinkRules.h"
 #include "FleeRules.h"
 #include "GameGraveyard.h"
+#include "GameTime.h"
 #include "GhostWait.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
@@ -42,6 +43,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "PvpFlag.h"
+#include "PvpKeep.h"
 #include "Random.h"
 #include "ScriptMgr.h"
 #include "StringConvert.h"
@@ -206,12 +208,18 @@ GroupHold GroupHoldAround(Player* bot, EnthusiasmValues const& values)
     return hold;
 }
 
-// The bot's enthusiasm, made and seeded at random on first use
+uint32 NowSeconds() { return static_cast<uint32>(GameTime::GetGameTime().count()); }
+
+// The bot's enthusiasm, made on first use: from what the bot kept (WP60), else seeded at random
 BotEnthusiasm& Of(PlayerbotAI* botAI, uint32 nowMs, EnthusiasmValues const& values)
 {
     std::unique_ptr<BotEnthusiasm>& own = botAI->enthusiasm;
     if (!own)
+    {
         own = std::make_unique<BotEnthusiasm>();
+        if (std::optional<PvpKeep::Kept> const kept = FindKept(botAI))
+            Restore(*own, *kept, nowMs, NowSeconds(), values);
+    }
     Seed(*own, rand32(), nowMs, values);
     return *own;
 }
@@ -426,6 +434,7 @@ void Refresh(PlayerbotAI* botAI, Player* bot, BotEnthusiasm& state, uint32 nowMs
         {
             RecordDisengaged(bot, onSight, state, startMs, nowMs, values);
             RestorePet(bot, RestoredPetReact(state));
+            SaveKept(botAI);
         }
     }
     if (force || ContextDue(state, nowMs))
@@ -580,8 +589,9 @@ float PlainJoin(BotEnthusiasm const& state, bool faction, bool group, bool grave
     return JoinThreshold(facts, values);
 }
 
-// One one-off edit on a bot that starts by the rules, with its row(s)
-void EditOne(Player* player, EditCause cause, uint32 nowMs, EnthusiasmValues const& values)
+// One one-off edit on a bot that starts by the rules, with its row(s), and its save; `killer`: who killed the bot, in a
+// death edit
+void EditOne(Player* player, EditCause cause, uint32 nowMs, EnthusiasmValues const& values, Player* killer = nullptr)
 {
     PlayerbotAI* const botAI = GET_PLAYERBOT_AI(player);
     if (!botAI || (!botAI->enthusiasm && !StartsByRules(botAI)))
@@ -593,6 +603,9 @@ void EditOne(Player* player, EditCause cause, uint32 nowMs, EnthusiasmValues con
     double const before = EditBy(state, cause, nowMs, values);
     double const after = ValueAt(state, nowMs, values);
     CheckWilling(botAI, state, nowMs, values, {.killedByPlayer = cause == EditCause::Death});
+    if (killer)
+        PvpKeep::Remember(state.killers, killer->GetGUID().GetCounter(), NowSeconds());
+    SaveKept(botAI);
     EventLog::Emit(player, EventLog::EventType::PvpEnthusiasm, Word(cause), static_cast<uint32>(std::lround(before)),
                    static_cast<int64>(std::lround(after)));
     if (cause == EditCause::Death)
@@ -608,7 +621,7 @@ void NoteEnthusiasmDeath(Player* killer, Player* killed)
         return;
     uint32 const nowMs = getMSTime();
     EnthusiasmValues const& values = Values();
-    EditOne(killed, EditCause::Death, nowMs, values);
+    EditOne(killed, EditCause::Death, nowMs, values, killer);
     // Only members on the victim's map: it is this thread's; a member elsewhere is another map thread's
     Group* const group = killed->GetGroup();
     if (!group)
@@ -737,9 +750,12 @@ bool NoteEntering(PlayerbotAI* botAI, Player* enemy)
         RecordEntering(bot, note.entering, values, enemy->GetGUID().GetCounter());
     // The start's cost (WP34), with its row: the value before and after
     if (note.charged)
+    {
         EventLog::Emit(bot, EventLog::EventType::PvpEnthusiasm, Word(EditCause::Start),
                        static_cast<uint32>(std::lround(note.before)),
                        static_cast<int64>(std::lround(ValueAt(state, nowMs, values))));
+        SaveKept(botAI);
+    }
     return note.enters;
 }
 
@@ -895,6 +911,7 @@ bool HandleEnthusiasmCommand(ChatHandler* handler, PlayerbotAI* botAI, std::stri
             KeepLowest(state);
         else
             NewView(state, false, nowMs, values);
+        SaveKept(botAI);
     }
 
     std::string const prefix = "FIGHT enthusiasm: " + bot->GetName();
@@ -944,8 +961,21 @@ bool HandleEnthusiasmCommand(ChatHandler* handler, PlayerbotAI* botAI, std::stri
     // The config's base rates as built at the last config load (a test reads the reload through them)
     handler->PSendSysMessage("{} rate {:.2f} depletion {:.2f}", prefix, values.recoveryPerHour,
                              values.depletionPerMinute);
+    // What the bot keeps (WP60): the killers it knows, the last one's guid, and whether the value came from the store
+    handler->PSendSysMessage("{} killers {} last {} restored {}", prefix, PvpKeep::Count(state.killers, NowSeconds()),
+                             PvpKeep::Latest(state.killers, NowSeconds()), state.restored ? 1 : 0);
     return true;
 }
+
+std::optional<PvpKeep::Kept> KeptNow(PlayerbotAI* botAI)
+{
+    BotEnthusiasm const* const state = botAI->enthusiasm.get();
+    if (!state)
+        return std::nullopt;
+    return PvpKeep::Make(ValueAt(*state, getMSTime(), Values()), state->killers, NowSeconds());
+}
+
+void StartEnthusiasm(PlayerbotAI* botAI) { Of(botAI, getMSTime(), Values()); }
 
 void PublishConfigValues(WorldPvpConfig const& config)
 {
