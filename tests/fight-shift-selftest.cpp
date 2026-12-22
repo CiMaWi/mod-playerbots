@@ -215,7 +215,7 @@ bool Crosses(SR::Point a, SR::Point b, SR::Point c, SR::Point d)
     return side(a, b, c) * side(a, b, d) <= 0.0f && side(c, d, a) * side(c, d, b) <= 0.0f && Dist(a, b) > 0.0f;
 }
 
-bool SeesFrom(World const& w, SR::Point a, SR::Point b)
+bool SimSight(World const& w, SR::Point a, SR::Point b)
 {
     return std::none_of(w.walls.begin(), w.walls.end(),
                         [&](Wall const& wall) { return wall.sight && Crosses(a, b, wall.a, wall.b); });
@@ -264,14 +264,14 @@ struct WorldAsks
     bool SeesGround(SR::Point to, float) const
     {
         ++asked;
-        return !w.groundHidden && SeesFrom(w, SR::Point{w.x, w.y}, to);
+        return !w.groundHidden && SimSight(w, SR::Point{w.x, w.y}, to);
     }
     bool Answers(std::uint64_t enemy, std::uint64_t creature) const { return ::Answers(w, enemy, creature); }
     bool Sees(SR::Point place, float, std::uint64_t creature) const
     {
         ++asked;
         Sim const* const sim = SimOf(w, creature);
-        return sim && SeesFrom(w, place, SR::Point{sim->unit.x, sim->unit.y});
+        return sim && SimSight(w, place, SR::Point{sim->unit.x, sim->unit.y});
     }
     bool Died(std::uint64_t enemy) const
     {
@@ -282,7 +282,7 @@ struct WorldAsks
     bool SeesTarget() const
     {
         Sim const* const sim = SimOf(w, w.targetId);
-        return sim && SeesFrom(w, SR::Point{w.x, w.y}, SR::Point{sim->unit.x, sim->unit.y});
+        return sim && SimSight(w, SR::Point{w.x, w.y}, SR::Point{sim->unit.x, sim->unit.y});
     }
 };
 
@@ -307,7 +307,7 @@ void Senses(World& w)
     for (Sim& sim : w.sims)
     {
         sim.unit.heightToBot = std::fabs(sim.unit.z - z);
-        bool const sees = SeesFrom(w, SR::Point{sim.unit.x, sim.unit.y}, SR::Point{w.x, w.y});
+        bool const sees = SimSight(w, SR::Point{sim.unit.x, sim.unit.y}, SR::Point{w.x, w.y});
         sim.unit.unseenSeconds = sees ? 0.0f : sim.unit.inSight ? 0.2f : sim.unit.unseenSeconds + 0.2f;
         sim.unit.inSight = sees;
     }
@@ -427,7 +427,7 @@ bool FightRows(World& w)
         ours[u] = !w.more[u].dead && w.units[u].state != SR::UnitState::Free;
         if (w.units[u].id == w.targetId)
         {
-            f.targetInSight = SeesFrom(w, SR::Point{w.x, w.y}, SR::Point{w.units[u].x, w.units[u].y});
+            f.targetInSight = SimSight(w, SR::Point{w.x, w.y}, SR::Point{w.units[u].x, w.units[u].y});
             inReach = Dist(w.units[u].x, w.units[u].y, w.x, w.y) <= w.reach && f.targetInSight;
         }
         // AU60c: how the Back row's enemy moves; what holds one here has no end
@@ -589,7 +589,7 @@ bool Reaches(World const& w, Sim const& sim, float x, float y)
 {
     return Free(sim) && sim.unit.aggroReach > 0.0f && Dist(sim.unit.x, sim.unit.y, x, y) < sim.unit.aggroReach &&
            std::fabs(sim.unit.z - Height(w, x)) <= sim.unit.bandYards &&
-           SeesFrom(w, SR::Point{x, y}, SR::Point{sim.unit.x, sim.unit.y});
+           SimSight(w, SR::Point{x, y}, SR::Point{sim.unit.x, sim.unit.y});
 }
 
 // The engine's part: a creature the bot comes near starts on it, an enemy calls its kind every 3 s
@@ -607,7 +607,7 @@ void Aggro(World& w)
         for (Sim& sim : w.sims)
             if (Free(sim) && Answers(w, caller.id, sim.unit.id) &&
                 std::hypot(Dist(sim.unit.x, sim.unit.y, caller.x, caller.y), sim.unit.z - caller.z) <= 10.0f &&
-                SeesFrom(w, SR::Point{caller.x, caller.y}, SR::Point{sim.unit.x, sim.unit.y}))
+                SimSight(w, SR::Point{caller.x, caller.y}, SR::Point{sim.unit.x, sim.unit.y}))
                 Join(sim);
     }
 }
@@ -628,7 +628,7 @@ bool Called(World const& w, Sim const& enemy, Sim const& creature, SR::Point at,
 {
     return Free(creature) && Answers(w, enemy.unit.id, creature.unit.id) &&
            std::hypot(Dist(creature.unit.x, creature.unit.y, at.x, at.y), creature.unit.z - z) <= yards &&
-           SeesFrom(w, at, SR::Point{creature.unit.x, creature.unit.y});
+           SimSight(w, at, SR::Point{creature.unit.x, creature.unit.y});
 }
 
 bool InPicture(World const& w, Sim const& sim)
@@ -739,7 +739,7 @@ bool PlacePasses(World const& w, SR::Point to, bool hidden, std::vector<std::uin
 bool ClearPasses(World const& w, SR::Point to, std::vector<std::uint64_t> const& causes)
 {
     AR::PointAnswer const judged = Judged(w, to);
-    return judged.clear && judged.inView && !w.groundHidden && SeesFrom(w, SR::Point{w.x, w.y}, to) &&
+    return judged.clear && judged.inView && !w.groundHidden && SimSight(w, SR::Point{w.x, w.y}, to) &&
            Walkable(w, SR::Point{w.x, w.y}, to) && !BeyondLeash(w, to) && !BeyondLeash(w, Stop(w, to)) &&
            PlacePasses(w, to, false, causes);
 }
@@ -838,7 +838,7 @@ void CheckBegin(World const& w, Record& rec)
         ++rec.clear;
         AR::PointAnswer const judged = Judged(w, at);
         Check(5, judged.clear && judged.inView, "clear ground the picture does not vouch for");
-        Check(5, !w.groundHidden && SeesFrom(w, SR::Point{w.x, w.y}, at), "clear ground the bot does not see");
+        Check(5, !w.groundHidden && SimSight(w, SR::Point{w.x, w.y}, at), "clear ground the bot does not see");
     }
     else
     {
