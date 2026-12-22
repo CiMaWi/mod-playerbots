@@ -160,6 +160,12 @@ struct SpaceCandidate
 
 constexpr int32_t NO_VICTIM = -1;
 
+// ITEM_CLASS_KEY (LootAction.cpp asserts the match; this header is free of the core)
+constexpr uint32_t KEY_ITEM_CLASS = 13;
+
+// A key outside the keyring has no vendor price, and nothing gets it back
+constexpr bool KeptFromRoom(uint32_t itemClass) { return itemClass == KEY_ITEM_CLASS; }
+
 // The index of the lowest-worth item that may be destroyed (the first of equal ones), or NO_VICTIM
 inline int32_t LowestWorthVictim(std::vector<SpaceCandidate> const& candidates)
 {

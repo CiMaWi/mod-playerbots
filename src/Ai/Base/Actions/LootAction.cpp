@@ -119,8 +119,10 @@ int32 FindVictim(PlayerbotAI* botAI, AiObjectContext* context, std::vector<Item*
         bool const conjured = proto->IsConjuredConsumable() || proto->ItemLimitCategory == MANA_GEM_LIMIT_CATEGORY;
         bool const inKeptStock = keptStock.Take(item);
         // A quest item the bot owns stays, whatever branch of "item usage" answers first (WF.3)
+        static_assert(WorldTravel::KEY_ITEM_CLASS == ITEM_CLASS_KEY);
         candidate.Protected = inKeptStock || !WorldTravel::InGeneralSlot(bot, item) ||
-                              (conjured && bot->CanUseItem(proto) == EQUIP_ERR_OK) || OwnsQuestItem(bot, *proto);
+                              (conjured && bot->CanUseItem(proto) == EQUIP_ERR_OK) || OwnsQuestItem(bot, *proto) ||
+                              WorldTravel::KeptFromRoom(proto->Class);
         if (!candidate.Protected)
             candidate.Worth = LootRoom::WorthOf(botAI, market, proto, item->GetCount(), item->IsSoulBound());
 

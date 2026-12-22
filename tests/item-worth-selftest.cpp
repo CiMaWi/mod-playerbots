@@ -243,6 +243,16 @@ void CheckDestroy()
         "no victim when everything is protected");
     Check(WorldTravel::LowestWorthVictim({}) == WorldTravel::NO_VICTIM, "no victim in empty bags");
 
+    // A key outside the keyring sells for nothing and would go first; a quest item no quest wants stays ordinary (QU14)
+    constexpr uint32_t questClass = 12;
+    constexpr uint32_t keyClass = WorldTravel::KEY_ITEM_CLASS;
+    Check(WorldTravel::KeptFromRoom(keyClass), "destroy: a key is kept");
+    Check(!WorldTravel::KeptFromRoom(questClass), "destroy: an unowned quest item is ordinary");
+    Check(WorldTravel::LowestWorthVictim({{0, WorldTravel::KeptFromRoom(keyClass)}, {5, false}}) == 1,
+          "destroy: a sellable grey goes before a key without a price");
+    Check(WorldTravel::LowestWorthVictim({{5, false}, {0, WorldTravel::KeptFromRoom(questClass)}}) == 1,
+          "destroy: an unowned quest item without a price goes first");
+
     DestroyForSpaceInput world;
     world.VictimWorth = 100;
     world.MarginPercent = 50;
