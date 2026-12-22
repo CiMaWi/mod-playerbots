@@ -28,11 +28,14 @@
 #include "FleeConfig.h"
 #include "FleeRules.h"
 #include "GameGraveyard.h"
+#include "GameTime.h"
 #include "GhostWait.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "Group.h"
+#include "GroupPurposeMgr.h"
 #include "Map.h"
+#include "NewRpgInfo.h"
 #include "ObjectAccessor.h"
 #include "PerfMonitor.h"
 #include "Pet.h"
@@ -40,6 +43,8 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "PvpFlag.h"
+#include "PvpKeep.h"
 #include "Random.h"
 #include "ScriptMgr.h"
 #include "Spell.h"
@@ -188,14 +193,14 @@ uint32 AttackersOf(Player* bot)
 }
 
 // The group row: a member other than the bot, in the world on the bot's map (this thread's), alive, within
-// groupHoldYards and in PvP combat (GroupMemberHolds), and whether one of them is a person. Engine state only, never a
-// member's AI
+// groupHoldYards and in PvP combat (GroupMemberHolds), and whether one of them is a person; also whether a person is on
+// this map at all and shows its PvP flag (WP59). Engine state only, never a member's AI
 GroupHold GroupHoldAround(Player* bot, EnthusiasmValues const& values)
 {
     Group* const group = bot->GetGroup();
     Map const* const map = bot->GetMap();
     GroupHold hold;
-    if (!group || !map || map->Instanceable())
+    if (!group || !map)
         return hold;
     for (GroupReference* reference = group->GetFirstMember(); reference; reference = reference->next())
     {
@@ -205,21 +210,29 @@ GroupHold GroupHoldAround(Player* bot, EnthusiasmValues const& values)
         GroupMember entry;
         entry.alive = member->IsAlive();
         entry.yards = bot->GetExactDist(member);
-        entry.engaged = !member->GetCombatManager().GetPvPCombatRefs().empty();
-        entry.person = entry.engaged && IsPersonPlayer(member);
+        entry.engaged = !map->Instanceable() && !member->GetCombatManager().GetPvPCombatRefs().empty();
+        entry.person = IsPersonPlayer(member);
+        entry.flagged = entry.person && member->IsPvP();
+        entry.raid = group->isBGGroup() || group->isBFGroup();
         hold.Add(entry, values);
-        if (hold.person)
+        if (hold.Full())
             break;
     }
     return hold;
 }
 
-// The bot's enthusiasm, made and seeded at random on first use
+uint32 NowSeconds() { return static_cast<uint32>(GameTime::GetGameTime().count()); }
+
+// The bot's enthusiasm, made on first use: from what the bot kept (WP60), else seeded at random
 BotEnthusiasm& Of(PlayerbotAI* botAI, uint32 nowMs, EnthusiasmValues const& values)
 {
     std::unique_ptr<BotEnthusiasm>& own = botAI->enthusiasm;
     if (!own)
+    {
         own = std::make_unique<BotEnthusiasm>();
+        if (std::optional<PvpKeep::Kept> const kept = FindKept(botAI))
+            Restore(*own, *kept, nowMs, NowSeconds(), values);
+    }
     Seed(*own, rand32(), nowMs, values);
     return *own;
 }
@@ -240,7 +253,70 @@ void ReadContext(PlayerbotAI* botAI, Player* bot, BotEnthusiasm& state, uint32 n
     }
     NewTraits(state, aggression, caution, helpfulness, confidence, nowMs, values);
     state.realMaster = RealMasterOf(botAI).has;
+    // From the published view: the group's person may be on another map
+    std::optional<GroupPurposeMgr::ViewEntry> const purpose =
+        Enabled() && bot->GetGroup() ? GroupPurposeMgr::Instance().PurposeOf(bot) : std::nullopt;
+    state.personsGroup = purpose && purpose->kind == GroupPurposeRules::Kind::Company;
     state.prohibitedZone = sPlayerbotAIConfig.IsPvpProhibited(bot->GetZoneId(), bot->GetAreaId());
+}
+
+// The group read once a second: the hold, and with the switch on the flag of the person the bot plays with (WP59)
+void ReadGroup(PlayerbotAI* botAI, Player* bot, BotEnthusiasm& state, uint32 nowMs, EnthusiasmValues const& values)
+{
+    NewGroup(state, GroupHoldAround(bot, values), nowMs, values);
+    if (!Enabled())
+        return;
+    if (state.personFlagged)
+        Raise(botAI, FlagReason::Company);
+    else
+        Drop(botAI, FlagReason::Company);
+}
+
+// Takes the bot's choice back once it no longer holds (WP59, DropsWilling)
+void CheckWilling(PlayerbotAI* botAI, BotEnthusiasm const& state, uint32 nowMs, EnthusiasmValues const& values,
+                  DropFacts facts = {})
+{
+    if (!HasReason(Reasons(botAI), FlagReason::Willing))
+        return;
+    facts.company = InCompany(state);
+    facts.value = ValueAt(state, nowMs, values);
+    facts.line = state.line;
+    if (DropsWilling(facts))
+        Drop(botAI, FlagReason::Willing);
+}
+
+// Whether the picture shows an enemy player, flagged or not. A full array that left an enemy or a neutral out cannot
+// say that there is none
+bool ShowsEnemyPlayer(AwarenessRules::Picture const& picture)
+{
+    using AwarenessRules::Side;
+    if (picture.leftOut[static_cast<std::size_t>(Side::Enemy)] ||
+        picture.leftOut[static_cast<std::size_t>(Side::Neither)])
+        return true;
+    return std::any_of(picture.units.begin(), picture.units.begin() + picture.count,
+                       [](AwarenessRules::Seen const& seen)
+                       { return seen.type == AwarenessRules::UnitType::Player && seen.side != Side::Ally; });
+}
+
+// Whether the bot goes for its group's dungeon or elite goal: the purpose it serves, the one it is on its way to join,
+// or a stop of the group's route that lists only for the party
+bool ForGroupGoal(PlayerbotAI* botAI, Player* bot)
+{
+    using GroupPurposeRules::Kind;
+    auto const asksGroup = [](Kind kind) { return kind == Kind::Dungeon || kind == Kind::EliteQuest; };
+    NewRpgInfo::RpgData const& data = botAI->rpgInfo.data;
+    if (auto const* const quest = std::get_if<NewRpgInfo::DoQuest>(&data);
+        quest && quest->order && quest->order->order.party)
+        return true;
+    auto const* const join = std::get_if<NewRpgInfo::DoJoin>(&data);
+    if (!join && !bot->GetGroup())
+        return false;
+    std::shared_ptr<GroupPurposeMgr::View const> const view = GroupPurposeMgr::Instance().CurrentView();
+    if (std::optional<GroupPurposeMgr::ViewEntry> const own = GroupPurposeMgr::PurposeIn(*view, bot);
+        own && asksGroup(own->kind))
+        return true;
+    auto const asked = join ? view->byAsker.find(join->asker) : view->byAsker.end();
+    return asked != view->byAsker.end() && asksGroup(asked->second.kind);
 }
 
 // LocalBalance over the living players within balanceYards: the bot, its side and the enemies it sees. The lists are
@@ -371,18 +447,20 @@ void Refresh(PlayerbotAI* botAI, Player* bot, BotEnthusiasm& state, uint32 nowMs
         {
             RecordDisengaged(bot, onSight, state, startMs, nowMs, values);
             RestorePet(bot, RestoredPetReact(state));
+            SaveKept(botAI);
         }
     }
     if (force || ContextDue(state, nowMs))
         ReadContext(botAI, bot, state, nowMs, values);
     if (force || GroupDue(state, nowMs))
-        NewGroup(state, GroupHoldAround(bot, values), nowMs, values);
+        ReadGroup(botAI, bot, state, nowMs, values);
     if (force || (BalanceDue(state, nowMs) && (state.engaged || !SkipsScan(state, nowMs, values))))
     {
         NewBalance(state, BalanceAround(botAI, bot, values), GraveyardYards(bot) <= values.graveyardYards, nowMs,
                    values);
         state.attacked = state.engaged && AttackersOf(bot) != 0;
     }
+    CheckWilling(botAI, state, nowMs, values);
 }
 
 // The rules' reads (ScanSkipped, MayEnter, NoteEntering; WP39) refresh the state they read: made and seeded on first
@@ -394,8 +472,33 @@ BotEnthusiasm& Fresh(PlayerbotAI* botAI, uint32 nowMs, EnthusiasmValues const& v
     return state;
 }
 
+// The player whom `unit` attacks (its victim, or that pet's owner), nullptr for none
+Player* AttackedBy(Unit* unit)
+{
+    Unit* const victim = unit->GetVictim();
+    return victim ? victim->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
+}
+
+// Whether `unit`, or `side`, the player it belongs to, is in combat with `guid`. Only the enemy's combat references are
+// read (it is on the bot's map): group members may be on another map's thread, so they are named by guid
+bool Fights(Unit* unit, Player* side, Map const* map, ObjectGuid guid)
+{
+    return guid && (unit->GetCombatManager().IsInCombatWith(guid) ||
+                    (side != unit && side->FindMap() == map && side->GetCombatManager().IsInCombatWith(guid)));
+}
+
+bool FightsGroup(Unit* unit, Player* side, Map const* map, Group const* group)
+{
+    if (!group)
+        return false;
+    Group::MemberSlotList const& members = group->GetMemberSlots();
+    return std::any_of(members.begin(), members.end(),
+                       [&](Group::MemberSlot const& slot) { return Fights(unit, side, map, slot.guid); });
+}
+
 // The bans, the join threshold and the check for one enemy, from what the bot sees of it now: whether its victim is
-// a player of the bot's faction, of its group or its real master
+// a player of the bot's faction, of its group or its real master. With the switch on a start needs the bot's own
+// choice, and a bot in a person's group starts none (WP59)
 Entering Evaluate(PlayerbotAI* botAI, Player* bot, BotEnthusiasm const& state, Player* enemy, uint32 nowMs,
                   EnthusiasmValues const& values)
 {
@@ -407,11 +510,15 @@ Entering Evaluate(PlayerbotAI* botAI, Player* bot, BotEnthusiasm const& state, P
     if (botAI->GetState() == BOT_STATE_COMBAT)
         return entering;
     Colour const colour = ColourOf(bot->GetLevel(), enemy->GetLevel());
-    Unit* const victim = enemy->GetVictim();
-    Player* const victimPlayer = victim ? victim->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
+    Player* const victimPlayer = AttackedBy(enemy);
     bool const faction = victimPlayer && victimPlayer->GetTeamId() == bot->GetTeamId();
     Group* const group = bot->GetGroup();
     bool const groupAttacked = faction && group && victimPlayer != bot && victimPlayer->GetGroup() == group;
+    bool const choice = Enabled();
+    bool const company = choice && InCompany(state);
+    // A person's fight is joined also when the person began it and the enemy attacks nobody (yet, or it only casts)
+    entering.facts =
+        FactsFor(state, colour, faction, groupAttacked || (company && FightsGroup(enemy, enemy, bot->GetMap(), group)));
 
     BanFacts ban;
     ban.colour = colour;
@@ -423,15 +530,12 @@ Entering Evaluate(PlayerbotAI* botAI, Player* bot, BotEnthusiasm const& state, P
     Player* const master = state.realMaster ? RealMasterOf(botAI).master : nullptr;
     ban.mastersFight = MastersFight(state.realMaster, victimPlayer ? victimPlayer->GetGUID().GetRawValue() : 0,
                                     master ? master->GetGUID().GetRawValue() : 0);
+    ban.starts = !FightOngoing(entering.facts);
+    ban.company = company;
+    ban.unwilling = choice && !HasReason(Reasons(botAI), FlagReason::Willing);
     entering.ban = Banned(ban);
-    if (entering.ban != BanReason::None)
-        return entering;
-
-    entering.facts = FactsFor(state, colour, faction, groupAttacked);
-    entering.join = JoinThreshold(entering.facts, values);
-    entering.value = ValueAt(state, nowMs, values);
-    entering.pays = PaysStart(state, entering.facts);
-    entering.enters = Enters(entering.value, entering.join, state.fleeNow, values, entering.pays);
+    if (entering.ban == BanReason::None)
+        Judge(entering, state, nowMs, choice, values);
     return entering;
 }
 
@@ -479,6 +583,7 @@ void CheckLeave(PlayerbotAI* botAI, Player* bot, BotEnthusiasm& state, uint32 no
     double const value = ValueAt(state, nowMs, values);
     if (!Leaves(state, value, bot->IsAlive(), StartsByRules(botAI)))
         return;
+    CheckWilling(botAI, state, nowMs, values, {.leavesFight = true});
     uint32 const attackers = AttackersOf(bot);
     MarkLeft(state, attackers != 0, nowMs);
     DropFightTarget(botAI, bot);
@@ -497,8 +602,9 @@ float PlainJoin(BotEnthusiasm const& state, bool faction, bool group, bool grave
     return JoinThreshold(facts, values);
 }
 
-// One one-off edit on a bot that starts by the rules, with its row(s)
-void EditOne(Player* player, EditCause cause, uint32 nowMs, EnthusiasmValues const& values)
+// One one-off edit on a bot that starts by the rules, with its row(s), and its save; `killer`: who killed the bot, in a
+// death edit
+void EditOne(Player* player, EditCause cause, uint32 nowMs, EnthusiasmValues const& values, Player* killer = nullptr)
 {
     PlayerbotAI* const botAI = GET_PLAYERBOT_AI(player);
     if (!botAI || (!botAI->enthusiasm && !StartsByRules(botAI)))
@@ -509,6 +615,10 @@ void EditOne(Player* player, EditCause cause, uint32 nowMs, EnthusiasmValues con
         ReadContext(botAI, player, state, nowMs, values);
     double const before = EditBy(state, cause, nowMs, values);
     double const after = ValueAt(state, nowMs, values);
+    CheckWilling(botAI, state, nowMs, values, {.killedByPlayer = cause == EditCause::Death});
+    if (killer)
+        PvpKeep::Remember(state.killers, killer->GetGUID().GetCounter(), NowSeconds());
+    SaveKept(botAI);
     EventLog::Emit(player, EventLog::EventType::PvpEnthusiasm, Word(cause), static_cast<uint32>(std::lround(before)),
                    static_cast<int64>(std::lround(after)));
     if (cause == EditCause::Death)
@@ -524,7 +634,7 @@ void NoteEnthusiasmDeath(Player* killer, Player* killed)
         return;
     uint32 const nowMs = getMSTime();
     EnthusiasmValues const& values = Values();
-    EditOne(killed, EditCause::Death, nowMs, values);
+    EditOne(killed, EditCause::Death, nowMs, values, killer);
     // Only members on the victim's map: it is this thread's; a member elsewhere is another map thread's
     Group* const group = killed->GetGroup();
     if (!group)
@@ -589,21 +699,25 @@ bool MayTake(PlayerbotAI* botAI, Unit* unit)
     facts.duel = bot->duel && bot->duel->Opponent == side;
     if (MayTakePlayer(facts))
         return true;
-    // Only the enemy's combat references are read (it is on the bot's map): group members may be on another map's
-    // thread, so they are named by guid
-    auto const fights = [&](ObjectGuid guid)
+    ChoiceFacts choice;
+    choice.on = Enabled() && StartsByRules(botAI);
+    if (choice.on)
     {
-        return guid && (unit->GetCombatManager().IsInCombatWith(guid) ||
-                        (side != unit && side->FindMap() == map && side->GetCombatManager().IsInCombatWith(guid)));
-    };
-    facts.fightsBot = fights(bot->GetGUID()) || fights(bot->GetPetGUID());
+        choice.willing = HasReason(Reasons(botAI), FlagReason::Willing);
+        choice.entered = IsEnteredTarget(botAI, side);
+        Player const* victim = AttackedBy(unit);
+        if (!victim && side != unit && side->FindMap() == map)
+            victim = AttackedBy(side);
+        choice.attacksFaction = victim && victim->GetTeamId() == bot->GetTeamId();
+        choice.pet = side != unit;
+    }
+    facts.chosen = Chosen(choice);
+    facts.fightsBot = Fights(unit, side, map, bot->GetGUID()) || Fights(unit, side, map, bot->GetPetGUID());
     if (MayTakePlayer(facts))
         return true;
-    if (Player const* const master = botAI->GetMaster())
-        facts.fightsGroup = fights(master->GetGUID());
-    if (Group const* const group = bot->GetGroup())
-        for (Group::MemberSlot const& slot : group->GetMemberSlots())
-            facts.fightsGroup = facts.fightsGroup || fights(slot.guid);
+    Player const* const master = botAI->GetMaster();
+    facts.fightsGroup =
+        (master && Fights(unit, side, map, master->GetGUID())) || FightsGroup(unit, side, map, bot->GetGroup());
     return MayTakePlayer(facts);
 }
 
@@ -650,9 +764,12 @@ bool NoteEntering(PlayerbotAI* botAI, Player* enemy)
         RecordEntering(bot, note.entering, values, enemy->GetGUID().GetCounter());
     // The start's cost (WP34), with its row: the value before and after
     if (note.charged)
+    {
         EventLog::Emit(bot, EventLog::EventType::PvpEnthusiasm, Word(EditCause::Start),
                        static_cast<uint32>(std::lround(note.before)),
                        static_cast<int64>(std::lround(ValueAt(state, nowMs, values))));
+        SaveKept(botAI);
+    }
     return note.enters;
 }
 
@@ -682,6 +799,74 @@ void NoteEpisode(PlayerbotAI* botAI, Player* bot, uint32 nowMs)
         !bot->GetCombatManager().GetPvPCombatRefs().empty() || (botAI->enthusiasm && botAI->enthusiasm->engaged);
     if (FleeRules::EpisodeFell(botAI->pvpEpisode, episode))
         FleeRules::EpisodeEnd(botAI->GetAiObjectContext()->GetValue<FleeRules::Flight&>("flee flight")->Get());
+}
+
+void NoteSetOut(PlayerbotAI* botAI, bool setsOut, bool afterDanger)
+{
+    Player* const bot = botAI->GetBot();
+    if (!Enabled() || !bot || !bot->IsInWorld() || HasReason(Reasons(botAI), FlagReason::Willing) ||
+        !StartsByRules(botAI))
+        return;
+    uint32 const nowMs = getMSTime();
+    EnthusiasmValues const& values = Values();
+    BotEnthusiasm& state = Of(botAI, nowMs, values);
+    // Read now, not at their cadence: the group may have changed with the status
+    ReadContext(botAI, bot, state, nowMs, values);
+    ReadGroup(botAI, bot, state, nowMs, values);
+    RaiseFacts facts;
+    facts.setsOut = setsOut;
+    facts.afterDanger = afterDanger;
+    facts.alive = bot->IsAlive();
+    facts.inCombat = bot->IsInCombat();
+    facts.prohibitedZone = state.prohibitedZone;
+    facts.company = InCompany(state) || state.realMaster;
+    facts.groupGoal = ForGroupGoal(botAI, bot);
+    facts.value = ValueAt(state, nowMs, values);
+    facts.line = state.line;
+    facts.margin = values.flagMargin;
+    if (!RaisesWilling(facts))
+        return;
+    // The one costly fact, asked last
+    facts.enemyInView = EnemyPlayerNear(botAI, bot);
+    if (!RaisesWilling(facts))
+        return;
+    NewView(state, false, nowMs, values);
+    Raise(botAI, FlagReason::Willing);
+}
+
+void NoteChoice(PlayerbotAI* botAI, Player* bot, uint32 nowMs)
+{
+    BotEnthusiasm const* const own = botAI->enthusiasm.get();
+    AwarenessRules::Picture const* const picture = Awareness::OpenWorldPicture(botAI);
+    bool const newView = picture && (!own || !own->viewKnown || own->viewMs != picture->builtMs);
+    // Also once more after the bot left the person's group
+    bool const grouped = bot->GetGroup() || (own && own->personHere);
+    bool const groupDue = grouped && (!own || GroupDue(*own, nowMs));
+    if (!newView && !groupDue)
+        return;
+    EnthusiasmValues const& values = Values();
+    BotEnthusiasm& state = Of(botAI, nowMs, values);
+    if (newView)
+    {
+        state.viewKnown = true;
+        state.viewMs = picture->builtMs;
+        NewView(state, ShowsEnemyPlayer(*picture), nowMs, values);
+    }
+    if (groupDue)
+    {
+        ReadGroup(botAI, bot, state, nowMs, values);
+        CheckWilling(botAI, state, nowMs, values);
+    }
+}
+
+ChoiceNumbers ReadChoice(PlayerbotAI* botAI)
+{
+    uint32 const nowMs = getMSTime();
+    EnthusiasmValues const& values = Values();
+    BotEnthusiasm& state = Of(botAI, nowMs, values);
+    if (ContextDue(state, nowMs))
+        ReadContext(botAI, botAI->GetBot(), state, nowMs, values);
+    return {ValueAt(state, nowMs, values), state.line, state.restored};
 }
 
 bool LeftAlone(PlayerbotAI* botAI, Unit* unit)
@@ -716,16 +901,18 @@ bool HandleEnthusiasmCommand(ChatHandler* handler, PlayerbotAI* botAI, std::stri
         rest.remove_suffix(1);
     EnthusiasmValues const& values = Values();
     std::optional<double> set;
+    bool rise = false;
     if (!rest.empty())
     {
         std::string_view const verb = rest.substr(0, rest.find(' '));
         std::string_view number = verb.size() < rest.size() ? rest.substr(verb.size() + 1) : std::string_view();
         while (!number.empty() && number.front() == ' ')
             number.remove_prefix(1);
-        set = verb == "set" ? Acore::StringTo<double>(number) : std::nullopt;
+        rise = verb == "rise";
+        set = rise || verb == "set" ? Acore::StringTo<double>(number) : std::nullopt;
         if (!set || !std::isfinite(*set) || *set < 0.0 || *set > values.max)
         {
-            handler->SendErrorMessage("Usage: .playerbots fight enthusiasm <bot> [set <0..{:.0f}>]", values.max);
+            handler->SendErrorMessage("Usage: .playerbots fight enthusiasm <bot> [set|rise <0..{:.0f}>]", values.max);
             return false;
         }
     }
@@ -735,7 +922,15 @@ bool HandleEnthusiasmCommand(ChatHandler* handler, PlayerbotAI* botAI, std::stri
     BotEnthusiasm& state = Of(botAI, nowMs, values);
     Refresh(botAI, bot, state, nowMs, values, true);
     if (set)
+    {
         state.state = {*set, nowMs};
+        // A set value counts as the one from before any enemy came in view; a risen one does not
+        if (rise)
+            KeepLowest(state);
+        else
+            NewView(state, false, nowMs, values);
+        SaveKept(botAI);
+    }
 
     std::string const prefix = "FIGHT enthusiasm: " + bot->GetName();
     double const value = ValueAt(state, nowMs, values);
@@ -760,6 +955,11 @@ bool HandleEnthusiasmCommand(ChatHandler* handler, PlayerbotAI* botAI, std::stri
                              PlainJoin(state, false, false, true, Colour::Yellow, values), state.nearGraveyard ? 1 : 0);
     handler->PSendSysMessage("{} join_green {:.2f}", prefix,
                              PlainJoin(state, false, false, false, Colour::Green, values));
+    // WP59: the fight line and the margin of the bot's own flag, and what a start counts with (-1: nothing yet)
+    handler->PSendSysMessage("{} line {:.2f} margin {:.2f} willing {}", prefix, state.line, values.flagMargin,
+                             HasReason(Reasons(botAI), FlagReason::Willing) ? 1 : 0);
+    handler->PSendSysMessage("{} startvalue {:.2f} company {}", prefix,
+                             state.startKnown ? StartValueAt(state, nowMs, values) : -1.0, InCompany(state) ? 1 : 0);
     handler->PSendSysMessage("{} lowest {:.2f} skips {}", prefix, state.lowestJoin,
                              SkipsScan(state, nowMs, values) ? 1 : 0);
     handler->PSendSysMessage("{} balance {:.2f} factor {:.2f} shift {:.2f}", prefix, state.balance, state.factor,
@@ -779,8 +979,21 @@ bool HandleEnthusiasmCommand(ChatHandler* handler, PlayerbotAI* botAI, std::stri
     // The config's base rates as built at the last config load (a test reads the reload through them)
     handler->PSendSysMessage("{} rate {:.2f} depletion {:.2f}", prefix, values.recoveryPerHour,
                              values.depletionPerMinute);
+    // What the bot keeps (WP60): the killers it knows, the last one's guid, and whether the value came from the store
+    handler->PSendSysMessage("{} killers {} last {} restored {}", prefix, PvpKeep::Count(state.killers, NowSeconds()),
+                             PvpKeep::Latest(state.killers, NowSeconds()), state.restored ? 1 : 0);
     return true;
 }
+
+std::optional<PvpKeep::Kept> KeptNow(PlayerbotAI* botAI)
+{
+    BotEnthusiasm const* const state = botAI->enthusiasm.get();
+    if (!state)
+        return std::nullopt;
+    return PvpKeep::Make(ValueAt(*state, getMSTime(), Values()), state->killers, NowSeconds());
+}
+
+void StartEnthusiasm(PlayerbotAI* botAI) { Of(botAI, getMSTime(), Values()); }
 
 void PublishConfigValues(WorldPvpConfig const& config)
 {

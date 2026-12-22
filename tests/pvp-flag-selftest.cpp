@@ -6,7 +6,8 @@
 
 // Standalone check of a bot's PvP flag (src/Ai/World/Pvp/PvpFlagRules.h, WP58) against a small copy of the core's flag:
 // the request, the timer of a hostile act and its end after 305 s. Every set of reasons, clear or not, a death, the
-// switch, forced ground, a fight, a taxi and the login. Build (module root):
+// switch, forced ground, a fight, a taxi and the login. Then the bot's own choice (WP59): every fact of the raise and
+// of the drop, and the wish kept at login. Build (module root):
 //   clang++ -std=c++20 -Wall -Wextra -I src/Ai/World/Pvp tests/pvp-flag-selftest.cpp
 #include <cstdint>
 #include <cstdio>
@@ -401,6 +402,105 @@ void TestUnasked()
     Check(!taken.wish && taken.state.phase == FlagPhase::Idle && taken.requests == 4, "and left on the way down");
 }
 
+// The raise: of all sets of its yes-or-no facts exactly one raises the flag, and then only above the line by the margin
+void TestRaise()
+{
+    constexpr int SETS = 1 << 8;
+    constexpr int WANTED = 1 | 4;  // it sets out and is alive, and nothing else holds
+    for (int bits = 0; bits < SETS; ++bits)
+    {
+        RaiseFacts facts;
+        facts.setsOut = bits & 1;
+        facts.afterDanger = bits & 2;
+        facts.alive = bits & 4;
+        facts.inCombat = bits & 8;
+        facts.enemyInView = bits & 16;
+        facts.prohibitedZone = bits & 32;
+        facts.company = bits & 64;
+        facts.groupGoal = bits & 128;
+        facts.value = 80.0;
+        facts.line = 60.0;
+        Check(RaisesWilling(facts) == (bits == WANTED), "raise: facts " + std::to_string(bits));
+    }
+    RaiseFacts facts;
+    facts.setsOut = true;
+    int raised = 0;
+    for (double const margin : {0.0, 10.0, 40.0, 100.0})
+        for (double const line : {0.0, 20.0, 60.0, 100.0})
+            for (int value = 0; value <= 100; ++value)
+            {
+                facts.value = value;
+                facts.line = line;
+                facts.margin = margin;
+                bool const raises = RaisesWilling(facts);
+                raised += raises;
+                std::string const where =
+                    std::to_string(value) + " over " + std::to_string(line) + " by " + std::to_string(margin);
+                Check(raises == (value > line + margin), "raise: " + where);
+                DropFacts drop;
+                drop.value = facts.value;
+                drop.line = facts.line;
+                Check(!raises || !DropsWilling(drop), "raise: not taken back at once, " + where);
+                Check(!raises || line < 100.0, "raise: never with the line at the scale's top");
+            }
+    Check(raised > 0, "raise: some values raise the flag");
+}
+
+// The drop: each fact alone takes the choice back, and so does a value below the line; at the line it stays
+void TestDrop()
+{
+    for (int bits = 0; bits < 8; ++bits)
+        for (double const value : {59.99, 60.0, 60.01, 100.0})
+        {
+            DropFacts facts;
+            facts.leavesFight = bits & 1;
+            facts.killedByPlayer = bits & 2;
+            facts.company = bits & 4;
+            facts.value = value;
+            facts.line = 60.0;
+            Check(DropsWilling(facts) == (bits != 0 || value < 60.0),
+                  "drop: facts " + std::to_string(bits) + " value " + std::to_string(value));
+        }
+    // Taken back beside its enemy the flag stays up, and the row says so
+    World world;
+    world.Raise(FlagReason::Willing);
+    world.Run(SECOND);
+    world.enemy = true;
+    world.Drop(FlagReason::Willing);
+    world.Run(120 * SECOND);
+    Check(world.wish && world.flagged && world.Rows() == "up:1 wanted_down:1",
+          "drop: beside its enemy the flag stays up, rows " + world.Rows());
+}
+
+// The wish the core restored at login is the bot's choice only with its own value back and above its line
+void TestLoginWish()
+{
+    for (int bits = 0; bits < 4; ++bits)
+        for (double const value : {0.0, 59.0, 60.0, 61.0})
+        {
+            bool const wish = bits & 1;
+            bool const restored = bits & 2;
+            Check(KeepsWish(wish, restored, value, 60.0) == (bits == 3 && value > 60.0),
+                  "login wish: facts " + std::to_string(bits) + " value " + std::to_string(value));
+        }
+}
+
+// The amount of a row: both numbers come back whole
+void TestNumbers()
+{
+    constexpr int64_t MASK = (1 << FLAG_NUMBER_BITS) - 1;
+    bool whole = true;
+    for (int value = 0; value <= 1000; value += 7)
+        for (int line = 0; line <= 1000; line += 11)
+        {
+            int64_t const packed = FlagNumbers(value + 0.3, line + 0.3);
+            whole = whole && (packed & MASK) == value && (packed >> FLAG_NUMBER_BITS) == line;
+        }
+    Check(whole, "numbers: value and line packed and read back");
+    int64_t const outside = FlagNumbers(-5.0, 5000.0);
+    Check((outside & MASK) == 0 && (outside >> FLAG_NUMBER_BITS) == MASK, "numbers: outside the bits, cut");
+}
+
 void TestWords()
 {
     Check(FlagReasonsText(0) == "none" && FlagReasonsText(5) == "willing,order" &&
@@ -419,6 +519,10 @@ int main()
     TestGround();
     TestSwitch();
     TestUnasked();
+    TestRaise();
+    TestDrop();
+    TestLoginWish();
+    TestNumbers();
     TestWords();
     std::printf("pvp-flag: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;

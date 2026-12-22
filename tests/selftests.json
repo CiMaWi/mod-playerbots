@@ -471,7 +471,9 @@
         {
             "file": "enthusiasm-selftest.cpp",
             "includes": [
-                "src/Ai/World/Pvp"
+                "src/Ai/World/Pvp",
+                "src/Ai/World/Rpg",
+                "src/Bot"
             ],
             "success": "\\d+ passed, 0 failed"
         },
@@ -604,6 +606,13 @@
                 "{core}/src/server/game/Maps"
             ],
             "success": "reach-rule: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "pvp-memory-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Pvp"
+            ],
+            "success": "\\d+ passed, 0 failed"
         },
         {
             "file": "pvp-flag-selftest.cpp",

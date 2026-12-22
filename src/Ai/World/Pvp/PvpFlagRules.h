@@ -7,13 +7,15 @@
 #ifndef _PLAYERBOT_PVPFLAGRULES_H
 #define _PLAYERBOT_PVPFLAGRULES_H
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <string>
 
 // The rules of a persistent bot's PvP flag (WP58), without the game: tests/pvp-flag-selftest.cpp checks the code the
 // server runs. The wish is what a player sets by /pvp (PLAYER_FLAGS_IN_PVP); the flag is what others see (IsPvP). The
-// wish is up while a reason holds, and after the last one until no enemy player is near. PvpFlag.cpp is the glue
+// wish is up while a reason holds, and after the last one until no enemy player is near. PvpFlag.cpp is the glue. The
+// bot's choice (WP59), when the reason Willing comes and goes, stands at the end; FightEnthusiasm.cpp asks it
 namespace WorldPvp
 {
 // Why a bot wants its flag up; a bit set
@@ -112,6 +114,17 @@ enum class FlagRequest : uint8_t
 constexpr char const* FLAG_ROW_UP = "up";
 constexpr char const* FLAG_ROW_WANTED_DOWN = "wanted_down";
 constexpr char const* FLAG_ROW_DOWN = "down";
+
+// The amount of an up and a wanted_down row: the bot's enthusiasm and its fight line in whole points, 10 bits each
+constexpr uint32_t FLAG_NUMBER_BITS = 10;
+constexpr int64_t FlagPoints(double number)
+{
+    return static_cast<int64_t>(std::clamp(number, 0.0, static_cast<double>((1 << FLAG_NUMBER_BITS) - 1)) + 0.5);
+}
+constexpr int64_t FlagNumbers(double value, double line)
+{
+    return FlagPoints(value) | FlagPoints(line) << FLAG_NUMBER_BITS;
+}
 
 struct FlagTurn
 {
@@ -260,6 +273,54 @@ FlagTurn FlagStep(FlagState& state, FlagFacts const& facts, uint32_t zone, uint3
     if (FlagNeedsUp(state, facts, nowMs))
         SendUp(state, turn, nowMs);
     return turn;
+}
+
+// --- The bot's choice (WP59) ---
+
+// What is known when a bot sets out on something (RpgStatus::Start)
+struct RaiseFacts
+{
+    bool setsOut = false;      // on work or a trip (StatusEnd::SetsOut), not to a rest
+    bool afterDanger = false;  // its last work or trip was given up for danger, a rest in between or not
+    bool alive = true;
+    bool inCombat = false;
+    bool enemyInView = false;     // an enemy player, flagged or not
+    bool prohibitedZone = false;  // PvpProhibitedZoneIds
+    bool company = false;         // a person is in its group, or owns it
+    bool groupGoal = false;       // it goes for its group's dungeon or elite goal
+    double value = 0.0;           // its enthusiasm
+    double line = 0.0;            // its fight line (FightLine)
+    double margin = 0.0;          // Playerbots.WorldPvp.Flag.Margin
+};
+
+// Whether the bot raises its flag by its own choice: before any meeting, so the choice is visible in it. The value
+// never exceeds the scale's top, so a bot whose fight line lies there never does
+constexpr bool RaisesWilling(RaiseFacts const& facts)
+{
+    return facts.setsOut && !facts.afterDanger && facts.alive && !facts.inCombat && !facts.enemyInView &&
+           !facts.prohibitedZone && !facts.company && !facts.groupGoal && facts.value > facts.line + facts.margin;
+}
+
+struct DropFacts
+{
+    bool leavesFight = false;  // it leaves a fight by its enthusiasm
+    bool killedByPlayer = false;
+    bool company = false;  // a person is in its group: that person's flag counts, not its own choice
+    double value = 0.0;
+    double line = 0.0;
+};
+
+// Whether the bot takes its choice back. The flag itself follows by FlagStep: never beside an enemy
+constexpr bool DropsWilling(DropFacts const& facts)
+{
+    return facts.leavesFight || facts.killedByPlayer || facts.company || facts.value < facts.line;
+}
+
+// Whether the wish the core restored at login is the bot's own choice still: its saved enthusiasm came back (WP60) and
+// lies above its fight line. Else it is a wish nobody asked for
+constexpr bool KeepsWish(bool wish, bool restored, double value, double line)
+{
+    return wish && restored && value > line;
 }
 }  // namespace WorldPvp
 
