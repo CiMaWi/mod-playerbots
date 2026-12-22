@@ -4,6 +4,7 @@
  * or (at your option) any later version.
  */
 
+#include "Awareness.h"
 #include "BotTravelInternal.h"
 #include "Log.h"
 #include "MoveSpline.h"
@@ -44,7 +45,7 @@ void ObserveTravelProgress(BotTravel& block, Player& bot, HeldTrip& travel, uint
     facts.hasLeg = leg != nullptr;
     facts.walks = leg && (leg->type == TravelRoute::LegType::Walk || approach);
     facts.steered = Steering::Walks(GET_PLAYERBOT_AI(&bot));
-    facts.rests = progress.FoughtSinceWalk() && !bot.IsStandState() && !bot.IsMounted();
+    facts.rests = Awareness::RestPauses(GET_PLAYERBOT_AI(&bot), nowMs);  // AU.26
     Owner const owner = TravelProgress::OwnerOf(facts);
     bool const walkDue = progress.Reason() == TravelProgress::Overdue::Walk;
     auto const sample =

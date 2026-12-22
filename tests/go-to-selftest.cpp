@@ -256,8 +256,11 @@ void Refusals(Counts& c)
     c.Check(FailedAttempts::Refusal(record, object, bot, 602000).empty(), "refusal: an expired entry refuses none");
     float const line = 120.0f;
     float const search = GoTo::ApproachBound(line);
-    c.Check(GoTo::JudgeBound(search, 40.0f) == search, "bound: the judge takes the region search's bound");
-    c.Check(GoTo::JudgeBound(0.0f, 40.0f) == GoTo::ApproachBound(40.0f), "bound: without one, the line judged");
+    c.Check(GoTo::JudgeBound(search, line, 40.0f) == search, "bound: the judge takes the region search's bound");
+    c.Check(GoTo::JudgeBound(search, 3.0f * line, 40.0f) == GoTo::ApproachBound(3.0f * line),
+            "bound: a bot farther off than at the search takes its place's bound");
+    c.Check(GoTo::JudgeBound(search, 20.0f, 15.0f) == search, "bound: a nearer bot keeps the search's");
+    c.Check(GoTo::JudgeBound(0.0f, 300.0f, 40.0f) == GoTo::ApproachBound(40.0f), "bound: without one, the line judged");
     c.Check(GoTo::ArrivedAtGiver(true, GoTo::ARRIVED_YARDS), "giver: the bot by it, the trip arrived");
     c.Check(!GoTo::ArrivedAtGiver(true, 76.0f), "giver: seen from another floor, the trip goes on");
     c.Check(!GoTo::ArrivedAtGiver(false, 2.0f), "giver: the trip leads elsewhere");

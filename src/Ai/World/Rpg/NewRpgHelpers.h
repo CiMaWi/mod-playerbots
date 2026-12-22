@@ -132,7 +132,8 @@ bool IsQuestWorthDoing(Player* bot, Quest const* quest);
 bool IsQuestCapableDoing(Player* bot, Quest const* quest);
 
 // Nearest giver in the new RPG target caches with something to accept or reward, leaving out givers
-// the bot skipped a short time ago (QuestExec::GiverSkipped). A distanceLimit of 0 searches the whole cache.
+// the bot skipped a short time ago (QuestExec::GiverSkipped). With a distanceLimit the giver the bot is on its way to
+// comes first, at any distance (QuestExec::GiverHeld). A distanceLimit of 0 searches the whole cache.
 ObjectGuid FindQuestGiver(PlayerbotAI* botAI, float distanceLimit = 0.0f);
 
 // A shapeshift a spell or an item use is refused in: any form but a stance (SpellInfo::CheckShapeshift; the same

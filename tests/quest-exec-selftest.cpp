@@ -1517,6 +1517,11 @@ void Givers()
     Check(GiverSkipped(skips, 8, 500), "the skip holds across the clock's wrap");
     Check(!GiverSkipped(skips, 9, 500), "a giver never skipped");
 
+    Check(GiverHeld(1000, 1000 + GIVER_HELD_MS) && !GiverHeld(1000, 1001 + GIVER_HELD_MS),
+          "the giver last tried is the bot's until the pause is over");
+    Check(GiverHeld(0xFFFFFF00u, 500), "held across the clock's wrap");
+    Check(GIVER_HELD_MS > 8000, "a full server's 8 s between two acts lose no giver (PB13d)");
+
     std::unordered_map<int, float> const places{{1, 30.0f}, {2, 10.0f}, {3, 5.0f}, {4, 20.0f}, {5, 40.0f}};
     std::vector<int> asked;
     auto yardsTo = [&](int giver) -> std::optional<float>
