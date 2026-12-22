@@ -5268,7 +5268,7 @@ bool ArenaTactics::Execute(Event /*event*/)
         botAI->ChangeStrategy("-buff", BOT_STATE_NON_COMBAT);
 
     Unit* target = bot->GetVictim();
-    if (target)
+    if (target && !IsHiddenEnemyPlayer(bot, target))
     {
         bool losBlocked = !bot->IsWithinLOSInMap(target) || fabs(bot->GetPositionZ() - target->GetPositionZ()) > 5.0f;
 

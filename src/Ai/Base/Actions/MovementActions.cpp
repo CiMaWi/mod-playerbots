@@ -49,6 +49,7 @@
 #include "Position.h"
 #include "PositionValue.h"
 #include "PvpTestCounters.h"
+#include "PvpValues.h"
 #include "Random.h"
 #include "ReachRule.h"
 #include "ServerFacade.h"
@@ -828,7 +829,7 @@ bool TrackChasePoint(PlayerbotAI* botAI, Player* bot, Unit* target, float reach,
 
 bool MovementAction::ReachCombatTo(Unit* target, float distance)
 {
-    if (!IsMovingAllowed(target))
+    if (!IsMovingAllowed(target) || IsHiddenEnemyPlayer(bot, target))
         return false;
 
     float tx = target->GetPositionX();

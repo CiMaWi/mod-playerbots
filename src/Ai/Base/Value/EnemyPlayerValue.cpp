@@ -30,9 +30,8 @@ constexpr char const* REFUSAL_EXCLUSION = "exclusion";
 constexpr char const* REFUSAL_NOT_VISIBLE = "not_visible";
 constexpr char const* REFUSAL_MASTER = "master";
 
-// Today's target checks on an enemy player after the parent's filter. Outside battlegrounds today's scan takes only
-// enemies who can see the bot; a bot entering by enthusiasm (`byRules`) needs its own sight of the enemy, so a rogue
-// that stealthed beside its pick still attacks it (WP4b)
+// Today's target checks on an enemy player after the parent's filter. The bot needs its own sight of the enemy; whether
+// the enemy sees the bot does not count, so a stealthed bot may open on one unaware of it (WP4b)
 char const* EnemyRefusal(PlayerbotAI* botAI, Player* bot, Unit* unit, bool const byRules)
 {
     bool inCannon = botAI->IsInVehicle(false, true);
@@ -47,7 +46,7 @@ char const* EnemyRefusal(PlayerbotAI* botAI, Player* bot, Unit* unit, bool const
         (!inCannon && enemy->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE)))
         return REFUSAL_NOT_TARGET;
     // Stealth and invisibility: !enemy->HasStealthAura() && !enemy->HasInvisibilityAura() is left to the sight check
-    if (!((byRules || bot->InBattleground()) ? bot->CanSeeOrDetect(enemy) : enemy->CanSeeOrDetect(bot)))
+    if (!bot->CanSeeOrDetect(enemy))
         return REFUSAL_NOT_VISIBLE;
     if (enemy->HasSpiritOfRedemptionAura())
         return REFUSAL_NOT_TARGET;
@@ -107,6 +106,12 @@ char const* NearestEnemyPlayersValue::Refusal(Unit* unit, bool byRules)
     return EnemyRefusal(botAI, bot, unit, byRules);
 }
 
+Unit* EnemyPlayerValue::Get()
+{
+    Unit* const enemy = UnitCalculatedValue::Get();
+    return IsHiddenEnemyPlayer(bot, enemy) ? nullptr : enemy;
+}
+
 Unit* EnemyPlayerValue::Calculate()
 {
     // The enemy scan (with the nearest enemy players' refresh when due); WorldPvp balance counts the local balance
@@ -145,8 +150,7 @@ Unit* EnemyPlayerValue::Calculate()
         // (one that does not attack it), or both sides of a stalemate take each other up again and flee
         if (IsUnavailableCombatTarget(bot, pTarget) || WorldPvp::LeftAlone(botAI, pTarget))
             continue;
-        if (pTarget == pVictim || !pTarget->IsPlayer() ||
-            !(bot->InBattleground() ? bot->CanSeeOrDetect(pTarget) : pTarget->CanSeeOrDetect(bot)) ||
+        if (pTarget == pVictim || !pTarget->IsPlayer() || !bot->CanSeeOrDetect(pTarget) ||
             !bot->IsWithinDist(pTarget, VISIBILITY_DISTANCE_NORMAL))
             continue;
 
@@ -240,7 +244,7 @@ Unit* EnemyPlayerValue::Calculate()
                     if (!IsUnavailableCombatTarget(bot, pAttacker) && pAttacker->IsPlayer() &&
                         bot->IsWithinDist(pAttacker, maxAggroDistance * 2.0f) && bot->IsWithinLOSInMap(pAttacker) &&
                         pAttacker != pVictim && !exclusions.count(pAttacker->GetGUID()) &&
-                        (bot->InBattleground() ? bot->CanSeeOrDetect(pAttacker) : pAttacker->CanSeeOrDetect(bot)))
+                        bot->CanSeeOrDetect(pAttacker))
                         return pAttacker;
             }
         }
