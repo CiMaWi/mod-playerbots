@@ -126,7 +126,7 @@ public:
     // nothing to say. The figures are the member's rates (worth per minute) on the shared plan and alone and its margin
     struct Leave
     {
-        char const* word = nullptr;  // rule, activity or away (GroupLeave's causes); null: it stays
+        char const* word = nullptr;  // rule, activity, away or apart (GroupLeave's causes); null: it stays
         bool reviewed = false;       // the one rule reviewed it at a break
         float shared = 0.0f;
         float alone = 0.0f;
@@ -137,8 +137,13 @@ public:
     // entry): leaves at once for an activity chosen since it became a member (`activity`, its goal's start), after an
     // interlude longer than AwaySeconds (the board's awaySince; WS20f2: or off its plan's map that long, AwayUse), or
     // when its review at a break found it the member
-    // that falls shortest of the one rule (QuestGroupRules::Leaver); once per leave. A review it passed is said once
-    Leave Leaving(uint64 member, bool activity, uint32 goalStartedMs);
+    // that falls shortest of the one rule (QuestGroupRules::Leaver); once per leave. A review it passed is said once.
+    // Groups-2 GR26b (GR.19): and at once while its own trip (`ownTrip`, QuestGroupRules::OwnTripMap) ends on another
+    // continent than the group's stop
+    Leave Leaving(uint64 member, bool activity, uint32 goalStartedMs, std::optional<uint32> ownTrip);
+    // Groups-2 GR26b: the member's stone takes it to `map`: its word (`apart`) when it leaves for that, once per leave;
+    // null: it stays, or has no board entry. The member's map thread
+    char const* LeavesApart(uint64 member, uint32 map);
     // Groups-2 GR16d (plan 3.4(c), WS.36 with the person a member): a company member's stay rule. The board reviews it
     // as a questing member (its share's figure AtPerson; the person is never reviewed, so never the leaver), and its
     // plan's take reads the review here instead of Leaving: `stays` false once a review found it the member that falls
@@ -319,8 +324,6 @@ public:
     static bool HandleFormCommand(ChatHandler* handler, char const* args);
     static bool HandleListCommand(ChatHandler* handler, char const* args);
     static bool HandleCheckCommand(ChatHandler* handler, char const* args);
-    // Groups GR26a, a test seam (GM): playerbots qgroup spot <bot> <dx> <dy> moves the spot of the bot's held stop
-    static bool HandleSpotCommand(ChatHandler* handler, char const* args);
     // WS18i (WS.67): playerbots group show [bot] [members=N]; read only
     static bool HandleShowCommand(ChatHandler* handler, char const* args);
 

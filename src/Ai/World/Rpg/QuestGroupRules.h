@@ -14,8 +14,10 @@
 #include <map>
 #include <optional>
 #include <span>
+#include <string_view>
 #include <utility>
 
+#include "ClassQuestRules.h"
 #include "EliteQuestRules.h"
 #include "GoalModel.h"
 #include "QuestOrderTypes.h"
@@ -98,7 +100,8 @@ enum class Verdict : std::uint8_t
     Stay,
     Activity,  // leaves: chose something that is not the group's
     Away,      // leaves: an interlude too long
-    Rate       // leaves: its own route pays better (the plan's word `rule`)
+    Rate,      // leaves: its own route pays better (the plan's word `rule`)
+    Apart      // leaves: its own trip goes to another continent than the group's stop (groups-2 GR26b)
 };
 
 enum class Answer : std::uint8_t
@@ -121,6 +124,8 @@ inline char const* Word(Verdict verdict)
             return "away";
         case Verdict::Rate:
             return "rule";
+        case Verdict::Apart:
+            return "apart";
         default:
             return "stay";
     }
@@ -176,6 +181,46 @@ inline Use Classify(Goals::GoalKind kind, bool classQuest, bool runningBack, boo
         default:
             return Use::Activity;
     }
+}
+
+// Groups-2 GR26b (GR.19): a member is not on one continent while its group works on another. One test, asked before the
+// member's stone home is cast, while its class quest elsewhere is its goal, and at a join: whether a trip of its own
+// ends on another continent (`own`, a map id) than the group's stop lies on (`stop`). False when either is unknown or
+// no continent (an instance, the tram): there is no sea between them to cross and cross back
+constexpr bool IsContinent(std::uint32_t map) { return map == 0 || map == 1 || map == 530 || map == 571; }
+
+constexpr bool Apart(std::optional<std::uint32_t> own, std::optional<std::uint32_t> stop)
+{
+    return own && stop && *own != *stop && IsContinent(*own) && IsContinent(*stop);
+}
+
+// Whether a goal is the class quest's trip, also with the suffix of a place on another map (GoalModel's MarkOtherMap)
+inline bool IsClassQuest(Goals::Goal const& goal)
+{
+    constexpr std::string_view OTHER_MAP = "_other_map";
+    std::string_view reason = goal.reason;
+    if (reason.ends_with(OTHER_MAP))
+        reason.remove_suffix(OTHER_MAP.size());
+    return goal.kind == Goals::GoalKind::Quest && reason == ClassQuests::REASON_WORD;
+}
+
+// The map a member's trip of its own ends on, for Apart: the class quest's giver, the stone's bind. None for any other
+// goal: the group's share is the way to its stop, an errand's place may be unset
+inline std::optional<std::uint32_t> OwnTripMap(Goals::Goal const& goal)
+{
+    if (IsClassQuest(goal) || (goal.kind == Goals::GoalKind::Errand && Goals::HearthErrandReason(goal.reason)))
+        return goal.place.map;
+    return std::nullopt;
+}
+
+// The verdict on a member's own goal: a trip apart leaves whenever it was chosen (the group's stop may move away from
+// it); an activity when it was chosen as a member (`asMember`)
+constexpr Verdict OwnGoal(bool activity, bool asMember, std::optional<std::uint32_t> ownTrip,
+                          std::optional<std::uint32_t> stop)
+{
+    if (Apart(ownTrip, stop))
+        return Verdict::Apart;
+    return activity && asMember ? Verdict::Activity : Verdict::Stay;
 }
 
 // Groups-guilds WS19f (WS.74): a lone bot's field order looks for players to ask at its scan moments, at most every
@@ -486,6 +531,7 @@ struct Stop
     std::uint32_t node{0};  // 0: none held
     std::uint32_t begunMs{0};
     std::uint32_t boundMs{0};  // begunMs and BoundMs of the order that took it
+    std::uint32_t mapId{0};    // that order's map
 
     bool Held() const { return node != 0; }
 };
@@ -751,6 +797,12 @@ public:
     std::uint32_t Left() const { return _left; }
     std::uint32_t WaitFromMs() const { return _waitFromMs; }  // the wait for away members began; 0: none
     StopFacts const& Facts() const { return _facts; }
+    // Groups-2 GR26b: the map of the group's stop: the held one's, else where its newest plan leads (`planned`: none
+    // without a plan)
+    std::optional<std::uint32_t> StopMap(std::optional<std::uint32_t> planned) const
+    {
+        return _stop.Held() ? std::optional<std::uint32_t>(_stop.mapId) : planned;
+    }
 
     // A published plan, its first order (null: none) and that order's stop's facts. At the held stop it renews them
     // and starts or ends the wait; elsewhere nobody's needs list the held stop any more. A plan whose first stop is the
@@ -778,7 +830,8 @@ public:
         }
         if (first && first->node && first->node != _left)
         {
-            _stop = {first->word, first->node, nowMs, nowMs + BoundMs(first->walkMinutes, first->minutes, tuning)};
+            _stop = {first->word, first->node, nowMs, nowMs + BoundMs(first->walkMinutes, first->minutes, tuning),
+                     first->mapId};
             _facts = {};
             _waitFromMs = 0;
             Renew(presentWork, awayWork, nowMs);

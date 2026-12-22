@@ -60,7 +60,6 @@
 #include "QuestGroupRules.h"
 #include "QuestPackets.h"
 #include "RandomPlayerbotMgr.h"
-#include "StringConvert.h"
 #include "StringFormat.h"
 #include "TestConstraints.h"
 #include "ThreadCheck.h"
@@ -516,6 +515,8 @@ struct QuestGroupBoard::Published
     // no member on its map has an order (GroupRoute::NoPlan), the group ends
     uint8 offMap = 0;
     bool noPlan = false;
+    // Groups-2 GR26b: the map its first stop lies on (FirstStop), the plan's own map without one
+    std::optional<uint32> stopMap;
 };
 
 struct QuestGroupBoard::State
@@ -631,6 +632,9 @@ struct QuestGroupBoard::State
         // was no plan: the group's end is asked once (Update ends its purpose)
         uint32 asker = 0;
         bool ending = false;
+
+        // Groups-2 GR26b: the map of the group's stop; none before its first plan
+        std::optional<uint32> StopMap() const { return hold.StopMap(published ? published->stopMap : std::nullopt); }
     };
 
     // WS17c: the hold's answer. A stop over is written as `stop_over` by every present member at its next take (a
@@ -1006,6 +1010,8 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
                         bool presentWork = false;
                         uint32 awayWork = 0;
                         size_t const firstStop = FirstStop(plan.route.orders);
+                        published->stopMap =
+                            firstStop < plan.route.orders.size() ? plan.route.orders[firstStop].mapId : plan.map;
                         for (size_t i = 0; i < count; ++i)
                         {
                             Planner::GroupRoute::MemberRoute const& own = plan.members[i].route;
@@ -1257,7 +1263,8 @@ bool QuestGroupBoard::NoteNoOptions(uint64 member)
     return true;
 }
 
-QuestGroupBoard::Leave QuestGroupBoard::Leaving(uint64 member, bool activity, uint32 goalStartedMs)
+QuestGroupBoard::Leave QuestGroupBoard::Leaving(uint64 member, bool activity, uint32 goalStartedMs,
+                                                std::optional<uint32> ownTrip)
 {
     Leave leave;
     if (!_members.load(std::memory_order_relaxed))
@@ -1277,9 +1284,12 @@ QuestGroupBoard::Leave QuestGroupBoard::Leaving(uint64 member, bool activity, ui
     Planner::QuestGroupRules::Tuning const& tuning = QuestGroupConfigStorage();
     uint32 const now = getMSTime();
 
-    // An activity leaves at once, when it was chosen as a member (a goal of before the join is not the group's choice)
-    if (activity && static_cast<int32>(goalStartedMs - state.since) >= 0)
-        leave.word = Planner::QuestGroupRules::Word(Planner::QuestGroupRules::Verdict::Activity);
+    // An activity leaves at once, when it was chosen as a member (a goal of before the join is not the group's choice);
+    // groups-2 GR26b: a trip of its own to another continent than the group's stop, whenever it was chosen
+    Planner::QuestGroupRules::Verdict const ownGoal = Planner::QuestGroupRules::OwnGoal(
+        activity, static_cast<int32>(goalStartedMs - state.since) >= 0, ownTrip, entry.StopMap());
+    if (ownGoal != Planner::QuestGroupRules::Verdict::Stay)
+        leave.word = Planner::QuestGroupRules::Word(ownGoal);
     // An interlude keeps the member up to AwaySeconds, by the board's view of when it went away; WS20f2 (WS.84): so
     // does a member off its plan's map (AwayUse), from that plan's publish
     else if (uint32 const since = state.away ? state.awaySince : state.offMapSince;
@@ -1319,6 +1329,19 @@ QuestGroupBoard::Leave QuestGroupBoard::Leaving(uint64 member, bool activity, ui
     if (leave.word)
         state.leaving = true;
     return leave;
+}
+
+char const* QuestGroupBoard::LeavesApart(uint64 member, uint32 map)
+{
+    if (!_members.load(std::memory_order_relaxed))
+        return nullptr;
+    std::lock_guard<std::mutex> lock(_state->mutex);
+    State::Member* own = nullptr;
+    State::Entry const* const entry = _state->EntryOf(member, &own);
+    if (!entry || own->leaving || !Planner::QuestGroupRules::Apart(map, entry->StopMap()))
+        return nullptr;
+    own->leaving = true;
+    return Planner::QuestGroupRules::Word(Planner::QuestGroupRules::Verdict::Apart);
 }
 
 bool QuestGroupBoard::FollowReach(uint32 group, float yards)
@@ -2576,41 +2599,6 @@ bool QuestGroupBoard::HandleListCommand(ChatHandler* handler, char const* /*args
                                  board._state->dropped, board._state->pairs.Stamped(), board._state->pairs.InFlight());
     }
     handler->PSendSysMessage("QGROUP list: {} groups", count);
-    return true;
-}
-
-bool QuestGroupBoard::HandleSpotCommand(ChatHandler* handler, char const* args)
-{
-    PLAYERBOT_CHECK_WORLD_THREAD("QuestGroupBoard::HandleSpotCommand");
-    std::vector<std::string_view> const words = GroupPurposeRules::Words(args ? args : "");
-    Optional<float> const dx = words.size() == 3 ? Acore::StringTo<float>(words[1]) : std::nullopt;
-    Optional<float> const dy = words.size() == 3 ? Acore::StringTo<float>(words[2]) : std::nullopt;
-    if (!dx || !dy)
-    {
-        handler->SendErrorMessage("QGROUP spot: usage spot <bot> <dx> <dy>");
-        return false;
-    }
-    std::string const name(words.front());
-    Player* bot = ObjectAccessor::FindPlayerByName(name);
-    if (!bot)
-    {
-        handler->SendErrorMessage("QGROUP spot: {} is not online", name);
-        return false;
-    }
-
-    QuestGroupBoard& board = Instance();
-    std::lock_guard<std::mutex> lock(board._state->mutex);
-    State::Member* own = nullptr;
-    State::Entry* const entry = board._state->EntryOf(bot->GetGUID().GetRawValue(), &own);
-    if (!entry || !entry->spot.set || entry->spot.node != entry->hold.Held().node)
-    {
-        handler->SendErrorMessage("QGROUP spot: {} has no spot at a held stop", name);
-        return false;
-    }
-    Planner::QuestFieldExec::Spot& spot = entry->spot;
-    spot.MoveTo(spot.x + *dx, spot.y + *dy, spot.z);
-    board._state->MarkWork(*entry, bot->GetGUID().GetRawValue());
-    handler->PSendSysMessage("QGROUP spot: moved to {:.1f} {:.1f}", spot.x, spot.y);
     return true;
 }
 
