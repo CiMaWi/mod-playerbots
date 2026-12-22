@@ -48,7 +48,7 @@ namespace SR = SteeringRules;
 using Steering::Rank;
 using Steering::RankValue;
 
-constexpr int INVARIANTS = 11;
+constexpr int INVARIANTS = 13;
 
 struct Tally
 {
@@ -872,6 +872,102 @@ void BackCounts()
     }
 }
 
+template <std::size_t N>
+std::uint64_t EnemyOf(FP::Role role, std::array<FP::Attacker, N> const& near, std::uint64_t last = 0,
+                      std::uint64_t stepFrom = 0)
+{
+    FP::BackPick pick;
+    pick.role = role;
+    pick.selected = 1;
+    pick.last = last;
+    pick.stepFrom = stepFrom;
+    for (FP::Attacker const& unit : near)
+        pick.Offer(unit);
+    return pick.Enemy();
+}
+
+// I-FP12 (VP4): the enemy a ranged bot steps back from: the nearest melee attacker that is after it, else its target
+void BackPicks()
+{
+    currentCase = "back-picks";
+    using FP::Role;
+    using FP::Style;
+    using Pair = std::array<FP::Attacker, 2>;
+    // The target (1) far off and after another unit, the other one (2) at the bot
+    FP::Attacker const target{1, 25.0f, 5.0f, false, Style::Melee};
+    auto const second = [&](float yards, bool afterBot, Style style, std::uint64_t last = 0, std::uint64_t step = 0)
+    { return EnemyOf(Role::Ranged, Pair{{target, {2, yards, 5.0f, afterBot, style}}}, last, step); };
+    Check(12, second(4.0f, true, Style::Melee) == 2, "a ranged bot backs from the melee attacker, not from its target");
+    Check(12, second(4.0f, false, Style::Melee) == 1, "not from an enemy that a tank or a pet holds");
+    Check(12, second(4.0f, true, Style::Range) == 1, "not from a caster that is after it");
+    Check(12, second(4.0f, true, Style::Close) == 2 && second(12.0f, true, Style::Close) == 1,
+          "from one that fights either way only where it fights in melee");
+    Check(12, second(12.0f, true, Style::Close, 2) == 2, "... and it stays named while it comes back from a step");
+    Check(12, second(FP::CHASER_YARDS + 1.0f, true, Style::Melee, 2) == 1, "an attacker far off is not named");
+
+    // Several: the nearest; the step under way keeps its enemy while that is after the bot
+    using Three = std::array<FP::Attacker, 3>;
+    Three three{{target, {2, 5.0f, 5.0f, true, Style::Melee}, {3, 3.0f, 5.0f, true, Style::Melee}}};
+    Check(12, EnemyOf(Role::Ranged, three) == 3, "from the nearest of two");
+    Check(12, EnemyOf(Role::Ranged, three, 2, 2) == 2 && EnemyOf(Role::Healer, three, 2, 2) == 2,
+          "a step under way goes on from its own enemy");
+    three[1].afterBot = false;
+    Check(12, EnemyOf(Role::Ranged, three, 2, 2) == 3, "... until that one is after somebody else");
+
+    // The target in reach, an attacker that is not: the target's reach comes first
+    Three const reach{{{1, 4.0f, 5.0f, false, Style::Range}, {2, 15.0f, 5.0f, true, Style::Melee}, {}}};
+    Check(12, EnemyOf(Role::Ranged, reach) == 1, "the target in reach goes before an attacker that is not");
+    std::array<FP::Attacker, 1> const alone{{target}};
+    Check(12, EnemyOf(Role::Ranged, alone) == 1, "with no attacker, from the target");
+    for (int order = 0; order < 6; ++order)
+    {
+        Three mixed{{target, {2, 5.0f, 5.0f, true, Style::Melee}, {3, 3.0f, 5.0f, true, Style::Melee}}};
+        std::swap(mixed[0], mixed[static_cast<std::size_t>(order % 3)]);
+        std::swap(mixed[1], mixed[static_cast<std::size_t>(1 + order / 3)]);
+        Check(12, EnemyOf(Role::Ranged, mixed) == 3, "the order the units come in does not count");
+    }
+}
+
+// I-FP13 (VP4): a fight with an enemy player that can hurt the bot is hard, whatever is judged; and both rules at once:
+// the slowed player that chases the bot while it fights another one
+void HardFights()
+{
+    currentCase = "hard-fights";
+    Check(13, FP::HardFight(false, 1.0f, true), "a fight with a player is hard with no judgement");
+    Check(13, !FP::HardFight(false, 0.1f, false), "a forecast of a fight that is not judged counts for nothing");
+    Check(13, FP::HardFight(true, 0.4f, false) && !FP::HardFight(true, 0.6f, false),
+          "a judged fight is hard by its forecast, as before");
+    Check(13, FP::PlayerCanHurt(true, true, 80, 71), "a player the bot perceives can hurt it");
+    Check(13, !FP::PlayerCanHurt(false, true, 80, 71), "one it does not perceive makes no fight hard");
+    Check(13, !FP::PlayerCanHurt(true, false, 80, 71) && !FP::PlayerCanHurt(true, true, 71, 71),
+          "nor one that may not attack it, nor one of a grey level");
+
+    // The case: a player slowed by half at the bot, between it and its target; the step stays in the bot's own reach
+    StepOut s;
+    for (int kind = 0; kind < 3; ++kind)
+    {
+        bool const player = kind > 0;
+        bool const room = kind < 2;
+        float const x = room ? 15.0f : 24.0f;
+        Fight w = Base(FP::Role::Ranged, 40.0f, x, 0.0f);
+        Put(w, Creature(2, x - 3.5f, 0.0f, 0.0f), true);
+        SR::Unit& chaser = UnitOf(w, 2);
+        chaser.targetsBot = true;
+        chaser.allowedSpeed = 4.0f;
+        w.f.enemyId = EnemyOf(FP::Role::Ranged, std::array<FP::Attacker, 2>{{{1, x, 5.0f, true, FP::Style::Range},
+                                                                             {2, 3.5f, 5.0f, true, FP::Style::Melee}}});
+        w.f.enemyReach = 5.0f;
+        w.f.enemySpeed = 4.0f;
+        w.f.enemyFreeSpeed = 8.0f;
+        w.f.hardFight = FP::HardFight(false, 1.0f, player);
+        Step(w, s, false);
+        int const at = Find(s, Rank::FightBack, SR::Kind::FartherThan);
+        Check(13, player && room ? at >= 0 && std::fabs(s.entries[at].range - 12.0f) < 0.01f : at < 0,
+              "a long step from a slowed player; none from a creature slowed as much, nor out of its own reach");
+        Check(12, !player || !room || (at >= 0 && s.entries[at].unitId == 2), "the step leads away from the chaser");
+    }
+}
+
 // CF13g: the place and back facts from today's conditions (FP5), a veto switching a row off (FP2), and the rows an
 // action latched ending with the selected target, their anchor and reach with them (I-FP4)
 void PlaceBackFacts()
@@ -895,23 +991,17 @@ void PlaceBackFacts()
               !FP::PlaceWanted(Role::Healer, true, true, false, true),
           "no place for ranged bots and healers");
 
-    Fight w = Base(Role::Ranged, 30.0f, 4.0f, 0.0f);
-    Put(w, Creature(2, 12.0f, 0.0f, 10.0f), true);
-    Put(w, Creature(3, 8.0f, 0.0f, 10.0f), true);
-    Put(w, Creature(4, 6.0f, 0.0f, 10.0f), true);
-    UnitOf(w, 2).targetsBot = true;
-    UnitOf(w, 3).targetsBot = true;
-    w.f.units = w.units.data();
-    w.f.unitCount = w.unitCount;
-    w.f.fightsUs = w.fightsUs.data();
-    Check(0, FP::BackEnemy(w.f, 1) == 1, "a ranged bot keeps out of its target's reach");
-    w.f.role = Role::Healer;
-    Check(0, FP::BackEnemy(w.f, 1) == 3, "a healer out of its nearest attacker's");
-    UnitOf(w, 2).targetsBot = false;
-    UnitOf(w, 3).targetsBot = false;
-    Check(0, FP::BackEnemy(w.f, 1) == 1, "a healer no unit attacks keeps out of its target's");
-    w.f.role = Role::Melee;
-    Check(0, FP::BackEnemy(w.f, 1) == 0, "the place roles have no back");
+    // The bot at 4 yd from its target (1), attackers at 8 (2) and 4 (3), a unit nearer that is after nobody (4)
+    std::array<FP::Attacker, 4> near{{{1, 4.0f, 5.0f, false, FP::Style::Melee},
+                                      {2, 8.0f, 5.0f, true, FP::Style::Range},
+                                      {3, 4.0f, 5.0f, true, FP::Style::Range},
+                                      {4, 2.0f, 5.0f, false, FP::Style::Melee}}};
+    Check(0, EnemyOf(Role::Ranged, near) == 1, "a ranged bot keeps out of its target's reach");
+    Check(0, EnemyOf(Role::Healer, near) == 3, "a healer out of its nearest attacker's");
+    near[1].afterBot = false;
+    near[2].afterBot = false;
+    Check(0, EnemyOf(Role::Healer, near) == 1, "a healer no unit attacks keeps out of its target's");
+    Check(0, EnemyOf(Role::Melee, near) == 0 && EnemyOf(Role::Tank, near) == 0, "the place roles have no back");
 
     StepOut s;
     Fight place = Base(Role::Melee, 5.0f, 0.0f, 3.0f);
@@ -2550,6 +2640,8 @@ void HandMade()
     BackGains();
     BackCounts();
     PlaceBackFacts();
+    BackPicks();
+    HardFights();
     ReachKinds();
     WalkFirst();
     StepFirst();
@@ -2570,7 +2662,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 44> MUTANTS{{
+constexpr std::array<MutantRow, 49> MUTANTS{{
     {FP::Mutant::RefusesForeign, "refuses a movement that is not the layer's", 1},
     {FP::Mutant::KeepOutsAlone, "tests each keep-out alone", 2},
     {FP::Mutant::HoldBelowReach, "holds the cast below the reach", 3},
@@ -2615,6 +2707,11 @@ constexpr std::array<MutantRow, 44> MUTANTS{{
     {FP::Mutant::PathNeverWaits, "lets a path go into an area without a wait", 11},
     {FP::Mutant::PathWaitsForever, "waits at an area's edge without end", 11},
     {FP::Mutant::CrossingTurnsBack, "turns back halfway through an area", 11},
+    {FP::Mutant::BackTargetOnly, "keeps out of the target's reach only", 12},
+    {FP::Mutant::BackFromAnybodys, "backs from an enemy that another unit holds", 12},
+    {FP::Mutant::BackFromCasters, "backs from a caster as from a melee attacker", 12},
+    {FP::Mutant::HardOnlyJudged, "knows a hard fight only by its forecast", 13},
+    {FP::Mutant::HardByUnseen, "counts a player the bot does not perceive", 13},
 }};
 
 void Mutants()

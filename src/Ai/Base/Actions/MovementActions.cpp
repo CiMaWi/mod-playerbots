@@ -1766,9 +1766,9 @@ bool MovementAction::GrantFightRow(Steering::FightRow row, std::uint64_t anchorI
 bool FleeAction::Execute(Event /*event*/)
 {
     granted = false;
-    Unit* target = AI_VALUE(Unit*, "current target");
-    if (!(target && GrantFightRow(Steering::FightRow::Back, 0)) &&
-        !MoveAway(target, sPlayerbotAIConfig.FleeDistance, true))
+    Unit* enemy = Steering::BackEnemy(botAI);
+    if (!(enemy && GrantFightRow(Steering::FightRow::Back, 0)) &&
+        !MoveAway(enemy, sPlayerbotAIConfig.FleeDistance, true))
         return false;
 
     // G3a: fleeRuns (both arms of a counted match; the Kite tactic zeroes flee for a bot that knows it, DT.3)
@@ -1781,11 +1781,8 @@ bool FleeAction::isUseful()
     if (bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL) != nullptr)
         return false;
 
-    Unit* target = AI_VALUE(Unit*, "current target");
-    if (target && target->IsInWorld() && !bot->IsWithinMeleeRange(target))
-        return false;
-
-    return true;
+    Unit* enemy = Steering::BackEnemy(botAI);
+    return !enemy || bot->IsWithinMeleeRange(enemy);
 }
 
 namespace

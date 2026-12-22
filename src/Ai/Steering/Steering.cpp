@@ -25,6 +25,7 @@
 #include "CastBreakRules.h"
 #include "CellImpl.h"
 #include "Chat.h"
+#include "CombatManager.h"
 #include "CombatRecord.h"
 #include "Creature.h"
 #include "EngineRules.h"
@@ -33,6 +34,7 @@
 #include "FightAreaRules.h"
 #include "FightAreas.h"
 #include "FightShiftRules.h"
+#include "Formulas.h"
 #include "GameTime.h"
 #include "GridNotifiers.h"
 #include "Group.h"
@@ -655,6 +657,13 @@ SteeringRules::WayHeights KeptHeights(Player* bot, SteeringRules::WayHeights con
     return way;
 }
 
+// Whether the unit is after the bot: a player by its target, else by its victim
+bool AfterBot(Player const* bot, Unit const* unit)
+{
+    Player const* const player = unit->ToPlayer();
+    return player ? player->GetTarget() == bot->GetGUID() : unit->GetVictim() == bot;
+}
+
 SteeringRules::Unit Describe(Player* bot, Unit* unit, SteeringRules::WayHeights const& way)
 {
     SteeringRules::Unit seen;
@@ -699,7 +708,7 @@ SteeringRules::Unit Describe(Player* bot, Unit* unit, SteeringRules::WayHeights 
 
     Unit* victim = unit->GetVictim();
     if (seen.side == SteeringRules::Side::Enemy)
-        seen.targetsBot = player ? player->GetTarget() == bot->GetGUID() : victim == bot;
+        seen.targetsBot = AfterBot(bot, unit);
     if (creature && creature->IsInEvadeMode())
         seen.state = SteeringRules::UnitState::RunsHome;
     else if (unit->IsInCombat() && victim)
@@ -1168,6 +1177,7 @@ void ForgetFight(Player* bot, Store& store)
     store.fightRaw = false;
     store.fightSightId = 0;
     store.fightWhyAnchor = 0;
+    store.fightBack = Store::BackAnswer{};
     store.fightPath = false;
     store.fightPathing = false;
     store.areaSearchMs = 0;
@@ -2062,6 +2072,95 @@ void FillEnemyPace(FightPlaceRules::Facts& f, Unit const* enemy)
         f.slowLeftSeconds = static_cast<float>(leftMs) / 1000.0f;
 }
 
+// VP4: how the unit fights, as a player sees it: a player by its class and form, a creature by the engine's range mode,
+// a player's pet by its power (one with mana may fight either way)
+FightPlaceRules::Style StyleOf(Unit const* unit)
+{
+    using FightPlaceRules::Style;
+    if (Player const* const player = unit->ToPlayer())
+    {
+        switch (player->getClass())
+        {
+            case CLASS_WARRIOR:
+            case CLASS_ROGUE:
+            case CLASS_DEATH_KNIGHT:
+                return Style::Melee;
+            case CLASS_DRUID:
+                switch (player->GetShapeshiftForm())
+                {
+                    case FORM_CAT:
+                    case FORM_BEAR:
+                    case FORM_DIREBEAR:
+                        return Style::Melee;
+                    case FORM_MOONKIN:
+                    case FORM_TREE:
+                        return Style::Range;
+                    default:
+                        return Style::Close;
+                }
+            case CLASS_PALADIN:
+            case CLASS_SHAMAN:
+                return Style::Close;
+            default:
+                return Style::Range;
+        }
+    }
+    if (unit->IsControlledByPlayer())
+        return unit->GetMaxPower(POWER_MANA) > 0 ? Style::Close : Style::Melee;
+    return Awareness::CastingOf(unit->ToCreature()).casts ? Style::Range : Style::Melee;
+}
+
+// VP4: the enemy FightBack keeps out of and whether an enemy player that can hurt the bot is in the fight, asked at
+// most once a step (STEP_MS), or when the selected target changed or the enemy named is gone, dead or hidden. It costs
+// the bot's attackers and its combat references with players; both live lists, so it does not need the near picture,
+// which a step without a row does not read
+Store::BackAnswer const& BackNow(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
+{
+    Store::BackAnswer& answer = store.fightBack;
+    Unit* const selected = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
+    std::uint64_t const selectedId = selected ? selected->GetGUID().GetRawValue() : 0;
+    auto const counts = [bot](Unit const* unit)
+    { return unit && unit->IsInWorld() && unit->IsAlive() && unit->GetMap() == bot->GetMap() && !unit->IsTotem(); };
+    if (answer.asked && answer.selected == selectedId && getMSTimeDiff(answer.atMs, now) < STEP_MS)
+    {
+        Unit const* const enemy = answer.enemy ? ObjectAccessor::GetUnit(*bot, ObjectGuid(answer.enemy)) : nullptr;
+        if (!answer.enemy || (counts(enemy) && !IsHiddenEnemyPlayer(bot, enemy)))
+            return answer;
+    }
+    FightPlaceRules::BackPick pick;
+    pick.role = store.fightArmed ? store.fightRole : RoleOf(bot);
+    pick.selected = counts(selected) && !IsHiddenEnemyPlayer(bot, selected) ? selectedId : 0;
+    pick.last = answer.enemy;
+    pick.stepFrom = store.fightMemory.back.yards > 0.0f ? store.fightMemory.back.enemyId : 0;
+    bool playerCanHurt = false;
+    int const greyLevel = Acore::XP::GetGrayLevel(bot->GetLevel());
+    // A unit offered twice changes nothing
+    auto const offer = [&](Unit const* unit)
+    {
+        float const yards = counts(unit) ? unit->GetExactDist2d(bot) : NEAR_YARDS;
+        if (yards >= NEAR_YARDS || bot->IsFriendlyTo(unit))
+            return;
+        bool const perceived = !IsHiddenEnemyPlayer(bot, unit);
+        if (unit->IsControlledByPlayer() && !playerCanHurt)
+            playerCanHurt =
+                FightPlaceRules::PlayerCanHurt(perceived, unit->IsValidAttackTarget(bot), unit->GetLevel(), greyLevel);
+        if (perceived)
+            pick.Offer(
+                {unit->GetGUID().GetRawValue(), yards, unit->GetMeleeRange(bot), AfterBot(bot, unit), StyleOf(unit)});
+    };
+    offer(selected);
+    for (Unit const* const attacker : bot->getAttackers())
+        offer(attacker);
+    for (auto const& [guid, ref] : bot->GetCombatManager().GetPvPCombatRefs())
+        offer(ref ? ref->GetOther(bot) : nullptr);
+    answer.asked = true;
+    answer.atMs = now;
+    answer.selected = selectedId;
+    answer.enemy = pick.Enemy();
+    answer.playerCanHurt = playerCanHurt;
+    return answer;
+}
+
 // FP4's sight of the anchor, asked of the engine at most every SIGHT_RECHECK_MS (the near fill's pace): CF.330's sight
 // of a point (SeesFromPoint) where the bot stands, eye to eye, with the arrival check's flags (a friend's the cast's).
 // IsWithinLOS(x, y, z + height) adds a second height and saw a heal draw's patient the pick could not. An anchor not
@@ -2264,7 +2363,7 @@ FightPlaceRules::Why KeepFight(PlayerbotAI* botAI, Player* bot, Store& store, st
     // face; the enemy whose strike reach a ranged bot or a healer keeps out of
     if (f.allowPlace)
         f.placeWanted = PlaceWantedNow(bot, f.role, f.targetId, f.groupAngle);
-    if (std::uint64_t const enemyId = f.allowBack ? FightPlaceRules::BackEnemy(f, selected) : 0)
+    if (std::uint64_t const enemyId = f.allowBack ? BackNow(botAI, bot, store, now).enemy : 0)
         if (Unit* enemy = ObjectAccessor::GetUnit(*bot, ObjectGuid(enemyId)))
         {
             f.enemyId = enemyId;
@@ -2273,10 +2372,9 @@ FightPlaceRules::Why KeepFight(PlayerbotAI* botAI, Player* bot, Store& store, st
             FillEnemyPace(f, enemy);
             if (store.fightCastMs)
                 f.nextCastSeconds = static_cast<float>(store.fightCastMs) / 1000.0f;
-            // Only a judged fight's forecast says how it ends
             AwarenessRules::FightAnswer const* const judged = Awareness::FightJudgement(botAI);
-            f.hardFight = judged && judged->scope == AwarenessRules::FightScope::Judged &&
-                          judged->stayEnd < FightPlaceRules::HARD_FIGHT_SHARE;
+            f.hardFight = FightPlaceRules::HardFight(judged && judged->scope == AwarenessRules::FightScope::Judged,
+                                                     judged ? judged->stayEnd : 1.0f, store.fightBack.playerCanHurt);
         }
     f.needsDistance = f.allowBack && store.fightTooClose &&
                       getMSTimeDiff(store.fightTooCloseMs, now) <= FightPlaceRules::TOO_CLOSE_MS;
@@ -3178,6 +3276,13 @@ bool SeesPoint(Player* bot, float x, float y, float z)
     return bot->GetMap()->isInLineOfSight(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ() + eye, x, y,
                                           z + eye, bot->GetPhaseMask(), LINEOFSIGHT_ALL_CHECKS,
                                           VMAP::ModelIgnoreFlags::Nothing);
+}
+
+Unit* BackEnemy(PlayerbotAI* botAI)
+{
+    Player* const bot = botAI->GetBot();
+    std::uint64_t const enemy = BackNow(botAI, bot, StoreOf(botAI), getMSTime()).enemy;
+    return enemy ? ObjectAccessor::GetUnit(*bot, ObjectGuid(enemy)) : nullptr;
 }
 
 bool EnemyCasts(Unit const* unit) { return unit->IsNonMeleeSpellCast(false, false, true); }

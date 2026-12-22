@@ -21,7 +21,7 @@
 // in, the steering layer's ranked entries out, or no order and why. A pure function of the facts, a small memory and
 // the time (FP1): nothing is stated, renewed or cleared by an action. Game-free, std only, fixed arrays, no allocation;
 // the layer's own step calls it at 5 Hz and puts the entries under its source (CF13c). Proven offline by
-// tests/fight-place-selftest.cpp against I-FP1 to I-FP6.
+// tests/fight-place-selftest.cpp against I-FP1 to I-FP13.
 //
 // Choices the design leaves open, stated for the review:
 // - The reach region is the disc of the role's reach around the reach's anchor. "Covers the reach region" is decided
@@ -105,10 +105,11 @@ constexpr float PLACE_RADIUS_SHARE = 0.25f;       // ... and its radius this sha
 constexpr float BACK_MARGIN_YARDS = 1.0f;         // FightBack: this much beyond the enemy's reach
 constexpr float BACK_STEP_YARDS = 15.0f;          // AU60c: a step from a slower enemy opens at most this much ...
 constexpr float BACK_HOME_YARDS = 25.0f;          // ... and draws it no farther from its home (the leash less 5 yd)
-constexpr double HARD_FIGHT_SHARE = 0.5;          // AU.22: a fight the bot expects to end below this health is hard
-constexpr float CAST_SECONDS = 1.5f;              // AU60c: the bot's next cast until one was seen (the global cooldown)
-constexpr std::uint32_t TOO_CLOSE_MS = 1000;      // AU60a: an interrupt refused for its least range needs distance
-constexpr float OUTER_RING = 0.95f;               // the outer samples of the reach region, inside its edge
+constexpr float CHASER_YARDS = 25.0f;         // VP4: an attacker farther than this is not named: beyond any step's end
+constexpr double HARD_FIGHT_SHARE = 0.5;      // AU.22: a fight the bot expects to end below this health is hard
+constexpr float CAST_SECONDS = 1.5f;          // AU60c: the bot's next cast until one was seen (the global cooldown)
+constexpr std::uint32_t TOO_CLOSE_MS = 1000;  // AU60a: an interrupt refused for its least range needs distance
+constexpr float OUTER_RING = 0.95f;           // the outer samples of the reach region, inside its edge
 constexpr std::array<std::size_t, 3> RING_SAMPLES{6, 12, 18};
 constexpr std::size_t REACH_SAMPLES = 1 + 6 + 12 + 18;
 constexpr std::uint32_t KITE_WATCH_MS = 10000;  // AU60d: a step's outcome is watched this long after it began
@@ -178,7 +179,12 @@ enum class Mutant : std::uint8_t
     PathBeforeDanger,        // I-FP11 (VP2): a path is the answer before the danger rows are asked
     PathNeverWaits,          // I-FP11: a path goes into an area without a wait
     PathWaitsForever,        // I-FP11: ... or waits as long as the area lasts
-    CrossingTurnsBack        // I-FP11: a crossing heeds the area it is in
+    CrossingTurnsBack,       // I-FP11: a crossing heeds the area it is in
+    BackTargetOnly,          // I-FP12 (VP4): a ranged bot keeps out of its target's reach only
+    BackFromAnybodys,        // I-FP12: ... or out of an enemy's that a tank or a pet holds
+    BackFromCasters,         // I-FP12: ... or out of a caster's
+    HardOnlyJudged,          // I-FP13 (VP4): a fight with an enemy player is hard only by a forecast
+    HardByUnseen             // I-FP13: a player the bot does not perceive makes it hard
 };
 
 inline Mutant mutant = Mutant::None;
@@ -245,7 +251,7 @@ struct Facts
     // FightPlace: today's conditions for it (the caller's); a tank's: the direction from the target to its group
     bool placeWanted = false;
     float groupAngle = 0.0f;
-    // FightBack: the enemy whose reach the bot keeps out of (a ranged bot's target, a healer's attacker), 0 for none,
+    // FightBack: the enemy whose reach the bot keeps out of (BackPick), 0 for none,
     // and its strike reach against the bot
     std::uint64_t enemyId = 0;
     float enemyReach = 0.0f;
@@ -260,7 +266,7 @@ struct Facts
     float enemyFreeSpeed = RUN_SPEED;
     bool enemyHoldEnds = false;
     float slowLeftSeconds = NO_END_SECONDS;
-    // ... the bot's next cast, and whether the bot expects to end this fight below half its health
+    // ... the bot's next cast, and whether the fight is hard (HardFight)
     float nextCastSeconds = CAST_SECONDS;
     bool hardFight = false;
     // FP2: the rows' permissions (a veto switches one off)
@@ -520,27 +526,103 @@ inline bool PlaceWanted(Role role, bool targetStands, bool inMelee, bool targetA
     return role == Role::Melee && !targetAfterBot;
 }
 
-// FightBack's enemy (FP5): a ranged bot's selected target; a healer's nearest attacker in the picture (a unit that
-// targets it), else its selected target; none for the place roles. The facts' position and picture are filled
-inline std::uint64_t BackEnemy(Facts const& f, std::uint64_t selected)
+// How a unit fights, as an observer sees it (VP4): by its class or kind, and Close by where it stands
+enum class Style : std::uint8_t
 {
-    if (f.role == Role::Ranged)
-        return selected;
-    if (f.role != Role::Healer)
-        return 0;
-    std::uint64_t enemy = selected;
-    float nearest = std::numeric_limits<float>::max();
-    for (std::size_t u = 0; u < f.unitCount; ++u)
+    Melee,
+    Range,
+    Close  // a kind that fights either way: melee once it stands within its strike reach of the bot
+};
+
+// A unit the bot perceives, for BackPick: an enemy in the fight or the bot's selected target
+struct Attacker
+{
+    std::uint64_t id = 0;
+    float yards = 0.0f;  // between the centres
+    float reach = 0.0f;  // its strike reach against the bot
+    bool afterBot = false;
+    Style style = Style::Melee;
+};
+
+// The one name of the enemy FightBack keeps out of (FP5, VP4): offer each attacker and the selected target, in any
+// order, then ask Enemy. A ranged bot's: the nearest melee attacker that is after it, else its target; the target also
+// while the bot stands in the target's reach and in no such attacker's. A healer's: its nearest attacker, else its
+// target. None for the place roles. While a step from an enemy still after the bot is under way, that enemy
+struct BackPick
+{
+    Role role = Role::Ranged;
+    std::uint64_t selected = 0;
+    std::uint64_t last = 0;      // the answer before: a Close unit in it still counts as melee while it stands off
+    std::uint64_t stepFrom = 0;  // the enemy of the step under way, 0 for none
+
+    std::uint64_t chaser = 0;
+    float chaserYards = std::numeric_limits<float>::max();
+    bool chaserReaches = false;
+    bool selectedReaches = false;
+    bool stepHolds = false;
+
+    void Offer(Attacker const& unit)
     {
-        Unit const& unit = f.units[u];
-        float const yards = SteeringRules::Length(SteeringRules::Sub(Point{unit.x, unit.y}, Point{f.x, f.y}));
-        if (unit.targetsBot && yards < nearest)
+        bool const reaches = unit.yards <= unit.reach + BACK_MARGIN_YARDS;
+        selectedReaches = selectedReaches || (unit.id == selected && reaches);
+        bool counts = unit.afterBot;
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+        counts = counts || mutant == Mutant::BackFromAnybodys;
+#endif
+        if (role == Role::Ranged)
         {
-            nearest = yards;
-            enemy = unit.id;
+            bool melee = unit.style == Style::Melee || (unit.style == Style::Close && (reaches || unit.id == last));
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+            melee = melee || mutant == Mutant::BackFromCasters;
+#endif
+            counts = counts && melee && unit.yards <= CHASER_YARDS;
         }
+        if (!counts)
+            return;
+        stepHolds = stepHolds || (stepFrom && unit.id == stepFrom);
+        if (unit.yards >= chaserYards)
+            return;
+        chaser = unit.id;
+        chaserYards = unit.yards;
+        chaserReaches = reaches;
     }
-    return enemy;
+
+    std::uint64_t Enemy() const
+    {
+        if (role != Role::Ranged && role != Role::Healer)
+            return 0;
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+        if (mutant == Mutant::BackTargetOnly && role == Role::Ranged)
+            return selected;
+#endif
+        if (stepHolds)
+            return stepFrom;
+        if (!chaser || (role == Role::Ranged && selectedReaches && !chaserReaches))
+            return selected;
+        return chaser;
+    }
+};
+
+// VP4: whether an enemy player (or its pet) can hurt the bot: perceived, allowed to attack it, and not so low that
+// its level is grey to the bot
+inline bool PlayerCanHurt(bool perceived, bool mayAttack, int level, int greyLevel)
+{
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+    if (mutant == Mutant::HardByUnseen)
+        perceived = true;
+#endif
+    return perceived && mayAttack && level > greyLevel;
+}
+
+// VP4: a hard fight (AU.22): one the bot expects to end badly, by a judged fight's forecast, or one with an enemy
+// player that can hurt it. No forecast is asked about players
+inline bool HardFight(bool judged, float stayEnd, bool playerCanHurt)
+{
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+    if (mutant == Mutant::HardOnlyJudged)
+        playerCanHurt = false;
+#endif
+    return playerCanHurt || (judged && static_cast<double>(stayEnd) < HARD_FIGHT_SHARE);
 }
 
 // FightBack's step from an enemy that is after the bot and cannot keep up with it, held or slower (AU60c, "kiting";

@@ -203,6 +203,17 @@ struct Store
     std::uint32_t kiteFromMs = 0;
     bool kiteWalks = false;
     bool kiteChannel = false;
+    // VP4: the enemy the bot keeps out of (0: none) and whether an enemy player that can hurt it is in the fight, as
+    // last asked for the target then selected (BackEnemy)
+    struct BackAnswer
+    {
+        bool asked = false;
+        std::uint32_t atMs = 0;
+        std::uint64_t selected = 0;
+        std::uint64_t enemy = 0;
+        bool playerCanHurt = false;
+    };
+    BackAnswer fightBack;
     bool fightForeign = false;
     std::uint32_t fightForeignMs = 0;
     bool fightRaw = false;
@@ -380,6 +391,10 @@ bool Sees(PlayerbotAI* botAI, Unit* unit);
 bool SeesFromPoint(Player* bot, float x, float y, float z, WorldObject const* target, bool castSight);
 // AU12a: the bot sees a place from where it stands: from its eye to its eye height over the ground there, all checks
 bool SeesPoint(Player* bot, float x, float y, float z);
+// VP4: the enemy the bot steps back from, nullptr for none (a melee bot or a tank, no target and no attacker): the one
+// answer for the "too close" triggers, the flee action and the layer's back row (FightPlaceRules::BackPick). Asked anew
+// at most once per step of the layer, so a trigger may read it at each check
+Unit* BackEnemy(PlayerbotAI* botAI);
 // AU60a: FightBack's two facts of the engine. The unit casts now (a cast or a channel; a caster that casts stands, F7);
 // the cast check refused an interrupt of the bot's for the spell's least range (NoteTooClose, from the cast check),
 // and that is no older than FightPlaceRules::TOO_CLOSE_MS
