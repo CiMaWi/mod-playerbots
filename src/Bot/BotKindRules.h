@@ -31,6 +31,14 @@ inline bool NoClientPlays(bool livingWorld, bool randomBotAccount, bool headless
     return livingWorld && randomBotAccount && headlessSession;
 }
 
+// Whether a person plays the character: a session with a client (a selfbot's AI is its own player's, not a bot's), or
+// the headless test player, which stands in for a client. A bot's session is headless from its construction, so the
+// answer also holds while a bot logs in, before its AI is attached
+inline bool IsPerson(bool headlessSession, bool testPlayer, bool botAI)
+{
+    return !botAI && (!headlessSession || testPlayer);
+}
+
 // What the ladder role (Playerbots.Ladder.Role) decides about bot arena teams and PvP gear
 struct ArenaRoleValues
 {
