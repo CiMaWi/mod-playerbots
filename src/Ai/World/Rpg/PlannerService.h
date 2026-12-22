@@ -285,7 +285,6 @@ bool HandleGoalCommand(ChatHandler* handler, char const* args);
 std::vector<std::string> PlannerStatus();
 
 bool HandleStatusCommand(ChatHandler* handler, char const* args);
-bool HandleSelftestCommand(ChatHandler* handler, char const* args);
 
 // The planner's indexes and crowding (WT12b, PlannerIndexes.cpp)
 // World thread, once after the pool started: gathers the spawns and zones, builds the indexes on a worker

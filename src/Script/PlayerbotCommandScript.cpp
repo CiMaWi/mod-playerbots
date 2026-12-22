@@ -296,7 +296,6 @@ public:
 
         static ChatCommandTable playerbotsRouteCommandTable = {
             {"status", TravelGraph::HandleStatusCommand, SEC_GAMEMASTER, Console::Yes},
-            {"selftest", TravelGraph::HandleSelftestCommand, SEC_GAMEMASTER, Console::Yes},
             {"go", HandleRouteGoCommand, SEC_GAMEMASTER, Console::Yes},
             {"corner", HandleRouteCornerCommand, SEC_GAMEMASTER, Console::Yes},
             {"move", HandleRouteMoveCommand, SEC_GAMEMASTER, Console::Yes},
@@ -328,7 +327,6 @@ public:
 
         static ChatCommandTable playerbotsPlannerCommandTable = {
             {"status", Planner::HandleStatusCommand, SEC_GAMEMASTER, Console::Yes},
-            {"selftest", Planner::HandleSelftestCommand, SEC_GAMEMASTER, Console::Yes},
             {"indexes", Planner::HandleIndexesCommand, SEC_GAMEMASTER, Console::Yes},
             {"hub", Planner::HandleHubCommand, SEC_GAMEMASTER, Console::Yes},
             {"service", Planner::HandleServiceCommand, SEC_GAMEMASTER, Console::Yes},
@@ -370,7 +368,6 @@ public:
         };
 
         static ChatCommandTable playerbotsWorldLogCommandTable = {
-            {"selftest", WorldLog::HandleSelftestCommand, SEC_GAMEMASTER, Console::Yes},
             {"case", WorldLog::HandleCaseCommand, SEC_GAMEMASTER, Console::Yes},
             {"status", WorldLog::HandleStatusCommand, SEC_GAMEMASTER, Console::Yes},
         };

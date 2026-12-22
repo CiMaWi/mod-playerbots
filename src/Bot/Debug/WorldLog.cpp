@@ -18,7 +18,7 @@
 #include "Player.h"
 #include "ScriptMgr.h"
 #include "StallLog.h"
-#include "WorldLogSelftest.h"
+#include "WorldLogRecorder.h"
 #include "WorldLogWriter.h"
 
 namespace
@@ -142,18 +142,6 @@ WorldLogFormat::FocusPoint WorldLog::FocusPointOf(Player* player)
     point.x = player->GetPositionX();
     point.y = player->GetPositionY();
     return point;
-}
-
-bool WorldLog::HandleSelftestCommand(ChatHandler* handler, char const* /*args*/)
-{
-    std::vector<std::string> failures;
-    uint32 const checks = WorldLogFormat::Selftest(failures);
-    for (std::string const& failure : failures)
-        handler->PSendSysMessage("WORLDLOG selftest FAIL: {}", failure);
-
-    handler->PSendSysMessage("WORLDLOG selftest: {} checks, {} failures{}", checks, failures.size(),
-                             failures.empty() ? " (PASS)" : "");
-    return true;
 }
 
 bool WorldLog::HandleStatusCommand(ChatHandler* handler, char const* /*args*/)

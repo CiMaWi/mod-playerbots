@@ -83,7 +83,6 @@
 #include "PlannerBotState.h"
 #include "PlannerIndexes.h"
 #include "PlannerPool.h"
-#include "PlannerPoolSelftest.h"
 #include "PlannerRecipes.h"
 #include "PlannerRouteCost.h"
 #include "Player.h"
@@ -130,8 +129,6 @@ namespace
 {
 constexpr uint32 SPELL_HEARTHSTONE = 8690;
 constexpr uint32 PERCENT = 100;
-constexpr uint32 SELFTEST_BOTS_PER_THREAD = 50;
-constexpr uint32 SELFTEST_FAILURES_SHOWN = 5;
 constexpr uint32 STATE_ZONE_SHIFT = 8;
 constexpr uint32 STATE_ALIVE_BIT = 1u << 24;
 constexpr uint32 STATE_GROUP_BIT = 1u << 25;
@@ -5321,20 +5318,6 @@ bool HandleStatusCommand(ChatHandler* handler, char const* /*args*/)
 {
     for (std::string const& line : PlannerStatus())
         handler->PSendSysMessage("{}", line);
-    return true;
-}
-
-bool HandleSelftestCommand(ChatHandler* handler, char const* /*args*/)
-{
-    std::vector<std::string> failures;
-    std::vector<std::string> notes;
-    uint32 const checks = PoolSelftest(failures, notes, SELFTEST_BOTS_PER_THREAD);
-    handler->PSendSysMessage("PLANNER selftest: {}, {} checks, {} failed", failures.empty() ? "PASS" : "FAIL", checks,
-                             failures.size());
-    for (std::string const& note : notes)
-        handler->PSendSysMessage("  {}", note);
-    for (std::size_t i = 0; i < failures.size() && i < SELFTEST_FAILURES_SHOWN; ++i)
-        handler->PSendSysMessage("FAIL: {}", failures[i]);
     return true;
 }
 }  // namespace Planner

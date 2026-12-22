@@ -19,14 +19,11 @@
 #include "PlayerbotsDatabase.h"
 #include "QueryResult.h"
 #include "RouteCheckStopsRules.h"
-#include "RouteSelftest.h"
 #include "RouteService.h"
 #include "StringFormat.h"
 #include "Timer.h"
 #include "TransportMgr.h"
-#include "TravelGraphSelftest.h"
 #include "TravelLegRules.h"
-#include "TravelPlaces.h"
 
 namespace
 {
@@ -590,31 +587,5 @@ bool TravelGraph::HandleStatusCommand(ChatHandler* handler, char const* /*args*/
         static_cast<double>(stats.memoryBytes) / (1024.0 * 1024.0), stats.loadMs, stats.peakChunkRows);
     handler->PSendSysMessage("ROUTE status: {}", NodeKindsLine(stats, graph.RoundName()));
     handler->PSendSysMessage("{}", TravelRoute::RouteServiceStatus());
-    return true;
-}
-
-bool TravelGraph::HandleSelftestCommand(ChatHandler* handler, char const* /*args*/)
-{
-    TravelGraph const& graph = Instance();
-    if (!graph.IsReady())
-    {
-        handler->PSendSysMessage("ROUTE selftest: the travel graph is not ready (see playerbots route status)");
-        return true;
-    }
-
-    std::vector<std::string> failures;
-    std::vector<std::string> notes;
-    // The graph's own checks, the route search's fixed snapshots (RouteRules.h), a four-worker route service of its
-    // own under load (RouteService.h; the server's service keeps running), then the named places of `route go`
-    uint32 const checks = graph.Selftest(failures, notes) + TravelRoute::Selftest(graph, failures, notes) +
-                          TravelRoute::ServiceSelftest(graph, failures, notes) +
-                          TravelPlaces::Selftest(graph, failures, notes);
-    for (std::string const& note : notes)
-        handler->PSendSysMessage("ROUTE {}", note);
-    for (std::string const& failure : failures)
-        handler->PSendSysMessage("ROUTE selftest FAIL: {}", failure);
-
-    handler->PSendSysMessage("ROUTE selftest: {} checks, {} failures{}", checks, failures.size(),
-                             failures.empty() ? " (PASS)" : "");
     return true;
 }
