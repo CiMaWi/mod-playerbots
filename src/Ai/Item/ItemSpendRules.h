@@ -16,9 +16,9 @@
 #include <string>
 #include <string_view>
 
-#include "GoalModel.h"
 #include "ItemSituation.h"
 #include "ItemUseKinds.h"
+#include "MoneyNeedRules.h"
 #include "TraitRules.h"
 
 // Item use plan WI13, PLAN 3.6 and INTERFACE 1.10: the spend rule. A consumed item is spent when what it saves is

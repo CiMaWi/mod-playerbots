@@ -16,6 +16,7 @@
 #include "ObjectAccessor.h"
 #include "Playerbots.h"
 #include "PositionValue.h"
+#include "RandomPlayerbotMgr.h"
 #include "ServerFacade.h"
 
 bool IsUnavailableCombatTarget(Player const* player, Unit const* target)

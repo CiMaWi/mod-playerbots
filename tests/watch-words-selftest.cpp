@@ -1,5 +1,5 @@
 // Standalone check of the watch's plain words (src/Bot/Debug/WatchWords.h, test tools TT25): each table row gives its
-// sentence, an unknown row none, a repeat none, a player only the name, and every goal reason of GoalModel.h has
+// sentence, an unknown row none, a repeat none, a player only the name, and every goal reason of the goal model has
 // words (the files are read, so a new reason without words fails). Every decision word of the kinds target, walk,
 // fight, recover, of an order's end and of a failed leg that the rules can write has a sentence (awareness AT2a: the
 // word tables are walked). Run from the repository root.
@@ -446,6 +446,11 @@ int main()
 
     // Every goal reason of the model has words
     std::set<std::string> reasons = GoalReasons("src/Ai/World/Rpg/GoalModel.h");
+    for (char const* header : {"GoalTypes.h", "GoalSituation.h", "GoalOptions.h"})
+    {
+        std::set<std::string> const more = GoalReasons(std::string("src/Ai/World/Rpg/") + header);
+        reasons.insert(more.begin(), more.end());
+    }
     std::set<std::string> const classQuest = GoalReasons("src/Ai/World/Rpg/ClassQuestRules.h");
     reasons.insert(classQuest.begin(), classQuest.end());
     Check(reasons.size() >= 25, "the goal reasons are read: " + std::to_string(reasons.size()));

@@ -25,7 +25,6 @@
 namespace Planner::QuestAside
 {
 constexpr std::uint32_t ASIDE_STALLS = 2;              // a tuning value (QU.20)
-constexpr std::size_t MAX_QUESTS = 25;                 // the quest log's slots: a round and a set-aside per quest held
 constexpr std::uint64_t RESPAWN_MARGIN_MS = 3000;      // a wait and a hold end this long after the respawn time
 constexpr std::uint64_t MAX_HOLD_MS = 10 * 60 * 1000;  // a respawn read longer than this holds this long
 
@@ -110,8 +109,8 @@ struct Aside
 
 struct Book
 {
-    std::vector<Round> rounds;  // at most MAX_QUESTS
-    std::vector<Aside> aside;   // at most MAX_QUESTS
+    std::vector<Round> rounds;
+    std::vector<Aside> aside;
 };
 
 namespace Detail
@@ -141,8 +140,6 @@ inline Round& RoundOf(Book& book, std::uint32_t quest, std::uint32_t progress)
             *found = NewRound(quest, progress);
         return *found;
     }
-    if (book.rounds.size() >= MAX_QUESTS)
-        book.rounds.erase(book.rounds.begin());
     book.rounds.push_back(NewRound(quest, progress));
     return book.rounds.back();
 }
@@ -153,8 +150,6 @@ inline Aside SetAside(Book& book, Round const& round, std::uint8_t level, Cause 
 {
     Aside const entry{round.quest, level, round.progress, cause, count, sinceMs};
     std::erase_if(book.rounds, [quest = round.quest](Round const& other) { return other.quest == quest; });
-    if (book.aside.size() >= MAX_QUESTS)
-        book.aside.erase(book.aside.begin());
     book.aside.push_back(entry);
     return entry;
 }
