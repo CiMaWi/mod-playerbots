@@ -216,6 +216,11 @@ struct Store
         bool playerCanHurt = false;
     };
     BackAnswer fightBack;
+    // Positioning VP16: the own healer (0: none), as last picked (0 ms: not yet), and the last look at whether it would
+    // lose a melee bot behind its target
+    std::uint64_t ownHealer = 0;
+    std::uint32_t ownHealerMs = 0;
+    FightPlaceRules::HealerLook placeHealer;
     bool fightForeign = false;
     std::uint32_t fightForeignMs = 0;
     bool fightRaw = false;

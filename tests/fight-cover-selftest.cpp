@@ -47,6 +47,8 @@ constexpr float CLEAR_YARDS = 0.53f;  // the mesh's edge stands this far off a w
 constexpr float EYE_YARDS = 2.0f;
 constexpr float CLIMB_YARDS = 0.4f;  // over 0.1 yd of way: more is an edge
 
+constexpr int HEALER = 24;  // the own healer's sight (positioning VP16), beside the invariants' numbers
+
 struct Tally
 {
     long passed = 0;
@@ -708,6 +710,51 @@ void Hand(Tally& tally)
     tally.Check(0, FC::Judge(floor, nullptr, wall.At(bot), true, wish).cost > here.cost, "without cover it costs more");
 }
 
+// VP16's `healer-reach`: the bot between two walls across the enemy's view, each an exit as good as the other; the
+// healer sees one side only. `nearer`: how much nearer the side it does not see lies
+void HealerReach(Tally& tally, float nearer)
+{
+    Point const bot{0.0f, 0.0f};
+    Point const enemy{25.0f, 0.0f};
+    Point const healer{-14.0f, 8.0f};
+    World world;
+    world.blocks = {{{3.0f, 7.0f}, {3.0f, 13.0f}, 0.5f},
+                    {{3.0f, -13.0f + nearer}, {3.0f, -7.0f + nearer}, 0.5f},
+                    {{-14.0f, -1.5f}, {-1.0f, -1.5f}, 0.3f}};
+    FC::Floor floor;
+    FC::Walks walks;
+    FC::Sweep sweep;
+    BuildFloor(world, bot, floor);
+    FC::WalkFrom(floor, world.At(bot), {}, walks);
+    FC::Begin(sweep, floor, walks, 1, enemy, 0.0f);
+    FC::Advance(sweep, floor, walks, 1000, 1,
+                [&](std::uint16_t c) { return world.Sees(FC::Flat(floor.cells[c]), enemy); });
+    Point const anchor{22.0f, 0.0f};
+    Asks const asks{world, floor, {enemy}, anchor, healer};
+    FC::Wish wish;
+    wish.anchor = anchor;
+    wish.most = 30.0f;
+    wish.budget = 2.0f;
+    FC::Stand const without = FC::Best(floor, walks, &sweep, {}, wish, asks);
+    wish.hasHealer = true;
+    wish.healer = healer;
+    wish.healerMost = 36.5f;
+    wish.healerCost = 4.0f;
+    asks.rays = 0;
+    FC::Stand const with = FC::Best(floor, walks, &sweep, {}, wish, asks);
+    if (nearer > 0.0f)
+        tally.Check(HEALER, without.place.found && !world.Sees(without.place.at, healer),
+                    "without the healer the nearer side is taken");
+    tally.Check(HEALER, with.place.found && with.healerSees && world.Sees(with.place.at, healer),
+                "of two places the one the healer sees is taken");
+    tally.Check(16, asks.rays <= static_cast<long>(FC::RAYS_STEP), "a stand asked more than a step's rays");
+    // It is a cost and no limit: with the healer's side gone the other one is taken all the same
+    std::vector<FC::Circle> const shut{{{0.0f, 9.0f}, 8.0f}};
+    FC::WalkFrom(floor, world.At(bot), shut, walks);
+    FC::Stand const alone = FC::Best(floor, walks, &sweep, shut, wish, asks);
+    tally.Check(HEALER, alone.place.found && !alone.healerSees, "a place out of the healer's sight is still a place");
+}
+
 bool Caught(FC::Mutant mutant, int invariant, char const* name, int seeds)
 {
     FC::mutant = mutant;
@@ -715,6 +762,8 @@ bool Caught(FC::Mutant mutant, int invariant, char const* name, int seeds)
     tally.quiet = true;
     std::array<Count, 6> counts;
     Hand(tally);
+    HealerReach(tally, 0.0f);
+    HealerReach(tally, 1.0f);
     for (std::size_t k = 0; k < counts.size(); ++k)
         for (int seed = 0; seed < seeds; ++seed)
             Play(static_cast<Kind>(k), static_cast<std::uint32_t>(seed), counts[k], tally, false);
@@ -731,6 +780,8 @@ int main(int argc, char** argv)
     int const seeds = argc > 1 ? std::atoi(argv[1]) : 1500;
     Tally tally;
     Hand(tally);
+    HealerReach(tally, 0.0f);
+    HealerReach(tally, 1.0f);
     std::array<Count, 6> counts;
     for (std::size_t k = 0; k < counts.size(); ++k)
         for (int seed = 0; seed < seeds; ++seed)
@@ -777,6 +828,8 @@ int main(int argc, char** argv)
     missed += !Caught(FC::Mutant::ForgetsPace, 19, "ForgetsPace", 0);
     missed += !Caught(FC::Mutant::CornerRadiusWide, 20, "CornerRadiusWide", few);
     missed += !Caught(FC::Mutant::CutsCorners, 0, "CutsCorners", 0);
+    missed += !Caught(FC::Mutant::ForgetsHealer, HEALER, "ForgetsHealer", 0);
+    missed += !Caught(FC::Mutant::AsksBeside, HEALER, "AsksBeside", 0);
     tally.Check(0, missed == 0, "every mutant is caught");
     std::printf("fight-cover: %ld passed, %ld failed\n", tally.passed, tally.failed);
     return tally.failed ? 1 : 0;

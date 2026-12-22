@@ -42,6 +42,11 @@ enum class TacticId : uint8
     // bit, so tacticsA=+stand makes the two sides of a match differ. It goes, with its definition and its
     // name in tools/pvp-matrix.js, when VT5b's Tune::Value brings the key near_heal (INTERFACE.md §1.13)
     Stand,
+    // TEMPORARY (positioning VP15): the same for ranged damage dealers; goes with the key near_ranged
+    StandRanged,
+    // TEMPORARY (positioning VP16): a ranged bot near cover and a melee bot behind its target regard the own healer's
+    // sight; goes with the key healer_cost
+    HealReach,
     Count
 };
 
@@ -109,6 +114,8 @@ constexpr std::array<TacticDefinition, TACTIC_COUNT> TACTIC_DEFINITIONS = {{
     {"jump", "Jump", TACTIC_SCOPE_ARENA, 0},
     {"focustarget", "FocusTarget", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
     {"stand", "Stand", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
+    {"standranged", "StandRanged", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
+    {"healreach", "HealReach", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
 }};
 
 // Playerbots.Tactics.<ConfigName>.*: one config table family per tactic (TacticsConfig.cpp, prefix from

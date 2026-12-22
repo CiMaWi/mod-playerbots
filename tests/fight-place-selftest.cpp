@@ -750,6 +750,60 @@ void PlaceTries()
     Check(0, w.f.x < -0.5f && ToUnit(w, 1) <= w.f.reach, "a tank goes to the side away from its group");
 }
 
+// VP16: a melee bot leaves the place behind its target alone while its healer sees it and would lose it there; the
+// reach stays. The healer's sight here: a wall along x = `wall`, or none
+void PlaceHealer()
+{
+    currentCase = "place-healer";
+    struct Asks
+    {
+        Fight& w;
+        bool place;
+        bool bot;
+        int& rays;
+        bool SeesPlace(SR::Point at) const
+        {
+            ++rays;
+            Check(0, at.x < UnitOf(w, 1).x - 1.0f, "the place asked for lies behind the target");
+            return place;
+        }
+        bool SeesBot() const
+        {
+            ++rays;
+            return bot;
+        }
+    };
+    Fight w = Base(FP::Role::Melee, 5.0f, 3.0f, 0.0f);
+    StepOut s;
+    int rays = 0;
+    auto const loses = [&](FP::HealerLook& look, bool place, bool bot)
+    { return FP::PlaceLosesHealer(w.f, UnitOf(w, 1), look, Asks{w, place, bot, rays}); };
+    FP::HealerLook look;
+    Check(0, loses(look, false, true), "the healer would lose the bot there: the place is left alone");
+    w.f.placeWanted = false;  // the caller's part (KeepFight)
+    Step(w, s, false);
+    Check(0, Find(s, Rank::FightPlace, SR::Kind::Within) < 0 && Find(s, Rank::FightReach, SR::Kind::Within) >= 0,
+          "without the place the reach stays");
+    look = FP::HealerLook{};
+    Check(0, !loses(look, true, true), "it would see it there: the bot goes");
+    look = FP::HealerLook{};
+    Check(0, !loses(look, false, false), "it does not see the bot now either: the bot goes");
+    // Ten steps of 200 ms: a look every 500 ms at most, two rays a look
+    look = FP::HealerLook{};
+    rays = 0;
+    for (int step = 0; step < 10; ++step, w.f.nowMs += 200)
+        Check(0, loses(look, false, true), "the answer holds between two looks");
+    Check(0, rays <= 8, "the healer's sight is asked every half second");
+    // In the place nothing is asked and nothing drives the bot out
+    rays = 0;
+    w.f.x = -3.75f;
+    w.f.y = 0.0f;
+    look = FP::HealerLook{};
+    Check(0, !loses(look, false, true) && !rays, "a bot in its place stays without a look");
+    w = Base(FP::Role::Tank, 5.0f, 3.0f, 0.0f);
+    Check(0, !loses(look, false, true) && !rays, "a tank's place knows no healer");
+}
+
 // CF.114: a point move of other code that has the bot ends the place row and its tries; the row comes back only when
 // the caller's grant sets allowPlace again
 void PlaceYields()
@@ -2707,6 +2761,7 @@ void HandMade()
     Areas();
     AreaRules();
     PlaceTries();
+    PlaceHealer();
     PlaceYields();
     BackGains();
     BackCounts();
@@ -2735,7 +2790,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 51> MUTANTS{{
+constexpr std::array<MutantRow, 54> MUTANTS{{
     {FP::Mutant::RefusesForeign, "refuses a movement that is not the layer's", 1},
     {FP::Mutant::KeepOutsAlone, "tests each keep-out alone", 2},
     {FP::Mutant::HoldBelowReach, "holds the cast below the reach", 3},
@@ -2787,6 +2842,9 @@ constexpr std::array<MutantRow, 51> MUTANTS{{
     {FP::Mutant::LeapsAnywhere, "leaps from the target out of the bot's own reach", 12},
     {FP::Mutant::HardOnlyJudged, "knows a hard fight only by its forecast", 13},
     {FP::Mutant::HardByUnseen, "counts a player the bot does not perceive", 13},
+    {FP::Mutant::PlaceForgetsHealer, "goes behind the target out of its healer's sight", 0},
+    {FP::Mutant::PlaceNeedsHealer, "leaves the place though the healer does not see it anyway", 0},
+    {FP::Mutant::PlaceAsksEachStep, "asks for the healer's sight in each step", 0},
 }};
 
 void Mutants()
