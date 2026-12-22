@@ -24,8 +24,8 @@ inline constexpr auto CatRows = spec::Rows(
     InstinctsRows, BarkskinRow, spec::Shed("cower"),
     // Dispel, solo: Remove Curse, Abolish Poison on the bot
     FeralCureRows,
-    // Move, at its head: Cat Form, then Prowl toward the engage target
-    spec::Form("cat form"), spec::Form("prowl").Instead("prowl"),
+    // Move, at its head: Cat Form, then Prowl toward the current target
+    spec::Form("cat form"), spec::Form("prowl").When(spec::Trigger("enemy out of melee")),
     // the flag dashes; Feral Charge (option "feral charge") and Dash to close in
     DashRows, spec::MoveTool("feral charge - cat", spec::Purpose::Close).Option("feral charge"),
     spec::MoveTool("dash", spec::Purpose::Close),

@@ -39,39 +39,6 @@ bool AquaticFormTrigger::IsActive()
            bot->GetLiquidData().Status == LIQUID_MAP_UNDER_WATER;
 }
 
-bool ProwlTrigger::IsActive()
-{
-    if (botAI->HasAura("prowl", bot) || bot->IsInCombat())
-        return false;
-
-    if (!botAI->HasSpell("prowl"))
-        return false;
-
-    uint32 const prowlId = AI_VALUE2(uint32, "spell id", "prowl");
-    if (bot->HasSpellCooldown(prowlId))
-        return false;
-
-    float distance = 30.f;
-
-    // Questing-3 QT35: the enemy the bot is about to engage, whoever chose the fight (a quest order too)
-    Unit* target = AI_VALUE(Unit*, "engage target");
-    if (target && !target->IsInWorld())
-        return false;
-    if (!target)
-        return false;
-
-    if (target && target->GetVictim())
-        distance -= 10;
-    if (target->isMoving() && target->GetVictim())
-        distance -= 10;
-    if (bot->InBattleground())
-        distance += 15;
-    if (bot->InArena())
-        distance += 15;
-
-    return target && ServerFacade::instance().GetDistance2d(bot, target) < distance;
-}
-
 namespace
 {
 constexpr uint32 SPELL_ECLIPSE_SOLAR = 48517;

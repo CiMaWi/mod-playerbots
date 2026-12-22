@@ -99,7 +99,6 @@ public:
         creators["ferocious bite time"] = &DruidTriggerFactoryInternal::ferocious_bite_time;
         creators["target dies before next point"] = &DruidTriggerFactoryInternal::target_dies_before_next_point;
         creators["starfall"] = &DruidTriggerFactoryInternal::starfall;
-        creators["prowl"] = &DruidTriggerFactoryInternal::prowl_trigger;
         creators["wrath eclipse turn"] = &DruidTriggerFactoryInternal::wrath_eclipse_turn;
         creators["starfire eclipse turn"] = &DruidTriggerFactoryInternal::starfire_eclipse_turn;
         creators["healer should attack and not blanketing"] =
@@ -123,7 +122,6 @@ private:
         return new ComboFinishTrigger(botAI, {"mangle (cat)", "claw"});
     }
     static Trigger* starfall(PlayerbotAI* botAI) { return new StarfallTrigger(botAI); }
-    static Trigger* prowl_trigger(PlayerbotAI* botAI) { return new ProwlTrigger(botAI); }
     static Trigger* wrath_eclipse_turn(PlayerbotAI* botAI)
     {
         return new EclipseTurnTrigger(botAI, "wrath eclipse turn", false);
