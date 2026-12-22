@@ -34,6 +34,7 @@
 #include "NewRpgInfo.h"
 #include "NewRpgSoughtTarget.h"
 #include "ObjectMgr.h"
+#include "Pet.h"
 #include "PlannerBotState.h"
 #include "PlannerRecipes.h"
 #include "Player.h"
@@ -624,6 +625,38 @@ float MinutesSince(uint32 thenMs)
 {
     return static_cast<float>(GetMSTimeDiffToNow(thenMs)) / (MINUTE * IN_MILLISECONDS);
 }
+
+// The bot fights something else than the pick, or its pet fights at all (a held pet starts no fight)
+bool FightsElsewhere(Player* bot, Gather::WayHold const& hold)
+{
+    auto const other = [target = ObjectGuid(hold.target)](Unit const* unit) { return unit->GetGUID() != target; };
+    if (Unit const* victim = bot->GetVictim(); victim && other(victim))
+        return true;
+    if (std::any_of(bot->getAttackers().begin(), bot->getAttackers().end(), other))
+        return true;
+    Guardian const* pet = bot->GetGuardianPet();
+    return pet && (pet->GetVictim() || std::any_of(pet->getAttackers().begin(), pet->getAttackers().end(), other));
+}
+
+// The pet by Gather::PetOrder: its react state and the one its bar shows. A pet that is ordered passive has no victim
+// (FightsElsewhere), so nothing is stopped here
+void OrderWayPet(PlayerbotAI* botAI, Gather::WayKills& kills, bool held)
+{
+    static_assert(static_cast<uint8>(REACT_PASSIVE) == Gather::PET_PASSIVE);
+    if (!held && kills.petReact == Gather::NO_PET_REACT)
+        return;
+    Guardian* pet = botAI->GetBot()->GetGuardianPet();
+    uint8 const react = Gather::PetOrder(held, pet, pet ? static_cast<uint8>(pet->GetReactState()) : 0, kills.petReact);
+    if (react == Gather::NO_PET_REACT)
+        return;
+    pet->SetReactState(static_cast<ReactStates>(react));
+    if (CharmInfo* charmInfo = pet->GetCharmInfo())
+        charmInfo->SetPlayerReactState(static_cast<ReactStates>(react));
+    if (botAI->testConstraints)
+        LOG_INFO("playerbots", "[Probe] {} way pet {}: react {}, own hit {}, in combat {}, since the pick {} ms",
+                 botAI->GetBot()->GetName(), held ? "held" : "free", react, kills.hold.hit,
+                 botAI->GetBot()->IsInCombat(), kills.hold.target ? getMSTimeDiff(kills.hold.sinceMs, getMSTime()) : 0);
+}
 }  // namespace
 
 void LookForKill(PlayerbotAI* botAI)
@@ -724,6 +757,8 @@ void LookForKill(PlayerbotAI* botAI)
     std::size_t const pick = Gather::KillOnTheWay(seen, gate, gatherer);
     if (pick == Gather::NO_PICK)
     {
+        if (!botAI->testConstraints)
+            return;
         // The creature nearest to an offer: the best net of those judged by their worth, else the nearest
         std::size_t best = 0;
         Gather::WayKill shown = Gather::JudgeWayKill(seen[0], gate, gatherer);
@@ -851,7 +886,7 @@ bool AttackWayTarget(PlayerbotAI* botAI)
     kills->hold.attacking = true;
     bool const attacked = botAI->DoSpecificAction("new rpg attack quest target", Event(), true);
     kills->hold.attacking = false;
-    if (attacked && !kills->hold.fightMs)
+    if (attacked)
         kills->hold.fightMs = std::max<uint32>(getMSTime(), 1);
     return attacked;
 }
@@ -865,13 +900,34 @@ ObjectGuid WayTarget(PlayerbotAI* botAI)
 
 void NoteWayHit(PlayerbotAI* botAI, ObjectGuid victim)
 {
-    if (HoldsKill(botAI) && botAI->planner.goals->wayKills->hold.target == victim.GetRawValue())
-        botAI->planner.goals->wayKills->hold.hit = true;
+    if (!HoldsKill(botAI))
+        return;
+    Gather::WayKills& kills = *botAI->planner.goals->wayKills;
+    if (kills.hold.hit || kills.hold.target != victim.GetRawValue())
+        return;
+    kills.hold.hit = true;
+    OrderWayPet(botAI, kills, false);
 }
 
-bool WayPetWaits(PlayerbotAI* botAI, ObjectGuid target)
+void KeepWayPet(PlayerbotAI* botAI)
 {
-    return HoldsKill(botAI) &&
-           Gather::PetWaits(botAI->planner.goals->wayKills->hold, target.GetRawValue(), getMSTime());
+    BotGoals const* goals = botAI->planner.goals.get();
+    if (!goals || !goals->wayKills)
+        return;
+    Gather::WayKills& kills = *goals->wayKills;
+    if (!kills.hold.target && kills.petReact == Gather::NO_PET_REACT)
+        return;
+    Player* bot = botAI->GetBot();
+    uint32 const now = getMSTime();
+    // A creature that attacks first starts the fight without an order of the bot's
+    if (kills.hold.target && !kills.hold.fightMs && bot->IsInCombat())
+        kills.hold.fightMs = std::max<uint32>(now, 1);
+    OrderWayPet(botAI, kills, bot->IsAlive() && Gather::HoldsPet(kills.hold, FightsElsewhere(bot, kills.hold), now));
+}
+
+void FreeWayPet(PlayerbotAI* botAI)
+{
+    if (BotGoals const* goals = botAI->planner.goals.get(); goals && goals->wayKills)
+        OrderWayPet(botAI, *goals->wayKills, false);
 }
 }  // namespace GatherPassBy

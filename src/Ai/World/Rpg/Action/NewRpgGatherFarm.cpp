@@ -205,6 +205,7 @@ bool KillOnTheWayAction::Execute(Event /*event*/)
         case Gather::WayStep::Loot:
             return true;  // the walk waits for the loot actions, which run before this one
         default:
+            _halted.Clear();
             return false;
     }
     if (Steering::Refuses(botAI))

@@ -72,11 +72,15 @@ void NoteWayRefusal(PlayerbotAI* botAI);
 bool AttackWayTarget(PlayerbotAI* botAI);
 ObjectGuid WayTarget(PlayerbotAI* botAI);
 
-// BotEvents' OnDamage: the bot itself damaged the unit. O(1)
+// BotEvents' OnDamage: the bot itself damaged the unit; at the pick its pet is free again. O(1)
 void NoteWayHit(PlayerbotAI* botAI, ObjectGuid victim);
 
-// "pet should attack": the pet is not sent at the pick before the bot's own hit (Gather::PetWaits). O(1)
-bool WayPetWaits(PlayerbotAI* botAI, ObjectGuid target);
+// Every update of the bot, in combat too: the pet is held passive while Gather::HoldsPet says so, and gets its own
+// react state back when it no longer does. Two pointer reads without a pick
+void KeepWayPet(PlayerbotAI* botAI);
+
+// The pet's own react state back at once, before a save that ends the bot's AI (a logout)
+void FreeWayPet(PlayerbotAI* botAI);
 }  // namespace GatherPassBy
 
 // LootAction.cpp: what the bot's full bags may push out for a take (DestroyForLoot's rule without its destroy, EC5)

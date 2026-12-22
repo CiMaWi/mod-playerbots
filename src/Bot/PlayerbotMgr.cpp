@@ -25,6 +25,7 @@
 #include "Define.h"
 #include "EarnFeed.h"
 #include "EventLog.h"
+#include "GatherPassBy.h"
 #include "Group.h"
 #include "GroupPurposeMgr.h"
 #include "GuildMgr.h"
@@ -549,6 +550,7 @@ void PlayerbotHolder::DisablePlayerBot(ObjectGuid guid)
         LOG_DEBUG("playerbots", "Bot {} logged out", bot->GetName().c_str());
 
         BankMail::EndVisits(botAI, BankMail::VisitEnd::Logout);  // with its row, before the AI goes
+        GatherPassBy::FreeWayPet(botAI);                         // economy EC9b: the held pet's own react state
         LabCopyMgr::Instance().OnLogout(bot);
         bot->SaveToDB(false, false);
 
