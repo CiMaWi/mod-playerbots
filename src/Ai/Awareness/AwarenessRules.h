@@ -2457,7 +2457,8 @@ constexpr std::size_t FIGHT_COOLDOWNS_MAX = 4;   // AU22a: a spec has 1 to 4 big
 constexpr std::uint8_t COOLDOWN_USE_DAMAGE = 0;  // the table row's CooldownUse::Damage (SpecTable.h, not included here)
 
 // AU22a (§3.9): one of the bot's big cooldowns as the caller reads it. `presses`: CooldownRules::Decide answers use on
-// item use's knowledge as it stands, a fight not sampled yet asked at its floor length (AU22b); a hold counts nothing
+// item use's knowledge as it stands, a fight not sampled yet asked as hard at its floor length, so only a guarded
+// target holds (AU22b); a hold counts nothing
 struct FightCooldown
 {
     std::uint8_t use = COOLDOWN_USE_DAMAGE;  // the row's CooldownUse

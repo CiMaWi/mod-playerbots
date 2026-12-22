@@ -12623,24 +12623,45 @@ void TestAu22bLeave()
     ReportAu22b("sampled: for fightS > 0 the leave's answer is CooldownRules::Decide's on the same facts",
                 INVARIANT_CASES, bad, seed);
 
-    // I2: an unsampled fight is asked at FloorS(effectMs), never Short; with a search over the effect's length
+    // I2 (rule 3'): an unsampled fight is asked as the shortest hard fight the rule presses in, Decide at
+    // FloorS(effectMs) and danger 1: Hard (use) exactly when the target is not guarded, else Guarded (hold), for every
+    // skill, caution, serial and place; with a search over the effect's length
     bad = 0;
     int cases = 0;
     int todayShort = 0;
     int halfShort = 0;
+    int round2Instance = 0;
+    int round2RecentHard = 0;
+    int round2Deadly = 0;
+    auto hardOrGuarded = [](Result const& asked, bool guarded)
+    {
+        return guarded ? !asked.use && asked.reason == CooldownRules::Reason::Guarded
+                       : asked.use && asked.reason == CooldownRules::Reason::Hard;
+    };
     for (int i = 0; i < INVARIANT_CASES; ++i)
     {
         bool deadly = false;
         bool guarded = false;
         Facts const facts = Au22bFacts(generator, false, deadly, guarded);
-        Facts floored = facts;
-        floored.fightS = CooldownRules::FloorS(facts.effectMs);
+        Facts filled = facts;
+        filled.fightS = CooldownRules::FloorS(facts.effectMs);
+        filled.danger = 1.0f;
         Result const asked = leave(facts, deadly, guarded);
-        bad += !same(asked, press(floored, deadly, guarded)) || asked.reason == CooldownRules::Reason::Short;
+        bad += !same(asked, press(filled, deadly, guarded)) || !hardOrGuarded(asked, guarded);
         todayShort += press(facts, deadly, guarded).reason == CooldownRules::Reason::Short;
-        Facts half = floored;
-        half.fightS = floored.fightS / 2.0f;
+        Facts half = filled;
+        half.fightS = filled.fightS / 2.0f;
         halfShort += press(half, deadly, guarded).reason == CooldownRules::Reason::Short;
+        // mutant: the round-2 rule, the length filled and the danger left as an unsampled fight has it (0)
+        Facts round2 = filled;
+        round2.danger = 0.0f;
+        Result const old = press(round2, deadly, guarded);
+        if (!hardOrGuarded(old, guarded))
+        {
+            round2Instance += old.reason == CooldownRules::Reason::Instance;
+            round2RecentHard += old.reason == CooldownRules::Reason::RecentHard;
+            round2Deadly += old.reason == CooldownRules::Reason::Deadly;
+        }
         ++cases;
     }
     for (std::uint32_t effectMs = 0; effectMs <= 120000; effectMs += 250)
@@ -12649,11 +12670,11 @@ void TestAu22bLeave()
             Facts facts;
             facts.effectMs = effectMs;
             facts.fightS = fightS;
-            bad += leave(facts, false, false).reason == CooldownRules::Reason::Short;
+            bad += !hardOrGuarded(leave(facts, false, false), false) || !hardOrGuarded(leave(facts, true, true), true);
             ++cases;
         }
-    ReportAu22b("unsampled: for fightS <= 0 the leave asks Decide at FloorS(effectMs) and never answers Short", cases,
-                bad, seed);
+    ReportAu22b("unsampled: for fightS <= 0 the leave asks Decide at FloorS(effectMs), danger 1: Hard or Guarded",
+                cases, bad, seed);
 
     // I3, I4: with nothing counted `owed` is false and the answer today's; `owed` implies stay and a leave without the
     // cooldowns, and changes nothing else of the answer
@@ -12694,9 +12715,11 @@ void TestAu22bLeave()
 
     std::printf(
         "au22b mutants: the press's Decide for an unsampled fight %d, half the floor %d, owed for any counted "
-        "stay %d counterexamples\n",
-        todayShort, halfShort, mutantOwed);
-    Check(todayShort > 0 && halfShort > 0 && mutantOwed > 0, "au22b: every mutant is caught");
+        "stay %d, the round-2 rule (danger left 0) on instance %d, recent hard %d, deadly %d counterexamples\n",
+        todayShort, halfShort, mutantOwed, round2Instance, round2RecentHard, round2Deadly);
+    Check(todayShort > 0 && halfShort > 0 && mutantOwed > 0 && round2Instance > 0 && round2RecentHard > 0 &&
+              round2Deadly > 0,
+          "au22b: every mutant is caught");
 }
 
 // AU51a (§3.9; the formula note of 2026-12-22, which settled the brief's Unclear 1): the side's strength in the leave

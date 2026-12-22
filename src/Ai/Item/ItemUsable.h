@@ -136,7 +136,8 @@ FightDanger const& GetFightDanger(PlayerbotAI* botAI);
 // second, else none (fightS 0). Writes nothing
 FightDanger FightDangerKnown(PlayerbotAI* botAI);
 // AU22b (awareness §3.9): the burst rule's answer for the fight's leave, on FightDangerKnown: a fight not sampled yet
-// is asked at the rule's floor length (CooldownRules::DecideForLeave). Writes no big_cooldown row and stamps no memory
+// is asked as the shortest hard fight the rule presses in, so only a guarded target holds
+// (CooldownRules::DecideForLeave). Writes no big_cooldown row and stamps no memory
 bool PressesForLeave(PlayerbotAI* botAI, Unit* target, std::uint32_t spellId);
 
 // playerbots item usable / item spend: the bot's map thread, from its AI update while BotWork::ItemUsable is set:
