@@ -526,6 +526,39 @@ void TestChargeFromRest()
     tank.stance = "defensive stance";
     Expect(prot, tank, "charge", "Warbringer charges from Defensive Stance");
 }
+
+// KC19d-2 (KC.245): Mocking Blow while Taunt cools, no second owner of an enemy on a member, Challenging Shout in a
+// group only
+void TestTaunts()
+{
+    spec::TableView const prot = warrior::ProtectionTable.View();
+    Moment moment = Fight(40, 50);
+    moment.grouped = true;
+    moment.lost = true;
+    Expect(prot, moment, "taunt", "the target turned to a member");
+    moment.cooling.insert("taunt");
+    Expect(prot, moment, "mocking blow", "Taunt cooling");
+    moment.cooling.insert("mocking blow");
+    Expect(prot, moment, "shield slam", "both taunts cooling: the threat of a Shield Slam");
+    moment.cooling.erase("mocking blow");
+    moment.rage = 9;
+    moment.level = 80;
+    Expect(prot, moment, "heroic throw", "no rage for Mocking Blow");
+    moment.rage = 50;
+    moment.outOfReach = true;
+    Expect(prot, moment, "heroic throw", "the enemy is out of Mocking Blow's reach");
+    for (size_t i = 0; i < prot.count; ++i)
+        Check(prot.rows[i].instead != "taunt on snare target", "prot: no taunt row beside the taunt rule");
+
+    Moment pack = Fight(60, 50);
+    pack.enemies = 4;
+    pack.cooling.insert({"thunder clap", "shockwave"});
+    pack.targetAuras.insert("thunder clap");
+    pack.grouped = true;
+    Expect(prot, pack, "challenging shout", "four enemies on a group");
+    pack.grouped = false;
+    Check(PlaysName(prot, pack) != "challenging shout", "prot: no Challenging Shout alone");
+}
 }  // namespace
 
 int main()
@@ -534,6 +567,7 @@ int main()
     TestFuryRage();
     TestProtectionRage();
     TestChargeFromRest();
+    TestTaunts();
     std::cout << "spec-warrior: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

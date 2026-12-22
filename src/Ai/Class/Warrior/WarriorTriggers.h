@@ -15,7 +15,6 @@ CAN_CAST_TRIGGER(RevengeAvailableTrigger, "revenge");
 CAN_CAST_TRIGGER(OverpowerAvailableTrigger, "overpower");
 BUFF_TRIGGER_A(BloodrageBuffTrigger, "bloodrage");
 CAN_CAST_TRIGGER(VictoryRushTrigger, "victory rush");
-SNARE_TRIGGER(TauntSnareTrigger, "taunt");
 INTERRUPT_HEALER_TRIGGER(PummelInterruptEnemyHealerSpellTrigger, "pummel");
 INTERRUPT_TRIGGER(PummelInterruptSpellTrigger, "pummel");
 HAS_AURA_TRIGGER(SlamInstantTrigger, "slam!");

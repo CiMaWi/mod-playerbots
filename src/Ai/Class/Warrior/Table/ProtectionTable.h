@@ -23,11 +23,9 @@ inline constexpr auto ProtectionRows = spec::Rows(
     spec::Defensive("last stand", spec::HealthTier::Critical).When(spec::Lacks("shield wall")),
     spec::Defensive("last stand", spec::HealthTier::Critical).When(spec::Has("shield wall"), spec::HealthBelow(15)),
     ShoutRows, BerserkerRageEnrage,
-    // Interrupt: the taunts, then the interrupts
-    spec::Taunt("taunt"), spec::Taunt("heroic throw"), spec::Taunt("shield slam"),
-    spec::Taunt("heroic throw on snare target").Instead("taunt on snare target"),
-    spec::Taunt("taunt on snare target").Instead("taunt on snare target"), spec::Interrupt("shield bash"),
-    spec::Interrupt("shield bash on enemy healer", spec::Who::EnemyHealer),
+    // Interrupt: the taunts (Mocking Blow while Taunt cools, KC.245), then the interrupts
+    spec::Taunt("taunt"), spec::Taunt("mocking blow"), spec::Taunt("heroic throw"), spec::Taunt("shield slam"),
+    spec::Interrupt("shield bash"), spec::Interrupt("shield bash on enemy healer", spec::Who::EnemyHealer),
     // Move: the stance heads it, but for a Charge from the Battle Stance taken at rest (KC.247), then Heroic Throw and
     // Charge; walking is the role's node
     spec::Form("defensive stance").When(spec::Trigger("charge over")),
@@ -43,7 +41,8 @@ inline constexpr auto ProtectionRows = spec::Rows(
     spec::Renewal("commanding shout", spec::Subject::Self),
     spec::Renewal("battle shout", spec::Subject::Self).When(spec::Lacks("commanding shout")),
     spec::Renewal("vigilance", spec::Subject::Party), ThunderClapAoe, ShockwaveOnSnareTarget, ShockwaveAoe,
-    spec::Aoe("challenging shout", spec::Centre::Self, 4),
+    // alone nobody else holds threat (WARRIOR-18)
+    spec::Aoe("challenging shout", spec::Centre::Self, 4).When(spec::Grouped()),
     spec::Recover("bloodrage", spec::Resource::Rage).When(spec::Trigger("bloodrage")), spec::Spender("shield slam"),
     spec::Spender("revenge").When(spec::Trigger("revenge")),
     spec::Spender("devastate").When(spec::Trigger("sunder armor")),

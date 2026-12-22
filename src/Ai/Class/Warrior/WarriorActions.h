@@ -68,7 +68,6 @@ MELEE_ACTION(CastMockingBlowAction, "mocking blow");
 // BUFF_ACTION(CastRetaliationAction, "retaliation");
 // arms 3.3.5
 SPELL_ACTION(CastHeroicThrowAction, "heroic throw");
-SNARE_ACTION(CastHeroicThrowSnareAction, "heroic throw");
 // DEBUFF_ACTION(CastShatteringThrowAction, "shattering throw");
 
 // arms talents
@@ -144,7 +143,6 @@ BUFF_ACTION(CastRampageAction, "rampage");
 
 // protection
 MELEE_ACTION_U(CastTauntAction, "taunt", GetTarget() && GetTarget()->GetTarget() != bot->GetGUID());
-SNARE_ACTION(CastTauntOnSnareTargetAction, "taunt");
 BUFF_ACTION(CastBloodrageAction, "bloodrage");
 MELEE_ACTION(CastShieldBashAction, "shield bash");
 ENEMY_HEALER_ACTION(CastShieldBashOnEnemyHealerAction, "shield bash");
