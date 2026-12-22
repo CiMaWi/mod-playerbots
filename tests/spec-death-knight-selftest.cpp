@@ -460,6 +460,43 @@ void TestUnholy()
     Expect(unholy, pack, "blood boil", "a pack with Death and Decay far off");
 }
 
+// KC20c-3: the tank's Icy Touch no longer eats Death Strike's frost rune
+void TestBlood()
+{
+    spec::TableView const blood = deathknight::BloodTable.View();
+    Moment tank;
+    tank.cooling.insert({"horn of winter", "hysteria", "dancing rune weapon"});
+    tank.triggers = {"no decay soon"};
+    Expect(blood, tank, "heart strike", "all runes ready, diseases up");
+    Expect(blood, WithReady(tank, {Frost, Unholy}), "death strike", "both blood runes cool, a pair is ready");
+    Moment const lone = WithReady(tank, {Frost});
+    Expect(blood, lone, "melee", "a frost rune alone waits for its unholy one");
+    Edited const old(blood, [](spec::Row& row) { DropTerms(row, "icy touch"); });
+    Check(PlaysName(old.view, lone) == "icy touch", "mutant: without the term Icy Touch takes the lone frost rune");
+    Expect(blood, WithReady(tank, {Frost, Frost}), "icy touch", "two frost runes and no unholy one");
+    Expect(blood, WithReady(tank, {Death, Frost, Unholy}), "heart strike", "a death rune goes to Heart Strike");
+    Moment strike = tank;
+    strike.unknown.insert("heart strike");
+    Expect(blood, strike, "blood strike", "no Heart Strike in the build");
+    Moment tap = WithReady(tank, {});
+    tap.refused = true;
+    Expect(blood, tap, "blood tap", "a blood rune with 8 s to go");
+    Expect(blood, WithReady(tap, {}, 3000), "melee", "Blood Tap waits while the blood runes are nearly back");
+    Moment power = WithReady(tank, {});
+    power.cooling.insert("rune strike");
+    power.runic = 50;
+    Expect(blood, power, "melee", "20 runic power are kept back");
+    power.runic = 60;
+    Expect(blood, power, "death coil", "60 runic power");
+    Moment young = tank;
+    young.unknown.insert("frost presence");
+    young.auras.erase("blood presence");
+    Expect(blood, young, "blood presence", "before Frost Presence is learned");
+    Moment known = tank;
+    known.auras.erase("blood presence");
+    Expect(blood, known, "heart strike", "Frost Presence is on: no Blood Presence");
+}
+
 // KC20b-2: the answers to a cast, to a member's chaser and to a target out of reach
 void TestAnswers()
 {
@@ -514,6 +551,7 @@ int main()
     TestFrost();
     TestDecayHold();
     TestUnholy();
+    TestBlood();
     std::cout << "spec-death-knight: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }
