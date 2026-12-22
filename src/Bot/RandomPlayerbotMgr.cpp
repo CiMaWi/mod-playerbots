@@ -84,6 +84,7 @@
 #include <algorithm>
 #include <array>
 #include <boost/thread/thread.hpp>
+#include <cctype>
 #include <cstdlib>
 #include <ctime>
 #include <iomanip>
@@ -805,6 +806,7 @@ void RandomPlayerbotMgr::AssignAccountTypes()
              currentAssignments.size() - rndBotTypeAccounts.size() - addClassTypeAccounts.size());
 }
 
+// A synchronous query, kept for mod-ale's Lua binding only: the module's own code asks IsAddClassAccount
 bool RandomPlayerbotMgr::IsAccountType(uint32 accountId, uint8 accountType)
 {
     PlayerbotsDatabasePreparedStatement* stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_SEL_ACCOUNT_TYPE_BY_ACCOUNT_AND_TYPE);
@@ -3159,34 +3161,11 @@ bool RandomPlayerbotMgr::IsAddclassBot(Player* bot)
     return false;
 }
 
+// From memory only: map threads ask too. The account list changes only on the world thread (AssignAccountTypes)
 bool RandomPlayerbotMgr::IsAddclassBot(ObjectGuid::LowType bot)
 {
-    ObjectGuid guid = ObjectGuid::Create<HighGuid::Player>(bot);
-
-    // Check the cache with faction considerations
-    for (uint8 claz = CLASS_WARRIOR; claz <= CLASS_DRUID; claz++)
-    {
-        if (claz == 10)
-            continue;
-
-        for (uint8 isAlliance = 0; isAlliance <= 1; isAlliance++)
-        {
-            if (addclassCache[GetTeamClassIdx(isAlliance, claz)].find(guid) !=
-                addclassCache[GetTeamClassIdx(isAlliance, claz)].end())
-            {
-                return true;
-            }
-        }
-    }
-
-    // If not in cache, check the account type
-    uint32 accountId = sCharacterCache->GetCharacterAccountIdByGuid(guid);
-    if (accountId && IsAccountType(accountId, 2)) // Type 2 = AddClass
-    {
-        return true;
-    }
-
-    return false;
+    uint32 const accountId = sCharacterCache->GetCharacterAccountIdByGuid(ObjectGuid::Create<HighGuid::Player>(bot));
+    return accountId && IsAddClassAccount(accountId);
 }
 
 void RandomPlayerbotMgr::LadderLogout(uint32 bot)
@@ -3639,6 +3618,10 @@ bool RandomPlayerbotMgr::HandlePlayerbotConsoleCommand(ChatHandler* /*handler*/,
         if (cmd.find(prefix) != 0)
             continue;
 
+        // The whole word: "level" is not the command of a "levelup" line
+        if (cmd.size() > prefix.size() && std::isalpha(static_cast<unsigned char>(cmd[prefix.size()])))
+            continue;
+
         std::string const name = cmd.size() > prefix.size() + 1 ? cmd.substr(1 + prefix.size()) : "%";
 
         std::vector<uint32> botIds;
@@ -3686,7 +3669,7 @@ bool RandomPlayerbotMgr::HandlePlayerbotConsoleCommand(ChatHandler* /*handler*/,
                      bot->GetName().c_str());
 
             // A persistent bot is not given upstream's lifecycle (LifecycleRules::ConsoleAllowed): these commands
-            // refuse it. The table's key decides (a "levelup" line runs the "level" key)
+            // refuse it. The table's key decides
             LifecycleRules::ConsoleCommand command;
             PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
             if (botAI && botAI->IsPersistentBot() && LifecycleRules::ConsoleCommandOf(prefix, command) &&
@@ -4596,16 +4579,16 @@ ObjectGuid RandomPlayerbotMgr::GetBattleMasterGUID(Player* bot, BattlegroundType
     TeamId team = bot->GetTeamId();
     std::vector<uint32> Bms;
 
-    for (auto i = std::begin(BattleMastersCache[team][bgTypeId]); i != std::end(BattleMastersCache[team][bgTypeId]);
-         ++i)
+    // find, not operator[]: several map threads read the cache at once
+    for (TeamId const side : {team, TEAM_NEUTRAL})
     {
-        Bms.insert(Bms.end(), *i);
-    }
+        auto const byType = BattleMastersCache.find(side);
+        if (byType == BattleMastersCache.end())
+            continue;
 
-    for (auto i = std::begin(BattleMastersCache[TEAM_NEUTRAL][bgTypeId]);
-         i != std::end(BattleMastersCache[TEAM_NEUTRAL][bgTypeId]); ++i)
-    {
-        Bms.insert(Bms.end(), *i);
+        auto const entries = byType->second.find(bgTypeId);
+        if (entries != byType->second.end())
+            Bms.insert(Bms.end(), entries->second.begin(), entries->second.end());
     }
 
     if (Bms.empty())
@@ -4622,14 +4605,12 @@ ObjectGuid RandomPlayerbotMgr::GetBattleMasterGUID(Player* bot, BattlegroundType
         else if (spawnIt->second)
             data = sObjectMgr->GetCreatureData(spawnIt->second);
 
-        if (!data)
+        // Before GetUnit, which reads the spawn's map: another map can be updating on its own thread
+        if (!data || data->mapid != bot->GetMapId())
             continue;
 
         Unit* Bm = PlayerbotAI::GetUnit(data);
         if (!Bm)
-            continue;
-
-        if (bot->GetMapId() != Bm->GetMapId())
             continue;
 
         // return first available guid on map if queue from anywhere

@@ -1594,7 +1594,7 @@ void PlayerbotAI::HandleTeleportAck()
         // follower (it yields at once, NewRpgTravelAction::Execute); a trip row for it would name the walk for a
         // jump it did not make, and the trip ends at the revive (`abort:death`)
         if (HeldTrip* trip = bot->IsAlive() ? botTravel->Trip() : nullptr)
-            if (LogNearTeleport(bot, *trip) > TravelRoute::DIRECT_YARDS)
+            if (TravelLegs::TeleportMoves(LogNearTeleport(bot, *trip)))
                 trip->walkRefused = TravelLegs::FailReason::Moved;
 
         WorldPacket p(MSG_MOVE_TELEPORT_ACK, 20);

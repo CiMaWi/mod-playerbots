@@ -689,6 +689,8 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
         float distance = bot->GetExactDist(x, y, modifiedZ);
         if (distance > 0.01f)
         {
+            if (keptPath)
+                *keptPath = way->GetPath();
             if (!meshSkip)
             {
                 uint32 const pathType = way->GetPathType();
@@ -722,6 +724,14 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
 
     refusal = Refusal::Here;
     return false;
+}
+
+bool MovementAction::MoveKeepingPath(uint32 mapId, float x, float y, float z, Movement::PointsArray& path)
+{
+    keptPath = &path;
+    bool const moved = MoveTo(mapId, x, y, z);
+    keptPath = nullptr;
+    return moved;
 }
 
 bool MovementAction::MoveCounted(uint32 mapId, float x, float y, float z, MeshMove::Kind kind, uint32 pathType,
