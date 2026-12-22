@@ -99,6 +99,7 @@
 #include "QuestGroupBoard.h"
 #include "QuestGroupConfig.h"
 #include "QuestGroupRules.h"
+#include "QuestLogWalk.h"
 #include "RandomPlayerbotMgr.h"
 #include "ReputationMgr.h"
 #include "RouteService.h"
@@ -484,13 +485,14 @@ void AnswerPersonInvite(Player* bot, PersonInvites::Note const& note, Goals::Ran
             invitation.own = {rate * 60.0f, 60.0f, false};
             uint32 open = 0;
             uint32 common = 0;
-            for (uint8 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
-                if (uint32 const quest = bot->GetQuestSlotQuestId(slot))
-                    if (bot->GetQuestStatus(quest) == QUEST_STATUS_INCOMPLETE)
-                    {
-                        ++open;
-                        common += std::find(note.quests.begin(), note.quests.end(), quest) != note.quests.end();
-                    }
+            ForEachLogQuest(bot,
+                            [&](uint16 /*slot*/, uint32 quest)
+                            {
+                                if (bot->GetQuestStatus(quest) != QUEST_STATUS_INCOMPLETE)
+                                    return;
+                                ++open;
+                                common += std::find(note.quests.begin(), note.quests.end(), quest) != note.quests.end();
+                            });
             float const overlap = open ? static_cast<float>(common) / static_cast<float>(open) : 0.0f;
             invitation.shared = {invitation.own.worth * overlap, invitation.own.minutes, false};
         }
@@ -3400,16 +3402,15 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
         goals.aside, bot->GetLevel(),
         [bot](uint32 quest) -> std::optional<uint32>
         {
-            if (bot->FindQuestSlot(quest) >= MAX_QUEST_LOG_SIZE)
+            if (!InLog(bot, quest))
                 return std::nullopt;
             return NewRpgInternal::QuestProgress(bot, quest);
         },
         GameTime::GetGameTime().count() * 1000ULL);
     // Planner PT5 and planner-3 PV6: the quests whose ender was away or whose targets are dead, held out of the route
     // until the respawn time (game time, ms)
-    std::vector<uint32> const awayHeld =
-        QuestAway::Held(goals.away, GameTime::GetGameTime().count() * 1000ULL,
-                        [bot](uint32 quest) { return bot->FindQuestSlot(quest) < MAX_QUEST_LOG_SIZE; });
+    std::vector<uint32> const awayHeld = QuestAway::Held(goals.away, GameTime::GetGameTime().count() * 1000ULL,
+                                                         [bot](uint32 quest) { return InLog(bot, quest); });
     std::vector<uint32> const spawnHeld =
         QuestAside::Held(goals.aside, GameTime::GetGameTime().count() * 1000ULL,
                          [bot](uint32 quest) { return NewRpgInternal::QuestProgress(bot, quest); });
@@ -5076,9 +5077,10 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
     GoalApply::NoteFallback(goals, reason, now);
     Publish(bot, goals);
     // Planner-4 PW1: a held stone on cooldown keeps rest in the list past the bound (only read there)
-    bool const stoneCooling =
-        reason == GoalApply::Fallback::NoOptionStuck && TestConstraints::HearthAllowed(botAI->testConstraints) &&
-        bot->GetSpellHistory()->HasCooldown(SPELL_HEARTHSTONE) && bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1);
+    bool const stoneCooling = reason == GoalApply::Fallback::NoOptionStuck &&
+                              TestConstraints::HearthAllowed(botAI->testConstraints) &&
+                              bot->GetSpellHistory()->HasCooldown(SPELL_HEARTHSTONE) &&
+                              bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1);
     return {false, false, GoalApply::FallbackWord(reason), true, note, GoalApply::BoundMoves(reason, stoneCooling)};
 }
 

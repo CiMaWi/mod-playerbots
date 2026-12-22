@@ -58,6 +58,7 @@
 #include "QuestGroupConfig.h"
 #include "QuestGroupKey.h"
 #include "QuestGroupRules.h"
+#include "QuestLogWalk.h"
 #include "QuestPackets.h"
 #include "RandomPlayerbotMgr.h"
 #include "StringFormat.h"
@@ -320,11 +321,10 @@ bool Questing(Player* bot, bool logToo)
         return true;
     if (!logToo)
         return false;
-    for (uint8 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
-        if (uint32 const quest = bot->GetQuestSlotQuestId(slot);
-            quest && bot->GetQuestStatus(quest) == QUEST_STATUS_INCOMPLETE)
-            return true;
-    return false;
+    bool open = false;
+    ForEachLogQuest(bot, [&](uint16 /*slot*/, uint32 quest)
+                    { open = open || bot->GetQuestStatus(quest) == QUEST_STATUS_INCOMPLETE; });
+    return open;
 }
 
 // A join is a moment of every member's planner (WS.34): the moment `group` (reason opportunity_group) and a plan asked
