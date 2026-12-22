@@ -18,8 +18,12 @@
 namespace deathknight
 {
 inline constexpr auto UnholyRows = spec::Rows(
-    // Survive: Anti-Magic Zone, an unholy talent, after the shared rows
-    SurviveHeadRows, RuneTapRow, spec::Defensive("anti-magic zone", HealthTier::Low),
+    // Survive: Death Strike heals by each disease of the bot's on the target; no glyph renews both here, so the row
+    // steps aside while one is missing and the disease rows play. Then Anti-Magic Zone, an unholy talent
+    SurviveHeadRows, ShellRow,
+    spec::Defensive("death strike", HealthTier::Low)
+        .When(spec::TargetHas("frost fever", spec::Mine), spec::TargetHas("blood plague", spec::Mine)),
+    spec::Defensive("anti-magic zone", HealthTier::Low),
     // Interrupt
     InterruptRows,
     // Move: Blood Presence
@@ -36,7 +40,8 @@ inline constexpr auto UnholyRows = spec::Rows(
     spec::Cooldown("arcane torrent", spec::CooldownUse::Damage),
     spec::Cooldown("army of the dead", spec::CooldownUse::Damage),
     spec::Cooldown("death and decay", spec::CooldownUse::Damage), spec::Renewal("bone shield", Subject::Self),
-    DiseaseRows, EmpowerRow, PestilenceAoeRow, BloodBoilAoeRow, spec::Builder("icy touch").When(spec::Trigger("high frost rune")),
+    DiseaseRows, EmpowerRow, PestilenceAoeRow, BloodBoilAoeRow,
+    spec::Builder("icy touch").When(spec::Trigger("high frost rune")),
     spec::Aoe("corpse explosion", spec::Centre::Target, 3).Option("unholy aoe"),
     spec::Builder("blood strike").When(spec::Trigger("high blood rune")), HornRows,
     spec::Builder("plague strike").When(spec::Trigger("high unholy rune")),

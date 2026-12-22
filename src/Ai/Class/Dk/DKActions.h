@@ -100,14 +100,6 @@ public:
 BEGIN_DEBUFF_ACTION(CastMarkOfBloodAction, "mark of blood")
 END_SPELL_ACTION()
 
-class CastMarkOfBloodOnAttackerAction : public CastDebuffSpellOnAttackerAction
-{
-public:
-    CastMarkOfBloodOnAttackerAction(PlayerbotAI* botAI) : CastDebuffSpellOnAttackerAction(botAI, "mark of blood", true)
-    {
-    }
-};
-
 class CastUnholyBlightAction : public CastBuffSpellAction
 {
 public:
@@ -320,16 +312,17 @@ public:
     bool isUseful() override;
 };
 
-class CastRuneTapAction : public CastMeleeSpellAction
+// Rune Tap and Blood Tap are casts on the bot itself: no target in melee is asked for (KC20b-1)
+class CastRuneTapAction : public CastBuffSpellAction
 {
 public:
-    CastRuneTapAction(PlayerbotAI* botAI) : CastMeleeSpellAction(botAI, "rune tap") {}
+    CastRuneTapAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "rune tap") {}
 };
 
-class CastBloodTapAction : public CastMeleeSpellAction
+class CastBloodTapAction : public CastBuffSpellAction
 {
 public:
-    CastBloodTapAction(PlayerbotAI* botAI) : CastMeleeSpellAction(botAI, "blood tap") {}
+    CastBloodTapAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "blood tap") {}
 };
 
 class CastHysteriaAction : public CastSpellAction

@@ -19,14 +19,19 @@ namespace deathknight
 using spec::HealthTier;
 using spec::Subject;
 
-// Survive, at its head: Raise Dead and Death Pact at critical health (a summon used as a defensive, INTERFACE 15.6),
-// then Icebound Fortitude and Anti-Magic Shell at low health
-inline constexpr auto SurviveHeadRows = spec::Rows(
-    spec::Defensive("raise dead", HealthTier::Critical), spec::Defensive("death pact", HealthTier::Critical),
-    spec::Defensive("icebound fortitude", HealthTier::Low), spec::Defensive("anti-magic shell", HealthTier::Low));
+// Survive, at its head (KC20b-1): Icebound Fortitude at low health, but not on top of Vampiric Blood above critical
+// health; then a ghoul raised only to feed Death Pact (a summon used as a defensive, INTERFACE 15.6), so only with the
+// spell and its 40 runic power at hand, and Death Pact itself
+inline constexpr auto SurviveHeadRows =
+    spec::Rows(spec::Defensive("icebound fortitude", HealthTier::Low).When(spec::Lacks("vampiric blood")),
+               spec::Defensive("icebound fortitude", HealthTier::Critical),
+               spec::Defensive("raise dead", HealthTier::Critical)
+                   .When(spec::PowerAtLeast(40))
+                   .Requires(spec::Knows("death pact")),
+               spec::Defensive("death pact", HealthTier::Critical));
 
-// Survive: Rune Tap at low health
-inline constexpr auto RuneTapRow = spec::Rows(spec::Defensive("rune tap", HealthTier::Low));
+// Survive: Anti-Magic Shell at low health
+inline constexpr auto ShellRow = spec::Rows(spec::Defensive("anti-magic shell", HealthTier::Low));
 
 // Interrupt: Mind Freeze on a cast
 inline constexpr auto InterruptRows = spec::Rows(spec::Interrupt("mind freeze"));

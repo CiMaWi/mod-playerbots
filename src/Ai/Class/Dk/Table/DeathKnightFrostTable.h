@@ -18,8 +18,9 @@
 namespace deathknight
 {
 inline constexpr auto FrostRows = spec::Rows(
-    // Survive
-    SurviveHeadRows, RuneTapRow,
+    // Survive: Death Strike heals only with a disease of the bot's on the target
+    SurviveHeadRows, ShellRow,
+    spec::Defensive("death strike", HealthTier::Low).When(spec::TargetHas("frost fever", spec::Mine)),
     // Interrupt
     InterruptRows,
     // Move: Blood Presence
