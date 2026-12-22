@@ -281,7 +281,7 @@ FlagTurn FlagStep(FlagState& state, FlagFacts const& facts, uint32_t zone, uint3
 struct RaiseFacts
 {
     bool setsOut = false;      // on work or a trip (StatusEnd::SetsOut), not to a rest
-    bool afterDanger = false;  // the status before it was given up for danger
+    bool afterDanger = false;  // its last work or trip was given up for danger, a rest in between or not
     bool alive = true;
     bool inCombat = false;
     bool enemyInView = false;     // an enemy player, flagged or not

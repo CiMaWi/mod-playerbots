@@ -41,6 +41,10 @@ namespace
 // The core's timer from the last hostile act to the end of the flag (Player::UpdatePvPFlag)
 constexpr int64 CORE_TIMER_SECONDS = 300 + 5;
 
+// A picture is up to 3 s old. A bot farther from where it was taken than a mount gets in that time was moved there by a
+// teleport, so the picture shows another place
+constexpr float PICTURE_MOVED_YARDS = 50.0f;
+
 // The reasons a bot has at its first update after login, when the core has applied its saved wish: that wish is the
 // bot's own choice while its restored enthusiasm would still fight (KeepsWish), else one nobody asked for
 uint8_t LoginReasons(PlayerbotAI* botAI)
@@ -90,7 +94,7 @@ bool EnemyPlayerNear(PlayerbotAI* botAI, Player* bot)
     PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "WorldPvp flag") : nullptr);
     Acore::AnyPlayerInObjectRangeCheck check(bot, AwarenessRules::PICTURE_YARDS, true, true);
     AwarenessRules::Picture const* const picture = Awareness::OpenWorldPicture(botAI);
-    if (picture)
+    if (picture && bot->GetExactDist2d(picture->self.x, picture->self.y) <= PICTURE_MOVED_YARDS)
     {
         for (std::size_t i = 0; i < picture->count; ++i)
         {

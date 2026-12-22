@@ -566,14 +566,16 @@ void TestTake()
         refused += MayTakePlayer(facts) ? 0 : 1;
     }
     Check(refused == 1, "take: refused in exactly one case");
-    for (int bits = 0; bits < 16; ++bits)
+    // A pet only with the player the bot entered on: no check of its own follows for it
+    for (int bits = 0; bits < 32; ++bits)
     {
         ChoiceFacts facts;
         facts.on = bits & 1;
         facts.willing = bits & 2;
         facts.entered = bits & 4;
         facts.attacksFaction = bits & 8;
-        Check(Chosen(facts) == ((bits & 1) && (bits & 14)), "choice: facts " + std::to_string(bits));
+        facts.pet = bits & 16;
+        Check(Chosen(facts) == ((bits & 1) && (bits & (facts.pet ? 4 : 14))), "choice: facts " + std::to_string(bits));
     }
 }
 
@@ -600,6 +602,10 @@ void TestCompany()
                     NewGroup(bot, hold, 0, v);
                     Check(InCompany(bot) && bot.personFlagged == flagged, "company: cached with the group read");
                 }
+    GroupHold raid;
+    raid.Add({true, 10.0f, true, true, true, true}, v);
+    Check(raid.person && !raid.personHere && !raid.personFlagged,
+          "company: a person in a battleground's raid is no company, its fight still holds");
     BotEnthusiasm bot = At(50.0, 0);
     Check(!InCompany(bot), "company: none without a person");
     bot.personsGroup = true;

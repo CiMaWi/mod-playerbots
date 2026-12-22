@@ -88,11 +88,15 @@ struct ChoiceFacts
     bool entered = false;
     // The player or the unit attacks a player of the bot's faction
     bool attacksFaction = false;
+    // The unit is the player's pet or charm, not the player
+    bool pet = false;
 };
 
+// A player the bot may choose still has to pass the entering check (MayEnter); its pet has no such check, so it is
+// chosen only with its player: once the bot entered on that player
 constexpr bool Chosen(ChoiceFacts const& facts)
 {
-    return facts.on && (facts.willing || facts.entered || facts.attacksFaction);
+    return facts.on && (facts.entered || (!facts.pet && (facts.willing || facts.attacksFaction)));
 }
 
 // Whose engaged edges are tracked (and written as PvpEnthusiasm engaged rows): the bots that start by the rules and
@@ -236,6 +240,7 @@ struct GroupMember
     bool engaged = false;
     bool person = false;   // IsPersonPlayer, no bot
     bool flagged = false;  // a person's visible flag (IsPvP)
+    bool raid = false;     // the group is a battleground's or a battlefield's raid: nobody's company
 };
 
 inline bool GroupMemberHolds(GroupMember const& member, EnthusiasmValues const& values)
@@ -256,8 +261,9 @@ struct GroupHold
         bool const holds = GroupMemberHolds(member, values);
         engaged = engaged || holds;
         person = person || (holds && member.person);
-        personHere = personHere || member.person;
-        personFlagged = personFlagged || (member.person && member.flagged);
+        bool const company = member.person && !member.raid;
+        personHere = personHere || company;
+        personFlagged = personFlagged || (company && member.flagged);
     }
 
     // No further member changes it

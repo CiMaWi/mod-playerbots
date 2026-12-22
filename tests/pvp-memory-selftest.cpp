@@ -111,6 +111,14 @@ void TestFull()
     Check(PvpKeep::Knows(killers, 1, NOW + 11) && !PvpKeep::Knows(killers, 2, NOW + 11),
           "full: a killer who killed again is not the oldest");
 
+    // Loaded rows come in any order: one that ends before all four known ones takes no place, nor does an older row of
+    // a killer already known
+    killers = KilledByEach({1, 2, 3, 4}, NOW);
+    PvpKeep::Killers const before = killers;
+    PvpKeep::Put(killers, {5, NOW + FOUR_HOURS - 60});
+    PvpKeep::Put(killers, {3, NOW + 60});
+    Check(killers == before, "full: an older row replaces nothing");
+
     // An ended entry gives its place before any live one
     killers = KilledByEach({1}, NOW);
     for (uint32_t guid = 2; guid <= 4; ++guid)

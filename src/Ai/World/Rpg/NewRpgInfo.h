@@ -339,7 +339,7 @@ struct NewRpgInfo
     uint32 startT{0};  // start timestamp of the current status
     // The current status came from the weighted pick (RpgStatus::Start's word "pick")
     bool picked{false};
-    // How the last status other than idle ended
+    // How the last work or trip ended (StatusEnd::SetsOut); a rest after it keeps it, awareness's leaving above all
     StatusEnd::Outcome lastEnd{StatusEnd::Outcome::Interrupted};
     // The spawn points the bot took or found empty lately (professions WR13d): it outlives the gather status, so the
     // next circuit's plan and lap skip them until their respawn (GatherMemoryState.h)

@@ -201,6 +201,7 @@ GroupHold GroupHoldAround(Player* bot, EnthusiasmValues const& values)
         entry.engaged = !map->Instanceable() && !member->GetCombatManager().GetPvPCombatRefs().empty();
         entry.person = IsPersonPlayer(member);
         entry.flagged = entry.person && member->IsPvP();
+        entry.raid = group->isBGGroup() || group->isBFGroup();
         hold.Add(entry, values);
         if (hold.Full())
             break;
@@ -696,6 +697,7 @@ bool MayTake(PlayerbotAI* botAI, Unit* unit)
         if (!victim && side != unit && side->FindMap() == map)
             victim = AttackedBy(side);
         choice.attacksFaction = victim && victim->GetTeamId() == bot->GetTeamId();
+        choice.pet = side != unit;
     }
     facts.chosen = Chosen(choice);
     facts.fightsBot = Fights(unit, side, map, bot->GetGUID()) || Fights(unit, side, map, bot->GetPetGUID());

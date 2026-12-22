@@ -53,7 +53,7 @@ bool ScanSkipped(PlayerbotAI* botAI);
 // seen. A read: no pick, no row, no cost (WP39)
 bool MayEnter(PlayerbotAI* botAI, Unit* unit, char const* refusal);
 // AttackEnemyPlayerAction, after every refusal of the attack, on an enemy the bot is not in combat with: a new pick
-// writes its fight_start or fight_join row, in the start-cost share a start charges its cost, and the pick holds for
+// writes its fight_start or fight_join row, a start charges its cost, and the pick holds for
 // PICK_MS; false when the bot may not enter on it (any more): no attack
 bool NoteEntering(PlayerbotAI* botAI, Player* enemy);
 // PossibleTargetsValue::AcceptUnit: whether `unit` is the enemy this bot entered on (its pick)
@@ -106,7 +106,7 @@ void PublishConfigValues(WorldPvpConfig const& config);
 GhostValues const& GhostConfigValues();
 }  // namespace WorldPvp
 
-// The PvP-kill hooks (the killed player's map thread): the death edit of a bot victim, the kill edit of a bot killer
+// The PvP-kill hooks (the killed player's map thread): the death edit of a bot victim (and its memory of the killer)
 // and the group death edit of the victim's bot group members on its map; a PvpEnthusiasm row each
 void AddWorldPvpScripts();
 
