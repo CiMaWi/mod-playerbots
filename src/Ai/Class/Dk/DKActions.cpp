@@ -45,6 +45,28 @@ std::vector<NextAction> CastUnbreakableArmorAction::getPrerequisites()
     return NextAction::merge({NextAction("blood tap")}, CastBuffSpellAction::getPrerequisites());
 }
 
+// One ghoul at a time: the spell's own checks do not ask for the one that is out, and a second cast raises nothing
+bool CastRaiseDeadAction::isUseful()
+{
+    return !bot->GetPet() && !bot->GetGuardianPet() && CastBuffSpellAction::isUseful();
+}
+
+// The core starts this spell's cooldown on an event, and its script then takes the hold off again: without a cooldown
+// of our own a row would press it on every tick
+bool CastRaiseDeadAction::Execute(Event event)
+{
+    const bool result = CastBuffSpellAction::Execute(event);
+
+    if (!result)
+        return false;
+
+    const uint32_t spellId = AI_VALUE2(uint32_t, "spell id", spell);
+
+    bot->AddSpellCooldown(spellId, 0, 3 * MINUTE * IN_MILLISECONDS);
+
+    return true;
+}
+
 char const* CastPresenceAtRestAction::PresenceOf(PlayerbotAI* botAI)
 {
     SpecTableStrategy* const table = SpecTableStrategy::Of(botAI);

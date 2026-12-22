@@ -247,6 +247,8 @@ class CastRaiseDeadAction : public CastBuffSpellAction
 {
 public:
     CastRaiseDeadAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "raise dead") {}
+    bool isUseful() override;
+    bool Execute(Event event) override;
 };
 
 class CastIceboundFortitudeAction : public CastBuffSpellAction

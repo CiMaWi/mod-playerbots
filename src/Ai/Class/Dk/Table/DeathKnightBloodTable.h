@@ -20,8 +20,9 @@ namespace deathknight
 inline constexpr auto BloodRows = spec::Rows(
     // Survive: Vampiric Blood (1 minute) before Icebound Fortitude (2 minutes); Death Strike heals only with a disease
     // of the bot's on the target, and at medium health its row lets it win a death rune
-    spec::Defensive("vampiric blood", HealthTier::Low), SurviveHeadRows, spec::Defensive("rune tap", HealthTier::Low),
-    spec::Defensive("mark of blood", HealthTier::Medium),
+    spec::Defensive("vampiric blood", HealthTier::Low).When(spec::Lacks("icebound fortitude")),
+    spec::Defensive("vampiric blood", HealthTier::Critical), SurviveHeadRows,
+    spec::Defensive("rune tap", HealthTier::Low), spec::Defensive("mark of blood", HealthTier::Medium),
     spec::Defensive("death strike", HealthTier::Medium).When(spec::TargetHas("frost fever", spec::Mine)),
     // Interrupt: Dark Command and the old chain behind it, then the interrupt
     spec::Taunt("dark command"), spec::Taunt("death grip"), spec::Taunt("icy touch"), InterruptRows,

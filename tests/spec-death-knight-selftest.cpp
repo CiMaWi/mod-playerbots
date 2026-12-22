@@ -92,7 +92,8 @@ std::map<std::string, Price> const PRICES = {{"anti-magic shell", {0, 0, 0, 20}}
                                              {"rune tap", {1, 0, 0, 0}},
                                              {"scourge strike", {0, 1, 1, 0}},
                                              {"summon gargoyle", {0, 0, 0, 60}},
-                                             {"unbreakable armor", {0, 1, 0, 0}}};
+                                             {"unbreakable armor", {0, 1, 0, 0}},
+                                             {"vampiric blood", {1, 0, 0, 0}}};
 
 // The Damage cooldowns of 2 minutes or more: the big cooldown rule keeps them for a hard fight
 std::set<std::string> const BIG = {"army of the dead", "hysteria", "raise dead", "summon gargoyle"};
@@ -265,6 +266,9 @@ size_t Plays(spec::TableView const& table, Moment const& moment)
         std::string const action(row.action);
         if (moment.unknown.count(action) || moment.cooling.count(action))
             continue;
+        // the action refuses while a ghoul is out (CastRaiseDeadAction::isUseful)
+        if (action == "raise dead" && moment.pet)
+            continue;
         bool stands = row.option.empty() || moment.options.count(std::string(row.option));
         for (size_t n = 0; n < row.needCount; ++n)
         {
@@ -333,14 +337,25 @@ void TestSurvival()
     low.auras.erase("vampiric blood");
     low.health = 40.0f;
     Expect(blood, low, "icebound fortitude", "Vampiric Blood over and cooling");
+    // the blood runes were spent, so Icebound Fortitude came first: Vampiric Blood waits for its end
+    low.cooling.erase("vampiric blood");
+    low.cooling.insert("icebound fortitude");
+    low.auras.insert("icebound fortitude");
+    Expect(blood, low, "rune tap", "Vampiric Blood waits while Icebound Fortitude runs");
+    low.health = 20.0f;
+    Expect(blood, low, "vampiric blood", "at critical health it comes on top of Icebound Fortitude");
 
     Moment critical;
+    critical.pet = false;
     critical.health = 20.0f;
     critical.cooling.insert("icebound fortitude");
     critical.runic = 60;
     Expect(frost, critical, "raise dead", "critical health with the power for Death Pact");
-    critical.cooling.insert("raise dead");
+    critical.pet = true;
     Expect(frost, critical, "death pact", "the ghoul is there");
+    critical.pet = false;
+    critical.cooling.insert("raise dead");
+    Expect(frost, critical, "death pact", "Raise Dead cools");
     critical.cooling.erase("raise dead");
     critical.runic = 30;
     Expect(frost, critical, "death strike", "no ghoul for a Death Pact it cannot pay");
@@ -428,7 +443,8 @@ void TestDecayHold()
     Check(hold.Holds(0, 19000, 3), "hold: 3 s after it came ready and not cast yet");
     Check(!hold.Holds(0, 21000, 3), "hold: refused for 5 s, the runes are free again");
     Check(!hold.Holds(0, 19000, 3), "hold: a hold that is over stays over");
-    // the mutants: a hold that ends as the spell comes ready misses the cast, one without an end starves the rows
+    // why AFTER_MS is not 0 and not endless: a hold that ends as the spell comes ready misses the cast, one without an
+    // end starves the rows
     Check(DecayHold::AFTER_MS >= 1600, "hold: half of the casts come 1.6 s or more after it is ready");
     DecayHold wrap;
     wrap.Holds(3000, 0xFFFFFF00u, 3);
@@ -563,6 +579,7 @@ void TestCooldowns()
     low.triggers = {"no decay soon"};
     Expect(blood, low, "death strike", "low health is no reason for Army of the Dead");
     Moment hard;
+    hard.pet = false;
     hard.triggers = {"no decay soon"};
     hard.hard = true;
     hard.cooling.insert("hysteria");
@@ -573,6 +590,9 @@ void TestCooldowns()
     Expect(blood, hard, "raise dead", "a hard fight before Death Pact is known");
     hard.unknown.clear();
     Expect(frost, hard, "raise dead", "a hard fight");
+    hard.pet = true;
+    Expect(frost, hard, "army of the dead", "the ghoul is out");
+    hard.pet = false;
     hard.hard = false;
     Expect(frost, hard, "obliterate", "an easy fight");
 
