@@ -540,12 +540,16 @@ void IntentChecks()
     Goal const* goal = store.IntentOf(Intent::Target, 4999);
     Check(goal && goal->unit == 7 && goal->sinceMs == 1000, "confirmed, it keeps its start and lasts longer");
     Check(!store.IntentOf(Intent::Target, 5000), "unconfirmed, it ends");
-    Check(store.WriteIntent(Intent::Target, 7, 6000), "taken up after its end, it is new");
-    Check(store.WriteIntent(Intent::Target, 8, 6500) && store.IntentOf(Intent::Target, 6600)->unit == 8,
+    Check(!store.WriteIntent(Intent::Target, 7, 6000) && store.IntentOf(Intent::Target, 6100)->sinceMs == 1000,
+          "taken up soon after, it is the old one");
+    Check(!store.WriteIntent(Intent::Target, 7, 6100, 500) && store.IntentOf(Intent::Target, 8900),
+          "a shorter keep does not cut it");
+    Check(store.WriteIntent(Intent::Target, 7, 9000 + INTENT_GAP_MS), "taken up long after, it is new");
+    Check(store.WriteIntent(Intent::Target, 8, 14500) && store.IntentOf(Intent::Target, 14600)->unit == 8,
           "another unit replaces it");
     Check(!store.IntentOf(Intent::Burst, 6600), "a kind does not answer for another");
     store.EndIntent(Intent::Target, IntentEnd::Reached);
-    Check(!store.IntentOf(Intent::Target, 6600), "an ended goal is none");
+    Check(!store.IntentOf(Intent::Target, 14600), "an ended goal is none");
     Check(!store.WriteIntent(Intent::Burst, 0, 6600), "no unit, no goal");
     Check(store.WriteIntent(Intent::Retreat, 0, 6600) && store.IntentOf(Intent::Retreat, 6700), "a retreat needs none");
 

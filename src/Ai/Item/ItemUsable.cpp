@@ -713,7 +713,7 @@ bool TeamAgainstPlayers(Player* bot, BotUsable& usable, float radius)
     {
         if (!member->IsAlive() || (radius > 0.0f && !bot->IsWithinDist(member, radius)))
             continue;
-        Unit* const enemy = GroupIntents::EnemyPlayerOf(member);
+        Unit* const enemy = GroupIntents::EnemyPlayerOf(bot, member);
         fights = fights || enemy;
         if (!PlayerbotAI::IsDps(member))
             continue;

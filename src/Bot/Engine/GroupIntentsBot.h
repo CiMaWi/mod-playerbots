@@ -24,8 +24,8 @@ class Unit;
 namespace GroupIntents
 {
 // The enemy player that a member in combat fights: the unit it has selected, else the one it strikes. A unit of its own
-// group (a duel, a mate under control) is none
-Unit* EnemyPlayerOf(Player* player);
+// group (a duel, a mate under control) is none, nor one out of the reading bot's reach
+Unit* EnemyPlayerOf(Player* reader, Player* player);
 
 // The bot fights this enemy player: begun or confirmed; nullptr: it fights none any more
 void WriteTarget(PlayerbotAI* botAI, Unit* enemy);
@@ -47,7 +47,7 @@ struct Seen
 
     uint32 MatesOn(ObjectGuid enemy) const;
     bool BurstOn(ObjectGuid enemy) const;
-    ObjectGuid HumanOn() const;  // whom the first person fights
+    bool HumanOn(ObjectGuid enemy) const;  // a person fights it
 };
 
 // bots: the bots' goals too, else only the persons'

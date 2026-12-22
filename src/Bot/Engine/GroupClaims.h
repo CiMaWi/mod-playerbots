@@ -37,6 +37,8 @@ constexpr std::uint32_t AURA_MOD_SILENCE = 27;
 constexpr std::size_t SLOTS = 6;
 // A goal not confirmed for this long is no longer one
 constexpr std::uint32_t INTENT_KEEP_MS = 3000;
+// The same goal taken up again so soon after it ran out is the old one: a long cast confirms nothing
+constexpr std::uint32_t INTENT_GAP_MS = 5000;
 // A claim lasts the press's cast time and this
 constexpr std::uint32_t CLAIM_MARGIN_MS = 1000;
 // A cast this long, or a channel, ranks as long
@@ -182,17 +184,21 @@ public:
                 visit(claim);
     }
 
-    // A goal begun or confirmed: it lasts for keepMs more. The same unit keeps its start, another one replaces it.
+    // A goal begun or confirmed: it lasts for keepMs more, never shorter than before. The same unit keeps its start,
+    // another one replaces it.
     // True when it is a new goal
     bool WriteIntent(Intent intent, std::uint64_t unit, std::uint32_t nowMs, std::uint32_t keepMs = INTENT_KEEP_MS)
     {
         if (!unit && intent != Intent::Retreat)
             return false;
         Goal& goal = _goals[static_cast<std::size_t>(intent)];
-        bool const same = goal.set && goal.unit == unit && goal.end == IntentEnd::None && Live(goal.endMs, nowMs);
+        bool const same = goal.set && goal.unit == unit && goal.end == IntentEnd::None &&
+                          Live(goal.endMs + INTENT_GAP_MS, nowMs);
+        std::uint32_t const endMs = nowMs + keepMs;
         if (!same)
-            goal = Goal{true, unit, nowMs, 0, IntentEnd::None};
-        goal.endMs = nowMs + keepMs;
+            goal = Goal{true, unit, nowMs, endMs, IntentEnd::None};
+        else if (static_cast<std::int32_t>(endMs - goal.endMs) > 0)
+            goal.endMs = endMs;
         return !same;
     }
 

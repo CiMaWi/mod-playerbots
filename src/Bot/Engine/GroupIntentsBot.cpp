@@ -27,14 +27,14 @@ GroupClaims::Store& StoreOf(PlayerbotAI* botAI)
 }
 }  // namespace
 
-Unit* GroupIntents::EnemyPlayerOf(Player* player)
+Unit* GroupIntents::EnemyPlayerOf(Player* reader, Player* player)
 {
     if (!player->IsInCombat())
         return nullptr;
 
-    auto const fights = [player](Unit* unit)
+    auto const fights = [reader, player](Unit* unit)
     {
-        return unit && unit->IsPlayer() && unit->IsAlive() && !player->IsInSameRaidWith(unit->ToPlayer()) &&
+        return unit && unit->IsPlayer() && ReachRule::InReach(reader, unit) && unit->IsAlive() && !player->IsInSameRaidWith(unit->ToPlayer()) &&
                player->IsValidAttackTarget(unit);
     };
     if (Unit* const selected = player->GetSelectedUnit(); fights(selected))
@@ -73,10 +73,10 @@ bool GroupIntents::Seen::BurstOn(ObjectGuid enemy) const
                        [enemy](Mate const& mate) { return mate.burst && mate.enemy == enemy; });
 }
 
-ObjectGuid GroupIntents::Seen::HumanOn() const
+bool GroupIntents::Seen::HumanOn(ObjectGuid enemy) const
 {
-    auto const human = std::find_if(mates.begin(), mates.begin() + count, [](Mate const& mate) { return mate.human; });
-    return human != mates.begin() + count ? human->enemy : ObjectGuid::Empty;
+    return std::any_of(mates.begin(), mates.begin() + count,
+                       [enemy](Mate const& mate) { return mate.human && mate.enemy == enemy; });
 }
 
 GroupIntents::Seen GroupIntents::Read(PlayerbotAI* botAI, bool bots)
@@ -93,16 +93,13 @@ GroupIntents::Seen GroupIntents::Read(PlayerbotAI* botAI, bool bots)
     uint64 const reader = bot->GetGUID().GetCounter();
     for (Player* member : ReachRule::MembersInReach(bot))
     {
-        if (member == bot || seen.count >= seen.mates.size())
-            continue;
-
         bool const human = IsRealPlayer(member) || IsSelfBot(member);
         seen.hasHuman = seen.hasHuman || human;
-        if (!member->IsAlive())
+        if (member == bot || seen.count >= seen.mates.size() || !member->IsAlive())
             continue;
         if (human)
         {
-            if (Unit* const enemy = EnemyPlayerOf(member))
+            if (Unit* const enemy = EnemyPlayerOf(bot, member))
                 seen.mates[seen.count++] = {enemy->GetGUID(), true, false};
             continue;
         }
