@@ -20,12 +20,12 @@ namespace TargetRules
 constexpr std::uint32_t SIGHT_GRACE_MS = 2000;    // [E] an enemy unseen for no longer still counts as seen
 constexpr std::uint32_t HOLD_MS = 3000;           // [E] no switch this soon after the last one, HoldEnds aside
 constexpr std::uint32_t HEALED_WINDOW_MS = 5000;  // [E] the time over which being healed is averaged
-constexpr float PASSES_NONE = 0.1f;               // [E] damage that passes below this share: it cannot be hurt
-constexpr float REACH_TOP_S = 10.0f;              // [E] an enemy farther than this costs no more
-constexpr float LOW_HEALTH_TOP = 0.45f;           // [E] the finish bonus starts here
-constexpr float LOW_HEALTH_FULL = 0.25f;          // [E] and is whole from here down
-constexpr float NEAR_S = 3.0f;                    // [E] a player within this goes before creatures (VG.5)
-constexpr float NEAR_CURRENT_S = 6.0f;            // [E] the same for the current target
+constexpr float PASSES_NONE = 0.11f;      // [E] less of the damage passes: it cannot be hurt (nine tenths off is none)
+constexpr float REACH_TOP_S = 10.0f;      // [E] an enemy farther than this costs no more
+constexpr float LOW_HEALTH_TOP = 0.45f;   // [E] the finish bonus starts here
+constexpr float LOW_HEALTH_FULL = 0.25f;  // [E] and is whole from here down
+constexpr float NEAR_S = 3.0f;            // [E] a player within this goes before creatures (VG.5)
+constexpr float NEAR_CURRENT_S = 6.0f;    // [E] the same for the current target and a human's wish
 
 // First values, all [E]; Sound() names what must hold between them
 struct Weights
@@ -169,7 +169,7 @@ constexpr float HealedShare(float last, bool healedNow, std::uint32_t sinceMs)
 // A player for whom the bot leaves the creatures aside (VG.5)
 constexpr bool BeforeCreatures(Facts const& facts, bool current)
 {
-    return CanAct(facts) && (facts.onBot || facts.human || facts.reachS <= (current ? NEAR_CURRENT_S : NEAR_S));
+    return CanAct(facts) && (facts.onBot || facts.reachS <= (current || facts.human ? NEAR_CURRENT_S : NEAR_S));
 }
 
 constexpr int NONE = -1;

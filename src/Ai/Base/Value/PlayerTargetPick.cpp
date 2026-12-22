@@ -139,19 +139,11 @@ float ShownShare(Unit const* unit, AuraType type, uint32 schools, int32 sign)
     return std::min(static_cast<float>(most) / 100.0f, 1.0f);
 }
 
-// It turns away every spell and shot that comes from its front (the core's rule)
-bool Deflects(Unit const* unit)
-{
-    Unit::AuraEffectList const& effects = unit->GetAuraEffectsByType(SPELL_AURA_DEFLECT_SPELLS);
-    return std::any_of(effects.begin(), effects.end(), Shown);
-}
-
 // The share of a spell's hits that shown auras turn away: a lower chance to hit, a reflection, a deflection
 float SpellsTurnedAway(Unit const* unit, uint32 schools, bool front)
 {
-    if (front && Deflects(unit))
-        return 1.0f;
-    return std::max({ShownShare(unit, SPELL_AURA_MOD_ATTACKER_SPELL_HIT_CHANCE, schools, -1),
+    return std::max({front ? ShownShare(unit, SPELL_AURA_DEFLECT_SPELLS, 0, 1) : 0.0f,
+                     ShownShare(unit, SPELL_AURA_MOD_ATTACKER_SPELL_HIT_CHANCE, schools, -1),
                      ShownShare(unit, SPELL_AURA_REFLECT_SPELLS, 0, 1),
                      ShownShare(unit, SPELL_AURA_REFLECT_SPELLS_SCHOOL, schools, 1)});
 }
@@ -161,16 +153,16 @@ float PassesOf(PlayerbotAI* botAI, State& state, Unit const* unit, uint32 nowMs)
 {
     ReadShares(botAI, state, nowMs);
     Player* const bot = botAI->GetBot();
-    bool const front = !unit->HasUnitState(UNIT_STATE_STUNNED) && unit->HasInArc(static_cast<float>(M_PI), bot);
+    bool const front = !unit->HasUnitState(UNIT_STATE_STUNNED) &&
+                       (unit->HasInArc(static_cast<float>(M_PI), bot) || unit->HasIgnoreHitDirectionAura());
     float passes = 0.0f;
     if (state.physical > 0.0f)
     {
         float physical = PassesSchools(unit, SPELL_SCHOOL_MASK_NORMAL);
         // Nobody dodges or parries what comes from behind
         if (!PlayerbotAI::IsMelee(bot))
-            physical *= front && Deflects(unit)
-                            ? 0.0f
-                            : 1.0f - ShownShare(unit, SPELL_AURA_MOD_ATTACKER_RANGED_HIT_CHANCE, 0, -1);
+            physical *= 1.0f - std::max(front ? ShownShare(unit, SPELL_AURA_DEFLECT_SPELLS, 0, 1) : 0.0f,
+                                        ShownShare(unit, SPELL_AURA_MOD_ATTACKER_RANGED_HIT_CHANCE, 0, -1));
         else if (front)
             physical *= (1.0f - ShownShare(unit, SPELL_AURA_MOD_DODGE_PERCENT, 0, 1)) *
                         (1.0f - ShownShare(unit, SPELL_AURA_MOD_PARRY_PERCENT, 0, 1));
@@ -295,8 +287,9 @@ bool CarriesFlag(Unit const* unit)
            unit->HasAura(SPELL_NETHERSTORM_FLAG);
 }
 
-// The carrier goes first while its own trigger holds, as "attack enemy flag carrier" has it: the two never disagree. A
-// bot already on a carrier stays with it. VB's objective term replaces this
+// The carrier goes first while its own trigger holds and the bot can act on it; "attack enemy flag carrier" asks the
+// same two (ActsOn), so the two never disagree. A bot already on a carrier stays with it. VB's objective term replaces
+// this
 bool CarrierFirst(PlayerbotAI* botAI, Unit* unit, bool current)
 {
     Battleground const* const battleground = botAI->GetBot()->GetBattleground();
@@ -389,38 +382,50 @@ void Decide(PlayerbotAI* botAI, State& state, uint32 nowMs)
     if (candidates.players.empty())
         return;
 
-    // The hold holds between a player and a creature too
     uint32 const changedMs = state.sinceMs ? getMSTimeDiff(state.sinceMs, nowMs) : TargetRules::HOLD_MS;
-    bool const held = changedMs < TargetRules::HOLD_MS && candidates.heldGuid && state.target == candidates.heldGuid;
+    // The step from a player to a creature or back has its own hold: changes among creatures do not renew it
+    bool const held = state.crossedMs && getMSTimeDiff(state.crossedMs, nowMs) < TargetRules::HOLD_MS &&
+                      candidates.heldGuid && state.target == candidates.heldGuid;
+    bool const onCreature = held && !candidates.heldGuid.IsPlayer();
 
     std::array<Facts, ENEMIES_MAX> facts;
     std::size_t const count = std::min(candidates.players.size(), facts.size());
-    bool before = !candidates.creatures;
+    // Beside creatures only the players are weighed for whom the bot leaves these aside
+    std::array<Facts, ENEMIES_MAX> weighed;
+    std::array<Unit*, ENEMIES_MAX> units;
+    std::size_t weighedCount = 0;
+    int weighedCurrent = TargetRules::NONE;
     for (std::size_t i = 0; i < count; ++i)
     {
         bool const current = static_cast<int>(i) == candidates.current;
         // The door has just asked the others' sight; the held one may be out of it
         facts[i] = FactsOf(botAI, state, candidates.players[i], candidates.players, !current, nowMs);
         bool const act = TargetRules::CanAct(facts[i]);
-        if (act && !candidates.wished && CarrierFirst(botAI, candidates.players[i], current))
+        if (act && CarrierFirst(botAI, candidates.players[i], current))
         {
             state.players = true;
             state.answer = candidates.players[i]->GetGUID();
             state.reason = current ? TargetRules::Reason::Keep : TargetRules::Reason::Better;
             return;
         }
-        before = before || (held && current ? act : TargetRules::BeforeCreatures(facts[i], current));
+        // An attack or a human's wish ends the hold on a creature
+        bool const before = (held && current && act) || (TargetRules::BeforeCreatures(facts[i], current) &&
+                                                         (!onCreature || facts[i].onBot || facts[i].human));
+        if (candidates.creatures && !before)
+            continue;
+        if (current)
+            weighedCurrent = static_cast<int>(weighedCount);
+        units[weighedCount] = candidates.players[i];
+        weighed[weighedCount++] = facts[i];
     }
-    bool const onCreature = held && !candidates.heldGuid.IsPlayer();
-    bool const wish = std::any_of(facts.begin(), facts.begin() + count, [](Facts const& fact) { return fact.human; });
-    if (candidates.creatures && (!before || candidates.wished || (onCreature && !wish)))
+    if (!weighedCount || (candidates.creatures && candidates.wished))
         return;
 
     bool const hadTarget = state.target && getMSTimeDiff(state.lastMs, nowMs) < TargetPick::COMMITMENT_GAP_MS;
     TargetRules::Choice const choice =
-        TargetRules::Pick(std::span<Facts const>(facts.data(), count), candidates.current, hadTarget, changedMs);
+        TargetRules::Pick(std::span<Facts const>(weighed.data(), weighedCount), weighedCurrent, hadTarget, changedMs);
     state.players = true;
-    state.answer = candidates.players[choice.index]->GetGUID();
+    state.answer = units[choice.index]->GetGUID();
     state.reason = choice.reason;
     state.margin = choice.margin;
 }
@@ -489,8 +494,21 @@ void TargetPick::Order(PlayerbotAI* botAI, std::vector<Unit*>& enemies)
               { return TargetRules::Before(left.first, false, right.first, false, {}); });
     for (std::size_t i = 0; i < count; ++i)
         enemies[i] = weighed[i].second;
-    state.ordered = enemies.front()->GetGUID();
+    // Whom the attack door refuses goes behind: the bot would stand before it. Asked only until one passes
+    auto const open = std::find_if(enemies.begin(), enemies.begin() + count,
+                                   [botAI](Unit* unit) { return !CombatTarget::InvalidCause(botAI, unit); });
+    if (open != enemies.begin() + count)
+        std::rotate(enemies.begin(), open, open + 1);
+    state.ordered.fill(ObjectGuid::Empty);
+    for (std::size_t i = 0; i < count; ++i)
+        state.ordered[i] = enemies[i]->GetGUID();
     state.orderedMs = nowMs;
+}
+
+bool TargetPick::ActsOn(PlayerbotAI* botAI, Unit* unit)
+{
+    std::array<Unit*, 1> const alone{unit};
+    return TargetRules::CanAct(FactsOf(botAI, StateOf(botAI), unit, alone, false, getMSTime()));
 }
 
 void TargetPick::NoteTarget(PlayerbotAI* botAI, Unit* target)
@@ -518,7 +536,12 @@ void TargetPick::NoteTarget(PlayerbotAI* botAI, Unit* target)
     uint32 const heldMs = fresh ? 0 : getMSTimeDiff(state.sinceMs, nowMs);
     bool const picked = state.answered && state.answer == guid;
     // "enemy player target" is weighed by the same rule outside the pick
-    bool const ordered = !picked && state.ordered == guid && getMSTimeDiff(state.orderedMs, nowMs) < RETURN_MS;
+    bool const ordered = !picked && getMSTimeDiff(state.orderedMs, nowMs) < RETURN_MS &&
+                         std::find(state.ordered.begin(), state.ordered.end(), guid) != state.ordered.end();
+    if (fresh)
+        state.crossedMs = 0;
+    else if (state.target.IsPlayer() != guid.IsPlayer())
+        state.crossedMs = nowMs;
     state.target = guid;
     state.sinceMs = nowMs;
     state.lastMs = nowMs;

@@ -56,13 +56,14 @@ struct State
     // The commitment
     ObjectGuid target;  // whom the bot fights, a creature too, kept after it is gone
     uint32 sinceMs = 0;
-    uint32 lastMs = 0;  // the last reading that still had it as the target
-    ObjectGuid left;    // the last player it left
+    uint32 crossedMs = 0;  // its last step in this fight from a player to a creature or back, 0: none
+    uint32 lastMs = 0;     // the last reading that still had it as the target
+    ObjectGuid left;       // the last player it left
     uint32 leftMs = 0;
     uint32 sampleMs = 0;
 
-    // The best of the last Order
-    ObjectGuid ordered;
+    // The last Order's enemies
+    std::array<ObjectGuid, ENEMIES_MAX> ordered;
     uint32 orderedMs = 0;
 
     // How the bot's spec splits its damage
@@ -81,8 +82,11 @@ struct Answer
 // candidate for them then is added to `exclusions` when it is given
 Answer Pick(PlayerbotAI* botAI, GuidSet* exclusions = nullptr);
 
-// The same rule over enemies another value has already accepted, best first
+// The same rule over enemies another value has already accepted, best first; one the attack door refuses is not first
 void Order(PlayerbotAI* botAI, std::vector<Unit*>& enemies);
+
+// It can hurt the unit, sees it and gets to it
+bool ActsOn(PlayerbotAI* botAI, Unit* unit);
 
 // The bot turned to `target`: the commitment, its row in the world log and the count of returns
 void NoteTarget(PlayerbotAI* botAI, Unit* target);

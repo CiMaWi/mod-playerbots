@@ -403,7 +403,10 @@ void Creatures()
     facts.reachS = 9.0f;
     Check(!BeforeCreatures(facts, true), "until it is far");
     facts.human = true;
-    Check(BeforeCreatures(facts, false), "one that a human wants does");
+    Check(!BeforeCreatures(facts, false), "a human's wish does not lead across the field either");
+    facts.reachS = 5.0f;
+    Check(BeforeCreatures(facts, false), "nearer it does");
+    facts.reachS = 9.0f;
     facts.human = false;
     facts.onBot = true;
     Check(BeforeCreatures(facts, false), "one that attacks the bot does");
