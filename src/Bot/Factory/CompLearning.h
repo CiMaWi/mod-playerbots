@@ -460,39 +460,33 @@ struct Value
     double Number = 0.0;
     std::string Text;
     std::vector<Value> Items;
-    // Field holds a Value, so it is complete only after this class (clang with libstdc++ needs it that way)
-    struct Field;
-    std::vector<Field> Fields;
+    std::vector<std::pair<std::string, Value>> Fields;
 
+    // Fields holds Value while it is incomplete: the members that need it complete are defined below the struct
     Value();
-    Value(Value const&);
-    Value(Value&&) noexcept;
-    Value& operator=(Value const&);
-    Value& operator=(Value&&) noexcept;
+    Value(Value const& other);
+    Value(Value&& other) noexcept;
     ~Value();
+
+    Value& operator=(Value const& other);
+    Value& operator=(Value&& other) noexcept;
 
     Value const* Get(std::string const& key) const;
 };
 
-struct Value::Field
-{
-    std::string Name;
-    Value Content;
-};
-
 inline Value::Value() = default;
-inline Value::Value(Value const&) = default;
-inline Value::Value(Value&&) noexcept = default;
-inline Value& Value::operator=(Value const&) = default;
-inline Value& Value::operator=(Value&&) noexcept = default;
+inline Value::Value(Value const& other) = default;
+inline Value::Value(Value&& other) noexcept = default;
 inline Value::~Value() = default;
+inline Value& Value::operator=(Value const& other) = default;
+inline Value& Value::operator=(Value&& other) noexcept = default;
 
 inline Value const* Value::Get(std::string const& key) const
 {
-    for (Field const& field : Fields)
+    for (auto const& [name, value] : Fields)
     {
-        if (field.Name == key)
-            return &field.Content;
+        if (name == key)
+            return &value;
     }
 
     return nullptr;
