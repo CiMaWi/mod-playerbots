@@ -958,6 +958,15 @@ inline constexpr char const* NO_OFFER = "You have not asked them to join your pa
 // What the model is told when group_aim finds no company in the bot's group (groups-2 GR20).
 inline constexpr char const* NO_COMPANY = "You and the person are not companions in one party.";
 
+// What the model is told when the reason is quest_declined (accept_quest, LC33): why the bot takes no such quest.
+inline constexpr char const* QUEST_GREY = "That quest is beneath you by now.";
+inline constexpr char const* QUEST_REPEATS = "That quest comes round again and again; you do not take such quests.";
+inline constexpr char const* QUEST_HOLIDAY_OVER = "That quest belongs to a festival that is over.";
+inline constexpr char const* QUEST_GIVEN_UP = "You tried that quest before and gave it up.";
+inline constexpr char const* QUEST_IMPOSSIBLE = "That is a quest you cannot finish.";
+inline constexpr char const* QUEST_OUTRANKED = "You have other quests that come first.";
+inline constexpr char const* QUEST_ABROAD = "The quests of this land are for its own young folk, not for you.";
+
 // ---------------------------------------------------------------------------------------------
 // Told by the chat module (mod-ollama-chat), not by the registry
 // ---------------------------------------------------------------------------------------------

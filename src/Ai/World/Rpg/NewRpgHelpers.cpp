@@ -170,7 +170,7 @@ Planner::QuestLog::Offer OfferOf(Player* bot, Quest const* quest, Planner::Quest
 }
 }  // namespace
 
-bool LogAccept::Allows(Quest const* quest)
+Planner::QuestLog::Refusal LogAccept::Refuses(Quest const* quest)
 {
     if (!_built)
     {
@@ -186,10 +186,12 @@ bool LogAccept::Allows(Quest const* quest)
     if (!Planner::FarTaste::TakesIn(_bot->GetZoneId(), _bot->getRace(), _bot->GetLevel(),
                                     quest->GetRequiredClasses() != 0,
                                     record && (record->abroadRaces & _bot->getRaceMask())))
-        return false;
+        return Planner::QuestLog::Refusal::Abroad;
     Planner::QuestLog::Facts const facts{.grayLevel = _grayLevel, .givenUp = _givenUp, .yellowTakes = _yellowTakes};
-    return Planner::QuestLog::Accepts(OfferOf(_bot, quest, _index.get()), facts);
+    return Planner::QuestLog::Refuses(OfferOf(_bot, quest, _index.get()), facts);
 }
+
+bool LogAccept::Allows(Quest const* quest) { return Refuses(quest) == Planner::QuestLog::Refusal::None; }
 
 bool LogAccepts(PlayerbotAI* botAI, Player* bot, Quest const* quest)
 {

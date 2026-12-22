@@ -37,12 +37,12 @@ namespace PlayerbotBridge
 // The social verbs (LC16d) are done at once: Emote (emote) a gesture, Roll (roll) a roll of 1-100, Ready (ready) the
 // answer to the group's open ready check, LeaveGroup (leave_group) the bot leaves its group. With a counterpart
 // (LC16e): JoinGroup (join_group) the bot joins the partner's group, ShareQuest (share_quest) shares a quest of its
-// log with its group, AcceptQuest (accept_quest) takes the quest a group member shared with it.
-// The fight verbs (LC17a): Attack (attack) an enemy creature by name, any the bot sees (AttackOwnTarget is the old
-// form's own-target attack, out of the catalogue); Pull (pull) one creature near the bot's group, by its tank or a
-// ranged attacker. Cast (cast, LC17b) a helpful spell of the bot's own on a friend by name, or on itself.
-// UseItem (use_item, WI10a) an item the bot wears or carries, on itself or on a unit by name, through the item-use
-// framework (ItemUse::Use, caller ability); a refusal is the framework's cause, collapsed onto these values.
+// log with its group, AcceptQuest (accept_quest) takes the quest a group member shared with it, by the quest log's own
+// accept rule (LC33). The fight verbs (LC17a): Attack (attack) an enemy creature by name, any the bot sees
+// (AttackOwnTarget is the old form's own-target attack, out of the catalogue); Pull (pull) one creature near the bot's
+// group, by its tank or a ranged attacker. Cast (cast, LC17b) a helpful spell of the bot's own on a friend by name, or
+// on itself. UseItem (use_item, WI10a) an item the bot wears or carries, on itself or on a unit by name, through the
+// item-use framework (ItemUse::Use, caller ability); a refusal is the framework's cause, collapsed onto these values.
 // The wish verbs (groups-2 GR16, GR.9): WishHold (wish_hold) the person asks a company member to wait with the wish it
 // said, WishGo (wish_go) the person agrees to it (CompanyWishes::Board::Answer); NoWish when it has said none now.
 // TakeSeat (take_seat, groups-2 GR19b) the person takes the seat the bot's assembly offered it (AssemblyMgr::TakeSeat):
@@ -130,7 +130,15 @@ enum class Refusal : uint8_t
     Over,     // the bot's call for its party ended.
     NoOffer,  // the bot offered the person no seat.
     // GroupAim (groups-2 GR20):
-    NoCompany  // the bot's group holds no company.
+    NoCompany,  // the bot's group holds no company.
+    // AcceptQuest (LC33), the quest log's one accept (QuestLogRules.h) by its reason; one word on the wire:
+    QuestGrey,         // beneath the bot by now.
+    QuestRepeats,      // daily, weekly or repeatable.
+    QuestHolidayOver,  // its holiday is not running.
+    QuestGivenUp,      // the bot gave it up before.
+    QuestImpossible,   // listed as one no bot can finish.
+    QuestOutranked,    // green while enough yellow quests wait.
+    QuestAbroad        // of another race's start zone.
 };
 
 // Formation only: the wire shapes, mapped to playerbots formations (close -> near, spread -> far, line -> line).

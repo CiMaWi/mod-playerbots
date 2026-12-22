@@ -14,6 +14,7 @@
 #include <iterator>
 #include <list>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "AcceptInvitationAction.h"
@@ -24,10 +25,12 @@
 #include "BridgeItemRule.h"
 #include "BridgeNames.h"
 #include "BridgePerception.h"
+#include "BridgeQuestRefusal.h"
 #include "BridgeQuiet.h"
 #include "BridgeSpellRule.h"
 #include "BridgeTexts.h"
 #include "ChatShortcutActions.h"
+#include "CombatTarget.h"
 #include "CompanyJoinRules.h"
 #include "CompanyWishes.h"
 #include "DungeonAsk.h"
@@ -42,6 +45,7 @@
 #include "ItemUse.h"
 #include "Log.h"
 #include "MovementActions.h"
+#include "NewRpgHelpers.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "PathGenerator.h"
@@ -395,7 +399,8 @@ Refusal CastCheck(ActFacts const& act)
     if (target != act.Bot && !act.Bot->IsWithinDistInMap(target, spell->GetMaxRange(true, act.Bot)))
         return Refusal::TooFar;
 
-    return act.Bot->GetSpellHistory()->HasCooldown(spell->Id) || !CanPay(act.Bot, spell) ? Refusal::CannotNow : Refusal::None;
+    return act.Bot->GetSpellHistory()->HasCooldown(spell->Id) || !CanPay(act.Bot, spell) ? Refusal::CannotNow
+                                                                                         : Refusal::None;
 }
 
 // One cast through playerbots' own path: dismounted first, standing up and still (as CastCustomSpellAction; a seated
@@ -705,12 +710,19 @@ Result ShareOnce(ActFacts const& act)
     return RunCommand(share, "share", std::to_string(act.QuestId), act.Partner);
 }
 
-// A quest the bot may take now: not had or done, its level and class, and room in its log.
+// A quest the bot may take now: not had or done, its level and class, room in its log, and the log's one accept (LC33).
 Refusal AcceptCheck(ActFacts const& act)
 {
     Quest const* quest = sObjectMgr->GetQuestTemplate(act.QuestId);
-    return quest && act.Bot->CanTakeQuest(quest, false) && act.Bot->CanAddQuest(quest, false) ? Refusal::None
-                                                                                              : Refusal::CannotNow;
+    bool const gameTakes = quest && act.Bot->CanTakeQuest(quest, false) && act.Bot->CanAddQuest(quest, false);
+    Refusal const answer = AcceptAnswer(gameTakes, NewRpgHelpers::KeepsLogRule(act.Ai),
+                                        [&]() { return NewRpgHelpers::LogAccept(act.Bot).Refuses(quest); });
+    // The rule's no closes the share, as AcceptQuestShareAction does: a bot that keeps its sharer (the divider) is busy
+    // for every later share
+    if (gameTakes && answer != Refusal::None)
+        act.Bot->SetDivider(ObjectGuid::Empty);
+
+    return answer;
 }
 
 // The accept of a shared quest (AcceptQuestShareAction, as the bot takes its master's share): the quest offered to the
@@ -873,6 +885,10 @@ constexpr Refusal ReadyRefusals[] = {Refusal::CannotNow};
 constexpr Refusal JoinRefusals[] = {Refusal::CannotNow,  Refusal::GroupFull, Refusal::Busy,
                                     Refusal::LevelApart, Refusal::NoGain,    Refusal::Stranger};
 constexpr Refusal QuestShareRefusals[] = {Refusal::NotInGroup, Refusal::UnknownName, Refusal::CannotNow};
+constexpr Refusal AcceptRefusals[] = {Refusal::NotInGroup,   Refusal::UnknownName,     Refusal::CannotNow,
+                                      Refusal::QuestGrey,    Refusal::QuestRepeats,    Refusal::QuestHolidayOver,
+                                      Refusal::QuestGivenUp, Refusal::QuestImpossible, Refusal::QuestOutranked,
+                                      Refusal::QuestAbroad};
 
 constexpr Refusal WishRefusals[] = {Refusal::NotWithYou, Refusal::NoWish};
 constexpr Refusal SeatRefusals[] = {Refusal::GroupFull, Refusal::Over, Refusal::NoOffer, Refusal::CannotNow};
@@ -918,7 +934,14 @@ constexpr RefusalText RefusalTexts[] = {
     {Refusal::Stranger, "stranger", BridgeTexts::Refusals::STRANGER},
     {Refusal::Over, "over", BridgeTexts::Refusals::SEAT_OVER},
     {Refusal::NoOffer, "no_offer", BridgeTexts::Refusals::NO_OFFER},
-    {Refusal::NoCompany, "no_company", BridgeTexts::Refusals::NO_COMPANY}};
+    {Refusal::NoCompany, "no_company", BridgeTexts::Refusals::NO_COMPANY},
+    {Refusal::QuestGrey, "quest_declined", BridgeTexts::Refusals::QUEST_GREY},
+    {Refusal::QuestRepeats, "quest_declined", BridgeTexts::Refusals::QUEST_REPEATS},
+    {Refusal::QuestHolidayOver, "quest_declined", BridgeTexts::Refusals::QUEST_HOLIDAY_OVER},
+    {Refusal::QuestGivenUp, "quest_declined", BridgeTexts::Refusals::QUEST_GIVEN_UP},
+    {Refusal::QuestImpossible, "quest_declined", BridgeTexts::Refusals::QUEST_IMPOSSIBLE},
+    {Refusal::QuestOutranked, "quest_declined", BridgeTexts::Refusals::QUEST_OUTRANKED},
+    {Refusal::QuestAbroad, "quest_declined", BridgeTexts::Refusals::QUEST_ABROAD}};
 
 constexpr bool RefusalTextsInOrder()
 {
@@ -926,9 +949,20 @@ constexpr bool RefusalTextsInOrder()
         if (static_cast<std::size_t>(RefusalTexts[index].Code) != index)
             return false;
 
-    return static_cast<std::size_t>(Refusal::NoCompany) + 1 == std::size(RefusalTexts);
+    return static_cast<std::size_t>(Refusal::QuestAbroad) + 1 == std::size(RefusalTexts);
 }
 static_assert(RefusalTextsInOrder(), "one text per Refusal, in the enum's order");
+
+// The accept's sentences are the ones tests/quest-log-selftest.cpp checks (BridgeQuestRefusal.h).
+constexpr bool QuestTextsMatch()
+{
+    for (QuestRefusalRow const& row : QuestRefusalRows)
+        if (std::string_view(RefusalTexts[static_cast<std::size_t>(row.Code)].Sentence) != row.Sentence)
+            return false;
+
+    return true;
+}
+static_assert(QuestTextsMatch(), "one sentence per reason of the quest log's accept");
 
 // The rows in the wire's order. A lambda only hands the row's facts to its effect function.
 constexpr AbilityRow Rows[] = {
@@ -1194,7 +1228,7 @@ constexpr AbilityRow Rows[] = {
      .Group = GroupRule::BotGroup,
      .GroupRefusal = Refusal::NotInGroup,
      .Check = AcceptCheck,
-     .Refusals = QuestShareRefusals,
+     .Refusals = AcceptRefusals,
      .Effect = [](ActFacts const& act, Refusal&) { return AcceptOnce(act); },
      .Done = Completion::AtOnce,
      .StatePhrase = BridgeTexts::Acts::ACCEPT_QUEST_STATE},
@@ -1643,14 +1677,17 @@ bool Admits(UnitFilter filter, Player* bot, Unit* unit)
 // The units the bot perceives (the nearest NPCs, possible targets and nearest friendly players it keeps as values)
 // and its group's members, those the filter admits. A unit in two lists is the same id twice. The bot's own living
 // target (the unit it fights, then its selection, never the bot) counts as the nearest unit of its name; an exact
-// name still beats a part of one. The bot itself is among its friends.
+// name still beats a part of one. The bot itself is among its friends. Of an enemy's name one the bot may attack is
+// meant before one it may not (claimed by another player, out of its sight): the attack door's own test.
 uint64_t UnitNamed(ActFacts const& act, UnitFilter filter, std::string const& name)
 {
     std::vector<NameCandidate> candidates;
+    auto const refused = [&](Unit* unit)
+    { return filter == UnitFilter::Enemy && static_cast<bool>(CombatTarget::InvalidCause(act.Ai, unit)); };
     // The first of equal distance wins, so the unit fought beats the selection.
     for (Unit* own : {act.Bot->GetVictim(), ObjectAccessor::GetUnit(*act.Bot, act.Bot->GetTarget())})
         if (own && Admits(filter, act.Bot, own) && own != act.Bot && own->IsAlive())
-            candidates.push_back({own->GetName(), own->GetGUID().GetRawValue(), 0.0f});
+            candidates.push_back({own->GetName(), own->GetGUID().GetRawValue(), 0.0f, refused(own)});
 
     // LC20a: every filter that admits the bot (a friend, anyone: use_item on itself) has it as a candidate
     if (Admits(filter, act.Bot, act.Bot))
@@ -1665,7 +1702,8 @@ uint64_t UnitNamed(ActFacts const& act, UnitFilter filter, std::string const& na
                 if (Unit* unit = ObjectAccessor::GetUnit(*act.Bot, guid); unit && Admits(filter, act.Bot, unit))
                     candidates.push_back(
                         {unit->GetName(), guid.GetRawValue(),
-                         DistanceTo(act.Bot, unit->GetPositionX(), unit->GetPositionY(), unit->GetPositionZ())});
+                         DistanceTo(act.Bot, unit->GetPositionX(), unit->GetPositionY(), unit->GetPositionZ()),
+                         refused(unit)});
 
     if (act.BotGroup && filter != UnitFilter::Enemy)
         for (auto const& slot : act.BotGroup->GetMemberSlots())
