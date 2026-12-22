@@ -784,16 +784,22 @@ struct LootAdapter
     unsigned Releases = 0;
     uint32_t Completed = 0;
     uint32_t HoldMs = LootInteraction::HoldMinMs;
+    uint32_t Stay = 1;     // the status the bot is in (rpgInfo.startT)
     std::string_view CloseDetail;
 
-    void Response(uint32_t gold, uint32_t stored, bool gameObject, bool leftForRoom = false)
+    void Response(uint32_t gold, uint32_t stored, bool gameObject, bool leftForRoom = false, bool nothing = false)
     {
         LootInteraction::CompleteResponse(
-            State, Window, gold, stored, gameObject, leftForRoom, Now, HoldMs, [&] { Deferred = Window; },
+            State, Window, gold, stored, gameObject, leftForRoom, nothing, Now, HoldMs, [&] { Deferred = Window; },
             [&]
             {
                 LeftGuid = Window;
                 Left.Leave(LootInteraction::FreeAfterStore(FreeSlots, stored));
+            },
+            [&]
+            {
+                LeftGuid = Window;
+                Left.LeaveEmpty(Stay);
             },
             [&] { ++Removes; }, [&] { ++Releases; });
     }
@@ -822,7 +828,7 @@ struct LootAdapter
 
     bool Admit()
     {
-        return Valid && Deferred != Selected && !(LeftGuid == Selected && Left.Blocks(FreeSlots)) &&
+        return Valid && Deferred != Selected && !(LeftGuid == Selected && Left.Blocks(FreeSlots, Stay)) &&
                State.Prepare(Selected, Now);
     }
     bool PrepareMotion()
@@ -1125,6 +1131,30 @@ void CheckLootHold()
     Check(held.CloseDetail == "closed" && held.Completed == 1 && !held.State.Guid, "the core's close ends the window");
     held.Selected = 13;
     Check(Execute(held) == Attempt::Requested && held.Requests == 2, "the next corpse opens after the release");
+
+    // Planner-5 PY5: an object with items the bot takes none of is done for it until the status ends
+    LootAdapter useless;
+    open(useless);
+    useless.Response(0, 0, true, false, true);
+    useless.ReleaseAfterHold();
+    useless.Window = 0;
+    useless.ObserveClose();
+    useless.Selected = 12;
+    useless.FreeSlots = 16;
+    Check(useless.CloseDetail == "empty" && !useless.Deferred && Execute(useless) == Attempt::Failed,
+          "an object holding nothing for the bot is not opened again, whatever its bags do");
+    useless.Stay = 2;
+    Check(Execute(useless) == Attempt::Requested, "the mark ends with the status");
+
+    LootAdapter gold;
+    open(gold);
+    gold.Response(5, 0, true, false, true);
+    Check(!gold.Left.Left && gold.Deferred == 12, "gold keeps the retry");
+
+    LootAdapter bare;
+    open(bare);
+    bare.Response(0, 0, true);
+    Check(!bare.Left.Left && bare.Deferred == 12, "a response with no items keeps the retry");
 
     LootAdapter wrap;
     wrap.Now = 0xFFFFFF00;

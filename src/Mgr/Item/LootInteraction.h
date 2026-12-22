@@ -44,8 +44,8 @@ struct Transaction
     bool Worked = false;
     bool Deferred = false;
     bool Left = false;
-    bool Holding = false;    // the response came: the window is held open until ReleaseAt
-    uint32_t ReleaseAt = 0;  // getMSTime of the held window's release
+    bool Holding = false;     // the response came: the window is held open until ReleaseAt
+    uint32_t ReleaseAt = 0;   // getMSTime of the held window's release
 
     bool Pending() const { return Current == Phase::Requested || Current == Phase::AwaitingRelease; }
     bool AllowsAttempt(uint64_t guid) const
@@ -172,14 +172,28 @@ Attempt Execute(Adapter& adapter)
 struct LeftForRoom
 {
     bool Left = false;
+    bool Empty = false;  // the object held nothing for the bot: no freed slot changes that
     uint32_t FreeAtLeave = 0;
+    uint32_t Stay = 0;  // of an empty one: the status it was marked in
 
     void Leave(uint32_t freeSlots)
     {
         Left = true;
+        Empty = false;
         FreeAtLeave = freeSlots;
     }
-    bool Blocks(uint32_t freeSlots) const { return Left && freeSlots <= FreeAtLeave; }
+    void LeaveEmpty(uint32_t stay)
+    {
+        Left = true;
+        Empty = true;
+        Stay = stay;
+    }
+    // The mark still stands: one for room until its object goes, an empty one until the status ends too
+    bool Holds(uint32_t stay) const { return Left && (!Empty || Stay == stay); }
+    bool Blocks(uint32_t freeSlots, uint32_t stay = 0) const
+    {
+        return Holds(stay) && (Empty || freeSlots <= FreeAtLeave);
+    }
 };
 
 // The free slots a response leaves: the items it stored are still queued packets when it ends, and each may take a
@@ -200,15 +214,17 @@ inline bool FitsAfterQueued(uint32_t liveFree, uint32_t reserved, uint32_t newSl
 }
 
 // The response disposition and matching core close share this seam with the offline adapter. A target left for room
-// stays as left; a game object with nothing stored keeps its time backoff; anything else is done and removed. The
+// stays as left; a game object with items of which the bot takes none and no gold (nothing, planner-5 PY5) is marked
+// done for it; another game object with nothing stored keeps its time backoff; anything else is done and removed. The
 // transaction's own window is held open holdMs (ReleaseWhenDue releases it); a stale or unsolicited response's window
 // is released at once, as nothing else would close it
-template <class Defer, class Leave, class Remove, class Release>
+template <class Defer, class Leave, class LeaveEmpty, class Remove, class Release>
 void CompleteResponse(Transaction& state, uint64_t guid, uint32_t gold, uint32_t stored, bool gameObject,
-                      bool leftForRoom, uint32_t now, uint32_t holdMs, Defer&& defer, Leave&& leave, Remove&& remove,
-                      Release&& release)
+                      bool leftForRoom, bool nothing, uint32_t now, uint32_t holdMs, Defer&& defer, Leave&& leave,
+                      LeaveEmpty&& leaveEmpty, Remove&& remove, Release&& release)
 {
-    bool const deferred = !leftForRoom && !stored && gameObject;
+    bool const empty = nothing && gameObject && !leftForRoom && !stored && !gold;
+    bool const deferred = !empty && !leftForRoom && !stored && gameObject;
     bool const own = state.Guid == guid && state.Current == Phase::AwaitingRelease;
     if (own)
     {
@@ -218,6 +234,8 @@ void CompleteResponse(Transaction& state, uint64_t guid, uint32_t gold, uint32_t
     }
     if (leftForRoom)
         leave();
+    else if (empty)
+        leaveEmpty();
     else if (deferred)
         defer();
     else

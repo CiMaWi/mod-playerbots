@@ -115,7 +115,7 @@ private:
 class LootTargetList : public std::set<LootTarget>
 {
 public:
-    void shrink(time_t fromTime);
+    void shrink(time_t fromTime, uint32 stay);
 };
 
 class LootObjectStack
@@ -141,7 +141,9 @@ public:
     bool OwnsCast(Spell const* spell) const;
     bool LootOpened(ObjectGuid guid);
     // keepsEmpty: a corpse with nothing stored waits like a game object (a dungeon key left for a human, #3102)
-    void CompleteResponse(ObjectGuid guid, uint32 gold, uint32 stored, bool leftForRoom, bool keepsEmpty = false);
+    // nothing: a game object with items of which the bot takes none
+    void CompleteResponse(ObjectGuid guid, uint32 gold, uint32 stored, bool leftForRoom, bool keepsEmpty = false,
+                          bool nothing = false);
     bool AcceptUnsolicitedLoot(ObjectGuid guid);
     void Cancel(std::string_view reason);
     void Observe(uint32 now, bool canMove);
@@ -151,7 +153,8 @@ public:
     // opened; empty: a fight or a move away, no failure): a chest the chest rule took is then left for the stay
     void DeferLoot(ObjectGuid guid, std::string_view leftFor = {});
     bool CanAttemptLoot(ObjectGuid guid) const;
-    // True when the bot already left an item of this target for lack of room (its worth was counted then)
+    // True while the target keeps its mark: an item left for lack of room (its worth was counted then) or nothing in
+    // it for the bot
     bool WasLeft(ObjectGuid guid) const;
     // The yards a target may be fetched from beyond the loot distance (the pass-by gate's, GatherPassBy), 0: none
     float Reach(ObjectGuid guid) const;
@@ -167,7 +170,10 @@ public:
 private:
     LootObject GetNearest(float maxDistance = 0);
     bool IsDeferred(ObjectGuid guid) const;
+    // The status an empty target's mark is tied to
+    uint32 StatusStay() const;
     void LeaveLoot(ObjectGuid guid, uint32 stored);
+    void LeaveEmptyLoot(ObjectGuid guid);
     void Finish();
     void ClearSelection(ObjectGuid guid);
     void Unreach(ObjectGuid guid);
