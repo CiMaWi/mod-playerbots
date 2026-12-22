@@ -274,7 +274,7 @@ Word ReliefOracle(ReliefInput const& in)
     std::array<std::pair<Word, bool>, 8> tests = {{
         {Word::Target, in.kind == ReliefKind::None || !in.victimOk},
         {Word::Immune, !in.lands},
-        {Word::Cast, !in.castOk},
+        {Word::Cast, !in.castOk || !in.inRange},
         {Word::Still, snare && !in.onItsWay},
         {Word::Controlled, in.controlled || (snare && in.anySnare)},
         {Word::Dr, in.dr == DrStep::Quarter || in.dr == DrStep::Immune},
@@ -306,7 +306,7 @@ void Relief()
     std::uint64_t cells = 0;
     bool oracleOk = true;
     for (int kind = 0; kind < 3; ++kind)
-        for (int bits = 0; bits < 256; ++bits)
+        for (int bits = 0; bits < 512; ++bits)
             for (DrStep step : {DrStep::Full, DrStep::Half, DrStep::Quarter, DrStep::Immune})
             {
                 ReliefInput in;
@@ -319,11 +319,12 @@ void Relief()
                 in.anySnare = bits & 32;
                 in.claimed = bits & 64;
                 in.kept = bits & 128;
+                in.inRange = bits & 256;
                 in.dr = step;
                 ++cells;
                 oracleOk = oracleOk && ReliefDue(in) == ReliefOracle(in);
             }
-    Check(cells == 3u * 256 * 4, "the relieve grid has every cell");
+    Check(cells == 3u * 512 * 4, "the relieve grid has every cell");
     Check(oracleOk, "the relieve word is the oracle's in every cell");
     ReliefInput in = Ready();
     Check(ReliefDue(in) == Word::None, "a stun at a free attacker standing in reach is due");
@@ -338,6 +339,13 @@ void Relief()
     Check(ReliefDue(in) == Word::None, "a stun over a snare is due");
     in.controlled = true;
     Check(ReliefDue(in) == Word::Controlled, "a stun on a controlled unit");
+    // KC32: the cast test passes a unit out of the tool's range
+    in = Ready();
+    in.inRange = false;
+    Check(ReliefDue(in) == Word::Cast, "an attacker out of the tool's range is not due");
+    in.controlled = true;
+    Check(ReliefDue(in) == Word::Cast, "out of range before controlled");
+    Check(!EndsPick(ReliefDue(in), false), "out of range the pick goes on to the next attacker");
     in = Ready();
     in.victimOk = false;
     Check(ReliefDue(in) == Word::Target, "the victim is no candidate: nothing is written");

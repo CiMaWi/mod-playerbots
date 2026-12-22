@@ -32,6 +32,7 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotSpellRepository.h"
 #include "Playerbots.h"
+#include "ReachTargetActions.h"
 #include "SpecTableStrategy.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -323,10 +324,22 @@ bool IsMove(Action* action) { return dynamic_cast<MovementAction*>(action) != nu
 
 namespace CombatTrace
 {
+namespace
+{
+// KC32: a heal reach that failed only because its own walk still runs is no reject
+bool HealReachWalks(Action* action, RejectReason reason)
+{
+    if (reason != RejectReason::Failed)
+        return false;
+    ReachPartyMemberToHealAction const* const reach = dynamic_cast<ReachPartyMemberToHealAction const*>(action);
+    return reach && reach->Walks();
+}
+}  // namespace
+
 void Rejects::Add(PlayerbotAI* botAI, Action* action, std::string const& name, RejectReason reason, float relevance,
                   std::string const& veto, float vetoValue)
 {
-    if (count >= REJECTS_PER_TICK)
+    if (count >= REJECTS_PER_TICK || HealReachWalks(action, reason))
         return;
 
     Reject& row = rows[count++];
@@ -611,7 +624,8 @@ void OffEngineRest(PlayerbotAI* botAI, Action* action, float relevance)
 void OffEngineRejected(PlayerbotAI* botAI, Action* action, std::string const& name, RejectReason reason,
                        float relevance, std::string const& veto, float vetoValue)
 {
-    if (!WorldLog::Active() || !OffEngineDue(botAI, name, static_cast<std::size_t>(reason)))
+    if (!WorldLog::Active() || HealReachWalks(action, reason) ||
+        !OffEngineDue(botAI, name, static_cast<std::size_t>(reason)))
         return;
 
     WorldLogFormat::Alternatives alternatives;

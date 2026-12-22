@@ -296,7 +296,8 @@ struct ReliefInput
     ReliefKind kind = ReliefKind::None;
     bool victimOk = false;    // see ReliefVictim
     bool lands = true;        // the tool's effects are not immune on the unit
-    bool castOk = true;       // the cast test
+    bool castOk = true;       // the cast test, which passes a unit out of the tool's range (the engine may walk to it)
+    bool inRange = true;      // the unit stands within the tool's range (KC32); out of it the word is Cast
     bool onItsWay = false;    // see OnItsWay
     bool controlled = false;  // the hold's test (ControlBlocks)
     bool anySnare = false;    // a root or a slow already on the unit, whoever cast it
@@ -314,7 +315,7 @@ inline Word ReliefDue(ReliefInput const& in)
         return Word::Target;
     if (!in.lands)
         return Word::Immune;
-    if (!in.castOk)
+    if (!in.castOk || !in.inRange)
         return Word::Cast;
     if (in.kind == ReliefKind::Snare && !in.onItsWay)
         return Word::Still;
