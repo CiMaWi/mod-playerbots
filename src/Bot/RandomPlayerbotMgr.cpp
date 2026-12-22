@@ -1740,15 +1740,19 @@ bool RandomPlayerbotMgr::ProcessBot(uint32 bot)
         randomTime = urand(1, 2);
 
         uint32 randomBotUpdateInterval = _isBotInitializing ? 1 : sPlayerbotAIConfig.RandomBotUpdateInterval;
-        randomTime = urand(std::max(5, static_cast<int>(randomBotUpdateInterval * 0.5)),
-                           std::max(12, static_cast<int>(randomBotUpdateInterval * 2)));
-        SetEventValue(bot, "update", 1, randomTime);
+        // A persistent bot has no timed events: its creation runs from the list its login puts it on (UpdateCreations)
+        LifecycleRules::Kind const kind = RandomBotKind();
+        if (kind != LifecycleRules::Kind::Persistent)
+        {
+            randomTime = urand(std::max(5, static_cast<int>(randomBotUpdateInterval * 0.5)),
+                               std::max(12, static_cast<int>(randomBotUpdateInterval * 2)));
+            SetEventValue(bot, "update", 1, randomTime);
+        }
 
         // do not randomize or teleport immediately after server start (prevent lagging). The events follow the bot's
         // kind (LifecycleRules::AtLogin): an arena ladder server never randomizes, its bots are ladder members whose
-        // levels, talents and gear come with them from main; a persistent bot gets no teleport, and its creation is
-        // decided in the world, where its played time is known (ProcessPersistentBot)
-        LifecycleRules::LoginSchedule const login = LifecycleRules::AtLogin(RandomBotKind(), false);
+        // levels, talents and gear come with them from main
+        LifecycleRules::LoginSchedule const login = LifecycleRules::AtLogin(kind);
         if (login.randomize && !GetEventValue(bot, "randomize"))
         {
             randomTime = urand(3, std::max(4, static_cast<int>(randomBotUpdateInterval * 0.4)));
@@ -1765,6 +1769,9 @@ bool RandomPlayerbotMgr::ProcessBot(uint32 bot)
     }
 
     if (!player->IsInWorld())
+        return false;
+
+    if (botAI && botAI->IsPersistentBot())
         return false;
 
     // Playerbots.ArenaOnly.SpreadContinents: a waiting bot stands on its home continent (at login and after a match;
@@ -1853,10 +1860,9 @@ bool RandomPlayerbotMgr::ProcessBot(Player* bot)
         return false;
     }
 
-    // A persistent bot is not given upstream's lifecycle (LifecycleRules.h): only its creation when due; upstream's
-    // body below is not entered
+    // A persistent bot is not given upstream's lifecycle (LifecycleRules.h); its creation has its own list
     if (botAI->IsPersistentBot())
-        return ProcessPersistentBot(bot);
+        return false;
 
     // if death revive
     if (bot->isDead())
@@ -2522,7 +2528,7 @@ void RandomPlayerbotMgr::RandomTeleport(Player* bot)
 // The event of a bot made at its level by ".playerbots population resize", until its first randomize (never expires)
 constexpr char const* MadeAtLevelEvent = "made_at_level";
 // The event of a bot made at its class's start level by the level-1 stream or as a retired bot's replacement, until
-// its first manager pass turns it into the created mark (never expires; global progression GP14)
+// the manager turns it into the created mark (never expires; global progression GP14)
 constexpr char const* AsPlayerEvent = "as_player";
 
 void RandomPlayerbotMgr::MarkOrigin(uint32 bot, LifecycleRules::Origin origin)
@@ -2531,6 +2537,14 @@ void RandomPlayerbotMgr::MarkOrigin(uint32 bot, LifecycleRules::Origin origin)
         SetEventValue(bot, MadeAtLevelEvent, 1, 0);
     if (LifecycleRules::MarksAsPlayer(origin))
         SetEventValue(bot, AsPlayerEvent, 1, 0);
+}
+
+void RandomPlayerbotMgr::MarkNewborn(Player* bot)
+{
+    uint32 const botId = bot->GetGUID().GetCounter();
+    MarkOrigin(botId, LifecycleRules::Origin::Stream);
+    SetEventValue(botId, LifecycleRules::CreatedEvent, 0, 0);
+    ListForCreation(bot);
 }
 
 // The talent spec a creation draws (PlayerbotFactory::InitTalentsTree's draw by the class's spec weights, without the
@@ -2676,20 +2690,22 @@ bool BindDeathKnightAtCapital(Player* bot, Planner::PlannerIndexes const& indexe
     return false;
 }
 
-// World thread (the creation passes): the teleports out of Ebon Hold tried per bot whose start has not ended
+// World thread (UpdateCreations): the teleports out of Ebon Hold tried per bot whose start has not ended
 std::unordered_map<uint32, uint32> deathKnightTeleports;
 
-// The start's steps at the bot's creation passes: the grant and the bind once, the teleport to the bind, and once the
-// bot stands outside Ebon Hold its talent points (the core counts the quests' points only at login and level-up, and
-// outside Ebon Hold a Death Knight has its level's, Player::CalculateTalentsPoints). Returns whether the creation may
-// end: the bot is outside Ebon Hold, or it has no way out (then it plays on there, with its Death Gate)
+// The start's steps at the manager's looks at the bot: the grant and the bind once, the teleport to the bind, and once
+// the bot stands outside Ebon Hold its talent points (the core counts the quests' points only at login and level-up,
+// and outside Ebon Hold a Death Knight has its level's, Player::CalculateTalentsPoints). Returns whether the creation
+// may end: the bot is outside Ebon Hold, or it has no way out (then it plays on there, with its Death Gate)
 bool GiveDeathKnightStart(Player* bot)
 {
     if (bot->IsBeingTeleported())
         return false;
 
     uint32 const botId = bot->GetGUID().GetCounter();
-    if (!bot->IsQuestRewarded(DeathKnightStartRules::FactionQuest(bot->GetTeamId() == TEAM_ALLIANCE)))
+    // Only in Ebon Hold: a Death Knight that has played and left by itself gets no start gear
+    if (bot->GetMapId() == DeathKnightStartRules::EbonHoldMap &&
+        !bot->IsQuestRewarded(DeathKnightStartRules::FactionQuest(bot->GetTeamId() == TEAM_ALLIANCE)))
     {
         // The capital's inns come from the planner's index: while it is being built the bot waits in Ebon Hold; after
         // a failed build it gets its start unbound, as with no capital inn
@@ -2746,79 +2762,118 @@ bool GiveDeathKnightStart(Player* bot)
 }
 }  // namespace
 
-bool RandomPlayerbotMgr::ProcessPersistentBot(Player* bot)
+LifecycleRules::CreationStep RandomPlayerbotMgr::CreationStepOf(Player* bot)
 {
-    using LifecycleRules::CreationStep;
-    using LifecycleRules::Event;
-    using LifecycleRules::Outcome;
     uint32 const botId = bot->GetGUID().GetCounter();
-    // Creation happens once (upkeep WU35): the lasting created mark ends it, a played bot's made_at_level mark is
-    // dropped, and a marked bot is dealt with at its first pass whatever it is doing
-    bool const madeAtLevel = GetEventValue(botId, MadeAtLevelEvent) != 0;
-    bool const asPlayer = GetEventValue(botId, AsPlayerEvent) != 0;
-    CreationStep const step = LifecycleRules::CreationStepOf(GetEventValue(botId, LifecycleRules::CreatedEvent) != 0,
-                                                             madeAtLevel, asPlayer, bot->GetTotalPlayedTime());
-    // The creation, the randomize the timer gave a new character; the event it leaves guards against a second
-    // randomize for the randomize time, the created mark against a second creation for good
-    auto const create = [&]()
-    {
-        Randomize(bot);
-        SetEventValue(botId, LifecycleRules::CreatedEvent, 1, 0);
-        LOG_DEBUG("playerbots", "Bot #{} <{}>: created", botId, bot->GetName());
-        // One row per creation, its level the amount (professions WR5c: the creation case waits for it)
-        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "created",
-                           madeAtLevel ? "made_at_level" : "new_character", static_cast<float>(bot->GetLevel()));
-        uint32 const guard =
-            urand(sPlayerbotAIConfig.MinRandomBotRandomizeTime, sPlayerbotAIConfig.MaxRandomBotRandomizeTime);
-        ScheduleRandomize(botId, guard);
-        return true;
-    };
-    // GP14: a bot made at its start level (the level-1 stream, a retired bot's replacement) starts as a player's
-    // character: no factory call, whatever it has played. Only what the creation sets besides handouts: the talent
-    // spec's draw, the created mark, the randomize event; strategies, traits, professions and profile come with every
-    // login (PlayerbotMgr::OnBotLoginInternal)
-    if (step == CreationStep::AsPlayer)
-    {
-        // GP48: a Death Knight first gets its start and leaves Ebon Hold; its creation ends at the pass that finds it
-        // outside (the mark stays until then, so a stop in between gives the rest at the next pass)
-        if (bot->getClass() == CLASS_DEATH_KNIGHT && !GiveDeathKnightStart(bot))
-            return true;
+    return LifecycleRules::CreationStepOf(GetEventValue(botId, LifecycleRules::CreatedEvent) != 0,
+                                          GetEventValue(botId, MadeAtLevelEvent) != 0,
+                                          GetEventValue(botId, AsPlayerEvent) != 0, bot->GetTotalPlayedTime());
+}
 
-        uint32 const specNo = DrawSpecNo(bot->getClass());
-        SetValue(botId, "specNo", specNo);
-        SetValue(botId, "pvpSpecNo", PlayerbotFactory::PairedPvpSpecNo(bot->getClass(), specNo - 1, botId));
-        SetEventValue(botId, AsPlayerEvent, 0, 0);
-        SetEventValue(botId, LifecycleRules::CreatedEvent, 1, 0);
-        LOG_DEBUG("playerbots", "Bot #{} <{}>: created as a player's character", botId, bot->GetName());
-        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "created", "as_player",
-                           static_cast<float>(bot->GetLevel()));
-        uint32 const guard =
-            urand(sPlayerbotAIConfig.MinRandomBotRandomizeTime, sPlayerbotAIConfig.MaxRandomBotRandomizeTime);
-        ScheduleRandomize(botId, guard);
-        return true;
-    }
-    if (step == CreationStep::DropMark)
-    {
-        SetEventValue(botId, MadeAtLevelEvent, 0, 0);
-        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "created", "skipped_played",
-                           static_cast<float>(bot->GetLevel()));
-        return true;
-    }
-    if (LifecycleRules::StepsAtOnce(step, madeAtLevel) && !bot->InBattleground())
-        return create();
+void RandomPlayerbotMgr::ListForCreation(Player* bot)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("RandomPlayerbotMgr::ListForCreation");
+    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
+    if (!botAI || !botAI->IsPersistentBot())
+        return;
 
-    // only an idle bot (WorldTravel::IsBusy: also a dead one, which releases and runs back by its dead strategy)
-    if (IsBusy(bot))
+    using LifecycleRules::CreationStep;
+    uint32 const botId = bot->GetGUID().GetCounter();
+    CreationStep const step = CreationStepOf(bot);
+    if (!LifecycleRules::CreationPending(step, GetEventValue(botId, MadeAtLevelEvent) != 0,
+                                         GetEventValue(botId, "randomize") != 0) ||
+        std::find(_creationsPending.begin(), _creationsPending.end(), botId) != _creationsPending.end())
+        return;
+
+    _creationsPending.push_back(botId);
+    char const* const reason = step == CreationStep::AsPlayer   ? "as_player"
+                               : step == CreationStep::DropMark ? "skipped_played"
+                                                                : "factory";
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "create_pending", reason,
+                       static_cast<float>(bot->GetLevel()));
+}
+
+void RandomPlayerbotMgr::UpdateCreations()
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("RandomPlayerbotMgr::UpdateCreations");
+    if (_creationsPending.empty() || !sPlayerbotAIConfig.RandomBotAutologin || !sPlayerbotAIConfig.Enabled)
+        return;
+
+    // A few bots per world update, in turn, and at most one run of the factory
+    constexpr std::size_t LOOKS_PER_UPDATE = 8;
+    bool factoryRan = false;
+    for (std::size_t looks = std::min(LOOKS_PER_UPDATE, _creationsPending.size()); looks && !factoryRan; --looks)
+    {
+        uint32 const botId = _creationsPending.front();
+        _creationsPending.pop_front();
+        Player* const bot = GetPlayerBot(botId);
+        if (bot && !AdvanceCreation(bot, factoryRan))
+            _creationsPending.push_back(botId);
+    }
+}
+
+bool RandomPlayerbotMgr::AdvanceCreation(Player* bot, bool& factoryRan)
+{
+    using LifecycleRules::CreationLook;
+    using LifecycleRules::CreationStep;
+    if (!bot->IsInWorld())
         return false;
 
-    bool const creationDue = step == CreationStep::Create;
+    uint32 const botId = bot->GetGUID().GetCounter();
+    bool const madeAtLevel = GetEventValue(botId, MadeAtLevelEvent) != 0;
+    CreationStep const step = CreationStepOf(bot);
+    bool const away = bot->InBattleground() || bot->InBattlegroundQueue() || bot->IsBeingTeleported() ||
+                      bot->HasUnitState(UNIT_STATE_IN_FLIGHT);
+    switch (LifecycleRules::LookAt(step, madeAtLevel, away, IsBusy(bot)))
+    {
+        case CreationLook::Leave:
+            return true;
+        case CreationLook::Wait:
+            return false;
+        case CreationLook::Run:
+            break;
+    }
 
-    if (!GetEventValue(botId, "randomize") && !bot->InBattleground() &&
-        LifecycleRules::WhenDue(LifecycleRules::Kind::Persistent, Event::Randomize, creationDue, false) ==
-            Outcome::Creation)
-        return create();
+    char const* reason = "";
+    if (step == CreationStep::Create)
+    {
+        Randomize(bot);
+        factoryRan = true;
+        // The creation case waits for the row (professions WR5c)
+        reason = madeAtLevel ? "made_at_level" : "new_character";
+        SetEventValue(botId, LifecycleRules::CreatedEvent, 1, 0);
+    }
+    else if (step == CreationStep::DropMark)
+    {
+        reason = "skipped_played";
+        SetEventValue(botId, MadeAtLevelEvent, 0, 0);
+    }
+    else
+    {
+        // GP14: a bot made at its start level (the level-1 stream, a retired bot's replacement) starts as a player's
+        // character: no factory call. Strategies, traits, professions and profile come with every login
+        // (PlayerbotHolder::OnBotLogin). GP48: a Death Knight first gets its start and leaves Ebon Hold; its mark
+        // stays until then, so a stop in between gives the rest at the next login
+        if (bot->getClass() == CLASS_DEATH_KNIGHT && !GiveDeathKnightStart(bot))
+            return false;
 
-    return false;
+        // A login's talent pass may have drawn the spec already
+        if (!GetValue(botId, "specNo"))
+        {
+            uint32 const specNo = DrawSpecNo(bot->getClass());
+            SetValue(botId, "specNo", specNo);
+            SetValue(botId, "pvpSpecNo", PlayerbotFactory::PairedPvpSpecNo(bot->getClass(), specNo - 1, botId));
+        }
+        reason = LifecycleRules::AsPlayerReason(bot->GetTotalPlayedTime());
+        SetEventValue(botId, AsPlayerEvent, 0, 0);
+        SetEventValue(botId, LifecycleRules::CreatedEvent, 1, 0);
+    }
+
+    LOG_DEBUG("playerbots", "Bot #{} <{}>: created ({})", botId, bot->GetName(), reason);
+    // One row per creation, its level the amount
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "created", reason,
+                       static_cast<float>(bot->GetLevel()));
+    return true;
 }
 
 void RandomPlayerbotMgr::Randomize(Player* bot)
@@ -3384,6 +3439,7 @@ void RandomPlayerbotMgr::ForgetBot(uint32 bot)
     }
 
     currentBots.erase(bot);
+    std::erase(_creationsPending, bot);
 }
 
 uint32 RandomPlayerbotMgr::SetEventValue(uint32 bot, std::string const& event, uint32 value, uint32 validIn,
@@ -3749,6 +3805,8 @@ void RandomPlayerbotMgr::OnPlayerLogout(Player* player)
 
 void RandomPlayerbotMgr::OnBotLoginInternal(Player* const bot)
 {
+    ListForCreation(bot);
+
     if (_isBotLogging)
     {
         LOG_INFO("playerbots", "{}/{} Bot {} logged in", playerBots.size(),
