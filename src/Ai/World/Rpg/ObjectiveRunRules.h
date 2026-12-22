@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -105,6 +106,15 @@ inline bool Failed(StatusEnd::Outcome outcome, std::string_view word)
 {
     return outcome == StatusEnd::Outcome::Stuck || outcome == StatusEnd::Outcome::Danger || word == "deaths" ||
            word == "no_progress" || word == "no_load" || word == "no_quest";
+}
+
+// How near its foot a walk to a point ends: half the radius, and less where the point hangs so high that this would
+// end outside (the core measures in 3D)
+inline float WalkReach(Point const& point, float radius)
+{
+    float const sure = 0.8f * radius;
+    float const level = std::sqrt(std::max(0.0f, sure * sure - point.rise * point.rise));
+    return std::min(0.5f * radius, level);
 }
 
 inline constexpr std::uint8_t ALL_WANTED = 0xFF;

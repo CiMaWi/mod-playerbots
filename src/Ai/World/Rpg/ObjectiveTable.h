@@ -67,6 +67,10 @@ struct Point
     char const* word;
     PointStates states;
     std::uint32_t credit{0};  // the creature its capture counts as in the area's quests; 0: none of its own
+    float rise{0.0f};         // it hangs this far above the ground, atop a tower no way leads up to
+
+    // Where a walk to it goes: the ground under it
+    constexpr float FootZ() const { return z - rise; }
 };
 
 // A place where a load is handed over: an area trigger
@@ -112,12 +116,12 @@ struct AreaRow
 };
 
 inline constexpr Point PLAGUELANDS_POINTS[] = {
-    {182097, 2574.51f, -4794.89f, 144.704f, "eastwall", {2361, 2354, 2356, 2359, 2360}, 17690},
-    {181899, 3181.08f, -4379.36f, 174.123f, "northpass", {2352, 2372, 2373, 2362, 2363}, 17696},
+    {182097, 2574.51f, -4794.89f, 144.704f, "eastwall", {2361, 2354, 2356, 2359, 2360}, 17690, 36.0f},
+    {181899, 3181.08f, -4379.36f, 174.123f, "northpass", {2352, 2372, 2373, 2362, 2363}, 17696, 37.0f},
     // The client has no icon of its own for the horde taking it: the core sends the neutral one's id twice,
     // the last time as 0, so a player there sees no icon at all and a bot reads "unknown"
-    {182098, 2962.71f, -3042.31f, 154.789f, "plaguewood", {2353, 2370, 2371, 2366, 0}, 17698},
-    {182096, 1860.85f, -3731.23f, 196.716f, "crownguard", {2355, 2378, 2379, 2374, 2375}, 17689},
+    {182098, 2962.71f, -3042.31f, 154.789f, "plaguewood", {2353, 2370, 2371, 2366, 0}, 17698, 35.5f},
+    {182096, 1860.85f, -3731.23f, 196.716f, "crownguard", {2355, 2378, 2379, 2374, 2375}, 17689, 34.5f},
 };
 inline constexpr Point HELLFIRE_POINTS[] = {
     {182175, -471.462f, 3451.09f, 34.6432f, "broken_hill", {2485, 2483, 2484}, 19032},
@@ -125,11 +129,11 @@ inline constexpr Point HELLFIRE_POINTS[] = {
     {182173, -290.016f, 3702.42f, 56.6729f, "stadium", {2472, 2471, 2470}, 19029},
 };
 inline constexpr Point TEROKKAR_POINTS[] = {
-    {183104, -3081.65f, 5335.03f, 17.1853f, "northwest", {2681, 2683, 2682}},
-    {183411, -2939.9f, 4788.73f, 18.987f, "north", {2686, 2684, 2685}},
-    {183412, -3174.94f, 4440.97f, 16.2281f, "northeast", {2690, 2688, 2689}},
-    {183413, -3603.31f, 4529.15f, 20.9077f, "southeast", {2696, 2694, 2695}},
-    {183414, -3812.37f, 4899.3f, 17.7249f, "south", {2693, 2691, 2692}},
+    {183104, -3081.65f, 5335.03f, 17.1853f, "northwest", {2681, 2683, 2682}, 0, 39.0f},
+    {183411, -2939.9f, 4788.73f, 18.987f, "north", {2686, 2684, 2685}, 0, 39.0f},
+    {183412, -3174.94f, 4440.97f, 16.2281f, "northeast", {2690, 2688, 2689}, 0, 39.0f},
+    {183413, -3603.31f, 4529.15f, 20.9077f, "southeast", {2696, 2694, 2695}, 0, 39.0f},
+    {183414, -3812.37f, 4899.3f, 17.7249f, "south", {2693, 2691, 2692}, 0, 39.0f},
 };
 inline constexpr Point ZANGARMARSH_POINTS[] = {
     {182523, 303.243f, 6841.36f, 40.1245f, "east", {2652, 2650, 2651}},

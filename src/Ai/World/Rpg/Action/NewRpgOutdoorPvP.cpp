@@ -53,7 +53,6 @@ namespace
 using Visit = NewRpgInfo::OutdoorPvP;
 
 constexpr float INSIDE_SHARE = 0.9f;    // of the radius: within it the bot counts as inside (the core measures in 3D)
-constexpr float ARRIVE_SHARE = 0.5f;    // the walk ends this near the point
 constexpr float SPOT_MIN_SHARE = 0.1f;  // a spot lies this far from the point at least, and at most
 constexpr float SPOT_MAX_SHARE = 0.6f;
 constexpr float DEATH_SHARE = 1.5f;  // a death this near the point is one at the objective
@@ -261,8 +260,8 @@ bool NewRpgOutdoorPvpAction::Execute(Event /*event*/)
         {
             // A failed walk ends the status, and `data` with it: nothing is read after this
             Objectives::Point const& place = row.points[data.point];
-            float const reach = ARRIVE_SHARE * ObjectiveCatalog::RadiusOf(row.area, data.point);
-            return Away(WorldPosition(row.map, place.x, place.y, place.z), reach).value_or(false);
+            float const reach = Objectives::WalkReach(place, ObjectiveCatalog::RadiusOf(row.area, data.point));
+            return Away(WorldPosition(row.map, place.x, place.y, place.FootZ()), reach).value_or(false);
         }
         case Objectives::Step::Hold:
             return Hold(data, row, now);

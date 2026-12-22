@@ -37,6 +37,14 @@ int main()
     RunFacts run;
     run.owner = SIDE_NEUTRAL;
     Check(Judge(run).step == Step::Go, "outside: it goes there");
+    for (AreaRow const& row : AREAS)
+        for (Point const& point : row.points)
+            for (float const radius : {60.0f, 75.0f, 80.0f, 100.0f})
+            {
+                float const reach = WalkReach(point, radius);
+                Check(reach >= 0.4f * radius || radius < 75.0f, std::string("a walk has room to end: ") + point.word);
+                Check(std::hypot(reach, point.rise) <= 0.85f * radius, std::string("it ends inside: ") + point.word);
+            }
     run.inside = true;
     Check(Judge(run).step == Step::Hold, "inside: it holds");
     run.owner.reset();

@@ -2982,7 +2982,7 @@ std::vector<Goals::ObjectiveCandidate> ObjectivesOf(PlayerbotAI* botAI, Player* 
             if (float const yards = bot->GetExactDist2d(point.x, point.y); yards < nearest)
             {
                 nearest = yards;
-                candidate.place = {row.map, point.x, point.y, point.z};
+                candidate.place = {row.map, point.x, point.y, point.FootZ()};
             }
         candidate.walkMinutes = std::numeric_limits<float>::quiet_NaN();
         candidate.crowding = Objectives::Crowding(row, side, visit && visit->area == row.area);

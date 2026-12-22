@@ -148,7 +148,7 @@ void ObjectiveCatalog::Load()
         for (std::uint8_t side : {SIDE_ALLIANCE, SIDE_HORDE})
         {
             for (Point const& point : row.points)
-                AddWay(row, side, point.x, point.y, point.z, point.word);
+                AddWay(row, side, point.x, point.y, point.FootZ(), point.word);
             if (Depot const& depot = row.depots[side]; depot.trigger)
                 AddWay(row, side, depot.x, depot.y, depot.z, "depot");
         }
