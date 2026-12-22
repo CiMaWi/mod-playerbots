@@ -58,8 +58,9 @@ PestilenceRules::Diseases DiseasesOn(Unit* unit, Player* bot)
     return {LeftOn(unit, SPELL_FROST_FEVER, bot), LeftOn(unit, SPELL_BLOOD_PLAGUE, bot)};
 }
 
-// spell_dk_death_grip refuses a player nearer than this (its CheckCast, which the cast gate does not run)
-constexpr float GRIP_PLAYER_MIN_YARDS = 8.0f;
+// spell_dk_death_grip refuses a player nearer than this (its CheckCast, which the cast gate does not run). A creature
+// this near is on the bot in a second anyway
+constexpr float GRIP_MIN_YARDS = 8.0f;
 
 // A creature that runs from the fight: in panic, or to fetch help
 bool RunsAway(Unit* unit)
@@ -160,10 +161,8 @@ bool ChaserOfAMemberTrigger::IsActive()
 bool GripWantedTrigger::IsActive()
 {
     Unit* const target = AI_VALUE(Unit*, "current target");
-    if (!target)
+    if (!target || bot->GetExactDist(target) < GRIP_MIN_YARDS)
         return false;
-    if (target->IsPlayer())
-        return bot->GetExactDist(target) >= GRIP_PLAYER_MIN_YARDS;
     return !bot->GetGroup() || target->GetCharmerOrOwnerPlayerOrPlayerItself();
 }
 
