@@ -61,7 +61,7 @@ constexpr int64 REFUSED_RECENTLY_FAILED = 2;
 constexpr int64 REFUSED_NOT_RANDOM = 3;
 constexpr int64 REFUSED_GROUPED = 4;
 constexpr int64 REFUSED_PURPOSE = 5;
-// Dungeons WD5e-ii: the live dungeon purposes are at Playerbots.Assembly.DungeonParties
+// Dungeons WD5e-ii, WE4: the dungeon parties at Ready or later are at the limit (DungeonWish::PartyLimit)
 constexpr int64 REFUSED_CAP = 6;
 
 // A refusal's word in the asker's decision:dungeon row (the `Assembly refused` row's code)
@@ -88,8 +88,9 @@ char const* RefusalWord(int64 code)
 
 // The live purposes of kind dungeon (assembling, gathering or on their run), whoever set them. World thread
 // Dungeons WD26 (WD.32, WD.3): a questing group's dungeon request seeks the roles its members do not fill
-// (DungeonWish::PartyRequestOf), in the band the asker's needs name, with every member online and in that band. On the
-// world thread, which may read every member. Empty when the slots are set, else why not
+// (DungeonWish::PartyRequestOf), in the asked-from band the asker's needs name (WE7: the target band's lowest level up
+// to the finder's highest), with every member online and in that band. On the world thread, which may read every
+// member. Empty when the slots are set, else why not
 std::string PartySlots(Group const& group, Request& request)
 {
     if (request.slots.empty())
@@ -103,7 +104,7 @@ std::string PartySlots(Group const& group, Request& request)
         if (!member)
             return "a member of the group is offline";
         if (member->GetLevel() < minLevel || member->GetLevel() > maxLevel)
-            return "a member of the group is outside the dungeon's band";
+            return "a member of the group is outside the dungeon's asked-from band";
         roles.push_back(DungeonAsk::SpecRoles(member));
     }
     std::optional<Request> party = DungeonWish::PartyRequestOf(roles, minLevel, maxLevel);
@@ -117,7 +118,7 @@ uint32 LiveDungeonPurposes()
 {
     uint32 live = 0;
     for (GroupPurposeRules::Purpose const* purpose : GroupPurposeMgr::Instance().All())
-        if (purpose->kind == Kind::Dungeon)
+        if (GroupPurposeRules::CountsForCap(purpose->kind, purpose->state))
             ++live;
     return live;
 }
@@ -717,10 +718,10 @@ std::string AssemblyMgr::Ask(Player* asker, QueuedWant const& want)
     int64 code = 0;
     bool const dungeon = want.order.kind == Kind::Dungeon;
     // The map thread's view drops the option at the cap already; a want in flight can pass it
-    if (dungeon && LiveDungeonPurposes() >= sPlayerbotAIConfig.Assembly.DungeonParties)
+    if (dungeon && DungeonWish::AtLimit(LiveDungeonPurposes(), GroupPurposeMgr::Instance().DungeonPartyLimit()))
     {
         code = REFUSED_CAP;
-        refused = "the live dungeon parties are at the cap";
+        refused = "the running dungeon parties are at the cap";
         EventLog::Emit(asker, EventLog::EventType::Assembly, "refused", RowId(want.order.kind, 0), code);
         LOG_INFO("playerbots", "Assembly: {} refused, {}", asker->GetName(), refused);
     }

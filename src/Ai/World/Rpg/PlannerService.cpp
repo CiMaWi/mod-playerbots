@@ -390,7 +390,7 @@ std::vector<Goals::DungeonCandidate> DungeonsOf(Player* bot, TestConstraints::Se
     uint32 const now = static_cast<uint32>(GameTime::GetGameTime().count());
     for (DungeonCatalog::Entry const& entry : catalogue->entries)
     {
-        if (!entry.row.offered || level < entry.minLevel || level > entry.maxLevel)
+        if (!entry.row.offered || level < entry.askFrom || level > entry.maxLevel)
             continue;
         bool const tierOpen = !sDisableMgr->IsDisabledFor(DISABLE_TYPE_MAP, entry.mapId, nullptr);
         DungeonCatalog::Meeting const meeting = DungeonAsk::MeetingFor(bot, entry);
@@ -399,7 +399,8 @@ std::vector<Goals::DungeonCandidate> DungeonsOf(Player* bot, TestConstraints::Se
         candidate.facts = DungeonCatalog::ToWish(entry, team, tierOpen, std::numeric_limits<float>::quiet_NaN());
         candidate.place = {meeting.mapId, meeting.x, meeting.y, meeting.z};
         candidate.firstVisit = !DungeonVisits::Finished(guid, entry.row.id);
-        candidate.blocked = atCap || inbox->DungeonBlocked(guid, entry.row.id, now);
+        candidate.blocked = inbox->DungeonBlocked(guid, entry.row.id, now);
+        candidate.capped = atCap;
         candidates.push_back(std::move(candidate));
     }
     return candidates;
@@ -1246,7 +1247,11 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
         {
             // Dungeons WD5e-ii: the bot's own request, queued to the world thread (DungeonAsk::Request); DO_JOIN as
             // its asker waits for the purpose (a refused one never comes: the grace ends the wait), then walks with
-            // it. The figures ride to the decision:dungeon row: the worth in units, the quests in takes
+            // it. The figures ride to the decision:dungeon row: the worth in units, the quests in takes. Dungeons-2
+            // WE9: the goal's reason is the request's, `quests` or strength's `gear` (AddStrengthDungeon)
+            static_assert(std::string_view(Goals::DUNGEON_GEAR_REASON) == std::string_view(DungeonAsk::REASON_GEAR) &&
+                          std::string_view(Goals::DUNGEON_QUESTS_REASON) ==
+                              std::string_view(DungeonAsk::REASON_QUESTS));
             if (!DungeonAsk::Request(bot, goal.target, goal.reason, {goal.units, goal.takes, goal.minutes}).empty())
                 return false;
             NewRpgInfo::DoJoin join;
@@ -1439,8 +1444,8 @@ void LogGoal(Player* bot, Goals::Ranked const& ranked, Goals::RoutePlan const& r
 // the moment and the row to the next plan; SG7: a plan asked before the checkpoint made no choice, writes none and
 // leaves the strength flag to the next plan). Choice the remedy or none, reason holds or why none (fine, no_remedy,
 // bound, not_again), value the sum; the part with its lag, its level word with its price, and the minutes the earning
-// or the way takes, or for a trainer or riding visit (SG7, the SG6 review's note 2) `offered` 1 when the plan marked a
-// trip for it, 0 when the needs made none due
+// or the way takes (Dungeons-2 WE9: for the choice `dungeon` the party's minutes), or for a trainer or riding visit
+// (SG7, the SG6 review's note 2) `offered` 1 when the plan marked a trip for it, 0 when the needs made none due
 void LogStrength(Player* bot, GoalApply::BotGoals const& goals)
 {
     if (!goals.strengthDue || !goals.plan || !goals.plan->strengthAsked || !goals.plan->ranked.strength ||
@@ -1605,12 +1610,17 @@ GoalApply::StrengthRun* RunningEarn(PlayerbotAI* botAI)
     return &*goals->strengthRun;
 }
 
+// Dungeons-2 WE9: the reason of a dungeon's end row (LogStrengthEnd), however the request or the party ended
+constexpr std::string_view STRENGTH_DUNGEON_END = "ended";
+
 // Strength SG7 (PLAN 3.4): a buy trip's end, before its memory (GoalApply::NoteStrengthEnd), however it ended: one
 // strength row, choice buy, reason bought, no_offer or ended (Strength::BuyEndOf), value the copper its gear purchases
 // cost; the slots bought and the lag it was for. The trip's state ends with any strength goal. SG8: an earning's end
 // the same way, choice earn, reason reached, short or ended (Strength::EarnEndWord), value the copper gained (purse
-// and goods now, less at its start); the minutes it ran and the lag it was for. `behind`: the strength goal waited
-// behind an interlude and a new goal replaces it
+// and goods now, less at its start); the minutes it ran and the lag it was for. Dungeons-2 WE9: a dungeon's end (the
+// request refused, the join's grace passed, the party done or left), choice dungeon, reason ended, value the minutes
+// the goal ran since its start (EarnMinutes reads any strength run's clock); the lag it was for. `behind`: the strength
+// goal waited behind an interlude and a new goal replaces it
 void LogStrengthEnd(PlayerbotAI* botAI, GoalApply::BotGoals const& goals, bool behind = false)
 {
     if (!goals.strengthRun || (!behind && goals.slot.Query().startedMs != goals.strengthRun->startedMs))
@@ -1636,6 +1646,14 @@ void LogStrengthEnd(PlayerbotAI* botAI, GoalApply::BotGoals const& goals, bool b
                            Strength::RemedyWord(Strength::Remedy::Buy),
                            Strength::BuyEndWord(Strength::BuyEndOf(trip.reached, trip.purchases)),
                            static_cast<float>(trip.spent), alternatives);
+    }
+    if (choice.remedy == Strength::Remedy::Dungeon && WorldLog::Active())
+    {
+        WorldLogFormat::Alternatives alternatives;
+        alternatives.Add({"lag", choice.lag});
+        WorldLog::Decision(botAI->GetBot(), WorldLogFormat::DecisionKind::Strength,
+                           Strength::RemedyWord(Strength::Remedy::Dungeon), STRENGTH_DUNGEON_END,
+                           static_cast<float>(EarnMinutes(*goals.strengthRun)), alternatives);
     }
     trip = BankMail::StrengthTrip{};
 }
@@ -3151,6 +3169,7 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
     if (goals.strengthDue &&
         Strength::LevelOf(Strength::Part::Gear, inputs.snapshot.strength) == Strength::PartLevel::FarBehind)
         inputs.situation.strength.gearWayMinutes = AuctioneerWalkMinutes(botAI, bot);
+    // Dungeons-2 WE9: gear's dungeon figure is the job's (Goals::FillStrengthDungeon): its walks are the job's search
     // Profession coverage WPC29 (WPC.22): the checkpoint's own session flag, the quest orders since the last session
     // and the session under way, which every plan keeps marked
     inputs.situation.sessionAsked = goals.sessionDue;

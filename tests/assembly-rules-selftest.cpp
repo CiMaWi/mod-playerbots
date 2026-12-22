@@ -438,6 +438,99 @@ void CandidatesTable()
     Check(!RecordOffer(request, {17, 0}), "no second offer in a round");
 }
 
+// WE6: a seat is offered to a bot whose spec role fills it, not to every bot of a class that could
+void SpecOffers()
+{
+    Tuning const tuning;
+    FriendList const friends;
+    auto const held = [](WhoEntry const&) { return false; };
+    WhoEntry const asker = Who(1, MAGE, 20);
+    constexpr uint8_t TANK = RoleBit(Role::Tank);
+    constexpr uint8_t HEAL = RoleBit(Role::Healer);
+    constexpr uint8_t DAMAGE = RoleBit(Role::Damage);
+    constexpr std::array<Role, 4> SEATS = {Role::Any, Role::Tank, Role::Healer, Role::Damage};
+    constexpr std::array<uint8_t, 3> SPECS = {TANK, HEAL, DAMAGE};
+
+    // 1. The invariant: over every class, spec role, set of open seats (1 to 3, as a mask of the four seat roles in
+    // order, repeats allowed up to the count), candidate level and snapshot step, an offer goes exactly to a
+    // candidate whose spec role fills an open seat of its level
+    size_t combinations = 0;
+    size_t wrong = 0;
+    for (uint8_t classId = 0; classId <= 11; ++classId)
+        for (uint8_t const spec : SPECS)
+            for (size_t first = 0; first < SEATS.size(); ++first)
+                for (size_t count = 1; count <= 3; ++count)
+                    for (uint8_t level : {10, 20, 30})
+                        for (Step const step : {Step::Earshot, Step::Zone, Step::City})
+                        {
+                            std::vector<Role> seats;
+                            for (size_t i = 0; i < count; ++i)
+                                seats.push_back(SEATS[(first + i) % SEATS.size()]);
+                            Request request = MakeRequest(seats, 15, 25, Steps({step}), 1600);
+                            request.step = step;
+                            WhoEntry candidate = Who(2, classId, level);
+                            candidate.roles = spec;
+                            WhoSnapshot who;
+                            who.Add(asker);
+                            who.Add(candidate);
+                            bool const offered = !Candidates(request, asker, who, friends, held, tuning).empty();
+                            bool const fills = level >= 15 && level <= 25 &&
+                                               std::any_of(seats.begin(), seats.end(),
+                                                           [&](Role seat) { return RolesFit(seat, spec); });
+                            ++combinations;
+                            if (offered != fills)
+                                ++wrong;
+                        }
+    Check(wrong == 0, "no offer to a candidate whose spec role fills no open seat, and none lost (" +
+                          std::to_string(combinations) + " combinations, " + std::to_string(wrong) + " wrong)");
+
+    auto const offeredTo = [&](Request const& request, std::vector<WhoEntry> const& entries)
+    {
+        WhoSnapshot who;
+        who.Add(asker);
+        for (WhoEntry const& entry : entries)
+            who.Add(entry);
+        return Guids(Candidates(request, asker, who, friends, held, tuning));
+    };
+    auto const spec = [](uint32_t guid, uint8_t classId, uint8_t roles)
+    {
+        WhoEntry entry = Who(guid, classId, 20);
+        entry.roles = roles;
+        return entry;
+    };
+    std::vector<WhoEntry> const crowd = {spec(10, WARRIOR, TANK),  spec(11, PRIEST, HEAL),  spec(12, PALADIN, DAMAGE),
+                                         spec(13, PRIEST, DAMAGE), spec(14, DRUID, DAMAGE), spec(15, DRUID, TANK),
+                                         spec(16, DRUID, HEAL),    spec(17, MAGE, DAMAGE)};
+
+    // 2. Tank and healer seats: the prot warrior, the holy priest, the bear and the restoration druid, not the
+    // retribution paladin, the shadow priest, the cat druid or the mage
+    Request request = MakeRequest({Role::Tank, Role::Healer}, 15, 25, Steps({Step::Zone}), 1600);
+    request.step = Step::Zone;
+    Check(offeredTo(request, crowd) == std::set<uint32_t>{10, 11, 15, 16},
+          "tank and healer seats go to tank and healer specs");
+
+    // 3. A damage seat takes the damage specs of hybrids and not the tank or the healer; an Any seat takes every spec
+    request = MakeRequest({Role::Damage}, 15, 25, Steps({Step::Zone}), 1600);
+    request.step = Step::Zone;
+    Check(offeredTo(request, crowd) == std::set<uint32_t>{12, 13, 14, 17}, "a damage seat goes to damage specs only");
+    request = MakeRequest({Role::Any}, 15, 25, Steps({Step::Zone}), 1600);
+    request.step = Step::Zone;
+    Check(offeredTo(request, crowd).size() == crowd.size(), "an Any seat goes to every spec");
+
+    // 4. An entry without its spec's role goes by its class
+    std::vector<WhoEntry> const unknown = {Who(20, PALADIN, 20), Who(21, MAGE, 20)};
+    request = MakeRequest({Role::Tank}, 15, 25, Steps({Step::Zone}), 1600);
+    request.step = Step::Zone;
+    Check(offeredTo(request, unknown) == std::set<uint32_t>{20},
+          "unknown spec: the class decides (a paladin may tank)");
+
+    // 5. A seat a take filled is not open
+    request = MakeRequest({Role::Tank, Role::Healer}, 15, 25, Steps({Step::Zone}), 1600);
+    request.step = Step::Zone;
+    request.slots[0].member = 30;
+    Check(offeredTo(request, crowd) == std::set<uint32_t>{11, 16}, "a filled tank seat offers no tank");
+}
+
 void Answers()
 {
     Tuning tuning;
@@ -1470,6 +1563,7 @@ int main()
     Cities();
     StepOrder();
     CandidatesTable();
+    SpecOffers();
     Answers();
     BestFits();
     SpecTakes();

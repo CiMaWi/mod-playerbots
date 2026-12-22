@@ -6,7 +6,7 @@
 
 // Offline selftest of the dungeon catalogue's rules (src/Ai/World/Rpg/DungeonCatalogRules.h, dungeons WD5b). The
 // invariants of plan section 3.3 are written first, apart from the rules they check; table cases and a search over
-// generated rows, facts and vendors (the seed is printed; argv[1] replays it) then look for a counterexample to each:
+// generated rows, facts and vendors (the seed is printed; argv[3] replays it) then look for a counterexample to each:
 // 1. an accepted offered entry has run minutes above 0, so it is never without minutes for a faction that walks or
 //    has the finder;
 // 2. no accepted row outside the Classic five-player finder dungeons, with a trigger to another map, a reach word
@@ -21,10 +21,17 @@
 // 5c. the outside point is a candidate at distance 0: a not-refused entrance gathers where it did before;
 // 5d. no candidate within the bound accepted: not found, and the meeting stays the outside point;
 // 5e. deadliness falls with level and with the party's members, and no party turns guard ground non-deadly.
+// Dungeons-2 WE7 (WE.2; argv[1] the module root, argv[2] the DBC folder, argv[3] the seed):
+// 6. a dungeon is asked for from AskFrom, never outside the finder's band: the target band's lowest level where the
+//    data has one, else the target level less 2, clamped to the finder's minimum and maximum; the same level for the
+//    wish's check, the seats of the request and the entry; read from LFGDungeons.dbc for every catalogue id.
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <optional>
@@ -336,7 +343,146 @@ void FoodRules()
     Check(!PickByRules(vendors, Team::Alliance, 13), "no place just beyond the bound");
 }
 
+// The dungeon finder's records, read as the talent selftest reads its tables: header (records, fields, record size,
+// string block size), then records of uint32 fields
+std::vector<std::vector<std::uint32_t>> ReadDbc(std::filesystem::path const& file)
+{
+    std::ifstream in(file, std::ios::binary);
+    char magic[4]{};
+    std::uint32_t header[4]{};
+    in.read(magic, 4);
+    in.read(reinterpret_cast<char*>(header), sizeof(header));
+    if (!in || std::string(magic, 4) != "WDBC" || header[2] != header[1] * 4)
+        return {};
+    std::vector<std::vector<std::uint32_t>> records(header[0], std::vector<std::uint32_t>(header[1]));
+    for (auto& record : records)
+        in.read(reinterpret_cast<char*>(record.data()), static_cast<std::streamsize>(header[2]));
+    return in ? records : std::vector<std::vector<std::uint32_t>>{};
+}
+
+// The catalogue's ids: the rows `(<id>,` of the seeding update
+std::vector<std::uint32_t> CatalogueIds(std::filesystem::path const& file)
+{
+    std::vector<std::uint32_t> ids;
+    std::ifstream in(file);
+    std::string line;
+    while (std::getline(in, line))
+    {
+        if (line.size() < 3 || line[0] != '(' || line[1] < '0' || line[1] > '9')
+            continue;
+        std::size_t const comma = line.find(',');
+        if (comma != std::string::npos)
+            ids.push_back(static_cast<std::uint32_t>(std::strtoul(line.c_str() + 1, nullptr, 10)));
+    }
+    return ids;
+}
+
 Entry BaseEntry() { return EntryOf(BaseRow(), BaseFinder(), BaseTrigger()); }
+
+// Invariant 6, written apart from AskFrom: what the finder's facts say a dungeon is asked from (WE.2)
+std::uint32_t ExpectedAsk(FinderFacts const& finder)
+{
+    std::int64_t from = finder.minLevel;
+    if (finder.targetMin)
+        from = finder.targetMin;
+    else if (finder.targetLevel > 2)
+        from = static_cast<std::int64_t>(finder.targetLevel) - 2;
+    from = std::max<std::int64_t>(from, finder.minLevel);
+    from = std::min<std::int64_t>(from, finder.maxLevel);
+    return static_cast<std::uint32_t>(from);
+}
+
+// Invariants A (the band), B/C (the rule's source), D (the wish, the check and the seats follow) for one finder row
+void CheckAsk(FinderFacts const& finder, std::string const& where)
+{
+    std::uint32_t const ask = AskFrom(finder);
+    Check(finder.minLevel <= ask && ask <= finder.maxLevel, "A: asked from inside the finder's band" + where);
+    Check(ask == ExpectedAsk(finder), "B/C: asked from the target band's lowest, else the target less 2" + where);
+    if (finder.targetMin && finder.targetMin >= finder.minLevel && finder.targetMin <= finder.maxLevel)
+        Check(ask == finder.targetMin, "B: the data's target minimum" + where);
+    Row row = BaseRow();
+    row.offered = true;
+    row.runMinutes = 20.0f;
+    TriggerFacts trigger = BaseTrigger();
+    trigger.targetMapId = finder.mapId;
+    Entry const entry = EntryOf(row, finder, trigger);
+    Check(entry.askFrom == ask && entry.targetMin == finder.targetMin && entry.targetMax == finder.targetMax &&
+              entry.minLevel == finder.minLevel && entry.maxLevel == finder.maxLevel,
+          "the entry keeps both bands" + where);
+    DungeonWish::Tuning const tuning;
+    DungeonWish::Dungeon const wish = ToWish(entry, Team::Alliance, true, 10.0f);
+    auto const band = [&](std::uint32_t level)
+    { return DungeonWish::Check(wish, static_cast<std::uint8_t>(level), false, tuning) == DungeonWish::Refusal::Band; };
+    Check(ask == 0 || band(ask - 1), "D: one level below the asked-from level is refused" + where);
+    Check(!band(ask) && !band(finder.maxLevel), "D: the asked-from level and the finder's maximum pass" + where);
+    Check(band(finder.maxLevel + 1), "D: above the finder's maximum is refused" + where);
+    AssemblyRules::Request const request = DungeonWish::RequestOf(0, wish);
+    Check(!request.slots.empty() && request.slots.front().minLevel == ask &&
+              request.slots.front().maxLevel == finder.maxLevel,
+          "D: the seats are asked from the asked-from level to the finder's maximum" + where);
+}
+
+void AskFromRows(std::filesystem::path const& root, std::filesystem::path const& dbc)
+{
+    std::vector<std::uint32_t> const ids = CatalogueIds(root / "data" / "sql" / "playerbots" / "updates" /
+                                                        "2026_12_13_00_playerbots_dungeon_catalogue.sql");
+    Check(ids.size() == 28, "the catalogue's seeding update lists 28 ids, found " + std::to_string(ids.size()));
+    std::vector<std::vector<std::uint32_t>> const records = ReadDbc(dbc / "LFGDungeons.dbc");
+    Check(!records.empty(), "LFGDungeons.dbc is read");
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> const pins = {{4, 15},  {6, 17},   {1, 17},  {8, 18},
+                                                                       {12, 22}, {16, 24},  {2, 58},  {38, 58},
+                                                                       {40, 58}, {274, 58}, {32, 57}, {36, 58}};
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> asks;
+    for (std::uint32_t const id : ids)
+    {
+        auto const found = std::find_if(records.begin(), records.end(), [id](std::vector<std::uint32_t> const& r)
+                                        { return r.size() > 31 && r[0] == id; });
+        Check(found != records.end(), "the catalogue id " + std::to_string(id) + " has a finder record");
+        if (found == records.end())
+            continue;
+        std::vector<std::uint32_t> const& r = *found;
+        FinderFacts finder;
+        finder.found = true;
+        finder.name = "row";
+        finder.mapId = r[23];
+        finder.minLevel = r[18];
+        finder.maxLevel = r[19];
+        finder.targetLevel = r[20];
+        finder.targetMin = r[21];
+        finder.targetMax = r[22];
+        finder.difficulty = r[24];
+        finder.typeId = r[26];
+        finder.expansion = r[29];
+        finder.groupId = r[31];
+        std::string const where = " (id " + std::to_string(id) + ")";
+        CheckAsk(finder, where);
+        asks.emplace_back(id, AskFrom(finder));
+    }
+    for (auto const& [id, ask] : pins)
+    {
+        auto const found = std::find_if(asks.begin(), asks.end(), [id](auto const& p) { return p.first == id; });
+        Check(found != asks.end() && found->second == ask,
+              "pin: id " + std::to_string(id) + " is asked from " + std::to_string(ask));
+    }
+
+    // Synthetic rows: no data's help
+    FinderFacts finder = BaseFinder();  // 13-18
+    Check(AskFrom(finder) == 13, "no target facts: the finder's minimum");
+    finder.targetLevel = 2;
+    Check(AskFrom(finder) == 13, "a target level of 2 or less: the finder's minimum");
+    finder.targetLevel = 16;
+    Check(AskFrom(finder) == 14, "no target band: the target level less 2");
+    finder.targetLevel = 14;
+    Check(AskFrom(finder) == 13, "the target level less 2 below the finder's minimum: the minimum");
+    finder.targetLevel = 90;
+    Check(AskFrom(finder) == 18, "the target level far above: the finder's maximum");
+    finder.targetMin = 10;
+    Check(AskFrom(finder) == 13, "a target minimum below the finder's: the finder's minimum");
+    finder.targetMin = 30;
+    Check(AskFrom(finder) == 18, "a target minimum above the finder's maximum: the maximum, never an empty band");
+    finder.targetMin = 15;
+    Check(AskFrom(finder) == 15, "a target minimum inside the band");
+}
 
 void Wish()
 {
@@ -353,7 +499,32 @@ void Wish()
           "the wish carries the entry's facts");
     DungeonWish::Dungeon const horde = ToWish(entry, Team::Horde, false, -1.0f);
     Check(horde.finder && !horde.tierOpen && horde.walkMinutes < 0.0f, "the horde has the finder, no walk");
+    // Dungeons-2 WE7: the wish asks from the target band's lowest level, the entry keeps the finder's
+    FinderFacts targeted = BaseFinder();
+    targeted.targetLevel = 16;
+    targeted.targetMin = 15;
+    targeted.targetMax = 16;
+    Entry const aimed = EntryOf(BaseRow(), targeted, BaseTrigger());
+    Check(aimed.minLevel == 13 && aimed.askFrom == 15 && ToWish(aimed, Team::Alliance, true, 12.0f).minLevel == 15,
+          "a target minimum of 15: the wish asks from 15, the entry keeps 13");
     Check(DungeonWish::Minutes(horde, DungeonWish::Tuning{}).has_value(), "the finder gives minutes");
+
+    // Dungeons-2 WE11: the nights' figures (Ragefire Chasm: 31 minutes, 0.08 wipes per run) are a sound row, the wish
+    // carries them, and its minutes are the walk, the wait for a party, the run and its wipes
+    Row nights = BaseRow();
+    nights.runMinutes = 31.0f;
+    nights.wipeRate = 0.08f;
+    Check(CheckRow(nights, BaseFinder(), BaseTrigger()) == RowRefusal::None, "the nights' figures make a sound row");
+    Entry nightsEntry = EntryOf(nights, BaseFinder(), BaseTrigger());
+    nightsEntry.row.reach = {static_cast<std::uint8_t>(Reach::Walk), static_cast<std::uint8_t>(Reach::Finder)};
+    DungeonWish::Dungeon const measured = ToWish(nightsEntry, Team::Alliance, true, 12.0f);
+    DungeonWish::Tuning const tuning;
+    std::optional<float> const nightsMinutes = DungeonWish::Minutes(measured, tuning);
+    Check(measured.runMinutes == 31.0f && measured.wipeRate == 0.08f && nightsMinutes.has_value() &&
+              std::fabs(*nightsMinutes - (12.0f + tuning.partyWaitMinutes + 31.0f + 0.08f * tuning.wipeMinutes)) <
+                  0.001f &&
+              std::fabs(*nightsMinutes - 44.48f) < 0.001f,
+          "the wish's minutes are the walk, the party wait, the nights' run and its wipes: 44.48");
 
     // Dungeons WD6c: a finder row's party meets in the capital nearest to the asker, a walk row's as before
     entry.provisions[static_cast<std::size_t>(Team::Horde)] = Provisions{};
@@ -501,6 +672,9 @@ void Search(std::uint64_t seed)
         finder.groupId = rng.Chance(85) ? 1 : rng.Below(5);
         finder.minLevel = rng.Below(70);
         finder.maxLevel = finder.minLevel + rng.Below(15) - (rng.Chance(10) ? 20 : 0);
+        finder.targetLevel = rng.Chance(30) ? 0 : rng.Below(80);
+        finder.targetMin = rng.Chance(40) ? 0 : rng.Below(80);
+        finder.targetMax = finder.targetMin + rng.Below(5);
         TriggerFacts trigger = BaseTrigger();
         trigger.found = rng.Chance(95);
         trigger.targetMapId = rng.Chance(90) ? finder.mapId : rng.Below(600);
@@ -520,13 +694,16 @@ void Search(std::uint64_t seed)
         ++accepted;
 
         Entry const entry = EntryOf(row, finder, trigger);
+        Check(
+            entry.askFrom == ExpectedAsk(finder) && entry.askFrom >= entry.minLevel && entry.askFrom <= entry.maxLevel,
+            "invariant 6: asked from inside the finder's band (round " + std::to_string(round) + ")");
         float const walk = rng.Chance(50) ? rng.Uniform(0.0f, 40.0f) : (rng.Chance(50) ? -1.0f : NOT_A_NUMBER);
         for (Team const team : {Team::Alliance, Team::Horde})
         {
             Check(OfferedHasMinutes(entry, team, walk),
                   "invariant 1: an offered entry has minutes (round " + std::to_string(round) + ")");
             DungeonWish::Dungeon const wish = ToWish(entry, team, true, walk);
-            Check(wish.map == entry.mapId && wish.minLevel == entry.minLevel && wish.maxLevel == entry.maxLevel &&
+            Check(wish.map == entry.mapId && wish.minLevel == entry.askFrom && wish.maxLevel == entry.maxLevel &&
                       wish.offered == row.offered && wish.finder == (entry.ReachOf(team) == Reach::Finder),
                   "invariant 4: the wish carries the entry (round " + std::to_string(round) + ")");
         }
@@ -640,12 +817,18 @@ void GatheringSearch(std::uint64_t seed)
 int main(int argc, char** argv)
 {
     std::uint64_t seed = SEED;
-    if (argc > 1)
-        seed = std::strtoull(argv[1], nullptr, 0);
+    if (argc < 3)
+    {
+        std::cout << "dungeon-catalog: usage <module root> <dbc folder> [seed]\n";
+        return 2;
+    }
+    if (argc > 3)
+        seed = std::strtoull(argv[3], nullptr, 0);
 
     Refusals();
     FoodRules();
     Wish();
+    AskFromRows(argv[1], argv[2]);
     GatheringTable();
     Search(seed);
     GatheringSearch(seed);

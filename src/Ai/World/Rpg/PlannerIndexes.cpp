@@ -18,11 +18,13 @@
 #include <sstream>
 #include <unordered_set>
 
+#include "AssemblyRules.h"
 #include "BotKind.h"
 #include "CharacterCache.h"
 #include "Chat.h"
 #include "CraftRules.h"
 #include "DBCStores.h"
+#include "DungeonAsk.h"
 #include "FlightMap.h"
 #include "GameEventMgr.h"
 #include "GameObjectData.h"
@@ -644,7 +646,7 @@ bool ListedInWho(Player* player, PlayerbotAI const* botAI)
 }
 
 // World thread, inside the crowding pass: a random bot's who entry; its zone is the pass's
-WhoEntry WhoOf(Player const* player, uint32 zoneId, GroupPurposeMgr::View const& purposes)
+WhoEntry WhoOf(Player* player, uint32 zoneId, GroupPurposeMgr::View const& purposes)
 {
     WhoEntry entry;
     entry.guid = player->GetGUID().GetCounter();
@@ -658,6 +660,10 @@ WhoEntry WhoOf(Player const* player, uint32 zoneId, GroupPurposeMgr::View const&
     entry.level = player->GetLevel();
     entry.classId = player->getClass();
     entry.team = static_cast<std::uint8_t>(player->GetTeamId());
+    // A class that can only deal damage needs no talent read; a hybrid answers by its spec, as it will answer an offer
+    entry.roles = AssemblyRules::ClassRoles(entry.classId) == AssemblyRules::RoleBit(AssemblyRules::Role::Damage)
+                      ? AssemblyRules::RoleBit(AssemblyRules::Role::Damage)
+                      : DungeonAsk::SpecRoles(player);
     if (std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::PurposeIn(purposes, player))
     {
         entry.purpose = true;

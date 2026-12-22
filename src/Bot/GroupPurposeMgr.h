@@ -50,7 +50,7 @@ public:
     {
         std::unordered_map<uint32, ViewEntry> byGroup;  // grouped purposes
         std::unordered_map<uint32, ViewEntry> byAsker;  // every live purpose
-        uint32 dungeons = 0;                            // the live purposes of kind dungeon (dungeons WD5e-ii)
+        uint32 dungeons = 0;                            // dungeon purposes at Ready or later (WE4)
     };
 
     static GroupPurposeMgr& Instance()
@@ -113,6 +113,9 @@ public:
 
     // Any thread: the published view (never null after Load)
     std::shared_ptr<View const> CurrentView() const;
+    // Any thread (dungeons WE4): the most dungeon parties running at once, DungeonWish::PartyLimit of the configured
+    // count and the share of the online bots, stored by the world thread once a pass (O(1) atomic read)
+    uint32 DungeonPartyLimit() const { return _dungeonLimit.load(std::memory_order_relaxed); }
     // Any thread: the group has a live purpose
     bool HasLivePurpose(uint32 group) const;
     // Any thread (WS1a): the group serves a live purpose: its own, or its leader's as an asker whose group the world
@@ -211,6 +214,7 @@ private:
     std::vector<HookEvent> _queue;
     std::atomic<bool> _queued{false};
     std::atomic<uint32> _generation{0};
+    std::atomic<uint32> _dungeonLimit{10};  // dungeons WE4: written by Update, read on any thread
 
     // World thread only
     GroupPurposeRules::Book _book;
@@ -225,6 +229,9 @@ private:
     // Dungeons WD6c: each set-out finder party's joins of the dungeon finder in this server run (by asker; the queue is
     // not stored, a restart joins again); EndPurpose drops an asker's entry
     std::unordered_map<uint32, uint32> _finderJoins;
+    // Dungeons-2 WE5: when each set-out party was first seen set out (game seconds, by asker), the entry bound's
+    // start; a restart starts it again; dropped at all in and by EndPurpose
+    std::unordered_map<uint32, uint32> _setOutAt;
     bool _inDrain = false;
     uint32 _passElapsed = 0;
     bool _checkGroups = true;

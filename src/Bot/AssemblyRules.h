@@ -233,8 +233,8 @@ inline Step NextStep(uint8_t steps, Step after)
 
 inline Step FirstStep(uint8_t steps) { return NextStep(steps, Step::None); }
 
-// The roles a class can fill, as LfgActions assigns them. The who data knows only the class, so the offers go by it;
-// a take gives its spec's role (Answer::roles), and the slots are matched by that
+// The roles a class can fill, as LfgActions assigns them. Only the fallback for a who entry without its spec's role
+// (WhoEntry::roles == 0); a take gives its spec's role (Answer::roles), and the slots are matched by that
 inline uint8_t ClassRoles(uint8_t classId)
 {
     if (!classId || classId == 10 || classId > CLASS_DRUID)
@@ -255,6 +255,12 @@ inline bool RolesFit(Role role, uint8_t roles)
 }
 
 inline bool ClassFits(Role role, uint8_t classId) { return RolesFit(role, ClassRoles(classId)); }
+
+// The roles a who entry is offered a seat by: the one its spec fills, else (unknown) what its class can fill
+inline uint8_t OfferedRoles(Planner::WhoEntry const& entry)
+{
+    return entry.roles ? entry.roles : ClassRoles(entry.classId);
+}
 
 inline bool SlotTakes(Slot const& slot, uint8_t roles, uint8_t level)
 {
@@ -311,7 +317,11 @@ inline std::string Validate(Request const& request, uint32_t now)
     return "";
 }
 
-inline bool CountsAsFailed(EndReason reason) { return reason == EndReason::Failed || reason == EndReason::Deadline; }
+// Dungeons-2 WE5: a party that never got in failed too
+inline bool CountsAsFailed(EndReason reason)
+{
+    return reason == EndReason::Failed || reason == EndReason::Deadline || reason == EndReason::NeverIn;
+}
 
 // Per asker, kind and target: until when a new request is refused. Plain memory (not kept over a restart); Prune
 // drops what has expired
@@ -446,9 +456,9 @@ inline bool WhoHeld(Planner::WhoEntry const& entry)
 }
 
 // The bots the current step may offer to: the asker's side, offerable, not held by a purpose, and fitting an open
-// slot by class (ClassRoles) and level. `held(WhoEntry const&)` is the who entry's hold (WhoHeld) or the caller's
-// fresher check of the purpose's kind and state (PurposeHolds). Guild and earshot read the whole snapshot, once per
-// step start
+// slot by the role its spec fills (WhoEntry::roles) and level. `held(WhoEntry const&)` is the who entry's hold
+// (WhoHeld) or the caller's fresher check of the purpose's kind and state (PurposeHolds). Guild and earshot read the
+// whole snapshot, once per step start
 template <typename Held>
 std::vector<Offer> Candidates(Request const& request, Planner::WhoEntry const& asker, Planner::WhoSnapshot const& who,
                               FriendList const& friends, Held const& held, Tuning const& tuning)
@@ -466,7 +476,7 @@ std::vector<Offer> Candidates(Request const& request, Planner::WhoEntry const& a
     auto const consider = [&](Planner::WhoEntry const& entry)
     {
         if (entry.team != asker.team || !Offerable(request, entry.guid) || held(entry) ||
-            !OpenSlotTakes(request, ClassRoles(entry.classId), entry.level) || !seen.insert(entry.guid).second)
+            !OpenSlotTakes(request, OfferedRoles(entry), entry.level) || !seen.insert(entry.guid).second)
             return;
 
         auto const it = friendship.find(entry.guid);

@@ -34,6 +34,7 @@
 #include <vector>
 
 #include "AssemblyRules.h"
+#include "DungeonCatalogRules.h"
 #include "DungeonWishRules.h"
 
 using namespace DungeonWish;
@@ -140,7 +141,8 @@ void MinutesTable()
     Tuning const tuning;
     Dungeon dungeon = BaseDungeon();
     std::optional<float> minutes = DungeonWish::Minutes(dungeon, tuning);
-    Check(minutes && Near(*minutes, 12.0f + 10.0f + 40.0f + 0.5f * 6.0f), "walk + wait + run + wipes");
+    Check(minutes && Near(*minutes, 12.0f + tuning.partyWaitMinutes + 40.0f + 0.5f * 6.0f),
+          "walk + wait + run + wipes");
 
     dungeon.walkMinutes = -1.0f;
     Check(!DungeonWish::Minutes(dungeon, tuning), "no walk and no finder: no minutes");
@@ -150,10 +152,12 @@ void MinutesTable()
     Check(!DungeonWish::Minutes(dungeon, tuning), "an endless walk: no minutes");
     dungeon.finder = true;
     minutes = DungeonWish::Minutes(dungeon, tuning);
-    Check(minutes && Near(*minutes, FINDER_TRAVEL_MINUTES + 10.0f + 40.0f + 3.0f), "no walk: the finder's minutes");
+    Check(minutes && Near(*minutes, FINDER_TRAVEL_MINUTES + tuning.partyWaitMinutes + 40.0f + 3.0f),
+          "no walk: the finder's minutes");
     dungeon.walkMinutes = 7.0f;
     minutes = DungeonWish::Minutes(dungeon, tuning);
-    Check(minutes && Near(*minutes, 7.0f + 10.0f + 40.0f + 3.0f), "a walk and the finder: the walk counts");
+    Check(minutes && Near(*minutes, 7.0f + tuning.partyWaitMinutes + 40.0f + 3.0f),
+          "a walk and the finder: the walk counts");
 
     dungeon = BaseDungeon();
     dungeon.runMinutes = 0.0f;
@@ -197,6 +201,115 @@ void Refusals()
     Check(REFUSAL_WORDS[static_cast<std::size_t>(Refusal::NoWay)] == "no_way", "the refusal's word");
 }
 
+// Dungeons-2 WE7 (plan 3.5, WE.2): a dungeon built the catalogue's way is asked for and joined from the target band's
+// lowest level, through the real chain
+void AskedFromTargetBand()
+{
+    using DungeonCatalog::Entry;
+    using DungeonCatalog::FinderFacts;
+    Tuning const tuning;
+    auto const build =
+        [](std::uint32_t minLevel, std::uint32_t maxLevel, std::uint32_t target, std::uint32_t tMin, std::uint32_t tMax)
+    {
+        FinderFacts finder;
+        finder.found = true;
+        finder.mapId = 36;
+        finder.minLevel = minLevel;
+        finder.maxLevel = maxLevel;
+        finder.targetLevel = target;
+        finder.targetMin = tMin;
+        finder.targetMax = tMax;
+        DungeonCatalog::Row row;
+        row.id = 6;
+        row.offered = true;
+        row.runMinutes = 20.0f;
+        DungeonCatalog::TriggerFacts trigger;
+        trigger.found = true;
+        trigger.targetMapId = 36;
+        Entry const entry = DungeonCatalog::EntryOf(row, finder, trigger);
+        return DungeonCatalog::ToWish(entry, DungeonCatalog::Team::Alliance, true, 10.0f);
+    };
+    Dungeon const deadmines = build(15, 25, 19, 17, 20);
+    QuestRecord const quest = QuestAt(18);
+    std::array<DungeonQuest, 1> const quests = {DungeonQuest{&quest, 0, 0.0f}};
+    for (std::uint8_t const level : {15, 16, 26})
+    {
+        Check(DungeonWish::Check(deadmines, level, false, tuning) == Refusal::Band,
+              "a Deadmines band 17-25: level " + std::to_string(level) + " is out");
+        Check(!AskerOption(deadmines, BotAt(level, quests), false, tuning),
+              "level " + std::to_string(level) + " asks for no Deadmines");
+        Check(JoinerPartsOf(deadmines, BotAt(level, quests), false, tuning).Sum() == 0.0f,
+              "level " + std::to_string(level) + " joins no Deadmines");
+    }
+    for (std::uint8_t const level : {17, 25})
+    {
+        QuestRecord const own = QuestAt(level);  // not grey for the bot
+        std::array<DungeonQuest, 1> const quests = {DungeonQuest{&own, 0, 0.0f}};
+        Check(AskerOption(deadmines, BotAt(level, quests), false, tuning).has_value(),
+              "level " + std::to_string(level) + " asks for Deadmines");
+        Check(JoinerPartsOf(deadmines, BotAt(level, quests), false, tuning).Sum() > 0.0f,
+              "level " + std::to_string(level) + " joins Deadmines");
+    }
+    AssemblyRules::Request const request = RequestOf(0, deadmines);
+    Check(!request.slots.empty() && request.slots.front().minLevel == 17 && request.slots.front().maxLevel == 25,
+          "Deadmines seats are asked 17-25");
+    Dungeon const ragefire = build(15, 21, 16, 15, 16);
+    Check(DungeonWish::Check(ragefire, 15, false, tuning) == Refusal::None, "Ragefire Chasm: level 15 is in");
+}
+
+void GearOptions()
+{
+    Tuning const tuning;
+    Dungeon const dungeon = BaseDungeon();
+    QuestRecord const yellow = QuestAt(18);
+    std::vector<DungeonQuest> none;
+    Bot far = BotAt(18, none);
+    far.strength.gearLag = 12.0f;
+    Check(Strength::LevelOf(Strength::Part::Gear, far.strength) == Strength::PartLevel::FarBehind,
+          "the far gear fixture reads far behind");
+    std::optional<Option> option = GearOption(dungeon, far, false, tuning);
+    Check(option && Near(option->worth, tuning.gearQuests) &&
+              Near(option->minutes, 12.0f + tuning.partyWaitMinutes + 40.0f + 3.0f),
+          "far gear, no quest: the gear part, 56 min");
+    Check(!AskerOption(dungeon, far, false, tuning), "the same bot has no asker option");
+
+    Bot behind = far;
+    behind.strength.gearLag = 7.0f;
+    Check(Strength::LevelOf(Strength::Part::Gear, behind.strength) == Strength::PartLevel::Behind &&
+              !GearOption(dungeon, behind, false, tuning),
+          "gear only behind: no gear option");
+    Bot fine = far;
+    fine.strength.gearLag = 0.0f;
+    Check(!GearOption(dungeon, fine, false, tuning), "fine gear: no gear option");
+
+    Dungeon band = dungeon;
+    band.minLevel = 30;
+    band.maxLevel = 40;
+    Dungeon tier = dungeon;
+    tier.tierOpen = false;
+    Dungeon unoffered = dungeon;
+    unoffered.offered = false;
+    Dungeon noWay = dungeon;
+    noWay.walkMinutes = NOT_A_NUMBER;
+    for (Dungeon const& closed : {band, tier, unoffered, noWay})
+        Check(DungeonWish::Check(closed, far.level, false, tuning) != Refusal::None &&
+                  !GearOption(closed, far, false, tuning),
+              "far gear, a refused dungeon: no gear option");
+    Bot locked = far;
+    locked.lockedOut = true;
+    Check(!GearOption(dungeon, locked, false, tuning), "far gear, locked out: no gear option");
+    Check(!GearOption(dungeon, far, true, tuning), "far gear, a failed request in memory: no gear option");
+
+    std::vector<DungeonQuest> quests = {{&yellow, 10, 0.5f}};
+    Bot withQuest = far;
+    withQuest.quests = quests;
+    withQuest.firstVisit = true;
+    option = GearOption(dungeon, withQuest, false, tuning);
+    Check(option && Near(option->worth, tuning.gearQuests) &&
+              Near(option->minutes, 12.0f + tuning.partyWaitMinutes + 40.0f + 3.0f),
+          "far gear with a quest and a first visit: the same gear option");
+}
+
 void AskerOptions()
 {
     Tuning const tuning;
@@ -212,7 +325,8 @@ void AskerOptions()
     std::vector<DungeonQuest> quests = {{&yellow, 0, 0.0f}};
     Bot bot = BotAt(18, quests);
     std::optional<Option> option = AskerOption(dungeon, bot, false, tuning);
-    Check(option && Near(option->worth, 1.0f) && Near(option->minutes, 65.0f), "a yellow quest: one quest, 65 min");
+    Check(option && Near(option->worth, 1.0f) && Near(option->minutes, 12.0f + tuning.partyWaitMinutes + 40.0f + 3.0f),
+          "a yellow quest: one quest, 56 min");
 
     bot.firstVisit = true;
     option = AskerOption(dungeon, bot, false, tuning);
@@ -541,12 +655,15 @@ struct Invariant
     std::string first = "";
 };
 
-std::array<Invariant, 6> invariants = {{{"no asker option without a quest reason"},
-                                        {"no option or worth outside band, tier, catalogue, lockout or minutes"},
-                                        {"a joiner with a reason never 0, one without never above 0"},
-                                        {"a friend's offer is worth at least a stranger's"},
-                                        {"the option carries only quests and minutes; XP size and copper move nothing"},
-                                        {"a failed request is not repeated inside assembly's memory"}}};
+std::array<Invariant, 8> invariants = {
+    {{"no asker option without a quest reason"},
+     {"no option or worth outside band, tier, catalogue, lockout or minutes"},
+     {"a joiner with a reason never 0, one without never above 0"},
+     {"a friend's offer is worth at least a stranger's"},
+     {"the option carries only quests and minutes; XP size and copper move nothing"},
+     {"a failed request is not repeated inside assembly's memory"},
+     {"a gear option never exists outside Eligible, outside far gear or inside assembly's memory"},
+     {"a gear option does not move with the bot's quests, first visit or XP size"}}};
 
 std::string Describe(Dungeon const& dungeon, Bot const& bot)
 {
@@ -606,12 +723,30 @@ public:
         if (option)
             JudgeMemory(dungeon, bot, tuning);
 
+        JudgeGear(dungeon, bot, open, tuning);
+
         for (std::size_t i = 0; i < invariants.size(); ++i)
             if (_exercised[i] && !_brokenHere[i])
                 ++invariants[i].held;
     }
 
 private:
+    void JudgeGear(Dungeon const& dungeon, Bot const& bot, bool open, Tuning const& tuning)
+    {
+        bool const far = Strength::LevelOf(Strength::Part::Gear, bot.strength) == Strength::PartLevel::FarBehind;
+        std::optional<Option> const gear = GearOption(dungeon, bot, false, tuning);
+        Judge(6, !gear || (open && far), "a gear option outside Eligible or outside far gear");
+        Judge(6, !GearOption(dungeon, bot, true, tuning), "a gear option inside assembly's memory");
+        if (!gear)
+            return;
+        Bot other = bot;
+        other.quests = {};
+        other.firstVisit = !bot.firstVisit;
+        std::optional<Option> const moved = GearOption(dungeon, other, false, tuning);
+        Judge(7, moved && Near(moved->worth, gear->worth) && Near(moved->minutes, gear->minutes),
+              "the gear option moved with quests or the first visit");
+    }
+
     void Judge(std::size_t invariant, bool ok, char const* what)
     {
         _exercised[invariant] = true;
@@ -728,8 +863,8 @@ private:
     std::vector<QuestRecord> _records;
     std::vector<DungeonQuest> _quests;
     std::string _what;
-    std::array<bool, 6> _exercised{};
-    std::array<bool, 6> _brokenHere{};
+    std::array<bool, 8> _exercised{};
+    std::array<bool, 8> _brokenHere{};
 };
 
 // Dungeons WD5f: the set-out at the provisions place (WD.26), the exit's four cases and the edges
@@ -1016,6 +1151,37 @@ void SetOutTakes(std::uint64_t seed)
     Check(!broke, "search: never past the wait, held while takes are pending, the old answers with none");
 }
 
+// Dungeons WE4: the party limit follows the online count; asking purposes never count
+void CapRules(std::uint64_t seed)
+{
+    using DungeonWish::AtLimit;
+    using DungeonWish::PartyLimit;
+    Check(PartyLimit(10, 2170, 1) == 21, "limit: 2170 online at 1 per hundred is 21");
+    Check(PartyLimit(10, 500, 1) == 10 && PartyLimit(10, 0, 1) == 10 && PartyLimit(10, 5000, 0) == 10,
+          "limit: a small share, no bots or no share keep the configured floor");
+    Check(PartyLimit(1, 100000, 0) == 1, "limit: the overlay's 1 with no share is exactly 1");
+    Check(PartyLimit(0xFFFFFFFFu, 0xFFFFFFFFu, 1000) == 0xFFFFFFFFu && PartyLimit(1, 0xFFFFFFFFu, 1000) == 0xFFFFFFFFu,
+          "limit: no overflow at the extreme inputs");
+    Check(!AtLimit(0, 1) && !AtLimit(9, 10) && AtLimit(10, 10) && AtLimit(11, 10), "at limit: false below, true at it");
+
+    Draw draw(seed ^ 0xca9u);
+    std::uint32_t broke = 0;
+    for (std::uint32_t round = 0; round < 5000; ++round)
+    {
+        std::uint32_t const configured = draw.Range(1, 1000);
+        std::uint32_t const online = draw.Range(0, 20000);
+        std::uint32_t const share = draw.Range(0, 1000);
+        std::uint32_t const limit = PartyLimit(configured, online, share);
+        bool const ok = limit >= configured && PartyLimit(configured, online + draw.Range(0, 5000), share) >= limit &&
+                        PartyLimit(configured, online, share + draw.Range(0, 100)) >= limit &&
+                        (!online || !share ? limit == configured : true) &&
+                        limit == std::max<std::uint64_t>(configured, std::uint64_t{online} * share / 100) &&
+                        !AtLimit(limit - 1, limit) && AtLimit(limit, limit);
+        broke += !ok;
+    }
+    Check(!broke, "search: the limit is never below the configured count, follows online count and share");
+}
+
 void Search(std::uint64_t seed)
 {
     std::cout << "seed=" << Hex(seed) << " cases=" << CASES << "\n";
@@ -1046,7 +1212,9 @@ int main(int argc, char** argv)
 
     MinutesTable();
     Refusals();
+    AskedFromTargetBand();
     AskerOptions();
+    GearOptions();
     Joiners();
     Memory();
     NeedsText();
@@ -1055,6 +1223,7 @@ int main(int argc, char** argv)
     InsideQuests();
     TakeLists(seed);
     SetOutTakes(seed);
+    CapRules(seed);
     Search(seed);
 
     std::cout << "dungeon-wish: " << passed << " passed, " << failed << " failed\n";
