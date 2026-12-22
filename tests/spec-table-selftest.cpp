@@ -1616,6 +1616,39 @@ void TestPaladinIdle()
     Check(wrong.empty(), what + (wrong.empty() ? std::string() : " (not: " + wrong.front() + ")"));
 }
 
+// KC.232: Protection's Avenger's Shield is a plain spender after Hammer of the Righteous (a single target), its Aoe
+// rows stay above for packs; Divine Plea stays a High-mana Recover row in Retribution and Protection
+void TestPaladinShieldSingle()
+{
+    std::vector<std::string> wrong;
+    spec::TableView const prot = paladin::ProtectionTable.View();
+    size_t hammer = prot.count, single = prot.count, aoe = prot.count;
+    for (size_t i = 0; i < prot.count; ++i)
+    {
+        spec::Row const& row = prot.rows[i];
+        if (row.kind == spec::Kind::Spender && row.action == "hammer of the righteous" && row.option.empty())
+            hammer = i;
+        if (row.kind == spec::Kind::Spender && row.action == "avenger's shield" && row.option.empty())
+            single = i;
+        if (row.kind == spec::Kind::Aoe && row.action == "avenger's shield")
+            aoe = std::min(aoe, i);
+    }
+    if (single == prot.count || hammer == prot.count || single < hammer)
+        wrong.push_back("prot: a plain Avenger's Shield after Hammer of the Righteous");
+    if (aoe == prot.count || single < aoe)
+        wrong.push_back("prot: the pack rows of Avenger's Shield stay above");
+    for (spec::TableView const& table : {prot, paladin::RetributionTable.View()})
+    {
+        bool plea = false;
+        for (size_t i = 0; i < table.count; ++i)
+            plea = plea || (table.rows[i].kind == spec::Kind::Recover && table.rows[i].action == "divine plea");
+        if (!plea)
+            wrong.push_back(std::string(table.name) + ": Divine Plea row");
+    }
+    Check(wrong.empty(), "Protection's single-target Avenger's Shield below the pack rows, Plea kept" +
+                             (wrong.empty() ? std::string() : " (not: " + wrong.front() + ")"));
+}
+
 // KC.218: the bear's rage. Mangle (Bear) is a spender above the area rows; Maul is two rows (at its cost until Mangle
 // (Bear) is known, then from 45 rage); Enrage only below 20 rage; no Instead on any of them
 void TestBearRage()
@@ -2236,6 +2269,7 @@ int main()
     TestPaladinSurvival();
     TestPaladinHold();
     TestPaladinIdle();
+    TestPaladinShieldSingle();
     TestBearRage();
     TestBalanceEclipse();
     TestRestoLadder();

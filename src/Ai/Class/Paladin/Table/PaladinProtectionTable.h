@@ -39,9 +39,10 @@ inline constexpr auto ProtectionRows = spec::Rows(
     spec::Aoe("avenger's shield", spec::Centre::Target, 2), spec::Aoe("judgement of wisdom", spec::Centre::Target, 2),
     spec::Aoe("judgement of light", spec::Centre::Target, 2), spec::Spender("consecration").When(DamageManaLine),
     race::RaceCooldownRows, spec::Cooldown("avenging wrath", spec::CooldownUse::Damage), UtilityRows, AuraRows,
-    // the old defaults; Judgement of Light stands in for Judgement of Wisdom; then Exorcism on the mana line (KC.227)
+    // the old defaults; Judgement of Light stands in for Judgement of Wisdom; Avenger's Shield on one target (KC.232)
+    // after Hammer of the Righteous; then Exorcism on the mana line (KC.227)
     spec::Spender("shield of righteousness"), spec::Spender("hammer of the righteous"),
-    spec::Spender("judgement of wisdom"), spec::Spender("judgement of light"),
+    spec::Spender("avenger's shield"), spec::Spender("judgement of wisdom"), spec::Spender("judgement of light"),
     spec::Spender("exorcism").When(DamageManaLine),
     // Filler
     spec::Filler("melee"));
