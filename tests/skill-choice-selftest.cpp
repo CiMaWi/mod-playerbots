@@ -144,6 +144,18 @@ void RunChoiceChecks()
         }
     }
 
+    // Two bots with each other's guid in the occasion answer apart: at share 30 they agree on about 58 % of the pairs
+    uint32 agree = 0;
+    constexpr uint32 Pairs = 20000;
+    for (uint64 pair = 1; pair <= Pairs; ++pair)
+    {
+        uint64 const other = pair + Pairs;
+        agree += Ask(SHARE, MakeBot(50, pair), other << 32) == Ask(SHARE, MakeBot(50, other), pair << 32);
+    }
+
+    double const agreePercent = 100.0 * agree / Pairs;
+    Check(std::fabs(agreePercent - 58.0) < 3.0, "bots that name each other agree: " + std::to_string(agreePercent));
+
     // Skill 0 always (also below a threshold), in scope
     ChoiceBot zero = MakeBot(0, 4711);
     unsigned refused = 0;

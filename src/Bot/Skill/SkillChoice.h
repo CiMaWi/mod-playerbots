@@ -53,7 +53,8 @@ inline bool ChoiceAnswer(Choice const& choice, ChoiceBot const& bot, TacticConte
     bool const known = bot.knowledge >= SkillKnownFrom(choice.knownFrom, bot.knowledgeSpread, bot.drawGuid, key);
     uint8 const chance = SkillUseChance(choice.usesAtSkill1, choice.usesAtSkill99, bot.skill == 0 ? 0 : bot.discipline,
                                         bot.curveExponent);
-    return SkillAnswer(fullAbility || bot.skill == 0, known, chance, bot.botGuid, key, occasion);
+    // Mixed first: a caller's key can hold guids, and two bots that name each other must not share their answers
+    return SkillAnswer(fullAbility || bot.skill == 0, known, chance, bot.botGuid, key, SplitMix64(occasion));
 }
 
 #endif
