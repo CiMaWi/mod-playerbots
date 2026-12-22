@@ -59,6 +59,35 @@ public:
     bool IsActive() override;
 };
 
+// The rune conditions of the tables, by the kind a rune has now (DeathKnightRuneRules.h)
+class BloodRuneReadyTrigger : public Trigger
+{
+public:
+    BloodRuneReadyTrigger(PlayerbotAI* botAI) : Trigger(botAI, "blood rune ready") {}
+    bool IsActive() override;
+};
+
+class BloodRuneCoolingTrigger : public Trigger
+{
+public:
+    BloodRuneCoolingTrigger(PlayerbotAI* botAI) : Trigger(botAI, "blood rune cooling") {}
+    bool IsActive() override;
+};
+
+class FrostPairReadyTrigger : public Trigger
+{
+public:
+    FrostPairReadyTrigger(PlayerbotAI* botAI) : Trigger(botAI, "frost pair ready") {}
+    bool IsActive() override;
+};
+
+class UnholyPairReadyTrigger : public Trigger
+{
+public:
+    UnholyPairReadyTrigger(PlayerbotAI* botAI) : Trigger(botAI, "unholy pair ready") {}
+    bool IsActive() override;
+};
+
 class NoRuneTrigger : public Trigger
 {
 public:

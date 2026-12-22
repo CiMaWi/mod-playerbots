@@ -8,13 +8,28 @@
 
 #include <string>
 
+#include "DeathKnightRuneRules.h"
 #include "GenericTriggers.h"
 #include "Playerbots.h"
 #include "SharedDefines.h"
 #include "ThreatValues.h"
 
+namespace RuneRules = deathknight::RuneRules;
+
+static_assert(RuneRules::SLOTS == MAX_RUNES);
+static_assert(RuneRules::BLOOD == RUNE_BLOOD && RuneRules::UNHOLY == RUNE_UNHOLY && RuneRules::FROST == RUNE_FROST &&
+              RuneRules::DEATH == RUNE_DEATH);
+
 namespace
 {
+RuneRules::Slots SlotsOf(Player* bot)
+{
+    RuneRules::Slots slots;
+    for (uint8 i = 0; i < MAX_RUNES; ++i)
+        slots[i] = {static_cast<uint8>(bot->GetCurrentRune(i)), bot->GetRuneCooldown(i)};
+    return slots;
+}
+
 // spell_dk_death_grip refuses a player nearer than this (its CheckCast, which the cast gate does not run)
 constexpr float GRIP_PLAYER_MIN_YARDS = 8.0f;
 
@@ -60,6 +75,14 @@ bool HighUnholyRuneTrigger::IsActive()
 {
     return bot->GetRuneCooldown(2) <= 2000 && bot->GetRuneCooldown(3) <= 2000;
 }
+
+bool BloodRuneReadyTrigger::IsActive() { return RuneRules::Ready(SlotsOf(bot), RuneRules::BLOOD) > 0; }
+
+bool BloodRuneCoolingTrigger::IsActive() { return RuneRules::BloodCooling(SlotsOf(bot)); }
+
+bool FrostPairReadyTrigger::IsActive() { return RuneRules::PairReady(SlotsOf(bot), RuneRules::FROST); }
+
+bool UnholyPairReadyTrigger::IsActive() { return RuneRules::PairReady(SlotsOf(bot), RuneRules::UNHOLY); }
 
 bool NoRuneTrigger::IsActive()
 {

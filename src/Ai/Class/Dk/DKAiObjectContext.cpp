@@ -70,6 +70,10 @@ public:
         creators["high blood rune"] = &DeathKnightTriggerFactoryInternal::high_blood_rune;
         creators["high frost rune"] = &DeathKnightTriggerFactoryInternal::high_frost_rune;
         creators["high unholy rune"] = &DeathKnightTriggerFactoryInternal::high_unholy_rune;
+        creators["blood rune ready"] = &DeathKnightTriggerFactoryInternal::blood_rune_ready;
+        creators["blood rune cooling"] = &DeathKnightTriggerFactoryInternal::blood_rune_cooling;
+        creators["frost pair ready"] = &DeathKnightTriggerFactoryInternal::frost_pair_ready;
+        creators["unholy pair ready"] = &DeathKnightTriggerFactoryInternal::unholy_pair_ready;
         creators["no rune"] = &DeathKnightTriggerFactoryInternal::no_rune;
         creators["no desolation"] = &DeathKnightTriggerFactoryInternal::no_desolation;
         creators["death and decay cooldown"] = &DeathKnightTriggerFactoryInternal::death_and_decay_cooldown;
@@ -93,6 +97,10 @@ private:
     static Trigger* high_blood_rune(PlayerbotAI* botAI) { return new HighBloodRuneTrigger(botAI); }
     static Trigger* high_frost_rune(PlayerbotAI* botAI) { return new HighFrostRuneTrigger(botAI); }
     static Trigger* high_unholy_rune(PlayerbotAI* botAI) { return new HighUnholyRuneTrigger(botAI); }
+    static Trigger* blood_rune_ready(PlayerbotAI* botAI) { return new BloodRuneReadyTrigger(botAI); }
+    static Trigger* blood_rune_cooling(PlayerbotAI* botAI) { return new BloodRuneCoolingTrigger(botAI); }
+    static Trigger* frost_pair_ready(PlayerbotAI* botAI) { return new FrostPairReadyTrigger(botAI); }
+    static Trigger* unholy_pair_ready(PlayerbotAI* botAI) { return new UnholyPairReadyTrigger(botAI); }
     static Trigger* no_rune(PlayerbotAI* botAI) { return new NoRuneTrigger(botAI); }
     static Trigger* no_desolation(PlayerbotAI* botAI) { return new DesolationTrigger(botAI); }
     static Trigger* death_and_decay_cooldown(PlayerbotAI* botAI) { return new DeathAndDecayCooldownTrigger(botAI); }

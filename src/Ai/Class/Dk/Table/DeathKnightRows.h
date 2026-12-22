@@ -11,8 +11,8 @@
 #include "SpecTable.h"
 
 // Death knight row groups (combat-foundation INTERFACE §9): the old generic list, which every spec played, cut where
-// the spec tables' rows fall between its old numbers. Rune conditions are the old triggers until runes are atoms
-// (INTERFACE 15.5); the bot's runic power gates its spenders in the action itself
+// the spec tables' rows fall between its old numbers. The cast gate counts runes and runic power; what a row asks of
+// the runes beside it is DeathKnightRuneRules.h's
 
 namespace deathknight
 {

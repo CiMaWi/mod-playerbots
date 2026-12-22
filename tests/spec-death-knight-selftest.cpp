@@ -23,6 +23,7 @@
 #include "CastPayRules.h"
 #include "DeathKnightBloodTable.h"
 #include "DeathKnightFrostTable.h"
+#include "DeathKnightRuneRules.h"
 #include "DeathKnightUnholyTable.h"
 
 namespace
@@ -93,17 +94,11 @@ std::map<std::string, Price> const PRICES = {{"anti-magic shell", {0, 0, 0, 20}}
 // The Damage cooldowns of 2 minutes or more: the big cooldown rule keeps them for a hard fight
 std::set<std::string> const BIG = {"army of the dead", "hysteria", "raise dead", "summon gargoyle"};
 
-struct Slot
-{
-    uint8_t kind = Blood;
-    uint32_t cooldownMs = 0;
-};
-
 struct Moment
 {
     float health = 100.0f;
     uint32_t runic = 0;
-    std::array<Slot, 6> runes{{{Blood, 0}, {Blood, 0}, {Unholy, 0}, {Unholy, 0}, {Frost, 0}, {Frost, 0}}};
+    deathknight::RuneRules::Slots runes{{{Blood, 0}, {Blood, 0}, {Unholy, 0}, {Unholy, 0}, {Frost, 0}, {Frost, 0}}};
     int32_t frostFeverMs = 15000;  // -1: not on the target
     int32_t bloodPlagueMs = 15000;
     std::set<std::string> auras = {"horn of winter", "bone shield", "blood presence", "frost presence"};
@@ -124,7 +119,7 @@ struct Moment
 // The bot's runes set to a list of ready kinds, every other rune cooling for `coolingMs`
 Moment WithReady(Moment moment, std::vector<uint8_t> ready, uint32_t coolingMs = 8000)
 {
-    for (Slot& slot : moment.runes)
+    for (deathknight::RuneRules::Slot& slot : moment.runes)
     {
         slot.cooldownMs = coolingMs;
         for (size_t i = 0; i < ready.size(); ++i)
@@ -137,7 +132,7 @@ Moment WithReady(Moment moment, std::vector<uint8_t> ready, uint32_t coolingMs =
     }
     // a kind no slot has of its own is a death rune: it takes the first cooling blood slot
     for (uint8_t const kind : ready)
-        for (Slot& slot : moment.runes)
+        for (deathknight::RuneRules::Slot& slot : moment.runes)
             if (slot.cooldownMs && slot.kind == Blood)
             {
                 slot = {kind, 0};
@@ -165,7 +160,20 @@ bool Pays(Moment const& moment, std::string const& action)
 
 bool RenewalLeft(int32_t leftMs) { return leftMs > static_cast<int32_t>(RENEWAL_LEAD_MS); }
 
-bool TriggerHolds(Moment const& moment, std::string const& name) { return moment.triggers.count(name) > 0; }
+// The rune terms by their rule, every other one as the moment sets it
+bool TriggerHolds(Moment const& moment, std::string const& name)
+{
+    using namespace deathknight::RuneRules;
+    if (name == "blood rune ready")
+        return Ready(moment.runes, BLOOD) > 0;
+    if (name == "blood rune cooling")
+        return BloodCooling(moment.runes);
+    if (name == "frost pair ready")
+        return PairReady(moment.runes, FROST);
+    if (name == "unholy pair ready")
+        return PairReady(moment.runes, UNHOLY);
+    return moment.triggers.count(name) > 0;
+}
 
 bool TermHolds(Moment const& moment, spec::Term const& term)
 {
@@ -348,6 +356,56 @@ void TestSurvival()
     Expect(blood, hurt, "mark of blood", "Mark of Blood at medium health");
 }
 
+// KC20c-1: the rune rules by the kind a rune has now
+void TestRunes()
+{
+    using namespace deathknight::RuneRules;
+    Slots runes{{{BLOOD, 0}, {DEATH, 0}, {UNHOLY, 0}, {UNHOLY, 4999}, {FROST, 0}, {FROST, 0}}};
+    Check(Ready(runes, BLOOD) == 1 && Ready(runes, DEATH) == 1, "runes: a blood slot turned death is no blood rune");
+    Check(PairReady(runes, FROST) && !PairReady(runes, UNHOLY), "runes: a pair is two ready runes of the kind");
+    Check(!BloodCooling(runes), "runes: no blood rune cools");
+    runes[0].cooldownMs = 5000;
+    Check(BloodCooling(runes), "runes: a blood rune 5 s from ready is worth Blood Tap");
+    runes[0].cooldownMs = 4999;
+    runes[1].cooldownMs = 9000;
+    Check(!BloodCooling(runes), "runes: one nearly ready and a cooling death rune are not");
+}
+
+// KC20c-1: Frost spends its pair at every level and keeps its death runes for it
+void TestFrost()
+{
+    spec::TableView const frost = deathknight::FrostTable.View();
+    Moment early;
+    early.unknown = {"obliterate", "frost strike", "howling blast", "unbreakable armor", "army of the dead"};
+    Expect(frost, early, "death strike", "level 58, all runes ready, diseases up");
+    Expect(frost, WithReady(early, {Blood}), "blood strike", "level 58, a blood rune alone");
+    Moment coil = WithReady(early, {});
+    coil.runic = 60;
+    Expect(frost, coil, "death coil", "no rune and no Frost Strike yet");
+    Moment raw = early;
+    raw.unknown.insert("death strike");
+    Expect(frost, WithReady(raw, {Frost, Frost, Unholy}), "icy touch", "level 55 spends a frost pair");
+    Expect(frost, WithReady(raw, {Unholy, Unholy, Frost}), "plague strike", "level 55 spends an unholy pair");
+
+    Moment full;
+    full.cooling.insert({"unbreakable armor", "horn of winter"});
+    Expect(frost, full, "obliterate", "level 80, all runes ready");
+    Expect(frost, WithReady(full, {Death, Frost}), "obliterate", "a death rune completes the pair");
+    Moment const death = WithReady(full, {Death});
+    Expect(frost, death, "melee", "a death rune alone waits for the pair");
+    Edited const cheap(frost, [](spec::Row& row) { DropTerms(row, "blood strike"); });
+    Check(PlaysName(cheap.view, death) == "blood strike", "mutant: without the term Blood Strike takes the death rune");
+    Expect(frost, WithReady(full, {Frost}), "melee", "one frost rune waits for its unholy one");
+    Moment rich = WithReady(full, {Blood});
+    rich.runic = 90;
+    Expect(frost, rich, "blood strike", "a blood rune turns into a death rune before runic power is spent");
+    rich = WithReady(full, {});
+    rich.runic = 90;
+    Expect(frost, rich, "frost strike", "no rune, runic power to spend");
+    rich.auras.insert("freezing fog");
+    Expect(frost, WithReady(rich, {Frost, Unholy}), "obliterate", "the pair before Rime's free Howling Blast");
+}
+
 // KC20b-2: the answers to a cast, to a member's chaser and to a target out of reach
 void TestAnswers()
 {
@@ -398,6 +456,8 @@ int main()
 {
     TestSurvival();
     TestAnswers();
+    TestRunes();
+    TestFrost();
     std::cout << "spec-death-knight: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }
