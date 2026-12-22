@@ -631,6 +631,19 @@ int main()
                   Is(manyItems[NEEDS_SHOWN - 2], NeedRow::Reserve) && Is(manyItems[NEEDS_SHOWN - 1], NeedRow::Saving),
               "needs: more needs than the cap are cut, the reserve and the saving entry kept");
 
+        // A market need reads as a search at the auction house, its price per unit; a vendor need beside it stays a
+        // purchase (mutant: the market order worded like the vendor's)
+        NeedList market;
+        market.needs.push_back(need(NeedOrder::Market, 1000, 1000, false, BREAD_ID));
+        market.needs.back().units = 2;
+        market.needs.push_back(need(NeedOrder::FoodWater, 800, 800, true, BREAD_ID));
+        std::vector<BotStateItem> const marketItems = make(market);
+        Check(marketItems[0].text == "I am looking for Good Bread at the auction house and would pay at most " +
+                                         UpkeepNeeds::Money(500) + " for each, the gold is set aside." &&
+                  marketItems[1].text.rfind("I must pay for Good Bread: ", 0) == 0 &&
+                  marketItems[1].text.find("auction house") == std::string::npos,
+              "needs: a market need is a search at the auction house, a vendor need is not");
+
         // One list: the topic's need entries are the command's needs, in its order
         NeedList both;
         both.needs.push_back(need(NeedOrder::Repair, 1200, 1200, true, 0));
