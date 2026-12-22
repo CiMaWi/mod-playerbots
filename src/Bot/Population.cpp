@@ -739,7 +739,8 @@ std::string ConfirmQuery(uint32 guid, uint32 account)
 }
 
 // The confirm query's row joins the roster (world thread); a roster not loaded yet reads it at its first load. Every
-// made bot comes through here once, so here it is drawn into a circle
+// bot made while the server runs comes through here once, so here it is drawn into a circle; the startup factory's come
+// with the roster's load (DrawRosterCircles, only while there is no circle)
 void RosterInsertConfirmed(QueryResult const& result)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("Population::RosterInsertConfirmed");

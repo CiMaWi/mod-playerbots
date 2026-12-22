@@ -218,7 +218,7 @@ void Cap()
     Check(!book.Find(10, 39) && Erased(changes, PairKey(10, 39)), "set 0 erases the pair");
 }
 
-// The view equals FriendsOf of every bot of the book, and lists no bot without pairs
+// Who was a friend before they set out: twice the friend score, never less than the pair has, within the cap
 void Befriended()
 {
     Tuning tuning = Small();
@@ -263,6 +263,7 @@ void Befriended()
     Invariants(full, 102, tuning, "befriend");
 }
 
+// The view equals FriendsOf of every bot of the book, and lists no bot without pairs
 bool ViewMatches(FriendView const& view, Book const& book, uint32_t now, Tuning const& tuning)
 {
     size_t listed = 0;
