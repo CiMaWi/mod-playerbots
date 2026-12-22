@@ -41,6 +41,16 @@ struct PointState
     bool operator==(PointState const&) const = default;
 };
 
+// The map's sign at a roost: whose it is, or whose neutral one; None: no sign
+enum class Roost : std::uint8_t
+{
+    None,
+    NeutralHorde,
+    NeutralAlliance,
+    Horde,
+    Alliance
+};
+
 struct AreaState
 {
     std::array<PointState, MAX_POINTS> points{};
@@ -50,8 +60,10 @@ struct AreaState
     // Silithus: what each side has delivered, of how much
     std::array<std::uint32_t, SIDES> scores{};
     std::uint32_t scoreTarget{0};
-    // Halaa: the guards the banner counts; empty: no side holds the town
+    // Halaa: the guards the banner counts; empty: no side holds the town. The map's sign at each roost (north, south,
+    // west, east)
     std::optional<std::uint32_t> guardsLeft;
+    std::array<Roost, 4> roosts{};
     // Zangarmarsh: who owns the graveyard, and the side that holds both points
     std::optional<std::uint8_t> graveyard;
     std::optional<std::uint8_t> holdsBoth;
@@ -73,6 +85,9 @@ constexpr std::int32_t LOCK_MINUTES_TENS = 2512;
 constexpr std::int32_t GUARDS_LEFT = 2491;
 constexpr std::int32_t GUARDS_ALLIANCE = 2502;
 constexpr std::int32_t GUARDS_HORDE = 2503;
+// Per roost (north, south, west, east) the ids of Roost's signs in its order
+constexpr std::int32_t ROOSTS[4][4] = {
+    {2762, 2662, 2663, 2664}, {2760, 2670, 2668, 2669}, {2761, 2667, 2665, 2666}, {2763, 2659, 2660, 2661}};
 constexpr std::int32_t GRAVEYARD_NEUTRAL = 2647;
 constexpr std::int32_t GRAVEYARD_ALLIANCE = 2648;
 constexpr std::int32_t GRAVEYARD_HORDE = 2649;
@@ -146,6 +161,10 @@ inline AreaState Decode(AreaRow const& row, std::span<WorldStatePair const> pair
         case Area::Halaa:
             if (Detail::Shown(pairs, StateIds::GUARDS_ALLIANCE) || Detail::Shown(pairs, StateIds::GUARDS_HORDE))
                 state.guardsLeft = Detail::Count(pairs, StateIds::GUARDS_LEFT);
+            for (std::size_t roost = 0; roost < state.roosts.size(); ++roost)
+                for (std::size_t sign = 0; sign < 4; ++sign)
+                    if (Detail::Shown(pairs, StateIds::ROOSTS[roost][sign]))
+                        state.roosts[roost] = static_cast<Roost>(sign + 1);
             break;
         case Area::Zangarmarsh:
             state.graveyard = Detail::SideShown(pairs, StateIds::GRAVEYARD_NEUTRAL, StateIds::GRAVEYARD_ALLIANCE,

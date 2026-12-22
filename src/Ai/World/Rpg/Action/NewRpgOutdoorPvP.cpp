@@ -10,9 +10,11 @@
 #include <cmath>
 #include <limits>
 #include <optional>
+#include <string_view>
 #include <variant>
 
 #include "CheckMountStateAction.h"
+#include "GroundRules.h"
 #include "MountRules.h"
 #include "NewRpgStatusEnd.h"
 #include "ObjectiveBoard.h"
@@ -22,7 +24,10 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "StatusEndRules.h"
 #include "Timer.h"
+#include "WorldLog.h"
+#include "WorldLogTypes.h"
 
 namespace
 {
@@ -32,6 +37,7 @@ constexpr float INSIDE_SHARE = 0.9f;    // of the radius: within it the bot coun
 constexpr float ARRIVE_SHARE = 0.5f;    // the walk ends this near the point
 constexpr float SPOT_MIN_SHARE = 0.1f;  // a spot lies this far from the point at least, and at most
 constexpr float SPOT_MAX_SHARE = 0.6f;
+constexpr float DEATH_SHARE = 1.5f;  // a death this near the point is one at the objective
 constexpr int SPOT_TRIES = 4;
 constexpr uint32 LOOK_MS = 1000;
 constexpr uint32 SPOT_MIN_MS = 15 * IN_MILLISECONDS;
@@ -67,6 +73,23 @@ bool Inside(Player* bot, Objectives::AreaRow const& row, uint8 point, float shar
         return false;
     Objectives::Point const& place = row.points[point];
     return bot->GetExactDist(place.x, place.y, place.z) <= share * ObjectiveCatalog::RadiusOf(row.area, point);
+}
+// What the zone shows the bot now; outside the zone nothing. Its memory is the wish's: a visit that has set out goes
+// and looks, and no remembered state ends it before that
+Objectives::AreaState Seen(PlayerbotAI* botAI, Objectives::AreaRow const& row)
+{
+    if (botAI->GetBot()->GetZoneId() != row.zone)
+        return {};
+    return ObjectiveBoard::See(botAI, row.area).value_or(Objectives::AreaState());
+}
+
+// One `objective` decision row (WorldLogTypes.h)
+void Note(Player* bot, Visit const& data, std::string_view choice, std::string_view reason, float value)
+{
+    Objectives::AreaRow const& row = Objectives::RowOf(data.area);
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Objective, choice, reason, value,
+                       {{row.word, static_cast<float>(static_cast<uint8>(row.area))}},
+                       data.point < row.points.size() ? row.points[data.point].entry : 0);
 }
 }  // namespace
 
@@ -111,7 +134,10 @@ bool NewRpgOutdoorPvpAction::Execute(Event /*event*/)
         case Objectives::Step::Next:
             // A point that was the side's before the bot worked there is no result of its own
             if (data.workedMs)
+            {
                 ++data.taken;
+                Note(bot, data, "taken", row.points[data.point].word, data.taken);
+            }
             // The quests that want a point come with outdoor-pvp-objectives WOP15
             if (data.single || !Objectives::GoesOn(data.taken, false))
             {
@@ -145,10 +171,9 @@ void NewRpgOutdoorPvpAction::Look(Visit& data, Objectives::AreaRow const& row, u
         return;
     data.readMs = now;
 
-    std::optional<Objectives::AreaState> const area = ObjectiveBoard::See(botAI, row.area);
-    // What it remembers of a lock may have run out: only the zone's own sign counts
-    data.locked = area && area->locked && bot->GetZoneId() == row.zone;
-    data.owner = area ? area->points[data.point].owner : std::nullopt;
+    Objectives::AreaState const area = Seen(botAI, row);
+    data.locked = area.locked;
+    data.owner = area.points[data.point].owner;
     if (!inside)
         return;
     std::optional<ObjectiveBoard::Reading> const reading = ObjectiveBoard::ReadPoint(row.area, data.point);
@@ -158,6 +183,8 @@ void NewRpgOutdoorPvpAction::Look(Visit& data, Objectives::AreaRow const& row, u
     uint8 const side = static_cast<uint8>(bot->GetTeamId());
     if (reading->owner != side && !data.workedMs)
         data.workedMs = now;
+    if (!data.progressMs && reading->owner != side)
+        Note(bot, data, "arrive", row.points[data.point].word, static_cast<float>(reading->bar));
     if (cameIn || !data.progressMs || Objectives::Progressed(data.bar, reading->bar, side))
         data.progressMs = now;
     data.bar = reading->bar;
@@ -175,8 +202,7 @@ bool NewRpgOutdoorPvpAction::Choose(Visit& data, Objectives::AreaRow const& row,
         facts[at].skip = (data.tried >> at) & 1u;
     }
     std::optional<std::size_t> const best =
-        Objectives::ChoosePoint(row, ObjectiveBoard::See(botAI, row.area).value_or(Objectives::AreaState()),
-                                static_cast<uint8>(bot->GetTeamId()), facts);
+        Objectives::ChoosePoint(row, Seen(botAI, row), static_cast<uint8>(bot->GetTeamId()), facts);
     if (!best)
         return false;
     data.point = static_cast<uint8>(*best);
@@ -184,6 +210,7 @@ bool NewRpgOutdoorPvpAction::Choose(Visit& data, Objectives::AreaRow const& row,
     data.setOutMs = now;
     data.workedMs = data.progressMs = data.readMs = data.spotMs = 0;
     data.owner.reset();
+    Note(bot, data, "go", row.points[*best].word, facts[*best].yards);
     return true;
 }
 
@@ -194,6 +221,9 @@ bool NewRpgOutdoorPvpAction::Hold(Visit& data, Objectives::AreaRow const& row, u
         bot->RemoveAurasByType(SPELL_AURA_MOD_STEALTH);
     if (bot->HasInvisibilityAura())
         bot->RemoveAurasByType(SPELL_AURA_MOD_INVISIBILITY);
+    // Down first: the core counts no flyer, and a dismount in the air is a fall
+    if (GetToGround(Ground::Origin::Pick))
+        return true;
     if (bot->IsMounted())
     {
         CheckMountStateAction::Dismount(bot, MountRules::How::Plain);
@@ -241,11 +271,15 @@ bool NewRpgOutdoorPvpAction::EndOverdue(PlayerbotAI* botAI)
 void NewRpgOutdoorPvpAction::EndVisit(PlayerbotAI* botAI, Visit const& data, StatusEnd::Outcome outcome,
                                       char const* word)
 {
-    if (data.area >= Objectives::Area::Count || !StatusEnd::Judged(outcome))
+    if (data.area >= Objectives::Area::Count)
+        return;
+    std::string_view const end = word ? word : StatusEnd::Word(outcome);
+    Note(botAI->GetBot(), data, "end", end, data.taken);
+    if (!StatusEnd::Judged(outcome))
         return;
     Objectives::AreaMemory& memory = botAI->objectiveMemory.Of(data.area);
     memory.leftMs = Now();
-    if (Objectives::Failed(outcome, word ? word : ""))
+    if (Objectives::Failed(outcome, end))
         memory.failedMs = memory.leftMs;
 }
 
@@ -253,7 +287,8 @@ void NewRpgOutdoorPvpAction::OnDeath(Player* player)
 {
     PlayerbotAI* const botAI = GET_PLAYERBOT_AI(player);
     Visit* const data = botAI ? VisitOf(botAI) : nullptr;
-    if (data && data->arrivedMs && data->deaths < std::numeric_limits<uint8>::max())
+    if (data && data->arrivedMs && Inside(player, Objectives::RowOf(data->area), data->point, DEATH_SHARE) &&
+        data->deaths < std::numeric_limits<uint8>::max())
         ++data->deaths;
 }
 

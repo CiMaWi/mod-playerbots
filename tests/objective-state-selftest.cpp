@@ -90,6 +90,11 @@ int main()
     state = Decode(halaa, Pairs{{2503, 0}, {2502, 0}, {2493, 15}, {2491, 0}, {2671, 1}});
     Check(!state.guardsLeft && state.points[0].owner == SIDE_NEUTRAL, "halaa: neutral, no guards counted");
 
+    state = Decode(halaa, Pairs{{2762, 1}, {2662, 0}, {2670, 1}, {2665, 1}, {2661, 1}});
+    Check(state.roosts[0] == Roost::NeutralHorde && state.roosts[1] == Roost::NeutralAlliance &&
+              state.roosts[2] == Roost::Horde && state.roosts[3] == Roost::Alliance,
+          "halaa: the four roosts' signs");
+
     AreaRow const& silithus = RowOf(Area::Silithus);
     state = Decode(silithus, Pairs{{2313, 12}, {2314, 199}, {2317, 200}});
     Check(state.scores[SIDE_ALLIANCE] == 12 && state.scores[SIDE_HORDE] == 199 && state.scoreTarget == 200,

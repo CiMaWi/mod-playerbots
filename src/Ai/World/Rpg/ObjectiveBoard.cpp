@@ -85,6 +85,14 @@ std::string StateText(AreaRow const& row, AreaState const& state)
                                     state.scores[SIDE_HORDE], state.scoreTarget);
     if (state.guardsLeft)
         text += Acore::StringFormat(" guards {}", *state.guardsLeft);
+    if (row.area == Area::Halaa)
+    {
+        constexpr char const* SIGNS[] = {"none", "neutral_horde", "neutral_alliance", "horde", "alliance"};
+        text += Acore::StringFormat(" roosts {} {} {} {}", SIGNS[static_cast<std::size_t>(state.roosts[0])],
+                                    SIGNS[static_cast<std::size_t>(state.roosts[1])],
+                                    SIGNS[static_cast<std::size_t>(state.roosts[2])],
+                                    SIGNS[static_cast<std::size_t>(state.roosts[3])]);
+    }
     if (state.graveyard)
         text += Acore::StringFormat(" graveyard {}", SideWord(state.graveyard));
     if (state.holdsBoth)
