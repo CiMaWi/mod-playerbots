@@ -128,10 +128,11 @@ enum class Refusal : std::uint8_t
     GivenUp,  // the give-up count bounds the retakes (WQ.33 item 3, WQ.46 item 5)
     Listed,   // the bot cannot finish it (questing-4 QU28, QU.11)
     GreenBesideYellow,
+    Abroad,  // LogAccept's, asked before these: the far start zones' rule (FarTaste::TakesIn)
     Count
 };
 constexpr std::array<char const*, static_cast<std::size_t>(Refusal::Count)> REFUSALS = {
-    "none", "game", "grey", "repeats", "holiday_ended", "given_up", "listed", "green_beside_yellow"};
+    "none", "game", "grey", "repeats", "holiday_ended", "given_up", "listed", "green_beside_yellow", "abroad"};
 
 inline char const* Word(Refusal refusal) { return REFUSALS[static_cast<std::size_t>(refusal)]; }
 
