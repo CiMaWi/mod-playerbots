@@ -52,7 +52,7 @@ void StandFromOrderWait(PlayerbotAI* botAI, char const* why);
 
 // Questing WQ34 (WQ.46): a bot the quest log's one accept and one drop cover (QuestLogRules.h): on an order, or a
 // planner bot (Planner::Owns). Any other bot (it keeps no possessions, or a test holds its planner) keeps upstream's
-// accept and drop (WQ.39). O(1)
+// accept and drop (WQ.39), except on a visit for an objective's quests (ObjectiveQuests::OfVisit). O(1)
 bool KeepsLogRule(PlayerbotAI* botAI);
 // A holiday's quest (the game's seasonal relation of a game event) whose event is not running. The active events
 // change mostly on the world thread (World::Update), but SmartScript actions and Sun's Reach's states start and stop

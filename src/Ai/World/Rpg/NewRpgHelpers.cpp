@@ -90,7 +90,10 @@ std::shared_ptr<Planner::QuestLog::Record const> OrderRecord(PlayerbotAI* botAI,
         Planner::QuestLog::Read(QuestFailRecord::RowsOf(bot->GetGUID().GetCounter())));
 }
 
-bool KeepsLogRule(PlayerbotAI* botAI) { return botAI && (OnOrder(botAI) || Planner::Owns(botAI)); }
+bool KeepsLogRule(PlayerbotAI* botAI)
+{
+    return botAI && (OnOrder(botAI) || Planner::Owns(botAI) || !ObjectiveQuests::OfVisit(botAI).empty());
+}
 
 bool HolidayEnded(Quest const* quest)
 {

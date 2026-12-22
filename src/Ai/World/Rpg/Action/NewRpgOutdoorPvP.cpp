@@ -509,7 +509,13 @@ bool NewRpgOutdoorPvpAction::Carry(Visit& data, Objectives::AreaRow const& row, 
         {
             // A failed walk ends the status, and `data` with it: nothing is read after this
             Objectives::Depot const& depot = row.depots[bot->GetTeamId()];
-            return Away(WorldPosition(row.map, depot.x, depot.y, depot.z), DEPOT_REACH_YARDS).value_or(false);
+            if (std::optional<bool> const walk =
+                    Away(WorldPosition(row.map, depot.x, depot.y, depot.z), DEPOT_REACH_YARDS))
+                return *walk;
+            // The trip arrives beside another bot that stands there; the trigger is smaller than that
+            if (!IsWaitingForLastMove(MovementPriority::MOVEMENT_NORMAL))
+                OrderRoamSample(depot.x, depot.y, depot.z, MovementPriority::MOVEMENT_NORMAL);
+            return true;
         }
         case Objectives::CarryStep::Take:
             return Take(data, now);
