@@ -40,9 +40,9 @@ bool MayTake(PlayerbotAI* botAI, Unit* unit);
 // line of sight)
 bool Reaches(Unit const* bot, Unit const* enemy);
 
-// ScanSkipped, MayEnter and NoteEntering are a rule bot's reads of its enthusiasm and refresh it first: made and
-// seeded at random on first use, the engaged edge, the traits and, at the scan's cadence while the bot could enter or
-// is engaged, the local balance (PerfMonitor "WorldPvp balance")
+// ScanSkipped, MayEnter and NoteEntering are a rule bot's reads of its enthusiasm and refresh it first: made on first
+// use from the saved value (PvpKeep.h) or at random, the engaged edge, the traits and, at the scan's cadence while the
+// bot could enter or is engaged, the local balance (PerfMonitor "WorldPvp balance")
 // EnemyPlayerValue::Calculate: true while the value can enter nothing (SkipsScan), so the bot skips the enemy-player
 // scan; attackers still reach it by its combat references
 bool ScanSkipped(PlayerbotAI* botAI);

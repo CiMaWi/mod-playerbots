@@ -606,6 +606,13 @@
             "success": "reach-rule: \\d+ passed, 0 failed"
         },
         {
+            "file": "pvp-memory-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Pvp"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
             "file": "pvp-flag-selftest.cpp",
             "includes": [
                 "src/Ai/World/Pvp"
