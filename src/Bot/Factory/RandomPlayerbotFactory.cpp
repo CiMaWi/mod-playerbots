@@ -295,7 +295,7 @@ Player* RandomPlayerbotFactory::CreateRandomBot(
         if (charSection->RaceID != race || charSection->SexID != gender)
             continue;
 
-        if (!(charSection->Flags & SECTION_FLAG_PLAYER)) // e.g. NPC-only hair styles
+        if (!(charSection->Flags & SECTION_FLAG_PLAYER))  // e.g. NPC-only hair styles
             continue;
 
         if ((charSection->Flags & SECTION_FLAG_DEATH_KNIGHT) && cls != CLASS_DEATH_KNIGHT)
