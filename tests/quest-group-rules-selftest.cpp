@@ -1582,6 +1582,33 @@ void PlanBoundTable()
           "the bound lies beyond a stop's wait: a group waiting for a member keeps its plan meanwhile");
 }
 
+// planner-5 PY15c (PY.12): no leave for 10 s after a kill of the group; a kill inside the wait does not renew it
+void KillLeaveWait()
+{
+    // When a leave due from `dueMs` is said (100 ms looks), with a kill every `everyMs` from `killMs` (0: none)
+    auto const said = [](std::uint32_t killMs, std::uint32_t everyMs, std::uint32_t dueMs)
+    {
+        std::uint32_t stamp = 0;
+        std::uint32_t next = killMs;
+        for (std::uint32_t now = 100000; now < 200000; now += 100)
+        {
+            if (next && now >= next)
+            {
+                stamp = KillStamp(stamp, now);
+                next = everyMs ? next + everyMs : 0;
+            }
+            if (now >= dueMs && !LeaveWaits(stamp, now))
+                return now;
+        }
+        return 0u;
+    };
+    Check(said(100000, 0, 101000) == 110000, "a leave due 1 s after a kill comes at 10 s");
+    Check(said(100000, 4000, 101000) == 110000, "with a kill every 4 s it still comes at 10 s");
+    Check(said(0, 0, 101000) == 101000, "without a kill it comes at once");
+    Check(KillStamp(0, 0) != 0, "a stamp is never 0");
+    Check(LeaveWaits(0xFFFFF000u, 0x00000100u), "a wrapped clock still waits");
+}
+
 int main()
 {
     Table();
@@ -1599,6 +1626,7 @@ int main()
     SightLooks();
     AwayByMap();
     PlanBoundTable();
+    KillLeaveWait();
     std::printf("quest-group-rules: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

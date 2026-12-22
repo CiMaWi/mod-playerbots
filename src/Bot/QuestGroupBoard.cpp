@@ -565,6 +565,7 @@ struct QuestGroupBoard::State
         // review, however many writes it takes to plan it), and a leave said (it says nothing more)
         uint32 since = 0;
         uint64 reviewSeq = 0;
+        uint32 killedMs = 0;  // PY15c: the group's last kill that began a leave wait (QuestGroupRules::KillStamp)
         bool atBreak = false;
         bool leaving = false;
         bool companyNo = false;  // groups-2 GR16d: a company member's last review found it the leaver (CompanyReview)
@@ -1276,6 +1277,9 @@ QuestGroupBoard::Leave QuestGroupBoard::Leaving(uint64 member, bool activity, ui
     State::Member& state = own->second;
     Planner::QuestGroupRules::Tuning const& tuning = QuestGroupConfigStorage();
     uint32 const now = getMSTime();
+    // PY15c: not judged while it waits, so an open review is read afterwards
+    if (Planner::QuestGroupRules::LeaveWaits(state.killedMs, now))
+        return leave;
 
     // An activity leaves at once, when it was chosen as a member (a goal of before the join is not the group's choice)
     if (activity && static_cast<int32>(goalStartedMs - state.since) >= 0)
@@ -1637,6 +1641,16 @@ void QuestGroupBoard::NoteSpotBusy(uint64 member, uint32 node)
     State::Entry* const entry = _state->EntryOf(member, &own);
     if (entry && !own->away && entry->spot.set && entry->spot.node == node)
         entry->spot.Busy(member, getMSTime());
+}
+
+void QuestGroupBoard::NoteKill(uint64 member)
+{
+    if (!_members.load(std::memory_order_relaxed))
+        return;
+    std::lock_guard<std::mutex> lock(_state->mutex);
+    State::Member* own = nullptr;
+    if (_state->EntryOf(member, &own))
+        own->killedMs = Planner::QuestGroupRules::KillStamp(own->killedMs, getMSTime());
 }
 
 void QuestGroupBoard::NoteSpotRelease(uint64 member)
