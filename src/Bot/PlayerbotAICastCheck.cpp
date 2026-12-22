@@ -32,6 +32,7 @@
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "Steering.h"
 #include "Timer.h"
 #include "Value.h"
 
@@ -511,6 +512,11 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
                     target->GetName(), spellid, bot->GetName(), result);
 
             castRefusal = CastRefusalOf(result);
+            // AU60a: an interrupt refused because the bot stands closer than its least range (a hunter's in the dead
+            // zone) is the fact that the bot needs distance (FightBack, the ranged triggers' victim condition)
+            if (result == SPELL_FAILED_TOO_CLOSE &&
+                (spellInfo->HasEffect(SPELL_EFFECT_INTERRUPT_CAST) || spellInfo->HasAura(SPELL_AURA_MOD_SILENCE)))
+                Steering::NoteTooClose(this);
             return false;
     }
 }

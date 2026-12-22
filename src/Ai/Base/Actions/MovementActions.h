@@ -102,7 +102,6 @@ protected:
     bool IsDuplicateMove(float x, float y, float z);
     bool IsWaitingForLastMove(MovementPriority priority);
     bool IsMovingAllowed();
-    bool Flee(Unit* target);
     void ClearIdleState();
     void UpdateMovementState();
     bool MoveAway(Unit* target, float distance = sPlayerbotAIConfig.FleeDistance, bool backwards = false);
@@ -239,14 +238,6 @@ public:
     bool Execute(Event event) override;
     float DEFAULT_DISPERSE_DISTANCE_RANGED = 5.0f;
     float DEFAULT_DISPERSE_DISTANCE_MELEE = 2.0f;
-};
-
-class RunAwayAction : public MovementAction
-{
-public:
-    RunAwayAction(PlayerbotAI* botAI) : MovementAction(botAI, "runaway") {}
-
-    bool Execute(Event event) override;
 };
 
 class MoveToLootAction : public MovementAction

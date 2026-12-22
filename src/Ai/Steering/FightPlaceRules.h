@@ -56,8 +56,11 @@
 //   whole reach region, the bot stays in reach while it would live LIVE_SECONDS there (its health over the least area
 //   damage per second of any part of the region); the areas' rows then go to FightKeepLow, below the reach, so it
 //   stands in the least of them. Else they stay at FightDanger and it steps out.
-// - FightBack "gains" when the enemy is slower than the bot (held, slowed, or simply slower) or is after another unit:
-//   both read from the enemy's own unit in the near picture (its allowed speed and whether it targets the bot).
+// - FightBack "gains" when the enemy is slower than the bot (held, slowed, or simply slower) or is after another unit,
+//   both read from the enemy's own unit in the near picture (its allowed speed and whether it targets the bot); and
+//   (AU60a) while the enemy casts, since a caster that casts stands (F7; it may close in again between casts, F8), or
+//   while a row of the bot's table needs a distance it does not have (the executor refused it for the spell's least
+//   range just now). An enemy after the bot as fast as it, not casting, no row needing distance: no gain, no row.
 // - FP2's permissions are this step's facts: a row is on while its permission is; the engine pass that keeps a
 //   permission on until the target changes or the fight ends is the caller's (CF13c).
 // - The entries are the rows first, then one per unit (a drop for a creature in the fight, a re-rank for a lifted
@@ -88,6 +91,7 @@ constexpr float PLACE_SLACK_YARDS = 0.25f;        // a bot this near its place's
 constexpr float PLACE_CENTRE_SHARE = 0.75f;       // the place's disc: its centre this share of the reach out ...
 constexpr float PLACE_RADIUS_SHARE = 0.25f;       // ... and its radius this share
 constexpr float BACK_MARGIN_YARDS = 1.0f;         // FightBack: this much beyond the enemy's reach
+constexpr std::uint32_t TOO_CLOSE_MS = 1000;      // AU60a: an interrupt refused for its least range needs distance
 constexpr float OUTER_RING = 0.95f;               // the outer samples of the reach region, inside its edge
 constexpr std::array<std::size_t, 3> RING_SAMPLES{6, 12, 18};
 constexpr std::size_t REACH_SAMPLES = 1 + 6 + 12 + 18;
@@ -120,7 +124,10 @@ enum class Mutant : std::uint8_t
     WalkFirstAnyReach,       // CF.122: ... a walk to any reach does, a spell's or a heal's too
     WalkFirstForever,        // CF.122: ... and the walk that gains nothing never gives them back
     WalkClockUnderHold,      // CF.122: the walk's clock runs while a cast holds the bot
-    ReachTakesOtherKind      // I-FP7 (AU13): a reach grant takes the latch from another kind's reach and anchor
+    ReachTakesOtherKind,     // I-FP7 (AU13): a reach grant takes the latch from another kind's reach and anchor
+    BackIgnoresCast,         // I-FP8 (AU60a): FightBack does not count an enemy that casts
+    BackIgnoresDistance,     // I-FP8 (AU60a): ... nor a row that needs distance
+    BackWithoutGain          // I-FP8 (AU60a): FightBack from an enemy it gains nothing on
 };
 
 inline Mutant mutant = Mutant::None;
@@ -188,6 +195,10 @@ struct Facts
     // and its strike reach against the bot
     std::uint64_t enemyId = 0;
     float enemyReach = 0.0f;
+    // ... whether that enemy casts now (a caster that casts stands, F7), and whether the table executor refused a row
+    // of the bot's own just now because the bot stands closer than the spell's least range (AU60a)
+    bool enemyCasts = false;
+    bool needsDistance = false;
     // FP2: the rows' permissions (a veto switches one off)
     bool allowDanger = true;
     bool allowReach = true;
@@ -804,7 +815,17 @@ inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_
         Put(r, entry, out, outMax);
     }
     Unit const* const enemy = Find(f, f.enemyId);
-    if (target && enemy && !placeRole && f.allowBack && (enemy->allowedSpeed < f.speed || !enemy->targetsBot))
+    bool castGain = f.enemyCasts;
+    bool distanceGain = f.needsDistance;
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+    castGain = castGain && mutant != Mutant::BackIgnoresCast;
+    distanceGain = distanceGain && mutant != Mutant::BackIgnoresDistance;
+#endif
+    bool backGains = enemy && (enemy->allowedSpeed < f.speed || !enemy->targetsBot || castGain || distanceGain);
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+    backGains = backGains || (enemy && mutant == Mutant::BackWithoutGain);
+#endif
+    if (target && enemy && !placeRole && f.allowBack && backGains)
     {
         Entry entry = Row(Kind::FartherThan, Rank::FightBack, f.enemyReach + BACK_MARGIN_YARDS);
         entry.anchor = Anchor::Unit;

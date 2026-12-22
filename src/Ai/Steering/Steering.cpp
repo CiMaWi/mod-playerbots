@@ -1976,7 +1976,10 @@ void KeepFight(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now,
         {
             f.enemyId = enemyId;
             f.enemyReach = enemy->GetMeleeRange(bot);
+            f.enemyCasts = EnemyCasts(enemy);
         }
+    f.needsDistance = f.allowBack && store.fightTooClose &&
+                      getMSTimeDiff(store.fightTooCloseMs, now) <= FightPlaceRules::TOO_CLOSE_MS;
     f.otherSource = !SteeringRules::OnlySource(store.list, fight);
     f.foreignMoves = foreign;
     f.foreignEnds = generator != CHASE_MOTION_TYPE && generator != FOLLOW_MOTION_TYPE;
@@ -2705,6 +2708,21 @@ bool SeesFromPoint(Player* bot, float x, float y, float z, WorldObject const* ta
                                           target->GetPositionY(), target->GetPositionZ() + target->GetCollisionHeight(),
                                           bot->GetPhaseMask(), LINEOFSIGHT_ALL_CHECKS,
                                           castSight ? VMAP::ModelIgnoreFlags::M2 : VMAP::ModelIgnoreFlags::Nothing);
+}
+
+bool EnemyCasts(Unit const* unit) { return unit->IsNonMeleeSpellCast(false, false, true); }
+
+void NoteTooClose(PlayerbotAI* botAI)
+{
+    Store& store = StoreOf(botAI);
+    store.fightTooClose = true;
+    store.fightTooCloseMs = getMSTime();
+}
+
+bool NeedsDistance(PlayerbotAI* botAI, std::uint32_t nowMs)
+{
+    Store const& store = StoreOf(botAI);
+    return store.fightTooClose && getMSTimeDiff(store.fightTooCloseMs, nowMs) <= FightPlaceRules::TOO_CLOSE_MS;
 }
 
 void FightRoleReach(PlayerbotAI* botAI, std::uint32_t node)

@@ -11,7 +11,9 @@
 // case excepted), I-FP3 from a cast's start to its end the layer starts no move unless FightDanger or a test row
 // breaks, I-FP4 Fight's entries end with the target, the fight, death, a flight or "stay", I-FP5 in reach with nothing
 // broken the bot stands, I-FP6 a step out of an area ends outside it and in no other known one, I-FP7 a reach reported
-// granted is served by the layer's next step or taken by a later grant of its own kind. Invariant 0 is a case's
+// granted is served by the layer's next step or taken by a later grant of its own kind, I-FP8 FightBack is on exactly
+// while it gains (a slower enemy, one after another unit, one that casts, a row that needs distance) for a ranged bot
+// or a healer whose row is allowed (AU60a). Invariant 0 is a case's
 // own expectation. Then generated fights (part b): seeded fights of every role, played forward in 0.2 s steps with
 // the target moving and turning, casts, harmful areas, free creatures, creatures fighting the group, foreign moves and
 // stops, target changes, flight, stay and walls, every invariant checked at each step it applies to, and a calm tail
@@ -41,7 +43,7 @@ namespace SR = SteeringRules;
 using Steering::Rank;
 using Steering::RankValue;
 
-constexpr int INVARIANTS = 7;
+constexpr int INVARIANTS = 8;
 
 struct Tally
 {
@@ -805,6 +807,48 @@ void BackGains()
     }
 }
 
+// AU60a: FightBack gains also while its enemy casts (a caster that casts stands, F7) or while a row of the bot's table
+// needs a distance it does not have; an equal chaser that does neither still gets none, a place role none at all
+void BackCounts()
+{
+    currentCase = "back-counts";
+    struct Row
+    {
+        FP::Role role;
+        bool casts;
+        bool distance;
+        bool on;
+        char const* what;
+    };
+    constexpr std::array<Row, 8> ROWS{{
+        {FP::Role::Ranged, true, false, true, "a ranged bot backs from an equal chaser that casts"},
+        {FP::Role::Ranged, false, true, true, "a ranged bot backs from an equal chaser while a row needs distance"},
+        {FP::Role::Ranged, true, true, true,
+         "a ranged bot backs from an equal chaser that casts, a row needing distance"},
+        {FP::Role::Ranged, false, false, false,
+         "no back from an equal chaser that does not cast, no row needing distance"},
+        {FP::Role::Healer, true, false, true, "a healer backs from an equal attacker that casts"},
+        {FP::Role::Healer, false, false, false, "a healer gets no back from an equal attacker that does not cast"},
+        {FP::Role::Melee, true, true, false, "a melee bot gets no back row"},
+        {FP::Role::Tank, true, true, false, "a tank gets no back row"},
+    }};
+    StepOut s;
+    for (Row const& row : ROWS)
+    {
+        bool const ranged = row.role == FP::Role::Ranged || row.role == FP::Role::Healer;
+        Fight w = Base(row.role, ranged ? 30.0f : 5.0f, 4.0f, 0.0f);
+        w.f.enemyId = 1;
+        w.f.enemyReach = 5.0f;
+        w.f.enemyCasts = row.casts;
+        w.f.needsDistance = row.distance;
+        SR::Unit& enemy = UnitOf(w, 1);
+        enemy.targetsBot = true;
+        enemy.allowedSpeed = w.f.speed;
+        Step(w, s, false);
+        Check(8, (Find(s, Rank::FightBack, SR::Kind::FartherThan) >= 0) == row.on, row.what);
+    }
+}
+
 // CF13g: the place and back facts from today's conditions (FP5), a veto switching a row off (FP2), and the rows an
 // action latched ending with the selected target, their anchor and reach with them (I-FP4)
 void PlaceBackFacts()
@@ -1303,6 +1347,22 @@ void CheckStep(Fight const& before, Fight const& after, StepOut const& s, std::a
         return;
     }
 
+    // I-FP8 (AU60a): FightBack is on exactly while it gains, for a ranged bot or a healer whose row is allowed; a row
+    // the list had no room for may be missing
+    {
+        SR::Unit const* const enemy = f.enemyId ? UnitIn(before, f.enemyId) : nullptr;
+        bool const placeRole = f.role == FP::Role::Melee || f.role == FP::Role::Tank;
+        bool const gains =
+            enemy && (enemy->allowedSpeed < f.speed || !enemy->targetsBot || f.enemyCasts || f.needsDistance);
+        bool const due = target && enemy && !placeRole && f.allowBack && gains;
+        bool on = false;
+        for (std::size_t i = 0; i < s.r.count; ++i)
+            on = on || (s.entries[i].rank == RankValue(Rank::FightBack) && s.entries[i].kind == SR::Kind::FartherThan &&
+                        s.entries[i].unitId == f.enemyId);
+        if (on || s.r.lost == 0)
+            Check(8, on == due, "FightBack is on exactly while it gains");
+    }
+
     bool const reachOn = target && f.allowReach;
     if (reachOn && s.r.lost == 0 && !(s.r.covered && !s.r.stays))
         Check(2, ReachOpen(before, s), "the entries above FightReach leave a part of the reach region");
@@ -1361,12 +1421,17 @@ void CheckStep(Fight const& before, Fight const& after, StepOut const& s, std::a
 }
 
 // The episodes of one step before the calm tail
-void Events(Generator& g, Fight& w, Episodes& e, bool change, int fighters)
+// `back`: FightBack's engine facts (AU60a) drawn from their own stream, so the other episodes of a seed stay as before
+void Events(Generator& g, Generator& back, Fight& w, Episodes& e, bool change, int fighters)
 {
     FP::Facts& f = w.f;
     if (e.cast == 0 && g.Chance(0.06f))
         e.cast = g.Int(2, 12);
     f.casting = Runs(e.cast);
+    if (back.Chance(0.05f))
+        f.enemyCasts = !f.enemyCasts;
+    if (back.Chance(0.03f))
+        f.needsDistance = !f.needsDistance;
     if (!f.foreignMoves && g.Chance(0.03f))
     {
         f.foreignMoves = true;
@@ -1432,6 +1497,8 @@ void Settle(Fight& w, Episodes& e)
     FP::Facts& f = w.f;
     e = Episodes{};
     f.casting = false;
+    f.enemyCasts = false;
+    f.needsDistance = false;
     f.foreignMoves = false;
     f.sinceForeignStopMs = FP::NEVER_MS;
     f.sinceMoveRefusedMs = FP::NEVER_MS;
@@ -1457,6 +1524,7 @@ void Settle(Fight& w, Episodes& e)
 void RunFight(std::uint32_t seed, Calm& calm)
 {
     Generator g(seed);
+    Generator back(seed ^ 0x9E3779B9u);
     currentSeed = seed;
     currentCase = "generated";
     currentStep = -1;
@@ -1575,7 +1643,7 @@ void RunFight(std::uint32_t seed, Calm& calm)
     {
         currentStep = step;
         if (step < CALM_FROM)
-            Events(g, w, e, step == change, fighters);
+            Events(g, back, w, e, step == change, fighters);
         else if (step == CALM_FROM)
             Settle(w, e);
         for (std::size_t a = 0; a < planned; ++a)
@@ -1685,6 +1753,7 @@ void HandMade()
     PlaceTries();
     PlaceYields();
     BackGains();
+    BackCounts();
     PlaceBackFacts();
     ReachKinds();
     WalkFirst();
@@ -1699,7 +1768,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 19> MUTANTS{{
+constexpr std::array<MutantRow, 22> MUTANTS{{
     {FP::Mutant::RefusesForeign, "refuses a movement that is not the layer's", 1},
     {FP::Mutant::KeepOutsAlone, "tests each keep-out alone", 2},
     {FP::Mutant::HoldBelowReach, "holds the cast below the reach", 3},
@@ -1719,6 +1788,9 @@ constexpr std::array<MutantRow, 19> MUTANTS{{
     {FP::Mutant::WalkFirstForever, "walks first without end", 0},
     {FP::Mutant::WalkClockUnderHold, "runs the walk's clock under a cast's hold", 0},
     {FP::Mutant::ReachTakesOtherKind, "lets a reach grant take another kind's reach and anchor", 7},
+    {FP::Mutant::BackIgnoresCast, "does not back from an enemy that casts", 8},
+    {FP::Mutant::BackIgnoresDistance, "does not back while a row needs distance", 8},
+    {FP::Mutant::BackWithoutGain, "backs from an enemy it gains nothing on", 8},
 }};
 
 void Mutants()

@@ -189,6 +189,10 @@ struct Store
     std::uint32_t fightSightMs = 0;
     FightPlaceRules::Why fightWhy = FightPlaceRules::Why::Ended;
     std::uint64_t fightWhyAnchor = 0;
+    // AU60a: when the cast check last refused an interrupt of the bot's because the bot stood closer than the spell's
+    // least range (FightBack's needsDistance, TOO_CLOSE_MS)
+    bool fightTooClose = false;
+    std::uint32_t fightTooCloseMs = 0;
     // FP3/FP4 (CF13f): the path the action ordered for Fight, known by its end while it runs (`fightPathing`: the
     // action orders it now, so its move stamps no foreign stop); the foreign move's generator when the step last
     // looked (a chase after a point gets its own 5 s); the layer's stops then (an own move that ended short with no
@@ -339,6 +343,12 @@ bool Sees(PlayerbotAI* botAI, Unit* unit);
 // the target's eye, all checks. `castSight`: as a cast's check (M2 doodads ignored: a friend's, the line-of-sight
 // tactic's); else as Sees (the full sight, an enemy's)
 bool SeesFromPoint(Player* bot, float x, float y, float z, WorldObject const* target, bool castSight);
+// AU60a: FightBack's two facts of the engine. The unit casts now (a cast or a channel; a caster that casts stands, F7);
+// the cast check refused an interrupt of the bot's for the spell's least range (NoteTooClose, from the cast check),
+// and that is no older than FightPlaceRules::TOO_CLOSE_MS
+bool EnemyCasts(Unit const* unit);
+void NoteTooClose(PlayerbotAI* botAI);
+bool NeedsDistance(PlayerbotAI* botAI, std::uint32_t nowMs);
 // FP2: the row is on (the engine asks the action that switched it on about a veto at each check)
 bool FightRowOn(PlayerbotAI* botAI, FightRow row);
 // CF.120: the extra role's node that granted the reach row (its `node`-th role node) is no longer due: reach and
