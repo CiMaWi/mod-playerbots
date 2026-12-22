@@ -266,8 +266,9 @@ bool EnemyFlagCarrierNear::IsActive()
     if (bg && bg->GetBgTypeID(true) == BATTLEGROUND_WS)
         return CanRespondToWsgCarrier(botAI, carrier);
 
-    if (!carrier || !ServerFacade::instance().IsDistanceLessOrEqualThan(
-                        ServerFacade::instance().GetDistance2d(bot, carrier), 100.f))
+    if (!carrier || !bot->CanSeeOrDetect(carrier) ||
+        !ServerFacade::instance().IsDistanceLessOrEqualThan(ServerFacade::instance().GetDistance2d(bot, carrier),
+                                                            100.f))
         return false;
 
     // Check if there is another enemy player target closer than the FC

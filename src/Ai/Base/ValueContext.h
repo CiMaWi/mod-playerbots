@@ -82,6 +82,7 @@
 #include "PartyMemberWithoutItemValue.h"
 #include "PetTargetValue.h"
 #include "PositionValue.h"
+#include "PlaceHoldValue.h"
 #include "PossibleRpgTargetsValue.h"
 #include "PossibleTargetsValue.h"
 #include "PvpValues.h"
@@ -297,6 +298,7 @@ public:
         creators["wsg support target"] = &ValueContext::wsg_support_target;
         creators["wsg follow carrier"] = &ValueContext::wsg_follow_carrier;
         creators["wsg route"] = &ValueContext::wsg_route;
+        creators["place hold"] = &ValueContext::place_hold;
         creators["bg master"] = &ValueContext::bg_master;
         creators["enemy flag carrier"] = &ValueContext::enemy_fc;
         creators["team flag carrier"] = &ValueContext::team_fc;
@@ -570,6 +572,7 @@ private:
     static UntypedValue* bg_master(PlayerbotAI* botAI) { return new BgMasterValue(botAI); }
     static UntypedValue* bg_role(PlayerbotAI* botAI) { return new BgRoleValue(botAI); }
     static UntypedValue* wsg_route(PlayerbotAI* botAI) { return new WsgRouteStateValue(botAI); }
+    static UntypedValue* place_hold(PlayerbotAI* botAI) { return new PlaceHoldValue(botAI); }
     static UntypedValue* wsg_team_assignment(PlayerbotAI* botAI) { return new WsgTeamAssignmentValue(botAI); }
     static UntypedValue* wsg_support_target(PlayerbotAI* botAI) { return new WsgSupportTargetValue(botAI); }
     static UntypedValue* wsg_follow_carrier(PlayerbotAI* botAI)

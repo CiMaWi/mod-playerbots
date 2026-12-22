@@ -179,8 +179,8 @@ WsgTeamAssignment WsgTeamAssignmentValue::Calculate()
                   return left < right;
               });
     uint32 teamSize = bots.size();
-    WSBotStrategy strategy = static_cast<WSBotStrategy>(BGTactics::GetBotStrategyForTeam(bg, bot->GetTeamId()));
-    uint32 targetDefenders = BGTactics::GetWsgDefenderCount(bg, bot->GetTeamId());
+    WSBotStrategy strategy = static_cast<WSBotStrategy>(BGTactics::OwnStrategy(bot));
+    uint32 targetDefenders = BGTactics::GetWsgDefenderCount(bot);
     uint32 targetAttackers = strategy == WS_STRATEGY_OFFENSIVE   ? WSG_ATTACKER_ROLES_OFFENSIVE
                              : strategy == WS_STRATEGY_DEFENSIVE ? WSG_ATTACKER_ROLES_DEFENSIVE
                                                                  : WSG_ATTACKER_ROLES_BALANCED;

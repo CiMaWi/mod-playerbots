@@ -102,10 +102,11 @@ class BGTactics : public MovementAction
 {
 public:
     static bool HandleConsoleCommand(ChatHandler* handler, char const* args);
-    uint8 static GetBotStrategyForTeam(Battleground* bg, TeamId teamId);
+    // The strategy the bot's own side drew; the enemy's is not for it to know
+    static uint8 OwnStrategy(Player const* bot);
     static void SetBotStrategies(uint32 instanceId, BGStrategyData const& data);
     static void ClearBotStrategies(uint32 instanceId);
-    static uint8 GetWsgDefenderCount(Battleground* bg, TeamId teamId);
+    static uint8 GetWsgDefenderCount(Player const* bot);
     static bool ShouldYieldWsgTactics(PlayerbotAI* botAI);
 
     BGTactics(PlayerbotAI* botAI, std::string const name = "bg tactics")
@@ -181,6 +182,9 @@ private:
     WsgJumpResult WsJumpDown();
     bool eyJumpDown();
     bool atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<uint32> const& vFlagIds);
+    bool StopCapture();
+    bool ReturnToPlace();
+    bool SeesEnemyNear(Position const& point, float range);
     bool flagTaken();
     bool teamFlagTaken();
     bool useBuff();

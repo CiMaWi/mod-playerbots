@@ -14,6 +14,7 @@
 #include "KillValues.h"
 #include "LootObjectStack.h"
 #include "NewRpgStrategy.h"
+#include "PlaceHoldValue.h"
 #include "PlannerBotState.h"
 #include "Playerbots.h"
 #include "PossibleRpgTargetsValue.h"
@@ -41,6 +42,10 @@ bool GrindWaitPoint(PlayerbotAI* botAI, Position& point)
 bool AttackEnemyPlayerAction::isUseful()
 {
     if (PlayerHasFlag::IsCapturingFlag(bot))
+        return false;
+
+    // A guard is not drawn away from its place
+    if (!PlaceHold::MayFollow(botAI, GetTarget()))
         return false;
 
     return !sPlayerbotAIConfig.IsPvpProhibited(bot->GetZoneId(), bot->GetAreaId());
@@ -72,8 +77,9 @@ bool AttackEnemyFlagCarrierAction::isUseful()
         return CanRespondToWsgCarrier(botAI, target);
     }
 
-    if (!target || !ServerFacade::instance().IsDistanceLessOrEqualThan(
-                       ServerFacade::instance().GetDistance2d(bot, target), 100.0f))
+    if (!target || !bot->CanSeeOrDetect(target) ||
+        !ServerFacade::instance().IsDistanceLessOrEqualThan(ServerFacade::instance().GetDistance2d(bot, target),
+                                                            100.0f))
         return false;
 
     return PlayerHasFlag::IsCapturingFlag(bot);
