@@ -1185,21 +1185,6 @@ std::vector<std::string> PlayerbotHolder::HandlePlayerbotCommand(char const* arg
         return messages;
     }
 
-    if (!strcmp(cmd, "reload"))
-    {
-        if (master->CanBeGameMaster())
-        {
-            sPlayerbotAIConfig.Initialize();
-            messages.push_back("Config reloaded.");
-            return messages;
-        }
-        else
-        {
-            messages.push_back("ERROR: Only GM can use this command.");
-            return messages;
-        }
-    }
-
     if (!strcmp(cmd, "tweak"))
     {
         ++sPlayerbotAIConfig.TweakValue;

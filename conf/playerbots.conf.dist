@@ -1881,8 +1881,7 @@ Playerbots.Natural.Trace.Format = "jsonl"
 # Bots with a game-client master follow Playerbots.Skill.ExemptRealMasterBots.
 # The medians follow the plan's estimate (about 220 ms at skill 99, about 600 ms at skill 20); sigma 0.25 is the
 # spread of a simple visual reaction (about 6 % of the draws at skill 99 are raised to the minimum), 0.45 that of a
-# choice under load. On a running server the options change after .reload config (re-reads the file) followed by
-# .playerbots rndbot reload (re-reads the playerbots options; .reload config alone does not); changed medians and
+# choice under load. On a running server the options change after .reload config; changed medians and
 # sigmas reach a logged-in bot at its next skill load. .playerbots tactics show <bot> lists the bot's
 # values (GM only), .playerbots tactics selftest reaction checks the maths. Medians 50-10000 ms, sigmas 0-2, penalties
 # and times 0-10000 ms, cone 10-360 degrees.
@@ -1946,7 +1945,7 @@ Playerbots.Natural.Reaction.Positioning.Enable = 0
 # blocks column), NaturalTiming::Time (combat) (the bot time in combat in scope, not a cost: checks per second per
 # bot = Checks (combat) / its total in seconds), NaturalTiming::UpdateAIInternal (scope), NaturalReaction::HasReacted
 # and NaturalReaction::EventStart show the cost. On a running server
-# .reload config then .playerbots rndbot reload change it.
+# .reload config changes it.
 # SkillStretch (G6d-a) 1 keeps the skill's stretch where the cadence and the reaction model both run: the cadence's
 # CheckMs is then multiplied by the bot's factor (Playerbots.Skill.ReactFactorAtSkill1 .. AtSkill99, e.g. 3.0 .. 0.5:
 # 300 ms at skill 1, 50 ms at skill 99 with CheckMs 100), as is the reaction engine's reset delay, on top of the
@@ -2412,7 +2411,7 @@ Playerbots.Skill.StyleSpread = 0
 #     Dexterity at half; Speed, Focus, Discipline, Grit and the traits fixed. No growth yet.
 # Proposed starting values (not the defaults; G6a tunes them): Loading 0.8 for Knowledge, Wisdom and Foresight, 0.7
 # Teamwork, 0.6 Focus, Discipline and Grit, 0.5 Speed and Dexterity, 0 the traits; every Spread 1.
-# .reload config then .playerbots rndbot reload change them; a logged-in bot draws again at its next skill load or
+# .reload config changes them (the Corr. keys need a restart); a logged-in bot draws again at its next skill load or
 # at .playerbots attributes reapply [<bot>|all]. .playerbots tactics selftest attributes checks the model.
 # Lab copies (G0j-b, GM only, in memory, only where Playerbots.Ladder.ServerId is lab*): .playerbots attributes pin
 # <template> <bot>[,<bot>...] gives bots of the template's class, race and level its skill, attributes, talents and

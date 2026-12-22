@@ -16,7 +16,6 @@
 #include "BotEventCacheRules.h"
 #include "BotKind.h"
 #include "Cell.h"
-#include "CellImpl.h"
 #include "EventLog.h"
 #include "ChannelMgr.h"
 #include "Chat.h"
@@ -27,9 +26,6 @@
 #include "DeathKnightStartRules.h"
 #include "Define.h"
 #include "EventWanted.h"
-#include "FleeManager.h"
-#include "GridNotifiers.h"
-#include "GridNotifiersImpl.h"
 #include "GroupPurposeMgr.h"
 #include "JsonUtils.h"
 #include "LFGMgr.h"
@@ -2479,45 +2475,6 @@ void RandomPlayerbotMgr::RandomTeleportGrindForLevel(Player* bot)
     RandomTeleport(bot, locs);
 }
 
-void RandomPlayerbotMgr::RandomTeleport(Player* bot)
-{
-    if (bot->InBattleground())
-        return;
-
-    PerfMonitorOperation* pmo = sPerfMonitor.start(PERF_MON_RNDBOT, "RandomTeleport");
-    std::vector<WorldLocation> locs;
-
-    std::list<Unit*> targets;
-    float range = sPlayerbotAIConfig.RandomBotTeleportDistance;
-    Acore::AnyUnitInObjectRangeCheck u_check(bot, range);
-    Acore::UnitListSearcher<Acore::AnyUnitInObjectRangeCheck> searcher(bot, targets, u_check);
-    Cell::VisitObjects(bot, searcher, range);
-
-    if (!targets.empty())
-    {
-        for (Unit* unit : targets)
-        {
-            bot->UpdatePosition(*unit);
-            FleeManager manager(bot, sPlayerbotAIConfig.SightDistance, 0, true);
-            float rx, ry, rz;
-            if (manager.CalculateDestination(&rx, &ry, &rz))
-            {
-                WorldLocation loc(bot->GetMapId(), rx, ry, rz);
-                locs.push_back(loc);
-            }
-        }
-    }
-    else
-    {
-        RandomTeleportForLevel(bot);
-    }
-
-    if (pmo)
-        pmo->finish();
-
-    Refresh(bot);
-}
-
 // The event of a bot made at its level by ".playerbots population resize", until its first randomize (never expires)
 constexpr char const* MadeAtLevelEvent = "made_at_level";
 // The event of a bot made at its class's start level by the level-1 stream or as a retired bot's replacement, until
@@ -3499,12 +3456,6 @@ bool RandomPlayerbotMgr::HandlePlayerbotConsoleCommand(ChatHandler* /*handler*/,
         return true;
     }
 
-    if (cmd == "reload")
-    {
-        sPlayerbotAIConfig.Initialize();
-        return true;
-    }
-
     if (cmd == "update")
     {
         sRandomPlayerbotMgr.UpdateAIInternal(0);
@@ -3609,7 +3560,6 @@ bool RandomPlayerbotMgr::HandlePlayerbotConsoleCommand(ChatHandler* /*handler*/,
     handlers["teleport"] = &RandomPlayerbotMgr::RandomTeleportForLevel;
     // handlers["rpg"] = &RandomPlayerbotMgr::RandomTeleportForRpg;
     handlers["revive"] = &RandomPlayerbotMgr::Revive;
-    handlers["grind"] = &RandomPlayerbotMgr::RandomTeleport;
     handlers["change_strategy"] = &RandomPlayerbotMgr::ChangeStrategy;
 
     for (std::map<std::string, ConsoleCommandHandler>::iterator j = handlers.begin(); j != handlers.end(); ++j)

@@ -352,7 +352,6 @@ private:
     // ProcessBot's short path for a persistent bot (LifecycleRules.h): its creation when due
     bool ProcessPersistentBot(Player* bot);
     void ScheduleRandomize(uint32 bot, uint32 time);
-    void RandomTeleport(Player* bot);
     void RandomTeleport(Player* bot, std::vector<WorldLocation>& locs, bool hearth = false);
     // RandomTeleportForLevel's destination roll; placing tags it "mgr_place"
     void TeleportForLevel(Player* bot, bool placing);
