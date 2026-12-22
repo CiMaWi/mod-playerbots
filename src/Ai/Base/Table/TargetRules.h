@@ -172,6 +172,11 @@ constexpr bool BeforeCreatures(Facts const& facts, bool current)
     return CanAct(facts) && (facts.onBot || facts.reachS <= (current || facts.human ? NEAR_CURRENT_S : NEAR_S));
 }
 
+// A creature nearly dead is finished before a player that attacks (open-world fights VW7): turning away would leave it
+// on the bot. leftS: how long it lives under the damage of the bot's side
+constexpr float FINISH_CREATURE_S = 3.0f;  // [E]
+constexpr bool FinishesCreature(float leftS) { return leftS <= FINISH_CREATURE_S; }
+
 constexpr int NONE = -1;
 
 struct Choice

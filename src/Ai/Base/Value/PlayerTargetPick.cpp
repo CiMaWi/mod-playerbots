@@ -12,9 +12,12 @@
 #include <string>
 
 #include "AiFactory.h"
+#include "Awareness.h"
 #include "Battleground.h"
+#include "CombatManager.h"
 #include "CombatRecord.h"
 #include "CombatTarget.h"
+#include "FightListRules.h"
 #include "Group.h"
 #include "GroupIntentsBot.h"
 #include "Player.h"
@@ -40,6 +43,32 @@ using TargetRules::Facts;
 constexpr uint32 SPELL_WARSONG_FLAG = 23333;
 constexpr uint32 SPELL_SILVERWING_FLAG = 23335;
 constexpr uint32 SPELL_NETHERSTORM_FLAG = 34976;
+
+// The enemy players of the bot's own fight in the open world, where "attackers" names none: from "fight list", without
+// those who only fight a mate (whether to join them is world PvP's decision). A bot in no PvP combat asks nothing more
+GuidVector OpenWorldPlayers(PlayerbotAI* botAI)
+{
+    GuidVector players;
+    Player* const bot = botAI->GetBot();
+    if (bot->GetMap()->Instanceable() || !bot->GetCombatManager().HasPvPCombat())
+        return players;
+    constexpr uint8 OWN = FightListRules::WHY_REF | FightListRules::WHY_ON_BOT | FightListRules::WHY_MINE;
+    for (FightListRules::Entry const& entry :
+         botAI->GetAiObjectContext()->GetValue<FightListRules::List>("fight list")->Get())
+        if (entry.kind == FightListRules::UnitKind::Player && (entry.why & OWN))
+            players.push_back(ObjectGuid(entry.guid));
+    return players;
+}
+
+// Whether the enemy attacks the bot. In the open world a hostile act must show it: a player who fights a creature with
+// the bot selected does not
+bool AttacksBot(Player* bot, Unit* unit)
+{
+    if (bot->GetMap()->Instanceable())
+        return unit->GetVictim() == bot || (unit->IsInCombat() && unit->GetTarget() == bot->GetGUID());
+    uint64 const whom = Awareness::FightsWhom(bot, unit);
+    return whom && (whom == bot->GetGUID().GetRawValue() || whom == bot->GetPetGUID().GetRawValue());
+}
 
 State& StateOf(PlayerbotAI* botAI)
 {
@@ -323,7 +352,7 @@ Facts FactsOf(PlayerbotAI* botAI, State& state, Unit* unit, GroupIntents::Seen c
     }
     if (Group* const group = bot->GetGroup())
         facts.moon = group->GetTargetIcon(RtiTargetValue::moonIndex) == unit->GetGUID();
-    facts.onBot = unit->GetVictim() == bot || (unit->IsInCombat() && unit->GetTarget() == bot->GetGUID());
+    facts.onBot = AttacksBot(bot, unit);
     return facts;
 }
 
@@ -354,8 +383,8 @@ struct Candidates
     ObjectGuid heldGuid;  // the living target the bot has, a creature too
 };
 
-// The enemy players this bot may choose from. The one place that names the list: the open world's (plan VW) replaces
-// "attackers" here
+// The enemy players this bot may choose from. The one place that names the list: "attackers", in the open world also
+// the players of its own fight
 Candidates PlayerTargets(PlayerbotAI* botAI)
 {
     Player* const bot = botAI->GetBot();
@@ -369,7 +398,9 @@ Candidates PlayerTargets(PlayerbotAI* botAI)
         candidates.heldGuid = current->GetGUID();
 
     bool any = candidates.currentUnit != nullptr;
-    GuidVector const attackers = context->GetValue<GuidVector>("attackers")->Get();
+    GuidVector attackers = context->GetValue<GuidVector>("attackers")->Get();
+    GuidVector const players = OpenWorldPlayers(botAI);
+    attackers.insert(attackers.end(), players.begin(), players.end());
     std::vector<Unit*> units;
     for (ObjectGuid const guid : attackers)
     {
@@ -434,6 +465,11 @@ void Decide(PlayerbotAI* botAI, State& state, uint32 nowMs)
     bool const held = state.crossedMs && getMSTimeDiff(state.crossedMs, nowMs) < TargetRules::HOLD_MS &&
                       candidates.heldGuid && state.target == candidates.heldGuid;
     bool const onCreature = held && !candidates.heldGuid.IsPlayer();
+    bool const finishes =
+        candidates.creatures && candidates.heldGuid && !candidates.heldGuid.IsPlayer() &&
+        !botAI->GetBot()->GetMap()->Instanceable() &&
+        TargetRules::FinishesCreature(
+            botAI->GetAiObjectContext()->GetValue<float>("estimated lifetime", "current target")->Get());
 
     std::array<Facts, ENEMIES_MAX> facts;
     std::size_t const count = std::min(candidates.players.size(), facts.size());
@@ -456,9 +492,10 @@ void Decide(PlayerbotAI* botAI, State& state, uint32 nowMs)
             state.reason = current ? TargetRules::Reason::Keep : TargetRules::Reason::Better;
             return;
         }
-        // An attack or a human's wish ends the hold on a creature
-        bool const before = (held && current && act) || (TargetRules::BeforeCreatures(facts[i], current) &&
-                                                         (!onCreature || facts[i].onBot || facts[i].human));
+        // An attack or a human's wish ends the hold on a creature, only the wish keeps the bot from finishing it
+        bool const before = (held && current && act) ||
+                            (TargetRules::BeforeCreatures(facts[i], current) && (!finishes || facts[i].human) &&
+                             (!onCreature || facts[i].onBot || facts[i].human));
         if (candidates.creatures && !before)
             continue;
         if (current)
@@ -490,7 +527,8 @@ TargetPick::Answer TargetPick::Pick(PlayerbotAI* botAI, GuidSet* exclusions)
     // Most fights hold no player: then nothing is made and nothing is read but the list
     GuidVector const attackers = context->GetValue<GuidVector>("attackers")->Get();
     bool const any = (current && current->IsPlayer()) ||
-                     std::any_of(attackers.begin(), attackers.end(), [](ObjectGuid guid) { return guid.IsPlayer(); });
+                     std::any_of(attackers.begin(), attackers.end(), [](ObjectGuid guid) { return guid.IsPlayer(); }) ||
+                     !OpenWorldPlayers(botAI).empty();
     if (!any)
         return {};
 

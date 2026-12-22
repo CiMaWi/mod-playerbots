@@ -654,6 +654,10 @@ bool NotDpsAoeTargetActiveTrigger::IsActive()
 
     if (target && target == enemy && target->IsAlive())
         return false;
+    // In the open world the creatures around a fight with a player do not draw the bot off it (open-world fights VW7);
+    // "dps target" weighs that change
+    if (target && target->IsPlayer() && target->IsAlive() && !bot->GetMap()->Instanceable())
+        return false;
 
     return dps && target != dps;
 }
