@@ -311,7 +311,7 @@ void RefreshBuyPick(Player* bot)
         for (uint8 slot = 0; slot < LoadoutStoreRules::SLOTS; ++slot)
             if (Item* item = setItems[slot])
                 state.set[slot] = {item->GetEntry(), uint8(item->GetTemplate()->InventoryType),
-                                   calc.CalculateItem(item->GetEntry(), item->GetItemRandomPropertyId(), slot)};
+                                   calc.CalculatePiece(item, slot)};
 
         // The vendors: the spawns that trade with the bot; without the index (before its build) the pick names none
         std::vector<LoadoutRules::VendorSpawn> spawns;
