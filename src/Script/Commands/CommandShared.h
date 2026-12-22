@@ -10,12 +10,16 @@
 // What the `playerbots` command scripts share; only they include this header
 
 #include "ChatCommandTags.h"
+#include "Define.h"
 
 class ChatHandler;
 class PlayerbotAI;
 
 // Sends its own error so the core does not append its generic help text.
 PlayerbotAI* GetOnlineBotAI(ChatHandler* handler, Acore::ChatCommands::PlayerIdentifier const& target);
+
+// `playerbots do <id> <command>`: the command's answer lines carry the id, the last line is `#<id> end ok|error`
+bool HandleDoCommand(ChatHandler* handler, uint32 id, Acore::ChatCommands::Tail command);
 
 void AddPlayerbotsAccountCommandscript();
 void AddPlayerbotsAwCommandscript();
