@@ -116,11 +116,11 @@ struct AreaRow
 };
 
 inline constexpr Point PLAGUELANDS_POINTS[] = {
-    {182097, 2574.51f, -4794.89f, 144.704f, "eastwall", {2361, 2354, 2356, 2359, 2360}, 17690, 36.0f},
-    {181899, 3181.08f, -4379.36f, 174.123f, "northpass", {2352, 2372, 2373, 2362, 2363}, 17696, 37.0f},
+    {182097, 2574.51f, -4794.89f, 144.704f, "eastwall", {2361, 2354, 2356, 2359, 2360}, 17690, 34.5f},
+    {181899, 3181.08f, -4379.36f, 174.123f, "northpass", {2352, 2372, 2373, 2362, 2363}, 17696, 34.5f},
     // The client has no icon of its own for the horde taking it: the core sends the neutral one's id twice,
     // the last time as 0, so a player there sees no icon at all and a bot reads "unknown"
-    {182098, 2962.71f, -3042.31f, 154.789f, "plaguewood", {2353, 2370, 2371, 2366, 0}, 17698, 35.5f},
+    {182098, 2962.71f, -3042.31f, 154.789f, "plaguewood", {2353, 2370, 2371, 2366, 0}, 17698, 34.5f},
     {182096, 1860.85f, -3731.23f, 196.716f, "crownguard", {2355, 2378, 2379, 2374, 2375}, 17689, 34.5f},
 };
 inline constexpr Point HELLFIRE_POINTS[] = {
