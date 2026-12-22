@@ -133,6 +133,8 @@ struct BotEnthusiasm
     bool seeded = false;
     double seed = 0.0;
     bool seedShown = false;
+    // The value came from the saved table, not from the random seed (WP60)
+    bool restored = false;
     // The traits (-1..+1) and what follows from them alone, read at ENTHUSIASM_CONTEXT_MS
     bool contextKnown = false;
     uint32_t contextMs = 0;
