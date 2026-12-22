@@ -116,7 +116,8 @@ enum class IntentEnd : std::uint8_t
 
 struct Goal
 {
-    std::uint64_t unit = 0;
+    bool set = false;
+    std::uint64_t unit = 0;  // 0 for a goal without one (Retreat)
     std::uint32_t sinceMs = 0;
     std::uint32_t endMs = 0;
     IntentEnd end = IntentEnd::None;
@@ -185,12 +186,12 @@ public:
     // True when it is a new goal
     bool WriteIntent(Intent intent, std::uint64_t unit, std::uint32_t nowMs, std::uint32_t keepMs = INTENT_KEEP_MS)
     {
-        if (!unit)
+        if (!unit && intent != Intent::Retreat)
             return false;
         Goal& goal = _goals[static_cast<std::size_t>(intent)];
-        bool const same = goal.unit == unit && goal.end == IntentEnd::None && Live(goal.endMs, nowMs);
+        bool const same = goal.set && goal.unit == unit && goal.end == IntentEnd::None && Live(goal.endMs, nowMs);
         if (!same)
-            goal = Goal{unit, nowMs, 0, IntentEnd::None};
+            goal = Goal{true, unit, nowMs, 0, IntentEnd::None};
         goal.endMs = nowMs + keepMs;
         return !same;
     }
@@ -201,7 +202,7 @@ public:
     Goal const* IntentOf(Intent intent, std::uint32_t nowMs) const
     {
         Goal const& goal = _goals[static_cast<std::size_t>(intent)];
-        return goal.unit && goal.end == IntentEnd::None && Live(goal.endMs, nowMs) ? &goal : nullptr;
+        return goal.set && goal.end == IntentEnd::None && Live(goal.endMs, nowMs) ? &goal : nullptr;
     }
 
 private:

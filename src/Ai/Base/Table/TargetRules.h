@@ -169,7 +169,7 @@ constexpr float HealedShare(float last, bool healedNow, std::uint32_t sinceMs)
 // A player for whom the bot leaves the creatures aside (VG.5)
 constexpr bool BeforeCreatures(Facts const& facts, bool current)
 {
-    return CanAct(facts) && (facts.onBot || facts.reachS <= (current ? NEAR_CURRENT_S : NEAR_S));
+    return CanAct(facts) && (facts.onBot || facts.human || facts.reachS <= (current ? NEAR_CURRENT_S : NEAR_S));
 }
 
 constexpr int NONE = -1;

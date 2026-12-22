@@ -27,7 +27,6 @@
 #include "TargetValue.h"
 #include "Timer.h"
 #include "WorldLog.h"
-#include "WorldPvp.h"
 
 namespace
 {
@@ -130,43 +129,57 @@ float PassesSchools(Unit const* unit, uint32 schools)
                                         { return (effect->GetMiscValue() & open) == open && Shown(effect); });
 }
 
-// The largest shown bonus of a kind, as a share (a dodge, a parry), 0 without one
-float ShownShare(Unit const* unit, AuraType type)
+// The largest shown value of a kind (schools 0: whatever its schools), sign -1 for one that lowers a chance
+float ShownShare(Unit const* unit, AuraType type, uint32 schools, int32 sign)
 {
     int32 most = 0;
     for (AuraEffect const* effect : unit->GetAuraEffectsByType(type))
-        if (Shown(effect))
-            most = std::max(most, effect->GetAmount());
+        if ((!schools || (static_cast<uint32>(effect->GetMiscValue()) & schools)) && Shown(effect))
+            most = std::max(most, sign * effect->GetAmount());
     return std::min(static_cast<float>(most) / 100.0f, 1.0f);
 }
 
-// The share of a spell's hits that a shown aura turns away
-float SpellsTurnedAway(Unit const* unit)
+// It turns away every spell and shot that comes from its front (the core's rule)
+bool Deflects(Unit const* unit)
 {
-    int32 most = 0;
-    for (AuraEffect const* effect : unit->GetAuraEffectsByType(SPELL_AURA_MOD_ATTACKER_SPELL_HIT_CHANCE))
-        if (Shown(effect))
-            most = std::max(most, -effect->GetAmount());
-    return std::min(static_cast<float>(most) / 100.0f, 1.0f);
+    Unit::AuraEffectList const& effects = unit->GetAuraEffectsByType(SPELL_AURA_DEFLECT_SPELLS);
+    return std::any_of(effects.begin(), effects.end(), Shown);
 }
 
+// The share of a spell's hits that shown auras turn away: a lower chance to hit, a reflection, a deflection
+float SpellsTurnedAway(Unit const* unit, uint32 schools, bool front)
+{
+    if (front && Deflects(unit))
+        return 1.0f;
+    return std::max({ShownShare(unit, SPELL_AURA_MOD_ATTACKER_SPELL_HIT_CHANCE, schools, -1),
+                     ShownShare(unit, SPELL_AURA_REFLECT_SPELLS, 0, 1),
+                     ShownShare(unit, SPELL_AURA_REFLECT_SPELLS_SCHOOL, schools, 1)});
+}
+
+// Shields that take up damage are not read: how much is left in one is not shown
 float PassesOf(PlayerbotAI* botAI, State& state, Unit const* unit, uint32 nowMs)
 {
     ReadShares(botAI, state, nowMs);
+    Player* const bot = botAI->GetBot();
+    bool const front = !unit->HasUnitState(UNIT_STATE_STUNNED) && unit->HasInArc(static_cast<float>(M_PI), bot);
     float passes = 0.0f;
     if (state.physical > 0.0f)
     {
         float physical = PassesSchools(unit, SPELL_SCHOOL_MASK_NORMAL);
-        if (physical > 0.0f && PlayerbotAI::IsMelee(botAI->GetBot()))
-            physical *= (1.0f - ShownShare(unit, SPELL_AURA_MOD_DODGE_PERCENT)) *
-                        (1.0f - ShownShare(unit, SPELL_AURA_MOD_PARRY_PERCENT));
+        // Nobody dodges or parries what comes from behind
+        if (!PlayerbotAI::IsMelee(bot))
+            physical *= front && Deflects(unit)
+                            ? 0.0f
+                            : 1.0f - ShownShare(unit, SPELL_AURA_MOD_ATTACKER_RANGED_HIT_CHANCE, 0, -1);
+        else if (front)
+            physical *= (1.0f - ShownShare(unit, SPELL_AURA_MOD_DODGE_PERCENT, 0, 1)) *
+                        (1.0f - ShownShare(unit, SPELL_AURA_MOD_PARRY_PERCENT, 0, 1));
         passes += state.physical * physical;
     }
     if (state.physical < 1.0f)
     {
         float magic = PassesSchools(unit, state.magic);
-        if (magic > 0.0f)
-            magic *= 1.0f - SpellsTurnedAway(unit);
+        magic *= 1.0f - SpellsTurnedAway(unit, state.magic, front);
         passes += (1.0f - state.physical) * magic;
     }
     return passes;
@@ -194,16 +207,16 @@ bool HealedNow(Unit* unit, std::span<Unit* const> enemies)
     return false;
 }
 
-// The bot's slot for the unit; a new one takes an empty slot, else the one not seen for longest
+// The bot's slot for the unit; a new one takes an empty slot, else the one read longest ago, never the bot's own target
 Sight& SightOf(State& state, ObjectGuid unit, uint32 nowMs)
 {
-    auto const age = [nowMs](Sight const& sight) { return sight.unit ? getMSTimeDiff(sight.seenMs, nowMs) : ~0u; };
-    Sight* slot = &state.sights[0];
+    Sight* slot = nullptr;
+    auto const age = [nowMs](Sight const& sight) { return sight.unit ? getMSTimeDiff(sight.readMs, nowMs) : ~0u; };
     for (Sight& sight : state.sights)
     {
         if (sight.unit == unit)
             return sight;
-        if (age(sight) > age(*slot))
+        if ((!sight.unit || sight.unit != state.target) && (!slot || age(sight) > age(*slot)))
             slot = &sight;
     }
     *slot = Sight{};
@@ -225,17 +238,24 @@ float ReachSeconds(PlayerbotAI* botAI, Unit* unit)
     return gap / std::max(1.0f, bot->GetSpeed(MOVE_RUN));
 }
 
-// Whether the icon or an order of the group asks for the unit. Whose mark it is comes with the intents (VG7)
-bool Wished(PlayerbotAI* botAI, Unit* unit)
+// What the group's icon asks for
+ObjectGuid MarkOf(PlayerbotAI* botAI)
 {
-    AiObjectContext* const context = botAI->GetAiObjectContext();
-    if (context->GetValue<ObjectGuid>("ordered target")->Get() == unit->GetGUID())
-        return true;
     Group* const group = botAI->GetBot()->GetGroup();
     if (!group)
-        return false;
-    int32 const index = RtiTargetValue::GetRtiIndex(context->GetValue<std::string>("rti")->Get());
-    return index >= 0 && group->GetTargetIcon(index) == unit->GetGUID();
+        return ObjectGuid::Empty;
+    int32 const index = RtiTargetValue::GetRtiIndex(botAI->GetAiObjectContext()->GetValue<std::string>("rti")->Get());
+    return index >= 0 ? group->GetTargetIcon(index) : ObjectGuid::Empty;
+}
+
+// Whether the icon or an order asks for the unit. Whose mark it is comes with the intents (VG7)
+bool Wished(PlayerbotAI* botAI, ObjectGuid unit)
+{
+    AiObjectContext* const context = botAI->GetAiObjectContext();
+    if (context->GetValue<ObjectGuid>("ordered target")->Get() == unit || MarkOf(botAI) == unit)
+        return true;
+    GuidVector const first = context->GetValue<GuidVector>("prioritized targets")->Get();
+    return std::find(first.begin(), first.end(), unit) != first.end();
 }
 
 // seen: the caller's list asked sight already
@@ -249,6 +269,7 @@ Facts FactsOf(PlayerbotAI* botAI, State& state, Unit* unit, std::span<Unit* cons
     facts.stuck = bot->HasUnitState(UNIT_STATE_ROOT) || botAI->HasStrategy("stay", botAI->GetState());
 
     Sight& sight = SightOf(state, unit->GetGUID(), nowMs);
+    sight.readMs = nowMs;
     if (seen || (bot->CanSeeOrDetect(unit) && bot->IsWithinLOSInMap(unit)))
         sight.seenMs = nowMs;
     facts.unseenMs = sight.seenMs ? getMSTimeDiff(sight.seenMs, nowMs) : TargetRules::SIGHT_GRACE_MS + 1;
@@ -261,7 +282,7 @@ Facts FactsOf(PlayerbotAI* botAI, State& state, Unit* unit, std::span<Unit* cons
         sight.healReadMs = nowMs;
     }
     facts.healed = sight.healed;
-    facts.human = Wished(botAI, unit);
+    facts.human = Wished(botAI, unit->GetGUID());
     if (Group* const group = bot->GetGroup())
         facts.moon = group->GetTargetIcon(RtiTargetValue::moonIndex) == unit->GetGUID();
     facts.onBot = unit->GetVictim() == bot || (unit->IsInCombat() && unit->GetTarget() == bot->GetGUID());
@@ -276,26 +297,22 @@ bool CarriesFlag(Unit const* unit)
 
 // The carrier goes first while its own trigger holds, as "attack enemy flag carrier" has it: the two never disagree. A
 // bot already on a carrier stays with it. VB's objective term replaces this
-Unit* CarrierFirst(PlayerbotAI* botAI, Unit* current)
+bool CarrierFirst(PlayerbotAI* botAI, Unit* unit, bool current)
 {
-    Player* const bot = botAI->GetBot();
-    if (!bot->InBattleground() || bot->InArena())
-        return nullptr;
-    if (current && current->IsPlayer() && CarriesFlag(current))
-        return current;
-    Battleground const* const battleground = bot->GetBattleground();
-    if (!battleground || battleground->GetBgTypeID(true) != BATTLEGROUND_WS)
-        return nullptr;
-    Unit* const carrier = botAI->GetAiObjectContext()->GetValue<Unit*>("enemy flag carrier")->Get();
-    return carrier && CanRespondToWsgCarrier(botAI, carrier) ? carrier : nullptr;
+    Battleground const* const battleground = botAI->GetBot()->GetBattleground();
+    if (!battleground || battleground->isArena() || !CarriesFlag(unit))
+        return false;
+    return current || (battleground->GetBgTypeID(true) == BATTLEGROUND_WS && CanRespondToWsgCarrier(botAI, unit));
 }
 
 struct Candidates
 {
     std::vector<Unit*> players;  // the current target last
     bool creatures = false;      // at least one creature is left for today's pickers
+    bool wished = false;         // one of them is ordered or marked: it keeps its force (VG.3)
     int current = TargetRules::NONE;
     Unit* currentUnit = nullptr;
+    ObjectGuid heldGuid;  // the living target the bot has, a creature too
 };
 
 // The enemy players this bot may choose from. The one place that names the list: the open world's (plan VW) replaces
@@ -306,8 +323,11 @@ Candidates PlayerTargets(PlayerbotAI* botAI)
     AiObjectContext* const context = botAI->GetAiObjectContext();
     Candidates candidates;
     Unit* const current = context->GetValue<Unit*>("current target")->Get();
+    // A player the attack door refuses is none, the bot would stand before it; only a held one may be out of sight
     if (current && current->IsPlayer() && !CombatTarget::DropsHeld(CombatTarget::InvalidCause(botAI, current), false))
         candidates.currentUnit = current;
+    if (current && current->IsAlive())
+        candidates.heldGuid = current->GetGUID();
 
     bool any = candidates.currentUnit != nullptr;
     GuidVector const attackers = context->GetValue<GuidVector>("attackers")->Get();
@@ -330,20 +350,26 @@ Candidates PlayerTargets(PlayerbotAI* botAI)
         if (exclusions.count(unit->GetGUID()))
             continue;
         if (!unit->IsPlayer())
+        {
             candidates.creatures = true;
-        else if (unit != candidates.currentUnit && !WorldPvp::LeftAlone(botAI, unit))
+            candidates.wished = candidates.wished || Wished(botAI, unit->GetGUID());
+        }
+        else if (unit != candidates.currentUnit)
             candidates.players.push_back(unit);
     }
     if (candidates.currentUnit && exclusions.count(candidates.currentUnit->GetGUID()))
         candidates.currentUnit = nullptr;
 
     std::size_t const room = ENEMIES_MAX - (candidates.currentUnit ? 1 : 0);
-    if (candidates.players.size() > room)
-    {
+    if (candidates.players.size() > 1)
         std::sort(candidates.players.begin(), candidates.players.end(), [bot](Unit const* left, Unit const* right)
                   { return bot->GetExactDistSq(left) < bot->GetExactDistSq(right); });
-        candidates.players.resize(room);
-    }
+    // The door is asked from the nearest on: it costs a sight check each
+    std::size_t kept = 0;
+    for (std::size_t i = 0; i < candidates.players.size() && kept < room; ++i)
+        if (!CombatTarget::InvalidCause(botAI, candidates.players[i]))
+            candidates.players[kept++] = candidates.players[i];
+    candidates.players.resize(kept);
     if (candidates.currentUnit)
     {
         candidates.current = static_cast<int>(candidates.players.size());
@@ -363,13 +389,9 @@ void Decide(PlayerbotAI* botAI, State& state, uint32 nowMs)
     if (candidates.players.empty())
         return;
 
-    if (Unit* const carrier = CarrierFirst(botAI, candidates.currentUnit))
-    {
-        state.players = true;
-        state.answer = carrier->GetGUID();
-        state.reason = TargetRules::Reason::Better;
-        return;
-    }
+    // The hold holds between a player and a creature too
+    uint32 const changedMs = state.sinceMs ? getMSTimeDiff(state.sinceMs, nowMs) : TargetRules::HOLD_MS;
+    bool const held = changedMs < TargetRules::HOLD_MS && candidates.heldGuid && state.target == candidates.heldGuid;
 
     std::array<Facts, ENEMIES_MAX> facts;
     std::size_t const count = std::min(candidates.players.size(), facts.size());
@@ -377,17 +399,26 @@ void Decide(PlayerbotAI* botAI, State& state, uint32 nowMs)
     for (std::size_t i = 0; i < count; ++i)
     {
         bool const current = static_cast<int>(i) == candidates.current;
-        // "attackers" holds only what the bot saw within its last second; the current target is asked itself
+        // The door has just asked the others' sight; the held one may be out of it
         facts[i] = FactsOf(botAI, state, candidates.players[i], candidates.players, !current, nowMs);
-        before = before || TargetRules::BeforeCreatures(facts[i], current);
+        bool const act = TargetRules::CanAct(facts[i]);
+        if (act && !candidates.wished && CarrierFirst(botAI, candidates.players[i], current))
+        {
+            state.players = true;
+            state.answer = candidates.players[i]->GetGUID();
+            state.reason = current ? TargetRules::Reason::Keep : TargetRules::Reason::Better;
+            return;
+        }
+        before = before || (held && current ? act : TargetRules::BeforeCreatures(facts[i], current));
     }
-    if (!before)
+    bool const onCreature = held && !candidates.heldGuid.IsPlayer();
+    bool const wish = std::any_of(facts.begin(), facts.begin() + count, [](Facts const& fact) { return fact.human; });
+    if (candidates.creatures && (!before || candidates.wished || (onCreature && !wish)))
         return;
 
-    uint32 const heldMs = state.target ? getMSTimeDiff(state.sinceMs, nowMs) : TargetRules::HOLD_MS;
     bool const hadTarget = state.target && getMSTimeDiff(state.lastMs, nowMs) < TargetPick::COMMITMENT_GAP_MS;
     TargetRules::Choice const choice =
-        TargetRules::Pick(std::span<Facts const>(facts.data(), count), candidates.current, hadTarget, heldMs);
+        TargetRules::Pick(std::span<Facts const>(facts.data(), count), candidates.current, hadTarget, changedMs);
     state.players = true;
     state.answer = candidates.players[choice.index]->GetGUID();
     state.reason = choice.reason;
@@ -438,7 +469,7 @@ TargetPick::Answer TargetPick::Pick(PlayerbotAI* botAI, GuidSet* exclusions)
 
 void TargetPick::Order(PlayerbotAI* botAI, std::vector<Unit*>& enemies)
 {
-    if (enemies.size() < 2)
+    if (enemies.empty())
         return;
 
     State& state = StateOf(botAI);
@@ -458,43 +489,52 @@ void TargetPick::Order(PlayerbotAI* botAI, std::vector<Unit*>& enemies)
               { return TargetRules::Before(left.first, false, right.first, false, {}); });
     for (std::size_t i = 0; i < count; ++i)
         enemies[i] = weighed[i].second;
+    state.ordered = enemies.front()->GetGUID();
+    state.orderedMs = nowMs;
 }
 
 void TargetPick::NoteTarget(PlayerbotAI* botAI, Unit* target)
 {
-    State* state = botAI->targetPick.get();
-    ObjectGuid const guid = target ? target->GetGUID() : ObjectGuid::Empty;
-    if (!state)
-    {
-        if (!target || !target->IsPlayer())
-            return;
-        state = &StateOf(botAI);
-    }
-    if (state->target == guid)
+    if (!target || (!botAI->targetPick && !target->IsPlayer()))
         return;
 
+    State& state = StateOf(botAI);
+    ObjectGuid const guid = target->GetGUID();
     uint32 const nowMs = getMSTime();
-    if (state->target)
-    {
-        if (state->left == guid && guid && getMSTimeDiff(state->leftMs, nowMs) < RETURN_MS)
-            botAI->CountTactic(TacticCounter::TargetReturns);
-        state->left = state->target;
-        state->leftMs = nowMs;
-    }
-
-    uint32 const heldMs = state->target ? getMSTimeDiff(state->sinceMs, nowMs) : 0;
-    bool const picked = state->answered && state->answer == guid;
-    TargetRules::Reason const reason = picked ? state->reason : TargetRules::Reason::First;
-    state->target = target && target->IsPlayer() ? guid : ObjectGuid::Empty;
-    state->sinceMs = nowMs;
-    state->lastMs = nowMs;
-    state->answered = false;
-    if (!state->target || !WorldLog::Active())
+    // The same enemy after a pause is a new fight
+    bool const fresh = !state.target || getMSTimeDiff(state.lastMs, nowMs) >= COMMITMENT_GAP_MS;
+    if (state.target == guid && !fresh)
         return;
 
-    // One row for each enemy player the bot turns to; "other": another rule than the pick chose it (an order, a script)
-    WorldLog::Decision(botAI->GetBot(), WorldLogFormat::DecisionKind::Target, "pvp",
-                       picked ? TargetRules::ReasonName(reason) : "other", picked ? state->margin : 0.0f,
+    // The last player left, also across a creature in between
+    if (guid.IsPlayer() && state.left == guid && getMSTimeDiff(state.leftMs, nowMs) < RETURN_MS)
+        botAI->CountTactic(TacticCounter::TargetReturns);
+    if (state.target.IsPlayer() && !fresh)
+    {
+        state.left = state.target;
+        state.leftMs = nowMs;
+    }
+
+    uint32 const heldMs = fresh ? 0 : getMSTimeDiff(state.sinceMs, nowMs);
+    bool const picked = state.answered && state.answer == guid;
+    // "enemy player target" is weighed by the same rule outside the pick
+    bool const ordered = !picked && state.ordered == guid && getMSTimeDiff(state.orderedMs, nowMs) < RETURN_MS;
+    state.target = guid;
+    state.sinceMs = nowMs;
+    state.lastMs = nowMs;
+    state.answered = false;
+    if (!target->IsPlayer() || !WorldLog::Active())
+        return;
+
+    // One row for each enemy player the bot turns to; "other": neither the pick nor its order chose it (a script)
+    TargetRules::Reason const taken = fresh ? TargetRules::Reason::First : TargetRules::Reason::Gone;
+    char const* reason = "other";
+    if (picked)
+        reason = TargetRules::ReasonName(state.reason);
+    else if (ordered)
+        reason = TargetRules::ReasonName(taken);
+    WorldLog::Decision(botAI->GetBot(), WorldLogFormat::DecisionKind::Target, "pvp", reason,
+                       picked ? state.margin : 0.0f,
                        {{"held", static_cast<float>(heldMs) / 1000.0f},
                         {"health", target->GetHealthPct()},
                         {"dist", botAI->GetBot()->GetDistance(target)}},

@@ -373,6 +373,23 @@ void Reasons()
     Facts hidden;
     hidden.unseenMs = 9000;
     Check(reason(hidden, hidden) == Reason::Keep, "two enemies it cannot act on: the same one");
+    Facts const nearer = hidden;
+    hidden.reachS = 1.5f;
+    Check(reason(hidden, nearer) == Reason::Keep, "among them the target it has outweighs 1.5 s");
+    Facts guarded;
+    guarded.passes = 0.0f;
+    Check(reason(guarded, hidden) == Reason::Keep && reason(guarded, nearer) == Reason::Guarded,
+          "among them one it could hurt goes before one it cannot, if it is not farther");
+    Facts blink;
+    blink.unseenMs = 1500;
+    Check(reason(blink, plain) == Reason::Keep, "a target out of sight for 1.5 s is kept");
+    // Equal scores: the current one stays, whatever the guid (weights without its bonus)
+    Weights level;
+    level.current = 0.0f;
+    std::array<Facts, 2> tie{plain, plain};
+    tie[0].unit = 9;
+    tie[1].unit = 1;
+    Check(Pick(tie, 0, true, LONG_HELD, level).index == 0, "a tie keeps the target");
 }
 
 void Creatures()
@@ -385,6 +402,9 @@ void Creatures()
     Check(BeforeCreatures(facts, true), "the current one still does");
     facts.reachS = 9.0f;
     Check(!BeforeCreatures(facts, true), "until it is far");
+    facts.human = true;
+    Check(BeforeCreatures(facts, false), "one that a human wants does");
+    facts.human = false;
     facts.onBot = true;
     Check(BeforeCreatures(facts, false), "one that attacks the bot does");
     facts.passes = 0.0f;

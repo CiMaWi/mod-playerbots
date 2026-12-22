@@ -23,7 +23,8 @@ class Unit;
 // player sees: health, distance, shown auras, cast bars, whom others fight; no talent, no cooldown, no hidden enemy.
 namespace TargetPick
 {
-constexpr std::size_t ENEMIES_MAX = 8;    // as many as the list of fight enemies holds
+constexpr std::size_t ENEMIES_MAX = 8;           // as many as the list of fight enemies holds
+constexpr std::size_t SIGHTS = 2 * ENEMIES_MAX;  // room for enemies that come and go
 constexpr uint32 KEEP_MS = 250;           // [E] an answer is kept this long: "dps target" is read several times a tick
 constexpr uint32 SHARES_KEEP_MS = 60000;  // how often the spec's kinds of damage are read again
 constexpr uint32 RETURN_MS = 5000;        // a target taken again within this counts as a return
@@ -34,13 +35,14 @@ struct Sight
 {
     ObjectGuid unit;
     uint32 seenMs = 0;
+    uint32 readMs = 0;
     uint32 healReadMs = 0;
     float healed = 0.0f;
 };
 
 struct State
 {
-    std::array<Sight, ENEMIES_MAX> sights;
+    std::array<Sight, SIGHTS> sights;
 
     // The kept answer
     bool answered = false;
@@ -52,12 +54,16 @@ struct State
     float margin = 0.0f;
 
     // The commitment
-    ObjectGuid target;  // the enemy player the bot fights, kept after it is gone
+    ObjectGuid target;  // whom the bot fights, a creature too, kept after it is gone
     uint32 sinceMs = 0;
     uint32 lastMs = 0;  // the last reading that still had it as the target
-    ObjectGuid left;    // the one before
+    ObjectGuid left;    // the last player it left
     uint32 leftMs = 0;
     uint32 sampleMs = 0;
+
+    // The best of the last Order
+    ObjectGuid ordered;
+    uint32 orderedMs = 0;
 
     // How the bot's spec splits its damage
     uint32 sharesMs = 0;

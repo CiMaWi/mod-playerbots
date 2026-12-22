@@ -246,7 +246,7 @@ void StoreChecks()
     none.Write(Key{}, 5, 0, 0);
     Check(!none.Find(Key{}, 1), "a press with no claim writes none");
 
-    // Four slots: the fifth claim takes the slot that ends first
+    // Six slots: the seventh claim takes the slot that ends first
     Key const k1 = UnitKey(Kind::Control, 31);
     Key const k2 = UnitKey(Kind::Control, 32);
     Key const k3 = UnitKey(Kind::Control, 33);
@@ -257,9 +257,11 @@ void StoreChecks()
     full.Write(k2, 2, 0, 0);
     full.Write(k3, 3, 0, 2000);
     full.Write(k4, 4, 0, 1000);
-    Check(full.Find(k1, 10) && full.Find(k2, 10) && full.Find(k3, 10) && full.Find(k4, 10), "four claims fit");
+    full.Write(UnitKey(Kind::Control, 36), 6, 0, 4000);
+    full.Write(UnitKey(Kind::Control, 37), 7, 0, 5000);
+    Check(full.Find(k1, 10) && full.Find(k2, 10) && full.Find(k3, 10) && full.Find(k4, 10), "the claims fit");
     full.Write(k5, 5, 10, 0);
-    Check(!full.Find(k2, 20), "the fifth claim replaces the one ending first");
+    Check(!full.Find(k2, 20), "the seventh claim replaces the one ending first");
     Check(full.Find(k1, 20) && full.Find(k3, 20) && full.Find(k4, 20) && full.Find(k5, 20), "the other claims stay");
 
     Store reuse;
@@ -545,6 +547,7 @@ void IntentChecks()
     store.EndIntent(Intent::Target, IntentEnd::Reached);
     Check(!store.IntentOf(Intent::Target, 6600), "an ended goal is none");
     Check(!store.WriteIntent(Intent::Burst, 0, 6600), "no unit, no goal");
+    Check(store.WriteIntent(Intent::Retreat, 0, 6600) && store.IntentOf(Intent::Retreat, 6700), "a retreat needs none");
 
     // The clock wraps
     Check(store.WriteIntent(Intent::Burst, 9, 0xFFFFFF00u, 1000) && store.IntentOf(Intent::Burst, 100) &&
