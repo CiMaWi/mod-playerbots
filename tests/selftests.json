@@ -754,6 +754,13 @@
             "success": "cooldown-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "target-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Table"
+            ],
+            "success": "target-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "defensive-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Table",
