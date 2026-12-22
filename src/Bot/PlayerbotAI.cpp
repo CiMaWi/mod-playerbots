@@ -135,6 +135,7 @@
 #include "SpellMgr.h"
 #include "StallLog.h"
 #include "Steering.h"
+#include "TacticHooks.h"
 #include "TestConstraintStates.h"
 #include "TestConstraints.h"
 #include "TestOrders.h"
@@ -4294,8 +4295,8 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     // G4e: the own target before the cast (the focus act line, while the harness counts or the tactic is on here),
     // and an action on the focus target (never the own target), which gives the selection back after the cast, a
     // failed one too (FocusSelectionAfterCast)
-    bool const notesFocus = target != bot && (pvpTestCounting || TacticEnabledHere(TacticId::FocusTarget));
-    bool const onFocus = tactics->focusState && tactics->focusState->Target.Is(target->GetGUID());
+    bool const notesFocus = target != bot && (pvpTestCounting || TacticHooks::NotesFocus(this));
+    bool const onFocus = TacticHooks::OnFocus(*tactics, target);
     ObjectGuid ownBefore;
     if (notesFocus || onFocus)
     {
@@ -4303,8 +4304,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
         ownBefore = current ? current->GetGUID() : ObjectGuid::Empty;
     }
 
-    bool const focusAct = onFocus && ClassifyFocusAct(target->GetGUID().GetRawValue(), ownBefore.GetRawValue(),
-                                                      tactics->focusState->Target.Pick.Guid) == FocusAct::Focus;
+    bool const focusAct = onFocus && TacticHooks::IsFocusAct(*tactics, target, ownBefore);
     auto const restoreFocusSelection = [this, &oldSel, target, focusAct]()
     {
         if (focusAct)
@@ -4324,7 +4324,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
         // 180-degree arc (the engine tries again after CastRetryMs); else the snap, as before
         if (!FaceTarget(faceTo, TurnSnapSite::CastSpell))
         {
-            tactics->GetTurnState().NoteCastWait(target->GetGUID().GetRawValue(), getMSTime());
+            TacticHooks::NoteTurnWait(*tactics, target);
 
             SetNextCheckDelay(sPlayerbotAIConfig.NaturalFacing.CastRetryMs);
             restoreFocusSelection();
@@ -4333,7 +4333,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
         // failWithDelay = true;
     }
 
-    tactics->BeforeCast(target, spellInfo);
+    TacticHooks::EndTurnWait(this, target, spellInfo);
 
     if (failWithDelay)
     {
@@ -4467,8 +4467,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     bool atImmune = false;
     InterruptHit interruptHit;
     // G5c-c: the kick's cooldown and a heal it stops, while the Interrupt tactic follows the kick
-    bool const followsKick =
-        target != bot && InterruptFollows(sPlayerbotAIConfig.TacticInterrupt) && TacticEnabledHere(TacticId::Interrupt);
+    bool const followsKick = TacticHooks::FollowsKick(this, bot, target);
     if (counting || followsKick)
         interruptHit = ReadInterruptHit(bot, spellInfo, target);
     // FightActs (CFD1): an interrupt pressed in the open fight, vain when its target has no cast it can stop (read

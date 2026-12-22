@@ -76,6 +76,10 @@ public:
     OpponentMemory& GetOpponentMemory() { return opponentMemory; }
     ReactionBusyState& GetReactionBusy() { return reactionBusy; }
     bool HasFullSkillAbility() { return botSkill.Full(); }  // VS15
+    // At least one tactic is enabled here (PlayerbotAI::TacticEnabledHere): the first test of the hooks of the parked
+    // tactics in the base AI (TacticHooks.h). True in every arena while the control tactic is the base there.
+    // Read from the mask and the context when asked, so it never lags behind them. Defined in TacticHooks.h.
+    bool AnyOn() const;
     // The tactic gate (TacticGate.h, BotSkill): enabled here (mask and scope), known at the bot's skill and used in the
     // current window. Later tactics call this, then NoteTacticUse when they act.
     bool TacticActive(TacticId id);
@@ -119,10 +123,9 @@ public:
     // live test admits (TacticFollowers.h; true when it ran). probed: the check's context probe
     bool PreGate(uint32 work);
     bool OnCheck(uint32 nowMs, bool busyModel, TacticContext probed);
-    // The cast hooks, in PlayerbotAI::CastSpell: BeforeCast before the stand check (a turn wait's end), AfterCast
-    // after prepare() (the kick note, the cancel lag stamp, the harness counts, the focus act, the fake cast, the
-    // trace). note: what CastSpell read for the tactics before prepare() changed the target (BotTacticsInternal.h)
-    void BeforeCast(Unit* target, SpellInfo const* spellInfo);
+    // After prepare() in PlayerbotAI::CastSpell: the harness counts, the focus act and the trace, with the tactics'
+    // hooks (TacticHooks.h) in their order. note: what CastSpell read before prepare() changed the target
+    // (BotTacticsInternal.h)
     void AfterCast(uint32 spellId, SpellInfo const* spellInfo, Spell* spell, Unit* target, CastNote const& note);
     // The own cast, in UpdateAI while a spell prepares: OnOwnCast stamps its window and decides the busy stop for a
     // kick (true: the bot stops it); NoteUnfollowedStop, after the engines ran for a bot OnOwnCast stopped, notes a
@@ -146,9 +149,9 @@ public:
 
 private:
     // PlayerbotAI reads and writes the state in place where its own control flow decides (CS16e kept these):
-    // UpdateAI's timing flags, queued check (reactionBusy) and an own cast's end, CanCastSpell's
-    // cyclone chain (ccState), CastSpell's focus selection (focusState) and GetReactDelay (cadenceCombat)
+    // UpdateAI's timing flags, queued check (reactionBusy) and an own cast's end, and GetReactDelay (cadenceCombat)
     friend class PlayerbotAI;
+    friend struct TacticHooks;  // the tactic states where the base AI reads them
 
     void LogLiveMiss() const;
     // The miss switch's tactics bits (TimingRow, PreGateStep; PlayerbotAI::LogPreGateMisses)

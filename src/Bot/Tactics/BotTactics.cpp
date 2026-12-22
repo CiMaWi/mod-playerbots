@@ -39,6 +39,7 @@
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "TacticFollowers.h"
+#include "TacticHooks.h"
 
 namespace
 {
@@ -395,37 +396,10 @@ void BotTactics::LogLiveMiss() const
     }
 }
 
-// The cast hooks (CS5 design 4.1): CastSpell calls BeforeCast before its stand check and AfterCast once the cast
-// is prepared
-void BotTactics::BeforeCast(Unit* target, SpellInfo const* spellInfo)
-{
-    // G2a: a cast that waited for the bot's turn goes ahead (tactics.turnWaitMs; casts that need the facing only)
-    if (turnState && turnState->CastWaitSinceMs != 0 && (spellInfo->FacingCasterFlags & SPELL_FACING_FLAG_INFRONT))
-    {
-        // the span ends here whatever it was (a wait at another target, or one the bot gave up, counts nothing)
-        uint32 const waitMs = turnState->TakeCastWait(target->GetGUID().GetRawValue(), getMSTime());
-        if (waitMs != 0)
-        {
-            ++turnState->CastWaits;
-            turnState->CastWaitMs += waitMs;
-            botAI->CountTactic(TacticCounter::TurnWaitMs, waitMs);
-        }
-    }
-}
-
+// CastSpell calls AfterCast once the cast is prepared (the hooks before it: TacticHooks.h)
 void BotTactics::AfterCast(uint32 spellId, SpellInfo const* spellInfo, Spell* spell, Unit* target, CastNote const& note)
 {
-    if (note.followsKick && note.interruptHit.Use == InterruptUse::Kick)
-        NoteInterruptKick(botAI, bot, spellInfo, note.interruptHit, getMSTime());
-
-    // 13e-decide fix (Interrupt.SeeCancelLag): the bot pressed an interrupt at the enemy's cast; the ended bar it still
-    // sees is then no bait (no second interrupt on it, InterruptSpellTrigger)
-    if (interruptState && target && target != bot && sPlayerbotAIConfig.TacticInterrupt.SeeCancelLag &&
-        InterruptUseOf(spellInfo) != InterruptUse::None)
-    {
-        if (InterruptCastSlot* const slot = interruptState->Latest(target->GetGUID().GetCounter()))
-            slot->PressedMs = std::max(getMSTime(), 1u);
-    }
+    TacticHooks::NoteKick(botAI, bot, target, spellInfo, note);
 
     if (note.counting)
     {
@@ -473,9 +447,7 @@ void BotTactics::AfterCast(uint32 spellId, SpellInfo const* spellInfo, Spell* sp
     if (note.notesFocus)
         NoteFocusAct(botAI, bot, spellInfo, target, note.oldSel, note.ownBefore, note.counting, note.drGroup);
 
-    // G5e: a long cast may be a fake (one tactic test; a pending fake ends with a new long cast)
-    if (botAI->TacticEnabledHere(TacticId::Fake) || (fakeState && fakeState->Pending()))
-        DecideFakeCast(botAI, bot, spellId, getMSTime());
+    TacticHooks::DecideFake(botAI, bot, spellId);
 
     // G0e: a cast with a cast time begins (an instant one was cast inside prepare: its finish row is enough)
     if (NaturalTrace::Any())
