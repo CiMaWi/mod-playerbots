@@ -19,6 +19,7 @@
 #include "PossibleRpgTargetsValue.h"
 #include "PvpTriggers.h"
 #include "PvpValues.h"
+#include "ReachTargetActions.h"
 #include "RtiTargetValue.h"
 #include "ServerFacade.h"
 #include "Steering.h"
@@ -109,6 +110,10 @@ bool DropTargetAction::Execute(Event /*event*/)
     // {
     //     context->GetValue<ObjectGuid>("pull target")->Set(ObjectGuid::Empty);
     // }
+
+    // Before the engine's change, which forgets the fight's path
+    if (IsHiddenEnemyPlayer(bot, target))
+        StopReachPath(botAI);
 
     context->GetValue<Unit*>("current target")->Set(nullptr);
 

@@ -55,6 +55,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "PointMovementGenerator.h"
+#include "PvpValues.h"
 #include "ReachRule.h"
 #include "Spell.h"
 #include "SpellAuraEffects.h"
@@ -593,7 +594,8 @@ struct NearWorker
         float const distance = unit->GetExactDist2d(bot);
         if (distance > NEAR_YARDS)
             return;
-        bool const isNamed = Named(unit->GetGUID().GetRawValue());
+        // Being named shows no enemy player the bot does not perceive (VP.1)
+        bool const isNamed = Named(unit->GetGUID().GetRawValue()) && !IsHiddenEnemyPlayer(bot, unit);
         if (!isNamed && (!Enemy(unit, unit->ToCreature()) || !bot->CanSeeOrDetect(unit)))
             return;
         // A named unit is kept before any other

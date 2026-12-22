@@ -12,6 +12,10 @@
 
 class PlayerbotAI;
 
+// The path a reach ordered for the fight ends where the bot stands, with its wait; another move goes on. For a target
+// the bot no longer perceives (VP.1)
+void StopReachPath(PlayerbotAI* botAI);
+
 class ReachTargetAction : public MovementAction
 {
 public:
