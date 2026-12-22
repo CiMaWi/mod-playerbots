@@ -141,10 +141,10 @@ bool StartWayOrder(PlayerbotAI* botAI, Player* bot, float x, float y, float z, f
 // The quest route's orders (questing WQ18b, PlannerService's StartRoute). OrderNeedOpen: the test of whether a need
 // an order expects is open for the bot now (GoalApply::AdvanceRoute's `open`), over one count of the bot's log.
 // StartRouteOrder: DoQuest in order mode on the route's order, its Status row's word `word`; false while the quest
-// index builds or for an order of another map. MarkOrderReplaced: the executor's running order, when it is this one,
-// ends as replaced at its next tick (true) or goes on (false). OrderWorking (questing-3 QT29): whether the executor
-// runs this order as a working field order (QuestFieldExec::Working). OrderArrived (QT37): none when the executor does
-// not run this order, else whether it has arrived at its present aim. MarkOrderWaits (QT30): the newest route begins
+// index builds (one of another map starts too, its walk a trip: PB16a). MarkOrderReplaced: the executor's running
+// order, when it is this one, ends as replaced at its next tick (true) or goes on (false). OrderWorking (questing-3
+// QT29): whether the executor runs this order as a working field order. OrderArrived (QT37): none when the executor
+// does not run it, else whether it has arrived at its present aim. MarkOrderWaits (QT30): the newest route begins
 // with this order and prices its stay at `pricedMinutes`; when the executor runs it and had reported its node as seen
 // empty, the order waits there for that time (QuestFieldExec::BeginPaidWait), with one `paid_wait` decision row.
 // MarkOrderKept (questing-3 QT13): the newest plan keeps this order, as its route's first stop or (`working`) as an
