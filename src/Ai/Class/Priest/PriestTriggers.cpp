@@ -25,7 +25,7 @@ bool InnerFireTrigger::IsActive()
 bool FearWardOnMainTankTrigger::IsActive()
 {
     uint32 const spellId = AI_VALUE2(uint32, "spell id", spell);
-    if (!spellId || bot->HasSpellCooldown(spellId))
+    if (!spellId || bot->GetSpellHistory()->HasCooldown(spellId))
         return false;
 
     return BuffOnMainTankTrigger::IsActive();

@@ -200,7 +200,7 @@ BotView ViewOfBot(Player* bot, Record const& record, SpellInfo const* spellInfo,
     // the handler queues a packet it cannot cast now (the spell queue), so a cast, a waiting request or the global
     // cooldown is busy; so is a timed use until its row
     view.busy = pending || bot->IsNonMeleeSpellCast(false, false, true) || !bot->SpellQueue.empty() ||
-                (spellInfo && bot->GetGlobalCooldownMgr().HasGlobalCooldown(spellInfo));
+                (spellInfo && bot->GetSpellHistory()->HasGlobalCooldown(spellInfo));
     view.alive = bot->IsAlive();
     view.lostControl = static_cast<std::uint8_t>(
         (bot->HasUnitState(UNIT_STATE_STUNNED) ? LostControl::Stunned : 0) |
@@ -480,8 +480,8 @@ Signs SignsOf(Player* bot, Found const& found, ObjectGuid itemGuid)
     signs.count = bot->GetItemCount(found.record->itemEntry);
     Item* item = bot->GetItemByGuid(itemGuid);
     signs.charges = item ? item->GetSpellCharges(found.record->spellIndex) : 0;
-    signs.cooldownMs = bot->GetSpellCooldownDelay(found.record->spellId);
-    signs.globalCooldown = bot->GetGlobalCooldownMgr().HasGlobalCooldown(found.spellInfo);
+    signs.cooldownMs = bot->GetSpellHistory()->GetRemainingCooldown(found.spellInfo, found.record->itemEntry);
+    signs.globalCooldown = bot->GetSpellHistory()->HasGlobalCooldown(found.spellInfo);
     signs.potion = bot->GetLastPotionId();
     return signs;
 }
@@ -1073,10 +1073,9 @@ Request Worn(Player* bot, std::uint8_t slot, Caller caller)
 
 std::uint32_t CooldownLeftMs(Player* bot, std::uint32_t spellId, std::uint32_t itemEntry)
 {
-    std::uint32_t left = 0;
-    if (itemEntry && bot->HasSpellItemCooldown(spellId, itemEntry))
-        left = std::max<std::uint32_t>(1, bot->GetSpellCooldownDelay(spellId));
-    left = std::max(left, bot->GetSpellCooldownDelay(spellId));
+    // The item's entry finds a cooldown its category shares with other items (SpellHistory keeps those of items apart)
+    SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellId);
+    std::uint32_t const left = info ? bot->GetSpellHistory()->GetRemainingCooldown(info, itemEntry) : 0;
     return std::max(left, OwnCooldownLeft(bot, spellId));
 }
 
@@ -1159,7 +1158,7 @@ void AddUsable(Player* bot, Item* item, ItemUseIndex const& index, std::vector<U
         if (kind == Kind::Unclassified || !record.spellId)
             continue;
         out.push_back({entry, item->GetCount(), record.spellId, static_cast<std::uint8_t>(kind),
-                       bot->HasSpellCooldown(record.spellId) ? bot->GetSpellCooldownDelay(record.spellId) : 0});
+                       CooldownLeftMs(bot, record.spellId, entry)});
         return;
     }
 }

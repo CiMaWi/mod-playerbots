@@ -81,7 +81,7 @@ public:
             ResetMap();
     }
 
-    void AddToObjectUpdate() override {}
+    bool AddToObjectUpdate() override { return true; }
     void RemoveFromObjectUpdate() override {}
 };
 

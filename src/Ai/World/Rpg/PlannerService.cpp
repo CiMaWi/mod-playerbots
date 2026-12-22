@@ -3499,7 +3499,7 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion)
     FillQuests(bot, snapshot);
     snapshot.hasHearthstone = bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1);
     snapshot.hearth = {bot->m_homebindMapId, bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ};
-    snapshot.hearthCooldownMs = bot->GetSpellCooldownDelay(SPELL_HEARTHSTONE);
+    snapshot.hearthCooldownMs = bot->GetSpellHistory()->GetRemainingCooldown(SPELL_HEARTHSTONE);
     for (uint32 node = 1; node <= TAXI_WORDS * 32; ++node)
         if (bot->m_taxi.IsTaximaskNodeKnown(node))
             snapshot.taxiMask[(node - 1) / 32] |= 1u << ((node - 1) % 32);
@@ -4729,7 +4729,7 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
     // Planner-4 PW1: a held stone on cooldown keeps rest in the list past the bound (only read there)
     bool const stoneCooling =
         reason == GoalApply::Fallback::NoOptionStuck && TestConstraints::HearthAllowed(botAI->testConstraints) &&
-        bot->HasSpellCooldown(SPELL_HEARTHSTONE) && bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1);
+        bot->GetSpellHistory()->HasCooldown(SPELL_HEARTHSTONE) && bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1);
     return {false, false, GoalApply::FallbackWord(reason), true, note, GoalApply::BoundMoves(reason, stoneCooling)};
 }
 

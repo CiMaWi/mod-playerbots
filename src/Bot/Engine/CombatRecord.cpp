@@ -1396,7 +1396,7 @@ bool BigCooldownReady(Player* bot)
     {
         if (spell->State == PLAYERSPELL_REMOVED || !spell->Active || !spell->IsInSpec(spec))
             continue;
-        if (BigCooldown(sSpellMgr->GetSpellInfo(id)) && !bot->HasSpellCooldown(id))
+        if (BigCooldown(sSpellMgr->GetSpellInfo(id)) && !bot->GetSpellHistory()->HasCooldown(id))
             return true;
     }
     return false;

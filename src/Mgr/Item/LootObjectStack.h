@@ -137,7 +137,8 @@ public:
     void BeginLoot(ObjectGuid guid, uint32 now);
     bool OwnsCast(Spell const* spell) const;
     bool LootOpened(ObjectGuid guid);
-    void CompleteResponse(ObjectGuid guid, uint32 gold, uint32 stored, bool leftForRoom);
+    // keepsEmpty: a corpse with nothing stored waits like a game object (a dungeon key left for a human, #3102)
+    void CompleteResponse(ObjectGuid guid, uint32 gold, uint32 stored, bool leftForRoom, bool keepsEmpty = false);
     bool AcceptUnsolicitedLoot(ObjectGuid guid);
     void Cancel(std::string_view reason);
     void Observe(uint32 now, bool canMove);

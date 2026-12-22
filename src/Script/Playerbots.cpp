@@ -61,6 +61,7 @@
 #include "LoadoutBuy.h"
 #include "LoadoutStore.h"
 #include "LoadoutSwap.h"
+#include "LootAction.h"
 #include "LootObjectStack.h"
 #include "MatchLog.h"
 #include "Matchmaker.h"
@@ -363,10 +364,6 @@ public:
     {
     }
 
-    // The player's map thread, every map arrival: a bot whose active talent group is not its place's queues the
-    // context swap (loadouts WLO3; the carrier of the leave's teleport and of a deferral)
-    void OnPlayerMapChanged(Player* player) override { Loadout::OnMapChanged(player); }
-
     // The player's thread, every skill line set: a bot's profession learned or lost (WR2's ProfessionHeld row)
     void OnPlayerSetSkill(Player* player, uint32 skillId, uint32 value, uint32 /*max*/, uint32 /*step*/,
                           uint32 newValue) override
@@ -480,6 +477,7 @@ public:
     void OnPlayerCreatureKillCredit(Player* player, Creature* killed) override
     {
         GuildTaskMgr::instance().CheckKillTask(player, killed);
+        StoreLootAction::HandOffKeyClaim(killed);
         // The bot's own kill (its pet's, its totem's, a tapped one: the hook fires for the loot recipient) enters its
         // loot list at once (WT44): found only by the "often" scan, the corpse lay out of reach when a trip or the
         // mount carried the bot on first. Add records the guid; whether it can be looted is checked when picked. The
@@ -551,6 +549,26 @@ public:
         */
 
         return true;
+    }
+
+    // Bots update map strategies in HandleTeleportAck, which selfbots never reach.
+    // The player's map thread, every map arrival
+    void OnPlayerMapChanged(Player* player) override
+    {
+        // A bot whose active talent group is not its place's queues the context swap (loadouts WLO3; the carrier of the
+        // leave's teleport and of a deferral)
+        Loadout::OnMapChanged(player);
+
+        if (!IsSelfBot(player))
+            return;
+
+        PlayerbotAI* botAI = GET_PLAYERBOT_AI(player);
+
+        if (sPlayerbotAIConfig.ApplyInstanceStrategies)
+            botAI->ApplyInstanceStrategies(player->GetMapId(), true);
+
+        if (sPlayerbotAIConfig.RestrictHealerDPS)
+            botAI->EvaluateHealerDpsStrategy();
     }
 
     void OnPlayerAfterUpdate(Player* player, uint32 diff) override
@@ -1129,6 +1147,7 @@ void AddSC_MagtheridonBotScripts();
 void AddSC_RubySanctumBotScripts();
 void AddSC_SerpentshrineCavernBotScripts();
 void AddSC_TempestKeepBotScripts();
+void AddSC_SunwellBotScripts();
 void AddSC_randombot_level_mgr();
 void AddSC_world_log();
 void AddSC_bot_watch();
@@ -1178,6 +1197,7 @@ void AddPlayerbotsScripts()
     AddSC_RubySanctumBotScripts();
     AddSC_SerpentshrineCavernBotScripts();
     AddSC_TempestKeepBotScripts();
+    AddSC_SunwellBotScripts();
     AddSC_randombot_level_mgr();
     AddSC_world_log();
     AddSC_bot_watch();

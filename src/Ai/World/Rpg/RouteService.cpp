@@ -15,6 +15,7 @@
 #include "PerfMonitor.h"
 #include "Player.h"
 #include "PlayerbotAIConfig.h"
+#include "SpellHistory.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "StartingHistoryRules.h"
@@ -68,11 +69,11 @@ Snapshot FillSnapshot(Player const* bot, std::uint32_t requestId)
             snapshot.LearnTaxiNode(node);
     snapshot.hasHearthstone = bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1);
     snapshot.hearth = {bot->m_homebindMapId, bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ};
-    snapshot.hearthCooldownMs = bot->GetSpellCooldownDelay(SPELL_HEARTHSTONE);
+    snapshot.hearthCooldownMs = bot->GetSpellHistory()->GetRemainingCooldown(SPELL_HEARTHSTONE);
     for (Teleport& teleport : ClassTeleports(bot->getClass()))
         if (bot->HasSpell(teleport.spell))
         {
-            teleport.cooldownMs = bot->GetSpellCooldownDelay(teleport.spell);
+            teleport.cooldownMs = bot->GetSpellHistory()->GetRemainingCooldown(teleport.spell);
             snapshot.teleports.push_back(teleport);
         }
     snapshot.mounted = bot->IsMounted();

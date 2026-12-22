@@ -277,7 +277,7 @@ bool SpellNoCooldownTrigger::IsActive()
     if (!spellId)
         return false;
 
-    return !bot->HasSpellCooldown(spellId);
+    return !bot->GetSpellHistory()->HasCooldown(spellId);
 }
 
 bool SpellCooldownTrigger::IsActive()
@@ -286,7 +286,7 @@ bool SpellCooldownTrigger::IsActive()
     if (!spellId)
         return false;
 
-    return bot->HasSpellCooldown(spellId);
+    return bot->GetSpellHistory()->HasCooldown(spellId);
 }
 
 RandomTrigger::RandomTrigger(PlayerbotAI* botAI, std::string const name, int32 probability)
@@ -399,7 +399,7 @@ bool InterruptEndedBarInterrupted(Unit* target, InterruptCastSlot const& slot)
         return true;
 
     Player const* const player = target->ToPlayer();
-    return player && player->HasSpellCooldown(slot.SpellId);
+    return player && player->GetSpellHistory()->HasCooldown(slot.SpellId);
 }
 
 // IsInterruptableSpellCasting's check of the bot's own spell (known, the target not immune to its interrupt) without

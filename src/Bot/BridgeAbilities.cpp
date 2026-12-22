@@ -393,7 +393,7 @@ Refusal CastCheck(ActFacts const& act)
     if (target != act.Bot && !act.Bot->IsWithinDistInMap(target, spell->GetMaxRange(true, act.Bot)))
         return Refusal::TooFar;
 
-    return act.Bot->HasSpellCooldown(spell->Id) || !CanPay(act.Bot, spell) ? Refusal::CannotNow : Refusal::None;
+    return act.Bot->GetSpellHistory()->HasCooldown(spell->Id) || !CanPay(act.Bot, spell) ? Refusal::CannotNow : Refusal::None;
 }
 
 // One cast through playerbots' own path: dismounted first, standing up and still (as CastCustomSpellAction; a seated
@@ -426,7 +426,7 @@ Result CastOnce(ActFacts const& act, Refusal& why)
 
     LOG_DEBUG("playerbots", "Bridge cast {} by {} on {}: {} (prepare {}, seated {}, casting {}, gcd {})", spell->Id,
               bot->GetName(), target->GetName(), checked ? "failed" : "refused", act.Ai->LastPrepareResult(), seated,
-              bot->IsNonMeleeSpellCast(false), bot->GetGlobalCooldownMgr().HasGlobalCooldown(spell));
+              bot->IsNonMeleeSpellCast(false), bot->GetSpellHistory()->HasGlobalCooldown(spell));
     return checked ? Result::Failed : Refuse(why, Refusal::CannotNow);
 }
 
