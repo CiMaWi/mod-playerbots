@@ -60,6 +60,7 @@
 #include "Tactics.h"
 #include "TestConstraints.h"
 #include "TestOrders.h"
+#include "Timer.h"
 #include "Transport.h"
 #include "World.h"
 #include "WorldPacket.h"
@@ -2168,7 +2169,7 @@ bool PvpTestMgr::HandleArenaCommand(ChatHandler* handler, char const* args)
         }
     }
 
-    params.MatchId = Acore::StringFormat("m-single-{}-{}", std::time(nullptr), ++manager._singleCounter);
+    params.MatchId = Acore::StringFormat("m-single-{}-{}", GetEpochTime().count(), ++manager._singleCounter);
     WorldSession* session = handler->GetSession();
     ObjectGuid const issuer = session && session->GetPlayer() ? session->GetPlayer()->GetGUID() : ObjectGuid::Empty;
     std::unique_ptr<PvpTestArenaJob> job =
@@ -2405,7 +2406,7 @@ bool PvpTestMgr::HandlePlanStartCommand(ChatHandler* handler, char const* args)
 
     WorldSession* session = handler->GetSession();
     plan->Issuer = session && session->GetPlayer() ? session->GetPlayer()->GetGUID() : ObjectGuid::Empty;
-    plan->Id = Acore::StringFormat("p-{}", std::time(nullptr));
+    plan->Id = Acore::StringFormat("p-{}", GetEpochTime().count());
     manager._plan = std::move(plan);
     manager._planTickMs = TickIntervalMs;  // the first matches launch on the next tick
     handler->PSendSysMessage("{}", manager.DescribePlan());

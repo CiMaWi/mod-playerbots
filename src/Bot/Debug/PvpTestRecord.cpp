@@ -18,6 +18,7 @@
 #include "Log.h"
 #include "StringFormat.h"
 #include "Tactics.h"
+#include "Timer.h"
 
 namespace
 {
@@ -181,7 +182,7 @@ std::string PvpTestRecordWriter::ClassName(uint8 classId) { return classId <= Ma
 
 std::string PvpTestRecordWriter::IsoTimeNow()
 {
-    std::time_t const now = std::time(nullptr);
+    std::time_t const now = GetEpochTime().count();
     std::tm utc{};
 #ifdef _WIN32
     gmtime_s(&utc, &now);
