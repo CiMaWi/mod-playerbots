@@ -38,6 +38,11 @@ inline constexpr auto MaelstromHealRows = spec::Rows(
     spec::Heal("lesser healing wave", spec::HealthTier::Low, spec::HealScope::Self),
     spec::Heal("healing wave", spec::HealthTier::Low, spec::HealScope::Self).Requires(NotKnows("lesser healing wave")));
 
+// Heroism and Bloodlust: the core refuses each on the bot's own Exhaustion or Sated (KC.70)
+inline constexpr auto LustRows =
+    spec::Rows(spec::Cooldown("heroism", spec::CooldownUse::Damage).When(spec::Lacks("exhaustion")).Option("boost"),
+               spec::Cooldown("bloodlust", spec::CooldownUse::Damage).When(spec::Lacks("sated")).Option("boost"));
+
 // Option "cure": Cleanse Spirit (a Restoration talent) for poison, disease and curse, Cure Toxins right under the
 // poison and disease rows as its fall-back; the party pick holds the bot itself (CF.278)
 inline constexpr auto CureRows =

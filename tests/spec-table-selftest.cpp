@@ -2489,6 +2489,61 @@ void TestShamanHex()
     Check(!ShamanHexHolds(mutant), "enh: mutant: the Hex row below the damage rows fails the rule");
 }
 
+// KC14c-1 (KC.70): Elemental casts Lava Burst above Chain Lightning, and every lust row skips a bot under the aura
+// the core refuses it on
+bool ShamanOrderHolds(std::vector<spec::Row> const& rows)
+{
+    auto const at = [&](std::string_view action)
+    {
+        for (std::size_t i = 0; i < rows.size(); ++i)
+            if (rows[i].action == action)
+                return static_cast<int>(i);
+        return -1;
+    };
+    int const shock = at("flame shock");
+    int const burst = at("lava burst");
+    return shock >= 0 && shock < burst && burst < at("chain lightning") && at("chain lightning") < at("earth shock") &&
+           at("earth shock") < at("lightning bolt");
+}
+
+bool ShamanLustHolds(std::vector<spec::Row> const& rows)
+{
+    std::size_t lust = 0;
+    for (spec::Row const& row : rows)
+    {
+        if (row.action != "heroism" && row.action != "bloodlust")
+            continue;
+        ++lust;
+        std::string_view const aura = row.action == "heroism" ? "exhaustion" : "sated";
+        bool holds = false;
+        for (uint8_t t = 0; t < row.whenCount; ++t)
+            holds = holds || (row.when[t].atom == spec::Atom::Lacks && row.when[t].name == aura);
+        if (!holds)
+            return false;
+    }
+    return lust == 2;
+}
+
+void TestShamanOrderAndLust()
+{
+    std::vector<spec::Row> const ele = RowsOf(shaman::ElementalTable.View());
+    std::vector<spec::Row> const enh = RowsOf(shaman::EnhancementTable.View());
+    std::vector<spec::Row> const resto = RowsOf(shaman::RestoTable.View());
+    Check(ShamanOrderHolds(ele), "ele: Flame Shock, Lava Burst, Chain Lightning, Earth Shock, Lightning Bolt");
+    Check(ShamanLustHolds(ele) && ShamanLustHolds(enh) && ShamanLustHolds(resto),
+          "shaman: Heroism lacks Exhaustion, Bloodlust lacks Sated in all three tables");
+
+    std::vector<spec::Row> mutant = ele;
+    std::stable_partition(mutant.begin(), mutant.end(),
+                          [](spec::Row const& row) { return row.action != "lava burst"; });
+    Check(!ShamanOrderHolds(mutant), "ele: mutant: Lava Burst below Chain Lightning fails the rule");
+    mutant = resto;
+    for (spec::Row& row : mutant)
+        if (row.action == "bloodlust")
+            row = WithoutTerm(row, spec::Atom::Lacks);
+    Check(!ShamanLustHolds(mutant), "resto: mutant: Bloodlust without its Lacks term fails the rule");
+}
+
 int main()
 {
     TestInvariant();
@@ -2530,6 +2585,7 @@ int main()
     TestPriestDisciplineDepth();
     TestShamanSelfHeal();
     TestShamanHex();
+    TestShamanOrderAndLust();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

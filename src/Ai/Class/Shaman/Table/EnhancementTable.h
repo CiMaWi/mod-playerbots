@@ -34,8 +34,7 @@ inline constexpr auto EnhancementRows = spec::Rows(
     spec::Renewal("call of the elements", Subject::Totem)
         .Instead("call of the elements")
         .When(spec::Trigger("enemy within melee")),
-    CasterTotemRows, race::RaceCooldownRows, spec::Cooldown("heroism", spec::CooldownUse::Damage).Option("boost"),
-    spec::Cooldown("bloodlust", spec::CooldownUse::Damage).Option("boost"),
+    CasterTotemRows, race::RaceCooldownRows, LustRows,
     spec::Cooldown("fire elemental totem melee", spec::CooldownUse::Damage).Option("boost"),
     spec::Aoe("fire nova", spec::Centre::Totem, 3).Option("aoe"),
     spec::Recover("shamanistic rage", spec::ManaTier::Medium),

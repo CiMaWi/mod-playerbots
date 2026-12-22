@@ -32,18 +32,17 @@ inline constexpr auto ElementalRows = spec::Rows(
     // Rotation: the hold heads it (KC.71)
     spec::Control("hex"), PetRows,
     spec::Renewal("call of the elements", Subject::Totem).Instead("call of the elements"), CasterTotemRows,
-    race::RaceCooldownRows, spec::Cooldown("heroism", spec::CooldownUse::Damage).Option("boost"),
-    spec::Cooldown("bloodlust", spec::CooldownUse::Damage).Option("boost"),
+    race::RaceCooldownRows, LustRows,
     spec::Cooldown("elemental mastery", spec::CooldownUse::Damage).When(spec::Trigger("elemental mastery")),
     spec::Cooldown("fire elemental totem", spec::CooldownUse::Damage).Option("boost"),
     spec::Aoe("fire nova", spec::Centre::Totem, 3).Option("aoe"), spec::Renewal("water shield", Subject::Self),
     spec::Renewal("lightning shield", Subject::Self).Requires(NotKnows("water shield")),
     spec::Recover("thunderstorm", spec::ManaTier::High),
+    // Lava Burst above Chain Lightning (KC.70); its action wants the bot's own Flame Shock on the target
+    spec::Renewal("flame shock", Subject::TargetMine), spec::Spender("lava burst"),
     // the old "chain lightning no cd" fired on one target too: its cooldown is the cast gate's
     spec::Spender("chain lightning").Option("aoe"),
-    spec::Spender("earth shock").When(spec::Trigger("earth shock execute")),
-    // above Lava Burst, whose action wants the bot's own Flame Shock on the target (SHAMAN-08)
-    spec::Renewal("flame shock", Subject::TargetMine), spec::Spender("lava burst"), spec::Spender("lightning bolt"),
+    spec::Spender("earth shock").When(spec::Trigger("earth shock execute")), spec::Spender("lightning bolt"),
     // Filler
     spec::Filler("melee"));
 
