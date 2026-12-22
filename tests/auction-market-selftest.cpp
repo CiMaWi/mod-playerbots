@@ -29,7 +29,7 @@
 // vendor. --preset queue runs the invented markets over the seeds under the invariants and prints, as markdown,
 // each property's verdict on the queue rule (met on every seed, failed on none, else unstable, with its measure's
 // spread; printed, not required) and each market's typical price per model hour. Usage: auction-market-selftest <repo>
-// [--preset NAME|queue|made-up|asked-crafter|sale-inputs] [--hours H] [--seed S] [--print] [--rate R]
+// [--preset NAME|queue|made-up|asked-crafter|sale-inputs|crafted-use] [--hours H] [--seed S] [--print] [--rate R]
 // [--visits V] [--buyers none|sponsor,bought-profession,resale]. Exit code 1 on a failed check. A preset's print:
 // `<exe> <repo> --preset night --print` (server-tools.md, Market simulation).
 #include <algorithm>
@@ -56,8 +56,11 @@
 
 #include "AuctionMarketSim.h"
 #include "AuctionMarketStates.h"
+#include "AuctionMarketUses.h"
 #include "AuctionRules.h"
+#include "CraftedUses.h"
 #include "GearWorthRules.h"
+#include "ItemUseFacts.h"
 #include "MarketRules.h"
 #include "MaterialRules.h"
 #include "PlannerSnapshot.h"
@@ -4168,6 +4171,242 @@ void SaleInputReport(std::string const& repo, std::uint32_t seedCount)
     std::cout << "\n## Stop condition (PLAN EC47): " << (fired ? "FIRED" : "NOT FIRED") << "\n\n" << verdicts;
 }
 
+// Economy EC59a (EC.26): buyers who want what a player can craft (AuctionMarketUses.h), and the order their gold goes
+// in: healing and the other fight items, bags, path materials, gear, then buffs and coatings, then a crafter's inputs
+struct UseFixtures
+{
+    std::shared_ptr<Recipes::RecipeIndex> index{std::make_shared<Recipes::RecipeIndex>()};
+    std::vector<MarketStates::UseGood> uses;
+    std::vector<Goods> goods;
+};
+
+UseFixtures LoadUseFixtures(std::string const& repo)
+{
+    UseFixtures fixtures;
+    std::string error;
+    std::string core;
+    std::vector<AuctionRules::ItemInput> inputs;
+    Check(Recipes::RecipeIndex::Parse(ReadFile(repo + "/tests/fixtures/recipe-index-dump.txt"), *fixtures.index, error),
+          "crafted use: the recipe index dump parses: " + error);
+    Check(
+        AuctionRules::ParseInputs(ReadFile(repo + "/tests/fixtures/auction-reference-inputs.txt"), inputs, core, error),
+        "crafted use: the reference inputs parse: " + error);
+    AuctionRules::Table const table = AuctionRules::Build(inputs, *fixtures.index);
+    std::unordered_map<std::uint32_t, AuctionRules::ItemInput> templates;
+    for (AuctionRules::ItemInput const& input : table.inputs)
+        templates.emplace(input.id, input);
+    std::map<std::uint32_t, std::uint32_t> crafted;
+    std::set<std::uint32_t> rows;
+    for (CraftedUses::Good const& good : CraftedUses::Goods(CraftedUses::Rows(*fixtures.index, &table)))
+    {
+        crafted.emplace(good.item, good.copper);
+        rows.insert(good.item);
+    }
+    for (Recipes::Recipe const& recipe : fixtures.index->Recipes())
+        if (std::find(MarketStates::USE_ITEMS.begin(), MarketStates::USE_ITEMS.end(), recipe.product) !=
+            MarketStates::USE_ITEMS.end())
+            for (Recipes::ItemCount const& reagent : recipe.reagents)
+                rows.insert(reagent.item);
+    for (std::uint32_t const item : rows)
+        fixtures.goods.push_back(GoodsRow(templates, table, item));
+    std::istringstream dump(ReadFile(repo + "/tests/fixtures/item-use-dump.txt"));
+    std::string line;
+    while (std::getline(dump, line))
+        if (std::optional<ItemUse::DumpRow> const row = ItemUse::ParseDumpLine(line))
+            if (row->record.source == ItemUse::Source::ItemSpell && row->record.consumed)
+                if (auto const good = crafted.find(row->record.itemEntry); good != crafted.end())
+                {
+                    AuctionRules::ItemInput const& item = templates[good->first];
+                    fixtures.uses.push_back({row->record, good->second,
+                                             item.vendorStocked ? item.buyPrice / std::max(item.buyCount, 1u) : 0,
+                                             item.sellPrice, item.requiredLevel});
+                }
+    Check(fixtures.uses.size() > 200, "crafted use: the item-use dump has the crafted goods' records");
+    return fixtures;
+}
+
+std::pair<std::uint64_t, std::uint64_t> SoldOf(Result const& result, std::uint32_t item)
+{
+    std::pair<std::uint64_t, std::uint64_t> sold;  // units, copper
+    for (HourTally const& hour : result.hours)
+        if (auto const units = hour.saleUnits.find(item); units != hour.saleUnits.end())
+        {
+            sold.first += units->second;
+            sold.second += hour.saleCopper.at(item);
+        }
+    return sold;
+}
+
+std::uint64_t CraftedOf(Result const& result, std::uint32_t item)
+{
+    auto const found = result.items.find(item);
+    return found == result.items.end() ? 0 : found->second.crafted;
+}
+
+bool AskedOf(Result const& result, std::uint32_t item)
+{
+    auto const found = result.items.find(item);
+    return found != result.items.end() && !found->second.asked.empty();
+}
+
+void CheckCraftedUseRun(Result const& off, Result const& on, std::string const& what)
+{
+    using namespace MarketStates;
+    CheckClean(off, what + ", rule off");
+    CheckClean(on, what + ", rule on");
+    std::uint64_t before = 0;
+    for (std::uint32_t const item : USE_ITEMS)
+        before += SoldOf(off, item).first + CraftedOf(off, item) + (AskedOf(off, item) ? 1 : 0);
+    Check(!before, what + ", rule off: nobody asks for, makes or buys what only a player makes");
+    std::uint64_t low = 0;
+    std::uint64_t high = 0;
+    for (std::uint32_t const item : {LOW_BATTLE_ELIXIR, LOW_GUARDIAN_ELIXIR, HIGH_GUARDIAN_ELIXIR})
+    {
+        Check(AskedOf(on, item) && CraftedOf(on, item) > 0,
+              what + ", rule on: elixir " + std::to_string(item) + " is asked for and made");
+        low += on.items.at(item).bandSales[LOW_BUYER_BAND];
+        high += on.items.at(item).bandSales[HIGH_BUYER_BAND];
+    }
+    Check(low > 0 && high > 0, what + ", rule on: buyers of both level bands buy elixirs (" + std::to_string(low) +
+                                   " and " + std::to_string(high) + " lots)");
+    Check(SoldOf(on, LOOTED_POTION).first > 0, what + ", rule on: the looted potion sells");
+    Check(!SoldOf(on, DEAR_FLASK).first && !CraftedOf(on, DEAR_FLASK) && !AskedOf(on, DEAR_FLASK),
+          what + ", rule on: a flask dearer than its use is neither bought, asked for nor made");
+    Check(!on.outOfOrder && !on.useOverWorth, what + ", rule on: funded in order, none above its worth");
+}
+
+void CheckFundingOrder(std::string const& repo)
+{
+    using namespace MarketStates;
+    auto const sold = [](Result const& result)
+    {
+        return std::array<bool, 3>{SoldOf(result, ORDER_POTION).first > 0, SoldOf(result, GEAR_ITEM).first > 0,
+                                   SoldOf(result, ORDER_ELIXIR).first > 0};
+    };
+    std::uint32_t right = 0;
+    std::uint32_t wrong = 0;
+    for (std::uint32_t seed = 1; seed <= 8; ++seed)
+    {
+        Result const rule = Sim(FundingMarket(seed)).Run();
+        Result const broken = Sim(FundingMarket(seed), Fault::BuffsFirst).Run();
+        CheckClean(rule, "funding order seed " + std::to_string(seed));
+        right += sold(rule) == std::array<bool, 3>{true, true, false} && !rule.outOfOrder ? 1 : 0;
+        wrong += sold(broken) == std::array<bool, 3>{true, false, true} ? 1 : 0;
+    }
+    Check(right == 8, "funding order (EC59a): a purse for two of three buys the potion and the gear, not the elixir (" +
+                          std::to_string(right) + " of 8 seeds)");
+    Check(wrong == 8,
+          "funding order (EC59a): control, a buff funded with the potions takes the gear's gold (caught in " +
+              std::to_string(wrong) + " of 8 seeds)");
+
+    auto const index = std::make_shared<Recipes::RecipeIndex>();
+    std::string error;
+    Check(Recipes::RecipeIndex::Parse(ReadFile(repo + "/tests/fixtures/recipe-index-dump.txt"), *index, error),
+          "funding order: the recipe index dump parses: " + error);
+    Result const rule = Sim(FundedCrafterMarket(index, 1)).Run();
+    Result const broken = Sim(FundedCrafterMarket(index, 1), Fault::InputsFirst).Run();
+    CheckClean(rule, "funding order, a crafter");
+    Check(rule.inputPurchases > 0 && SoldOf(rule, ORDER_ELIXIR).first > 0 && !rule.outOfOrder,
+          "funding order (EC59a): a crafter pays for its own elixirs before its products' inputs (" +
+              std::to_string(rule.inputPurchases) + " inputs, " + std::to_string(SoldOf(rule, ORDER_ELIXIR).first) +
+              " elixirs)");
+    Check(broken.outOfOrder > 0, "funding order (EC59a): control, inputs bought first are caught (" +
+                                     std::to_string(broken.outOfOrder) + " purchases)");
+}
+
+void CheckCraftedUse(std::string const& repo)
+{
+    using namespace MarketStates;
+    UseFixtures const fixtures = LoadUseFixtures(repo);
+    auto const run = [&fixtures](bool crafted, bool cheap)
+    {
+        return Sim(CraftedUseMarket(fixtures.uses, fixtures.goods, fixtures.index, LIVE_RATE, 1, crafted, cheap)).Run();
+    };
+    Result const on = run(true, false);
+    CheckCraftedUseRun(run(false, false), on, "crafted use");
+    Check(Digest(on) == Digest(run(true, false)), "crafted use: the same seed gives the same run");
+    std::uint64_t const cheap = SoldOf(run(true, true), DEAR_FLASK).first;
+    Check(cheap > 0,
+          "crafted use: control, the same flasks under their use are bought (" + std::to_string(cheap) + ")");
+    CheckFundingOrder(repo);
+}
+
+void CraftedUseReport(std::string const& repo, std::uint32_t seedCount)
+{
+    using namespace MarketStates;
+    UseFixtures const fixtures = LoadUseFixtures(repo);
+    struct Sum
+    {
+        std::uint64_t made{0};
+        std::uint64_t sold{0};
+        std::vector<double> price;
+        std::vector<double> open;
+    };
+    std::array<std::map<std::uint32_t, Sum>, 2> arms;
+    std::uint64_t looted = 0;
+    std::uint64_t otherAsks = 0;
+    for (std::uint32_t seed = 1; seed <= seedCount; ++seed)
+    {
+        std::array<Result, 2> runs;
+        for (std::size_t arm = 0; arm < 2; ++arm)
+        {
+            runs[arm] =
+                Sim(CraftedUseMarket(fixtures.uses, fixtures.goods, fixtures.index, LIVE_RATE, seed, arm == 1)).Run();
+            for (std::uint32_t const item : USE_ITEMS)
+            {
+                Sum& sum = arms[arm][item];
+                auto const [units, copper] = SoldOf(runs[arm], item);
+                sum.made += CraftedOf(runs[arm], item);
+                sum.sold += units;
+                if (units)
+                    sum.price.push_back(static_cast<double>(copper) / static_cast<double>(units));
+                sum.open.push_back(AskPathOf(runs[arm], item).end);
+            }
+        }
+        looted += runs[1].unitsCome;
+        for (auto const& [item, tally] : runs[1].items)
+            otherAsks +=
+                std::find(USE_ITEMS.begin(), USE_ITEMS.end(), item) == USE_ITEMS.end() ? tally.asked.size() : 0;
+        CheckCraftedUseRun(runs[0], runs[1], "crafted use print, seed " + std::to_string(seed));
+    }
+    static std::map<std::uint32_t, std::string> const names = {
+        {LOW_BATTLE_ELIXIR, "Elixir of Minor Accuracy (level 15)"},
+        {LOW_GUARDIAN_ELIXIR, "Elixir of Fortitude (level 25)"},
+        {HIGH_GUARDIAN_ELIXIR, "Elixir of Superior Defense (level 43)"},
+        {LOOTED_POTION, "Swim Speed Potion (level 10, looted in plenty)"},
+        {LOOTED_HEALING, "Greater Healing Potion (level 21, looted in plenty)"},
+        {DEAR_FLASK, "Flask of Stoneblood (dearer than its use)"}};
+    std::cout
+        << "# EC59a print: a market whose buyers want what players craft\n\n"
+        << "Produced by `tests/auction-market-selftest.cpp --preset crafted-use` (AuctionMarketUses.h), seeds 1 to "
+        << seedCount << ", each run with the rule off and on.\n\n"
+        << "- " << USE_BUYERS_EACH << " warriors of level " << int(LOW_BUYER_LEVEL) << " and " << USE_BUYERS_EACH
+        << " warrior tanks of level " << int(HIGH_BUYER_LEVEL) << ", with gold; they use items at demand's rates.\n"
+        << "- " << SALE_CRAFTERS << " alchemists who know the six recipes, each with herbs for " << USE_CASTS
+        << " casts of each.\n"
+        << "- " << SELLERS << " sellers loot both potions, " << looted / seedCount << " units a run; one has "
+        << FLASK_LOTS << " flasks at " << DEAR_FLASK_COPPER << " copper.\n"
+        << "- " << RUN_HOURS << " model hours, live clock and deposit, " << VISITS_PER_HOUR
+        << " auction visits a bot hour. Sums over the seeds; prices are the median seed's average.\n"
+        << "- Herbs have no price here, so an alchemist goes on making while asks stand, until its herbs are gone: "
+        << "the units made show that, not the need.\n"
+        << "- Not modelled: stones and oils, and the elixirs an alchemist makes for itself.\n\n"
+        << "| item | reference | made, off / on | units sold, off / on | price a unit, on | units asked for at the "
+        << "end, median, on |\n|---|---|---|---|---|---|\n";
+    for (std::uint32_t const item : USE_ITEMS)
+    {
+        auto const row = std::find_if(fixtures.goods.begin(), fixtures.goods.end(),
+                                      [item](Goods const& goods) { return goods.item == item; });
+        Sum const& off = arms[0][item];
+        Sum const& on = arms[1][item];
+        std::cout << "| " << names.at(item) << " | " << row->reference << " | " << off.made << " / " << on.made << " | "
+                  << off.sold << " / " << on.sold << " | " << CopperOrDash(MedianOf(on.price)) << " | "
+                  << CopperOrDash(MedianOf(on.open)) << " |\n";
+    }
+    std::cout << "\nThe buyers also asked for crafted items nobody here makes: " << otherAsks / seedCount
+              << " buyer and item pairs a run.\n";
+}
+
 void RunPreset(std::string const& repo, std::string const& name, double hours, std::uint32_t seed, bool print,
                MarketStates::Overrides const& overrides = {}, std::int64_t traceHour = -1)
 {
@@ -4336,6 +4575,13 @@ int main(int argc, char** argv)
         CheckAskedCrafter(repo);
         CheckSaleInputRule();
         CheckSaleInputs(repo);
+        CheckCraftedUse(repo);
+    }
+    else if (preset == "crafted-use")
+    {
+        CraftedUseReport(repo, seedCount);
+        std::cout << "\n## Checks\n\n";
+        CheckCraftedUse(repo);
     }
     else if (preset == "sale-inputs")
     {

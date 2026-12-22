@@ -11,7 +11,8 @@
 // a seeded random search over the dump's consumed records that counts the invariants D1..D4 (and the worth bounds),
 // each of which must stay 0, with a check that the search was not empty. WI9b adds the buy pick: hand cases over
 // vendor offers, and D5..D8 in the search (offered entries mixed in). EC59a adds the market's wants (MarketCases,
-// MarketSearch).
+// MarketSearch); `<exe> <repo> --wants` prints those of every class, role and level band as markdown instead
+// (research/economy/reports/EC59-wants.md).
 
 #include <algorithm>
 #include <array>
@@ -37,8 +38,10 @@
 #include "ItemMarketRules.h"
 #include "ItemUseFacts.h"
 #include "SkillPathBridge.h"
+#include "UseItemFixtures.h"
 
 using namespace ItemUse;
+using UseItemFixtures::EntryOf;
 
 namespace
 {
@@ -129,28 +132,6 @@ Record Rec(std::uint32_t entry)
         return none;
     }
     return it->second;
-}
-
-UsableEntry EntryOf(Record const& record, std::uint32_t id, std::uint32_t count)
-{
-    Classified const classified = Classify(record);
-    UsableEntry entry;
-    entry.record = id;
-    entry.item.entry = record.itemEntry;
-    entry.kind = classified.kind;
-    entry.sub = classified.sub;
-    entry.rank = classified.rank;
-    entry.count = count;
-    entry.consumed = record.consumed;
-    entry.potion = record.potion;
-    entry.replaceCopper = record.replaceCopper;
-    entry.ready = true;
-    entry.shape = record.shape;
-    entry.radiusYards = record.radiusYards;
-    entry.rangeYards = record.rangeYards;
-    entry.minRangeYards = record.minRangeYards;
-    entry.rangeFriendYards = record.rangeFriendYards;
-    return entry;
 }
 
 // A coating enchantment's stats, by hand (the live builder reads them from the game's enchantment store)
@@ -1927,6 +1908,310 @@ void MarketSearch()
           "market search: not empty (asks, buys, flasks, elixirs, coatings of both hands)");
 }
 
+// ---- the print (EC59a): what each class, role and level band wants, asked for in an empty house ----
+// The coatings' stats, by hand from the items' tooltips [E]: the dump has none. A stone's weapon damage counts as
+// attack power, as in StatsOf. None here for the oils that cast a spell and those that work on one kind of creature:
+// nobody wants them in the print
+struct CoatingStat
+{
+    std::uint32_t entry;
+    BuffStat stat;
+    float amount;
+};
+constexpr std::array<CoatingStat, 26> COATING_STATS = {{
+    {2862, BuffStat::AttackPower, 2.0f},   {2863, BuffStat::AttackPower, 3.0f},  {2871, BuffStat::AttackPower, 4.0f},
+    {7964, BuffStat::AttackPower, 6.0f},   {12404, BuffStat::AttackPower, 8.0f}, {18262, BuffStat::Crit, 28.0f},
+    {23528, BuffStat::AttackPower, 12.0f}, {3239, BuffStat::AttackPower, 2.0f},  {3240, BuffStat::AttackPower, 3.0f},
+    {3241, BuffStat::AttackPower, 4.0f},   {7965, BuffStat::AttackPower, 6.0f},  {12643, BuffStat::AttackPower, 8.0f},
+    {28420, BuffStat::AttackPower, 12.0f}, {20744, BuffStat::SpellPower, 8.0f},  {20746, BuffStat::SpellPower, 16.0f},
+    {20750, BuffStat::SpellPower, 24.0f},  {20749, BuffStat::SpellPower, 36.0f}, {20749, BuffStat::Crit, 14.0f},
+    {22522, BuffStat::SpellPower, 42.0f},  {36900, BuffStat::SpellPower, 58.0f}, {20745, BuffStat::ManaRegen, 4.0f},
+    {20747, BuffStat::ManaRegen, 8.0f},    {20748, BuffStat::ManaRegen, 12.0f},  {20748, BuffStat::HealPower, 25.0f},
+    {22521, BuffStat::ManaRegen, 14.0f},   {36899, BuffStat::ManaRegen, 19.0f},
+}};
+
+BuffWeights PrintStatsOf(std::uint32_t entry)
+{
+    BuffWeights stats{};
+    bool known = false;
+    for (CoatingStat const& row : COATING_STATS)
+        if (row.entry == entry)
+        {
+            stats[static_cast<std::size_t>(row.stat)] = row.amount;
+            known = true;
+        }
+    return known ? stats : StatsOf(entry);
+}
+
+struct PrintBot
+{
+    char const* name;
+    std::uint8_t cls;
+    Role role;
+    std::uint32_t mainSub;  // the weapon's sub class
+    std::uint32_t mainInv;
+    std::uint32_t offSub;  // 0 none
+};
+constexpr std::array<PrintBot, 20> PRINT_BOTS = {{
+    {"warrior tank", 1, Role::Tank, SUB_SWORD, 13, 0},
+    {"warrior", 1, Role::Melee, 8, 17, 0},
+    {"paladin tank", 2, Role::Tank, SUB_SWORD, 13, 0},
+    {"paladin healer", 2, Role::Healer, SUB_MACE, 13, 0},
+    {"paladin", 2, Role::Melee, 5, 17, 0},
+    {"hunter", 3, Role::Ranged, 6, 17, 0},
+    {"rogue", 4, Role::Melee, SUB_DAGGER, 13, SUB_DAGGER},
+    {"priest healer", 5, Role::Healer, SUB_STAFF, 17, 0},
+    {"priest", 5, Role::Caster, SUB_STAFF, 17, 0},
+    {"death knight tank", 6, Role::Tank, 8, 17, 0},
+    {"death knight", 6, Role::Melee, 8, 17, 0},
+    {"shaman healer", 7, Role::Healer, SUB_MACE, 13, 0},
+    {"shaman melee", 7, Role::Melee, SUB_MACE, 13, SUB_MACE},
+    {"shaman caster", 7, Role::Caster, SUB_STAFF, 17, 0},
+    {"mage", 8, Role::Caster, SUB_STAFF, 17, 0},
+    {"warlock", 9, Role::Caster, SUB_STAFF, 17, 0},
+    {"druid tank", 11, Role::Tank, SUB_STAFF, 17, 0},
+    {"druid healer", 11, Role::Healer, SUB_STAFF, 17, 0},
+    {"druid melee", 11, Role::Melee, SUB_STAFF, 17, 0},
+    {"druid caster", 11, Role::Caster, SUB_STAFF, 17, 0},
+}};
+constexpr std::uint16_t FIRST_AID = 129;
+constexpr std::uint8_t DEATH_KNIGHT_LEVEL = 55;
+
+// A bot of the print at a level: nothing held, first aid at its level, no other profession, the reserve in its purse;
+// every crafted good its level allows a candidate, none in the house, at its reference value
+struct PrintCase
+{
+    Market shop;
+    DemandInput input;
+
+    PrintCase(PrintBot const& bot, std::uint8_t level)
+    {
+        for (CraftedUses::Good const& good : craftedGoods)
+            if (good.requiredLevel <= level)
+                for (Record const& record : pool)
+                    if (record.itemEntry == good.item)
+                    {
+                        AuctionRules::ItemInput const& item = itemInputs[good.item];
+                        shop.holding.Add(record, 0);
+                        shop.holding.offered.back() = 1;
+                        shop.holding.stats.back() = PrintStatsOf(good.item);
+                        shop.facts.push_back(
+                            {0, good.copper, item.vendorStocked ? item.buyPrice / std::max(item.buyCount, 1u) : 0});
+                    }
+        shop.holding.skills = {{FIRST_AID, static_cast<std::uint16_t>(level * 5)}};
+        input = Bot(bot.cls, level, bot.role, shop.holding);
+        input.earnCopperPerMinute = static_cast<std::uint32_t>(Planner::Goals::BandEarnCopperPerMinute(level));
+        input.deathCopper = DeathCopper(input.earnCopperPerMinute, 0);
+        input.mainHand = Weapon(bot.mainSub, bot.mainInv);
+        input.mainHand.itemLevel = level;
+        input.mainHand.requiredLevel = level;
+        if (bot.offSub)
+        {
+            input.offHand = Weapon(bot.offSub, 13);
+            input.offHand.itemLevel = level;
+            input.offHand.requiredLevel = level;
+        }
+    }
+    PrintCase(PrintCase const&) = delete;  // the input's spans point into the holding
+    PrintCase& operator=(PrintCase const&) = delete;
+};
+
+bool Exists(PrintBot const& bot, std::uint8_t level) { return bot.cls != 6 || level >= DEATH_KNIGHT_LEVEL; }
+
+std::string SkillWord(std::uint16_t skill)
+{
+    static std::map<std::uint16_t, std::string> const words = {
+        {129, "first aid"}, {164, "blacksmithing"}, {165, "leatherworking"}, {171, "alchemy"},    {185, "cooking"},
+        {197, "tailoring"}, {202, "engineering"},   {333, "enchanting"},     {773, "inscription"}};
+    auto const found = words.find(skill);
+    return found == words.end() ? std::to_string(skill) : found->second;
+}
+
+void PrintWants()
+{
+    std::cout << "# EC59a print: what bots want of what a player can craft\n\n"
+              << "Produced by `tests/item-demand-selftest.cpp --wants` (ItemMarketRules.h MarketWants, CraftedUses.h) "
+              << "over the committed item, recipe and price dumps.\n\n## Settings\n\n"
+              << "- \"Pool\" here is no measured population: one bot per class, role and level band (the band's top "
+              << "level), human, with first aid at its level and no other profession, nothing held, its gold at the "
+              << "reserve and its band's default earnings a minute.\n"
+              << "- Nothing stands in the house: every want is an ask. Prices are copper a unit. Worth: what one saves "
+              << "the bot, the most it pays. Reference: the value of the item's materials (AuctionRules::Build).\n"
+              << "- Weapons are stand-ins: a sword, axe, mace, staff, polearm or daggers by class and role. The "
+              << "coatings' stats are stand-ins too, set by hand from the tooltips [E]; oils that cast a spell and "
+              << "those against one kind of creature are left out.\n"
+              << "- Food, drink, buff food and poisons are not wanted here (EC.14).\n";
+    struct Row
+    {
+        std::vector<std::string> bots;
+        std::uint32_t units{0};
+    };
+    std::map<std::uint32_t, std::set<std::string>> firstPicks;  // by item, the bands that ask for it
+    std::vector<std::string> visits;
+    std::uint32_t from = 1;
+    for (std::uint32_t const top : WorldTravel::LEVEL_BAND_TOP)
+    {
+        std::string const band = std::to_string(from) + " to " + std::to_string(top);
+        from = top + 1;
+        std::map<std::tuple<std::size_t, std::uint32_t, std::uint32_t, std::uint32_t>, Row> rows;
+        std::vector<std::size_t> lines;
+        std::vector<std::size_t> late;
+        std::uint64_t copper = 0;
+        for (PrintBot const& bot : PRINT_BOTS)
+        {
+            if (!Exists(bot, static_cast<std::uint8_t>(top)))
+                continue;
+            PrintCase const at(bot, static_cast<std::uint8_t>(top));
+            std::vector<MarketWant> const wants = MarketWants(at.input, at.shop.facts, 1.0f);
+            lines.push_back(wants.size());
+            late.push_back(static_cast<std::size_t>(
+                std::count_if(wants.begin(), wants.end(), [](MarketWant const& want) { return PaidLate(want.slot); })));
+            for (MarketWant const& want : wants)
+            {
+                Row& row =
+                    rows[{static_cast<std::size_t>(want.slot), want.entry, want.limitCopperEach, want.priceCopperEach}];
+                row.bots.push_back(bot.name);
+                row.units = want.units;
+                firstPicks[want.entry].insert(band);
+                copper += static_cast<std::uint64_t>(want.units) * want.priceCopperEach;
+            }
+        }
+        std::cout << "\n## Levels " << band << " (read at " << top << ")\n\n"
+                  << "| slot | item | units | worth | reference | who |\n|---|---|---|---|---|---|\n";
+        for (auto const& [key, row] : rows)
+        {
+            auto const& [slot, entry, limit, price] = key;
+            std::cout << "| " << DEMAND_SLOT_WORDS[slot] << " | " << NameOf(entry) << " | " << row.units << " | "
+                      << limit << " | " << price << " | ";
+            if (row.bots.size() == lines.size())
+                std::cout << "all";
+            else
+                for (std::size_t i = 0; i < row.bots.size(); ++i)
+                    std::cout << (i ? ", " : "") << row.bots[i];
+            std::cout << " |\n";
+        }
+        std::sort(lines.begin(), lines.end());
+        std::sort(late.begin(), late.end());
+        std::ostringstream visit;
+        visit << "| " << band << " | " << lines.size() << " | " << lines.front() << " / " << lines[lines.size() / 2]
+              << " / " << lines.back() << " | " << late.front() << " / " << late[late.size() / 2] << " / "
+              << late.back() << " | " << copper / lines.size() << " |";
+        visits.push_back(visit.str());
+    }
+
+    // Why a slot has no ask, or one for a weak item: the crafted item each bot's slot is served best by, whatever it
+    // costs (every good of the slot at 1 copper, so the pick is the most worth), against its value
+    std::cout << "\n## The best a player can craft for a slot, against its materials\n\n"
+              << "Whatever it costs: what the best item of the slot would save the bots at the band's top level, and "
+              << "the value of its materials. Where the materials are worth more, nobody asks for it at that value.\n\n"
+              << "| levels | slot | worth | best items by role: reference | asked for at that |\n"
+              << "|---|---|---|---|---|\n";
+    from = 1;
+    for (std::uint32_t const top : WorldTravel::LEVEL_BAND_TOP)
+    {
+        struct Best
+        {
+            std::uint32_t worth{0};
+            std::set<std::uint32_t> items;
+        };
+        std::map<std::size_t, Best> rows;
+        for (PrintBot const& bot : PRINT_BOTS)
+        {
+            if (!Exists(bot, static_cast<std::uint8_t>(top)))
+                continue;
+            PrintCase const at(bot, static_cast<std::uint8_t>(top));
+            for (std::size_t s = 0; s < DEMAND_SLOT_COUNT; ++s)
+            {
+                std::vector<MarketFact> facts(at.shop.facts.size());
+                for (std::size_t i = 0; i < facts.size(); ++i)
+                {
+                    DemandSlot slot = DemandSlot::Heal;
+                    bool const listed = DemandSlotOf(at.input.list[i], at.input.records[i], at.input.usesMana, slot);
+                    facts[i].referenceCopper = listed && static_cast<std::size_t>(slot) == s ? 1 : 0;
+                }
+                for (MarketWant const& want : MarketWants(at.input, facts, 1.0f))
+                {
+                    Best& row = rows[static_cast<std::size_t>(want.slot)];
+                    row.worth = std::max(row.worth, want.limitCopperEach);
+                    row.items.insert(want.entry);
+                }
+            }
+        }
+        for (auto const& [slot, row] : rows)
+        {
+            std::cout << "| " << from << " to " << top << " | " << DEMAND_SLOT_WORDS[slot] << " | " << row.worth
+                      << " | ";
+            std::size_t asked = 0;
+            for (std::uint32_t const item : row.items)
+            {
+                std::cout << (item == *row.items.begin() ? "" : ", ") << NameOf(item) << ": " << references[item];
+                asked += references[item] < row.worth ? 1 : 0;
+            }
+            std::cout << " | " << (asked == row.items.size() ? "yes" : (asked ? "some" : "no")) << " |\n";
+        }
+        from = top + 1;
+    }
+
+    // A kind has a buyer above its materials: some bot of some level would pay more than its reference value, whatever
+    // else it could ask for (the good alone priced, the others still there to be compared with)
+    std::set<std::uint32_t> buyers;
+    std::uint32_t read = 0;
+    for (std::uint32_t level = 5; level <= 80; level += 5)
+        for (PrintBot const& bot : PRINT_BOTS)
+        {
+            if (!Exists(bot, static_cast<std::uint8_t>(level)))
+                continue;
+            ++read;
+            PrintCase const at(bot, static_cast<std::uint8_t>(level));
+            for (CraftedUses::Good const& good : craftedGoods)
+            {
+                if (good.requiredLevel > level || buyers.count(good.item))
+                    continue;
+                std::vector<MarketFact> alone(at.shop.facts.size());
+                for (std::size_t i = 0; i < alone.size(); ++i)
+                    if (at.input.list[i].item.entry == good.item)
+                        alone[i] = at.shop.facts[i];
+                if (!MarketWants(at.input, alone, 1.0f).empty())
+                    buyers.insert(good.item);
+            }
+        }
+    struct Kinds
+    {
+        std::uint32_t goods{0};
+        std::uint32_t buyers{0};
+        std::uint32_t asked{0};
+    };
+    std::map<std::uint16_t, Kinds> bySkill;
+    std::map<std::uint32_t, std::uint16_t> skillOf;
+    for (CraftedUses::Row const& row : craftedRows)
+        if (row.copper)
+            skillOf.emplace(row.product, row.skill);
+    Kinds all;
+    for (CraftedUses::Good const& good : craftedGoods)
+        for (Kinds* kinds : {&all, &bySkill[skillOf[good.item]]})
+        {
+            ++kinds->goods;
+            kinds->buyers += buyers.count(good.item) ? 1 : 0;
+            kinds->asked += firstPicks.count(good.item) ? 1 : 0;
+        }
+    std::cout << "\n## Kinds with a buyer above their materials\n\n"
+              << "\"A buyer\": some bot would pay more than the materials' value for it (" << read
+              << " bots read: every class and role at each fifth level). \"First ask\": some bot of the tables above "
+              << "asks for it before anything else of its slot. Food and drink count among cooking's kinds and have no "
+              << "buyer by rule.\n\n"
+              << "| profession | kinds a player can trade | with a buyer | a first ask |\n|---|---|---|---|\n";
+    for (auto const& [skill, kinds] : bySkill)
+        std::cout << "| " << SkillWord(skill) << " | " << kinds.goods << " | " << kinds.buyers << " | " << kinds.asked
+                  << " |\n";
+    std::cout << "| **all** | " << all.goods << " | " << all.buyers << " | " << all.asked << " |\n"
+              << "\n## Lines a visit gets\n\n"
+              << "Per bot with nothing held. Paid late: buffs and coatings, after bags, path materials and gear.\n\n"
+              << "| levels | bots | lines, least / middle / most | of them paid late | copper for all at reference, "
+              << "average |\n|---|---|---|---|---|\n";
+    for (std::string const& visit : visits)
+        std::cout << visit << "\n";
+}
+
 // Upkeep WU37a (WU.27): demand names the food, water and poison upkeep buys (StockWantOf). Vendor items by level
 constexpr std::array<std::uint32_t, 6> VENDOR_FOODS = {4540, 4541, 4542, 4544, 4601, 8950};
 constexpr std::array<std::uint32_t, 6> VENDOR_WATERS = {159, 1179, 1205, 1708, 1645, 8766};
@@ -2157,8 +2442,16 @@ void StockWantInvariant(std::uint64_t seed)
 int main(int argc, char** argv)
 {
     std::string const root = argc > 1 ? argv[1] : ".";
-    std::uint64_t const stockSeed = argc > 2 ? std::strtoull(argv[2], nullptr, 10) : 2811;
+    bool const wants = argc > 2 && std::string(argv[2]) == "--wants";
+    std::uint64_t const stockSeed = argc > 2 && !wants ? std::strtoull(argv[2], nullptr, 10) : 2811;
     bool const loaded = Load(root);
+    if (wants)
+    {
+        if (!loaded || !LoadCrafted(root) || failed)
+            return 1;
+        PrintWants();
+        return 0;
+    }
     Check(loaded, "the dump opens and has consumed records (" + root + ")");
     if (loaded)
     {

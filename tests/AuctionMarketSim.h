@@ -127,6 +127,32 @@ struct Renewal
     double unitsPerHour{0.0};
 };
 
+// What a bot wants of use items at a visit (economy EC59a): its lines by the published snapshot and what it holds, and
+// what it uses up of them. A line paid late (buffs and coatings) is funded after bags, path materials and gear and
+// before the inputs a crafter buys to make for sale (EC.26); the others first, as any use line
+struct UseWant
+{
+    AuctionRules::BuyLine line;
+    bool late{false};
+};
+
+struct UseRate
+{
+    std::vector<std::uint32_t> items;  // the items of one slot: a use takes one of them
+    double unitsPerHour{0.0};
+};
+
+class UseSource
+{
+public:
+    virtual ~UseSource() = default;
+    virtual std::vector<UseWant> Wants(std::uint32_t kind, AuctionIndex::Snapshot const& snapshot,
+                                       std::function<std::uint32_t(std::uint32_t)> const& held,
+                                       AuctionRules::CopperWeight weight) const = 0;
+    virtual std::vector<UseRate> const& Rates(std::uint32_t kind) const = 0;
+    virtual bool Late(std::uint32_t kind, std::uint32_t item) const = 0;
+};
+
 struct BotSetup
 {
     BuyerType type{BuyerType::Plain};
@@ -148,6 +174,7 @@ struct BotSetup
     double thrift{0.0};
     double thoroughness{0.0};
     bool buysInputs{false};  // economy EC40a: buys its sale crafts' inputs at its visits (CraftSource::Inputs)
+    std::optional<std::uint32_t> useKind{};  // economy EC59a: whose use items it wants (Market::uses); none: no wants
 };
 
 // A timed change of the market (an input, not a rule). A flood puts lotsPerBot lots of the item into the bags of every
@@ -261,6 +288,7 @@ struct Market
     std::vector<Shock> shocks;
     double demandAnchor{1.0};             // the reference value demand reads, a share of the goods' (AH29b's arms)
     std::shared_ptr<CraftSource> crafts;  // empty: no sale crafts
+    std::shared_ptr<UseSource> uses;      // empty: no use wants (economy EC59a)
     // The reference value sellers read by item, a share of the goods' (AH14b's cold starts); an item absent reads 1
     std::map<std::uint32_t, double> sellerReference;
     // AH28's trace: every lot decision of model hour traceHour, line by line; empty: none
@@ -282,7 +310,9 @@ enum class Fault : std::uint8_t
     ResaleDrawn,         // the buy step draws a resale line's price limit under demand as any other line's
     CheapestFirst,       // the buy step takes the cheapest buyout, not one drawn within the buyer's band (EC24)
     AskWithoutBuyer,     // an ask left unbought carries no buyer, so each skip of one buyer is another ask (EC47)
-    ServedKept           // a purchase leaves the buyer's ask in the record (EC47)
+    ServedKept,          // a purchase leaves the buyer's ask in the record (EC47)
+    BuffsFirst,          // buffs and coatings are funded with the other use items, before bags, path and gear (EC59a)
+    InputsFirst          // a crafter buys its sale crafts' inputs before what it wants itself (EC59a)
 };
 
 enum class Invariant : std::uint8_t
@@ -521,6 +551,8 @@ struct Result
     std::uint64_t inputsUnoffered{0};
     std::uint64_t unofferedInSnapshotHouse{0};
     std::uint64_t unofferedListedSince{0};
+    // Economy EC59a: purchases taken after one that comes later in the funding order (none under the rule)
+    std::uint64_t outOfOrder{0};
     std::uint64_t crafterMoneyStart{0};
     std::uint64_t crafterMoneyEnd{0};
 
@@ -630,6 +662,7 @@ public:
             model.thrift = bot.thrift;
             model.thoroughness = bot.thoroughness;
             model.buysInputs = bot.buysInputs;
+            model.useKind = bot.useKind;
             if (bot.buysInputs)
                 _result.crafterMoneyStart += bot.money;
             model.drawId = (static_cast<std::uint64_t>(market.seed) << 32) | Guid(_bots.size());
@@ -752,6 +785,9 @@ private:
         std::uint64_t drawId{0};  // the bot in the belief draw's hash: the seed and the bot
         std::vector<Lot> bank;    // a holder's banked stock (AH28b)
         bool buysInputs{false};
+        std::optional<std::uint32_t> useKind;   // economy EC59a
+        std::vector<double> useDue;             // by the source's rates: the part of a unit used so far
+        double usedUntil{0.0};                  // model hours
         std::vector<std::uint32_t> inputItems;  // items it bought as inputs: received as reagents
         // Economy EC47: of its held reagents, the units it bought and the copper it paid for them, by item
         std::map<std::uint32_t, std::pair<std::uint64_t, std::uint64_t>> paid;
@@ -1306,8 +1342,14 @@ private:
         Bot& bot = _bots[index];
         ++_result.visits;
         ++_result.bandVisits[bot.band];
+        // A crafter that buys inputs pays for what it wants itself first (EC59a, the server's funding order)
+        _funded = 0;
         if (bot.buysInputs)
+        {
+            if (_fault != Fault::InputsFirst)
+                Buy(index, now);
             BuyInputs(index, now);
+        }
         Craft(bot);
         std::size_t const carried = bot.stock.size();
         Unbank(bot, now);
@@ -1339,7 +1381,8 @@ private:
             List(index, lot, ask, now);
         }
         bot.stock = std::move(remaining);
-        Buy(index, now);
+        if (!bot.buysInputs || _fault == Fault::InputsFirst)
+            Buy(index, now);
         Away(bot, now);
     }
 
@@ -1471,8 +1514,12 @@ private:
         for (Made const& lot : made)
             if (lot.units)
             {
-                // in lots of the item's stack where the source names one (a bag stacks one), else as one lot
-                std::uint32_t const size = lot.lot ? lot.lot : lot.units;
+                // in lots of the item's stack where the source names one (a bag stacks one), else as one lot; with
+                // the bots' lot sizes a stack goes in lots of the crafter's habit (AuctionVisit.cpp, AH.32 idea 9)
+                std::uint32_t const stack = std::min(lot.lot ? lot.lot : lot.units, lot.units);
+                std::uint32_t const size = _market.config.Imperfect.LotSizes
+                                               ? std::min(AuctionRules::LotUnits(bot.drawId, lot.item, stack), stack)
+                                               : stack;
                 for (std::uint32_t left = lot.units; left;)
                 {
                     std::uint32_t const units = std::min(size, left);
@@ -1678,15 +1725,21 @@ private:
         AddBagLines(bot, weight, lines);
         if (_market.paths)
         {
-            auto const held = [&bot](std::uint32_t item)
-            {
-                auto const found = bot.received.find(item);
-                return found == bot.received.end() ? 0u : found->second;
-            };
+            auto const held = [&bot](std::uint32_t item) { return HeldOf(bot, item); };
             for (AuctionRules::BuyLine const& line : _market.paths->Lines(bot.band, bot.pathSlot, held))
                 lines.push_back(line);
         }
+        std::vector<AuctionRules::BuyLine> late;
+        if (_market.uses && bot.useKind)
+        {
+            UseUp(bot, now);
+            for (UseWant const& want : _market.uses->Wants(
+                     *bot.useKind, _snapshot, [&bot](std::uint32_t item) { return HeldOf(bot, item); }, weight))
+                (want.late && _fault != Fault::BuffsFirst ? late : lines).push_back(want.line);
+        }
         lines = AuctionRules::BuyList(std::move(lines));
+        for (AuctionRules::BuyLine const& line : AuctionRules::BuyList(std::move(late)))
+            lines.push_back(line);
         std::uint64_t const guid = Guid(index);
         std::uint32_t openBids = AuctionRules::OpenBids(_snapshot, guid);
         std::vector<std::uint64_t> decided;
@@ -1703,6 +1756,62 @@ private:
                 continue;
             if (Decide(index, line, now, openBids, refused) && bag)
                 bagTaken = true;
+        }
+    }
+
+    static std::uint32_t HeldOf(Bot const& bot, std::uint32_t item)
+    {
+        auto const found = bot.received.find(item);
+        return found == bot.received.end() ? 0u : found->second;
+    }
+
+    // Economy EC59a: what a bot with use wants used since its last visit, a unit at a time of whatever it holds of the
+    // slot; a slot it holds nothing of saves no use up
+    void UseUp(Bot& bot, std::int64_t now)
+    {
+        double const hours = static_cast<double>(now) / static_cast<double>(HOUR_SECONDS);
+        double const since = hours - bot.usedUntil;
+        bot.usedUntil = hours;
+        std::vector<UseRate> const& rates = _market.uses->Rates(*bot.useKind);
+        bot.useDue.resize(rates.size(), 0.0);
+        for (std::size_t at = 0; at < rates.size(); ++at)
+        {
+            double& due = bot.useDue[at];
+            due += std::max(rates[at].unitsPerHour, 0.0) * since;
+            for (std::uint32_t const item : rates[at].items)
+            {
+                auto const found = bot.received.find(item);
+                if (found == bot.received.end())
+                    continue;
+                auto const used = static_cast<std::uint32_t>(std::min<double>(std::floor(due), found->second));
+                found->second -= used;
+                bot.owned -= used;
+                due -= used;
+                _result.unitsUsed += used;
+            }
+            due = std::min(due, 1.0);
+        }
+    }
+
+    // The place of a line in the funding order (EC.26), written from the plan, not from the list: healing and the other
+    // fight items, bags, path materials, gear; then buffs and coatings; then the inputs to make for sale. The flipper's
+    // and the upgrades' lines have no place in it
+    int FundingPlace(Bot const& bot, AuctionRules::BuyLine const& line) const
+    {
+        switch (line.owner)
+        {
+            case AuctionRules::LineOwner::Use:
+                return bot.useKind && _market.uses && _market.uses->Late(*bot.useKind, line.item) ? 5 : 1;
+            case AuctionRules::LineOwner::Bag:
+                return 2;
+            case AuctionRules::LineOwner::Path:
+                return 3;
+            case AuctionRules::LineOwner::Gear:
+                return 4;
+            case AuctionRules::LineOwner::SaleInput:
+                return 6;
+            default:
+                return 0;
         }
     }
 
@@ -1787,6 +1896,11 @@ private:
                         buyer->second = false;
             if (placed)
             {
+                if (int const place = FundingPlace(bot, line))
+                {
+                    _result.outOfOrder += place < _funded ? 1 : 0;
+                    _funded = std::max(_funded, place);
+                }
                 _result.demandPaid += answers;
                 _result.demandOver += over;
                 if (bot.type != BuyerType::Resale && line.owner == AuctionRules::LineOwner::Use)
@@ -2128,6 +2242,7 @@ private:
 
     Market const& _market;
     Fault _fault;
+    int _funded{0};  // the visit's latest place in the funding order that took a purchase (EC59a)
     std::mt19937 _rng;
     std::unordered_map<std::uint32_t, Goods> _goods;
     Goods _unknown;
