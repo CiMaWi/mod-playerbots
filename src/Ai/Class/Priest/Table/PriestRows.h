@@ -20,10 +20,12 @@ using spec::DispelType;
 using spec::HealthTier;
 
 // Survive: Fade drops threat above the shield, as the old lists had it (fade 55 over the shield's 20; CFLK1: under it
-// it was live and untried in groups); the low-health shield waits out Weakened Soul, which the core refuses (KC.58)
+// it was live and untried in groups); the low-health shield waits out Weakened Soul, which the core refuses (KC.58);
+// Psychic Scream answers two attackers at the low line as the warlock's Howl of Terror (KC.59; Shadowform allows it)
 inline constexpr auto SurviveRows =
     spec::Rows(spec::Defensive("desperate prayer", HealthTier::Critical), spec::Shed("fade"),
-               spec::Defensive("power word: shield", HealthTier::Low).When(spec::Lacks("weakened soul")));
+               spec::Defensive("power word: shield", HealthTier::Low).When(spec::Lacks("weakened soul")),
+               spec::Defensive("psychic scream", HealthTier::Low).When(spec::Attackers(2)));
 
 // Rotation, at its head: the shield standing on the bot while attacked, without Weakened Soul and behind the mana
 // line (KC.58; the old "being attacked" Instead row, KC.26's end 3 as the mage's Ice Barrier)

@@ -14,7 +14,8 @@
 // The Shadow priest's combat (combat-foundation CFK4 b), one table at every level: rows in band order, the rotation
 // in the old list's order; a spell not learned yet stands unknown and the next row plays. The ranged role backs away
 // from an attacker (15.14). Desperate Prayer and Hymn of Hope stay, though Shadowform forbids them, as before (CF.20).
-// The damage rows hold the mana line before the form (KC.56, "damage mana"); in Shadowform they always spend
+// The damage rows hold the mana line before the form (KC.56, "damage mana"); in Shadowform they always spend. Before
+// the form it heals as any priest (KC.60)
 
 namespace priest
 {
@@ -28,7 +29,12 @@ inline constexpr auto ShadowRows = spec::Rows(
     // Move: the shield needs no step out of Shadowform, which the spell allows (15.4)
     spec::Form("shadowform"),
     // Flight (awareness AS12b): the move tools, the racials, the hinders
-    race::RaceRows, FleeHinderRows,
+    race::RaceRows,
+    // Heal before the form (KC.60): Shadowform forbids these spells, so each row waits for it to be off
+    spec::Heal("flash heal on party", HealthTier::Low).When(spec::Lacks("shadowform")),
+    spec::Heal("heal on party", HealthTier::Low).When(spec::Lacks("shadowform")),
+    spec::Heal("lesser heal on party", HealthTier::Low).When(spec::Lacks("shadowform")),
+    spec::Heal("renew on party", HealthTier::Medium).When(spec::Lacks("shadowform")), FleeHinderRows,
     // Rotation
     ShieldRows, race::RaceCooldownRows, RotationRows, spec::Recover("dispersion", spec::ManaTier::Low), ManaRows,
     // option "shadow aoe"

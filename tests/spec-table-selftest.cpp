@@ -2086,6 +2086,76 @@ void TestPriestManaLine()
     }
 }
 
+bool HasNumberedTerm(spec::Row const& row, spec::Atom atom, uint32_t number)
+{
+    for (uint8_t t = 0; t < row.whenCount; ++t)
+        if (row.when[t].atom == atom && row.when[t].number == number)
+            return true;
+    return false;
+}
+
+// KC.59: every priest table holds Psychic Scream as a Defensive row at the low line for two attackers; KC.60: Shadow's
+// heal rows before the form each wait for Shadowform to be off, the other tables' heals are not gated on the form
+bool PriestScreamHolds(std::vector<spec::Row> const& rows)
+{
+    bool found = false;
+    for (spec::Row const& row : rows)
+        if (row.kind == spec::Kind::Defensive && row.action == "psychic scream")
+        {
+            if (row.health != spec::HealthTier::Low || !HasNumberedTerm(row, spec::Atom::Attackers, 2) ||
+                spec::CheckRow(row) != spec::Fault::None)
+                return false;
+            found = true;
+        }
+    return found;
+}
+
+bool ShadowHealsHold(std::vector<spec::Row> const& rows)
+{
+    int heals = 0;
+    for (spec::Row const& row : rows)
+        if (row.kind == spec::Kind::Heal && row.action.ends_with(" on party"))
+        {
+            ++heals;
+            if (!HasNamedTerm(row, spec::Atom::Lacks, "shadowform") || spec::CheckRow(row) != spec::Fault::None)
+                return false;
+        }
+    return heals == 4;
+}
+
+void TestPriestSurvival()
+{
+    for (spec::TableView const& table : {priest::DiscTable.View(), priest::HolyHealTable.View(),
+                                         priest::HolyDpsTable.View(), priest::ShadowTable.View()})
+    {
+        std::string const name(table.name);
+        std::vector<spec::Row> const rows = RowsOf(table);
+        Check(PriestScreamHolds(rows), name + ": Psychic Scream is a low-health row for two attackers");
+        std::vector<spec::Row> mutant = rows;
+        bool found = false;
+        for (spec::Row& row : mutant)
+            if (row.kind == spec::Kind::Defensive && row.action == "psychic scream")
+            {
+                for (uint8_t t = 0; t < row.whenCount; ++t)
+                    if (row.when[t].atom == spec::Atom::Attackers)
+                        row.when[t].number = 1;
+                found = true;
+            }
+        Check(found && !PriestScreamHolds(mutant), name + ": mutant: Attackers(1) fails the scream rule");
+    }
+
+    std::vector<spec::Row> const shadow = RowsOf(priest::ShadowTable.View());
+    Check(ShadowHealsHold(shadow), "shadow: its four party heal rows each wait for Shadowform to be off");
+    std::vector<spec::Row> mutant = shadow;
+    for (spec::Row& row : mutant)
+        if (row.kind == spec::Kind::Heal && row.action.ends_with(" on party"))
+        {
+            row = WithoutTerm(row, spec::Atom::Lacks);
+            break;
+        }
+    Check(!ShadowHealsHold(mutant), "shadow: mutant: a heal row without the Lacks term fails the rule");
+}
+
 int main()
 {
     TestInvariant();
@@ -2121,6 +2191,7 @@ int main()
     TestMageEscapeAttackers();
     TestMageSurvivalRows();
     TestPriestManaLine();
+    TestPriestSurvival();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }
