@@ -26,6 +26,7 @@ public:
     WaitForAttackKeepSafeDistanceAction(PlayerbotAI* botAI)
         : MovementAction(botAI, "wait for attack keep safe distance") {}
 
+    Steering::Raw WalkKind() const override { return Steering::Raw::Own; }
     bool Execute(Event event) override;
 };
 

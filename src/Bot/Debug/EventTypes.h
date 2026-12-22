@@ -101,6 +101,7 @@ enum class EventType : uint8_t
     Spec,  // groups and guilds WS17g: a bot's main talent tab at login and when it changes (src login or talents)
     SpellLearn,
     Stall,  // test tools TT27b: a slow update (src its cause, id CPU ms, amount wall ms; bot 0 = the server)
+    Stand,  // positioning VP14a: a bot's stance against enemy players began or ended
     Starter,
     StarterDrop,
     Status,
@@ -255,6 +256,7 @@ constexpr std::array<TypeRow, EVENT_TYPE_COUNT> TYPES = {{
     {EventType::Spec, "Spec", ROW_ONLY},
     {EventType::SpellLearn, "SpellLearn", RECORD_ROW},
     {EventType::Stall, "Stall", ROW_ONLY},
+    {EventType::Stand, "Stand", ROW_ONLY},
     {EventType::Starter, "Starter", ROW_ONLY},
     {EventType::StarterDrop, "StarterDrop", ROW_ONLY},
     {EventType::Status, "Status", ROW_ONLY},

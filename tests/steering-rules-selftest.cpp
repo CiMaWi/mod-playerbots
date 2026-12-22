@@ -63,7 +63,7 @@ constexpr std::uint32_t RENEW_LAPSE_MS = 1500;
 constexpr std::uint8_t SOURCE_WALK = 0;
 constexpr std::uint8_t SOURCE_CAST = 1;
 constexpr float CLEARANCE_YARDS = 0.5f;
-constexpr int INVARIANTS = 58;
+constexpr int INVARIANTS = 59;
 constexpr int LIVE_INVARIANT = 12;  // §12's one movement: checked live (AS5d), not here
 constexpr float EPS = 1e-3f;
 // A fleeing bot (AS27a)
@@ -186,7 +186,8 @@ constexpr std::array<char const*, INVARIANTS + 1> OWN_CASE{"",
                                                            "order-end",
                                                            "past-closed",
                                                            "walk-goal",
-                                                           "close-way"};
+                                                           "close-way",
+                                                           "stand-ranks"};
 
 struct Tally
 {
@@ -271,6 +272,7 @@ void Fold(std::uint64_t value)
 // once, and no older answer replaces a newer. A close within (VP14a):
 // 58 the bot comes to rest inside its range wherever the ground leads straight there, and its own way leaves no rank
 // above it worse off
+// The stand's rows (positioning VP14a): 59 beside each row they can meet, the upper one's decision wins
 void Check(int invariant, bool pass, char const* what)
 {
     if (pass)
@@ -1933,6 +1935,60 @@ void CaseCloseWay()
     }
 }
 
+// Positioning §1.7: the stand's two rows beside each row they can meet; both want the bot, in opposite directions, and
+// the upper one gets it
+void CaseStandRanks()
+{
+    currentCase = "stand-ranks";
+    auto const rankOf = [](Rank rank)
+    {
+        if (mutant == Mutant::HideUnderReach && (rank == Rank::StandHide || rank == Rank::FightReach))
+            rank = rank == Rank::StandHide ? Rank::FightReach : Rank::StandHide;
+        return RankOf(rank);
+    };
+    auto const wins = [&rankOf](Rank upper, Rank lower)
+    {
+        for (float const side : {1.0f, -1.0f})
+            for (bool const first : {true, false})
+            {
+                std::array<Entry, 2> entries{PointEntry({10.0f * side, 0.0f}, Kind::Within, 0.5f, upper),
+                                             PointEntry({-10.0f * side, 0.0f}, Kind::Within, 0.5f, lower)};
+                entries[0].rank = rankOf(upper);
+                entries[1].rank = rankOf(lower);
+                for (std::size_t i = 0; i < entries.size(); ++i)
+                {
+                    Rank const rank = i ? lower : upper;
+                    entries[i].close = rank == Rank::StandHide || rank == Rank::StandNear;
+                }
+                if (!first)
+                    std::swap(entries[0], entries[1]);
+                World world = OpenWorld({0.0f, 0.0f});
+                Input in;
+                in.bot = world.bot;
+                in.entries = entries.data();
+                in.entryCount = entries.size();
+                in.defaultRank = RankOf(Rank::DefaultKeepOut);
+                in.nowMs = 1000;
+                Output const out =
+                    Decide(in, [&](float angle, float yards) { return GroundOf(world, {}, angle, yards); });
+                Check(59, out.decision.move == Move::Go && std::cos(out.decision.angle) * side > 0.9f,
+                      "a row of the stand goes before one above it, or behind one under it");
+            }
+    };
+    for (Rank const above : {Rank::TestKeepOut, Rank::TestHoldStill, Rank::FightDanger, Rank::FightHold,
+                             Rank::DefaultKeepOut, Rank::FightShift})
+        wins(above, Rank::StandHide);
+    for (Rank const under : {Rank::FightReach, Rank::FightKeepLow, Rank::FightPlace, Rank::FightBack, Rank::Walk})
+        wins(Rank::StandHide, under);
+    for (Rank const above :
+         {Rank::TestKeepOut, Rank::TestHoldStill, Rank::FightDanger, Rank::FightHold, Rank::DefaultKeepOut,
+          Rank::Recover, Rank::FightShift, Rank::FightReach, Rank::FightKeepLow, Rank::FightPlace, Rank::FightBack})
+        wins(above, Rank::StandNear);
+    for (Rank const under : {Rank::TestBand, Rank::TestPlace, Rank::Walk})
+        wins(Rank::StandNear, under);
+    Check(59, RankOf(Rank::StandHide) > RankOf(Steering::WAKE_RANK), "a broken row of the stand wakes the AI");
+}
+
 void CaseStandWhenHeld()
 {
     currentCase = "stand-when-held";
@@ -2498,12 +2554,13 @@ void CaseWatchQuiet()
     {
         constexpr std::uint8_t fight = static_cast<std::uint8_t>(Steering::Source::Fight);
         constexpr std::uint8_t shift = static_cast<std::uint8_t>(Steering::Source::Shift);
+        constexpr std::uint8_t stand = static_cast<std::uint8_t>(Steering::Source::Stand);
         constexpr std::uint8_t walk = static_cast<std::uint8_t>(Steering::Source::Walk);
         constexpr std::uint8_t flight = static_cast<std::uint8_t>(Steering::Source::Flight);
         Check(20, Steering::OnlyFightSources(List{}), "an empty list held another source's entries");
         Entry entry;
-        // The fight's rows alone, the shift's alone, both; each of them alone and beside a flight or a walk
-        for (int held = 1; held < 4; ++held)
+        // The fight's rows, the shift's and the stand's, each alone and together; alone and beside a flight or a walk
+        for (int held = 1; held < 8; ++held)
             for (std::uint8_t const other : {fight, flight, walk})
             {
                 List list;
@@ -2511,6 +2568,8 @@ void CaseWatchQuiet()
                     Replace(list, fight, &entry, 1, 0, 1000);
                 if (held & 2)
                     Replace(list, shift, &entry, 1, 0, 1000);
+                if (held & 4)
+                    Replace(list, stand, &entry, 1, 0, 1000);
                 bool const alone = other == fight;
                 if (!alone)
                     Replace(list, other, &entry, 1, 0, 1000);
@@ -2519,6 +2578,25 @@ void CaseWatchQuiet()
                 Check(20, RefusesRaw(Active(list), false, only) == !alone,
                       "a raw order refused by the fight's own entries, or let through beside another source's");
             }
+        // Positioning §1.8's table: each kind in each stance, alone and beside another source
+        using Steering::Raw;
+        for (int stance = 0; stance < 3; ++stance)
+            for (std::uint8_t const other : {fight, flight, walk})
+                for (Raw const raw : {Raw::Move, Raw::Turn, Raw::Own, Raw::Order})
+                {
+                    List list;
+                    Replace(list, other, &entry, 1, 0, 1000);
+                    Entry place;
+                    place.rank = RankOf(stance == 2 ? Rank::StandHide : Rank::StandNear);
+                    if (stance)
+                        Replace(list, stand, &place, 1, 0, 1000);
+                    bool const refused = other != fight || (stance == 2 && raw != Raw::Order);
+                    Check(20, Steering::RefusesRaw(list, false, raw) == refused,
+                          "a raw order's kind and the stance refuse it, or let it through, against the table");
+                }
+        for (Raw const raw : {Raw::Move, Raw::Own, Raw::Order})
+            Check(20, Steering::IsWalk(raw), "a walk that does not count as one");
+        Check(20, !Steering::IsWalk(Raw::Turn), "a turn counts as a walk");
     }
     for (int bits = 0; bits < 128; ++bits)
     {
@@ -4937,6 +5015,7 @@ void HandMade()
     CaseAllowedSpeed();
     CaseBreaksIn();
     CaseCloseWay();
+    CaseStandRanks();
     CaseStandWhenHeld();
     CaseBetweenDirections();
     CaseCounts();
@@ -5870,7 +5949,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 66> MUTANTS{{
+constexpr std::array<MutantRow, 69> MUTANTS{{
     {Mutant::NoGround, "takes the best candidate without asking the ground", 1},
     {Mutant::RanksReversed, "compares the ranks in reverse", 2},
     {Mutant::RanksSummed, "sums the ranks", 2},
@@ -5937,6 +6016,9 @@ constexpr std::array<MutantRow, 66> MUTANTS{{
     {Mutant::WalkGoalOpens, "opens the fight on the walk's named goal", 57},
     {Mutant::WalkGoalNoLapse, "keeps the walk's named goal past its bound", 57},
     {Mutant::FightRefuses, "refuses raw orders while only the fight holds entries", 20},
+    {Mutant::OrderRefused, "keeps an order from a bot behind cover", 20},
+    {Mutant::OrderIsNoWalk, "takes only a plain move for a walk", 20},
+    {Mutant::HideUnderReach, "lets the reach pull a bot out of its hide", 59},
     {Mutant::NoCloseWay, "rests short of a close point", 58},
     {Mutant::CloseWayFirst, "walks to a close point whatever a higher rank wants", 58},
 }};

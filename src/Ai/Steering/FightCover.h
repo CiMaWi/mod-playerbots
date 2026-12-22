@@ -77,6 +77,10 @@ std::size_t Step(Player* bot, Store& store, Wants const& wants, FightCoverRules:
 
 // Where the layer is sent on a way now (FightCoverRules::Aim); ground questions, no ray
 FightCoverRules::Aimed AimOn(Player* bot, FightCoverRules::Place const& place, float radius);
+
+// The way to the place drawn anew from where the bot stands: something moved it off the old one. False: there is none;
+// the way stays as it was
+bool DrawAgain(Player* bot, Store& store, FightCoverRules::Place& way, std::span<FightCoverRules::Circle const> shut);
 }  // namespace FightCover
 
 #endif

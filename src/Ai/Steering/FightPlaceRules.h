@@ -400,7 +400,8 @@ inline bool StepsBetweenCasts(SteeringRules::Move move, bool broken, std::uint8_
 {
     return move == SteeringRules::Move::Go && broken &&
            (worstRank == Steering::RankValue(Rank::DefaultKeepOut) ||
-            worstRank == Steering::RankValue(Rank::FightShift) || worstRank == Steering::RankValue(Rank::FightBack));
+            worstRank == Steering::RankValue(Rank::FightShift) || worstRank == Steering::RankValue(Rank::FightBack) ||
+            worstRank == Steering::RankValue(Rank::StandHide) || worstRank == Steering::RankValue(Rank::StandNear));
 }
 
 // A cast was refused because the bot moves: whether the step goes first, so the refusal leaves no hold (FP5): it is one

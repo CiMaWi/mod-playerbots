@@ -134,6 +134,9 @@ enum class Mutant : std::uint8_t
     WalkGoalOpens,
     WalkGoalNoLapse,
     FightRefuses,
+    OrderRefused,    // SteeringRanks.h: a hide refuses an order
+    OrderIsNoWalk,   // SteeringRanks.h: only Raw::Move counts as a walk
+    HideUnderReach,  // the rank table: StandHide and FightReach swapped (the selftest's)
     NoCloseWay,
     CloseWayFirst
 };
@@ -397,11 +400,11 @@ inline bool Holds(List const& list, std::uint8_t source)
     return false;
 }
 
-// Whether every entry of the list is one of these two sources' (true for an empty list)
-inline bool OnlySources(List const& list, std::uint8_t a, std::uint8_t b)
+// Whether every entry of the list is of a source in the mask, a bit per source (true for an empty list)
+inline bool OnlySources(List const& list, std::uint32_t sources)
 {
     for (std::size_t i = 0; i < list.count; ++i)
-        if (list.entries[i].source != a && list.entries[i].source != b)
+        if (!(sources & 1u << list.entries[i].source))
             return false;
     return true;
 }
@@ -1655,9 +1658,9 @@ inline bool Watches(WatchIn const& in)
 }
 
 // The refusal (§7) by the layer's state: only a source's entries refuse a raw order, the watch never does. Nor do the
-// fight's own sources alone (CF13c, PHASES-D-E.md FP3; Steering::OnlyFightSources, Fight and Shift): another movement
-// takes the bot then and neither gives an order until that movement ended; with any other source the refusal is as
-// before
+// fight's own sources alone (CF13c, PHASES-D-E.md FP3; Steering::OnlyFightSources: Fight, Shift, Stand): another
+// movement takes the bot then and neither gives an order until that movement ended; with any other source the refusal
+// is as before
 inline bool RefusesRaw(bool listActive, [[maybe_unused]] bool watching, bool fightOnly = false)
 {
 #ifdef STEERING_RULES_MUTANTS

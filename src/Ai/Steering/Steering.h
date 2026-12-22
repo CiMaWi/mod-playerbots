@@ -53,6 +53,8 @@ struct WalkSeen
 
 // The shift source's side of a store (AU12a, Steering.cpp): behind a pointer, so its rule's header stays out of here
 struct ShiftStore;
+// The stand source's (positioning VP14a)
+struct StandStore;
 
 // One bot's layer: the list, the rule's memory, the clock, the order under way, the last step's output and the test
 // source's entries. Created at the first Set; everything in it is fixed size
@@ -266,6 +268,16 @@ struct Store
     std::unique_ptr<ShiftStore> shift;
     std::uint32_t shiftLeads = 0;
     std::uint32_t shiftSteps = 0;
+    // Where the bot stands against enemy players (positioning VP14a, FightStandRules.h): made at the first step of a
+    // fight with one that the budget lets stand, freed at the fight's end. Whether the fight's last step broke its path
+    // off for an area; counters: places taken, steps with an entry, steps that asked, their rays, the most of one step
+    std::unique_ptr<StandStore> stand;
+    bool fightPathYields = false;
+    std::uint32_t standTaken = 0;
+    std::uint32_t standSteps = 0;
+    std::uint32_t standAsked = 0;
+    std::uint32_t standRays = 0;
+    std::uint32_t standRaysMost = 0;
 };
 
 // Replaces the source's entries; each ends lapseMs from now (capped at LAPSE_CAP_MS); the next step comes at the next
@@ -327,20 +339,18 @@ void NoteWalkGoal(PlayerbotAI* botAI, ObjectGuid goal);
 // SteeringRules::WALK_BESIDE_MAX at once, the oldest goes)
 void NoteWalkBeside(PlayerbotAI* botAI, ObjectGuid unit);
 
-// A raw order of the bot's AI: a move or a stop changes its motion; a turn in place launches a spline of its own,
-// which ends a move under way, so it counts as an order only while the bot moves
-enum class Raw : std::uint8_t
-{
-    Move,
-    Turn
-};
 // The refusal (§7): every low-level movement order of the bot's AI asks this first and is not given when it says true.
 // True while the layer is active; counted. A refused move returns as a move that failed, a refused stop or turn is
 // skipped. Movement the engine forces (knockback, charge, fear, root, a fall) and teleports never ask. Without entries
 // it arms the watch (AS16) on a move outside a fight, alive and afoot, and says false; armed, its cost is one flag test
-bool Refuses(PlayerbotAI* botAI, Raw raw = Raw::Move);
+// `name`: the action that walks (Raw::Order's is in the stance's `end order` row)
+bool Refuses(PlayerbotAI* botAI, Raw raw = Raw::Move, std::string_view name = {});
 // The same where only the player is at hand; a player no bot AI drives is never refused
 bool Refuses(Player* bot, Raw raw = Raw::Move);
+// Positioning §1.8: a person, an objective or a task wants something else of the bot: its stance against enemy players
+// ends at the next step. Refuses notes each Raw::Order; an order that does not walk (attack, cast) is noted by its
+// action. Without a stance's store nothing is noted
+void NoteOrder(PlayerbotAI* botAI, std::string_view name);
 // A spell's movement carries the bot (AT.8): the engine's controlled slot is busy (a charge, an intercept, a leap, a
 // jump, a knockback, a fear, a distract). The layer gives no order and no stop then, and no flight is taken
 bool Carried(Player* bot);

@@ -59,6 +59,8 @@ constexpr std::uint32_t PLACE_HOLD_MS = 4000;
 constexpr std::uint32_t ORDER_REST_MS = 2000;
 constexpr float HIDE_RADIUS = 1.0f;
 constexpr float NEAR_RADIUS = 0.5f;
+constexpr float NEAR_BUDGET_YARDS = 6.0f;  // the exit budget: an exit within this walk is near enough
+constexpr float HEAL_MANA_PCT = 30.0f;     // with less mana no member needs this healer
 constexpr float MOVED_YARDS = 8.0f;
 constexpr float SAME_PLACE_YARDS = 0.5f;  // half a cell: nearer than that it is the same place
 constexpr float MAIN_NEARER_YARDS = 5.0f;
@@ -398,6 +400,48 @@ struct Mate
     float healthPct = 100.0f;
 };
 
+// Whether a step asks anything: a stance is held already, or an enemy player is in the fight and the budget lets the
+// bot stand near cover. A fight with creatures ends here
+inline bool Runs(bool holds, bool pvpFight, float budget)
+{
+    return holds || ((pvpFight || Wrong(Mutant::StandsAlone)) && budget > 0.0f);
+}
+
+// The facts `needed` and `healsFirst` of a healer: the lowest member within its heal reach, while it has the mana
+struct Hurt
+{
+    bool needed = false;
+    bool healsFirst = false;
+};
+
+inline Hurt HurtOf(std::span<Mate const> mates, float reach, float manaPct)
+{
+    float lowest = 100.0f;
+    for (Mate const& mate : mates)
+        if (mate.id && mate.healthPct > 0.0f && mate.yards <= reach)
+            lowest = std::min(lowest, mate.healthPct);
+    if (manaPct < HEAL_MANA_PCT)
+        return {};
+    return {lowest < PATIENT_LINE_PCT, lowest < HEAL_FIRST_PCT};
+}
+
+// The fact `ordered` (§1.8): from the order until the first step in which nothing else moves the bot, or a walk of the
+// AI's own for the fight came. An order is in at least one step's facts
+struct Orders
+{
+    bool fresh = false;  // came since the last step
+    bool runs = false;
+
+    void Note() { fresh = true; }
+    void Own() { runs = false; }
+    bool Take(bool foreignMoves)
+    {
+        runs = fresh || (runs && foreignMoves);
+        fresh = false;
+        return runs;
+    }
+};
+
 // Whom a healer watches: the fight's latched reach anchor while it lives, else the held one, else the lowest. One under
 // the line replaces a held one that is not. 0: none
 inline std::uint64_t Patient(std::span<Mate const> mates, std::uint64_t latched, std::uint64_t held)
@@ -459,6 +503,29 @@ inline bool Circles(Circler& watch, std::uint64_t target, bool inSight, float ya
         return anew();
     watch.circles = !inSight;
     return watch.circles;
+}
+
+// The world log's words
+inline char const* WordOf(Why why)
+{
+    static constexpr std::array<char const*, static_cast<std::size_t>(Why::Count)> WORDS{
+        "none",   "noenemy", "off",   "noanchor", "nocover", "rest",   "here",
+        "better", "failed",  "named", "circler",  "cast",    "control"};
+    return WORDS[static_cast<std::size_t>(why)];
+}
+
+inline char const* WordOf(End end)
+{
+    static constexpr std::array<char const*, static_cast<std::size_t>(End::Count)> WORDS{
+        "none", "broken", "landed", "needed", "long",  "seen",  "shut", "moved",
+        "lost", "better", "failed", "hides",  "kites", "order", "fight"};
+    return WORDS[static_cast<std::size_t>(end)];
+}
+
+inline char const* WordOf(Stance stance)
+{
+    static constexpr std::array<char const*, static_cast<std::size_t>(Stance::Count)> WORDS{"open", "near", "behind"};
+    return WORDS[static_cast<std::size_t>(stance)];
 }
 
 inline float Yards(Point a, Point b) { return SteeringRules::Length(SteeringRules::Sub(a, b)); }

@@ -279,6 +279,8 @@ bool AttackRtiTargetAction::Execute(Event /*event*/)
     {
         botAI->GetAiObjectContext()->GetValue<GuidVector>("prioritized targets")->Set({rtiTarget->GetGUID()});
         // The marked unit is an explicit order (CF.88): exempt from the control clause and the drop's mark
+        if (AI_VALUE(ObjectGuid, "ordered target") != rtiTarget->GetGUID())
+            Steering::NoteOrder(botAI, getName());
         context->GetValue<ObjectGuid>("ordered target")->Set(rtiTarget->GetGUID());
         bool result = Attack(botAI->GetUnit(rtiTarget->GetGUID()));
         if (result)

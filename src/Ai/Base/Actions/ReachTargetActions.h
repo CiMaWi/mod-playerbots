@@ -24,6 +24,7 @@ public:
     {
     }
 
+    Steering::Raw WalkKind() const override { return Steering::Raw::Own; }
     bool Execute(Event event) override;
     bool isUseful() override;
     std::string const GetTargetName() override;

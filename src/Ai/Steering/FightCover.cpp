@@ -289,4 +289,27 @@ FightCoverRules::Aimed AimOn(Player* bot, FightCoverRules::Place const& place, f
 {
     return FightCoverRules::Aim(place, CellOf(bot), radius, Ground{bot});
 }
+
+bool DrawAgain(Player* bot, Store& store, FightCoverRules::Place& way, std::span<FightCoverRules::Circle const> shut)
+{
+    using FightCoverRules::Drawn;
+    PerfMonitorScope const scope(RowOf("steering cover"));
+    // Walks of its own: a sweep under way goes by the store's
+    FightCoverRules::Walks walks;
+    FightCoverRules::Place place;
+    std::size_t ground = 0;
+    for (std::size_t tries = 0; tries < FightCoverRules::TRIES_MAX; ++tries)
+    {
+        FightCoverRules::WalkFrom(store.floor, CellOf(bot), shut, walks);
+        std::uint16_t const cell = FightCoverRules::CellNear(store.floor, {way.at.x, way.at.y, way.z});
+        if (cell == FightCoverRules::NO_CELL || walks.yards[cell] >= FightCoverRules::NO_WAY)
+            return false;
+        Drawn const drawn = FightCoverRules::Draw(store.floor, walks, cell, shut, Ground{bot}, ground, place);
+        if (drawn == Drawn::Yes)
+            way = place;
+        if (drawn != Drawn::Closed)
+            return drawn == Drawn::Yes;
+    }
+    return false;
+}
 }  // namespace FightCover

@@ -138,7 +138,7 @@ void MovementAction::CreateWp(Player* wpOwner, float x, float y, float z, float 
 
 bool MovementAction::JumpTo(uint32 mapId, float x, float y, float z, MovementPriority priority)
 {
-    if (Steering::Refuses(botAI))
+    if (Steering::Refuses(botAI, WalkKind(), getName()))
         return false;
     UpdateMovementState();
     if (!IsMovingAllowed())
@@ -592,7 +592,7 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
                             bool backwards)
 {
     lastSearch = SearchEnd{};
-    if (Steering::Refuses(botAI))
+    if (Steering::Refuses(botAI, WalkKind(), getName()))
     {
         refusal = Refusal::Refused;
         return false;
@@ -1222,7 +1222,7 @@ void MovementAction::UpdateMovementState()
 
 bool MovementAction::Follow(Unit* target, float distance, float angle)
 {
-    if (Steering::Refuses(botAI))
+    if (Steering::Refuses(botAI, WalkKind(), getName()))
         return false;
     UpdateMovementState();
 
@@ -1333,7 +1333,7 @@ bool MovementAction::Follow(Unit* target, float distance, float angle)
 
 bool MovementAction::ChaseTo(WorldObject* obj, float distance)
 {
-    if (Steering::Refuses(botAI))
+    if (Steering::Refuses(botAI, WalkKind(), getName()))
         return false;
     if (!IsMovingAllowed())
     {

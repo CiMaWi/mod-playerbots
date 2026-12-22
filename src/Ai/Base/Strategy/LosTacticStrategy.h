@@ -98,6 +98,7 @@ class RegainLosAction : public MovementAction
 public:
     RegainLosAction(PlayerbotAI* botAI) : MovementAction(botAI, "regain los") {}
 
+    Steering::Raw WalkKind() const override { return Steering::Raw::Own; }
     bool isUseful() override;
     bool Execute(Event event) override;
 };
@@ -108,6 +109,7 @@ class BreakLosAction : public MovementAction
 public:
     BreakLosAction(PlayerbotAI* botAI) : MovementAction(botAI, "break los") {}
 
+    Steering::Raw WalkKind() const override { return Steering::Raw::Own; }
     bool isUseful() override;
     bool Execute(Event event) override;
 };
@@ -118,6 +120,7 @@ class PillarStepAction : public MovementAction
 public:
     PillarStepAction(PlayerbotAI* botAI) : MovementAction(botAI, "pillar step") {}
 
+    Steering::Raw WalkKind() const override { return Steering::Raw::Own; }
     bool isUseful() override;
     bool Execute(Event event) override;
 };

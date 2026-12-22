@@ -1066,16 +1066,9 @@ void Foes(std::uint32_t seed)
 
 // ---------------------------------------------------------------------------------------------- the joint streams
 
-// The rank table with VP14a's and VP17's two rows in their places (§1.7)
-std::uint8_t Shifted(std::uint8_t rank)
-{
-    std::uint8_t const reach = Steering::RankValue(Rank::FightReach);
-    std::uint8_t const back = Steering::RankValue(Rank::FightBack);
-    return static_cast<std::uint8_t>(rank < reach ? rank : rank <= back ? rank + 1 : rank + 2);
-}
-std::uint8_t const STAND_HIDE = Steering::RankValue(Rank::FightReach);
-std::uint8_t const STAND_NEAR = static_cast<std::uint8_t>(Steering::RankValue(Rank::FightBack) + 2);
-constexpr std::uint8_t STAND_SOURCE = Steering::SourceValue(Steering::Source::Count);
+constexpr std::uint8_t STAND_HIDE = Steering::RankValue(Rank::StandHide);
+constexpr std::uint8_t STAND_NEAR = Steering::RankValue(Rank::StandNear);
+constexpr std::uint8_t STAND_SOURCE = Steering::SourceValue(Steering::Source::Stand);
 
 struct Pillar
 {
@@ -1537,10 +1530,7 @@ void RunJoint(std::uint32_t seed, JointSum& sum, bool tracing)
         // The layer
         std::size_t count = fight.count;
         for (std::size_t i = 0; i < count; ++i)
-        {
-            rows[i].rank = Shifted(rows[i].rank);
             rows[i].source = Steering::SourceValue(Steering::Source::Fight);
-        }
         if (r.changed)
             way = r.state.place;
         Point aim = r.state.place.at;
@@ -1581,7 +1571,7 @@ void RunJoint(std::uint32_t seed, JointSum& sum, bool tracing)
         in.unitCount = units.size();
         in.entries = rows.data();
         in.entryCount = count;
-        in.defaultRank = Shifted(Steering::RankValue(Rank::DefaultKeepOut));
+        in.defaultRank = Steering::RankValue(Rank::DefaultKeepOut);
         in.memory = layerMemory;
         in.nowMs = now;
         SR::Output const out = SR::Decide(in,
@@ -1632,9 +1622,9 @@ void RunJoint(std::uint32_t seed, JointSum& sum, bool tracing)
         }
         // The next own cast: standing, or the casts have waited long enough; none past a planned hide
         std::uint32_t const own = 1500;
-        bool const between = out.decision.move == SR::Move::Go && out.memory.broken &&
-                             (out.memory.worstRank == STAND_NEAR ||
-                              out.memory.worstRank == Shifted(Steering::RankValue(Rank::FightBack)));
+        bool const between =
+            out.decision.move == SR::Move::Go && out.memory.broken &&
+            (out.memory.worstRank == STAND_NEAR || out.memory.worstRank == Steering::RankValue(Rank::FightBack));
         if (!went)
             casts = FP::CastWait{};
         else if (between && !casts.waits)
@@ -1802,6 +1792,56 @@ void Timing()
     f.cast.leftMs = 900;
     run("Behind held", f, FS::Step(f, near.state).state);
 }
+
+// The reader's pure part (VP14a): when a step asks anything, whom a healer has to heal first, how long an order lasts
+void Reader()
+{
+    currentCase = "reader";
+    // A fight with creatures: nothing is asked; and asked all the same, the rule gives no entry whatever else holds
+    Expect(!FS::Runs(false, false, FS::NEAR_BUDGET_YARDS), "a fight with creatures only asks nothing");
+    Expect(!FS::Runs(false, true, 0.0f), "a bot without a budget asks nothing");
+    Expect(FS::Runs(false, true, FS::NEAR_BUDGET_YARDS), "a fight with a player asks");
+    Expect(FS::Runs(true, false, 0.0f), "a held stance is asked to its end");
+    FS::Facts f = Healer();
+    f.best = StandAt(Point{5.0f, 0.0f}, 5.0f, 2.0f, 1.8f);
+    Expect(FS::Step(f, FS::State{}).hasEntry, "against a player the healer goes to the place ...");
+    f.enemyPlayer = false;
+    FS::Result const alone = FS::Step(f, FS::State{});
+    Expect(!alone.hasEntry && !alone.changed && alone.state.why == Why::NoEnemy, "... against creatures it does not");
+
+    std::array<FS::Mate, 3> mates{{{1, 10.0f, 90.0f}, {2, 20.0f, 85.0f}, {3, 45.0f, 20.0f}}};
+    Expect(!FS::HurtOf(mates, 38.0f, 80.0f).needed, "a member out of reach needs nobody");
+    mates[1].healthPct = 70.0f;
+    Expect(FS::HurtOf(mates, 38.0f, 80.0f).needed && !FS::HurtOf(mates, 38.0f, 80.0f).healsFirst,
+           "a member under the line needs the healer, which still walks");
+    mates[0].healthPct = 40.0f;
+    Expect(FS::HurtOf(mates, 38.0f, 80.0f).healsFirst, "one under half its health is healed first");
+    Expect(!FS::HurtOf(mates, 38.0f, 10.0f).needed, "... but not without mana");
+    mates[0].healthPct = 0.0f;
+    mates[1].healthPct = 90.0f;
+    Expect(!FS::HurtOf(mates, 38.0f, 80.0f).needed, "a dead member needs no heal");
+
+    FS::Orders orders;
+    Expect(!orders.Take(true), "a foreign move alone is no order");
+    orders.Note();
+    Expect(orders.Take(false) && !orders.Take(false), "an order that does not walk lasts one step");
+    orders.Note();
+    Expect(orders.Take(true) && orders.Take(true), "one that walks lasts as long as the walk");
+    Expect(!orders.Take(false) && !orders.Take(true), "... and no other move takes it up again");
+    orders.Note();
+    orders.Take(true);
+    orders.Own();
+    Expect(!orders.Take(true), "a walk of the AI's own ends it");
+    orders.Note();
+    orders.Own();
+    Expect(orders.Take(true), "... but not before a step has seen it");
+
+    // The words are those of the enums' order
+    Expect(!std::strcmp(FS::WordOf(Why::Circler), "circler") && !std::strcmp(FS::WordOf(Why::Control), "control") &&
+               !std::strcmp(FS::WordOf(End::Shut), "shut") && !std::strcmp(FS::WordOf(End::Fight), "fight") &&
+               !std::strcmp(FS::WordOf(Stance::Behind), "behind"),
+           "the log's words fit their values");
+}
 }  // namespace
 
 int main(int argc, char** argv)
@@ -1813,6 +1853,7 @@ int main(int argc, char** argv)
         return 0;
     }
     Forced();
+    Reader();
     std::printf("forced cases: %ld passed, %ld failed\n", passedBy[FORCED], failedBy[FORCED]);
     Counts counts;
     Streams(STREAMS, counts);
