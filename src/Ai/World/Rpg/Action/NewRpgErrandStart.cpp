@@ -412,9 +412,23 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
     // A held errand row refuses the trigger's trip, also one fired before the hold was taken (WU15a); an order passes
     // it. An order skips the trigger's worth rules, not its refusals of what cannot be done (ErrandMayStart,
     // ErrandBlocked)
-    if (order.order
-            ? (ErrandBlocked(botAI) || GroupPurposeMgr::Instance().HoldsErrands(bot) || bot->GetMap()->Instanceable())
-            : !TestConstraints::ErrandAllowed(botAI->testConstraints))
+    if (order.order)
+    {
+        // Planner-5 PY18a: a sick bot here has been handed over by recover (ErrandBlocked refuses any other), and its
+        // party does not hold it: the goal model chose the errand. A refusal writes its word
+        char const* refused = ErrandBlocked(botAI);
+        if (!refused && !bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS) &&
+            GroupPurposeMgr::Instance().HoldsErrands(bot))
+            refused = "group";
+        if (!refused && bot->GetMap()->Instanceable())
+            refused = "instance";
+        if (refused)
+        {
+            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, "skip", refused, 0.0f);
+            return false;
+        }
+    }
+    else if (!TestConstraints::ErrandAllowed(botAI->testConstraints))
         return false;
 
     // Strength SG7: the buy trip is on from its errand's start until its strength goal ends (set once the trip
@@ -1045,14 +1059,13 @@ bool NewRpgInternal::StartSickHearth(PlayerbotAI* botAI, char const* word, bool 
     Player* bot = botAI->GetBot();
     // Planner-4 PW1 (PW.1, PW.8): the stone home at the no-option bound needs no sickness (a sick bot still waits for
     // recover's hand-over), and no group holds it back: the goal model already drops it for a live purpose of a kind
-    // whose members do not play free, so the group gate here would only keep a member of a group without a live
-    // purpose, which nothing waits on, at a place where its plan ranks nothing
+    // whose members do not play free, and a group without a live purpose waits on nothing
     bool const sick = bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS);
     bool const handedOver = sick ? WorldTravel::SickErrandOpen(botAI) : bound;
     if (!handedOver || !TestConstraints::HearthAllowed(botAI->testConstraints) ||
-        !bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1, false) || bot->GetSpellHistory()->HasCooldown(HEARTHSTONE_SPELL) ||
-        bot->IsInCombat() || bot->IsFlying() || bot->IsInFlight() || bot->IsNonMeleeSpellCast(false) ||
-        (!bound && GroupPurposeMgr::Instance().HoldsErrands(bot)) || bot->GetMap()->Instanceable())
+        !bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1, false) ||
+        bot->GetSpellHistory()->HasCooldown(HEARTHSTONE_SPELL) || bot->IsInCombat() || bot->IsFlying() ||
+        bot->IsInFlight() || bot->IsNonMeleeSpellCast(false) || bot->GetMap()->Instanceable())
         return false;
     Unit::AuraEffectList const& mounts = bot->GetAuraEffectsByType(SPELL_AURA_MOUNTED);
     uint32 const mountSpell = mounts.empty() ? 0 : mounts.front()->GetId();

@@ -1042,6 +1042,7 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
                             auto own = std::make_shared<Planner::Goals::RoutePlan>(plan.route);
                             own->orders = member.route.orders;
                             own->yellowTakes = member.yellowTakes;  // WS20c: the log's accept and drop read its own
+                            own->safeVisits = member.safeVisits;    // PY18a: the sick gate reads its own share
                             own->worth = member.route.worth;
                             for (size_t f = 0; f < own->farRoutes.size() && f < member.farShares.size(); ++f)
                             {
