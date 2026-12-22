@@ -49,7 +49,7 @@ inline constexpr auto ChainsReliefRow =
 inline constexpr auto AoeHeadRows = spec::Rows(spec::Aoe("death and decay", spec::Centre::Ground, 3),
                                                spec::Builder("pestilence").When(spec::Trigger("pestilence glyph")));
 
-// Empower Rune Weapon on a cast refused for runes while all six runes are cooling
+// Empower Rune Weapon on a cast refused for runes while no rune comes back soon, in a hard fight (KC.x7)
 inline constexpr auto EmpowerRow =
     spec::Rows(spec::Recover("empower rune weapon", spec::Resource::Runes).When(spec::Trigger("no rune")));
 

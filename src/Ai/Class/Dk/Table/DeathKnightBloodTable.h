@@ -21,7 +21,7 @@ inline constexpr auto BloodRows = spec::Rows(
     // Survive: Vampiric Blood (1 minute) before Icebound Fortitude (2 minutes); Death Strike heals only with a disease
     // of the bot's on the target, and at medium health its row lets it win a death rune
     spec::Defensive("vampiric blood", HealthTier::Low), SurviveHeadRows, spec::Defensive("rune tap", HealthTier::Low),
-    spec::Defensive("army of the dead", HealthTier::Low), spec::Defensive("mark of blood", HealthTier::Medium),
+    spec::Defensive("mark of blood", HealthTier::Medium),
     spec::Defensive("death strike", HealthTier::Medium).When(spec::TargetHas("frost fever", spec::Mine)),
     // Interrupt: Dark Command and the old chain behind it, then the interrupt
     spec::Taunt("dark command"), spec::Taunt("death grip"), spec::Taunt("icy touch"), InterruptRows,
@@ -31,10 +31,13 @@ inline constexpr auto BloodRows = spec::Rows(
     FreeRows, CloseRows, race::RaceRows, FleeHinderRows,
     // Rotation: first the answer to a cast at the bot
     ShellRow, AoeHeadRows, DiseaseRows, EmpowerRow, BloodTapRow, PestilenceAoeRow, race::RaceCooldownRows,
+    // a ghoul for its damage in a hard fight, until the tank knows Death Pact and saves it for that (KC.x7)
+    spec::Cooldown("raise dead", spec::CooldownUse::Damage).Requires(spec::NotKnows("death pact")),
     // the runic power Arcane Torrent: the mana and energy forms share its name and keep the racials strategy
     // (CF.218)
     spec::Cooldown("arcane torrent", spec::CooldownUse::Damage), spec::Cooldown("hysteria", spec::CooldownUse::Damage),
-    BloodBoilAoeRow,
+    // Army of the Dead only alone: its channel roots the tank and its ghouls taunt what a group's tank holds (KC.x7)
+    spec::Cooldown("army of the dead", spec::CooldownUse::Damage).When(spec::Solo()), BloodBoilAoeRow,
     // Rune Strike whenever it can be cast: only after a dodge or parry
     spec::Spender("rune strike"), HornRows,
     // Heart Strike (Blood Strike where it is not known) before Death Strike: a death rune gives two of its strikes for

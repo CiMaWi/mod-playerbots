@@ -24,12 +24,6 @@ public:
     CastFrostPresenceAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "frost presence") {}
 };
 
-class CastUnholyPresenceAction : public CastBuffSpellAction
-{
-public:
-    CastUnholyPresenceAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "unholy presence") {}
-};
-
 // The presence the bot's table fights in, taken between fights (KC20d-2): in a fight it costs the first global cooldown
 // and a rune
 class CastPresenceAtRestAction : public CastBuffSpellAction
@@ -100,12 +94,6 @@ public:
 // debuff
 BEGIN_DEBUFF_ACTION(CastMarkOfBloodAction, "mark of blood")
 END_SPELL_ACTION()
-
-class CastUnholyBlightAction : public CastBuffSpellAction
-{
-public:
-    CastUnholyBlightAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "unholy blight") {}
-};
 
 class CastSummonGargoyleAction : public CastSpellAction
 {
@@ -237,12 +225,6 @@ public:
     CastDeathPactAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "death pact") {}
 };
 
-class CastDeathRuneMasteryAction : public CastBuffSpellAction
-{
-public:
-    CastDeathRuneMasteryAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "death rune mastery") {}
-};
-
 class CastDancingRuneWeaponAction : public CastSpellAction
 {
 public:
@@ -265,12 +247,6 @@ class CastRaiseDeadAction : public CastBuffSpellAction
 {
 public:
     CastRaiseDeadAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "raise dead") {}
-};
-
-class CastKillingMachineAction : public CastBuffSpellAction
-{
-public:
-    CastKillingMachineAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "killing machine") {}
 };
 
 class CastIceboundFortitudeAction : public CastBuffSpellAction
@@ -336,11 +312,19 @@ public:
     CastBloodTapAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "blood tap") {}
 };
 
+// KC.x6: 30 % of the target's health in 30 s for physical damage, so for a healthy melee damage dealer that is
+// fighting, and for the bot itself only when it is alone
 class CastHysteriaAction : public CastSpellAction
 {
 public:
     CastHysteriaAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "hysteria") {}
     Unit* GetTarget() override;
+    bool Execute(Event event) override;
+
+private:
+    // The unit of the last cast: right after it the trace asks for the target, which has the aura by then
+    ObjectGuid castOn;
+    uint32 castMs = 0;
 };
 
 #endif

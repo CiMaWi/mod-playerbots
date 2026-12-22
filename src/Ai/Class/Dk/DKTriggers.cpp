@@ -11,6 +11,7 @@
 
 #include "DKActions.h"
 #include "GenericTriggers.h"
+#include "ItemUsable.h"
 #include "PestilenceRules.h"
 #include "PetRowRules.h"
 #include "Playerbots.h"
@@ -68,8 +69,8 @@ bool RunsAway(Unit* unit)
 }
 }  // namespace
 
-// The glyph renews both diseases for one blood rune; the window is wide enough that one of two blood runes on their 10
-// s is likely to come ready in it, and lies above the disease rows' own lead
+// The glyph renews both diseases for one blood rune; the window is wide enough that one of two blood runes,
+// 10 s each, is likely to come ready in it, and lies above the disease rows' own lead
 bool PestilenceGlyphTrigger::IsActive()
 {
     Unit* const target = GetTarget();
@@ -126,12 +127,20 @@ bool UnholyPairReadyTrigger::IsActive() { return RuneRules::PairReady(SlotsOf(bo
 
 bool NoRuneTrigger::IsActive()
 {
-    for (uint32 i = 0; i < MAX_RUNES; ++i)
-    {
-        if (!bot->GetRuneCooldown(i))
-            return false;
-    }
-    return true;
+    if (!RuneRules::NoneSoon(SlotsOf(bot)))
+        return false;
+    uint32 const spellId = AI_VALUE2(uint32, "spell id", "empower rune weapon");
+    return spellId && ItemUse::BurstsNow(botAI, AI_VALUE(Unit*, "current target"), spellId);
+}
+
+bool NoGargoyleDueTrigger::IsActive()
+{
+    uint32 const spellId = AI_VALUE2(uint32, "spell id", "summon gargoyle");
+    if (!spellId)
+        return true;
+    uint32 const runicPower = bot->GetPower(POWER_RUNIC_POWER) / 10;
+    return !RuneRules::SavesForGargoyle(bot->GetSpellCooldownDelay(spellId), runicPower) ||
+           !ItemUse::BurstsNow(botAI, AI_VALUE(Unit*, "current target"), spellId);
 }
 
 bool NoDecaySoonTrigger::IsActive()

@@ -55,6 +55,27 @@ constexpr bool BloodCooling(Slots const& slots)
     return false;
 }
 
+// Empower Rune Weapon brings back all six runes: worth it while none is ready or comes back this soon (KC.x7)
+constexpr std::uint32_t EMPOWER_WAIT_MS = 3000;
+
+constexpr bool NoneSoon(Slots const& slots)
+{
+    for (Slot const& slot : slots)
+        if (slot.cooldownMs <= EMPOWER_WAIT_MS)
+            return false;
+    return true;
+}
+
+// Runic power is saved for Summon Gargoyle (60) from shortly before it is ready, up to where Death Coil (40) leaves
+// enough to have it back in time (KC.x7)
+constexpr std::uint32_t GARGOYLE_BEFORE_MS = 5000;
+constexpr std::uint32_t GARGOYLE_SAVED = 80;
+
+constexpr bool SavesForGargoyle(std::uint32_t cooldownLeftMs, std::uint32_t runicPower)
+{
+    return cooldownLeftMs <= GARGOYLE_BEFORE_MS && runicPower < GARGOYLE_SAVED;
+}
+
 // The hold for Death and Decay (KC.x8). In a pack the other rows leave their runes from shortly before the spell is
 // ready until it is cast, but not longer than a few seconds after: the area rule may refuse it (a crowd-controlled or
 // an idle creature stands in it). The moment it came ready is kept from the last look at its cooldown

@@ -176,6 +176,11 @@ bool TriggerHolds(Moment const& moment, std::string const& name)
         return PairReady(moment.runes, FROST);
     if (name == "unholy pair ready")
         return PairReady(moment.runes, UNHOLY);
+    if (name == "no rune")
+        return NoneSoon(moment.runes) && moment.hard;
+    if (name == "no gargoyle due")
+        return moment.unknown.count("summon gargoyle") || !moment.hard ||
+               !SavesForGargoyle(moment.cooling.count("summon gargoyle") ? 180000 : 0, moment.runic);
     return moment.triggers.count(name) > 0;
 }
 
@@ -544,6 +549,69 @@ void TestPestilence()
     }
 }
 
+// KC20e-1: the big cooldowns wait for a hard fight
+void TestCooldowns()
+{
+    using namespace deathknight::RuneRules;
+    spec::TableView const blood = deathknight::BloodTable.View();
+    spec::TableView const frost = deathknight::FrostTable.View();
+    spec::TableView const unholy = deathknight::UnholyTable.View();
+
+    Moment low;
+    low.health = 40.0f;
+    low.cooling.insert({"vampiric blood", "icebound fortitude", "rune tap", "mark of blood"});
+    low.triggers = {"no decay soon"};
+    Expect(blood, low, "death strike", "low health is no reason for Army of the Dead");
+    Moment hard;
+    hard.triggers = {"no decay soon"};
+    hard.hard = true;
+    hard.cooling.insert("hysteria");
+    Expect(blood, hard, "army of the dead", "alone in a hard fight");
+    hard.grouped = true;
+    Expect(blood, hard, "heart strike", "not before a group");
+    hard.unknown.insert("death pact");
+    Expect(blood, hard, "raise dead", "a hard fight before Death Pact is known");
+    hard.unknown.clear();
+    Expect(frost, hard, "raise dead", "a hard fight");
+    hard.hard = false;
+    Expect(frost, hard, "obliterate", "an easy fight");
+
+    Moment dry = WithReady(Moment{}, {});
+    dry.triggers = {"no decay soon"};
+    dry.refused = true;
+    dry.cooling.insert(
+        {"horn of winter", "raise dead", "army of the dead", "blood tap", "summon gargoyle", "hysteria"});
+    for (spec::TableView const& table : {blood, frost, unholy})
+    {
+        dry.hard = true;
+        Expect(table, dry, "empower rune weapon", "a hard fight and no rune soon");
+        dry.hard = false;
+        Expect(table, dry, "melee", "an easy fight keeps Empower Rune Weapon");
+    }
+    dry.hard = true;
+    dry.runes[0].cooldownMs = EMPOWER_WAIT_MS;
+    Expect(frost, dry, "melee", "a rune comes back within 3 s");
+
+    Moment save = WithReady(Moment{}, {});
+    save.triggers = {"no decay soon"};
+    save.hard = true;
+    save.runic = 50;
+    save.cooling.insert({"army of the dead", "horn of winter"});
+    Expect(unholy, save, "melee", "50 runic power are saved for the Gargoyle");
+    Edited const spent(unholy, [](spec::Row& row) { DropTerms(row, "death coil"); });
+    Check(PlaysName(spent.view, save) == "death coil",
+          "mutant: without the term Death Coil takes the Gargoyle's power");
+    save.runic = 60;
+    Expect(unholy, save, "summon gargoyle", "60 runic power");
+    save.cooling.insert("summon gargoyle");
+    Expect(unholy, save, "death coil", "the Gargoyle is out");
+    save.cooling.erase("summon gargoyle");
+    save.hard = false;
+    Expect(unholy, save, "death coil", "an easy fight saves nothing");
+    Check(SavesForGargoyle(5000, 79) && !SavesForGargoyle(5001, 40) && !SavesForGargoyle(0, 80),
+          "the Gargoyle's power is saved from 5 s before it is ready, below 80");
+}
+
 // KC20b-2: the answers to a cast, to a member's chaser and to a target out of reach
 void TestAnswers()
 {
@@ -600,6 +668,7 @@ int main()
     TestUnholy();
     TestBlood();
     TestPestilence();
+    TestCooldowns();
     std::cout << "spec-death-knight: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

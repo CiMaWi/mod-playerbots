@@ -75,6 +75,7 @@ public:
         creators["no rune"] = &DeathKnightTriggerFactoryInternal::no_rune;
         creators["ghoul missing"] = &DeathKnightTriggerFactoryInternal::ghoul_missing;
         creators["presence at rest"] = &DeathKnightTriggerFactoryInternal::presence_at_rest;
+        creators["no gargoyle due"] = &DeathKnightTriggerFactoryInternal::no_gargoyle_due;
         creators["no decay soon"] = &DeathKnightTriggerFactoryInternal::no_decay_soon;
         creators["chaser of a member"] = &DeathKnightTriggerFactoryInternal::chaser_of_a_member;
         creators["grip wanted"] = &DeathKnightTriggerFactoryInternal::grip_wanted;
@@ -101,6 +102,7 @@ private:
     static Trigger* no_rune(PlayerbotAI* botAI) { return new NoRuneTrigger(botAI); }
     static Trigger* ghoul_missing(PlayerbotAI* botAI) { return new GhoulMissingTrigger(botAI); }
     static Trigger* presence_at_rest(PlayerbotAI* botAI) { return new PresenceAtRestTrigger(botAI); }
+    static Trigger* no_gargoyle_due(PlayerbotAI* botAI) { return new NoGargoyleDueTrigger(botAI); }
     static Trigger* no_decay_soon(PlayerbotAI* botAI) { return new NoDecaySoonTrigger(botAI); }
     static Trigger* chaser_of_a_member(PlayerbotAI* botAI) { return new ChaserOfAMemberTrigger(botAI); }
     static Trigger* grip_wanted(PlayerbotAI* botAI) { return new GripWantedTrigger(botAI); }
@@ -118,10 +120,8 @@ public:
         creators["death grip"] = &DeathKnightAiObjectContextInternal::death_grip;
         creators["death coil"] = &DeathKnightAiObjectContextInternal::death_coil;
         creators["death strike"] = &DeathKnightAiObjectContextInternal::death_strike;
-        creators["unholy blight"] = &DeathKnightAiObjectContextInternal::unholy_blight;
         creators["scourge strike"] = &DeathKnightAiObjectContextInternal::scourge_strike;
         creators["death and decay"] = &DeathKnightAiObjectContextInternal::death_and_decay;
-        creators["unholy presence"] = &DeathKnightAiObjectContextInternal::unholy_presence;
         creators["presence at rest"] = &DeathKnightAiObjectContextInternal::presence_at_rest;
         creators["raise dead"] = &DeathKnightAiObjectContextInternal::raise_dead;
         creators["army of the dead"] = &DeathKnightAiObjectContextInternal::army_of_the_dead;
@@ -140,7 +140,6 @@ public:
         creators["rune strike"] = &DeathKnightAiObjectContextInternal::rune_strike;
         // creators["icy clutch"] = &DeathKnightAiObjectContextInternal::icy_clutch;
         creators["horn of winter"] = &DeathKnightAiObjectContextInternal::horn_of_winter;
-        creators["killing machine"] = &DeathKnightAiObjectContextInternal::killing_machine;
         creators["frost presence"] = &DeathKnightAiObjectContextInternal::frost_presence;
         creators["deathchill"] = &DeathKnightAiObjectContextInternal::deathchill;
         creators["icebound fortitude"] = &DeathKnightAiObjectContextInternal::icebound_fortitude;
@@ -162,7 +161,6 @@ public:
         creators["rune tap"] = &DeathKnightAiObjectContextInternal::rune_tap;
         creators["vampiric blood"] = &DeathKnightAiObjectContextInternal::vampiric_blood;
         creators["death pact"] = &DeathKnightAiObjectContextInternal::death_pact;
-        creators["death rune_mastery"] = &DeathKnightAiObjectContextInternal::death_rune_mastery;
         creators["hysteria"] = &DeathKnightAiObjectContextInternal::hysteria;
         creators["dancing rune weapon"] = &DeathKnightAiObjectContextInternal::dancing_rune_weapon;
         creators["dark command"] = &DeathKnightAiObjectContextInternal::dark_command;
@@ -176,10 +174,8 @@ private:
     static Action* death_grip(PlayerbotAI* botAI) { return new CastDeathGripAction(botAI); }
     static Action* death_coil(PlayerbotAI* botAI) { return new CastDeathCoilAction(botAI); }
     static Action* death_strike(PlayerbotAI* botAI) { return new CastDeathStrikeAction(botAI); }
-    static Action* unholy_blight(PlayerbotAI* botAI) { return new CastUnholyBlightAction(botAI); }
     static Action* scourge_strike(PlayerbotAI* botAI) { return new CastScourgeStrikeAction(botAI); }
     static Action* death_and_decay(PlayerbotAI* botAI) { return new CastDeathAndDecayAction(botAI); }
-    static Action* unholy_presence(PlayerbotAI* botAI) { return new CastUnholyPresenceAction(botAI); }
     static Action* presence_at_rest(PlayerbotAI* botAI) { return new CastPresenceAtRestAction(botAI); }
     static Action* raise_dead(PlayerbotAI* botAI) { return new CastRaiseDeadAction(botAI); }
     static Action* army_of_the_dead(PlayerbotAI* botAI) { return new CastArmyOfTheDeadAction(botAI); }
@@ -198,7 +194,6 @@ private:
     static Action* rune_strike(PlayerbotAI* botAI) { return new CastRuneStrikeAction(botAI); }
     // static Action* icy_clutch(PlayerbotAI* botAI) { return new CastIcyClutchAction(botAI); }
     static Action* horn_of_winter(PlayerbotAI* botAI) { return new CastHornOfWinterAction(botAI); }
-    static Action* killing_machine(PlayerbotAI* botAI) { return new CastKillingMachineAction(botAI); }
     static Action* frost_presence(PlayerbotAI* botAI) { return new CastFrostPresenceAction(botAI); }
     static Action* deathchill(PlayerbotAI* botAI) { return new CastDeathchillAction(botAI); }
     static Action* icebound_fortitude(PlayerbotAI* botAI) { return new CastIceboundFortitudeAction(botAI); }
@@ -218,7 +213,6 @@ private:
     static Action* rune_tap(PlayerbotAI* botAI) { return new CastRuneTapAction(botAI); }
     static Action* vampiric_blood(PlayerbotAI* botAI) { return new CastVampiricBloodAction(botAI); }
     static Action* death_pact(PlayerbotAI* botAI) { return new CastDeathPactAction(botAI); }
-    static Action* death_rune_mastery(PlayerbotAI* botAI) { return new CastDeathRuneMasteryAction(botAI); }
     static Action* hysteria(PlayerbotAI* botAI) { return new CastHysteriaAction(botAI); }
     static Action* dancing_rune_weapon(PlayerbotAI* botAI) { return new CastDancingRuneWeaponAction(botAI); }
     static Action* dark_command(PlayerbotAI* botAI) { return new CastDarkCommandAction(botAI); }

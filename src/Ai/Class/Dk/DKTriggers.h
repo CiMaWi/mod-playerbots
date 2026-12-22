@@ -39,12 +39,6 @@ public:
     StrangulateInterruptSpellTrigger(PlayerbotAI* botAI) : InterruptSpellTrigger(botAI, "strangulate") {}
 };
 
-class KillingMachineTrigger : public BoostTrigger
-{
-public:
-    KillingMachineTrigger(PlayerbotAI* botAI) : BoostTrigger(botAI, "killing machine") {}
-};
-
 class StrangulateOnEnemyHealerTrigger : public InterruptEnemyHealerTrigger
 {
 public:
@@ -80,6 +74,7 @@ public:
     bool IsActive() override;
 };
 
+// Empower Rune Weapon is worth its 5 minutes: no rune comes back soon, in a fight that asks for a big cooldown (KC.x7)
 class NoRuneTrigger : public Trigger
 {
 public:
@@ -120,6 +115,14 @@ class TargetGetsAwayTrigger : public Trigger
 {
 public:
     TargetGetsAwayTrigger(PlayerbotAI* botAI) : Trigger(botAI, "target gets away") {}
+    bool IsActive() override;
+};
+
+// No runic power is saved for Summon Gargoyle (KC.x7): Death Coil at 40 would never let it reach the Gargoyle's 60
+class NoGargoyleDueTrigger : public Trigger
+{
+public:
+    NoGargoyleDueTrigger(PlayerbotAI* botAI) : Trigger(botAI, "no gargoyle due") {}
     bool IsActive() override;
 };
 

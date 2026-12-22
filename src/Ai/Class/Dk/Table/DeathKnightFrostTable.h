@@ -28,6 +28,8 @@ inline constexpr auto FrostRows = spec::Rows(
     FreeRows, CloseRows, race::RaceRows, FleeHinderRows,
     // Rotation: first the answers to a cast at the bot and to a member's chaser
     ShellRow, ChainsReliefRow, AoeHeadRows, race::RaceCooldownRows,
+    // a ghoul for its damage in a hard fight (KC.x7)
+    spec::Cooldown("raise dead", spec::CooldownUse::Damage),
     // the runic power Arcane Torrent: the mana and energy forms share its name and keep the racials strategy
     // (CF.218)
     spec::Cooldown("arcane torrent", spec::CooldownUse::Damage),
