@@ -22,6 +22,9 @@
                 "src/Mgr/Travel",
                 "src/Ai/Awareness"
             ],
+            "flags": [
+                "/O2"
+            ],
             "args": [
                 "{repo}"
             ],
