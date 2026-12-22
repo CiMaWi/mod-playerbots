@@ -54,6 +54,9 @@ private:
     // The enemy players in PvP combat with the bot (a pet at its own place, no totems): their number, their centre
     // and the nearest's distance
     uint32 Foes(float& x, float& y, float& nearestYards);
+    // The flight's one tool against a pursuer (HinderRules.h), in its first moment: true while it holds the turn (the
+    // press, or the turn towards the pursuer); its fight_answer row
+    bool Hinder(FleeRules::Flight& flight, uint32 nowMs);
     void End(FleeRules::Flight& flight, FleeRules::Outcome outcome, uint32 foes, float nearestYards, uint32 nowMs);
     // One turn of stepping away from (fromX, fromY): true while it holds the turn
     bool StepAway(FleeRules::Flight& flight, float fromX, float fromY, uint32 nowMs);

@@ -592,6 +592,57 @@ void CheckLeave(PlayerbotAI* botAI, Player* bot, BotEnthusiasm& state, uint32 no
     RecordLeave(bot, state, value, attackers);
 }
 
+// The enemy player attacking the bot now, the nearest of them; guid 0 for none
+OpenedOnRules::Opener OpenerOf(Player* bot, BotEnthusiasm const& state, uint32 nowMs)
+{
+    Player const* opener = nullptr;
+    for (auto const& [guid, reference] : bot->GetCombatManager().GetPvPCombatRefs())
+    {
+        Player* const enemy = reference->GetOther(bot)->ToPlayer();
+        if (!enemy || !enemy->IsAlive() || enemy->GetTeamId() == bot->GetTeamId() || enemy->GetMap() != bot->GetMap() ||
+            (!Threatens(enemy, bot) && !ShootsAt(enemy, bot)))
+            continue;
+        if (!opener || bot->GetExactDistSq(enemy) < bot->GetExactDistSq(opener))
+            opener = enemy;
+    }
+    if (!opener)
+        return {};
+    auto const hurts = [](Player const* player)
+    {
+        return HinderRules::PursuerOf(player->getClass(), player->IsInFeralForm(),
+                                      player->HasUnitState(UNIT_STATE_CASTING));
+    };
+    uint64 const guid = opener->GetGUID().GetRawValue();
+    return {guid, IsPick(state, guid, nowMs), OpenedOnRules::AimOf(hurts(bot), hurts(opener))};
+}
+
+// The moment the bot is opened on, once an update of its fight; at an end without an answer its fight_answer row
+void CheckOpened(Player* bot, BotEnthusiasm& state, uint32 nowMs)
+{
+    OpenedOnRules::State& opened = state.opened;
+    bool const looks = opened.phase == OpenedOnRules::Phase::None || opened.phase == OpenedOnRules::Phase::Looks;
+    // Past it only the fight's end counts
+    if (!state.engaged ? opened.phase == OpenedOnRules::Phase::None : opened.phase == OpenedOnRules::Phase::Past)
+        return;
+    OpenedOnRules::Opener const opener = state.engaged && looks ? OpenerOf(bot, state, nowMs) : OpenedOnRules::Opener();
+    Player* by = opened.by ? ObjectAccessor::GetPlayer(*bot, ObjectGuid(opened.by)) : nullptr;
+    OpenedOnRules::Edge const edge =
+        OpenedOnRules::Update(opened, state.engaged, opener, by && by->IsAlive(), bot->GetHealthPct(), nowMs);
+    if (edge != OpenedOnRules::Edge::Ends || !WorldLog::Active())
+        return;
+    WorldLogFormat::Alternatives alternatives;
+    if (by)
+    {
+        alternatives.Add({"class", static_cast<float>(by->getClass())});
+        alternatives.Add({"levels", static_cast<float>(by->GetLevel()) - static_cast<float>(bot->GetLevel())});
+    }
+    alternatives.Add({"lost", std::max(0.0f, opened.healthPct - bot->GetHealthPct())});
+    uint32 const lastedMs = nowMs - opened.sinceMs;
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::FightAnswer, "none",
+                       lastedMs >= OpenedOnRules::PHASE_MS ? "no_tool" : "over", static_cast<float>(lastedMs),
+                       alternatives, by ? by->GetGUID().GetCounter() : 0);
+}
+
 // A plain threshold of the command and the death row: a yellow target, nobody of the bot's side attacked, no
 // graveyard row unless asked, the cached balance
 float PlainJoin(BotEnthusiasm const& state, bool faction, bool group, bool graveyard, Colour colour,
@@ -787,12 +838,16 @@ void NoteEngaged(PlayerbotAI* botAI, Player* bot, uint32 nowMs)
     EnthusiasmValues const& values = Values();
     BotEnthusiasm& state = Of(botAI, nowMs, values);
     Refresh(botAI, bot, state, nowMs, values, false);
+    CheckOpened(bot, state, nowMs);
     CheckLeave(botAI, bot, state, nowMs, values);
 }
 
 void NoteEpisode(PlayerbotAI* botAI, Player* bot, uint32 nowMs)
 {
-    if (!bot->GetCombatManager().GetPvPCombatRefs().empty() || (botAI->enthusiasm && botAI->enthusiasm->engaged))
+    // An open moment of being opened on wants its fight's end too, whoever saw the disengaged edge first
+    if (!bot->GetCombatManager().GetPvPCombatRefs().empty() ||
+        (botAI->enthusiasm &&
+         (botAI->enthusiasm->engaged || botAI->enthusiasm->opened.phase != OpenedOnRules::Phase::None)))
         NoteEngaged(botAI, bot, nowMs);
     // After the engaged edge (a death passes it too; no enthusiasm needed); the value lookup only at the edge
     bool const episode =
@@ -893,6 +948,24 @@ bool LeavesFlee(PlayerbotAI* botAI)
     return state && FleesNow(*state);
 }
 
+OpenedOnRules::Phase OpenedOn(PlayerbotAI* botAI)
+{
+    return botAI && botAI->enthusiasm ? botAI->enthusiasm->opened.phase : OpenedOnRules::Phase::None;
+}
+
+float LostSinceOpened(PlayerbotAI* botAI)
+{
+    return botAI && botAI->enthusiasm
+               ? OpenedOnRules::Lost(botAI->enthusiasm->opened, botAI->GetBot()->GetHealthPct())
+               : 0.0f;
+}
+
+void NoteAnswered(PlayerbotAI* botAI)
+{
+    if (botAI && botAI->enthusiasm)
+        OpenedOnRules::Answered(botAI->enthusiasm->opened);
+}
+
 bool HandleEnthusiasmCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_view rest)
 {
     while (!rest.empty() && rest.front() == ' ')
@@ -972,6 +1045,9 @@ bool HandleEnthusiasmCommand(ChatHandler* handler, PlayerbotAI* botAI, std::stri
                              picked ? (PICK_MS - (nowMs - state.pickMs)) / IN_MILLISECONDS : 0);
     handler->PSendSysMessage("{} left {} attacked {} attackers {}", prefix, state.left ? 1 : 0, state.attacked ? 1 : 0,
                              AttackersOf(bot));
+    // Open-world fights VW15: the moment it is opened on (0 none, 1 looks, 2 open, 3 past) and the health lost since
+    handler->PSendSysMessage("{} opened {} lost {:.0f}", prefix, static_cast<uint32>(OpenedOn(botAI)),
+                             LostSinceOpened(botAI));
     // The master whose fights a bot with a real master joins, 0 for none (a test can tell a vacuous realmaster case)
     Player* const master = state.realMaster ? RealMasterOf(botAI).master : nullptr;
     handler->PSendSysMessage("{} realmaster {} master {}", prefix, state.realMaster ? 1 : 0,

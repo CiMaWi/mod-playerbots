@@ -70,6 +70,8 @@ struct Flight
     bool lookFailed = false;
     bool lookHolds = false;
     std::uint32_t lookMs = 0;
+    // The flight's one tool against a pursuer (HinderRules.h) is pressed, or its time is over
+    bool hindered = false;
 };
 
 // Whether a flight begins: enemy players are in PvP combat with the bot, the nearest closer than the escape distance,

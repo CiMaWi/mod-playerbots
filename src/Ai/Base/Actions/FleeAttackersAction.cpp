@@ -9,11 +9,13 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <vector>
 
 #include "AiObjectContext.h"
 #include "Event.h"
 #include "EventLog.h"
 #include "FleeConfig.h"
+#include "HinderRules.h"
 #include "ItemUsable.h"
 #include "Log.h"
 #include "Map.h"
@@ -25,6 +27,7 @@
 #include "StringFormat.h"
 #include "Timer.h"
 #include "WorldLog.h"
+#include "WorldPvp.h"
 
 namespace
 {
@@ -91,6 +94,8 @@ bool FleeAttackersAction::Execute(Event /*event*/)
         End(flight, outcome, foes, nearestYards, nowMs);
         return false;
     }
+    if (Hinder(flight, nowMs))
+        return true;
     // A bot that cannot move now (rooted, stunned, feared) waits and may fight back meanwhile
     if (!canMove)
         return false;
@@ -124,6 +129,78 @@ uint32 FleeAttackersAction::Foes(float& x, float& y, float& nearestYards)
         y /= foes;
     }
     return foes;
+}
+
+bool FleeAttackersAction::Hinder(FleeRules::Flight& flight, uint32 nowMs)
+{
+    if (flight.hindered)
+        return false;
+
+    uint32 const sinceMs = nowMs - flight.startMs;
+    auto const note = [&](char const* choice, char const* reason, Player const* foe)
+    {
+        flight.hindered = true;
+        if (!WorldLog::Active())
+            return;
+        WorldLogFormat::Alternatives alternatives;
+        if (foe)
+        {
+            alternatives.Add({"class", static_cast<float>(foe->getClass())});
+            alternatives.Add({"levels", static_cast<float>(foe->GetLevel()) - static_cast<float>(bot->GetLevel())});
+        }
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::FightAnswer, choice, reason, static_cast<float>(sinceMs),
+                           alternatives, foe ? foe->GetGUID().GetCounter() : 0);
+    };
+
+    // The nearest first; one who is held already needs no tool
+    std::vector<Player*> foes;
+    bool held = false;
+    for (auto const& [guid, ref] : bot->GetCombatManager().GetPvPCombatRefs())
+    {
+        Unit* const other = ref ? ref->GetOther(bot) : nullptr;
+        Player* const foe = other ? other->ToPlayer() : nullptr;
+        if (!foe || !foe->IsInWorld() || foe->GetMapId() != bot->GetMapId() || !foe->IsAlive())
+            continue;
+        if (foe->HasUnitState(UNIT_STATE_CONTROLLED))
+            held = true;
+        else
+            foes.push_back(foe);
+    }
+    std::sort(foes.begin(), foes.end(),
+              [this](Player const* a, Player const* b) { return bot->GetExactDistSq(a) < bot->GetExactDistSq(b); });
+
+    bool known = false;
+    for (Player* const foe : foes)
+    {
+        HinderRules::Foe const seen{
+            HinderRules::PursuerOf(foe->getClass(), foe->IsInFeralForm(), foe->HasUnitState(UNIT_STATE_CASTING)),
+            bot->GetDistance(foe), foe->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED),
+            foe->HasAuraType(SPELL_AURA_PERIODIC_DAMAGE)};
+        uint32 tried = 0;
+        for (int best = HinderRules::Best(bot->getClass(), seen, tried); best != HinderRules::NONE;
+             best = HinderRules::Best(bot->getClass(), seen, tried))
+        {
+            HinderRules::Tool const& tool = HinderRules::TOOLS[best];
+            tried |= 1u << best;
+            uint32 const spell = AI_VALUE2(uint32, "spell id", tool.spell);
+            if (!spell || !bot->HasSpell(spell))
+                continue;
+            known = true;
+            Unit* const target = tool.around ? static_cast<Unit*>(bot) : foe;
+            if (sinceMs >= HinderRules::PRESS_MS || !botAI->CanCastSpell(spell, target))
+                continue;
+            if (botAI->CastSpell(spell, target))
+            {
+                note("hinder", HinderRules::Word(tool.hold), foe);
+                WorldPvp::NoteAnswered(botAI);
+            }
+            // Pressed, or it turns towards the pursuer first
+            return true;
+        }
+    }
+    if (sinceMs >= HinderRules::PRESS_MS)
+        note("none", known ? "late" : foes.empty() && held ? "held" : "no_tool", foes.empty() ? nullptr : foes.front());
+    return false;
 }
 
 void FleeAttackersAction::End(FleeRules::Flight& flight, FleeRules::Outcome outcome, uint32 foes, float nearestYards,

@@ -1,0 +1,179 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef _PLAYERBOT_HINDERRULES_H
+#define _PLAYERBOT_HINDERRULES_H
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+
+// Hinder, then flee (open-world fights VW16): which instant tool a bot that runs from an enemy player presses at him
+// before its next step. The flight asks (FleeAttackersAction), the bot's own spells say what is ready. Player-free for
+// the selftest (tests/hinder-rules-selftest.cpp)
+namespace HinderRules
+{
+// How the pursuer hurts the bot
+enum class Pursuer : std::uint8_t
+{
+    Contact,  // stands on the bot or runs up to it
+    Shooter,  // shoots: slowed or rooted he goes on
+    Caster    // casts: as the shooter, a silence stops him too
+};
+
+enum class Hold : std::uint8_t
+{
+    Stun,
+    Daze,  // incapacitated, disoriented: ends at damage
+    Fear,
+    Root,
+    Snare,
+    Silence
+};
+
+struct Tool
+{
+    std::uint8_t playerClass;  // the engine's class id
+    char const* spell;
+    Hold hold;
+    float yards;      // its reach
+    float fromYards;  // nearer than this it cannot be used
+    bool around;      // around the bot: it needs no target and no facing
+};
+
+// Instant tools only. Their reach is that of the spell, talents left out
+constexpr std::array TOOLS{
+    Tool{1, "concussion blow", Hold::Stun, 5.0f, 0.0f, false},
+    Tool{1, "intimidating shout", Hold::Fear, 8.0f, 0.0f, false},
+    Tool{1, "piercing howl", Hold::Snare, 10.0f, 0.0f, true},
+    Tool{1, "hamstring", Hold::Snare, 5.0f, 0.0f, false},
+    Tool{2, "hammer of justice", Hold::Stun, 10.0f, 0.0f, false},
+    Tool{2, "repentance", Hold::Daze, 20.0f, 0.0f, false},
+    Tool{3, "scatter shot", Hold::Daze, 15.0f, 0.0f, false},
+    Tool{3, "concussive shot", Hold::Snare, 35.0f, 5.0f, false},
+    Tool{3, "wing clip", Hold::Snare, 5.0f, 0.0f, false},
+    Tool{4, "blind", Hold::Daze, 10.0f, 0.0f, false},
+    Tool{4, "gouge", Hold::Daze, 5.0f, 0.0f, false},
+    Tool{5, "psychic scream", Hold::Fear, 8.0f, 0.0f, true},
+    Tool{5, "silence", Hold::Silence, 30.0f, 0.0f, false},
+    Tool{6, "chains of ice", Hold::Snare, 20.0f, 0.0f, false},
+    Tool{6, "strangulate", Hold::Silence, 30.0f, 0.0f, false},
+    Tool{7, "earthbind totem", Hold::Snare, 10.0f, 0.0f, true},
+    Tool{7, "frost shock", Hold::Snare, 25.0f, 0.0f, false},
+    Tool{8, "frost nova", Hold::Root, 10.0f, 0.0f, true},
+    Tool{8, "cone of cold", Hold::Snare, 8.0f, 0.0f, false},
+    Tool{8, "slow", Hold::Snare, 30.0f, 0.0f, false},
+    Tool{9, "death coil", Hold::Fear, 30.0f, 0.0f, false},
+    Tool{9, "shadowfury", Hold::Stun, 30.0f, 0.0f, false},
+    Tool{9, "curse of exhaustion", Hold::Snare, 30.0f, 0.0f, false},
+    Tool{11, "bash", Hold::Stun, 5.0f, 0.0f, false},
+    Tool{11, "typhoon", Hold::Snare, 20.0f, 0.0f, false},
+};
+static_assert(TOOLS.size() <= 32);  // the bits of `tried`
+
+constexpr int NONE = -1;
+constexpr int NO_HELP = 0;
+
+// How much a hold helps a bot that runs, 0: not at all. What keeps the pursuer in his place or sends him away goes
+// before what only slows him
+constexpr int Help(Hold hold, Pursuer pursuer)
+{
+    bool const contact = pursuer == Pursuer::Contact;
+    switch (hold)
+    {
+        case Hold::Root:
+            return contact ? 5 : NO_HELP;
+        case Hold::Fear:
+            return 4;
+        case Hold::Daze:
+            return 3;
+        case Hold::Stun:
+            return 2;
+        case Hold::Snare:
+            return contact ? 1 : NO_HELP;
+        case Hold::Silence:
+            return pursuer == Pursuer::Caster ? 1 : NO_HELP;
+    }
+    return NO_HELP;
+}
+
+// What the bot sees of a pursuer. `yards`: from hull to hull, as spells measure
+struct Foe
+{
+    Pursuer pursuer;
+    float yards;
+    bool slowed;  // a further snare gains nothing
+    bool ailing;  // damage over time runs on him: it would end a daze at once
+};
+
+// The way a player of that class hurts, as anyone can see it: a druid by its form, a shaman or a paladin by whether it
+// is casting
+constexpr Pursuer PursuerOf(std::uint8_t playerClass, bool fightsInForm, bool casts)
+{
+    switch (playerClass)
+    {
+        case 3:
+            return Pursuer::Shooter;
+        case 5:
+        case 8:
+        case 9:
+            return Pursuer::Caster;
+        case 11:
+            return fightsInForm ? Pursuer::Contact : Pursuer::Caster;
+        case 2:
+        case 7:
+            return casts ? Pursuer::Caster : Pursuer::Contact;
+        default:
+            return Pursuer::Contact;
+    }
+}
+
+// The best tool of the class against that pursuer that is not in `tried` (the bits of the ones that were not ready), or
+// NONE
+constexpr int Best(std::uint8_t playerClass, Foe const& foe, std::uint32_t tried)
+{
+    int best = NONE;
+    for (std::size_t i = 0; i < TOOLS.size(); ++i)
+    {
+        Tool const& tool = TOOLS[i];
+        if (tool.playerClass != playerClass || (tried & (1u << i)) || foe.yards > tool.yards ||
+            foe.yards < tool.fromYards || (foe.slowed && tool.hold == Hold::Snare) ||
+            (foe.ailing && tool.hold == Hold::Daze))
+            continue;
+        int const help = Help(tool.hold, foe.pursuer);
+        if (help != NO_HELP && (best == NONE || help > Help(TOOLS[best].hold, foe.pursuer)))
+            best = static_cast<int>(i);
+    }
+    return best;
+}
+
+// One tool per flight, pressed within this time of its start: a tool under the global cooldown or a turn towards the
+// pursuer still counts, the bot runs meanwhile. Later the tool would cost more way than it gains
+constexpr std::uint32_t PRESS_MS = 1500;
+
+// The world log's word of a hold (literals: the log keeps the pointer)
+constexpr char const* Word(Hold hold)
+{
+    switch (hold)
+    {
+        case Hold::Stun:
+            return "stun";
+        case Hold::Daze:
+            return "daze";
+        case Hold::Fear:
+            return "fear";
+        case Hold::Root:
+            return "root";
+        case Hold::Snare:
+            return "snare";
+        case Hold::Silence:
+            return "silence";
+    }
+    return "none";
+}
+}  // namespace HinderRules
+
+#endif
