@@ -54,6 +54,7 @@
 #include "QuestAway.h"
 #include "QuestFailRows.h"
 #include "QuestFieldExec.h"
+#include "RestClock.h"
 
 using namespace Planner;
 using namespace Planner::QuestFields;
@@ -3445,9 +3446,9 @@ void WalkWhileClosing(std::uint32_t seed)
           "L4: no generated walk ends time within a bound of its last new best (" + std::to_string(closing) + ")");
 }
 
-// AU3d (AU.12): the order's walk bound counts only the time the bot could walk: the span of a fight and of the rest
-// that follows it (a sit within REST_GRACE_MS of a fight, until it stands) is not counted; a bot that stands or sits
-// with no fight behind it ends at the bound it always had; a restart (NoteCloser, a count) restarts the acting count
+// AU3d, AU26: the order's walk bound counts only the time the bot could walk: the span of a fight, of a recovery and of
+// a rest to full is not counted (the bot's one rest clock, noted each second while the executor may be held); a bot
+// with neither ends at the bound it always had; a restart (NoteCloser, a count) restarts the acting count
 void ActingWalk()
 {
     QuestOrder order;
@@ -3455,124 +3456,139 @@ void ActingWalk()
     order.minutes = 0.25f;
     order.walkMinutes = 0.5f;
     std::uint32_t const boundMs = X::MinutesMs(X::WALK_SLACK * order.walkMinutes + order.minutes);
-    auto const fresh = [&order](std::uint32_t start)
+    std::uint32_t const start = 0xFFFFFFFFu - 40000;  // wraps during the walk
+    auto const fresh = [&order](std::uint32_t at)
     {
         QuestOrderRun run;
         run.order = order;
-        run.startedAt = start;
+        run.startedAt = at;
         return run;
     };
-    // a 57 s walk with three fights of 30 s, each followed by 15 s of rest: 192 s on the wall, 57 s acting
-    std::uint32_t const start = 0xFFFFFFFFu - 40000;  // wraps during the walk
-    QuestOrderRun run = fresh(start);
-    QuestOrderRun twin = fresh(start);  // never told: today's wall clock
-    std::uint32_t now = start;
-    bool early = false;
-    std::optional<QuestOrderEnd> twinEnd;
-    auto const tick = [&](std::uint32_t fightedMs, bool sitting)
+    // one walking bot: the executor ticks each second while nothing holds it, the clock is noted each second
+    struct Walk
     {
-        now += 1000;
-        X::NoteActing(run, now, fightedMs, sitting);
-        early = early || X::End(run, now, false).has_value();
-        if (!twinEnd)
-            twinEnd = X::End(twin, now, false);
-    };
-    for (int fight = 0; fight < 3; ++fight)
-    {
-        for (int walk = 0; walk < 19; ++walk)
-            tick(0, false);
-        now += 30000;  // the fight holds the executor: no tick of its own
-        tick(30000, false);
-        for (int rest = 0; rest < 15; ++rest)
-            tick(0, true);
-        tick(0, false);  // it stands
-    }
-    Check(!early && now - start > 150000 && run.pausedMs >= 3 * 45000 - 3000,
-          "AU3d: a 57 s walk with three fights of 30 s and their rests does not end time (wall " +
-              std::to_string((now - start) / 1000) + " s, paused " + std::to_string(run.pausedMs / 1000) + " s)");
-    Check(twinEnd == QuestOrderEnd::Time, "AU3d: the old wall clock ended that walk (mutant: no pause)");
-    std::uint32_t const walked = now - start - run.pausedMs;
-    while (!X::End(run, now, false).has_value() && now - start < 10 * boundMs)
-        tick(0, false);
-    Check(X::End(run, now, false) == QuestOrderEnd::Time && now - start - run.pausedMs >= boundMs &&
-              now - start - run.pausedMs < boundMs + 2000 && walked < boundMs,
-          "AU3d: the walk ends time once the acting walk reaches the bound");
-    // a bot that stands, or sits, with no fight: today's bound, to the millisecond
-    for (bool const sits : {false, true})
-    {
-        QuestOrderRun idle = fresh(start);
-        QuestOrderRun wall = fresh(start);
-        std::uint32_t at = start;
-        bool same = true;
-        while (at - start < boundMs + 5000)
+        QuestOrderRun run;
+        TravelProgress::RestClock clock;
+        std::uint32_t now;
+        bool early{false};
+
+        void Tick(std::uint32_t fightedMs = 0)
         {
-            at += 500;
-            X::NoteActing(idle, at, 0, sits);
-            same = same && X::End(idle, at, false) == X::End(wall, at, false);
+            clock.Note(now, false);
+            X::NoteActing(run, now, fightedMs, clock.PausedMs(now));
+            early = early || X::End(run, now, false).has_value();
         }
-        Check(same && idle.pausedMs == 0 && X::End(idle, start + boundMs, false) == QuestOrderEnd::Time &&
-                  !X::End(idle, start + boundMs - 1, false).has_value(),
-              std::string("AU3d: a bot that ") + (sits ? "sits" : "stands") +
-                  " with no fight ends at today's bound (the same now)");
+        void Walks(int seconds)
+        {
+            for (int second = 0; second < seconds; ++second)
+            {
+                now += 1000;
+                Tick();
+            }
+        }
+        // the executor is held: no tick of its own until the walk goes on
+        void Held(int seconds, bool resting)
+        {
+            for (int second = 0; second < seconds; ++second)
+            {
+                now += 1000;
+                clock.Note(now, resting);
+            }
+        }
+    };
+    for (bool const fought : {true, false})
+    {
+        Walk walk{fresh(start), {}, start};
+        QuestOrderRun twin = fresh(start);  // never told: today's wall clock
+        walk.Walks(30);
+        if (fought)
+        {
+            walk.Held(30, false);
+            walk.Tick(30000);
+        }
+        walk.Held(180, true);
+        walk.Walks(27);
+        Check(!walk.early && walk.now - start > 200000 && walk.run.pausedMs >= 178000 &&
+                  X::End(twin, walk.now, false) == QuestOrderEnd::Time,
+              std::string("AU26: a recovery of 180 s ") + (fought ? "after a fight" : "after a rise") +
+                  " does not end the order time (wall clock would)");
+        std::uint32_t const paused = walk.run.pausedMs;
+        while (!X::End(walk.run, walk.now, false).has_value() && walk.now - start < 10 * boundMs)
+            walk.Walks(1);
+        std::uint32_t const acted = walk.now - start - walk.run.pausedMs;
+        Check(walk.run.pausedMs == paused && acted >= boundMs && acted < boundMs + 2000,
+              "AU26: then the order ends time once the acting walk reaches the bound");
     }
+    // a bot with no fight and no rest, however it stands: today's bound, to the millisecond
+    QuestOrderRun idle = fresh(start);
+    QuestOrderRun wall = fresh(start);
+    std::uint32_t at = start;
+    bool same = true;
+    while (at - start < boundMs + 5000)
+    {
+        at += 500;
+        X::NoteActing(idle, at, 0, 0);
+        same = same && X::End(idle, at, false) == X::End(wall, at, false);
+    }
+    Check(same && idle.pausedMs == 0 && X::End(idle, start + boundMs, false) == QuestOrderEnd::Time &&
+              !X::End(idle, start + boundMs - 1, false).has_value(),
+          "AU26: a bot that stalls with no rest ends at today's bound");
+    // one continuous rest pauses the bound REST_PAUSE_MAX_MS at most: every order ends
+    Walk sitter{fresh(start), {}, start};
+    sitter.Walks(1);
+    sitter.Held(600, true);
+    sitter.now += 1000;
+    X::NoteActing(sitter.run, sitter.now, 0, sitter.clock.PausedMs(sitter.now));
+    Check(sitter.run.pausedMs == TravelProgress::REST_PAUSE_MAX_MS &&
+              X::End(sitter.run, sitter.now, false) == QuestOrderEnd::Time,
+          "AU26: a rest that never ends pauses the bound REST_PAUSE_MAX_MS at most");
     // a restart restarts the acting count: the closer's pause stamp is the pause so far, a later fight extends it
     QuestOrderRun closer = fresh(start);
-    std::uint32_t at = start + 20000;
-    X::NoteActing(closer, at, 0, false);
+    at = start + 20000;
+    X::NoteActing(closer, at, 0, 0);
     at += 40000;
-    X::NoteActing(closer, at, 40000, false);  // a fight of 40 s
+    X::NoteActing(closer, at, 40000, 0);  // a fight of 40 s
     X::NoteCloser(closer, 100.0f, at);
-    Check(closer.pausedAtCloser == closer.pausedMs && closer.pausedMs == 40000,
-          "AU3d: NoteCloser stamps the pause so far");
+    Check(closer.pausedAtCloser == closer.pausedMs && closer.pausedMs == 40000, "AU3d: NoteCloser stamps the pause");
     Check(!X::End(closer, at + boundMs - 1, false).has_value() &&
               X::End(closer, at + boundMs, false) == QuestOrderEnd::Time,
           "AU3d: a restart by NoteCloser restarts the bound on the acting clock");
     at += 30000;
-    X::NoteActing(closer, at, 30000, false);  // a fight of 30 s after the restart
+    X::NoteActing(closer, at, 0, 30000);  // a rest of 30 s after the restart
     Check(!X::End(closer, at + boundMs - 30000, false).has_value() &&
-              X::End(closer, at + boundMs - 30000 + 1000 + 29000, false) == QuestOrderEnd::Time,
-          "AU3d: a fight after the restart extends it by its span");
-    // the rest's pause is capped: a bot that sits for ten minutes after a fight is paused REST_MAX_MS at most
-    QuestOrderRun sitter = fresh(start);
-    std::uint32_t sat = start;
-    X::NoteActing(sitter, sat, 0, false);
-    sat += 1000;
-    X::NoteActing(sitter, sat, 1000, false);  // a fight of 1 s
-    for (int second = 0; second < 600; ++second)
-    {
-        sat += 1000;
-        X::NoteActing(sitter, sat, 0, true);
-    }
-    Check(sitter.pausedMs >= X::REST_MAX_MS - 2000 && sitter.pausedMs <= 1000 + X::REST_MAX_MS + 1000 &&
-              X::End(sitter, sat, false) == QuestOrderEnd::Time,
-          "AU3d: a rest pauses the bound for REST_MAX_MS after the fight at most (every order ends)");
+              X::End(closer, at + boundMs, false) == QuestOrderEnd::Time,
+          "AU26: a rest after the restart extends it by its span");
     // after the arrival the stay stays on the wall clock
     QuestOrderRun there = fresh(start);
-    X::NoteActing(there, start + 1000, 0, false);
+    X::NoteActing(there, start + 1000, 0, 0);
     there.arrivedAt = start + 2000;
-    X::NoteActing(there, start + 1000 + 50000, 50000, false);
-    Check(there.pausedMs == 1000 + 0 || there.pausedMs == 0,
-          "AU3d: no pause is counted after the arrival (the stay is on the wall clock)");
-    // generated: the pause never exceeds the wall span and the end is never earlier than today's
-    Gen gen{std::mt19937(0xA03D0001u)};
+    X::NoteActing(there, start + 1000 + 50000, 50000, 50000);
+    Check(there.pausedMs == 0, "AU26: no pause is counted after the arrival (the stay is on the wall clock)");
+    // generated: the pause never exceeds the wall span, the end is never earlier than the wall clock's, every order
+    // ends
+    Gen gen{std::mt19937(0xA2600002u)};
     int bad = 0;
     for (int one = 0; one < 400; ++one)
     {
-        QuestOrderRun a = fresh(static_cast<std::uint32_t>(gen.Int(0, 0x7FFFFFFF)) * 2u);
-        QuestOrderRun b = a;
-        std::uint32_t t = a.startedAt;
-        for (int step = 0; step < 300 && !bad; ++step)
+        std::uint32_t const began = static_cast<std::uint32_t>(gen.Int(0, 0x7FFFFFFF)) * 2u;
+        Walk walk{fresh(began), {}, began};
+        QuestOrderRun twin = fresh(began);
+        for (int step = 0; step < 300 && !walk.early && !bad; ++step)
         {
-            std::uint32_t const span = static_cast<std::uint32_t>(gen.Int(200, 3000));
-            t += span;
-            std::uint32_t const fighted = gen.Chance(0.1f) ? static_cast<std::uint32_t>(gen.Int(1, span)) : 0;
-            X::NoteActing(a, t, fighted, gen.Chance(0.3f));
-            auto const old = X::End(b, t, false);
-            auto const now2 = X::End(a, t, false);
-            bad += (a.pausedMs > t - a.startedAt || (now2 && !old)) ? 1 : 0;
+            float const what = gen.Chance(0.3f) ? 1.0f : 0.0f;
+            int const seconds = gen.Int(1, 90);
+            if (what > 0.0f)
+                walk.Held(seconds, true);
+            else
+                walk.Walks(seconds);
+            bool const ends = X::End(walk.run, walk.now, false).has_value();
+            bad += walk.run.pausedMs > walk.now - began || (ends && !X::End(twin, walk.now, false)) ? 1 : 0;
         }
+        bad += walk.early ? 0 : 1;
     }
-    Check(bad == 0, "AU3d: generated walks: the pause stays within the wall span and no end comes before today's");
+    Check(bad == 0,
+          "AU26: generated walks: the pause stays within the wall span, no end before the wall clock's, "
+          "every order ends");
 }
 
 // WQ43 (L2): a ready quest the order would hand in leaves the log without its reward (the log upkeep or a player

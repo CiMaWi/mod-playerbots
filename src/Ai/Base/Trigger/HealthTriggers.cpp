@@ -6,6 +6,7 @@
 
 #include "HealthTriggers.h"
 
+#include "Awareness.h"
 #include "Engine.h"
 #include "FoodActions.h"
 #include "PartyMemberToHeal.h"
@@ -22,6 +23,8 @@ bool RestToFullTrigger::IsActive()
     bool const wasResting = _resting;
     _resting = Upkeep::RestGoesOn(_resting, bot->GetHealthPct(), mana, !bot->IsAlive(), sPlayerbotAIConfig.LowHealth,
                                   sPlayerbotAIConfig.MediumMana);
+    // AU26: a rest to full is not walking time
+    Awareness::NoteRestToFull(botAI, _resting);
     // the rest's end ends its trace: the next rest writes its causes again
     if (wasResting && !_resting)
         _trace = HoldTrace();

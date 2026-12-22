@@ -18,6 +18,7 @@
 #include "AwarenessRules.h"
 #include "DangerRules.h"
 #include "EncounterHelpers.h"
+#include "RestClock.h"
 #include "RouteTypes.h"
 #include "SharedDefines.h"
 
@@ -285,6 +286,9 @@ struct Store
     // AS15 (AS.30, AS.58): the one recovery after a survived flight end or a rise (begun, or due at the combat flag's
     // fall), stepped at the bot's update (OnFlightTick)
     AwarenessRules::Recovery recovery;
+    // AU26: the walk clocks' and the quest order's one fact, a recovery or a rest to full (NoteRest)
+    TravelProgress::RestClock rest;
+    bool restingToFull = false;
     bool recoverArm = false;  // a rise's recovery: the layer's watch arms at the next update (RecoveryTick)
     // AS13 (AS.37): the last order's danger event, one per order (AwarenessRules::RaiseForOrder)
     AwarenessRules::OrderDanger orderDanger;
@@ -589,6 +593,14 @@ void OnFightOpen(PlayerbotAI* botAI);
 // AU3d (AU.12): how much of the span from `since` to `now` (the executor's last tick, 0 = none) the bot was in a fight,
 // as the fight tally opened and closed it; 0 without a tally (the bot's own combat flag then). O(1)
 std::uint32_t FightedMs(PlayerbotAI* botAI, std::uint32_t since, std::uint32_t now);
+// AU26: a recovery and a rest to full are not walking time. The rest to full tells its state at each evaluation
+// (NoteRestToFull); NoteRest reads it with the recovery into the bot's rest clock. O(1)
+void NoteRestToFull(PlayerbotAI* botAI, bool resting);
+void NoteRest(PlayerbotAI* botAI);
+// A recovery or rest to full runs now and still pauses a walk (RestClock::Pauses); the time they have paused so far
+// (RestClock::PausedMs)
+bool RestPauses(PlayerbotAI* botAI, std::uint32_t now);
+std::uint32_t RestedMs(PlayerbotAI* botAI, std::uint32_t now);
 // The fight tally closed it (the leave edge): the note goes, and the worth learns from it (AW54, §3.9 part 1)
 void OnFightClose(PlayerbotAI* botAI);
 // At the start of an engine tick of an open fight: a FightEnemy for each unit that entered since the last tick; a

@@ -2956,6 +2956,7 @@ void OnFightOpen(PlayerbotAI* botAI)
     store.notedTarget = 0;
     store.fightEnemyCount = 0;
     store.fightStartMs = nowMs;
+    store.rest.Note(nowMs, false);  // AU26: a fight ends the rest; its own time is FightedMs's
     // AW54: the fight as the worth reads it, kept whether or not a row is wanted; a fight's open ends the pick's wait
     store.fightOpen = true;
     store.fightCreaturesOnly = true;
@@ -3045,6 +3046,36 @@ std::uint32_t FightedMs(PlayerbotAI* botAI, std::uint32_t since, std::uint32_t n
     std::uint32_t const to = store.fightOpen ? now : store.fightCloseMs;
     std::uint32_t const from = static_cast<std::int32_t>(store.fightStartMs - since) > 0 ? store.fightStartMs : since;
     return static_cast<std::int32_t>(to - from) > 0 ? to - from : 0;
+}
+
+static_assert(TravelProgress::REST_PAUSE_MAX_MS >= AwarenessRules::RECOVER_NET_SECONDS * 1000,
+              "a whole recovery is not walking time (AU26)");
+
+void NoteRest(PlayerbotAI* botAI)
+{
+    Player* const bot = botAI ? botAI->GetBot() : nullptr;
+    if (!bot || !botAI->awareness)
+        return;
+    Store& store = *botAI->awareness;
+    store.rest.Note(getMSTime(), bot->IsAlive() && !bot->IsInCombat() && (store.recovery.on || store.restingToFull));
+}
+
+void NoteRestToFull(PlayerbotAI* botAI, bool resting)
+{
+    if (!botAI->awareness && !resting)
+        return;
+    OwnStore(botAI).restingToFull = resting;
+    NoteRest(botAI);
+}
+
+bool RestPauses(PlayerbotAI* botAI, std::uint32_t now)
+{
+    return botAI && botAI->awareness && botAI->awareness->rest.Pauses(now);
+}
+
+std::uint32_t RestedMs(PlayerbotAI* botAI, std::uint32_t now)
+{
+    return botAI && botAI->awareness ? botAI->awareness->rest.PausedMs(now) : 0;
 }
 
 void OnFightClose(PlayerbotAI* botAI)
@@ -3880,6 +3911,7 @@ void OnFlightTick(PlayerbotAI* botAI)
     if (!store->fleeing)
     {
         RecoveryTick(botAI, bot, *store);
+        NoteRest(botAI);  // AU26
         return;
     }
     std::uint32_t const nowMs = getMSTime();
