@@ -179,7 +179,8 @@ public:
         : PlayerScript(
               "AcquaintancePlayerScript",
               {PLAYERHOOK_CAN_PLAYER_USE_PRIVATE_CHAT, PLAYERHOOK_CAN_PLAYER_USE_GROUP_CHAT, PLAYERHOOK_CAN_INIT_TRADE,
-               PLAYERHOOK_ON_DUEL_REQUEST, PLAYERHOOK_ON_DUEL_START, PLAYERHOOK_ON_PVP_KILL, PLAYERHOOK_ON_LOGOUT})
+               PLAYERHOOK_ON_DUEL_REQUEST, PLAYERHOOK_ON_DUEL_START, PLAYERHOOK_ON_PVP_KILL, PLAYERHOOK_ON_LOGOUT,
+               PLAYERHOOK_ON_DELETE_FROM_DB})
     {
     }
 
@@ -231,6 +232,11 @@ public:
             AcquaintanceMgr::Instance().RequestFlush();
     }
 
+    void OnPlayerDeleteFromDB(CharacterDatabaseTransaction /*trans*/, uint32 guid) override
+    {
+        AcquaintanceMgr::Instance().RecordDeletion(guid);
+    }
+
 private:
     // One side a real player, the other a bot (the drain keeps random bots only)
     static void RecordPair(AcquaintanceEvent kind, Player* first, Player* second)
@@ -279,12 +285,20 @@ void AcquaintanceMgr::Load()
     uint32 const start = getMSTime();
     PlayerbotsDatabasePreparedStatement* stmt =
         PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_SEL_ACQUAINTANCE_ALL);
+    std::unordered_set<uint32> deleted;
     if (PreparedQueryResult result = PlayerbotsDatabase.Query(stmt))
     {
         do
         {
             Field* fields = result->Fetch();
             uint32 const player = fields[0].Get<uint32>();
+            // A person deleted while nothing listened
+            if (!sCharacterCache->HasCharacterCacheEntry(ObjectGuid::Create<HighGuid::Player>(player)))
+            {
+                deleted.insert(player);
+                continue;
+            }
+
             uint32 const bot = fields[1].Get<uint32>();
             uint64 const key = Key(player, bot);
             Entry& entry = _pairs[key];
@@ -308,8 +322,11 @@ void AcquaintanceMgr::Load()
         } while (result->NextRow());
     }
 
-    LOG_INFO("server.loading", ">> Loaded {} acquaintances of {} players in {} ms", _pairs.size(), _byPlayer.size(),
-             GetMSTimeDiffToNow(start));
+    for (uint32 const player : deleted)
+        DeleteRows(player);
+
+    LOG_INFO("server.loading", ">> Loaded {} acquaintances of {} players in {} ms ({} deleted players dropped)",
+             _pairs.size(), _byPlayer.size(), GetMSTimeDiffToNow(start), deleted.size());
 }
 
 void AcquaintanceMgr::Update(uint32 diff)
@@ -358,6 +375,8 @@ void AcquaintanceMgr::RecordGuildJoin(uint32 guild, uint32 member)
     Push({AcquaintanceEvent::GuildJoin, Source::Guild, member, 0, guild});
 }
 
+void AcquaintanceMgr::RecordDeletion(uint32 player) { Push({{}, Source::Deletion, player, 0, 0}); }
+
 void AcquaintanceMgr::Push(Event const& event)
 {
     std::lock_guard<std::mutex> lock(_queueMutex);
@@ -390,6 +409,9 @@ void AcquaintanceMgr::Expand(Event const& event, uint32 now)
         case Source::Pair:
             if (sRandomPlayerbotMgr.IsRandomBot(event.Bot))
                 Apply(event.Kind, event.Player, event.Bot, now);
+            break;
+        case Source::Deletion:
+            ForgetPlayer(event.Player);
             break;
         case Source::Group:
         {
@@ -772,6 +794,32 @@ void AcquaintanceMgr::ForgetBot(uint32 bot)
         std::erase(bots, bot);
         std::erase(_dirty, key);
     }
+}
+
+void AcquaintanceMgr::ForgetPlayer(uint32 player)
+{
+    // Every row of the table is in memory: a character without pairs (every bot) has no rows
+    auto const it = _byPlayer.find(player);
+    if (it == _byPlayer.end())
+        return;
+
+    for (uint32 const bot : it->second)
+    {
+        uint64 const key = Key(player, bot);
+        _pairs.erase(key);
+        std::erase(_dirty, key);
+    }
+    _byPlayer.erase(it);
+    DeleteRows(player);
+}
+
+// Asynchronous like the flushes, so it runs after the earlier ones
+void AcquaintanceMgr::DeleteRows(uint32 player)
+{
+    PlayerbotsDatabasePreparedStatement* stmt =
+        PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_DEL_ACQUAINTANCE_BY_PLAYER);
+    stmt->SetData(0, player);
+    PlayerbotsDatabase.Execute(stmt);
 }
 
 std::vector<std::pair<uint32, Acquaintance>> AcquaintanceMgr::GetAcquaintances(uint32 player, size_t limit) const
