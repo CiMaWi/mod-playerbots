@@ -40,7 +40,7 @@ constexpr bool EXPECTED_CLEAN_UP[StatusEnd::STATUS_COUNT][StatusEnd::OUTCOME_COU
     {false, false, false, false, false, false, false, false, false},  // do quest
     {false, false, false, false, false, false, false, false, false},  // travel flight
     {false, false, false, false, false, false, false, false, false},  // rest
-    {false, false, false, false, false, false, false, false, false},  // outdoor PvP
+    {true, true, true, true, true, true, true, true, true},           // outdoor PvP (WOP13b)
     {false, false, false, false, false, false, false, false, false},  // do gather
     {true, true, true, true, true, true, true, true, true},           // travel: every end (PA101)
     {true, true, true, true, true, false, false, true, true},         // errands: gaps E1, E2 (Stuck cleans up: CS14d)

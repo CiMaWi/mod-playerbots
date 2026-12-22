@@ -71,7 +71,7 @@ int main()
     Check(refused([](WishFacts& bot) { bot.grouped = true; }) == Refusal::Grouped, "grouped");
     Check(refused([](WishFacts& bot) { bot.leftMinutesAgo = 3.0f; }) == Refusal::LeftLately, "left lately");
     Check(refused([](WishFacts& bot) { bot.failedMinutesAgo = 60.0f; }) == Refusal::FailedLately, "failed lately");
-    Check(refused([&](WishFacts& bot) { bot.known = Owned(towers, ALLIANCE); }) == Refusal::NothingToDo,
+    Check(refused([&](WishFacts& bot) { bot.known = Owned(towers, SIDE_ALLIANCE); }) == Refusal::NothingToDo,
           "all towers are the side's");
     for (std::size_t at = 0; at < static_cast<std::size_t>(Refusal::Count); ++at)
         Check(std::string(Word(static_cast<Refusal>(at))).size() > 2, "every refusal has a word");
@@ -80,13 +80,13 @@ int main()
     back.leftMinutesAgo = 46.0f;
     Check(WishFor(towers, back).Is(), "after a while the area is wished for again");
     WishFacts stale = Bot();
-    stale.known = Owned(towers, ALLIANCE);
+    stale.known = Owned(towers, SIDE_ALLIANCE);
     stale.knownMinutesAgo = 200;
     Check(WishFor(towers, stale).Is(), "old knowledge does not refuse");
     Check(WishFor(towers, Bot()).Is(), "an unknown state counts as ordinary");
 
     WishFacts locked = Bot(65);
-    locked.known = Owned(forest, HORDE);
+    locked.known = Owned(forest, SIDE_HORDE);
     locked.known->locked = true;
     locked.known->lockMinutes = 90;
     locked.knownMinutesAgo = 89;
@@ -95,11 +95,11 @@ int main()
     Check(WishFor(forest, locked).Is(), "open again when the shown time is over");
 
     WishFacts planter = Bot(65);
-    planter.known = Owned(marsh, ALLIANCE);
-    planter.known->holdsBoth = ALLIANCE;
-    planter.known->graveyard = NEUTRAL;
+    planter.known = Owned(marsh, SIDE_ALLIANCE);
+    planter.known->holdsBoth = SIDE_ALLIANCE;
+    planter.known->graveyard = SIDE_NEUTRAL;
     Check(WishFor(marsh, planter).Is(), "both points held and the graveyard open: work is left");
-    planter.known->graveyard = ALLIANCE;
+    planter.known->graveyard = SIDE_ALLIANCE;
     Check(WishFor(marsh, planter).refusal == Refusal::NothingToDo, "the graveyard too: none is left");
 
     WishFacts eager = Bot();
@@ -112,8 +112,8 @@ int main()
     Check(WishFor(towers, peaceable).Is(), "and still a little");
 
     WishFacts attacked = Bot();
-    attacked.known = Owned(towers, ALLIANCE);
-    attacked.known->points[1] = {NEUTRAL, HORDE};
+    attacked.known = Owned(towers, SIDE_ALLIANCE);
+    attacked.known->points[1] = {SIDE_NEUTRAL, SIDE_HORDE};
     Wish const calm = WishFor(towers, attacked);
     attacked.traits.factionZeal = 1.0f;
     Wish const zealous = WishFor(towers, attacked);
@@ -121,7 +121,7 @@ int main()
     attacked.knownMinutesAgo = 5;
     Check(WishFor(towers, attacked).minutes < calm.minutes, "an attack seen five minutes ago calls no one");
     attacked.knownMinutesAgo = 0;
-    attacked.side = HORDE;
+    attacked.side = SIDE_HORDE;
     Check(std::string(WishFor(towers, attacked).reason) == "pleasure", "its own attack is nothing to defend against");
 
     WishFacts quester = Bot();

@@ -19,9 +19,9 @@
 namespace Objectives
 {
 // The core's TeamId numbers
-constexpr std::uint8_t ALLIANCE = 0;
-constexpr std::uint8_t HORDE = 1;
-constexpr std::uint8_t NEUTRAL = 2;
+constexpr std::uint8_t SIDE_ALLIANCE = 0;
+constexpr std::uint8_t SIDE_HORDE = 1;
+constexpr std::uint8_t SIDE_NEUTRAL = 2;
 constexpr std::size_t SIDES = 2;
 
 enum class Area : std::uint8_t
@@ -130,17 +130,21 @@ inline constexpr Point VENTURE_BAY_POINTS[] = {
     {189310, 2483.68f, -1873.6f, 10.6877f, "lighthouse", {}},
 };
 
-inline constexpr ObjectiveQuest PLAGUELANDS_QUESTS[] = {{9664, ALLIANCE, false, false}, {9665, HORDE, false, false}};
-inline constexpr ObjectiveQuest SILITHUS_QUESTS[] = {{9419, ALLIANCE, false, false}, {9422, HORDE, false, false}};
+inline constexpr ObjectiveQuest PLAGUELANDS_QUESTS[] = {{9664, SIDE_ALLIANCE, false, false},
+                                                        {9665, SIDE_HORDE, false, false}};
+inline constexpr ObjectiveQuest SILITHUS_QUESTS[] = {{9419, SIDE_ALLIANCE, false, false},
+                                                     {9422, SIDE_HORDE, false, false}};
 inline constexpr ObjectiveQuest HELLFIRE_QUESTS[] = {
-    {13408, ALLIANCE, false, false}, {13410, ALLIANCE, false, false}, {10106, ALLIANCE, true, false},
-    {13409, HORDE, false, false},    {13411, HORDE, false, false},    {10110, HORDE, true, false},
+    {13408, SIDE_ALLIANCE, false, false}, {13410, SIDE_ALLIANCE, false, false}, {10106, SIDE_ALLIANCE, true, false},
+    {13409, SIDE_HORDE, false, false},    {13411, SIDE_HORDE, false, false},    {10110, SIDE_HORDE, true, false},
 };
-inline constexpr ObjectiveQuest TEROKKAR_QUESTS[] = {{11505, ALLIANCE, true, true}, {11506, HORDE, true, true}};
-inline constexpr ObjectiveQuest HALAA_QUESTS[] = {{11502, ALLIANCE, true, false}, {11503, HORDE, true, false}};
+inline constexpr ObjectiveQuest TEROKKAR_QUESTS[] = {{11505, SIDE_ALLIANCE, true, true},
+                                                     {11506, SIDE_HORDE, true, true}};
+inline constexpr ObjectiveQuest HALAA_QUESTS[] = {{11502, SIDE_ALLIANCE, true, false},
+                                                  {11503, SIDE_HORDE, true, false}};
 inline constexpr ObjectiveQuest VENTURE_BAY_QUESTS[] = {
-    {12316, ALLIANCE, true, false},
-    {12317, HORDE, true, false},
+    {12316, SIDE_ALLIANCE, true, false},
+    {12317, SIDE_HORDE, true, false},
 };
 
 // In Area's order

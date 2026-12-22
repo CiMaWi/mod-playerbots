@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string_view>
 
 #include "ObjectiveStateRules.h"
 #include "ObjectiveTable.h"
@@ -26,6 +27,7 @@ struct RunTuning
     std::uint32_t setOutMs{20 * 60 * 1000};     // a walk that has not arrived by then has failed
     std::uint32_t noProgressMs{4 * 60 * 1000};  // the bar has not moved the bot's way for this long
     std::uint32_t maxDeaths{3};                 // deaths at the objective in one visit
+    std::uint32_t onward{2};                    // points taken in one visit without a quest that wants more
 };
 
 enum class Step : std::uint8_t
@@ -46,7 +48,7 @@ struct Verdict
 // What a tick knows of the visit
 struct RunFacts
 {
-    std::uint8_t side{ALLIANCE};
+    std::uint8_t side{SIDE_ALLIANCE};
     bool inside{false};                 // within the point's radius
     std::optional<std::uint8_t> owner;  // by the bar inside the radius, else by what the zone shows
     bool locked{false};
@@ -83,7 +85,30 @@ inline Verdict Judge(RunFacts const& run, RunTuning const& tuning = {})
 // Whether the bar moved the bot's way since `before` (0 all horde, 100 all alliance)
 constexpr bool Progressed(std::uint32_t before, std::uint32_t now, std::uint8_t side)
 {
-    return side == ALLIANCE ? now > before : now < before;
+    return side == SIDE_ALLIANCE ? now > before : now < before;
+}
+
+// Whether a visit's end speaks against the area for a while: the bot did not get there or could do nothing there. A
+// lock or a point taken by others does not
+inline bool Failed(StatusEnd::Outcome outcome, std::string_view word)
+{
+    return outcome == StatusEnd::Outcome::Stuck || outcome == StatusEnd::Outcome::Danger || word == "deaths" ||
+           word == "no_progress";
+}
+
+// Whether the visit goes on to another point after a result: a quest still wants one, or it has not taken enough yet
+constexpr bool GoesOn(std::uint32_t taken, bool wantedLeft, RunTuning const& tuning = {})
+{
+    return wantedLeft || taken < tuning.onward;
+}
+
+// A clock that stands while the bot is taken up elsewhere (a fight, its corpse, food): the start moved on by a gap
+// between two ticks longer than `gapMs`
+constexpr std::uint32_t Paused(std::uint32_t since, std::uint32_t lastTick, std::uint32_t now,
+                               std::uint32_t gapMs = 5000)
+{
+    std::uint32_t const gap = now - lastTick;
+    return lastTick && gap > gapMs ? since + gap : since;
 }
 
 struct PointFacts

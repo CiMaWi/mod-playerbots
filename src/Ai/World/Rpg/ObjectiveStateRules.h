@@ -33,7 +33,7 @@ constexpr std::size_t MAX_POINTS = 5;
 
 struct PointState
 {
-    // Who owns it (NEUTRAL: no one); empty: not shown
+    // Who owns it (SIDE_NEUTRAL: no one); empty: not shown
     std::optional<std::uint8_t> owner;
     // The side taking neutral ground; empty: no one, or not shown
     std::optional<std::uint8_t> takenBy;
@@ -102,11 +102,11 @@ inline std::optional<std::uint8_t> SideShown(std::span<WorldStatePair const> pai
                                              std::int32_t alliance, std::int32_t horde)
 {
     if (Shown(pairs, alliance))
-        return ALLIANCE;
+        return SIDE_ALLIANCE;
     if (Shown(pairs, horde))
-        return HORDE;
+        return SIDE_HORDE;
     if (Shown(pairs, neutral))
-        return NEUTRAL;
+        return SIDE_NEUTRAL;
     return std::nullopt;
 }
 }  // namespace Detail
@@ -121,9 +121,9 @@ inline AreaState Decode(AreaRow const& row, std::span<WorldStatePair const> pair
         PointStates const& ids = row.points[at].states;
         PointState& point = state.points[at];
         if (Detail::Shown(pairs, ids.allianceTakes))
-            point = {NEUTRAL, ALLIANCE};
+            point = {SIDE_NEUTRAL, SIDE_ALLIANCE};
         else if (Detail::Shown(pairs, ids.hordeTakes))
-            point = {NEUTRAL, HORDE};
+            point = {SIDE_NEUTRAL, SIDE_HORDE};
         else
             point.owner = Detail::SideShown(pairs, ids.neutral, ids.alliance, ids.horde);
     }
@@ -170,7 +170,7 @@ inline std::uint32_t BarOf(float value, float maxValue)
 // The owner by a point's raw value, as the core decides it (OPvPCapturePoint::Update): past the neutral band
 inline std::uint8_t OwnerOf(float value, float neutralValue)
 {
-    return value > neutralValue ? ALLIANCE : value < -neutralValue ? HORDE : NEUTRAL;
+    return value > neutralValue ? SIDE_ALLIANCE : value < -neutralValue ? SIDE_HORDE : SIDE_NEUTRAL;
 }
 
 // Whether a bot of `side` has something to do at a point it knows this of: take it, or defend it while the other side

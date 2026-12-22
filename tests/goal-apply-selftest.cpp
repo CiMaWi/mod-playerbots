@@ -4382,10 +4382,10 @@ int main()
                                      STATUS_DO_QUEST, STATUS_DO_GATHER, STATUS_TRAVEL, STATUS_ERRANDS})
             never = never && !has(narrow, status) && !FallbackStatus(status);
         Check(never, "the fallback never flies, takes outdoor PvP, a grind or camp walk, a quest or a gather");
-        Check(full.size() == 9 && has(full, STATUS_TRAVEL_FLIGHT) && has(full, STATUS_OUTDOOR_PVP) &&
+        Check(full.size() == 8 && has(full, STATUS_TRAVEL_FLIGHT) && !has(full, STATUS_OUTDOOR_PVP) &&
                   has(full, STATUS_GO_GRIND) && has(full, STATUS_GO_CAMP) && has(full, STATUS_DO_QUEST) &&
                   has(full, STATUS_DO_GATHER) && has(full, STATUS_REST),
-              "the weighted pick (a bot that keeps no possessions, a held planner) keeps upstream's full list");
+              "the weighted pick (a bot that keeps no possessions, a held planner) keeps upstream's list but outdoor PvP");
         bool same = true;
         for (std::uint32_t status = 0; status < STATUS_COUNT; ++status)
             same = same && FallbackStatus(status) == has(narrow, status);
@@ -4501,14 +4501,14 @@ int main()
         bool movingList = !moving.empty();
         for (std::uint32_t const status : moving)
             movingList = movingList && status != STATUS_REST && FallbackStatus(status);
-        Check(movingList && moving.size() == 2 && IdleList(false, true).size() == 9,
+        Check(movingList && moving.size() == 2 && IdleList(false, true).size() == 8,
               "past the bound the fallback list leaves out rest, keeps wander random and npc (each ends at the "
               "fallback's length); the weighted list is unchanged");
         // The questing test's setting (questing WQ37): a planner bot's fallback is a rest, past the bound too; the
         // weighted pick (a bot whose planner a test holds, or that keeps no possessions) is unchanged
         std::vector<std::uint32_t> const restOnly = {STATUS_REST};
         Check(IdleList(true, false, true) == restOnly && IdleList(true, true, true) == restOnly &&
-                  IdleList(false, true, true).size() == 9 && IdleList(false, false, true).size() == 9,
+                  IdleList(false, true, true).size() == 8 && IdleList(false, false, true).size() == 8,
               "questing only: the fallback list is rest alone, also past the bound; the weighted list is unchanged");
         // A live group purpose (groups and guilds WS12d): the bot waits for its party, rest alone in either list
         Check(IdleList(true, false, false, true) == restOnly && IdleList(true, true, false, true) == restOnly &&

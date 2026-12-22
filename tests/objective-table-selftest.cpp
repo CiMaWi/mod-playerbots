@@ -10,6 +10,7 @@
 #include <iostream>
 #include <string>
 
+#include "ObjectiveCatalogRules.h"
 #include "ObjectiveTable.h"
 
 namespace
@@ -31,6 +32,38 @@ void Check(bool ok, std::string const& what)
 
 using namespace Objectives;
 
+// The loaded world as the table describes it
+struct TableWorld
+{
+    float RadiusOf(std::uint32_t entry) const
+    {
+        for (AreaRow const& row : AREAS)
+            for (Point const& point : row.points)
+                if (point.entry == entry)
+                    return 80.0f;
+        return 0.0f;
+    }
+
+    std::optional<QuestFacts> QuestOf(std::uint32_t id) const
+    {
+        for (AreaRow const& row : AREAS)
+            for (ObjectiveQuest const& quest : row.quests)
+                if (quest.id == id)
+                    return QuestFacts{quest.side == SIDE_ALLIANCE, quest.side == SIDE_HORDE, quest.repeats,
+                                      row.minLevel};
+        return std::nullopt;
+    }
+
+    std::optional<TriggerFacts> TriggerOf(std::uint32_t id) const
+    {
+        for (AreaRow const& row : AREAS)
+            for (Depot const& depot : row.depots)
+                if (depot.trigger == id)
+                    return TriggerFacts{row.map, depot.x, depot.y};
+        return std::nullopt;
+    }
+};
+
 int main()
 {
     for (std::size_t at = 0; at < AREA_COUNT; ++at)
@@ -42,7 +75,7 @@ int main()
         Check(row.minLevel >= 55 && row.minLevel <= 80, name + ": a level");
         Check(row.party >= 1 && row.company >= row.party, name + ": its company holds its party");
         Check((row.work == Work::Carry) == row.points.empty(), name + ": every work but carrying has points");
-        Check((row.work == Work::Carry) == (row.depots[ALLIANCE].trigger && row.depots[HORDE].trigger),
+        Check((row.work == Work::Carry) == (row.depots[SIDE_ALLIANCE].trigger && row.depots[SIDE_HORDE].trigger),
               name + ": carrying has a depot for each side");
         Check(row.points.size() <= 5, name + ": the board holds its points");
         std::size_t perSide[SIDES] = {};
@@ -54,7 +87,7 @@ int main()
                 for (ObjectiveQuest const& twin : other.quests)
                     Check(&twin == &quest || twin.id != quest.id, name + ": a quest stands once");
         }
-        Check(perSide[ALLIANCE] == perSide[HORDE], name + ": both sides have the same number of quests");
+        Check(perSide[SIDE_ALLIANCE] == perSide[SIDE_HORDE], name + ": both sides have the same number of quests");
         for (Point const& point : row.points)
             for (AreaRow const& other : AREAS)
                 for (Point const& twin : other.points)
@@ -66,6 +99,36 @@ int main()
                   name + ": its zone and script are its own");
     }
     Check(!RowOfZone(1), "a zone without an objective has no row");
+
+    // The startup check: a world built from the table holds; one wrong id is named
+    for (AreaRow const& row : AREAS)
+        Check(!FlawOf(row, TableWorld{}), std::string(row.word) + ": the table's own world holds");
+    AreaRow const& plaguelands = RowOf(Area::EasternPlaguelands);
+    auto const flaw = [](AreaRow const& row, TableWorld const& world)
+    {
+        std::optional<Flaw> const found = FlawOf(row, world);
+        return found ? std::string(found->word) + " " + std::to_string(found->id) : std::string("none");
+    };
+    Point const broken[] = {{1, 0.0f, 0.0f, 0.0f, "broken", {}}};
+    AreaRow copy = plaguelands;
+    copy.points = broken;
+    Check(flaw(copy, {}) == "capture_point 1", "a wrong capture point is refused");
+    ObjectiveQuest const missing[] = {{2, SIDE_ALLIANCE, false, false}};
+    copy = plaguelands;
+    copy.quests = missing;
+    Check(flaw(copy, {}) == "quest 2", "a wrong quest is refused");
+    ObjectiveQuest const swapped[] = {{9664, SIDE_HORDE, false, false}};
+    copy.quests = swapped;
+    Check(flaw(copy, {}) == "quest_side 9664", "a quest of the other side is refused");
+    ObjectiveQuest const daily[] = {{9664, SIDE_ALLIANCE, true, false}};
+    copy.quests = daily;
+    Check(flaw(copy, {}) == "quest_repeats 9664", "a daily that is none is refused");
+    copy = plaguelands;
+    copy.minLevel = 40;
+    Check(flaw(copy, {}) == "level 55", "a wrong level is refused");
+    copy = RowOf(Area::Silithus);
+    copy.depots[SIDE_HORDE].x += 50.0f;
+    Check(flaw(copy, {}) == "area_trigger 4168", "a depot away from its trigger is refused");
 
     std::cout << "objective-table: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;

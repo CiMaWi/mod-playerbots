@@ -19,6 +19,7 @@
 #include "GatherRateTypes.h"
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
+#include "ObjectiveTable.h"
 #include "QuestDef.h"
 #include "QuestOrderTypes.h"
 #include "Strategy.h"
@@ -163,9 +164,30 @@ struct NewRpgInfo
         Rest() = default;
     };
     // RPG_OUTDOOR_PVP
+    // A visit to an outdoor PvP area (outdoor-pvp-objectives WOP13b, ObjectiveRunRules.h). Times are getMSTime()
+    // values, 0: not yet
     struct OutdoorPvP
     {
-        ObjectGuid::LowType capturePointSpawnId{0};
+        static constexpr uint8 NO_POINT = 0xFF;
+
+        Objectives::Area area{Objectives::Area::Count};  // Count: the area of the zone the bot is in
+        uint8 point{NO_POINT};                           // the place in the area's points it goes to or holds
+        bool single{false};                              // an order for this point alone
+        uint32 stayMs{0};                                // the visit's length from its first arrival; 0: its work's
+        uint8 tried{0};                                  // a bit per point done or given up in this visit
+        uint8 taken{0};                                  // points that became the side's while the bot worked there
+        uint8 deaths{0};                                 // since its first arrival
+        bool inside{false};                              // within the point's radius at the last tick
+        uint32 setOutMs{0};                              // the walk to the point began, or the bot was last inside
+        uint32 arrivedMs{0};                             // first inside a radius
+        uint32 workedMs{0};                              // first inside this point's radius
+        uint32 progressMs{0};                            // the bar last moved the bot's way, or the bot came in
+        uint32 tickMs{0};
+        uint32 readMs{0};  // the last look at the zone and the bar
+        uint32 spotMs{0};  // when it takes its next spot
+        uint32 bar{50};
+        std::optional<uint8> owner;  // by the last look
+        bool locked{false};
     };
     // RPG_DO_GATHER
     struct DoGather

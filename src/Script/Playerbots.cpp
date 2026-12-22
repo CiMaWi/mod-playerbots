@@ -68,6 +68,8 @@
 #include "Matchmaker.h"
 #include "NaturalCast.h"
 #include "NaturalTrace.h"
+#include "ObjectiveBoard.h"
+#include "ObjectiveCatalog.h"
 #include "PathGenerator.h"
 #include "CornerSearchTally.h"
 #include "TestOrders.h"
@@ -1015,6 +1017,8 @@ public:
             Planner::StartUpkeepIndex();        // and for the upkeep index
             // The dungeon catalogue (WD5b): one query and the finder's facts now; provisions once the indexes are built
             DungeonCatalog::Load();
+            // The outdoor PvP objectives' table against the loaded world (outdoor-pvp-objectives WOP10)
+            ObjectiveCatalog::Load();
             // The joiner's dungeon offer worth (WD5d): registered before any planner job, which only reads it
             DungeonOffer::Register();
             AuctionReference::Gather();         // the item templates for the reference table (auction WA2a)
@@ -1080,6 +1084,13 @@ public:
             TimeHookCall("WorldHook LoadoutBuy", [diff] { Loadout::UpdateBuyPicks(diff); });
             // The dungeon catalogue's provisions places: once, when the indexes are built; afterwards one bool
             TimeHookCall("WorldHook DungeonCatalog", [] { DungeonCatalog::TryResolve(); });
+            // The outdoor PvP areas as a player there sees them, once a second; the table's ways once at the start
+            TimeHookCall("WorldHook Objectives",
+                         [diff]
+                         {
+                             ObjectiveBoard::Update(diff);
+                             ObjectiveCatalog::TryResolve();
+                         });
             // Opt-in; bot arena team rosters, every UpdateSeconds
             TimeHookCall("WorldHook ArenaTeamFormation", [diff] { ArenaTeamFormation::Instance().Update(diff); });
             // Opt-in PvP test jobs; returns at once when none runs

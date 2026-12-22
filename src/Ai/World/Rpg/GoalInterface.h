@@ -468,14 +468,15 @@ inline Fallback NotStartedReason(std::size_t options, bool anyStalled)
 
 // The idle pick's statuses (3.19 (5); (2) rows 8, 18, 19): a planner bot's fallback takes a short local status, never
 // a flight, outdoor PvP, a grind or camp walk, a quest or a gather; the weighted pick (a bot that keeps no
-// possessions, a bot whose planner a test holds) keeps upstream's full list. With none of them available the pick
+// possessions, a bot whose planner a test holds) keeps upstream's list but outdoor PvP, which no chance starts
+// (outdoor-pvp-objectives WOP13). With none of them available the pick
 // rests (RandomChangeStatus)
 constexpr std::array<std::uint32_t, 3> FALLBACK_STATUSES = {StatusEnd::STATUS_WANDER_RANDOM,
                                                             StatusEnd::STATUS_WANDER_NPC, StatusEnd::STATUS_REST};
-constexpr std::array<std::uint32_t, 9> WEIGHTED_STATUSES = {
-    StatusEnd::STATUS_GO_CAMP,    StatusEnd::STATUS_GO_GRIND,    StatusEnd::STATUS_WANDER_RANDOM,
-    StatusEnd::STATUS_WANDER_NPC, StatusEnd::STATUS_DO_QUEST,    StatusEnd::STATUS_TRAVEL_FLIGHT,
-    StatusEnd::STATUS_REST,       StatusEnd::STATUS_OUTDOOR_PVP, StatusEnd::STATUS_DO_GATHER};
+constexpr std::array<std::uint32_t, 8> WEIGHTED_STATUSES = {
+    StatusEnd::STATUS_GO_CAMP,    StatusEnd::STATUS_GO_GRIND, StatusEnd::STATUS_WANDER_RANDOM,
+    StatusEnd::STATUS_WANDER_NPC, StatusEnd::STATUS_DO_QUEST, StatusEnd::STATUS_TRAVEL_FLIGHT,
+    StatusEnd::STATUS_REST,       StatusEnd::STATUS_DO_GATHER};
 
 // The fallback list; past the no-option bound (moving, WN4) without rest, so the bot walks on instead of resting at
 // the same spot again. With the questing test's setting (questing WQ37) a planner bot's fallback is a rest, past the

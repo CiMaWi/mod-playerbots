@@ -2727,7 +2727,6 @@ Playerbots.CollectDetailedQuestStats = 0
 # DoQuest       (Default: 60  Select quest from the quest log and head to the location to attempt completion​)
 # TravelFlight  (Default: 15  Go to the nearest flightmaster and fly to a level-appropriate area)
 # Rest          (Default: 5   Take a break for a while and do nothing)
-# OutdoorPvp    (Default: 10  Participate in outdoor PvP capture points if already in an outdoor PvP zone)
 # DoGather      (Default: 15  Roam the current zone harvesting herb/ore nodes; requires Herbalism or Mining)
 Playerbots.RpgStatusProbWeight.WanderRandom = 15
 Playerbots.RpgStatusProbWeight.WanderNpc = 20
@@ -2736,7 +2735,6 @@ Playerbots.RpgStatusProbWeight.GoCamp = 10
 Playerbots.RpgStatusProbWeight.DoQuest = 60
 Playerbots.RpgStatusProbWeight.TravelFlight = 15
 Playerbots.RpgStatusProbWeight.Rest = 5
-Playerbots.RpgStatusProbWeight.OutdoorPvp = 10
 Playerbots.RpgStatusProbWeight.DoGather = 15
 
 # Bots' minimum and maximum level when teleporting in and out of a zone, according to the new RPG strategy

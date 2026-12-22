@@ -25,6 +25,7 @@
 #include "NewRpgAction.h"
 #include "NewRpgDoFish.h"
 #include "NewRpgInfo.h"
+#include "NewRpgOutdoorPvP.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -214,6 +215,9 @@ void Change(PlayerbotAI* botAI, NewRpgInfo::RpgData next, Outcome outcome, Statu
         fish && StatusEnd::CleansUp(oldStatus, outcome))
         NewRpgDoFishAction::EndTrip(botAI, *fish, outcome,
                                     note.source ? note.source : (note.word ? note.word : StatusEnd::Word(outcome)));
+    if (auto const* const visit = std::get_if<NewRpgInfo::OutdoorPvP>(&info.data);
+        visit && StatusEnd::CleansUp(oldStatus, outcome))
+        NewRpgOutdoorPvpAction::EndVisit(botAI, *visit, outcome, word);
     // A quest given up, by its executor or by whatever ended it: its failure row and record (questing WT35c). A free
     // quest status writes it when abandoned or ended by a give-up word (GoTo's walk deadline too); an order for its
     // failed hand-ins (WQ19b, Pursuit::WritesFailure) and, at its own end below, for the planned takes it leaves open

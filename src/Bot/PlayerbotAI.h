@@ -79,6 +79,10 @@ namespace BankMail
 {
 struct BotBankMail;  // BankMailState.h
 }
+namespace Objectives
+{
+struct Memory;  // ObjectiveMemory.h
+}
 namespace EngineRules
 {
 // EngineRules.h
@@ -846,6 +850,8 @@ public:
     // The RPG actions' memos (RpgMemos.h): the inn checks, the move-far progress, the ghost's and the quest
     // giver's; a reset starts them fresh
     RpgMemos& rpgMemos;
+    // What the bot saw of the outdoor PvP areas and when it left them (ObjectiveMemory.h); a reset keeps it; not saved
+    Objectives::Memory& objectiveMemory;
     // The orders' give-up clocks (PursuitRules.h, questing WT35c): kept beside the status data, which an interlude
     // replaces, so the order the bot goes back to resumes its clock; a reset keeps them; not saved
     Pursuit::Clocks& pursuitClocks;

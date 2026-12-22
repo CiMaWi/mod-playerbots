@@ -71,7 +71,7 @@ struct WishTraits
 
 struct WishFacts
 {
-    std::uint8_t side{ALLIANCE};
+    std::uint8_t side{SIDE_ALLIANCE};
     std::uint8_t level{1};
     bool usable{true};  // the area's row holds and world PvP is on
     bool open{true};    // the tier has the zone open

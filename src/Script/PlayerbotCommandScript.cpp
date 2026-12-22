@@ -82,6 +82,7 @@
 #include "NewRpgAction.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
+#include "ObjectiveBoard.h"
 #include "Opcodes.h"
 #include "PerfMonitor.h"
 #include "PlannerService.h"
@@ -556,6 +557,8 @@ public:
             {"assembly", playerbotsAssemblyCommandTable},
             {"dungeon", playerbotsDungeonCommandTable},
             {"qgroup", playerbotsQuestGroupCommandTable},
+            // Outdoor PvP objectives WOP11: the areas as a player there sees them (read only)
+            {"objectives", ObjectiveBoard::HandleCommand, SEC_PLAYER, Console::Yes},
             // Groups and guilds WS11b: the online random bots of a zone (read only)
             {"who", Planner::HandleWhoCommand, SEC_GAMEMASTER, Console::Yes},
         };
