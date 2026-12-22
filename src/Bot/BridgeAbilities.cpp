@@ -1468,6 +1468,8 @@ std::vector<AbilityData> Catalogue()
         entry.Params = ParamsOf(row.Params);
         for (Refusal reason : Common)
             entry.Refusals.push_back(RefusalOf(reason));
+        if (Refusal const bot = PartnerRefusal(row.Operation, false); bot != Refusal::None)
+            entry.Refusals.push_back(RefusalOf(bot));
         for (Refusal reason : row.Refusals)
             entry.Refusals.push_back(RefusalOf(reason));
         entry.Done = row.Done;

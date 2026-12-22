@@ -134,7 +134,8 @@ enum class Refusal : uint8_t
     QuestImpossible,   // listed as one no bot can finish.
     QuestOutranked,    // green while enough yellow quests wait.
     QuestAbroad,       // of another race's start zone.
-    // LC29a: the partner is a bot and the act is no speech (PartnerRefusal). Not among a catalogue row's refusals.
+    // LC29a: the partner is a bot and the act is no speech (PartnerRefusal). The catalogue lists it for every
+    // such act; no row names it.
     OnlyTalk
 };
 
