@@ -22,6 +22,10 @@ constexpr uint32_t HoldSpreadMs = 1000;
 constexpr uint32_t HoldPerItemMs = 250;
 constexpr uint32_t HoldItemsCounted = 4;
 
+// Between a release and the next window the bot stands a drawn moment (planner-5 PY6): nobody clicks faster
+constexpr uint32_t StandMinMs = 400;
+constexpr uint32_t StandMaxMs = 900;
+
 inline uint32_t HoldMs(uint32_t drawnMs, uint32_t stored)
 {
     return HoldMinMs + std::min(drawnMs, HoldSpreadMs) + std::min(stored, HoldItemsCounted) * HoldPerItemMs;
@@ -46,6 +50,17 @@ struct Transaction
     bool Left = false;
     bool Holding = false;     // the response came: the window is held open until ReleaseAt
     uint32_t ReleaseAt = 0;   // getMSTime of the held window's release
+    uint32_t ReleasedAt = 0;  // getMSTime the last window closed; Clear keeps it and the stand
+    uint32_t StandMs = 0;
+
+    void Released(uint32_t now, uint32_t standMs)
+    {
+        ReleasedAt = now;
+        StandMs = standMs;
+    }
+    // No window opens while the bot still stands after the last one (the clock wraps)
+    bool Standing(uint32_t now) const { return now - ReleasedAt < StandMs; }
+    uint32_t StandLeft(uint32_t now) const { return Standing(now) ? StandMs - (now - ReleasedAt) : 0; }
 
     bool Pending() const { return Current == Phase::Requested || Current == Phase::AwaitingRelease; }
     bool AllowsAttempt(uint64_t guid) const

@@ -717,6 +717,7 @@ void LootObjectStack::Observe(uint32 now, bool canMove)
                 GET_PLAYERBOT_AI(bot)->GetTravel().completedLootInteractions,
                 [&](char const* detail)
                 {
+                    _interaction.Released(now, urand(LootInteraction::StandMinMs, LootInteraction::StandMaxMs));
                     EventLog::Emit(bot, EventLog::EventType::TravelLootRelease, detail, InteractionGeneration(),
                                    static_cast<int64>(guid.GetRawValue()));
                     Trace("release", detail);

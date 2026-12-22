@@ -784,6 +784,7 @@ struct LootAdapter
     unsigned Releases = 0;
     uint32_t Completed = 0;
     uint32_t HoldMs = LootInteraction::HoldMinMs;
+    uint32_t StandMs = 0;  // the drawn stand after a release; 0: none
     uint32_t Stay = 1;     // the status the bot is in (rpgInfo.startT)
     std::string_view CloseDetail;
 
@@ -818,6 +819,7 @@ struct LootAdapter
         LootInteraction::ConsumeClosed(State, Window, Completed,
                                        [&](char const* detail)
                                        {
+                                           State.Released(Now, StandMs);
                                            CloseDetail = detail;
                                            if (Selected == State.Guid)
                                                Selected = 0;
@@ -843,7 +845,7 @@ struct LootAdapter
             Mounted = false;
             return true;
         }
-        return false;
+        return State.Standing(Now);
     }
     bool Request()
     {
@@ -1131,6 +1133,24 @@ void CheckLootHold()
     Check(held.CloseDetail == "closed" && held.Completed == 1 && !held.State.Guid, "the core's close ends the window");
     held.Selected = 13;
     Check(Execute(held) == Attempt::Requested && held.Requests == 2, "the next corpse opens after the release");
+
+    // Planner-5 PY6: the bot stands a moment between two loots, across the clock's wrap too
+    for (uint32_t const start : {100u, 0xFFFFFA00u})
+    {
+        LootAdapter stands;
+        stands.Now = start;
+        stands.StandMs = 600;
+        open(stands);
+        stands.Response(0, 1, false);
+        stands.ReleaseAfterHold();
+        stands.Window = 0;
+        stands.ObserveClose();
+        stands.Selected = 13;
+        stands.Now += 599;
+        Check(Execute(stands) == Attempt::Prepared && stands.Requests == 1, "no window opens before the stand ends");
+        stands.Now += 1;
+        Check(Execute(stands) == Attempt::Requested && stands.Requests == 2, "the window opens after the stand");
+    }
 
     // Planner-5 PY5: an object with items the bot takes none of is done for it until the status ends
     LootAdapter useless;

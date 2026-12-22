@@ -144,6 +144,8 @@ public:
     // nothing: a game object with items of which the bot takes none
     void CompleteResponse(ObjectGuid guid, uint32 gold, uint32 stored, bool leftForRoom, bool keepsEmpty = false,
                           bool nothing = false);
+    // The bot still stands after its last release (PY6): the time left, 0 if it may open a window
+    uint32 StandLeft(uint32 now) const { return _interaction.StandLeft(now); }
     bool AcceptUnsolicitedLoot(ObjectGuid guid);
     void Cancel(std::string_view reason);
     void Observe(uint32 now, bool canMove);

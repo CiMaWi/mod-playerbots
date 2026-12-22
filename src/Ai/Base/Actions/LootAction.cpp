@@ -419,6 +419,14 @@ struct OpenLootAction::InteractionAdapter
             return true;
         }
 
+        // A moment between two loots (PY6): the held transaction consumes the ticks, no window opens yet
+        if (uint32 const left = Stack.StandLeft(getMSTime()))
+        {
+            Action.botAI->SetNextCheckDelay(left);
+            Stack.Trace("prepare", "stand");
+            return true;
+        }
+
         return false;
     }
 
