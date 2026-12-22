@@ -332,6 +332,13 @@ struct Store
 // What is around the bot now, both sides; rebuilt first when it is older than its age (AwarenessRules::IsFresh)
 AwarenessRules::Picture const& Look(PlayerbotAI* botAI);
 
+// The bot's stored picture on an open-world map while it is fresh by its own age, for the target searches (AU62b, VW3):
+// nullptr when there is none, it is stale or the map is an instance, and the caller's own search answers. Builds none
+AwarenessRules::Picture const* OpenWorldPicture(PlayerbotAI* botAI);
+
+// Whom the unit fights as the bot can tell (FightLinkRules.h), asked of the unit now; 0 for nobody
+std::uint64_t FightsWhom(Player* bot, Unit* unit);
+
 // The scene's picture (awareness-3 AT3a, PLAN §3.6): a fresh fill of what is around `subject` into `into` (its
 // picture), through the same visit, reach, band and sight as Look, but never the subject's own store, its age or its
 // counters, so a watched bot knows nothing more than an unwatched one. botAI may be null (a player, AT3b): the self's
