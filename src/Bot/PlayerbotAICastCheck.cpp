@@ -14,6 +14,7 @@
 #include "AttackersValue.h"
 #include "BotTactics.h"
 #include "CastBreakRules.h"
+#include "CastPayNow.h"
 #include "CastPayRules.h"
 #include "CcState.h"
 #include "DBCStores.h"
@@ -31,6 +32,7 @@
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "Steering.h"
 #include "Timer.h"
 #include "Value.h"
 
@@ -247,6 +249,11 @@ static bool CanPayFor(Player* bot, SpellInfo const* spellInfo, Item* castItem, C
     if (pmo)
         pmo->finish();
     return !lack;
+}
+
+bool CanPayNow(Player* bot, SpellInfo const* spellInfo)
+{
+    return bot && spellInfo && !CastPay::FirstLack(CastCostOf(bot, spellInfo, nullptr));
 }
 
 // The "Cast test" row (CF.194, N2; CF.198): a test cast of the bot's own spell, the spell object and CheckCast only
@@ -505,6 +512,11 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
                     target->GetName(), spellid, bot->GetName(), result);
 
             castRefusal = CastRefusalOf(result);
+            // AU60a: an interrupt refused because the bot stands closer than its least range (a hunter's in the dead
+            // zone) is the fact that the bot needs distance (FightBack, the ranged triggers' victim condition)
+            if (result == SPELL_FAILED_TOO_CLOSE &&
+                (spellInfo->HasEffect(SPELL_EFFECT_INTERRUPT_CAST) || spellInfo->HasAura(SPELL_AURA_MOD_SILENCE)))
+                Steering::NoteTooClose(this);
             return false;
     }
 }

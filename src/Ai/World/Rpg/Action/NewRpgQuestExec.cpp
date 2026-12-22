@@ -716,7 +716,9 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
     // A held target is work found: the dry clock waits while the bot works one
     if (!data.targetGuid.IsEmpty())
         run.lastFound = Planner::QuestFieldExec::Stamp(now);
-    float yards = bot->GetDistance(data.pos);
+    // Pathing-2 PB16a: on another map than the order's the bot is far from all its places
+    bool const onMap = run.order.mapId == bot->GetMapId();
+    float yards = Planner::QuestFieldExec::OrderYards(onMap, bot->GetDistance(data.pos));
     // Questing-2 QS25a (QS.23): a field order at a node arrives within the node's reach plus 50 yd of its point, every
     // other aim at the aim (QuestFieldExec::ArrivesNow); the stay counts from there, a node order's dry clock from its
     // point or a find (QuietMs)
@@ -739,7 +741,7 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
     if (Planner::QuestFieldExec::DrawsPlace(run))
         NewRpgInternal::DrawWaitPlace(bot, data, false);
     if (run.waitSpot)
-        yards = bot->GetExactDist2d(run.waitX, run.waitY);
+        yards = Planner::QuestFieldExec::OrderYards(onMap, bot->GetExactDist2d(run.waitX, run.waitY));
     if (Planner::QuestFieldExec::PointNow(run, yards))
     {
         run.pointAt = Planner::QuestFieldExec::Stamp(now);
@@ -750,8 +752,13 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
     if (Planner::QuestFieldExec::PlaceNow(run, yards))
         run.placeAt = Planner::QuestFieldExec::Stamp(now);
     // Questing WQ43 (L4): a bot still closing on its aim, between its fights, restarts the walk's bound
-    // AU3d (AU.12): the walk's bound counts only the time the bot could walk: not a fight, nor the rest after it
-    Planner::QuestFieldExec::NoteActing(run, now, Awareness::FightedMs(botAI, run.tickAt, now), !bot->IsStandState());
+    // AU3d, AU.26: the walk's bound counts only the time the bot could walk: not a fight, a recovery or a rest to full
+    // Pathing-2 PB16b: nor the time under the order's own trip, which ends by its own clocks
+    BotTravel& travel = botAI->GetTravel();
+    HeldTrip const* const trip = travel.Trip();
+    bool const tripHeld = trip && travel.TripHolder() == static_cast<uint32>(botAI->rpgInfo.GetStatus());
+    Planner::QuestFieldExec::NoteActing(run, now, Awareness::FightedMs(botAI, run.tickAt, now),
+                                        Awareness::RestedMs(botAI, now), tripHeld);
     Planner::QuestFieldExec::NoteCloser(run, yards, now);
     partRow("quest exec end", BotStepRows::PartEnd);
     // The order's own end (QuestFieldExec::End); of its ends only no_ender writes failure rows, and a hand-in the
@@ -763,6 +770,13 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
         std::function<bool(uint32)> elsewhere = [](uint32) { return false; };
         if (*found == Planner::QuestOrderEnd::NoEnder)
             elsewhere = NewRpgInternal::OrderEnderElsewhere(bot, run.order);
+        // Pathing-2 PB16b: a walk that ran out of time, with the bound and the trip it held then
+        if (*found == Planner::QuestOrderEnd::Time && !run.arrivedAt)
+            Trace(bot, "order_time", "walk", yards, data.questId,
+                  {{"bound_min", Planner::QuestFieldExec::WalkBoundMinutes(run.order)},
+                   {"walk_min", run.order.walkMinutes},
+                   {"trip_s", tripHeld ? trip->routeSeconds : -1.0f},
+                   {"paused_s", run.pausedMs / static_cast<float>(IN_MILLISECONDS)}});
         // Planner PT5: nor is one whose ender is away (dead or despawned, a respawn pending): no row, held for the
         // respawn
         Planner::QuestOrderEnd const end = Planner::QuestFieldExec::NameEnd(
@@ -856,7 +870,7 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
     if (Planner::QuestFieldExec::StepOf(false, yards, atYards) == OrderStep::ToAim)
     {
         WorldPosition const aim =
-            run.waitSpot ? WorldPosition(bot->GetMapId(), run.waitX, run.waitY, run.waitZ) : data.pos;
+            run.waitSpot ? WorldPosition(run.order.mapId, run.waitX, run.waitY, run.waitZ) : data.pos;
         partRow("quest exec walk", BotStepRows::PartWalk);
         return WalkOn(data, aim, yards, false, 0, atYards);
     }

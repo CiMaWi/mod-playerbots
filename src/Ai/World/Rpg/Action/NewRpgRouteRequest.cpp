@@ -220,7 +220,10 @@ bool NewRpgTravelAction::RequestRoute(HeldTrip& data)
     // discovered nodes (the snapshot's taxi mask), their fares within the purse (the search's fare budget). The
     // hearthstone is a leg while its stone is in the bags and it is ready or cooling for at most the wait cap (the
     // search); not while the record refuses it (a hearth leg failed). A class teleport the bot knows likewise
-    if (!TestConstraints::HearthAllowed(botAI->testConstraints))
+    // GR26a (GR.27): a walk to the group's spot on the bot's own map uses no stone and no class teleport
+    auto const* const quest = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
+    bool const toGroup = quest && data.dest.GetMapId() == bot->GetMapId() && data.dest == quest->spotWalk;
+    if (toGroup || !TestConstraints::HearthAllowed(botAI->testConstraints))
     {
         snapshot.hasHearthstone = false;
         snapshot.teleports.clear();
@@ -260,9 +263,10 @@ bool NewRpgTravelAction::RequestRoute(HeldTrip& data)
 
 // A start that reaches no graph node (pathing PA160) is the record's entry at the bot's spot, not at its goal: no trip
 // starts within PLACE_YARDS of it while the entry lives (the pickers' Offered, GoTo's step 2), so the bot no longer
-// asks for goal after goal from there. Refused there again once the entry expired, on a floor that joined none of its
-// scanned nodes and not aboard (FailedAttempts::Rules::RescuesStart), the bot gets the off-mesh recovery, its
-// hearthstone first; one that leaves it where it stands waits for the entry's next repeat (10, 20, 40, 80 min). The
+// asks for goal after goal from there. On a floor that joined none of its scanned nodes and not aboard
+// (FailedAttempts::Rules::RescueOf) a bot that stands still on solid ground is moved onto the nearest joined floor at
+// once (pathing-2 PB.10), which clears the entry; refused there again once the entry expired, it gets the off-mesh
+// recovery, its hearthstone first. One left where it stands waits for the next repeat (10, 20, 40, 80 min). The
 // trip itself ends no_route as before (its leg's reason, GoTo's word). A walk off the graph that finds no polygon
 // under the bot is the same start refused (pathing G546), with joinsNone set
 bool NewRpgTravelAction::StartRefused(HeldTrip& data, bool joinsNone)
@@ -277,8 +281,12 @@ bool NewRpgTravelAction::StartRefused(HeldTrip& data, bool joinsNone)
         EventLog::Emit(bot, EventLog::EventType::Travel, "no_start", data.tripId,
                        *noted == FailedAttempts::Noted::Repeated ? 1 : 0);
     bool const rider = bot->GetTransport() || bot->HasUnitMovementFlag(MOVEMENTFLAG_ONTRANSPORT);
-    if (noted && FailedAttempts::Rules::RescuesStart(*noted, joinsNone, rider))
-        EventLog::Emit(bot, EventLog::EventType::Travel, StartRescueSource(RecoverOffMesh()), data.tripId);
+    FailedAttempts::Rescue const rescue =
+        noted ? FailedAttempts::Rules::RescueOf(*noted, joinsNone, rider, StandsOnSolidGround())
+              : FailedAttempts::Rescue::None;
+    if (rescue != FailedAttempts::Rescue::None)
+        EventLog::Emit(bot, EventLog::EventType::Travel,
+                       StartRescueSource(RecoverOffMesh(rescue == FailedAttempts::Rescue::Snap)), data.tripId);
     return LegFailed(data, TravelLegs::FailReason::NoRoute, FailedAttempts::NO_START_WORD.data());
 }
 

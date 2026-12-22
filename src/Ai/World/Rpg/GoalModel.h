@@ -648,6 +648,9 @@ struct JoinOffer
     float worth{0.0f};
     float workMinutes{0.0f};
     bool credit{false};
+    // Groups-2 GR26b (GR.19), an elite request's, which goes on as a questing group: the bot is on a trip of its own to
+    // another continent than the meeting place (QuestGroupRules::OwnTripMap; the map thread's)
+    bool apart{false};
 };
 
 // Groups and guilds WS3a (plan 3.9 point 8): an elite or group quest the route's party does not hold against
@@ -965,8 +968,8 @@ inline bool PlaysInQuestingGroup(Snapshot const& bot)
 
 // The candidate's own check of an offer (groups and guilds WS12c, plan section 3.6): nullptr when the bot may take it,
 // else the decline's reason. Alive and not sick, held by no purpose, in no group (assembly never adds a grouped bot)
-// but a questing group that plays (PlaysInQuestingGroup), and one open slot holds both the bot's level and a role its
-// spec fills
+// but a questing group that plays (PlaysInQuestingGroup), on no trip of its own apart from an elite request's place,
+// and one open slot holds both the bot's level and a role its spec fills
 inline char const* OfferRefusal(JoinOffer const& offer, Snapshot const& bot, Situation const& situation)
 {
     if (situation.dead)
@@ -978,6 +981,8 @@ inline char const* OfferRefusal(JoinOffer const& offer, Snapshot const& bot, Sit
         return "purpose";
     if (bot.groupSize && !playing)
         return "grouped";
+    if (offer.apart)
+        return "apart";
 
     bool inBand = false;
     for (OfferSlot const& slot : offer.slots)

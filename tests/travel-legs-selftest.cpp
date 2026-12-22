@@ -449,6 +449,32 @@ void CheckRefusedEnd()
         atOnce = atOnce && TravelLegs::AfterFailure(hopeless, FailReason::NoWalk) == Recovery::Abort;
     }
     Check(atOnce, "refused end: a goal on a fragment or without a polygon ends the trip at once");
+    // pathing-2 PB13c: a goal out of every walk's reach is the goal's fault: its place is refused and the bot's spot
+    // stays open for another goal; a start's own fault (no_start, no_join on the first piece) closes the spot
+    auto const goalPoint = TravelLegs::FailurePoint(end);
+    auto const spotPoint = TravelLegs::FailurePoint(START);
+    auto const otherPoint = TravelLegs::FailurePoint({0, 500.0f, 500.0f, 0.0f});
+    auto const offered = [&](TravelWalk::Probe probe, TravelWalk::ProbeWhy why)
+    {
+        Trip first = StartedTrip({MakeLeg(LegType::Walk, START, end, {}, 10.0f)});
+        first.next = static_cast<std::uint32_t>(first.waypoints.size() - 1);
+        first.piece.probe = probe;
+        first.piece.why = why;
+        first.piece.leg = 0;
+        first.piece.next = first.next;
+        FailedAttempts::Record written;
+        FailedAttempts::NoteFailure(written, "no_walk", TravelLegs::FailureOf(first, end, START), 0, RECORD_BASE_MS);
+        return std::pair{FailedAttempts::Offered(written, goalPoint, spotPoint, 1000),
+                         FailedAttempts::Offered(written, otherPoint, spotPoint, 1000)};
+    };
+    for (auto const& [probe, why] :
+         {std::pair{Probe::Fragment, ProbeWhy::None}, std::pair{Probe::PathType, ProbeWhy::NoEnd}})
+        Check(offered(probe, why) == std::pair{false, true},
+              "refused end: an unreachable goal is not offered again, another goal from the same spot is");
+    for (auto const& [probe, why] :
+         {std::pair{Probe::PathType, ProbeWhy::NoStart}, std::pair{Probe::PathType, ProbeWhy::NoJoin}})
+        Check(!offered(probe, why).second, "refused end: a start's own fault closes the spot");
+
     Trip outOfNodes = lastPiece(1, Probe::PathType, ProbeWhy::Nodes);
     Check(TravelLegs::AfterFailure(outOfNodes, FailReason::NoWalk) == Recovery::Replan,
           "refused end: a search out of nodes replans");
@@ -5085,6 +5111,32 @@ void CheckShortcuts()
           "a failure past the joined node is the route's: a counted replan");
 }
 
+// pathing-2 PB13f: a portal's own use forgets the walk's order, so its landing moves nothing; a foreign teleport
+// before the use, or on a walk, is measured from the order and still moves the trip
+void CheckPortalLanding()
+{
+    struct Order
+    {
+        float x{0.0f};
+        bool given{false};
+        float To(float landing) const { return given ? std::fabs(landing - x) : -1.0f; }
+    };
+    constexpr float LANDING = 5000.0f;  // the portal's exit, far beyond a direct walk from the order
+    Order const given{10.0f, true};
+    for (LegType const type : {LegType::Portal, LegType::StaticPortal})
+    {
+        Trip trip = StartedTrip({MakeLeg(type, NODES[2], NODES[3], {2, 3}, 3.0f)});
+        Order order = given;
+        Check(TravelLegs::TeleportMoves(order.To(LANDING)), "portal landing: a teleport before the use moves the trip");
+        TravelLegs::UsePortalNote(trip, order);
+        Check(trip.triggered && !TravelLegs::TeleportMoves(order.To(LANDING)),
+              "portal landing: the portal's own teleport moves nothing");
+    }
+    Order const walking = given;
+    Check(TravelLegs::TeleportMoves(walking.To(LANDING)) && !TravelLegs::TeleportMoves(walking.To(50.0f)),
+          "portal landing: a foreign teleport on a walk moves the trip, a short hop does not");
+}
+
 int main()
 {
     CheckFullRoute();
@@ -5101,6 +5153,7 @@ int main()
     CheckFlightFailureAndDeadline();
     CheckEventSources();
     CheckStaticPortal();
+    CheckPortalLanding();
     CheckDeathsAndRecord();
     CheckTripDeaths();
     CheckSickEnd();

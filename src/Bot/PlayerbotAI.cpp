@@ -1290,9 +1290,8 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
     // test's passive bot (no engine runs) records its joiners too; AW57: on awareness's own fight, with the log off too
     if (awareness && awareness->fightOpen)
         Awareness::OnFightTick(this);
-    // LT1b: the way the bot came, a flight's fallback point (not while it flees)
-    if (awareness)
-        Awareness::KeepTrail(this);
+    // LT1b: the way the bot came, a flight's fallback point and a lead's way back (not while it flees)
+    Awareness::KeepTrail(this);
 
     DoNextAction(minimal);
 
@@ -1591,7 +1590,7 @@ void PlayerbotAI::HandleTeleportAck()
         // follower (it yields at once, NewRpgTravelAction::Execute); a trip row for it would name the walk for a
         // jump it did not make, and the trip ends at the revive (`abort:death`)
         if (HeldTrip* trip = bot->IsAlive() ? botTravel->Trip() : nullptr)
-            if (LogNearTeleport(bot, *trip) > TravelRoute::DIRECT_YARDS)
+            if (TravelLegs::TeleportMoves(LogNearTeleport(bot, *trip)))
                 trip->walkRefused = TravelLegs::FailReason::Moved;
 
         WorldPacket p(MSG_MOVE_TELEPORT_ACK, 20);
