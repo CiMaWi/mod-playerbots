@@ -92,9 +92,12 @@ protected:
     WorldTravel::StuckCause ClassifyGiveUp(WorldPosition const& dest);
     // The bot on the ground stands where no walkable poly is near (NavMeshSnap); false when the mesh cannot tell
     bool BotOffMesh();
-    // An off-mesh bot's way back onto the mesh (WorldTravel::OffMeshNext): hearth, else an unseen short move; which
-    // one it took
-    WorldTravel::OffMeshRecovery RecoverOffMesh();
+    // The bot stands still on ground of the map itself: no vessel, lift or other object under it, no fall, no water
+    bool StandsOnSolidGround();
+    // An off-mesh bot's way back onto the mesh (WorldTravel::OffMeshNext): hearth, else an unseen short move onto the
+    // nearest floor that joins the graph, else onto the nearest; which one it took. snapOnly (a start's first refusal,
+    // pathing-2 PB.10): the move onto joined floor or nothing
+    WorldTravel::OffMeshRecovery RecoverOffMesh(bool snapOnly = false);
     // Casts the hearthstone (UseHearthStone leaves the mount and form first). On a refusal `refusal` holds the
     // reason word (WorldTravel::HearthRefusalWord) and `castResult` the core's SpellCastResult for cast_failed
     bool CastHearth(char const*& refusal, float& castResult);
