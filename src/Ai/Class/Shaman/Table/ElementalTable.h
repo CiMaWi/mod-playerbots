@@ -27,6 +27,8 @@ inline constexpr auto ElementalRows = spec::Rows(
     spec::MoveTool("thunderstorm", spec::Purpose::Escape),
     // Flight (awareness AS12b): the move tools, the racials, the hinders
     FleeThunderstormRow, race::RaceRows,
+    // Heal: the bot's own at the low tier (KC.65)
+    SelfHealRows,
     // Rotation
     PetRows, spec::Renewal("call of the elements", Subject::Totem).Instead("call of the elements"), CasterTotemRows,
     race::RaceCooldownRows, spec::Cooldown("heroism", spec::CooldownUse::Damage).Option("boost"),

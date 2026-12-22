@@ -20,12 +20,15 @@ namespace shaman
 inline constexpr auto EnhancementRows = spec::Rows(
     // Survive
     spec::Defensive("shamanistic rage", spec::HealthTier::Low),
+    spec::Defensive("stoneclaw totem", spec::HealthTier::Low),
     // Dispel
     spec::Dispel("purge", spec::DispelOn::Enemy, spec::DispelType::Magic), CureRows,
     // Interrupt
     spec::Interrupt("wind shear"), spec::Interrupt("wind shear on enemy healer", spec::Who::EnemyHealer),
     // Flight (awareness AS12b): the move tools, the racials, the hinders
     race::RaceRows,
+    // Heal: the bot's own at the low tier (KC.65)
+    MaelstromHealRows,
     // Rotation: the pet's rows head it, Spirit Walk with them (INTERFACE 15.6)
     PetRows, spec::Pet("spirit walk").Instead("spirit walk ready"),
     spec::Renewal("call of the elements", Subject::Totem)

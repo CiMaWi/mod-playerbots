@@ -1438,7 +1438,11 @@ void TestSelfHealRows()
             spec::HealthTier const tier = race || name == "affli" ? spec::HealthTier::Medium : spec::HealthTier::Low;
             raceHeals += race ? 1 : 0;
             drains += action == "drain life" ? 1 : 0;
-            if ((!race && (action != "drain life" || !warlock)) || !row.instead.empty() || row.health != tier)
+            bool const shamanHeal =
+                (name == "ele" || name == "enh") &&
+                (action == "riptide" || action == "lesser healing wave" || action == "healing wave");
+            if ((!race && !shamanHeal && (action != "drain life" || !warlock)) || !row.instead.empty() ||
+                row.health != tier)
                 wrong.push_back(name + ":" + action);
         }
         if (raceHeals != 2 || drains != (warlock ? 1u : 0u))
@@ -2374,6 +2378,82 @@ void TestPriestDisciplineDepth()
     Check(!PriestPenanceHolds(mutant), "holy dps: mutant: Penance without the mana line fails it");
 }
 
+// KC14b-1 (KC.65): the shaman's own heals at the low tier. Elemental and Enhancement hold three class self-heals each
+// (Riptide, Lesser Healing Wave, Healing Wave where Lesser Healing Wave is not learned; Enhancement's first is Healing
+// Wave under five Maelstrom Weapon stacks), Restoration none; Stoneclaw at the low tier in all three tables
+std::vector<spec::Row> ShamanSelfHeals(std::vector<spec::Row> const& rows)
+{
+    std::vector<spec::Row> out;
+    for (spec::Row const& row : rows)
+        if (row.kind == spec::Kind::Heal && row.scope == spec::HealScope::Self &&
+            (row.action == "riptide" || row.action == "lesser healing wave" || row.action == "healing wave"))
+            out.push_back(row);
+    return out;
+}
+
+bool ShamanSelfHealsHold(std::vector<spec::Row> const& rows, size_t count, bool maelstrom)
+{
+    std::vector<spec::Row> const heals = ShamanSelfHeals(rows);
+    if (heals.size() != count)
+        return false;
+    for (spec::Row const& row : heals)
+        if (row.health != spec::HealthTier::Low || !row.instead.empty() || spec::CheckRow(row) != spec::Fault::None)
+            return false;
+    if (count == 0)
+        return true;
+    bool const gated = HasNamedTerm(heals[0], spec::Atom::Has, "maelstrom weapon") && heals[0].when[0].number == 5;
+    if (maelstrom != gated)
+        return false;
+    // the last row is Healing Wave where Lesser Healing Wave is not learned
+    spec::Row const& last = heals.back();
+    return heals[0].action == (maelstrom ? "healing wave" : "riptide") && last.action == "healing wave" &&
+           last.needCount == 1 && last.needs[0].need == spec::Need::NotKnows &&
+           last.needs[0].spell == "lesser healing wave";
+}
+
+bool ShamanStoneclawHolds(std::vector<spec::Row> const& rows)
+{
+    for (spec::Row const& row : rows)
+        if (row.action == "stoneclaw totem")
+            return row.kind == spec::Kind::Defensive && row.health == spec::HealthTier::Low;
+    return false;
+}
+
+void TestShamanSelfHeal()
+{
+    std::vector<spec::Row> const ele = RowsOf(shaman::ElementalTable.View());
+    std::vector<spec::Row> const enh = RowsOf(shaman::EnhancementTable.View());
+    std::vector<spec::Row> const resto = RowsOf(shaman::RestoTable.View());
+    Check(ShamanSelfHealsHold(ele, 3, false), "ele: three class self-heals at the low tier, no Instead");
+    Check(ShamanSelfHealsHold(enh, 3, true),
+          "enh: three class self-heals at the low tier, the first Healing Wave under five Maelstrom Weapon stacks");
+    Check(ShamanSelfHealsHold(resto, 0, false), "resto: no self-heal row (its party pick holds the bot)");
+    Check(ShamanStoneclawHolds(ele) && ShamanStoneclawHolds(enh) && ShamanStoneclawHolds(resto),
+          "Stoneclaw is a low-health Defensive row in all three shaman tables");
+
+    std::vector<spec::Row> mutant = ele;
+    for (spec::Row& row : mutant)
+        if (row.kind == spec::Kind::Heal && row.action == "lesser healing wave" && row.scope == spec::HealScope::Self)
+            row.health = spec::HealthTier::Medium;
+    Check(!ShamanSelfHealsHold(mutant, 3, false), "ele: mutant: a row at the medium tier fails the rule");
+    mutant = enh;
+    for (spec::Row& row : mutant)
+        if (row.kind == spec::Kind::Heal && row.scope == spec::HealScope::Self && row.action == "healing wave")
+        {
+            row = WithoutTerm(row, spec::Atom::Has);
+            break;
+        }
+    Check(!ShamanSelfHealsHold(mutant, 3, true), "enh: mutant: the Maelstrom Weapon term dropped fails the rule");
+    mutant = resto;
+    mutant.push_back(spec::Heal("lesser healing wave", spec::HealthTier::Low, spec::HealScope::Self));
+    Check(!ShamanSelfHealsHold(mutant, 0, false), "resto: mutant: a Self row fails the rule");
+    mutant = enh;
+    for (spec::Row& row : mutant)
+        if (row.action == "stoneclaw totem")
+            row.health = spec::HealthTier::Medium;
+    Check(!ShamanStoneclawHolds(mutant), "enh: mutant: Stoneclaw at the medium tier fails the rule");
+}
+
 int main()
 {
     TestInvariant();
@@ -2413,6 +2493,7 @@ int main()
     TestHolyDpsNoPlague();
     TestPriestOwnRules();
     TestPriestDisciplineDepth();
+    TestShamanSelfHeal();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

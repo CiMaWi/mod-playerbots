@@ -24,6 +24,20 @@ using spec::Subject;
 inline constexpr auto PetRows =
     spec::Rows(spec::Pet("set pet stance", spec::PetUse::Order), spec::Pet("toggle pet spell", spec::PetUse::Order));
 
+// The self-heal at the low tier (KC.65, as the druid's and the paladin's): Elemental, and the solo Restoration that
+// plays its table, press Riptide (known only to Restoration), Lesser Healing Wave, and Healing Wave where Lesser
+// Healing Wave is not learned. The group Restoration's party pick holds the bot (it has no Self row)
+inline constexpr auto SelfHealRows = spec::Rows(
+    spec::Heal("riptide", spec::HealthTier::Low, spec::HealScope::Self),
+    spec::Heal("lesser healing wave", spec::HealthTier::Low, spec::HealScope::Self),
+    spec::Heal("healing wave", spec::HealthTier::Low, spec::HealScope::Self).Requires(NotKnows("lesser healing wave")));
+
+// Enhancement's: Healing Wave is instant under five Maelstrom Weapon stacks, so it comes first; then the same two
+inline constexpr auto MaelstromHealRows = spec::Rows(
+    spec::Heal("healing wave", spec::HealthTier::Low, spec::HealScope::Self).When(spec::Has("maelstrom weapon", 5)),
+    spec::Heal("lesser healing wave", spec::HealthTier::Low, spec::HealScope::Self),
+    spec::Heal("healing wave", spec::HealthTier::Low, spec::HealScope::Self).Requires(NotKnows("lesser healing wave")));
+
 // Option "cure": Cleanse Spirit (a Restoration talent) for poison, disease and curse, Cure Toxins right under the
 // poison and disease rows as its fall-back; the party pick holds the bot itself (CF.278)
 inline constexpr auto CureRows =
