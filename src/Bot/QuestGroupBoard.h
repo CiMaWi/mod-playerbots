@@ -358,19 +358,6 @@ private:
     std::atomic<uint32> _endsDue{0};    // WS20f2: groups whose plan was no plan, to end (Update's fast path)
 };
 
-// The game's quest share between group members (groups and guilds WS13d; dungeons WD27 shares a party's dungeon
-// quests before its set-out). World thread only
-namespace QuestShare
-{
-// Why a member of the sharer's group on its map does not take the quest (the core's push checks in their order, the
-// game's take check split by the part that fails); null when the push offers it to the member
-char const* ShareRefusal(Player* member, Quest const* quest);
-// The holder shares the quest with its group as a player does; each bot offered it accepts by its own check. Rows
-// `decision:share given|taken|refused`; named: the member whose plan named the share (0: none). Answers the members on
-// the holder's map (guids)
-std::vector<uint64> GiveShare(Player* holder, uint32 questId, uint64 named);
-}  // namespace QuestShare
-
 // Who joins a mate's fight (groups and guilds WS18e, WS.64): one owner per state of the bot
 namespace QuestGroupAssist
 {

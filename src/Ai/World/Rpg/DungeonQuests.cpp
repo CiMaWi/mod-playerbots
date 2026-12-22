@@ -28,8 +28,8 @@
 #include "QuestDef.h"
 #include "QuestFailRecord.h"
 #include "QuestIndex.h"
-#include "QuestGroupBoard.h"
 #include "QuestLogRules.h"
+#include "QuestShare.h"
 #include "TestConstraints.h"
 #include "WorldLog.h"
 
