@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -37,8 +38,10 @@
 #include "BotKind.h"
 #include "CellImpl.h"
 #include "Chat.h"
+#include "CraftVisit.h"
 #include "Creature.h"
 #include "EnchantPieces.h"
+#include "ErrandRules.h"
 #include "EventLog.h"
 #include "GameTime.h"
 #include "GearLines.h"
@@ -48,6 +51,7 @@
 #include "Item.h"
 #include "ItemUsageValue.h"
 #include "Log.h"
+#include "MailVisit.h"
 #include "Map.h"
 #include "MarketRules.h"
 #include "NewRpgErrandInternal.h"
@@ -62,6 +66,8 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "ProfessionConfig.h"
+#include "SaleInputRules.h"
 #include "SkillPathLive.h"
 #include "StrengthBuy.h"
 #include "StrengthRead.h"
@@ -592,8 +598,9 @@ uint32 TownRunUnits(BankMail::TownRun const& run, uint32 entry)
 }
 
 // Economy EC19: the units of an item the kept path's crafts for sale take, which no path material counts (they craft
-// the spare units, SkillPath::Weigher::SaleCrafts): the post pass never lists the inputs of a sale craft it queued
-uint32 SaleCraftUnits(SkillPath::Path const* path, uint32 entry)
+// the spare units, SkillPath::Weigher::SaleCrafts): the post pass never lists the inputs of a sale craft it queued.
+// except: a recipe left out (EC40b)
+uint32 SaleCraftUnits(SkillPath::Path const* path, uint32 entry, uint32 except = 0)
 {
     if (!path)
         return 0;
@@ -601,7 +608,7 @@ uint32 SaleCraftUnits(SkillPath::Path const* path, uint32 entry)
     uint32 units = 0;
     for (SkillPath::Craft const& craft : path->queue)
     {
-        if (!craft.forSale || craft.source)
+        if (!craft.forSale || craft.source || craft.spell == except)
             continue;
         if (!index && !(index = Planner::CurrentRecipeIndex()))
             return 0;
@@ -617,14 +624,15 @@ uint32 SaleCraftUnits(SkillPath::Path const* path, uint32 entry)
 // over the entry's plain bag stacks as the keeps claim them (ClaimPathUnits), the stacks the visit already tried first;
 // the whole stack of an entry the path does not use (auction house WA7b). Read now, so a stack a craft used since the
 // keeps' refresh never gives up the path's units. The town run's units (TownRunUnits) are claimed the same way, the
-// larger of the two claims; the units the queued sale crafts take come on top (SaleCraftUnits)
+// larger of the two claims; the units the queued sale crafts take come on top (SaleCraftUnits), and those the visit's
+// sale orders would take beside the inputs they buy (EC40b, SaleInputs::HeldUnits)
 uint32 ListUnits(PlayerbotAI* botAI, Item const* item, std::vector<uint32> const& tried)
 {
     SkillPath::Path const* const path = Planner::KeptPath(botAI);
     SkillPath::Material const* const material = path ? SkillPath::MaterialOf(*path, item->GetEntry()) : nullptr;
     uint32 const used =
         std::max<uint32>(material ? material->used : 0, TownRunUnits(botAI->bankMail.townRun, item->GetEntry())) +
-        SaleCraftUnits(path, item->GetEntry());
+        SaleCraftUnits(path, item->GetEntry()) + SaleInputs::HeldUnits(botAI->bankMail.saleRun, item->GetEntry());
     std::vector<BankItemIn> bags;
     std::vector<BankItemIn> bank;
     FirstBagItem(botAI->GetBot(),
@@ -838,8 +846,8 @@ void ProbeEnd(Player* bot, VisitState const& state, char const* how)
              bot->GetPositionZ(), getMSTimeDiff(state.startedMs, getMSTime()) / IN_MILLISECONDS);
 }
 
-// The `line` of a buy row from an upgrade line (a gear owner's scroll or gem), one past the last LineOwner
-constexpr uint8 BUY_LINE_UPGRADE = static_cast<uint8>(AuctionRules::LineOwner::Resale) + 1;
+// The `line` of a buy row from an upgrade line (a gear owner's scroll or gem)
+constexpr uint8 BUY_LINE_UPGRADE = static_cast<uint8>(AuctionRules::LineOwner::Upgrade);
 
 // The `auction` decision row of a buy-list line (WA4b): value = the price (a skip: its nearest offer's, 0 with none);
 // the ceiling for the units the lot covers, the line cost, the gold the market could spend and the line that bought
@@ -947,6 +955,28 @@ void RenewLimit(PlayerbotAI* botAI)
     visit.limitMs = RenewedLimitMs(getMSTimeDiff(visit.startedMs, getMSTime()), LimitSeconds() * IN_MILLISECONDS);
 }
 
+// Economy EC40b: a sale input's buyout the core took: its units and copper into the order that wanted them; a lot that
+// left units to buy opens the line again. Its row: the units, their item and price, the product
+void NoteSaleInput(PlayerbotAI* botAI, Player* bot, uint32 paid)
+{
+    AuctionVisitData& visit = botAI->bankMail.auctionData;
+    for (SaleInputs::Order& order : botAI->bankMail.saleRun.orders)
+        for (SaleInputs::OrderInput& input : order.inputs)
+        {
+            if (input.item != visit.awaitingEntry)
+                continue;
+            input.bought += visit.awaitUnits;
+            input.paid += paid;
+            if (SaleInputs::UnitsLeft(input, order.casts))
+                std::erase(visit.decided, visit.awaitKey);
+            WorldLog::Decision(
+                bot, WorldLogFormat::DecisionKind::Profession, Professions::ChoiceWord(Professions::Choice::SaleInputs),
+                Professions::ReasonWord(Professions::Reason::Bought), static_cast<float>(visit.awaitUnits),
+                {{"item", static_cast<float>(input.item)}, {"paid", static_cast<float>(paid)}}, order.product);
+            return;
+        }
+}
+
 // A buyout is taken when the won mail's hook saw it, a bid when exactly its price left the purse (a bot never bids over
 // its own bid). A bid's row is the visit's; a buyout's AuctionBuy comes from that hook. A refusal writes its `refused`
 // row from the core's error answer (PlayerbotAI::HandleBotOutgoingPacket), or the purse where the core gave none
@@ -976,6 +1006,8 @@ VisitTurn AwaitPurchase(PlayerbotAI* botAI, Player* bot)
         // WPC18: the green line's purchase is marked to disenchant (BankMailState.h), a buyout and a bid alike
         if (visit.awaitGreen)
             MarkBoughtToDisenchant(botAI->bankMail, visit.awaitingEntry);
+        if (buyout && visit.awaitOwner == static_cast<uint8>(AuctionRules::LineOwner::SaleInput))
+            NoteSaleInput(botAI, bot, paid);
         if (buyout)
             ++visit.bought;
         else
@@ -1418,12 +1450,147 @@ void BuildResaleLines(PlayerbotAI* botAI, AuctionIndex::Snapshot const& index, u
     RecordStep("auction resale lines", started);
 }
 
-// The buy step after the stock (WA4b, PLAN 3.6): each line of the buy list once per visit, then the gear lines and a
-// flipper's resale lines, at the house's current offers (WA.4: read only here, at the auctioneer), each by DecideLine.
-// One auction per line.
-// The bot's own auctions are not left out by id (the index has no owner): the core refuses a bid on them (`own`),
-// and the line goes on to the next offer as after any refusal; each refusal leaves one more auction out, so the
-// retries end
+// The cheapest unit buyout of an item in this house, rounded up to the copper: no lot of the bot's own, none gone since
+// the snapshot; 0 none
+uint32 CheapestUnitHere(AuctionIndex::ItemEntry const* entry, uint8 houseId, AuctionMemory::SellerMemory const& memory,
+                        int64 now)
+{
+    uint64 cheapest = 0;
+    if (!entry)
+        return 0;
+    for (AuctionIndex::OfferLine const& lot : entry->offers.cheapest)
+    {
+        bool const own =
+            std::any_of(memory.listings.begin(), memory.listings.end(),
+                        [&lot](AuctionMemory::Listing const& listing) { return listing.auctionId == lot.id; });
+        if (lot.houseId != houseId || !lot.buyout || lot.endTime < now || own || AuctionIndex::Gone(lot.id))
+            continue;
+        uint64 const units = AuctionRules::LotUnits(lot);
+        uint64 const each = std::max<uint64>((uint64(lot.buyout) + units - 1) / units, 1);
+        cheapest = cheapest ? std::min(cheapest, each) : each;
+    }
+    return Clamped(cheapest);
+}
+
+// Economy EC40b (EC.13): the products buyers asked for and did not get that the bot can make here, and the inputs it
+// buys for them (SaleInputs::PlanOrder), after every other line, so they take of the gold those left. Built once before
+// the visit lists its stock too (`forecast`, no rows), so it does not list the held inputs of what it then buys for.
+// The stop then takes the mail, crafts and posts (NewRpgErrandVisit.cpp), so nothing is bought without a mailbox near,
+// nor again on the trip once it did. A product the bot has a line of its own for or its path uses is none; one that
+// shares an input with a product chosen before waits for another visit. A row per product asked for that it knows
+void BuildSaleOrders(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot const& index, uint8 houseId,
+                     std::vector<AuctionRules::BuyLine> const& lines, bool forecast)
+{
+    AuctionVisitData& visit = botAI->bankMail.auctionData;
+    SaleInputs::Run& run = botAI->bankMail.saleRun;
+    visit.saleBuilt = !forecast;
+    if (run.placed)
+        return;
+    run.orders.clear();
+    std::shared_ptr<Recipes::RecipeIndex const> const recipes = Planner::CurrentRecipeIndex();
+    if (!recipes || !visit.only.empty() || !botAI->KeepsPossessions() || botAI->bankMail.strengthTrip.on)
+        return;
+    auto const started = std::chrono::steady_clock::now();
+    constexpr float REACH = WorldTravel::STOP_JOIN_YARDS;
+    SkillPath::Path const* const path = Planner::KeptPath(botAI);
+    uint64 const spendable = AuctionRules::Spendable(bot->GetMoney(), forecast ? MarketKeptNow(botAI) : visit.kept, 0);
+    int64 const now = static_cast<int64>(GameTime::GetGameTime().count());
+    uint32 const botLow = bot->GetGUID().GetCounter();
+    std::function<double(Recipes::Recipe const&, double)> proceeds;
+    AuctionMemory::SellerMemory memory;
+    bool mailbox = false;
+    uint64 committed = 0;
+    std::vector<uint32> taken;  // the inputs of the products chosen
+    for (Recipes::Recipe const& recipe : recipes->Recipes())
+    {
+        if (recipe.effect != Recipes::Effect::Make || !recipe.product || recipe.reagents.empty())
+            continue;
+        AuctionIndex::ItemEntry const* entry = index.Find(recipe.product);
+        if (!entry || entry->unmet.Empty() || !bot->HasSpell(Recipes::CastSpell(recipe.spell)) ||
+            (path && SkillPath::MaterialOf(*path, recipe.product)) ||
+            std::any_of(lines.begin(), lines.end(),
+                        [&recipe](AuctionRules::BuyLine const& line) { return line.item == recipe.product; }) ||
+            std::any_of(recipe.reagents.begin(), recipe.reagents.end(), [&taken](Recipes::ItemCount const& reagent)
+                        { return std::find(taken.begin(), taken.end(), reagent.item) != taken.end(); }))
+            continue;
+        if (!proceeds)
+        {
+            proceeds = Planner::SaleProceedsNow(bot);
+            memory = AuctionMemory::MemoryOf(botLow);
+            mailbox = MailboxSpotNear(bot, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
+                                      bot->GetPositionZ(), REACH)
+                          .has_value();
+        }
+
+        std::vector<SaleInputs::Reagent> reagents;
+        for (Recipes::ItemCount const& reagent : recipe.reagents)
+        {
+            // The bags' units beyond what the path, the town run and the path's other sale crafts take
+            SkillPath::Material const* const material = path ? SkillPath::MaterialOf(*path, reagent.item) : nullptr;
+            uint32 const claimed =
+                std::max<uint32>(material ? material->used : 0, TownRunUnits(botAI->bankMail.townRun, reagent.item)) +
+                SaleCraftUnits(path, reagent.item, recipe.spell);
+            uint32 const held = bot->GetItemCount(reagent.item, false);
+            reagents.push_back({reagent.item, reagent.count, held > claimed ? held - claimed : 0,
+                                CheapestUnitHere(index.Find(reagent.item), houseId, memory, now),
+                                Planner::MaterialCopperEach(path, reagent.item)});
+        }
+
+        SaleInputs::Own own;
+        for (AuctionMemory::Listing const& listing : memory.listings)
+        {
+            if (listing.entry != recipe.product)
+                continue;
+            auto const lot = std::find_if(entry->offers.cheapest.begin(), entry->offers.cheapest.end(),
+                                          [&listing](AuctionIndex::OfferLine const& offer)
+                                          { return offer.id == listing.auctionId; });
+            own.standing += lot != entry->offers.cheapest.end() ? AuctionRules::LotUnits(*lot) : 1;
+        }
+        uint32 const each = std::max<uint32>(recipe.productCount, 1);
+        own.held = bot->GetItemCount(recipe.product, true) +
+                   BankMail::UnitsOf(botAI->bankMail.mail.units, recipe.product) +
+                   SaleInputs::HeldCasts(reagents) * each;
+
+        SaleInputs::Input in;
+        in.askedUnits = entry->unmet.units;
+        in.openUnits = SaleInputs::OpenUnits(*entry, own);
+        in.productsPerCast = each;
+        in.spendable = spendable;
+        in.committed = committed;
+        in.lists = AuctionRules::StepsOf(memory.Of(recipe.product), now, AuctionSeller::DrawIdOf(bot),
+                                         sPlayerbotAIConfig.Auction.Imperfect)
+                       .all <= sPlayerbotAIConfig.Auction.RelistLimit;
+        SaleInputs::Plan plan = SaleInputs::PlanOrder(
+            reagents, in, [&proceeds, &recipe](double inputs) { return proceeds(recipe, inputs); });
+        bool const here = !plan.choice.casts || (mailbox && CanCraftHere(botAI, recipe, REACH));
+        if (!forecast)
+            WorldLog::Decision(
+                bot, WorldLogFormat::DecisionKind::Profession, Professions::ChoiceWord(Professions::Choice::SaleInputs),
+                here ? std::string_view(SaleInputs::REASON_WORDS[static_cast<std::size_t>(plan.choice.reason)])
+                     : Professions::ReasonWord(Professions::Reason::NoStation),
+                static_cast<float>(plan.choice.casts),
+                {{"asked", static_cast<float>(in.openUnits)},
+                 {"inputs", static_cast<float>(plan.inputsPerCast)},
+                 {"proceeds", static_cast<float>(plan.proceedsPerCast)},
+                 {"spendable", static_cast<float>(spendable)}},
+                recipe.product);
+        if (!here || !plan.choice.casts)
+            continue;
+        committed += plan.choice.spendCap;
+        plan.order.spell = recipe.spell;
+        plan.order.product = recipe.product;
+        for (SaleInputs::OrderInput const& input : plan.order.inputs)
+            taken.push_back(input.item);
+        run.orders.push_back(std::move(plan.order));
+    }
+    RecordStep("auction sale inputs", started);
+}
+
+// The buy step after the stock (WA4b, PLAN 3.6): each line of the buy list once per visit, then the gear lines, a
+// flipper's resale lines and the inputs of products to make for sale (BuildSaleOrders), at the house's current offers
+// (WA.4: read only here, at the auctioneer), each by DecideLine. One auction per line. The bot's own auctions are not
+// left out by id (the index has no owner): the core refuses a bid on them (`own`), and the line goes on to the next
+// offer as after any refusal; each refusal leaves one more auction out, so the retries end
 VisitTurn BuyNext(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uint8 houseId)
 {
     AuctionVisitData& visit = botAI->bankMail.auctionData;
@@ -1464,6 +1631,21 @@ VisitTurn BuyNext(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, u
     for (AuctionRules::BuyLine const& line : visit.resaleLines)
         if (DecideLine(botAI, bot, auctioneer, houseId, *index, at, line))
             return VisitTurn{VisitNext::Await};
+
+    if (!visit.saleBuilt)
+        BuildSaleOrders(botAI, bot, *index, houseId, lines, false);
+    if (!botAI->bankMail.saleRun.placed)
+        for (SaleInputs::Order& order : botAI->bankMail.saleRun.orders)
+            for (SaleInputs::OrderInput const& input : order.inputs)
+            {
+                // An input that falls short bounds the casts, so the ones after it are bought for those alone
+                if (uint32 const units = SaleInputs::UnitsLeft(input, order.casts))
+                    if (DecideLine(botAI, bot, auctioneer, houseId, *index, at,
+                                   AuctionRules::LineOf(AuctionRules::LineOwner::SaleInput, input.item, units,
+                                                        input.limitEach, -1.0, 1.0f, 0)))
+                        return VisitTurn{VisitNext::Await};
+                order.casts = SaleInputs::CastsOf(order, input);
+            }
     return VisitTurn{VisitNext::End, VisitEnd::Done};
 }
 
@@ -1479,7 +1661,11 @@ VisitTurn ListNext(PlayerbotAI* botAI, Player* bot)
         return VisitTurn{VisitNext::End, VisitEnd::NoSpot};
     // The bags may have changed since the trip was planned (or no trip planned it: the GM command); once per visit
     if (visit.tried.empty() && !visit.buying)
+    {
         RefreshCarriedKeeps(botAI);
+        if (std::shared_ptr<AuctionIndex::Snapshot const> const index = AuctionIndex::Current())
+            BuildSaleOrders(botAI, bot, *index, static_cast<uint8>(house->houseId), Planner::BuyListOf(botAI), true);
+    }
 
     while (Item* item = NextStock(botAI, bot, visit.tried))
     {

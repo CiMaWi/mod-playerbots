@@ -438,6 +438,7 @@ void NoteTownRun(PlayerbotAI* botAI, Player* bot, WorldTravel::ErrandSnapshot co
         }
 
     BankMail::TownRun& run = botAI->bankMail.townRun;
+    botAI->bankMail.saleRun = {};  // economy EC40b: a new trip buys its own
     run.recipe = at ? line.Recipe : 0;
     run.casts = at ? town.Casts : 0;
     run.lag = line.LagPoints;

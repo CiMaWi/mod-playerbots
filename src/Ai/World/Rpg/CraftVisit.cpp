@@ -290,8 +290,8 @@ void WriteCraftRow(PlayerbotAI* botAI, Player* bot, CraftVisitData const& visit,
     // WPC34: an enchant recipe's permanent enchant; a done end of one with nothing cast found no worn piece it was
     // worth going on
     uint32 const enchant = visit.source ? 0 : PermanentEnchantOf(visit.spell);
-    // a craft for sale (WA7b) is told by its spell in the queue
-    Reason const reason = visit.made ? (path && SkillPath::ForSale(*path, visit.spell) ? Reason::Sale : Reason::UseSoon)
+    // a craft for sale (WA7b, EC40b) was marked as the visit began
+    Reason const reason = visit.made                     ? (visit.forSale ? Reason::Sale : Reason::UseSoon)
                           : end == VisitEnd::NoMaterials ? Reason::NoSource
                           : end == VisitEnd::NoStation || end == VisitEnd::NoSpot || end == VisitEnd::Unreached
                               ? Reason::NoStation
@@ -613,7 +613,7 @@ bool WriteCraftEnd(PlayerbotAI* botAI, Player* bot, VisitState const& state, Vis
     if (WorldLog::Active())
         WriteCraftRow(botAI, bot, visit, end);
     if (visit.made > 0 && !ProcessOfSpell(visit.spell))
-        Planner::RememberMade(botAI, bot, visit.spell);
+        Planner::RememberMade(botAI, bot, visit.spell, visit.forSale ? visit.copperEach : 0);
     // Planner PN9: nothing made for the station's or the core's own answer: the queue skips the craft until the bot's
     // state differs from this one (an interruption leaves no record: its craft is offered again)
     if (visit.spell && CraftRules::LeavesRecord(end, visit.made))
@@ -710,6 +710,11 @@ bool BeginCraftVisit(PlayerbotAI* botAI, CraftOrder const& order, StationSpot co
     visit.source = order.source;
     visit.wanted = std::max<uint32>(order.casts, 1);
     visit.fire = spot ? 0 : order.fire;
+    // The mark for sale and its cost are set here, not read from the path at the visit's end (EC40b): a plan in between
+    // or an input bought since may have changed the path
+    visit.copperEach =
+        order.saleCopperEach || order.source ? order.saleCopperEach : Planner::PathSaleCopperEach(botAI, order.spell);
+    visit.forSale = visit.copperEach > 0;
     return true;
 }
 

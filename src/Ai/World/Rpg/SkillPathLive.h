@@ -7,6 +7,7 @@
 #ifndef _PLAYERBOT_SKILLPATHLIVE_H
 #define _PLAYERBOT_SKILLPATHLIVE_H
 
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -21,7 +22,8 @@ class PlayerbotAI;
 namespace Recipes
 {
 class RecipeIndex;
-}
+struct Recipe;
+}  // namespace Recipes
 
 namespace UpkeepNeeds
 {
@@ -71,9 +73,17 @@ std::uint32_t MarketProceeds(Market::View const& market, std::uint32_t item);
 std::uint32_t MaterialCopperEach(SkillPath::Path const* path, std::uint32_t item);
 
 // The bot's thread, at a craft visit's end with casts made (auction house AH11g, AH.17): a made product's materials'
-// cost per unit in the seller's memory, what its listing reads: a craft for sale's as the kept path priced it, the lot
-// made for sale; another recipe's from its reagents' copper, a belief only. Not for a processing cast
-void RememberMade(PlayerbotAI* botAI, Player* bot, std::uint32_t spell);
+// cost per unit in the seller's memory, what its listing reads: a craft for sale's as the visit's start marked it
+// (saleCopperEach), the lot made for sale; another recipe's (0) from its reagents' copper, a belief only. Not for a
+// processing cast
+void RememberMade(PlayerbotAI* botAI, Player* bot, std::uint32_t spell, std::uint64_t saleCopperEach);
+
+// The bot's thread: the copper a unit of a craft the kept path queues for sale counts (EC19); 0 for any other
+std::uint64_t PathSaleCopperEach(PlayerbotAI* botAI, std::uint32_t spell);
+
+// The bot's thread, at an auctioneer (economy EC40b): what one cast of a recipe is expected to fetch listed by what its
+// inputs cost, the rule of the crafts for sale (SkillPath::Weigher::SaleProceeds) at the market now. Valid on its own
+std::function<double(Recipes::Recipe const&, double)> SaleProceedsNow(Player* bot);
 
 // Any thread, a pure function of its inputs: the needs list with the path's recipes and ranks (SkillPathBridge
 // Compute), its own PerfMonitor row "profession path computed" and its parts' rows. Without a recipe index or a

@@ -19,6 +19,7 @@
 #include "CraftRules.h"
 #include "Define.h"
 #include "ObjectGuid.h"
+#include "SaleOrderTypes.h"
 #include "UnspentRules.h"
 #include "VisitState.h"
 
@@ -116,6 +117,8 @@ struct CraftVisitData
     uint32 sourceBefore{0};   // the first reagent's or the processed item's count before the cast
     int32 lastResult{-1};     // the last refused cast's SpellCastResult, -1 = none
     uint32 fire{0};           // the spell that lights the station where the bot stands first (WR15); 0: none or lit
+    bool forSale{false};      // the casts are for sale, set as the visit begins (EC40b)
+    uint64 copperEach{0};     // a product's materials' cost then, copper (AuctionMemory::Made)
 };
 
 // What the rows of an ask say beside its terms (auction house AH14c): whether its price was made up, the percent one
@@ -176,6 +179,7 @@ struct AuctionVisitData
     std::vector<AuctionRules::BuyLine> resaleLines;
     bool resaleBuilt{false};
     bool resaleTaken{false};
+    bool saleBuilt{false};  // economy EC40b: the sale orders (BotBankMail::saleRun) built once, after the resale lines
     // Profession coverage WPC18: the green the visit's line names, to disenchant for its path (AuctionVisit.cpp
     // BuildGreenLine, built once with the gear lines); 0 = none
     uint32 greenItem{0};
@@ -244,6 +248,7 @@ struct BotBankMail
     AuctionVisitData auctionData;
     StrengthTrip strengthTrip;
     TownRun townRun;
+    SaleInputs::Run saleRun;  // economy EC40b: the products the trip buys inputs for, crafts and posts
     // Planner PN9: the crafts whose last visit made nothing for the station's or the core's own answer, each with the
     // state it ended at; the craft queue skips them until that state changes (CraftVisit.cpp, QueuedCraft)
     std::vector<CraftRules::FailedCraft> failedCrafts;

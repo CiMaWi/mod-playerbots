@@ -206,8 +206,8 @@ struct CrafterOwn
     std::function<std::uint32_t(std::uint32_t)> stepsOf;
 };
 
-// An input line and the product it is bought for (its owner Resale: a purchase for resale through a craft keeps its
-// ceiling and leaves no ask when it skips; the server's line owner is EC40b's)
+// An input line (its owner SaleInput, as the server's: it keeps its ceiling, waits for no bid and leaves no ask when it
+// skips) and the product it is bought for
 struct InputLine
 {
     AuctionRules::BuyLine line;

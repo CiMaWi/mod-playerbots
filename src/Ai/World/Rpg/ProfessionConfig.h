@@ -73,16 +73,17 @@ enum class Choice : std::uint8_t
     Keep,
     Skip,
     Disenchant,
-    Estimate,  // WR25a: a circuit's or fishing trip's plan, written beside its start row
-    TimedOut,  // WPC8: the trace of a stop written off timed_out at a live node, written beside its stop row
-    Town,      // economy EC15b: a lagging line's town run planned, or why none is (a trip's plan, once per change)
-    Reagent,   // economy EC15b: a town run's reagents bought at its supply vendor
-    Kill       // economy EC9b: a creature killed on the way for a material the skill path lacks
+    Estimate,   // WR25a: a circuit's or fishing trip's plan, written beside its start row
+    TimedOut,   // WPC8: the trace of a stop written off timed_out at a live node, written beside its stop row
+    Town,       // economy EC15b: a lagging line's town run planned, or why none is (a trip's plan, once per change)
+    Reagent,    // economy EC15b: a town run's reagents bought at its supply vendor
+    Kill,       // economy EC9b: a creature killed on the way for a material the skill path lacks
+    SaleInputs  // economy EC40b: a product's inputs weighed (SaleInputs::REASON_WORDS) or bought, to make for sale
 };
-constexpr std::size_t CHOICE_COUNT = 15;
+constexpr std::size_t CHOICE_COUNT = 16;
 constexpr std::array<std::string_view, CHOICE_COUNT> CHOICE_WORDS = {
     "learn", "rank",       "recipe",   "tool",      "craft", "gather",  "fish", "keep",
-    "skip",  "disenchant", "estimate", "timed_out", "town",  "reagent", "kill"};
+    "skip",  "disenchant", "estimate", "timed_out", "town",  "reagent", "kill", "sale_inputs"};
 
 enum class Reason : std::uint8_t
 {

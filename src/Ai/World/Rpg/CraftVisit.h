@@ -29,6 +29,11 @@ class PlayerbotAI;
 //   std::optional<StationSpot> FindStationSpot(Player* bot, uint32 focus, char const*& refusal);
 //   bool BeginCraftVisit(PlayerbotAI* botAI, CraftOrder const& order, StationSpot const* spot);
 // The visit is stepped by the visit driver (Visit.h StepVisit) through `new rpg visit`.
+namespace Recipes
+{
+struct Recipe;
+}
+
 namespace BankMail
 {
 // The bot looks for the station once it is this close to the spawn (the spawn is the station's own position)
@@ -45,6 +50,7 @@ struct CraftOrder
     uint32 focus = 0;   // the recipe's spell focus; 0 = none
     uint32 casts = 0;   // at least one
     uint32 fire = 0;    // WR15: the spell that lights the focus where the bot stands (OwnStationSpell); 0 = none
+    uint64 saleCopperEach = 0;  // a craft for sale: a product's materials' cost, copper; 0 = the kept path says
 };
 
 // World thread or the bot's map thread, never per tick: the nearest station of the focus on the bot's map; refusal
@@ -77,6 +83,9 @@ bool CanLightOwnStation(Player* bot, uint32 spell);
 // it needs one) stands within reach yards; a cook that lights its own fire (WR15) uses a fire within the visit's
 // search reach and lights one where it stands otherwise. tried moves past the crafts looked at. False: none started
 bool BeginQueuedCraft(PlayerbotAI* botAI, uint8& tried, float reach);
+// Economy EC40b, the bot's map thread: the bot knows the recipe, holds its tools and has its station within reach yards
+// (or lights it, WR15), so its bought inputs can be crafted where it stands; the reagents are not asked
+bool CanCraftHere(PlayerbotAI* botAI, Recipes::Recipe const& recipe, float reach);
 // The craft stop of an errand trip: craft stays set while a visit began there, visited notes it; true (the stop
 // took its turn)
 inline bool CraftStop(PlayerbotAI* botAI, uint8& tried, float reach, bool& craft, bool& visited)

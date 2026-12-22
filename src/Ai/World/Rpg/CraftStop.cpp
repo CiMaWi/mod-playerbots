@@ -27,6 +27,7 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "ProfessionConfig.h"
+#include "SaleInputRules.h"
 #include "SkillPathLive.h"
 #include "SkillPathTypes.h"
 #include "WorldLog.h"
@@ -82,7 +83,37 @@ std::optional<CraftOrder> TownRunCraft(PlayerbotAI* botAI, Player* bot, TownRun 
         return std::nullopt;
     return CraftOrder{run.recipe, 0, recipe->focus, casts};
 }
+
+// Economy EC40b: a sale order's craft (SaleInputs::Run) as the units it bought and its spare ones allow, at most what
+// the bags hold now (the purchases came by mail), marked for sale at what the inputs cost. Null: none
+std::optional<CraftOrder> SaleOrderCraft(PlayerbotAI* botAI, Player* bot, SaleInputs::Order const& order)
+{
+    std::shared_ptr<Recipes::RecipeIndex const> const index = Planner::CurrentRecipeIndex();
+    Recipes::Recipe const* recipe = index ? index->RecipeOf(order.spell) : nullptr;
+    if (!recipe || !bot->HasSpell(Recipes::CastSpell(order.spell)))
+        return std::nullopt;
+    uint32 casts = SaleInputs::CastsOf(order);
+    for (SaleInputs::OrderInput const& input : order.inputs)
+        casts = std::min(casts, bot->GetItemCount(input.item, false) / input.perCast);
+    if (!casts || RecordRefuses(botAI, bot, order.spell, 0, recipe))
+        return std::nullopt;
+    return CraftOrder{order.spell, 0, recipe->focus, casts, 0, SaleInputs::MadeCopperEach(order, casts)};
+}
 }  // namespace
+
+bool CanCraftHere(PlayerbotAI* botAI, Recipes::Recipe const& recipe, float reach)
+{
+    Player* bot = botAI ? botAI->GetBot() : nullptr;
+    if (!bot || !bot->HasSpell(Recipes::CastSpell(recipe.spell)) ||
+        !std::all_of(recipe.tools.begin(), recipe.tools.end(),
+                     [bot](uint32 tool) { return bot->HasItemCount(tool, 1); }) ||
+        !std::all_of(recipe.toolCategories.begin(), recipe.toolCategories.end(),
+                     [bot](uint32 category) { return bot->HasItemTotemCategory(category); }))
+        return false;
+    CraftOrder order{recipe.spell, 0, recipe.focus, 1};
+    std::optional<StationSpot> spot;
+    return StationFor(bot, order, reach, spot);
+}
 
 std::optional<CraftOrder> QueuedCraft(PlayerbotAI* botAI, std::size_t from, std::size_t& at, float& queueWorthCopper)
 {
@@ -160,6 +191,16 @@ bool BeginQueuedCraft(PlayerbotAI* botAI, uint8& tried, float reach)
         {
             run.crafted = run.began = true;
             run.postDue = run.postDue || run.post;
+            return true;
+        }
+    }
+    // Economy EC40b: then the products the trip bought inputs for, each once
+    for (SaleInputs::Order& sale : botAI->bankMail.saleRun.orders)
+    {
+        std::optional<CraftOrder> order = sale.crafted ? std::nullopt : SaleOrderCraft(botAI, bot, sale);
+        if (order && StationFor(bot, *order, reach, spot) && BeginCraftVisit(botAI, *order, spot ? &*spot : nullptr))
+        {
+            sale.crafted = run.began = true;
             return true;
         }
     }

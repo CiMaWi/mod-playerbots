@@ -634,12 +634,13 @@ inline BuyChoice ChooseBuy(std::vector<OfferInput> const& offers, BuyInput const
 
 // An ask left unbought (EC39, EC.13): a skip because no offer stood or none lay within the buyer's limit (no_offer,
 // over_ceiling, over_limit). A skip for lack of gold (budget) or of bid room (bid_cap) is none, and so is a flipper's
-// resale line (it buys to list again, for no need of its own) and a line that lost an offer it had chosen to the core
-// at this visit (lostRace: the house offered it within the limit, another buyer was first)
+// resale line and a crafter's input to make for sale (they buy to list, for no need of their own) and a line that lost
+// an offer it had chosen to the core at this visit (lostRace: the house offered it within the limit, another buyer was
+// first)
 inline bool IsUnmetAsk(BuyChoice const& choice, LineOwner owner, bool lostRace)
 {
     using AuctionWords::Reason;
-    return choice.kind == BuyKind::Skip && owner != LineOwner::Resale && !lostRace &&
+    return choice.kind == BuyKind::Skip && owner != LineOwner::Resale && owner != LineOwner::SaleInput && !lostRace &&
            (choice.reason == Reason::NoOffer || choice.reason == Reason::OverCeiling ||
             choice.reason == Reason::OverLimit);
 }
@@ -995,11 +996,14 @@ inline std::uint32_t StockWorth(AskInput const& in, AuctionConfig const& config)
 
 // ---- the queue rule's buyer, draw and resale (AH10) ----
 // [E] How long a need waits for a bid to end: a skill's later material (path) and gear wait for any listing, the
-// longest listing's running time; an item for use now and a bag for full bags wait today's two hours
+// longest listing's running time; an item for use now and a bag for full bags wait today's two hours;
+// an input to make for sale is crafted on the same visit, so it waits for no bid
 inline std::int64_t LinePatienceSeconds(LineOwner owner, Fees const& fees, AuctionConfig const& config)
 {
     if (owner == LineOwner::Path || owner == LineOwner::Gear)
         return ListingSeconds(fees, config, LISTING_HOURS.back());
+    if (owner == LineOwner::SaleInput)
+        return 0;
     return BID_PATIENCE_SECONDS;
 }
 
@@ -1064,10 +1068,10 @@ inline double BeliefFactor(std::uint32_t sizePercent, std::uint64_t bot, std::ui
 // A buyer's line at its drawn worth: the worth carries the draw, the getting cost and the need factor do not. A skill
 // path's line carries none (profession coverage WPC35, WPC.27): its worth is the path's own number (another way's
 // cost, or the price its climb counted where the auction is the only source), not a belief, so no draw takes a bot
-// under the lot its own path was priced on
+// under the lot its own path was priced on; nor does an input to make for sale, whose worth is the margin's bound
 inline BuyLine DrawnLine(BuyLine line, double factor)
 {
-    if (line.owner != LineOwner::Path)
+    if (line.owner != LineOwner::Path && line.owner != LineOwner::SaleInput)
         line.ceiling.worthValue *= std::max(factor, 0.0);
     return line;
 }

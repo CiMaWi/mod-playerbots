@@ -30,7 +30,9 @@ enum class LineOwner : std::uint8_t
     Bag,  // a bag by its worth (ItemWorthRules.h BagWorth)
     Path,
     Gear,
-    Resale  // a flipper's lot to list again (AuctionImperfect.h ResaleLine)
+    Resale,    // a flipper's lot to list again (AuctionImperfect.h ResaleLine)
+    Upgrade,   // no line's owner: the buy row's `line` of a scroll or gem (a Gear line, EnchantPieces::IsUpgrade)
+    SaleInput  // economy EC40b: an input of a product to make for sale (SaleInputRules.h PlanOrder)
 };
 
 // One need line: units of an item, worth and getting per unit in the planner's value units (copper x factor)

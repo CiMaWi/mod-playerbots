@@ -240,15 +240,15 @@ Market::View MarketView()
                 ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
                 return proto ? proto->GetMaxStackSize() : 1u;
             },
-            // never listed (AuctionRules::NeverListed, MayBeStock's negation: white gear, a poor or bound-on-pickup good, one
-            // no vendor pays for that the table does not value), so a first lot is never counted for what no bot posts
-            // (WPC35b, EC26)
+            // never listed (AuctionRules::NeverListed, MayBeStock's negation: white gear, a poor or bound-on-pickup
+            // good, one no vendor pays for that the table does not value), so a first lot is never counted for what no
+            // bot posts (WPC35b, EC26)
             [reference = AuctionReference::Current()](std::uint32_t item)
             {
                 ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
-                return proto && AuctionRules::NeverListed(proto->Class, proto->Quality, proto->InventoryType,
-                                                          proto->SellPrice, proto->Bonding,
-                                                          reference && reference->Values(item));
+                return proto &&
+                       AuctionRules::NeverListed(proto->Class, proto->Quality, proto->InventoryType, proto->SellPrice,
+                                                 proto->Bonding, reference && reference->Values(item));
             }};
 }
 
@@ -419,25 +419,16 @@ std::uint32_t MaterialCopperEach(SkillPath::Path const* path, std::uint32_t item
     return proto ? proto->SellPrice : 0;
 }
 
-void RememberMade(PlayerbotAI* botAI, Player* bot, std::uint32_t spell)
+void RememberMade(PlayerbotAI* botAI, Player* bot, std::uint32_t spell, std::uint64_t saleCopperEach)
 {
     std::shared_ptr<Recipes::RecipeIndex const> const index = CurrentRecipeIndex();
     Recipes::Recipe const* recipe = index ? index->RecipeOf(spell) : nullptr;
     if (!recipe || !recipe->product)
         return;
-    SkillPath::Path const* path = KeptPath(botAI);
-    SkillPath::Craft const* craft = nullptr;
-    if (path)
-        for (SkillPath::Craft const& queued : path->queue)
-            if (queued.spell == spell && !queued.source)
-            {
-                craft = &queued;
-                break;
-            }
-    bool const forSale = craft && craft->forSale && craft->copperEach;
-    uint64 copperEach = forSale ? craft->copperEach : 0;
-    if (!forSale)
+    uint64 copperEach = saleCopperEach;
+    if (!saleCopperEach)
     {
+        SkillPath::Path const* path = KeptPath(botAI);
         uint64 perCast = 0;
         for (Recipes::ItemCount const& reagent : recipe->reagents)
             perCast += uint64(reagent.count) * MaterialCopperEach(path, reagent.item);
@@ -445,7 +436,58 @@ void RememberMade(PlayerbotAI* botAI, Player* bot, std::uint32_t spell)
         copperEach = (perCast + products - 1) / products;
     }
     if (copperEach)
-        AuctionMemory::Made(bot->GetGUID().GetCounter(), recipe->product, copperEach, forSale);
+        AuctionMemory::Made(bot->GetGUID().GetCounter(), recipe->product, copperEach, saleCopperEach > 0);
+}
+
+std::uint64_t PathSaleCopperEach(PlayerbotAI* botAI, std::uint32_t spell)
+{
+    if (SkillPath::Path const* path = KeptPath(botAI))
+        for (SkillPath::Craft const& queued : path->queue)
+            if (queued.spell == spell && !queued.source)
+                return queued.forSale ? queued.copperEach : 0;
+    return 0;
+}
+
+namespace
+{
+// A weigher of one bot's sales alone: no recipes, nodes or bot state, which SaleProceeds does not read
+struct SaleWeigher
+{
+    SaleWeigher(std::shared_ptr<Recipes::RecipeIndex const> recipes, SkillPath::OwnSales own)
+        : index(std::move(recipes)),
+          world{*index,
+                {},
+                SellCopper,
+                {},
+                {},
+                SkillPath::Fault::None,
+                {},
+                MarketView(),
+                {},
+                std::move(own),
+                {},
+                {},
+                SkillPath::ClimbWay::Shared,
+                std::make_shared<SkillPath::Tables const>()},
+          weigher(bot, world)
+    {
+    }
+
+    std::shared_ptr<Recipes::RecipeIndex const> index;
+    SkillPath::PathBot bot;
+    SkillPath::PathWorld world;
+    SkillPath::Weigher weigher;
+};
+}  // namespace
+
+std::function<double(Recipes::Recipe const&, double)> SaleProceedsNow(Player* bot)
+{
+    std::shared_ptr<Recipes::RecipeIndex const> index = CurrentRecipeIndex();
+    if (!index)
+        return [](Recipes::Recipe const&, double) { return 0.0; };
+    auto const sales = std::make_shared<SaleWeigher const>(std::move(index), OwnSalesOf(bot));
+    return [sales](Recipes::Recipe const& recipe, double inputs)
+    { return sales->weigher.SaleProceeds(recipe, inputs); };
 }
 
 // WPC29 (the references' world, SkillPathBridge::FillReferences): a product's level, the level it is worn or used

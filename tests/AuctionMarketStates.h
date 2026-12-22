@@ -1028,47 +1028,37 @@ public:
         for (Recipes::Recipe const* recipe : _made)
         {
             std::uint32_t const each = std::max<std::uint32_t>(recipe->productCount, 1);
-            std::uint32_t heldCasts = std::numeric_limits<std::uint32_t>::max();
-            double inputs = 0.0;
-            bool offered = true;
+            std::vector<SaleInputs::Reagent> reagents;
             for (Recipes::ItemCount const& reagent : recipe->reagents)
                 if (reagent.count)
-                {
-                    heldCasts = std::min(heldCasts, unitsOf(own.reagents, reagent.item) / reagent.count);
-                    std::uint32_t const price = priceOf(reagent.item);
-                    offered = offered && price;
-                    inputs += static_cast<double>(price) * reagent.count;
-                }
-            if (heldCasts == std::numeric_limits<std::uint32_t>::max())
+                    reagents.push_back({reagent.item, reagent.count, unitsOf(own.reagents, reagent.item),
+                                        priceOf(reagent.item), static_cast<std::uint32_t>(SellOf(reagent.item))});
+            if (reagents.empty())
                 continue;
             AuctionIndex::ItemEntry const* entry = snapshot.Find(recipe->product);
             SaleInputs::Own const mine{unitsOf(&own.standing, recipe->product),
-                                       unitsOf(&own.stock, recipe->product) + heldCasts * each};
+                                       unitsOf(&own.stock, recipe->product) + SaleInputs::HeldCasts(reagents) * each};
             SaleInputs::Input in;
             in.askedUnits = entry ? entry->unmet.units : 0;
             in.openUnits = entry ? SaleInputs::OpenUnits(*entry, mine, _inputFault) : 0;
             in.productsPerCast = each;
-            in.proceedsPerCast = weigher.SaleProceeds(*recipe, inputs);
-            in.inputsPerCast = offered ? inputs : 0.0;
             in.spendable = spendable;
             in.committed = committed;
             in.lists = !own.stepsOf || own.stepsOf(recipe->product) <= _config.RelistLimit;
-            SaleInputs::Choice const choice = SaleInputs::Decide(in, _inputFault);
-            plan.decisions.emplace_back(recipe->product, choice.reason);
-            if (choice.reason == SaleInputs::Reason::NoOffer)
-                for (Recipes::ItemCount const& reagent : recipe->reagents)
-                    if (reagent.count && !priceOf(reagent.item))
+            SaleInputs::Plan const planned = SaleInputs::PlanOrder(
+                reagents, in, [&weigher, recipe](double inputs) { return weigher.SaleProceeds(*recipe, inputs); },
+                _inputFault);
+            plan.decisions.emplace_back(recipe->product, planned.choice.reason);
+            if (planned.choice.reason == SaleInputs::Reason::NoOffer)
+                for (SaleInputs::Reagent const& reagent : reagents)
+                    if (!reagent.price)
                         plan.unoffered.push_back(reagent.item);
-            if (!choice.casts)
-                continue;
-            committed += choice.spendCap;
-            for (Recipes::ItemCount const& reagent : recipe->reagents)
-                if (reagent.count)
-                    plan.lines.push_back(
-                        {AuctionRules::LineOf(AuctionRules::LineOwner::Resale, reagent.item,
-                                              choice.casts * reagent.count,
-                                              SaleInputs::LimitEach(priceOf(reagent.item), choice), -1.0, 1.0f, 0),
-                         recipe->product});
+            committed += planned.choice.spendCap;
+            for (SaleInputs::OrderInput const& input : planned.order.inputs)
+                if (std::uint32_t const units = SaleInputs::UnitsLeft(input, planned.order.casts))
+                    plan.lines.push_back({AuctionRules::LineOf(AuctionRules::LineOwner::SaleInput, input.item, units,
+                                                               input.limitEach, -1.0, 1.0f, 0),
+                                          recipe->product});
         }
         return plan;
     }

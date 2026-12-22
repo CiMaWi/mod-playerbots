@@ -12,9 +12,11 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <vector>
 
 #include "AuctionIndexRules.h"
 #include "MarketRules.h"
+#include "SaleOrderTypes.h"
 
 // Economy EC40a (EC.13): a crafter buys the inputs of a product buyers asked for and left unbought (EC39) to make it
 // for sale (EC19). Pure, std and the pure market headers: the market simulation, its selftest and the town visit's buy
@@ -179,6 +181,144 @@ inline std::uint32_t LimitEach(std::uint32_t unitPrice, Choice const& choice)
     return limit >= static_cast<double>(std::numeric_limits<std::uint32_t>::max())
                ? std::numeric_limits<std::uint32_t>::max()
                : static_cast<std::uint32_t>(std::max(limit, 0.0));
+}
+
+// ---- one product's order (EC40b): which inputs to buy, from what the crafter holds and what the house offers ----
+struct Reagent
+{
+    std::uint32_t item{0};
+    std::uint32_t perCast{0};
+    std::uint32_t spare{0};           // units held that nothing else claims
+    std::uint32_t price{0};           // copper a unit at the cheapest buyout; 0 none stands
+    std::uint32_t heldCopperEach{0};  // copper: what a held unit counts
+};
+
+// The casts the spare units make alone: their products answer the asks as held units do (Own::held)
+inline std::uint32_t HeldCasts(std::vector<Reagent> const& reagents)
+{
+    std::uint32_t casts = std::numeric_limits<std::uint32_t>::max();
+    for (Reagent const& reagent : reagents)
+        if (reagent.perCast)
+            casts = std::min(casts, reagent.spare / reagent.perCast);
+    return casts == std::numeric_limits<std::uint32_t>::max() ? 0 : casts;
+}
+
+struct Plan
+{
+    Choice choice;
+    double inputsPerCast{0.0};    // copper: a cast's bought inputs
+    double proceedsPerCast{0.0};  // copper: a cast's products listed
+    Order order;                  // its casts and inputs; empty without a purchase
+};
+
+// Decide for a product by its reagents, on top of the casts the spare units make alone: an input the house lacks comes
+// from the spare units left and bounds the casts, one whose spare units cover every cast wanted is not bought, any
+// other is bought for what the spare units lack. The proceeds must beat both by the margin, the held inputs at what
+// they count (the house's price where that is more); only the bought ones take of the share. `in` carries the asks,
+// the purse and the relist answer; proceedsOf(inputs) a cast's proceeds by what its inputs cost
+template <class ProceedsOf>
+Plan PlanOrder(std::vector<Reagent> const& reagents, Input in, ProceedsOf&& proceedsOf, Fault fault = Fault::None)
+{
+    Plan plan;
+    std::uint32_t const each = std::max<std::uint32_t>(in.productsPerCast, 1);
+    std::uint32_t const own = HeldCasts(reagents);
+    std::uint32_t const units = fault == Fault::AsksIgnored ? Market::MAX_LOT : std::min(in.openUnits, Market::MAX_LOT);
+    std::uint32_t casts = (units + each - 1) / each;
+    auto const left = [own](Reagent const& reagent) { return reagent.spare - own * reagent.perCast; };
+    for (Reagent const& reagent : reagents)
+        if (reagent.perCast && !reagent.price)
+            casts = std::min(casts, left(reagent) / reagent.perCast);
+
+    double bought = 0.0;
+    double held = 0.0;
+    for (Reagent const& reagent : reagents)
+        if (reagent.price && left(reagent) < casts * reagent.perCast)
+            bought += static_cast<double>(reagent.price) * reagent.perCast;
+        else
+            held += static_cast<double>(std::max(reagent.price, reagent.heldCopperEach)) * reagent.perCast;
+    if (casts)
+    {
+        plan.inputsPerCast = bought;
+        plan.proceedsPerCast = proceedsOf(bought + held);
+        in.openUnits = std::min(in.openUnits, casts * each);
+    }
+    in.inputsPerCast = plan.inputsPerCast;
+    in.proceedsPerCast = plan.proceedsPerCast - held * (1.0 + (fault == Fault::NoMargin ? 0.0 : MARGIN));
+    plan.choice = Decide(in, fault);
+    if (!plan.choice.casts)
+        return plan;
+    plan.order.productsPerCast = each;
+    plan.order.casts = plan.choice.casts;
+    for (Reagent const& reagent : reagents)
+        if (reagent.perCast)
+            plan.order.inputs.push_back({reagent.item, reagent.perCast, left(reagent),
+                                         LimitEach(reagent.price, plan.choice), reagent.heldCopperEach, 0, 0});
+    return plan;
+}
+
+// The units of an input still to buy for the casts
+inline std::uint32_t UnitsLeft(OrderInput const& input, std::uint32_t casts)
+{
+    std::uint64_t const need = static_cast<std::uint64_t>(casts) * input.perCast;
+    std::uint64_t const have = static_cast<std::uint64_t>(input.spare) + input.bought;
+    return need > have ? static_cast<std::uint32_t>(need - have) : 0;
+}
+
+// The casts one input's units allow, at most the order's
+inline std::uint32_t CastsOf(Order const& order, OrderInput const& input)
+{
+    std::uint64_t const have = static_cast<std::uint64_t>(input.spare) + input.bought;
+    return input.perCast ? static_cast<std::uint32_t>(std::min<std::uint64_t>(order.casts, have / input.perCast))
+                         : order.casts;
+}
+
+// The casts every input's units allow, none before a purchase
+inline std::uint32_t CastsOf(Order const& order)
+{
+    std::uint32_t casts = order.casts;
+    bool bought = false;
+    for (OrderInput const& input : order.inputs)
+    {
+        casts = std::min(casts, CastsOf(order, input));
+        bought = bought || input.bought;
+    }
+    return bought ? casts : 0;
+}
+
+// An order the stop can craft
+inline bool HasCrafts(Run const& run)
+{
+    return std::any_of(run.orders.begin(), run.orders.end(),
+                       [](Order const& order) { return !order.crafted && CastsOf(order) > 0; });
+}
+
+// The units of an item in the bags the orders' casts take, which a visit does not list before it buys the rest; none
+// once the stop crafted
+inline std::uint32_t HeldUnits(Run const& run, std::uint32_t item)
+{
+    std::uint64_t units = 0;
+    for (Order const& order : run.orders)
+        for (OrderInput const& input : order.inputs)
+            if (input.item == item && !run.placed)
+                units += std::min<std::uint64_t>(input.spare, static_cast<std::uint64_t>(order.casts) * input.perCast);
+    return static_cast<std::uint32_t>(std::min<std::uint64_t>(units, std::numeric_limits<std::uint32_t>::max()));
+}
+
+// What a product of `casts` casts cost in copper, rounded up: the bought units first, at the price paid, the rest at
+// what a held unit counts
+inline std::uint64_t MadeCopperEach(Order const& order, std::uint32_t casts)
+{
+    double copper = 0.0;
+    for (OrderInput const& input : order.inputs)
+    {
+        std::uint64_t const need = static_cast<std::uint64_t>(casts) * input.perCast;
+        std::uint64_t const bought = std::min<std::uint64_t>(need, input.bought);
+        if (bought)
+            copper += static_cast<double>(input.paid) * static_cast<double>(bought) / input.bought;
+        copper += static_cast<double>(need - bought) * input.heldCopperEach;
+    }
+    double const products = static_cast<double>(casts) * std::max<std::uint32_t>(order.productsPerCast, 1);
+    return products > 0.0 ? static_cast<std::uint64_t>(std::ceil(copper / products - 1e-9)) : 0;
 }
 }  // namespace SaleInputs
 

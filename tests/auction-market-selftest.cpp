@@ -3552,6 +3552,74 @@ void CheckSaleInputRule()
     Check(SaleInputs::Decide(in).reason == Reason::GivenUp && SaleInputs::Decide(in, Fault::RelistIgnored).casts == 10,
           "sale inputs rule: a product the crafter lists no more (its relist limit passed) buys nothing; control "
           "relist_ignored buys (caught)");
+    // EC40b: one product's order by its reagents (a bag of three bolts and three threads, asked for four times)
+    {
+        using SaleInputs::HeldCasts;
+        using SaleInputs::Plan;
+        using SaleInputs::Reagent;
+        Input asked;
+        asked.askedUnits = asked.openUnits = 4;
+        asked.spendable = 1000000;
+        auto const planOf = [&asked](std::vector<Reagent> const& reagents, double proceeds, Fault fault = Fault::None)
+        { return SaleInputs::PlanOrder(reagents, asked, [proceeds](double) { return proceeds; }, fault); };
+        Plan const both = planOf({{1, 3, 0, 100, 0}, {2, 3, 0, 10, 0}}, 1000.0);
+        Check(both.choice.casts == 4 && both.inputsPerCast == 330.0 && both.order.inputs.size() == 2 &&
+                  SaleInputs::UnitsLeft(both.order.inputs[0], 4) == 12 &&
+                  SaleInputs::UnitsLeft(both.order.inputs[1], 4) == 12,
+              "sale order: both inputs are bought for the four bags asked for");
+        // the thread the house lacks comes from the bags and bounds the casts, its cost against the margin
+        Plan const held = planOf({{1, 3, 0, 100, 0}, {2, 3, 7, 0, 10}}, 1000.0);
+        Check(held.choice.casts == 2 && held.inputsPerCast == 300.0 && !SaleInputs::UnitsLeft(held.order.inputs[1], 2),
+              "sale order: an input only the bags hold bounds the casts and is not bought");
+        Check(planOf({{1, 3, 0, 100, 0}, {2, 3, 2, 0, 10}}, 1000.0).choice.reason == Reason::NoOffer,
+              "sale order: an input neither house nor bags have for one cast buys nothing");
+        Check(planOf({{1, 3, 0, 100, 0}, {2, 3, 12, 0, 0}}, 340.0).choice.casts == 4 &&
+                  planOf({{1, 3, 0, 100, 0}, {2, 3, 12, 0, 10}}, 340.0).choice.reason == Reason::Margin &&
+                  planOf({{1, 3, 0, 100, 0}, {2, 3, 12, 0, 10}}, 340.0, Fault::NoMargin).choice.casts == 4,
+              "sale order: the held inputs count against the margin; control no_margin buys (caught)");
+        double const limits = 3.0 * held.order.inputs[0].limitEach + 3.0 * 10.0;
+        Check(held.order.inputs[0].limitEach > 100 && limits * (1.0 + SaleInputs::MARGIN) <= 1000.0,
+              "sale order: at the bought input's limit the cast keeps the margin over both");
+        // the bags' whole casts are the path's sale crafts: the order takes only the units left beside them
+        std::vector<Reagent> const some = {{1, 3, 4, 100, 0}, {2, 3, 9, 10, 0}};
+        Plan const beside = planOf(some, 1000.0);
+        Check(HeldCasts(some) == 1 && beside.order.inputs[0].spare == 1 && beside.order.inputs[1].spare == 6 &&
+                  SaleInputs::UnitsLeft(beside.order.inputs[0], 4) == 11 &&
+                  SaleInputs::UnitsLeft(beside.order.inputs[1], 4) == 6,
+              "sale order: spare units beyond the casts they make alone come off the purchase");
+        // the purchases, their casts and what a product cost
+        SaleInputs::Run run;
+        run.orders.push_back(held.order);
+        SaleInputs::Order& order = run.orders.front();
+        Check(!SaleInputs::HasCrafts(run) && !SaleInputs::CastsOf(order), "sale order: nothing bought crafts nothing");
+        // before the purchase the visit's listings leave the held inputs of the casts, none more
+        SaleInputs::Run placed = run;
+        placed.placed = true;
+        Check(
+            SaleInputs::HeldUnits(run, 2) == 6 && !SaleInputs::HeldUnits(run, 1) && !SaleInputs::HeldUnits(run, 3) &&
+                !SaleInputs::HeldUnits(placed, 2),
+            "sale order: six of the seven held threads stay unlisted for its two casts, none once the stop placed it");
+        order.inputs[0].bought = 5;
+        order.inputs[0].paid = 600;
+        Check(SaleInputs::HasCrafts(run) && SaleInputs::CastsOf(order) == 1 &&
+                  SaleInputs::UnitsLeft(order.inputs[0], 2) == 1 && SaleInputs::MadeCopperEach(order, 1) == 390,
+              "sale order: five bolts at 120 make one bag that cost 390 with its held thread, one bolt left to buy");
+        order.crafted = true;
+        Check(!SaleInputs::HasCrafts(run), "sale order: a crafted order is not made again");
+        order.productsPerCast = 4;
+        Check(SaleInputs::MadeCopperEach(order, 1) == 98, "sale order: the cost is shared by a cast's products");
+        // the line: apart from the bot's own line of the item, no bid, no draw on its worth
+        AuctionRules::BuyLine const line =
+            AuctionRules::LineOf(LineOwner::SaleInput, 1, 6, held.order.inputs[0].limitEach, -1.0, 1.0f, 0);
+        AuctionRules::BuyLine const use = AuctionRules::LineOf(LineOwner::Use, 1, 6, 100.0, -1.0, 1.0f, 0);
+        Check(AuctionRules::DecidedKey(line) != AuctionRules::DecidedKey(use) &&
+                  AuctionRules::CeilingOf(AuctionRules::DrawnLine(line, 1.5)) == held.order.inputs[0].limitEach &&
+                  AuctionRules::CeilingOf(AuctionRules::DrawnLine(use, 1.5)) == 150 &&
+                  !AuctionRules::AnswersPrice(line, 1, 1.0) &&
+                  !AuctionRules::LinePatienceSeconds(LineOwner::SaleInput, {}, {}) &&
+                  AuctionRules::OwnerWord(LineOwner::SaleInput) == "sale_input",
+              "sale order: its line keeps its limit undrawn, waits for no bid and is decided apart from a use line");
+    }
     // the crafter's own answer (EC19's overcount): 16 asks of a unit at 5000 each
     AuctionIndex::ItemEntry entry;
     entry.unmet.asks = 16;
