@@ -964,7 +964,7 @@ std::string const PlayerbotHolder::ProcessBotCommand(std::string const cmd, Obje
                 return "ok, gear score limit: " + std::to_string(mixedGearScore / PlayerbotAI::GetItemScoreMultiplier(ItemQualities(ITEM_QUALITY_EPIC))) +
                        "(for epic)";
             }
-            else if (cmd.starts_with("init=") && sscanf(cmd.c_str(), "init=%d", &gs) != -1)
+            else if (cmd.starts_with("init=") && sscanf(cmd.c_str(), "init=%d", &gs) == 1)
             {
                 PlayerbotFactory factory(bot, master->GetLevel(), ITEM_QUALITY_LEGENDARY, gs);
                 factory.Randomize(false);
@@ -1161,7 +1161,7 @@ std::vector<std::string> PlayerbotHolder::HandlePlayerbotCommand(char const* arg
             }
         }
         int32 gs;
-        if (sscanf(cmd, "initself=%d", &gs) != -1)
+        if (sscanf(cmd, "initself=%d", &gs) == 1)
         {
             if (master->CanBeGameMaster())
             {
@@ -1202,7 +1202,7 @@ std::vector<std::string> PlayerbotHolder::HandlePlayerbotCommand(char const* arg
 
     if (!strcmp(cmd, "tweak"))
     {
-        sPlayerbotAIConfig.TweakValue = sPlayerbotAIConfig.TweakValue++;
+        ++sPlayerbotAIConfig.TweakValue;
         if (sPlayerbotAIConfig.TweakValue > 2)
             sPlayerbotAIConfig.TweakValue = 0;
 
