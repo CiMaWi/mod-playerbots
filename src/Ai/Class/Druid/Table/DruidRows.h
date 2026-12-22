@@ -55,6 +55,24 @@ inline constexpr auto DashRows =
     spec::Rows(spec::MoveTool("dash", spec::Purpose::Escape).Instead("player has flag"),
                spec::MoveTool("dash", spec::Purpose::Close).Instead("enemy flagcarrier near"));
 
+// Move: the bot's form taken again against a root or snare (KC.222: every shapeshift frees the bot of those that are
+// not crowd control), on the base's Free rule (a long hold that costs now); a cat or bear only below 40 energy or rage
+// (the shift empties it: little to lose), the moonkin at any mana. Restoration has none: heals work rooted
+constexpr spec::Row Reshift(std::string_view action)
+{
+    return spec::MoveTool(action, spec::Purpose::Free)
+        .Frees(spec::MechanicMask(spec::Mechanic::Root, spec::Mechanic::Snare));
+}
+inline constexpr uint32_t RESHIFT_POWER_BELOW = 40;
+inline constexpr auto CatReshiftRow =
+    spec::Rows(Reshift("reshift cat form").When(spec::PowerBelow(RESHIFT_POWER_BELOW)));
+inline constexpr auto BearReshiftRows =
+    spec::Rows(Reshift("reshift dire bear form").When(spec::PowerBelow(RESHIFT_POWER_BELOW)),
+               Reshift("reshift bear form")
+                   .Requires(spec::NotKnows("dire bear form"))
+                   .When(spec::PowerBelow(RESHIFT_POWER_BELOW)));
+inline constexpr auto MoonkinReshiftRow = spec::Rows(Reshift("reshift moonkin form"));
+
 // Rotation, at its head, the hold: Cyclone, Hibernate, Entangling Roots on the hold's target
 inline constexpr auto CcRows = spec::Rows(spec::Control("cyclone on cc"), spec::Control("hibernate on cc"),
                                           spec::Control("entangling roots on cc"));

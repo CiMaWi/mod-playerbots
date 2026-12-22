@@ -26,6 +26,8 @@ inline constexpr auto CatRows = spec::Rows(
     FeralCureRows,
     // Move, at its head: Cat Form, then Prowl toward the current target
     spec::Form("cat form"), spec::Form("prowl").When(spec::Trigger("enemy out of melee")),
+    // Cat Form taken again against a root or snare, low on energy (KC.222), before a move tool that a root wastes
+    CatReshiftRow,
     // the flag dashes; Feral Charge (option "feral charge") and Dash to close in
     DashRows, spec::MoveTool("feral charge - cat", spec::Purpose::Close).Option("feral charge"),
     spec::MoveTool("dash", spec::Purpose::Close),

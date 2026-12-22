@@ -20,8 +20,9 @@ namespace druid
 inline constexpr auto BalanceRows = spec::Rows(
     // Survive, Dispel
     BarkskinRow, CureRows,
-    // Move, at its head: Moonkin Form; Typhoon to make room from an enemy in melee (option "aoe")
-    spec::Form("moonkin form"),
+    // Move, at its head: Moonkin Form, then taken again against a root or snare (KC.222); Typhoon to make room from an
+    // enemy in melee (option "aoe")
+    spec::Form("moonkin form"), MoonkinReshiftRow,
     spec::MoveTool("typhoon", spec::Purpose::Escape).Option("aoe"),
     // Flight (awareness AS12b): the move tools, the racials, the hinders
     race::RaceRows,

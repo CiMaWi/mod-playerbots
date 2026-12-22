@@ -1616,7 +1616,11 @@ void TestFreeRows()
         {"heroic fury", spec::MechanicMask(Mechanic::Root)},
         {"blink back", spec::MechanicMask(Mechanic::Stun, Mechanic::Root)},
         {"hand of freedom", spec::MechanicMask(Mechanic::Root, Mechanic::Snare)},
-        {"lichborne", spec::MechanicMask(Mechanic::Charm, Mechanic::Fear, Mechanic::Sleep)}};
+        {"lichborne", spec::MechanicMask(Mechanic::Charm, Mechanic::Fear, Mechanic::Sleep)},
+        {"reshift cat form", spec::MechanicMask(Mechanic::Root, Mechanic::Snare)},
+        {"reshift bear form", spec::MechanicMask(Mechanic::Root, Mechanic::Snare)},
+        {"reshift dire bear form", spec::MechanicMask(Mechanic::Root, Mechanic::Snare)},
+        {"reshift moonkin form", spec::MechanicMask(Mechanic::Root, Mechanic::Snare)}};
     std::vector<spec::TableView> const tables = RealTables();
     std::vector<std::string> wrong;
     std::map<std::string, size_t> tablesWith;
@@ -1647,6 +1651,49 @@ void TestFreeRows()
               tablesWith["hand of freedom"] == 4 && tablesWith["lichborne"] == 3,
           "the class tools: berserker rage in the three warrior tables, heroic fury in fury, blink in the four mage "
           "tables, hand of freedom in the four paladin tables, lichborne in the three death knight tables");
+    Check(tablesWith["reshift cat form"] == 1 && tablesWith["reshift bear form"] == 1 &&
+              tablesWith["reshift dire bear form"] == 1 && tablesWith["reshift moonkin form"] == 1,
+          "the druid's reshift rows: cat in the cat table, bear and dire bear in the bear table, moonkin in Balance");
+}
+
+// KC.222: the druid's form taken again against a root or snare. Cat and bear rows only below 40 energy or rage (the
+// bear's Bear Form row while Dire Bear Form is unknown), the moonkin row without a power term, each right after its
+// table's Form rows (before a move tool a root wastes); Restoration has none
+void TestDruidReshift()
+{
+    auto const below40 = [](spec::Row const& row)
+    { return row.whenCount == 1 && row.when[0].atom == spec::Atom::PowerBelow && row.when[0].number == 40; };
+    auto const find = [](spec::TableView const& table, std::string_view action)
+    {
+        for (size_t i = 0; i < table.count; ++i)
+            if (table.rows[i].action == action)
+                return i;
+        return table.count;
+    };
+    spec::TableView const cat = druid::CatTable.View();
+    spec::TableView const bear = druid::BearTable.View();
+    spec::TableView const balance = druid::BalanceTable.View();
+    spec::TableView const resto = druid::RestoTable.View();
+    size_t const catRow = find(cat, "reshift cat form");
+    size_t const direRow = find(bear, "reshift dire bear form");
+    size_t const bearRow = find(bear, "reshift bear form");
+    size_t const moonkinRow = find(balance, "reshift moonkin form");
+    bool const placed = catRow < find(cat, "dash") && catRow > find(cat, "prowl") && direRow < bearRow &&
+                        bearRow > find(bear, "bear form") && bearRow < find(bear, "dash") &&
+                        moonkinRow == find(balance, "moonkin form") + 1;
+    Check(catRow < cat.count && direRow < bear.count && bearRow < bear.count && moonkinRow < balance.count && placed,
+          "the reshift rows follow their tables' Form rows, before the move tools");
+    spec::Row const& bearReshift = bear.rows[std::min(bearRow, bear.count - 1)];
+    Check(below40(cat.rows[std::min(catRow, cat.count - 1)]) && below40(bear.rows[std::min(direRow, bear.count - 1)]) &&
+              below40(bearReshift) && bearReshift.needCount == 1 && bearReshift.needs[0].need == spec::Need::NotKnows &&
+              bearReshift.needs[0].spell == "dire bear form",
+          "cat and bear reshift rows only below 40 energy or rage; Bear Form's while Dire Bear Form is unknown");
+    Check(balance.rows[std::min(moonkinRow, balance.count - 1)].whenCount == 0,
+          "the moonkin's reshift row has no power term");
+    size_t restoReshift = 0;
+    for (size_t i = 0; i < resto.count; ++i)
+        restoReshift += resto.rows[i].action.starts_with("reshift ") ? 1 : 0;
+    Check(restoReshift == 0, "Restoration has no reshift row (heals work rooted)");
 }
 // CF17e (CF.216, CF.218, CF.221): over the 34 class tables, no Cooldown row of use Damage carries Instead (the rule
 // owns every one; the rows of other uses may), and every table holds the racial damage rows once, in the Rotation band;
@@ -2032,6 +2079,7 @@ int main()
     TestBalanceEclipse();
     TestRestoLadder();
     TestFreeRows();
+    TestDruidReshift();
     TestCooldownRows();
     TestShedRedirectRows();
     TestThreatHold();

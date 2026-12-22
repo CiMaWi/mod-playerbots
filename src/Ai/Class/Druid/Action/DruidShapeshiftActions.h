@@ -89,6 +89,50 @@ public:
     bool isPossible() override { return true; }
 };
 
+// The bot's form cancelled and cast again (KC.222): every shapeshift frees the bot of its roots and snares that are not
+// crowd control (the core's RemoveAurasByShapeShift). Useful in that form while the mana pays for it; the table's Free
+// row asks when a hold is long and costs the fight
+class CastReshiftAction : public CastBuffSpellAction
+{
+public:
+    CastReshiftAction(PlayerbotAI* botAI, std::string const& form, uint32 formAura)
+        : CastBuffSpellAction(botAI, form), actionName("reshift " + form), formAura(formAura)
+    {
+    }
+
+    std::string const& getName() override { return actionName; }
+    bool Execute(Event event) override;
+    bool isUseful() override;
+
+private:
+    std::string const actionName;
+    uint32 const formAura;
+};
+
+class CastReshiftCatFormAction : public CastReshiftAction
+{
+public:
+    CastReshiftCatFormAction(PlayerbotAI* botAI) : CastReshiftAction(botAI, "cat form", 768) {}
+};
+
+class CastReshiftBearFormAction : public CastReshiftAction
+{
+public:
+    CastReshiftBearFormAction(PlayerbotAI* botAI) : CastReshiftAction(botAI, "bear form", 5487) {}
+};
+
+class CastReshiftDireBearFormAction : public CastReshiftAction
+{
+public:
+    CastReshiftDireBearFormAction(PlayerbotAI* botAI) : CastReshiftAction(botAI, "dire bear form", 9634) {}
+};
+
+class CastReshiftMoonkinFormAction : public CastReshiftAction
+{
+public:
+    CastReshiftMoonkinFormAction(PlayerbotAI* botAI) : CastReshiftAction(botAI, "moonkin form", 24858) {}
+};
+
 class CastCancelDruidAction : public CastBuffSpellAction
 {
 public:

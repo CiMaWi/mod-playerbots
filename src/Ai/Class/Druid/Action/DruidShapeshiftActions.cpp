@@ -111,6 +111,23 @@ bool CastCasterFormAction::isUseful()
                                "flight form", "swift flight form", "moonkin form", nullptr);
 }
 
+// The form leaves by its aura type, as the caster form does, and is cast at once: the new apply frees the bot
+bool CastReshiftAction::Execute(Event /*event*/)
+{
+    bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
+    return botAI->CastSpell(spell, bot);
+}
+
+bool CastReshiftAction::isUseful()
+{
+    if (!bot->HasAura(formAura))
+        return false;
+
+    SpellInfo const* const info = sSpellMgr->GetSpellInfo(AI_VALUE2(uint32, "spell id", spell));
+    return info && static_cast<int32>(bot->GetPower(POWER_MANA)) >=
+                       std::max(0, info->CalcPowerCost(bot, info->GetSchoolMask()));
+}
+
 bool CastCancelDruidAction::Execute(Event /*event*/)
 {
     botAI->RemoveAura(auraName);
