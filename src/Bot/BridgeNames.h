@@ -21,12 +21,13 @@
 namespace PlayerbotBridge
 {
 // One thing a name may mean: its name, its id (guid, place index, quest id, item entry, spell id) and its distance
-// from the bot (0 where distance means nothing).
+// from the bot (0 where distance means nothing), and whether the order could not be done to it.
 struct NameCandidate
 {
     std::string Name;
     uint64_t Id = 0;
     float Distance = 0.0f;
+    bool Refused = false;
 };
 
 enum class NameMatch : uint8_t
@@ -65,8 +66,9 @@ inline bool IsPartnerPlace(std::string_view place, std::string_view partnerName)
     return !key.empty() && (key == NameKey(BridgeTexts::Acts::PARTNER_PLACE) || key == NameKey(partnerName));
 }
 
-// An exact name wins over a part of one; among equals the nearest wins, then the first. Two things of one name are
-// never ambiguous: the nearer is meant. No candidate, an empty name or no match is None.
+// An exact name wins over a part of one; among equals one not refused, then the nearest, then the first. Two things of
+// one name are never ambiguous: the nearer is meant, a refused one only when every one is. No candidate, an empty name
+// or no match is None.
 inline NameResult ResolveName(std::string_view wanted, std::span<NameCandidate const> candidates)
 {
     NameResult best;
@@ -89,9 +91,11 @@ inline NameResult ResolveName(std::string_view wanted, std::span<NameCandidate c
             continue;
 
         float const distance = candidates[index].Distance;
+        bool const refused = candidates[index].Refused;
+        bool const bestRefused = candidates[best.Index].Refused;
         bool const better = best.Kind == NameMatch::None ||
                             (kind == NameMatch::Exact && best.Kind == NameMatch::Nearest) ||
-                            (kind == best.Kind && distance < bestDistance);
+                            (kind == best.Kind && (refused == bestRefused ? distance < bestDistance : bestRefused));
         if (better)
         {
             best = {kind, index};

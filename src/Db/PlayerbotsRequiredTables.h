@@ -23,7 +23,7 @@ struct Requirement
     char const* Update;  // the update file's name without .sql
 };
 
-inline constexpr std::array<Requirement, 28> Requirements = {{
+inline constexpr std::array<Requirement, 30> Requirements = {{
     {"playerbots_bot_profile", "", "2026_10_23_00_playerbots_bot_profile"},
     {"playerbots_acquaintance", "", "2026_10_25_00_playerbots_acquaintance"},
     {"playerbots_ladder_roster", "", "2026_10_26_00_playerbots_ladder_roster"},
@@ -34,6 +34,8 @@ inline constexpr std::array<Requirement, 28> Requirements = {{
     {"playerbots_bot_professions", "", "2026_11_18_07_playerbots_bot_professions"},
     {"playerbots_quest_poi_z", "", "2026_11_19_00_playerbots_quest_poi_z"},
     {"playerbots_bot_quest_fail", "", "2026_11_20_05_playerbots_bot_quest_fail"},
+    {"playerbots_bot_background", "", "2026_11_20_06_playerbots_bot_past"},
+    {"playerbots_bot_colour", "", "2026_11_20_06_playerbots_bot_past"},
     {"playerbots_auction_history", "", "2026_11_25_34_playerbots_auction_history"},
     {"playerbots_quest_impossible", "", "2026_11_26_00_playerbots_quest_impossible"},
     {"playerbots_auction_record", "", "2026_11_26_01_playerbots_auction_record"},
