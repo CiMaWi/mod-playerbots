@@ -13,6 +13,8 @@
 #include "PlayerbotAI.h"
 
 struct CastNote;
+struct FocusTargetState;
+struct InterruptCastSlot;
 
 // Two relaxed loads and a table entry; no stored copy, so no writer of the mask or the context has to update one
 inline bool BotTactics::AnyOn() const { return AnyTacticOnHere(botAI->GetTacticMask(), botAI->GetTacticContext()); }
@@ -45,8 +47,9 @@ struct TacticHooks
         return botAI->GetTactics().AnyOn() && botAI->TacticEnabledHere(TacticId::FocusTarget);
     }
 
-    // Before a cast. Tactic focustarget, owner pvp/targets (VG): the target is the bot's focus, so the selection goes
-    // back after the cast when the focus is not the own target (IsFocusAct). Test: the state.
+    // Before a cast and the reaction's ease. Tactic focustarget, owner pvp/targets (VG): the target is the bot's focus.
+    // Before a cast the selection then goes back after it when the focus is not the own target (IsFocusAct). Test: the
+    // state.
     static bool OnFocus(BotTactics const& tactics, Unit const* target)
     {
         return tactics.focusState && IsFocus(tactics, target);
@@ -87,7 +90,54 @@ struct TacticHooks
             DecideFakeOn(botAI, bot, spellId);
     }
 
+    // Interrupt. Tactic interrupt, owner pvp/control (VC): the tactic decides the bot's kicks here.
+    static bool OwnsInterrupt(PlayerbotAI const* botAI)
+    {
+        return botAI->GetTactics().AnyOn() && botAI->TacticEnabledHere(TacticId::Interrupt);
+    }
+
+    // Interrupt trigger, only after OwnsInterrupt said yes: the kick on the target is due (also on an ended bar)
+    static bool InterruptDue(PlayerbotAI* botAI, Unit* target, std::string const& spell);
+
+    // Interrupt target. Tactic interrupt, owner pvp/control (VC): the tactic picks the enemy to kick.
+    static bool OwnsInterruptTarget(PlayerbotAI* botAI)
+    {
+        return OwnsInterrupt(botAI) && botAI->GetTactics().TacticActive(TacticId::Interrupt);
+    }
+
+    // Interrupt target. The same tactic: the plain pick passes the bot's decision on the cast
+    static bool AllowsInterrupt(PlayerbotAI* botAI, Unit* enemy)
+    {
+        return !OwnsInterrupt(botAI) || DecidesToKick(botAI, enemy);
+    }
+
+    // The same tactic. Only behind OwnsInterrupt or OwnsInterruptTarget, so there is no test.
+    static bool DecidesToKick(PlayerbotAI* botAI, Unit* enemy);
+
+    // Interrupt target. Tactic focustarget, owner pvp/targets (VG): a kick on the focus scores more. Only behind
+    // OwnsInterruptTarget, so there is no test; makes the state.
+    static FocusTargetState const& FocusPick(PlayerbotAI* botAI);
+
+    // "focus target" value. Tactic focustarget, owner pvp/targets (VG): the raw guid of the bot's focus, or 0. Test:
+    // the state (a focus stays after a cleared mask).
+    static uint64 FocusPickGuid(BotTactics const& tactics) { return tactics.focusState ? PickedGuid(tactics) : 0; }
+
+    // Reaction's think depth. Tactic interrupt, owner pvp/control (VC): the bot's decision on the target's last cast
+    static InterruptCastSlot const* DecidedCast(PlayerbotAI* botAI, Unit const* target)
+    {
+        return OwnsInterrupt(botAI) ? LatestCast(botAI, target) : nullptr;
+    }
+
+    // Heal target. Tactic protect, owner pvp/defense (VR): the tactic picks the partner to protect.
+    static bool ProtectOwnsPick(PlayerbotAI* botAI)
+    {
+        BotTactics& tactics = botAI->GetTactics();
+        return tactics.AnyOn() && tactics.TacticActive(TacticId::Protect);
+    }
+
 private:
+    static uint64 PickedGuid(BotTactics const& tactics);
+    static InterruptCastSlot const* LatestCast(PlayerbotAI* botAI, Unit const* target);
     static bool ChainsThroughCyclone(BotTactics const& tactics, Unit const* target, SpellInfo const* spellInfo,
                                      uint32 spellId);
     static bool TakesControl(PlayerbotAI* botAI, Unit const* target, std::string const& spell);

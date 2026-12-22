@@ -9,9 +9,9 @@
 #include <algorithm>
 #include <string>
 
+#include "ArenaFocusTarget.h"
 #include "ArenaInterrupt.h"
 #include "BotTactics.h"
-#include "FocusState.h"
 #include "GenericSpellActions.h"
 #include "NaturalReaction.h"
 #include "PerfMonitor.h"
@@ -23,6 +23,7 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "SplitMix64.h"
+#include "TacticHooks.h"
 #include "Timer.h"
 
 namespace
@@ -505,7 +506,7 @@ ReactionEventInputs SkillMultiplier::EventInputs(SkillNoticeCategory category, R
     // ease; on a friend the button's ease stays
     if (ease != ReactionEase::NewTarget && target && target != bot && bot->IsHostileTo(target) &&
         AI_VALUE(Unit*, "current target") != target)
-        inputs.Ease = FocusActionEase(ease, true, botAI->GetTactics().GetFocusState().Target.Is(target->GetGUID()));
+        inputs.Ease = FocusActionEase(ease, true, TacticHooks::OnFocus(botAI->GetTactics(), target));
 
     if (category != SkillNoticeCategory::Interrupt)
         return inputs;
@@ -514,15 +515,11 @@ ReactionEventInputs SkillMultiplier::EventInputs(SkillNoticeCategory category, R
     // With it (G5b) a bot that judged the cast pays the deep check and, with several enemies casting, the choice.
     inputs.Thinks = true;
     inputs.Depth = ReactionThinkDepth::Shortcut;
-    if (target && botAI->TacticEnabledHere(TacticId::Interrupt))
+    InterruptCastSlot const* const decided = target ? TacticHooks::DecidedCast(botAI, target) : nullptr;
+    if (decided && decided->Deep)
     {
-        InterruptCastSlot const* const decided =
-            botAI->GetTactics().GetInterruptState().Latest(target->GetGUID().GetCounter());
-        if (decided && decided->Deep)
-        {
-            inputs.Depth = ReactionThinkDepth::Deep;
-            inputs.Options = std::max<uint32>(1, decided->Casting);
-        }
+        inputs.Depth = ReactionThinkDepth::Deep;
+        inputs.Options = std::max<uint32>(1, decided->Casting);
     }
 
     if (target)
