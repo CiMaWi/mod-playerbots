@@ -16,6 +16,7 @@
 #include "BotEventCacheRules.h"
 #include "BotKind.h"
 #include "Cell.h"
+#include "CellImpl.h"
 #include "EventLog.h"
 #include "ChannelMgr.h"
 #include "Chat.h"
@@ -366,7 +367,7 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 /*elapsed*/, bool /*minimal*/)
         _nextScheduledCountUpdate = 0;
     }
 
-    // A live config reload can move Min/MaxRandomBots past the held count, which forces a re-roll.
+    // The count is held over a restart: a config changed meanwhile can put it out of range, which forces a re-roll.
     bool countOutOfRange =
         maxAllowedBotCount < sPlayerbotAIConfig.MinRandomBots || maxAllowedBotCount > sPlayerbotAIConfig.MaxRandomBots;
 
