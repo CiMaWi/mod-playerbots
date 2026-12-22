@@ -4565,16 +4565,16 @@ ObjectGuid RandomPlayerbotMgr::GetBattleMasterGUID(Player* bot, BattlegroundType
     TeamId team = bot->GetTeamId();
     std::vector<uint32> Bms;
 
-    for (auto i = std::begin(BattleMastersCache[team][bgTypeId]); i != std::end(BattleMastersCache[team][bgTypeId]);
-         ++i)
+    // find, not operator[]: several map threads read the cache at once
+    for (TeamId const side : {team, TEAM_NEUTRAL})
     {
-        Bms.insert(Bms.end(), *i);
-    }
+        auto const byType = BattleMastersCache.find(side);
+        if (byType == BattleMastersCache.end())
+            continue;
 
-    for (auto i = std::begin(BattleMastersCache[TEAM_NEUTRAL][bgTypeId]);
-         i != std::end(BattleMastersCache[TEAM_NEUTRAL][bgTypeId]); ++i)
-    {
-        Bms.insert(Bms.end(), *i);
+        auto const entries = byType->second.find(bgTypeId);
+        if (entries != byType->second.end())
+            Bms.insert(Bms.end(), entries->second.begin(), entries->second.end());
     }
 
     if (Bms.empty())
@@ -4591,14 +4591,12 @@ ObjectGuid RandomPlayerbotMgr::GetBattleMasterGUID(Player* bot, BattlegroundType
         else if (spawnIt->second)
             data = sObjectMgr->GetCreatureData(spawnIt->second);
 
-        if (!data)
+        // Before GetUnit, which reads the spawn's map: another map can be updating on its own thread
+        if (!data || data->mapid != bot->GetMapId())
             continue;
 
         Unit* Bm = PlayerbotAI::GetUnit(data);
         if (!Bm)
-            continue;
-
-        if (bot->GetMapId() != Bm->GetMapId())
             continue;
 
         // return first available guid on map if queue from anywhere
