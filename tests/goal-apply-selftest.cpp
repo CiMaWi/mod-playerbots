@@ -1354,11 +1354,15 @@ void SetAside()
         for (std::uint32_t node : {1u, 2u, 3u, 1u})
             given = given || note(book, 7, node, none, 5, 0).has_value();
         Book many;
-        for (std::uint32_t quest = 1; quest <= MAX_QUESTS + 5; ++quest)
+        for (std::uint32_t quest = 1; quest <= 40; ++quest)
+        {
             NoteStallEnd(many, quest, 5, 0);
-        Check(!given && Returns(book, 5, held(0)).empty() && many.rounds.size() == MAX_QUESTS,
+            NoteStallEnd(many, quest + 100, 5, 0);
+            NoteStallEnd(many, quest + 100, 5, 0);
+        }
+        Check(!given && Returns(book, 5, held(0)).empty() && many.rounds.size() == 40 && many.aside.size() == 40,
               "aside: a quest with no listed node (a wide need, places only) is never set aside (mutant: a vacuous "
-              "every); the rounds stay bounded by the log");
+              "every); a log of 40 quests keeps every round and set-aside");
     }
 }
 
