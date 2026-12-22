@@ -857,6 +857,17 @@ ChoiceNumbers ReadChoice(PlayerbotAI* botAI)
     return {ValueAt(state, nowMs, values), state.line, state.restored};
 }
 
+BotEnthusiasm const& ReadEnthusiasm(PlayerbotAI* botAI, uint32_t nowMs)
+{
+    EnthusiasmValues const& values = Values();
+    BotEnthusiasm& state = Of(botAI, nowMs, values);
+    if (ContextDue(state, nowMs))
+        ReadContext(botAI, botAI->GetBot(), state, nowMs, values);
+    if (!state.groupKnown && botAI->GetBot()->GetGroup())
+        ReadGroup(botAI, botAI->GetBot(), state, nowMs, values);
+    return state;
+}
+
 bool LeftAlone(PlayerbotAI* botAI, Unit* unit)
 {
     BotEnthusiasm const* const state = botAI && unit ? botAI->enthusiasm.get() : nullptr;
@@ -984,6 +995,8 @@ void PublishConfigValues(WorldPvpConfig const& config)
     // The previous copy stays (map threads may hold a reference to it): a reload is rare and a copy a few hundred bytes
     publishedValues.store(new ConfigValues(config), std::memory_order_release);
 }
+
+EnthusiasmValues const& EnthusiasmConfigValues() { return Values(); }
 
 GhostValues const& GhostConfigValues() { return publishedValues.load(std::memory_order_acquire)->ghost; }
 }  // namespace WorldPvp

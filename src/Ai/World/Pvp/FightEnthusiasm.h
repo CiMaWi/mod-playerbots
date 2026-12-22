@@ -150,6 +150,7 @@ enum JoinTerm : uint32_t
     TERM_HELPFULNESS = 16,
     TERM_BALANCE = 32,
     TERM_WEAK_AGGRESSION = 64,
+    TERM_OBJECTIVE = 128,
 };
 
 // No saved pet react state (the ReactStates values are 0 to 2)
@@ -179,6 +180,9 @@ struct BotEnthusiasm
     float fleeNow = 0.0f;     // FleeThreshold as it holds now (groupEngaged)
     bool realMaster = false;
     bool prohibitedZone = false;
+    // The bot works at an outdoor PvP objective it chose, is on its way to one or carries for it (WP66). Outdoor PvP
+    // objectives set it (WOP27); no other part does
+    bool atObjective = false;
     // The local balance (LocalBalance) with its factor and shift, and the graveyard row, read at BALANCE_REFRESH_MS
     bool balanceKnown = false;
     uint32_t balanceMs = 0;
@@ -397,7 +401,7 @@ inline void NewTraits(BotEnthusiasm& bot, float aggression, float caution, float
     bot.caution = caution;
     bot.helpfulness = helpfulness;
     bot.confidence = confidence;
-    bot.lowestJoin = LowestJoinThreshold(aggression, helpfulness, values);
+    bot.lowestJoin = LowestJoinThreshold(aggression, helpfulness, values, bot.atObjective);
     SetFlee(bot, values);
     bot.line = FightLine(aggression, bot.flee, values);
     bot.contextKnown = true;
@@ -508,6 +512,7 @@ inline JoinFacts FactsFor(BotEnthusiasm const& bot, Colour colour, bool targetAt
     facts.targetAttacksFaction = targetAttacksFaction || targetAttacksGroup;
     facts.nearGraveyard = bot.nearGraveyard;
     facts.balance = bot.balance;
+    facts.atObjective = bot.atObjective;
     return facts;
 }
 
@@ -604,6 +609,8 @@ inline uint32_t JoinTerms(JoinFacts const& facts, EnthusiasmValues const& values
         terms |= TERM_GROUP;
     if (facts.nearGraveyard && values.joinGraveyard != 0.0f)
         terms |= TERM_GRAVEYARD;
+    if (facts.atObjective && values.joinObjective != 0.0f)
+        terms |= TERM_OBJECTIVE;
     if (BalanceJoinShift(facts.balance, values) != 0.0f)
         terms |= TERM_BALANCE;
     if (ongoing && facts.aggression != 0.0f && values.joinAggressionFactor != 1.0f)

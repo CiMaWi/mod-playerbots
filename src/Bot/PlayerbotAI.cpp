@@ -114,6 +114,7 @@
 #include "Playerbots.h"
 #include "PositionValue.h"
 #include "PvpFlag.h"
+#include "PvpThreat.h"
 #include "PvpTestCounters.h"
 #include "QuestStatEvents.h"
 #include "RBAC.h"

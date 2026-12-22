@@ -660,6 +660,7 @@ SteeringRules::Unit Describe(Player* bot, Unit* unit, SteeringRules::WayHeights 
     Player* player = unit->ToPlayer();
     bool const pet = !player && unit->IsControlledByPlayer();
     bool const npc = creature && !pet;
+    seen.player = player != nullptr;
     seen.id = unit->GetGUID().GetRawValue();
     seen.side =
         !unit->IsHostileTo(bot) && unit->IsFriendlyTo(bot) ? SteeringRules::Side::Ally : SteeringRules::Side::Enemy;

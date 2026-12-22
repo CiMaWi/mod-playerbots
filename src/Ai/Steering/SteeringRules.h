@@ -195,6 +195,9 @@ struct Unit
 {
     std::uint64_t id = 0;
     Side side = Side::Enemy;
+    // World PvP WP66: a player. With a reach it is an enemy the bot keeps away from (WP67a): never busy, never taken on
+    // the way, and it moves on
+    bool player = false;
     float x = 0.0f;
     float y = 0.0f;
     float z = 0.0f;
@@ -461,7 +464,7 @@ inline std::size_t AddDefaults(Unit const* units, std::size_t unitCount, Entry c
 #else
         bool constexpr busyKept = false;
 #endif
-        if (unit.state != UnitState::Free && !busyKept)
+        if (unit.state != UnitState::Free && !unit.player && !busyKept)
             continue;
         bool dropped = false;
         bool reranked = false;
@@ -1608,8 +1611,12 @@ inline bool WouldAttack(Unit const& unit)
 }
 
 // AT60 (§3.13 rule 1): a creature that fights someone else or runs home starts no fight. It has no default keep-out
-// and is near no resting bot; attention, sight and height measure every creature at its own place (AS.31's disc)
-inline bool Busy(Unit const& unit) { return unit.state == UnitState::RunsHome || unit.state == UnitState::FightsOther; }
+// and is near no resting bot; attention, sight and height measure every creature at its own place (AS.31's disc). WP66:
+// a player that fights a creature can turn on the bot whenever it likes, so it is never busy
+inline bool Busy(Unit const& unit)
+{
+    return !unit.player && (unit.state == UnitState::RunsHome || unit.state == UnitState::FightsOther);
+}
 
 inline Point KeepOutAnchor(Unit const& unit) { return Point{unit.x, unit.y}; }
 
@@ -2093,17 +2100,19 @@ inline bool Takeable(Met const& met)
     if (mutant == Mutant::WalkUnknownTakes)
         return met.judged != Judged::Leave;
 #endif
-    return met.judged == Judged::Take;
+    // WP66: never a player the bot keeps away from
+    return !met.unit.player && met.judged == Judged::Take;
 }
 
-// Only a creature with neither wander nor path stays put (AS.33); an unknown one counts as moving (AS.51)
+// Only a creature with neither wander nor path stays put (AS.33); an unknown one counts as moving (AS.51), and so does
+// a player (WP66)
 inline bool Moves(Met const& met)
 {
 #ifdef STEERING_RULES_MUTANTS
     if (mutant == Mutant::WalkWaitsForStayer)
         return true;
 #endif
-    return met.judged == Judged::Unknown || met.moves;
+    return met.unit.player || met.judged == Judged::Unknown || met.moves;
 }
 
 inline bool Wanted(std::uint64_t id, Met const* met, std::size_t metCount)

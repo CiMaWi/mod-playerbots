@@ -306,6 +306,13 @@ void TestTerms()
     bot.balance = 0.0f;
     Check(JoinTerms(FactsFor(bot, Colour::Yellow, false, false), v) == (TERM_GRAVEYARD | TERM_BALANCE),
           "terms: graveyard and balance");
+    BotEnthusiasm holder = At(50.0, 0);
+    holder.atObjective = true;
+    NewTraits(holder, 0.0f, 0.0f, 0.0f, 0.0f, 0, v);
+    JoinFacts const holding = FactsFor(holder, Colour::Yellow, false, false);
+    Check(JoinTerms(holding, v) == TERM_OBJECTIVE && Near(JoinThreshold(holding, v), 40.0f) &&
+              Near(holder.lowestJoin, LowestJoinThreshold(0.0f, 0.0f, v, true)),
+          "terms: at an objective it wants to hold");
     BotEnthusiasm peaceable = At(100.0, 0);
     NewTraits(peaceable, -1.0f, 0.0f, -1.0f, 0.0f, 0, v);
     Check(JoinTerms(FactsFor(peaceable, Colour::Green, false, false), v) == 0 &&
