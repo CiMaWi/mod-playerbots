@@ -3918,12 +3918,14 @@ bool TakeFlight(PlayerbotAI* botAI, FlightCause cause)
 
 void KeepTrail(PlayerbotAI* botAI)
 {
-    Store* store = botAI ? botAI->awareness.get() : nullptr;
     Player* bot = botAI ? botAI->GetBot() : nullptr;
-    if (!store || !bot || store->fleeing || !bot->IsInWorld() || !bot->IsAlive() || bot->IsInFlight() ||
-        bot->GetTransport())
+    if (!bot || !bot->IsInWorld() || !bot->IsAlive() || bot->IsInFlight() || bot->GetTransport())
         return;
-    AwarenessRules::KeepOnTrail(store->trail, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), getMSTime());
+    // AU12b: from the first check after the login, so a bot that fights at once knows the way it came
+    Store& store = OwnStore(botAI);
+    if (store.fleeing)
+        return;
+    AwarenessRules::KeepOnTrail(store.trail, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), getMSTime());
 }
 
 void OnSpellCast(Spell const* spell, Unit* caster)

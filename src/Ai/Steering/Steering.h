@@ -172,10 +172,11 @@ struct Store
     // fightLatchTarget) with the reach's anchor and yards an action latched (and whether a melee reach named them);
     // whether the cast gate refuses the casts a move breaks while the bot walks to that melee reach (CF.122, the
     // step's walkFirst, set early by the grant); when a row was last refused only because
-    // the bot moved (FP5); FP3's clocks: since when a movement not the layer's has the bot, when the AI's last raw move
-    // went through; the anchor's sight as last asked; the last step's why for the anchor of an on reach row (FP4: the
-    // action orders the path; 0: no such step); per unit of `units` whether it fights the bot or its group; counters:
-    // fights armed, steps that ran the rule
+    // the bot moved (FP5); AU12b: whether the last step saw the bot's own cast, whether this one is the first after it,
+    // and since when casts wait for a step between two of them (StepGoesFirst); FP3's clocks: since when a movement not
+    // the layer's has the bot, when the AI's last raw move went through; the anchor's sight as last asked; the last
+    // step's why for the anchor of an on reach row (FP4: the action orders the path; 0: no such step); per unit of
+    // `units` whether it fights the bot or its group; counters: fights armed, steps that ran the rule
     bool fightArmed = false;
     FightPlaceRules::Memory fightMemory;
     FightPlaceRules::Role fightRole = FightPlaceRules::Role::Melee;
@@ -187,6 +188,9 @@ struct Store
     bool fightWalkFirst = false;
     bool fightRefused = false;
     std::uint32_t fightRefusedMs = 0;
+    bool fightSawCast = false;
+    bool fightCastEnded = false;
+    FightPlaceRules::CastWait fightCastWait;
     bool fightForeign = false;
     std::uint32_t fightForeignMs = 0;
     bool fightRaw = false;
@@ -370,8 +374,12 @@ bool FightRowOn(PlayerbotAI* botAI, FightRow row);
 void FightRoleReach(PlayerbotAI* botAI, std::uint32_t node);
 // CF.121: a combat-engine multiplier switched a granted row off; `Steer` row `row veto <multiplier>`, id the row
 void FightRowVetoed(PlayerbotAI* botAI, FightRow row, Multiplier* by);
-// FP5: a row was refused only because the bot moves; in its role's reach the bot stands for REFUSED_HOLD_MS
+// FP5: a row was refused only because the bot moves; in its role's reach the bot stands for REFUSED_HOLD_MS. AU12b: not
+// while the layer steps for a row only a gap between two casts can serve (FightPlaceRules::StepGoesFirst)
 void FightMoveRefused(PlayerbotAI* botAI);
+// AU12b: the layer's order takes such a step now, so a new attack neither stops nor turns the bot: with its casts
+// refused, a caster's filler begins its swing and stood it still for FOREIGN_STOP_MS (run 1797948566039). O(list)
+bool StepsBetweenCasts(PlayerbotAI* botAI);
 // CF.122: the bot walks to a melee reach it stands beyond: the cast gate refuses a spell a move breaks as while it
 // moves. One bit
 bool FightWalkFirst(PlayerbotAI* botAI);

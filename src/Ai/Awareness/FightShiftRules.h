@@ -44,7 +44,8 @@
 // - A bot inside a keep-out may walk out of it: its way enters one only where it comes nearer to the centre.
 // - A search that asked TESTS_MAX times goes on at the next step with what it refused; the way back waits until every
 //   clear candidate is refused. A search that found nothing rests SEARCH_REST_MS, and so does the look for a cause
-//   that asked more than TESTS_MAX times for creatures no enemy sees.
+//   that asked more than TESTS_MAX times for creatures no enemy sees. The step at the end of the bot's own cast asks up
+//   to GAP_TESTS_MAX times (AU12b): the next cast may follow at once, and a search cut short would wait for its end.
 // - After another move of the bot's a lead goes on only when its point passes its tests from where the bot stands now.
 // - A lead may end ArriveYards short of its point (the layer's steps are no finer), so the tests of a place hold there
 //   too, and the cause is left at either.
@@ -72,7 +73,8 @@ constexpr float RAISE_NEAR_YARDS = 3.5f;  // a keep-out this near the rest of a 
 constexpr float TRAIL_SPOT_YARDS = 2.5f;  // between two candidates of the way back
 constexpr float SEARCH_MOVED_YARDS = 1.0f;
 constexpr std::uint32_t SEARCH_REST_MS = 1000;
-constexpr std::uint32_t TESTS_MAX = 12;  // ground and sight asks after which a call starts no further candidate
+constexpr std::uint32_t TESTS_MAX = 12;      // ground and sight asks after which a call starts no further candidate
+constexpr std::uint32_t GAP_TESTS_MAX = 48;  // ... at the step after the bot's own cast, the one gap it may get
 constexpr std::size_t LEAD_ENEMIES_MAX = 8;
 
 constexpr std::size_t RINGS = 5;
@@ -108,7 +110,8 @@ enum class Mutant : std::uint8_t
     TargetElsewhere,
     ResumesPassed,
     ResumesUntested,
-    HoldsUnseen
+    HoldsUnseen,
+    GapCutShort
 };
 
 #ifdef FIGHT_SHIFT_RULES_MUTANTS
@@ -137,6 +140,7 @@ struct Facts
     bool canOrder = true;     // false: dead, told to stay, in a vehicle or water, no mesh
     bool foreignHas = false;  // a move or a stop that is not the layer's has the bot
     bool casting = false;     // its own cast or channel
+    bool castEnded = false;   // ... ended since the last step
     bool hasFightRow = false;
     bool ranged = false;  // a ranged bot or a healer: it keeps clear between casts
     float x = 0.0f;
@@ -648,6 +652,7 @@ bool SearchPoint(Facts const& f, Asks const& asks, State& state, Enemies const& 
                  std::uint32_t& tests)
 {
     Search& search = state.search;
+    std::uint32_t const most = f.castEnded && !Wrong(Mutant::GapCutShort) ? GAP_TESTS_MAX : TESTS_MAX;
     Judged const around = LookAround(f, asks);
     std::array<Point, TRAIL_SPOTS> back;
     std::size_t const backs = TrailSpots(f, search, back);
@@ -663,7 +668,7 @@ bool SearchPoint(Facts const& f, Asks const& asks, State& state, Enemies const& 
             Point const to = pass == Pass::Clear ? RingSpot(search, i) : back[i];
             if (search.refused[bit] || !PlacePasses(f, state, enemies, pass, around, to))
                 continue;
-            if (tests >= TESTS_MAX)
+            if (tests >= most)
                 return false;
             if (AsksPass(f, asks, enemies, pass, to, tests))
             {

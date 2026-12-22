@@ -13,12 +13,14 @@
 // broken the bot stands, I-FP6 a step out of an area ends outside it and in no other known one, I-FP7 a reach reported
 // granted is served by the layer's next step or taken by a later grant of its own kind, I-FP8 FightBack is on exactly
 // while it gains (a slower enemy, one after another unit, one that casts, a row that needs distance) for a ranged bot
-// or a healer whose row is allowed (AU60a). Invariant 0 is a case's
-// own expectation. Then generated fights (part b): seeded fights of every role, played forward in 0.2 s steps with
-// the target moving and turning, casts, harmful areas, free creatures, creatures fighting the group, foreign moves and
-// stops, target changes, flight, stay and walls, every invariant checked at each step it applies to, and a calm tail
-// that shows whether the bot reaches its target. Then one wrong rule per invariant (the design's table), each caught
-// by its invariant, and the time per call at the largest picture.
+// or a healer whose row is allowed (AU60a), I-FP9 a cast refused for a step between two casts (the default keep-out,
+// the shift, the Back row) leaves no hold, for at most STEP_FIRST_MS from the first refused after the bot's last cast,
+// and every other refusal holds as FP5 says (AU12b, awareness-4 INTERFACE.md §1, its invariant 13). Invariant 0 is a
+// case's own expectation. Then generated fights (part b): seeded fights of every role, played forward in 0.2 s steps
+// with the target moving and turning, casts, harmful areas, free creatures, creatures fighting the group, foreign moves
+// and stops, target changes, flight, stay and walls, every invariant checked at each step it applies to, and a calm
+// tail that shows whether the bot reaches its target. Then one wrong rule per invariant (the design's table), each
+// caught by its invariant, and the time per call at the largest picture.
 
 #define FIGHT_PLACE_RULES_MUTANTS
 
@@ -43,7 +45,7 @@ namespace SR = SteeringRules;
 using Steering::Rank;
 using Steering::RankValue;
 
-constexpr int INVARIANTS = 8;
+constexpr int INVARIANTS = 9;
 
 struct Tally
 {
@@ -1742,6 +1744,103 @@ long Search(int fights, bool report)
     return found;
 }
 
+// I-FP9, the refusals one by one
+void StepFirst()
+{
+    currentCase = "step first";
+    using SR::Move;
+    auto const between = [](std::uint8_t rank)
+    {
+        return rank == RankValue(Rank::DefaultKeepOut) || rank == RankValue(Rank::FightShift) ||
+               rank == RankValue(Rank::FightBack);
+    };
+    for (std::uint8_t rank = 0; rank < RankValue(Rank::Count); ++rank)
+        for (Move const move : {Move::Go, Move::Stand})
+            for (bool const broken : {true, false})
+            {
+                FP::CastWait wait;
+                bool const first = FP::StepGoesFirst(wait, move, broken, rank, 1000);
+                Check(9, first == (move == Move::Go && broken && between(rank)),
+                      "only a step for the default keep-out, the shift or the Back row goes before a cast");
+                Check(9, wait.waits == first, "... and only its refusal starts the casts' clock");
+            }
+    std::uint8_t const shift = RankValue(Rank::FightShift);
+    FP::CastWait wait;
+    Check(9, FP::StepGoesFirst(wait, Move::Go, true, shift, 1000), "the first cast refused waits");
+    Check(9, FP::StepGoesFirst(wait, Move::Go, true, RankValue(Rank::DefaultKeepOut), 1000 + FP::STEP_FIRST_MS - 1),
+          "... to the bound, whichever of the three rows the step is for");
+    Check(9, !FP::StepGoesFirst(wait, Move::Go, true, shift, 1000 + FP::STEP_FIRST_MS), "... and no longer");
+    wait = FP::CastWait{};
+    FP::StepGoesFirst(wait, Move::Go, true, shift, 1000);
+    Check(9, !FP::StepGoesFirst(wait, Move::Stand, false, 0, 2000), "a refusal after the step's end holds");
+    Check(9, !FP::StepGoesFirst(wait, Move::Go, true, shift, 1000 + FP::STEP_FIRST_MS),
+          "a step's end does not restart the clock");
+    wait = FP::CastWait{};
+    Check(9, FP::StepGoesFirst(wait, Move::Go, true, shift, 9000), "the bot's own cast does");
+    Check(0, FP::CastEnded(true, false) && !FP::CastEnded(true, true) && !FP::CastEnded(false, false),
+          "the step is due once the cast the last step saw is over");
+}
+
+// I-FP9, played: the layer's decisions at random every step, the engine asking for a cast every 100 ms, casts of any
+// length; FP5's hold stands the bot in its reach, as Entries does. The test keeps its own clock
+void StepFirstPlayed()
+{
+    currentCase = "step first, played";
+    constexpr std::uint32_t UPDATE_MS = 50;
+    constexpr std::uint32_t CHECK_MS = 100;
+    constexpr std::array<Rank, 5> ROWS{Rank::DefaultKeepOut, Rank::FightShift, Rank::FightBack, Rank::FightReach,
+                                       Rank::FightPlace};
+    for (std::uint32_t seed = 1; seed <= 300; ++seed)
+    {
+        currentSeed = seed;
+        Generator g(seed);
+        bool const presses = seed % 3 == 0;  // a creature that never lets the bot be
+        FP::CastWait wait;
+        std::uint32_t castEndMs = 0;
+        std::uint32_t refusedMs = 0;
+        std::uint32_t segmentEndMs = 0;
+        std::uint32_t firstMs = 0;  // the first cast refused for a step since the last cast; 0: none
+        SR::Move wanted = SR::Move::Stand;
+        Rank row = Rank::FightReach;
+        SR::Move move = SR::Move::Stand;
+        for (std::uint32_t now = 1000; now < 41000; now += UPDATE_MS)
+        {
+            bool const casting = castEndMs > now;
+            if (casting)
+                wait = FP::CastWait{};
+            if (now >= segmentEndMs)
+            {
+                segmentEndMs = now + 200 + g.Next() % 3000;
+                wanted = presses || g.Next() % 4 ? SR::Move::Go : SR::Move::Stand;
+                row = ROWS[g.Next() % (presses ? 3 : ROWS.size())];
+            }
+            bool const holds = refusedMs && now - refusedMs < FP::REFUSED_HOLD_MS;
+            move = casting || holds ? SR::Move::Stand : wanted;
+            if (casting || now % CHECK_MS)
+                continue;
+            if (move == SR::Move::Stand)
+            {
+                Check(9, !firstMs || now - firstMs <= FP::STEP_FIRST_MS + FP::REFUSED_HOLD_MS,
+                      "a cast waits longer than STEP_FIRST_MS and FP5's hold");
+                castEndMs = now + 500 + g.Next() % 5000;
+                firstMs = refusedMs = 0;
+                continue;
+            }
+            bool const between = row == Rank::DefaultKeepOut || row == Rank::FightShift || row == Rank::FightBack;
+            if (between && !firstMs)
+                firstMs = now;
+            bool const first = FP::StepGoesFirst(wait, move, true, RankValue(row), now);
+            Check(9, first == (between && now - firstMs < FP::STEP_FIRST_MS),
+                  "a refusal holds the bot exactly when no step between casts goes first");
+            if (!first)
+                refusedMs = now;
+            Check(9, !firstMs || now - firstMs <= FP::STEP_FIRST_MS + CHECK_MS,
+                  "a cast is still refused after the bound");
+        }
+    }
+    currentSeed = 0;
+}
+
 void HandMade()
 {
     ForeignMoves();
@@ -1758,6 +1857,8 @@ void HandMade()
     PlaceBackFacts();
     ReachKinds();
     WalkFirst();
+    StepFirst();
+    StepFirstPlayed();
     Full();
 }
 
@@ -1769,7 +1870,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 22> MUTANTS{{
+constexpr std::array<MutantRow, 26> MUTANTS{{
     {FP::Mutant::RefusesForeign, "refuses a movement that is not the layer's", 1},
     {FP::Mutant::KeepOutsAlone, "tests each keep-out alone", 2},
     {FP::Mutant::HoldBelowReach, "holds the cast below the reach", 3},
@@ -1792,6 +1893,10 @@ constexpr std::array<MutantRow, 22> MUTANTS{{
     {FP::Mutant::BackIgnoresCast, "does not back from an enemy that casts", 8},
     {FP::Mutant::BackIgnoresDistance, "does not back while a row needs distance", 8},
     {FP::Mutant::BackWithoutGain, "backs from an enemy it gains nothing on", 8},
+    {FP::Mutant::RefusalAlwaysHolds, "holds the bot after every refused cast", 9},
+    {FP::Mutant::StepFirstForever, "lets a step keep the casts back without end", 9},
+    {FP::Mutant::StepFirstAnyRow, "lets a step for any row go before a cast", 9},
+    {FP::Mutant::StepEndRestarts, "restarts the casts' clock at a step's end", 9},
 }};
 
 void Mutants()

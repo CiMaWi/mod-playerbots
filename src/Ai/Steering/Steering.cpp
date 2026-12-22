@@ -1061,6 +1061,9 @@ void ForgetFight(Player* bot, Store& store)
     store.fightWalkFirst = false;
     store.fightMemory = FightPlaceRules::Memory{};
     store.fightRefused = false;
+    store.fightSawCast = false;
+    store.fightCastEnded = false;
+    store.fightCastWait = FightPlaceRules::CastWait{};
     store.fightForeign = false;
     store.fightRaw = false;
     store.fightSightId = 0;
@@ -1984,6 +1987,10 @@ FightPlaceRules::Why KeepFight(PlayerbotAI* botAI, Player* bot, Store& store, st
     store.fightForeign = foreign;
     store.fightForeignType = static_cast<std::uint8_t>(generator);
     bool const casting = CastingNow(bot);
+    store.fightCastEnded = FightPlaceRules::CastEnded(store.fightSawCast, casting);
+    store.fightSawCast = casting;
+    if (casting)
+        store.fightCastWait = FightPlaceRules::CastWait{};
     bool const refused =
         store.fightRefused && getMSTimeDiff(store.fightRefusedMs, now) < FightPlaceRules::REFUSED_HOLD_MS;
     // FP6 (CF.116): whether the bot's health fell since the step before (sticky until the next search) and its own
@@ -2183,6 +2190,7 @@ void KeepShift(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now,
     f.canOrder = !CannotOrder(bot) && TestConstraints::ActsOnItsOwn(botAI->testConstraints);
     f.foreignHas = ForeignHas(bot, store, now);
     f.casting = CastingNow(bot);
+    f.castEnded = store.fightCastEnded;
     f.hasFightRow = SteeringRules::Holds(store.list, SourceValue(Source::Fight));
     f.ranged = store.fightRole == FightPlaceRules::Role::Ranged || store.fightRole == FightPlaceRules::Role::Healer;
     f.x = me.x;
@@ -3033,10 +3041,22 @@ void FightMoveRefused(PlayerbotAI* botAI)
     Store* store = botAI->steering.get();
     if (!store || !store->fightArmed)
         return;
+    std::uint32_t const now = getMSTime();
+    if (SteeringRules::Active(store->list) &&
+        FightPlaceRules::StepGoesFirst(store->fightCastWait, store->last.decision.move, store->memory.broken,
+                                       store->memory.worstRank, now))
+        return;
     store->fightRefused = true;
-    store->fightRefusedMs = getMSTime();
+    store->fightRefusedMs = now;
     store->due = true;
     botAI->AddWork(BotWork::Steer);
+}
+
+bool StepsBetweenCasts(PlayerbotAI* botAI)
+{
+    Store const* store = botAI->steering.get();
+    return store && FightMoves(botAI) &&
+           FightPlaceRules::StepsBetweenCasts(store->last.decision.move, store->memory.broken, store->memory.worstRank);
 }
 
 bool FightMoves(PlayerbotAI* botAI)
@@ -3187,7 +3207,9 @@ void Update(PlayerbotAI* botAI, Player* bot)
         // A store without entries steps only when a source changed them (the end) or while a fight is armed (CF13c);
         // the watch steps while armed
         bool const steps = SteeringRules::Active(store->list) || store->fightArmed;
-        if (store->due || (steps && SteeringRules::Ended(store->nextStepMs, now)))
+        // AU12b: the end of the bot's own cast makes the step due, before the engine can begin the next cast
+        bool const castEnded = store->fightSawCast && FightPlaceRules::CastEnded(store->fightSawCast, CastingNow(bot));
+        if (store->due || castEnded || (steps && SteeringRules::Ended(store->nextStepMs, now)))
             Step(botAI, bot, *store, now);
         if (SteeringRules::Active(store->list))
             return;

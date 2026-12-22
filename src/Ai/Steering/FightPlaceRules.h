@@ -66,6 +66,10 @@
 // - The entries are the rows first, then one per unit (a drop for a creature in the fight, a re-rank for a lifted
 //   keep-out), nearest first. What finds no room is counted in `lost`, the farthest first; I-FP2 holds only when
 //   nothing is lost (a near picture of UNITS_MAX creatures, all in the fight, can overflow LIST_MAX).
+//
+// Between casts (AU12b, awareness-4 INTERFACE.md §1): a step the layer wants between two casts goes before the next
+// cast. The end of the bot's own cast makes the step due (CastEnded), and a cast refused for a step only such a gap can
+// serve leaves no hold (StepGoesFirst), for STEP_FIRST_MS from the first cast refused.
 namespace FightPlaceRules
 {
 using Steering::Rank;
@@ -81,6 +85,7 @@ constexpr std::size_t DANGER_ROWS_MAX = 3;       // FP5: the nearest harmful are
 constexpr float DANGER_MARGIN_YARDS = 1.5f;      // FP5: farther than an area's radius plus this from its centre
 constexpr float LIVE_SECONDS = 10.0f;            // FP5, CF.107: inside a region the areas cover, stay while living this
 constexpr std::uint32_t REFUSED_HOLD_MS = 500;   // FP5: the hold after a row refused only because the bot moved
+constexpr std::uint32_t STEP_FIRST_MS = 3000;    // AU12b: this long casts wait for a step between two of them
 constexpr std::uint32_t ENDLESS_MOVE_MS = 5000;  // FP3: a foreign follow or chase that never ends has the bot this long
 constexpr std::uint32_t FOREIGN_STOP_MS = 1000;  // FP3: a foreign stop has it this long
 constexpr float FAR_YARDS = 40.0f;               // FP4: beyond this the approach is a path
@@ -127,7 +132,12 @@ enum class Mutant : std::uint8_t
     ReachTakesOtherKind,     // I-FP7 (AU13): a reach grant takes the latch from another kind's reach and anchor
     BackIgnoresCast,         // I-FP8 (AU60a): FightBack does not count an enemy that casts
     BackIgnoresDistance,     // I-FP8 (AU60a): ... nor a row that needs distance
-    BackWithoutGain          // I-FP8 (AU60a): FightBack from an enemy it gains nothing on
+    BackWithoutGain,         // I-FP8 (AU60a): FightBack from an enemy it gains nothing on
+    RefusalAlwaysHolds,      // I-FP9 (AU12b): a refused cast holds the bot whatever the step was for
+    StepFirstForever,        // I-FP9 (AU12b): ... or never does, however long the casts wait
+    StepFirstAnyRow,         // I-FP9 (AU12b): a step for any row leaves no hold
+    StepEndRestarts,         // I-FP9 (AU12b): the casts' clock starts anew with each step
+    CastEndNotDue            // AU12b: the step after a cast waits for the 200 ms clock
 };
 
 inline Mutant mutant = Mutant::None;
@@ -264,6 +274,59 @@ struct Result
     bool walkGaveUp = false;   // ... and the bound ended that at this step
     Memory memory;
 };
+
+// The casts that wait for a step between two of them: since the first one refused after the bot's last cast
+struct CastWait
+{
+    bool waits = false;
+    std::uint32_t fromMs = 0;
+};
+
+// Whether the bot's own cast ended since the last step saw it (`castsNow` counts only when that step saw one): the step
+// is due at once, before the next cast can begin
+inline bool CastEnded(bool sawCast, bool castsNow)
+{
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+    if (mutant == Mutant::CastEndNotDue)
+        return false;
+#endif
+    return sawCast && !castsNow;
+}
+
+// Whether the layer's last decision goes for a row that only a gap between two casts can serve. `broken` and
+// `worstRank`: the highest broken row at that decision (SteeringRules::Memory)
+inline bool StepsBetweenCasts(SteeringRules::Move move, bool broken, std::uint8_t worstRank)
+{
+    return move == SteeringRules::Move::Go && broken &&
+           (worstRank == Steering::RankValue(Rank::DefaultKeepOut) ||
+            worstRank == Steering::RankValue(Rank::FightShift) || worstRank == Steering::RankValue(Rank::FightBack));
+}
+
+// A cast was refused because the bot moves: whether the step goes first, so the refusal leaves no hold (FP5): it is one
+// between two casts, and the casts have not waited STEP_FIRST_MS yet. The clock starts at the first cast refused so;
+// the caller clears it when a cast of the bot's runs and at a fight's begin
+inline bool StepGoesFirst(CastWait& wait, SteeringRules::Move move, bool broken, std::uint8_t worstRank,
+                          std::uint32_t nowMs)
+{
+    bool first = StepsBetweenCasts(move, broken, worstRank);
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+    if (mutant == Mutant::RefusalAlwaysHolds)
+        return false;
+    if (mutant == Mutant::StepFirstAnyRow)
+        first = move == SteeringRules::Move::Go && broken;
+    if (mutant == Mutant::StepEndRestarts && !first)
+        wait = CastWait{};
+#endif
+    if (!first)
+        return false;
+    if (!wait.waits)
+        wait = CastWait{true, nowMs};
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+    if (mutant == Mutant::StepFirstForever)
+        return true;
+#endif
+    return nowMs - wait.fromMs < STEP_FIRST_MS;
+}
 
 inline float AngleApart(float a, float b) { return std::fabs(std::remainder(a - b, SteeringRules::TWO_PI)); }
 

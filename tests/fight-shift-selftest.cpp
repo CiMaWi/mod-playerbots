@@ -5,7 +5,7 @@
  */
 
 // The rule of movement in a fight (src/Ai/Awareness/FightShiftRules.h; awareness-4 INTERFACE.md §1, AU11), against the
-// interface's twelve invariants:
+// interface's thirteen invariants:
 //  1 pure: the same facts, state and answers give the same rows and state; no engine include (this file compiles)
 //  2 no cause near and no lead running: no row
 //  3 no pull: no point, way or step of a lead enters a creature's keep-out that standing would not have entered, and no
@@ -16,18 +16,21 @@
 //  6 every entry ends, every lead ends within its bound, at most SHIFTS_PER_FIGHT leads a fight
 //  7 no lead goes back into the reach or the call of a creature an earlier lead of the fight left
 //  8 every enemy's place at the point is within the leash less its margin of its home
-//  9 no lead begins while the bot casts, and the bot stands through its own cast
+//  9 no lead begins while the bot casts, and the bot stands through its own cast; one that casts without a pause steps
+//    at its first cast's end
 // 10 a drop for every unit that fights the bot whenever there is a row; no lead without such a unit, nor while the
 //    attacked unit fights somebody else
 // 11 no lead begins while a unit that fights the bot attacks from range or casts
 // 12 through SteeringRules::Decide the shift wins against the reach and loses against the default keep-out, a flight
 //    and recovery
+// 13 a cast waits for a step at most STEP_FIRST_MS and FP5's hold (the pure function: fight-place-selftest.cpp)
 // Hand-made cases first, then generated fights: seeded worlds of wanderers, patrols, camps at the enemy, creatures of
 // other factions, walls, hedges, holes, slopes and ledges, crowded pictures, bots with and without a way back, melee
 // and ranged enemies, casts, fights in which nobody is on the bot, foreign moves, deaths and flights, played in 0.2 s
 // steps with the fight source's own rule and Decide. The test measures the world by its own geometry. Then wrong
 // rules, each caught by the invariant it breaks. `trace <seed>` prints one fight.
 
+#define FIGHT_PLACE_RULES_MUTANTS
 #define FIGHT_SHIFT_RULES_MUTANTS
 
 #include <algorithm>
@@ -54,7 +57,7 @@ namespace SR = SteeringRules;
 using Steering::Rank;
 using Steering::RankValue;
 
-constexpr int INVARIANTS = 12;
+constexpr int INVARIANTS = 13;
 constexpr int FIGHTS = 6000;
 constexpr int MUTANT_FIGHTS = 1500;
 constexpr int FIGHT_STEPS = 150;  // 30 s
@@ -178,6 +181,7 @@ struct World
     bool inFight = true;
     bool flees = false;
     bool allowBack = false;
+    std::uint32_t sinceMoveRefusedMs = FP::NEVER_MS;
     // The pictures
     std::size_t nearMax = SR::UNITS_MAX;
     bool showsDead = false;
@@ -429,6 +433,7 @@ bool FightRows(World& w)
     }
     f.fightsUs = ours.data();
     f.casting = w.facts.casting;
+    f.sinceMoveRefusedMs = w.sinceMoveRefusedMs;
     f.enemyId = w.allowBack ? w.attackId : 0;
     f.enemyReach = 5.0f;
     f.allowBack = w.allowBack;
@@ -1380,6 +1385,178 @@ void Layer()
     Check(12, Dist(end.x, end.y, -10.0f, 0.0f) >= 6.0f - 0.3f, "a goal in a creature's keep-out is not walked into");
 }
 
+// AU12b's shift-back: the bot walked 14 yd from its start to beside a Bandit whose call reaches a creature 8 yd on,
+// with a second one high above whose reach closes the clear ground. The way back is the point while the trail knows it
+void WayBackKept()
+{
+    currentCase = "shift-back";
+    auto const lead = [](SR::Point bot, float enemyY, std::vector<SR::Point> const& trail)
+    {
+        World w;
+        w.x = bot.x;
+        w.y = bot.y;
+        w.reach = 3.3f;
+        w.sims.push_back(Creature(1, 14.0f, enemyY, 20.0f));
+        w.sims.back().unit.homeY = 10.0f;
+        w.sims.back().unit.closesTo = 3.5f;
+        Join(w.sims.back());
+        w.sims.push_back(Creature(2, 22.0f, -1.0f, 5.0f));
+        w.sims.push_back(Creature(3, 22.0f, 1.0f, 25.0f));
+        w.sims.back().unit.z = 25.0f;
+        w.sims.back().unit.bandYards = 7.0f;
+        for (SR::Point const& point : trail)
+            AR::KeepOnTrail(w.trail, 0, point.x, point.y, w.now - 5000);
+        return Settle(w);
+    };
+    // The bot at the end of its walk, and beside the bandit it closed in on
+    for (auto const& [botY, enemyY] : {std::pair{0.0f, 6.0f}, std::pair{1.4f, 5.6f}, std::pair{3.9f, 7.4f}})
+    {
+        SR::Point const bot{14.0f, botY};
+        FS::Result const kept = lead(bot, enemyY, {{0.0f, 0.0f}, {10.4f, 0.0f}, {14.0f, 0.0f}});
+        Check(5, kept.began && kept.lead.pass == FS::Pass::Back && kept.lead.at.x < 7.0f,
+              "a trail with the start of the walk gives the way back");
+        Check(5, !lead(bot, enemyY, {{14.0f, 0.0f}}).began, "a trail begun at the fight gives none");
+    }
+}
+
+// A bot that starts each cast as the last one ends, in updates of 50 ms in PlayerbotAI::UpdateAI's order: the layer's
+// step on its clock or at the cast's end, then the engine's pass, whose cast is refused while the bot moves
+struct CasterRun
+{
+    std::int32_t firstMoveMs = -1;  // after the first cast's end
+    std::int32_t servedMs = -1;     // ... and when `served` held first
+    std::uint32_t longestWaitMs = 0;
+    int casts = 0;
+    int leads = 0;
+};
+
+template <typename Served>
+CasterRun PlayCaster(World w, std::uint32_t castMs, std::uint32_t phaseMs, Served const& served)
+{
+    constexpr std::uint32_t UPDATE_MS = 50;
+    constexpr std::uint32_t REACT_MS = 100;
+    CasterRun run;
+    std::uint32_t const begin = w.now;
+    std::uint32_t const firstEnd = begin + castMs;
+    std::uint32_t next = begin + phaseMs;
+    std::uint32_t check = begin;
+    std::uint32_t castEnd = begin;
+    std::uint32_t refusedMs = 0;
+    FP::CastWait wait;
+    bool sawCast = false;
+    Generator g(5);
+    w.decision = SR::Decision{};
+    w.castEndMs = castEnd = check = firstEnd;  // its first cast runs
+    for (; w.now - begin < 20000; w.now += UPDATE_MS)
+    {
+        bool const casting = w.castEndMs > w.now;
+        bool const ended = FP::CastEnded(sawCast, casting);
+        if (ended || w.now >= next)
+        {
+            next = w.now + STEP_MS;
+            sawCast = casting;
+            if (casting)
+                wait = FP::CastWait{};
+            BuildFacts(w);
+            w.facts.castEnded = ended;
+            w.sinceMoveRefusedMs = refusedMs ? w.now - refusedMs : FP::NEVER_MS;
+            w.facts.hasFightRow = FightRows(w);
+            ShiftRows(w);
+            run.leads += w.shift.began ? 1 : 0;
+            SR::Point const at{w.x, w.y};
+            MoveBot(w);  // the decision; the bot moves by the update below
+            w.x = at.x;
+            w.y = at.y;
+        }
+        bool const moves = w.decision.move == SR::Move::Go;
+        if (moves)
+        {
+            Check(9, !casting, "a caster moves during its own cast");
+            if (run.firstMoveMs < 0)
+                run.firstMoveMs = static_cast<std::int32_t>(w.now - firstEnd);
+            w.x += std::cos(w.decision.angle) * w.speed * 0.05f;
+            w.y += std::sin(w.decision.angle) * w.speed * 0.05f;
+            AR::KeepOnTrail(w.trail, 0, w.x, w.y, w.now);
+        }
+        if (w.castEndMs <= w.now && w.now >= check)
+        {
+            if (moves)
+            {
+                if (!FP::StepGoesFirst(wait, w.decision.move, w.steer.broken, w.steer.worstRank, w.now))
+                {
+                    refusedMs = w.now;
+                    next = w.now;
+                }
+                check = w.now + REACT_MS;
+            }
+            else
+            {
+                run.longestWaitMs = std::max(run.longestWaitMs, w.now - castEnd);
+                castEnd = check = w.castEndMs = w.now + castMs;
+                ++run.casts;
+            }
+        }
+        if (w.now % STEP_MS == 0)
+        {
+            MoveCreatures(w, g);
+            Aggro(w);
+        }
+        if (run.servedMs < 0 && w.now >= firstEnd && served(w))
+            run.servedMs = static_cast<std::int32_t>(w.now - firstEnd);
+    }
+    return run;
+}
+
+void Casters()
+{
+    currentCase = "caster";
+    // A rooted enemy in range, a creature's keep-out 1 yd over the bot: the hold
+    World hold;
+    hold.role = FP::Role::Ranged;
+    hold.reach = 30.0f;
+    hold.sims.push_back(Creature(1, 25.0f, 0.0f, 20.0f));
+    Join(hold.sims.back());
+    hold.sims.back().unit.allowedSpeed = 0.0f;
+    hold.sims.back().more.canMove = false;
+    World back = hold;
+    hold.sims.push_back(Creature(2, 0.0f, 7.0f, 5.0f, 2));
+    // A melee enemy on the bot, a creature in its call: the lead
+    World lead = Rim();
+    lead.role = FP::Role::Ranged;
+    lead.reach = 30.0f;
+    // The rooted enemy beside the bot: Back
+    back.allowBack = true;
+    back.sims[0].unit.x = 2.5f;
+    // Everything lasts: a creature that comes after the bot at its own speed keeps the keep-out broken
+    for (std::uint32_t const castMs : {2100u, 5000u})
+        for (std::uint32_t phaseMs = 0; phaseMs < STEP_MS; phaseMs += 50)
+        {
+            currentStep = static_cast<int>(castMs + phaseMs);
+            lead.sims[0].callMs = lead.now + castMs + 2000;  // the enemy calls after the first cast
+            CasterRun const held = PlayCaster(hold, castMs, phaseMs, [](World const& w)
+                                              { return Dist(w.x, w.y, 0.0f, 7.0f) >= Radius(w, w.sims[1]) - 0.05f; });
+            CasterRun const led =
+                PlayCaster(lead, castMs, phaseMs, [](World const& w) { return w.shift.ended == FS::End::Arrived; });
+            CasterRun const backed =
+                PlayCaster(back, castMs, phaseMs, [](World const& w) { return Dist(w.x, w.y, 2.5f, 0.0f) >= 5.5f; });
+            if (!tally.quiet)
+                std::printf(
+                    "caster of %u ms casts, step phase %3u: hold %d/%d ms, lead %d/%d (%d), back %d/%d, longest "
+                    "waits %u %u %u\n",
+                    castMs, phaseMs, held.firstMoveMs, held.servedMs, led.firstMoveMs, led.servedMs, led.leads,
+                    backed.firstMoveMs, backed.servedMs, held.longestWaitMs, led.longestWaitMs, backed.longestWaitMs);
+            for (CasterRun const& run : {held, led, backed})
+            {
+                Check(9, run.firstMoveMs >= 0 && run.firstMoveMs <= 200, "a caster steps at its first cast's end");
+                Check(9, run.servedMs >= 0 && run.servedMs <= 2500, "... and the step is made before the next cast");
+                Check(13, run.longestWaitMs <= FP::STEP_FIRST_MS + FP::REFUSED_HOLD_MS + 200,
+                      "a cast waits longer than the bound");
+                Check(13, run.casts >= 3, "the bot still casts");
+            }
+        }
+    currentStep = -1;
+}
+
 void HandMade()
 {
     currentSeed = 0;
@@ -1387,6 +1564,7 @@ void HandMade()
     Points();
     Conditions();
     Leads();
+    WayBackKept();
     Layer();
 }
 
@@ -1678,6 +1856,36 @@ constexpr std::array<MutantRow, 24> MUTANTS{{
     {FS::Mutant::HoldsUnseen, "holds the region without sight of the target", 5},
 }};
 
+// The wrong rules between casts, on the casters
+void CastMutants()
+{
+    struct Row
+    {
+        FP::Mutant fight;
+        FS::Mutant shift;
+        char const* rule;
+    };
+    for (Row const& row : {Row{FP::Mutant::CastEndNotDue, FS::Mutant::None, "does not step at the cast's end"},
+                           Row{FP::Mutant::RefusalAlwaysHolds, FS::Mutant::None, "holds after every refused cast"},
+                           Row{FP::Mutant::None, FS::Mutant::GapCutShort, "cuts the search short between two casts"}})
+    {
+        Tally const kept = tally;
+        tally = Tally{};
+        tally.quiet = true;
+        FP::mutant = row.fight;
+        FS::mutant = row.shift;
+        Casters();
+        FP::mutant = FP::Mutant::None;
+        FS::mutant = FS::Mutant::None;
+        long const found = tally.failedBy[9];
+        tally = kept;
+        currentCase = "mutants";
+        std::printf("mutant \"%s\": %s by invariant 9 (%ld hand-made)\n", row.rule, found ? "caught" : "NOT caught",
+                    found);
+        Check(0, found > 0, "a wrong rule went uncaught");
+    }
+}
+
 void Mutants()
 {
     for (MutantRow const& row : MUTANTS)
@@ -1752,9 +1960,11 @@ int main(int argc, char** argv)
         return 0;
     }
     HandMade();
+    Casters();
     Tally const hand = tally;
     Search(FIGHTS, true);
     Mutants();
+    CastMutants();
     for (int i = 1; i <= INVARIANTS; ++i)
     {
         std::printf("invariant %d: %ld checks passed (%ld hand-made), %ld failed\n", i, tally.passedBy[i],

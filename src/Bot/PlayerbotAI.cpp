@@ -1289,9 +1289,8 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
     // test's passive bot (no engine runs) records its joiners too; AW57: on awareness's own fight, with the log off too
     if (awareness && awareness->fightOpen)
         Awareness::OnFightTick(this);
-    // LT1b: the way the bot came, a flight's fallback point (not while it flees)
-    if (awareness)
-        Awareness::KeepTrail(this);
+    // LT1b: the way the bot came, a flight's fallback point and a lead's way back (not while it flees)
+    Awareness::KeepTrail(this);
 
     DoNextAction(minimal);
 
