@@ -713,6 +713,7 @@ public:
         for (int team = 0; team < 2; ++team)
         {
             _flags[team].X = StandOf(team);
+            _laneDice[team] = static_cast<uint32_t>(_dice.Below(1 << 20));
             for (int i = 0; i < A_SIDE; ++i)
             {
                 Player player;
@@ -784,6 +785,16 @@ private:
         return _bothOutSince ? std::optional<uint32_t>((_now - _bothOutSince) * SECOND) : std::nullopt;
     }
 
+    // Each side its own: two sides that change lanes in step would always meet
+    int LaneFor(int team, TaskKind kind, int turn) const
+    {
+        constexpr uint32_t mixer = 2654435761u;
+        constexpr uint32_t highBits = 16;
+        uint32_t const mixed =
+            (_laneDice[team] + static_cast<uint32_t>(turn * int(TaskKind::Count) + int(kind))) * mixer;
+        return static_cast<int>((mixed >> highBits) % LANES);
+    }
+
     void PassFor(int team)
     {
         SideState state;
@@ -847,7 +858,7 @@ private:
             constexpr int laneSeconds = 90;
             Flag const& about = _flags[task.Key.FlagOf == Side::Us ? team : 1 - team];
             bool const onTheWay = task.Key.AboutFlag && about.State == FlagState::Carried && !InRoom(about.X);
-            player.GoalLane = onTheWay ? about.Lane : (static_cast<int>(task.Key.Kind) + _now / laneSeconds) % LANES;
+            player.GoalLane = onTheWay ? about.Lane : LaneFor(team, task.Key.Kind, _now / laneSeconds);
         }
     }
 
@@ -1094,6 +1105,7 @@ private:
     std::array<Totals, 2> _totals;
     std::array<Purpose, 2> _rooms = {Purpose::Room, Purpose::Room};
     int _bothOutSince = 0;
+    std::array<uint32_t, 2> _laneDice{};
     int _last = NO_TASK;
     int _now = 0;
 };
