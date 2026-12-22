@@ -7,6 +7,7 @@
 #include "PlayerbotMgr.h"
 #include "LoneKeys.h"
 #include "PlayerbotsDatabase.h"
+#include "AccountMgr.h"
 #include "BankMailState.h"
 #include "BotKind.h"
 #include "BotProfessionMgr.h"
@@ -49,6 +50,7 @@
 #include "RandomPlayerbotMgr.h"
 #include "SharedDefines.h"
 #include "ThreadCheck.h"
+#include "Timer.h"
 #include "WorldSession.h"
 #include "WorldSessionMgr.h"
 #include <algorithm>
@@ -112,9 +114,8 @@ void PlayerbotHolder::AddPlayerBot(ObjectGuid playerGuid, uint32 masterAccountId
     if (botLoading.find(playerGuid) != botLoading.end())
         return;
 
-    // has bot already been added?
-    Player* bot = ObjectAccessor::FindConnectedPlayer(playerGuid);
-    if (bot && bot->IsInWorld())
+    // Connected is enough: during a far teleport or a login the character is loaded but not in the world
+    if (ObjectAccessor::FindConnectedPlayer(playerGuid))
         return;
 
     uint32 accountId = sCharacterCache->GetCharacterAccountIdByGuid(playerGuid);
@@ -467,9 +468,10 @@ void PlayerbotHolder::LogoutPlayerBot(ObjectGuid guid)
             return;
 
         Planner::ClassQuestCompletion::Forget(bot);
-        // Queue group cleanup operation for world thread
-        auto cleanupOp = std::make_unique<BotLogoutGroupCleanupOperation>(guid);
-        PlayerbotWorldThreadProcessor::instance().QueueOperation(std::move(cleanupOp));
+        // Now, not queued: the bot is gone when the queue runs
+        Group* group = bot->GetGroup();
+        if (group && !bot->InBattleground() && !bot->InBattlegroundQueue() && IsRealPlayer(botAI->GetMaster()))
+            PlayerbotRepository::instance().Save(botAI);
 
         LOG_DEBUG("playerbots", "Bot {} logging out", bot->GetName().c_str());
 
@@ -494,26 +496,25 @@ void PlayerbotHolder::LogoutPlayerBot(ObjectGuid guid)
 
         // TODO: Review whether or not to implement timed logout.
         // Unused block. Useful only for timed logout.
-/*
-        // check for instant logout
-        bool logout = botWorldSessionPtr->ShouldLogOut(time(nullptr));
+        /*
+                // check for instant logout
+                bool logout = botWorldSessionPtr->ShouldLogOut(GetEpochTime().count());
 
-        if (masterWorldSessionPtr && masterWorldSessionPtr->ShouldLogOut(time(nullptr)))
-            logout = true;
+                if (masterWorldSessionPtr && masterWorldSessionPtr->ShouldLogOut(GetEpochTime().count()))
+                    logout = true;
 
-        if (masterWorldSessionPtr && !masterWorldSessionPtr->GetPlayer())
-            logout = true;
+                if (masterWorldSessionPtr && !masterWorldSessionPtr->GetPlayer())
+                    logout = true;
 
-        if (bot->HasFlag(PLAYER_FLAGS, PLAYER_FLAGS_RESTING) || bot->HasUnitState(UNIT_STATE_IN_FLIGHT) ||
-            botWorldSessionPtr->GetSecurity() >= (AccountTypes)sWorld->getIntConfig(CONFIG_INSTANT_LOGOUT))
-            logout = true;
+                if (bot->HasFlag(PLAYER_FLAGS, PLAYER_FLAGS_RESTING) || bot->HasUnitState(UNIT_STATE_IN_FLIGHT) ||
+                    botWorldSessionPtr->GetSecurity() >= (AccountTypes)sWorld->getIntConfig(CONFIG_INSTANT_LOGOUT))
+                    logout = true;
 
-        if (master &&
-            (master->HasFlag(PLAYER_FLAGS, PLAYER_FLAGS_RESTING) || master->HasUnitState(UNIT_STATE_IN_FLIGHT) ||
-             (masterWorldSessionPtr &&
-              masterWorldSessionPtr->GetSecurity() >= (AccountTypes)sWorld->getIntConfig(CONFIG_INSTANT_LOGOUT))))
-            logout = true;
-*/
+                if (master &&
+                    (master->HasFlag(PLAYER_FLAGS, PLAYER_FLAGS_RESTING) || master->HasUnitState(UNIT_STATE_IN_FLIGHT)
+           || (masterWorldSessionPtr && masterWorldSessionPtr->GetSecurity() >=
+           (AccountTypes)sWorld->getIntConfig(CONFIG_INSTANT_LOGOUT)))) logout = true;
+        */
         // Instant logout (the only option right now)
         {
             std::string message = PlayerbotTextMgr::instance().GetBotTextOrDefault(
@@ -680,7 +681,7 @@ void PlayerbotHolder::OnBotLogin(Player* const bot)
     // LC18e: the login's zone is a visit (the login's own zone entry ran before the bot had its AI)
     BotRecordMgr::Instance().OnZoneEnter(bot, bot->GetZoneId(), bot->GetAreaId());
 
-    // The loaded strategies were saved at the bot's last strategy change and can include another
+    // The loaded strategies were saved at the bot's last strategy change or logout and can include another
     // instance's strategy, so apply the current map's again.
     if (sPlayerbotAIConfig.ApplyInstanceStrategies)
         botAI->ApplyInstanceStrategies(bot->GetMapId());
@@ -748,7 +749,7 @@ void PlayerbotHolder::OnBotLogin(Player* const bot)
     }
 
     bot->SaveToDB(false, false);
-    bool addClassBot = sRandomPlayerbotMgr.IsAccountType(accountId, 2);
+    bool addClassBot = sRandomPlayerbotMgr.IsAddClassAccount(accountId);
     if (addClassBot && master && abs((int)master->GetLevel() - (int)bot->GetLevel()) > 3)
     {
         // PlayerbotFactory factory(bot, master->GetLevel());
@@ -843,7 +844,7 @@ std::string const PlayerbotHolder::ProcessBotCommand(std::string const cmd, Obje
 
     if (cmd == "add" || cmd == "addaccount" || cmd == "login")
     {
-        if (ObjectAccessor::FindPlayer(guid))
+        if (ObjectAccessor::FindConnectedPlayer(guid))
             return "player already logged in";
 
         // For addaccount command, verify it's an account name
@@ -963,7 +964,7 @@ std::string const PlayerbotHolder::ProcessBotCommand(std::string const cmd, Obje
                 return "ok, gear score limit: " + std::to_string(mixedGearScore / PlayerbotAI::GetItemScoreMultiplier(ItemQualities(ITEM_QUALITY_EPIC))) +
                        "(for epic)";
             }
-            else if (cmd.starts_with("init=") && sscanf(cmd.c_str(), "init=%d", &gs) != -1)
+            else if (cmd.starts_with("init=") && sscanf(cmd.c_str(), "init=%d", &gs) == 1)
             {
                 PlayerbotFactory factory(bot, master->GetLevel(), ITEM_QUALITY_LEGENDARY, gs);
                 factory.Randomize(false);
@@ -1160,7 +1161,7 @@ std::vector<std::string> PlayerbotHolder::HandlePlayerbotCommand(char const* arg
             }
         }
         int32 gs;
-        if (sscanf(cmd, "initself=%d", &gs) != -1)
+        if (sscanf(cmd, "initself=%d", &gs) == 1)
         {
             if (master->CanBeGameMaster())
             {
@@ -1201,7 +1202,7 @@ std::vector<std::string> PlayerbotHolder::HandlePlayerbotCommand(char const* arg
 
     if (!strcmp(cmd, "tweak"))
     {
-        sPlayerbotAIConfig.TweakValue = sPlayerbotAIConfig.TweakValue++;
+        ++sPlayerbotAIConfig.TweakValue;
         if (sPlayerbotAIConfig.TweakValue > 2)
             sPlayerbotAIConfig.TweakValue = 0;
 
@@ -1892,7 +1893,7 @@ void PlayerbotMgr::TellError(std::string const botName, std::string const text)
 
 void PlayerbotMgr::CheckTellErrors(uint32 /*elapsed*/)
 {
-    time_t now = time(nullptr);
+    time_t now = GetEpochTime().count();
     if ((now - lastErrorTell) < sPlayerbotAIConfig.ErrorDelay / 1000)
         return;
 
@@ -2071,15 +2072,12 @@ void PlayerbotMgr::HandleSetSecurityKeyCommand(Player* player, std::string const
 
 void PlayerbotMgr::HandleLinkAccountCommand(Player* player, std::string const& accountName, std::string const& key)
 {
-    QueryResult result = LoginDatabase.Query("SELECT id FROM account WHERE username = '{}'", accountName);
-    if (!result)
+    uint32 const linkedAccountId = AccountMgr::GetId(accountName);
+    if (!linkedAccountId)
     {
         ChatHandler(player->GetSession()).PSendSysMessage("Account not found.");
         return;
     }
-
-    Field* fields = result->Fetch();
-    uint32 linkedAccountId = fields[0].Get<uint32>();
 
     PlayerbotsDatabasePreparedStatement* keyStmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_SEL_ACCOUNT_KEY);
     keyStmt->SetData(0, linkedAccountId);
@@ -2156,15 +2154,13 @@ void PlayerbotMgr::HandleViewLinkedAccountsCommand(Player* player)
 
 void PlayerbotMgr::HandleUnlinkAccountCommand(Player* player, std::string const& accountName)
 {
-    QueryResult result = LoginDatabase.Query("SELECT id FROM account WHERE username = '{}'", accountName);
-    if (!result)
+    uint32 const linkedAccountId = AccountMgr::GetId(accountName);
+    if (!linkedAccountId)
     {
         ChatHandler(player->GetSession()).PSendSysMessage("Account not found.");
         return;
     }
 
-    Field* fields = result->Fetch();
-    uint32 linkedAccountId = fields[0].Get<uint32>();
     uint32 accountId = player->GetSession()->GetAccountId();
 
     PlayerbotsDatabasePreparedStatement* stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_DEL_ACCOUNT_LINK);

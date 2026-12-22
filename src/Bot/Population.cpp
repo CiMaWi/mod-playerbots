@@ -244,7 +244,7 @@ constexpr uint32 RetireCandidates = 50;          // bots a pass checks against t
 constexpr uint32 RetireCreateAttempts = 3;       // tries per replacement before it is given up
 constexpr uint32 RetireSummarySeconds = 3600;    // between two summary lines
 constexpr size_t RetireRecordsKept = 5;          // the last retires and creations the status lists
-constexpr uint32 CreateConfirmRetrySeconds = 5;  // a missing row is looked for again (several async DB workers)
+constexpr uint32 CreateConfirmRetrySeconds = 5;  // a missing row is looked for again
 
 struct RetireRecord
 {
@@ -642,7 +642,7 @@ void LogCreateFailure(PopulationPolicy::CreateEntry const& entry, PopulationPoli
     if (decision == PopulationPolicy::CreateDecision::GaveUp)
         LOG_ERROR("playerbots",
                   "[Population] create gave up: account {} class {} (replacing {} #{}) after {} attempts, last: {}; "
-                  "the roster is short by 1 until the next restart (the factory refills accounts at startup); "
+                  "the roster is short by 1 until the level-1 stream or a resize fills it (a restart does not); "
                   "retires pause until .reload config",
                   entry.account, entry.classId, entry.retiredName, entry.retiredGuid, entry.attempts + 1, why);
     else
@@ -1394,7 +1394,7 @@ void LoadRetireConfig(bool reload, bool wasOn, bool on)
     retire.nextSummary = retire.lastSummary + RetireSummarySeconds;
     retire.summaryBase = TotalsOf(retire);
     if (!reload)
-        retire.seed = static_cast<uint32>(time(nullptr));
+        retire.seed = static_cast<uint32>(GetEpochTime().count());
 
     if (on)
         LOG_INFO("playerbots",
@@ -1499,7 +1499,7 @@ void StreamNoteWait(Stream& stream, PopulationPolicy::StreamWait wait, uint32 ro
     stream.waitSince = now;
 }
 
-// The made bot joins the roster once its row is found; a missing row is looked for again (several async DB workers)
+// The made bot joins the roster once its row is found; a missing row is looked for again
 void StartStreamConfirm(Stream& stream)
 {
     uint32 const guid = stream.confirmGuid;
@@ -2150,7 +2150,7 @@ void Population::LoadConfig(bool reload)
     rotation.acquaintedMinScore = options.AcquaintedMinScore;
     rotation.nextTick = 0;
     if (!reload)
-        rotation.schedule.SetSeed(static_cast<uint32>(time(nullptr)));
+        rotation.schedule.SetSeed(static_cast<uint32>(GetEpochTime().count()));
 
     bool const wasOn = s_followsTargets.load(std::memory_order_relaxed);
     bool const on = BotKind::FollowsTargets();

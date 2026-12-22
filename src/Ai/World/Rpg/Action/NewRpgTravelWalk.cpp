@@ -33,6 +33,7 @@
 #include "TravelLegRules.h"
 #include "TravelMgr.h"
 #include "TravelProgress.h"
+#include "TravelStillRules.h"
 #include "TravelWalkRules.h"
 #include "WorldLog.h"
 
@@ -361,9 +362,18 @@ bool NewRpgTravelAction::MoveFarToImpl(HeldTrip& travel, WorldPosition dest, Wor
                                                               : bot->GetExactDist(travel.walkOrderAt);
     std::uint8_t const strikesBefore = travel.walkStill;
     // A steering step since the last order (a hold, a way round) voids its comparison: the layer held or moved the
-    // bot, and the hold ends in the layer's decision, never in a refused walk (planner-3 PV2, PV.1)
-    bool const stepped = TravelWalk::SteppedSince(Steering::LastStepOf(botAI).atMs, travel.walkOrderMs);
-    bool const still = carried && TravelWalk::StillOrder(travel.walkStill, !newDest, moved, yards, stepped);
+    // bot, and the hold ends in the layer's decision, never in a refused walk (planner-3 PV2, PV.1). So does anything
+    // else that took the bot in between (PB13i)
+    LastMovement& lastMove = AI_VALUE(LastMovement&, "last movement");
+    TravelWalk::SinceOrder since;
+    if (travel.walkOrderMs)
+    {
+        since.ageMs = getMSTimeDiff(travel.walkOrderMs, getMSTime());
+        since.stepped = TravelWalk::SteppedSince(Steering::LastStepOf(botAI).atMs, travel.walkOrderMs);
+        since.interrupted = travel.progress.Breaks() != travel.walkBreaks;
+        since.movedElsewise = lastMove.msTime != travel.walkMoveMs;
+    }
+    bool const still = carried && TravelWalk::StillSince(travel.walkStill, !newDest, moved, yards, since);
     if (!carried || still || travel.walkStill > strikesBefore)
         StillOrderRow(bot, botAI, travel, carried, moved, yards);
     if (!carried || still)
@@ -380,6 +390,10 @@ bool NewRpgTravelAction::MoveFarToImpl(HeldTrip& travel, WorldPosition dest, Wor
         if (walk)
             walk->mode = TravelWalk::Mode::Refused;
         travel.walkRefused = walk ? TravelLegs::FailReason::NoPath : TravelLegs::FailReason::NoWalk;
+        // The next walk's first order, also to this place, has no order before it (PB13i)
+        travel.walkOrderAt = WorldPosition();
+        travel.walkOrderMs = 0;
+        travel.walkStill = 0;
         return true;
     }
     if (!MoveCounted(bot->GetMapId(), end.x, end.y, end.z, MeshMove::Kind::TravelWalk, path, hopTaken))
@@ -402,7 +416,12 @@ bool NewRpgTravelAction::MoveFarToImpl(HeldTrip& travel, WorldPosition dest, Wor
                   bot->movespline->Finalized() ? "finalized" : "live", bot->movespline->Duration(),
                   bot->movespline->Initialized() ? bot->movespline->MaxPathIdx() + 1 : 0,
                   static_cast<int>(bot->GetMotionMaster()->GetCurrentMovementGeneratorType()), OrderWord(travel.trip));
-    travel.walkOrderAt = WorldPosition(bot);
-    travel.walkOrderMs = getMSTime();
+    travel.walkMoveMs = lastMove.msTime;
+    if (!TravelWalk::SameOrder(since.ageMs))
+    {
+        travel.walkOrderAt = WorldPosition(bot);
+        travel.walkOrderMs = getMSTime();
+        travel.walkBreaks = travel.progress.Breaks();
+    }
     return true;
 }

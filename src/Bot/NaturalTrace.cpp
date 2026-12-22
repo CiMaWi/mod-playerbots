@@ -1006,8 +1006,7 @@ PlacePtr MakePlace(std::string const& matchId, uint64 guid)
     }
 
     uint64 const nowMs = static_cast<uint64>(
-        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
-            .count());
+        std::chrono::duration_cast<std::chrono::milliseconds>(Acore::Time::SystemNow().time_since_epoch()).count());
     place->Instance = MatchLog::ServerId();
     place->StartUnixMs = nowMs;
     place->Directory += SafeName(place->Instance) + "/" + PvpTestRecordWriter::IsoTimeNow().substr(0, DateLength) + "/";

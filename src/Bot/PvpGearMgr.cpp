@@ -523,7 +523,7 @@ void PvpGearMgr::Load()
     if (!unknownSlots.empty())
         LOG_ERROR("playerbots", "Playerbots.PvpGear.Buy.SlotPriority: unknown slot names left out: {}", unknownSlots);
 
-    _buyStart = static_cast<uint32>(time(nullptr));
+    _buyStart = static_cast<uint32>(GetEpochTime().count());
 
     // The vendors' offers in memory, after the progression module took its tier's locked items off them (GP.44), whose
     // extended cost asks for honor, arena points, a rating or items (DBC, no SQL table)
@@ -2087,7 +2087,7 @@ uint32 PvpGearMgr::CheckBuys(uint32 guid)
     // The prices go into the spent total (async event writes), the points stay; the loadout is memory only (WLO8)
     Loadout& loadout = found->second;
     LoadoutGrantRules::Spent spent = spentBefore;
-    uint32 const now = static_cast<uint32>(time(nullptr));
+    uint32 const now = static_cast<uint32>(GetEpochTime().count());
     uint32 bought = 0;
     for (Purchase const& purchase : purchases)
     {
@@ -2232,7 +2232,7 @@ bool PvpGearMgr::HandleStatsCommand(ChatHandler* handler, char const* args)
                                  tiers.empty() ? "-" : tiers);
     }
 
-    uint32 const now = static_cast<uint32>(time(nullptr));
+    uint32 const now = static_cast<uint32>(GetEpochTime().count());
     double const hours = std::max<uint32>(now - mgr._buyStart, 1) / 3600.0;
     double const days = hours / 24.0;
     double const seen = static_cast<double>(std::max<size_t>(mgr._wallets.size(), 1));

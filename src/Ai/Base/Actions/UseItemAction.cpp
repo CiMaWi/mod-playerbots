@@ -6,6 +6,7 @@
 
 #include "UseItemAction.h"
 
+#include <optional>
 #include <set>
 #include <string>
 
@@ -299,14 +300,8 @@ bool UseItemAction::UseItem(Item* item, ObjectGuid goGuid, Unit* unitTarget)
     bot->ClearUnitState(UNIT_STATE_CHASE);
     bot->ClearUnitState(UNIT_STATE_FOLLOW);
 
-    if (bot->isMoving() && !Steering::Refuses(botAI))
-    {
-        bot->StopMoving();
-        botAI->SetNextCheckDelay(sPlayerbotAIConfig.GlobalCoolDown);
-        return false;
-    }
-
     // A use spell that takes an item: the bot's own item for it, or the trade window's slot while trading
+    std::optional<uint32> itemCastTime;
     for (uint8 i = 0; i < MAX_ITEM_PROTO_SPELLS; i++)
     {
         uint32 spellId = itemProto->Spells[i].SpellId;
@@ -344,8 +339,7 @@ bool UseItemAction::UseItem(Item* item, ObjectGuid goGuid, Unit* unitTarget)
                 targetText = chat->FormatItem(itemForSpell->GetTemplate());
                 targetSelected = true;
             }
-            uint32 castTime = spellInfo->CalcCastTime();
-            botAI->SetNextCheckDelay(castTime + sPlayerbotAIConfig.ReactDelay);
+            itemCastTime = spellInfo->CalcCastTime();
         }
 
         break;
@@ -369,12 +363,30 @@ bool UseItemAction::UseItem(Item* item, ObjectGuid goGuid, Unit* unitTarget)
         targetSelected = true;
     }
 
-    // Check first: a caller that polls (its trigger holds while a cast runs) writes no row per update
-    if (ItemUse::Cause const cause = ItemUse::Check(bot, request); cause != ItemUse::Cause::None)
+    // Check first: a caller that polls (its trigger holds while a cast runs) writes no row per update, and a use the
+    // core would refuse never stops a walk
+    bool const mustStop = bot->isMoving() && !Steering::Refuses(botAI);
+    uint32 engine = 0;
+    ItemUse::Cause const cause = ItemUse::Check(bot, request, &engine);
+    // The engine refuses food and drink to a walking bot, which the stop below mends; it answers before it looks at a
+    // mount, so a mounted bot's answer stands
+    bool const walkOnly =
+        mustStop && !bot->IsMounted() && cause == ItemUse::Cause::Engine && engine == SPELL_FAILED_MOVING;
+    if (cause != ItemUse::Cause::None && !walkOnly)
     {
         NoteRestHold(botAI, bot, caller, "check:", ItemUse::CauseWord(cause));
         return false;
     }
+
+    if (mustStop)
+    {
+        bot->StopMoving();
+        botAI->SetNextCheckDelay(sPlayerbotAIConfig.GlobalCoolDown);
+        return false;
+    }
+
+    if (itemCastTime)
+        botAI->SetNextCheckDelay(*itemCastTime + sPlayerbotAIConfig.ReactDelay);
 
     bool isDrink = itemProto->Spells[0].SpellCategory == 59;
     bool isFood = itemProto->Spells[0].SpellCategory == 11;

@@ -33,7 +33,8 @@
 //    A visit draws its ring near the target (VisitDraw, TALK_YARDS: as a player walks up to talk);
 //    an approach's end needs sight of the target: with the sighted floor (PA.55, pathing PA207) the region's ends are
 //    the floor points that see it, and the arrival asks sight; a target no floor sees, or none of whose seeing floor
-//    can be walked to, is used without sight (PA.55 item 8, pathing PA208b), a cooking fire excepted: it is refused;
+//    can be walked to, is used without sight (PA.55 item 8, pathing PA208b), a cooking fire only from the floor of the
+//    interior room it stands in (PB.13), else it is refused;
 // 5. what the search answers is read by AfterRegion, one ladder (pathing PA148): an end is taken only where the target
 //    can be used from it (Usable: by the height the bot will stand at, within the core's reach and on the floor the
 //    search chose); none on the
@@ -492,7 +493,8 @@ inline float ReachYards(Target const& target) { return target.maxYards + MARGIN_
 // The sighted floor (pathing PA.55): the floor points round a target from which a bot's eye sees it, found before the
 // search. This part is pure; SightFloor::Build (RpgSightFloor.h) asks the rays, the offline tool (tools/nav/sight)
 // takes the same aim
-// A cooking fire or campfire (spellFocus.focusId): never used without sight (PA.55 item 8), unlike every other target
+// A cooking fire or campfire (spellFocus.focusId): without sight it is used only from its own room (PB.13,
+// SightFloor::HasRoom), unlike every other target (PA.55 item 8)
 constexpr std::uint32_t FIRE_FOCUS = 4;
 // A blind arrival's ask again leaves out the seen points this near where the bot stands (DropBlind, pathing PA207): a
 // wall's blind side is a stretch, not one point
@@ -768,9 +770,10 @@ inline float GridOffset(double draw)
 
 // The sighted floor's verdict, per bot from its own set (PA.55 items 7, 8; pathing PA208b): of `asked` floor points
 // `seen` see the target; `fire`, a cooking fire or campfire (FIRE_FOCUS). Seen: the region's ends are the seen points
-// and the arrival asks sight; Refused: a fire with no floor that sees it: no search and no trip, the approach ends
-// no_path (row out_of_sight); Unsighted: any other target no floor sees is used without sight (a stopgap): the region's
-// ends are the floor points asked (all within reach), the arrival asks no sight, row out_of_sight; NoFloor: none asked,
+// and the arrival asks sight; Refused: a fire with no floor that sees it and none in its room: no search and no trip,
+// the approach ends no_path (row out_of_sight); Unsighted: any other target no floor sees is used without sight (a
+// stopgap), and a fire with `room` floor points in its room: the region's ends are the floor points asked (all within
+// reach; a fire's: the room points), the arrival asks no sight, row out_of_sight; NoFloor: none asked,
 // the region holds no floor point, which is not "none sees": the ladder without points (its own unreachable). An empty
 // list of ends is the whole region to the core, never "none seen"
 enum class SightVerdict : std::uint8_t
@@ -781,12 +784,12 @@ enum class SightVerdict : std::uint8_t
     Refused
 };
 
-constexpr SightVerdict JudgeSight(std::size_t asked, std::size_t seen, bool fire)
+constexpr SightVerdict JudgeSight(std::size_t asked, std::size_t seen, bool fire, std::size_t room = 0)
 {
     if (seen > 0)
         return SightVerdict::Seen;
     if (fire)
-        return SightVerdict::Refused;
+        return room > 0 ? SightVerdict::Unsighted : SightVerdict::Refused;
     return asked == 0 ? SightVerdict::NoFloor : SightVerdict::Unsighted;
 }
 
@@ -795,10 +798,12 @@ constexpr bool BySight(SightVerdict verdict) { return verdict == SightVerdict::S
 
 // None of the seeing floor can be walked to (PA.55 item 8, pathing PA208b): the region asked with the seen points
 // answers no way (AskStep::NoPath), or the trip to one fails. Every target but a fire is then asked without sight
-// (Unsighted, its list every floor point asked), for the rest of the approach; a fire ends no_path
-constexpr bool FallsBack(bool bySight, bool fire) { return bySight && !fire; }
+// (Unsighted, its list every floor point asked), for the rest of the approach; a fire only where `room` floor exists
+// (its list those points), else it ends no_path
+constexpr bool FallsBack(bool bySight, bool fire, bool room = false) { return bySight && (!fire || room); }
 
-// The stand row's reason under the sighted floor, first match: out_of_sight (used without sight, or a fire refused),
+// The stand row's reason under the sighted floor, first match: out_of_sight (used without sight, a fire from its room
+// included, or a fire refused),
 // nearest (the region's nearest point, taken only without listed ends), crowded (asked again without the occupants),
 // wide (in the whole region), ok
 inline char const* SightedWord(SightVerdict verdict, bool shortOf, bool alone, bool wide)
