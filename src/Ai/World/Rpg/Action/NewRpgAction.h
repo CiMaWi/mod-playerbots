@@ -7,7 +7,9 @@
 #ifndef PLAYERBOTS_NEWRPGACTION_H
 #define PLAYERBOTS_NEWRPGACTION_H
 
+#include <cstdint>
 #include <ctime>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -308,7 +310,17 @@ private:
     // ownEnd (AT61b): the walk's own end where dest is a point on the way to it (a link's stored point, a probed
     // point); empty: dest
     bool MoveFarTo(WorldPosition dest, WorldPosition const& ownEnd = WorldPosition());
-    bool MoveFarToImpl(HeldTrip& travel, WorldPosition dest, WorldPosition const& ownEnd);
+    // The trip's one order: through the node in hand onto the next link where the rule gives one (pathing-2 PB11,
+    // TravelLegs::OrderThrough), else to dest
+    bool OrderWalk(HeldTrip& travel, WorldPosition const& dest, WorldPosition const& ownEnd);
+    // through: dest is that place beyond the node (TravelLegs::ThroughOrder::point). None: the mesh's way to it was
+    // refused and nothing was ordered; only a through order answers so
+    std::optional<bool> MoveFarToImpl(HeldTrip& travel, WorldPosition dest, WorldPosition const& ownEnd,
+                                      std::optional<std::uint32_t> through);
+    // A waypoint of a walk behind the bot: the row of the link walked to it (none: not on a link) and, where the walk
+    // reached it by itself, its trace on the leg it was on
+    void BookWaypoint(HeldTrip const& data, TravelWalk::LinkWalk const& walked, bool reached, uint32 leg,
+                      uint32 legStartMs);
     // AT61b: a walk order's own end, the waypoint (the follower's last target before the order replaced it) or the
     // stand point round the goal; a stored or probed point ordered on the way there is a piece of the walk
     static WorldPosition WalkOwnEnd(HeldTrip& data, TravelRoute::Point const& order);

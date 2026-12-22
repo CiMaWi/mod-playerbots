@@ -1373,6 +1373,13 @@ void CheckProgressScheduler()
           "combat movement is rebased without credit");
     State interrupted = state;
     Check(!interrupted.WaypointReached(), "a waypoint reached by combat displacement alone is not credited");
+    State pushed = state;
+    Check(!pushed.WaypointPassed(), "a node passed by combat displacement alone is not credited");
+    State through;
+    through.CommitMotion(motion);
+    through.AttemptWalk();
+    Check(through.WaypointPassed() && through.Owns(motion.Id) && through.AttemptedWalk() && !through.WalkMs(),
+          "a node an order runs through leaves its move owned and attempted (pathing-2 PB11)");
     motion.PositionMatches = false;
     motion.Yards = 90.0f;
     State displaced = state;
