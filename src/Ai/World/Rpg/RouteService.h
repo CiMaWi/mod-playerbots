@@ -311,6 +311,8 @@ Snapshot FillSnapshot(Player const* bot, std::uint32_t requestId);
 // The class teleports of a class (CLASS_TELEPORTS) as the core holds them: where each lands (its teleport effect's
 // spell_target_position) and its cast as listed (no haste); cooldown 0. A spell the core lacks is left out
 std::vector<Teleport> ClassTeleports(std::uint8_t classId);
+// Whether the spell's reagents (a mage's Rune of Teleportation) are in the bot's bags
+bool HasReagents(Player const* bot, std::uint32_t spell);
 Params ConfiguredParams();
 // World thread: starts RouteService::Instance() with WorldTravel.RouteThreads workers and its PerfMonitor rows
 void StartRouteService();

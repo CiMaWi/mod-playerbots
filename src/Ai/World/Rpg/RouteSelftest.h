@@ -332,6 +332,19 @@ inline std::uint32_t Selftest(TravelGraph const& graph, std::vector<std::string>
     coolingSpell.snapshot.teleports.front().cooldownMs = HEARTH_WAIT_CAP_MS + 1000;
     check(legCount(Search(graph, coolingSpell, StuckEdges{}, aStar), LegType::Teleport) == 0,
           "c2) a teleport cooling past the wait cap is taken");
+    // c3) A mage (PB19c): of two teleports the one whose landing is nearer the goal is taken, and without the rune
+    //     (WithReagents, as FillSnapshot keeps them) there is no teleport edge. Darnassus's landing first
+    Request twoCities = moon;
+    twoCities.snapshot.teleports = {{3565, {1, 9947.0f, 2482.0f, 1316.0f}, 10.0f, 0},
+                                    {18960, {1, 7991.88f, -2679.84f, 512.1f}, 10.0f, 0}};
+    Result const nearer = Search(graph, twoCities, StuckEdges{}, aStar);
+    if (sound(nearer, twoCities, "c3) two teleports"))
+        check(nearer.legs.front().type == LegType::Teleport && nearer.legs.front().object == 18960,
+              "c3) the nearer of two teleports is not taken");
+    Request noRune = twoCities;
+    noRune.snapshot.teleports = WithReagents(noRune.snapshot.teleports, [](std::uint32_t) { return false; });
+    check(legCount(Search(graph, noRune, StuckEdges{}, aStar), LegType::Teleport) == 0,
+          "c3) a teleport without its rune is an edge");
     Request nearGoal{teleporter, {1, 6438.62f, 471.896f, 8.12515f}};
     Result const walkedNear = Search(graph, nearGoal, StuckEdges{}, aStar);
     if (sound(walkedNear, nearGoal, "c2) Auberdine flight master -> Auberdine, the teleport known"))

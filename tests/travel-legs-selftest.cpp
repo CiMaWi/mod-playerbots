@@ -832,6 +832,10 @@ void CheckPredicates()
           "teleport: all met is the core's refusal");
     need.mana = false;
     Check(std::string(TravelLegs::TeleportRefusalWord(need)) == "mana", "teleport: too little mana is a refusal");
+    need.reagent = false;
+    need.mana = true;
+    Check(std::string(TravelLegs::TeleportRefusalWord(need)) == "reagent", "teleport: no rune is a refusal");
+    need.mana = false;
     need.mounted = true;
     Check(std::string(TravelLegs::TeleportRefusalWord(need)) == "mounted", "teleport: a mount left is named first");
     need.inCombat = true;

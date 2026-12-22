@@ -193,8 +193,9 @@ struct TeleportState
     bool inCombat = false;
     bool flying = false;  // in the air (or in a flight): no dismount and no cast there
     bool mounted = false;
-    bool form = false;  // a shapeshift form is still on
-    bool mana = true;   // the power the spell costs (SpellInfo) is there
+    bool form = false;    // a shapeshift form is still on
+    bool mana = true;     // the power the spell costs (SpellInfo) is there
+    bool reagent = true;  // the spell's reagents (a mage's rune) are in the bags
 };
 
 constexpr char const* TeleportRefusalWord(TeleportState const& state)
@@ -213,6 +214,8 @@ constexpr char const* TeleportRefusalWord(TeleportState const& state)
         return "form";
     if (!state.mana)
         return "mana";
+    if (!state.reagent)
+        return "reagent";
     return "cast_failed";  // the core's cast check refused (the row's value is its SpellCastResult)
 }
 

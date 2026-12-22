@@ -70,7 +70,8 @@ Snapshot FillSnapshot(Player const* bot, std::uint32_t requestId)
     snapshot.hasHearthstone = bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1);
     snapshot.hearth = {bot->m_homebindMapId, bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ};
     snapshot.hearthCooldownMs = bot->GetSpellHistory()->GetRemainingCooldown(SPELL_HEARTHSTONE);
-    for (Teleport& teleport : ClassTeleports(bot->getClass()))
+    for (Teleport& teleport :
+         WithReagents(ClassTeleports(bot->getClass()), [bot](uint32 spell) { return HasReagents(bot, spell); }))
         if (bot->HasSpell(teleport.spell))
         {
             teleport.cooldownMs = bot->GetSpellHistory()->GetRemainingCooldown(teleport.spell);
@@ -103,6 +104,17 @@ Snapshot FillSnapshot(Player const* bot, std::uint32_t requestId)
                                         maps ? maps->params : FlightRules::FlightParams{});
     }
     return snapshot;
+}
+
+bool HasReagents(Player const* bot, std::uint32_t spell)
+{
+    SpellInfo const* info = sSpellMgr->GetSpellInfo(spell);
+    if (!info)
+        return false;
+    for (uint8 i = 0; i < MAX_SPELL_REAGENTS; ++i)
+        if (info->Reagent[i] > 0 && !bot->HasItemCount(static_cast<uint32>(info->Reagent[i]), info->ReagentCount[i]))
+            return false;
+    return true;
 }
 
 std::vector<Teleport> ClassTeleports(std::uint8_t classId)

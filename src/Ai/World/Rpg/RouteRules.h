@@ -151,7 +151,23 @@ struct ClassTeleportSpell
     std::uint8_t classId;
     std::uint32_t spell;
 };
-constexpr std::array<ClassTeleportSpell, 1> CLASS_TELEPORTS{{{11, 18960}}};  // the druid's (CLASS_DRUID 11)
+// The mage's (CLASS_MAGE 8: Stormwind, Ironforge, Undercity, Orgrimmar, Exodar, Silvermoon, Theramore and Stonard at
+// level 20, Darnassus and Thunder Bluff at 30, Shattrath's two at 60, Dalaran at 71; the faction follows the spells the
+// bot knows) and the druid's (CLASS_DRUID 11)
+constexpr std::array<ClassTeleportSpell, 14> CLASS_TELEPORTS{{{8, 3561},
+                                                              {8, 3562},
+                                                              {8, 3563},
+                                                              {8, 3567},
+                                                              {8, 32271},
+                                                              {8, 32272},
+                                                              {8, 49359},
+                                                              {8, 49358},
+                                                              {8, 3565},
+                                                              {8, 3566},
+                                                              {8, 33690},
+                                                              {8, 35715},
+                                                              {8, 53140},
+                                                              {11, 18960}}};
 
 // A class teleport the bot knows, filled from the core: where it lands, its cast and its cooldown left
 struct Teleport
@@ -161,6 +177,14 @@ struct Teleport
     float castSeconds{0.0f};
     std::uint32_t cooldownMs{0};  // 0 = ready
 };
+
+// The teleports the bot can cast now: those whose reagents (a mage's rune) are in its bags; has(spell) says so
+template <class Has>
+std::vector<Teleport> WithReagents(std::vector<Teleport> teleports, Has const& has)
+{
+    std::erase_if(teleports, [&](Teleport const& teleport) { return !has(teleport.spell); });
+    return teleports;
+}
 
 // A walk off the graph (start to goal, to or from an end's nearest nodes, bind point to goal) is proposed by distance
 // alone and priced as a run over it: the search has no navmesh. The bot's map thread probes such a walk on the navmesh
