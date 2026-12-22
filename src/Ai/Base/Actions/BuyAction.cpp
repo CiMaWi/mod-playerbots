@@ -28,6 +28,7 @@
 #include "PlannerService.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "RandomPlayerbotMgr.h"
 #include "ScrollWorthRules.h"
 #include "StatsWeightCalculator.h"
 #include "Upkeep.h"

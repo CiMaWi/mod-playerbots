@@ -34,6 +34,7 @@
 #include "ProfessionConfig.h"
 #include "ProfessionVisit.h"
 #include "Random.h"
+#include "RandomPlayerbotMgr.h"
 #include "SharedDefines.h"
 #include "SkillPathLive.h"
 #include "StringConvert.h"

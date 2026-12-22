@@ -8,6 +8,7 @@
 #include "Opcodes.h"
 #include "Player.h"
 #include "Playerbots.h"
+#include "RandomPlayerbotMgr.h"
 #include "ScriptMgr.h"
 
 namespace

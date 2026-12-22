@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "ObjectGuid.h"
+#include "TestConstraintTypes.h"
 
 class Object;
 class Player;
