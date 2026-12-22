@@ -327,7 +327,8 @@ struct Store
 AwarenessRules::Picture const& Look(PlayerbotAI* botAI);
 
 // The bot's stored picture on an open-world map while it is fresh by its own age, for the target searches (AU62b, VW3):
-// nullptr when there is none, it is stale or the map is an instance, and the caller's own search answers. Builds none
+// nullptr when there is none, it is stale or the map is an instance, and the caller's own search answers. In a fight with
+// players it is rebuilt first when stale (at most once a second): several rules ask then, and nothing else fills it
 AwarenessRules::Picture const* OpenWorldPicture(PlayerbotAI* botAI);
 
 // Whom the unit fights as the bot can tell (FightLinkRules.h), asked of the unit now; 0 for nobody
