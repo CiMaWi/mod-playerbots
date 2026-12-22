@@ -62,6 +62,12 @@
 //   BACK_MARGIN_YARDS. From an enemy after the bot that is held or slower than it, the bot steps so far that its next
 //   cast ends before the enemy is back, when that pays (AU60c, BackYards); between two such steps being slower is no
 //   gain. An enemy after the bot as fast as it, not casting, no row needing distance: no gain, no row.
+// - VP2: a path (FP4) does not switch FightDanger off. A bot in a harmful area leaves it first (its entries: the danger
+//   rows, the cast's hold and the drops, no reach, place or back), then the path is the answer again. A path whose next
+//   WAY_SECONDS come into an area is broken off at the edge, and the bot stands there until its way is free. One bound
+//   for both, EDGE_WAIT_MS: after it the bot crosses once, and heeds the areas no more until it is out of them (or the
+//   time a crossing takes is over). While it crosses, out of reach of a target it sees again, the rows sit below the
+//   reach: it does not turn back halfway.
 // - FP2's permissions are this step's facts: a row is on while its permission is; the engine pass that keeps a
 //   permission on until the target changes or the fight ends is the caller's (CF13c).
 // - The entries are the rows first, then one per unit (a drop for a creature in the fight, a re-rank for a lifted
@@ -111,6 +117,15 @@ constexpr float NO_END_SECONDS = 1.0e6f;  // AU60c: what remains of a slow witho
 constexpr float RUN_SPEED = 7.0f;         // yd/s
 constexpr float PI = 3.14159265f;
 
+// VP2: harmful areas on a path. The wait: players' ground spells mostly last 8 s, so most are over by then; what lasts
+// longer may lie there for good, and the fight does not wait for it
+constexpr std::uint32_t EDGE_WAIT_MS = 8000;
+constexpr std::uint32_t CROSS_SLACK_MS = 1000;  // a crossing takes this and the straight way through at most
+constexpr float WAY_SECONDS = 0.5f;             // a path is looked at this far ahead: two steps and some room
+constexpr std::size_t WAY_MAX = 4;              // ... in at most so many points, the bot's own first
+constexpr float WAY_SLACK_YARDS = 0.25f;        // ... and may cut a keep-out's edge by this
+constexpr float WAY_MOVED_YARDS = 5.0f;         // a target gone so far has another path: it is asked anew
+
 #ifdef FIGHT_PLACE_RULES_MUTANTS
 constexpr float FIXED_STEP_YARDS = 5.0f;  // the mutant's step out of an area, whatever its size
 
@@ -159,7 +174,11 @@ enum class Mutant : std::uint8_t
     BackShortensMoving,      // I-FP10: a shorter step from an enemy that follows
     BackOutlivesArrival,     // I-FP10: the row stays on once the step arrived
     BackJudgesAgain,         // I-FP10: a step under way is judged anew
-    BackNoPause              // I-FP10: the next step does not wait for a cast
+    BackNoPause,             // I-FP10: the next step does not wait for a cast
+    PathBeforeDanger,        // I-FP11 (VP2): a path is the answer before the danger rows are asked
+    PathNeverWaits,          // I-FP11: a path goes into an area without a wait
+    PathWaitsForever,        // I-FP11: ... or waits as long as the area lasts
+    CrossingTurnsBack        // I-FP11: a crossing heeds the area it is in
 };
 
 inline Mutant mutant = Mutant::None;
@@ -209,6 +228,9 @@ struct Facts
     bool targetInSight = true;
     bool heightOutOfReach = false;
     bool straightHasNoFloor = false;
+    // VP2: the next WAY_SECONDS of the path that runs for Fight, the bot's own point first; none while none runs
+    std::array<Point, WAY_MAX> way{};
+    std::size_t wayCount = 0;
     // The near picture as the layer's Decide gets it, and per unit whether it fights the bot or its group
     Unit const* units = nullptr;
     std::size_t unitCount = 0;
@@ -279,7 +301,25 @@ struct BackStep
     std::uint32_t endedMs = 0;
 };
 
-// What the rule keeps between steps: FightPlace's tries on the target; the walk to a melee reach; FightBack's step
+// VP2: harmful areas while the approach is a path: since when they hold it up (the exit and the wait); the way the
+// path had where the bot waits, and the target's place then; whether the bot crosses, whether it is inside,
+// and since when it does the later of the two
+struct Edge
+{
+    bool on = false;
+    std::uint32_t fromMs = 0;
+    bool waits = false;
+    std::array<Point, WAY_MAX> way{};
+    std::size_t wayCount = 0;
+    bool targetKnown = false;
+    Point target;
+    bool crosses = false;
+    bool inside = false;
+    std::uint32_t crossMs = 0;
+};
+
+// What the rule keeps between steps: FightPlace's tries on the target; the walk to a melee reach; FightBack's step;
+// the areas on a path
 struct Memory
 {
     std::uint64_t targetId = 0;
@@ -290,6 +330,7 @@ struct Memory
     std::uint32_t restEndsMs = 0;
     Walk walk;
     BackStep back;
+    Edge edge;
 };
 
 enum class Why : std::uint8_t
@@ -297,7 +338,7 @@ enum class Why : std::uint8_t
     Entries,      // the entries are Fight's order (there may be none)
     Ended,        // no fight, dead, a flight or "stay": no entries (I-FP4)
     CannotOrder,  // FP4: the layer orders nothing here
-    Path,         // FP4: the approach is a path; the movement action orders it
+    Path,         // FP4: the approach is a path, and no area goes before it (VP2); the movement action orders it
     ForeignMove,  // FP3: a movement that is not the layer's has the bot
     ForeignStop   // FP3: so has a foreign stop, for FOREIGN_STOP_MS
 };
@@ -316,6 +357,8 @@ struct Result
     bool placeYields = false;  // CF.114: a point move of other code ended the place row
     bool walkFirst = false;    // CF.122: the cast gate refuses the casts a move breaks (the bot walks to melee first)
     bool walkGaveUp = false;   // ... and the bound ended that at this step
+    bool pathYields = false;   // VP2: the approach is a path, and the areas go first: the entries lead out or wait
+    bool crosses = false;      // VP2: the bot crosses an area: a path that heeds none, or rows at FightKeepLow
     Memory memory;
 };
 
@@ -808,6 +851,134 @@ inline void WalkStep(Facts const& f, float beyond, Walk const& before, Result& r
 #endif
 }
 
+// VP2: whether the way comes into the keep-out of an area it does not start in. A way that meets none never breaks one
+// by more than the slack
+inline bool WayMeets(Area const* areas, std::size_t areaCount, Point const* way, std::size_t wayCount)
+{
+    using SteeringRules::Length;
+    using SteeringRules::Sub;
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+    if (mutant == Mutant::PathNeverWaits)
+        return false;
+#endif
+    for (std::size_t a = 0; areas && wayCount > 1 && a < std::min(areaCount, AREAS_MAX); ++a)
+    {
+        Point const centre{areas[a].x, areas[a].y};
+        float const keep = areas[a].radius + DANGER_MARGIN_YARDS - WAY_SLACK_YARDS;
+        float const start = Length(Sub(way[0], centre));
+        if (start < keep)
+            continue;
+        for (std::size_t p = 1; p < wayCount; ++p)
+            if (SteeringRules::SegmentMin(Sub(way[p - 1], centre), Sub(way[p], centre)) < keep)
+                return true;
+    }
+    return false;
+}
+
+// VP2: the areas hold the path up from now on; the clock keeps its start
+inline void EdgeBegins(Edge& edge, std::uint32_t nowMs)
+{
+    if (edge.on)
+        return;
+    edge.on = true;
+    edge.fromMs = nowMs;
+}
+
+// VP2: a path stands at the first point of `way`: whether the bot waits there for an area on it. The step asks it of
+// the path that runs, the caller of one just ordered, before its first yard
+inline bool PathWaits(Memory& m, Area const* areas, std::size_t areaCount, Point const* way, std::size_t wayCount,
+                      Unit const* target, std::uint32_t nowMs)
+{
+    Edge& edge = m.edge;
+    if (edge.crosses || !WayMeets(areas, areaCount, way, wayCount))
+        return false;
+    EdgeBegins(edge, nowMs);
+    edge.waits = true;
+    edge.wayCount = std::min(wayCount, WAY_MAX);
+    std::copy_n(way, edge.wayCount, edge.way.begin());
+    edge.targetKnown = target != nullptr;
+    edge.target = target ? Point{target->x, target->y} : Point{};
+    return true;
+}
+
+// VP2: whether a crossing goes on at this step; it ends once the bot was inside and is out, or at its bound. `keep`:
+// the widest keep-out the bot stands in, 0 for none
+inline bool Crosses(Facts const& f, Edge& edge, float keep)
+{
+    if (!edge.crosses)
+        return false;
+    if (keep <= 0.0f)
+    {
+        if (edge.inside)
+            edge = Edge{};
+        return edge.crosses;
+    }
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+    if (mutant == Mutant::CrossingTurnsBack)
+    {
+        edge = Edge{};
+        return false;
+    }
+#endif
+    if (!edge.inside)
+    {
+        edge.inside = true;
+        edge.crossMs = f.nowMs;
+    }
+    float const throughMs = 2000.0f * keep / std::max(f.speed, 1.0f);
+    if (static_cast<float>(f.nowMs - edge.crossMs) < throughMs + static_cast<float>(CROSS_SLACK_MS))
+        return true;
+    edge = Edge{};
+    return false;
+}
+
+// VP2: the approach is a path: whether the areas near the bot go before it at this step (it leaves one, or waits)
+inline bool EdgeHolds(Facts const& f, Unit const* target, float keep, Memory& m)
+{
+    Edge& edge = m.edge;
+    bool const known = f.wayCount > 1;
+    if (Crosses(f, edge, keep))
+    {
+        // A path that has met nothing over the horizon needs no crossing
+        if (keep <= 0.0f && known &&
+            static_cast<float>(f.nowMs - edge.crossMs) >= SteeringRules::HORIZON_SECONDS * 1000.0f &&
+            !WayMeets(f.areas, f.areaCount, f.way.data(), f.wayCount))
+            edge = Edge{};
+        return false;
+    }
+    bool holds = keep > 0.0f;
+    if (holds)
+    {
+        EdgeBegins(edge, f.nowMs);
+        edge.waits = false;
+    }
+    else if (known)
+    {
+        holds = PathWaits(m, f.areas, f.areaCount, f.way.data(), f.wayCount, target, f.nowMs);
+        if (!holds)
+            edge = Edge{};
+    }
+    else if (edge.waits)
+    {
+        bool const moved =
+            target && edge.targetKnown &&
+            SteeringRules::Length(SteeringRules::Sub(Point{target->x, target->y}, edge.target)) > WAY_MOVED_YARDS;
+        holds = !moved && WayMeets(f.areas, f.areaCount, edge.way.data(), edge.wayCount);
+        edge.waits = holds;
+    }
+    bool over = holds && f.nowMs - edge.fromMs >= EDGE_WAIT_MS;
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+    over = over && mutant != Mutant::PathWaitsForever;
+#endif
+    if (!over)
+        return holds;
+    edge = Edge{};
+    edge.crosses = true;
+    edge.inside = keep > 0.0f;
+    edge.crossMs = f.nowMs;
+    return false;
+}
+
 // One step of Fight (FP1): its entries into `out`, or no order and why. `kept` is the memory the last step returned
 inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_t outMax)
 {
@@ -874,36 +1045,34 @@ inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_
     }
     Point const bot{f.x, f.y};
     Unit const* const target = Find(f, f.targetId);
+    bool path = false;
     if (f.targetId)
     {
         // FP4: the far approach stays a path
         float const yards = target ? Length(Sub(Point{target->x, target->y}, bot)) : 0.0f;
-        if (!target || yards > FAR_YARDS || !f.targetInSight || f.heightOutOfReach || f.straightHasNoFloor)
-        {
-            r.why = Why::Path;
-            return r;
-        }
-        r.inReach = yards <= f.reach;
+        path = !target || yards > FAR_YARDS || !f.targetInSight || f.heightOutOfReach || f.straightHasNoFloor;
+        r.inReach = !path && yards <= f.reach;
     }
-    r.why = Why::Entries;
-    bool const reachOn = target && f.allowReach;
-    // CF.122: beyond a melee reach under Fight's order the bot walks first
-    bool melee = f.reachMelee;
 #ifdef FIGHT_PLACE_RULES_MUTANTS
-    melee = melee || mutant == Mutant::WalkFirstAnyReach;
+    if (path && mutant == Mutant::PathBeforeDanger)
+    {
+        r.why = Why::Path;
+        return r;
+    }
 #endif
-    if (reachOn && melee && !r.inReach)
-        WalkStep(f, Length(Sub(Point{target->x, target->y}, bot)) - f.reach, walked, r);
 
     // FightDanger: the DANGER_ROWS_MAX areas whose keep-out the bot stands in or could walk into over the horizon
     std::array<std::size_t, DANGER_ROWS_MAX> danger{};
     std::array<float, DANGER_ROWS_MAX> dangerEdge{};
     std::size_t dangerCount = 0;
+    float standsIn = 0.0f;  // VP2: the widest keep-out the bot stands in
     float const walk = f.speed * SteeringRules::HORIZON_SECONDS;
     for (std::size_t a = 0; f.allowDanger && f.areas && a < std::min(f.areaCount, AREAS_MAX); ++a)
     {
         Area const& area = f.areas[a];
         float const edge = Length(Sub(bot, Point{area.x, area.y})) - area.radius - DANGER_MARGIN_YARDS;
+        if (edge < -WAY_SLACK_YARDS)
+            standsIn = std::max(standsIn, area.radius + DANGER_MARGIN_YARDS);
         if (edge > walk || (dangerCount == DANGER_ROWS_MAX && edge >= dangerEdge[DANGER_ROWS_MAX - 1]))
             continue;
         std::size_t at = std::min(dangerCount, DANGER_ROWS_MAX - 1);
@@ -916,6 +1085,35 @@ inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_
         danger[at] = a;
         dangerEdge[at] = edge;
     }
+
+    // VP2: the areas go before a path; with none near nothing is kept of them
+    if (!dangerCount)
+        m.edge = Edge{};
+    if (path)
+    {
+        r.pathYields = dangerCount && EdgeHolds(f, target, standsIn, m);
+        r.crosses = m.edge.crosses;
+        if (!r.pathYields)
+        {
+            r.why = Why::Path;
+            return r;
+        }
+    }
+    else
+    {
+        r.crosses = Crosses(f, m.edge, standsIn) && standsIn > 0.0f && target && f.allowReach && !r.inReach;
+        if (r.inReach && standsIn <= 0.0f)
+            m.edge = Edge{};
+    }
+    r.why = Why::Entries;
+    bool const reachOn = target && f.allowReach && !path;
+    // CF.122: beyond a melee reach under Fight's order the bot walks first
+    bool melee = f.reachMelee;
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+    melee = melee || mutant == Mutant::WalkFirstAnyReach;
+#endif
+    if (reachOn && melee && !r.inReach)
+        WalkStep(f, Length(Sub(Point{target->x, target->y}, bot)) - f.reach, walked, r);
 
     // The units with a layer default (KeepOutOf), nearest edge first: a creature in the fight is dropped, one not in
     // it stays unless FightKeepLow lifts it
@@ -983,6 +1181,11 @@ inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_
                 dangerRank = Steering::RankValue(Rank::FightKeepLow);
                 closed.fill(false);
             }
+        }
+        if (r.crosses)
+        {
+            dangerRank = Steering::RankValue(Rank::FightKeepLow);
+            closed.fill(false);
         }
         // FightKeepLow: the fewest nearest keep-outs that must go below the reach for a sample of the region to be free
         // (the design's cover, I-FP2) and for one way towards it to be free. A way is what Decide can take: standing in
@@ -1089,7 +1292,7 @@ inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_
         Put(r, entry, out, outMax);
     }
     bool const placeRole = f.role == Role::Melee || f.role == Role::Tank;
-    if (target && placeRole && f.allowPlace && f.placeWanted && PlaceOn(f, *target, m))
+    if (target && !path && placeRole && f.allowPlace && f.placeWanted && PlaceOn(f, *target, m))
     {
         float apart = 0.0f, radius = 0.0f;
         PlaceDisc(f.reach, apart, radius);
@@ -1115,12 +1318,12 @@ inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_
     castGain = castGain && mutant != Mutant::BackIgnoresCast;
     distanceGain = distanceGain && mutant != Mutant::BackIgnoresDistance;
 #endif
-    bool backGains = enemy && (!enemy->targetsBot || castGain || distanceGain);
+    bool backGains = enemy && !path && (!enemy->targetsBot || castGain || distanceGain);
 #ifdef FIGHT_PLACE_RULES_MUTANTS
     backGains = backGains || (enemy && mutant == Mutant::BackWithoutGain);
 #endif
     float stepYards = 0.0f;
-    if (target && enemy && !placeRole && f.allowBack)
+    if (target && enemy && !placeRole && f.allowBack && !path)
         stepYards = KeepBack(f, *target, *enemy, m.back);
     else
     {

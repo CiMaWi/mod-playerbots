@@ -972,6 +972,47 @@ bool OwnPathRuns(Player* bot, Store const& store)
     return dx * dx + dy * dy < SAME_END_YARDS * SAME_END_YARDS;
 }
 
+// VP2: the next WAY_SECONDS of the path that runs for Fight, from where the bot is; no point for a path aboard, whose
+// points are the vessel's
+std::size_t PathAhead(Player* bot, std::array<SteeringRules::Point, FightPlaceRules::WAY_MAX>& way)
+{
+    Movement::MoveSpline const* const spline = bot->movespline;
+    if (spline->Finalized() || spline->onTransport)
+        return 0;
+    std::size_t count = 0;
+    way[count++] = {bot->GetPositionX(), bot->GetPositionY()};
+    float left = spline->Velocity() * FightPlaceRules::WAY_SECONDS;
+    for (std::int32_t i = spline->_currentSplineIdx() + 1; i <= spline->_Spline().last() && count < way.size(); ++i)
+    {
+        G3D::Vector3 const& point = spline->_Spline().getPoint(i);
+        SteeringRules::Point const to = SteeringRules::Sub({point.x, point.y}, way[count - 1]);
+        float const yards = SteeringRules::Length(to);
+        if (yards >= left)
+        {
+            way[count] = SteeringRules::Add(way[count - 1], SteeringRules::Scale(to, yards > 0.0f ? left / yards : 0));
+            return count + 1;
+        }
+        way[count++] = {point.x, point.y};
+        left -= yards;
+    }
+    return count;
+}
+
+// VP2: the areas break Fight's path off. "last movement" is cleared, so the time the path would have taken does not
+// hold back the next one. At the edge the bot stops here, its generator with it; out of an area the order replaces it
+void BreakPath(PlayerbotAI* botAI, Player* bot, Store& store, bool stop)
+{
+    botAI->GetAiObjectContext()->GetValue<LastMovement&>("last movement")->Get().clear();
+    if (!stop)
+        return;
+    MotionMaster* const motion = bot->GetMotionMaster();
+    if (motion->GetCurrentMovementGeneratorType() != IDLE_MOTION_TYPE)
+        motion->Clear();
+    bot->StopMoving();
+    ++store.stops;
+    store.fightPath = false;
+}
+
 // FP3 (CF13f): the bot stands well short of an own move's end
 bool StoppedShort(Player* bot, float x, float y)
 {
@@ -2207,11 +2248,13 @@ FightPlaceRules::Why KeepFight(PlayerbotAI* botAI, Player* bot, Store& store, st
             }
         }
     }
+    f.areas = store.areas.data();
+    f.areaCount = FactAreas(store);
+    if (f.areaCount && store.fightPath)
+        f.wayCount = PathAhead(bot, f.way);
     f.casting = casting;
     f.sinceMoveRefusedMs = store.fightRefused ? getMSTimeDiff(store.fightRefusedMs, now) : FightPlaceRules::NEVER_MS;
     f.allowDanger = (store.fightAllow & FightBit(FightRow::Danger)) != 0;
-    f.areas = store.areas.data();
-    f.areaCount = FactAreas(store);
     f.allowReach = (store.fightAllow & FightBit(FightRow::Reach)) != 0;
     f.allowPlace = (store.fightAllow & FightBit(FightRow::Place)) != 0;
     f.allowBack = (store.fightAllow & FightBit(FightRow::Back)) != 0;
@@ -2247,6 +2290,8 @@ FightPlaceRules::Why KeepFight(PlayerbotAI* botAI, Player* bot, Store& store, st
     PlaceRestRow(bot, store.fightMemory, result.memory);
     KiteRows(bot, store, f, result.memory.back, now);
     store.fightMemory = result.memory;
+    if (result.pathYields && store.fightPath)
+        BreakPath(botAI, bot, store, result.memory.edge.waits);
     // CF.122: the cast gate reads the step's walk first; the bound's end writes its row
     store.fightWalkFirst = result.walkFirst;
     if (result.walkGaveUp && EventLog::Wanted(EventLog::EventType::Steer))
@@ -3076,6 +3121,25 @@ void FightPathOrdering(PlayerbotAI* botAI, bool on, bool moved)
     store->fightPath = true;
     store->fightPathX = end.x;
     store->fightPathY = end.y;
+    // The layer's last stop is older than this path: a decision to stand stops the bot again
+    store->stopped = false;
+    // VP2: a path that starts into a harmful area waits before its first yard
+    std::size_t const areas = FactAreas(*store);
+    if (!areas || !(store->fightAllow & FightBit(FightRow::Danger)))
+        return;
+    std::array<SteeringRules::Point, FightPlaceRules::WAY_MAX> way{};
+    std::size_t const count = PathAhead(botAI->GetBot(), way);
+    SteeringRules::Unit const* target = nullptr;
+    for (std::size_t i = 0; i < store->unitCount && !target; ++i)
+        if (store->units[i].id == store->fightMemory.targetId)
+            target = &store->units[i];
+    if (!FightPlaceRules::PathWaits(store->fightMemory, store->areas.data(), areas, way.data(), count, target,
+                                    getMSTime()))
+        return;
+    BreakPath(botAI, botAI->GetBot(), *store, true);
+    store->fightWhy = FightPlaceRules::Why::Entries;
+    store->due = true;
+    botAI->AddWork(BotWork::Steer);
 }
 
 bool Sees(PlayerbotAI* botAI, Unit* unit)
