@@ -1240,6 +1240,13 @@
             "success": "replayed \\d+ moments"
         },
         {
+            "file": "pvp-test-roster-selftest.cpp",
+            "includes": [
+                "src/Bot/Debug"
+            ],
+            "success": "pvp-test-roster: \\d+ passed, 0 failed"
+        },
+        {
             "file": "quest-exec-selftest.cpp",
             "includes": [
                 "{core}/src/common/Navigation",
