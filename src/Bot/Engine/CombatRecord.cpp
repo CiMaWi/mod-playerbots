@@ -328,7 +328,7 @@ void AreaOnControlled(Unit* attacker, Unit* target, SpellInfo const* info)
 {
     if (!attacker || !target || !info || !attacker->IsPlayer() || !info->IsAffectingArea())
         return;
-    if (!target->HasBreakableByDamageCrowdControlAura() || !attacker->IsHostileTo(target))
+    if (!CombatTarget::BreakableAura(target) || !attacker->IsHostileTo(target))
         return;
     if (CombatTally::Fight* const fight = OpenFightOf(attacker))
         fight->NoteAreaOnControlled();
