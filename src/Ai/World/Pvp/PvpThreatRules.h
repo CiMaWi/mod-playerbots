@@ -93,7 +93,7 @@ inline ThreatWish WishOf(BotEnthusiasm const& bot, uint32_t nowMs, EnthusiasmVal
 // One enemy player of the picture
 struct ThreatFacts
 {
-    bool flagged = false;  // of the other faction, its PvP flag up, attackable by its place (no flight path)
+    bool flagged = false;  // of the other faction, its PvP flag up, where players may fight (ShowsEnemyFlag)
     // The bot entered on it or fights it and has not left that fight: the fight's rules own it
     bool fought = false;
     Colour colour = Colour::Yellow;  // its level colour to the bot
@@ -177,9 +177,9 @@ enum class ThreatEnd : uint8_t
 {
     None,
     Gone,       // out of the picture, or dead
-    Unflagged,  // its flag went, or it took a flight
+    Unflagged,  // its flag went, or one of the two took a flight or entered a sanctuary
     Fought,     // the bot fights it
-    Lapsed,     // the rule has not held for THREAT_HOLD_MS
+    Lapsed,     // the rule has not held, or no picture was taken, for THREAT_HOLD_MS
     Closed      // nobody is a threat to the bot any more (ThreatsApply)
 };
 
@@ -198,8 +198,24 @@ inline void RemoveThreat(ThreatMemo& memo, std::size_t at)
     --memo.count;
 }
 
-inline void BeginLook(ThreatMemo& memo, uint32_t nowMs)
+// All of them end for one cause. `ended(threat, end)` is told of each
+template <typename Ended>
+void EndThreats(ThreatMemo& memo, ThreatEnd end, Ended&& ended)
 {
+    std::array<HeldThreat, THREATS_MAX> const held = memo.held;
+    std::size_t const count = memo.count;
+    memo.count = 0;
+    for (std::size_t i = 0; i < count; ++i)
+        ended(held[i], end);
+}
+
+// A new picture. After a gap as long as the hold nothing is known of the time between (ThreatFrom answered none), so a
+// player that is a threat now begins as one: `sinceMs` counts one unbroken stay
+template <typename Ended>
+void BeginLook(ThreatMemo& memo, uint32_t nowMs, Ended&& ended)
+{
+    if (memo.count && nowMs - memo.readMs >= THREAT_HOLD_MS)
+        EndThreats(memo, ThreatEnd::Lapsed, ended);
     memo.readMs = nowMs;
     for (std::size_t i = 0; i < memo.count; ++i)
         memo.held[i].shown = false;
@@ -254,16 +270,6 @@ void EndLook(ThreatMemo& memo, bool holdsEveryone, uint32_t nowMs, Ended&& ended
         RemoveThreat(memo, i);
         ended(threat, ThreatEnd::Gone);
     }
-}
-
-template <typename Ended>
-void CloseThreats(ThreatMemo& memo, Ended&& ended)
-{
-    std::array<HeldThreat, THREATS_MAX> const held = memo.held;
-    std::size_t const count = memo.count;
-    memo.count = 0;
-    for (std::size_t i = 0; i < count; ++i)
-        ended(held[i], ThreatEnd::Closed);
 }
 
 // What a player is between two pictures; a memo older than the hold says nothing

@@ -131,8 +131,9 @@ void Record(Player* bot, char const* row, HeldThreat const& threat, ThreatEnd en
 
 bool ShowsEnemyFlag(Player const* bot, Player* player)
 {
-    return player->GetTeamId() != bot->GetTeamId() && player->IsPvP() && !player->IsInFlight() &&
-           !player->IsGameMaster();
+    // On a flight path and in a sanctuary nobody attacks a player nor is attacked by one, whichever side stands there
+    return player->GetTeamId() != bot->GetTeamId() && player->IsPvP() && !player->IsGameMaster() &&
+           !player->IsInFlight() && !bot->IsInFlight() && !player->IsInSanctuary() && !bot->IsInSanctuary();
 }
 
 Threat ThreatOf(PlayerbotAI* botAI, Player* player)
@@ -164,12 +165,12 @@ void MarkThreats(PlayerbotAI* botAI, Player* bot, Picture& picture, uint32_t now
     if (!ThreatsApply(GateOf(botAI, nowMs)))
     {
         if (known)
-            CloseThreats(*memo, ended);
+            EndThreats(*memo, ThreatEnd::Closed, ended);
         return;
     }
     if (!memo)
         memo = std::make_unique<ThreatMemo>();
-    BeginLook(*memo, nowMs);
+    BeginLook(*memo, nowMs, ended);
     ThreatWish const wish = WishOf(*botAI->enthusiasm, nowMs, EnthusiasmConfigValues());
     float const reach = ThreatReachYards(bot->IsPvP() ? Threat::Attackable : Threat::Near);
     Sides sides(bot, picture);

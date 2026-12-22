@@ -32,7 +32,8 @@ namespace WorldPvp
 // look
 Threat ThreatOf(PlayerbotAI* botAI, Player* player);
 
-// The picture's fill, per player: one of the other faction whose PvP flag is up and that is on no flight path
+// The picture's fill, per player: one of the other faction whose PvP flag is up, neither of the two on a flight path or
+// in a sanctuary
 bool ShowsEnemyFlag(Player const* bot, Player* player);
 // The picture's fill, after the last unit: the threats' reach and height band, and the PvpThreat rows. A walk over the
 // units without a flagged enemy player and without a threat of the picture before

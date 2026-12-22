@@ -5,9 +5,10 @@
  */
 
 // Standalone check of who is a threat to a bot in the open world (src/Ai/World/Pvp/PvpThreatRules.h, WP66): every row
-// of the rule, the sides around a far and a near foe, the hold and each end, what is answered between two pictures, and
-// the row's amount. Then how the rules of awareness and steering read a player's reach: not at all with the switch off,
-// and with it on as a creature's but for the four differences (busy, height, never taken, it moves on). Build (module
+// of the rule, the sides around a far and a near foe, that nobody the bot would start on is a threat, the hold and each
+// end, what is answered between two pictures, and the row's amount. Then how the rules of awareness and steering read a
+// player's reach: not at all with the switch off, and with it on as a creature's but for the four differences (busy,
+// height, never taken, it moves on). Build (module
 // root):
 //   clang++ -std=c++20 -Wall -Wextra -I src/Ai/World/Pvp -I src/Ai/Awareness -I src/Ai/Steering -I src/Ai/Base/Table
 //       -I src/Ai/World/Rpg -I src/Bot -I src/Bot/Engine/Table -I src/Mgr/Travel tests/pvp-threat-selftest.cpp
@@ -20,6 +21,7 @@
 #include <vector>
 
 #include "AwarenessRules.h"
+#include "PvpFlagRules.h"
 #include "PvpThreatRules.h"
 #include "SteeringRules.h"
 
@@ -197,6 +199,59 @@ void TestSides()
     Check(shift(crowd, 1) > 0.0f, "sides: a crowd past the array");
 }
 
+// The entering check (Judge) and this rule on the same sides: whom a bot would start on is never a threat to it, over
+// the traits, the value, the group's hold, the colour, the graveyard, the objective and the enemies' number and health
+void TestAgreement()
+{
+    int starts = 0;
+    int threats = 0;
+    int calm = 0;
+    std::string problem;
+    for (float aggression : {-1.0f, -0.5f, 0.0f, 0.5f, 1.0f})
+        for (float caution : {-1.0f, 0.0f, 1.0f})
+            for (int step = 0; step < 50; ++step)
+                for (int mask = 0; mask < 8; ++mask)
+                    for (Colour colour : {Colour::Green, Colour::Yellow, Colour::Orange})
+                        for (float health : {0.1f, 0.6f, 1.0f})
+                            for (std::size_t enemies : {1, 2})
+                            {
+                                // Off every threshold: on one, a value refuses the start and is a threat (TestRule)
+                                BotEnthusiasm bot = Bot(2.0 * step + 0.77, aggression, caution);
+                                bot.atObjective = (mask & 1) != 0;
+                                bot.groupEngaged = (mask & 2) != 0;
+                                SetFlee(bot, VALUES);
+                                NewView(bot, false, 0, VALUES);
+                                std::vector<SidePlayer> players = {{0.0f, 0.0f, true, Colour::Yellow, 1.0f},
+                                                                   {30.0f, 0.0f, false, colour, health}};
+                                if (enemies == 2)
+                                    players.push_back({35.0f, 0.0f, false, Colour::Yellow, 1.0f});
+                                bot.balance = BalanceAgainst(players, 1, VALUES);
+                                bot.nearGraveyard = (mask & 4) != 0;
+
+                                Entering entering;
+                                entering.facts = FactsFor(bot, colour, false, false);
+                                Judge(entering, bot, 0, true, VALUES);
+                                DropFacts drop;
+                                drop.value = ValueAt(bot, 0, VALUES);
+                                drop.line = bot.line;
+                                ThreatFacts facts = Even();
+                                facts.colour = colour;
+                                bool const entersNow = entering.enters && !DropsWilling(drop);
+                                bool const threat =
+                                    WhyThreat(facts, WishOf(bot, 0, VALUES), [&]()
+                                              { return BalanceJoinShift(bot.balance, VALUES); }) != ThreatWhy::None;
+                                starts += entersNow ? 1 : 0;
+                                threats += threat ? 1 : 0;
+                                calm += !entersNow && !threat ? 1 : 0;
+                                if (entersNow && threat && problem.empty())
+                                    problem = ": aggression " + std::to_string(aggression) + " caution " +
+                                              std::to_string(caution) + " value " + std::to_string(drop.value) +
+                                              " case " + std::to_string(mask);
+                            }
+    Check(problem.empty(), "agreement: a bot starts on a player it keeps away from" + problem);
+    Check(starts > 1000 && threats > 1000 && calm > 1000, "agreement: starts, threats and neither all occur");
+}
+
 struct Ended
 {
     uint64_t guid;
@@ -215,15 +270,15 @@ struct Look
     {
         ends.clear();
         notes.clear();
-        BeginLook(memo, nowMs);
+        auto const told = [this](HeldThreat const& threat, ThreatEnd end) { ends.push_back({threat.guid, end}); };
+        BeginLook(memo, nowMs, told);
         for (auto const& [guid, what] : players)
         {
             notes.push_back(NoteThreat(memo, guid, what.first, what.second, 20.0f, nowMs));
             if (notes.back().end != ThreatEnd::None)
                 ends.push_back({guid, notes.back().end});
         }
-        EndLook(memo, holdsEveryone, nowMs,
-                [this](HeldThreat const& threat, ThreatEnd end) { ends.push_back({threat.guid, end}); });
+        EndLook(memo, holdsEveryone, nowMs, told);
     }
 
     bool OneEnd(uint64_t guid, ThreatEnd end) const
@@ -288,9 +343,19 @@ void TestHold()
     crowd.At(start, many);
     Check(crowd.memo.count == THREATS_MAX && !crowd.notes.back().holds, "hold: no more than fit");
     std::size_t closed = 0;
-    CloseThreats(crowd.memo,
-                 [&closed](HeldThreat const&, ThreatEnd end) { closed += end == ThreatEnd::Closed ? 1 : 0; });
+    EndThreats(crowd.memo, ThreatEnd::Closed,
+               [&closed](HeldThreat const&, ThreatEnd end) { closed += end == ThreatEnd::Closed ? 1 : 0; });
     Check(closed == THREATS_MAX && !crowd.memo.count, "hold: a closed gate ends them all");
+
+    // No picture for as long as the hold: the same player met again is a new stay
+    Look gap;
+    gap.At(start, {{7, held}});
+    gap.At(start + 10 * SECOND - 1, {{7, held}});
+    Check(gap.ends.empty() && gap.memo.Find(7)->sinceMs == start, "hold: a gap within the hold is one stay");
+    gap.At(start + 20 * SECOND - 1, {{7, held}});
+    Check(gap.OneEnd(7, ThreatEnd::Lapsed) && gap.notes[0].began && gap.memo.count == 1 &&
+              gap.memo.Find(7)->sinceMs == start + 20 * SECOND - 1,
+          "hold: a longer one ends it, and it begins again");
 
     // The clock's wrap
     Look wrap;
@@ -476,6 +541,7 @@ int main()
     TestGate();
     TestWish();
     TestSides();
+    TestAgreement();
     TestHold();
     TestBetweenPictures();
     TestAmount();

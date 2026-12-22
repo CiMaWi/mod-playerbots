@@ -311,7 +311,7 @@ struct Seen
     // an enemy's (AW36b)
     bool guard = false;
     bool canAttackNow = false;   // a player of the other faction: the two may attack each other now
-    bool pvpFlagged = false;     // a player of the other faction with its PvP flag up, not on a flight path (WP66)
+    bool pvpFlagged = false;     // a player of the other faction with its PvP flag up (WorldPvp::ShowsEnemyFlag, WP66)
     std::int16_t levelDiff = 0;  // its level minus the bot's
     Rank rank = Rank::Normal;
     bool casts = false;
