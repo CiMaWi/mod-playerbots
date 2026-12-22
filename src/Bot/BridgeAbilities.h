@@ -145,7 +145,8 @@ struct AbilityRow
     // 2. The parameters, in the wire's order.
     std::span<ParamRow const> Params;
     // 3. The plausibility check after the common one (CommonRefusals): the group rule, a unit parameter seen by the
-    //    bot (else TargetNotVisible), then Check when there is one. Refusals lists every other reason the row gives.
+    //    bot (else TargetNotVisible), then Check when there is one. Refusals lists every other reason the row gives
+    //    a person; a bot as partner is refused before all of them (PartnerRefusal).
     GroupRule Group;
     Refusal GroupRefusal;
     CheckFn Check;

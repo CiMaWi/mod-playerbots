@@ -133,7 +133,9 @@ enum class Refusal : uint8_t
     QuestGivenUp,      // the bot gave it up before.
     QuestImpossible,   // listed as one no bot can finish.
     QuestOutranked,    // green while enough yellow quests wait.
-    QuestAbroad        // of another race's start zone.
+    QuestAbroad,       // of another race's start zone.
+    // LC29a: the partner is a bot and the act is no speech (PartnerRefusal). Not among a catalogue row's refusals.
+    OnlyTalk
 };
 
 // Formation only: the wire shapes, mapped to playerbots formations (close -> near, spread -> far, line -> line).
@@ -195,6 +197,15 @@ constexpr uint64_t StepScope(Intent operation, Result result, uint64_t scope, ui
     return operation == Intent::JoinGroup && result == Result::Applied ? botGroup : scope;
 }
 
+// LC.3: the acts that are speech. A new verb is none until it is named here.
+constexpr bool IsSpeech(Intent operation) { return operation == Intent::Emote; }
+
+// LC29a: whether the partner may ask for the act: a person (IsPersonPlayer) for any, a bot for speech only.
+constexpr Refusal PartnerRefusal(Intent operation, bool person)
+{
+    return person || IsSpeech(operation) ? Refusal::None : Refusal::OnlyTalk;
+}
+
 // Construct only on the stack in OllamaBotRandomChatter::OnUpdate, after MapMgr::Update joins its workers.
 // Friendship restricts ingress; that exact construction site remains a source-audited integration requirement.
 class PostMapJoin final
@@ -214,7 +225,7 @@ private:
 // check here. No order, game pointer, callback or phase scope is retained. Failed attempts must never be replayed.
 // DS.14: the bot acts as itself in a conversation with the partner (Order::Controller). Execute checks plausibility and
 // safety, never who leads the bot: the bot in the world, a bot, not in a battleground, not in flight, alive; the
-// partner online, allowed (PartnerAllowed) and of the bot's team; the captured group still the bot's; then each verb's
+// partner online and of the bot's team; the captured group still the bot's; then PartnerRefusal and each verb's
 // own rule (the goal verbs': Intent's list). A unit, quest or place given by name is looked up only after the common
 // and group rules and then passes the same checks as an id.
 //

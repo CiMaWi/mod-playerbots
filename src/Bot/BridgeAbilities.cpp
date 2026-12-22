@@ -99,11 +99,14 @@ Result Refuse(Refusal& why, Refusal reason)
     return Result::Rejected;
 }
 
-// The one admission test for a conversation partner: a player's own client, or the headless test player standing in
-// for one; never a bot. DS.11's later bot-to-bot conversations widen this one function. Any such player of the bot's
-// team may make any bot act: safe only because the user is the only player (DS.12); a server with several players
-// needs a per-bot partner rule here.
-bool PartnerAllowed(Player* partner) { return IsPersonPlayer(partner); }
+// The one admission test for a conversation partner: a person (a player's own client, or the headless test player
+// standing in for one) for every act, a bot for speech only (LC29a). Any person of the bot's team may make any bot
+// act: safe only because the user is the only player (DS.12); a server with several players needs a per-bot partner
+// rule here.
+Refusal PartnerCheck(AbilityRow const& row, Player* partner)
+{
+    return PartnerRefusal(row.Operation, IsPersonPlayer(partner));
+}
 
 using Planner::GoalApply::BridgeAnswer;
 using Planner::GoalApply::BridgeOrder;
@@ -906,7 +909,8 @@ constexpr RefusalText RefusalTexts[] = {
     {Refusal::QuestGivenUp, "quest_declined", BridgeTexts::Refusals::QUEST_GIVEN_UP},
     {Refusal::QuestImpossible, "quest_declined", BridgeTexts::Refusals::QUEST_IMPOSSIBLE},
     {Refusal::QuestOutranked, "quest_declined", BridgeTexts::Refusals::QUEST_OUTRANKED},
-    {Refusal::QuestAbroad, "quest_declined", BridgeTexts::Refusals::QUEST_ABROAD}};
+    {Refusal::QuestAbroad, "quest_declined", BridgeTexts::Refusals::QUEST_ABROAD},
+    {Refusal::OnlyTalk, "only_talk", BridgeTexts::Refusals::ONLY_TALK}};
 
 constexpr bool RefusalTextsInOrder()
 {
@@ -914,7 +918,7 @@ constexpr bool RefusalTextsInOrder()
         if (static_cast<std::size_t>(RefusalTexts[index].Code) != index)
             return false;
 
-    return static_cast<std::size_t>(Refusal::QuestAbroad) + 1 == std::size(RefusalTexts);
+    return static_cast<std::size_t>(Refusal::OnlyTalk) + 1 == std::size(RefusalTexts);
 }
 static_assert(RefusalTextsInOrder(), "one text per Refusal, in the enum's order");
 
@@ -1683,6 +1687,10 @@ std::string PlaceNamed(Player* bot, Player* partner, std::string const& text)
 Result RunRow(AbilityRow const& row, ActFacts& act, Refusal& why)
 {
     Player* bot = act.Bot;
+    Refusal const partner = PartnerCheck(row, act.Partner);
+    if (partner != Refusal::None)
+        return Refuse(why, partner);
+
     // Battlegrounds and arenas stay playerbots' own (DP.1); a flight path or death leaves the bot nothing to do.
     if (bot->InBattleground())
         return Refuse(why, Refusal::Battleground);
@@ -1802,8 +1810,8 @@ Result RunStep(PostMapJoin const& phase, AbilityRow const& row, Order const& ord
     PlayerbotAI* ai = bot ? GET_PLAYERBOT_AI(bot) : nullptr;
     Group* group = bot ? bot->GetGroup() : nullptr;
     ObjectGuid const groupGuid = group ? group->GetGUID() : ObjectGuid();
-    if (!bot || !bot->IsInWorld() || !ai || !ai->IsBotAI() || !PartnerAllowed(partner) ||
-        bot->GetTeamId() != partner->GetTeamId() || groupGuid != ObjectGuid(scope))
+    if (!bot || !bot->IsInWorld() || !ai || !ai->IsBotAI() || !partner || bot->GetTeamId() != partner->GetTeamId() ||
+        groupGuid != ObjectGuid(scope))
         return Result::Rejected;
 
     ActFacts act{phase, order, ai, bot, partner, group, nullptr, {}, 0};

@@ -952,6 +952,10 @@ inline constexpr char const* QUEST_IMPOSSIBLE = "That is a quest you cannot fini
 inline constexpr char const* QUEST_OUTRANKED = "You have other quests that come first.";
 inline constexpr char const* QUEST_ABROAD = "The quests of this land are for its own young folk, not for you.";
 
+// What the model is told when the reason is only_talk (LC29a): the one who asked is another bot, and the act is more
+// than speech.
+inline constexpr char const* ONLY_TALK = "With them you only talk; you do nothing else at their word.";
+
 // ---------------------------------------------------------------------------------------------
 // Told by the chat module (mod-ollama-chat), not by the registry
 // ---------------------------------------------------------------------------------------------
