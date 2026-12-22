@@ -689,11 +689,6 @@ inline constexpr char const* USE_ITEM_ITEM = "An item you wear or carry, by name
 inline constexpr char const* USE_ITEM_TARGET =
     "Whom or what it is used on, by name; your own name for yourself or when it needs no target.";
 
-// The catalogue's sentence of the act attack_own_target.
-inline constexpr char const* ATTACK_OWN_TARGET_SENTENCE = "Attack the enemy you have targeted.";
-
-// The catalogue's sentence of the target parameter of attack.
-inline constexpr char const* ATTACK_TARGET = "The enemy you have targeted, by name.";
 }  // namespace Acts
 
 // ---------------------------------------------------------------------------------------------

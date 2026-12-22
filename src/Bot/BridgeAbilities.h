@@ -34,10 +34,8 @@ class PlayerbotAI;
 // or a count (Count). A row taking a unit, quest, item or spell name lists UnknownName. A topic takes at most one
 // parameter, of a name kind: its text is ReadBotStateTopic's argument and the topic's reader looks it up. A topic
 // marked Lines answers in-world sentences, each item's text one (the record topics' form); every topic beyond the first
-// fourteen does (TopicRowsValid). A row marked OldFormOnly keeps an old wire verb working (FindRow, IntentWord) but is
-// not in the catalogue: such rows close the table, and AbilityRows lists the others, the catalogue's acts in order
-// (mod-ollama-chat pairs them by position). Plain data and no game type, so a selftest or a module wire can read the
-// table.
+// fourteen does (TopicRowsValid). AbilityRows lists the catalogue's acts in order (mod-ollama-chat pairs them by
+// position). Plain data and no game type, so a selftest or a module wire can read the table.
 namespace PlayerbotBridge
 {
 enum class ParamKind : uint8_t
@@ -161,29 +159,17 @@ struct AbilityRow
     // 7. The selftest proves each row applies and gives each listed refusal. Each applied, failed or refused order
     //    writes one BridgeAct event to the world log: source word Name, id the Refusal (0 when none), amount the
     //    Result.
-    // 8. A verb of the old wire form only (LC17a: attack_own_target, replaced by attack): out of the catalogue and of
-    //    AbilityRows, not part of the hash.
-    bool OldFormOnly = false;
 };
 
-// Null for a verb without a row: the three without an effect (IsUnavailable) and any value outside the enum. Both
-// find an OldFormOnly row too.
+// Null for a value outside the enum.
 AbilityRow const* FindRow(Intent operation);
 AbilityRow const* FindRow(std::string_view name);
-// The rows the catalogue lists, in its order: every row but the OldFormOnly ones.
+// The rows the catalogue lists, in its order.
 std::span<AbilityRow const> AbilityRows();
 
-// Regroup, AssignRole and DungeonClear: wire verbs with no safe playerbots effect; Execute answers Unavailable.
-bool IsUnavailable(Intent operation);
-
-// The number of Intent values: the rows' verbs and the three without one (BridgeAbilities.cpp checks it against the
-// table). A new verb is appended to Intent, given its row and counted here; mod-ollama-chat asserts its own count.
+// The number of Intent values (BridgeAbilities.cpp checks that each has a row). A new verb is appended to Intent and
+// given its row.
 constexpr std::size_t IntentCount = static_cast<std::size_t>(Intent::GroupAim) + 1;
-
-// The wire's verb of an operation: its row's name, else the word the three without a row have on the wire; empty for
-// a value outside the enum. FindIntent is the inverse: a row by name, then the three; none for any other word.
-char const* IntentWord(Intent operation);
-std::optional<Intent> FindIntent(std::string_view word);
 
 // The refusals every row may give, in check order (Battleground, Travelling, Dead).
 std::span<Refusal const> CommonRefusals();

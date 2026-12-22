@@ -236,18 +236,6 @@ Result FocusHealOnce(ActFacts const& act, Refusal& why)
 // Following needs the partner near: on the bot's map and in its instance.
 Refusal FollowCheck(ActFacts const& act) { return act.Bot->IsInMap(act.Partner) ? Refusal::None : Refusal::TooFar; }
 
-Refusal AttackCheck(ActFacts const& act)
-{
-    // The bot's own target: its selection, or the unit it fights while the selection is elsewhere.
-    if (act.Bot->GetTarget() != act.Target->GetGUID() && act.Bot->GetVictim() != act.Target)
-        return Refusal::NoTarget;
-
-    if (act.Bot->IsMounted())
-        return Refusal::CannotNow;
-
-    return Refusal::None;
-}
-
 Result AttackOnce(ActFacts const& act, Refusal&)
 {
     // The bot already fights the unit: the order is in effect (AttackAction would refuse an attack it already runs)
@@ -804,9 +792,7 @@ bool InGroup(GroupRule rule, ActFacts const& act)
 // Choice parameters: the raid icons by index and the formation shapes by FormationShape value minus one (their words
 // are in BridgeTexts.h).
 
-// LC.29: an attack by name means an enemy creature, never a player. AttackParams are the old form's own target.
-constexpr ParamRow AttackParams[] = {
-    {"target", ParamKind::Unit, OrderField::Target, BridgeTexts::Acts::ATTACK_TARGET, {}, UnitFilter::Enemy}};
+// LC.29: an attack by name means an enemy creature, never a player.
 constexpr ParamRow AttackByNameParams[] = {
     {"target", ParamKind::Unit, OrderField::Target, BridgeTexts::Acts::ATTACK_BY_NAME_TARGET, {}, UnitFilter::Enemy}};
 constexpr ParamRow PullParams[] = {
@@ -852,8 +838,6 @@ constexpr Refusal FollowRefusals[] = {Refusal::NotWithYou,   Refusal::TooFar,   
                                       Refusal::GoalHeld,     Refusal::NoRoute,     Refusal::CannotNow,
                                       Refusal::AlreadyThere, Refusal::UnknownPlace};
 constexpr Refusal FleeRefusals[] = {Refusal::CannotNow};
-constexpr Refusal AttackRefusals[] = {Refusal::UnknownName, Refusal::TargetNotVisible, Refusal::NoTarget,
-                                      Refusal::CannotNow};
 constexpr Refusal AttackByNameRefusals[] = {Refusal::UnknownName, Refusal::TargetNotVisible, Refusal::CannotNow};
 constexpr Refusal PullRefusals[] = {Refusal::NotInGroup, Refusal::UnknownName, Refusal::TargetNotVisible,
                                     Refusal::TooFar, Refusal::CannotNow};
@@ -885,15 +869,6 @@ constexpr Refusal SeatRefusals[] = {Refusal::GroupFull, Refusal::Over, Refusal::
 constexpr Refusal AimRefusals[] = {Refusal::NotWithYou, Refusal::NoCompany, Refusal::UnknownName, Refusal::CannotNow};
 
 constexpr Refusal Common[] = {Refusal::Battleground, Refusal::Travelling, Refusal::Dead};
-
-// The verbs without a row, with their words on the wire.
-struct NoEffectVerb
-{
-    Intent Operation;
-    char const* Word;
-};
-constexpr NoEffectVerb NoEffect[] = {
-    {Intent::Regroup, "regroup"}, {Intent::AssignRole, "assign_role"}, {Intent::DungeonClear, "dungeon_clear"}};
 
 // Indexed by Refusal; the words and sentences the bridge wire already uses.
 constexpr RefusalText RefusalTexts[] = {
@@ -1289,43 +1264,9 @@ constexpr AbilityRow Rows[] = {
      .Refusals = AimRefusals,
      .Effect = AimOnce,
      .Done = Completion::AtOnce,
-     .StatePhrase = BridgeTexts::Acts::GROUP_AIM_STATE},
-    // The old form's own-target attack (mod-ollama-chat's frozen verbs, LC.23); the catalogue offers attack.
-    {.Operation = Intent::AttackOwnTarget,
-     .Name = "attack_own_target",
-     .Sentence = BridgeTexts::Acts::ATTACK_OWN_TARGET_SENTENCE,
-     .Params = AttackParams,
-     .Group = GroupRule::None,
-     .GroupRefusal = Refusal::None,
-     .Check = AttackCheck,
-     .Refusals = AttackRefusals,
-     .Effect = AttackOnce,
-     .Done = Completion::TargetGone,
-     .StatePhrase = BridgeTexts::Acts::ATTACK_STATE,
-     .OldFormOnly = true}};
+     .StatePhrase = BridgeTexts::Acts::GROUP_AIM_STATE}};
 
-// The rows the catalogue lists come first; the old form's rows close the table (AbilityRows is the first part).
-constexpr std::size_t ListedRows()
-{
-    std::size_t listed = 0;
-    while (listed < std::size(Rows) && !Rows[listed].OldFormOnly)
-        ++listed;
-
-    return listed;
-}
-
-constexpr bool OldFormRowsClose()
-{
-    for (std::size_t index = ListedRows(); index < std::size(Rows); ++index)
-        if (!Rows[index].OldFormOnly)
-            return false;
-
-    return true;
-}
-
-static_assert(OldFormRowsClose(), "the old form's rows close the table, after every row the catalogue lists");
-
-static_assert(std::size(Rows) + std::size(NoEffect) == IntentCount, "every Intent has a row or a word without one");
+static_assert(std::size(Rows) == IntentCount, "every Intent has a row");
 
 // Execute's body below it: one outcome per step that ran after the admission.
 Result ExecuteSteps(PostMapJoin const& phase, std::span<Order const> steps, std::function<bool()> const& authorize,
@@ -1403,16 +1344,6 @@ Result PersonFollow(PlayerbotAI* ai, Player* partner, Refusal& why)
     return RunCommand(follow, "follow", "", partner);
 }
 
-Result Execute(PostMapJoin const& phase, Order const& order, std::function<bool()> const& authorize, Refusal* why)
-{
-    std::vector<StepOutcome> outcomes;
-    Result const result = ExecuteSteps(phase, std::span<Order const>(&order, 1), authorize, outcomes);
-    if (why)
-        *why = result == Result::Rejected && !outcomes.empty() ? outcomes.back().Why : Refusal::None;
-
-    return result;
-}
-
 Result Execute(PostMapJoin const& phase, std::span<Order const> steps, std::function<bool()> const& authorize,
                std::vector<StepOutcome>* outcomes)
 {
@@ -1452,37 +1383,7 @@ AbilityRow const* FindRow(std::string_view name)
     return nullptr;
 }
 
-std::span<AbilityRow const> AbilityRows() { return std::span<AbilityRow const>(Rows).first(ListedRows()); }
-
-bool IsUnavailable(Intent operation)
-{
-    return std::any_of(std::begin(NoEffect), std::end(NoEffect),
-                       [operation](NoEffectVerb const& verb) { return verb.Operation == operation; });
-}
-
-char const* IntentWord(Intent operation)
-{
-    if (AbilityRow const* row = FindRow(operation))
-        return row->Name;
-
-    for (NoEffectVerb const& verb : NoEffect)
-        if (verb.Operation == operation)
-            return verb.Word;
-
-    return "";
-}
-
-std::optional<Intent> FindIntent(std::string_view word)
-{
-    if (AbilityRow const* row = FindRow(word))
-        return row->Operation;
-
-    for (NoEffectVerb const& verb : NoEffect)
-        if (word == verb.Word)
-            return verb.Operation;
-
-    return std::nullopt;
-}
+std::span<AbilityRow const> AbilityRows() { return Rows; }
 
 std::span<Refusal const> CommonRefusals() { return Common; }
 
@@ -1928,11 +1829,9 @@ Result ExecuteSteps(PostMapJoin const& phase, std::span<Order const> steps, std:
     for (std::size_t index = 0; index < steps.size(); ++index)
     {
         Order const& order = steps[index];
-        // No row: no safe playerbots effect (pull and regroup, DS.9; no role setter; dungeon clear is another
-        // module), or no verb at all.
         AbilityRow const* row = FindRow(order.Operation);
         if (!row)
-            return IsUnavailable(order.Operation) ? Result::Unavailable : Result::Rejected;
+            return Result::Rejected;
 
         if (order.Bot != first.Bot || order.Controller != first.Controller || order.Group != first.Group ||
             Malformed(row, order))
