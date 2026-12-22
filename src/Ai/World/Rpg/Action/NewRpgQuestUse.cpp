@@ -39,8 +39,8 @@
 // a creature of the rule, alive or lying dead as it wants, or an object of it (an item on an object, a lock's key, a
 // spell focus), walks into the spell's range and asks the item-use framework with the caller quest (the game's own use
 // handler casts it). A class spell rule is the bot's own cast at the creature. A timed use is waited for, the bot's AI
-// held through its channel; the quest log says whether it counted; a refusal waiting cannot change ends the order with
-// its cause word (QuestUseExecRules.h)
+// held through its channel; the quest log says whether it counted; a refusal waiting cannot change closes the need with
+// its cause word (CloseWorked, QuestUseExecRules.h)
 namespace
 {
 using Planner::QuestExec::UseAct;

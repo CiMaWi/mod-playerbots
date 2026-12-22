@@ -168,8 +168,10 @@ bool NewRpgDoQuestAction::SeekTalk(NewRpgInfo::DoQuest& data, float maxYards)
         Planner::QuestExec::TalkAct const act = Planner::QuestExec::TalkVerdict(See(bot, data, creature, talk));
         // One busy (a script's phase, a fight) is waited for: the look round of the place is held while it is in sight
         if (act == Planner::QuestExec::TalkAct::NoInteract)
+        {
             data.lastEngage = getMSTime();
-        data.chainUse.Engaged(data.questId, Planner::QuestExec::ObjectiveOf(data.place), data.lastEngage);
+            data.chainUse.Engaged(data.questId, Planner::QuestExec::ObjectiveOf(data.place), data.lastEngage);
+        }
         if (act != Planner::QuestExec::TalkAct::Walk && act != Planner::QuestExec::TalkAct::Hello)
             continue;
         float const yards = bot->GetDistance(creature);
