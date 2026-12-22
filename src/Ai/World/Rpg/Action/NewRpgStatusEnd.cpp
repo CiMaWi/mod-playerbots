@@ -308,6 +308,10 @@ void RpgStatus::Reset(PlayerbotAI* botAI, bool farTeleport)
     std::optional<std::pair<GatherRate::Span, uint32>> gathering;
     if (auto const* const gather = std::get_if<NewRpgInfo::DoGather>(&info.data))
         gathering.emplace(gather->span, gather->spanStartMs);
+    // An errand trip the reset drops writes its end row as at every end; its minutes run from the status's start
+    if (auto const* const errands = std::get_if<NewRpgInfo::Errands>(&info.data);
+        errands && list.status == StatusEnd::ResetEffect::Fresh && botAI->GetBot())
+        EndErrands(botAI, *errands, StatusEnd::Outcome::Interrupted);
     // The held trip first: kept with its holder across a far teleport, else ended without a row (as its status)
     hold.Reset(farTeleport);
     StatusEnd::ApplyReset(list.status, info);
