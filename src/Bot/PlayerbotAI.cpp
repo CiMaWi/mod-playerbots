@@ -72,6 +72,7 @@
 #include "GroupPurposeMgr.h"
 #include "GuildMgr.h"
 #include "HeldTrip.h"
+#include "HiddenMemory.h"
 #include "ItemBuffRules.h"
 #include "ItemUsable.h"
 #include "ItemUse.h"
@@ -633,6 +634,10 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         if ((early & BotWork::Order) && AwarenessRedirect::Update(this, bot))
             return;
 
+        // What the bot sees of enemies that can hide, before the layer and the AI read it (HiddenMemory.h)
+        if (GetWork() & BotWork::Hidden)
+            HiddenMemory::Update(this, bot);
+
         // The steering layer's step on its own clock (Steering.h, awareness-2 AS5b); it does not take the update
         if (early & BotWork::Steer)
             Steering::Update(this, bot);
@@ -887,7 +892,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
 
                 // Ensure bot is facing target if necessary (G2a: the natural turn where it applies, else the snap)
                 if (spellTarget && !bot->HasInArc(CAST_ANGLE_IN_FRONT, spellTarget) &&
-                    (spellInfo->FacingCasterFlags & SPELL_FACING_FLAG_INFRONT))
+                    (spellInfo->FacingCasterFlags & SPELL_FACING_FLAG_INFRONT) && bot->CanSeeOrDetect(spellTarget))
                     FaceTarget(spellTarget, TurnSnapSite::CastUpdate);
 
                 // The own cast as the bot sees it; stopped for a kick (user note 1) the engine runs in this check

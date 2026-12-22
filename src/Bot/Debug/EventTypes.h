@@ -59,6 +59,7 @@ enum class EventType : uint8_t
     GroupLeave,  // a bot left a group, with the cause
     Heard,       // groups-2 GR28b: a bot's chat line reached a test player: src the channel, id the hearer, amount type
     Hearth,
+    Hidden,  // positioning VP10: a bot's memory of an enemy that hid was made or ended
     Inventory,
     ItemIn,
     ItemOut,
@@ -212,6 +213,7 @@ constexpr std::array<TypeRow, EVENT_TYPE_COUNT> TYPES = {{
     {EventType::GroupLeave, "GroupLeave", ROW_ONLY},
     {EventType::Heard, "Heard", ROW_ONLY},
     {EventType::Hearth, "Hearth", ROW_ONLY},
+    {EventType::Hidden, "Hidden", ROW_ONLY},
     {EventType::Inventory, "Inventory", ROW_ONLY},
     {EventType::ItemIn, "ItemIn", ROW_ONLY},
     {EventType::ItemOut, "ItemOut", ROW_ONLY},

@@ -14,6 +14,7 @@
 #include <compare>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <numbers>
 #include <optional>
 #include <span>
@@ -32,6 +33,7 @@ constexpr std::size_t WATCH_MAX = 8;
 constexpr std::size_t RECORDS_MAX = 4;
 constexpr std::size_t PLACES = 128;
 constexpr std::size_t CELLS_MAX = 4;  // rays of one learning step, all records together
+constexpr std::size_t RAYS_MAX = 2;   // rays of one step to enemies
 constexpr std::size_t CHANGES_MAX = RECORDS_MAX + 1;
 constexpr float NO_YARDS = 1000.0f;
 
@@ -886,7 +888,65 @@ inline void Clear(Memory& memory, EnemyKey key)
     DropWatch(memory, key);
 }
 
+// --- What the writer asks at a step
+
+// The look that gets the step's ray number `ray`, looks.size() for none: the first ray goes to an enemy in stealth,
+// else each to the one that has waited longest. A second one in stealth waits its turn, so two of them starve nobody
+inline std::size_t RayFor(Memory const& memory, std::span<Look const> looks, std::size_t ray, std::uint32_t nowMs)
+{
+    std::size_t best = looks.size();
+    bool bestStealth = false;
+    std::uint32_t bestWait = 0;
+    for (std::size_t i = 0; i < looks.size(); ++i)
+    {
+        if (!looks[i].perceived || looks[i].rayed || looks[i].dead)
+            continue;
+        std::uint32_t wait = std::numeric_limits<std::uint32_t>::max();
+        for (std::size_t w = 0; w < memory.watchCount; ++w)
+            if (memory.watches[w].key == looks[i].key && memory.watches[w].rayMs)
+                wait = nowMs - memory.watches[w].rayMs;
+        bool const stealth = ray == 0 && looks[i].stealthed;
+        if (best != looks.size() && (stealth != bestStealth ? bestStealth : wait <= bestWait))
+            continue;
+        best = i;
+        bestStealth = stealth;
+        bestWait = wait;
+    }
+    return best;
+}
+
+// Perceived at the last step or since, and no longer: true once a loss, whether or not it makes a record. Before SeeAll
+inline bool LostNow(Memory const& memory, Look const& look, std::uint32_t lastStepMs)
+{
+    if (look.perceived)
+        return false;
+    for (std::size_t i = 0; i < memory.watchCount; ++i)
+        if (memory.watches[i].key == look.key)
+            return static_cast<std::int32_t>(memory.watches[i].knownMs - lastStepMs) >= 0;
+    return false;
+}
+
+// Whom a call names: the ally nearest to where the caller saw the enemy. `allies` is not empty
+inline std::size_t AllyNear(std::span<Mate const> allies, Point seen)
+{
+    std::size_t best = 0;
+    for (std::size_t i = 1; i < allies.size(); ++i)
+        if (YardsBetween(allies[i].x, allies[i].y, seen.x, seen.y) <
+            YardsBetween(allies[best].x, allies[best].y, seen.x, seen.y))
+            best = i;
+    return best;
+}
+
 // --- Step
+
+// The next Advance moves a place
+inline bool MovesDue(Memory const& memory, std::uint32_t nowMs)
+{
+    for (Record const& record : memory.records)
+        if (record.placed && nowMs - record.movedMs >= MOVE_MS)
+            return true;
+    return false;
+}
 
 // Moves every record up to now and ends what is over. Returns the number of rows in `out`
 inline std::size_t Advance(Memory& memory, Around const& around, std::uint32_t nowMs,

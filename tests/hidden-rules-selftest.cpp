@@ -1280,8 +1280,113 @@ void Readers()
           "nothing castable, no place");
 }
 
+// The writer's step (HiddenMemory.cpp, VP10): looks of 0.2 s, two rays, the hook at the cast. A runner's record lies at
+// the cast's place with the hook, within a step's way without it; a loss is told once, record or not
+void WriterSteps()
+{
+    for (bool hook : {true, false})
+        for (float offset = 0.0f; offset < 200.0f; offset += 25.0f)
+        {
+            World world;
+            world.eyes.level = 80;
+            Enemy enemy;
+            enemy.guid = 77;
+            enemy.playerClass = HR::ROGUE;
+            enemy.x = 12.0f;
+            HR::Memory memory;
+            std::uint32_t lastStepMs = 1000;
+            int losses = 0;
+            float const startY = -7.0f;
+            std::uint32_t const castMs = 2000 + static_cast<std::uint32_t>(offset);
+            auto const go = [&](std::uint32_t ms)
+            { enemy.y = startY + 7.0f * static_cast<float>(ms - 1000) / 1000.0f; };
+            go(castMs);
+            float const castY = enemy.y;
+            for (std::uint32_t ms = 1000; ms <= 3000; ms += 200)
+            {
+                if (ms > castMs && enemy.hide == HR::Hide::None)
+                {
+                    go(castMs);
+                    if (hook)
+                        HR::Act(memory, LookAt(world, enemy, castMs), HR::Hide::Vanish, castMs);
+                    enemy.hide = HR::Hide::Vanish;
+                    enemy.hidMs = castMs;
+                    enemy.stealth = 415;
+                }
+                go(ms);
+                HR::Look const look = LookAt(world, enemy, ms);
+                losses += HR::LostNow(memory, look, lastStepMs);
+                HR::SeeAll(memory, std::span(&look, 1), BOT, ms, [](HR::Look const&, HR::Change const&) {});
+                lastStepMs = ms;
+            }
+            Check(0, losses == 1, "writer: a loss is told once");
+            if (!Check(2, memory.records.size() == 1, "writer: a runner that hides leaves a record"))
+                continue;
+            HR::Record const& record = memory.records[0];
+            Check(2, Near(record.last.y, castY, hook ? 0.001f : 1.41f), "writer: the record's place");
+            Check(2, record.source == HR::Source::Saw && (!hook || record.last.ms == castMs), "writer: it saw it go");
+        }
+
+    // Never in sight: a loss, and no record; behind a wall: neither
+    for (bool hides : {true, false})
+    {
+        World world;
+        world.walls.push_back({6.0f, -30.0f, 6.0f, 30.0f});
+        Enemy enemy;
+        enemy.guid = 78;
+        enemy.playerClass = HR::DRUID;
+        enemy.x = 12.0f;
+        HR::Memory memory;
+        HR::Look look = LookAt(world, enemy, 1000);
+        HR::See(memory, look, BOT, 1000);
+        look = LookAt(world, enemy, 1200);
+        look.perceived = !hides;
+        Check(0, HR::LostNow(memory, look, 1000) == hides, "writer: what is a loss");
+        HR::See(memory, look, BOT, 1200);
+        Check(hides ? 3 : 4, memory.records.empty(), "writer: a record of what was never in sight");
+    }
+
+    // Rays: one in stealth first, the others in turn; nobody waits for ever behind two in stealth
+    HR::Memory memory;
+    std::array<std::uint32_t, 5> asked{};
+    std::uint32_t longest = 0;
+    for (std::uint32_t ms = 1000; ms <= 9000; ms += 200)
+    {
+        std::array<HR::Look, 5> looks{};
+        for (std::size_t i = 0; i < looks.size(); ++i)
+        {
+            looks[i].key = HR::EnemyKey::Of(i + 1);
+            looks[i].playerClass = HR::ROGUE;
+            looks[i].perceived = i != 4;  // the last is hidden: no ray
+            looks[i].stealthed = i < 2;
+        }
+        bool first = false;
+        for (std::size_t ray = 0; ray < HR::RAYS_MAX; ++ray)
+        {
+            std::size_t const at = HR::RayFor(memory, looks, ray, ms);
+            if (!Check(0, at < 4, "writer: a ray for nobody, or to a hidden enemy"))
+                return;
+            first |= ray == 0 && looks[at].stealthed;
+            looks[at].rayed = looks[at].inSight = true;
+            asked[at] = ms;
+        }
+        Check(0, first, "writer: the first ray goes to stealth");
+        HR::SeeAll(memory, looks, BOT, ms, [](HR::Look const&, HR::Change const&) {});
+        for (std::size_t i = 0; ms > 2000 && i < 4; ++i)
+            longest = std::max(longest, ms - asked[i]);
+    }
+    Check(0, longest <= HR::FRESH_MS, "writer: an enemy waits too long for a ray");
+    HR::Look none;
+    Check(0, HR::RayFor(memory, std::span(&none, 1), 0, 9000) == 1, "writer: no ray without an enemy");
+
+    std::array<HR::Mate, 3> const allies{{{0.0f, 0.0f}, {20.0f, 0.0f}, {0.0f, 30.0f}}};
+    Check(0, HR::AllyNear(allies, {17.0f, 4.0f}) == 1 && HR::AllyNear(allies, {1.0f, 1.0f}) == 0,
+          "writer: a call names the ally nearest");
+}
+
 void HandMade()
 {
+    WriterSteps();
     LostInFront();
     BehindWall();
     Starts();

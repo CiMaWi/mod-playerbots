@@ -46,6 +46,7 @@
 #include "GridNotifiersImpl.h"
 #include "Group.h"
 #include "HeldTrip.h"
+#include "HiddenMemory.h"
 #include "ItemUsable.h"
 #include "LastSpellCastValue.h"
 #include "Log.h"
@@ -664,6 +665,8 @@ void Build(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowMs, s
     {
         Unit* unit = ObjectAccessor::GetUnit(*bot, ObjectGuid(picture.units[i].guid));
         picture.units[i].inSight = unit && bot->IsWithinLOSInMap(unit);
+        if (botAI && unit && picture.units[i].type == UnitType::Player)
+            HiddenMemory::Meet(botAI, unit);
     }
     picture.builtMs = nowMs;
     store.built = true;
@@ -3207,6 +3210,9 @@ void OnFightTick(PlayerbotAI* botAI)
         entered(combat.GetPvECombatRefs());
         entered(combat.GetPvPCombatRefs());
     }
+    if (!(botAI->GetWork() & BotWork::Hidden))
+        for (auto const& [guid, ref] : bot->GetCombatManager().GetPvPCombatRefs())
+            HiddenMemory::Meet(botAI, ref->GetOther(bot));
     // A dead bot's fight is not judged (its references drop at the death)
     AwarenessRules::FightWhy why = AwarenessRules::UnitsChanged(lastRefs, refs, newcomer);
     // AT5a: an enemy that could not act acts again: judged again, as at a join
