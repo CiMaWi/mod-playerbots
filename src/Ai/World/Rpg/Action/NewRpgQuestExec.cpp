@@ -753,7 +753,12 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
         run.placeAt = Planner::QuestFieldExec::Stamp(now);
     // Questing WQ43 (L4): a bot still closing on its aim, between its fights, restarts the walk's bound
     // AU3d (AU.12): the walk's bound counts only the time the bot could walk: not a fight, nor the rest after it
-    Planner::QuestFieldExec::NoteActing(run, now, Awareness::FightedMs(botAI, run.tickAt, now), !bot->IsStandState());
+    // Pathing-2 PB16b: nor the time under the order's own trip, which ends by its own clocks
+    BotTravel& travel = botAI->GetTravel();
+    HeldTrip const* const trip = travel.Trip();
+    bool const tripHeld = trip && travel.TripHolder() == static_cast<uint32>(botAI->rpgInfo.GetStatus());
+    Planner::QuestFieldExec::NoteActing(run, now, Awareness::FightedMs(botAI, run.tickAt, now), !bot->IsStandState(),
+                                        tripHeld);
     Planner::QuestFieldExec::NoteCloser(run, yards, now);
     partRow("quest exec end", BotStepRows::PartEnd);
     // The order's own end (QuestFieldExec::End); of its ends only no_ender writes failure rows, and a hand-in the
@@ -765,6 +770,13 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
         std::function<bool(uint32)> elsewhere = [](uint32) { return false; };
         if (*found == Planner::QuestOrderEnd::NoEnder)
             elsewhere = NewRpgInternal::OrderEnderElsewhere(bot, run.order);
+        // Pathing-2 PB16b: a walk that ran out of time, with the bound and the trip it held then
+        if (*found == Planner::QuestOrderEnd::Time && !run.arrivedAt)
+            Trace(bot, "order_time", "walk", yards, data.questId,
+                  {{"bound_min", Planner::QuestFieldExec::WalkBoundMinutes(run.order)},
+                   {"walk_min", run.order.walkMinutes},
+                   {"trip_s", tripHeld ? trip->routeSeconds : -1.0f},
+                   {"paused_s", run.pausedMs / static_cast<float>(IN_MILLISECONDS)}});
         // Planner PT5: nor is one whose ender is away (dead or despawned, a respawn pending): no row, held for the
         // respawn
         Planner::QuestOrderEnd const end = Planner::QuestFieldExec::NameEnd(

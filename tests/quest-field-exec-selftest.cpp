@@ -3497,6 +3497,31 @@ void ActingWalk()
     Check(X::End(run, now, false) == QuestOrderEnd::Time && now - start - run.pausedMs >= boundMs &&
               now - start - run.pausedMs < boundMs + 2000 && walked < boundMs,
           "AU3d: the walk ends time once the acting walk reaches the bound");
+    // Pathing-2 PB16b: a trip of the order longer than the bound ends by its arrival, not `time`; the walk after a
+    // trip that never arrived still ends `time`
+    QuestOrderRun tripped = fresh(start);
+    std::uint32_t on = start;
+    X::NoteActing(tripped, on, 0, false, true);
+    bool cut = false;
+    while (on - start < 3 * boundMs)
+    {
+        on += 5000;
+        X::NoteActing(tripped, on, 0, false, true);
+        cut = cut || X::End(tripped, on, false).has_value();
+    }
+    QuestOrderRun arrived = tripped;
+    arrived.arrivedAt = on;
+    Check(!cut && X::End(arrived, on, false) != QuestOrderEnd::Time,
+          "PB16b: a trip three times the bound long does not end time, and its arrival stands");
+    std::uint32_t const after = on;
+    while (!X::End(tripped, on, false).has_value() && on - after < 2 * boundMs)
+    {
+        on += 1000;
+        X::NoteActing(tripped, on, 0, false);
+    }
+    Check(X::End(tripped, on, false) == QuestOrderEnd::Time && on - after >= boundMs - 1000 &&
+              on - after <= boundMs + 1000,
+          "PB16b: the walk without a trip still ends time at the bound");
     // a bot that stands, or sits, with no fight: today's bound, to the millisecond
     for (bool const sits : {false, true})
     {

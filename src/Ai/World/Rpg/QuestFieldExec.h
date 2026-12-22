@@ -134,10 +134,13 @@ constexpr std::uint32_t REST_GRACE_MS = 10 * 1000;
 constexpr std::uint32_t REST_MAX_MS = 60 * 1000;
 
 // The walk's acting clock, each executor tick before the arrival: the span since the last tick is not walking time when
-// a fight lay in it (`fightedMs` of it, as the glue reads the fight's open and close) or when the bot sits at the rest
-// that follows a fight (a sit with a fight behind it, until it stands for REST_GRACE_MS after the fight). A bot that
-// stands or sits with no fight behind it loses nothing: its bound is the wall clock's. After the arrival nothing counts
-inline void NoteActing(QuestOrderRun& run, std::uint32_t now, std::uint32_t fightedMs, bool sitting)
+// the order's own trip is held (`tripHeld`; pathing-2 PB16b: the trip has its own clocks, and the planned walk of an
+// order on another map says nothing of it), when a fight lay in it (`fightedMs` of it, as the glue reads the fight's
+// open and close) or when the bot sits at the rest that follows a fight (a sit with a fight behind it, until it stands
+// for REST_GRACE_MS after the fight). A bot that stands or sits with no fight behind it loses nothing: its bound is the
+// wall clock's. After the arrival nothing counts
+inline void NoteActing(QuestOrderRun& run, std::uint32_t now, std::uint32_t fightedMs, bool sitting,
+                       bool tripHeld = false)
 {
     if (run.arrivedAt)
     {
@@ -147,7 +150,7 @@ inline void NoteActing(QuestOrderRun& run, std::uint32_t now, std::uint32_t figh
     std::uint32_t const span = run.tickAt ? now - run.tickAt : 0;
     if (fightedMs)
         run.fightedAt = Stamp(now);
-    run.pausedMs += sitting && run.fightedAt ? span : std::min(fightedMs, span);
+    run.pausedMs += tripHeld || (sitting && run.fightedAt) ? span : std::min(fightedMs, span);
     if (run.fightedAt && now - run.fightedAt >= (sitting ? REST_MAX_MS : REST_GRACE_MS))
         run.fightedAt = 0;
     run.tickAt = Stamp(now);
@@ -906,6 +909,12 @@ inline QuestOrderEnd QuietEnd(QuestOrderRun const& run, std::uint32_t now)
     return LeftInQuiet(run, now) ? QuestOrderEnd::Danger : QuestOrderEnd::Dry;
 }
 
+// The bound of an order's walk before its arrival, in acting minutes (NoteActing)
+inline float WalkBoundMinutes(QuestOrder const& order)
+{
+    return std::min(WALK_SLACK * order.walkMinutes + order.minutes, MAX_MINUTES);
+}
+
 // A newer order first; then the plan's end (done: an order that expects needs and has none open; arrived: a way at its
 // place once it holds no target, WQ20b); then the stay (from the arrival; without one, twice the planned walk plus the
 // stay from the start, the last count of the log or (WQ43, L4) the last new best distance to the aim, NoteCloser: a bot
@@ -930,7 +939,6 @@ inline std::optional<QuestOrderEnd> End(QuestOrderRun const& run, std::uint32_t 
     {
         if (!run.startedAt)
             return std::nullopt;
-        float const bound = std::min(WALK_SLACK * order.walkMinutes + order.minutes, MAX_MINUTES);
         // the start counts the log, so its count is the start's stamp until a credit comes
         // AU3d: the time the bot could not walk (a fight, its rest) since the stamp is not counted
         auto const since = [&run, now](std::uint32_t stamp, std::uint32_t pausedAt)
@@ -941,7 +949,7 @@ inline std::optional<QuestOrderEnd> End(QuestOrderRun const& run, std::uint32_t 
         std::uint32_t walked = run.lastCount ? since(run.lastCount, run.pausedAtCount) : since(run.startedAt, 0);
         if (run.closerAt)
             walked = std::min(walked, since(run.closerAt, run.pausedAtCloser));
-        if (walked >= MinutesMs(bound) + NpcSlackMs(order))
+        if (walked >= MinutesMs(WalkBoundMinutes(order)) + NpcSlackMs(order))
             return QuestOrderEnd::Time;
         return std::nullopt;
     }
