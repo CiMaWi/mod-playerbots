@@ -377,13 +377,13 @@ bool IsFoeOf(Player* bot, Unit* unit, Unit* other)
            unit->IsValidAttackTarget(other);
 }
 
-// The foe a player's harmful cast is aimed at, nullptr for none. The spell's own target, not the selection: the two
-// differ when the caster selects somebody else during the cast
+// The foe a player's harmful cast (or its wand or automatic shots) is aimed at, nullptr for none. The spell's own
+// target, not the selection: the two differ when the caster selects somebody else during the cast
 Unit* CastsAt(Player* bot, Unit* unit)
 {
     if (!unit->IsPlayer())
         return nullptr;
-    for (CurrentSpellTypes const type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
+    for (CurrentSpellTypes const type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL, CURRENT_AUTOREPEAT_SPELL})
     {
         Spell const* const spell = unit->GetCurrentSpell(type);
         if (!spell || spell->IsTriggered() || !spell->GetSpellInfo() || spell->GetSpellInfo()->IsPositive())
@@ -1316,19 +1316,6 @@ Picture const& Read(PlayerbotAI* botAI, bool strict)
     return store.picture;
 }
 
-std::uint64_t FightsWhom(Player* bot, Unit* unit) { return FightsGuidOf(bot, unit); }
-
-Picture const* OpenWorldPicture(PlayerbotAI* botAI)
-{
-    Store const* const store = botAI->awareness.get();
-    Player const* const bot = botAI->GetBot();
-    if (!store || !store->built || !bot || !bot->IsInWorld() || bot->GetMap()->Instanceable() ||
-        !AwarenessRules::IsFresh(getMSTimeDiff(store->picture.builtMs, getMSTime()),
-                                 bot->IsInCombat() || !bot->IsAlive()))
-        return nullptr;
-    return &store->picture;
-}
-
 // The search's walkable test of one candidate from the centre; `ground` gets the map's height there
 bool WalkableFrom(Player* bot, Position const& centre, AwarenessRules::Spot const& spot, float& ground)
 {
@@ -1444,6 +1431,19 @@ constexpr char const* SAFE_USAGE =
 // The search's largest radius: the centre and 6 rings fill CANDIDATES_MAX
 constexpr float SAFE_RADIUS_MAX = 6.0f * AwarenessRules::RING_STEP_YARDS;
 }  // namespace
+
+std::uint64_t FightsWhom(Player* bot, Unit* unit) { return FightsGuidOf(bot, unit); }
+
+Picture const* OpenWorldPicture(PlayerbotAI* botAI)
+{
+    Store const* const store = botAI->awareness.get();
+    Player const* const bot = botAI->GetBot();
+    if (!store || !store->built || !bot || !bot->IsInWorld() || bot->GetMap()->Instanceable() ||
+        !AwarenessRules::IsFresh(getMSTimeDiff(store->picture.builtMs, getMSTime()),
+                                 bot->IsInCombat() || !bot->IsAlive()))
+        return nullptr;
+    return &store->picture;
+}
 
 Picture const& Look(PlayerbotAI* botAI) { return Read(botAI, false); }
 
