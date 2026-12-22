@@ -395,6 +395,10 @@ bool SeesPoint(Player* bot, float x, float y, float z);
 // answer for the "too close" triggers, the flee action and the layer's back row (FightPlaceRules::BackPick). Asked anew
 // at most once per step of the layer, so a trigger may read it at each check
 Unit* BackEnemy(PlayerbotAI* botAI);
+// VP4: whether a leap away from the target (Blink, Disengage) that lands at x, y serves: always while the enemy the bot
+// steps back from is the target, while the bot flees, or while it is held (the leap frees it); else
+// FightPlaceRules::LeapServes, so a chaser at the bot does not send it out of its own reach of a far target
+bool LeapServes(Player* bot, Unit const* target, float x, float y);
 // AU60a: FightBack's two facts of the engine. The unit casts now (a cast or a channel; a caster that casts stands, F7);
 // the cast check refused an interrupt of the bot's for the spell's least range (NoteTooClose, from the cast check),
 // and that is no older than FightPlaceRules::TOO_CLOSE_MS

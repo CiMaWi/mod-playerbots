@@ -1761,12 +1761,22 @@ bool MovementAction::GrantFightRow(Steering::FightRow row, std::uint64_t anchorI
     return true;
 }
 
+// The enemy the flee action leaves (VP4): the one the bot steps back from; for a melee bot or a tank, which has none
+// and flees only when ordered to (the bridge), its target, unless that is an enemy player it does not perceive
+static Unit* FleeEnemy(PlayerbotAI* botAI)
+{
+    if (Unit* const enemy = Steering::BackEnemy(botAI))
+        return enemy;
+    Unit* const target = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
+    return IsHiddenEnemyPlayer(botAI->GetBot(), target) ? nullptr : target;
+}
+
 // FP2 (CF13g): in a fight the back row keeps the bot out of the enemy's reach while that gains something
 // (FightPlaceRules: FightBack); outside one it runs as before
 bool FleeAction::Execute(Event /*event*/)
 {
     granted = false;
-    Unit* enemy = Steering::BackEnemy(botAI);
+    Unit* enemy = FleeEnemy(botAI);
     if (!(enemy && GrantFightRow(Steering::FightRow::Back, 0)) &&
         !MoveAway(enemy, sPlayerbotAIConfig.FleeDistance, true))
         return false;
@@ -1781,7 +1791,7 @@ bool FleeAction::isUseful()
     if (bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL) != nullptr)
         return false;
 
-    Unit* enemy = Steering::BackEnemy(botAI);
+    Unit* enemy = FleeEnemy(botAI);
     return !enemy || bot->IsWithinMeleeRange(enemy);
 }
 
