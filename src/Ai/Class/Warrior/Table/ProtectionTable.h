@@ -12,8 +12,7 @@
 #include "WarriorRows.h"
 
 // The Protection warrior's combat (combat-foundation CFK3), one table at every level: rows in band order, the
-// rotation in the old list's order at level 80, the `aoe` option's rows placed among it. A row right after one with
-// the same condition is its alternative
+// `aoe` option's rows placed among the rotation. A row right after one with the same condition is its alternative
 
 namespace warrior
 {
@@ -36,28 +35,32 @@ inline constexpr auto ProtectionRows = spec::Rows(
     BerserkerRage, race::RaceRows, EnragedRegeneration,
     // Rotation, at its head: Spell Reflection against a magic spell the target casts at the bot (KC.25)
     spec::Renewal("spell reflection", spec::Subject::Self).When(spec::CastAtMe()), FleeConcussionRow,
-    // Rotation
+    // Rotation: what a tank keeps up, then Shield Slam and Revenge at their cost, Devastate as filler (KC.244)
     spec::Renewal("thunder clap", spec::Subject::Target), spec::Renewal("shield block", spec::Subject::Self),
     spec::Control("concussion blow", spec::ControlUse::Relieve), race::RaceCooldownRows,
-    spec::Spender("victory rush").When(spec::Trigger("victory rush")),
     spec::Proc("shield slam", "sword and board", spec::Subject::Target),
     spec::Renewal("commanding shout", spec::Subject::Self),
     spec::Renewal("battle shout", spec::Subject::Self).When(spec::Lacks("commanding shout")),
-    spec::Renewal("vigilance", spec::Subject::Party), SweepingStrikesAoe, BladestormAoe, ThunderClapAoe,
-    ShockwaveOnSnareTarget, ShockwaveAoe, spec::Aoe("challenging shout", spec::Centre::Self, 4),
-    spec::Recover("bloodrage", spec::Resource::Rage).When(spec::Trigger("bloodrage")),
+    spec::Renewal("vigilance", spec::Subject::Party), ThunderClapAoe, ShockwaveOnSnareTarget, ShockwaveAoe,
+    spec::Aoe("challenging shout", spec::Centre::Self, 4),
+    spec::Recover("bloodrage", spec::Resource::Rage).When(spec::Trigger("bloodrage")), spec::Spender("shield slam"),
+    spec::Spender("revenge").When(spec::Trigger("revenge")),
     spec::Spender("devastate").When(spec::Trigger("sunder armor")),
-    spec::Spender("sunder armor").When(spec::Trigger("sunder armor")),
-    spec::Spender("shield slam").When(spec::PowerAtLeast(40)), spec::Spender("revenge").When(spec::Trigger("revenge")),
-    DemoralizingShoutAoe, spec::Renewal("disarm", spec::Subject::Target),
-    spec::Spender("devastate").When(spec::PowerAtLeast(40)), spec::Spender("sunder armor").When(spec::PowerAtLeast(40)),
-    spec::Spender("thunder clap").When(spec::PowerAtLeast(40)),
-    spec::Spender("heroic strike").When(spec::PowerAtLeast(60)), CleaveAoe,
-    spec::Renewal("rend", spec::Subject::TargetMine),
-    spec::Renewal("rend on attacker", spec::Subject::Attacker).Effect("rend"),
-    // the old default actions
-    spec::Spender("devastate"), spec::Spender("sunder armor"), spec::Spender("revenge"),
-    spec::Spender("demoralizing shout"),
+    spec::Spender("sunder armor").When(spec::Trigger("sunder armor")), DemoralizingShoutAoe,
+    spec::Renewal("disarm", spec::Subject::Target), spec::Renewal("demoralizing shout", spec::Subject::Target),
+    // Rend is a low tank's button (WARRIOR-17)
+    spec::Renewal("rend", spec::Subject::TargetMine).Requires(spec::NotKnows("shield slam")),
+    spec::Renewal("rend on attacker", spec::Subject::Attacker).Effect("rend").Requires(spec::NotKnows("shield slam")),
+    // rage is held only for a button the warrior knows (KC.240): Shield Slam's 20 stays behind each filler
+    spec::Spender("devastate").When(spec::PowerAtLeast(35)),
+    spec::Spender("sunder armor")
+        .When(spec::PowerAtLeast(35))
+        .Requires(spec::Knows("shield slam"), spec::NotKnows("devastate")),
+    spec::Spender("sunder armor").Requires(spec::NotKnows("shield slam")),
+    spec::Spender("heroic strike").When(spec::PowerAtLeast(30)).Requires(spec::NotKnows("shield slam")),
+    spec::Spender("heroic strike").When(spec::PowerAtLeast(60)).Requires(spec::Knows("shield slam")),
+    CleaveAoe.When(spec::PowerAtLeast(40)).Requires(spec::Knows("shield slam")),
+    CleaveAoe.Requires(spec::NotKnows("shield slam")),
     // Filler
     spec::Filler("melee"));
 

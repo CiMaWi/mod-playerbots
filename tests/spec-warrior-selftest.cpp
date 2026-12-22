@@ -381,12 +381,88 @@ void TestFuryRage()
     Check(PlaysName(old.view, Fight(10, 35)) == "melee", "fury: the mutant with the old 40 rage gate waits at 35 rage");
     Check(RowsOf(fury, "bloodthirst") == 1 && RowsOf(fury, "slam") == 1, "fury: one Bloodthirst and one Slam row");
 }
+
+// KC19c-2 (KC.240, KC.244): Shield Slam and Revenge at their cost, first; Devastate, Sunder Armor and Cleave leave
+// Shield Slam's rage; Rend only below it
+void TestProtectionRage()
+{
+    spec::TableView const prot = warrior::ProtectionTable.View();
+    Moment low = Fight(10, 30);
+    low.targetAuras.insert({"thunder clap", "demoralizing shout", "disarm"});
+    Expect(prot, low, "heroic strike", "level 10 alone at 30 rage");
+    low.rage = 29;
+    Expect(prot, low, "melee", "level 10 leaves one cheap button");
+    low.grouped = true;
+    low.rage = 15;
+    Expect(prot, low, "sunder armor", "level 10 in a group: Sunder Armor at its cost");
+    low.targetAuras.erase("rend");
+    Expect(prot, low, "sunder armor", "the missing Sunder Armor before Rend");
+    low.targetAuras.insert("sunder armor");
+    Expect(prot, low, "rend", "Rend before the filler while Shield Slam is unknown");
+
+    Moment sixty = Fight(60, 25);
+    sixty.targetAuras.insert({"thunder clap", "demoralizing shout", "disarm", "sunder armor"});
+    Expect(prot, sixty, "shield slam", "level 60 at 25 rage");
+    sixty.cooling.insert("shield slam");
+    Expect(prot, sixty, "melee", "Shield Slam cooling: 25 rage stay for it");
+    sixty.triggers.insert("revenge");
+    Expect(prot, sixty, "revenge", "Revenge at its cost");
+    sixty.triggers.clear();
+    sixty.targetAuras.erase("rend");
+    Expect(prot, sixty, "melee", "no Rend once Shield Slam is known");
+    sixty.rage = 34;
+    Expect(prot, sixty, "melee", "34 rage would leave less than Shield Slam's 20");
+    sixty.rage = 35;
+    Expect(prot, sixty, "devastate", "35 rage");
+    sixty.targetAuras.erase("sunder armor");
+    sixty.rage = 15;
+    Expect(prot, sixty, "devastate", "the debuff is missing: Devastate at its cost");
+    sixty.targetAuras.insert("sunder armor");
+    sixty.targetAuras.erase("thunder clap");
+    sixty.rage = 25;
+    Expect(prot, sixty, "thunder clap", "Thunder Clap keeps its slow up");
+
+    Moment forty = Fight(45, 32);
+    forty.targetAuras.insert({"thunder clap", "demoralizing shout", "disarm"});
+    Expect(prot, forty, "shield slam", "level 45 at 32 rage");
+    forty.cooling.insert("shield slam");
+    forty.grouped = true;
+    forty.targetAuras.insert("sunder armor");
+    Expect(prot, forty, "melee", "level 45, Shield Slam cooling: Sunder Armor waits");
+    forty.rage = 35;
+    Expect(prot, forty, "sunder armor", "level 45 at 35 rage, no Devastate yet");
+
+    Moment pack = Fight(45, 39);
+    pack.enemies = 2;
+    pack.targetAuras.insert({"thunder clap", "demoralizing shout", "disarm"});
+    pack.cooling.insert({"shield slam", "thunder clap", "demoralizing shout"});
+    Expect(prot, pack, "melee", "Cleave waits while Shield Slam is known");
+    pack.rage = 40;
+    Expect(prot, pack, "cleave", "40 rage leave Shield Slam's 20");
+    pack.level = 20;
+    pack.rage = 20;
+    Expect(prot, pack, "cleave", "level 20: Cleave at its cost");
+
+    Edited const old(prot,
+                     [](spec::Row& row)
+                     {
+                         if (row.action == "shield slam" && row.kind == spec::Kind::Spender)
+                             row = row.When(spec::PowerAtLeast(40));
+                     });
+    sixty.targetAuras.insert("thunder clap");
+    sixty.cooling.erase("shield slam");
+    Check(PlaysName(old.view, sixty) == "melee", "prot: the mutant with the old 40 rage gate waits at 25 rage");
+    Check(!RowsOf(prot, "victory rush") && !RowsOf(prot, "sweeping strikes") && !RowsOf(prot, "bladestorm") &&
+              RowsOf(prot, "revenge") == 1 && RowsOf(prot, "demoralizing shout") == 1,
+          "prot: no row it can never press, one Revenge and one Demoralizing Shout row");
+}
 }  // namespace
 
 int main()
 {
     TestArmsRage();
     TestFuryRage();
+    TestProtectionRage();
     std::cout << "spec-warrior: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }
