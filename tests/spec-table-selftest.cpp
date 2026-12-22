@@ -2939,6 +2939,95 @@ void TestHunterTraps()
     }
 }
 
+// The hunter's shots (KC.80): Kill Shot is the first Spender of each hunter table, one row with its one term; no action
+// has two equal rows; Arcane Shot, only without Explosive Shot, stands above Steady Shot; Survival has one Explosive
+// Shot row without a term, and no row names a rank
+bool HunterShotsHolds(std::vector<spec::Row> const& rows, bool survival)
+{
+    auto const spender =
+        std::find_if(rows.begin(), rows.end(), [](spec::Row const& row) { return row.kind == spec::Kind::Spender; });
+    if (spender == rows.end() || spender->action != "kill shot" || spender->whenCount != 1 ||
+        !HasNamedTerm(*spender, spec::Atom::Trigger, "target critical health"))
+        return false;
+
+    auto const same = [](spec::Row const& a, spec::Row const& b)
+    {
+        if (a.action != b.action || a.kind != b.kind || a.instead != b.instead || a.health != b.health ||
+            a.dispelType != b.dispelType || a.whenCount != b.whenCount)
+            return false;
+        for (uint8_t t = 0; t < a.whenCount; ++t)
+            if (a.when[t].atom != b.when[t].atom || a.when[t].name != b.when[t].name ||
+                a.when[t].number != b.when[t].number)
+                return false;
+        return true;
+    };
+    size_t explosive = 0, arcane = 0, steady = 0, killShots = 0, arcaneAt = 0, steadyAt = 0;
+    for (size_t i = 0; i < rows.size(); ++i)
+    {
+        spec::Row const& row = rows[i];
+        if (std::any_of(rows.begin() + i + 1, rows.end(), [&](spec::Row const& other) { return same(row, other); }) ||
+            row.action.find("shot rank") != std::string_view::npos)
+            return false;
+        killShots += row.action == "kill shot";
+        if (row.action == "explosive shot")
+        {
+            if (row.kind != spec::Kind::Spender || row.whenCount || row.needCount)
+                return false;
+            ++explosive;
+        }
+        else if (row.action == "arcane shot")
+        {
+            if (row.needCount != 1 || row.needs[0].spell != "explosive shot" ||
+                row.needs[0].need != spec::NotKnows("explosive shot").need)
+                return false;
+            arcaneAt = i;
+            ++arcane;
+        }
+        else if (row.action == "steady shot")
+        {
+            steadyAt = i;
+            ++steady;
+        }
+    }
+    return killShots == 1 && arcane == 1 && steady == 1 && arcaneAt < steadyAt && explosive == (survival ? 1u : 0u);
+}
+
+void TestHunterShots()
+{
+    for (spec::TableView const& table :
+         {hunter::BeastMasteryTable.View(), hunter::MarksmanshipTable.View(), hunter::SurvivalTable.View()})
+    {
+        std::string const name(table.name);
+        bool const survival = name == "surv";
+        std::vector<spec::Row> const rows = RowsOf(table);
+        Check(HunterShotsHolds(rows, survival),
+              name + ": Kill Shot first, Arcane Shot without Explosive Shot, no twins");
+
+        auto const at = [](std::vector<spec::Row>& list, std::string_view action)
+        { return std::find_if(list.begin(), list.end(), [&](spec::Row const& row) { return row.action == action; }); };
+        std::vector<spec::Row> mutant = rows;
+        if (at(mutant, "arcane shot") == mutant.end() || at(mutant, "kill shot") == mutant.end() ||
+            at(mutant, "raptor strike") == mutant.end() || at(mutant, "steady shot") == mutant.end())
+            continue;
+        *at(mutant, "arcane shot") = spec::Spender("arcane shot");
+        Check(!HunterShotsHolds(mutant, survival), name + ": mutant: Arcane Shot beside Explosive Shot fails the rule");
+        mutant = rows;
+        std::iter_swap(at(mutant, "kill shot"), at(mutant, "raptor strike"));
+        Check(!HunterShotsHolds(mutant, survival), name + ": mutant: Kill Shot below Mark and the melee answers fails");
+        mutant = rows;
+        std::iter_swap(at(mutant, "arcane shot"), at(mutant, "steady shot"));
+        Check(!HunterShotsHolds(mutant, survival), name + ": mutant: Arcane Shot below Steady Shot fails the rule");
+        mutant = rows;
+        mutant.push_back(spec::Spender("steady shot"));
+        Check(!HunterShotsHolds(mutant, survival), name + ": mutant: a second equal row fails the rule");
+        if (!survival)
+            continue;
+        mutant = rows;
+        mutant.push_back(spec::Spender("explosive shot rank 3"));
+        Check(!HunterShotsHolds(mutant, survival), name + ": mutant: a row by rank fails the rule");
+    }
+}
+
 int main()
 {
     TestInvariant();
@@ -2988,6 +3077,7 @@ int main()
     TestHunterFeign();
     TestHunterEscape();
     TestHunterTraps();
+    TestHunterShots();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

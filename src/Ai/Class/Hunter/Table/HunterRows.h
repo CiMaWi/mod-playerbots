@@ -52,8 +52,12 @@ inline constexpr auto PetRows =
 // The head of every hunter table's Rotation: a pet that is not out is called in the fight too (KC.76)
 inline constexpr auto CallPetRows = spec::Rows(spec::Pet("call pet", spec::PetUse::Summon));
 
-// Ammunition, the mark, Rapid Fire and the aspects; Survival's Lock and Load rows
-// follow them
+// Above everything but the pet's call and the racials: Kill Shot, the strongest shot, while the target's health is
+// critical (KC.80)
+inline constexpr auto KillShotRows =
+    spec::Rows(spec::Spender("kill shot").When(spec::Trigger("target critical health")));
+
+// Ammunition, the mark, Rapid Fire and the aspects; Survival's Explosive Shot follows them
 inline constexpr auto UpkeepRows = spec::Rows(
     // the ammunition the shots spend, equipped in the fight on a cast refused for it (CF.57, CF.78)
     spec::Recover("equip upgrades packet action", spec::Resource::Ammo).When(spec::Trigger("no ammo")),

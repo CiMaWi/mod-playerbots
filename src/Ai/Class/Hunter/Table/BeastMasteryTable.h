@@ -23,17 +23,16 @@ inline constexpr auto BeastMasteryRows = spec::Rows(
     race::RaceRows, PetRows, FleeHinderRows,
     // Rotation
     CallPetRows, spec::Cooldown("intimidation", spec::CooldownUse::Threat).Instead("intimidation"),
-    race::RaceCooldownRows, UpkeepRows, UtilityRows, spec::Cooldown("bestial wrath", spec::CooldownUse::Damage),
+    race::RaceCooldownRows, KillShotRows, UpkeepRows, UtilityRows,
+    spec::Cooldown("bestial wrath", spec::CooldownUse::Damage),
     spec::Cooldown("kill command", spec::CooldownUse::Damage).When(spec::Lacks("kill command")),
-    spec::Spender("kill shot").When(spec::Trigger("target critical health")),
     spec::Spender("immolation trap").When(spec::Trigger("enemy within melee")),
     spec::Recover("viper sting", spec::ManaTier::Low),
     spec::Renewal("serpent sting", Subject::TargetMine)
         .When(spec::TargetLacks("scorpid sting", spec::Mine), spec::TargetLacks("viper sting", spec::Mine)),
     spec::Renewal("serpent sting on attacker", Subject::Attacker).Effect("serpent sting"),
-    // the old defaults; Arcane Shot's action wants Explosive Shot known (HUNTER-01)
-    spec::Cooldown("kill command", spec::CooldownUse::Damage), spec::Spender("kill shot"),
-    spec::Spender("serpent sting"), spec::Spender("aimed shot"), spec::Spender("arcane shot"),
+    // no armor reduces Arcane Shot, an instant; Explosive Shot shares its cooldown and does more (KC.80)
+    spec::Spender("aimed shot"), spec::Spender("arcane shot").Requires(spec::NotKnows("explosive shot")),
     spec::Spender("steady shot"),
     // Filler: Auto Shot, then melee where Auto Shot is too close (CF10b: a hunter in melee reach had no filler)
     spec::Filler("auto shot"), spec::Filler("melee"));
