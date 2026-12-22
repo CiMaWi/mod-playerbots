@@ -555,7 +555,7 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(PopulationRetireFamily, 4, "Population retire");
         visit(PopulationStreamFamily, 4, "Population stream");
         visit(PopulationFollowFamily, 1, "Population follow");
-        visit(WorldPvpFamily, 5, "World PvP");
+        visit(WorldPvpFamily, 6, "World PvP");
         visit(WorldPvpEnthusiasmFamily, 34, "World PvP enthusiasm");
         visit(WorldTravelFamily, 19, "World travel");
         visit(PvpGearFamily, 7, "PvP gear");
@@ -1095,10 +1095,10 @@ void TestWorldFamilies()
     FakeReader pvpEmpty;
     LoadConfigFamily(WorldPvpFamily, pvp, pvpEmpty, warn);
     LoadConfigFamily(WorldPvpEnthusiasmFamily, pvp.Enthusiasm, pvpEmpty, warn);
-    Check(pvp.ScanYards == 40 && pvp.GhostSpiritHealerSeconds == 300 && pvp.Enthusiasm.Max == 100.0f &&
+    Check(pvp.Enable && pvp.ScanYards == 40 && pvp.GhostSpiritHealerSeconds == 300 && pvp.Enthusiasm.Max == 100.0f &&
               pvp.Enthusiasm.StartCost == 15.0f && pvp.Enthusiasm.StartCostShare == 100 &&
-              pvp.Enthusiasm.BalanceBehind == 0.25f && pvpEmpty.missingWarnings.size() == 4,
-          "world pvp: the defaults; the two hub-set ghost keys, StartCostShare (scenario overlays set it) and "
+              pvp.Enthusiasm.BalanceBehind == 0.25f && pvpEmpty.missingWarnings.size() == 5,
+          "world pvp: the defaults; Enable, the two hub-set ghost keys, StartCostShare (scenario overlays set it) and "
           "RecoveryPerHour (the reload test edits it) are listed");
     FakeReader pvpReader;
     pvpReader.values = {{"Playerbots.WorldPvp.ScanYards", "5000"},

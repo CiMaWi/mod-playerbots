@@ -73,6 +73,9 @@ struct WorldPvpEnthusiasmConfig
 
 struct WorldPvpConfig
 {
+    // Off: no reason raises a persistent bot's PvP flag, and the realm type sets it as before (WP58, PvpFlag.h)
+    bool Enable = true;
+
     // An enemy player within ScanYards is one the bot may enter a fight on; within GraveyardYards of a graveyard the
     // join threshold's graveyard term applies
     uint32_t ScanYards = 40;

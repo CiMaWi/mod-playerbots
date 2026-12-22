@@ -2086,6 +2086,13 @@ Playerbots.WorldTravel.Traits.AllowEdit = 0
 # starting history once, and the professions stay as they are. Every persistent bot pays its own way; only bots that
 # keep no possessions (not persistent, or led by a master at a game client) still get the handouts. No option.
 
+# The PvP flag of persistent bots. With Enable = 1 such a bot uses its flag as a player does with /pvp: it raises the
+# flag while it has a reason (a person's chat order `flag pvp on`, an outdoor PvP objective), and lowers it when it has
+# none and has seen no enemy player for 10 seconds. The server's five minutes then run. With 0 no bot raises its flag
+# and the realm type sets it at login, as for other random bots. `.playerbots fight flag <bot>` shows a bot's flag.
+# (Range: 0-1.) Default: 1
+Playerbots.WorldPvp.Enable = 1
+
 # World PvP of persistent bots in the open world (battlegrounds, arenas, dungeons, other bots and PvpTest's fighters
 # keep today's attack on sight). Such a bot attacks another player only in PvP combat it is in or when it enters a
 # fight by its enthusiasm (Enthusiasm's thresholds, below) on an enemy player within ScanYards; within GraveyardYards

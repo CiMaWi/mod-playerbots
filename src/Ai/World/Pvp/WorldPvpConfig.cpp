@@ -20,7 +20,8 @@ constexpr uint32_t DayInSeconds = 86400;
 constexpr float MaxPoints = 1000.0f;
 constexpr float MaxWeight = 100.0f;
 
-constexpr std::array<WorldPvpRow, 5> WorldPvpRows = {{
+constexpr std::array<WorldPvpRow, 6> WorldPvpRows = {{
+    {"Enable", &WorldPvpConfig::Enable, 0, 0, ConfigKind::NotYet},
     {"ScanYards", &WorldPvpConfig::ScanYards, 1, 200},
     {"GraveyardYards", &WorldPvpConfig::GraveyardYards, 0, MaxRadiusYards},
     {"GhostEnemyYards", &WorldPvpConfig::GhostEnemyYards, 0, MaxRadiusYards},
