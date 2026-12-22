@@ -751,26 +751,37 @@ bool RecoverAction::Execute(Event event)
 {
     AwarenessRules::RecoverFacts facts;
     if (!Awareness::RecoverFactsOf(botAI, facts) || !AwarenessRules::Recovering(facts))
+    {
+        _tracedWord = nullptr;
         return false;
+    }
     bool const hold = !facts.sick;
     // A creature near: the layer's stay is active and steps the bot out of reach; the bot stands meanwhile
     if (Steering::Active(botAI))
     {
         if (bot->getStandState() != UNIT_STAND_STATE_STAND)
             bot->SetStandState(UNIT_STAND_STATE_STAND);
+        Trace("layer_stay");
         return hold;
     }
     // AW41, AS.57: a sick bot has the same recovery and the same end of it; past that end the layer's stay keeps it
     // from a creature that comes near, and upkeep's sickness rule rests it
     if (AwarenessRules::RecoveryOver(facts))
+    {
+        Trace("over");
         return false;
+    }
     // AS.6: while the core's combat flag is up (the reset's gap) it waits standing, without a meal
     if (bot->IsInCombat())
+    {
+        Trace("combat");
         return hold;
+    }
     // Mounted it can neither eat nor drink
     if (bot->IsMounted())
     {
         bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
+        Trace("mounted");
         return hold;
     }
     if (bot->isMoving() && !Steering::Refuses(botAI))
@@ -779,10 +790,20 @@ bool RecoverAction::Execute(Event event)
         bot->StopMoving();
     }
     // Needs and errands' meals (AS.57: RestToFullAction's step, a drink before food), then it sits
-    RestToFullAction::Meal(botAI, bot, event, ItemUse::Caller::Recover);
+    Trace(RestToFullAction::Meal(botAI, bot, event, ItemUse::Caller::Recover) ? "meal" : "meal_none");
     if (bot->getStandState() == UNIT_STAND_STATE_STAND)
         bot->SetStandState(UNIT_STAND_STATE_SIT);
     return hold;
+}
+
+// AU25: a casttrace bot writes the branch its recover tick ended in, once per change, as the rest trace's row
+// `rest_hold recover:<word>` (RestToFullAction::NoteHold, so one row per word a rest); any other bot reads one bit
+void RecoverAction::Trace(char const* word)
+{
+    if (!TestConstraints::RecoverTraced(botAI->testConstraints) || _tracedWord == word)
+        return;
+    _tracedWord = word;
+    RestToFullAction::NoteHold(botAI, bot, "recover:", word);
 }
 
 bool RecoverAction::isUseful() { return bot->IsAlive(); }

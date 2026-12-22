@@ -2443,16 +2443,28 @@ void CaseWatchQuiet()
         }
     {
         constexpr std::uint8_t fight = static_cast<std::uint8_t>(Steering::Source::Fight);
+        constexpr std::uint8_t shift = static_cast<std::uint8_t>(Steering::Source::Shift);
         constexpr std::uint8_t walk = static_cast<std::uint8_t>(Steering::Source::Walk);
-        List list;
-        Check(20, OnlySource(list, fight), "an empty list held another source's entries");
+        constexpr std::uint8_t flight = static_cast<std::uint8_t>(Steering::Source::Flight);
+        Check(20, Steering::OnlyFightSources(List{}), "an empty list held another source's entries");
         Entry entry;
-        Replace(list, fight, &entry, 1, 0, 1000);
-        Check(20, OnlySource(list, fight) && !RefusesRaw(Active(list), false, OnlySource(list, fight)),
-              "a list of the fight's entries alone refused a raw order");
-        Replace(list, walk, &entry, 1, 0, 1000);
-        Check(20, !OnlySource(list, fight) && RefusesRaw(Active(list), false, OnlySource(list, fight)),
-              "a raw order went through beside another source's entries");
+        // The fight's rows alone, the shift's alone, both; each of them alone and beside a flight or a walk
+        for (int held = 1; held < 4; ++held)
+            for (std::uint8_t const other : {fight, flight, walk})
+            {
+                List list;
+                if (held & 1)
+                    Replace(list, fight, &entry, 1, 0, 1000);
+                if (held & 2)
+                    Replace(list, shift, &entry, 1, 0, 1000);
+                bool const alone = other == fight;
+                if (!alone)
+                    Replace(list, other, &entry, 1, 0, 1000);
+                bool const only = Steering::OnlyFightSources(list);
+                Check(20, only == alone, "the fight's own sources alone, or beside another, read wrong");
+                Check(20, RefusesRaw(Active(list), false, only) == !alone,
+                      "a raw order refused by the fight's own entries, or let through beside another source's");
+            }
     }
     for (int bits = 0; bits < 128; ++bits)
     {
