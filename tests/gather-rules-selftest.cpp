@@ -343,6 +343,39 @@ void PassCases()
               "judge: takes what the pass-by pick takes at " + std::to_string(detour) + " yd");
     }
 
+    // PY21b: a node's detour is its way on foot, asked once per place
+    std::array<float, 3> const here{0.0f, 0.0f, 0.0f};
+    int asks = 0;
+    auto const walking = [&asks](std::optional<float> walk)
+    {
+        return [&asks, walk]
+        {
+            ++asks;
+            return walk;
+        };
+    };
+    Gather::Passes ways;
+    float const longWay = ways.WayExtra(21, HERBALISM, here, 64.0f, walking(839.0f));
+    Check(longWay == 775.0f && asks == 1, "way: the excess of the way over the straight distance");
+    Check(Gather::JudgeNode({sells, 2.0f * 4.0f}, maxed).take &&
+              Gather::JudgeNode({sells, 2.0f * (64.0f + longWay)}, maxed).cause == PassCause::DetourTooLong,
+          "way: a node at the end of a long way is a detour too long");
+    float const noWay = ways.WayExtra(22, HERBALISM, here, 48.0f, walking(std::nullopt));
+    Check(Gather::JudgeNode({sells, 48.0f + noWay}, maxed).cause == PassCause::DetourTooLong,
+          "way: no way counts as too long");
+    Check(ways.WayExtra(23, HERBALISM, here, 20.0f, walking(18.0f)) == 0.0f, "way: a way only adds");
+    asks = 0;
+    ways.Judge(21, {false, PassCause::DetourTooLong, -1.0}, 900.0f, HERBALISM);
+    Check(ways.WayExtra(21, HERBALISM, {29.0f, 0.0f, 0.0f}, 35.0f, walking(40.0f)) == longWay && !asks,
+          "way: kept while the bot is near where it asked");
+    Check(ways.WayExtra(21, HERBALISM, {31.0f, 0.0f, 0.0f}, 33.0f, walking(40.0f)) == 7.0f && asks == 1,
+          "way: asked again once the bot moved on");
+    Gather::PassTally const waited = ways.Flush();
+    Check(waited.WithinReach() == 1 && waited.Of(PassCause::DetourTooLong) == 1,
+          "way: a target only asked about counts nothing");
+    ways.WayExtra(21, HERBALISM, {31.0f, 0.0f, 0.0f}, 33.0f, walking(40.0f));
+    Check(asks == 2, "way: asked again after the status");
+
     Hide hide;
     hide.creatureLevel = 10;
     hide.yields = {{2318, 1.5, 0, 15, 0}};
