@@ -25,10 +25,14 @@ struct MapRules
     uint8_t LeadHomeGuards = 4;
     uint8_t Runners = 3;  // for a flag: the carrier, a healer, one who controls
     uint8_t Escorts = 2;
-    uint8_t TakeSpare = 0;  // Task::Spare of their flag
-    uint8_t PlacesForFlag = 0;     // held before a flag is worth the trip
-    float KillSeconds = 22.0f;     // one player needs for one other
-    float CastSeconds = 8.0f;      // of the capture
+    uint8_t TakeSpare = 0;      // Task::Spare of their flag
+    uint8_t Hunters = 4;        // after the carrier of our flag
+    uint8_t FallenHands = 2;    // at a flag that lies on the ground
+    bool RestEscorts = false;   // on a map without places: who is left goes with our carrier, else to the middle
+    bool Trades = false;        // there: with ours out and theirs at home, who is left goes for theirs, else after ours
+    uint8_t PlacesForFlag = 0;  // held before a flag is worth the trip
+    float KillSeconds = 22.0f;  // one player needs for one other
+    float CastSeconds = 8.0f;   // of the capture
     float AssaultSeconds = 60.0f;  // until a place turns; 0 where heads are counted instead
     float HeadSeconds = 60.0f;     // there: until a place turns with one enemy more than ours
     float GoalStick = 200.0f;      // yards another goal must be nearer by to replace the one under way
@@ -49,7 +53,6 @@ constexpr float WORTH_RECOVER = 45.0f;
 constexpr float WORTH_TAKE = 40.0f;
 constexpr float WORTH_RESERVE = 10.0f;
 constexpr uint32_t RESERVE_MS = 30000;
-constexpr uint8_t DROPPED_HANDS = 2;
 constexpr uint8_t HOLD_LEAST = 2;
 constexpr int MOST_HEADS = 5;  // more enemies than this turn a place no faster
 
@@ -330,7 +333,7 @@ private:
                 if (!ours && !worthATrip)
                     return;
                 // With places on the map one group goes, else everyone who is left
-                Task& task = Add(TaskKind::Recover, flag.At, _rules.GroupLeast, 1, WORTH_RECOVER, TaskEnd::FlagHome);
+                Task& task = Add(TaskKind::Recover, flag.At, _rules.Hunters, 1, WORTH_RECOVER, TaskEnd::FlagHome);
                 MarkFlag(task, flag);
                 task.Together = true;
                 return;
@@ -344,7 +347,7 @@ private:
                     hunt.Together = true;
                     return;
                 }
-                MarkFlag(Add(ours ? TaskKind::Recover : TaskKind::Take, flag.At, DROPPED_HANDS, 1, WORTH_DROPPED,
+                MarkFlag(Add(ours ? TaskKind::Recover : TaskKind::Take, flag.At, _rules.FallenHands, 1, WORTH_DROPPED,
                              ours ? TaskEnd::FlagHome : TaskEnd::FlagTaken),
                          flag, flag.ReturnsAtMs);
                 return;
@@ -375,6 +378,13 @@ private:
 
         if (_state.Places.empty())
         {
+            bool const oursIsOut = std::any_of(_state.Flags.begin(), _state.Flags.end(),
+                                               [](Flag const& flag) {
+                                                   return flag.Owner == Side::Us && (flag.State == FlagState::Carried ||
+                                                                                     flag.State == FlagState::Dropped);
+                                               });
+            if (_rules.Trades && oursIsOut && GiveRest(TaskKind::Take, free))
+                return;
             for (Task& task : _tasks)
                 if (task.Together && task.Key.Kind == TaskKind::Recover)
                 {
@@ -389,6 +399,8 @@ private:
                         task.Together = true;
                         return;
                     }
+            if (_rules.RestEscorts && GiveRest(TaskKind::Escort, free))
+                return;
             AddReserve(_rules.Middle, free);
             return;
         }
@@ -398,6 +410,17 @@ private:
             AddGroups(free);
         if (int const left = Free())
             AddReserve(Centre(), left);
+    }
+
+    bool GiveRest(TaskKind kind, int free)
+    {
+        for (Task& task : _tasks)
+            if (task.Key.Kind == kind)
+            {
+                task.Wanted = static_cast<uint8_t>(task.Wanted + free);
+                return true;
+            }
+        return false;
     }
 
     void AddReserve(Point const& at, int wanted)

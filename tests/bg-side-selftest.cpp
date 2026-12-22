@@ -375,12 +375,16 @@ void TestFlags()
         board.Put(2, OUR_FLAG).Put(8, MIDDLE);
         board.State.Flags[1] = {Side::Them, FlagState::Carried, MIDDLE, Side::Us, 3};
         CheckState(board, "Carry flag 1, Escort flag 2, Guard ours 3, Reserve 4", "we carry, ours is home");
+        board.Rules.RestEscorts = true;
+        CheckState(board, "Carry flag 1, Escort flag 6, Guard ours 3", "by the other rule the rest goes with it");
     }
     {
         Board board(false);
         board.Put(2, OUR_FLAG).Put(8, MIDDLE);
         board.State.Flags[0] = {Side::Us, FlagState::Carried, MIDDLE, Side::Them};
         CheckState(board, "Recover ours 7, Take flag 3", "they carry: the middle and the home guards hunt together");
+        board.Rules.Trades = true;
+        CheckState(board, "Recover ours 4, Take flag 6", "by the other rule four hunt and the rest goes for theirs");
     }
     {
         Board board(false);
