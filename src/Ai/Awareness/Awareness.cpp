@@ -2804,12 +2804,21 @@ AwarenessRules::FightInput FightInputOf(Player* bot, Store& store, AwarenessRule
         else
             unweighed = true;
     };
+    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
     auto add = [&](auto const& refs)
     {
         for (auto const& [guid, ref] : refs)
         {
             Unit* unit = ref->GetOther(bot);
-            if (!unit || !unit->IsAlive() || fight.count >= AwarenessRules::FIGHT_UNITS_MAX)
+            if (!unit)
+                continue;
+            // A hidden player or pet: only that a player is in the fight, and that scope needs no record
+            if (HiddenMemory::Judge(botAI, unit).by != HiddenRules::Answer::Live)
+            {
+                fight.player = true;
+                continue;
+            }
+            if (!unit->IsAlive() || fight.count >= AwarenessRules::FIGHT_UNITS_MAX)
                 continue;
             Creature const* creature = unit->ToCreature();
             if (creature && creature->IsInEvadeMode())
@@ -2866,7 +2875,8 @@ AwarenessRules::FightInput FightInputOf(Player* bot, Store& store, AwarenessRule
     fight.target = victim ? victim->GetGUID().GetRawValue() : bot->GetTarget().GetRawValue();
     fight.waitTarget = store.finishWait.target;
     fight.waitedMs = getMSTime() - store.finishWait.sinceMs;
-    FillCooldowns(bot, fight.target ? ObjectAccessor::GetUnit(*bot, ObjectGuid(fight.target)) : nullptr, fight);
+    Unit* const target = fight.target ? ObjectAccessor::GetUnit(*bot, ObjectGuid(fight.target)) : nullptr;
+    FillCooldowns(bot, HiddenMemory::Shown(botAI, target) ? target : nullptr, fight);
     return fight;
 }
 
@@ -2879,7 +2889,8 @@ bool ActsAgain(Player* bot, Store const& store)
         if (!((answer.still >> i) & 1u))
             continue;
         Unit* unit = ObjectAccessor::GetUnit(*bot, ObjectGuid(answer.chasers[i]));
-        if (unit && unit->IsAlive() && AwarenessRules::ActingOf(StatesOf(bot, unit)) == AwarenessRules::Acting::Acts)
+        if (HiddenMemory::Shown(GET_PLAYERBOT_AI(bot), unit) && unit->IsAlive() &&
+            AwarenessRules::ActingOf(StatesOf(bot, unit)) == AwarenessRules::Acting::Acts)
             return true;
     }
     return false;

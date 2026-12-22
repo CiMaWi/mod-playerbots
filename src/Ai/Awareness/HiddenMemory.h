@@ -37,6 +37,9 @@ void NoteCast(Player* caster, Spell const* spell);
 // Readers: what the bot knows, never where the enemy is
 std::optional<HiddenRules::Recalled> Recall(PlayerbotAI const* botAI, ObjectGuid enemy);
 HiddenRules::Memory const* Read(PlayerbotAI const* botAI);  // nullptr without a store
+// Ask before any read of a unit in the bot's fight. A creature that no player controls is always Live
+HiddenRules::Judged Judge(PlayerbotAI* botAI, Unit* unit);
+bool Shown(PlayerbotAI* botAI, Unit* unit);  // Judge answers Live; false for nullptr
 }  // namespace HiddenMemory
 
 #endif

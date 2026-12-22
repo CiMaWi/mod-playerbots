@@ -1003,6 +1003,22 @@ void GadgetCases(Item const& net)
     Check(o.any && o.need == Need::Decoy && o.target.kind == TargetKind::Spot && o.target.x == far.x &&
               o.target.y == far.y,
           "decoy: the enemies beyond its range: at the bot's own spot");
+
+    // a remembered enemy (positioning VP11): the fight is not won, and no item aims at its guessed place
+    Situation hid = far;
+    NearUnit guess = Enemy(9, 104.0f, 100.0f, false, 60, Rank::Player);
+    guess.recalled = true;
+    Add(hid, guess);
+    o = Run(hid, items);
+    Check(o.any && o.need == Need::Decoy && o.target.kind == TargetKind::Spot && o.target.x == hid.x &&
+              o.target.y == hid.y,
+          "recalled: no decoy at a guessed place");
+    hid = bad;
+    for (std::size_t i = 0; i < hid.unitCount; ++i)
+        hid.units[i].recalled = true;
+    Check(!OfferDetail::Won(hid) && OfferDetail::Hittables(hid) == 0 && OfferDetail::DamageTarget(hid) < 0 &&
+              OfferDetail::ControlTarget(hid) < 0,
+          "recalled: the fight is not won, nothing to hit");
     Situation corner = Base();
     NearUnit faint = Enemy(1, 104.0f, 100.0f, true, 50);
     faint.healthPct = 3.0f;

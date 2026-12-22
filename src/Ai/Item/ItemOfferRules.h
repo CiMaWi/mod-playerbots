@@ -217,7 +217,7 @@ inline bool Alive(NearUnit const& unit) { return unit.healthPct > 0.0f; }
 
 inline bool FightEnemy(NearUnit const& unit) { return !unit.friendly && unit.inFight && Alive(unit); }
 
-inline bool Hittable(NearUnit const& unit) { return FightEnemy(unit) && !unit.controlled; }
+inline bool Hittable(NearUnit const& unit) { return FightEnemy(unit) && !unit.controlled && !unit.recalled; }
 
 inline bool Fighting(Situation const& situation) { return situation.inFight && !situation.fightEnded; }
 
@@ -451,7 +451,7 @@ inline bool DecoyTarget(Situation const& situation, UsableEntry const& entry, Ta
     for (std::size_t i = 0; i < UnitCount(situation); ++i)
     {
         NearUnit const& unit = situation.units[i];
-        if (!FightEnemy(unit))
+        if (!FightEnemy(unit) || unit.recalled)
             continue;
         float const distance = BotDistance(situation, unit);
         if (InRange(distance, entry.minRangeYards, entry.rangeYards) && (best < 0 || distance < bestDistance))

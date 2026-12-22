@@ -106,6 +106,13 @@ void Alone()
     Check(Near(two.fightS, 24.0f, 0.001f) && Near(two.liveS, 20.0f, 0.01f),
           "seconds: two enemies last 24 s, the bot lives 20 s");
 
+    // a remembered enemy (positioning VP11): it hits nobody the bot knows of, and still counts
+    NearUnit hidden = Enemy(Rank::Player, false, false);
+    hidden.recalled = true;
+    FightDanger const lone = FightDangerOf(Fight(1, {Enemy(Rank::Normal, true, false)}));
+    FightDanger const joined = FightDangerOf(Fight(1, {Enemy(Rank::Normal, true, false), hidden}));
+    Check(joined.danger > lone.danger && joined.fightS > lone.fightS, "recalled: a hidden enemy adds to the danger");
+
     // the own value is Danger, the item rule's
     Situation measured = Fight(1, {Enemy(Rank::Normal, true, false)});
     measured.healthLossPerSecond = 500.0f;  // 5 % a second, measured
