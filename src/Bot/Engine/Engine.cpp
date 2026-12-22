@@ -333,7 +333,7 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
 
     bool actionExecuted = false;
     ActionBasket* basket = nullptr;
-    time_t currentTime = time(nullptr);
+    time_t currentTime = GetEpochTime().count();
 
     if (!minimal)
         botAI->forceRebuff.RollBuffPendingCycle();
@@ -633,7 +633,7 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
     }
     actionExecuted |= permissionRan;
 
-    if (time(nullptr) - currentTime > 1)
+    if (GetEpochTime().count() - currentTime > 1)
     {
         LogAction("Execution time exceeded 1 second");
     }

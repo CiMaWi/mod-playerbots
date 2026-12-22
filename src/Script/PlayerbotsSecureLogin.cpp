@@ -4,11 +4,13 @@
  * or (at your option) any later version.
  */
 
+#include "CharacterCache.h"
 #include "ObjectAccessor.h"
 #include "Opcodes.h"
 #include "Player.h"
 #include "Playerbots.h"
 #include "ScriptMgr.h"
+#include "WorldSession.h"
 
 namespace
 {
@@ -57,7 +59,7 @@ public:
     PlayerbotsSecureLoginServerScript()
         : ServerScript("PlayerbotsSecureLoginServerScript", { SERVERHOOK_CAN_PACKET_RECEIVE }) {}
 
-    bool CanPacketReceive(WorldSession* /*session*/, WorldPacket const& packet) override
+    bool CanPacketReceive(WorldSession* session, WorldPacket const& packet) override
     {
         if (packet.GetOpcode() != CMSG_PLAYER_LOGIN)
             return true;
@@ -67,6 +69,10 @@ public:
         pkt >> loginGuid;
 
         if (!loginGuid)
+            return true;
+
+        // The core checks the owner only after this hook
+        if (sCharacterCache->GetCharacterAccountIdByGuid(loginGuid) != session->GetAccountId())
             return true;
 
         Player* existingAltbot = FindOnlineAltbotByGuid(loginGuid);

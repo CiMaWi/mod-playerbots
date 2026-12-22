@@ -84,11 +84,10 @@ public:
         return instance;
     }
 
-    // World thread, startup (or the first tick after a config reload turned the feature on): one synchronous query
-    // for all rows; does nothing when the feature is off
+    // World thread, startup: one synchronous query for all rows
     void Load();
     // World thread, once per world tick: drains the events, runs the time samplers, writes dirty rows every
-    // FlushSeconds; after a config reload turned the feature off it writes the dirty rows once
+    // FlushSeconds or when a flush was asked for
     void Update(uint32 diff);
     // World thread, server shutdown: drains the events and queues every dirty row behind the earlier flushes
     void Shutdown();

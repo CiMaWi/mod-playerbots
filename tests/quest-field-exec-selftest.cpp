@@ -3542,6 +3542,31 @@ void ActingWalk()
     Check(sitter.run.pausedMs == TravelProgress::REST_PAUSE_MAX_MS &&
               X::End(sitter.run, sitter.now, false) == QuestOrderEnd::Time,
           "AU.26: a rest that never ends pauses the bound REST_PAUSE_MAX_MS at most");
+    // Pathing-2 PB16b: a trip of the order longer than the bound ends by its arrival, not `time`; the walk after a
+    // trip that never arrived still ends `time`
+    QuestOrderRun tripped = fresh(start);
+    std::uint32_t on = start;
+    X::NoteActing(tripped, on, 0, 0, true);
+    bool cut = false;
+    while (on - start < 3 * boundMs)
+    {
+        on += 5000;
+        X::NoteActing(tripped, on, 0, 0, true);
+        cut = cut || X::End(tripped, on, false).has_value();
+    }
+    QuestOrderRun arrived = tripped;
+    arrived.arrivedAt = on;
+    Check(!cut && X::End(arrived, on, false) != QuestOrderEnd::Time,
+          "PB16b: a trip three times the bound long does not end time, and its arrival stands");
+    std::uint32_t const after = on;
+    while (!X::End(tripped, on, false).has_value() && on - after < 2 * boundMs)
+    {
+        on += 1000;
+        X::NoteActing(tripped, on, 0, 0);
+    }
+    Check(X::End(tripped, on, false) == QuestOrderEnd::Time && on - after >= boundMs - 1000 &&
+              on - after <= boundMs + 1000,
+          "PB16b: the walk without a trip still ends time at the bound");
     // a restart restarts the acting count: the closer's pause stamp is the pause so far, a later fight extends it
     QuestOrderRun closer = fresh(start);
     at = start + 20000;
@@ -5085,6 +5110,12 @@ void SpotTrips()
 {
     using X::SpotWord;
     constexpr float REACH = 15.0f;
+    {
+        // Pathing-2 PB16a: on another map the coordinates say nothing: no arrival, however near they lie
+        QuestOrderRun run;
+        Check(X::ArrivesNow(run, X::OrderYards(true, 0.0f)) && !X::ArrivesNow(run, X::OrderYards(false, 0.0f)),
+              "order yards (PB16a): no arrival on another map than the order's (mutant: the maps ignored)");
+    }
     SpotStrolls const stroll = SpotStroll(1u, X::SpotWalkServes);
     Check(!stroll.lost, "spot walk: the walker reaches the spot's last place (" + std::to_string(stroll.lost) + ")");
     Check(!stroll.farther, "spot walk: a kept walk ends at the spot or nearer to it than the walker stands");

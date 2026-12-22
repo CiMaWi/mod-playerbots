@@ -130,9 +130,12 @@ inline void NoteCounted(QuestOrderRun& run, std::uint32_t now)
 
 // The walk's acting clock, each executor tick before the arrival: the span since the last tick is not walking time as
 // far as a fight (`fightedMs` of it, as the glue reads the fight's open and close) or a recovery or a rest to full
-// (AU.26: `restedMs` is the bot's rest clock now, RestClock::PausedMs; its advance since the last tick) lay in it. A
-// bot with neither loses nothing: its bound is the wall clock's. After the arrival nothing counts
-inline void NoteActing(QuestOrderRun& run, std::uint32_t now, std::uint32_t fightedMs, std::uint32_t restedMs)
+// (AU.26: `restedMs` is the bot's rest clock now, RestClock::PausedMs; its advance since the last tick) lay in it, and
+// not at all while the order's own trip is held (`tripHeld`; pathing-2 PB16b: the trip has its own clocks, and the
+// planned walk of an order on another map says nothing of it). A bot with none of them loses nothing: its bound is the
+// wall clock's. After the arrival nothing counts
+inline void NoteActing(QuestOrderRun& run, std::uint32_t now, std::uint32_t fightedMs, std::uint32_t restedMs,
+                       bool tripHeld = false)
 {
     if (run.arrivedAt)
     {
@@ -142,7 +145,7 @@ inline void NoteActing(QuestOrderRun& run, std::uint32_t now, std::uint32_t figh
     std::uint32_t const span = run.tickAt ? now - run.tickAt : 0;
     std::uint32_t const fought = std::min(fightedMs, span);
     std::uint32_t const rested = std::min(restedMs - run.restedAt, span - fought);
-    run.pausedMs += fought + rested;
+    run.pausedMs += tripHeld ? span : fought + rested;
     run.restedAt = restedMs;
     run.tickAt = Stamp(now);
 }
@@ -172,6 +175,12 @@ inline bool HasPoint(QuestOrderRun const& run)
 {
     return run.order.word == QuestOrderWord::Field && run.order.node && !run.aimNpc;
 }
+
+// Pathing-2 PB16a: the bot's yards to a place of its order; on another map than the order's (`onMap` false) the bot is
+// far from every place of it, whatever the two maps' coordinates say
+constexpr float OTHER_MAP_YARDS = 100000.0f;
+
+constexpr float OrderYards(bool onMap, float yards) { return onMap ? yards : OTHER_MAP_YARDS; }
 
 // Whether this tick arrives (yards: the bot's distance to its aim, in 3D)
 inline bool ArrivesNow(QuestOrderRun const& run, float yards)
@@ -894,6 +903,12 @@ inline QuestOrderEnd QuietEnd(QuestOrderRun const& run, std::uint32_t now)
     return LeftInQuiet(run, now) ? QuestOrderEnd::Danger : QuestOrderEnd::Dry;
 }
 
+// The bound of an order's walk before its arrival, in acting minutes (NoteActing)
+inline float WalkBoundMinutes(QuestOrder const& order)
+{
+    return std::min(WALK_SLACK * order.walkMinutes + order.minutes, MAX_MINUTES);
+}
+
 // A newer order first; then the plan's end (done: an order that expects needs and has none open; arrived: a way at its
 // place once it holds no target, WQ20b); then the stay (from the arrival; without one, twice the planned walk plus the
 // stay from the start, the last count of the log or (WQ43, L4) the last new best distance to the aim, NoteCloser: a bot
@@ -918,7 +933,6 @@ inline std::optional<QuestOrderEnd> End(QuestOrderRun const& run, std::uint32_t 
     {
         if (!run.startedAt)
             return std::nullopt;
-        float const bound = std::min(WALK_SLACK * order.walkMinutes + order.minutes, MAX_MINUTES);
         // the start counts the log, so its count is the start's stamp until a credit comes
         // AU3d, AU.26: the time the bot could not walk (a fight, a recovery or rest) since the stamp is not counted
         auto const since = [&run, now](std::uint32_t stamp, std::uint32_t pausedAt)
@@ -929,7 +943,7 @@ inline std::optional<QuestOrderEnd> End(QuestOrderRun const& run, std::uint32_t 
         std::uint32_t walked = run.lastCount ? since(run.lastCount, run.pausedAtCount) : since(run.startedAt, 0);
         if (run.closerAt)
             walked = std::min(walked, since(run.closerAt, run.pausedAtCloser));
-        if (walked >= MinutesMs(bound) + NpcSlackMs(order))
+        if (walked >= MinutesMs(WalkBoundMinutes(order)) + NpcSlackMs(order))
             return QuestOrderEnd::Time;
         return std::nullopt;
     }

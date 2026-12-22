@@ -141,6 +141,7 @@
 #include "TestOrders.h"
 #include "TestProbe.h"
 #include "ThreadCheck.h"
+#include "Timer.h"
 #include "Transport.h"
 #include "TravelLegRules.h"
 #include "Unit.h"
@@ -1219,7 +1220,7 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
         for (auto it = replies.begin(); it != replies.end();)
         {
             time_t checkTime = it->m_time;
-            if (checkTime && time(0) < checkTime)
+            if (checkTime && GetEpochTime().count() < checkTime)
             {
                 ++it;
                 continue;
@@ -1246,7 +1247,7 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
     if (bot->GetSession()->IsLoggingOut())
     {
         WorldSession* botWorldSessionPtr = bot->GetSession();
-        bool logout = botWorldSessionPtr->ShouldLogOut(time(nullptr));
+        bool logout = botWorldSessionPtr->ShouldLogOut(GetEpochTime().count());
 
         if (!master || !master->IsInWorld() || !master->GetSession() || !master->GetSession()->GetPlayer())
             logout = true;
@@ -1312,7 +1313,7 @@ void PlayerbotAI::HandleCommands()
     for (auto it = chatCommands.begin(); it != chatCommands.end();)
     {
         time_t& checkTime = it->GetTime();
-        if (checkTime && time(nullptr) < checkTime)
+        if (checkTime && GetEpochTime().count() < checkTime)
         {
             ++it;
             continue;
@@ -1400,7 +1401,7 @@ void PlayerbotAI::HandleCommand(uint32 type, std::string const& text, Player& fr
         if (filtered.find(i->first) == 0)
         {
             filtered = filtered.substr(3);
-            currentChat = std::pair<ChatMsg, time_t>(i->second, time(0) + 2);
+            currentChat = std::pair<ChatMsg, time_t>(i->second, GetEpochTime().count() + 2);
             break;
         }
     }
@@ -1472,7 +1473,7 @@ void PlayerbotAI::HandleCommand(uint32 type, std::string const& text, Player& fr
         }
 
         chatCommands.push_back(
-            ChatCommandHolder(remaining, fromPlayer.GetGUID(), requiredLevel, type, time(0) + index));
+            ChatCommandHolder(remaining, fromPlayer.GetGUID(), requiredLevel, type, GetEpochTime().count() + index));
     }
     else if (filtered == "reset")
     {
@@ -1592,7 +1593,7 @@ void PlayerbotAI::HandleTeleportAck()
         // follower (it yields at once, NewRpgTravelAction::Execute); a trip row for it would name the walk for a
         // jump it did not make, and the trip ends at the revive (`abort:death`)
         if (HeldTrip* trip = bot->IsAlive() ? botTravel->Trip() : nullptr)
-            if (LogNearTeleport(bot, *trip) > TravelRoute::DIRECT_YARDS)
+            if (TravelLegs::TeleportMoves(LogNearTeleport(bot, *trip)))
                 trip->walkRefused = TravelLegs::FailReason::Moved;
 
         WorldPacket p(MSG_MOVE_TELEPORT_ACK, 20);
@@ -1636,7 +1637,7 @@ void PlayerbotAI::Reset(bool full, bool farTeleport)
     }
 
     WorldSession* botWorldSessionPtr = bot->GetSession();
-    bool logout = botWorldSessionPtr->ShouldLogOut(time(nullptr));
+    bool logout = botWorldSessionPtr->ShouldLogOut(GetEpochTime().count());
 
     // cancel logout
     if (!logout && bot->GetSession()->IsLoggingOut())
@@ -1777,7 +1778,7 @@ void PlayerbotAI::HandleCommand(uint32 type, std::string const text, Player* fro
         if (filtered.find(i->first) == 0)
         {
             filtered = filtered.substr(3);
-            currentChat = std::pair<ChatMsg, time_t>(i->second, time(nullptr) + 2);
+            currentChat = std::pair<ChatMsg, time_t>(i->second, GetEpochTime().count() + 2);
             break;
         }
     }
@@ -1838,7 +1839,7 @@ void PlayerbotAI::HandleCommand(uint32 type, std::string const text, Player* fro
         }
 
         chatCommands.push_back(
-            ChatCommandHolder(remaining, fromPlayer->GetGUID(), requiredLevel, type, time(nullptr) + index));
+            ChatCommandHolder(remaining, fromPlayer->GetGUID(), requiredLevel, type, GetEpochTime().count() + index));
     }
     else if (filtered == "reset")
     {
@@ -2155,7 +2156,7 @@ void PlayerbotAI::HandleChatPacket(WorldPacket const& packet)
         if (guid1 != bot->GetGUID())
         {
             time_t lastChat = GetAiObjectContext()->GetValue<time_t>("last said", "chat")->Get();
-            bool isPaused = time(0) < lastChat;
+            bool isPaused = GetEpochTime().count() < lastChat;
             bool isFromFreeBot = false;
             sCharacterCache->GetCharacterNameByGuid(guid1, name);
             uint32 accountId = sCharacterCache->GetCharacterAccountIdByGuid(guid1);
@@ -2209,8 +2210,8 @@ void PlayerbotAI::HandleChatPacket(WorldPacket const& packet)
             }
 
             QueueChatResponse(ChatQueuedReply{msgtype, guid1.GetCounter(), guid2.GetCounter(), message, chanName, name,
-                                              time(nullptr) + urand(inCombat ? 10 : 5, inCombat ? 25 : 15)});
-            GetAiObjectContext()->GetValue<time_t>("last said", "chat")->Set(time(0) + urand(5, 25));
+                                              GetEpochTime().count() + urand(inCombat ? 10 : 5, inCombat ? 25 : 15)});
+            GetAiObjectContext()->GetValue<time_t>("last said", "chat")->Set(GetEpochTime().count() + urand(5, 25));
             return;
         }
     }
@@ -2268,7 +2269,7 @@ void PlayerbotAI::ChangeEngineOnCombat()
     Steering::BeginFight(this);
 
     if (HasStrategy("wait for attack", BOT_STATE_COMBAT))
-        aiObjectContext->GetValue<time_t>("combat start time")->Set(time(nullptr));
+        aiObjectContext->GetValue<time_t>("combat start time")->Set(GetEpochTime().count());
 
     if (HasStrategy("stay", BOT_STATE_COMBAT))
     {
@@ -3925,12 +3926,12 @@ bool PlayerbotAI::TellMasterNoFacing(std::string const text, PlayerbotSecurityLe
 
     time_t lastSaid = whispers[text];
 
-    if (!lastSaid || (time(nullptr) - lastSaid) >= sPlayerbotAIConfig.RepeatDelay / 1000)
+    if (!lastSaid || (GetEpochTime().count() - lastSaid) >= sPlayerbotAIConfig.RepeatDelay / 1000)
     {
-        whispers[text] = time(nullptr);
+        whispers[text] = GetEpochTime().count();
 
         ChatMsg type = CHAT_MSG_WHISPER;
-        if (currentChat.second - time(nullptr) >= 1)
+        if (currentChat.second - GetEpochTime().count() >= 1)
             type = currentChat.first;
 
         WorldPacket data;
@@ -4201,7 +4202,7 @@ bool PlayerbotAI::CastSpell(std::string const name, Unit* target, Item* itemTarg
     bool result = CastSpell(aiObjectContext->GetValue<uint32>("spell id", name)->Get(), target, itemTarget);
     if (result)
     {
-        aiObjectContext->GetValue<time_t>("last spell cast time", name)->Set(time(nullptr));
+        aiObjectContext->GetValue<time_t>("last spell cast time", name)->Set(GetEpochTime().count());
     }
 
     return result;
@@ -4579,7 +4580,9 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     // WaitForSpellCast(spell);
     CombatRecord::PressDone(this, press);
 
-    aiObjectContext->GetValue<LastSpellCast&>("last spell cast")->Get().Set(spellId, target->GetGUID(), time(nullptr));
+    aiObjectContext->GetValue<LastSpellCast&>("last spell cast")
+        ->Get()
+        .Set(spellId, target->GetGUID(), GetEpochTime().count());
 
     aiObjectContext->GetValue<PositionMap&>("position")->Get()["random"].Reset();
 
@@ -4767,7 +4770,9 @@ bool PlayerbotAI::CastSpell(uint32 spellId, float x, float y, float z, Item* ite
         fightTally.NoteBigCooldown();
 
     // WaitForSpellCast(spell);
-    aiObjectContext->GetValue<LastSpellCast&>("last spell cast")->Get().Set(spellId, bot->GetGUID(), time(nullptr));
+    aiObjectContext->GetValue<LastSpellCast&>("last spell cast")
+        ->Get()
+        .Set(spellId, bot->GetGUID(), GetEpochTime().count());
     aiObjectContext->GetValue<PositionMap&>("position")->Get()["random"].Reset();
 
     if (oldSel)
