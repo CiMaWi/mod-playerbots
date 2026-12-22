@@ -9,7 +9,7 @@
 
 #include <cstdint>
 
-// When Pestilence has something to spread (class combat KC20d-1, KC.x2): one blood rune puts the target's two diseases
+// When Pestilence has something to spread (class combat KC20d-1, KC.251): one blood rune puts the target's two diseases
 // on every enemy round it, so it pays from the second enemy on, but only while one of them lacks a disease. Pure:
 // DKTriggers.cpp reads the units, the selftest spec-death-knight decides them
 namespace deathknight::PestilenceRules

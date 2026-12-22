@@ -74,7 +74,7 @@ public:
     bool IsActive() override;
 };
 
-// Empower Rune Weapon is worth its 5 minutes: no rune comes back soon, in a fight that asks for a big cooldown (KC.x7)
+// Empower Rune Weapon is worth its 5 minutes: no rune comes back soon, in a fight that asks for a big cooldown (KC.256)
 class NoRuneTrigger : public Trigger
 {
 public:
@@ -118,7 +118,7 @@ public:
     bool IsActive() override;
 };
 
-// No runic power is saved for Summon Gargoyle (KC.x7): Death Coil at 40 would never let it reach the Gargoyle's 60
+// No runic power is saved for Summon Gargoyle (KC.256): Death Coil at 40 would never let it reach the Gargoyle's 60
 class NoGargoyleDueTrigger : public Trigger
 {
 public:

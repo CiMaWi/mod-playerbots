@@ -314,7 +314,7 @@ public:
     CastBloodTapAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "blood tap") {}
 };
 
-// KC.x6: 30 % of the target's health in 30 s for physical damage, so for a healthy melee damage dealer that is
+// KC.255: 30 % of the target's health in 30 s for physical damage, so for a healthy melee damage dealer that is
 // fighting, and for the bot itself only when it is alone
 class CastHysteriaAction : public CastSpellAction
 {

@@ -12,7 +12,7 @@
 #include "Strategy.h"
 
 // The Unholy death knight's combat (combat-foundation CFK8, class combat KC20c-2), one table at every level: rows in
-// band order; a spell not learned yet stands unknown and the next row plays. Death and Decay is for a pack (KC.x8)
+// band order; a spell not learned yet stands unknown and the next row plays. Death and Decay is for a pack (KC.257)
 
 namespace deathknight
 {
@@ -50,7 +50,7 @@ inline constexpr auto UnholyRows = spec::Rows(
     spec::Builder("scourge strike").When(spec::Trigger("no decay soon")),
     spec::Builder("death strike").When(spec::Trigger("no decay soon")).Requires(spec::NotKnows("scourge strike")),
     spec::Builder("blood strike").When(spec::Trigger("blood rune ready"), spec::Trigger("no decay soon")),
-    // the Gargoyle's runic power is saved while it is about to be cast (KC.x7)
+    // the Gargoyle's runic power is saved while it is about to be cast (KC.256)
     spec::Spender("death coil").When(spec::Trigger("no gargoyle due")),
     spec::Builder("icy touch").When(spec::Trigger("frost pair ready"), spec::Trigger("no decay soon")),
     spec::Builder("plague strike").When(spec::Trigger("unholy pair ready"), spec::Trigger("no decay soon")),

@@ -49,15 +49,15 @@ inline constexpr auto ChainsReliefRow =
 inline constexpr auto AoeHeadRows = spec::Rows(spec::Aoe("death and decay", spec::Centre::Ground, 3),
                                                spec::Builder("pestilence").When(spec::Trigger("pestilence glyph")));
 
-// Empower Rune Weapon on a cast refused for runes while no rune comes back soon, in a hard fight (KC.x7)
+// Empower Rune Weapon on a cast refused for runes while no rune comes back soon, in a hard fight (KC.256)
 inline constexpr auto EmpowerRow =
     spec::Rows(spec::Recover("empower rune weapon", spec::Resource::Runes).When(spec::Trigger("no rune")));
 
-// Blood Tap on a cast refused for runes while a blood rune has a while to cool (KC.x3)
+// Blood Tap on a cast refused for runes while a blood rune has a while to cool (KC.252)
 inline constexpr auto BloodTapRow =
     spec::Rows(spec::Recover("blood tap", spec::Resource::Runes).When(spec::Trigger("blood rune cooling")));
 
-// Pestilence from the second enemy on, while one of them lacks a disease (KC.x2); Blood Boil on a pack
+// Pestilence from the second enemy on, while one of them lacks a disease (KC.251); Blood Boil on a pack
 inline constexpr auto PestilenceAoeRow =
     spec::Rows(spec::Aoe("pestilence", spec::Centre::Target, 2).When(spec::Trigger("diseases to spread")));
 inline constexpr auto BloodBoilAoeRow = spec::Rows(spec::Aoe("blood boil", spec::Centre::Self, 3));

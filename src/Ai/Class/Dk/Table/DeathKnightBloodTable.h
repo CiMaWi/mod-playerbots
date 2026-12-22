@@ -32,17 +32,17 @@ inline constexpr auto BloodRows = spec::Rows(
     FreeRows, CloseRows, race::RaceRows, FleeHinderRows,
     // Rotation: first the answer to a cast at the bot
     ShellRow, AoeHeadRows, DiseaseRows, EmpowerRow, BloodTapRow, PestilenceAoeRow, race::RaceCooldownRows,
-    // a ghoul for its damage in a hard fight, until the tank knows Death Pact and saves it for that (KC.x7)
+    // a ghoul for its damage in a hard fight, until the tank knows Death Pact and saves it for that (KC.256)
     spec::Cooldown("raise dead", spec::CooldownUse::Damage).Requires(spec::NotKnows("death pact")),
     // the runic power Arcane Torrent: the mana and energy forms share its name and keep the racials strategy
     // (CF.218)
     spec::Cooldown("arcane torrent", spec::CooldownUse::Damage), spec::Cooldown("hysteria", spec::CooldownUse::Damage),
-    // Army of the Dead only alone: its channel roots the tank and its ghouls taunt what a group's tank holds (KC.x7)
+    // Army of the Dead only alone: its channel roots the tank and its ghouls taunt what a group's tank holds (KC.256)
     spec::Cooldown("army of the dead", spec::CooldownUse::Damage).When(spec::Solo()), BloodBoilAoeRow,
     // Rune Strike whenever it can be cast: only after a dodge or parry
     spec::Spender("rune strike"), HornRows,
     // Heart Strike (Blood Strike where it is not known) before Death Strike: a death rune gives two of its strikes for
-    // one pair, and Death Strike takes the frost and unholy runes (KC.x4)
+    // one pair, and Death Strike takes the frost and unholy runes (KC.253)
     spec::Builder("heart strike"), spec::Builder("blood strike"),
     spec::Builder("death strike").When(spec::Trigger("no decay soon")),
     // 20 runic power stay for Rune Strike, Mind Freeze or Icebound Fortitude

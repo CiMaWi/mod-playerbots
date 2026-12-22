@@ -28,7 +28,7 @@ inline constexpr auto FrostRows = spec::Rows(
     FreeRows, CloseRows, race::RaceRows, FleeHinderRows,
     // Rotation: first the answers to a cast at the bot and to a member's chaser
     ShellRow, ChainsReliefRow, AoeHeadRows, race::RaceCooldownRows,
-    // a ghoul for its damage in a hard fight (KC.x7)
+    // a ghoul for its damage in a hard fight (KC.256)
     spec::Cooldown("raise dead", spec::CooldownUse::Damage),
     // the runic power Arcane Torrent: the mana and energy forms share its name and keep the racials strategy
     // (CF.218)
@@ -36,11 +36,11 @@ inline constexpr auto FrostRows = spec::Rows(
     spec::Cooldown("army of the dead", spec::CooldownUse::Damage),
     spec::Aoe("howling blast", spec::Centre::Target, 3).Option("frost aoe"), DiseaseRows, EmpowerRow, PestilenceAoeRow,
     BloodBoilAoeRow, HornRows,
-    // the frost and unholy pair: Obliterate, before level 61 Death Strike (KC.x1)
+    // the frost and unholy pair: Obliterate, before level 61 Death Strike (KC.250)
     spec::Builder("obliterate"), spec::Builder("death strike").Requires(spec::NotKnows("obliterate")),
     // Unbreakable Armor taps a blood rune first (its action's)
     spec::Cooldown("unbreakable armor", spec::CooldownUse::Damage),
-    // a blood rune comes back as a death rune for the pair, so a death rune never pays for Blood Strike (KC.x3)
+    // a blood rune comes back as a death rune for the pair, so a death rune never pays for Blood Strike (KC.252)
     spec::Builder("blood strike").When(spec::Trigger("blood rune ready")),
     spec::Proc("howling blast", "freezing fog", spec::Subject::Target),
     // Death Coil spends runic power before Frost Strike is learned, and on a target out of melee reach

@@ -11,7 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 
-// What a death knight's row may ask of the runes (class combat KC20c-1, KC.x3). The cast gate already counts the ready
+// What a death knight's row may ask of the runes (class combat KC20c-1, KC.252). The cast gate already counts the ready
 // runes of the present kind, death runes included, so most rune rows ask nothing. A row asks only where a cheap strike
 // would take a death rune a two-rune strike wants, or a one-rune filler would break a pair. A slot is judged by the
 // kind it has now: a blood slot turned into a death rune is no blood rune. Pure: DKTriggers.cpp reads the bot's slots,
@@ -55,7 +55,7 @@ constexpr bool BloodCooling(Slots const& slots)
     return false;
 }
 
-// Empower Rune Weapon brings back all six runes: worth it while none is ready or comes back this soon (KC.x7)
+// Empower Rune Weapon brings back all six runes: worth it while none is ready or comes back this soon (KC.256)
 constexpr std::uint32_t EMPOWER_WAIT_MS = 3000;
 
 constexpr bool NoneSoon(Slots const& slots)
@@ -67,7 +67,7 @@ constexpr bool NoneSoon(Slots const& slots)
 }
 
 // Runic power is saved for Summon Gargoyle (60) from shortly before it is ready, up to where Death Coil (40) leaves
-// enough to have it back in time (KC.x7)
+// enough to have it back in time (KC.256)
 constexpr std::uint32_t GARGOYLE_BEFORE_MS = 5000;
 constexpr std::uint32_t GARGOYLE_SAVED = 80;
 
@@ -76,7 +76,7 @@ constexpr bool SavesForGargoyle(std::uint32_t cooldownLeftMs, std::uint32_t runi
     return cooldownLeftMs <= GARGOYLE_BEFORE_MS && runicPower < GARGOYLE_SAVED;
 }
 
-// The hold for Death and Decay (KC.x8). In a pack the other rows leave their runes from shortly before the spell is
+// The hold for Death and Decay (KC.257). In a pack the other rows leave their runes from shortly before the spell is
 // ready until it is cast, but not longer than a few seconds after: the area rule may refuse it (a crowd-controlled or
 // an idle creature stands in it). The moment it came ready is kept from the last look at its cooldown
 struct DecayHold
