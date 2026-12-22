@@ -21,20 +21,16 @@ struct WorldPvpEnthusiasmConfig
     // Points per hour of play while not engaged, per minute while engaged (times the local balance's factor)
     float RecoveryPerHour = 15.0f;
     float DepletionPerMinute = 20.0f;
-    // A PvP death costs DeathEdit at confidence 0, DeathEditConfident at +1, DeathEditUnconfident at -1; a kill of an
-    // enemy player gives KillEdit; a group member's PvP death within GroupDeathYards costs GroupDeathShare of the
-    // bot's own death edit
+    // A PvP death costs DeathEdit at confidence 0, DeathEditConfident at +1, DeathEditUnconfident at -1; a group
+    // member's PvP death within GroupDeathYards costs GroupDeathShare of the bot's own death edit
     float DeathEdit = 50.0f;
     float DeathEditConfident = 25.0f;
     float DeathEditUnconfident = 75.0f;
-    float KillEdit = 10.0f;
     uint32_t GroupDeathYards = 60;
     float GroupDeathShare = 0.3f;
     // Starting costs enthusiasm (WP34): a pick that begins a fight (not a join) while the bot is not engaged costs
-    // StartCost at once, for the bots in the start-cost share: StartCostShare percent (0..100) of all bots, a slice
-    // chosen by the guid mix of ShareSlot.h. A bot in the share gets no KillEdit
-    float StartCost = 15.0f;
-    uint32_t StartCostShare = 100;
+    // StartCost at once
+    float StartCost = 5.0f;
     // Join threshold: JoinBase - JoinAggression x aggression; +JoinGreen for a green target; -JoinFactionAttacked and
     // up to -JoinFactionHelpfulness more by the bot's zeal for its faction (LC.47: the helpfulness trait is gone, the
     // option keeps its name) when the target attacks a player of the bot's faction;

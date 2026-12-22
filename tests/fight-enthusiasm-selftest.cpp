@@ -176,20 +176,15 @@ void TestEnters()
     Check(Near(EnterFloor(35.0f, v), 35.0 + margin) && !Enters(weak + 0.01, weak, 35.0f, v) &&
               Enters(EnterFloor(35.0f, v), weak, 35.0f, v),
           "enters: at Caution 1 the floor (41.67) decides above the weakened row (40)");
-    // Starting costs enthusiasm (WP34): the AI's state says who pays; a join, an engaged bot and one outside the
-    // share pay nothing
+    // Starting costs enthusiasm (WP34): the AI's state says who pays; a join and an engaged bot pay nothing
     BotEnthusiasm starter = At(50.0, 0);
-    starter.inShare = true;
     JoinFacts const start;
     JoinFacts joins;
     joins.targetAttacksFaction = true;
     bool const paysIdle = PaysStart(starter, start) && !PaysStart(starter, joins);
     starter.engaged = true;
-    bool const paysEngaged = PaysStart(starter, start);
-    starter.engaged = false;
-    starter.inShare = false;
-    Check(paysIdle && !paysEngaged && !PaysStart(starter, start),
-          "enters: a start pays in the share while not engaged; a join, an engaged bot and a bot outside pay nothing");
+    Check(paysIdle && !PaysStart(starter, start),
+          "enters: a start pays while not engaged; a join and an engaged bot pay nothing");
 }
 
 void TestSkip()
@@ -234,7 +229,6 @@ void TestPickNote()
 {
     EnthusiasmValues const v = Defaults();
     BotEnthusiasm bot = At(50.0, 0);
-    bot.inShare = true;
     int checks = 0;
     Entering start;
     start.enters = true;
@@ -281,10 +275,10 @@ void TestEdits()
     NewTraits(bot, 0.0f, 0.0f, 0.0f, 1.0f, 0, v);
     double const before = EditBy(bot, EditCause::Death, HOUR, v);
     Check(Near(before, 75.0) && Near(ValueAt(bot, HOUR, v), 50.0), "edit: a confident bot's death settles, -25");
-    Check(Near(EditBy(bot, EditCause::Kill, HOUR, v), 50.0) && Near(ValueAt(bot, HOUR, v), 60.0), "edit: kill +10");
+    Check(Near(EditBy(bot, EditCause::Start, HOUR, v), 50.0) && Near(ValueAt(bot, HOUR, v), 45.0), "edit: start, -5");
     NewTraits(bot, 0.0f, 0.0f, 0.0f, 0.0f, HOUR, v);
     EditBy(bot, EditCause::GroupDeath, HOUR, v);
-    Check(Near(ValueAt(bot, HOUR, v), 45.0), "edit: group death, 30% of 50");
+    Check(Near(ValueAt(bot, HOUR, v), 30.0), "edit: group death, 30% of 50");
     EditBy(bot, EditCause::Death, HOUR, v);
     Check(ValueAt(bot, HOUR, v) == 0.0, "edit: held at 0");
 }
@@ -438,10 +432,10 @@ void TestLeave()
           "leave: the disengaged edge clears it");
     Observe(bot, true, 4 * SECOND, v);
     Check(Leaves(bot, ValueAt(bot, 4 * SECOND, v), true, true), "leave: a new engaged episode checks again");
-    // A kill while left does not undo the leave
+    // An edit while left does not undo the leave
     MarkLeft(bot, false, 4 * SECOND);
-    EditBy(bot, EditCause::Kill, 5 * SECOND, v);
-    Check(bot.left, "leave: a kill edit leaves the leave alone");
+    EditBy(bot, EditCause::GroupDeath, 5 * SECOND, v);
+    Check(bot.left, "leave: an edit leaves the leave alone");
     // A flee threshold of 0 or below never fires: the value stops at 0
     BotEnthusiasm daring = Engaged(0.0, -1.0f, 0, v);
     Check(Near(daring.fleeNow, -5.0f) && !Leaves(daring, ValueAt(daring, HOUR, v), true, true),
