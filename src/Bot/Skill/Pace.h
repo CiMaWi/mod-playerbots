@@ -23,16 +23,19 @@
 //
 // BeginFight once a fight. Then for each pass of an engine over its rows, top to bottom:
 // - BeginCheck.
-// - Ask for each cast and item use, before its cooldown and the rest of what makes it possible. A held one gives way to
-//   the next row. Not asked: what answers a dated event (Reaction.h has its due time), what is no press of its own (a
-//   form or stance for another button), movement, the auto attack, the stop of a cast.
+// - Ask for each cast and item use that is wanted and that nothing else forbids, before its cooldown and the rest of
+//   what makes it possible. A held one gives way to the next row. Not asked: what answers a dated event (Reaction.h has
+//   its due time), what is no press of its own (a form or stance for another button), movement, the auto attack, the
+//   stop of a cast.
 // - Press for the one that went out, asked or not.
-// - No pause: if none went out and the bot IsFree, the first held one that is possible goes. While the global cooldown
+// - No pause, in the combat engine's pass alone (the reaction engine has no filler, there every held one would go): if
+//   no cast or item went out and the bot IsFree, the first held one that is possible goes. While the global cooldown
 //   runs only what is off it is possible, and to wait with that is no pause: without IsFree such a button would go at
 //   the next look in every global cooldown. If something has to go out before the held one (a form), Release makes it
 //   due, or the next pass would hold it again.
+// NextLook is the timer that goes with it: without it a look inside the gap leaves a held button to the regular check.
 //
-// Times are getMSTime() stamps and wrap, as in Reaction.h.
+// Times are getMSTime() stamps and wrap, as in Reaction.h; none given is earlier than one given before.
 //
 // The mash gap stands in for QueueCheckDelayMs and QueueDrawMs of NaturalReaction.h. Those stay until VS11b removes
 // their caller, the queue code of PlayerbotAI::UpdateAI.
@@ -46,6 +49,9 @@ using SkillReaction::Load;
 constexpr uint32 MashGapMs = 50;
 // A button pressed this recently is familiar, in this fight or the one before
 constexpr uint32 FamiliarMs = 15000;
+// A wish the bot has not come back to for so long is over, and the next one begins anew: longer than a cast, a channel
+// or a control keeps it from asking. The lowest rows and the reaction engine need it: no lower press ends their wishes
+constexpr uint32 ForgottenMs = 15000;
 constexpr size_t MaxButtons = 32;
 
 // VS.15: start values, settled by VS16. The share of the new buttons that is held, and for how long. The share matters
@@ -96,6 +102,7 @@ struct Button
     uint32 WantedMs = 0;   // the wish, with Wanted: from when
     uint32 HoldMs = 0;     // its draw, 0: not held
     uint32 DueMs = 0;      // it goes from then on
+    uint32 AskedMs = 0;    // the last time it was asked for
     uint32 Check = 0;      // the pass that asked last
     float Rank = 0.0f;     // the row it was asked at
     uint8 Engine = 0;
@@ -124,6 +131,11 @@ struct Pressed
 inline bool IsFamiliar(Button const& button, uint32 nowMs)
 {
     return button.Pressed && nowMs - button.PressedMs <= FamiliarMs;
+}
+
+inline bool IsWanted(Button const& button, uint32 nowMs)
+{
+    return button.Wanted && nowMs - button.AskedMs <= ForgottenMs;
 }
 
 inline uint32 BurdensOf(Load const& load)
@@ -169,7 +181,7 @@ inline Button* SlotFor(State& state, uint32 id, uint32 nowMs)
     for (uint32 index = 0; index < state.Count && !spare; ++index)
     {
         Button& button = state.Buttons[index];
-        if (button.Wanted)
+        if (IsWanted(button, nowMs))
             continue;
 
         spare = !IsFamiliar(button, nowMs);
@@ -239,7 +251,7 @@ bool Ask(State& state, Hesitation const& hesitation, uint32 id, float rank, Load
         return true;
 
     Button* button = Find(state, id);
-    if (!button || !button->Wanted)
+    if (!button || !IsWanted(*button, nowMs))
     {
         if ((button && IsFamiliar(*button, nowMs)) || !cooldownOver())
             return true;
@@ -256,6 +268,7 @@ bool Ask(State& state, Hesitation const& hesitation, uint32 id, float rank, Load
         button->DueMs = nowMs + button->HoldMs;
     }
 
+    button->AskedMs = nowMs;
     // A button on two rows counts at the higher one
     if (button->Check != state.Check)
     {
@@ -282,8 +295,8 @@ inline void Release(State& state, uint32 id, uint32 nowMs)
 }
 
 // The button went out from the row of that rank. It ends its own wish and those of the rows above it that this check
-// did not ask for: the pass came past them, so the moment no longer wants them. Time alone ends none: during its own
-// cast the bot asks for nothing.
+// did not ask for: the pass came past them, so the moment no longer wants them. Time ends one only when the bot has
+// not come back to it for long (ForgottenMs): during its own cast it asks for nothing.
 inline Pressed Press(State& state, uint32 id, float rank, uint32 nowMs)
 {
     for (uint32 index = 0; index < state.Count; ++index)
@@ -302,7 +315,7 @@ inline Pressed Press(State& state, uint32 id, float rank, uint32 nowMs)
     if (!button)
         return pressed;
 
-    if (button->Wanted)
+    if (IsWanted(*button, nowMs))
     {
         pressed.New = true;
         pressed.HoldMs = button->HoldMs;
@@ -315,8 +328,7 @@ inline Pressed Press(State& state, uint32 id, float rank, uint32 nowMs)
     return pressed;
 }
 
-// From now to the next hold's end, UINT32_MAX without one: a timer of the bot. One that is over is not named, or the
-// timer would never rest
+// From now to the next hold's end, UINT32_MAX without one. One that is over is not named, or the timer would never rest
 inline uint32 NextDue(State const& state, uint32 nowMs)
 {
     uint32 next = UINT32_MAX;
@@ -325,6 +337,15 @@ inline uint32 NextDue(State const& state, uint32 nowMs)
             next = std::min(next, button.DueMs - nowMs);
 
     return next;
+}
+
+// From now to the bot's next look by the pace, its timer: the end of the gap, once NoteBusy knows what keeps it busy,
+// or the next hold's end; UINT32_MAX for neither. Inside the gap the global cooldown and the cast are over and name no
+// time any more
+inline uint32 NextLook(State const& state, uint32 nowMs)
+{
+    uint32 const due = NextDue(state, nowMs);
+    return IsFree(state, nowMs) ? due : std::min(due, FreeAt(state) - nowMs);
 }
 }  // namespace Pace
 

@@ -233,7 +233,8 @@ void RunAsk()
     }
 }
 
-// What ends a wish: its press, a lower row pressed in a check that did not ask for it, a new fight. Not time
+// What ends a wish: its press, a lower row pressed in a check that did not ask for it, a new fight; time only when
+// nobody asked for it for longer than a cast or a control lasts
 void RunWishEnds()
 {
     Pace::Hesitation const who = Holder();
@@ -256,10 +257,33 @@ void RunWishEnds()
     Check(IsWanted(state, PROC) && Pace::Find(state, PROC)->DueMs == due, "a filler pressed below ends the wish");
 
     state = start;
-    Pace::BeginCheck(state, COMBAT, 0, base + 60000);
-    Pace::Press(state, THIRD, 12.0f, base + 60000);
-    Pace::BeginCheck(state, COMBAT, 0, base + 60001);
-    Check(IsWanted(state, PROC) && Ask(state, who, PROC, 9.0f, base + 60001), "a row above or time ends the wish");
+    uint32 const late = base + Pace::ForgottenMs;
+    Pace::BeginCheck(state, COMBAT, 0, late);
+    Pace::Press(state, THIRD, 12.0f, late);
+    Pace::BeginCheck(state, COMBAT, 0, late);
+    Check(IsWanted(state, PROC) && Ask(state, who, PROC, 9.0f, late), "a row above or a long cast ends the wish");
+    Check(Ask(state, who, PROC, 9.0f, late + Pace::ForgottenMs), "it counts from the first ask, not from the last");
+
+    // The reaction engine presses seldom and nothing lies below the lowest row: there a wish whose moment is over would
+    // stay for the fight, and the button would go at once when it is wanted again
+    for (uint8 engine : {COMBAT, REACTION})
+    {
+        state = Fighting(base);
+        Pace::BeginCheck(state, engine, 0, base);
+        Ask(state, who, PROC, 0.5f, base);
+        for (uint32 now = base; now != base + 60000; now += 1500)
+        {
+            Pace::BeginCheck(state, COMBAT, 0, now);
+            Pace::Press(state, FILLER, 1.0f, now);
+        }
+
+        Pace::State pressed = state;
+        Check(!Pace::Press(pressed, PROC, 0.5f, base + 60000).New, "a press answers a wish long forgotten");
+        Pace::BeginCheck(state, engine, 0, base + 60000);
+        Check(Ask(state, who, PROC, 0.5f, base + 60000, false) && !Ask(state, who, PROC, 0.5f, base + 60000),
+              "wanted again after a minute it keeps the old wish");
+        Check(Pace::Find(state, PROC)->WantedMs == base + 60000, "the new wish begins at the old one's start");
+    }
 
     state = start;
     Pace::BeginCheck(state, COMBAT, 0, base + 1550);
@@ -345,6 +369,10 @@ void RunFamiliar()
     Pace::Press(state, last, 9.0f, base);
     Check(IsWanted(state, 1000) && IsWanted(state, last - 1), "a wish lost its slot");
 
+    // And one long forgotten holds none
+    Pace::Press(state, FILLER, 9.0f, base + 2 * Pace::ForgottenMs);
+    Check(Pace::Find(state, FILLER) != nullptr, "a forgotten wish keeps its slot");
+
     // The slot of a wish that ended is taken before that of a familiar button
     state = Fighting(base);
     Ask(state, who, PROC, 9.0f, base);
@@ -375,6 +403,19 @@ void RunGap()
     Check(Pace::FreeAt(state) == base + 1550, "a look in the gap moves it");
     Check(Pace::PressAt(state, base + 900) == base + 1550 && Pace::PressAt(state, base + 1700) == base + 1700,
           "the waits are added");
+
+    // The bot's timer: the gap's end, from wherever it looks (the end of its cast wakes it inside the gap), or a hold's
+    // end if that comes first; none for a button that is due
+    Pace::State timed = Fighting(base);
+    Pace::NoteBusy(timed, 1500, base);
+    Check(Pace::NextLook(timed, base) == 1550 && Pace::NextLook(timed, base + 1549) == 1 &&
+              Pace::NextLook(timed, base + 1550) == UINT32_MAX,
+          "no look at the end of the gap");
+    Ask(timed, Holder(), PROC, 9.0f, base);
+    uint32 const hold = Pace::NextDue(timed, base);
+    Check(Pace::NextLook(timed, base) == std::min(hold, 1550u) &&
+              Pace::NextLook(timed, base + hold) == (hold < 1550 ? 1550 - hold : UINT32_MAX),
+          "no look at the end of the hold");
 
     // A press off the global cooldown leaves the bot free: the cast goes right after it
     Pace::BeginCheck(state, COMBAT, 0, base + 1550);
@@ -440,7 +481,8 @@ struct Fights
 {
     uint32 lengthMs;
     uint32 pauseMs;
-    uint32 tickMs;  // the bot looks at server ticks only; 1: exactly when it wants to
+    uint32 tickMs;            // the bot looks at server ticks only; 1: exactly when it wants to
+    uint32 wokenEveryMs = 0;  // something wakes it about this often, and its own cast's end does; 0: its timers alone
 };
 
 // What came of a rotation, over all seeds
@@ -567,6 +609,11 @@ void PlaySeed(Play& play, Rotation const& rotation, Pace::Hesitation const* who,
             play.idle += isFree && readyRowSince != UINT32_MAX && pressed == count;
             play.overtaken += answer != count && pressed > answer;
             uint32 next = now + BotEvents::FALLBACK_COMBAT_MS;
+            if (fights.wokenEveryMs)
+                next = std::min(next, now - now % 100 +
+                                          100 * (1 + static_cast<uint32>(SplitMix64(seed ^ now / 100) %
+                                                                         (fights.wokenEveryMs / 50))));
+
             if (pressed != count)
             {
                 Row const& row = rows[pressed];
@@ -590,15 +637,20 @@ void PlaySeed(Play& play, Rotation const& rotation, Pace::Hesitation const* who,
                     continue;
 
                 freeAt = now + std::max(GCD, row.cast) + gapMs;
+                if (who)
+                    Pace::NoteBusy(state, std::max(GCD, row.cast), clock);
+
                 if (row.cast)
-                    next = now + row.cast + gapMs;
+                    next = now + row.cast + (fights.wokenEveryMs ? 0 : gapMs);
             }
 
             // The next look: the first of the timers and the events, at the end of an own cast alone
             if (pressed == count || !rows[pressed].cast)
             {
                 auto const at = [&next, now](uint32 time) { next = time > now ? std::min(next, time) : next; };
-                at(freeAt);
+                if (uint32 const look = who ? Pace::NextLook(state, clock) : freeAt - now; look != UINT32_MAX)
+                    at(now + look);
+
                 for (size_t row = 0; row < count; ++row)
                 {
                     at(readyAt[row]);
@@ -608,9 +660,6 @@ void PlaySeed(Play& play, Rotation const& rotation, Pace::Hesitation const* who,
                         at(now + BotEvents::PowerWaitMs(static_cast<uint32>(power), rows[row].cost,
                                                         static_cast<float>(rotation.perSecond)));
                 }
-
-                if (uint32 const due = Pace::NextDue(state, clock); who && due != UINT32_MAX)
-                    at(now + due);
             }
 
             next = std::max(next, now + LOOK_MS);
@@ -647,7 +696,7 @@ Ladder Climb(Rotation const& rotation, Fights const& fights, double perMinute)
     Ladder ladder;
     ladder.none = PlayAll(rotation, fights);
     std::string const where = rotation.name + ", " + std::to_string(fights.lengthMs / 1000) + " s, tick " +
-                              std::to_string(fights.tickMs) + ", skill ";
+                              std::to_string(fights.tickMs) + (fights.wokenEveryMs ? ", woken" : "") + ", skill ";
     for (uint8 skill : {uint8(1), uint8(50), uint8(99)})
     {
         Pace::Hesitation const who = Who(skill);
@@ -762,8 +811,8 @@ std::vector<Rotation> const CLASSES = {
 
 void RunFights()
 {
-    for (Fights const& fights :
-         {Fights{15000, 10000, 1}, Fights{15000, 30000, 1}, Fights{120000, 10000, 1}, Fights{120000, 10000, 50}})
+    for (Fights const& fights : {Fights{15000, 10000, 1}, Fights{15000, 30000, 1}, Fights{120000, 10000, 1},
+                                 Fights{120000, 10000, 50}, Fights{120000, 10000, 1, 700}})
     {
         for (Rotation const& rotation : PLAIN)
         {
@@ -803,8 +852,9 @@ void RunFights()
         }
 
         std::printf(
-            "the classes' rotations, fights of %u s, %u s apart, tick %u: skill 1 presses at most %.2f %% off\n",
-            fights.lengthMs / 1000, fights.pauseMs / 1000, fights.tickMs, 100.0 * furthest);
+            "the classes' rotations, fights of %u s, %u s apart, tick %u%s: skill 1 presses at most %.2f %% off\n",
+            fights.lengthMs / 1000, fights.pauseMs / 1000, fights.tickMs, fights.wokenEveryMs ? ", woken" : "",
+            100.0 * furthest);
     }
 }
 
