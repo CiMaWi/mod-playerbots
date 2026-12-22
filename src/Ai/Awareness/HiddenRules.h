@@ -531,7 +531,7 @@ inline void StartPlaces(Record& record, float spreadYards)
                                                           : HIDDEN_PACE * spread;
         places.waitMs[i] = static_cast<std::uint16_t>(BACK_WAIT_LEAST_MS +
                                                       RollShare(record.rng) * (BACK_WAIT_MOST_MS - BACK_WAIT_LEAST_MS));
-        places.side[i] = Roll(record.rng) & 0x10000 ? 1 : -1;
+        places.side[i] = static_cast<std::int8_t>(Roll(record.rng) & 0x10000 ? 1 : -1);
         float const away = spreadYards * std::sqrt(RollShare(record.rng));
         float const angle = RollShare(record.rng) * 2.0f * std::numbers::pi_v<float>;
         places.x[i] = record.last.x + away * std::cos(angle);
@@ -746,8 +746,7 @@ inline Change Lose(Memory& memory, EnemyKey key, bool framed, std::uint32_t bot,
     return AddRecord(memory, std::move(record), nowMs) ? made : Change{};
 }
 
-// One look of a step. The writer hands in those it perceives first: a record that ends makes room before a fifth one
-// replaces another. Else their order changes nothing
+// One look. The looks of a step go in through SeeAll
 inline Change See(Memory& memory, Look const& look, std::uint32_t bot, std::uint32_t nowMs)
 {
     if (look.key.Empty())
@@ -787,6 +786,17 @@ inline Change See(Memory& memory, Look const& look, std::uint32_t bot, std::uint
     return found;
 }
 
+// The looks of one step, in any order. Those it perceives go first: a record that ends makes room before a fifth one
+// replaces another. row(Look const&, Change const&) gets each answer, What::None too
+template <class Row>
+void SeeAll(Memory& memory, std::span<Look const> looks, std::uint32_t bot, std::uint32_t nowMs, Row const& row)
+{
+    for (bool const perceived : {true, false})
+        for (Look const& look : looks)
+            if (look.perceived == perceived)
+                row(look, See(memory, look, bot, nowMs));
+}
+
 // A cast that hides, asked before it takes effect; look.at is the sample at the cast. Any class: a potion hides too
 inline void Act(Memory& memory, Look const& look, Hide hide, std::uint32_t nowMs)
 {
@@ -822,7 +832,8 @@ inline bool CallDue(Memory& memory, Look const& look, std::uint32_t nowMs, Sampl
         }
         watch->hadRecord = false;
     }
-    if (!watch->callDueMs || (nowMs < watch->callDueMs && !Wrong(Mutant::ToldAtOnce)))
+    bool const early = static_cast<std::int32_t>(nowMs - watch->callDueMs) < 0;  // the clock wraps after 49 days
+    if (!watch->callDueMs || (early && !Wrong(Mutant::ToldAtOnce)))
         return false;
     watch->callDueMs = 0;
     watch->calledMs = nowMs;

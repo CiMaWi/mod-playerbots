@@ -88,6 +88,7 @@ struct Enemy
     int stealth = 0;  // its true value while stealthed, a vanish's own part aside
     float x = 0.0f;
     float y = 0.0f;
+    float z = 0.0f;  // asked by no rule of the engine here: only a leak could tell of it
     float heading = 0.0f;
     float healthPct = 100.0f;
     HR::Hide hide = HR::Hide::None;  // what hides it now
@@ -180,7 +181,7 @@ HR::Look LookAt(World const& world, Enemy const& enemy, std::uint32_t nowMs)
     look.race = enemy.race;
     look.level = enemy.level;
     look.yards = BotYards(world, enemy.x, enemy.y);
-    look.at = {enemy.x, enemy.y, 0.0f, enemy.heading, true, enemy.healthPct, nowMs};
+    look.at = {enemy.x, enemy.y, enemy.z, enemy.heading, true, enemy.healthPct, nowMs};
     return look;
 }
 
@@ -189,7 +190,7 @@ std::uint8_t AskRays(World const& world, HR::Cells const& cells)
     std::uint8_t clear = 0;
     for (std::size_t i = 0; i < cells.count; ++i)
         if (Clear(world, cells.at[i].x, cells.at[i].y))
-            clear |= 1 << i;
+            clear = static_cast<std::uint8_t>(clear | 1u << i);
     return clear;
 }
 
@@ -204,7 +205,50 @@ struct Digest
     {
         Add(disc.x);
         Add(disc.y);
+        Add(disc.z);
         Add(disc.radius);
+    }
+    void Add(HR::Sample const& sample)
+    {
+        Add(sample.x);
+        Add(sample.y);
+        Add(sample.z);
+        Add(sample.heading);
+        Add(sample.healthPct);
+        Add(std::uint64_t{sample.ms} << 1 | std::uint64_t{sample.moving});
+    }
+    // Latest hands out the record itself, so every field of it is an answer
+    void Add(HR::Record const& record)
+    {
+        Add(static_cast<std::uint64_t>(record.source) << 8 | static_cast<std::uint64_t>(record.known));
+        Add(static_cast<std::uint64_t>(record.hide) << 8 | static_cast<std::uint64_t>(record.occasion));
+        Add(std::uint64_t{record.playerClass} << 8 | record.level);
+        Add(std::uint64_t{record.placed} << 1 | std::uint64_t{record.noticed});
+        Add(record.last);
+        Add(std::uint64_t{record.lostMs} << 32 | record.movedMs);
+        Add(record.blindYards);
+        Add(std::uint64_t{record.rng} << 8 | record.left);
+        Add(record.disc);
+        for (std::size_t i = 0; i < HR::PLACES; ++i)
+        {
+            if (record.places.gone[i])
+                continue;
+            Add(record.places.x[i]);
+            Add(record.places.y[i]);
+            Add(std::uint64_t{i} << 8 | static_cast<std::uint64_t>(record.places.intent[i]));
+        }
+    }
+    void Add(HR::Watch const& watch)
+    {
+        Add(std::uint64_t{watch.hasLast} << 3 | std::uint64_t{watch.inSight} << 2 | std::uint64_t{watch.fought} << 1 |
+            std::uint64_t{watch.hadRecord});
+        Add(static_cast<std::uint64_t>(watch.act) << 32 | watch.actMs);
+        Add(watch.lastYards);
+        Add(watch.knownYards);
+        Add(std::uint64_t{watch.knownMs} << 32 | watch.rayMs);
+        Add(watch.last);
+        Add(std::uint64_t{watch.callDueMs} << 32 | watch.calledMs);
+        Add(watch.callAt);
     }
     void Add(HR::Change const& change)
     {
@@ -231,13 +275,15 @@ std::uint64_t Answers(HR::Memory const& memory, World const& world, std::vector<
         digest.Add(recalled->healthPct);
         digest.Add(std::uint64_t{recalled->playerClass} << 8 | recalled->level);
     }
+    for (HR::Record const& record : memory.records)
+        digest.Add(record);
     HR::Record const* const latest = HR::Latest(memory);
     digest.Add(std::uint64_t{latest != nullptr});
     if (latest)
     {
         digest.Add(latest->disc);
         digest.Add(HR::LikelyAngle(*latest, world.eyes.x, world.eyes.y));
-        for (std::uint8_t intents : {1, 4})
+        for (std::uint8_t intents : {std::uint8_t{1}, std::uint8_t{4}})
         {
             HR::Best const best = HR::BestPlace(*latest, 8.0f, intents, [&world](float x, float y)
                                                 { return BotYards(world, x, y) < 30.0f && Clear(world, x, y); });
@@ -258,6 +304,7 @@ std::uint64_t Answers(HR::Memory const& memory, World const& world, std::vector<
     {
         digest.Add(cells.at[i].x);
         digest.Add(cells.at[i].y);
+        digest.Add(cells.at[i].z);
     }
     return digest.value;
 }
@@ -388,6 +435,7 @@ void HiddenBlind(int pairs, BlindCounts& counts)
             {
                 Go(enemy, walk, track[BLIND_SEEN + step], step, own);
                 enemy.healthPct = own.Between(1.0f, 100.0f);
+                enemy.z = own.Between(-9.0f, 9.0f);
                 enemy.dead = step >= dies;
                 if (ServerShows(track[BLIND_SEEN + step], enemy, msOf(BLIND_SEEN + step)))
                     return step;
@@ -448,6 +496,8 @@ void HiddenBlind(int pairs, BlindCounts& counts)
                     HR::NotSeen(memory, now.eyes, cells, AskRays(now, cells), nowMs);
                 }
                 digests[w].Add(Answers(memory, now, keys, nowMs));
+                for (std::size_t i = 0; i < memory.watchCount; ++i)
+                    digests[w].Add(memory.watches[i]);
             }
             same = digests[0].value == digests[1].value;
             ++counts.steps;
@@ -485,7 +535,7 @@ void Moment(int pairs)
         for (int step = 0; step < 110; ++step)
         {
             std::uint32_t const nowMs = 10000 + 200 * static_cast<std::uint32_t>(step);
-            enemy.y = step ? 12.0f + 0.05f * step : 0.0f;
+            enemy.y = step ? 12.0f + 0.05f * static_cast<float>(step) : 0.0f;
             for (int w = 0; w < 2; ++w)
             {
                 Enemy each = enemy;
@@ -616,11 +666,13 @@ struct Book
     HR::Sample last;
     float yards = 0.0f;
     bool front = false;
+    bool known = false;  // perceived at knownMs
     std::uint32_t knownMs = 0;
     float lossYards = HR::NO_YARDS;
 
     void Note(HR::Look const& look, std::uint32_t nowMs)
     {
+        known = true;
         knownMs = nowMs;
         inSight = look.inSight;
         if (!look.inSight)
@@ -698,7 +750,7 @@ void CheckRecords(HR::Memory const& memory, World const& world, std::uint32_t no
 }
 
 void CheckMade(HR::Memory const& memory, std::vector<HR::Record> const& before, HR::Record const& made,
-               Book const& book, World const& world)
+               Book const& book, World const& world, std::uint32_t nowMs)
 {
     Check(3, book.sight, "a record of an enemy that was never in sight");
     Check(2,
@@ -711,13 +763,16 @@ void CheckMade(HR::Memory const& memory, std::vector<HR::Record> const& before, 
         return;
     std::vector<HR::Record> all = before;
     all.push_back(made);
-    HR::Record const oldest = *std::min_element(
-        all.begin(), all.end(), [](HR::Record const& a, HR::Record const& b)
-        { return a.lostMs != b.lostMs ? a.lostMs < b.lostMs : a.key.RawForWriter() < b.key.RawForWriter(); });
+    HR::Record const oldest = *std::min_element(all.begin(), all.end(),
+                                                [nowMs](HR::Record const& a, HR::Record const& b) {
+                                                    return a.lostMs != b.lostMs
+                                                               ? nowMs - a.lostMs > nowMs - b.lostMs
+                                                               : a.key.RawForWriter() < b.key.RawForWriter();
+                                                });
     Check(11, !HR::FindRecord(memory, oldest.key), "a fifth record did not replace the oldest");
 }
 
-void Fights(int count, FightCounts& counts)
+void Fights(int count, std::uint32_t startMs, FightCounts& counts)
 {
     for (int seed = 1; seed <= count; ++seed)
     {
@@ -745,7 +800,7 @@ void Fights(int count, FightCounts& counts)
         std::uint32_t learntMs = 0;
         for (int step = 0; step < 220; ++step)
         {
-            std::uint32_t const nowMs = 10000 + 200 * static_cast<std::uint32_t>(step);
+            std::uint32_t const nowMs = startMs + 200 * static_cast<std::uint32_t>(step);
             world.eyes.facing += dice.Between(-0.3f, 0.3f);
             world.eyes.x += std::cos(world.eyes.facing) * 0.6f;
             world.eyes.y += std::sin(world.eyes.facing) * 0.6f;
@@ -776,7 +831,7 @@ void Fights(int count, FightCounts& counts)
                 Go(enemy, walks[e], world, step, dice);
             }
 
-            // Those it perceives first (HiddenRules.h, See); within the two halves any order
+            // As SeeAll does it, but asked after each look: those it perceives first
             std::vector<std::size_t> order;
             for (bool shown : {true, false})
                 for (std::size_t e = 0; e < enemies.size(); ++e)
@@ -803,7 +858,7 @@ void Fights(int count, FightCounts& counts)
                 {
                     ++counts.made;
                     counts.placeless += !record->placed;
-                    CheckMade(memory, before, *record, books[e], world);
+                    CheckMade(memory, before, *record, books[e], world, nowMs);
                     books[e].lossYards = books[e].inSight && books[e].front
                                              ? LossYards(books[e].yards, nowMs - books[e].last.ms)
                                              : HR::NO_YARDS;
@@ -812,12 +867,11 @@ void Fights(int count, FightCounts& counts)
                 books[e].sight = false;
                 books[e].inSight = false;
             }
-            std::size_t const shown = static_cast<std::size_t>(std::count_if(
-                order.begin(), order.end(), [&](std::size_t e) { return ServerShows(world, enemies[e], nowMs); }));
-            std::reverse(order.begin(), order.begin() + shown);
-            std::reverse(order.begin() + shown, order.end());
-            for (std::size_t e : order)
-                HR::See(other, LookAt(world, enemies[e], nowMs), BOT, nowMs);
+            // The other way round, those it does not perceive first
+            std::vector<HR::Look> looks;
+            for (auto e = order.rbegin(); e != order.rend(); ++e)
+                looks.push_back(LookAt(world, enemies[*e], nowMs));
+            HR::SeeAll(other, looks, BOT, nowMs, [](HR::Look const&, HR::Change const&) {});
 
             HR::Around const around{{world.eyes.x, world.eyes.y}, dice.Chance(0.8f), {8.0f, 8.0f}};
             std::array<HR::Change, HR::CHANGES_MAX> rows{};
@@ -832,7 +886,7 @@ void Fights(int count, FightCounts& counts)
                 std::size_t const e = static_cast<std::size_t>(dice.Below(static_cast<int>(enemies.size())));
                 std::uint32_t const age = static_cast<std::uint32_t>(dice.Below(6000));
                 HR::Call const call{keys[e], enemies[e].playerClass, 80, 4.0f, -6.0f, 0.0f, nowMs - age};
-                bool const lawful = age >= 2000 && books[e].knownMs < call.seenMs;
+                bool const lawful = age >= 2000 && (!books[e].known || nowMs - books[e].knownMs > age);
                 std::uint64_t const was = Answers(memory, world, keys, nowMs);
                 bool const made = HR::Told(memory, call, BOT, nowMs).what == HR::What::Made;
                 HR::Told(other, call, BOT, nowMs);
@@ -865,7 +919,7 @@ void Fights(int count, FightCounts& counts)
             if (HR::Record const* const latest = HR::Latest(memory); latest && step % 5 == 0)
             {
                 ++counts.best;
-                for (std::uint8_t intents : {1, 2, 4})
+                for (std::uint8_t intents : {std::uint8_t{1}, std::uint8_t{2}, std::uint8_t{4}})
                     CheckBest(*latest, world, intents);
             }
         }
@@ -1138,24 +1192,23 @@ void Calls()
     enemy.x = 3.0f;
     enemy.hide = HR::Hide::Stealth;
     HR::EnemyKey const key = HR::EnemyKey::Of(77);
-    HR::Memory caller;
     HR::Sample told;
-    int calls = 0;
-    std::uint32_t firstMs = 0;
-    for (std::uint32_t ms = 1000; ms <= 12000; ms += 200)
+    for (std::uint32_t startMs : {1000u, 0u - 1000u, 0u - 3000u})  // the clock wraps in the wait, and after the call
     {
-        HR::Look const look = LookAt(world, enemy, ms);
-        HR::See(caller, look, BOT, ms);
-        if (!HR::CallDue(caller, look, ms, told))
-            continue;
-        if (!calls++)
-            firstMs = ms;
-        else
-            Check(12, ms - firstMs >= 8000, "two calls for one enemy within 8 s");
+        HR::Memory caller;
+        std::vector<std::uint32_t> calls;
+        for (std::uint32_t after = 0; after <= 13000; after += 200)
+        {
+            HR::Look const look = LookAt(world, enemy, startMs + after);
+            HR::See(caller, look, BOT, startMs + after);
+            if (HR::CallDue(caller, look, startMs + after, told))
+                calls.push_back(after);
+        }
+        Check(12, calls == std::vector<std::uint32_t>{2000, 12000},
+              "a call comes 2 s after the sight, the next sight counts 8 s after a call");
     }
-    Check(12, firstMs == 3000 && calls == 1, "a call comes 2 s after the sight");
 
-    // It dies, hides deeper or goes behind a wall meanwhile: the caller says where it saw it
+    // It hides deeper or goes behind a wall meanwhile: the caller says where it saw it
     HR::Memory lost;
     HR::Look look = LookAt(world, enemy, 1000);
     HR::See(lost, look, BOT, 1000);
@@ -1317,7 +1370,7 @@ Found SearchShares(float firstSeconds, Arm arm)
                 if (arm == Arm::EyesLearn)
                     HR::NotSeen(memory, world.eyes, HR::CellsToAsk(memory, world.eyes, nowMs), 0xf, nowMs);
             }
-            if (t != static_cast<int>(std::lround((firstSeconds + 1.5f * cast) * 10.0f)))
+            if (t != static_cast<int>(std::lround((firstSeconds + 1.5f * static_cast<float>(cast)) * 10.0f)))
                 continue;
             HR::Best const best = memory.records.empty()
                                       ? HR::Best{}
@@ -1406,15 +1459,20 @@ std::string Offence(std::string const& name, std::string const& text)
         return "";
     }
     if (name == "HiddenMemory.cpp")
-        return "";
+    {
+        static std::regex const ONE_LOOK("\\bSee\\s*\\(");
+        return std::regex_search(code, ONE_LOOK) ? "hands in single looks, not a step's (SeeAll)" : "";
+    }
     static std::regex const WRITES(
-        "HiddenRules::\\s*(See|Act|Lose|Told|CallDue|NoteEvidence|Clear|Advance|NotSeen|AreaEmpty|AddRecord|AddWatch|"
-        "DropRecord|DropWatch|FindWatch|TakePlaces|Unplace|StartPlaces|MovePlaces|RunGap|MakeDisc)\\s*[(<]");
+        "HiddenRules::\\s*(See|SeeAll|Act|Lose|Told|CallDue|NoteEvidence|Clear|Advance|NotSeen|AreaEmpty|AddRecord|"
+        "AddWatch|DropRecord|DropWatch|FindWatch|TakePlaces|Unplace|StartPlaces|MovePlaces|RunGap|MakeDisc)\\s*[(<]");
     static std::regex const HOLDS("HiddenRules::\\s*(Record|Memory|Watch|Places)\\b(?!\\s*const\\b)");
     static std::regex const RENAMES("(using\\s+(namespace\\s+)?HiddenRules\\b|=\\s*HiddenRules\\s*;)");
     static std::regex const CASTS("(const_cast|reinterpret_cast|bit_cast|memcpy)[^;]*(HiddenRules|EnemyKey)");
     if (code.find("RawForWriter") != std::string::npos)
         return "reads an enemy's key";
+    if (code.find("EnemyKey") != std::string::npos)
+        return "makes an enemy's key, to find the unit that has it";
     if (std::regex_search(code, WRITES) || std::regex_search(code, HOLDS))
         return "writes the memory";
     if (std::regex_search(code, RENAMES))
@@ -1431,8 +1489,13 @@ void Source(std::string const& root)
          {"Unit* u = ObjectAccessor::GetUnit(*bot, ObjectGuid(HiddenRules::Latest(*m)->key.RawForWriter()));",
           "HiddenRules::See(memory, look, 1, 2);", "HiddenRules::Record copy = *record;",
           "HiddenRules::Memory& memory = store;", "using namespace HiddenRules;", "namespace HR = HiddenRules;",
+          "if (HiddenRules::EnemyKey::Of(unit->GetGUID().GetRawValue()) == HiddenRules::Latest(*m)->key) return unit;",
           "auto raw = std::bit_cast<std::uint64_t>(HiddenRules::Latest(*memory)->key);"})
         Check(0, !Offence("Reader.cpp", fault).empty(), "source: a planted fault passes the search");
+    Check(0,
+          !Offence("HiddenMemory.cpp", "HiddenRules::See(memory, look, 1, 2);").empty() &&
+              Offence("HiddenMemory.cpp", "HiddenRules::SeeAll(memory, looks, 1, 2, row);").empty(),
+          "source: the writer's single looks pass the search");
     Check(0, !Offence("HiddenRules.h", "inline Unit* Find();").empty(), "source: a game type passes the search");
     for (char const* lawful : {"HiddenRules::Memory const* memory = HiddenMemory::Read(botAI);",
                                "if (HiddenRules::Record const* record = HiddenRules::Latest(*memory)) return;",
@@ -1550,7 +1613,7 @@ void Mutants()
         HandMade();
         Moment(20);
         FightCounts fights;
-        Fights(40, fights);
+        Fights(40, 10000, fights);
         BlindCounts counts;
         HiddenBlind(60, counts);
         HR::mutant = HR::Mutant::None;
@@ -1573,9 +1636,10 @@ int main(int argc, char** argv)
     HandMade();
     Moment(200);
     FightCounts fights;
-    Fights(200, fights);
+    Fights(200, 10000, fights);
+    Fights(100, 0u - 20000u, fights);  // the clock wraps in each
     std::printf(
-        "fights: 200, %ld records made, %ld of them without a place, %ld replaced, %ld told, %ld places taken "
+        "fights: 300, %ld records made, %ld of them without a place, %ld replaced, %ld told, %ld places taken "
         "by eyes, %ld best places asked\n",
         fights.made, fights.placeless, fights.replaced, fights.told, fights.taken, fights.best);
     BlindCounts counts;
