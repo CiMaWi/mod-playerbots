@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "FightPlaceRules.h"
 #include "ObjectGuid.h"
@@ -141,6 +142,8 @@ struct Store
     SteeringRules::WalkEnd walkEnd;
     // AU1: the creature the walk's caller walks to fight (NoteWalkGoal), while the stamp is renewed
     SteeringRules::WalkGoal walkGoal;
+    // PI1: the creatures the walk's caller fights or passes by its own choice, until they are gone (NoteWalkBeside)
+    SteeringRules::WalkBeside walkBeside{};
     // The walk's holds (AS18c, §19.7): the bot kept at its spot, waiting for a creature that moves or after a danger
     // until its walk takes it; the danger's stamp the walk takes (TakeBlocked); the creature chosen to attack that the
     // fight cannot open on yet (AT62, SteeringRules::KeepChosen) and the one the walk's attack call names while it
@@ -263,8 +266,9 @@ bool Walks(PlayerbotAI const* botAI);
 std::uint64_t AttackOnWay(PlayerbotAI const* botAI);
 // Whether the walk found no way round (AS18c, danger `way_blocked`) within SteeringRules::BLOCKED_HOLD_MS: true once,
 // to the walk that asks first, and the hold that kept the bot ends. A trip fails its leg, the quest executor ends its
-// order `danger`, the gather walk its status with the danger outcome
-bool TakeBlocked(PlayerbotAI* botAI);
+// order `danger`, the gather walk its status with the danger outcome. PI1: `by`, where given, gets the creatures the
+// walk found no way round
+bool TakeBlocked(PlayerbotAI* botAI, std::vector<ObjectGuid>* by = nullptr);
 // Awareness AT2a: the walk's attack found its creature refused (`decision walk refused <word>`, once per creature, word
 // and minute); `why` is a literal. AT62: a creature out of sight (`los`, `sight`) stays chosen instead (`walk chosen
 // no_sight`)
@@ -278,6 +282,10 @@ void NoteWalkEnd(PlayerbotAI* botAI, float orderX, float orderY, float endX, flo
 // lapses SteeringRules::WALK_GOAL_MS after the last note, at a fight's begin and at the creature's death, so a
 // caller renews it each tick it walks and never clears it. On the bot's map thread
 void NoteWalkGoal(PlayerbotAI* botAI, ObjectGuid goal);
+// PI1: a creature beside the goal, by the same rules but without a stamp: one that blocked the walk, whose fight the
+// caller takes or which it passes by its own choice. It stays named until it is dead or gone (up to
+// SteeringRules::WALK_BESIDE_MAX at once, the oldest goes)
+void NoteWalkBeside(PlayerbotAI* botAI, ObjectGuid unit);
 
 // A raw order of the bot's AI: a move or a stop changes its motion; a turn in place launches a spline of its own,
 // which ends a move under way, so it counts as an order only while the bot moves
