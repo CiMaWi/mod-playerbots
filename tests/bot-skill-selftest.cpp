@@ -28,6 +28,7 @@ struct Inputs
 Inputs MakeInputs(int set)
 {
     Inputs in;
+    in.Reaction.MedianMsAtSkill1 = 690.0f;  // the default when the values were printed
     if (set == 0)
         return in;
 

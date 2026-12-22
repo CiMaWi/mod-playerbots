@@ -348,6 +348,17 @@
             "success": "skill-choice selftest: \\d+ passed, 0 failed"
         },
         {
+            "file": "skill-reaction-selftest.cpp",
+            "includes": [
+                "src/Bot",
+                "src/Bot/Skill",
+                "src/Bot/Tactics",
+                "src/Util",
+                "{core}/src/common"
+            ],
+            "success": "skill-reaction selftest: \\d+ passed, 0 failed"
+        },
+        {
             "file": "spell-id-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Value"

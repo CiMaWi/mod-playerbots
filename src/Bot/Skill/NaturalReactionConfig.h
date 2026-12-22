@@ -173,7 +173,7 @@ struct ReactionMemoryParams  // G0h3-b
 struct ReactionParams
 {
     // Median reaction time (ms) and log-space spread at skill 1 and 99 (lerped along Playerbots.Skill.CurveExponent)
-    float MedianMsAtSkill1 = 690.0f;
+    float MedianMsAtSkill1 = 1000.0f;
     float MedianMsAtSkill99 = 220.0f;
     float SigmaAtSkill1 = 0.45f;
     float SigmaAtSkill99 = 0.25f;

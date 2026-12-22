@@ -1879,7 +1879,7 @@ Playerbots.Natural.Trace.Format = "jsonl"
 # elsewhere the uniform notice delay stays. The default leaves out World: in G0h2-b's lab run the model's arm cost
 # measurably more per tick (mostly the faster checks it comes with), so open-world PvP keeps the cheap uniform delay.
 # Bots with a game-client master follow Playerbots.Skill.ExemptRealMasterBots.
-# The medians follow the plan's estimate (about 220 ms at skill 99, about 600 ms at skill 20); sigma 0.25 is the
+# The medians follow the plan's estimate (about 220 ms at skill 99, about 850 ms at skill 20); sigma 0.25 is the
 # spread of a simple visual reaction (about 6 % of the draws at skill 99 are raised to the minimum), 0.45 that of a
 # choice under load. On a running server the options change after .reload config (re-reads the file) followed by
 # .playerbots rndbot reload (re-reads the playerbots options; .reload config alone does not); changed medians and
@@ -1887,7 +1887,7 @@ Playerbots.Natural.Trace.Format = "jsonl"
 # values (GM only), .playerbots tactics selftest reaction checks the maths. Medians 50-10000 ms, sigmas 0-2, penalties
 # and times 0-10000 ms, cone 10-360 degrees.
 # Default: Contexts "Arena,Battleground"
-Playerbots.Natural.Reaction.MedianMsAtSkill1 = 690
+Playerbots.Natural.Reaction.MedianMsAtSkill1 = 1000
 Playerbots.Natural.Reaction.MedianMsAtSkill99 = 220
 Playerbots.Natural.Reaction.SigmaAtSkill1 = 0.45
 Playerbots.Natural.Reaction.SigmaAtSkill99 = 0.25

@@ -871,7 +871,7 @@ void TestReactionFamilies()
     FakeReader empty;
     LoadConfigFamily(ReactionFamily, reaction, empty, warn);
     LoadConfigFamily(ReactionEaseFamily, ease, empty, warn);
-    Check(reaction.MedianMsAtSkill1 == 690.0f && reaction.ServerTickMs == -1 && reaction.BehindMaxMs == 400 &&
+    Check(reaction.MedianMsAtSkill1 == 1000.0f && reaction.ServerTickMs == -1 && reaction.BehindMaxMs == 400 &&
               reaction.ContextsText == "Arena,Battleground" &&
               reaction.Contexts ==
                   (TacticContextBit(TacticContext::Arena) | TacticContextBit(TacticContext::Battleground)),
