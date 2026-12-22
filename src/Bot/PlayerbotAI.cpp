@@ -105,6 +105,7 @@
 #include "PetCast.h"
 #include "PetsAction.h"
 #include "Player.h"
+#include "PlayerTargetPick.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotGuildMgr.h"
 #include "PlayerbotMgr.h"
