@@ -23,7 +23,8 @@ namespace Provisions
 {
 // In a group with another member (the buff picker's AheadOf rule)
 bool Grouped(Player const* bot);
-// Half of the grouped amount of food and of water or more: for the gathering of a dungeon party; no caller yet
+// Half of the grouped amount of food and of water or more: a dungeon party's set-out (the members' stop at the
+// vendor and the wait for them) and a conjured table's use ask it
 bool Provisioned(Player* bot);
 // The level-usable food and water in the bags
 std::pair<uint32, uint32> Held(Player* bot);
