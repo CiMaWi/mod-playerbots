@@ -225,6 +225,8 @@ std::string PvpTestRecordWriter::ToJson(PvpTestMatchRecord const& record)
         Quote(record.MatchId), Quote(record.Source), record.Real ? "true" : "false",
         record.RatingsKnown ? "true" : "false");
     json += SideToJson(record.Sides[0]) + "," + SideToJson(record.Sides[1]) + "]";
+    if (record.Score)
+        json += Acore::StringFormat(",\"score\":[{},{}]", (*record.Score)[0], (*record.Score)[1]);
     double const skillDelta = SkillDelta(record);
     json += Acore::StringFormat(",\"ratingDelta\":{},\"mmrDelta\":{},\"skillDelta\":{}}}",
                                 NumberOrNull(RatingDelta(record)), NumberOrNull(MmrDelta(record)),

@@ -804,6 +804,8 @@ void PvpTestArenaJob::SetCounting(bool on)
 // the arena; its scores stay zero.
 void PvpTestArenaJob::CaptureScores(Battleground const* arena)
 {
+    if (_bgTypeId == HarnessBattleground)
+        _record.Score = {arena->GetTeamScore(TEAM_ALLIANCE), arena->GetTeamScore(TEAM_HORDE)};
     auto const* scores = arena->GetPlayerScores();
     for (PvpTestSideRecord& sideRecord : _record.Sides)
     {
@@ -888,10 +890,6 @@ void PvpTestArenaJob::UpdateMonitor(bool slowTick)
         PvPTeamId const winner = arena->GetWinner();
         _result.FightMs = _fightStarted ? _totalMs - _fightStartMs : 0;
         CaptureScores(arena);
-        if (_bgTypeId == HarnessBattleground)
-            LOG_INFO("playerbots", "PVPTEST score: instance {} seed {}: {} to {} after {} s", _instanceId, _params.Seed,
-                     arena->GetTeamScore(TEAM_ALLIANCE), arena->GetTeamScore(TEAM_HORDE),
-                     _result.FightMs / MsPerSecond);
         if (winner == PVP_TEAM_ALLIANCE)
         {
             _result.Outcome = "winner";
