@@ -21,7 +21,7 @@ constexpr uint32_t SPOT_LEAST_MS = 12000;          // at one spot, before the ca
 constexpr float RETURN_REACH = 10.0f;              // who is this near a dropped flag returns it now
 constexpr float RETURN_SPARE_SECONDS = 2.0f;
 
-// `bothOutMs`: how long both flags are carried, nothing when one is not
+// `bothOutMs`: how long both flags have been away from their stands, nothing when one is at home
 inline bool Presses(std::optional<uint32_t> bothOutMs, Aim const& aim)
 {
     return bothOutMs && aim.Kind != AimKind::KeepLead &&
@@ -30,15 +30,16 @@ inline bool Presses(std::optional<uint32_t> bothOutMs, Aim const& aim)
 
 // With both flags out three stay together with ours and the others go together after theirs. Who presses leaves one
 // with the carrier; who keeps a lead leaves four.
-inline MapRules WarsongRulesFor(MapRules rules, std::optional<uint32_t> bothOutMs, Aim const& aim)
+inline MapRules WarsongRulesFor(MapRules rules, std::optional<uint32_t> bothOutMs, Aim const& aim, size_t hands)
 {
     constexpr uint8_t pressing = 1;
     constexpr uint8_t keeping = 4;
     if (!bothOutMs)
         return rules;
+    rules.BothOut = true;
     if (Presses(bothOutMs, aim))
         rules.Escorts = pressing;
-    else if (aim.Kind == AimKind::KeepLead)
+    else if (aim.Kind == AimKind::KeepLead && hands >= rules.SmallSide)
         rules.Escorts = keeping;
     return rules;
 }
@@ -69,8 +70,8 @@ inline bool ScoresSoon(SideState const& state, Flag const& ours, Point const& ca
     return atIt || liesFor <= Straight(carrier, state.Home) / RUN_SPEED + RETURN_SPARE_SECONDS;
 }
 
-// Where our carrier goes: to the stand when that scores, else to a hiding place, and on to the next one when more
-// enemies have found it than its own people can bear
+// Where our carrier goes: to the stand when that scores, else to a hiding place, and on to another when more enemies
+// have found it than its own people can bear, if fewer are known there
 inline Point CarryTo(SideState const& state, Flag const& ours, Flag const& theirs, std::span<Point const> spots,
                      CarrierSpot& spot)
 {
@@ -79,14 +80,19 @@ inline Point CarryTo(SideState const& state, Flag const& ours, Flag const& their
     int const friends =
         static_cast<int>(std::count_if(state.Members.begin(), state.Members.end(), [&](Member const& member)
                                        { return member.Alive && Straight(member.At, theirs.At) <= AT_PLACE; }));
-    bool const there = Straight(theirs.At, spots[spot.Index]) <= RETURN_REACH;
-    if (there && !spot.SinceMs)
-        spot.SinceMs = state.NowMs;
-    if (there && state.Enemies(theirs.At).Number > friends && state.NowMs - spot.SinceMs >= SPOT_LEAST_MS)
-    {
-        spot.Index = (spot.Index + 1) % spots.size();
+    if (Straight(theirs.At, spots[spot.Index]) > RETURN_REACH)
         spot.SinceMs = 0;
-    }
+    else if (!spot.SinceMs)
+        spot.SinceMs = state.NowMs;
+    if (!spot.SinceMs || state.Enemies(theirs.At).Number <= friends || state.NowMs - spot.SinceMs < SPOT_LEAST_MS)
+        return spots[spot.Index];
+
+    size_t best = spot.Index;
+    for (size_t i = 0; i < spots.size(); ++i)
+        if (state.EnemiesClose(spots[i]).Number < state.EnemiesClose(spots[best]).Number)
+            best = i;
+    if (best != spot.Index)
+        spot = {best, 0};
     return spots[spot.Index];
 }
 }  // namespace BgSide

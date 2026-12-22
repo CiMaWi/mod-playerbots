@@ -21,9 +21,12 @@ static_assert(NO_TEAM == TEAM_NEUTRAL && TEAMS == PVP_TEAMS_COUNT);
 
 constexpr std::array<Point, PVP_TEAMS_COUNT> STANDS = {Point{1539.219f, 1481.747f}, Point{915.958f, 1433.925f}};
 constexpr Point MIDDLE = {1227.446f, 1476.235f};
-constexpr std::array<std::array<Point, 3>, PVP_TEAMS_COUNT> HIDING = {
-    std::array{Point{1529.249f, 1456.470f}, Point{1540.286f, 1476.026f}, Point{1495.807f, 1466.774f}},
-    std::array{Point{926.142f, 1460.641f}, Point{925.166f, 1458.084f}, Point{924.922f, 1423.672f}}};
+// One room, one floor, and far enough apart to be told apart
+constexpr std::array<std::array<Point, 2>, PVP_TEAMS_COUNT> HIDING = {
+    std::array{Point{1529.249f, 1456.470f}, Point{1495.807f, 1466.774f}},
+    std::array{Point{926.142f, 1460.641f}, Point{924.922f, 1423.672f}}};
+// From the opening of the doors
+constexpr uint32 LIMIT_MS = BG_WS_TOTAL_GAME_TIME - 2 * MINUTE * IN_MILLISECONDS;
 constexpr uint32 LATE_MS = 6 * MINUTE * IN_MILLISECONDS;
 
 MapRules WarsongRules()
@@ -41,6 +44,8 @@ public:
     bool Watch(Battleground const& bg, uint32 nowMs) override
     {
         BattlegroundWS const& match = *bg.ToBattlegroundWS();
+        if (!_startedMs && bg.GetStatus() == STATUS_IN_PROGRESS)
+            _startedMs = nowMs;
         bool isNew = _captures.See({bg.GetTeamScore(TEAM_ALLIANCE), bg.GetTeamScore(TEAM_HORDE)}, nowMs);
         for (TeamId const owner : {TEAM_ALLIANCE, TEAM_HORDE})
             isNew |= _flags[owner].See(match.GetFlagState(owner), nowMs);
@@ -67,9 +72,9 @@ public:
         for (TeamId const owner : {TEAM_ALLIANCE, TEAM_HORDE})
             state.Flags.push_back(ReadFlag(match, owner, team));
 
-        uint32 const played = std::min<uint32>(bg.GetStartTime(), BG_WS_TOTAL_GAME_TIME);
+        uint32 const played = _startedMs ? std::min(state.NowMs - *_startedMs, LIMIT_MS) : 0;
         return AimForCaptures(bg.GetTeamScore(team), bg.GetTeamScore(Battleground::GetOtherTeamId(team)),
-                              SideOf(_captures.Last(), team), BG_WS_TOTAL_GAME_TIME - played, LATE_MS);
+                              SideOf(_captures.Last(), team), LIMIT_MS - played, LATE_MS);
     }
 
     MapRules Decide(TeamId team, Aim const& aim, SideState& state) override
@@ -81,7 +86,7 @@ public:
         else
             _spots[team] = {};
         return WarsongRulesFor(_rules, _bothOutSinceMs ? std::optional(state.NowMs - *_bothOutSinceMs) : std::nullopt,
-                               aim);
+                               aim, state.Members.size());
     }
 
 private:
@@ -93,6 +98,7 @@ private:
         switch (match.GetFlagState(owner))
         {
             case BG_WS_FLAG_STATE_ON_PLAYER:
+                flag.State = FlagState::Away;  // unless its carrier is found
                 if (Player const* carrier =
                         ObjectAccessor::GetPlayer(match.FindBgMap(), match.GetFlagPickerGUID(owner)))
                 {
@@ -118,6 +124,7 @@ private:
 
     std::array<FlagWatch, PVP_TEAMS_COUNT> _flags;
     CaptureWatch _captures;
+    std::optional<uint32> _startedMs;
     std::array<CarrierSpot, PVP_TEAMS_COUNT> _spots;
     std::optional<uint32> _bothOutSinceMs;
     bool _away = false;

@@ -22,7 +22,9 @@ namespace
 using namespace BgSide;
 
 constexpr uint32 PASS_MS = 5 * IN_MILLISECONDS;
-constexpr uint16 RIDES = 75;  // the riding skill
+constexpr uint32 SEE_MS = IN_MILLISECONDS;
+constexpr uint32 ABILITIES_MS = MINUTE * IN_MILLISECONDS;  // talents may still change before the doors open
+constexpr uint16 RIDES = 75;                               // the riding skill
 constexpr uint16 RIDES_FAST = 150;
 constexpr float RIDE_SPEED = RUN_SPEED * 1.6f;
 constexpr float FAST_RIDE_SPEED = RUN_SPEED * 2.0f;
@@ -122,7 +124,6 @@ Member MemberOf(Battleground& bg, Player* player, uint32 nowMs)
     member.Human = IsPersonPlayer(player);
     member.Led = FollowsItsPlayer(player);
     member.Speed = SpeedOf(player);
-    member.Abilities = AbilitiesOf(player);
     if (member.Alive)
         return member;
 
@@ -139,8 +140,10 @@ SidePlan::SidePlan(uint32 match, std::unique_ptr<MapSide> map) : _match(match), 
 void SidePlan::Update(Battleground& bg)
 {
     uint32 const nowMs = getMSTime();
+    PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "battleground side pass")
+                                                    : nullptr);
     bool const watched = _map->Watch(bg, nowMs);
-    bool const moved = TakeMembers(bg);
+    bool const moved = TakeMembers(bg, nowMs);
     NoteArrivals(bg, nowMs);
     if (watched)
     {
@@ -151,14 +154,12 @@ void SidePlan::Update(Battleground& bg)
     if (!watched && !moved && static_cast<int32>(nowMs - _nextPassMs) < 0)
         return;
 
-    PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "battleground side pass")
-                                                    : nullptr);
     _nextPassMs = nowMs + PASS_MS;
     for (TeamId const team : {TEAM_ALLIANCE, TEAM_HORDE})
         Pass(bg, team, nowMs);
 }
 
-bool SidePlan::TakeMembers(Battleground const& bg)
+bool SidePlan::TakeMembers(Battleground const& bg, uint32 nowMs)
 {
     bool changed = false;
     for (TeamId const team : {TEAM_ALLIANCE, TEAM_HORDE})
@@ -184,6 +185,11 @@ bool SidePlan::TakeMembers(Battleground const& bg)
             side.Sightings.Join(id, TellDelay(id));
         changed |= isNew || it->second.Alive != player->IsAlive();
         it->second.Alive = player->IsAlive();
+        if (isNew || nowMs - it->second.AbilitiesMs >= ABILITIES_MS)
+        {
+            it->second.Abilities = AbilitiesOf(player);
+            it->second.AbilitiesMs = nowMs;
+        }
     }
     return changed;
 }
@@ -193,13 +199,18 @@ SideState SidePlan::StateOf(Battleground& bg, TeamId team, uint32 nowMs) const
     SideState state;
     state.NowMs = nowMs;
     state.Enemies = _sides[team].Sightings.Known(nowMs);
+    state.EnemiesClose = _sides[team].Sightings.Known(nowMs, CLOSE);
     for (auto const& [guid, player] : bg.GetPlayers())
     {
         if (player->GetBgTeamId() != team)
             continue;
         Member member = MemberOf(bg, player, nowMs);
-        if (auto const it = _sides[team].Holders.find(member.Id); it != _sides[team].Holders.end() && it->second.Task)
-            member.Holds = it->second.Task->Key;
+        if (auto const it = _sides[team].Holders.find(member.Id); it != _sides[team].Holders.end())
+        {
+            member.Abilities = it->second.Abilities;
+            if (it->second.Task)
+                member.Holds = it->second.Task->Key;
+        }
         state.Members.push_back(std::move(member));
     }
     return state;
@@ -282,13 +293,20 @@ void SidePlan::NotePlaces(SideState const& state) const
 
 void SidePlan::See(Player* member, GuidVector const& enemies)
 {
+    OneSide& side = _sides[member->GetBgTeamId()];
+    auto const it = side.Holders.find(IdOf(member));
+    uint32 const nowMs = getMSTime();
+    if (it == side.Holders.end() || nowMs - it->second.SeenMs < SEE_MS)
+        return;
+    it->second.SeenMs = nowMs;
+
+    // Who heals does not show: nobody reads an enemy's talents
     std::vector<SeenEnemy> seen;
     seen.reserve(enemies.size());
     for (ObjectGuid const& guid : enemies)
-        if (Player* const enemy = ObjectAccessor::GetPlayer(*member, guid); enemy && enemy->IsAlive())
-            seen.push_back(
-                {guid.GetRawValue(), {enemy->GetPositionX(), enemy->GetPositionY()}, PlayerbotAI::IsHeal(enemy, true)});
-    _sides[member->GetBgTeamId()].Sightings.See(IdOf(member), seen, getMSTime());
+        if (Player const* const enemy = ObjectAccessor::GetPlayer(*member, guid); enemy && enemy->IsAlive())
+            seen.push_back({guid.GetRawValue(), {enemy->GetPositionX(), enemy->GetPositionY()}});
+    side.Sightings.See(it->first, seen, nowMs);
 }
 
 void SidePlan::Fell(Player const* killer, Player const* killed)

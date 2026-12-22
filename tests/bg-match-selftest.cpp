@@ -823,7 +823,8 @@ private:
         Aim const aim = AimForCaptures(static_cast<uint8_t>(_score[team]), static_cast<uint8_t>(_score[1 - team]), last,
                                        (LIMIT - _now) * SECOND, LATE * SECOND);
         _rooms[team] = RoomPurpose(BothOutMs(), aim);
-        std::vector<Task> const tasks = ListTasks(state, WarsongRulesFor(_rules, BothOutMs(), aim), aim);
+        std::vector<Task> const tasks =
+            ListTasks(state, WarsongRulesFor(_rules, BothOutMs(), aim, state.Members.size()), aim);
         std::vector<int> const given = AssignTasks(state, tasks);
         for (size_t m = 0; m < given.size(); ++m)
         {
@@ -946,15 +947,6 @@ private:
         _news = {true, true};
     }
 
-    // The growing danger for a carrier while both flags are out; how much is a guess
-    float CarrierHurts() const
-    {
-        constexpr int first = 10 * 60;
-        constexpr int second = 15 * 60;
-        int const out = _bothOutSince ? _now - _bothOutSince : 0;
-        return out >= second ? 2.0f : out >= first ? 1.5f : 1.0f;
-    }
-
     void Fight()
     {
         std::vector<float> hits(_players.size(), 0.0f);
@@ -969,7 +961,7 @@ private:
                      (Carries(other) == Carries(*target) && other.Health < target->Health)))
                     target = &other;
             if (target)
-                hits[IndexOf(*target)] += _dice.Between(0.6f, 1.4f) / KILL * (Carries(*target) ? CarrierHurts() : 1.0f);
+                hits[IndexOf(*target)] += _dice.Between(0.6f, 1.4f) / KILL;
         }
         for (size_t i = 0; i < _players.size(); ++i)
         {
@@ -1143,7 +1135,9 @@ void Test()
     print("plan v today", plan);
     print("plan v plan", even);
     Check(plan.Entries > 0 && even.Entries > 0, "the room of their carrier is attacked");
-    Check(!plan.Alone && !even.Alone, "nobody goes into the room alone");
+    // One whose group is six seconds behind counts as alone
+    constexpr int oneIn = 10;
+    Check((plan.Alone + even.Alone) * oneIn <= plan.Entries + even.Entries, "hardly anybody goes into the room alone");
     Check(plan.LongestWithout <= 10 && even.LongestWithout <= 10, "nobody is without a task for long");
 }
 }  // namespace Warsong

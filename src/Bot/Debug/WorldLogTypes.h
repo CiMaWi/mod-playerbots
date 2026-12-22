@@ -151,7 +151,8 @@ constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS 
     "threat_hold",     "threat_shift",    "heal_draw",       "item_group",      "company",
     "shift",           "side_task",       "side_place"};
 // clang-format on
-static_assert(static_cast<size_t>(DecisionKind::SidePlace) + 1 == DECISION_KIND_COUNT, "a word for every decision kind");
+static_assert(static_cast<size_t>(DecisionKind::SidePlace) + 1 == DECISION_KIND_COUNT,
+              "a word for every decision kind");
 
 // The alternatives a row holds (the last two came with awareness AT2a, their columns after `ref`); Offer keeps the
 // best OFFERED_ALTERNATIVES

@@ -20,8 +20,9 @@ namespace
 constexpr Point OUR_STAND = {1539.0f, 1481.0f};
 constexpr Point THEIR_STAND = {916.0f, 1434.0f};
 constexpr Point FIELD = {1227.0f, 1476.0f};
-constexpr std::array<Point, 3> SPOTS = {Point{1529.0f, 1456.0f}, Point{1540.0f, 1476.0f}, Point{1496.0f, 1467.0f}};
+constexpr std::array<Point, 2> SPOTS = {Point{1529.0f, 1456.0f}, Point{1496.0f, 1467.0f}};
 constexpr uint32_t MINUTE_MS = 60000;
+constexpr size_t TEN = 10;
 constexpr Aim EVEN;
 constexpr Aim MUST = {AimKind::MustScore, 0};
 constexpr Aim LEAD = {AimKind::KeepLead, 0};
@@ -42,7 +43,7 @@ struct Scene
     Flag Ours;
     Flag Theirs;
     CarrierSpot Spot;
-    int Foes = 0;
+    std::vector<Point> Foes;
 
     // Our carrier at `carrier` with this many friends beside it
     explicit Scene(Point const& carrier, int friends)
@@ -58,12 +59,28 @@ struct Scene
         }
         Ours = {Side::Us, FlagState::Carried, THEIR_STAND, Side::Them, NO_MEMBER, 0, {}};
         Theirs = {Side::Them, FlagState::Carried, carrier, Side::Us, 1, 0, {}};
-        State.Enemies = [this](Point const&)
+        auto const count = [this](float within)
         {
-            Crowd crowd;
-            crowd.Number = static_cast<uint8_t>(Foes);
-            return crowd;
+            return [this, within](Point const& point)
+            {
+                Crowd crowd;
+                for (Point const& foe : Foes)
+                    crowd.Number += Straight(foe, point) <= within;
+                return crowd;
+            };
         };
+        State.Enemies = count(AT_PLACE);
+        State.EnemiesClose = count(CLOSE);
+    }
+
+    Scene(Scene const&) = delete;
+    Scene& operator=(Scene const&) = delete;
+
+    void Stand(Point const& at)
+    {
+        Theirs.At = at;
+        for (Member& member : State.Members)
+            member.At = at;
     }
 
     Point Goal() { return CarryTo(State, Ours, Theirs, SPOTS, Spot); }
@@ -89,38 +106,57 @@ void TestCapture()
     Check(Same(dropped.Goal(), SPOTS[0]), "the dead return nothing");
     dropped.Ours.ReturnsAtMs = dropped.State.NowMs + 5000;
     Check(Same(dropped.Goal(), OUR_STAND), "home by the time the carrier is there: go");
+
+    Scene away(SPOTS[0], 2);
+    away.Ours.State = FlagState::Away;
+    Check(Same(away.Goal(), SPOTS[0]), "a flag that is not back yet is not at home");
 }
 
 void TestSpots()
 {
     Scene scene(SPOTS[0], 2);
-    scene.Foes = 4;
+    scene.Foes.assign(4, SPOTS[0]);
     Check(Same(scene.Goal(), SPOTS[0]), "just arrived: no hopping");
     scene.State.NowMs += SPOT_LEAST_MS;
-    scene.Foes = 3;
+    scene.Foes.assign(3, SPOTS[0]);
     Check(Same(scene.Goal(), SPOTS[0]), "three against three: stay");
-    scene.Foes = 4;
-    Check(Same(scene.Goal(), SPOTS[1]), "found by more than they can bear: the next spot");
+    scene.State.Members[2].Alive = false;
+    scene.Foes.assign(3, SPOTS[0]);
+    Check(Same(scene.Goal(), SPOTS[1]), "one of them is dead: too many, the other spot");
     Check(Same(scene.Goal(), SPOTS[1]), "on the way it keeps its choice");
-    scene.Theirs.At = SPOTS[1];
-    for (Member& member : scene.State.Members)
-        member.At = SPOTS[1];
+    scene.Stand(SPOTS[1]);
     scene.Goal();
-    scene.State.NowMs += SPOT_LEAST_MS;
-    scene.Goal();
-    scene.Theirs.At = SPOTS[2];
-    for (Member& member : scene.State.Members)
-        member.At = SPOTS[2];
-    scene.Goal();
-    scene.State.NowMs += SPOT_LEAST_MS;
-    Check(Same(scene.Goal(), SPOTS[0]), "after the third the first again");
+    scene.State.NowMs += 5 * SPOT_LEAST_MS;
+    Check(Same(scene.Goal(), SPOTS[1]), "they stay where they were: it does not walk back into them");
+    scene.Foes.assign(3, SPOTS[1]);
+    Check(Same(scene.Goal(), SPOTS[0]), "they came after it: back to the first");
+    scene.Stand(SPOTS[0]);
+    scene.Foes.assign(3, SPOTS[0]);
+    Check(Same(scene.Goal(), SPOTS[0]), "its time at a spot begins there");
+
+    Scene both(SPOTS[0], 2);
+    both.Goal();
+    both.State.NowMs += SPOT_LEAST_MS;
+    both.Foes.assign(4, SPOTS[0]);
+    both.Foes.insert(both.Foes.end(), 6, SPOTS[1]);
+    Check(Same(both.Goal(), SPOTS[0]), "more of them wait at the other: stay");
+
+    // From the stand back to the spot: the time there begins anew
+    Scene again(SPOTS[0], 2);
+    again.Goal();
+    again.State.NowMs += SPOT_LEAST_MS;
+    again.Stand(OUR_STAND);
+    again.Goal();
+    again.Stand(SPOTS[0]);
+    again.Foes.assign(4, SPOTS[0]);
+    Check(Same(again.Goal(), SPOTS[0]), "back from the stand it does not leave at once");
 }
 
 void TestNumbers()
 {
     MapRules const base;
     auto const escorts = [&](std::optional<uint32_t> bothOut, Aim const& aim)
-    { return WarsongRulesFor(base, bothOut, aim).Escorts; };
+    { return WarsongRulesFor(base, bothOut, aim, TEN).Escorts; };
     Check(escorts({}, EVEN) == base.Escorts && escorts({}, MUST) == base.Escorts, "one flag out: as always");
     Check(escorts(MINUTE_MS, EVEN) == 2, "both out: three stay together with the flag");
     Check(escorts(PRESS_FROM_MS - 1, EVEN) == 2 && escorts(PRESS_FROM_MS, EVEN) == 1,
@@ -129,20 +165,26 @@ void TestNumbers()
     Check(escorts(MINUTE_MS, LEAD) == 4 && escorts(PRESS_FROM_MS, LEAD) == 4, "a lead to keep: five with the flag");
     Check(RoomPurpose(MINUTE_MS, EVEN) == Purpose::Room && RoomPurpose({}, MUST) == Purpose::Room,
           "with time left one more than the defenders");
+    Check(WarsongRulesFor(base, MINUTE_MS, LEAD, 5).Escorts == base.Escorts, "five a side cannot spare four");
+    Check(RoomPurpose(MINUTE_MS, MUST) == Purpose::Fight, "who must score goes in when even");
     Check(RoomPurpose(PRESS_FROM_MS, EVEN) == Purpose::Fight, "late even is enough");
 }
 
 // Both flags out, ten alive: the numbers as tasks
 void TestTasks()
 {
-    auto const wanted = [](std::optional<uint32_t> bothOut, Aim const& aim, TaskKind kind)
+    auto const wanted =
+        [](std::optional<uint32_t> bothOut, Aim const& aim, TaskKind kind, FlagState ours = FlagState::Carried)
     {
         Scene scene(SPOTS[0], 9);
+        scene.Ours.State = ours;
+        if (ours == FlagState::Dropped)
+            scene.Ours.ReturnsAtMs = scene.State.NowMs + 9000;
         scene.Theirs.CarryTo = scene.Goal();
         scene.State.Flags = {scene.Ours, scene.Theirs};
         MapRules rules;
         rules.Middle = FIELD;
-        for (Task const& task : ListTasks(scene.State, WarsongRulesFor(rules, bothOut, aim), aim))
+        for (Task const& task : ListTasks(scene.State, WarsongRulesFor(rules, bothOut, aim, TEN), aim))
             if (task.Key.Kind == kind)
                 return Same(task.At, kind == TaskKind::Carry ? SPOTS[0] : task.At) ? int(task.Wanted) : -1;
         return 0;
@@ -153,6 +195,11 @@ void TestTasks()
     Check(wanted(PRESS_FROM_MS, EVEN, TaskKind::Recover) == 8, "eight go when it presses");
     Check(wanted(MINUTE_MS, LEAD, TaskKind::Escort) == 4 && wanted(MINUTE_MS, LEAD, TaskKind::Recover) == 5,
           "five and five with a lead");
+    for (Aim const& aim : {EVEN, MUST, LEAD})
+        Check(
+            wanted(MINUTE_MS, aim, TaskKind::Recover, FlagState::Dropped) == wanted(MINUTE_MS, aim, TaskKind::Recover),
+            "our flag falls: the hunters stay on it");
+    Check(wanted({}, EVEN, TaskKind::Recover, FlagState::Dropped) == 2, "with one flag out two are enough for it");
 }
 }  // namespace
 

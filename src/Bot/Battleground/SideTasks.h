@@ -31,6 +31,7 @@ struct MapRules
     float AssaultSeconds = 60.0f;  // until a place turns; 0 where heads are counted instead
     float HeadSeconds = 60.0f;     // there: until a place turns with one enemy more than ours
     float GoalStick = 200.0f;      // yards another goal must be nearer by to replace the one under way
+    bool BothOut = false;          // both flags have left their stands: a fallen one is part of the same hunt
     Point Middle;                  // where a reserve waits on a map without places
 };
 
@@ -333,6 +334,14 @@ private:
                 return;
             }
             case FlagState::Dropped:
+                if (ours && _rules.BothOut)
+                {
+                    Task& hunt =
+                        Add(TaskKind::Recover, flag.At, _rules.GroupLeast, 1, WORTH_DROPPED, TaskEnd::FlagHome);
+                    MarkFlag(hunt, flag, flag.ReturnsAtMs);
+                    hunt.Together = true;
+                    return;
+                }
                 MarkFlag(Add(ours ? TaskKind::Recover : TaskKind::Take, flag.At, DROPPED_HANDS, 1, WORTH_DROPPED,
                              ours ? TaskEnd::FlagHome : TaskEnd::FlagTaken),
                          flag, flag.ReturnsAtMs);

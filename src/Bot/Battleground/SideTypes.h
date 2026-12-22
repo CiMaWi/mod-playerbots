@@ -27,6 +27,7 @@ using PlaceId = uint8_t;
 constexpr PlaceId NO_PLACE = std::numeric_limits<PlaceId>::max();
 constexpr MemberId NO_MEMBER = 0;
 constexpr float AT_PLACE = 40.0f;  // who is this near belongs to the place
+constexpr float CLOSE = 15.0f;     // tells two spots of one room apart
 constexpr float RUN_SPEED = 7.0f;  // yards a second
 constexpr float SECOND_MS = 1000.0f;
 
@@ -178,9 +179,10 @@ struct SideState
     std::vector<Flag> Flags;
     std::vector<Member> Members;
     std::function<Crowd(Point const&)> Enemies = [](Point const&) { return Crowd(); };
-    std::function<float(Point const&, Point const&)> Way = Straight;  // yards
-    Point Home;                                                       // our start
-    std::vector<Task> Extra;                                          // the map's own tasks
+    std::function<Crowd(Point const&)> EnemiesClose = [](Point const&) { return Crowd(); };  // within CLOSE
+    std::function<float(Point const&, Point const&)> Way = Straight;                         // yards
+    Point Home;                                                                              // our start
+    std::vector<Task> Extra;                                                                 // the map's own tasks
 };
 
 inline float SecondsTo(SideState const& state, Member const& member, Point const& to)

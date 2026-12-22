@@ -49,6 +49,9 @@ private:
         bool Alive = true;
         bool There = false;  // has reached its task's point once
         uint32 SinceMs = 0;
+        uint32 SeenMs = 0;  // when it last told what it sees
+        uint16 Abilities = 0;
+        uint32 AbilitiesMs = 0;
         std::optional<BgSide::Task> Task;
     };
 
@@ -60,7 +63,7 @@ private:
     };
 
     // True when somebody came, left, died or stood up
-    bool TakeMembers(Battleground const& bg);
+    bool TakeMembers(Battleground const& bg, uint32 nowMs);
     BgSide::SideState StateOf(Battleground& bg, TeamId team, uint32 nowMs) const;
     void Pass(Battleground& bg, TeamId team, uint32 nowMs);
     void Give(BgSide::Member const& member, Holder& holder, BgSide::Task const* task, uint32 nowMs);
