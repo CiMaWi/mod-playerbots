@@ -177,13 +177,15 @@ uint32 AttackersOf(Player* bot)
 }
 
 // The group row: a member other than the bot, in the world on the bot's map (this thread's), alive, within
-// groupHoldYards and in PvP combat (GroupMemberHolds). Engine state only, never a member's AI
-bool GroupEngagedAround(Player* bot, EnthusiasmValues const& values)
+// groupHoldYards and in PvP combat (GroupMemberHolds), and whether one of them is a person. Engine state only, never a
+// member's AI
+GroupHold GroupHoldAround(Player* bot, EnthusiasmValues const& values)
 {
     Group* const group = bot->GetGroup();
     Map const* const map = bot->GetMap();
+    GroupHold hold;
     if (!group || !map || map->Instanceable())
-        return false;
+        return hold;
     for (GroupReference* reference = group->GetFirstMember(); reference; reference = reference->next())
     {
         Player* const member = reference->GetSource();
@@ -193,10 +195,12 @@ bool GroupEngagedAround(Player* bot, EnthusiasmValues const& values)
         entry.alive = member->IsAlive();
         entry.yards = bot->GetExactDist(member);
         entry.engaged = !member->GetCombatManager().GetPvPCombatRefs().empty();
-        if (GroupMemberHolds(entry, values))
-            return true;
+        entry.person = entry.engaged && IsPersonPlayer(member);
+        hold.Add(entry, values);
+        if (hold.person)
+            break;
     }
-    return false;
+    return hold;
 }
 
 // The bot's enthusiasm, made and seeded at random on first use
@@ -362,7 +366,7 @@ void Refresh(PlayerbotAI* botAI, Player* bot, BotEnthusiasm& state, uint32 nowMs
     if (force || ContextDue(state, nowMs))
         ReadContext(botAI, bot, state, nowMs, values);
     if (force || GroupDue(state, nowMs))
-        NewGroup(state, GroupEngagedAround(bot, values), nowMs, values);
+        NewGroup(state, GroupHoldAround(bot, values), nowMs, values);
     if (force || (BalanceDue(state, nowMs) && (state.engaged || !SkipsScan(state, nowMs, values))))
     {
         NewBalance(state, BalanceAround(botAI, bot, values), GraveyardYards(bot) <= values.graveyardYards, nowMs,
@@ -460,7 +464,7 @@ void RecordLeave(Player* bot, BotEnthusiasm const& state, double value, uint32 a
 void CheckLeave(PlayerbotAI* botAI, Player* bot, BotEnthusiasm& state, uint32 nowMs, EnthusiasmValues const& values)
 {
     // Cheap first: the flags, then the value, then the rules
-    if (!state.engaged || state.left || state.realMaster)
+    if (!state.engaged || state.left || state.realMaster || state.personEngaged)
         return;
     double const value = ValueAt(state, nowMs, values);
     if (!Leaves(state, value, bot->IsAlive(), StartsByRules(botAI)))

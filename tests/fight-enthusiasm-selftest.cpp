@@ -201,11 +201,11 @@ void TestSkip()
     Check(Near(bot.lowestJoin, LowestJoinThreshold(0.0f, 0.0f, v)) && Near(bot.flee, 15.0f),
           "skip: the cached thresholds of the traits");
     Check(SkipsScan(bot, 0, v), "skip: below the flee threshold the bot can enter nothing");
-    NewGroup(bot, true, 0, v);
+    NewGroup(bot, GroupHold{true, false}, 0, v);
     Check(Near(bot.fleeNow, 0.0f) && !SkipsScan(bot, 0, v), "skip: a group member's fight lowers it, the bot scans");
     Check(!GroupDue(bot, BALANCE_REFRESH_MS - 1) && GroupDue(bot, BALANCE_REFRESH_MS),
           "skip: the group hold is read again at the balance's cadence");
-    NewGroup(bot, false, 0, v);
+    NewGroup(bot, GroupHold{false, false}, 0, v);
     bot.state.value = 15.0;
     Check(SkipsScan(bot, 0, v), "skip: at the flee threshold it can enter nothing");
     bot.state.value = 15.0 + EnterMargin(v);
@@ -217,7 +217,7 @@ void TestSkip()
     Check(cautious.lowestJoin < 30.0f && Near(cautious.flee, 35.0f) && Near(cautious.fleeLowest, 20.0f) &&
               SkipsScan(cautious, 0, v),
           "skip: the higher of the lowest join and the flee threshold");
-    NewGroup(cautious, true, 0, v);
+    NewGroup(cautious, GroupHold{true, false}, 0, v);
     Check(!SkipsScan(cautious, 0, v) && Enters(30.0, cautious.lowestJoin, cautious.fleeNow, v),
           "skip: with the group hold the same value scans and may enter");
     // An open pick keeps the scan
@@ -447,7 +447,7 @@ void TestLeave()
     Check(Near(daring.fleeNow, -5.0f) && !Leaves(daring, ValueAt(daring, HOUR, v), true, true),
           "leave: Caution -1 (threshold -5) never leaves");
     BotEnthusiasm held = Engaged(0.0, 0.0f, 0, v);
-    NewGroup(held, true, 0, v);
+    NewGroup(held, GroupHold{true, false}, 0, v);
     Check(Near(held.fleeNow, 0.0f) && !Leaves(held, ValueAt(held, HOUR, v), true, true),
           "leave: Caution 0 with the group hold (threshold 0) never leaves");
 }
@@ -514,15 +514,36 @@ void TestGroup()
     BotEnthusiasm bot = Engaged(8.0, 0.0f, 0, v);
     Check(Near(bot.flee, 15.0f) && Near(bot.fleeLowest, 0.0f) && Near(bot.fleeNow, 15.0f),
           "group: plain 15, held 0, now plain");
-    NewGroup(bot, true, 0, v);
+    NewGroup(bot, GroupHold{true, false}, 0, v);
     Check(Near(bot.fleeNow, 0.0f) && !Leaves(bot, 8.0, true, true), "group: held, below the plain threshold it stays");
     float const lowestJoin = LowestJoinThreshold(0.0f, 0.0f, v);
     Check(Enters(8.0, lowestJoin, bot.fleeNow, v) && !Enters(8.0, lowestJoin, bot.flee, v),
           "group: the entering check uses the threshold as it holds now");
-    NewGroup(bot, false, SECOND, v);
+    NewGroup(bot, GroupHold{false, false}, SECOND, v);
     Check(Near(bot.fleeNow, 15.0f) && Leaves(bot, 8.0, true, true), "group: the hold faded, it leaves");
+    // Open-world fights VW8: the bot stays in a person's fight, whatever is left of its value, until the person is out
+    // of it, dead or away; a bot of the group holds by the threshold alone
+    BotEnthusiasm companion = Engaged(8.0, 0.0f, 0, v);
+    NewTraits(companion, 0.0f, 1.0f, 0.0f, 0.0f, 0, v);
+    GroupMember friendBot{true, 10.0f, true, false};
+    GroupMember person{true, 10.0f, true, true};
+    auto const holdOf = [&v](GroupMember const& first, GroupMember const& second)
+    {
+        GroupHold hold;
+        hold.Add(first, v);
+        hold.Add(second, v);
+        return hold;
+    };
+    NewGroup(companion, holdOf(friendBot, person), 0, v);
+    Check(!Leaves(companion, 0.0, true, true), "person: the bot stays in the person's fight");
+    NewGroup(companion, holdOf(friendBot, {false, 10.0f, true, true}), 0, v);
+    Check(companion.groupEngaged && Leaves(companion, 8.0, true, true), "person: dead, the bot may leave");
+    NewGroup(companion, holdOf({true, 40.5f, true, true}, friendBot), 0, v);
+    Check(companion.groupEngaged && Leaves(companion, 8.0, true, true), "person: away, the bot may leave");
+    NewGroup(companion, holdOf({true, 10.0f, false, true}, friendBot), 0, v);
+    Check(companion.groupEngaged && Leaves(companion, 8.0, true, true), "person: out of the fight, the bot may leave");
     // A trait change keeps the hold
-    NewGroup(bot, true, 2 * SECOND, v);
+    NewGroup(bot, GroupHold{true, false}, 2 * SECOND, v);
     NewTraits(bot, 0.0f, 1.0f, 0.0f, 0.0f, 0, v);
     Check(Near(bot.flee, 35.0f) && Near(bot.fleeNow, 20.0f), "group: new traits keep the cached hold");
 }
