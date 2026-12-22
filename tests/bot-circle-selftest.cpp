@@ -453,6 +453,7 @@ struct Shares
     double inCircle = 0.0;  // percent of the bots
     double three = 0.0;     // percent of the circles that may have three
     std::map<Kind, uint32_t> kinds;
+    Broken broken;
 };
 
 // 5,000 joins at level 1, race and class in the level-1 stream's order, the sex from the seed
@@ -464,7 +465,7 @@ Shares JoinStream(uint32_t seed, DrawRule const& draw)
     StreamCensus census = StreamCount({});
     std::mt19937 random(seed);
     World world;
-    Broken broken;
+    Shares shares;
     for (uint32_t i = 0; i < JOINS; ++i)
     {
         StreamCell const& cell = cells[StreamPick(cells, census, 0)];
@@ -472,10 +473,10 @@ Shares JoinStream(uint32_t seed, DrawRule const& draw)
         ++census.cells[StreamCellKey(cell.race, cell.cls)];
         Bot const newcomer = {seed * 100000 + i, cell.race, cell.cls, 1, random() % 2 == 1, false};
         world.bots.push_back(newcomer);
-        Apply(world, newcomer, draw(newcomer, world.bots, world.circles), broken);
+        Apply(world, newcomer, draw(newcomer, world.bots, world.circles), shares.broken);
     }
 
-    Shares shares;
+    JudgeWorld(world, shares.broken);
     uint32_t members = 0;
     uint32_t threes = 0;
     uint32_t mayBeThree = 0;
@@ -512,6 +513,7 @@ void JoinShares()
         Shares const shares = JoinStream(seed, &Draw);
         Check(SharesHold(shares) && shares.kinds.size() == 5 && shares.three >= 18.0 && shares.three <= 32.0,
               "5,000 joins, seed " + std::to_string(seed) + ": " + Text(shares));
+        Check(shares.broken.empty(), "they break nothing: " + Text(shares.broken));
     }
 
     Shares const half = JoinStream(1, [](Bot const& newcomer, Bots const& bots, Circles const& circles)

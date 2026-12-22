@@ -144,6 +144,7 @@ void BotCircleMgr::Load()
             uint32 const guid = fields[0].Get<uint32>();
             uint32 const circleId = fields[1].Get<uint32>();
             std::optional<Kind> const kind = CircleRules::KindOf(fields[2].Get<uint8>());
+            _lastId = std::max(_lastId, circleId);  // a skipped row's too: a new id is above every one in the table
             if (!circleId || !kind)
             {
                 LOG_ERROR("playerbots", "playerbots_bot_circle: guid {} has circle {} of kind {}, skipped", guid,
@@ -151,7 +152,6 @@ void BotCircleMgr::Load()
                 continue;
             }
 
-            _lastId = std::max(_lastId, circleId);
             Rows().LoadRow(guid, {circleId, *kind});
         } while (result->NextRow());
     }
@@ -159,7 +159,8 @@ void BotCircleMgr::Load()
     // The startup sweep deletes rows without a forget (BotStores::SweepPlayerbotsRows), so a bot may be alone now
     std::map<uint32, std::set<uint32>> const circles = ByCircle();
     for (auto const& [circleId, members] : circles)
-        EndIfAlone(circleId);
+        if (members.size() == 1)
+            EndIfAlone(circleId);
 
     LOG_INFO("playerbots", "Bot circles loaded: {} bots", Rows().Size());
     BotStores::RegisterForget("circle", [](uint32 guid) { Instance().Leave(guid); });
