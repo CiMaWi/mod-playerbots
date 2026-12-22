@@ -130,7 +130,8 @@ enum class BotStateTopic : uint8_t
 // One raw entry of a topic; the bridge module filters, cuts and names the fields. Times are seconds.
 //   Inventory:  name, value = quality, extra = stack count, code 1 = equipped (0 = in a bag); equipped items first,
 //               then bag items by quality, best first
-//   Quests:     name = title, value = objectives done, extra = needed, code 0 active, 1 complete, 2 failed
+//   Quests:     name = title, value = objectives done, extra = needed, code 0 active, 1 complete, 2 failed, 3 given
+//               up (up to three, after the log; text = the reason word, empty: none)
 //   Cooldowns:  name = spell name, value = seconds left (rounded up), longest first
 //   Strategies: name, code 1 = combat (0 = non-combat)
 //   Spells:     name, value = rank (0 = none); the known rank of each active class spell (not passive, shown in the

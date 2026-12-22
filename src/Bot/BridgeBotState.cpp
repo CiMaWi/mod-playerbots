@@ -62,7 +62,9 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "PursuitRules.h"
 #include "QuestDef.h"
+#include "QuestFailRecord.h"
 #include "RecordWords.h"
 #include "RouteService.h"
 #include "SkillPathLive.h"
@@ -109,6 +111,43 @@ void ReadInventory(Player* bot, std::vector<BotStateItem>& items)
     items.insert(items.end(), carried.begin(), carried.end());
 }
 
+// The reason the bridge tells for a give-up cause; empty: none to tell
+char const* GiveUpReason(std::string_view cause)
+{
+    namespace L = BridgeTexts::Lookups;
+    if (cause == Pursuit::TIMEOUT)
+        return L::QUEST_NO_TIME;
+    if (cause == Pursuit::NO_ENDER)
+        return L::QUEST_NO_ENDER;
+    if (cause == "no_target" || cause == "no_place" || cause == "no_stand" || cause == "locked")
+        return L::QUEST_NOTHING_FOUND;
+    return cause == "quest_failed" ? L::QUEST_TOO_HARD : "";
+}
+
+// The newest quests the bot gave up and neither holds nor has done since
+constexpr std::size_t GIVEN_UP_SHOWN = 3;
+
+void ReadGivenUpQuests(Player* bot, std::vector<BotStateItem>& items)
+{
+    std::vector<std::pair<std::uint32_t, QuestFail::Row>> rows = QuestFailRecord::RowsOf(bot->GetGUID().GetCounter());
+    std::sort(rows.begin(), rows.end(),
+              [](auto const& a, auto const& b) { return a.second.lastTime > b.second.lastTime; });
+    std::size_t shown = 0;
+    for (auto const& [questId, row] : rows)
+    {
+        if (shown >= GIVEN_UP_SHOWN)
+            break;
+        Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
+        if (!quest || bot->FindQuestSlot(questId) < MAX_QUEST_LOG_SIZE || bot->GetQuestRewardStatus(questId))
+            continue;
+        BotStateItem item{quest->GetTitle()};
+        item.code = 3;
+        item.text = GiveUpReason(row.lastCause);
+        items.push_back(std::move(item));
+        ++shown;
+    }
+}
+
 void ReadQuests(Player* bot, std::vector<BotStateItem>& items)
 {
     QuestStatusMap& statuses = bot->getQuestStatusMap();
@@ -135,6 +174,7 @@ void ReadQuests(Player* bot, std::vector<BotStateItem>& items)
                                                                    : 0;
         items.push_back(std::move(item));
     }
+    ReadGivenUpQuests(bot, items);
 }
 
 void ReadCooldowns(Player* bot, std::vector<BotStateItem>& items)

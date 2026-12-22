@@ -1163,6 +1163,12 @@ inline constexpr char const* ROUTE_WAY_TAKING = "This is the way you are taking 
 // The route topic's sentence when the bot is not on its way there.
 inline constexpr char const* ROUTE_WAY_WOULD = "This is the way you would take; you are not on your way there.";
 
+// The quests topic's reasons for a quest the bot gave up (the bridge's words, link.mjs QUEST_REASONS).
+inline constexpr char const* QUEST_NO_TIME = "no_time";
+inline constexpr char const* QUEST_NOTHING_FOUND = "nothing_found";
+inline constexpr char const* QUEST_NO_ENDER = "no_ender";
+inline constexpr char const* QUEST_TOO_HARD = "too_hard";
+
 // The needs topic's row word for a bot the upkeep rules do not govern.
 inline constexpr char const* NEEDS_ROW_PROVIDED = "provided";
 
