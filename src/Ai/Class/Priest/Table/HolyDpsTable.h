@@ -46,6 +46,7 @@ inline constexpr auto HolyDpsRows = spec::Rows(
         .Effect("shadow word: pain")
         .When(spec::Trigger("damage mana"))
         .Option("shadow aoe"),
+    spec::Spender("penance").When(spec::Trigger("damage mana")),
     spec::Spender("mind blast").When(spec::Trigger("damage mana")),
     spec::Spender("smite").When(spec::Trigger("damage mana")),
     // Filler: the wand, then the staff or mace

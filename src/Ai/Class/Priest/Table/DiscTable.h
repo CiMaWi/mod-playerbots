@@ -45,6 +45,7 @@ inline constexpr auto DiscRows = spec::Rows(
     spec::Heal("heal on party", HealthTier::Low), spec::Heal("lesser heal on party", HealthTier::Low),
     spec::Heal("power word: shield on party", HealthTier::Medium),
     spec::Heal("prayer of mending on party", HealthTier::Medium), spec::Heal("penance on party", HealthTier::Medium),
+    spec::Heal("binding heal on party", HealthTier::Medium).When(spec::HealthBelow(70)),
     spec::Heal("flash heal on party", HealthTier::Medium), spec::Heal("greater heal on party", HealthTier::Medium),
     spec::Heal("heal on party", HealthTier::Medium), spec::Heal("lesser heal on party", HealthTier::Medium),
     spec::Heal("power word: shield on party", HealthTier::AlmostFull),
@@ -53,7 +54,8 @@ inline constexpr auto DiscRows = spec::Rows(
     // Flight (awareness AS12b): the hinders
     FleeHinderRows,
     // Rotation
-    ShieldRows, race::RaceCooldownRows, RotationRows, ManaRows, InnerFireRows,
+    ShieldRows, spec::Renewal("power word: shield on main tank", spec::Subject::Tank), race::RaceCooldownRows,
+    RotationRows, ManaRows, InnerFireRows,
     // option "healer dps"
     HealerDpsRows,
     // Filler: the wand, then the staff or mace

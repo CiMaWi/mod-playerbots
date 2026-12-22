@@ -40,6 +40,7 @@ inline constexpr auto HolyHealRows = spec::Rows(
     spec::Heal("heal on party", HealthTier::Critical), spec::Heal("lesser heal on party", HealthTier::Critical),
     spec::Heal("prayer of mending on party", HealthTier::Medium, HealScope::Group),
     spec::Heal("circle of healing on party", HealthTier::Medium, HealScope::Group),
+    spec::Heal("binding heal on party", HealthTier::Medium).When(spec::HealthBelow(70)),
     spec::Heal("greater heal on party", HealthTier::Medium), spec::Heal("heal on party", HealthTier::Medium),
     spec::Heal("lesser heal on party", HealthTier::Medium), spec::Heal("circle of healing on party", HealthTier::Low),
     spec::Heal("prayer of mending on party", HealthTier::Low), spec::Heal("greater heal on party", HealthTier::Low),

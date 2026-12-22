@@ -101,7 +101,18 @@ public:
     }
 };
 
-HEAL_PARTY_ACTION(CastBindingHealAction, "binding heal", 15.0f, HealingManaEfficiency::MEDIUM);
+// KC13e-1: Binding Heal heals the bot and the pick, and the core refuses it on the caster (spell 32546 cannot target
+// its caster); the next row heals the bot
+class CastBindingHealAction : public HealPartyMemberAction
+{
+public:
+    CastBindingHealAction(PlayerbotAI* botAI)
+        : HealPartyMemberAction(botAI, "binding heal", 15.0f, HealingManaEfficiency::MEDIUM)
+    {
+    }
+
+    bool isUseful() override;
+};
 HEAL_PARTY_ACTION(CastPrayerOfHealingAction, "prayer of healing", 15.0f, HealingManaEfficiency::MEDIUM);
 // AOE_HEAL_ACTION(CastCircleOfHealingAction, "circle of healing", 15.0f, HealingManaEfficiency::HIGH);
 class CastCircleOfHealingAction : public HealPartyMemberAction
@@ -205,6 +216,18 @@ public:
         : HealPartyMemberAction(botAI, "penance", 25.0f, HealingManaEfficiency::HIGH)
     {
     }
+};
+
+// KC13e-1: the channel at a hostile target (the heal on a friend stays CastPenanceOnPartyAction)
+SPELL_ACTION(CastPenanceAction, "penance");
+
+// KC13e-1: the shield on the main tank; Weakened Soul stops it, the core refuses it
+class CastPowerWordShieldOnMainTankAction : public BuffOnMainTankAction
+{
+public:
+    CastPowerWordShieldOnMainTankAction(PlayerbotAI* botAI) : BuffOnMainTankAction(botAI, "power word: shield") {}
+
+    bool isUseful() override;
 };
 
 class CastHymnOfHopeAction : public CastSpellAction

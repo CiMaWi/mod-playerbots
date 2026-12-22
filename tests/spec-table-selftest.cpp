@@ -2253,6 +2253,127 @@ void TestPriestOwnRules()
     }
 }
 
+// KC13e-1 (KC.64): Binding Heal stands behind the Medium rows that would take every patient first (Circle of Healing
+// Group and Greater Heal Medium in the Holy heal table, Penance and Flash Heal Medium in the Discipline table), with
+// the bot's own health line; Penance at the creature stands above Mind Blast; the shield on the main tank follows the
+// bot's own shield row
+size_t PriestMediumRowAt(std::vector<spec::Row> const& rows, std::string_view action, spec::HealScope scope)
+{
+    for (size_t i = 0; i < rows.size(); ++i)
+        if (rows[i].action == action && rows[i].kind == spec::Kind::Heal &&
+            rows[i].health == spec::HealthTier::Medium && rows[i].scope == scope)
+            return i;
+    return rows.size();
+}
+
+bool PriestBindingHealHolds(std::vector<spec::Row> const& rows, std::string_view before, spec::HealScope beforeScope,
+                            std::string_view after)
+{
+    size_t at = 0;
+    spec::Row const* binding = PriestRowAt(rows, "binding heal on party", at);
+    if (!binding || binding->kind != spec::Kind::Heal || binding->health != spec::HealthTier::Medium ||
+        spec::CheckRow(*binding) != spec::Fault::None)
+        return false;
+    bool line = false;
+    for (uint8_t t = 0; t < binding->whenCount; ++t)
+        line = line || (binding->when[t].atom == spec::Atom::HealthBelow && binding->when[t].number == 70);
+    size_t const first = PriestMediumRowAt(rows, before, beforeScope);
+    size_t const second = PriestMediumRowAt(rows, after, spec::HealScope::One);
+    return line && first < at && at < second && second < rows.size();
+}
+
+bool PriestTankShieldHolds(std::vector<spec::Row> const& rows)
+{
+    size_t at = 0;
+    spec::Row const* shield = PriestRowAt(rows, "power word: shield on main tank", at);
+    size_t own = 0;
+    spec::Row const* mine = PriestRowAt(rows, "power word: shield", own);
+    size_t self = rows.size();
+    for (size_t i = 0; i < rows.size(); ++i)
+        if (rows[i].action == "power word: shield" && rows[i].kind == spec::Kind::Renewal)
+            self = i;
+    return shield && mine && shield->kind == spec::Kind::Renewal && shield->subject == spec::Subject::Tank &&
+           spec::CheckRow(*shield) == spec::Fault::None && self < at;
+}
+
+bool PriestPenanceHolds(std::vector<spec::Row> const& rows)
+{
+    size_t at = 0;
+    spec::Row const* penance = PriestRowAt(rows, "penance", at);
+    size_t blast = 0;
+    return penance && penance->kind == spec::Kind::Spender &&
+           HasNamedTerm(*penance, spec::Atom::Trigger, "damage mana") && PriestRowAt(rows, "mind blast", blast) &&
+           at < blast;
+}
+
+void TestPriestDisciplineDepth()
+{
+    struct Place
+    {
+        spec::TableView table;
+        std::string_view before;
+        spec::HealScope scope;
+        std::string_view after;
+    };
+    for (Place const& place :
+         {Place{priest::HolyHealTable.View(), "circle of healing on party", spec::HealScope::Group,
+                "greater heal on party"},
+          Place{priest::DiscTable.View(), "penance on party", spec::HealScope::One, "flash heal on party"}})
+    {
+        std::string const name(place.table.name);
+        std::vector<spec::Row> const rows = RowsOf(place.table);
+        Check(PriestBindingHealHolds(rows, place.before, place.scope, place.after),
+              name + ": Binding Heal after " + std::string(place.before) + " and before " + std::string(place.after));
+        std::vector<spec::Row> mutant = rows;
+        size_t at = 0;
+        PriestRowAt(mutant, "binding heal on party", at);
+        size_t const after = PriestMediumRowAt(mutant, place.after, spec::HealScope::One);
+        std::swap(mutant[at], mutant[after]);
+        Check(!PriestBindingHealHolds(mutant, place.before, place.scope, place.after),
+              name + ": mutant: Binding Heal behind the " + std::string(place.after) + " row fails it");
+        mutant = rows;
+        for (spec::Row& row : mutant)
+            if (row.action == "binding heal on party")
+                row = WithoutTerm(row, spec::Atom::HealthBelow);
+        Check(!PriestBindingHealHolds(mutant, place.before, place.scope, place.after),
+              name + ": mutant: Binding Heal without the bot's health line fails it");
+        mutant = rows;
+        mutant.erase(std::remove_if(mutant.begin(), mutant.end(),
+                                    [](spec::Row const& row) { return row.action == "binding heal on party"; }),
+                     mutant.end());
+        Check(!PriestBindingHealHolds(mutant, place.before, place.scope, place.after),
+              name + ": mutant: no Binding Heal row fails it");
+    }
+
+    std::vector<spec::Row> const disc = RowsOf(priest::DiscTable.View());
+    Check(PriestTankShieldHolds(disc), "disc: the shield on the main tank after the bot's own");
+    std::vector<spec::Row> mutant = disc;
+    for (spec::Row& row : mutant)
+        if (row.action == "power word: shield on main tank")
+            row.subject = spec::Subject::Self;
+    Check(!PriestTankShieldHolds(mutant), "disc: mutant: the tank shield row on the bot fails it");
+    mutant = disc;
+    mutant.erase(std::remove_if(mutant.begin(), mutant.end(),
+                                [](spec::Row const& row) { return row.action == "power word: shield on main tank"; }),
+                 mutant.end());
+    Check(!PriestTankShieldHolds(mutant), "disc: mutant: no tank shield row fails it");
+
+    std::vector<spec::Row> const dps = RowsOf(priest::HolyDpsTable.View());
+    Check(PriestPenanceHolds(dps), "holy dps: Penance at the creature above Mind Blast");
+    mutant = dps;
+    size_t at = 0;
+    size_t blast = 0;
+    PriestRowAt(mutant, "penance", at);
+    PriestRowAt(mutant, "mind blast", blast);
+    std::swap(mutant[at], mutant[blast]);
+    Check(!PriestPenanceHolds(mutant), "holy dps: mutant: Penance below Mind Blast fails it");
+    mutant = dps;
+    for (spec::Row& row : mutant)
+        if (row.action == "penance")
+            row = WithoutTerm(row, spec::Atom::Trigger);
+    Check(!PriestPenanceHolds(mutant), "holy dps: mutant: Penance without the mana line fails it");
+}
+
 int main()
 {
     TestInvariant();
@@ -2291,6 +2412,7 @@ int main()
     TestPriestSurvival();
     TestHolyDpsNoPlague();
     TestPriestOwnRules();
+    TestPriestDisciplineDepth();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

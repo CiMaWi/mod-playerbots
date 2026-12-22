@@ -194,7 +194,9 @@ public:
         creators["pain suppression"] = &PriestAiObjectContextInternal::pain_suppression;
         creators["pain suppression on party"] = &PriestAiObjectContextInternal::pain_suppression_on_party;
         creators["prayer of mending on party"] = &PriestAiObjectContextInternal::prayer_of_mending;
-        creators["binding heal"] = &PriestAiObjectContextInternal::binding_heal;
+        creators["binding heal on party"] = &PriestAiObjectContextInternal::binding_heal;
+        creators["penance"] = &PriestAiObjectContextInternal::penance;
+        creators["power word: shield on main tank"] = &PriestAiObjectContextInternal::power_word_shield_on_main_tank;
         creators["penance on party"] = &PriestAiObjectContextInternal::penance_on_party;
         creators["hymn of hope"] = &PriestAiObjectContextInternal::hymn_of_hope;
         creators["divine hymn"] = &PriestAiObjectContextInternal::divine_hymn;
@@ -292,6 +294,11 @@ private:
     static Action* shadowfiend(PlayerbotAI* botAI) { return new CastShadowfiendAction(botAI); }
     static Action* shadow_word_death(PlayerbotAI* botAI) { return new CastShadowWordDeathAction(botAI); }
     static Action* chastise(PlayerbotAI* botAI) { return new CastChastiseAction(botAI); }
+    static Action* penance(PlayerbotAI* botAI) { return new CastPenanceAction(botAI); }
+    static Action* power_word_shield_on_main_tank(PlayerbotAI* botAI)
+    {
+        return new CastPowerWordShieldOnMainTankAction(botAI);
+    }
     static Action* penance_on_party(PlayerbotAI* botAI) { return new CastPenanceOnPartyAction(botAI); }
     static Action* hymn_of_hope(PlayerbotAI* botAI) { return new CastHymnOfHopeAction(botAI); }
     static Action* divine_hymn(PlayerbotAI* botAI) { return new CastDivineHymnAction(botAI); }
