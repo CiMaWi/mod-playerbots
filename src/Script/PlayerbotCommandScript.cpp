@@ -105,6 +105,7 @@
 #include "SpecTableStrategy.h"
 #include "Stage.h"
 #include "Steering.h"
+#include "StepTrace.h"
 #include "StrengthBuy.h"
 #include "StrengthRead.h"
 #include "StringConvert.h"
@@ -447,6 +448,8 @@ public:
         // "next" is the player's own (the login watch, GP38); the rest names the command's bot for every player
         static ChatCommandTable playerbotsWatchCommandTable = {
             {"next", BotWatch::HandleNextCommand, SEC_PLAYER, Console::Yes},
+            // Pathing-2 PB31: a bot's place at each update and the moves a client is sent for it, to a file
+            {"steps", StepTrace::HandleCommand, SEC_GAMEMASTER, Console::Yes},
             {"", BotWatch::HandleCommand, SEC_GAMEMASTER, Console::Yes},
         };
 

@@ -92,6 +92,7 @@
 #include "SessionScript.h"
 #include "Stage.h"
 #include "StallLog.h"
+#include "StepTrace.h"
 #include "WorldLogBotState.h"
 #include "WorldLogWriter.h"
 #include "TestPlayer.h"
@@ -578,6 +579,9 @@ public:
         if (botAI != nullptr)
         {
             botAI->UpdateAI(diff);
+            // A traced bot's place, after the orders of this update (pathing-2 PB31)
+            if (StepTrace::Any())
+                StepTrace::Sample(botAI, player);
         }
         else
         {
@@ -781,6 +785,9 @@ public:
 
         if (botAI != nullptr)
             botAI->HandleBotOutgoingPacket(packet);
+
+        if (StepTrace::Any())
+            StepTrace::OnPacket(player, botAI != nullptr, packet);
 
         // A ready check answer, to whichever leader the test seam opened a check for
         if (packet.GetOpcode() == MSG_RAID_READY_CHECK_CONFIRM)
