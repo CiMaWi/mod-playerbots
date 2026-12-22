@@ -94,14 +94,14 @@ inline constexpr auto UtilityRows = spec::Rows(HoldRows, PleaRows);
 // seals in the generic order: Corruption, Vengeance, Command, Righteousness (INTERFACE 15.7, 15.27). The first that
 // stands and whose terms hold is the one due; casting it replaces the seal that was up
 inline constexpr auto SealRows =
-    spec::Rows(spec::Renewal("seal of wisdom", Subject::Self).When(spec::PowerBelow(15)),
+    spec::Rows(spec::Renewal("seal of wisdom", Subject::Self).When(spec::PowerBelow(30)),
                spec::Renewal("seal of wisdom", Subject::Self).When(spec::PowerBelow(70), spec::Has("seal of wisdom")),
                spec::Renewal("seal of corruption", Subject::Self), spec::Renewal("seal of vengeance", Subject::Self),
                spec::Renewal("seal of command", Subject::Self), spec::Renewal("seal of righteousness", Subject::Self));
 
 // Protection's seal family: Wisdom as above, then its own order: Corruption, Vengeance, Righteousness
 inline constexpr auto ProtSealRows =
-    spec::Rows(spec::Renewal("seal of wisdom", Subject::Self).When(spec::PowerBelow(15)),
+    spec::Rows(spec::Renewal("seal of wisdom", Subject::Self).When(spec::PowerBelow(30)),
                spec::Renewal("seal of wisdom", Subject::Self).When(spec::PowerBelow(70), spec::Has("seal of wisdom")),
                spec::Renewal("seal of corruption", Subject::Self), spec::Renewal("seal of vengeance", Subject::Self),
                spec::Renewal("seal of righteousness", Subject::Self));
@@ -113,13 +113,12 @@ inline constexpr auto HolySealRows =
                spec::Renewal("seal of righteousness", Subject::Self));
 
 // The auras, one switch group of options (one on at a time, INTERFACE 15.7, 15.25): Devotion stands in for
-// Retribution Aura while that is not learned; Crusader Aura only while mounted
+// Retribution Aura while that is not learned. Crusader Aura is the non-combat rule's
 inline constexpr auto AuraRows =
     spec::Rows(spec::Renewal("retribution aura", Subject::Self).Option("baoe"),
                spec::Renewal("devotion aura", Subject::Self).When(spec::Lacks("retribution aura")).Option("baoe"),
                spec::Renewal("devotion aura", Subject::Self).Option("barmor"),
                spec::Renewal("concentration aura", Subject::Self).Option("bcast"),
-               spec::Renewal("crusader aura", Subject::Self).Instead("crusader aura").Option("bspeed"),
                spec::Renewal("fire resistance aura", Subject::Self).Option("rfire"),
                spec::Renewal("frost resistance aura", Subject::Self).Option("rfrost"),
                spec::Renewal("shadow resistance aura", Subject::Self).Option("rshadow"));

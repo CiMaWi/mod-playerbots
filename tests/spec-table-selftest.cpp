@@ -1616,6 +1616,31 @@ void TestPaladinIdle()
     Check(wrong.empty(), what + (wrong.empty() ? std::string() : " (not: " + wrong.front() + ")"));
 }
 
+// KC.230, KC.231: Retribution and Protection switch to Seal of Wisdom below 30 % mana; no combat row for Crusader Aura
+void TestPaladinSealAndAura()
+{
+    std::vector<std::string> wrong;
+    for (spec::TableView const& table : {paladin::RetributionTable.View(), paladin::OffhealTable.View(),
+                                         paladin::ProtectionTable.View(), paladin::HolyTable.View()})
+    {
+        std::string const name(table.name);
+        bool lowLine = false;
+        for (size_t i = 0; i < table.count; ++i)
+        {
+            spec::Row const& row = table.rows[i];
+            if (row.action == "seal of wisdom" && row.whenCount == 1 && row.when[0].atom == spec::Atom::PowerBelow &&
+                row.when[0].number == 30)
+                lowLine = true;
+            if (row.action == "crusader aura")
+                wrong.push_back(name + ": no Crusader Aura row");
+        }
+        if (table.rows != paladin::HolyTable.View().rows && !lowLine)
+            wrong.push_back(name + ": Seal of Wisdom below 30 % mana");
+    }
+    Check(wrong.empty(), "the paladin's seal mana line and Crusader Aura" +
+                             (wrong.empty() ? std::string() : " (not: " + wrong.front() + ")"));
+}
+
 // KC.232: Protection's Avenger's Shield is a plain spender after Hammer of the Righteous (a single target), its Aoe
 // rows stay above for packs; Divine Plea stays a High-mana Recover row in Retribution and Protection
 void TestPaladinShieldSingle()
@@ -2270,6 +2295,7 @@ int main()
     TestPaladinHold();
     TestPaladinIdle();
     TestPaladinShieldSingle();
+    TestPaladinSealAndAura();
     TestBearRage();
     TestBalanceEclipse();
     TestRestoLadder();
