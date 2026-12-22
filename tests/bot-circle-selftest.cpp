@@ -18,10 +18,12 @@
 #include <random>
 #include <set>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
 #include "BotCircleRules.h"
+#include "BotStores.h"
 #include "PopulationPolicySim.h"
 
 namespace
@@ -533,11 +535,44 @@ void Words()
                KindOf(static_cast<uint8_t>(i)) == KINDS[i].Of;
     Check(same && !KindOf("enemies") && !KindOf(static_cast<uint8_t>(KINDS.size())), "kind words and codes round-trip");
 }
+
+// The console's set: the bots a circle of the kind may hold, whatever their levels and pasts
+void Forms()
+{
+    Bot const man{1, DWARF, 1, 1, false, false};
+    Bot const woman{2, DWARF, 1, 80, true, true};
+    Bot const gnome{3, GNOME, 1, 1, true, false};
+    Bot const orc{4, ORC, 1, 1, true, false};
+    Bot const knight{5, DWARF, DEATH_KNIGHT, 80, true, false};
+    Bot const third{6, DWARF, 1, 1, true, false};
+    Check(MayForm(Kind::Couple, {man, woman}) && MayForm(Kind::Siblings, {man, woman, third}) &&
+              MayForm(Kind::Friends, {man, woman, gnome}),
+          "a set circle: levels far apart and a written past are no matter");
+    Check(!MayForm(Kind::Couple, {woman, third}) && !MayForm(Kind::Couple, {man, woman, third}),
+          "a set couple is one man and one woman");
+    Check(!MayForm(Kind::Siblings, {man, gnome}) && !MayForm(Kind::Friends, {man, orc}) &&
+              !MayForm(Kind::Friends, {man, woman, orc}),
+          "a set circle keeps the race and the home land of its kind");
+    Check(!MayForm(Kind::Friends, {man, knight}) && !MayForm(Kind::Friends, {man}) && !MayForm(Kind::Friends, {}) &&
+              !MayForm(Kind::Friends, {man, man}) && !MayForm(Kind::Friends, {man, woman, gnome, third}),
+          "a set circle has two or three different bots and no death knight");
+}
+
+void DeleteList()
+{
+    bool listed = false;
+    for (BotRow const& row : BotRows)
+        listed = listed || (row.db == BotRowDb::Playerbots && std::string_view(row.table) == "playerbots_bot_circle" &&
+                            std::string_view(row.column) == "guid" && !row.byItem);
+    Check(listed, "the circle table is on the delete list by guid");
+}
 }  // namespace
 
 int main()
 {
     Words();
+    Forms();
+    DeleteList();
     SearchRule();
     Mutants();
     JoinShares();

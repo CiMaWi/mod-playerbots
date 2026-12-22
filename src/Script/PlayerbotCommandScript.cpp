@@ -32,6 +32,7 @@
 #include "AwarenessWalk.h"
 #include "BankCommands.h"
 #include "BattleGroundTactics.h"
+#include "BotCircleMgr.h"
 #include "BotKind.h"
 #include "BotPastMgr.h"
 #include "BotProfessionMgr.h"
@@ -515,6 +516,8 @@ public:
             {"carry", HandleCarryCommand, SEC_PLAYER, Console::Yes},
             {"strength", HandleStrengthCommand, SEC_PLAYER, Console::Yes},
             {"past", BotPastMgr::HandlePastCommand, SEC_GAMEMASTER, Console::Yes},
+            // Shows are read-only; set and clear check for a game master themselves
+            {"circle", BotCircleMgr::HandleCircleCommand, SEC_PLAYER, Console::Yes},
             {"acquaintances", AcquaintanceMgr::HandleCommand, SEC_GAMEMASTER, Console::Yes},
             {"friends", playerbotsFriendsCommandTable},
             {"debug", playerbotsDebugCommandTable},

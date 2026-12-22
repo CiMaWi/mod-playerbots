@@ -120,15 +120,38 @@ enum Salt : uint64_t
     SALT_THIRD
 };
 
-inline bool MayBeTied(Bot const& bot) { return !bot.HasPast && bot.Class != PopulationPolicy::StreamDeathKnight; }
+inline bool IsDeathKnight(Bot const& bot) { return bot.Class == PopulationPolicy::StreamDeathKnight; }
+
+inline bool MayBeTied(Bot const& bot) { return !bot.HasPast && !IsDeathKnight(bot); }
+
+// What holds for two bots of a circle however they were tied: neither the levels nor a written past
+inline bool MayBelong(Kind kind, Bot const& a, Bot const& b)
+{
+    KindRow const& row = RowOf(kind);
+    return a.Guid != b.Guid && !IsDeathKnight(a) && !IsDeathKnight(b) &&
+           PopulationPolicy::StreamStartArea(a.Race) == PopulationPolicy::StreamStartArea(b.Race) &&
+           (!row.OneRace || a.Race == b.Race) && (!row.ManAndWoman || a.Female != b.Female);
+}
 
 inline bool MayTie(Kind kind, Bot const& a, Bot const& b)
 {
-    KindRow const& row = RowOf(kind);
-    return a.Guid != b.Guid && MayBeTied(a) && MayBeTied(b) &&
-           PopulationPolicy::StreamStartArea(a.Race) == PopulationPolicy::StreamStartArea(b.Race) &&
-           (!row.OneRace || a.Race == b.Race) && (!row.ManAndWoman || a.Female != b.Female) &&
+    return MayBelong(kind, a, b) && MayBeTied(a) && MayBeTied(b) &&
            std::max(a.Level, b.Level) - std::min(a.Level, b.Level) <= LEVEL_RANGE;
+}
+
+// Whether the bots may be one circle of the kind (the console's set). Of three bots two are of one sex, so a couple
+// never has three
+inline bool MayForm(Kind kind, std::vector<Bot> const& bots)
+{
+    if (bots.size() < 2 || bots.size() > MAX_MEMBERS)
+        return false;
+
+    for (std::size_t i = 0; i < bots.size(); ++i)
+        for (std::size_t j = i + 1; j < bots.size(); ++j)
+            if (!MayBelong(kind, bots[i], bots[j]))
+                return false;
+
+    return true;
 }
 
 // Whether a circle of this id is one for three. It hangs on the id alone, so the answer never changes.
