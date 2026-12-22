@@ -1,0 +1,103 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+// Offline selftest of src/Ai/World/Rpg/ObjectiveRunRules.h (outdoor-pvp-objectives)
+
+#include <cstdint>
+#include <iostream>
+#include <string>
+
+#include "ObjectiveRunRules.h"
+
+namespace
+{
+int passed = 0;
+int failed = 0;
+
+void Check(bool ok, std::string const& what)
+{
+    if (ok)
+        ++passed;
+    else
+    {
+        ++failed;
+        std::cout << "FAIL: " << what << "\n";
+    }
+}
+}  // namespace
+
+using namespace Objectives;
+using StatusEnd::Outcome;
+
+int main()
+{
+    RunFacts run;
+    run.owner = NEUTRAL;
+    Check(Judge(run).step == Step::Go, "outside: it goes there");
+    run.inside = true;
+    Check(Judge(run).step == Step::Hold, "inside: it holds");
+    run.owner.reset();
+    Check(Judge(run).step == Step::Hold, "an unknown owner is held too");
+    run.owner = HORDE;
+    Check(Judge(run).step == Step::Hold, "the other side's point is worked");
+    run.owner = ALLIANCE;
+    Check(Judge(run).step == Step::Next, "its own side's: the next one");
+    run.locked = true;
+    Check(Judge(run).step == Step::Next, "the point that closed the lock is a result, not a refusal");
+    run.owner = HORDE;
+    Check(Judge(run).step == Step::End && Judge(run).outcome == Outcome::Abandoned, "locked: it leaves");
+    run.locked = false;
+
+    run.stillMs = 4 * 60 * 1000;
+    Check(std::string(Judge(run).word) == "no_progress", "no progress: it leaves");
+    run.inside = false;
+    Check(Judge(run).step == Step::Go, "standing still counts only inside");
+    run.stillMs = 0;
+    run.walkMs = 20 * 60 * 1000;
+    Check(Judge(run).outcome == Outcome::Stuck && Judge(run).step == Step::End, "never arrived");
+    run.inside = true;
+    Check(Judge(run).step == Step::Hold, "a long walk that arrived is fine");
+    run.stayMs = 1000;
+    run.visitMs = 1000;
+    Check(Judge(run).outcome == Outcome::TimedOut && Judge(run).step == Step::End, "the visit's time is over");
+    run.owner = ALLIANCE;
+    Check(Judge(run).step == Step::Next, "a result at the last moment is a result");
+    run.deaths = 3;
+    Check(std::string(Judge(run).word) == "deaths", "too many deaths end it");
+    run.deaths = 0;
+    run.stayMs = 0;
+    run.owner = HORDE;
+    Check(Judge(run).step == Step::Hold, "a visit without a length ends by its work");
+    run.switchedOff = true;
+    Check(Judge(run).step == Step::End, "switched off: it ends");
+
+    Check(Progressed(50, 51, ALLIANCE) && !Progressed(50, 50, ALLIANCE) && Progressed(50, 49, HORDE) &&
+              !Progressed(50, 51, HORDE),
+          "progress has a direction");
+
+    AreaRow const& row = RowOf(Area::EasternPlaguelands);
+    AreaState state;
+    state.points[0].owner = ALLIANCE;
+    state.points[1].owner = NEUTRAL;
+    state.points[2].owner = HORDE;
+    std::array<PointFacts, MAX_POINTS> facts{};
+    facts[0].yards = 10.0f;
+    facts[1].yards = 900.0f;
+    facts[2].yards = 400.0f;
+    facts[3].yards = 1500.0f;
+    Check(ChoosePoint(row, state, ALLIANCE, facts) == 2u, "the nearest with work");
+    Check(ChoosePoint(row, state, HORDE, facts) == 0u, "the other side's nearest");
+    facts[3].wanted = true;
+    Check(ChoosePoint(row, state, ALLIANCE, facts) == 3u, "a wanted one first, its state unknown");
+    facts[3].skip = true;
+    facts[2].skip = true;
+    facts[1].skip = true;
+    Check(!ChoosePoint(row, state, ALLIANCE, facts), "none is left");
+    Check(!ChoosePoint(RowOf(Area::Silithus), state, ALLIANCE, facts), "an area without points has none");
+
+    std::cout << "objective-run: " << passed << " passed, " << failed << " failed\n";
+    return failed ? 1 : 0;
+}

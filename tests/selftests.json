@@ -1389,6 +1389,34 @@
             "success": "stand: \\d+ passed, 0 failed"
         },
         {
+            "file": "objective-run-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg"
+            ],
+            "success": "objective-run: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "objective-state-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg"
+            ],
+            "success": "objective-state: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "objective-table-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg"
+            ],
+            "success": "objective-table: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "objective-wish-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg"
+            ],
+            "success": "objective-wish: \\d+ passed, 0 failed"
+        },
+        {
             "file": "perf-monitor-selftest.cpp",
             "includes": [
                 "tests/stubs/perf-monitor",

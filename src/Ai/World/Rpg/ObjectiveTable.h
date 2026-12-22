@@ -1,0 +1,182 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef _PLAYERBOT_OBJECTIVETABLE_H
+#define _PLAYERBOT_OBJECTIVETABLE_H
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+
+// The outdoor PvP objectives (outdoor-pvp-objectives WOP10, plan section 3.2): what each of the seven areas is made
+// of. Plain data, game-free; ObjectiveCatalog compares it with the loaded world at startup and switches a row off that
+// does not hold. Sources: the core's src/server/scripts/OutdoorPvP and the hub's docs/outdoor-pvp-inventory.
+// tests/objective-table-selftest.cpp checks it.
+namespace Objectives
+{
+// The core's TeamId numbers
+constexpr std::uint8_t ALLIANCE = 0;
+constexpr std::uint8_t HORDE = 1;
+constexpr std::uint8_t NEUTRAL = 2;
+constexpr std::size_t SIDES = 2;
+
+enum class Area : std::uint8_t
+{
+    EasternPlaguelands,
+    Silithus,
+    HellfirePeninsula,
+    TerokkarForest,
+    Zangarmarsh,
+    Halaa,
+    VentureBay,
+    Count
+};
+constexpr std::size_t AREA_COUNT = static_cast<std::size_t>(Area::Count);
+
+// The kind of work an area asks for (plan section 3.4)
+enum class Work : std::uint8_t
+{
+    Hold,   // be inside a point's radius
+    Carry,  // fetch a load and bring it to the own depot
+    Plant,  // Hold both points, then carry the standard to the graveyard
+    Town    // a group: clear the guards, then Hold
+};
+
+// The world-state ids that show a point's state to a client; 0: the area shows no such state
+struct PointStates
+{
+    std::int32_t neutral{0};
+    std::int32_t alliance{0};
+    std::int32_t horde{0};
+    std::int32_t allianceTakes{0};  // neutral ground, the alliance is taking it
+    std::int32_t hordeTakes{0};
+};
+
+struct Point
+{
+    std::uint32_t entry;  // the capture point's game object
+    float x;
+    float y;
+    float z;
+    char const* word;
+    PointStates states;
+};
+
+// A place where a load is handed over: an area trigger
+struct Depot
+{
+    std::uint32_t trigger{0};
+    float x{0.0f};
+    float y{0.0f};
+    float z{0.0f};
+};
+
+struct ObjectiveQuest
+{
+    std::uint32_t id;
+    std::uint8_t side;
+    bool repeats;       // a daily
+    bool visitCredits;  // a script gives the credit at the objective: the quest executors call it unsupported
+};
+
+struct AreaRow
+{
+    Area area;
+    char const* word;
+    std::uint32_t map;
+    std::uint32_t zone;
+    std::uint32_t scriptType;  // the core's OutdoorPvPTypes
+    Work work;
+    std::uint8_t minLevel;  // the lowest level of its quests
+    std::uint8_t company;   // own-side bots welcome at one place before it counts as crowded
+    std::uint8_t party;     // bots it takes: 1, or a group's size
+    std::span<Point const> points;
+    std::span<ObjectiveQuest const> quests;
+    std::array<Depot, SIDES> depots{};
+};
+
+inline constexpr Point PLAGUELANDS_POINTS[] = {
+    {182097, 2574.51f, -4794.89f, 144.704f, "eastwall", {2361, 2354, 2356, 2359, 2360}},
+    {181899, 3181.08f, -4379.36f, 174.123f, "northpass", {2352, 2372, 2373, 2362, 2363}},
+    // The client has no icon of its own for the horde taking it: the core sends the neutral one's id twice
+    {182098, 2962.71f, -3042.31f, 154.789f, "plaguewood", {2353, 2370, 2371, 2366, 0}},
+    {182096, 1860.85f, -3731.23f, 196.716f, "crownguard", {2355, 2378, 2379, 2374, 2375}},
+};
+inline constexpr Point HELLFIRE_POINTS[] = {
+    {182175, -471.462f, 3451.09f, 34.6432f, "broken_hill", {2485, 2483, 2484}},
+    {182174, -184.889f, 3476.93f, 38.205f, "overlook", {2482, 2480, 2481}},
+    {182173, -290.016f, 3702.42f, 56.6729f, "stadium", {2472, 2471, 2470}},
+};
+inline constexpr Point TEROKKAR_POINTS[] = {
+    {183104, -3081.65f, 5335.03f, 17.1853f, "northwest", {2681, 2683, 2682}},
+    {183411, -2939.9f, 4788.73f, 18.987f, "north", {2686, 2684, 2685}},
+    {183412, -3174.94f, 4440.97f, 16.2281f, "northeast", {2690, 2688, 2689}},
+    {183413, -3603.31f, 4529.15f, 20.9077f, "southeast", {2696, 2694, 2695}},
+    {183414, -3812.37f, 4899.3f, 17.7249f, "south", {2693, 2691, 2692}},
+};
+inline constexpr Point ZANGARMARSH_POINTS[] = {
+    {182523, 303.243f, 6841.36f, 40.1245f, "east", {2652, 2650, 2651}},
+    {182522, 336.466f, 7340.26f, 41.4984f, "west", {2646, 2644, 2645}},
+};
+inline constexpr Point HALAA_POINTS[] = {
+    {182210, -1572.57f, 7945.3f, -22.475f, "halaa", {2671, 2673, 2672, 2676, 2677}},
+};
+// Nothing of its state is shown: two game events tell who took it last (ObjectiveBoard)
+inline constexpr Point VENTURE_BAY_POINTS[] = {
+    {189310, 2483.68f, -1873.6f, 10.6877f, "lighthouse", {}},
+};
+
+inline constexpr ObjectiveQuest PLAGUELANDS_QUESTS[] = {{9664, ALLIANCE, false, false}, {9665, HORDE, false, false}};
+inline constexpr ObjectiveQuest SILITHUS_QUESTS[] = {{9419, ALLIANCE, false, false}, {9422, HORDE, false, false}};
+inline constexpr ObjectiveQuest HELLFIRE_QUESTS[] = {
+    {13408, ALLIANCE, false, false}, {13410, ALLIANCE, false, false}, {10106, ALLIANCE, true, false},
+    {13409, HORDE, false, false},    {13411, HORDE, false, false},    {10110, HORDE, true, false},
+};
+inline constexpr ObjectiveQuest TEROKKAR_QUESTS[] = {{11505, ALLIANCE, true, true}, {11506, HORDE, true, true}};
+inline constexpr ObjectiveQuest HALAA_QUESTS[] = {{11502, ALLIANCE, true, false}, {11503, HORDE, true, false}};
+inline constexpr ObjectiveQuest VENTURE_BAY_QUESTS[] = {
+    {12316, ALLIANCE, true, false},
+    {12317, HORDE, true, false},
+};
+
+// In Area's order
+inline constexpr std::array<AreaRow, AREA_COUNT> AREAS = {{
+    {Area::EasternPlaguelands, "eastern_plaguelands", 0, 139, 6, Work::Hold, 55, 5, 1, PLAGUELANDS_POINTS,
+     PLAGUELANDS_QUESTS},
+    {Area::Silithus,
+     "silithus",
+     1,
+     1377,
+     5,
+     Work::Carry,
+     55,
+     10,
+     1,
+     {},
+     SILITHUS_QUESTS,
+     {{{4162, -7142.04f, 1397.92f, 4.32689f}, {4168, -7588.48f, 756.806f, -16.4248f}}}},
+    {Area::HellfirePeninsula, "hellfire_peninsula", 530, 3483, 1, Work::Hold, 55, 5, 1, HELLFIRE_POINTS,
+     HELLFIRE_QUESTS},
+    {Area::TerokkarForest, "terokkar_forest", 530, 3519, 3, Work::Hold, 62, 5, 1, TEROKKAR_POINTS, TEROKKAR_QUESTS},
+    {Area::Zangarmarsh, "zangarmarsh", 530, 3521, 4, Work::Plant, 60, 5, 1, ZANGARMARSH_POINTS, {}},
+    {Area::Halaa, "halaa", 530, 3518, 2, Work::Town, 64, 10, 5, HALAA_POINTS, HALAA_QUESTS},
+    {Area::VentureBay, "venture_bay", 571, 394, 7, Work::Hold, 73, 5, 1, VENTURE_BAY_POINTS, VENTURE_BAY_QUESTS},
+}};
+
+constexpr AreaRow const& RowOf(Area area) { return AREAS[static_cast<std::size_t>(area)]; }
+
+// The area of a zone; null: the zone has no objective
+constexpr AreaRow const* RowOfZone(std::uint32_t zone)
+{
+    for (AreaRow const& row : AREAS)
+        if (row.zone == zone)
+            return &row;
+    return nullptr;
+}
+}  // namespace Objectives
+
+#endif

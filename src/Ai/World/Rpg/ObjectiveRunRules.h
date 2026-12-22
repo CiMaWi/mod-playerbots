@@ -1,0 +1,113 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef _PLAYERBOT_OBJECTIVERUNRULES_H
+#define _PLAYERBOT_OBJECTIVERUNRULES_H
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+
+#include "ObjectiveStateRules.h"
+#include "ObjectiveTable.h"
+#include "StatusEndTypes.h"
+
+// How a visit to an outdoor PvP objective goes on (outdoor-pvp-objectives WOP13b, plan section 3.4): which point, when
+// it is done there, and how the visit ends. Game-free. tests/objective-run-selftest.cpp checks it.
+namespace Objectives
+{
+struct RunTuning
+{
+    std::uint32_t setOutMs{20 * 60 * 1000};     // a walk that has not arrived by then has failed
+    std::uint32_t noProgressMs{4 * 60 * 1000};  // the bar has not moved the bot's way for this long
+    std::uint32_t maxDeaths{3};                 // deaths at the objective in one visit
+};
+
+enum class Step : std::uint8_t
+{
+    Go,    // walk to the point
+    Hold,  // stay inside its radius
+    Next,  // the point is the side's: choose another
+    End
+};
+
+struct Verdict
+{
+    Step step{Step::Go};
+    StatusEnd::Outcome outcome{StatusEnd::Outcome::Finished};
+    char const* word{""};
+};
+
+// What a tick knows of the visit
+struct RunFacts
+{
+    std::uint8_t side{ALLIANCE};
+    bool inside{false};                 // within the point's radius
+    std::optional<std::uint8_t> owner;  // by the bar inside the radius, else by what the zone shows
+    bool locked{false};
+    bool switchedOff{false};  // world PvP or the area went off
+    std::uint32_t deaths{0};
+    std::uint32_t walkMs{0};   // since it set out to this point
+    std::uint32_t stillMs{0};  // inside, since the bar last moved the bot's way
+    std::uint32_t visitMs{0};
+    std::uint32_t stayMs{0};  // the visit's length; 0: none (an ordered visit ends by its work)
+};
+
+// The rules in order: what makes the visit senseless, the point's result, its limits, then the way
+inline Verdict Judge(RunFacts const& run, RunTuning const& tuning = {})
+{
+    using StatusEnd::Outcome;
+    if (run.switchedOff)
+        return {Step::End, Outcome::Abandoned, "off"};
+    if (run.deaths >= tuning.maxDeaths)
+        return {Step::End, Outcome::Abandoned, "deaths"};
+    if (run.owner && *run.owner == run.side)
+        return {Step::Next, Outcome::Finished, "taken"};
+    if (run.locked)
+        return {Step::End, Outcome::Abandoned, "locked"};
+    if (run.stayMs && run.visitMs >= run.stayMs)
+        return {Step::End, Outcome::TimedOut, "stay_over"};
+    if (!run.inside)
+        return run.walkMs >= tuning.setOutMs ? Verdict{Step::End, Outcome::Stuck, "never_arrived"}
+                                             : Verdict{Step::Go, Outcome::Finished, "go"};
+    if (run.stillMs >= tuning.noProgressMs)
+        return {Step::End, Outcome::Abandoned, "no_progress"};
+    return {Step::Hold, Outcome::Finished, "hold"};
+}
+
+// Whether the bar moved the bot's way since `before` (0 all horde, 100 all alliance)
+constexpr bool Progressed(std::uint32_t before, std::uint32_t now, std::uint8_t side)
+{
+    return side == ALLIANCE ? now > before : now < before;
+}
+
+struct PointFacts
+{
+    float yards{0.0f};
+    bool wanted{false};  // a quest of the bot still lacks this point's credit
+    bool skip{false};    // tried in this visit
+};
+
+// The next point: one with work for the side; a wanted one first, then the nearest. Empty: none is left
+inline std::optional<std::size_t> ChoosePoint(AreaRow const& row, AreaState const& state, std::uint8_t side,
+                                              std::array<PointFacts, MAX_POINTS> const& facts)
+{
+    std::optional<std::size_t> best;
+    for (std::size_t at = 0; at < std::min(row.points.size(), MAX_POINTS); ++at)
+    {
+        if (facts[at].skip || !HasWork(state.points[at], side))
+            continue;
+        if (!best || (facts[at].wanted && !facts[*best].wanted) ||
+            (facts[at].wanted == facts[*best].wanted && facts[at].yards < facts[*best].yards))
+            best = at;
+    }
+    return best;
+}
+}  // namespace Objectives
+
+#endif
