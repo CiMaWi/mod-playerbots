@@ -91,6 +91,20 @@
             "success": "bg-flag selftest: \\d+ passed, 0 failed"
         },
         {
+            "file": "bg-match-selftest.cpp",
+            "includes": [
+                "src/Bot/Battleground"
+            ],
+            "success": "bg-match selftest: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "bg-side-selftest.cpp",
+            "includes": [
+                "src/Bot/Battleground"
+            ],
+            "success": "bg-side selftest: \\d+ passed, 0 failed"
+        },
+        {
             "file": "bot-events-selftest.cpp",
             "includes": [
                 "src/Bot/Engine"
