@@ -608,12 +608,42 @@ inline constexpr char const* LEAVE_GROUP_SENTENCE = "Leave your group.";
 // How the act leave_group reads in the bot's state.
 inline constexpr char const* LEAVE_GROUP_STATE = "leaving the group";
 
+// The catalogue's sentence of the act wish_hold (groups-2 GR16): the person asks the bot to wait with its wish.
+inline constexpr char const* WISH_HOLD_SENTENCE = "Wait with what you said you want to do.";
+
+// How the act wish_hold reads in the bot's state.
+inline constexpr char const* WISH_HOLD_STATE = "waiting with its wish";
+
+// The catalogue's sentence of the act wish_go (groups-2 GR16): the person agrees to the bot's wish.
+inline constexpr char const* WISH_GO_SENTENCE = "Go ahead with what you said you want to do.";
+
+// How the act wish_go reads in the bot's state.
+inline constexpr char const* WISH_GO_STATE = "going ahead with its wish";
+
 // The catalogue's sentence of the act join_group.
 inline constexpr char const* JOIN_GROUP_SENTENCE =
     "Join the group of the person you are talking to, or invite them to yours.";
 
 // How the act join_group reads in the bot's state.
 inline constexpr char const* JOIN_GROUP_STATE = "joining your group";
+
+// The catalogue's sentence of the act take_seat (groups-2 GR19b): the person says yes to the seat the bot offered.
+inline constexpr char const* TAKE_SEAT_SENTENCE =
+    "Take the person you are talking to into the party you asked them to join.";
+
+// How the act take_seat reads in the bot's state.
+inline constexpr char const* TAKE_SEAT_STATE = "taking you into the party";
+
+// The catalogue's sentence of the act group_aim (groups-2 GR20): the person names what its company is for.
+inline constexpr char const* GROUP_AIM_SENTENCE =
+    "Set what the party you share with the person you are talking to is for: questing, or an elite quest of your log.";
+
+// The parameter quest of group_aim: an elite quest of the bot's log by name, or the word GROUP_AIM_QUESTING.
+inline constexpr char const* GROUP_AIM_QUEST = "The elite quest of your log the party is for, or questing.";
+inline constexpr char const* GROUP_AIM_QUESTING = "questing";
+
+// How the act group_aim reads in the bot's state. {quest} stands for the parameter of that name.
+inline constexpr char const* GROUP_AIM_STATE = "making {quest} the party's aim";
 
 // The catalogue's sentence of the act share_quest.
 inline constexpr char const* SHARE_QUEST_SENTENCE = "Share a quest of your log with your group.";
@@ -825,6 +855,27 @@ inline constexpr char const* NEEDS_RESERVE_HOLD = " back for what is coming and 
 // The saving entry: NEEDS_SAVING, the shortfall, NEEDS_SHORT_FOR, what the bot saves for.
 inline constexpr char const* NEEDS_SAVING = "I am saving: ";
 inline constexpr char const* NEEDS_SHORT_FOR = " short for ";
+
+// Groups-2 GR20: the group topic (BridgeGroupTopic.h). A member line: its name, GROUP_ME after the bot's own,
+// GROUP_OPEN, its class word, GROUP_AND and its role word, GROUP_PERSON for a player, GROUP_LEADS for the leader, a
+// full stop. The purpose, aim and wish lines: their start, the words, a full stop; a wish's reason in GROUP_REASON_*.
+inline constexpr char const* GROUP_SENTENCE =
+    "Your group: its members with class and role, who leads, what it is for, its aim, and the wish you said.";
+inline constexpr char const* GROUP_NONE = "I am in no group.";
+inline constexpr char const* GROUP_ME = " (me)";
+inline constexpr char const* GROUP_OPEN = ": ";
+inline constexpr char const* GROUP_AND = ", ";
+inline constexpr char const* GROUP_PERSON = ", a player";
+inline constexpr char const* GROUP_LEADS = ", leads the group";
+inline constexpr char const* GROUP_ROLE_TANK = "tank";
+inline constexpr char const* GROUP_ROLE_HEALER = "healer";
+inline constexpr char const* GROUP_ROLE_DAMAGE = "damage";
+inline constexpr char const* GROUP_PURPOSE = "The group's purpose: ";
+inline constexpr char const* GROUP_AIM = "The group's aim: ";
+inline constexpr char const* GROUP_WISH = "My wish: ";
+inline constexpr char const* GROUP_SUGGEST = "My suggestion for the group: ";
+inline constexpr char const* GROUP_REASON_OPEN = " (";
+inline constexpr char const* GROUP_REASON_CLOSE = ")";
 }  // namespace Lookups
 
 // ---------------------------------------------------------------------------------------------
@@ -888,6 +939,25 @@ inline constexpr char const* ALREADY_THERE = "You are already there.";
 // What the model is told when the reason is unknown_name.
 inline constexpr char const* UNKNOWN_NAME = "You know nothing by that name.";
 
+// What the model is told when the reason is no_wish (wish_hold, wish_go: the bot has said no wish now).
+inline constexpr char const* NO_WISH = "You have not said that you want anything right now.";
+
+// What the model is told when join_group answers a person's ask into the bot's group of bots (groups-2 GR18): full,
+// busy, level, gain, stranger.
+inline constexpr char const* GROUP_FULL = "Your group has no room for them.";
+inline constexpr char const* BUSY = "Your group is bound to something else right now.";
+inline constexpr char const* LEVEL_APART = "Your levels are too far apart for that.";
+inline constexpr char const* NO_GAIN = "It would cost your group more than it brings right now.";
+inline constexpr char const* STRANGER = "You do not know them well enough for that.";
+
+// What the model is told when take_seat finds no seat for the person (groups-2 GR19b): over, no_offer (full is
+// GROUP_FULL).
+inline constexpr char const* SEAT_OVER = "Your call for the party is over.";
+inline constexpr char const* NO_OFFER = "You have not asked them to join your party.";
+
+// What the model is told when group_aim finds no company in the bot's group (groups-2 GR20).
+inline constexpr char const* NO_COMPANY = "You and the person are not companions in one party.";
+
 // ---------------------------------------------------------------------------------------------
 // Told by the chat module (mod-ollama-chat), not by the registry
 // ---------------------------------------------------------------------------------------------
@@ -936,14 +1006,24 @@ inline constexpr char const* TIME_PASSED = "The time you meant to wait has passe
 // ---------------------------------------------------------------------------------------------
 namespace Starters
 {
-// One sentence per starter kind, in StarterRules::Kind order: loot, kill, quest, level, visit, need, praise.
+// One sentence per starter kind, in StarterRules::Kind order: loot, kill, quest, level, visit, need, praise, wish,
+// suggest, answer, ask.
 inline constexpr char const* SENTENCES[] = {"You just put on an item that is better than the one you wore.",
                                             "You just killed a rare creature.",
                                             "You just completed a quest.",
                                             "You just reached a new level.",
                                             "You just arrived in a place you have never been to before.",
                                             "You just found that you cannot afford something you need.",
-                                            "You just saw the player beside you put on a better item they can use."};
+                                            "You just saw the player beside you put on a better item they can use.",
+                                            "You just felt you want to do something on your own or leave the group.",
+                                            "You just thought of something the group could do next.",
+                                            "You just answered a player's invitation to join their group.",
+                                            "You just asked a player to join the party you are gathering."};
+
+// Groups-2 GR21: the lead before a starter's detail word (StarterRules::Entry::Detail, its underscores read as
+// spaces), in the same order; empty: the kind says no detail. The chat module ends the cause with it.
+inline constexpr char const* DETAIL_LEADS[] = {
+    "", "", "", "", "", "", "", "What you want:", "The idea:", "Your answer:", ""};
 }  // namespace Starters
 
 // ---------------------------------------------------------------------------------------------
@@ -1112,8 +1192,6 @@ inline constexpr char const* ROW_FAILED = "failed";
 inline constexpr char const* ROW_TAKE = "take";
 inline constexpr char const* ROW_TASK = "task";
 inline constexpr char const* ROW_TURN_IN = "turn_in";
-inline constexpr char const* ROW_CARRIED = "carried";
-inline constexpr char const* ROW_DEFERRED = "deferred";
 inline constexpr char const* ROW_FREE = "free";
 inline constexpr char const* ROW_SELL = "sell";
 inline constexpr char const* ROW_BAG = "bag";
@@ -1135,6 +1213,13 @@ inline constexpr char const* ROW_NEED_PROVIDED = "provided";
 inline constexpr char const* ROW_NEED_NOTHING = "nothing";
 inline constexpr char const* ROW_NEED_PENDING = "pending";
 inline constexpr char const* ROW_NEED_DUE = "due";
+// Groups-2 GR20: the group topic's rows
+inline constexpr char const* ROW_GROUP_NONE = "none";
+inline constexpr char const* ROW_GROUP_MEMBER = "member";
+inline constexpr char const* ROW_GROUP_PURPOSE = "purpose";
+inline constexpr char const* ROW_GROUP_AIM = "aim";
+inline constexpr char const* ROW_GROUP_WISH = "wish";
+inline constexpr char const* ROW_GROUP_SUGGESTION = "suggestion";
 inline constexpr char const* ROW_NEED_PASSING = "passing";
 inline constexpr char const* ROW_NEED_RESERVE = "reserve";
 inline constexpr char const* ROW_NEED_SAVING = "saving";
@@ -1331,6 +1416,55 @@ inline constexpr char const* OWN_NO_MOUNT = "You own no mount.";
 inline constexpr char const* OWN_NO_RIDING = "You cannot ride and own no mount.";
 inline constexpr char const* OWN_MADE_WITH = "made with ";
 inline constexpr char const* OWN_NO_RECIPE = "You cannot make anything of that.";
+
+// The professions topic (WR18, BridgeProfessionsTopic.h): the professions the bot has, how far it is, what it works
+// towards and what it lacks; what it can make is the recipes topic's.
+inline constexpr char const* PROFESSIONS_SENTENCE =
+    "Your professions: how far you are, what you work towards and what you lack. What you can make is in recipes.";
+
+inline constexpr char const* ROW_PROF_PROVIDED = "provided";
+inline constexpr char const* ROW_PROF_NOTHING = "none";
+inline constexpr char const* ROW_PROF_PROFESSION = "profession";
+inline constexpr char const* ROW_PROF_LACKS = "lacks";
+
+inline constexpr char const* PROF_PROVIDED = "You follow no craft of your own.";
+inline constexpr char const* PROF_NOTHING = "You have no profession.";
+inline constexpr char const* PROF_MAKING = ", making things to get better at it, towards ";
+inline constexpr char const* PROF_TOWARDS = ", working towards ";
+inline constexpr char const* PROF_NO_GOAL = ", with nothing more in view";
+inline constexpr char const* PROF_GOAL_RECIPE = "a recipe you cannot make yet";
+inline constexpr char const* PROF_GOAL_NODE = "a kind of node you cannot gather yet";
+inline constexpr char const* PROF_GOAL_SKINNABLE = "creatures you cannot skin yet";
+inline constexpr char const* PROF_GOAL_RANK = "a higher rank from a trainer";
+inline constexpr char const* PROF_LACKS_LEAD = "You still lack ";
+inline constexpr char const* PROF_LACK_RECIPE = "a recipe";
+inline constexpr char const* PROF_LACK_RANK = "a higher rank";
+inline constexpr char const* PROF_LACK_TOOL = "a tool";
+inline constexpr char const* PROF_LACK_MATERIALS = "materials";
+
+// The auction topic (WA9, BridgeAuctionTopic.h): what the bot has listed and at what price, what it looks for and its
+// open bids. Its own prices only; money comes worded by the caller.
+inline constexpr char const* AUCTION_SENTENCE =
+    "What you have listed at the auction house and at what price, what you are looking for and what you would pay at "
+    "most, and your open bids.";
+
+inline constexpr char const* ROW_AUCTION_PROVIDED = "provided";
+inline constexpr char const* ROW_AUCTION_NOTHING = "none";
+inline constexpr char const* ROW_AUCTION_LISTED = "listed";
+inline constexpr char const* ROW_AUCTION_WANTS = "wants";
+inline constexpr char const* ROW_AUCTION_BIDS = "bids";
+
+inline constexpr char const* AUCTION_PROVIDED = "You trade nothing of your own at the auction house.";
+inline constexpr char const* AUCTION_NOTHING = "You have nothing listed, are looking for nothing and have no bid open.";
+inline constexpr char const* AUCTION_LISTED_LEAD = "You have listed ";
+inline constexpr char const* AUCTION_STACK_OF = "a stack of ";
+inline constexpr char const* AUCTION_AT_BUYOUT = " at a buyout of ";
+inline constexpr char const* AUCTION_AT_BID = " from a bid of ";
+inline constexpr char const* AUCTION_WANTS_LEAD = "You are looking for ";
+inline constexpr char const* AUCTION_WANTS_PAY = " and would pay at most ";
+inline constexpr char const* AUCTION_WANTS_EACH = " for each";
+inline constexpr char const* AUCTION_BIDS_OPEN = "You have bids open on auctions you may still win.";
+inline constexpr char const* AUCTION_BIDS_FULL = " That is as many as you hold at once.";
 }  // namespace Lookups
 }  // namespace BridgeTexts
 

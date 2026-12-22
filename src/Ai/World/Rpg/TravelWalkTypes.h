@@ -18,6 +18,10 @@ namespace TravelWalk
 constexpr std::uint32_t NO_NODE = std::numeric_limits<std::uint32_t>::max();  // TravelGraph::NO_NODE
 constexpr std::uint32_t NO_LINK = std::numeric_limits<std::uint32_t>::max();
 constexpr std::uint32_t NO_POINT = std::numeric_limits<std::uint32_t>::max();  // the order is the link's far node
+// The polygons the bots' paths leave out: NavTerrain MAGMA | SLIME | GROUND_STEEP, the core's filter for a headless
+// player (PathGenerator::CreateFilter). The module's own polygon queries and the link check's probe use it;
+// RouteCheck.cpp asserts it against the engine's NavTerrain
+constexpr std::uint16_t BOT_EXCLUDE_FLAGS = 0x02 | 0x04 | 0x10;
 
 enum class Mode : std::uint8_t
 {
@@ -60,9 +64,21 @@ enum class Probe : std::uint8_t
 {
     None,      // not probed
     Walk,      // a real path to the walk's end: the bot walks its points
-    PathType,  // refused: a call answered no real path (the engine's straight line, no path, too long, failed)
-    Stall,     // refused: a partial path gained under PROGRESS_YARDS on the end from the last one's end
-    Steps      // refused: still farther than REACH_YARDS from the end after PROBE_STEPS calls
+    PathType,  // refused: the search's answer the judge does not carry (GoTo::ProbeCarried; WT64i), or a way that
+               // ends farther than arriveYards (the waypoint's reach) from the walk's end (pathing PA115b)
+    Fragment   // refused: no floor the goal walk arrives on within the goal's reach (the stand rule; no path call)
+};
+
+// Why a refused probe's search fell short of the walk's end (pathing PA4; TravelWalk::SearchWhy); None where the
+// search found its way (one that ends short) or none ran (a fragment end)
+enum class ProbeWhy : std::uint8_t
+{
+    None,
+    NoStart,  // no floor polygon at the bot within 7 yd (or no tile there)
+    NoEnd,    // none at the place, the same way
+    NoJoin,   // no way joins the bot's floor and the place's (the search's pieces, or the search spent its piece)
+    Nodes,    // the search reached its node limit: nothing is known
+    TooLong   // no way within the caller's bound (GoTo::ApproachBound): a dearer one may exist
 };
 
 // The walk off the graph the bot walks now (Trip::piece; StartLeg resets it): its leg and the waypoint it heads for,
@@ -72,9 +88,12 @@ struct PieceWalk
     std::uint32_t leg{NO_POINT};
     std::uint32_t next{NO_POINT};
     Probe probe{Probe::None};
-    std::uint8_t steps{0};
+    ProbeWhy why{ProbeWhy::None};  // a refusal's reason (ProbePiece)
+    std::uint8_t steps{0};         // the probe's searches: 1, 0 unprobed (until PA115b a chain of up to 10)
     std::vector<ProbePoint> orders;
     std::uint32_t index{0};
+    bool standEnd{false};  // the trip's goal walk ends at the stand point around the goal (LastWalkEnd), not on it
+    ProbePoint end{};      // that stand point
 
     bool For(std::uint32_t legIdx, std::uint32_t waypoint) const
     {

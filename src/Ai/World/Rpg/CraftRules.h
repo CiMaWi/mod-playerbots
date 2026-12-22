@@ -14,7 +14,10 @@
 #include <map>
 #include <set>
 #include <string_view>
+#include <utility>
 #include <vector>
+
+#include "BankMailTypes.h"
 
 // Whether a recipe can be cast here and now, how many casts the bags allow and the order of a queue (professions plan
 // WR6, PLAN 3.10). Pure and free of core types, so tests/craft-rules-selftest.cpp runs the code the server runs.
@@ -38,6 +41,14 @@ constexpr std::uint32_t FORGE = 3;
 constexpr std::uint32_t COOKING_FIRE = 4;
 constexpr std::array<std::uint32_t, 10> STATIONS = {1, 3, 4, 543, 623, 663, 883, 1362, 1423, 1613};
 }  // namespace Focus
+
+// A station the bot lights where it stands (professions WR15, PLAN 3.11): Basic Campfire (818) summons a cooking fire
+// (gameobject 29784, focus 4, 10 yd) with no tool and no reagent, a cooking skill spell; 0: none for the focus
+constexpr std::uint32_t BASIC_CAMPFIRE = 818;
+constexpr std::uint32_t OwnStationSpell(std::uint32_t focus)
+{
+    return focus == Focus::COOKING_FIRE ? BASIC_CAMPFIRE : 0;
+}
 
 inline bool IsStationFocus(std::uint32_t focus)
 {
@@ -69,13 +80,16 @@ struct Reagent
 {
     std::uint32_t item{0};
     std::uint32_t count{0};
+
+    bool operator==(Reagent const&) const = default;
 };
 
 struct RecipeView
 {
+    // No skill value: the core casts a known recipe below its first rank (planner PN9, pn-craft-loop: Westfall Stew
+    // at cooking 64, rank 75). The rank is a learning and colour rank; the skill path prices the chance
     std::uint32_t spell{0};
-    std::uint32_t skillNeeded{0};  // the recipe's orange value: the skill it is first castable at
-    std::uint32_t product{0};      // 0 = no item made (an enchant, a process)
+    std::uint32_t product{0};  // 0 = no item made (an enchant, a process)
     std::uint32_t productCount{0};
     std::uint32_t focus{0};  // spell focus id, 0 = none
     std::vector<Reagent> reagents;
@@ -88,7 +102,6 @@ struct BagState
     std::map<std::uint32_t, std::uint32_t> items;     // item id -> count
     std::map<std::uint32_t, std::uint32_t> maxStack;  // item id -> stack size, absent = 1
     std::uint32_t capacity{0};                        // bag slots in all
-    std::uint32_t skill{0};                           // the skill value of the recipe's profession
     std::set<std::uint32_t> categoriesHeld;           // totem categories a held tool covers
     std::set<std::uint32_t> focusInReach;             // spell focus ids with a spawned station in reach
 
@@ -126,7 +139,6 @@ struct BagState
 enum class Verdict : std::uint8_t
 {
     Castable,
-    NoSkill,
     NoMaterials,  // a reagent is short
     NoTool,
     BagsFull,  // no room for the product
@@ -139,8 +151,6 @@ inline std::string_view VerdictWord(Verdict verdict)
     {
         case Verdict::Castable:
             return "castable";
-        case Verdict::NoSkill:
-            return "no_skill";
         case Verdict::NoMaterials:
             return "no_materials";
         case Verdict::NoTool:
@@ -156,8 +166,6 @@ inline std::string_view VerdictWord(Verdict verdict)
 // Cast, or the first cause against it (in the order of the visit's ends)
 inline Verdict Check(RecipeView const& recipe, BagState const& bags)
 {
-    if (bags.skill < recipe.skillNeeded)
-        return Verdict::NoSkill;
     for (Reagent const& reagent : recipe.reagents)
         if (bags.Held(reagent.item) < reagent.count)
             return Verdict::NoMaterials;
@@ -245,6 +253,87 @@ inline std::vector<Planned> Order(std::vector<QueueEntry> queue, BagState const&
         plan.push_back({entry.recipe.spell, casts});
     }
     return plan;
+}
+
+// Planner PN9: a craft visit that made nothing for the station's or the core's own answer leaves the state it ended
+// at, and the queue offers that craft again only once the state differs: the skill, a held input's count or, for a
+// visit that ended bags_full, more free slots. The known recipes need no field: the record is read only for a spell the
+// bot still knows. An interruption leaves none, so its craft is offered again at once
+struct FailedCraft
+{
+    std::uint32_t spell{0};
+    std::uint32_t source{0};      // a processing cast's item entry; 0 = a recipe
+    std::uint32_t skill{0};       // the recipe's skill line value; 0 for a processing cast (its own rank test holds)
+    std::uint32_t freeSlots{0};   // free general bag slots (read only for a bags_full end, which clears with room)
+    std::uint32_t categories{0};  // of the recipe's tool categories, those held
+    std::vector<Reagent> held;    // the inputs' counts in the bags: reagents and tool items, or the processed item
+    bool bagsFull{false};         // the visit ended bags_full (set by the visit's end, not by the state read)
+};
+
+// The state now is the one the record ended at: the same skill, tool categories and inputs held, and for a bags_full
+// end no more free slots than then (room lifts it). Another end's record ignores the free slots, which change with
+// every loot and sale: a no_station or no_materials record stands while the bags fill and empty (planner-4 PWL1)
+inline bool SameState(FailedCraft const& record, FailedCraft const& now)
+{
+    return record.skill == now.skill && record.categories == now.categories && record.held == now.held &&
+           (!record.bagsFull || now.freeSlots <= record.freeSlots);
+}
+
+// The records a bot keeps at most: as many crafts as a craft stop looks at (CraftVisit.cpp CRAFT_STOP_QUEUE), so crafts
+// that fail in turn do not push each other out
+constexpr std::size_t FAILED_CRAFTS_KEPT = 8;
+
+// The visit ends that leave a record when nothing was made: the station's or the core's own answer. A timeout, combat,
+// a teleport, a reset, a death, a map change and a logout interrupt the craft, which is offered again
+inline bool LeavesRecord(BankMail::VisitEnd end, std::uint32_t made)
+{
+    if (made)
+        return false;
+    switch (end)
+    {
+        case BankMail::VisitEnd::Done:
+        case BankMail::VisitEnd::NoSpot:
+        case BankMail::VisitEnd::Unreached:
+        case BankMail::VisitEnd::NoMaterials:
+        case BankMail::VisitEnd::NoStation:
+        case BankMail::VisitEnd::BagsFull:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// The record of a craft, null: none
+inline FailedCraft const* RecordOf(std::vector<FailedCraft> const& records, std::uint32_t spell, std::uint32_t source)
+{
+    for (FailedCraft const& record : records)
+        if (record.spell == spell && record.source == source)
+            return &record;
+    return nullptr;
+}
+
+// A failed attempt noted: it replaces its craft's record; beyond FAILED_CRAFTS_KEPT the oldest goes
+inline void Remember(std::vector<FailedCraft>& records, FailedCraft attempt)
+{
+    records.erase(std::remove_if(records.begin(), records.end(), [&attempt](FailedCraft const& record)
+                                 { return record.spell == attempt.spell && record.source == attempt.source; }),
+                  records.end());
+    if (records.size() >= FAILED_CRAFTS_KEPT)
+        records.erase(records.begin());
+    records.push_back(std::move(attempt));
+}
+
+// The craft's record still refuses it: the state now is the one it ended at. A record the state left is dropped
+inline bool StillRefused(std::vector<FailedCraft>& records, FailedCraft const& now)
+{
+    auto const found = std::find_if(records.begin(), records.end(), [&now](FailedCraft const& record)
+                                    { return record.spell == now.spell && record.source == now.source; });
+    if (found == records.end())
+        return false;
+    if (SameState(*found, now))
+        return true;
+    records.erase(found);
+    return false;
 }
 }  // namespace CraftRules
 

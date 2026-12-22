@@ -21,6 +21,7 @@
 #include <fstream>
 #include <functional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "TravelGraph.h"
@@ -142,7 +143,23 @@ struct LoadInfo
     std::size_t taxiNodes{0};
     std::size_t taxiPaths{0};
     std::uint32_t loadMs{0};
+    std::size_t portalsLeftOut{0};  // with a PortalGateOf: the portal links the gate leaves out, as the server's loader
+    std::size_t portalsGated{0};    // and those it keeps for one side or from a level only
 };
+
+// One end of a portal link, as PortalGate reads it
+struct PortalEnd
+{
+    std::uint32_t mapId{0};
+    float x{0.0f};
+    float y{0.0f};
+};
+
+// A portal link's gate as the server's loader sets it (TravelGraph.cpp: ReadPortalFacts, PortalGate), from the
+// caller's copy of the core's facts (tests/PortalGateFiles.h). None: every portal link stays in, open to both sides at
+// every level, which the server's graph is not
+using PortalGateOf = std::function<TravelPortalGate(TravelLinkType type, std::uint32_t object, PortalEnd const& from,
+                                                    PortalEnd const& to)>;
 
 // The .sql files of dir in name (date) order
 inline std::vector<std::filesystem::path> SqlFiles(std::filesystem::path const& dir)
@@ -172,9 +189,12 @@ inline bool EmptiesTable(std::filesystem::path const& file, std::string const& t
 }
 
 // Builds and publishes graph from the module at root, or from graphDir's files alone when it is given; dbcDir empty =
-// no TaxiPath data (no flight is usable)
+// no TaxiPath data (no flight is usable). locks and zoneOf: a tier's closed places, as the server's loader passes them
+// (TravelGraphBuilder::SetLocks); none by default. gateOf: the portal links' gates (PortalGateOf); none by default
 inline bool Load(std::filesystem::path const& root, std::filesystem::path const& dbcDir, TravelGraph& graph,
-                 LoadInfo& info, std::string& error, std::filesystem::path const& graphDir = {})
+                 LoadInfo& info, std::string& error, std::filesystem::path const& graphDir = {},
+                 ContentLocks::LockSet const& locks = {}, TravelGraphBuilder::ZoneOf zoneOf = {},
+                 PortalGateOf const& gateOf = {})
 {
     std::filesystem::path const base = root / "data" / "sql" / "playerbots" / "base";
     std::filesystem::path const updatesDir = root / "data" / "sql" / "playerbots" / "updates";
@@ -210,9 +230,26 @@ inline bool Load(std::filesystem::path const& root, std::filesystem::path const&
 
     auto const started = std::chrono::steady_clock::now();
     TravelGraphBuilder builder;
+    builder.SetLocks(locks, std::move(zoneOf));
+    std::unordered_map<std::uint32_t, PortalEnd> ends;  // with gateOf: every node's place, for the portal links
     for (auto const& file : files("playerbots_travelnode"))
-        info.rows[0] += ReadRows(file, "playerbots_travelnode", [&builder](std::vector<std::string> const& v)
-                                 { builder.AddNode(U(v[0]), v[1], U(v[2]), F(v[3]), F(v[4]), F(v[5])); });
+        info.rows[0] += ReadRows(file, "playerbots_travelnode",
+                                 [&builder, &ends, &gateOf](std::vector<std::string> const& v)
+                                 {
+                                     if (gateOf)
+                                         ends[U(v[0])] = {U(v[2]), F(v[3]), F(v[4])};
+                                     // The dated update's rows carry the outdoor flag as an eighth value (NULL = none)
+                                     // and a graph build's rows the kind as a ninth (pathing PA117b; none = `old`)
+                                     std::int8_t const outdoor = v.size() > 7 && v[7] != "NULL"
+                                                                     ? (U(v[7]) ? std::int8_t(1) : std::int8_t(0))
+                                                                     : std::int8_t(-1);
+                                     builder.AddNode(U(v[0]), v[1], U(v[2]), F(v[3]), F(v[4]), F(v[5]), outdoor,
+                                                     v.size() > 8 ? std::string_view(v[8]) : std::string_view());
+                                 });
+    // The graph round's row comes in the node file, after the node rows: the files that set the node table set it
+    for (auto const& file : files("playerbots_travelnode"))
+        ReadRows(file, "playerbots_travelnode_round",
+                 [&builder](std::vector<std::string> const& v) { builder.SetRound(v[0]); });
     // The vessels' stored crossings (WT70c): no object templates here to check a row's display id against (v[2]), and
     // no core to read a stop's window from
     for (auto const& file : files("playerbots_travelnode_crossing"))
@@ -238,25 +275,42 @@ inline bool Load(std::filesystem::path const& root, std::filesystem::path const&
                                           builder.AddCrossing(row);
                                       });
     for (auto const& file : files("playerbots_travelnode_link"))
-        info.rows[1] += ReadRows(file, "playerbots_travelnode_link",
-                                 [&builder](std::vector<std::string> const& v)
-                                 {
-                                     TravelGraphBuilder::LinkRow row;
-                                     row.fromId = U(v[0]);
-                                     row.toId = U(v[1]);
-                                     row.type = U(v[2]);
-                                     row.object = U(v[3]);
-                                     row.distance = F(v[4]);
-                                     row.swim = F(v[5]);
-                                     row.extraCost = F(v[6]);
-                                     // No core to read a vessel's period from: a fixed test period
-                                     if (row.type == 3 && row.object && row.extraCost < 1.0f)
-                                         row.periodMs = TEST_VESSEL_PERIOD_MS;
-                                     row.maxCreature[0] = U(v[8]);
-                                     row.maxCreature[1] = U(v[9]);
-                                     row.maxCreature[2] = U(v[10]);
-                                     builder.AddLink(row);
-                                 });
+        info.rows[1] +=
+            ReadRows(file, "playerbots_travelnode_link",
+                     [&builder, &ends, &gateOf, &info](std::vector<std::string> const& v)
+                     {
+                         TravelGraphBuilder::LinkRow row;
+                         row.fromId = U(v[0]);
+                         row.toId = U(v[1]);
+                         row.type = U(v[2]);
+                         row.object = U(v[3]);
+                         row.distance = F(v[4]);
+                         row.swim = F(v[5]);
+                         row.extraCost = F(v[6]);
+                         // No core to read a vessel's period from: a fixed test period
+                         if (row.type == 3 && row.object && row.extraCost < 1.0f)
+                             row.periodMs = TEST_VESSEL_PERIOD_MS;
+                         // A portal link's gate, as the server's loader sets it (TravelGraph.cpp)
+                         bool const portal = row.type == static_cast<std::uint32_t>(TravelLinkType::Portal) ||
+                                             row.type == static_cast<std::uint32_t>(TravelLinkType::StaticPortal);
+                         auto const from = ends.find(row.fromId);
+                         auto const to = ends.find(row.toId);
+                         if (gateOf && portal && from != ends.end() && to != ends.end())
+                         {
+                             TravelPortalGate const gate =
+                                 gateOf(static_cast<TravelLinkType>(row.type), row.object, from->second, to->second);
+                             if (gate.use != TravelPortalUse::Usable)
+                             {
+                                 ++info.portalsLeftOut;
+                                 builder.LeaveOut(row.fromId, row.toId);
+                                 return;
+                             }
+                             row.useTeams = gate.teams;
+                             row.useLevel = gate.level;
+                             info.portalsGated += gate.teams != TRAVEL_BOTH_TEAMS || gate.level ? 1 : 0;
+                         }
+                         builder.AddLink(row);
+                     });
 
     if (!dbcDir.empty())
     {

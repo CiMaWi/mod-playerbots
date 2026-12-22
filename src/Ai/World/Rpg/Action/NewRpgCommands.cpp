@@ -36,7 +36,7 @@ bool TellRpgStatusAction::Execute(Event event)
     std::string const text = event.getParam();
     if (text.empty())
     {
-        std::string out = botAI->rpgInfo.ToString();
+        std::string out = botAI->rpgInfo.ToString(botAI->GetTravel().Trip());
         bot->Whisper(out.c_str(), LANG_UNIVERSAL, owner);
         return true;
     }
@@ -168,7 +168,7 @@ bool TellRpgStatusAction::Execute(Event event)
     {
         if (!questId)
         {
-            for (uint8 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
+            for (uint16 slot = 0; slot < bot->GetQuestLogSize(); ++slot)
             {
                 uint32 qid = bot->GetQuestSlotQuestId(slot);
                 if (!qid)

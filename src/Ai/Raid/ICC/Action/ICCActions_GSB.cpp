@@ -14,6 +14,7 @@
 #include "ObjectAccessor.h"
 #include "Playerbots.h"
 #include "RtiValue.h"
+#include "Steering.h"
 #include "Vehicle.h"
 
 bool IccCannonFireAction::Execute(Event /*event*/)
@@ -83,7 +84,7 @@ bool IccCannonFireAction::TryCastCannonSpell(uint32 spellId, Unit* target, Unit*
 
     if (botAI->CanCastVehicleSpell(spellId, target) && botAI->CastVehicleSpell(spellId, target))
     {
-        vehicleBase->AddSpellCooldown(spellId, 0, COOLDOWN_MS);
+        vehicleBase->GetSpellHistory()->AddCooldown(spellId, 0, Milliseconds(COOLDOWN_MS));
         return true;
     }
 
@@ -163,8 +164,11 @@ bool IccGunshipEnterCannonAction::EnterVehicle(Unit* vehicleBase, bool moveIfFar
         return MoveTo(vehicleBase);
 
     botAI->RemoveShapeshift();
-    bot->GetMotionMaster()->Clear();
-    bot->StopMoving();
+    if (!Steering::Refuses(botAI))
+    {
+        bot->GetMotionMaster()->Clear();
+        bot->StopMoving();
+    }
 
     vehicleBase->HandleSpellClick(bot);
 
@@ -891,7 +895,7 @@ bool IccGunshipRocketJumpAction::UseRocketPack(Position const& destination, bool
     }
 
     // Settle bot before firing rocket pack - moving bots tend to misfire mid-stride
-    if (bot->isMoving())
+    if (bot->isMoving() && !Steering::Refuses(botAI))
     {
         bot->GetMotionMaster()->Clear();
         bot->StopMoving();
@@ -991,8 +995,11 @@ bool IccGunshipRocketPackSetupAction::AcquireRocketPack()
         return MoveTo(bot->GetMapId(), zafod->GetPositionX(), zafod->GetPositionY(), zafod->GetPositionZ(),
                       false, false, false, false, MovementPriority::MOVEMENT_NORMAL);
 
-    bot->GetMotionMaster()->Clear();
-    bot->StopMoving();
+    if (!Steering::Refuses(botAI))
+    {
+        bot->GetMotionMaster()->Clear();
+        bot->StopMoving();
+    }
     bot->SetFacingToObject(zafod);
 
     WorldPacket gossipHello(CMSG_GOSSIP_HELLO);

@@ -43,13 +43,13 @@ bool InviteToGroupAction::Invite(Player* inviter, Player* player)
             }
     }
 
-    WorldPacket p;
+    WorldPacket p(CMSG_GROUP_INVITE);
     uint32 roles_mask = 0;
     p << player->GetName();
     p << roles_mask;
-    inviter->GetSession()->HandleGroupInviteOpcode(p);
-
-    return true;
+    // The invite makes or changes the inviter's group: the world thread handles it (map chunks MC34)
+    return PlayerbotWorldThreadProcessor::instance().RunNowOrQueue(
+        std::make_unique<BotPacketOperation>(inviter->GetGUID(), std::move(p)));
 }
 
 bool InviteNearbyToGroupAction::Execute(Event /*event*/)

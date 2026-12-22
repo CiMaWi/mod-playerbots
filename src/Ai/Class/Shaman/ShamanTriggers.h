@@ -99,20 +99,6 @@ public:
     bool IsActive() override;
 };
 
-// Boost Triggers
-
-class HeroismTrigger : public BoostTrigger
-{
-public:
-    HeroismTrigger(PlayerbotAI* botAI) : BoostTrigger(botAI, "heroism") {}
-};
-
-class BloodlustTrigger : public BoostTrigger
-{
-public:
-    BloodlustTrigger(PlayerbotAI* botAI) : BoostTrigger(botAI, "bloodlust") {}
-};
-
 class ElementalMasteryTrigger : public BuffTrigger
 {
 public:
@@ -132,31 +118,7 @@ private:
     time_t lastSpiritWalkTime = 0;
 };
 
-class FireElementalTotemTrigger : public BoostTrigger
-{
-public:
-    FireElementalTotemTrigger(PlayerbotAI* botAI) : BoostTrigger(botAI, "fire elemental totem") {}
-};
-
     // CC, Interrupt, and Dispel Triggers
-
-class WindShearInterruptSpellTrigger : public InterruptSpellTrigger
-{
-public:
-    WindShearInterruptSpellTrigger(PlayerbotAI* botAI) : InterruptSpellTrigger(botAI, "wind shear") {}
-};
-
-class WindShearInterruptEnemyHealerSpellTrigger : public InterruptEnemyHealerTrigger
-{
-public:
-    WindShearInterruptEnemyHealerSpellTrigger(PlayerbotAI* botAI) : InterruptEnemyHealerTrigger(botAI, "wind shear") {}
-};
-
-class PurgeTrigger : public TargetAuraDispelTrigger
-{
-public:
-    PurgeTrigger(PlayerbotAI* botAI) : TargetAuraDispelTrigger(botAI, "purge", DISPEL_MAGIC) {}
-};
 
 class CleanseSpiritPoisonTrigger : public NeedCureTrigger
 {
@@ -199,57 +161,12 @@ public:
 
 // Damage and Debuff Triggers
 
-class ShockTrigger : public DebuffTrigger
-{
-public:
-    ShockTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "earth shock", 1, true) {}
-
-    bool IsActive() override;
-};
-
-class FrostShockSnareTrigger : public SnareTargetTrigger
-{
-public:
-    FrostShockSnareTrigger(PlayerbotAI* botAI) : SnareTargetTrigger(botAI, "frost shock") {}
-};
-
-class MaelstromWeaponTrigger : public HasAuraStackTrigger
-{
-public:
-    MaelstromWeaponTrigger(PlayerbotAI* botAI, int stack = 5) : HasAuraStackTrigger(botAI, "maelstrom weapon", stack) {}
-};
-
-class FlameShockTrigger : public DebuffTrigger
-{
-public:
-    FlameShockTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "flame shock", 1, true, 6.0f) {}
-    bool IsActive() override { return BuffTrigger::IsActive(); }
-};
-
 class EarthShockExecuteTrigger : public Trigger
 {
 public:
     EarthShockExecuteTrigger(PlayerbotAI* botAI) : Trigger(botAI, "earth shock execute") {}
 
     bool IsActive() override;
-};
-
-class MaelstromWeapon5AndMediumAoeTrigger : public TwoTriggers
-{
-public:
-    MaelstromWeapon5AndMediumAoeTrigger(PlayerbotAI* botAI) : TwoTriggers(botAI, "maelstrom weapon 5", "medium aoe") {}
-};
-
-class MaelstromWeapon4AndMediumAoeTrigger : public TwoTriggers
-{
-public:
-    MaelstromWeapon4AndMediumAoeTrigger(PlayerbotAI* botAI) : TwoTriggers(botAI, "maelstrom weapon 4", "medium aoe") {}
-};
-
-class ChainLightningNoCdTrigger : public SpellNoCooldownTrigger
-{
-public:
-    ChainLightningNoCdTrigger(PlayerbotAI* botAI) : SpellNoCooldownTrigger(botAI, "chain lightning") {}
 };
 
 // Healing Triggers
@@ -316,12 +233,6 @@ class NoAirTotemTrigger : public Trigger
 public:
     NoAirTotemTrigger(PlayerbotAI* botAI) : Trigger(botAI, "no air totem") {}
     bool IsActive() override;
-};
-
-class CallOfTheElementsAndEnemyWithinMeleeTrigger : public TwoTriggers
-{
-public:
-    CallOfTheElementsAndEnemyWithinMeleeTrigger(PlayerbotAI* botAI) : TwoTriggers(botAI, "call of the elements", "enemy within melee") {}
 };
 
 // Set Strategy Assigned Totems

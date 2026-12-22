@@ -9,6 +9,13 @@
  */
 
 #include "RandomBotLevelMgr.h"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <string>
+#include <vector>
+
 #include "ArenaTeamMgr.h"
 #include "DatabaseEnv.h"
 #include "LFGMgr.h"
@@ -16,6 +23,8 @@
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "PlayerbotFactory.h"
+#include "PlayerbotOperation.h"
+#include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
 #include "QueryResult.h"
 #include "Random.h"
@@ -23,11 +32,6 @@
 #include "ScriptMgr.h"
 #include "ThreadCheck.h"
 #include "World.h"
-#include <algorithm>
-#include <cmath>
-#include <limits>
-#include <string>
-#include <vector>
 
 // True if bot's name is present in excludeList.
 static bool IsNameInExcludeList(Player* bot, std::vector<std::string> const& excludeList)
@@ -1016,6 +1020,7 @@ void RandomBotLevelMgr::OnBotLogin(Player* player)
 
 void RandomBotLevelMgr::OnBotLevelChanged(Player* player, uint8 oldLevel)
 {
+    PLAYERBOT_CHECK_WORLD_THREAD("RandomBotLevelMgr::OnBotLevelChanged");
     if (!sRandomPlayerbotMgr.IsRandomBot(player))
         return;
 
@@ -1135,6 +1140,37 @@ public:
 // =============================================================================
 // PLAYER SCRIPT
 // =============================================================================
+namespace
+{
+// A level-up comes from a kill on the bot's map thread; the reset it may start rebuilds the bot with its guild and
+// arena team, so it runs on the world thread (map chunks MC34b)
+class BotLevelChangedOperation : public PlayerbotOperation
+{
+public:
+    BotLevelChangedOperation(ObjectGuid botGuid, uint8 oldLevel) : _botGuid(botGuid), _oldLevel(oldLevel) {}
+
+    bool Execute() override
+    {
+        Player* bot = ObjectAccessor::FindPlayer(_botGuid);
+        if (!bot)
+            return false;
+
+        RandomBotLevelMgr::instance().OnBotLevelChanged(bot, _oldLevel);
+        return true;
+    }
+
+    ObjectGuid GetBotGuid() const override { return _botGuid; }
+
+    std::string GetName() const override { return "BotLevelChanged"; }
+
+    bool IsValid() const override { return ObjectAccessor::FindPlayer(_botGuid) != nullptr; }
+
+private:
+    ObjectGuid _botGuid;
+    uint8 _oldLevel;
+};
+}  // namespace
+
 class RandomBotLevelPlayerScript : public PlayerScript
 {
 public:
@@ -1155,7 +1191,8 @@ public:
     {
         if (!sPlayerbotAIConfig.ResetBotLevelEnabled)
             return;
-        RandomBotLevelMgr::instance().OnBotLevelChanged(player, oldLevel);
+        PlayerbotWorldThreadProcessor::instance().RunNowOrQueue(
+            std::make_unique<BotLevelChangedOperation>(player->GetGUID(), oldLevel));
     }
 
     void OnPlayerLogout(Player* player) override

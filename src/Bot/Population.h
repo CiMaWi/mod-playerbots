@@ -57,6 +57,11 @@ uint32 RosterBotCount(uint32 upstreamCount);
 // growth is ".playerbots population resize"'s, and the roster accounts keep spare slots for it.
 uint32 RosterAccountBotCount(uint32 upstreamCount);
 
+// Startup and world thread: the level-1 stream is on: the population follows the targets (BotKind::FollowsTargets)
+// and Playerbots.Population.Stream.PerHour is above 0. Then the startup refill makes no roster character
+// (PopulationPolicy::RefillTarget) and the login fill's missing-bots error is silent while the roster is short.
+bool StreamOn();
+
 // World thread (RandomPlayerbotMgr::UpdateAIInternal), every Rotation.IntervalSeconds, else nothing: the swaps of
 // online bots for offline ones (`in` 0: only a logout of a bot outside the roster). `accounts` are the random bot
 // accounts, `online` the manager's online set, `cap` its bot count. The caller logs the `out` bots out and lets the

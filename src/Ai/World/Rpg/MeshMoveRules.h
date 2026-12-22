@@ -27,9 +27,7 @@
 namespace MeshMove
 {
 constexpr std::uint32_t PATH_SHORTCUT = 0x02;
-constexpr std::uint32_t PATH_FARFROMPOLY_START = 0x40;
 constexpr std::uint32_t MISS_INTERVAL_MS = 5 * 60 * 1000;  // the flush interval (WT.40: a plain value, revisable)
-constexpr char const* EVENT_TYPE = "MeshMiss";
 
 enum class Class : std::uint8_t
 {
@@ -39,7 +37,7 @@ enum class Class : std::uint8_t
     Short,         // longer than the point limit: replaced by a straight line
     Shortcut,      // a straight line through obstacles
     FarFromPoly,   // an end more than 7 yd from a polygon
-    Hop            // a carried path ending in a straight step longer than HOP_STEP_YARDS
+    Hop            // a partial path ending in a straight step longer than HOP_STEP_YARDS (TravelWalk::IsHop)
 };
 
 enum class Kind : std::uint8_t
@@ -91,7 +89,8 @@ inline Class Classify(std::uint32_t type, float lastStep)
         return Class::FarFromPoly;
     if (!(type & (PATH_NORMAL | PATH_INCOMPLETE)))
         return Class::NoPath;
-    return lastStep > HOP_STEP_YARDS ? Class::Hop : Class::Carried;
+    // The hop is the follower's one hop test (TravelWalk::IsHop, which TravelWalk::Judge counts too)
+    return IsHop(type, lastStep) ? Class::Hop : Class::Carried;
 }
 
 // The path's last segment (a shortcut's whole line); 0 for fewer than two points

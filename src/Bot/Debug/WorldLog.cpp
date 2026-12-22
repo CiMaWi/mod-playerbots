@@ -10,13 +10,16 @@
 #include <chrono>
 #include <vector>
 
-#include "CensusMgr.h"
 #include "Chat.h"
 #include "Config.h"
+#include "ContentLocks.h"
+#include "EventLog.h"
 #include "Log.h"
 #include "Player.h"
 #include "ScriptMgr.h"
+#include "StallLog.h"
 #include "WorldLogSelftest.h"
+#include "WorldLogWriter.h"
 
 namespace
 {
@@ -57,6 +60,8 @@ void WorldLog::LoadConfig(bool reload)
     s_recorderActions.store(recorder.actions, std::memory_order_relaxed);
     s_recorderEvents.store(recorder.events, std::memory_order_relaxed);
     s_recorderCooldown.store(recorder.cooldownSeconds, std::memory_order_relaxed);
+    // The stall limit is on also while the world log is off: the Playerbots.log line still names the cause
+    StallLog::Configure(options.StallMs);
 
     std::string const& dir = options.Dir;
     if (!reload)
@@ -88,7 +93,7 @@ void WorldLog::LoadConfig(bool reload)
     {
         uint64 const t = NowMs();
         std::string const text = WorldLogFormat::ReloadText(settings);
-        CensusMgr::Instance().EnqueueWorldLog(
+        WorldLogWriter::Instance().EnqueueWorldLog(
             WorldLogFormat::Stream::Meta,
             WorldLogFormat::FormatMetaRow(
                 {t, WorldLogFormat::META_RELOAD, settings.stateSeconds, settings.segmentMinutes, text}),
@@ -123,8 +128,10 @@ uint32 WorldLog::RealmId() { return s_realmId.load(std::memory_order_relaxed); }
 
 uint64 WorldLog::NowMs()
 {
-    auto const sinceEpoch = std::chrono::system_clock::now().time_since_epoch();
-    return static_cast<uint64>(std::chrono::duration_cast<std::chrono::milliseconds>(sinceEpoch).count());
+    // the wall clock read once, at the first row; any thread
+    static auto const wallAnchor = std::chrono::system_clock::now();
+    static auto const steadyAnchor = std::chrono::steady_clock::now();
+    return WorldLogFormat::RowClockMs(wallAnchor, steadyAnchor, std::chrono::steady_clock::now());
 }
 
 WorldLogFormat::FocusPoint WorldLog::FocusPointOf(Player* player)
@@ -157,7 +164,7 @@ bool WorldLog::HandleStatusCommand(ChatHandler* handler, char const* /*args*/)
         return true;
     }
 
-    for (std::string const& line : CensusMgr::Instance().WorldLogStatus())
+    for (std::string const& line : WorldLogWriter::Instance().WorldLogStatus())
         handler->PSendSysMessage("{}", line);
     handler->PSendSysMessage("{}", RecorderStatus());
 
@@ -171,7 +178,14 @@ public:
 
     // The first config walk (PlayerbotAIConfig::Initialize) comes before OnStartup; a `.reload config` re-applies the
     // options from ConfigTablesWorldScript, after its walk
-    void OnStartup() override { WorldLog::LoadConfig(false); }
+    void OnStartup() override
+    {
+        WorldLog::LoadConfig(false);
+        // The session's tier row (bot 0, no place), where a module filled the closed places (global progression): its
+        // own startup hook runs before the log is active
+        if (uint32 const tier = ContentLocks::Current().tier)
+            EventLog::EmitAt(0, WorldLogFormat::Place{}, EventLog::EventType::Tier, "startup", tier);
+    }
 };
 
 void AddWorldLogHooks();

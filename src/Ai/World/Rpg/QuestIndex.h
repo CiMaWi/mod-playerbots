@@ -12,14 +12,17 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <map>
 #include <optional>
+#include <string>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
+#include "ClassQuestRules.h"
 #include "PlannerIndexes.h"
 #include "QuestSources.h"
 #include "QuestUseRules.h"
@@ -55,6 +58,11 @@ constexpr std::uint16_t DAILY = 0x0020;
 constexpr std::uint16_t WEEKLY = 0x0040;
 constexpr std::uint16_t REPEATABLE = 0x0080;
 constexpr std::uint16_t SEASONAL = 0x0100;
+constexpr std::uint16_t DUNGEON_ENDER = 0x0200;  // every ender spawn lies on a dungeon's map (MarkDungeonEnders)
+// Groups-guilds WS2a (plan 3.9 point 5): a holder can share it with its group (the core's QUEST_FLAGS_SHARABLE)
+constexpr std::uint16_t SHAREABLE = 0x0400;
+// Dungeons WD27 (WD.33): every worked objective lies on one dungeon's map (MarkDungeonObjectives)
+constexpr std::uint16_t DUNGEON_OBJECTIVES = 0x0800;
 }  // namespace QuestFlag
 
 enum class ObjectiveKind : std::uint8_t
@@ -95,6 +103,9 @@ struct QuestPlace
     std::uint32_t zoneId{0};  // 0 = unresolved at gather time (a map not loaded then, e.g. an instance)
     std::uint32_t areaId{0};
     std::uint32_t camp{NO_CAMP};
+    std::uint8_t hostileTo{0};  // WT35h: 1 << team for each side the creature is hostile to (no hand-in for it)
+    bool otherPhase{false};     // WT35h: spawned outside the default phase (no ender for a bot in it)
+    std::uint32_t spawn{0};     // questing-2 QS25a: the spawn's guid, its key among the node targets
 };
 
 // Where an objective is done: a group of spawns or a POI polygon's floored points, as the member nearest the group's
@@ -111,7 +122,22 @@ struct AreaPoint
     // every bot, so the reader filters, AreaUsable)
     std::uint16_t need{0};     // a skill id the bot must have (skinning, herbalism, mining, engineering); 0 = none
     std::uint8_t notTeams{0};  // a bit per team (1 << Snapshot::team) the area is none for: its creatures are friendly
+    // WT35h: a turn-in area's ender (its template and whether it is an object); 0 on every other area. Its notTeams
+    // are the sides the ender is hostile to
+    std::uint32_t ender{0};
+    bool enderObject{false};
+    // questing-2 QS24b: the area's keys among the quest targets per node (NodeTargets.h), set where no spawn entry
+    // names the place: an Explore objective's area trigger, and every floored point of a POI area (a node may hold
+    // one of them and not the area's own point)
+    std::uint32_t trigger{0};
+    std::vector<std::uint64_t> floors{};  // FloorKey per point
 };
+
+// An objective floor's key (NodeTargetKind::Floor): the quest, its POI's id and the point's index in it
+inline std::uint64_t FloorKey(std::uint32_t quest, std::uint32_t poi, std::uint32_t point)
+{
+    return static_cast<std::uint64_t>(quest) * 100000 + static_cast<std::uint64_t>(poi) * 100 + point;
+}
 
 // Where an objective's places come from (PLAN 3.1's six); the census counts objectives by it
 enum class PlaceFrom : std::uint8_t
@@ -119,7 +145,7 @@ enum class PlaceFrom : std::uint8_t
     Target,   // the spawns of its kill or object target
     Sources,  // the spawns of its item's sources
     Trigger,  // its area trigger
-    UseRule,  // the target of its use rule: not built yet (WT33a/c), always 0
+    UseRule,  // the spawns of its use rule's targets (WT35b)
     Poi,      // a POI polygon's points with a baked floor (rule 5, WT33a/b)
     None,     // no place
     Count
@@ -180,6 +206,48 @@ inline std::vector<std::uint32_t> SeekEntries(std::vector<ItemSource> sources)
     return entries;
 }
 
+// WT35e: the containers a chest objective's seek looks for: the object sources a place is built from, the likeliest
+// first, at most SEEK_ENTRIES (gameobject entries: a separate id space from SeekEntries' creatures)
+inline std::vector<std::uint32_t> SeekObjects(std::vector<ItemSource> sources)
+{
+    std::stable_sort(sources.begin(), sources.end(),
+                     [](ItemSource const& a, ItemSource const& b) { return a.chance > b.chance; });
+    std::vector<std::uint32_t> entries;
+    for (ItemSource const& source : sources)
+    {
+        if (!PlaceSource(source) || source.kind != SourceKind::Object ||
+            std::find(entries.begin(), entries.end(), source.entry) != entries.end())
+            continue;
+        entries.push_back(source.entry);
+        if (entries.size() == SEEK_ENTRIES)
+            break;
+    }
+    return entries;
+}
+
+// WT35f: how a kill objective's creature gives its credit by talk: a SmartAI row of its gossip hello, or of the
+// select of an option, credits the creature's own kill; Unknown: a gossip creature without such a row (a C++
+// script's, a spell's or an emote's credit)
+enum class TalkHow : std::uint8_t
+{
+    None,
+    Hello,
+    Select,
+    Unknown,
+    // Questing-4 QU25 (QU.10): an event's giver that turns on the player taking the quest and credits the event when
+    // beaten down (QuestRecord::eventUse; creature is the giver): taken, fought, handed in
+    Beat
+};
+
+struct TalkCredit
+{
+    TalkHow how{TalkHow::None};
+    std::uint32_t menu{0};  // Select: the gossip menu and its option (the list id a client's select sends)
+    std::uint32_t option{0};
+    std::uint8_t friendlyTo{0};  // 1 << team for each side the creature is friendly to (no talk with a foe)
+    std::uint32_t creature{0};   // WT35g: the creature talked to when it is not the objective's (an event's talker)
+};
+
 struct QuestObjective
 {
     ObjectiveKind kind{ObjectiveKind::Kill};
@@ -190,7 +258,16 @@ struct QuestObjective
     PlaceFrom placeFrom{PlaceFrom::None};
     bool polygon{false};          // WT33b: its slot has a POI polygon, floored or not (the census, the poionly list)
     std::uint8_t sourceKinds{0};  // WT35a: an item objective's, SourceKindsOf
-    std::vector<std::uint32_t> seek{};  // WT35a: an item objective's, SeekEntries
+    std::vector<std::uint32_t> seek{};         // WT35a: an item objective's, SeekEntries; WT35g: an unspawned kill
+                                               // objective's crediting creatures, an event use's summoned ones
+    std::vector<std::uint32_t> seekObjects{};  // WT35e: an item objective's, SeekObjects
+    TalkCredit talk{};                         // WT35f: a kill objective's, set by the gather (TalkOf)
+    UseHow use{UseHow::None};                  // WT35b: how its first use rule is done, and that rule's kind
+    UseKind useKind{UseKind::UnitAlive};
+    UseBrings brings{UseBrings::Credit};  // WT35g: a kill objective's creature its use rule brings forth (BringsFor)
+    // WT36a: an item objective met when the quest is taken: the quest's start item, or a reward of a quest that must be
+    // rewarded first (a delivery, a chain's carried item); the feed's capability refusal does not count it open
+    bool given{false};
 };
 
 // WT35a: what a quest's event is (QUEST_SPECIAL_FLAGS_EXPLORATION_OR_EVENT without an area trigger): an escort when
@@ -201,6 +278,15 @@ enum class QuestEvent : std::uint8_t
     Escort,
     Script
 };
+
+constexpr std::uint8_t SIDES = 2;  // Alliance 0, Horde 1, as TeamId
+
+// Whether a bot of the team can use an ender or a giver: in the default phase and not hostile to the side (a team
+// outside the two sides asks no hostility). The map is the caller's question
+inline bool EnderUsable(QuestPlace const& place, std::uint8_t team)
+{
+    return !place.otherPhase && !(team < SIDES && (place.hostileTo & (1u << team)));
+}
 
 struct QuestRecord
 {
@@ -228,8 +314,32 @@ struct QuestRecord
     // one negative active opens it (Player::SatisfyQuestPreviousQuest); empty in synthetic records, which give prev
     std::vector<std::int32_t> prevAny;
     QuestEvent event{QuestEvent::None};
+    // WT35b: a use rule that completes the quest (its event flag, POI_NONE), worked as an objective; use None: none
+    QuestObjective eventUse{ObjectiveKind::Turnin, 0, 1, POI_NONE, {}};
+    // WT36a: per side (0 Alliance, 1 Horde) the first work the executor refuses in the quest, as QuestExec::Work + 1;
+    // 0: it does every objective. Set after the build by QuestExec::MarkRefusals (QuestExecRules.h), 0 in synthetic
+    // records; Eligible reads it, so the planner's feed offers no quest the executor cannot do
+    std::array<std::uint8_t, SIDES> refused{};
+    // WQ38: the cause word of its row in playerbots_quest_impossible (read at startup); empty: not listed. A listed
+    // quest gives no need and no take, and the readings leave it out
+    std::string impossible;
+    // WQ41a: whether its availability conditions read the world's events or states (CONDITION_ACTIVE_EVENT,
+    // CONDITION_WORLD_STATE), which other threads write; set on the world thread at the gather. The map thread's take
+    // set does not ask the game for it, so it is never in the answer (its givers are event spawns the index leaves out)
+    bool worldState{false};
+    // questing-4 QU6: the races (as raceMask) that may take it in another race's start zone, a class quest they have no
+    // version of elsewhere; set once on the index's worker (ClassQuestJoin.h MarkAbroad)
+    std::uint32_t abroadRaces{0};
+    // Groups and guilds WS3a: the strongest creature its kill objectives name (EliteQuest::Stronger), its highest level
+    // and its rank (AwarenessRules::Rank's number, Awareness::RankOf); level 0: none, EliteQuest::FoeOf reads the quest
+    std::uint8_t foeLevel{0};
+    std::uint8_t foeRank{0};
 
     bool Has(std::uint16_t flag) const { return (flags & flag) != 0; }
+    // questing-4 QU5: whether a bot of these races (Player::getRaceMask) may take it by the record's race mask, which
+    // the index narrows for a class quest version to its home's races (ClassQuestJoin.h NarrowToHomes) where the
+    // database allows more; the one test of the take set (FillTakeable) and the accept (OfferOf)
+    bool AllowsRaces(std::uint32_t botRaceMask) const { return !raceMask || (raceMask & botRaceMask); }
 };
 
 // Quest givers and enders standing together
@@ -298,6 +408,58 @@ struct QuestGather
     SourceGather sources;         // loot rows, their owners and the owners' spawns (WT32a)
     std::uint32_t unresolved{0};  // places without a zone
 };
+
+// GP8: a point's zone (the engine's area lookup, world thread only; 0 = unknown, open)
+using ZoneAt = std::function<std::uint32_t(std::uint32_t mapId, float x, float y, float z)>;
+
+struct QuestLeftOut
+{
+    std::size_t places{0};
+    std::size_t targets{0};
+    std::size_t sources{0};
+    std::size_t pois{0};
+    std::size_t triggers{0};
+};
+
+// GP8: the quest places, targets, loot owners' spawns, POIs and area triggers in a place the tier keeps closed go
+// before the build, so no quest leads there. A place carries its zone; the others ask zoneAt, only on a map with a
+// closed zone, a POI by its first point (also for a closed area, GP41). A closed trigger goes wherever it is
+inline QuestLeftOut LeaveOutClosed(QuestGather& input, ContentLocks::LockSet const& locks, ZoneAt const& zoneAt)
+{
+    QuestLeftOut left;
+    auto const at = [&zoneAt](auto const& record) { return zoneAt(record.mapId, record.x, record.y, record.z); };
+    left.places =
+        ContentLocks::LeaveOutClosed(input.places, locks, [](QuestPlace const& place) { return place.zoneId; });
+    left.targets = ContentLocks::LeaveOutClosed(input.targets, locks, at);
+    left.sources = ContentLocks::LeaveOutClosed(input.sources.spawns, locks, at);
+    left.pois = ContentLocks::LeaveOutClosed(
+        input.pois, locks,
+        [&zoneAt](PoiInput const& poi) -> std::uint32_t
+        {
+            if (poi.points.empty())
+                return 0;
+            float const z = poi.floors.empty() || std::isnan(poi.floors.front()) ? 0.0f : poi.floors.front();
+            return zoneAt(poi.mapId, poi.points.front().first, poi.points.front().second, z);
+        });
+    if (!locks.areas.empty())
+    {
+        auto const inArea =
+            std::remove_if(input.pois.begin(), input.pois.end(),
+                           [&locks](PoiInput const& poi)
+                           {
+                               return !poi.points.empty() && locks.InClosedArea(poi.mapId, poi.points.front().first,
+                                                                                poi.points.front().second);
+                           });
+        left.pois += static_cast<std::size_t>(input.pois.end() - inArea);
+        input.pois.erase(inArea, input.pois.end());
+    }
+    auto const kept = std::remove_if(input.triggers.begin(), input.triggers.end(), [&locks](TriggerInput const& trigger)
+                                     { return !locks.TriggerOpen(trigger.triggerId); });
+    left.triggers = static_cast<std::size_t>(input.triggers.end() - kept);
+    input.triggers.erase(kept, input.triggers.end());
+    left.triggers += ContentLocks::LeaveOutClosed(input.triggers, locks, at);
+    return left;
+}
 
 struct QuestIndexStats
 {
@@ -434,6 +596,63 @@ inline std::vector<Nearby> NearestFirst(std::vector<Nearby> found, std::size_t k
 }
 }  // namespace Detail
 
+// questing-2 QS30: marks the quests whose every ender spawn lies on a dungeon's map (QuestFlag::DUNGEON_ENDER), from
+// the gather's ender relations and places. A quest without an ender spawn stays unmarked
+template <typename IsDungeonMap>
+void MarkDungeonEnders(QuestGather& gather, IsDungeonMap const& isDungeonMap)
+{
+    std::unordered_map<std::uint64_t, bool> entries;  // EntryKey: all its spawns are on dungeon maps
+    for (QuestPlace const& place : gather.places)
+    {
+        bool& inside = entries.try_emplace(Detail::EntryKey(place.entry, place.isObject), true).first->second;
+        inside = inside && isDungeonMap(place.mapId);
+    }
+    std::unordered_map<std::uint32_t, bool> quests;  // quest: all its enders' spawns are
+    for (QuestRelation const& relation : gather.relations)
+    {
+        auto const entry =
+            relation.ender ? entries.find(Detail::EntryKey(relation.entry, relation.isObject)) : entries.end();
+        if (entry == entries.end())
+            continue;
+        bool& inside = quests.try_emplace(relation.questId, true).first->second;
+        inside = inside && entry->second;
+    }
+    for (QuestRecord& quest : gather.quests)
+        if (auto const it = quests.find(quest.id); it != quests.end() && it->second)
+            quest.flags |= QuestFlag::DUNGEON_ENDER;
+}
+
+// Dungeons WD27 (WD.33): the one map every worked objective of the quest lies on (each objective but the turn-in and
+// one met at the take has areas, all on that map); none for a quest without such an objective or with an area elsewhere
+inline std::optional<std::uint32_t> ObjectivesMap(QuestRecord const& quest)
+{
+    std::optional<std::uint32_t> map;
+    for (QuestObjective const& objective : quest.objectives)
+    {
+        if (objective.kind == ObjectiveKind::Turnin || objective.given)
+            continue;
+        if (objective.areas.empty())
+            return std::nullopt;
+        for (AreaPoint const& area : objective.areas)
+        {
+            if (map && *map != area.mapId)
+                return std::nullopt;
+            map = area.mapId;
+        }
+    }
+    return map;
+}
+
+// Dungeons WD27: marks the quests whose worked objectives all lie on one dungeon's map (QuestFlag::DUNGEON_OBJECTIVES);
+// after the index's build, which places the objectives, and before its publish
+template <typename IsDungeonMap>
+void MarkDungeonObjectives(std::vector<QuestRecord>& quests, IsDungeonMap const& isDungeonMap)
+{
+    for (QuestRecord& quest : quests)
+        if (std::optional<std::uint32_t> const map = ObjectivesMap(quest); map && isDungeonMap(*map))
+            quest.flags |= QuestFlag::DUNGEON_OBJECTIVES;
+}
+
 // Immutable once built. Readers on any thread hold a shared_ptr to it
 class QuestIndex
 {
@@ -443,6 +662,9 @@ public:
     std::vector<QuestCamp> camps;     // in the order of their first cell
     QuestUseTable uses;               // what to use where, per quest
     SourceTable sources;              // where an item comes from
+    // WU38: the class-quest table joined with the records above (ClassQuestJoin.h JoinInto), set once on the build
+    // worker after the refusals are marked, before the publish; empty for an index nothing joined
+    ClassQuests::Rows classRows;
     QuestIndexStats stats;
 
     static QuestIndex Build(QuestGather input)
@@ -452,11 +674,11 @@ public:
         index.BuildQuests(std::move(input.quests));
         index.sources = SourceTable::Build(std::move(input.sources));  // before the objectives, which read it
         index.BuildPlaces(std::move(input.places), input.relations);
+        index.BuildUses(std::move(input.uses));  // WT35b: before the objectives, which place the rules' targets
         index.BuildObjectives(std::move(input.targets), std::move(input.pois), std::move(input.triggers));
         index.BuildCamps();
         index.BuildGiverGrid();
         index.BuildUnlocks();
-        index.BuildUses(std::move(input.uses));
         index.CountStats();
         index.stats.estimatedBytes = index.EstimateBytes();
         return index;
@@ -809,6 +1031,8 @@ private:
                 areas.push_back(Detail::AreaOf(
                     poi.mapId, members, [&poi](std::uint32_t i)
                     { return std::make_tuple(poi.points[i].first, poi.points[i].second, poi.floors[i]); }));
+                for (std::uint32_t const i : members)
+                    areas.back().floors.push_back(FloorKey(questId, poi.poiId, i));
             }
             Detail::KeepLargest(areas);
             return areas;
@@ -825,6 +1049,7 @@ private:
                                              POI_NONE,
                                              {{trigger.mapId, trigger.x, trigger.y, trigger.z, trigger.radius, 1}}});
                 quest->objectives.back().placeFrom = PlaceFrom::Trigger;
+                quest->objectives.back().areas.front().trigger = trigger.triggerId;
                 quest->event = QuestEvent::None;  // its event is the trigger's
             }
 
@@ -838,6 +1063,18 @@ private:
                     objective.areas = areasOfTarget(objective.target, objective.kind == ObjectiveKind::Object);
                     if (!objective.areas.empty())
                         objective.placeFrom = PlaceFrom::Target;
+                    else if (objective.kind == ObjectiveKind::Kill)
+                    {
+                        // WT35g: a kill objective no creature spawns as is done at the spawns of the creatures whose
+                        // kill credits it (KillCredit1/2, a death script's credit), which the kill step seeks
+                        objective.seek = uses.CreditsOf(objective.target);
+                        for (std::uint32_t const entry : objective.seek)
+                            for (AreaPoint const& area : areasOfTarget(entry, false))
+                                objective.areas.push_back(area);
+                        Detail::KeepLargest(objective.areas);
+                        if (!objective.areas.empty())
+                            objective.placeFrom = PlaceFrom::Sources;
+                    }
                 }
                 objective.polygon = objective.poiIndex != POI_NONE && hasPolygon(quest.id, objective.poiIndex);
                 if (objective.kind == ObjectiveKind::Item)
@@ -850,6 +1087,7 @@ private:
                     std::vector<ItemSource> const itemSources = sources.SourcesOf(objective.target);
                     objective.sourceKinds = SourceKindsOf(itemSources);
                     objective.seek = SeekEntries(itemSources);
+                    objective.seekObjects = SeekObjects(itemSources);
                     objective.areas = areasOfItem(objective.target);
                     if (!objective.areas.empty())
                         objective.placeFrom = PlaceFrom::Sources;
@@ -866,13 +1104,67 @@ private:
                         objective.placeFrom = PlaceFrom::Poi;
                 }
             }
+            // WT35b: an objective with a use rule is done at the spawns of the rule's targets, creatures or objects
+            // (place 4; without a spawn it keeps its places). A rule that completes the quest is its event's, else
+            // that of each objective no spawn places (a credit the use gives: 9303's owlkin credit no creature has)
+            auto const attach = [&](QuestUseRule const& rule, QuestObjective& objective)
+            {
+                if (objective.use != UseHow::None)
+                    return;
+                objective.use = HowOf(rule);
+                objective.useKind = rule.kind;
+                if (objective.kind == ObjectiveKind::Kill)
+                    objective.brings = BringsFor(rule, objective.target, objective.placeFrom == PlaceFrom::Target);
+                // WT35g: an event's use that summons creatures (q6001's Lunaclaw) kills them after the use
+                else if (UseSpell const* spell = uses.Spell(rule.spellId);
+                         spell && objective.kind == ObjectiveKind::Turnin && !spell->summons.empty())
+                {
+                    objective.seek = spell->summons;
+                    objective.brings = UseBrings::Summon;
+                }
+                std::vector<AreaPoint> areas;
+                for (std::uint32_t const entry : rule.entries)
+                    for (AreaPoint const& area :
+                         areasOfTarget(entry, rule.kind == UseKind::Object || rule.kind == UseKind::Focus))
+                        areas.push_back(area);
+                Detail::KeepLargest(areas);
+                if (!areas.empty())
+                    std::tie(objective.areas, objective.placeFrom) = std::make_pair(areas, PlaceFrom::UseRule);
+            };
+            for (auto [rule, last] = uses.RulesFor(quest.id); rule != last; ++rule)
+                if (rule->objective < quest.objectives.size())
+                    attach(*rule, quest.objectives[rule->objective]);
+                else if (quest.event == QuestEvent::Script)
+                    attach(*rule, quest.eventUse);
+                else
+                    for (QuestObjective& objective : quest.objectives)
+                        if ((objective.kind == ObjectiveKind::Kill || objective.kind == ObjectiveKind::Item) &&
+                            objective.placeFrom != PlaceFrom::Target && objective.placeFrom != PlaceFrom::Sources)
+                            attach(*rule, objective);
+            // Questing-4 QU25: an event beaten out of its giver is worked at the giver's spawns, one area each
+            if (quest.event == QuestEvent::Script && quest.eventUse.talk.how == TalkHow::Beat &&
+                quest.eventUse.areas.empty())
+            {
+                for (std::uint32_t const giver : quest.givers)
+                {
+                    QuestPlace const& place = places[giver];
+                    if (!place.otherPhase && !place.isObject && place.entry == quest.eventUse.talk.creature)
+                        quest.eventUse.areas.push_back({place.mapId, place.x, place.y, place.z, 0.0f, 1, 0,
+                                                        place.hostileTo, place.entry, place.isObject});
+                }
+                if (!quest.eventUse.areas.empty())
+                    quest.eventUse.placeFrom = PlaceFrom::Target;
+            }
             // WT33b: the turn-in is at its enders' spawns, one area each (an ender stands where it is: no centroid);
-            // the turn-in POI with a baked floor only for a quest no spawn ends (rule 5 after rule 1)
+            // the turn-in POI with a baked floor only for a quest no spawn ends (rule 5 after rule 1). WT35h: a spawn
+            // outside the default phase is no ender; an area keeps its ender and the sides it is hostile to
             std::vector<AreaPoint> turnin;
             for (std::uint32_t const ender : quest.enders)
             {
                 QuestPlace const& place = places[ender];
-                turnin.push_back({place.mapId, place.x, place.y, place.z, 0.0f, 1});
+                if (!place.otherPhase)
+                    turnin.push_back({place.mapId, place.x, place.y, place.z, 0.0f, 1, 0, place.hostileTo, place.entry,
+                                      place.isObject});
             }
             PlaceFrom const turninFrom = turnin.empty() ? PlaceFrom::Poi : PlaceFrom::Target;
             if (turnin.empty())
@@ -1019,14 +1311,34 @@ private:
     }
 };
 
+// The races of each side (RACEMASK_ALLIANCE: human, dwarf, night elf, gnome, draenei; RACEMASK_HORDE: orc, undead,
+// tauren, troll, blood elf)
+constexpr std::array<std::uint32_t, SIDES> SIDE_RACE_MASKS = {0x44D, 0x2B2};
+
+// WT36a: the side of a playable race, SIDES for any other (no side: no capability refusal applies)
+inline std::uint8_t SideOfRace(std::uint8_t race)
+{
+    if (race < 1 || race > 32)
+        return SIDES;
+    std::uint32_t const bit = 1u << (race - 1);
+    return (SIDE_RACE_MASKS[0] & bit) ? 0 : ((SIDE_RACE_MASKS[1] & bit) ? 1 : SIDES);
+}
+
+// WT36a: whether the executor refuses the quest for that side (QuestRecord::refused)
+inline bool RefusedFor(QuestRecord const& quest, std::uint8_t side) { return side < SIDES && quest.refused[side]; }
+
+// WQ38: whether the quest is on the list of quests known to be impossible (QuestRecord::impossible)
+inline bool Listed(QuestRecord const& quest) { return !quest.impossible.empty(); }
+
 // Whether a character of this race, class and level may take the quest (the template's limits; chain and
-// reputation rules are not here)
+// reputation rules are not here). WT36a: and the executor does every objective of it for the race's side; WQ38: and
+// it is not listed as impossible
 inline bool Eligible(QuestRecord const& quest, std::uint8_t race, std::uint8_t classId, std::uint8_t level)
 {
     auto const allows = [](std::uint32_t mask, std::uint8_t id)
     { return !mask || (id >= 1 && id <= 32 && (mask & (1u << (id - 1)))); };
     return allows(quest.raceMask, race) && allows(quest.classMask, classId) && level >= quest.minLevel &&
-           (!quest.maxLevel || level <= quest.maxLevel);
+           (!quest.maxLevel || level <= quest.maxLevel) && !RefusedFor(quest, SideOfRace(race)) && !Listed(quest);
 }
 
 // The services hub a camp belongs to: the nearest hub whose core (its radius, at most HUB_CORE_YARDS from its

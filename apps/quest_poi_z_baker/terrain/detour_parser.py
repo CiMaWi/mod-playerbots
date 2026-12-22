@@ -6,13 +6,17 @@ MmapTileHeader).  Layout (all sections 4-byte aligned via dtAlign4):
 
   1. dtMeshHeader          (100 bytes)
   2. Vertices              float[3] × vertCount
-  3. Polygons (dtPoly)     32 bytes × polyCount
+  3. Polygons (dtPoly)     32 bytes × polyCount (Detour 7) or 72 (Detour 8)
   4. Links (dtLink)        16 bytes × maxLinkCount  (zeroed on disk, built on load)
   5. Detail meshes         12 bytes × detailMeshCount
   6. Detail vertices       float[3] × detailVertCount
   7. Detail triangles      uchar[4] × detailTriCount
   8. BV tree (dtBVNode)    12 bytes × bvNodeCount
-  9. Off-mesh connections  68 bytes × offMeshConCount
+  9. Off-mesh connections  36 bytes × offMeshConCount (Detour 7) or 40 (Detour 8)
+
+Detour 8 (mmap 22, pathing PA124b1, the corner search's navmesh): a polygon's vertex and neighbour indices and an
+off-mesh connection's polygon are 32-bit, a polygon has up to 8 corners and the external link bit is 0x80000000.
+Both versions parse; a neighbour's external link is kept as DT_EXT_LINK | side whatever the version.
 
 Coordinate convention: Detour Z-up  (y=AC_x, z=AC_y, x=AC_z).
 """
@@ -25,8 +29,10 @@ from typing import List, Optional, Tuple
 
 # ---- Detour constants ----
 DT_NAVMESH_MAGIC = 0x444E4156  # "DNAV" little-endian
-DT_NAVMESH_VERSION = 7
-DT_VERTS_PER_POLYGON = 6
+DT_NAVMESH_VERSIONS = (7, 8)
+DT_VERTS_PER_POLYGON = 8
+DT_EXT_LINK = 0x80000000        # a neighbour on another tile (Detour 8's bit; Detour 7's 0x8000 is mapped to it)
+DT_EXT_LINK_7 = 0x8000
 DT_NULL_LINK = 0xFFFFFFFF
 DT_POLYTYPE_GROUND = 0x00
 DT_POLYTYPE_OFFMESH_CONNECTION = 0x01
@@ -67,7 +73,7 @@ class DetourBVNode:
 
 @dataclass
 class DetourOffMeshConnection:
-    """A dtOffMeshConnection (36 bytes on disk):
+    """A dtOffMeshConnection (36 bytes on disk, Detour 8: 40):
     pos[6] (start xyz, end xyz), radius, poly index, link flags, side,
     user id."""
     pos: Tuple[float, float, float, float, float, float] = (0.0,) * 6
@@ -160,8 +166,9 @@ class DetourParser:
         magic = h[0]
         if magic != DT_NAVMESH_MAGIC:
             raise ValueError(f"Bad magic 0x{magic:08X}")
-        if h[1] != DT_NAVMESH_VERSION:
+        if h[1] not in DT_NAVMESH_VERSIONS:
             raise ValueError(f"Bad version {h[1]}")
+        v8 = h[1] == 8
 
         tile.magic, tile.version = magic, h[1]
         tile.x, tile.y, tile.layer = h[2], h[3], h[4]
@@ -189,16 +196,20 @@ class DetourParser:
             tile.vertices.append(v)
         off += verts_size
 
-        # 3. Polygons  (dtPoly = 32 bytes each)
-        poly_size = _align4(32)
+        # 3. Polygons  (dtPoly = 32 bytes each, Detour 8: 72)
+        if v8:
+            poly_size, idx_fmt, neis_at, flags_at, ext = 72, "<8I", 36, 68, DT_EXT_LINK
+        else:
+            poly_size, idx_fmt, neis_at, flags_at, ext = 32, "<6H", 16, 28, DT_EXT_LINK_7
         for i in range(poly_count):
             base = off + i * poly_size
             first_link = struct.unpack_from("<I", data, base)[0]
-            verts_raw = struct.unpack_from("<6H", data, base + 4)
-            neis_raw = struct.unpack_from("<6H", data, base + 16)
-            flags = struct.unpack_from("<H", data, base + 28)[0]
-            vert_cnt = data[base + 30]
-            area_type = data[base + 31]
+            verts_raw = struct.unpack_from(idx_fmt, data, base + 4)
+            neis_raw = [DT_EXT_LINK | (n & 0xFF) if n & ext else n
+                        for n in struct.unpack_from(idx_fmt, data, base + neis_at)]
+            flags = struct.unpack_from("<H", data, base + flags_at)[0]
+            vert_cnt = data[base + flags_at + 2]
+            area_type = data[base + flags_at + 3]
             area = area_type & 0x3F
             ptype = (area_type >> 6) & 0x03
 
@@ -256,21 +267,23 @@ class DetourParser:
                 ))
             off += _align4(bv_node_count * 16)
 
-        # 9. Off-mesh connections (dtOffMeshConnection, 36 bytes each):
-        #    pos[6] floats, radius f32, poly u16, flags u8, side u8, userId u32
+        # 9. Off-mesh connections (dtOffMeshConnection, 36 bytes each, Detour 8: 40):
+        #    pos[6] floats, radius f32, poly u16 (Detour 8: u32), flags u8, side u8, userId u32
+        con_size = 40 if v8 else 36
+        flags_at = 32 if v8 else 30
         for i in range(off_mesh_con_count):
-            base = off + i * 36
+            base = off + i * con_size
             pos = struct.unpack_from("<6f", data, base)
             radius = struct.unpack_from("<f", data, base + 24)[0]
-            poly = struct.unpack_from("<H", data, base + 28)[0]
-            flags = data[base + 30]
-            con_side = data[base + 31]
-            user_id = struct.unpack_from("<I", data, base + 32)[0]
+            poly = struct.unpack_from("<I" if v8 else "<H", data, base + 28)[0]
+            flags = data[base + flags_at]
+            con_side = data[base + flags_at + 1]
+            user_id = struct.unpack_from("<I", data, base + con_size - 4)[0]
             tile.off_mesh_cons.append(DetourOffMeshConnection(
                 pos=tuple(pos), radius=radius, poly=poly,
                 flags=flags, side=con_side, user_id=user_id,
             ))
-        off += off_mesh_con_count * _align4(36)
+        off += off_mesh_con_count * con_size
 
         self._tile = tile
         return tile

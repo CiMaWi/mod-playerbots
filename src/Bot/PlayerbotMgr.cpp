@@ -5,6 +5,7 @@
  */
 
 #include "PlayerbotMgr.h"
+#include "LoneKeys.h"
 #include "PlayerbotsDatabase.h"
 #include "BankMailState.h"
 #include "BotKind.h"
@@ -17,13 +18,18 @@
 #include "ChannelMgr.h"
 #include "CharacterCache.h"
 #include "CharacterPackets.h"
+#include "ClassQuestCompletion.h"
 #include "Common.h"
 #include "Containers.h"
 #include "DatabaseEnv.h"
 #include "Define.h"
+#include "EarnFeed.h"
+#include "EventLog.h"
 #include "Group.h"
+#include "GroupPurposeMgr.h"
 #include "GuildMgr.h"
 #include "LabCopies.h"
+#include "Mail.h"
 #include "ObjectAccessor.h"
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
@@ -37,6 +43,7 @@
 #include "PlayerbotTextMgr.h"
 #include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
+#include "ReachCounter.h"
 #include "PvpGearMgr.h"
 #include "PvpTestUtil.h"
 #include "RandomPlayerbotMgr.h"
@@ -49,6 +56,7 @@
 #include <cstring>
 #include <iomanip>
 #include <memory>
+#include <optional>
 #include <openssl/sha.h>
 #include <string>
 #include <vector>
@@ -328,6 +336,34 @@ void PlayerbotHolder::UpdateSessions()
     }
 }
 
+namespace
+{
+// The cause of what a queued packet's handler moves, for the money and item rows (the drain runs inside no action's
+// scope): the auction handlers' and an auction house mail's are the auction's (auction WA3b), other mail's the mail's
+char const* QueuedPacketSource(WorldSession* session, WorldPacket const& packet)
+{
+    switch (packet.GetOpcode())
+    {
+        case CMSG_AUCTION_SELL_ITEM:
+        case CMSG_AUCTION_PLACE_BID:
+        case CMSG_AUCTION_REMOVE_ITEM:
+            return "auction";
+        case CMSG_MAIL_TAKE_MONEY:
+        case CMSG_MAIL_TAKE_ITEM:
+        {
+            // The mailbox guid, then the mail id
+            Player* player = session->GetPlayer();
+            Mail const* mail = player && packet.size() >= sizeof(uint64) + sizeof(uint32)
+                                   ? player->GetMail(packet.read<uint32>(sizeof(uint64)))
+                                   : nullptr;
+            return mail && mail->messageType == MAIL_AUCTION ? "auction" : "mail";
+        }
+        default:
+            return nullptr;
+    }
+}
+}  // namespace
+
 void PlayerbotHolder::HandleBotPackets(WorldSession* session)
 {
     while (std::unique_ptr<WorldPacket> packet = session->NextQueuedPacket())
@@ -342,6 +378,9 @@ void PlayerbotHolder::HandleBotPackets(WorldSession* session)
             LOG_ERROR("playerbots", "Unhandled opcode {} queued for bot session {}. Packet dropped.", static_cast<uint32>(opcode), session->GetAccountId());
             continue;
         }
+        std::optional<EventLog::SourceScope> source;
+        if (char const* word = QueuedPacketSource(session, *packet))
+            source.emplace(word);
         opHandle->Call(session, *packet);
     }
 }
@@ -427,6 +466,7 @@ void PlayerbotHolder::LogoutPlayerBot(ObjectGuid guid)
         if (!botAI)
             return;
 
+        Planner::ClassQuestCompletion::Forget(bot);
         // Queue group cleanup operation for world thread
         auto cleanupOp = std::make_unique<BotLogoutGroupCleanupOperation>(guid);
         PlayerbotWorldThreadProcessor::instance().QueueOperation(std::move(cleanupOp));
@@ -439,9 +479,7 @@ void PlayerbotHolder::LogoutPlayerBot(ObjectGuid guid)
 
         // G0j-b: a lab copy gets its own talents back before the save (O(1), nothing to do without copies)
         LabCopyMgr::Instance().OnLogout(bot);
-        // G5a: Avoid.EnsureTrinket's trinket comes off before this save too, not only before LogoutPlayer's (a dead
-        // bot keeps it until the battleground leave's resurrect, or its next login by the item's mark)
-        CcRestoreTrinket(botAI);
+        EarnFeed::OnLogout(bot, botAI);  // economy EC4: the income record with its open hour
         bot->SaveToDB(false, false);
 
         WorldSession* botWorldSessionPtr = bot->GetSession();
@@ -522,6 +560,7 @@ void PlayerbotHolder::DisablePlayerBot(ObjectGuid guid)
 
 void PlayerbotHolder::RemoveFromPlayerbotsMap(ObjectGuid guid)
 {
+    ReachCounter::BotSharedWrite(ReachCounter::BotSharedHolderBots);
     playerBots.erase(guid);
 }
 
@@ -547,6 +586,7 @@ void PlayerbotHolder::OnBotLogin(Player* const bot)
     }
 
     PlayerbotsMgr::instance().AddPlayerbotData(bot, true);
+    ReachCounter::BotSharedWrite(ReachCounter::BotSharedHolderBots);
     playerBots[bot->GetGUID()] = bot;
 
     // World thread, set once: the bot's own sight range on world maps (real players keep the map range)
@@ -568,15 +608,18 @@ void PlayerbotHolder::OnBotLogin(Player* const bot)
 
     // World thread: the bank and the mail as the character load brought them, so the AI never queries them
     BankMail::BuildBankKnowledge(botAI);
+    EarnFeed::OnLogin(bot, botAI);  // economy EC4: the stored income record, or the band's e
 
     Player* master = botAI->GetMaster();
 
     Group* group = bot->GetGroup();
     if (group)
     {
-        bool groupValid = false;
+        // Kept: a group with the bot's master (or, by config, an alt), or one that serves a live purpose (groups and
+        // guilds WS1a: the purpose owns the group's life); a bot-only group without one is left (WS.21)
+        bool groupValid = GroupPurposeMgr::Instance().ServesPurpose(group);
         Group::MemberSlotList const& slots = group->GetMemberSlots();
-        for (Group::MemberSlotList::const_iterator i = slots.begin(); i != slots.end(); ++i)
+        for (Group::MemberSlotList::const_iterator i = slots.begin(); !groupValid && i != slots.end(); ++i)
         {
             ObjectGuid member = i->guid;
             if (master)
@@ -603,7 +646,7 @@ void PlayerbotHolder::OnBotLogin(Player* const bot)
 
         if (!groupValid)
         {
-            botAI->LeaveOrDisbandGroup();
+            botAI->LeaveOrDisbandGroup("login");
         }
     }
 
@@ -625,18 +668,14 @@ void PlayerbotHolder::OnBotLogin(Player* const bot)
     {
         BotProfessionMgr::instance().LoadOrCreate(bot);
         BotProfessionMgr::EmitHeld(bot, "login");
+        // A doable class quest failed on record (two give-ups): completed at the login (upkeep WU21a, WU.29)
+        Planner::ClassQuestCompletion::Request(bot, Planner::ClassQuests::When::Check);
     }
     uint32 const low = bot->GetGUID().GetCounter();
     uint8 const skill = BotProfileMgr::instance().LoadOrCreate(low);
     // G6b: the fixed attributes read the first roll (0 = the skill while growth is off)
     botAI->SetPvpSkill(skill, BotProfileMgr::instance().FirstRoll(low));
-    botAI->ResetTacticMask();
-    // G5a: Avoid.EnsureTrinket's trinket left by a crash or a save before its restore comes off first (its mark).
-    // Only a harness match writes the mark: a server without the harness's hooks leaves it for one (CS25b).
-    if (PvpTestHooksOn())
-        CcCleanEnsuredTrinket(botAI);
-    // PvP gear left on by a stop during a match comes off (also with PvP gear off); a ladder bot without a PvP
-    // loadout gets the base tier (memory, async write)
+    // Loadouts WLO7: on a test server a ladder bot's PvP set is granted into the store (after LoadoutStore::LoadFor)
     PvpGearMgr::Instance().OnBotLogin(bot);
     // LC18e: the login's zone is a visit (the login's own zone entry ran before the bot had its AI)
     BotRecordMgr::Instance().OnZoneEnter(bot, bot->GetZoneId(), bot->GetAreaId());
@@ -1188,8 +1227,16 @@ std::vector<std::string> PlayerbotHolder::HandlePlayerbotCommand(char const* arg
         {
             messages.push_back("SelfBot is now active.");
             PlayerbotsMgr::instance().AddPlayerbotData(master, true);
-            GET_PLAYERBOT_AI(master)->SetMaster(master);
-            PlayerbotRepository::instance().Load(GET_PLAYERBOT_AI(master));
+            PlayerbotAI* botAI = GET_PLAYERBOT_AI(master);
+            botAI->SetMaster(master);
+            botAI->ResetStrategies();
+            PlayerbotRepository::instance().Load(botAI);
+
+            if (sPlayerbotAIConfig.ApplyInstanceStrategies)
+                botAI->ApplyInstanceStrategies(master->GetMapId());
+
+            if (sPlayerbotAIConfig.RestrictHealerDPS)
+                botAI->EvaluateHealerDpsStrategy();
         }
 
         return messages;
@@ -1876,12 +1923,16 @@ void PlayerbotMgr::CheckTellErrors(uint32 /*elapsed*/)
     errors.clear();
 }
 
+// The two maps are written only on the world thread while the maps wait (logins, and logouts through
+// PlayerbotWorldThreadProcessor), and read without a lock from any thread (GET_PLAYERBOT_AI, the packet hooks)
 void PlayerbotsMgr::AddPlayerbotData(Player* player, bool isBotAI)
 {
     if (!player)
     {
         return;
     }
+
+    ReachCounter::BotSharedWrite(isBotAI ? ReachCounter::BotSharedAiMap : ReachCounter::BotSharedMgrMap);
     // If the guid already exists in the map, remove it
 
     if (!isBotAI)
@@ -1911,6 +1962,7 @@ void PlayerbotsMgr::AddPlayerbotData(Player* player, bool isBotAI)
 
 void PlayerbotsMgr::RemovePlayerBotData(ObjectGuid const& guid, bool is_AI)
 {
+    ReachCounter::BotSharedWrite(is_AI ? ReachCounter::BotSharedAiMap : ReachCounter::BotSharedMgrMap);
     if (is_AI)
     {
         std::unordered_map<ObjectGuid, PlayerbotAIBase*>::iterator itr = _playerbotsAIMap.find(guid);

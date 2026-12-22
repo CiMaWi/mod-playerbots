@@ -23,8 +23,8 @@
 #include "TravelLifecycle.h"
 #include "TravelTransportGeometry.h"
 
-// The travel block's game side that PlayerbotAI.cpp and src/Ai/World/Rpg/BotTravel.cpp share; only these two files
-// include this header.
+// The travel block's game side that PlayerbotAI.cpp, src/Ai/World/Rpg/BotTravel.cpp and BotTravelProgress.cpp share;
+// only these files include this header.
 
 struct TravelTraceIdentity
 {
@@ -33,12 +33,15 @@ struct TravelTraceIdentity
     uint32 Generation;
 };
 
-std::optional<TravelTraceIdentity> TravelTraceFor(NewRpgInfo::Travel const* travel);
+std::optional<TravelTraceIdentity> TravelTraceFor(HeldTrip const* travel);
 void LogTravelGate(Player const& player, TravelTraceIdentity const& trace, uint32 nowMs, char const* gate);
 char const* ContactName(TravelLifecycle::Contact contact);
 char const* MotionStateName(TravelLifecycle::MotionState state);
 char const* PassengerOutcomeName(TravelLifecycle::Outcome outcome);
 std::string_view MountPathWord(BotTravel::MountPath path);
+// The held trip's progress, observed in PreGate (BotTravelProgress.cpp)
+void ObserveTravelProgress(BotTravel& block, Player& bot, HeldTrip& travel, uint32 nowMs, bool revalidate,
+                           bool canMove);
 
 class PassengerAdapter
 {
@@ -79,7 +82,43 @@ public:
         if (!surface->m_model->intersectRay(ray, distance, false, _player.GetPhaseMask(),
                                             VMAP::ModelIgnoreFlags::Nothing))
             return {guid, entry, TravelLegs::DeckContact(Contact::OffSurface, riding ? MeshYards(*surface) : -1.0f)};
-        return {guid, entry, distance <= RAY_RISE_YARDS + FEET_DROP_YARDS ? Contact::Feet : Contact::AboveDeck};
+        if (distance > RAY_RISE_YARDS + FEET_DROP_YARDS)
+            return {guid, entry, Contact::AboveDeck};
+        if (riding)
+            return {guid, entry, Contact::Feet};
+        return {guid, entry, Contact::Feet, BoardMeshYards(*surface), UnderWay(*surface)};
+    }
+
+    // A ship or zeppelin between its stops (TravelLifecycle::StandsOnDeck, PA69); a lift's car is never under way. The
+    // core's flag (MotionTransport::IsMoving) is private: its rule, read from the public path time, is that a vessel
+    // stands while its time lies in a stop frame's window from arrival to departure
+    static bool UnderWay(Transport const& surface)
+    {
+        MotionTransport const* const vessel = surface.ToMotionTransport();
+        if (!vessel || vessel->GetKeyFrames().size() <= 1 || !vessel->GetPeriod())
+            return false;
+        uint32 const timer = vessel->GetPathProgress() % vessel->GetPeriod();
+        for (KeyFrame const& frame : vessel->GetKeyFrames())
+            if (frame.IsStopFrame() && timer >= frame.ArriveTime && timer < frame.DepartureTime)
+                return false;
+        return true;
+    }
+
+    // How far the spot of a bot on no transport, turned into the vessel's frame, lies from its mesh
+    // (TravelLifecycle::StandsOnDeck, PA39b), asked only where the ray found the model under its feet; -1: no mesh or
+    // no answer
+    float BoardMeshYards(Transport const& surface) const
+    {
+        float x = _player.GetPositionX();
+        float y = _player.GetPositionY();
+        float z = _player.GetPositionZ();
+        float o = _player.GetOrientation();
+        surface.CalculatePassengerOffset(x, y, z, &o);
+        Position const offset(x, y, z, o);
+        Position nearest;
+        if (!surface.GetNearestDeckPoint(offset, nearest))
+            return -1.0f;
+        return offset.GetExactDist(&nearest);
     }
 
     // How far the rider's offset lies from the ridden vessel's mesh (the corner-cut watch's measure), asked only where
@@ -105,10 +144,11 @@ public:
     }
 
     // An exit is confirmed where the vessel still stands as it did when the crossing was issued (WT70c: the
-    // crossing is a stored row's, so no geometry is checked again)
+    // crossing is a stored row's, so no geometry is checked again). The vessel by the move's guid, so the check holds
+    // after the membership is gone too (G396)
     bool ExitAtIssuedDock(TravelLifecycle::PassengerMotion const& motion) const
     {
-        Transport const* const transport = _player.GetTransport();
+        Transport const* const transport = Resolve(motion.Transport);
         return transport && TravelTransportGeometry::AtIssuedDock(_player, *transport, motion);
     }
 
@@ -168,6 +208,24 @@ public:
             _player.SendMovementFlagUpdate();
     }
 
+    // An exit the sample judges lost is told once, at the change, with what the judgement read: the move's state and
+    // end, the bot's place, the membership and whether the vessel still stood at the issued dock (pathing PA115e G9:
+    // exits at a lift's bottom stop placed the bot 3 yd above the dock and failed the leg transport_lost)
+    void TellLostExit(TravelLifecycle::PassengerMotion const* motion, TravelLifecycle::Outcome before,
+                      TravelLifecycle::Sample const& sample) const
+    {
+        if (!motion || motion->Kind != TravelLifecycle::MotionKind::Exit || before == TravelLifecycle::Outcome::Lost ||
+            motion->Result != TravelLifecycle::Outcome::Lost)
+            return;
+        LOG_INFO(
+            "playerbots",
+            "[Route] {} exit lost: entry {} motion {} endpoint ({:.2f}, {:.2f}, {:.2f}) at ({:.2f}, {:.2f}, {:.2f}) "
+            "membership {} -> {}, at the issued dock {}, contact {}",
+            _player.GetName(), motion->Entry, MotionStateName(sample.Motion), motion->Endpoint.X, motion->Endpoint.Y,
+            motion->Endpoint.Z, _player.GetPositionX(), _player.GetPositionY(), _player.GetPositionZ(),
+            sample.Before.Guid, sample.After.Guid, ExitAtIssuedDock(*motion), ContactName(sample.Observed.Where));
+    }
+
     template <class Reconcile>
     void Observe(uint32 nowMs, uint32 gapMs, TravelLifecycle::PassengerMotion const* motion, Reconcile reconcile)
     {
@@ -178,9 +236,10 @@ public:
                 PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "Travel::Maintenance") : nullptr);
             return reconcile();
         };
+        TravelLifecycle::Outcome const before = motion ? motion->Result : TravelLifecycle::Outcome::Pending;
         if (!_trace)
         {
-            observe();
+            TellLostExit(motion, before, observe());
             return;
         }
 
@@ -191,6 +250,7 @@ public:
         uint32 const period = transport ? TravelTransportGeometry::Period(*transport) : 0;
         Position const local = _player.m_movementInfo.transport.pos;
         TravelLifecycle::Sample const sample = observe();
+        TellLostExit(motion, before, sample);
         TravelLifecycle::Point const endpoint = motion ? motion->Endpoint : TravelLifecycle::Point{};
         LOG_DEBUG("playerbots",
                   "[TravelLifecycle] sample bot={} trip={} leg={} generation={} tick_ms={} probe_gap_ms={} map={} "

@@ -7,14 +7,56 @@
 #include "AddLootAction.h"
 
 #include "CellImpl.h"
+#include "DBCStores.h"
 #include "Event.h"
 #include "GameObject.h"
+#include "GatherPassBy.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "LootObjectStack.h"
+#include "ObjectMgr.h"
+#include "PerfMonitor.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "ServerFacade.h"
+#include "WorldLog.h"
+
+namespace
+{
+// The two ways a loot object comes out with a skill (LootObject::Refresh, IsLootPossible), tested on the objects
+// Refresh reads: a skinnable corpse, or a game object whose lock has a skill case with an index and a skill (the two
+// ids Refresh reads as a plain lock have none). False: the loot object's skill stays SKILL_NONE (LG8)
+bool MayGetSkill(PlayerbotAI* botAI, ObjectGuid guid)
+{
+    if (Creature* creature = botAI->GetCreature(guid))
+        return creature->getDeathState() == DeathState::Corpse &&
+               creature->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_SKINNABLE);
+
+    GameObject* go = botAI->GetGameObject(guid);
+    if (!go || go->GetEntry() == 13891 || go->GetEntry() == 19535)
+        return false;
+    uint32 const lockId = go->GetGOInfo()->GetLockId();
+    LockEntry const* lock = lockId ? sLockStore.LookupEntry(lockId) : nullptr;
+    if (!lock)
+        return false;
+    for (uint8 i = 0; i < MAX_LOCK_CASE; ++i)
+        if (lock->Type[i] == LOCK_KEY_SKILL && lock->Index[i] &&
+            SkillByLockType(LockType(lock->Index[i])) != SKILL_NONE)
+            return true;
+    return false;
+}
+
+// AddAllLootAction::AddLoot; known: GatherPassBy::Admit's
+bool AddPassed(PlayerbotAI* botAI, ObjectGuid guid, LootObject const* known)
+{
+    if (guid.IsGameObject() && sPlayerbotAIConfig.DisallowedGameObjects.contains(guid.GetEntry()))
+        return false;
+
+    // A gather node or a skinnable corpse passes the gather rules first (professions WR13c); refused, it leaves the
+    // stack (planner-4 PW17)
+    return GatherPassBy::Settle(botAI, guid, known);
+}
+}  // namespace
 
 bool AddLootAction::Execute(Event event)
 {
@@ -31,7 +73,8 @@ bool AddLootAction::Execute(Event event)
     if (loot.IsEmpty() || !loot.IsLootPossible(bot))
         return false;
 
-    return AI_VALUE(LootObjectStack*, "available loot")->Add(guid);
+    // A gather node passes the gather rules here too, as at a scan (planner-4 PW17)
+    return GatherPassBy::Settle(botAI, guid);
 }
 
 bool AddAllLootAction::Execute(Event /*event*/)
@@ -53,19 +96,89 @@ bool AddLootAction::isUseful() { return true; }
 
 bool AddAllLootAction::isUseful() { return true; }
 
-bool AddAllLootAction::AddLoot(ObjectGuid guid)
+bool AddAllLootAction::AddLoot(ObjectGuid guid) { return AddPassed(botAI, guid, nullptr); }
+
+// Once a second (the timer, no chance): each chest of the bot's nearest objects is judged once per stay. Not one the
+// rule takes (gather nodes keep the gather rules, quest objects their quest), or one the bot cannot open: refused for
+// the stay. One not ready, out of sight or out of line of sight: judged again at a later scan. One it can open: a loot
+// target fetched from the sight distance, the loot path's from there (walk, open, loot), kept in the stack while it
+// stands ready in sight (the stack forgets a target 30 s after its last add). Off during a trip. Its cost
+// is the engine's PerfMonitor action row "add chest loot" (QT.37: the nights read it).
+bool AddChestLootAction::Execute(Event /*event*/)
 {
-    if (guid.IsGameObject() && sPlayerbotAIConfig.DisallowedGameObjects.contains(guid.GetEntry()))
+    LootObjectStack* const stack = AI_VALUE(LootObjectStack*, "available loot");
+    if (!stack->ChestStay())
         return false;
 
-    return AI_VALUE(LootObjectStack*, "available loot")->Add(guid);
+    float const sight = std::min(ChestRules::SIGHT_CAP_YARDS, sPlayerbotAIConfig.SightDistance);
+    bool taken = false;
+    for (ObjectGuid const guid : AI_VALUE(GuidVector, "nearest game objects"))
+    {
+        if (!guid.IsGameObject())
+            continue;
+        bool const kept = stack->TakenChest(guid);
+        if (!kept && stack->MetChest(guid))
+            continue;
+        GameObject* const go = botAI->GetGameObject(guid);
+        if (!go || go->GetGoType() != GAMEOBJECT_TYPE_CHEST)
+            continue;
+
+        GameObjectTemplate const* const info = go->GetGOInfo();
+        GameObjectQuestItemList const* const questItems = sObjectMgr->GetGameObjectQuestItemList(go->GetEntry());
+        if (!kept &&
+            (!info->chest.lootId || info->chest.questId || go->HasFlag(GAMEOBJECT_FLAGS, GO_FLAG_INTERACT_COND) ||
+             (questItems && !questItems->empty()) || sPlayerbotAIConfig.DisallowedGameObjects.contains(go->GetEntry())))
+        {
+            stack->RefuseChest(guid);
+            continue;
+        }
+
+        float const yards = bot->GetExactDist(go);
+        if (!go->isSpawned() || go->GetGoState() != GO_STATE_READY || yards > sight)
+            continue;
+        if (kept)
+        {
+            stack->Add(guid, sight);
+            continue;
+        }
+        // the static world only: the object's own model would hide its centre
+        if (!bot->IsWithinLOSInMap(go, VMAP::ModelIgnoreFlags::M2, LINEOFSIGHT_CHECK_VMAP))
+            continue;
+
+        // The loot's own reading: a lock the bot has no key or skill for, a gather node's skill, nothing to loot
+        LootObject loot(bot, guid);
+        loot.chest = true;
+        if (loot.IsEmpty() || loot.skillId == SKILL_HERBALISM || loot.skillId == SKILL_MINING ||
+            !loot.IsLootPossible(bot))
+        {
+            stack->RefuseChest(guid);
+            continue;
+        }
+
+        stack->TakeChest(guid, sight);
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestExec, "chest", "seen", yards,
+                           {{"entry", static_cast<float>(go->GetEntry())}});
+        taken = true;
+    }
+    return taken;
 }
 
 bool AddGatheringLootAction::AddLoot(ObjectGuid guid)
 {
-    LootObject loot(bot, guid);
-    if (loot.IsEmpty() || !loot.IsLootPossible(bot) || loot.skillId == SKILL_NONE)
+    // A count row, one per object offered: the step's `loot refresh` reads per object against it (LG8)
+    if (PerfMonitor::IsEnabled())
+    {
+        static PerformanceData* const objectRow = sPerfMonitor.acquire(PERF_MON_TOTAL, "gathering loot object");
+        PerfMonitor::CountCall(objectRow);
+    }
+
+    // One the skill test below refuses is refused before its loot object is built (LG8)
+    if (!MayGetSkill(botAI, guid))
         return false;
 
-    return AddAllLootAction::AddLoot(guid);
+    LootObject loot(bot, guid);
+    if (loot.IsEmpty() || !loot.IsLootPossible(bot, true) || loot.skillId == SKILL_NONE)
+        return false;
+
+    return AddPassed(botAI, guid, &loot);
 }

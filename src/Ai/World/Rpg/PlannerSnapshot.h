@@ -11,17 +11,23 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "ProfessionRules.h"
+#include "RouteRules.h"
+#include "StrengthTypes.h"
 #include "TraitRules.h"
+#include "WorldTravelTypes.h"
 
 // The bot as the planner sees it (PlannerPool.h): Planner::Snapshot and the plain types it holds. The
 // snapshot contract: a step that gives the planner a new fact adds its field here.
 namespace Planner
 {
+// A client's quest log. Only the route's room rules count with it, for a snapshot without noLogLimit (WQ40)
 constexpr std::size_t QUEST_LOG_SLOTS = 25;
 constexpr std::size_t QUEST_COUNTERS = 4;
+constexpr std::size_t QUEST_ITEMS = 6;  // the core's item objectives per quest
 constexpr std::size_t TAXI_WORDS = 14;  // PlayerTaxi's mask
 
 struct Place
@@ -37,6 +43,7 @@ struct QuestSlot
     std::uint32_t quest{0};
     std::uint32_t state{0};  // the quest log slot's state flags
     std::array<std::uint16_t, QUEST_COUNTERS> counters{};
+    std::array<std::uint16_t, QUEST_ITEMS> items{};  // held for the quest's item objectives (the quest status's counts)
 };
 
 struct Skill
@@ -62,6 +69,15 @@ struct ProfessionRung
     std::uint32_t reqLevel{0};
 };
 
+// A profession material the bot holds (professions WR11, FillUpkeep): a trade good, reagent, gem or recipe item, its
+// units in the bags and in the bank
+struct MaterialHeld
+{
+    std::uint32_t item{0};
+    std::uint32_t bags{0};
+    std::uint32_t bank{0};
+};
+
 // A weapon the bot wields or carries, by the weapon skill line it needs (upkeep WU15a)
 struct OwnedWeapon
 {
@@ -77,7 +93,6 @@ struct StockItem
     std::uint16_t kinds{0};    // a bit per UpkeepStock (StockMask)
     std::uint8_t diet{0};      // the pet food bit (FoodType - 1); 0 = no pet eats it
     std::uint8_t subClass{0};  // the item's subclass: ammo counts only the ranged weapon's (arrow 2, bullet 3)
-    std::uint8_t level{0};     // the item's required level: poison counts only the grade the bot keeps
     std::uint32_t damage{0};   // ammo: its damage x 1000 as the item usage compares it (UpkeepItemFacts::ammoDamage)
     std::uint32_t lot{1};      // the item's vendor lot (BuyCount): the stock rule keeps a lot less one above the target
 };
@@ -106,13 +121,26 @@ struct Snapshot
     std::uint32_t money{0};
     std::uint16_t bagSlots{0};  // general slots: the backpack and plain bags
     std::uint16_t bagFree{0};
+    bool unarmed{false};  // no weapon in the main hand: no creature stop (WPC10)
     std::uint8_t durabilityPercent{100};
     std::uint8_t lowestDurabilityPercent{100};  // the most worn equipped item
     std::uint8_t brokenItems{0};                // equipped items at durability 0
     std::uint32_t repairCost{0};                // copper to repair every worn item, the core's formula, no discount
+    std::uint32_t repairCheapest{0};            // copper for the cheapest worn item (RepairLevel's money test)
     std::vector<Skill> skills;                  // riding and the professions the bot has
     std::vector<QuestSlot> quests;
+    bool noLogLimit{false};  // the log has no limit (questing WQ40, Player::HasUnlimitedQuestLog): no rule for room
     std::vector<std::uint32_t> rewardedQuests;  // sorted
+    // The game's answer (questing WQ41a, decision WQ.47): the quests of the index the core's CanTakeQuest lets the
+    // bot take now, sorted; filled by FillTakeable on the bot's map thread, empty in a snapshot built without it
+    std::vector<std::uint32_t> takeable;
+    // questing-2 QS5 (d): the quests of the log and of takeable whose best reward item closes lag on its slot, with
+    // the lag in tenths of a weighted level (strength SG9, Strength::ClosedLag), sorted by quest; filled by
+    // FillUpgrades on the bot's map thread (the planner's threads score no item), empty in a snapshot built without it
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> upgrades;
+    // questing-4 QU12: the same quests whose chain pays an upgrade further on, with Take::ChainUpgrade's tenths, sorted
+    // by quest; filled with upgrades
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> chainUpgrades;
     bool hasHearthstone{false};
     Place hearth;
     std::uint32_t hearthCooldownMs{0};
@@ -121,8 +149,25 @@ struct Snapshot
     float runSpeed{0.0f};
     bool mounted{false};
     std::uint8_t groupSize{0};  // 0 = no group
-    std::uint32_t sickMs{0};    // resurrection sickness left at takenMs (upkeep WU16); 0 = not sick
-    Goal currentGoal;           // WT16 fills the goals
+    // Groups and guilds WS3a: the bot's learned worth in hundredths (Awareness::WorthHundredths; 0 unknown: the login
+    // prior) and its health in percent, its fight strength's inputs (EliteQuest::Fighter)
+    std::uint32_t worthHundredths{0};
+    std::uint8_t healthPct{100};
+    // The live group purpose the bot serves (groups and guilds WS1a: its group's, or its own as an asker alone): kind
+    // and state as GroupPurposeRules' numbers; asked: the bot asked for it; its asker and meeting place (WS12d: a
+    // Gathering purpose's own Join goes there)
+    bool purpose{false};
+    std::uint8_t purposeKind{0};
+    std::uint8_t purposeState{0};
+    bool purposeAsked{false};
+    std::uint32_t purposeAsker{0};
+    Place purposePlace;
+    // The own side's capital spots while the bot asks and its step is city (WS12e); empty otherwise
+    std::vector<Place> cities;
+    std::uint32_t sickMs{0};        // resurrection sickness left at takenMs (upkeep WU16); 0 = not sick
+    bool sickErrandOpen{false};     // sick, and recover handed the bot over: restored on a clear point (NR3)
+    std::optional<Place> sickRest;  // NR3: where a sick bot rests: a clear point (its own, or recover's FindSafePoint)
+    Goal currentGoal;               // WT16 fills the goals
     // What the upkeep needs rules read (upkeep plan WU2, FillUpkeep in PlannerUpkeep.cpp)
     std::vector<StockItem> stock;  // the backpack and every bag, one entry per item id
     std::uint8_t petDiet{0};       // the hunter pet's diet (bit FoodType - 1); 0 = unknown
@@ -145,13 +190,17 @@ struct Snapshot
     // Bit i: the abilities the class list's spell i needs that are on neither list (talents, racials, quest spells
     // such as Summon Warhorse) are all known
     std::vector<std::uint64_t> offListMetClassSpells;
-    // Bit i: the class list's spell i is known and cast without its reagents (Player::CanNoReagentCast: Glyph of
-    // Renewed Life frees Reincarnation's Ankh); only the reagent spells' positions are filled
-    std::vector<std::uint64_t> reagentFreeClassSpells;
+    // The reagent items of the class spells the bot knows and pays reagents for, sorted
+    // (ItemUsageValue::ClassSpellReagents)
+    std::vector<std::uint32_t> knownReagents;
     // The riding skill the bot's best known mount of each kind needs; a riding rank is complete with a mount of its
     // skill or better (WU14). The travel shares are no snapshot fields: the needs read them from the slot measure
     std::uint16_t groundMountSkill{0};
     std::uint16_t flyingMountSkill{0};
+    // The gear part of the bot's lag (strength SG3, StrengthRules.h), from the 19 equipment slots: level and gearLag
+    // set, training and riding 0 (StrengthRead.h CompleteParts fills them from the needs list); the slots counted
+    Strength::Parts strength;
+    std::uint8_t strengthSlots{0};
     // The owned-weapon-skills field (WU15a): the main hand, off hand and ranged weapons and those in the bags, a
     // skill line once each, sorted
     std::vector<OwnedWeapon> ownedWeaponSkills;
@@ -171,11 +220,29 @@ struct Snapshot
     // pole), item ids once each, sorted
     std::vector<std::uint32_t> knownRecipes;
     std::vector<std::uint32_t> toolsHeld;
+    // The skill path's held materials (WR11): bags and bank, by item; the upkeep stock keeps only its own kinds
+    std::vector<MaterialHeld> materials;
 
     // The professions the needs read (WR4a, FillUpkeep): the bot's person, the rank ladder of each of its professions
     // (the rungs a trainer teaches, by skill then cap); the tools' vendors are the upkeep index's Tool offers (WR5b)
     std::optional<ProfessionRules::BotProfessions> person;
     std::vector<ProfessionRung> ladders;
+
+    // What a gatherer knows of its zone's spawn points (WR13d, GatherLive.cpp FillGatherSight; a herbalist or miner
+    // only): those within its sight (the map's visibility range) that hold a node, and those within it that hold none
+    // or that it took or found empty within their respawn (Gather::Memory); spawn ids, sorted. The circuit counts
+    // the first as up and leaves the second out (Gather::ApplySight)
+    std::vector<std::uint32_t> gatherUp;
+    std::vector<std::uint32_t> gatherDown;
+    // The places the record of failed attempts refuses as the bot plans (Gather::RefusedPlaces): no stop of a gather
+    // circuit is within them (Gather::DropRefused, professions WPC9)
+    std::vector<WorldTravel::SightPoint> gatherRefused;
+    // A gather status here ended for danger within the planner's block time: no circuit (Gather::DangerStall, WPC27c)
+    bool gatherStalled{false};
+
+    // The route search's own view of the bot as a trip asks it (planning WN1a, PlannerRouteCost.h): filled on the map
+    // thread with the rest, transports on and the test constraints applied; its points and taxi mask are its own copy
+    TravelRoute::Snapshot route;
 
     std::uint32_t StockCount(std::uint16_t kindBit) const
     {
@@ -189,12 +256,17 @@ struct Snapshot
     std::size_t ApproxBytes() const
     {
         return sizeof(Snapshot) + skills.capacity() * sizeof(Skill) + quests.capacity() * sizeof(QuestSlot) +
-               rewardedQuests.capacity() * sizeof(std::uint32_t) + stock.capacity() * sizeof(StockItem) +
+               (rewardedQuests.capacity() + takeable.capacity()) * sizeof(std::uint32_t) +
+               stock.capacity() * sizeof(StockItem) +
+               (upgrades.capacity() + chainUpgrades.capacity()) * sizeof(upgrades[0]) +
                ownedWeaponSkills.capacity() * sizeof(OwnedWeapon) +
-               (knownRecipes.capacity() + toolsHeld.capacity()) * sizeof(std::uint32_t) +
-               ladders.capacity() * sizeof(ProfessionRung) +
-               (knownClassSpells.capacity() + reagentFreeClassSpells.capacity() + knownRidingSpells.capacity() +
-                canLearnClassSpells.capacity() + canLearnRidingSpells.capacity() + offListMetClassSpells.capacity()) *
+               (knownReagents.capacity() + knownRecipes.capacity() + toolsHeld.capacity() + gatherUp.capacity() +
+                gatherDown.capacity()) *
+                   sizeof(std::uint32_t) +
+               gatherRefused.capacity() * sizeof(WorldTravel::SightPoint) +
+               ladders.capacity() * sizeof(ProfessionRung) + materials.capacity() * sizeof(MaterialHeld) +
+               (knownClassSpells.capacity() + knownRidingSpells.capacity() + canLearnClassSpells.capacity() +
+                canLearnRidingSpells.capacity() + offListMetClassSpells.capacity()) *
                    sizeof(std::uint64_t);
     }
 };

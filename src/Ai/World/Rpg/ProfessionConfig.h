@@ -27,9 +27,6 @@ struct ProfessionConfig
     // Craft.VisitDeadlineSeconds (60-3600): seconds a craft visit (the walk to a station included) may take before it
     // is given up
     std::uint32_t CraftVisitDeadlineSeconds = 900;
-    // Fish.TripDeadlineSeconds (60-3600): seconds a fishing trip (the walk to the water included) may take before it
-    // is given up
-    std::uint32_t FishTripDeadlineSeconds = 1200;
     // VisitStepSeconds (1-60): seconds one step of a profession visit (a trainer's answer, a cast's result) may wait
     std::uint32_t VisitStepSeconds = 10;
     // Share.<Craft> (0-100): the global share of each craft over the roster, in the order of ProfessionRules::CRAFTS
@@ -53,17 +50,15 @@ std::string ProfessionUnreachableCrafts(ProfessionConfig const& config);
 
 extern ConfigFamily<ProfessionConfig> const ProfessionFamily;
 
+// The one instance (ProfessionConfig.cpp), filled by the config walk. Only PlayerbotAIConfig's constructor calls this:
+// readers use sPlayerbotAIConfig.Professions.
+ProfessionConfig& ProfessionConfigStorage();
+
 // The professions plan's words (PLAN 3.15), fixed here once; .claude/docs/world-log.md lists them
 namespace Professions
 {
-// Event types. The honesty row of a profession grant that still happens is HonestyProfession:
-// EventLog::Honesty(bot, HONESTY_PROFESSION, site), the word of UpkeepKind::Profession (UpkeepRules.h)
-constexpr char const* HONESTY_PROFESSION = "Profession";
-constexpr char const* EVENT_PROFESSION_HELD =
-    "ProfessionHeld";  // a bot's professions and skill, at login and on change
-constexpr char const* EVENT_PROFESSION_VISIT = "ProfessionVisit";  // a profession trainer stop: what was bought
-constexpr char const* EVENT_CRAFT_VISIT = "CraftVisit";            // how a craft visit ended, what was made
-constexpr char const* EVENT_FISH_TRIP = "FishTrip";                // how a fishing trip ended, what was caught
+// Event types: ProfessionHeld (a bot's professions and skill, at login and on change). The honesty row of a profession
+// grant that still happens is HonestyProfession: EventLog::Honesty(bot, HonestyKind::Profession, site)
 
 // The `profession` decision row's choices and reasons (WorldLogFormat::DecisionKind::Profession)
 enum class Choice : std::uint8_t
@@ -76,11 +71,17 @@ enum class Choice : std::uint8_t
     Gather,
     Fish,
     Keep,
-    Skip
+    Skip,
+    Disenchant,
+    Estimate,  // WR25a: a circuit's or fishing trip's plan, written beside its start row
+    TimedOut,  // WPC8: the trace of a stop written off timed_out at a live node, written beside its stop row
+    Town,      // economy EC15b: a lagging line's town run planned, or why none is (a trip's plan, once per change)
+    Reagent    // economy EC15b: a town run's reagents bought at its supply vendor
 };
-constexpr std::size_t CHOICE_COUNT = 9;
-constexpr std::array<std::string_view, CHOICE_COUNT> CHOICE_WORDS = {"learn",  "rank", "recipe", "tool", "craft",
-                                                                     "gather", "fish", "keep",   "skip"};
+constexpr std::size_t CHOICE_COUNT = 14;
+constexpr std::array<std::string_view, CHOICE_COUNT> CHOICE_WORDS = {
+    "learn", "rank", "recipe",     "tool",     "craft",     "gather", "fish",
+    "keep",  "skip", "disenchant", "estimate", "timed_out", "town",   "reagent"};
 
 enum class Reason : std::uint8_t
 {
@@ -98,13 +99,38 @@ enum class Reason : std::uint8_t
     NoSource,
     NoStation,
     GoldShort,
-    Locked
+    Locked,
+    Interest,  // WR16b: a fishing trip for the fishing interest's pleasure
+    Trip,      // WR25a: the estimate row of a fishing trip
+    Yield,     // WR19c: what a harvest gave, one row per item looted from a node or a skinned corpse
+    Sale,      // auction house WA7b: a craft row of casts whose products the bot sells
+    BagsFull,  // WPC9: no gather circuit, the bags are above the gather status's limit (value: percent used)
+    Unarmed,   // WPC10: no creature stop, no weapon in the main hand (value: stops refused)
+    NoRecipe,  // planner PN9: a craft visit made nothing, its spell is no recipe of the index
+    NotReady,  // planner PN9: a craft visit made nothing, the core refused the cast (the debug line names the result)
+    WithinReach,        // WPC29d: a status's nodes and hides within reach, taken or not, by cause (WPC.26's counts)
+    Bought,             // WPC18: a disenchant of a green the bot bought at auction for its skill path
+    WithinReachByLine,  // economy EC2b: WithinReach's status split by gathering line (above skill, no room, untaken)
+    Planned,            // economy EC15b: the town row of a run the trip makes
+    Taught              // economy EC17: a trainer taught the learn, rank or recipe (before it `access`, as a refusal)
 };
-constexpr std::size_t REASON_COUNT = 15;
+constexpr std::size_t REASON_COUNT = 28;
 constexpr std::array<std::string_view, REASON_COUNT> REASON_WORDS = {
-    "use_soon",      "held_recipe", "access",     "income",       "cheapest_point",
-    "supply",        "on_the_way",  "circuit",    "not_worth_it", "detour_too_long",
-    "too_dangerous", "no_source",   "no_station", "gold_short",   "locked"};
+    "use_soon",       "held_recipe",
+    "access",         "income",
+    "cheapest_point", "supply",
+    "on_the_way",     "circuit",
+    "not_worth_it",   "detour_too_long",
+    "too_dangerous",  "no_source",
+    "no_station",     "gold_short",
+    "locked",         "interest",
+    "trip",           "yield",
+    "sale",           "bags_full",
+    "unarmed",        "no_recipe",
+    "not_ready",      "within_reach",
+    "bought",         "within_reach_by_line",
+    "planned",        "taught",
+};
 
 constexpr std::string_view ChoiceWord(Choice choice)
 {

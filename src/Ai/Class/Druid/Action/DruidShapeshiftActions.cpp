@@ -6,6 +6,25 @@
 
 #include "DruidShapeshiftActions.h"
 #include "Playerbots.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
+
+std::vector<NextAction> druid::LeaveFormFor(PlayerbotAI* botAI, std::string const& spell)
+{
+    ShapeshiftForm const form = botAI->GetBot()->GetShapeshiftForm();
+    if (form == FORM_NONE)
+        return {};
+
+    uint32 const spellId = botAI->GetAiObjectContext()->GetValue<uint32>("spell id", spell)->Get();
+    SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellId);
+    if (!info || info->CheckShapeshift(form) == SPELL_CAST_OK)
+        return {};
+
+    if (form == FORM_TREE)
+        return {NextAction("cancel tree form")};
+
+    return {NextAction("caster form")};
+}
 
 bool CastBearFormAction::isUseful()
 {
@@ -15,6 +34,26 @@ bool CastBearFormAction::isUseful()
 bool CastBearFormAction::isPossible()
 {
     return CastBuffSpellAction::isPossible() && !botAI->HasAura("dire bear form", GetTarget());
+}
+
+std::vector<NextAction> CastBearFormAction::getPrerequisites()
+{
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell), CastBuffSpellAction::getPrerequisites());
+}
+
+std::vector<NextAction> CastDireBearFormAction::getPrerequisites()
+{
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell), CastBuffSpellAction::getPrerequisites());
+}
+
+std::vector<NextAction> CastCatFormAction::getPrerequisites()
+{
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell), CastBuffSpellAction::getPrerequisites());
+}
+
+std::vector<NextAction> CastMoonkinFormAction::getPrerequisites()
+{
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell), CastBuffSpellAction::getPrerequisites());
 }
 
 std::vector<NextAction> CastDireBearFormAction::getAlternatives()

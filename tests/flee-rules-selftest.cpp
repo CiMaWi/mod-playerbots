@@ -245,6 +245,19 @@ void TestEpisode()
     Check(!flight.stood && !flight.active && !Due(flight, false, true) && Due(flight, true, true),
           "episode: a death resets the stand and the flight");
 }
+// AW43: a step off the navmesh (a deck the mesh does not cover) does not leave the ground the bot stands on
+void TestStepGround()
+{
+    float const drop = 5.0f;
+    Check(StepKeepsGround(false, true, 149.4f, 105.8f, drop), "step: on the mesh the path decides, not the ground");
+    Check(!StepKeepsGround(true, true, 149.4f, 105.8f, drop), "step: off the mesh over a drop is a wall");
+    Check(!StepKeepsGround(true, true, 149.4f, -100000.0f, drop), "step: off the mesh with no ground below is a wall");
+    Check(StepKeepsGround(true, true, 149.4f, 149.4f, drop), "step: off the mesh on flat ground is taken");
+    Check(StepKeepsGround(true, true, 149.4f, 145.0f, drop), "step: off the mesh down a small drop is taken");
+    Check(StepKeepsGround(true, true, 149.4f, 152.0f, drop), "step: off the mesh uphill is taken");
+    Check(StepKeepsGround(true, false, 10.0f, -40.0f, drop), "step: swimming over deep water is taken");
+    Check(StepKeepsGround(true, false, 149.4f, 105.8f, drop), "step: flying over a drop is taken");
+}
 }  // namespace
 
 int main()
@@ -256,6 +269,7 @@ int main()
     TestBound();
     TestDue();
     TestEpisode();
+    TestStepGround();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

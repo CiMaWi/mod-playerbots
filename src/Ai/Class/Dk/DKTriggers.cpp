@@ -10,13 +10,6 @@
 #include "SharedDefines.h"
 #include <string>
 
-bool DKPresenceTrigger::IsActive()
-{
-    Unit* target = GetTarget();
-    return !botAI->HasAura("blood presence", target) && !botAI->HasAura("unholy presence", target) &&
-           !botAI->HasAura("frost presence", target);
-}
-
 bool PestilenceGlyphTrigger::IsActive()
 {
     if (!SpellTrigger::IsActive())
@@ -73,5 +66,5 @@ bool DeathAndDecayCooldownTrigger::IsActive()
     if (!spellId)
         return true;
 
-    return bot->GetSpellCooldownDelay(spellId) >= 2000;
+    return bot->GetSpellHistory()->GetRemainingCooldown(spellId) >= 2000;
 }

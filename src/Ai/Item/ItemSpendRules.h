@@ -137,6 +137,8 @@ struct SpendCase
     float thrift{0.0f};
     float daring{0.0f};
     bool control{false};
+    std::uint8_t members{1};  // WI21a: a group item's members who gain (the user too); its share is per member
+    bool trip{false};  // WI21e: the saving is trips spared out of a fight (a repair bot): no fight gate (won, danger)
 };
 
 struct SpendVerdict
@@ -168,56 +170,143 @@ inline float Strength(NearUnit const& unit, std::uint8_t botLevel)
 }
 }  // namespace SpendDetail
 
-// 0 (no danger) .. 1 (the bot dies), pure; see the header comment for its shape
-inline float Danger(Situation const& situation)
+// Combat foundation CF17a (CF.124, DE 3.1): one danger value for item use and combat alike, the bot's own and its
+// group's over one fight length. The own value is Danger's shape above. The group's: the bot and the group members
+// the sample lists (alive, on its map, within 40 yd, in sight; party or raid; pets are no members) live their health
+// summed in lives over the group's expected loss in lives a second (the enemies whose victim is one of them,
+// NearUnit::onGroup, at full strength, the fight's other enemies, an enemy on a pet among them, at WAITING_SHARE),
+// never measured: only the bot's own health has a history. With no member listed the group's value is the own. A
+// living boss in the fight raises the group's danger to at least BOSS_DANGER (players treat every boss as a fight
+// for cooldowns); the own value has no floor, so defensives stay on the bot's own exposure. Readers (DE 3.1):
+// defensives, self-heals and breaking out read the own value; cooldowns and control the higher of the two.
+constexpr float BOSS_DANGER = 0.68f;         // [E] one elite alone, above every reader's 0.4
+constexpr float NO_LOSS_SECONDS = 3600.0f;   // the life seconds written when nothing takes health (and their cap)
+constexpr float DANGER_RATIO_CAP = 1000.0f;  // fight seconds over life seconds are held below this
+
+struct FightDanger
 {
+    float danger{0.0f};                 // the bot's own, 0..1 (Danger)
+    float liveS{NO_LOSS_SECONDS};       // the seconds the bot lives at its loss
+    float fightS{0.0f};                 // the seconds the fight lasts, shared by the group (one number for both)
+    float groupDanger{0.0f};            // the group's, 0..1, at least BOSS_DANGER while a boss lives
+    float groupLiveS{NO_LOSS_SECONDS};  // the seconds the group lives at its expected loss
+    float topEnemyLeft{0.0f};           // the highest health share (0..1) of the fight's living enemies (CF.189)
+};
+
+namespace SpendDetail
+{
+inline float DangerOfRatio(float ratio)  // r^2 / (1 + r^2), r capped
+{
+    float const capped = std::min(ratio, DANGER_RATIO_CAP);
+    float const square = capped * capped;
+    return std::clamp(square / (1.0f + square), 0.0f, 1.0f);
+}
+
+inline float LiveSeconds(float lives, float lossPerSecond)
+{
+    return lossPerSecond > 0.0f ? std::min(lives / lossPerSecond, NO_LOSS_SECONDS) : NO_LOSS_SECONDS;
+}
+}  // namespace SpendDetail
+
+// The own and the group's danger of the situation, pure; see the comments above for their shapes
+inline FightDanger FightDangerOf(Situation const& situation)
+{
+    FightDanger result;
     if (!situation.inFight || situation.fightEnded)
-        return 0.0f;
+        return result;
 
     float const health = SpendDetail::Fraction(situation.healthPct, 1.0f);
-    if (health <= 0.0f)
-        return 1.0f;
-
     float fightSeconds = 0.0f;
-    float attack = 0.0f;   // the strength of the enemies hitting the bot
-    float waiting = 0.0f;  // the strength of the fight's other enemies (held, fleeing, coming, on someone else)
+    float attack = 0.0f;        // the strength of the enemies hitting the bot
+    float waiting = 0.0f;       // the strength of the fight's other enemies (held, fleeing, coming, on someone else)
+    float groupAttack = 0.0f;   // the strength of the enemies hitting the bot or a member
+    float groupWaiting = 0.0f;  // the strength of the fight's other enemies (held, fleeing, coming, on a pet)
+    float lives = std::max(health, 0.0f);  // the group's health in lives: the bot's share and each listed member's
+    bool members = false;
+    bool boss = false;
     std::size_t const count = std::min<std::size_t>(situation.unitCount, MAX_NEAR);
     for (std::size_t i = 0; i < count; ++i)
     {
         NearUnit const& unit = situation.units[i];
-        if (unit.friendly || !unit.inFight)
+        if (unit.friendly)
+        {
+            // a friendly unit of the sample is a group member (SampleGroup); a body lies there with no health
+            float const share = SpendDetail::Fraction(unit.healthPct, 0.0f);
+            if (share > 0.0f)
+            {
+                lives += share;
+                members = true;
+            }
+            continue;
+        }
+        if (!unit.inFight)
             continue;
 
         float const left = SpendDetail::Fraction(unit.healthPct, 1.0f);
         if (left <= 0.0f)
             continue;
 
+        result.topEnemyLeft = std::max(result.topEnemyLeft, left);
         float const strength = SpendDetail::Strength(unit, situation.level);
         fightSeconds += KILL_SECONDS * left * strength;
-        if (unit.onBot && !unit.controlled && !unit.flees)
+        bool const hits = !unit.held && !unit.flees;
+        if (unit.onBot && hits)
             attack += strength;
         else
             waiting += strength;
+        if ((unit.onBot || unit.onGroup) && hits)
+            groupAttack += strength;
+        else
+            groupWaiting += strength;
+        boss = boss || unit.rank == Rank::Boss;
     }
     float const group = static_cast<float>(std::max<std::uint8_t>(situation.groupSize, 1));
     fightSeconds /= group;
-    if (fightSeconds <= 0.0f)
-        return 0.0f;
+    result.fightS = std::max(fightSeconds, 0.0f);
 
-    // The loss per second as a share of the bot's health: measured, else expected from the enemies (header comment)
-    float loss = 0.0f;
-    float const measured = situation.healthLossPerSecond;
-    if (situation.maxHealth > 0 && !std::isnan(measured) && measured > 0.0f)
-        loss = std::min(measured / static_cast<float>(situation.maxHealth), 1.0f);
-    else
-        loss = (attack + WAITING_SHARE * waiting / group) / KILLED_SECONDS;
-    if (loss <= 0.0f)
-        return 0.0f;
+    // The own: the loss per second as a share of the bot's health, measured, else expected (the header comment)
+    if (health <= 0.0f)
+    {
+        result.danger = 1.0f;
+        result.liveS = 0.0f;
+    }
+    else if (fightSeconds > 0.0f)
+    {
+        float loss = 0.0f;
+        float const measured = situation.healthLossPerSecond;
+        if (situation.maxHealth > 0 && !std::isnan(measured) && measured > 0.0f)
+            loss = std::min(measured / static_cast<float>(situation.maxHealth), 1.0f);
+        else
+            loss = (attack + WAITING_SHARE * waiting / group) / KILLED_SECONDS;
+        if (loss > 0.0f)
+        {
+            result.danger = SpendDetail::DangerOfRatio(fightSeconds * loss / health);  // fight over life seconds
+            result.liveS = SpendDetail::LiveSeconds(health, loss);
+        }
+    }
 
-    float const ratio = std::min(fightSeconds * loss / health, 1000.0f);  // fight seconds over life seconds
-    float const square = ratio * ratio;
-    return std::clamp(square / (1.0f + square), 0.0f, 1.0f);
+    // The group's: expected only; with no member listed, the own
+    if (!members)
+    {
+        result.groupDanger = result.danger;
+        result.groupLiveS = result.liveS;
+    }
+    else if (fightSeconds > 0.0f && lives > 0.0f)
+    {
+        float const groupLoss = (groupAttack + WAITING_SHARE * groupWaiting) / KILLED_SECONDS;
+        if (groupLoss > 0.0f)
+        {
+            result.groupDanger = SpendDetail::DangerOfRatio(fightSeconds * groupLoss / lives);
+            result.groupLiveS = SpendDetail::LiveSeconds(lives, groupLoss);
+        }
+    }
+    if (boss)
+        result.groupDanger = std::max(result.groupDanger, BOSS_DANGER);
+    return result;
 }
+
+// 0 (no danger) .. 1 (the bot dies), pure; see the header comment for its shape
+inline float Danger(Situation const& situation) { return FightDangerOf(situation).danger; }
 
 // What a death costs: the corpse run at the bot's earning rate plus the repair bill
 inline std::uint32_t DeathCopper(std::uint32_t earnCopperPerMinute, std::uint32_t repairCopper)
@@ -254,13 +343,13 @@ inline SpendVerdict Spend(SpendCase const& spendCase)
     SpendReason gate = SpendReason::Count;
     if (spendCase.control)
         gate = SpendReason::Control;
-    else if (spendCase.won)
+    else if (spendCase.won && !spendCase.trip)
         gate = SpendReason::Won;
     else if (spendCase.freeReadySameNeed)
         gate = SpendReason::FreeReady;
     else if (spendCase.potion && spendCase.potionDrunk)
         gate = SpendReason::PotionKept;
-    else if (danger <= 0.0f)
+    else if (danger <= 0.0f && !spendCase.trip)
         gate = SpendReason::NoDanger;
     if (gate != SpendReason::Count)
     {
@@ -271,6 +360,7 @@ inline SpendVerdict Spend(SpendCase const& spendCase)
     float share = DeathShare(spendCase.kind);
     if (spendCase.kind == Kind::DamageArea)
         share *= static_cast<float>(spendCase.hits);
+    share *= static_cast<float>(std::max<std::uint8_t>(spendCase.members, 1));
     float const chance = std::min(danger * share, danger);
 
     float const death = chance * static_cast<float>(spendCase.deathCopper) *

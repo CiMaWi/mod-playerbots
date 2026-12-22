@@ -85,17 +85,34 @@ void NewRpgStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     );
     triggers.push_back(
         new TriggerNode(
+            "do fish status",
+            {
+                NextAction("new rpg do fish", 3.0f)
+            }
+        )
+    );
+    triggers.push_back(
+        new TriggerNode(
+            "do join status",
+            {
+                NextAction("new rpg do join", 3.0f)
+            }
+        )
+    );
+    triggers.push_back(
+        new TriggerNode(
             "errands status",
             {
                 NextAction("new rpg errands", 3.0f)
             }
         )
     );
+    // Ahead of the holder's executor (3.0): the follower is a held trip's one stepper (WT64b)
     triggers.push_back(
         new TriggerNode(
-            "travel status",
+            "trip held",
             {
-                NextAction("new rpg travel", 3.0f)
+                NextAction("new rpg travel", 3.1f)
             }
         )
     );
@@ -108,39 +125,13 @@ void NewRpgStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
             }
         )
     );
-    // A running mailbox visit holds the bot until it ends: above the errand start and the status update
+    // A running mailbox, bank or craft visit holds the bot until it ends: above the errand start and the status update
+    // (a bot runs one visit at a time)
     triggers.push_back(
         new TriggerNode(
-            "mail visit active",
+            "visit active",
             {
-                NextAction("new rpg mail visit", 13.0f)
-            }
-        )
-    );
-    // A running banker visit holds the bot the same way (a bot runs one visit at a time: the bank command refuses
-    // while a mailbox visit runs)
-    triggers.push_back(
-        new TriggerNode(
-            "bank visit active",
-            {
-                NextAction("new rpg bank visit", 13.0f)
-            }
-        )
-    );
-    // And a running craft visit, through its casts (one visit at a time across the three kinds)
-    triggers.push_back(
-        new TriggerNode(
-            "craft visit active",
-            {
-                NextAction("new rpg craft visit", 13.0f)
-            }
-        )
-    );
-    triggers.push_back(
-        new TriggerNode(
-            "inn bind",
-            {
-                NextAction("new rpg start inn", 12.0f)
+                NextAction("new rpg visit", 13.0f)
             }
         )
     );
@@ -148,7 +139,5 @@ void NewRpgStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 
 void NewRpgStrategy::InitMultipliers(std::vector<Multiplier*>& multipliers)
 {
-    multipliers.push_back(new NewRpgQuestGiverMultiplier(botAI));
-    multipliers.push_back(new NewRpgSickMultiplier(botAI));
-    multipliers.push_back(new NewRpgDoQuestMultiplier(botAI));
+    multipliers.push_back(new NewRpgGrindMultiplier(botAI));
 }

@@ -7,8 +7,12 @@
 #include "ItemFightTriggers.h"
 
 #include "AiObjectContext.h"
+#include "Awareness.h"
 #include "FleeRules.h"
+#include "GameObject.h"
 #include "Group.h"
+#include "ItemBotFacts.h"
+#include "ItemFightActions.h"
 #include "ItemUsable.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -53,8 +57,37 @@ bool ItemFlightTrigger::IsActive()
         return false;
     ItemUse::KindMask const kinds = ItemUse::FightKindsOf(botAI);
     if ((!ItemUse::HasEntryFor(kinds, ItemUse::Need::Speed) && !ItemUse::HasEntryFor(kinds, ItemUse::Need::Protect)) ||
-        !context->GetValue<FleeRules::Flight&>("flee flight")->Get().active)
+        (!Awareness::Fleeing(botAI) && !context->GetValue<FleeRules::Flight&>("flee flight")->Get().active))
         return false;
     ItemUse::Offer const& offer = ItemUse::FightOffer(botAI);
     return offer.any && (offer.need == ItemUse::Need::Speed || offer.need == ItemUse::Need::Protect);
+}
+
+bool GroupObjectTrigger::IsActive()
+{
+    if (!bot->GetGroup() || bot->IsInCombat() || !bot->IsAlive() || bot->IsInFlight())
+        return false;
+    GuidVector const objects = *context->GetValue<GuidVector>("nearest game objects");
+    for (ObjectGuid const guid : objects)
+        if (GameObject* object = botAI->GetGameObject(guid))
+            if (ItemUse::GroupObjectKindOf(object->GetEntry()) != ItemUse::GroupObjectKind::Count &&
+                bot->GetExactDist(object) <= ItemUse::GROUP_OBJECT_WALK_YARDS)
+                return true;
+    return false;
+}
+
+bool RepairAtSummonedTrigger::IsActive()
+{
+    if (bot->IsInCombat() || !bot->IsAlive() || bot->IsInFlight())
+        return false;
+    return ItemUse::RepairBotNear(botAI, bot) && ItemUse::GearWantsRepair(bot);
+}
+
+bool GroupPlaceTrigger::IsActive()
+{
+    if (!bot->GetGroup() || bot->IsInCombat() || !bot->IsAlive() || bot->IsInFlight() ||
+        !ItemUse::AtGroupHold(botAI, static_cast<std::uint8_t>(kind)))
+        return false;
+    return kind == ItemUse::GroupObjectKind::Feast ? ItemUse::FeastItemOf(bot) != nullptr
+                                                   : ItemUse::RitualSpellOf(bot, kind) != 0;
 }

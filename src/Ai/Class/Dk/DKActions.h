@@ -34,8 +34,6 @@ class CastDeathchillAction : public CastBuffSpellAction
 {
 public:
     CastDeathchillAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "deathchill") {}
-
-    std::vector<NextAction> getPrerequisites() override;
 };
 
 class CastDarkCommandAction : public CastSpellAction
@@ -46,33 +44,6 @@ public:
 
 BEGIN_RANGED_SPELL_ACTION(CastDeathGripAction, "death grip")
 END_SPELL_ACTION()
-
-// Unholy presence
-class CastUnholyMeleeSpellAction : public CastMeleeSpellAction
-{
-public:
-    CastUnholyMeleeSpellAction(PlayerbotAI* botAI, std::string const spell) : CastMeleeSpellAction(botAI, spell) {}
-
-    std::vector<NextAction> getPrerequisites() override;
-};
-
-// Frost presence
-class CastFrostMeleeSpellAction : public CastMeleeSpellAction
-{
-public:
-    CastFrostMeleeSpellAction(PlayerbotAI* botAI, std::string const spell) : CastMeleeSpellAction(botAI, spell) {}
-
-    std::vector<NextAction> getPrerequisites() override;
-};
-
-// Blood presence
-class CastBloodMeleeSpellAction : public CastMeleeSpellAction
-{
-public:
-    CastBloodMeleeSpellAction(PlayerbotAI* botAI, std::string const spell) : CastMeleeSpellAction(botAI, spell) {}
-
-    std::vector<NextAction> getPrerequisites() override;
-};
 
 class CastRuneStrikeAction : public CastMeleeSpellAction
 {
@@ -159,11 +130,23 @@ public:
 BEGIN_MELEE_SPELL_ACTION(CastCorpseExplosionAction, "corpse explosion")
 END_SPELL_ACTION()
 
-BEGIN_MELEE_SPELL_ACTION(CastAntiMagicShellAction, "anti magic shell")
-END_SPELL_ACTION()
+class CastAntiMagicShellAction : public CastBuffSpellAction
+{
+public:
+    CastAntiMagicShellAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "anti-magic shell") {}
+};
 
-BEGIN_MELEE_SPELL_ACTION(CastAntiMagicZoneAction, "anti magic zone")
-END_SPELL_ACTION()
+class CastLichborneAction : public CastBuffSpellAction
+{
+public:
+    CastLichborneAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "lichborne") {}
+};
+
+class CastAntiMagicZoneAction : public CastBuffSpellAction
+{
+public:
+    CastAntiMagicZoneAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "anti-magic zone") {}
+};
 
 class CastChainsOfIceAction : public CastSpellAction
 {
@@ -238,12 +221,6 @@ public:
     CastHornOfWinterAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "horn of winter") {}
 };
 
-class CastImprovedIcyTalonsAction : public CastBuffSpellAction
-{
-public:
-    CastImprovedIcyTalonsAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "improved icy talons") {}
-};
-
 class CastBoneShieldAction : public CastBuffSpellAction
 {
 public:
@@ -303,6 +280,8 @@ class CastUnbreakableArmorAction : public CastBuffSpellAction
 {
 public:
     CastUnbreakableArmorAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "unbreakable armor") {}
+
+    std::vector<NextAction> getPrerequisites() override;
 };
 
 class CastVampiricBloodAction : public CastBuffSpellAction

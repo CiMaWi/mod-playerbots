@@ -10,6 +10,7 @@
 #include <chrono>
 #include <memory>
 #include <optional>
+#include <tuple>
 
 #include "AiObjectContext.h"
 #include "Bag.h"
@@ -22,11 +23,16 @@
 #include "ItemWorthRules.h"
 #include "ObjectMgr.h"
 #include "PerfMonitor.h"
+#include "PlannerRecipes.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
+#include "ProfessionRules.h"
+#include "RecipeIndex.h"
+#include "StartingHistoryRules.h"
 #include "Timer.h"
+#include "WorldTravelConfig.h"
 
 namespace ItemUse
 {
@@ -41,6 +47,7 @@ struct DemandList
     std::vector<std::uint8_t> canUse;
     std::vector<std::uint32_t> buy;
     std::vector<std::uint8_t> offered;  // WI9b: a vendor sells it to the bot; offered only: count 0
+    std::vector<std::uint8_t> made;     // WR15: the bot makes it; made only: count 0
     std::vector<DemandHeld> held;
 };
 
@@ -55,7 +62,7 @@ void AddHeld(std::vector<DemandHeld>& held, std::uint32_t entry, std::uint32_t c
 }
 
 void AddRecords(Player* bot, ItemTemplate const* proto, std::uint32_t count, std::uint64_t guid,
-                ItemUseIndex const& index, DemandList& out, bool offered)
+                ItemUseIndex const& index, DemandList& out, bool offered, bool made = false)
 {
     std::uint8_t canUse = 2;  // asked once per item: 2 not yet asked
     for (Record const& record : index.OfItem(proto->ItemId))
@@ -93,6 +100,7 @@ void AddRecords(Player* bot, ItemTemplate const* proto, std::uint32_t count, std
         out.canUse.push_back(canUse);
         out.buy.push_back(static_cast<std::uint32_t>(std::max<std::int32_t>(proto->BuyPrice, 0)));
         out.offered.push_back(offered ? 1 : 0);
+        out.made.push_back(made ? 1 : 0);
     }
 }
 
@@ -116,7 +124,8 @@ struct OfferedItem
     std::uint32_t requiredSkillRank{0};
 };
 
-// The distinct offered use items, by required level: once per index version and map thread (not per build)
+// The distinct offered use items and upkeep's food, water and poison (WU37a, demand names which a bot buys), by
+// required level: once per index version and map thread (not per build)
 std::vector<OfferedItem> const& OfferedItems(Planner::UpkeepIndex const& upkeep)
 {
     thread_local std::uint32_t version = 0;
@@ -125,11 +134,18 @@ std::vector<OfferedItem> const& OfferedItems(Planner::UpkeepIndex const& upkeep)
     if (built && version == upkeep.version)
         return items;
     items.clear();
-    // The offers are sorted by required level, item, vendor: one item's offers are neighbours
-    for (Planner::VendorOffer const& offer : upkeep.Offers(Planner::UpkeepStock::Use))
-        if (offer.GoldOnly() && !offer.requiredFaction && (items.empty() || items.back().item != offer.item))
-            items.push_back({offer.item, offer.requiredLevel, offer.classMask, offer.raceMask, offer.requiredSkill,
-                             offer.requiredSkillRank});
+    for (Planner::UpkeepStock const kind : {Planner::UpkeepStock::Use, Planner::UpkeepStock::Food,
+                                            Planner::UpkeepStock::Water, Planner::UpkeepStock::Poison})
+        for (Planner::VendorOffer const& offer : upkeep.Offers(kind))
+            if (offer.GoldOnly() && !offer.requiredFaction)
+                items.push_back({offer.item, offer.requiredLevel, offer.classMask, offer.raceMask, offer.requiredSkill,
+                                 offer.requiredSkillRank});
+    // One list by required level, then item (AddOffers stops at the first above the bot's level); an item once
+    std::sort(items.begin(), items.end(), [](OfferedItem const& a, OfferedItem const& b)
+              { return std::tie(a.requiredLevel, a.item) < std::tie(b.requiredLevel, b.item); });
+    items.erase(std::unique(items.begin(), items.end(),
+                            [](OfferedItem const& a, OfferedItem const& b) { return a.item == b.item; }),
+                items.end());
     version = upkeep.version;
     built = true;
     return items;
@@ -166,6 +182,69 @@ void AddOffers(Player* bot, DemandList& out)
     }
 }
 
+// One recipe of a supply profession (professions WR15, PLAN 3.11: cooking and first aid feed the bot itself)
+struct SupplyRecipe
+{
+    std::uint16_t skill{0};
+    std::uint32_t spell{0};
+    std::uint32_t product{0};
+};
+
+// The supply professions' recipes with a product: once per recipe index and map thread (not per build)
+std::vector<SupplyRecipe> const& SupplyRecipes(std::shared_ptr<Recipes::RecipeIndex const> const& recipes)
+{
+    thread_local std::weak_ptr<Recipes::RecipeIndex const> source;
+    thread_local std::vector<SupplyRecipe> rows;
+    if (source.lock() == recipes)
+        return rows;
+    rows.clear();
+    for (Recipes::Recipe const& recipe : recipes->Recipes())
+        if (recipe.product && (recipe.skill == static_cast<std::uint16_t>(ProfessionRules::Skill::Cooking) ||
+                               recipe.skill == static_cast<std::uint16_t>(ProfessionRules::Skill::FirstAid)))
+            rows.push_back({recipe.skill, recipe.spell, recipe.product});
+    source = recipes;
+    return rows;
+}
+
+// The use items the bot makes (WR15): the products of the cooking and first aid recipes it knows. A held one is
+// flagged made, the others join the list with a count of 0, as an offer does; demand's usable test still applies
+void AddMade(Player* bot, DemandList& out)
+{
+    std::shared_ptr<Recipes::RecipeIndex const> const recipes =
+        Planner::RecipeIndexReady() ? Planner::CurrentRecipeIndex() : nullptr;
+    if (!recipes)
+        return;
+    ItemUseIndex const& index = ItemUseIndex::Get();
+    bool const cooks = bot->HasSkill(static_cast<std::uint32_t>(ProfessionRules::Skill::Cooking));
+    bool const firstAid = bot->HasSkill(static_cast<std::uint32_t>(ProfessionRules::Skill::FirstAid));
+    if (!cooks && !firstAid)
+        return;
+    // Its own PerfMonitor row, a bot with a supply skill only (WR15: the pass's cost per demand build)
+    auto const started = std::chrono::steady_clock::now();
+    for (SupplyRecipe const& recipe : SupplyRecipes(recipes))
+    {
+        bool const skilled =
+            recipe.skill == static_cast<std::uint16_t>(ProfessionRules::Skill::Cooking) ? cooks : firstAid;
+        if (!skilled || !bot->HasSpell(recipe.spell))
+            continue;
+        bool held = false;
+        for (std::size_t i = 0; i < out.list.size(); ++i)
+            if (out.list[i].item.entry == recipe.product)
+            {
+                out.made[i] = 1;
+                held = true;
+            }
+        ItemTemplate const* proto = held ? nullptr : sObjectMgr->GetItemTemplate(recipe.product);
+        if (proto && proto->Class == ITEM_CLASS_CONSUMABLE)
+            AddRecords(bot, proto, 0, 0, index, out, false, true);
+    }
+    // Rounded to the microsecond, not cut: the pass may take less than one
+    auto const ns =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started).count();
+    if (PerformanceData* row = sPerfMonitor.acquire(PERF_MON_TOTAL, "item demand made"))
+        row->Record(static_cast<uint64>(std::max<long long>((ns + 500) / 1000, 0)));
+}
+
 void ReadBags(Player* bot, DemandList& out, bool withBank)
 {
     ItemUseIndex const& index = ItemUseIndex::Get();
@@ -175,10 +254,16 @@ void ReadBags(Player* bot, DemandList& out, bool withBank)
         if (Bag* pack = bot->GetBagByPos(bag))
             for (std::uint32_t slot = 0; slot < pack->GetBagSize(); ++slot)
                 AddItem(bot, pack->GetItemByPos(static_cast<std::uint8_t>(slot)), index, out);
-    // The bank's 28 item slots, as the bank rules read them (bank bags are not theirs)
+    // The bank's 28 item slots and its bags, as the bank rules read them (professions WR17)
     if (withBank)
+    {
         for (std::uint8_t slot = BANK_SLOT_ITEM_START; slot < BANK_SLOT_ITEM_END; ++slot)
             AddItem(bot, bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot), index, out);
+        for (std::uint8_t bag = BANK_SLOT_BAG_START; bag < BANK_SLOT_BAG_END; ++bag)
+            if (Bag* pack = bot->GetBagByPos(bag))
+                for (std::uint32_t slot = 0; slot < pack->GetBagSize(); ++slot)
+                    AddItem(bot, pack->GetItemByPos(static_cast<std::uint8_t>(slot)), index, out);
+    }
 }
 
 // Demand asks what the bot would use, not whether to coat now: the views carry no coating
@@ -227,6 +312,7 @@ DemandBuilt BuildDemand(PlayerbotAI* botAI, Player* bot, bool withBank)
 
     BuffWeights const weights = WeightsOf(bot, built.role, bags.list.empty() ? 0 : bags.list.front().item.entry);
     AddOffers(bot, bags);
+    AddMade(bot, bags);
     std::vector<BuffWeights> coatStats;
     std::vector<PoisonKind> poisonKinds;
     std::vector<DemandSkill> skills;
@@ -263,6 +349,7 @@ DemandBuilt BuildDemand(PlayerbotAI* botAI, Player* bot, bool withBank)
     input.records = bags.records;
     input.canUse = bags.canUse;
     input.offered = bags.offered;
+    input.made = bags.made;
     input.buyCopper = bags.buy;
     input.coatStats = coatStats;
     input.poisonKinds = poisonKinds;
@@ -317,5 +404,42 @@ std::uint32_t DemandWorthEach(PlayerbotAI* botAI, std::uint32_t entry)
     if (!proto || proto->Class != ITEM_CLASS_CONSUMABLE || !DemandAnswers(botAI))
         return 0;
     return WorthEachOf(DemandOf(botAI, entry), entry);
+}
+
+std::uint32_t KeptUnitsOf(PlayerbotAI* botAI, std::uint32_t entry)
+{
+    ItemTemplate const* proto = sObjectMgr->GetItemTemplate(entry);
+    Player* bot = botAI ? botAI->GetBot() : nullptr;
+    if (!proto || !bot)
+        return 0;
+
+    WorldTravel::KeptStockFacts facts;
+    facts.Hearthstone = entry == StartingHistory::ITEM_HEARTHSTONE;
+    std::uint32_t stockKeep = 0;
+    if (proto->Class == ITEM_CLASS_PROJECTILE)
+    {
+        Planner::StockDecision const stock = Planner::StockFor(bot, botAI, proto);
+        facts.UsableAmmo = stock.decided;
+        stockKeep = stock.keep;
+    }
+    else if (proto->Class == ITEM_CLASS_CONSUMABLE && DemandAnswers(botAI))
+    {
+        for (DemandKeep const& keep : DemandOf(botAI, entry).keeps)
+            if (keep.entry == entry && (keep.slot == DemandSlot::Food || keep.slot == DemandSlot::Drink))
+            {
+                facts.Provision = true;
+                stockKeep = std::max(stockKeep, keep.keepUnits);
+            }
+    }
+
+    return WorldTravel::KeptUnits(facts, stockKeep, bot->GetItemCount(entry, false));
+}
+
+bool KeptStacks::Take(Item const* item)
+{
+    auto [left, first] = keptLeft.try_emplace(item->GetEntry(), 0);
+    if (first)
+        left->second = KeptUnitsOf(botAI, item->GetEntry());
+    return WorldTravel::TakeKeptStack(left->second, item->GetCount());
 }
 }  // namespace ItemUse

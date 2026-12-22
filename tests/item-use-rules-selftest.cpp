@@ -357,6 +357,15 @@ void HandCases()
     Expect(CheapCheck(stunOnly, selfAsk, bot, hurt), Cause::NoControl, "13 stun allowance, feared");
     bot.lostControl = LostControl::Stunned | LostControl::Confused;
     Expect(CheapCheck(stunOnly, selfAsk, bot, hurt), Cause::NoControl, "13 stun allowance, stunned and confused");
+    bot = ready;
+    bot.inFlight = true;
+    // The mutant "no guard" (CheapCheck without the inFlight line) fails 13b: it answers none (review WTX probe)
+    Expect(CheapCheck(potion, selfAsk, bot, hurt), Cause::Flight, "13b on a flight path");
+    {
+        BotView ground = bot;  // the control: the same bot off a flight path is not refused for it
+        ground.inFlight = false;
+        Check(CheapCheck(potion, selfAsk, ground, hurt) != Cause::Flight, "13b control: off a flight path");
+    }
     Record peace = potion;
     peace.needs.fight = FightNeed::Peace;
     bot = ready;
@@ -512,6 +521,63 @@ void HandCases()
           "26, 27 the words engine and handler");
     Check(CauseWord(Cause::BadTarget) == "target" && CauseWord(Cause::NotEquipped) == "not_equipped",
           "the row's words of 20 and 3");
+}
+
+// PW.10: a bot seated on a meal that runs uses no item that is not a meal, a heal below the critical health apart
+void MealCases()
+{
+    BotView seated = ReadyBot();
+    seated.mealSeated = true;
+    seated.criticalPct = 30.0f;
+    Record flask = Potion();
+    flask.potion = false;
+    flask.effects[0].effect = 6;
+    flask.effects[0].aura = 29;
+    flask.exclude = Exclude::Flask;
+    Request const flaskAsk = Ask(flask, TargetKind::Self);
+    Expect(CheapCheck(flask, flaskAsk, seated, Self()), Cause::Seated, "m1 a flask while eating is refused");
+
+    Record food = flask;
+    food.exclude = Exclude::Food;
+    Expect(CheapCheck(food, Ask(food, TargetKind::Self), seated, Self()), Cause::None, "m2 a meal while eating");
+    // the dump's Conjured Mana Strudel 43523: specific 0, exclude none, category 11 (its spell triggers the meal auras)
+    Record strudel = flask;
+    strudel.exclude = Exclude::None;
+    strudel.category = 11;
+    Expect(CheapCheck(strudel, Ask(strudel, TargetKind::Self), seated, Self()), Cause::None,
+           "m2b a food by its category while eating");
+
+    Record const potion = Potion();
+    Request const potionAsk = Ask(potion, TargetKind::Self);
+    TargetView low = Self();
+    low.healthPct = 20.0f;
+    Expect(CheapCheck(potion, potionAsk, seated, low), Cause::None, "m3 a heal below the critical health");
+    TargetView mid = Self();
+    mid.healthPct = 60.0f;
+    Expect(CheapCheck(potion, potionAsk, seated, mid), Cause::Seated, "m4 a heal above the critical health");
+
+    Record const bandage = Bandage();
+    Request const mateAsk = Ask(bandage, TargetKind::Unit);
+    TargetView mate = Mate(5.0f);
+    mate.healthPct = 20.0f;
+    Expect(CheapCheck(bandage, mateAsk, seated, mate), Cause::None, "m5 a bandage on a friend below critical");
+    mate.healthPct = 60.0f;
+    Expect(CheapCheck(bandage, mateAsk, seated, mate), Cause::Seated, "m6 a bandage on a friend above critical");
+
+    BotView fighting = seated;
+    fighting.inFight = true;
+    Check(CheapCheck(flask, flaskAsk, fighting, Self()) != Cause::Seated, "m7 in a fight the meal is over");
+    BotView standing = seated;
+    standing.mealSeated = false;
+    Expect(CheapCheck(flask, flaskAsk, standing, Self()), Cause::None, "m8 no meal runs");
+
+    TargetView gone;
+    Expect(CheapCheck(flask, flaskAsk, seated, gone), Cause::Seated, "m9 seated comes before no_target");
+    BotView shaped = seated;
+    shaped.shapeshifted = true;
+    Record bear = flask;
+    bear.needs.notShapeshifted = true;
+    Expect(CheapCheck(bear, flaskAsk, shaped, Self()), Cause::Form, "m10 form comes before seated");
 }
 
 // WI4: spots, objects, the one potion per fight, worn pieces and their tinkers
@@ -1010,6 +1076,7 @@ int main(int argc, char** argv)
 {
     std::string const root = argc > 1 ? argv[1] : ".";
     HandCases();
+    MealCases();
     SpotObjectPotionCases();
     WornCases(root);
     OldCallerCases(root);

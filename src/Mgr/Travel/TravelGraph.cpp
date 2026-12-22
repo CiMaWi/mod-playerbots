@@ -7,11 +7,15 @@
 #include "TravelGraph.h"
 
 #include "Chat.h"
+#include "ConditionMgr.h"
 #include "DBCStores.h"
+#include "DangerRules.h"
 #include "Field.h"
 #include "GameObjectData.h"
 #include "Log.h"
 #include "ObjectMgr.h"
+#include "PlannerService.h"
+#include "Player.h"
 #include "PlayerbotsDatabase.h"
 #include "QueryResult.h"
 #include "RouteCheckStopsRules.h"
@@ -21,6 +25,7 @@
 #include "Timer.h"
 #include "TransportMgr.h"
 #include "TravelGraphSelftest.h"
+#include "TravelLegRules.h"
 #include "TravelPlaces.h"
 
 namespace
@@ -29,6 +34,39 @@ namespace
 // row table as one result, and the pool's one synchronous connection (PlayerbotsDatabase.SynchThreads = 1) is free
 // again for the world thread after each chunk
 constexpr uint32 PATH_CHUNK_NODES = 100;
+
+// GP8: the tier's closed places and the zone of each node on a map with a closed zone. Start() reads them on the world
+// thread before the loader starts (the engine's area lookup is not for the loader thread); the loader only reads them
+ContentLocks::LockSet graphLocks;
+std::unordered_map<uint32, uint32> lockedMapZones;  // node id -> zone, on the maps with a closed zone
+
+void ReadGraphLocks()
+{
+    graphLocks = ContentLocks::Current();
+    if (graphLocks.zoneMaps.empty())
+        return;
+    std::string maps;
+    for (uint32 const map : graphLocks.zoneMaps)
+        maps += (maps.empty() ? "" : ",") + std::to_string(map);
+    uint32 unresolved = 0;
+    if (QueryResult result = PlayerbotsDatabase.Query(
+            "SELECT id, map_id, x, y, z FROM playerbots_travelnode WHERE map_id IN ({})", maps))
+    {
+        do
+        {
+            Field* fields = result->Fetch();
+            uint32 zone = 0;
+            uint32 area = 0;
+            if (Planner::ResolveArea(fields[1].Get<uint32>(), fields[2].Get<float>(), fields[3].Get<float>(),
+                                     fields[4].Get<float>(), zone, area))
+                lockedMapZones[fields[0].Get<uint32>()] = zone;
+            else
+                ++unresolved;
+        } while (result->NextRow());
+    }
+    LOG_INFO("playerbots", "[Route] travel graph: {} nodes on maps with a closed zone resolved, {} unresolved (open)",
+             lockedMapZones.size(), unresolved);
+}
 
 // A transport link's object must be a transport gameobject (a ship, zeppelin, elevator or tram car): the follower
 // looks for it among the map's transports; object 0 is a wait point's link to its stop. The templates are loaded before
@@ -125,11 +163,11 @@ struct CarWindows
     uint32 paused{0};
 };
 
-// A lift's or the tram's car (WT70d, PLAN 3.21 (4)): a car that loops stands in the span of its animation that starts
-// at the record's pose, by the stop dump's rule (RouteCheckStopsRules, RouteCheckStops.cpp); of several spans there
-// (one height passed going up and going down) the one numbered as the record's stop, as the dump numbers them; a car
-// with a pause time waits for a state change and has no window. The spawn data, the object templates and the animations
-// are complete before the loader starts and never change
+// A lift's or the tram's car (WT70d, PLAN 3.21 (4)): a car that loops stands in the run of spans of its animation at
+// the record's pose (RouteCheckStopsRules::StopWindowAt, G330), by the stop dump's rule (RouteCheckStops.cpp); of
+// several such stands (one height passed going up and going down) the one holding the span numbered as the record's
+// stop, as the dump numbers them; a car with a pause time waits for a state change and has no window. The spawn data,
+// the object templates and the animations are complete before the loader starts and never change
 bool ReadCarWindow(TravelGraphBuilder::CrossingRow& row, CarWindows& counts)
 {
     GameObjectData const* const data = sObjectMgr->GetGameObjectData(row.guid);
@@ -166,6 +204,58 @@ bool ReadCarWindow(TravelGraphBuilder::CrossingRow& row, CarWindows& counts)
 }
 }  // namespace
 
+// The stores read here (area triggers, their teleport rows and script bindings, access requirements, object templates,
+// conditions, the map and faction DBCs) are loaded by World::SetInitialWorldSettings before OnBeforeWorldInitialized
+// starts the loader; a later `.reload` of one of them is not seen by the loaded graph
+TravelPortalFacts TravelGraph::ReadPortalFacts(TravelLinkType type, std::uint32_t object)
+{
+    TravelPortalFacts facts;
+    if (type == TravelLinkType::Portal)
+    {
+        facts.trigger = true;
+        AreaTrigger const* trigger = sObjectMgr->GetAreaTrigger(object);
+        facts.known = trigger != nullptr;
+        facts.triggerMap = trigger ? trigger->map : 0;
+        // The core's generic SmartAI binding: MiscHandler's area trigger handler returns before the teleport row when
+        // the script takes the trigger, which SmartTrigger does for every living player
+        facts.scripted = sObjectMgr->GetScriptName(sObjectMgr->GetAreaTriggerScriptId(object)) == "SmartTrigger";
+        AreaTriggerTeleport const* row = sObjectMgr->GetAreaTriggerTeleport(object);
+        if (!row)
+            return facts;
+        facts.hasRow = true;
+        facts.targetMap = row->target_mapId;
+        facts.targetX = row->target_X;
+        facts.targetY = row->target_Y;
+        if (DungeonProgressionRequirements const* req =
+                sObjectMgr->GetAccessRequirement(row->target_mapId, REGULAR_DIFFICULTY))
+        {
+            facts.minLevel = req->levelMin;
+            facts.keyed = !req->quests.empty() || !req->items.empty() || !req->achievements.empty();
+        }
+        MapEntry const* targetMap = sMapStore.LookupEntry(row->target_mapId);
+        facts.raid = targetMap && targetMap->IsRaid();
+        return facts;
+    }
+
+    // A static portal: the sides its faction does not refuse, and the level condition (>=) on its own spell
+    // (conditions source 17; the Blasted Lands pair: 58)
+    GameObjectTemplateAddon const* addon = sObjectMgr->GetGameObjectTemplateAddon(object);
+    FactionTemplateEntry const* faction = addon ? sFactionTemplateStore.LookupEntry(addon->faction) : nullptr;
+    facts.teams = static_cast<std::uint8_t>((!faction || !faction->IsHostileToAlliancePlayers() ? TAXI_ALLIANCE : 0) |
+                                            (!faction || !faction->IsHostileToHordePlayers() ? TAXI_HORDE : 0));
+    GameObjectTemplate const* tmpl = sObjectMgr->GetGameObjectTemplate(object);
+    uint32 const spell = !tmpl                                       ? 0
+                         : tmpl->type == GAMEOBJECT_TYPE_SPELLCASTER ? tmpl->spellcaster.spellId
+                         : tmpl->type == GAMEOBJECT_TYPE_GOOBER      ? tmpl->goober.spellId
+                                                                     : 0;
+    if (spell)
+        for (Condition const* cond : sConditionMgr->GetConditionsForNotGroupedEntry(CONDITION_SOURCE_TYPE_SPELL, spell))
+            if (cond->ConditionType == CONDITION_LEVEL && !cond->NegativeCondition &&
+                cond->ConditionValue2 == COMP_TYPE_HIGH_EQ)
+                facts.minLevel = std::max(facts.minLevel, cond->ConditionValue1);
+    return facts;
+}
+
 TravelGraph& TravelGraph::Instance()
 {
     static TravelGraph instance;
@@ -178,6 +268,7 @@ void TravelGraph::Start()
     if (!_state.compare_exchange_strong(expected, State::Loading))
         return;
 
+    ReadGraphLocks();
     _loader = std::thread([this] { Load(); });
 }
 
@@ -197,26 +288,47 @@ void TravelGraph::Load()
         _error = why;
         _state.store(State::Failed, std::memory_order_release);
         LOG_ERROR("playerbots", "[Route] travel graph not loaded: {}", why);
+        Planner::NodeTargetsGraphFailed();  // questing-2 QS24c: the planner's jobs wait for the node targets no longer
     };
 
     TravelGraphBuilder builder;
+    builder.SetLocks(graphLocks,
+                     [](TravelGraphNode const& node)
+                     {
+                         auto const it = lockedMapZones.find(node.id);
+                         return it != lockedMapZones.end() ? it->second : 0u;
+                     });
     uint32 rows[3]{};
     uint32 notTransports = 0;
     uint32 noVessel = 0;
     uint32 vesselsMatched = 0;
+    uint32 portalsLeftOut = 0;
+    uint32 portalsGated = 0;
     std::unordered_map<uint32, StopPlace> places;
-    if (QueryResult result = PlayerbotsDatabase.Query("SELECT id, name, map_id, x, y, z FROM playerbots_travelnode"))
+    // The outdoor flag (navigation G91, WT72) comes with a guarded update: a database without the column loads as if
+    // every node had no answer (NULL)
+    // The kind column (pathing PA117b) is required (PlayerbotsRequiredTables.h): the start refuses a database without
+    // it
+    bool const hasOutdoor = bool(PlayerbotsDatabase.Query("SHOW COLUMNS FROM playerbots_travelnode LIKE 'outdoor'"));
+    if (QueryResult result = PlayerbotsDatabase.Query(
+            hasOutdoor ? "SELECT id, name, map_id, x, y, z, outdoor, kind FROM playerbots_travelnode"
+                       : "SELECT id, name, map_id, x, y, z, NULL, kind FROM playerbots_travelnode"))
     {
         do
         {
             Field* fields = result->Fetch();
+            int8 const outdoor = fields[6].IsNull() ? int8(-1) : (fields[6].Get<uint8>() ? int8(1) : int8(0));
             builder.AddNode(fields[0].Get<uint32>(), fields[1].Get<std::string>(), fields[2].Get<uint32>(),
-                            fields[3].Get<float>(), fields[4].Get<float>(), fields[5].Get<float>());
+                            fields[3].Get<float>(), fields[4].Get<float>(), fields[5].Get<float>(), outdoor,
+                            fields[7].Get<std::string>());
             places[fields[0].Get<uint32>()] = {fields[2].Get<uint32>(), fields[3].Get<float>(), fields[4].Get<float>(),
                                                fields[5].Get<float>()};
             ++rows[0];
         } while (result->NextRow());
     }
+    // The graph round's name (pathing PA117b): one row from the graph build's node file; none loads as an empty name
+    if (QueryResult result = PlayerbotsDatabase.Query("SELECT name FROM playerbots_travelnode_round LIMIT 1"))
+        builder.SetRound(result->Fetch()[0].Get<std::string>());
 
     // The vessels' stored crossings (WT70c, WT.53), after the nodes and before the links that meet them. A row measured
     // on another model than the object template's is not loaded; a ship's or zeppelin's stop takes its window from the
@@ -280,8 +392,8 @@ void TravelGraph::Load()
     }
 
     if (QueryResult result = PlayerbotsDatabase.Query(
-            "SELECT node_id, to_node_id, type, object, distance, swim_distance, extra_cost, max_creature_0, "
-            "max_creature_1, max_creature_2 FROM playerbots_travelnode_link"))
+            "SELECT node_id, to_node_id, type, object, distance, swim_distance, extra_cost FROM "
+            "playerbots_travelnode_link"))
     {
         do
         {
@@ -294,13 +406,12 @@ void TravelGraph::Load()
             row.distance = fields[4].Get<float>();
             row.swim = fields[5].Get<float>();
             row.extraCost = fields[6].Get<float>();
-            for (uint32 i = 0; i < 3; ++i)
-                row.maxCreature[i] = fields[7 + i].Get<uint8>();
             ++rows[1];
             if (row.type == static_cast<uint8>(TravelLinkType::Transport) && row.object &&
                 !IsTransportObject(row.object))
             {
                 ++notTransports;
+                builder.LeaveOut(row.fromId, row.toId);
                 continue;
             }
             // A ship or zeppelin (stored cost no seconds) takes its period and ride from the core; one the core
@@ -313,10 +424,35 @@ void TravelGraph::Load()
                     !ReadVessel(row.object, from->second, to->second, row.periodMs, row.rideSeconds))
                 {
                     ++noVessel;
+                    builder.LeaveOut(row.fromId, row.toId);
                     continue;
                 }
                 if (row.rideSeconds > 0.0f)
                     ++vesselsMatched;
+            }
+            // A portal link the core cannot carry a player over is left out; the others carry their gate (PA38c)
+            if (row.type == static_cast<uint8>(TravelLinkType::Portal) ||
+                row.type == static_cast<uint8>(TravelLinkType::StaticPortal))
+            {
+                auto const from = places.find(row.fromId);
+                auto const to = places.find(row.toId);
+                if (from != places.end() && to != places.end())
+                {
+                    TravelPortalGate const gate = PortalGate(
+                        ReadPortalFacts(static_cast<TravelLinkType>(row.type), row.object), from->second.mapId,
+                        to->second.mapId, to->second.x, to->second.y, TravelLegs::PORTAL_EXIT_YARDS);
+                    if (gate.use != TravelPortalUse::Usable)
+                    {
+                        ++portalsLeftOut;
+                        LOG_INFO("playerbots", "[Route] portal link left out: trigger {} nodes {} -> {} ({})",
+                                 row.object, row.fromId, row.toId, PortalUseWords(gate.use));
+                        builder.LeaveOut(row.fromId, row.toId);
+                        continue;
+                    }
+                    row.useTeams = gate.teams;
+                    row.useLevel = gate.level;
+                    portalsGated += gate.teams != TRAVEL_BOTH_TEAMS || gate.level ? 1 : 0;
+                }
             }
             builder.AddLink(row);
         } while (result->NextRow());
@@ -382,6 +518,11 @@ void TravelGraph::Load()
     LOG_INFO("playerbots", "[Route] travel graph: {} nodes, {} links, {} points loaded in {} ms, {:.1f} MB",
              _stats.nodes, _stats.links, _stats.points, loadMs,
              static_cast<double>(_stats.memoryBytes) / (1024.0 * 1024.0));
+    LOG_INFO("playerbots", "[Route] {}", NodeKindsLine(_stats, _round));
+    if (_stats.unknownNodeKinds)
+        LOG_WARN("playerbots",
+                 "[Route] travel graph kinds: {} nodes have a kind word that names no kind (loaded as old)",
+                 _stats.unknownNodeKinds);
     LOG_INFO(
         "playerbots",
         "[Route] travel graph rows read: {} nodes, {} links, {} points; largest path chunk {} rows; {} links "
@@ -395,6 +536,13 @@ void TravelGraph::Load()
         _stats.linksByType[static_cast<std::size_t>(TravelLinkType::Air)],
         _stats.linksByType[static_cast<std::size_t>(TravelLinkType::Transport)] - _stats.waitPointLinks, vesselsMatched,
         noVessel);
+    LOG_INFO("playerbots",
+             "[Route] portal links: {} left out (no use the core carries out), {} with a side or level gate",
+             portalsLeftOut, portalsGated);
+    if (!graphLocks.Empty())
+        LOG_INFO("playerbots",
+                 "[Route] tier {}: {} nodes in closed places, {} links into, out of or inside them left out",
+                 graphLocks.tier, _stats.lockedNodes, _stats.lockedLinks);
     // No crossing, no ride (WT.53): what the crossing table gave, and each ride it left out, for the navigation plan
     LOG_INFO("playerbots", "[Route] {} ({} table rows read)", CrossingLoadLine(_stats.crossings), crossingRows);
     if (stopsWithoutFrame)
@@ -408,7 +556,9 @@ void TravelGraph::Load()
              carWindows.windows, carWindows.shared, carWindows.unmatched, carWindows.paused);
     for (TravelRideLeftOut const& ride : _ridesLeftOut)
         LOG_INFO("playerbots", "[Route] {}", RideLeftOutLine(ride));
+    DangerRules::FoldBeforeReady(*this);  // awareness (AW37a): the graph is ready only with its ways' danger folded
     Publish(loadMs, peakChunkRows);
+    Planner::NodeTargetsGraphReady();  // questing-2 QS23: the quest node targets publish once the graph is ready too
 }
 
 bool TravelGraph::HandleStatusCommand(ChatHandler* handler, char const* /*args*/)
@@ -438,6 +588,7 @@ bool TravelGraph::HandleStatusCommand(ChatHandler* handler, char const* /*args*/
         stats.nodes, stats.links, stats.linksByType[1], stats.linksByType[2], stats.linksByType[3],
         stats.waitPointLinks, stats.linksByType[4], stats.linksByType[6], stats.linksByType[7], stats.points,
         static_cast<double>(stats.memoryBytes) / (1024.0 * 1024.0), stats.loadMs, stats.peakChunkRows);
+    handler->PSendSysMessage("ROUTE status: {}", NodeKindsLine(stats, graph.RoundName()));
     handler->PSendSysMessage("{}", TravelRoute::RouteServiceStatus());
     return true;
 }

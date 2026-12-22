@@ -158,11 +158,8 @@ UpkeepGather Synthetic()
         {VENDOR_REAGENT, ITEM_HORSE, 0, 0, 0, true},
         {VENDOR_NONE, ITEM_SWORD, 0, 0, 0, true},
     };
-    // The spells that use them: twice the same, one on no list (no position)
-    input.reagents = {{ITEM_POWDER, CLASS_MAGE, SPELL_ARCANE_INTELLECT},
-                      {ITEM_RUNE, CLASS_MAGE, SPELL_TELEPORT},
-                      {ITEM_POWDER, CLASS_MAGE, SPELL_ARCANE_INTELLECT},
-                      {ITEM_RUNE, CLASS_MAGE, 99999}};
+    // The spells that use them: twice the same
+    input.reagents = {{ITEM_POWDER, CLASS_MAGE}, {ITEM_RUNE, CLASS_MAGE}, {ITEM_POWDER, CLASS_MAGE}};
     input.emptyVendors = 1;
     input.missingItems = 2;
     return input;
@@ -181,6 +178,13 @@ void CheckItemRules()
     UpkeepItemFacts drink = Item(2, CLASS_CONSUMABLE, SUBCLASS_CONSUMABLE, 1, 1, 1);
     drink.spellCategory = CATEGORY_DRINK;
     Check(StockKinds(drink) == StockBit(UpkeepStock::Water), "water: plain consumables with the drink category too");
+    UpkeepItemFacts wine = drink;  // Bottle of Pinot Noir 2723: the drink category, restores nothing (NE8a)
+    wine.restores = false;
+    UpkeepItemFacts plainFood = Item(8, CLASS_CONSUMABLE, SUBCLASS_FOOD, 1, 1, 1);
+    plainFood.spellCategory = CATEGORY_FOOD;
+    plainFood.restores = false;
+    Check(StockKinds(wine) == 0 && StockKinds(plainFood) == 0,
+          "NE8a: a drink or food that restores nothing (a wine) is no water and no food");
     UpkeepItemFacts potion = Item(3, CLASS_CONSUMABLE, 1, 1, 1, 1);
     potion.spellCategory = CATEGORY_FOOD;
     Check(StockKinds(potion) == 0, "a potion is no stock kind");
@@ -292,18 +296,12 @@ void CheckOffers(UpkeepIndex const& index)
     Check(index.KindsOf(powder, CLASS_MAGE) == StockBit(UpkeepStock::Reagent) &&
               index.KindsOf(powder, CLASS_WARRIOR) == 0,
           "a reagent counts as stock only for the classes that use it");
-    auto const [runeFirst, runeLast] = index.ReagentSpells(CLASS_MAGE, ITEM_RUNE);
-    auto const [warriorFirst, warriorLast] = index.ReagentSpells(CLASS_WARRIOR, ITEM_POWDER);
-    TrainerList const* mageList = index.ClassList(CLASS_MAGE);
-    Check(index.reagentSpells.size() == 2 && runeLast - runeFirst == 1 && mageList &&
-              runeFirst->position == mageList->Find(SPELL_TELEPORT) && warriorFirst == warriorLast,
-          "each reagent knows the class list position of the spell that uses it (once; none off the list)");
 }
 
 bool SameIndex(UpkeepIndex const& a, UpkeepIndex const& b)
 {
     if (a.lists.size() != b.lists.size() || a.trainers.size() != b.trainers.size() ||
-        a.reagentClasses != b.reagentClasses || a.reagentSpells != b.reagentSpells)
+        a.reagentClasses != b.reagentClasses)
         return false;
     for (std::size_t i = 0; i < a.lists.size(); ++i)
         if (a.lists[i].kind != b.lists[i].kind || a.lists[i].requirement != b.lists[i].requirement ||
@@ -337,11 +335,13 @@ void CheckPublication()
     std::atomic<bool> done{false};
     std::atomic<int> torn{0};
     std::atomic<long> reads{0};
+    std::atomic<int> started{0};
     std::vector<std::thread> readers;
     for (int r = 0; r < READERS; ++r)
         readers.emplace_back(
             [&]
             {
+                bool counted = false;
                 while (!done)
                 {
                     std::shared_ptr<UpkeepIndex const> const held = book.Current();
@@ -349,8 +349,16 @@ void CheckPublication()
                     if (!mage || mage->spells.size() != 4 || held->version == 0)
                         ++torn;
                     ++reads;
+                    if (!counted)
+                    {
+                        counted = true;
+                        ++started;
+                    }
                 }
             });
+    // a reader scheduled late must not find the publishing already over
+    while (started < READERS)
+        std::this_thread::yield();
     for (int i = 0; i < PUBLISHES; ++i)
     {
         auto next = std::make_shared<UpkeepIndex>(UpkeepIndex::Build(Synthetic()));

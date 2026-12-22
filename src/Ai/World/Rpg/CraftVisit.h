@@ -13,7 +13,7 @@
 
 #include "Define.h"
 #include "ObjectGuid.h"
-#include "VisitLifecycle.h"
+#include "Visit.h"
 
 class Player;
 class PlayerbotAI;
@@ -21,26 +21,21 @@ class PlayerbotAI;
 // A persistent bot's craft visit (professions plan WR7, PLAN 3.10): walk within the station's own range (none for a
 // recipe without a spell focus or a processing spell), then cast the recipe or the processing spell one cast after
 // another, each checked first with the craft rules (CraftRules.h) and each waited for until the bags show its
-// result. The state is PlayerbotAI::bankMail.craftVisit (BankMailState.h); every end writes its row and counter
-// (VisitLifecycle.h). Built on the mailbox and bank visits' code as it is (WR.18); consolidation's CS28 takes it in
-// as one more caller of the one visit driver.
+// result. The visit driver (Visit.h) runs it as its craft kind: the lifecycle is PlayerbotAI::bankMail.visit, the
+// craft's own data PlayerbotAI::bankMail.craftData (BankMailState.h); every end writes its row and counter
+// (VisitLifecycle.h).
 //
-// Used by the GM commands and, later, the craft errand (WR14):
+// Used by the GM commands and the craft errand (WR14, QueuedCraft and BeginQueuedCraft below):
 //   std::optional<StationSpot> FindStationSpot(Player* bot, uint32 focus, char const*& refusal);
 //   bool BeginCraftVisit(PlayerbotAI* botAI, CraftOrder const& order, StationSpot const* spot);
-//   CraftVisitStep StepCraftVisit(PlayerbotAI* botAI);
+// The visit is stepped by the visit driver (Visit.h StepVisit) through `new rpg visit`.
 namespace BankMail
 {
+// The bot looks for the station once it is this close to the spawn (the spawn is the station's own position)
+constexpr float STATION_SEARCH_YARDS = 20.0f;
+
 // The nearest spawned station of a spell focus on the bot's map, from the planner's station index
-struct StationSpot
-{
-    uint32 mapId = 0;
-    float x = 0.0f;
-    float y = 0.0f;
-    float z = 0.0f;
-    uint32 entry = 0;       // the station's gameobject template
-    float distance = 0.0f;  // yards from the bot when it was found
-};
+using StationSpot = VisitSpot;
 
 // What the visit casts: a recipe spell, or a processing spell on an item entry (source)
 struct CraftOrder
@@ -49,36 +44,15 @@ struct CraftOrder
     uint32 source = 0;  // the processed item's entry; 0 = a recipe
     uint32 focus = 0;   // the recipe's spell focus; 0 = none
     uint32 casts = 0;   // at least one
-};
-
-enum class CraftVisitResult : uint8
-{
-    Idle,     // no visit
-    Walk,     // walk to the spawn (station not found yet) or into the station's range
-    Pending,  // in reach: a cast started or is awaited, the visit goes on
-    Ended     // the visit ended this tick, its rows written
-};
-
-struct CraftVisitStep
-{
-    CraftVisitResult result = CraftVisitResult::Idle;
-    uint32 mapId = 0;
-    float x = 0.0f;
-    float y = 0.0f;
-    float z = 0.0f;
-    ObjectGuid station;  // set when the station is in sight but out of its range
-    float range = 0.0f;  // the station's own range, yards
+    uint32 fire = 0;    // WR15: the spell that lights the focus where the bot stands (OwnStationSpell); 0 = none
 };
 
 // World thread or the bot's map thread, never per tick: the nearest station of the focus on the bot's map; refusal
 // names why there is none
 std::optional<StationSpot> FindStationSpot(Player* bot, uint32 focus, char const*& refusal);
-// World thread or the bot's map thread: starts a visit (spot null: where the bot stands); false while a visit runs
+// World thread or the bot's map thread: starts a visit (spot null: where the bot stands; a focus then needs the order's
+// fire, cast first); false while a visit runs
 bool BeginCraftVisit(PlayerbotAI* botAI, CraftOrder const& order, StationSpot const* spot);
-// The bot's map thread, inside its AI update (reads its bags, casts): one step of the visit
-CraftVisitStep StepCraftVisit(PlayerbotAI* botAI);
-// World thread or the bot's map thread: ends a running visit with its row; nothing without one
-void EndCraftVisit(PlayerbotAI* botAI, VisitEnd end);
 
 // Visits started and ended since the server start, by how they ended (any thread)
 std::string CraftVisitCounters();
@@ -87,6 +61,37 @@ std::string CraftVisitCounters();
 // many as its bags allow now, at least one, so that the visit itself ends with the cause. refusal names why there is
 // no order
 std::optional<CraftOrder> RecipeOrder(Player* bot, uint32 spell, uint32 casts, char const*& refusal);
+// The craft errand (WR14), the bot's map thread (reads its bags): the skill path's first queued craft from position
+// from on that the bot knows, whose reagents the bags hold, that no record of a visit that made nothing at the bot's
+// present state refuses (planner PN9, CraftRules::FailedCraft) and, for an enchant, that a worn piece of the bot's own
+// takes (WPC34, EnchantRules::PieceFor); at = its position in the queue. queueWorthCopper = the queue's net worth in
+// copper (SkillPath::QueueWorth). Null: none
+std::optional<CraftOrder> QueuedCraft(PlayerbotAI* botAI, std::size_t from, std::size_t& at, float& queueWorthCopper);
+// The first of those queued crafts that needs a station (WR14b): what a trip to a station is for; a craft without one
+// does at any stop. Null: none
+std::optional<CraftOrder> QueuedStationCraft(PlayerbotAI* botAI, float& queueWorthCopper);
+// World thread or the bot's map thread (reads its bags): the bot knows the spell that lights a station where it stands
+// (CraftRules::OwnStationSpell) and holds what the spell's data asks for, its reagents and its tools; spell 0: false
+bool CanLightOwnStation(Player* bot, uint32 spell);
+// The craft errand's stop: starts a craft visit for the next queued craft from position tried on whose station (if
+// it needs one) stands within reach yards; a cook that lights its own fire (WR15) uses a fire within the visit's
+// search reach and lights one where it stands otherwise. tried moves past the crafts looked at. False: none started
+bool BeginQueuedCraft(PlayerbotAI* botAI, uint8& tried, float reach);
+// The craft stop of an errand trip: craft stays set while a visit began there, visited notes it; true (the stop
+// took its turn)
+inline bool CraftStop(PlayerbotAI* botAI, uint8& tried, float reach, bool& craft, bool& visited)
+{
+    craft = BeginQueuedCraft(botAI, tried, reach);
+    visited = visited || craft;
+    return true;
+}
+// The craft stop's disenchant (WR14c, PLAN 3.10), the bot's map thread (reads its bags): the first bag item of the
+// disenchant usage (an enchanter's item whose outlet the item rules weigh above its sale, ItemUsageValue) that its
+// skill takes, as a processing order where the bot stands, its casts bounded. Null: none
+std::optional<CraftOrder> DisenchantOrder(PlayerbotAI* botAI);
+// A persistent bot's `profession disenchant` row (WR12, WR19b): the item, its outlet's worth each in copper, what a
+// vendor pays for it, the count (both disenchant callers write it)
+void NoteDisenchant(PlayerbotAI* botAI, Player* bot, uint32 entry, uint32 count);
 // The processing spells by their command word (disenchant, prospect, mill); 0 = none
 uint32 ProcessSpellOf(std::string_view word);
 // World thread or the bot's map thread (reads its bags): the first bag item the processing spell accepts from the

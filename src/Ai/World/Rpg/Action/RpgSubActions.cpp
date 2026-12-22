@@ -5,10 +5,11 @@
  */
 
 #include "RpgSubActions.h"
+
 #include "BudgetValues.h"
-#include "CensusMgr.h"
 #include "ChooseRpgTargetAction.h"
 #include "EmoteAction.h"
+#include "EventLog.h"
 #include "Formations.h"
 #include "GossipDef.h"
 #include "GuildCreateActions.h"
@@ -18,6 +19,7 @@
 #include "Playerbots.h"
 #include "PossibleRpgTargetsValue.h"
 #include "SocialMgr.h"
+#include "Steering.h"
 
 void RpgHelper::OnExecute(std::string nextAction)
 {
@@ -66,7 +68,8 @@ ObjectGuid RpgHelper::guid() { return (ObjectGuid)guidP(); }
 
 void RpgHelper::setFacingTo(GuidPosition guidPosition)
 {
-    bot->SetFacingTo(guidPosition.getAngleTo(bot) + static_cast<float>(M_PI));
+    if (!Steering::Refuses(botAI, Steering::Raw::Turn))
+        bot->SetFacingTo(guidPosition.getAngleTo(bot) + static_cast<float>(M_PI));
 }
 
 void RpgHelper::setFacing(GuidPosition guidPosition)
@@ -76,10 +79,6 @@ void RpgHelper::setFacing(GuidPosition guidPosition)
 
     if (guidPosition.IsPlayer())
         return;
-
-    //    Unit* unit = guidPosition.GetUnit();
-
-    //    unit->SetFacingTo(unit->GetAngle(bot));
 }
 
 void RpgHelper::setDelay(bool waitForGroup)
@@ -179,7 +178,7 @@ bool RpgTaxiAction::Execute(Event /*event*/)
     uint32 path = nodes[urand(0, nodes.size() - 1)];
     uint32 money = bot->GetMoney();
     bot->SetMoney(money + 100000);
-    EventLog::Honesty(bot, "Gold", "free_flight", 0, 100000);
+    EventLog::Honesty(bot, EventLog::HonestyKind::Gold, "free_flight", 0, 100000);
 
     TaxiPathEntry const* entry = sTaxiPathStore.LookupEntry(path);
     if (!entry)
@@ -196,6 +195,8 @@ bool RpgTaxiAction::Execute(Event /*event*/)
         return false;
     }
 
+    if (Steering::Refuses(botAI))
+        return false;
     if (!bot->ActivateTaxiPathTo({entry->from, entry->to}, flightMaster, 0))
     {
         LOG_ERROR("playerbots", "Bot {} cannot fly {} ({} location available)", bot->GetName(), path, nodes.size());
@@ -368,7 +369,8 @@ std::vector<Item*> RpgTradeUsefulAction::CanGiveItems(GuidPosition guidPosition)
 
     std::vector<Item*> giveItems;
 
-    if (IsRealPlayer(botAI->GetMaster()) || !GET_PLAYERBOT_AI(player))
+    // A bot a person plays beside (an account alt) gives none of its items away; a random bot has no master (GR.6)
+    if (botAI->HasGameClientMaster() || !GET_PLAYERBOT_AI(player))
         return giveItems;
 
     std::vector<ItemUsage> myUsages = {ITEM_USAGE_NONE, ITEM_USAGE_VENDOR, ITEM_USAGE_AH, ITEM_USAGE_DISENCHANT};
@@ -442,8 +444,9 @@ bool RpgTradeUsefulAction::Execute(Event /*event*/)
                 // bot->Say("End trade with" + chat->FormatWorldobject(player), (bot->GetTeamId() == TEAM_ALLIANCE ?
                 // LANG_COMMON : LANG_ORCISH));
                 WorldPacket p;
-                uint32 status = TRADE_STATUS_TRADE_ACCEPT;
-                p << status;
+                // The core counts an accept only when it echoes the partner's current offer version.
+                uint32 const offerVersion = player->GetTradeData() ? player->GetTradeData()->GetServerStateIndex() : 0;
+                p << offerVersion;
                 bot->GetSession()->HandleAcceptTradeOpcode(p);
             }
         }

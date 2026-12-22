@@ -7,14 +7,99 @@
 #include "GuildCreateActions.h"
 #include "ArenaTeam.h"
 #include "BudgetValues.h"
-#include "CensusMgr.h"
 #include "Event.h"
+#include "EventLog.h"
 #include "GuildMgr.h"
+#include "PlayerbotOperations.h"
+#include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
 #include "RandomPlayerbotFactory.h"
 #include "ServerFacade.h"
 #include "SharedDefines.h"
+#include "ThreadCheck.h"
 #include "Upkeep.h"
+
+namespace
+{
+// A bot's petition, offer or guild charter changes shared petitions and guilds: the world thread handles it (MC34b)
+void SendOnWorldThread(Player* bot, WorldPacket packet)
+{
+    PlayerbotWorldThreadProcessor::instance().RunNowOrQueue(
+        std::make_unique<BotPacketOperation>(bot->GetGUID(), std::move(packet)));
+}
+
+// The new guild's emblem and veteran rights follow the charter turn-in, on the world thread
+void SetUpNewGuild(Player* bot)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("PetitionTurnIn SetUpNewGuild");
+    Guild* guild = sGuildMgr->GetGuildById(bot->GetGuildId());
+    if (!guild)
+        return;
+
+    // Ensure that bot has at least 10g for HandleSetEmblem can be managed core side
+    // (EMBLEM_PRICE = 10 * GOLD in core)
+    static constexpr uint32 REQUIRED = 10 * GOLD;
+    uint32 have = bot->GetMoney();  // actual money earned by bot in copper
+    if (have < REQUIRED && Upkeep::Granted(bot, UpkeepKind::Gold))
+    {
+        Upkeep::Note(bot, UpkeepKind::Gold, "guild_charter", 0, int64(REQUIRED - have));
+        // A grant, no income (EventLog::CountsAsIncome)
+        EventLog::SourceScope const grant("mgr_upkeep");
+        bot->ModifyMoney(int32(REQUIRED - have));  // add only the missing amount to bot to reach 10g
+    }
+
+    uint32 st, cl, br, bc, bg;
+    bg = urand(0, 51);
+    bc = urand(0, 17);
+    cl = urand(0, 17);
+    br = urand(0, 7);
+    st = urand(0, 180);
+    EmblemInfo emblemInfo(st, cl, br, bc, bg);
+
+    // A bot that keeps its possessions and cannot pay the price leaves the guild without an emblem
+    if (bot->GetMoney() >= REQUIRED)
+        guild->HandleSetEmblem(emblemInfo);  // official core handling
+
+    // LANG_GUILD_VETERAN -> can invite
+    guild->HandleSetRankInfo(2, {}, GR_RIGHT_GCHATLISTEN | GR_RIGHT_GCHATSPEAK | GR_RIGHT_INVITE);
+}
+
+// The charter turn-in makes the guild; what the action did with it right after now runs once the guild exists
+class PetitionTurnInOperation : public PlayerbotOperation
+{
+public:
+    PetitionTurnInOperation(ObjectGuid botGuid, WorldPacket packet) : _botGuid(botGuid), _packet(std::move(packet)) {}
+
+    bool Execute() override
+    {
+        Player* bot = ObjectAccessor::FindPlayer(_botGuid);
+        if (!bot)
+            return false;
+
+        // A second turn-in queued before the first ran finds the bot in a guild already: only the one that made it
+        // sets it up
+        bool const hadGuild = bot->GetGuildId() != 0;
+        _packet.rpos(0);
+        bot->GetSession()->HandleTurnInPetitionOpcode(_packet);
+        if (!hadGuild && bot->GetGuildId())
+            SetUpNewGuild(bot);
+
+        return true;
+    }
+
+    ObjectGuid GetBotGuid() const override { return _botGuid; }
+
+    uint32 GetPriority() const override { return 50; }
+
+    std::string GetName() const override { return "PetitionTurnIn"; }
+
+    bool IsValid() const override { return ObjectAccessor::FindPlayer(_botGuid) != nullptr; }
+
+private:
+    ObjectGuid _botGuid;
+    WorldPacket _packet;
+};
+}  // namespace
 
 bool BuyPetitionAction::Execute(Event /*event*/)
 {
@@ -55,7 +140,7 @@ bool BuyPetitionAction::Execute(Event /*event*/)
         data << uint32(0);  // index
         data << uint32(0);
 
-        bot->GetSession()->HandlePetitionBuyOpcode(data);
+        SendOnWorldThread(bot, std::move(data));
 
         return true;
     }
@@ -139,7 +224,7 @@ bool PetitionOfferAction::Execute(Event event)
         return false;
     }
 
-    bot->GetSession()->HandleOfferPetitionOpcode(data);
+    SendOnWorldThread(bot, std::move(data));
 
     result = CharacterDatabase.Query("SELECT playerguid FROM petition_sign WHERE petitionguid = {}",
                                      petitions.front()->GetGUID().GetCounter());
@@ -233,37 +318,8 @@ bool PetitionTurnInAction::Execute(Event /*event*/)
 
         data << petition->GetGUID();
 
-        bot->GetSession()->HandleTurnInPetitionOpcode(data);
-
-        if (bot->GetGuildId())
-        {
-            // Ensure that bot has at least 10g for HandleSetEmblem can be managed core side
-            // (EMBLEM_PRICE = 10 * GOLD in core)
-            static constexpr uint32 REQUIRED = 10 * GOLD;
-            uint32 have = bot->GetMoney();               // actual money earned by bot in copper
-            if (have < REQUIRED && Upkeep::Granted(bot, UpkeepKind::Gold))
-            {
-                Upkeep::Note(bot, UpkeepKind::Gold, "guild_charter", 0, int64(REQUIRED - have));
-                bot->ModifyMoney(int32(REQUIRED - have)); // add only the missing amount to bot to reach 10g
-            }
-
-            Guild* guild = sGuildMgr->GetGuildById(bot->GetGuildId());
-
-            uint32 st, cl, br, bc, bg;
-            bg = urand(0, 51);
-            bc = urand(0, 17);
-            cl = urand(0, 17);
-            br = urand(0, 7);
-            st = urand(0, 180);
-            EmblemInfo emblemInfo(st, cl, br, bc, bg);
-
-            // A bot that keeps its possessions and cannot pay the price leaves the guild without an emblem
-            if (bot->GetMoney() >= REQUIRED)
-                guild->HandleSetEmblem(emblemInfo); // official core handling
-
-            // LANG_GUILD_VETERAN -> can invite
-            guild->HandleSetRankInfo(2, {}, GR_RIGHT_GCHATLISTEN | GR_RIGHT_GCHATSPEAK | GR_RIGHT_INVITE);
-        }
+        PlayerbotWorldThreadProcessor::instance().RunNowOrQueue(
+            std::make_unique<PetitionTurnInOperation>(bot->GetGUID(), std::move(data)));
 
         return true;
     }

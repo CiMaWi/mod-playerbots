@@ -9,6 +9,7 @@
 #include "Group.h"
 #include "Pet.h"
 #include "PlayerbotAI.h"
+#include "ReachRule.h"
 #include "ServerFacade.h"
 #include "Spell.h"
 
@@ -68,13 +69,13 @@ Unit* PartyMemberValue::FindPartyMember(FindPlayerPredicate& predicate, bool /*i
     std::vector<Player*> tanks;
     std::vector<Player*> others;
     std::vector<Player*> masters;
-    if (master)
+    if (master && ReachRule::InReach(bot, master))
         masters.push_back(master);
 
     for (ObjectGuid const guid : nearestGroupPlayers)
     {
         Player* player = botAI->GetPlayer(guid);
-        if (!player)
+        if (!player || !ReachRule::InReach(bot, player))
             continue;
 
         if (PlayerbotAI::IsHeal(player))
@@ -124,9 +125,9 @@ bool PartyMemberValue::IsTargetOfSpellCast(Player* target, SpellEntryPredicate& 
     {
         return false;
     }
-    for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
+    // The members within the reach: a far member's current spell is another task's object (map chunks MC27)
+    for (Player* player : ReachRule::MembersInReach(bot))
     {
-        Player* player = gref->GetSource();
         if (!player || player == bot)
             continue;
 
@@ -169,4 +170,9 @@ Unit* PartyMemberMainTankValue::Calculate()
 {
     FindMainTankPlayer findMainTankPlayer;
     return FindPartyMember(findMainTankPlayer);
+}
+
+bool PartyMemberValue::CastSees(Player* bot, Unit* unit)
+{
+    return bot->IsWithinLOSInMap(unit, VMAP::ModelIgnoreFlags::M2);
 }

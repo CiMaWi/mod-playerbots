@@ -11,5 +11,5 @@
 bool CastCowerAction::isUseful()
 {
     Unit* target = AI_VALUE(Unit*, "current target");
-    return CastBuffSpellAction::isUseful() && !(target && target->IsPlayer());  // players have no threat
+    return CastMeleeSpellAction::isUseful() && !(target && target->IsPlayer());  // players have no threat
 }

@@ -353,6 +353,88 @@ void AuraCases()
     HoldAura(foodOn, Rec(FOOD), 80);
     picks = Pick(Bot(Role::Melee, Ahead::Dungeon, foodOn), foodOn);
     Check(HasPick(picks, Exclude::WellFed, false, BuffReason::Excluded), "food-on: no second well-fed");
+
+    Holding otherFoodOn = Hold({FOOD});
+    for (Record const& record : pool)
+        if (record.exclude == Exclude::WellFed && record.itemEntry != FOOD)
+        {
+            HoldAura(otherFoodOn, record, 80);
+            break;
+        }
+    picks = Pick(Bot(Role::Melee, Ahead::Dungeon, otherFoodOn), otherFoodOn);
+    Check(HasPick(picks, Exclude::WellFed, false, BuffReason::Excluded), "food-on: also when the buff is another one");
+}
+
+void MealCases()
+{
+    // eats, full health, drinks, full mana, buff meal
+    Check(!MealStandsUp(true, true, false, true, true), "meal: a buff meal at full health stays sitting");
+    Check(MealStandsUp(true, true, false, true, false), "meal: an ordinary meal at full health stands");
+    Check(!MealStandsUp(true, false, false, true, false), "meal: an ordinary meal below full health stays");
+    Check(!MealStandsUp(true, true, true, false, false), "meal: food and drink wait for the mana too");
+    Check(MealStandsUp(true, true, true, true, false), "meal: the buff is there (the meal's time is over): it stands");
+    Check(!MealStandsUp(false, true, false, true, false), "meal: a bot that sits without a meal is left alone");
+    // PT8: RestToFullAction::NoteCut judges each removed meal aura by the same rule (eats/drinks = what that aura
+    // restores): a food's end at full health is no cut while the mana is short, a drink's at full mana while the
+    // health is; a mana food (both) cut with the mana short is one
+    Check(MealStandsUp(true, true, false, false, false), "cut: a food aura ended at full health, mana short: done");
+    Check(MealStandsUp(false, false, true, true, false), "cut: a drink aura ended at full mana, health short: done");
+    Check(!MealStandsUp(false, true, true, false, false), "cut: a drink aura ended with the mana short: a cut");
+    Check(!MealStandsUp(true, false, false, true, false), "cut: a food aura ended with the health short: a cut");
+    Check(!MealStandsUp(true, true, true, false, false), "cut: a mana food's aura ended with the mana short: a cut");
+
+    // PT8: what `drink` takes (item, use spell category, restores mana; the world DB's item_template, 2026-12-16)
+    struct DrinkRow
+    {
+        std::uint32_t item;
+        std::uint32_t category;
+        bool restoresMana;
+        bool drink;
+    };
+    constexpr DrinkRow DRINK_ROWS[] = {
+        {422, SPELL_CATEGORY_FOOD, false, false},  // Dwarven Mild: plain food is no drink
+        {1205, SPELL_CATEGORY_DRINK, true, true},  // Melon Juice
+        {8079, SPELL_CATEGORY_DRINK, true, true},  // Conjured Crystal Water
+        {34062, SPELL_CATEGORY_FOOD, true, true},  // Conjured Mana Biscuit
+        {43518, SPELL_CATEGORY_FOOD, true, true},  // Conjured Mana Pie
+        {43523, SPELL_CATEGORY_FOOD, true, true},  // Conjured Mana Strudel
+        {0, 0, true, false},                       // another category (a potion's) is no drink
+    };
+    bool rowsHold = true;
+    for (DrinkRow const& row : DRINK_ROWS)
+    {
+        bool const takes = DrinkTakes(row.category, row.restoresMana, false);
+        if (takes != row.drink)
+            std::cout << "  drink row " << row.item << ": takes " << takes << ", expected " << row.drink << "\n";
+        rowsHold = rowsHold && takes == row.drink;
+    }
+    Check(rowsHold, "drink: a drink or a food that restores mana; plain food never");
+    Check(DrinkTakes(SPELL_CATEGORY_DRINK, true, true) && !DrinkTakes(SPELL_CATEGORY_FOOD, true, true),
+          "drink: a held drink comes first, the mana food only without one");
+
+    // PW22: the spells as Spell.dbc holds them (2026-12-21): the Strudel's item spell 58648 has two trigger-spell
+    // effects (45548, 57073) and gives nothing itself; 57073 is the seated aura (mod power regen, mana)
+    auto const dbc = [](std::uint32_t spell)
+    {
+        std::array<ManaEffectShape, MANA_EFFECT_COUNT> shapes;
+        if (spell == 58648)
+        {
+            shapes[0].triggers = 45548;
+            shapes[1].triggers = 57073;
+        }
+        else if (spell == 57073)
+            shapes[0].givesMana = true;
+        else if (spell == 45548)
+            shapes[0].triggers = 0;  // no mana in it
+        else if (spell == 433)       // a plain food: a health aura only
+            shapes[0].givesMana = false;
+        return shapes;
+    };
+    Check(SpellRestoresMana(58648, dbc), "drink: the Strudel's item spell counts through its triggered mana aura");
+    Check(SpellRestoresMana(57073, dbc) && !SpellRestoresMana(433, dbc) && !SpellRestoresMana(0, dbc),
+          "drink: the mana aura itself counts, a plain food and no spell do not");
+    // the mutant: a rule that does not follow a trigger (one level) misses the Strudel
+    Check(!SpellRestoresMana(58648, dbc, 1), "drink mutant: without the trigger follow the Strudel is no drink");
 }
 
 void GateCases()
@@ -841,6 +923,7 @@ int main(int argc, char** argv)
         RoleCases();
         AuraCases();
         GateCases();
+        MealCases();
         Search();
         CoatCases();
         CoatSearch();

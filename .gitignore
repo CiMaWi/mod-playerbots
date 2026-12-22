@@ -56,3 +56,15 @@ local.properties
 #
 .agents/plans/**
 .claude/settings.local.json
+
+#
+# The travel graph's generated SQL: kept locally in the base checkout, not in git
+# (wow-bots hub, .claude/docs/server-tools.md, Travel graph)
+#
+/data/sql/playerbots/updates/*_playerbots_travelnode*_merged-*.sql
+# The known danger table's generated rows (awareness; the hub's tools/awareness/danger-build.js)
+/data/sql/playerbots/updates/*_playerbots_known_danger_rows.sql
+# The quest node targets' generated rows (questing-2; the hub's tools/nav/quest-nodes.js)
+/data/sql/playerbots/updates/*_playerbots_quest_node_rows.sql
+# The unreached spawns' generated rows (pathing PA199d; the hub's tools/nav/quest-nodes.js)
+/data/sql/playerbots/updates/*_playerbots_unreached_spawn_rows.sql

@@ -18,12 +18,14 @@
 
 #include "AllMapScript.h"
 #include "AllSpellScript.h"
+#include "Awareness.h"
 #include "Battleground.h"
 #include "Chat.h"
 #include "ItemUse.h"
 #include "Log.h"
 #include "Map.h"
 #include "MatchLog.h"
+#include "MatchLogConfig.h"
 #include "NaturalTrace.h"
 #include "PerfMonitor.h"
 #include "Player.h"
@@ -871,6 +873,7 @@ public:
     void OnSpellCast(Spell* spell, Unit* caster, SpellInfo const* spellInfo, bool /*skipCheck*/) override
     {
         ItemUse::OnSpellCast(spell, caster);
+        Awareness::OnSpellCast(spell, caster);
         if (NaturalTrace::Any())
             NaturalTrace::OnSpellCast(spell, caster, spellInfo);
 

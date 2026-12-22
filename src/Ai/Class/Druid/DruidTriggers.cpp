@@ -16,26 +16,12 @@ bool MarkOfTheWildTrigger::IsActive()
     return BuffTrigger::IsActive() && !botAI->HasAura("gift of the wild", GetTarget());
 }
 
-bool ThornsOnPartyTrigger::IsActive()
-{
-    return BuffOnPartyTrigger::IsActive() && !botAI->HasAura("thorns", GetTarget());
-}
-
-bool EntanglingRootsKiteTrigger::IsActive()
-{
-    return DebuffTrigger::IsActive() && AI_VALUE(uint8, "attacker count") < 3 && !GetTarget()->GetPower(POWER_MANA);
-}
-
 bool ThornsTrigger::IsActive() { return BuffTrigger::IsActive() && !botAI->HasAura("thorns", GetTarget()); }
-
-bool BearFormTrigger::IsActive() { return !botAI->HasAnyAuraOf(bot, "bear form", "dire bear form", nullptr); }
 
 bool TreeFormTrigger::IsActive()
 {
     return !bot->HasAura(SPELL_TREE_OF_LIFE);
 }
-
-bool CatFormTrigger::IsActive() { return !botAI->HasAura("cat form", bot); }
 
 bool HealerShouldAttackAndNotBlanketingTrigger::IsActive()
 {
@@ -70,18 +56,15 @@ bool ProwlTrigger::IsActive()
         return false;
 
     uint32 const prowlId = AI_VALUE2(uint32, "spell id", "prowl");
-    if (bot->HasSpellCooldown(prowlId))
+    if (bot->GetSpellHistory()->HasCooldown(prowlId))
         return false;
 
     float distance = 30.f;
 
-    Unit* target = AI_VALUE(Unit*, "enemy player target");
+    // Questing-3 QT35: the enemy the bot is about to engage, whoever chose the fight (a quest order too)
+    Unit* target = AI_VALUE(Unit*, "engage target");
     if (target && !target->IsInWorld())
         return false;
-    if (!target)
-        target = AI_VALUE(Unit*, "grind target");
-    if (!target)
-        target = AI_VALUE(Unit*, "dps target");
     if (!target)
         return false;
 
@@ -95,38 +78,4 @@ bool ProwlTrigger::IsActive()
         distance += 15;
 
     return target && ServerFacade::instance().GetDistance2d(bot, target) < distance;
-}
-
-const std::set<uint32> HurricaneChannelCheckTrigger::HURRICANE_SPELL_IDS = {
-    16914,  // Hurricane Rank 1
-    17401,  // Hurricane Rank 2
-    17402,  // Hurricane Rank 3
-    27012,  // Hurricane Rank 4
-    48467   // Hurricane Rank 5
-};
-
-bool HurricaneChannelCheckTrigger::IsActive()
-{
-    if (Spell* spell = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
-    {
-        if (!HURRICANE_SPELL_IDS.count(spell->m_spellInfo->Id))
-            return false;
-
-        // Find this bot's own Hurricane DynamicObject
-        DynamicObject* dynObj = nullptr;
-        for (uint32 spellId : HURRICANE_SPELL_IDS)
-        {
-            dynObj = bot->GetDynObject(spellId);
-            if (dynObj)
-                break;
-        }
-
-        if (!dynObj)
-            return false;
-
-        // Count attackers actually inside the Hurricane AoE
-        return !HasEnoughAoeTargets(botAI, dynObj->GetPosition(), dynObj->GetRadius(), minEnemies);
-    }
-
-    return false;
 }

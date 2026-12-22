@@ -18,8 +18,10 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
+#include "ContentLocks.h"
 #include "ItemWorthRules.h"
 #include "PlannerPool.h"
 #include "ProfessionRules.h"
@@ -40,17 +42,35 @@ using Planner::TrainerSpell;
 using Planner::UpkeepIndex;
 using Planner::UpkeepStock;
 using Planner::VendorOffer;
+using WorldTravel::NeedLevel;
 
 // The tuning table [E]: defaults until measured numbers exist; TuningLines prints it
-constexpr std::uint8_t REPAIR_DUE_PERCENT = 30;   // repair is due below this durability or with a broken item
-constexpr float STOCK_TARGET_HOURS = 3.0f;        // a stock target is what the bot uses in this many hours
-constexpr float STOCK_LOW_SHARE = 0.25f;          // a stock below this share of its target is due
-constexpr float THRIFT_STOCK_SCALE = 0.5f;        // target x (1 + this x thrift): frugal 1.5x, spendthrift 0.5x
-constexpr float THRIFT_RESERVE_SCALE = 0.5f;      // reserve x (1 + this x thrift)
-constexpr float TRAINING_SPAN_LEVELS = 2.0f;      // training gets its own trip this many levels behind ...
-constexpr float TRAINING_SPAN_THOROUGH = 1.0f;    // ... for a thorough bot (thoroughness +1)
-constexpr float TRAINING_SPAN_CARELESS = 4.0f;    // ... for a careless one (-1); linear in between
-constexpr std::uint32_t RIDING_REACH_LEVELS = 2;  // a riding rank joins the reserve this many levels before its level
+constexpr std::uint8_t REPAIR_WANTED_PERCENT = 50;  // repair is wanted below this durability of the most worn piece
+constexpr std::uint8_t REPAIR_DUE_PERCENT = 30;     // repair is pressing below this, blocking with a broken item
+constexpr float STOCK_TARGET_HOURS = 3.0f;          // a stock target is what the bot uses in this many hours
+constexpr std::uint32_t STOCK_MAX_STACKS = 2;       // a stock is never more than this many stacks (NE.6; the backpack
+                                                    // alone holds 16 slots)
+constexpr float STOCK_LOW_SHARE = 0.25f;            // a stock below this share of its target is due
+constexpr float THRIFT_STOCK_SCALE = 0.5f;          // target x (1 + this x thrift): frugal 1.5x, spendthrift 0.5x
+constexpr float THRIFT_RESERVE_SCALE = 0.5f;        // reserve x (1 + this x thrift)
+constexpr std::uint32_t TRAIN_PRESSING = 4;         // training presses with this many abilities waiting ...
+constexpr std::uint32_t TRAIN_PRESSING_LEVELS = 2;  // ... or with one waiting this many levels (NQ.20)
+constexpr std::uint32_t RIDING_REACH_LEVELS = 2;    // a riding rank joins the reserve this many levels before its level
+
+// A consumable stock's level (food, water, ammunition, reagents; NQ29): wanted below STOCK_LOW_SHARE of its target,
+// pressing when out; a hunter out of ammunition is blocking (it cannot fight as its class does). No target: none
+constexpr NeedLevel StockLevel(std::uint32_t held, std::uint32_t target, bool hunterAmmo)
+{
+    if (!target)
+        return NeedLevel::None;
+    if (!held)
+        return hunterAmmo ? NeedLevel::Blocking : NeedLevel::Pressing;
+    return static_cast<float>(held) < static_cast<float>(target) * STOCK_LOW_SHARE ? NeedLevel::Wanted
+                                                                                   : NeedLevel::None;
+}
+// No profession below this level (the user, 2026-11-30, QS32): no learn, rank, recipe or tool need, so no trainer
+// errand and no learn in passing; the bot quests first
+constexpr std::uint32_t PROFESSION_MIN_LEVEL = 6;
 constexpr float DEFAULT_WALK_MINUTES_PER_HOUR = 30.0f;  // the walk share until WU14 measures it
 constexpr float MAX_LEVEL_HORIZON_HOURS = 100.0f;       // a rank pays off over this many hours at the level cap
 // Play hours per level by level band (WorldTravel::LevelBand): a riding rank is never replaced (later ranks build on
@@ -109,18 +129,22 @@ constexpr std::array<RidingRank, 5> RIDING_RANKS = {{
     {54197, 0, RideKind::ColdWeather, 0.0f, "cold weather flying"},
 }};
 
-// The fixed order in which short gold is spent (§3.3)
+// The fixed order in which short gold is spent (§3.3; PN.34: the class training and the weapon skills a bot knows it
+// must pay come before the vendor buys)
 enum class NeedOrder : std::uint8_t
 {
     Repair,
+    Training,  // class training, then the weapon skills (WU15a)
     Ammo,
     FoodWater,
     ReagentPoison,
-    Training,
     Riding,
     Pet,  // a hunter's pet (WU21b) and its stable (WU21c)
     Use,  // item use WI9b: the potions, elixirs, scrolls and bandages demand wants, from the gold above the reserve
-    Profession  // professions WR4a: learn, rank and tools, funded last
+    Profession,  // professions WR4a: learn, rank and tools
+    Market,      // auction house WA4a: the buy list's lines, from the gold above the reserve the use items leave
+    PvpGear      // loadouts WLO6a: the PvP item to buy next, last, from the gold above the reserve (honor, arena points
+                 // and marks are the bot's own and not funded here)
 };
 
 // What a profession need asks for
@@ -128,7 +152,18 @@ enum class ProfessionStep : std::uint8_t
 {
     Learn,
     Rank,
-    Tool
+    Tool,
+    Recipe  // a recipe the skill path asks for (WR11), last
+};
+
+// A recipe or rank the bot's skill path buys (WR11, SkillPath::Path::needs with the chosen stretch's skill)
+struct PathPurchase
+{
+    std::uint32_t spell{0};
+    std::uint16_t skill{0};
+    std::uint32_t copper{0};
+    bool rank{false};
+    std::uint32_t item{0};  // a recipe a vendor sells (WR14b): its recipe item; 0: a trainer's
 };
 
 // One thing the bot must or wants to pay for
@@ -150,20 +185,28 @@ struct Need
     std::uint32_t target{0};                // consumables: the stock target
     std::uint32_t lotSize{1};               // consumables: the best offer's lot (buyCount) ...
     std::uint32_t lotPrice{0};              // ... and its price
-    std::uint32_t keptGrade{0};             // ammo and poison: the grade the bot keeps (KeptGrade)
+    std::uint32_t keptGrade{0};             // ammo: the grade the bot keeps (KeptGrade)
     std::uint32_t beast{0};                 // pet: the creature entry to tame, 0 = no spawn on the bot's map
     std::uint8_t beastFamily{0};
     std::uint8_t beastLevel{0};  // its template's highest level
     Planner::Place beastAt;      // the spawn
     bool swap{false};            // pet: the old pet goes into the stable first (WU21c); copper the slot to buy
     char const* without{""};     // what going without costs the bot
-    // use items: demand's slot (ItemUse::DemandSlot); use items and tools (NamesItems): the items it would buy, the
-    // strongest first (`item` the first sold)
+    // use items: demand's slot (ItemUse::DemandSlot); use items, tools and demand's food, water and poison (NamedNeed):
+    // the items it would buy, the strongest first (`item` the first sold); demand's: each item's units (UnitsOf)
     std::uint8_t useSlot{0};
     std::vector<std::uint32_t> useItems;
+    std::vector<std::uint32_t> useUnits;
     // professions: the skill line, and whether the spell is a first learn, a rank or (item) a tool
     std::uint16_t skill{0};
     ProfessionStep step{ProfessionStep::Learn};
+    // PvP gear: the currencies the item costs besides the gold (`copper`), the equipment slot it goes to, the score it
+    // gains over the set's item
+    std::uint32_t honor{0};
+    std::uint32_t arenaPoints{0};
+    std::uint32_t marks{0};
+    std::uint8_t gearSlot{0};
+    float gain{0.0f};
 };
 
 // What a riding rank is worth to the bot now
@@ -183,6 +226,8 @@ struct RankValue
     float worth{0.0f};         // savedMinutes x e x horizon, copper
     float want{0.0f};          // collector and spendthrift, copper; decides a purchase, never the reserve
     bool reserved{false};      // the rank within reach whose worth alone pays for it: in the reserve
+    bool wanted{false};        // the price is at most worth and want
+    bool affordable{false};    // the free gold pays it and leaves the scaled reserve with it
     bool bought{false};
 
     std::uint64_t Price() const { return training + mount; }
@@ -198,6 +243,43 @@ struct UseWant
     std::uint8_t slot{0};
 };
 
+// A buy list line the market prices under its ceiling (auction house WA4a, AuctionBuyList.h TypicalCopper)
+struct MarketWant
+{
+    std::uint32_t item{0};
+    std::uint32_t units{0};
+    std::uint64_t copper{0};  // at the typical unit price
+};
+
+// The PvP item a bot buys next (loadouts WLO6a, LoadoutRules::PickBuys): what it costs and where it goes. The bot holds
+// the honor, arena points and marks (the pick checked); the gold is funded last
+struct PvpWant
+{
+    std::uint32_t item{0};
+    std::uint64_t copper{0};  // the gold the vendor charges
+    std::uint32_t honor{0};
+    std::uint32_t arenaPoints{0};
+    std::uint32_t marks{0};
+    std::uint32_t vendor{0};  // 0 unknown (WLO6b)
+    std::uint8_t slot{0};
+    float gain{0.0f};
+};
+
+// Demand's food, water or poison (WU37a, WU.27, ItemUse::StockWantOf): the items a persistent bot buys of the kind,
+// the strongest first, each with the units it may buy (a rogue's poison: its hand's share of the one stock), and the
+// usable units demand counts held. The need keeps the urgency, the reserve and the funding. Not answered: the kind's
+// best offer by level (AddStockNeed)
+struct StockWant
+{
+    bool answered{false};
+    std::uint32_t target{0};  // demand's wanted stock: upkeep's formula
+    std::uint32_t held{0};
+    std::uint32_t units{0};  // to buy, never past the target
+    std::vector<std::uint32_t> items;
+    std::vector<std::uint32_t> itemUnits;  // per item
+    std::uint8_t slot{0};                  // demand's slot (poison: the main hand's)
+};
+
 // The rates the rules read beside the snapshot; the caller passes WorldTravel's earning rate
 struct NeedRates
 {
@@ -207,10 +289,19 @@ struct NeedRates
     float walkMinutesPerHour{DEFAULT_WALK_MINUTES_PER_HOUR};
     float flightMinutesPerHour{0.0f};  // legs where a flying mount flies (fly legs, walk legs in open flying areas)
     float northrendFlightMinutesPerHour{0.0f};
-    std::array<float, Planner::UPKEEP_STOCK_COUNT> usePerHour{};  // a bot's measured use; 0 = the default
-    std::uint32_t trainingReserveLevels{2};                       // UpkeepConfig::TrainingReserveLevels
-    std::uint32_t gathererLevel{5};                               // ProfessionConfig::GathererLevel
-    std::vector<UseWant> useWants;                                // demand's buys (AddUseNeeds)
+    std::array<float, Planner::UPKEEP_STOCK_COUNT> usePerHour{};      // a bot's measured use; 0 = the default
+    std::uint32_t trainingReserveLevels{2};                           // UpkeepConfig::TrainingReserveLevels
+    std::uint32_t gathererLevel{5};                                   // ProfessionConfig::GathererLevel
+    std::vector<UseWant> useWants;                                    // demand's buys (AddUseNeeds)
+    std::array<StockWant, Planner::UPKEEP_STOCK_COUNT> stockWants{};  // demand's food, water, poison (by kind)
+    // The bot's skill path (WR11): known once a plan brought one. Its recipes become needs, last; a crafter's next
+    // rank is a need only when the path's stretch passes the cap. Unknown: a crafter's rank as a gatherer's
+    bool pathKnown{false};
+    std::vector<PathPurchase> pathPurchases;
+    std::uint16_t secondWaits{0};  // the path's second choice holds this craft's learn back; 0: none
+    std::uint32_t pathFood{0};     // units of food the path's queue cooks from what the bot holds (WR15): food stock
+    std::vector<MarketWant> marketWants;  // the buy list's priced lines, in owner order (AddMarketNeeds)
+    std::vector<PvpWant> pvpWants;        // the PvP items to buy, largest gain first (AddPvpGearNeeds)
 };
 
 struct NeedList
@@ -225,7 +316,6 @@ struct NeedList
     std::uint64_t reserveRiding{0};      // the next rank, when within reach and worth it
     std::uint64_t reserveProfession{0};  // the professions' learns, ranks and tools
     float reserveScale{1.0f};
-    float trainingSpan{TRAINING_SPAN_LEVELS};
     float horizonHours{0.0f};
     std::vector<RankValue> ranks;  // the riding ranks the bot does not know yet
 };
@@ -300,14 +390,6 @@ inline float RidingHorizonHours(std::uint8_t level)
     return hours;
 }
 
-// Levels behind before training gets its own trip: 2 for a neutral bot, 1 for a thorough one, 4 for a careless one
-inline float TrainingSpan(float thoroughness)
-{
-    if (thoroughness >= 0.0f)
-        return TRAINING_SPAN_LEVELS + (TRAINING_SPAN_THOROUGH - TRAINING_SPAN_LEVELS) * thoroughness;
-    return TRAINING_SPAN_LEVELS + (TRAINING_SPAN_LEVELS - TRAINING_SPAN_CARELESS) * thoroughness;
-}
-
 // The vendor offers a bot may buy for a stock kind: gold only, its level, class, race, skill; no reputation rows;
 // ammo of the ranged weapon's type (arrows for bows and crossbows, bullets for guns) and at least as good as the
 // equipped ammo (the item usage sells worse ammo: ItemUsageValue::QueryItemUsageForAmmo)
@@ -333,27 +415,26 @@ inline bool BitsAlign(UpkeepIndex const& index, Snapshot const& snapshot)
     return snapshot.upkeepVersion && snapshot.upkeepVersion == index.version;
 }
 
-// A reagent of a class spell the bot knows and casts with it (the index's reagent spells against the snapshot's known
-// and reagent-free bits). The generic sell keeps only the reagents of spells the bot has and pays them for
-// (ItemUsageValue::IsItemNeededForUsefullSpell): one for a spell not learned yet, or one a glyph makes free
-// (CastsWithoutReagent), would be sold at the next visit
-inline bool ReagentKnown(UpkeepIndex const& index, Snapshot const& snapshot, std::uint32_t item)
+// A reagent of a class spell the bot knows and pays for (Snapshot::knownReagents, ItemUsageValue::ClassSpellReagents).
+// The generic sell keeps only those: one for a spell not learned yet, or one a glyph makes free, would be sold at the
+// next visit
+inline bool ReagentKnown(Snapshot const& snapshot, std::uint32_t item)
 {
-    if (!BitsAlign(index, snapshot))
-        return false;
-    auto const [first, last] = index.ReagentSpells(snapshot.cls, item);
-    for (auto it = first; it != last; ++it)
-        if (Planner::HasSpellBit(snapshot.knownClassSpells, it->position) &&
-            !Planner::HasSpellBit(snapshot.reagentFreeClassSpells, it->position))
-            return true;
-    return false;
+    return std::binary_search(snapshot.knownReagents.begin(), snapshot.knownReagents.end(), item);
+}
+
+// The generic buy's skill line: a bot that shops its reagents (at the errand visit) buys none of a class spell it knows
+// there; knownReagents is sorted
+inline bool GenericBuysSkillItem(bool shopsReagents, std::vector<std::uint32_t> const& knownReagents,
+                                 std::uint32_t item)
+{
+    return !shopsReagents || !std::binary_search(knownReagents.begin(), knownReagents.end(), item);
 }
 
 // OfferFits, and a reagent only for a spell the bot knows
-inline bool OfferUsable(UpkeepIndex const& index, VendorOffer const& offer, Snapshot const& snapshot, UpkeepStock kind)
+inline bool OfferUsable(VendorOffer const& offer, Snapshot const& snapshot, UpkeepStock kind)
 {
-    return OfferFits(offer, snapshot, kind) &&
-           (kind != UpkeepStock::Reagent || ReagentKnown(index, snapshot, offer.item));
+    return OfferFits(offer, snapshot, kind) && (kind != UpkeepStock::Reagent || ReagentKnown(snapshot, offer.item));
 }
 
 // The better offer for the bot's level: the higher required level, then the cheaper per unit
@@ -374,78 +455,48 @@ inline VendorOffer const* BestOffer(UpkeepIndex const& index, Snapshot const& sn
     VendorOffer const* best = nullptr;
     for (VendorOffer const& offer : index.Offers(kind))
         if ((!vendorEntry || offer.vendorEntry == vendorEntry) && BetterOffer(offer, best) &&
-            OfferUsable(index, offer, snapshot, kind))
+            OfferUsable(offer, snapshot, kind))
             best = &offer;
     return best;
 }
 
-// The grades the stock rule keeps by (WU28): ammo by its damage, poison, food and water by their required level (a
-// rogue poison's item level is its required level); 0 for the other kinds
-inline bool Graded(UpkeepStock kind)
-{
-    return kind == UpkeepStock::Ammo || kind == UpkeepStock::Poison || kind == UpkeepStock::Food ||
-           kind == UpkeepStock::Water;
-}
-
+// The grade the stock rule keeps by (WU28): ammo's damage; the other kinds have none (item use's demand names the
+// food, water and poison, WU37b)
 inline std::uint32_t OfferGrade(VendorOffer const& offer, UpkeepStock kind)
 {
-    if (!Graded(kind))
-        return 0;
-    return kind == UpkeepStock::Ammo ? offer.damage : offer.requiredLevel;
+    return kind == UpkeepStock::Ammo ? offer.damage : 0;
 }
 
 inline std::uint32_t StockGrade(Planner::StockItem const& entry, UpkeepStock kind)
 {
-    if (!Graded(kind))
-        return 0;
-    return kind == UpkeepStock::Ammo ? entry.damage : entry.level;
+    return kind == UpkeepStock::Ammo ? entry.damage : 0;
 }
 
-// Poison: the highest required level among the offers the bot's class and race may buy at its level, gold only,
-// without reputation or skill: what the bot's level alone decides, so the shopping list and the sell agree
-inline std::uint32_t LevelGrade(UpkeepIndex const& index, Snapshot const& snapshot, UpkeepStock kind)
+// The ammo grade the bot keeps (the stock rule, WU28): only ammo of at least this damage counts as stock, is bought
+// and kept; below it ammo is surplus. The equipped ammo's damage (the item usage sells worse ammo; OfferFits refuses
+// worse offers, so equipped ammo better than every offer leaves no need), with none equipped the best offer's (the
+// item usage equips it). Without an index every grade counts
+inline std::uint32_t KeptGrade(UpkeepIndex const* index, Snapshot const& snapshot)
 {
-    std::vector<VendorOffer> const& offers = index.Offers(kind);
-    auto it =
-        std::upper_bound(offers.begin(), offers.end(), static_cast<std::uint32_t>(snapshot.level),
-                         [](std::uint32_t level, VendorOffer const& offer) { return level < offer.requiredLevel; });
-    while (it != offers.begin())
-    {
-        VendorOffer const& offer = *--it;
-        if (offer.GoldOnly() && !offer.requiredFaction && !offer.requiredSkill &&
-            (!offer.classMask || (offer.classMask & UpkeepIndex::ClassBit(snapshot.cls))) &&
-            (!offer.raceMask || (offer.raceMask & RaceBit(snapshot.race))))
-            return offer.requiredLevel;
-    }
-    return 0;
-}
-
-// The grade the bot keeps (the stock rule, WU28): only items of at least this grade count as stock, are bought and
-// kept; below it an item is surplus. Ammo: the equipped ammo's damage (the item usage sells worse ammo; OfferFits
-// refuses worse offers, so equipped ammo better than every offer leaves no need), with none equipped the best offer's
-// (the item usage equips it). Poison: LevelGrade, so another family's lower rank is left to the generic rule. Food and
-// water: none, every grade the bot can eat counts and KeepOf keeps the better first (a grade few vendors sell must
-// not make the food the bot carries surplus). Without an index every grade counts
-inline std::uint32_t KeptGrade(UpkeepIndex const* index, Snapshot const& snapshot, UpkeepStock kind)
-{
-    if (kind == UpkeepStock::Poison)
-        return index ? LevelGrade(*index, snapshot, kind) : 0;
-    if (kind != UpkeepStock::Ammo)
-        return 0;
     if (snapshot.ammoDamage)
         return snapshot.ammoDamage;
-    VendorOffer const* best = index ? BestOffer(*index, snapshot, kind) : nullptr;
+    VendorOffer const* best = index ? BestOffer(*index, snapshot, UpkeepStock::Ammo) : nullptr;
     return best ? best->damage : 0;
 }
 
-// A carried item counts for the kind: pet food what the pet eats, ammo only what the ranged weapon fires, food, water
-// and poison only what the bot's level uses, nothing below minGrade (KeptGrade)
+// The kind's kept grade: ammo's (KeptGrade), 0 for the others
+inline std::uint32_t GradeOf(UpkeepIndex const* index, Snapshot const& snapshot, UpkeepStock kind)
+{
+    return kind == UpkeepStock::Ammo ? KeptGrade(index, snapshot) : 0;
+}
+
+// A carried item counts for the kind: pet food what the pet eats, ammo only what the ranged weapon fires, nothing
+// below minGrade (KeptGrade)
 inline bool Counts(Snapshot const& snapshot, Planner::StockItem const& entry, UpkeepStock kind, std::uint32_t minGrade)
 {
     return (entry.kinds & Planner::StockBit(kind)) && StockGrade(entry, kind) >= minGrade &&
            (kind != UpkeepStock::PetFood || (entry.diet & snapshot.petDiet)) &&
-           (kind != UpkeepStock::Ammo || (snapshot.ammoSubClass && entry.subClass == snapshot.ammoSubClass)) &&
-           (kind == UpkeepStock::Ammo || !Graded(kind) || entry.level <= snapshot.level);
+           (kind != UpkeepStock::Ammo || (snapshot.ammoSubClass && entry.subClass == snapshot.ammoSubClass));
 }
 
 inline std::uint32_t Stock(Snapshot const& snapshot, UpkeepStock kind, std::uint32_t minGrade = 0)
@@ -457,13 +508,169 @@ inline std::uint32_t Stock(Snapshot const& snapshot, UpkeepStock kind, std::uint
     return total;
 }
 
+// A stack of a stock kind, the one source of the cap (NE8a): food, water, poisons, pet food, reagents and use items
+// stack by 20 at the vendors; the vendors' arrows and shot by 1000 (item_template.stackable, 2026-11-25)
+constexpr std::uint32_t STOCK_STACK = 20;
+constexpr std::uint32_t AMMO_STACK = 1000;
+
+constexpr std::uint32_t StockStackOf(UpkeepStock kind) { return kind == UpkeepStock::Ammo ? AMMO_STACK : STOCK_STACK; }
+
+// The most a stock of the kind holds (NE.6): STOCK_MAX_STACKS stacks
+constexpr std::uint32_t StockCap(UpkeepStock kind) { return STOCK_MAX_STACKS * StockStackOf(kind); }
+
+// The one stock formula (R2), demand's Stock and upkeep's StockTarget: what the bot uses in STOCK_TARGET_HOURS,
+// scaled by thrift, never more than capUnits (NE.6: a burst the use measure turns into a large hourly rate stays
+// within the bags); a rate that is not finite or not positive wants nothing
+inline std::uint32_t StockUnits(float usePerHour, float thrift, std::uint32_t capUnits)
+{
+    float const use = std::isfinite(usePerHour) && usePerHour > 0.0f ? usePerHour : 0.0f;
+    float const unit = std::isfinite(thrift) ? std::clamp(thrift, -1.0f, 1.0f) : 0.0f;
+    float const units = std::ceil(use * STOCK_TARGET_HOURS * (1.0f + THRIFT_STOCK_SCALE * unit));
+    return units >= static_cast<float>(capUnits) ? capUnits : static_cast<std::uint32_t>(units);
+}
+
 inline std::uint32_t StockTarget(Snapshot const& snapshot, NeedRates const& rates, UpkeepStock kind)
 {
     std::size_t const slot = static_cast<std::size_t>(kind);
     float const use =
         rates.usePerHour[slot] > 0.0f ? rates.usePerHour[slot] : DefaultUsePerHour(snapshot.cls, snapshot.level, kind);
-    float const scale = 1.0f + THRIFT_STOCK_SCALE * TraitUnit(snapshot, TraitRules::Trait::Thrift);
-    return static_cast<std::uint32_t>(std::ceil(use * STOCK_TARGET_HOURS * scale));
+    return StockUnits(use, TraitUnit(snapshot, TraitRules::Trait::Thrift), StockCap(kind));
+}
+
+// Food and water in a group (NQ27, NQ.8): a group rests far more often than a bot alone, so a grouped bot wants the cap
+// of each kind its class uses: food for all but the mage, water for the mana classes but the mage (it conjures both)
+inline bool ProvidesFor(std::uint8_t cls, UpkeepStock kind)
+{
+    return cls != CLASS_MAGE && (kind == UpkeepStock::Food || (kind == UpkeepStock::Water && UsesWater(cls)));
+}
+
+// The grouped amount: the cap of a kind the bot provides for, else none
+inline std::uint32_t ProvisionAmount(UpkeepStock kind, std::uint8_t cls)
+{
+    return ProvidesFor(cls, kind) ? StockCap(kind) : 0;
+}
+
+// Below half of the grouped amount: the bot fills up at a vendor the group is at
+inline bool ProvisionShort(UpkeepStock kind, std::uint8_t cls, std::uint32_t held)
+{
+    return static_cast<std::uint64_t>(held) * 2 < ProvisionAmount(kind, cls);
+}
+
+// Half of the grouped amount of food and of water or more (for the gathering of a dungeon party)
+inline bool ProvisionedOf(std::uint8_t cls, std::uint32_t food, std::uint32_t water)
+{
+    return !ProvisionShort(UpkeepStock::Food, cls, food) && !ProvisionShort(UpkeepStock::Water, cls, water);
+}
+
+// A mage's hand-over (NQ28): it keeps a stack of each kind for itself, so it gives only while it holds two
+constexpr std::uint32_t HANDOUT_STACKS = 2;
+
+struct HandoutMember
+{
+    std::uint8_t cls{0};
+    std::uint32_t held{0};  // level-usable food or water of the kind in its bags
+    bool bot{false};        // a real player asks or trades
+    bool reach{false};      // alive, within spell range and standing
+    bool takes{false};      // can use the mage's item and has room for it
+    bool healer{false};
+};
+
+// Short of the kind (NQ27's half of the grouped amount) and a hand-over would reach it
+inline bool HandoutShort(UpkeepStock kind, HandoutMember const& member)
+{
+    return member.bot && member.reach && member.takes && ProvisionShort(kind, member.cls, member.held);
+}
+
+// Whom the mage serves next: a healer first (it drinks after most fights), else who holds the least, else the first;
+// members.size() when nobody is short
+inline std::size_t NextHandout(UpkeepStock kind, std::vector<HandoutMember> const& members)
+{
+    std::size_t next = members.size();
+    for (std::size_t at = 0; at < members.size(); ++at)
+    {
+        HandoutMember const& member = members[at];
+        if (!HandoutShort(kind, member))
+            continue;
+        if (next == members.size() || (member.healer && !members[next].healer) ||
+            (member.healer == members[next].healer && member.held < members[next].held))
+            next = at;
+    }
+    return next;
+}
+
+// Whether the mage conjures a kind: its own stock first (none under the food cheat), then, while a member near it is
+// short, until it holds a stack to give. No free bag slot: no conjuring
+inline bool ConjureWanted(std::uint32_t stacks, bool freeSlot, bool foodCheat, bool memberShort)
+{
+    if (!freeSlot)
+        return false;
+    if (!stacks && !foodCheat)
+        return true;
+    return memberShort && stacks < HANDOUT_STACKS;
+}
+
+struct ProvisionBot
+{
+    std::uint8_t cls{0};
+    std::uint8_t race{0};
+    std::uint8_t level{1};
+    bool grouped{false};  // a group with another member
+    bool inCombat{false};
+    std::uint64_t money{0};
+    std::uint32_t food{0};  // level-usable food and water in the bags
+    std::uint32_t water{0};
+};
+
+struct ProvisionLine
+{
+    UpkeepStock kind{UpkeepStock::Food};
+    VendorOffer const* offer{nullptr};  // none: the vendor sells no fitting item of the kind
+    std::uint32_t lots{0};              // 0 with an offer: the money pays no lot
+    std::uint32_t lotSize{1};
+    std::uint32_t units{0};  // wanted: up to the grouped amount
+    std::uint32_t target{0};
+    std::uint64_t copper{0};
+};
+
+// A grouped bot outside combat at a vendor (NQ27, NQ.15: the vendor is where the group stands; nothing else is bought
+// there): each kind it is short of, food first, at the vendor's best fitting offer (BestOffer's rule), whole lots
+// within the grouped amount, paid from its own money. offers: the vendor's offers of the kind
+inline std::vector<ProvisionLine> PlanProvisions(ProvisionBot const& bot, std::vector<VendorOffer> const& foodOffers,
+                                                 std::vector<VendorOffer> const& waterOffers)
+{
+    std::vector<ProvisionLine> lines;
+    if (!bot.grouped || bot.inCombat)
+        return lines;
+    Snapshot snapshot;
+    snapshot.cls = bot.cls;
+    snapshot.race = bot.race;
+    snapshot.level = bot.level;
+    std::uint64_t money = bot.money;
+    for (UpkeepStock const kind : {UpkeepStock::Food, UpkeepStock::Water})
+    {
+        std::uint32_t const held = kind == UpkeepStock::Food ? bot.food : bot.water;
+        if (!ProvisionShort(kind, bot.cls, held))
+            continue;
+        ProvisionLine line;
+        line.kind = kind;
+        line.target = ProvisionAmount(kind, bot.cls);
+        line.units = line.target - held;
+        for (VendorOffer const& offer : kind == UpkeepStock::Food ? foodOffers : waterOffers)
+            if (BetterOffer(offer, line.offer) && OfferUsable(offer, snapshot, kind))
+                line.offer = &offer;
+        if (line.offer)
+        {
+            line.lotSize = std::max<std::uint32_t>(line.offer->buyCount, 1);
+            std::uint64_t lots = line.units / line.lotSize;
+            if (line.offer->buyPrice)
+                lots = std::min<std::uint64_t>(lots, money / line.offer->buyPrice);
+            line.lots = static_cast<std::uint32_t>(std::min<std::uint64_t>(lots, 255));
+            line.copper = static_cast<std::uint64_t>(line.lots) * line.offer->buyPrice;
+            money -= line.copper;
+        }
+        lines.push_back(line);
+    }
+    return lines;
 }
 
 // The stock rule's verdict on a carried item (WU28), one rule for the shopping list and the sell: below the target the
@@ -483,8 +690,14 @@ struct StockKeep
     std::uint32_t keep{0};  // how many of the item the bot keeps
 };
 
-// Per kind of the item, merged by the highest verdict and keep (meat is food and pet food). A poison below the kept
-// grade (another family's lower rank) is left to the generic rule, which keeps the best of each family
+// The kinds item use's demand keeps (upkeep WU37b, WU.27): its verdict alone decides what of them stays in the bags,
+// the stock rule (KeepOf) never; it keeps ammo, reagents and pet food
+constexpr Planner::StockMask DEMAND_KINDS = Planner::StockBit(UpkeepStock::Food) |
+                                            Planner::StockBit(UpkeepStock::Water) |
+                                            Planner::StockBit(UpkeepStock::Poison);
+
+// Per stock kind of the item, merged by the highest verdict and keep; demand's kinds are not decided here (meat that
+// is food and pet food keeps its pet food verdict here beside demand's food verdict: one item, two uses)
 inline StockKeep KeepOf(UpkeepIndex const* index, Snapshot const& snapshot, NeedRates const& rates,
                         Planner::StockItem const& entry)
 {
@@ -493,20 +706,15 @@ inline StockKeep KeepOf(UpkeepIndex const* index, Snapshot const& snapshot, Need
     {
         UpkeepStock const kind = static_cast<UpkeepStock>(slot);
         if (kind == UpkeepStock::Mount || !(entry.kinds & Planner::StockBit(kind)) ||
-            (kind == UpkeepStock::PetFood && !snapshot.petDiet) ||
+            (Planner::StockBit(kind) & DEMAND_KINDS) || (kind == UpkeepStock::PetFood && !snapshot.petDiet) ||
             (kind == UpkeepStock::Ammo && !snapshot.ammoSubClass))
             continue;
         std::uint32_t const target = StockTarget(snapshot, rates, kind);
         if (!target)
             continue;
-        std::uint32_t const grade = KeptGrade(index, snapshot, kind);
+        std::uint32_t const grade = GradeOf(index, snapshot, kind);
         StockKeep here{StockVerdict::Surplus, 0};
-        if (!Counts(snapshot, entry, kind, grade))
-        {
-            if (kind == UpkeepStock::Poison)
-                continue;
-        }
-        else
+        if (Counts(snapshot, entry, kind, grade))
         {
             std::uint32_t const own = StockGrade(entry, kind);
             std::uint32_t total = entry.count;
@@ -583,7 +791,9 @@ inline UpkeepKind KindOf(UpkeepStock kind)
 }
 
 // A consumable the bot is below its target on; a pet's diet of 0 is unknown, never "eats nothing"; a hunter without
-// a bow, crossbow or gun needs no ammo; a reagent only for a spell the bot knows; what counts is KeepOf's (Counts)
+// a bow, crossbow or gun needs no ammo; a reagent only for a spell the bot knows; what counts is KeepOf's (Counts).
+// Food, water and poison come here only when demand does not answer the kind (a granted kind, a bot in item use's
+// control or before its index): the best offer by level, every carried item of the kind counted
 inline void AddStockNeed(NeedList& list, UpkeepIndex const& index, Snapshot const& snapshot, NeedRates const& rates,
                          UpkeepStock kind)
 {
@@ -593,8 +803,9 @@ inline void AddStockNeed(NeedList& list, UpkeepIndex const& index, Snapshot cons
     if (!target)
         return;
     // The kept grade decides what counts (KeepOf's rule)
-    std::uint32_t const keptGrade = KeptGrade(&index, snapshot, kind);
-    std::uint32_t const stock = Stock(snapshot, kind, keptGrade);
+    std::uint32_t const keptGrade = GradeOf(&index, snapshot, kind);
+    // A cook's food from its own meat and fish counts as carried (professions WR15, PLAN 3.11)
+    std::uint32_t const stock = Stock(snapshot, kind, keptGrade) + (kind == UpkeepStock::Food ? rates.pathFood : 0);
     if (stock >= target)
         return;
     VendorOffer const* offer = BestOffer(index, snapshot, kind);
@@ -606,7 +817,8 @@ inline void AddStockNeed(NeedList& list, UpkeepIndex const& index, Snapshot cons
     need.stock = kind;
     need.units = target - stock;
     need.copper = offer->PriceFor(need.units);
-    need.due = static_cast<float>(stock) < static_cast<float>(target) * STOCK_LOW_SHARE;
+    need.due =
+        StockLevel(stock, target, kind == UpkeepStock::Ammo && snapshot.cls == CLASS_HUNTER) >= NeedLevel::Wanted;
     need.item = offer->item;
     need.vendor = offer->vendorEntry;  // trusted for stock needs only (a riding need's mount vendor ignores the race)
     need.target = target;
@@ -643,6 +855,51 @@ inline VendorOffer const* NamedOfferOf(UpkeepIndex const& index, Snapshot const&
         if (VendorOffer const* offer = NamedOffer(index, snapshot, kind, item, vendorEntry))
             return offer;
     return nullptr;
+}
+
+// A need that names the items it buys: a use item, a tool, demand's food, water and poison (WU37a)
+inline bool NamedNeed(Need const& need) { return NamesItems(need.stock) || !need.useItems.empty(); }
+
+// The units the need buys of one of its items: the item's own where demand split them (a rogue's hands)
+inline std::uint32_t UnitsOf(Need const& need, std::uint32_t item)
+{
+    for (std::size_t i = 0; i < need.useItems.size() && i < need.useUnits.size(); ++i)
+        if (need.useItems[i] == item)
+            return need.useUnits[i];
+    return need.units;
+}
+
+// Food, water or poison from demand's want (WU37a, WU.27): the item the first of demand's a vendor offer fits; the
+// order, the due share, the reserve and the funding are AddStockNeed's (a bot must eat, so not paid last as use items)
+inline void AddDemandStockNeed(NeedList& list, UpkeepIndex const& index, Snapshot const& snapshot,
+                               NeedRates const& rates, StockWant const& want, UpkeepStock kind)
+{
+    // A cook's food from its own meat and fish counts as held here as in AddStockNeed (EC44)
+    std::uint32_t const cooked = kind == UpkeepStock::Food ? rates.pathFood : 0;
+    std::uint32_t const held = want.held + cooked;
+    std::uint32_t const units = held >= want.target ? 0 : std::min(want.units, want.target - held);
+    VendorOffer const* offer = units ? NamedOfferOf(index, snapshot, kind, want.items) : nullptr;
+    if (!offer)
+        return;  // nothing demand would use is sold to the bot: no need it could meet
+    Need need;
+    need.order = OrderOf(kind);
+    need.kind = KindOf(kind);
+    need.stock = kind;
+    need.units = units;
+    need.copper = offer->PriceFor(need.units);
+    need.due = StockLevel(held, want.target, false) >= NeedLevel::Wanted;
+    need.item = offer->item;
+    need.vendor = offer->vendorEntry;
+    need.target = want.target;
+    need.lotSize = std::max<std::uint32_t>(offer->buyCount, 1);
+    need.lotPrice = offer->buyPrice;
+    need.without = WithoutWord(kind);
+    need.useSlot = want.slot;
+    need.useItems = want.items;
+    // Each item's units never past what is left to buy (a cook's path food lowers it, EC44)
+    for (std::uint32_t const itemUnits : want.itemUnits)
+        need.useUnits.push_back(std::min(itemUnits, units));
+    list.needs.push_back(need);
 }
 
 // Demand's buys (item use WI9b, NeedRates::useWants), one need per want an offer fits. Never due: no trip of its own,
@@ -801,7 +1058,14 @@ inline Planner::UpkeepTrainer const* WaitingTeacher(UpkeepIndex const& index, Tr
     return best;
 }
 
-// Training: the spells of this level are a need, due when the oldest waits trainingSpan levels; the reserve holds
+// Training presses (NQ.20): TRAIN_PRESSING abilities wait at the bot's trainer, or one has waited
+// TRAIN_PRESSING_LEVELS levels. AddTraining sets Need::due by it
+constexpr bool TrainingPresses(Need const& need)
+{
+    return need.units >= TRAIN_PRESSING || (need.units && need.levelsBehind >= TRAIN_PRESSING_LEVELS);
+}
+
+// Training: the spells of this level are a need, due when it presses (TrainingPresses); the reserve holds
 // them and the next trainingReserveLevels levels' spells. The need counts the spells its trainer (WaitingTeacher)
 // teaches, one visit's worth: a spell only another trainer teaches (a mage's teleport at the portal trainer) is the
 // next need once these are bought; as the highest waiting spell it sent the whole need to that trainer alone. The
@@ -847,7 +1111,7 @@ inline void AddTraining(NeedList& list, UpkeepIndex const& index, Snapshot const
         return;
     need.trainer = teacher->key;
     need.levelsBehind = snapshot.level - oldest;
-    need.due = static_cast<float>(need.levelsBehind) >= list.trainingSpan;
+    need.due = TrainingPresses(need);
     list.needs.push_back(need);
 }
 
@@ -865,15 +1129,18 @@ inline Planner::Skill const* HeldSkill(Snapshot const& snapshot, std::uint16_t s
 // when the skill is at its cap and the bot has the level and skill the trainer asks (the crafter's own look at its
 // stretch comes with WR11), and the tools the held profession wants that the bags lack: a stock need of kind Tool at
 // the cheapest vendor offer the bot may buy, due (its own trip once the funded gold pays it, WR5b), none when no vendor
-// sells it to the bot (WR.12: never handed out).
+// sells it to the bot (WR.12: never handed out). With a known skill path (WR11) a crafter's rank waits for a stretch
+// that passes the cap, and the path's recipes follow every learn, rank and tool, each at the trainer that teaches it
+// (a recipe item has none: it counts in the reserve, no errand buys it yet).
 // `may` is the lock seam (WR.11): every spell chosen passes it. The bot buys at the lowest tradeskill trainer that
-// teaches the rung. A bot short of gold takes no second gatherer in place of a craft: the person's slots are what it
-// learns, the craft waits for its gold
+// teaches the rung. The person's slots are what it learns: the path's second choice (WR11) holds a craft in the
+// unlearned second slot back while no stretch of it is worth it and paid for, and stores a second gatherer in its place
+// for a bot short of gold when that brings more. None of it below PROFESSION_MIN_LEVEL
 template <class May>
 void AddProfessions(NeedList& list, UpkeepIndex const& index, Snapshot const& snapshot, NeedRates const& rates,
                     May const& may)
 {
-    if (!snapshot.person)
+    if (!snapshot.person || snapshot.level < PROFESSION_MIN_LEVEL)
         return;
     ProfessionRules::BotProfessions const& person = *snapshot.person;
     auto const push = [&list](Need& need)
@@ -889,7 +1156,7 @@ void AddProfessions(NeedList& list, UpkeepIndex const& index, Snapshot const& sn
     {
         for (ProfessionRules::ToolRow const& row : ProfessionRules::TOOLS)
         {
-            if (row.Which != skill ||
+            if (!row.Vendor || row.Which != skill ||
                 std::binary_search(snapshot.toolsHeld.begin(), snapshot.toolsHeld.end(), row.Item))
                 continue;
             VendorOffer const* offer = NamedOffer(index, snapshot, UpkeepStock::Tool, row.Item);
@@ -935,12 +1202,18 @@ void AddProfessions(NeedList& list, UpkeepIndex const& index, Snapshot const& sn
                 next = &rung;
         if (held)
             addTool(main);
+        if (!held && id == rates.secondWaits)
+            continue;
         if (!next || !may(next->spell))
             continue;
         if (held && held->value < held->max)
             continue;  // not at its cap: the skill still grows
         if (held && held->value < next->reqSkill)
             continue;
+        if (held && !gatherer && rates.pathKnown &&
+            std::none_of(rates.pathPurchases.begin(), rates.pathPurchases.end(),
+                         [id](PathPurchase const& purchase) { return purchase.rank && purchase.skill == id; }))
+            continue;  // the chosen stretch stays below the cap
         std::uint32_t const level = std::max(next->reqLevel, held || !gatherer ? 0u : rates.gathererLevel);
         if (snapshot.level < level || (!held && !gatherer && snapshot.money < next->copper))
             continue;
@@ -959,10 +1232,65 @@ void AddProfessions(NeedList& list, UpkeepIndex const& index, Snapshot const& sn
         need.without = held ? "the skill stays at its cap" : "the profession is not learned";
         push(need);
     }
+
+    // A path's recipe only for a skill the bot holds: a path kept from before the bot dropped the craft names
+    // recipes no trainer teaches it (NQ35)
+    for (PathPurchase const& purchase : rates.pathPurchases)
+    {
+        if (purchase.rank || !purchase.copper || !may(purchase.spell) || !HeldSkill(snapshot, purchase.skill) ||
+            std::binary_search(snapshot.knownRecipes.begin(), snapshot.knownRecipes.end(), purchase.spell))
+            continue;
+        std::uint32_t const sold = index.TradeskillSpell(purchase.spell);
+        if (purchase.item && !sold)
+        {
+            // A recipe a vendor sells (WR14b): a stock need of its recipe item that the shop buys as it buys a tool;
+            // the maintenance's recipe use learns it once it is in the bags (held: no need)
+            bool const held =
+                std::any_of(snapshot.stock.begin(), snapshot.stock.end(), [&purchase](Planner::StockItem const& entry)
+                            { return entry.item == purchase.item && entry.count; });
+            VendorOffer const* offer = held ? nullptr : NamedOffer(index, snapshot, UpkeepStock::Tool, purchase.item);
+            if (!offer || !offer->buyPrice)
+                continue;
+            Need need;
+            need.step = ProfessionStep::Recipe;
+            need.skill = purchase.skill;
+            need.stock = UpkeepStock::Tool;
+            need.item = purchase.item;
+            need.vendor = offer->vendorEntry;
+            need.lotSize = std::max<std::uint32_t>(offer->buyCount, 1);
+            need.lotPrice = offer->buyPrice;
+            need.copper = offer->buyPrice;
+            need.target = need.lotSize;
+            need.useItems = {purchase.item};
+            need.due = true;
+            need.without = "the skill path waits for the recipe";
+            push(need);
+            continue;
+        }
+        Need need;
+        need.step = ProfessionStep::Recipe;
+        need.skill = purchase.skill;
+        need.item = sold ? sold : purchase.spell;
+        need.trainer = sold ? index.TradeskillTrainer(sold) : 0;
+        need.copper = purchase.copper;
+        // Due only once the bot's skill meets the trainer row's ReqSkillRank, as a class spell's gate asks
+        // (RequirementsMet). The path lists a recipe from the skill at which it pays for it (LearnOf offers
+        // max(stretch start, recipe.trainerRank)) while the bot still holds the line below that rank, so the trainer
+        // would refuse and the visit taught nothing (w6 lab29: 4,761 empty visits, WPC27)
+        need.due = need.trainer != 0 && SkillValue(snapshot, purchase.skill) >= index.TradeskillRank(sold);
+        need.without = "the skill path waits for the recipe";
+        push(need);
+    }
 }
 
-// The lock seam (WR.11): every rank, recipe or learn the professions choose passes this one function; true today
-constexpr bool MayLearn(std::uint32_t) { return true; }
+// The lock seam (WR.11): every rank, recipe or learn the professions choose passes this one function. False for the
+// spells the server's tier locks (ContentLocks.h, GP41); without global progression the set is empty. Planner workers
+// ask it in loops: the set is taken once (it is immutable from its first read on)
+inline bool MayLearn(std::uint32_t spell)
+{
+    static ContentLocks::LockSet const& locks = ContentLocks::Current();
+    return locks.SpellOpen(spell);
+}
 
 inline void AddProfessions(NeedList& list, UpkeepIndex const& index, Snapshot const& snapshot, NeedRates const& rates)
 {
@@ -1049,6 +1377,26 @@ inline RankValue const* BoughtRank(NeedList const& list, std::uint32_t spellId)
         if (value.bought && value.rank.spellId == spellId)
             return &value;
     return nullptr;
+}
+
+// A rank the bot lacks (not known, or known without its mount) by its spell; nullptr once it has both
+inline RankValue const* RankOf(NeedList const& list, std::uint32_t spellId)
+{
+    for (RankValue const& value : list.ranks)
+        if (value.rank.spellId == spellId)
+            return &value;
+    return nullptr;
+}
+
+// Why the stop the trip planned for a rank's mount buys none when the needs, read after the stop's earlier purchases,
+// hold no purchase this vendor makes. sold: the vendor sells a mount of the rank; price: the mount's at this vendor
+inline char const* MountStopEnd(RankValue const& rank, bool sold, std::uint64_t price, std::uint64_t money)
+{
+    if (!rank.known)
+        return "mount_no_rank";
+    if (!sold)
+        return "not_sold";
+    return money < price ? "money" : "not_due";
 }
 
 // The reserve's thrift scale applied to a sum of prices
@@ -1141,6 +1489,8 @@ inline void AddRiding(NeedList& list, UpkeepIndex const& index, Snapshot const& 
         std::size_t const kind = static_cast<std::size_t>(rank.kind);
         bool const next = !nextSeen[kind];
         nextSeen[kind] = true;
+        value.wanted = wanted;
+        value.affordable = affordable;
         value.bought = next && value.eligible && wanted && affordable;
         if (value.bought)
         {
@@ -1170,30 +1520,42 @@ inline void AddRiding(NeedList& list, UpkeepIndex const& index, Snapshot const& 
     }
 }
 
-// The repair need's due rule (§3.5): an equipped item is broken or the most worn one is below REPAIR_DUE_PERCENT
-constexpr bool RepairDue(std::uint8_t brokenItems, std::uint8_t lowestDurabilityPercent)
+// The repair need's level by the wear alone (§3.5, NQ29): blocking with a broken piece, pressing below
+// REPAIR_DUE_PERCENT durability of the most worn one, wanted below REPAIR_WANTED_PERCENT
+constexpr NeedLevel RepairWear(std::uint8_t brokenItems, std::uint8_t lowestDurabilityPercent)
 {
-    return brokenItems > 0 || lowestDurabilityPercent < REPAIR_DUE_PERCENT;
+    if (brokenItems > 0)
+        return NeedLevel::Blocking;
+    if (lowestDurabilityPercent < REPAIR_DUE_PERCENT)
+        return NeedLevel::Pressing;
+    return lowestDurabilityPercent < REPAIR_WANTED_PERCENT ? NeedLevel::Wanted : NeedLevel::None;
 }
 
-// The repair need makes an errand worth a trip of its own (WT3b's errand check, until WT15): it is due and the bot's
-// gold pays at least one worn item. Repair is first in Fund's order, so it gets all the gold; Player::DurabilityRepair
-// repairs an item only when the gold pays it whole, so gold below the cheapest worn item would buy a trip for nothing.
-// After the visit every item left worn costs more than the gold left, so the rule does not send the bot again
-constexpr bool RepairErrandDue(std::uint8_t brokenItems, std::uint8_t lowestDurabilityPercent,
-                               std::uint64_t cheapestItemCopper, std::uint64_t money)
+// The repair need's level: its wear's while the bot's gold pays at least one worn item, else none. Repair is first in
+// Fund's order, so it gets all the gold; Player::DurabilityRepair repairs an item only when the gold pays it whole, so
+// gold below the cheapest worn item would buy a stop for nothing. After the visit every item left worn costs more than
+// the gold left, so the need does not send the bot again
+constexpr NeedLevel RepairLevel(std::uint8_t brokenItems, std::uint8_t lowestDurabilityPercent,
+                                std::uint64_t cheapestItemCopper, std::uint64_t money)
 {
-    return RepairDue(brokenItems, lowestDurabilityPercent) && cheapestItemCopper > 0 && money >= cheapestItemCopper;
+    return cheapestItemCopper > 0 && money >= cheapestItemCopper ? RepairWear(brokenItems, lowestDurabilityPercent)
+                                                                 : NeedLevel::None;
 }
 
-// The training need makes an errand worth a trip of its own: it is due and its funded gold pays the cheapest waiting
-// spell that needs no other waiting one (as RepairErrandDue; the core's trainer path sells a spell for its whole
-// price, and refuses a rank before its prerequisite, so a cheap rank behind a dearer one does not count). After the
-// visit every spell left that can be bought costs more than the gold left, so the rule does not send the bot again.
-// A reputation discount only makes the spells cheaper, so the test never sends a bot that cannot pay
-constexpr bool TrainingErrandDue(Need const& need)
+// Mail, auction and bank (NQ29): wanted only; they ride on a stop the bot makes anyway
+constexpr NeedLevel WantedOnlyLevel(bool waits) { return waits ? NeedLevel::Wanted : NeedLevel::None; }
+
+// Training's level (NQ29, NQ.20): none unless the funded gold pays the cheapest waiting spell that needs no other
+// waiting one (as RepairLevel; the core's trainer path sells a spell for its whole price, and refuses a rank before its
+// prerequisite, so a cheap rank behind a dearer one does not count). After the visit every spell left that can be
+// bought costs more than the gold left, so the rule does not send the bot again. A reputation discount only makes the
+// spells cheaper. Wanted with one ability waiting (it rides on a stop in a town with the trainer); pressing when it
+// presses (TrainingPresses): a trip of its own at the next checkpoint, however far; never blocking
+constexpr NeedLevel TrainingLevel(Need const& need)
 {
-    return need.due && need.cheapest > 0 && need.funded >= need.cheapest;
+    if (need.kind != UpkeepKind::TrainerSpell || !need.units || !need.cheapest || need.funded < need.cheapest)
+        return NeedLevel::None;
+    return TrainingPresses(need) ? NeedLevel::Pressing : NeedLevel::Wanted;
 }
 
 // The riding need makes an errand worth a trip of its own only when its funded share pays it whole (the rank and its
@@ -1321,8 +1683,8 @@ constexpr bool PetErrandDue(Need const& need) { return need.kind == UpkeepKind::
 // The tame at the beast's spawn (§3.11, WU21b-2): the hunter casts Tame Beast from TAME_CAST_YARDS and channels while
 // the beast fights it; below TAME_BREAK_OFF_HEALTH_PCT it breaks the channel off and fights the beast. A new try waits
 // until the health is back to TAME_START_HEALTH_PCT, for TAME_REST_MS at most (a bot never stalls), and a stop casts
-// TAME_MAX_TRIES times at most; then it is given up and the need plans a new trip at the errand retry. Tuning values,
-// read from the nights
+// TAME_MAX_TRIES times at most; then it is given up and the need plans a new trip after the missed goal's wait
+// (GoalApply::MissedWaits). Tuning values, read from the nights
 constexpr float TAME_CAST_YARDS = 20.0f;
 constexpr float TAME_BREAK_OFF_HEALTH_PCT = 35.0f;
 constexpr float TAME_START_HEALTH_PCT = 60.0f;
@@ -1407,6 +1769,16 @@ constexpr bool TameTargetSpawns(std::uint32_t spawns) { return spawns >= TAME_MI
 // patrolling beast. The core's MovementGeneratorType WAYPOINT_MOTION_TYPE (PlannerUpkeep.cpp asserts it)
 constexpr std::uint8_t MOVEMENT_WAYPOINT = 2;
 
+// A spawn in a place the server's tier keeps closed is no tame target (GP43), by the one rule of every place a bot may
+// choose (LockSet::PlaceOpen); asked before the spawns are counted, so only open spawns make a target. zoneOf is asked
+// only on a map with a closed zone. The empty set keeps every spawn
+template <class ZoneOf>
+bool TameSpawnOpen(Planner::TameableSpawn const& spawn, ContentLocks::LockSet const& locks, ZoneOf const& zoneOf)
+{
+    std::uint32_t const zone = locks.HasClosedZones(spawn.map) ? zoneOf(spawn) : 0;
+    return locks.PlaceOpen(spawn.map, zone, spawn.x, spawn.y);
+}
+
 constexpr bool TameSpawnStands(std::uint8_t movementType) { return movementType != MOVEMENT_WAYPOINT; }
 
 // The tame's site (WU.23): before the 20 s channel the hunter looks at the creatures that would join its fight. A
@@ -1469,7 +1841,7 @@ constexpr bool TameBetter(TamePick const& a, TamePick const& b)
 
 // At the cast the site is read again from the hunter's spot: with no threat it casts, else it fights the nearest
 // threat first (an ordinary fight clears it) and looks again, TAME_MAX_CLEARS times at most; a site that stays busy
-// gives the stop up (the need plans a new trip at the errand retry)
+// gives the stop up (the need plans a new trip after the missed goal's wait)
 constexpr std::uint8_t TAME_MAX_CLEARS = 4;
 
 enum class TameSite : std::uint8_t
@@ -1595,8 +1967,74 @@ inline TrainingBuy TrainingPurchase(TrainerList const& list, std::vector<std::si
     return buy;
 }
 
-// Short gold is spent in the fixed order: each need takes what is left (a bot repairs what it can, learns what it
-// can); the use items, last, take only the gold above the reserve
+// The buy list's lines (auction house WA4a, NeedRates::marketWants), one need each. Like the use items: never due,
+// never in the reserve or the shortfall; Fund pays them after every other need and only from the gold above the
+// reserve the use items leave, so a purchase never takes what upkeep or a use item needs
+inline void AddMarketNeeds(NeedList& list, NeedRates const& rates)
+{
+    for (MarketWant const& want : rates.marketWants)
+    {
+        if (!want.item || !want.units || !want.copper)
+            continue;
+        Need need;
+        need.order = NeedOrder::Market;
+        need.kind = UpkeepKind::Gold;
+        need.units = want.units;
+        need.copper = want.copper;
+        need.item = want.item;
+        need.without = "goes without it";
+        list.needs.push_back(need);
+    }
+}
+
+// The PvP picks (loadouts WLO6a, NeedRates::pvpWants), one need each: never in the reserve or the shortfall, funded
+// after the market from the gold above the reserve. The vendor decides whether it is worth a trip of its own: with a
+// known vendor the need is due (PvpErrandDue), without one it joins a trip that passes
+inline void AddPvpGearNeeds(NeedList& list, NeedRates const& rates)
+{
+    for (PvpWant const& want : rates.pvpWants)
+    {
+        if (!want.item)
+            continue;
+        Need need;
+        need.order = NeedOrder::PvpGear;
+        need.kind = UpkeepKind::Gold;
+        need.units = 1;
+        need.copper = want.copper;
+        need.item = want.item;
+        need.vendor = want.vendor;
+        need.honor = want.honor;
+        need.arenaPoints = want.arenaPoints;
+        need.marks = want.marks;
+        need.gearSlot = want.slot;
+        need.gain = want.gain;
+        need.due = want.vendor != 0;
+        need.without = "keeps its gear";
+        list.needs.push_back(need);
+    }
+}
+
+// A PvP purchase worth a trip of its own: a known vendor and its gold funded whole (the currencies are held)
+constexpr bool PvpErrandDue(Need const& need)
+{
+    return need.order == NeedOrder::PvpGear && need.due && need.vendor && need.funded >= need.copper;
+}
+
+// A share buys something of its need (PN32): class training the cheapest waiting spell, a weapon skill its whole
+// price; the other needs buy what a share pays (a repair in part, stocks by the lot; their stops judge the rest)
+inline bool ShareBuys(Need const& need, std::uint64_t share)
+{
+    if (need.kind == UpkeepKind::TrainerSpell)
+        return share >= need.cheapest;
+    if (need.kind == UpkeepKind::WeaponSkill)
+        return share >= need.copper;
+    return true;
+}
+
+// Short gold is spent in the fixed order (PN.34: repair, class training, the weapon skills, then the vendor buys from
+// what is left): each need takes what is left (a bot repairs what it can, learns what it can); a training or weapon
+// share that buys nothing (ShareBuys) takes nothing, so it leaves the gold to the needs after it; the use items and the
+// market's lines take only the gold above the reserve
 inline void Fund(NeedList& list)
 {
     std::stable_sort(list.needs.begin(), list.needs.end(),
@@ -1605,12 +2043,199 @@ inline void Fund(NeedList& list)
     std::uint64_t above = list.money > list.reserve ? list.money - list.reserve : 0;
     for (Need& need : list.needs)
     {
-        bool const use = need.order == NeedOrder::Use;
-        need.funded = std::min(need.copper, use ? std::min(left, above) : left);
+        bool const aboveOnly =
+            need.order == NeedOrder::Use || need.order == NeedOrder::Market || need.order == NeedOrder::PvpGear;
+        std::uint64_t const share = std::min(need.copper, aboveOnly ? std::min(left, above) : left);
+        need.funded = ShareBuys(need, share) ? share : 0;
         left -= need.funded;
-        if (use)
+        if (aboveOnly)
             above -= need.funded;
     }
+}
+
+// The trip's plan (PN32, PN.34): the bot knows its expenses ahead, so the trip's start funds its needs once (Fund) and
+// every stop spends only what that gave its need, less what earlier stops paid for it. A need the plan did not fund
+// (a spell waiting since a level-up on the way) gets nothing on this trip; a repair grown on the way still comes
+// first. The plan ends with the trip
+struct TripFund
+{
+    UpkeepKind kind{UpkeepKind::Repair};
+    UpkeepStock stock{UpkeepStock::Count};
+    std::uint8_t useSlot{0};
+    std::uint32_t item{0};
+    std::uint64_t copper{0};  // what is left of the plan's share
+};
+
+struct TripFunds
+{
+    std::vector<TripFund> funds;
+};
+
+// The need a plan's share belongs to: the class training and the pet one each, a consumable stock or use slot one
+// each (its item is the offer the gold reaches, which may change on the way); a weapon skill, riding rank, profession
+// step, tool or market line by its item
+inline bool FundIsFor(TripFund const& fund, Need const& need)
+{
+    bool const byItem = need.kind != UpkeepKind::TrainerSpell && need.kind != UpkeepKind::Pet &&
+                        (need.stock == UpkeepStock::Count || need.stock == UpkeepStock::Tool);
+    return fund.kind == need.kind && fund.stock == need.stock && fund.useSlot == need.useSlot &&
+           (!byItem || fund.item == need.item);
+}
+
+// The plan's shares: each funded need but the repair, which the gold pays first at every stop
+inline TripFunds PlanFunds(NeedList const& list)
+{
+    TripFunds plan;
+    for (Need const& need : list.needs)
+        if (need.order != NeedOrder::Repair && need.funded)
+            plan.funds.push_back({need.kind, need.stock, need.useSlot, need.item, need.funded});
+    return plan;
+}
+
+// A stop's funding (the list after Fund, in its order): the repair what the gold pays, every other need the least of
+// its price, what is left of its share and the gold left, by ShareBuys as Fund does
+inline void ApplyTripFunds(NeedList& list, TripFunds const& plan)
+{
+    std::uint64_t left = list.money;
+    for (Need& need : list.needs)
+    {
+        std::uint64_t planned = need.copper;
+        if (need.order != NeedOrder::Repair)
+        {
+            auto const fund = std::find_if(plan.funds.begin(), plan.funds.end(),
+                                           [&need](TripFund const& each) { return FundIsFor(each, need); });
+            planned = fund != plan.funds.end() ? fund->copper : 0;
+        }
+        std::uint64_t const share = std::min({need.copper, planned, left});
+        need.funded = ShareBuys(need, share) ? share : 0;
+        left -= need.funded;
+    }
+}
+
+// Why a needs list makes the riding rank an errand or not (PV10), for the trip start's riding row and the riding
+// trainer's skip row: the first riding need, else the lowest rank the bot lacks. Words: ride_due (funded whole, with
+// its trainer), ride_mount (the rank is known, its mount is what is left), ride_no_trainer (funded whole, no trainer
+// teaches the rank), ride_unfunded (bought, the list's funding pays less than its price; plain: what a plain Fund of
+// the same list gives it, the trip's plan left out), ride_not_eligible (level or riding skill), ride_not_wanted (the
+// price above worth and want), ride_unaffordable (wanted: the free gold or the scaled reserve refuses it), ride_had
+// (no rank left to buy). numbers: the row's alternatives by word, at most four
+struct RidingWhy
+{
+    char const* word{"ride_had"};
+    Need const* need{nullptr};
+    RankValue const* rank{nullptr};
+    std::uint64_t price{0};
+    std::uint64_t before{0};  // what the needs before the riding need were funded
+    std::uint64_t plain{0};
+    std::array<std::pair<char const*, float>, 4> numbers{};
+    std::size_t count{0};
+
+    void Add(char const* word, std::uint64_t copper) { numbers[count++] = {word, static_cast<float>(copper)}; }
+};
+
+// The riding need's funding by a plain Fund of a copy of the list (no trip's plan); 0 without a riding need
+inline std::uint64_t PlainRidingFunded(NeedList list)
+{
+    Fund(list);
+    for (Need const& need : list.needs)
+        if (need.kind == UpkeepKind::Riding && need.due)
+            return need.funded;
+    return 0;
+}
+
+inline RidingWhy RidingReason(NeedList const& list)
+{
+    RidingWhy why;
+    std::uint64_t before = 0;
+    for (Need const& need : list.needs)
+    {
+        if (need.kind == UpkeepKind::Riding && need.due)
+        {
+            why.need = &need;
+            break;
+        }
+        before += need.funded;
+    }
+    if (why.need)
+    {
+        Need const& need = *why.need;
+        why.rank = RankOf(list, need.item);
+        why.price = need.copper;
+        if (!RidingErrandDue(need))
+        {
+            why.word = "ride_unfunded";
+            why.before = before;
+            why.plain = PlainRidingFunded(list);
+            why.Add("funded", need.funded);
+            why.Add("gold", list.money);
+            why.Add("before", before);
+            why.Add("plain", why.plain);
+            return why;
+        }
+        why.word = need.trainer ? "ride_due" : why.rank && why.rank->known ? "ride_mount" : "ride_no_trainer";
+        why.Add("funded", need.funded);
+        why.Add("gold", list.money);
+        return why;
+    }
+    if (list.ranks.empty())
+    {
+        why.Add("gold", list.money);
+        return why;
+    }
+    RankValue const& rank = list.ranks.front();
+    why.rank = &rank;
+    why.price = rank.Price();
+    if (!rank.eligible)
+    {
+        why.word = "ride_not_eligible";
+        why.Add("req", rank.reqLevel);
+        why.Add("gold", list.money);
+    }
+    else if (!rank.wanted)
+    {
+        why.word = "ride_not_wanted";
+        why.Add("worth", static_cast<std::uint64_t>(rank.worth));
+        why.Add("want", static_cast<std::uint64_t>(rank.want));
+        why.Add("gold", list.money);
+    }
+    else
+    {
+        // Wanted and eligible but not bought: the free gold or the scaled reserve refuses it (a rank bought at once
+        // writes its need, above)
+        why.word = "ride_unaffordable";
+        why.Add("gold", list.money);
+        why.Add("reserve", list.reserve);
+        why.Add("want", static_cast<std::uint64_t>(rank.want));
+    }
+    return why;
+}
+
+// What a stop paid for a need leaves its share
+inline void SpendFund(TripFunds& plan, Need const& need, std::uint64_t paid)
+{
+    for (TripFund& fund : plan.funds)
+        if (FundIsFor(fund, need))
+        {
+            fund.copper -= std::min(fund.copper, paid);
+            return;
+        }
+}
+
+// The copper the market leaves in the purse (auction house WA4b, PLAN 3.6), as Fund pays it: the market takes only
+// what every need before it leaves and only the gold above the reserve the use items leave, so it keeps the larger of
+// the two. A riding or training purchase beyond the reserve (a bot saving, a spendthrift's small reserve) stays kept
+inline std::uint64_t MarketKept(NeedList const& list)
+{
+    std::uint64_t before = 0;
+    std::uint64_t useFunded = 0;
+    for (Need const& need : list.needs)
+    {
+        if (need.order == NeedOrder::Market || need.order == NeedOrder::PvpGear)
+            continue;
+        before += need.funded;
+        useFunded += need.order == NeedOrder::Use ? need.funded : 0;
+    }
+    return std::max(list.reserve + useFunded, before);
 }
 
 // The needs list, the reserve and the shortfall
@@ -1618,7 +2243,6 @@ inline NeedList ComputeNeeds(Snapshot const& snapshot, UpkeepIndex const& index,
 {
     NeedList list;
     list.money = snapshot.money;
-    list.trainingSpan = TrainingSpan(TraitUnit(snapshot, TraitRules::Trait::Orderliness));
     list.horizonHours = rates.ridingHorizonHours > 0.0f ? rates.ridingHorizonHours : RidingHorizonHours(snapshot.level);
     list.reserveScale = std::max(0.0f, 1.0f + THRIFT_RESERVE_SCALE * TraitUnit(snapshot, TraitRules::Trait::Thrift));
 
@@ -1628,7 +2252,7 @@ inline NeedList ComputeNeeds(Snapshot const& snapshot, UpkeepIndex const& index,
         need.order = NeedOrder::Repair;
         need.kind = UpkeepKind::Repair;
         need.copper = snapshot.repairCost;
-        need.due = RepairDue(snapshot.brokenItems, snapshot.lowestDurabilityPercent);
+        need.due = RepairWear(snapshot.brokenItems, snapshot.lowestDurabilityPercent) >= NeedLevel::Pressing;
         need.units = 1;
         need.without = "fights with worn or broken gear";
         list.needs.push_back(need);
@@ -1636,7 +2260,10 @@ inline NeedList ComputeNeeds(Snapshot const& snapshot, UpkeepIndex const& index,
     }
     for (UpkeepStock const kind : {UpkeepStock::Ammo, UpkeepStock::Food, UpkeepStock::Water, UpkeepStock::PetFood,
                                    UpkeepStock::Reagent, UpkeepStock::Poison})
-        AddStockNeed(list, index, snapshot, rates, kind);
+        if (StockWant const& want = rates.stockWants[static_cast<std::size_t>(kind)]; want.answered)
+            AddDemandStockNeed(list, index, snapshot, rates, want, kind);
+        else
+            AddStockNeed(list, index, snapshot, rates, kind);
     for (Need const& need : list.needs)
         if (need.order != NeedOrder::Repair)
             list.reserveStock += need.copper;
@@ -1653,6 +2280,8 @@ inline NeedList ComputeNeeds(Snapshot const& snapshot, UpkeepIndex const& index,
         if (need.kind == UpkeepKind::Pet && need.swap)
             need.due = need.due && PetSwapPayable(list.money, list.reserve, need.copper);
     AddUseNeeds(list, index, snapshot, rates);
+    AddMarketNeeds(list, rates);
+    AddPvpGearNeeds(list, rates);
     Fund(list);
     return list;
 }
@@ -1669,8 +2298,9 @@ inline std::string Money(std::uint64_t copper)
 
 inline char const* OrderWord(NeedOrder order)
 {
-    constexpr std::array<char const*, 9> WORDS = {"repair", "ammo", "food and water", "reagents", "training", "riding",
-                                                  "pet",    "use",  "profession"};
+    constexpr std::array<char const*, 11> WORDS = {"repair",     "training", "ammo",    "food and water",
+                                                   "reagents",   "riding",   "pet",     "use",
+                                                   "profession", "market",   "pvp gear"};
     return WORDS[static_cast<std::size_t>(order)];
 }
 
@@ -1685,17 +2315,26 @@ inline std::string Describe(Need const& need)
         text += ", " + std::to_string(need.units) + (need.order == NeedOrder::Training ? " spells" : " units");
     if (need.item)
         text += ", item/spell " + std::to_string(need.item);
+    if (!NamesItems(need.stock) && !need.useItems.empty())
+        for (std::size_t i = 0; i < need.useItems.size(); ++i)
+            text += std::string(i ? ", " : ", demand's items ") + std::to_string(need.useItems[i]) + " x" +
+                    std::to_string(i < need.useUnits.size() ? need.useUnits[i] : need.units);
     if (need.vendor)
         text += ", vendor " + std::to_string(need.vendor);
+    if (need.order == NeedOrder::PvpGear)
+        text += ", honor " + std::to_string(need.honor) + ", ap " + std::to_string(need.arenaPoints) + ", marks " +
+                std::to_string(need.marks) + ", slot " + std::to_string(need.gearSlot) + ", gain " +
+                std::to_string(need.gain);
     if (need.trainer)
         text += ", trainer " + std::to_string(need.trainer);
     if (need.order == NeedOrder::Training)
         text += ", " + std::to_string(need.levelsBehind) + " levels behind";
     if (need.order == NeedOrder::Profession)
         text += std::string(", ") +
-                (need.step == ProfessionStep::Learn  ? "learn"
-                 : need.step == ProfessionStep::Rank ? "rank"
-                                                     : "tool") +
+                (need.step == ProfessionStep::Learn    ? "learn"
+                 : need.step == ProfessionStep::Rank   ? "rank"
+                 : need.step == ProfessionStep::Recipe ? "recipe"
+                                                       : "tool") +
                 " of skill " + std::to_string(need.skill);
     if (need.kind == UpkeepKind::Pet)
         text += need.beast
@@ -1719,10 +2358,22 @@ inline std::string Describe(RankValue const& value)
 }
 
 // The stock errand (WU6, §3.6): a consumable stock below a quarter of its target makes an errand worth a trip of its
-// own when the gold Fund gives it pays at least one lot; else the trip would buy nothing (as RepairErrandDue)
+// own when the gold Fund gives it pays at least one lot; else the trip would buy nothing (as RepairLevel)
 inline bool StockPayable(Need const& need)
 {
     return need.stock != UpkeepStock::Count && need.lotPrice > 0 && need.funded >= need.lotPrice;
+}
+
+// A trip's stop buys something for the need (PN32, PN.34): class training the cheapest waiting spell (TrainingLevel),
+// a stock a lot (StockPayable), any other need its whole price (a tame's is 0). The trip leaves off a stop whose need's
+// share buys nothing; the repair follows its wear (RepairLevel)
+inline bool StopBuys(Need const& need)
+{
+    if (need.kind == UpkeepKind::TrainerSpell)
+        return TrainingLevel(need) != NeedLevel::None;
+    if (need.stock != UpkeepStock::Count)
+        return StockPayable(need);
+    return need.funded >= need.copper;
 }
 
 inline bool StockErrandDue(NeedList const& list)
@@ -1733,21 +2384,23 @@ inline bool StockErrandDue(NeedList const& list)
     return false;
 }
 
-// A need that starts the errand check's trip planning (§3.3): a due stock the gold pays a lot of, due training the
-// gold pays (TrainingErrandDue), a riding rank or a weapon skill the funded gold pays (RidingErrandDue,
-// WeaponErrandDue), a pet to tame (PetErrandDue). The repair is the trigger's own test first (RepairErrandDue reads the
+// A need that starts the errand check's trip planning (§3.3): a due stock the gold pays a lot of, pressing training
+// (TrainingLevel), a riding rank or a weapon skill the funded gold pays (RidingErrandDue,
+// WeaponErrandDue), a pet to tame (PetErrandDue), a PvP item with its vendor and currency (PvpErrandDue, loadouts
+// WLO6b: kind Gold, so before the stock test). The repair is the trigger's own test first (RepairLevel reads the
 // cheapest item's price)
 inline bool AnyErrandDue(NeedList const& list)
 {
     for (Need const& need : list.needs)
     {
-        bool const due = need.kind == UpkeepKind::TrainerSpell  ? TrainingErrandDue(need)
+        bool const due = need.kind == UpkeepKind::TrainerSpell  ? TrainingLevel(need) >= NeedLevel::Pressing
                          : need.kind == UpkeepKind::Riding      ? RidingErrandDue(need)
                          : need.kind == UpkeepKind::WeaponSkill ? WeaponErrandDue(need)
                          : need.kind == UpkeepKind::Pet         ? PetErrandDue(need)
                          : need.kind == UpkeepKind::Profession && need.stock == UpkeepStock::Count
                              ? ProfessionErrandDue(need)
-                             : need.due && StockPayable(need);
+                         : need.order == NeedOrder::PvpGear ? PvpErrandDue(need)
+                                                            : need.due && StockPayable(need);
         if (due)
             return true;
     }
@@ -1784,7 +2437,7 @@ inline std::unordered_map<std::uint32_t, Planner::StockMask> VendorCover(UpkeepI
         if (need.stock == UpkeepStock::Count || need.stock == UpkeepStock::Mount ||
             !(kinds & Planner::StockBit(need.stock)))
             continue;
-        if (NamesItems(need.stock))
+        if (NamedNeed(need))
         {
             // A vendor that sells one of the items, a lot of it paid (PlanShopping buys the first it sells)
             for (std::uint32_t const item : need.useItems)
@@ -1797,7 +2450,7 @@ inline std::unordered_map<std::uint32_t, Planner::StockMask> VendorCover(UpkeepI
         for (VendorOffer const& offer : index.Offers(need.stock))
         {
             VendorOffer const*& at = best[offer.vendorEntry];
-            if (BetterOffer(offer, at) && OfferUsable(index, offer, snapshot, need.stock))
+            if (BetterOffer(offer, at) && OfferUsable(offer, snapshot, need.stock))
                 at = &offer;
         }
         for (auto const& [entry, offer] : best)
@@ -1873,14 +2526,15 @@ struct ShopLine
     std::uint64_t wanted{0};  // the price up to the target: this vendor's, the best offer's when it sells none
     std::uint8_t useSlot{0};  // use items: demand's slot (the rows' word) ...
     std::uint64_t above{0};   // ... and the gold above the reserve
+    std::size_t need{0};      // its need's position in the list (what the purchase spends leaves the trip's plan)
 };
 
 constexpr std::uint32_t MAX_LOTS_PER_PURCHASE = 255;  // BuyItemFromVendorSlot's count is a uint8
 
 // The shopping list at a vendor (§3.6, §3.3): each stock need in Fund's order, the vendor's best offer of its kind
-// (BestOffer at this vendor: a lower level item it sells is fine, but ammo and poison of the kept grade only; a use
-// item or a tool: the first of the need's items this vendor sells, never another), whole lots up to the target and
-// within the need's funded share. Training and riding are not bought here
+// (BestOffer at this vendor: a lower level item it sells is fine, but ammo of the kept grade only; a use
+// item, a tool, demand's food, water and poison: the first of the need's items this vendor sells, never another, its
+// units), whole lots up to the target and within the need's funded share. Training and riding are not bought here
 inline std::vector<ShopLine> PlanShopping(NeedList const& list, UpkeepIndex const& index, Snapshot const& snapshot,
                                           std::uint32_t vendorEntry)
 {
@@ -1898,8 +2552,9 @@ inline std::vector<ShopLine> PlanShopping(NeedList const& list, UpkeepIndex cons
         line.item = need.item;
         line.wanted = need.copper;
         line.useSlot = need.useSlot;
+        line.need = static_cast<std::size_t>(&need - list.needs.data());
         line.above = list.money > list.reserve ? list.money - list.reserve : 0;
-        VendorOffer const* offer = NamesItems(need.stock)
+        VendorOffer const* offer = NamedNeed(need)
                                        ? NamedOfferOf(index, snapshot, need.stock, need.useItems, vendorEntry)
                                        : BestOffer(index, snapshot, need.stock, vendorEntry);
         if (!offer || OfferGrade(*offer, need.stock) < need.keptGrade)
@@ -1908,10 +2563,11 @@ inline std::vector<ShopLine> PlanShopping(NeedList const& list, UpkeepIndex cons
             continue;
         }
         line.item = offer->item;
+        line.units = UnitsOf(need, offer->item);
         line.lotSize = std::max<std::uint32_t>(offer->buyCount, 1);
         line.lotPrice = offer->buyPrice;
-        line.wanted = offer->PriceFor(need.units);
-        std::uint64_t lots = (need.units + line.lotSize - 1) / line.lotSize;
+        line.wanted = offer->PriceFor(line.units);
+        std::uint64_t lots = (line.units + line.lotSize - 1) / line.lotSize;
         if (line.lotPrice)
             lots = std::min<std::uint64_t>(lots, need.funded / line.lotPrice);
         line.lots = static_cast<std::uint32_t>(std::min<std::uint64_t>(lots, MAX_LOTS_PER_PURCHASE));
@@ -1969,8 +2625,8 @@ struct StockLevels
     std::array<std::uint32_t, Planner::UPKEEP_STOCK_COUNT> basis{};  // 0 = unknown: no sample
 };
 
-// The pet's diet, the ammo type and kept grade (the equipped ammo's damage), the poison grade (food and water: 0); 1
-// for the kinds counted the same way always. A damage x 1000 below 2^24 fits beside the subclass
+// The pet's diet, the ammo type and kept grade (the equipped ammo's damage); 1 for the kinds counted the same way
+// always. A damage x 1000 below 2^24 fits beside the subclass
 inline std::uint32_t StockBasis(Snapshot const& snapshot, UpkeepStock kind, std::uint32_t keptGrade)
 {
     switch (kind)
@@ -1983,7 +2639,7 @@ inline std::uint32_t StockBasis(Snapshot const& snapshot, UpkeepStock kind, std:
         case UpkeepStock::Use:  // demand counts the use items, never upkeep
             return 0;
         default:
-            return 1 | keptGrade << 8;  // poison: its kept level
+            return 1;
     }
 }
 
@@ -1996,11 +2652,25 @@ inline StockLevels LevelsOf(UpkeepIndex const* index, Snapshot const& snapshot)
         UpkeepStock const kind = static_cast<UpkeepStock>(slot);
         if (kind == UpkeepStock::Mount)
             continue;
-        std::uint32_t const keptGrade = KeptGrade(index, snapshot, kind);
+        std::uint32_t const keptGrade = GradeOf(index, snapshot, kind);
         levels.count[slot] = Stock(snapshot, kind, keptGrade);
         levels.basis[slot] = StockBasis(snapshot, kind, keptGrade);
     }
     return levels;
+}
+
+// Demand's food, water and poison (WU37a): the use measure counts what demand counts held, on a basis of its own (a
+// kind that changes owner gives no sample)
+constexpr std::uint32_t DEMAND_STOCK_BASIS = 2;
+
+inline void DemandLevels(StockLevels& levels, NeedRates const& rates)
+{
+    for (std::size_t slot = 0; slot < Planner::UPKEEP_STOCK_COUNT; ++slot)
+        if (rates.stockWants[slot].answered)
+        {
+            levels.count[slot] = rates.stockWants[slot].held;
+            levels.basis[slot] = DEMAND_STOCK_BASIS;
+        }
 }
 
 inline bool UseMeasured(std::uint8_t cls, std::uint8_t level, UpkeepStock kind)
@@ -2028,6 +2698,17 @@ inline void SampleUse(WorldTravel::SlotMeasure& measure, StockLevels const& now,
         float& use = measure.UsePerHour[slot];
         use = use > 0.0f ? (use + sample) / 2.0f : sample;
     }
+}
+
+// Units that left the bags without being eaten or drunk (NE8a): destroyed for loot room or deposited in the bank, they
+// come off the noted stock, so the next sample does not count them as use. Only these two; a withdrawal or a loot
+// hides some use instead (accepted), a sale falls outside the window (sold after SampleUse, before NoteStock)
+inline void NoteNonUse(WorldTravel::SlotMeasure& measure, UpkeepStock kind, std::uint32_t units)
+{
+    if (!measure.UseNoted)
+        return;
+    std::uint32_t& noted = measure.UseStock[static_cast<std::size_t>(kind)];
+    noted -= std::min(noted, units);
 }
 
 // At the visit's end: the stock the next sample starts from
@@ -2127,8 +2808,7 @@ inline std::vector<std::string> DescribeAll(NeedList const& list)
                     Money(list.reserveRepair) + ", stock " + Money(list.reserveStock) + ", training " +
                     Money(list.reserveTraining) + ", riding " + Money(list.reserveRiding) + ", profession " +
                     Money(list.reserveProfession) + ", x" + std::to_string(list.reserveScale) + "), shortfall " +
-                    Money(list.shortfall) + ", training span " + std::to_string(list.trainingSpan) +
-                    " levels, riding horizon " + std::to_string(list.horizonHours) + " h");
+                    Money(list.shortfall) + ", riding horizon " + std::to_string(list.horizonHours) + " h");
     return lines;
 }
 
@@ -2137,16 +2817,22 @@ inline std::vector<std::string> TuningLines()
 {
     auto const f = [](float value) { return std::to_string(value); };
     return {
-        "repair due below " + std::to_string(REPAIR_DUE_PERCENT) + "% durability or with a broken item",
-        "stock target " + f(STOCK_TARGET_HOURS) + " h of use, due below " + f(STOCK_LOW_SHARE) +
-            " of it; thrift scales targets by 1 + " + f(THRIFT_STOCK_SCALE) + " x thrift and the reserve by 1 + " +
-            f(THRIFT_RESERVE_SCALE) + " x thrift",
+        "repair wanted below " + std::to_string(REPAIR_WANTED_PERCENT) + "% durability, pressing below " +
+            std::to_string(REPAIR_DUE_PERCENT) + "%, blocking with a broken item",
+        "bags wanted from " + std::to_string(WorldTravel::ERRAND_PRESSURE_PERCENT) +
+            "% used (orderliness shifts it), pressing when full, never blocking",
+        "stock wanted below " + f(STOCK_LOW_SHARE) +
+            " of its target, pressing when out, blocking for a hunter out of ammo; training wanted with a spell "
+            "waiting, pressing with enough waiting or waiting long; mail, auction and bank wanted only",
+        "stock target " + f(STOCK_TARGET_HOURS) + " h of use, at most " + std::to_string(STOCK_MAX_STACKS) +
+            " stacks, due below " + f(STOCK_LOW_SHARE) + " of it; thrift scales targets by 1 + " +
+            f(THRIFT_STOCK_SCALE) + " x thrift and the reserve by 1 + " + f(THRIFT_RESERVE_SCALE) + " x thrift",
         "use per hour: food " + f(FOOD_PER_HOUR) + ", water " + f(WATER_PER_HOUR) + ", ammo by band " +
             f(AMMO_PER_HOUR[0]) + "/" + f(AMMO_PER_HOUR[1]) + "/" + f(AMMO_PER_HOUR[2]) + "/" + f(AMMO_PER_HOUR[3]) +
             "/" + f(AMMO_PER_HOUR[4]) + " (warriors and rogues " + f(NON_HUNTER_AMMO_PER_HOUR) + "), reagents " +
             f(REAGENT_PER_HOUR) + ", poisons " + f(POISON_PER_HOUR) + ", pet food " + f(PET_FOOD_PER_HOUR),
-        "training trip at " + f(TRAINING_SPAN_LEVELS) + " levels behind (thorough " + f(TRAINING_SPAN_THOROUGH) +
-            ", careless " + f(TRAINING_SPAN_CARELESS) + ")",
+        "training pressing with " + std::to_string(TRAIN_PRESSING) + " abilities waiting or one waiting " +
+            std::to_string(TRAIN_PRESSING_LEVELS) + " levels, a trip of its own at the next checkpoint however far",
         "riding: reach " + std::to_string(RIDING_REACH_LEVELS) + " levels, walk share " +
             f(DEFAULT_WALK_MINUTES_PER_HOUR) + " min/h until measured, hours per level by band " +
             f(HOURS_PER_LEVEL[0]) + "/" + f(HOURS_PER_LEVEL[1]) + "/" + f(HOURS_PER_LEVEL[2]) + "/" +

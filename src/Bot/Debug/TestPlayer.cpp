@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <map>
 #include <memory>
 #include <sstream>
@@ -15,12 +16,18 @@
 #include "AccountMgr.h"
 #include "ArenaTeam.h"
 #include "ArenaTeamMgr.h"
+#include "AssemblyMgr.h"
 #include "BattlegroundMgr.h"
+#include "BridgeAbilities.h"
 #include "CharacterCache.h"
 #include "Chat.h"
+#include "CompanyRules.h"
+#include "CompanyWishes.h"
+#include "Creature.h"
 #include "DatabaseEnv.h"
 #include "Group.h"
 #include "GroupMgr.h"
+#include "GroupPurposeMgr.h"
 #include "LadderMgr.h"
 #include "Log.h"
 #include "Matchmaker.h"
@@ -34,6 +41,7 @@
 #include "Playerbots.h"
 #include "RandomPlayerbotMgr.h"
 #include "StringFormat.h"
+#include "TestPlayerConfig.h"
 #include "World.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
@@ -94,14 +102,15 @@ bool CheckEnabled(ChatHandler* handler)
     return Fail(handler, "The test player is disabled (Playerbots.TestPlayer.Enable = 0)");
 }
 
-// The races a new test player may have (all can be warriors); human unless login names one
+// The races a new test player may name (warrior by default); human unless login names one
 std::map<std::string, uint8> const NewCharacterRaces = {
     {"human", RACE_HUMAN},          {"dwarf", RACE_DWARF},     {"nightelf", RACE_NIGHTELF},
     {"gnome", RACE_GNOME},          {"draenei", RACE_DRAENEI}, {"orc", RACE_ORC},
     {"undead", RACE_UNDEAD_PLAYER}, {"tauren", RACE_TAUREN},   {"troll", RACE_TROLL},
 };
 
-constexpr char const* LoginUsage = "Usage: .playerbots testplayer login <character> [route=<name>] [race=<race>]";
+constexpr char const* LoginUsage =
+    "Usage: .playerbots testplayer login <character> [route=<name>] [race=<race name or id>] [class=<id>]";
 }  // namespace
 
 std::vector<TestPlayerWaypoint> const* TestPlayerMgr::FindRoute(std::string const& name)
@@ -128,7 +137,8 @@ bool TestPlayerMgr::HandleLoginCommand(ChatHandler* handler, char const* args)
     std::string name;
     std::string route;
     std::string token;
-    uint8 race = RACE_HUMAN;
+    uint32 race = RACE_HUMAN;
+    uint32 cls = CLASS_WARRIOR;
     in >> name;
     while (in >> token)
     {
@@ -136,12 +146,13 @@ bool TestPlayerMgr::HandleLoginCommand(ChatHandler* handler, char const* args)
             route = token.substr(6);
         else if (token.rfind("race=", 0) == 0)
         {
+            // A race by name (as LC17g's login) or by id (the login watch's test, GP38)
             auto const found = NewCharacterRaces.find(token.substr(5));
-            if (found == NewCharacterRaces.end())
-                return Fail(handler, LoginUsage);
-
-            race = found->second;
+            race = found != NewCharacterRaces.end() ? static_cast<uint32>(found->second)
+                                                    : static_cast<uint32>(std::strtoul(token.c_str() + 5, nullptr, 10));
         }
+        else if (token.rfind("class=", 0) == 0)
+            cls = static_cast<uint32>(std::strtoul(token.c_str() + 6, nullptr, 10));
         else
             return Fail(handler, LoginUsage);
     }
@@ -149,7 +160,10 @@ bool TestPlayerMgr::HandleLoginCommand(ChatHandler* handler, char const* args)
     if (name.empty())
         return Fail(handler, LoginUsage);
 
-    return Instance().Login(handler, name, route, race);
+    if (race > 0xFF || cls > 0xFF || !sObjectMgr->GetPlayerInfo(race, cls))
+        return Fail(handler, "No race " + std::to_string(race) + " class " + std::to_string(cls) + " character exists");
+
+    return Instance().Login(handler, name, route, static_cast<uint8>(race), static_cast<uint8>(cls));
 }
 
 bool TestPlayerMgr::HandleRouteCommand(ChatHandler* handler, char const* args)
@@ -282,6 +296,190 @@ bool TestPlayerMgr::HandleInviteCommand(ChatHandler* handler, char const* args)
         return Fail(handler, "Usage: .playerbots testplayer invite [as=<test player>] <character>");
 
     return character->Invite(handler, target);
+}
+
+bool TestPlayerMgr::HandleLeaveCommand(ChatHandler* handler, char const* args)
+{
+    if (!CheckEnabled(handler))
+        return false;
+
+    std::string rest(args ? args : "");
+    Character* character = Instance().Pick(handler, rest);
+    return character && character->Leave(handler);
+}
+
+bool TestPlayerMgr::HandleDeclineCommand(ChatHandler* handler, char const* args)
+{
+    if (!CheckEnabled(handler))
+        return false;
+
+    std::string rest(args ? args : "");
+    Character* character = Instance().Pick(handler, rest);
+    return character && character->Decline(handler);
+}
+
+bool TestPlayerMgr::HandleWishCommand(ChatHandler* handler, char const* args)
+{
+    if (!CheckEnabled(handler))
+        return false;
+
+    std::string rest(args ? args : "");
+    Character* character = Instance().Pick(handler, rest);
+    if (!character)
+        return false;
+
+    std::istringstream in(rest);
+    std::string botName;
+    std::string word;
+    in >> botName >> word;
+    if (botName.empty() || (word != "hold" && word != "go"))
+        return Fail(handler, "Usage: .playerbots testplayer wish [as=<test player>] <bot> hold|go");
+
+    return character->Wish(handler, botName, word);
+}
+
+bool TestPlayerMgr::HandleWalkCommand(ChatHandler* handler, char const* args)
+{
+    if (!CheckEnabled(handler))
+        return false;
+
+    std::string rest(args ? args : "");
+    Character* character = Instance().Pick(handler, rest);
+    if (!character)
+        return false;
+
+    std::size_t const first = rest.find_first_not_of(" \t");
+    if (first == std::string::npos)
+        return Fail(handler, "Usage: .playerbots testplayer walk [as=<test player>] <x> <y> <z>|<place>");
+
+    return character->Walk(handler, rest.substr(first, rest.find_last_not_of(" \t") - first + 1));
+}
+
+bool TestPlayerMgr::HandleJoinCommand(ChatHandler* handler, char const* args)
+{
+    if (!CheckEnabled(handler))
+        return false;
+
+    std::string rest(args ? args : "");
+    Character* character = Instance().Pick(handler, rest);
+    if (!character)
+        return false;
+
+    std::istringstream in(rest);
+    std::string botName;
+    in >> botName;
+    if (botName.empty())
+        return Fail(handler, "Usage: .playerbots testplayer join [as=<test player>] <bot>");
+
+    return character->Join(handler, botName);
+}
+
+bool TestPlayerMgr::HandleTakeCommand(ChatHandler* handler, char const* args)
+{
+    if (!CheckEnabled(handler))
+        return false;
+
+    std::string rest(args ? args : "");
+    Character* character = Instance().Pick(handler, rest);
+    if (!character)
+        return false;
+
+    std::istringstream in(rest);
+    std::string botName;
+    in >> botName;
+    if (botName.empty())
+        return Fail(handler, "Usage: .playerbots testplayer take [as=<test player>] <bot>");
+
+    return character->Take(handler, botName);
+}
+
+bool TestPlayerMgr::HandleAimCommand(ChatHandler* handler, char const* args)
+{
+    if (!CheckEnabled(handler))
+        return false;
+
+    std::string rest(args ? args : "");
+    Character* character = Instance().Pick(handler, rest);
+    if (!character)
+        return false;
+
+    std::istringstream in(rest);
+    std::string botName;
+    std::string aim;
+    in >> botName >> aim;
+    uint32 questId = 0;
+    if (aim != BridgeTexts::Acts::GROUP_AIM_QUESTING)
+        questId = static_cast<uint32>(std::strtoul(aim.c_str(), nullptr, 10));
+    if (botName.empty() || (aim != BridgeTexts::Acts::GROUP_AIM_QUESTING && !questId))
+        return Fail(handler, "Usage: .playerbots testplayer aim [as=<test player>] <bot> questing|<quest id>");
+
+    return character->Aim(handler, botName, questId);
+}
+
+bool TestPlayerMgr::HandleFollowCommand(ChatHandler* handler, char const* args)
+{
+    if (!CheckEnabled(handler))
+        return false;
+
+    std::string rest(args ? args : "");
+    Character* character = Instance().Pick(handler, rest);
+    if (!character)
+        return false;
+
+    std::istringstream in(rest);
+    std::string botName;
+    in >> botName;
+    if (botName.empty())
+        return Fail(handler, "Usage: .playerbots testplayer follow [as=<test player>] <bot>");
+
+    return character->Follow(handler, botName);
+}
+
+bool TestPlayerMgr::HandleQuestCommand(ChatHandler* handler, char const* args)
+{
+    if (!CheckEnabled(handler))
+        return false;
+
+    std::string rest(args ? args : "");
+    Character* character = Instance().Pick(handler, rest);
+    if (!character)
+        return false;
+
+    std::istringstream in(rest);
+    uint32 questId = 0;
+    if (!(in >> questId) || !questId)
+        return Fail(handler, "Usage: .playerbots testplayer quest [as=<test player>] <quest id>");
+
+    return character->TakeQuest(handler, questId);
+}
+
+bool TestPlayerMgr::HandleAcceptCommand(ChatHandler* handler, char const* args)
+{
+    std::string rest(args ? args : "");
+    std::size_t const word = rest.find("quest");
+    // "accept [as=<test player>] quest <id>": the same as the quest verb
+    if (word == std::string::npos)
+        return Fail(handler, "Usage: .playerbots testplayer accept [as=<test player>] quest <quest id>");
+
+    rest.erase(word, 5);
+    return HandleQuestCommand(handler, rest.c_str());
+}
+
+bool TestPlayerMgr::HandleAttackCommand(ChatHandler* handler, char const* args)
+{
+    if (!CheckEnabled(handler))
+        return false;
+
+    std::string rest(args ? args : "");
+    Character* character = Instance().Pick(handler, rest);
+    if (!character)
+        return false;
+
+    std::size_t const first = rest.find_first_not_of(" \t");
+    if (first == std::string::npos)
+        return Fail(handler, "Usage: .playerbots testplayer attack [as=<test player>] <character>|creature <entry>");
+
+    return character->Attack(handler, rest.substr(first, rest.find_last_not_of(" \t") - first + 1));
 }
 
 TestPlayerMgr::Character* TestPlayerMgr::Find(std::string const& name) const
@@ -439,10 +637,301 @@ bool TestPlayerMgr::Character::Invite(ChatHandler* handler, std::string const& t
     _session->HandleGroupInviteOpcode(packet);
     Group* group = player->GetGroup();
     bool const joined = group && group->IsMember(member->GetGUID());
+    // A full party is the core's answer to a client too (ERR_GROUP_FULL): the verb's result, not a fault
+    if (!joined && group && group->IsFull())
+    {
+        handler->PSendSysMessage("Test player {} invited {}: refused, the group is full", _name, member->GetName());
+        LOG_INFO("playerbots", "TestPlayer: {} invited {}: refused, the group is full", _name, member->GetName());
+        return true;
+    }
+    // A member of another group: the core refused the client (ERR_ALREADY_IN_GROUP_S) and told the invitee it was
+    // invited (SMSG_GROUP_INVITE, flag 0); a random bot's plan answers that too (groups-2 GR18, invite-pair)
+    Group const* const theirs = member->GetGroup();
+    if (!joined && theirs && theirs != group)
+    {
+        handler->PSendSysMessage("Test player {} invited {}, who is in a group", _name, member->GetName());
+        return true;
+    }
     if (!joined && !member->GetGroupInvite())
         return Fail(handler, Acore::StringFormat("{} got no invitation", member->GetName()));
 
     handler->PSendSysMessage("Test player {} invited {}", _name, member->GetName());
+    return true;
+}
+
+bool TestPlayerMgr::Character::Leave(ChatHandler* handler)
+{
+    Player* player = OnlinePlayer();
+    if (!player)
+        return Fail(handler, "No test player is online");
+
+    if (!player->GetGroup())
+        return Fail(handler, Acore::StringFormat("Test player {} is in no group", _name));
+
+    // The client's packet is empty: the core removes the sender from its group
+    WorldPacket packet(CMSG_GROUP_DISBAND, 0);
+    _session->HandleGroupDisbandOpcode(packet);
+    if (player->GetGroup())
+        return Fail(handler, Acore::StringFormat("Test player {} could not leave its group", _name));
+
+    handler->PSendSysMessage("Test player {} left its group", _name);
+    return true;
+}
+
+// The bridge's wish rows' checks: the bot in the test player's group (not_with_you), an open wish (no_wish)
+bool TestPlayerMgr::Character::Wish(ChatHandler* handler, std::string const& botName, std::string const& word)
+{
+    Player* player = OnlinePlayer();
+    if (!player)
+        return Fail(handler, "No test player is online");
+
+    Player* bot = ObjectAccessor::FindPlayerByName(botName);
+    Group* group = player->GetGroup();
+    if (!bot || !group || !group->IsMember(bot->GetGUID()))
+        return Fail(handler, Acore::StringFormat("wish refused not_with_you: {} is not in {}'s group", botName, _name));
+
+    CompanyRules::Word const answer = word == "hold" ? CompanyRules::Word::Hold : CompanyRules::Word::Go;
+    if (!CompanyWishes::Board::Instance().Answer(bot->GetGUID().GetRawValue(), answer))
+        return Fail(handler, Acore::StringFormat("wish refused no_wish: {} has no open wish", botName));
+
+    handler->PSendSysMessage("Test player {} answered wish_{} to {}", _name, word, botName);
+    LOG_INFO("playerbots", "TestPlayer: {} answered wish_{} to {}", _name, word, botName);
+    return true;
+}
+
+// take_seat's stand-in (groups-2 GR19b): every answer is the verb's result, said with its word
+bool TestPlayerMgr::Character::Take(ChatHandler* handler, std::string const& botName)
+{
+    Player* player = OnlinePlayer();
+    if (!player)
+        return Fail(handler, "No test player is online");
+
+    Player* bot = ObjectAccessor::FindPlayerByName(botName);
+    if (!bot)
+        return Fail(handler, Acore::StringFormat("{} is not online", botName));
+
+    std::string const word(AssemblyRules::SeatWord(AssemblyMgr::Instance().TakeSeat(bot, player)));
+    handler->PSendSysMessage("Test player {} take_seat {}: {}", _name, botName, word);
+    LOG_INFO("playerbots", "TestPlayer: {} take_seat {}: {}", _name, botName, word);
+    return true;
+}
+
+// join_group's stand-in (groups-2 GR18): a refusal is the verb's result, said with its word, not a fault
+bool TestPlayerMgr::Character::Join(ChatHandler* handler, std::string const& botName)
+{
+    Player* player = OnlinePlayer();
+    if (!player)
+        return Fail(handler, "No test player is online");
+
+    Player* bot = ObjectAccessor::FindPlayerByName(botName);
+    Group* group = bot ? bot->GetGroup() : nullptr;
+    if (!group || group->IsMember(player->GetGUID()) || player->GetGroup())
+        return Fail(handler, Acore::StringFormat("{} has no group to join, or {} is grouped", botName, _name));
+
+    PlayerbotBridge::Refusal const why = PlayerbotBridge::PersonJoinWord(bot, player);
+    if (why != PlayerbotBridge::Refusal::None)
+    {
+        char const* const word = PlayerbotBridge::RefusalWords(why).Word;
+        handler->PSendSysMessage("Test player {} join_group {}: refused {}", _name, botName, word);
+        LOG_INFO("playerbots", "TestPlayer: {} join_group {}: refused {}", _name, botName, word);
+        return true;
+    }
+
+    Player* leader = ObjectAccessor::FindPlayer(group->GetLeaderGUID());
+    if (!leader || !leader->GetSession())
+        return Fail(handler, Acore::StringFormat("{}'s group has no leader online", botName));
+
+    // The leader's invite (JoinOnce: the bot's InviteToGroupAction), then the test player's accept
+    WorldPacket invite(CMSG_GROUP_INVITE, player->GetName().size() + 1 + 4);
+    invite << player->GetName();
+    invite << uint32(0);
+    leader->GetSession()->HandleGroupInviteOpcode(invite);
+    if (player->GetGroupInvite() != group)
+        return Fail(handler, Acore::StringFormat("{} got no invitation from {}'s group", _name, botName));
+
+    WorldPacket accept(CMSG_GROUP_ACCEPT, 4);
+    accept << uint32(0);
+    _session->HandleGroupAcceptOpcode(accept);
+    if (!group->IsMember(player->GetGUID()))
+        return Fail(handler, Acore::StringFormat("Test player {} could not join {}'s group", _name, botName));
+
+    handler->PSendSysMessage("Test player {} join_group {}: joined", _name, botName);
+    LOG_INFO("playerbots", "TestPlayer: {} join_group {}: joined", _name, botName);
+    return true;
+}
+
+// group_aim's stand-in (groups-2 GR20): the row's group rule (the person in the bot's group), its rule
+// (PlayerbotBridge::PersonAimWord) and its effect (GroupPurposeMgr::SetAim); a refusal is the verb's result, said with
+// its word
+bool TestPlayerMgr::Character::Aim(ChatHandler* handler, std::string const& botName, uint32 questId)
+{
+    Player* player = OnlinePlayer();
+    if (!player)
+        return Fail(handler, "No test player is online");
+
+    Player* bot = ObjectAccessor::FindPlayerByName(botName);
+    if (!bot)
+        return Fail(handler, Acore::StringFormat("{} is not online", botName));
+
+    Group* group = bot->GetGroup();
+    PlayerbotBridge::Refusal why = group && group->IsMember(player->GetGUID())
+                                       ? PlayerbotBridge::PersonAimWord(bot, player, questId)
+                                       : PlayerbotBridge::Refusal::NotWithYou;
+    std::string word = "applied";
+    if (why != PlayerbotBridge::Refusal::None)
+        word = Acore::StringFormat("refused {}", PlayerbotBridge::RefusalWords(why).Word);
+    else if (!GroupPurposeMgr::Instance().SetAim(group->GetGUID().GetCounter(), CompanyRules::AimFor(questId)))
+        word = "failed";
+
+    handler->PSendSysMessage("Test player {} group_aim {} {}: {}", _name, botName, questId, word);
+    LOG_INFO("playerbots", "TestPlayer: {} group_aim {} {}: {}", _name, botName, questId, word);
+    return true;
+}
+
+// follow's stand-in (groups-2 GR20): the row's group rules (the person in the bot's group, on its map and instance)
+// and its effect (PlayerbotBridge::PersonFollow); the outcome is the verb's result, said with its word
+bool TestPlayerMgr::Character::Follow(ChatHandler* handler, std::string const& botName)
+{
+    Player* player = OnlinePlayer();
+    if (!player)
+        return Fail(handler, "No test player is online");
+
+    Player* bot = ObjectAccessor::FindPlayerByName(botName);
+    PlayerbotAI* ai = bot ? GET_PLAYERBOT_AI(bot) : nullptr;
+    if (!ai)
+        return Fail(handler, Acore::StringFormat("{} is not an online bot", botName));
+
+    Group* group = bot->GetGroup();
+    PlayerbotBridge::Refusal why = PlayerbotBridge::Refusal::None;
+    if (!group || !group->IsMember(player->GetGUID()))
+        why = PlayerbotBridge::Refusal::NotWithYou;
+    else if (player->GetMapId() != bot->GetMapId() || player->GetInstanceId() != bot->GetInstanceId())
+        why = PlayerbotBridge::Refusal::TooFar;
+
+    PlayerbotBridge::Result const result = why == PlayerbotBridge::Refusal::None
+                                               ? PlayerbotBridge::PersonFollow(ai, player, why)
+                                               : PlayerbotBridge::Result::Rejected;
+    std::string word = result == PlayerbotBridge::Result::Applied ? "applied" : "failed";
+    if (why != PlayerbotBridge::Refusal::None)
+        word = Acore::StringFormat("refused {}", PlayerbotBridge::RefusalWords(why).Word);
+
+    handler->PSendSysMessage("Test player {} follow {}: {}", _name, botName, word);
+    LOG_INFO("playerbots", "TestPlayer: {} follow {}: {}", _name, botName, word);
+    return true;
+}
+
+bool TestPlayerMgr::Character::Decline(ChatHandler* handler)
+{
+    Player* player = OnlinePlayer();
+    if (!player)
+        return Fail(handler, "No test player is online");
+
+    if (!player->GetGroupInvite())
+        return Fail(handler, Acore::StringFormat("Test player {} has no pending invitation", _name));
+
+    WorldPacket packet(CMSG_GROUP_DECLINE, 0);
+    _session->HandleGroupDeclineOpcode(packet);
+    if (player->GetGroupInvite())
+        return Fail(handler, Acore::StringFormat("Test player {} could not decline its invitation", _name));
+
+    handler->PSendSysMessage("Test player {} declined its invitation", _name);
+    return true;
+}
+
+bool TestPlayerMgr::Character::Walk(ChatHandler* handler, std::string const& where)
+{
+    Player* player = OnlinePlayer();
+    if (!player)
+        return Fail(handler, "No test player is online");
+
+    if (player->IsBeingTeleported())
+        return Fail(handler, "The test player is being teleported; try again");
+
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    std::istringstream in(where);
+    std::string label = where;
+    if (!(in >> x >> y >> z))
+    {
+        // A place: a .tele location of the map the test player stands on
+        GameTele const* tele = sObjectMgr->GetGameTele(where);
+        if (!tele)
+            return Fail(handler, Acore::StringFormat("No coordinates or place named '{}'", where));
+
+        if (tele->mapId != player->GetMapId())
+            return Fail(handler, Acore::StringFormat("Place {} is on map {}, the test player on map {}", where,
+                                                     tele->mapId, player->GetMapId()));
+
+        x = tele->position_x;
+        y = tele->position_y;
+        z = tele->position_z;
+        label = tele->name;
+    }
+
+    if (!player->IsAlive())
+        return Fail(handler, Acore::StringFormat("Test player {} is dead", _name));
+
+    // A walk leaves the route (AU42: the stage's check walks a test player that a route had parked)
+    _route = nullptr;
+    _routeName.clear();
+    player->GetMotionMaster()->Clear(true);
+    player->GetMotionMaster()->MovePoint(0, x, y, z, FORCED_MOVEMENT_NONE, 0.0f, 0.0f, true);
+    handler->PSendSysMessage("Test player {} walks to {} ({:.1f} {:.1f} {:.1f})", _name, label, x, y, z);
+    return true;
+}
+
+bool TestPlayerMgr::Character::TakeQuest(ChatHandler* handler, uint32 questId)
+{
+    Player* player = OnlinePlayer();
+    if (!player)
+        return Fail(handler, "No test player is online");
+
+    Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
+    if (!quest)
+        return Fail(handler, Acore::StringFormat("Quest {} does not exist", questId));
+
+    if (!player->CanTakeQuest(quest, false))
+        return Fail(handler, Acore::StringFormat("Test player {} cannot take quest {}", _name, questId));
+
+    // As the client's accept would: into the log with the progress check (no giver; the log is what is asked)
+    player->AddQuestAndCheckCompletion(quest, nullptr);
+    if (player->GetQuestStatus(questId) == QUEST_STATUS_NONE)
+        return Fail(handler, Acore::StringFormat("Test player {} did not get quest {}", _name, questId));
+
+    handler->PSendSysMessage("Test player {} took quest {}", _name, questId);
+    return true;
+}
+
+bool TestPlayerMgr::Character::Attack(ChatHandler* handler, std::string const& target)
+{
+    Player* player = OnlinePlayer();
+    if (!player)
+        return Fail(handler, "No test player is online");
+
+    Unit* unit = nullptr;
+    if (target.compare(0, 9, "creature ") == 0)
+    {
+        uint32 const entry = static_cast<uint32>(std::strtoul(target.c_str() + 9, nullptr, 10));
+        unit = entry ? player->FindNearestCreature(entry, 100.0f) : nullptr;
+    }
+    else
+        unit = ObjectAccessor::FindPlayerByName(target);
+
+    if (!unit || unit == player)
+        return Fail(handler, Acore::StringFormat("No unit '{}' to attack", target));
+
+    // Select, then swing, as the client does
+    WorldPacket select(CMSG_SET_SELECTION, 8);
+    select << unit->GetGUID();
+    _session->HandleSetSelectionOpcode(select);
+    WorldPacket swing(CMSG_ATTACKSWING, 8);
+    swing << unit->GetGUID();
+    _session->HandleAttackSwingOpcode(swing);
+    if (player->GetVictim() != unit)
+        return Fail(handler, Acore::StringFormat("Test player {} could not attack {}", _name, unit->GetName()));
+
+    handler->PSendSysMessage("Test player {} attacks {}", _name, unit->GetName());
     return true;
 }
 
@@ -530,6 +1019,14 @@ void TestPlayerMgr::OnPacketSent(ObjectGuid receiver, WorldPacket const& packet)
         answer.State = packet.read<uint8>(sizeof(uint64));
         ++answer.Count;
     }
+}
+
+void TestPlayerMgr::CountQuestPacket(uint16 opcode)
+{
+    std::atomic<uint32>& count = opcode == SMSG_QUESTUPDATE_ADD_KILL   ? _questKills
+                                 : opcode == SMSG_QUESTUPDATE_ADD_ITEM ? _questItems
+                                                                       : _questCompletes;
+    count.fetch_add(1, std::memory_order_relaxed);
 }
 
 bool TestPlayerMgr::HandleArenaQueueCommand(ChatHandler* handler, char const* args)
@@ -649,7 +1146,7 @@ void TestPlayerMgr::Character::AcceptInvites(Player* player, uint32 diff)
     }
 }
 
-bool TestPlayerMgr::Login(ChatHandler* handler, std::string name, std::string const& route, uint8 race)
+bool TestPlayerMgr::Login(ChatHandler* handler, std::string name, std::string const& route, uint8 race, uint8 cls)
 {
     if (!normalizePlayerName(name))
         return Fail(handler, "'" + name + "' is not a usable character name");
@@ -660,7 +1157,7 @@ bool TestPlayerMgr::Login(ChatHandler* handler, std::string name, std::string co
                                  " first");
 
     std::unique_ptr<Character> character = std::make_unique<Character>();
-    if (!character->Login(handler, name, route, race))
+    if (!character->Login(handler, name, route, race, cls))
         return false;
 
     _characters.push_back(std::move(character));
@@ -668,7 +1165,7 @@ bool TestPlayerMgr::Login(ChatHandler* handler, std::string name, std::string co
 }
 
 bool TestPlayerMgr::Character::Login(ChatHandler* handler, std::string const& name, std::string const& route,
-                                     uint8 race)
+                                     uint8 race, uint8 cls)
 {
     std::vector<TestPlayerWaypoint> const* waypoints = nullptr;
     if (!route.empty())
@@ -715,7 +1212,7 @@ bool TestPlayerMgr::Character::Login(ChatHandler* handler, std::string const& na
         }
 
         // Character creation as in mod-dungeon-clear's DcTestDriver::TryProvision
-        CharacterCreateInfo createInfo(name, race, CLASS_WARRIOR, GENDER_MALE, 0, 0, 0, 0, 0);
+        CharacterCreateInfo createInfo(name, race, cls, GENDER_MALE, 0, 0, 0, 0, 0);
         Player* player = new Player(session);
         player->GetMotionMaster()->Initialize();
         if (!player->Create(sObjectMgr->GetGenerator<HighGuid::Player>().Generate(), &createInfo))
@@ -1035,6 +1532,10 @@ void TestPlayerMgr::ClearReadyChecks()
     std::lock_guard<std::mutex> lock(_readyLock);
     _readyAnswers.clear();
     _readyOpeners.clear();
+    // The quest notice counts are the manager's: they start again with the first test player after the last one left
+    _questKills = 0;
+    _questItems = 0;
+    _questCompletes = 0;
 }
 
 void TestPlayerMgr::Character::Reset()
@@ -1164,4 +1665,6 @@ void TestPlayerMgr::Character::Status(ChatHandler* handler)
                                        cap ? Acore::StringFormat("{:.0f}", *cap) : std::string("off"));
     }
     handler->PSendSysMessage("  sight range: player {:.0f}, bot {}", player->GetSightRange(), botSight);
+    handler->PSendSysMessage("  quest notices: kill {}, item {}, complete {}", Instance()._questKills.load(),
+                             Instance()._questItems.load(), Instance()._questCompletes.load());
 }

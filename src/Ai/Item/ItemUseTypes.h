@@ -14,8 +14,8 @@
 #include <type_traits>
 
 // The shared types of the item use framework (item-use plan, INTERFACE.md 1.1 to 1.6): the fact record of one use
-// effect, the request and its results, the causes of a refusal and the control cohort's hash. Std only, so the
-// selftests build them alone.
+// effect, the request and its results, the causes of a refusal. Std only, so the selftests
+// build them alone.
 namespace ItemUse
 {
 constexpr std::size_t MAX_EFFECTS = 6;      // a use spell's three effects plus those of spells it triggers
@@ -196,7 +196,9 @@ struct Record
 };
 static_assert(std::is_trivially_copyable_v<Record>, "a record is copied freely between threads");
 
-// Who asks. Words: fight buff upkeep quest script pvp errand chat ability test
+// Who asks. Words: fight buff upkeep quest script pvp errand chat ability test rest recover tactic. Awareness AT2a:
+// rest is the rest to full's meal, recover the meal of a risen bot's recovery, tactic a drink tactic's drink; upkeep is
+// the rest, the bot's own eating and drinking among it
 enum class Caller : std::uint8_t
 {
     Fight,
@@ -209,11 +211,16 @@ enum class Caller : std::uint8_t
     Chat,
     Ability,
     Test,
+    Rest,
+    Recover,
+    Tactic,
+    Object,  // WI21c: a click on a group object another member placed (no item)
     Count
 };
 
 constexpr std::array<std::string_view, static_cast<std::size_t>(Caller::Count)> CALLER_WORDS = {
-    "fight", "buff", "upkeep", "quest", "script", "pvp", "errand", "chat", "ability", "test"};
+    "fight", "buff",    "upkeep", "quest", "script",  "pvp",    "errand",
+    "chat",  "ability", "test",   "rest",  "recover", "tactic", "object"};
 
 constexpr std::string_view CallerWord(Caller caller)
 {
@@ -274,11 +281,13 @@ enum class Cause : std::uint8_t
     Busy,
     Dead,
     NoControl,
+    Flight,
     InFight,
     NotInFight,
     Arena,
     Place,
     Form,
+    Seated,
     NoTarget,
     BadTarget,
     Full,
@@ -290,12 +299,12 @@ enum class Cause : std::uint8_t
     Handler
 };
 
-constexpr std::size_t CAUSE_COUNT = 28;
+constexpr std::size_t CAUSE_COUNT = 30;
 constexpr std::array<std::string_view, CAUSE_COUNT> CAUSE_WORDS = {
-    "none",     "no_effect",    "no_item",   "not_equipped", "level", "skill",     "class",
-    "cant_use", "not_ready",    "potion",    "no_charges",   "busy",  "dead",      "no_control",
-    "in_fight", "not_in_fight", "arena",     "place",        "form",  "no_target", "target",
-    "full",     "range",        "too_close", "sight",        "focus", "engine",    "handler"};
+    "none",         "no_effect", "no_item",    "not_equipped", "level",  "skill",      "class",     "cant_use",
+    "not_ready",    "potion",    "no_charges", "busy",         "dead",   "no_control", "in_flight", "in_fight",
+    "not_in_fight", "arena",     "place",      "form",         "seated", "no_target",  "target",    "full",
+    "range",        "too_close", "sight",      "focus",        "engine", "handler"};
 static_assert(static_cast<std::size_t>(Cause::Handler) + 1 == CAUSE_COUNT, "a word per cause");
 
 constexpr std::string_view CauseWord(Cause cause)
@@ -343,13 +352,6 @@ struct UseResult
     std::uint32_t engine{0};   // Cause::Engine: the SpellCastResult
     std::uint32_t spellId{0};  // the use effect meant
 };
-
-// WI.10: a persistent bot is in the control cohort when this is true for its guid counter and the share (percent).
-// Its own mix (2246822519), not BotShare::SHARE_MIX of the other shares, so it does not hold the same bots as theirs
-constexpr bool InControlCohort(std::uint32_t guidCounter, std::uint32_t sharePercent)
-{
-    return (((static_cast<std::uint64_t>(guidCounter) * 2246822519ULL) & 0xFFFFFFFFULL) >> 16) % 100 < sharePercent;
-}
 }  // namespace ItemUse
 
 #endif

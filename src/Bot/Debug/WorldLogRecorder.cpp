@@ -9,7 +9,8 @@
 #include <shared_mutex>
 
 #include "Action.h"
-#include "CensusMgr.h"
+#include "BotTravel.h"
+#include "BotWatch.h"
 #include "Chat.h"
 #include "LastMovementValue.h"
 #include "MotionMaster.h"
@@ -22,6 +23,7 @@
 #include "Playerbots.h"
 #include "ReactionEngine.h"
 #include "RouteRules.h"
+#include "Scene.h"
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "StringFormat.h"
@@ -29,9 +31,10 @@
 #include "TravelLegRules.h"
 #include "WorldLog.h"
 #include "WorldLogBotState.h"
+#include "WorldLogWriter.h"
 
 // WL8, the recorder's server side: the pushes from PlayerbotAI::UpdateAI (positions), Engine::ListenAndExecute
-// (actions) and CensusMgr's world-log event rows (events), each on the bot's own thread (events also on the world
+// (actions) and WorldLogWriter's world-log event rows (events), each on the bot's own thread (events also on the world
 // thread, while no map update runs), and the dump of a due case into the writer's queue as one chunk of recorder rows.
 // The rings, triggers and row format are Player-free in WorldLogRecorder.h. PerfMonitor rows: "WorldLog record" (one
 // push), "WorldLog record dump" (one case), "WorldLog mark" (one .wlog mark).
@@ -111,7 +114,7 @@ void LogCaseHold(Player* bot, uint64 caseId, uint32 nowMs)
                                  : reactionEngine->HasIncomingReaction() ? "incoming"
                                                                          : "idle";
     std::string travel = "none";
-    if (auto const* data = std::get_if<NewRpgInfo::Travel>(&botAI->rpgInfo.data))
+    if (auto const* data = botAI->GetTravel().Trip())
     {
         TravelLegs::Trip const& trip = data->trip;
         travel = Acore::StringFormat(
@@ -121,11 +124,22 @@ void LogCaseHold(Player* bot, uint64 caseId, uint32 nowMs)
             trip.waypoints.size(), TravelLegs::ActWord(trip.lastAct), trip.lastTarget.x, trip.lastTarget.y,
             trip.lastTarget.z, trip.lastActMs ? getMSTimeDiff(trip.lastActMs, nowMs) : 0, trip.descending);
     }
+    // What keeps a fight open (WT35b: Ennem stood mounted in combat for 25 min): the victim, the AI's target, the
+    // attackers and the combat references, the first by entry and distance
+    Unit const* const victim = bot->GetVictim();
+    Unit const* const aiTarget = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
+    auto const& refs = bot->GetCombatManager().GetPvECombatRefs();
+    Unit const* const firstRef = refs.empty() ? nullptr : refs.begin()->second->GetOther(bot);
+    std::string const fight = Acore::StringFormat(
+        "victim {}, ai target {}, attackers {}, pve refs {} (first {} at {:.1f} yd, in combat {}), pvp refs {}",
+        victim ? victim->GetEntry() : 0, aiTarget ? aiTarget->GetEntry() : 0, bot->getAttackers().size(), refs.size(),
+        firstRef ? firstRef->GetEntry() : 0, firstRef ? bot->GetExactDist(firstRef) : 0.0f,
+        firstRef ? firstRef->IsInCombat() : false, bot->GetCombatManager().GetPvPCombatRefs().size());
     LOG_DEBUG("playerbots",
               "[WorldLog] case {} hold of {}: state {}, in combat {}, check delay {} (last {} ms), spell {} state {}, "
               "last prepare {}, reaction {}; motion {}, moving {}, spline done {}, flying {}, flight aura {}, mounted "
               "{}, can move {}, z {:.1f}; last move to ({:.1f}, {:.1f}, {:.1f}) {} ms ago, delay {:.0f} ms, priority "
-              "{}; trip {}",
+              "{}; trip {}; {}",
               caseId, bot->GetName(), static_cast<int>(botAI->GetState()), bot->IsInCombat(),
               botAI->IsActionDurationActive(), botAI->GetLastCheckDelay(), spell ? spell->GetSpellInfo()->Id : 0,
               spell ? static_cast<int>(spell->getState()) : -1, botAI->LastPrepareResult(), reaction,
@@ -134,7 +148,7 @@ void LogCaseHold(Player* bot, uint64 caseId, uint32 nowMs)
               bot->HasIncreaseMountedFlightSpeedAura() || bot->HasFlyAura(), bot->IsMounted(), botAI->CanMove(),
               bot->GetPositionZ(), lastMove.lastMoveToX, lastMove.lastMoveToY, lastMove.lastMoveToZ,
               lastMove.msTime ? getMSTimeDiff(lastMove.msTime, nowMs) : 0, lastMove.lastdelayTime,
-              static_cast<int>(lastMove.priority), travel);
+              static_cast<int>(lastMove.priority), travel, fight);
 }
 
 // The due case as one chunk on the recorder stream (dropped whole and counted when it would pass the queue cap). A case
@@ -152,7 +166,7 @@ void DumpCase(Player* bot, Recorder& recorder, uint32 nowMs)
     uint32 const count = recorder.AppendCase(rows, Words(), caseId, bot->GetGUID().GetCounter(), nowMs, wallMs);
     size_t const bytes = rows.size();
     bool const queued =
-        CensusMgr::Instance().EnqueueWorldLog(WorldLogFormat::Stream::Recorder, std::move(rows), count, wallMs);
+        WorldLogWriter::Instance().EnqueueWorldLog(WorldLogFormat::Stream::Recorder, std::move(rows), count, wallMs);
     if (queued)
     {
         s_cases.fetch_add(1, std::memory_order_relaxed);
@@ -183,6 +197,10 @@ void WorldLog::NotePosition(Player* bot, std::unique_ptr<BotLog>& log, int32_t r
 
     Recorder& recorder = log->recorder;
     uint32 const nowMs = getMSTime();
+    // Before the recorder's gate: a recorder that is off (RecorderSeconds 0) must not stop the hourly Carry row
+    if (log->carry.Due(nowMs, bot->GetGUID().GetCounter()))
+        WriteCarry(bot, EventLog::CARRY_HOUR);
+
     if (!recorder.PositionDue(nowMs))
         return;
 
@@ -240,7 +258,8 @@ void WorldLog::NoteAction(Player* bot, std::unique_ptr<BotLog>& log, Action* act
         DumpCase(bot, recorder, nowMs);
 }
 
-void WorldLog::NoteEvent(Player* player, std::string_view type, std::string_view source, uint32_t id, int64_t amount)
+void WorldLog::NoteEvent(Player* player, EventLog::EventType type, std::string_view word, std::string_view source,
+                         uint32_t id, int64_t amount)
 {
     PlayerbotAI* botAI = player ? GET_PLAYERBOT_AI(player) : nullptr;
     if (!botAI || !botAI->worldLog || !botAI->worldLog->recorder.On())
@@ -253,7 +272,7 @@ void WorldLog::NoteEvent(Player* player, std::string_view type, std::string_view
 
     PerfMonitorOperation* pmo = sPerfMonitor.start(PERF_MON_TOTAL, "WorldLog record");
     uint32 const nowMs = getMSTime();
-    bool const due = recorder.PushEvent(Words(), nowMs, type, source, id, amount);
+    bool const due = recorder.PushEvent(Words(), nowMs, type, word, source, id, amount);
     if (pmo)
         pmo->finish();
 
@@ -355,7 +374,7 @@ bool WorldLog::HandleMarkCommand(ChatHandler* handler, char const* args)
     place.x = marker->GetPositionX();
     place.y = marker->GetPositionY();
     std::string const markText = WorldLogFormat::MarkText(place, text);
-    bool const queued = CensusMgr::Instance().EnqueueWorldLog(
+    bool const queued = WorldLogWriter::Instance().EnqueueWorldLog(
         WorldLogFormat::Stream::Meta,
         WorldLogFormat::FormatMetaRow(
             {t, WorldLogFormat::META_MARK, static_cast<int64>(marker->GetGUID().GetCounter()), bots, markText}),
@@ -363,10 +382,17 @@ bool WorldLog::HandleMarkCommand(ChatHandler* handler, char const* args)
     if (pmo)
         pmo->finish();
 
+    // The scene of the bot the marker watches (awareness-3 AT3a), named by the mark's text
+    Player* const watched = BotWatch::WatchedBotOf(marker);
+    std::string scene = watched ? Acore::StringFormat("; scene {}: {}", watched->GetName(), Scene::Write(watched, text))
+                                : std::string();
+    // The marker's own recording (AT3b): a piece named by the mark, the recording goes on
+    scene += Scene::MarkPiece(marker, text);
+
     handler->PSendSysMessage(
-        "WORLDLOG mark t={}: a case requested for {} bots within {} yd (each at its next position push){}", t, bots,
+        "WORLDLOG mark t={}: a case requested for {} bots within {} yd (each at its next position push){}{}", t, bots,
         static_cast<uint32>(WorldLogFormat::MARK_YARDS),
-        queued ? "" : "; the mark row was not queued (writer stopping)");
+        queued ? "" : "; the mark row was not queued (writer stopping)", scene);
     return true;
 }
 

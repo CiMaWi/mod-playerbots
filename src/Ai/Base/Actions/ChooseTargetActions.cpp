@@ -6,18 +6,37 @@
 
 #include "ChooseTargetActions.h"
 
+#include "Awareness.h"
 #include "Battleground.h"
 #include "ChooseRpgTargetAction.h"
+#include "CombatTarget.h"
 #include "Event.h"
+#include "KillValues.h"
 #include "LootObjectStack.h"
 #include "NewRpgStrategy.h"
+#include "PlannerBotState.h"
 #include "Playerbots.h"
 #include "PossibleRpgTargetsValue.h"
 #include "PvpTriggers.h"
 #include "PvpValues.h"
 #include "RtiTargetValue.h"
 #include "ServerFacade.h"
+#include "Steering.h"
+#include "TestConstraints.h"
+#include "WorldLog.h"
 #include "WorldPvp.h"
+
+namespace
+{
+// The grind's walk to the wait's point, never on a quest order: there the executor walks its own wait (AW54d,
+// NewRpgDoQuestAction::WaitAside) so its looks go on every 2 s, and this walk would hold the bot from them (AW54c: a
+// wait begun before the order held the bot up to 30 s into it)
+bool GrindWaitPoint(PlayerbotAI* botAI, Position& point)
+{
+    NewRpgInfo::DoQuest const* const quest = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
+    return !(quest && quest->order) && Awareness::WaitPoint(botAI, point);
+}
+}  // namespace
 
 bool AttackEnemyPlayerAction::isUseful()
 {
@@ -29,6 +48,10 @@ bool AttackEnemyPlayerAction::isUseful()
 
 bool AttackEnemyPlayerAction::NoteStart(Unit* target)
 {
+    // On a normal realm a pick begins no fight (AW44): refused before the entering row
+    if (!WorldPvp::MayTake(botAI, target))
+        return false;
+
     // World PvP (WP39): a rule bot makes its pick here, after every refusal, on an enemy it is not in combat with
     // (being attacked costs nothing): the entering row and, in the start-cost share, the cost. A refused note is no
     // attack
@@ -67,6 +90,11 @@ bool AggressiveTargetAction::isUseful()
 bool DropTargetAction::Execute(Event /*event*/)
 {
     Unit* target = context->GetValue<Unit*>("current target")->Get();
+    // The drop row's unit and cause, asked before the target is cleared (CF.89); the cause only for a traced bot
+    droppedUnit = target ? target->GetGUID().GetCounter() : 0;
+    droppedCause = target && TestConstraints::CombatTraced(botAI->testConstraints)
+                       ? CombatTarget::InvalidCause(botAI, target).Word()
+                       : "none";
     if (target && target->isDead())
     {
         ObjectGuid guid = target->GetGUID();
@@ -94,6 +122,10 @@ bool DropTargetAction::Execute(Event /*event*/)
             bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL); // Interrupt Auto Shot
     }
     bot->AttackStop();
+
+    // A kill with no enemy left: the bot lets its last swing play out before it turns to the loot (QT39)
+    if (target && target->isDead())
+        botAI->HoldAfterKill(target->GetGUID());
 
     // if (Pet* pet = bot->GetPet())
     // {
@@ -131,14 +163,36 @@ bool TargetRequesterAction::Execute(Event event)
 
 bool AttackAnythingAction::Execute(Event event)
 {
+    // AW54: no grind target while the pick waits: to the wait's clear point, and stay there while the wait lasts (else
+    // the status action walks the bot off)
+    if (!GetTarget())
+    {
+        Position point;
+        if (!GrindWaitPoint(botAI, point))
+            return false;
+        if (bot->GetExactDist2d(point.GetPositionX(), point.GetPositionY()) > AwarenessRules::WAIT_ARRIVED_YARDS)
+            MoveTo(bot->GetMapId(), point.GetPositionX(), point.GetPositionY(), point.GetPositionZ());
+        return true;
+    }
+
     bool result = AttackAction::Execute(event);
     if (result)
     {
         if (Unit* grindTarget = GetTarget())
         {
             context->GetValue<ObjectGuid>("pull target")->Set(grindTarget->GetGUID());
-            bot->GetMotionMaster()->Clear();
+            if (!Steering::Refuses(botAI))
+                bot->GetMotionMaster()->Clear();
             // bot->StopMoving();
+            // Questing-2 QS25b: `decision target grind <value|plain>`, the creature entry as its value, when grind
+            // attacks (not when its value is read): `value` when the kind is worth something to the bot's quests
+            if (Creature const* const creature = grindTarget->ToCreature())
+            {
+                Planner::QuestFields::KillValues const* const values = botAI->planner.killValues.get();
+                bool const valued = values && values->Of(Planner::FieldKind::Creature, creature->GetEntry()) > 0.0f;
+                WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Target, "grind", valued ? "value" : "plain",
+                                   static_cast<float>(creature->GetEntry()), {}, Awareness::WorthHundredths(botAI));
+            }
         }
     }
 
@@ -160,7 +214,12 @@ bool AttackAnythingAction::isUseful()
         return false;
 
     Unit* target = GetTarget();
-    if (!target || !target->IsInWorld())  // Checks if the target is valid and in the world
+    if (!target)
+    {
+        Position point;
+        return GrindWaitPoint(botAI, point);
+    }
+    if (!target->IsInWorld())
         return false;
 
     std::string const name = std::string(target->GetName());
@@ -176,7 +235,11 @@ bool AttackAnythingAction::isUseful()
     return true;
 }
 
-bool AttackAnythingAction::isPossible() { return GetTarget() && AttackAction::isPossible(); }
+bool AttackAnythingAction::isPossible()
+{
+    Position point;
+    return GetTarget() ? AttackAction::isPossible() : GrindWaitPoint(botAI, point);
+}
 
 bool DpsAssistAction::isUseful()
 {
@@ -210,6 +273,8 @@ bool AttackRtiTargetAction::Execute(Event /*event*/)
     if (rtiTarget && rtiTarget->IsInWorld() && rtiTarget->GetMapId() == bot->GetMapId())
     {
         botAI->GetAiObjectContext()->GetValue<GuidVector>("prioritized targets")->Set({rtiTarget->GetGUID()});
+        // The marked unit is an explicit order (CF.88): exempt from the control clause and the drop's mark
+        context->GetValue<ObjectGuid>("ordered target")->Set(rtiTarget->GetGUID());
         bool result = Attack(botAI->GetUnit(rtiTarget->GetGUID()));
         if (result)
         {

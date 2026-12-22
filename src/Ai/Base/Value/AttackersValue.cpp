@@ -5,10 +5,15 @@
  */
 
 #include "AttackersValue.h"
+
 #include "CellImpl.h"
+#include "CombatTarget.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
+#include "NewRpgInfo.h"
+#include "NewRpgSoughtTarget.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "ReputationMgr.h"
 #include "ServerFacade.h"
 
@@ -63,16 +68,70 @@ GuidVector AttackersValue::Calculate()
         }
     }
 
+    // The bits (CF.88, CF.302 (4)): a unit of this scan free of every control the predicate reads; one under a control
+    // damage breaks (the trace's bit)
+    bool const wasFree = freeEnemy;
+    uint32 const nowMs = getMSTime();
+    freeEnemy = false;
+    heldEnemy = false;
+    for (ObjectGuid const guid : result)
+    {
+        Unit* unit = botAI->GetUnit(guid);
+        if (!unit)
+            continue;
+        bool const held = CombatTarget::BreakableControl(botAI, unit);
+        heldEnemy = heldEnemy || held;
+        freeEnemy = freeEnemy || EngineRules::FreeOfControl(held, unit->HasUnitState(UNIT_STATE_ISOLATED));
+        if (freeEnemy && heldEnemy)
+            break;
+    }
+    if (freeEnemy && !wasFree)
+        freeOnMs = nowMs;
+
     return result;
+}
+
+bool AttackersValue::FreeEnemy(PlayerbotAI* botAI)
+{
+    AttackersValue* value =
+        dynamic_cast<AttackersValue*>(botAI->GetAiObjectContext()->GetValue<GuidVector>("attackers"));
+    if (!value)
+        return false;
+    value->Get();
+    return value->freeEnemy;
+}
+
+namespace
+{
+AttackersValue* AttackersOf(PlayerbotAI* botAI)
+{
+    return dynamic_cast<AttackersValue*>(botAI->GetAiObjectContext()->GetValue<GuidVector>("attackers"));
+}
+}  // namespace
+
+int64 AttackersValue::StoredFreeAge(PlayerbotAI* botAI, uint32 nowMs)
+{
+    AttackersValue* value = botAI ? AttackersOf(botAI) : nullptr;
+    if (!value || !value->freeEnemy)
+        return -1;
+    return getMSTimeDiff(value->freeOnMs, nowMs);
+}
+
+void AttackersValue::StoredBits(PlayerbotAI* botAI, bool& heldBit, bool& freeBit)
+{
+    AttackersValue* value = botAI ? AttackersOf(botAI) : nullptr;
+    heldBit = value && value->heldEnemy;
+    freeBit = value && value->freeEnemy;
 }
 
 void AttackersValue::AddAttackersOf(Group* group, std::unordered_set<Unit*>& targets)
 {
-    Group::MemberSlotList const& groupSlot = group->GetMemberSlots();
-    for (Group::member_citerator itr = groupSlot.begin(); itr != groupSlot.end(); itr++)
+    if (!group)
+        return;
+
+    for (Player* member : ReachRule::MembersInReach(bot))
     {
-        Player* member = ObjectAccessor::FindPlayer(itr->guid);
-        if (!member || !member->IsAlive() || member == bot || member->GetMapId() != bot->GetMapId() ||
+        if (!member->IsAlive() || member == bot ||
             ServerFacade::instance().GetDistance2d(bot, member) > sPlayerbotAIConfig.SightDistance)
             continue;
 
@@ -100,8 +159,7 @@ void AttackersValue::AddAttackersOf(Player* player, std::unordered_set<Unit*>& t
         if (!attacker)
             continue;
 
-        if (player->IsValidAttackTarget(attacker) &&
-            player->GetDistance2d(attacker) < sPlayerbotAIConfig.SightDistance)
+        if (player->IsValidAttackTarget(attacker) && player->GetDistance2d(attacker) < sPlayerbotAIConfig.SightDistance)
             targets.insert(attacker);
     }
 }
@@ -124,130 +182,18 @@ void AttackersValue::RemoveNonThreating(std::unordered_set<Unit*>& targets)
 
 bool AttackersValue::hasRealThreat(Unit* attacker)
 {
-    return attacker && attacker->IsInWorld() && attacker->IsAlive() && !attacker->IsPolymorphed() &&
-           // !attacker->isInRoots() &&
-           !attacker->IsFriendlyTo(bot);
+    // A controlled unit stays an attacker like any other (CF.88): the predicate and the picks leave it alone
+    return attacker && attacker->IsInWorld() && attacker->IsAlive() && !attacker->IsFriendlyTo(bot);
 }
 
 bool AttackersValue::IsPossibleTarget(Unit* attacker, Player* bot, float /*range*/)
 {
-    PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
-    if (!botAI)
-        return false;
-
-    // Basic check
-    if (!attacker)
-        return false;
-
-    // bool inCannon = botAI->IsInVehicle(false, true);
-    // bool enemy = botAI->GetAiObjectContext()->GetValue<Unit*>("enemy player target")->Get();
-
-    // Validity checks
-    if (!attacker->IsVisible() || !attacker->IsInWorld() || attacker->GetMapId() != bot->GetMapId())
-        return false;
-
-    if (attacker->isDead() || attacker->HasSpiritOfRedemptionAura())
-        return false;
-
-    // Flag checks
-    if (attacker->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NON_ATTACKABLE_2))
-        return false;
-
-    if (attacker->HasUnitFlag(UNIT_FLAG_IMMUNE_TO_PC) || attacker->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE))
-        return false;
-
-    // Skip targets that are immune to all damage (e.g., Ice Block, Divine Shield)
-    if (attacker->IsImmunedToDamage(SPELL_SCHOOL_MASK_NORMAL) &&
-        attacker->IsImmunedToDamage(SPELL_SCHOOL_MASK_MAGIC))
-        return false;
-
-    // Relationship checks
-    if (attacker->IsFriendlyTo(bot))
-        return false;
-
-    // Critter exception
-    if (attacker->GetCreatureType() == CREATURE_TYPE_CRITTER && !attacker->IsInCombat())
-        return false;
-
-    // Visibility check
-    if (!bot->CanSeeOrDetect(attacker))
-        return false;
-
-    // PvP prohibition checks (skip for duels)
-    if ((attacker->GetGUID().IsPlayer() || attacker->GetGUID().IsPet()) &&
-        (!bot->duel || bot->duel->Opponent != attacker) &&
-        (sPlayerbotAIConfig.IsPvpProhibited(attacker->GetZoneId(), attacker->GetAreaId()) ||
-        sPlayerbotAIConfig.IsPvpProhibited(bot->GetZoneId(), bot->GetAreaId())))
-    {
-        // This will stop aggresive pets from starting an attack.
-        // This will stop currently attacking pets from continuing their attack.
-        // This will first require the bot to change from a combat strat. It will
-        // not be reached if the bot only switches targets, including NPC targets.
-        for (Unit::ControlSet::const_iterator itr = bot->m_Controlled.begin();
-            itr != bot->m_Controlled.end(); ++itr)
-        {
-            Creature* creature = dynamic_cast<Creature*>(*itr);
-            if (creature && creature->GetVictim() == attacker)
-            {
-                creature->AttackStop();
-                if (CharmInfo* charmInfo = creature->GetCharmInfo())
-                    charmInfo->SetIsCommandAttack(false);
-            }
-        }
-
-        return false;
-    }
-
-    // Unflagged player check
-    if (attacker->IsPlayer() && !attacker->IsPvP() && !attacker->IsFFAPvP() &&
-        (!bot->duel || bot->duel->Opponent != attacker))
-        return false;
-
-    // Creature-specific checks
-    Creature* c = attacker->ToCreature();
-    if (c)
-    {
-        if (c->IsInEvadeMode())
-            return false;
-
-        bool leaderHasThreat = false;
-        if (bot->GetGroup() && botAI->GetMaster())
-            leaderHasThreat = attacker->GetThreatMgr().GetThreat(botAI->GetMaster());
-
-        // A player claims a creature by damaging it or landing a hostile spell on it, which is what
-        // sets its loot recipient. The below code covers anti-kill-stealing mechanics.
-        //
-        // (1) Whatever the claim, the bot may attack if it (a) is in a raid/group and has a master
-        //     holding nonzero threat on the creature, (b) has, or has a raid/group member that has,
-        //     already tapped it, or (c) is already in combat with the creature.
-        if (leaderHasThreat || c->isTappedBy(bot) || c->IsInCombatWith(bot))
-            return true;
-
-        // (2) Nobody has claimed the creature, so ask who it is attacking. If it is not attacking
-        //     anything, or if it is attacking (a) something with no player behind it (e.g., a
-        //     critter), (b) the bot, (c) the bot's master, or (d) a member of the bot's raid/group,
-        //     then the victim is considered to belong to the bot and may be attacked. Clauses (b)
-        //     through (d) also include a player's pets, guardians, totems, and charms.
-        if (!c->hasLootRecipient())
-        {
-            Unit* victim = c->GetVictim();
-            Player* victimOwner = victim ? victim->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
-            if (!victim || !victimOwner || victimOwner == bot || victimOwner == botAI->GetMaster() ||
-                (bot->GetGroup() && bot->GetGroup() == victimOwner->GetGroup()))
-                return true;
-        }
-
-        // (3) Last because it is applied automatically only in battlegrounds and arenas: the
-        //     "attack tagged" strategy always allows for attacking of creatures.
-        return botAI->HasStrategy("attack tagged", BOT_STATE_NON_COMBAT);
-    }
-
-    return true;
+    return CombatTarget::PossibleRefusal(attacker, bot) == EngineRules::Refusal::None;
 }
 
 bool AttackersValue::IsValidTarget(Unit* attacker, Player* bot)
 {
-    return IsPossibleTarget(attacker, bot) && bot->IsWithinLOSInMap(attacker);
+    return CombatTarget::ValidRefusal(attacker, bot) == EngineRules::Refusal::None;
 }
 
 bool PossibleAddsValue::Calculate()

@@ -5,15 +5,140 @@
  */
 
 #include "EquipAction.h"
+
+#include <algorithm>
+#include <array>
+#include <limits>
+#include <string>
+#include <string_view>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
 #include "Event.h"
+#include "EquipPassRules.h"
+#include "EquipPushRecord.h"
 #include "ItemCountValue.h"
 #include "ItemPackets.h"
 #include "ItemUsageValue.h"
 #include "ItemVisitors.h"
+#include "LoadoutSwap.h"
 #include "Playerbots.h"
-#include "PvpGearMgr.h"
+#include "RandomItemMgr.h"
 #include "StatsWeightCalculator.h"
-#include <utility>
+#include "WorldLog.h"
+
+namespace
+{
+// A weapon or armour piece in an equipment slot (the world log's gear equip row)
+struct WornItem
+{
+    ObjectGuid guid;
+    uint32 entry = 0;
+    int32 randomPropertyId = 0;
+    bool broken = false;
+    PieceEnchants on;  // what is on it (item-use WI22a): the row scores it as it was worn
+};
+using WornItems = std::array<WornItem, EQUIPMENT_SLOT_END>;
+constexpr uint8 NO_ROW_SLOT = EQUIPMENT_SLOT_END;
+
+WornItems ReadWorn(Player* bot)
+{
+    WornItems worn;
+    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+    {
+        Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+        ItemTemplate const* proto = item ? item->GetTemplate() : nullptr;
+        if (!proto || (proto->Class != ITEM_CLASS_WEAPON && proto->Class != ITEM_CLASS_ARMOR))
+            continue;
+
+        bool const broken =
+            item->GetUInt32Value(ITEM_FIELD_DURABILITY) == 0 && item->GetUInt32Value(ITEM_FIELD_MAXDURABILITY) > 0;
+        worn[slot] = {item->GetGUID(), proto->ItemId, item->GetItemRandomPropertyId(), broken, PieceEnchants::Of(item)};
+    }
+    return worn;
+}
+
+bool IsWorn(WornItems const& worn, ObjectGuid guid)
+{
+    return std::any_of(worn.begin(), worn.end(),
+                       [guid](WornItem const& item) { return item.entry && item.guid == guid; });
+}
+
+std::string_view EquipReason(Player* bot, WornItem const& worn)
+{
+    if (!worn.entry)
+        return "empty_slot";
+
+    if (worn.broken)
+        return "broken";
+
+    ItemTemplate const* proto = sObjectMgr->GetItemTemplate(worn.entry);
+    if (proto && proto->Class == ITEM_CLASS_WEAPON && !sRandomItemMgr.CanEquipWeapon(proto, bot->getClass()))
+        return "kind";
+
+    if (proto && proto->Class == ITEM_CLASS_ARMOR &&
+        !sRandomItemMgr.CanEquipArmorKind(proto, bot->getClass(), bot->GetLevel()))
+        return "kind";
+
+    return "upgrade";
+}
+
+// One gear equip row per weapon or armour piece the pass newly wears: its score, the score of what its slot held
+// before the pass and the entries of up to two items that left the equipment with it (one that left a hand with no
+// row of its own goes to the other hand's row: a two-hander over two weapons, a main hand moved to the off hand)
+void LogEquips(Player* bot, WornItems const& before)
+{
+    WornItems const after = ReadWorn(bot);
+    std::array<bool, EQUIPMENT_SLOT_END> row{};
+    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+        row[slot] = after[slot].entry && !IsWorn(before, after[slot].guid);
+
+    std::array<std::array<uint32, 2>, EQUIPMENT_SLOT_END> off{};
+    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+    {
+        if (!before[slot].entry || IsWorn(after, before[slot].guid))
+            continue;
+
+        uint8 rowSlot = row[slot] ? slot : NO_ROW_SLOT;
+        if (rowSlot == NO_ROW_SLOT && slot == EQUIPMENT_SLOT_MAINHAND && row[EQUIPMENT_SLOT_OFFHAND])
+            rowSlot = EQUIPMENT_SLOT_OFFHAND;
+        if (rowSlot == NO_ROW_SLOT && slot == EQUIPMENT_SLOT_OFFHAND && row[EQUIPMENT_SLOT_MAINHAND])
+            rowSlot = EQUIPMENT_SLOT_MAINHAND;
+        if (rowSlot == NO_ROW_SLOT)
+            continue;
+
+        std::array<uint32, 2>& left = off[rowSlot];
+        if (!left[0])
+            left[0] = before[slot].entry;
+        else if (!left[1])
+            left[1] = before[slot].entry;
+    }
+
+    StatsWeightCalculator calculator(bot);
+    calculator.SetUpForEquipCompare();
+    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+    {
+        if (!row[slot])
+            continue;
+
+        WornItem const& worn = before[slot];
+        float const score = calculator.CalculatePiece(after[slot].entry, after[slot].randomPropertyId, after[slot].on);
+        float const wornScore =
+            worn.entry ? calculator.CalculatePiece(worn.entry, worn.randomPropertyId, worn.on) : 0.0f;
+        // The part of the worn score that its enchant and gems made (0 for a bare piece): equip_lost_upgrade reads it
+        float const adorned = worn.entry && worn.on.Any()
+                                  ? wornScore - calculator.CalculateItem(worn.entry, worn.randomPropertyId)
+                                  : 0.0f;
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Gear, "equip", EquipReason(bot, worn), score,
+                           {{"worn", wornScore},
+                            {"off", static_cast<float>(off[slot][0])},
+                            {"off2", static_cast<float>(off[slot][1])},
+                            {"adorned", adorned}},
+                           after[slot].entry);
+    }
+}
+}  // namespace
 
 bool EquipAction::Execute(Event event)
 {
@@ -30,6 +155,44 @@ void EquipAction::EquipItems(ItemIds ids)
         FindItemByIdVisitor visitor(*i);
         EquipItem(&visitor);
     }
+}
+
+void EquipAction::EquipItems(std::vector<ObjectGuid> const& guids)
+{
+    bool const logged = !guids.empty() && WorldLog::Active();
+    WornItems before;
+    if (logged)
+        before = ReadWorn(bot);
+
+    _passCandidates = &guids;
+    for (ObjectGuid const& guid : guids)
+        if (Item* item = bot->GetItemByGuid(guid))
+            EquipItem(item);
+    _passCandidates = nullptr;
+
+    if (logged)
+        LogEquips(bot, before);
+}
+
+// Anything fills an empty slot. An equip asked for (chat command, outfit, script) replaces on any higher score. In
+// the bot's own pass anything that scores above 0 replaces a broken item, as the upgrade rule counts it, and a worn
+// item this pass equipped yields to any better candidate: the pass judged every candidate against the slots as it
+// found them and equips them from the lowest score up, so the best of them stays worn.
+bool EquipAction::Replaces(float score, Item const* worn, float wornScore) const
+{
+    if (!worn)
+        return true;
+
+    if (!_passCandidates)
+        return score > wornScore;
+
+    if (worn->GetUInt32Value(ITEM_FIELD_DURABILITY) == 0 && worn->GetUInt32Value(ITEM_FIELD_MAXDURABILITY) > 0)
+        return score > 0.0f;
+
+    if (std::find(_passCandidates->begin(), _passCandidates->end(), worn->GetGUID()) != _passCandidates->end())
+        return score > wornScore;
+
+    return ItemUsageValue::BeatsWornScore(score, wornScore);
 }
 
 // Return bagslot with smalest bag.
@@ -119,6 +282,9 @@ void EquipAction::EquipItem(Item* item)
         }
 
         uint8 dstSlot = botAI->FindEquipSlot(itemProto, NULL_SLOT, true);
+        if (itemProto->Class == ITEM_CLASS_QUIVER)
+            if (Bag* quiver = ItemUsageValue::GetEquippedQuiver(bot))
+                dstSlot = quiver->GetSlot();  // only one quiver can be equipped
 
         // Check if the item is a weapon and whether the bot can dual wield or use Titan Grip
         bool isWeapon = (itemProto->Class == ITEM_CLASS_WEAPON);
@@ -151,15 +317,15 @@ void EquipAction::EquipItem(Item* item)
 
             // Set up the stats calculator once and reuse results for performance
             StatsWeightCalculator calculator(bot);
-            calculator.SetItemSetBonus(false);
-            calculator.SetOverflowPenalty(false);
+            calculator.SetUpForEquipCompare();
 
-            // Calculate item scores once and store them
-            float newItemScore = calculator.CalculateItem(itemId, item->GetItemRandomPropertyId());
-            float mainHandScore = mainHandItem
-                ? calculator.CalculateItem(mainHandItem->GetTemplate()->ItemId, mainHandItem->GetItemRandomPropertyId()) : 0.0f;
-            float offHandScore = offHandItem
-                ? calculator.CalculateItem(offHandItem->GetTemplate()->ItemId, offHandItem->GetItemRandomPropertyId()) : 0.0f;
+            // Calculate item scores once and store them, each piece as it is (item-use WI.17); an empty hand takes
+            // any weapon (Replaces)
+            float newItemScore = calculator.CalculatePiece(item);
+            float mainHandScore =
+                mainHandItem ? calculator.CalculatePiece(mainHandItem) : std::numeric_limits<float>::lowest();
+            float offHandScore =
+                offHandItem ? calculator.CalculatePiece(offHandItem) : std::numeric_limits<float>::lowest();
 
             // Determine where this weapon can go
             bool canGoMain = (invType == INVTYPE_WEAPON ||
@@ -192,9 +358,9 @@ void EquipAction::EquipItem(Item* item)
                                     (mhProto->InventoryType == INVTYPE_2HWEAPON && mhIsValidTG));
             }
 
-            // Priority 1: Replace main hand if the new weapon is strictly better
+            // Priority 1: Replace main hand if the new weapon is an upgrade over it
             // and if conditions allow (e.g. no conflicting 2H logic)
-            bool betterThanMH = (newItemScore > mainHandScore);
+            bool betterThanMH = Replaces(newItemScore, mainHandItem, mainHandScore);
             // If a one-handed weapon is better, we can still use it instead of a two-handed weapon
             bool mhConditionOK = (invType != INVTYPE_2HWEAPON ||
                       (isTwoHander && !canTitanGrip) ||
@@ -213,7 +379,7 @@ void EquipAction::EquipItem(Item* item)
                 }
 
                 // Try moving old main hand weapon to offhand if beneficial
-                if (mainHandItem && mainHandCanGoOff && (!offHandItem || mainHandScore > offHandScore))
+                if (mainHandItem && mainHandCanGoOff && Replaces(mainHandScore, offHandItem, offHandScore))
                 {
                     ItemTemplate const* oldMHProto = mainHandItem->GetTemplate();
 
@@ -236,7 +402,7 @@ void EquipAction::EquipItem(Item* item)
             }
 
             // Priority 2: If not better than main hand, check if better than offhand
-            else if (canGoOff && newItemScore > offHandScore)
+            else if (canGoOff && Replaces(newItemScore, offHandItem, offHandScore))
             {
                 // Equip in offhand
                 WorldPacket eqPacket(CMSG_AUTOEQUIP_ITEM_SLOT, 2);
@@ -276,22 +442,16 @@ void EquipAction::EquipItem(Item* item)
                 {
                     // Both slots are full - pick the worst item to replace, but only if new item is better
                     StatsWeightCalculator calc(bot);
-                    calc.SetItemSetBonus(false);
-                    calc.SetOverflowPenalty(false);
+                    calc.SetUpForEquipCompare();
 
-                    // Calculate new item score with random properties
-                    int32 newItemRandomProp = item->GetItemRandomPropertyId();
-                    float newItemScore = calc.CalculateItem(itemId, newItemRandomProp);
-
-                    // Calculate equipped items scores with random properties
-                    int32 firstRandomProp = equippedItems[0]->GetItemRandomPropertyId();
-                    int32 secondRandomProp = equippedItems[1]->GetItemRandomPropertyId();
-                    float firstItemScore = calc.CalculateItem(equippedItems[0]->GetTemplate()->ItemId, firstRandomProp);
-                    float secondItemScore = calc.CalculateItem(equippedItems[1]->GetTemplate()->ItemId, secondRandomProp);
+                    // Each piece as it is: random property, enchant and gems (item-use WI.17)
+                    float newItemScore = calc.CalculatePiece(item);
+                    float firstItemScore = calc.CalculatePiece(equippedItems[0]);
+                    float secondItemScore = calc.CalculatePiece(equippedItems[1]);
 
                     // Determine which slot (if any) should be replaced
-                    bool betterThanFirst = newItemScore > firstItemScore;
-                    bool betterThanSecond = newItemScore > secondItemScore;
+                    bool betterThanFirst = Replaces(newItemScore, equippedItems[0], firstItemScore);
+                    bool betterThanSecond = Replaces(newItemScore, equippedItems[1], secondItemScore);
 
                     // Early return if new item is not better than either equipped item
                     if (!betterThanFirst && !betterThanSecond)
@@ -331,40 +491,82 @@ void EquipAction::EquipItem(Item* item)
     botAI->TellMaster(out);
 }
 
-ItemIds EquipAction::SelectInventoryItemsToEquip()
+std::vector<ObjectGuid> EquipAction::SelectInventoryItemsToEquip()
 {
     CollectItemsVisitor visitor;
     IterateItems(&visitor, ITERATE_ITEMS_IN_BAGS);
 
-    ItemIds items;
-    for (auto i = visitor.items.begin(); i != visitor.items.end(); ++i)
+    // Every candidate is judged against the worn items as they are before this pass, so two may claim one slot:
+    // equipped from the lowest score up, the best of them ends worn
+    StatsWeightCalculator calculator(bot);
+    calculator.SetUpForEquipCompare();
+    std::vector<EquipPass::BagCopy> copies;
+    copies.reserve(visitor.items.size());
+    for (Item* item : visitor.items)
     {
-        Item* item = *i;
         if (!item)
             continue;
 
         ItemTemplate const* itemTemplate = item->GetTemplate();
-        if (!itemTemplate)
-            continue;
-
-        //TODO Expand to Glyphs and Gems, that can be placed in equipment
-        //Pre-filter non-equipable items
-        if (itemTemplate->InventoryType == INVTYPE_NON_EQUIP)
-            continue;
-
-        int32 randomProperty = item->GetItemRandomPropertyId();
-        uint32 itemId = item->GetTemplate()->ItemId;
-        std::string itemUsageParam;
-        if (randomProperty != 0)
-            itemUsageParam = std::to_string(itemId) + "," + std::to_string(randomProperty);
-        else
-            itemUsageParam = std::to_string(itemId);
-
-        ItemUsage usage = AI_VALUE2(ItemUsage, "item upgrade", itemUsageParam);
-        if (usage == ITEM_USAGE_EQUIP || usage == ITEM_USAGE_REPLACE || usage == ITEM_USAGE_BAD_EQUIP)
-            items.insert(itemId);
+        // TODO Expand to Glyphs and Gems, that can be placed in equipment
+        bool const equippable = itemTemplate && itemTemplate->InventoryType != INVTYPE_NON_EQUIP;
+        copies.push_back({item->GetGUID().GetRawValue(), equippable ? itemTemplate->ItemId : 0,
+                          equippable ? item->GetItemRandomPropertyId() : 0, item->GetUInt32Value(ITEM_FIELD_DURABILITY),
+                          item->GetUInt32Value(ITEM_FIELD_MAXDURABILITY), equippable});
     }
+
+    // A broken copy is left out (EquipPassRules.h): the usage value judges an entry by its most durable copy
+    std::vector<uint64_t> const selected = EquipPass::Select(
+        copies,
+        [this](uint32_t itemId, int32_t randomProperty)
+        {
+            std::string itemUsageParam = std::to_string(itemId);
+            if (randomProperty != 0)
+                itemUsageParam += "," + std::to_string(randomProperty);
+
+            ItemUsage usage = AI_VALUE2(ItemUsage, "item upgrade", itemUsageParam);
+            return usage == ITEM_USAGE_EQUIP || usage == ITEM_USAGE_REPLACE || usage == ITEM_USAGE_BAD_EQUIP;
+        },
+        [&calculator](uint32_t itemId, int32_t randomProperty)
+        { return calculator.CalculateItem(itemId, randomProperty); });
+
+    std::vector<ObjectGuid> items;
+    items.reserve(selected.size());
+    for (uint64_t guid : selected)
+        items.emplace_back(guid);
     return items;
+}
+
+namespace
+{
+// SMSG_ITEM_PUSH_RESULT: guid, received, created, sendChat (uint32 each), bag slot (uint8), slot, item id (uint32 each)
+constexpr std::size_t ITEM_PUSH_RESULT_BYTES = sizeof(uint64) + 3 * sizeof(uint32) + sizeof(uint8) + 2 * sizeof(uint32);
+}  // namespace
+
+void NoteItemPush(PlayerbotAI* botAI, WorldPacket const& packet)
+{
+    Player* const bot = botAI ? botAI->GetBot() : nullptr;
+    if (!bot || packet.size() < ITEM_PUSH_RESULT_BYTES)
+        return;
+
+    WorldPacket p(packet);
+    p.rpos(0);
+    ObjectGuid playerGuid;
+    uint32 received = 0;
+    uint32 created = 0;
+    uint32 sendChatMessage = 0;
+    uint8 bagSlot = 0;
+    uint32 itemSlot = 0;
+    uint32 itemId = 0;
+    p >> playerGuid >> received >> created >> sendChatMessage >> bagSlot >> itemSlot >> itemId;
+    if (playerGuid != bot->GetGUID())
+        return;
+
+    ItemTemplate const* item = sObjectMgr->GetItemTemplate(itemId);
+    botAI->GetAiObjectContext()
+        ->GetValue<EquipPushRecord&>("equip pushed")
+        ->Get()
+        .Note(item && item->InventoryType != INVTYPE_NON_EQUIP);
 }
 
 bool EquipUpgradesPacketAction::Execute(Event event)
@@ -372,8 +574,13 @@ bool EquipUpgradesPacketAction::Execute(Event event)
     if (!sPlayerbotAIConfig.AutoEquipUpgradeLoot && !sRandomPlayerbotMgr.IsRandomBot(bot))
         return false;
 
+    // The record of wearable pushes (PlayerbotAI's hook) is read and cleared by every run: the scan below covers
+    // what it announced, and a run that refuses (the PvP loadout is worn) must not leave it for a later one
+    EquipPushRecord& record = botAI->GetAiObjectContext()->GetValue<EquipPushRecord&>("equip pushed")->Get();
+    bool const pushed = record.Take();
+
     // The PvP loadout is worn: no upgrade replaces a worn item or equips a displaced PvE item
-    if (PvpGearMgr::Instance().IsWorn(bot))
+    if (Loadout::GearUpkeepHeld(bot))
         return false;
     std::string const source = event.GetSource();
     if (source == "trade status")
@@ -389,36 +596,22 @@ bool EquipUpgradesPacketAction::Execute(Event event)
 
     else if (source == "item push result")
     {
-        WorldPacket p(event.getPacket());
-        p.rpos(0);
-        ObjectGuid playerGuid;
-        uint32 received, created, sendChatMessage, itemSlot, itemId;
-        uint8 bagSlot;
-
-        p >> playerGuid;
-        p >> received;
-        p >> created;
-        p >> sendChatMessage;
-        p >> bagSlot;
-        p >> itemSlot;
-        p >> itemId;
-
-        ItemTemplate const* item = sObjectMgr->GetItemTemplate(itemId);
-        if (item->InventoryType == INVTYPE_NON_EQUIP)
+        // Every wearable push since the last check, not the tick's last packet
+        if (!pushed)
             return false;
     }
 
-    ItemIds items = SelectInventoryItemsToEquip();
+    std::vector<ObjectGuid> const items = SelectInventoryItemsToEquip();
     EquipItems(items);
     return true;
 }
 
 bool EquipUpgradeAction::Execute(Event /*event*/)
 {
-    if (PvpGearMgr::Instance().IsWorn(bot))
+    if (Loadout::GearUpkeepHeld(bot))
         return false;
 
-    ItemIds items = SelectInventoryItemsToEquip();
+    std::vector<ObjectGuid> const items = SelectInventoryItemsToEquip();
     EquipItems(items);
     return true;
 }

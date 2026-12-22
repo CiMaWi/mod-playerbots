@@ -231,7 +231,7 @@ void ObserveOpponents(PlayerbotAI* botAI, Player* bot, bool observe, uint32 nowM
         Player* const player = unit->ToPlayer();
         bool const interrupted =
             !unit->IsAlive() || unit->HasUnitState(UNIT_STATE_STUNNED | UNIT_STATE_CONFUSED | UNIT_STATE_FLEEING) ||
-            unit->HasUnitFlag(UNIT_FLAG_SILENCED) || (player && player->HasSpellCooldown(slot->SpellId));
+            unit->HasUnitFlag(UNIT_FLAG_SILENCED) || (player && player->GetSpellHistory()->HasCooldown(slot->SpellId));
         // G5b: an enemy heal seen to its end (tactics.intHealDone), once per heal for the bot's group
         if (!interrupted && botAI->IsPvpTestCounting() &&
             static_cast<int32>(slot->ViewEndMs - nowMs) <= static_cast<int32>(tolerance) &&

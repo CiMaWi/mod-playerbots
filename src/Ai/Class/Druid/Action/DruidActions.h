@@ -51,6 +51,8 @@ public:
         : HealPartyMemberAction(botAI, "rejuvenation", 15.0f, HealingManaEfficiency::VERY_HIGH)
     {
     }
+
+    std::vector<NextAction> getPrerequisites() override;
 };
 
 class CastRegrowthOnPartyAction : public HealPartyMemberAction
@@ -60,6 +62,8 @@ public:
         : HealPartyMemberAction(botAI, "regrowth", 35.0f, HealingManaEfficiency::HIGH)
     {
     }
+
+    std::vector<NextAction> getPrerequisites() override;
 };
 
 class CastHealingTouchOnPartyAction : public HealPartyMemberAction
@@ -69,6 +73,8 @@ public:
         : HealPartyMemberAction(botAI, "healing touch", 50.0f, HealingManaEfficiency::MEDIUM)
     {
     }
+
+    std::vector<NextAction> getPrerequisites() override;
 };
 
 class CastReviveAction : public ResurrectPartyMemberAction
@@ -149,6 +155,7 @@ class CastWrathAction : public CastSpellAction
 public:
     CastWrathAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "wrath") {}
     bool isUseful() override;
+    std::vector<NextAction> getPrerequisites() override;
 };
 
 class CastStarfallAction : public CastSpellAction
@@ -180,6 +187,7 @@ class CastMoonfireAction : public CastDebuffSpellAction
 {
 public:
     CastMoonfireAction(PlayerbotAI* botAI) : CastDebuffSpellAction(botAI, "moonfire", true) {}
+    std::vector<NextAction> getPrerequisites() override;
 };
 
 class CastInsectSwarmAction : public CastDebuffSpellAction
@@ -193,6 +201,7 @@ class CastStarfireAction : public CastSpellAction
 public:
     CastStarfireAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "starfire") {}
     bool isUseful() override;
+    std::vector<NextAction> getPrerequisites() override;
 };
 
 class CastEntanglingRootsAction : public CastSpellAction
@@ -205,7 +214,7 @@ class CastEntanglingRootsCcAction : public CastCrowdControlSpellAction
 {
 public:
     CastEntanglingRootsCcAction(PlayerbotAI* botAI) : CastCrowdControlSpellAction(botAI, "entangling roots") {}
-    Value<Unit*>* GetTargetValue() override;
+    std::vector<NextAction> getPrerequisites() override;
 };
 
 class CastHibernateAction : public CastSpellAction
@@ -218,14 +227,14 @@ class CastHibernateCcAction : public CastCrowdControlSpellAction
 {
 public:
     CastHibernateCcAction(PlayerbotAI* botAI) : CastCrowdControlSpellAction(botAI, "hibernate") {}
-    Value<Unit*>* GetTargetValue() override;
+    std::vector<NextAction> getPrerequisites() override;
 };
 
 class CastCycloneCcAction : public CastCrowdControlSpellAction
 {
 public:
     CastCycloneCcAction(PlayerbotAI* botAI) : CastCrowdControlSpellAction(botAI, "cyclone") {}
-    Value<Unit*>* GetTargetValue() override;
+    std::vector<NextAction> getPrerequisites() override;
 };
 
 class CastNaturesGraspAction : public CastBuffSpellAction
@@ -244,6 +253,8 @@ class CastCurePoisonOnPartyAction : public CurePartyMemberAction
 {
 public:
     CastCurePoisonOnPartyAction(PlayerbotAI* botAI) : CurePartyMemberAction(botAI, "cure poison", DISPEL_POISON) {}
+
+    std::vector<NextAction> getPrerequisites() override;
 };
 
 class CastAbolishPoisonAction : public CastCureSpellAction
@@ -260,6 +271,7 @@ public:
     {
     }
 
+    std::vector<NextAction> getPrerequisites() override;
     std::vector<NextAction> getAlternatives() override;
 };
 
@@ -330,6 +342,8 @@ class CastDruidRemoveCurseOnPartyAction : public CurePartyMemberAction
 {
 public:
     CastDruidRemoveCurseOnPartyAction(PlayerbotAI* botAI) : CurePartyMemberAction(botAI, "remove curse", DISPEL_CURSE) {}
+
+    std::vector<NextAction> getPrerequisites() override;
 };
 
 class CastInsectSwarmOnAttackerAction : public CastDebuffSpellOnAttackerAction
@@ -394,14 +408,22 @@ class CastRejuvenationBlanketAction : public CastBlanketHotAction
 {
 public:
     CastRejuvenationBlanketAction(PlayerbotAI* botAI) : CastBlanketHotAction(botAI, "rejuvenation") {}
-    std::string const getName() override { return "rejuvenation blanket"; }
+    std::string const& getName() override
+    {
+        static std::string const value("rejuvenation blanket");
+        return value;
+    }
 };
 
 class CastWildGrowthBlanketAction : public CastBlanketHotAction
 {
 public:
     CastWildGrowthBlanketAction(PlayerbotAI* botAI) : CastBlanketHotAction(botAI, "wild growth") {}
-    std::string const getName() override { return "wild growth blanket"; }
+    std::string const& getName() override
+    {
+        static std::string const value("wild growth blanket");
+        return value;
+    }
 };
 
 class EclipseSolarProcTimeValue : public ManualSetValue<time_t>

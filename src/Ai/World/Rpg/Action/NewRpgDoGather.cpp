@@ -6,21 +6,40 @@
 
 #include "NewRpgDoGather.h"
 
+#include <algorithm>
+#include <cmath>
+#include <mutex>
+#include <unordered_map>
+#include <utility>
+
+#include "Awareness.h"
+#include "BotTravel.h"
+#include "Creature.h"
+#include "EarnRules.h"
 #include "GameObject.h"
+#include "GatherLive.h"
 #include "GatherNodeMgr.h"
+#include "GatherRules.h"
 #include "LootObjectStack.h"
+#include "Map.h"
 #include "NewRpgInfo.h"
 #include "NewRpgStatusEnd.h"
 #include "ObjectDefines.h"
+#include "ObjectMgr.h"
+#include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "PoolMgr.h"
+#include "ProfessionConfig.h"
 #include "SharedDefines.h"
 #include "SpellAuraDefines.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "Steering.h"
 #include "Timer.h"
+#include "WorldLog.h"
 #include "WorldLogStatus.h"
 
 // Base-rank gather spells, the same ids OpenLootAction::DoLoot casts.
@@ -29,6 +48,150 @@ enum GatherSpells
     HERB_GATHERING = 2366,
     MINING = 2575,
 };
+
+// The Status words of a gather status's own ends (professions WR13b)
+constexpr char const* CIRCUIT_DONE = "circuit_done";
+constexpr char const* MAP_CHANGED = "map_changed";
+// Why a stop resolved (its row's third alternative, the bot's distance to the node in yd): its own harvest cast went
+// at the node in this status and the node went, before or after the status targeted it (Gather::OwnTakeInStatus);
+// down, seen empty within the bot's sight (SeenEmpty) or when the bot stood at it, by the words of WR13d (DownStop,
+// Gather::DownCause); written off: no loot access, the harvest did not happen in time
+constexpr char const* STOP_HARVESTED = "harvested";
+constexpr char const* STOP_NO_LOOT = "no_loot";
+constexpr char const* STOP_TIMED_OUT = GatherStopWords::TIMED_OUT;
+// The bot walked toward the stop Gather::WALK_STALL_MS without moving (a fight or another pause does not count): the
+// stop resolves and the status ends stuck, so the planner picks again (a trip it holds can't be dropped otherwise)
+constexpr char const* STOP_UNREACHED = GatherStopWords::UNREACHED;
+// The close approach to a node here; the loot pipeline's height check is Gather::HeightRefuses (IsLootPossible)
+constexpr float NODE_REACH = INTERACTION_DISTANCE - 2.0f;
+
+// Why a stop at a live node timed out (WPC8, its trace row's reason), the first that holds of what the bot read at the
+// write-off: its skill below the node's; no tool for the cast; the node open to another looter; the node within
+// ground reach but beyond reach above or below it (Gather::HeightRefuses, planner-4 PW17), or out of NODE_REACH; an
+// autorepeat spell running (it stops the loot pipeline's open); its own harvest cast went at the spawn and the node
+// stands; the loot pipeline aimed elsewhere; mounted; refused by the loot pipeline for another reason; none of these,
+// and no cast
+namespace TimedOutWords
+{
+constexpr char const* SKILL_LOW = "skill_low";
+constexpr char const* NO_TOOL = "no_tool";
+constexpr char const* IN_USE = "in_use";
+constexpr char const* HEIGHT = "height";
+constexpr char const* OUT_OF_REACH = "out_of_reach";
+constexpr char const* AUTOREPEAT = "autorepeat";
+constexpr char const* CAST_NO_TAKE = "cast_no_take";
+constexpr char const* OTHER_TARGET = "other_target";
+constexpr char const* MOUNTED = "mounted";
+constexpr char const* REFUSED = "refused";
+constexpr char const* NO_CAST = "no_cast";
+}  // namespace TimedOutWords
+
+namespace
+{
+// The last gather cast at each node spawn by any bot (WR13d, the diagnosis): the bot's guid counter and when. Bots run
+// on map threads, so the record is locked; one write per harvest cast, one read per stop found down. Players' takes
+// are not in it
+struct HarvestNote
+{
+    ObjectGuid::LowType bot{0};
+    uint32 ms{0};
+};
+std::mutex harvestNotesMutex;
+std::unordered_map<ObjectGuid::LowType, HarvestNote> harvestNotes;
+
+// How a stop whose spawn holds no live node ends, from what the bot can read now (the record, the map's store and
+// pool state): taken when its own cast went at the spawn since the status began (WPC13b), else down by its cause
+struct StopEnd
+{
+    bool taken{false};
+    std::string_view cause;
+};
+// Whether the bot's own gather cast went at the spawn since it reached the stop (the record NoteHarvestCast keeps)
+bool OwnCastSince(Player* bot, ObjectGuid::LowType spawnId, uint32 reachMs)
+{
+    std::lock_guard<std::mutex> lock(harvestNotesMutex);
+    auto const note = harvestNotes.find(spawnId);
+    return note != harvestNotes.end() && note->second.bot == bot->GetGUID().GetCounter() &&
+           GetMSTimeDiffToNow(note->second.ms) <= GetMSTimeDiffToNow(reachMs);
+}
+
+std::string_view TimedOutCause(Player* bot, GameObject* go, LootObject& lootObj, bool ownCast, bool targeted)
+{
+    using namespace TimedOutWords;
+    GatherNodeSpawn const* spawn = sGatherNodeMgr.Find(go->GetSpawnId());
+    uint16 const skill = spawn ? static_cast<uint16>(spawn->skillId) : 0;
+    if (skill && (!bot->HasSkill(skill) || bot->GetSkillValue(skill) < spawn->reqSkillValue))
+        return SKILL_LOW;
+    if (uint32 const tool = Planner::GatherToolCategory(skill); tool && !bot->HasItemTotemCategory(tool))
+        return NO_TOOL;
+    if (go->getLootState() != GO_READY)
+        return IN_USE;
+    if (Gather::HeightRefuses(bot->GetExactDist2d(go), go->GetPositionZ() - bot->GetPositionZ(), INTERACTION_DISTANCE,
+                              false))
+        return HEIGHT;
+    if (bot->GetDistance(go) > NODE_REACH)
+        return OUT_OF_REACH;
+    if (bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL))
+        return AUTOREPEAT;
+    if (ownCast)
+        return CAST_NO_TAKE;
+    if (!targeted)
+        return OTHER_TARGET;
+    if (bot->IsMounted())
+        return MOUNTED;
+    if (!lootObj.IsLootPossible(bot))
+        return REFUSED;
+    return NO_CAST;
+}
+
+StopEnd DownStop(Player* bot, ObjectGuid::LowType spawnId, uint32 statusStartMs)
+{
+    Gather::DownFacts facts;
+    GatherNodeSpawn const* spawn = sGatherNodeMgr.Find(spawnId);
+    uint32 const respawnMs = spawn ? spawn->respawnSecs * IN_MILLISECONDS : 0;
+    {
+        std::lock_guard<std::mutex> lock(harvestNotesMutex);
+        auto const note = harvestNotes.find(spawnId);
+        if (note != harvestNotes.end() && GetMSTimeDiffToNow(note->second.ms) < respawnMs)
+        {
+            facts.ownTake = note->second.bot == bot->GetGUID().GetCounter();
+            facts.otherTake = !facts.ownTake;
+            if (facts.ownTake && Gather::OwnTakeInStatus(GetMSTimeDiffToNow(note->second.ms),
+                                                         GetMSTimeDiffToNow(statusStartMs), respawnMs))
+                return {true, STOP_HARVESTED};
+        }
+    }
+    Map* map = bot->GetMap();
+    std::vector<GameObject*> objects;
+    map->GetGameObjectsBySpawnId(spawnId, objects);
+    for (GameObject const* object : objects)
+    {
+        facts.held = true;
+        if (object->isSpawned() && object->GetGoState() != GO_STATE_READY)
+            facts.notReady = true;
+    }
+    if (uint32 const pool = sPoolMgr->IsPartOfAPool<GameObject>(spawnId))
+    {
+        SpawnedPoolData const& spawned = map->GetPoolData();
+        facts.pooled = true;
+        facts.held = spawned.IsSpawnedObject<GameObject>(spawnId);
+        uint32 const up = spawned.GetSpawnedObjects(pool);
+        uint32 const mother = sPoolMgr->IsPartOfAPool<Pool>(pool);
+        facts.poolUp = up > (facts.held ? 1u : 0u) ||
+                       (mother && spawned.GetSpawnedObjects(mother) > (spawned.IsSpawnedObject<Pool>(pool) ? 1u : 0u));
+    }
+    return {false, Gather::DownCause(facts)};
+}
+
+// The bot sees the spawn point empty (WR13d): it lies within the bot's sight, the map's visibility range (as a player
+// sees a node on the minimap), its grid is loaded and it holds no live node. Beyond its sight the bot knows nothing
+// and walks closer
+bool SeenEmpty(Player* bot, WorldPosition const& pos, ObjectGuid::LowType spawnId)
+{
+    Map* map = bot->GetMap();
+    return bot->GetExactDist(pos) <= map->GetVisibilityRange() && GatherNodeMgr::IsVerifiablyDown(map, pos, spawnId);
+}
+}  // namespace
 
 void NewRpgDoGatherAction::ClearLootTargetForNode(ObjectGuid::LowType spawnId)
 {
@@ -69,98 +232,73 @@ bool NewRpgDoGatherAction::Execute(Event /*event*/)
     if (!bot->IsAlive())
         return false;
 
-    // (Nearly) full bags: the loot pipeline refuses to store new items
-    // above this fill level (see StoreLootAction), so every harvest would
-    // open the node, store nothing and stall until the timeout. Stop
-    // farming and let the maintenance logic (sell/destroy) catch up.
-    if (AI_VALUE(uint8, "bag space") > 80)
+    // Strength SG8 (PLAN 3.6): an earning ends once one and a half bounds passed, also in the middle of a lap or
+    // while it waits (O(1) until then)
+    if (char const* earned = Planner::EarnEnded(botAI, false))
     {
+        RpgStatus::End(botAI, StatusEnd::Outcome::Finished, {.word = earned});
+        return true;
+    }
+    // Profession coverage WPC29: a session ends at its time or once its lag closed, also mid-lap (O(1) without one)
+    if (char const* ended = Planner::SessionEnded(botAI))
+    {
+        RpgStatus::End(botAI, StatusEnd::Outcome::Finished, {.word = ended});
+        return true;
+    }
+
+    // Full bags: no general slot free (economy EC5: the bag fill limit is the lap's planning, a single take asks for
+    // room of its own, Gather::TakeRoom). Stop farming and let the maintenance logic (sell/destroy) catch up.
+    // Strength SG8: full bags are the needs' matter and do not end an earning; it waits while the needs' trip (an
+    // interlude, after which it goes on) or the bag upkeep makes room
+    bool const bagsFull = Gather::NoSlotFree(AI_VALUE(uint8, "bag space"));
+    bool const earns = Planner::EarnRuns(botAI);
+    if (earns && Strength::AskAtFullBags(data.bagsAsked, bagsFull))
+        Planner::SituationChanged(botAI);
+    if (bagsFull)
+    {
+        if (earns)
+            return false;
         RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned, {.word = "bags_full"});
         return true;
     }
 
-    // Teleported/summoned away mid-route: drop the target and reselect.
-    // Checked before anything that uses data.nodePos, which holds
-    // coordinates from the old map.
+    // Teleported or summoned away: the circuit's places are on the old map,
+    // the status ends. Checked before anything that uses data.nodePos.
     if (data.nodeSpawnId && bot->GetMapId() != data.nodePos.GetMapId())
     {
-        AbandonNode(data);
+        ClearLootTargetForNode(data.nodeSpawnId);
+        RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned, {.word = MAP_CHANGED});
         return true;
     }
 
-    bool runPeriodicChecks =
-        !data.lastPassiveCheck || GetMSTimeDiffToNow(data.lastPassiveCheck) > passiveCheckInterval;
+    bool runPeriodicChecks = !data.lastPassiveCheck || GetMSTimeDiffToNow(data.lastPassiveCheck) > passiveCheckInterval;
     if (runPeriodicChecks)
         data.lastPassiveCheck = getMSTime();
 
-    // Periodically drop a target that is verifiably empty (grid loaded, no
-    // live object) instead of walking all the way to it. Deliberately NOT
-    // added to `visited`: nodes respawn, and a permanently poisoned spawn
-    // point would make the bot run past the herb standing on it later.
-    if (runPeriodicChecks && data.nodeSpawnId &&
-        GatherNodeMgr::IsVerifiablyDown(bot->GetMap(), data.nodePos, data.nodeSpawnId))
-    {
-        AbandonNode(data);
-        return true;
-    }
+    // A creature stop has its own steps (professions WR20c)
+    if (Gather::IsCreatureStop(data.nodeSpawnId))
+        return FarmStop(data, runPeriodicChecks);
 
-    // Opportunistic switch (same cadence as the passive check): take a
-    // verifiably live node over the current, possibly unverified target
-    // when it is either meaningfully closer (switchMinGain) or right next
-    // to the path (nodePickupDistance) - without the second clause the
-    // bot runs past herbs whenever its target happens to be at a
-    // comparable distance. Both clauses require the live node to be
-    // strictly closer than the current target. Closeness alone does not
-    // prevent ping-ponging (bot movement flips which node is closer), so
-    // the node last switched away from may not steal the target back
-    // until the current target resolves.
-    if (runPeriodicChecks && data.nodeSpawnId)
+    // Periodically resolve a target the bot sees empty instead of walking all
+    // the way to it (taken when the bot was harvesting it): the respawn
+    // memory keeps it out until it is back.
+    if (runPeriodicChecks && data.nodeSpawnId && SeenEmpty(bot, data.nodePos, data.nodeSpawnId))
     {
-        float distToTarget = bot->GetExactDist(data.nodePos);
-        GatherNodeSpawn const* live = sGatherNodeMgr.GetNearestLiveNode(bot, data.visited, nodeSwitchDistance);
-        if (live && live->spawnId != data.nodeSpawnId && live->spawnId != data.lastSwitchedFrom)
-        {
-            float distToLive = bot->GetExactDist(live->pos);
-            bool muchCloser = distToLive + switchMinGain < distToTarget;
-            bool passingBy = distToLive < nodePickupDistance && distToLive < distToTarget;
-            if (muchCloser || passingBy)
-            {
-                ClearLootTargetForNode(data.nodeSpawnId);
-                data.lastSwitchedFrom = data.nodeSpawnId;
-                data.nodeSpawnId = live->spawnId;
-                data.nodePos = live->pos;
-                data.lastReach = 0;
-                return true;
-            }
-        }
+        StopEnd const end = DownStop(bot, data.nodeSpawnId, info.startT);
+        ResolveStop(data, end.taken, false, end.cause);
+        return true;
     }
 
     if (!data.nodeSpawnId)
     {
-        // The previous target was resolved (harvested or written off), so
-        // the node we once switched away from becomes fair game again.
-        data.lastSwitchedFrom = 0;
-
-        // Prefer a node we can already see to be up over an unverified pick.
-        GatherNodeSpawn const* node = sGatherNodeMgr.GetNearestLiveNode(bot, data.visited, nodeSwitchDistance);
-        if (!node)
-            node = sGatherNodeMgr.GetNextNode(bot, data.visited);
-        if (!node)
-        {
-            // nothing (left) to gather in this zone
-            RpgStatus::End(botAI, StatusEnd::Outcome::Finished);
-            return true;
-        }
-        data.nodeSpawnId = node->spawnId;
-        data.nodePos = node->pos;
-        data.lastReach = 0;
+        TargetNextStop(data);
         return true;
     }
 
     // 10yd keeps the bot inside lootDistance (default 15) so the loot
     // pipeline's "loot available" trigger can fire on the node.
-    if (bot->GetExactDist(data.nodePos) > 10.0f)
-        return MoveFarTo(data.nodePos);
+    if (std::optional<bool> const walking = WalkToStop(data, data.nodePos, 10.0f))
+        return *walking;
 
     if (!data.lastReach)
         data.lastReach = getMSTime();
@@ -169,10 +307,10 @@ bool NewRpgDoGatherAction::Execute(Event /*event*/)
 
     if (!go)
     {
-        // harvested (by us or someone else) or despawned - move on. NOT
-        // added to `visited`: the spawn point becomes a valid target again
-        // once it respawns.
-        AbandonNode(data);
+        // Harvested (taken when the bot's own cast went at it) or gone. NOT
+        // written off: the respawn memory brings it back on a later lap.
+        StopEnd const end = DownStop(bot, data.nodeSpawnId, info.startT);
+        ResolveStop(data, end.taken, false, end.cause);
         return true;
     }
 
@@ -195,7 +333,22 @@ bool NewRpgDoGatherAction::Execute(Event /*event*/)
     bool timedOut = GetMSTimeDiffToNow(data.lastReach) > nodeStayTime;
     if (lootObj.IsEmpty() || timedOut)
     {
-        AbandonNode(data, /*markVisited*/ true);
+        // The trace (WPC8): beside the stop row, what the bot read at the write-off. Value its height above the node
+        // (yd), alternatives its flat distance (yd), its own cast since it reached the stop and the loot target on
+        // the node (1 or 0)
+        if (!lootObj.IsEmpty())
+        {
+            bool const ownCast = OwnCastSince(bot, data.nodeSpawnId, data.lastReach);
+            bool const targeted = AI_VALUE(LootObject, "loot target").guid == go->GetGUID();
+            WorldLog::Decision(
+                bot, WorldLogFormat::DecisionKind::Profession, Professions::ChoiceWord(Professions::Choice::TimedOut),
+                TimedOutCause(bot, go, lootObj, ownCast, targeted), bot->GetPositionZ() - go->GetPositionZ(),
+                {{"flat", bot->GetExactDist2d(go)},
+                 {"cast", ownCast ? 1.0f : 0.0f},
+                 {"target", targeted ? 1.0f : 0.0f}},
+                data.nodeSpawnId);
+        }
+        ResolveStop(data, false, true, lootObj.IsEmpty() ? STOP_NO_LOOT : STOP_TIMED_OUT);
         return true;
     }
 
@@ -219,7 +372,7 @@ bool NewRpgDoGatherAction::Execute(Event /*event*/)
     // descends and routes around geometry to the node. This only runs when
     // the pipeline's higher-relevance approach already failed to move this
     // tick; a node with no reachable path is retired by the timeout above.
-    if (!lootObj.IsLootPossible(bot) || bot->GetDistance(go) > INTERACTION_DISTANCE - 2.0f)
+    if (!lootObj.IsLootPossible(bot) || bot->GetDistance(go) > NODE_REACH)
     {
         if (bot->isMoving())
             return false;
@@ -245,6 +398,231 @@ bool NewRpgDoGatherAction::Execute(Event /*event*/)
     }
 
     // In range with the pipeline pointed at our node: it casts the gather
-    // spell and loots. While it works, Add() returns false and this idles.
+    // spell (NoteHarvestCast) and loots. While it works, Add() returns false
+    // and this idles.
     return AI_VALUE(LootObjectStack*, "available loot")->Add(go->GetGUID());
+}
+
+std::optional<bool> NewRpgDoGatherAction::WalkToStop(NewRpgInfo::DoGather& data, WorldPosition const& pos, float reach)
+{
+    if (bot->GetExactDist(pos) <= reach)
+        return std::nullopt;
+    bool const first = !data.walkTickMs;
+    uint32 const sinceLast = first ? 0 : GetMSTimeDiffToNow(data.walkTickMs);
+    data.walkTickMs = std::max<uint32>(getMSTime(), 1);
+    // Awareness AS18c (AS.33): the walk found no way round a creature on its way to the stop (Steering::TakeBlocked;
+    // a trip under it takes it first): the stop is left as one not reached. AS.65: the status goes on to its next stop
+    // and ends with the danger outcome only at the third such stop (AwarenessRules::PassesBlocked)
+    bool const blocked = !botAI->GetTravel().Trip() && Steering::TakeBlocked(botAI);
+    if (blocked)
+    {
+        if (blockedStatusAt != botAI->rpgInfo.startT)
+        {
+            blockedStatusAt = botAI->rpgInfo.startT;
+            blockedStops = 0;
+        }
+        if (AwarenessRules::PassesBlocked(true, blockedStops))
+        {
+            if (Gather::IsCreatureStop(data.nodeSpawnId))
+                ResolveFarmStop(data, false, GatherStopWords::UNREACHED, false, true);
+            else
+                ResolveStop(data, false, true, STOP_UNREACHED);
+            return true;
+        }
+        Awareness::RaiseWalkDanger(botAI);
+    }
+    if (blocked ||
+        Gather::WalkStalled(data.walkAnchor, data.walkStalledMs, first, sinceLast,
+                            {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()}, Steering::Walks(botAI)))
+    {
+        if (Gather::IsCreatureStop(data.nodeSpawnId))
+            ResolveFarmStop(data, false, GatherStopWords::UNREACHED, false, true);
+        else
+            ResolveStop(data, false, true, STOP_UNREACHED);
+        RpgStatus::End(botAI, blocked ? StatusEnd::Outcome::Danger : StatusEnd::Outcome::Stuck,
+                       {.word = blocked ? "way_blocked" : STOP_UNREACHED});
+        return true;
+    }
+    return Away(pos, reach).value_or(true);
+}
+
+bool NewRpgDoGatherAction::TargetNextStop(NewRpgInfo::DoGather& data)
+{
+    NewRpgInfo& info = botAI->rpgInfo;
+    GatherNodeSpawn const* target = nullptr;
+    if (data.circuit.empty())
+    {
+        // No circuit (a bridge order): the nearest live node, one after the
+        // other, until none is near
+        target = sGatherNodeMgr.GetNearestLiveNode(bot, data.visited, nodeSwitchDistance);
+        if (!target)
+        {
+            RpgStatus::End(botAI, StatusEnd::Outcome::Finished);
+            return false;
+        }
+    }
+    else
+    {
+        // The stops in walk order, lap after lap: one the bot took or found
+        // empty waits out its respawn (its gather memory, which outlives the
+        // status), a written-off one is skipped, one it sees empty from here
+        // resolves at once (WR13d)
+        uint32 const now = getMSTime();
+        // Strength SG8 (PLAN 3.6): an earning walks lap after lap until its own end (reached or short), its purse and
+        // goods read at each lap's end; a lap read with no stop back waits there for the first respawn
+        bool const earning = Planner::EarnRuns(botAI);
+        if (earning && data.lap && !data.next &&
+            std::none_of(data.circuit.begin(), data.circuit.end(),
+                         [&](uint32 key) { return !data.visited.contains(key) && !info.gatherMemory.Away(key, now); }))
+            return false;
+        bool earnAsked = false;
+        bool wrapped = false;
+        while (!target && (earning || data.lap < data.laps))
+        {
+            if (data.next >= data.circuit.size())
+            {
+                data.next = 0;
+                if (earning && std::exchange(wrapped, true))
+                    return false;  // a whole lap and nothing back (a stop seen empty from afar): it waits
+                ++data.lap;
+                // Strength SG8: an earning asks its end after a lap (the purse and the goods read once)
+                if (!earnAsked)
+                {
+                    earnAsked = true;
+                    if (char const* earned = Planner::EarnEnded(botAI, true))
+                    {
+                        RpgStatus::End(botAI, StatusEnd::Outcome::Finished, {.word = earned});
+                        return false;
+                    }
+                }
+                continue;
+            }
+            // A creature stop (WR20c): its spawn point from the world's creature data; it resolves when the bot
+            // comes there (FarmStop)
+            uint32 const key = data.circuit[data.next];
+            if (Gather::IsCreatureStop(key))
+            {
+                CreatureData const* creature = sObjectMgr->GetCreatureData(key & ~Gather::CREATURE_STOP);
+                if (!creature || data.visited.contains(key) || info.gatherMemory.Away(key, now))
+                {
+                    ++data.next;
+                    continue;
+                }
+                if (creature->mapid != bot->GetMapId())
+                {
+                    RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned, {.word = MAP_CHANGED});
+                    return false;
+                }
+                data.nodeSpawnId = key;
+                data.nodePos = WorldPosition(creature->mapid, creature->posX, creature->posY, creature->posZ);
+                data.creatureEntry = creature->id;
+                data.targetGuid.Clear();
+                data.killedMs = 0;
+                data.skinSeenMs = 0;
+                data.lastReach = 0;
+                data.harvestCast = false;
+                data.walkAnchor = {};
+                data.walkStalledMs = 0;
+                data.walkTickMs = 0;
+                return true;
+            }
+            GatherNodeSpawn const* spawn = sGatherNodeMgr.Find(key);
+            if (!spawn || data.visited.contains(spawn->spawnId) || info.gatherMemory.Away(spawn->spawnId, now))
+            {
+                ++data.next;
+                continue;
+            }
+            if (spawn->pos.GetMapId() == bot->GetMapId() && SeenEmpty(bot, spawn->pos, spawn->spawnId))
+            {
+                data.nodeSpawnId = spawn->spawnId;
+                data.nodePos = spawn->pos;
+                StopEnd const end = DownStop(bot, spawn->spawnId, info.startT);
+                ResolveStop(data, end.taken, false, end.cause);  // the stop is due: next moves on
+                continue;
+            }
+            target = spawn;
+        }
+        if (!target)
+        {
+            RpgStatus::End(botAI, StatusEnd::Outcome::Finished, {.word = CIRCUIT_DONE});
+            return false;
+        }
+        if (target->pos.GetMapId() != bot->GetMapId())
+        {
+            RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned, {.word = MAP_CHANGED});
+            return false;
+        }
+    }
+    data.nodeSpawnId = target->spawnId;
+    data.nodePos = target->pos;
+    data.lastReach = 0;
+    data.walkAnchor = {};
+    data.walkStalledMs = 0;
+    data.walkTickMs = 0;
+    return true;
+}
+
+void NewRpgDoGatherAction::NoteHarvestCast(PlayerbotAI* botAI, ObjectGuid node)
+{
+    // A skin cast on a corpse of the current creature stop's kind (WR20c): the stop's kill, skinned. The loot and skin
+    // actions hold the ticks the status's own watch would see the skin on
+    if (node.IsCreatureOrVehicle())
+    {
+        auto* data = std::get_if<NewRpgInfo::DoGather>(&botAI->rpgInfo.data);
+        Creature* creature = data && data->creatureEntry ? botAI->GetCreature(node) : nullptr;
+        if (!creature || creature->GetEntry() != data->creatureEntry)
+            return;
+        if (data->targetGuid.IsEmpty() && creature->isTappedBy(botAI->GetBot()))
+        {
+            data->targetGuid = node;
+            data->killedMs = std::max<uint32>(getMSTime(), 1);
+        }
+        if (data->targetGuid == node)
+            data->harvestCast = true;
+        return;
+    }
+    GameObject* go = node.IsGameObject() ? botAI->GetGameObject(node) : nullptr;
+    if (!go)
+        return;
+    // A node: the record, which the stop that resolves reads (DownStop), whether the status targets it yet or not
+    if (!go->GetSpawnId())
+        return;
+    std::lock_guard<std::mutex> lock(harvestNotesMutex);
+    harvestNotes[go->GetSpawnId()] = {botAI->GetBot()->GetGUID().GetCounter(), std::max<uint32>(getMSTime(), 1)};
+}
+
+void NewRpgDoGatherAction::ResolveStop(NewRpgInfo::DoGather& data, bool taken, bool writeOff, std::string_view cause)
+{
+    using namespace Professions;
+    GatherNodeSpawn const* spawn = sGatherNodeMgr.Find(data.nodeSpawnId);
+    bool const planned = data.next < data.circuit.size() && data.circuit[data.next] == data.nodeSpawnId;
+    // The stop's row (WR13b): taken or not, its number in walk order (0 off a circuit), the lap, the node's entry and
+    // the cause with the bot's distance to the node
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Profession, ChoiceWord(Choice::Gather),
+                       ReasonWord(taken ? Reason::Supply : Reason::NoSource),
+                       planned ? static_cast<float>(data.next + 1) : 0.0f,
+                       {{"lap", static_cast<float>(data.lap + 1)},
+                        {"entry", spawn ? static_cast<float>(spawn->entry) : 0.0f},
+                        {cause, bot->GetExactDist(data.nodePos)}},
+                       data.nodeSpawnId);
+    ++data.span.resolved;  // the observed rate's span counts the rows part 4 counts (WPC13b)
+    if (taken)
+        ++data.span.takes;
+    // The respawn memory: taken, found empty or written off, the bot comes back after the respawn at the earliest
+    if (spawn)
+        botAI->rpgInfo.gatherMemory.Note(spawn->spawnId, getMSTime(), spawn->respawnSecs * IN_MILLISECONDS);
+    // A pool of one live node holds none until the taken node's respawn draws the next point (PoolMgr::UpdatePool at
+    // the respawn, through the mother pool when there is one): its other points on the circuit are noted for that long
+    // too (professions WPC27b), so no lap walks to them. The outermost pool of one node: a mother of one node over
+    // five spots, all five spots' points. Only the circuit's: the memory holds about a lap's stops
+    if (uint32 const pool = taken && spawn ? Gather::OneNodePool(spawn->pools) : 0)
+        if (std::vector<ObjectGuid::LowType> const* members = sGatherNodeMgr.PoolMembers(pool))
+            for (ObjectGuid::LowType const member : *members)
+                if (member != spawn->spawnId &&
+                    std::find(data.circuit.begin(), data.circuit.end(), member) != data.circuit.end())
+                    botAI->rpgInfo.gatherMemory.Note(member, getMSTime(), spawn->respawnSecs * IN_MILLISECONDS);
+    if (planned)
+        ++data.next;
+    // Off a circuit every node is taken once; on it only a written-off one stays out
+    AbandonNode(data, writeOff || data.circuit.empty());
 }

@@ -5,8 +5,11 @@
  */
 
 #include "ThreatValues.h"
+
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "ThreatManager.h"
+#include "ThreatRules.h"
 
 uint8 ThreatValue::Calculate()
 {
@@ -51,32 +54,40 @@ uint8 ThreatValue::Calculate(Unit* target)
     for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
     {
         Player* player = gref->GetSource();
-        if (!player || !player->IsAlive() || player == bot)
+        if (!ThreatAbleTank(bot, player))
             continue;
 
-        if (PlayerbotAI::IsTank(player))
-        {
-            hasTank = true;
-            float threat = target->GetThreatMgr().GetThreat(player);
-            if (maxThreat < threat)
-                maxThreat = threat;
-        }
+        hasTank = true;
+        float threat = target->GetThreatMgr().GetThreat(player);
+        if (maxThreat < threat)
+            maxThreat = threat;
     }
 
-    if (maxThreat <= 0 && !hasTank)
-        return 0;
+    return ThreatRules::Percent(botThreat, maxThreat, hasTank, target->IsInCombat(), ThreatFleeing(target));
+}
 
-    // calculate normal threat for fleeing targets
-    bool fleeing = target->GetMotionMaster()->GetCurrentMovementGeneratorType() == FLEEING_MOTION_TYPE ||
-                   target->GetMotionMaster()->GetCurrentMovementGeneratorType() == TIMED_FLEEING_MOTION_TYPE;
+bool AbleTankValue::Calculate()
+{
+    Group* group = bot->GetGroup();
+    if (!group)
+        return false;
 
-    // return high threat if tank has no threat
-    if (target->IsInCombat() && maxThreat <= 0 && botThreat <= 0 && hasTank && !fleeing)
-        return 100;
+    for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
+    {
+        if (ThreatAbleTank(bot, gref->GetSource()))
+            return true;
+    }
+    return false;
+}
 
-    // return low threat if mob if fleeing
-    if (hasTank && fleeing)
-        return 0;
+bool ThreatAbleTank(Player* bot, Player* member)
+{
+    return member && member != bot && ReachRule::InReach(bot, member) && member->IsAlive() && member->IsInCombat() &&
+           PlayerbotAI::IsTank(member);
+}
 
-    return botThreat * 100 / maxThreat;
+bool ThreatFleeing(Unit* enemy)
+{
+    MovementGeneratorType const type = enemy->GetMotionMaster()->GetCurrentMovementGeneratorType();
+    return type == FLEEING_MOTION_TYPE || type == TIMED_FLEEING_MOTION_TYPE;
 }

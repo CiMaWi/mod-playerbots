@@ -30,6 +30,7 @@
 #include "ArenaOnlyConfig.h"
 #include "ArenaRecruitConfig.h"
 #include "ArenaTeamConfig.h"
+#include "AuctionConfig.h"
 #include "BankMailConfig.h"
 #include "BotAttributeTypes.h"
 #include "ConfigTable.h"
@@ -55,7 +56,6 @@
 #include "TacticIds.h"
 #include "TacticScope.h"
 #include "TestPlayerConfig.h"
-#include "UpkeepConfig.h"
 #include "WorldLogConfig.h"
 #include "WorldPvpConfig.h"
 #include "WorldTravelConfig.h"
@@ -233,7 +233,6 @@ void TestBankMailWalk()
 {
     BankMailConfig config;
     config.MailsPerVisit = 7;
-    config.VisitStepSeconds = 99;
     std::vector<std::string> warnings;
     auto const warn = [&warnings](std::string const& text) { warnings.push_back(text); };
 
@@ -241,9 +240,9 @@ void TestBankMailWalk()
     Check(LoadConfigFamily(BankMailFamily, config, empty, warn) == 0 && warnings.empty(),
           "BankMail: no key, no warning");
     BankMailConfig const defaults{};
-    Check(config.MailsPerVisit == defaults.MailsPerVisit && config.VisitStepSeconds == defaults.VisitStepSeconds &&
-              config.MailDefaultWorthCopper == 100 && config.KeepLevelHorizon == 5 &&
-              config.MailVisitDeadlineSeconds == 900 && config.BankVisitDeadlineSeconds == 900,
+    Check(config.MailsPerVisit == defaults.MailsPerVisit && config.MailDefaultWorthCopper == 100 &&
+              config.KeepLevelHorizon == 5 && config.MailVisitDeadlineSeconds == 900 &&
+              config.BankVisitDeadlineSeconds == 900,
           "BankMail: the walk resets to the initializers");
     Check(empty.missingWarnings.empty(), "BankMail: unlisted rows read without the missing-key warning");
 
@@ -251,15 +250,13 @@ void TestBankMailWalk()
     probe.values = {{"Playerbots.BankMail.Mail.DefaultWorthCopper", "250"},
                     {"Playerbots.BankMail.Mail.VisitDeadlineSeconds", "1200"},
                     {"Playerbots.BankMail.Bank.VisitDeadlineSeconds", "30"},
-                    {"Playerbots.BankMail.VisitStepSeconds", "0"},
                     {"Playerbots.BankMail.Mail.PerVisit", "500"},
                     {"Playerbots.BankMail.Bank.KeepLevelHorizon", "99"}};
-    Check(LoadConfigFamily(BankMailFamily, config, probe, warn) == 4 && warnings.size() == 4,
-          "BankMail: four values outside their bounds, four warnings");
+    Check(LoadConfigFamily(BankMailFamily, config, probe, warn) == 3 && warnings.size() == 3,
+          "BankMail: three values outside their bounds, three warnings");
     Check(config.MailDefaultWorthCopper == 250 && config.MailVisitDeadlineSeconds == 1200,
           "BankMail: values in range are kept");
-    Check(config.BankVisitDeadlineSeconds == 60 && config.VisitStepSeconds == 1,
-          "BankMail: clamped up to the lower bound");
+    Check(config.BankVisitDeadlineSeconds == 60, "BankMail: clamped up to the lower bound");
     Check(config.MailsPerVisit == 100 && config.KeepLevelHorizon == 20, "BankMail: clamped down to the upper bound");
     Check(std::find(warnings.begin(), warnings.end(),
                     "Playerbots.BankMail.Bank.VisitDeadlineSeconds = 30 is outside 60 to 3600, using 60") !=
@@ -278,8 +275,7 @@ void TestProfessionWalk()
     FakeReader empty;
     Check(LoadConfigFamily(ProfessionFamily, config, empty, warn) == 0 && warnings.empty(),
           "Professions: no key, no warning");
-    Check(config.GathererLevel == 5 && config.CraftVisitDeadlineSeconds == 900 &&
-              config.FishTripDeadlineSeconds == 1200 && config.VisitStepSeconds == 10,
+    Check(config.GathererLevel == 5 && config.CraftVisitDeadlineSeconds == 900 && config.VisitStepSeconds == 10,
           "Professions: the walk resets to the initializers");
 
     FakeReader probe;
@@ -288,7 +284,7 @@ void TestProfessionWalk()
     Check(LoadConfigFamily(ProfessionFamily, config, probe, warn) == 1 && warnings.size() == 1 &&
               config.GathererLevel == 10 && config.CraftVisitDeadlineSeconds == 60,
           "Professions: a value in range kept, one below its bound clamped with a warning");
-    Check(ProfessionFamily.Rows.size() == 72, "Professions: four plain rows, eight shares and sixty biases");
+    Check(ProfessionFamily.Rows.size() == 71, "Professions: three plain rows, eight shares and sixty biases");
     Check(config.CraftShare[0] == 12.5f && config.ClassBias[ProfessionRules::Cell(2, 3)] == 2.0f,
           "Professions: the shares are equal and the hunters' engineering bias 2 by default");
     probe.values = {{"Playerbots.Professions.Share.Blacksmithing", "50"},
@@ -304,6 +300,34 @@ void TestProfessionWalk()
     Check(config.UnreachableCrafts == 0u && ProfessionUnreachableCrafts(config).empty() &&
               config.Chance[ProfessionRules::Cell(0, 0)] > 0.0 && config.Chance[ProfessionRules::Cell(0, 4)] > 0.0,
           "Professions: the defaults reach every share and fit chances for the served crafts");
+}
+
+// WA1a: the auction family's walk; the defaults are the initializers, a value outside its bounds clamped
+void TestAuctionWalk()
+{
+    AuctionConfig config;
+    config.PublishSeconds = 5;
+    std::vector<std::string> warnings;
+    auto const warn = [&warnings](std::string const& text) { warnings.push_back(text); };
+
+    FakeReader empty;
+    Check(LoadConfigFamily(AuctionFamily, config, empty, warn) == 0 && warnings.empty(), "Auction: no key, no warning");
+    Check(config.PublishSeconds == 60 && config.SaveSeconds == 300 && config.HistoryDays == 7 &&
+              config.OpenBidsMax == 3 && config.RelistStepPercent == 10 && config.RelistLimit == 3 &&
+              config.ChanceEvenHours == 24 && config.ChanceItemPriorHours == 48,
+          "Auction: the walk resets to the initializers");
+
+    FakeReader probe;
+    probe.values = {{"Playerbots.Auction.Bid.OpenMax", "5"}, {"Playerbots.Auction.Post.RelistLimit", "30"}};
+    Check(LoadConfigFamily(AuctionFamily, config, probe, warn) == 1 && warnings.size() == 1 &&
+              config.OpenBidsMax == 5 && config.RelistLimit == 20,
+          "Auction: a value in range kept, one above its bound clamped with a warning");
+    Check(AuctionFamily.Rows.size() == 9, "Auction: nine rows");
+    Check(AuctionWords::ChoiceWord(AuctionWords::Choice::Skip) == "skip" &&
+              AuctionWords::ChoiceWord(AuctionWords::Choice::Chance) == "chance" &&
+              AuctionWords::ChoiceWord(AuctionWords::Choice::Factor) == "factor" &&
+              AuctionWords::ReasonWord(AuctionWords::Reason::DetourTooLong) == "detour_too_long",
+          "Auction: the decision words");
 }
 
 void TestTypesWalk()
@@ -472,13 +496,19 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
     for (std::string const& problem : problems)
         std::cout << "  " << problem << "\n";
     Check(problems.empty(), "BankMail: rows unique, defaults in bounds, conf.dist agrees with the rows");
-    Check(BankMailFamily.Rows.size() == 6, "BankMail: six rows");
+    Check(BankMailFamily.Rows.size() == 5, "BankMail: five rows");
     std::vector<std::string> professionProblems = RowProblems(ProfessionFamily, seen);
     std::vector<std::string> const professionDist = DistProblems(ProfessionFamily, dist);
     professionProblems.insert(professionProblems.end(), professionDist.begin(), professionDist.end());
     for (std::string const& problem : professionProblems)
         std::cout << "  " << problem << "\n";
     Check(professionProblems.empty(), "Professions: rows unique, defaults in bounds, conf.dist agrees with the rows");
+    std::vector<std::string> auctionProblems = RowProblems(AuctionFamily, seen);
+    std::vector<std::string> const auctionDist = DistProblems(AuctionFamily, dist);
+    auctionProblems.insert(auctionProblems.end(), auctionDist.begin(), auctionDist.end());
+    for (std::string const& problem : auctionProblems)
+        std::cout << "  " << problem << "\n";
+    Check(auctionProblems.empty(), "Auction: rows unique, defaults in bounds, conf.dist agrees with the rows");
 
     // CS22c-f: the tactic and skill families; rows unique, defaults in bounds, conf.dist agrees with the rows. Several
     // families share a prefix (the per-tactic table and a tactic's numbers), so a dist key is "without a row" only when
@@ -489,7 +519,7 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(FocusFamily, 22, "Focus");
         visit(FocusTargetFamily, 3, "FocusTarget");
         visit(CcFamily, 15, "Cc");
-        visit(AvoidFamily, 18, "Avoid");
+        visit(AvoidFamily, 17, "Avoid");
         visit(InterruptFamily, 38, "Interrupt");
         visit(DefensiveFamily, 30, "Defensive");
         visit(FakeFamily, 20, "Fake");
@@ -500,7 +530,6 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(JumpFamily, 10, "Jump");
         for (uint32 index = 0; index < TACTIC_COUNT; ++index)
             visit(TacticSettingsFamily(index), 5, TACTIC_DEFINITIONS[index].ConfigName);
-        visit(TacticsEnableFamily, 1, "Tactics.Enable");
         visit(SkillFamily, 14, "Skill");
         visit(SkillGateFamily, 6, "Skill gate");
         visit(SkillGrowthFamily, 5, "Skill growth");
@@ -521,15 +550,15 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(NaturalPathFamily, 25, "Natural path");
         visit(NaturalTraceFamily, 8, "Natural trace");
         visit(FleeFamily, 3, "Flee");
-        visit(WorldLogFamily, 8, "World log");
+        visit(WorldLogFamily, 9, "World log");
         visit(PopulationRotationFamily, 6, "Population rotation");
         visit(PopulationRetireFamily, 4, "Population retire");
+        visit(PopulationStreamFamily, 4, "Population stream");
         visit(PopulationFollowFamily, 1, "Population follow");
         visit(WorldPvpFamily, 5, "World PvP");
         visit(WorldPvpEnthusiasmFamily, 34, "World PvP enthusiasm");
-        visit(UpkeepFamily, 1, "Upkeep");
         visit(WorldTravelFamily, 19, "World travel");
-        visit(PvpGearFamily, 8, "PvP gear");
+        visit(PvpGearFamily, 7, "PvP gear");
         visit(ArenaRecruitFamily, 8, "Arena recruit");
         visit(ArenaTeamFamily, 28, "Arena team");
         visit(LadderFamily, 5, "Ladder");
@@ -539,7 +568,7 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(PvpTestFamily, 3, "PvP test");
         visit(TestPlayerFamily, 2, "Test player");
         visit(ArenaOnlyFamily, 2, "Arena only");
-        visit(ItemUseFamily, 2, "Item use");
+        visit(ItemUseFamily, 1, "Item use");
         visit(SightRangeCapFamily, 1, "BotSightRangeCap");
         visit(RatedQueueSlotsFamily, 1, "RandomBotAutoJoinRatedArenaQueueSlots");
         visit(RatedQueueUncappedFamily, 1, "RandomBotAutoJoinRatedArenaUncapped");
@@ -588,10 +617,10 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
 
     // The checks themselves, on a fixture
     std::map<std::string, std::string> const fixture = DistKeys(
-        "Playerbots.BankMail.NoRow = 1\nPlayerbots.BankMail.VisitStepSeconds = 10\n# Playerbots.BankMail.Old = 2\n"
+        "Playerbots.BankMail.NoRow = 1\nPlayerbots.BankMail.Mail.PerVisit = 50\n# Playerbots.BankMail.Old = 2\n"
         "Test.Types.Signed = -4\n");
     std::vector<std::string> const bank = DistProblems(BankMailFamily, fixture);
-    Check(bank.size() == 2 && bank[0].find("VisitStepSeconds: unlisted") != std::string::npos &&
+    Check(bank.size() == 2 && bank[0].find("Mail.PerVisit: unlisted") != std::string::npos &&
               bank[1].find("NoRow: dist key without a row") != std::string::npos,
           "fixture: a dist key without a row and an unlisted row with a dist line are found");
     std::vector<std::string> const types = DistProblems(TypesFamily, fixture);
@@ -748,59 +777,35 @@ constexpr std::array<ConfigRow<FakeSwitches>, 1> FakeSwitchRows = {{
 
 ConfigFamily<FakeSwitches> const FakeSwitchFamily{"Playerbots.Fake.Enable", FakeSwitchRows};
 
-// CS22e: the per-tactic table (a family per tactic, its scope default from TACTIC_DEFINITIONS) and the system switch
+// CS22e, CF.335: the per-tactic table (a family per tactic): the skill gate's values; Enable and Scope are retired
+// rows, ignored without a warning
 void TestTacticFamilies()
 {
     TacticsConfig config;
     std::vector<std::string> warnings;
     auto const warn = [&warnings](std::string const& text) { warnings.push_back(text); };
     FakeReader reader;
-    reader.values = {{"Playerbots.Tactics.Enable", "1"},
-                     {"Playerbots.Tactics.Hold.Enable", "1"},
+    reader.values = {{"Playerbots.Tactics.Hold.Enable", "1"},
                      {"Playerbots.Tactics.Hold.Scope", " pve, Arena "},
-                     {"Playerbots.Tactics.Plan.Enable", "0"},
                      {"Playerbots.Tactics.Plan.Scope", "Moon"},
-                     {"Playerbots.Tactics.Cc.Scope", ""},
                      {"Playerbots.Tactics.Cc.KnownFromSkill", "150"},
                      {"Playerbots.Tactics.Cc.UseChanceAtSkill1", "40"}};
     uint32 warned = 0;
     for (uint32 index = 0; index < TACTIC_COUNT; ++index)
         warned += LoadConfigFamily(TacticSettingsFamily(index), config.Settings[index], reader, warn);
-    warned += LoadConfigFamily(TacticsEnableFamily, config, reader, warn);
-    TacticSettings const& hold = config.Settings[static_cast<uint32>(TacticId::Hold)];
-    TacticSettings const& plan = config.Settings[static_cast<uint32>(TacticId::Plan)];
     TacticSettings const& cc = config.Settings[static_cast<uint32>(TacticId::Cc)];
-    TacticSettings const& ownCc = config.Settings[static_cast<uint32>(TacticId::OwnCc)];
     auto const missing = [&reader](char const* key)
     { return std::count(reader.missingWarnings.begin(), reader.missingWarnings.end(), key); };
-    Check(warned == 3, "tactics: a refused scope, an empty scope and a gate value above 100 warn");
-    Check(hold.Enable && hold.Scope == (TACTIC_SCOPE_PVE | TACTIC_SCOPE_ARENA), "tactics: Hold's scope text parsed");
-    Check(plan.Scope == (TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND) && plan.ScopeText == "Arena,Battleground",
-          "tactics: a refused scope keeps the definition's default scope");
-    Check(cc.Scope == (TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD),
-          "tactics: an empty scope keeps the default");
+    Check(warned == 1, "tactics: only a gate value above 100 warns; a retired Enable or Scope is ignored");
     Check(cc.KnownFromSkill == 100 && cc.UseChanceAtSkill1 == 40 && cc.UseChanceAtSkill99 == 100,
           "tactics: the gate values clamp to 0-100, the use chances default to 100");
-    Check(ownCc.Scope == TACTIC_SCOPE_ALL && ownCc.ScopeText == "All" && !ownCc.Enable,
-          "tactics: a tactic without keys takes its definition's scope");
-    Check(config.ConfigMask == TacticBit(TacticId::Hold), "tactics: the mask holds the enabled tactic");
-    Check(missing("Playerbots.Tactics.OwnCc.Enable") == 1 && missing("Playerbots.Tactics.OwnCc.Scope") == 0 &&
+    Check(missing("Playerbots.Tactics.OwnCc.Enable") == 0 && missing("Playerbots.Tactics.OwnCc.Scope") == 0 &&
               missing("Playerbots.Tactics.OwnCc.KnownFromSkill") == 0,
-          "tactics: a missing Enable warns (listed), a missing Scope or gate value does not");
+          "tactics: no key of a tactic's family is listed, a missing one never warns");
     ConfigFamily<TacticSettings> const& drink = TacticSettingsFamily(static_cast<uint32>(TacticId::Drink));
-    ConfigFamily<TacticSettings> const& jump = TacticSettingsFamily(static_cast<uint32>(TacticId::Jump));
-    ConfigFamily<TacticSettings> const& kite = TacticSettingsFamily(static_cast<uint32>(TacticId::Kite));
-    Check(std::string(drink.Prefix) == "Playerbots.Tactics.Drink." && drink.Rows[0].Kind == ConfigKind::NotYet &&
-              jump.Rows[0].Kind == ConfigKind::NotYet && kite.Rows[0].Kind == ConfigKind::Test,
-          "tactics: Drink and Jump's switches are not-yet switches, the others test switches");
-    ConfigFamily<TacticSettings> const& trinket = TacticSettingsFamily(static_cast<uint32>(TacticId::Trinket));
-    Check(trinket.Rows[1].Kind == ConfigKind::TuningListed && trinket.Rows[0].Kind == ConfigKind::Test &&
-              kite.Rows[1].Kind == ConfigKind::Tuning,
-          "tactics: Trinket's scope is listed (a hub test sets it), the other scopes unlisted tuning values");
-
-    reader.values["Playerbots.Tactics.Enable"] = "0";
-    LoadConfigFamily(TacticsEnableFamily, config, reader, warn);
-    Check(config.ConfigMask == 0, "tactics: the system off empties the mask");
+    Check(std::string(drink.Prefix) == "Playerbots.Tactics.Drink." && drink.Rows[0].Kind == ConfigKind::Retired &&
+              drink.Rows[1].Kind == ConfigKind::Retired && drink.Rows[2].Kind == ConfigKind::Tuning,
+          "tactics: Enable and Scope are retired rows, the gate values tuning values");
 
     uint8 scope = 0;
     std::string error;
@@ -1014,7 +1019,7 @@ void TestNaturalMoveFamilies()
           "trace: an unknown format warns and keeps jsonl");
 }
 
-// CS22h: the flee, upkeep, world travel, world PvP and world log families
+// CS22h: the flee, world travel, world PvP and world log families
 void TestWorldFamilies()
 {
     std::vector<std::string> warnings;
@@ -1057,16 +1062,6 @@ void TestWorldFamilies()
               matchmaker.DelayMinSeconds == 20 && matchmaker.DelayMaxSeconds == 20,
           "ladder matchmaker: a delay maximum below the minimum rises to it (the Finish rule), MaxPicks clamps");
 
-    UpkeepConfig upkeep;
-    FakeReader upkeepEmpty;
-    LoadConfigFamily(UpkeepFamily, upkeep, upkeepEmpty, warn);
-    Check(upkeep.HandoutShare == 0 && upkeep.TrainingReserveLevels == 2 && upkeepEmpty.missingWarnings.size() == 1,
-          "upkeep: the default, the listed test row warns when missing, the other members are not keys");
-    FakeReader upkeepReader;
-    upkeepReader.values = {{"Playerbots.Upkeep.HandoutShare", "250"}};
-    Check(LoadConfigFamily(UpkeepFamily, upkeep, upkeepReader, warn) == 1 && upkeep.HandoutShare == 100,
-          "upkeep: 0 to 100 clamps with a warning");
-
     WorldTravelConfig travel;
     FakeReader travelEmpty;
     LoadConfigFamily(WorldTravelFamily, travel, travelEmpty, warn);
@@ -1086,15 +1081,15 @@ void TestWorldFamilies()
                            {"Playerbots.WorldTravel.Bags.HorizonHours", "1,2,3"},
                            {"Playerbots.WorldTravel.Slots.LootPerHour", "9999999,2,3,4,5"},
                            {"Playerbots.WorldTravel.RouteThreads", "0"},
-                           {"Playerbots.WorldTravel.Planner.ResultStaleSeconds", "1"},
+                           {"Playerbots.WorldTravel.Planner.Threads", "99"},
                            {"Playerbots.WorldTravel.Traits.AllowEdit", "1"}};
     uint32_t const travelWarnings = LoadConfigFamily(WorldTravelFamily, travel, travelReader, warn);
     Check(travelWarnings == 3 && travel.SlotBands[4].TripMinutes == 5 && travel.SlotBands[0].TripMinutes == 1 &&
               travel.SlotBands[0].LootSlotsPerHour == 1000000 && travel.SlotBands[1].LootSlotsPerHour == 2 &&
               travel.SlotBands[0].BagHorizonHours == 20 && travel.SlotBands[4].BagHorizonHours == 100 &&
-              travel.RouteThreads == 1 && travel.PlannerStaleSeconds == 5 && travel.TraitsAllowEdit,
+              travel.RouteThreads == 1 && travel.PlannerThreads == 16 && travel.TraitsAllowEdit,
           "travel: a band list sets each band (a value above 1000000 is cut), a list of another length keeps the "
-          "defaults, the clamps lift to 1 and 5");
+          "defaults, the clamps lift to 1 and cut to 16");
 
     WorldPvpConfig pvp;
     FakeReader pvpEmpty;
@@ -1124,19 +1119,23 @@ void TestWorldFamilies()
     LoadConfigFamily(WorldLogFamily, log, logEmpty, warn);
     Check(log.Dir.empty() && log.StateSeconds == 60 && log.SegmentMinutes == 60 && log.QueueRows == 200000 &&
               log.RecorderSeconds == 300 && log.RecorderActions == 128 && log.RecorderEvents == 64 &&
-              log.RecorderCooldownSeconds == 600 && logEmpty.missingWarnings.size() == 4,
-          "world log: the defaults; Dir, StateSeconds, SegmentMinutes and QueueRows (the drops test edits it) are "
-          "listed");
+              log.RecorderCooldownSeconds == 600 && log.StallMs == 250 && logEmpty.missingWarnings.size() == 5,
+          "world log: the defaults; Dir, StateSeconds, SegmentMinutes, QueueRows (the drops test edits it) and "
+          "StallMs are listed");
     FakeReader logReader;
-    logReader.values = {
-        {"Playerbots.WorldLog.Dir", "C:/logs"},         {"Playerbots.WorldLog.StateSeconds", "1"},
-        {"Playerbots.WorldLog.SegmentMinutes", "7"},    {"Playerbots.WorldLog.QueueRows", "99999999"},
-        {"Playerbots.WorldLog.RecorderSeconds", "0"},   {"Playerbots.WorldLog.RecorderActions", "0"},
-        {"Playerbots.WorldLog.RecorderEvents", "9000"}, {"Playerbots.WorldLog.RecorderCooldownSeconds", "999999"}};
+    logReader.values = {{"Playerbots.WorldLog.Dir", "C:/logs"},
+                        {"Playerbots.WorldLog.StateSeconds", "1"},
+                        {"Playerbots.WorldLog.SegmentMinutes", "7"},
+                        {"Playerbots.WorldLog.QueueRows", "99999999"},
+                        {"Playerbots.WorldLog.RecorderSeconds", "0"},
+                        {"Playerbots.WorldLog.RecorderActions", "0"},
+                        {"Playerbots.WorldLog.RecorderEvents", "9000"},
+                        {"Playerbots.WorldLog.RecorderCooldownSeconds", "999999"},
+                        {"Playerbots.WorldLog.StallMs", "0"}};
     uint32_t const logWarnings = LoadConfigFamily(WorldLogFamily, log, logReader, warn);
-    Check(logWarnings == 5 && log.Dir == "C:/logs" && log.StateSeconds == 5 && log.SegmentMinutes == 7 &&
+    Check(logWarnings == 6 && log.Dir == "C:/logs" && log.StateSeconds == 5 && log.SegmentMinutes == 7 &&
               log.QueueRows == 10000000 && log.RecorderSeconds == 0 && log.RecorderActions == 1 &&
-              log.RecorderEvents == 4096 && log.RecorderCooldownSeconds == 86400,
+              log.RecorderEvents == 4096 && log.RecorderCooldownSeconds == 86400 && log.StallMs == 1,
           "world log: the rows clamp with a warning; SegmentMinutes 7 stays a row value (the round-down to 6 is "
           "WorldLogFormat's, checked by world-log)");
 
@@ -1268,12 +1267,6 @@ void TestRetiredFullKey()
                                                  "Playerbots.Population.Retire.TestTarget"};
     Check(UnknownConfigKeys(dryRunFamily, retireKeys).empty(),
           "retired Retire.DryRun: the key is known, DryRunX and the live Retire.TestTarget are outside the family");
-
-    // CS25d review: the live WearBetweenMatches starts with the retired PvpGear.Wear and is not its family's key
-    ConfigFamily<FakeSwitches> const wearFamily{"Playerbots.PvpGear.Wear", FakeSwitchRows};
-    std::vector<std::string> const wearKeys = {"Playerbots.PvpGear.Wear", "Playerbots.PvpGear.WearBetweenMatches"};
-    Check(UnknownConfigKeys(wearFamily, wearKeys).empty(),
-          "retired PvpGear.Wear: the key is known, the live WearBetweenMatches is outside the family");
 }
 
 int main(int argc, char** argv)
@@ -1292,6 +1285,7 @@ int main(int argc, char** argv)
 
     TestBankMailWalk();
     TestProfessionWalk();
+    TestAuctionWalk();
     TestTypesWalk();
     TestLastFamilies();
     TestUnknownRetiredPrint();

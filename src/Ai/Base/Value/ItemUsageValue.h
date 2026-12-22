@@ -10,15 +10,22 @@
 #include "NamedObjectContext.h"
 #include "Value.h"
 
+class Bag;
 class Item;
 class Player;
 class PlayerbotAI;
 
 struct ItemTemplate;
+namespace SkillPath
+{
+struct Path;
+}
+
 struct ParsedItemUsage
 {
     uint32 itemId = 0;
     int32 randomPropertyId = 0;
+    bool countBank = false;  // the qualifier ends in BANK_COUNT_QUALIFIER
 };
 enum ItemUsage : uint32
 {
@@ -48,9 +55,23 @@ public:
 
     ItemUsage Calculate() override;
 
+    // The upgrade rule's comparison: a score replaces a worn item's when it is above that score times
+    // EquipUpgradeThreshold; a worn score at or below 0 counts as an empty slot
+    static bool BeatsWornScore(float score, float wornScore);
+
+    // "<entry>,<random property>,bank": the units the needed-by-count branch compares are the bags' and the bank's
+    // (the bank rule's question, needs and errands NR12a); sellers and buyers ask without it
+    static constexpr char const* BANK_COUNT_QUALIFIER = ",bank";
+    // The stacks the needed-by-count branch keeps carried (KeepsByCount)
+    static constexpr uint32 KEPT_STACKS = 2;
+    // The needed-by-count branch applies to the item (a bot without a real master; path: its kept skill path, null
+    // without one): the usage keeps up to 2 stacks of it carried
+    bool KeepsByCount(ItemTemplate const* proto, SkillPath::Path const* path);
+
 protected:
     ItemUsage QueryItemUsageForEquip(ItemTemplate const* proto, int32 randomPropertyId = 0);
     ItemUsage QueryItemUsageForAmmo(ItemTemplate const* proto);
+    ItemUsage QueryItemUsageForQuiver(ItemTemplate const* proto);
     ParsedItemUsage GetItemIdFromQualifier();
 
 private:
@@ -73,7 +94,10 @@ public:
     /** True if this poison is the highest item level of its family (use-spell SpellFamilyFlags). */
     bool IsBestPoison(ItemTemplate const* proto);
 
+    static Bag* GetEquippedQuiver(Player* bot);
     static std::vector<uint32> SpellsUsingItem(uint32 itemId, Player* bot);
+    // The reagent items of the class (non-generic family) spells the bot knows and pays reagents for, sorted
+    static std::vector<uint32> ClassSpellReagents(Player* bot);
     static bool SpellGivesSkillUp(uint32 spellId, Player* bot);
 
     // Slots of the smallest equipped bag; 0 while a bag slot is empty
@@ -82,8 +106,23 @@ public:
     // per copper of sell price. Quest and kept items, upgrades and the hearthstone are priceless. A bank item
     // (ITEM_USAGE_BANK) is worth keptWorthEach per item (BankMail::CarriedWorthEach), priceless while that is 0. A
     // used item is worth useWorthEach per item (ItemUse::DemandWorthEach, WI9a), the old buy-or-sell worth while 0.
+    // A disenchant item (ITEM_USAGE_DISENCHANT) is worth outletWorthEach per item when that beats the vendor
+    // (DisenchantOutletOf).
     static uint32 ItemWorth(ItemTemplate const* proto, ItemUsage usage, uint32 count, float sellMultiplier,
-                            uint32 keptWorthEach = 0, uint32 useWorthEach = 0);
+                            uint32 keptWorthEach = 0, uint32 useWorthEach = 0, uint32 outletWorthEach = 0);
+
+    // What an enchanter's disenchant of the item brings the bot (professions WR12): its expected yields at their
+    // worth to the bot (what the skill path would pay for them, or a vendor's price); usedByPath: a yield is a
+    // material of the bot's skill path. worthEach 0: no disenchant process of the item is known
+    struct DisenchantOutlet
+    {
+        uint32 worthEach = 0;
+        bool usedByPath = false;
+    };
+    static DisenchantOutlet DisenchantOutletOf(PlayerbotAI* botAI, ItemTemplate const* proto);
+    // What disenchanting the item brings any bot (auction house AH14c, a lot's floor): its yields at a vendor's pay or
+    // a listing's proceeds; 0 while no yield has a typical price at auction or no disenchant process is known
+    static uint32 DisenchantSaleWorthEach(ItemTemplate const* proto);
 };
 
 class ItemUpgradeValue : public ItemUsageValue

@@ -29,6 +29,12 @@ bool IsGroupEligibleForBuffMode(Group const* group, AutoPartyBuffMode mode);
 // out-of-combat force-rebuff, below baseBeforeDuration ms remaining otherwise.
 bool BuffBelowRefreshTarget(PlayerbotAI* botAI, Aura* aura, uint32 baseBeforeDuration);
 
+// The Renewal rule's lead for a spell the bot casts: its cast time now plus one global cooldown (CF.79)
+uint32 RenewalLeadMs(Player* bot, uint32 spellId);
+
+// An effect with a duration and at most the lead of the spell that renews it left
+bool WithinRenewalLead(Player* bot, Aura* aura, uint32 spellId);
+
 bool IsGroupVariantEnabled(Player* bot, std::string const& name);
 
 std::string MakeAuraQualifierForBuff(std::string const& name);

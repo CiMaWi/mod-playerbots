@@ -15,13 +15,24 @@
 #include "PerfMonitor.h"
 
 #include <algorithm>
+#include <cstring>
 #include <ctime>
-#include <functional>
 #include <sstream>
 #include <utility>
 
 #include "JsonUtils.h"
 #include "Playerbots.h"
+#include "StallRecord.h"
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace
 {
@@ -49,44 +60,154 @@ std::string MetricName(PerformanceMetric metric)
 
 namespace
 {
-static_assert((PerformanceData::ShardCount & (PerformanceData::ShardCount - 1)) == 0,
-              "PerformanceData::ShardCount must be a power of two");
+static_assert(StallRecord::KINDS == PERF_MON_TOTAL + 1, "a stall record keeps one operation per PerformanceMetric");
+static_assert(sizeof(std::size_t) == sizeof(uint64_t), "the row key hash is 64 bits");
 
-constexpr std::size_t HashGoldenRatio = 0x9e3779b97f4a7c15ull;
-constexpr std::size_t HashShiftLeft = 6;
-constexpr std::size_t HashShiftRight = 2;
+constexpr uint64_t HashMultiplier = 0x9e3779b97f4a7c15ull;
+constexpr uint64_t MixMultiplier = 0xff51afd7ed558ccdull;
+constexpr unsigned MixShift = 33;
+constexpr unsigned MidRotate = 21;
+constexpr unsigned TailRotate = 42;
+constexpr std::size_t HashWord = sizeof(uint64_t);
 constexpr std::size_t RowTableInitialSize = 1024;
 constexpr std::size_t MaxPooledOperations = 4096;
+constexpr uint64_t NsPerSecond = 1000000000ull;
+constexpr uint64_t UsPerSecond = 1000000ull;
+constexpr uint64_t NsPerUs = 1000;
 
-std::chrono::microseconds Now()
+// The scope clock: QueryPerformanceCounter where it exists (no conversion on a read), else the clock StallRecord::NowUs
+// reads, in nanoseconds. Its ticks are process-wide monotonic, so an operation may finish on another thread.
+#ifdef _WIN32
+uint64_t QueryTickFrequency()
 {
-    return (std::chrono::time_point_cast<std::chrono::microseconds>(std::chrono::high_resolution_clock::now()))
-        .time_since_epoch();
+    LARGE_INTEGER frequency;
+    QueryPerformanceFrequency(&frequency);
+
+    return static_cast<uint64_t>(frequency.QuadPart);
 }
 
-// Threads get consecutive shards in the order they first record; with ShardCount at least the number of threads that
-// run bot AI (map threads plus the world thread) no two of them share a shard.
+uint64_t NowTicks()
+{
+    LARGE_INTEGER counter;
+    QueryPerformanceCounter(&counter);
+
+    return static_cast<uint64_t>(counter.QuadPart);
+}
+#else
+uint64_t QueryTickFrequency() { return NsPerSecond; }
+
+uint64_t NowTicks()
+{
+    auto const sinceEpoch = std::chrono::high_resolution_clock::now().time_since_epoch();
+
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(sinceEpoch).count());
+}
+#endif
+
+uint64_t const TickFrequency = QueryTickFrequency();
+// Whole nanoseconds per tick when the frequency divides a second (10 MHz: 100), else 0 and the exact division
+uint64_t const NsPerTick = NsPerSecond % TickFrequency ? 0 : NsPerSecond / TickFrequency;
+
+// A scope's ticks in nanoseconds
+uint64_t TicksToNs(uint64_t ticks)
+{
+    if (NsPerTick)
+        return ticks * NsPerTick;
+
+    return ticks / TickFrequency * NsPerSecond + ticks % TickFrequency * NsPerSecond / TickFrequency;
+}
+
+// A tick reading in whole microseconds of the clock StallRecord::NowUs reads (on MSVC both are QueryPerformanceCounter;
+// the split into whole seconds and a remainder rounds as the standard library's steady_clock does)
+uint64_t TicksToUs(uint64_t ticks)
+{
+    return ticks / TickFrequency * UsPerSecond + ticks % TickFrequency * UsPerSecond / TickFrequency;
+}
+
+// Owned shards: threads get consecutive shards in the order they first record, each one its own, while there are
+// more than one left; every later thread shares the last shard (SharedShard), which takes atomic adds, so no count is
+// lost however many threads record.
+constexpr std::size_t SharedShard = PerformanceData::ShardCount - 1;
+
 std::size_t ThreadShard()
 {
     static std::atomic<std::size_t> nextShard{0};
-    thread_local std::size_t const shard =
-        nextShard.fetch_add(1, std::memory_order_relaxed) & (PerformanceData::ShardCount - 1);
+    thread_local std::size_t const shard = std::min(nextShard.fetch_add(1, std::memory_order_relaxed), SharedShard);
 
     return shard;
 }
 
-void HashCombine(std::size_t& hash, std::size_t value)
+uint64_t Mix(uint64_t value)
 {
-    hash ^= value + HashGoldenRatio + (hash << HashShiftLeft) + (hash >> HashShiftRight);
+    value ^= value >> MixShift;
+    value *= MixMultiplier;
+    value ^= value >> MixShift;
+
+    return value;
 }
 
+uint64_t RotateLeft(uint64_t value, unsigned bits) { return (value << bits) | (value >> (64 - bits)); }
+
+// A cheap key: the name's length and its first, middle and last eight bytes with the parent row and the metric. Two
+// names that agree there only share a probe chain; the table still compares the whole name.
 std::size_t HashKey(PerformanceMetric metric, PerformanceData const* parent, std::string_view name)
 {
-    std::size_t hash = std::hash<std::string_view>{}(name);
-    HashCombine(hash, std::hash<PerformanceData const*>{}(parent));
-    HashCombine(hash, static_cast<std::size_t>(metric));
+    std::size_t const size = name.size();
+    uint64_t head = 0;
+    uint64_t mid = 0;
+    uint64_t tail = 0;
+    if (size >= HashWord)
+    {
+        std::memcpy(&head, name.data(), HashWord);
+        std::memcpy(&mid, name.data() + (size - HashWord) / 2, HashWord);
+        std::memcpy(&tail, name.data() + size - HashWord, HashWord);
+    }
+    else if (size)
+        std::memcpy(&head, name.data(), size);
 
-    return hash;
+    uint64_t hash = head ^ RotateLeft(mid, MidRotate) ^ RotateLeft(tail, TailRotate);
+    hash = (hash ^ size) * HashMultiplier;
+    hash ^= reinterpret_cast<uintptr_t>(parent) + static_cast<uint64_t>(metric);
+
+    return static_cast<std::size_t>(Mix(hash));
+}
+
+// The calling thread's owned shard holds counters of the row's current clear: a shard of an older one is zeroed by
+// its owner first, and the generation published after the zeros, so a reader that sees the new generation sees zeros
+// or later values, never a count from before the clear.
+void SyncShard(PerformanceShard& shard, uint64_t cleared)
+{
+    if (shard.generation.load(std::memory_order_relaxed) == cleared)
+        return;
+
+    shard.minTime.store(0, std::memory_order_relaxed);
+    shard.maxTime.store(0, std::memory_order_relaxed);
+    shard.totalTime.store(0, std::memory_order_relaxed);
+    shard.count.store(0, std::memory_order_relaxed);
+    shard.blocks.store(0, std::memory_order_relaxed);
+    shard.generation.store(cleared, std::memory_order_release);
+}
+
+// The shared shard: several threads write it, so the counters take atomic read-modify-writes
+void RecordShared(PerformanceShard& shard, uint64_t elapsed)
+{
+    if (elapsed > 0)
+    {
+        uint64_t minTime = shard.minTime.load(std::memory_order_relaxed);
+        while ((!minTime || minTime > elapsed) &&
+               !shard.minTime.compare_exchange_weak(minTime, elapsed, std::memory_order_relaxed))
+        {
+        }
+
+        uint64_t maxTime = shard.maxTime.load(std::memory_order_relaxed);
+        while (maxTime < elapsed && !shard.maxTime.compare_exchange_weak(maxTime, elapsed, std::memory_order_relaxed))
+        {
+        }
+
+        shard.totalTime.fetch_add(elapsed, std::memory_order_relaxed);
+    }
+
+    shard.count.fetch_add(1, std::memory_order_relaxed);
 }
 
 struct RowTableEntry
@@ -213,40 +334,70 @@ void PopStack(PerformanceStack& stack, PerformanceData const* data)
 }
 }  // namespace
 
-PerformanceData::PerformanceData(std::string name, std::string chain) : Name(std::move(name)), Chain(std::move(chain))
+PerformanceData::PerformanceData(std::string name, std::string chain, uint8_t kind)
+    : Name(std::move(name)), Chain(std::move(chain)), Kind(kind)
 {
 }
 
-void PerformanceData::Record(uint64_t elapsed)
+void PerformanceData::Record(uint64_t elapsedUs) { RecordNs(elapsedUs * NsPerUs); }
+
+// An owned shard has one writer, its thread, so a counter is raised by a relaxed load and store: on x86-64 a plain
+// load, add and store, no locked instruction. A snapshot on another thread reads each counter whole (aligned 64-bit
+// atomics), so it sees a recent value of every counter, never half of one; the counters of a row may be a record
+// apart from each other in it, which a statistics print does not mind.
+void PerformanceData::RecordNs(uint64_t elapsedNs)
 {
-    // Relaxed: the counters are independent statistics; readers only need each value to be whole, not ordered
-    PerformanceShard& shard = _shards[ThreadShard()];
-    if (elapsed > 0)
+    std::size_t const index = ThreadShard();
+    PerformanceShard& shard = _shards[index];
+    if (index == SharedShard)
     {
-        uint64_t minTime = shard.minTime.load(std::memory_order_relaxed);
-        while ((!minTime || minTime > elapsed) &&
-               !shard.minTime.compare_exchange_weak(minTime, elapsed, std::memory_order_relaxed))
-        {
-        }
-
-        uint64_t maxTime = shard.maxTime.load(std::memory_order_relaxed);
-        while (maxTime < elapsed && !shard.maxTime.compare_exchange_weak(maxTime, elapsed, std::memory_order_relaxed))
-        {
-        }
-
-        shard.totalTime.fetch_add(elapsed, std::memory_order_relaxed);
+        RecordShared(shard, elapsedNs);
+        return;
     }
 
-    shard.count.fetch_add(1, std::memory_order_relaxed);
+    SyncShard(shard, _cleared.load(std::memory_order_relaxed));
+    if (elapsedNs > 0)
+    {
+        uint64_t const minTime = shard.minTime.load(std::memory_order_relaxed);
+        if (!minTime || minTime > elapsedNs)
+            shard.minTime.store(elapsedNs, std::memory_order_relaxed);
+
+        if (shard.maxTime.load(std::memory_order_relaxed) < elapsedNs)
+            shard.maxTime.store(elapsedNs, std::memory_order_relaxed);
+
+        shard.totalTime.store(shard.totalTime.load(std::memory_order_relaxed) + elapsedNs, std::memory_order_relaxed);
+    }
+
+    shard.count.store(shard.count.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
 }
 
-void PerformanceData::CountBlock() { _shards[ThreadShard()].blocks.fetch_add(1, std::memory_order_relaxed); }
+void PerformanceData::CountBlock()
+{
+    std::size_t const index = ThreadShard();
+    PerformanceShard& shard = _shards[index];
+    if (index == SharedShard)
+    {
+        shard.blocks.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
 
+    SyncShard(shard, _cleared.load(std::memory_order_relaxed));
+    shard.blocks.store(shard.blocks.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+}
+
+// Sums the shards in nanoseconds and gives microseconds; a minimum or maximum below one microsecond shows as 1, since
+// 0 means no timed call
 PerformanceSnapshot PerformanceData::Snapshot() const
 {
+    uint64_t const cleared = _cleared.load(std::memory_order_relaxed);
     PerformanceSnapshot snapshot;
-    for (PerformanceShard const& shard : _shards)
+    for (std::size_t index = 0; index < ShardCount; ++index)
     {
+        PerformanceShard const& shard = _shards[index];
+        // An owned shard not yet zeroed by its thread since the last clear counts as zero
+        if (index != SharedShard && shard.generation.load(std::memory_order_acquire) != cleared)
+            continue;
+
         uint64_t const minTime = shard.minTime.load(std::memory_order_relaxed);
         if (minTime && (!snapshot.minTime || snapshot.minTime > minTime))
             snapshot.minTime = minTime;
@@ -257,19 +408,29 @@ PerformanceSnapshot PerformanceData::Snapshot() const
         snapshot.blocks += shard.blocks.load(std::memory_order_relaxed);
     }
 
+    if (snapshot.minTime)
+        snapshot.minTime = std::max<uint64_t>(snapshot.minTime / NsPerUs, 1);
+
+    if (snapshot.maxTime)
+        snapshot.maxTime = std::max<uint64_t>(snapshot.maxTime / NsPerUs, 1);
+
+    snapshot.totalTime /= NsPerUs;
+
     return snapshot;
 }
 
+// Only the owner writes an owned shard: the clear raises the generation and each owner zeroes its shard at its next
+// record. The shared shard takes atomic adds, so it is zeroed here.
 void PerformanceData::Clear()
 {
-    for (PerformanceShard& shard : _shards)
-    {
-        shard.minTime.store(0, std::memory_order_relaxed);
-        shard.maxTime.store(0, std::memory_order_relaxed);
-        shard.totalTime.store(0, std::memory_order_relaxed);
-        shard.count.store(0, std::memory_order_relaxed);
-        shard.blocks.store(0, std::memory_order_relaxed);
-    }
+    _cleared.fetch_add(1, std::memory_order_relaxed);
+
+    PerformanceShard& shard = _shards[SharedShard];
+    shard.minTime.store(0, std::memory_order_relaxed);
+    shard.maxTime.store(0, std::memory_order_relaxed);
+    shard.totalTime.store(0, std::memory_order_relaxed);
+    shard.count.store(0, std::memory_order_relaxed);
+    shard.blocks.store(0, std::memory_order_relaxed);
 }
 
 bool PerfMonitor::IsEnabled() { return sPlayerbotAIConfig.PerfMonEnabled; }
@@ -289,7 +450,7 @@ PerformanceData* PerfMonitor::GetOrCreate(PerformanceMetric metric, PerformanceD
     std::lock_guard<std::mutex> guard(_registryLock);
     PerformanceData*& row = _rows[metric][label];
     if (!row)
-        row = new PerformanceData(std::string(name), std::move(chain));
+        row = new PerformanceData(std::string(name), std::move(chain), static_cast<uint8_t>(metric));
 
     return row;
 }
@@ -322,20 +483,49 @@ void PerfMonitor::CountBlock(PerformanceData* data)
     data->CountBlock();
 }
 
+void PerfMonitor::CountCall(PerformanceData* data)
+{
+    if (!data)
+        return;
+
+    data->Record(0);
+}
+
 PerfMonitorOperation* PerfMonitor::start(PerformanceMetric metric, std::string_view name, PerformanceStack* stack)
 {
     if (!IsEnabled())
         return nullptr;
 
     PerformanceData const* parent = stack && !stack->empty() ? stack->back() : nullptr;
-    PerformanceData* row = Find(metric, parent, name);
+    return Begin(Find(metric, parent, name), stack);
+}
+
+PerfMonitorOperation* PerfMonitor::start(PerformanceMetric metric, std::string_view name, PerformanceStack* stack,
+                                         PerformanceData*& row, PerformanceData const*& rowParent)
+{
+    if (!IsEnabled())
+        return nullptr;
+
+    PerformanceData const* parent = stack && !stack->empty() ? stack->back() : nullptr;
+    if (!row || rowParent != parent || row->Kind != static_cast<uint8_t>(metric) || row->Name != name)
+    {
+        row = Find(metric, parent, name);
+        rowParent = parent;
+    }
+
+    return Begin(row, stack);
+}
+
+PerfMonitorOperation* PerfMonitor::Begin(PerformanceData* row, PerformanceStack* stack)
+{
     if (stack)
         stack->push_back(row);
 
     PerfMonitorOperation* operation = AcquireOperation();
     operation->_data = row;
     operation->_stack = stack;
-    operation->_started = Now();
+    operation->_stall = StallRecord::innermost;
+    operation->_started = NowTicks();
 
     return operation;
 }
@@ -700,7 +890,7 @@ void PerfMonitor::DumpJson(bool perTick)
 
 void PerfMonitor::Reset()
 {
-    // Records that run during the reset may be partly lost; a row is never freed, so nothing dangles
+    // A record that runs during the reset may count before or after it; a row is never freed, so nothing dangles
     std::lock_guard<std::mutex> guard(_registryLock);
     for (auto const& metricRows : _rows)
         for (auto const& row : metricRows.second)
@@ -709,7 +899,11 @@ void PerfMonitor::Reset()
 
 void PerfMonitorOperation::finish()
 {
-    _data->Record((Now() - _started).count());
+    uint64_t const elapsedNs = TicksToNs(NowTicks() - _started);
+    _data->RecordNs(elapsedNs);
+    // One pointer test while no stall scope was open at the start
+    if (_stall)
+        StallRecord::Note(_stall, _data->Kind, _data->Name.c_str(), TicksToUs(_started), elapsedNs / NsPerUs);
 
     if (_stack)
         PopStack(*_stack, _data);
@@ -722,7 +916,8 @@ PerfMonitorScope::PerfMonitorScope(PerformanceData* data) : data(data)
     if (!data)
         return;
 
-    started = Now();
+    stall = StallRecord::innermost;
+    started = NowTicks();
 }
 
 PerfMonitorScope::~PerfMonitorScope()
@@ -730,5 +925,8 @@ PerfMonitorScope::~PerfMonitorScope()
     if (!data)
         return;
 
-    data->Record((Now() - started).count());
+    uint64_t const elapsedNs = TicksToNs(NowTicks() - started);
+    data->RecordNs(elapsedNs);
+    if (stall)
+        StallRecord::Note(stall, data->Kind, data->Name.c_str(), TicksToUs(started), elapsedNs / NsPerUs);
 }

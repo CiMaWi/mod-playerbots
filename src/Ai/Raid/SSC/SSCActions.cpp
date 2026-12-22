@@ -14,6 +14,7 @@
 #include "Playerbots.h"
 #include "RtiTargetValue.h"
 #include "SSCHelpers.h"
+#include "Steering.h"
 #include "ThreatHelpers.h"
 #include <algorithm>
 #include <cmath>
@@ -85,7 +86,7 @@ bool HydrossTheUnstableStopAttackingAction::Execute(Event event)
         return SscStopAttackingAction::Execute(event);
 
     Unit* hydross = FindThreatTarget(bot, "hydross the unstable");
-    return hydross && StopAttackingTarget(bot, *hydross);
+    return hydross && StopAttackingTarget(bot, hydross);
 }
 
 bool SscSelectTargetForHoldAction::isUseful()
@@ -299,6 +300,8 @@ bool MoveStraightTo(PlayerbotAI* botAI, float x, float y, float z, MovementPrior
         G3D::Vector3(x, y, z),
     };
 
+    if (Steering::Refuses(botAI))
+        return false;
     MotionMaster* motionMaster = bot->GetMotionMaster();
     motionMaster->Clear();
     motionMaster->MoveSplinePath(&path);
@@ -1143,7 +1146,7 @@ bool FathomLordKarathressAssignDpsPriorityAction::Execute(Event /*event*/)
             if (AI_VALUE(Unit*, "current target") != karathress)
                 return false;
 
-            return StopAttackingTarget(bot, *karathress);
+            return StopAttackingTarget(bot, karathress);
         }
 
         target = karathress;
@@ -2380,8 +2383,11 @@ bool LadyVashjReturnToTheGroundAction::Execute(Event /*event*/)
 
     bot->AttackStop();
     bot->CastStop();
-    bot->StopMoving();
-    bot->GetMotionMaster()->Clear();
+    if (!Steering::Refuses(botAI))
+    {
+        bot->StopMoving();
+        bot->GetMotionMaster()->Clear();
+    }
     bot->NearTeleportTo(x, y, floorZ, bot->GetOrientation());
 
     return true;

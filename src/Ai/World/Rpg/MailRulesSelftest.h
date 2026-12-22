@@ -13,9 +13,10 @@
 #include <vector>
 
 #include "MailRules.h"
+#include "UnspentRules.h"
 
-// The scenarios of the mail rules (MailRules.h), shared by tests/mail-rules-selftest.cpp and the console's
-// "playerbots mail selftest". Each scenario adds its decisions to lines; a failed check adds a "FAIL:" line.
+// The scenarios of the mail rules (MailRules.h), run by tests/mail-rules-selftest.cpp.
+// Each scenario adds its decisions to lines; a failed check adds a "FAIL:" line.
 namespace BankMail
 {
 namespace MailSelftestDetail
@@ -276,6 +277,212 @@ inline void CheckErrandWorth(Checker& checker, std::vector<std::string>& lines)
     checker.Check(plan.seenAfter == MAIL_WORTH_CAP && plan.verdicts[0].worthLeft == MAIL_WORTH_CAP,
                   "seen worth saturates");
 }
+
+inline MailItemIn MakeUntakeable(uint32_t guid, uint32_t worth)
+{
+    MailItemIn item = MakeItem(guid, worth);
+    item.untakeable = true;
+    return item;
+}
+
+inline void CheckUnique(Checker& checker)
+{
+    VisitPlan const a = PlanMailVisit({MakeMail(1, 0, {MakeUntakeable(11, 5000)})}, Space(10), MailOptions{});
+    checker.Show("an untakeable item", a);
+    checker.Check(a.verdicts[0].choice == MailChoice::Leave && a.verdicts[0].reason == MailReason::Unique,
+                  "an untakeable item is left as unique");
+    checker.Check(a.itemsTaken == 0 && CountSteps(a, StepKind::TakeItem) == 0 && CountSteps(a, StepKind::Delete) == 0,
+                  "no take and no delete for it");
+    checker.Check(a.seenAfter == 0 && a.verdicts[0].worthLeft == 0, "it adds 0 to the seen worth");
+
+    VisitPlan const b = PlanMailVisit({MakeMail(1, 0, {MakeItem(11, 5000)})}, Space(10), MailOptions{});
+    checker.Check(b.itemsTaken == 1 && b.deletes == 1 && b.seenAfter == 0, "the same item, not held: taken");
+
+    VisitPlan const c = PlanMailVisit({MakeMail(1, 0, {MakeUntakeable(11, 5000)}), MakeMail(2, 0, {MakeItem(21, 50)})},
+                                      Space(10), MailOptions{});
+    checker.Show("a copy and an ordinary mail", c);
+    checker.Check(c.itemsTaken == 1 && HasStep(c, StepKind::TakeItem, 2, 21) && HasStep(c, StepKind::Delete, 2),
+                  "the ordinary item is taken and its mail deleted");
+    checker.Check(c.verdicts[0].reason == MailReason::Unique && c.seenAfter == 0 && c.deletes == 1,
+                  "the copy stays as unique with no seen worth");
+
+    VisitPlan const d =
+        PlanMailVisit({MakeMail(1, 0, {MakeUntakeable(11, 5000), MakeItem(12, 300)})}, Space(0), MailOptions{});
+    checker.Check(d.verdicts[0].reason == MailReason::NoSpace && d.seenAfter == 300,
+                  "a real no-space item keeps its reason and worth; the untakeable adds none");
+
+    uint32_t const none = MailErrandWorth(0, DEFAULT_WORTH, 0, 0, DEFAULT_ORDERLINESS_WEIGHT);
+    checker.Check(std::string(ReasonWord(MailReason::Unique)) == "unique", "the reason word is unique");
+    checker.Check(MailErrandWorth(0, DEFAULT_WORTH, a.seenAfter, 0, DEFAULT_ORDERLINESS_WEIGHT) == none,
+                  "an untakeable mail opens no detour");
+}
+inline void CheckWaiting(Checker& checker)
+{
+    VisitPlan const left = PlanMailVisit({MakeMail(1, 0, {MakeItem(11, 5000)})}, Space(0), MailOptions{});
+    uint32_t const expected = UnseenCopper({{1, 4000}, {2, 700}}, SeenMailIds(left));
+    checker.Check(left.seenAfter == 5000 && expected == 700,
+                  "an auction item left for space is seen worth only, not expected again");
+    checker.Check(MailErrandWorth(0, DEFAULT_WORTH, left.seenAfter, expected, DEFAULT_ORDERLINESS_WEIGHT) == 5700,
+                  "the mail's worth counts it once");
+
+    std::vector<MailIn> const copy = {MakeMail(1, 0, {MakeUntakeable(11, 5000)})};
+    MailOptions options;
+    options.uniqueMails = UniqueMailIds(PlanMailVisit(copy, Space(10), options));
+    checker.Check(options.uniqueMails == std::vector<uint32_t>{1}, "a mail left for unique copies is remembered");
+
+    VisitPlan const again = PlanMailVisit(copy, Space(10), options);
+    checker.Show("a remembered copy, still held", again);
+    checker.Check(again.mailsOpened == 0 && again.steps.empty() && again.itemsLeft == 0 &&
+                      again.verdicts[0].choice == MailChoice::Skip && again.verdicts[0].reason == MailReason::Unique,
+                  "it is not planned again while the bot holds the item");
+    checker.Check(UniqueMailIds(again) == options.uniqueMails, "a skipped mail stays remembered");
+
+    VisitPlan const freed = PlanMailVisit({MakeMail(1, 0, {MakeItem(11, 5000)})}, Space(10), options);
+    checker.Check(freed.mailsOpened == 1 && freed.itemsTaken == 1 && freed.deletes == 1,
+                  "once the bot does not hold it, the mail is opened and taken");
+    VisitPlan const full =
+        PlanMailVisit({MakeMail(1, 0, {MakeUntakeable(11, 5000), MakeItem(12, 300)})}, Space(0), MailOptions{});
+    checker.Check(UniqueMailIds(full).empty(), "a mail with an item left for space is not remembered as unique");
+}
+
+// Planner PW12: the unspent record (UnspentRules.h). The mail half is stored from a real plan's verdicts
+inline UnspentNow NowAt(uint32_t freeSlots, uint32_t waiting = 0, uint32_t expected = 0)
+{
+    UnspentNow now;
+    now.level = 20;
+    now.freeSlots = freeSlots;
+    now.waiting = waiting;
+    now.expected = expected;
+    return now;
+}
+
+inline void CheckUnspentMail(Checker& checker)
+{
+    // EC43: the bank record stores a visit that moved nothing, and holds at no more room and no more due
+    UnspentBank const idle = BankLeft(true, 2, 3, 1);
+    checker.Check(idle.on && idle.freeSlots == 2 && idle.due == 3 && idle.deposit == 1 && !BankLeft(false, 2, 3, 1).on,
+                  "a bank visit that moved nothing stores room and due count; one that moved something stores none");
+    checker.Check(BankStands(idle, 2, 3, 1) && BankStands(idle, 1, 2, 0) && !BankStands(idle, 3, 3, 1) &&
+                      !BankStands(idle, 2, 4, 1) && !BankStands(idle, 2, 3, 2),
+                  "the bank record holds at the same or less room, due and deposit slots, and ends at more of any");
+    std::vector<MailIn> const mails = {MakeMail(1, 0, {MakeItem(11, 5000)})};
+    VisitPlan const full = PlanMailVisit(mails, Space(0), MailOptions{});
+    UnspentRecord record;
+    record.mail = MailLeft(LeftForSpace(full.verdicts), 0, 0, 0);
+    checker.Check(record.mail.on && record.mail.freeSlots == 0, "a no_space leave stores the bot's free slots");
+
+    UnspentOffer const same = CountedOffer(record, NowAt(0), {5000, 0, 0});
+    checker.Check(same.seenCopper == 0 && record.mail.on,
+                  "same free slots, no new mail: the seen worth is not offered");
+
+    UnspentRecord later = record;
+    checker.Check(CountedOffer(later, NowAt(0), {5000, 0, 0}).seenCopper == 0 &&
+                      CountedOffer(later, NowAt(0), {5000, 0, 0}).seenCopper == 0,
+                  "it keeps holding at every check while nothing changes");
+
+    UnspentRecord freed = record;
+    checker.Check(CountedOffer(freed, NowAt(1), {5000, 0, 0}).seenCopper == 5000 && !freed.mail.on,
+                  "one more free slot: the seen worth is offered again and the record ends");
+    checker.Check(CountedOffer(freed, NowAt(0), {5000, 0, 0}).seenCopper == 5000,
+                  "an ended record does not hold again when the slots fall back (it ends by a change)");
+
+    UnspentRecord mailed = record;
+    checker.Check(CountedOffer(mailed, NowAt(0, 1), {5000, 0, 0}).seenCopper == 5000 && !mailed.mail.on,
+                  "a new unread mail ends it");
+    UnspentRecord sold = record;
+    checker.Check(CountedOffer(sold, NowAt(0, 0, 700), {5000, 0, 0}).seenCopper == 5000 && !sold.mail.on,
+                  "a sale's mail (more copper expected) ends it");
+
+    checker.Check(
+        MailStands(record.mail, 0, 0, 0) && !MailStands(record.mail, 1, 0, 0) && !MailStands(UnspentMail{}, 0, 0, 0),
+        "the errand trigger's read: holds at the same slots, not above them, not without a record");
+
+    VisitPlan const took = PlanMailVisit(mails, Space(5), MailOptions{});
+    checker.Check(!MailLeft(LeftForSpace(took.verdicts), 5, 0, 0).on, "a visit that took everything stores no record");
+    MailOptions refusing;
+    refusing.refusedItems = {11};
+    VisitPlan const refused = PlanMailVisit(mails, Space(5), refusing);
+    checker.Check(refused.itemsLeft == 1 && !LeftForSpace(refused.verdicts) &&
+                      !MailLeft(LeftForSpace(refused.verdicts), 5, 0, 0).on,
+                  "an item the core refused is not a leave for room: no record");
+    VisitPlan const copy = PlanMailVisit({MakeMail(1, 0, {MakeUntakeable(11, 5000)})}, Space(0), MailOptions{});
+    checker.Check(!LeftForSpace(copy.verdicts), "a unique copy left is not a leave for room: no record");
+}
+
+inline void CheckUnspentAuction(Checker& checker)
+{
+    // Held lots: the gain is read at the first check after the visit, and the level is the visit's
+    UnspentRecord record;
+    record.auction = AuctionLeft(20, true, false);
+    UnspentNow now = NowAt(0);
+    now.gainKnown = true;
+    now.stockGain = 4000;
+    checker.Check(CountedOffer(record, now, {0, 4000, 0}).stockGain == 0 && record.auction.heldSettled,
+                  "a held lot: the first check after the visit reads the stock and offers none of it");
+    checker.Check(CountedOffer(record, now, {0, 4000, 0}).stockGain == 0, "same level, same gain: no auction offer");
+
+    UnspentRecord rose = record;
+    now.stockGain = 4001;
+    checker.Check(CountedOffer(rose, now, {0, 4001, 0}).stockGain == 4001 && !rose.auction.held,
+                  "a gain above the one held (a new stack, a better price): the stock is offered and the record ends");
+
+    UnspentRecord fell = record;
+    now.stockGain = 1000;
+    checker.Check(CountedOffer(fell, now, {0, 1000, 0}).stockGain == 0 && fell.auction.gain == 1000,
+                  "a gain that fell (a lot sold off) lowers the line and offers nothing");
+    now.stockGain = 3000;
+    checker.Check(CountedOffer(fell, now, {0, 3000, 0}).stockGain == 3000,
+                  "a rise from the lowered line is new stock and is offered, though under the first gain");
+
+    UnspentRecord leveled = record;
+    UnspentNow up = NowAt(0);
+    up.level = 21;
+    up.gainKnown = true;
+    up.stockGain = 4000;
+    checker.Check(CountedOffer(leveled, up, {0, 4000, 0}).stockGain == 4000 && !leveled.auction.held,
+                  "another level: the stock is offered and the record ends");
+
+    UnspentRecord kept;
+    kept.auction = AuctionLeft(20, false, false);
+    now.stockGain = 4000;
+    checker.Check(CountedOffer(kept, now, {0, 4000, 0}).stockGain == 4000,
+                  "a visit that held no lot in the bags leaves no stock record");
+
+    // Wanted lines no live lot satisfied: the same purse and no better lines buy nothing more
+    UnspentRecord wanted;
+    wanted.auction = AuctionLeft(20, false, true);
+    UnspentNow idle = NowAt(0);
+    idle.wantedWorth = 800;
+    idle.spendable = 4000;
+    checker.Check(CountedOffer(wanted, idle, {0, 0, 800}).wantedWorth == 0 && wanted.auction.wantedSettled,
+                  "a visit that bought nothing: the wanted lines are not offered again at the same purse");
+    UnspentRecord poorer = wanted;
+    idle.spendable = 3000;
+    checker.Check(CountedOffer(poorer, idle, {0, 0, 700}).wantedWorth == 0,
+                  "less gold can buy no more than the visit could: still no offer");
+    idle.spendable = 4000;
+    UnspentRecord richer = wanted;
+    idle.spendable = 4001;
+    checker.Check(CountedOffer(richer, idle, {0, 0, 800}).wantedWorth == 800 && !richer.auction.wanted,
+                  "more gold to spend: the wanted lines are offered and the record ends");
+    UnspentRecord line = wanted;
+    idle.spendable = 4000;
+    idle.wantedWorth = 1200;
+    checker.Check(CountedOffer(line, idle, {0, 0, 1200}).wantedWorth == 1200 && !line.auction.wanted,
+                  "a new wanted line (more worth): offered and the record ends");
+
+    UnspentRecord acted;
+    acted.auction = AuctionLeft(20, false, false);
+    idle.wantedWorth = 800;
+    checker.Check(CountedOffer(acted, idle, {0, 0, 800}).wantedWorth == 800,
+                  "a visit that listed or bought something leaves no wanted record");
+
+    // A visit's record replaces the one before it
+    UnspentRecord replaced;
+    replaced.auction = AuctionLeft(20, true, true);
+    replaced.auction = AuctionLeft(20, false, false);
+    checker.Check(!replaced.auction.held && !replaced.auction.wanted, "the next visit's end replaces the record");
+}
 }  // namespace MailSelftestDetail
 
 // Runs every scenario; returns the checks run and failed
@@ -291,6 +498,10 @@ inline MailSelftestDetail::Result RunMailRulesSelftest(std::vector<std::string>&
     CheckMoneyAndBigItem(checker);
     CheckStacksAndRefusals(checker);
     CheckErrandWorth(checker, lines);
+    CheckUnique(checker);
+    CheckWaiting(checker);
+    CheckUnspentMail(checker);
+    CheckUnspentAuction(checker);
     lines.push_back("MAIL selftest: " + std::to_string(result.checks) + " checks, " + std::to_string(result.failed) +
                     " failed" + (result.failed ? "" : " (PASS)"));
     return result;

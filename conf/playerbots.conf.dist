@@ -331,13 +331,14 @@ Playerbots.TwoRoundsGearInit = 0
 Playerbots.FreeMethodLoot = 0
 
 # Bots' Roll level bots will use for items they Need (0 = pass, 1 = greed, 2 = need)
-# Default: 1 (greed)
-Playerbots.LootNeedRollLevel = 1
+# Bots Need a weapon or armour piece only when it is an upgrade worth something to them
+# Default: 2 (need)
+Playerbots.LootNeedRollLevel = 2
 
 # Enable bots to roll GREED on items (global toggle)
 # If disabled, bots will PASS instead of GREED on all items
-# Default: 0 (disabled - bots only NEED or PASS)
-Playerbots.LootGreedRollLevel = 0
+# Default: 1 (enabled)
+Playerbots.LootGreedRollLevel = 1
 
 # Enable bots to roll on recipes. Will NEED on learnable profession recipes they don't already know
 # Bots will roll GREED on BoE recipes they can't learn if LootRollGreed is enabled.
@@ -501,10 +502,6 @@ Playerbots.DropObsoleteQuests = 1
 # Auto add dungeon/raid strategies when entering the instance if implemented
 Playerbots.ApplyInstanceStrategies = 1
 
-# Enable auto avoid aoe strategy
-# Default: 1 (enabled)
-Playerbots.AutoAvoidAoe = 1
-
 # Only avoid aoe spells with a radius smaller than this value
 Playerbots.MaxAoeAvoidRadius = 15.0
 
@@ -664,8 +661,8 @@ Playerbots.AutoGearScoreLimit = 0
 # "raid" (bots use certain cheats implemented into raid strategies)
 # To use multiple cheats, separate them by commas below (e.g., to enable all, use "gold,health,mana,power,raid,taxi")
 # Default: food, taxi, and raid are enabled
-# "food" no longer feeds persistent bots (random bots that keep their possessions under honest travel, outside
-# Playerbots.Upkeep.HandoutShare): they eat and drink what they bought, looted or conjured, and rest without it
+# "food" no longer feeds persistent bots (random bots that keep their possessions under honest travel): they eat and
+# drink what they bought, looted or conjured, and rest without it
 Playerbots.BotCheats = "food,taxi,raid"
 
 # List of attunement quests (comma-separated list of quest IDs) that are automatically completed for all bots.
@@ -802,6 +799,12 @@ Playerbots.DisableDeathKnightLogin = 0
 # and 8 rows plus the middle talent of the 9th row for bots from level 61 until level 71
 # Default: 0 (disabled)
 Playerbots.LimitTalentsExpansion = 0
+
+# The PvP set's margin (loadouts). A random bot that enters a battleground or arena puts on the PvP items it keeps
+# in its loadout store, slot by slot, unless an item's PvP score (resilience counted) is below this share of the worn
+# item's score; at the leave the same PvE items go back on. Nothing is created or destroyed by the swap.
+# Default: 0.85
+Playerbots.Loadout.Swap.Margin = 0.85
 
 # Configure randombot trading (0: Disabled, 1: Enabled, 2: Only Buy, 3: Only Sell)
 # Default: 1 (enabled)
@@ -955,6 +958,46 @@ Playerbots.Population.Retire.MaxPerHour = 10
 # Description: Test toggle: retire the max-level range down to this many bots. 0 = off: it retires nothing.
 # Default: 0
 Playerbots.Population.Retire.TestTarget = 0
+
+# Level-1 stream (global progression), on where Playerbots.Population.FollowTargets is and Stream.PerHour is above 0:
+# new random bots enter at level 1 at a steady pace by the server's uptime, each of the race and class furthest below
+# its share (factions equal, the races of a faction equal, a class at most 40 % of a race) among those whose
+# start area has room, on a free slot of a roster account, up to the roster's ceiling
+# (Rotation.RosterSize, or the online cap where that is larger). While it is on, a start creates no roster characters
+# (the accounts are still sized for the ceiling), and the login's "Can't log-in all the requested bots" error is
+# silent while the roster holds fewer bots than the online count. A stop loses at most a part of one bot; a wait (no
+# start area with room, the ceiling, a running resize) owes nothing: the stream goes on at its rate afterwards,
+# without a burst. Re-read on ".reload config"; a changed rate gives no burst either.
+# At the ceiling it goes on at Stream.PerHour (never the opening's pace) by deleting a character for each new one:
+# an offline random bot at the level cap that no real player has met (no acquaintance, guild with a real player,
+# friend list, arena team, group, guild leadership or ladder roster), of the race and class furthest above its
+# share; it waits at the ceiling while there is none. While it is on, the bots at the level cap go offline first.
+
+# Playerbots.Population.Stream.PerHour
+# Description: New level-1 bots per running hour. 0 = off (the opening too).
+# Default: 0
+Playerbots.Population.Stream.PerHour = 0
+
+# Playerbots.Population.Stream.Opening
+# Description: While the roster holds fewer bots than this, the stream makes a bot every 5 seconds (a fresh
+#              server's first wave), or faster where PerHour is higher. 0 = no opening.
+# Default: 0
+Playerbots.Population.Stream.Opening = 0
+
+# Playerbots.Population.Stream.StartAreaLimit
+# Description: A start area takes new bots while fewer than this many roster bots of level 5 or lower belong to it
+#              by race (eight areas: dwarves and gnomes share one, orcs and trolls share one). 0 = no limit.
+# Default: 0
+Playerbots.Population.Stream.StartAreaLimit = 0
+
+# Playerbots.Population.Stream.DeathKnightPercent
+# Description: Death Knights are a tenth class of every race, made at the heroic start level (55) while they may be
+#              made (Playerbots.DisableDeathKnightLogin = 0, the Wrath expansion, a level cap of 55 or more). A new
+#              bot is one, of the race furthest below its share, while Death Knights hold less than a tenth of the
+#              roster's bots of level 55 and up, up to this percent of the stream's creations, so the start areas
+#              keep the rest. The start area limit does not apply to them. 0 = the stream makes none.
+# Default: 25
+Playerbots.Population.Stream.DeathKnightPercent = 25
 
 #
 #
@@ -1280,10 +1323,6 @@ Playerbots.ResetBotLevel.ExcludeNames =
 # GEAR
 #
 
-# Randombots automatically receive upgraded equipment on levelup
-# Default: 1 (enabled)
-Playerbots.AutoUpgradeEquip = 1
-
 # Enable/disable which (if any) randombots preserve their current equipment and spec during login
 # and periodic randomization (i.e., persistence).
 # Default: 1 (enabled)
@@ -1392,7 +1431,7 @@ Playerbots.ExcludedHunterPetFamilies = ""
 
 # Headless test player (for unattended tests; 1 = on, 0 = off)
 # Enables the GM/console commands
-#   .playerbots testplayer login <character> [route=<name>]
+#   .playerbots testplayer login <character> [route=<name>] [race=<id>] [class=<id>]
 #   .playerbots testplayer route <name>|none
 #   .playerbots testplayer logout
 #   .playerbots testplayer status
@@ -1400,12 +1439,24 @@ Playerbots.ExcludedHunterPetFamilies = ""
 #   .playerbots testplayer group <character>|none
 # They log a character of the account below in through a server-side session without a client and without bot AI,
 # so the bots count it as a real player (the force-active rules above apply), and walk it along a named route in a
-# loop (stormwind-loop, elwynn-questing). A missing character is created (human warrior). The account must exist
+# loop (stormwind-loop, elwynn-questing). A missing character is created (human warrior, or the race and class
+# ids given). The account must exist
 # and must not be a random-bot account. The test player does not count as a real player for
 # DisabledWithoutRealPlayer = 1 (it is not registered with the session manager); leave that option at 0 for tests.
 #
 Playerbots.TestPlayer.Enable = 0
 Playerbots.TestPlayer.Account = "WBTEST"
+
+# Login watch (global progression GP38; 1 = on, 0 = off): a real player entering the world watches an online bot of
+# its own race and class, as ".playerbots watch <bot>" makes every player watch one (the camera on the bot, the body
+# near it, invisible, its level, money, items and quests the bot's copy, the bot's decisions as system lines). The
+# first bot by guid at the first login, the same one again at a relog while it is online, the next one by guid when it
+# logs out; ".playerbots watch next" (any player) goes to the next one, round the list. No bot of that race and class
+# online: a normal login (".playerbots watch next" asks again). The watch overwrites the watching character's level,
+# money, equipment, bags and quests and makes it a game master; the world log and the bots' starters leave a watcher
+# out. A named watch (".playerbots watch <bot>") wins while it lasts. Read once a second: ".reload config" switches it.
+# On only on worlds (the hub's world overlays): a test tool, never on a server with players
+Playerbots.Watch.OnLogin = 0
 
 # PvP test harness (for unattended tests; 1 = on, 0 = off)
 # Read once at startup: a ".reload config" does not switch it. With 0 the harness hooks are not registered (the log
@@ -1477,6 +1528,17 @@ Playerbots.PvpTest.FightLocation = "0 -436.657 -581.254 53.5944 1.25917"
 # pass (a registration the skips lack). Costs those guard tests per update while on.
 Playerbots.Test.MissLog = 0
 
+# Test only (the questing test, questing WQ37): 1 makes the planner keep only the goals that serve levelling (quests,
+# the move to the next quest zone, rest, the hearthstone, a bag, an errand for full bags or a repair; money only while
+# a due repair or training is beyond the bot's gold) and turns a planner bot's idle fallback into a rest. A goal row
+# skipped:questing_only names the dropped ones. Read again on .reload config. Bots led by a player keep their own ways.
+Playerbots.Test.QuestingOnly = 0
+
+# Questing draw control group (questing-4 QU49): bots whose guid satisfies (guid / 10) % 100 < this value draw nothing
+# among equal new quest starts in their zone and keep the route without the draw; 0 = every bot draws. A switch for
+# the nights' comparison of the two groups. Read at the start (0..100).
+Playerbots.Questing.DrawControlPercent = 10
+
 # World log (on when Dir is set)
 # The server writes the world log to Dir, the session folder the hub's tools/ac.js sets on every start (empty = off):
 # append-only CSV segments per stream (event, state, meta, decision, recorder), each with a header row, named
@@ -1488,10 +1550,10 @@ Playerbots.Test.MissLog = 0
 # QueueRows (1..10000000): rows per stream that may wait for the writer; more are dropped and counted (meta drops rows
 # every hour and at stop). The three numbers are re-read on .reload config (a meta reload row).
 # Event rows (every player, real players too) include GoldIn/GoldOut (copper), ItemIn/ItemOut (item id, count), Death
-# (creature, player, player_pet, environment), DeathReturn, QuestDone (quest id), PvpKill/PvpDeath (other player's
-# guid; arena, battleground, world), Honesty<Kind> (module shortcuts), Stuck and Travel. The source of gold and of a
-# return from death is the bot action that ran, as a word (loot, quest, vendor, repair, train, flight, mail, trade,
-# corpse, spirit_healer) or the action's name, else "other".
+# (creature, player, player_pet, environment), Resurrect (spirit_healer, corpse, spell, other), QuestDone (quest id),
+# PvpKill/PvpDeath (other player's guid; arena, battleground, world), Honesty<Kind> (module shortcuts), Stuck and
+# Travel. The source of gold is the bot action that ran, as a word (loot, quest, vendor, repair, train, flight, mail,
+# trade) or the action's name, else "other".
 # Recorder (bots): each bot keeps a ring of its last RecorderSeconds (0..3600, 0 = off): a position a second, the last
 # RecorderActions (1..4096) actions its non-combat and dead engines executed with trigger and result (the combat
 # engine's are left out), its last RecorderEvents (1..4096) events. A trigger dumps the ring as one case on the
@@ -1500,6 +1562,11 @@ Playerbots.Test.MissLog = 0
 # per bot per RecorderCooldownSeconds (0..86400); a mark (the user's request) ignores it. About 9.5 KB per bot with
 # the defaults (meta start row ring_bytes).
 # Ring sizes apply to rings allocated after a reload; the cooldown too.
+# StallMs (1..60000): a slow update's limit. A bot's update, its engine's tick, the world hook, the random-bot
+# manager's tick or a part of the core's world update that takes longer writes a Stall event (src the longest
+# PerfMonitor operation begun inside it, id the thread's CPU ms, amount the wall ms; bot 0 for the server) and a
+# [Stall] line in Playerbots.log with the bot's status and the longest operation of each kind. Not before the end of
+# startup and the random-bot manager's first logins. Re-read on .reload config.
 # Console: "playerbots worldlog status" (rows written, dropped and waiting per stream; the recorder's rings and cases),
 # "playerbots worldlog selftest", "playerbots worldlog case <bot>" (a case of that bot now). In game (any player):
 # ".wlog mark <text>" (a mark row at your place and a case of each bot within 60 yd).
@@ -1508,6 +1575,7 @@ Playerbots.WorldLog.Dir = ""
 Playerbots.WorldLog.StateSeconds = 60
 Playerbots.WorldLog.SegmentMinutes = 60
 Playerbots.WorldLog.QueueRows = 200000
+Playerbots.WorldLog.StallMs = 250
 
 # Acquaintances
 # The server records which random bots each real player has met and how well: one row per (player, bot)
@@ -1541,6 +1609,146 @@ Playerbots.WorldLog.QueueRows = 200000
 # and bounds are in src/Bot/AcquaintanceConfig.h; "playerbots config Playerbots.Acquaintance." prints them).
 #
 Playerbots.Acquaintance.GuildSampleSeconds = 60
+
+# Friendships of random bots (groups and guilds WS11a)
+# Two random bots become friends by spending time in the same group and by finishing a purpose together. One row per
+# pair in the playerbots table playerbots_friendship (the smaller guid first) with its score, grouped seconds and goals;
+# real players' acquaintances are the table above. The group time is sampled every
+# Playerbots.Acquaintance.GroupSampleSeconds; changed pairs are written every FlushSeconds (5..3600) and at shutdown.
+# Score: PointsPerGroupMinute per full minute grouped, PointsPerGoal per purpose ended done, capped at MaxScore. A
+# pair at FriendScore or more are friends; a bot keeps MaxFriends friends at most, and over it the weakest leaves (the
+# pair is erased for both bots). Pairs below FriendScore do not count against the cap. The score fades linearly to 0
+# over FadeSeconds (10..315360000) of running time apart; a pair apart that long is gone.
+# Console: .playerbots friends [<bot>] | check <bot> pairs=N seconds=S goals=G (any player); friends set <bot> <bot>
+# <minutes> (GM; 0 erases the pair).
+# Only FadeSeconds is listed below (a scenario sets it to seconds); the other keys keep their defaults until a line
+# sets them (the defaults and bounds are in src/Bot/FriendsConfig.h; "playerbots config Playerbots.Friends." prints
+# them).
+#
+Playerbots.Friends.FadeSeconds = 1209600
+
+# Assembly: a bot asks for members (groups and guilds WS12b)
+# A request is a purpose in the state assembling (playerbots_group_purpose: its needs and current step). Its steps
+# run in order: friends (online friends), guild (online guild members), earshot (bots within yell range of the
+# asker), zone (the asker's zone), city (the asker walks to its side's nearest capital and offers there as earshot and
+# zone do); each offers the open slots to the random bots of the asker's side that fit and that no purpose holds,
+# waits its seconds for answers, and passes the open slots on. The deadline, or no step left, ends the request
+# failed; its asker does not ask for the same kind and target again for MemorySeconds (kept in memory only). The step
+# seconds are 1..3600 (CitySeconds 1..7200, from the asker's arrival in the capital; the deadline bounds its walk),
+# the deadline when the console names none and the memory 1..604800.
+# A meet ends done when all stand at the meeting place (ready). A dungeon (dungeons WD5c) goes on there: the request
+# is handed over and the party's tank takes the lead; until the run's `start` row the purpose's deadline is
+# DungeonRunSeconds (60..604800) from the hand-over, and at the `start` row (dungeons-2 WE5) it becomes
+# DungeonRunSeconds from the start, the bound of the run; the run's end ends it before. A party that set out (a
+# `setout` row) and is not all inside one instance of the dungeon DungeonEntrySeconds (10..3600) after it ends failed,
+# never_in, and its members are released (a questing group quests on). The run's end (done when all is cleared, else
+# failed) waits until no bot member stands in a dungeon, so the members leave the group outside; at the latest
+# DungeonLeaveSeconds (1..3600) after the run ended. An elite request (groups and guilds WS3b; target: the quest) goes
+# on there too: the request is handed over and the party quests on as a questing group; a grouped bot asks only from
+# its questing group, whose purpose assembles the slots into the group and quests on after the request, however it
+# ends.
+# DungeonParties (1..1000, dungeons WD5e-ii, WE4): the dungeon parties running at once (purposes at Ready or later; an
+# ask is not counted) never fall below this; a bot's own dungeon request at the limit is refused, and a dungeon option
+# at the limit is dropped as `cap`. A party that fills past the limit stays.
+# DungeonPartiesPerHundred (0..1000, dungeons WE4): the limit is the larger of DungeonParties and this many parties per
+# hundred online bots (0: only DungeonParties).
+# DungeonProvisionsWaitSeconds (1..3600, dungeons WD5f): a dungeon party at Ready waits at its provisions place (its
+# meeting place) until every online bot member is provisioned, members short of food or water buying at the vendor
+# there, at most this long; then it sets out (a `setout` row). A party without a provisions place sets out at once.
+# DungeonQuestBoundYards (0..2000, dungeons WD27): within the same wait each member walks to the givers of the
+# dungeon's quests it can take (those that end inside it or whose objectives lie inside) that stand within so many
+# yards of the meeting place and takes them, and a member holding a shareable one shares it; the party waits for these
+# takes as for provisions, at most the wait (also without a provisions place). A giver farther away is not walked to.
+# Console: .playerbots assembly want <bot> <kind> <slots> <steps> <map> <x> <y> <z> [<seconds> [<target>]] (GM;
+# kinds meet, dungeon, elite; slots as <role><min>-<max>,.. with roles a t h d, steps as digits 12345) | assembly
+# list (any player).
+# Console: .playerbots dungeon want <bot> <catalogue id> (GM): the bot's own dungeon request, as its goal makes it.
+#
+Playerbots.Assembly.FriendsSeconds = 20
+Playerbots.Assembly.GuildSeconds = 20
+Playerbots.Assembly.EarshotSeconds = 15
+Playerbots.Assembly.ZoneSeconds = 20
+Playerbots.Assembly.CitySeconds = 600
+Playerbots.Assembly.DeadlineSeconds = 3600
+Playerbots.Assembly.MemorySeconds = 1800
+Playerbots.Assembly.DungeonRunSeconds = 14400
+Playerbots.Assembly.DungeonLeaveSeconds = 900
+Playerbots.Assembly.DungeonEntrySeconds = 1800
+Playerbots.Assembly.DungeonParties = 10
+Playerbots.Assembly.DungeonPartiesPerHundred = 1
+Playerbots.Assembly.DungeonProvisionsWaitSeconds = 120
+Playerbots.Assembly.DungeonQuestBoundYards = 250
+
+# A dungeon run across a server stop (dungeons WD9c)
+# Console `.playerbots dungeon prepare <seconds>` (GM) holds every running dungeon run and saves one row per run in
+# playerbots_dungeon_run once all are settled (every member online, alive, inside, not in transfer or a fight, no loot
+# roll open), at the latest after <seconds>; `dungeon prepare cancel` returns them to running and deletes the rows;
+# `dungeon runs` lists the preparation and the runs. At the next start every member of a saved run logs in at once.
+# RestoreWaitSeconds (1..3600, tentative): a settled run resumes once every check holds (members inside and alive,
+# the roster, the instance's kills and the driver's format unchanged); otherwise, and for a run saved unsettled, its
+# purpose ends failed with the reason (`end abandoned <reason>`) at the latest this long after the start.
+#
+Playerbots.Dungeon.RestoreWaitSeconds = 300
+
+# Quest groups: who joins, stays and leaves (groups and guilds WS2b)
+# A member compares what it earns per minute on the group's shared route with what it would earn on its own; its
+# minutes on the shared route are those of its own stops and the walks to them (helping costs it nothing), and a member
+# with no stop of its own there stays. It stays while the shared rate is at least its own less the margin:
+# StayMarginPercent, widened towards MaxStayMarginPercent by its friendship with a member (fully at CloseFriendScore)
+# and by its sociability, each for half, and in a pair by PairBonusPercent more. A bot joins when its shared rate is
+# above its own times the bar: a pair's lies PairBonusPercent below its own rate, a third member raises it by
+# JoinStepPercent, a fourth by FourthStepPercent more; every member still passes the stay test, at most four are in and
+# no member's level is more than LevelGap from its. A stop change waits WaitSeconds for a member on an errand, waiting
+# out a sickness or running back; a member away AwaySeconds leaves. A pair of bots whose answer was a refusal is not
+# asked again for AskSeconds (a new `left` judgement of either bot forgets it sooner). An elite or group quest the
+# party lacks the fight strength for is offered as asking for the missing members, its minutes the quest's work plus
+# EliteFillSeconds, the expected wait for them (WS3a).
+# Percents 0..50 (PairBonusPercent, JoinStepPercent and FourthStepPercent 1..50), LevelGap 0..10, CloseFriendScore
+# 1..1000000, WaitSeconds 1..3600, AwaySeconds 1..86400, AskSeconds 1..604800, EliteFillSeconds 1..3600.
+# The fit (WS17d): a newcomer's points by the class and spec it adds. FitHealer: a healing spec while the group has no
+# healer; FitNewClass: a class not in the group; FitSameSpec: the points taken off for the same class and spec (a class
+# present in another spec is 0). The join's bar for a third or fourth member moves by that much (a pair's only down),
+# never beyond StayMarginPercent, nor below the stay test; the sight trigger asks the best fit in reach; assembly seats
+# friends first, then the best fit. 0..50 each.
+# FreeForming: free bots form and join quest groups by themselves. 0 is for test runs (only a bot under the test
+# constraint qgroups does); the console command and dungeon group assembly are not affected.
+# AskYards: a lone questing bot, at its planner's moments and when it passes over a quest target tapped by another or
+# left as too strong for it alone, asks whether it quests together with a lone questing bot or a questing group with
+# a free seat it sees within this many yards, whatever either targets (5..100; no farther than the bots' sight).
+# SightSeconds: a lone bot working a quest's field order looks for such players at most this often, seconds, between
+# its planner's moments (1..600).
+# PlanSeconds: a questing group at ready with a member online whose board holds no plan of it this long (no member
+# wrote, or every build gave none) ends `no_plan`, seconds (1..86400; a scenario overlay sets seconds).
+#
+Playerbots.QuestGroup.StayMarginPercent = 10
+Playerbots.QuestGroup.MaxStayMarginPercent = 25
+Playerbots.QuestGroup.JoinStepPercent = 5
+Playerbots.QuestGroup.PairBonusPercent = 20
+Playerbots.QuestGroup.FourthStepPercent = 10
+Playerbots.QuestGroup.LevelGap = 4
+Playerbots.QuestGroup.CloseFriendScore = 200
+Playerbots.QuestGroup.WaitSeconds = 120
+Playerbots.QuestGroup.AwaySeconds = 900
+Playerbots.QuestGroup.AskSeconds = 600
+Playerbots.QuestGroup.EliteFillSeconds = 300
+Playerbots.QuestGroup.FitHealer = 10
+Playerbots.QuestGroup.FitNewClass = 5
+Playerbots.QuestGroup.FitSameSpec = 5
+Playerbots.QuestGroup.FreeForming = 1
+Playerbots.QuestGroup.AskYards = 100
+Playerbots.QuestGroup.SightSeconds = 30
+Playerbots.QuestGroup.PlanSeconds = 600
+
+# A company member's wish (groups-2 GR.9): an own need or a leave it said is done after GraceSeconds unless the
+# person holds it (the bridge's wish_hold); a held wish, or one said, is not said again before HoldSeconds have
+# passed. Bounds: grace 5-600, hold 10-7200 and at least the grace.
+Playerbots.Company.GraceSeconds = 60
+Playerbots.Company.HoldSeconds = 600
+
+# A random bot invited by a person (groups-2 GR.10) knows the person from this acquaintance score on (about 20 per
+# group join, 5 per minute grouped, 10 per talk): below it the bot declines "stranger" unless the company pays on its
+# own; above it, how well it knows the person raises what joining is worth. Bounds 1-1000000.
+Playerbots.Company.KnowScore = 60
 
 # Runtime arena team moves (with Playerbots.Ladder.Role = 1 or 2, below)
 # The GM/console commands .playerbots ladder depart <arenaTeamId> | arrive <arenaTeamId> | status [<id>] move
@@ -1763,9 +1971,9 @@ Playerbots.Natural.Cadence.SkillStretch = 0
 # Mode 1: heartbeat packets (default); Mode 2: one facing spline per leg of at least SplineMinDeg (smaller legs use the
 # heartbeat rule). A moving bot keeps the snap (its path sets its facing). OutsidePvpInSight 1: also out of PvP and
 # out of dungeons and raids, for a bot with a real player within InSightYards (the answer is kept InSightCacheMs).
-# Scripted raid and dungeon facing is untouched. Needs the Natural tactic enabled for the bot
-# (Playerbots.Tactics.Natural.Enable) like the other natural layers. .playerbots tactics selftest turn checks the
-# curve; tactics show prints a "turn:" line; harness counters tactics.turnFlicks, turnWaitMs, faceFails. With
+# Scripted raid and dungeon facing is untouched. Needs the Natural tactic in the bot's tactic mask (the test
+# constraint row tactics) like the other natural layers. .playerbots tactics selftest turn checks the curve;
+# tactics show prints a "turn:" line; harness counters tactics.turnFlicks, turnWaitMs, faceFails. With
 # Playerbots.PerfMonEnabled the rows NaturalTurn::Step (the pre-gate cost), NaturalTurn::Face, NaturalTurn::Packet
 # (heartbeats sent by turns) and NaturalTurn::Snap (snaps at the four points while it is off for the bot) show the
 # cost and the packet counts. Default: off (the instant snap).
@@ -1795,7 +2003,7 @@ Playerbots.Natural.Track.Enable = 0
 # Natural paths (G2c): moving bots do not run in perfect straight lines. With Enable 1 the interior waypoints of a
 # bot's mmap path are moved sideways by a draw of OffsetYardsAtSkill1..99 yards (larger at low skill, spread
 # OffsetSigmaPct per cent), each point validated by the collision check and a ground probe and dropped on failure; a
-# path shorter than MinLegYards stays straight. Needs the Natural tactic here (Playerbots.Tactics.Natural.Enable) and
+# path shorter than MinLegYards stays straight. Needs the Natural tactic in the bot's mask and
 # the bot in Contexts (Arena,Battleground,World); OutsidePvpInSight, InSightYards and InSightCacheMs as in Facing.
 # Offsets.Enable 0 turns the offsets off while keeping the other parts. Each part below has its own flag, default 0:
 #   Curves.Enable  catmullrom curves on open ground
@@ -1817,11 +2025,11 @@ Playerbots.Natural.Path.Walk.Enable = 0
 # or the arena role keep their own cycle). These bots are never resurrected in place, never take the stuck
 # teleport (a bot that makes no progress toward its destination records a Stuck event in the world log, gives
 # the destination up for StuckAvoidSeconds and goes IDLE) and are never randomized, refreshed or teleported while their
-# RPG is busy (not IDLE) or a real player is their master. A dead bot runs back to its corpse; after CorpseRunFailures
-# runs that ended in another death it walks to the spirit healer. Every teleport that remains (level-up, hub, city,
+# RPG is busy (not IDLE) or a real player is their master. A dead bot runs back to its corpse; from the third death
+# in a row at one place it walks to the spirit healer. Every teleport that remains (level-up, hub, city,
 # graveyard) is skipped while a real player is within SightYards of the bot or of the destination, and tried again
 # later; other setups keep the old 150 yd check around the bot. (Ranges: SightYards 0-2000, 0 = no sight check;
-# CorpseRunFailures 0-100; StuckAvoidSeconds 0-86400.) Defaults: 300, 2, 600
+# StuckAvoidSeconds 0-86400.) Defaults: 300, 600
 
 # Route planning over the shipped travel graph, costed in seconds (walk, portal, flight with its fare, ship or
 # zeppelin, hearthstone). RouteThreads workers (read at startup) search off the map threads; an edge on which a bot
@@ -1861,24 +2069,22 @@ Playerbots.Natural.Path.Walk.Enable = 0
 Playerbots.WorldTravel.Traits.AllowEdit = 0
 
 # The planner of persistent bots. Threads workers (read at startup) run planning jobs off the map threads on a
-# snapshot of the bot, built on its map thread when its situation changes (level, zone, life, group), a goal ends, or
-# SnapshotMinutes have passed. A result is used only while the bot is alive, its situation unchanged, the result at
-# most ResultStaleSeconds old and the bot within RecheckYards of where the snapshot was taken; otherwise, and until
-# the planner has an answer, the bot picks its next activity as before. Crowding.RefreshSeconds: how often the live
-# crowding data the planner reads is rebuilt. `.playerbots planner status` shows the counters. (Ranges: Threads
-# 1-8; SnapshotMinutes 1-60; ResultStaleSeconds 5-600; RecheckYards 10-2000;
-# Crowding.RefreshSeconds 1-300.) Defaults: 2, 5, 30, 100, 5
-# Persistent bots outside the A/B group (character guid % 10 = 0 keeps the weighted pick) take their next activity
-# from the planner's ranked goals.
+# snapshot of the bot, built on its map thread when a plan is asked for: its situation changes (level, zone, life,
+# group), a goal or an order ends, or its goal made no progress for some minutes; never by the clock. A result is used
+# while the bot is alive and its situation unchanged, however long it took: a changed situation asks for the next plan
+# at once. Until the planner has an answer the bot waits a few
+# seconds, then rests or wanders until the plan comes. BlockMinutes: how long a planner goal that
+# ended without progress, or whose start was refused, may not start again while the quest log stays as it was (a
+# changed log lifts it sooner). Crowding.RefreshSeconds: how often the live crowding data the planner reads is
+# rebuilt. `.playerbots planner status` shows the counters. (Ranges: Threads 1-16; BlockMinutes 1-240;
+# Crowding.RefreshSeconds 1-300.) Defaults: 16, 10, 5
+# Persistent bots take their next activity from the planner's ranked goals.
 
 # Honest upkeep of persistent bots: free handouts (food, ammo, repairs, trainer spells, weapon skills, riding, mounts,
 # special spells, gold, attunements, keys, reputation, glyphs, talent resets and the like) end
 # kind by kind for them, and they buy and train what they need; a new bot still gets its level's spells, skills and
-# starting history once, and the professions stay as they are. HandoutShare keeps this percent of persistent bots on
-# every handout, chosen by guid so that the world log names the same bots as a cohort: a bot is in the share when
-# (((guid * 2654435761) & 0xFFFFFFFF) >> 16) % 100 < HandoutShare. A test switch for comparisons and forced checks
-# (0-100). Default: 0
-Playerbots.Upkeep.HandoutShare = 0
+# starting history once, and the professions stay as they are. Every persistent bot pays its own way; only bots that
+# keep no possessions (not persistent, or led by a master at a game client) still get the handouts. No option.
 
 # World PvP of persistent bots in the open world (battlegrounds, arenas, dungeons, other bots and PvpTest's fighters
 # keep today's attack on sight). Such a bot attacks another player only in PvP combat it is in or when it enters a
@@ -1919,10 +2125,10 @@ Playerbots.WorldPvp.Enthusiasm.RecoveryPerHour = 15
 # StartCost points at once, and the bot starts only while its value less the cost is still at or above its entering
 # floor (its flee threshold plus what an even fight drains in 20 s), so it does not start and leave at once. Joining a
 # fight and being attacked cost nothing. Recovery of 15 points an hour keeps up about one start per hour at most.
-# StartCostShare is the percent of bots that pay it: a slice of all bots chosen by guid, the same bots as
-# Upkeep.HandoutShare's slice at the same percent, so that the world log names them as a cohort: a bot is in the
-# share when (((guid * 2654435761) & 0xFFFFFFFF) >> 16) % 100 < StartCostShare. A bot in the share gets no KillEdit;
-# one outside it pays nothing and keeps its KillEdit. (Ranges: StartCost 0-1000; StartCostShare 0-100.)
+# StartCostShare is the percent of bots that pay it: a slice of all bots chosen by guid, so that the world log names
+# them as a cohort: a bot is in the share when (((guid * 2654435761) & 0xFFFFFFFF) >> 16) % 100 < StartCostShare. A
+# bot in the share gets no KillEdit; one outside it pays nothing and keeps its KillEdit. (Ranges: StartCost 0-1000;
+# StartCostShare 0-100.)
 # Defaults: 15, 100
 Playerbots.WorldPvp.Enthusiasm.StartCostShare = 100
 
@@ -1952,10 +2158,6 @@ Playerbots.WorldPvp.Enthusiasm.StartCostShare = 100
 # at even to DepletionFactorBehind, and the join threshold's balance term likewise from - JoinBalanceMax through 0 to
 # + JoinBalanceMax. (Ranges: BalanceYards 1-2000; Weight.* 0-100; DepletionFactorLead 0.01-1; DepletionFactorBehind
 # 1-100; BalanceLead 0.51-1; BalanceBehind 0-0.49.) Defaults: 40, 0.25, 0.5, 1, 2, 4, 0.5, 3, 0.75, 0.25
-
-# Item use. Percent of persistent bots chosen by guid that make up the control cohort of the item use comparison:
-# they spend and buff by the old rules, the rest by the new ones (0-100). 0: no control cohort. Default: 0
-Playerbots.ItemUse.ControlShare = 0
 
 # Seconds a depart may wait (members queued, in a battleground or not yet logged out) before it is cancelled: the
 # members log in again and the move ends as failed (5-86400). Default: 600
@@ -2025,29 +2227,36 @@ Playerbots.Ladder.Matchmaker.TimeoutSeconds = 60
 # Default: 1
 
 # PvP gear for ladder bots (a random bot at the maximum level in an arena team; real players and their bots are never
-# touched). The server builds a catalogue at startup from the PvP vendors (npc_vendor rows whose ExtendedCost
-# asks for honor and/or arena points; token costs and items that need a 3v3 or 5v5 rating are left out), grouped into
-# the tiers of Playerbots.PvpGear.TierOrder, and keeps for every ladder bot a stored PvP loadout: one item entry per
-# equipment slot, chosen for the bot's class and spec, in the playerbots table playerbots_pvp_loadout. A missing
-# loadout is created at the base tier at the bot's login. Playerbots.PvpGear.Buy.Enable lets the bots buy upgrades;
-# the bots wear the loadout in arenas and battlegrounds (see below).
-# All loadouts are loaded with one query at startup; a login reads memory only, writes are asynchronous.
+# touched). The server builds a catalogue at startup from the vendors' offers in memory whose ExtendedCost asks for
+# honor and/or arena points (token costs and items that need a 3v3 or 5v5 rating are left out), from the previous
+# level cap + 1 up to the cap (71-80 at 80), grouped into the tiers of Playerbots.PvpGear.TierOrder. Below tier 12 of
+# mod-global-progression the catalogue holds only the items of its open PvP gear steps, one tier per step in the
+# steps' order, also the step items sold for tokens only (worn, never bought); the base tier is then the lowest step.
+# On a test server (an arena server, Playerbots.Ladder.Role = 2, or a lab) it keeps for every ladder bot a PvP loadout
+# in memory: one item entry per equipment slot, chosen for the bot's class and spec. A ladder bot gets one at its login
+# (the items of its stored PvP set, else the base tier), and the ladder grants it into the bot's loadout store (set 1;
+# test-only, logged) at the login, every match entry, a purchase and a pvpgear reset. Playerbots.PvpGear.Buy.Enable
+# lets the ladder bots buy upgrades there. On main a bot buys its PvP set at a PvP vendor. Every bot wears its PvP set
+# in arenas and battlegrounds and its PvE set between matches (the loadout swap); nothing is created or destroyed
+# for a match.
 # Commands: .playerbots pvpgear status | reset [season] [tier] | show <bot> | check [count] [all] | selftest |
 # stats [count] | grant <bot|all> <honor> <arena points>
 # reset starts a season: every online ladder bot gets the given tier (default Playerbots.PvpGear.BaseTier) at once, the
 # other loadouts are deleted and rebuilt at the bot's next login (at the reset's tier until the restart).
 
-# The tiers, lowest first, comma-separated. A tier lists one or more item name prefixes separated by "/": an item named
+# The tiers without a step list (no mod-global-progression or its tier 12), lowest first, comma-separated (empty: PvP
+# gear off, also with the steps). A tier lists one or more item name prefixes separated by "/": an item named
 # "<prefix> Gladiator's ..." belongs to that tier; an item without such a name (e.g. the faction medallions) belongs to
 # the highest tier whose named items start at or below its item level. Unknown prefixes simply match nothing.
 # Default: "Hateful/Savage,Deadly,Furious,Relentless,Wrathful"
 
 # The tier every ladder bot starts a season with (and gets at its first login): a tier name or prefix from
-# Playerbots.PvpGear.TierOrder. A slot the tier has no item for (e.g. the Hateful/Savage vendors sell no weapons) takes
-# the lowest tier above that has one. The slot of the PvP trinket (the medallion that breaks crowd control) is always
-# filled when a tier has one, also for races with a racial that does the same. Within a tier a bot gets only items its
-# arena rating allows (e.g. the Furious weapons are all item level 239 at rating 2350); a slot with no such item takes
-# one from the tiers above, then from the tiers below, and only then one that needs a higher rating.
+# Playerbots.PvpGear.TierOrder (not used with the steps of mod-global-progression). A slot the tier has no item for
+# (e.g. the Hateful/Savage vendors sell no weapons) takes the lowest tier above that has one. The slot of the PvP
+# trinket (the medallion that breaks crowd control) is always filled when a tier has one, also for races with a racial
+# that does the same. Within a tier a bot gets only items its arena rating allows (e.g. the Furious weapons are all item
+# level 239 at rating 2350); a slot with no such item takes one from the tiers above, then from the tiers below, and
+# only then one that needs a higher rating.
 # Default: "" (the first tier)
 
 # Ladder bots buy PvP gear upgrades with their honor and arena points at the vendor prices and rating requirements.
@@ -2083,26 +2292,6 @@ Playerbots.PvpGear.Buy.CheckIntervalMinutes = 60
 # Bots checked per world tick (1-100; the match-end checks first).
 # Default: 5
 Playerbots.PvpGear.Buy.BatchPerTick = 5
-
-# Ladder bots wear their PvP loadout in arenas and battlegrounds. When a ladder bot
-# enters an arena or a battleground, a world-thread operation creates the loadout's items and equips them; the PvE
-# items they replace go to the bags (a slot whose PvE item does not fit in the bags keeps it, logged). At the leave the
-# PvP items are destroyed and the PvE items equipped again. While the loadout is worn, the upgrade actions, the
-# level-up gear upkeep, selling and destroying leave the worn and the displaced items alone. Each swapped slot is a row
-# in the playerbots table playerbots_pvp_worn, so a crash during a match is repaired at the bot's next login (rows are
-# loaded and repaired at every start). On an arena server
-# (Playerbots.Ladder.Role = 2) the hosted ladder bots wear the loadout from login on, also between matches; a depart
-# takes it off before the members log out, so a team never leaves in PvP gear. A changed loadout (a pvpgear reset)
-# swaps the changed slots of the bots that wear it.
-
-# Ladder bots keep their PvP loadout on between matches, as on an arena server. For
-# servers that host only matches (a lab, Playerbots.ArenaOnly.Enable): the loadout goes on at the bot's login and
-# stays on, so no world-thread swap runs at every arena entry and leave. Inside a match the bot wears the same items
-# as with 0. Ignored on the main server (Playerbots.Ladder.Role = 1), where the bots wear their PvE gear between
-# matches; on an arena server (Role 2) the loadout stays on anyway. A bot that logs out keeps the loadout on (its
-# playerbots_pvp_worn rows); with this option at 0 its next login takes it off.
-# Default: 0 (the loadout comes off at every leave)
-Playerbots.PvpGear.WearBetweenMatches = 0
 
 # Hidden bot skill. Every bot gets a persistent skill 1-99 at its first login (normal distribution, mean 50,
 # sd 15, rounded and clamped, seeded from the bot's guid so a reset reproduces it), stored in the playerbots table
@@ -2238,17 +2427,15 @@ Playerbots.Skill.Attributes.Corr.Speed-Dexterity = 0.3
 Playerbots.Skill.Attributes.Corr.Focus-Discipline = 0.3
 Playerbots.Skill.Attributes.Corr.Aggression-Caution = -0.2
 
-# Bot tactics. With 0 (default) no tactic runs, nothing is probed per update and the bots' strategies are today's.
-# With 1, a tactic acts only when it is in the bot's tactic mask (the tactics whose own Enable is 1; the PvP test
-# harness overrides the mask per side with tacticsA= / tacticsB=) and the bot's current context is in its Scope.
-# Every bot uses the enabled tactics, the bots in a real player's group included.
-# GM commands: .playerbots tactics show <bot> | stats [reset] | selftest [scope|gate|reaction|attributes|focus]
-Playerbots.Tactics.Enable = 0
-
-# Per tactic: Playerbots.Tactics.<Name>.Enable (default 0) puts the tactic into every bot's mask. Its other keys
-# (Scope: the contexts it acts in; KnownFromSkill, UseChanceAtSkill1/99: the skill gate) are config table rows,
-# documented at TacticSettings (src/Bot/Tactics/TacticIds.h); ".playerbots config Playerbots.Tactics.<Name>." prints
-# them with their defaults and bounds. The names and their default scopes:
+# Bot tactics (CF.335). A tactic acts for a bot where its base scope makes it every bot's rule (Cc and OwnCc in
+# arenas), or when the bot's tactic mask holds it and the bot's context is in the tactic's scope. The mask is set
+# per bot by the test constraint row tactics (.playerbots route constraint <bot> tactics=<name>+<name> on|off; the
+# PvP harness's tacticsA= / tacticsB= post it per side for a match); no key switches a tactic on. The keys
+# Playerbots.Tactics.Enable, Playerbots.Tactics.<Name>.Enable and Playerbots.Tactics.<Name>.Scope are retired.
+# GM commands: .playerbots tactics show <bot> | stats [reset] | selftest [<suite>] | cover scan | jump scan|test
+# Per tactic, the skill gate (KnownFromSkill, UseChanceAtSkill1/99) is config table rows, documented at
+# TacticSettings (src/Bot/Tactics/TacticIds.h); ".playerbots config Playerbots.Tactics.<Name>." prints them with
+# their defaults and bounds. The names and their scopes:
 #   Hold        Arena,Battleground,World   target hold
 #   Plan        Arena,Battleground         team plan (kill and crowd-control marks)
 #   Cc          Arena,Battleground,World   crowd control use and chains
@@ -2266,18 +2453,6 @@ Playerbots.Tactics.Enable = 0
 #   Natural     All                        natural reaction, facing, tracking, paths (PvE: in sight of a real player)
 #   Jump        Arena                      tactical jumps
 #   FocusTarget Arena,Battleground,World   kicks and crowd control on a focus target, the own target kept (G4e)
-Playerbots.Tactics.Hold.Enable = 0
-Playerbots.Tactics.Plan.Enable = 0
-Playerbots.Tactics.Cc.Enable = 0
-Playerbots.Tactics.OwnCc.Enable = 0
-Playerbots.Tactics.Trinket.Enable = 0
-# The Trinket tactic's contexts (a table row, listed for the item-use scenario wi-use-pvp that adds Pve)
-Playerbots.Tactics.Trinket.Scope = Arena,Battleground,World
-Playerbots.Tactics.Dispel.Enable = 0
-Playerbots.Tactics.Kite.Enable = 0
-Playerbots.Tactics.Drink.Enable = 0
-Playerbots.Tactics.Jump.Enable = 0
-Playerbots.Tactics.Natural.Enable = 0
 
 # Target hold and team plan: the numbers of the Hold and Plan tactics (Playerbots.Tactics.Hold.*, .Focus.*) and of
 # the focus target (.FocusTarget.*) are config table rows, documented at FocusConfig
@@ -2288,8 +2463,7 @@ Playerbots.Tactics.Natural.Enable = 0
 # only while a CC lands on it or a teammate's cast bar shows one at it: MoonGraceMs after the mark or the last such
 # sight the planner clears it (the team's damage may go there again) and sets none for MoonRetryMs. In mode 2 the
 # target hold also lets a bot leave the skull for a moon that is not controlled. The mode is read at each match's
-# start; ".playerbots tactics moon <0|1|2>" switches it on a running server from the next match (a restart,
-# ".playerbots rndbot reload" or ".reload config" restores this value).
+# start (".reload config" takes a lab overlay's value).
 # Playerbots.Tactics.Focus.MoonMode = 1
 # (Range 0-2; a larger value is capped.)
 
@@ -2298,9 +2472,9 @@ Playerbots.Tactics.Natural.Enable = 0
 # yet. With the Cc tactic enabled and known at the bot's skill (arena, battleground, open-world PvP), the strategy
 # "tactic cc" casts the bot's longest-lasting usable CC (its highest known rank; a loss of control before a root, no
 # root on a rooted target or on the moon; a healer waits while a teammate is below CriticalHealth) on the team's CC
-# target: the moon in an arena, else the strongest enemy other than its own target and the skull; the old "cc"
-# strategy's actions are
-# muted there ("pvp cc"); outside the scope, or below Cc.KnownFromSkill, "cc" acts as before. An
+# target: the moon in an arena, else the strongest enemy other than its own target and the skull; the class tables'
+# old hold actions (polymorph and the "* on cc" ones) are muted there ("pvp cc"); outside the scope, or below
+# Cc.KnownFromSkill, they act as before. An
 # ...AtSkill1 / ...AtSkill99 pair is lerped over one attribute of the bot along Playerbots.Skill.CurveExponent (with the
 # attribute defaults that is the skill; skill 0 takes the skill-99 value and passes every ...FromSkill threshold).
 # When a bot knows crowd control at all is Playerbots.Tactics.Cc.KnownFromSkill (the gate key above; 30 is the
@@ -2319,7 +2493,7 @@ Playerbots.Tactics.Natural.Enable = 0
 # Playerbots.Tactics.Cc.ChainEnable = 0
 # Playerbots.Tactics.Cc.OpponentMemoryEnable = 0
 #
-# Trinket and Dispel (G5a; Playerbots.Tactics.Trinket.Enable / Dispel.Enable): a bot that knows the Trinket tactic
+# Trinket and Dispel (G5a; the tactics in the bot's mask): a bot that knows the Trinket tactic
 # breaks a CC on it as above with its PvP trinket ("pvp trinket", an item with spell 42292; "use item fight" never
 # spends it as a boost) or a racial (every man for himself, will of the forsaken, escape artist), the trinket first;
 # below the tactic's known skill it does not tell a CC that matters and breaks any CC with WastedBreakPct. From
@@ -2327,13 +2501,8 @@ Playerbots.Tactics.Natural.Enable = 0
 # line of a bot's own breaks by its Caution (Caution 100: LowHealthPct + CautiousLowHealthPct, Caution 0: minus it;
 # 0 = every bot at LowHealthPct). A cleanser (priest, paladin, shaman) that knows the Dispel tactic frees a party
 # member (itself first) from a loss of control or a root its class removes ("dispel cc on party") before its other
-# cleanses. EnsureTrinket (harness matches only): 1 gives a bot without a PvP trinket one at the fight start (after
-# the PvP gear's wear; not Human or Undead: their racial shares its cooldown) and takes it back at the end, the leave
-# or the logout (a crash: at the next login, by the item's mark), 2 withholds every bot's PvP trinket (the racial and
-# dispel fallbacks), 0 leaves the gear as it is; .playerbots tactics ensuretrinket 0|1|2 switches it on a running
-# server (the next fight start takes it).
+# cleanses.
 # Playerbots.Tactics.Avoid.CautiousLowHealthPct = 0
-# Playerbots.Tactics.Avoid.EnsureTrinket = 0
 #
 # OwnCc's own-break guards (G4c-b; 1 = on, 0 = G4b's behaviour): AoeGuardEnable mutes an area, cone or chain spell
 # whose reach (its radius + AoeGuardMarginYards) covers an enemy the bot keeps out; DotGuardEnable casts no CC that
@@ -2349,10 +2518,10 @@ Playerbots.Tactics.Natural.Enable = 0
 # Playerbots.Tactics.Avoid.DotGuardExemptClasses = 0
 # Playerbots.Tactics.Avoid.PetCallOffEnable = 0
 # Playerbots.Tactics.Avoid.ExcludeFightEnemies = 0
-# (Ranges: CautiousLowHealthPct 0-100, EnsureTrinket 0-2, the switches 0-1; larger values are capped. A class mask
+# (Ranges: CautiousLowHealthPct 0-100, the switches 0-1; larger values are capped. A class mask
 # keeps bits 0-10, other bits are dropped.)
 #
-# Interrupt (G5b; Playerbots.Tactics.Interrupt.Enable, scope All: PvE too). Off (the default), every interrupt
+# Interrupt (G5b; the tactic in the bot's mask, scope All: PvE too). Off (not in the mask), every interrupt
 # trigger kicks the first interruptible cast it sees, and "X on enemy healer" the first helpful cast of an attacker
 # other than the target. On, a bot below Interrupt.KnownFromSkill, or one whose Wisdom takes the shortcut (G0h3's
 # think depth, Playerbots.Natural.Reaction.Think*), still does so; a bot that judges the cast kicks crowd control at
@@ -2367,7 +2536,6 @@ Playerbots.Tactics.Natural.Enable = 0
 # the commit point, and the kick lands at the commit point plus the reaction time. "X on enemy healer" takes the
 # best cast of the fight's enemies other than the target (a heal on a low friend, a CC, a heal, damage), kept
 # HealerCacheMs ms.
-Playerbots.Tactics.Interrupt.Enable = 0
 # The numbers of the Interrupt tactic are config table rows, documented at InterruptConfig
 # (src/Bot/Tactics/ArenaInterruptConfig.h); ".playerbots config Playerbots.Tactics.Interrupt" prints them with their
 # defaults and bounds (a value out of bounds is capped with a warning). Listed below are the keys a hub test sets.
@@ -2411,7 +2579,7 @@ Playerbots.Tactics.Interrupt.Enable = 0
 # out (at most 1.5 s after the commit). 0 (the default) reads the bar's end live, as before. (Range 0-1.)
 # Playerbots.Tactics.Interrupt.SeeCancelLag = 0
 #
-# With the Interrupt tactic enabled (or the PvP harness on), the strategy "tactic interrupt" adds the class kicks the
+# With the Interrupt tactic in the bot's mask, the strategy "tactic interrupt" adds the class kicks the
 # specs' own strategies lack, all through the decision above: the mage's counterspell on the current target, the death
 # knight's strangulate (30 yards; mind freeze is 5, so strangulate is the long-range kick and the backup while mind
 # freeze is not ready), a priest's silence outside Shadow and a hunter's silencing shot outside Marksmanship, for
@@ -2423,34 +2591,28 @@ Playerbots.Tactics.Interrupt.Enable = 0
 # (Ranges: UsePctAtSkill1 0-100, HoldPolicy, SeeCancelLag and ArmsPummel 0-1, AttentionMsAtSkill1 and
 # HoldTrendHorizonMs 0-60000; larger values are capped.)
 #
-# Focus target (G4e; Playerbots.Tactics.FocusTarget.Enable, scope Arena,Battleground,World). On, a bot from
+# Focus target (G4e; the tactic in the bot's mask, scope Arena,Battleground,World). On, a bot from
 # Playerbots.Natural.Reaction.Ease.FocusDexterity keeps a focus target (in an arena the moon, taken over the enemy
 # healer with MoonPctAtTeamwork1..99 % by Teamwork; else the enemy healer or the CC target) and kicks or controls it
 # at the focus ease, its own target kept; an interrupt on the focus scores KickBonus over other casts of its kind.
-# Below the threshold the action is priced as a new target. Off (the default): no focus target.
-Playerbots.Tactics.FocusTarget.Enable = 0
+# Below the threshold the action is priced as a new target. Off (not in the mask): no focus target.
 # (MoonPctAtTeamwork1/99 and KickBonus are config table rows, documented at FocusConfig.)
 #
-# Defensives on burst and the partner protected (G5d; Playerbots.Tactics.Defensive.Enable, scope All, and
-# Playerbots.Tactics.Protect.Enable, scope Arena,Battleground,World); the numbers are config table rows,
-# documented at DefensiveConfig.
-Playerbots.Tactics.Defensive.Enable = 0
-Playerbots.Tactics.Protect.Enable = 0
+# Defensives on burst and the partner protected (G5d; the Defensive tactic, scope All, and the Protect tactic,
+# scope Arena,Battleground,World, in the bot's mask); the numbers are config table rows, documented at
+# DefensiveConfig.
 # Playerbots.Tactics.Defensive.PotionEnable = 1
 # Playerbots.Tactics.Defensive.Opponent.Enable = 1
 #
-# Fake casts (G5e; Playerbots.Tactics.Fake.Enable, scope Arena,Battleground,World); the numbers are config table
+# Fake casts (G5e; the tactic in the bot's mask, scope Arena,Battleground,World); the numbers are config table
 # rows, documented at FakeConfig.
-Playerbots.Tactics.Fake.Enable = 0
 
-# Line of sight and pillar play (G2e, G2f; Playerbots.Tactics.Los.Enable, scope Arena,Battleground,World, and
-# Playerbots.Tactics.Pillar.Enable, scope Arena); the numbers are config table rows, documented at LosConfig.
-Playerbots.Tactics.Los.Enable = 0
-Playerbots.Tactics.Pillar.Enable = 0
+# Line of sight and pillar play (G2e, G2f; the Los tactic, scope Arena,Battleground,World, and the Pillar tactic,
+# scope Arena, in the bot's mask); the numbers are config table rows, documented at LosConfig.
 
 # Kiting, drinking and jumps (G3a, G3b, G2g; the Drink tactic works (G3b), Kite and Jump read their numbers only so far).
-# Playerbots.Tactics.Kite.Enable (scope Arena,Battleground,World), Playerbots.Tactics.Drink.Enable (scope
-# Arena,Battleground) and Playerbots.Tactics.Jump.Enable (scope Arena) are the tactic table's switches (default 0).
+# The Kite (scope Arena,Battleground,World), Drink (scope Arena,Battleground) and Jump (scope Arena) tactics act
+# when the bot's mask holds them.
 # (Kite, Drink and Jump numbers are config table rows, documented at KiteConfig, DrinkConfig and JumpConfig.)
 
 #
@@ -2483,21 +2645,9 @@ Playerbots.RandomBotQuestItems = "5175,5176,5177,5178,6948,11000,12382,13704,163
 # SPELLS
 #
 
-# Randombots automatically learn class quest reward spells on levelup
-# Default: 1 (enabled)
-Playerbots.AutoLearnQuestSpells = 1
-
-# Randombots automatically learn trainable spells on levelup
-# Default: 1 (enabled)
-Playerbots.AutoLearnTrainerSpells = 1
-
 # Randombots automatically spend talent points on levelup
 # Default: 1 (enabled)
 Playerbots.AutoPickTalents = 1
-
-# Player-controlled bots (altbots and selfbots) automatically spend free talent points on levelup.
-# Default: 0 (disabled)
-Playerbots.AutoPickTalentsForPlayerControlledBots = 0
 
 # Spells every randombot will learn automatically and every altbot will learn with maintenance
 # Default: 54197 (Cold Weather Flying)
@@ -2855,11 +3005,7 @@ Playerbots.RandomBotAutoJoinBGAVCount = 0
 Playerbots.RandomBotAutoJoinBGEYCount = 1
 Playerbots.RandomBotAutoJoinBGICCount = 0
 
-# Arena bracket (single bracket only):
-# Custom code changes are required for lower-level arena brackets to function properly.
-Playerbots.RandomBotAutoJoinArenaBracket = 14
-
-# Arena battles count:
+# Arena battles count (rated arenas run in the level cap's arena bracket):
 Playerbots.RandomBotAutoJoinBGRatedArena2v2Count = 0
 Playerbots.RandomBotAutoJoinBGRatedArena3v3Count = 0
 Playerbots.RandomBotAutoJoinBGRatedArena5v5Count = 0
@@ -3104,26 +3250,32 @@ Playerbots.MaxRandomBotTeleportInterval = 18000
 Playerbots.PremadeSpecName.1.0 = arms pve
 Playerbots.PremadeSpecGlyph.1.0 = 43418,43395,43423,43399,43397,43421
 Playerbots.PremadeSpecLink.1.0.60 = 3022032023335100002012211231241
+Playerbots.PremadeSpecLink.1.0.70 = 3022032023335100002012213231251-205
 Playerbots.PremadeSpecLink.1.0.80 = 3022032023335100102012213231251-305-2033
 Playerbots.PremadeSpecName.1.1 = fury pve
 Playerbots.PremadeSpecGlyph.1.1 = 43418,43395,43414,43396,49084,43432
-Playerbots.PremadeSpecLink.1.1.60 = -305053000500310053120501351
+Playerbots.PremadeSpecLink.1.1.60 = -305053000500310052120511351
+Playerbots.PremadeSpecLink.1.1.70 = 320023-305053000500310052120511351
 Playerbots.PremadeSpecLink.1.1.80 = 32002300233-305053000500310153120511351
 Playerbots.PremadeSpecName.1.2 = prot pve
 Playerbots.PremadeSpecGlyph.1.2 = 43429,43397,43425,43399,49084,45797
 Playerbots.PremadeSpecLink.1.2.60 = --053351225000210521030113321
+Playerbots.PremadeSpecLink.1.2.70 = 350002--053351225000210521030113321
 Playerbots.PremadeSpecLink.1.2.80 = 3500030023-301-053351225000210521030113321
 Playerbots.PremadeSpecName.1.3 = arms pvp
 Playerbots.PremadeSpecGlyph.1.3 = 43417,43397,43423,43396,49084,43421
-Playerbots.PremadeSpecLink.1.3.60 = 0320232023331100032212012221251
+Playerbots.PremadeSpecLink.1.3.60 = 0320332023335100202212013221201
+Playerbots.PremadeSpecLink.1.3.70 = 0320332023335100202212013221201-30502
 Playerbots.PremadeSpecLink.1.3.80 = 0320332023335100232212013231251-3250001
 Playerbots.PremadeSpecName.1.4 = fury pvp
 Playerbots.PremadeSpecGlyph.1.4 = 43432,43397,43417,43395,43396,43418
-Playerbots.PremadeSpecLink.1.4.60 = -325000131500212250120511351
+Playerbots.PremadeSpecLink.1.4.60 = -325000131500212250122511331
+Playerbots.PremadeSpecLink.1.4.70 = 032203-325000131500212250122511331
 Playerbots.PremadeSpecLink.1.4.80 = 03220300233-325000131500212250122511351
 Playerbots.PremadeSpecName.1.5 = prot pvp
 Playerbots.PremadeSpecGlyph.1.5 = 43425,43397,43415,43396,49084,45792
-Playerbots.PremadeSpecLink.1.5.60 = --250031220223012520332113321
+Playerbots.PremadeSpecLink.1.5.60 = --250031220223012521332113311
+Playerbots.PremadeSpecLink.1.5.70 = 05023--250031220223012521332113311
 Playerbots.PremadeSpecLink.1.5.80 = 0502300123-3-250031220223012521332113321
 
 #
@@ -3137,27 +3289,33 @@ Playerbots.PremadeSpecLink.1.5.80 = 0502300123-3-250031220223012521332113321
 Playerbots.PremadeSpecName.2.0 = holy pve
 Playerbots.PremadeSpecGlyph.2.0 = 41106,43367,45741,43368,43365,41109
 Playerbots.PremadeSpecLink.2.0.60 = 50350151020013053100515221
+Playerbots.PremadeSpecLink.2.0.70 = 50350151020013053100515221-5032
 Playerbots.PremadeSpecLink.2.0.80 = 50350152100013053100515221-50320104203
 Playerbots.PremadeSpecName.2.1 = prot pve
 Playerbots.PremadeSpecGlyph.2.1 = 41100,43367,43869,43368,43369,45745
 Playerbots.PremadeSpecLink.2.1.60 = -05005135203102311333112321
+Playerbots.PremadeSpecLink.2.1.70 = -05005135203102311333312321-5021
 Playerbots.PremadeSpecLink.2.1.80 = -05005135203102311333312321-502302012003
 Playerbots.PremadeSpecName.2.2 = ret pve
 Playerbots.PremadeSpecGlyph.2.2 = 41092,43367,41099,43368,43340,43869
 Playerbots.PremadeSpecLink.2.2.60 = --05230051203331302133231131
 Playerbots.PremadeSpecLink.2.2.65 = -05-05230051203331302133231131
+Playerbots.PremadeSpecLink.2.2.70 = 05-05-05230051203331302133231131
 Playerbots.PremadeSpecLink.2.2.80 = 050501-05-05232051203331302133231331
 Playerbots.PremadeSpecName.2.3 = holy pvp
 Playerbots.PremadeSpecGlyph.2.3 = 41110,43367,45746,43369,43365,45747
-Playerbots.PremadeSpecLink.2.3.60 = 50332150300013050133215221
+Playerbots.PremadeSpecLink.2.3.60 = 50352150300013053103511211
+Playerbots.PremadeSpecLink.2.3.70 = 50352150300013053103511211-5032
 Playerbots.PremadeSpecLink.2.3.80 = 50332150300013050133315221-5032013122
 Playerbots.PremadeSpecName.2.4 = prot pvp
 Playerbots.PremadeSpecGlyph.2.4 = 41092,43367,41101,43369,43365,45745
-Playerbots.PremadeSpecLink.2.4.60 = -15320130223122311323311321
+Playerbots.PremadeSpecLink.2.4.60 = -15320130223122321333212301
+Playerbots.PremadeSpecLink.2.4.70 = -15320130223122321333212301-0523
 Playerbots.PremadeSpecLink.2.4.80 = -15320130223122321333312321-052300502
 Playerbots.PremadeSpecName.2.5 = ret pvp
 Playerbots.PremadeSpecGlyph.2.5 = 41095,43367,41102,43369,43365,45747
-Playerbots.PremadeSpecLink.2.5.60 = --05230250203331222133201321
+Playerbots.PremadeSpecLink.2.5.60 = --05232050203330322133201321
+Playerbots.PremadeSpecLink.2.5.70 = -0532-05232050203330322133201321
 Playerbots.PremadeSpecLink.2.5.80 = -1532013022-05230250203331322133201321
 
 #
@@ -3172,26 +3330,32 @@ Playerbots.PremadeSpecName.3.0 = bm pve
 Playerbots.PremadeSpecGlyph.3.0 = 42912,43350,42902,43351,43338,42914
 Playerbots.PremadeSpecLink.3.0.40 = 512002015051122301
 Playerbots.PremadeSpecLink.3.0.60 = 51200201505112233110531151
+Playerbots.PremadeSpecLink.3.0.70 = 51200201505112233110531351-0323
 Playerbots.PremadeSpecLink.3.0.80 = 51200201505112233111531351-0323031-5
 Playerbots.PremadeSpecName.3.1 = mm pve
 Playerbots.PremadeSpecGlyph.3.1 = 42912,43350,45625,43351,43338,42914
 Playerbots.PremadeSpecLink.3.1.60 = -035305101030013233115031151
+Playerbots.PremadeSpecLink.3.1.70 = 4-035305101230013233135031351
 Playerbots.PremadeSpecLink.3.1.80 = 502-035305101230013233135031351-5000002
 Playerbots.PremadeSpecName.3.2 = surv pve
 Playerbots.PremadeSpecGlyph.3.2 = 45733,43350,45731,43351,43338,45732
 Playerbots.PremadeSpecLink.3.2.60 = --5000032500033330502135201311
+Playerbots.PremadeSpecLink.3.2.70 = -0053-5000032500033330502135301321
 Playerbots.PremadeSpecLink.3.2.80 = -005305101-5000032500033330532135301321
 Playerbots.PremadeSpecName.3.3 = bm pvp
 Playerbots.PremadeSpecGlyph.3.3 = 42897,42900,42902,43356,43338,42900
-Playerbots.PremadeSpecLink.3.3.60 = 05203201505012233100531151
+Playerbots.PremadeSpecLink.3.3.60 = 052032015050122331005-005005001
+Playerbots.PremadeSpecLink.3.3.70 = 0520320150501223310053133-005005001
 Playerbots.PremadeSpecLink.3.3.80 = 05203201505012233100531351-005305101-03
 Playerbots.PremadeSpecName.3.4 = mm pvp
 Playerbots.PremadeSpecGlyph.3.4 = 42912,43351,42897,43338,43356,42904
-Playerbots.PremadeSpecLink.3.4.60 = -034305101030213231135031051
+Playerbots.PremadeSpecLink.3.4.60 = -005305031030213233135031031
+Playerbots.PremadeSpecLink.3.4.70 = -005305031030213233135031031-43003
 Playerbots.PremadeSpecLink.3.4.80 = -035305101030213233135031051-53013020102
 Playerbots.PremadeSpecName.3.5 = surv pvp
 Playerbots.PremadeSpecGlyph.3.5 = 42912,43350,42904,43356,43338,45731
-Playerbots.PremadeSpecLink.3.5.60 = --2300302410233030533135001031
+Playerbots.PremadeSpecLink.3.5.60 = --2300302510233330533134001001
+Playerbots.PremadeSpecLink.3.5.70 = -005005-2300302510233330533134001001
 Playerbots.PremadeSpecLink.3.5.80 = -005305201-2300302510233330533135001031
 
 
@@ -3218,26 +3382,32 @@ Playerbots.PremadeHunterPetLink.2.20 = 21000203300002110221
 Playerbots.PremadeSpecName.4.0 = as pve
 Playerbots.PremadeSpecGlyph.4.0 = 45768,43379,45761,43380,43378,45766
 Playerbots.PremadeSpecLink.4.0.60 = 005303104352100520103331051
+Playerbots.PremadeSpecLink.4.0.70 = 005303105352100520103331051-005004
 Playerbots.PremadeSpecLink.4.0.80 = 005303005352100520103331051-005005003-502
 Playerbots.PremadeSpecName.4.1 = combat pve
 Playerbots.PremadeSpecGlyph.4.1 = 42962,43379,45762,43380,43378,42969
 Playerbots.PremadeSpecLink.4.1.60 = -0252051000035015223100501251
+Playerbots.PremadeSpecLink.4.1.70 = 00532-0252051000035015223100501251
 Playerbots.PremadeSpecLink.4.1.80 = 00532000523-0252051000035015223100501251
 Playerbots.PremadeSpecName.4.2 = subtlety pve
 Playerbots.PremadeSpecGlyph.4.2 = 42967,43379,45764,43380,43378,45767
 Playerbots.PremadeSpecLink.4.2.60 = --5022012030321121350115031151
+Playerbots.PremadeSpecLink.4.2.70 = 00532--5022012030321121350115031151
 Playerbots.PremadeSpecLink.4.2.80 = 30532010114--5022012030321121350115031151
 Playerbots.PremadeSpecName.4.3 = as pvp
 Playerbots.PremadeSpecGlyph.4.3 = 42974,43380,45768,43379,43376,42971
-Playerbots.PremadeSpecLink.4.3.60 = 005303103342102522103031--50002
+Playerbots.PremadeSpecLink.4.3.60 = 005303103342102522100301--532
+Playerbots.PremadeSpecLink.4.3.70 = 005303103342102522100301--532023203
 Playerbots.PremadeSpecLink.4.3.80 = 005303103342102522103031-004-532023203000012
 Playerbots.PremadeSpecName.4.4 = combat pvp
 Playerbots.PremadeSpecGlyph.4.4 = 42972,43380,45762,43376,43378,42971
-Playerbots.PremadeSpecLink.4.4.60 = -3250002050225010223102321251
+Playerbots.PremadeSpecLink.4.4.60 = -3250002050235010223102521221
+Playerbots.PremadeSpecLink.4.4.70 = 30502-3250002050235010223102521221
 Playerbots.PremadeSpecLink.4.4.80 = 305120105-3250002050235010223102521251
 Playerbots.PremadeSpecName.4.5 = subtlety pvp
 Playerbots.PremadeSpecGlyph.4.5 = 42968,43376,45764,43380,43379,42971
-Playerbots.PremadeSpecLink.4.5.60 = --5120212030320121330133221251
+Playerbots.PremadeSpecLink.4.5.60 = --5120212030320121350135231201
+Playerbots.PremadeSpecLink.4.5.70 = 302203--5120212030320121350135231201
 Playerbots.PremadeSpecLink.4.5.80 = 3023031-3-5120212030320121350135231251
 
 #
@@ -3251,26 +3421,32 @@ Playerbots.PremadeSpecLink.4.5.80 = 3023031-3-5120212030320121350135231251
 Playerbots.PremadeSpecName.5.0 = disc pve
 Playerbots.PremadeSpecGlyph.5.0 = 42408,43371,42400,43374,43342,45756
 Playerbots.PremadeSpecLink.5.0.60 = 0503203130300512301323131051
+Playerbots.PremadeSpecLink.5.0.70 = 0503203130300512301323231251-0052
 Playerbots.PremadeSpecLink.5.0.80 = 0503203130300512331323231251-03520103
 Playerbots.PremadeSpecName.5.1 = holy pve
 Playerbots.PremadeSpecGlyph.5.1 = 42408,43371,42400,43374,43342,42396
 Playerbots.PremadeSpecLink.5.1.60 = -035050031301152530000331331
+Playerbots.PremadeSpecLink.5.1.70 = 0501-035050032302152530000331351
 Playerbots.PremadeSpecLink.5.1.80 = 05032031-235050032302152530000331351
 Playerbots.PremadeSpecName.5.2 = shadow pve
 Playerbots.PremadeSpecGlyph.5.2 = 45753,43371,42407,43374,43370,42415
 Playerbots.PremadeSpecLink.5.2.60 = --325003041203010323150301351
+Playerbots.PremadeSpecLink.5.2.70 = 05--325023051203010323152301351
 Playerbots.PremadeSpecLink.5.2.80 = 0503203--325023051223010323152301351
 Playerbots.PremadeSpecName.5.3 = disc pvp
 Playerbots.PremadeSpecGlyph.5.3 = 42408,43371,45760,43370,43374,45756
-Playerbots.PremadeSpecLink.5.3.60 = 5003203130320512201323031051
+Playerbots.PremadeSpecLink.5.3.60 = 0503203133322512331310121001
+Playerbots.PremadeSpecLink.5.3.70 = 0503203133322512331310121001-0352
 Playerbots.PremadeSpecLink.5.3.80 = 5003203130322512331013231151-23050113
 Playerbots.PremadeSpecName.5.4 = holy pvp
 Playerbots.PremadeSpecGlyph.5.4 = 42411,43371,42408,43370,43374,45755
-Playerbots.PremadeSpecLink.5.4.60 = -235501031000152430320031151
+Playerbots.PremadeSpecLink.5.4.60 = -235501031000152530320031321
+Playerbots.PremadeSpecLink.5.4.70 = 50032-235501031000152530320031321
 Playerbots.PremadeSpecLink.5.4.80 = 500320313-235501031000152530320031351
 Playerbots.PremadeSpecName.5.5 = shadow pvp
 Playerbots.PremadeSpecGlyph.5.5 = 42407,43371,45753,43370,43374,42408
 Playerbots.PremadeSpecLink.5.5.60 = --005323241223112003102311351
+Playerbots.PremadeSpecLink.5.5.70 = 50032--005323241223112003102311351
 Playerbots.PremadeSpecLink.5.5.80 = 50332031003--005323241223112003102311351
 
 #
@@ -3284,30 +3460,37 @@ Playerbots.PremadeSpecLink.5.5.80 = 50332031003--005323241223112003102311351
 Playerbots.PremadeSpecName.6.0 = blood pve
 Playerbots.PremadeSpecGlyph.6.0 = 45805,43673,43538,43544,43672,43542
 Playerbots.PremadeSpecLink.6.0.60 = 035502150300331320102013111-005
+Playerbots.PremadeSpecLink.6.0.70 = 035502150300331320102013111-3050205
 Playerbots.PremadeSpecLink.6.0.80 = 0055021533303310201020131-305020510002-00522
 Playerbots.PremadeSpecName.6.1 = frost pve
 Playerbots.PremadeSpecGlyph.6.1 = 45805,43673,43547,43544,43672,43543
-Playerbots.PremadeSpecLink.6.1.60 = -32003350332203012300023101351
-Playerbots.PremadeSpecLink.6.1.80 = -32002350352203012300033101351-230200305003
+Playerbots.PremadeSpecLink.6.1.60 = -32003351332203011300023101351
+Playerbots.PremadeSpecLink.6.1.70 = -32003351352203011300033101351-2302
+Playerbots.PremadeSpecLink.6.1.80 = -32002351352203011300033101351-230200305003
 Playerbots.PremadeSpecName.6.2 = unholy pve
 Playerbots.PremadeSpecGlyph.6.2 = 43542,43673,43546,43535,43672,43549
 Playerbots.PremadeSpecLink.6.2.60 = --2301303050032151000150013131151
+Playerbots.PremadeSpecLink.6.2.70 = 03--2302303350032152000150013133151
 Playerbots.PremadeSpecLink.6.2.80 = 23050202--2302303350032152000150003133151
 Playerbots.PremadeSpecName.6.3 = double aura blood pve
 Playerbots.PremadeSpecGlyph.6.3 = 45805,43673,43538,43544,43672,43554
 Playerbots.PremadeSpecLink.6.3.60 = 005512153330030320102013-305
+Playerbots.PremadeSpecLink.6.3.70 = 005512153330030320102013-3050505
 Playerbots.PremadeSpecLink.6.3.80 = 005512153330030320102013-3050505002023001-002
 Playerbots.PremadeSpecName.6.4 = blood pvp
 Playerbots.PremadeSpecGlyph.6.4 = 43534,43535,45799,43673,43672,45805
 Playerbots.PremadeSpecLink.6.4.60 = 2305021503003313201222101351
+Playerbots.PremadeSpecLink.6.4.70 = 2305021503003313201222101351--0320023
 Playerbots.PremadeSpecLink.6.4.80 = 2305021503003313201222101351--032232300023
 Playerbots.PremadeSpecName.6.5 = frost pvp
 Playerbots.PremadeSpecGlyph.6.5 = 43543,43539,45800,43673,43672,45806
-Playerbots.PremadeSpecLink.6.5.60 = -32015351022203012001233101251
+Playerbots.PremadeSpecLink.6.5.60 = -32015351052203012001233111301
+Playerbots.PremadeSpecLink.6.5.70 = 0052-32015351052203012001233111301-03
 Playerbots.PremadeSpecLink.6.5.80 = 0055-32015351052203012001233131351-03
 Playerbots.PremadeSpecName.6.6 = unholy pvp
 Playerbots.PremadeSpecGlyph.6.6 = 45804,43539,43549,43673,43672,45805
-Playerbots.PremadeSpecLink.6.6.60 = --2301323301002152230101203103151
+Playerbots.PremadeSpecLink.6.6.60 = --2302323300202152230101003133121
+Playerbots.PremadeSpecLink.6.6.70 = -32005-2302323300202152230101003133121
 Playerbots.PremadeSpecLink.6.6.80 = -320050410002-2301323301002152230101203133151
 
 #
@@ -3321,26 +3504,32 @@ Playerbots.PremadeSpecLink.6.6.80 = -320050410002-230132330100215223010120313315
 Playerbots.PremadeSpecName.7.0 = ele pve
 Playerbots.PremadeSpecGlyph.7.0 = 41536,43385,41532,43386,44923,45776
 Playerbots.PremadeSpecLink.7.0.60 = 4530001520213351102301351
+Playerbots.PremadeSpecLink.7.0.70 = 4530001520213351302301351-00503
 Playerbots.PremadeSpecLink.7.0.80 = 4530001523213351302301351-00525003
 Playerbots.PremadeSpecName.7.1 = enh pve
 Playerbots.PremadeSpecGlyph.7.1 = 41542,43385,41539,43386,43725,45771
 Playerbots.PremadeSpecLink.7.1.60 = -30305003105021333031121131051
+Playerbots.PremadeSpecLink.7.1.70 = 05103-30305003105021333031131131051
 Playerbots.PremadeSpecLink.7.1.80 = 053030152-30305003105021333031131131051
 Playerbots.PremadeSpecName.7.2 = resto pve
 Playerbots.PremadeSpecGlyph.7.2 = 41527,43385,41517,43386,43725,45775
 Playerbots.PremadeSpecLink.7.2.60 = --50005301235310501102321251
+Playerbots.PremadeSpecLink.7.2.70 = -003-50005331335310501122331251
 Playerbots.PremadeSpecLink.7.2.80 = -00502033-50005331335310501122331251
 Playerbots.PremadeSpecName.7.3 = ele pvp
 Playerbots.PremadeSpecGlyph.7.3 = 45778,43388,45770,43725,43386,41524
-Playerbots.PremadeSpecLink.7.3.60 = 0533001503213051322301341
+Playerbots.PremadeSpecLink.7.3.60 = 1533001523210051322331311
+Playerbots.PremadeSpecLink.7.3.70 = 1533001523210051322331311-0050023
 Playerbots.PremadeSpecLink.7.3.80 = 0533051503213051322331351-023212001
 Playerbots.PremadeSpecName.7.4 = enh pvp
 Playerbots.PremadeSpecGlyph.7.4 = 45778,43388,41526,43725,43344,45771
-Playerbots.PremadeSpecLink.7.4.60 = -02305203105001333201131131151
+Playerbots.PremadeSpecLink.7.4.60 = -02305203105001333211131201251
+Playerbots.PremadeSpecLink.7.4.70 = 05023-02305203105001333211131201251
 Playerbots.PremadeSpecLink.7.4.80 = 0503351-02305203105001333211131231251
 Playerbots.PremadeSpecName.7.5 = resto pvp
 Playerbots.PremadeSpecGlyph.7.5 = 45778,43388,45775,43725,43344,41535
-Playerbots.PremadeSpecLink.7.5.60 = --05032331331013501120321251
+Playerbots.PremadeSpecLink.7.5.60 = --54003331030313551122301101
+Playerbots.PremadeSpecLink.7.5.70 = -0050023-54003331030313551122301101
 Playerbots.PremadeSpecLink.7.5.80 = -023222301004-05032331331013501120331251
 
 #
@@ -3354,30 +3543,37 @@ Playerbots.PremadeSpecLink.7.5.80 = -023222301004-05032331331013501120331251
 Playerbots.PremadeSpecName.8.0 = arcane pve
 Playerbots.PremadeSpecGlyph.8.0 = 42735,43339,44955,43364,43361,42751
 Playerbots.PremadeSpecLink.8.0.60 = 230005231100330150323102500321
+Playerbots.PremadeSpecLink.8.0.70 = 230005231100330150323102505321--203
 Playerbots.PremadeSpecLink.8.0.80 = 230005231100330150323102505321-03-203303001
 Playerbots.PremadeSpecName.8.1 = fire pve
 Playerbots.PremadeSpecGlyph.8.1 = 42739,43339,45737,43364,44920,42751
 Playerbots.PremadeSpecLink.8.1.60 = -0055030011302231053120321341
-Playerbots.PremadeSpecLink.8.1.80 = 23000503110003-0055032012303330053120300351
+Playerbots.PremadeSpecLink.8.1.70 = 230001-0055030012303331053120321351
+Playerbots.PremadeSpecLink.8.1.80 = 23000503110003-0055030012303331053120301351
 Playerbots.PremadeSpecName.8.2 = frost pve
 Playerbots.PremadeSpecGlyph.8.2 = 42742,43339,50045,43364,43361,42751
 Playerbots.PremadeSpecLink.8.2.60 = --0533030313203100030152231151
+Playerbots.PremadeSpecLink.8.2.70 = 230003--0533030313203100030152231351
 Playerbots.PremadeSpecLink.8.2.80 = 23002303110003--0533030313203100030152231351
 Playerbots.PremadeSpecName.8.3 = frostfire pve
 Playerbots.PremadeSpecGlyph.8.3 = 44684,44920,42751,43339,43364,45737
-Playerbots.PremadeSpecLink.8.3.60 = -2305032012303331053120300051
+Playerbots.PremadeSpecLink.8.3.60 = -2305032011303331053120301051
+Playerbots.PremadeSpecLink.8.3.70 = -2305032011303331053120301351-0232
 Playerbots.PremadeSpecLink.8.3.80 = -2305032012303331053120321351-023302031
 Playerbots.PremadeSpecName.8.4 = arcane pvp
 Playerbots.PremadeSpecGlyph.8.4 = 42735,43364,42738,43360,43357,42752
-Playerbots.PremadeSpecLink.8.4.60 = 205323200122032103303102015221
+Playerbots.PremadeSpecLink.8.4.60 = 005005230102032150303131-230500001
+Playerbots.PremadeSpecLink.8.4.70 = 00500523010203215030313201512-230500001
 Playerbots.PremadeSpecLink.8.4.80 = 205323200122032103303102015321-23002-303020301
 Playerbots.PremadeSpecName.8.5 = fire pvp
 Playerbots.PremadeSpecGlyph.8.5 = 42738,43364,42752,43360,43357,45737
-Playerbots.PremadeSpecLink.8.5.60 = -2305202312020031223122301351
+Playerbots.PremadeSpecLink.8.5.60 = -2305212312020031223122301341
+Playerbots.PremadeSpecLink.8.5.70 = 230221-2305212312020031223122301341
 Playerbots.PremadeSpecLink.8.5.80 = 230321030122-2305212312020031223122301351
 Playerbots.PremadeSpecName.8.6 = frost pvp
 Playerbots.PremadeSpecGlyph.8.6 = 42738,43364,45740,43357,43360,42752
-Playerbots.PremadeSpecLink.8.6.60 = --3533203210203100232102231151
+Playerbots.PremadeSpecLink.8.6.60 = --3533003310013100222132211351
+Playerbots.PremadeSpecLink.8.6.70 = 23032--3533003310013100222132211351
 Playerbots.PremadeSpecLink.8.6.80 = 23032103010203--3533203210203100232102231151
 
 #
@@ -3401,18 +3597,22 @@ Playerbots.PremadeSpecLink.9.1.80 = -003203301135112530135221351-55000005
 Playerbots.PremadeSpecName.9.2 = destro pve
 Playerbots.PremadeSpecGlyph.9.2 = 45785,43390,42454,43394,43393,42453
 Playerbots.PremadeSpecLink.9.2.60 = --05203215200231051305031151
+Playerbots.PremadeSpecLink.9.2.70 = --05203215220331051335231351
 Playerbots.PremadeSpecLink.9.2.80 = 23-0302-05203215220331051335231351
 Playerbots.PremadeSpecName.9.3 = affli pvp
 Playerbots.PremadeSpecGlyph.9.3 = 50077,43392,42455,43390,43389,45783
-Playerbots.PremadeSpecLink.9.3.60 = 0350002231223011053502301151
+Playerbots.PremadeSpecLink.9.3.60 = 2350002231223111053502301121
+Playerbots.PremadeSpecLink.9.3.70 = 2350002231223111053502301121-2032003
 Playerbots.PremadeSpecLink.9.3.80 = 2350002231223111053502301151-2032003011302
 Playerbots.PremadeSpecName.9.4 = demo pvp
 Playerbots.PremadeSpecGlyph.9.4 = 42459,43392,45780,43390,43389,45783
-Playerbots.PremadeSpecLink.9.4.60 = -003203301135202530135001251
+Playerbots.PremadeSpecLink.9.4.60 = -003203301135202530135011331
+Playerbots.PremadeSpecLink.9.4.70 = -003203301135202530135011331-0523
 Playerbots.PremadeSpecLink.9.4.80 = -003203301135202530135011351-052300152
 Playerbots.PremadeSpecName.9.5 = destro pvp
 Playerbots.PremadeSpecGlyph.9.5 = 42471,43392,42454,43390,43389,45783
-Playerbots.PremadeSpecLink.9.5.60 = --05230015220331351005031051
+Playerbots.PremadeSpecLink.9.5.60 = --05230015220331351035031021
+Playerbots.PremadeSpecLink.9.5.70 = -2032003-05230015220331351035031021
 Playerbots.PremadeSpecLink.9.5.80 = -2032003311302-05230015220331351005031051
 
 #
@@ -3425,31 +3625,38 @@ Playerbots.PremadeSpecLink.9.5.80 = -2032003311302-05230015220331351005031051
 
 Playerbots.PremadeSpecName.11.0 = balance pve
 Playerbots.PremadeSpecGlyph.11.0 = 40916,43331,40921,43335,44922,40919
-Playerbots.PremadeSpecLink.11.0.60 = 5032003125031003213304301231
-Playerbots.PremadeSpecLink.11.0.80 = 5032003125331303213305301231--205003012
+Playerbots.PremadeSpecLink.11.0.60 = 5032003125031003213304311131
+Playerbots.PremadeSpecLink.11.0.70 = 5032003125331303213305311131--201
+Playerbots.PremadeSpecLink.11.0.80 = 5032003125331303213305311131--205003012
 Playerbots.PremadeSpecName.11.1 = bear pve
 Playerbots.PremadeSpecGlyph.11.1 = 40897,43331,46372,43335,43332,40899
 Playerbots.PremadeSpecLink.11.1.60 = -503232132322010303120300013501
+Playerbots.PremadeSpecLink.11.1.70 = -503232132322010353120303013511-1
 Playerbots.PremadeSpecLink.11.1.80 = -503232132322010353120303013511-20350001
 Playerbots.PremadeSpecName.11.2 = resto pve
 Playerbots.PremadeSpecGlyph.11.2 = 40906,43331,45602,43335,43674,45603
 Playerbots.PremadeSpecLink.11.2.60 = --230033312031502331050313031
+Playerbots.PremadeSpecLink.11.2.70 = 04--230033312031502431053313051
 Playerbots.PremadeSpecLink.11.2.80 = 05320031--230033312031502431053313051
 Playerbots.PremadeSpecName.11.3 = cat pve
 Playerbots.PremadeSpecGlyph.11.3 = 40902,43331,40901,43674,43335,45604
 Playerbots.PremadeSpecLink.11.3.60 = -552202032322010053100030310501
+Playerbots.PremadeSpecLink.11.3.70 = -552202032322010053120030310511-2032
 Playerbots.PremadeSpecLink.11.3.80 = -553202032322010053120030310511-203503012
 Playerbots.PremadeSpecName.11.4 = balance pvp
 Playerbots.PremadeSpecGlyph.11.4 = 40921,43331,45622,43674,43335,45623
-Playerbots.PremadeSpecLink.11.4.60 = 5012203115331002213032311231
+Playerbots.PremadeSpecLink.11.4.60 = 5022203125331303213030211201
+Playerbots.PremadeSpecLink.11.4.70 = 5022203125331303213030211201--205003
 Playerbots.PremadeSpecLink.11.4.80 = 5022203125331003213035311231--230033012
 Playerbots.PremadeSpecName.11.5 = cat pvp
 Playerbots.PremadeSpecGlyph.11.5 = 40902,43331,45601,43674,43335,40901
-Playerbots.PremadeSpecLink.11.5.60 = -513202032322010053103030310501
+Playerbots.PremadeSpecLink.11.5.60 = -500232131322212350120333010001
+Playerbots.PremadeSpecLink.11.5.70 = -500232131322212350120333010001-205003
 Playerbots.PremadeSpecLink.11.5.80 = -523202032322010053103030310511-205503012
 Playerbots.PremadeSpecName.11.6 = resto pvp
 Playerbots.PremadeSpecGlyph.11.6 = 40913,43331,40906,43335,43674,45623
-Playerbots.PremadeSpecLink.11.6.60 = --230033312031500511350013051
+Playerbots.PremadeSpecLink.11.6.60 = --230033312031502231353012201
+Playerbots.PremadeSpecLink.11.6.70 = 0532--230033312031502231353012201
 Playerbots.PremadeSpecLink.11.6.80 = 05320021--230033312031500531353013251
 
 #
@@ -3856,12 +4063,9 @@ Playerbots.LogInGroupOnly = 1
 Playerbots.LogValuesPerTick = 0
 Playerbots.RandomChangeMultiplier = 1
 
-# Tell which spell is avoiding (experimental)
-# Default: 0 (disabled)
-Playerbots.TellWhenAvoidAoe = 0
-
 # Enable/Disable performance monitor
-Playerbots.PerfMonEnabled = 0
+# On by default: its timers name the cause of a slow update (Playerbots.WorldLog.StallMs). Read at startup.
+Playerbots.PerfMonEnabled = 1
 
 # Log an error (once per call site) when world-thread-only code runs on another thread, e.g. on a map update thread
 # with MapUpdate.Threads > 1, and log each event cache load that runs off the world thread

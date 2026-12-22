@@ -24,14 +24,19 @@ constexpr std::uint32_t SAMPLE_MS = 1'000;
 constexpr std::uint32_t OFF_MESH_PROBE_MS = 2 * SAMPLE_MS;
 constexpr float ADVANCE_YARDS = 5.0f;
 constexpr float SPLINE_POSITION_TOLERANCE_YARDS = 1.0f;
+constexpr std::uint32_t REST_GRACE_MS = 10 * 1000;  // AU3d: a sit within this long of a fight is its rest
+constexpr std::uint32_t REST_MAX_MS = 60 * 1000;  // and a rest pauses the clocks for this long after the fight at most
 
 enum class Owner : std::uint8_t
 {
     Walk,
     Leg,
     Loot,
+    Giver,  // QT38: the follower turned aside to a quest giver in reach (HeldTrip::aside)
     Combat,
     Control,
+    Steer,  // AS18b: the steering layer goes round a creature for the walk (Steering::Walks)
+    Rest,   // AU3d: the bot sits at the rest that follows a fight (OwnerFacts::rests)
     Exempt
 };
 
@@ -69,13 +74,60 @@ inline char const* ResumeWord(Owner owner)
     {
         case Owner::Loot:
             return "loot";
+        case Owner::Giver:
+            return "giver";
         case Owner::Combat:
             return "combat";
         case Owner::Control:
             return "control";
+        case Owner::Steer:
+            return "steer";
+        case Owner::Rest:
+            return "rest";
         default:
             return nullptr;
     }
+}
+
+// Who owns the bot's time on its held trip this pass (BotTravelProgress.cpp reads the facts). Nobody before the
+// follower's first step (WT64b: the trip is begun but no route is asked for yet, so the walk budget must not run while
+// another action holds the bot: inn and order trips ended abort:stalled with no route row, WT64f's diagnosis), and
+// nobody while a taxi carries a bot whose trip has no leg (the follower asks for no route in the air)
+struct OwnerFacts
+{
+    bool combat{false};
+    bool alive{true};
+    bool external{false};  // it rides, waits for its route or flies down after a failed fly leg
+    bool canMove{true};
+    bool loot{false};     // a loot interaction is open
+    bool giver{false};    // the follower turned aside to a quest giver in reach (QT38)
+    bool stepped{false};  // the follower has stepped this trip
+    bool carried{false};  // a taxi carries the bot
+    bool hasLeg{false};
+    bool walks{false};    // the leg is a walk, or a transport leg's approach
+    bool steered{false};  // the steering layer goes round a creature for the walk (AS18b, Steering::Walks)
+    bool rests{false};    // AU3d: it sits, and a fight lies behind it (State::FoughtSinceWalk)
+};
+
+constexpr Owner OwnerOf(OwnerFacts const& facts)
+{
+    if (facts.combat)
+        return Owner::Combat;
+    if (!facts.alive || facts.external)
+        return Owner::Exempt;
+    if (!facts.hasLeg && (!facts.stepped || facts.carried))
+        return Owner::Exempt;
+    if (!facts.canMove)
+        return Owner::Control;
+    if (facts.rests)
+        return Owner::Rest;
+    if (facts.loot)
+        return Owner::Loot;
+    if (facts.giver)
+        return Owner::Giver;
+    if (facts.steered)
+        return Owner::Steer;
+    return !facts.hasLeg || facts.walks ? Owner::Walk : Owner::Leg;
 }
 
 struct Motion
@@ -116,7 +168,18 @@ public:
             if (owner == Owner::Walk)
                 AddTime(_walkMs, elapsed);
         }
-        // A fight, control or loot pauses the walk (its resume word): the balance stays, its ground is not credited
+        // A fight, control, loot, a giver or the layer's detour pauses the walk (its resume word): the balance stays,
+        // its ground is not credited
+        // AU3d: a fight marks the rest that follows it; the walk, a REST_GRACE_MS after the fight, clears the mark
+        if (owner == Owner::Combat)
+        {
+            _fought = true;
+            _fightMs = now;
+        }
+        else if (_fought && ((owner == Owner::Walk || owner == Owner::Leg)
+                                 ? now - _fightMs >= REST_GRACE_MS
+                                 : owner == Owner::Rest && now - _fightMs >= REST_MAX_MS))
+            _fought = false;
         bool const paused = ResumeWord(owner) != nullptr;
         if (owner == Owner::Combat || (paused && _resume != Owner::Combat))
             _resume = owner;
@@ -256,12 +319,21 @@ public:
         ClearWalk();
     }
 
+    // AU3d: a fight lies behind the bot and it has not walked on since: a sit now is the rest after the fight
+    bool FoughtSinceWalk() const { return _fought; }
+
     char const* TakeResume() { return ResumeWord(std::exchange(_resume, Owner::Exempt)); }
 
     std::uint32_t RouteMs() const { return _routeMs; }
     std::uint32_t LegMs() const { return _legMs; }
     std::uint32_t WalkMs() const { return _walkMs; }
     Overdue Reason() const { return _overdue; }
+    // The walk budget's trace (pathing PA54, G183): the owner and the owned move's last reading
+    Owner CurrentOwner() const { return _owner; }
+    std::uint32_t MotionId() const { return _motion; }
+    std::uintptr_t GeneratorId() const { return _generator; }
+    float CreditedYards() const { return _creditedYards; }
+    float LastYards() const { return _lastYards; }
     void Latch(Overdue reason)
     {
         if (_overdue == Overdue::None)
@@ -292,6 +364,8 @@ private:
     bool _sampled{false};
     bool _rebase{true};
     bool _interruptedWalk{false};
+    bool _fought{false};
+    std::uint32_t _fightMs{0};
     bool _ownsMotion{false};
     bool _attemptedWalk{false};
     bool _probed{false};

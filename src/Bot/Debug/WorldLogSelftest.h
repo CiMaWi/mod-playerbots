@@ -101,10 +101,10 @@ private:
 inline void CheckRows(Checker& checker)
 {
     checker.Equal(StreamName(Stream::Recorder), "recorder", "stream names in enum order");
-    checker.Check(FieldCount(StreamHeader(Stream::Event)) == 11, "event header has 11 columns");
+    checker.Check(FieldCount(StreamHeader(Stream::Event)) == 12, "event header has 12 columns");
     checker.Check(FieldCount(StreamHeader(Stream::State)) == 19, "state header has 19 columns");
     checker.Check(FieldCount(StreamHeader(Stream::Meta)) == 5, "meta header has 5 columns");
-    checker.Check(FieldCount(StreamHeader(Stream::Decision)) == 13, "decision header has 13 columns");
+    checker.Check(FieldCount(StreamHeader(Stream::Decision)) == 17, "decision header has 17 columns");
     checker.Check(FieldCount(StreamHeader(Stream::Recorder)) == 10, "recorder header has 10 columns");
     checker.Check(
         StreamHeader(Stream::Event).substr(0, 2) == "t," && StreamHeader(Stream::State).substr(0, 2) == "t," &&
@@ -122,7 +122,12 @@ inline void CheckRows(Checker& checker)
     checker.Check(FieldCount(eventRow) == FieldCount(StreamHeader(Stream::Event)), "event row field count");
     checker.Check(!eventRow.empty() && eventRow.back() == ROW_END && eventRow.find(ROW_END) == eventRow.size() - 1,
                   "event row is one LF-terminated line");
-    checker.Equal(eventRow, "1794231912000,4242,Gold_In_,other,7,-350,0,12,87,-8913.3,554.0\n", "event row");
+    checker.Equal(eventRow, "1794231912000,4242,Gold_In_,other,7,-350,0,12,87,-8913.3,554.0,\n", "event row");
+    EventRow level = event;
+    level.type = "Level";
+    level.played = 3725;
+    checker.Equal(FormatEventRow(level), "1794231912000,4242,Level,other,7,-350,0,12,87,-8913.3,554.0,3725\n",
+                  "a Level row ends in the played seconds");
 
     StateRow state;
     state.t = T_2026_11_09_13_45_12;
@@ -329,23 +334,22 @@ inline void CheckSegments(Checker& checker)
 // reason scope nests and restores
 inline void CheckEventWords(Checker& checker)
 {
-    constexpr std::string_view FACT_TYPES[] = {
-        "XpGain",     "Kill",           "QuestAccept",    "QuestAbandon",    "Equip",           "SkillUp",
-        "SpellLearn", "TaxiNode",       "Flight",         "Hearth",          "MapChange",       "Resurrect",
-        "Status",     EVENT_MAIL_VISIT, EVENT_BANK_VISIT, EVENT_VISIT_START, EVENT_QUEST_READY, EVENT_QUEST_FAIL};
     bool fields = true;
-    for (std::string_view const type : FACT_TYPES)
+    for (EventLog::TypeRow const& type : EventLog::TYPES)
     {
+        if (type.Word.empty() || !EventLog::ReadBy(type.Type, EventLog::READ_ROW))
+            continue;
+
         EventRow row;
         row.t = T_2026_11_09_13_45_12;
         row.bot = 17;
-        row.type = type;
+        row.type = type.Word;
         row.source = EventLog::RankWord(1);
         row.id = 8690;
         row.amount = -3;
         fields = fields && FieldCount(FormatEventRow(row)) == FieldCount(StreamHeader(Stream::Event));
     }
-    checker.Check(fields, "every WL6 event type formats 11 fields");
+    checker.Check(fields, "every WL6 event type formats 12 fields");
 
     std::string ranks;
     for (uint32_t rank = 0; rank <= EventLog::RANK_COUNT; ++rank)
@@ -374,9 +378,8 @@ inline void CheckEventWords(Checker& checker)
     checker.Equal(EventLog::ResurrectWord("other", false, 1.0f), "other", "a full restore: other");
 }
 
-// (g) WL7: decision rows have the header's 13 fields with 0, 1 and 3 alternatives, clean their words and keep two
-// decimals; the alternatives keep the best three; the leg chain caps its length; a word per RPG status; trip ids
-// count from 1
+// (g) WL7: decision rows have the header's 17 fields with 0, 1, 3 and 5 alternatives, clean their words and keep two
+// decimals; Offer keeps the best three; the leg chain caps its length; a word per RPG status; trip ids count from 1
 inline void CheckDecisions(Checker& checker)
 {
     size_t const columns = FieldCount(StreamHeader(Stream::Decision));
@@ -388,7 +391,8 @@ inline void CheckDecisions(Checker& checker)
     row.reason = "not_worth";
     row.value = 95.004f;
     std::string const none = FormatDecisionRow(row);
-    checker.Equal(none, "1794231912000,17,errand,skip,not_worth,95.00,,,,,,,0\n", "a decision without alternatives");
+    checker.Equal(none, "1794231912000,17,errand,skip,not_worth,95.00,,,,,,,0,,,,\n",
+                  "a decision without alternatives");
     checker.Check(FieldCount(none) == columns, "decision row field count, no alternative");
 
     row.kind = DecisionKind::Route;
@@ -398,7 +402,7 @@ inline void CheckDecisions(Checker& checker)
     row.alternatives = {{"legs", 3.0f}};
     row.ref = 42;
     std::string const one = FormatDecisionRow(row);
-    checker.Equal(one, "1794231912000,17,route,walk>flight_walk,other,0.00,legs,3.00,,,,,42\n",
+    checker.Equal(one, "1794231912000,17,route,walk>flight_walk,other,0.00,legs,3.00,,,,,42,,,,\n",
                   "one alternative; a comma cleaned, an empty word is other, no -0.00");
     checker.Check(FieldCount(one) == columns, "decision row field count, one alternative");
 
@@ -406,23 +410,43 @@ inline void CheckDecisions(Checker& checker)
     row.choice = WorldLog::NewRpgStatusWord(5);
     row.reason = "weights";
     row.value = 40.0f;
-    row.alternatives = {{"rest", 1.5f}, {"go grind", -2.125f}, {"idle", 1234567.891f}, {"dropped", 9.0f}};
+    row.alternatives = {{"rest", 1.5f},     {"go grind", -2.125f}, {"idle", 1234567.891f},
+                        {"do quest", 9.0f}, {"travel", 1.0f},      {"dropped", 9.0f}};
     row.ref = 0;
     std::string const three = FormatDecisionRow(row);
     checker.Equal(three,
                   "1794231912000,17,rpg_status,do quest,weights,40.00,rest,1.50,go grind,-2.13,idle,"
-                  "1234567.88,0\n",
-                  "three alternatives, a fourth ignored, half away from zero");
-    checker.Check(FieldCount(three) == columns, "decision row field count, three alternatives");
+                  "1234567.88,0,do quest,9.00,travel,1.00\n",
+                  "five alternatives, a sixth ignored, half away from zero");
+    checker.Check(FieldCount(three) == columns, "decision row field count, five alternatives");
     checker.Check(three.find(ROW_END) == three.size() - 1, "one decision row is one line");
+
+    // WU33a: a ghost's way back: the step word, its reason, the dead seconds, three alternatives, the graveyard id
+    row.kind = DecisionKind::Death;
+    row.choice = "healer_walk";
+    row.reason = "corpse_runs_exhausted";
+    row.value = 640.0f;
+    row.alternatives = {{"corpse_yards", 812.5f}, {"grave_yards", -1.0f}, {"login_seconds", 33.0f}};
+    row.ref = 79;
+    std::string const ghost = FormatDecisionRow(row);
+    checker.Equal(ghost,
+                  "1794231912000,17,death,healer_walk,corpse_runs_exhausted,640.00,corpse_yards,812.50,grave_yards,"
+                  "-1.00,login_seconds,33.00,79,,,,\n",
+                  "a death row of the ghost's way back");
+    checker.Check(FieldCount(ghost) == columns, "decision row field count, a ghost step");
 
     std::string kinds;
     for (size_t kind = 0; kind <= DECISION_KIND_COUNT; ++kind)
         kinds.append(DecisionKindWord(static_cast<DecisionKind>(kind))).push_back(' ');
-    checker.Equal(kinds,
-                  "rpg_status route trip errand inn upkeep death circuit goal fight_start fight_join mail bank "
-                  "quest_use fight_leave item_spend item_buff profession quest_exec other ",
-                  "a word per decision kind");
+    checker.Equal(
+        kinds,
+        "rpg_status route trip errand inn upkeep death route_gap goal fight_start fight_join mail bank "
+        "quest_use fight_leave item_spend item_buff profession quest_exec combat_action combat_reject combat_known "
+        "combat_table combat_rows combat_sample combat_effect combat_cast combat_heal combat_dealt stand "
+        "combat_offengine target auction gear way leave population quest_field assemble offer fight engine "
+        "plan_moment strength qgroup share follow dungeon walk recover take earn combat_hold combat_relieve "
+        "big_cooldown threat_hold threat_shift heal_draw item_group company other ",
+        "a word per decision kind");
 
     uint32_t const visit = PackVisitCounts(3, 12, VISIT_COUNT_MAX + 5);
     checker.Check(VisitCount(visit, 0) == 3 && VisitCount(visit, 1) == 12 && VisitCount(visit, 2) == VISIT_COUNT_MAX,
@@ -470,7 +494,7 @@ inline void CheckDecisions(Checker& checker)
         statuses.append(WorldLog::NewRpgStatusWord(status)).push_back('|');
     checker.Equal(statuses,
                   "other|idle|go grind|go camp|wander random|wander npc|do quest|travel flight|rest|outdoor pvp|"
-                  "do gather|travel|errands|other|",
+                  "do gather|travel|errands|do fish|do join|other|",
                   "a word per RPG status, other outside");
 
     WorldLog::TripCounter trips;
@@ -508,13 +532,20 @@ inline uint32_t FirstDue(Recorder& recorder, WordTable& words, uint32_t seconds,
     return 0;
 }
 
+// One event by its type word, as the writer's word path hands it to the recorder
+inline bool PushWord(Recorder& recorder, WordTable& words, uint32_t nowMs, std::string_view word,
+                     std::string_view source, uint32_t id, int64_t amount)
+{
+    return recorder.PushEvent(words, nowMs, EventLog::FromWord(word), word, source, id, amount);
+}
+
 // The trigger row's name and detail after one event on a fresh recorder ("-" when no case was due)
 inline std::string EventTrigger(std::string_view type, std::string_view source)
 {
     WordTable words;
     Recorder recorder;
     recorder.Allocate(RecorderSettings{});
-    if (!recorder.PushEvent(words, RECORDER_T0, type, source, 0, 0))
+    if (!PushWord(recorder, words, RECORDER_T0, type, source, 0, 0))
         return "-";
 
     std::string rows;
@@ -591,12 +622,12 @@ inline void CheckRecorder(Checker& checker)
     WordTable words;
     Recorder deaths9;
     deaths9.Allocate(defaults);
-    deaths9.PushEvent(words, RECORDER_T0, "Death", "creature", 0, 1);
+    PushWord(deaths9, words, RECORDER_T0, "Death", "creature", 0, 1);
     Recorder deaths11;
     deaths11.Allocate(defaults);
-    deaths11.PushEvent(words, RECORDER_T0, "Death", "creature", 0, 1);
-    checker.Check(deaths9.PushEvent(words, RECORDER_T0 + 9 * MINUTE_MS, "Death", "player", 0, 1) &&
-                      !deaths11.PushEvent(words, RECORDER_T0 + 11 * MINUTE_MS, "Death", "player", 0, 1),
+    PushWord(deaths11, words, RECORDER_T0, "Death", "creature", 0, 1);
+    checker.Check(PushWord(deaths9, words, RECORDER_T0 + 9 * MINUTE_MS, "Death", "player", 0, 1) &&
+                      !PushWord(deaths11, words, RECORDER_T0 + 11 * MINUTE_MS, "Death", "player", 0, 1),
                   "a second death 9 minutes after the first makes a case, 11 minutes after none");
 
     Recorder still;
@@ -637,7 +668,7 @@ inline void CheckRecorder(Checker& checker)
     {
         uint32_t const ms = RECORDER_T0 + i * SECOND_MS;
         if (i % 60 == 59)
-            fighting.PushEvent(words, ms, i % 120 == 59 ? "Kill" : "XpGain", "normal", 0, 0);
+            PushWord(fighting, words, ms, i % 120 == 59 ? "Kill" : "XpGain", "normal", 0, 0);
 
         RecorderPosition const position{ms, 100.0f, 50.0f, 1, static_cast<int16_t>(RPG_DO_QUEST_STATUS)};
         if (fighting.PushPosition(words, position, StillWatched(true, false, false, RPG_DO_QUEST_STATUS)))
@@ -675,10 +706,10 @@ inline void CheckRecorder(Checker& checker)
     Recorder limit;
     limit.Allocate(defaults);
     std::string limitRows;
-    bool const firstCase = limit.PushEvent(words, RECORDER_T0, "Stuck", "offmesh", 0, 0);
+    bool const firstCase = PushWord(limit, words, RECORDER_T0, "Stuck", "offmesh", 0, 0);
     limit.AppendCase(limitRows, words, 1, 1, RECORDER_T0, T_2026_11_09_13_45_12);
-    bool const within = limit.PushEvent(words, RECORDER_T0 + 5 * MINUTE_MS, "Stuck", "offmesh", 0, 0);
-    bool const after = limit.PushEvent(words, RECORDER_T0 + 10 * MINUTE_MS + SECOND_MS, "Stuck", "offmesh", 0, 0);
+    bool const within = PushWord(limit, words, RECORDER_T0 + 5 * MINUTE_MS, "Stuck", "offmesh", 0, 0);
+    bool const after = PushWord(limit, words, RECORDER_T0 + 10 * MINUTE_MS + SECOND_MS, "Stuck", "offmesh", 0, 0);
     checker.Check(firstCase && !within && limit.Suppressed() == 1 && after,
                   "one case per bot per 10 minutes: none 5 minutes later, one again after 10");
     uint32_t const dueRows =
@@ -700,7 +731,7 @@ inline void CheckRecorder(Checker& checker)
     window.Allocate(ClampRecorderSettings(10, 8, 8, 600));
     window.PushAction(RECORDER_T0, failing, true);
     window.PushPosition(words, RecorderPosition{RECORDER_T0 + 15 * SECOND_MS, 1.0f, 2.0f, 0, 0}, false);
-    window.PushEvent(words, RECORDER_T0 + 20 * SECOND_MS, "Stuck", "offmesh", 0, 0);
+    PushWord(window, words, RECORDER_T0 + 20 * SECOND_MS, "Stuck", "offmesh", 0, 0);
     std::string windowRows;
     uint32_t const windowCount =
         window.AppendCase(windowRows, words, 5, 1, RECORDER_T0 + 20 * SECOND_MS, T_2026_11_09_13_45_12);
@@ -712,7 +743,7 @@ inline void CheckRecorder(Checker& checker)
     whole.Allocate(defaults);
     whole.PushPosition(words, RecorderPosition{RECORDER_T0, -8913.24f, 554.06f, 0, RPG_DO_QUEST_STATUS}, true);
     whole.PushAction(RECORDER_T0 + 400, failing, false);
-    bool const wholeDue = whole.PushEvent(words, RECORDER_T0 + 900, "Stuck", "offmesh", 5, 77);
+    bool const wholeDue = PushWord(whole, words, RECORDER_T0 + 900, "Stuck", "offmesh", 5, 77);
     std::string wholeRows;
     uint32_t const wholeCount =
         whole.AppendCase(wholeRows, words, 7, 42, RECORDER_T0 + SECOND_MS, T_2026_11_09_13_45_12);
@@ -768,7 +799,7 @@ inline void CheckFocusAndMarks(Checker& checker)
     Recorder marked;
     marked.Allocate(defaults);
     std::string rows;
-    bool const stuck = marked.PushEvent(words, RECORDER_T0, "Stuck", "offmesh", 0, 0);
+    bool const stuck = PushWord(marked, words, RECORDER_T0, "Stuck", "offmesh", 0, 0);
     marked.RequestCase("user", static_cast<int64_t>(T_2026_11_09_13_45_12));
     bool const waiting = marked.PushPosition(words, RecorderPosition{RECORDER_T0 + SECOND_MS, 1.0f, 2.0f, 0, 0}, false);
     marked.AppendCase(rows, words, 1, 1, RECORDER_T0 + SECOND_MS, T_2026_11_09_13_45_12);
@@ -781,7 +812,7 @@ inline void CheckFocusAndMarks(Checker& checker)
     checker.Check(
         markDue && Field(trigger, 4) == "mark" && Field(trigger, 5) == "user" && Field(trigger, 6) == "1794231912000",
         "a mark right after a case makes its own; the trigger row's a is the mark's t");
-    bool const stuckAfter = marked.PushEvent(words, RECORDER_T0 + 5 * MINUTE_MS, "Stuck", "offmesh", 0, 0);
+    bool const stuckAfter = PushWord(marked, words, RECORDER_T0 + 5 * MINUTE_MS, "Stuck", "offmesh", 0, 0);
     marked.RequestCase("user", 1);
     bool const secondMark =
         marked.PushPosition(words, RecorderPosition{RECORDER_T0 + 6 * MINUTE_MS, 1.0f, 2.0f, 0, 0}, false);

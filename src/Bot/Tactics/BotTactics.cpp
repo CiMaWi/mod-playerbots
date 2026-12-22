@@ -19,7 +19,9 @@
 #include "CcState.h"
 #include "DefensiveTacticStrategy.h"
 #include "FocusState.h"
+#include "FocusStrategy.h"
 #include "Group.h"
+#include "LoneKeys.h"
 #include "MapMgr.h"
 #include "NaturalCast.h"
 #include "NaturalMove.h"
@@ -33,6 +35,7 @@
 #include "PlayerbotAIConfig.h"
 #include "PvpTestCounters.h"
 #include "ReactionEngine.h"
+#include "SkillConfig.h"
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "TacticFollowers.h"
@@ -399,6 +402,10 @@ bool BotTactics::OnCheck(uint32 nowMs, bool busyModel, TacticContext probed)
     if (botAI->TacticEnabledHere(TacticId::FocusTarget) || (focusState && focusState->Target.Pick.Guid != 0))
         FollowFocusTarget(botAI, bot, nowMs);
 
+    // CF.340: the focus counters are the base's, for every counting bot
+    if (inputs.Counting)
+        FocusSampleTarget(botAI, nowMs);
+
     // G5d: the Defensive tactic's health sampler, focus and opener while it is on here; deaths with a self-defensive
     // ready on both sides of a harness match
     if (botAI->IsPvpTestCounting() || botAI->TacticEnabledHere(TacticId::Defensive))
@@ -550,7 +557,7 @@ bool BotTactics::OnOwnCast(Spell* currentSpell, uint32 ownLeft, bool busyModel, 
 // After the engines ran (UpdateAI): a busy stop the bot's kick did not follow
 void BotTactics::NoteUnfollowedStop(uint32 nowMs)
 {
-    if (!bot->HasSpellCooldown(reactionBusy.KickSpellId))
+    if (!bot->GetSpellHistory()->HasCooldown(reactionBusy.KickSpellId))
     {
         reactionBusy.NoteStopUnfollowed(nowMs);
         LOG_TRACE("playerbots.reaction", "busy stop unfollowed skill {} kick {} at {}", botAI->GetPvpSkill(),

@@ -8,7 +8,9 @@
 // teleports, the busy test, the corpse-run limit, the Stuck cause classification with its precedence, the position
 // packing of the Stuck event and the avoided-spot memo.
 #include <cstdint>
+#include <cstdlib>
 #include <iostream>
+#include <random>
 #include <string>
 
 #include "WorldTravelRules.h"
@@ -107,17 +109,6 @@ void CheckBusy()
     Check(WorldTravel::IsBusy(legacy), "other setups: legacy travel is busy");
 }
 
-void CheckCorpseRuns()
-{
-    // Two counts per death; two failed runs = the third death
-    Check(!WorldTravel::CorpseRunsExhausted(2, 2), "first death: run");
-    Check(!WorldTravel::CorpseRunsExhausted(4, 2), "second death: run again");
-    Check(!WorldTravel::CorpseRunsExhausted(5, 2), "second death, extra count: run again");
-    Check(WorldTravel::CorpseRunsExhausted(6, 2), "third death: spirit healer");
-    Check(WorldTravel::CorpseRunsExhausted(2, 0), "no failures allowed: spirit healer at once");
-    Check(!WorldTravel::CorpseRunsExhausted(0, 0), "alive count 0: nothing");
-}
-
 void CheckStuck()
 {
     auto classify = [](StuckInput const& input) { return WorldTravel::ClassifyStuck(input); };
@@ -198,30 +189,18 @@ void CheckOffMeshRecovery()
           "off mesh: 30 yd snap, checked before the stuck give-up");
 }
 
-void CheckOffMeshBackoff()
+// The spot of a recovery that left the bot in place goes to the record of failed attempts (its rules and the
+// back-off's numbers: failed-attempts-selftest)
+void CheckOffMeshStays()
 {
-    using WorldTravel::OffMeshBackoff;
     using WorldTravel::OffMeshRecovery;
     using WorldTravel::OffMeshStays;
     Check(OffMeshStays(OffMeshRecovery::Seen) && OffMeshStays(OffMeshRecovery::NoPoly) &&
-              !OffMeshStays(OffMeshRecovery::Hearth) && !OffMeshStays(OffMeshRecovery::Snap),
-          "off mesh back-off: only a recovery that left the bot in place sets the memo");
-    SightPoint const at{530, -2785.96f, 1416.26f, 27.88f};   // Elovi's frozen spot (WT10e-1)
-    SightPoint const near{530, -2782.0f, 1418.0f, 28.5f};    // 4.4 yd away
-    SightPoint const away{530, -2779.0f, 1416.26f, 27.88f};  // 7 yd away
-    SightPoint const otherMap{1, -2785.96f, 1416.26f, 27.88f};
-    uint32_t const window = WorldTravel::OFF_MESH_BACKOFF_MS;
-    Check(OffMeshBackoff(true, 0, at, at), "off mesh back-off: the same spot at once: quiet");
-    Check(OffMeshBackoff(true, window - 1, at, near), "off mesh back-off: 4 yd away within 10 min: quiet");
-    Check(!OffMeshBackoff(true, window, at, at), "off mesh back-off: over after 10 min");
-    Check(!OffMeshBackoff(true, 1000, at, away), "off mesh back-off: 7 yd away: a new Stuck and recovery");
-    Check(!OffMeshBackoff(true, 1000, at, otherMap), "off mesh back-off: another map: a new Stuck and recovery");
-    Check(!OffMeshBackoff(false, 0, at, at), "off mesh back-off: no memo: a new Stuck and recovery");
-    // The caller's difference is wrap-safe (getMSTimeDiff): a memo taken just before the uint32 wrap
-    uint32_t const setMs = 0xFFFFFFFFu - 1000u;
-    uint32_t const nowMs = 5000u;
-    Check(OffMeshBackoff(true, nowMs - setMs, at, at), "off mesh back-off: 6 s across the ms wrap: quiet");
-    Check(!OffMeshBackoff(true, (nowMs + window) - setMs, at, at), "off mesh back-off: 10 min across the wrap: over");
+              OffMeshStays(OffMeshRecovery::Hearth) && !OffMeshStays(OffMeshRecovery::Snap),
+          "off mesh: every recovery that did not move the bot (a started hearth too) notes its spot, a snap none");
+    Check(!WorldTravel::EndWritesStuckRow("off_mesh") && WorldTravel::EndWritesStuckRow("no_path") &&
+              WorldTravel::EndWritesStuckRow("stalled"),
+          "off mesh: the give-up is the one writer of its Stuck row");
 }
 
 void CheckHearthRefusal()
@@ -282,110 +261,44 @@ void CheckInnFilter()
     Check(InnSpawnUsable(3, false, false), "inn filter: a spawn in phases 1 and 2 is kept");
 }
 
-void CheckInnAvoid()
-{
-    using WorldTravel::AvoidedSpot;
-    std::vector<AvoidedSpot> spots;
-    SightPoint const vault{571, 8495.0f, 2687.0f, 652.5f};
-    SightPoint const nearVault{571, 8505.0f, 2687.0f, 652.5f};
-    SightPoint const stand{571, 5458.0f, -2637.0f, 307.5f};
-    uint32_t const now = 1000;
-    Check(!WorldTravel::InnAvoided(spots, now, vault), "inn avoid: an empty list avoids nothing");
-    WorldTravel::AvoidInn(spots, now, vault);
-    Check(WorldTravel::InnAvoided(spots, now + 1000, vault), "inn avoid: the failed spot is avoided");
-    Check(WorldTravel::InnAvoided(spots, now + 1000, nearVault), "inn avoid: and a spot 10 yd away");
-    Check(!WorldTravel::InnAvoided(spots, now + 1000, stand), "inn avoid: another inn is not");
-    Check(!WorldTravel::InnAvoided(spots, now + WorldTravel::INN_AVOID_MS, vault),
-          "inn avoid: an hour later it is free");
-    WorldTravel::AvoidInn(spots, now + 5000, nearVault);
-    Check(spots.size() == 1 && spots[0].sinceMs == now + 5000, "inn avoid: the same spot again renews its entry");
-    for (uint32_t i = 0; i < 6; ++i)
-        WorldTravel::AvoidInn(spots, now + 10000 + i, {571, 100.0f * static_cast<float>(i), 0.0f, 0.0f});
-    Check(spots.size() == WorldTravel::INN_AVOID_SPOTS, "inn avoid: at most four spots");
-    Check(WorldTravel::InnAvoided(spots, now + 20000, {571, 500.0f, 0.0f, 0.0f}) &&
-              !WorldTravel::InnAvoided(spots, now + 20000, vault),
-          "inn avoid: the oldest gives way");
-    uint32_t const wrapped = 0xFFFFF000u;
-    std::vector<AvoidedSpot> wrapping;
-    WorldTravel::AvoidInn(wrapping, wrapped, vault);
-    Check(WorldTravel::InnAvoided(wrapping, wrapped + 0x2000u, vault), "inn avoid: survives the ms clock wrap");
-}
-
-void CheckAvoid()
-{
-    constexpr uint32_t AVOID_MS = 600000;
-    SightPoint const given{MAP_KALIMDOR, 100.0f, 100.0f, 0.0f};
-    Check(WorldTravel::IsAvoidedSpot(true, 1000, AVOID_MS, given, {MAP_KALIMDOR, 110.0f, 100.0f, 0.0f}),
-          "near the given-up spot, fresh: avoided");
-    Check(!WorldTravel::IsAvoidedSpot(true, AVOID_MS, AVOID_MS, given, {MAP_KALIMDOR, 110.0f, 100.0f, 0.0f}),
-          "expired: free");
-    Check(!WorldTravel::IsAvoidedSpot(true, 1000, AVOID_MS, given, {MAP_KALIMDOR, 130.0f, 100.0f, 0.0f}),
-          "30 yd away: free");
-    Check(!WorldTravel::IsAvoidedSpot(true, 1000, AVOID_MS, given, {MAP_EASTERN, 100.0f, 100.0f, 0.0f}),
-          "other map: free");
-    Check(!WorldTravel::IsAvoidedSpot(false, 0, AVOID_MS, given, given), "no memo: free");
-}
-
+// The expiry's doubling (the record of failed attempts reads it: failed-attempts-selftest)
 void CheckAvoidRepeat()
 {
     constexpr uint32_t AVOID_MS = 600000;
-    SightPoint const given{MAP_KALIMDOR, 100.0f, 100.0f, 0.0f};
-    SightPoint const farDest{MAP_KALIMDOR, 160.0f, 100.0f, 0.0f};
-    Check(!WorldTravel::IsAvoidedSpot(true, 1000, AVOID_MS, given, farDest, 0), "60 yd away, first give-up: free");
-    Check(!WorldTravel::IsAvoidedSpot(true, 1000, AVOID_MS, given, farDest, 1), "60 yd away, one repeat (40 yd): free");
-    Check(WorldTravel::IsAvoidedSpot(true, 1000, AVOID_MS, given, farDest, 2),
-          "60 yd away, two repeats (80 yd): avoided");
-    Check(WorldTravel::StuckAvoidYards(9) == WorldTravel::StuckAvoidYards(WorldTravel::STUCK_REPEAT_MAX),
-          "radius capped");
     Check(WorldTravel::StuckAvoidMs(AVOID_MS, 1) == 2 * AVOID_MS, "one repeat doubles the time");
     Check(WorldTravel::StuckAvoidMs(AVOID_MS, 9) == 8 * AVOID_MS, "time capped at three doublings");
     Check(WorldTravel::StuckAvoidMs(UINT32_MAX / 2, 3) == UINT32_MAX, "time saturates instead of wrapping");
-    Check(WorldTravel::IsAvoidedSpot(true, AVOID_MS + 1, AVOID_MS, given, given, 1), "a repeat keeps it longer");
-    Check(!WorldTravel::IsAvoidedSpot(true, 2 * AVOID_MS, AVOID_MS, given, given, 1), "and then expires");
-    Check(!WorldTravel::IsAvoidedSpot(true, 1000, AVOID_MS, given, {MAP_EASTERN, 100.0f, 100.0f, 0.0f}, 3),
-          "other map stays free");
-
-    SightPoint const lastBot{MAP_KALIMDOR, 0.0f, 0.0f, 0.0f};
-    SightPoint const sameCell{MAP_KALIMDOR, 60.0f, 50.0f, 0.0f};
-    SightPoint const otherCell{MAP_KALIMDOR, 150.0f, 0.0f, 0.0f};
-    Check(WorldTravel::NextStuckRepeats(true, 1000, AVOID_MS, 0, lastBot, sameCell) == 1, "same cell: repeat");
-    Check(WorldTravel::NextStuckRepeats(true, 1000, AVOID_MS, 3, lastBot, sameCell) == 3, "repeats capped");
-    Check(WorldTravel::NextStuckRepeats(true, 1000, AVOID_MS, 2, lastBot, otherCell) == 0, "another cell: reset");
-    Check(WorldTravel::NextStuckRepeats(true, AVOID_MS, AVOID_MS, 0, lastBot, sameCell) == 0, "expired: reset");
-    Check(WorldTravel::NextStuckRepeats(true, AVOID_MS, AVOID_MS, 1, lastBot, sameCell) == 2,
-          "within the escalated time: repeat");
-    Check(WorldTravel::NextStuckRepeats(false, 0, AVOID_MS, 0, lastBot, lastBot) == 0, "no memo: first");
-    Check(WorldTravel::NextStuckRepeats(true, 1000, AVOID_MS, 0, lastBot, {MAP_EASTERN, 0.0f, 0.0f, 0.0f}) == 0,
-          "other map: reset");
 }
 
 void CheckGhost()
 {
-    using WorldTravel::GhostInput;
-    using WorldTravel::GhostStep;
-    uint32_t const retry = WorldTravel::GHOST_TELEPORT_RETRY_MS;
-
-    GhostInput atGrave;
-    atGrave.AtGrave = true;
-    Check(WorldTravel::GhostFallback(atGrave) == GhostStep::Wait, "a ghost at its grave never teleports");
-    atGrave.TeleportedBefore = true;
-    atGrave.SinceTeleportMs = 10 * retry;
-    Check(WorldTravel::GhostFallback(atGrave) == GhostStep::Wait, "not even long after the last teleport");
-
-    GhostInput far;
-    Check(WorldTravel::GhostFallback(far) == GhostStep::Teleport, "a far ghost may teleport once");
-    far.TeleportedBefore = true;
-    far.SinceTeleportMs = retry - 1;
-    Check(WorldTravel::GhostFallback(far) == GhostStep::Wait, "then waits for the interval");
-    far.SinceTeleportMs = retry;
-    Check(WorldTravel::GhostFallback(far) == GhostStep::Teleport, "and may teleport again after it");
-    far.Seen = true;
-    Check(WorldTravel::GhostFallback(far) == GhostStep::Wait, "a seen ghost waits");
-
     uint32_t const search = WorldTravel::GHOST_HEALER_RETRY_MS;
     Check(WorldTravel::RetryDue(false, 0, search), "the first healer search is due at once");
     Check(!WorldTravel::RetryDue(true, search - 1, search), "the next one waits for the interval");
     Check(WorldTravel::RetryDue(true, search, search), "and is due after it");
+}
+
+void CheckGhostWay()
+{
+    using WorldTravel::GhostReason;
+    using WorldTravel::GhostWay;
+    using WorldTravel::GhostWayResult;
+
+    GhostWayResult const walk{GhostWay::HealerWalk, GhostReason::NoPath};
+    uint32_t const repeat = WorldTravel::GHOST_ROW_REPEAT_MS;
+    Check(WorldTravel::GhostRowDue({}, 0, walk), "the first step is a row");
+    Check(!WorldTravel::GhostRowDue(walk, 1000, walk), "the same inputs again: no second row");
+    Check(!WorldTravel::GhostRowDue(walk, repeat - 1, walk), "none before the repeat time");
+    Check(WorldTravel::GhostRowDue(walk, repeat, walk), "one at the repeat time");
+    Check(WorldTravel::GhostRowDue(walk, 1000, {GhostWay::HealerWait, GhostReason::NoHealer}), "a new step: a row");
+    Check(WorldTravel::GhostRowDue(walk, 1000, {GhostWay::HealerWalk, GhostReason::RunsExhausted}),
+          "a new reason: a row");
+    Check(!WorldTravel::GhostRowDue({}, 0, {}), "no step, no row");
+    Check(std::string(WorldTravel::GhostWayWord(GhostWay::HealerWait)) == "healer_wait" &&
+              std::string(WorldTravel::GhostWayWord(GhostWay::CorpseWalk)) == "corpse_walk" &&
+              std::string(WorldTravel::GhostReasonWord(GhostReason::RunsExhausted)) == "corpse_runs_exhausted" &&
+              std::string(WorldTravel::GhostReasonWord(GhostReason::WaitEnded)) == "wait_ended",
+          "the step and reason words");
 }
 }  // namespace
 
@@ -401,10 +314,6 @@ void CheckHearthAndInns()
     Check(!WorldTravel::BindIsFar(true, 1000.0f), "a bind 1000 yd away is not far");
     Check(WorldTravel::BindIsFar(true, 1000.5f), "a bind past 1000 yd is far");
     Check(WorldTravel::BindIsFar(false, 0.0f), "a bind on another map is far");
-
-    Check(WorldTravel::InnCheckDue(0, 5000), "the first inn check is due at once");
-    Check(!WorldTravel::InnCheckDue(1000, 1000 + WorldTravel::INN_RETRY_MS - 1), "the next waits 30 minutes");
-    Check(WorldTravel::InnCheckDue(1000, 1000 + WorldTravel::INN_RETRY_MS), "and is due after them");
 
     using WorldTravel::InnCandidate;
     float const reach = WorldTravel::INN_MAX_WALK_SECONDS * 7.0f;
@@ -465,16 +374,14 @@ int main()
     CheckHearthAndInns();
     CheckSight();
     CheckBusy();
-    CheckCorpseRuns();
     CheckStuck();
     CheckOffMeshRecovery();
-    CheckOffMeshBackoff();
+    CheckOffMeshStays();
     CheckHearthRefusal();
     CheckInnFilter();
-    CheckInnAvoid();
-    CheckAvoid();
     CheckAvoidRepeat();
     CheckGhost();
+    CheckGhostWay();
 
     std::cout << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;

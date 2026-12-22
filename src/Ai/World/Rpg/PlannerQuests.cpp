@@ -5,8 +5,7 @@
  */
 
 // The server side of the quest index (travel plan WT13a): the world-thread gather, the worker build, the published
-// index and the GM query; and the population's quest statistics: the events, the load, the flush and the view.
-// The questing circuit's job wrapper, its real-place harness and `planner circuit` (WT13b; the planner: QuestCircuit.h)
+// index. The population's quest statistics are PlannerQuestStats.cpp's.
 
 #include <algorithm>
 #include <array>
@@ -14,53 +13,64 @@
 #include <chrono>
 #include <cmath>
 #include <fstream>
-#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
-#include <sstream>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
-#include <variant>
 
-#include "BotKind.h"
+#include "AuctionIndex.h"
+#include "Awareness.h"
+#include "CatchUpRules.h"
 #include "Chat.h"
+#include "ClassQuestJoin.h"
 #include "ConditionMgr.h"
 #include "Config.h"
 #include "DBCStores.h"
 #include "DatabaseEnv.h"
+#include "EliteQuestRules.h"
 #include "GameObjectData.h"
+#include "GatherLive.h"
 #include "GoalModel.h"
-#include "GoalModelHarness.h"
-#include "GoalModelLog.h"
+#include "GoalRoute.h"
 #include "Log.h"
 #include "NeedGoalBridge.h"
-#include "NewRpgInfo.h"
-#include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "PerfMonitor.h"
+#include "PlannerFishing.h"
+#include "PlannerIndexes.h"
+#include "PlannerPool.h"
+#include "PlannerQuestInternal.h"
+#include "PlannerRecipes.h"
+#include "PlannerRouteCost.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "PlayerbotsDatabase.h"
-#include "QuestCircuit.h"
-#include "QuestCircuitHarness.h"
-#include "QuestCircuitLog.h"
+#include "QueryResult.h"
+#include "QuestBenchFixture.h"
 #include "QuestDef.h"
+#include "QuestExecRules.h"
 #include "QuestIndex.h"
 #include "QuestLevelRules.h"
+#include "QuestPlanTypes.h"
 #include "QuestPoiZStore.h"
 #include "QuestStats.h"
 #include "QuestUseRules.h"
+#include "QuestingConfig.h"
+#include "SkillPathBridge.h"
+#include "SkillPathLive.h"
 #include "SmartScriptMgr.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "StrengthBuy.h"
+#include "StrengthRead.h"
 #include "StringFormat.h"
 #include "ThreadCheck.h"
 #include "World.h"
-#include "WorldLog.h"
 
 namespace Planner
 {
@@ -70,9 +80,8 @@ static_assert(QuestType::ELITE == QUEST_TYPE_ELITE && QuestType::PVP == QUEST_TY
                   QuestType::RAID_25 == QUEST_TYPE_RAID_25,
               "the planner's quest types are the core's");
 static_assert(POI_FIRST_ITEM == QUEST_OBJECTIVES_COUNT, "item POIs follow the creature or object slots");
-static_assert(Circuit::MAX_LEVELS_ABOVE == QUEST_MAX_LEVELS_ABOVE_BOT, "the circuit's level limit is today's");
-static_assert(Circuit::SLOT_COMPLETE == static_cast<uint32>(QUEST_STATE_COMPLETE),
-              "the circuit reads the log slot's complete flag");
+static_assert(QuestPlan::SLOT_COMPLETE == static_cast<uint32>(QUEST_STATE_COMPLETE),
+              "the route reads the log slot's complete flag");
 
 namespace
 {
@@ -85,128 +94,10 @@ enum class QuestIndexState : uint8
 };
 
 constexpr uint32 AREATRIGGER_ID_LIMIT = 0xFFFF;  // the area trigger ids looked up for exploration quests
-constexpr std::size_t QUERY_PLACES = 4;          // givers and enders listed by `planner quest`
 constexpr double BYTES_PER_MB = 1024.0 * 1024.0;
 
 std::atomic<QuestIndexState> questState{QuestIndexState::NotStarted};
 QuestBook questBook;
-
-// The quest statistics (QuestStats.h): the book takes events from map threads; the rest is the world thread's
-constexpr uint32 STATS_FLUSH_MS = 300 * IN_MILLISECONDS;  // the world thread writes the changed cells this often
-
-std::atomic<bool> statsOn{false};  // set after the load; events before it are not counted
-QuestStatsBook statsBook;
-QuestStatsSlot statsSlot;
-uint32 statsLoadedRows = 0;
-uint32 statsBadRows = 0;  // rows whose minutes column did not parse: counts kept, samples dropped
-uint32 statsFlushTimer = 0;
-uint32 statsFlushes = 0;
-uint32 statsLastRows = 0;
-uint64 statsRowsWritten = 0;
-std::optional<std::chrono::steady_clock::time_point> statsLastFlush;
-
-uint32 MsSince(std::chrono::steady_clock::time_point start)
-{
-    return static_cast<uint32>(
-        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count());
-}
-
-uint64 StatsNowMs()
-{
-    return static_cast<uint64>(
-        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
-            .count());
-}
-
-// Map threads: the event with its scope check (persistent random bots, as the planner hook), timed as PerfMonitor
-// row `planner quest event`
-template <typename Event>
-void TimedEvent(Player* bot, Event const& event)
-{
-    auto const started = std::chrono::steady_clock::now();
-    if (BotKind::KeepsPossessions(bot))
-        event(bot->GetGUID().GetCounter(), static_cast<uint32>(bot->GetLevel()));
-    auto const us =
-        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started).count();
-    if (PerformanceData* row = sPerfMonitor.acquire(PERF_MON_TOTAL, "planner quest event"))
-        row->Record(static_cast<uint64>(std::max<long long>(us, 0)));
-}
-
-bool StatsOn(Player* bot) { return bot && statsOn.load(std::memory_order_acquire); }
-
-// World thread, at startup before any bot logs in (one query, as BotTraitMgr): the stored totals
-void LoadQuestStats()
-{
-    PLAYERBOT_CHECK_WORLD_THREAD("Planner::LoadQuestStats");
-    if (QueryResult result = PlayerbotsDatabase.Query(
-            "SELECT quest_id, band, accepted, completed, abandoned, deaths, minutes FROM playerbots_quest_stats"))
-    {
-        do
-        {
-            Field* fields = result->Fetch();
-            QuestStatCell cell;
-            cell.accepted = fields[2].Get<uint32>();
-            cell.completed = fields[3].Get<uint32>();
-            cell.abandoned = fields[4].Get<uint32>();
-            cell.deaths = fields[5].Get<uint32>();
-            if (!DecodeMinutes(fields[6].Get<std::string>(), cell))
-                ++statsBadRows;
-            statsBook.Restore(fields[0].Get<uint32>(), fields[1].Get<uint8>(), cell);
-            ++statsLoadedRows;
-        } while (result->NextRow());
-    }
-    statsSlot.Publish(statsBook.View());
-    statsOn.store(true, std::memory_order_release);
-    LOG_INFO("playerbots", "Quest stats: loaded {} rows{}", statsLoadedRows,
-             statsBadRows ? Acore::StringFormat(" ({} with a bad minutes column)", statsBadRows) : "");
-}
-
-std::string MinutesText(float minutes) { return minutes < 0.0f ? "-" : Acore::StringFormat("{:.1f}", minutes); }
-
-bool HandleQuestStats(ChatHandler* handler)
-{
-    QuestBookCounts const c = statsBook.Counts();
-    std::shared_ptr<QuestStatsView const> const view = QuestStats();
-    std::string const load = statsOn.load(std::memory_order_acquire)
-                                 ? Acore::StringFormat("loaded {} rows", statsLoadedRows)
-                                 : std::string("not loaded");
-    std::string const last =
-        statsLastFlush
-            ? Acore::StringFormat("last {} s ago ({} rows)", MsSince(*statsLastFlush) / IN_MILLISECONDS, statsLastRows)
-            : std::string("none yet");
-    handler->PSendSysMessage("QUEST stats: {}; {} rows in memory, {} dirty, {} open quests; view {} rows", load,
-                             c.cells, c.dirty, c.open, view ? view->rows.size() : 0);
-    handler->PSendSysMessage(
-        "QUEST stats events: {} accepts, {} turn-ins ({} with minutes, {} without), {} abandons, {} drops, {} "
-        "deaths; {} open quests pruned, {} accepts without a start (full)",
-        c.accepts, c.turnIns, c.samples, c.unsampled, c.abandons, c.drops, c.deaths, c.pruned, c.full);
-    handler->PSendSysMessage("QUEST stats flushes: {} every {} s, {}, {} rows written since startup", statsFlushes,
-                             STATS_FLUSH_MS / IN_MILLISECONDS, last, statsRowsWritten);
-    return true;
-}
-
-void SendQuestStats(ChatHandler* handler, uint32 questId)
-{
-    if (!statsOn.load(std::memory_order_acquire))
-    {
-        handler->PSendSysMessage("  statistics: not loaded");
-        return;
-    }
-    std::vector<std::pair<uint8, QuestStatCell>> const cells = statsBook.CellsOf(questId);
-    if (cells.empty())
-        handler->PSendSysMessage("  statistics: none recorded yet");
-    for (auto const& [band, cell] : cells)
-    {
-        QuestStatSummary const s = Summarize(cell);
-        handler->PSendSysMessage(
-            "  stats band {} (levels {}-{}): accepted {}, completed {}, median {} min ({} samples), deaths per "
-            "completion {}, abandoned {}, deaths {}",
-            band, band * LEVEL_BAND_LEVELS, band * LEVEL_BAND_LEVELS + LEVEL_BAND_LEVELS - 1, s.accepted, s.completed,
-            MinutesText(s.medianMinutes), s.samples,
-            s.deathsPerCompletion < 0.0f ? std::string("-") : Acore::StringFormat("{:.2f}", s.deathsPerCompletion),
-            s.abandoned, s.deaths);
-    }
-}
 
 uint16 FlagsOf(Quest const* quest)
 {
@@ -230,6 +121,8 @@ uint16 FlagsOf(Quest const* quest)
         flags |= QuestFlag::REPEATABLE;
     if (quest->IsSeasonal())
         flags |= QuestFlag::SEASONAL;
+    if (quest->HasFlag(QUEST_FLAGS_SHARABLE))
+        flags |= QuestFlag::SHAREABLE;
     return flags;
 }
 
@@ -260,22 +153,57 @@ QuestRecord RecordOf(Quest const* quest)
     // WT35a: an event the gather names (an escort) or BuildObjectives clears (an area trigger's)
     if (quest->HasSpecialFlag(QUEST_SPECIAL_FLAGS_EXPLORATION_OR_EVENT))
         record.event = QuestEvent::Script;
+    // WQ41a: availability that reads the world's events or states, which other threads write (map scripts start
+    // events, battlefields set states): the map thread's take set leaves the quest out (QuestRecord::worldState)
+    for (Condition const* condition :
+         sConditionMgr->GetConditionsForNotGroupedEntry(CONDITION_SOURCE_TYPE_QUEST_AVAILABLE, record.id))
+        if (condition->ConditionType == CONDITION_ACTIVE_EVENT || condition->ConditionType == CONDITION_WORLD_STATE)
+            record.worldState = true;
     for (int32 i = 0; i < QUEST_OBJECTIVES_COUNT; ++i)
     {
         int32 const npcOrGo = quest->RequiredNpcOrGo[i];
         if (!npcOrGo)
             continue;
         bool const object = npcOrGo < 0;
+        // Groups and guilds WS3a: the strongest creature to kill is the quest's foe (QuestRecord::foeLevel)
+        if (CreatureTemplate const* creature =
+                object ? nullptr : sObjectMgr->GetCreatureTemplate(static_cast<uint32>(npcOrGo)))
+        {
+            EliteQuest::Foe const foe{creature->maxlevel, static_cast<std::uint8_t>(Awareness::RankOf(creature))};
+            if (!record.foeLevel || EliteQuest::Stronger(foe, {record.foeLevel, record.foeRank}))
+            {
+                record.foeLevel = foe.level;
+                record.foeRank = foe.rank;
+            }
+        }
         record.objectives.push_back({object ? ObjectiveKind::Object : ObjectiveKind::Kill,
                                      static_cast<uint32>(std::abs(npcOrGo)),
                                      quest->RequiredNpcOrGoCount[i],
                                      i,
                                      {}});
     }
+    // WT36a: an item the taking gives: the start item (at least one, Player::GiveQuestSourceItem), or a reward of a
+    // quest that must be rewarded first
+    auto const given = [quest](uint32 item, uint32 count)
+    {
+        if (item == quest->GetSrcItemId() && std::max<uint32>(quest->GetSrcItemCount(), 1) >= count)
+            return true;
+        for (int32 const prev : quest->prevQuests)
+            if (Quest const* before = prev > 0 ? sObjectMgr->GetQuestTemplate(static_cast<uint32>(prev)) : nullptr)
+                if (std::find(std::begin(before->RewardItemId), std::end(before->RewardItemId), item) !=
+                        std::end(before->RewardItemId) ||
+                    std::find(std::begin(before->RewardChoiceItemId), std::end(before->RewardChoiceItemId), item) !=
+                        std::end(before->RewardChoiceItemId))
+                    return true;
+        return false;
+    };
     for (int32 i = 0; i < QUEST_ITEM_OBJECTIVES_COUNT; ++i)
         if (quest->RequiredItemId[i])
+        {
             record.objectives.push_back(
                 {ObjectiveKind::Item, quest->RequiredItemId[i], quest->RequiredItemCount[i], POI_FIRST_ITEM + i, {}});
+            record.objectives.back().given = given(quest->RequiredItemId[i], quest->RequiredItemCount[i]);
+        }
     return record;
 }
 
@@ -413,6 +341,35 @@ void GatherUses(QuestGather& input)
         spell.named.erase(std::unique(spell.named.begin(), spell.named.end(), [](UseEntry const& a, UseEntry const& b)
                                       { return a.entry == b.entry && a.isObject == b.isObject; }),
                           spell.named.end());
+        // WT35g: what the spell brings forth (#2632's derivation: summon, kill credit and create-item effects)
+        for (SpellEffectInfo const& effect : info->GetEffects())
+        {
+            if (effect.Effect == SPELL_EFFECT_SUMMON && effect.MiscValue > 0)
+                spell.summons.push_back(static_cast<uint32>(effect.MiscValue));
+            else if (effect.Effect == SPELL_EFFECT_SEND_EVENT && effect.MiscValue > 0)
+            {
+                // An event script's summon (q6001's Cenarion Moondust: event 5991 summons Lunaclaw)
+                auto const script = sEventScripts.find(static_cast<uint32>(effect.MiscValue));
+                if (script != sEventScripts.end())
+                    for (auto const& [delay, step] : script->second)
+                        if (step.command == SCRIPT_COMMAND_TEMP_SUMMON_CREATURE &&
+                            step.TempSummonCreature.CreatureEntry)
+                            spell.summons.push_back(step.TempSummonCreature.CreatureEntry);
+            }
+            else if ((effect.Effect == SPELL_EFFECT_KILL_CREDIT || effect.Effect == SPELL_EFFECT_KILL_CREDIT2) &&
+                     effect.MiscValue > 0)
+                spell.credits.push_back(static_cast<uint32>(effect.MiscValue));
+            else if (effect.Effect == SPELL_EFFECT_CREATE_ITEM && effect.ItemType)
+                spell.creates = effect.ItemType;
+        }
+        for (std::vector<uint32>* list : {&spell.summons, &spell.credits})
+        {
+            std::sort(list->begin(), list->end());
+            list->erase(std::unique(list->begin(), list->end()), list->end());
+        }
+        for (std::size_t r = 0; spell.creates && r < info->Reagent.size(); ++r)
+            if (info->Reagent[r] > 0 && info->ReagentCount[r] > 0)
+                spell.reagents.emplace_back(static_cast<uint32>(info->Reagent[r]), info->ReagentCount[r]);
         uses.spells.push_back(std::move(spell));
         return true;
     };
@@ -471,13 +428,74 @@ void GatherUses(QuestGather& input)
                          static_cast<int32>(holder.action.timedActionList.id), SMART_SCRIPT_TYPE_TIMED_ACTIONLIST))
                     credit(object, step);
         }
+
+    // WT35g: a spell hit that turns a creature into a kill target (event 8 -> action 36), and the creatures whose
+    // kill credits a kill target: their template's KillCredit, their death script's credit or cast of a credit spell
+    auto const spellCredits = [](uint32 spellId)
+    {
+        std::vector<uint32> credited;
+        if (SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId))
+            for (SpellEffectInfo const& effect : info->GetEffects())
+                if ((effect.Effect == SPELL_EFFECT_KILL_CREDIT || effect.Effect == SPELL_EFFECT_KILL_CREDIT2) &&
+                    effect.MiscValue > 0)
+                    credited.push_back(static_cast<uint32>(effect.MiscValue));
+        return credited;
+    };
+    for (auto const& [entry, info] : *sObjectMgr->GetCreatureTemplates())
+    {
+        for (uint32 const credited : info.KillCredit)
+            if (credited && kills.count(credited))
+                uses.killCredits.push_back({entry, credited});
+        if (info.AIName != "SmartAI")
+            continue;
+        for (SmartScriptHolder const& holder : sSmartScriptMgr->GetScript(entry, SMART_SCRIPT_TYPE_CREATURE))
+        {
+            if (holder.event.type == SMART_EVENT_SPELLHIT && holder.event.spellHit.spell &&
+                holder.action.type == SMART_ACTION_UPDATE_TEMPLATE &&
+                kills.count(holder.action.updateTemplate.creature))
+                uses.transforms.push_back({entry, holder.event.spellHit.spell, holder.action.updateTemplate.creature});
+            if (holder.event.type != SMART_EVENT_DEATH)
+                continue;
+            std::vector<uint32> credited;
+            if (holder.action.type == SMART_ACTION_CALL_KILLEDMONSTER)
+                credited.push_back(holder.action.killedMonster.creature);
+            else if (holder.action.type == SMART_ACTION_CAST)
+                credited = spellCredits(holder.action.cast.spell);
+            for (uint32 const creature : credited)
+                if (kills.count(creature))
+                    uses.killCredits.push_back({entry, creature});
+        }
+    }
+}
+
+// Whether a SmartAI row leads to an action `leads` names: the row itself, the rows it links or their timed action lists
+template <typename Leads>
+bool LeadsTo(SmartAIEventList const& script, SmartScriptHolder const& start, Leads leads)
+{
+    constexpr uint32 LINK_DEPTH = 4;  // links followed from the start row
+    SmartScriptHolder const* row = &start;
+    for (uint32 depth = 0; row && depth < LINK_DEPTH; ++depth)
+    {
+        if (leads(*row))
+            return true;
+        if (row->action.type == SMART_ACTION_CALL_TIMED_ACTIONLIST)
+            for (SmartScriptHolder const& step : sSmartScriptMgr->GetScript(
+                     static_cast<int32>(row->action.timedActionList.id), SMART_SCRIPT_TYPE_TIMED_ACTIONLIST))
+                if (leads(step))
+                    return true;
+        uint32 const link = row->link;
+        row = nullptr;
+        for (SmartScriptHolder const& next : script)
+            if (link && next.event_id == link)
+                row = &next;
+    }
+    return false;
 }
 
 // World thread, in GatherQuests (WT35a): whether the creature's SmartAI starts a path or a follow when a player
 // accepts the quest, in the accept row itself, the rows it links or its timed action list
 bool StartsEscort(uint32 creature, uint32 questId)
 {
-    constexpr uint32 LINK_DEPTH = 4;  // links followed from an accept row
     SmartAIEventList const script =
         sSmartScriptMgr->GetScript(static_cast<int32>(creature), SMART_SCRIPT_TYPE_CREATURE);
     auto const leads = [](SmartScriptHolder const& row)
@@ -486,28 +504,112 @@ bool StartsEscort(uint32 creature, uint32 questId)
                row.action.type == SMART_ACTION_START_CLOSEST_WAYPOINT;
     };
     for (SmartScriptHolder const& accept : script)
+        if (accept.event.type == SMART_EVENT_ACCEPTED_QUEST &&
+            (!accept.event.quest.quest || accept.event.quest.quest == questId) && LeadsTo(script, accept, leads))
+            return true;
+    return false;
+}
+
+// World thread, in GatherQuests (questing-4 QU25, QU.10): whether the creature's SmartAI turns on the player who
+// accepts the quest (accept rows leading to a faction change and to an attack) and credits the quest's event when
+// beaten down (a health row leading to the event's credit): the event is the giver's beating (TalkHow::Beat)
+bool BeatenForEvent(uint32 creature, uint32 questId)
+{
+    SmartAIEventList const script =
+        sSmartScriptMgr->GetScript(static_cast<int32>(creature), SMART_SCRIPT_TYPE_CREATURE);
+    auto const onAccept = [&script, questId](auto leads)
     {
-        if (accept.event.type != SMART_EVENT_ACCEPTED_QUEST ||
-            (accept.event.quest.quest && accept.event.quest.quest != questId))
-            continue;
-        SmartScriptHolder const* row = &accept;
-        for (uint32 depth = 0; row && depth < LINK_DEPTH; ++depth)
-        {
-            if (leads(*row))
+        for (SmartScriptHolder const& accept : script)
+            if (accept.event.type == SMART_EVENT_ACCEPTED_QUEST &&
+                (!accept.event.quest.quest || accept.event.quest.quest == questId) && LeadsTo(script, accept, leads))
                 return true;
-            if (row->action.type == SMART_ACTION_CALL_TIMED_ACTIONLIST)
-                for (SmartScriptHolder const& step : sSmartScriptMgr->GetScript(
-                         static_cast<int32>(row->action.timedActionList.id), SMART_SCRIPT_TYPE_TIMED_ACTIONLIST))
-                    if (leads(step))
-                        return true;
-            uint32 const link = row->link;
-            row = nullptr;
-            for (SmartScriptHolder const& next : script)
-                if (link && next.event_id == link)
-                    row = &next;
+        return false;
+    };
+    if (!onAccept([](SmartScriptHolder const& row) { return row.action.type == SMART_ACTION_SET_FACTION; }) ||
+        !onAccept([](SmartScriptHolder const& row) { return row.action.type == SMART_ACTION_ATTACK_START; }))
+        return false;
+    auto const credits = [questId](SmartScriptHolder const& row)
+    { return row.action.type == SMART_ACTION_CALL_AREAEXPLOREDOREVENTHAPPENS && row.action.quest.quest == questId; };
+    for (SmartScriptHolder const& row : script)
+        if (row.event.type == SMART_EVENT_HEALTH_PCT && LeadsTo(script, row, credits))
+            return true;
+    return false;
+}
+
+// World thread, in GatherQuests (WT35f): how a creature gives a talk credit. A row of its SmartAI's gossip hello or
+// of an option's select that credits the creature's own kill (the row, its links, a timed action list) tells it; a
+// hello row wins, since the hello comes first. A gossip creature without such a row is Unknown
+TalkCredit TalkOf(uint32 creature)
+{
+    constexpr uint32 GOSSIP_HELLO_REPORT_USE_ONLY = 2;  // a hello row's filter that runs on an object's use only
+    TalkCredit talk;
+    CreatureTemplate const* info = sObjectMgr->GetCreatureTemplate(creature);
+    if (!info || !info->npcflag)
+        return talk;
+    if (info->AIName == "SmartAI")
+    {
+        SmartAIEventList const script =
+            sSmartScriptMgr->GetScript(static_cast<int32>(creature), SMART_SCRIPT_TYPE_CREATURE);
+        auto const credits = [creature](SmartScriptHolder const& row)
+        { return row.action.type == SMART_ACTION_CALL_KILLEDMONSTER && row.action.killedMonster.creature == creature; };
+        for (SmartScriptHolder const& row : script)
+        {
+            bool const hello = row.event.type == SMART_EVENT_GOSSIP_HELLO &&
+                               row.event.gossipHello.filter != GOSSIP_HELLO_REPORT_USE_ONLY;
+            // A row bound to an event phase is a scene's step another script starts (q10935): no plain talk credit
+            if ((!hello && row.event.type != SMART_EVENT_GOSSIP_SELECT) || row.event.event_phase_mask ||
+                !LeadsTo(script, row, credits))
+                continue;
+            if (hello)
+                return {TalkHow::Hello, 0, 0, 0};
+            if (talk.how == TalkHow::None)
+                talk = {TalkHow::Select, row.event.gossip.sender, row.event.gossip.action, 0};
         }
     }
-    return false;
+    if (talk.how == TalkHow::None && (info->npcflag & UNIT_NPC_FLAG_GOSSIP))
+        talk.how = TalkHow::Unknown;
+    return talk;
+}
+
+// World thread, in GatherQuests (WT35g): per quest, a creature whose gossip gives the quest's event: a SmartAI row
+// of its hello or of an option's select that leads to the quest's event credit (q6001's Lunaclaw Spirit, menu 3862
+// option 0). The first such row of the lowest entry wins
+std::unordered_map<uint32, TalkCredit> EventTalks()
+{
+    constexpr uint32 GOSSIP_HELLO_REPORT_USE_ONLY = 2;
+    std::unordered_map<uint32, TalkCredit> found;
+    std::vector<uint32> entries;
+    for (auto const& [entry, info] : *sObjectMgr->GetCreatureTemplates())
+        if (info.npcflag && info.AIName == "SmartAI")
+            entries.push_back(entry);
+    std::sort(entries.begin(), entries.end());
+    for (uint32 const creature : entries)
+    {
+        SmartAIEventList const script =
+            sSmartScriptMgr->GetScript(static_cast<int32>(creature), SMART_SCRIPT_TYPE_CREATURE);
+        for (SmartScriptHolder const& row : script)
+        {
+            bool const hello = row.event.type == SMART_EVENT_GOSSIP_HELLO &&
+                               row.event.gossipHello.filter != GOSSIP_HELLO_REPORT_USE_ONLY;
+            if ((!hello && row.event.type != SMART_EVENT_GOSSIP_SELECT) || row.event.event_phase_mask)
+                continue;
+            uint32 quest = 0;
+            auto const credits = [&quest](SmartScriptHolder const& step)
+            {
+                if (step.action.type != SMART_ACTION_CALL_AREAEXPLOREDOREVENTHAPPENS || !step.action.quest.quest)
+                    return false;
+                quest = step.action.quest.quest;
+                return true;
+            };
+            if (!LeadsTo(script, row, credits))
+                continue;
+            TalkCredit talk = hello ? TalkCredit{TalkHow::Hello, 0, 0, 0}
+                                    : TalkCredit{TalkHow::Select, row.event.gossip.sender, row.event.gossip.action, 0};
+            talk.creature = creature;
+            found.try_emplace(quest, talk);
+        }
+    }
+    return found;
 }
 
 // World thread, in GatherQuests (WT32a): the loot rows of creatures, skinning and objects and the reference loot, one
@@ -560,8 +662,8 @@ void GatherSources(SourceGather& sources)
 
 // World thread only: copies the quest templates, relations, POIs, area triggers and the spawns of givers, enders and
 // kill or object targets (GM commands change these stores at runtime), so the worker reads only this copy. WT33b: each
-// POI point carries its baked floor from `floors`
-QuestGather GatherQuests(QuestPoiZStore const& floors)
+// POI point carries its baked floor from `floors`. WQ13: `fields` gets every continent spawn for the node targets
+QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& fields)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("Planner::GatherQuests");
     QuestGather input;
@@ -608,15 +710,21 @@ QuestGather GatherQuests(QuestPoiZStore const& floors)
     relate(sObjectMgr->GetGOQuestRelationMap(), true, false);
     relate(sObjectMgr->GetGOQuestInvolvedRelationMap(), true, true);
 
-    // WT35a: an event quest a giver escorts or leads (QuestEvent::Escort)
+    // WT35a: an event quest a giver escorts or leads (QuestEvent::Escort); questing-4 QU25: one whose giver is beaten
+    // down for it, the lowest such giver (TalkHow::Beat)
     std::unordered_set<uint32> escorts;
+    std::unordered_map<uint32, uint32> beaten;  // quest -> giver
     if (QuestRelations const* starters = sObjectMgr->GetCreatureQuestRelationMap())
         for (auto const& [entry, questId] : *starters)
         {
             Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
-            if (quest && quest->HasSpecialFlag(QUEST_SPECIAL_FLAGS_EXPLORATION_OR_EVENT) &&
-                StartsEscort(entry, questId))
+            if (!quest || !quest->HasSpecialFlag(QUEST_SPECIAL_FLAGS_EXPLORATION_OR_EVENT))
+                continue;
+            if (StartsEscort(entry, questId))
                 escorts.insert(questId);
+            else if (BeatenForEvent(entry, questId))
+                if (auto const [found, added] = beaten.try_emplace(questId, entry); !added)
+                    found->second = std::min(found->second, entry);
         }
     for (QuestRecord& record : input.quests)
         if (record.event == QuestEvent::Script && escorts.count(record.id))
@@ -648,16 +756,61 @@ QuestGather GatherQuests(QuestPoiZStore const& floors)
         }
         return cached->second;
     };
+    // WT35f: a kill objective's creature that gives its credit through its gossip, for the sides it is friendly to
+    std::unordered_map<uint32, TalkCredit> talks;
+    for (QuestRecord& record : input.quests)
+        for (QuestObjective& objective : record.objectives)
+            if (objective.kind == ObjectiveKind::Kill)
+            {
+                auto const [cached, added] = talks.try_emplace(objective.target);
+                if (added)
+                {
+                    cached->second = TalkOf(objective.target);
+                    cached->second.friendlyTo = factsOf(objective.target).second;
+                }
+                objective.talk = cached->second;
+            }
+    // WT35g: an event quest's talker (EventTalks), the chain's last link after its use
+    std::unordered_map<uint32, TalkCredit> const eventTalks = EventTalks();
+    for (QuestRecord& record : input.quests)
+        if (record.event == QuestEvent::Script)
+            if (auto const it = eventTalks.find(record.id); it != eventTalks.end())
+            {
+                record.eventUse.talk = it->second;
+                record.eventUse.talk.friendlyTo = factsOf(it->second.creature).second;
+            }
+            // Questing-4 QU25: the beaten giver, sought as the event's creature (QuestExec::KillEntries)
+            else if (auto const giver = beaten.find(record.id); giver != beaten.end())
+            {
+                record.eventUse.talk = {TalkHow::Beat, 0, 0, factsOf(giver->second).second, giver->second};
+                record.eventUse.seek = {giver->second};
+            }
 
-    auto const spawn = [&input, &related, &targets, &sourceEntries, &factsOf](bool isObject, uint32 entry, uint32 mapId,
-                                                                              float x, float y, float z)
+    // WT35h: the sides a giver or ender creature is hostile to, once per template (GiverHostility). Questing-3 QT45b:
+    // a faction with reputation too, by the sides' base standings, so the other side's city givers are hostile to a
+    // bot; a faction both sides earn standing with is left to the bot's standing, which the runtime hand-in test reads
+    std::unordered_map<uint32, uint8> hostility;
+    auto const hostileTo = [&hostility](uint32 entry)
+    {
+        auto const [cached, added] = hostility.try_emplace(entry, uint8(0));
+        if (added)
+            if (CreatureTemplate const* creature = sObjectMgr->GetCreatureTemplate(entry))
+                cached->second = GiverHostility(creature->faction);
+        return cached->second;
+    };
+    auto const spawn =
+        [&input, &related, &targets, &sourceEntries, &factsOf, &hostileTo](
+            bool isObject, uint32 guid, uint32 entry, uint32 mapId, float x, float y, float z, uint32 phaseMask)
     {
         uint64 const key = Detail::EntryKey(entry, isObject);
         if (related.count(key))
         {
             QuestPlace place{mapId, x, y, z, entry, isObject};
+            place.spawn = guid;
             if (!ResolveArea(mapId, x, y, z, place.zoneId, place.areaId))
                 ++input.unresolved;
+            place.hostileTo = isObject ? 0 : hostileTo(entry);
+            place.otherPhase = !(phaseMask & PHASEMASK_NORMAL);
             input.places.push_back(place);
         }
         if (targets.count(key))
@@ -670,15 +823,39 @@ QuestGather GatherQuests(QuestPoiZStore const& floors)
             input.sources.spawns.push_back(source);
         }
     };
+    // WT35b: the spawns of every creature or object a use rule may name (the index places a rule's objective there)
+    GatherUses(input);
+    for (UseSpell const& spell : input.uses.spells)
+    {
+        for (UseEntry const& named : spell.named)
+            targets.insert(Detail::EntryKey(named.entry, named.isObject));
+        for (uint32 const object : spell.focusObjects)
+            targets.insert(Detail::EntryKey(object, true));
+    }
+    for (UseItem const& item : input.uses.items)
+        for (uint32 const object : item.lockObjects)
+            targets.insert(Detail::EntryKey(object, true));
+    for (SpellHit const& hit : input.uses.hits)
+        targets.insert(Detail::EntryKey(hit.creature, false));
+    for (CreatorObject const& creator : input.uses.creators)
+        targets.insert(Detail::EntryKey(creator.object, true));
     // Game event spawns exist only while their event runs, as for the services
     std::unordered_set<uint32> const creatureEvents = EventCreatureSpawns();
     for (auto const& [guid, data] : sObjectMgr->GetAllCreatureData())
         if (!creatureEvents.count(guid))
-            spawn(false, data.id, data.mapid, data.posX, data.posY, data.posZ);
+        {
+            spawn(false, guid, data.id, data.mapid, data.posX, data.posY, data.posZ, data.phaseMask);
+            if (std::optional<FieldSpawn> const field = FieldCreature(guid, data))
+                fields.push_back(*field);
+        }
     std::unordered_set<uint32> const objectEvents = EventObjectSpawns();
     for (auto const& [guid, data] : sObjectMgr->GetAllGOData())
         if (!objectEvents.count(guid))
-            spawn(true, data.id, data.mapid, data.posX, data.posY, data.posZ);
+        {
+            spawn(true, guid, data.id, data.mapid, data.posX, data.posY, data.posZ, data.phaseMask);
+            if (std::optional<FieldSpawn> const field = FieldObject(guid, data))
+                fields.push_back(*field);
+        }
 
     for (uint32 trigger = 1; trigger < AREATRIGGER_ID_LIMIT; ++trigger)
     {
@@ -689,302 +866,37 @@ QuestGather GatherQuests(QuestPoiZStore const& floors)
         float const radius = at->radius > 0.0f ? at->radius : 0.5f * std::hypot(at->length, at->width);
         input.triggers.push_back({questId, trigger, at->map, at->x, at->y, at->z, radius});
     }
-    GatherUses(input);
+    MarkDungeonEnders(input,
+                      [](uint32 mapId)
+                      {
+                          MapEntry const* map = sMapStore.LookupEntry(mapId);
+                          return map && map->IsDungeon();
+                      });
     return input;
 }
 
-std::string AreaName(ChatHandler* handler, uint32 id)
+}  // namespace
+
+bool DeadlyByAwareness(Place const& place, std::uint8_t level, std::uint8_t side)
 {
-    AreaTableEntry const* area = sAreaTableStore.LookupEntry(id);
-    return area ? area->area_name[handler->GetSessionDbcLocale()] : "unknown";
+    return Awareness::GroundAt(place.map, place.x, place.y, place.z, level, side ? TEAM_HORDE : TEAM_ALLIANCE) ==
+           DangerRules::Ground::Deadly;
 }
 
-std::string EntryName(uint32 entry, bool isObject)
+QuestJobData QuestJobDataNow()
 {
-    if (isObject)
-    {
-        GameObjectTemplate const* object = sObjectMgr->GetGameObjectTemplate(entry);
-        return object ? object->name : "unknown object";
-    }
-    CreatureTemplate const* creature = sObjectMgr->GetCreatureTemplate(entry);
-    return creature ? creature->Name : "unknown creature";
-}
-
-std::string TargetName(QuestObjective const& objective)
-{
-    switch (objective.kind)
-    {
-        case ObjectiveKind::Kill:
-            return EntryName(objective.target, false);
-        case ObjectiveKind::Object:
-            return EntryName(objective.target, true);
-        case ObjectiveKind::Item:
-        {
-            ItemTemplate const* item = sObjectMgr->GetItemTemplate(objective.target);
-            return item ? item->Name1 : "unknown item";
-        }
-        case ObjectiveKind::Explore:
-            return "area trigger";
-        default:
-            return "turn-in";
-    }
-}
-
-std::string FlagText(QuestRecord const& quest)
-{
-    static constexpr std::array<std::pair<uint16, char const*>, 9> NAMES = {{{QuestFlag::ELITE, "elite"},
-                                                                             {QuestFlag::GROUP, "group"},
-                                                                             {QuestFlag::DUNGEON, "dungeon"},
-                                                                             {QuestFlag::RAID, "raid"},
-                                                                             {QuestFlag::PVP, "pvp"},
-                                                                             {QuestFlag::DAILY, "daily"},
-                                                                             {QuestFlag::WEEKLY, "weekly"},
-                                                                             {QuestFlag::REPEATABLE, "repeatable"},
-                                                                             {QuestFlag::SEASONAL, "seasonal"}}};
-    std::string text;
-    for (auto const& [flag, name] : NAMES)
-        if (quest.Has(flag))
-            text += Acore::StringFormat("{}{}", text.empty() ? "" : ", ", name);
-    if (quest.event != QuestEvent::None)
-        text += Acore::StringFormat("{}{}", text.empty() ? "" : ", ",
-                                    quest.event == QuestEvent::Escort ? "escort" : "script event");
-    return text.empty() ? "none" : text;
-}
-
-std::string ListText(std::vector<uint32> const& ids)
-{
-    std::string text;
-    for (uint32 const id : ids)
-        text += Acore::StringFormat("{}{}", text.empty() ? "" : ", ", id);
-    return text.empty() ? "none" : text;
-}
-
-// The camp and the services hub it joins (QuestIndex.h, CampHub)
-std::string CampText(QuestIndex const& quests, PlannerIndexes const* indexes, uint32 campIndex)
-{
-    if (campIndex >= quests.camps.size())
-        return "no camp";
-    QuestCamp const& camp = quests.camps[campIndex];
-    std::string text = Acore::StringFormat("camp #{} ({} places, {} quests, {:.0f} yd)", campIndex, camp.places.size(),
-                                           camp.quests.size(), camp.radius);
-    if (!indexes)
-        return text + ", hubs not ready";
-    if (std::optional<Nearby> const hub = CampHub(camp, *indexes))
-        return text + Acore::StringFormat(", hub #{} ({:.0f} yd from its centre)", hub->index, hub->distance);
-    std::optional<Nearby> const nearest = indexes->NearestHub(camp.mapId, camp.x, camp.y, camp.z);
-    return text + (nearest ? Acore::StringFormat(", in no hub's core (nearest hub #{} {:.0f} yd)", nearest->index,
-                                                 nearest->distance)
-                           : std::string(", no hub on the map"));
-}
-
-void SendPlaces(ChatHandler* handler, QuestIndex const& quests, PlannerIndexes const* indexes,
-                std::vector<uint32> const& list, char const* role)
-{
-    if (list.empty())
-        handler->PSendSysMessage("  {}: none", role);
-    for (std::size_t i = 0; i < list.size() && i < QUERY_PLACES; ++i)
-    {
-        QuestPlace const& place = quests.places[list[i]];
-        handler->PSendSysMessage("  {} {} {} at ({}, {:.0f}, {:.0f}, {:.0f}), {} in {}; {}", role, place.entry,
-                                 EntryName(place.entry, place.isObject), place.mapId, place.x, place.y, place.z,
-                                 AreaName(handler, place.areaId), AreaName(handler, place.zoneId),
-                                 CampText(quests, indexes, place.camp));
-    }
-    if (list.size() > QUERY_PLACES)
-        handler->PSendSysMessage("  ... and {} more {} spawns", list.size() - QUERY_PLACES, role);
-}
-
-// The circuit harness's real places (WT13b): at fixed map coordinates among the quest givers, checked against the
-// quest index when the harness runs (the givers within the hub's reach, the nearest camp)
-struct CircuitPlace
-{
-    char const* name;
-    uint8 level;
-    uint8 race;
-    uint8 cls;
-    uint8 team;  // 0 Alliance, 1 Horde
-    uint32 mapId;
-    float x;
-    float y;
-    float z;
-};
-
-// Goldshire's quests are levels 7-10: at level 12 they are grey (grey difference 4) and only deliveries are left, so
-// the human is 9 (the coordinator's call after the WT13b review)
-constexpr std::array<CircuitPlace, 3> CIRCUIT_PLACES{{
-    {"goldshire-9-human", 9, RACE_HUMAN, CLASS_WARRIOR, 0, 0, -9465.0f, 40.0f, 57.0f},
-    {"crossroads-22-orc", 22, RACE_ORC, CLASS_WARRIOR, 1, 1, -441.0f, -2596.0f, 92.0f},
-    {"gromgol-35-troll", 35, RACE_TROLL, CLASS_HUNTER, 1, 0, -12370.0f, 175.0f, 4.0f},
-}};
-constexpr uint32 CIRCUIT_TIMING_RUNS = 50;      // plans per real scenario behind the job time's p50/p95
-constexpr float CIRCUIT_CAMP_YARDS = 300.0f;    // the nearest quest camp to a place is looked for this far
-constexpr std::size_t CIRCUIT_CAMPS_TRIED = 8;  // camps tried for one with quests, nearest first
-constexpr uint16 CIRCUIT_BAG_SLOTS = 16;        // the synthetic bot's free bag slots
-
-// The published data a circuit job reads, taken on the calling thread with the core's grey level difference
-struct CircuitData
-{
-    std::shared_ptr<PlannerIndexes const> indexes;
-    std::shared_ptr<QuestIndex const> quests;
-    std::shared_ptr<QuestStatsView const> stats;
-    std::shared_ptr<CrowdingSnapshot const> crowding;
-    uint32 greyDiff{Circuit::GREY_DIFF};
-
-    // The pointers stay valid while this data (or a copy of its shared pointers) lives
-    CircuitContext Context() const
-    {
-        CircuitContext context;
-        context.quests = quests.get();
-        context.indexes = indexes.get();
-        context.stats = stats.get();
-        context.crowding = crowding.get();
-        context.greyDiff = greyDiff;
-        return context;
-    }
-};
-
-CircuitData CircuitDataNow()
-{
-    CircuitData data;
+    QuestJobData data;
     data.indexes = IndexesReady() ? Indexes() : nullptr;
     data.quests = QuestsReady() ? Quests() : nullptr;
     data.stats = QuestStats();
     data.crowding = Crowding();
-    data.greyDiff = sWorld->getIntConfig(CONFIG_QUEST_LOW_LEVEL_HIDE_DIFF);
+    data.nodes = Nodes();
+    data.zones = Zones();
     return data;
 }
 
-Snapshot CircuitBot(CircuitPlace const& place, Place const& start)
+namespace
 {
-    Snapshot bot;
-    bot.level = place.level;
-    bot.race = place.race;
-    bot.cls = place.cls;
-    bot.team = place.team;
-    bot.position = start;
-    bot.runSpeed = Circuit::DEFAULT_RUN_SPEED;
-    bot.bagSlots = CIRCUIT_BAG_SLOTS;
-    bot.bagFree = CIRCUIT_BAG_SLOTS;
-    return bot;
-}
-
-// The place's start: its own position when a quest giver stands within the hub's reach, else the nearest camp that
-// gives quests. False when neither has a giver within the hub's reach
-bool CircuitStart(QuestIndex const& quests, CircuitPlace const& place, Place& start, std::string& text)
-{
-    start = {place.mapId, place.x, place.y, place.z};
-    std::size_t givers = quests.GiversNear(place.mapId, place.x, place.y, Circuit::HUB_GIVER_YARDS).size();
-    std::string where = Acore::StringFormat("({:.0f}, {:.0f}) on map {}", place.x, place.y, place.mapId);
-    std::string camp = Acore::StringFormat("no camp with quests within {:.0f} yd", CIRCUIT_CAMP_YARDS);
-    for (Nearby const& nearby :
-         quests.NearestCamps(place.mapId, place.x, place.y, place.z, CIRCUIT_CAMPS_TRIED, CIRCUIT_CAMP_YARDS))
-    {
-        QuestCamp const& found = quests.camps[nearby.index];
-        if (found.quests.empty())
-            continue;
-        camp =
-            Acore::StringFormat("camp {} ({} quests, {} places, radius {:.0f} yd, zone {}) at {:.0f} yd", nearby.index,
-                                found.quests.size(), found.places.size(), found.radius, found.zoneId, nearby.distance);
-        if (!givers)
-        {
-            start = {place.mapId, found.x, found.y, found.z};
-            givers = quests.GiversNear(place.mapId, found.x, found.y, Circuit::HUB_GIVER_YARDS).size();
-            where = Acore::StringFormat("the camp's centre ({:.0f}, {:.0f})", found.x, found.y);
-        }
-        break;
-    }
-    text = Acore::StringFormat("{} quest givers within {:.0f} yd of {}; nearest {}", givers, Circuit::HUB_GIVER_YARDS,
-                               where, camp);
-    return givers > 0;
-}
-
-// The synthetic bot's history: every quest grey for its level, as a bot that levelled through the world has done
-// (prerequisites of the hub's chains met; the grey ones skipped either way), ascending as the index
-std::vector<uint32> GreyHistory(QuestIndex const& quests, uint8 level, uint32 greyDiff)
-{
-    std::vector<uint32> ids;
-    for (QuestRecord const& quest : quests.quests)
-        if (quest.level > 0 &&
-            static_cast<int32>(level) > Circuit::QuestLevel(quest, level) + static_cast<int32>(greyDiff))
-            ids.push_back(quest.id);
-    return ids;
-}
-
-// Every quest the givers within the hub's reach offer, sorted: rewarded, they make the hub dry
-std::vector<uint32> HubQuests(QuestIndex const& quests, Place const& at)
-{
-    std::vector<uint32> ids;
-    for (uint32 const place : quests.GiversNear(at.map, at.x, at.y, Circuit::HUB_GIVER_YARDS))
-        for (uint32 const id : quests.QuestsGivenAt(place))
-            ids.push_back(id);
-    std::sort(ids.begin(), ids.end());
-    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
-    return ids;
-}
-
-// Log quests for the full-log fixture, ascending: every objective on another map than the place's (work the bot
-// cannot do from the hub), grey for its level or not, never a repeatable, elite, group, instance or exclusive quest,
-// and none that a hub quest names (prerequisite, breadcrumb), so the hub offers what it offers to an empty log
-std::vector<uint32> FarQuests(QuestIndex const& quests, CircuitPlace const& place, std::vector<uint32> const& hub,
-                              uint32 greyDiff, bool grey, std::size_t count)
-{
-    std::vector<uint32> named;
-    for (uint32 const id : hub)
-        if (QuestRecord const* quest = quests.Find(id))
-        {
-            named.push_back(static_cast<uint32>(quest->prev < 0 ? -quest->prev : quest->prev));
-            named.push_back(quest->breadcrumbFor);
-        }
-    std::vector<uint32> ids;
-    for (QuestRecord const& quest : quests.quests)
-    {
-        if (ids.size() >= count)
-            break;
-        bool const isGrey =
-            static_cast<int32>(place.level) > Circuit::QuestLevel(quest, place.level) + static_cast<int32>(greyDiff);
-        bool const above =
-            Circuit::QuestLevel(quest, place.level) > static_cast<int32>(place.level) + Circuit::MAX_LEVELS_ABOVE;
-        if (quest.level <= 0 || isGrey != grey || above || quest.exclusiveGroup ||
-            (quest.flags & (Circuit::REPEAT_FLAGS | Circuit::GROUP_FLAGS | Circuit::INSTANCE_FLAGS)) ||
-            std::binary_search(hub.begin(), hub.end(), quest.id) ||
-            std::find(named.begin(), named.end(), quest.id) != named.end())
-            continue;
-        bool placed = false;
-        bool elsewhere = true;
-        for (QuestObjective const& objective : quest.objectives)
-            for (AreaPoint const& area : objective.areas)
-            {
-                placed = placed || objective.kind != ObjectiveKind::Turnin;
-                elsewhere = elsewhere && area.mapId != place.mapId;
-            }
-        if (placed && elsewhere)
-            ids.push_back(quest.id);
-    }
-    return ids;
-}
-
-QuestSlot LogSlot(uint32 quest, uint32 state)
-{
-    QuestSlot slot;
-    slot.quest = quest;
-    slot.state = state;
-    return slot;
-}
-
-void AddChecks(std::vector<CircuitHarness::Check>& checks, std::vector<CircuitHarness::Check> const& more)
-{
-    checks.insert(checks.end(), more.begin(), more.end());
-}
-
-void AddPlanLines(std::vector<std::string>& lines, std::string const& name, CircuitHarness::Report const& report)
-{
-    lines.push_back(Acore::StringFormat(
-        "{} (hub camp {}):", name,
-        report.plan.homeCamp == NO_CAMP ? std::string("none") : std::to_string(report.plan.homeCamp)));
-    for (std::string const& line : CircuitHarness::PlanLines(report.plan, report.baselineYards))
-        lines.push_back("  " + line);
-}
-
 std::string PlaceCensusText(std::array<uint32, PLACE_FROMS> const& counts)
 {
     std::string text;
@@ -1005,21 +917,61 @@ void LogPlaceCensus(QuestIndexStats const& s)
 }
 }  // namespace
 
+// Questing WQ38: the list of quests known to be impossible (playerbots_quest_impossible: quest, cause word, note), read
+// at startup on the world thread as the floors are; each listed quest's record carries its cause word into the index
+// (an empty word reads "other"). A change of the list needs a restart
+void MarkImpossible(std::vector<QuestRecord>& quests)
+{
+    std::unordered_map<uint32, std::string> causes;
+    if (PreparedQueryResult result =
+            PlayerbotsDatabase.Query(PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_SEL_QUEST_IMPOSSIBLE)))
+    {
+        do
+        {
+            Field* fields = result->Fetch();
+            std::string cause = fields[1].Get<std::string>();
+            causes[fields[0].Get<uint32>()] = cause.empty() ? std::string("other") : std::move(cause);
+        } while (result->NextRow());
+    }
+    uint32 marked = 0;
+    for (QuestRecord& quest : quests)
+        if (auto const it = causes.find(quest.id); it != causes.end())
+        {
+            quest.impossible = it->second;
+            ++marked;
+        }
+    LOG_INFO("server.loading", "Quest index: {} quests listed as impossible ({} rows in playerbots_quest_impossible)",
+             marked, causes.size());
+}
+
 void StartQuestIndex()
 {
     QuestIndexState expected = QuestIndexState::NotStarted;
     if (!questState.compare_exchange_strong(expected, QuestIndexState::Building))
         return;  // once: quest data is static after startup (WT.12)
 
+    // questing-2 QS.6: the plan's copy of the standard quest XP per level (Take::LEVEL_XP) is the server's table
+    for (std::size_t level = 1; level <= Take::LEVEL_XP.size(); ++level)
+    {
+        QuestXPEntry const* entry = sQuestXPStore.LookupEntry(static_cast<uint32>(level));
+        if (entry && entry->Exp[Take::LEVEL_XP_COLUMN] == Take::LEVEL_XP[level - 1])
+            continue;
+        LOG_ERROR("playerbots", "Planner quests: Take::LEVEL_XP differs from QuestXP.dbc at level {}", level);
+        break;
+    }
+
     auto const gatherStart = std::chrono::steady_clock::now();
     // WT33b: the floors are read here on the world thread (a startup query, as the gather's WorldDatabase reads) and
     // dropped after the gather: the index carries them
     std::shared_ptr<QuestGather> input;
+    auto fieldSpawns = std::make_shared<std::vector<FieldSpawn>>();  // WQ13: apart from `input`, which a worker moves
     {
         QuestPoiZStore floors;
         floors.Load();
-        input = std::make_shared<QuestGather>(GatherQuests(floors));
+        input = std::make_shared<QuestGather>(GatherQuests(floors, *fieldSpawns));
+        MarkImpossible(input->quests);
     }
+    LeaveOutClosedPlaces(*input, *fieldSpawns);  // GP8 (PlannerFields.cpp)
     uint32 const gatherMs = MsSince(gatherStart);
     LOG_INFO(
         "server.loading",
@@ -1040,6 +992,20 @@ void StartQuestIndex()
             try
             {
                 auto index = std::make_shared<QuestIndex>(QuestIndex::Build(std::move(*input)));
+                QuestExec::MarkRefusals(index->quests);  // WT36a: before the publish, so every reader sees it
+                // Dungeons WD27 (WD.33): a quest done inside a dungeon though handed in outside; the map store is
+                // read only after the server's start
+                MarkDungeonObjectives(index->quests,
+                                      [](std::uint32_t mapId)
+                                      {
+                                          MapEntry const* map = sMapStore.LookupEntry(mapId);
+                                          return map && map->IsDungeon();
+                                      });
+                // questing-4 QU5: a class quest version for its home's races
+                std::uint32_t const narrowed = ClassQuests::NarrowToHomes(*index);
+                // questing-4 QU6: the class quests a race has no version of outside another's start zone
+                auto const abroad = ClassQuests::MarkAbroad(*index);
+                ClassQuests::JoinInto(*index);  // WU38: after the refusals; the planner job reads the rows
                 index->stats.gatherMs = gatherMs;
                 index->stats.buildMs = MsSince(buildStart);
                 QuestIndexStats const& s = index->stats;
@@ -1049,10 +1015,24 @@ void StartQuestIndex()
                          s.buildMs, s.quests, s.givers, s.enders, s.camps, s.objectives, s.withoutArea, s.withoutGiver,
                          static_cast<double>(s.estimatedBytes) / BYTES_PER_MB);
                 LogPlaceCensus(s);
+                ClassQuests::JoinCounts const classCounts = ClassQuests::CountsOf(index->classRows);
+                LOG_INFO("playerbots",
+                         "Quest index class quests (planner feed): {} class quests, {} steps, {} refused on a side, "
+                         "{} not in the index, {} narrowed to their home's races",
+                         classCounts.classQuests, classCounts.steps, classCounts.refused, classCounts.missing,
+                         narrowed);
+                std::string takenAbroad;
+                for (auto const& [quest, races] : abroad)
+                    takenAbroad += " " + std::to_string(quest) + ":" + std::to_string(races);
+                LOG_INFO("playerbots",
+                         "Quest index: {} class quests a race may take in another's start zone (quest:races):{}",
+                         abroad.size(), takenAbroad);
+                LogCapabilityCensus(*index);
                 QuestUseStats const& u = index->uses.stats;
                 LOG_INFO("playerbots",
-                         "Quest index: {} use rules for {} quests, {} source spells name nothing, {} violations",
-                         u.rules, u.quests, u.unnamed, u.violations);
+                         "Quest index: {} use rules for {} quests ({} summon, {} transform), {} source spells name "
+                         "nothing, {} violations",
+                         u.rules, u.quests, u.summons, u.transforms, u.unnamed, u.violations);
                 SourceStats const& src = index->sources.stats;
                 LOG_INFO("playerbots",
                          "Quest index: {} item sources ({} corpse, {} skin, {} object) for {} items, {} source "
@@ -1070,110 +1050,72 @@ void StartQuestIndex()
                 }
                 questBook.Publish(std::move(index));
                 questState.store(QuestIndexState::Ready, std::memory_order_release);
+                PublishNodeZones();  // questing-3 QT3b: when the node targets came first
+                StartDropRows();     // WR20a: the recipe index's drop rows read the source index
             }
             catch (std::exception const& e)
             {
                 questState.store(QuestIndexState::Failed, std::memory_order_release);
                 LOG_ERROR("playerbots", "Quest index: the build failed: {}", e.what());
+                QuestIndexFailed();
             }
         });
     if (!posted)
     {
         questState.store(QuestIndexState::Failed, std::memory_order_release);
         LOG_ERROR("server.loading", "Quest index: the planner pool is not running; no quest index");
+        QuestIndexFailed();
     }
+    // QS23: the node targets' build, posted after the quest index's so that one's ready time stays as it was
+    PostNodeTargetsBuild(std::move(fieldSpawns));
     LoadQuestStats();
 }
 
-std::shared_ptr<QuestStatsView const> QuestStats() { return statsSlot.Current(); }
-
-void QuestStatAccepted(Player* bot, uint32 questId)
+// Questing-2 QS21, QS24d: `playerbots planner benchfixture`: the quest index's and the node targets' inputs gathered
+// again as StartQuestIndex and LoadNodeTargets gather them (read-only, on the world thread; a stall of seconds, for a
+// lab) and written to <LogsDir>/quest-bench-fixture.bin for tests/quest-route-bench-selftest.cpp. The counts are the
+// startup line's. Nothing is written while the node targets' tables hold no dataset (one build row and its rows)
+bool HandleBenchFixtureCommand(ChatHandler* handler, char const* /*args*/)
 {
-    if (StatsOn(bot))
-        TimedEvent(bot, [questId](uint32 guid, uint32 level) { statsBook.Accept(guid, questId, level, StatsNowMs()); });
-}
-
-void QuestStatRewarded(Player* bot, uint32 questId)
-{
-    if (StatsOn(bot))
-        TimedEvent(bot, [questId](uint32 guid, uint32 level) { statsBook.Reward(guid, questId, level, StatsNowMs()); });
-}
-
-void QuestStatAbandoned(Player* bot, uint32 questId)
-{
-    if (StatsOn(bot))
-        TimedEvent(bot,
-                   [questId](uint32 guid, uint32 level) { statsBook.Abandon(guid, questId, level, StatsNowMs()); });
-}
-
-void QuestStatDropped(Player* bot, uint32 questId)
-{
-    if (StatsOn(bot))
-        TimedEvent(bot, [questId](uint32 guid, uint32 level) { statsBook.Drop(guid, questId, level); });
-}
-
-void QuestStatDeath(Player* bot)
-{
-    if (!StatsOn(bot))
-        return;
-    PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
-    if (!botAI)
-        return;
-    // The death counts for the quest the bot's rpg status is doing (its map thread, like the status update)
-    auto const* doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
-    if (!doing || !doing->questId)
-        return;
-    uint32 const questId = doing->questId;
-    TimedEvent(bot, [questId](uint32 guid, uint32 level) { statsBook.Death(guid, questId, level); });
-}
-
-uint32 QuestStatsFlushNow()
-{
-    PLAYERBOT_CHECK_WORLD_THREAD("Planner::QuestStatsFlushNow");
-    if (!statsOn.load(std::memory_order_acquire))
-        return 0;
-    statsFlushTimer = 0;
-    std::vector<std::pair<uint64, QuestStatCell>> const rows = statsBook.TakeDirty(StatsNowMs());
-    if (!rows.empty())
+    auto const start = std::chrono::steady_clock::now();
+    BenchFixture::Fixture fixture;
     {
-        // Totals with explicit values: a repeated or late write leaves the same row
-        PlayerbotsDatabaseTransaction transaction = PlayerbotsDatabase.BeginTransaction();
-        for (auto const& [key, cell] : rows)
-        {
-            std::string const minutes = EncodeMinutes(cell);
-            transaction->Append(Acore::StringFormat(
-                "INSERT INTO playerbots_quest_stats (quest_id, band, accepted, completed, abandoned, deaths, minutes) "
-                "VALUES ({}, {}, {}, {}, {}, {}, '{}') ON DUPLICATE KEY UPDATE accepted = {}, completed = {}, "
-                "abandoned = {}, deaths = {}, minutes = '{}'",
-                StatQuest(key), StatBand(key), cell.accepted, cell.completed, cell.abandoned, cell.deaths, minutes,
-                cell.accepted, cell.completed, cell.abandoned, cell.deaths, minutes));
-        }
-        PlayerbotsDatabase.CommitTransaction(transaction);
-        statsRowsWritten += rows.size();
+        QuestPoiZStore floors;
+        floors.Load();
+        fixture.gather = GatherQuests(floors, fixture.fieldSpawns);
+        MarkImpossible(fixture.gather.quests);
     }
-    statsSlot.Publish(statsBook.View());
-    ++statsFlushes;
-    statsLastRows = static_cast<uint32>(rows.size());
-    statsLastFlush = std::chrono::steady_clock::now();
-    return statsLastRows;
-}
-
-void UpdateQuestStats(uint32 diff)
-{
-    if (!statsOn.load(std::memory_order_relaxed))
-        return;
-    statsFlushTimer += diff;
-    if (statsFlushTimer >= STATS_FLUSH_MS)
-        QuestStatsFlushNow();
-}
-
-void QuestStatsShutdown()
-{
-    if (!statsOn.load(std::memory_order_acquire))
-        return;
-    uint32 const rows = QuestStatsFlushNow();
-    statsOn.store(false, std::memory_order_release);
-    LOG_INFO("playerbots", "Quest stats: {} rows written at shutdown, {} since startup", rows, statsRowsWritten);
+    NodeTargetTables tables = QueryNodeTargetTables();
+    if (tables.builds.size() != 1 || tables.rows.empty())
+    {
+        handler->SendErrorMessage(
+            "BENCH: the node targets' tables hold {} build rows and {} target rows, not one build row and its rows: "
+            "no fixture written",
+            tables.builds.size(), tables.rows.size());
+        return false;
+    }
+    fixture.nodeBuild = std::move(tables.builds.front());
+    fixture.nodeRows = std::move(tables.rows);
+    uint32 const gatherMs = MsSince(start);
+    std::string const bytes = BenchFixture::Write(fixture);
+    std::string dir = sConfigMgr->GetOption<std::string>("LogsDir", "", false);
+    if (!dir.empty() && dir.back() != '/' && dir.back() != '\\')
+        dir += '/';
+    std::string const path = dir + "quest-bench-fixture.bin";
+    std::ofstream file(path, std::ios::binary | std::ios::trunc);
+    if (!file || !file.write(bytes.data(), static_cast<std::streamsize>(bytes.size())))
+    {
+        handler->SendErrorMessage("BENCH: cannot write {}", path);
+        return false;
+    }
+    std::string counts;
+    for (BenchFixture::Count const& count : BenchFixture::CountsOf(fixture))
+        counts += Acore::StringFormat("{}{} {}", counts.empty() ? "" : ", ", count.value, count.name);
+    handler->PSendSysMessage(
+        "BENCH fixture format {}: gathered in {} ms: {}; node targets {} (graph {} of {} nodes); {} bytes; file {}",
+        BenchFixture::FORMAT, gatherMs, counts, fixture.nodeBuild.build, fixture.nodeBuild.graphTag,
+        fixture.nodeBuild.graphNodes, bytes.size(), path);
+    return true;
 }
 
 std::shared_ptr<QuestIndex const> Quests() { return questBook.Current(); }
@@ -1190,249 +1132,24 @@ std::string QuestIndexStatus()
                                                                                                  : "not started");
     QuestIndexStats const& s = quests->stats;
     QuestUseStats const& u = quests->uses.stats;
+    ClassQuests::JoinCounts const classCounts = ClassQuests::CountsOf(quests->classRows);
     return Acore::StringFormat(
         "PLANNER quest index: ready, {} quests, {} places ({} givers, {} enders, {} unresolved), {} camps, {} "
         "objectives "
         "({} without area), {} quests without a giver, gathered in {} ms, built in {} ms on a worker, about {:.1f} MB "
         "(estimate); use rules: {} for {} quests ({} unit, {} dead, {} object, {} focus), {} source spells name "
-        "nothing, {} violations; item sources: {} corpse, {} skin, {} object for {} items",
+        "nothing, {} violations; item sources: {} corpse, {} skin, {} object for {} items; class quests: {} ({} steps, "
+        "{} refused on a "
+        "side, {} not in the index)",
         s.quests, s.places, s.givers, s.enders, s.unresolved, s.camps, s.objectives, s.withoutArea, s.withoutGiver,
         s.gatherMs, s.buildMs, static_cast<double>(s.estimatedBytes) / BYTES_PER_MB, u.rules, u.quests, u.byKind[0],
         u.byKind[1], u.byKind[2], u.byKind[3], u.unnamed, u.violations, quests->sources.stats.sources[0],
-        quests->sources.stats.sources[1], quests->sources.stats.sources[2], quests->sources.stats.items);
-}
-
-bool HandleSourcesCommand(ChatHandler* handler, char const* args)
-{
-    uint32 item = 0;
-    if (!(std::istringstream(args ? args : "") >> item) || !item)
-    {
-        handler->SendErrorMessage("Usage: playerbots planner sources <item id>");
-        return false;
-    }
-    std::shared_ptr<QuestIndex const> const quests = QuestsReady() ? Quests() : nullptr;
-    if (!quests)
-    {
-        handler->SendErrorMessage("PLANNER: the quest index is not ready yet (see `playerbots planner indexes`)");
-        return false;
-    }
-    std::vector<ItemSource> const sources = quests->SourcesOf(item);
-    std::array<std::size_t, SOURCE_KINDS> byKind{};
-    for (ItemSource const& source : sources)
-        ++byKind[static_cast<std::size_t>(source.kind)];
-    ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
-    handler->PSendSysMessage("SOURCES {} \"{}\": {} sources ({} corpse, {} skin, {} object)", item,
-                             proto ? proto->Name1 : "?", sources.size(), byKind[0], byKind[1], byKind[2]);
-    constexpr std::size_t SHOWN = 40;  // world drops have thousands
-    for (std::size_t i = 0; i < std::min(SHOWN, sources.size()); ++i)
-    {
-        ItemSource const& source = sources[i];
-        GameObjectTemplate const* object =
-            source.kind == SourceKind::Object ? sObjectMgr->GetGameObjectTemplate(source.entry) : nullptr;
-        CreatureTemplate const* creature =
-            source.kind == SourceKind::Object ? nullptr : sObjectMgr->GetCreatureTemplate(source.entry);
-        handler->PSendSysMessage("  {} {} \"{}\": {:.2f}%, count {}-{}, {} spawns{}", SourceKindName(source.kind),
-                                 source.entry,
-                                 object     ? object->name
-                                 : creature ? creature->Name
-                                            : "?",
-                                 source.chance * 100.0f, source.minCount, source.maxCount, source.spawns,
-                                 source.questOnly ? ", quest only" : "");
-    }
-    if (sources.size() > SHOWN)
-        handler->PSendSysMessage("  ... {} more", sources.size() - SHOWN);
-    return true;
-}
-
-// `playerbots planner places poionly [all]`: the objectives whose only place is a POI polygon (what a baked floor would
-// serve, WT33a). Prints the count and a sample; the full list goes to <LogsDir>/poionly.txt, one row per objective
-bool HandlePlacesCommand(ChatHandler* handler, char const* args)
-{
-    std::istringstream in(args ? args : "");
-    std::string what;
-    std::string how;
-    in >> what >> how;
-    if (what != "poionly")
-    {
-        handler->SendErrorMessage("Usage: playerbots planner places poionly [all]");
-        return false;
-    }
-    std::shared_ptr<QuestIndex const> const quests = QuestsReady() ? Quests() : nullptr;
-    if (!quests)
-    {
-        handler->SendErrorMessage("PLANNER: the quest index is not ready yet (see `playerbots planner indexes`)");
-        return false;
-    }
-    std::vector<std::string> rows;
-    for (QuestRecord const& quest : quests->quests)
-        for (std::size_t i = 0; i < quest.objectives.size(); ++i)
-        {
-            QuestObjective const& objective = quest.objectives[i];
-            // The objectives rule 5 serves: a POI polygon, floored (poi) or not (none, WT33b)
-            bool const poiOnly =
-                objective.placeFrom == PlaceFrom::Poi || (objective.placeFrom == PlaceFrom::None && objective.polygon);
-            if (objective.kind == ObjectiveKind::Turnin || !poiOnly)
-                continue;
-            uint32 points = 0;
-            for (AreaPoint const& area : objective.areas)
-                points += area.points;
-            rows.push_back(Acore::StringFormat(
-                "quest {} objective {} {} {} \"{}\" x{} poi_points {} areas {} map {} zone {}", quest.id, i,
-                ObjectiveName(objective.kind), objective.target, TargetName(objective), objective.count, points,
-                objective.areas.size(), objective.areas.empty() ? 0 : objective.areas.front().mapId, quest.zoneOrSort));
-        }
-    handler->PSendSysMessage("PLACES poionly: {} objectives have only a POI polygon", rows.size());
-    std::string dir = sConfigMgr->GetOption<std::string>("LogsDir", "", false);
-    if (!dir.empty() && dir.back() != '/' && dir.back() != '\\')
-        dir += '/';
-    std::string const path = dir + "poionly.txt";
-    if (std::ofstream file(path, std::ios::trunc); file)
-    {
-        for (std::string const& row : rows)
-            file << row << '\n';
-        handler->PSendSysMessage("  full list: {}", path);
-    }
-    std::size_t const shown = how == "all" ? rows.size() : std::min<std::size_t>(rows.size(), 15);
-    for (std::size_t i = 0; i < shown; ++i)
-        handler->PSendSysMessage("  {}", rows[i]);
-    if (shown < rows.size())
-        handler->PSendSysMessage("  ... {} more (`places poionly all` prints every row)", rows.size() - shown);
-    return true;
-}
-
-bool HandleQuestUseCommand(ChatHandler* handler, char const* args)
-{
-    uint32 id = 0;
-    if (!(std::istringstream(args ? args : "") >> id) || !id)
-    {
-        handler->SendErrorMessage("Usage: playerbots planner questuse <quest id>");
-        return false;
-    }
-    std::shared_ptr<QuestIndex const> const quests = QuestsReady() ? Quests() : nullptr;
-    if (!quests)
-    {
-        handler->SendErrorMessage("PLANNER: the quest index is not ready yet (see `playerbots planner indexes`)");
-        return false;
-    }
-    QuestRecord const* quest = quests->Find(id);
-    if (!quest)
-    {
-        handler->SendErrorMessage("PLANNER: no quest {}", id);
-        return false;
-    }
-    auto const [first, last] = quests->uses.RulesFor(id);
-    std::vector<UseItem const*> const items = quests->uses.ItemsOf(id);
-    Quest const* proto = sObjectMgr->GetQuestTemplate(id);
-    handler->PSendSysMessage("QUESTUSE {} \"{}\": {} rules, {} source items with an on-use spell", id,
-                             proto ? proto->GetTitle() : "?", std::distance(first, last), items.size());
-    for (auto it = first; it != last; ++it)
-    {
-        QuestUseRule const& rule = *it;
-        bool const objects = rule.kind == UseKind::Object || rule.kind == UseKind::Focus;
-        std::string targets;
-        for (uint32 const entry : rule.entries)
-        {
-            GameObjectTemplate const* object = objects ? sObjectMgr->GetGameObjectTemplate(entry) : nullptr;
-            CreatureTemplate const* creature = objects ? nullptr : sObjectMgr->GetCreatureTemplate(entry);
-            targets += Acore::StringFormat("{}{} \"{}\"", targets.empty() ? "" : ", ", entry,
-                                           object     ? object->name
-                                           : creature ? creature->Name
-                                                      : "?");
-        }
-        std::string const what = rule.spellId == 0 ? std::string("use the object")
-                                 : rule.itemId     ? Acore::StringFormat("item {} spell {}", rule.itemId, rule.spellId)
-                                                   : Acore::StringFormat("class spell {}", rule.spellId);
-        std::string const goal =
-            rule.objective < quest->objectives.size()
-                ? Acore::StringFormat("{} {}", ObjectiveName(quest->objectives[rule.objective].kind),
-                                      quest->objectives[rule.objective].target)
-                : std::string("completes the quest");
-        handler->PSendSysMessage("  {}: {} on {}; range {:.0f} yd{}{}; -> {}", UseKindName(rule.kind), what, targets,
-                                 rule.rangeYards, rule.mustBeDead ? ", target lies dead" : "",
-                                 rule.standAtFocus ? Acore::StringFormat(", stand at focus {}", rule.focusId) : "",
-                                 goal);
-    }
-    for (UseItem const* item : items)
-    {
-        if (std::any_of(first, last, [item](QuestUseRule const& rule)
-                        { return rule.itemId == item->itemId && rule.spellId == item->spellId; }))
-            continue;
-        UseSpell const* spell = quests->uses.Spell(item->spellId);
-        handler->PSendSysMessage("  no rule: item {} spell {} names no target (targets {:#x}, focus {})", item->itemId,
-                                 item->spellId, spell ? spell->targets : 0, spell ? spell->focusId : 0);
-    }
-    return true;
-}
-
-bool HandleQuestCommand(ChatHandler* handler, char const* args)
-{
-    std::istringstream in(args ? args : "");
-    std::string word;
-    in >> word;
-    if (word == "stats")
-        return HandleQuestStats(handler);
-    if (word == "flush")
-    {
-        if (!statsOn.load(std::memory_order_acquire))
-        {
-            handler->SendErrorMessage("PLANNER: the quest statistics are not loaded");
-            return false;
-        }
-        uint32 const rows = QuestStatsFlushNow();
-        handler->PSendSysMessage("QUEST stats flush: {} rows written (asynchronous)", rows);
-        return true;
-    }
-    uint32 id = 0;
-    if (!(std::istringstream(word) >> id) || !id)
-    {
-        handler->SendErrorMessage("Usage: playerbots planner quest <id> | stats | flush");
-        return false;
-    }
-    std::shared_ptr<QuestIndex const> const quests = QuestsReady() ? Quests() : nullptr;
-    if (!quests)
-    {
-        handler->SendErrorMessage("PLANNER: the quest index is not ready yet (see `playerbots planner indexes`)");
-        return false;
-    }
-    QuestRecord const* quest = quests->Find(id);
-    if (!quest)
-    {
-        handler->SendErrorMessage("PLANNER: no quest {}", id);
-        return false;
-    }
-    std::shared_ptr<PlannerIndexes const> const indexes = IndexesReady() ? Indexes() : nullptr;
-    Quest const* proto = sObjectMgr->GetQuestTemplate(id);
-    std::string const zone = quest->zoneOrSort > 0 ? AreaName(handler, static_cast<uint32>(quest->zoneOrSort))
-                                                   : Acore::StringFormat("quest sort {}", -quest->zoneOrSort);
-    handler->PSendSysMessage(
-        "QUEST {} \"{}\": level {}, min {}, max {}, type {}, {} suggested, flags {}, races {:#x}, classes {:#x}, {}, "
-        "xp {}, money {}",
-        id, proto ? proto->GetTitle() : "?", quest->level, quest->minLevel, quest->maxLevel, quest->type,
-        quest->suggestedPlayers, FlagText(*quest), quest->raceMask, quest->classMask, zone, quest->xpBase,
-        quest->copperReward);
-    handler->PSendSysMessage(
-        "  chain: prev {}, next {}, next in chain {}, exclusive group {}, breadcrumb for {}; "
-        "unlocks {}",
-        quest->prev, quest->next, quest->nextInChain, quest->exclusiveGroup, quest->breadcrumbFor,
-        ListText(quests->Unlocks(id)));
-    SendPlaces(handler, *quests, indexes.get(), quest->givers, "giver");
-    SendPlaces(handler, *quests, indexes.get(), quest->enders, "ender");
-    for (QuestObjective const& objective : quest->objectives)
-    {
-        std::string areas;
-        for (AreaPoint const& area : objective.areas)
-            areas += Acore::StringFormat("{}({}, {:.0f}, {:.0f}) {:.0f} yd, {} points", areas.empty() ? "" : "; ",
-                                         area.mapId, area.x, area.y, area.radius, area.points);
-        handler->PSendSysMessage("  {} {} {} x{}: {} areas{}{}", ObjectiveName(objective.kind), objective.target,
-                                 TargetName(objective), objective.count, objective.areas.size(),
-                                 areas.empty() ? "" : ": ", areas);
-    }
-    SendQuestStats(handler, id);
-    return true;
+        quests->sources.stats.sources[1], quests->sources.stats.sources[2], quests->sources.stats.items,
+        classCounts.classQuests, classCounts.steps, classCounts.refused, classCounts.missing);
 }
 
 // The class-quest table's spells the bot's class trainer teaches (upkeep WU20a): their quests are ordinary ones
-static std::vector<uint32> ClassTrainerTaught(UpkeepIndex const& upkeep, uint8 cls)
+std::vector<uint32> ClassTrainerTaught(UpkeepIndex const& upkeep, uint8 cls)
 {
     std::vector<uint32> taught;
     TrainerList const* list = upkeep.ClassList(cls);
@@ -1447,15 +1164,15 @@ static std::vector<uint32> ClassTrainerTaught(UpkeepIndex const& upkeep, uint8 c
     return taught;
 }
 
-Compute GoalsCompute(std::vector<uint32> const& protectedQuests, std::vector<QuestProgress> const& progress,
-                     Goals::Situation const& situation, UpkeepNeeds::NeedRates const& rates)
+Compute GoalsCompute(Goals::Situation const& situation, UpkeepNeeds::NeedRates const& rates,
+                     SkillPath::PathInputs pathInputs, NodeRoute::Meter* meter)
 {
-    CircuitData data = CircuitDataNow();
-    CircuitContext context = data.Context();
-    context.protectedQuests = protectedQuests;
-    context.progress = progress;
-    return [data = std::move(data), context = std::move(context), situation, rates,
-            upkeep = CurrentUpkeepIndex()](Snapshot const& snapshot) -> std::optional<Payload>
+    QuestJobData data = QuestJobDataNow();
+    // Questing-4 QU49: read here, on the world thread, and copied into the job (the worker reads no config)
+    uint32 const drawControlPercent = sPlayerbotAIConfig.Questing.DrawControlPercent;
+    return [data = std::move(data), route = RouteCostInputsNow(), situation, rates, pathInputs = std::move(pathInputs),
+            pathData = PathDataNow(), upkeep = CurrentUpkeepIndex(), meter,
+            drawControlPercent](Snapshot const& snapshot) -> std::optional<Payload>
     {
         // A failed job answers without a plan: its bot falls back at once (fallback_failed) instead of waiting out
         // the pool's keep time for a result that never comes
@@ -1463,15 +1180,91 @@ Compute GoalsCompute(std::vector<uint32> const& protectedQuests, std::vector<Que
             return Payload{GoalsAnswer{}};
         auto const started = std::chrono::steady_clock::now();
         std::shared_ptr<Goals::GoalPlan const> plan;
+        std::shared_ptr<SkillPath::Path const> path;
+        std::shared_ptr<Materials::Rates const> gatherRates;
         try
         {
-            // The needs list on the worker: its reserve and shortfall feed the need factor (upkeep WU16, §3.10)
+            // The needs list on the worker: its reserve and shortfall feed the need factor (upkeep WU16, §3.10); the
+            // skill path between the needs without it and with its recipes and ranks (professions WR11)
             Goals::Situation filled = situation;
+            // Questing-3 QT3b (design 8): the far route is the bot's way on once the nodes' zones are published,
+            // which needs the quest index and the node targets (PublishNodeZones)
+            filled.routeMoves = data.zones != nullptr;
             if (upkeep && filled.governed)
                 filled.trainerTaught = ClassTrainerTaught(*upkeep, snapshot.cls);
+            // The way's price from the bot's route snapshot, this job's own (planning WN1a)
+            RouteContext context = data.Context(JobTravel(route, snapshot.route));
             if (upkeep)
-                NeedBridge::Fill(filled, NeedBridge::InputsOf(UpkeepNeeds::ComputeNeeds(snapshot, *upkeep, rates)));
-            plan = std::make_shared<Goals::GoalPlan const>(Goals::PlanGoals(snapshot, context, filled));
+            {
+                UpkeepNeeds::NeedList needs;
+                path = NeedsWithPath(snapshot, *upkeep, rates, pathInputs, pathData, needs);
+                NeedBridge::Fill(filled, NeedBridge::InputsOf(needs));
+                // NQ7: a pressing training's trainer by the journey, on a search allowance of its own
+                TravelCost const trainerTravel =
+                    filled.training.due ? JobTravel(route, snapshot.route, NeedBridge::TRAINER_SEARCHES) : TravelCost{};
+                NeedBridge::PlaceOwnStops(filled, needs, *upkeep, snapshot.race, snapshot.cls, snapshot.position,
+                                          snapshot.runSpeed, trainerTravel);
+                // Strength (SG6): at a checkpoint the parts and prices Choose reads, from this needs list; SG7: with
+                // gear far behind a typical upgrade's price from the market's immutable snapshot
+                if (filled.strengthAsked)
+                {
+                    filled.strength.parts = snapshot.strength;
+                    Strength::CompleteParts(filled.strength.parts, needs);
+                    filled.strength.money =
+                        Strength::MoneyOf(needs, snapshot.money, filled.reserveCopper, rates.earnCopperPerMinute);
+                    if (Strength::LevelOf(Strength::Part::Gear, filled.strength.parts) ==
+                        Strength::PartLevel::FarBehind)
+                        if (std::shared_ptr<AuctionIndex::Snapshot const> const market = AuctionIndex::Current())
+                            filled.strength.money.gearPrice = Strength::TypicalGearPrice(market->items, snapshot.level);
+                    filled.strength.read = true;
+                }
+                // The gather circuit at the path's prices (professions WR13b), against the zone's other gatherers
+                uint32 competing = 0;
+                if (context.crowding)
+                    if (auto const zone = context.crowding->byZone.find(snapshot.zone);
+                        zone != context.crowding->byZone.end())
+                        competing = zone->second.gatherers;
+                if (competing && snapshot.currentGoal.kind == static_cast<uint32>(Goals::GoalKind::Gather))
+                    --competing;
+                gatherRates = std::make_shared<Materials::Rates const>(SkillPathBridge::RatesOf(
+                    snapshot, SkillPathBridge::ReserveBeforeProfession(needs), rates.earnCopperPerMinute));
+                // Economy EC6b: a checkpoint's catch-up trips price their travel on a search allowance of their own
+                TravelCost const tripTravel =
+                    filled.sessionAsked ? JobTravel(route, snapshot.route, CatchUp::TRIP_SEARCHES) : TravelCost{};
+                FillGatherCircuit(snapshot, path.get(), *gatherRates, pathData, competing,
+                                  SkillPathBridge::ShortOfGold(snapshot, needs, rates.earnCopperPerMinute), tripTravel,
+                                  filled);
+                // Strength SG8: the earning's circuit, when the checkpoint's choice is to earn (the model makes the
+                // same choice from the same inputs, Goals::ChoiceOf)
+                if (filled.strengthAsked && filled.strength.read)
+                    if (Strength::Choice const choice = Goals::ChoiceOf(filled.strength);
+                        choice.remedy == Strength::Remedy::Earn)
+                        FillEarnCircuit(snapshot, path.get(), *gatherRates, pathData, filled);
+                // A fishing trip in the zone at the same prices (professions WR16b)
+                FillFishWaters(snapshot, path.get(), *gatherRates, filled);
+                // Profession coverage WPC29: at a checkpoint the held professions with their references
+                // (SkillPathBridge::FillReferences); the model adds the candidates from its own options
+                if (filled.sessionAsked && path)
+                    filled.session.skills = path->session;
+            }
+            // The route's build over the travel graph's node targets (questing-2 QS24c, QS.16), each step's search
+            // this job's own from the bot's route snapshot, on this worker: PlanGoals calls it for every planner bot
+            // (WQ18b). Its parts are PerfMonitor rows (QS21; the search's
+            // own since QS24c); with the monitor off no timer is handed in and the needs are not timed, while the
+            // build's own meter (its count of deadly nodes) still laps a clock about a dozen times a job
+            auto const routePart = [](char const* part, std::uint64_t micros)
+            {
+                if (PerformanceData* row = sPerfMonitor.acquire(PERF_MON_TOTAL, part))
+                    row->Record(micros);
+            };
+            GoalRoute::PartTimer timer;
+            if (PerfMonitor::IsEnabled())
+                timer = routePart;
+            TravelGraph const& graph = TravelGraph::Instance();
+            plan = std::make_shared<Goals::GoalPlan const>(Goals::PlanGoals(
+                snapshot, std::move(context), filled,
+                GoalRoute::Builder(graph, data.nodes, data.zones, NodeSearch(graph, snapshot.route, route),
+                                   std::move(timer), meter, drawControlPercent)));
         }
         catch (...)
         {
@@ -1482,422 +1275,7 @@ Compute GoalsCompute(std::vector<uint32> const& protectedQuests, std::vector<Que
                 std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started)
                     .count(),
                 0)));
-        return Payload{GoalsAnswer{std::move(plan)}};
+        return Payload{GoalsAnswer{std::move(plan), std::move(path), std::move(gatherRates)}};
     };
-}
-
-bool RunCircuitHarness(ChatHandler* handler)
-{
-    if (!IndexesReady() || !QuestsReady())
-    {
-        handler->SendErrorMessage("PLANNER circuit selftest: not ready (see `playerbots planner indexes`)");
-        return false;
-    }
-    auto const started = std::chrono::steady_clock::now();
-    CircuitData const data = CircuitDataNow();
-    CircuitContext const context = data.Context();
-    QuestIndex const& quests = *data.quests;
-    std::vector<CircuitHarness::Check> checks;
-    std::vector<std::string> plans;
-    for (CircuitPlace const& place : CIRCUIT_PLACES)
-    {
-        Place start;
-        std::string text;
-        bool const found = CircuitStart(quests, place, start, text);
-        checks.push_back({found, std::string(place.name) + ": " + text});
-        if (!found)
-            continue;
-
-        // An empty log at the hub after a levelled bot's history: most fitting quests taken, only fitting ones, the log
-        // within its limit, one turn-in batch
-        CircuitHarness::Scenario scenario{place.name, CircuitBot(place, start), context, {}};
-        scenario.bot.rewardedQuests = GreyHistory(quests, place.level, data.greyDiff);
-        CircuitHarness::Report const report = CircuitHarness::RunScenario(scenario, CIRCUIT_TIMING_RUNS);
-        AddChecks(checks, report.checks);
-        AddPlanLines(plans, scenario.name, report);
-        if (&place == &CIRCUIT_PLACES.front())
-        {
-            AddChecks(checks, CircuitHarness::GuardChecks(scenario));
-        }
-        std::vector<uint32> const hub = HubQuests(quests, start);
-
-        // The next circuit with the carried quests done in the log (review 2, finding A): they stay out of the loop,
-        // which visits the same ender camps
-        if (!report.plan.carried.empty())
-        {
-            CircuitHarness::Scenario carrying{scenario.name + "-carrying", scenario.bot, context, {}};
-            for (uint32 const id : report.plan.carried)
-                carrying.bot.quests.push_back(LogSlot(id, Circuit::SLOT_COMPLETE));
-            carrying.expect.minTake = 0;
-            carrying.expect.carried = report.plan.carried;
-            carrying.expect.checkEnderCamps = true;
-            carrying.expect.enderCamps = report.plan.enderCamps;
-            CircuitHarness::Report const carryingReport = CircuitHarness::RunScenario(carrying, CIRCUIT_TIMING_RUNS);
-            AddChecks(checks, carryingReport.checks);
-            AddPlanLines(plans, carrying.name, carryingReport);
-        }
-
-        // A full log of quests from another map and a grey one: the grey one goes, far ones make room for every quest
-        // the empty log took to work here (a delivery only when worth more than the far quests it pushes out, so it
-        // may wait for log space), a protected far one stays
-        std::vector<uint32> const fillers = FarQuests(quests, place, hub, data.greyDiff, false, QUEST_LOG_SLOTS - 1);
-        std::vector<uint32> const grey = FarQuests(quests, place, hub, data.greyDiff, true, 1);
-        bool const fixture = fillers.size() == QUEST_LOG_SLOTS - 1 && grey.size() == 1;
-        checks.push_back({fixture, Acore::StringFormat("{}-full-log: {} far quests and {} grey one fill the log",
-                                                       scenario.name, fillers.size(), grey.size())});
-        if (fixture)
-        {
-            CircuitHarness::Scenario full{scenario.name + "-full-log", scenario.bot, context, {}};
-            std::erase(full.bot.rewardedQuests, grey.front());
-            for (uint32 const id : fillers)
-                full.bot.quests.push_back(LogSlot(id, 0));
-            full.bot.quests.push_back(LogSlot(grey.front(), 0));
-            full.context.protectedQuests = {fillers.front()};
-            std::vector<uint32> worked;  // the empty log's takes worked here
-            for (CircuitTake const& take : report.plan.take)
-                if (!take.carried)
-                    worked.push_back(take.quest);
-            std::sort(worked.begin(), worked.end());
-            full.expect.minTake = worked.size();
-            full.expect.checkAbandon = true;
-            full.expect.abandonFrom.assign(fillers.begin() + 1, fillers.end());
-            full.expect.abandonFrom.push_back(grey.front());
-            full.expect.abandonMust = grey;
-            full.expect.keep = {fillers.front()};
-            CircuitHarness::Report const fullReport = CircuitHarness::RunScenario(full, CIRCUIT_TIMING_RUNS);
-            AddChecks(checks, fullReport.checks);
-            std::vector<uint32> const was = CircuitHarness::TakenIds(report.plan);
-            std::vector<uint32> const fullTaken = CircuitHarness::TakenIds(fullReport.plan);
-            bool const keepsWorked = std::includes(fullTaken.begin(), fullTaken.end(), worked.begin(), worked.end());
-            bool const onlyEmpty = std::includes(was.begin(), was.end(), fullTaken.begin(), fullTaken.end());
-            checks.push_back({keepsWorked && onlyEmpty,
-                              Acore::StringFormat("{}-full-log: takes {}: each the empty log works here, none it left",
-                                                  scenario.name, CircuitHarness::IdList(fullTaken))});
-            AddPlanLines(plans, full.name, fullReport);
-
-            // The log full of those quests done (review 3, finding 1): complete quests are never abandoned and none is
-            // turned in here, so the hub's quests wait for log space that only delivering frees. No slot frees at a
-            // chain or camp, so the bot moves on only to deliver (reviews 4 and 5); with every ender on another map no
-            // delivery is in reach, so it finds nowhere. The generic checks hold it to that and follow its moves
-            CircuitHarness::Scenario done{scenario.name + "-full-log-done", scenario.bot, context, {}};
-            for (std::size_t i = 0; i + Circuit::LOG_RESERVE < QUEST_LOG_SLOTS; ++i)
-                done.bot.quests.push_back(LogSlot(fillers[i], Circuit::SLOT_COMPLETE));
-            done.expect.exactTake = true;
-            done.expect.minTake = 0;
-            CircuitHarness::ExactAbandon(done.expect, {});
-            CircuitHarness::Report const doneReport = CircuitHarness::RunScenario(done, CIRCUIT_TIMING_RUNS);
-            AddChecks(checks, doneReport.checks);
-            AddPlanLines(plans, done.name, doneReport);
-        }
-
-        // The same hub with every quest its givers offer rewarded: the bot moves on
-        CircuitHarness::Scenario dry{scenario.name + "-dry", scenario.bot, context, {}};
-        std::vector<uint32> done;
-        std::set_union(scenario.bot.rewardedQuests.begin(), scenario.bot.rewardedQuests.end(), hub.begin(), hub.end(),
-                       std::back_inserter(done));
-        dry.bot.rewardedQuests = std::move(done);
-        dry.expect.minTake = 0;
-        dry.expect.moveInBracket = true;
-        CircuitHarness::Report const dryReport = CircuitHarness::RunScenario(dry, CIRCUIT_TIMING_RUNS);
-        AddChecks(checks, dryReport.checks);
-        AddPlanLines(plans, dry.name, dryReport);
-
-        // The dry hub with the log full of the far quests, none protected (review 5, finding 1): any hub that wants a
-        // slot gives one of them up, so the bot still moves on, and the generic checks see it take there
-        if (fixture)
-        {
-            CircuitHarness::Scenario dryFull{scenario.name + "-dry-full-log", dry.bot, context, {}};
-            for (uint32 const id : fillers)
-            {
-                std::erase(dryFull.bot.rewardedQuests, id);
-                dryFull.bot.quests.push_back(LogSlot(id, 0));
-            }
-            dryFull.expect.minTake = 0;
-            dryFull.expect.moveInBracket = true;
-            CircuitHarness::ExactAbandon(dryFull.expect, {});
-            CircuitHarness::Report const dryFullReport = CircuitHarness::RunScenario(dryFull, CIRCUIT_TIMING_RUNS);
-            AddChecks(checks, dryFullReport.checks);
-            AddPlanLines(plans, dryFull.name, dryFullReport);
-        }
-    }
-
-    std::size_t failed = 0;
-    for (CircuitHarness::Check const& check : checks)
-    {
-        failed += check.pass ? 0 : 1;
-        handler->PSendSysMessage("{} {}", check.pass ? "PASS" : "FAIL", check.text);
-    }
-    for (std::string const& line : plans)
-        handler->PSendSysMessage("{}", line);
-    std::string const summary =
-        Acore::StringFormat("PLANNER circuit selftest: {}, {} checks, {} failed, in {} ms (grey difference {})",
-                            failed ? "FAIL" : "PASS", checks.size(), failed, MsSince(started), data.greyDiff);
-    handler->PSendSysMessage("{}", summary);
-    LOG_INFO("playerbots", "{}", summary);
-    return !failed;
-}
-
-bool HandleCircuitCommand(ChatHandler* handler, char const* args)
-{
-    std::istringstream in(args ? args : "");
-    std::string word;
-    in >> word;
-    if (word.empty())
-    {
-        handler->SendErrorMessage("Usage: playerbots planner circuit selftest | <player name>");
-        return false;
-    }
-    // The summary line carries the verdict; false here would only add the usage text
-    if (word == "selftest")
-    {
-        RunCircuitHarness(handler);
-        return true;
-    }
-    if (!IndexesReady() || !QuestsReady())
-    {
-        handler->SendErrorMessage("PLANNER circuit: not ready (see `playerbots planner indexes`)");
-        return false;
-    }
-    std::string name = word;
-    Player* player = normalizePlayerName(name) ? ObjectAccessor::FindPlayerByName(name) : nullptr;
-    if (!player || !player->IsInWorld())
-    {
-        handler->SendErrorMessage("PLANNER circuit: no player {} online", word);
-        return false;
-    }
-    // Read only, on the world thread between map updates; the log quests' elapsed minutes come with WT16
-    CircuitData const data = CircuitDataNow();
-    Snapshot const snapshot = FillSnapshot(player, 0);
-    CircuitPlan const plan = PlanCircuit(snapshot, data.Context());
-    // The world log's decision rows of this plan (kind circuit); WT16 emits the same rows where it applies plans
-    if (WorldLog::Active())
-        for (CircuitLog::Row const& row : CircuitLog::Rows(plan))
-            WorldLog::Decision(player, WorldLogFormat::DecisionKind::Circuit, row.choice, row.reason, row.value);
-    handler->PSendSysMessage("CIRCUIT {}: level {}, map {} ({:.0f}, {:.0f}), {} log quests, hub camp {}",
-                             player->GetName(), snapshot.level, snapshot.position.map, snapshot.position.x,
-                             snapshot.position.y, snapshot.quests.size(),
-                             plan.homeCamp == NO_CAMP ? std::string("none") : std::to_string(plan.homeCamp));
-    float const baseline = plan.ok ? BaselineYards(plan, *data.quests) : 0.0f;
-    for (std::string const& line : CircuitHarness::PlanLines(plan, baseline))
-        handler->PSendSysMessage("  {}", line);
-    return true;
-}
-
-// WT14-2: the goal model on real data. The circuit, hubs, quests and services are the real indexes at the circuit
-// harness's places; the grind spots and the herb node are synthetic (the world has no spot or node index yet, WT16)
-namespace
-{
-constexpr float GOALS_SPOT_XP = 60.0f;  // synthetic grind spots: XP and copper per kill
-constexpr float GOALS_SPOT_COPPER = 30.0f;
-constexpr float GOALS_NODE_COPPER = 400.0f;  // synthetic herb node: what its yield sells for
-constexpr uint32 GOALS_SPOT_ID = 9001;
-constexpr uint32 GOALS_SPOT_GREY_ID = 9002;
-constexpr uint32 GOALS_NODE_ID = 9101;
-constexpr uint32 GOALS_ZONE_SPAN = 5;  // the synthetic zone bracket around the bot's level
-constexpr uint32 GOALS_FLUSH = 1000000;
-
-Goals::Situation GoalsSituation(Snapshot const& bot, Place const& start)
-{
-    Goals::Situation situation = GoalHarness::Base(bot.level);
-    situation.here.zoneLow = bot.level > GOALS_ZONE_SPAN ? bot.level - GOALS_ZONE_SPAN : 1;
-    situation.here.zoneHigh = bot.level + GOALS_ZONE_SPAN;
-    uint32 const level = bot.level;
-    Goals::GrindSpot spot =
-        GoalHarness::Spot(GOALS_SPOT_ID, GOALS_SPOT_XP, GOALS_SPOT_COPPER, level > 1 ? level - 1 : 1, level + 1);
-    spot.place = start;
-    Goals::GrindSpot grey = spot;
-    grey.id = GOALS_SPOT_GREY_ID;
-    grey.minLevel = 1;
-    grey.maxLevel = std::max(Goals::GreyLevel(level), 1u);
-    situation.spots = {spot, grey};
-    Goals::GatherNode node;
-    node.id = GOALS_NODE_ID;
-    node.skill = GoalHarness::HERBALISM;
-    node.place = start;
-    node.walkMinutes = 1.0f;
-    node.copperWorth = GOALS_NODE_COPPER;
-    situation.nodes = {node};
-    return situation;
-}
-
-std::string GoalsLine(Goals::Ranked const& ranked)
-{
-    return Acore::StringFormat("  ranked: {}", GoalHarness::Summary(ranked));
-}
-
-// A real option names a hub, camp, spot, node, quest, vendor, item or inn, never the no-hub or no-camp marker, and a
-// move to a camp leads there, not back to where the circuit ends
-bool GoalTargetsOk(Goals::GoalPlan const& plan)
-{
-    for (Goals::Option const& option : plan.ranked.options)
-    {
-        if (option.target == NO_HUB || option.target == NO_CAMP)
-            return false;
-        if (option.targetType == Goals::TargetType::Camp && option.place.x == plan.circuit.returnTo.x &&
-            option.place.y == plan.circuit.returnTo.y)
-            return false;
-    }
-    return true;
-}
-}  // namespace
-
-bool RunGoalsHarness(ChatHandler* handler)
-{
-    auto const started = std::chrono::steady_clock::now();
-    std::vector<GoalHarness::Check> checks = GoalHarness::SyntheticChecks();
-    std::size_t const synthetic = checks.size();
-    std::vector<std::string> lines;
-    if (!IndexesReady() || !QuestsReady())
-        checks.push_back({"real: data", false, "indexes or quests not ready (see `playerbots planner indexes`)"});
-    else
-    {
-        CircuitData const data = CircuitDataNow();
-        CircuitContext const context = data.Context();
-        for (CircuitPlace const& place : CIRCUIT_PLACES)
-        {
-            Place start;
-            std::string text;
-            bool const found = CircuitStart(*data.quests, place, start, text);
-            std::string const name = std::string("real ") + place.name;
-            if (!found)
-            {
-                checks.push_back({name + ": start", false, text});
-                continue;
-            }
-            Snapshot bot = CircuitBot(place, start);
-            bot.rewardedQuests = GreyHistory(*data.quests, place.level, data.greyDiff);
-            bot.money = GOALS_FLUSH;
-            Goals::GoalPlan const flush = Goals::PlanGoals(bot, context, GoalsSituation(bot, start));
-            Goals::GoalPlan const again = Goals::PlanGoals(bot, context, GoalsSituation(bot, start));
-            lines.push_back(name + " flush");
-            lines.push_back(GoalsLine(flush.ranked));
-            checks.push_back(
-                {name + ": a flush bot's ranking is made, with the circuit among its options",
-                 flush.ranked.ok && (!flush.circuit.ok || GoalHarness::Has(flush.ranked, Goals::GoalKind::Quest)),
-                 GoalHarness::Summary(flush.ranked)});
-            checks.push_back({name + ": a flush bot does not choose money-making",
-                              flush.ranked.ok && !flush.ranked.options.empty() &&
-                                  flush.ranked.options.front().kind != Goals::GoalKind::Money,
-                              GoalHarness::Summary(flush.ranked)});
-            checks.push_back({name + ": the same input gives the same ranking",
-                              GoalHarness::SameList(flush.ranked, again.ranked), "determinism"});
-            bot.money = 0;
-            Goals::GoalPlan const broke = Goals::PlanGoals(bot, context, GoalsSituation(bot, start));
-            lines.push_back(name + " broke");
-            lines.push_back(GoalsLine(broke.ranked));
-            checks.push_back({name + ": a broke bot weighs money-making",
-                              broke.ranked.ok && GoalHarness::Has(broke.ranked, Goals::GoalKind::Money),
-                              GoalHarness::Summary(broke.ranked)});
-            std::vector<GoalLog::Row> const rows = GoalLog::Rows(broke.ranked);
-            bool const rowOk = rows.size() == 1 && !broke.ranked.options.empty() &&
-                               rows[0].choice == Goals::ChoiceWord(broke.ranked.options.front());
-            checks.push_back({name + ": the ranking maps to one goal row", rowOk,
-                              rows.empty() ? std::string("no row") : rows[0].choice + " " + rows[0].reason});
-            // A dry hub: every quest of the hub done; the moves are the circuit harness's proof, here the ranking
-            Snapshot dry = bot;
-            std::vector<uint32> const hub = HubQuests(*data.quests, start);
-            std::vector<uint32> done;
-            std::set_union(dry.rewardedQuests.begin(), dry.rewardedQuests.end(), hub.begin(), hub.end(),
-                           std::back_inserter(done));
-            dry.rewardedQuests = std::move(done);
-            dry.money = GOALS_FLUSH;
-            Goals::GoalPlan const dryPlan = Goals::PlanGoals(dry, context, GoalsSituation(dry, start));
-            lines.push_back(name + " dry hub");
-            lines.push_back(GoalsLine(dryPlan.ranked));
-            checks.push_back({name + ": a dry hub still ranks goals",
-                              dryPlan.ranked.ok && !dryPlan.ranked.options.empty(),
-                              GoalHarness::Summary(dryPlan.ranked)});
-            checks.push_back({name + ": every option names a real target",
-                              GoalTargetsOk(flush) && GoalTargetsOk(broke) && GoalTargetsOk(dryPlan),
-                              GoalHarness::Summary(dryPlan.ranked)});
-        }
-    }
-    std::size_t failed = 0;
-    for (GoalHarness::Check const& check : checks)
-    {
-        failed += check.pass ? 0 : 1;
-        handler->PSendSysMessage("{} {}: {}", check.pass ? "PASS" : "FAIL", check.name, check.text);
-    }
-    for (std::string const& line : lines)
-        handler->PSendSysMessage("{}", line);
-    std::string const summary = Acore::StringFormat(
-        "PLANNER goals selftest: {}, {} checks ({} synthetic), {} failed, in {} ms, rank {:.1f} us",
-        failed ? "FAIL" : "PASS", checks.size(), synthetic, failed, MsSince(started), GoalHarness::RankMicroseconds());
-    handler->PSendSysMessage("{}", summary);
-    LOG_INFO("playerbots", "{}", summary);
-    return !failed;
-}
-
-bool HandleGoalsCommand(ChatHandler* handler, char const* args)
-{
-    std::istringstream in(args ? args : "");
-    std::string word;
-    in >> word;
-    if (word.empty())
-    {
-        handler->SendErrorMessage("Usage: playerbots planner goals selftest | <player name>");
-        return false;
-    }
-    if (word == "selftest")
-    {
-        RunGoalsHarness(handler);
-        return true;
-    }
-    if (!IndexesReady() || !QuestsReady())
-    {
-        handler->SendErrorMessage("PLANNER goals: not ready (see `playerbots planner indexes`)");
-        return false;
-    }
-    std::string name = word;
-    Player* player = normalizePlayerName(name) ? ObjectAccessor::FindPlayerByName(name) : nullptr;
-    if (!player || !player->IsInWorld())
-    {
-        handler->SendErrorMessage("PLANNER goals: no player {} online", word);
-        return false;
-    }
-    // Read only, on the world thread: the circuit and the Situation inputs the world gives now; a bot's are the live
-    // job's (vendor, repairer, bag offers: LiveSituation), a player's only health and mana. A caller offers a hearth
-    // option only when WorldTravel::InnCheckDue says so; no inns are given here, so none is offered
-    CircuitData const data = CircuitDataNow();
-    Snapshot const snapshot = FillSnapshot(player, 0);
-    Goals::Situation situation;
-    if (PlayerbotAI* ai = GET_PLAYERBOT_AI(player))
-        situation = LiveSituation(ai, player);
-    else
-    {
-        situation.here.hub = NO_HUB;  // as the live job: found from the circuit
-        situation.healthPercent = player->GetHealthPct();
-        uint32 const maxMana = player->GetMaxPower(POWER_MANA);
-        situation.manaPercent =
-            maxMana > 0 ? 100.0f * static_cast<float>(player->GetPower(POWER_MANA)) / static_cast<float>(maxMana)
-                        : -1.0f;
-    }
-    // One line naming the bot (a scenario's log keeps only those): the errand inputs the model weighs
-    handler->PSendSysMessage(
-        "GOALS {} inputs: vendor {} {:.1f}, repairer {} {:.1f}, sellable {}, offers {}, durability {}, free {}/{}, "
-        "inns {} first {}, hearthstone {}",
-        player->GetName(), situation.bags.vendor.id, situation.bags.vendor.walkMinutes, situation.bags.repairer.id,
-        situation.bags.repairer.walkMinutes, situation.bags.sellableSlots, situation.bagOffers.size(),
-        snapshot.durabilityPercent, snapshot.bagFree, snapshot.bagSlots, situation.inns.size(),
-        situation.inns.empty() ? 0 : situation.inns.front().id, snapshot.hasHearthstone);
-    Goals::GoalPlan const plan = Goals::PlanGoals(snapshot, data.Context(), std::move(situation));
-    if (WorldLog::Active())
-        for (GoalLog::Row const& row : GoalLog::Rows(plan.ranked))
-        {
-            WorldLogFormat::Alternatives alternatives;
-            for (GoalLog::Alt const& alt : row.alternatives)
-                alternatives.Add({alt.choice, alt.value});
-            WorldLog::Decision(player, WorldLogFormat::DecisionKind::Goal, row.choice, row.reason, row.value,
-                               alternatives);
-        }
-    handler->PSendSysMessage("GOALS {}: level {}, map {} ({:.0f}, {:.0f}), money {}, need factor {:.2f}, {} considered",
-                             player->GetName(), snapshot.level, snapshot.position.map, snapshot.position.x,
-                             snapshot.position.y, snapshot.money, plan.ranked.need.factor, plan.ranked.considered);
-    if (!plan.ranked.ok)
-        handler->PSendSysMessage("  no ranking: {}", plan.ranked.failure);
-    for (Goals::Option const& option : plan.ranked.options)
-        handler->PSendSysMessage("  {} {} {:.1f}/min over {:.1f} min: {}", player->GetName(), Goals::ChoiceWord(option),
-                                 option.valuePerMinute, option.minutes, option.reason);
-    return true;
 }
 }  // namespace Planner

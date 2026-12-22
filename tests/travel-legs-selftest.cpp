@@ -10,22 +10,28 @@
 // waypoints of a leg, the judgement of route answers, what survives the AI's full reset (a far teleport keeps a
 // trip) and the whole trip's deadline; then the flight leg's failure (taxi) and its reported hop, the deadline in
 // flight and after a replan, the Travel event sources, and the named places of `playerbots route go` (TravelPlaces.h;
-// their graph check is in route-rules-selftest). Also what a stuck walk leaves out of the trip's later routes (a direct
-// walk, the first hop, the goal hop; a second stuck walk at one waypoint ends the trip) and the late answers asked
-// again. Deaths on a leg (the second fails it, the third ends the trip) and a leg's mount and combat record. Fly legs
-// (own flying mount): their waypoints, takeoff, height check, landing, failures and the replan without flying.
-// Transport legs by stored crossings (WT70c, PLAN 3.21 (10)): a ship across maps through its states by the rows of its
-// two stop records (case 1), the vessel leaving under a boarding walk or jump (3), a row that fails while it stands and
-// the next one (4), a stop or vessel without a crossing (5), the wait clock (6), a crossing without an outcome (7), a
-// lost ride (8), the far stop's rows spent and the way back (9), a missed exit that rides round (10), the place aboard
-// (12), a fight past the far stop (13) and the get-off by the rows of the stop the vessel stands at (13, 14); the stand
-// test (a ship's window, a car's second scan) and the crossing's time; the Transport event words.
+// their graph check is in route-rules-selftest). Also what a failed leg writes into the record of failed attempts and
+// the replan's copy of it leaves out (a direct walk, the first hop, the goal hop, a link, a ride, a takeoff spot,
+// flying; a second stuck walk at one waypoint ends the trip), the walk of a refused order on a ride's or a flight's
+// approach (WT.59, with its mutants) and the late answers asked again. Deaths on a leg (the second fails it, the third
+// ends the trip) and a leg's mount and combat record. Fly legs (own flying mount): their waypoints, takeoff, height
+// check, landing, failures and the replan without flying. Transport legs by stored crossings (WT70c, PLAN 3.21 (10)): a
+// ship across maps through its states by the rows of its two stop records (case 1), the vessel leaving under a boarding
+// walk or jump (3), a row that fails while it stands and the next one (4), a stop or vessel without a crossing (5), the
+// wait clock (6), a crossing without an outcome (7), a lost ride (8), the far stop's rows spent and the way back (9), a
+// missed exit that rides round (10), the place aboard (12), a fight past the far stop (13) and the get-off by the rows
+// of the stop the vessel stands at (13, 14); the stand test (a ship's window, a car's second scan) and the crossing's
+// time; the Transport event words.
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <initializer_list>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "MountRules.h"
@@ -125,6 +131,43 @@ Trip StartedTrip(std::vector<Leg> legs, std::uint32_t nowMs = 1000)
     return trip;
 }
 
+// The record of failed attempts as the follower writes it at a leg's typed end (NewRpgTravelAction::LegFailed): the
+// leg's key (TravelLegs::FailureOf) under its fail word and the walk of a refused order (RefusedOrderWalk), then
+// AfterFailure. The replan's request carries the plain copy of the live entries (NextRequest), read as the search
+// reads it (TravelRoute::RefusalsOf)
+constexpr std::uint32_t RECORD_NOW_MS = 1000;
+constexpr std::uint32_t RECORD_BASE_MS = 600 * 1000;
+
+using OrderWalk = std::optional<FailedAttempts::Failure> (*)(Trip const&, FailReason, Point const&);
+
+void WriteFailure(FailedAttempts::Record& record, Trip const& trip, FailReason reason, Point const& spot,
+                  OrderWalk orderWalk = TravelLegs::RefusedOrderWalk)
+{
+    FailedAttempts::NoteFailure(record, TravelLegs::FailWord(reason), TravelLegs::FailureOf(trip, GOAL, spot),
+                                RECORD_NOW_MS, RECORD_BASE_MS);
+    if (std::optional<FailedAttempts::Failure> const walk = orderWalk(trip, reason, spot))
+        FailedAttempts::NoteFailure(record, TravelLegs::FailWord(reason), *walk, RECORD_NOW_MS, RECORD_BASE_MS);
+}
+
+TravelLegs::Recovery Failed(FailedAttempts::Record& record, Trip& trip, FailReason reason, Point const& spot = START,
+                            bool spotClosed = false)
+{
+    WriteFailure(record, trip, reason, spot);
+    return TravelLegs::AfterFailure(trip, reason, spotClosed);
+}
+
+TravelRoute::Refusals Refused(FailedAttempts::Record const& record)
+{
+    return TravelRoute::RefusalsOf(
+        TravelLegs::NextRequest({}, GOAL, FailedAttempts::LiveEntries(record, RECORD_NOW_MS)));
+}
+
+bool RefusesNothing(TravelRoute::Refusals const& refused)
+{
+    return refused.links.empty() && refused.walks.empty() && refused.takeoffs.empty() && refused.places.empty() &&
+           !refused.flying && !refused.hearth;
+}
+
 // The follower's leg clock (TravelProgress::State::LegMs) on a leg nothing interrupts: the time since the leg began
 Decision Step(Trip& trip, Observation seen)
 {
@@ -207,6 +250,24 @@ void CheckFullRoute()
     Check(trip.legIdx == trip.legs.size() && trip.replans == 0, "full route: all legs passed without a replan");
 }
 
+// A test's freewalk (TestConstraints::FREEWALK): the walk leg's rest is one move to its last waypoint, the next step
+// ends the leg wherever the bot stands (a fight after the landing may have moved it), and a portal leg has none
+void CheckFreeWalk()
+{
+    Trip trip = StartedTrip(FullRoute());
+    std::uint32_t const leg = trip.legIdx;
+    Check(trip.legs[leg].type == LegType::Walk && trip.next + 1 < trip.waypoints.size(),
+          "freewalk: a walk leg with waypoints ahead");
+    std::optional<Point> const end = TravelLegs::FreeWalkEnd(trip);
+    Check(end && end->x == trip.waypoints.back().at.x && end->y == trip.waypoints.back().at.y &&
+              trip.next == trip.waypoints.size(),
+          "freewalk: the last waypoint, every waypoint passed");
+    Decision const next = Go(trip, At(START, 2000), NodeAt);
+    Check(trip.legIdx > leg && next.act != Act::Fail, "freewalk: the next step ends the walk leg, the bot elsewhere");
+    Check(trip.legs[trip.legIdx].type != LegType::Walk && !TravelLegs::FreeWalkEnd(trip),
+          "freewalk: none on the portal leg after it");
+}
+
 void CheckTimeouts()
 {
     // Walk: estimate x 3 + 60 s; completion by position wins over the timeout
@@ -230,7 +291,8 @@ void CheckTimeouts()
     portal.triggered = true;
     Check(Step(portal, At(NODES[2], 19000)).act == Act::Wait, "portal: waits for the trigger");
     Decision const stuckPortal = Step(portal, At(NODES[2], 21000));
-    Check(stuckPortal.act == Act::Fail && stuckPortal.reason == FailReason::Portal, "portal: Fail(portal) after 20 s");
+    Check(stuckPortal.act == Act::Fail && stuckPortal.reason == FailReason::NoArrival,
+          "portal: Fail(no_arrival) after 20 s");
 
     // Flight: path seconds x 2 + 60 s before take-off; none in the air
     Leg const flight = MakeLeg(LegType::Flight, NODES[5], NODES[6], {5, 6}, 200.0f, FARE);
@@ -244,6 +306,61 @@ void CheckTimeouts()
           "flight: no timeout in the air");
 }
 
+// G203: a walk leg's limit follows the walk it probed. A direct walk of 100 yd whose probe found 300 yd (straight
+// line limit 100 / 7 s x 3 + 60 s = 102.9 s; probed 300 / 7 s x 3 + 60 s = 188.6 s)
+void CheckProbedLimit()
+{
+    Point const from{0, 0.0f, 0.0f, 0.0f};
+    Point const to{0, 100.0f, 0.0f, 0.0f};
+    Leg const direct = MakeLeg(LegType::Walk, from, to, {}, 0.0f);
+    auto const probed = [&](TravelWalk::Probe probe, std::uint32_t next)
+    {
+        Trip trip = StartedTrip({direct}, 0);
+        trip.piece.probe = probe;
+        trip.piece.leg = 0;
+        trip.piece.next = next;
+        trip.piece.orders = {{0.0f, 100.0f, 0.0f}, {100.0f, 100.0f, 0.0f}};  // 100 + 100 + 100 yd to the end
+        return trip;
+    };
+    Check(TravelLegs::LegTimeoutMs(direct) == 102857, "probed limit: the straight line's limit is 102.9 s");
+    Trip arrives = probed(TravelWalk::Probe::Walk, 1);
+    std::uint32_t const limit = TravelLegs::WalkTimeoutMs(arrives, direct);
+    Check(std::fabs(TravelLegs::ProbedDetourYards(arrives) - 200.0f) < 0.01f && limit >= 188500 && limit <= 188600,
+          "probed limit: a probe of 300 yd on 100 yd adds 200 yd: 188.6 s");
+    Decision const pastOld = Step(arrives, At({0, 50.0f, 100.0f, 0.0f}, 103000));
+    Check(pastOld.act == Act::Walk && pastOld.target.x == to.x,
+          "probed limit: past the straight line's limit the probed walk goes on");
+    Check(Step(arrives, At(to, 150000)).act == Act::Done, "probed limit: the probed walk arrives");
+    Trip stalls = probed(TravelWalk::Probe::Walk, 1);
+    Check(Step(stalls, At(from, 188000)).act == Act::Walk, "probed limit: a stalled walk runs to the probed limit");
+    Decision const late = Step(stalls, At(from, 189000));
+    Check(late.act == Act::Fail && late.reason == FailReason::NoWalk,
+          "probed limit: a stalled probed walk still ends no_walk past the probed limit");
+
+    // Only a Walk probe for the waypoint in hand widens the limit
+    Trip other = probed(TravelWalk::Probe::Walk, 2);
+    Trip refused = probed(TravelWalk::Probe::PathType, 1);
+    Trip none = probed(TravelWalk::Probe::None, 1);
+    bool const notWidened = Step(other, At(from, 103000)).reason == FailReason::NoWalk &&
+                            Step(refused, At(from, 103000)).reason == FailReason::NoWalk &&
+                            Step(none, At(from, 103000)).reason == FailReason::NoWalk;
+    Check(notWidened, "probed limit: another waypoint's probe, a refused one or none keep the straight line's limit");
+
+    // A passed piece's detour stays on the leg's clock: the start walk off the graph to node 0, then the link to node 1
+    Leg const viaNodes = MakeLeg(LegType::Walk, {0, 0.0f, -100.0f, 0.0f}, NODES[1], {0, 1}, 20.0f);
+    Trip passed = StartedTrip({viaNodes}, 0);
+    passed.piece.probe = TravelWalk::Probe::Walk;
+    passed.piece.leg = 0;
+    passed.piece.next = 1;
+    passed.piece.orders = {{-100.0f, -100.0f, 0.0f}, {-100.0f, 0.0f, 0.0f}};  // 300 yd for 100
+    Check(Step(passed, At(NODES[0], 1000)).act == Act::Walk && passed.next == 2 &&
+              std::fabs(passed.detourYards - 200.0f) < 0.01f &&
+              TravelLegs::WalkTimeoutMs(passed, viaNodes) > TravelLegs::LegTimeoutMs(viaNodes) + 85000,
+          "probed limit: the start walk's detour stays on the leg's limit once the bot passed node 0");
+    TravelLegs::StartLeg(passed, 0, 2000, NodeAt);
+    Check(passed.detourYards == 0.0f, "probed limit: a new leg starts with no detour");
+}
+
 void CheckStuckAndReplans()
 {
     Trip trip = StartedTrip(FullRoute());
@@ -251,9 +368,10 @@ void CheckStuckAndReplans()
     auto const edge = TravelLegs::StuckEdge(trip);
     Check(edge.first == 1 && edge.second == 2, "stuck: the edge is node 1 -> node 2");
 
-    Check(TravelLegs::AfterFailure(trip, FailReason::Stuck) == TravelLegs::Recovery::Replan && trip.avoid.size() == 1 &&
-              trip.avoid[0] == 2 && !trip.noDirect,
-          "replan 1 of 3 is granted; node 2 is no end of the next route");
+    FailedAttempts::Record record;
+    Check(Failed(record, trip, FailReason::Stuck) == TravelLegs::Recovery::Replan &&
+              Refused(record).links.size() == 1 && Refused(record).AvoidsEdge(1, 2) && Refused(record).walks.empty(),
+          "replan 1 of 3 is granted; the record refuses the link 1 -> 2 to the next route");
     for (int replan = 2; replan <= TravelLegs::MAX_REPLANS; ++replan)
         Check(TravelLegs::AfterFailure(trip, FailReason::Timeout) == TravelLegs::Recovery::Replan,
               "replan " + std::to_string(replan) + " of 3 is granted");
@@ -264,8 +382,10 @@ void CheckStuckAndReplans()
           "an unsupported leg aborts at once");
     Check(TravelLegs::AfterFailure(fresh, FailReason::NoRoute) == TravelLegs::Recovery::Abort,
           "no route aborts at once");
-    Check(TravelLegs::AfterFailure(fresh, FailReason::OffMesh) == TravelLegs::Recovery::Abort && fresh.avoid.empty(),
-          "off the mesh aborts at once and leaves no node out");
+    FailedAttempts::Record offMesh;
+    Check(Failed(offMesh, fresh, FailReason::OffMesh) == TravelLegs::Recovery::Abort && offMesh.count == 1 &&
+              RefusesNothing(Refused(offMesh)),
+          "off the mesh aborts at once; the record's spot closes no route (GoTo's)");
     Check(fresh.replans == 0, "an abort spends no replan");
 
     // The first walk from the bot's own start has no graph edge yet; the portal's edge is its two nodes
@@ -278,110 +398,217 @@ void CheckStuckAndReplans()
     Check(portalEdge.first == 2 && portalEdge.second == 3, "the portal's edge is node 2 -> node 3");
 }
 
-// A stuck walk's start or goal hop is no graph edge: the trip leaves it out of its later routes itself
+// G213, from PA12's trip questgiver-12818-32333-refused (Nanri, trip 3163): one walk leg to the questgiver, its last
+// piece (the last node to the goal) refused no_walk at 12 s; each replan walked to another last node and was refused
+// the same way, the fourth failure ended the trip at 783 s. A refused walk to the trip's own end now ends the trip at
+// the second such refusal, or at the first where the probe found that no walk reaches the end
+void CheckRefusedEnd()
+{
+    using TravelLegs::Recovery;
+    Point const end{0, 140.0f, 30.0f, 0.0f};
+    auto const lastPiece = [&](std::uint32_t lastNode, TravelWalk::Probe probe, TravelWalk::ProbeWhy why)
+    {
+        Trip trip = StartedTrip({MakeLeg(LegType::Walk, NODES[0], end, {0, lastNode}, 30.0f)});
+        trip.next = static_cast<std::uint32_t>(trip.waypoints.size() - 1);
+        trip.piece.probe = probe;
+        trip.piece.why = why;
+        trip.piece.leg = 0;
+        trip.piece.next = trip.next;
+        return trip;
+    };
+    using TravelWalk::Probe;
+    using TravelWalk::ProbeWhy;
+
+    FailedAttempts::Record record;
+    Trip trip = lastPiece(1, Probe::PathType, ProbeWhy::None);
+    Point const firstNode = trip.waypoints[trip.next - 1].at;
+    Check(trip.waypoints.back().at.x == end.x && trip.waypoints[trip.next].node == TravelLegs::NO_NODE,
+          "refused end: the route's last waypoint is the goal, off the graph");
+    Check(Failed(record, trip, FailReason::NoWalk) == Recovery::Replan && trip.replans == 1 && record.count == 1 &&
+              Refused(record).AvoidsWalk(firstNode, end),
+          "refused end: the first refusal replans; the record refuses that walk to the goal");
+    // The replan's route ends at another last node, whose walk to the same goal is refused too
+    Trip replanned = lastPiece(2, Probe::PathType, ProbeWhy::None);
+    trip.legs = replanned.legs;
+    TravelLegs::StartLeg(trip, 0, 5000, NodeAt);
+    trip.next = static_cast<std::uint32_t>(trip.waypoints.size() - 1);
+    trip.piece = replanned.piece;
+    Point const secondNode = trip.waypoints[trip.next - 1].at;
+    Check(Failed(record, trip, FailReason::NoWalk) == Recovery::Abort && trip.replans == 1 && record.count == 2 &&
+              Refused(record).AvoidsWalk(secondNode, end),
+          "refused end: the same end refused again ends the trip (no_walk); the record holds that walk too");
+
+    // At once where the probe found that no walk reaches the end itself: lab6's run scn-261122032640 ended 45 -refused
+    // trips at their first refusal path_type no_end (e.g. Sildatarii, 330 yd), one steps no_end (Lyzia) and the
+    // fragment ends (no probe line, 13-90 yd)
+    bool atOnce = true;
+    for (auto const& [probe, why] :
+         {std::pair{Probe::Fragment, ProbeWhy::None}, std::pair{Probe::PathType, ProbeWhy::NoEnd}})
+    {
+        Trip hopeless = lastPiece(1, probe, why);
+        atOnce = atOnce && TravelLegs::AfterFailure(hopeless, FailReason::NoWalk) == Recovery::Abort;
+    }
+    Check(atOnce, "refused end: a goal on a fragment or without a polygon ends the trip at once");
+    Trip outOfNodes = lastPiece(1, Probe::PathType, ProbeWhy::Nodes);
+    Check(TravelLegs::AfterFailure(outOfNodes, FailReason::NoWalk) == Recovery::Replan,
+          "refused end: a search out of nodes replans");
+
+    // PA115e: a trip whose bot was teleported away (Moved) replans from where it stands, counted in MAX_REPLANS, and
+    // its record refuses nothing (no walk, link or place)
+    FailedAttempts::Record movedRecord;
+    Trip moved = lastPiece(1, Probe::PathType, ProbeWhy::None);
+    Check(Failed(movedRecord, moved, FailReason::Moved) == Recovery::Replan && moved.replans == 1 &&
+              !moved.endRefused && RefusesNothing(Refused(movedRecord)),
+          "moved: a teleported trip replans and refuses nothing");
+    moved.replans = TravelLegs::MAX_REPLANS;
+    Check(TravelLegs::AfterFailure(moved, FailReason::Moved) == Recovery::Abort,
+          "moved: beyond MAX_REPLANS the trip ends");
+
+    // A search that spent the walk's piece of mesh short of the end (no_join) says nothing about the end: in the same
+    // run five trips PA12's run had brought there ended at such a first refusal, 68-247 yd short of the goal
+    // (mailbox-195617-150745, Nathomua: path_type no_join after 1 step from 96 yd; mailbox-195620-933,
+    // station_anvil-23302-13810, questgiver-5505-90466, trainer-23103-41829). It replans once, as any first refusal;
+    // the same end refused again ends the trip
+    FailedAttempts::Record joinRecord;
+    Trip noJoin = lastPiece(1, Probe::PathType, ProbeWhy::NoJoin);
+    Check(Failed(joinRecord, noJoin, FailReason::NoWalk) == Recovery::Replan && noJoin.replans == 1,
+          "refused end: a first no_join refusal of the end replans");
+    Trip joinReplanned = lastPiece(2, Probe::PathType, ProbeWhy::NoJoin);
+    noJoin.legs = joinReplanned.legs;
+    TravelLegs::StartLeg(noJoin, 0, 5000, NodeAt);
+    noJoin.next = static_cast<std::uint32_t>(noJoin.waypoints.size() - 1);
+    noJoin.piece = joinReplanned.piece;
+    Check(Failed(joinRecord, noJoin, FailReason::NoWalk) == Recovery::Abort && noJoin.replans == 1,
+          "refused end: the same end refused no_join again ends the trip");
+
+    // A refused walk that is not to the trip's end replans each time: the start walk, a walk leg before another leg
+    Trip start = lastPiece(1, Probe::PathType, ProbeWhy::NoJoin);
+    start.next = 1;
+    start.piece.next = 1;
+    bool const startReplans = TravelLegs::AfterFailure(start, FailReason::NoWalk) == Recovery::Replan &&
+                              TravelLegs::AfterFailure(start, FailReason::NoWalk) == Recovery::Replan;
+    Trip notLast = StartedTrip({MakeLeg(LegType::Walk, START, NODES[2], {0, 1}, 30.0f),
+                                MakeLeg(LegType::Portal, NODES[2], NODES[3], {2, 3}, 3.0f)});
+    notLast.next = static_cast<std::uint32_t>(notLast.waypoints.size() - 1);
+    bool const notLastReplans = TravelLegs::AfterFailure(notLast, FailReason::NoWalk) == Recovery::Replan &&
+                                TravelLegs::AfterFailure(notLast, FailReason::NoWalk) == Recovery::Replan;
+    Check(startReplans && notLastReplans, "refused end: a refused walk not to the trip's end replans as before");
+    // Another failure at the end (a timeout of the last link, stuck) is no refusal of it
+    Trip timedOut = lastPiece(1, Probe::PathType, ProbeWhy::NoJoin);
+    Check(TravelLegs::AfterFailure(timedOut, FailReason::Timeout) == Recovery::Replan &&
+              TravelLegs::AfterFailure(timedOut, FailReason::Timeout) == Recovery::Replan,
+          "refused end: a timeout at the end replans as before");
+}
+
+// A stuck walk writes its graph link, or its walk off the graph (the start or goal hop, a direct walk), into the record
+// of failed attempts; the replan's copy leaves it out
 void CheckStuckAvoid()
 {
     using TravelLegs::Recovery;
     Point const near{0, 60.0f, 30.0f, 0.0f};
 
     // A direct walk, then a route through nodes 0 and 1 that gets stuck at the same goal
+    FailedAttempts::Record directRecord;
     Trip direct = StartedTrip({MakeLeg(LegType::Walk, START, near, {}, 9.0f)});
     Check(direct.waypoints.size() == 2 && TravelLegs::StuckEdge(direct).first == TravelLegs::NO_NODE,
           "a direct walk has no graph edge");
-    Check(TravelLegs::AfterFailure(direct, FailReason::Stuck) == Recovery::Replan && direct.noDirect &&
-              direct.avoid.empty(),
+    Check(Failed(directRecord, direct, FailReason::Stuck) == Recovery::Replan &&
+              Refused(directRecord).AvoidsWalk(START, near) && Refused(directRecord).links.empty(),
           "stuck on a direct walk: the next route walks no straight line to the goal");
     direct.legs = {MakeLeg(LegType::Walk, START, near, {0, 1}, 20.0f)};
     TravelLegs::StartLeg(direct, 0, 5000, NodeAt);
     direct.next = static_cast<std::uint32_t>(direct.waypoints.size() - 1);
-    Check(TravelLegs::AfterFailure(direct, FailReason::Stuck) == Recovery::Abort && direct.replans == 1,
+    Check(Failed(directRecord, direct, FailReason::Stuck) == Recovery::Abort && direct.replans == 1,
           "stuck at the same goal again: the trip ends with 2 replans left");
-    Check(direct.avoid.size() == 1 && direct.avoid[0] == 1, "stuck on the goal hop: node 1 before it is left out");
+    Check(Refused(directRecord).walks.size() == 2 && Refused(directRecord).AvoidsWalk(NODES[1], near),
+          "stuck on the goal hop: the walk from node 1 to the goal is refused too");
 
     // The first hop from the bot's start, then the next hop: another waypoint, another replan
+    FailedAttempts::Record firstRecord;
     Trip first = StartedTrip({MakeLeg(LegType::Walk, START, NODES[1], {0, 1}, 20.0f)});
-    Check(first.next == 1 && TravelLegs::AfterFailure(first, FailReason::Stuck) == Recovery::Replan &&
-              first.avoid.size() == 1 && first.avoid[0] == 0 && !first.noDirect,
-          "stuck on the first hop: node 0 is no end of the next route");
+    Check(first.next == 1 && Failed(firstRecord, first, FailReason::Stuck) == Recovery::Replan &&
+              Refused(firstRecord).AvoidsWalk(START, NODES[0]) && Refused(firstRecord).links.empty(),
+          "stuck on the first hop: the walk to node 0 is refused to the next route");
     first.next = 2;
-    Check(TravelLegs::AfterFailure(first, FailReason::Stuck) == Recovery::Replan && first.avoid.size() == 2,
-          "stuck at another waypoint: a replan, node 1 left out too");
+    Check(Failed(firstRecord, first, FailReason::Stuck) == Recovery::Replan && Refused(firstRecord).AvoidsEdge(0, 1) &&
+              Refused(firstRecord).walks.size() == 1,
+          "stuck at another waypoint: a replan, the link 0 -> 1 refused too");
 
-    // The goal hop from a node: no straight walk, and node 1 is no end
+    // The goal hop from a node: the walk from node 1 to the goal
+    FailedAttempts::Record lastRecord;
     Trip last = StartedTrip({MakeLeg(LegType::Walk, NODES[0], near, {0, 1}, 20.0f)});
     last.next = 2;
-    Check(last.waypoints.size() == 3 && TravelLegs::AfterFailure(last, FailReason::Stuck) == Recovery::Replan &&
-              last.noDirect && last.avoid.size() == 1 && last.avoid[0] == 1,
-          "stuck on the goal hop: no straight walk, node 1 is no end of the next route");
+    Check(last.waypoints.size() == 3 && Failed(lastRecord, last, FailReason::Stuck) == Recovery::Replan &&
+              Refused(lastRecord).AvoidsWalk(NODES[1], near) && Refused(lastRecord).links.empty(),
+          "stuck on the goal hop: the walk from node 1 to the goal is refused to the next route");
 
-    // At most AVOID_NODES nodes; a hearth leg walks nowhere
-    Trip many = StartedTrip({MakeLeg(LegType::Walk, START, NODES[2], {0, 1, 2}, 30.0f),
-                             MakeLeg(LegType::Walk, NODES[3], NODES[6], {3, 4, 5, 6}, 30.0f)});
-    for (std::uint32_t leg = 0; leg < 2; ++leg)
-    {
-        TravelLegs::StartLeg(many, leg, 1000, NodeAt);
-        for (std::uint32_t next = 1; next < many.waypoints.size(); ++next)
-        {
-            many.next = next;
-            TravelLegs::NoteStuck(many);
-        }
-    }
-    Check(many.avoid.size() == TravelLegs::AVOID_NODES && many.avoid.front() == 0 && many.avoid.back() == 4,
-          "at most 4 nodes are left out");
-    Trip hearth = StartedTrip({MakeLeg(LegType::Hearth, START, NODES[3], {}, 10.0f)});
-    Check(!TravelLegs::NoteStuck(hearth) && !hearth.noDirect && hearth.avoid.empty() && !hearth.stuckSeen,
-          "a hearth leg leaves nothing out");
+    // A hearth leg walks nowhere: no stuck waypoint
+    Trip hearth =
+        StartedTrip({MakeLeg(LegType::Hearth, START, NODES[3], {}, 10.0f + TravelRoute::HEARTH_WORTH_SECONDS)});
+    Check(!TravelLegs::StuckAgain(hearth) && !hearth.stuckSeen, "a hearth leg keeps no stuck waypoint");
 
-    // WT58: a walk link refused for no path: the replan leaves the link out (both ways), no node; a new leg walks
-    // no link yet
+    // PA117g: a failed class teleport leg walks nowhere either; its failure refuses the class teleports (not the
+    // hearthstone) to the next route, which is asked
+    Leg port = MakeLeg(LegType::Teleport, START, NODES[3], {}, 10.0f);
+    port.object = 18960;
+    FailedAttempts::Record teleportRecord;
+    Trip teleport = StartedTrip({port, MakeLeg(LegType::Walk, NODES[3], GOAL, {}, 50.0f)});
+    Check(!TravelLegs::StuckAgain(teleport) && !teleport.stuckSeen, "a teleport leg keeps no stuck waypoint");
+    Check(Failed(teleportRecord, teleport, FailReason::Teleport) == Recovery::Replan &&
+              Refused(teleportRecord).teleport && !Refused(teleportRecord).hearth &&
+              Refused(teleportRecord).links.empty(),
+          "teleport: a refused cast refuses the class teleports to the next route");
+
+    // WT58: a walk link refused for no path: the record refuses the link (either way), no walk; a new leg walks no
+    // link yet
+    FailedAttempts::Record refusedRecord;
     Trip refused = StartedTrip({MakeLeg(LegType::Walk, START, NODES[2], {0, 1, 2}, 30.0f),
                                 MakeLeg(LegType::Walk, NODES[3], NODES[6], {3, 4, 5, 6}, 30.0f)});
     refused.next = 2;
     refused.walk.mode = TravelWalk::Mode::Refused;
     refused.walk.from = 0;
     refused.walk.to = 1;
-    Check(TravelLegs::AfterFailure(refused, FailReason::NoPath) == Recovery::Replan && refused.avoidEdges.size() == 1 &&
-              refused.avoidEdges[0] == std::pair<std::uint32_t, std::uint32_t>{0, 1} && refused.avoid.empty() &&
-              !refused.noDirect && refused.replans == 1,
-          "no path: the refused link 0 -> 1 is left out of the replan, no node");
+    Check(Failed(refusedRecord, refused, FailReason::NoPath) == Recovery::Replan &&
+              Refused(refusedRecord).links.size() == 1 && Refused(refusedRecord).AvoidsEdge(1, 0) &&
+              Refused(refusedRecord).walks.empty() && refused.replans == 1,
+          "no path: the refused link 0 -> 1 is left out of the replan, either way, no walk");
     refused.next = 1;
-    Check(TravelLegs::AfterFailure(refused, FailReason::NoPath) == Recovery::Replan && refused.avoidEdges.size() == 1,
-          "no path on the hop from the bot's start: no edge to leave out");
+    Check(Failed(refusedRecord, refused, FailReason::NoPath) == Recovery::Replan &&
+              Refused(refusedRecord).links.size() == 1,
+          "no path on the hop from the bot's start: no link to leave out");
     TravelLegs::StartLeg(refused, 1, 6000, NodeAt);
     Check(!refused.walk.Active() && refused.walk.from == TravelLegs::NO_NODE, "a new leg starts with no link walked");
 
-    // WT56: a walk off the graph the navmesh refused (no_walk): the replan does not walk between its two points again
-    // (the bot's start to the first node, the last node to the goal, the direct walk); no node or edge is left out. A
-    // graph link between two nodes leaves nothing out (no_path's case); the fourth refusal ends the trip
-    auto const isWalk = [](std::pair<Point, Point> const& walk, Point const& from, Point const& to)
-    { return TravelRoute::Distance(walk.first, from) < 0.01f && TravelRoute::Distance(walk.second, to) < 0.01f; };
+    // WT56: a walk off the graph the navmesh refused (no_walk): the record refuses the walk between its two points
+    // (the bot's start to the first node, the last node to the goal, the direct walk), in its direction, no link; the
+    // fourth refusal ends the trip
+    FailedAttempts::Record offGraphRecord;
     Trip offGraph = StartedTrip({MakeLeg(LegType::Walk, START, NODES[2], {0, 1}, 30.0f)});
     Check(offGraph.waypoints.size() == 4 && offGraph.waypoints[0].node == TravelLegs::NO_NODE &&
               offGraph.waypoints[3].node == TravelLegs::NO_NODE,
           "no walk: the leg's start and end are off the graph");
-    Check(TravelLegs::AfterFailure(offGraph, FailReason::NoWalk) == Recovery::Replan &&
-              offGraph.avoidWalks.size() == 1 && isWalk(offGraph.avoidWalks[0], START, NODES[0]) &&
-              offGraph.avoid.empty() && !offGraph.noDirect && offGraph.avoidEdges.empty() && offGraph.replans == 1,
+    Check(Failed(offGraphRecord, offGraph, FailReason::NoWalk) == Recovery::Replan &&
+              Refused(offGraphRecord).walks.size() == 1 && Refused(offGraphRecord).AvoidsWalk(START, NODES[0]) &&
+              Refused(offGraphRecord).links.empty() && offGraph.replans == 1,
           "no walk to the first node: the replan leaves the start -> node 0 walk out");
     offGraph.next = 3;
-    Check(TravelLegs::AfterFailure(offGraph, FailReason::NoWalk) == Recovery::Replan &&
-              offGraph.avoidWalks.size() == 2 && isWalk(offGraph.avoidWalks[1], NODES[1], NODES[2]) &&
-              offGraph.avoid.empty(),
+    Check(Failed(offGraphRecord, offGraph, FailReason::NoWalk) == Recovery::Replan &&
+              Refused(offGraphRecord).walks.size() == 2 && Refused(offGraphRecord).AvoidsWalk(NODES[1], NODES[2]),
           "no walk from the last node to the goal: the replan leaves the node 1 -> goal walk out");
     offGraph.next = 2;
-    Check(TravelLegs::AfterFailure(offGraph, FailReason::NoWalk) == Recovery::Replan &&
-              offGraph.avoidWalks.size() == 2 && offGraph.avoidEdges.empty() && offGraph.replans == 3,
-          "no walk on a graph link leaves nothing out");
+    Check(Failed(offGraphRecord, offGraph, FailReason::NoWalk) == Recovery::Replan &&
+              Refused(offGraphRecord).walks.size() == 2 && offGraph.replans == 3,
+          "no walk on a graph link refuses no walk");
     Check(TravelLegs::AfterFailure(offGraph, FailReason::NoWalk) == Recovery::Abort,
           "no walk after MAX_REPLANS replans ends the trip");
     Point const nearGoal{0, 58.0f, 0.0f, 0.0f};
+    FailedAttempts::Record straightRecord;
     Trip straight = StartedTrip({MakeLeg(LegType::Walk, START, nearGoal, {}, 10.0f)});
-    Check(TravelLegs::AfterFailure(straight, FailReason::NoWalk) == Recovery::Replan &&
-              straight.avoidWalks.size() == 1 && isWalk(straight.avoidWalks[0], START, nearGoal) &&
-              !straight.noDirect && straight.avoid.empty() && straight.replans == 1,
+    Check(Failed(straightRecord, straight, FailReason::NoWalk) == Recovery::Replan &&
+              Refused(straightRecord).walks.size() == 1 && Refused(straightRecord).AvoidsWalk(START, nearGoal) &&
+              Refused(straightRecord).links.empty() && straight.replans == 1,
           "no walk on the direct walk: the replan leaves the start -> goal walk out");
-    TravelRoute::Request avoiding;
-    avoiding.avoidWalks = straight.avoidWalks;
+    TravelRoute::Refusals const avoiding = Refused(straightRecord);
     Check(avoiding.AvoidsWalk({0, START.x + 6.0f, 6.0f, 0.0f}, {0, nearGoal.x, 7.0f, 0.0f}) &&
               !avoiding.AvoidsWalk(nearGoal, START) &&
               !avoiding.AvoidsWalk(START, {0, nearGoal.x + 11.0f, 0.0f, 0.0f}) &&
@@ -417,12 +644,12 @@ void CheckStuckAvoid()
     bool replansAround = true;
     for (bool const moved : {false, true})
     {
+        FailedAttempts::Record record;
         Trip direct = StartedTrip({MakeLeg(LegType::Walk, START, nearGoal, {}, 10.0f)});
         replansAround = replansAround &&
-                        TravelLegs::AfterFailure(direct, OverdueWalkReason(direct, moved, false)) == Recovery::Replan &&
-                        direct.avoidWalks.size() == 1 && isWalk(direct.avoidWalks[0], START, nearGoal) &&
-                        direct.avoid.empty() && !direct.noDirect && direct.replans == 1 &&
-                        TravelLegs::NextRequest(direct, {}, nearGoal).AvoidsWalk(START, nearGoal);
+                        Failed(record, direct, OverdueWalkReason(direct, moved, false)) == Recovery::Replan &&
+                        Refused(record).walks.size() == 1 && Refused(record).AvoidsWalk(START, nearGoal) &&
+                        Refused(record).links.empty() && direct.replans == 1;
     }
     Check(replansAround, "a direct walk that never moved or stalled under way replans without that walk");
     Trip lastWalk = StartedTrip({MakeLeg(LegType::Walk, START, NODES[2], {0, 1}, 30.0f)});
@@ -436,10 +663,10 @@ void CheckStuckAvoid()
     // a graph link's walk past its deadline still times out
     Trip lateDirect = StartedTrip({MakeLeg(LegType::Walk, START, nearGoal, {}, 10.0f)});
     Decision const lateOff = Step(lateDirect, At({0, 20.0f, 0.0f, 0.0f}, 1000000));
+    FailedAttempts::Record lateRecord;
     bool const lateReplans = lateOff.act == Act::Fail && lateOff.reason == FailReason::NoWalk &&
-                             TravelLegs::AfterFailure(lateDirect, lateOff.reason) == Recovery::Replan &&
-                             lateDirect.avoidWalks.size() == 1 && isWalk(lateDirect.avoidWalks[0], START, nearGoal) &&
-                             TravelLegs::NextRequest(lateDirect, {}, nearGoal).AvoidsWalk(START, nearGoal);
+                             Failed(lateRecord, lateDirect, lateOff.reason) == Recovery::Replan &&
+                             Refused(lateRecord).walks.size() == 1 && Refused(lateRecord).AvoidsWalk(START, nearGoal);
     Trip lateLast = StartedTrip({MakeLeg(LegType::Walk, START, NODES[2], {0, 1}, 30.0f)});
     lateLast.next = 3;
     bool const lastNoWalk = Step(lateLast, At({0, 150.0f, 0.0f, 0.0f}, 1000000)).reason == FailReason::NoWalk;
@@ -525,7 +752,8 @@ void CheckPredicates()
     // The hearthstone leg: cast it where the bot stands, done within 40 yd of the bind (its map), the cast and a
     // cooldown wait are inside the timeout
     Point const bind{1, 1300.0f, 1300.0f, 0.0f};
-    Trip hearth = StartedTrip({MakeLeg(LegType::Hearth, NODES[0], bind, {}, 10.0f)});
+    Trip hearth =
+        StartedTrip({MakeLeg(LegType::Hearth, NODES[0], bind, {}, 10.0f + TravelRoute::HEARTH_WORTH_SECONDS)});
     Check(Step(hearth, At(NODES[0], 2000)).act == Act::UseHearth, "hearth: casts at the start");
     Check(Step(hearth, At({1, 1330.0f, 1300.0f, 0.0f}, 12000)).act == Act::Done,
           "hearth: done within 40 yd of the bind");
@@ -534,15 +762,55 @@ void CheckPredicates()
     Check(Step(hearth, At(NODES[0], 1000 + 40000)).act == Act::UseHearth, "hearth: 40 s are allowed");
     Decision const lateHearth = Step(hearth, At(NODES[0], 1000 + 40001));
     Check(lateHearth.act == Act::Fail && lateHearth.reason == FailReason::Timeout, "hearth: past 40 s fails");
-    Trip cooling = StartedTrip({MakeLeg(LegType::Hearth, NODES[0], bind, {}, 130.0f)});
+    Trip cooling =
+        StartedTrip({MakeLeg(LegType::Hearth, NODES[0], bind, {}, 130.0f + TravelRoute::HEARTH_WORTH_SECONDS)});
     Check(Step(cooling, At(NODES[0], 1000 + 150000)).act == Act::UseHearth,
           "hearth: a 2 minute cooldown wait is inside the timeout");
     Check(Step(cooling, At(NODES[0], 1000 + 160001)).reason == FailReason::Timeout,
           "hearth: the timeout is the leg's seconds plus 30 s");
-    Trip hearthThenWalk = StartedTrip(
-        {MakeLeg(LegType::Hearth, NODES[0], bind, {}, 10.0f), MakeLeg(LegType::Walk, bind, GOAL, {}, 50.0f)});
+    Trip hearthThenWalk =
+        StartedTrip({MakeLeg(LegType::Hearth, NODES[0], bind, {}, 10.0f + TravelRoute::HEARTH_WORTH_SECONDS),
+                     MakeLeg(LegType::Walk, bind, GOAL, {}, 50.0f)});
     Check(Go(hearthThenWalk, At(bind, 12000), NodeAt).act == Act::Walk && hearthThenWalk.legIdx == 1,
           "hearth: the walk after it starts on the bind's map");
+
+    // PA117g: the class teleport leg: cast it where the bot stands, done within 40 yd of its landing, the cast and a
+    // cooldown left inside the timeout (the leg's seconds plus 30 s); past it the teleport did not carry the bot and
+    // the leg fails as a refused cast does
+    Point const landing{1, 1300.0f, 1300.0f, 0.0f};
+    Leg port = MakeLeg(LegType::Teleport, NODES[0], landing, {}, 10.0f);
+    port.object = 18960;
+    Trip teleport = StartedTrip({port});
+    Check(Step(teleport, At(NODES[0], 2000)).act == Act::CastTeleport &&
+              std::string(TravelLegs::ActWord(Act::CastTeleport)) == "teleport",
+          "teleport: casts at the start");
+    Check(Step(teleport, At({1, 1330.0f, 1300.0f, 0.0f}, 12000)).act == Act::Done,
+          "teleport: done within 40 yd of its landing");
+    Check(Step(teleport, At(NODES[0], 1000 + 40000)).act == Act::CastTeleport, "teleport: 40 s are allowed");
+    Decision const lateTeleport = Step(teleport, At(NODES[0], 1000 + 40001));
+    Check(lateTeleport.act == Act::Fail && lateTeleport.reason == FailReason::Teleport,
+          "teleport: past 40 s the leg fails as a refused cast");
+    Leg cooled = port;
+    cooled.seconds = 70.0f;
+    Trip coolingTeleport = StartedTrip({cooled});
+    Check(Step(coolingTeleport, At(NODES[0], 1000 + 100000)).act == Act::CastTeleport &&
+              Step(coolingTeleport, At(NODES[0], 1000 + 100001)).reason == FailReason::Teleport,
+          "teleport: a cooldown left in the leg's seconds is inside the timeout");
+    Trip teleportThenWalk = StartedTrip({port, MakeLeg(LegType::Walk, landing, GOAL, {}, 50.0f)});
+    Check(Go(teleportThenWalk, At(landing, 12000), NodeAt).act == Act::Walk && teleportThenWalk.legIdx == 1,
+          "teleport: the walk after it starts at its landing");
+
+    // The refusal word: the first unmet need names it; all met, the core's check refused
+    TravelLegs::TeleportState need;
+    Check(std::string(TravelLegs::TeleportRefusalWord(need)) == "cast_failed",
+          "teleport: all met is the core's refusal");
+    need.mana = false;
+    Check(std::string(TravelLegs::TeleportRefusalWord(need)) == "mana", "teleport: too little mana is a refusal");
+    need.mounted = true;
+    Check(std::string(TravelLegs::TeleportRefusalWord(need)) == "mounted", "teleport: a mount left is named first");
+    need.inCombat = true;
+    need.known = false;
+    Check(std::string(TravelLegs::TeleportRefusalWord(need)) == "unknown", "teleport: an unknown spell before combat");
 
     // A route of no-op walks only has arrived
     Trip none = StartedTrip({MakeLeg(LegType::Walk, GOAL, GOAL, {}, 0.0f)});
@@ -566,6 +834,42 @@ void CheckWaypointsAndAnswers()
           "an answer 33 s old is applied (it lives 60 s)");
     Check(TravelLegs::Judge(wait, 7, 1, 0x00001000u) == TravelLegs::Verdict::Refresh, "an answer for another map");
     Check(TravelLegs::Judge(wait, 7, 0, 0x0000F000u) == TravelLegs::Verdict::Refresh, "an answer older than 60 s");
+
+    // Why the route is asked again (WT64f): the trip row no_answer's word, one per cause; each refreshed answer's word
+    // names the cause Judge refused it for
+    using TravelLegs::AskWhy;
+    using TravelLegs::Verdict;
+    using TravelLegs::WhyAskAgain;
+    TravelLegs::RouteWait const asked{7, 0, 0x00001000u, true, Point{0, 0.0f, 0.0f, 0.0f}};
+    Point const near{0, 5.0f, 0.0f, 0.0f};
+    Point const otherMap{1, 5.0f, 0.0f, 0.0f};
+    Point const moved{0, 15.0f, 0.0f, 0.0f};
+    std::uint32_t const young = 0x00002000u;
+    std::uint32_t const old = 0x00001000u + TravelRoute::ANSWER_KEEP_MS + 1;
+    Check(WhyAskAgain(asked, std::nullopt, near, young) == AskWhy::Late, "no answer in time: late");
+    Check(TravelLegs::Judge(asked, 6, near, young) == Verdict::Drop &&
+              WhyAskAgain(asked, 6u, near, young) == AskWhy::Stale,
+          "only an older request's answer: stale");
+    Check(TravelLegs::Judge(asked, 7, otherMap, young) == Verdict::Refresh &&
+              WhyAskAgain(asked, 7u, otherMap, young) == AskWhy::OtherMap,
+          "an answer after a map change: other_map");
+    Check(
+        TravelLegs::Judge(asked, 7, near, old) == Verdict::Refresh && WhyAskAgain(asked, 7u, near, old) == AskWhy::Old,
+        "an answer older than 60 s: old");
+    Check(TravelLegs::Judge(asked, 7, moved, young) == Verdict::Refresh &&
+              WhyAskAgain(asked, 7u, moved, young) == AskWhy::Moved,
+          "an answer after the bot moved 15 yd from the ask: moved");
+    Check(TravelLegs::Judge(asked, 7, near, young) == Verdict::Apply, "an answer 5 yd from the ask is applied");
+    // G541: a move the trip did not order stops at the ask, so the answer finds the bot where it asked
+    Check(TravelLegs::AskStopsMove(true, false, false) && !TravelLegs::AskStopsMove(false, false, false) &&
+              !TravelLegs::AskStopsMove(true, true, false) && !TravelLegs::AskStopsMove(true, false, true),
+          "an ask stops a moving bot's move unless it is the trip's own or carries it");
+    Check(std::string(TravelLegs::AskWhyWord(AskWhy::Late)) == "late" &&
+              std::string(TravelLegs::AskWhyWord(AskWhy::Stale)) == "stale" &&
+              std::string(TravelLegs::AskWhyWord(AskWhy::OtherMap)) == "other_map" &&
+              std::string(TravelLegs::AskWhyWord(AskWhy::Old)) == "old" &&
+              std::string(TravelLegs::AskWhyWord(AskWhy::Moved)) == "moved",
+          "the why words: late, stale, other_map, old, moved");
     Check(TravelLegs::NextDeadlineMs({}, 0x0000D000u, 0, &wait) >= 0 &&
               TravelLegs::NextDeadlineMs({}, 0x0000F000u, 0, &wait) < 0,
           "the wait expires after 60 s, when the service drops the answer");
@@ -621,7 +925,8 @@ void CheckFlightFailureAndDeadline()
 }
 
 // A static portal (WT55d), the portal object a player clicks: walk to its node, use the object there, wait for its
-// teleport; done on the exit's map or near the exit within one map, Fail(portal) after the portal's 20 s
+// teleport; done on the exit's map or at the exit within one map (PortalArrived), Fail(no_arrival) after the portal's
+// 20 s
 void CheckStaticPortal()
 {
     Leg const leg = MakeLeg(LegType::StaticPortal, NODES[2], NODES[3], {2, 3}, 3.0f);
@@ -644,11 +949,62 @@ void CheckStaticPortal()
     inside.triggered = true;
     Check(Step(inside, At(NODES[1], 3000)).act == Act::Wait, "static portal within a map: not done at its own node");
     Check(Step(inside, At({0, 230.0f, 0.0f, 0.0f}, 3000)).act == Act::Done,
-          "static portal within a map: done 30 yd from the exit");
+          "static portal within a map: done 30 yd from the exit, 100 yd from the departure");
+    Check(Step(inside, At({0, 145.0f, 0.0f, 0.0f}, 3000)).act == Act::Wait,
+          "static portal within a map: not done 55 yd from the exit, past half its 100 yd");
+    Trip unused = StartedTrip({MakeLeg(LegType::StaticPortal, NODES[1], NODES[2], {1, 2}, 3.0f)});
+    Check(Step(unused, At(NODES[2], 3000)).act != Act::Done,
+          "static portal within a map: not done at the exit before the portal was used");
     Trip stuck = StartedTrip({leg}, 0);
     stuck.triggered = true;
     Decision const late = Step(stuck, At(NODES[2], 21000));
-    Check(late.act == Act::Fail && late.reason == FailReason::Portal, "static portal: Fail(portal) after 20 s");
+    Check(late.act == Act::Fail && late.reason == FailReason::NoArrival, "static portal: Fail(no_arrival) after 20 s");
+    Check(std::string(TravelLegs::LegFailedSource(FailReason::NoArrival)) == "leg_failed:no_arrival" &&
+              std::string(TravelLegs::AbortSource(FailReason::NoArrival)) == "abort:no_arrival",
+          "static portal: its failure's own words");
+
+    // Two stops that differ only in height (PA164: the orbs of map 530's nodes 2652 and 2649, 49.6 yd apart, 49.3 of
+    // it in z): the leg is done at its arrival only, never at its departure nor on the other level at its x and y
+    Point const lower{530, -594.0f, 4079.0f, 94.0f};
+    Point const upper{530, -589.0f, 4079.0f, 143.3f};
+    Leg const up = MakeLeg(LegType::StaticPortal, lower, upper, {}, 3.0f);
+    Trip climb = StartedTrip({up});
+    Check(Step(climb, At(lower, 2000)).act == Act::UseObject, "two levels: at the departure not done, the orb used");
+    climb.triggered = true;
+    Check(Step(climb, At({530, -594.2f, 4079.5f, 94.5f}, 3000)).act == Act::Wait,
+          "two levels: used, still at the departure: not done");
+    Check(Step(climb, At({530, -589.0f, 4079.0f, 94.5f}, 3000)).act == Act::Wait,
+          "two levels: on the other level at the arrival's x and y: not done");
+    Check(Step(climb, At({530, -589.6f, 4079.4f, 143.4f}, 4000)).act == Act::Done, "two levels: at the arrival: done");
+    Trip late2 = StartedTrip({up}, 0);
+    late2.triggered = true;
+    Decision const over = Step(late2, At(lower, 20001));
+    Check(over.act == Act::Fail && over.reason == FailReason::NoArrival,
+          "two levels: the time over at the departure: Fail(no_arrival)");
+    Trip down = StartedTrip({MakeLeg(LegType::StaticPortal, upper, lower, {}, 3.0f)});
+    Check(Step(down, At(lower, 2000)).act != Act::Done, "two levels: at the arrival before the orb was used: not done");
+    Check(Step(down, At(upper, 2000)).act == Act::UseObject, "two levels: down, at the upper stop the orb is used");
+    down.triggered = true;
+    Check(Step(down, At(lower, 3000)).act == Act::Done, "two levels: down, done at the lower stop");
+
+    // A portal that lands off its node within one map (PA164: Shattrath's to the island lands 26 yd from its node)
+    // is done there, and the island's orb after it (its two nodes 16.6 yd apart) is not: the bot walks to the orb
+    Point const shattrath{530, -1842.1f, 5497.2f, -12.4f};
+    Point const orbUp{530, 12789.5f, -6888.6f, 31.6f};
+    Point const orbDown{530, 12780.9f, -6877.5f, 22.8f};
+    Point const landing{530, 12804.0f, -6908.0f, 41.1f};
+    Trip island = StartedTrip({MakeLeg(LegType::StaticPortal, shattrath, orbUp, {}, 3.0f),
+                               MakeLeg(LegType::StaticPortal, orbUp, orbDown, {}, 3.0f)});
+    island.triggered = true;
+    Decision const landed = Go(island, At(landing, 3000), NodeAt);
+    Check(island.legIdx == 1 && landed.act == Act::Walk && landed.target.x == orbUp.x,
+          "island: the portal done 26 yd off its node, the orb leg walks to the orb");
+    Check(Step(island, At(orbUp, 4000)).act == Act::UseObject, "island: at the upper orb not done, the orb used");
+    island.triggered = true;
+    Check(Step(island, At({530, 12781.0f, -6878.0f, 31.6f}, 4500)).act == Act::Wait,
+          "island: on the upper level above the lower orb: not done");
+    Check(Step(island, At({530, 12784.5f, -6882.5f, 23.4f}, 5000)).act == Act::Done,
+          "island: at the orb's landing, 6.2 yd off the lower node: done");
     Trip wrong = StartedTrip({leg});
     Decision const away = Step(wrong, At({530, 0.0f, 0.0f, 0.0f}, 2000));
     Check(away.act == Act::Fail && away.reason == FailReason::WrongMap, "static portal: Fail(wrong_map) elsewhere");
@@ -668,7 +1024,7 @@ void CheckEventSources()
                            std::string("leg_done:") + TravelRoute::LegTypeWord(type);
     Check(legs, "events: leg_done:<leg type> for every leg type");
     bool reasons = true;
-    for (int r = 0; r <= static_cast<int>(FailReason::CrossingFailed); ++r)
+    for (int r = 0; r <= static_cast<int>(FailReason::WayBlocked); ++r)
     {
         FailReason const reason = static_cast<FailReason>(r);
         std::string const word = TravelLegs::FailWord(reason);
@@ -700,8 +1056,12 @@ void CheckEventSources()
         {FailReason::NoWalk, Outcome::Abandoned},
         {FailReason::NoCrossing, Outcome::Abandoned},
         {FailReason::CrossingFailed, Outcome::Abandoned},
+        {FailReason::Teleport, Outcome::Abandoned},
+        {FailReason::Moved, Outcome::Abandoned},
+        {FailReason::NoArrival, Outcome::Abandoned},
+        {FailReason::WayBlocked, Outcome::Danger},
     };
-    static_assert(sizeof(outcomes) / sizeof(outcomes[0]) == static_cast<std::size_t>(FailReason::CrossingFailed) + 1,
+    static_assert(sizeof(outcomes) / sizeof(outcomes[0]) == static_cast<std::size_t>(FailReason::WayBlocked) + 1,
                   "every fail reason has its outcome line");
     for (auto const& [reason, outcome] : outcomes)
         Check(TravelLegs::FailOutcome(reason) == outcome, std::string("outcome: ") + TravelLegs::FailWord(reason) +
@@ -733,10 +1093,10 @@ void CheckDeathsAndRecord()
     TravelLegs::NoteLife(trip, Life::Calm, 60000);  // revived
     TravelLegs::NoteLife(trip, Life::Dead, 70000);
     Check(TravelLegs::DiedTooOften(trip), "deaths: the second death on the leg fails it");
-    Check(TravelLegs::AfterFailure(trip, FailReason::Death) == Recovery::Replan && trip.avoidEdges.size() == 1 &&
-              trip.avoidEdges[0].first == 1 && trip.avoidEdges[0].second == 2 && trip.record.deaths == 0 &&
-              trip.deaths == 2 && trip.replans == 1,
-          "deaths: a replan that leaves edge 1 -> 2 out");
+    FailedAttempts::Record deathRecord;
+    Check(Failed(deathRecord, trip, FailReason::Death) == Recovery::Replan && Refused(deathRecord).links.size() == 1 &&
+              Refused(deathRecord).AvoidsEdge(1, 2) && trip.record.deaths == 0 && trip.deaths == 2 && trip.replans == 1,
+          "deaths: a replan that leaves the link 1 -> 2 out");
     Check(!TravelLegs::DiedTooOften(trip), "deaths: the failed leg's count ends with it");
     trip.legs = FullRoute();
     TravelLegs::StartLeg(trip, 0, 80000, NodeAt);
@@ -749,9 +1109,10 @@ void CheckDeathsAndRecord()
     TravelLegs::NoteLife(waiting, Life::Dead, 1000);
     Check(waiting.deaths == 1 && waiting.record.deaths == 0, "deaths: between routes only the trip counts");
     Trip fromStart = StartedTrip({MakeLeg(LegType::Walk, START, NODES[1], {0, 1}, 20.0f)});
-    Check(TravelLegs::AfterFailure(fromStart, FailReason::Death) == Recovery::Replan && fromStart.avoidEdges.empty() &&
-              fromStart.avoid.size() == 1 && fromStart.avoid[0] == 0,
-          "deaths: on the hop from the bot's start node 0 is no start of the next route");
+    FailedAttempts::Record startRecord;
+    Check(Failed(startRecord, fromStart, FailReason::Death) == Recovery::Replan && Refused(startRecord).links.empty() &&
+              Refused(startRecord).AvoidsWalk(START, NODES[0]),
+          "deaths: on the hop from the bot's start the walk to node 0 is left out of the next route");
 
     Trip riding = StartedTrip(FullRoute());
     Check(std::string(TravelLegs::MountWord(riding.record)) == "foot", "record: no tick: foot");
@@ -850,12 +1211,16 @@ void CheckLanding()
               line[1].x > line[0].x && line.front().z == 12.0f,
           "landing: the line does not run from 60 yd back to the landing, 4 yd apart, at its height");
     auto const house = [](Point const& at) { return at.x < 590.0f; };  // indoors within 10 yd of the landing
-    std::size_t const index = TravelLegs::LandingIndex(line, house);
+    auto const joinedAll = [](Point const&) { return true; };
+    std::size_t const index = TravelLegs::LandingIndex(line, house, joinedAll).value_or(line.size());
     Check(index + 1 < line.size() && std::fabs(line[index].x - 588.0f) < 0.01f,
           "landing: indoors, not the outdoor point nearest to the landing");
-    Check(TravelLegs::LandingIndex(line, [](Point const&) { return true; }) + 1 == line.size() &&
-              TravelLegs::LandingIndex(line, [](Point const&) { return false; }) + 1 == line.size(),
-          "landing: outdoors or no outdoor point, not the planned landing");
+    Check(TravelLegs::LandingIndex(
+              line, [](Point const&) { return true; }, joinedAll) == line.size() - 1 &&
+              !TravelLegs::LandingIndex(
+                   line, [](Point const&) { return false; }, joinedAll)
+                   .has_value(),
+          "landing: open, not the planned landing; no open point (PA73), a landing on the line");
 
     Trip kept = trip;
     Check(!TravelLegs::MoveLanding(kept, kept.waypoints.back().at) && kept.landingChecked && kept.legs.size() == 1 &&
@@ -872,11 +1237,285 @@ void CheckLanding()
           "landing: down at the moved landing, the bot does not walk in");
 }
 
+// PA56 item 5 (PA57, G356 and G357): a placement lands on joined floor. H1 and H2: a line of 8 points back from
+// Bouldercrag's inn landing (8430, -352, 907), the landing last; outdoors at index 6 (the sealed pocket) and index 1.
+// H1: index 1 joined, the pocket not: the joined point. H2: none joined: no landing (the leg fails `landing` before
+// its descent), the planned one not kept. The case's checks as (passed, name), so that each mutant is seen to fail it
+using LandingPredicate = std::function<bool(Point const&)>;
+using LandingRule = std::optional<std::size_t> (*)(std::vector<Point> const&, LandingPredicate const&,
+                                                   LandingPredicate const&);
+
+Point const INN_LANDING{571, 8430.0f, -352.0f, 907.0f};
+
+std::vector<Point> InnLandingLine()
+{
+    std::vector<Point> line;
+    for (std::size_t k = 0; k < 8; ++k)
+    {
+        float const back = 4.0f * static_cast<float>(7 - k);  // towards the pocket, north-west
+        line.push_back({571, INN_LANDING.x - 0.433f * back, INN_LANDING.y + 0.901f * back, INN_LANDING.z});
+    }
+    return line;
+}
+
+// The line's points with the given indices
+LandingPredicate LinePoints(std::vector<Point> const& line, std::vector<std::size_t> const& indices)
+{
+    return [line, indices](Point const& point)
+    {
+        for (std::size_t const k : indices)
+            if (std::fabs(point.x - line[k].x) < 0.01f && std::fabs(point.y - line[k].y) < 0.01f)
+                return true;
+        return false;
+    };
+}
+
+std::vector<std::pair<bool, std::string>> JoinedLandingCase(LandingRule rule)
+{
+    std::vector<std::pair<bool, std::string>> checks;
+    std::vector<Point> const line = InnLandingLine();
+    LandingPredicate const outdoors = LinePoints(line, {1, 6});
+    LandingPredicate const none = LinePoints(line, {});
+    checks.emplace_back(rule(line, outdoors, LinePoints(line, {1})) == std::optional<std::size_t>(1),
+                        "H1 joined landing: the joined point (index 1), not the pocket (index 6)");
+    checks.emplace_back(!rule(line, outdoors, none).has_value(),
+                        "H2 none joined: no landing, not the planned indoor one");
+    checks.emplace_back(!rule(line, none, none).has_value(),
+                        "H4 no open-sky point within 60 yd (PA73, G418): no landing on the line, not the planned one");
+    checks.emplace_back(rule(line, LinePoints(line, {6, 7}), none) == std::optional<std::size_t>(7),
+                        "the landing outdoors: the planned landing, joined not asked");
+    return checks;
+}
+
+std::optional<std::size_t> RealLandingIndex(std::vector<Point> const& line, LandingPredicate const& outdoors,
+                                            LandingPredicate const& joined)
+{
+    return TravelLegs::LandingIndex(line, outdoors, joined);
+}
+
+// H3: the fly leg's end test. Leg end (8429.8, -351.9, 907.0), the bot down after the takeoff at the inn's ceiling
+// (8426.5, -348.6, 930.4): not landed; on the floor (8428.0, -350.0, 907.5) or 20 yd across near the end's height:
+// landed
+using LandedRule = bool (*)(Point const&, Point const&);
+
+Point const INN_END{571, 8429.8f, -351.9f, 907.0f};
+Point const INN_CEILING{571, 8426.5f, -348.6f, 930.4f};
+Point const INN_FLOOR{571, 8428.0f, -350.0f, 907.5f};
+
+std::vector<std::pair<bool, std::string>> LandedCase(LandedRule landed)
+{
+    std::vector<std::pair<bool, std::string>> checks;
+    checks.emplace_back(!landed(INN_CEILING, INN_END),
+                        "H3 end test: 23.4 yd above the end under the ceiling is not landed");
+    checks.emplace_back(landed(INN_FLOOR, INN_END), "H3 end test: on the floor at the end is landed");
+    checks.emplace_back(landed({571, 8449.8f, -351.9f, 909.0f}, INN_END),
+                        "end test: 20 yd across, 2 yd up (a slope beside the end) is landed");
+    checks.emplace_back(!landed({1, INN_END.x, INN_END.y, INN_END.z}, INN_END), "end test: another map is not landed");
+    return checks;
+}
+
+bool SphereLanded(Point const& bot, Point const& end)
+{
+    return bot.mapId == end.mapId && TravelRoute::Distance(bot, end) <= TravelLegs::LANDING_YARDS;
+}
+
+std::optional<std::size_t> OutdoorsOnly(std::vector<Point> const& line, LandingPredicate const& outdoors,
+                                        LandingPredicate const&)
+{
+    return TravelLegs::LandingIndex(line, outdoors, [](Point const&) { return true; });
+}
+
+std::optional<std::size_t> KeepPlanned(std::vector<Point> const& line, LandingPredicate const& outdoors,
+                                       LandingPredicate const& joined)
+{
+    std::optional<std::size_t> const index = TravelLegs::LandingIndex(line, outdoors, joined);
+    return index ? index : std::optional<std::size_t>(line.size() - 1);
+}
+
+// PA73 (G418): today's rule before PA73, a line without any open-sky point keeps the planned landing under the roof
+std::optional<std::size_t> NoSkyKeepsPlanned(std::vector<Point> const& line, LandingPredicate const& outdoors,
+                                             LandingPredicate const& joined)
+{
+    std::optional<std::size_t> const index = TravelLegs::LandingIndex(line, outdoors, joined);
+    bool const anyOpen = std::any_of(line.begin(), line.end(), [&outdoors](Point const& at) { return outdoors(at); });
+    return index || anyOpen ? index : std::optional<std::size_t>(line.size() - 1);
+}
+
+// PA73 (G418): a landing under rock or ice. OpenSky reads the terrain and the cover over a floor. H4 a cave landing
+// whose line has no open point lands at the nearest open graph node a walk joins to the end, with the walk in, or is
+// refused before its descent; the nodes are asked only then. A fly leg of two waypoints is checked too
+LandingPredicate PointsAt(std::vector<Point> const& points)
+{
+    return [points](Point const& point)
+    {
+        return std::any_of(points.begin(), points.end(), [&point](Point const& at)
+                           { return std::fabs(point.x - at.x) < 0.01f && std::fabs(point.y - at.y) < 0.01f; });
+    };
+}
+
+void CheckSkyLanding()
+{
+    Check(!TravelLegs::OpenSky(969.7f, 1173.0f, 969.7f), "open sky: a cave floor under a hill's terrain is open");
+    Check(!TravelLegs::OpenSky(1147.5f, 1120.0f, 1160.7f), "open sky: a cave floor under its ice ceiling is open");
+    Check(TravelLegs::OpenSky(100.0f, 98.0f, 100.0f) && TravelLegs::OpenSky(100.0f, 102.5f, 102.5f),
+          "open sky: a floor with nothing over it (or a step under 3 yd) is covered");
+    Check(!TravelLegs::OpenSky(TravelLegs::FLY_NO_GROUND, -60000.0f, -60000.0f), "open sky: no floor found is open");
+
+    Point const cave{571, 7620.4f, -1609.4f, 969.7f};
+    Point const mouth{571, 7313.96f, -1611.88f, 944.6f};
+    Point const sealed{571, 7600.0f, -1500.0f, 1100.0f};  // nearer the end, open, the walk does not join it
+    Leg leg = MakeLeg(LegType::Fly, {571, 8038.0f, -2645.0f, 1150.0f}, cave, {}, 60.0f);
+    leg.flightPoints = {{571, 8038.0f, -2645.0f, 1150.0f}, {571, 7800.0f, -2000.0f, 1250.0f}, cave};
+    LandingPredicate const open = PointsAt({sealed, mouth});
+    LandingPredicate const none = PointsAt({});
+    std::uint32_t asked = 0;
+    auto const nodes = [&asked, sealed, mouth]()
+    {
+        ++asked;
+        return std::vector<Point>{sealed, mouth};
+    };
+
+    Trip trip = StartedTrip({leg}, 0);
+    std::vector<Point> const line = TravelLegs::LandingLine(trip);
+    std::size_t const count = trip.waypoints.size();
+    bool const node =
+        TravelLegs::ChooseLanding(trip, line, nodes, open, PointsAt({mouth})) == TravelLegs::LandingCheck::Node;
+    Point const descent = trip.waypoints[count - 2].at;
+    Check(node && asked == 1 && trip.landingChecked && trip.legs.size() == 2 && trip.legs[0].to.x == mouth.x &&
+              trip.waypoints.back().at.x == mouth.x &&
+              std::hypot(descent.x - mouth.x, descent.y - mouth.y) <= TravelLegs::FLY_CLIMB_YARDS + 0.01f &&
+              descent.z == trip.waypoints[count - 3].at.z && trip.legs[1].type == LegType::Walk &&
+              trip.legs[1].from.x == mouth.x && trip.legs[1].to.x == cave.x,
+          "H4 cave landing: not at the joined open node (not the nearer unjoined one), its descent and the walk in");
+
+    Trip rearmed = StartedTrip({leg}, 0);
+    rearmed.next = static_cast<std::uint32_t>(rearmed.waypoints.size() - 2);
+    rearmed.heightChecked = rearmed.next;
+    Check(TravelLegs::ChooseLanding(rearmed, line, nodes, open, PointsAt({mouth})) == TravelLegs::LandingCheck::Node &&
+              TravelLegs::NeedsHeightCheck(rearmed),
+          "H4 cave landing at a node: the moved descent point not height-checked again");
+
+    Trip refused = StartedTrip({leg}, 0);
+    Check(TravelLegs::ChooseLanding(refused, line, nodes, open, none) == TravelLegs::LandingCheck::Refused &&
+              refused.landingChecked && refused.legs.size() == 1 && refused.waypoints.back().at.x == cave.x &&
+              refused.waypoints.back().at.z == cave.z,
+          "H4 cave landing, no node joined: not refused before the descent, or the planned landing changed");
+
+    // PA99: a cave's own nodes nearest the end lie under its rock; they are not open, cost no walk, and the mouth
+    // behind them is reached. The walk is asked of LANDING_NODES open nodes at most
+    std::vector<Point> covered;
+    for (int k = 0; k < 6; ++k)
+        covered.push_back({571, cave.x - 10.0f * static_cast<float>(k + 1), cave.y, cave.z});
+    std::vector<Point> behind = covered;
+    behind.push_back(mouth);
+    Trip mouthTrip = StartedTrip({leg}, 0);
+    Check(TravelLegs::ChooseLanding(
+              mouthTrip, line, [&behind]() { return behind; }, open, PointsAt({mouth})) ==
+                  TravelLegs::LandingCheck::Node &&
+              mouthTrip.waypoints.back().at.x == mouth.x,
+          "H4 cave landing: the open mouth behind six covered nodes not reached");
+    std::vector<Point> ridges;
+    for (int k = 0; k < 6; ++k)
+        ridges.push_back({571, cave.x - 20.0f * static_cast<float>(k + 1), cave.y + 50.0f, 1100.0f});
+    std::uint32_t walked = 0;
+    Trip capped = StartedTrip({leg}, 0);
+    Check(TravelLegs::ChooseLanding(
+              capped, line, [&ridges]() { return ridges; }, PointsAt(ridges),
+              [&walked](Point const&)
+              {
+                  ++walked;
+                  return false;
+              }) == TravelLegs::LandingCheck::Refused &&
+              walked == TravelLegs::LANDING_NODES,
+          "H4 cave landing: the walk not asked of the first LANDING_NODES open nodes only");
+
+    Trip open_ = StartedTrip({leg}, 0);
+    asked = 0;
+    Check(TravelLegs::ChooseLanding(
+              open_, line, nodes, [](Point const&) { return true; }, none) == TravelLegs::LandingCheck::Kept &&
+              asked == 0 && open_.landingChecked && open_.legs.size() == 1,
+          "landing under open sky: not kept, or the graph nodes asked");
+
+    Point const takeoff{571, 7700.0f, -1650.0f, 1000.0f};
+    Trip hop = StartedTrip({MakeLeg(LegType::Fly, takeoff, cave, {}, 10.0f)}, 0);
+    std::vector<Point> const hopLine = TravelLegs::LandingLine(hop);
+    Check(hop.waypoints.size() == 2 && TravelLegs::NeedsLandingCheck(hop, takeoff) && hopLine.size() == 16 &&
+              hopLine.back().x == cave.x && hopLine.front().x > cave.x,
+          "two-waypoint fly leg: not checked, or its line not back towards the takeoff");
+    Check(TravelLegs::ChooseLanding(hop, hopLine, nodes, open, PointsAt({mouth})) == TravelLegs::LandingCheck::Node &&
+              hop.waypoints.size() == 2 && hop.waypoints.back().at.x == mouth.x && hop.legs.size() == 2 &&
+              hop.legs[1].to.x == cave.x && !TravelLegs::NeedsLandingCheck(hop, takeoff),
+          "two-waypoint fly leg: a cave landing not moved to the node, or checked again");
+}
+
+void CheckJoinedLanding()
+{
+    for (auto const& [ok, name] : JoinedLandingCase(RealLandingIndex))
+        Check(ok, name);
+    for (auto const& [ok, name] : LandedCase(TravelLegs::LandedAtEnd))
+        Check(ok, name);
+    struct LandingMutant
+    {
+        char const* name;
+        LandingRule rule;
+    };
+    LandingMutant const landingMutants[] = {
+        {"mutant killed: H1 the outdoors-only predicate picks the pocket", OutdoorsOnly},
+        {"mutant killed: H2 keep the planned indoor landing", KeepPlanned},
+        {"mutant killed: H4 no open-sky point keeps the planned landing", NoSkyKeepsPlanned},
+    };
+    for (LandingMutant const& mutant : landingMutants)
+    {
+        bool killed = false;
+        for (auto const& [ok, name] : JoinedLandingCase(mutant.rule))
+            killed = killed || !ok;
+        Check(killed, mutant.name);
+    }
+    bool sphereKilled = false;
+    for (auto const& [ok, name] : LandedCase(SphereLanded))
+        sphereKilled = sphereKilled || !ok;
+    Check(sphereKilled, "mutant killed: H3 the 3D 30 yd sphere");
+
+    // The trip: H1 moves the landing to the joined point with the walk in; H2 refuses it and leaves the leg as planned
+    Leg leg = MakeLeg(LegType::Fly, {571, 8210.8f, -284.0f, 963.0f}, INN_LANDING, {}, 40.0f);
+    leg.flightPoints = {{571, 8210.8f, -284.0f, 963.0f}, {571, 8300.0f, -310.0f, 990.0f}, INN_LANDING};
+    leg.flightClearance = 30.0f;
+    std::vector<Point> const line = InnLandingLine();
+    LandingPredicate const outdoors = LinePoints(line, {1, 6});
+    auto const noNodes = []() { return std::vector<Point>{}; };
+    Trip joined = StartedTrip({leg}, 0);
+    Check(TravelLegs::ChooseLanding(joined, line, noNodes, outdoors, LinePoints(line, {1})) ==
+                  TravelLegs::LandingCheck::Moved &&
+              joined.legs.size() == 2 && std::fabs(joined.legs[0].to.x - line[1].x) < 0.01f &&
+              joined.legs[1].type == LegType::Walk && joined.legs[1].to.x == INN_LANDING.x,
+          "H1 joined landing: the trip lands at the joined point and walks in");
+    Trip refused = StartedTrip({leg}, 0);
+    Point const planned = refused.waypoints.back().at;
+    Check(TravelLegs::ChooseLanding(refused, line, noNodes, outdoors, LinePoints(line, {})) ==
+                  TravelLegs::LandingCheck::Refused &&
+              refused.landingChecked && refused.legs.size() == 1 && refused.legs[0].to.x == INN_LANDING.x &&
+              refused.waypoints.back().at.x == planned.x && refused.waypoints.back().at.z == planned.z,
+          "H2 none joined: the landing is refused and not moved (the glue fails the leg landing)");
+
+    // H3 through the follower: down at the ceiling after the takeoff fails `landing`, on the floor it is done
+    Trip ceiling = StartedTrip({leg}, 0);
+    ceiling.seenInFlight = true;
+    ceiling.next = static_cast<std::uint32_t>(ceiling.waypoints.size() - 2);
+    Decision const up = Step(ceiling, Flying(INN_CEILING, 30000, true, false));
+    Check(up.act == Act::Fail && up.reason == FailReason::Landing,
+          "H3 end test: the follower fails landing at the ceiling, not done");
+    Trip floor = StartedTrip({leg}, 0);
+    floor.seenInFlight = true;
+    floor.next = static_cast<std::uint32_t>(floor.waypoints.size() - 2);
+    Check(Step(floor, Flying(INN_FLOOR, 30000, true, false)).act == Act::Done,
+          "H3 end test: the follower is done on the floor at the end");
+}
+
 // Fly legs: the derived climb and descent points, the takeoff (mount, tried again every 5 s), the waypoints in the
 // air, the real-height check (a building raises the next waypoint, capped, once per waypoint, never the landing), the
 // landing at the end (Done) or away from it (Landing), the leg's timeout, the takeoff's failures (at once where the bot
 // cannot take off, after FLY_MOUNT_TRIES real mount tries; a skipped try does not count), a wrong map, and the replan
-// after a failed fly leg without flying (noFly)
+// after a failed fly leg without flying (the record's way flying) or without the spot it could not take off at
 void CheckFlyLeg()
 {
     using TravelLegs::Recovery;
@@ -944,7 +1583,9 @@ void CheckFlyLeg()
     Step(fell, Flying({1, 50.0f, 0.0f, 80.0f}, 5000, true, true));
     Decision const down = Step(fell, Flying({1, 300.0f, 0.0f, 10.0f}, 20000, false, false));
     Check(down.act == Act::Fail && down.reason == FailReason::Landing, "fly: down away from the end fails as landing");
-    Check(TravelLegs::AfterFailure(fell, FailReason::Landing) == Recovery::Replan && fell.noFly && fell.replans == 1,
+    FailedAttempts::Record fellRecord;
+    Check(Failed(fellRecord, fell, FailReason::Landing) == Recovery::Replan && Refused(fellRecord).flying &&
+              fell.replans == 1,
           "fly: a failed fly leg replans without flying");
 
     // The leg's timeout in the air; the takeoff's failures; a wrong map
@@ -975,88 +1616,89 @@ void CheckFlyLeg()
     Decision const noTakeoff = Step(inside, indoors);
     Check(noTakeoff.act == Act::Fail && noTakeoff.reason == FailReason::Takeoff && inside.mountTries == 0,
           "fly: no takeoff where the bot stands (indoors, no-fly area, water) fails at once");
-    Check(TravelLegs::AfterFailure(inside, FailReason::Takeoff, true) == Recovery::Replan && !inside.noFly &&
-              inside.replans == 0 && inside.spotFails == 1,
-          "fly: a takeoff refused where the bot stands replans and keeps flying");
-    Check(TravelLegs::AfterFailure(tries, FailReason::Takeoff) == Recovery::Replan && tries.noFly,
-          "fly: a takeoff without a flying mount replans without flying");
+    FailedAttempts::Record insideRecord;
+    Check(Failed(insideRecord, inside, FailReason::Takeoff, takeoff, true) == Recovery::Replan &&
+              !Refused(insideRecord).flying && Refused(insideRecord).NoTakeoffAt(takeoff) && inside.replans == 0 &&
+              inside.spotFails == 1,
+          "fly: a takeoff refused where the bot stands replans flying; the record refuses the spot");
+    FailedAttempts::Record triesRecord;
+    Check(Failed(triesRecord, tries, FailReason::Takeoff, takeoff) == Recovery::Replan &&
+              !Refused(triesRecord).flying && Refused(triesRecord).NoTakeoffAt(takeoff) && tries.replans == 1,
+          "fly: a takeoff without a flying mount spends a replan; the record refuses its spot (cause takeoff)");
+    FailedAttempts::Record cityRecord;
     Trip city = StartedTrip({leg}, 0);
+    auto const citySpot = [](std::uint32_t i) { return Point{1, 30.0f * static_cast<float>(i), 0.0f, 80.0f}; };
     bool keptFlying = true;
     for (std::uint8_t i = 0; i < TravelLegs::MAX_SPOT_FAILS; ++i)
-        keptFlying = keptFlying && TravelLegs::AfterFailure(city, FailReason::Takeoff, true) == Recovery::Replan;
-    Check(keptFlying && !city.noFly && city.replans == 0,
+        keptFlying = keptFlying && Failed(cityRecord, city, FailReason::Takeoff, citySpot(i), true) == Recovery::Replan;
+    Check(keptFlying && !Refused(cityRecord).flying &&
+              Refused(cityRecord).takeoffs.size() == static_cast<std::size_t>(TravelLegs::MAX_SPOT_FAILS) &&
+              city.replans == 0,
           "fly: refused takeoffs where the bot stands replan flying outside the replan budget (closed city nodes)");
-    Check(TravelLegs::AfterFailure(city, FailReason::Takeoff, true) == Recovery::Replan && city.noFly &&
-              city.replans == 1 && city.spotFails == TravelLegs::MAX_SPOT_FAILS,
-          "fly: a spot failure past MAX_SPOT_FAILS replans without flying and spends a replan");
+    Check(
+        Failed(cityRecord, city, FailReason::Takeoff, citySpot(TravelLegs::MAX_SPOT_FAILS), true) == Recovery::Replan &&
+            !Refused(cityRecord).flying && city.replans == 1 && city.spotFails == TravelLegs::MAX_SPOT_FAILS,
+        "fly: a spot failure past MAX_SPOT_FAILS spends a replan; its spot is refused like the others");
     Trip spent = StartedTrip({leg}, 0);
     spent.replans = TravelLegs::MAX_REPLANS;
-    Check(TravelLegs::AfterFailure(spent, FailReason::Takeoff, true) == Recovery::Replan && !spent.noFly,
+    Check(TravelLegs::AfterFailure(spent, FailReason::Takeoff, true) == Recovery::Replan,
           "fly: a spot failure replans flying after the replans are spent");
     spent.spotFails = TravelLegs::MAX_SPOT_FAILS;
     Check(TravelLegs::AfterFailure(spent, FailReason::Takeoff, true) == Recovery::Abort,
           "fly: with both bounds spent the trip ends");
-    // The trip's route requests keep the spots where the bot could not take off (WT61b review: the snapshot closes
-    // only the spot of the moment, so two refused spots took turns)
+    // The record keeps the spots where the bot could not take off (cause takeoff, the bot's spot): each later route
+    // leaves them out, the earlier ones too (WT61b review: the snapshot closes only the spot of the moment, so two
+    // refused spots took turns)
+    FailedAttempts::Record spotsRecord;
     Trip spots = StartedTrip({leg}, 0);
-    TravelRoute::Snapshot grounded;
-    grounded.position = {1, 0.0f, 0.0f, 80.0f};
-    grounded.takeoffHere = false;
-    Point const far{1, 900.0f, 0.0f, 80.0f};
-    TravelRoute::Request const asked = TravelLegs::NextRequest(spots, grounded, far);
-    Check(spots.noTakeoffs.size() == 1 && asked.noTakeoffs.size() == 1 && asked.NoTakeoffAt(grounded.position) &&
-              asked.NoTakeoffAt({1, 6.0f, 0.0f, 80.0f}) && !asked.NoTakeoffAt({1, 30.0f, 0.0f, 80.0f}) &&
+    Point const grounded{1, 0.0f, 0.0f, 80.0f};
+    Point const nextSpot{1, 30.0f, 0.0f, 80.0f};
+    Failed(spotsRecord, spots, FailReason::Takeoff, grounded, true);
+    TravelRoute::Refusals const asked = Refused(spotsRecord);
+    Check(asked.takeoffs.size() == 1 && asked.places.empty() && asked.NoTakeoffAt(grounded) &&
+              asked.NoTakeoffAt({1, 6.0f, 0.0f, 80.0f}) && !asked.NoTakeoffAt(nextSpot) &&
               !asked.NoTakeoffAt({0, 0.0f, 0.0f, 80.0f}),
-          "fly: a route asked where the bot cannot take off closes that spot for the trip");
-    TravelLegs::NextRequest(spots, grounded, far);
-    Check(spots.noTakeoffs.size() == 1, "fly: the same spot is kept once");
-    grounded.position.x = 30.0f;
-    TravelRoute::Request const second = TravelLegs::NextRequest(spots, grounded, far);
-    Check(second.noTakeoffs.size() == 2 && second.NoTakeoffAt({1, 0.0f, 0.0f, 80.0f}) &&
-              second.NoTakeoffAt(grounded.position),
+          "fly: a takeoff refused where the bot stands closes that spot for later routes");
+    Failed(spotsRecord, spots, FailReason::Takeoff, grounded, true);
+    Check(Refused(spotsRecord).takeoffs.size() == 1, "fly: the same spot is kept once");
+    Failed(spotsRecord, spots, FailReason::Takeoff, nextSpot, true);
+    TravelRoute::Refusals const second = Refused(spotsRecord);
+    Check(second.takeoffs.size() == 2 && second.NoTakeoffAt(grounded) && second.NoTakeoffAt(nextSpot),
           "fly: the next refused spot joins the first, which stays closed");
-    grounded.position.x = 60.0f;
-    grounded.takeoffHere = true;
-    Check(TravelLegs::NextRequest(spots, grounded, far).noTakeoffs.size() == 2 && spots.noTakeoffs.size() == 2,
-          "fly: a spot the bot may take off at is not kept");
-    grounded.takeoffHere = false;
-    for (std::uint32_t i = 0; i < 2 * TravelLegs::NO_TAKEOFF_SPOTS; ++i)
-    {
-        grounded.position.x += 30.0f;
-        TravelLegs::NextRequest(spots, grounded, far);
-    }
-    Check(spots.noTakeoffs.size() == TravelLegs::NO_TAKEOFF_SPOTS, "fly: the kept spots are bounded");
-    spots.noFly = true;
-    spots.noDirect = true;
-    spots.avoid = {3};
-    spots.avoidEdges = {{7, 9}};
-    spots.avoidWalks = {{grounded.position, far}};
-    TravelRoute::Request const carried = TravelLegs::NextRequest(spots, grounded, far);
-    Check(carried.noFly && carried.noDirect && carried.avoidNodes == spots.avoid &&
-              carried.avoidEdges == spots.avoidEdges && carried.avoidWalks.size() == 1 &&
-              carried.snapshot.position.x == grounded.position.x && carried.goal.x == far.x,
-          "a trip's route request carries what its failed legs left out");
+    TravelRoute::Snapshot snapshot;
+    snapshot.position = nextSpot;
+    Point const far{1, 900.0f, 0.0f, 80.0f};
+    TravelRoute::Request const carried =
+        TravelLegs::NextRequest(snapshot, far, FailedAttempts::LiveEntries(spotsRecord, RECORD_NOW_MS));
+    TravelRoute::Request const expired = TravelLegs::NextRequest(
+        snapshot, far, FailedAttempts::LiveEntries(spotsRecord, RECORD_NOW_MS + RECORD_BASE_MS));
+    Check(carried.refused.size() == 2 && carried.snapshot.position.x == nextSpot.x && carried.goal.x == far.x &&
+              expired.refused.empty(),
+          "a trip's route request carries the record's live entries, not the expired ones");
     // A failed fly leg over an air link (WT61): the trip's later routes leave the link out, a refused takeoff too
     Leg airLeg = leg;
     airLeg.air = true;
     airLeg.nodes = {7, 9};
     std::pair<std::uint32_t, std::uint32_t> const airEdge{7, 9};
+    FailedAttempts::Record airSpotRecord;
     Trip airSpot = StartedTrip({airLeg}, 0);
-    Check(TravelLegs::AfterFailure(airSpot, FailReason::Takeoff, true) == Recovery::Replan && !airSpot.noFly &&
-              airSpot.avoidEdges.size() == 1 && airSpot.avoidEdges.front() == airEdge,
+    Check(Failed(airSpotRecord, airSpot, FailReason::Takeoff, takeoff, true) == Recovery::Replan &&
+              !Refused(airSpotRecord).flying && Refused(airSpotRecord).links.size() == 1 &&
+              Refused(airSpotRecord).AvoidsEdge(airEdge.first, airEdge.second),
           "fly: a takeoff refused at an air link's node keeps flying and leaves the link out of the trip");
-    Check(TravelLegs::AfterFailure(airSpot, FailReason::Takeoff, true) == Recovery::Replan &&
-              airSpot.avoidEdges.size() == 1,
+    Check(Failed(airSpotRecord, airSpot, FailReason::Takeoff, takeoff, true) == Recovery::Replan &&
+              Refused(airSpotRecord).links.size() == 1,
           "fly: the same air link is left out once");
+    FailedAttempts::Record airLostRecord;
     Trip airLost = StartedTrip({airLeg}, 0);
-    Check(TravelLegs::AfterFailure(airLost, FailReason::Landing) == Recovery::Replan && airLost.noFly &&
-              airLost.avoidEdges.size() == 1 && airLost.avoidEdges.front() == airEdge,
-          "fly: an air leg failed in the air replans without flying and without its link");
+    Check(Failed(airLostRecord, airLost, FailReason::Landing) == Recovery::Replan && Refused(airLostRecord).flying,
+          "fly: an air leg failed in the air replans without flying, its air link with it");
+    FailedAttempts::Record airWaitRecord;
     Trip airWait = StartedTrip({airLeg}, 0);
-    TravelLegs::AfterFailure(airWait, FailReason::NoAnswer);
-    Check(airWait.avoidEdges.empty(), "fly: a route without an answer leaves no air link out");
-    Check(inside.avoidEdges.empty() && city.avoidEdges.empty() && fell.avoidEdges.empty(),
-          "fly: a failed fly leg of the bot's own leaves no edge out");
+    Failed(airWaitRecord, airWait, FailReason::NoAnswer);
+    Check(RefusesNothing(Refused(airWaitRecord)), "fly: a route without an answer leaves no air link out");
+    Check(Refused(insideRecord).links.empty() && Refused(cityRecord).links.empty() && Refused(fellRecord).links.empty(),
+          "fly: a failed fly leg of the bot's own leaves no link out");
     Trip overCity = StartedTrip({leg}, 0);
     Step(overCity, Flying({1, 50.0f, 0.0f, 80.0f}, 5000, true, true));
     Observation aloft = Flying({1, 150.0f, 0.0f, 80.0f}, 9000, true, true);
@@ -1066,16 +1708,18 @@ void CheckFlyLeg()
     Decision const away = Step(moved, Flying({0, 50.0f, 0.0f, 80.0f}, 5000, true, true));
     Check(away.act == Act::Fail && away.reason == FailReason::WrongMap, "fly: on another map: wrong map");
 
-    // noFly only after a fly leg's own failure; a stuck report on a fly leg avoids no node
+    // Flying refused only after a fly leg's own failure; a stuck report on a fly leg keeps no waypoint
+    FailedAttempts::Record walkingRecord;
     Trip walking = StartedTrip({MakeLeg(LegType::Walk, NODES[0], NODES[2], {0, 1, 2}, 30.0f)});
-    Check(TravelLegs::AfterFailure(walking, FailReason::Timeout) == Recovery::Replan && !walking.noFly,
-          "fly: a failed walk keeps flying");
+    Check(Failed(walkingRecord, walking, FailReason::Timeout) == Recovery::Replan &&
+              RefusesNothing(Refused(walkingRecord)),
+          "fly: a failed walk keeps flying (a walk's timeout is the bot's own: no entry)");
+    FailedAttempts::Record unansweredRecord;
     Trip unanswered = StartedTrip({leg}, 0);
-    TravelLegs::AfterFailure(unanswered, FailReason::NoAnswer);
-    Check(!unanswered.noFly, "fly: a late route answer keeps flying");
+    Failed(unansweredRecord, unanswered, FailReason::NoAnswer);
+    Check(RefusesNothing(Refused(unansweredRecord)), "fly: a late route answer keeps flying");
     Trip stuck = StartedTrip({leg}, 0);
-    Check(!TravelLegs::NoteStuck(stuck) && stuck.avoid.empty() && !stuck.noDirect,
-          "fly: a stuck report on a fly leg avoids nothing");
+    Check(!TravelLegs::StuckAgain(stuck) && !stuck.stuckSeen, "fly: a stuck report on a fly leg keeps no waypoint");
     Check(std::string(TravelLegs::LegDoneSource(LegType::Fly)) == "leg_done:fly" &&
               std::string(TravelLegs::LegFailedSource(FailReason::Takeoff)) == "leg_failed:takeoff" &&
               std::string(TravelLegs::AbortSource(FailReason::Takeoff)) == "abort:takeoff",
@@ -1135,6 +1779,28 @@ void CheckInTheAir()
     Check(!TravelLegs::InTheAir(10.0f, 12.0f), "in the air: not under a floor (a sample above the bot)");
     Check(TravelLegs::InTheAir(500.0f, -200000.0f), "in the air: no floor found (INVALID_HEIGHT), the flag decides");
     Check(TravelLegs::InTheAir(500.0f, -100000.0f), "in the air: no vmap floor (VMAP_INVALID_HEIGHT_VALUE)");
+}
+
+// WUL11: a fighting flyer in the air flies down to the floor (Mongi hovered 277 s 12 yd up and died); on the ground the
+// target in reach takes it off; never a dismount in the air
+void CheckFightStep()
+{
+    using TravelLegs::FightStep;
+    using TravelLegs::FightStepOf;
+    Check(FightStepOf(true, 147.0f, 135.0f, true, true) == FightStep::FlyDown,
+          "fight step: a fighting flyer 12 yd up flies down (Mongi)");
+    Check(FightStepOf(true, 147.0f, 135.0f, true, false) == FightStep::FlyDown,
+          "fight step: a fighting flyer flies down with its target out of reach");
+    Check(FightStepOf(true, 147.0f, 135.0f, false, true) == FightStep::Stay,
+          "fight step: a flyer in the air with no attackers stays up");
+    Check(FightStepOf(true, 500.0f, -200000.0f, true, true) == FightStep::Stay,
+          "fight step: no floor found, no flight down and no dismount");
+    Check(FightStepOf(true, 138.0f, 135.0f, true, true) == FightStep::Dismount,
+          "fight step: a flyer within AIRBORNE_YARDS of the floor dismounts to fight");
+    Check(FightStepOf(true, 138.0f, 135.0f, true, false) == FightStep::Stay,
+          "fight step: on the ground, the target out of reach: it stays mounted");
+    Check(FightStepOf(false, 147.0f, 135.0f, true, true) == FightStep::Dismount,
+          "fight step: a ground mount dismounts with the target in reach");
 }
 
 // WU11b fix 9: a fly leg that comes down after a fight in the air is a combat landing, not a fall (Olina, attacked on
@@ -1201,7 +1867,8 @@ void CheckDescent()
 
     Trip trip = StartedTrip({FlyLeg()}, 0);
     trip.seenInFlight = true;
-    Check(TravelLegs::AfterFailure(trip, FailReason::Landing) == Recovery::Replan && trip.noFly,
+    FailedAttempts::Record record;
+    Check(Failed(record, trip, FailReason::Landing) == Recovery::Replan && Refused(record).flying,
           "descent: the failed fly leg replans walking (AfterFailure first, as LegFailed calls them)");
     Decision const start = TravelLegs::StartDescent(trip, up, 90.0f, none, true, 5000);
     Check(start.act == Act::Descend && isFloor(start.target, 90.0f) && trip.descending && trip.descentStartMs == 5000,
@@ -1514,9 +2181,406 @@ std::string Words(Trip const& trip)
     return words;
 }
 
-bool AvoidsRide(Trip const& trip)
+// The replan after a failed ride: the record's one entry is the ride's link between its stops (FailureOf)
+bool ReplansWithoutRide(Trip& trip, FailReason reason)
 {
-    return trip.avoidEdges.size() == 1 && trip.avoidEdges[0] == std::pair<std::uint32_t, std::uint32_t>{1, 3};
+    FailedAttempts::Record record;
+    TravelLegs::Recovery const recovery = Failed(record, trip, reason, PIER_A);
+    TravelRoute::Refusals const refused = Refused(record);
+    return recovery == TravelLegs::Recovery::Replan && refused.links.size() == 1 && refused.AvoidsEdge(1, 3) &&
+           refused.walks.empty();
+}
+
+// WT.59: a refused order on a transport leg's approach to its dock point or on a flight leg's walk to its flight
+// master (MoveFarTo's typed end, no_walk) writes the walk from the bot's spot to the order's target (Trip::lastTarget)
+// beside the leg's own link; a walk leg's no_walk and another reason on a ride write no such walk. The case's checks
+// as (passed, name), so that each mutant (one rule broken on purpose) is seen to fail it
+std::vector<std::pair<bool, std::string>> OrderWalkCase(OrderWalk orderWalk)
+{
+    std::vector<std::pair<bool, std::string>> checks;
+    auto const refusalsAfter = [orderWalk](Trip const& trip, FailReason reason, Point const& spot)
+    {
+        FailedAttempts::Record record;
+        WriteFailure(record, trip, reason, spot, orderWalk);
+        return Refused(record);
+    };
+    Point const shore{0, 60.0f, 20.0f, 0.0f};
+    Trip ship = StartedTrip({ShipLeg()});
+    ship.lastTarget = DOCK_A0;
+    TravelRoute::Refusals const approach = refusalsAfter(ship, FailReason::NoWalk, shore);
+    checks.emplace_back(approach.walks.size() == 1 && approach.AvoidsWalk(shore, DOCK_A0) &&
+                            approach.links.size() == 1 && approach.AvoidsEdge(1, 3),
+                        "order walk: a refused approach to the dock point refuses that walk beside the ride's link");
+    checks.emplace_back(!approach.AvoidsWalk(DOCK_A0, shore), "order walk: the walk is refused in its direction only");
+    Point const square{1, 1150.0f, 1020.0f, 0.0f};
+    Trip taxi = StartedTrip({MakeLeg(LegType::Flight, NODES[5], NODES[6], {5, 6}, 200.0f, FARE)});
+    taxi.lastTarget = NODES[5];
+    TravelRoute::Refusals const toMaster = refusalsAfter(taxi, FailReason::NoWalk, square);
+    checks.emplace_back(
+        toMaster.walks.size() == 1 && toMaster.AvoidsWalk(square, NODES[5]) && toMaster.AvoidsEdge(5, 6),
+        "order walk: a refused walk to the flight master refuses that walk beside the taxi path's hop");
+    Trip walk = StartedTrip({MakeLeg(LegType::Walk, START, {0, 58.0f, 0.0f, 0.0f}, {}, 10.0f)});
+    walk.lastTarget = {0, 300.0f, 300.0f, 0.0f};
+    TravelRoute::Refusals const ownWalk = refusalsAfter(walk, FailReason::NoWalk, shore);
+    checks.emplace_back(ownWalk.walks.size() == 1 && !ownWalk.AvoidsWalk(shore, walk.lastTarget),
+                        "order walk: a walk leg's no_walk refuses only its own walk");
+    // A ride's own failure whose cause writes the leg's key (no_exit; a timeout writes only a ride's key anyway)
+    TravelRoute::Refusals const back = refusalsAfter(ship, FailReason::NoExit, shore);
+    checks.emplace_back(back.walks.empty() && back.links.size() == 1 && back.AvoidsEdge(1, 3),
+                        "order walk: a ride's no_exit refuses its link, no walk");
+    return checks;
+}
+
+// Awareness AS18c (AS.55): a blocked way is a stretch given up: the leg's key in the record (a graph walk's link; a
+// walk off the graph from the bot's spot to the piece's end, not from its old start), a replan within MAX_REPLANS
+// and then the trip's end `danger`; its words have their rows
+void CheckWayBlocked()
+{
+    Check(std::string(TravelLegs::FailWord(FailReason::WayBlocked)) == "way_blocked" &&
+              TravelLegs::FailOutcome(FailReason::WayBlocked) == StatusEnd::Outcome::Danger,
+          "way blocked: its word, and a trip it ends ends `danger`");
+    FailedAttempts::Failure off;
+    off.leg = FailedAttempts::Leg::OffGraphWalk;
+    off.walkFrom = {0, 10.0f, 10.0f, 0.0f};
+    off.walkTo = {0, 90.0f, 10.0f, 0.0f};
+    off.spot = {0, 40.0f, 12.0f, 0.0f};
+    FailedAttempts::Failure const blocked = TravelLegs::BlockedFrom(off);
+    Check(blocked.walkFrom.X == 40.0f && blocked.walkFrom.Y == 12.0f && blocked.walkTo.X == 90.0f,
+          "way blocked: a walk off the graph is keyed from the bot's spot to the piece's end");
+    FailedAttempts::Failure link;
+    link.leg = FailedAttempts::Leg::GraphWalk;
+    link.fromNode = 1;
+    link.toNode = 2;
+    link.walkFrom = {0, 1.0f, 1.0f, 0.0f};
+    link.spot = {0, 40.0f, 12.0f, 0.0f};
+    FailedAttempts::Failure const kept = TravelLegs::BlockedFrom(link);
+    Check(kept.fromNode == 1 && kept.toNode == 2 && kept.walkFrom.X == 1.0f,
+          "way blocked: a graph walk keeps its link (the mutant that keys every walk from the spot is killed)");
+    Trip trip = StartedTrip(FullRoute());
+    Check(Go(trip, At(NODES[1], 2000), NodeAt).act == Act::Walk, "way blocked: the walk heads on along its link");
+    FailedAttempts::Record record;
+    Check(Failed(record, trip, FailReason::WayBlocked) == TravelLegs::Recovery::Replan &&
+              Refused(record).AvoidsEdge(1, 2),
+          "way blocked: replan 1 of 3; the record refuses the link to the next route");
+    for (int replan = 2; replan <= TravelLegs::MAX_REPLANS; ++replan)
+        Check(TravelLegs::AfterFailure(trip, FailReason::WayBlocked) == TravelLegs::Recovery::Replan,
+              "way blocked: replan " + std::to_string(replan) + " of 3");
+    Check(TravelLegs::AfterFailure(trip, FailReason::WayBlocked) == TravelLegs::Recovery::Abort,
+          "way blocked: the fourth blocked way ends the trip");
+}
+
+void CheckRefusedOrderWalk()
+{
+    for (auto const& [ok, name] : OrderWalkCase(TravelLegs::RefusedOrderWalk))
+        Check(ok, name);
+    using MaybeWalk = std::optional<FailedAttempts::Failure>;
+    struct Mutant
+    {
+        char const* name;
+        OrderWalk orderWalk;
+    };
+    Mutant const mutants[] = {
+        {"mutant killed: a refused order writes no walk",
+         [](Trip const&, FailReason, Point const&) -> MaybeWalk { return std::nullopt; }},
+        {"mutant killed: the walk written from the order's target to the spot",
+         [](Trip const& trip, FailReason reason, Point const& spot) -> MaybeWalk
+         {
+             MaybeWalk walk = TravelLegs::RefusedOrderWalk(trip, reason, spot);
+             if (walk)
+                 std::swap(walk->walkFrom, walk->walkTo);
+             return walk;
+         }},
+        {"mutant killed: a walk leg's no_walk writes the order's walk too",
+         [](Trip const& trip, FailReason reason, Point const& spot) -> MaybeWalk
+         {
+             Trip ride = trip;
+             if (ride.legIdx < ride.legs.size())
+                 ride.legs[ride.legIdx].type = LegType::Transport;
+             return TravelLegs::RefusedOrderWalk(ride, reason, spot);
+         }},
+        {"mutant killed: every failure of a ride or flight writes the order's walk",
+         [](Trip const& trip, FailReason, Point const& spot) -> MaybeWalk
+         { return TravelLegs::RefusedOrderWalk(trip, FailReason::NoWalk, spot); }},
+    };
+    for (Mutant const& mutant : mutants)
+    {
+        bool killed = false;
+        for (auto const& [ok, name] : OrderWalkCase(mutant.orderWalk))
+            killed = killed || !ok;
+        Check(killed, mutant.name);
+    }
+}
+
+// PA33: a trip's third death ends it and writes the place of its goal (cause trip_deaths), whatever its leg is: a ride,
+// a taxi or a local piece writes no entry of its own for a death, and a trip between routes has no leg. The case's
+// checks as (passed, name), so that each mutant (one rule broken on purpose) is seen to fail it
+using TripEnd = std::optional<std::pair<std::string_view, FailedAttempts::Failure>> (*)(Trip const&, FailReason,
+                                                                                        Point const&, Point const&);
+
+std::vector<std::pair<bool, std::string>> TripDeathsCase(TripEnd end)
+{
+    std::vector<std::pair<bool, std::string>> checks;
+    auto const endOf = [end](Trip trip, std::uint32_t deaths, std::uint32_t writes = 1)
+    {
+        trip.deaths = deaths;
+        FailedAttempts::Record record;
+        for (std::uint32_t i = 0; i < writes; ++i)
+            if (auto const written = end(trip, FailReason::Death, GOAL, START))
+                FailedAttempts::NoteFailure(record, written->first, written->second, RECORD_NOW_MS, RECORD_BASE_MS);
+        return record;
+    };
+    auto const goalOnly = [](FailedAttempts::Record const& record)
+    {
+        TravelRoute::Refusals const refused = Refused(record);
+        return record.count == 1 && refused.places.size() == 1 && refused.places[0].x == GOAL.x &&
+               refused.places[0].y == GOAL.y && refused.links.empty() && refused.walks.empty();
+    };
+    Trip const none;
+    Trip const walk = StartedTrip(FullRoute());
+    Trip const offGraph = StartedTrip({MakeLeg(LegType::Walk, START, {0, 58.0f, 0.0f, 0.0f}, {}, 10.0f)});
+    Trip const ride = StartedTrip({ShipLeg()});
+    Trip const taxi = StartedTrip({MakeLeg(LegType::Flight, NODES[5], NODES[6], {5, 6}, 200.0f, FARE)});
+    checks.emplace_back(goalOnly(endOf(walk, 3)),
+                        "trip deaths: the third death on a graph walk writes the goal's place");
+    checks.emplace_back(goalOnly(endOf(offGraph, 3)), "trip deaths: on a walk off the graph the goal's place");
+    checks.emplace_back(goalOnly(endOf(ride, 3)),
+                        "trip deaths: on a ride the goal's place (the leg's own entry is none)");
+    checks.emplace_back(goalOnly(endOf(taxi, 3)), "trip deaths: on a taxi the goal's place");
+    checks.emplace_back(goalOnly(endOf(none, 3)), "trip deaths: between routes, with no leg, the goal's place");
+    checks.emplace_back(endOf(walk, 2).count == 0, "trip deaths: two deaths write nothing");
+    checks.emplace_back(goalOnly(endOf(walk, 4)), "trip deaths: a fourth death before the tick is the same end");
+    checks.emplace_back(goalOnly(endOf(walk, 4, 2)), "trip deaths: written twice, one entry");
+    return checks;
+}
+
+std::optional<std::pair<std::string_view, FailedAttempts::Failure>> RealTripEnd(Trip const& trip, FailReason reason,
+                                                                                Point const& goal, Point const& spot)
+{
+    if (auto const failure = TravelLegs::TripDeathsFailure(trip, reason, goal, spot))
+        return std::make_pair(std::string_view(TravelLegs::TRIP_DEATHS_WORD), *failure);
+    return std::nullopt;
+}
+
+void CheckTripDeaths()
+{
+    using TravelLegs::Recovery;
+    using MaybeEnd = std::optional<std::pair<std::string_view, FailedAttempts::Failure>>;
+    TripEnd const real = RealTripEnd;
+    for (auto const& [ok, name] : TripDeathsCase(real))
+        Check(ok, name);
+    Trip trip = StartedTrip(FullRoute());
+    trip.deaths = 3;
+    Check(TravelLegs::EndsOnDeaths(trip) && TravelLegs::AfterFailure(trip, FailReason::Death) == Recovery::Abort,
+          "trip deaths: the third death ends the trip as death");
+    trip.deaths = 2;
+    Check(!TravelLegs::EndsOnDeaths(trip), "trip deaths: two do not");
+    struct Mutant
+    {
+        char const* name;
+        TripEnd end;
+    };
+    Mutant const mutants[] = {
+        {"mutant killed: the end writes no goal entry",
+         [](Trip const&, FailReason, Point const&, Point const&) -> MaybeEnd { return std::nullopt; }},
+        {"mutant killed: the end keys the leg's link or walk, as a death did before",
+         [](Trip const& trip, FailReason, Point const& goal, Point const& spot) -> MaybeEnd
+         {
+             return trip.deaths >= TravelLegs::TRIP_DEATHS
+                        ? MaybeEnd(std::make_pair(std::string_view("death"), TravelLegs::FailureOf(trip, goal, spot)))
+                        : MaybeEnd();
+         }},
+        {"mutant killed: the end waits for the fourth death",
+         [](Trip const& trip, FailReason reason, Point const& goal, Point const& spot) -> MaybeEnd
+         {
+             Trip later = trip;
+             later.deaths = trip.deaths > TravelLegs::TRIP_DEATHS ? trip.deaths : 0;
+             return RealTripEnd(later, reason, goal, spot);
+         }},
+        {"mutant killed: the end fires at the second death",
+         [](Trip const& trip, FailReason reason, Point const& goal, Point const& spot) -> MaybeEnd
+         {
+             Trip sooner = trip;
+             sooner.deaths = trip.deaths >= TravelLegs::LEG_DEATHS ? TravelLegs::TRIP_DEATHS : 0;
+             return RealTripEnd(sooner, reason, goal, spot);
+         }},
+        {"mutant killed: a trip between routes writes nothing",
+         [](Trip const& trip, FailReason reason, Point const& goal, Point const& spot) -> MaybeEnd
+         { return trip.legs.empty() ? MaybeEnd() : RealTripEnd(trip, reason, goal, spot); }},
+    };
+    for (Mutant const& mutant : mutants)
+    {
+        bool killed = false;
+        for (auto const& [ok, name] : TripDeathsCase(mutant.end))
+            killed = killed || !ok;
+        Check(killed, mutant.name);
+    }
+}
+
+// PA56: a trip that ends sick after three or more deaths writes its goal's place (cause trip_deaths), as the third
+// death's end would have: the sick end ran instead (no follower tick between the deaths). The case's checks as
+// (passed, name), so that each mutant is seen to fail it
+using SickWrite = std::optional<std::pair<std::string_view, FailedAttempts::Failure>>;
+using SickEnd = SickWrite (*)(Trip const&, Point const&, Point const&);
+
+std::vector<std::pair<bool, std::string>> SickEndCase(SickEnd end)
+{
+    std::vector<std::pair<bool, std::string>> checks;
+    auto const endOf = [end](Trip trip, std::uint32_t deaths)
+    {
+        trip.deaths = deaths;
+        FailedAttempts::Record record;
+        if (auto const written = end(trip, GOAL, START))
+            FailedAttempts::NoteFailure(record, written->first, written->second, RECORD_NOW_MS, RECORD_BASE_MS);
+        return record;
+    };
+    auto const goalOnly = [](FailedAttempts::Record const& record)
+    {
+        TravelRoute::Refusals const refused = Refused(record);
+        return record.count == 1 && refused.places.size() == 1 && refused.places[0].x == GOAL.x &&
+               refused.places[0].y == GOAL.y && refused.links.empty() && refused.walks.empty();
+    };
+    Trip const walk = StartedTrip(FullRoute());
+    Trip const ride = StartedTrip({ShipLeg()});
+    checks.emplace_back(goalOnly(endOf(walk, 3)), "sick end: after three deaths on a walk the goal's place");
+    checks.emplace_back(goalOnly(endOf(walk, 5)), "sick end: after five deaths the goal's place");
+    checks.emplace_back(goalOnly(endOf(ride, 4)), "sick end: on a ride the goal's place");
+    checks.emplace_back(goalOnly(endOf(Trip{}, 3)), "sick end: between routes the goal's place");
+    checks.emplace_back(endOf(walk, 2).count == 0, "sick end: after two deaths nothing");
+    checks.emplace_back(endOf(walk, 0).count == 0,
+                        "sick end: sick from an earlier trip, no death on this one: nothing");
+    return checks;
+}
+
+SickWrite RealSickEnd(Trip const& trip, Point const& goal, Point const& spot)
+{
+    if (auto const failure = TravelLegs::SickEndFailure(trip, goal, spot))
+        return std::make_pair(std::string_view(TravelLegs::TRIP_DEATHS_WORD), *failure);
+    return std::nullopt;
+}
+
+void CheckSickEnd()
+{
+    for (auto const& [ok, name] : SickEndCase(RealSickEnd))
+        Check(ok, name);
+    struct Mutant
+    {
+        char const* name;
+        SickEnd end;
+    };
+    Mutant const mutants[] = {
+        {"mutant killed: the sick end writes nothing (before PA56)",
+         [](Trip const&, Point const&, Point const&) -> SickWrite { return std::nullopt; }},
+        {"mutant killed: the sick end writes at any death",
+         [](Trip const& trip, Point const& goal, Point const& spot) -> SickWrite
+         {
+             Trip any = trip;
+             any.deaths = trip.deaths ? TravelLegs::TRIP_DEATHS : 0;
+             return RealSickEnd(any, goal, spot);
+         }},
+        {"mutant killed: the sick end writes at every sick end",
+         [](Trip const& trip, Point const& goal, Point const& spot) -> SickWrite
+         {
+             Trip any = trip;
+             any.deaths = TravelLegs::TRIP_DEATHS;
+             return RealSickEnd(any, goal, spot);
+         }},
+        {"mutant killed: the sick end writes under its own word sick (a cause with no target)",
+         [](Trip const& trip, Point const& goal, Point const& spot) -> SickWrite
+         {
+             auto const failure = TravelLegs::SickEndFailure(trip, goal, spot);
+             return failure ? SickWrite(std::make_pair(std::string_view("sick"), *failure)) : SickWrite();
+         }},
+    };
+    for (Mutant const& mutant : mutants)
+    {
+        bool killed = false;
+        for (auto const& [ok, name] : SickEndCase(mutant.end))
+            killed = killed || !ok;
+        Check(killed, mutant.name);
+    }
+}
+
+// PA56: a trip's start rows, each once: the goal at the first answer (a route or none), the Travel start event at the
+// first route. A trip's answers in order (true: a route of 0 s, the case that wrote twice; false: none); counts the
+// rows as the world log would hold them. The case's checks as (passed, name), so that each mutant is seen to fail it
+using StartRule = TravelLegs::StartRows (*)(Trip&, bool routed, float& estimate);
+
+std::vector<std::pair<bool, std::string>> StartRowsCase(StartRule rule)
+{
+    std::vector<std::pair<bool, std::string>> checks;
+    auto const rows = [rule](std::vector<bool> const& answers)
+    {
+        Trip trip;
+        float estimate = 0.0f;
+        std::pair<int, int> written{0, 0};  // goal rows, start events
+        for (bool const routed : answers)
+        {
+            TravelLegs::StartRows const taken = rule(trip, routed, estimate);
+            written.first += taken.goal ? 1 : 0;
+            written.second += taken.event ? 1 : 0;
+        }
+        return written;
+    };
+    checks.emplace_back(rows({true, true, true}) == std::make_pair(1, 1),
+                        "start rows: a trip of 0 s routes replanned twice writes one goal and one start "
+                        "(travel_duplicate_starts 0)");
+    checks.emplace_back(rows({false}) == std::make_pair(1, 0),
+                        "start rows: a trip refused at its first ask has its goal and no start event");
+    checks.emplace_back(rows({false, true, false, true}) == std::make_pair(1, 1),
+                        "start rows: none, then a route: one goal, one start");
+    checks.emplace_back(rows({}) == std::make_pair(0, 0), "start rows: no answer, no rows");
+    return checks;
+}
+
+TravelLegs::StartRows RealStartRows(Trip& trip, bool routed, float&) { return TravelLegs::TakeStartRows(trip, routed); }
+
+void CheckStartRows()
+{
+    for (auto const& [ok, name] : StartRowsCase(RealStartRows))
+        Check(ok, name);
+    struct Mutant
+    {
+        char const* name;
+        StartRule rule;
+    };
+    Mutant const mutants[] = {
+        // The rule before PA56: both rows at a route while the estimate is 0 s, nothing at none
+        {"mutant killed: the estimate decides the start (a route of 0 s writes it again)",
+         [](Trip&, bool routed, float& estimate) -> TravelLegs::StartRows
+         {
+             TravelLegs::StartRows rows;
+             rows.goal = rows.event = routed && estimate <= 0.0f;
+             if (rows.event)
+                 estimate = 0.0f;  // the route's seconds
+             return rows;
+         }},
+        {"mutant killed: the goal only with a route",
+         [](Trip& trip, bool routed, float&) -> TravelLegs::StartRows
+         {
+             TravelLegs::StartRows rows = routed ? TravelLegs::TakeStartRows(trip, true) : TravelLegs::StartRows{};
+             return rows;
+         }},
+        {"mutant killed: the start event at none too",
+         [](Trip& trip, bool, float&) -> TravelLegs::StartRows { return TravelLegs::TakeStartRows(trip, true); }},
+    };
+    for (Mutant const& mutant : mutants)
+    {
+        bool killed = false;
+        for (auto const& [ok, name] : StartRowsCase(mutant.rule))
+            killed = killed || !ok;
+        Check(killed, mutant.name);
+    }
+    // PA56: a walk off the graph that fails on the leg's first piece began at the bot's spot (startSide, the record's
+    // start refusal); on a later piece it began at a node; an order's walk from the bot always did
+    Trip offGraph = StartedTrip({MakeLeg(LegType::Walk, START, {0, 58.0f, 0.0f, 0.0f}, {}, 10.0f)});
+    FailedAttempts::Failure const first = TravelLegs::FailureOf(offGraph, GOAL, START);
+    Trip walk = StartedTrip({MakeLeg(LegType::Walk, NODES[3], GOAL, {3, 4}, 30.0f)});
+    walk.next = static_cast<std::uint32_t>(walk.waypoints.size()) - 1;
+    FailedAttempts::Failure const last = TravelLegs::FailureOf(walk, GOAL, START);
+    Check(first.leg == FailedAttempts::Leg::OffGraphWalk && first.startSide,
+          "start side: the first piece's walk off the graph began at the bot's spot");
+    Check(last.leg == FailedAttempts::Leg::OffGraphWalk && !last.startSide,
+          "start side: the last piece's walk began at a node, not the bot's spot");
 }
 
 // On row 0's dock point of pier A at 3 s, the ship not in sight: attempt, waits
@@ -1692,15 +2756,15 @@ void CheckStandTest()
           "crossing: the same row leaving is a jump down 0.5 yd: 0.884 s");
     Check(!TC::MoveOf(TC::Kind::Jump, 0.0f, 0.0f, 0.1f).jump, "crossing: a jump no longer than 0.2 yd is a step");
 
-    // The time test at the dock: the jump's 757 ms plus 1 s slack
+    // The time test at the dock: the jump's 757 ms plus CROSS_SLACK_MS (500)
     Trip late = StartedTrip({ShipLeg()});
     Step(late, From(Seen(DOCK_A0, 3000, Gone()), STOP_J));
-    Check(Step(late, From(Seen(DOCK_A0, 58300, Docked(STOP_J, 58300)), STOP_J)).act == Act::Wait &&
+    Check(Step(late, From(Seen(DOCK_A0, 58800, Docked(STOP_J, 58800)), STOP_J)).act == Act::Wait &&
               late.boarding == Boarding::Wait,
-          "stand test: 1.7 s left at the stop: no crossing starts");
-    Check(Step(late, From(Seen(DOCK_A0, 538200, Docked(STOP_J, 58200)), STOP_J)).act == Act::Board &&
+          "stand test: 1.2 s left at the stop: no crossing starts");
+    Check(Step(late, From(Seen(DOCK_A0, 538700, Docked(STOP_J, 58700)), STOP_J)).act == Act::Board &&
               late.boarding == Boarding::Board,
-          "stand test: 1.8 s left: the jump starts");
+          "stand test: 1.3 s left: the jump starts");
 
     // A car has no window: it stands when the scan before saw it at the pose as well
     auto const lift = [](Point bot, std::uint32_t nowMs, TravelLegs::TransportSight sight)
@@ -1800,8 +2864,7 @@ void CheckFailedRows()
               Words(trip) == "attempt,cross,cross_failed,cross,cross_failed" &&
               Last(trip, TransportEvent::CrossFailed, SHIP, 101),
           "case 4: the last row failed too: the leg fails crossing_failed");
-    Check(TravelLegs::AfterFailure(trip, FailReason::CrossingFailed) == Recovery::Replan && AvoidsRide(trip) &&
-              trip.replans == 1,
+    Check(ReplansWithoutRide(trip, FailReason::CrossingFailed) && trip.replans == 1,
           "case 4: the replan leaves the ride's edge out");
     Check(std::string(TravelLegs::LegFailedSource(FailReason::CrossingFailed)) == "leg_failed:crossing_failed" &&
               std::string(TravelLegs::AbortSource(FailReason::CrossingFailed)) == "abort:crossing_failed" &&
@@ -1848,8 +2911,7 @@ void CheckNoCrossing()
     none.leaveAt = nullptr;
     Check(refused(Step(bare, none)) && Words(bare) == "no_crossing" && Last(bare, TransportEvent::NoCrossing, SHIP, 0),
           "case 5: a leg without stop records: no_crossing at once, no walk");
-    Check(TravelLegs::AfterFailure(bare, FailReason::NoCrossing) == Recovery::Replan && AvoidsRide(bare),
-          "case 5: the replan leaves the ride's edge out");
+    Check(ReplansWithoutRide(bare, FailReason::NoCrossing), "case 5: the replan leaves the ride's edge out");
 
     TC::Stop rowless = STOP_A;
     rowless.boardCount = 0;
@@ -1888,8 +2950,7 @@ void CheckWaitClockAndLoss()
     Decision const late = Step(waiting, Seen(DOCK_A0, 1000 + 2460001, Gone()));
     Check(late.act == Act::Fail && late.reason == FailReason::Timeout && Words(waiting) == "attempt",
           "case 6: one ms past 5 periods: timeout");
-    Check(TravelLegs::AfterFailure(waiting, FailReason::Timeout) == Recovery::Replan && AvoidsRide(waiting),
-          "case 6: the replan leaves the ride's edge out");
+    Check(ReplansWithoutRide(waiting, FailReason::Timeout), "case 6: the replan leaves the ride's edge out");
     // The same clock ends a bot held aboard a vessel that is not its ride
     Trip other = AtDock();
     Observation another = Riding(1000 + 2460001, PLACE);
@@ -1911,8 +2972,7 @@ void CheckWaitClockAndLoss()
               Words(trip) == "attempt,cross,crossed,boarded,place,leave,cross,lost" &&
               Last(trip, TransportEvent::Lost, SHIP, 241) && !TravelLegs::CrossUnderWay(trip),
           "case 8: off the vessel without an exit: lost, the leg fails transport_lost");
-    Check(TravelLegs::AfterFailure(trip, FailReason::TransportLost) == Recovery::Replan && AvoidsRide(trip),
-          "case 8: the replan leaves the ride's edge out");
+    Check(ReplansWithoutRide(trip, FailReason::TransportLost), "case 8: the replan leaves the ride's edge out");
 }
 
 // Case 9: the far stop's leaving rows are spent: no_exit, the ride back, off at the from-stop by that stop's leaving
@@ -1965,8 +3025,7 @@ void CheckBack()
               Noted(trip, 11, TransportEvent::Crossed, SHIP, 110) && Last(trip, TransportEvent::Back, SHIP, 477) &&
               trip.transportNotes.size() == 13,
           "case 9: off where it boarded: crossed, back (477 s aboard), the leg fails no_exit");
-    Check(TravelLegs::AfterFailure(trip, FailReason::NoExit) == Recovery::Replan && AvoidsRide(trip),
-          "case 9: the replan leaves the ride's edge out");
+    Check(ReplansWithoutRide(trip, FailReason::NoExit), "case 9: the replan leaves the ride's edge out");
 
     // The from-stop's leaving row fails too: the bot rides until the ride clock (60 s + 2 periods from the boarding)
     TravelLegs::RowRefused(stranded, home);
@@ -2037,8 +3096,8 @@ void CheckCarWindow()
           "case 11: a car with a window, 2.5 s left: boards on the first scan at the pose");
     Trip late = StartedTrip({LiftLeg()});
     Step(late, lift(liftDock, 1500, Gone()));
-    Check(Step(late, lift(liftDock, 2000, Docked(top, 3900))).act == Act::Wait && late.boarding == Boarding::Wait,
-          "case 11: 1.1 s left, the row needs 1.15 s: waits");
+    Check(Step(late, lift(liftDock, 2000, Docked(top, 4400))).act == Act::Wait && late.boarding == Boarding::Wait,
+          "case 11: 0.6 s left, the row needs 0.65 s: waits");
     TravelLegs::TransportSight moving = UnderWay({0, 500.0f, 500.0f, 30.0f}, 7000);
     moving.periodMs = carPeriod;
     Check(Step(late, lift(liftDock, 5100, moving)).act == Act::Wait && late.boarding == Boarding::Wait,
@@ -2123,6 +3182,93 @@ void CheckCarWindow()
     Check(refused.leaveSpent == 0 && refused.transportNotes.empty() &&
               Step(refused, aboard(302250, place, underWay(2250))).act == Act::Wait,
           "case 11: the walk ahead refused: no row spent, not asked again on this ride");
+}
+
+// G331 (PA36): when a rider steps off a car's short stand, per scan phase. The car's far stop stands 1333 ms of its
+// 6667 (152614 in PA35's run) and the rider's ticks come 400 ms apart (the scan pace plus the stagger, as in that run).
+// Per phase (the first scan in the stand that many ms after the docking) the acts of our rule at this docking are
+// printed.
+// - On its point (the deck walk ahead brought it there): it leaves at every docking whose stand holds the crossing.
+//   With the old slack of 1000 ms (the row's 0.14 s plus it, 1143 of 1333 ms) only a scan in the stand's first 190 ms
+//   started the leave and later phases rode on (stuck_aboard); with CROSS_SLACK_MS sized by the passenger check's
+//   sample of a completed crossing (500) every phase leaves.
+// - 6 yd from its row at the docking (upkeep's Warsong Hold shape, not placed, a 3999-ms stand): it walks the deck at
+//   7 yd/s when told; the check says whether the rule's decisions alone leave it aboard.
+void CheckShortStandPhase()
+{
+    using TravelLegs::Boarding;
+    std::uint32_t const gapMs = 400;
+    TravelLifecycle::Point const exitDeck{-2.0f, 0.0f, 0.0f};  // STOP_BOTTOM's leaving row's deck point
+    auto const run = [&](std::uint32_t standMs, TravelLifecycle::Point start, bool placed, std::string const& name)
+    {
+        TC::Stop stand = STOP_BOTTOM;
+        stand.hasWindow = true;
+        stand.arriveMs = 0;
+        stand.departMs = standMs;
+        stand.periodMs = 6667;
+        auto const aboard =
+            [&stand](std::uint32_t nowMs, TravelLifecycle::Point offset, TravelLegs::TransportSight sight)
+        {
+            Observation seen = At(sight.at, nowMs);
+            seen.transport = sight;
+            seen.boardAt = &STOP_TOP;
+            seen.leaveAt = &stand;
+            seen.aboard = LIFT;
+            seen.aboardGuid = VESSEL;
+            seen.offset = offset;
+            return seen;
+        };
+        auto const underWay = [&stand](std::uint32_t progressMs)
+        {
+            TravelLegs::TransportSight sight = UnderWay({0, 500.0f, 500.0f, 30.0f}, progressMs);
+            sight.periodMs = stand.periodMs;
+            return sight;
+        };
+        std::string missed;
+        for (std::uint32_t phase = 0; phase < gapMs; phase += 50)
+        {
+            Trip rider = StartedTrip({LiftLeg()}, 300000);
+            rider.passengerGuid = VESSEL;
+            rider.boarding = Boarding::Ride;
+            rider.boardedMs = 300000;
+            rider.placed = placed;
+            std::uint32_t const dockMs = 306667;  // the docking: progress 0 of the next period
+            TravelLifecycle::Point offset = start;
+            Step(rider, aboard(dockMs + phase - gapMs, offset, underWay(stand.periodMs + phase - gapMs)));
+            bool left = false;
+            std::string acts;
+            for (std::uint32_t in = phase; in <= standMs + gapMs && !left; in += gapMs)
+            {
+                TravelLegs::TransportSight const sight = in <= standMs ? Docked(stand, in) : underWay(in);
+                Decision const decision = Step(rider, aboard(dockMs + in, offset, sight));
+                acts += " " + std::to_string(in) + ":" + TravelLegs::ActWord(decision.act);
+                left = decision.act == Act::Disembark;
+                if (decision.act == Act::Deck)
+                {
+                    float const dx = exitDeck.X - offset.X;
+                    float const dy = exitDeck.Y - offset.Y;
+                    float const yards = std::sqrt(dx * dx + dy * dy);
+                    float const step = std::min(1.0f, 7.0f * gapMs / 1000.0f / std::max(yards, 0.001f));
+                    offset = {offset.X + dx * step, offset.Y + dy * step, offset.Z};
+                }
+            }
+            std::cout << "  G331 " << name << " phase " << phase << " ms:" << acts << (left ? "" : " (rides on)")
+                      << "\n";
+            if (!left)
+                missed += " " + std::to_string(phase);
+        }
+        return missed;
+    };
+    std::string const onPoint = run(1333, exitDeck, true, "on its point, 1333-ms stand");
+    Check(onPoint.empty(),
+          "case G331: a rider on its deck point leaves at a 1333-ms stand whatever the scan phase "
+          "(rides on at phases" +
+              onPoint + ")");
+    std::string const farOff = run(3999, {4.0f, 0.0f, 0.0f}, false, "6 yd off, 3999-ms stand");
+    Check(farOff.empty(),
+          "case G331: a rider 6 yd from its row at a 3999-ms docking walks there and leaves whatever "
+          "the scan phase (rides on at phases" +
+              farOff + ")");
 }
 
 // Case 15 (WT70d, PLAN 3.21 (8)): a follower boards and leaves by the rows of the stop its master's vessel stands at
@@ -2238,8 +3384,8 @@ void CheckFollowAboard()
     TravelLegs::FollowCrossing ship;
     TravelLegs::FollowView late = FollowAt(&STOP_A, on, 80000, DOCK_A0);
     late.stopIndex = 0;
-    late.progressMs = 59000;
-    Check(FollowStep(ship, late, notes).act == FollowAct::Wait, "case 15: a ship with 1 s of its window left: waits");
+    late.progressMs = 59600;
+    Check(FollowStep(ship, late, notes).act == FollowAct::Wait, "case 15: a ship with 0.4 s of its window left: waits");
     late.progressMs = 10000;
     Check(FollowStep(ship, late, notes).act == FollowAct::Cross, "case 15: 50 s left: crosses at once");
 
@@ -2409,9 +3555,9 @@ void CheckMissedExit()
 
     Trip trip = Aboard();
     Step(trip, Riding(250000, PLACE, Docked(STOP_B, 250000)));
-    // On the row's deck point too late: 1 s left at the stop, the walk needs 0.32 s plus 1 s of slack
+    // On the row's deck point too late: 0.5 s left at the stop, the walk needs 0.32 s plus 0.5 s of slack
     Trip late = trip;
-    Check(Step(late, Riding(299000, DECK_B0, Docked(STOP_B, 299000))).act == Act::Wait &&
+    Check(Step(late, Riding(299500, DECK_B0, Docked(STOP_B, 299500))).act == Act::Wait &&
               late.boarding == Boarding::Leave && !TravelLegs::CrossUnderWay(late),
           "case 10: too little time left at the stop: no crossing starts");
     // The ship leaves under the exit walk: the passenger check stops it on the deck
@@ -2466,8 +3612,7 @@ void CheckPlaceAndFight()
     Decision const late = Step(fight, Riding(1040000, PLACE, UnderWay(SEA_0)));
     Check(late.act == Act::Fail && late.reason == FailReason::Timeout && Last(fight, TransportEvent::Fight, SHIP, 840),
           "case 13: past the ride clock after a fight aboard: timeout, fight (840 s)");
-    Check(TravelLegs::AfterFailure(fight, FailReason::Timeout) == Recovery::Replan && AvoidsRide(fight),
-          "case 13: the replan leaves the ride's edge out");
+    Check(ReplansWithoutRide(fight, FailReason::Timeout), "case 13: the replan leaves the ride's edge out");
     Trip calm = Aboard();
     Step(calm, With(Seen(SEA_1, 20000, UnderWay(SEA_1)), Passenger::Lost));
     Check(Last(calm, TransportEvent::Lost, SHIP, 8), "case 13: no fight aboard: no fight row");
@@ -2647,6 +3792,23 @@ void CheckOffFirst()
 }
 }  // namespace
 
+// PA17a: the walk_start row's movement word, one case per word and the order
+void CheckWalkStartWord()
+{
+    Check(std::string(TravelLegs::WalkStartMovement(true, true, true, true, true)) == "flying",
+          "walk start word: flying wins over every other state");
+    Check(std::string(TravelLegs::WalkStartMovement(false, true, true, true, true)) == "falling",
+          "walk start word: falling wins over swimming, a transport and a mount");
+    Check(std::string(TravelLegs::WalkStartMovement(false, false, true, true, true)) == "swimming",
+          "walk start word: swimming wins over a transport and a mount");
+    Check(std::string(TravelLegs::WalkStartMovement(false, false, false, true, true)) == "transport",
+          "walk start word: a transport wins over a mount");
+    Check(std::string(TravelLegs::WalkStartMovement(false, false, false, false, true)) == "mounted",
+          "walk start word: mounted");
+    Check(std::string(TravelLegs::WalkStartMovement(false, false, false, false, false)) == "ground",
+          "walk start word: ground");
+}
+
 // The one expiry (NextDeadlineMs) per leg type and pending state: 0 ms left at the bound, overdue one ms after it
 void CheckNextDeadline()
 {
@@ -2665,7 +3827,7 @@ void CheckNextDeadline()
         {MakeLeg(LegType::StaticPortal, NODES[2], NODES[3], {2, 3}, 3.0f), 20000},
         {MakeLeg(LegType::Flight, NODES[5], NODES[6], {5, 6}, 200.0f, FARE), 460000},
         {MakeLeg(LegType::Fly, NODES[0], NODES[1], {0, 1}, 40.0f), 140000},
-        {MakeLeg(LegType::Hearth, NODES[0], NODES[3], {}, 10.0f), 40000},
+        {MakeLeg(LegType::Hearth, NODES[0], NODES[3], {}, 10.0f + TravelRoute::HEARTH_WORTH_SECONDS), 40000},
     };
     for (auto const& [leg, bound] : legs)
     {
@@ -2681,7 +3843,7 @@ void CheckNextDeadline()
         Decision const late = TravelLegs::StepLeg(trip, seen);
         Check(
             kept && late.act == Act::Fail &&
-                late.reason == (leg.type == LegType::Portal || leg.type == LegType::StaticPortal ? FailReason::Portal
+                late.reason == (leg.type == LegType::Portal || leg.type == LegType::StaticPortal ? FailReason::NoArrival
                                                                                                  : FailReason::Timeout),
             "next deadline: the follower fails " + type + " one ms past it, not at it");
     }
@@ -2720,6 +3882,323 @@ void CheckNextDeadline()
 
 // The rider's contact (WT70e-a): the zeppelins' exit deck points, where the ray found no deck while the vessel's mesh
 // held the bot, lost riders that stood there ahead of the docking (WT70g-c, `transport_lost`)
+// PA39b (G340): a bot aboard a vessel with no trip of its own gets off at the next stop by the get-off's rows; nobody
+// else owns its passage; after a give-up it begins again, one stuck_aboard per period
+void CheckVesselLeave()
+{
+    using TravelLegs::BeginOffFirst;
+    using TravelLegs::DecideVesselLeave;
+    using TravelLegs::OffStep;
+    using TravelLegs::StepOffFirst;
+    using TravelLegs::TransportEvent;
+    using TravelLegs::VesselLeave;
+    using TravelLegs::VesselLeaveFacts;
+
+    VesselLeaveFacts const aboard{VESSEL, false, false, false};
+    auto const with = [&aboard](auto change)
+    {
+        VesselLeaveFacts facts = aboard;
+        change(facts);
+        return DecideVesselLeave(facts);
+    };
+    Check(DecideVesselLeave(aboard) == VesselLeave::Begin, "vessel leave: aboard with no trip: the get-off begins");
+    Check(with([](VesselLeaveFacts& f) { f.underWay = true; }) == VesselLeave::Step,
+          "vessel leave: under way: it steps");
+    Check(with([](VesselLeaveFacts& f) { f.tripHeld = true; }) == VesselLeave::None && with(
+                                                                                           [](VesselLeaveFacts& f)
+                                                                                           {
+                                                                                               f.tripHeld = true;
+                                                                                               f.underWay = true;
+                                                                                           }) == VesselLeave::None,
+          "vessel leave: a held trip owns the passage (its own get-off), one under way is dropped");
+    Check(with([](VesselLeaveFacts& f) { f.owned = true; }) == VesselLeave::None,
+          "vessel leave: a follower at its master's vessel, a player's bot, a pending placement: not this rule");
+    Check(with([](VesselLeaveFacts& f) { f.aboardGuid = 0; }) == VesselLeave::None, "vessel leave: ashore: nothing");
+    Check(with(
+              [](VesselLeaveFacts& f)
+              {
+                  f.aboardGuid = 0;
+                  f.underWay = true;
+              }) == VesselLeave::Step,
+          "vessel leave: ashore with one under way: steps once more (the exit's sample ends it)");
+    // G412: a lift's or the tram's car is left by the same get-off where its stop records have leaving rows; a car
+    // without them would give a stuck_aboard every period
+    VesselLeaveFacts car = aboard;
+    car.car = true;
+    car.carLeaves = true;
+    Check(DecideVesselLeave(car) == VesselLeave::Begin,
+          "vessel leave: a car with leaving rows, no trip: the get-off begins (G412)");
+    car.carLeaves = false;
+    Check(DecideVesselLeave(car) == VesselLeave::None, "vessel leave: a car without leaving rows: nothing");
+    car.carLeaves = true;
+    car.tripHeld = true;
+    Check(DecideVesselLeave(car) == VesselLeave::None, "vessel leave: a car's rider with a trip: its own get-off");
+    car.tripHeld = false;
+    car.owned = true;
+    Check(DecideVesselLeave(car) == VesselLeave::None, "vessel leave: a car's owned rider: not this rule");
+
+    // The full sequence on a trip without legs: off_first, waits at sea, deck walk, crossing, ashore: left
+    Trip off;
+    Check(BeginOffFirst(off, SHIP, VESSEL, 300000, 1000) && Noted(off, 0, TransportEvent::OffFirst, SHIP, 300),
+          "vessel leave: a trip without legs: off_first, the period as its bound");
+    Check(StepOffFirst(off, GetOff(2000, PLACE, nullptr, UnderWay(SEA_1))) == OffStep::Wait,
+          "vessel leave: at sea: waits aboard");
+    Check(StepOffFirst(off, GetOff(5000, PLACE, &STOP_B, Docked(STOP_B, 250000))) == OffStep::Deck,
+          "vessel leave: the vessel stands at a stop: walks the deck to its leaving row");
+    Observation const atRow = GetOff(7000, DECK_B0, &STOP_B);
+    Check(StepOffFirst(off, atRow) == OffStep::Disembark, "vessel leave: on the deck point: crosses by the row");
+    TravelLegs::CrossIssued(off, atRow);
+    Check(StepOffFirst(off, With(Seen(DOCK_B0, 9000), Passenger::Exited)) == OffStep::Off && !off.offFirst.sinceMs,
+          "vessel leave: the acknowledged exit ends it");
+    TravelLegs::NoteLeft(off, SHIP, 1000, 9000);
+    Check(Words(off) == "off_first,cross,crossed,left" && Noted(off, 3, TransportEvent::Left, SHIP, 8) &&
+              off.legs.empty() && !off.legIdx,
+          "vessel leave: ashore: left (8 s since off_first); no leg touched");
+
+    // Bounded: a stop without rows a period long: stuck_aboard; the next check begins again (the glue's facts after a
+    // give-up: aboard the same vessel, none under way), so a bot that cannot leave tries at every stop of every period
+    // and leaves one stuck_aboard per period, never more
+    TC::Stop bare = STOP_B;
+    bare.leaveCount = 0;
+    Trip stuck;
+    BeginOffFirst(stuck, SHIP, VESSEL, 300000, 2000);
+    Check(StepOffFirst(stuck, GetOff(3000, PLACE, &bare, Docked(bare, 250000))) == OffStep::Wait &&
+              StepOffFirst(stuck, GetOff(302001, PLACE, &bare)) == OffStep::GiveUp &&
+              Noted(stuck, 1, TransportEvent::StuckAboard, SHIP, 300),
+          "vessel leave: no row a period long: stuck_aboard, given up");
+    VesselLeaveFacts const afterGiveUp{VESSEL, false, false, stuck.offFirst.sinceMs != 0};
+    Check(DecideVesselLeave(afterGiveUp) == VesselLeave::Begin,
+          "vessel leave: given up a period ago, still aboard: the next check begins again");
+    Trip again;
+    Check(BeginOffFirst(again, SHIP, VESSEL, 300000, 302002) &&
+              StepOffFirst(again, GetOff(302500, PLACE, &bare, Docked(bare, 250000))) == OffStep::Wait &&
+              StepOffFirst(again, GetOff(450000, PLACE, &bare)) == OffStep::Wait &&
+              StepOffFirst(again, GetOff(602003, PLACE, &bare)) == OffStep::GiveUp &&
+              Words(again) == "off_first,stuck_aboard",
+          "vessel leave: the second period: one off_first, one stuck_aboard, nothing between");
+    Check(std::string(TravelLegs::TransportSource(TransportEvent::Left)) == "left", "vessel leave: the word left");
+}
+
+// PA76 (G414): a rider whose every leaving row is refused by the deck path while it has not moved on the vessel
+// leaves that state by one defined exit, its hearthstone, within a bounded number of give-ups; a rider that crosses,
+// moves, or merely runs out of time is never touched. Driven as the glue (GetOffFirst) drives it: each tick
+// StepOffFirst, the deck walk's answer (RowRefused where the path is refused), then StrandedStep
+void CheckStranded()
+{
+    using TravelLegs::BeginOffFirst;
+    using TravelLegs::OffStep;
+    using TravelLegs::StepOffFirst;
+    using TravelLegs::Stone;
+    using TravelLegs::StrandedExit;
+    using TravelLegs::TransportEvent;
+
+    TravelLegs::Stranded rider;
+    struct Tick
+    {
+        OffStep step;
+        StrandedExit exit;
+    };
+    auto const tick = [&rider](Trip& trip, Observation const& seen, bool refuse, Stone stone)
+    {
+        std::uint8_t const boxed = trip.offFirst.boxed;
+        OffStep const step = StepOffFirst(trip, seen);
+        if (step == OffStep::Deck && refuse)
+            TravelLegs::RowRefused(trip, seen);
+        return Tick{step, TravelLegs::StrandedStep(rider, trip.offFirst, step, boxed, seen.offset, stone)};
+    };
+    // One get-off begun at t0 (a period of 300 s): stop B stands, its two leaving rows are walked for from `at`
+    // (refused or not), the period ends. exit: the bound's answer at the stop; end: the give-up's step
+    struct Run
+    {
+        Trip trip;
+        StrandedExit exit{StrandedExit::None};
+        OffStep end{OffStep::Wait};
+    };
+    auto const getOff = [&tick](std::uint32_t t0, TravelLifecycle::Point at, bool refuse, Stone stone = Stone::Ready)
+    {
+        Run run;
+        BeginOffFirst(run.trip, SHIP, VESSEL, 300000, t0);
+        for (Observation const& seen : {GetOff(t0 + 1000, at, &STOP_B, Docked(STOP_B, 250000)),
+                                        GetOff(t0 + 1500, at, &STOP_B), GetOff(t0 + 2000, at, &STOP_B)})
+        {
+            StrandedExit const exit = tick(run.trip, seen, refuse, stone).exit;
+            if (exit != StrandedExit::None)
+                run.exit = exit;
+        }
+        run.end = tick(run.trip, GetOff(t0 + 300001, at, &STOP_B), false, stone).step;
+        return run;
+    };
+    auto const strandedRows = [](Trip const& trip)
+    {
+        return std::count_if(trip.transportNotes.begin(), trip.transportNotes.end(),
+                             [](TravelLegs::TransportNote const& note)
+                             { return note.event == TransportEvent::StrandedHearth; });
+    };
+    constexpr std::uint32_t P = 301001;  // one get-off's span: the next begins right after its give-up
+
+    // (a) every row refused twice from one place: the third get-off's refusals at the stop take the hearthstone
+    Run const first = getOff(1000, PLACE, true);
+    Check(first.exit == StrandedExit::None && first.end == OffStep::GiveUp && rider.giveUps == 1 &&
+              Words(first.trip) == "off_first,cross_failed,cross_failed,stuck_aboard" && first.trip.offFirst.boxed == 1,
+          "stranded: a period with both rows refused: given up, counted once, no exit yet");
+    Run const second = getOff(1000 + P, PLACE, true);
+    Check(second.exit == StrandedExit::None && second.end == OffStep::GiveUp && rider.giveUps == 2,
+          "stranded: the second such period: counted twice; the exit waits for the stop's next refusals");
+    Run third = getOff(1000 + 2 * P, PLACE, true);
+    Check(third.exit == StrandedExit::Hearth, "stranded: then its rows refused again at the stop: the hearthstone");
+    TravelLegs::NoteStrandedExit(third.trip, rider, true);
+    Check(Last(third.trip, TransportEvent::StrandedHearth, SHIP, 1) &&
+              std::string(TravelLegs::TransportSource(TransportEvent::StrandedHearth)) == "stranded_hearth",
+          "stranded: the exit's row, stranded_hearth 1 (the cast began)");
+    Trip home;
+    BeginOffFirst(home, SHIP, VESSEL, 300000, 5000);
+    Check(tick(home, Seen(PIER_B, 6000, Gone()), false, Stone::Ready).step == OffStep::Lost && !rider.giveUps,
+          "stranded: the stone took it off (membership lost): the count ends");
+
+    // (b) one period refused, then a crossing tried at the next: never touched
+    rider = {};
+    getOff(1000, PLACE, true);
+    Trip tried;
+    BeginOffFirst(tried, SHIP, VESSEL, 300000, 1000 + P);
+    Observation const stands = GetOff(4000 + P, PLACE, &STOP_B, Docked(STOP_B, 250000));
+    Observation const atSecond = GetOff(6000 + P, DECK_B1, &STOP_B);
+    bool const crossTried = tick(tried, stands, true, Stone::Ready).step == OffStep::Deck &&
+                            tick(tried, atSecond, false, Stone::Ready).step == OffStep::Disembark;
+    TravelLegs::CrossIssued(tried, atSecond);
+    tick(tried, With(GetOff(7000 + P, DECK_B1, &STOP_B, Docked(STOP_B, 253000)), Passenger::Cancelled), false,
+         Stone::Ready);
+    Check(crossTried &&
+              tick(tried, GetOff(301002 + P, DECK_B1, &STOP_B), false, Stone::Ready).step == OffStep::GiveUp &&
+              !rider.giveUps && getOff(1000 + 2 * P, PLACE, true).exit == StrandedExit::None && rider.giveUps == 1,
+          "stranded: a crossing tried (then cancelled) ends the count; the next refused period counts from one");
+
+    // (c) give-ups by time alone (a car's short stand, a stop never stood at): never counted
+    rider = {};
+    Run const timeOne = getOff(1000, PLACE, false);
+    Run const timeTwo = getOff(1000 + P, PLACE, false);
+    Run const thenRefused = getOff(1000 + 2 * P, PLACE, true);
+    Check(timeOne.end == OffStep::GiveUp && timeTwo.end == OffStep::GiveUp && !timeTwo.trip.offFirst.boxed &&
+              thenRefused.exit == StrandedExit::None && rider.giveUps == 1,
+          "stranded: two give-ups by time without a refused row count nothing; the refused one after them counts one");
+
+    // (d) the bot moved between two give-ups: the count starts again at its new place
+    rider = {};
+    TravelLifecycle::Point const moved{-4.0f, 7.0f, 1.0f};  // 5 yd from PLACE
+    getOff(1000, PLACE, true);
+    Run const elsewhere = getOff(1000 + P, moved, true);
+    Check(elsewhere.exit == StrandedExit::None && rider.giveUps == 1 && rider.offset.y == 7.0f,
+          "stranded: refused from another place: counted from one there");
+    Check(getOff(1000 + 2 * P, moved, true).exit == StrandedExit::None && rider.giveUps == 2 &&
+              getOff(1000 + 3 * P, moved, true).exit == StrandedExit::Hearth &&
+              getOff(1000 + 4 * P, PLACE, true).exit == StrandedExit::None,
+          "stranded: two there, then the exit there; refused from the first place again: no exit");
+
+    // (e) a cooling stone (or a cast under way): waits aboard, the next stop's refusals cast it
+    rider = {};
+    getOff(1000, PLACE, true);
+    getOff(1000 + P, PLACE, true);
+    Run cooling = getOff(1000 + 2 * P, PLACE, true, Stone::Cooling);
+    Check(cooling.exit == StrandedExit::None && !strandedRows(cooling.trip) && rider.giveUps == 2 &&
+              getOff(1000 + 3 * P, PLACE, true).exit == StrandedExit::Hearth,
+          "stranded: the stone cools: no cast, no row; the next stop's refusals with the stone ready: the hearthstone");
+
+    // (f) no stone: nothing is done, its row once, never a cast
+    rider = {};
+    getOff(1000, PLACE, true);
+    getOff(1000 + P, PLACE, true);
+    Run bare = getOff(1000 + 2 * P, PLACE, true, Stone::Missing);
+    TravelLegs::NoteStrandedExit(bare.trip, rider, false);
+    Run bareAgain = getOff(1000 + 3 * P, PLACE, true, Stone::Missing);
+    TravelLegs::NoteStrandedExit(bareAgain.trip, rider, false);
+    Check(bare.exit == StrandedExit::Missing && Last(bare.trip, TransportEvent::StrandedHearth, SHIP, 0) &&
+              bareAgain.exit == StrandedExit::Missing && !strandedRows(bareAgain.trip),
+          "stranded: no stone: no cast; stranded_hearth 0 once, not again at the next period");
+}
+
+// G411: who stays on foot (TravelKeepsOnFoot's rule, TravelLegs::KeepsOnFoot) is one rule for every status: an
+// errand's tame or stable visit is one reason among the get-offs and the transport leg, not the errand's only answer
+void CheckTravelOnFoot()
+{
+    using TravelLegs::KeepsOnFoot;
+    using TravelLegs::OnFootFacts;
+
+    Trip const lift = StartedTrip({LiftLeg()}, 0);
+    Trip offFirst = StartedTrip({MakeLeg(LegType::Walk, PIER_A, PIER_B, {1, 3}, 20.0f)}, 0);
+    TravelLegs::BeginOffFirst(offFirst, SHIP, VESSEL, 300000, 2000);
+    Trip const walk = StartedTrip({MakeLeg(LegType::Walk, PIER_A, PIER_B, {1, 3}, 20.0f)}, 0);
+
+    OnFootFacts facts;
+    facts.trip = &lift;
+    Check(KeepsOnFoot(facts), "on foot: an errand's rider at its transport leg stays on foot (G411)");
+    facts.trip = &offFirst;
+    Check(KeepsOnFoot(facts), "on foot: an errand's rider getting off first stays on foot");
+    facts.trip = nullptr;
+    facts.vesselOff = true;
+    Check(KeepsOnFoot(facts), "on foot: an errand's rider on the trip-less get-off stays on foot");
+    facts.vesselOff = false;
+    facts.errandVisit = true;
+    Check(KeepsOnFoot(facts), "on foot: an errand's tame or stable visit, no trip: on foot");
+    facts.errandVisit = false;
+    facts.trip = &walk;
+    Check(!KeepsOnFoot(facts), "on foot: an errand's walking leg may mount");
+    facts.trip = nullptr;
+    Check(!KeepsOnFoot(facts), "on foot: an errand with no trip and no visit may mount");
+
+    OnFootFacts other;
+    other.trip = &lift;
+    Check(KeepsOnFoot(other), "on foot: any other status at its transport leg stays on foot");
+    other.trip = &walk;
+    Check(!KeepsOnFoot(other), "on foot: any other status on a walking leg may mount");
+    other.trip = nullptr;
+    Check(!KeepsOnFoot(other), "on foot: no trip, no get-off: may mount");
+}
+
+// PA91: what a transport leg lets start beside it (TravelLegs::HoldsUpkeep): no eat or drink from its dock on to its
+// end, unless the bot waits or rides with its docking foreseen more than UPKEEP_LEAD_MS ahead
+void CheckTravelUpkeep()
+{
+    using TravelLegs::Boarding;
+    using TravelLegs::HoldsUpkeep;
+    using TravelLegs::NO_DEADLINE;
+    using TravelLegs::UPKEEP_LEAD_MS;
+
+    std::int64_t const far = UPKEEP_LEAD_MS + 90000;
+    std::int64_t const near = UPKEEP_LEAD_MS - 10000;
+    Trip lift = StartedTrip({LiftLeg()}, 0);
+    Check(HoldsUpkeep(&lift, NO_DEADLINE), "upkeep: the walk to the lift's dock holds it");
+    lift.boarding = Boarding::Wait;
+    Check(HoldsUpkeep(&lift, NO_DEADLINE), "upkeep: a wait for a car without a window holds it (a short period)");
+    Check(HoldsUpkeep(&lift, 0), "upkeep: the car standing at the stop holds it");
+    lift.crossMs = 75202;
+    Check(HoldsUpkeep(&lift, far), "upkeep: a crossing under way holds it (Washamuz at 20652, PA91)");
+    lift.crossMs = 0;
+    lift.cancelled = true;
+    Check(HoldsUpkeep(&lift, far), "upkeep: a crossing cut, its verdict pending, holds it");
+    lift.cancelled = false;
+    lift.boarding = Boarding::Board;
+    Check(HoldsUpkeep(&lift, far), "upkeep: the boarding holds it");
+
+    Trip ship = StartedTrip({ShipLeg()}, 0);
+    ship.boarding = Boarding::Wait;
+    Check(!HoldsUpkeep(&ship, far), "upkeep: a wait for a vessel far off eats and drinks");
+    Check(HoldsUpkeep(&ship, near), "upkeep: a wait with the docking near holds it");
+    Check(HoldsUpkeep(&ship, NO_DEADLINE), "upkeep: a wait for a vessel not seen holds it");
+    ship.boarding = Boarding::Ride;
+    Check(!HoldsUpkeep(&ship, far), "upkeep: a ride far from its docking eats and drinks");
+    Check(HoldsUpkeep(&ship, near), "upkeep: a ride near its docking holds it");
+    ship.boarding = Boarding::Leave;
+    Check(HoldsUpkeep(&ship, far), "upkeep: the leave holds it");
+    ship.boarding = Boarding::Back;
+    Check(HoldsUpkeep(&ship, far), "upkeep: the way back holds it");
+
+    Trip offFirst = StartedTrip({MakeLeg(LegType::Walk, PIER_A, PIER_B, {1, 3}, 20.0f)}, 0);
+    TravelLegs::BeginOffFirst(offFirst, SHIP, VESSEL, 300000, 2000);
+    Check(HoldsUpkeep(&offFirst, NO_DEADLINE), "upkeep: the trip's get-off first holds it");
+    Trip const walk = StartedTrip({MakeLeg(LegType::Walk, PIER_A, PIER_B, {1, 3}, 20.0f)}, 0);
+    Check(!HoldsUpkeep(&walk, NO_DEADLINE), "upkeep: a walking leg eats and drinks");
+    Check(!HoldsUpkeep(nullptr, NO_DEADLINE), "upkeep: no trip eats and drinks");
+}
+
 void CheckDeckContact()
 {
     using TravelLifecycle::Contact;
@@ -3070,11 +4549,550 @@ void CheckNoPlaceWithinLead()
           "case 21: the far docking 5.2 s away: takes its place first");
 }
 
+// PA117c: a trip leaves its route for its goal near the goal, and joins it at a node ahead near its start
+// (TravelLegs::AskLeave, TakeLeave, AskJoin, TakeJoin, ShortcutFailed), against the invariant above PairYards: leave;
+// stay when the way is longer; a goal a floor away; join ahead; no answer or a longer way stays; asked once per
+// waypoint; only over walk legs; the changed walk still ends; a failed leave or join replans once and is not taken
+// again
+void CheckShortcuts()
+{
+    using TravelLegs::JoinCandidate;
+    using TravelLegs::NO_NODE;
+    using TravelLegs::Recovery;
+    using TravelLegs::Shortcut;
+    using TravelLegs::ShortcutAsk;
+    using TravelLegs::Waypoint;
+    // A road along x on map 0, a node every 50 yd; its links walk 55 yd (the graph's stored yards)
+    std::vector<Point> const road = {{0, 0.0f, 0.0f, 0.0f},
+                                     {0, 50.0f, 0.0f, 0.0f},
+                                     {0, 100.0f, 0.0f, 0.0f},
+                                     {0, 150.0f, 0.0f, 0.0f},
+                                     {0, 200.0f, 0.0f, 0.0f}};
+    auto const nodeAt = [&road](std::uint32_t index) { return road[index]; };
+    auto const linkYards = [](Waypoint const& from, Waypoint const& to)
+    { return from.node != NO_NODE && to.node != NO_NODE ? 55.0f : -1.0f; };
+    auto const straight = [](Waypoint const&, Waypoint const&) { return -1.0f; };
+    // The links' stored points: each 50 yd pair bends 11.46 yd aside at its middle, 55 yd walked (linkYards); the
+    // piece in hand on a held link is priced by them from the bot onward (pathing G509)
+    auto const storedOf = [&road](std::uint32_t from, std::uint32_t to)
+    {
+        Point const& a = road[from];
+        Point const& b = road[to];
+        return std::vector<Point>{a, {0, (a.x + b.x) / 2.0f, 11.456439f, 0.0f}, b};
+    };
+    auto const held = [&road, &storedOf](Waypoint const& from, Waypoint const& to, Point const& bot)
+    {
+        return from.node != NO_NODE && to.node != NO_NODE
+                   ? TravelLegs::StoredYardsLeft(storedOf(from.node, to.node), false, bot, road[to.node])
+                   : -1.0f;
+    };
+    auto const noHeld = [](Waypoint const&, Waypoint const&, Point const&) { return -1.0f; };
+    auto const same = [](Point const& a, Point const& b)
+    { return a.mapId == b.mapId && TravelRoute::Distance(a, b) < 0.01f; };
+    auto const nodes = [](Trip const& trip) { return trip.legs[trip.legIdx].nodes; };
+    using Nodes = std::vector<std::uint32_t>;
+    Point const start{0, -30.0f, 0.0f, 0.0f};
+    Point const goal{0, 210.0f, 60.0f, 0.0f};
+    // One walk leg: waypoints 0 the start, 1-5 the nodes 0-4, 6 the goal
+    auto const walkTrip = [&](Point const& from, Point const& to)
+    {
+        Trip trip;
+        trip.legs = {MakeLeg(LegType::Walk, from, to, {0, 1, 2, 3, 4}, 40.0f)};
+        TravelLegs::StartLeg(trip, 0, 1000, nodeAt);
+        return trip;
+    };
+
+    // Leave (PA.26 item 2: by the route's rest, never the straight line): at node 2, heading for node 3, the rest 55
+    // (the held link) + 55 + 60.8 straight to the goal = 170.8 is over LEAVE_YARDS though the goal is 125 yd straight:
+    // not asked, the waypoint stays unasked. Halfway along the held link the rest is 27.5 + 55 + 60.8 = 143.3: asked
+    // with it as the bound
+    auto const within = [](float a, float b) { return std::fabs(a - b) < 0.05f; };
+    Point const onLink{0, 125.0f, 11.456439f, 0.0f};
+    Trip left = walkTrip(start, goal);
+    left.next = 4;
+    Check(!TravelLegs::AskLeave(left, road[2], nodeAt, linkYards, held) && left.leaveAsked == 0,
+          "leave: not asked at a route's rest of 171 yd, the goal 125 yd straight away");
+    std::optional<ShortcutAsk> const ask = TravelLegs::AskLeave(left, onLink, nodeAt, linkYards, held);
+    Check(ask && same(ask->to, goal) && within(ask->boundYards, 143.33f),
+          "leave: asked at a route's rest of 143 yd, the rest its bound");
+    Check(left.leaveAsked == 4 && !TravelLegs::AskLeave(left, onLink, nodeAt, linkYards, held),
+          "leave: asked once per waypoint");
+    std::uint32_t const clockBefore = TravelLegs::WalkTimeoutMs(left, left.legs[0]);
+    Check(ask && TravelLegs::TakeLeave(left, *ask, 130.0f), "leave: a way of 130 walked yd is taken");
+    Check(left.legs.size() == 1 && same(left.legs[0].to, goal) && left.waypoints.size() == 5 && left.next == 4 &&
+              same(left.waypoints[4].at, goal) && left.waypoints[4].node == NO_NODE && nodes(left) == Nodes{0, 1, 2},
+          "leave: the walk heads from node 2 to the goal; nodes 3 and 4 are no waypoints, the leg's nodes the passed");
+    Check(left.shortcut == Shortcut::Leave && left.shortcutAt == 4 && left.shortcutNode == 4 &&
+              left.shortcutSkipped == 2 && left.joinAsked == 4,
+          "leave: the change names the last node not walked onto (4) and the 2 nodes skipped");
+    std::vector<Waypoint> const again = TravelLegs::Waypoints(left.legs[0], nodeAt);
+    bool sameWaypoints = again.size() == left.waypoints.size();
+    for (std::size_t index = 0; sameWaypoints && index < again.size(); ++index)
+        sameWaypoints =
+            same(again[index].at, left.waypoints[index].at) && again[index].node == left.waypoints[index].node;
+    Check(sameWaypoints, "leave: the changed leg's own waypoints are the trip's");
+    Check(TravelLegs::WaypointReach(left, 4) == TravelLegs::GOAL_YARDS && TravelLegs::WalksOffGraph(left) &&
+              TravelLegs::StuckEdge(left).first == NO_NODE,
+          "leave: the goal is reached as the route's end, by a walk off the graph, on no graph edge");
+    Check(TravelLegs::WalkTimeoutMs(left, left.legs[0]) >= clockBefore &&
+              TravelLegs::WalkTimeoutMs(left, left.legs[0]) >= 130.0f / TravelLegs::WALK_FLOOR_SPEED * 1000.0f,
+          "leave: the walk's clock is not shortened and covers the way's yards");
+    Trip overdue = left;
+    Trip walking = left;
+    Decision const toGoal = Step(walking, At(road[2], 2000));
+    Check(toGoal.act == Act::Walk && same(toGoal.target, goal), "leave: the follower walks to the goal itself");
+    Check(Step(walking, At({0, 205.0f, 58.0f, 0.0f}, 3000)).act == Act::Done &&
+              TravelLegs::Advance(walking, At({0, 205.0f, 58.0f, 0.0f}, 3000), nodeAt).act == Act::Arrived,
+          "leave: within GOAL_YARDS of the goal the trip arrives");
+    std::uint32_t const pastClock = 1000 + TravelLegs::WalkTimeoutMs(overdue, overdue.legs[0]) + 1;
+    Decision const stalled = Step(overdue, At(road[2], pastClock));
+    Check(stalled.act == Act::Fail && stalled.reason == FailReason::NoWalk,
+          "leave: a walk that does not carry the bot ends at its clock (NoWalk)");
+
+    // Leave across two walk legs: the second is dropped and its seconds join the first's clock
+    Trip twoLegs;
+    twoLegs.legs = {MakeLeg(LegType::Walk, start, road[3], {0, 1, 2, 3}, 20.0f),
+                    MakeLeg(LegType::Walk, road[3], goal, {3, 4}, 25.0f)};
+    TravelLegs::StartLeg(twoLegs, 0, 1000, nodeAt);
+    twoLegs.next = 4;
+    std::optional<ShortcutAsk> const askTwo = TravelLegs::AskLeave(twoLegs, onLink, nodeAt, linkYards, held);
+    Check(askTwo && within(askTwo->boundYards, 143.33f) && TravelLegs::TakeLeave(twoLegs, *askTwo, 140.0f) &&
+              twoLegs.legs.size() == 1 && twoLegs.legs[0].seconds == 45.0f && same(twoLegs.legs[0].to, goal) &&
+              twoLegs.shortcutNode == 4 && twoLegs.shortcutSkipped == 2,
+          "leave over two walk legs: one leg to the goal with both legs' 45 s; node 3 counted once");
+
+    // Leave before the first node, on a one-leg route: the rest 31.6 + 55 + 60.8 = 147.5
+    Point const offRoad{0, 160.0f, 30.0f, 0.0f};
+    Trip first;
+    first.legs = {MakeLeg(LegType::Walk, offRoad, goal, {3, 4}, 30.0f)};
+    TravelLegs::StartLeg(first, 0, 1000, nodeAt);
+    std::optional<ShortcutAsk> const askFirst = TravelLegs::AskLeave(first, offRoad, nodeAt, linkYards, held);
+    Check(askFirst && TravelLegs::TakeLeave(first, *askFirst, 95.0f) && first.waypoints.size() == 2 &&
+              nodes(first).empty() && first.shortcutSkipped == 2 && TravelLegs::WalksOffGraph(first),
+          "leave from the start: a walk straight to the goal, no node walked onto");
+
+    // Stay when the way is longer: at node 3 heading for node 4; the rest 55 (the held link) + 60.8 = 115.8 bounds the
+    // ask
+    Trip longer = walkTrip(start, goal);
+    longer.next = 5;
+    std::optional<ShortcutAsk> const askLonger = TravelLegs::AskLeave(longer, road[3], nodeAt, linkYards, held);
+    Trip shorter = longer;
+    Check(askLonger && std::fabs(askLonger->boundYards - 115.83f) < 0.05f,
+          "leave: the route's rest of 116 yd bounds it");
+    Check(askLonger && !TravelLegs::TakeLeave(longer, *askLonger, 120.0f) && longer.waypoints.size() == 7 &&
+              longer.shortcut == Shortcut::None && same(longer.legs[0].to, goal) && nodes(longer).size() == 5,
+          "stay: a way of 120 walked yd, within LEAVE_YARDS, is longer than the route's rest");
+    Check(askLonger && TravelLegs::TakeLeave(shorter, *askLonger, 100.0f), "leave: a way of 100 is not longer");
+    Trip noWay = walkTrip(start, goal);
+    noWay.next = 5;
+    std::optional<ShortcutAsk> const askNoWay = TravelLegs::AskLeave(noWay, road[3], nodeAt, linkYards, held);
+    Check(askNoWay && !TravelLegs::TakeLeave(noWay, *askNoWay, std::nullopt) && noWay.waypoints.size() == 7,
+          "stay: the mesh found no way");
+
+    // G509: the held link from node 3 to node 4 climbs aside, 40 yd out and 64.03 back (104.03 walked, 50 straight;
+    // the Goldshire inn's stair link walks 86.9 against 23). The piece in hand is its stored points from the bot on
+    std::vector<Point> const stairs = {road[3], {0, 150.0f, 40.0f, 0.0f}, road[4]};
+    std::vector<Point> const stairsBack = {road[4], {0, 150.0f, 40.0f, 0.0f}, road[3]};
+    Check(within(TravelLegs::StoredYardsLeft(stairs, false, road[3], road[4]), 104.03f) &&
+              within(TravelLegs::StoredYardsLeft(stairsBack, true, road[3], road[4]), 104.03f) &&
+              within(TravelLegs::StoredYardsLeft(stairs, false, {0, 140.0f, 0.0f, 0.0f}, road[4]), 104.03f),
+          "G509: at the link's start, or behind it, the whole stored line (either walking order)");
+    Check(within(TravelLegs::StoredYardsLeft(stairs, false, {0, 150.0f, 38.0f, 0.0f}, road[4]), 66.03f) &&
+              within(TravelLegs::StoredYardsLeft(stairs, false, {0, 175.0f, 20.0f, 0.0f}, road[4]), 32.02f),
+          "G509: on the link, the line past the bot's foot (66.03 out, not 62.8 straight; 32.02 back, not 104.03 - "
+          "32.02 = 72.0 from the link's start)");
+    Check(within(TravelLegs::StoredYardsLeft(stairs, false, {0, 230.0f, 0.0f, 0.0f}, road[4]), 30.0f) &&
+              within(TravelLegs::StoredYardsLeft(std::vector<Point>{}, false, road[3], road[4]), 50.0f),
+          "G509: never below the straight line (a bot past the far node; no stored points)");
+    auto const stairsYards = [&stairs, &road](Waypoint const& from, Waypoint const& to, Point const& bot)
+    { return from.node == 3 && to.node == 4 ? TravelLegs::StoredYardsLeft(stairs, false, bot, road[4]) : -1.0f; };
+    Trip climb = walkTrip(start, goal);
+    climb.next = 5;
+    Check(!TravelLegs::AskLeave(climb, road[3], nodeAt, straight, stairsYards) && climb.leaveAsked == 0,
+          "G509, PA.26 item 2: at node 3 the stairs' rest 104.03 + 60.83 = 164.9 is over LEAVE_YARDS, the goal 64 yd "
+          "straight: not asked");
+    Trip climbing = walkTrip(start, goal);
+    climbing.next = 5;
+    Point const onStairs{0, 175.0f, 20.0f, 0.0f};
+    std::optional<ShortcutAsk> const askClimbing =
+        TravelLegs::AskLeave(climbing, onStairs, nodeAt, straight, stairsYards);
+    Check(
+        askClimbing && within(askClimbing->boundYards, 92.85f) && !TravelLegs::TakeLeave(climbing, *askClimbing, 95.0f),
+        "G509: halfway back the rest 32.02 + 60.83 = 92.85 stays a lower bound: a way of 95 stays");
+
+    // A goal a floor away, straight above the road beside node 3 (no stored link yards: the rest is straight)
+    Point const floor{0, 140.0f, 5.0f, 9.0f};
+    Trip upstairs = walkTrip(start, floor);
+    upstairs.next = 4;
+    Check(!TravelLegs::AskLeave(upstairs, road[2], nodeAt, straight, noHeld) && upstairs.waypoints.size() == 7,
+          "floor: 41 yd straight, the route's rest 161: not asked");
+    upstairs.next = 5;
+    std::optional<ShortcutAsk> const askUpNear = TravelLegs::AskLeave(upstairs, road[3], nodeAt, straight, noHeld);
+    Check(askUpNear && askUpNear->boundYards < 115.0f && !TravelLegs::TakeLeave(upstairs, *askUpNear, 130.0f) &&
+              upstairs.waypoints.size() == 7,
+          "floor: 14 yd straight, 130 walked, within LEAVE_YARDS but over the route's rest of 111: stays");
+
+    // Not asked: the goal farther than LEAVE_YARDS straight; already heading for the goal; a portal left; a failed
+    // leave
+    Trip distant = walkTrip(start, goal);
+    Check(!TravelLegs::AskLeave(distant, start, nodeAt, linkYards, held) && distant.leaveAsked == 0,
+          "not asked: the goal 247 yd straight away; the waypoint stays unasked for the bot's approach");
+    Trip last = walkTrip(start, goal);
+    last.next = 6;
+    Check(!TravelLegs::AskLeave(last, road[4], nodeAt, linkYards, held), "not asked: no node left to walk onto");
+    Trip portal;
+    portal.legs = {MakeLeg(LegType::Walk, start, road[2], {0, 1, 2}, 20.0f),
+                   MakeLeg(LegType::Portal, road[2], road[3], {2, 3}, 3.0f),
+                   MakeLeg(LegType::Walk, road[3], goal, {3, 4}, 10.0f)};
+    TravelLegs::StartLeg(portal, 0, 1000, nodeAt);
+    portal.next = 3;
+    Check(!TravelLegs::AskLeave(portal, {0, 95.0f, 0.0f, 0.0f}, nodeAt, linkYards, held),
+          "not asked: a portal leg is left");
+    Trip refused = walkTrip(start, goal);
+    refused.next = 4;
+    refused.leaveFailed = true;
+    Check(!TravelLegs::AskLeave(refused, road[2], nodeAt, linkYards, held), "not asked: a leave failed on the trip");
+
+    // Join ahead (PA.26 item 2: by the route's yards up to the node, never the straight line): 28 yd beside the road's
+    // start; the route 28.3 to node 0, then 55 a link (node 1 83.3, node 2 138.3, node 3 193.3, straight 61 within
+    // LEAVE_YARDS but not asked)
+    Point const beside{0, 20.0f, 20.0f, 0.0f};
+    Point const away{0, 400.0f, 0.0f, 0.0f};
+    Trip joined = walkTrip(beside, away);
+    std::vector<JoinCandidate> const candidates = TravelLegs::AskJoin(joined, beside, linkYards);
+    Check(candidates.size() == 2 && candidates[0].node == 2 && candidates[1].node == 1 &&
+              within(candidates[0].ask.boundYards, 138.28f) && within(candidates[1].ask.boundYards, 83.28f) &&
+              candidates[0].index == 3,
+          "join: nodes 1 and 2, within LEAVE_YARDS of route, are asked, the farthest first, their route's yards the "
+          "bound");
+    Check(joined.joinAsked == 1 && TravelLegs::AskJoin(joined, beside, linkYards).empty(), "join: asked once per leg");
+    Check(TravelLegs::TakeJoin(joined, candidates, {140.0f, 70.0f}),
+          "join: node 2's way is longer than the route up to it: node 1 is taken");
+    Check(joined.next == 1 && joined.waypoints.size() == 6 && joined.waypoints[1].node == 1 &&
+              nodes(joined) == Nodes{1, 2, 3, 4} && joined.shortcut == Shortcut::Join && joined.shortcutAt == 1 &&
+              joined.shortcutNode == 1 && joined.shortcutSkipped == 1 && joined.leaveAsked == 0,
+          "join: the walk heads from the start to node 1; node 0 is no waypoint");
+    Check(TravelLegs::WalksOffGraph(joined) && TravelLegs::StuckEdge(joined).first == NO_NODE,
+          "join: a walk off the graph, on no graph edge");
+    Trip joinWalk = joined;
+    Decision const toJoin = Step(joinWalk, At(beside, 2000));
+    Check(toJoin.act == Act::Walk && same(toJoin.target, road[1]), "join: the follower walks to node 1");
+    Check(!TravelLegs::AskLeave(joinWalk, beside, nodeAt, linkYards, held), "join: the goal 380 yd away is no leave");
+
+    // Join onto the goal's node (pathing PA115e): the leg ends on node 2, so that join's walk is the goal walk, bounded
+    // as it is (GoTo::ApproachBound, 100 given here): its way of 120 within the route's 138.3 is too long, node 1 wins
+    Trip ontoGoal;
+    ontoGoal.legs = {MakeLeg(LegType::Walk, beside, road[2], {0, 1, 2}, 40.0f)};
+    TravelLegs::StartLeg(ontoGoal, 0, 1000, nodeAt);
+    std::vector<JoinCandidate> goalCandidates = TravelLegs::AskJoin(ontoGoal, beside, linkYards);
+    TravelLegs::BoundGoalJoin(ontoGoal, goalCandidates, 100.0f);
+    Check(goalCandidates.size() == 2 && goalCandidates[0].node == 2 &&
+              TravelLegs::IsGoalWaypoint(ontoGoal, goalCandidates[0].index) &&
+              within(goalCandidates[0].ask.boundYards, 100.0f) && within(goalCandidates[1].ask.boundYards, 83.28f),
+          "join onto the goal's node: bounded as the goal walk; node 1 by its route");
+    Check(TravelLegs::TakeJoin(ontoGoal, goalCandidates, {120.0f, 70.0f}) && ontoGoal.shortcutNode == 1,
+          "join onto the goal's node: a way beyond the goal walk's bound is not taken; node 1 is");
+
+    // Join stays: the route 39 to node 0, node 1 94, node 2 149 (bound 150); node 3, 204 by the route and 125 straight,
+    // is not asked
+    Point const besideStart{0, 25.0f, 30.0f, 0.0f};
+    Trip stay = walkTrip(besideStart, away);
+    Trip noJoinWay = stay;
+    std::vector<JoinCandidate> const stayCandidates = TravelLegs::AskJoin(stay, besideStart, linkYards);
+    Check(stayCandidates.size() == 2 && stayCandidates[0].node == 2 && stayCandidates[1].node == 1,
+          "join: nodes 1-2 within LEAVE_YARDS of route are asked, not node 3 125 yd straight");
+    Check(!TravelLegs::TakeJoin(stay, stayCandidates, {149.5f, 95.0f}) && stay.waypoints.size() == 7 &&
+              stay.shortcut == Shortcut::None && nodes(stay).size() == 5,
+          "join: each way longer than the route up to its node: stays");
+    Check(!TravelLegs::TakeJoin(noJoinWay, stayCandidates, {std::nullopt, std::nullopt}) &&
+              noJoinWay.waypoints.size() == 7,
+          "join: the mesh found no way: stays");
+    Trip atNode = walkTrip(road[0], away);
+    Trip onward = walkTrip(beside, away);
+    onward.next = 2;
+    Trip joinRefused = walkTrip(beside, away);
+    joinRefused.joinFailed = true;
+    Check(TravelLegs::AskJoin(atNode, road[0], linkYards).empty() &&
+              TravelLegs::AskJoin(onward, road[0], linkYards).empty() &&
+              TravelLegs::AskJoin(joinRefused, beside, linkYards).empty(),
+          "join: not asked from a node, past the first waypoint, or after a failed join");
+
+    // PA163 (pathing PA.51): a link's stored points count as route points. The three trips' shapes: a long first link
+    // whose node lies behind the bot (PA162 a11 432 yd, a15 354 yd), the route passing its goal on a long link (a22)
+    auto const longLink = [](float length, std::uint32_t segments)
+    {
+        std::vector<Point> points;
+        for (std::uint32_t index = 0; index <= segments; ++index)
+            points.push_back({0, length * static_cast<float>(index) / static_cast<float>(segments), 0.0f, 0.0f});
+        return points;
+    };
+    auto const longJoin = [&](float length, std::uint32_t segments, Point const& bot)
+    {
+        std::vector<Point> const points = longLink(length, segments);
+        std::vector<Point> const nodePoints = {points.front(), points.back(), {0, length + 80.0f, 0.0f, 0.0f}};
+        auto const at = [&nodePoints](std::uint32_t index) { return nodePoints[index]; };
+        auto const yards = [length](Waypoint const& from, Waypoint const& to)
+        { return from.node == 0 && to.node == 1 ? length : -1.0f; };
+        auto const linkOf = [&points](Waypoint const& from, Waypoint const& to)
+        {
+            TravelLegs::StoredLink link;
+            if (from.node == 0 && to.node == 1)
+                link.points = points;
+            return link;
+        };
+        Trip trip;
+        trip.legs = {MakeLeg(LegType::Walk, bot, {0, length + 80.0f, 40.0f, 0.0f}, {0, 1, 2}, 60.0f)};
+        TravelLegs::StartLeg(trip, 0, 1000, at);
+        std::vector<JoinCandidate> const candidates = TravelLegs::AskJoinOn(trip, bot, yards, linkOf);
+        return std::pair{trip, candidates};
+    };
+    // a11: 14 yd beside a 432 yd first link whose node 0 lies behind: the join is a stored point ahead of the foot
+    {
+        Point const bot{0, 20.0f, 14.0f, 0.0f};
+        auto [trip, candidates] = longJoin(432.0f, 12, bot);
+        Check(candidates.size() == 1 && candidates[0].ask.point == 4 && candidates[0].node == 1 &&
+                  candidates[0].ask.linkFrom == 0 && candidates[0].ask.linkTo == 1 && candidates[0].index == 2 &&
+                  within(candidates[0].ask.to.x, 144.0f) && within(candidates[0].ask.boundYards, 129.26f),
+              "join on a 432 yd first link: the farthest stored point ahead of the foot within LEAVE_YARDS, not the "
+              "node");
+        std::vector<Point> const before = {trip.waypoints[1].at};
+        Check(
+            TravelLegs::TakeJoin(trip, candidates, {100.0f}) && trip.next == 1 && trip.waypoints.size() == 5 &&
+                trip.waypoints[1].node == 0 && within(trip.waypoints[1].at.x, 144.0f) &&
+                trip.shortcut == Shortcut::Join && trip.shortcutNode == 1 && trip.shortcutSkipped == 0 &&
+                before[0].x < 1.0f,
+            "join on a stored point: the walk heads for the point, never the node behind the bot; the link's far node "
+            "follows");
+        Trip walkOn = trip;
+        Decision const toPoint = Step(walkOn, At(bot, 2000));
+        Check(toPoint.act == Act::Walk && within(toPoint.target.x, 144.0f),
+              "join on a stored point: the follower walks to it");
+    }
+    // a15: 354 yd, the bot 44 yd beside the link
+    {
+        Point const bot{0, 40.0f, 44.0f, 0.0f};
+        auto const [trip, candidates] = longJoin(354.0f, 12, bot);
+        Check(candidates.size() == 1 && candidates[0].ask.point != TravelWalk::NO_POINT &&
+                  candidates[0].ask.to.x > bot.x && candidates[0].ask.boundYards < TravelLegs::LEAVE_YARDS &&
+                  candidates[0].ask.linkFrom == 0,
+              "join on a 354 yd first link: a stored point ahead of the foot, never the node");
+        Trip way = trip;
+        Check(!TravelLegs::TakeJoin(way, candidates, {candidates[0].ask.boundYards + 1.0f}) &&
+                  way.waypoints.size() == 5 && way.shortcut == Shortcut::None && within(way.waypoints[1].at.x, 0.0f),
+              "join on a stored point: a mesh way over its bound keeps the route");
+    }
+    // a22: the route passes its goal on a long link and goes on: the leave is asked at the link's point nearest the
+    // goal
+    {
+        std::vector<Point> const points = longLink(432.0f, 12);
+        std::vector<Point> const nodePoints = {points.front(), points.back(), {0, 900.0f, 0.0f, 0.0f}};
+        auto const at = [&nodePoints](std::uint32_t index) { return nodePoints[index]; };
+        auto const yards = [](Waypoint const& from, Waypoint const& to)
+        {
+            if (from.node == 0 && to.node == 1)
+                return 432.0f;
+            return from.node != NO_NODE && to.node != NO_NODE ? 468.0f : -1.0f;
+        };
+        auto const piece = [&points, &nodePoints](Waypoint const& from, Waypoint const& to, Point const& bot)
+        {
+            return from.node == 0 && to.node == 1 ? TravelLegs::StoredYardsLeft(points, false, bot, nodePoints[1])
+                                                  : -1.0f;
+        };
+        bool roads = false;
+        auto const linkOf = [&points, &roads](Waypoint const& from, Waypoint const& to)
+        {
+            TravelLegs::StoredLink link;
+            if (from.node == 0 && to.node == 1)
+            {
+                link.points = points;
+                link.road = roads;
+            }
+            return link;
+        };
+        Point const goalAt{0, 300.0f, 20.0f, 0.0f};
+        auto const route = [&]()
+        {
+            Trip trip;
+            trip.legs = {MakeLeg(LegType::Walk, {0, -50.0f, 0.0f, 0.0f}, goalAt, {0, 1, 2}, 60.0f)};
+            TravelLegs::StartLeg(trip, 0, 1000, at);
+            trip.next = 2;  // heading for node 1 on the long link
+            return trip;
+        };
+        Point const bot{0, 200.0f, 5.0f, 0.0f};
+        Trip plain = route();
+        Check(!TravelLegs::AskLeave(plain, bot, at, yards, piece) && plain.leaveAsked == 0,
+              "leave: the route's rest past the goal and back is over LEAVE_YARDS without the link's points");
+        std::optional<TravelLegs::ShortcutAsk> const leave =
+            TravelLegs::AskLeaveOn(plain, bot, at, yards, piece, linkOf);
+        Check(leave && leave->point == 6 && leave->linkFrom == 0 && leave->linkTo == 1 &&
+                  leave->boundYards == TravelLegs::LEAVE_YARDS && plain.leaveAsked == plain.next,
+              "leave: asked at the long link's stored point nearest the goal (103 yd by its straight line); the bound "
+              "is the route's real rest through the goal, at most LEAVE_YARDS (PA167)");
+        // roads (PA.51): the link's yards count 3 times: not asked where it is off the road, asked further along
+        roads = true;
+        Point const earlier{0, 170.0f, 5.0f, 0.0f};
+        roads = false;
+        Trip offAt = route();
+        bool const offAsked = TravelLegs::AskLeaveOn(offAt, earlier, at, yards, piece, linkOf).has_value();
+        roads = true;
+        Trip onRoad = route();
+        Check(offAsked && !TravelLegs::AskLeaveOn(onRoad, earlier, at, yards, piece, linkOf) && onRoad.leaveAsked == 0,
+              "leave: off the road the place is asked, on a road link it is not asked yet");
+        Trip later = route();
+        Point const further{0, 260.0f, 5.0f, 0.0f};
+        Check(TravelLegs::AskLeaveOn(later, further, at, yards, piece, linkOf).has_value(),
+              "leave: on a road the leave is asked later along the link");
+        // PA163b: points stored against the walking order (a link read from its far node) give the same ask
+        auto const reversedOf = [&points](Waypoint const& from, Waypoint const& to)
+        {
+            TravelLegs::StoredLink link;
+            if (from.node == 0 && to.node == 1)
+            {
+                link.points.assign(points.rbegin(), points.rend());
+                link.reversed = true;
+            }
+            return link;
+        };
+        Trip backwards = route();
+        std::optional<TravelLegs::ShortcutAsk> const same =
+            TravelLegs::AskLeaveOn(backwards, bot, at, yards, piece, reversedOf);
+        Check(same && same->point == 6 && same->boundYards == TravelLegs::LEAVE_YARDS,
+              "leave: a link stored against the walking order is read in walking order");
+    }
+    // PA167 (pa117c-ends/upstairs-inn): a goal up stairs beside a link's end. The stored points' least route yards
+    // plus straight line to the goal is the bot's own, about 62 yd: that decides only that the leave is asked. The way
+    // up is longer than any such line; the bound is the route's real rest through the goal, 80 + 25.4 = 105.4: a way
+    // of 95 is taken, one of 110 is not
+    {
+        std::vector<Point> points;
+        for (int index = 0; index <= 6; ++index)
+            points.push_back({0, 20.0f * static_cast<float>(index), 0.0f, 0.0f});
+        std::vector<Point> const nodePoints = {points.front(), points.back()};
+        auto const at = [&nodePoints](std::uint32_t index) { return nodePoints[index]; };
+        auto const yards = [](Waypoint const& from, Waypoint const& to)
+        { return from.node == 0 && to.node == 1 ? 120.0f : -1.0f; };
+        auto const piece = [&points, &nodePoints](Waypoint const& from, Waypoint const& to, Point const& bot)
+        {
+            return from.node == 0 && to.node == 1 ? TravelLegs::StoredYardsLeft(points, false, bot, nodePoints[1])
+                                                  : -1.0f;
+        };
+        auto const linkOf = [&points](Waypoint const& from, Waypoint const& to)
+        {
+            TravelLegs::StoredLink link;
+            if (from.node == 0 && to.node == 1)
+                link.points = points;
+            return link;
+        };
+        Point const upstairs{0, 100.0f, 10.0f, 12.0f};
+        auto const route = [&]()
+        {
+            Trip trip;
+            trip.legs = {MakeLeg(LegType::Walk, {0, -20.0f, 0.0f, 0.0f}, upstairs, {0, 1}, 30.0f)};
+            TravelLegs::StartLeg(trip, 0, 1000, at);
+            trip.next = 2;  // heading for node 1
+            return trip;
+        };
+        Point const bot{0, 40.0f, 0.0f, 0.0f};
+        Trip taken = route();
+        std::optional<TravelLegs::ShortcutAsk> const ask = TravelLegs::AskLeaveOn(taken, bot, at, yards, piece, linkOf);
+        Check(ask && ask->point != TravelWalk::NO_POINT && std::fabs(ask->boundYards - 105.38f) < 0.1f &&
+                  TravelLegs::TakeLeave(taken, *ask, 95.0f) && taken.shortcut == Shortcut::Leave,
+              "leave up stairs: asked by a stored point's 62 yd; the way of 95 within the route's real rest of 105.4 "
+              "is taken");
+        Trip kept = route();
+        std::optional<TravelLegs::ShortcutAsk> const askKept =
+            TravelLegs::AskLeaveOn(kept, bot, at, yards, piece, linkOf);
+        Check(askKept && !TravelLegs::TakeLeave(kept, *askKept, 110.0f) && kept.shortcut == Shortcut::None &&
+                  kept.leaveAsked == kept.next && !TravelLegs::AskLeaveOn(kept, bot, at, yards, piece, linkOf),
+              "leave up stairs: a way of 110, over the route's real rest, stays; asked once at the waypoint");
+    }
+    // roads (PA.51): a road's yards count 5 times in a join: it is joined sooner than the same way off the road
+    {
+        Point const bot{0, 0.0f, 0.0f, 0.0f};
+        std::vector<Point> const nodePoints = {{0, 30.0f, 0.0f, 0.0f}, {0, 130.0f, 0.0f, 0.0f}};
+        std::vector<Point> points;
+        for (int index = 0; index <= 5; ++index)
+            points.push_back({0, 30.0f + 20.0f * static_cast<float>(index), 0.0f, 0.0f});
+        auto const at = [&nodePoints](std::uint32_t index) { return nodePoints[index]; };
+        auto const yards = [](Waypoint const& from, Waypoint const& to)
+        { return from.node != NO_NODE && to.node != NO_NODE ? 100.0f : -1.0f; };
+        bool roads = true;
+        auto const linkOf = [&points, &roads](Waypoint const&, Waypoint const&)
+        {
+            TravelLegs::StoredLink link;
+            link.points = points;
+            link.road = roads;
+            return link;
+        };
+        auto const joinTrip = [&]()
+        {
+            Trip trip;
+            trip.legs = {MakeLeg(LegType::Walk, bot, {0, 500.0f, 0.0f, 0.0f}, {0, 1}, 60.0f)};
+            TravelLegs::StartLeg(trip, 0, 1000, at);
+            return trip;
+        };
+        Trip road = joinTrip();
+        std::vector<JoinCandidate> const onRoad = TravelLegs::AskJoinOn(road, bot, yards, linkOf);
+        roads = false;
+        Trip off = joinTrip();
+        std::vector<JoinCandidate> const offRoad = TravelLegs::AskJoinOn(off, bot, yards, linkOf);
+        Check(onRoad.size() == 1 && onRoad[0].ask.point == 1 && within(onRoad[0].ask.to.x, 50.0f),
+              "join: a road past an off-road node is joined on the road, 20 yd along it (5 times the yards)");
+        Check(offRoad.size() == 2 && offRoad[0].ask.point == TravelWalk::NO_POINT && offRoad[1].ask.point == 4 &&
+                  within(offRoad[1].ask.to.x, 110.0f),
+              "join: the same way off the road is joined at its node, farther along");
+    }
+
+    // A failed leave: one replan outside MAX_REPLANS, no refused end; the replan's route takes no leave
+    Trip failedLeave = overdue;
+    failedLeave.replans = TravelLegs::MAX_REPLANS;
+    Check(TravelLegs::AfterFailure(failedLeave, FailReason::NoWalk) == Recovery::Replan && failedLeave.leaveFailed &&
+              !failedLeave.endRefused && failedLeave.replans == TravelLegs::MAX_REPLANS,
+          "a refused leave replans outside MAX_REPLANS and is no refused end");
+    failedLeave.legs = {MakeLeg(LegType::Walk, road[2], goal, {2, 3, 4}, 30.0f)};
+    TravelLegs::StartLeg(failedLeave, 0, 5000, nodeAt);
+    Check(failedLeave.shortcut == Shortcut::None && failedLeave.leaveAsked == 0 &&
+              !TravelLegs::AskLeave(failedLeave, road[2], nodeAt, linkYards, held),
+          "a refused leave is not taken again by the replan");
+    Trip offMesh = overdue;
+    Check(TravelLegs::AfterFailure(offMesh, FailReason::OffMesh) == Recovery::Abort && !offMesh.leaveFailed,
+          "a bot off the mesh still ends its trip after a leave");
+    Trip died = overdue;
+    died.deaths = 1;
+    Check(
+        TravelLegs::AfterFailure(died, FailReason::Death) == Recovery::Replan && died.replans == 1 && !died.leaveFailed,
+        "a death on a leave's walk is no failed leave: a counted replan");
+    Trip twice = overdue;
+    twice.replans = TravelLegs::MAX_REPLANS;
+    twice.leaveFailed = true;
+    twice.shortcut = Shortcut::None;
+    Check(TravelLegs::AfterFailure(twice, FailReason::NoWalk) == Recovery::Abort,
+          "without a leave in hand the replans' bound holds");
+
+    // A failed join: the same, by its own kind
+    Trip failedJoin = joined;
+    failedJoin.replans = TravelLegs::MAX_REPLANS;
+    Check(TravelLegs::AfterFailure(failedJoin, FailReason::Stuck) == Recovery::Replan && failedJoin.joinFailed &&
+              !failedJoin.leaveFailed && !failedJoin.stuckSeen,
+          "a stuck join replans outside MAX_REPLANS and is no stuck walk of the route's");
+    failedJoin.legs = {MakeLeg(LegType::Walk, beside, away, {0, 1, 2, 3, 4}, 60.0f)};
+    TravelLegs::StartLeg(failedJoin, 0, 5000, nodeAt);
+    Check(TravelLegs::AskJoin(failedJoin, beside, linkYards).empty(), "a failed join is not taken again by the replan");
+    Trip pastJoin = joined;
+    pastJoin.next = 2;
+    Check(TravelLegs::AfterFailure(pastJoin, FailReason::NoPath) == Recovery::Replan && pastJoin.replans == 1 &&
+              !pastJoin.joinFailed,
+          "a failure past the joined node is the route's: a counted replan");
+}
+
 int main()
 {
     CheckFullRoute();
+    CheckFreeWalk();
     CheckTimeouts();
+    CheckProbedLimit();
     CheckStuckAndReplans();
+    CheckRefusedEnd();
     CheckStuckAvoid();
     CheckWrongMapAndFare();
     CheckPredicates();
@@ -3084,11 +5102,17 @@ int main()
     CheckEventSources();
     CheckStaticPortal();
     CheckDeathsAndRecord();
+    CheckTripDeaths();
+    CheckSickEnd();
+    CheckJoinedLanding();
+    CheckSkyLanding();
+    CheckStartRows();
     CheckFlyLeg();
     CheckFlyLegMountOwner();
     CheckLanding();
     CheckPlaces();
     CheckInTheAir();
+    CheckFightStep();
     CheckCombatLanding();
     CheckBodyZ();
     CheckDescent();
@@ -3098,10 +5122,13 @@ int main()
     CheckCutCrossing();
     CheckFailedRows();
     CheckNoCrossing();
+    CheckRefusedOrderWalk();
+    CheckWayBlocked();
     CheckWaitClockAndLoss();
     CheckBack();
     CheckDeckReach();
     CheckCarWindow();
+    CheckShortStandPhase();
     CheckFollowAboard();
     CheckFollowerOwesRide();
     CheckScanPace();
@@ -3113,7 +5140,13 @@ int main()
     CheckBoardedByIntent();
     CheckOffFirst();
     CheckDeckContact();
+    CheckVesselLeave();
+    CheckStranded();
+    CheckTravelOnFoot();
+    CheckTravelUpkeep();
     CheckNextDeadline();
+    CheckWalkStartWord();
+    CheckShortcuts();
     std::cout << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

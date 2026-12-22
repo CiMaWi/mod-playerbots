@@ -8,19 +8,7 @@
 
 #include <cmath>
 
-#include "TravelTransportGeometry.h"
-
-void NewRpgInfo::DiscardPassengerMove(Player* bot)
-{
-    if (auto* travel = std::get_if<Travel>(&data); bot && travel)
-        TravelTransportGeometry::DiscardMotion(*bot, travel->passengerMotion);
-}
-
-void NewRpgInfo::ReplaceStatus(Player* bot, RpgData replacement)
-{
-    DiscardPassengerMove(bot);
-    data = std::move(replacement);
-}
+#include "HeldTrip.h"
 
 bool NewRpgInfo::CanChangeTo(NewRpgStatus)
 {
@@ -41,6 +29,8 @@ NewRpgStatus NewRpgInfo::StatusFromString(std::string const& name)
     if (name == "do gather")      return RPG_DO_GATHER;
     if (name == "travel")         return RPG_TRAVEL;
     if (name == "errands")        return RPG_ERRANDS;
+    if (name == "do fish")        return RPG_DO_FISH;
+    if (name == "do join")        return RPG_DO_JOIN;
     return RPG_STATUS_END;
 }
 
@@ -60,15 +50,17 @@ NewRpgStatus NewRpgInfo::GetStatus()
         if constexpr (std::is_same_v<T, DoGather>) return RPG_DO_GATHER;
         if constexpr (std::is_same_v<T, Travel>) return RPG_TRAVEL;
         if constexpr (std::is_same_v<T, Errands>) return RPG_ERRANDS;
+        if constexpr (std::is_same_v<T, DoFish>) return RPG_DO_FISH;
+        if constexpr (std::is_same_v<T, DoJoin>) return RPG_DO_JOIN;
         return RPG_IDLE;
     }, data);
 }
 
-std::string NewRpgInfo::ToString()
+std::string NewRpgInfo::ToString(HeldTrip const* trip)
 {
     std::stringstream out;
     out << "Status: ";
-    std::visit([&out, this](auto&& arg)
+    std::visit([&out, this, trip](auto&& arg)
     {
         using T = std::decay_t<decltype(arg)>;
         if constexpr (std::is_same_v<T, GoGrind>)
@@ -141,16 +133,32 @@ std::string NewRpgInfo::ToString()
             out << "\nvisited: " << arg.visited.size();
             out << "\nlastReach: " << (arg.lastReach ? GetMSTimeDiffToNow(arg.lastReach) : 0);
         }
+        else if constexpr (std::is_same_v<T, DoFish>)
+        {
+            out << "DO_FISH";
+            out << "\nstand: " << arg.stand.GetMapId() << " " << arg.stand.GetPositionX() << " "
+                << arg.stand.GetPositionY() << " " << arg.stand.GetPositionZ();
+            out << "\ncasts: " << arg.casts << "\ncatches: " << arg.catches << "\npool: " << !arg.pool.IsEmpty();
+        }
+        else if constexpr (std::is_same_v<T, DoJoin>)
+        {
+            out << "DO_JOIN";
+            out << "\nasker: " << arg.asker << "\nserial: " << arg.serial << "\ndeadline: " << arg.deadline
+                << "\njoined: " << arg.joined;
+        }
         else if constexpr (std::is_same_v<T, Travel>)
         {
             out << "TRAVEL";
             out << "\ndest: " << arg.dest.GetMapId() << " " << arg.dest.GetPositionX() << " "
                 << arg.dest.GetPositionY() << " " << arg.dest.GetPositionZ();
-            out << "\nleg: " << arg.trip.legIdx << "/" << arg.trip.legs.size();
-            out << "\nwaitingForRoute: " << arg.route.waiting;
-            out << "\nreplans: " << static_cast<uint32>(arg.trip.replans);
-            out << "\nestimate: " << arg.estimateSeconds;
-            out << "\nelapsed: " << GetMSTimeDiffToNow(arg.tripStartMs) / IN_MILLISECONDS;
+            if (trip)
+            {
+                out << "\nleg: " << trip->trip.legIdx << "/" << trip->trip.legs.size();
+                out << "\nwaitingForRoute: " << trip->route.waiting;
+                out << "\nreplans: " << static_cast<uint32>(trip->trip.replans);
+                out << "\nestimate: " << trip->estimateSeconds;
+                out << "\nelapsed: " << GetMSTimeDiffToNow(trip->tripStartMs) / IN_MILLISECONDS;
+            }
         }
         else if constexpr (std::is_same_v<T, Errands>)
         {

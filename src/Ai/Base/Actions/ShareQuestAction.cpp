@@ -6,9 +6,22 @@
 
 #include "ShareQuestAction.h"
 #include "Event.h"
+#include "PlayerbotOperations.h"
 #include "PlayerbotTextMgr.h"
+#include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
-#include "QuestPackets.h"
+
+namespace
+{
+// The share offers the quest to the party and writes into its members: the world thread handles it (map chunks MC34)
+void ShareQuest(Player* bot, uint32 questId)
+{
+    WorldPacket packet(CMSG_PUSHQUESTTOPARTY);
+    packet << questId;
+    PlayerbotWorldThreadProcessor::instance().RunNowOrQueue(
+        std::make_unique<BotPacketOperation>(bot->GetGUID(), std::move(packet)));
+}
+}  // namespace
 
 bool ShareQuestAction::Execute(Event event)
 {
@@ -28,16 +41,12 @@ bool ShareQuestAction::Execute(Event event)
         return false;
 
     // remove all quest entries for 'entry' from quest log
-    for (uint8 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
+    for (uint16 slot = 0; slot < bot->GetQuestLogSize(); ++slot)
     {
         uint32 logQuest = bot->GetQuestSlotQuestId(slot);
         if (logQuest == entry)
         {
-            WorldPacket p(CMSG_PUSHQUESTTOPARTY);
-            p << entry;
-            WorldPackets::Quest::PushQuestToParty pushQuest(std::move(p));
-            pushQuest.Read();
-            bot->GetSession()->HandlePushQuestToParty(pushQuest);
+            ShareQuest(bot, entry);
             botAI->TellMaster(PlayerbotTextMgr::instance().GetBotTextOrDefault(
                 "quest_shared", "Quest shared", {}));
             return true;
@@ -51,7 +60,7 @@ bool AutoShareQuestAction::Execute(Event /*event*/)
 {
     bool shared = false;
 
-    for (uint8 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
+    for (uint16 slot = 0; slot < bot->GetQuestLogSize(); ++slot)
     {
         uint32 logQuest = bot->GetQuestSlotQuestId(slot);
         Quest const* quest = sObjectMgr->GetQuestTemplate(logQuest);
@@ -102,11 +111,7 @@ bool AutoShareQuestAction::Execute(Event /*event*/)
         if (!partyNeedsQuest)
             continue;
 
-        WorldPacket p(CMSG_PUSHQUESTTOPARTY);
-        p << logQuest;
-        WorldPackets::Quest::PushQuestToParty pushQuest(std::move(p));
-        pushQuest.Read();
-        bot->GetSession()->HandlePushQuestToParty(pushQuest);
+        ShareQuest(bot, logQuest);
         botAI->TellMaster(PlayerbotTextMgr::instance().GetBotTextOrDefault(
             "quest_shared", "Quest shared", {}));
         shared = true;

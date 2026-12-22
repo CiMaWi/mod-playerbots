@@ -1,0 +1,60 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef _PLAYERBOT_MOVETOLOOTRULES_H
+#define _PLAYERBOT_MOVETOLOOTRULES_H
+
+#include <algorithm>
+#include <cstdint>
+
+// The progress watch of MoveToLootAction: when a loot target the bot gets no nearer to is given up.
+// Player-free for the selftest (tests/move-to-loot-rules-selftest.cpp)
+namespace MoveToLootRules
+{
+constexpr std::uint32_t NO_PROGRESS_MS = 5000;  // give up on a target after 5 s without progress
+constexpr float PROGRESS_YARDS = 0.5f;          // a smaller gain is distance jitter
+constexpr float REACHED_MARGIN_YARDS = 2.0f;    // this near the contact distance the target is reached
+
+// The target watched (its raw guid, 0: none), the nearest distance reached, when it was reached and the last call
+struct Watch
+{
+    std::uint64_t target = 0;
+    float distance = 0.0f;
+    std::uint32_t sinceMs = 0;
+    std::uint32_t lastMs = 0;
+};
+
+// One call of the move to `target`, `distance` yards away: true (and the watch cleared) when the bot has got no
+// nearer for NO_PROGRESS_MS since the target's first call. The clock runs between calls however far apart they come,
+// so a target whose calls are seconds apart (another action claiming the ticks between) is given up too. With
+// pauseRestarts (a chest the chest rule took, QT41: tried once, so a fight on the way must not count against it) a
+// call NO_PROGRESS_MS or more after the one before restarts the clock from where the bot stands then.
+inline bool GiveUp(Watch& watch, std::uint64_t target, float distance, std::uint32_t nowMs, float contactYards,
+                   bool pauseRestarts = false)
+{
+    if (target != watch.target)
+        watch = Watch{target, distance, nowMs, nowMs};
+    else if (distance < watch.distance - PROGRESS_YARDS || (pauseRestarts && nowMs - watch.lastMs >= NO_PROGRESS_MS))
+    {
+        watch.distance = distance;
+        watch.sinceMs = nowMs;
+    }
+    watch.lastMs = nowMs;
+
+    if (distance <= contactYards + REACHED_MARGIN_YARDS || nowMs - watch.sinceMs < NO_PROGRESS_MS)
+        return false;
+    watch = Watch{};
+    return true;
+}
+
+// A target farther than the yards it may be taken from (`lootYards`, Playerbots.LootDistance, or its `reach`: a chest
+// the chest rule took, a node passed by) is out of the bot's reach: the bot was carried or walked away from it, and a
+// path search to it can hold the map update for most of a second (planner PN41). The pickup's own bound
+// (LootObjectStack::GetNearest) uses the same distance and limit, so a target is never beyond it when picked.
+inline bool Beyond(float distance, float lootYards, float reach) { return distance > std::max(lootYards, reach); }
+}  // namespace MoveToLootRules
+
+#endif

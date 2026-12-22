@@ -141,6 +141,14 @@ inline bool EpisodeFell(bool& was, bool now)
 // At that edge the stand is over: the next PvP combat may be fled. A flight under way runs on to its outcome (its
 // Flee row); a death resets the whole flight (PlayerbotAI::DoNextAction)
 inline void EpisodeEnd(Flight& flight) { flight.stood = false; }
+
+// Whether a step's end keeps to walkable ground. On the mesh the path answers; off it (no navmesh under the bot) a
+// grounded bot takes no step whose end lies more than maxDrop below it (a lift shaft, a deck's edge); swimming and
+// flying bots have no ground to keep to
+inline bool StepKeepsGround(bool offMesh, bool grounded, float botZ, float endGroundZ, float maxDrop)
+{
+    return !offMesh || !grounded || botZ - endGroundZ <= maxDrop;
+}
 }  // namespace FleeRules
 
 #endif

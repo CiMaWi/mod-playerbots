@@ -103,7 +103,8 @@ public:
 class UseSoulstoneSelfAction : public UseSpellItemAction
 {
 public:
-    UseSoulstoneSelfAction(PlayerbotAI* botAI) : UseSpellItemAction(botAI, "soulstone") {}
+    // WI26: a soulstone on the bot itself is a buff use, as on a friend; the fight list never offers it
+    UseSoulstoneSelfAction(PlayerbotAI* botAI) : UseSpellItemAction(botAI, "soulstone", false, ItemUse::Caller::Buff) {}
     bool Execute(Event event) override;
 };
 
@@ -175,7 +176,6 @@ class CastBanishOnCcAction : public CastCrowdControlSpellAction
 {
 public:
     CastBanishOnCcAction(PlayerbotAI* botAI) : CastCrowdControlSpellAction(botAI, "banish") {}
-    Value<Unit*>* GetTargetValue() override;
     bool isPossible() override;
 };
 
@@ -183,7 +183,6 @@ class CastFearOnCcAction : public CastCrowdControlSpellAction
 {
 public:
     CastFearOnCcAction(PlayerbotAI* botAI) : CastCrowdControlSpellAction(botAI, "fear") {}
-    Value<Unit*>* GetTargetValue() override;
     bool isPossible() override;
 };
 
@@ -199,13 +198,6 @@ public:
     CastDevourMagicPurgeAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "devour magic") {}
 
     std::string const GetTargetName() override { return "current target"; }
-};
-
-class CastDevourMagicCleanseAction : public CastSpellAction
-{
-public:
-    CastDevourMagicCleanseAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "devour magic cleanse") {}
-    std::string const getName() override { return "cleanse magic on party"; }
 };
 
 // Utility Spells
@@ -532,12 +524,18 @@ public:
     CastShadowfuryAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "shadowfury") {}
 };
 
+// The warlock's Death Coil (a horror on the target; awareness AS12b's flight hinder)
+class CastWarlockDeathCoilAction : public CastSpellAction
+{
+public:
+    CastWarlockDeathCoilAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "death coil") {}
+};
+
 class CastImmolationAuraAction : public CastSpellAction
 {
 public:
     CastImmolationAuraAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "immolation aura") {}
     ActionThreatType getThreatType() override { return ActionThreatType::Aoe; }
-    bool isUseful() override;
 };
 
 class ShadowCleaveAction : public CastMeleeSpellAction

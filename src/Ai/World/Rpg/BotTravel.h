@@ -12,9 +12,14 @@
 #include <utility>
 
 #include "Define.h"
+#include "FailedAttemptRules.h"
+#include "FollowRules.h"
+#include "GroundRules.h"
+#include "HeldTrip.h"
 #include "MeshMoveRules.h"
 #include "NewRpgInfo.h"
 #include "ObjectGuid.h"
+#include "StatusEndRules.h"
 #include "TravelLifecycleTypes.h"
 #include "TravelProgressState.h"
 
@@ -26,8 +31,8 @@ struct Position;
 struct TravelTraceIdentity;  // BotTravelInternal.h
 
 // The bot's travel block (CS5 design 4.1): the passenger check's cadence, a test's aboard placement, the loot
-// interaction travel waits on, the route request ids and the travel trace. Made by PlayerbotAI's constructors, never
-// null (PlayerbotAI::GetTravel); bodies in BotTravel.cpp
+// interaction travel waits on, the route request ids, the held trip (WT64f) and the travel trace. Made by
+// PlayerbotAI's constructors, never null (PlayerbotAI::GetTravel); bodies in BotTravel.cpp
 class BotTravel
 {
 public:
@@ -37,22 +42,17 @@ public:
         Timer,
         Packet
     };
-    static constexpr uint32 ABOARD_DEADLINE_MS = 5000;
-    static constexpr char const* ABOARD_EVENT_TYPE = "Aboard";
 
     BotTravel(PlayerbotAI* botAI, Player* bot);
     BotTravel(BotTravel const&) = delete;
     BotTravel& operator=(BotTravel const&) = delete;
 
-    // A follower at its master's vessel (WT70d, PLAN 3.21 (8)): boards or leaves by the stored rows of the stop the
-    // vessel stands at. None: nothing to do; Walk: the follow action walks to walkTo (a boarding row's dock point)
+    // A follower at its master's vessel (WT70d): boards or leaves by the stored rows of the stop the vessel stands at.
+    // None: nothing to do; Walk: the follow action walks to walkTo (a boarding row's dock point)
     TravelLegs::FollowAct FollowAboard(Position& walkTo);
-    // FollowAboard has work now: the "follow aboard" trigger and action (above the idle actions) run it
-    bool FollowAboardDue() const;
-    // Its crossing: the follow action's walk (NewRpgInternal::FollowWalkEnded) and the check trace use it (WT70d-b)
     TravelLegs::FollowCrossing& FollowState() { return followCrossing; }
-    // The vessel has stop records: upstream's boarding assist is not for it (WT.52)
-    static bool HasStopRecords(Transport const& vessel);
+    // The follow code's memory (pathing PA170, FollowRules.h): its near search's cadence
+    FollowFar::Memo& FollowMemo() { return followMemo; }
     bool HasLootInteraction() const { return activeLootInteraction != nullptr; }
     uint32 CompletedLootInteractions() const { return completedLootInteractions; }
     bool LootInteractionExpired() const;
@@ -62,44 +62,68 @@ public:
                                 uint32 interaction = 0, std::string_view path = "none", float yards = 0.0f,
                                 std::optional<std::pair<uint32, uint32>> leg = std::nullopt);
     TravelProgress::Motion ReadTravelWalk(bool checkPosition = false) const;
-    // A traced bot's mount request: accepted (veto nullptr) or refused by the mount policy (its why word)
     void TraceTravelMount(MountPath path, char const* veto);
 
-    // UpdateAI's travel hook ahead of the AI's delays: the passenger check, a test's aboard placement, a
-    // pending dismount, the loot interaction's and the trip's progress, the mount trace
-    void PreGate(uint32 maintenanceMs, NewRpgInfo::Travel* travel,
-                 std::optional<TravelTraceIdentity> const& traceTravel);
+    // The held trip (WT64f): begun with its holder's status, ended before it (RpgStatusCore); null: none. O(1)
+    HeldTrip* Trip() { return hold.Held(); }
+    HeldTrip const* Trip() const { return hold.Held(); }
+    // The get-off of a bot aboard a vessel with no trip (PA39b, NewRpgInternal::VesselLeaveStep): its trip without
+    // legs, and its debug trace's last step (pa39b_step: when, and the state it showed)
+    struct VesselOffTrace
+    {
+        uint32 stepMs = 0;
+        uint32 key = 0;
+    };
+    HeldTrip& VesselOff() { return vesselOff; }
+    HeldTrip const& VesselOff() const { return vesselOff; }
+    VesselOffTrace& VesselOffTraced() { return vesselOffTrace; }
+    // DeckMove's refusal trace (G414, debug log only): when it last wrote one, 0 never
+    uint32& DeckRefusalTracedMs() { return deckRefusalTracedMs; }
+    // PA76 (G414): the bound of a rider that cannot get off (TravelLegs::StrandedStep), across trips
+    TravelLegs::Stranded& StrandedRider() { return strandedRider; }
+    uint32 TripHolder() const { return hold.Holder(); }
+    // UpdateAI's travel hook ahead of the AI's delays: passenger check, aboard placement, pending dismount, loot
+    // interaction and trip progress, mount trace
+    void PreGate(uint32 maintenanceMs, HeldTrip* travel, std::optional<TravelTraceIdentity> const& traceTravel);
 
-    // A test placed the bot on a transport's deck (`route aboard`): the passenger check runs every pass, probing that
-    // vessel (guid), until it rides that transport (`Aboard placed`) or the deadline passes (`Aboard failed`)
+    // A test placed the bot on a transport's deck (`route aboard`): the passenger check probes that vessel (guid) every
+    // pass until it rides it (`Aboard placed`) or the deadline passes (`Aboard failed`)
     void BeginAboard(uint32 entry, uint64 guid);
-
-    // UpdateAI's asks: a passenger recheck at the next pass (Revalidate), the mount trace's end (a reset, an invalid
-    // state) and the loot cast check's interaction
+    // UpdateAI's asks: a passenger recheck at the next pass, the mount trace's end, the loot cast check's interaction
     void RequestRecheck() { passengerCadence.Revalidate = true; }
     void ForgetMountTrace();
     LootObjectStack* ActiveLootInteraction() const { return activeLootInteraction; }
-    // The miss switch's travel bits (Aboard, Loot, MountTrace; PlayerbotAI::LogPreGateMisses)
     void LogPreGateMisses(uint32 work) const;
 
-    // One move the bot ordered (WT71; MeshMoveRules.h): its kind, the path's PathType bits and last step. counted: the
-    // class is already counted elsewhere (a walk link's hop). The flush is PreGate's, once per
-    // MeshMove::MISS_INTERVAL_MS
+    // One move the bot ordered (WT71; MeshMoveRules.h): kind, PathType bits, last step. counted: already counted
+    // elsewhere (a walk link's hop). PreGate flushes once per MeshMove::MISS_INTERVAL_MS
     void NoteMeshMove(MeshMove::Kind kind, uint32 pathType, float lastStep, bool counted = false);
-
-    // The check interval travel sets out of combat (PlayerbotAI::GetReactDelay), none when it sets none: a transport
-    // leg's scan, or the loot's pace for a loot interaction and for a trip until its route is taken
+    // The MeshMiss rows of the moves counted so far, written now (PreGate's flush; `route flush`)
+    void FlushMeshMoves(uint32 nowMs);
+    // The check interval travel sets out of combat (GetReactDelay): a transport leg's scan, the loot's pace
     std::optional<uint32> PaceMs() const;
 
-    // The next route request id (TravelRoute::Snapshot::requestId). The ids run on across trips and resets (a reset
-    // renews NewRpgInfo, not this block): ids restarting at 0 would let an older answer pass Judge as current
+    // The next route request id (Snapshot::requestId): ids run on across trips and resets (no old answer passes Judge)
     uint32 NextRouteRequest() { return ++routeRequests; }
+    // The record of failed attempts (WT64c): memory only, fresh where the RPG memos reset; GoTo reads it, the route
+    // request and planner a copy (LiveEntries)
+    FailedAttempts::Record const& Failures() const { return failures; }
+    void ResetFailures(StatusEnd::ResetEffect effect) { StatusEnd::ApplyReset(effect, failures); }
+    // Its one writer, at the typed end of a leg, a trip or GoTo's local piece: the cause word's row picks the entry;
+    // a stuck book cause on a graph link of a bot on the mesh also goes to the book. How the entry took it; none for a
+    // word that writes nothing
+    std::optional<FailedAttempts::Noted> NoteFailure(std::string_view word, FailedAttempts::Failure const& failure,
+                                                     uint32 tripId);
+    // The ground bound's memory (pathing PA31, GroundRules.h): its way down under way, its last floor read and its
+    // last `none` spot
+    Ground::Memo& GroundMemo() { return ground; }
+    // The last target whose fight approach or line-of-sight search the search bound ended and the core told
+    // (PathGenerator::SetCaller, pathing PA158): the bot asks again each tick, the row is told once per target
+    ObjectGuid& BoundToldTarget() { return boundToldTarget; }
 
 private:
-    // LootObjectStack is the one writer of activeLootInteraction and completedLootInteractions
-    friend class LootObjectStack;
-
-    void ObserveTravelProgress(NewRpgInfo::Travel& travel, uint32 nowMs, bool revalidate, bool canMove);
+    friend class LootObjectStack;  // the one writer of activeLootInteraction and completedLootInteractions
+    friend struct RpgStatusCore;   // the one that begins and ends the held trip
 
     PlayerbotAI* const botAI;
     Player* const bot;
@@ -114,7 +138,16 @@ private:
     uint32 routeRequests = 0;                   // the bot's route request ids, across trips
     MeshMove::Counters meshMoves;               // the moves ordered and not carried by the navmesh since the last flush
     TravelLegs::FollowCrossing followCrossing;  // a follower's crossing at its master's vessel (FollowAboard)
+    FollowFar::Memo followMemo;                 // the follow code's memory (FollowMemo)
     std::optional<TravelLifecycle::PassengerMotion> followMotion;  // its issued move, judged by the passenger check
+    StatusEnd::TripHold<HeldTrip> hold;                            // the held trip, its holder and its last end
+    HeldTrip vesselOff;                                            // the trip-less get-off (VesselOff)
+    VesselOffTrace vesselOffTrace;                                 // its debug trace (VesselOffTraced)
+    uint32 deckRefusalTracedMs = 0;                                // DeckMove's refusal trace (DeckRefusalTracedMs)
+    TravelLegs::Stranded strandedRider;                            // StrandedRider
+    FailedAttempts::Record failures;                               // the record of failed attempts (NoteFailure)
+    Ground::Memo ground;                                           // the ground bound's memory (GroundMemo)
+    ObjectGuid boundToldTarget;                                    // BoundToldTarget
 };
 
 #endif

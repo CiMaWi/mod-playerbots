@@ -10,32 +10,34 @@
 #include <array>
 #include <deque>
 #include <functional>
-#include <shared_mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
-#include "AsyncCallbackProcessor.h"
 #include "DatabaseEnvFwd.h"
 #include "Define.h"
-#include "Transaction.h"
 
 class Battleground;
 class ChatHandler;
-class Item;
 class Player;
 class StatsWeightCalculator;
 
+namespace ContentLocks
+{
+struct PvpStepItem;
+}
+
 // PvP gear of the ladder bots (Playerbots.PvpGear.*): a catalogue of the PvP vendor items grouped into tiers,
-// built at startup, and a stored loadout per ladder bot (one item entry per equipment slot, playerbots table
-// playerbots_pvp_loadout). A ladder bot is a random bot at the maximum level in an arena team. The loadout is plain
-// data; wearing it (PvpGearWear.cpp) creates its items in arenas and battlegrounds while the
-// PvE items wait in the bags, and no PvE item is ever destroyed. All loadouts and worn slots are loaded with one query
-// each at startup; bot logins read memory only and writes are asynchronous. World thread only (startup, the login
-// hook, the GM commands, the swap, the buying), except the queue calls of the battleground hooks and the upkeep
-// guards. Buying (Playerbots.PvpGear.Buy.Enable, always on with Playerbots.Ladder.Role = 2) changes loadout rows and
-// the bot's honor and arena points only.
+// built at startup (also the bots' PvP purchases, LoadoutBuy, read it), and on a test server (GrantsPvpSet) a loadout
+// per ladder bot in memory (one item entry per equipment slot; no table). A ladder bot is a random bot at the maximum
+// level in an arena team. Loadouts WLO8: the loadout is the test-only grant's input: GrantLadderSet makes the loadout
+// store's set 1 hold its items, and the context swap wears that set in arenas and battlegrounds; nothing is created
+// or destroyed for a match. World thread only (startup, the login hook, the GM commands, the grant, the buying),
+// except the queue calls of the battleground hooks. Buying (Playerbots.PvpGear.Buy.Enable, always on with
+// Playerbots.Ladder.Role = 2; test servers only) changes the loadout in memory and raises the bot's spent total on
+// that server; the bot's honor and arena points stay (WLO.15, LoadoutGrantRules::WalletOf).
 class PvpGearMgr
 {
 public:
@@ -53,6 +55,7 @@ public:
         uint32 ArenaPoints = 0;
         uint32 Rating = 0;  // personal and team rating in any arena team (the 2v2 counts)
         bool CcBreak = false;
+        bool TokenCost = false;  // a step's item sold for items only (the first seasons' sets): worn, never bought
     };
 
     // One vendor offer (an npc_vendor row with its ExtendedCost), the catalogue's input
@@ -76,10 +79,12 @@ public:
         uint32 TokenCost = 0;
         uint32 NoPvpCurrency = 0;
         uint32 ArenaSlot = 0;
-        uint32 LowLevel = 0;
+        uint32 LowLevel = 0;  // below LevelFloor of the cap
         uint32 NotEquippable = 0;
         uint32 NoTier = 0;
         uint32 Duplicate = 0;
+        uint32 AboveCap = 0;      // needs a level above the cap
+        uint32 OutsideSteps = 0;  // with a step list: an item of no open step
     };
 
     struct LoadoutSlot
@@ -97,15 +102,20 @@ public:
         return instance;
     }
 
-    // Startup (world DB and DBC stores loaded, before any map runs): catalogue and every loadout row. Nothing when off
+    // Startup (world DB and DBC stores loaded, before any map runs): the catalogue. Nothing when off
     void Load();
     bool IsLoaded() const { return _loaded; }
-    // World thread, a ladder arrive before the members log in: their loadouts from the rows the move copied (the
-    // result of "SELECT guid, slot, item_entry, tier, season, bought_at" for them) replace what memory held; the
-    // season follows the rows like at startup
-    void ReloadLoadouts(std::vector<uint32> const& guids, QueryResult result);
-    // World thread, bot login: a ladder bot without a loadout gets one at the base tier (memory, async write); on an
-    // arena server (WearsAlways) a hosted ladder bot puts it on, elsewhere worn rows are a crash and are repaired
+    // The catalogue's items by tier (loadouts WLO6a, the buy pick; the catalogue is not changed after Load), and
+    // whether the bot can wear one (level, class, armour type, weapon skill)
+    size_t TierCount() const { return _tiers.size(); }
+    std::vector<CatalogueItem> const& TierItems(size_t tier) const { return _tiers[tier]; }
+    bool CanWear(Player* bot, CatalogueItem const& item) const { return Usable(bot, item); }
+    // Loadouts WLO6b: the creature entries whose vendor rows sell a catalogue item at its catalogue price (empty: none
+    // or not in the catalogue), and whether an entry sells any; built in Load, never changed after
+    std::vector<uint32> const& VendorsOf(uint32 entry) const;
+    bool IsPvpVendor(uint32 creatureEntry) const { return _pvpVendors.contains(creatureEntry); }
+    // World thread, bot login (after LoadoutStore::LoadFor): on a test server a ladder bot's loadout is granted into
+    // the store's set 1 (EnsureLoadout first); nothing on main
     void OnBotLogin(Player* bot);
     // A random bot at the maximum level in an arena team
     static bool IsLadderBot(Player* bot);
@@ -117,82 +127,27 @@ public:
     // memory only (never written, never reloaded); false when the template has none
     bool PinLoadout(uint32 copyGuid, uint32 templateGuid);
     void UnpinLoadout(uint32 copyGuid) { _pinnedLoadouts.erase(copyGuid); }
-    // World thread. H4 (a retired bot): drops its loadout, worn state, wallet, retries and buy checks from memory
+    // World thread. H4 (a retired bot): drops its loadout, wallet and buy checks from memory
     void ForgetBot(uint32 guid);
+    // World thread, loadouts WLO5b (fixture pvpset, test-only): the loadout the catalogue chooses for the bot at a tier
+    // (the start of a tier name, case-insensitive; empty: the configured base tier), not stored; false when PvP gear
+    // is off or no tier has that name. label gets the tier's name
+    bool PreviewLoadout(Player* bot, std::string const& tier, Loadout& loadout, std::string& label) const;
 
-    // Wearing (PvpGearWear.cpp). One playerbots_pvp_worn row per swapped slot
-    struct WornSlot
-    {
-        uint32 PvpItem = 0;  // the created loadout item (0: the slot was only emptied, the off hand of a two-hander)
-        uint32 PveItem = 0;  // the PvE item moved to the bags (0: the slot was empty)
-    };
-    using Worn = std::array<WornSlot, SlotCount>;
-
-    enum class WearStep : uint8
-    {
-        Keep,         // empty loadout slot, or the PvE item is the loadout's entry
-        AlreadyWorn,  // the slot has a row
-        Equip,        // empty slot: the loadout item goes on
-        Displace,     // the PvE item to the bags, the loadout item on
-        BagsFull,     // the slot keeps its PvE item (logged)
-        CannotEquip,  // the core refuses the loadout item: the slot keeps its PvE item
-    };
-    struct WearInput
-    {
-        uint32 LoadoutItem = 0;
-        uint32 EquippedItem = 0;  // entry, 0: empty slot
-        bool HasRow = false;
-        bool CanEquip = false;
-        bool BagRoom = false;  // for the equipped item
-    };
-    enum class UnwearStep : uint8
-    {
-        NothingToRestore,  // the slot was empty before the swap
-        Lost,              // the PvE item is gone (logged; the factory refills the slot)
-        AlreadyEquipped,   // a crash before the swap was saved
-        Restore,           // from the bags back into the slot
-        SlotTaken,         // the PvE item stays in the bags (logged)
-    };
-    struct UnwearInput
-    {
-        uint32 PveItem = 0;
-        bool PveFound = false;
-        bool PveEquipped = false;  // in its slot already
-        bool SlotFree = false;     // after the PvP items were destroyed
-    };
-    // Pure: the step for one slot (no game state; the selftest models the cases)
-    static WearStep DecideWear(WearInput const& in);
-    static UnwearStep DecideUnwear(UnwearInput const& in);
-
-    // Map threads (the battleground hooks): queue the swap as a world-thread operation; nothing when off or for a bot
-    // that is not a ladder bot
-    static void QueueWear(Player* bot);
-    static void QueueUnwear(Player* bot);
-    // Arena server (Playerbots.Ladder.Role 2 with PvP gear and the wearing on): the ladder bots wear the loadout from
-    // login on, also between matches; a depart takes it off before the members log out
-    bool WearsAlways() const;
-    // World thread: the loadout's items on, the displaced PvE items to the bags, one row per swapped slot. Worn slots
-    // whose loadout entry changed are swapped again (the old PvP item destroyed). Outside an arena or battleground only
-    // on an arena server. false: nothing ran (not now, not a ladder bot, no loadout)
-    bool Wear(Player* bot, char const* reason);
-    // World thread: the bot's loadout rows changed (a reset, a bought upgrade): a bot that wears its loadout swaps the
-    // changed slots now; true when it did
+    // Loadouts WLO7/WLO8: PvP gear loaded on an arena server (Ladder.Role 2) or a lab, never on main: a ladder bot's
+    // PvP set is the loadout store's set 1, put there by GrantLadderSet (test-only) and worn by the context swap
+    bool GrantsPvpSet() const;
+    // World thread, test-only (LoadoutGrantRules): the bot's loadout into store set 1 (Loadout::GrantPvpSet) at its
+    // login, each match entry, a purchase or a season reset; false when the gate stops it
+    bool GrantLadderSet(Player* bot, char const* reason);
+    // Map thread (the battleground entry hook): the match entry's grant, queued to the world thread before the
+    // swap's converge; nothing where the ladder does not grant or for a bot that is not a ladder bot
+    static void QueueGrant(Player* bot);
+    // World thread: the bot's loadout in memory changed (a reset, a bought upgrade): set 1 follows it; true when the
+    // grant ran
     bool OnLoadoutChanged(Player* bot);
-    // World thread: the PvP items destroyed, the PvE items equipped again, the inventory saved and the rows deleted
-    // after that commit (also the crash repair at login, which runs with PvP gear off as well). false: not now (dead or
-    // teleporting); the caller hands the bot to RetryUnwear
-    bool Unwear(Player* bot, char const* reason);
-    void RetryUnwear(uint32 guid, uint32 attempts = 0);
-    // World thread, every tick: the inventory saves of the unwears, the deferred unwears every 5 s; returns at once
-    // when there are none
+    // World thread, every tick: the buy checks; returns at once when buying is off
     void Update(uint32 diff);
-    // Any thread (the gear upkeep guards on map threads): the bot wears its loadout; the item is a worn PvP item or a
-    // displaced PvE item of the bot. Also with PvP gear off: the rows are loaded at every start
-    bool IsWorn(Player const* bot) const;
-    bool IsWornItem(Player const* bot, Item const* item) const;
-    static void SelftestWear(std::function<void(bool, std::string const&)> const& check);
-    // Any thread holding no worn lock: the guid has worn rows on this server (also while the bot is offline)
-    bool HasWornRows(uint32 guid) const;
 
     // Buying (Playerbots.PvpGear.Buy.*): at the vendor prices (honor, arena points) and rating requirements, after a
     // rated arena match and on a slow timer, a few bots per world tick
@@ -257,10 +212,22 @@ public:
 
     // Pure: the tier order option, one entry per tier, each a list of lower-case name prefixes ("hateful/savage")
     static std::vector<std::vector<std::string>> ParseTierOrder(std::string const& order);
-    // Pure: the offers grouped into tiers (sorted by tier, then entry); left-out offers are counted in skipped
+    // Pure: the lowest required level of the catalogue at a level cap, the cap before it + 1 (80: 71, 70: 61, 60: 0):
+    // the gear of an earlier cap is left behind
+    static uint8 LevelFloor(uint32 cap);
+    // Pure, without a step list (tier 12, no progression module): the offers grouped into tiers by name prefix (sorted
+    // by tier, then entry), required levels from LevelFloor(cap) to cap; left-out offers are counted in skipped
     static std::vector<CatalogueItem> BuildCatalogue(std::vector<Offer> const& offers,
-                                                     std::vector<std::vector<std::string>> const& tiers,
+                                                     std::vector<std::vector<std::string>> const& tiers, uint32 cap,
                                                      SkipCounts& skipped);
+    // Pure, with the open PvP gear steps (GP46): only their items, required levels from LevelFloor(cap) to cap, one
+    // tier per step that keeps an item, in the steps' order (stepOfTier gets each tier's step); a step's item sold for
+    // items only joins (TokenCost: worn, never bought)
+    static std::vector<CatalogueItem> BuildStepCatalogue(std::vector<Offer> const& offers,
+                                                         std::vector<ContentLocks::PvpStepItem> const& steps,
+                                                         uint32 cap, SkipCounts& skipped,
+                                                         std::vector<uint8>& stepOfTier);
+    static void SelftestSteps(std::function<void(bool, std::string const&)> const& check);
 
     static bool HandleStatusCommand(ChatHandler* handler, char const* args);
     static bool HandleResetCommand(ChatHandler* handler, char const* args);
@@ -295,12 +262,9 @@ private:
     };
 
     PvpGearMgr() = default;
-    void LoadWorn();
-    // One playerbots_pvp_loadout row into memory; false for a row it leaves out
-    bool ReadLoadoutRow(Field* fields, uint32& season);
+    // A ladder bot without a loadout in memory gets one while it wears its PvE set: the base tier with the catalogue
+    // items of its stored PvP set (store set 1) laid over it (LoadoutGrantRules::StoredSlotsOf)
     void EnsureLoadout(Player* bot);
-    // Wear's first pass: worn slots whose PvP item is gone or no longer the loadout's entry get their PvE item back
-    uint32 RefreshWorn(Player* bot, Worn& worn, Loadout const& loadout) const;
     bool Usable(Player* bot, CatalogueItem const& item) const;
     // The best usable item of the groups in groupMask for the slot in the lowest tier from minTier up that has one
     // (ccBreak 1: only the PvP trinket, -1: no PvP trinket; maxRating: leaves out items that need a higher rating)
@@ -311,7 +275,6 @@ private:
     Pick BestEquippable(Player* bot, StatsWeightCalculator& calc, uint32 groupMask, uint8 slot, uint8 minTier,
                         std::vector<uint32> exclude, int8 ccBreak, uint32 maxRating) const;
     Loadout BuildLoadout(Player* bot, uint8 tier, uint32 season, uint32& filled) const;
-    void Store(uint32 guid, Loadout const& loadout);
     std::string TierLabel(uint8 tier) const;
     std::string NextUpgrade(Player* bot, uint32 guid, Loadout const& loadout, uint8 slot) const;
     CatalogueItem const* NextItem(Player* bot, uint32 guid, Loadout const& loadout, uint8 slot) const;
@@ -324,21 +287,18 @@ private:
     static uint32 MissingSlots(Loadout const& loadout);
 
     bool _loaded = false;
-    bool _wornLoaded = false;  // the worn rows, loaded at every start (also with Enable 0 or no catalogue)
     std::vector<std::string> _tierNames;
     uint8 _baseTier = 0;        // the login builds; a reset with a tier word changes it until the restart
     uint8 _configBaseTier = 0;  // Playerbots.PvpGear.BaseTier: the default of a reset
     uint32 _season = 1;
     std::vector<std::vector<CatalogueItem>> _tiers;
-    std::unordered_map<uint32, CatalogueItem const*> _byEntry;  // into _tiers, which is not changed after Load
-    std::unordered_map<uint32, Loadout> _loadouts;
+    std::unordered_map<uint32, CatalogueItem const*> _byEntry;   // into _tiers, which is not changed after Load
+    std::vector<uint32> _tokenItems;                             // the TokenCost items: never an upgrade to buy
+    std::unordered_map<uint32, std::vector<uint32>> _vendorsOf;  // catalogue item -> vendor entries at its price
+    std::unordered_set<uint32> _pvpVendors;
+    std::unordered_map<uint32, Loadout> _loadouts;  // memory only (loadouts WLO8)
     // Lab copies' loadouts, by the copy's guid (world thread)
     std::unordered_map<uint32, Loadout> _pinnedLoadouts;
-    mutable std::shared_mutex _wornLock;  // the guards read on map threads, the world thread writes
-    std::unordered_map<uint32, Worn> _worn;
-    std::vector<std::pair<uint32, uint32>> _retry;  // guid, attempts (world thread)
-    uint32 _retryTimer = 0;
-    AsyncCallbackProcessor<TransactionCallback> _saveCallbacks;  // the unwears' inventory saves (world thread)
     // Buying (world thread)
     std::vector<uint8> _buyOrder;
     std::vector<uint32> _buyPending;  // the bots of rated matches that ended

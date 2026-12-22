@@ -44,12 +44,6 @@ bool IsEnchantedElemental(Unit* unit)
     return unit && unit->GetEntry() == Id(SscNpcs::NPC_ENCHANTED_ELEMENTAL);
 }
 
-bool IsRepositionAction(Player* bot, Action* action)
-{
-    return (bot->getClass() == CLASS_HUNTER && dynamic_cast<CastDisengageAction*>(action)) ||
-        (bot->getClass() == CLASS_MAGE && dynamic_cast<CastBlinkBackAction*>(action));
-}
-
 bool IsAoeTauntAction(Player* bot, Action* action)
 {
     switch (bot->getClass())
@@ -326,7 +320,7 @@ float TheLurkerBelowStayAwayFromSpoutMultiplier::GetValueInEncounter(Action* act
         bot->getClass() == CLASS_SHAMAN && dynamic_cast<CastTotemAction*>(action);
 
     if (!castTotem && !dynamic_cast<MovementAction*>(action) &&
-        !IsMeleeReachSpell(bot, action) && !IsRepositionAction(bot, action))
+        !IsMeleeReachSpell(bot, action) && !IsBlinkOrDisengage(bot, action))
     {
         return 1.0f;
     }
@@ -344,7 +338,7 @@ float TheLurkerBelowStayAwayFromSpoutMultiplier::GetValueInEncounter(Action* act
 float TheLurkerBelowMaintainPositionsMultiplier::GetValueInEncounter(Action* action)
 {
     if (!dynamic_cast<CombatFormationMoveAction*>(action) && !dynamic_cast<FleeAction*>(action) &&
-        !dynamic_cast<FollowAction*>(action) && !IsRepositionAction(bot, action))
+        !dynamic_cast<FollowAction*>(action) && !IsBlinkOrDisengage(bot, action))
     {
         return 1.0f;
     }
@@ -577,7 +571,7 @@ float LeotherasTheBlindFocusOnInnerDemonMultiplier::GetValueInEncounter(Action* 
         return 0.0f;
     }
 
-    if (IsRepositionAction(bot, action))
+    if (IsBlinkOrDisengage(bot, action))
         return 0.0f;
 
     // Exclude spells that prevent attacking or drop threat, AoEs with no threat type, useless
@@ -665,6 +659,7 @@ float LeotherasTheBlindFocusOnInnerDemonMultiplier::GetValueInEncounter(Action* 
 
     // Exclude abilities with a target that isn't the bot or the Inner Demon, plus self heals.
     return dynamic_cast<CastSnareSpellAction*>(action) ||
+        dynamic_cast<CastRelieveSpellAction*>(action) ||
         dynamic_cast<CastHealingSpellAction*>(action) ||
         dynamic_cast<CastCureSpellAction*>(action) ||
         dynamic_cast<CurePartyMemberAction*>(action) ||
@@ -890,7 +885,7 @@ float MorogrimTidewalkerControlMovementMultiplier::GetValueInEncounter(Action* a
         return 1.0f;
 
     if (!dynamic_cast<CombatFormationMoveAction*>(action) && !dynamic_cast<FleeAction*>(action) &&
-        !dynamic_cast<FollowAction*>(action) && !IsRepositionAction(bot, action))
+        !dynamic_cast<FollowAction*>(action) && !IsBlinkOrDisengage(bot, action))
     {
         return 1.0f;
     }
@@ -960,7 +955,7 @@ float LadyVashjMaintainPhase1RangedSpreadMultiplier::GetValueInEncounter(Action*
         return 1.0f;
 
     if (!dynamic_cast<CombatFormationMoveAction*>(action) &&
-        !dynamic_cast<FleeAction*>(action) && !IsRepositionAction(bot, action))
+        !dynamic_cast<FleeAction*>(action) && !IsBlinkOrDisengage(bot, action))
     {
         return 1.0f;
     }
@@ -1010,7 +1005,7 @@ float LadyVashjCoreHandlersPrioritizePositioningMultiplier::GetValueInEncounter(
         return 1.0f;
 
     if (!dynamic_cast<MovementAction*>(action) &&
-        !IsMeleeReachSpell(bot, action) && !IsRepositionAction(bot, action))
+        !IsMeleeReachSpell(bot, action) && !IsBlinkOrDisengage(bot, action))
     {
         return 1.0f;
     }
@@ -1051,7 +1046,7 @@ float LadyVashjPhase2DisableAutoTargetAndMoveMultiplier::GetValueInEncounter(Act
     bool const isDropTarget = dynamic_cast<DropTargetAction*>(action);
 
     if (!isAlwaysBlocked && !isReachAction && !isHealSpell && !isDebuffOnAttacker &&
-        !isCombatFormationAction && !isDropTarget && !IsRepositionAction(bot, action))
+        !isCombatFormationAction && !isDropTarget && !IsBlinkOrDisengage(bot, action))
     {
         return 1.0f;
     }

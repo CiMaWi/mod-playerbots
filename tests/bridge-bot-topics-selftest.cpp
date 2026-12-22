@@ -13,9 +13,12 @@
 #include <memory>
 #include <string>
 
+#include "BridgeAuctionTopic.h"
 #include "BridgeBotTopics.h"
+#include "BridgeGroupTopic.h"
 #include "BridgeItemsTopic.h"
 #include "BridgeNeedsTopic.h"
+#include "BridgeProfessionsTopic.h"
 #include "RecordWords.h"
 
 namespace
@@ -54,7 +57,8 @@ Goals::Option OptionOf(Goals::GoalKind kind, std::uint32_t target, char const* r
     return option;
 }
 
-// A bot in scope with a plan: ten stops, stop i holds quest 100 + i (stop 2 also quest 50, closed), the bot at 0,0,0
+// A bot in scope with a plan: a route of ten orders, order i works quest 100 + i (order 2 also quest 50, closed; order
+// 0 also takes quest 160 and hands in quest 161, open but no tasks), the bot at 0,0,0
 PlanInput InScope()
 {
     PlanInput in;
@@ -62,18 +66,22 @@ PlanInput InScope()
     in.seen = true;
     in.nowMs = 200000;
     auto plan = std::make_shared<Goals::GoalPlan>();
-    plan->circuit.ok = true;
     for (std::uint32_t i = 0; i < 10; ++i)
     {
-        CircuitStop stop;
-        stop.x = 30.0f + static_cast<float>(i);
-        stop.y = 40.0f;
-        if (i == 2)
-            stop.tasks.push_back({50, 0, 0.0f, 0.0f, 0.0f});
-        stop.tasks.push_back({100 + i, 0, 0.0f, 0.0f, 0.0f});
+        QuestOrder order;
+        order.x = 30.0f + static_cast<float>(i);
+        order.y = 40.0f;
         if (i == 0)
-            stop.tasks.push_back({100, 1, 0.0f, 0.0f, 0.0f});
-        plan->circuit.stops.push_back(stop);
+            order.expected.push_back({160, ORDER_TAKE, 0});
+        if (i == 2)
+            order.expected.push_back({50, 0, 0});
+        order.expected.push_back({100 + i, 0, 0});
+        if (i == 0)
+        {
+            order.expected.push_back({100, 1, 0});
+            order.expected.push_back({161, ORDER_HAND_IN, 0});
+        }
+        plan->route.orders.push_back(order);
     }
     plan->ranked.ok = true;
     in.view.plan = plan;
@@ -124,7 +132,7 @@ int main()
     {
         PlanInput in = InScope();
         in.inScope = false;
-        SetGoal(in, Goals::GoalKind::Quest, 1, GoalApply::Source::Planner, "circuit");
+        SetGoal(in, Goals::GoalKind::Quest, 1, GoalApply::Source::Planner, "route");
         PlanItems(in, items);
         Check(items.size() == 2 && items[0].name == "none" && Is(items[0], PlanRow::Goal) &&
                   items[1].name == "not_planner" && Is(items[1], PlanRow::Reason),
@@ -151,17 +159,17 @@ int main()
               "plan: a paused bot shows none, paused (before planning)");
     }
 
-    // Plan: a circuit goal with its next stops, bounded
+    // Plan: a quest goal with the route's next orders, bounded
     {
         PlanInput in = InScope();
-        SetGoal(in, Goals::GoalKind::Quest, 7, GoalApply::Source::Bridge, "Circuit 0.75 curious");
+        SetGoal(in, Goals::GoalKind::Quest, 7, GoalApply::Source::Bridge, "Route 0.75 curious");
         PlanItems(in, items);
         Check(items.size() == Limit(BotStateTopic::Plan), "plan: ten open stops are cut to the plan limit");
         Check(items.size() >= 4 && items[0].name == "quest" && Is(items[0], PlanRow::Goal) && items[0].value == 90 &&
                   items[0].extra == 750,
               "plan: goal row kind word, 90 s in, 750 s planned");
         Check(items.size() >= 4 && items[1].name == "bridge" && Is(items[1], PlanRow::Source), "plan: source row");
-        Check(items.size() >= 4 && items[2].name == "circuit curious" && Is(items[2], PlanRow::Reason),
+        Check(items.size() >= 4 && items[2].name == "route curious" && Is(items[2], PlanRow::Reason),
               "plan: reason row as words, the trait number dropped");
         bool stops = items.size() == 8;
         for (std::size_t i = 3; i < items.size(); ++i)
@@ -169,7 +177,8 @@ int main()
         Check(stops, "plan: rows 4-8 are stops");
         Check(items.size() >= 6 && items[3].name == "Quest 100" && items[3].value == 2 && items[3].extra == 50 &&
                   items[5].name == "Quest 102" && items[5].value == 1,
-              "plan: a stop shows its first open quest, its open tasks and yards; closed tasks are not counted");
+              "plan: an order shows its first open quest, its open tasks and yards; closed tasks, takes and "
+              "hand-ins are not counted");
         bool clean = true;
         for (std::size_t i = 0; i < 3 && i < items.size(); ++i)
             clean = clean && !HasDigit(items[i].name);
@@ -193,12 +202,12 @@ int main()
             plan.ranked.options.push_back(
                 OptionOf(Goals::GoalKind::Grind, i + 1, "xp", 450.4f - static_cast<float>(i), 20.0f));
         plan.ranked.options[0].traitNotes = {"careful 0.8", "curious"};
-        plan.ranked.options[1].kind = Goals::GoalKind::Rest;
-        plan.ranked.options[1].reason = "low_health";
+        plan.ranked.options[1].kind = Goals::GoalKind::SickWait;
+        plan.ranked.options[1].reason = "sick";
         OptionsItems(in, items);
         Check(items.size() == Limit(BotStateTopic::Options), "options: seven options are cut to five");
         Check(items.size() == 5 && items[0].name == "grind xp careful curious" && items[0].value == 450 &&
-                  items[0].extra == 1200 && items[1].name == "rest low_health" && items[4].value == 446,
+                  items[0].extra == 1200 && items[1].name == "rest sick" && items[4].value == 446,
               "options: kind, reason and trait words in ranking order, value per minute, seconds");
         bool clean = true;
         for (BotStateItem const& item : items)
@@ -215,35 +224,33 @@ int main()
         Check(items.empty(), "options: empty before a plan");
     }
 
-    // Quest plan: one row per quest in walking order, bounded
+    // Quest plan: one row per quest, takes, then tasks, then hand-ins, each in walking order, bounded
     {
         PlanInput in = InScope();
         Goals::GoalPlan& plan = PlanOf(in);
-        plan.circuit.stops.clear();
-        plan.circuit.take = {{1, 0, 0.0f, false}, {2, 0, 0.0f, true}};
-        CircuitStop first;
-        first.tasks = {{1, 0, 0.0f, 0.0f, 0.0f}, {3, 0, 0.0f, 0.0f, 0.0f}};
-        CircuitStop second;
-        second.tasks = {{1, 1, 0.0f, 0.0f, 0.0f}};
-        plan.circuit.stops = {first, second};
-        plan.circuit.turnIns = {{1, 0, 0}, {3, 0, 0}, {4, 0, 0}};
-        plan.circuit.carried = {5};
-        plan.circuit.deferred = {6, 1};
+        QuestOrder first;
+        first.expected = {{1, ORDER_TAKE, 0}, {3, 0, 0}, {5, 0, 0}};
+        QuestOrder second;
+        second.expected = {{2, ORDER_TAKE, 0}, {5, 2, 0}, {1, 0, 0}};
+        QuestOrder third;
+        third.expected = {{1, ORDER_HAND_IN, 0}, {3, ORDER_HAND_IN, 0}, {4, ORDER_HAND_IN, 0}};
+        plan.route.orders = {first, second, third};
         QuestPlanItems(in, items);
-        Check(items.size() == 6 && items[0].value == 1 && Is(items[0], QuestRow::Take) && items[1].value == 2 &&
-                  Is(items[1], QuestRow::Carried) && items[2].value == 3 && Is(items[2], QuestRow::Task) &&
-                  items[2].extra == 1 && items[3].value == 4 && Is(items[3], QuestRow::TurnIn) && items[4].value == 5 &&
-                  items[5].value == 6 && Is(items[5], QuestRow::Deferred),
-              "quest_plan: take, carried, task (its points), turn in, carried, deferred; each quest once");
-        Check(items.size() == 6 && items[0].name == "Quest 1", "quest_plan: the title names the quest");
+        Check(items.size() == 5 && items[0].value == 1 && Is(items[0], QuestRow::Take) && items[1].value == 2 &&
+                  Is(items[1], QuestRow::Take) && items[2].value == 3 && Is(items[2], QuestRow::Task) &&
+                  items[2].extra == 1 && items[3].value == 5 && Is(items[3], QuestRow::Task) && items[3].extra == 2 &&
+                  items[4].value == 4 && Is(items[4], QuestRow::TurnIn),
+              "quest_plan: takes, tasks (their points over the route), hand-ins; each quest once");
+        Check(items.size() == 5 && items[0].name == "Quest 1", "quest_plan: the title names the quest");
         for (std::uint32_t i = 0; i < 20; ++i)
-            plan.circuit.deferred.push_back(200 + i);
+            third.expected.push_back({200 + i, ORDER_HAND_IN, 0});
+        plan.route.orders = {first, second, third};
         QuestPlanItems(in, items);
         Check(items.size() == Limit(BotStateTopic::QuestPlan), "quest_plan: a long plan is cut to twelve");
-        plan.circuit.ok = false;
+        plan.route.orders.clear();
         QuestPlanItems(in, items);
-        Check(items.empty(), "quest_plan: empty without a circuit");
-        plan.circuit.ok = true;
+        Check(items.empty(), "quest_plan: empty without a route order");
+        plan.route.orders = {first};
         in.inScope = false;
         QuestPlanItems(in, items);
         Check(items.empty(), "quest_plan: empty out of scope");
@@ -656,9 +663,8 @@ int main()
                   words(std::vector<OptionRow>{OptionRow::Option, OptionRow::Current}, {"option", "current"}) &&
                   words(std::vector<RouteRow>{RouteRow::Total, RouteRow::Leg, RouteRow::Failed},
                         {"total", "leg", "failed"}) &&
-                  words(std::vector<QuestRow>{QuestRow::Take, QuestRow::Task, QuestRow::TurnIn, QuestRow::Carried,
-                                              QuestRow::Deferred},
-                        {"take", "task", "turn_in", "carried", "deferred"}) &&
+                  words(std::vector<QuestRow>{QuestRow::Take, QuestRow::Task, QuestRow::TurnIn},
+                        {"take", "task", "turn_in"}) &&
                   words(std::vector<BagRow>{BagRow::Free, BagRow::Sell, BagRow::Bag, BagRow::MailWaiting,
                                             BagRow::MailSeen, BagRow::MailExpected, BagRow::Kept, BagRow::BankFree},
                         {"free", "sell", "bag", "mail", "mail_seen", "mail_expected", "kept", "bank_free"}) &&
@@ -688,7 +694,7 @@ int main()
             return fine;
         };
         PlanInput in = InScope();
-        SetGoal(in, Goals::GoalKind::Quest, 1, GoalApply::Source::Planner, "circuit");
+        SetGoal(in, Goals::GoalKind::Quest, 1, GoalApply::Source::Planner, "route");
         PlanItems(in, items);
         Check(wordy(items), "words: every plan row has a word");
         OptionsItems(in, items);
@@ -815,6 +821,240 @@ int main()
         for (BotStateItem const& item : items)
             worded = worded && item.word == RowWord(static_cast<ItemsRow>(item.code));
         Check(worded && bareItems.back().word == "provided", "items: every row carries its row word");
+    }
+
+    // WR18: the professions topic words a crafter, a gatherer, a bot without professions and one the rules do not
+    // govern; the cut keeps the lacks row; no digit reaches a row (the mutant with a number is caught)
+    {
+        auto const hasDigit = [](std::vector<BotStateItem> const& rows)
+        {
+            for (BotStateItem const& row : rows)
+                for (char const letter : row.text + row.name + row.word)
+                    if (letter >= '0' && letter <= '9')
+                        return true;
+            return false;
+        };
+        ProfessionsInput crafter;
+        crafter.governed = true;
+        crafter.lines.push_back({"Blacksmithing", "journeyman", ProfessionGoal::Recipe, true});
+        crafter.lines.push_back({"Mining", "apprentice", ProfessionGoal::None, false});
+        crafter.lacks = {ProfessionLack::Recipe, ProfessionLack::Materials};
+        std::vector<BotStateItem> rows;
+        ProfessionsItems(crafter, rows);
+        Check(rows.size() == 3 && Is(rows[0], ProfessionRow::Profession) && Is(rows[2], ProfessionRow::Lacks) &&
+                  rows[0].name == "Blacksmithing" && rows[0].text.find("journeyman") != std::string::npos &&
+                  rows[0].text.find("making things") != std::string::npos && !hasDigit(rows),
+              "professions: a crafter's lines with its rank and goal, then what it lacks, in words");
+        Check(rows[1].text.find("nothing more in view") != std::string::npos &&
+                  rows[2].text == "You still lack a recipe, materials.",
+              "professions: a gatherer's line without a goal, the lacks joined");
+
+        ProfessionsInput gatherer;
+        gatherer.governed = true;
+        gatherer.lines.push_back({"Herbalism", "expert", ProfessionGoal::Node, false});
+        ProfessionsItems(gatherer, rows);
+        Check(rows.size() == 1 && rows[0].text.find("working towards a kind of node") != std::string::npos,
+              "professions: a gatherer working towards a node kind, no lacks row without a lack");
+
+        ProfessionsInput none;
+        none.governed = true;
+        ProfessionsItems(none, rows);
+        Check(rows.size() == 1 && Is(rows[0], ProfessionRow::Nothing) && !rows[0].text.empty(),
+              "professions: a bot without professions answers one defined row");
+        ProfessionsInput provided = crafter;
+        provided.governed = false;
+        ProfessionsItems(provided, rows);
+        Check(rows.size() == 1 && Is(rows[0], ProfessionRow::Provided), "professions: an ungoverned bot: provided");
+
+        ProfessionsInput many = crafter;
+        for (int at = 0; at < 12; ++at)
+            many.lines.push_back({"Fishing", "master", ProfessionGoal::Rank, false});
+        ProfessionsItems(many, rows);
+        Check(rows.size() == Limit(BotStateTopic::Professions) && Is(rows.back(), ProfessionRow::Lacks),
+              "professions: more lines than the cap are cut, the lacks row kept");
+
+        bool worded = true;
+        for (BotStateItem const& row : rows)
+            worded = worded && row.word == RowWord(static_cast<ProfessionRow>(row.code));
+        Check(worded, "professions: every row carries its row word");
+
+        ProfessionsInput mutant = crafter;
+        mutant.lines[0].rank = "75";
+        ProfessionsItems(mutant, rows);
+        Check(hasDigit(rows), "professions: mutant, a skill number in a row, is seen by the digit guard");
+    }
+
+    // WA9: the auction topic words a seller, a buyer with a bid, a bot with nothing and one the rules do not govern;
+    // each part is cut at its share, the bids row kept; the only digits are the money's (the mutant with one
+    // elsewhere is caught)
+    {
+        auto const digitsOutsideMoney = [](std::vector<BotStateItem> const& rows, std::vector<std::string> const& money)
+        {
+            for (BotStateItem const& row : rows)
+            {
+                std::string text = row.text + row.name + row.word;
+                for (std::string const& each : money)
+                    for (std::size_t at = text.find(each); at != std::string::npos; at = text.find(each))
+                        text.erase(at, each.size());
+                if (HasDigit(text))
+                    return true;
+            }
+            return false;
+        };
+        AuctionInput seller;
+        seller.governed = true;
+        seller.listings.push_back({"Linen Cloth", 20, 4000, "40s 0c", true});
+        seller.listings.push_back({"Copper Bar", 1, 150, "1s 50c", false});
+        std::vector<BotStateItem> rows;
+        AuctionItems(seller, rows);
+        Check(rows.size() == 2 && Is(rows[0], AuctionRow::Listed) && rows[0].name == "Linen Cloth" &&
+                  rows[0].value == 20 && rows[0].extra == 4000 &&
+                  rows[0].text == "You have listed a stack of Linen Cloth at a buyout of 40s 0c." &&
+                  rows[1].text == "You have listed Copper Bar from a bid of 1s 50c." &&
+                  !digitsOutsideMoney(rows, {"40s 0c", "1s 50c"}),
+              "auction: a seller's listings by item, count and price, the money worded");
+
+        AuctionInput buyer;
+        buyer.governed = true;
+        buyer.wants.push_back({"Heavy Linen Bandage", 10, 90, "90c"});
+        buyer.openBids = 3;
+        buyer.bidsMax = 3;
+        AuctionItems(buyer, rows);
+        Check(rows.size() == 2 && Is(rows[0], AuctionRow::Wants) && rows[0].value == 10 && rows[0].extra == 90 &&
+                  rows[0].text == "You are looking for Heavy Linen Bandage and would pay at most 90c for each." &&
+                  Is(rows[1], AuctionRow::Bids) && rows[1].value == 3 && rows[1].extra == 3 &&
+                  rows[1].text.find("as many as you hold") != std::string::npos && !digitsOutsideMoney(rows, {"90c"}),
+              "auction: a buyer's wants with their ceilings and the open bids at the cap");
+
+        AuctionInput none;
+        none.governed = true;
+        AuctionItems(none, rows);
+        Check(rows.size() == 1 && Is(rows[0], AuctionRow::Nothing) && !rows[0].text.empty(),
+              "auction: a bot with nothing answers one defined row");
+        AuctionInput provided = seller;
+        provided.governed = false;
+        AuctionItems(provided, rows);
+        Check(rows.size() == 1 && Is(rows[0], AuctionRow::Provided), "auction: an ungoverned bot: provided");
+
+        AuctionInput many = seller;
+        for (int at = 0; at < 9; ++at)
+        {
+            many.listings.push_back({"Linen Cloth", 5, 100, "1s 0c", true});
+            many.wants.push_back({"Silk Cloth", 5, 100, "1s 0c"});
+        }
+        many.openBids = 1;
+        many.bidsMax = 3;
+        AuctionItems(many, rows);
+        Check(rows.size() == Limit(BotStateTopic::Auction) && Is(rows.back(), AuctionRow::Bids) &&
+                  rows.size() == AUCTION_LISTED_SHOWN + AUCTION_WANTS_SHOWN + AUCTION_BIDS_SHOWN,
+              "auction: more lines than the shares are cut per part, the bids row kept");
+
+        bool worded = true;
+        for (BotStateItem const& row : rows)
+            worded = worded && row.word == RowWord(static_cast<AuctionRow>(row.code));
+        Check(worded, "auction: every row carries its row word");
+
+        AuctionInput mutant = buyer;
+        mutant.wants[0].name = "Bandage 2";
+        AuctionItems(mutant, rows);
+        Check(digitsOutsideMoney(rows, {"90c"}), "auction: mutant, a digit outside the money, is seen by the guard");
+        static_assert(static_cast<std::size_t>(BotStateTopic::Group) + 1 == std::size(TopicTable));
+    }
+
+    // Groups-2 GR20: the group topic and its open keys
+    {
+        std::vector<BotStateItem> items;
+        GroupInput alone;
+        GroupItems(alone, items);
+        Check(items.size() == 1 && items[0].code == static_cast<std::uint8_t>(GroupRow::None) &&
+                  items[0].word == "none" && !items[0].text.empty(),
+              "group: an ungrouped bot reads one none row");
+        Check(GroupKeys(alone).empty(), "group: an ungrouped bot without a purpose has no open key");
+
+        GroupInput in;
+        in.grouped = true;
+        char const* const names[] = {"Grcompa", "Bota", "Botb", "Botc", "Botd", "Bote", "Botf"};
+        for (std::uint32_t i = 0; i < 7; ++i)
+        {
+            GroupMember member;
+            member.name = names[i];
+            member.cls = 1;
+            member.level = 10 + i;
+            member.role = i == 2 ? "healer" : "tank";
+            member.leader = i == 0;
+            member.self = i == 1;
+            member.person = i == 0;
+            in.members.push_back(member);
+        }
+        in.purpose = "company";
+        in.aim = "Protect the Frontier";
+        in.aimQuest = 52;
+        in.wishKind = "errand";
+        in.wishReason = "repair 3";
+        in.wishState = "said";
+        GroupItems(in, items);
+        auto const row = [&items](GroupRow kind) -> BotStateItem const*
+        {
+            for (BotStateItem const& item : items)
+                if (item.code == static_cast<std::uint8_t>(kind))
+                    return &item;
+            return nullptr;
+        };
+        std::size_t members = 0;
+        bool numberless = true;
+        for (BotStateItem const& item : items)
+        {
+            members += item.code == static_cast<std::uint8_t>(GroupRow::Member);
+            numberless = numberless && item.text.find_first_of("0123456789") == std::string::npos;
+        }
+        Check(GROUP_SHOWN == Limit(BotStateTopic::Group) && items.size() == GROUP_SHOWN && members == GROUP_SHOWN - 3,
+              "group: seven members are cut so that purpose, aim and wish stay");
+        Check(!items.empty() && items[0].name == "Grcompa" && items[0].value == 10 && items[0].extra == 1 &&
+                  items[0].word == "member" && items[0].text.find("leads") != std::string::npos,
+              "group: the leader's member row: name, level, class, and that it leads");
+        Check(items.size() > 2 && items[2].text.find("healer") != std::string::npos &&
+                  items[2].text.find("leads") == std::string::npos,
+              "group: a member's role in its line");
+        Check(row(GroupRow::Purpose) && row(GroupRow::Purpose)->name == "company" &&
+                  row(GroupRow::Purpose)->word == "purpose",
+              "group: the purpose row");
+        Check(
+            row(GroupRow::Aim) && row(GroupRow::Aim)->name == "Protect the Frontier" && row(GroupRow::Aim)->value == 52,
+            "group: the aim row names the elite quest");
+        Check(row(GroupRow::Wish) && row(GroupRow::Wish)->name == "errand" &&
+                  row(GroupRow::Wish)->text.find("said") != std::string::npos && !row(GroupRow::Suggestion),
+              "group: the wish row: kind and state");
+        Check(numberless, "group: no text holds a number");
+
+        std::vector<StateKey> const keys = GroupKeys(in);
+        auto const key = [&keys](char const* name) -> std::string
+        {
+            for (StateKey const& k : keys)
+                if (k.key == name && std::holds_alternative<std::string>(k.value))
+                    return std::get<std::string>(k.value);
+            return "-";
+        };
+        Check(keys.size() == 4 && key("purpose") == "company" && key("aim") == "Protect the Frontier" &&
+                  key("wish") == "errand" && key("wish_state") == "said",
+              "group: the open keys purpose, aim, wish, wish_state");
+        bool wellFormed = keys.size() <= 8;
+        for (StateKey const& k : keys)
+            wellFormed = wellFormed && !k.key.empty() && k.key.size() <= 24 && k.key[0] >= 'a' && k.key[0] <= 'z' &&
+                         k.key.find_first_not_of("abcdefghijklmnopqrstuvwxyz_") == std::string::npos;
+        Check(wellFormed, "group: the keys fit the wire's form and count");
+
+        in.suggestion = true;
+        in.aim = "questing";
+        in.aimQuest = 0;
+        GroupItems(in, items);
+        Check(row(GroupRow::Suggestion) && !row(GroupRow::Wish) && row(GroupRow::Aim) &&
+                  row(GroupRow::Aim)->name == "questing" && row(GroupRow::Aim)->value == 0,
+              "group: a group choice reads as the suggestion; questing as the aim");
+        in.wishKind.clear();
+        in.wishState.clear();
+        GroupItems(in, items);
+        Check(!row(GroupRow::Wish) && !row(GroupRow::Suggestion) && GroupKeys(in).size() == 2,
+              "group: no wish: no wish row and no wish keys");
     }
 
     std::printf("bridge-bot-topics selftest: %d passed, %d failed\n", passed, failed);

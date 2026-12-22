@@ -152,9 +152,10 @@ void Ring()
 void ReadyCauses()
 {
     Check(ReadyCause(Cause::None), "no cause is ready");
-    for (Cause cause : {Cause::NoEffect, Cause::NoItem, Cause::NotEquipped, Cause::Level, Cause::Skill, Cause::Class,
-                        Cause::CantUse, Cause::NotReady, Cause::Potion, Cause::NoCharges, Cause::Busy, Cause::Dead,
-                        Cause::NoControl, Cause::InFight, Cause::NotInFight, Cause::Arena, Cause::Place, Cause::Form})
+    for (Cause cause : {Cause::NoEffect,   Cause::NoItem,  Cause::NotEquipped, Cause::Level,  Cause::Skill,
+                        Cause::Class,      Cause::CantUse, Cause::NotReady,    Cause::Potion, Cause::NoCharges,
+                        Cause::Busy,       Cause::Dead,    Cause::NoControl,   Cause::Flight, Cause::InFight,
+                        Cause::NotInFight, Cause::Arena,   Cause::Place,       Cause::Form,   Cause::Seated})
         Check(!ReadyCause(cause), "not ready: " + std::string(CauseWord(cause)));
     for (Cause cause : {Cause::NoTarget, Cause::BadTarget, Cause::Full, Cause::Range, Cause::TooClose, Cause::Sight})
         Check(ReadyCause(cause), "a target cause leaves the entry ready: " + std::string(CauseWord(cause)));
@@ -354,7 +355,9 @@ void Search(std::uint64_t seed)
         ++perNeed[static_cast<std::size_t>(o.need)];
         UsableEntry const& e = free[o.usable];
         Drawn const& d = freeDrawn[o.usable];
-        if (CheapCheck(d.record, RequestOf(d.record, o.target), d.view, TargetViewOf(s, o.target)) != Cause::None)
+        // WI21f: a resurrection's body may lie up to CABLES_WALK_YARDS away: the cables' action walks into reach first
+        Cause const cheap = CheapCheck(d.record, RequestOf(d.record, o.target), d.view, TargetViewOf(s, o.target));
+        if (cheap != Cause::None && !(o.need == Need::Resurrect && cheap == Cause::Range))
         {
             ++u1;
             if (u1 <= 5)

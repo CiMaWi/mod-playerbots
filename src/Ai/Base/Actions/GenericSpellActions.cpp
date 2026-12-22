@@ -10,9 +10,11 @@
 #include <unordered_set>
 
 #include "ArenaCcSpells.h"
+#include "Awareness.h"
 #include "CcTacticStrategy.h"
 #include "Chat.h"
 #include "Event.h"
+#include "FoodActions.h"
 #include "GenericBuffUtils.h"
 #include "Group.h"
 #include "ItemTemplate.h"
@@ -23,57 +25,16 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "ServerFacade.h"
+#include "SpellMgr.h"
 #include "WorldPacket.h"
 
 using ai::buff::BuffBelowRefreshTarget;
 using ai::buff::MakeAuraQualifierForBuff;
-using ai::spell::HasSpellOrCategoryCooldown;
 
 CastSpellAction::CastSpellAction(PlayerbotAI* botAI, std::string const spell)
     : Action(botAI, spell), spell(spell), range(botAI->GetRange("spell")) {}
 
-bool CastSpellAction::Execute(Event /*event*/)
-{
-    if (spell == "conjure food" || spell == "conjure water")
-    {
-        // uint32 id = AI_VALUE2(uint32, "spell id", spell);
-        // if (!id)
-        //     return false;
-
-        uint32 castId = 0;
-
-        for (PlayerSpellMap::iterator itr = bot->GetSpellMap().begin(); itr != bot->GetSpellMap().end(); ++itr)
-        {
-            uint32 spellId = itr->first;
-
-            SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
-            if (!spellInfo)
-                continue;
-
-            std::string const namepart = spellInfo->SpellName[0];
-            std::wstring wnamepart;
-            if (!Utf8toWStr(namepart, wnamepart))
-                return false;
-
-            wstrToLower(wnamepart);
-
-            if (!Utf8FitTo(spell, wnamepart) || spellInfo->Effects[0].Effect != SPELL_EFFECT_CREATE_ITEM)
-                continue;
-
-            uint32 itemId = spellInfo->Effects[0].ItemType;
-            ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemId);
-            if (!proto || bot->CanUseItem(proto) != EQUIP_ERR_OK)
-                continue;
-
-            if (spellInfo->Id > castId)
-                castId = spellInfo->Id;
-        }
-
-        return botAI->CastSpell(castId, bot);
-    }
-
-    return botAI->CastSpell(spell, GetTarget());
-}
+bool CastSpellAction::Execute(Event /*event*/) { return botAI->CastSpell(spell, GetTarget()); }
 
 bool CastKnockbackSpellAction::IsBlocked(Player* bot, uint32 noKnockbackGlyph)
 {
@@ -103,12 +64,27 @@ bool CastSpellAction::isUseful()
     if (!spellTarget || !spellTarget->IsInWorld() || spellTarget->GetMapId() != bot->GetMapId())
         return false;
 
+    // PT8: a meal-seated bot's cast that can wait is not useful, so the engine goes on to the rest, which keeps it
+    // seated (PlayerbotAI::CastSpell refuses the same for the actions that do not ask this)
+    if (bot->IsSitState())
+    {
+        SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(AI_VALUE2(uint32, "spell id", spell));
+        if (RestToFullAction::CastKeepsMeal(bot, spellInfo, spellTarget))
+            return false;
+    }
+
     // float combatReach = bot->GetCombatReach() + target->GetCombatReach();
     // if (!PlayerbotAI::IsRanged(bot))
     //     combatReach += 4.0f / 3.0f;
 
     return AI_VALUE2(bool, "spell cast useful", spell);
            // && ServerFacade::instance().GetDistance2d(bot, target) <= (range + combatReach);
+}
+
+bool CastSpellAction::AutoRepeatsAt(Player* bot, Unit* target)
+{
+    Spell* const autoRepeat = bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL);
+    return target && autoRepeat && autoRepeat->m_targets.GetUnitTargetGUID() == target->GetGUID();
 }
 
 bool CastSpellAction::isPossible()
@@ -173,8 +149,10 @@ bool CastAuraSpellAction::isUseful()
     if (!GetTarget() || !CastSpellAction::isUseful())
         return false;
 
+    // A Renewal row asks within its lead (CF.79): the action does not refuse what the rule made due
     Aura* aura = botAI->GetAura(spell, GetTarget(), isOwner, checkDuration);
-    return BuffBelowRefreshTarget(botAI, aura, beforeDuration);
+    return BuffBelowRefreshTarget(botAI, aura, beforeDuration) ||
+           ai::buff::WithinRenewalLead(bot, aura, AI_VALUE2(uint32, "spell id", spell));
 }
 
 bool CastBuffSpellAction::isUseful()
@@ -184,7 +162,8 @@ bool CastBuffSpellAction::isUseful()
         return false;
 
     Aura* aura = botAI->GetAura(spell, target, isOwner, checkDuration);
-    return BuffBelowRefreshTarget(botAI, aura, beforeDuration);
+    return BuffBelowRefreshTarget(botAI, aura, beforeDuration) ||
+           ai::buff::WithinRenewalLead(bot, aura, AI_VALUE2(uint32, "spell id", spell));
 }
 
 bool CastBuffSpellAction::Execute(Event /*event*/)
@@ -291,7 +270,8 @@ CastCureSpellAction::CastCureSpellAction(
 
 Value<Unit*>* CurePartyMemberAction::GetTargetValue()
 {
-    return context->GetValue<Unit*>("party member to dispel", dispelType);
+    std::string const qualifier = std::to_string(dispelType) + " " + spell;
+    return context->GetValue<Unit*>("party member to dispel", qualifier);
 }
 
 Value<Unit*>* BuffOnPartyAction::GetTargetValue()
@@ -331,6 +311,15 @@ CastShootAction::CastShootAction(
                 break;
         }
     }
+}
+
+bool CastShootAction::isUseful()
+{
+    // The filler is useless while the weapon already shoots at the target (CF.80)
+    if (AutoRepeatsAt(bot, GetTarget()))
+        return false;
+
+    return CastSpellAction::isUseful();
 }
 
 bool CastShootAction::isPossible()
@@ -373,6 +362,8 @@ Value<Unit*>* CastSpellOnEnemyHealerAction::GetTargetValue()
 
 Value<Unit*>* CastSnareSpellAction::GetTargetValue() { return context->GetValue<Unit*>("snare target", spell); }
 
+Value<Unit*>* CastRelieveSpellAction::GetTargetValue() { return context->GetValue<Unit*>("relieve target", spell); }
+
 Value<Unit*>* CastCrowdControlSpellAction::GetTargetValue() { return context->GetValue<Unit*>("cc target", getName()); }
 
 bool CastCrowdControlSpellAction::Execute(Event /*event*/) { return botAI->CastSpell(getName(), GetTarget()); }
@@ -399,18 +390,6 @@ bool CastVehicleSpellAction::Execute(Event /*event*/)
     return botAI->CastVehicleSpell(spellId, GetTarget());
 }
 
-bool CastEveryManForHimselfAction::isPossible()
-{
-    uint32 spellId = AI_VALUE2(uint32, "spell id", spell);
-    return spellId && !HasSpellOrCategoryCooldown(bot, spellId);
-}
-
-bool CastWillOfTheForsakenAction::isPossible()
-{
-    uint32 spellId = AI_VALUE2(uint32, "spell id", spell);
-    return spellId && !HasSpellOrCategoryCooldown(bot, spellId);
-}
-
 Value<Unit*>* BuffOnMainTankAction::GetTargetValue() { return context->GetValue<Unit*>("main tank", spell); }
 
 bool CastDebuffSpellAction::isUseful()
@@ -424,8 +403,8 @@ bool CastDebuffSpellAction::isUseful()
 
     // G4d: a CC that takes control (freezing trap, wyvern sting) on a player's unit controls it whatever its health;
     // the life time is for damage over time, roots, silences and PvE crowd control. G4d-c: only where the Cc tactic
-    // acts (Playerbots.Tactics.Enable, Tactics.Cc.Scope); elsewhere, and with the tactics off (the default), the life
-    // time applies to every debuff as before G4d
+    // acts (every arena, CF.338; elsewhere by the mask and Tactics.Cc.Scope); elsewhere the life time applies to every
+    // debuff as before G4d
     if (target->GetCharmerOrOwnerPlayerOrPlayerItself() && botAI->TacticEnabledHere(TacticId::Cc))
     {
         SpellInfo const* const info = sSpellMgr->GetSpellInfo(AI_VALUE2(uint32, "spell id", spell));
@@ -433,6 +412,11 @@ bool CastDebuffSpellAction::isUseful()
             CcGroupLosesControl(static_cast<uint8>(GetDiminishingReturnsGroupForSpell(GetCcAuraSpell(info), false))))
             return true;
     }
+
+    // AS12b (AS.36, tentative): in a flight only the gate's hinders run, whose worth is the slow, root or stun on the
+    // chaser, not the debuff's damage, so the life time does not apply
+    if (Awareness::Fleeing(botAI))
+        return true;
 
     return (target->GetHealth() / AI_VALUE(float, "estimated group dps")) >= needLifeTime;
 }

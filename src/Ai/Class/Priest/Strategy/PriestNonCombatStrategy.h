@@ -38,4 +38,15 @@ public:
     std::string const getName() override { return "rshadow"; }
 };
 
+// "cure" for the non-combat engine. In combat the spec tables' rows with the option "cure" dispel: there the strategy
+// is only the name.
+class PriestCureStrategy : public Strategy
+{
+public:
+    PriestCureStrategy(PlayerbotAI* botAI);
+
+    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
+    std::string const getName() override { return "cure"; }
+};
+
 #endif

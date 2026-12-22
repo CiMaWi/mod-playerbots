@@ -5,12 +5,14 @@
  */
 
 #include "TaxiAction.h"
+
 #include "Config.h"
 #include "Event.h"
 #include "LastMovementValue.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
+#include "Steering.h"
 
 bool TaxiAction::Execute(Event event)
 {
@@ -74,10 +76,10 @@ bool TaxiAction::Execute(Event event)
 
             // schedule the take-off
             botAI->AddTimedEvent(
-                [bot = bot, &movement, npcGuid]() -> void
+                [bot = bot, botAI = botAI, &movement, npcGuid]() -> void
                 {
                     if (Creature* npcPtr = ObjectAccessor::GetCreature(*bot, npcGuid))
-                        if (!movement.taxiNodes.empty())
+                        if (!movement.taxiNodes.empty() && !Steering::Refuses(botAI))
                             bot->ActivateTaxiPathTo(movement.taxiNodes, npcPtr, 0);
                 },
                 delay);
@@ -116,9 +118,13 @@ bool TaxiAction::Execute(Event event)
             if (!entry)
                 return false;
 
+            if (Steering::Refuses(botAI))
+                return false;
             return bot->ActivateTaxiPathTo({entry->from, entry->to}, npc, 0);
         }
 
+        if (Steering::Refuses(botAI))
+            return false;
         if (!movement.taxiNodes.empty() && !bot->ActivateTaxiPathTo(movement.taxiNodes, npc, 0))
         {
             movement.taxiNodes.clear();

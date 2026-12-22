@@ -6,7 +6,10 @@
 
 #include "EnemyPlayerValue.h"
 #include "AttackersValue.h"
+#include "CellImpl.h"
 #include "CombatManager.h"
+#include "GridNotifiers.h"
+#include "GridNotifiersImpl.h"
 #include "PerfMonitor.h"
 #include "Playerbots.h"
 #include "PvpValues.h"
@@ -59,13 +62,38 @@ char const* EnemyRefusal(PlayerbotAI* botAI, Player* bot, Unit* unit, bool const
 }
 }  // namespace
 
+namespace
+{
+// The parent's searcher check on players only: AcceptUnit refuses every unit that is no player (EnemyRefusal's
+// dynamic_cast, StartsByRules' IsPlayer first), so a creature is not stored and not asked (logic cost LG9)
+class PlayersOnlyCheck
+{
+public:
+    PlayersOnlyCheck(Player* bot, float range) : _inner(bot, bot, range) {}
+
+    bool operator()(Unit* unit) { return unit->IsPlayer() && _inner(unit); }
+
+private:
+    Acore::AnyUnfriendlyUnitInObjectRangeCheck _inner;
+};
+}  // namespace
+
+void NearestEnemyPlayersValue::FindUnits(std::list<Unit*>& targets)
+{
+    PlayersOnlyCheck u_check(bot, range);
+    Acore::UnitListSearcher<PlayersOnlyCheck> searcher(bot, targets, u_check);
+    Cell::VisitObjects(bot, searcher, range);
+}
+
 bool NearestEnemyPlayersValue::AcceptUnit(Unit* unit)
 {
-    // World PvP (WP23): a bot that starts fights by the rules takes only an enemy its enthusiasm lets it enter on
+    // World PvP (WP23): a bot that starts fights by the rules takes only an enemy its enthusiasm lets it enter on, and
+    // on a normal realm only one that fights its side (AW44)
     if (WorldPvp::StartsByRules(botAI))
-        return unit->IsPlayer() && WorldPvp::MayEnter(botAI, unit, Refusal(unit, true));
+        return unit->IsPlayer() && WorldPvp::MayTake(botAI, unit) &&
+               WorldPvp::MayEnter(botAI, unit, Refusal(unit, true));
 
-    // Today's scan
+    // Today's scan (its parent filter asks the realm's rule)
     return !Refusal(unit, false);
 }
 

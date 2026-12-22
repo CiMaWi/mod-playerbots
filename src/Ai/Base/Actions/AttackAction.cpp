@@ -6,6 +6,12 @@
 
 #include "AttackAction.h"
 
+#include <algorithm>
+
+#include "Awareness.h"
+#include "CheckMountStateAction.h"
+#include "CombatRecord.h"
+#include "CombatTarget.h"
 #include "CreatureAI.h"
 #include "Event.h"
 #include "LastMovementValue.h"
@@ -16,6 +22,7 @@
 #include "Playerbots.h"
 #include "PvpValues.h"
 #include "ServerFacade.h"
+#include "Steering.h"
 #include "Unit.h"
 #include "WaitForAttackStrategy.h"
 
@@ -48,6 +55,8 @@ bool AttackMyTargetAction::Execute(Event /*event*/)
     }
 
     botAI->GetAiObjectContext()->GetValue<GuidVector>("prioritized targets")->Set({guid});
+    // The master's explicit order (CF.88): its unit is exempt from the control clause and the drop's mark
+    context->GetValue<ObjectGuid>("ordered target")->Set(guid);
     bool result = Attack(botAI->GetUnit(guid));
     if (result)
         context->GetValue<ObjectGuid>("pull target")->Set(guid);
@@ -59,6 +68,12 @@ bool AttackAction::ExecuteExactTarget(Unit* target)
 {
     verbose = false;
     return Attack(target, true, true);
+}
+
+bool AttackAction::EnterFight(Unit* target)
+{
+    verbose = false;
+    return Attack(target, true, false);
 }
 
 bool AttackAction::Attack(Unit* target, bool /*with_pet*/ /*true*/, bool immediate)
@@ -122,7 +137,10 @@ bool AttackAction::Attack(Unit* target, bool /*with_pet*/ /*true*/, bool immedia
         return false;
     }
 
-    if (IsUnavailableCombatTarget(bot, target))
+    // The door asks invalid target's one function for every attack, ordered or not (CF.84, CF.88, CF.89: I-C10), so
+    // it admits no unit the value drops a tick later: an order exempts its unit only from the control clause and the
+    // drop's mark (CombatTarget::Ordered)
+    if (CombatTarget::InvalidCause(botAI, target))
         return false;
 
     if (!bot->IsWithinLOSInMap(target))
@@ -140,13 +158,9 @@ bool AttackAction::Attack(Unit* target, bool /*with_pet*/ /*true*/, bool immedia
         return false;
 
     Unit* oldTarget = context->GetValue<Unit*>("current target")->Get();
-    bool shouldMelee = bot->IsWithinMeleeRange(target) || PlayerbotAI::IsMelee(bot);
+    bool shouldMelee = ShouldMelee(target);
 
-    bool sameTarget = oldTarget == target && bot->GetVictim() == target;
-    bool inCombat = botAI->GetState() == BOT_STATE_COMBAT;
-    bool sameAttackMode = bot->HasUnitState(UNIT_STATE_MELEE_ATTACKING) == shouldMelee;
-
-    if (sameTarget && inCombat && sameAttackMode)
+    if (AlreadyAttacking(target, oldTarget, shouldMelee))
     {
         if (verbose)
             botAI->TellError(PlayerbotTextMgr::instance().GetBotTextOrDefault(
@@ -164,12 +178,6 @@ bool AttackAction::Attack(Unit* target, bool /*with_pet*/ /*true*/, bool immedia
         return false;
     }
 
-    // if (bot->IsMounted() && bot->IsWithinLOSInMap(target))
-    // {
-    //     WorldPacket emptyPacket;
-    //     bot->GetSession()->HandleCancelMountAuraOpcode(emptyPacket);
-    // }
-
     if (immediate && (!bot->IsInMap(target) || !bot->InSamePhase(target)))
         return false;
 
@@ -177,7 +185,13 @@ bool AttackAction::Attack(Unit* target, bool /*with_pet*/ /*true*/, bool immedia
         return false;
 
     ObjectGuid guid = target->GetGUID();
+    // The master's order ends at the bot's own attack on another unit (CF.88)
+    ObjectGuid const ordered = AI_VALUE(ObjectGuid, "ordered target");
+    if (ordered && !EngineRules::OrderAfterAttack(ordered.GetRawValue(), guid.GetRawValue()))
+        context->GetValue<ObjectGuid>("ordered target")->Set(ObjectGuid::Empty);
     bot->SetSelection(target->GetGUID());
+    // awareness AW5: the bot's own attack on a target it picked; the fight's enter edge reads the note
+    Awareness::NoteAttack(botAI, guid.GetRawValue(), getName());
 
     context->GetValue<Unit*>("old target")->Set(oldTarget);
     context->GetValue<Unit*>("current target")->Set(target);
@@ -185,7 +199,8 @@ bool AttackAction::Attack(Unit* target, bool /*with_pet*/ /*true*/, bool immedia
 
     LastMovement& lastMovement = AI_VALUE(LastMovement&, "last movement");
     bool moveControlled = bot->GetMotionMaster()->GetMotionSlotType(MOTION_SLOT_CONTROLLED) != NULL_MOTION_TYPE;
-    if (lastMovement.priority < MovementPriority::MOVEMENT_COMBAT && bot->isMoving() && !moveControlled)
+    if (lastMovement.priority < MovementPriority::MOVEMENT_COMBAT && bot->isMoving() && !moveControlled &&
+        !Steering::Refuses(botAI))
     {
         AI_VALUE(LastMovement&, "last movement").clear();
         bot->GetMotionMaster()->Clear(false);
@@ -196,6 +211,24 @@ bool AttackAction::Attack(Unit* target, bool /*with_pet*/ /*true*/, bool immedia
     if (botAI->CanMove() && !bot->HasInArc(CAST_ANGLE_IN_FRONT, target))
         botAI->FaceTarget(target, TurnSnapSite::Attack);
 
+    // Off the mount on the ground before the attack: the core refuses a mounted player's attack (Unit::Attack), so a
+    // mounted bot ticked its engine with no victim (CF9d; upstream's commented dismount here). One in the air is left
+    // alone: the mount action flies it down first (TravelLegs::FightStepOf, as CheckMountStateAction reads it)
+    if (bot->IsMounted())
+    {
+        bool const flyer = bot->HasIncreaseMountedFlightSpeedAura() || bot->HasFlyAura();
+        float floorZ = TravelLegs::FLY_NO_GROUND;
+        if (flyer)
+        {
+            auto const [groundZ, waterZ] = CheckMountStateAction::FloorBelow(bot);
+            floorZ = std::max(groundZ, waterZ);
+        }
+        if (TravelLegs::FightStepOf(flyer, bot->GetPositionZ(), floorZ, true, true) == TravelLegs::FightStep::Dismount)
+            CheckMountStateAction::Dismount(bot, MountRules::How::Plain);
+    }
+
+    // CF.246 (2) ii: a traced bot's attack start at a unit under a control damage breaks
+    CombatRecord::AttackTrace(botAI, target);
     botAI->ChangeEngine(BOT_STATE_COMBAT);
 
     if (immediate)
@@ -227,6 +260,19 @@ bool AttackAction::Attack(Unit* target, bool /*with_pet*/ /*true*/, bool immedia
     return true;
 }
 
+bool AttackAction::ShouldMelee(Unit* target) const
+{
+    return bot->IsWithinMeleeRange(target) || PlayerbotAI::IsMelee(bot);
+}
+
+bool AttackAction::AlreadyAttacking(Unit* target, Unit* currentTarget, bool shouldMelee) const
+{
+    bool const sameTarget = currentTarget == target && bot->GetVictim() == target;
+    bool const inCombat = botAI->GetState() == BOT_STATE_COMBAT;
+    bool const sameAttackMode = bot->HasUnitState(UNIT_STATE_MELEE_ATTACKING) == shouldMelee;
+    return sameTarget && inCombat && sameAttackMode;
+}
+
 bool AttackDuelOpponentAction::isUseful() { return AI_VALUE(Unit*, "duel target"); }
 
 bool AttackDuelOpponentAction::Execute(Event /*event*/) { return Attack(AI_VALUE(Unit*, "duel target")); }
@@ -237,8 +283,16 @@ bool MeleeAction::isUseful()
     if (botAI->IsInVehicle() && !botAI->IsInVehicle(false, false, true))
         return false;
 
-    // Do not start autoattack while prowled — let opener spells break stealth intentionally.
-    // Future rogue stealth implementation should use this instead:
-    // return !(botAI->HasAura("stealth", bot) || botAI->HasAura("prowl", bot));
-    return !botAI->HasAura("prowl", bot);
+    // Do not start autoattack while stealthed (rogue stealth, druid prowl): let opener spells break stealth
+    // intentionally.
+    if (bot->HasStealthAura())
+        return false;
+
+    // The filler is useless while its swing runs at the target (CF.80): Attack would refuse it as already attacking,
+    // so the engine skips it instead of trying it every tick
+    Unit* target = context->GetValue<Unit*>("current target")->Get();
+    if (!target || bot->GetVictim() != target)
+        return true;
+
+    return !AlreadyAttacking(target, target, ShouldMelee(target));
 }

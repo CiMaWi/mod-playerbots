@@ -1,0 +1,204 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+// Standalone check of the scheduler's rules (src/Bot/Engine/BotEvents.h): which events wake a bot when, the sleep
+// after a check, the health bands a group hears of, the wait for energy and the chain of passes. Exit code 1 on a
+// failed check.
+#include <iostream>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "BotEvents.h"
+#include "BotStepRows.h"
+
+namespace
+{
+int failed = 0;
+int checks = 0;
+
+void Check(bool ok, std::string const& what)
+{
+    ++checks;
+    if (ok)
+        return;
+    ++failed;
+    std::cout << "FAIL: " << what << "\n";
+}
+}  // namespace
+
+int main()
+{
+    using namespace BotEvents;
+
+    // No event, no wake
+    Check(!WakeFor(0, 200).any, "no event wakes nothing");
+
+    // A surprise waits one reaction time; with a foreseen event among them the bot looks at once
+    Wake const hit = WakeFor(Damage, 200);
+    Check(hit.any && !hit.urgent && hit.inMs == 200, "damage: one reaction time, no urgency");
+    Check(WakeFor(Damage | AuraOn | EnemyCast | AllyHurt, 250).inMs == 250, "surprises together: one reaction time");
+    Check(WakeFor(Damage | CastEnd, 200).inMs == 0, "a surprise with the cast's end: at once");
+    for (std::uint32_t const foreseen : {AuraOwn, AuraOff, AuraGone, Kill, Hit, CastEnd, MoveEnd, VictimGone, Packet})
+        Check(WakeFor(foreseen, 300).inMs == 0 && !WakeFor(foreseen, 300).urgent,
+              std::string("foreseen, at once and not urgent: ") + Name(foreseen));
+    // Where a model times the reaction the wake is at once
+    Check(WakeFor(EnemyCast, 0).inMs == 0, "a surprise with a model: at once");
+
+    // The combat edges and the death end a wait an action asked for
+    for (std::uint32_t const urgent : {CombatBegin, CombatEnd, Died})
+        Check(WakeFor(urgent, 300).urgent && WakeFor(urgent, 300).inMs == 0,
+              std::string("urgent, at once: ") + Name(urgent));
+    Check(WakeFor(Damage | CombatBegin, 300).urgent, "the first hit comes with the combat edge: urgent");
+
+    // LG17: a change of the bot's work from outside (a finished plan, the group's spot, a flight's danger): at once,
+    // not urgent, not a surprise
+    Check(WakeFor(Work, 300).any && WakeFor(Work, 300).inMs == 0 && !WakeFor(Work, 300).urgent && !(Work & SURPRISE),
+          "work: at once, not urgent, not a surprise");
+    Check(WakeFor(Damage | Work, 300).inMs == 0, "a surprise with a change of work: at once");
+    // An action's wait (a meal, the hold after a kill): only an urgent edge ends it, for every kind as WakeFor says
+    for (std::uint32_t bit = 1; bit < KindEnd; bit <<= 1)
+        Check(EndsWait(bit, false) == WakeFor(bit, 300).urgent,
+              std::string("an action's wait ends only at an urgent edge: ") + Name(bit));
+    Check(!EndsWait(Work, false) && !EndsWait(Kill, false) && !EndsWait(Work | Kill | Damage, false),
+          "an action's wait goes on through a change of work and a kill");
+    // The quest order's wait ends at the urgent edges and at what changes its work, and at nothing else
+    for (std::uint32_t const ends : {Work, Kill, CombatBegin, CombatEnd, Died})
+        Check(EndsWait(ends, true), std::string("the order's wait ends: ") + Name(ends));
+    std::uint32_t const goOn[] = {Damage, AuraOn,  AuraOwn, AuraOff,    AuraGone, EnemyCast, AllyHurt,
+                                  Hit,    CastEnd, MoveEnd, VictimGone, Packet,   Steer};
+    for (std::uint32_t const stays : goOn)
+        Check(!EndsWait(stays, true), std::string("the order's wait goes on: ") + Name(stays));
+    Check(EndsWait(Damage | Work, true) && !EndsWait(Damage | Hit | MoveEnd, true),
+          "the order's wait: one change of work among other events ends it");
+
+    // The wake's delay: not before the action's wait is over, not later than the check already due
+    Check(WakeDelayMs(2000, 0, 0) == 0, "a regular wait of 2 s, a foreseen event: now");
+    Check(WakeDelayMs(2000, 0, 200) == 200, "a regular wait of 2 s, a surprise: after the reaction time");
+    Check(WakeDelayMs(2000, 800, 200) == 800, "a wait of 800 ms an action asked for stays");
+    Check(WakeDelayMs(2000, 2000, 0) == 2000, "a meal is not cut by an event that is not urgent");
+    Check(WakeDelayMs(100, 0, 200) == 100, "a check due in 100 ms is not pushed back by a surprise");
+    Check(WakeDelayMs(0, 0, 200) == 0, "a check that is due stays due");
+
+    // The hold after a kill with no enemy left (QT39): a few tenths, ended by its own time, a new fight, the bot's
+    // death or an enemy on it; the kill's own combat end and its other events leave it
+    Check(KILL_HOLD_MS >= 300 && KILL_HOLD_MS < 1000, "the hold after a kill: a few tenths of a second, under one");
+    Check(KillHoldGoesOn(0, CombatEnd, false), "the kill's own combat end leaves the hold");
+    Check(KillHoldGoesOn(100, Kill | VictimGone | MoveEnd, false), "the kill's other events leave the hold");
+    Check(KillHoldGoesOn(KILL_HOLD_MS - 1, 0, false), "the hold goes on until its time");
+    Check(!KillHoldGoesOn(KILL_HOLD_MS, 0, false), "the hold ends by its own time");
+    Check(!KillHoldGoesOn(KILL_HOLD_MS + 5000, CombatEnd, false), "a late combat end finds the hold over");
+    Check(!KillHoldGoesOn(100, 0, true), "an enemy on the bot ends the hold");
+    Check(!KillHoldGoesOn(100, Damage, true), "a new attacker's hit ends the hold");
+    Check(!KillHoldGoesOn(100, CombatBegin, false), "a new fight ends the hold");
+    Check(!KillHoldGoesOn(100, CombatEnd | Died, false), "the bot's death ends the hold");
+
+    // The sleep: the first timer, or the fallback
+    bool byTimer = false;
+    Check(SleepMs(1000, 400, byTimer) == 400 && byTimer, "a global cooldown's end in 400 ms before a 1 s fallback");
+    Check(SleepMs(1000, 1000, byTimer) == 1000 && byTimer, "a timer at the fallback: the timer (no stagger)");
+    Check(SleepMs(1000, 5000, byTimer) == 1000 && !byTimer, "a cooldown in 5 s: the fallback");
+    Check(SleepMs(1000, UINT32_MAX, byTimer) == 1000 && !byTimer, "no timer: the fallback");
+    Check(SleepMs(1000, 0, byTimer) == TIMER_MIN_MS && byTimer, "a timer that is due: the shortest sleep, no spin");
+    Check(FALLBACK_COMBAT_MS == 1000, "the combat fallback is 1 s");
+
+    // Health bands of 10 %: a group hears of a member's hit when it takes the health through an edge (full health
+    // is its own band, so the first hit is heard)
+    Check(CrossesHealthBand(1000, 50, 1000), "the first hit on full health: an edge");
+    Check(!CrossesHealthBand(990, 50, 1000), "99 % to 94 %: the same band");
+    Check(CrossesHealthBand(1000, 150, 1000), "100 % to 85 %: an edge");
+    Check(CrossesHealthBand(910, 20, 1000), "91 % to 89 %: an edge");
+    Check(!CrossesHealthBand(890, 20, 1000), "89 % to 87 %: the same band");
+    Check(CrossesHealthBand(100, 100, 1000), "a killing blow");
+    Check(CrossesHealthBand(100, 5000, 1000), "more damage than health");
+    Check(!CrossesHealthBand(0, 100, 1000) && !CrossesHealthBand(500, 0, 1000) && !CrossesHealthBand(500, 10, 0),
+          "no health, no damage, no maximum: nothing");
+    int edges = 0;
+    for (std::uint32_t health = 1000; health > 10; health -= 10)
+        edges += CrossesHealthBand(health, 10, 1000) ? 1 : 0;
+    Check(edges == 10, "a slow drain from full to 1 % crosses ten edges: full health and nine bands");
+
+    // Energy: 10 a second; the wait is the missing energy's time plus a margin
+    Check(PowerWaitMs(45, 45, 10.0f) == 0 && PowerWaitMs(60, 45, 10.0f) == 0, "the energy is there: no wait");
+    Check(PowerWaitMs(35, 45, 10.0f) == 1000 + TIMER_MIN_MS, "10 energy short: 1 s and the margin");
+    Check(PowerWaitMs(35, 45, 20.0f) == 500 + TIMER_MIN_MS, "at twice the rate: half");
+    Check(PowerWaitMs(35, 45, 0.0f) == 0, "no regeneration: no timer");
+
+    // The chain: a fresh action that took no time goes on, up to the last pass
+    Check(ChainGoesOn(1, true, false), "a fresh step that took no time: on");
+    Check(!ChainGoesOn(1, false, false), "the same action again (or none): the check ends");
+    Check(!ChainGoesOn(1, true, true), "a step that took time: the check ends");
+    Check(ChainGoesOn(CHAIN_PASSES - 1, true, false) && !ChainGoesOn(CHAIN_PASSES, true, false),
+          "the last pass ends the check");
+
+    // Names, for the watch's idle line
+    Check(Names(0) == "none", "no events: none");
+    Check(Names(Damage | AuraOn) == "damage+aura", "damage+aura");
+    Check(Names(CombatBegin | Packet) == "combat+packet", "combat+packet");
+    Check(Names(Kill | Work) == "kill+work" && std::string(Name(Work)) == "work", "work's name");
+    for (std::uint32_t bit = 1; bit < KindEnd; bit <<= 1)
+        Check(std::string(Name(bit)) != "?", "every kind has a name");
+    Check(std::string(CauseName(Cause::Event)) == "event" && std::string(CauseName(Cause::Fallback)) == "regular" &&
+              std::string(CauseName(Cause::Hold)) == "wait",
+          "cause names");
+    // Every kind is urgent, a surprise or foreseen, and no kind is both urgent and a surprise
+    Check((URGENT & SURPRISE) == 0, "urgent and surprise are apart");
+
+    // LG3: the step rows. The outcome: cast, then moved, then changed, else none
+    {
+        using namespace BotStepRows;
+        Check(StepOutcome(true, true, true) == Outcome::Cast, "outcome: cast wins over moved and changed");
+        Check(StepOutcome(true, false, true) == Outcome::Moved, "outcome: moved wins over changed");
+        Check(StepOutcome(false, false, true) == Outcome::Changed, "outcome: changed");
+        Check(StepOutcome(false, false, false) == Outcome::None, "outcome: none");
+        Check(StatusIndex(5, false, true) == 5 && StatusIndex(13, false, true) == 13, "status: the rpg word's place");
+        Check(StatusIndex(5, true, true) == STATUS_COMBAT, "status: combat is combat, whatever the rpg status");
+        Check(StatusIndex(5, true, false) == STATUS_DEAD && StatusIndex(0, false, false) == STATUS_DEAD,
+              "status: dead is dead");
+        Check(StatusIndex(-1, false, true) == STATUS_OTHER && StatusIndex(14, false, true) == STATUS_OTHER,
+              "status: outside 0..13 is other");
+        Check(StepIndex(Cause::Fallback, 0, Outcome::None) == 0, "index: the first row");
+        Check(StepIndex(Cause::Hold, STATUS_OTHER, Outcome::Cast) == ROWS - 1, "index: the last row");
+        Check(StepName(StepIndex(Cause::Step, 5, Outcome::None)) == "Scheduler step: step do quest none",
+              "name: step do quest none");
+        Check(StepName(StepIndex(Cause::Event, STATUS_COMBAT, Outcome::Cast)) == "Scheduler step: event combat cast",
+              "name: event combat cast");
+        Check(StepName(StepIndex(Cause::Hold, STATUS_DEAD, Outcome::Moved)) == "Scheduler step: wait dead moved",
+              "name: wait dead moved");
+        Check(StepName(0) == "Scheduler step: regular idle none", "name: the first");
+        std::set<std::string> names;
+        for (std::uint32_t i = 0; i < ROWS; ++i)
+            names.insert(StepName(i));
+        Check(names.size() == ROWS, "every row has its own name");
+        Check(std::string(StatusWord(STATUSES + 5)) == "other" && std::string(StatusWord(11)) == "errands",
+              "status words");
+        Check(std::string(PartWord(PartWalk)) == "walk" && std::string(PartWord(PartCount + 3)) == "other",
+              "poll part words");
+        // LG16: the `other` poll's row and the empty event rows
+        Check(PollOtherName("new rpg do quest") == "Standing poll other: new rpg do quest", "poll other: name");
+        Check(PollOtherName(nullptr) == "Standing poll other: none" && PollOtherName("") == "Standing poll other: none",
+              "poll other: none");
+        Check(EmptyEventName(BotEvents::Kill, 5) == "Scheduler empty event: kill do quest", "empty event: name");
+        Check(EmptyEventName(0, 11) == "Scheduler empty event: none errands", "empty event: none kind");
+        Check(EmptyEventKinds(0) == std::vector<std::uint32_t>{0}, "empty event: no bit is kind none");
+        Check(EmptyEventKinds(BotEvents::Kill | BotEvents::Packet | BotEvents::Damage).size() == 3,
+              "empty event: one count per bit");
+        {
+            // Every bit is counted once: the kinds of all bits together are every kind, in order
+            std::vector<std::uint32_t> const all = EmptyEventKinds(BotEvents::KindEnd - 1);
+            bool every = all.size() == 18;
+            for (std::uint32_t i = 0; i < all.size(); ++i)
+                every = every && all[i] == (1u << i);
+            Check(every, "empty event: all bits, each once");
+            Check(EmptyEventKinds(BotEvents::Kill | BotEvents::Packet)[0] == BotEvents::Kill &&
+                      EmptyEventKinds(BotEvents::Kill | BotEvents::Packet)[1] == BotEvents::Packet,
+                  "empty event: the higher bit is counted too (a lowest-bit-only rule fails)");
+        }
+    }
+
+    std::cout << "bot-events selftest: " << (checks - failed) << "/" << checks << " checks passed\n";
+    return failed ? 1 : 0;
+}

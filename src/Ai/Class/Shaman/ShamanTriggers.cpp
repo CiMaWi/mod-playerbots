@@ -13,6 +13,7 @@
 #include "Playerbots.h"
 #include "TotemsShamanStrategy.h"
 #include "Unit.h"
+#include "ReachRule.h"
 #include <ctime>
 
 bool MainHandWeaponNoImbueTrigger::IsActive()
@@ -36,13 +37,6 @@ bool OffHandWeaponNoImbueTrigger::IsActive()
         return false;
 
     return true;
-}
-
-bool ShockTrigger::IsActive()
-{
-    return SpellTrigger::IsActive() &&
-        !botAI->HasAura("flame shock", GetTarget(), false, true) &&
-        !botAI->HasAura("frost shock", GetTarget(), false, true);
 }
 
 // Checks if the target's health is above 25%/1500 hp. Returns false if either are true.
@@ -95,7 +89,7 @@ bool WaterBreathingOnPartyTrigger::IsActive()
 // and not on Chain Lightning (1.5 second cast with talents).
 bool ElementalMasteryTrigger::IsActive()
 {
-    return bot->HasSpellCooldown(421);
+    return bot->GetSpellHistory()->HasCooldown(421);
 }
 
 // Checks if Sprit Wolves are out/if Spirit Walk buff is not on the bot/if the cooldown for Spirit Walk is ready.
@@ -206,9 +200,8 @@ bool TotemicRecallTrigger::IsActive()
     Group* group = bot->GetGroup();
     if (group)
     {
-        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        for (Player* member : ReachRule::MembersInReach(bot))
         {
-            Player* member = ref->GetSource();
             if (!member)
                 continue;
 

@@ -7,11 +7,25 @@
 #ifndef PLAYERBOTS_LOOTINTERACTION_H
 #define PLAYERBOTS_LOOTINTERACTION_H
 
+#include <algorithm>
 #include <cstdint>
 
 namespace LootInteraction
 {
 constexpr uint32_t PhaseMs = 15000;
+
+// A response's window stays open a human time before its release (planner PN40, PN.51): the bot kneels once per corpse,
+// one corpse after another. The hold is the shortest one, a drawn share of the spread and a little per item stored
+// (at most HoldItemsCounted items): 1 to 3 s
+constexpr uint32_t HoldMinMs = 1000;
+constexpr uint32_t HoldSpreadMs = 1000;
+constexpr uint32_t HoldPerItemMs = 250;
+constexpr uint32_t HoldItemsCounted = 4;
+
+inline uint32_t HoldMs(uint32_t drawnMs, uint32_t stored)
+{
+    return HoldMinMs + std::min(drawnMs, HoldSpreadMs) + std::min(stored, HoldItemsCounted) * HoldPerItemMs;
+}
 
 enum class Phase : uint8_t
 {
@@ -29,6 +43,9 @@ struct Transaction
     bool Expired = false;
     bool Worked = false;
     bool Deferred = false;
+    bool Left = false;
+    bool Holding = false;    // the response came: the window is held open until ReleaseAt
+    uint32_t ReleaseAt = 0;  // getMSTime of the held window's release
 
     bool Pending() const { return Current == Phase::Requested || Current == Phase::AwaitingRelease; }
     bool AllowsAttempt(uint64_t guid) const
@@ -94,6 +111,9 @@ struct Transaction
         Expired = false;
         Worked = false;
         Deferred = false;
+        Left = false;
+        Holding = false;
+        ReleaseAt = 0;
         _paused = false;
     }
 
@@ -102,6 +122,23 @@ private:
     uint32_t _remainingMs = 0;
     bool _paused = false;
 };
+
+// The held window's release is due once its hold has passed (the clock wraps)
+inline bool ReleaseDue(Transaction const& state, uint32_t now)
+{
+    return state.Holding && static_cast<int32_t>(now - state.ReleaseAt) >= 0;
+}
+
+// Queues the held window's release once due (once); the core closes the window and ConsumeClosed ends the transaction
+template <class Release>
+bool ReleaseWhenDue(Transaction& state, uint32_t now, Release&& release)
+{
+    if (!ReleaseDue(state, now))
+        return false;
+    state.Holding = false;
+    release();
+    return true;
+}
 
 enum class Attempt : uint8_t
 {
@@ -128,22 +165,70 @@ Attempt Execute(Adapter& adapter)
     return Attempt::Requested;
 }
 
-// The response disposition and matching core close share this seam with the offline adapter.
-template <class Defer, class Remove, class Release>
-void CompleteResponse(Transaction& state, uint64_t guid, uint32_t gold, uint32_t stored, bool gameObject, Defer&& defer,
-                      Remove&& remove, Release&& release)
+// A loot target the bot opened and left an item in for lack of room (upkeep WU36): it stays in the bot's loot list as
+// left and is not attempted again until the bot's free bag slots rise above their count at the leave (a slot freed,
+// a bag added or an item destroyed for space); it leaves the list when its object is gone. The count is read only
+// for a left target, so a target that was never left costs nothing more.
+struct LeftForRoom
 {
-    bool const deferred = !stored && gameObject;
-    if (state.Guid == guid && state.Current == Phase::AwaitingRelease)
+    bool Left = false;
+    uint32_t FreeAtLeave = 0;
+
+    void Leave(uint32_t freeSlots)
+    {
+        Left = true;
+        FreeAtLeave = freeSlots;
+    }
+    bool Blocks(uint32_t freeSlots) const { return Left && freeSlots <= FreeAtLeave; }
+};
+
+// The free slots a response leaves: the items it stored are still queued packets when it ends, and each may take a
+// slot (one that stacks errs towards an earlier attempt, never a later one)
+inline uint32_t FreeAfterStore(uint32_t freeSlots, uint32_t stored)
+{
+    return freeSlots > stored ? freeSlots - stored : 0;
+}
+
+// The slots a response's own queued stores still owe (planner PW16): the loop weighs one item at a time against the
+// live bag, which cannot see the stores it queued (each runs later), so after one destroy every later item saw the same
+// free slot. An item taking newSlots fits when the live free slots, less the slots earlier queued stores of this
+// response will take, cover it. One that stacks (newSlots 0) always fits; with nothing reserved the live check is exact
+// (it also covers a free slot in a special bag that the general count does not see)
+inline bool FitsAfterQueued(uint32_t liveFree, uint32_t reserved, uint32_t newSlots)
+{
+    return newSlots == 0 || reserved == 0 || liveFree >= reserved + newSlots;
+}
+
+// The response disposition and matching core close share this seam with the offline adapter. A target left for room
+// stays as left; a game object with nothing stored keeps its time backoff; anything else is done and removed. The
+// transaction's own window is held open holdMs (ReleaseWhenDue releases it); a stale or unsolicited response's window
+// is released at once, as nothing else would close it
+template <class Defer, class Leave, class Remove, class Release>
+void CompleteResponse(Transaction& state, uint64_t guid, uint32_t gold, uint32_t stored, bool gameObject,
+                      bool leftForRoom, uint32_t now, uint32_t holdMs, Defer&& defer, Leave&& leave, Remove&& remove,
+                      Release&& release)
+{
+    bool const deferred = !leftForRoom && !stored && gameObject;
+    bool const own = state.Guid == guid && state.Current == Phase::AwaitingRelease;
+    if (own)
     {
         state.Worked = gold != 0 || stored != 0;
         state.Deferred = deferred;
+        state.Left = leftForRoom;
     }
-    if (deferred)
+    if (leftForRoom)
+        leave();
+    else if (deferred)
         defer();
     else
         remove();
-    release();
+    if (!own)
+        release();
+    else if (!state.Holding)
+    {
+        state.Holding = true;
+        state.ReleaseAt = now + holdMs;
+    }
 }
 
 template <class Finish>
@@ -153,7 +238,11 @@ bool ConsumeClosed(Transaction const& state, uint64_t window, uint32_t& complete
         return false;
     if (state.Worked && !state.Expired)
         ++completed;
-    finish(state.Expired ? "timeout" : state.Worked ? "closed" : state.Deferred ? "deferred" : "empty");
+    finish(state.Expired    ? "timeout"
+           : state.Worked   ? "closed"
+           : state.Left     ? "left"
+           : state.Deferred ? "deferred"
+                            : "empty");
     return true;
 }
 

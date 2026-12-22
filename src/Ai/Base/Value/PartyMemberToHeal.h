@@ -7,12 +7,19 @@
 #ifndef PLAYERBOTS_PARTYMEMBERTOHEAL_H
 #define PLAYERBOTS_PARTYMEMBERTOHEAL_H
 
+#include <string_view>
+
+#include "HealRules.h"
 #include "PartyMemberValue.h"
 
 class Pet;
 class PlayerbotAI;
+class Spell;
+class SpellInfo;
 class Unit;
 
+// The patient (combat-foundation CF18a, CF.266 to CF.270): the least member under HealRules' order, of predicted
+// health (the heals under way the bot sees), time to live and distance, within the bounds of Check
 class PartyMemberToHeal : public PartyMemberValue
 {
 public:
@@ -21,9 +28,53 @@ public:
     {
     }
 
+    // The last pick's facts (CF.270): read after the value's Get
+    HealRules::Patient const& Facts() const { return _facts; }
+    // The last pick's draw (CF.324): the unseen member the heal reach walks to see; empty when none
+    ObjectGuid Draw() const { return _draw; }
+    // CF.326: the bot's heal reach reads the draw; a pick never marked names none
+    void MarkReach() { _reach = true; }
+
+    // CF.269: the bot's own single-target heal in preparation at the target is not needed (HealRules::StopHeal)
+    static bool HealNotNeeded(PlayerbotAI* botAI, Spell const* cast, Unit* target);
+
+    // A heal: a spell with an effect SPELL_EFFECT_HEAL, HEAL_MAX_HEALTH or HEAL_MECHANICAL (the CF.269 stop's test and
+    // the engine switch's, CF.286)
+    static bool Heals(SpellInfo const* info);
+
+    // CF.294: the one unit a heal in preparation is cast at, when every effect reaches only it (Healing Wave's ranks
+    // below 11 aim at the chain-heal kind with no chain); else nullptr. The CF.269 stop and the CF.295 watch read it
+    static Unit* WatchedPatient(Spell const* cast);
+
 protected:
     Unit* Calculate() override;
     bool Check(Unit* player) override;
+
+private:
+    // Check's bounds but sight: the same map, not charmed, within the heal distance
+    bool InBounds(Unit* unit) const;
+    // CF.325: a new draw; the former one's end row (every bot) when it changes
+    void NoteDraw(ObjectGuid draw, std::string_view formerEnd, uint32 nowMs);
+
+    HealRules::Patient _facts;
+    ObjectGuid _draw;
+    bool _reach = false;
+    uint32 _drawStartMs = 0;
+    // casttrace only (CF.322): the next time a pick may write its skipped members' rows, at most one pick a second
+    uint32 _skipTraceMs = 0;
+};
+
+// CF.324: the heal reach's anchor, the pick's draw when it names one, else its patient
+class PartyMemberToHealReach : public UnitCalculatedValue
+{
+public:
+    PartyMemberToHealReach(PlayerbotAI* botAI) : UnitCalculatedValue(botAI, "party member to heal reach") {}
+
+protected:
+    Unit* Calculate() override;
+
+private:
+    PartyMemberToHeal* _heal = nullptr;
 };
 
 class PartyMemberToProtect : public PartyMemberValue

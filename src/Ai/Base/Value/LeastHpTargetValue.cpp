@@ -7,6 +7,7 @@
 #include "LeastHpTargetValue.h"
 #include "AttackersValue.h"
 #include "Playerbots.h"
+#include "Strategy.h"
 
 class FindLeastHpTargetStrategy : public FindNonCcTargetStrategy
 {
@@ -30,5 +31,6 @@ Unit* LeastHpTargetValue::Calculate()
 {
     FindLeastHpTargetStrategy strategy(botAI);
 
-    return FindTarget(&strategy);
+    // An attack pick: the seam leaves out a unit the predicate refuses for its control (CF.88, I-C9)
+    return FindTarget(&strategy, GatherStrategyTargetExclusions(botAI, TargetValueExclusionType::DpsTarget));
 }

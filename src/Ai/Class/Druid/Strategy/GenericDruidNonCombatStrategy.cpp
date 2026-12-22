@@ -144,8 +144,8 @@ void GenericDruidNonCombatStrategy::InitTriggers(std::vector<TriggerNode*>& trig
     triggers.push_back(
         new TriggerNode("party member remove curse",
                         { NextAction("remove curse on party", ACTION_DISPEL + 7) }));
-    triggers.push_back(
-        new TriggerNode("new pet", { NextAction("set pet stance", 60.0f) }));
+    triggers.push_back(new TriggerNode("new pet", { NextAction("set pet stance", 60.0f),
+                                                    NextAction("toggle pet spell", 60.0f) }));
 
     triggers.push_back(new TriggerNode("party member critical health", {
                        NextAction("wild growth on party", ACTION_MEDIUM_HEAL + 7),
@@ -192,4 +192,14 @@ void GenericDruidBuffStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     triggers.push_back(new TriggerNode("thorns", {
                        NextAction("thorns", 10.0f),
                        }));
+}
+
+void DruidCureStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
+{
+    // The factory gives both engines "cure"; every tab cures in combat by its rows (INTERFACE 15.17)
+    if (builtFor == BOT_STATE_COMBAT)
+        return;
+
+    triggers.push_back(new TriggerNode("party member cure poison", {NextAction("abolish poison on party", 51.0f)}));
+    triggers.push_back(new TriggerNode("party member remove curse", {NextAction("remove curse on party", 57.0f)}));
 }

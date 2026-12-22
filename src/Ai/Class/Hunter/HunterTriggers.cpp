@@ -16,11 +16,6 @@
 #include "TargetValue.h"
 #include "Upkeep.h"
 
-bool KillCommandTrigger::IsActive()
-{
-    return !botAI->HasAura("kill command", GetTarget());
-}
-
 bool BlackArrowTrigger::IsActive()
 {
     if (botAI->HasStrategy("trap weave", BOT_STATE_COMBAT))
@@ -48,14 +43,7 @@ bool HunterAspectOfTheDragonhawkTrigger::IsActive()
     return true;
 }
 
-bool HunterNoStingsActiveTrigger::IsActive()
-{
-    Unit* target = AI_VALUE(Unit*, "current target");
-    return DebuffTrigger::IsActive() && target &&
-           !botAI->HasAura("serpent sting", target, false, true) &&
-           !botAI->HasAura("scorpid sting", target, false, true) &&
-           !botAI->HasAura("viper sting", target, false, true);
-}
+bool IntimidationTrigger::IsActive() { return BuffTrigger::IsActive() && !AI_VALUE(bool, "able tank"); }
 
 bool HuntersPetDeadTrigger::IsActive()
 {
@@ -112,11 +100,6 @@ bool HunterNoAmmoTrigger::IsActive()
     return !Upkeep::EquippedAmmoId(bot) && botAI->FindAmmo();
 }
 
-bool HunterHasAmmoTrigger::IsActive()
-{
-    return !AmmoCountTrigger::IsActive();
-}
-
 // Valid targets for "Improved Tracking".
 // Optional/Utility targets (uncomment for SelfBot).
 bool NoTrackTrigger::IsActive()
@@ -156,25 +139,4 @@ bool SerpentStingOnAttackerTrigger::IsActive()
 
     return !botAI->HasAura("scorpid sting", target, false, true) &&
            !botAI->HasAura("viper sting", target, false, true);
-}
-
-const std::set<uint32> VolleyChannelCheckTrigger::VOLLEY_SPELL_IDS =
-{
-    1510,   // Volley Rank 1
-    14294,  // Volley Rank 2
-    14295,  // Volley Rank 3
-    27022,  // Volley Rank 4
-    58431,  // Volley Rank 5
-    58434   // Volley Rank 6
-};
-
-bool VolleyChannelCheckTrigger::IsActive()
-{
-    if (Spell* spell = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
-        spell && VOLLEY_SPELL_IDS.count(spell->m_spellInfo->Id))
-    {
-        return !HasEnoughAoeTargets(botAI, bot->GetPosition(), sPlayerbotAIConfig.SightDistance, minEnemies);
-    }
-
-    return false;
 }

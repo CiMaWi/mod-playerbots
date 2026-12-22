@@ -34,7 +34,6 @@ BUFF_ACTION(CastShadowResistanceAuraAction, "shadow resistance aura");
 BUFF_ACTION(CastFrostResistanceAuraAction, "frost resistance aura");
 BUFF_ACTION(CastFireResistanceAuraAction, "fire resistance aura");
 BUFF_ACTION(CastCrusaderAuraAction, "crusader aura");
-BUFF_ACTION(CastSanctityAuraAction, "sanctity aura");
 
 SPELL_ACTION(CastHolyShockAction, "holy shock");
 
@@ -133,7 +132,11 @@ class CastDivineProtectionOnPartyAction : public HealPartyMemberAction
 public:
     CastDivineProtectionOnPartyAction(PlayerbotAI* botAI) : HealPartyMemberAction(botAI, "divine protection") {}
 
-    std::string const getName() override { return "divine protection on party"; }
+    std::string const& getName() override
+    {
+        static std::string const value("divine protection on party");
+        return value;
+    }
 };
 
 class CastDivineShieldAction : public CastBuffSpellAction
@@ -177,7 +180,11 @@ class CastPurifyPoisonOnPartyAction : public CurePartyMemberAction
 public:
     CastPurifyPoisonOnPartyAction(PlayerbotAI* botAI) : CurePartyMemberAction(botAI, "purify", DISPEL_POISON) {}
 
-    std::string const getName() override { return "purify poison on party"; }
+    std::string const& getName() override
+    {
+        static std::string const value("purify poison on party");
+        return value;
+    }
 };
 
 class CastPurifyDiseaseOnPartyAction : public CurePartyMemberAction
@@ -185,7 +192,11 @@ class CastPurifyDiseaseOnPartyAction : public CurePartyMemberAction
 public:
     CastPurifyDiseaseOnPartyAction(PlayerbotAI* botAI) : CurePartyMemberAction(botAI, "purify", DISPEL_DISEASE) {}
 
-    std::string const getName() override { return "purify disease on party"; }
+    std::string const& getName() override
+    {
+        static std::string const value("purify disease on party");
+        return value;
+    }
 };
 
 class CastHandOfReckoningAction : public CastSpellAction
@@ -224,7 +235,11 @@ class CastCleansePoisonOnPartyAction : public CurePartyMemberAction
 public:
     CastCleansePoisonOnPartyAction(PlayerbotAI* botAI) : CurePartyMemberAction(botAI, "cleanse", DISPEL_POISON) {}
 
-    std::string const getName() override { return "cleanse poison on party"; }
+    std::string const& getName() override
+    {
+        static std::string const value("cleanse poison on party");
+        return value;
+    }
 };
 
 class CastCleanseDiseaseOnPartyAction : public CurePartyMemberAction
@@ -232,7 +247,11 @@ class CastCleanseDiseaseOnPartyAction : public CurePartyMemberAction
 public:
     CastCleanseDiseaseOnPartyAction(PlayerbotAI* botAI) : CurePartyMemberAction(botAI, "cleanse", DISPEL_DISEASE) {}
 
-    std::string const getName() override { return "cleanse disease on party"; }
+    std::string const& getName() override
+    {
+        static std::string const value("cleanse disease on party");
+        return value;
+    }
 };
 
 class CastCleanseMagicOnPartyAction : public CurePartyMemberAction
@@ -240,7 +259,11 @@ class CastCleanseMagicOnPartyAction : public CurePartyMemberAction
 public:
     CastCleanseMagicOnPartyAction(PlayerbotAI* botAI) : CurePartyMemberAction(botAI, "cleanse", DISPEL_MAGIC) {}
 
-    std::string const getName() override { return "cleanse magic on party"; }
+    std::string const& getName() override
+    {
+        static std::string const value("cleanse magic on party");
+        return value;
+    }
 };
 
 BEGIN_SPELL_ACTION(CastAvengersShieldAction, "avenger's shield")
@@ -268,10 +291,10 @@ public:
         : CastSpellOnEnemyHealerAction(botAI, "hammer of justice") {}
 };
 
-class CastHammerOfJusticeSnareAction : public CastSnareSpellAction
+class CastHammerOfJusticeSnareAction : public CastRelieveSpellAction
 {
 public:
-    CastHammerOfJusticeSnareAction(PlayerbotAI* botAI) : CastSnareSpellAction(botAI, "hammer of justice") {}
+    CastHammerOfJusticeSnareAction(PlayerbotAI* botAI) : CastRelieveSpellAction(botAI, "hammer of justice") {}
 };
 
 class CastSenseUndeadAction : public CastBuffSpellAction
@@ -283,9 +306,16 @@ public:
 class CastTurnUndeadAction : public CastBuffSpellAction
 {
 public:
-    CastTurnUndeadAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "turn undead") {}
+    CastTurnUndeadAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "turn evil") {}
 
     Value<Unit*>* GetTargetValue() override;
+};
+
+// Hand of Freedom on the bot itself: the paladin tables' Free row (CF.192)
+class CastHandOfFreedomAction : public CastBuffSpellAction
+{
+public:
+    CastHandOfFreedomAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "hand of freedom") {}
 };
 
 class CastHandOfFreedomOnPartyAction : public CastBuffSpellAction, public PartyMemberActionNameSupport
@@ -297,12 +327,18 @@ public:
     Unit* GetTarget() override;
     Value<Unit*>* GetTargetValue() override;
     std::string const GetTargetName() override { return "party member snared target"; }
-    std::string const getName() override { return PartyMemberActionNameSupport::getName(); }
+    std::string const& getName() override { return PartyMemberActionNameSupport::getName(); }
     bool isUseful() override;
 };
 
-// 3.3.5 names spells 1022, 5599 and 10278 "Hand of Protection" (the key "blessing of protection on party" stays)
-PROTECT_ACTION(CastBlessingOfProtectionProtectAction, "hand of protection");
+class CastHandOfProtectionOnPartyAction : public CastProtectSpellAction, public PartyMemberActionNameSupport
+{
+public:
+    CastHandOfProtectionOnPartyAction(PlayerbotAI* botAI)
+        : CastProtectSpellAction(botAI, "hand of protection"), PartyMemberActionNameSupport("hand of protection") {}
+
+    std::string const& getName() override { return PartyMemberActionNameSupport::getName(); }
+};
 
 class CastDivinePleaAction : public CastBuffSpellAction
 {

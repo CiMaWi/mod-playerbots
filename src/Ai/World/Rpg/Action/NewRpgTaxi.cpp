@@ -4,12 +4,14 @@
  * or (at your option) any later version.
  */
 
+#include <cmath>
+#include <string>
 #include <vector>
 
-#include "CensusMgr.h"
 #include "CheckMountStateAction.h"
 #include "Creature.h"
 #include "DBCStores.h"
+#include "EventLog.h"
 #include "Log.h"
 #include "MotionMaster.h"
 #include "MountRules.h"
@@ -18,13 +20,66 @@
 #include "NewRpgInfo.h"
 #include "NewRpgStatusEnd.h"
 #include "ObjectDefines.h"
+#include "ObjectMgr.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "RandomPlayerbotMgr.h"
+#include "Spell.h"
+#include "SpellInfo.h"
 #include "StartingHistoryRules.h"
+#include "Steering.h"
+#include "TravelLegRules.h"
 #include "WaypointMovementGenerator.h"
 #include "WorldLogStatus.h"
 #include "WorldSession.h"
+
+// PA72b trace (G393): the first of the core's checks in Player::ActivateTaxiPathTo (the flight master's case) that
+// refuses the path, read right after the refusal; "core" where none does (the instant taxi's teleport answers false)
+static std::string TaxiRefusal(Player* bot, Creature* master, std::vector<uint32> const& nodes)
+{
+    if (nodes.size() < 2)
+        return "short";
+    if (bot->GetSession()->IsLoggingOut())
+        return "logout";
+    if (bot->IsInCombat())
+        return "combat";
+    if (bot->HasUnitState(UNIT_STATE_STUNNED))
+        return "stunned";
+    if (bot->HasUnitState(UNIT_STATE_ROOT))
+        return "rooted";
+    if (bot->HasUnitFlag(UNIT_FLAG_DISABLE_MOVE))
+        return "disable_move";
+    if (bot->IsMounted())
+        return "mounted";
+    if (bot->IsInDisallowedMountForm())
+        return "form";
+    if (bot->IsNonMeleeSpellCast(false))
+    {
+        uint32 spellId = 0;
+        for (CurrentSpellTypes const type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL, CURRENT_AUTOREPEAT_SPELL})
+            if (Spell const* spell = bot->GetCurrentSpell(type); spell && !spellId)
+                spellId = spell->m_spellInfo->Id;
+        return "casting:" + std::to_string(spellId);
+    }
+    if (!sTaxiNodesStore.LookupEntry(nodes.front()))
+        return "no_node";
+    uint32 total = 0;
+    for (std::size_t i = 1; i < nodes.size(); ++i)
+    {
+        uint32 path = 0;
+        uint32 cost = 0;
+        sObjectMgr->GetTaxiPath(nodes[i - 1], nodes[i], path, cost);
+        if (!path)
+            return "no_path:" + std::to_string(nodes[i - 1]) + "-" + std::to_string(nodes[i]);
+        total += cost;
+    }
+    if (!sObjectMgr->GetTaxiMountDisplayId(nodes.front(), bot->GetTeamId(true)))
+        return "no_mount";
+    total = static_cast<uint32>(std::ceil(total * bot->GetReputationPriceDiscount(master)));
+    if (bot->GetMoney() < total)
+        return "fare:" + std::to_string(total);
+    return "core";
+}
 
 bool NewRpgTravelFlightAction::Execute(Event /*event*/)
 {
@@ -48,7 +103,8 @@ bool NewRpgTravelFlightAction::Execute(Event /*event*/)
     if (data.inFlight)
         return false;
 
-    switch (StartTaxi(data.flightMasterEntry, data.flightMasterPos, data.path))
+    TaxiStart const start = StartTaxi(data.flightMasterEntry, data.flightMasterPos, data.path);
+    switch (start)
     {
         case TaxiStart::Moving:
         case TaxiStart::Started:
@@ -60,21 +116,56 @@ bool NewRpgTravelFlightAction::Execute(Event /*event*/)
         case TaxiStart::Refused:
             break;
     }
+    // PA68 trace (debug log only, once per ended flight): the start's word and what it read
+    if (sLog->ShouldLog("playerbots", LOG_LEVEL_DEBUG))
+    {
+        uint32 known = 0;
+        for (uint32 const node : data.path)
+            known += bot->m_taxi.IsTaximaskNodeKnown(node) ? 1 : 0;
+        Creature const* const anyMaster = bot->FindNearestCreature(data.flightMasterEntry, 100.0f, false);
+        char const* const word = start == TaxiStart::NoMaster       ? "no_master"
+                                 : start == TaxiStart::Undiscovered ? "undiscovered"
+                                                                    : "refused";
+        LOG_DEBUG("playerbots",
+                  "[Route] pa68_taxi bot={} start={} master={} pos={:.0f},{:.0f},{:.0f} yards={:.1f} nodes={}-{} "
+                  "count={} known={} purse={} persistent={} near_master={} alive={} near_yards={:.1f}",
+                  bot->GetName(), word, data.flightMasterEntry, data.flightMasterPos.GetPositionX(),
+                  data.flightMasterPos.GetPositionY(), data.flightMasterPos.GetPositionZ(),
+                  bot->GetExactDist(data.flightMasterPos), data.path.empty() ? 0 : data.path.front(),
+                  data.path.empty() ? 0 : data.path.back(), data.path.size(), known, bot->GetMoney(),
+                  botAI->IsPersistentBot() ? 1 : 0, anyMaster ? 1 : 0, anyMaster && anyMaster->IsAlive() ? 1 : 0,
+                  anyMaster ? bot->GetExactDist(anyMaster) : -1.0f);
+    }
     RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned, {.word = "failed"});
     return true;
 }
 
 NewRpgBaseAction::TaxiStart NewRpgBaseAction::StartTaxi(uint32 masterEntry, WorldPosition const& masterPos,
-                                                        std::vector<uint32> const& nodes)
+                                                        std::vector<uint32> const& nodes, TaxiApproach const& approach)
 {
-    if (bot->GetDistance(masterPos) > INTERACTION_DISTANCE)
-        return MoveFarTo(masterPos) ? TaxiStart::Moving : TaxiStart::Stalled;
+    // The master is looked for within this reach of its spawn; the last yards are the approach to its stand point
+    // (pathing PA47), as for every other holder that walks to a creature
+    float const searchYards = INTERACTION_DISTANCE * 3;
+    if (bot->GetExactDist(masterPos) > searchYards)
+        return approach ? approach(masterPos) : TaxiWalk(masterPos, searchYards);
 
-    Creature* flightMaster = bot->FindNearestCreature(masterEntry, INTERACTION_DISTANCE * 3);
+    Creature* flightMaster = bot->FindNearestCreature(masterEntry, searchYards + INTERACTION_DISTANCE);
     if (!flightMaster || !flightMaster->IsAlive())
         return TaxiStart::NoMaster;
-    if (bot->GetDistance(flightMaster) > INTERACTION_DISTANCE)
-        return MoveFarTo(flightMaster) ? TaxiStart::Moving : TaxiStart::Stalled;
+    // A trip leg's own walk (the caller's approach) ends in reach; the status's walk is the approach, and the one rule
+    // of a use holds (pathing PA148, PA.40): the master is used once the approach answered There, on the walk's own
+    // end of the region round it, never the tick the walk crosses its reach
+    if (approach && bot->GetDistance(flightMaster) > INTERACTION_DISTANCE)
+        return approach(WorldPosition(flightMaster));
+    if (!approach)
+    {
+        ::GoTo::Answer const answer = Approach(flightMaster->GetGUID(), INTERACTION_DISTANCE, true);
+        // A failed approach has ended the status with no_path (its Stuck row); the tick is spent
+        if (answer == ::GoTo::Answer::Failed)
+            return TaxiStart::Stalled;
+        if (answer == ::GoTo::Answer::Going)
+            return TaxiStart::Moving;
+    }
 
     botAI->RemoveShapeshift();
     CheckMountStateAction::Dismount(bot, MountRules::How::Taxi);
@@ -89,14 +180,19 @@ NewRpgBaseAction::TaxiStart NewRpgBaseAction::StartTaxi(uint32 masterEntry, Worl
         if (botAI->IsPersistentBot())
             return TaxiStart::Undiscovered;
 
-        EventLog::Honesty(bot, "Flight", "undiscovered_flight", nodes.empty() ? 0 : nodes.back());
+        EventLog::Honesty(bot, EventLog::HonestyKind::Flight, "undiscovered_flight", nodes.empty() ? 0 : nodes.back());
     }
 
-    // Pays the fare; fails when a node is not usable or the purse is short
+    // Pays the fare; fails when a node is not usable or the purse is short. Held by the steering layer it waits as a
+    // walk that did not move (no leg failure)
+    if (Steering::Refuses(botAI))
+        return TaxiStart::Stalled;
     if (!bot->ActivateTaxiPathTo(nodes, flightMaster, 0))
     {
-        LOG_DEBUG("playerbots", "[New RPG] {} active taxi path {} (from {} to {}) failed", bot->GetName(),
-                  flightMaster->GetEntry(), nodes.empty() ? 0 : nodes.front(), nodes.empty() ? 0 : nodes.back());
+        if (sLog->ShouldLog("playerbots", LOG_LEVEL_DEBUG))
+            LOG_DEBUG("playerbots", "[New RPG] {} active taxi path {} (from {} to {}) failed: {}", bot->GetName(),
+                      flightMaster->GetEntry(), nodes.empty() ? 0 : nodes.front(), nodes.empty() ? 0 : nodes.back(),
+                      TaxiRefusal(bot, flightMaster, nodes));
         return TaxiStart::Refused;
     }
     return TaxiStart::Started;
@@ -127,8 +223,8 @@ void NewRpgBaseAction::ContinueCrossMapTaxi()
     if (!flight)
         return;
 
-    LOG_DEBUG("playerbots", "[New RPG] {} continuing taxi across map boundary (next node {} on map {})",
-              bot->GetName(), nextDest, nextNode->map_id);
+    LOG_DEBUG("playerbots", "[New RPG] {} continuing taxi across map boundary (next node {} on map {})", bot->GetName(),
+              nextDest, nextNode->map_id);
 
     flight->SetCurrentNodeAfterTeleport();
 
@@ -139,4 +235,61 @@ void NewRpgBaseAction::ContinueCrossMapTaxi()
     flight->SkipCurrentNode();
 
     bot->TeleportTo(nextNode->map_id, node->x, node->y, node->z, bot->GetOrientation(), TELE_TO_NOT_LEAVE_TAXI);
+}
+
+bool NewRpgTravelAction::TalkFlightMaster(HeldTrip& data)
+{
+    TravelRoute::Leg const& leg = data.trip.legs[data.trip.legIdx];
+    if (leg.taxiNodes.size() < 2)
+        return LegFailed(data, TravelLegs::FailReason::Taxi);
+    // The master of the leg's first taxi node nearest the leg's start that the bot sees (startup cache, read only;
+    // scanned only on the few ticks the bot stands at the master)
+    TravelMgr::FlightMasterInfo const* master = nullptr;
+    float nearest = TravelLegs::FLIGHT_MASTER_YARDS * 2.0f;
+    for (auto const& [dbGuid, info] : sTravelMgr.GetFlightMasters(bot->GetTeamId()))
+    {
+        if (info.taxiNodeId != leg.taxiNodes.front() || info.pos.GetMapId() != leg.from.mapId ||
+            !sTravelMgr.SeesFlightMaster(bot, info))
+            continue;
+        float const yards = TravelRoute::Distance(
+            {info.pos.GetMapId(), info.pos.GetPositionX(), info.pos.GetPositionY(), info.pos.GetPositionZ()}, leg.from);
+        if (yards < nearest)
+        {
+            nearest = yards;
+            master = &info;
+        }
+    }
+    if (!master)
+        return LegFailed(data, TravelLegs::FailReason::Taxi);
+
+    auto const approach = [this](WorldPosition const& to)
+    { return MoveFarTo(to) ? TaxiStart::Moving : TaxiStart::Stalled; };
+    switch (StartTaxi(master->templateEntry, master->pos, leg.taxiNodes, approach))
+    {
+        case TaxiStart::Moving:
+            return true;
+        case TaxiStart::Stalled:
+            return false;
+        case TaxiStart::Started:
+            data.trip.taxiActivated = true;
+            return true;
+        case TaxiStart::Refused:
+        {
+            // The core's fare differs from the snapshot's: a purse short of the chain's price fails as the fare
+            uint32 cost = 0;
+            for (size_t i = 0; i + 1 < leg.taxiNodes.size(); ++i)
+            {
+                uint32 path = 0;
+                uint32 price = 0;
+                sObjectMgr->GetTaxiPath(leg.taxiNodes[i], leg.taxiNodes[i + 1], path, price);
+                cost += price;
+            }
+            return LegFailed(data,
+                             bot->GetMoney() < cost ? TravelLegs::FailReason::Fare : TravelLegs::FailReason::Taxi);
+        }
+        case TaxiStart::NoMaster:
+        case TaxiStart::Undiscovered:
+            break;
+    }
+    return LegFailed(data, TravelLegs::FailReason::Taxi);
 }

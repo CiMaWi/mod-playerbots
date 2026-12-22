@@ -5,11 +5,13 @@
  */
 
 #include "AiFactory.h"
+#include "ArenaOnlyConfig.h"
 #include "BattlegroundMgr.h"
 #include "DKAiObjectContext.h"
 #include "DruidAiObjectContext.h"
 #include "Engine.h"
 #include "Group.h"
+#include "GroupPurposeMgr.h"
 #include "HunterAiObjectContext.h"
 #include "Item.h"
 #include "MageAiObjectContext.h"
@@ -24,17 +26,9 @@
 #include "SharedDefines.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "TacticStrategies.h"
 #include "WarlockAiObjectContext.h"
 #include "WarriorAiObjectContext.h"
-
-namespace
-{
-constexpr uint32 SPELL_FROSTFIRE_BOLT = 44614;
-constexpr uint32 SPELL_ICE_SHARDS = 15047;
-constexpr uint32 SPELL_WHIRLWIND = 1680;
-constexpr uint32 SPELL_CAT_FORM = 768;
-constexpr uint32 SPELL_DRUID_THICK_HIDE = 16931;
-}
 
 AiObjectContext* AiFactory::createAiObjectContext(Player* player, PlayerbotAI* botAI)
 {
@@ -281,16 +275,40 @@ std::string AiFactory::GetPlayerSpecName(Player* player)
     return specName;
 }
 
+namespace
+{
+// "boost" is a class strategy: Death Knight and Warrior (and Hunter, whose "boost" is an action) have none
+void AddBoost(PlayerbotAI* facade, Engine* engine)
+{
+    if (facade->GetAiObjectContext()->HasStrategy("boost"))
+        engine->addStrategy("boost", false);
+}
+
+// The tactics' strategies of one engine (TacticStrategies.h): a row wanted by the bot's mask or by a base scope of
+// the context the engine is built in
+void AddTacticStrategies(Player* player, PlayerbotAI* const facade, Engine* engine, TacticEngine kind)
+{
+    TacticContext const built = ClassifyTacticContext(player->InArena(), player->InBattleground(), false);
+    bool const cleanser = TacticCleanser(player->getClass());
+    uint32 const mask = facade->GetTacticMask();
+    for (TacticStrategyRow const& row : TACTIC_STRATEGY_ROWS)
+    {
+        if (row.Engine == kind && TacticRowWanted(row, mask, built, cleanser))
+            engine->addStrategy(row.Strategy, false);
+    }
+}
+}  // namespace
+
 void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const facade, Engine* engine)
 {
     uint8 tab = GetPlayerSpecTab(player);
 
     if (!player->InBattleground())
-        engine->addStrategiesNoInit("racials", "item fight", "chat", "default", "cast time", "duel", "boost",
-                                    "world pvp", nullptr);
-
-    if (sPlayerbotAIConfig.AutoAvoidAoe && facade->HasGameClientMaster())
-        engine->addStrategy("avoid aoe", false);
+    {
+        engine->addStrategiesNoInit("racials", "item fight", "chat", "default", "duel", "world pvp", "retreat",
+                                    nullptr);
+        AddBoost(facade, engine);
+    }
 
     engine->addStrategy("formation", false);
 
@@ -311,20 +329,20 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
                 engine->addStrategiesNoInit("arcane", "bdps", nullptr);
             else if (tab == MAGE_TAB_FIRE)
             {
-                if (player->HasSpell(SPELL_FROSTFIRE_BOLT) && player->HasAura(SPELL_ICE_SHARDS))
+                if (mage::PlaysFrostfire(player))
                     engine->addStrategiesNoInit("frostfire", "bdps", nullptr);
                 else
                     engine->addStrategiesNoInit("fire", "bdps", nullptr);
             }
             else // if (tab == MAGE_TAB_FROST)
                 engine->addStrategiesNoInit("frost", "bmana", nullptr);
-            engine->addStrategiesNoInit("dps assist", "cure", "cc", "aoe", nullptr);
+            engine->addStrategiesNoInit("dps assist", "cure", "aoe", nullptr);
             break;
 
         case CLASS_WARRIOR:
             if (tab == WARRIOR_TAB_PROTECTION)
                 engine->addStrategiesNoInit("prot", "tank assist", "pull", "pull back", "aoe", nullptr);
-            else if (tab == WARRIOR_TAB_ARMS || !player->HasSpell(SPELL_WHIRLWIND))
+            else if (tab == WARRIOR_TAB_ARMS)
                 engine->addStrategiesNoInit("arms", "aoe", "dps assist", nullptr);
             else // if (tab == WARRIOR_TAB_FURY)
                 engine->addStrategiesNoInit("fury", "aoe", "dps assist", nullptr);
@@ -352,14 +370,14 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
         case CLASS_DRUID:
             if (tab == DRUID_TAB_BALANCE)
             {
-                engine->addStrategiesNoInit("balance", "cure", "aoe", "cc", "dps assist", nullptr);
+                engine->addStrategiesNoInit("balance", "cure", "aoe", "dps assist", nullptr);
             }
             else if (tab == DRUID_TAB_RESTORATION)
                 engine->addStrategiesNoInit("resto", "cure", "dps assist", "tranquility", nullptr);
             else
             {
-                if (player->HasSpell(SPELL_CAT_FORM) && !player->HasAura(SPELL_DRUID_THICK_HIDE))
-                    engine->addStrategiesNoInit("cat", "aoe", "cc", "dps assist", "feral charge", nullptr);
+                if (druid::PlaysCat(player))
+                    engine->addStrategiesNoInit("cat", "aoe", "dps assist", "feral charge", nullptr);
                 else
                     engine->addStrategiesNoInit("bear", "tank assist", "pull", "pull back", "feral charge", nullptr);
             }
@@ -372,7 +390,7 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
                 engine->addStrategy("mm", false);
             else // if (tab == HUNTER_TAB_SURVIVAL)
                 engine->addStrategy("surv", false);
-            engine->addStrategiesNoInit("cc", "dps assist", "aoe", "bdps", nullptr);
+            engine->addStrategiesNoInit("dps assist", "aoe", "bdps", nullptr);
             break;
 
         case CLASS_ROGUE:
@@ -387,10 +405,10 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
             if (tab == WARLOCK_TAB_AFFLICTION)
                 engine->addStrategiesNoInit("affli", "curse of agony", nullptr);
             else if (tab == WARLOCK_TAB_DEMONOLOGY)
-                engine->addStrategiesNoInit("demo", "curse of agony", "meta melee", nullptr);
+                engine->addStrategiesNoInit("demo", "curse of agony", nullptr);
             else // if (tab == WARLOCK_TAB_DESTRUCTION)
                 engine->addStrategiesNoInit("destro", "curse of elements", nullptr);
-            engine->addStrategiesNoInit("cc", "dps assist", "aoe", nullptr);
+            engine->addStrategiesNoInit("dps assist", "aoe", nullptr);
             break;
 
         case CLASS_DEATH_KNIGHT:
@@ -422,9 +440,8 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
         if (!player->GetGroup())
         {
             // change for heal spec
-            engine->addStrategy("boost", false);
+            AddBoost(facade, engine);
             engine->addStrategy("dps assist", false);
-            engine->removeStrategy("threat", false);
 
             switch (player->getClass())
             {
@@ -443,7 +460,7 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
                 case CLASS_SHAMAN:
                 {
                     if (tab == SHAMAN_TAB_RESTORATION)
-                        engine->addStrategiesNoInit("ele", "caster aoe", nullptr);
+                        engine->addStrategiesNoInit("ele", "aoe", nullptr);
                     break;
                 }
                 case CLASS_PALADIN:
@@ -487,81 +504,24 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
         if (player->InArena())
         {
             engine->addStrategy("arena", false);
-            engine->addStrategiesNoInit("boost", "racials", "item fight", "chat", "default", "aoe", "cast time",
-                                        "dps assist", nullptr);
+            engine->addStrategiesNoInit("racials", "item fight", "chat", "default", "aoe", "dps assist", nullptr);
         }
         else
-            engine->addStrategiesNoInit("boost", "racials", "item fight", "chat", "default", "aoe", "cast time",
-                                        "dps assist", nullptr);
+            engine->addStrategiesNoInit("racials", "item fight", "chat", "default", "aoe", "dps assist", nullptr);
 
         engine->removeStrategy("custom::say", false);
-        engine->removeStrategy("threat", false);
-        engine->addStrategy("boost", false);
+        AddBoost(facade, engine);
     }
 
     // Skill knob 2, noticing, and natural reaction: the skill multiplier is always present; its numbers decide
     engine->addStrategy("skill", false);
+    // The threat hold (CF16a, CF.233): on every combat engine; its multiplier leaves at once for solo bots and tanks
+    engine->addStrategy("threat", false);
 
-    // Target hold and team plan (G1b): only with the tactic system on and the Hold or Plan tactic enabled, or the PvP
-    // harness on (it forces tactic masks per side); the multiplier and the triggers test their tactic per match
-    PlayerbotAIConfig const& tactics = sPlayerbotAIConfig;
-    if (tactics.TacticStrategyWanted(TacticId::Hold) || tactics.TacticStrategyWanted(TacticId::Plan))
-    {
-        engine->addStrategy("pvp hold", false);
-        if (player->InArena())
-            engine->addStrategy("arena focus", false);
-    }
-
-    // Crowd control (G4b): "tactic cc" (cc ready -> team cc) and "pvp cc" (mutes the old "cc" actions where the Cc
-    // tactic acts; "cc" itself stays in the engine) in every context, with the Cc or OwnCc tactic enabled or the
-    // harness on; the trigger and the multiplier test the tactic's mask and scope at run time
-    if (tactics.TacticStrategyWanted(TacticId::Cc) || tactics.TacticStrategyWanted(TacticId::OwnCc))
-    {
-        engine->addStrategy("tactic cc", false);
-        engine->addStrategy("pvp cc", false);
-    }
-
-    // CC avoidance (G5a): "tactic trinket" (cc matters -> pvp trinket and the racials) and "pvp trinket" (mutes the
-    // racials' old triggers where the Trinket tactic acts) with the Trinket tactic enabled or the harness on; "tactic
-    // dispel" (dispel cc on party) for the cleansers with the Dispel tactic enabled or the harness on. The trigger and
-    // the multiplier test the tactic's mask and scope at run time.
-    if (tactics.TacticStrategyWanted(TacticId::Trinket))
-    {
-        engine->addStrategy("tactic trinket", false);
-        engine->addStrategy("pvp trinket", false);
-    }
-
-    // Interrupt gaps (G5c): "tactic interrupt" (the class interrupts the specs' strategies lack) with the Interrupt
-    // tactic enabled or the harness on; its triggers test the tactic's mask and scope at run time
-    if (tactics.TacticStrategyWanted(TacticId::Interrupt))
-        engine->addStrategy("tactic interrupt", false);
-
-    // Defensives on burst (G5d): "tactic defensive" (burst -> the class's self-defensives, burst potion -> healthstone
-    // and healing potion) with the Defensive tactic enabled or the harness on; its triggers test the tactic's mask,
-    // scope and gate at run time. The Protect tactic needs no strategy: "party member to protect" answers only there.
-    if (tactics.TacticStrategyWanted(TacticId::Defensive))
-        engine->addStrategy("tactic defensive", false);
-
-    // Line of sight and pillar play (G2e, G2f): "tactic los" and "tactic pillar" (the triggers test the tactic's mask,
-    // scope and gate at run time); Pillar with the tactic enabled or the harness on, Los with its own switch only
-    if (tactics.TacticStrategyWanted(TacticId::Los))
-        engine->addStrategy("tactic los", false);
-
-    if (tactics.TacticStrategyWanted(TacticId::Pillar))
-        engine->addStrategy("tactic pillar", false);
-
-    // Kiting (G3a) and drinking (G3b; the combat engine for the safe-window break, the battleground non-combat engine
-    // below for the drinks): the triggers test the tactic's mask, scope and gate at run time
-    if (tactics.TacticStrategyWanted(TacticId::Kite))
-        engine->addStrategy("tactic kite", false);
-
-    if (tactics.TacticStrategyWanted(TacticId::Drink))
-        engine->addStrategy("tactic drink", false);
-
-    uint8 const cleanser = player->getClass();
-    if ((cleanser == CLASS_PRIEST || cleanser == CLASS_PALADIN || cleanser == CLASS_SHAMAN) &&
-        tactics.TacticStrategyWanted(TacticId::Dispel))
-        engine->addStrategy("tactic dispel", false);
+    // The tactics' strategies (CF.335, TacticStrategies.h): those of the bot's mask (the test constraint row
+    // `tactics`) and of the tactics whose base scope holds the engine's build context (CF.338: cc and owncc in an
+    // arena's engine, built again at its entry); their triggers and multipliers test the tactic's gate at run time
+    AddTacticStrategies(player, facade, engine, TacticEngine::Combat);
 
     // Playerbots.ArenaOnly.Enable: a waiting random bot does not fight outside a battleground (packet handlers and
     // chat commands only); if it dies, RandomPlayerbotMgr::ProcessBot revives it where it stands. "In" = on the
@@ -576,7 +536,7 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
 
 Engine* AiFactory::createCombatEngine(Player* player, PlayerbotAI* const facade, AiObjectContext* aiObjectContext)
 {
-    Engine* engine = new Engine(facade, aiObjectContext);
+    Engine* engine = new Engine(facade, aiObjectContext, BOT_STATE_COMBAT);
     AddDefaultCombatStrategies(player, facade, engine);
     engine->Init();
     return engine;
@@ -618,7 +578,7 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
         case CLASS_DRUID:
             if (tab == DRUID_TAB_FERAL)
             {
-                if (player->GetLevel() >= 20 && !player->HasAura(SPELL_DRUID_THICK_HIDE))
+                if (druid::PlaysCat(player))
                     nonCombatEngine->addStrategy("dps assist", false);
                 else
                     nonCombatEngine->addStrategiesNoInit("tank assist", "pull", nullptr);
@@ -659,7 +619,7 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
         // fleeing bot does, and its fight items still answer (its triggers ask for combat first)
         nonCombatEngine->addStrategiesNoInit("nc", "food", "use buffs", "chat", "follow", "default", "force rebuff",
                                              "quest", "loot", "gather", "duel", "pvp", "buff", "mount", "emote",
-                                             "world pvp", "item fight", nullptr);
+                                             "world pvp", "retreat", "item fight", nullptr);
     }
 
     if (sPlayerbotAIConfig.AutoSaveMana && PlayerbotAI::IsHeal(player, true))
@@ -673,10 +633,16 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
         if (!urand(0, 3))
             nonCombatEngine->addStrategy("start duel", false);
 
-        if (sPlayerbotAIConfig.RandomBotJoinLfg)
+        // A bot a purpose holds (an asker, its group's members) queues for no dungeon or battleground: the purpose
+        // owns its group (groups and guilds WS12c; assembly builds the leader and every member again at its join)
+        bool const purposeHeld = GroupPurposeMgr::Instance().PurposeOf(player).has_value();
+        if (sPlayerbotAIConfig.RandomBotJoinLfg && !purposeHeld)
             nonCombatEngine->addStrategy("lfg", false);
 
-        if (!player->GetGroup() || player->GetGroup()->GetLeaderGUID() == player->GetGUID())
+        // A member of a group with a live purpose is built as an ungrouped bot: its own engines and planner (groups
+        // and guilds WS1a; Part A's kinds never make members follow)
+        Group const* group = player->GetGroup();
+        if (!group || group->GetLeaderGUID() == player->GetGUID() || GroupPurposeMgr::Instance().ServesPurpose(group))
         {
             // let 25% of random not grouped (or grp leader) bots help other players
             // if (!urand(0, 3))
@@ -698,11 +664,8 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
             else
                 nonCombatEngine->addStrategy("move random", false);
 
-            if (sPlayerbotAIConfig.RandomBotJoinBG)
+            if (sPlayerbotAIConfig.RandomBotJoinBG && !purposeHeld)
                 nonCombatEngine->addStrategy("bg", false);
-
-            // if (!master || GET_PLAYERBOT_AI(master))
-            //     nonCombatEngine->addStrategy("maintenance");
 
             nonCombatEngine->ChangeStrategy(sPlayerbotAIConfig.RandomBotNonCombatStrategies);
         }
@@ -730,9 +693,6 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
                         //     nonCombatEngine->addStrategy("move random");
                         // }
 
-                        // if (masterBotAI)
-                        //     nonCombatEngine->addStrategy("maintenance");
-
                         nonCombatEngine->ChangeStrategy(sPlayerbotAIConfig.RandomBotNonCombatStrategies);
                     }
                     else
@@ -757,10 +717,8 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
         nonCombatEngine->removeStrategy("rpg", false);
         nonCombatEngine->removeStrategy("grind", false);
 
-        // G3b: the prep drink and the safe-window drink
-        PlayerbotAIConfig const& tactics = sPlayerbotAIConfig;
-        if (tactics.TacticStrategyWanted(TacticId::Drink))
-            nonCombatEngine->addStrategy("tactic drink", false);
+        // G3b: the prep drink by the bot's mask (CF.335)
+        AddTacticStrategies(player, facade, nonCombatEngine, TacticEngine::BattlegroundNonCombat);
 
         BattlegroundTypeId bgType = player->GetBattlegroundTypeId();
         if (bgType == BATTLEGROUND_RB)
@@ -813,7 +771,7 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
 
 Engine* AiFactory::createNonCombatEngine(Player* player, PlayerbotAI* const facade, AiObjectContext* aiObjectContext)
 {
-    Engine* nonCombatEngine = new Engine(facade, aiObjectContext);
+    Engine* nonCombatEngine = new Engine(facade, aiObjectContext, BOT_STATE_NON_COMBAT);
 
     AddDefaultNonCombatStrategies(player, facade, nonCombatEngine);
     nonCombatEngine->Init();
@@ -840,7 +798,7 @@ void AiFactory::AddDefaultDeadStrategies(Player* player, PlayerbotAI* const faca
 
 Engine* AiFactory::createDeadEngine(Player* player, PlayerbotAI* const facade, AiObjectContext* AiObjectContext)
 {
-    Engine* deadEngine = new Engine(facade, AiObjectContext);
+    Engine* deadEngine = new Engine(facade, AiObjectContext, BOT_STATE_DEAD);
     AddDefaultDeadStrategies(player, facade, deadEngine);
     deadEngine->Init();
     return deadEngine;

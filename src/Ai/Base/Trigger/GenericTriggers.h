@@ -162,7 +162,7 @@ public:
     }
 
     std::string const GetTargetName() override { return "current target"; }
-    std::string const getName() override { return spell; }
+    std::string const& getName() override { return spell; }
     bool IsActive() override;
 
 protected:
@@ -217,7 +217,11 @@ public:
         : Trigger(botAI), amount(amount), distance(distance) {}
 
     bool IsActive() override;
-    std::string const getName() override { return "attacker count"; }
+    std::string const& getName() override
+    {
+        static std::string const value("attacker count");
+        return value;
+    }
 
 protected:
     int32 amount;
@@ -236,28 +240,22 @@ public:
     MyAttackerCountTrigger(PlayerbotAI* botAI, int32 amount) : AttackerCountTrigger(botAI, amount) {}
 
     bool IsActive() override;
-    std::string const getName() override { return "my attacker count"; }
+    std::string const& getName() override
+    {
+        static std::string const value("my attacker count");
+        return value;
+    }
 };
 
 class BeingAttackedTrigger : public MyAttackerCountTrigger
 {
 public:
     BeingAttackedTrigger(PlayerbotAI* botAI) : MyAttackerCountTrigger(botAI, 1) {}
-    std::string const getName() override { return "being attacked"; }
-};
-
-class MediumThreatTrigger : public MyAttackerCountTrigger
-{
-public:
-    MediumThreatTrigger(PlayerbotAI* botAI) : MyAttackerCountTrigger(botAI, 2) {}
-    bool IsActive() override;
-};
-
-class LowTankThreatTrigger : public Trigger
-{
-public:
-    LowTankThreatTrigger(PlayerbotAI* botAI) : Trigger(botAI, "low tank threat") {}
-    bool IsActive() override;
+    std::string const& getName() override
+    {
+        static std::string const value("being attacked");
+        return value;
+    }
 };
 
 class AoeTrigger : public AttackerCountTrigger
@@ -267,7 +265,11 @@ public:
         : AttackerCountTrigger(botAI, amount), range(range) {}
 
     bool IsActive() override;
-    std::string const getName() override { return "aoe"; }
+    std::string const& getName() override
+    {
+        static std::string const value("aoe");
+        return value;
+    }
 
 private:
     float range;
@@ -338,7 +340,14 @@ public:
 
     Value<Unit*>* GetTargetValue() override;
     bool IsActive() override;
-    std::string const getName() override { return spell + " on party"; }
+    std::string const& getName() override
+    {
+        nameCache = spell + " on party";
+        return nameCache;
+    }
+
+private:
+    std::string nameCache;
 };
 
 class ProtectPartyMemberTrigger : public Trigger
@@ -413,7 +422,14 @@ public:
         : DebuffTrigger(botAI, spell, 1, checkIsOwner, needLifeTime) {}
 
     Value<Unit*>* GetTargetValue() override;
-    std::string const getName() override { return spell + " on attacker"; }
+    std::string const& getName() override
+    {
+        nameCache = spell + " on attacker";
+        return nameCache;
+    }
+
+private:
+    std::string nameCache;
 };
 
 class DebuffOnMeleeAttackerTrigger : public DebuffTrigger
@@ -424,31 +440,25 @@ public:
         : DebuffTrigger(botAI, spell, 1, checkIsOwner, needLifeTime) {}
 
     Value<Unit*>* GetTargetValue() override;
-    std::string const getName() override { return spell + " on attacker"; }
+    std::string const& getName() override
+    {
+        nameCache = spell + " on attacker";
+        return nameCache;
+    }
+
+private:
+    std::string nameCache;
 };
 
 class BoostTrigger : public BuffTrigger
 {
 public:
-    BoostTrigger(PlayerbotAI* botAI, std::string const spell, float balance = 50.f)
-        : BuffTrigger(botAI, spell, 1), balance(balance) {}
+    BoostTrigger(PlayerbotAI* botAI, std::string const spell) : BuffTrigger(botAI, spell, 1) {}
 
     bool IsActive() override;
 
-protected:
-    float balance;
-};
-
-class GenericBoostTrigger : public Trigger
-{
-public:
-    GenericBoostTrigger(PlayerbotAI* botAI, float balance = 50.f)
-        : Trigger(botAI, "generic boost", 1), balance(balance) {}
-
-    bool IsActive() override;
-
-protected:
-    float balance;
+private:
+    uint32 spellId = 0;  // the spell's id, looked up until the bot knows the spell
 };
 
 class HealerShouldAttackTrigger : public Trigger
@@ -472,6 +482,15 @@ protected:
     uint32 lastCheck;
 };
 
+// `often`: random as every RandomTrigger; a test's `often` constraint makes it fire at every check
+class OftenTrigger : public RandomTrigger
+{
+public:
+    OftenTrigger(PlayerbotAI* botAI) : RandomTrigger(botAI, "often", 5) {}
+
+    bool IsActive() override;
+};
+
 class AndTrigger : public Trigger
 {
 public:
@@ -483,11 +502,14 @@ public:
     }
 
     bool IsActive() override;
-    std::string const getName() override;
+    std::string const& getName() override;
 
 protected:
     Trigger* ls;
     Trigger* rs;
+
+private:
+    std::string nameCache;
 };
 
 class TwoTriggers : public Trigger
@@ -499,11 +521,14 @@ public:
         this->name2 = std::move(name2);
     }
     bool IsActive() override;
-    std::string const getName() override;
+    std::string const& getName() override;
 
 protected:
     std::string name1;
     std::string name2;
+
+private:
+    std::string nameCache;
 };
 
 class SnareTargetTrigger : public DebuffTrigger
@@ -512,7 +537,34 @@ public:
     SnareTargetTrigger(PlayerbotAI* botAI, std::string const spell) : DebuffTrigger(botAI, spell) {}
 
     Value<Unit*>* GetTargetValue() override;
-    std::string const getName() override { return spell + " on snare target"; }
+    std::string const& getName() override
+    {
+        nameCache = spell + " on snare target";
+        return nameCache;
+    }
+
+private:
+    std::string nameCache;
+};
+
+// A relieve tool's trigger (CF14d, CF.151 (4)): due when `relieve target` has a unit for the tool. The row's name
+// stays the snare's (CF14c owns rows and tables)
+class RelieveTargetTrigger : public Trigger
+{
+public:
+    RelieveTargetTrigger(PlayerbotAI* botAI, std::string const spell)
+        : Trigger(botAI, spell), spell(spell), rowName(spell + " on snare target")
+    {
+    }
+
+    Value<Unit*>* GetTargetValue() override;
+    bool IsActive() override;
+    std::string const& getName() override { return rowName; }
+
+protected:
+    std::string const spell;
+    // the name is fixed with the spell, so it is built once (logic cost LG11: names by reference)
+    std::string const rowName;
 };
 
 class LowManaTrigger : public Trigger
@@ -558,12 +610,23 @@ public:
     virtual bool IsActive() override;
 };
 
+// CF.306: the pet follows the bot's attack (PetRules::Orders); checked at most every 500 ms, so an order the core
+// refuses repeats at most twice a second
 class PetAttackTrigger : public Trigger
 {
 public:
-    PetAttackTrigger(PlayerbotAI* botAI) : Trigger(botAI, "pet attack") {}
+    PetAttackTrigger(PlayerbotAI* botAI) : Trigger(botAI, "pet should attack", 500) {}
 
     virtual bool IsActive() override;
+};
+
+// CF.307 (3): the pet's autocast rule's inputs (an able tank, the fight's held bit) differ from the pair last applied
+class PetAutocastTrigger : public Trigger
+{
+public:
+    PetAutocastTrigger(PlayerbotAI* botAI) : Trigger(botAI, "pet autocast", 1 * IN_MILLISECONDS) {}
+
+    bool IsActive() override;
 };
 
 class ItemCountTrigger : public Trigger
@@ -573,7 +636,11 @@ public:
         : Trigger(botAI, item, interval), item(item), count(count) {}
 
     bool IsActive() override;
-    std::string const getName() override { return "item count"; }
+    std::string const& getName() override
+    {
+        static std::string const value("item count");
+        return value;
+    }
 
 protected:
     std::string const item;
@@ -681,9 +748,6 @@ public:
     HasCcTargetTrigger(PlayerbotAI* botAI, std::string const name) : Trigger(botAI, name) {}
 
     bool IsActive() override;
-
-protected:
-    bool IsCcTargetFree(Unit* ccTarget, Unit* rtiCcTarget);
 };
 
 class NoMovementTrigger : public Trigger
@@ -726,22 +790,6 @@ public:
     bool IsActive() override;
 };
 
-class LossOfControlTrigger : public Trigger
-{
-public:
-    LossOfControlTrigger(PlayerbotAI* botAI) : Trigger(botAI, "loss of control", 1) {}
-
-    bool IsActive() override;
-};
-
-class FearCharmSleepTrigger : public Trigger
-{
-public:
-    FearCharmSleepTrigger(PlayerbotAI* botAI) : Trigger(botAI, "fear charm sleep", 1) {}
-
-    bool IsActive() override;
-};
-
 class FearSleepSapTrigger : public Trigger
 {
 public:
@@ -754,14 +802,6 @@ class PoisonDiseaseBleedTrigger : public Trigger
 {
 public:
     PoisonDiseaseBleedTrigger(PlayerbotAI* botAI) : Trigger(botAI, "poison disease bleed", 1) {}
-
-    bool IsActive() override;
-};
-
-class MovementImpairedTrigger : public Trigger
-{
-public:
-    MovementImpairedTrigger(PlayerbotAI* botAI) : Trigger(botAI, "movement impaired", 1) {}
 
     bool IsActive() override;
 };
@@ -796,7 +836,14 @@ public:
     InterruptEnemyHealerTrigger(PlayerbotAI* botAI, std::string const spell) : SpellTrigger(botAI, spell) {}
 
     Value<Unit*>* GetTargetValue() override;
-    std::string const getName() override { return spell + " on enemy healer"; }
+    std::string const& getName() override
+    {
+        nameCache = spell + " on enemy healer";
+        return nameCache;
+    }
+
+private:
+    std::string nameCache;
 };
 
 class RandomBotUpdateTrigger : public RandomTrigger
@@ -867,29 +914,25 @@ public:
 class GiveItemTrigger : public Trigger
 {
 public:
-    GiveItemTrigger(PlayerbotAI* botAI, std::string const name, std::string const item)
-        : Trigger(botAI, name, 2 * IN_MILLISECONDS), item(item) {}
+    GiveItemTrigger(PlayerbotAI* botAI, std::string const name, std::string const value)
+        : Trigger(botAI, name, 2 * IN_MILLISECONDS), value(value) {}
 
     bool IsActive() override;
 
 protected:
-    std::string const item;
+    std::string const value;
 };
 
 class GiveFoodTrigger : public GiveItemTrigger
 {
 public:
-    GiveFoodTrigger(PlayerbotAI* botAI) : GiveItemTrigger(botAI, "give food", "conjured food") {}
-
-    bool IsActive() override;
+    GiveFoodTrigger(PlayerbotAI* botAI) : GiveItemTrigger(botAI, "give food", "party member without food") {}
 };
 
 class GiveWaterTrigger : public GiveItemTrigger
 {
 public:
-    GiveWaterTrigger(PlayerbotAI* botAI) : GiveItemTrigger(botAI, "give water", "conjured water") {}
-
-    bool IsActive() override;
+    GiveWaterTrigger(PlayerbotAI* botAI) : GiveItemTrigger(botAI, "give water", "party member without water") {}
 };
 
 class IsMountedTrigger : public Trigger
@@ -904,6 +947,35 @@ class CorpseNearTrigger : public Trigger
 {
 public:
     CorpseNearTrigger(PlayerbotAI* botAI) : Trigger(botAI, "corpse near", 1 * IN_MILLISECONDS) {}
+
+    bool IsActive() override;
+};
+
+// AW9, AS15: a bot recovers before it takes up its work (awareness INTERFACE.md §3.6, §19.5): sick, or its recovery
+// after a rise or a flight's end runs. Constant time: the store's recovery, the sickness aura; it judges nothing
+class RecoveringTrigger : public Trigger
+{
+public:
+    RecoveringTrigger(PlayerbotAI* botAI) : Trigger(botAI, "recovering") {}
+
+    bool IsActive() override;
+};
+
+// AW37b: the bot's held trip has a route that was not judged by the known danger yet (awareness INTERFACE.md §4.8).
+// Constant time: the trip's two ids against the last judged pair
+class WayDangerTrigger : public Trigger
+{
+public:
+    WayDangerTrigger(PlayerbotAI* botAI) : Trigger(botAI, "way danger") {}
+
+    bool IsActive() override;
+};
+
+// AW38b: a rise the leaving has not judged yet (awareness INTERFACE.md §3.6). Constant time: one flag of the store
+class LeavingTrigger : public Trigger
+{
+public:
+    LeavingTrigger(PlayerbotAI* botAI) : Trigger(botAI, "leaving") {}
 
     bool IsActive() override;
 };
@@ -947,7 +1019,19 @@ class SelfResurrectTrigger : public Trigger
 public:
     SelfResurrectTrigger(PlayerbotAI* botAI) : Trigger(botAI, "can self resurrect") {}
 
-    bool IsActive() override { return !bot->IsAlive() && bot->GetUInt32Value(PLAYER_SELF_RES_SPELL); }
+    // AW33b: a body only; a ghost keeps the field after it gave its self-resurrection up
+    bool IsActive() override
+    {
+        return !bot->IsAlive() && !bot->HasPlayerFlag(PLAYER_FLAGS_GHOST) && bot->GetUInt32Value(PLAYER_SELF_RES_SPELL);
+    }
+};
+
+class ResurrectPendingTrigger : public Trigger
+{
+public:
+    ResurrectPendingTrigger(PlayerbotAI* botAI) : Trigger(botAI, "resurrect request pending") {}
+
+    bool IsActive() override { return bot->isResurrectRequested(); }
 };
 
 class NewPetTrigger : public Trigger

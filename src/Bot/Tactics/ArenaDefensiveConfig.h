@@ -16,8 +16,8 @@ struct ConfigFamily;
 // (PlayerbotAIConfig::TacticDefensive); the initial values are the conf.dist defaults (proposals). Percents are of
 // the unit's maximum health, "AtSkill1/99" values are lerped by the bot's skill. Kept apart from ArenaDefensive.h so
 // that the policy can change without rebuilding every PlayerbotAIConfig.h user.
-// Defensives on burst and the partner protected (G5d; Playerbots.Tactics.Defensive.Enable, scope All, and
-// Playerbots.Tactics.Protect.Enable, scope Arena,Battleground,World). With Defensive on, the strategy "tactic
+// Defensives on burst and the partner protected (G5d; the Defensive tactic, scope All, and the Protect tactic,
+// scope Arena,Battleground,World, in the bot's mask). With Defensive on, the strategy "tactic
 // defensive" presses the class's self-defensives (mage ice block, paladin divine shield, rogue cloak or evasion, death
 // knight icebound fortitude, hunter deterrence, druid barkskin or survival instincts, disc priest pain suppression,
 // shadow priest dispersion, protection warrior shield wall; healthstones and potions with PotionEnable) when health is
@@ -92,5 +92,9 @@ struct DefensiveConfig
 };
 
 extern ConfigFamily<DefensiveConfig> const DefensiveFamily;
+
+// The one instance (ArenaDefensiveConfig.cpp), filled by the config walk. Only PlayerbotAIConfig's constructor calls
+// this: readers use sPlayerbotAIConfig.TacticDefensive.
+DefensiveConfig& DefensiveConfigStorage();
 
 #endif

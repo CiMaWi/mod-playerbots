@@ -1181,7 +1181,7 @@ constexpr char const* CcBreakerAction(CcBreaker breaker)
     }
 }
 
-// The breakers the bot has ready now (worn or known, off cooldown; the trinket not withheld by Avoid.EnsureTrinket 2)
+// The breakers the bot has ready now (worn or known, off cooldown)
 struct CcBreakOptions
 {
     bool Trinket = false;
@@ -1264,23 +1264,6 @@ inline char const* CcDispelSpellFor(uint8 classId, uint32 dispelType, CcCleanser
         default:
             return nullptr;
     }
-}
-
-// G5a review: Avoid.EnsureTrinket's slot for the given PvP trinket (0: the first trinket slot, 1: the second). An
-// empty slot first, then one whose item no PvP gear row tracks (the playerbots_pvp_worn rows must find their items
-// in their slots), the second slot last (its loadout item goes to the bags for the fight and back after it)
-constexpr uint8 CcEnsureTrinketSlot(bool firstEmpty, bool firstWorn, bool secondEmpty, bool secondWorn)
-{
-    if (secondEmpty)
-        return 1;
-
-    if (firstEmpty)
-        return 0;
-
-    if (!secondWorn)
-        return 1;
-
-    return firstWorn ? 1 : 0;
 }
 
 // G5a review: a cast of dispel cc on party, waiting for its CC to go (the dispel removes a random debuff of its type,

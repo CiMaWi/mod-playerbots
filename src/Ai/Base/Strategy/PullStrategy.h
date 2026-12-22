@@ -47,6 +47,7 @@ public:
     bool HasTarget() const;
 
     virtual std::string GetPullActionName() const;
+    std::string GetPullActionNameFor(Unit* target);
     std::string GetSpellName() const;
     float GetRange() const;
     virtual std::string GetPreActionName() const;
@@ -82,7 +83,6 @@ class PossibleAddsStrategy : public Strategy
 public:
     PossibleAddsStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
 
-    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
     std::string const getName() override { return "adds"; }
 };
 

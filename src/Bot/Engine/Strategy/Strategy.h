@@ -66,6 +66,17 @@ static constexpr float ACTION_CRITICAL_HEAL = 30.0f;
 static constexpr float ACTION_EMERGENCY = 90.0f;
 static constexpr float ACTION_PASSTHROUGH = 100.0f;
 
+// The engine a bot runs in each state
+enum BotState
+{
+    BOT_STATE_COMBAT = 0,
+    BOT_STATE_NON_COMBAT = 1,
+    BOT_STATE_DEAD = 2,
+    BOT_STATE_REACTION = 3,
+
+    BOT_STATE_MAX
+};
+
 class Strategy : public PlayerbotAIAware
 {
 public:
@@ -84,12 +95,15 @@ public:
     virtual bool HasTargetExclusions() const { return false; }
     virtual std::string const getName() = 0;
     virtual uint32 GetType() const { return STRATEGY_TYPE_GENERIC; }
-    virtual ActionNode* GetAction(std::string const name);
+    virtual ActionNode* GetAction(std::string const& name);
     void Update() {}
     void Reset() {}
 
 public:
     NamedObjectFactoryList<ActionNode> actionNodeFactories;
+    // The state of the engine now building: one object serves every engine of a bot, so it holds only while that
+    // engine's Init calls the Init* methods above
+    BotState builtFor = BOT_STATE_COMBAT;
 };
 
 #endif

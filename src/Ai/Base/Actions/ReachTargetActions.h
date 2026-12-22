@@ -26,6 +26,19 @@ public:
 
 protected:
     float distance;
+    // A permission in a fight (reach melee, spell, party member to heal, pull); the others move as before
+    bool permission = true;
+    // CF.122: its reach is a melee reach (reach melee): the bot walks there before it starts a cast a move breaks
+    bool melee = false;
+    // CF.326: a casttrace bot writes the branch each Execute ended in (the heal reach, the melee reach) as this row
+    bool traceBranches = false;
+    char const* traceLabel = "heal reach";
+
+private:
+    bool Reach(Unit* target);
+    void TraceBranch(Unit* target, bool done);
+
+    uint32 traceMs = 0;  // the next time a branch row may be written, at most one a second
 };
 
 class CastReachTargetSpellAction : public CastSpellAction
@@ -45,7 +58,12 @@ protected:
 class ReachMeleeAction : public ReachTargetAction
 {
 public:
-    ReachMeleeAction(PlayerbotAI* botAI) : ReachTargetAction(botAI, "reach melee", sPlayerbotAIConfig.MeleeDistance) {}
+    ReachMeleeAction(PlayerbotAI* botAI) : ReachTargetAction(botAI, "reach melee", sPlayerbotAIConfig.MeleeDistance)
+    {
+        melee = true;
+        traceBranches = true;
+        traceLabel = "melee reach";
+    }
 };
 
 class ReachSpellAction : public ReachTargetAction

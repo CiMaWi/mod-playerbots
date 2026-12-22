@@ -6,11 +6,18 @@
 
 #include "AcceptQuestAction.h"
 #include "Event.h"
+#include "EventLog.h"
+#include "NewRpgHelpers.h"
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
 
 bool AcceptAllQuestsAction::ProcessQuest(Quest const* quest, Object* questGiver)
 {
+    // A bot's own accept-all asks the quest log's one accept when the rule covers it (questing WQ34); a master's
+    // "accept" command does not
+    if (!byCommand && !NewRpgHelpers::LogAccepts(botAI, bot, quest))
+        return false;
+
     if (!AcceptQuest(quest, questGiver->GetGUID())) return false;
 
     auto text_quest = ChatHelper::FormatQuest(quest);
@@ -124,7 +131,8 @@ bool AcceptQuestShareAction::Execute(Event event)
         return false;
     }
 
-    if (!bot->CanTakeQuest(qInfo, false))
+    // A bot the quest log's rule covers takes a shared quest the one accept allows (questing WQ34)
+    if (!bot->CanTakeQuest(qInfo, false) || !NewRpgHelpers::LogAccepts(botAI, bot, qInfo))
     {
         // can't take quest
         bot->SetDivider(ObjectGuid::Empty);
@@ -145,6 +153,8 @@ bool AcceptQuestShareAction::Execute(Event event)
     if (bot->CanAddQuest(qInfo, false))
     {
         bot->AddQuest(qInfo, master);
+        // WS20c (WS.81): AddQuest writes no QuestAccept row (the core's hook sits above it): a share take is a take
+        EventLog::Emit(bot, EventLog::EventType::QuestAccept, "share", qInfo->GetQuestId(), bot->GetQuestLevel(qInfo));
 
         if (bot->CanCompleteQuest(quest))
             bot->CompleteQuest(quest);
@@ -181,7 +191,8 @@ bool ConfirmQuestAction::Execute(Event event)
         return false;
 
     quest = qInfo->GetQuestId();
-    if (!bot->CanTakeQuest(qInfo, false))
+    // A bot the quest log's rule covers joins a party's quest the one accept allows (questing WQ34)
+    if (!bot->CanTakeQuest(qInfo, false) || !NewRpgHelpers::LogAccepts(botAI, bot, qInfo))
     {
         // can't take quest
         // botAI->TellError("quest_cant_take");
@@ -191,6 +202,7 @@ bool ConfirmQuestAction::Execute(Event event)
     if (bot->CanAddQuest(qInfo, false))
     {
         bot->AddQuest(qInfo, requester);
+        EventLog::Emit(bot, EventLog::EventType::QuestAccept, "share", qInfo->GetQuestId(), bot->GetQuestLevel(qInfo));
 
         if (bot->CanCompleteQuest(quest))
             bot->CompleteQuest(quest);

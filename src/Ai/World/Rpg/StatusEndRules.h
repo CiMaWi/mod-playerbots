@@ -7,12 +7,16 @@
 #ifndef PLAYERBOTS_STATUSENDRULES_H
 #define PLAYERBOTS_STATUSENDRULES_H
 
-// How an RPG status ends (consolidation CS14, R6), game-free: the eight outcomes of an end, the Status row's word of
+// How an RPG status ends (consolidation CS14, R6), game-free: the nine outcomes of an end, the Status row's word of
 // each, which status runs its own clean-up for which outcome, and the reset rule. The status core (RpgStatus::End)
 // carries the decisions out on the bot's map thread; tests/status-end-selftest.cpp checks every cell. No game types
 // here: the status numbers are kept as plain constants and the game side static_asserts them against RPG_*.
 
 #include <cstdint>
+#include <optional>
+#include <utility>
+
+#include "StatusEndTypes.h"
 
 namespace StatusEnd
 {
@@ -29,22 +33,9 @@ constexpr std::uint32_t STATUS_OUTDOOR_PVP = 8;
 constexpr std::uint32_t STATUS_DO_GATHER = 9;
 constexpr std::uint32_t STATUS_TRAVEL = 10;
 constexpr std::uint32_t STATUS_ERRANDS = 11;
-constexpr std::uint32_t STATUS_COUNT = 12;
-
-// What happened, not a judgement. Interrupted: another status, the planner or a reset took the bot over. Ordered: a
-// GM, test or bridge order ended it. Sick: resurrection sickness ended it and the bot rests.
-enum class Outcome : std::uint8_t
-{
-    Arrived,
-    Finished,
-    TimedOut,
-    Stuck,
-    Abandoned,
-    Interrupted,
-    Ordered,
-    Sick
-};
-constexpr std::uint32_t OUTCOME_COUNT = 8;
+constexpr std::uint32_t STATUS_DO_FISH = 12;
+constexpr std::uint32_t STATUS_DO_JOIN = 13;
+constexpr std::uint32_t STATUS_COUNT = 14;
 
 // What an end's rows say beyond the outcome. Literals only (an end allocates nothing); every field is optional.
 struct Note
@@ -75,6 +66,8 @@ constexpr char const* Word(Outcome outcome)
             return "order";
         case Outcome::Sick:
             return "sick";
+        case Outcome::Danger:
+            return "danger";
     }
     return "";
 }
@@ -86,25 +79,28 @@ constexpr bool Judged(Outcome outcome)
     return outcome != Outcome::Interrupted && outcome != Outcome::Ordered && outcome != Outcome::Sick;
 }
 
-constexpr std::uint8_t OutcomeBit(Outcome outcome)
+// One bit per outcome: nine since AW38b's Danger, so 16 bits wide
+constexpr std::uint16_t OutcomeBit(Outcome outcome)
 {
-    return static_cast<std::uint8_t>(1u << static_cast<std::uint8_t>(outcome));
+    return static_cast<std::uint16_t>(1u << static_cast<std::uint8_t>(outcome));
 }
 
-constexpr std::uint8_t NO_OUTCOME = 0;
-constexpr std::uint8_t EVERY_OUTCOME = 0xFF;
+constexpr std::uint16_t NO_OUTCOME = 0;
+constexpr std::uint16_t EVERY_OUTCOME = static_cast<std::uint16_t>((1u << OUTCOME_COUNT) - 1);
+static_assert(OUTCOME_COUNT <= 16, "an outcome mask holds every outcome");
 
 // The clean-up runs at every end of a status that has one (only errands and travel do), except for today's gaps,
 // kept so that CS14 changes behaviour only where its plan names it. Errands: not on Interrupted (gap E1) or Ordered
-// (gap E2); a stuck errand walk cleans up (CS14d's change 1). Travel: not on Interrupted (gap T1).
-constexpr std::uint8_t ERRANDS_CLEAN_UP =
+// (gap E2); a stuck errand walk cleans up (CS14d's change 1). Travel: at every end, so no held trip goes without its
+// end row (pathing PA101; gap T1 closed).
+constexpr std::uint16_t ERRANDS_CLEAN_UP =
     EVERY_OUTCOME & ~(OutcomeBit(Outcome::Interrupted) | OutcomeBit(Outcome::Ordered));
-constexpr std::uint8_t TRAVEL_CLEAN_UP = EVERY_OUTCOME & ~OutcomeBit(Outcome::Interrupted);
+constexpr std::uint16_t TRAVEL_CLEAN_UP = EVERY_OUTCOME;
 
 // One row per status. durationIsNormalEnd: TimedOut is the status's normal end, not a failure to do its work.
 struct StatusRow
 {
-    std::uint8_t cleansUp;
+    std::uint16_t cleansUp;
     bool durationIsNormalEnd;
 };
 
@@ -121,6 +117,8 @@ inline constexpr StatusRow STATUS_ROWS[] = {
     {NO_OUTCOME, false},        // do gather
     {TRAVEL_CLEAN_UP, false},   // travel
     {ERRANDS_CLEAN_UP, false},  // errands
+    {EVERY_OUTCOME, false},     // do fish: the weapon back and the FishTrip row at every end
+    {NO_OUTCOME, false},        // do join
 };
 static_assert(sizeof(STATUS_ROWS) / sizeof(STATUS_ROWS[0]) == STATUS_COUNT, "every status has a row");
 
@@ -136,8 +134,9 @@ constexpr bool DurationIsNormalEnd(std::uint32_t status)
     return status < STATUS_COUNT && STATUS_ROWS[status].durationIsNormalEnd;
 }
 
-// The reset rule: a reset ends the status as Interrupted, except that a trip keeps its status across a far teleport.
-constexpr bool KeepsStatus(bool farTeleport, bool isTravel) { return farTeleport && isTravel; }
+// The reset rule: a reset ends the status as Interrupted, except that a held trip keeps its holder's status across a
+// far teleport.
+constexpr bool KeepsStatus(bool farTeleport, bool holdsTrip) { return farTeleport && holdsTrip; }
 
 // A reset's effect on one member group of the bot's RPG state: the group starts fresh or stays as it is
 enum class ResetEffect : std::uint8_t
@@ -148,7 +147,8 @@ enum class ResetEffect : std::uint8_t
 
 // The one list of what a reset (RpgStatus::Reset) does to the bot's RPG member groups: the status starts over unless
 // KeepsStatus keeps it (a kept trip keeps its start); the planner's view and the RPG memos start fresh; a test's
-// constraints stay. The bank and mail state has its own rule (BankMail::AfterReset: the visits end, the knowledge
+// constraints stay; the skill path stays, the bot's profession plan, which the next plan replaces (Planner::
+// ResetPlanner). The bank and mail state has its own rule (BankMail::AfterReset: the visits end, the knowledge
 // stays); the route request ids are BotTravel's, which a reset does not touch
 struct ResetList
 {
@@ -156,12 +156,21 @@ struct ResetList
     ResetEffect planner;
     ResetEffect rpgMemos;
     ResetEffect testConstraints;
+    ResetEffect skillPath;
 };
 
-constexpr ResetList ResetOf(bool farTeleport, bool isTravel)
+constexpr ResetList ResetOf(bool farTeleport, bool holdsTrip)
 {
-    return {KeepsStatus(farTeleport, isTravel) ? ResetEffect::Kept : ResetEffect::Fresh, ResetEffect::Fresh,
-            ResetEffect::Fresh, ResetEffect::Kept};
+    return {KeepsStatus(farTeleport, holdsTrip) ? ResetEffect::Kept : ResetEffect::Fresh, ResetEffect::Fresh,
+            ResetEffect::Fresh, ResetEffect::Kept, ResetEffect::Kept};
+}
+
+// The errand status's deadline clock (WT64c): its age without the time its trips ran, the ended ones' (endedMs) and
+// the one it holds now (heldMs): a trip held for the status counts nothing
+constexpr std::uint32_t NoTripMs(std::uint32_t statusMs, std::uint32_t endedMs, std::uint32_t heldMs)
+{
+    std::uint64_t const tripsMs = static_cast<std::uint64_t>(endedMs) + heldMs;
+    return statusMs > tripsMs ? static_cast<std::uint32_t>(statusMs - tripsMs) : 0;
 }
 
 // Applies one entry of the reset list to its group
@@ -171,6 +180,138 @@ void ApplyReset(ResetEffect effect, Group& group)
     if (effect == ResetEffect::Fresh)
         group = Group{};
 }
+
+// The held trip (WT64f; PLAN 3.20 (3), INTERFACE 1): a status holds a trip that lives in the bot's travel block, not
+// in the status data. Who acts first: the route follower while the bot's status holds the trip, the status's own
+// executor otherwise (the trip has ended, or none was begun). O(1)
+enum class FirstActor : std::uint8_t
+{
+    Holder,
+    Follower
+};
+
+constexpr FirstActor WhoActsFirst(bool held, std::uint32_t holder, std::uint32_t status)
+{
+    return held && holder == status ? FirstActor::Follower : FirstActor::Holder;
+}
+
+// QT38, PT.2 (QS.6: a bot takes every quest it comes across): the follower of a held trip runs the giver search on the
+// way, whatever the trip is for: every status's trip but outdoor PvP's (a fight that is not to be turned aside) and
+// a group follow trip (FOLLOW_HOLDER, past the last status: cohesion, not errands). It does so only on foot on a walk:
+// a flight, a vessel's leg (its approach to the dock too) and a route still asked for keep going; a fight never
+// reaches the follower. The search's own bounds hold (its reach, its give-up and its skip), so the detour has no
+// second rule
+constexpr bool HolderTakesGivers(std::uint32_t holder) { return holder < STATUS_COUNT && holder != STATUS_OUTDOOR_PVP; }
+
+constexpr bool FollowerTakesGivers(std::uint32_t holder, bool onFoot, bool walking)
+{
+    return onFoot && walking && HolderTakesGivers(holder);
+}
+
+// What the follower does after that search (QT38 review). A search that holds the bot turns the trip aside, and its
+// clocks pause, but an approach that waits on a trip (its own for a stand reached only far round, GoTo::ApproachBound,
+// or the status's to the giver) cannot be walked off the held trip: the giver is skipped as a failed approach's is,
+// and the trip steps on the same tick, so no paused clock stands over a bot that does not move
+enum class TripGiver : std::uint8_t
+{
+    Step,   // no giver holds the bot: the trip steps
+    Aside,  // the approach or the take holds the bot: the trip yields
+    Skip    // the approach waits on a trip: the giver is skipped and the trip steps
+};
+
+constexpr TripGiver FollowerGiver(bool held, bool byTrip)
+{
+    return !held ? TripGiver::Step : (byTrip ? TripGiver::Skip : TripGiver::Aside);
+}
+
+// Whose end a held trip's own end is (WT64b): travel's status is its trip, so that status ends with it; any other
+// holder's status goes on and reads the end once (TripHold::Finish, TakeEnd)
+constexpr bool TripEndsHolder(std::uint32_t holder) { return holder == STATUS_TRAVEL; }
+static_assert(TripEndsHolder(STATUS_TRAVEL) && !TripEndsHolder(STATUS_IDLE) && !TripEndsHolder(STATUS_GO_GRIND) &&
+                  !TripEndsHolder(STATUS_ERRANDS),
+              "only travel's status ends with its trip");
+
+// How a held trip ended: its holder's outcome and the end's word (a literal; Note)
+struct TripEnd
+{
+    Outcome outcome{Outcome::Interrupted};
+    char const* word{nullptr};
+    float yards{0.0f};  // an end left unread (Finish): the bot to the trip's destination as the trip left it
+};
+
+// One held trip and its holder. The status core begins it with its holder's status and ends it before that status
+// ends or is replaced, with the same outcome (End); a reset keeps it with its holder across a far teleport
+// (KeepsStatus) and ends any other as Interrupted (Reset). A trip that ends by itself while its holder goes on
+// (Finish: arrived, or a typed failure) leaves its end unread for that holder, who takes it once (TakeEnd, GoTo's
+// step 3, GoToRules.h). The Player-side work (the passenger motion) is the core's.
+template <class Trip>
+class TripHold
+{
+public:
+    Trip* Held() { return trip ? &*trip : nullptr; }
+    Trip const* Held() const { return trip ? &*trip : nullptr; }
+    std::uint32_t Holder() const { return holder; }
+    TripEnd const& LastEnd() const { return lastEnd; }
+
+    Trip& Begin(std::uint32_t status, Trip next)
+    {
+        trip = std::move(next);
+        holder = status;
+        unread = false;
+        return *trip;
+    }
+
+    // The holder ends or is replaced: its trip ends with the same outcome, and nobody is left to read it. False: no
+    // trip was held
+    bool End(Outcome outcome, char const* word)
+    {
+        if (!trip)
+            return false;
+        lastEnd = {outcome, word};
+        trip.reset();
+        holder = STATUS_IDLE;
+        unread = false;
+        return true;
+    }
+
+    // The trip ended by itself (the follower's arrival or a failed leg); its holder's status goes on and reads the end
+    // once. False: no trip was held
+    bool Finish(Outcome outcome, char const* word, float yards = 0.0f)
+    {
+        std::uint32_t const by = holder;
+        if (!End(outcome, word))
+            return false;
+        lastEnd.yards = yards;
+        unread = true;
+        endHolder = by;
+        return true;
+    }
+
+    // The unread end of the trip this status held, once; nothing for another status or after the first read
+    std::optional<TripEnd> TakeEnd(std::uint32_t status)
+    {
+        if (!unread || endHolder != status)
+            return std::nullopt;
+        unread = false;
+        return lastEnd;
+    }
+
+    // A reset: Kept, the trip and its holder go on (a far teleport); Fresh, the holder starts over without its trip
+    ResetEffect Reset(bool farTeleport)
+    {
+        if (KeepsStatus(farTeleport, trip.has_value()))
+            return ResetEffect::Kept;
+        End(Outcome::Interrupted, "reset");
+        return ResetEffect::Fresh;
+    }
+
+private:
+    std::optional<Trip> trip;
+    std::uint32_t holder{STATUS_IDLE};
+    TripEnd lastEnd;
+    bool unread{false};                    // lastEnd waits for its holder (Finish)
+    std::uint32_t endHolder{STATUS_IDLE};  // the status that held the finished trip
+};
 
 // A trip's abort source when its end names none: "abort:" and the outcome's word (the Travel event's source; after the
 // prefix, the reason of the trip's abort decision and of the server-log line)
@@ -194,6 +335,8 @@ constexpr char const* TripAbortSource(Outcome outcome)
             return "abort:order";
         case Outcome::Sick:
             return "abort:sick";
+        case Outcome::Danger:
+            return "abort:danger";
     }
     return "abort:abandoned";
 }

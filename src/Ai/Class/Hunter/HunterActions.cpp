@@ -8,6 +8,7 @@
 #include "Bag.h"
 #include "Event.h"
 #include "GenericSpellActions.h"
+#include "LeapLanding.h"
 #include "NaturalTurn.h"
 #include "Pet.h"
 #include "PlayerbotAI.h"
@@ -92,9 +93,9 @@ Item* FindPetFood(Player* bot, Pet* pet)
 }
 }  // namespace
 
-// A bot granted Food keeps the old shortcut (happiness set to the maximum, no food). A persistent bot outside the
-// handout share feeds its pet as a player does: Feed Pet on food from its bags that matches the pet's diet (upkeep
-// WU7b); without such food the pet stays unhappy (less damage) until the bot buys some
+// A bot granted Food keeps the old shortcut (happiness set to the maximum, no food). A persistent bot feeds its pet
+// as a player does: Feed Pet on food from its bags that matches the pet's diet (upkeep WU7b); without such food the pet
+// stays unhappy (less damage) until the bot buys some
 bool FeedPetAction::isUseful()
 {
     if (Upkeep::Granted(bot, UpkeepKind::Food))
@@ -143,12 +144,9 @@ bool CastAutoShotAction::isUseful()
     if (botAI->IsInVehicle() && !botAI->IsInVehicle(false, false, true))
         return false;
 
-    if (AI_VALUE(Unit*, "current target") && bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL) &&
-        bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL)->m_targets.GetUnitTargetGUID() ==
-            AI_VALUE(Unit*, "current target")->GetGUID())
-    {
+    // The filler is useless while Auto Shot already runs at the target (CF.80)
+    if (AutoRepeatsAt(bot, AI_VALUE(Unit*, "current target")))
         return false;
-    }
 
     return AI_VALUE(uint32, "active spell") != AI_VALUE2(uint32, "spell id", getName());
 }
@@ -156,7 +154,8 @@ bool CastAutoShotAction::isUseful()
 bool CastDisengageAction::Execute(Event event)
 {
     Unit* target = AI_VALUE(Unit*, "current target");
-    if (!target)
+    // A leap needs a landing (FP9): refused, the next row plays
+    if (!target || !LeapLanding::Holds(bot, target, AI_VALUE2(uint32, "spell id", getName())))
         return false;
 
     // can cast spell check passed in isUseful(); the leap goes the way the bot's back faces. G2a: where the bot turns

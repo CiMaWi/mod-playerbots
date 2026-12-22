@@ -5,37 +5,57 @@
  */
 
 // The server side of the recipe index (professions plan WR3a): the world-thread gather of the core's profession
-// spells, rank spells, trainers, recipe items, vendors and the loot stores' processing yields, the worker build, the
-// published index, its status lines and the `playerbots professions index` command.
+// spells, rank spells, trainers, recipe items, vendors and the loot stores' processing yields, the reagents' vendor
+// prices and the gathering nodes' yields (WR9b), the worker build, the published index, its status lines and the
+// `playerbots professions index` command.
 //
-// The shape of the gather follows PlannerUpkeep.cpp (the SPELL_EFFECT_LEARN_SPELL pattern of AddReagents and the
+// The shape of the gather follows PlannerUpkeep.cpp (the SPELL_EFFECT_LEARN_SPELL pattern and the
 // trainer loop). The loot yields are read from the loot stores' tables, WR.9: no source index of our own.
+//
+// Drop rows (WR20a) come in a second stage: the world thread gathers the creature kinds with loot and their open-world
+// spawns (zone resolved there) with the recipe gather; whichever of the quest index and the recipe index finishes last
+// posts a worker job that builds the rows from questing's source index (SourcesOf, SpawnsOf) and republishes the
+// recipe index with them, once. A row's units per kill are its creature's loot or skinning template at the server's
+// rates (WR29: the creature and skinning loot stores are read with the creature gather for it).
+//
+// Every yield is at the server's own rates (WR29, DECISIONS WR.28): ReadServerRates reads them once at the gather, the
+// index carries them (RecipeIndex::Rates) and the startup line names them.
 
 #include "PlannerRecipes.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
 
+#include "AuctionReference.h"
 #include "Chat.h"
 #include "Config.h"
 #include "DBCStores.h"
 #include "DatabaseEnv.h"
+#include "GatherNodeMgr.h"
 #include "GitRevision.h"
 #include "Log.h"
 #include "ObjectMgr.h"
+#include "PlannerIndexes.h"
+#include "PlannerPool.h"
 #include "PlannerService.h"
+#include "PlayerbotAIConfig.h"
 #include "ProfessionRules.h"
+#include "QuestIndex.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "StringFormat.h"
 #include "ThreadCheck.h"
 #include "Trainer.h"
+#include "World.h"
 
 namespace Planner
 {
@@ -50,17 +70,63 @@ enum class RecipeIndexState : uint8
 };
 
 constexpr std::size_t LISTED_RECIPES = 40;  // the lines `index <skill>` prints at most
+constexpr float LONE_NODE_YARDS = 300.0f;   // [E] the spacing of a node kind with one spawn in its zone
 
 std::atomic<RecipeIndexState> recipeState{RecipeIndexState::NotStarted};
 SharedSlot<Recipes::RecipeIndex> recipeBook;
 std::atomic<uint32> gatherMsValue{0};
 std::atomic<uint32> buildMsValue{0};
+// The drop rows' second stage (WR20a): started once, by whichever index build finishes last
+std::atomic<bool> dropStarted{false};
+std::atomic<bool> dropReady{false};
+std::atomic<uint32> dropMsValue{0};
+std::atomic<uint32> dropRowsValue{0};
+// Written once on the world thread before the recipe build is posted; taken by the one drop job
+std::shared_ptr<Recipes::DropWorld> dropWorld;
+// The loot stores the drop rows' units come from (WR29); written and taken with dropWorld
+struct DropLoot
+{
+    Recipes::LootTable corpse;      // creature_loot_template
+    Recipes::LootTable skin;        // skinning_loot_template
+    Recipes::LootTable references;  // reference_loot_template
+};
+std::shared_ptr<DropLoot> dropLoot;
+std::atomic<bool> questsFailed{false};      // no drop rows will come
+std::atomic<bool> referenceStarted{false};  // the auction reference table: built once
+
+// The auction reference table (auction WA2a), once: from the index with its drop rows (AH.41: a skin is a gathered
+// source), or from the index without them where the drop rows fail; on a planner worker
+void BuildAuctionReference(std::shared_ptr<Recipes::RecipeIndex const> index)
+{
+    bool expected = false;
+    if (referenceStarted.compare_exchange_strong(expected, true))
+        AuctionReference::OnRecipeIndexReady(std::move(index));
+}
 
 uint32 RecipeMsSince(std::chrono::steady_clock::time_point start)
 {
     return static_cast<uint32>(
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count());
 }
+
+// The mean distance from each spawn to the nearest other spawn of its group
+float MeanNearest(std::vector<GatherNodeSpawn const*> const& group)
+{
+    if (group.size() < 2)
+        return LONE_NODE_YARDS;
+    double sum = 0.0;
+    for (GatherNodeSpawn const* spawn : group)
+    {
+        float nearest = std::numeric_limits<float>::max();
+        for (GatherNodeSpawn const* other : group)
+            if (other != spawn)
+                nearest = std::min(nearest, spawn->pos.GetExactDist(&other->pos));
+        sum += nearest;
+    }
+    return static_cast<float>(sum / static_cast<double>(group.size()));
+}
+
+}  // namespace
 
 // One loot store's rows by entry (quest-only rows and rows that are never on in the normal mode left out)
 Recipes::LootTable LoadLootTable(char const* table)
@@ -85,16 +151,47 @@ Recipes::LootTable LoadLootTable(char const* table)
         row.group = static_cast<uint32>(fields[4].Get<uint64>());
         row.minCount = static_cast<uint32>(std::max<int64>(fields[5].Get<int64>(), 1));
         row.maxCount = static_cast<uint32>(fields[6].Get<uint64>());
+        if (row.reference <= 0)
+            if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(row.item))
+                row.quality = static_cast<uint8>(std::min<uint32>(proto->Quality, UINT8_MAX));
         rows[static_cast<uint32>(fields[0].Get<uint64>())].push_back(row);
     } while (result->NextRow());
 
     return rows;
 }
 
+Recipes::ServerRates ReadServerRates()
+{
+    constexpr int PERCENT_TO_PER_MILLE = 10;  // SkillChance.* is in percent, the core rolls per mille
+    constexpr std::array<ServerConfigs, Recipes::ITEM_QUALITIES> QUALITY_RATES = {
+        RATE_DROP_ITEM_POOR, RATE_DROP_ITEM_NORMAL,    RATE_DROP_ITEM_UNCOMMON, RATE_DROP_ITEM_RARE,
+        RATE_DROP_ITEM_EPIC, RATE_DROP_ITEM_LEGENDARY, RATE_DROP_ITEM_ARTIFACT};
+    Recipes::ServerRates rates;
+    rates.craftStep = sWorld->getIntConfig(CONFIG_SKILL_GAIN_CRAFTING);
+    rates.gatherStep = sWorld->getIntConfig(CONFIG_SKILL_GAIN_GATHERING);
+    rates.orange = static_cast<int>(sWorld->getIntConfig(CONFIG_SKILL_CHANCE_ORANGE)) * PERCENT_TO_PER_MILLE;
+    rates.yellow = static_cast<int>(sWorld->getIntConfig(CONFIG_SKILL_CHANCE_YELLOW)) * PERCENT_TO_PER_MILLE;
+    rates.green = static_cast<int>(sWorld->getIntConfig(CONFIG_SKILL_CHANCE_GREEN)) * PERCENT_TO_PER_MILLE;
+    rates.grey = static_cast<int>(sWorld->getIntConfig(CONFIG_SKILL_CHANCE_GREY)) * PERCENT_TO_PER_MILLE;
+    rates.miningSteps = sWorld->getIntConfig(CONFIG_SKILL_CHANCE_MINING_STEPS);
+    rates.skinningSteps = sWorld->getIntConfig(CONFIG_SKILL_CHANCE_SKINNING_STEPS);
+    for (std::size_t i = 0; i < Recipes::ITEM_QUALITIES; ++i)
+        rates.quality[i] = sWorld->getRate(QUALITY_RATES[i]);
+    rates.referenced = sWorld->getRate(RATE_DROP_ITEM_REFERENCED);
+    rates.referencedAmount = sWorld->getRate(RATE_DROP_ITEM_REFERENCED_AMOUNT);
+    rates.groupAmount = sWorld->getRate(RATE_DROP_ITEM_GROUP_AMOUNT);
+    rates.money = sWorld->getRate(RATE_DROP_MONEY);
+    return rates;
+}
+
+namespace
+{
+
 Recipes::Gather GatherRecipes()
 {
     PLAYERBOT_CHECK_WORLD_THREAD("Planner::GatherRecipes");
     Recipes::Gather gather;
+    gather.rates = ReadServerRates();
     std::unordered_set<uint32> skills;
     for (ProfessionRules::ProfessionInfo const& info : ProfessionRules::PROFESSIONS)
         skills.insert(static_cast<uint32>(info.Which));
@@ -162,7 +259,7 @@ Recipes::Gather GatherRecipes()
                 case SPELL_EFFECT_CREATE_ITEM_2:
                     row.effect = Recipes::Effect::Make;
                     row.product = effect.ItemType;
-                    row.productCount = static_cast<uint32>(std::max<int32>(effect.CalcValue(), 1));
+                    row.productCount = Recipes::MeanYield(effect.BasePoints, effect.DieSides);
                     if (row.product)
                         items.insert(row.product);
                     break;
@@ -170,6 +267,19 @@ Recipes::Gather GatherRecipes()
                 case SPELL_EFFECT_ENCHANT_ITEM_TEMPORARY:
                 case SPELL_EFFECT_ENCHANT_ITEM_PRISMATIC:
                     row.effect = Recipes::Effect::Enchant;
+                    // WPC35: a permanent enchanting spell that names an item makes it, a scroll, when cast on a vellum
+                    // of the item class it asks for (Item::IsFitToSpellRequirements) whose level is at least its
+                    // BaseLevel unless it allows low levels (Spell::CheckCast); the index derives the scroll's recipe
+                    if (effect.Effect == SPELL_EFFECT_ENCHANT_ITEM && effect.ItemType &&
+                        info->IsAbilityOfSkillType(SKILL_ENCHANTING))
+                    {
+                        row.scroll = effect.ItemType;
+                        row.vellumClass = info->EquippedItemClass == ITEM_CLASS_ARMOR    ? Recipes::VELLUM_ARMOR
+                                          : info->EquippedItemClass == ITEM_CLASS_WEAPON ? Recipes::VELLUM_WEAPON
+                                                                                         : 0;
+                        row.vellumLevel = info->HasAttribute(SPELL_ATTR2_ALLOW_LOW_LEVEL_BUFF) ? 0 : info->BaseLevel;
+                        items.insert(row.scroll);
+                    }
                     break;
                 case SPELL_EFFECT_DISENCHANT:
                 case SPELL_EFFECT_PROSPECTING:
@@ -222,6 +332,8 @@ Recipes::Gather GatherRecipes()
             row.reqSkill = spell.ReqSkillLine;
             row.reqRank = spell.ReqSkillRank;
             row.reqLevel = spell.ReqLevel;
+            for (std::size_t i = 0; i < row.reqAbility.size() && i < spell.ReqAbility.size(); ++i)
+                row.reqAbility[i] = spell.ReqAbility[i];
             gather.trainers.push_back(row);
         }
     }
@@ -229,6 +341,7 @@ Recipes::Gather GatherRecipes()
     // Recipe items (an on-use spell with a learn-spell effect for a gathered ability) and processing sources
     std::unordered_set<uint32> recipeItems;
     std::map<uint32, Recipes::ProcessRow> disenchants;
+    std::map<uint32, std::vector<uint32>> disenchantSales;  // the vendor sales of a disenchant group's items (WR14d)
     std::vector<Recipes::ProcessRow> sources;
     for (ItemTemplate const* proto : *sObjectMgr->GetItemTemplateStoreFast())
     {
@@ -300,25 +413,73 @@ Recipes::Gather GatherRecipes()
             row.minLevel = std::min<uint32>(row.minLevel, proto->ItemLevel);
             row.maxLevel = std::max<uint32>(row.maxLevel, proto->ItemLevel);
             row.qualityMask |= 1u << std::min<uint32>(proto->Quality, 31);
+            disenchantSales[proto->DisenchantID].push_back(proto->SellPrice);
         }
     }
     for (auto& [id, row] : disenchants)
+    {
+        // The sale an enchanter gives up when it breaks down an item of the group: the group's median sale
+        std::vector<uint32>& sales = disenchantSales[id];
+        std::nth_element(sales.begin(), sales.begin() + sales.size() / 2, sales.end());
+        row.saleCopper = sales.empty() ? 0 : sales[sales.size() / 2];
         sources.push_back(std::move(row));
+    }
 
-    // Vendors that sell a recipe item (every vendor creature entry with the item, spawned or not)
+    // Vendors that sell a recipe item (every vendor entry with the item and a visitable spawn), and the spawned
+    // vendors that sell a reagent or tool for gold, with or without a stock limit (WR9b, PLAN 3.6)
+    std::unordered_set<uint32> materials;
+    for (Recipes::SpellRow const& spell : gather.spells)
+    {
+        for (Recipes::ItemCount const& reagent : spell.reagents)
+            materials.insert(reagent.item);
+        for (uint32 const tool : spell.tools)
+            materials.insert(tool);
+    }
+    // A vendor counts when it has a spawn the bots can visit: on a random-bot map, outside a game event (the upkeep
+    // index's filter, EC44: a recipe whose only vendor spawns for a holiday is no recipe a path may pick)
+    std::unordered_set<uint32> const botMaps(sPlayerbotAIConfig.RandomBotMaps.begin(),
+                                             sPlayerbotAIConfig.RandomBotMaps.end());
+    std::unordered_set<ObjectGuid::LowType> const creatureEvents = EventCreatureSpawns();
+    std::unordered_set<uint32> spawned;
+    for (auto const& [spawnId, data] : sObjectMgr->GetAllCreatureData())
+        if (botMaps.count(data.mapid) && !creatureEvents.count(spawnId))
+            for (uint32 const id : {data.id, data.id2, data.id3})
+                if (id)
+                    spawned.insert(id);
     std::unordered_map<uint32, uint32> vendors;
+    std::map<uint32, Recipes::VendorRow> materialVendors;
     for (uint32 const entry : entries)
     {
         CreatureTemplate const* creature = sObjectMgr->GetCreatureTemplate(entry);
         if (!creature || !(creature->npcflag & UNIT_NPC_FLAG_VENDOR))
             continue;
-        if (VendorItemData const* list = sObjectMgr->GetNpcVendorItemList(entry))
-            for (VendorItem const* sold : list->m_items)
-                if (sold && recipeItems.count(sold->item))
-                    ++vendors[sold->item];
+        VendorItemData const* list = sObjectMgr->GetNpcVendorItemList(entry);
+        if (!list)
+            continue;
+        for (VendorItem const* sold : list->m_items)
+        {
+            if (!sold)
+                continue;
+            if (!spawned.count(entry))
+                continue;
+            if (recipeItems.count(sold->item))
+                ++vendors[sold->item];
+            if (sold->ExtendedCost || !materials.count(sold->item))
+                continue;
+            Recipes::VendorRow& row = materialVendors[sold->item];
+            row.item = sold->item;
+            ++(sold->maxcount ? row.limited : row.stocked);
+        }
     }
     for (Recipes::RecipeItemRow& row : gather.recipeItems)
         row.vendors = vendors[row.item];
+    for (auto& [id, row] : materialVendors)
+        if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(id))
+        {
+            row.buyCopper = static_cast<uint32>(std::max<int32>(proto->BuyPrice, 0));
+            row.buyCount = std::max<uint32>(proto->BuyCount, 1);
+            gather.vendors.push_back(row);
+        }
 
     // The loot stores' yields per source; a source that yields nothing is not a process
     Recipes::LootTable const disenchantTable = LoadLootTable("disenchant_loot_template");
@@ -330,13 +491,48 @@ Recipes::Gather GatherRecipes()
         Recipes::LootTable const& table = row.kind == Recipes::ProcessKind::Disenchant ? disenchantTable
                                           : row.kind == Recipes::ProcessKind::Prospect ? prospectTable
                                                                                        : millTable;
-        row.yields = Recipes::ExpectedYield(table, row.source, &referenceTable);
+        row.yields = Recipes::ExpectedYield(table, row.source, &referenceTable, gather.rates);
         if (row.yields.empty())
             continue;
         for (Recipes::Yield const& yield : row.yields)
             items.insert(yield.item);
         gather.processes.push_back(std::move(row));
     }
+
+    // Gathering nodes (WR9b): per zone and node entry the gather node index's spawns, their mean distance to the
+    // nearest other spawn of the entry, and the node's expected loot (respawns are WR13a's)
+    Recipes::LootTable const nodeTable = LoadLootTable("gameobject_loot_template");
+    for (auto const& [mapId, zones] : sGatherNodeMgr.Spawns())
+        for (auto const& [zoneId, spawns] : zones)
+        {
+            std::map<uint32, std::vector<GatherNodeSpawn const*>> byEntry;
+            for (GatherNodeSpawn const& spawn : spawns)
+                if (GameObjectData const* data = sObjectMgr->GetGameObjectData(spawn.spawnId))
+                    byEntry[data->id].push_back(&spawn);
+            for (auto const& [entry, group] : byEntry)
+            {
+                GameObjectTemplate const* info = sObjectMgr->GetGameObjectTemplate(entry);
+                if (!info)
+                    continue;
+                // The standing nodes' spacing (WR13b): a spawn point holds a node its share of the time, so the
+                // nodes that stand are sqrt(1 / share) farther apart
+                double shares = 0.0;
+                for (GatherNodeSpawn const* spawn : group)
+                    shares += std::clamp(spawn->share, 0.0f, 1.0f);
+                double const meanShare = shares / static_cast<double>(group.size());
+                float const spacing =
+                    meanShare > 0.0 ? static_cast<float>(MeanNearest(group) / std::sqrt(meanShare)) : 0.0f;
+                std::vector<Recipes::Yield> const yields =
+                    Recipes::ExpectedYield(nodeTable, info->GetLootId(), &referenceTable, gather.rates);
+                for (Recipes::Yield const& yield : yields)
+                {
+                    gather.nodes.push_back({zoneId, static_cast<uint16>(group.front()->skillId),
+                                            group.front()->reqSkillValue, entry, static_cast<uint32>(group.size()),
+                                            spacing, yield.item, yield.expected});
+                    items.insert(yield.item);
+                }
+            }
+        }
 
     for (uint32 const id : items)
     {
@@ -353,6 +549,7 @@ Recipes::Gather GatherRecipes()
             fact.itemLevel = proto->ItemLevel;
             fact.requiredLevel = proto->RequiredLevel;
             fact.allowableClass = static_cast<uint32>(proto->AllowableClass);
+            fact.stack = proto->GetMaxStackSize();
             for (uint32 stat = 0; stat < proto->StatsCount && stat < MAX_ITEM_PROTO_STATS; ++stat)
                 if (proto->ItemStat[stat].ItemStatValue != 0 && proto->ItemStat[stat].ItemStatType < 64)
                     fact.stats |= std::uint64_t{1} << proto->ItemStat[stat].ItemStatType;
@@ -361,6 +558,152 @@ Recipes::Gather GatherRecipes()
     }
 
     return gather;
+}
+
+// The creature kinds with loot and their spawns on maps that are no instance, in the normal phase and outside game
+// events, each zone resolved here (the world thread): the core's side of the drop rows (WR20a)
+Recipes::DropWorld GatherDropWorld()
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("Planner::GatherDropWorld");
+    Recipes::DropWorld world;
+    std::unordered_set<uint32> looted;
+    for (auto const& [entry, creature] : *sObjectMgr->GetCreatureTemplates())
+    {
+        if (!creature.lootid && !creature.SkinLootId)
+            continue;
+        looted.insert(entry);
+        world.creatures.push_back({entry, creature.minlevel, creature.maxlevel,
+                                   creature.rank == CREATURE_ELITE_ELITE || creature.rank == CREATURE_ELITE_RAREELITE ||
+                                       creature.rank == CREATURE_ELITE_WORLDBOSS,
+                                   creature.lootid, creature.SkinLootId});
+    }
+    std::unordered_set<uint32> const events = EventCreatureSpawns();
+    enum class MapWay : uint8
+    {
+        Unknown,
+        Open,
+        Instance
+    };
+    std::unordered_map<uint32, MapWay> maps;
+    for (auto const& [guid, data] : sObjectMgr->GetAllCreatureData())
+    {
+        if (!looted.count(data.id) || events.count(guid) || !(data.phaseMask & PHASEMASK_NORMAL))
+            continue;
+        auto const [way, added] = maps.try_emplace(data.mapid, MapWay::Unknown);
+        if (added)
+        {
+            MapEntry const* map = sMapStore.LookupEntry(data.mapid);
+            way->second = !map ? MapWay::Unknown : map->Instanceable() ? MapWay::Instance : MapWay::Open;
+            if (way->second == MapWay::Instance)
+                world.instanceMaps.push_back(data.mapid);
+        }
+        if (way->second == MapWay::Unknown)
+            continue;
+        bool const open = way->second == MapWay::Open;
+        Recipes::DropSpawn spawn;
+        spawn.spawnId = guid;
+        spawn.entry = data.id;
+        spawn.mapId = data.mapid;
+        spawn.x = data.posX;
+        spawn.y = data.posY;
+        spawn.z = data.posZ;
+        spawn.respawnSecs = data.spawntimesecs;
+        // an instance spawn keeps zone 0: the drop build leaves it out by its map (no terrain read for it here)
+        uint32 area = 0;
+        if (open && !ResolveArea(data.mapid, data.posX, data.posY, data.posZ, spawn.zone, area))
+            continue;
+        world.spawns.push_back(spawn);
+    }
+    std::sort(world.instanceMaps.begin(), world.instanceMaps.end());
+    return world;
+}
+
+// The second stage (WR20a): the drop rows of every recipe reagent from questing's source index and the gathered
+// creatures, republished with the recipe index once
+void BuildDropRows()
+{
+    auto const start = std::chrono::steady_clock::now();
+    std::shared_ptr<Recipes::DropWorld const> const world = std::move(dropWorld);
+    std::shared_ptr<DropLoot const> const loot = std::move(dropLoot);
+    std::shared_ptr<QuestIndex const> const quests = Quests();
+    std::shared_ptr<Recipes::RecipeIndex const> const recipes = recipeBook.Current();
+    if (!world || !loot || !quests || !recipes)
+    {
+        LOG_ERROR("playerbots", "Recipe index drop rows: an input is missing; no drop rows");
+        BuildAuctionReference(recipes);
+        return;
+    }
+    std::vector<uint32> items;
+    for (Recipes::Recipe const& recipe : recipes->Recipes())
+        for (Recipes::ItemCount const& reagent : recipe.reagents)
+            items.push_back(reagent.item);
+    // A creature's units of an item per loot at the server's rates: its loot or skinning template's expected yield,
+    // once per template
+    std::unordered_map<uint32, Recipes::DropCreature const*> creatures;
+    for (Recipes::DropCreature const& creature : world->creatures)
+        creatures[creature.entry] = &creature;
+    std::unordered_map<uint64, std::vector<Recipes::Yield>> yieldsOf;  // (skin << 32) | template
+    auto const unitsOf = [&](bool skin, uint32 entry, uint32 item)
+    {
+        auto const creature = creatures.find(entry);
+        if (creature == creatures.end())
+            return 0.0;
+        uint32 const id = skin ? creature->second->skinLootId : creature->second->lootId;
+        auto [cached, added] = yieldsOf.try_emplace((static_cast<uint64>(skin) << 32) | id);
+        if (added)
+            cached->second =
+                Recipes::ExpectedYield(skin ? loot->skin : loot->corpse, id, &loot->references, recipes->Rates());
+        for (Recipes::Yield const& yield : cached->second)
+            if (yield.item == item)
+                return yield.expected;
+        return 0.0;
+    };
+    auto const sourcesOf = [&quests, &unitsOf](uint32 item)
+    {
+        std::vector<Recipes::DropSource> sources;
+        for (ItemSource const& source : quests->SourcesOf(item))
+        {
+            if (source.kind == SourceKind::Object)
+                continue;
+            Recipes::DropSource drop;
+            drop.kind = source.kind == SourceKind::Skin ? Recipes::DropKind::Skin : Recipes::DropKind::Corpse;
+            drop.entry = source.entry;
+            drop.units = unitsOf(drop.kind == Recipes::DropKind::Skin, source.entry, item);
+            drop.chance = source.chance;
+            drop.minCount = source.minCount;
+            drop.maxCount = source.maxCount;
+            drop.questOnly = source.questOnly;
+            auto const [first, last] = quests->sources.SpawnsOf(source.entry, false);
+            if (first != last)
+            {
+                drop.skill = first->skill;
+                drop.friendlyTo = first->friendlyTo;
+            }
+            sources.push_back(drop);
+        }
+        return sources;
+    };
+    Recipes::DropBuild built = Recipes::BuildDrops(std::move(items), sourcesOf, *world, SOURCE_CHANCE_FLOOR);
+    std::size_t corpse = 0;
+    for (Recipes::DropRow const& row : built.rows)
+        corpse += row.kind == Recipes::DropKind::Corpse;
+    std::size_t const rows = built.rows.size();
+    std::size_t const spawns = built.spawns.size();
+    auto index = std::make_shared<Recipes::RecipeIndex>(*recipes);
+    index->SetDrops(std::move(built.rows), std::move(built.spawns));
+    dropMsValue.store(RecipeMsSince(start));
+    dropRowsValue.store(static_cast<uint32>(rows));
+    Recipes::DropCounts const& c = built.counts;
+    LOG_INFO("playerbots",
+             "Recipe index drop rows: {} rows ({} corpse, {} skin) for {} items from {} creature kinds in {} zones, {} "
+             "spawns kept; sources left out: {} under the chance floor, {} quest-only, {} friendly to both sides, {} "
+             "without an open-world spawn; built in {} ms on a worker",
+             rows, corpse, rows - corpse, c.items, c.creatures, c.zones, spawns, c.underFloor, c.questOnly, c.bothSides,
+             c.noOpenSpawn, dropMsValue.load());
+    std::shared_ptr<Recipes::RecipeIndex const> const published = index;
+    recipeBook.Publish(std::move(index));
+    dropReady.store(true, std::memory_order_release);
+    BuildAuctionReference(published);
 }
 
 std::string DumpFilePath(std::string const& name)
@@ -383,13 +726,32 @@ void StartRecipeIndex()
 
     auto const gatherStart = std::chrono::steady_clock::now();
     auto input = std::make_shared<Recipes::Gather>(GatherRecipes());
+    ContentLocks::LockSet const& locks = ContentLocks::Current();
+    Recipes::LockedLeftOut const locked = Recipes::LeaveOutLocked(*input, locks);
+    if (locked.Any())
+        LOG_INFO("server.loading",
+                 "Recipe index: tier {}: left out for locked spells {} skill line abilities, {} spells, {} trainer "
+                 "rows, {} recipe items",
+                 locks.tier, locked.abilities, locked.spells, locked.trainers, locked.recipeItems);
     uint32 const gatherMs = RecipeMsSince(gatherStart);
     gatherMsValue.store(gatherMs);
     LOG_INFO("server.loading",
              "Recipe index: gathered {} skill line abilities, {} spells, {} trainer rows, {} recipe items, {} "
-             "processing sources, {} items in {} ms",
+             "processing sources, {} items in {} ms; server rates {}",
              input->abilities.size(), input->spells.size(), input->trainers.size(), input->recipeItems.size(),
-             input->processes.size(), input->items.size(), gatherMs);
+             input->processes.size(), input->items.size(), gatherMs, Recipes::RatesText(input->rates));
+    auto const creatureStart = std::chrono::steady_clock::now();
+    dropWorld = std::make_shared<Recipes::DropWorld>(GatherDropWorld());
+    std::size_t const closedSpawns = Recipes::LeaveOutClosed(*dropWorld, locks);
+    dropLoot = std::make_shared<DropLoot>(DropLoot{LoadLootTable("creature_loot_template"),
+                                                   LoadLootTable("skinning_loot_template"),
+                                                   LoadLootTable("reference_loot_template")});
+    LOG_INFO(
+        "server.loading",
+        "Recipe index: gathered {} creature kinds with loot and {} of their spawns ({} instance maps, left out by the "
+        "drop build; {} spawns in closed places left out) for the drop rows in {} ms",
+        dropWorld->creatures.size(), dropWorld->spawns.size(), dropWorld->instanceMaps.size(), closedSpawns,
+        RecipeMsSince(creatureStart));
 
     bool const posted = Pool().Post(
         [input]
@@ -405,6 +767,7 @@ void StartRecipeIndex()
                          index->Items().size());
                 recipeBook.Publish(std::move(index));
                 recipeState.store(RecipeIndexState::Ready, std::memory_order_release);
+                StartDropRows();
             }
             catch (std::exception const& e)
             {
@@ -421,7 +784,56 @@ void StartRecipeIndex()
 
 std::shared_ptr<Recipes::RecipeIndex const> CurrentRecipeIndex() { return recipeBook.Current(); }
 
+bool CraftLearns(std::uint32_t spell)
+{
+    std::shared_ptr<Recipes::RecipeIndex const> const index = CurrentRecipeIndex();
+    return !index || (spell && index->RecipeOf(spell));
+}
+
 bool RecipeIndexReady() { return recipeState.load(std::memory_order_acquire) == RecipeIndexState::Ready; }
+
+void StartDropRows()
+{
+    // Each index build stores its ready flag, then calls this: the fence makes at least the last caller see both
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    if (!RecipeIndexReady())
+        return;
+    if (questsFailed.load(std::memory_order_acquire))
+    {
+        BuildAuctionReference(recipeBook.Current());
+        return;
+    }
+    if (!QuestsReady())
+        return;
+    bool expected = false;
+    if (!dropStarted.compare_exchange_strong(expected, true))
+        return;
+    if (!Pool().Post(
+            []
+            {
+                try
+                {
+                    BuildDropRows();
+                }
+                catch (std::exception const& e)
+                {
+                    LOG_ERROR("playerbots", "Recipe index drop rows: the build failed: {}", e.what());
+                    BuildAuctionReference(recipeBook.Current());
+                }
+            }))
+    {
+        LOG_ERROR("playerbots", "Recipe index drop rows: the planner pool is not running; no drop rows");
+        BuildAuctionReference(recipeBook.Current());
+    }
+}
+
+void QuestIndexFailed()
+{
+    questsFailed.store(true, std::memory_order_release);
+    StartDropRows();
+}
+
+bool DropRowsReady() { return dropReady.load(std::memory_order_acquire); }
 
 std::vector<std::string> RecipeIndexStatus()
 {
@@ -432,11 +844,13 @@ std::vector<std::string> RecipeIndexStatus()
         return {Acore::StringFormat("PLANNER recipe index: {}", state == RecipeIndexState::Building ? "building"
                                                                 : state == RecipeIndexState::Failed ? "failed"
                                                                                                     : "not started")};
-    return {
-        Acore::StringFormat("PLANNER recipe index: ready, {} recipes, {} rungs, {} processes, {} items, gathered "
-                            "in {} ms, built in {} ms on a worker",
-                            index->Recipes().size(), index->Rungs().size(), index->Processes().size(),
-                            index->Items().size(), gatherMsValue.load(), buildMsValue.load())};
+    return {Acore::StringFormat("PLANNER recipe index: ready, {} recipes, {} rungs, {} processes, {} items, gathered "
+                                "in {} ms, built in {} ms on a worker",
+                                index->Recipes().size(), index->Rungs().size(), index->Processes().size(),
+                                index->Items().size(), gatherMsValue.load(), buildMsValue.load()),
+            DropRowsReady() ? Acore::StringFormat("PLANNER recipe index drop rows: {} rows, built in {} ms on a worker",
+                                                  dropRowsValue.load(), dropMsValue.load())
+                            : std::string("PLANNER recipe index drop rows: waiting for the quest index")};
 }
 
 bool HandleRecipeIndexCommand(ChatHandler* handler, std::vector<std::string> const& words)
@@ -503,6 +917,8 @@ bool HandleRecipeIndexCommand(ChatHandler* handler, std::vector<std::string> con
             ++kinds[static_cast<std::size_t>(process.kind)];
         handler->PSendSysMessage("Processing: {} disenchant sources, {} prospecting, {} milling", kinds[0], kinds[1],
                                  kinds[2]);
+        handler->PSendSysMessage("Drops: {} rows, {} creature spawns beside them", index->Drops().size(),
+                                 index->DropSpawns().size());
         return true;
     }
 

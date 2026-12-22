@@ -48,6 +48,8 @@ struct Adapter
     Membership Aboard{0, 0, true};
     SplineObservation Spline{MAP, SPLINE, false, false, true, {}};
     Contact ExpectedContact = Contact::Feet;
+    float MeshYards = -1.0f;
+    bool UnderWay = false;
     Sample LastSample;
     std::uint32_t Samples = 0;
     std::uint32_t Probes = 0;
@@ -71,7 +73,7 @@ struct Adapter
         Calls.push_back("probe");
         ++Probes;
         LastExpected = expected;
-        return {expected ? expected : NEARER_CAR, 17, ExpectedContact};
+        return {expected ? expected : NEARER_CAR, 17, ExpectedContact, MeshYards, UnderWay};
     }
 
     DockState ObserveDock(PassengerMotion const& motion) const
@@ -297,8 +299,45 @@ void CheckRideAndExit()
     adapter.Calls.clear();
     motion = Motion(MotionKind::Exit, PLATFORM);
     Maintain(cadence, 20, MAP, &motion, adapter);
-    Check(motion.Result == Outcome::Lost && !adapter.Aboard.Guid && adapter.Calls.size() == 1,
+    Check(motion.Result == Outcome::Lost && !adapter.Aboard.Guid &&
+              adapter.Calls == std::vector<std::string_view>{"read", "confirm_exit"},
           "a stale exit intent cannot reattach after core removed membership");
+
+    // G396: an exit that ran to its issued end while the vessel stood at the issued dock left, whoever cleared the
+    // membership before the sample (walked or jumped); away from its end or on another vessel it is lost
+    for (bool const jump : {false, true})
+    {
+        cadence = {};
+        adapter = {};
+        adapter.Spline.Local = true;
+        adapter.Spline.Position = PLATFORM;
+        adapter.Spline.Finalized = true;
+        motion = Motion(MotionKind::Exit, PLATFORM);
+        motion.Jump = jump;
+        Maintain(cadence, 20, MAP, &motion, adapter);
+        Check(motion.Result == Outcome::Exited && !adapter.Aboard.Guid &&
+                  adapter.Calls == std::vector<std::string_view>{"read", "confirm_exit"},
+              jump ? "a jump that landed at its end with membership already gone is an exit (G396)"
+                   : "an exit that reached its end with membership already gone is an exit (G396)");
+    }
+    cadence = {};
+    adapter = {};
+    adapter.Spline.Local = true;
+    adapter.Spline.Position = DECK;
+    adapter.Spline.Finalized = true;
+    motion = Motion(MotionKind::Exit, PLATFORM);
+    Maintain(cadence, 20, MAP, &motion, adapter);
+    Check(motion.Result == Outcome::Lost, "an exit that ended away from its end with membership gone is a loss");
+    cadence = {};
+    adapter = {};
+    adapter.Aboard = {NEARER_CAR, 17, true};
+    adapter.Spline.Local = true;
+    adapter.Spline.Position = PLATFORM;
+    adapter.Spline.Finalized = true;
+    motion = Motion(MotionKind::Exit, PLATFORM);
+    Maintain(cadence, 20, MAP, &motion, adapter);
+    Check(motion.Result == Outcome::Lost && adapter.Aboard.Guid == NEARER_CAR,
+          "an exit that ended on another vessel is a loss");
 
     cadence = {};
     adapter = {};
@@ -443,19 +482,14 @@ void CheckIneligibleMaintenance()
 
 void CheckUnconsumedBoardTransfer()
 {
-    struct Info
+    // The held trip's stand-in (HeldTrip: the legs and the passenger motion), held as BotTravel holds it (WT64f)
+    struct Trip
     {
-        struct Travel
-        {
-            TravelLegs::Trip trip;
-            std::optional<PassengerMotion> passengerMotion;
-        };
-        std::variant<std::monostate, Travel> data;
-        std::uint32_t startT = 10;
-        std::uint32_t constraints = 0;
-    } info;
-    info.data = Info::Travel{};
-    auto& before = std::get<Info::Travel>(info.data);
+        TravelLegs::Trip trip;
+        std::optional<PassengerMotion> passengerMotion;
+    };
+    StatusEnd::TripHold<Trip> hold;
+    auto& before = hold.Begin(StatusEnd::STATUS_TRAVEL, Trip{});
     TravelRoute::Leg leg;
     leg.type = TravelRoute::LegType::Transport;
     leg.object = 17;
@@ -472,9 +506,11 @@ void CheckUnconsumedBoardTransfer()
     Check(before.passengerMotion->Result == Outcome::Boarded && !before.trip.passengerGuid,
           "maintenance attaches while the scheduled follower has not consumed boarding");
     ResetMotion(before.passengerMotion, true, adapter);
-    // A far teleport keeps the trip as it is (StatusEnd::KeepsStatus: RpgStatus::Reset leaves the status alone)
-    Check(StatusEnd::KeepsStatus(true, std::holds_alternative<Info::Travel>(info.data)), "a far reset keeps the trip");
-    auto& after = std::get<Info::Travel>(info.data);
+    // A far teleport keeps the trip as it is with its holder (StatusEnd::KeepsStatus: RpgStatus::Reset leaves both)
+    Check(hold.Reset(true) == StatusEnd::ResetEffect::Kept && hold.Held() == &before &&
+              hold.Holder() == StatusEnd::STATUS_TRAVEL,
+          "a far reset keeps the trip");
+    auto& after = *hold.Held();
     Check(after.passengerMotion && after.passengerMotion->Result == Outcome::Boarded,
           "the far reset policy preserves the unconsumed boarding result with the continuing trip");
     adapter.Aboard.Available = false;
@@ -505,6 +541,80 @@ void CheckUnconsumedBoardTransfer()
     ResetMotion(after.passengerMotion, true, adapter);
     Check(!after.passengerMotion && adapter.Spline.Finalized,
           "far reset settles and discards an active old-frame crossing");
+}
+
+// WT64f (PLAN 3.20 (3), INTERFACE 1): the trip is held in the bot's travel block, not in its status. The status core
+// begins it with its holder (RpgStatusCore::Replace), ends it before the holder with the same outcome (Change) and
+// applies the reset rule (RpgStatus::Reset); the "trip held" trigger asks who acts first (StatusEnd::WhoActsFirst)
+void CheckHeldTrip()
+{
+    using StatusEnd::FirstActor;
+    using StatusEnd::STATUS_IDLE;
+    using StatusEnd::STATUS_TRAVEL;
+    using StatusEnd::WhoActsFirst;
+    struct Trip
+    {
+        TravelLegs::Trip trip;
+        std::optional<PassengerMotion> passengerMotion;
+        std::uint32_t tripId = 0;
+    };
+    StatusEnd::TripHold<Trip> hold;
+
+    // The stepper ahead of the holder: the follower while the status holds the trip, the holder otherwise
+    Check(WhoActsFirst(hold.Held() != nullptr, hold.Holder(), STATUS_IDLE) == FirstActor::Holder,
+          "no trip held: the status's own executor acts");
+    hold.Begin(STATUS_TRAVEL, Trip{{}, std::nullopt, 7});
+    Check(hold.Held() && hold.Held()->tripId == 7 && hold.Holder() == STATUS_TRAVEL, "a trip begins with its holder");
+    Check(WhoActsFirst(hold.Held() != nullptr, hold.Holder(), STATUS_TRAVEL) == FirstActor::Follower,
+          "a held trip: the route follower steps ahead of the holder's executor");
+    Check(WhoActsFirst(true, STATUS_TRAVEL, StatusEnd::STATUS_ERRANDS) == FirstActor::Holder,
+          "a trip held by another status than the bot's: the follower does not step it");
+
+    // A holder's end ends its trip, with the same outcome, once
+    Check(hold.End(StatusEnd::Outcome::Arrived, "arrived") && !hold.Held() && hold.Holder() == STATUS_IDLE,
+          "the holder's end ends its trip");
+    Check(hold.LastEnd().outcome == StatusEnd::Outcome::Arrived && std::string_view(hold.LastEnd().word) == "arrived",
+          "the trip's end keeps the holder's outcome and word");
+    Check(
+        !hold.End(StatusEnd::Outcome::Abandoned, "abandoned") && hold.LastEnd().outcome == StatusEnd::Outcome::Arrived,
+        "an ended trip does not end twice");
+    Check(WhoActsFirst(hold.Held() != nullptr, hold.Holder(), STATUS_IDLE) == FirstActor::Holder,
+          "after the trip's end the holder acts again");
+
+    // A trip replacing a trip: the old one ends first, the new one is begun with the new holder
+    hold.Begin(STATUS_TRAVEL, Trip{{}, std::nullopt, 8});
+    Check(hold.End(StatusEnd::Outcome::Interrupted, "pick") && !hold.Held(), "a replaced trip ends first");
+    hold.Begin(STATUS_TRAVEL, Trip{{}, std::nullopt, 9});
+    Check(hold.Held() && hold.Held()->tripId == 9, "the replacing trip is held, not the old one");
+
+    // A reset: an ordinary one ends the trip without a row, as Interrupted; with none held it changes nothing
+    Adapter adapter;
+    hold.Held()->passengerMotion = Motion(MotionKind::Board, DECK);
+    ResetMotion(hold.Held()->passengerMotion, false, adapter);
+    Check(!hold.Held()->passengerMotion, "an ordinary reset discards the trip's passenger motion");
+    Check(hold.Reset(false) == StatusEnd::ResetEffect::Fresh && !hold.Held() && hold.Holder() == STATUS_IDLE &&
+              hold.LastEnd().outcome == StatusEnd::Outcome::Interrupted,
+          "an ordinary reset ends the held trip with its holder");
+    Check(hold.Reset(true) == StatusEnd::ResetEffect::Fresh && !hold.Held(),
+          "a far reset with no trip held starts the status over");
+
+    // A ride kept across a far teleport: the trip, its holder and its confirmed boarding go on
+    Trip& riding = hold.Begin(STATUS_TRAVEL, Trip{{}, std::nullopt, 10});
+    riding.trip.boarding = TravelLegs::Boarding::Ride;
+    riding.trip.passengerGuid = CAR;
+    riding.passengerMotion = Motion(MotionKind::Board, DECK);
+    riding.passengerMotion->Result = Outcome::Boarded;
+    ResetMotion(riding.passengerMotion, true, adapter);
+    Check(hold.Reset(true) == StatusEnd::ResetEffect::Kept && hold.Held() == &riding &&
+              hold.Holder() == STATUS_TRAVEL && riding.tripId == 10,
+          "a far teleport keeps the ride's trip with its holder");
+    Check(riding.trip.passengerGuid == CAR && riding.trip.boarding == TravelLegs::Boarding::Ride &&
+              riding.passengerMotion && riding.passengerMotion->Result == Outcome::Boarded,
+          "the kept ride keeps its passenger and its confirmed boarding");
+    Check(StatusEnd::ResetOf(true, hold.Held() != nullptr).status == StatusEnd::ResetEffect::Kept,
+          "the reset list keeps the holder's status with the kept trip");
+    Check(WhoActsFirst(hold.Held() != nullptr, hold.Holder(), STATUS_TRAVEL) == FirstActor::Follower,
+          "after the far teleport the follower steps the kept ride first");
 }
 
 void CheckFollowAndNoTrip()
@@ -594,6 +704,66 @@ void CheckFollowerByMaster()
           "a follower that steps off the lift after its master: detached by the off-surface rule");
 }
 
+// PA39b (G341): a bot on no transport is taken aboard without a move of its own only where it stands on the deck. A
+// hull swept over a bot at the dock hits the ray, but its spot lies yards off the vessel's mesh; a boarding move of its
+// own ends on a stored row's deck point and is judged by the ray alone
+void CheckBoardOnDeck()
+{
+    Check(StandsOnDeck(Contact::Feet, 0.04f) && StandsOnDeck(Contact::Feet, DECK_MESH_YARDS) &&
+              StandsOnDeck(Contact::Feet, -1.0f) && !StandsOnDeck(Contact::Feet, 3.1f) &&
+              !StandsOnDeck(Contact::OffSurface, 0.1f) && !StandsOnDeck(Contact::AboveDeck, 0.1f),
+          "on deck: feet on the model within the mesh's half yard (no mesh answer: the ray)");
+
+    Cadence cadence;
+    Adapter adapter;
+    adapter.MeshYards = 3.1f;
+    Maintain(cadence, 0, MAP, nullptr, adapter, CAR);
+    Check(!adapter.Aboard.Guid && adapter.Probes == 1,
+          "by intent, the ray inside the hull 3.1 yd off the deck mesh: not attached");
+    Maintain(cadence, PASSENGER_INTERVAL_MS, MAP, nullptr, adapter, CAR);
+    Check(!adapter.Aboard.Guid && adapter.Probes == 2, "nor on the next sample");
+
+    cadence = {};
+    adapter = {};
+    adapter.MeshYards = 0.1f;
+    Maintain(cadence, 0, MAP, nullptr, adapter, CAR);
+    Check(adapter.Aboard.Guid == CAR, "by intent, on the deck: attached");
+
+    // PA69 (G161): the arriving hull of a ship sweeps over the bot that waits at the dock; the ray meets its model and
+    // a rail's mesh lies within the half yard, yet no deck path leads from there to a leaving row. A vessel under way
+    // takes no bot without a move of its own; docked, the same spot is judged as ever
+    cadence = {};
+    adapter = {};
+    adapter.MeshYards = 0.45f;
+    adapter.UnderWay = true;
+    Maintain(cadence, 0, MAP, nullptr, adapter, CAR);
+    Check(!adapter.Aboard.Guid && adapter.Probes == 1, "by intent, under a hull still under way: not attached");
+    adapter.UnderWay = false;
+    Maintain(cadence, PASSENGER_INTERVAL_MS, MAP, nullptr, adapter, CAR);
+    Check(adapter.Aboard.Guid == CAR, "the same spot once the vessel stands: attached");
+
+    cadence = {};
+    adapter = {};
+    adapter.MeshYards = 3.1f;
+    adapter.UnderWay = true;
+    PassengerMotion crossing = Motion(MotionKind::Board, DECK);
+    adapter.Spline.Position = DECK;
+    adapter.Spline.Finalized = true;
+    Maintain(cadence, 100, MAP, &crossing, adapter);
+    Check(adapter.Aboard.Guid == CAR && crossing.Result == Outcome::Boarded,
+          "a boarding move of its own onto a vessel under way: judged by the ray alone");
+
+    cadence = {};
+    adapter = {};
+    adapter.MeshYards = 3.1f;
+    PassengerMotion motion = Motion(MotionKind::Board, DECK);
+    adapter.Spline.Position = DECK;
+    adapter.Spline.Finalized = true;
+    Maintain(cadence, 100, MAP, &motion, adapter);
+    Check(adapter.Aboard.Guid == CAR && motion.Result == Outcome::Boarded,
+          "a boarding move of its own: judged by the ray alone");
+}
+
 struct LootAdapter
 {
     LootInteraction::Transaction State;
@@ -601,6 +771,10 @@ struct LootAdapter
     uint64_t Selected = 12;
     uint64_t Window = 0;
     uint64_t Deferred = 0;
+    uint64_t LeftGuid = 0;  // the one target the adapter models as left for room (LootTarget::left)
+    LootInteraction::LeftForRoom Left;
+    uint32_t FreeSlots = 0;
+    unsigned Removes = 0;
     bool Valid = true;
     bool Moving = true;
     bool Mounted = true;
@@ -609,12 +783,29 @@ struct LootAdapter
     unsigned Requests = 0;
     unsigned Releases = 0;
     uint32_t Completed = 0;
+    uint32_t HoldMs = LootInteraction::HoldMinMs;
     std::string_view CloseDetail;
 
-    void Response(uint32_t gold, uint32_t stored, bool gameObject)
+    void Response(uint32_t gold, uint32_t stored, bool gameObject, bool leftForRoom = false)
     {
         LootInteraction::CompleteResponse(
-            State, Window, gold, stored, gameObject, [&] { Deferred = Window; }, [] {}, [&] { ++Releases; });
+            State, Window, gold, stored, gameObject, leftForRoom, Now, HoldMs, [&] { Deferred = Window; },
+            [&]
+            {
+                LeftGuid = Window;
+                Left.Leave(LootInteraction::FreeAfterStore(FreeSlots, stored));
+            },
+            [&] { ++Removes; }, [&] { ++Releases; });
+    }
+    // The maintenance look after the hold: the release queued (the core closes the window before the next look)
+    bool ObserveRelease()
+    {
+        return LootInteraction::ReleaseWhenDue(State, Now, [&] { ++Releases; });
+    }
+    void ReleaseAfterHold()
+    {
+        Now += HoldMs;
+        ObserveRelease();
     }
     void ObserveClose()
     {
@@ -629,7 +820,11 @@ struct LootAdapter
                                        });
     }
 
-    bool Admit() { return Valid && Deferred != Selected && State.Prepare(Selected, Now); }
+    bool Admit()
+    {
+        return Valid && Deferred != Selected && !(LeftGuid == Selected && Left.Blocks(FreeSlots)) &&
+               State.Prepare(Selected, Now);
+    }
     bool PrepareMotion()
     {
         if (Moving)
@@ -727,8 +922,242 @@ void CheckMountPolicy()
               std::string_view(MountRules::HowWord(MountRules::How::Loot)) == "loot" &&
               std::string_view(MountRules::HowWord(MountRules::How::Taxi)) == "taxi" &&
               std::string_view(MountRules::HowWord(MountRules::How::Fly)) == "fly" &&
-              std::string_view(MountRules::HowWord(MountRules::How::Hearth)) == "hearth",
+              std::string_view(MountRules::HowWord(MountRules::How::Hearth)) == "hearth" &&
+              std::string_view(MountRules::HowWord(MountRules::How::Portal)) == "portal",
           "Dismount(how): one word per dismount path for the trace");
+}
+
+// Upkeep WU36: a corpse a full-bag bot cannot loot is opened once, and again only once its free slots rise
+void CheckLootLeftForRoom()
+{
+    using LootInteraction::Attempt;
+    using LootInteraction::Execute;
+
+    LootAdapter loot;
+    loot.Moving = false;
+    loot.Mounted = false;
+    Check(Execute(loot) == Attempt::Requested && loot.Requests == 1, "a full-bag bot requests the corpse once");
+    loot.Window = loot.State.Guid;
+    Check(loot.State.Open(loot.Window, loot.Now), "the corpse's loot window opens");
+    loot.Response(0, 0, false, true);
+    loot.ReleaseAfterHold();
+    loot.Window = 0;
+    loot.ObserveClose();
+    Check(loot.LeftGuid == 12 && loot.Left.Left && !loot.Removes && !loot.Deferred && loot.Releases == 1 &&
+              loot.CloseDetail == "left" && !loot.Completed,
+          "a creature response with nothing stored for lack of room is left, not removed");
+
+    loot.Selected = 12;
+    for (unsigned scan = 0; scan < 3; ++scan)
+    {
+        loot.Now += 5000;
+        Check(Execute(loot) == Attempt::Failed && loot.Requests == 1 && !loot.State.Guid,
+              "no attempt while the free slots are unchanged");
+    }
+
+    loot.FreeSlots = 1;
+    Check(Execute(loot) == Attempt::Requested && loot.Requests == 2, "one attempt after they rise");
+    loot.Window = loot.State.Guid;
+    loot.State.Open(loot.Window, loot.Now);
+    loot.Response(0, 1, false);
+    loot.ReleaseAfterHold();
+    loot.Window = 0;
+    loot.ObserveClose();
+    Check(loot.Removes == 1 && loot.CloseDetail == "closed" && loot.Completed == 1,
+          "the stored corpse is done and removed");
+
+    LootInteraction::LeftForRoom partial;
+    partial.Leave(LootInteraction::FreeAfterStore(1, 1));
+    Check(partial.Blocks(0) && !partial.Blocks(1),
+          "a response that stored one item into the last slot and left another waits for a slot freed after it");
+    Check(!LootInteraction::LeftForRoom{}.Blocks(0), "a target never left is not blocked by full bags");
+
+    LootAdapter chest;
+    chest.Moving = false;
+    chest.Mounted = false;
+    Execute(chest);
+    chest.Window = chest.State.Guid;
+    chest.State.Open(chest.Window, chest.Now);
+    chest.Response(0, 0, true);
+    Check(chest.Deferred == 12 && !chest.Left.Left && !chest.Removes,
+          "a game object with nothing stored and nothing left keeps its time backoff");
+}
+
+// Planner PW16: a loot response weighs each item against the live bag, which cannot see the stores it queued; the rule
+// counts them (FitsAfterQueued). The model is StoreLootAction's loop: an item fits, or pays a destroy that frees one
+// slot, or is left; a store takes its slots only later (liveFree does not move when one is queued)
+struct RoomItem
+{
+    std::uint32_t NewSlots = 1;
+    bool Pays = true;  // loot worth beats the lowest-worth victim, so a destroy is allowed
+};
+
+struct RoomResult
+{
+    unsigned Stored = 0;
+    unsigned Left = 0;
+    unsigned Destroyed = 0;
+    unsigned Refused = 0;  // stores the core would refuse: what the live rule queues beyond the real free slots
+};
+
+RoomResult RunRoomLoop(std::uint32_t free, std::vector<RoomItem> const& items)
+{
+    RoomResult out;
+    std::uint32_t reserved = 0;
+    std::uint32_t const realFree = free;
+    // CanStoreNewItem: the live bag takes an item that stacks, or one that finds a free slot
+    auto const liveStores = [&](RoomItem const& item) { return item.NewSlots == 0 || free > 0; };
+    for (RoomItem const& item : items)
+    {
+        bool fits = liveStores(item) && LootInteraction::FitsAfterQueued(free, reserved, item.NewSlots);
+        if (!fits && item.Pays)
+        {
+            ++free;
+            ++out.Destroyed;
+            fits = liveStores(item) && LootInteraction::FitsAfterQueued(free, reserved, item.NewSlots);
+        }
+        if (!fits)
+        {
+            ++out.Left;
+            continue;
+        }
+        reserved += item.NewSlots;
+        ++out.Stored;
+    }
+    // Every slot a store took beyond the free ones plus the destroyed is a store the core refuses
+    std::uint32_t const real = realFree + out.Destroyed;
+    out.Refused = reserved > real ? reserved - real : 0;
+    return out;
+}
+
+// A chest the adapter's bot requested and whose window is open, ready for the response
+LootAdapter OpenedChest()
+{
+    LootAdapter chest;
+    chest.Moving = false;
+    chest.Mounted = false;
+    LootInteraction::Execute(chest);
+    chest.Window = chest.State.Guid;
+    chest.State.Open(chest.Window, chest.Now);
+    return chest;
+}
+
+void CheckLootRoom()
+{
+    // (a) full bags, three items that each pay a destroy: each fits only after its own destroy, all three stored
+    RoomResult const a = RunRoomLoop(0, {{1, true}, {1, true}, {1, true}});
+    Check(a.Stored == 3 && a.Destroyed == 3 && a.Left == 0 && a.Refused == 0,
+          "full bags: three items that pay each destroy one victim and all three are stored, none refused");
+    LootAdapter all = OpenedChest();
+    all.Response(0, a.Stored, true, a.Left > 0);
+    Check(all.Removes == 1 && !all.Left.Left, "a chest emptied in one visit is removed");
+
+    // (b) full bags, only the first item pays: one stored, two left, the response leaves the chest for room
+    RoomResult const b = RunRoomLoop(0, {{1, true}, {1, false}, {1, false}});
+    Check(b.Stored == 1 && b.Left == 2 && b.Destroyed == 1 && b.Refused == 0,
+          "full bags: the item that pays is stored and the two that do not are left, no store is refused");
+    LootAdapter leave = OpenedChest();
+    leave.Response(0, b.Stored, true, b.Left > 0);
+    Check(leave.Left.Left && !leave.Removes && !leave.Deferred && leave.LeftGuid == leave.Window,
+          "a chest with items left for room is left, not removed");
+    Check(leave.Left.Blocks(0) && !leave.Left.Blocks(1),
+          "its free slots after the queued store are 0, so it comes back when one rises");
+
+    // (c) two free slots, three items that take a slot: two fit unaided, the third needs a destroy or is left
+    RoomResult const c = RunRoomLoop(2, {{1, true}, {1, true}, {1, true}});
+    Check(c.Stored == 3 && c.Destroyed == 1 && c.Refused == 0, "two free slots: the third item pays one destroy");
+    RoomResult const c2 = RunRoomLoop(2, {{1, false}, {1, false}, {1, false}});
+    Check(c2.Stored == 2 && c2.Left == 1 && c2.Destroyed == 0 && c2.Refused == 0,
+          "two free slots, nothing pays: two stored, the third left, no destroy");
+
+    // (d) a stack merge takes no slot: it fits at no free slots, reserved or not
+    Check(LootInteraction::FitsAfterQueued(0, 0, 0) && LootInteraction::FitsAfterQueued(0, 3, 0),
+          "an item that stacks always fits");
+    RoomResult const d = RunRoomLoop(0, {{0, false}, {0, false}});
+    Check(d.Stored == 2 && d.Destroyed == 0 && d.Left == 0,
+          "two stacking items at full bags are stored with no destroy");
+
+    // (e) PW15's crate: one destroy freed one slot and the first store is queued; the second item must not see it free
+    Check(!LootInteraction::FitsAfterQueued(1, 1, 1), "a slot an earlier queued store will take is not free again");
+    Check(LootInteraction::FitsAfterQueued(1, 0, 1) && LootInteraction::FitsAfterQueued(2, 1, 1),
+          "a free slot with nothing queued, and a second free slot behind one queued store, are free");
+    Check(LootInteraction::FitsAfterQueued(0, 0, 1),
+          "nothing reserved: the live bag check stands (a free slot in a special bag the general count misses)");
+    RoomResult const e = RunRoomLoop(0, {{1, true}, {0, false}, {1, false}, {1, false}});
+    Check(e.Stored == 2 && e.Left == 2 && e.Destroyed == 1 && e.Refused == 0,
+          "PW15's crate shape: the first store and the stack take the one freed slot, the rest are left, not refused");
+}
+
+// Planner PN40: the window a response answered stays open its hold, one window after another
+void CheckLootHold()
+{
+    using LootInteraction::Attempt;
+    using LootInteraction::Execute;
+    using LootInteraction::HoldMs;
+    using LootInteraction::PhaseMs;
+
+    Check(HoldMs(0, 0) == 1000 && HoldMs(1000, 0) == 2000 && HoldMs(400, 2) == 1900 && HoldMs(5000, 9) == 3000,
+          "the hold: 1 s, a drawn share of 1 s more, 0.25 s per item stored (four counted): 1 to 3 s");
+
+    auto open = [](LootAdapter& loot)
+    {
+        loot.Moving = false;
+        loot.Mounted = false;
+        Execute(loot);
+        loot.Window = loot.State.Guid;
+        return loot.State.Open(loot.Window, loot.Now);
+    };
+
+    LootAdapter held;
+    held.HoldMs = 1500;
+    Check(open(held), "the corpse's window opens");
+    held.Response(0, 2, false);
+    held.Now += 1499;
+    Check(!held.ObserveRelease() && !held.Releases && held.State.Holding, "no release before the hold has passed");
+    held.ObserveClose();
+    Check(held.State.Guid == 12 && held.CloseDetail.empty(), "the held window is no close");
+    Check(Execute(held) == Attempt::Failed && held.Requests == 1, "no second window opens while one is held");
+    held.Now += 1;
+    Check(held.ObserveRelease() && held.Releases == 1 && !held.State.Holding, "the release once the hold has passed");
+    Check(!held.ObserveRelease() && held.Releases == 1, "one release a window");
+    held.Window = 0;
+    held.ObserveClose();
+    Check(held.CloseDetail == "closed" && held.Completed == 1 && !held.State.Guid, "the core's close ends the window");
+    held.Selected = 13;
+    Check(Execute(held) == Attempt::Requested && held.Requests == 2, "the next corpse opens after the release");
+
+    LootAdapter wrap;
+    wrap.Now = 0xFFFFFF00;
+    open(wrap);
+    wrap.Response(0, 1, false);
+    wrap.Now += wrap.HoldMs - 1;
+    Check(!wrap.ObserveRelease(), "the hold across the clock's wrap: not due early");
+    wrap.Now += 1;
+    Check(wrap.ObserveRelease() && wrap.Releases == 1, "the hold across the clock's wrap: due at its end");
+
+    LootAdapter stale;
+    open(stale);
+    stale.Window = 77;
+    stale.Response(0, 1, false);
+    Check(stale.Releases == 1 && !stale.State.Holding, "a stale or unsolicited window is released at once");
+
+    LootAdapter cancel;
+    open(cancel);
+    cancel.Response(0, 1, false);
+    cancel.Cancel("combat");
+    Check(cancel.Releases == 1 && !cancel.State.Guid && !cancel.State.Holding && !cancel.Window,
+          "a cancel in the hold releases at once");
+
+    LootAdapter stuck;
+    open(stuck);
+    stuck.Response(0, 1, false);
+    stuck.ReleaseAfterHold();
+    stuck.State.Observe(stuck.Now, false);
+    Check(!stuck.State.Expired, "a released window the core has not closed waits");
+    stuck.State.Observe(stuck.Now + PhaseMs, false);
+    Check(stuck.State.Expired && LootInteraction::ConsumeExpiry(stuck.State, stuck) && stuck.Releases == 2 &&
+              !stuck.State.Guid,
+          "PhaseMs still ends a window that never closes");
 }
 
 void CheckLootScheduler()
@@ -1100,7 +1529,7 @@ void CheckSuccessorAndPartialPaths()
     Check(now > WALK_BUDGET_MS && state.Reason() == Overdue::None,
           "valid chunks to one waypoint last over ninety eligible seconds without false recovery");
 
-    for (Owner owner : {Owner::Combat, Owner::Loot, Owner::Control})
+    for (Owner owner : {Owner::Combat, Owner::Loot, Owner::Giver, Owner::Control, Owner::Steer, Owner::Rest})
     {
         ++now;
         sample(owner);
@@ -1293,7 +1722,7 @@ void CheckGeometricDetoursAndBounds()
         }
     }
 
-    for (Owner owner : {Owner::Combat, Owner::Control, Owner::Loot})
+    for (Owner owner : {Owner::Combat, Owner::Control, Owner::Loot, Owner::Giver, Owner::Steer, Owner::Rest})
     {
         state = {};
         now += 1000;
@@ -1390,8 +1819,12 @@ void CheckResponseWorkProgress()
         maintain(30101, Owner::Loot);
         loot.Response(work == 1 ? 10 : 0, work == 2 ? 1 : 0, true);
         loot.ObserveClose();
+        Check(!loot.Completed && loot.State.Guid && !loot.MayMount() && !loot.Releases && loot.State.Holding,
+              "response disposition holds the window: it neither releases, closes nor credits it");
+        loot.ReleaseAfterHold();
+        loot.ObserveClose();
         Check(!loot.Completed && loot.State.Guid && !loot.MayMount() && loot.Releases == 1,
-              "response disposition queues release but neither closes nor credits it");
+              "the hold's end queues the release but neither closes nor credits it");
         Check((loot.Deferred != 0) == (work != 2), "no-storable gameobject keeps existing retry deferral");
         loot.Window = 0;  // core processes queued work and matching release
         loot.ObserveClose();
@@ -1511,10 +1944,121 @@ void CheckOneExpiry()
           "a late route answer is bounded once: one wake per request, MAX_RESUBMITS asked again, then NoAnswer");
 }
 
+// WT64b: the walk clock runs from the follower's first step, and not while a taxi carries a bot whose trip has no leg
+void CheckOwner()
+{
+    using namespace TravelProgress;
+    OwnerFacts begun;  // alive, free to move, no leg, never stepped
+    Check(OwnerOf(begun) == Owner::Exempt, "a trip the follower has not stepped has no owner: no clock runs");
+    OwnerFacts stepped = begun;
+    stepped.stepped = true;
+    Check(OwnerOf(stepped) == Owner::Walk, "a stepped trip with no leg is a walk (the inn's last yards, a replan)");
+    OwnerFacts carried = stepped;
+    carried.carried = true;
+    Check(OwnerOf(carried) == Owner::Exempt, "a taxi carries a bot whose trip has no leg: no clock runs");
+    carried.hasLeg = true;
+    Check(OwnerOf(carried) == Owner::Leg, "a trip's own leg keeps its clock on a taxi");
+    OwnerFacts held = begun;
+    held.canMove = false;
+    Check(OwnerOf(held) == Owner::Exempt, "an unstepped trip is not paused as control either");
+    held.stepped = true;
+    Check(OwnerOf(held) == Owner::Control, "a stepped trip of a bot that cannot move is under control");
+    OwnerFacts leg = stepped;
+    leg.hasLeg = true;
+    Check(OwnerOf(leg) == Owner::Leg, "a leg that is no walk is the leg's");
+    leg.walks = true;
+    Check(OwnerOf(leg) == Owner::Walk, "a walk leg is the walk's");
+    leg.loot = true;
+    Check(OwnerOf(leg) == Owner::Loot, "an open loot interaction owns the walk");
+    OwnerFacts giver = leg;
+    giver.loot = false;
+    giver.giver = true;
+    Check(OwnerOf(giver) == Owner::Giver && std::string_view(ResumeWord(Owner::Giver)) == "giver",
+          "a giver the follower turned aside to owns the walk and pauses its clocks (QT38)");
+    OwnerFacts steered = leg;
+    steered.loot = false;
+    steered.steered = true;
+    Check(OwnerOf(steered) == Owner::Steer && std::string_view(ResumeWord(Owner::Steer)) == "steer",
+          "the steering layer going round a creature for the walk owns it and pauses its clocks (AS18b)");
+    steered.combat = true;
+    Check(OwnerOf(steered) == Owner::Combat, "a fight comes before the layer's detour");
+    OwnerFacts rest = leg;
+    rest.loot = false;
+    rest.rests = true;
+    Check(OwnerOf(rest) == Owner::Rest && std::string_view(ResumeWord(Owner::Rest)) == "rest",
+          "the rest after a fight owns the walk and pauses its clocks (AU3d)");
+    rest.combat = true;
+    Check(OwnerOf(rest) == Owner::Combat, "a fight comes before its rest");
+    {
+        State fighter;
+        fighter.Observe(1000, Owner::Walk, false, 0);
+        fighter.Observe(2000, Owner::Combat, true, 0);
+        Check(fighter.FoughtSinceWalk(), "a fight marks the rest that follows it (AU3d)");
+        fighter.Observe(5000, Owner::Walk, false, 0);
+        Check(fighter.FoughtSinceWalk(), "a walk within the grace of the fight keeps the mark: the sit may follow");
+        fighter.Observe(20000, Owner::Walk, false, 0);
+        Check(!fighter.FoughtSinceWalk(), "a walk past the grace clears it: a sit then is no rest");
+    }
+    leg.external = true;
+    Check(OwnerOf(leg) == Owner::Exempt, "a ride or a route wait owns nothing");
+    leg.combat = true;
+    Check(OwnerOf(leg) == Owner::Combat, "combat comes first");
+    OwnerFacts dead = stepped;
+    dead.alive = false;
+    Check(OwnerOf(dead) == Owner::Exempt, "a dead bot's trip has no owner");
+
+    // The clock itself: held for 200 s before the first step, the budget is untouched; it expires 90 s after it
+    auto const still = [] { return TravelProgress::Motion{}; };
+    State state;
+    TravelLegs::Trip trip;
+    TravelLegs::RouteWait wait;
+    auto const maintain = [&](uint32_t now, OwnerFacts const& facts)
+    { return Maintain(state, {now, OwnerOf(facts), facts.combat, 0}, trip, wait, 0.0f, still); };
+    for (uint32_t now = 1000; now <= 201'000; now += 1000)
+        maintain(now, begun);
+    Check(state.WalkMs() == 0 && state.Reason() != Overdue::Walk,
+          "the walk budget does not run before the follower's first step");
+    for (uint32_t now = 202'000; now <= 202'000 + WALK_BUDGET_MS; now += 1000)
+        maintain(now, stepped);
+    Check(state.WalkMs() >= WALK_BUDGET_MS - 1000, "the walk budget runs from the follower's first step");
+
+    // A walk with no trip (GoTo's local piece) has the same budget and no deadline
+    State local;
+    bool sampled = false;
+    for (uint32_t now = 1000; now < 1000 + WALK_BUDGET_MS; now += 1000)
+        TravelProgress::MaintainWalk(local, {now, Owner::Walk, false, 0}, still, sampled);
+    Check(sampled && local.Reason() == Overdue::None, "a local piece is not overdue inside the walk budget");
+    TravelProgress::MaintainWalk(local, {1000 + WALK_BUDGET_MS, Owner::Walk, false, 0}, still, sampled);
+    Check(local.Reason() == Overdue::Walk, "a local piece without advance is overdue at the walk budget");
+    State paused;
+    for (uint32_t now = 1000; now <= 1000 + 2 * WALK_BUDGET_MS; now += 1000)
+        TravelProgress::MaintainWalk(paused, {now, Owner::Control, false, 0}, still, sampled);
+    Check(paused.Reason() == Overdue::None && paused.WalkMs() == 0, "a local piece under control spends no budget");
+
+    // A fight between two passes of a local piece (GoTo's executor is not ticked in it): over the gap it spends no
+    // budget, as owner Combat spends none of a trip's; a shorter span is tick spacing and counts as walking
+    constexpr uint32_t GAP_MS = 10'000;
+    State fought;
+    uint32_t last = 1000;
+    for (; last <= 61'000; last += 1000)
+        TravelProgress::MaintainWalk(fought, {last, Owner::Walk, false, 0}, still, sampled);
+    last -= 1000;
+    uint32_t const before = fought.WalkMs();
+    uint32_t const after = last + 2 * WALK_BUDGET_MS;
+    TravelProgress::SkipGap(fought, after, last, GAP_MS);
+    TravelProgress::MaintainWalk(fought, {after, Owner::Walk, false, 0}, still, sampled);
+    Check(fought.WalkMs() == before && fought.Reason() == Overdue::None,
+          "a fight between two passes of a local piece spends no walk budget");
+    TravelProgress::SkipGap(fought, after + GAP_MS, after, GAP_MS);
+    TravelProgress::MaintainWalk(fought, {after + GAP_MS, Owner::Walk, false, 0}, still, sampled);
+    Check(fought.WalkMs() == before + GAP_MS, "a span within the gap counts as walking");
+}
+
 }  // namespace
 
 int main()
 {
+    CheckOwner();
     CheckCadence();
     CheckBoard();
     CheckRideAndExit();
@@ -1522,11 +2066,16 @@ int main()
     CheckDiscardedOwner();
     CheckIneligibleMaintenance();
     CheckUnconsumedBoardTransfer();
+    CheckHeldTrip();
     CheckFollowAndNoTrip();
     CheckBoardingByIntent();
     CheckFollowerByMaster();
+    CheckBoardOnDeck();
     CheckMountPolicy();
     CheckLootScheduler();
+    CheckLootLeftForRoom();
+    CheckLootRoom();
+    CheckLootHold();
     CheckProgressScheduler();
     CheckSuccessorAndPartialPaths();
     CheckGeometricDetoursAndBounds();

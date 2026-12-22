@@ -21,17 +21,22 @@
 #include "ArenaOnlyConfig.h"
 #include "ArenaRecruitConfig.h"
 #include "ArenaTeamConfig.h"
+#include "AssemblyConfig.h"
+#include "AuctionConfig.h"
 #include "BankMailConfig.h"
 #include "BotAttributeTypes.h"
 #include "Chat.h"
 #include "Config.h"
 #include "ConfigTable.h"
+#include "DungeonRunConfig.h"
 #include "FleeConfig.h"
+#include "FriendsConfig.h"
 #include "ItemUseConfig.h"
 #include "LadderConfig.h"
 #include "Log.h"
 #include "LoneKeys.h"
 #include "MatchLogConfig.h"
+#include "NaturalCastConfig.h"
 #include "NaturalMoveConfig.h"
 #include "NaturalPathConfig.h"
 #include "NaturalReactionConfig.h"
@@ -43,6 +48,7 @@
 #include "ProfessionConfig.h"
 #include "PvpGearConfig.h"
 #include "PvpTestConfig.h"
+#include "QuestGroupConfig.h"
 #include "QuestingConfig.h"
 #include "ScriptMgr.h"
 #include "SkillConfig.h"
@@ -50,7 +56,6 @@
 #include "TacticGateConfig.h"
 #include "TacticIds.h"
 #include "TestPlayerConfig.h"
-#include "UpkeepConfig.h"
 #include "WorldLog.h"
 #include "WorldLogConfig.h"
 #include "WorldPvp.h"
@@ -132,7 +137,7 @@ struct RetiredSwitches
     bool NaturalCadence = false;
     bool MatchLogEnable = false;
     bool PvpGearEnable = false;
-    bool PvpGearWear = false;
+    bool PvpWear = false;
     bool SkillEnable = false;
     bool ArenaGroupOnWorldThread = false;
     bool ArenaRatingMode = false;
@@ -141,10 +146,18 @@ struct RetiredSwitches
     bool LadderEnable = false;
     bool NearRealPlayerYards = false;
     bool MatchmakerEnable = false;
+    bool AutoAvoidAoe = false;
+    bool TellWhenAvoidAoe = false;
+    bool TacticsEnable = false;
 };
 
 RetiredSwitches RetiredSwitchValues;
 
+// CF.335: the tactic system's switch; the test constraint row `tactics` switches a tactic on for a bot
+constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredTacticsEnableRows = {{
+    {"", &RetiredSwitches::TacticsEnable, 0, 0, ConfigKind::Retired},
+}};
+ConfigFamily<RetiredSwitches> const RetiredTacticsEnableFamily{"Playerbots.Tactics.Enable", RetiredTacticsEnableRows};
 constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredAcquaintanceRows = {{
     {"", &RetiredSwitches::Acquaintance, 0, 0, ConfigKind::Retired},
 }};
@@ -271,10 +284,10 @@ constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredPvpGearEnableRows = {
     {"", &RetiredSwitches::PvpGearEnable, 0, 0, ConfigKind::Retired},
 }};
 ConfigFamily<RetiredSwitches> const RetiredPvpGearEnableFamily{"Playerbots.PvpGear.Enable", RetiredPvpGearEnableRows};
-constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredPvpGearWearRows = {{
-    {"", &RetiredSwitches::PvpGearWear, 0, 0, ConfigKind::Retired},
+constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredPvpWearRows = {{
+    {"", &RetiredSwitches::PvpWear, 0, 0, ConfigKind::Retired},
 }};
-ConfigFamily<RetiredSwitches> const RetiredPvpGearWearFamily{"Playerbots.PvpGear.Wear", RetiredPvpGearWearRows};
+ConfigFamily<RetiredSwitches> const RetiredPvpWearFamily{"Playerbots.PvpGear.Wear", RetiredPvpWearRows};
 constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredSkillEnableRows = {{
     {"", &RetiredSwitches::SkillEnable, 0, 0, ConfigKind::Retired},
 }};
@@ -313,6 +326,15 @@ constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredMatchmakerEnableRows 
 }};
 ConfigFamily<RetiredSwitches> const RetiredMatchmakerEnableFamily{"Playerbots.Ladder.Matchmaker.Enable",
                                                                   RetiredMatchmakerEnableRows};
+constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredAutoAvoidAoeRows = {{
+    {"", &RetiredSwitches::AutoAvoidAoe, 0, 0, ConfigKind::Retired},
+}};
+ConfigFamily<RetiredSwitches> const RetiredAutoAvoidAoeFamily{"Playerbots.AutoAvoidAoe", RetiredAutoAvoidAoeRows};
+constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredTellWhenAvoidAoeRows = {{
+    {"", &RetiredSwitches::TellWhenAvoidAoe, 0, 0, ConfigKind::Retired},
+}};
+ConfigFamily<RetiredSwitches> const RetiredTellWhenAvoidAoeFamily{"Playerbots.TellWhenAvoidAoe",
+                                                                  RetiredTellWhenAvoidAoeRows};
 
 // CS22c-j add one line per family
 std::vector<ConfigTableEntry> BuildRegistry()
@@ -320,6 +342,7 @@ std::vector<ConfigTableEntry> BuildRegistry()
     std::vector<ConfigTableEntry> entries = {
         MakeEntry(BankMailFamily, sPlayerbotAIConfig.BankMail),
         MakeEntry(ProfessionFamily, sPlayerbotAIConfig.Professions),
+        MakeEntry(AuctionFamily, sPlayerbotAIConfig.Auction),
         MakeEntry(QuestingFamily, sPlayerbotAIConfig.Questing),
         MakeEntry(HoldFamily, sPlayerbotAIConfig.TacticFocus),
         MakeEntry(FocusFamily, sPlayerbotAIConfig.TacticFocus),
@@ -354,7 +377,6 @@ std::vector<ConfigTableEntry> BuildRegistry()
         MakeEntry(NaturalPathFamily, sPlayerbotAIConfig.NaturalPath),
         MakeEntry(NaturalTraceFamily, sPlayerbotAIConfig.NaturalTraceConfig),
         MakeEntry(FleeFamily, sPlayerbotAIConfig.Flee),
-        MakeEntry(UpkeepFamily, sPlayerbotAIConfig.Upkeep),
         MakeEntry(WorldTravelFamily, sPlayerbotAIConfig.WorldTravel),
         MakeEntry(LadderFamily, sPlayerbotAIConfig.Ladder),
         MakeEntry(MatchmakerFamily, sPlayerbotAIConfig.Ladder.Matchmaker),
@@ -362,6 +384,11 @@ std::vector<ConfigTableEntry> BuildRegistry()
         MakeEntry(ArenaRecruitFamily, sPlayerbotAIConfig.ArenaRecruitOptions),
         MakeEntry(PvpGearFamily, sPlayerbotAIConfig.PvpGear),
         MakeEntry(AcquaintanceFamily, sPlayerbotAIConfig.Acquaintance),
+        MakeEntry(FriendsFamily, sPlayerbotAIConfig.Friends),
+        MakeEntry(AssemblyFamily, sPlayerbotAIConfig.Assembly),
+        MakeEntry(QuestGroupFamily, QuestGroupConfigStorage()),
+        MakeEntry(CompanyFamily, CompanyConfigStorage()),
+        MakeEntry(DungeonRunFamily, DungeonRunConfigStorage()),
         MakeEntry(MatchLogFamily, sPlayerbotAIConfig.MatchLog),
         MakeEntry(PvpTestFamily, sPlayerbotAIConfig.PvpTest),
         MakeEntry(TestPlayerFamily, sPlayerbotAIConfig.TestPlayer),
@@ -373,9 +400,11 @@ std::vector<ConfigTableEntry> BuildRegistry()
         MakeEntry(TestNamePrefixFamily, sPlayerbotAIConfig.Lone),
         MakeEntry(DebugThreadChecksFamily, sPlayerbotAIConfig.Lone),
         MakeEntry(TestMissLogFamily, sPlayerbotAIConfig.Lone),
+        MakeEntry(TestQuestingOnlyFamily, sPlayerbotAIConfig.Lone),
         MakeEntry(WorldLogFamily, WorldLog::Options()),
         MakeEntry(PopulationRotationFamily, Population::Options()),
         MakeEntry(PopulationRetireFamily, Population::Options()),
+        MakeEntry(PopulationStreamFamily, Population::Options()),
         MakeEntry(PopulationFollowFamily, Population::Options()),
         MakeEntry(WorldPvpFamily, sPlayerbotAIConfig.WorldPvp),
         MakeEntry(WorldPvpEnthusiasmFamily, sPlayerbotAIConfig.WorldPvp.Enthusiasm),
@@ -405,7 +434,7 @@ std::vector<ConfigTableEntry> BuildRegistry()
         MakeEntry(RetiredNaturalCadenceFamily, RetiredSwitchValues),
         MakeEntry(RetiredMatchLogEnableFamily, RetiredSwitchValues),
         MakeEntry(RetiredPvpGearEnableFamily, RetiredSwitchValues),
-        MakeEntry(RetiredPvpGearWearFamily, RetiredSwitchValues),
+        MakeEntry(RetiredPvpWearFamily, RetiredSwitchValues),
         MakeEntry(RetiredSkillEnableFamily, RetiredSwitchValues),
         MakeEntry(RetiredArenaGroupOnWorldThreadFamily, RetiredSwitchValues),
         MakeEntry(RetiredArenaRatingModeFamily, RetiredSwitchValues),
@@ -414,11 +443,13 @@ std::vector<ConfigTableEntry> BuildRegistry()
         MakeEntry(RetiredLadderEnableFamily, RetiredSwitchValues),
         MakeEntry(RetiredNearRealPlayerYardsFamily, RetiredSwitchValues),
         MakeEntry(RetiredMatchmakerEnableFamily, RetiredSwitchValues),
+        MakeEntry(RetiredAutoAvoidAoeFamily, RetiredSwitchValues),
+        MakeEntry(RetiredTellWhenAvoidAoeFamily, RetiredSwitchValues),
+        MakeEntry(RetiredTacticsEnableFamily, RetiredSwitchValues),
     };
-    // One family per tactic (Playerbots.Tactics.<ConfigName>.), then the system switch: its Finish reads them
+    // One family per tactic (Playerbots.Tactics.<ConfigName>.)
     for (uint32 index = 0; index < TACTIC_COUNT; ++index)
         entries.push_back(MakeEntry(TacticSettingsFamily(index), sPlayerbotAIConfig.Tactics.Settings[index]));
-    entries.push_back(MakeEntry(TacticsEnableFamily, sPlayerbotAIConfig.Tactics));
     return entries;
 }
 
@@ -442,6 +473,10 @@ public:
             // The walk set the role-derived values (formation, recruiting, PvP gear buying, the seed) to their keys'
             // again
             sPlayerbotAIConfig.ApplyLadderRole();
+            // GP51: the Death Knight switch holds from ".reload config" (the prelude command's), before the stream
+            // line of Population::LoadConfig asks it; every reader asks the value at its decision
+            sPlayerbotAIConfig.DisableDeathKnightLogin =
+                sConfigMgr->GetOption<bool>("Playerbots.DisableDeathKnightLogin", false);
             WorldLog::LoadConfig(true);
             Population::LoadConfig(true);
         }

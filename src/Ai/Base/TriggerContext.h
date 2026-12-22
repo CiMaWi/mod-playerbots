@@ -7,6 +7,7 @@
 #ifndef PLAYERBOTS_TRIGGERCONTEXT_H
 #define PLAYERBOTS_TRIGGERCONTEXT_H
 
+#include "AwarenessRetreat.h"
 #include "BotStateTriggers.h"
 #include "CcTacticStrategy.h"
 #include "CureTriggers.h"
@@ -15,6 +16,7 @@
 #include "FishingTriggers.h"
 #include "FocusStrategy.h"
 #include "GenericTriggers.h"
+#include "GroupProvisions.h"
 #include "GuildTriggers.h"
 #include "HealthTriggers.h"
 #include "ItemFightTriggers.h"
@@ -30,6 +32,7 @@
 #include "RangeTriggers.h"
 #include "RpgTriggers.h"
 #include "RtiTriggers.h"
+#include "SpecRowTrigger.h"
 #include "StuckTriggers.h"
 #include "TravelTriggers.h"
 #include "UseBuffsStrategy.h"
@@ -63,6 +66,8 @@ public:
 
         creators["critical health"] = &TriggerContext::CriticalHealth;
         creators["low health"] = &TriggerContext::LowHealth;
+        creators["rest to full"] = &TriggerContext::RestToFull;
+        creators["provision vendor"] = &TriggerContext::ProvisionVendor;
         creators["medium health"] = &TriggerContext::MediumHealth;
         creators["almost full health"] = &TriggerContext::AlmostFullHealth;
 
@@ -79,17 +84,21 @@ public:
         creators["party member almost full health"] = &TriggerContext::PartyMemberAlmostFullHealth;
         creators["healer low mana"] = &TriggerContext::HealerLowMana;
 
-        creators["generic boost"] = &TriggerContext::generic_boost;
         // the "item fight" strategy triggers, one per need (item use WI15b)
         for (ItemUse::Need const need : ItemUse::FIGHT_NEEDS)
             creators[ItemUse::FightTriggerName(need)] = [need](PlayerbotAI* botAI)
             { return new ItemFightTrigger(botAI, need); };
         creators["item flight"] = [](PlayerbotAI* botAI) { return new ItemFlightTrigger(botAI); };
-        creators["loss of control"] = &TriggerContext::loss_of_control;
-        creators["fear charm sleep"] = &TriggerContext::fear_charm_sleep;
+        creators["item object"] = [](PlayerbotAI* botAI) { return new GroupObjectTrigger(botAI); };
+        creators["repair at summoned"] = [](PlayerbotAI* botAI) { return new RepairAtSummonedTrigger(botAI); };
+        creators["item place"] = [](PlayerbotAI* botAI)
+        { return new GroupPlaceTrigger(botAI, "item place", ItemUse::GroupObjectKind::Feast); };
+        creators["ritual of refreshment"] = [](PlayerbotAI* botAI)
+        { return new GroupPlaceTrigger(botAI, "ritual of refreshment", ItemUse::GroupObjectKind::Table); };
+        creators["ritual of souls"] = [](PlayerbotAI* botAI)
+        { return new GroupPlaceTrigger(botAI, "ritual of souls", ItemUse::GroupObjectKind::Soulwell); };
         creators["fear sleep sap"] = &TriggerContext::fear_sleep_sap;
         creators["poison disease bleed"] = &TriggerContext::poison_disease_bleed;
-        creators["movement impaired"] = &TriggerContext::movement_impaired;
 
         creators["protect party member"] = &TriggerContext::protect_party_member;
 
@@ -123,6 +132,9 @@ public:
         creators["prep drink"] = &TriggerContext::prep_drink;
         creators["safe to drink"] = &TriggerContext::safe_to_drink;
         creators["world pvp retreat"] = &TriggerContext::world_pvp_retreat;
+        creators["fight lost"] = &TriggerContext::fight_lost;
+        creators["fleeing"] = [](PlayerbotAI* botAI) { return new FleeingTrigger(botAI); };
+        creators["fleeing in reach"] = [](PlayerbotAI* botAI) { return new FleeingInReachTrigger(botAI); };
         creators["not dps aoe target active"] = &TriggerContext::not_dps_aoe_target_active;
         creators["enemy player near"] = &TriggerContext::enemy_player_near;
 
@@ -156,19 +168,20 @@ public:
         creators["combo points 3 available"] = &TriggerContext::ComboPoints3Available;
         creators["target with combo points almost dead"] = &TriggerContext::target_with_combo_points_almost_dead;
         creators["combo points not full"] = &TriggerContext::ComboPointsNotFull;
-        creators["combo points not full and high energy"] = &TriggerContext::ComboPointsNotFullAndHighEnergy;
 
         creators["being attacked"] = &TriggerContext::BeingAttacked;
-        creators["medium threat"] = &TriggerContext::MediumThreat;
-        creators["low tank threat"] = &TriggerContext::low_tank_threat;
 
         creators["dead"] = &TriggerContext::Dead;
         creators["corpse near"] = &TriggerContext::corpse_near;
+        creators["recovering"] = &TriggerContext::recovering;
+        creators["way danger"] = &TriggerContext::way_danger;
+        creators["leaving"] = &TriggerContext::leaving;
         creators["party member dead"] = &TriggerContext::PartyMemberDead;
         creators["combat party member dead"] = &TriggerContext::CombatPartyMemberDead;
         creators["no pet"] = &TriggerContext::no_pet;
         creators["has pet"] = &TriggerContext::has_pet;
-        creators["pet attack"] = &TriggerContext::pet_attack;
+        creators["pet should attack"] = &TriggerContext::pet_attack;
+        creators["pet autocast"] = &TriggerContext::pet_autocast;
 
         creators["has attackers"] = &TriggerContext::has_attackers;
         creators["no possible targets"] = &TriggerContext::no_possible_targets;
@@ -214,6 +227,7 @@ public:
 
         creators["give food"] = &TriggerContext::give_food;
         creators["give water"] = &TriggerContext::give_water;
+        creators["give healthstone"] = &TriggerContext::give_healthstone;
 
         creators["bg waiting"] = &TriggerContext::bg_waiting;
         creators["bg active"] = &TriggerContext::bg_active;
@@ -278,24 +292,30 @@ public:
         creators["travel flight status"] = &TriggerContext::travel_flight_status;
         creators["outdoor pvp status"] = &TriggerContext::outdoor_pvp_status;
         creators["do gather status"] = &TriggerContext::do_gather_status;
+        creators["do fish status"] = &TriggerContext::do_fish_status;
+        creators["do join status"] = &TriggerContext::do_join_status;
         creators["errands status"] = &TriggerContext::errands_status;
-        creators["inn bind"] = &TriggerContext::inn_bind;
-        creators["travel status"] = &TriggerContext::travel_status;
+        creators["trip held"] = &TriggerContext::trip_held;
         creators["follow aboard"] = &TriggerContext::follow_aboard;
         creators["inventory pressure"] = &TriggerContext::inventory_pressure;
-        creators["mail visit active"] = &TriggerContext::mail_visit_active;
-        creators["bank visit active"] = &TriggerContext::bank_visit_active;
-        creators["craft visit active"] = &TriggerContext::craft_visit_active;
+        creators["visit active"] = &TriggerContext::visit_active;
         creators["can self resurrect"] = &TriggerContext::can_self_resurrect;
+        creators["resurrect request pending"] = &TriggerContext::resurrect_request_pending;
         creators["can fish"] = &TriggerContext::can_fish;
         creators["can use fishing bobber"] = &TriggerContext::can_use_fishing_bobber;
         creators["new pet"] = &TriggerContext::new_pet;
         creators["wait for attack safe distance"] = &TriggerContext::wait_for_attack_safe_distance;
+        creators["spec row"] = &TriggerContext::spec_row;
+        creators["spec role"] = &TriggerContext::spec_role;
     }
 
 private:
     static Trigger* give_food(PlayerbotAI* botAI) { return new GiveFoodTrigger(botAI); }
     static Trigger* give_water(PlayerbotAI* botAI) { return new GiveWaterTrigger(botAI); }
+    static Trigger* give_healthstone(PlayerbotAI* botAI)
+    {
+        return new GiveItemTrigger(botAI, "give healthstone", "party member without healthstone");
+    }
     static Trigger* no_rti(PlayerbotAI* botAI) { return new NoRtiTrigger(botAI); }
     static Trigger* _return(PlayerbotAI* botAI) { return new ReturnTrigger(botAI); }
     static Trigger* return_to_stay_position(PlayerbotAI* botAI) { return new ReturnToStayPositionTrigger(botAI); }
@@ -357,6 +377,8 @@ private:
     static Trigger* LoseAggro(PlayerbotAI* botAI) { return new LoseAggroTrigger(botAI); }
     static Trigger* HasAggro(PlayerbotAI* botAI) { return new HasAggroTrigger(botAI); }
     static Trigger* LowHealth(PlayerbotAI* botAI) { return new LowHealthTrigger(botAI); }
+    static Trigger* RestToFull(PlayerbotAI* botAI) { return new RestToFullTrigger(botAI); }
+    static Trigger* ProvisionVendor(PlayerbotAI* botAI) { return new ProvisionVendorTrigger(botAI); }
     static Trigger* MediumHealth(PlayerbotAI* botAI) { return new MediumHealthTrigger(botAI); }
     static Trigger* AlmostFullHealth(PlayerbotAI* botAI) { return new AlmostFullHealthTrigger(botAI); }
     static Trigger* CriticalHealth(PlayerbotAI* botAI) { return new CriticalHealthTrigger(botAI); }
@@ -399,13 +421,14 @@ private:
     static Trigger* prep_drink(PlayerbotAI* botAI) { return new PrepDrinkTrigger(botAI); }
     static Trigger* safe_to_drink(PlayerbotAI* botAI) { return new SafeToDrinkTrigger(botAI); }
     static Trigger* world_pvp_retreat(PlayerbotAI* botAI) { return new WorldPvpRetreatTrigger(botAI); }
+    static Trigger* fight_lost(PlayerbotAI* botAI) { return new FightLostTrigger(botAI); }
     static Trigger* not_dps_aoe_target_active(PlayerbotAI* botAI) { return new NotDpsAoeTargetActiveTrigger(botAI); }
     static Trigger* enemy_player_near(PlayerbotAI* botAI) { return new EnemyPlayerNear(botAI); }
     static Trigger* wsg_support_threat(PlayerbotAI* botAI) { return new WsgSupportThreat(botAI); }
     static Trigger* wsg_escort_separated(PlayerbotAI* botAI) { return new WsgEscortSeparated(botAI); }
     static Trigger* Random(PlayerbotAI* botAI) { return new RandomTrigger(botAI, "random", 20); }
     static Trigger* seldom(PlayerbotAI* botAI) { return new RandomTrigger(botAI, "seldom", 300); }
-    static Trigger* often(PlayerbotAI* botAI) { return new RandomTrigger(botAI, "often", 5); }
+    static Trigger* often(PlayerbotAI* botAI) { return new OftenTrigger(botAI); }
     static Trigger* very_often(PlayerbotAI* botAI) { return new RandomTrigger(botAI, "often", 3); }
     // every Playerbots.RepeatDelay (probability 1)
     static Trigger* bg_join_check(PlayerbotAI* botAI) { return new RandomTrigger(botAI, "bg join check", 1); }
@@ -432,13 +455,12 @@ private:
         return new TargetWithComboPointsLowerHealTrigger(botAI, 3, 3.0f);
     }
     static Trigger* ComboPointsNotFull(PlayerbotAI* botAI) { return new ComboPointsNotFullTrigger(botAI); }
-    static Trigger* ComboPointsNotFullAndHighEnergy(PlayerbotAI* botAI) { return new TwoTriggers(botAI, "combo points not full", "high energy available"); }
     static Trigger* BeingAttacked(PlayerbotAI* botAI) { return new BeingAttackedTrigger(botAI); }
-    static Trigger* MediumThreat(PlayerbotAI* botAI) { return new MediumThreatTrigger(botAI); }
-    static Trigger* low_tank_threat(PlayerbotAI* botAI) { return new LowTankThreatTrigger(botAI); }
-    // static Trigger* MediumThreat(PlayerbotAI* botAI) { return new MediumThreatTrigger(botAI); }
     static Trigger* Dead(PlayerbotAI* botAI) { return new DeadTrigger(botAI); }
     static Trigger* corpse_near(PlayerbotAI* botAI) { return new CorpseNearTrigger(botAI); }
+    static Trigger* recovering(PlayerbotAI* botAI) { return new RecoveringTrigger(botAI); }
+    static Trigger* way_danger(PlayerbotAI* botAI) { return new WayDangerTrigger(botAI); }
+    static Trigger* leaving(PlayerbotAI* botAI) { return new LeavingTrigger(botAI); }
     static Trigger* PartyMemberDead(PlayerbotAI* botAI) { return new PartyMemberDeadTrigger(botAI); }
     static Trigger* CombatPartyMemberDead(PlayerbotAI* botAI) { return new CombatPartyMemberDeadTrigger(botAI); }
     static Trigger* PartyMemberLowHealth(PlayerbotAI* botAI) { return new PartyMemberLowHealthTrigger(botAI); }
@@ -447,12 +469,8 @@ private:
     {
         return new PartyMemberAlmostFullHealthTrigger(botAI);
     }
-    static Trigger* generic_boost(PlayerbotAI* botAI) { return new GenericBoostTrigger(botAI); }
-    static Trigger* loss_of_control(PlayerbotAI* botAI) { return new LossOfControlTrigger(botAI); }
-    static Trigger* fear_charm_sleep(PlayerbotAI* botAI) { return new FearCharmSleepTrigger(botAI); }
     static Trigger* fear_sleep_sap(PlayerbotAI* botAI) { return new FearSleepSapTrigger(botAI); }
     static Trigger* poison_disease_bleed(PlayerbotAI* botAI) { return new PoisonDiseaseBleedTrigger(botAI); }
-    static Trigger* movement_impaired(PlayerbotAI* botAI) { return new MovementImpairedTrigger(botAI); }
     static Trigger* PartyMemberCriticalHealth(PlayerbotAI* botAI)
     {
         return new PartyMemberCriticalHealthTrigger(botAI);
@@ -462,6 +480,7 @@ private:
     static Trigger* no_pet(PlayerbotAI* botAI) { return new NoPetTrigger(botAI); }
     static Trigger* has_pet(PlayerbotAI* botAI) { return new HasPetTrigger(botAI); }
     static Trigger* pet_attack(PlayerbotAI* botAI) { return new PetAttackTrigger(botAI); }
+    static Trigger* pet_autocast(PlayerbotAI* botAI) { return new PetAutocastTrigger(botAI); }
     static Trigger* has_attackers(PlayerbotAI* botAI) { return new HasAttackersTrigger(botAI); }
     static Trigger* random_bot_update_trigger(PlayerbotAI* botAI) { return new RandomBotUpdateTrigger(botAI); }
     static Trigger* no_non_bot_players_around(PlayerbotAI* botAI) { return new NoNonBotPlayersAroundTrigger(botAI); }
@@ -520,19 +539,21 @@ private:
     static Trigger* travel_flight_status(PlayerbotAI* botAI) { return new NewRpgStatusTrigger(botAI, RPG_TRAVEL_FLIGHT); }
     static Trigger* outdoor_pvp_status(PlayerbotAI* botAI) { return new NewRpgStatusTrigger(botAI, RPG_OUTDOOR_PVP); }
     static Trigger* do_gather_status(PlayerbotAI* botAI) { return new NewRpgStatusTrigger(botAI, RPG_DO_GATHER); }
+    static Trigger* do_fish_status(PlayerbotAI* botAI) { return new NewRpgStatusTrigger(botAI, RPG_DO_FISH); }
+    static Trigger* do_join_status(PlayerbotAI* botAI) { return new NewRpgStatusTrigger(botAI, RPG_DO_JOIN); }
     static Trigger* errands_status(PlayerbotAI* botAI) { return new NewRpgStatusTrigger(botAI, RPG_ERRANDS); }
-    static Trigger* travel_status(PlayerbotAI* botAI) { return new NewRpgStatusTrigger(botAI, RPG_TRAVEL); }
+    static Trigger* trip_held(PlayerbotAI* botAI) { return new TripHeldTrigger(botAI); }
     static Trigger* follow_aboard(PlayerbotAI* botAI) { return new FollowAboardTrigger(botAI); }
     static Trigger* inventory_pressure(PlayerbotAI* botAI) { return new InventoryPressureTrigger(botAI); }
-    static Trigger* mail_visit_active(PlayerbotAI* botAI) { return new MailVisitActiveTrigger(botAI); }
-    static Trigger* bank_visit_active(PlayerbotAI* botAI) { return new BankVisitActiveTrigger(botAI); }
-    static Trigger* craft_visit_active(PlayerbotAI* botAI) { return new CraftVisitActiveTrigger(botAI); }
-    static Trigger* inn_bind(PlayerbotAI* botAI) { return new InnBindTrigger(botAI); }
+    static Trigger* visit_active(PlayerbotAI* botAI) { return new VisitActiveTrigger(botAI); }
     static Trigger* can_self_resurrect(PlayerbotAI* botAI) { return new SelfResurrectTrigger(botAI); }
+    static Trigger* resurrect_request_pending(PlayerbotAI* botAI) { return new ResurrectPendingTrigger(botAI); }
     static Trigger* can_fish(PlayerbotAI* botAI) { return new CanFishTrigger(botAI); }
     static Trigger* can_use_fishing_bobber(PlayerbotAI* botAI) { return new CanUseFishingBobberTrigger(botAI); }
     static Trigger* new_pet(PlayerbotAI* botAI) { return new NewPetTrigger(botAI); }
     static Trigger* wait_for_attack_safe_distance(PlayerbotAI* botAI) { return new WaitForAttackSafeDistanceTrigger(botAI); }
+    static Trigger* spec_row(PlayerbotAI* botAI) { return new SpecRowTrigger(botAI); }
+    static Trigger* spec_role(PlayerbotAI* botAI) { return new SpecRoleTrigger(botAI); }
 };
 
 #endif

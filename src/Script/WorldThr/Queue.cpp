@@ -5,42 +5,123 @@
  */
 
 #include "Queue.h"
+
 #include "Log.h"
 #include "PlayerbotAIConfig.h"
+#include "QueueRules.h"
+#include "SpecTable.h"
 
-void Queue::Push(ActionBasket* action)
+namespace
 {
-    if (!action)
+// The most nodes and baskets a queue keeps for reuse; more go back to the heap
+constexpr std::size_t MaxPooled = 32;
+}  // namespace
+
+Queue::~Queue()
+{
+    for (ActionNode* node : freeNodes)
+        delete node;
+
+    for (ActionBasket* basket : freeBaskets)
+        delete basket;
+}
+
+void Queue::Push(ActionNode* node, float relevance, bool skipPrerequisites, Event const& event, bool fresh)
+{
+    if (!node)
     {
         return;
     }
 
-    for (ActionBasket* basket : actions)
+    peeked = actions.end();
+    std::list<ActionBasket*>::iterator const same =
+        QueueRules::FindSame(actions.begin(), actions.end(), node->getId(),
+                             [](ActionBasket* basket) { return basket->getAction()->getId(); });
+    if (same != actions.end())
     {
-        if (action->getAction()->getName() == basket->getAction()->getName())
-        {
-            updateExistingBasket(basket, action);
-            return;
-        }
+        // The push's relevance merges into the queued basket (spec::Merge); the pushed node is not kept
+        ActionBasket* existing = *same;
+        spec::BasketRelevance merged{existing->getRelevance(), existing->getKept()};
+        spec::Merge(merged, spec::PushOf(relevance, fresh));
+        existing->setRelevance(merged.relevance);
+        existing->setKept(merged.kept);
+        FreeNode(node);
+        return;
     }
 
-    actions.push_back(action);
+    ActionBasket* basket = nullptr;
+    if (freeBaskets.empty())
+    {
+        basket = new ActionBasket(node, relevance, skipPrerequisites, event, fresh);
+    }
+    else
+    {
+        basket = freeBaskets.back();
+        freeBaskets.pop_back();
+        basket->Reset(node, relevance, skipPrerequisites, event, fresh);
+    }
+
+    again.Added(skipPrerequisites);
+    actions.push_back(basket);
+}
+
+ActionNode* Queue::NewNode(ActionNode const& from)
+{
+    ActionNode* node = nullptr;
+    if (freeNodes.empty())
+    {
+        node = new ActionNode(std::string());
+    }
+    else
+    {
+        node = freeNodes.back();
+        freeNodes.pop_back();
+    }
+
+    node->Assign(from);
+    return node;
+}
+
+void Queue::FreeNode(ActionNode* node)
+{
+    if (!node)
+        return;
+
+    if (freeNodes.size() >= MaxPooled)
+    {
+        delete node;
+        return;
+    }
+
+    freeNodes.push_back(node);
+}
+
+void Queue::FreeBasket(ActionBasket* basket)
+{
+    if (freeBaskets.size() >= MaxPooled)
+    {
+        delete basket;
+        return;
+    }
+
+    freeBaskets.push_back(basket);
 }
 
 ActionNode* Queue::Pop()
 {
-    ActionBasket* highestRelevanceBasket = findHighestRelevanceBasket();
-    if (!highestRelevanceBasket)
+    std::list<ActionBasket*>::iterator const highest = peeked != actions.end() ? peeked : findHighestRelevanceBasket();
+    if (highest == actions.end())
     {
         return nullptr;
     }
 
-    return extractAndDeleteBasket(highestRelevanceBasket);
+    return extractAndDeleteBasket(highest);
 }
 
 ActionBasket* Queue::Peek()
 {
-    return findHighestRelevanceBasket();
+    peeked = findHighestRelevanceBasket();
+    return peeked != actions.end() ? *peeked : nullptr;
 }
 
 uint32 Queue::Size()
@@ -50,90 +131,41 @@ uint32 Queue::Size()
 
 void Queue::RemoveExpired()
 {
-    if (!sPlayerbotAIConfig.ExpireActionTime)
+    peeked = actions.end();
+    uint32 const expiryTime = sPlayerbotAIConfig.ExpireActionTime;
+    for (std::list<ActionBasket*>::iterator i = actions.begin(); i != actions.end();)
     {
-        return;
-    }
-
-    std::list<ActionBasket*> expiredBaskets;
-    collectExpiredBaskets(expiredBaskets);
-    removeAndDeleteBaskets(expiredBaskets);
-}
-
-// Private helper methods
-void Queue::updateExistingBasket(ActionBasket* existing, ActionBasket* newBasket)
-{
-    if (existing->getRelevance() < newBasket->getRelevance())
-    {
-        existing->setRelevance(newBasket->getRelevance());
-    }
-
-    if (ActionNode* actionNode = newBasket->getAction())
-    {
-        delete actionNode;
-    }
-
-    delete newBasket;
-}
-
-ActionBasket* Queue::findHighestRelevanceBasket() const
-{
-    if (actions.empty())
-    {
-        return nullptr;
-    }
-
-    float maxRelevance = -1.0f;
-    ActionBasket* selection = nullptr;
-
-    for (ActionBasket* basket : actions)
-    {
-        if (!basket)
+        ActionBasket* basket = *i;
+        spec::BasketRelevance relevance{basket->getRelevance(), basket->getKept()};
+        if (spec::EndOfTick(relevance) && !(expiryTime && basket->isExpired(expiryTime)))
         {
+            basket->setRelevance(relevance.relevance);
+            ++i;
             continue;
         }
 
-        if (basket->getRelevance() > maxRelevance)
-        {
-            maxRelevance = basket->getRelevance();
-            selection = basket;
-        }
+        again.Removed(basket->isSkipPrerequisites());
+        i = actions.erase(i);
+        FreeNode(basket->getAction());
+        FreeBasket(basket);
     }
-
-    return selection;
 }
 
-ActionNode* Queue::extractAndDeleteBasket(ActionBasket* basket)
+// Private helper methods
+std::list<ActionBasket*>::iterator Queue::findHighestRelevanceBasket()
 {
-    ActionNode* action = basket->getAction();
-    actions.remove(basket);
-    delete basket;
+    // A null basket is never queued (Push refuses a null node); it would read as never chosen
+    return QueueRules::FindHighest(actions.begin(), actions.end(),
+                                   [](ActionBasket* basket) { return basket ? basket->getRelevance() : -2.0f; });
+}
+
+ActionNode* Queue::extractAndDeleteBasket(std::list<ActionBasket*>::iterator basket)
+{
+    peeked = actions.end();
+    ActionBasket* const extracted = *basket;
+    ActionNode* action = extracted->getAction();
+    again.Removed(extracted->isSkipPrerequisites());
+    actions.erase(basket);
+    FreeBasket(extracted);
     return action;
-}
-
-void Queue::collectExpiredBaskets(std::list<ActionBasket*>& expiredBaskets)
-{
-    uint32 expiryTime = sPlayerbotAIConfig.ExpireActionTime;
-    for (ActionBasket* basket : actions)
-    {
-        if (basket->isExpired(expiryTime))
-        {
-            expiredBaskets.push_back(basket);
-        }
-    }
-}
-
-void Queue::removeAndDeleteBaskets(std::list<ActionBasket*>& basketsToRemove)
-{
-    for (ActionBasket* basket : basketsToRemove)
-    {
-        actions.remove(basket);
-
-        if (ActionNode* action = basket->getAction())
-        {
-            delete action;
-        }
-
-        delete basket;
-    }
 }

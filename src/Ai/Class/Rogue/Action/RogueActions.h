@@ -58,15 +58,6 @@ public:
     bool Execute(Event event) override;
 };
 
-class CheckStealthAction : public Action
-{
-public:
-    CheckStealthAction(PlayerbotAI* botAI) : Action(botAI, "check stealth") {}
-
-    bool Execute(Event event) override;
-    bool isPossible() override { return true; }
-};
-
 class CastKickAction : public CastSpellAction
 {
 public:

@@ -5,10 +5,11 @@
  */
 
 #include "BossAuraTriggers.h"
-#include "HunterBuffStrategies.h"
-#include "PaladinBuffStrategies.h"
+#include "GenericHunterNonCombatStrategy.h"
+#include "GenericPaladinNonCombatStrategy.h"
 #include "Playerbots.h"
 #include "Unit.h"
+#include "ReachRule.h"
 
 bool BossFireResistanceTrigger::IsActive()
 {
@@ -44,9 +45,8 @@ bool BossFireResistanceTrigger::IsActive()
         return false;
 
     // Iterate through group members to find the first alive paladin
-    for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
+    for (Player* member : ReachRule::MembersInReach(bot))
     {
-        Player* member = gref->GetSource();
         if (!member || !member->IsAlive())
             continue;
 
@@ -95,9 +95,8 @@ bool BossFrostResistanceTrigger::IsActive()
         return false;
 
     // Iterate through group members to find the first alive paladin
-    for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
+    for (Player* member : ReachRule::MembersInReach(bot))
     {
-        Player* member = gref->GetSource();
         if (!member || !member->IsAlive())
             continue;
 
@@ -149,9 +148,8 @@ bool BossNatureResistanceTrigger::IsActive()
         return false;
 
     // Iterate through group members to find the first alive hunter
-    for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
+    for (Player* member : ReachRule::MembersInReach(bot))
     {
-        Player* member = gref->GetSource();
         if (!member || !member->IsAlive())
             continue;
 
@@ -200,9 +198,8 @@ bool BossShadowResistanceTrigger::IsActive()
         return false;
 
     // Iterate through group members to find the first alive paladin
-    for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
+    for (Player* member : ReachRule::MembersInReach(bot))
     {
-        Player* member = gref->GetSource();
         if (!member || !member->IsAlive())
             continue;
 

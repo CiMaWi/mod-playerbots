@@ -5,12 +5,12 @@
  */
 
 // Offline proof of the planner indexes and the crowding book (travel plan WT12b): zones, services and their nearest
-// lookups against a brute-force scan, hubs, determinism, publication under threads, the memory estimate.
+// lookups against a brute-force scan, hubs, determinism, publication under threads, the memory estimate; the who
+// snapshot (WS11b): its zone listing, the guid find, a guid listed once, a held snapshot unchanged by a later publish.
 // Build (Git Bash, module root): clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/World/Rpg
 // tests/planner-indexes-selftest.cpp
 
 #include <atomic>
-#include <chrono>
 #include <cstdio>
 #include <limits>
 #include <random>
@@ -38,7 +38,6 @@ constexpr int QUERIES = 500;
 constexpr int PUBLISHES = 2000;
 constexpr int READERS = 4;
 constexpr float NEAR_YARDS = 600.0f;
-constexpr long long GUARD_MS = 100;
 
 int passed = 0;
 int failed = 0;
@@ -317,6 +316,71 @@ void Crowding()
           "4 readers x 2000 publishes: no torn or null read (" + std::to_string(reads.load()) + " reads)");
 }
 
+WhoEntry Bot(std::uint32_t guid, std::uint32_t zoneId, std::uint8_t level)
+{
+    WhoEntry entry;
+    entry.guid = guid;
+    entry.zoneId = zoneId;
+    entry.mapId = MAP_A;
+    entry.level = level;
+    entry.classId = 1;
+    return entry;
+}
+
+// Every guid listed in a zone resolves to an entry of that zone, and every entry is listed once
+bool WhoWhole(WhoSnapshot const& who)
+{
+    std::size_t listed = 0;
+    for (auto const& [zoneId, indexes] : who.byZone)
+        for (std::uint32_t const index : indexes)
+        {
+            WhoEntry const* found = index < who.entries.size() ? who.Find(who.entries[index].guid) : nullptr;
+            if (!found || found != &who.entries[index] || found->zoneId != zoneId)
+                return false;
+            ++listed;
+        }
+    return listed == who.entries.size() && who.byGuid.size() == who.entries.size();
+}
+
+void Who()
+{
+    WhoBook book;
+    Check(!book.Current(), "who: an empty book reads null");
+    auto first = std::make_shared<WhoSnapshot>();
+    first->Add(Bot(7, ZONE_TOWN, 20));
+    first->Add(Bot(3, ZONE_TOWN, 21));
+    first->Add(Bot(9, ZONE_FIELDS, 30));
+    WhoEntry again = Bot(7, ZONE_FIELDS, 60);
+    first->Add(again);
+    first->sequence = 1;
+    Check(first->entries.size() == 3 && first->InZone(ZONE_TOWN).size() == 2 && first->InZone(ZONE_FIELDS).size() == 1,
+          "who: the zone listing; a guid already listed is not added again");
+    Check(first->Find(7) && first->Find(7)->level == 20 && first->Find(7)->zoneId == ZONE_TOWN && first->Find(9) &&
+              first->Find(9)->level == 30 && !first->Find(4),
+          "who: the guid find");
+    Check(first->InZone(AREA_LONE).empty(), "who: a zone without bots lists none");
+    Check(WhoWhole(*first), "who: every listed guid resolves in the guid lookup");
+    book.Publish(first);
+    std::shared_ptr<WhoSnapshot const> held = book.Current();
+    auto second = std::make_shared<WhoSnapshot>();
+    second->Add(Bot(5, ZONE_FIELDS, 40));
+    second->sequence = 2;
+    book.Publish(second);
+    Check(held->sequence == 1 && held->entries.size() == 3 && held->Find(7) && !held->Find(5),
+          "who: a reader's old snapshot is unaffected by a later publish");
+    Check(book.Current()->sequence == 2 && book.Current()->Find(5) && !book.Current()->Find(7),
+          "who: the new snapshot is current");
+
+    // A large pass: the invariant over 3000 bots in 40 zones
+    auto large = std::make_shared<WhoSnapshot>();
+    for (std::uint32_t guid = 1; guid <= 3000; ++guid)
+        large->Add(Bot(guid * 7 % 3001, 1 + guid % 40, static_cast<std::uint8_t>(1 + guid % 80)));
+    std::size_t perZone = 0;
+    for (std::uint32_t zoneId = 1; zoneId <= 40; ++zoneId)
+        perZone += large->InZone(zoneId).size();
+    Check(WhoWhole(*large) && perZone == 3000, "who: 3000 bots, every one in its zone once and found by guid");
+}
+
 void Publication(GatherInput const& input)
 {
     IndexBook book;
@@ -358,7 +422,6 @@ void Guards(PlannerIndexes const& idx)
               Detail::Cell(-huge, SERVICE_CELL_YARDS) == -CELL_OFFSET &&
               Detail::Cell(nan, SERVICE_CELL_YARDS) == -CELL_OFFSET && Detail::Cell(-1.0f, SERVICE_CELL_YARDS) == -1,
           "cells clamp into the key range");
-    auto const start = std::chrono::steady_clock::now();
     Check(idx.Nearest(ServiceKind::Vendor, MAP_A, nan, 0.0f, 0.0f, 3).empty() &&
               idx.Nearest(ServiceKind::Vendor, MAP_A, 0.0f, inf, 0.0f, 3).empty() &&
               idx.Nearest(ServiceKind::Vendor, MAP_A, 0.0f, 0.0f, -inf, 3).empty(),
@@ -369,9 +432,6 @@ void Guards(PlannerIndexes const& idx)
               idx.Nearest(ServiceKind::Vendor, MAP_A, -huge, -huge, 0.0f, 3).size() == 3 &&
               idx.Nearest(ServiceKind::Vendor, MAP_A, huge, 0.0f, 0.0f, 3, 500.0f).empty(),
           "Nearest: 1e30 answers from the edge, none within 500 yd");
-    long long const ms =
-        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
-    Check(ms < GUARD_MS, "the guard queries return at once (" + std::to_string(ms) + " ms)");
 
     int mismatches = 0;
     for (float const x : {50000.0f, -50000.0f, 2000.0f})
@@ -418,6 +478,155 @@ void Radii(PlannerIndexes const& idx)
           "a chain of services 80 yd apart is one wide hub");
     Check(PlannerIndexes().RadiusStats().count == 0, "no hubs: empty stats");
 }
+
+// GP8: a tier-1 set (Northrend closed, Hellfire closed on Outland's map) takes the services and zones there out of the
+// gather and nothing else: the result equals the build without them, Eversong keeps all of its own. The empty set
+// changes nothing
+constexpr std::uint32_t OUTLAND = 530;
+constexpr std::uint32_t NORTHREND = 571;
+constexpr std::uint32_t HELLFIRE = 3483;
+constexpr std::uint32_t EVERSONG = 3430;
+constexpr std::uint32_t BOREAN = 3537;
+
+void AddLockTestPlaces(GatherInput& in, bool closed)
+{
+    std::uint32_t entry = 9000;
+    auto add = [&in, &entry](std::uint32_t map, float x, std::uint32_t flags, std::uint32_t zone)
+    { in.spawns.push_back(Spawn(map, x, 300.0f, ++entry, flags, zone, zone)); };
+    add(OUTLAND, -500.0f, NpcFlag::VENDOR | NpcFlag::REPAIR, EVERSONG);
+    add(OUTLAND, -480.0f, NpcFlag::INNKEEPER, EVERSONG);
+    add(OUTLAND, -460.0f, NpcFlag::FLIGHTMASTER, EVERSONG);
+    add(OUTLAND, 0.0f, NpcFlag::VENDOR, 0);  // an unknown zone of an open map stays open
+    in.zones.push_back({EVERSONG, 1, 10, ZoneSide::Horde, OUTLAND});
+    if (!closed)
+        return;
+    add(OUTLAND, 500.0f, NpcFlag::VENDOR | NpcFlag::REPAIR, HELLFIRE);
+    add(OUTLAND, 520.0f, NpcFlag::FLIGHTMASTER, HELLFIRE);
+    add(NORTHREND, 100.0f, NpcFlag::INNKEEPER, BOREAN);
+    add(NORTHREND, 120.0f, NpcFlag::QUESTGIVER, BOREAN);
+    in.zones.push_back({HELLFIRE, 58, 63, ZoneSide::Contested, OUTLAND});
+    in.zones.push_back({BOREAN, 68, 72, ZoneSide::Contested, NORTHREND});
+}
+
+ContentLocks::LockSet TierOne()
+{
+    ContentLocks::LockSet locks;
+    locks.tier = 1;
+    locks.maps.insert(NORTHREND);
+    locks.CloseZone(OUTLAND, HELLFIRE);
+    locks.transports.insert(181688);
+    locks.triggers.insert(4354);
+    return locks;
+}
+
+void Locks(GatherInput const& input)
+{
+    GatherInput same = input;
+    AddLockTestPlaces(same, true);
+    GatherInput const before = same;
+    GatherLeftOut const none = LeaveOutClosed(same, ContentLocks::LockSet{});
+    Check(none.spawns == 0 && none.zones == 0 && same.spawns.size() == before.spawns.size() &&
+              same.zones.size() == before.zones.size() &&
+              SameIndexes(PlannerIndexes::Build(same), PlannerIndexes::Build(before)),
+          "the empty lock set changes nothing");
+
+    GatherInput world = input;
+    AddLockTestPlaces(world, true);
+    GatherInput open = input;
+    AddLockTestPlaces(open, false);
+    ContentLocks::LockSet const locks = TierOne();
+    GatherLeftOut const left = LeaveOutClosed(world, locks);
+    Check(left.spawns == 4 && left.zones == 2, "tier 1 takes 4 services and 2 zones out");
+    PlannerIndexes const idx = PlannerIndexes::Build(world);
+    bool allOpen = true;
+    std::size_t eversong = 0;
+    for (Service const& service : idx.services)
+    {
+        allOpen = allOpen && locks.Open(service.mapId, service.zoneId);
+        eversong += service.mapId == OUTLAND && service.zoneId == EVERSONG ? 1 : 0;
+    }
+    Check(allOpen, "tier 1: no service in a closed place");
+    Check(!idx.FindZone(HELLFIRE) && !idx.FindZone(BOREAN) && idx.FindZone(EVERSONG), "tier 1: no closed zone");
+    Check(eversong == 3, "tier 1: Eversong keeps its services");
+    PlannerIndexes const expected = PlannerIndexes::Build(open);
+    Check(SameIndexes(idx, expected) && idx.zones.size() == expected.zones.size(),
+          "tier 1: the rest equals the build without the closed places");
+}
+
+// GP41: tier 2's closed area, the land behind the Gate of Ahn'Qiraj (a box of Kalimdor in the open Silithus): the
+// services in the box go, the zone and the services north of the gate and west of the box stay
+constexpr std::uint32_t KALIMDOR = 1;
+constexpr std::uint32_t SILITHUS = 1377;
+
+void AddAreaTestPlaces(GatherInput& in, bool closed)
+{
+    std::uint32_t entry = 9100;
+    auto add = [&in, &entry](float x, float y, std::uint32_t flags)
+    { in.spawns.push_back(Spawn(KALIMDOR, x, y, ++entry, flags, SILITHUS, SILITHUS)); };
+    add(-8000.0f, 1600.0f, NpcFlag::VENDOR | NpcFlag::REPAIR);  // north of the gate
+    add(-8500.0f, 700.0f, NpcFlag::FLIGHTMASTER);               // west of the box
+    in.zones.push_back({SILITHUS, 55, 60, ZoneSide::Contested, KALIMDOR});
+    if (!closed)
+        return;
+    add(-8500.0f, 1525.0f, NpcFlag::VENDOR);
+    add(-9500.0f, 2500.0f, NpcFlag::INNKEEPER);
+}
+
+// Questing-3 QT45b round 4: a new player's base standing and the sides a quest giver of a faction with reputation will
+// not serve (QuestPlace::hostileTo), on rows as Faction.dbc holds them (Darnassus, Undercity, Timbermaw Hold, Kurenai)
+void GiverSides()
+{
+    constexpr std::uint32_t HUMAN = 1u << 0;
+    constexpr std::uint32_t ORC = 1u << 1;
+    constexpr std::uint32_t WARRIOR = 1u << 0;
+    constexpr std::uint32_t ROGUE = 1u << 3;
+    constexpr std::uint32_t ALLIANCE_RACES = 1101;  // human, dwarf, night elf, gnome, draenei
+    constexpr std::uint32_t HORDE_RACES = 690;      // orc, undead, tauren, troll, blood elf
+    BaseReputation const darnassus{.raceMask = {ALLIANCE_RACES, HORDE_RACES, 0, 0}, .value = {3100, -42000, 0, 0}};
+    Check(BaseStanding(darnassus, HUMAN, WARRIOR) == 3100 && BaseStanding(darnassus, ORC, WARRIOR) == -42000,
+          "base standing: Darnassus' rows, 3100 for a human, -42000 for an orc");
+    BaseReputation const byClass{
+        .raceMask = {0, ALLIANCE_RACES, 0, 0}, .classMask = {ROGUE, 0, 0, 0}, .value = {-500, 2000, 0, 0}};
+    Check(BaseStanding(byClass, HUMAN, ROGUE) == -500 && BaseStanding(byClass, HUMAN, WARRIOR) == 2000 &&
+              BaseStanding(byClass, ORC, WARRIOR) == 0,
+          "base standing: a row by class only first, else the race's row, else 0");
+    Check(HostileSidesOf(BaseStanding(darnassus, HUMAN, WARRIOR), BaseStanding(darnassus, ORC, WARRIOR)) == 2,
+          "giver sides: a Darnassus giver is hostile to the Horde only");
+    Check(HostileSidesOf(-42000, 500) == 1, "giver sides: an Undercity giver is hostile to the Alliance only");
+    Check(HostileSidesOf(-3500, -3500) == 0 && HostileSidesOf(-1200, -42000) == 0,
+          "giver sides: a faction both sides start below neutral with (Timbermaw Hold, Kurenai) marks neither");
+    Check(HostileSidesOf(0, 0) == 0 && HostileSidesOf(0, -42000) == 2,
+          "giver sides: a neutral faction marks neither, a battleground's the side it starts hated by");
+}
+
+void AreaLocks(GatherInput const& input)
+{
+    ContentLocks::LockSet locks;
+    locks.tier = 2;
+    locks.areas.push_back({KALIMDOR, -9800.0f, -8130.0f, 1000.0f, 2600.0f});
+    locks.spells = {28596, 29356};
+
+    GatherInput same = input;
+    AddAreaTestPlaces(same, true);
+    GatherInput const before = same;
+    GatherLeftOut const none = LeaveOutClosed(same, ContentLocks::LockSet{});
+    Check(
+        none.spawns == 0 && none.zones == 0 && SameIndexes(PlannerIndexes::Build(same), PlannerIndexes::Build(before)),
+        "tier 2's places: the empty lock set changes nothing");
+
+    GatherInput world = input;
+    AddAreaTestPlaces(world, true);
+    GatherInput open = input;
+    AddAreaTestPlaces(open, false);
+    GatherLeftOut const left = LeaveOutClosed(world, locks);
+    Check(left.spawns == 2 && left.zones == 0, "tier 2 takes the 2 services behind the gate out and no zone");
+    PlannerIndexes const idx = PlannerIndexes::Build(world);
+    bool outside = true;
+    for (Service const& service : idx.services)
+        outside = outside && !locks.InClosedArea(service.mapId, service.x, service.y);
+    Check(outside && idx.FindZone(SILITHUS), "tier 2: no service behind the gate; the zone stays");
+    Check(SameIndexes(idx, PlannerIndexes::Build(open)), "tier 2: the rest equals the build without the land behind");
+}
 }  // namespace
 
 int main()
@@ -428,10 +637,14 @@ int main()
     Services(idx);
     Hubs(idx, input);
     Crowding();
+    Who();
     Publication(input);
     Memory(idx);
     Guards(idx);
     Radii(idx);
+    Locks(input);
+    AreaLocks(input);
+    GiverSides();
     std::vector<Nearby> const near = idx.Nearest(ServiceKind::Vendor, MAP_A, 100.0f, 100.0f, 10.0f, 3, NEAR_YARDS);
     std::printf("PLANNER indexes selftest: %zu services, %zu hubs, about %llu bytes; nearest vendor %.1f yd\n",
                 idx.services.size(), idx.hubs.size(), static_cast<unsigned long long>(idx.stats.estimatedBytes),

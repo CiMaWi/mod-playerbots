@@ -8,11 +8,13 @@
 #include "AiFactory.h"
 #include "BisListMgr.h"
 #include "BudgetValues.h"
+#include "ClassQuestCompletion.h"
 #include "Event.h"
+#include "EventLogFormat.h"
+#include "LoadoutSwap.h"
 #include "PlayerbotFactory.h"
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
-#include "PvpGearMgr.h"
 #include "ReputationMgr.h"
 #include "Trainer.h"
 #include "Upkeep.h"
@@ -20,7 +22,7 @@
 
 namespace
 {
-// A persistent bot outside the handout share earns what these commands would give it (upkeep plan 3.12)
+// A persistent bot earns what these commands would give it (upkeep plan 3.12)
 bool RefusedHandout(PlayerbotAI* botAI, Player* bot, char const* command)
 {
     if (Upkeep::Granted(bot, UpkeepKind::Consumable))
@@ -157,7 +159,13 @@ void TrainerAction::Iterate(Creature* creature, bool learnSpells, uint32 spellId
         out << chat->FormatSpell(spellInfo) << chat->formatMoney(cost);
 
         if (learnSpells)
+        {
+            // The command teaches from any distance; only a trainer at hand turns to the bot
+            if (bot->IsWithinDistInMap(creature, INTERACTION_DISTANCE))
+                creature->PauseMovementForInteraction(bot);
+
             Learn(spellInfo, cost, out);
+        }
 
         botAI->TellMaster(out);
     }
@@ -167,6 +175,7 @@ void TrainerAction::Iterate(Creature* creature, bool learnSpells, uint32 spellId
 
 void TrainerAction::Learn(SpellInfo const* spellInfo, uint32 cost, std::ostringstream& out)
 {
+    uint32 paid = 0;
     if (!botAI->HasCheat(BotCheatMask::gold))
     {
         if (AI_VALUE2(uint32, "free money for", (uint32)NeedMoneyFor::spells) < cost)
@@ -176,8 +185,11 @@ void TrainerAction::Learn(SpellInfo const* spellInfo, uint32 cost, std::ostrings
         }
 
         bot->ModifyMoney(-static_cast<int32>(cost));
+        paid = cost;
     }
 
+    // The lesson's price goes to its SpellLearn row, as Trainer::TeachSpell's does
+    EventLog::LessonScope const lesson(bot, paid);
     if (spellInfo->HasEffect(SPELL_EFFECT_LEARN_SPELL))
         bot->CastSpell(bot, spellInfo->Id, true);
     else
@@ -231,6 +243,8 @@ bool MaintenanceAction::Execute(Event /*event*/)
         factory.InitPetTalents();
         factory.InitSkills();
         factory.InitClassSpells();
+        // the class quests' spells (upkeep WU40): a governed bot's automatic and failed ones, any other's all
+        Planner::ClassQuestCompletion::Request(bot, Planner::ClassQuests::When::LevelUp);
         factory.InitAvailableSpells();
         factory.InitReputation();
         factory.InitSpecialSpells();
@@ -276,7 +290,10 @@ bool MaintenanceAction::Execute(Event /*event*/)
             factory.InitSkills();
 
         if (sPlayerbotAIConfig.AltMaintenanceClassSpells)
+        {
             factory.InitClassSpells();
+            Planner::ClassQuestCompletion::Request(bot, Planner::ClassQuests::When::LevelUp);
+        }
 
         if (sPlayerbotAIConfig.AltMaintenanceAvailableSpells)
             factory.InitAvailableSpells();
@@ -343,8 +360,8 @@ bool BisGearAction::Execute(Event event)
         return false;
     }
 
-    // Wearing its PvP loadout (PvpGearWear.cpp): the bags hold the displaced PvE gear, which bis would destroy
-    if (PvpGearMgr::Instance().IsWorn(bot))
+    // Wearing its PvP set (the loadout swap): bis would replace the worn PvP items and the store's markers
+    if (Loadout::GearUpkeepHeld(bot))
     {
         botAI->TellError(PlayerbotTextMgr::instance().GetBotTextOrDefault(
             "bis_pvp_gear_worn_error", "I wear my PvP gear; use bis after the match.", {}));

@@ -11,7 +11,7 @@
 
 #include "Define.h"
 
-// PvP gear for ladder bots (Playerbots.PvpGear.*, PvpGearMgr.cpp, PvpGearWear.cpp; PlayerbotAIConfig::PvpGear), read
+// PvP gear for ladder bots (Playerbots.PvpGear.*, PvpGearMgr.cpp; PlayerbotAIConfig::PvpGear), read
 // once at config load. The members are named after their keys without the prefix (BuyEnable is Buy.Enable). The
 // conf.dist text above the keys describes the catalogue, the loadout and the buying.
 struct PvpGearConfig
@@ -21,8 +21,6 @@ struct PvpGearConfig
     std::string TierOrder = "Hateful/Savage,Deadly,Furious,Relentless,Wrathful";
     // The tier every ladder bot starts a season with; empty = the first tier
     std::string BaseTier;
-    // Ladder bots keep their PvP loadout on between matches, as on an arena server (lab fixtures)
-    bool WearBetweenMatches = false;
     // Buying upgrades: on at Ladder.Role = 2 (PlayerbotAIConfig::ApplyLadderRole); elsewhere a test toggle
     bool BuyEnable = false;
     // The slots in the order the bots buy for them; slots left out follow in the default order. Parsed and checked by
@@ -39,5 +37,9 @@ struct ConfigFamily;
 
 // The config table family (PvpGearConfig.cpp)
 extern ConfigFamily<PvpGearConfig> const PvpGearFamily;
+
+// The one instance (PvpGearConfig.cpp), filled by the config walk. Only PlayerbotAIConfig's constructor calls this:
+// readers use sPlayerbotAIConfig.PvpGear.
+PvpGearConfig& PvpGearConfigStorage();
 
 #endif

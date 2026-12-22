@@ -23,6 +23,10 @@ public:
     virtual std::string const GetTargetName() { return ""; }
     virtual WorldLocation GetLocation() { return NullLocation; }
     virtual float GetMaxDistance() { return sPlayerbotAIConfig.FollowDistance; }
+    // A formation placed round the master by an offset gives it here (yards, and radians from the master's facing):
+    // the follow action hands it to the core's follow generator, whose place rule takes only a point the mesh reaches
+    // beside the master (pathing PA170). A formation without one is walked to its location.
+    virtual bool GetFollowOffset(float& /*distance*/, float& /*angle*/) { return false; }
     static WorldLocation NullLocation;
     static bool IsNullLocation(WorldLocation const& loc);
 

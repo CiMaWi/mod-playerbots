@@ -1,0 +1,184 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef _PLAYERBOT_SALEINPUTRULES_H
+#define _PLAYERBOT_SALEINPUTRULES_H
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+
+#include "AuctionIndexRules.h"
+#include "MarketRules.h"
+
+// Economy EC40a (EC.13): a crafter buys the inputs of a product buyers asked for and left unbought (EC39) to make it
+// for sale (EC19). Pure, std and the pure market headers: the market simulation, its selftest and the town visit's buy
+// list (EC40b) call it with the numbers they read. A purchase for resale through a craft, modelled on the flipper's
+// (AuctionImperfect.h ResaleLine): what a cast's products are expected to fetch, the cut and the deposit taken off
+// (Market::ProceedsEach), must beat its inputs by the margin; the purchase takes at most a share of what the bot may
+// spend at the visit, and only for the units the asks still want once everything the crafter has of the product
+// answers them
+namespace SaleInputs
+{
+constexpr double MARGIN = 0.1;  // [E] a cast's proceeds over its inputs, a share of them (the flipper's RESALE_MARGIN)
+constexpr double SHARE = 0.25;  // [E] the most the inputs take of what the bot may spend at a visit
+
+// A broken rule for a negative control (the selftests' and the market simulation's)
+enum class Fault : std::uint8_t
+{
+    None,
+    AsksIgnored,   // buys a lot's inputs for a product nobody asks for
+    NoMargin,      // buys where the proceeds only beat the inputs
+    ShareIgnored,  // spends all the bot may spend
+    OwnIgnored,    // the crafter's own lots and held units do not answer the asks
+    RelistIgnored  // buys inputs for a product the crafter lists no more (its relist limit passed)
+};
+
+inline char const* FaultWord(Fault fault)
+{
+    switch (fault)
+    {
+        case Fault::AsksIgnored:
+            return "asks_ignored";
+        case Fault::NoMargin:
+            return "no_margin";
+        case Fault::ShareIgnored:
+            return "share_ignored";
+        case Fault::OwnIgnored:
+            return "own_ignored";
+        case Fault::RelistIgnored:
+            return "relist_ignored";
+        default:
+            return "none";
+    }
+}
+
+// Why a product's inputs were bought or not, a decision row's word
+enum class Reason : std::uint8_t
+{
+    Buy,
+    NoAsks,    // no ask left unbought in the window
+    Answered,  // the asks' units are answered: other sellers' offers within their price, the crafter's own
+    NoOffer,   // an input stands nowhere in the house
+    Margin,    // the proceeds do not beat the inputs by the margin
+    Share,     // not one cast's inputs within the share
+    GivenUp    // the crafter lists the product no more: its unsold steps on it passed the relist limit (EC47)
+};
+constexpr std::size_t REASON_COUNT = 7;
+constexpr std::array<char const*, REASON_COUNT> REASON_WORDS = {"buy",    "no_asks", "answered", "no_offer",
+                                                                "margin", "share",   "given_up"};
+
+// What the crafter has of the product already, each unit an answer to an ask: its lots standing in the house whatever
+// their price and the units it carries unlisted with the products its held inputs make. Its sales are none: a purchase
+// ends its buyer's ask (EC47), so the asks left are buyers still wanting
+struct Own
+{
+    std::uint32_t standing{0};
+    std::uint32_t held{0};
+};
+
+// The units the asks still want: their units less the other sellers' standing units once the cheapest buyout lies
+// at or under the asks' price (Market::OpenAskedUnits, which counts every seller's) and less everything of the
+// crafter's own; 0 without asks. The crafter's lots stand in the published offers when the cheap ones are netted
+inline std::uint32_t OpenUnits(AuctionIndex::ItemEntry const& entry, Own const& own, Fault fault = Fault::None)
+{
+    if (entry.unmet.Empty())
+        return 0;
+    if (fault == Fault::OwnIgnored)
+        return Market::OpenAskedUnits(entry);
+    std::uint32_t const cheapest = entry.offers.cheapestUnitBuyout;
+    bool const answered = cheapest && cheapest <= Market::AskedEach(entry.unmet);
+    std::uint64_t const others = answered ? entry.offers.units - std::min(entry.offers.units, own.standing) : 0;
+    std::uint64_t const taken = others + own.standing + own.held;
+    return entry.unmet.units > taken ? static_cast<std::uint32_t>(entry.unmet.units - taken) : 0;
+}
+
+struct Input
+{
+    std::uint32_t askedUnits{0};       // the asks' units in the window (AuctionIndex::UnmetAsks::units)
+    std::uint32_t openUnits{0};        // OpenUnits
+    std::uint32_t productsPerCast{1};  // the recipe's products per cast
+    double proceedsPerCast{0.0};       // copper: a cast's products listed (EC19's SaleProceeds), cut and deposit off
+    double inputsPerCast{0.0};         // copper: a cast's inputs at the visit's cheapest offers; 0 one stands nowhere
+    std::uint64_t spendable{0};        // copper the bot may spend at the visit (AuctionRules::Spendable)
+    std::uint64_t committed{0};        // copper of the share the visit's earlier products' inputs took
+    // The crafter would list the product: its unsold steps on it (AuctionRules::StepsOf, all of them) within the relist
+    // limit. Past it the seller holds or vendors every lot of it (WithinRelistLimit, StockWorthWithin), so what its
+    // inputs make would go to a vendor (EC47)
+    bool lists{true};
+};
+
+struct Choice
+{
+    std::uint32_t casts{0};     // casts whose inputs to buy
+    double priceRatio{0.0};     // an input's unit price may rise to this times the one it was weighed at
+    std::uint64_t spendCap{0};  // copper: the most the casts' inputs cost, each input at its ratio's price
+    Reason reason{Reason::NoAsks};
+};
+
+// The casts whose inputs a crafter buys for a product: none without asks, for asks the crafter's own answer, for a
+// product it lists no more, where an input stands nowhere or the proceeds do not beat the inputs by the margin; else
+// the casts of the units asked, at most a lot (Market::MAX_LOT products), within the share of what the bot may spend
+// less what the visit took before. Each input's price may rise to its ratio before the margin is gone, and the share is
+// counted at those prices, so what the casts' inputs cost never passes it
+inline Choice Decide(Input const& in, Fault fault = Fault::None, double margin = MARGIN, double share = SHARE)
+{
+    Choice choice;
+    std::uint32_t const each = std::max<std::uint32_t>(in.productsPerCast, 1);
+    std::uint32_t const units = fault == Fault::AsksIgnored ? Market::MAX_LOT : std::min(in.openUnits, Market::MAX_LOT);
+    if (!units)
+    {
+        choice.reason = in.askedUnits ? Reason::Answered : Reason::NoAsks;
+        return choice;
+    }
+    if (!in.lists && fault != Fault::RelistIgnored)
+    {
+        choice.reason = Reason::GivenUp;
+        return choice;
+    }
+    if (!(in.inputsPerCast > 0.0))
+    {
+        choice.reason = Reason::NoOffer;
+        return choice;
+    }
+    double const kept = fault == Fault::NoMargin ? 0.0 : std::max(margin, 0.0);
+    if (!(in.proceedsPerCast > in.inputsPerCast * (1.0 + kept)))
+    {
+        choice.reason = Reason::Margin;
+        return choice;
+    }
+    choice.priceRatio = in.proceedsPerCast / (in.inputsPerCast * (1.0 + kept));
+    double const castCap = in.inputsPerCast * choice.priceRatio;  // the proceeds less the margin: a cast's most
+    double const budget = fault == Fault::ShareIgnored
+                              ? static_cast<double>(in.spendable)
+                              : std::floor(std::clamp(share, 0.0, 1.0) * static_cast<double>(in.spendable));
+    double const left = std::max(budget - static_cast<double>(in.committed), 0.0);
+    double const byShare = std::floor(left / castCap);
+    std::uint32_t const wanted = (units + each - 1) / each;
+    choice.casts = byShare >= wanted ? wanted : static_cast<std::uint32_t>(std::max(byShare, 0.0));
+    if (!choice.casts)
+    {
+        choice.reason = Reason::Share;
+        return choice;
+    }
+    choice.spendCap = static_cast<std::uint64_t>(std::floor(castCap * choice.casts));
+    choice.reason = Reason::Buy;
+    return choice;
+}
+
+// The most one unit of an input weighed at `unitPrice` may cost under the choice: its price raised by the ratio
+inline std::uint32_t LimitEach(std::uint32_t unitPrice, Choice const& choice)
+{
+    double const limit = std::floor(static_cast<double>(unitPrice) * choice.priceRatio);
+    return limit >= static_cast<double>(std::numeric_limits<std::uint32_t>::max())
+               ? std::numeric_limits<std::uint32_t>::max()
+               : static_cast<std::uint32_t>(std::max(limit, 0.0));
+}
+}  // namespace SaleInputs
+
+#endif

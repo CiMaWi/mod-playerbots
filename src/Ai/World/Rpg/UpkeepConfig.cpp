@@ -6,18 +6,8 @@
 
 #include "UpkeepConfig.h"
 
-#include <array>
-
-#include "ConfigTable.h"
-
-namespace
+UpkeepConfig& UpkeepConfigStorage()
 {
-using UpkeepRow = ConfigRow<UpkeepConfig>;
-
-// HandoutShare: a test switch for comparisons and forced checks (0-100)
-constexpr std::array<UpkeepRow, 1> UpkeepRows = {{
-    {"HandoutShare", &UpkeepConfig::HandoutShare, 0, 100, ConfigKind::Test},
-}};
-}  // namespace
-
-ConfigFamily<UpkeepConfig> const UpkeepFamily{"Playerbots.Upkeep.", UpkeepRows};
+    static UpkeepConfig values;
+    return values;
+}

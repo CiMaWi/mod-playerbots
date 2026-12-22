@@ -12,11 +12,17 @@
 
 #include "Define.h"
 #include "WorldLogConfig.h"
-#include "WorldLogFormat.h"
-#include "WorldLogRecorder.h"
+#include "WorldLogTypes.h"
 
 class ChatHandler;
 class Player;
+
+namespace WorldLogFormat
+{
+struct FocusPoint;
+struct RecorderSettings;
+struct Settings;
+}  // namespace WorldLogFormat
 
 // The world log's server side: its options (Playerbots.WorldLog.*, a config table family, WorldLogConfig.h), the rows'
 // clock and the console commands. On when Playerbots.WorldLog.Dir is set at startup (the hub's ac.js sets it to the
@@ -48,6 +54,12 @@ uint64 NowMs();
 // log is off. choice, reason and the alternatives' words must outlive the call only (literals in practice).
 void Decision(Player* bot, WorldLogFormat::DecisionKind kind, std::string_view choice, std::string_view reason,
               float value, WorldLogFormat::Alternatives const& alternatives = {}, uint32 ref = 0);
+// The same row for the bot whose guid's counter is botKey (a hook on another thread that holds no live Player of it)
+void Decision(uint32 botKey, WorldLogFormat::DecisionKind kind, std::string_view choice, std::string_view reason,
+              float value, WorldLogFormat::Alternatives const& alternatives = {}, uint32 ref = 0);
+// The same row with bot 0: a server's decision that concerns no bot (the level-1 stream's waits)
+void ServerDecision(WorldLogFormat::DecisionKind kind, std::string_view choice, std::string_view reason, float value,
+                    WorldLogFormat::Alternatives const& alternatives = {}, uint32 ref = 0);
 
 bool HandleSelftestCommand(ChatHandler* handler, char const* args);
 // WL8: "playerbots worldlog case <bot>": a case of the named bot at its next position push (trigger mark, detail

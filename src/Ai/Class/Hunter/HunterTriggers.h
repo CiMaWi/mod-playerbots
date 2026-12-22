@@ -76,14 +76,6 @@ public:
     bool IsActive() override;
 };
 
-class HunterHasAmmoTrigger : public AmmoCountTrigger
-{
-public:
-    HunterHasAmmoTrigger(PlayerbotAI* botAI) : AmmoCountTrigger(botAI, "ammo", 1, 10) {}
-
-    bool IsActive() override;
-};
-
 // Cooldown Triggers
 
 class RapidFireTrigger : public BoostTrigger
@@ -102,44 +94,17 @@ class IntimidationTrigger : public BuffTrigger
 {
 public:
     IntimidationTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "intimidation") {}
-};
 
-class KillCommandTrigger : public BuffTrigger
-{
-public:
-    KillCommandTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "kill command") {}
+    // CF.307 (4): with an able tank the pet makes no deliberate threat
     bool IsActive() override;
-};
-
-class LockAndLoadTrigger : public BuffTrigger
-{
-public:
-    LockAndLoadTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "lock and load") {}
-
-    bool IsActive() override
-    {
-        return botAI->HasAura("lock and load", botAI->GetBot());
-    }
 };
 
 // CC Triggers
 
-class FreezingTrapTrigger : public HasCcTargetTrigger
+class ConcussiveShotOnSnareTargetTrigger : public RelieveTargetTrigger
 {
 public:
-    FreezingTrapTrigger(PlayerbotAI* botAI) : HasCcTargetTrigger(botAI, "freezing trap") {}
-};
-
-class ConcussiveShotOnSnareTargetTrigger : public SnareTargetTrigger
-{
-public:
-    ConcussiveShotOnSnareTargetTrigger(PlayerbotAI* botAI) : SnareTargetTrigger(botAI, "concussive shot") {}
-};
-
-class ScareBeastTrigger : public HasCcTargetTrigger
-{
-public:
-    ScareBeastTrigger(PlayerbotAI* botAI) : HasCcTargetTrigger(botAI, "scare beast") {}
+    ConcussiveShotOnSnareTargetTrigger(PlayerbotAI* botAI) : RelieveTargetTrigger(botAI, "concussive shot") {}
 };
 
 class SilencingShotTrigger : public InterruptSpellTrigger
@@ -150,31 +115,10 @@ public:
 
 // DoT/Debuff Triggers
 
-class HuntersMarkTrigger : public DebuffTrigger
-{
-public:
-    HuntersMarkTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "hunter's mark", 1, true, 0.5f) {}
-    bool IsActive() override { return BuffTrigger::IsActive(); }
-};
-
-class ExplosiveShotTrigger : public DebuffTrigger
-{
-public:
-    ExplosiveShotTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "explosive shot", 1, true) {}
-    bool IsActive() override { return BuffTrigger::IsActive(); }
-};
-
 class BlackArrowTrigger : public DebuffTrigger
 {
 public:
     BlackArrowTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "black arrow", 1, true) {}
-    bool IsActive() override;
-};
-
-class HunterNoStingsActiveTrigger : public DebuffTrigger
-{
-public:
-    HunterNoStingsActiveTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "no stings") {}
     bool IsActive() override;
 };
 
@@ -193,22 +137,10 @@ public:
     AutoShotTrigger(PlayerbotAI* botAI) : Trigger(botAI, "auto shot") {}
 };
 
-class MisdirectionOnMainTankTrigger : public BuffOnMainTankTrigger
-{
-public:
-    MisdirectionOnMainTankTrigger(PlayerbotAI* botAI) : BuffOnMainTankTrigger(botAI, "misdirection", true) {}
-};
-
 class TargetRemoveEnrageTrigger : public TargetAuraDispelTrigger
 {
 public:
     TargetRemoveEnrageTrigger(PlayerbotAI* botAI) : TargetAuraDispelTrigger(botAI, "tranquilizing shot", DISPEL_ENRAGE) {}
-};
-
-class TargetRemoveMagicTrigger : public TargetAuraDispelTrigger
-{
-public:
-    TargetRemoveMagicTrigger(PlayerbotAI* botAI) : TargetAuraDispelTrigger(botAI, "tranquilizing shot", DISPEL_MAGIC) {}
 };
 
 class ImmolationTrapNoCdTrigger : public SpellNoCooldownTrigger
@@ -228,20 +160,5 @@ END_TRIGGER()
 
 BEGIN_TRIGGER(HunterPetNotHappy, Trigger)
 END_TRIGGER()
-
-class VolleyChannelCheckTrigger : public Trigger
-{
-public:
-    VolleyChannelCheckTrigger(PlayerbotAI* botAI, uint32 minEnemies = 2)
-        : Trigger(botAI, "volley channel check"), minEnemies(minEnemies)
-    {
-    }
-
-    bool IsActive() override;
-
-protected:
-    uint32 minEnemies;
-    static const std::set<uint32> VOLLEY_SPELL_IDS;
-};
 
 #endif

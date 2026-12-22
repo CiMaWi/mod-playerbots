@@ -10,10 +10,12 @@
 #include <chrono>
 #include <iterator>
 
+#include "BotWatch.h"
 #include "BridgePerception.h"
 #include "BridgeTexts.h"
-#include "CensusMgr.h"
+#include "EventLog.h"
 #include "EventLogFormat.h"
+#include "EventWanted.h"
 #include "Group.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
@@ -25,9 +27,7 @@ namespace
 using StarterRules::Kind;
 
 static_assert(std::size(BridgeTexts::Starters::SENTENCES) == StarterRules::KIND_COUNT, "a starter sentence per kind");
-
-constexpr char const* EVENT_STARTER = "Starter";
-constexpr char const* EVENT_STARTER_DROP = "StarterDrop";
+static_assert(std::size(BridgeTexts::Starters::DETAIL_LEADS) == StarterRules::KIND_COUNT, "a detail lead per kind");
 
 uint64 NowMs()
 {
@@ -99,19 +99,58 @@ void StarterMgr::OnLogout(Player* player)
 
     std::lock_guard<std::mutex> guard(_lock);
     _listeners.erase(std::remove(_listeners.begin(), _listeners.end(), player->GetGUID()), _listeners.end());
-    _queues.erase(player->GetGUID().GetCounter());
+    _inbox.Forget(player->GetGUID().GetCounter());
     _online.store(static_cast<uint32>(_listeners.size()), std::memory_order_release);
 }
 
-void StarterMgr::OnEvent(Player* bot, std::string_view type, std::string_view source, uint32 id, int64 amount)
+bool Starters::Online() { return StarterMgr::Instance().Online(); }
+
+void StarterMgr::OnEvent(Player* bot, EventLog::EventType type, std::string_view source, uint32 id, int64 amount)
 {
-    if (!_online.load(std::memory_order_acquire) || !bot)
+    if (!Online() || !bot)
         return;
 
     StarterRules::Row const* row = StarterRules::RowFor(type);
     if (!row || IsRealPlayer(bot) || !bot->IsInWorld())
         return;
 
+    Offer(bot, *row, FactsOf(row->StarterKind, source, id, amount));
+}
+
+void StarterMgr::OnWish(Player* bot, StarterRules::Kind kind, std::string_view what)
+{
+    if (!Online() || !bot || IsRealPlayer(bot) || !bot->IsInWorld())
+        return;
+
+    std::size_t const index = static_cast<std::size_t>(kind);
+    if (index >= StarterRules::KIND_COUNT || (kind != Kind::Wish && kind != Kind::Suggest))
+        return;
+
+    Offer(bot, StarterRules::TABLE[index], {}, nullptr, StarterRules::Scope::Whisper, what);
+}
+
+void StarterMgr::OnAnswer(Player* bot, Player* person, std::string_view reply)
+{
+    if (!Online() || !bot || !person || IsRealPlayer(bot) || !bot->IsInWorld())
+        return;
+
+    Offer(bot, StarterRules::TABLE[static_cast<std::size_t>(Kind::Answer)], {}, person, StarterRules::Scope::Whisper,
+          reply);
+}
+
+void StarterMgr::OnAsk(Player* bot, Player* person, bool yell)
+{
+    if (!Online() || !bot || !person || IsRealPlayer(bot) || !bot->IsInWorld())
+        return;
+
+    Offer(bot, StarterRules::TABLE[static_cast<std::size_t>(Kind::Ask)], {}, person,
+          yell ? StarterRules::Scope::Yell : StarterRules::Scope::Whisper);
+}
+
+void StarterMgr::Offer(Player* bot, StarterRules::Row const& rowRef, StarterRules::Facts const& facts, Player* to,
+                       StarterRules::Scope toScope, std::string_view detail)
+{
+    StarterRules::Row const* row = &rowRef;
     std::vector<ObjectGuid> listeners;
     {
         std::lock_guard<std::mutex> guard(_lock);
@@ -122,10 +161,18 @@ void StarterMgr::OnEvent(Player* bot, std::string_view type, std::string_view so
     StarterRules::Seen seen;
     ObjectGuid heard;
     Group* const group = bot->GetGroup();
-    for (ObjectGuid const& guid : listeners)
+    if (to && to->IsInWorld())
+    {
+        seen.Perceived = true;
+        seen.Where = toScope;
+        seen.ScopeKey = bot->GetGUID().GetCounter();
+        heard = to->GetGUID();
+    }
+    for (ObjectGuid const& guid : to ? std::vector<ObjectGuid>{} : listeners)
     {
         Player* const player = ObjectAccessor::FindConnectedPlayer(guid);
-        if (!player || !player->IsInWorld())
+        // A watcher (BotWatch) is an observer at the bot's side, not a player it meets
+        if (!player || !player->IsInWorld() || BotWatch::IsWatcher(player))
             continue;
 
         if (group && group->IsMember(guid))
@@ -146,7 +193,6 @@ void StarterMgr::OnEvent(Player* bot, std::string_view type, std::string_view so
         }
     }
 
-    StarterRules::Facts const facts = FactsOf(row->StarterKind, source, id, amount);
     uint32 const botId = bot->GetGUID().GetCounter();
     uint64 const now = NowMs();
     StarterRules::Verdict verdict;
@@ -158,25 +204,37 @@ void StarterMgr::OnEvent(Player* bot, std::string_view type, std::string_view so
             _book.Note(botId, seen, row->StarterKind, now);
             // The listener may have logged out since the copy: its queue then waits for nobody
             if (std::find(_listeners.begin(), _listeners.end(), heard) != _listeners.end())
-                _queues[heard.GetCounter()].Push({botId, row->StarterKind, verdict.Salience, seen.Where, now});
+            {
+                StarterRules::Entry entry;
+                entry.Bot = botId;
+                entry.StarterKind = row->StarterKind;
+                entry.Salience = verdict.Salience;
+                entry.Where = seen.Where;
+                entry.AtMs = now;
+                entry.Detail = std::string(detail.substr(0, StarterRules::DETAIL_MAX));
+                _inbox.Push(heard.GetCounter(), std::move(entry));
+            }
         }
     }
 
-    // The rows go out after the lock: Emit comes back through CensusMgr::OnEvent, which finds no row for them
+    // The rows go out after the lock: Emit comes back through WorldLogWriter::OnEvent, which finds no row for them
     if (verdict.Result == StarterRules::Outcome::Offer)
-        EventLog::Emit(bot, EVENT_STARTER, StarterRules::Word(row->StarterKind), verdict.Salience,
+        EventLog::Emit(bot, EventLog::EventType::Starter, StarterRules::Word(row->StarterKind), verdict.Salience,
                        static_cast<int64>(seen.Where));
     else if (verdict.Result == StarterRules::Outcome::Drop)
-        EventLog::Emit(bot, EVENT_STARTER_DROP, StarterRules::Word(verdict.Why), verdict.Salience,
+        EventLog::Emit(bot, EventLog::EventType::StarterDrop, StarterRules::Word(verdict.Why), verdict.Salience,
                        static_cast<int64>(row->StarterKind));
 }
 
-std::vector<StarterRules::Entry> StarterMgr::Queued(ObjectGuid listener) const
+std::vector<StarterRules::Entry> StarterMgr::Queued(ObjectGuid listener) const { return Since(listener, 0); }
+
+std::vector<StarterRules::Entry> StarterMgr::Since(ObjectGuid listener, uint64 afterSeq) const
+{
+    return _inbox.Since(listener.GetCounter(), afterSeq);
+}
+
+std::vector<ObjectGuid> StarterMgr::Listeners() const
 {
     std::lock_guard<std::mutex> guard(_lock);
-    auto const found = _queues.find(listener.GetCounter());
-    if (found == _queues.end())
-        return {};
-
-    return {found->second.Entries().begin(), found->second.Entries().end()};
+    return _listeners;
 }

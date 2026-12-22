@@ -6,9 +6,11 @@
 
 #include "TargetValue.h"
 #include "CombatManager.h"
+#include "CombatTarget.h"
 #include "LastMovementValue.h"
 #include "ObjectGuid.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "RtiTargetValue.h"
 #include "ScriptedCreature.h"
 #include "Strategy.h"
@@ -17,7 +19,22 @@
 GuidSet GatherStrategyTargetExclusions(PlayerbotAI* botAI, TargetValueExclusionType type)
 {
     GuidSet exclusions;
-    if (!botAI || !botAI->HasTargetExclusions())
+    if (!botAI)
+        return exclusions;
+
+    // The picks' seam (CF.88, I-C9): the attack and debuff picks leave out every attacker the predicate refuses for
+    // its control; the crowd-control picks do not ask this, and area counts (Aoe) still count such a unit (CF14's)
+    if (type != TargetValueExclusionType::Aoe)
+    {
+        for (ObjectGuid const guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("attackers")->Get())
+        {
+            Unit* unit = botAI->GetUnit(guid);
+            if (unit && CombatTarget::RefusedForControl(botAI, unit))
+                exclusions.insert(guid);
+        }
+    }
+
+    if (!botAI->HasTargetExclusions())
         return exclusions;
 
     for (auto const& strategyName : botAI->GetStrategies(BOT_STATE_COMBAT))
@@ -80,11 +97,10 @@ bool FindNonCcTargetStrategy::IsCcTarget(Unit* attacker)
 {
     if (Group* group = botAI->GetBot()->GetGroup())
     {
-        Group::MemberSlotList const& groupSlot = group->GetMemberSlots();
-        for (Group::member_citerator itr = groupSlot.begin(); itr != groupSlot.end(); itr++)
+        // The members within the reach: a far bot's "rti cc target" is another task's value (map chunks MC27)
+        for (Player* member : ReachRule::MembersInReach(botAI->GetBot()))
         {
-            Player* member = ObjectAccessor::FindPlayer(itr->guid);
-            if (!member || !member->IsAlive())
+            if (!member->IsAlive())
                 continue;
 
             if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(member))

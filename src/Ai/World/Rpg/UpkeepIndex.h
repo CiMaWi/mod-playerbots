@@ -125,6 +125,7 @@ struct UpkeepItemFacts
     std::uint32_t requiredFactionRank{0};
     std::uint32_t ammoDamage{0};  // projectiles: AmmoDamageOf, as ItemUsageValue compares ammo
     bool tool{false};             // a profession tool (ProfessionRules::TOOLS, set by the gather): UpkeepStock::Tool
+    bool restores{true};          // a food or drink restores health or mana (ItemUse::Restores, NE8a): a wine does not
 };
 
 // Ammo damage x 1000 as the stock and the item usage compare it: (Damage[0] min + max) x 1000 / 2, truncated
@@ -139,7 +140,7 @@ constexpr std::uint8_t DietBit(std::uint32_t foodType)
 }
 
 // The stock kinds an item counts for, a bit per UpkeepStock; Reagent needs the class reagent list
-// (UpkeepIndex::KindsOf)
+// (UpkeepIndex::KindsOf). Food and water only when the item restores something (NE8a: a wine is no water)
 constexpr StockMask StockKinds(UpkeepItemFacts const& item)
 {
     using namespace UpkeepItem;
@@ -147,9 +148,9 @@ constexpr StockMask StockKinds(UpkeepItemFacts const& item)
     bool const consumable = item.itemClass == CLASS_CONSUMABLE;
     if (consumable && (item.subClass == SUBCLASS_FOOD || item.subClass == SUBCLASS_CONSUMABLE))
     {
-        if (item.spellCategory == CATEGORY_FOOD)
+        if (item.spellCategory == CATEGORY_FOOD && item.restores)
             kinds |= StockBit(UpkeepStock::Food);
-        else if (item.spellCategory == CATEGORY_DRINK)
+        else if (item.spellCategory == CATEGORY_DRINK && item.restores)
             kinds |= StockBit(UpkeepStock::Water);
     }
     if (DietBit(item.foodType))
@@ -249,26 +250,7 @@ struct WeaponSkillFacts
 struct ReagentUse
 {
     std::uint32_t item{0};
-    std::uint8_t cls{0};       // a class whose trainer spells use it
-    std::uint32_t spellId{0};  // the class trainer spell that uses it, or teaches the spell that does
-};
-
-// A class trainer spell that uses a reagent: its position in the class's list, so the snapshot's known bits tell
-// whether the bot can cast it (UpkeepIndex::ReagentSpells)
-struct ReagentSpell
-{
-    std::uint8_t cls{0};
-    std::uint32_t item{0};
-    std::uint32_t position{0};
-
-    bool operator<(ReagentSpell const& other) const
-    {
-        return std::tie(cls, item, position) < std::tie(other.cls, other.item, other.position);
-    }
-    bool operator==(ReagentSpell const& other) const
-    {
-        return cls == other.cls && item == other.item && position == other.position;
-    }
+    std::uint8_t cls{0};  // a class with a spell that uses it
 };
 
 // A spawn of a tameable beast (WU21b, §3.11): a creature template the core lets a hunter tame
@@ -436,7 +418,6 @@ public:
     std::vector<UpkeepTrainer> trainers;  // by key
     std::array<std::vector<VendorOffer>, UPKEEP_STOCK_COUNT> offers;      // by required level, item, vendor
     std::vector<std::pair<std::uint32_t, std::uint32_t>> reagentClasses;  // item, class mask; by item
-    std::vector<ReagentSpell> reagentSpells;                              // by class, item and position
     std::vector<WeaponSkill> weaponSkills;                                // by skill line
     // (spell, trainer key) of every tradeskill trainer's spell, sorted: who teaches a profession's rank or recipe
     std::vector<std::pair<std::uint32_t, std::uint32_t>> tradeskillTeachers;
@@ -527,6 +508,23 @@ public:
         return it != tradeskillTaught.end() && it->first == spellId ? it->second : 0;
     }
 
+    // The skill rank the lowest tradeskill trainer's row for this spell asks of the learner (its ReqSkillRank), 0 when
+    // no tradeskill trainer lists the spell or the row asks none
+    std::uint32_t TradeskillRank(std::uint32_t spellId) const
+    {
+        std::uint32_t const key = TradeskillTrainer(spellId);
+        if (!key)
+            return 0;
+        auto const trainer =
+            std::lower_bound(trainers.begin(), trainers.end(), key,
+                             [](UpkeepTrainer const& entry, std::uint32_t id) { return entry.key < id; });
+        if (trainer == trainers.end() || trainer->key != key || trainer->list >= lists.size())
+            return 0;
+        TrainerList const& list = lists[trainer->list];
+        std::size_t const position = list.Find(spellId);
+        return position != TrainerList::NOT_FOUND ? list.spells[position].reqSkillRank : 0;
+    }
+
     // A trainer key that teaches a weapon skill: a weapon master, not a profession trainer
     bool WeaponMaster(std::uint32_t key) const
     {
@@ -544,18 +542,7 @@ public:
         return it != reagentClasses.end() && it->first == item ? it->second : 0;
     }
 
-    // The class's trainer spells that use the reagent, as a range of reagentSpells (empty: none does)
-    std::pair<std::vector<ReagentSpell>::const_iterator, std::vector<ReagentSpell>::const_iterator> ReagentSpells(
-        std::uint8_t cls, std::uint32_t item) const
-    {
-        auto const first = std::lower_bound(reagentSpells.begin(), reagentSpells.end(), ReagentSpell{cls, item, 0});
-        auto last = first;
-        while (last != reagentSpells.end() && last->cls == cls && last->item == item)
-            ++last;
-        return {first, last};
-    }
-
-    // StockKinds plus Reagent when the class's trainer spells use the item
+    // StockKinds plus Reagent when a spell of the class uses the item
     StockMask KindsOf(UpkeepItemFacts const& item, std::uint8_t cls) const
     {
         StockMask kinds = StockKinds(item);
@@ -571,7 +558,6 @@ public:
         std::size_t bytes = sizeof(UpkeepIndex) + lists.capacity() * sizeof(TrainerList) +
                             trainers.capacity() * sizeof(UpkeepTrainer) +
                             reagentClasses.capacity() * sizeof(std::pair<std::uint32_t, std::uint32_t>) +
-                            reagentSpells.capacity() * sizeof(ReagentSpell) +
                             (tradeskillTeachers.capacity() + tradeskillTaught.capacity()) *
                                 sizeof(std::pair<std::uint32_t, std::uint32_t>);
         for (TrainerList const& list : lists)
@@ -801,17 +787,6 @@ private:
                 reagentClasses.push_back({item, mask});
         reagentClasses.shrink_to_fit();
         stats.reagentItems = static_cast<std::uint32_t>(reagentClasses.size());
-        // The positions in the class lists (built before) of the spells that use each reagent
-        for (ReagentUse const& use : input.reagents)
-        {
-            TrainerList const* list = use.item && use.spellId ? ClassList(use.cls) : nullptr;
-            std::size_t const position = list ? list->Find(use.spellId) : TrainerList::NOT_FOUND;
-            if (position != TrainerList::NOT_FOUND)
-                reagentSpells.push_back({use.cls, use.item, static_cast<std::uint32_t>(position)});
-        }
-        std::sort(reagentSpells.begin(), reagentSpells.end());
-        reagentSpells.erase(std::unique(reagentSpells.begin(), reagentSpells.end()), reagentSpells.end());
-        reagentSpells.shrink_to_fit();
     }
 
     void BuildOffers(UpkeepGather const& input)

@@ -7,9 +7,15 @@
 #include "Playerbots.h"
 #include "AcquaintanceMgr.h"
 #include "ArenaTeamFormation.h"
+#include "AssemblyMgr.h"
+#include "AuctionIndex.h"
+#include "AuctionReference.h"
 #include "BankMailState.h"
 #include "BattleGroundTactics.h"
 #include "BattlefieldScript.h"
+#include "BotEvents.h"
+#include "BotKind.h"
+#include "BotLinkCensus.h"
 #include "BotPastMgr.h"
 #include "BotProfessionMgr.h"
 #include "BotProfileMgr.h"
@@ -17,56 +23,231 @@
 #include "BotStores.h"
 #include "BotTraitMgr.h"
 #include "BotTravel.h"
+#include "BotWatch.h"
+#include "EarnFeed.h"
 #include "BridgeNameIndex.h"
 #include "CcTacticStrategy.h"
+#include "CombatRecord.h"
 #include "Channel.h"
 #include "ChatCommandLine.h"
 #include "CheckMountStateAction.h"
 #include "Config.h"
 #include "BuiltInConfig.h"
 #include "DBUpdater.h"
+#include "Awareness.h"
+#include "DangerRules.h"
 #include "DatabaseEnv.h"
 #include "DefensiveTacticStrategy.h"
+#include "DungeonCatalog.h"
+#include "DungeonOffer.h"
+#include "DungeonRunMgr.h"
+#include "DungeonVisits.h"
 #include "FlightMap.h"
 #include "FocusStrategy.h"
+#include "FriendMgr.h"
 #include "PlayerbotsDatabase.h"
+#include "RouteCheck.h"
 #include "PlayerbotsRequiredTables.h"
 #include <mysqld_error.h>
+#include "ArenaOnlyConfig.h"
+#include "GatherLive.h"
 #include "GatherNodeMgr.h"
 #include "GlobalScript.h"
+#include "GroupPlaces.h"
+#include "GroupPurposeMgr.h"
 #include "GuildTaskMgr.h"
 #include "ItemUseIndex.h"
 #include "LabCopies.h"
 #include "LadderMgr.h"
+#include "LoadoutBuy.h"
+#include "LoadoutStore.h"
+#include "LoadoutSwap.h"
+#include "LootAction.h"
 #include "LootObjectStack.h"
 #include "MatchLog.h"
 #include "Matchmaker.h"
 #include "NaturalCast.h"
 #include "NaturalTrace.h"
+#include "PathGenerator.h"
+#include "CornerSearchTally.h"
+#include "TestOrders.h"
 #include "PerfMonitor.h"
 #include "PlayerScript.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotCommandScript.h"
 #include "PlayerbotGuildMgr.h"
 #include "PlayerbotSpellRepository.h"
+#include "PlannerFishing.h"
 #include "PlannerRecipes.h"
 #include "PlannerService.h"
 #include "PlayerbotWorldThreadProcessor.h"
 #include "PvpGearMgr.h"
 #include "PvpTest.h"
 #include "QuestFailRecord.h"
+#include "QuestGroupBoard.h"
 #include "PvpTestUtil.h"
 #include "RandomPlayerbotMgr.h"
+#include "Scene.h"
 #include "ScriptMgr.h"
 #include "ServerScript.h"
 #include "SessionScript.h"
-#include "CensusMgr.h"
+#include "Stage.h"
+#include "StallLog.h"
+#include "WorldLogBotState.h"
+#include "WorldLogWriter.h"
 #include "TestPlayer.h"
-#include "ThreadCheck.h"
+#include "WorldThread.h"
 #include "RouteService.h"
 #include "TravelGraph.h"
+#include "UnreachedSpawns.h"
 #include "WorldScript.h"
+#include "WorldTravelConfig.h"
 #include "cmath"
+
+namespace
+{
+// PathGenerator::CalculatePathTimeHook: the core's path finder (every unit's path answer, bots' or not) as a
+// PerfMonitor row while the monitor is on. Rows are never freed, so the row's pointer is kept once found.
+void RecordCalculatePath(uint32 microseconds)
+{
+    if (!PerfMonitor::IsEnabled())
+        return;
+
+    static std::atomic<PerformanceData*> row{nullptr};
+    PerformanceData* data = row.load(std::memory_order_acquire);
+    if (!data)
+    {
+        data = PerfMonitor::instance().acquire(PERF_MON_TOTAL, "PathGenerator::CalculatePath");
+        row.store(data, std::memory_order_release);
+    }
+
+    if (data)
+        data->Record(microseconds);
+}
+
+// PathGenerator::CornerSearchHook: every corner search (pathing PA115a; every unit's since PA115d1), on the caller's
+// thread. The thread's tally and a test's corner walk count the bots' searches always. While the monitor is on, each
+// search is two rows of its kind of unit (bot; player: a real one; pet: a creature that is a pet or that a player
+// controls; creature): "CornerPath::FindPath <kind>" (samples = searches, their time) and "CornerPath::FindPath nodes
+// <kind>" (the same samples; the nodes made stand where a row has its microseconds), and for a search that refused
+// its start or its end as no place on the floor "CornerPath::FindPath refused <kind>" (samples = refusals; the core
+// tells only the first 20 in full, pathing G503). A region search (PathGenerator::CalculateRegionPath, pathing PA.40)
+// counts in these rows and again in "CornerPath::FindRegion <kind>" and "CornerPath::FindRegion nodes <kind>".
+// By the caller (PathGenerator::SetCaller; pathing PA158, the words of SearchBound.h): "CornerPath::FindPath cut
+// <caller>" (a search cut at the node limit), "CornerPath::FindPath bound <caller>" (a bounded caller's search that
+// found no way within the search bound) and "CornerPath::FindPath range <caller>" (a bounded caller over the range:
+// no search ran, and it counts in no other row).
+void RecordCornerSearch(PathGenerator::CornerSearch const& search)
+{
+    namespace CP = Acore::CornerPath;
+    if (search.bot && !search.refused)
+    {
+        CornerSearchTally::Tally& tally = CornerSearchTally::OfThread();
+        ++tally.searches;
+        tally.nodes += search.nodes;
+        tally.lastStatus = search.status;
+        tally.lastMicroseconds = search.microseconds;
+        if (search.source)
+            TravelOrders::CountCornerSearch(search.source->GetGUID().GetRawValue(), search.status, search.nodes,
+                                            search.microseconds, search.mapYards);
+    }
+
+    if (!PerfMonitor::IsEnabled())
+        return;
+
+    enum Kind : uint8
+    {
+        BOT,
+        PLAYER,
+        PET,
+        CREATURE,
+        KINDS
+    };
+    static constexpr char const* TIME_ROWS[KINDS] = {"CornerPath::FindPath bot", "CornerPath::FindPath player",
+                                                     "CornerPath::FindPath pet", "CornerPath::FindPath creature"};
+    static constexpr char const* NODE_ROWS[KINDS] = {
+        "CornerPath::FindPath nodes bot", "CornerPath::FindPath nodes player", "CornerPath::FindPath nodes pet",
+        "CornerPath::FindPath nodes creature"};
+    static constexpr char const* REFUSED_ROWS[KINDS] = {
+        "CornerPath::FindPath refused bot", "CornerPath::FindPath refused player", "CornerPath::FindPath refused pet",
+        "CornerPath::FindPath refused creature"};
+    constexpr uint8 CORNER_BAD_INPUT = 3;  // Acore::CornerPath::Status::BAD_INPUT
+    static std::atomic<PerformanceData*> timeRows[KINDS]{};
+    static std::atomic<PerformanceData*> nodeRows[KINDS]{};
+    static std::atomic<PerformanceData*> refusedRows[KINDS]{};
+    static constexpr char const* REGION_TIME_ROWS[KINDS] = {
+        "CornerPath::FindRegion bot", "CornerPath::FindRegion player", "CornerPath::FindRegion pet",
+        "CornerPath::FindRegion creature"};
+    static constexpr char const* REGION_NODE_ROWS[KINDS] = {
+        "CornerPath::FindRegion nodes bot", "CornerPath::FindRegion nodes player", "CornerPath::FindRegion nodes pet",
+        "CornerPath::FindRegion nodes creature"};
+    static std::atomic<PerformanceData*> regionTimeRows[KINDS]{};
+    static std::atomic<PerformanceData*> regionNodeRows[KINDS]{};
+    Kind kind = CREATURE;
+    if (search.bot)
+        kind = BOT;
+    else if (search.source && search.source->IsPlayer())
+        kind = PLAYER;
+    else if (Creature const* creature = search.source ? search.source->ToCreature() : nullptr;
+             creature && (creature->IsPet() || creature->IsControlledByPlayer()))
+        kind = PET;
+
+    auto const row = [](std::atomic<PerformanceData*>& kept, char const* name)
+    {
+        PerformanceData* data = kept.load(std::memory_order_acquire);
+        if (!data)
+        {
+            data = PerfMonitor::instance().acquire(PERF_MON_TOTAL, name);
+            kept.store(data, std::memory_order_release);
+        }
+        return data;
+    };
+    // a caller's row of a family; its name is made once, at the row's first sample
+    auto const callerRow = [](std::atomic<PerformanceData*>& kept, char const* family, CP::Caller caller)
+    {
+        PerformanceData* data = kept.load(std::memory_order_acquire);
+        if (!data)
+        {
+            data = PerfMonitor::instance().acquire(
+                PERF_MON_TOTAL, std::string("CornerPath::FindPath ") + family + " " + CP::CallerWord(caller));
+            kept.store(data, std::memory_order_release);
+        }
+        return data;
+    };
+    static std::atomic<PerformanceData*> rangeRows[CP::CALLER_COUNT]{};
+    static std::atomic<PerformanceData*> cutRows[CP::CALLER_COUNT]{};
+    static std::atomic<PerformanceData*> boundRows[CP::CALLER_COUNT]{};
+    std::size_t const caller = std::size_t(search.caller);
+    if (search.refused)
+    {
+        if (PerformanceData* data = callerRow(rangeRows[caller], "range", search.caller))
+            data->Record(0);
+
+        return;
+    }
+
+    if (PerformanceData* data = row(timeRows[kind], TIME_ROWS[kind]))
+        data->Record(search.microseconds);
+    if (PerformanceData* data = row(nodeRows[kind], NODE_ROWS[kind]))
+        data->Record(search.nodes);
+    if (search.status == CORNER_BAD_INPUT)
+        if (PerformanceData* data = row(refusedRows[kind], REFUSED_ROWS[kind]))
+            data->Record(search.microseconds);
+    if (search.status == uint8(CP::Status::LIMIT))
+        if (PerformanceData* data = callerRow(cutRows[caller], "cut", search.caller))
+            data->Record(search.microseconds);
+    if (search.status == uint8(CP::Status::TOO_LONG) && CP::TakesRange(search.caller))
+        if (PerformanceData* data = callerRow(boundRows[caller], "bound", search.caller))
+            data->Record(search.microseconds);
+    if (search.region)
+    {
+        if (PerformanceData* data = row(regionTimeRows[kind], REGION_TIME_ROWS[kind]))
+            data->Record(search.microseconds);
+        if (PerformanceData* data = row(regionNodeRows[kind], REGION_NODE_ROWS[kind]))
+            data->Record(search.nodes);
+    }
+}
+}  // namespace
 
 class PlayerbotsDatabaseScript : public DatabaseScript
 {
@@ -132,6 +313,10 @@ public:
         if (!PlayerbotsRequiredTables::Check())
             return false;
 
+        // Known danger (awareness): read once before the world loads; a table without its generated rows refuses here
+        if (!DangerRules::Load())
+            return false;
+
         if (!PlayerbotsDatabase.PrepareStatements())
         {
             LOG_ERROR("server.playerbots", "Could not prepare statements of the playerbots database, see log for details.");
@@ -167,25 +352,18 @@ public:
 class PlayerbotsPlayerScript : public PlayerScript
 {
 public:
-    PlayerbotsPlayerScript() : PlayerScript("PlayerbotsPlayerScript", {
-        PLAYERHOOK_ON_LOGIN,
-        PLAYERHOOK_ON_BEFORE_LOGOUT,
-        PLAYERHOOK_ON_AFTER_UPDATE,
-        PLAYERHOOK_ON_CREATURE_KILL_CREDIT,
-        PLAYERHOOK_ON_BEFORE_PETITION_SIGN,
-        PLAYERHOOK_ON_BEFORE_CRITERIA_PROGRESS,
-        PLAYERHOOK_ON_BEFORE_ACHI_COMPLETE,
-        PLAYERHOOK_CAN_PLAYER_USE_PRIVATE_CHAT,
-        PLAYERHOOK_CAN_PLAYER_USE_GROUP_CHAT,
-        PLAYERHOOK_CAN_PLAYER_USE_GUILD_CHAT,
-        PLAYERHOOK_CAN_PLAYER_USE_CHANNEL_CHAT,
-        PLAYERHOOK_ON_GIVE_EXP,
-        PLAYERHOOK_ON_BEFORE_TELEPORT,
-        PLAYERHOOK_ON_MONEY_CHANGED,
-        PLAYERHOOK_ON_VICTIM_REWARD_AFTER,
-        PLAYERHOOK_ON_SPELL_CAST,
-        PLAYERHOOK_ON_SET_SKILL
-    }) {}
+    PlayerbotsPlayerScript()
+        : PlayerScript(
+              "PlayerbotsPlayerScript",
+              {PLAYERHOOK_ON_LOGIN, PLAYERHOOK_ON_LOAD_FROM_DB, PLAYERHOOK_ON_BEFORE_LOGOUT, PLAYERHOOK_ON_AFTER_UPDATE,
+               PLAYERHOOK_ON_CREATURE_KILL_CREDIT, PLAYERHOOK_ON_BEFORE_PETITION_SIGN,
+               PLAYERHOOK_ON_BEFORE_CRITERIA_PROGRESS, PLAYERHOOK_ON_BEFORE_ACHI_COMPLETE,
+               PLAYERHOOK_CAN_PLAYER_USE_PRIVATE_CHAT, PLAYERHOOK_CAN_PLAYER_USE_GROUP_CHAT,
+               PLAYERHOOK_CAN_PLAYER_USE_GUILD_CHAT, PLAYERHOOK_CAN_PLAYER_USE_CHANNEL_CHAT, PLAYERHOOK_ON_GIVE_EXP,
+               PLAYERHOOK_ON_BEFORE_TELEPORT, PLAYERHOOK_ON_MONEY_CHANGED, PLAYERHOOK_ON_VICTIM_REWARD_AFTER,
+               PLAYERHOOK_ON_SPELL_CAST, PLAYERHOOK_ON_SET_SKILL, PLAYERHOOK_ON_MAP_CHANGED})
+    {
+    }
 
     // The player's thread, every skill line set: a bot's profession learned or lost (WR2's ProfessionHeld row)
     void OnPlayerSetSkill(Player* player, uint32 skillId, uint32 value, uint32 /*max*/, uint32 /*step*/,
@@ -216,6 +394,8 @@ public:
 
     void OnPlayerMoneyChanged(Player* player, int32& amount) override
     {
+        EarnFeed::OnMoney(player, amount);  // economy EC4: the bot's income record (O(1), bots only)
+
         // Playerbots.ArenaOnly.Enable: a test bot's money should not change outside its matches; one line per change
         // (rare), so the cause of any change shows in the log
         if (!sPlayerbotAIConfig.ArenaOnly.Enable || !amount || !sRandomPlayerbotMgr.IsRandomBot(player))
@@ -226,6 +406,10 @@ public:
                  player->GetGUID().GetCounter(), player->GetName(), amount, player->GetMoney(),
                  player->InBattleground(), player->GetMapId(), player->isDead(), player->IsInCombat());
     }
+
+    // Player::LoadFromDB calls this before the quests load: a bot no client ever plays holds quests without a limit
+    // (questing WQ40), every other character keeps the client's 25 slots
+    void OnPlayerLoadFromDB(Player* player) override { player->SetUnlimitedQuestLog(BotKind::NoClientPlays(player)); }
 
     void OnPlayerLogin(Player* player) override
     {
@@ -261,6 +445,8 @@ public:
         if (PlayerbotAI* botAI = PlayerbotsMgr::instance().GetPlayerbotAI(player))
             BankMail::EndVisits(botAI, BankMail::VisitEnd::Logout);
 
+        WorldLog::WriteLogoutCarry(player);
+
         if (PlayerbotMgr* playerbotMgr = GET_PLAYERBOT_MGR(player))
         {
             PlayerbotAI* botAI = PlayerbotsMgr::instance().GetPlayerbotAI(player);
@@ -272,19 +458,27 @@ public:
         sRandomPlayerbotMgr.OnPlayerLogout(player);
         if (NaturalTrace::Any())
             NaturalTrace::OnLogout(player);
+        if (CombatRecord::Any())
+            CombatRecord::OnLogout(player);
+        // A staging player's try is written, its copies go and its phase comes back (awareness-4 AU41/AU42); first, so
+        // the try's recording goes to the stage's file and not to an ordinary scene named logout
+        if (Stage::Any())
+            Stage::OnLogout(player);
+        // A player's scene recording is written and ends (awareness-3 AT3b)
+        if (Scene::AnyPlayer())
+            Scene::OnLogout(player);
 
         // G0j-b: a lab copy logged out by another path than LogoutPlayerBot, before the logout's save
         LabCopyMgr::Instance().OnLogout(player);
-
-        // G5a: Avoid.EnsureTrinket's trinket comes off before the logout's save (a dead bot: after the battleground
-        // leave's resurrect, or at its next login by the item's mark)
-        if (PlayerbotAI* const ensuredAI = GET_PLAYERBOT_AI(player))
-            CcRestoreTrinket(ensuredAI);
+        LoadoutStore::OnLogout(player);  // WLO4: its stored Items are freed, their rows stay
+        // WLO6b: its PvP buy picks are dropped
+        Loadout::ForgetBuyPick(player->GetGUID().GetCounter());
     }
 
     void OnPlayerCreatureKillCredit(Player* player, Creature* killed) override
     {
         GuildTaskMgr::instance().CheckKillTask(player, killed);
+        StoreLootAction::HandOffKeyClaim(killed);
         // The bot's own kill (its pet's, its totem's, a tapped one: the hook fires for the loot recipient) enters its
         // loot list at once (WT44): found only by the "often" scan, the corpse lay out of reach when a trip or the
         // mount carried the bot on first. Add records the guid; whether it can be looted is checked when picked. The
@@ -292,6 +486,7 @@ public:
         PlayerbotAI* const botAI = GET_PLAYERBOT_AI(player);
         if (!botAI)
             return;
+        botAI->Notify(BotEvents::Kill);
         AiObjectContext* const context = botAI->GetAiObjectContext();
         bool const added = context->GetValue<LootObjectStack*>("available loot")->Get()->Add(killed->GetGUID());
         context->GetValue<LootObject>("nearest loot")->Reset();
@@ -357,6 +552,26 @@ public:
         return true;
     }
 
+    // Bots update map strategies in HandleTeleportAck, which selfbots never reach.
+    // The player's map thread, every map arrival
+    void OnPlayerMapChanged(Player* player) override
+    {
+        // A bot whose active talent group is not its place's queues the context swap (loadouts WLO3; the carrier of the
+        // leave's teleport and of a deferral)
+        Loadout::OnMapChanged(player);
+
+        if (!IsSelfBot(player))
+            return;
+
+        PlayerbotAI* botAI = GET_PLAYERBOT_AI(player);
+
+        if (sPlayerbotAIConfig.ApplyInstanceStrategies)
+            botAI->ApplyInstanceStrategies(player->GetMapId(), true);
+
+        if (sPlayerbotAIConfig.RestrictHealerDPS)
+            botAI->EvaluateHealerDpsStrategy();
+    }
+
     void OnPlayerAfterUpdate(Player* player, uint32 diff) override
     {
         PlayerbotAI* const botAI = PlayerbotsMgr::instance().GetPlayerbotAI(player);
@@ -365,10 +580,18 @@ public:
         {
             botAI->UpdateAI(diff);
         }
-        // G0e: a traced real player (or the headless test player) is sampled after its update
-        else if (NaturalTrace::Any())
+        else
         {
-            NaturalTrace::Sample(player);
+            // A watcher's health and power as the mirror set them, after the regeneration of this update
+            BotWatch::HoldVitals(player);
+            // G0e: a traced real player (or the headless test player) is sampled after its update
+            if (NaturalTrace::Any())
+                NaturalTrace::Sample(player);
+            // A recording player's scene frame (awareness-3 AT3b): one relaxed load while no player records
+            if (Scene::AnyPlayer())
+                Scene::SamplePlayer(player);
+            // Groups-2 GR14: a person in a company writes its inputs to the board (one pointer check ungrouped)
+            Planner::PersonWrite(player);
         }
 
         if (PlayerbotMgr* playerbotMgr = GET_PLAYERBOT_MGR(player))
@@ -564,6 +787,12 @@ public:
         if (packet.GetOpcode() == MSG_RAID_READY_CHECK_CONFIRM)
             TestPlayerMgr::Instance().OnPacketSent(player->GetGUID(), packet);
 
+        // The quest progress notices a real player gets, counted for the test seam (the watch's check)
+        uint16 const opcode = packet.GetOpcode();
+        if (!botAI && (opcode == SMSG_QUESTUPDATE_ADD_KILL || opcode == SMSG_QUESTUPDATE_ADD_ITEM ||
+                       opcode == SMSG_QUESTUPDATE_COMPLETE))
+            TestPlayerMgr::Instance().CountQuestPacket(opcode);
+
         if (PlayerbotMgr* playerbotMgr = GET_PLAYERBOT_MGR(player))
             playerbotMgr->HandleMasterOutgoingPacket(packet);
     }
@@ -656,9 +885,11 @@ public:
         LOG_INFO("server.loading", "Load Playerbots Config...");
 
         sPlayerbotAIConfig.Initialize();
+        PathGenerator::CalculatePathTimeHook = &RecordCalculatePath;
+        PathGenerator::CornerSearchHook = &RecordCornerSearch;
+        RegisterBotLinkCensus();
         // The stores' forgets of a deleted bot (BotStores::Delete), in order; the roster's comes last (OnStartup)
         BotStores::RegisterForget("random bots", [](uint32 guid) { sRandomPlayerbotMgr.ForgetBot(guid); });
-        BotStores::LoadModuleRows();
 
         LOG_INFO("server.loading", ">> Loaded playerbots config in {} ms", GetMSTimeDiffToNow(oldMSTime));
         LOG_INFO("server.loading", " ");
@@ -666,6 +897,7 @@ public:
         PlayerbotSpellRepository::Instance().Initialize();
         CheckMountStateAction::LoadPreferredMounts();
         BotStores::RegisterForget("preferred mounts", CheckMountStateAction::ForgetBot);
+        Awareness::LoadCasting();  // AS28: the creature kinds that keep a spell's range, from the scripts just loaded
 
         LOG_INFO("server.loading", "Loading gather node index...");
         GatherNodeMgr::instance().Load();
@@ -676,11 +908,22 @@ public:
         BotPastMgr::Instance().Load();  // The bots' past (LC20a): one query per table, before any bot logs in
         BotStores::RegisterForget("past", [](uint32 guid) { BotPastMgr::Instance().Forget(guid); });
         QuestFailRecord::Load();  // The quests the bots gave up: one query before any bot logs in; registers a forget
+        DungeonVisits::Load();    // The dungeons the bots finished (WD5d): the same
         AcquaintanceMgr::Instance().Load();  // One query for all rows, before any map runs
         BotStores::RegisterForget("acquaintance", [](uint32 guid) { AcquaintanceMgr::Instance().ForgetBot(guid); });
-        PvpGearMgr::Instance().Load();  // Catalogue from the PvP vendors, one query for all loadouts
+        GroupPurposeMgr::Instance().Load();  // The groups' purposes (WS10): one query, before any bot logs in
+        BotStores::RegisterForget("group purpose", [](uint32 guid) { GroupPurposeMgr::Instance().ForgetBot(guid); });
+        DungeonRunMgr::Instance().Load();  // The runs saved at a stop (WD9c): one query, after the purposes it keys on
+        // Assembly's requests (WS12b): from the purposes just loaded, no query of its own
+        AssemblyMgr::Instance().Load();
+        FriendMgr::Instance().Load();  // The bots' friendships (WS11a): one query, before any bot logs in
+        BotStores::RegisterForget("friendship", [](uint32 guid) { FriendMgr::Instance().ForgetBot(guid); });
+        PvpGearMgr::Instance().Load();  // Catalogue from the PvP vendors (the loadouts are memory only)
+        LoadoutStore::Load();  // The loadout store (WLO4): one query, before any bot logs in; registers its forget
         BotStores::RegisterForget("pvp gear", [](uint32 guid) { PvpGearMgr::Instance().ForgetBot(guid); });
+        Awareness::LoadGraveSides();  // AW38a: which side may use each grave, one query before any bot dies
         BotProfessionMgr::instance().Load();  // One query for all rows, before any bot logs in; registers its forget
+        EarnFeed::Load();                     // The bots' income records (economy EC4): the same
         // The shipped travel graph loads on its own thread and never delays the world; IsReady() tells users
         // Route searches run on the route service's own workers; it refuses requests until the graph is ready
         if (sPlayerbotAIConfig.Enabled)
@@ -688,12 +931,22 @@ public:
             TravelGraph::Instance().Start();
             TravelRoute::StartRouteService();
             Planner::StartPlanner();
-            Planner::StartPlannerIndexes();     // gathers on this thread, builds on a planner worker
-            Planner::StartQuestIndex();         // the same for the quest index
+            Planner::StartPlannerIndexes();  // gathers on this thread, builds on a planner worker
+            Planner::LoadNodeTargets();      // QS23: one query per table; built from the quest gather, below
+            UnreachedSpawns::Load();         // pathing PA199e: one query, an immutable table before any bot runs
+            Planner::StartQuestIndex();      // the same for the quest index
+            // On this thread, from the loaded stores; immutable afterwards. Before the upkeep index, whose gather reads
+            // which food and water restore something (NE8a)
+            ItemUseIndex::Build();
             Planner::StartUpkeepIndex();        // and for the upkeep index
+            // The dungeon catalogue (WD5b): one query and the finder's facts now; provisions once the indexes are built
+            DungeonCatalog::Load();
+            // The joiner's dungeon offer worth (WD5d): registered before any planner job, which only reads it
+            DungeonOffer::Register();
+            AuctionReference::Gather();         // the item templates for the reference table (auction WA2a)
             Planner::StartRecipeIndex();        // and for the recipe index (professions WR3a)
+            Planner::StartFishIndex();          // and for the fishing index (professions WR16a)
             Planner::StartFlightMap();          // the flying height maps, read on their own thread
-            ItemUseIndex::Build();              // on this thread, from the loaded stores; immutable afterwards
             PlayerbotBridge::StartNameIndex();  // the same: the item and quest names for the what topic
         }
 
@@ -705,24 +958,54 @@ public:
         PlayerbotThreadCheck::SetWorldThread();  // Thread checks (Playerbots.DebugThreadChecks) compare against this
         {
             // Playerbots.PerfMonEnabled: one PerfMonitor row per call ("WorldHook ...", totals per world tick), so
-            // the pmon dump splits the serial world-thread cost; without the monitor the scopes do nothing
-            PerfMonitorScope const hookScope(sPerfMonitor.acquire(PERF_MON_TOTAL, "WorldHook total"));
+            // the pmon dump splits the serial world-thread cost. A stall scope keeps the row: a slow hook names its
+            // longest part (StallLog.h)
+            StallScope const hookScope("WorldHook total", sPerfMonitor.acquire(PERF_MON_TOTAL, "WorldHook total"));
             // Headless sessions whose login holder is in flight
             TimeHookCall("WorldHook PendingLogins", [] { PlayerbotHolder::UpdatePendingLogins(); });
             // Per-bot packet queues, world thread only
             TimeHookCall("WorldHook UpdateSessions", [] { sRandomPlayerbotMgr.UpdateSessions(); });
+            // Where each grouped player is (map chunks MC35): every map has finished, none runs until the next tick
+            TimeHookCall("WorldHook GroupPlaces", [] { GroupPlaces::Update(); });
+            // A staging player's phase held, its copies placed once it has landed, its try run and ended (awareness-4
+            // AU41/AU42); before the test player's update, so a staged death is the stage's (its revive on the spot)
+            if (Stage::Any())
+                Stage::Update();
             // Headless test player; returns at once when there is none
             TimeHookCall("WorldHook TestPlayer", [diff] { TestPlayerMgr::Instance().Update(diff); });
+            // The watch (questing WQ53); returns at once while no bot is watched
+            TimeHookCall("WorldHook BotWatch", [diff] { BotWatch::Update(diff); });
+            // A player's scene recording that reached thirty minutes is written (awareness-3 AT3b)
+            if (Scene::AnyPlayer())
+                Scene::UpdatePlayers();
             // The world log's state pass and writer start; returns at once when the world log is off
-            TimeHookCall("WorldHook WorldLog", [diff] { CensusMgr::Instance().Update(diff); });
+            TimeHookCall("WorldHook WorldLog", [diff] { WorldLogWriter::Instance().Update(diff); });
             // Bots and players per area for the planner; a timer add between refreshes
             TimeHookCall("WorldHook PlannerCrowding", [diff] { Planner::UpdateCrowding(diff); });
+            // The auction price index: a timer add; every PublishSeconds a refresh of the listed auctions
+            TimeHookCall("WorldHook AuctionIndex", [diff] { AuctionIndex::Update(diff); });
+            // The observed minutes per take (professions WPC13b): a timer add; every 15 s a fade and a publication
+            TimeHookCall("WorldHook GatherRates", [diff] { Planner::UpdateGatherRates(diff); });
             // Population quest statistics: a timer add; every 300 s an asynchronous write of the changed cells
             TimeHookCall("WorldHook PlannerQuestStats", [diff] { Planner::UpdateQuestStats(diff); });
             // The quest failure record: a timer add; every 300 s an asynchronous write of the changed rows
             TimeHookCall("WorldHook QuestFailRecord", [diff] { QuestFailRecord::Update(diff); });
             // Opt-in; drains the hook events, writes in batches
             TimeHookCall("WorldHook Acquaintance", [diff] { AcquaintanceMgr::Instance().Update(diff); });
+            // The groups' purposes: drains the group hooks; once a second the deadlines of the live purposes
+            TimeHookCall("WorldHook GroupPurpose", [diff] { GroupPurposeMgr::Instance().Update(diff); });
+            // Dungeon runs across a stop (WD9c): once a second, a pass over the tracked runs (nothing when none)
+            TimeHookCall("WorldHook DungeonRun", [diff] { DungeonRunMgr::Instance().Update(diff); });
+            // Assembly: the requests whose step time or deadline has come (a heap; nothing when none is due)
+            TimeHookCall("WorldHook Assembly", [diff] { AssemblyMgr::Instance().Update(diff); });
+            // Questing groups' forming (WS13c): the evaluation jobs' answers (nothing when none waits)
+            TimeHookCall("WorldHook QuestGroup", [] { QuestGroupBoard::Instance().Update(); });
+            // The bots' friendships: a pass over the groups every group sample, a write every FlushSeconds
+            TimeHookCall("WorldHook Friends", [diff] { FriendMgr::Instance().Update(diff); });
+            // Loadouts WLO6b: the PvP buy picks, every online random bot once per 300 s, a few per tick
+            TimeHookCall("WorldHook LoadoutBuy", [diff] { Loadout::UpdateBuyPicks(diff); });
+            // The dungeon catalogue's provisions places: once, when the indexes are built; afterwards one bool
+            TimeHookCall("WorldHook DungeonCatalog", [] { DungeonCatalog::TryResolve(); });
             // Opt-in; bot arena team rosters, every UpdateSeconds
             TimeHookCall("WorldHook ArenaTeamFormation", [diff] { ArenaTeamFormation::Instance().Update(diff); });
             // Opt-in PvP test jobs; returns at once when none runs
@@ -747,14 +1030,19 @@ public:
                          });
             // Cached LFG state per bot, read on map threads
             TimeHookCall("WorldHook LfgStates", [diff] { PlayerbotsMgr::instance().RefreshLfgStates(diff); });
-            // World thread only
-            TimeHookCall("WorldHook UpdateAI", [diff] { sRandomPlayerbotMgr.UpdateAI(diff); });
+            // World thread only; a stall scope of its own, since the manager's tick has timed parts of its own
+            {
+                StallScope const managerScope("WorldHook UpdateAI",
+                                              sPerfMonitor.acquire(PERF_MON_TOTAL, "WorldHook UpdateAI"));
+                sRandomPlayerbotMgr.UpdateAI(diff);
+            }
         }
     }
 
     // Runs before the sessions are kicked on server shutdown
     void OnShutdown() override
     {
+        RouteCheck::Shutdown();  // a running route check ends; its probe is freed while the maps exist
         Planner::QuestStatsShutdown();                 // the last asynchronous write of the quest statistics
         QuestFailRecord::Shutdown();                   // the same for the quest failure record
         Planner::StopPlanner();                        // joins the planner workers; waiting jobs are dropped
@@ -762,8 +1050,12 @@ public:
         TravelGraph::Instance().Shutdown();  // a load still running stops at its next chunk, before the pools close
         Planner::StopFlightMap();            // the same for the flight maps, at their next terrain file
         TestPlayerMgr::Instance().Shutdown();
-        CensusMgr::Instance().Shutdown();
+        // QU4: the bots' logout rows go while the writer still runs; the logouts below find it stopped
+        for (auto const& [guid, player] : ObjectAccessor::GetPlayers())
+            WorldLog::WriteLogoutCarry(player);
+        WorldLogWriter::Instance().Shutdown();
         AcquaintanceMgr::Instance().Shutdown();
+        FriendMgr::Instance().Shutdown();
         // The natural traces end before the writer they share with the pvptest records stops
         NaturalTrace::Shutdown();
         PvpTestMgr::Instance().Shutdown();
@@ -817,24 +1109,24 @@ public:
     void OnBattlegroundEnd(Battleground* bg, TeamId winnerTeam) override
     {
         BGTactics::ClearBotStrategies(bg->GetInstanceID());
-        FocusClearArenaMarks(bg);          // Map thread: the team plan's skull and moon go (Playerbots.Tactics.Enable)
+        FocusClearArenaMarks(bg);          // Map thread: the team plan's skull and moon go
         MatchLog::OnEnd(bg, winnerTeam);   // Map thread: an arena's record
         PvpGearMgr::QueueMatchEnd(bg);     // Map thread: a rated arena's players get a buy check on the world thread
         BotProfileMgr::QueueMatchEnd(bg);  // Map thread: the bots' skill growth (Playerbots.Skill.Growth.Enable)
     }
 
-    // Map thread: a ladder bot puts its PvP loadout on (queued to the world thread)
-    void OnBattlegroundAddPlayer(Battleground* /*bg*/, Player* player) override { PvpGearMgr::QueueWear(player); }
+    // Map thread: the PvP build and set go on (queued to the world thread)
+    void OnBattlegroundAddPlayer(Battleground* /*bg*/, Player* player) override
+    {
+        PvpGearMgr::QueueGrant(player);  // loadouts WLO7: a ladder bot's set 1 on a test server, before the swap
+        Loadout::QueueConverge(player);  // loadouts WLO3: the PvP build and set, before the gates open
+    }
 
-    // Map thread: the loadout comes off and the PvE gear back on (queued to the world thread)
+    // Map thread: the PvE build and set come back (queued to the world thread)
     void OnBattlegroundRemovePlayerAtLeave(Battleground* bg, Player* player) override
     {
-        MatchLog::OnLeave(bg, player);  // Map thread: an arena bot stops counting and keeps its casts
-        // G5a: Avoid.EnsureTrinket's trinket comes off (the leave has resurrected a dead bot) before PvP gear's unwear
-        if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(player))
-            CcRestoreTrinket(botAI);
-
-        PvpGearMgr::QueueUnwear(player);
+        MatchLog::OnLeave(bg, player);   // Map thread: an arena bot stops counting and keeps its casts
+        Loadout::QueueConverge(player);  // loadouts WLO3: the PvE build (the map arrival after the teleport carries it)
     }
 };
 
@@ -852,22 +1144,27 @@ void AddGhostWaitScripts();
 void AddWorldPvpScripts();
 void AddCcTacticScripts(bool harness);
 void AddItemUsableScripts();
-void AddSC_MagtheridonBotScripts();
-void AddSC_SerpentshrineCavernBotScripts();
-void AddSC_TempestKeepBotScripts();
+void AddSC_Aq40BotScripts();
+void AddSC_BlackTempleBotScripts();
 void AddSC_HyjalBotScripts();
 void AddSC_IcecrownBotScripts();
+void AddSC_MagtheridonBotScripts();
 void AddSC_RubySanctumBotScripts();
+void AddSC_SerpentshrineCavernBotScripts();
+void AddSC_TempestKeepBotScripts();
+void AddSC_SunwellBotScripts();
 void AddSC_randombot_level_mgr();
-void AddSC_census();
 void AddSC_world_log();
+void AddSC_bot_watch();
 void AddSC_acquaintance();
 void AddSC_match_log();
 void AddSC_match_trace();
+void AddSC_combat_record();
 void AddSC_matchmaker();
 void AddSC_natural_trace();
 void AddSC_population();
 void AddSC_config_tables();
+void AddSC_auction_index();
 
 void AddPlayerbotsScripts()
 {
@@ -893,23 +1190,30 @@ void AddPlayerbotsScripts()
     AddWorldPvpScripts();
     AddGhostWaitScripts();
     AddCcTacticScripts(pvpTestHooks);
+    AddBotEventScripts();
     AddItemUsableScripts();
     AddPlayerbotsCommandscripts();
     PlayerBotsGuildValidationScript();
-    AddSC_MagtheridonBotScripts();
-    AddSC_SerpentshrineCavernBotScripts();
-    AddSC_TempestKeepBotScripts();
+    AddSC_Aq40BotScripts();
+    AddSC_BlackTempleBotScripts();
     AddSC_HyjalBotScripts();
     AddSC_IcecrownBotScripts();
+    AddSC_MagtheridonBotScripts();
     AddSC_RubySanctumBotScripts();
+    AddSC_SerpentshrineCavernBotScripts();
+    AddSC_TempestKeepBotScripts();
+    AddSC_SunwellBotScripts();
     AddSC_randombot_level_mgr();
-    AddSC_census();
     AddSC_world_log();
+    AddSC_bot_watch();
     AddSC_acquaintance();
+    AddSC_group_purpose();
     AddSC_match_log();
     AddSC_match_trace();
+    AddSC_combat_record();
     AddSC_matchmaker();
     AddSC_natural_trace();
     AddSC_population();
     AddSC_config_tables();
+    AddSC_auction_index();
 }

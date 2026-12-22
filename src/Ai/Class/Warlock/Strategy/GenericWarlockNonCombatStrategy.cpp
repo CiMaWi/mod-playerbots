@@ -80,7 +80,8 @@ void GenericWarlockNonCombatStrategy::InitTriggers(std::vector<TriggerNode*>& tr
 {
     NonCombatStrategy::InitTriggers(triggers);
     triggers.push_back(new TriggerNode("has pet", { NextAction("toggle pet spell", 60.0f) }));
-    triggers.push_back(new TriggerNode("new pet", { NextAction("set pet stance", 60.0f) }));
+    triggers.push_back(new TriggerNode("new pet", { NextAction("set pet stance", 60.0f),
+                                                    NextAction("toggle pet spell", 60.0f) }));
     triggers.push_back(new TriggerNode("no pet", { NextAction("fel domination", 30.0f) }));
     triggers.push_back(new TriggerNode("no soul shard", { NextAction("create soul shard", 60.0f) }));
     triggers.push_back(new TriggerNode("too many soul shards", { NextAction("destroy soul shard", 60.0f) }));
@@ -89,6 +90,11 @@ void GenericWarlockNonCombatStrategy::InitTriggers(std::vector<TriggerNode*>& tr
     triggers.push_back(new TriggerNode("unending breath", { NextAction("unending breath", 12.0f) }));
     triggers.push_back(new TriggerNode("unending breath on party", { NextAction("unending breath on party", 11.0f) }));
     triggers.push_back(new TriggerNode("no healthstone", { NextAction("create healthstone", 26.0f) }));
+    // Item use WI21f2: its stone to a member without one, then the next made (the two never fire together)
+    triggers.push_back(new TriggerNode("give healthstone", { NextAction("give healthstone", 26.0f) }));
+    // Item use WI21d: at the group's rest hold or set-out wait, a soulwell for the group (ItemUse::PlaceFor), before
+    // the own stones: the wait is short (lab8 WI21d run 2: the stones took it, the soulwell came after the set-out)
+    triggers.push_back(new TriggerNode("ritual of souls", { NextAction("ritual of souls", 27.0f) }));
     triggers.push_back(new TriggerNode("no soulstone", { NextAction("create soulstone", 25.0f) }));
     triggers.push_back(new TriggerNode("life tap", { NextAction("life tap", 23.0f) }));
 }

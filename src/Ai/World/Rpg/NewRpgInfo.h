@@ -15,9 +15,12 @@
 #include <vector>
 
 #include "Define.h"
+#include "GatherMemoryState.h"
+#include "GatherRateTypes.h"
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
 #include "QuestDef.h"
+#include "QuestOrderTypes.h"
 #include "Strategy.h"
 #include "Timer.h"
 #include "TravelLegTypes.h"
@@ -28,11 +31,18 @@
 using NewRpgStatusTransitionProb = std::vector<std::vector<int>>;
 
 class Player;
+struct HeldTrip;  // HeldTrip.h, not included here: the trip lives in BotTravel (WT64f)
+
+namespace AssemblyRules
+{
+struct WantOrder;  // AssemblyDesk.h, not included here: an asker's elite want held until its walk ends (WS20b2)
+}  // namespace AssemblyRules
 
 namespace UpkeepNeeds
 {
 struct VisitNeeds;  // UpkeepNeedRules.h, not included here (CS16)
-}
+struct TripFunds;   // UpkeepNeedRules.h, not included here
+}  // namespace UpkeepNeeds
 
 struct NewRpgInfo
 {
@@ -74,17 +84,31 @@ struct NewRpgInfo
         // target; nothing else is kept, the quest log is the state (QuestExecRules.h)
         ObjectGuid targetGuid{};
         WorldPosition targetPos{};
+        ObjectGuid tripCarried{};  // Planner PN48 fix: the held target whose approach waits on a trip (YieldOf)
+        // Groups-guilds WS18e (WS.56): the held target is a mate's foe the look took (TakeAssist), off the order
+        bool assist{false};
         uint32 lastScan{0};
+        uint32 creditTrigger{0};  // planner-4 PW3: the trigger the last credit message went for, and when
+        uint32 creditAt{0};
         uint32 lastEngage{0};      // the last engage tick out of a fight
         uint32 engagedMs{0};       // the held target's pursuit clock (QuestExec::Pursue)
         bool ticking{false};       // the engage tick before counted
         WorldPosition walkDest{};  // the executor's walk and its watch (QuestExec::WalkStalled)
         float walkNearest{-1.0f};
+        float walkBest{-1.0f};
+        bool walkToTarget{false};  // the walk watched is to a held target: its own watch, even on the place's point
         uint32 walkStalledMs{0};
         uint32 lastWalk{0};
         std::array<ObjectGuid, 4> passed{};  // the last passed over (QuestExec::PASSED_TARGETS): a seek skips them
         uint8 passedNext{0};
-        uint8 traced{0};              // the once-per-hold or -walk trace rows written (NewRpgQuest.cpp)
+        // AS13 (AS.38): of them, those to look at again after a flight, and the newest one's time (QuestExec::Relook)
+        std::array<ObjectGuid, 4> relook{};
+        uint32 relookAt{0};
+        uint8 traced{0};  // the once-per-hold or -walk trace rows written (NewRpgQuest.cpp)
+        // Questing-2 QS28: the held target's attack calls (the first ATTACK_ROWS write a row) and the first one's
+        // time (0: none yet), which bounds the critter exception (SoughtTarget::Engaging)
+        uint8 attackCalls{0};
+        uint32 attackedAt{0};
         bool ordered{false};          // started by an order (its first tick is traced)
         std::vector<uint16> tried{};  // QuestExec::PlaceKey of the places tried without a target
         uint16 place{0};              // QuestExec::PlaceKey of the place being worked
@@ -92,6 +116,36 @@ struct NewRpgInfo
         // WT35c: the order clock's run stamp (PlayerbotAI::pursuitClocks; 0 until the first tick) and last tick
         uint32 run{0};
         uint32 pursuitTick{0};
+        // WT35e: when the held object was used or handed to the loot path (0: not yet), and whether this run passed
+        // over a container it could not open (its places running out end the order as locked)
+        uint32 actedAt{0};
+        bool lockedSeen{false};
+        bool selected{false};  // WT35f: the held talk creature's option was picked (after its hello, actedAt)
+        uint8 useTries{0};     // WT35b: the framework's retriable refusals at the held use target, the last ask
+        uint32 useAskedAt{0};  // and whether a timed use at it runs (its row ends it)
+        bool usePending{false};
+        uint8 lastingPasses{0};  // questing-3 QT48 (LastingEnds): per order, so no ClearTarget resets it
+        uint32 useWaitMs{0};     // questing-3 QT9: the cooldown left at a not_ready refusal, waited out from useAskedAt
+        // Questing-2 QS29 (QuestExec::AfterUseRefusal): the stand points where the held object's use was refused for
+        // sight, the walk to the next one (its start, 0: none) and the objects left for sight in this status
+        std::array<std::array<float, 3>, 3> sightRefused{};  // QuestExec::SIGHT_POINTS
+        uint8 sightPoints{0};
+        uint32 repointAt{0};
+        std::array<ObjectGuid, 32> sightLeft{};  // QuestExec::LEFT_TARGETS
+        uint8 sightLeftNext{0};
+        // Planner PN42: the listed unreached spawns a pick has left, their rows written (a kind bit above the spawn id)
+        std::vector<uint64> listedSkipped{};
+        // The held object's refused points, which its approach avoids (empty for every other target)
+        std::vector<std::array<float, 3>> SightAvoid() const
+        {
+            std::size_t const count = sightPoints < sightRefused.size() ? sightPoints : sightRefused.size();
+            return {sightRefused.begin(), sightRefused.begin() + static_cast<std::ptrdiff_t>(count)};
+        }
+        uint8 standRefusals{0};  // questing WQ33: a lone quest's refused stand points or walks (QuestFieldExec.h)
+        // questing WQ19a: set, the bot is on an order (QuestOrderTypes.h): the executor works each open need of the log
+        // it finds at the order's place, and the order's own end ends it (QuestFieldExec.h); questId, objectiveIdx,
+        // place and work above hold the need picked last
+        std::optional<Planner::QuestOrderRun> order{};
     };
     // RPG_TRAVEL_FLIGHT
     struct TravelFlight
@@ -116,39 +170,71 @@ struct NewRpgInfo
     {
         ObjectGuid::LowType nodeSpawnId{0};
         WorldPosition nodePos{};
-        std::unordered_set<ObjectGuid::LowType> visited;
+        std::unordered_set<ObjectGuid::LowType> visited;  // written off for this status
         uint32 lastReach{0};
         uint32 lastPassiveCheck{0};
-        ObjectGuid::LowType lastSwitchedFrom{0};
+        // The planned circuit (professions WR13b): spawn ids in walk order, walked `laps` times (a stop taken or
+        // found empty waits out its respawn in the bot's gatherMemory); empty: the one nearest live node
+        std::vector<ObjectGuid::LowType> circuit;
+        uint32 laps{1};
+        uint32 lap{0};
+        uint32 next{0};  // the stop targeted or due
+        // A creature stop: the bot's skin cast went at its kill (NoteHarvestCast). A node stop's take is read from
+        // the record of harvest casts instead (Gather::OwnTakeInStatus), whichever came first, cast or target
+        bool harvestCast{false};
+        // Strength SG8: an earning at full bags told the planner (Strength::AskAtFullBags)
+        bool bagsAsked{false};
+        // The walk to the target and its watch (GatherRules.h Gather::WalkStalled), reset with the target
+        std::array<float, 3> walkAnchor{};
+        uint32 walkStalledMs{0};
+        uint32 walkTickMs{0};  // the walk's last tick; 0 before its first
+        // A creature stop (professions WR20c; nodeSpawnId its key, Gather::StopKey): the kind sought there, the
+        // creature attacked (SoughtTarget::Held), when it died to the bot and when its corpse was seen skinnable
+        uint32 creatureEntry{0};
+        ObjectGuid targetGuid;
+        uint32 killedMs{0};
+        uint32 skinSeenMs{0};
+        // The observed rate's span (professions WPC13b): a planned circuit's start (0: none, not observed), its zone
+        // and way then, the stops it took and resolved; the status's end enters it in the tally
+        uint32 spanStartMs{0};
+        GatherRate::Span span;
     };
-    // RPG_TRAVEL: follows a planned route leg by leg (NewRpgTravelAction, TravelLegRules.h)
+    // RPG_DO_FISH: a fishing trip (professions WR16b, NewRpgDoFish.h): the place the order or plan named, the stand
+    // probed there and the water it faces, what the pole replaced, the casts so far
+    struct DoFish
+    {
+        WorldPosition shore{};  // the trip's place: a point on a shore or in the water
+        WorldPosition stand{};  // where the bot casts from; invalid until probed
+        WorldPosition water{};  // the water it faces there
+        ObjectGuid pool{};      // the live fishing pool it fishes at; empty at open water
+        ObjectGuid weapon{};    // the main-hand item the pole replaced; empty: none
+        ObjectGuid offhand{};   // the off-hand item the two-handed pole sent to the bags; empty: none
+        uint32 planMs{0};       // the trip's time; 0: Fish::TRIP_MINUTES
+        uint32 spell{0};        // the fishing rank it casts; 0 before the first tick
+        uint32 castMs{0};       // the cast in flight began; 0: none
+        uint32 firstCastMs{0};  // the trip's first cast: its time at the water from here (FishRules.h); 0: none
+        uint32 lootMs{0};       // a catch's loot window was first seen open; 0: none
+        uint32 casts{0};
+        uint32 catches{0};
+        uint32 missesInARow{0};
+        uint32 refusedCasts{0};       // casts refused at this stand
+        uint32 probes{0};             // stand points tried
+        uint32 watchMs{0};            // the last tick that watched the cast (a test bot's trace)
+        uint32 watchGapMs{0};         // the cast's longest gap between two watching ticks (a test bot's trace)
+        float chance{1.0f};           // the bot's catch chance at this water (FishRules.h)
+        bool channelSeen{false};      // the cast in flight started its channel
+        bool poleOut{false};          // the trip put the pole in hand
+        bool standOnMesh{false};      // the stand is where the mesh's path to it ends: the walk goes all the way
+        char const* waitAt{nullptr};  // the branch the last tick waited in, for the deadline's trace; a literal
+        uint32 tickMs{0};             // the last tick of the trip's action; 0: none
+    };
+    // RPG_TRAVEL: the holder of a trip to dest (WT64f). The trip itself (legs, route wait, progress) is held in the
+    // bot's travel block (BotTravel::Trip, HeldTrip.h), begun with this status by the status core; the route follower
+    // (NewRpgTravelAction) steps it
     struct Travel
     {
         WorldPosition dest{};
-        TravelLegs::Trip trip;        // the route's legs and the place on them; no legs: a route is due
-        TravelLegs::RouteWait route;  // the route request waited for
-        TravelProgress::State progress;
-        uint32 failedMs{0};           // the last failed leg: the new route is asked for REPLAN_DELAY_MS later
-        float estimateSeconds{0.0f};  // the first route's
-        uint32 tripStartMs{0};
-        float routeSeconds{0.0f};
-        std::string place;     // a GM order's place (`playerbots route go`): its first route is logged
-        bool bindInn{false};   // an inn errand: at the end the bot binds at the innkeeper in front of it
-        bool noHearth{false};  // a hearth leg failed: later routes of this trip leave the hearthstone out
-        uint8 bindTries{0};    // an inn errand: binds tried in front of the innkeeper
-        ObjectGuid innKeeper;  // an inn errand: the innkeeper a bind out of his sight walks up to (WT63e-b)
-        uint32 tripId{0};      // the world log's trip id (WL7)
-        // A transport leg's last scan (TravelLegs::TRANSPORT_SCAN_MS)
-        uint32 transportScanMs{0};
-        // A transport leg's deck move under way (the place aboard, the walk to a leaving row's deck point): its
-        // spline's id, 0 none. At its end the corner-cut watch looks once (WatchDeckMove: off_deck)
-        uint32 deckSpline{0};
-        std::optional<TravelLifecycle::PassengerMotion> passengerMotion;
-
-        TravelRoute::Leg const* CurrentLeg() const
-        {
-            return trip.legIdx < trip.legs.size() ? &trip.legs[trip.legIdx] : nullptr;
-        }
+        std::string place;  // a GM order's place (`playerbots route go`): its first route is logged
     };
     // RPG_ERRANDS: a trip through stops near the bot (WorldTravel::PlanTrip, ErrandRules.h); at each stop the bot does
     // every errand assigned there: sell, buy (a bag by worth, the shopping list) and repair at its vendor, turn in
@@ -167,6 +253,7 @@ struct NewRpgInfo
         bool trainerRiding{false};      // the trainer teaches riding (WU14), else the class trainer (WU13)
         bool trainerWeapon{false};      // a weapon master (WU15a)
         bool trainerProfession{false};  // a profession trainer (WR4b)
+        uint32 mountRank{0};            // the riding rank whose mount the trip planned here; 0 = none
         uint32 tameEntry{0};            // the beast to tame at this stop, its spawn the stop's place (WU21b); 0 = none
         // The tame at the stop (WU21b-2): the beast picked, the casts made, a cast whose channel's end is still to be
         // read, when the bot arrived or its last channel ended (the rest before a new try), the last cast and the
@@ -199,6 +286,30 @@ struct NewRpgInfo
         bool bankBefore{false};
         bool bankAfter{false};
         bool mail{false};
+        // The craft errand (professions WR14): the skill path's queued crafts done here, before the deposit; the
+        // queue's crafts looked at so far (one craft visit each, a bounded number per stop)
+        bool craft{false};
+        uint8 craftsTried{0};
+        // The auction errand (auction house WA3b): an auctioneer visit lists the bag stock, before the deposit
+        bool auction{false};
+    };
+    // RPG_DO_JOIN: an assembly offer the bot took (groups and guilds WS12c, NewRpgDoJoin.h): the asker and the step
+    // its take answered, and the game time the wait ends unless the join or the purpose ends it first
+    struct DoJoin
+    {
+        uint32 asker{0};     // the asker's guid counter
+        uint32 serial{0};    // the step's
+        uint32 deadline{0};  // game time (s): the step's end and a grace; once joined, the purpose's deadline
+        bool joined{false};  // the bot was seen in the asker's group
+        std::optional<WorldPosition> city;  // the asker's step city (WS12e): the capital it walks to
+        // WS3b, an asker's own elite request: the game time until which its want, queued to the world thread, may
+        // still be on its way (its purpose not yet assembling); 0: none pending. Set when the want is queued, on the
+        // walk's arrival
+        uint32 asking{0};
+        // WS20b2 (WS.80), an asker's own elite request: the offer's place (its target's node) the bot walks to first,
+        // and the want it queues on arrival with the place it then stands at as the meeting place; empty: no walk
+        std::optional<WorldPosition> walk;
+        std::shared_ptr<AssemblyRules::WantOrder const> want;
     };
     struct Errands
     {
@@ -206,33 +317,45 @@ struct NewRpgInfo
         uint8 stop{0};           // the stop the bot walks to or works at
         bool arrived{false};     // the bot reached the current stop
         bool vendorDone{false};  // the current stop's vendor part is done (or its vendor is gone)
+        uint8 awayTraced{0};     // the walk's answer last traced at the current stop (NR1 group D): 0 none, 1 + answer
         ObjectGuid vendor;       // the current stop's vendor, found near its spawn on arrival
-        uint8 sightSteps{0};     // the steps toward a vendor in reach but out of sight (a ramp, stairs)
-        bool visited{false};     // an errand was done at some stop: the trip's minutes are measured
-        uint32 vendorEntry{0};   // the trip's first vendor (the census, the Inventory rows)
+        bool visited{false};     // an errand was done at some stop
+        bool opened{false};      // a stop paid the usual trip's minutes: a visited trip's minutes are measured (NQ8)
+        bool keptLogged{false};  // NQ23: what the sale keeps though marked for sale is logged, once a trip
+        uint32 vendorEntry{0};   // the trip's first vendor (the world log, the Inventory rows)
         uint32 moneyAtStart{0};
         std::shared_ptr<UpkeepNeeds::VisitNeeds const> needs;  // the trip's needs (WU27): ErrandNeeds
+        // What the trip's plan gave each need (PN32): set at the start, less what each stop pays, gone with the trip
+        std::shared_ptr<UpkeepNeeds::TripFunds> funds;
+        uint32 tripMs{0};  // the time the ended trips this status held ran (StatusEnd::NoTripMs: its deadline's clock)
     };
     struct Idle
     {
     };
 
     uint32 startT{0};  // start timestamp of the current status
+    // The current status came from the weighted pick (RpgStatus::Start's word "pick")
+    bool picked{false};
+    // The spawn points the bot took or found empty lately (professions WR13d): it outlives the gather status, so the
+    // next circuit's plan and lap skip them until their respawn (GatherMemoryState.h)
+    Gather::Memory gatherMemory;
+    // A gather status given up for danger: its zone plans no circuit for the planner's block time (WPC27c)
+    Gather::DangerStall gatherStall;
 
     using RpgData = std::variant<Idle, GoGrind, GoCamp, WanderNpc, WanderRandom, DoQuest, Rest, TravelFlight,
-                                 OutdoorPvP, DoGather, Travel, Errands>;
+                                 OutdoorPvP, DoGather, Travel, Errands, DoFish, DoJoin>;
     RpgData data;
 
     NewRpgStatus GetStatus();
     static NewRpgStatus StatusFromString(std::string const& name);
     bool HasStatusPersisted(uint32 maxDuration) { return GetMSTimeDiffToNow(startT) > maxDuration; }
     bool CanChangeTo(NewRpgStatus status);
-    std::string ToString();
+    // The status for `rpg status`; a travel status shows its held trip (BotTravel::Trip)
+    std::string ToString(HeldTrip const* trip = nullptr);
 
 private:
     friend struct RpgStatusCore;  // the status core (NewRpgStatusEnd.cpp): a status ends and starts only there
-    void DiscardPassengerMove(Player* bot);
-    void ReplaceStatus(Player* bot, RpgData replacement);
+    void ReplaceStatus(RpgData replacement) { data = std::move(replacement); }
 };
 
 #endif

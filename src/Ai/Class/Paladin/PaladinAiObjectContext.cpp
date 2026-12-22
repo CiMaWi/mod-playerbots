@@ -5,18 +5,19 @@
  */
 
 #include "PaladinAiObjectContext.h"
-#include "DpsPaladinStrategy.h"
 #include "GenericPaladinNonCombatStrategy.h"
-#include "HealPaladinStrategy.h"
+#include "HolyTable.h"
 #include "NamedObjectContext.h"
-#include "OffhealRetPaladinStrategy.h"
+#include "OffhealTable.h"
 #include "PaladinActions.h"
 #include "PaladinBlessingAction.h"
 #include "PaladinBuffStrategies.h"
+#include "PaladinProtectionTable.h"
 #include "PaladinPullStrategy.h"
 #include "PaladinTriggers.h"
 #include "Playerbots.h"
-#include "TankPaladinStrategy.h"
+#include "RetributionTable.h"
+#include "SpecTableStrategy.h"
 
 class PaladinStrategyFactoryInternal : public NamedObjectContext<Strategy>
 {
@@ -27,7 +28,6 @@ public:
         creators["pull"] = &PaladinStrategyFactoryInternal::pull;
         creators["cure"] = &PaladinStrategyFactoryInternal::cure;
         creators["boost"] = &PaladinStrategyFactoryInternal::boost;
-        creators["cc"] = &PaladinStrategyFactoryInternal::cc;
         creators["bthreat"] = &PaladinStrategyFactoryInternal::bthreat;
         creators["healer dps"] = &PaladinStrategyFactoryInternal::healer_dps;
     }
@@ -36,10 +36,9 @@ private:
     static Strategy* nc(PlayerbotAI* botAI) { return new GenericPaladinNonCombatStrategy(botAI); }
     static Strategy* pull(PlayerbotAI* botAI) { return new PaladinPullStrategy(botAI); }
     static Strategy* cure(PlayerbotAI* botAI) { return new PaladinCureStrategy(botAI); }
-    static Strategy* boost(PlayerbotAI* botAI) { return new PaladinBoostStrategy(botAI); }
-    static Strategy* cc(PlayerbotAI* botAI) { return new PaladinCcStrategy(botAI); }
+    static Strategy* boost(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "boost"); }
     static Strategy* bthreat(PlayerbotAI* botAI) { return new PaladinBuffThreatStrategy(botAI); }
-    static Strategy* healer_dps(PlayerbotAI* botAI) { return new PaladinHealerDpsStrategy(botAI); }
+    static Strategy* healer_dps(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "healer dps"); }
 };
 
 class PaladinResistanceStrategyFactoryInternal : public NamedObjectContext<Strategy>
@@ -99,10 +98,10 @@ public:
     }
 
 private:
-    static Strategy* prot(PlayerbotAI* botAI) { return new TankPaladinStrategy(botAI); }
-    static Strategy* ret(PlayerbotAI* botAI) { return new DpsPaladinStrategy(botAI); }
-    static Strategy* holy(PlayerbotAI* botAI) { return new HealPaladinStrategy(botAI); }
-    static Strategy* offheal(PlayerbotAI* botAI) { return new OffhealRetPaladinStrategy(botAI); }
+    static Strategy* prot(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, paladin::ProtectionTable.View()); }
+    static Strategy* ret(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, paladin::RetributionTable.View()); }
+    static Strategy* holy(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, paladin::HolyTable.View()); }
+    static Strategy* offheal(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, paladin::OffhealTable.View()); }
 };
 
 class PaladinTriggerFactoryInternal : public NamedObjectContext<Trigger>
@@ -110,21 +109,14 @@ class PaladinTriggerFactoryInternal : public NamedObjectContext<Trigger>
 public:
     PaladinTriggerFactoryInternal()
     {
-        creators["judgement"] = &PaladinTriggerFactoryInternal::judgement;
-        creators["judgement of wisdom"] = &PaladinTriggerFactoryInternal::judgement_of_wisdom;
-        creators["judgement of light"] = &PaladinTriggerFactoryInternal::judgement_of_light;
         creators["seal"] = &PaladinTriggerFactoryInternal::seal;
-        creators["art of war"] = &PaladinTriggerFactoryInternal::art_of_war;
         creators["crusader aura"] = &PaladinTriggerFactoryInternal::crusader_aura;
         creators["retribution aura"] = &PaladinTriggerFactoryInternal::retribution_aura;
         creators["devotion aura"] = &PaladinTriggerFactoryInternal::devotion_aura;
-        creators["sanctity aura"] = &PaladinTriggerFactoryInternal::sanctity_aura;
         creators["concentration aura"] = &PaladinTriggerFactoryInternal::concentration_aura;
         creators["shadow resistance aura"] = &PaladinTriggerFactoryInternal::shadow_resistance_aura;
         creators["frost resistance aura"] = &PaladinTriggerFactoryInternal::frost_resistance_aura;
         creators["fire resistance aura"] = &PaladinTriggerFactoryInternal::fire_resistance_aura;
-        creators["hammer of justice snare"] = &PaladinTriggerFactoryInternal::hammer_of_justice_snare;
-        creators["hammer of justice interrupt"] = &PaladinTriggerFactoryInternal::hammer_of_justice_interrupt;
         creators["cleanse cure disease"] = &PaladinTriggerFactoryInternal::CleanseCureDisease;
         creators["cleanse party member cure disease"] = &PaladinTriggerFactoryInternal::CleanseCurePartyMemberDisease;
         creators["cleanse cure poison"] = &PaladinTriggerFactoryInternal::CleanseCurePoison;
@@ -132,53 +124,29 @@ public:
         creators["cleanse cure magic"] = &PaladinTriggerFactoryInternal::CleanseCureMagic;
         creators["cleanse party member cure magic"] = &PaladinTriggerFactoryInternal::CleanseCurePartyMemberMagic;
         creators["righteous fury"] = &PaladinTriggerFactoryInternal::righteous_fury;
-        creators["holy shield"] = &PaladinTriggerFactoryInternal::holy_shield;
-        creators["hammer of justice on enemy healer"] =
-            &PaladinTriggerFactoryInternal::hammer_of_justice_on_enemy_target;
         creators["hammer of justice on snare target"] =
             &PaladinTriggerFactoryInternal::hammer_of_justice_on_snare_target;
         creators["not sensing undead"] = &PaladinTriggerFactoryInternal::not_sensing_undead;
-        creators["divine favor"] = &PaladinTriggerFactoryInternal::divine_favor;
         creators["divine shield low health"] = &PaladinTriggerFactoryInternal::divine_shield_low_health;
-        creators["turn undead"] = &PaladinTriggerFactoryInternal::turn_undead;
-        creators["avenger's shield"] = &PaladinTriggerFactoryInternal::avenger_shield;
-        creators["consecration"] = &PaladinTriggerFactoryInternal::consecration;
-        creators["repentance on enemy healer"] = &PaladinTriggerFactoryInternal::repentance_on_enemy_healer;
-        creators["repentance on snare target"] = &PaladinTriggerFactoryInternal::repentance_on_snare_target;
-        creators["repentance interrupt"] = &PaladinTriggerFactoryInternal::repentance_interrupt;
         creators["beacon of light on main tank"] = &PaladinTriggerFactoryInternal::beacon_of_light_on_main_tank;
         creators["sacred shield on main tank"] = &PaladinTriggerFactoryInternal::sacred_shield_on_main_tank;
         creators["hand of freedom on party"] = &PaladinTriggerFactoryInternal::hand_of_freedom_on_party;
 
-        creators["avenging wrath"] = &PaladinTriggerFactoryInternal::avenging_wrath;
         creators["blessing needed"] = &PaladinTriggerFactoryInternal::blessing_needed;
     }
 
 private:
     static Trigger* not_sensing_undead(PlayerbotAI* botAI) { return new NotSensingUndeadTrigger(botAI); }
-    static Trigger* turn_undead(PlayerbotAI* botAI) { return new TurnUndeadTrigger(botAI); }
-    static Trigger* divine_favor(PlayerbotAI* botAI) { return new DivineFavorTrigger(botAI); }
     static Trigger* divine_shield_low_health(PlayerbotAI* botAI) { return new DivineShieldLowHealthTrigger(botAI); }
-    static Trigger* holy_shield(PlayerbotAI* botAI) { return new HolyShieldTrigger(botAI); }
     static Trigger* righteous_fury(PlayerbotAI* botAI) { return new RighteousFuryTrigger(botAI); }
-    static Trigger* judgement(PlayerbotAI* botAI) { return new JudgementTrigger(botAI); }
-    static Trigger* judgement_of_wisdom(PlayerbotAI* botAI) { return new JudgementOfWisdomTrigger(botAI); }
-    static Trigger* judgement_of_light(PlayerbotAI* botAI) { return new JudgementOfLightTrigger(botAI); }
     static Trigger* seal(PlayerbotAI* botAI) { return new SealTrigger(botAI); }
-    static Trigger* art_of_war(PlayerbotAI* botAI) { return new ArtOfWarTrigger(botAI); }
     static Trigger* crusader_aura(PlayerbotAI* botAI) { return new CrusaderAuraTrigger(botAI); }
     static Trigger* retribution_aura(PlayerbotAI* botAI) { return new RetributionAuraTrigger(botAI); }
     static Trigger* devotion_aura(PlayerbotAI* botAI) { return new DevotionAuraTrigger(botAI); }
-    static Trigger* sanctity_aura(PlayerbotAI* botAI) { return new SanctityAuraTrigger(botAI); }
     static Trigger* concentration_aura(PlayerbotAI* botAI) { return new ConcentrationAuraTrigger(botAI); }
     static Trigger* shadow_resistance_aura(PlayerbotAI* botAI) { return new ShadowResistanceAuraTrigger(botAI); }
     static Trigger* frost_resistance_aura(PlayerbotAI* botAI) { return new FrostResistanceAuraTrigger(botAI); }
     static Trigger* fire_resistance_aura(PlayerbotAI* botAI) { return new FireResistanceAuraTrigger(botAI); }
-    static Trigger* hammer_of_justice_snare(PlayerbotAI* botAI) { return new HammerOfJusticeSnareTrigger(botAI); }
-    static Trigger* hammer_of_justice_interrupt(PlayerbotAI* botAI)
-    {
-        return new HammerOfJusticeInterruptSpellTrigger(botAI);
-    }
     static Trigger* CleanseCureDisease(PlayerbotAI* botAI) { return new CleanseCureDiseaseTrigger(botAI); }
     static Trigger* CleanseCurePartyMemberDisease(PlayerbotAI* botAI)
     {
@@ -194,24 +162,14 @@ private:
     {
         return new CleanseCurePartyMemberMagicTrigger(botAI);
     }
-    static Trigger* hammer_of_justice_on_enemy_target(PlayerbotAI* botAI)
-    {
-        return new HammerOfJusticeEnemyHealerTrigger(botAI);
-    }
     static Trigger* hammer_of_justice_on_snare_target(PlayerbotAI* botAI)
     {
         return new HammerOfJusticeSnareTrigger(botAI);
     }
-    static Trigger* avenger_shield(PlayerbotAI* botAI) { return new AvengerShieldTrigger(botAI); }
-    static Trigger* consecration(PlayerbotAI* botAI) { return new ConsecrationTrigger(botAI); }
-    static Trigger* repentance_on_enemy_healer(PlayerbotAI* botAI) { return new RepentanceOnHealerTrigger(botAI); }
-    static Trigger* repentance_on_snare_target(PlayerbotAI* botAI) { return new RepentanceSnareTrigger(botAI); }
-    static Trigger* repentance_interrupt(PlayerbotAI* botAI) { return new RepentanceInterruptTrigger(botAI); }
     static Trigger* beacon_of_light_on_main_tank(PlayerbotAI* botAI) { return new BeaconOfLightOnMainTankTrigger(botAI); }
     static Trigger* sacred_shield_on_main_tank(PlayerbotAI* botAI) { return new SacredShieldOnMainTankTrigger(botAI); }
     static Trigger* hand_of_freedom_on_party(PlayerbotAI* botAI) { return new HandOfFreedomOnPartyTrigger(botAI); }
 
-    static Trigger* avenging_wrath(PlayerbotAI* botAI) { return new AvengingWrathTrigger(botAI); }
     static Trigger* blessing_needed(PlayerbotAI* botAI)
     {
         return new BlessingNeededTrigger(botAI);
@@ -250,6 +208,7 @@ public:
         creators["seal of righteousness"] = &PaladinAiObjectContextInternal::seal_of_righteousness;
         creators["flash of light"] = &PaladinAiObjectContextInternal::flash_of_light;
         creators["hand of reckoning"] = &PaladinAiObjectContextInternal::hand_of_reckoning;
+        creators["taunt spell"] = &PaladinAiObjectContextInternal::hand_of_reckoning;
         creators["avenger's shield"] = &PaladinAiObjectContextInternal::avengers_shield;
         creators["exorcism"] = &PaladinAiObjectContextInternal::exorcism;
         creators["judgement"] = &PaladinAiObjectContextInternal::judgement;
@@ -280,12 +239,11 @@ public:
         creators["divine favor"] = &PaladinAiObjectContextInternal::divine_favor;
         creators["sense undead"] = &PaladinAiObjectContextInternal::sense_undead;
         creators["turn undead"] = &PaladinAiObjectContextInternal::turn_undead;
-        creators["blessing of protection on party"] = &PaladinAiObjectContextInternal::blessing_of_protection_on_party;
+        creators["hand of protection on party"] = &PaladinAiObjectContextInternal::hand_of_protection_on_party;
         creators["righteous defense"] = &PaladinAiObjectContextInternal::righteous_defense;
         creators["repentance"] = &PaladinAiObjectContextInternal::repentance;
         creators["repentance on snare target"] = &PaladinAiObjectContextInternal::repentance_on_snare_target;
         creators["repentance on enemy healer"] = &PaladinAiObjectContextInternal::repentance_on_enemy_healer;
-        creators["sanctity aura"] = &PaladinAiObjectContextInternal::sanctity_aura;
         creators["holy shock"] = &PaladinAiObjectContextInternal::holy_shock;
         creators["holy shock on party"] = &PaladinAiObjectContextInternal::holy_shock_on_party;
         creators["divine plea"] = &PaladinAiObjectContextInternal::divine_plea;
@@ -296,14 +254,15 @@ public:
         creators["divine illumination"] = &PaladinAiObjectContextInternal::divine_illumination;
         creators["divine sacrifice"] = &PaladinAiObjectContextInternal::divine_sacrifice;
         creators["cancel divine sacrifice"] = &PaladinAiObjectContextInternal::cancel_divine_sacrifice;
+        creators["hand of freedom"] = &PaladinAiObjectContextInternal::hand_of_freedom;
         creators["hand of freedom on party"] = &PaladinAiObjectContextInternal::hand_of_freedom_on_party;
         creators["cast blessing"] = &PaladinAiObjectContextInternal::cast_blessing;
     }
 
 private:
-    static Action* blessing_of_protection_on_party(PlayerbotAI* botAI)
+    static Action* hand_of_protection_on_party(PlayerbotAI* botAI)
     {
-        return new CastBlessingOfProtectionProtectAction(botAI);
+        return new CastHandOfProtectionOnPartyAction(botAI);
     }
     static Action* sense_undead(PlayerbotAI* botAI) { return new CastSenseUndeadAction(botAI); }
     static Action* turn_undead(PlayerbotAI* botAI) { return new CastTurnUndeadAction(botAI); }
@@ -373,7 +332,6 @@ private:
     static Action* repentance(PlayerbotAI* botAI) { return new CastRepentanceAction(botAI); }
     static Action* repentance_on_snare_target(PlayerbotAI* botAI) { return new CastRepentanceSnareAction(botAI); }
     static Action* repentance_on_enemy_healer(PlayerbotAI* botAI) { return new CastRepentanceOnHealerAction(botAI); }
-    static Action* sanctity_aura(PlayerbotAI* botAI) { return new CastSanctityAuraAction(botAI); }
     static Action* holy_shock(PlayerbotAI* botAI) { return new CastHolyShockAction(botAI); }
     static Action* holy_shock_on_party(PlayerbotAI* botAI) { return new CastHolyShockOnPartyAction(botAI); }
     static Action* divine_plea(PlayerbotAI* botAI) { return new CastDivinePleaAction(botAI); }
@@ -384,6 +342,7 @@ private:
     static Action* divine_illumination(PlayerbotAI* botAI) { return new CastDivineIlluminationAction(botAI); }
     static Action* divine_sacrifice(PlayerbotAI* botAI) { return new CastDivineSacrificeAction(botAI); }
     static Action* cancel_divine_sacrifice(PlayerbotAI* botAI) { return new CastCancelDivineSacrificeAction(botAI); }
+    static Action* hand_of_freedom(PlayerbotAI* botAI) { return new CastHandOfFreedomAction(botAI); }
     static Action* hand_of_freedom_on_party(PlayerbotAI* botAI) { return new CastHandOfFreedomOnPartyAction(botAI); }
     static Action* cast_blessing(PlayerbotAI* botAI) { return new CastBlessingAction(botAI); }
 };

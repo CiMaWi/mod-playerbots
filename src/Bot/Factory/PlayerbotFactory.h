@@ -8,8 +8,10 @@
 #define PLAYERBOTS_PLAYERBOTFACTORY_H
 
 #include "InventoryAction.h"
+#include "LoadoutRules.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include <array>
 #include <string>
 #include <utility>
 
@@ -72,8 +74,49 @@ public:
 
     static uint32 tradeSkills[];
     static float CalculateEnchantScore(uint32 enchant_id, Player* bot);
+    // The talents of the bot's spec, which it returns: a creation draws it, a random bot's level-up follows its stored
+    // spec (GP45); a random bot's draw or change is stored as "specNo"
     uint32 InitTalentsTree(bool incremental = false, bool use_template = true, bool reset = false);
     static void InitTalentsBySpecNo(Player* bot, int specNo, bool reset);
+    // The premade link spec specNo of the class follows at a level under the server's cap (TalentEraRules::LinkLevel),
+    // empty when it has none: the one link creation, level-up and the era reset learn (global progression GP45)
+    static std::vector<std::vector<uint32>> const& CapLink(uint32 cls, uint32 specNo, uint32 level);
+    // The tab that link spends most in (its first step's), -1 without a link
+    static int32 CapLinkTree(uint32 cls, uint32 specNo, uint32 level);
+    // The 1-based "pvp" premade paired with the PvE premade specNo (0-based) of a class (LoadoutRules::PairPvpSpec),
+    // 0 when the class has none; the seed is the bot's guid, so the pick stays the same
+    static uint32 PairedPvpSpecNo(uint32 cls, uint32 specNo, uint32 seed);
+    // Loadouts WLO2: a random bot's talent groups at its login (and `loadout reset`): the second group set up when due
+    // (WLO1b), then the reset rule per group (LoadoutRules::ResetOf: the group's stamp against the build it should have
+    // now; GP45's era reset folded in): a group to reset is reset alone, free, with one respec row of its reason (no
+    // honesty row, no upkeep grant). Nothing for another bot; returns each group's step
+    std::array<LoadoutRules::GroupReset, 2> CheckTalentGroups();
+    // The stamp of the build premade specNo (0-based) is under the server's cap: premade, cap, hash of its cap link
+    static LoadoutRules::Stamp BuildStamp(Player* bot, uint32 specNo);
+    // A random bot's group learns premade specNo's cap link with spentBefore ranks in it: from a cleared group (0) the
+    // learned build's stamp is written, else the group keeps its stamp (LoadoutRules::StampAfterLearn)
+    static void StampGroup(Player* bot, uint8 group, uint32 specNo, uint32 spentBefore);
+    // The ranks pass of a random bot, which ends every path that sets talents: the core drops the trained ranks with a
+    // talent and teaches rank 1 with it, so the highest rank a class trainer teaches at the bot's level of each spell
+    // its talents teach is learned (only those spells; the trainer's other spells stay the upkeep's)
+    void LearnTalentSpellRanks();
+    // Per ranked spell the active group's talents teach: (its rank 1, the highest rank a class trainer teaches at the
+    // bot's level); a spell with no trainer rank above 1 at that level is not listed
+    std::vector<std::pair<uint32, uint32>> TalentSpellTopRanks();
+    // Loadouts WLO1b: a random bot's second talent group (index 1), its count granted (UpdateSpecCount(2), no trainer
+    // spell, no level rule). setup (creation, first login, the fixture): the group is cleared and learns its premade's
+    // cap link and glyphs in one activate/learn/activate-back cycle that ends with group 1 active; else (level-up) the
+    // link is learned on into the inactive group (LearnCapLinkInto). Nothing for another bot, nothing while group 2 is
+    // the active one. False when not done
+    bool InitSecondTalentGroup(bool setup);
+    // The 0-based premade a random bot's talent group learns (LoadoutRules::GroupSpecNo); the pairing is stored when
+    // missing (store) or only computed
+    static uint32 GroupSpecNo(Player* bot, uint8 group, bool store);
+    // The ranks a talent group holds per talent tab; returns their sum
+    static uint32 GroupTreePoints(Player* bot, uint8 group, uint32 (&points)[3]);
+    // The cap link of specNo learned into a group: the active one by LearnCapLink, another by Player::addTalent with
+    // the group's mask (no aura, no activation), up to the group's points (CalculateTalentsPoints minus its ranks)
+    static void LearnCapLinkInto(Player* bot, uint8 group, uint32 specNo);
     static void InitTalentsByParsedSpecLink(Player* bot, std::vector<std::vector<uint32>> parsedSpecLink, bool reset);
     void InitAvailableSpells();
     static bool IsTrainerSpellAllowedForBot(Player* bot, Trainer::Trainer const* trainer,
@@ -181,13 +224,13 @@ private:
     void ClearSpells();
     void ClearSkills();
     void InitTalents(uint32 specNo);
-    void InitTalentsByTemplate(uint32 specNo);
+    static void LearnCapLink(Player* bot, uint32 specNo);
+    static uint32 SpecNoOfTree(Player* bot);
     void InitQuests(std::list<uint32>& questMap, bool withRewardItem = true);
     void ClearInventory();
     void ClearAllItems();
     void ResetQuests();
 
-    std::vector<uint32> GetCurrentGemsCount();
     bool CanEquipArmor(ItemTemplate const* proto);
     bool CanEquipWeapon(ItemTemplate const* proto);
     static void BuildCcBreakTrinketCache();
@@ -204,6 +247,11 @@ private:
     Item* StoreItem(uint32 itemId, uint32 count);
     uint32 ApplyProfessionHistory();
     uint32 TeachTrainerSpells(bool classes, bool tradeskills, std::vector<uint16> const& onlySkills);
+    // The trainers (class and tradeskill) valid for the bot's class, cached per class
+    std::vector<uint32> TrainerIds();
+    // WLO2: a free reset of one talent group, only while group 1 is active: group 1 (index 0) relearns its premade's
+    // cap link and the fill-in, group 2 is InitSecondTalentGroup's setup cycle; false when not done
+    bool ResetGroup(uint8 group);
     void InitImmersive();
     static void AddPrevQuests(uint32 questId, std::list<uint32>& questIds);
     void LoadEnchantContainer();

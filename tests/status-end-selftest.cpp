@@ -18,40 +18,43 @@ namespace
 {
 using StatusEnd::Outcome;
 
-static_assert(StatusEnd::STATUS_COUNT == 12, "twelve RPG statuses (RPG_STATUS_END)");
-static_assert(StatusEnd::STATUS_ERRANDS + 1 == StatusEnd::STATUS_COUNT, "errands is the last status");
-static_assert(StatusEnd::OUTCOME_COUNT == static_cast<unsigned>(Outcome::Sick) + 1, "eight outcomes");
+static_assert(StatusEnd::STATUS_COUNT == 14, "fourteen RPG statuses (RPG_STATUS_END)");
+static_assert(StatusEnd::STATUS_DO_JOIN + 1 == StatusEnd::STATUS_COUNT, "do join is the last status");
+static_assert(StatusEnd::OUTCOME_COUNT == static_cast<unsigned>(Outcome::Danger) + 1, "nine outcomes");
 static_assert(!StatusEnd::CleansUp(StatusEnd::STATUS_COUNT, Outcome::Finished), "no row past the last status");
 
 char const* const STATUS_NAMES[StatusEnd::STATUS_COUNT] = {
-    "idle",          "go_grind", "go_camp",     "wander_random", "wander_npc", "do_quest",
-    "travel_flight", "rest",     "outdoor_pvp", "do_gather",     "travel",     "errands",
+    "idle", "go_grind",    "go_camp",   "wander_random", "wander_npc", "do_quest", "travel_flight",
+    "rest", "outdoor_pvp", "do_gather", "travel",        "errands",    "do_fish",  "do_join",
 };
 
-// Design 2.3, written out: the columns are Arrived Finished TimedOut Stuck Abandoned Interrupted Ordered Sick. The
-// cells without a site (errands Arrived, travel Finished) follow the rule "the clean-up runs at every end".
+// Design 2.3, written out: the columns are Arrived Finished TimedOut Stuck Abandoned Interrupted Ordered Sick Danger
+// (awareness AW38b: a judged end, cleaned up as every end is). The cells without a site (errands Arrived, travel
+// Finished) follow the rule "the clean-up runs at every end".
 constexpr bool EXPECTED_CLEAN_UP[StatusEnd::STATUS_COUNT][StatusEnd::OUTCOME_COUNT] = {
-    {false, false, false, false, false, false, false, false},  // idle
-    {false, false, false, false, false, false, false, false},  // go grind
-    {false, false, false, false, false, false, false, false},  // go camp
-    {false, false, false, false, false, false, false, false},  // wander random
-    {false, false, false, false, false, false, false, false},  // wander npc
-    {false, false, false, false, false, false, false, false},  // do quest
-    {false, false, false, false, false, false, false, false},  // travel flight
-    {false, false, false, false, false, false, false, false},  // rest
-    {false, false, false, false, false, false, false, false},  // outdoor PvP
-    {false, false, false, false, false, false, false, false},  // do gather
-    {true, true, true, true, true, false, true, true},         // travel: gap T1 (Interrupted)
-    {true, true, true, true, true, false, false, true},        // errands: gaps E1, E2 (Stuck cleans up: CS14d)
+    {false, false, false, false, false, false, false, false, false},  // idle
+    {false, false, false, false, false, false, false, false, false},  // go grind
+    {false, false, false, false, false, false, false, false, false},  // go camp
+    {false, false, false, false, false, false, false, false, false},  // wander random
+    {false, false, false, false, false, false, false, false, false},  // wander npc
+    {false, false, false, false, false, false, false, false, false},  // do quest
+    {false, false, false, false, false, false, false, false, false},  // travel flight
+    {false, false, false, false, false, false, false, false, false},  // rest
+    {false, false, false, false, false, false, false, false, false},  // outdoor PvP
+    {false, false, false, false, false, false, false, false, false},  // do gather
+    {true, true, true, true, true, true, true, true, true},           // travel: every end (PA101)
+    {true, true, true, true, true, false, false, true, true},         // errands: gaps E1, E2 (Stuck cleans up: CS14d)
+    {true, true, true, true, true, true, true, true, true},           // do fish: the weapon back at every end (WR16b)
+    {false, false, false, false, false, false, false, false, false},  // do join (WS12c)
 };
 
-constexpr bool EXPECTED_JUDGED[StatusEnd::OUTCOME_COUNT] = {true, true, true, true, true, false, false, false};
+constexpr bool EXPECTED_JUDGED[StatusEnd::OUTCOME_COUNT] = {true, true, true, true, true, false, false, false, true};
 
-char const* const EXPECTED_WORDS[StatusEnd::OUTCOME_COUNT] = {"arrived",   "finished",    "timeout", "stuck",
-                                                              "abandoned", "interrupted", "order",   "sick"};
+char const* const EXPECTED_WORDS[StatusEnd::OUTCOME_COUNT] = {
+    "arrived", "finished", "timeout", "stuck", "abandoned", "interrupted", "order", "sick", "danger"};
 
-constexpr bool EXPECTED_DURATION_NORMAL[StatusEnd::STATUS_COUNT] = {false, false, false, true,  true,  false,
-                                                                    false, true,  true,  false, false, false};
+constexpr bool EXPECTED_DURATION_NORMAL[StatusEnd::STATUS_COUNT] = {false, false, false, true,  true,  false, false,
+                                                                    true,  true,  false, false, false, false, false};
 
 struct Counts
 {
@@ -119,7 +122,7 @@ int main()
     }
 
     // The reset list (RpgStatus::Reset): the status starts over unless a far teleport keeps a trip, which keeps its
-    // start; the planner's view and the RPG memos start fresh; a test's constraints stay
+    // start; the planner's view and the RPG memos start fresh; a test's constraints and the skill path stay (NR15b)
     struct StatusModel
     {
         std::uint32_t startT{0};
@@ -133,19 +136,35 @@ int main()
             StatusModel status{4000, 7};
             int planner = 3;
             int memos = 2;
-            std::uint32_t constraints = 0x21;
+            std::uint64_t const testSet = 0x21 | (std::uint64_t{1} << 40);  // a test's set, a bit past 31 in it
+            std::uint64_t constraints = testSet;
+            int path = 5;
             StatusEnd::ApplyReset(list.status, status);
             StatusEnd::ApplyReset(list.planner, planner);
             StatusEnd::ApplyReset(list.rpgMemos, memos);
             StatusEnd::ApplyReset(list.testConstraints, constraints);
+            StatusEnd::ApplyReset(list.skillPath, path);
             bool const kept = farTeleport != 0 && isTravel != 0;
             std::snprintf(detail, sizeof(detail), "far teleport %d, trip %d: status %s, start %u", farTeleport,
                           isTravel, kept ? "kept" : "fresh", static_cast<unsigned>(status.startT));
             counts.Check(kept ? status.startT == 4000 && status.data == 7 : status.startT == 0 && status.data == 0,
                          "reset list", detail);
-            std::snprintf(detail, sizeof(detail), "far teleport %d, trip %d: planner %d, memos %d, constraints %u",
-                          farTeleport, isTravel, planner, memos, static_cast<unsigned>(constraints));
-            counts.Check(planner == 0 && memos == 0 && constraints == 0x21, "reset list", detail);
+            std::snprintf(detail, sizeof(detail), "far teleport %d, trip %d: planner %d, memos %d, constraints %llx",
+                          farTeleport, isTravel, planner, memos, static_cast<unsigned long long>(constraints));
+            counts.Check(planner == 0 && memos == 0 && constraints == testSet, "reset list", detail);
+            std::snprintf(detail, sizeof(detail), "far teleport %d, trip %d: skill path %d", farTeleport, isTravel,
+                          path);
+            counts.Check(path == 5, "reset list", detail);
+            // The held trip follows its holder's status (WT64f): kept with it, else ended as Interrupted
+            StatusEnd::TripHold<int> hold;
+            if (isTravel != 0)
+                hold.Begin(StatusEnd::STATUS_TRAVEL, 5);
+            StatusEnd::ResetEffect const tripEffect = hold.Reset(farTeleport != 0);
+            std::snprintf(detail, sizeof(detail), "far teleport %d, trip %d: held trip %s", farTeleport, isTravel,
+                          hold.Held() ? "kept" : "none");
+            counts.Check(tripEffect == list.status && (hold.Held() != nullptr) == kept &&
+                             hold.Holder() == (kept ? StatusEnd::STATUS_TRAVEL : StatusEnd::STATUS_IDLE),
+                         "reset list", detail);
         }
     }
 
@@ -179,18 +198,18 @@ int main()
     counts.Check(!StatusEnd::CleansUp(StatusEnd::STATUS_ERRANDS, Outcome::Ordered), "ordered errand end",
                  "errands x order: no clean-up");
     // Change 3 for starts (CS14f): a chat order's start or a GM trip order over a running trip ends it as Ordered
-    // (the abort arm runs), where the Interrupted start before it ran none (gap T1)
+    // (the abort arm runs), and so does an Interrupted one (PA101: a trip never goes without its end row)
     counts.Check(StatusEnd::CleansUp(StatusEnd::STATUS_TRAVEL, Outcome::Ordered) &&
-                     !StatusEnd::CleansUp(StatusEnd::STATUS_TRAVEL, Outcome::Interrupted),
-                 "ordered start over a trip", "Start(order) over travel: the abort arm; Start(interrupted): none");
+                     StatusEnd::CleansUp(StatusEnd::STATUS_TRAVEL, Outcome::Interrupted),
+                 "ordered start over a trip", "Start(order) and Start(interrupted) over travel: the abort arm");
 
     // Change 2 for starts (CS14f): an errand or inn start ends a running status as Interrupted (no clean-up of
-    // errands or a trip: gaps E1, T1), a sick start as Sick (both clean up: one row errand_sick / abort:sick); the
-    // planner judges neither
+    // errands: gap E1; a trip ends with its row, PA101), a sick start as Sick (both clean up: one row errand_sick /
+    // abort:sick); the planner judges neither
     counts.Check(!StatusEnd::CleansUp(StatusEnd::STATUS_ERRANDS, Outcome::Interrupted) &&
-                     !StatusEnd::CleansUp(StatusEnd::STATUS_TRAVEL, Outcome::Interrupted) &&
+                     StatusEnd::CleansUp(StatusEnd::STATUS_TRAVEL, Outcome::Interrupted) &&
                      !StatusEnd::Judged(Outcome::Interrupted),
-                 "interrupting start", "errand or inn start: no clean-up, not judged");
+                 "interrupting start", "errand or inn start: no errand clean-up, a trip's end row, not judged");
     counts.Check(StatusEnd::CleansUp(StatusEnd::STATUS_ERRANDS, Outcome::Sick) &&
                      StatusEnd::CleansUp(StatusEnd::STATUS_TRAVEL, Outcome::Sick) && !StatusEnd::Judged(Outcome::Sick),
                  "sick start", "sick rest over errands or a trip: their clean-up, not judged");
@@ -204,7 +223,48 @@ int main()
             if (!StatusEnd::CleansUp(st, static_cast<Outcome>(o)))
                 ++falseCells;
     std::snprintf(detail, sizeof(detail), "%d false cells", falseCells);
-    counts.Check(falseCells == 3, "clean-up table gaps", detail);
+    counts.Check(falseCells == 2, "clean-up table gaps", detail);
+
+    // WT64c: the errand status's deadline clock leaves out the time its trips ran, ended and held
+    counts.Check(StatusEnd::NoTripMs(1200000, 0, 0) == 1200000, "errand clock: no trip, the status's age", "");
+    counts.Check(StatusEnd::NoTripMs(1500000, 600000, 0) == 900000, "errand clock: an ended trip's time left out", "");
+    counts.Check(StatusEnd::NoTripMs(1500000, 300000, 400000) == 800000,
+                 "errand clock: the held trip's time left out too (mutant: only the ended ones)", "");
+    counts.Check(StatusEnd::NoTripMs(1000, 900, 200) == 0, "errand clock: never below zero", "");
+    counts.Check(StatusEnd::NoTripMs(0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu) == 0, "errand clock: no overflow", "");
+
+    // QT38, PT.2 (QS.6): a held trip's follower takes the givers it passes on foot on a walk, whatever the trip is for;
+    // only outdoor PvP's trip, a group follow trip (past the last status), a ride, a flight or a dock's approach keep
+    // going. Every status is asked on all three gates
+    int takers = 0;
+    for (std::uint32_t st = 0; st < StatusEnd::STATUS_COUNT; ++st)
+    {
+        bool const expected = st != StatusEnd::STATUS_OUTDOOR_PVP;
+        takers += StatusEnd::FollowerTakesGivers(st, true, true) ? 1 : 0;
+        std::snprintf(detail, sizeof(detail), "status %s (mutant: a list of holders that leaves it out)",
+                      STATUS_NAMES[st]);
+        counts.Check(StatusEnd::FollowerTakesGivers(st, true, true) == expected, "trip givers: on foot on a walk",
+                     detail);
+        counts.Check(!StatusEnd::FollowerTakesGivers(st, false, true), "trip givers: aboard",
+                     "a ride, a flight or a route still asked for keeps going");
+        counts.Check(!StatusEnd::FollowerTakesGivers(st, true, false), "trip givers: a dock",
+                     "a leg that is no walk (a vessel's approach) keeps going");
+    }
+    std::snprintf(detail, sizeof(detail), "%d statuses", takers);
+    counts.Check(takers == static_cast<int>(StatusEnd::STATUS_COUNT) - 1, "trip givers: every status but outdoor PvP",
+                 detail);
+    counts.Check(!StatusEnd::FollowerTakesGivers(StatusEnd::STATUS_COUNT, true, true), "trip givers: group follow",
+                 "a follow trip (FOLLOW_HOLDER, past the last status) keeps cohesion, no errands");
+    // QT38 review: a giver whose stand is reached only by a trip of its own is skipped and the held trip steps on the
+    // same tick; only an approach or a take that holds the bot turns the trip aside (its clocks pause)
+    counts.Check(StatusEnd::FollowerGiver(false, false) == StatusEnd::TripGiver::Step, "trip givers: none in reach",
+                 "no giver holds the bot: the trip steps");
+    counts.Check(StatusEnd::FollowerGiver(true, false) == StatusEnd::TripGiver::Aside, "trip givers: an approach",
+                 "the approach or the take holds the bot: the trip yields");
+    counts.Check(StatusEnd::FollowerGiver(true, true) == StatusEnd::TripGiver::Skip, "trip givers: far round",
+                 "an approach by a trip of its own skips the giver (mutant: the trip yields and stands still)");
+    counts.Check(StatusEnd::FollowerGiver(false, true) == StatusEnd::TripGiver::Step,
+                 "trip givers: a stale far-round walk", "no giver holds the bot: the trip steps");
 
     std::printf("status end selftest: %d passed, %d failed\n", counts.passed, counts.failed);
     return counts.failed ? 1 : 0;

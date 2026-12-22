@@ -59,7 +59,14 @@ BUFF_PARTY_ACTION(CastPowerInfusionOnPartyAction, "power infusion");
 BUFF_ACTION(CastInnerFocusAction, "inner focus");
 // disc 2.4.3 talents
 BUFF_ACTION(CastPainSuppressionAction, "pain suppression");
-PROTECT_ACTION(CastPainSuppressionProtectAction, "pain suppression");
+class CastPainSuppressionOnPartyAction : public CastProtectSpellAction, public PartyMemberActionNameSupport
+{
+public:
+    CastPainSuppressionOnPartyAction(PlayerbotAI* botAI)
+        : CastProtectSpellAction(botAI, "pain suppression"), PartyMemberActionNameSupport("pain suppression") {}
+
+    std::string const& getName() override { return PartyMemberActionNameSupport::getName(); }
+};
 
 // holy
 HEAL_ACTION(CastLesserHealAction, "lesser heal");
@@ -154,17 +161,13 @@ DEBUFF_CHECKISOWNER_ACTION(CastVampiricTouchAction, "vampiric touch");
 DEBUFF_ENEMY_ACTION(CastVampiricTouchOnAttackerAction, "vampiric touch");
 // racials
 DEBUFF_CHECKISOWNER_ACTION(CastDevouringPlagueAction, "devouring plague");
-BUFF_ACTION(CastTouchOfWeaknessAction, "touch of weakness");
 DEBUFF_ACTION(CastHexOfWeaknessAction, "hex of weakness");
 BUFF_ACTION(CastShadowguardAction, "shadowguard");
 HEAL_ACTION(CastDesperatePrayerAction, "desperate prayer");
 SPELL_ACTION_U(CastStarshardsAction, "starshards",
                (AI_VALUE2(uint8, "mana", "self target") > 50 && AI_VALUE(Unit*, "current target") &&
                 AI_VALUE2(float, "distance", "current target") > 15.0f));
-BUFF_ACTION(CastElunesGraceAction, "elune's grace");
 BUFF_ACTION(CastFeedbackAction, "feedback");
-BUFF_ACTION(CastSymbolOfHopeAction, "symbol of hope");
-SPELL_ACTION(CastConsumeMagicAction, "consume magic");
 SNARE_ACTION(CastChastiseAction, "chastise");
 
 class CastRemoveShadowformAction : public Action
@@ -215,18 +218,6 @@ public:
     CastShadowfiendAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "shadowfiend") {}
 
     virtual std::string const GetTargetName() { return "current target"; }
-};
-
-class CastPowerWordShieldOnAlmostFullHealthBelowAction : public HealPartyMemberAction
-{
-public:
-    CastPowerWordShieldOnAlmostFullHealthBelowAction(PlayerbotAI* botAI)
-        : HealPartyMemberAction(botAI, "power word: shield", 15.0f, HealingManaEfficiency::HIGH)
-    {
-    }
-
-    bool isUseful() override;
-    Unit* GetTarget() override;
 };
 
 class CastPowerWordShieldOnNotFullAction : public HealPartyMemberAction

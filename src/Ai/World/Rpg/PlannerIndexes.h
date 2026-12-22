@@ -22,6 +22,9 @@
 #include <utility>
 #include <vector>
 
+#include "ContentLocks.h"
+#include "FarTaste.h"
+
 // What the planner reads (travel plan WT12b, PLAN 3.8): the immutable indexes (zones, services, hubs) built once on a
 // worker from a copy the world thread gathered, and the crowding counts the world thread publishes every few seconds.
 // No game header: the selftest (tests/planner-indexes-selftest.cpp) builds them from synthetic input. The travel graph
@@ -135,6 +138,39 @@ inline bool Serves(PlaceSide service, PlaceSide team)
     return service == PlaceSide::Neutral || (service != PlaceSide::None && service == team);
 }
 
+// LC18g, questing-3 QT45b: a faction's four base reputation rows (Faction.dbc, FactionEntry::BaseRep*)
+constexpr std::size_t BASE_REPUTATION_ROWS = 4;
+struct BaseReputation
+{
+    std::array<std::uint32_t, BASE_REPUTATION_ROWS> raceMask{};
+    std::array<std::uint32_t, BASE_REPUTATION_ROWS> classMask{};
+    std::array<std::int32_t, BASE_REPUTATION_ROWS> value{};
+};
+
+// A new player's standing with the faction (ReputationMgr::GetBaseReputation's rule): the first row whose race mask
+// holds the race, or that has no race mask but a class mask, and whose class mask holds the class or is empty; 0
+// without one. Below 0 is unfriendly or worse (ReputationMgr::ReputationToRank)
+inline std::int32_t BaseStanding(BaseReputation const& rows, std::uint32_t raceMask, std::uint32_t classMask)
+{
+    for (std::size_t i = 0; i < BASE_REPUTATION_ROWS; ++i)
+        if (((rows.raceMask[i] & raceMask) || (!rows.raceMask[i] && rows.classMask[i])) &&
+            ((rows.classMask[i] & classMask) || !rows.classMask[i]))
+            return rows.value[i];
+    return 0;
+}
+
+// Questing-3 QT45b: the sides (bit 0 the Alliance, bit 1 the Horde, as QuestPlace::hostileTo) a quest giver of a
+// faction with reputation does not serve, from each side's base standing: a side that starts unfriendly or worse with
+// the faction while the other side does not, so a faction of the other side (a city's, a battleground's, an
+// expedition's). A faction both sides start below neutral with (one a bot earns standing with first) marks neither:
+// the bot's own standing decides there, at the giver
+inline std::uint8_t HostileSidesOf(std::int32_t allianceBase, std::int32_t hordeBase)
+{
+    bool const allianceLow = allianceBase < 0;
+    bool const hordeLow = hordeBase < 0;
+    return static_cast<std::uint8_t>((allianceLow && !hordeLow ? 1u : 0u) | (hordeLow && !allianceLow ? 2u : 0u));
+}
+
 // A town's side from its members' sides (votes indexed by PlaceSide; None counts the members without an answer): the
 // most common side among those with one; a tie at the top is neutral; no member with one, none
 inline PlaceSide VoteSide(std::array<std::uint32_t, PLACE_SIDES> const& votes)
@@ -176,6 +212,8 @@ struct SpawnRecord
     bool answered{false};     // LC18g: the game judged its faction against both teams (a creature with a template)
     bool hostileToAlliance{false};
     bool hostileToHorde{false};
+    std::uint32_t spawnId{0};  // NR9: its spawn in creature or gameobject data (the map's spawn id store finds it)
+    bool civilian{false};      // a creature the core flags civilian: it does not attack
 };
 
 struct ZoneRecord
@@ -192,7 +230,26 @@ struct GatherInput
     std::vector<SpawnRecord> spawns;
     std::vector<ZoneRecord> zones;
     std::uint32_t unresolved{0};  // spawns without a map or area at gather time, skipped
+    // The user, 2026-12-14 (zone balance): each zone's size, its killable normal-mob spawns (FarTaste::ZoneDraws)
+    std::unordered_map<std::uint32_t, std::uint32_t> zoneMobs;
 };
+
+struct GatherLeftOut
+{
+    std::size_t spawns{0};
+    std::size_t zones{0};
+};
+
+// GP8: the services and zones in a place the tier keeps closed go before the build, so no plan leads there. Both
+// carry their zone already
+inline GatherLeftOut LeaveOutClosed(GatherInput& input, ContentLocks::LockSet const& locks)
+{
+    GatherLeftOut left;
+    left.spawns =
+        ContentLocks::LeaveOutClosed(input.spawns, locks, [](SpawnRecord const& spawn) { return spawn.zoneId; });
+    left.zones = ContentLocks::LeaveOutClosed(input.zones, locks, [](ZoneRecord const& zone) { return zone.zoneId; });
+    return left;
+}
 
 struct Service
 {
@@ -213,6 +270,8 @@ struct Service
     float range{0.0f};                // a station's own range in yards
     PlaceSide side{PlaceSide::None};  // LC18g: a creature's by its reactions; an object (mailbox, station) its town's,
                                       // neutral outside one
+    std::uint32_t spawnId{0};         // NR9: the spawn's id (SpawnRecord::spawnId)
+    bool civilian{false};             // SpawnRecord::civilian
 };
 
 struct Hub
@@ -428,12 +487,15 @@ public:
     std::vector<ZoneRecord> zones;  // sorted by zone id
     std::vector<Service> services;  // in a canonical order (map, position, entry)
     std::vector<Hub> hubs;          // ordered by map, then their first spawn
+    // The user, 2026-12-14 (zone balance): zone -> its killable normal-mob spawns, its size (FarTaste::ZoneDraws)
+    std::unordered_map<std::uint32_t, std::uint32_t> zoneMobs;
     IndexStats stats;
 
     static PlannerIndexes Build(GatherInput input)
     {
         PlannerIndexes indexes;
         indexes.stats.unresolved = input.unresolved;
+        indexes.zoneMobs = std::move(input.zoneMobs);
         indexes.BuildZones(std::move(input.zones));
         indexes.BuildServices(std::move(input.spawns));
         indexes.BuildHubs();
@@ -490,6 +552,8 @@ public:
                     for (std::uint32_t const index : cell->second)
                     {
                         Service const& s = services[index];
+                        if (!keep(s))
+                            continue;
                         float const d = Detail::Distance(x, y, z, s.x, s.y, s.z);
                         if ((maxYards > 0.0f && d > maxYards) || !keep(s))
                             continue;
@@ -500,22 +564,27 @@ public:
         return best;
     }
 
-    // Every service of the kind on the map, nearest first; within maxYards when given
-    // Up to k stations of the spell focus nearest to the point, nearest first (every station of the map is looked at:
-    // a few hundred rows, for an errand's planning and the command, never a per-tick call)
+    // Up to k stations of the spell focus nearest to the point, nearest first; the focus is tested in the ring search
+    // (WR14), so only the rings up to the k-th station of the focus are looked at
     std::vector<Nearby> StationNearest(std::uint32_t focus, std::uint32_t mapId, float x, float y, float z,
                                        std::size_t k, float maxYards = 0.0f) const
     {
-        std::vector<Nearby> found = Nearest(ServiceKind::Station, mapId, x, y, z,
-                                            stats.perKind[static_cast<std::size_t>(ServiceKind::Station)], maxYards);
-        found.erase(std::remove_if(found.begin(), found.end(),
-                                   [this, focus](Nearby const& n) { return services[n.index].focus != focus; }),
-                    found.end());
-        if (found.size() > k)
-            found.resize(k);
-        return found;
+        return NearestWhere(
+            ServiceKind::Station, mapId, x, y, z, k, [focus](Service const& s) { return s.focus == focus; }, maxYards);
     }
 
+    // The maps that hold a service of the kind, in map order (NQ7: a class trainer on any map)
+    std::vector<std::uint32_t> MapsWith(ServiceKind kind) const
+    {
+        std::vector<std::uint32_t> maps;
+        for (auto const& [tag, bounds] : _bounds)
+            if ((tag >> 24) == static_cast<std::uint32_t>(kind))
+                maps.push_back(tag & 0xFFFFFFu);
+        std::sort(maps.begin(), maps.end());
+        return maps;
+    }
+
+    // Every service of the kind on the map, nearest first; within maxYards when given
     std::vector<Nearby> NearestAll(ServiceKind kind, std::uint32_t mapId, float x, float y, float z,
                                    float maxYards = 0.0f) const
     {
@@ -658,7 +727,8 @@ private:
                                 spawn.mailbox, spawn.orientation, spawn.focus, spawn.range,
                                 spawn.mailbox || spawn.focus
                                     ? PlaceSide::Neutral
-                                    : SideOfReactions(spawn.answered, spawn.hostileToAlliance, spawn.hostileToHorde)});
+                                    : SideOfReactions(spawn.answered, spawn.hostileToAlliance, spawn.hostileToHorde),
+                                spawn.spawnId, spawn.civilian});
             std::int32_t const cx = Detail::Cell(spawn.x, SERVICE_CELL_YARDS);
             std::int32_t const cy = Detail::Cell(spawn.y, SERVICE_CELL_YARDS);
             for (ServiceKind const kind : kinds)
@@ -785,6 +855,7 @@ struct CrowdCounts
 {
     std::uint32_t bots{0};
     std::uint32_t players{0};
+    std::uint32_t gatherers{0};  // bots in a gather status (professions WR13b): the competition for its nodes
 };
 
 inline std::uint64_t AreaKey(std::uint32_t mapId, std::uint32_t areaId)
@@ -801,8 +872,23 @@ struct CrowdingSnapshot
     std::uint32_t takenMs{0};
     std::uint64_t sequence{0};         // the refresh's number, from 1
     std::uint32_t positionLookups{0};  // players whose zone and area were pending and looked up in the pass
+    // Questing-4 QU23b (QU.37): node -> the bots whose running order is a field order at it
+    // (GoalApply::FieldOrderNode); players hold no order. Node ids are unique across maps
+    std::unordered_map<std::uint32_t, std::uint32_t> fieldBots;
+    std::uint32_t fieldOrders{0};
+    // The user, 2026-12-14 (zone balance): each sized zone's draw from this pass's players and the indexes' sizes
+    // (FarTaste::ZoneDraws); empty before the indexes are ready
+    std::vector<FarTaste::ZoneDraw> zoneDraws;
 
-    void Add(std::uint32_t mapId, std::uint32_t zoneId, std::uint32_t areaId, bool bot)
+    void AddFieldOrder(std::uint32_t node)
+    {
+        if (!node)
+            return;
+        ++fieldBots[node];
+        ++fieldOrders;
+    }
+
+    void Add(std::uint32_t mapId, std::uint32_t zoneId, std::uint32_t areaId, bool bot, bool gathering = false)
     {
         CrowdCounts& area = byArea[AreaKey(mapId, areaId)];
         CrowdCounts& zone = byZone[zoneId];
@@ -810,10 +896,95 @@ struct CrowdingSnapshot
         ++(area.*field);
         ++(zone.*field);
         ++(total.*field);
+        if (!gathering)
+            return;
+        ++area.gatherers;
+        ++zone.gatherers;
+        ++total.gatherers;
+    }
+};
+
+// One online random bot as the who-list shows it (groups and guilds WS11b): what a bot may use of a stranger (zone,
+// level, class, guild) and of a friend (zone, level, class). The side is added because a shout, a whisper and the
+// who-list reach one side only; the place (map, instance, position: instances share coordinates) serves only "who is
+// in earshot of a shout"
+struct WhoEntry
+{
+    std::uint32_t guid{0};
+    std::uint32_t zoneId{0};
+    std::uint32_t mapId{0};
+    std::uint32_t instanceId{0};
+    float x{0.0f};
+    float y{0.0f};
+    float z{0.0f};
+    std::uint32_t guildId{0};  // 0: none
+    std::uint8_t level{0};
+    std::uint8_t classId{0};
+    std::uint8_t team{0};  // TeamId: 0 Alliance, 1 Horde
+    // The role its spec fills, one AssemblyRules::RoleBit (DungeonAsk::SpecRoles); 0: unknown, the offers then go by
+    // the class (AssemblyRules::ClassRoles)
+    std::uint8_t roles{0};
+    // A live purpose held the bot at the refresh (its group's, its leader's as a lone asker, or its own), with its kind
+    // and state (GroupPurposeRules' numbers; groups-guilds WS20a: a questing group that plays holds nobody against an
+    // offer, AssemblyRules::WhoHeld). The purpose view has its own update, so they may be one refresh old: a step that
+    // acts on them rechecks the purpose
+    bool purpose{false};
+    std::uint8_t purposeKind{0};
+    std::uint8_t purposeState{0};
+    // Groups-2 GR19a: a person (IsPersonPlayer: a client's player or the test player), never a bot: no planner answers
+    // for it. Its `roles` by its spec like a bot's, 0 (its class's) while it has no talent spent; whether it is in a
+    // group at all; a bot's entry leaves both flags false
+    bool person{false};
+    bool grouped{false};
+};
+
+// The online random bots per zone, filled in the crowding pass (no second pass over the players) and published with
+// it. Immutable after its publish; every guid listed in byZone resolves in byGuid. The persons online (GR19a) are a
+// list of their own, outside entries, byGuid and byZone: Find, InZone and every walk over entries see the bots only
+struct WhoSnapshot
+{
+    std::vector<WhoEntry> entries;
+    std::vector<WhoEntry> persons;  // WhoEntry::person; assembly offers them a seat (AssemblyRules::Candidates)
+    std::unordered_map<std::uint32_t, std::uint32_t> byGuid;               // guid -> index in entries
+    std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> byZone;  // zone -> indexes in entries
+    std::uint32_t takenMs{0};
+    std::uint64_t sequence{0};  // the crowding snapshot's number
+
+    // A guid already listed is not added again; a person goes to persons
+    void Add(WhoEntry const& entry)
+    {
+        if (entry.person)
+        {
+            if (std::none_of(persons.begin(), persons.end(),
+                             [&entry](WhoEntry const& person) { return person.guid == entry.guid; }))
+                persons.push_back(entry);
+            return;
+        }
+        std::uint32_t const index = static_cast<std::uint32_t>(entries.size());
+        if (!byGuid.emplace(entry.guid, index).second)
+            return;
+        entries.push_back(entry);
+        byZone[entry.zoneId].push_back(index);
+    }
+
+    // O(1): the bot's entry, null when it is not an online random bot
+    WhoEntry const* Find(std::uint32_t guid) const
+    {
+        auto const it = byGuid.find(guid);
+        return it == byGuid.end() ? nullptr : &entries[it->second];
+    }
+
+    // The indexes into entries of the zone's bots (empty when none)
+    std::vector<std::uint32_t> const& InZone(std::uint32_t zoneId) const
+    {
+        static std::vector<std::uint32_t> const none;
+        auto const it = byZone.find(zoneId);
+        return it == byZone.end() ? none : it->second;
     }
 };
 
 using CrowdingBook = SharedSlot<CrowdingSnapshot>;
+using WhoBook = SharedSlot<WhoSnapshot>;
 using IndexBook = SharedSlot<PlannerIndexes>;
 }  // namespace Planner
 

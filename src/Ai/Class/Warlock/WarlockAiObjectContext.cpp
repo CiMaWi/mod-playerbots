@@ -5,18 +5,19 @@
  */
 
 #include "WarlockAiObjectContext.h"
-#include "AfflictionWarlockStrategy.h"
-#include "DemonologyWarlockStrategy.h"
-#include "DestructionWarlockStrategy.h"
+
 #include "GenericTriggers.h"
 #include "GenericWarlockNonCombatStrategy.h"
 #include "NamedObjectContext.h"
 #include "Playerbots.h"
 #include "PullStrategy.h"
+#include "SpecTableStrategy.h"
 #include "Strategy.h"
-#include "TankWarlockStrategy.h"
 #include "UseItemAction.h"
 #include "WarlockActions.h"
+#include "WarlockAfflictionTable.h"
+#include "WarlockDemonologyTable.h"
+#include "WarlockDestructionTable.h"
 #include "WarlockTriggers.h"
 
 class WarlockStrategyFactoryInternal : public NamedObjectContext<Strategy>
@@ -27,9 +28,7 @@ public:
         creators["nc"] = &WarlockStrategyFactoryInternal::nc;
         creators["pull"] = &WarlockStrategyFactoryInternal::pull;
         creators["boost"] = &WarlockStrategyFactoryInternal::boost;
-        creators["cc"] = &WarlockStrategyFactoryInternal::cc;
         creators["pet"] = &WarlockStrategyFactoryInternal::pet;
-        creators["meta melee"] = &WarlockStrategyFactoryInternal::meta_melee_aoe;
         creators["tank"] = &WarlockStrategyFactoryInternal::tank;
         creators["aoe"] = &WarlockStrategyFactoryInternal::aoe;
     }
@@ -37,12 +36,10 @@ public:
 private:
     static Strategy* nc(PlayerbotAI* botAI) { return new GenericWarlockNonCombatStrategy(botAI); }
     static Strategy* pull(PlayerbotAI* botAI) { return new PullStrategy(botAI, "shoot"); }
-    static Strategy* boost(PlayerbotAI* botAI) { return new WarlockBoostStrategy(botAI); }
-    static Strategy* cc(PlayerbotAI* botAI) { return new WarlockCcStrategy(botAI); }
-    static Strategy* pet(PlayerbotAI* botAI) { return new WarlockPetStrategy(botAI); }
-    static Strategy* meta_melee_aoe(PlayerbotAI* botAI) { return new MetaMeleeAoeStrategy(botAI); }
-    static Strategy* tank(PlayerbotAI* botAI) { return new TankWarlockStrategy(botAI); }
-    static Strategy* aoe(PlayerbotAI* botAI) { return new AoEWarlockStrategy(botAI); }
+    static Strategy* boost(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "boost"); }
+    static Strategy* pet(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "pet"); }
+    static Strategy* tank(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "tank"); }
+    static Strategy* aoe(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "aoe"); }
 };
 
 class WarlockCombatStrategyFactoryInternal : public NamedObjectContext<Strategy>
@@ -56,9 +53,18 @@ public:
     }
 
 private:
-    static Strategy* affliction(PlayerbotAI* botAI) { return new AfflictionWarlockStrategy(botAI); }
-    static Strategy* demonology(PlayerbotAI* botAI) { return new DemonologyWarlockStrategy(botAI); }
-    static Strategy* destruction(PlayerbotAI* botAI) { return new DestructionWarlockStrategy(botAI); }
+    static Strategy* affliction(PlayerbotAI* botAI)
+    {
+        return new SpecTableStrategy(botAI, warlock::AfflictionTable.View());
+    }
+    static Strategy* demonology(PlayerbotAI* botAI)
+    {
+        return new SpecTableStrategy(botAI, warlock::DemonologyTable.View());
+    }
+    static Strategy* destruction(PlayerbotAI* botAI)
+    {
+        return new SpecTableStrategy(botAI, warlock::DestructionTable.View());
+    }
 };
 
 class WarlockPetStrategyFactoryInternal : public NamedObjectContext<Strategy>
@@ -113,12 +119,15 @@ public:
     }
 
 private:
-    static Strategy* curse_of_agony(PlayerbotAI* botAI) { return new WarlockCurseOfAgonyStrategy(botAI); }
-    static Strategy* curse_of_elements(PlayerbotAI* botAI) { return new WarlockCurseOfTheElementsStrategy(botAI); }
-    static Strategy* curse_of_doom(PlayerbotAI* botAI) { return new WarlockCurseOfDoomStrategy(botAI); }
-    static Strategy* curse_of_exhaustion(PlayerbotAI* botAI) { return new WarlockCurseOfExhaustionStrategy(botAI); }
-    static Strategy* curse_of_tongues(PlayerbotAI* botAI) { return new WarlockCurseOfTonguesStrategy(botAI); }
-    static Strategy* curse_of_weakness(PlayerbotAI* botAI) { return new WarlockCurseOfWeaknessStrategy(botAI); }
+    static Strategy* curse_of_agony(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "curse of agony"); }
+    static Strategy* curse_of_elements(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "curse of elements"); }
+    static Strategy* curse_of_doom(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "curse of doom"); }
+    static Strategy* curse_of_exhaustion(PlayerbotAI* botAI)
+    {
+        return new OptionStrategy(botAI, "curse of exhaustion");
+    }
+    static Strategy* curse_of_tongues(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "curse of tongues"); }
+    static Strategy* curse_of_weakness(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "curse of weakness"); }
 };
 
 class WarlockWeaponStoneStrategyFactoryInternal : public NamedObjectContext<Strategy>
@@ -140,7 +149,6 @@ class WarlockTriggerFactoryInternal : public NamedObjectContext<Trigger>
 public:
     WarlockTriggerFactoryInternal()
     {
-        creators["shadow trance"] = &WarlockTriggerFactoryInternal::shadow_trance;
         creators["demon armor"] = &WarlockTriggerFactoryInternal::demon_armor;
         creators["soul link"] = &WarlockTriggerFactoryInternal::soul_link;
         creators["unending breath"] = &WarlockTriggerFactoryInternal::unending_breath;
@@ -154,41 +162,24 @@ public:
         creators["firestone"] = &WarlockTriggerFactoryInternal::firestone;
         creators["spellstone"] = &WarlockTriggerFactoryInternal::spellstone;
         creators["soulstone"] = &WarlockTriggerFactoryInternal::soulstone;
-        creators["banish"] = &WarlockTriggerFactoryInternal::banish;
-        creators["fear"] = &WarlockTriggerFactoryInternal::fear;
-        creators["spell lock"] = &WarlockTriggerFactoryInternal::spell_lock;
-        creators["devour magic purge"] = &WarlockTriggerFactoryInternal::devour_magic_purge;
-        creators["devour magic cleanse"] = &WarlockTriggerFactoryInternal::devour_magic_cleanse;
-        creators["backlash"] = &WarlockTriggerFactoryInternal::backlash;
-        creators["corruption"] = &WarlockTriggerFactoryInternal::corruption;
         creators["corruption on attacker"] = &WarlockTriggerFactoryInternal::corruption_on_attacker;
-        creators["immolate"] = &WarlockTriggerFactoryInternal::immolate;
-        creators["immolate on attacker"] = &WarlockTriggerFactoryInternal::immolate_on_attacker;
-        creators["unstable affliction"] = &WarlockTriggerFactoryInternal::unstable_affliction;
-        creators["unstable affliction on attacker"] = &WarlockTriggerFactoryInternal::unstable_affliction_on_attacker;
         creators["haunt"] = &WarlockTriggerFactoryInternal::haunt;
         creators["decimation"] = &WarlockTriggerFactoryInternal::decimation;
         creators["life tap"] = &WarlockTriggerFactoryInternal::life_tap;
-        creators["life tap glyph buff"] = &WarlockTriggerFactoryInternal::life_tap_glyph_buff;
-        creators["molten core"] = &WarlockTriggerFactoryInternal::molten_core;
-        creators["metamorphosis"] = &WarlockTriggerFactoryInternal::metamorphosis;
         creators["demonic empowerment"] = &WarlockTriggerFactoryInternal::demonic_empowerment;
         creators["immolation aura active"] = &WarlockTriggerFactoryInternal::immolation_aura_active;
         creators["metamorphosis not active"] = &WarlockTriggerFactoryInternal::metamorphosis_not_active;
         creators["meta melee flee check"] = &WarlockTriggerFactoryInternal::meta_melee_flee_check;
         creators["curse of agony"] = &WarlockTriggerFactoryInternal::curse_of_agony;
-        creators["curse of agony on attacker"] = &WarlockTriggerFactoryInternal::curse_of_agony_on_attacker;
         creators["curse of the elements"] = &WarlockTriggerFactoryInternal::curse_of_the_elements;
         creators["curse of doom"] = &WarlockTriggerFactoryInternal::curse_of_doom;
         creators["curse of exhaustion"] = &WarlockTriggerFactoryInternal::curse_of_exhaustion;
         creators["curse of tongues"] = &WarlockTriggerFactoryInternal::curse_of_tongues;
         creators["curse of weakness"] = &WarlockTriggerFactoryInternal::curse_of_weakness;
         creators["wrong pet"] = &WarlockTriggerFactoryInternal::wrong_pet;
-        creators["rain of fire channel check"] = &WarlockTriggerFactoryInternal::rain_of_fire_channel_check;
     }
 
 private:
-    static Trigger* shadow_trance(PlayerbotAI* botAI) { return new ShadowTranceTrigger(botAI); }
     static Trigger* demon_armor(PlayerbotAI* botAI) { return new DemonArmorTrigger(botAI); }
     static Trigger* soul_link(PlayerbotAI* botAI) { return new SoulLinkTrigger(botAI); }
     static Trigger* unending_breath(PlayerbotAI* botAI) { return new UnendingBreathTrigger(botAI); }
@@ -202,37 +193,24 @@ private:
     static Trigger* firestone(PlayerbotAI* botAI) { return new FirestoneTrigger(botAI); }
     static Trigger* spellstone(PlayerbotAI* botAI) { return new SpellstoneTrigger(botAI); }
     static Trigger* soulstone(PlayerbotAI* botAI) { return new SoulstoneTrigger(botAI); }
-    static Trigger* corruption(PlayerbotAI* botAI) { return new CorruptionTrigger(botAI); }
     static Trigger* corruption_on_attacker(PlayerbotAI* botAI) { return new CorruptionOnAttackerTrigger(botAI); }
-    static Trigger* banish(PlayerbotAI* botAI) { return new BanishTrigger(botAI); }
-    static Trigger* fear(PlayerbotAI* botAI) { return new FearTrigger(botAI); }
-    static Trigger* spell_lock(PlayerbotAI* botAI) { return new SpellLockInterruptSpellTrigger(botAI); }
-    static Trigger* devour_magic_purge(PlayerbotAI* botAI) { return new DevourMagicPurgeTrigger(botAI); }
-    static Trigger* devour_magic_cleanse(PlayerbotAI* botAI) { return new DevourMagicCleanseTrigger(botAI); }
-    static Trigger* backlash(PlayerbotAI* botAI) { return new BacklashTrigger(botAI); }
-    static Trigger* immolate(PlayerbotAI* botAI) { return new ImmolateTrigger(botAI); }
-    static Trigger* immolate_on_attacker(PlayerbotAI* botAI) { return new ImmolateOnAttackerTrigger(botAI); }
-    static Trigger* unstable_affliction(PlayerbotAI* botAI) { return new UnstableAfflictionTrigger(botAI); }
-    static Trigger* unstable_affliction_on_attacker(PlayerbotAI* botAI) { return new UnstableAfflictionOnAttackerTrigger(botAI); }
     static Trigger* haunt(PlayerbotAI* botAI) { return new HauntTrigger(botAI); }
     static Trigger* decimation(PlayerbotAI* botAI) { return new DecimationTrigger(botAI); }
     static Trigger* life_tap(PlayerbotAI* botAI) { return new LifeTapTrigger(botAI); }
-    static Trigger* life_tap_glyph_buff(PlayerbotAI* botAI) { return new LifeTapGlyphBuffTrigger(botAI); }
-    static Trigger* molten_core(PlayerbotAI* botAI) { return new MoltenCoreTrigger(botAI); }
-    static Trigger* metamorphosis(PlayerbotAI* botAI) { return new MetamorphosisTrigger(botAI); }
     static Trigger* demonic_empowerment(PlayerbotAI* botAI) { return new DemonicEmpowermentTrigger(botAI); }
     static Trigger* immolation_aura_active(PlayerbotAI* botAI) { return new ImmolationAuraActiveTrigger(botAI); }
     static Trigger* metamorphosis_not_active(PlayerbotAI* botAI) { return new MetamorphosisNotActiveTrigger(botAI); }
-    static Trigger* meta_melee_flee_check(PlayerbotAI* botAI) { return new MetaMeleeEnemyTooCloseForSpellTrigger(botAI); }
+    static Trigger* meta_melee_flee_check(PlayerbotAI* botAI)
+    {
+        return new MetaMeleeEnemyTooCloseForSpellTrigger(botAI);
+    }
     static Trigger* curse_of_agony(PlayerbotAI* botAI) { return new CurseOfAgonyTrigger(botAI); }
-    static Trigger* curse_of_agony_on_attacker(PlayerbotAI* botAI) { return new CurseOfAgonyOnAttackerTrigger(botAI); }
     static Trigger* curse_of_the_elements(PlayerbotAI* botAI) { return new CurseOfTheElementsTrigger(botAI); }
     static Trigger* curse_of_doom(PlayerbotAI* botAI) { return new CurseOfDoomTrigger(botAI); }
     static Trigger* curse_of_exhaustion(PlayerbotAI* botAI) { return new CurseOfExhaustionTrigger(botAI); }
     static Trigger* curse_of_tongues(PlayerbotAI* botAI) { return new CurseOfTonguesTrigger(botAI); }
     static Trigger* curse_of_weakness(PlayerbotAI* botAI) { return new CurseOfWeaknessTrigger(botAI); }
     static Trigger* wrong_pet(PlayerbotAI* botAI) { return new WrongPetTrigger(botAI); }
-    static Trigger* rain_of_fire_channel_check(PlayerbotAI* botAI) { return new RainOfFireChannelCheckTrigger(botAI); }
 };
 
 class WarlockAiObjectContextInternal : public NamedObjectContext<Action>
@@ -276,12 +254,12 @@ public:
         creators["fear on cc"] = &WarlockAiObjectContextInternal::fear_on_cc;
         creators["spell lock"] = &WarlockAiObjectContextInternal::spell_lock;
         creators["devour magic purge"] = &WarlockAiObjectContextInternal::devour_magic_purge;
-        creators["devour magic cleanse"] = &WarlockAiObjectContextInternal::devour_magic_cleanse;
         creators["seed of corruption"] = &WarlockAiObjectContextInternal::seed_of_corruption;
         creators["seed of corruption on attacker"] = &WarlockAiObjectContextInternal::seed_of_corruption_on_attacker;
         creators["rain of fire"] = &WarlockAiObjectContextInternal::rain_of_fire;
         creators["hellfire"] = &WarlockAiObjectContextInternal::hellfire;
         creators["shadowfury"] = &WarlockAiObjectContextInternal::shadowfury;
+        creators["death coil"] = &WarlockAiObjectContextInternal::death_coil;
         creators["life tap"] = &WarlockAiObjectContextInternal::life_tap;
         creators["incinerate"] = &WarlockAiObjectContextInternal::incinerate;
         creators["conflagrate"] = &WarlockAiObjectContextInternal::conflagrate;
@@ -349,15 +327,21 @@ private:
     static Action* fear_on_cc(PlayerbotAI* botAI) { return new CastFearOnCcAction(botAI); }
     static Action* spell_lock(PlayerbotAI* botAI) { return new CastSpellLockAction(botAI); }
     static Action* devour_magic_purge(PlayerbotAI* botAI) { return new CastDevourMagicPurgeAction(botAI); }
-    static Action* devour_magic_cleanse(PlayerbotAI* botAI) { return new CastDevourMagicCleanseAction(botAI); }
     static Action* seed_of_corruption(PlayerbotAI* botAI) { return new CastSeedOfCorruptionAction(botAI); }
-    static Action* seed_of_corruption_on_attacker(PlayerbotAI* botAI) { return new CastSeedOfCorruptionOnAttackerAction(botAI); }
+    static Action* seed_of_corruption_on_attacker(PlayerbotAI* botAI)
+    {
+        return new CastSeedOfCorruptionOnAttackerAction(botAI);
+    }
     static Action* rain_of_fire(PlayerbotAI* botAI) { return new CastRainOfFireAction(botAI); }
     static Action* hellfire(PlayerbotAI* botAI) { return new CastHellfireAction(botAI); }
     static Action* shadowfury(PlayerbotAI* botAI) { return new CastShadowfuryAction(botAI); }
+    static Action* death_coil(PlayerbotAI* botAI) { return new CastWarlockDeathCoilAction(botAI); }
     static Action* life_tap(PlayerbotAI* botAI) { return new CastLifeTapAction(botAI); }
     static Action* unstable_affliction(PlayerbotAI* botAI) { return new CastUnstableAfflictionAction(botAI); }
-    static Action* unstable_affliction_on_attacker(PlayerbotAI* botAI) { return new CastUnstableAfflictionOnAttackerAction(botAI); }
+    static Action* unstable_affliction_on_attacker(PlayerbotAI* botAI)
+    {
+        return new CastUnstableAfflictionOnAttackerAction(botAI);
+    }
     static Action* haunt(PlayerbotAI* botAI) { return new CastHauntAction(botAI); }
     static Action* demonic_empowerment(PlayerbotAI* botAI) { return new CastDemonicEmpowermentAction(botAI); }
     static Action* metamorphosis(PlayerbotAI* botAI) { return new CastMetamorphosisAction(botAI); }
@@ -372,7 +356,10 @@ private:
     static Action* searing_pain(PlayerbotAI* botAI) { return new CastSearingPainAction(botAI); }
     static Action* shadow_ward(PlayerbotAI* botAI) { return new CastShadowWardAction(botAI); }
     static Action* curse_of_agony(PlayerbotAI* botAI) { return new CastCurseOfAgonyAction(botAI); }
-    static Action* curse_of_agony_on_attacker(PlayerbotAI* botAI) { return new CastCurseOfAgonyOnAttackerAction(botAI); }
+    static Action* curse_of_agony_on_attacker(PlayerbotAI* botAI)
+    {
+        return new CastCurseOfAgonyOnAttackerAction(botAI);
+    }
     static Action* curse_of_the_elements(PlayerbotAI* botAI) { return new CastCurseOfTheElementsAction(botAI); }
     static Action* curse_of_doom(PlayerbotAI* botAI) { return new CastCurseOfDoomAction(botAI); }
     static Action* curse_of_exhaustion(PlayerbotAI* botAI) { return new CastCurseOfExhaustionAction(botAI); }

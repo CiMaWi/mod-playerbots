@@ -14,7 +14,7 @@
 #include <stack>
 #include <unordered_set>
 
-#include "BankMailState.h"
+#include "BotEventTypes.h"
 #include "Chat.h"
 #include "ChatFilter.h"
 #include "ChatHelper.h"
@@ -23,19 +23,20 @@
 #include "ForceRebuff.h"
 #include "Item.h"
 #include "LFG.h"
-#include "NewRpgInfo.h"
-#include "NewRpgStrategy.h"
 #include "ObjectGuid.h"
-#include "PlannerBotState.h"
+#include "ObjectMgr.h"
 #include "PlayerbotAIBase.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotSecurity.h"
 #include "PlayerbotTextMgr.h"
-#include "PursuitTypes.h"
+#include "QuestDef.h"
 #include "QuestStatTypes.h"
-#include "RpgMemos.h"
 #include "SpellAuras.h"
+#include "SpellHistory.h"
+#include "Strategy.h"
 #include "TacticIds.h"
+#include "Timer.h"
+#include "TravelMgr.h"
 #include "Util.h"
 #include "WorldPacket.h"
 
@@ -51,6 +52,14 @@ enum class TurnSnapSite : uint8;  // NaturalTurn.h
 // PvpTestCounters.h
 enum class TacticCounter : uint8;
 struct PvpTestCounterBlock;
+namespace CombatRecord
+{
+struct State;  // CombatRecord.h
+}
+namespace GroupClaims
+{
+class Store;  // GroupClaims.h
+}
 class ReactionEngine;
 class Gameobject;
 class Item;
@@ -61,6 +70,36 @@ class SpellInfo;
 class Unit;
 class WorldObject;
 class WorldPosition;
+
+// The bot's feature state (BotRpgState.h): only names here, so an edit of these types does not recompile the module
+struct BotRpgState;
+struct NewRpgInfo;  // NewRpgInfo.h
+struct RpgMemos;    // RpgMemos.h
+namespace BankMail
+{
+struct BotBankMail;  // BankMailState.h
+}
+namespace EngineRules
+{
+// EngineRules.h
+class DropMarks;
+struct Memory;
+}
+namespace CombatTally
+{
+// CombatTallyState.h
+enum class CastRefusal : std::uint8_t;
+struct Fight;
+struct PowerGate;
+}
+namespace Planner
+{
+struct BotState;  // PlannerBotState.h
+}
+namespace Pursuit
+{
+struct Clocks;  // PursuitTypes.h
+}
 
 struct CreatureData;
 struct GameObjectData;
@@ -82,19 +121,21 @@ struct BotItems;
 struct BotUsable;
 }
 
+namespace Awareness
+{
+struct Store;
+}
+
+namespace Steering
+{
+struct Store;
+}
+
 enum StrategyType : uint32;
 
-enum BotState
-{
-    BOT_STATE_COMBAT = 0,
-    BOT_STATE_NON_COMBAT = 1,
-    BOT_STATE_DEAD = 2,
-    BOT_STATE_REACTION = 3,
-
-    BOT_STATE_MAX
-};
-
 bool IsRealPlayer(Player* player);
+// A client's player, or the headless test player (no PlayerbotAI); never a bot
+bool IsPersonPlayer(Player* player);
 bool IsSelfBot(Player* player);
 bool IsAlliance(uint8 race);
 
@@ -317,7 +358,10 @@ public:
     void AddPacket(WorldPacket const& packet);
 
 private:
-    std::map<uint16, std::string> handlers;
+    std::map<uint16, std::string> handlers;  // filled by the constructor, read only afterwards
+    // AddPacket pushes on the sender's thread (any map's or chunk's, the world thread), Handle drains on the bot's
+    // own update: queueLock (a leaf) guards queue, and no packet is handled while it is held
+    std::mutex queueLock;
     std::stack<WorldPacket> queue;
 };
 
@@ -369,7 +413,7 @@ enum : uint32
 {
     Order = 1u << 0,        // a test's order waits (TravelOrders, under its lock; also on the world thread)
     Constraints = 1u << 1,  // a test's state constraints are kept (TestConstraints::STATES; ApplyConstraints)
-    Visit = 1u << 2,        // a bank or mail visit runs (its start; UpdateAI clears it when none runs)
+    Visit = 1u << 2,        // a bank, mail or craft visit runs (its start; UpdateAI clears it when none runs)
     TimingRow = 1u << 3,    // the bot is in a timed fight (BotTactics::RefreshNaturalTiming)
     PreGateStep = 1u << 4,  // a fake cast or a turn steps before the gates (BotTactics::StepNaturalPreGate clears it)
     JumpTest = 1u << 5,     // the jump test drives the bot (BotTactics::SetJumpTest, StepJumpTest)
@@ -380,6 +424,7 @@ enum : uint32
     ItemOrder = 1u << 10,   // a test's item use order waits (ItemUse::PostOrder, under its lock; TakeOrders)
     ItemTimed = 1u << 11,   // a timed item use waits for its end (ItemUse::Use; ItemUse::Update ends it)
     ItemUsable = 1u << 12,  // a test's usable print waits (playerbots item usable; ItemUse::TakeUsablePrints)
+    Steer = 1u << 13,       // the steering layer has entries, or a test post waits for it (Steering::Update)
 };
 }  // namespace BotWork
 
@@ -404,6 +449,8 @@ public:
     void HandleCommand(uint32 type, std::string const text, Player* fromPlayer);
     void QueueChatResponse(const ChatQueuedReply reply);
     void HandleBotOutgoingPacket(WorldPacket const& packet);
+    // A knockback's vertical speed, lowered to end under the first ceiling above the bot (PlayerbotAIKnockback.cpp)
+    float SpeedUnderCeiling(float verticalSpeed) const;
     void HandleMasterIncomingPacket(WorldPacket const& packet);
     void HandleMasterOutgoingPacket(WorldPacket const& packet);
     void HandleTeleportAck();
@@ -428,7 +475,12 @@ public:
     void ResetStrategies(bool load = false);
     void ReInitCurrentEngine();
     void Reset(bool full = false, bool farTeleport = false);
-    void LeaveOrDisbandGroup();
+    // Queues the bot's leave (a leader's group passes on) and writes its `GroupLeave` row with the cause (a short
+    // word, a string literal): every leave of a bot has a cause (groups and guilds WS10). A self bot or a bot in no
+    // group: nothing, no row
+    void LeaveOrDisbandGroup(char const* cause);
+    // mod-ale's Lua binding (an upstream module we do not edit) calls this; module code passes its cause
+    void LeaveOrDisbandGroup() { LeaveOrDisbandGroup("lua"); }
     static bool IsTank(Player* player, bool bySpec = false);
     static bool IsHeal(Player* player, bool bySpec = false);
     static bool IsDps(Player* player, bool bySpec = false);
@@ -497,6 +549,7 @@ public:
     void Ping(float x, float y);
     Item* FindAmmo() const;
     Item* FindOpenableItem() const;
+    Item* FindOpenJunkItem() const;
     Item* FindLockedItem() const;
     // mod-ale's Lua API binds these (PlayerBotAIMethods.h): a stone or an oil is the buff strategy's coating pick for
     // the weapon's hand, a use goes through the item use path (caller script); item-use WI19
@@ -530,6 +583,8 @@ public:
     // The core's SpellCastResult when the last CastSpell(spellId, target) failed in Spell::prepare(), else -1 (upkeep
     // WU11b fix 7: why a flying mount the cast check allowed was not cast); read right after the call
     int32 LastPrepareResult() const { return lastPrepareResult; }
+    // The fight tally and trace (Engine::DoNextAction): an action that casts nothing leaves no stale result
+    void ClearPrepareResult() { lastPrepareResult = -1; }
     bool CastSpell(uint32 spellId, float x, float y, float z, Item* itemTarget = nullptr);
     bool canDispel(SpellInfo const* spellInfo, uint32 dispelType);
 
@@ -677,28 +732,42 @@ public:
         if (pvpTestCounting)
             AddPvpTestTactic(counter, amount);
     }
-    // Tactics (Tactics.h): one bit per TacticId. The mask comes from config at login (ResetTacticMask); the PvP
-    // harness overrides it per side for a match, and turning counting off gives the config mask back. Written on the
-    // world thread or the bot's own, read by the bot's update: atomic.
+    // Tactics (Tactics.h): one bit per TacticId, empty at login. The test constraint row `tactics` sets it to its
+    // order's set and empties it when cleared (CF.335; the PvP harness posts the row per side for a match). Written
+    // on the bot's map thread, read by its update and the world thread's commands: atomic.
     uint32 GetTacticMask() const { return tacticMask.load(std::memory_order_relaxed); }
-    bool IsTacticMaskForced() const { return tacticMaskForced.load(std::memory_order_relaxed); }
-    void SetTacticMask(uint32 mask, bool forced);
-    void ResetTacticMask() { SetTacticMask(sPlayerbotAIConfig.Tactics.ConfigMask, false); }
-    // The context probed at the start of the bot's last update (only while Playerbots.Tactics.Enable is 1; Pve before)
+    void SetTacticMask(uint32 mask);
+    // The context probed at the start of the bot's last update (Pve before the first)
     TacticContext GetTacticContext() const
     {
         return static_cast<TacticContext>(tacticContext.load(std::memory_order_relaxed));
     }
     static TacticContext ProbeTacticContext(Player* player);
-    // The tactic is in the bot's mask and its scope holds the current context. No master exemption (DT.2).
+    // The current context is in the tactic's base scope (CF.338), or the tactic is in the bot's mask and its default
+    // scope holds the context (CF.335): one atomic read, no config. No master exemption (DT.2).
     bool TacticEnabledHere(TacticId id) const
     {
-        return IsTacticAllowed(sPlayerbotAIConfig.Tactics.Enable, GetTacticMask(), id,
-                               sPlayerbotAIConfig.Tactics.Settings[static_cast<uint32>(id)].Scope, GetTacticContext());
+        return TacticOnHere(TacticBaseScope(id), GetTacticMask(), id, TacticDefaultScope(id), GetTacticContext());
     }
     // Playerbots.Skill.ExemptRealMasterBots 1 and a game-client master: the skill knobs and the tactic gate leave the
     // bot at full ability. Asks the master (not free) only while the option is on: call it after the cheap exits.
-    bool IsSkillExempt() { return sPlayerbotAIConfig.Skill.ExemptRealMasterBots && HasGameClientMaster(); }
+    bool IsSkillExempt();
+    // The scheduler (BotEvents.h): events that happened to the bot (any thread; its next update takes them), and the
+    // action the engine ran in this pass
+    void Notify(uint32 kinds) { events.fetch_or(kinds, std::memory_order_relaxed); }
+    void NoteExecuted(Action* action) { chainRan = action; }
+    // After the kill of `killed` with no enemy left: the bot's next check waits BotEvents::KILL_HOLD_MS (QT39)
+    void HoldAfterKill(ObjectGuid killed);
+    // The units the engine rule dropped while their marks last (EngineRules::DropMarks, CF9d): CombatTarget's refusal
+    EngineRules::DropMarks const& EngineDropMarks() const { return engineDropMarks; }
+    // The watch's idle line (BotWatch): the wait to the next check, the part of it an action asked for, the action
+    // the engine ran last and when, and what brought the last check (its events for an event's)
+    uint32 CheckDelayMs() const { return nextAICheckDelay; }
+    uint32 HoldDelayMs() const { return holdDelay; }
+    Action* LastRan() const { return chainLast; }
+    uint32 LastRanMs() const { return chainLastMs; }
+    BotEvents::Cause LastCause() const { return lastCause; }
+    uint32 LastWokenBy() const { return lastWokenBy; }
     // Face the target the way the bot's turn state allows (G2a): true when the bot's facing holds towards it. With
     // the natural facing off this is the instant snap (ServerFacade::SetFacingTo) and always true.
     // site: the caller, for the snap's trace line (13e-decide)
@@ -707,6 +776,14 @@ public:
     // update after a request
     void RequestStrategySnapshot() { strategySnapshotRequested.store(true, std::memory_order_relaxed); }
     bool GetStrategySnapshot(std::string& text, uint32& takenMs) const;
+    // The combat engine's build count (Engine::GetBuildCount); a spec table row re-resolves its strategy when it moves
+    uint32 GetCombatEngineBuild() const;
+    // The combat engine's queue holds an action pushed again after its prerequisites (spec table Form rows wait)
+    bool CombatAgainQueued() const;
+    // Debug snapshot for .playerbots combat table (world thread): the bot's table rows and their standing state,
+    // taken at the bot's next update after a request
+    void RequestCombatTableSnapshot() { combatTableSnapshotRequested.store(true, std::memory_order_relaxed); }
+    bool GetCombatTableSnapshot(std::string& text, uint32& takenMs) const;
     // Around Action::Execute: Begin returns the category (0 = not counted) and the current target for a target switch,
     // End counts the action once it has executed (a target switch only when the current target changed)
     uint8 BeginExecutedCount(Action* action, ObjectGuid& previousTarget);
@@ -742,20 +819,36 @@ public:
     static float GetItemScoreMultiplier(ItemQualities quality);
     static bool IsHealingSpell(uint32 spellFamilyName, flag96 spellFamilyFlags);
     static SpellFamilyNames Class2SpellFamilyName(uint8 cls);
-    NewRpgInfo rpgInfo;
+    // The feature state, and references to its parts; a file that uses a part includes that part's header
+    std::unique_ptr<BotRpgState> const rpgState;
+    NewRpgInfo& rpgInfo;
     // The planner's view of the bot (PlannerBotState.h); a reset starts it fresh
-    Planner::BotState planner;
+    Planner::BotState& planner;
     // Mail and bank knowledge and visits (BankMailState.h); a status change keeps it, so a visit survives it; a far
     // teleport or PlayerbotAI::Reset(true) keeps the knowledge and ends the visit (BankMail::AfterReset)
-    BankMail::BotBankMail bankMail;
-    // A test's constraints (TestConstraints bits, `playerbots route constraint`); a reset keeps them; not saved
-    uint32 testConstraints{0};
+    BankMail::BotBankMail& bankMail;
+    // A test's constraints (a TestConstraints::Set, `playerbots route constraint`); a reset keeps them; not saved
+    uint64 testConstraints{0};
+    // A test's crew (`playerbots route crew`, TestConstraints::ReadsOffer): the console writes it on the world thread,
+    // the bot's map thread and assembly read it; 0 outside a case; a reset keeps it; not saved
+    std::atomic<uint32> testCrew{0};
+    // The open fight's tally (CombatTallyState.h; the core's combat edges open and close it, the combat engine's ticks
+    // fill it); numbers only
+    CombatTally::Fight& fightTally;
+    // Why CanCastSpell(spell id, unit) last said no; the combat engine clears it before a candidate's tests
+    CombatTally::CastRefusal& castRefusal;
+    // The lowest unmet power gate of the engine's tick (a table row's power term, the base's power triggers)
+    CombatTally::PowerGate& powerGate;
+    // casttrace: the combat record's per-bot block (CombatRecord.h), made at the first traced tick
+    std::shared_ptr<CombatRecord::State> combatRecord;
+    // casttrace: the known abilities were written (CombatTrace::Known); clearing the constraint clears it
+    bool combatKnownTraced = false;
     // The RPG actions' memos (RpgMemos.h): the inn checks, the move-far progress, the ghost's and the quest
     // giver's; a reset starts them fresh
-    RpgMemos rpgMemos;
+    RpgMemos& rpgMemos;
     // The orders' give-up clocks (PursuitRules.h, questing WT35c): kept beside the status data, which an interlude
     // replaces, so the order the bot goes back to resumes its clock; a reset keeps them; not saved
-    Pursuit::Clocks pursuitClocks;
+    Pursuit::Clocks& pursuitClocks;
     NewRpgStatistic rpgStatistic;
     std::unique_ptr<WorldLog::BotLog> worldLog;  // the world log's state (WorldLogBotState.h), lazily
     // World PvP's persistence cache and the ghost's wait (GhostWait.h), lazily
@@ -769,6 +862,13 @@ public:
     std::unique_ptr<ItemUse::BotItems> botItems;
     // The usable list and the situation's cache (ItemUsable.h), lazily; not saved
     std::unique_ptr<ItemUse::BotUsable> botUsable;
+    // The picture of the units around the bot (Awareness.h), lazily on the first Awareness::Look; not saved
+    std::unique_ptr<Awareness::Store> awareness;
+    // The steering layer's list, clock and order (Steering.h), at its first entries; not saved
+    std::unique_ptr<Steering::Store> steering;
+    // The group's claims (GroupClaims.h, CF.125): the bot's presses that claim a cast or a unit, made at its first such
+    // press; a reader never makes it; not saved
+    std::unique_ptr<GroupClaims::Store> groupClaims;
     std::unordered_set<uint32> countedQuestCompletions;
     void RecordQuestAccepted(uint32 questId);
     void RecordQuestCompleted(uint32 questId);
@@ -820,6 +920,12 @@ protected:
     BotState currentState;
     ChatHelper chatHelper;
     std::list<ChatCommandHolder> chatCommands;
+    // Chat the bot hears (SMSG_MESSAGECHAT while Playerbots.RandomBotTalk) arrives on the sender's thread: the hook
+    // only queues it, and the bot's own update decides on it (HandleChatPacket) and sends the replies that are due.
+    // chatLock (a leaf, never held while a packet or a reply is handled) guards chatInbox and chatReplies
+    void HandleChatPacket(WorldPacket const& packet);
+    std::mutex chatLock;
+    std::vector<WorldPacket> chatInbox;
     std::list<ChatQueuedReply> chatReplies;
     PacketHandlingHelper botOutgoingPacketHandlers;
     PacketHandlingHelper masterIncomingPacketHandlers;
@@ -834,6 +940,52 @@ protected:
     lfg::LfgState lfgGroupState = lfg::LFG_STATE_NONE;
     ReactionEngine* reactionEngine = nullptr;
     bool inCombat = false;
+    // The scheduler (BotEvents.h): the events noted since the last update, the last update's moving and casting
+    // flags and victim (their edges are events), what will bring the next check and what brought the last one, the
+    // action the engine ran in this pass and the one that ran last before it
+    std::atomic<uint32> events{0};
+    bool wasMoving = false;
+    bool wasCasting = false;
+    ObjectGuid lastVictim;
+    // CF.336: the pet last seen out; a new one that came out passive is set to the default stance
+    ObjectGuid petSeen;
+    // The hold after a kill (HoldAfterKill) while it goes on, and when it began
+    bool killHold = false;
+    uint32 killHoldAtMs = 0;
+    uint32 wokenBy = 0;
+    uint32 lastWokenBy = 0;
+    BotEvents::Cause sleepCause = BotEvents::Cause::Fallback;
+    BotEvents::Cause lastCause = BotEvents::Cause::Fallback;
+    Action* chainRan = nullptr;
+    Action* chainLast = nullptr;
+    uint32 chainLastMs = 0;
+    // The update's events and edges, turned into the wake they ask for
+    void TakeEvents(bool isCasting);
+    // The bot's reaction time to a surprise (0 where a reaction model or a real player's pace times it)
+    uint32 EventReactMs();
+    // The engine rule (EngineRules.h, CF9e): its memory, the ask an event made due and when, the last ask, the victim
+    // whose health it watches, that health and when it last fell (or the victim was picked)
+    EngineRules::Memory& engineMemory;
+    bool engineAskDue = false;
+    uint32 engineAskAtMs = 0;
+    uint32 engineAskedMs = 0;
+    ObjectGuid engineVictim;
+    uint32 engineVictimHealth = 0;
+    uint32 engineVictimFallMs = 0;
+    // The units step 6 dropped, each marked for EngineRules::DROP_MARK_MS from its drop; only time ends a mark (CF.76)
+    EngineRules::DropMarks& engineDropMarks;
+    // An event makes the ask due in inMs (an earlier due time stays)
+    void DueEngineAsk(uint32 inMs);
+    // The ask, when due or once a second in combat: the rule's facts, its step and what the step does
+    void AskEngineRules();
+    // The sleep after a check: to the first timer or the regular check (Sleep: the timers the bot's state gives)
+    void Sleep();
+    void SleepUntil(uint32 timerMs);
+    uint32 NextTimerMs();
+    // The bot's last action left it busy: a wait, a cast, a global cooldown, out of combat a move
+    bool TookTime();
+    bool GcdRunning(uint32* leftMs = nullptr);
+    void RunWorkChain(bool minimal);
     BotCheatMask cheatMask = BotCheatMask::none;
     Position jumpDestination = Position();
     bool spellInterruptRequested = false;
@@ -848,7 +1000,6 @@ protected:
     // Made by SetPvpTestCounting(true), kept until logout
     std::unique_ptr<PvpTestCounterBlock> pvpTestCounters;
     std::atomic<uint32> tacticMask{0};
-    std::atomic<bool> tacticMaskForced{false};
     std::atomic<uint8> tacticContext{static_cast<uint8>(TacticContext::Pve)};
     // Made by the constructors, never null (CS5 design 4.1)
     std::unique_ptr<BotTactics> tactics;
@@ -860,6 +1011,11 @@ protected:
     std::string strategySnapshot;
     uint32 strategySnapshotMs = 0;
     void TakeStrategySnapshot();
+    std::atomic<bool> combatTableSnapshotRequested{false};
+    mutable std::mutex combatTableSnapshotLock;
+    std::string combatTableSnapshot;
+    uint32 combatTableSnapshotMs = 0;
+    void TakeCombatTableSnapshot();
 };
 
 #endif

@@ -12,6 +12,9 @@
 #include <optional>
 #include <thread>
 
+#include "AuctionBuyList.h"
+#include "AuctionHouseMgr.h"
+#include "AuctionIndex.h"
 #include "Bag.h"
 #include "BankMailService.h"
 #include "BankMailState.h"
@@ -20,9 +23,11 @@
 #include "BotRecordMgr.h"
 #include "BridgeAbilities.h"
 #include "BridgeAround.h"
+#include "BridgeAuctionTopic.h"
 #include "BridgeBotFacts.h"
 #include "BridgeBotTopics.h"
 #include "BridgeBotTraits.h"
+#include "BridgeGroupTopic.h"
 #include "BridgeItemsTopic.h"
 #include "BridgeKnowledgeRules.h"
 #include "BridgeLookupRules.h"
@@ -31,14 +36,17 @@
 #include "BridgeNeedsTopic.h"
 #include "BridgeOwnRules.h"
 #include "BridgePerception.h"
+#include "BridgeProfessionsTopic.h"
 #include "BridgeTexts.h"
 #include "CharacterCache.h"
+#include "CompanyWishes.h"
 #include "Creature.h"
 #include "DBCStores.h"
 #include "Formulas.h"
 #include "GameObject.h"
 #include "GameTime.h"
 #include "Group.h"
+#include "GroupPurposeMgr.h"
 #include "ItemDemand.h"
 #include "ItemUse.h"
 #include "ItemUseKinds.h"
@@ -48,6 +56,7 @@
 #include "ObjectMgr.h"
 #include "PerfMonitor.h"
 #include "Pet.h"
+#include "PlannerIndexes.h"
 #include "PlannerService.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -55,15 +64,16 @@
 #include "QuestDef.h"
 #include "RecordWords.h"
 #include "RouteService.h"
+#include "SkillPathLive.h"
 #include "SpellAuraEffects.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
-#include "ThreadCheck.h"
 #include "Timer.h"
 #include "TravelGraph.h"
 #include "TravelMgr.h"
 #include "TravelPlaces.h"
 #include "World.h"
+#include "WorldThread.h"
 
 namespace PlayerbotBridge
 {
@@ -101,7 +111,7 @@ void ReadInventory(Player* bot, std::vector<BotStateItem>& items)
 void ReadQuests(Player* bot, std::vector<BotStateItem>& items)
 {
     QuestStatusMap& statuses = bot->getQuestStatusMap();
-    for (uint16 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
+    for (uint16 slot = 0; slot < bot->GetQuestLogSize(); ++slot)
     {
         uint32 const questId = bot->GetQuestSlotQuestId(slot);
         Quest const* quest = questId ? sObjectMgr->GetQuestTemplate(questId) : nullptr;
@@ -128,10 +138,10 @@ void ReadQuests(Player* bot, std::vector<BotStateItem>& items)
 
 void ReadCooldowns(Player* bot, std::vector<BotStateItem>& items)
 {
-    for (auto const& [spellId, cooldown] : bot->GetSpellCooldownMap())
+    for (auto const& [spellId, cooldown] : bot->GetSpellHistory()->GetSpellCooldowns())
     {
         SpellInfo const* spell = sSpellMgr->GetSpellInfo(spellId);
-        uint32 const left = bot->GetSpellCooldownDelay(spellId);
+        uint32 const left = bot->GetSpellHistory()->GetRemainingCooldown(spellId);
         if (!spell || !left || spell->HasAttribute(SPELL_ATTR0_DO_NOT_DISPLAY) || !spell->SpellName[0])
             continue;
         items.push_back({spell->SpellName[0], (left + 999) / 1000});
@@ -217,7 +227,7 @@ void ReadBags(Player* bot, PlayerbotAI* ai, std::vector<BotStateItem>& items)
         for (BankMail::KeptEntry const& kept : known.bank.carried.items)
             addKept(kept.entry, kept.dueLevel, false);
         in.bankFree = known.bank.freeSlots;
-        in.bankSlots = BankMail::BANK_ITEM_SLOTS;
+        in.bankSlots = known.bank.slots;
     }
     Topics::BagsItems(in, items);
 }
@@ -579,7 +589,7 @@ void ReadWho(Player* bot, PlayerbotAI* ai, std::string const& argument, std::vec
 std::vector<Quest const*> LogQuestTemplates(Player* bot)
 {
     std::vector<Quest const*> quests;
-    for (uint16 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
+    for (uint16 slot = 0; slot < bot->GetQuestLogSize(); ++slot)
         if (uint32 const questId = bot->GetQuestSlotQuestId(slot))
             if (Quest const* quest = sObjectMgr->GetQuestTemplate(questId))
                 quests.push_back(quest);
@@ -595,7 +605,7 @@ Knowledge::QuestFact QuestOf(Planner::PlannerIndexes const& index, Player* bot, 
     fact.title = quest.GetTitle();
     fact.level = quest.GetQuestLevel() > 0 ? static_cast<uint32>(quest.GetQuestLevel()) : quest.GetMinLevel();
     uint32 const id = quest.GetQuestId();
-    bool const inLog = bot->FindQuestSlot(id) < MAX_QUEST_LOG_SIZE;
+    bool const inLog = bot->FindQuestSlot(id) < bot->GetQuestLogSize();
     if (inLog)
         fact.state = Knowledge::QuestState::InLog;
     else if (bot->GetQuestRewardStatus(id))
@@ -740,6 +750,195 @@ static_assert(TopicTable[static_cast<std::size_t>(BotStateTopic::Mounts)].Limit 
                   TopicTable[static_cast<std::size_t>(BotStateTopic::Recipes)].Limit == Own::RECIPES_SHOWN,
               "the rules cut at the topic rows' limits");
 
+// WR18: the professions the bot has (its skill lines) and what its kept path (BotGoals::path, which `needs` reads on
+// this thread too) works towards and lacks, worded by BridgeProfessionsTopic.h
+void ReadProfessions(Player* bot, PlayerbotAI* ai, std::vector<BotStateItem>& items)
+{
+    Topics::ProfessionsInput in;
+    in.governed = BotKind::KeepsPossessions(bot);
+    if (in.governed)
+    {
+        SkillPath::Path const* const path = Planner::KeptPath(ai);
+        SkillPath::Stretch const* const chosen =
+            path && path->chosen >= 0 && static_cast<std::size_t>(path->chosen) < path->weighed.size()
+                ? &path->weighed[path->chosen]
+                : nullptr;
+        bool making = false;
+        bool rankStep = false;
+        if (path)
+        {
+            for (SkillPath::Craft const& craft : path->queue)
+                making = making || craft.forSkill;
+            for (SkillPath::Purchase const& need : path->needs)
+                rankStep = rankStep || need.kind == SkillPath::StepKind::Rank;
+        }
+        for (FactsRules::Craft const& craft : FactsRules::CRAFTS)
+        {
+            if (!bot->HasSkill(craft.Skill))
+                continue;
+
+            Topics::ProfessionLine line;
+            line.name = std::string(craft.Name);
+            line.rank = std::string(FactsRules::RankWord(bot->GetPureSkillValue(craft.Skill)));
+            if (chosen && chosen->skill == craft.Skill)
+            {
+                line.making = making;
+                switch (chosen->milestone)
+                {
+                    case SkillPath::Milestone::Recipe:
+                    case SkillPath::Milestone::HeldRecipe:
+                        line.goal = rankStep ? Topics::ProfessionGoal::Rank : Topics::ProfessionGoal::Recipe;
+                        break;
+                    case SkillPath::Milestone::Node:
+                        line.goal = Topics::ProfessionGoal::Node;
+                        break;
+                    case SkillPath::Milestone::Skinnable:
+                        line.goal = Topics::ProfessionGoal::Skinnable;
+                        break;
+                }
+            }
+            in.lines.push_back(std::move(line));
+        }
+        if (chosen)
+        {
+            auto const lack = [&in](Topics::ProfessionLack kind)
+            {
+                if (std::find(in.lacks.begin(), in.lacks.end(), kind) == in.lacks.end())
+                    in.lacks.push_back(kind);
+            };
+            for (SkillPath::Purchase const& need : path->needs)
+            {
+                if (need.kind == SkillPath::StepKind::Learn)
+                    lack(Topics::ProfessionLack::Recipe);
+                else if (need.kind == SkillPath::StepKind::Rank)
+                    lack(Topics::ProfessionLack::Rank);
+                else if (need.kind == SkillPath::StepKind::Tool)
+                    lack(Topics::ProfessionLack::Tool);
+            }
+            if (!path->wants.empty())
+                lack(Topics::ProfessionLack::Materials);
+        }
+    }
+    Topics::ProfessionsItems(in, items);
+}
+
+static_assert(TopicTable[static_cast<std::size_t>(BotStateTopic::Professions)].Limit == Topics::PROFESSIONS_SHOWN,
+              "the rules cut at the topic row's limit");
+
+// Groups-2 GR20: the bot's group as the group topic and the open keys tell it (BridgeGroupTopic.h): its members in
+// group order, the purpose it serves (GroupPurposeMgr's view), a company's aim (its book entry: the readers run on the
+// world thread) and the bot's own wish (CompanyWishes::Board). The member scan is the group's own list
+Topics::GroupInput GroupInputOf(Player* bot)
+{
+    namespace L = BridgeTexts::Lookups;
+    Topics::GroupInput in;
+    Group* group = bot->GetGroup();
+    if (group)
+    {
+        in.grouped = true;
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->GetSource();
+            if (!member)
+                continue;
+            Topics::GroupMember seat;
+            seat.name = member->GetName();
+            seat.cls = member->getClass();
+            seat.level = member->GetLevel();
+            seat.role = PlayerbotAI::IsTank(member)   ? L::GROUP_ROLE_TANK
+                        : PlayerbotAI::IsHeal(member) ? L::GROUP_ROLE_HEALER
+                                                      : L::GROUP_ROLE_DAMAGE;
+            seat.leader = group->IsLeader(member->GetGUID());
+            seat.person = !GET_PLAYERBOT_AI(member);
+            seat.self = member == bot;
+            in.members.push_back(std::move(seat));
+        }
+    }
+    if (std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot))
+        in.purpose = std::string(GroupPurposeRules::KindWord(purpose->kind));
+    GroupPurposeRules::Purpose const* company =
+        group ? GroupPurposeMgr::Instance().ByGroup(group->GetGUID().GetCounter()) : nullptr;
+    if (company && company->kind == GroupPurposeRules::Kind::Company)
+    {
+        if (company->origin == GroupPurposeRules::Kind::Questing)
+            in.aim = BridgeTexts::Acts::GROUP_AIM_QUESTING;
+        else if (Quest const* quest = company->origin == GroupPurposeRules::Kind::EliteQuest
+                                          ? sObjectMgr->GetQuestTemplate(company->target)
+                                          : nullptr)
+        {
+            in.aim = quest->GetTitle();
+            in.aimQuest = company->target;
+        }
+    }
+    if (std::optional<CompanyWishes::Board::Told> const told =
+            CompanyWishes::Board::Instance().TellOf(bot->GetGUID().GetRawValue());
+        told && told->wish.kind != CompanyRules::WishKind::None && told->wish.state != CompanyRules::WishState::None)
+    {
+        in.wishKind = CompanyRules::WishKindWord(told->wish.kind);
+        in.wishReason = told->reason;
+        in.wishState = CompanyRules::WishStateWord(told->wish.state);
+        in.suggestion = CompanyRules::ClassOf(told->wish.kind) == CompanyRules::WishClass::GroupChoice;
+    }
+    return in;
+}
+
+static_assert(TopicTable[static_cast<std::size_t>(BotStateTopic::Group)].Limit == Topics::GROUP_SHOWN,
+              "the group topic's row limit is its formatter's");
+
+// WA9: what the bot has listed, looks for and has bid on, worded by BridgeAuctionTopic.h. The listings are a scan of
+// the distinct houses' auctions by owner (AuctionIndex::Houses: one under the two-side switch, WAL1): O(all auctions)
+// per ask, on demand only (the console or a wire ask, never a tick), and complete after a restart (the core's auctions
+// persist; AuctionMemory forgets). The wants are the buy list priced as UpkeepNeeds' market lines are (a typical price
+// known anywhere under the ceiling, WA.4), never a house's current offer
+void ReadAuction(Player* bot, PlayerbotAI* ai, std::vector<BotStateItem>& items)
+{
+    Topics::AuctionInput in;
+    in.governed = BotKind::KeepsPossessions(bot);
+    if (in.governed)
+    {
+        auto const nameOf = [](uint32 entry)
+        {
+            ItemTemplate const* itemTemplate = sObjectMgr->GetItemTemplate(entry);
+            return itemTemplate ? itemTemplate->Name1 : std::string();
+        };
+        for (AuctionHouseObject* const houseObject : AuctionIndex::Houses())
+        {
+            for (auto const& [id, auction] : houseObject->GetAuctions())
+            {
+                if (!auction || auction->owner != bot->GetGUID())
+                    continue;
+                Topics::AuctionListing listing;
+                listing.name = nameOf(auction->item_template);
+                listing.count = auction->itemCount;
+                listing.buyout = auction->buyout != 0;
+                listing.copper = listing.buyout ? auction->buyout : auction->startbid;
+                listing.money = UpkeepNeeds::Money(listing.copper);
+                in.listings.push_back(std::move(listing));
+            }
+        }
+        std::shared_ptr<AuctionIndex::Snapshot const> const index = AuctionIndex::Current();
+        for (AuctionRules::BuyLine const& line : Planner::BuyListOf(ai))
+        {
+            AuctionIndex::ItemEntry const* const entry = index ? index->Find(line.item) : nullptr;
+            if (!entry || !AuctionRules::TypicalCopper(line, entry->typical.unitPrice))
+                continue;
+            Topics::AuctionWant want;
+            want.name = nameOf(line.item);
+            want.units = line.units;
+            want.ceiling = AuctionRules::CeilingOf(line);
+            want.money = UpkeepNeeds::Money(want.ceiling);
+            in.wants.push_back(std::move(want));
+        }
+        if (index)
+            in.openBids = AuctionRules::OpenBids(*index, bot->GetGUID().GetRawValue());
+        in.bidsMax = sPlayerbotAIConfig.Auction.OpenBidsMax;
+    }
+    Topics::AuctionItems(in, items);
+}
+
+static_assert(TopicTable[static_cast<std::size_t>(BotStateTopic::Auction)].Limit == Topics::AUCTION_SHOWN,
+              "the rules cut at the topic row's limit");
+
 // WI10b: the bot's usable items, cooldowns, last uses and what it lacks for its role (ItemUse::ListUsable, the last-use
 // ring in BotItems, ItemUse::BuildDemand), worded by BridgeItemsTopic.h. Per request, on the world thread
 void ReadItems(Player* bot, PlayerbotAI* ai, std::vector<BotStateItem>& items)
@@ -827,7 +1026,11 @@ constexpr TopicReader Readers[] = {
     {BotStateTopic::What, [](TopicSource const& in, Items& items) { ReadWhat(in.Bot, in.Argument, items); }},
     {BotStateTopic::Zone, [](TopicSource const& in, Items& items) { ReadZone(in.Bot, in.Argument, items); }},
     {BotStateTopic::Mounts, [](TopicSource const& in, Items& items) { ReadMounts(in.Bot, items); }},
-    {BotStateTopic::Recipes, [](TopicSource const& in, Items& items) { ReadRecipes(in.Bot, in.Argument, items); }}};
+    {BotStateTopic::Recipes, [](TopicSource const& in, Items& items) { ReadRecipes(in.Bot, in.Argument, items); }},
+    {BotStateTopic::Professions, [](TopicSource const& in, Items& items) { ReadProfessions(in.Bot, in.Ai, items); }},
+    {BotStateTopic::Auction, [](TopicSource const& in, Items& items) { ReadAuction(in.Bot, in.Ai, items); }},
+    {BotStateTopic::Group,
+     [](TopicSource const& in, Items& items) { Topics::GroupItems(GroupInputOf(in.Bot), items); }}};
 
 constexpr bool ReadersInOrder()
 {
@@ -1050,6 +1253,8 @@ bool ReadBotState(ObjectGuid const& botGuid, ObjectGuid const& partnerGuid, BotS
     facts.guard = ai->HasStrategy("guard", BOT_STATE_NON_COMBAT);
     facts.grind = ai->HasStrategy("grind", BOT_STATE_NON_COMBAT);
     facts.passive = ai->HasStrategy("passive", BOT_STATE_NON_COMBAT);
+    // Groups-2 GR20: the group's open keys (purpose, aim, wish, wish_state)
+    facts.open = Topics::GroupKeys(GroupInputOf(bot));
     // The defaults are FormationValue's chaos formation and ManaSaveLevelValue's 1.0; nothing is stored here.
     if (UntypedValue* formation = context->GetUntypedValue("formation"))
         facts.formation = formation->Save() != "chaos";

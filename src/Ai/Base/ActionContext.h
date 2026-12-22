@@ -10,11 +10,11 @@
 #include "AddLootAction.h"
 #include "AttackAction.h"
 #include "AutoMaintenanceOnLevelupAction.h"
+#include "AwarenessRetreat.h"
 #include "BattleGroundJoinAction.h"
 #include "BattleGroundTactics.h"
 #include "BotStateActions.h"
 #include "BuyAction.h"
-#include "CancelChannelAction.h"
 #include "CastCustomSpellAction.h"
 #include "CcTacticStrategy.h"
 #include "ChangeStrategyAction.h"
@@ -37,6 +37,7 @@
 #include "GenericSpellActions.h"
 #include "GiveItemAction.h"
 #include "GreetAction.h"
+#include "GroupProvisions.h"
 #include "GuildAcceptAction.h"
 #include "GuildCreateActions.h"
 #include "GuildManagementActions.h"
@@ -51,11 +52,11 @@
 #include "MoveToTravelTargetAction.h"
 #include "MovementActions.h"
 #include "NewRpgAction.h"
-#include "NewRpgBankVisitAction.h"
-#include "NewRpgCraftVisitAction.h"
+#include "NewRpgDoFish.h"
 #include "NewRpgDoGather.h"
-#include "NewRpgMailVisitAction.h"
+#include "NewRpgDoJoin.h"
 #include "NewRpgOutdoorPvP.h"
+#include "NewRpgVisitAction.h"
 #include "OutfitAction.h"
 #include "PetsAction.h"
 #include "PositionAction.h"
@@ -66,6 +67,7 @@
 #include "RemoveAuraAction.h"
 #include "ResetInstancesAction.h"
 #include "RevealGatheringItemAction.h"
+#include "ReviveFromCorpseAction.h"
 #include "RpgAction.h"
 #include "RpgSubActions.h"
 #include "RtiAction.h"
@@ -106,7 +108,6 @@ public:
         creators["reach party member to heal"] = &ActionContext::reach_party_member_to_heal;
         creators["reach party member to resurrect"] = &ActionContext::reach_party_member_to_resurrect;
         creators["flee"] = &ActionContext::flee;
-        creators["flee with pet"] = &ActionContext::flee_with_pet;
         creators["avoid aoe"] = &ActionContext::avoid_aoe;
         creators["wake on combat start"] = &ActionContext::wake_on_combat_start;
         creators["combat formation move"] = &ActionContext::combat_formation_move;
@@ -129,8 +130,13 @@ public:
         creators["healing potion"] = &ActionContext::healing_potion;
         creators["mana potion"] = &ActionContext::mana_potion;
         creators["eat"] = &ActionContext::eat;
+        creators["rest to full"] = &ActionContext::rest_to_full;
+        creators["buy provisions"] = &ActionContext::buy_provisions;
         creators["use buff items"] = &ActionContext::use_buff_items;
         creators["drink"] = &ActionContext::drink;
+        creators["recover"] = &ActionContext::recover;
+        creators["way danger"] = &ActionContext::way_danger;
+        creators["leave danger"] = &ActionContext::leave_danger;
         creators["tank assist"] = &ActionContext::tank_assist;
         creators["dps assist"] = &ActionContext::dps_assist;
         creators["arena plan"] = &ActionContext::arena_plan;
@@ -146,12 +152,14 @@ public:
         creators["prep drink"] = &ActionContext::prep_drink;
         creators["safe drink"] = &ActionContext::safe_drink;
         creators["flee attackers"] = &ActionContext::flee_attackers;
+        creators["retreat"] = &ActionContext::retreat;
         creators["dps aoe"] = &ActionContext::dps_aoe;
         creators["attack rti target"] = &ActionContext::attack_rti_target;
         creators["loot"] = &ActionContext::loot;
         creators["add loot"] = &ActionContext::add_loot;
         creators["add gathering loot"] = &ActionContext::add_gathering_loot;
         creators["add all loot"] = &ActionContext::add_all_loot;
+        creators["add chest loot"] = &ActionContext::add_chest_loot;
         creators["release loot"] = &ActionContext::release_loot;
         creators["shoot"] = &ActionContext::shoot;
         creators["follow"] = &ActionContext::follow;
@@ -189,6 +197,7 @@ public:
         creators["ra"] = &ActionContext::ra;
         creators["give food"] = &ActionContext::give_food;
         creators["give water"] = &ActionContext::give_water;
+        creators["give healthstone"] = &ActionContext::give_healthstone;
         creators["mount"] = &ActionContext::mount;
         creators["war stomp"] = &ActionContext::war_stomp;
         creators["blood fury"] = &ActionContext::blood_fury;
@@ -198,6 +207,12 @@ public:
         creators["stoneform"] = &ActionContext::stoneform;
         creators["escape artist"] = &ActionContext::escape_artist;
         creators["use item fight"] = &ActionContext::use_item_fight;
+        creators["use cables"] = &ActionContext::use_cables;
+        creators["use group object"] = &ActionContext::use_group_object;
+        creators["repair at summoned"] = &ActionContext::repair_at_summoned;
+        creators["place feast"] = &ActionContext::place_feast;
+        creators["ritual of refreshment"] = &ActionContext::ritual_of_refreshment;
+        creators["ritual of souls"] = &ActionContext::ritual_of_souls;
         creators["auto talents"] = &ActionContext::auto_talents;
         creators["auto share quest"] = &ActionContext::auto_share_quest;
         creators["auto maintenance on levelup"] = &ActionContext::auto_maintenance_on_levelup;
@@ -205,9 +220,6 @@ public:
         creators["invite nearby"] = &ActionContext::invite_nearby;
         creators["invite guild"] = &ActionContext::invite_guild;
         creators["leave far away"] = &ActionContext::leave_far_away;
-        creators["move to dark portal"] = &ActionContext::move_to_dark_portal;
-        creators["move from dark portal"] = &ActionContext::move_from_dark_portal;
-        creators["use dark portal azeroth"] = &ActionContext::use_dark_portal_azeroth;
         creators["world buff"] = &ActionContext::world_buff;
         creators["hearthstone"] = &ActionContext::hearthstone;
         creators["cast random spell"] = &ActionContext::cast_random_spell;
@@ -231,7 +243,6 @@ public:
         creators["end master fishing"] = &ActionContext::end_master_fishing;
         creators["remove bobber strategy"] = &ActionContext::remove_bobber_strategy;
         creators["roll"] = &ActionContext::roll_action;
-        creators["cancel channel"] = &ActionContext::cancel_channel;
 
         // BG Tactics
         creators["bg tactics"] = &ActionContext::bg_tactics;
@@ -291,7 +302,7 @@ public:
         creators["rpg mount anim"] = &ActionContext::rpg_mount_anim;
 
         creators["toggle pet spell"] = &ActionContext::toggle_pet_spell;
-        creators["pet attack"] = &ActionContext::pet_attack;
+        creators["pet attack target"] = &ActionContext::pet_attack;
         creators["set pet stance"] = &ActionContext::set_pet_stance;
 
         creators["new rpg status update"] = &ActionContext::new_rpg_status_update;
@@ -304,19 +315,19 @@ public:
         creators["new rpg travel flight"] = &ActionContext::new_rpg_travel_flight;
         creators["new rpg outdoor pvp"] = &ActionContext::new_rpg_outdoor_pvp;
         creators["new rpg do gather"] = &ActionContext::new_rpg_do_gather;
+        creators["new rpg do fish"] = &ActionContext::new_rpg_do_fish;
+        creators["new rpg do join"] = &ActionContext::new_rpg_do_join;
         creators["new rpg start errands"] = &ActionContext::new_rpg_start_errands;
-        creators["new rpg start inn"] = &ActionContext::new_rpg_start_inn;
         creators["new rpg errands"] = &ActionContext::new_rpg_errands;
         creators["new rpg travel"] = &ActionContext::new_rpg_travel;
-        creators["new rpg mail visit"] = &ActionContext::new_rpg_mail_visit;
-        creators["new rpg bank visit"] = &ActionContext::new_rpg_bank_visit;
-        creators["new rpg craft visit"] = &ActionContext::new_rpg_craft_visit;
+        creators["new rpg visit"] = &ActionContext::new_rpg_visit;
         creators["wait for attack keep safe distance"] = &ActionContext::wait_for_attack_keep_safe_distance;
     }
 
 private:
     static Action* give_water(PlayerbotAI* botAI) { return new GiveWaterAction(botAI); }
     static Action* give_food(PlayerbotAI* botAI) { return new GiveFoodAction(botAI); }
+    static Action* give_healthstone(PlayerbotAI* botAI) { return new GiveHealthstoneAction(botAI); }
     static Action* ra(PlayerbotAI* botAI) { return new RemoveAuraAction(botAI); }
     static Action* mark_rti(PlayerbotAI* botAI) { return new MarkRtiAction(botAI); }
     static Action* set_return_position(PlayerbotAI* botAI) { return new SetReturnPositionAction(botAI); }
@@ -345,7 +356,6 @@ private:
     static Action* reach_party_member_to_heal(PlayerbotAI* botAI) { return new ReachPartyMemberToHealAction(botAI); }
     static Action* reach_party_member_to_resurrect(PlayerbotAI* botAI) { return new ReachPartyMemberToResurrectAction(botAI); }
     static Action* flee(PlayerbotAI* botAI) { return new FleeAction(botAI); }
-    static Action* flee_with_pet(PlayerbotAI* botAI) { return new FleeWithPetAction(botAI); }
     static Action* avoid_aoe(PlayerbotAI* botAI) { return new AvoidAoeAction(botAI); }
     static Action* wake_on_combat_start(PlayerbotAI* botAI) { return new WakeOnCombatStartAction(botAI); }
     static Action* combat_formation_move(PlayerbotAI* botAI) { return new CombatFormationMoveAction(botAI); }
@@ -363,7 +373,6 @@ private:
     static Action* return_to_pull_position(PlayerbotAI* botAI) { return new ReturnToPullPositionAction(botAI); }
     static Action* reach_pull(PlayerbotAI* botAI) { return new ReachPullAction(botAI); }
     static Action* end_pull(PlayerbotAI* botAI) { return new ChangeCombatStrategyAction(botAI, "-pull"); }
-    static Action* cancel_channel(PlayerbotAI* botAI) { return new CancelChannelAction(botAI); }
 
     static Action* emote(PlayerbotAI* botAI) { return new EmoteAction(botAI); }
     static Action* talk(PlayerbotAI* botAI) { return new TalkAction(botAI); }
@@ -383,6 +392,7 @@ private:
     static Action* add_gathering_loot(PlayerbotAI* botAI) { return new AddGatheringLootAction(botAI); }
     static Action* add_loot(PlayerbotAI* botAI) { return new AddLootAction(botAI); }
     static Action* add_all_loot(PlayerbotAI* botAI) { return new AddAllLootAction(botAI); }
+    static Action* add_chest_loot(PlayerbotAI* botAI) { return new AddChestLootAction(botAI); }
     static Action* loot(PlayerbotAI* botAI) { return new LootAction(botAI); }
     static Action* release_loot(PlayerbotAI* botAI) { return new ReleaseLootAction(botAI); }
     static Action* dps_assist(PlayerbotAI* botAI) { return new DpsAssistAction(botAI); }
@@ -399,11 +409,17 @@ private:
     static Action* prep_drink(PlayerbotAI* botAI) { return new PrepDrinkAction(botAI); }
     static Action* safe_drink(PlayerbotAI* botAI) { return new SafeDrinkAction(botAI); }
     static Action* flee_attackers(PlayerbotAI* botAI) { return new FleeAttackersAction(botAI); }
+    static Action* retreat(PlayerbotAI* botAI) { return new AwarenessRetreatAction(botAI); }
     static Action* dps_aoe(PlayerbotAI* botAI) { return new DpsAoeAction(botAI); }
     static Action* attack_rti_target(PlayerbotAI* botAI) { return new AttackRtiTargetAction(botAI); }
     static Action* tank_assist(PlayerbotAI* botAI) { return new TankAssistAction(botAI); }
     static Action* drink(PlayerbotAI* botAI) { return new DrinkAction(botAI); }
     static Action* eat(PlayerbotAI* botAI) { return new EatAction(botAI); }
+    static Action* rest_to_full(PlayerbotAI* botAI) { return new RestToFullAction(botAI); }
+    static Action* buy_provisions(PlayerbotAI* botAI) { return new BuyProvisionsAction(botAI); }
+    static Action* recover(PlayerbotAI* botAI) { return new RecoverAction(botAI); }
+    static Action* way_danger(PlayerbotAI* botAI) { return new WayDangerAction(botAI); }
+    static Action* leave_danger(PlayerbotAI* botAI) { return new LeaveDangerAction(botAI); }
     static Action* use_buff_items(PlayerbotAI* botAI) { return new UseBuffItemsAction(botAI); }
     static Action* mana_potion(PlayerbotAI* botAI) { return new UseManaPotion(botAI); }
     static Action* healing_potion(PlayerbotAI* botAI) { return new UseHealingPotion(botAI); }
@@ -429,6 +445,21 @@ private:
     static Action* stoneform(PlayerbotAI* botAI) { return new CastStoneformAction(botAI); }
     static Action* escape_artist(PlayerbotAI* botAI) { return new CastEscapeArtistAction(botAI); }
     static Action* use_item_fight(PlayerbotAI* botAI) { return new UseItemFightAction(botAI); }
+    static Action* use_cables(PlayerbotAI* botAI) { return new UseCablesAction(botAI); }
+    static Action* use_group_object(PlayerbotAI* botAI) { return new UseGroupObjectAction(botAI); }
+    static Action* repair_at_summoned(PlayerbotAI* botAI) { return new RepairAtSummonedAction(botAI); }
+    static Action* place_feast(PlayerbotAI* botAI)
+    {
+        return new PlaceGroupObjectAction(botAI, "place feast", ItemUse::GroupObjectKind::Feast);
+    }
+    static Action* ritual_of_refreshment(PlayerbotAI* botAI)
+    {
+        return new PlaceGroupObjectAction(botAI, "ritual of refreshment", ItemUse::GroupObjectKind::Table);
+    }
+    static Action* ritual_of_souls(PlayerbotAI* botAI)
+    {
+        return new PlaceGroupObjectAction(botAI, "ritual of souls", ItemUse::GroupObjectKind::Soulwell);
+    }
     static Action* auto_talents(PlayerbotAI* botAI) { return new AutoSetTalentsAction(botAI); }
     static Action* auto_share_quest(PlayerbotAI* botAI) { return new AutoShareQuestAction(botAI); }
     static Action* auto_maintenance_on_levelup(PlayerbotAI* botAI) { return new AutoMaintenanceOnLevelupAction(botAI); }
@@ -436,9 +467,6 @@ private:
     static Action* invite_nearby(PlayerbotAI* botAI) { return new InviteNearbyToGroupAction(botAI); }
     static Action* invite_guild(PlayerbotAI* botAI) { return new InviteGuildToGroupAction(botAI); }
     static Action* leave_far_away(PlayerbotAI* botAI) { return new LeaveFarAwayAction(botAI); }
-    static Action* move_to_dark_portal(PlayerbotAI* botAI) { return new MoveToDarkPortalAction(botAI); }
-    static Action* use_dark_portal_azeroth(PlayerbotAI* botAI) { return new DarkPortalAzerothAction(botAI); }
-    static Action* move_from_dark_portal(PlayerbotAI* botAI) { return new MoveFromDarkPortalAction(botAI); }
     static Action* world_buff(PlayerbotAI* botAI) { return new WorldBuffAction(botAI); }
     static Action* hearthstone(PlayerbotAI* botAI) { return new UseHearthStone(botAI); }
     static Action* cast_random_spell(PlayerbotAI* botAI) { return new CastRandomSpellAction(botAI); }
@@ -535,13 +563,12 @@ private:
     static Action* new_rpg_travel_flight(PlayerbotAI* botAI) { return new NewRpgTravelFlightAction(botAI); }
     static Action* new_rpg_outdoor_pvp(PlayerbotAI* botAI) { return new NewRpgOutdoorPvpAction(botAI); }
     static Action* new_rpg_do_gather(PlayerbotAI* botAI) { return new NewRpgDoGatherAction(botAI); }
+    static Action* new_rpg_do_fish(PlayerbotAI* botAI) { return new NewRpgDoFishAction(botAI); }
+    static Action* new_rpg_do_join(PlayerbotAI* botAI) { return new NewRpgDoJoinAction(botAI); }
     static Action* new_rpg_start_errands(PlayerbotAI* botAI) { return new NewRpgStartErrandsAction(botAI); }
-    static Action* new_rpg_start_inn(PlayerbotAI* botAI) { return new NewRpgStartInnAction(botAI); }
     static Action* new_rpg_errands(PlayerbotAI* botAI) { return new NewRpgErrandsAction(botAI); }
     static Action* new_rpg_travel(PlayerbotAI* botAI) { return new NewRpgTravelAction(botAI); }
-    static Action* new_rpg_mail_visit(PlayerbotAI* botAI) { return new NewRpgMailVisitAction(botAI); }
-    static Action* new_rpg_bank_visit(PlayerbotAI* botAI) { return new NewRpgBankVisitAction(botAI); }
-    static Action* new_rpg_craft_visit(PlayerbotAI* botAI) { return new NewRpgCraftVisitAction(botAI); }
+    static Action* new_rpg_visit(PlayerbotAI* botAI) { return new NewRpgVisitAction(botAI); }
     static Action* wait_for_attack_keep_safe_distance(PlayerbotAI* botAI) { return new WaitForAttackKeepSafeDistanceAction(botAI); }
 };
 

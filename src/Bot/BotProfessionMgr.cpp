@@ -15,11 +15,12 @@
 #include "BotKind.h"
 #include "BotRowStore.h"
 #include "BotTraitMgr.h"
-#include "CensusMgr.h"
 #include "CharacterCache.h"
 #include "Chat.h"
 #include "ChatHelper.h"
 #include "DatabaseEnv.h"
+#include "EventLog.h"
+#include "GatherLive.h"
 #include "Log.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
@@ -34,10 +35,12 @@
 #include "ProfessionVisit.h"
 #include "Random.h"
 #include "SharedDefines.h"
+#include "SkillPathLive.h"
 #include "StringConvert.h"
 #include "StringFormat.h"
 #include "ThreadCheck.h"
 #include "WorldSession.h"
+#include "WorldTravelConfig.h"
 
 using ProfessionRules::BotProfessions;
 using ProfessionRules::Skill;
@@ -48,8 +51,6 @@ constexpr uint32 FirstVersion = 1;
 constexpr uint32 DefaultSample = 10;
 constexpr uint32 MaxSample = 50;
 constexpr uint32 RaceClassTries = 1000;
-constexpr uint32 SelftestGuid = 4242;
-constexpr uint32 SelftestBotsPerClass = 1000;
 constexpr char const* Columns = "`guid`, `version`, `origin`, `main1`, `main2`, `first_aid`, `fishing`, `cooking`";
 
 constexpr uint8 PlayableRaces[] = {RACE_HUMAN,  RACE_ORC,   RACE_DWARF, RACE_NIGHTELF, RACE_UNDEAD_PLAYER,
@@ -104,56 +105,12 @@ BotProfessions RulesAnswer(Player* bot)
     return ProfessionRules::Adopt(rolled, HeldSkills(bot));
 }
 
-bool Selftest(ChatHandler* handler)
-{
-    uint32 checks = 0;
-    uint32 failures = 0;
-    auto const check = [&](bool ok, std::string const& what)
-    {
-        ++checks;
-        if (ok)
-            return;
-
-        ++failures;
-        handler->PSendSysMessage("PROFESSIONS selftest failed: {}", what);
-    };
-
-    TraitRules::BotTraits const traits = TraitRules::Roll(SelftestGuid, FirstVersion, RACE_HUMAN, CLASS_WARRIOR);
-    BotProfessions const first = ProfessionRules::Roll(SelftestGuid, FirstVersion, CLASS_WARRIOR, traits, Chances());
-    BotProfessions const again = ProfessionRules::Roll(SelftestGuid, FirstVersion, CLASS_WARRIOR, traits, Chances());
-    check(first.Mains == again.Mains && first.Secondary == again.Secondary, "the same guid and version roll alike");
-
-    uint32 oneMain = 0;
-    for (uint8 const cls : PlayableClasses)
-        for (uint32 guid = 1; guid <= SelftestBotsPerClass; ++guid)
-        {
-            uint8 const race = PlayableRaces[guid % std::size(PlayableRaces)];
-            BotProfessions const person = ProfessionRules::Roll(
-                guid, FirstVersion, cls, TraitRules::Roll(guid, FirstVersion, race, cls), Chances());
-            std::string const violation = ProfessionRules::Violation(person, cls);
-            std::size_t const mains = ProfessionRules::MainCount(person);
-            if (!violation.empty() || !mains)
-                check(false, Acore::StringFormat("class {} guid {}: {}", cls, guid,
-                                                 violation.empty() ? "no main profession" : violation));
-
-            oneMain += mains == 1 ? 1 : 0;
-        }
-
-    BotProfessions const held = ProfessionRules::Adopt(first, {Skill::Tailoring, Skill::Skinning});
-    check(held.Mains[0] == Skill::Skinning && held.Mains[1] == Skill::Tailoring &&
-              held.From == ProfessionRules::Origin::Held,
-          "a warrior's held tailoring and skinning become its person");
-    uint32 const bots = SelftestBotsPerClass * static_cast<uint32>(std::size(PlayableClasses));
-    handler->PSendSysMessage("PROFESSIONS selftest: {} checks, {} failures ({}); {:.1f} % of {} bots with one main",
-                             checks, failures, failures ? "FAIL" : "PASS", 100.0 * oneMain / bots, bots);
-    return !failures;
-}
-
 void Usage(ChatHandler* handler)
 {
     handler->PSendSysMessage(
         "Usage: .playerbots professions [<bot name|guid> [set <profession>... | reroll] | sample <1-{}> | index "
-        "[<profession>] [dump [<file>]] | stations [<focus>] | visit <bot> | selftest]",
+        "[<profession>] [dump [<file>]] | stations [<focus>] | visit <bot> | path <bot> | nodes <bot> | rates "
+        "[<zone>] | stand <bot> <spawnId>]",
         MaxSample);
 }
 
@@ -192,7 +149,7 @@ void BotProfessionMgr::Load()
             BotProfessions person;
             person.Version = fields[1].Get<uint32>();
             uint8 const origin = fields[2].Get<uint8>();
-            person.From = origin <= static_cast<uint8>(ProfessionRules::Origin::Set)
+            person.From = origin <= static_cast<uint8>(ProfessionRules::Origin::Chosen)
                               ? static_cast<ProfessionRules::Origin>(origin)
                               : ProfessionRules::Origin::Rolled;
             for (std::size_t i = 0; i < ProfessionRules::MAX_MAINS; ++i)
@@ -222,6 +179,26 @@ void ProfessionRowPolicy::Save(uint32 guid, BotProfessions const& person)
         static_cast<uint32>(person.Mains[1]), ProfessionRules::Has(person, Skill::FirstAid) ? 1 : 0,
         ProfessionRules::Has(person, Skill::Fishing) ? 1 : 0, ProfessionRules::Has(person, Skill::Cooking) ? 1 : 0,
         Columns));
+}
+
+bool BotProfessionMgr::ChooseSecond(Player* bot, Skill craft, Skill gatherer)
+{
+    uint32 const guid = bot->GetGUID().GetCounter();
+    std::optional<BotProfessions> const stored = Rows().Find(guid);
+    if (!stored || stored->Mains[1] != craft || !ProfessionRules::Is(gatherer, ProfessionRules::Kind::Gatherer) ||
+        ProfessionRules::HasMain(*stored, gatherer) || bot->HasSkill(static_cast<uint32>(craft)) ||
+        bot->HasSkill(static_cast<uint32>(gatherer)))
+        return false;
+
+    Rows().Update(guid,
+                  [gatherer](BotProfessions& person)
+                  {
+                      person.Mains[1] = gatherer;
+                      person.From = ProfessionRules::Origin::Chosen;
+                  });
+    LOG_DEBUG("playerbots", "[Professions] {} takes {} in place of {} (short of gold)", bot->GetName(),
+              ProfessionRules::Name(gatherer), ProfessionRules::Name(craft));
+    return true;
 }
 
 BotProfessions BotProfessionMgr::LoadOrCreate(Player* bot)
@@ -254,7 +231,7 @@ void BotProfessionMgr::EmitHeld(Player* bot, char const* source)
     {
         uint32 const skillId = static_cast<uint32>(info.Which);
         if (bot->HasSkill(skillId))
-            EventLog::Emit(bot, Professions::EVENT_PROFESSION_HELD, source, skillId, bot->GetPureSkillValue(skillId));
+            EventLog::Emit(bot, EventLog::EventType::ProfessionHeld, source, skillId, bot->GetPureSkillValue(skillId));
     }
 }
 
@@ -269,7 +246,7 @@ void BotProfessionMgr::NoteSkillChange(Player* bot, uint32 skillId, uint32 oldVa
     if (!botAI || !botAI->KeepsPossessions())
         return;
 
-    EventLog::Emit(bot, Professions::EVENT_PROFESSION_HELD, newValue ? "learned" : "lost", skillId, newValue);
+    EventLog::Emit(bot, EventLog::EventType::ProfessionHeld, newValue ? "learned" : "lost", skillId, newValue);
 }
 
 bool BotProfessionMgr::HandleProfessionsCommand(ChatHandler* handler, char const* args)
@@ -281,14 +258,24 @@ bool BotProfessionMgr::HandleProfessionsCommand(ChatHandler* handler, char const
 
     std::string const target = words.empty() ? "" : words[0];
     std::string const verb = words.size() > 1 ? words[1] : "";
-    if (target == "selftest")
-        return Selftest(handler);
 
     if (target == "index")  // read-only; the dump writes a file in the logs folder
         return Planner::HandleRecipeIndexCommand(handler, std::vector<std::string>(words.begin() + 1, words.end()));
 
     if (target == "stations")  // read-only: the spell focus objects (forge, anvil, cooking fire ...) by focus id
         return Planner::HandleStationCommand(handler, std::vector<std::string>(words.begin() + 1, words.end()));
+
+    if (target == "path")  // read-only: the skill path computed now beside the kept one (WR11)
+        return Planner::HandlePathCommand(handler, verb, words.size() > 2 ? words[2] : "");
+
+    if (target == "nodes")  // read-only: the gather rules on the bot's zone now (WR13a)
+        return Planner::HandleNodesCommand(handler, verb);
+
+    if (target == "stand")  // a GM test fixture: draw a vein's or herb's pool until the named spawn is up (SG8)
+        return Planner::HandleStandCommand(handler, words);
+
+    if (target == "rates")  // read-only: the observed minutes per take per zone and way (WPC13b); `set` a GM's fixture
+        return Planner::HandleRatesCommand(handler, std::vector<std::string>(words.begin() + 1, words.end()));
 
     if (target == "visit")  // a GM test: the profession trainer stop's handler on the trainer in reach
     {

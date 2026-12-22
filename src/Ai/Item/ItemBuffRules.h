@@ -105,6 +105,52 @@ constexpr std::uint32_t BUFF_CHECK_MS = 60000;
 constexpr std::uint32_t BUFF_RETRY_MS = 1000;
 constexpr std::uint32_t BUFF_QUEUE_MS = 30000;
 constexpr std::uint32_t BUFF_RENEW_MS = 180000;
+// A buff food gives its buff after 10 s of sitting (NQ.5): the wait the picker asks for after such a meal
+constexpr std::uint32_t BUFF_MEAL_MS = 11000;
+
+// A sitting bot stands up once what its meal restores is full (the user, 2026-11-28). A buff meal is held until the
+// buff is there (NQ.5): its health and mana are usually full already
+inline bool MealStandsUp(bool eats, bool fullHealth, bool drinks, bool fullMana, bool buffMeal)
+{
+    return !buffMeal && (eats || drinks) && (!eats || fullHealth) && (!drinks || fullMana);
+}
+
+// PT8: what `drink` (and its item count) takes: a drink (the use spell's category 59) first; without one a food
+// (category 11) only if its spell restores mana (the conjured mana foods). Plain food sat a bot that needed only mana,
+// the full bar stood it again and the rest sat it with the next piece, its mana never filling (PT7b loop B)
+constexpr std::uint32_t SPELL_CATEGORY_FOOD = 11;
+constexpr std::uint32_t SPELL_CATEGORY_DRINK = 59;
+
+constexpr bool DrinkTakes(std::uint32_t spellCategory, bool restoresMana, bool drinkHeld)
+{
+    return spellCategory == SPELL_CATEGORY_DRINK ||
+           (!drinkHeld && spellCategory == SPELL_CATEGORY_FOOD && restoresMana);
+}
+
+// PW22: one effect of a spell as the mana rule reads it: it gives mana itself (an energize, a mana regen aura), or it
+// triggers another spell (its id; 0 for none). Conjured Mana Strudel's item spell 58648 gives nothing itself and
+// triggers the seated mana aura 57073 (Spell.dbc, 2026-12-21), so the rule follows a trigger one level down
+struct ManaEffectShape
+{
+    bool givesMana = false;
+    std::uint32_t triggers = 0;
+};
+
+constexpr std::size_t MANA_EFFECT_COUNT = 3;
+constexpr std::uint32_t MANA_TRIGGER_LEVELS = 2;
+
+// effectsOf(spellId) returns std::array<ManaEffectShape, MANA_EFFECT_COUNT> (all empty for an unknown spell)
+template <typename Lookup>
+bool SpellRestoresMana(std::uint32_t spell, Lookup const& effectsOf, std::uint32_t levels = MANA_TRIGGER_LEVELS)
+{
+    if (!spell || !levels)
+        return false;
+
+    for (ManaEffectShape const& effect : effectsOf(spell))
+        if (effect.givesMana || (effect.triggers && SpellRestoresMana(effect.triggers, effectsOf, levels - 1)))
+            return true;
+    return false;
+}
 
 // The stats a buff's auras raise, the index of the weights. Words: see BUFF_STAT_WORDS
 enum class BuffStat : std::uint8_t
@@ -169,6 +215,15 @@ inline std::span<float const> RoleWeights(Role role)
     return ROLE_WEIGHTS[index];
 }
 
+// WI21b: a group long buff's reach (the raid drums), per list entry: the caller's GroupGain over the group near, zero
+// for the rest
+struct BuffReach
+{
+    std::uint8_t inReach{0};  // the others in its reach
+    std::uint8_t members{0};  // the others who gain (not covered by its blessing or a stronger one)
+    std::uint8_t hits{0};     // those who gain, the user too
+};
+
 struct BuffBot
 {
     Role role{Role::Melee};
@@ -184,10 +239,11 @@ struct BuffBot
     std::uint32_t earnCopperPerMinute{0};
     bool control{false};
     std::uint32_t classMask{0};  // WI8b: the bot's class bit (1 << (class - 1)); a coating of another class is no pick
+    std::span<BuffReach const> reach;  // WI21b: indexed as the list; shorter: no reach
 };
 
 // Why a pick is used or skipped, the item_buff row's reason. Words: ahead_dungeon ahead_elite ahead_group ahead_bg
-// main_hand off_hand | nothing_ahead excluded not_worth coated control
+// main_hand off_hand | nothing_ahead excluded not_worth coated control alone covered
 enum class BuffReason : std::uint8_t
 {
     AheadDungeon,
@@ -201,13 +257,15 @@ enum class BuffReason : std::uint8_t
     NotWorth,
     Coated,
     Control,
-    Count  // skip
+    Alone,    // WI21b: a group buff with no other member in its reach
+    Covered,  // WI21b: a group buff whose members in reach all hold its blessing or a stronger one
+    Count     // skip
 };
 
 constexpr std::size_t BUFF_REASON_COUNT = static_cast<std::size_t>(BuffReason::Count);
 constexpr std::array<std::string_view, BUFF_REASON_COUNT> BUFF_REASON_WORDS = {
-    "ahead_dungeon", "ahead_elite", "ahead_group", "ahead_bg", "main_hand", "off_hand",
-    "nothing_ahead", "excluded",    "not_worth",   "coated",   "control"};
+    "ahead_dungeon", "ahead_elite", "ahead_group", "ahead_bg", "main_hand", "off_hand", "nothing_ahead",
+    "excluded",      "not_worth",   "coated",      "control",  "alone",     "covered"};
 
 constexpr std::string_view BuffReasonWord(BuffReason reason)
 {
@@ -223,7 +281,8 @@ struct BuffPick
     // WI8a: appended to INTERFACE 1.12's shape
     bool use{false};  // false: the row is skip:<slot> with the reason
     BuffReason reason{BuffReason::NotWorth};
-    float score{0.0f};  // the role's score of the pick, the row's value
+    float score{0.0f};  // the role's score of the pick, the row's value; a group buff's: the members who gain
+    bool group{false};  // WI21b: a group long buff's pick (the row's slot word is group)
 };
 
 // The slots in the order the picks come out
@@ -376,11 +435,23 @@ inline std::int32_t BuffAmount(Record const& record)
     return amount;
 }
 
+// WI21b: a group long buff is its own pick, outside the slots: the raid drums, whose script casts a blessing the
+// record does not hold (no duration of its own)
+constexpr float GROUP_BLESSING_MINUTES = 30.0f;  // Blessing of Forgotten Kings 72586, Gift of the Wild 72588
+
+inline bool GroupBuff(UsableEntry const& entry, Record const& record)
+{
+    return entry.partyArea && entry.kind == Kind::LongBuff && !IsBuffSlot(record.exclude) &&
+           record.exclude != Exclude::Coating;
+}
+
 // How long the buff lasts, in minutes
 inline float BuffMinutes(Record const& record)
 {
     if (record.exclude == Exclude::WellFed)
         return WELL_FED_MINUTES;
+    if (record.durationMs == 0 && PartyArea(record))
+        return GROUP_BLESSING_MINUTES;
     return static_cast<float>(record.durationMs) / 60000.0f;
 }
 
@@ -552,13 +623,52 @@ inline std::vector<BuffPick> PickBuffs(BuffBot const& bot, std::span<UsableEntry
     for (std::size_t slot = 0; slot < BUFF_SLOTS.size(); ++slot)
         if (best[slot] >= 0)
             out.push_back(picks[slot]);
+
+    // WI21b (WI.19): each group long buff held, beside the slots: used for the members it reaches who lack its
+    // blessing (bot.reach), never for the user alone; worth the minutes it saves each one who gains
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        UsableEntry const& entry = list[i];
+        Record const& record = records[i];
+        if (!GroupBuff(entry, record) || entry.count == 0 || !entry.ready || record.needs.level > bot.level)
+            continue;
+        BuffReach const reach = i < bot.reach.size() ? bot.reach[i] : BuffReach{};
+        BuffPick pick;
+        pick.usable = static_cast<std::uint8_t>(i);
+        pick.group = true;
+        pick.score = static_cast<float>(reach.members);
+        if (bot.ahead == Ahead::None || bot.ahead >= Ahead::Count)
+            pick.reason = BuffReason::NothingAhead;
+        else if (reach.inReach == 0)
+            pick.reason = BuffReason::Alone;
+        else if (reach.members == 0)
+            pick.reason = BuffReason::Covered;
+        else
+        {
+            SpendCase spendCase = BuffSpendCase(bot, entry, record);
+            spendCase.minutesSaved *= static_cast<float>(std::max<std::uint8_t>(reach.hits, 1));
+            spendCase.members = std::max<std::uint8_t>(reach.hits, 1);
+            pick.verdict = Spend(spendCase);
+            if (pick.verdict.reason == SpendReason::Control)
+                pick.reason = BuffReason::Control;
+            else if (!pick.verdict.spend)
+                pick.reason = BuffReason::NotWorth;
+            else
+            {
+                pick.use = true;
+                pick.reason = AheadReason(bot.ahead);
+            }
+        }
+        out.push_back(pick);
+    }
     return out;
 }
 
-// The item_buff row's choice: use:<slot word> or skip:<slot word>
+// The item_buff row's choice: use:<slot word> or skip:<slot word>; a group buff's slot word is group (WI21b)
 inline std::string BuffChoice(BuffPick const& pick)
 {
-    return std::string(pick.use ? "use:" : "skip:") + std::string(ExcludeWord(pick.slot));
+    return std::string(pick.use ? "use:" : "skip:") +
+           std::string(pick.group ? std::string_view("group") : ExcludeWord(pick.slot));
 }
 
 // WI8b: coatings. A stone, an oil or a poison on a worn weapon, chosen from the data: the record says what weapons it

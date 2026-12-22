@@ -25,10 +25,10 @@ from ..detour_parser import (
     DetourOffMeshConnection,
     DetourParser,
     DetourTileData,
+    DT_EXT_LINK,
 )
 from ..mmap_reader import NavMeshParams, parse_navmesh_params
 
-DT_EXT_LINK = 0x8000
 MMAP_TILE_HEADER_SIZE = 56
 DT_NAVMESH_MAGIC = 0x444E4156
 

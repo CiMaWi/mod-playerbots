@@ -38,7 +38,8 @@ public:
 class InventoryItemValue : public CalculatedValue<std::vector<Item*>>, public Qualified, InventoryItemValueBase
 {
 public:
-    InventoryItemValue(PlayerbotAI* botAI) : CalculatedValue<std::vector<Item*>>(botAI), InventoryItemValueBase(botAI)
+    InventoryItemValue(PlayerbotAI* botAI)
+        : CalculatedValue<std::vector<Item*>>(botAI, "inventory item value"), InventoryItemValueBase(botAI)
     {
     }
 

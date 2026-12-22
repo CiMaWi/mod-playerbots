@@ -9,6 +9,7 @@
 #include "Playerbots.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "ReachRule.h"
 
 namespace
 {
@@ -20,31 +21,10 @@ constexpr uint32 SPELL_VIGILANCE = 50720;
 constexpr uint32 SPELL_SHATTERING_THROW = 64382;
 }
 
-bool CastBerserkerRageAction::isPossible()
-{
-    if (botAI->IsInVehicle() && !botAI->IsInVehicle(false, false, true))
-        return false;
-
-    uint32 spellId = AI_VALUE2(uint32, "spell id", spell);
-    if (!spellId)
-        return false;
-
-    if (!bot->HasSpell(spellId))
-        return false;
-
-    if (bot->HasSpellCooldown(spellId))
-        return false;
-
-    return true;
-}
-
+// The hold is the caller's: the table's Free row (CF.191) or the non-combat "fear sleep sap" line
 bool CastBerserkerRageAction::isUseful()
 {
-    return (bot->HasAuraType(SPELL_AURA_MOD_FEAR) ||
-           bot->HasAuraWithMechanic(1 << MECHANIC_SLEEP) ||
-           bot->HasAuraWithMechanic(1 << MECHANIC_SAPPED))
-        && !botAI->HasAura("berserker rage", bot)
-        && CastSpellAction::isUseful();
+    return !botAI->HasAura("berserker rage", bot) && CastSpellAction::isUseful();
 }
 
 bool CastSunderArmorAction::isUseful()
@@ -83,9 +63,8 @@ Unit* CastVigilanceAction::GetTarget()
     Player* vigilanceTarget = nullptr;
     uint32 highestGearScore = 0;
 
-    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+    for (Player* member : ReachRule::MembersInReach(bot))
     {
-        Player* member = ref->GetSource();
         if (!member || member == bot || !member->IsAlive())
             continue;
 
@@ -117,7 +96,7 @@ Unit* CastVigilanceAction::GetTarget()
 
 bool CastRetaliationAction::isUseful()
 {
-    if (!bot->HasSpell(SPELL_RETALIATION) || bot->HasSpellCooldown(SPELL_RETALIATION) ||
+    if (!bot->HasSpell(SPELL_RETALIATION) || bot->GetSpellHistory()->HasCooldown(SPELL_RETALIATION) ||
         bot->HasAura(SPELL_RETALIATION))
     {
         return false;
@@ -194,7 +173,7 @@ bool CastShatteringThrowAction::Execute(Event /*event*/)
 
 bool CastShatteringThrowAction::isUseful()
 {
-    if (!bot->HasSpell(SPELL_SHATTERING_THROW) || bot->HasSpellCooldown(SPELL_SHATTERING_THROW))
+    if (!bot->HasSpell(SPELL_SHATTERING_THROW) || bot->GetSpellHistory()->HasCooldown(SPELL_SHATTERING_THROW))
         return false;
 
     GuidVector enemies = AI_VALUE(GuidVector, "possible targets");
@@ -231,8 +210,9 @@ bool CastShatteringThrowAction::isPossible()
     if (!bot->IsWithinLOSInMap(target))
         return false;
 
-    // If the minimal checks above pass, simply return true.
-    return true;
+    // CanCastSpell lets Shattering Throw through the target's immunity (it breaks it); the cast gate asks its rage
+    // (CF9: an always-true answer here cast it without, a no_power of I-C1)
+    return CastSpellAction::isPossible();
 }
 
 namespace
@@ -268,7 +248,7 @@ bool PummelSwapPossible(PlayerbotAI* botAI)
     AiObjectContext* const context = botAI->GetAiObjectContext();
     uint32 const pummel = context->GetValue<uint32>("spell id", "pummel")->Get();
     SpellInfo const* const info = pummel ? sSpellMgr->GetSpellInfo(pummel) : nullptr;
-    if (!info || bot->HasSpellCooldown(pummel))
+    if (!info || bot->GetSpellHistory()->HasCooldown(pummel))
         return false;
 
     if (std::min(bot->GetPower(POWER_RAGE), RageKeptThroughStanceChange(bot)) < info->ManaCost)

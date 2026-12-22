@@ -186,7 +186,11 @@ public:
     CastCleanseSpiritPoisonOnPartyAction(PlayerbotAI* botAI) :
         CurePartyMemberAction(botAI, "cleanse spirit", DISPEL_POISON) {}
 
-    std::string const getName() override { return "cleanse spirit poison on party"; }
+    std::string const& getName() override
+    {
+        static std::string const value("cleanse spirit poison on party");
+        return value;
+    }
 };
 
 class CastCleanseSpiritCurseOnPartyAction : public CurePartyMemberAction
@@ -195,7 +199,11 @@ public:
     CastCleanseSpiritCurseOnPartyAction(PlayerbotAI* botAI) :
         CurePartyMemberAction(botAI, "cleanse spirit", DISPEL_CURSE) {}
 
-    std::string const getName() override { return "cleanse spirit curse on party"; }
+    std::string const& getName() override
+    {
+        static std::string const value("cleanse spirit curse on party");
+        return value;
+    }
 };
 
 class CastCleanseSpiritDiseaseOnPartyAction : public CurePartyMemberAction
@@ -204,7 +212,11 @@ public:
     CastCleanseSpiritDiseaseOnPartyAction(PlayerbotAI* botAI) :
         CurePartyMemberAction(botAI, "cleanse spirit", DISPEL_DISEASE) {}
 
-    std::string const getName() override { return "cleanse spirit disease on party"; }
+    std::string const& getName() override
+    {
+        static std::string const value("cleanse spirit disease on party");
+        return value;
+    }
 };
 
 class CastCureToxinsActionSham : public CastCureSpellAction
@@ -220,7 +232,11 @@ public:
     CastCureToxinsPoisonOnPartyActionSham(PlayerbotAI* botAI) :
         CurePartyMemberAction(botAI, "cure toxins", DISPEL_POISON) {}
 
-    std::string const getName() override { return "cure toxins poison on party"; }
+    std::string const& getName() override
+    {
+        static std::string const value("cure toxins poison on party");
+        return value;
+    }
 };
 
 class CastCureToxinsDiseaseOnPartyActionSham : public CurePartyMemberAction
@@ -229,7 +245,11 @@ public:
     CastCureToxinsDiseaseOnPartyActionSham(PlayerbotAI* botAI) :
         CurePartyMemberAction(botAI, "cure toxins", DISPEL_DISEASE) {}
 
-    std::string const getName() override { return "cure toxins disease on party"; }
+    std::string const& getName() override
+    {
+        static std::string const value("cure toxins disease on party");
+        return value;
+    }
 };
 
 // Damage and Debuff Actions
@@ -576,6 +596,13 @@ class CastNatureResistanceTotemAction : public CastTotemAction
 public:
     CastNatureResistanceTotemAction(PlayerbotAI* botAI) :
         CastTotemAction(botAI, "nature resistance totem", "nature resistance") {}
+};
+
+// The air totem the set grounding totem action puts on the bar (SHAMAN-04: it had no action)
+class CastGroundingTotemAction : public CastTotemAction
+{
+public:
+    CastGroundingTotemAction(PlayerbotAI* botAI) : CastTotemAction(botAI, "grounding totem") {}
 };
 
 // Set Strategy Assigned Totems

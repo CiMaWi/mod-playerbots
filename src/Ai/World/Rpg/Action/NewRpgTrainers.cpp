@@ -9,10 +9,10 @@
 #include <utility>
 #include <vector>
 
-#include "CensusMgr.h"
 #include "Creature.h"
 #include "DBCStores.h"
 #include "ErrandRules.h"
+#include "EventLog.h"
 #include "NewRpgErrandInternal.h"
 #include "NewRpgInternal.h"
 #include "ObjectMgr.h"
@@ -99,9 +99,11 @@ void TrainAtTrainer(PlayerbotAI* botAI, Creature* creature)
     }
 
     uint32 const paid = moneyBefore > bot->GetMoney() ? moneyBefore - bot->GetMoney() : 0;
-    EventLog::Emit(bot, Upkeep::EVENT_TRAINER_VISIT, "class", creature->GetEntry(), int64(paid));
+    SpendFunded(botAI, need, paid);
+    EventLog::Emit(bot, EventLog::EventType::TrainerVisit, "class", creature->GetEntry(), int64(paid));
     if (learned)
     {
+        Planner::NoteOwnStopDone(botAI);
         char const* const reason = need.funded < need.copper ? "short" : (need.due ? "due" : "joined");
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "train", reason, static_cast<float>(paid),
                            {{"spells", static_cast<float>(learned)},
@@ -133,11 +135,21 @@ void RideAtTrainer(PlayerbotAI* botAI, Creature* creature)
     Trainer::Trainer* trainer = sObjectMgr->GetTrainer(creature->GetEntry());
     UpkeepNeeds::Need need;
     UpkeepNeeds::RankValue value;
-    if (index && trainer && trainer->GetTrainerType() == Trainer::Type::Mount &&
-        trainer->IsTrainerValidForPlayer(bot) && BuysAtVendors(botAI))
+    // The skip row's word (PV10): ride_none when the visit reads no list (no index, a bot that buys nowhere),
+    // ride_wrong_trainer when this trainer is no riding trainer the bot may use, else the list's reason
+    char const* refusal = "ride_none";
+    std::shared_ptr<UpkeepNeeds::VisitNeeds const> visit;
+    UpkeepNeeds::RidingWhy why;
+    bool const reads = index && BuysAtVendors(botAI);
+    if (reads &&
+        !(trainer && trainer->GetTrainerType() == Trainer::Type::Mount && trainer->IsTrainerValidForPlayer(bot)))
+        refusal = "ride_wrong_trainer";
+    else if (reads)
     {
-        std::shared_ptr<UpkeepNeeds::VisitNeeds const> const visit = ErrandNeeds(botAI, index);
+        visit = ErrandNeeds(botAI, index);
         UpkeepNeeds::NeedList const& needs = visit->needs;
+        why = UpkeepNeeds::RidingReason(needs);
+        refusal = why.word;
         for (UpkeepNeeds::Need const& each : needs.needs)
             if (UpkeepNeeds::RidingErrandDue(each) && each.trainer)
             {
@@ -151,7 +163,8 @@ void RideAtTrainer(PlayerbotAI* botAI, Creature* creature)
 
     Trainer::Spell const* spell = need.item && value.bought ? trainer->GetSpell(need.item) : nullptr;
     uint32 const moneyBefore = bot->GetMoney();
-    char const* refusal = "ride_none";  // this trainer teaches no rank the bot buys
+    if (need.item && !spell)
+        refusal = "ride_not_taught";  // the rank is due and funded, this trainer does not teach it
     if (spell)
     {
         uint64 const price = UpkeepNeeds::TrainerPrice(spell->MoneyCost, bot->GetReputationPriceDiscount(creature));
@@ -167,10 +180,12 @@ void RideAtTrainer(PlayerbotAI* botAI, Creature* creature)
     }
 
     uint32 const paid = moneyBefore > bot->GetMoney() ? moneyBefore - bot->GetMoney() : 0;
-    EventLog::Emit(bot, Upkeep::EVENT_TRAINER_VISIT, "riding", creature->GetEntry(), int64(paid));
+    SpendFunded(botAI, need, paid);
+    EventLog::Emit(bot, EventLog::EventType::TrainerVisit, "riding", creature->GetEntry(), int64(paid));
     if (!refusal)
     {
-        EventLog::Emit(bot, Upkeep::EVENT_RIDING_BOUGHT, "rank", spell->SpellId, int64(paid));
+        Planner::NoteOwnStopDone(botAI);
+        EventLog::Emit(bot, EventLog::EventType::RidingBought, "rank", spell->SpellId, int64(paid));
         WorldLog::Decision(
             bot, WorldLogFormat::DecisionKind::Upkeep, "buy",
             static_cast<float>(value.Price()) <= value.worth ? "worth" : "want", static_cast<float>(paid),
@@ -179,9 +194,28 @@ void RideAtTrainer(PlayerbotAI* botAI, Creature* creature)
         return;
     }
 
-    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "skip", refusal, static_cast<float>(need.copper),
-                       {{"funded", static_cast<float>(need.funded)}, {"gold", static_cast<float>(bot->GetMoney())}},
-                       creature->GetEntry());
+    // A rank that reached the teach keeps the need's numbers; else the list's reason carries its own (PV10) and the
+    // trip plan's riding share (planned: what the trip's start funded it, less what stops paid)
+    if (spell || !visit)
+    {
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "skip", refusal, static_cast<float>(need.copper),
+                           {{"funded", static_cast<float>(need.funded)}, {"gold", static_cast<float>(bot->GetMoney())}},
+                           creature->GetEntry());
+        return;
+    }
+    if (!WorldLog::Active())
+        return;
+    WorldLogFormat::Alternatives numbers;
+    for (std::size_t i = 0; i < why.count; ++i)
+        numbers.Add({why.numbers[i].first, why.numbers[i].second});
+    uint64 planned = 0;
+    if (auto const* errands = std::get_if<NewRpgInfo::Errands>(&botAI->rpgInfo.data); errands && errands->funds)
+        for (UpkeepNeeds::TripFund const& fund : errands->funds->funds)
+            if (fund.kind == UpkeepKind::Riding)
+                planned += fund.copper;
+    numbers.Add({"planned", static_cast<float>(planned)});
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "skip", refusal, static_cast<float>(why.price),
+                       numbers, creature->GetEntry());
 }
 
 // The weapon master visit of an errand stop (upkeep §3.7, WU15a): each weapon skill need (recomputed here) this master
@@ -221,7 +255,9 @@ void LearnAtWeaponMaster(PlayerbotAI* botAI, Creature* creature)
                 refused = true;
                 continue;
             }
+            uint32 const before = bot->GetMoney();
             trainer->TeachSpell(creature, bot, spell->SpellId);
+            SpendFunded(botAI, need, before > bot->GetMoney() ? before - bot->GetMoney() : 0);
             if (trainer->CanTeachSpell(bot, spell))
                 refused = true;
             else
@@ -230,7 +266,7 @@ void LearnAtWeaponMaster(PlayerbotAI* botAI, Creature* creature)
     }
 
     uint32 const paid = moneyBefore > bot->GetMoney() ? moneyBefore - bot->GetMoney() : 0;
-    EventLog::Emit(bot, Upkeep::EVENT_TRAINER_VISIT, "weapon", creature->GetEntry(), int64(paid));
+    EventLog::Emit(bot, EventLog::EventType::TrainerVisit, "weapon", creature->GetEntry(), int64(paid));
     WorldLogFormat::Alternatives const weighed = {{"skills", static_cast<float>(learned)},
                                                   {"left", static_cast<float>(wanted - learned)},
                                                   {"funded", static_cast<float>(funded)},
@@ -264,9 +300,8 @@ std::vector<Planner::Service const*> TrainerSpawns(Player* bot, Planner::Planner
                             bot->GetPositionZ(), reachYards))
     {
         Planner::Service const& spawn = indexes.services[found.index];
-        // The vendors' interact test (NewRpgStartErrandsAction::Execute)
         if (!std::binary_search(trainer->entries.begin(), trainer->entries.end(), spawn.entry) ||
-            bot->GetFactionReactionTo(sFactionTemplateStore.LookupEntry(spawn.factionTemplate), bot) <= REP_UNFRIENDLY)
+            !Planner::Usable(bot, spawn.factionTemplate, spawn.zoneId))
             continue;
         result.push_back(&spawn);
         if (result.size() == TRAINER_STOPS)

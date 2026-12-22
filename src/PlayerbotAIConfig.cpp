@@ -5,28 +5,62 @@
  */
 
 #include "PlayerbotAIConfig.h"
+#include "AcquaintanceConfig.h"
+#include "ArenaCcConfig.h"
+#include "ArenaCoverConfig.h"
+#include "ArenaDefensiveConfig.h"
+#include "ArenaFocusConfig.h"
+#include "ArenaInterruptConfig.h"
+#include "ArenaKiteConfig.h"
+#include "ArenaOnlyConfig.h"
+#include "ArenaRecruitConfig.h"
+#include "ArenaTeamConfig.h"
+#include "AssemblyConfig.h"
+#include "AuctionConfig.h"
+#include "BankMailConfig.h"
 #include "BisListMgr.h"
 #include "BotAttributes.h"
 #include "BotKind.h"
 #include "BotKindRules.h"
 #include "Config.h"
 #include "ConfigTables.h"
+#include "FleeConfig.h"
+#include "FriendsConfig.h"
+#include "ItemUseConfig.h"
 #include "ItemWorthRules.h"
+#include "LadderConfig.h"
 #include "LadderMgr.h"
+#include "LoadoutSwapPlan.h"
+#include "LoneKeys.h"
+#include "MatchLogConfig.h"
+#include "NaturalCastConfig.h"
+#include "NaturalMoveConfig.h"
+#include "NaturalPathConfig.h"
+#include "NaturalTraceConfig.h"
+#include "NaturalTurnConfig.h"
 #include "NewRpgInfo.h"
 #include "PlayerbotDungeonRepository.h"
 #include "PlayerbotFactory.h"
 #include "PlayerbotGuildMgr.h"
 #include "Playerbots.h"
+#include "ProfessionConfig.h"
+#include "PvpGearConfig.h"
+#include "PvpTestConfig.h"
+#include "QuestingConfig.h"
 #include "RandomItemMgr.h"
 #include "RandomPlayerbotFactory.h"
 #include "RandomPlayerbotMgr.h"
+#include "SkillConfig.h"
+#include "SkillGrowthConfig.h"
 #include "TacticFollowers.h"
 #include "Tactics.h"
 #include "Talentspec.h"
+#include "TestPlayerConfig.h"
 #include "ThreadCheck.h"
 #include "TravelMgr.h"
+#include "UpkeepConfig.h"
 #include "WorldPvp.h"
+#include "WorldTravelConfig.h"
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -87,6 +121,52 @@ static void ParseLevelMgrExcludeNames(std::string const& csv, std::vector<std::s
         if (!s.empty())
             out.push_back(s);
     }
+}
+
+PlayerbotAIConfig::PlayerbotAIConfig()
+    : Lone(LoneKeysStorage()),
+      TestPlayer(TestPlayerConfigStorage()),
+      PvpTest(PvpTestConfigStorage()),
+      Acquaintance(AcquaintanceConfigStorage()),
+      Friends(FriendsConfigStorage()),
+      Assembly(AssemblyConfigStorage()),
+      Ladder(LadderConfigStorage()),
+      MatchLog(MatchLogConfigStorage()),
+      NaturalTraceConfig(TraceConfigStorage()),
+      PvpGear(PvpGearConfigStorage()),
+      Skill(SkillConfigStorage()),
+      SkillGrowth(SkillGrowthParamsStorage()),
+      SkillGate(TacticGateParamsStorage()),
+      SkillAttributes(BotAttributeParamsStorage()),
+      NaturalReaction(ReactionParamsStorage()),
+      NaturalCadence(CadenceParamsStorage()),
+      ArenaOnly(ArenaOnlyConfigStorage()),
+      Tactics(TacticsConfigStorage()),
+      TacticFocus(FocusConfigStorage()),
+      TacticCc(CcConfigStorage()),
+      TacticInterrupt(InterruptConfigStorage()),
+      TacticDefensive(DefensiveConfigStorage()),
+      TacticFake(FakeConfigStorage()),
+      NaturalFacing(TurnConfigStorage()),
+      NaturalTrack(TrackConfigStorage()),
+      NaturalPath(PathConfigStorage()),
+      WorldTravel(WorldTravelConfigStorage()),
+      Upkeep(UpkeepConfigStorage()),
+      WorldPvp(WorldPvpConfigStorage()),
+      Flee(FleeConfigStorage()),
+      BankMail(BankMailConfigStorage()),
+      Professions(ProfessionConfigStorage()),
+      Auction(AuctionConfigStorage()),
+      Questing(QuestingConfigStorage()),
+      ItemUse(ItemUseConfigStorage()),
+      TacticLos(LosConfigStorage()),
+      TacticPillar(PillarConfigStorage()),
+      TacticKite(KiteConfigStorage()),
+      TacticDrink(DrinkConfigStorage()),
+      TacticJump(JumpConfigStorage()),
+      ArenaTeamOptions(ArenaTeamConfigStorage()),
+      ArenaRecruitOptions(ArenaRecruitConfigStorage())
+{
 }
 
 bool PlayerbotAIConfig::Initialize()
@@ -178,11 +258,9 @@ bool PlayerbotAIConfig::Initialize()
         "Playerbots.MissingBuffReagentMessageCooldown", 300);
     ForceRebuffOnReadyCheck = sConfigMgr->GetOption<bool>("Playerbots.ForceRebuffOnReadyCheck", false);
     ForceRebuffMarginSecs = std::min(sConfigMgr->GetOption<uint32>("Playerbots.ForceRebuffMarginSecs", 60), 3600u);
-    AutoAvoidAoe = sConfigMgr->GetOption<bool>("Playerbots.AutoAvoidAoe", true);
     MaxAoeAvoidRadius = sConfigMgr->GetOption<float>("Playerbots.MaxAoeAvoidRadius", 15.0f);
     LoadSet<std::set<uint32>>(sConfigMgr->GetOption<std::string>("Playerbots.AoeAvoidSpellWhitelist", "50759,57491,13810,29946"),
                               AoeAvoidSpellWhitelist);
-    TellWhenAvoidAoe = sConfigMgr->GetOption<bool>("Playerbots.TellWhenAvoidAoe", false);
 
     RandomGearLoweringChance = sConfigMgr->GetOption<float>("Playerbots.RandomGearLoweringChance", 0.0f);
     RandomGearQualityLimit = sConfigMgr->GetOption<int32>("Playerbots.RandomGearQualityLimit", 3);
@@ -416,8 +494,6 @@ bool PlayerbotAIConfig::Initialize()
     RandomBotJoinBG = sConfigMgr->GetOption<bool>("Playerbots.RandomBotJoinBG", true);
     RandomBotAutoJoinBG = sConfigMgr->GetOption<bool>("Playerbots.RandomBotAutoJoinBG", false);
 
-    RandomBotAutoJoinArenaBracket = sConfigMgr->GetOption<int32>("Playerbots.RandomBotAutoJoinArenaBracket", 14);
-
     RandomBotAutoJoinWSBrackets = sConfigMgr->GetOption<std::string>("Playerbots.RandomBotAutoJoinWSBrackets", "7");
     RandomBotAutoJoinABBrackets = sConfigMgr->GetOption<std::string>("Playerbots.RandomBotAutoJoinABBrackets", "6");
     RandomBotAutoJoinAVBrackets = sConfigMgr->GetOption<std::string>("Playerbots.RandomBotAutoJoinAVBrackets", "3");
@@ -500,7 +576,7 @@ bool PlayerbotAIConfig::Initialize()
     CommandSeparator = sConfigMgr->GetOption<std::string>("Playerbots.CommandSeparator", "\\\\");
 
     CommandServerPort = sConfigMgr->GetOption<int32>("Playerbots.CommandServerPort", 8888);
-    PerfMonEnabled = sConfigMgr->GetOption<bool>("Playerbots.PerfMonEnabled", false);
+    PerfMonEnabled = sConfigMgr->GetOption<bool>("Playerbots.PerfMonEnabled", true);
 
     UseGroundMountAtMinLevel = sConfigMgr->GetOption<int32>("Playerbots.UseGroundMountAtMinLevel", 20);
     UseFastGroundMountAtMinLevel = sConfigMgr->GetOption<int32>("Playerbots.UseFastGroundMountAtMinLevel", 40);
@@ -720,6 +796,7 @@ bool PlayerbotAIConfig::Initialize()
     }
     DisableDeathKnightLogin = sConfigMgr->GetOption<bool>("Playerbots.DisableDeathKnightLogin", 0);
     LimitTalentsExpansion = sConfigMgr->GetOption<bool>("Playerbots.LimitTalentsExpansion", 0);
+    LoadoutSwapMargin = sConfigMgr->GetOption<float>("Playerbots.Loadout.Swap.Margin", LoadoutRules::SWAP_MARGIN);
     // The activity ladder is gone (CS24b): a config that still throttles is told once
     if (sConfigMgr->GetOption<int32>("Playerbots.BotActiveAlone", 100) < 100 ||
         sConfigMgr->GetOption<bool>("Playerbots.botActiveAloneSmartScale", false))
@@ -799,11 +876,10 @@ bool PlayerbotAIConfig::Initialize()
 
     // CS5 design 6.4: which of the check hook's followers can pass their guard in each context
     TacticFollowerSwitches followerSwitches;
-    followerSwitches.TacticsEnable = Tactics.Enable;
     followerSwitches.TrackEnable = NaturalTrack.Enable;
     followerSwitches.InterruptFollows = InterruptFollows(TacticInterrupt);
     for (uint32 index = 0; index < TACTIC_FOLLOWER_COUNT; ++index)
-        followerSwitches.Scopes[index] = Tactics.Settings[static_cast<uint32>(TACTIC_FOLLOWER_TACTICS[index])].Scope;
+        followerSwitches.Scopes[index] = TacticDefaultScope(TACTIC_FOLLOWER_TACTICS[index]);
     TacticFollowersFor = BuildTacticFollowerTable(followerSwitches);
 
     RandomBotsWalkingRPG = sConfigMgr->GetOption<bool>("Playerbots.RandombotsWalkingRPG", false);
@@ -818,10 +894,10 @@ bool PlayerbotAIConfig::Initialize()
 
     // SPP automation
     FreeMethodLoot = sConfigMgr->GetOption<bool>("Playerbots.FreeMethodLoot", false);
-    LootNeedRollLevel = sConfigMgr->GetOption<int32>("Playerbots.LootNeedRollLevel", 1);
+    LootNeedRollLevel = sConfigMgr->GetOption<int32>("Playerbots.LootNeedRollLevel", 2);
     LootRollRecipe = sConfigMgr->GetOption<bool>("Playerbots.LootRollRecipe", false);
     LootRollDisenchant = sConfigMgr->GetOption<bool>("Playerbots.LootRollDisenchant", false);
-    LootGreedRollLevel = sConfigMgr->GetOption<bool>("Playerbots.LootGreedRollLevel", false);
+    LootGreedRollLevel = sConfigMgr->GetOption<bool>("Playerbots.LootGreedRollLevel", true);
     AutoPickReward = sConfigMgr->GetOption<std::string>("Playerbots.AutoPickReward", "yes");
     AutoEquipUpgradeLoot = sConfigMgr->GetOption<bool>("Playerbots.AutoEquipUpgradeLoot", true);
     EquipUpgradeThreshold = sConfigMgr->GetOption<float>("Playerbots.EquipUpgradeThreshold", 1.1f);
@@ -831,13 +907,9 @@ bool PlayerbotAIConfig::Initialize()
     DropObsoleteQuests = sConfigMgr->GetOption<bool>("Playerbots.DropObsoleteQuests", true);
     AllowLearnTrainerSpells = sConfigMgr->GetOption<bool>("Playerbots.AllowLearnTrainerSpells", true);
     AutoPickTalents = sConfigMgr->GetOption<bool>("Playerbots.AutoPickTalents", true);
-    AutoPickTalentsForPlayerControlledBots = sConfigMgr->GetOption<bool>("Playerbots.AutoPickTalentsForPlayerControlledBots", false);
-    AutoUpgradeEquip = sConfigMgr->GetOption<bool>("Playerbots.AutoUpgradeEquip", true);
     HunterWolfPet = sConfigMgr->GetOption<int32>("Playerbots.HunterWolfPet", 0);
     DefaultPetStance = sConfigMgr->GetOption<int32>("Playerbots.DefaultPetStance", 1);
     PetChatCommandDebug = sConfigMgr->GetOption<bool>("Playerbots.PetChatCommandDebug", 0);
-    AutoLearnTrainerSpells = sConfigMgr->GetOption<bool>("Playerbots.AutoLearnTrainerSpells", true);
-    AutoLearnQuestSpells = sConfigMgr->GetOption<bool>("Playerbots.AutoLearnQuestSpells", true);
     AutoTeleportForLevel = sConfigMgr->GetOption<bool>("Playerbots.AutoTeleportForLevel", false);
     AutoDoQuests = sConfigMgr->GetOption<bool>("Playerbots.AutoDoQuests", true);
     EnableNewRpgStrategy = sConfigMgr->GetOption<bool>("Playerbots.EnableNewRpgStrategy", true);
@@ -1130,11 +1202,6 @@ bool PlayerbotAIConfig::IsInPvpProhibitedZone(uint32 id)
 bool PlayerbotAIConfig::IsInPvpProhibitedArea(uint32 id)
 {
     return find(PvpProhibitedAreaIds.begin(), PvpProhibitedAreaIds.end(), id) != PvpProhibitedAreaIds.end();
-}
-
-bool PlayerbotAIConfig::TacticStrategyWanted(TacticId id) const
-{
-    return ::TacticStrategyWanted(Tactics.Enable, id, Tactics.Settings[static_cast<uint32>(id)].Enable, PvpTest.Enable);
 }
 
 bool PlayerbotAIConfig::IsRestrictedHealerDPSMap(uint32 mapId) const

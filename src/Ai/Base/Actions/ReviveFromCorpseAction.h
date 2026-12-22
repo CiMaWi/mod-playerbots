@@ -40,4 +40,40 @@ public:
     bool isUseful() override;
 };
 
+// AW9, AS15: after a rise or a flight's end a bot recovers before it takes up its work again (awareness INTERFACE.md
+// §3.6, §19.5): it rests where it is (stops, eats and drinks what it has, sits) and stands while the layer steps it
+// away from a creature that comes near. Asked by the trigger `recovering`
+class RecoverAction : public MovementAction
+{
+public:
+    RecoverAction(PlayerbotAI* botAI) : MovementAction(botAI, "recover") {}
+
+    bool Execute(Event event) override;
+    bool isUseful() override;
+};
+
+// AW37b: judges the way of the route the bot's trip was given (awareness INTERFACE.md §4.8): a trip of its own with no
+// safe way is ended and its goal written to the record. Asked by the trigger `way danger`, once per route
+class WayDangerAction : public Action
+{
+public:
+    WayDangerAction(PlayerbotAI* botAI) : Action(botAI, "way danger") {}
+
+    bool Execute(Event event) override;
+};
+
+// AW38b: a risen bot in ground it cannot survive, or at its deaths in a row, gives up its goal and leaves (awareness
+// INTERFACE.md §3.6): judged once per rise, on its first tick alive, then one step of AwarenessRules::LeaveStep per
+// tick until it lets go. Asked by the trigger `leaving`; named `leave danger` because the chat's `leave` is the group's
+class LeaveDangerAction : public MovementAction
+{
+public:
+    LeaveDangerAction(PlayerbotAI* botAI) : MovementAction(botAI, "leave danger") {}
+
+    bool Execute(Event event) override;
+
+private:
+    bool Step();
+};
+
 #endif

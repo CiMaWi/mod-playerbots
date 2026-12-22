@@ -5,13 +5,27 @@
  */
 
 #include "InventoryChangeFailureAction.h"
+
 #include "Event.h"
+#include "LootObjectStack.h"
 #include "Playerbots.h"
+#include "WorldLog.h"
 
 std::map<InventoryResult, std::string> InventoryChangeFailureAction::messages;
 
 bool InventoryChangeFailureAction::Execute(Event event)
 {
+    // The loot room trace (planner PW15): a refusal while the bot's loot interaction is open is the core's answer to
+    // a queued loot store (the packet names no item); value the error code, ref the interaction's generation
+    if (!event.getPacket().empty())
+    {
+        LootObjectStack* const stack = AI_VALUE(LootObjectStack*, "available loot");
+        uint8 const code = event.getPacket().contents()[0];
+        if (code != EQUIP_ERR_OK && stack && stack->HasInteraction())
+            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "loot_refused", "store",
+                               static_cast<float>(code), {}, stack->InteractionGeneration());
+    }
+
     if (!botAI->GetMaster())
         return false;
 

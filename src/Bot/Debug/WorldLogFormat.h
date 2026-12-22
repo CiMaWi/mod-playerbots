@@ -10,14 +10,17 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <optional>
 #include <string>
 #include <string_view>
 
 #include "EventLogFormat.h"
+#include "WorldLogTypes.h"
 
 // The Player-free part of the world log (stream contract version 1; every word is in the hub's
 // .claude/docs/world-log.md): streams and their header rows, row formats, settings bounds, segment names, the segment
@@ -52,10 +55,10 @@ constexpr std::array<std::string_view, STREAM_COUNT> STREAM_NAMES = {"event", "s
 
 // Columns are only ever added at the end
 constexpr std::array<std::string_view, STREAM_COUNT> STREAM_HEADERS = {
-    "t,bot,type,src,id,amount,map,zone,area,x,y",
+    "t,bot,type,src,id,amount,map,zone,area,x,y,played",
     "t,bot,map,zone,area,x,y,level,xp,money,hp,power,rpg,target,flags,free_slots,ilvl,dura_min,group",
     "t,kind,a,b,text",
-    "t,bot,kind,choice,reason,value,alt1,value1,alt2,value2,alt3,value3,ref",
+    "t,bot,kind,choice,reason,value,alt1,value1,alt2,value2,alt3,value3,ref,alt4,value4,alt5,value5",
     "case,t,bot,kind,name,detail,a,x,y,map",
 };
 
@@ -76,29 +79,17 @@ enum StateFlag : uint32_t
     STATE_FLAG_GROUPED = 64,
     STATE_FLAG_INSTANCE = 128,
     STATE_FLAG_HUMAN = 256,
+    STATE_FLAG_PVPSET = 512,  // the bot wears its PvP set (Loadouts WLO9: the check of worn sets outside)
 };
 
 // The state row's rpg column for players without bot AI
 constexpr int32_t RPG_STATUS_HUMAN = -1;
 
-constexpr char const* EVENT_LEVEL = "Level";
-
-// Item use (WI2): a use effect's row, and its honesty site (EventLog::Honesty(bot, "ItemUse", site, entry); the
-// recorder prefixes "Honesty")
-constexpr char const* EVENT_ITEM_USE = "ItemUse";
-constexpr char const* HONESTY_ITEM_USE = "ItemUse";
+// Item use (WI2): a use effect's row (EventType::ItemUse); its honesty kind HonestyKind::ItemUse is used by no call
 
 // Bank and mail visits (one row at a visit's end; src = how it ended). MailVisit: id packs mails opened, items taken
 // and items left for lack of space, amount = copper taken. BankVisit: id packs items deposited and withdrawn, amount =
 // free bank slots after. PackVisitCounts puts each count, capped at VISIT_COUNT_MAX, into VISIT_COUNT_BITS bits.
-constexpr char const* EVENT_MAIL_VISIT = "MailVisit";
-constexpr char const* EVENT_BANK_VISIT = "BankVisit";
-// A visit's start (src = mail or bank, id = the spot's map, amount = yards to the spot): started = the two end rows
-constexpr char const* EVENT_VISIT_START = "VisitStart";
-// A quest's objectives met (questing WQ1; src = executor, id = the quest): the turn-in follows
-constexpr char const* EVENT_QUEST_READY = "QuestReady";
-// A quest order given up (questing WT35c; src = the cause word, id = the quest, amount = whole minutes pursued)
-constexpr char const* EVENT_QUEST_FAIL = "QuestFail";
 constexpr uint32_t VISIT_COUNT_BITS = 10;
 constexpr uint32_t VISIT_COUNT_MAX = (1u << VISIT_COUNT_BITS) - 1;
 
@@ -201,15 +192,6 @@ inline void AppendPosition(std::string& out, float value)
 
 inline void AppendSeparator(std::string& out) { out.push_back(EventLog::FIELD_SEPARATOR); }
 
-struct Place
-{
-    uint32_t map = 0;
-    uint32_t zone = 0;
-    uint32_t area = 0;
-    float x = 0.0f;
-    float y = 0.0f;
-};
-
 struct EventRow
 {
     uint64_t t = 0;
@@ -219,6 +201,7 @@ struct EventRow
     uint32_t id = 0;
     int64_t amount = 0;
     Place place;
+    std::optional<uint32_t> played;  // a Level row: the character's total played seconds
 };
 
 struct StateRow
@@ -249,7 +232,8 @@ struct MetaRow
     std::string_view text;
 };
 
-// event: t, bot, type, src, id, amount, map, zone, area, x, y (an empty source is "other")
+// event: t, bot, type, src, id, amount, map, zone, area, x, y, played (an empty source is "other"; played is empty
+// where the row has none)
 inline void AppendEventRow(std::string& out, EventRow const& row)
 {
     AppendNumber(out, row.t);
@@ -273,6 +257,9 @@ inline void AppendEventRow(std::string& out, EventRow const& row)
     AppendPosition(out, row.place.x);
     AppendSeparator(out);
     AppendPosition(out, row.place.y);
+    AppendSeparator(out);
+    if (row.played)
+        AppendNumber(out, *row.played);
     out.push_back(ROW_END);
 }
 
@@ -415,96 +402,15 @@ inline std::string MarkText(Place const& place, std::string_view text)
     return out;
 }
 
-// WL7: the decision stream. kind is one of these words (later plans add theirs, WL.9); value and the alternatives'
-// values are scores or seconds as the kind says; ref is the trip id the decision belongs to, or 0.
-enum class DecisionKind : uint8_t
-{
-    RpgStatus,
-    Route,
-    Trip,
-    Errand,
-    Inn,
-    Upkeep,
-    Death,
-    Circuit,
-    Goal,
-    FightStart,  // world PvP (WP1): one row per meeting
-    FightJoin,   // world PvP (WP5): one row per bystander and fight
-    Mail,
-    Bank,
-    QuestUse,    // upkeep batch G (WU20b-WU20c): a quest item or spell used where its objective needs it
-    FightLeave,  // world PvP (WP24): one row per engaged episode a bot leaves by its enthusiasm
-    ItemSpend,   // item use (WI2): the spend rule's verdict on one item
-    ItemBuff,    // item use (WI2): the buff picker's choice
-    Profession,  // professions (WR1): learn, rank, recipe, tool, craft, gather, fish, keep, skip (ProfessionConfig.h)
-    QuestExec    // questing WT35a: the quest executor's holds, pass-overs, walks and places tried
-};
-
-constexpr size_t DECISION_KIND_COUNT = 19;
-constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS = {
-    "rpg_status",  "route",      "trip",        "errand",     "inn",       "upkeep", "death",
-    "circuit",     "goal",       "fight_start", "fight_join", "mail",      "bank",   "quest_use",
-    "fight_leave", "item_spend", "item_buff",   "profession", "quest_exec"};
-
 constexpr std::string_view DecisionKindWord(DecisionKind kind)
 {
     size_t const index = static_cast<size_t>(kind);
     return index < DECISION_KIND_COUNT ? DECISION_KIND_WORDS[index] : std::string_view(EventLog::SOURCE_OTHER);
 }
 
-constexpr size_t DECISION_ALTERNATIVES = 3;
 // Values beyond this are clamped before they are rounded to hundredths
 constexpr double DECISION_VALUE_LIMIT = 1.0e12;
 constexpr double HUNDREDTHS = 100.0;
-
-// One option the decision weighed: its word (a literal or a view that outlives the Decision call) and its value
-struct Alternative
-{
-    std::string_view word;
-    float value = 0.0f;
-};
-
-// Up to three alternatives in a fixed array, no allocation. Add appends while there is room; Offer keeps the three
-// best seen so far, best first (the highest values, or the lowest when lowestFirst); ties keep their order.
-class Alternatives
-{
-public:
-    Alternatives() = default;
-    Alternatives(std::initializer_list<Alternative> alternatives)
-    {
-        for (Alternative const& alternative : alternatives)
-            Add(alternative);
-    }
-
-    void Add(Alternative const& alternative)
-    {
-        if (_count < DECISION_ALTERNATIVES)
-            _items[_count++] = alternative;
-    }
-
-    void Offer(Alternative const& alternative, bool lowestFirst)
-    {
-        size_t at = _count;
-        while (at > 0 && Better(alternative.value, _items[at - 1].value, lowestFirst))
-            --at;
-        if (at >= DECISION_ALTERNATIVES)
-            return;
-
-        for (size_t i = std::min(_count, DECISION_ALTERNATIVES - 1); i > at; --i)
-            _items[i] = _items[i - 1];
-        _items[at] = alternative;
-        _count = std::min(_count + 1, DECISION_ALTERNATIVES);
-    }
-
-    size_t Count() const { return _count; }
-    Alternative const& operator[](size_t index) const { return _items[index]; }
-
-private:
-    static bool Better(float value, float than, bool lowestFirst) { return lowestFirst ? value < than : value > than; }
-
-    std::array<Alternative, DECISION_ALTERNATIVES> _items{};
-    size_t _count = 0;
-};
 
 struct DecisionRow
 {
@@ -541,8 +447,18 @@ inline void AppendWord(std::string& out, std::string_view word)
     EventLog::AppendField(out, word.empty() ? std::string_view(EventLog::SOURCE_OTHER) : word);
 }
 
-// decision: t, bot, kind, choice, reason, value, alt1, value1, alt2, value2, alt3, value3, ref (a missing
-// alternative leaves its two fields empty)
+inline void AppendAlternative(std::string& out, DecisionRow const& row, size_t i)
+{
+    AppendSeparator(out);
+    if (i < row.alternatives.Count())
+        AppendWord(out, row.alternatives[i].word);
+    AppendSeparator(out);
+    if (i < row.alternatives.Count())
+        AppendValue(out, row.alternatives[i].value);
+}
+
+// decision: t, bot, kind, choice, reason, value, alt1, value1, alt2, value2, alt3, value3, ref, alt4, value4, alt5,
+// value5 (a missing alternative leaves its two fields empty)
 inline void AppendDecisionRow(std::string& out, DecisionRow const& row)
 {
     AppendNumber(out, row.t);
@@ -556,17 +472,13 @@ inline void AppendDecisionRow(std::string& out, DecisionRow const& row)
     AppendWord(out, row.reason);
     AppendSeparator(out);
     AppendValue(out, row.value);
-    for (size_t i = 0; i < DECISION_ALTERNATIVES; ++i)
-    {
-        AppendSeparator(out);
-        if (i < row.alternatives.Count())
-            AppendWord(out, row.alternatives[i].word);
-        AppendSeparator(out);
-        if (i < row.alternatives.Count())
-            AppendValue(out, row.alternatives[i].value);
-    }
+    // The columns after `ref` came later: a stream's columns are only ever added at the end
+    for (size_t i = 0; i < OFFERED_ALTERNATIVES; ++i)
+        AppendAlternative(out, row, i);
     AppendSeparator(out);
     AppendNumber(out, row.ref);
+    for (size_t i = OFFERED_ALTERNATIVES; i < DECISION_ALTERNATIVES; ++i)
+        AppendAlternative(out, row, i);
     out.push_back(ROW_END);
 }
 
@@ -822,6 +734,16 @@ public:
 private:
     std::array<StreamCounters, STREAM_COUNT> _counters{};
 };
+
+// A row's t in UTC ms: the wall clock as it was read once, plus the steady clock since then, so a wall clock set back
+// while the server runs never makes row times step back
+inline std::uint64_t RowClockMs(std::chrono::system_clock::time_point wallAnchor,
+                                std::chrono::steady_clock::time_point steadyAnchor,
+                                std::chrono::steady_clock::time_point steadyNow)
+{
+    auto const sinceEpoch = wallAnchor.time_since_epoch() + (steadyNow - steadyAnchor);
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(sinceEpoch).count());
+}
 }  // namespace WorldLogFormat
 
 #endif

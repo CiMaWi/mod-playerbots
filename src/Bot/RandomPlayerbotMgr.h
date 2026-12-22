@@ -121,6 +121,11 @@ private:
 
 class ChatHandler;
 
+namespace LifecycleRules
+{
+enum class Origin : uint8_t;
+}
+
 class RandomPlayerbotMgr : public PlayerbotHolder
 {
 public:
@@ -145,8 +150,10 @@ public:
     void Randomize(Player* bot);
     void Clear(Player* bot);
     void RandomizeFirst(Player* bot);
-    // ".playerbots population resize" made this bot at its level: its first randomize is a full one at that level
-    void MarkMadeAtLevel(uint32 bot);
+    // The marks of a new character by its origin (LifecycleRules::MarksMadeAtLevel, MarksAsPlayer), set at its save:
+    // a resize's bot gets a full first randomize at its level, a stream bot or replacement starts as a player's
+    // character (ProcessPersistentBot)
+    void MarkOrigin(uint32 bot, LifecycleRules::Origin origin);
     void RandomizeMin(Player* bot);
     void IncreaseLevel(Player* bot);
     void ScheduleTeleport(uint32 bot, uint32 time = 0);
@@ -201,6 +208,8 @@ public:
     static uint32 RatedArenaQueueOpening(uint32 slots, uint32 count, uint32 running, bool uncapped);
     static bool RatedArenaCaptainMayQueue(uint32 queuedPlayers, uint32 bracketSize, uint32 opening, uint32 running,
                                           bool uncapped);
+    // The arena bracket the rated queues open in: the level cap's (GP17; 14 at 80), or -1 when the arenas have none
+    static int32 RatedArenaBracket(uint32 cap);
     // .playerbots arenaonly status | selftest
     static bool HandleArenaOnlyStatusCommand(ChatHandler* handler, char const* args);
     static bool HandleArenaOnlySelftestCommand(ChatHandler* handler, char const* args);
@@ -340,7 +349,7 @@ private:
     // (source: "rotation", "trim" or "expiry")
     void LogoutRandomBot(ObjectGuid guid, char const* source);
     bool ProcessBot(uint32 bot);
-    // ProcessBot's short path for a persistent bot (LifecycleRules.h): its creation when due, the cohort's refresh
+    // ProcessBot's short path for a persistent bot (LifecycleRules.h): its creation when due
     bool ProcessPersistentBot(Player* bot);
     void ScheduleRandomize(uint32 bot, uint32 time);
     void RandomTeleport(Player* bot);

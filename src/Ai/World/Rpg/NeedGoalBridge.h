@@ -8,6 +8,7 @@
 #define _PLAYERBOT_NEEDGOALBRIDGE_H
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -22,12 +23,30 @@ namespace Planner
 {
 namespace NeedBridge
 {
+// NQ7: the journeys a job may search for a pressing training's class trainers, one per map at most, on a cap of their
+// own (JobTravel's cap), so the trainer never takes a search from the class quests' givers
+constexpr std::size_t TRAINER_SEARCHES = 4;
+
+// NR14 (NR.14): a need worth a trip of its own that the gold pays, by upkeep's rule (Goals::OwnStop)
+struct OwnNeed
+{
+    bool due{false};
+    std::uint32_t target{0};
+    Place place;
+};
+
 struct NeedInputs
 {
     std::uint64_t reserveCopper{0};  // unscaled: the goal model scales it by thrift as the needs rules do
     std::uint64_t shortfallCopper{0};
-    std::string shortKind;  // the largest unpaid part's kind word (Upkeep::KindWord): NeedShort's src
-    std::string shortText;  // "12g 0s 0c short for journeyman riding"
+    std::uint64_t marketKept{0};  // Goals::Situation::bagKept (UpkeepNeeds::MarketKept)
+    std::string shortKind;        // the largest unpaid part's kind word (Upkeep::KindWord): NeedShort's src
+    std::string shortText;        // "12g 0s 0c short for journeyman riding"
+    OwnNeed training;             // TrainingLevel pressing
+    OwnNeed riding;               // RidingErrandDue
+    OwnNeed pet;                  // PetErrandDue
+    StockMask stockWanted{0};     // NQ32: Goals::Situation::stockWanted
+    bool trainingWanted{false};   // NQ32: TrainingLevel wanted
 };
 
 struct ReservePart
@@ -44,12 +63,13 @@ inline std::vector<ReservePart> PartsOf(UpkeepNeeds::NeedList const& list)
     std::vector<ReservePart> parts;
     if (list.reserveRepair)
         parts.push_back({list.reserveRepair, UpkeepKind::Repair, "repair"});
-    for (UpkeepNeeds::Need const& need : list.needs)
-        if (need.copper && need.order != NeedOrder::Repair && need.order != NeedOrder::Training &&
-            need.order != NeedOrder::Riding && need.order != NeedOrder::Profession)
-            parts.push_back({need.copper, need.kind, UpkeepNeeds::OrderWord(need.order)});
     if (list.reserveTraining)
         parts.push_back({list.reserveTraining, UpkeepKind::TrainerSpell, "training"});
+    for (UpkeepNeeds::Need const& need : list.needs)
+        if (need.copper && need.order != NeedOrder::Repair && need.order != NeedOrder::Training &&
+            need.order != NeedOrder::Riding && need.order != NeedOrder::Pet && need.order != NeedOrder::Use &&
+            need.order != NeedOrder::Profession && need.order != NeedOrder::Market && need.order != NeedOrder::PvpGear)
+            parts.push_back({need.copper, need.kind, UpkeepNeeds::OrderWord(need.order)});
     if (list.reserveRiding)
     {
         std::string name = "riding";
@@ -72,6 +92,24 @@ inline NeedInputs InputsOf(UpkeepNeeds::NeedList const& list)
     inputs.reserveCopper =
         list.reserveRepair + list.reserveStock + list.reserveTraining + list.reserveRiding + list.reserveProfession;
     inputs.shortfallCopper = list.shortfall;
+    inputs.marketKept = UpkeepNeeds::MarketKept(list);
+    for (UpkeepNeeds::Need const& need : list.needs)
+    {
+        // The stops of their own (NR14): upkeep's rules decide, the goal model offers the trip. Wanted training makes
+        // none: it rides on a stop the bot makes anyway (NQ.20)
+        if (need.kind == UpkeepKind::TrainerSpell &&
+            UpkeepNeeds::TrainingLevel(need) >= WorldTravel::NeedLevel::Pressing && !inputs.training.due)
+            inputs.training = {true, need.trainer, {}};
+        else if (UpkeepNeeds::RidingErrandDue(need) && !inputs.riding.due)
+            inputs.riding = {true, need.trainer ? need.trainer : need.vendor, {}};
+        else if (UpkeepNeeds::PetErrandDue(need) && !inputs.pet.due)
+            inputs.pet = {true, need.beast, need.beastAt};
+        // NQ32: wanted training rides on a trainer at hand (Goals::Situation::trainingWanted)
+        if (need.kind == UpkeepKind::TrainerSpell && UpkeepNeeds::TrainingLevel(need) == WorldTravel::NeedLevel::Wanted)
+            inputs.trainingWanted = true;
+    }
+    // NQ32: the wanted stock kinds the gold pays (a stock need's due is its level wanted); the mount is riding's
+    inputs.stockWanted = UpkeepNeeds::PayableKinds(list, true) & ~StockBit(UpkeepStock::Mount);
     if (!list.shortfall)
         return inputs;
 
@@ -99,9 +137,143 @@ inline NeedInputs InputsOf(UpkeepNeeds::NeedList const& list)
 inline void Fill(Goals::Situation& situation, NeedInputs const& inputs)
 {
     situation.reserveCopper = inputs.reserveCopper;
+    situation.bagKept = inputs.marketKept;
     situation.shortfallCopper = inputs.shortfallCopper;
     situation.shortKind = inputs.shortKind;
     situation.shortText = inputs.shortText;
+    situation.stockWanted = inputs.stockWanted;
+    situation.trainingWanted = inputs.trainingWanted;
+    // The walk and its safety are the map thread's (OwnStop)
+    auto const own = [](Goals::OwnStop& stop, OwnNeed const& need)
+    {
+        stop.due = need.due;
+        stop.target = need.target;
+        stop.place = need.place;
+    };
+    own(situation.training, inputs.training);
+    own(situation.riding, inputs.riding);
+    own(situation.pet, inputs.pet);
+}
+
+// The walk to each due stop of its own (after Fill), to the stop the errand start plans for that need
+// (NewRpgErrandStart): a class trainer of the bot's class with the need's key or one that teaches its highest waiting
+// spell; a riding trainer that teaches the rank, else a vendor in reach that sells the rank's mount; the beast's spawn
+// within the errand walk. From the map thread's stops seen (nearest first), a sick bot's nearest safe one before the
+// others; none in reach leaves the walk unknown (-1), and no trip is offered.
+// NQ7 (NQ.20): the class trainer's minutes are the journey's (`travel`, the job's route cost: roads, flights, ships,
+// the stone, any continent): each map's nearest seen trainer that serves the need, at most TRAINER_SEARCHES of them,
+// the fewest minutes wins. No route or past the cap leaves that trainer out, never a guess. Without a travel cost
+// (the graph not ready) the walk on the bot's own map stands in
+inline void PlaceOwnStops(Goals::Situation& situation, UpkeepNeeds::NeedList const& list, UpkeepIndex const& index,
+                          std::uint8_t race, std::uint8_t cls, Place const& position, float runSpeed,
+                          TravelCost const& travel = {})
+{
+    auto const place = [](Goals::OwnStop& stop, std::vector<Goals::StopSeen> const& seen, auto const& serves)
+    {
+        Goals::StopSeen const* best = nullptr;
+        for (Goals::StopSeen const& candidate : seen)
+            if ((!best || (candidate.safe && !best->safe)) && serves(candidate.entry))
+                best = &candidate;
+        if (best)
+        {
+            stop.walkMinutes = best->walkMinutes;
+            stop.safe = best->safe;
+        }
+    };
+    auto const taughtBy = [&index](std::uint32_t entry, auto const& teaches)
+    {
+        return std::any_of(
+            index.trainers.begin(), index.trainers.end(), [entry, &teaches](UpkeepTrainer const& trainer)
+            { return teaches(trainer) && std::binary_search(trainer.entries.begin(), trainer.entries.end(), entry); });
+    };
+    UpkeepNeeds::Need const* training = nullptr;
+    UpkeepNeeds::Need const* riding = nullptr;
+    UpkeepNeeds::Need const* pet = nullptr;
+    for (UpkeepNeeds::Need const& need : list.needs)
+        if (need.kind == UpkeepKind::TrainerSpell &&
+            UpkeepNeeds::TrainingLevel(need) >= WorldTravel::NeedLevel::Pressing && !training)
+            training = &need;
+        else if (UpkeepNeeds::RidingErrandDue(need) && !riding)
+            riding = &need;
+        else if (UpkeepNeeds::PetErrandDue(need) && !pet)
+            pet = &need;
+    if (training && situation.training.due)
+    {
+        auto const serves = [&](std::uint32_t entry)
+        {
+            return taughtBy(entry,
+                            [&](UpkeepTrainer const& trainer)
+                            {
+                                return trainer.kind == TrainerKind::Class && trainer.requirement == cls &&
+                                       (trainer.key == training->trainer ||
+                                        UpkeepNeeds::Teaches(index, trainer, training->lastSpell));
+                            });
+        };
+        // Each map's pick: its first serving trainer, a sick bot's first safe one before it
+        std::vector<Goals::StopSeen const*> picks;
+        for (Goals::StopSeen const& candidate : situation.classTrainersSeen)
+        {
+            if (!serves(candidate.entry))
+                continue;
+            auto const sameMap = std::find_if(picks.begin(), picks.end(), [&candidate](Goals::StopSeen const* pick)
+                                              { return pick->place.map == candidate.place.map; });
+            if (sameMap == picks.end())
+                picks.push_back(&candidate);
+            else if (candidate.safe && !(*sameMap)->safe)
+                *sameMap = &candidate;
+        }
+        if (picks.size() > TRAINER_SEARCHES)
+            picks.resize(TRAINER_SEARCHES);
+        Goals::StopSeen const* best = nullptr;
+        float bestMinutes = -1.0f;
+        for (Goals::StopSeen const* pick : picks)
+        {
+            float minutes = pick->walkMinutes;
+            if (travel)
+            {
+                float const seconds = travel(position, pick->place);
+                minutes = std::isfinite(seconds) && seconds >= 0.0f ? seconds / Goals::SECONDS_PER_MINUTE : -1.0f;
+            }
+            if (minutes < 0.0f || !std::isfinite(minutes))
+                continue;
+            if (!best || (pick->safe && !best->safe) || (pick->safe == best->safe && minutes < bestMinutes))
+            {
+                best = pick;
+                bestMinutes = minutes;
+            }
+        }
+        if (best)
+        {
+            situation.training.walkMinutes = bestMinutes;
+            situation.training.safe = best->safe;
+            situation.training.place = best->place;  // NQ25: the trip's first stop, whatever its distance
+            situation.training.entry = best->entry;
+        }
+    }
+    if (riding && situation.riding.due && riding->trainer)
+        place(situation.riding, situation.trainersSeen,
+              [&](std::uint32_t entry)
+              {
+                  return taughtBy(entry,
+                                  [&](UpkeepTrainer const& trainer)
+                                  {
+                                      return trainer.kind == TrainerKind::Mount &&
+                                             UpkeepNeeds::Teaches(index, trainer, riding->item);
+                                  });
+              });
+    else if (riding && situation.riding.due)
+        if (UpkeepNeeds::RankValue const* const rank = UpkeepNeeds::BoughtRank(list, riding->item))
+            place(situation.riding, situation.mountVendorsSeen,
+                  [&](std::uint32_t entry) { return UpkeepNeeds::MountSoldBy(index, race, cls, *rank, entry) != 0; });
+    if (pet && situation.pet.due && pet->beastAt.map == position.map)
+    {
+        float const dx = pet->beastAt.x - position.x;
+        float const dy = pet->beastAt.y - position.y;
+        float const dz = pet->beastAt.z - position.z;
+        float const minutes = WorldTravel::WalkMinutes(std::sqrt(dx * dx + dy * dy + dz * dz), runSpeed);
+        if (minutes <= WorldTravel::ERRAND_MAX_WALK_MINUTES)
+            situation.pet.walkMinutes = minutes;
+    }
 }
 }  // namespace NeedBridge
 }  // namespace Planner

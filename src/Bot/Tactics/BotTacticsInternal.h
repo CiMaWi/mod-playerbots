@@ -58,7 +58,9 @@ enum class FakeStep : uint8
     Cancelled
 };
 
-extern std::atomic<bool> fakeTacticSeen;
+// The tactics any bot's mask has held since the start (SetTacticMask), never cleared: until a tactic is in it, its
+// world-wide hooks (a kick's fake-cast search, the DR memory outside arenas, a dispel's count) cost one load
+extern std::atomic<uint32> tacticsSeen;
 
 uint32 NaturalGcdMs(Player* bot, SpellInfo const* info);
 bool StopOwnCastForKickDue(PlayerbotAI* botAI, Player* bot, uint32 ownLeftMs, uint32 nowMs);

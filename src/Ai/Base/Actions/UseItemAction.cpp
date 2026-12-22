@@ -6,17 +6,26 @@
 
 #include "UseItemAction.h"
 
+#include <set>
+#include <string>
+
 #include "AcceptQuestAction.h"
 #include "BotTravel.h"
 #include "ChatHelper.h"
+#include "CheckMountStateAction.h"
 #include "Event.h"
+#include "FoodActions.h"
 #include "ItemUsageValue.h"
 #include "ItemUse.h"
 #include "LootObjectStack.h"
+#include "MountRules.h"
+#include "NewRpgHelpers.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
 #include "ServerFacade.h"
+#include "Steering.h"
+#include "TestConstraints.h"
 
 static constexpr uint32 SPELL_LEARNING_1 = 483;
 static constexpr uint32 SPELL_LEARNING_2 = 55884;
@@ -129,7 +138,7 @@ bool UseItemAction::UseGameObject(ObjectGuid guid)
     if (!go->IsWithinDistInMap(bot, go->GetInteractionDistance()))
         return fail("gameobject_interact_out_of_range_error", "Move closer to interact with this game object");
 
-    if (bot->isMoving())
+    if (bot->isMoving() && !Steering::Refuses(botAI))
         bot->StopMoving();
     ServerFacade::instance().SetFacingTo(bot, go);
 
@@ -150,6 +159,17 @@ bool UseItemAction::UseGameObject(ObjectGuid guid)
     return true;
 }
 
+namespace
+{
+// PW21 (planner-4): a rest's meal stopped at an exit with no row of its own names it (RestToFullAction::NoteHold)
+void NoteRestHold(PlayerbotAI* botAI, Player* bot, ItemUse::Caller caller, std::string_view cause,
+                  std::string_view detail = {})
+{
+    if (caller == ItemUse::Caller::Rest)
+        RestToFullAction::NoteHold(botAI, bot, cause, detail);
+}
+}  // namespace
+
 bool UseItemAction::UseItemAuto(Item* item) { return UseItem(item, ObjectGuid::Empty); }
 
 bool UseItemAction::UseItemOnGameObject(Item* item, ObjectGuid go) { return UseItem(item, go); }
@@ -158,13 +178,22 @@ bool UseItemAction::UseItem(Item* item, ObjectGuid goGuid, Unit* unitTarget)
 {
     // the test's nouse: a bot that makes no request of its own reaches none of the side effects below either
     if (!ItemUse::Allowed(bot, caller))
+    {
+        NoteRestHold(botAI, bot, caller, "use_gate:nouse");
         return false;
+    }
 
     if (bot->CanUseItem(item) != EQUIP_ERR_OK)
+    {
+        NoteRestHold(botAI, bot, caller, "use_gate:cantuse");
         return false;
+    }
 
     if (bot->IsNonMeleeSpellCast(false))
+    {
+        NoteRestHold(botAI, bot, caller, "use_gate:casting");
         return false;
+    }
 
     // nothing is used on a flight path: the stop below would end the taxi's spline and leave the bot hanging in the air
     if (bot->IsInFlight())
@@ -270,7 +299,7 @@ bool UseItemAction::UseItem(Item* item, ObjectGuid goGuid, Unit* unitTarget)
     bot->ClearUnitState(UNIT_STATE_CHASE);
     bot->ClearUnitState(UNIT_STATE_FOLLOW);
 
-    if (bot->isMoving())
+    if (bot->isMoving() && !Steering::Refuses(botAI))
     {
         bot->StopMoving();
         botAI->SetNextCheckDelay(sPlayerbotAIConfig.GlobalCoolDown);
@@ -341,8 +370,11 @@ bool UseItemAction::UseItem(Item* item, ObjectGuid goGuid, Unit* unitTarget)
     }
 
     // Check first: a caller that polls (its trigger holds while a cast runs) writes no row per update
-    if (ItemUse::Check(bot, request) != ItemUse::Cause::None)
+    if (ItemUse::Cause const cause = ItemUse::Check(bot, request); cause != ItemUse::Cause::None)
+    {
+        NoteRestHold(botAI, bot, caller, "check:", ItemUse::CauseWord(cause));
         return false;
+    }
 
     bool isDrink = itemProto->Spells[0].SpellCategory == 59;
     bool isFood = itemProto->Spells[0].SpellCategory == 11;
@@ -351,7 +383,10 @@ bool UseItemAction::UseItem(Item* item, ObjectGuid goGuid, Unit* unitTarget)
         (isFood || isDrink))
     {
         if (bot->IsInCombat())
+        {
+            NoteRestHold(botAI, bot, caller, "use_gate:combat");
             return false;
+        }
 
         // bot->SetStandState(UNIT_STAND_STATE_SIT);
         bot->CastStop();
@@ -410,11 +445,24 @@ bool UseManaPotion::isUseful() { return AI_VALUE2(bool, "combat", "self target")
 
 bool UseHearthStone::Execute(Event event)
 {
+    // The core refuses the stone mounted or in a form, where a player's client leaves both first (every caller's one
+    // rule, pathing PA183); on the ground only, in the air that would be a fall
+    if (!bot->IsFlying() && !bot->IsInFlight())
+    {
+        if (bot->IsMounted())
+            CheckMountStateAction::Dismount(bot, MountRules::How::Hearth);
+        if (NewRpgHelpers::RealShapeshift(bot))
+            bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
+    }
+
     if (bot->isMoving())
     {
         MotionMaster& mm = *bot->GetMotionMaster();
-        bot->StopMoving();
-        mm.Clear();
+        if (!Steering::Refuses(botAI))
+        {
+            bot->StopMoving();
+            mm.Clear();
+        }
     }
 
     bool used = UseItemAction::Execute(event);
@@ -434,17 +482,19 @@ bool UseRandomRecipe::Execute(Event /*event*/)
 {
     std::vector<Item*> recipes = AI_VALUE2(std::vector<Item*>, "inventory items", "recipe");
 
-    std::string recipeName = "";
-
-    for (auto& recipe : recipes)
+    // Every recipe the bot can learn now, each once by name (professions WR12; it took only the last one)
+    std::set<std::string> names;
+    for (Item* recipe : recipes)
     {
-        recipeName = recipe->GetTemplate()->Name1;
+        ItemTemplate const* proto = recipe->GetTemplate();
+        // The taught spell is the recipe's second spell (the first is the learning cast, 483)
+        if (!bot->HasSpell(proto->Spells[1].SpellId) && bot->CanUseItem(proto) == EQUIP_ERR_OK)
+            names.insert(proto->Name1);
     }
 
-    if (recipeName.empty())
-        return false;
-
-    bool used = UseItemAction::Execute(Event(name, recipeName));
+    bool used = false;
+    for (std::string const& recipeName : names)
+        used = UseItemAction::Execute(Event(name, recipeName)) || used;
 
     if (used)
         botAI->SetNextCheckDelay(3.0 * IN_MILLISECONDS);
@@ -464,7 +514,7 @@ bool UseStartQuestItem::Execute(Event /*event*/)
     for (Item* questItem : AI_VALUE2(std::vector<Item*>, "inventory items", "start quest"))
     {
         Quest const* qInfo = sObjectMgr->GetQuestTemplate(questItem->GetTemplate()->StartQuest);
-        if (!QuestAction::CanAcceptQuest(bot, qInfo))
+        if (!TestConstraints::StartItemQuestTaken(QuestAction::CanAcceptQuest(bot, qInfo), botAI->testConstraints))
             continue;
 
         // UseItem can fail before the start-quest accept (e.g. a transient cast state), so keep
@@ -481,11 +531,14 @@ bool UseStartQuestItem::Execute(Event /*event*/)
 
 bool UseStartQuestItem::isUseful()
 {
-    return !IsRealPlayer(botAI->GetMaster()) && !bot->InBattleground() && !bot->HasUnitState(UNIT_STATE_IN_FLIGHT);
+    return !bot->IsInCombat() && !IsRealPlayer(botAI->GetMaster()) && !bot->InBattleground() &&
+           !bot->HasUnitState(UNIT_STATE_IN_FLIGHT);
 }
 
 bool UseStartQuestItem::isPossible()
 {
+    if (!TestConstraints::QuestChoicesAllowed(botAI->testConstraints))
+        return false;
     for (Item* questItem : AI_VALUE2(std::vector<Item*>, "inventory items", "start quest"))
         if (QuestAction::CanAcceptQuest(bot, sObjectMgr->GetQuestTemplate(questItem->GetTemplate()->StartQuest)))
             return true;

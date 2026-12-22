@@ -165,13 +165,18 @@ public:
 };
 
 // Conjure food or water. The cast check ignores the power cost, so the action also needs the mana for the cast:
-// otherwise a mage short of mana would retry a failing cast every trigger interval.
+// otherwise a mage short of mana would retry a failing cast every trigger interval. The rank cast is the highest
+// known one whose item the bot can use (UsableRank).
 class CastConjureConsumableAction : public CastBuffSpellAction
 {
 public:
     CastConjureConsumableAction(PlayerbotAI* botAI, std::string const spell) : CastBuffSpellAction(botAI, spell) {}
 
+    bool Execute(Event event) override;
     bool isPossible() override;
+
+private:
+    uint32 UsableRank();
 };
 
 class CastConjureFoodAction : public CastConjureConsumableAction
@@ -270,8 +275,9 @@ public:
 class CastDeepFreezeAction : public CastSpellAction
 {
 public:
+    // isPossible is CanCastSpell's, which lets Deep Freeze through a target's immunity; the cast gate and the test
+    // cast still ask cooldown and mana (CF9: an always-true override cast it without, I-C1's no_power rows)
     CastDeepFreezeAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "deep freeze") {}
-    bool isPossible() override { return true; }
 };
 
 class CastRemoveCurseAction : public CastCureSpellAction
@@ -280,23 +286,10 @@ public:
     CastRemoveCurseAction(PlayerbotAI* botAI) : CastCureSpellAction(botAI, "remove curse") {}
 };
 
-class CastRemoveLesserCurseAction : public CastCureSpellAction
-{
-public:
-    CastRemoveLesserCurseAction(PlayerbotAI* botAI) : CastCureSpellAction(botAI, "remove lesser curse") {}
-};
-
 class CastRemoveCurseOnPartyAction : public CurePartyMemberAction
 {
 public:
     CastRemoveCurseOnPartyAction(PlayerbotAI* botAI) : CurePartyMemberAction(botAI, "remove curse", DISPEL_CURSE) {}
-};
-
-class CastRemoveLesserCurseOnPartyAction : public CurePartyMemberAction
-{
-public:
-    CastRemoveLesserCurseOnPartyAction(PlayerbotAI* botAI)
-        : CurePartyMemberAction(botAI, "remove lesser curse", DISPEL_CURSE) {}
 };
 
 // Damage and Debuff Actions

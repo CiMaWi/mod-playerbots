@@ -63,8 +63,8 @@ void PlayerbotsDatabaseConnection::DoPrepareStatements()
     PrepareStatement(PLAYERBOTS_INS_TRAVELNODE, "INSERT INTO `playerbots_travelnode` (`id`, `name`, `map_id`, `x`, `y`, `z`, `linked`) VALUES (?, ?, ?, ?, ?, ?, ?)", CONNECTION_BOTH);
     PrepareStatement(PLAYERBOTS_DEL_TRAVELNODE, "DELETE FROM playerbots_travelnode", CONNECTION_BOTH);
 
-    PrepareStatement(PLAYERBOTS_SEL_TRAVELNODE_LINK, "SELECT node_id, to_node_id,type,object,distance,swim_distance, extra_cost,calculated, max_creature_0,max_creature_1,max_creature_2 FROM playerbots_travelnode_link", CONNECTION_SYNCH);
-    PrepareStatement(PLAYERBOTS_INS_TRAVELNODE_LINK, "INSERT INTO `playerbots_travelnode_link` (`node_id`, `to_node_id`,`type`,`object`,`distance`,`swim_distance`, `extra_cost`,`calculated`, `max_creature_0`,`max_creature_1`,`max_creature_2`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_BOTH);
+    PrepareStatement(PLAYERBOTS_SEL_TRAVELNODE_LINK, "SELECT node_id, to_node_id,type,object,distance,swim_distance, extra_cost,calculated FROM playerbots_travelnode_link", CONNECTION_SYNCH);
+    PrepareStatement(PLAYERBOTS_INS_TRAVELNODE_LINK, "INSERT INTO `playerbots_travelnode_link` (`node_id`, `to_node_id`,`type`,`object`,`distance`,`swim_distance`, `extra_cost`,`calculated`) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_BOTH);
     PrepareStatement(PLAYERBOTS_DEL_TRAVELNODE_LINK, "DELETE FROM playerbots_travelnode_link", CONNECTION_BOTH);
 
     PrepareStatement(PLAYERBOTS_SEL_TRAVELNODE_PATH, "SELECT node_id, to_node_id, nr, map_id, x, y, z FROM playerbots_travelnode_path order by node_id, to_node_id, nr", CONNECTION_SYNCH);
@@ -130,6 +130,43 @@ void PlayerbotsDatabaseConnection::DoPrepareStatements()
                      "SELECT `QuestId`, `PoiIdx`, `PointIdx`, `Rank`, `Z`, `Confidence`, `NavmeshOk`, `MapId`, "
                      "`Evidence` FROM `playerbots_quest_poi_z` ORDER BY `QuestId`, `PoiIdx`, `Rank`",
                      CONNECTION_SYNCH);
+    // Questing WQ38: the quests known to be impossible, read once at startup with the quest index
+    PrepareStatement(PLAYERBOTS_SEL_QUEST_IMPOSSIBLE, "SELECT `Quest`, `Cause` FROM `playerbots_quest_impossible`",
+                     CONNECTION_SYNCH);
+    // Dungeons WD5b: the dungeon catalogue, read once at startup
+    PrepareStatement(PLAYERBOTS_SEL_DUNGEON_CATALOGUE,
+                     "SELECT `id`, `wing`, `area_trigger`, `run_minutes`, `wipes_per_run`, `reach_alliance`, "
+                     "`reach_horde`, `offered` FROM `playerbots_dungeon_catalogue`",
+                     CONNECTION_SYNCH);
+    // Dungeons WD5d: the dungeons each bot finished, read once at startup, a new pair written at a run's end
+    PrepareStatement(PLAYERBOTS_SEL_BOT_DUNGEON_ALL, "SELECT `guid`, `dungeon` FROM `playerbots_bot_dungeon`",
+                     CONNECTION_SYNCH);
+    PrepareStatement(PLAYERBOTS_INS_BOT_DUNGEON,
+                     "INSERT IGNORE INTO `playerbots_bot_dungeon` (`guid`, `dungeon`) VALUES (?, ?)", CONNECTION_ASYNC);
+    // WA1d: the auction index's trade history, read once at startup, rewritten by the world thread's asynchronous save
+    PrepareStatement(PLAYERBOTS_SEL_AUCTION_HISTORY,
+                     "SELECT `Item`, `Kind`, `Time`, `UnitPrice`, `Count`, `AuctionId` "
+                     "FROM `playerbots_auction_history`",
+                     CONNECTION_SYNCH);
+    // WA2a: always one row when the query ran (the pool gives null for an empty and a failed SELECT alike)
+    PrepareStatement(PLAYERBOTS_SEL_AUCTION_HISTORY_COUNT, "SELECT COUNT(*) FROM `playerbots_auction_history`",
+                     CONNECTION_SYNCH);
+    PrepareStatement(PLAYERBOTS_INS_AUCTION_HISTORY,
+                     "INSERT INTO `playerbots_auction_history` (`Item`, `Kind`, `Time`, `UnitPrice`, `Count`, "
+                     "`AuctionId`) VALUES (?, ?, ?, ?, ?, ?)",
+                     CONNECTION_BOTH);
+    PrepareStatement(PLAYERBOTS_DEL_AUCTION_HISTORY, "DELETE FROM `playerbots_auction_history`", CONNECTION_BOTH);
+    // AH6: the auction index's sale records, read once at startup, rewritten with the history
+    PrepareStatement(PLAYERBOTS_SEL_AUCTION_RECORD,
+                     "SELECT `Scope`, `Id`, `Sales`, `Hours`, `Time` FROM `playerbots_auction_record`",
+                     CONNECTION_SYNCH);
+    PrepareStatement(PLAYERBOTS_SEL_AUCTION_RECORD_COUNT, "SELECT COUNT(*) FROM `playerbots_auction_record`",
+                     CONNECTION_SYNCH);
+    PrepareStatement(PLAYERBOTS_INS_AUCTION_RECORD,
+                     "INSERT INTO `playerbots_auction_record` (`Scope`, `Id`, `Sales`, `Hours`, `Time`) "
+                     "VALUES (?, ?, ?, ?, ?)",
+                     CONNECTION_BOTH);
+    PrepareStatement(PLAYERBOTS_DEL_AUCTION_RECORD, "DELETE FROM `playerbots_auction_record`", CONNECTION_BOTH);
 
     PrepareStatement(PLAYERBOTS_SEL_BOT_PROFILE_ALL, "SELECT guid, pvp_skill, percentile FROM playerbots_bot_profile",
                      CONNECTION_SYNCH);
@@ -153,27 +190,52 @@ void PlayerbotsDatabaseConnection::DoPrepareStatements()
         "nearby_seconds = GREATEST(nearby_seconds, ?), direct_events = GREATEST(direct_events, ?), "
         "event_points = GREATEST(event_points, ?)",
         CONNECTION_ASYNC);
+    PrepareStatement(PLAYERBOTS_SEL_GROUP_PURPOSE_ALL,
+                     "SELECT asker, group_id, kind, target, map, x, y, z, state, deadline, needs, step, origin "
+                     "FROM playerbots_group_purpose",
+                     CONNECTION_SYNCH);
+    PrepareStatement(PLAYERBOTS_REP_GROUP_PURPOSE,
+                     "REPLACE INTO playerbots_group_purpose (asker, group_id, kind, target, map, x, y, z, state, "
+                     "deadline, needs, step, origin) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     CONNECTION_ASYNC);
+    PrepareStatement(PLAYERBOTS_DEL_GROUP_PURPOSE, "DELETE FROM playerbots_group_purpose WHERE asker = ?",
+                     CONNECTION_ASYNC);
+    // Dungeons WD9c: the runs saved at a stop, read once at startup; written and deleted synchronously by the world
+    // thread (the save is one transaction, the console's `saved` follows it; rare: a stop, a verdict, a purpose end)
+    PrepareStatement(PLAYERBOTS_SEL_DUNGEON_RUN_ALL,
+                     "SELECT asker, kind, reason, map, instance_id, kill_mask, members, version, progress "
+                     "FROM playerbots_dungeon_run",
+                     CONNECTION_SYNCH);
+    PrepareStatement(PLAYERBOTS_DEL_DUNGEON_RUN, "DELETE FROM playerbots_dungeon_run WHERE asker = ?",
+                     CONNECTION_SYNCH);
+    PrepareStatement(PLAYERBOTS_INS_DUNGEON_RUN,
+                     "INSERT INTO playerbots_dungeon_run (asker, kind, reason, map, instance_id, kill_mask, members, "
+                     "version, progress) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     CONNECTION_SYNCH);
+    PrepareStatement(PLAYERBOTS_SEL_FRIENDSHIP_ALL,
+                     "SELECT bot_a, bot_b, first_met, last_met, group_seconds, goals, score FROM playerbots_friendship",
+                     CONNECTION_SYNCH);
+    // The score can fall (fading), so the row is replaced whole: no GREATEST as in the acquaintance upsert
+    PrepareStatement(PLAYERBOTS_REP_FRIENDSHIP,
+                     "REPLACE INTO playerbots_friendship (bot_a, bot_b, first_met, last_met, group_seconds, goals, "
+                     "score) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                     CONNECTION_ASYNC);
+    PrepareStatement(PLAYERBOTS_DEL_FRIENDSHIP, "DELETE FROM playerbots_friendship WHERE bot_a = ? AND bot_b = ?",
+                     CONNECTION_ASYNC);
     PrepareStatement(PLAYERBOTS_SEL_LADDER_ROSTER_ALL, "SELECT guid, team_id, state FROM playerbots_ladder_roster",
                      CONNECTION_SYNCH);
     PrepareStatement(PLAYERBOTS_REP_LADDER_ROSTER,
                      "REPLACE INTO playerbots_ladder_roster (guid, team_id, state) VALUES (?, ?, ?)", CONNECTION_ASYNC);
     PrepareStatement(PLAYERBOTS_DEL_LADDER_ROSTER_TEAM, "DELETE FROM playerbots_ladder_roster WHERE team_id = ?",
                      CONNECTION_ASYNC);
-    PrepareStatement(PLAYERBOTS_SEL_PVP_LOADOUT_ALL,
-                     "SELECT guid, slot, item_entry, tier, season, bought_at FROM playerbots_pvp_loadout",
-                     CONNECTION_SYNCH);
-    PrepareStatement(PLAYERBOTS_REP_PVP_LOADOUT,
-                     "REPLACE INTO playerbots_pvp_loadout (guid, slot, item_entry, tier, season, bought_at) "
-                     "VALUES (?, ?, ?, ?, ?, ?)",
+    PrepareStatement(PLAYERBOTS_SEL_LOADOUT_STORE_ALL,
+                     "SELECT guid, set_no, slot, item_guid FROM playerbots_loadout_store", CONNECTION_SYNCH);
+    PrepareStatement(PLAYERBOTS_REP_LOADOUT_STORE,
+                     "REPLACE INTO playerbots_loadout_store (guid, set_no, slot, item_guid) VALUES (?, ?, ?, ?)",
                      CONNECTION_ASYNC);
-    PrepareStatement(PLAYERBOTS_DEL_PVP_LOADOUT, "DELETE FROM playerbots_pvp_loadout WHERE guid = ?", CONNECTION_ASYNC);
-    PrepareStatement(PLAYERBOTS_DEL_PVP_LOADOUT_ALL, "DELETE FROM playerbots_pvp_loadout", CONNECTION_ASYNC);
-    PrepareStatement(PLAYERBOTS_SEL_PVP_WORN_ALL,
-                     "SELECT guid, slot, pvp_item_guid, pve_item_guid FROM playerbots_pvp_worn", CONNECTION_SYNCH);
-    PrepareStatement(PLAYERBOTS_REP_PVP_WORN,
-                     "REPLACE INTO playerbots_pvp_worn (guid, slot, pvp_item_guid, pve_item_guid) VALUES (?, ?, ?, ?)",
+    PrepareStatement(PLAYERBOTS_DEL_LOADOUT_STORE,
+                     "DELETE FROM playerbots_loadout_store WHERE guid = ? AND set_no = ? AND slot = ?",
                      CONNECTION_ASYNC);
-    PrepareStatement(PLAYERBOTS_DEL_PVP_WORN, "DELETE FROM playerbots_pvp_worn WHERE guid = ?", CONNECTION_ASYNC);
 }
 PlayerbotsDatabaseConnection::PlayerbotsDatabaseConnection(MySQLConnectionInfo& connInfo) : MySQLConnection(connInfo)
 {

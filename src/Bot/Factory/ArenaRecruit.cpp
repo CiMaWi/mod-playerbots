@@ -13,11 +13,13 @@
 #include <string>
 
 #include "AcquaintanceMgr.h"
+#include "ArenaRecruitConfig.h"
 #include "ArenaTeam.h"
 #include "ArenaTeamMgr.h"
 #include "BotProfileMgr.h"
 #include "CharacterCache.h"
 #include "Chat.h"
+#include "LoadoutGrantRules.h"
 #include "Log.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
@@ -39,7 +41,7 @@ constexpr uint32 PercentMax = 100;
 // Any of the bot's teams has a winning season record
 bool BotIsLoyal(ObjectGuid bot, RecruitParams const& params)
 {
-    for (uint8 slot = 0; slot < MAX_ARENA_SLOT; ++slot)
+    for (uint8 slot = 0; slot < LoadoutGrantRules::ARENA_TEAM_SLOTS; ++slot)
     {
         uint32 const teamId = sCharacterCache->GetCharacterArenaTeamIdByGuid(bot, slot);
         ArenaTeam const* team = teamId ? sArenaTeamMgr->GetArenaTeamById(teamId) : nullptr;
@@ -54,7 +56,7 @@ bool BotIsLoyal(ObjectGuid bot, RecruitParams const& params)
 uint32 BestTeamRating(ObjectGuid player)
 {
     uint32 best = 0;
-    for (uint8 slot = 0; slot < MAX_ARENA_SLOT; ++slot)
+    for (uint8 slot = 0; slot < LoadoutGrantRules::ARENA_TEAM_SLOTS; ++slot)
     {
         uint32 const teamId = sCharacterCache->GetCharacterArenaTeamIdByGuid(player, slot);
         ArenaTeam const* team = teamId ? sArenaTeamMgr->GetArenaTeamById(teamId) : nullptr;

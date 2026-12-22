@@ -1,0 +1,67 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef _PLAYERBOT_STEERINGRANKS_H
+#define _PLAYERBOT_STEERINGRANKS_H
+
+#include <cstddef>
+#include <cstdint>
+
+#include "SteeringRules.h"
+
+// The steering layer's one rank table (INTERFACE.md §5). A plan that adds a source adds its rows here and says in its
+// notes why they sit where they sit; no rank is written as a number anywhere else.
+namespace Steering
+{
+// The parts of the AI that add entries; each owns its entries and sees its own part of the report
+enum class Source : std::uint8_t
+{
+    Test,     // the as-steer scenario's source (AS5d)
+    Flight,   // the flight from a lost fight (AS11b, INTERFACE.md §19.2)
+    Walk,     // the walk's way round a creature (AS18, INTERFACE.md §19.7)
+    Recover,  // the recovery's stay while a creature is near (AS15, AS.56, INTERFACE.md §19.5)
+    Fight,    // a fight's place, computed at each of the layer's steps (CF13c, PHASES-D-E.md FP1; FightPlaceRules.h)
+    Count
+};
+
+// Highest first: a break of a row is never bought by a row below it
+enum class Rank : std::uint8_t
+{
+    TestKeepOut,    // Source::Test: out of a unit's reach, above its hold-still (as-steer hold-range, hold-still)
+    TestHoldStill,  // Source::Test: hold still, in the middle (as-steer hold-still)
+    // A fight's place (CF13b, PHASES-D-E.md FP5; FightPlaceRules.h). The two above the default wake the AI when broken:
+    FightDanger,     // out of each harmful area near the bot: above all but the tests, so no creature keeps it in fire
+    FightHold,       // stand while its own cast prepares or a channel runs: a fresh creature's reach breaks no cast
+    DefaultKeepOut,  // the layer's own: farther than a creature's aggro reach plus the margin (INTERFACE.md §4)
+    // The flight's rows (AS.26, §19.1), below the default so a flight pulls no fresh creature, and in AS.27's order:
+    FlightHome,   // farther than 35 yd from each chaser's home: the reset is the goal, so it outranks the reach
+    FlightReach,  // farther than each chaser's strike reach: broken while a faster chaser keeps up (AS.25)
+    FlightTrail,  // near the way the bot came: the direction, lowest, so it never buys a break of the two above
+    // Source::Recover (AS15, AS.30): stay within about 2 yd of where the bot rested; below the default keep-out and
+    // the flight's rows, so a creature that comes near moves the bot out of its reach and nothing pulls it back in
+    Recover,
+    // The fight's goals, below the default, the flight's rows and recovery, so a fight wakes no fresh creature:
+    FightReach,    // within the role's reach of the target (a healer's: the patient), also while in it (I-FP5)
+    FightKeepLow,  // keep-outs that together cover the reach region, re-ranked under it: the target stays reachable
+    FightPlace,    // behind the target, or the enemy turned from the group (tank): never bought by leaving the reach
+    FightBack,     // out of the enemy's reach while that gains: the lowest of the fight's, place and reach come first
+    TestBand,      // Source::Test: a band to a unit (as-steer band); below the default, so it pulls no creature
+    TestPlace,     // Source::Test: a place to go, below the default keep-out so pass-wanderer takes no fight
+    Walk,          // Source::Walk: follow the way the bot was on; lowest, so it never buys a break above (AS.32)
+    Count
+};
+
+static_assert(static_cast<std::size_t>(Rank::Count) <= SteeringRules::RANKS_MAX, "the rule holds RANKS_MAX ranks");
+
+// The wake's mark (INTERFACE.md §9): an entry of this rank or a higher one that breaks wakes the bot's AI. The
+// keep-outs sit above it; a goal below it (a band, a place) is broken whenever the bot is on its way and wakes nothing
+constexpr Rank WAKE_RANK = Rank::DefaultKeepOut;
+
+constexpr std::uint8_t RankValue(Rank rank) { return static_cast<std::uint8_t>(rank); }
+constexpr std::uint8_t SourceValue(Source source) { return static_cast<std::uint8_t>(source); }
+}  // namespace Steering
+
+#endif

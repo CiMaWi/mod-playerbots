@@ -47,8 +47,8 @@ void PriestNonCombatStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 
     triggers.push_back(
         new TriggerNode("group heal setting",{ NextAction("circle of healing on party", 27.0f) }));
-    triggers.push_back(new TriggerNode("new pet",
-                                      { NextAction("set pet stance", 10.0f) }));
+    triggers.push_back(new TriggerNode("new pet", { NextAction("set pet stance", 60.0f),
+                                                    NextAction("toggle pet spell", 60.0f) }));
 }
 
 void PriestBuffStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
@@ -71,4 +71,21 @@ void PriestShadowResistanceStrategy::InitTriggers(std::vector<TriggerNode*>& tri
     triggers.push_back(
         new TriggerNode("shadow protection on party",
                        { NextAction("shadow protection on party", 11.0f) }));
+}
+
+PriestCureStrategy::PriestCureStrategy(PlayerbotAI* botAI) : Strategy(botAI)
+{
+    actionNodeFactories.Add(new CurePriestStrategyActionNodeFactory());
+}
+
+void PriestCureStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
+{
+    // The factory gives both engines "cure"; the tables' rows cure in combat
+    if (builtFor != BOT_STATE_NON_COMBAT)
+        return;
+
+    triggers.push_back(new TriggerNode("dispel magic", {NextAction("dispel magic", 41.0f)}));
+    triggers.push_back(new TriggerNode("dispel magic on party", {NextAction("dispel magic on party", 40.0f)}));
+    triggers.push_back(new TriggerNode("cure disease", {NextAction("abolish disease", 31.0f)}));
+    triggers.push_back(new TriggerNode("party member cure disease", {NextAction("abolish disease on party", 30.0f)}));
 }

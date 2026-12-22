@@ -15,9 +15,12 @@
 #include "BattlegroundMgr.h"
 #include "CharacterCache.h"
 #include "Chat.h"
+#include "ContentLocks.h"
 #include "DatabaseEnv.h"
 #include "GameTime.h"
 #include "Group.h"
+#include "LadderConfig.h"
+#include "LoadoutGrantRules.h"
 #include "Log.h"
 #include "Matchmaker.h"
 #include "ObjectAccessor.h"
@@ -26,7 +29,6 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "PlayerbotsDatabase.h"
-#include "PvpGearMgr.h"
 #include "RandomPlayerbotFactory.h"
 #include "RandomPlayerbotMgr.h"
 #include "StringConvert.h"
@@ -38,7 +40,6 @@
 namespace
 {
 constexpr uint32 CheckIntervalMs = 1000;
-constexpr uint8 ArenaSlotCount = 3;  // 2v2, 3v3, 5v5
 constexpr uint32 PoolCheckIntervalMs = 30 * IN_MILLISECONDS;
 constexpr uint32 PoolBuildPerCheck = 10;
 constexpr uint32 RelogoutIntervalMs = 10 * IN_MILLISECONDS;  // a member still online after the logouts
@@ -335,7 +336,7 @@ bool LadderMgr::IsQueueBlocked(Player* bot)
     // Drained: every arena team member is blocked, the set is not needed
     if (_draining.load(std::memory_order_relaxed))
     {
-        for (uint8 slot = 0; slot < ArenaSlotCount; ++slot)
+        for (uint8 slot = 0; slot < LoadoutGrantRules::ARENA_TEAM_SLOTS; ++slot)
             if (bot->GetArenaTeamId(slot))
                 return true;
 
@@ -346,7 +347,7 @@ bool LadderMgr::IsQueueBlocked(Player* bot)
         return false;
 
     std::lock_guard<std::mutex> guard(_blockedLock);
-    for (uint8 slot = 0; slot < ArenaSlotCount; ++slot)
+    for (uint8 slot = 0; slot < LoadoutGrantRules::ARENA_TEAM_SLOTS; ++slot)
     {
         uint32 const teamId = bot->GetArenaTeamId(slot);
         if (teamId && _blockedTeams.contains(teamId))
@@ -518,27 +519,6 @@ void LadderMgr::UpdateDeparting(uint32 teamId, Move& move)
                 LeaveBattlegroundQueues(player, "its team departs");
         }
 
-        // The PvP gear comes off here first (an arena server wears it all the time): the worn rows stay on this
-        // server, and a character leaving in PvP gear would arrive with its PvE items in the bags
-        for (ArenaTeamMember const& member : team->GetMembers())
-        {
-            Player* player = ObjectAccessor::FindConnectedPlayer(member.Guid);
-            if (player && PvpGearMgr::Instance().IsWorn(player) && !PvpGearMgr::Instance().Unwear(player, "depart"))
-            {
-                move.Note = Acore::StringFormat("waits: {} takes its PvP gear off", member.Name);
-                return;
-            }
-
-            // Offline with worn rows here: it would leave in PvP gear. It logs in (the login wears or repairs it) and
-            // a later pass takes the gear off; also at the bot cap, as the logout follows at once
-            if (!player && PvpGearMgr::Instance().HasWornRows(member.Guid.GetCounter()))
-            {
-                sRandomPlayerbotMgr.LadderLogin(member.Guid.GetCounter(), true);
-                move.Note = Acore::StringFormat("waits: {} logs in to take its PvP gear off", member.Name);
-                return;
-            }
-        }
-
         for (ArenaTeamMember const& member : team->GetMembers())
         {
             uint32 const low = member.Guid.GetCounter();
@@ -596,8 +576,7 @@ void LadderMgr::UpdateDeparting(uint32 teamId, Move& move)
     move.Note = Acore::StringFormat("<{}> rating {} dropped; waits for the save barrier", name, rating);
 
     // One async worker per DB (CharacterDatabase and PlayerbotsDatabase.WorkerThreads = 1): FIFO, so each answer
-    // follows every write queued before it; the playerbots DB one covers a buy's loadout rows and the unwear's worn
-    // rows
+    // follows every write queued before it; the playerbots DB one covers the loadout store's rows (a grant)
     _queryProcessor.AddCallback(
         CharacterDatabase.AsyncQuery("SELECT 1")
             .WithChainingCallback([](QueryCallback& callback, QueryResult /*result*/)
@@ -708,45 +687,8 @@ void LadderMgr::OnMemberRows(uint32 teamId, QueryResult result)
         if (std::find(move.Members.begin(), move.Members.end(), member.Guid) == move.Members.end())
             move.Members.push_back(member.Guid);
 
-    if (!PvpGearMgr::Instance().IsLoaded())
-    {
-        FinishArrive(teamId, team);
-        return;
-    }
-
-    // Before any member logs in: the PvP loadouts from the rows the move copied. Memory holds none for a first stay
-    // here (the login would store a base loadout over the copy) or stale ones from this server's start
-    std::vector<uint32> guids;
-    std::string list;
-    for (ObjectGuid const& guid : move.Members)
-    {
-        guids.push_back(guid.GetCounter());
-        list += Acore::StringFormat("{}{}", list.empty() ? "" : ", ", guid.GetCounter());
-    }
-
-    move.Note = "loading the PvP loadouts";
-    _queryProcessor.AddCallback(
-        PlayerbotsDatabase
-            .AsyncQuery(Acore::StringFormat("SELECT guid, slot, item_entry, tier, season, bought_at FROM "
-                                            "playerbots_pvp_loadout WHERE guid IN ({})",
-                                            list))
-            .WithCallback(
-                [this, teamId, guids](QueryResult loadouts)
-                {
-                    auto const it = _moves.find(teamId);
-                    if (it == _moves.end() || it->second.Current != State::Arriving)
-                        return;
-
-                    ArenaTeam* arrived = sArenaTeamMgr->GetArenaTeamById(teamId);
-                    if (!arrived)
-                    {
-                        Fail(teamId, "the team left memory while its PvP loadouts loaded");
-                        return;
-                    }
-
-                    PvpGearMgr::Instance().ReloadLoadouts(guids, loadouts);
-                    FinishArrive(teamId, arrived);
-                }));
+    // Loadouts WLO8: no loadout rows move with a team; a member's login on a test server grants its PvP set
+    FinishArrive(teamId, team);
 }
 
 void LadderMgr::FinishArrive(uint32 teamId, ArenaTeam* team)
@@ -787,7 +729,7 @@ bool LadderMgr::HandleDepartCommand(ChatHandler* handler, char const* args)
             return Refuse(handler, Acore::StringFormat("Team {}: {} is no random bot", *teamId, member.Name));
 
         // The roster has one row per bot, and the away set one team per bot
-        for (uint8 slot = 0; slot < ArenaSlotCount; ++slot)
+        for (uint8 slot = 0; slot < LoadoutGrantRules::ARENA_TEAM_SLOTS; ++slot)
         {
             uint32 const otherTeamId = sCharacterCache->GetCharacterArenaTeamIdByGuid(member.Guid, slot);
             if (slot != team->GetSlot() && otherTeamId)
@@ -1153,7 +1095,7 @@ bool LadderMgr::IsPoolTeam(ArenaTeam* team)
         if (!entry || entry->Level < maxLevel || !sPlayerbotAIConfig.IsInRandomAccountList(entry->AccountId))
             return false;
 
-        for (uint8 other = 0; other < ArenaSlotCount; ++other)
+        for (uint8 other = 0; other < LoadoutGrantRules::ARENA_TEAM_SLOTS; ++other)
             if (other != slot && entry->ArenaTeamId[other])
                 return false;
     }
@@ -1204,8 +1146,10 @@ LadderMgr::PoolCount LadderMgr::CountPool() const
 
 bool LadderMgr::IsFreePoolBot(ObjectGuid guid, uint8 maxLevel) const
 {
+    // GP17's one rule of a rated arena team: at the cap and a set of the class's own in an open PvP gear step
     CharacterCacheEntry const* entry = sCharacterCache->GetCharacterCacheByGuid(guid);
-    if (!entry || entry->Level < maxLevel || IsAway(guid.GetCounter()))
+    if (!entry || !ContentLocks::ArenaTeamAllowed(ContentLocks::Current(), entry->Level, entry->Class, maxLevel) ||
+        IsAway(guid.GetCounter()))
         return false;
 
     if (!sPlayerbotAIConfig.IsInRandomAccountList(entry->AccountId) ||
@@ -1215,7 +1159,7 @@ bool LadderMgr::IsFreePoolBot(ObjectGuid guid, uint8 maxLevel) const
     if (sPlayerbotAIConfig.DisableDeathKnightLogin && entry->Class == CLASS_DEATH_KNIGHT)
         return false;
 
-    for (uint8 slot = 0; slot < ArenaSlotCount; ++slot)
+    for (uint8 slot = 0; slot < LoadoutGrantRules::ARENA_TEAM_SLOTS; ++slot)
         if (entry->ArenaTeamId[slot])
             return false;
 
@@ -1223,7 +1167,7 @@ bool LadderMgr::IsFreePoolBot(ObjectGuid guid, uint8 maxLevel) const
     if (!player)
         return true;
 
-    for (uint8 slot = 0; slot < ArenaSlotCount; ++slot)
+    for (uint8 slot = 0; slot < LoadoutGrantRules::ARENA_TEAM_SLOTS; ++slot)
         if (player->GetArenaTeamId(slot))
             return false;
 
@@ -1373,7 +1317,7 @@ bool LadderMgr::IsBrokenPoolTeam(ArenaTeam* team) const
     if (!entry || entry->Level < MaxLevel() || !sPlayerbotAIConfig.IsInRandomAccountList(entry->AccountId))
         return false;
 
-    for (uint8 slot = 0; slot < ArenaSlotCount; ++slot)
+    for (uint8 slot = 0; slot < LoadoutGrantRules::ARENA_TEAM_SLOTS; ++slot)
         if (slot != team->GetSlot() && entry->ArenaTeamId[slot])
             return false;
 

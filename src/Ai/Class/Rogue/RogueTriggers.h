@@ -17,42 +17,10 @@ public:
     KickInterruptSpellTrigger(PlayerbotAI* botAI) : InterruptSpellTrigger(botAI, "kick") {}
 };
 
-class SliceAndDiceTrigger : public BuffTrigger
-{
-public:
-    SliceAndDiceTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "slice and dice") {}
-};
-
-class HungerForBloodTrigger : public BuffTrigger
-{
-public:
-    HungerForBloodTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "hunger for blood") {}
-};
-
-class AdrenalineRushTrigger : public BoostTrigger
-{
-public:
-    AdrenalineRushTrigger(PlayerbotAI* botAI) : BoostTrigger(botAI, "adrenaline rush") {}
-
-    // bool isPossible();
-};
-
-class BladeFlurryTrigger : public BoostTrigger
-{
-public:
-    BladeFlurryTrigger(PlayerbotAI* botAI) : BoostTrigger(botAI, "blade flurry") {}
-};
-
 class RiposteAvailableTrigger : public SpellCanBeCastTrigger
 {
 public:
     RiposteAvailableTrigger(PlayerbotAI* botAI) : SpellCanBeCastTrigger(botAI, "riposte") {}
-};
-
-class RuptureTrigger : public DebuffTrigger
-{
-public:
-    RuptureTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "rupture", 1, true) {}
 };
 
 class ExposeArmorTrigger : public DebuffTrigger
@@ -66,18 +34,6 @@ class KickInterruptEnemyHealerSpellTrigger : public InterruptEnemyHealerTrigger
 {
 public:
     KickInterruptEnemyHealerSpellTrigger(PlayerbotAI* botAI) : InterruptEnemyHealerTrigger(botAI, "kick") {}
-};
-
-class InStealthTrigger : public HasAuraTrigger
-{
-public:
-    InStealthTrigger(PlayerbotAI* botAI) : HasAuraTrigger(botAI, "stealth") {}
-};
-
-class NoStealthTrigger : public HasNoAuraTrigger
-{
-public:
-    NoStealthTrigger(PlayerbotAI* botAI) : HasNoAuraTrigger(botAI, "stealth") {}
 };
 
 class UnstealthTrigger : public BuffTrigger
@@ -96,14 +52,6 @@ public:
     bool IsActive() override;
 };
 
-class SapTrigger : public HasCcTargetTrigger
-{
-public:
-    SapTrigger(PlayerbotAI* botAI) : HasCcTargetTrigger(botAI, "sap") {}
-
-    bool IsPossible();
-};
-
 class SprintTrigger : public BuffTrigger
 {
 public:
@@ -111,12 +59,6 @@ public:
 
     bool IsPossible();
     bool IsActive() override;
-};
-
-class TricksOfTheTradeOnMainTankTrigger : public BuffOnMainTankTrigger
-{
-public:
-    TricksOfTheTradeOnMainTankTrigger(PlayerbotAI* botAI) : BuffOnMainTankTrigger(botAI, "tricks of the trade", true) {}
 };
 
 #endif

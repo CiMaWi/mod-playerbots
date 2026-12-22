@@ -35,6 +35,16 @@ struct PopulationOptions
     uint32_t RetireMaxPerHour = 10;
     // Retire.TestTarget (test): retire the max-level range down to this many bots; 0 = nothing is retired
     uint32_t RetireTestTarget = 0;
+    // Stream.PerHour: new level-1 bots per running hour while FollowTargets is on; 0 = off, the opening too
+    uint32_t StreamPerHour = 0;
+    // Stream.Opening: while the roster holds fewer bots, the stream makes one every PopulationPolicy::
+    // StreamOpeningSeconds
+    uint32_t StreamOpening = 0;
+    // Stream.StartAreaLimit: a start area has room while fewer roster bots of level 5 or lower belong to it; 0 = none
+    uint32_t StreamStartAreaLimit = 0;
+    // Stream.DeathKnightPercent (0..100): GP20, of the stream's creations while Death Knights may be made at most this
+    // share are Death Knights; 0 = the stream makes none
+    uint32_t StreamDeathKnightPercent = 25;
     // FollowTargets (role): this server's population follows the targets (rotation and retirement)
     bool FollowTargets = true;
 };
@@ -42,10 +52,11 @@ struct PopulationOptions
 template <typename Struct>
 struct ConfigFamily;
 
-// The config table families (PopulationConfig.cpp): Playerbots.Population.Rotation.*, .Retire.* and the one key
-// Playerbots.Population.FollowTargets
+// The config table families (PopulationConfig.cpp): Playerbots.Population.Rotation.*, .Retire.*, .Stream.* and the
+// one key Playerbots.Population.FollowTargets
 extern ConfigFamily<PopulationOptions> const PopulationRotationFamily;
 extern ConfigFamily<PopulationOptions> const PopulationRetireFamily;
+extern ConfigFamily<PopulationOptions> const PopulationStreamFamily;
 extern ConfigFamily<PopulationOptions> const PopulationFollowFamily;
 
 #endif

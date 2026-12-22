@@ -14,12 +14,14 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <optional>
 #include <random>
 #include <sstream>
 #include <string>
 #include <vector>
 
 #include "CraftRules.h"
+#include "EnchantRules.h"
 #include "RecipeIndex.h"
 
 using namespace CraftRules;
@@ -57,7 +59,6 @@ RecipeView Smelt()
 {
     RecipeView recipe;
     recipe.spell = SMELT_COPPER;
-    recipe.skillNeeded = 1;
     recipe.product = COPPER_BAR;
     recipe.productCount = 1;
     recipe.focus = Focus::FORGE;
@@ -69,7 +70,6 @@ RecipeView Bracers()
 {
     RecipeView recipe;
     recipe.spell = BRACERS_SPELL;
-    recipe.skillNeeded = 1;
     recipe.product = COPPER_BRACERS;
     recipe.productCount = 1;
     recipe.focus = Focus::ANVIL;
@@ -83,7 +83,6 @@ BagState Bags()
 {
     BagState bags;
     bags.capacity = BAG_SLOTS;
-    bags.skill = 1;
     bags.maxStack[COPPER_ORE] = ORE_STACK;
     bags.maxStack[COPPER_BAR] = ORE_STACK;
     bags.items[COPPER_ORE] = 10;
@@ -99,10 +98,6 @@ void CheckCauses()
     Check(Check(Smelt(), bags) == Verdict::Castable, "a smelt at a forge with ore is castable");
     Check(VerdictWord(Verdict::NoStation) == "no_station" && VerdictWord(Verdict::BagsFull) == "bags_full",
           "the cause words are the decision reasons");
-
-    BagState noSkill = bags;
-    noSkill.skill = 0;
-    Check(Check(Smelt(), noSkill) == Verdict::NoSkill, "skill below the recipe's orange value");
 
     BagState noOre = bags;
     noOre.items.erase(COPPER_ORE);
@@ -136,10 +131,6 @@ void CheckCauses()
     rooms.capacity = rooms.SlotsUsed();
     Check(Check(Smelt(), rooms) == Verdict::Castable, "the last ore frees its slot for the bar");
 
-    BagState two = bars;
-    two.skill = 0;
-    two.items.erase(RUNED_ROD_TOOL);
-    Check(Check(Bracers(), two) == Verdict::NoSkill, "skill is the first cause");
     Check(InStationReach(4.9f, 5.0f) && InStationReach(5.0f, 5.0f) && !InStationReach(5.1f, 5.0f),
           "the station's own range is inclusive");
     Check(IsStationFocus(Focus::FORGE) && !IsStationFocus(2), "the station focus set");
@@ -198,7 +189,6 @@ CraftRules::RecipeView ViewOf(Recipes::Recipe const& recipe)
 {
     RecipeView view;
     view.spell = recipe.spell;
-    view.skillNeeded = recipe.minRank;
     view.focus = recipe.focus;
     if (recipe.effect == Recipes::Effect::Make)
     {
@@ -275,7 +265,6 @@ void Search(std::string const& root)
         std::vector<QueueEntry> queue;
         BagState bags;
         bags.capacity = 4 + static_cast<std::uint32_t>(pick(30));
-        bags.skill = static_cast<std::uint32_t>(pick(451));
         std::size_t const size = 1 + pick(MAX_QUEUE);
         for (std::size_t i = 0; i < size; ++i)
         {
@@ -334,6 +323,286 @@ void Search(std::string const& root)
     Check(boundBroken == 0, "CastsAllowed never exceeds what the bags hold and agrees with Check");
     Check(refusedWithout > 0, "without the reservation the search finds a counterexample (negative control)");
 }
+// Planner PN9: a visit that made nothing for the station's or the core's own answer leaves its end state; the craft is
+// not offered again while the bot stands as it did, and any change of the skill, an input's count, the tool categories
+// held or the free slots lifts the record. An interruption leaves none, so its craft is offered again
+void CheckFailedRecord()
+{
+    using BankMail::VisitEnd;
+    bool own = true;
+    for (VisitEnd const end : {VisitEnd::Done, VisitEnd::NoSpot, VisitEnd::Unreached, VisitEnd::NoMaterials,
+                               VisitEnd::NoStation, VisitEnd::BagsFull})
+        own = own && LeavesRecord(end, 0) && !LeavesRecord(end, 1);
+    Check(own, "record: the station's and the core's own ends leave one when nothing was made, never after a make");
+    bool interrupted = false;
+    for (VisitEnd const end : {VisitEnd::Timeout, VisitEnd::Combat, VisitEnd::Teleport, VisitEnd::Reset,
+                               VisitEnd::Death, VisitEnd::MapChange, VisitEnd::Logout})
+        interrupted = interrupted || LeavesRecord(end, 0);
+    Check(!interrupted, "record: an interruption leaves none (its craft is offered again)");
+
+    FailedCraft stew;
+    stew.spell = BRACERS_SPELL;
+    stew.skill = 64;
+    stew.freeSlots = 10;
+    stew.categories = 1;
+    stew.held = {{COPPER_BAR, 2}, {RUNED_ROD_TOOL, 1}};
+    std::vector<FailedCraft> records;
+    Check(!StillRefused(records, stew) && !RecordOf(records, BRACERS_SPELL, 0), "record: none before a failed visit");
+    Remember(records, stew);
+    Check(StillRefused(records, stew) && StillRefused(records, stew) && records.size() == 1,
+          "record: at the state it ended at the craft stays refused, read after read");
+
+    auto const lifts = [&](FailedCraft const& now, std::string const& what)
+    {
+        records.clear();
+        Remember(records, stew);
+        Check(!StillRefused(records, now) && records.empty(), "record: " + what + " lifts it and drops the record");
+    };
+    FailedCraft skilled = stew;
+    skilled.skill = 65;
+    lifts(skilled, "a skill point");
+    FailedCraft more = stew;
+    more.held[0].count = 4;
+    lifts(more, "a reagent's count");
+    FailedCraft tool = stew;
+    tool.held[1].count = 0;
+    lifts(tool, "a tool item's count");
+    FailedCraft hammer = stew;
+    hammer.categories = 0;
+    lifts(hammer, "the tool categories held");
+    // The free slots count only for a record that ended bags_full (PWL1): a no_station or no_materials record stands
+    // while the bags change; a bags_full one is lifted by more room, not by less
+    FailedCraft room = stew;
+    room.freeSlots = 11;
+    FailedCraft fuller = stew;
+    fuller.freeSlots = 9;
+    records.clear();
+    Remember(records, stew);
+    Check(StillRefused(records, room) && StillRefused(records, fuller) && records.size() == 1,
+          "record: another end than bags_full stands while the free slots change");
+    FailedCraft full = stew;
+    full.bagsFull = true;
+    records.clear();
+    Remember(records, full);
+    Check(StillRefused(records, stew) && StillRefused(records, fuller) && records.size() == 1,
+          "record: a bags_full end stands at the same or fewer free slots");
+    Check(!StillRefused(records, room) && records.empty(), "record: a bags_full end is lifted by a freed bag slot");
+
+    records.clear();
+    Remember(records, stew);
+    FailedCraft milled;
+    milled.spell = SMELT_COPPER;
+    milled.source = COPPER_ORE;
+    milled.held = {{COPPER_ORE, 5}};
+    Remember(records, milled);
+    FailedCraft otherSource = milled;
+    otherSource.source = COPPER_BAR;
+    otherSource.held = {{COPPER_BAR, 5}};
+    Check(RecordOf(records, SMELT_COPPER, COPPER_ORE) && !RecordOf(records, SMELT_COPPER, COPPER_BAR) &&
+              !StillRefused(records, otherSource) && records.size() == 2,
+          "record: a processing cast's record is its item's; another item of the same spell is not refused");
+    Remember(records, more);
+    Check(records.size() == 2 && StillRefused(records, more) && !RecordOf(records, BRACERS_SPELL, 0)->held.empty() &&
+              RecordOf(records, BRACERS_SPELL, 0)->held[0].count == 4,
+          "record: a craft's newer failed visit replaces its record");
+    for (std::uint32_t spell = 1; spell <= FAILED_CRAFTS_KEPT; ++spell)
+    {
+        FailedCraft other = stew;
+        other.spell = 100 + spell;
+        Remember(records, other);
+    }
+    Check(records.size() == FAILED_CRAFTS_KEPT && !RecordOf(records, SMELT_COPPER, COPPER_ORE) &&
+              !RecordOf(records, BRACERS_SPELL, 0) && RecordOf(records, 100 + FAILED_CRAFTS_KEPT, 0),
+          "record: a bot keeps the newest " + std::to_string(FAILED_CRAFTS_KEPT));
+}
+// WPC34: the worn piece an enchant recipe goes on (EnchantRules.h). Controls: a naive pick (the first fitting piece)
+// takes the piece the rule keeps, so each keep below is the rule's and not the fixture's
+void CheckEnchantTarget()
+{
+    using EnchantRules::Enchant;
+    using EnchantRules::Piece;
+    using EnchantRules::PieceFor;
+    // Enchant Bracer - Minor Health (spell 7418): enchant 41, +5 health, scored 0.3 on the bracers below
+    Enchant const minorHealth{41, 1, false};
+    float const minorScore = 0.30f;
+    auto const naive = [](std::vector<Piece> const& worn) -> std::optional<std::size_t>
+    {
+        for (std::size_t i = 0; i < worn.size(); ++i)
+            if (worn[i].fits)
+                return i;
+        return std::nullopt;
+    };
+    Piece const head{0, false, 20, 0, 0.0f, 0.0f};
+    Piece const bare{9, true, 15, 0, 0.0f, minorScore};
+    std::vector<Piece> worn = {head, bare};
+    Check(PieceFor(worn, minorHealth) == std::optional<std::size_t>(1),
+          "enchant: a fitting piece without one takes it");
+    Piece bareUseless = bare;
+    bareUseless.score = 0.0f;
+    worn = {head, bareUseless};
+    Check(PieceFor(worn, minorHealth) == std::optional<std::size_t>(1),
+          "enchant: a piece without one takes even an enchant of no worth (nothing is lost, the skill point is won)");
+
+    Piece better = bare;
+    better.present = 852;  // +5 stamina
+    better.presentScore = 4.5f;
+    worn = {head, better};
+    Check(!PieceFor(worn, minorHealth) && naive(worn) == std::optional<std::size_t>(1),
+          "enchant: a better present enchant is kept (control: the naive pick overwrites it)");
+
+    Piece same = bare;
+    same.present = minorHealth.id;
+    same.presentScore = minorScore;
+    worn = {head, same};
+    Check(!PieceFor(worn, minorHealth) && naive(worn), "enchant: the same enchant is not cast again");
+    same.presentScore = 0.0f;
+    worn = {head, same};
+    Check(!PieceFor(worn, minorHealth), "enchant: the same enchant is not cast again whatever its scores");
+
+    Piece equal = bare;
+    equal.present = 999;
+    equal.presentScore = minorScore;
+    worn = {head, equal};
+    Check(!PieceFor(worn, minorHealth) && naive(worn), "enchant: an enchant of equal worth is kept");
+
+    Piece worse = bare;
+    worse.present = 66;  // +1 stamina, scored below for this check
+    worse.presentScore = 0.1f;
+    worn = {head, worse};
+    Check(PieceFor(worn, minorHealth) == std::optional<std::size_t>(1), "enchant: a worse present enchant is replaced");
+
+    worn = {head};
+    Check(!PieceFor(worn, minorHealth) && !naive(worn), "enchant: no fitting piece offers nothing");
+    worn = {};
+    Check(!PieceFor(worn, minorHealth), "enchant: no worn piece offers nothing");
+
+    // WI22e: an added socket (the buckle, a blacksmith's socket) writes the prismatic slot, which the core overwrites
+    // without a word: it goes only on a piece without one, whatever the scores
+    Enchant const socket{3717, 0, false, EnchantRules::PRISMATIC_SLOT};
+    Piece open = bare;
+    open.score = 2.0f;
+    worn = {head, open};
+    Check(PieceFor(worn, socket) == std::optional<std::size_t>(1),
+          "enchant: an added socket goes on a fitting piece without one");
+    Piece socketed = open;
+    socketed.present = socket.id;
+    worn = {head, socketed};
+    Check(!PieceFor(worn, socket) && naive(worn), "enchant: an added socket is not cast over itself");
+    Piece buckled = open;
+    buckled.present = 3729;  // the buckle's socket, scored below the new one: a permanent enchant would replace it
+    buckled.presentScore = 0.0f;
+    buckled.score = 9.0f;
+    worn = {head, buckled};
+    Enchant permanent = socket;
+    permanent.slot = EnchantRules::PERMANENT_SLOT;
+    Check(!PieceFor(worn, socket) && PieceFor(worn, permanent) == std::optional<std::size_t>(1),
+          "enchant: an added socket never replaces another (control: a permanent enchant of that worth would)");
+
+    Enchant const highTier{1886, 35, false};
+    Piece low = bare;
+    low.level = 20;
+    worn = {head, low};
+    Check(!PieceFor(worn, highTier) && naive(worn),
+          "enchant: a piece below the spell's level is not chosen (the core refuses it: no loop)");
+    Enchant anyLevel = highTier;
+    anyLevel.anyLevel = true;
+    Check(PieceFor(worn, anyLevel) == std::optional<std::size_t>(1), "enchant: a spell for any level takes it");
+
+    Enchant none = minorHealth;
+    none.id = 0;
+    worn = {head, bare};
+    Check(!PieceFor(worn, none), "enchant: a spell without a permanent enchant has no piece");
+
+    Piece worst = worse;
+    worst.slot = 10;
+    worst.presentScore = 0.05f;
+    Piece bare2 = bare;
+    bare2.slot = 11;
+    worn = {worse, worst, bare2};
+    Check(PieceFor(worn, minorHealth) == std::optional<std::size_t>(2), "enchant: a piece without one goes first");
+    worn = {worse, worst, better};
+    Check(PieceFor(worn, minorHealth) == std::optional<std::size_t>(1),
+          "enchant: of worse ones, the one it gains most on");
+}
+
+// WPC35b: the visit casts a scroll's recipe as any recipe the craft rules check: the vellum is a reagent (also the
+// cast's target), so a cast needs one, the vellum leaves with the dust before the scroll comes, and the vellum bounds
+// the casts. Control: the gear enchant row of the same spell (no vellum among its reagents) is castable without one
+RecipeView ViewOfRecipe(Recipes::Recipe const& recipe)
+{
+    RecipeView view;
+    view.spell = recipe.spell;
+    view.product = recipe.product;
+    view.productCount = recipe.productCount;
+    view.focus = recipe.focus;
+    for (Recipes::ItemCount const& reagent : recipe.reagents)
+        view.reagents.push_back({reagent.item, reagent.count});
+    view.tools = recipe.tools;
+    view.toolCategories = recipe.toolCategories;
+    return view;
+}
+
+void CheckScrollCast()
+{
+    constexpr std::uint32_t MINOR_HEALTH = 7418;
+    constexpr std::uint32_t STRANGE_DUST = 10940;
+    constexpr std::uint32_t ARMOR_VELLUM = 38682;
+    constexpr std::uint32_t SCROLL = 38679;
+    constexpr std::uint32_t ROD_CATEGORY = 6;
+    constexpr std::uint32_t STACK = 20;
+    Recipes::Recipe gear;
+    gear.skill = 333;
+    gear.spell = MINOR_HEALTH;
+    gear.effect = Recipes::Effect::Enchant;
+    gear.reagents = {{STRANGE_DUST, 1}};
+    gear.toolCategories = {ROD_CATEGORY};
+    gear.scroll = SCROLL;
+    gear.vellumClass = Recipes::VELLUM_ARMOR;
+    Recipes::ItemFact vellum;
+    vellum.id = ARMOR_VELLUM;
+    vellum.known = true;
+    vellum.itemClass = 7;
+    vellum.subClass = Recipes::VELLUM_ARMOR;
+    vellum.itemLevel = 1;
+    std::vector<Recipes::Recipe> const derived = Recipes::DerivedScrolls({gear}, {vellum});
+    Check(derived.size() == 1, "scroll cast: the enchant derives one scroll row");
+    if (derived.size() != 1)
+        return;
+    Recipes::Recipe const& row = derived.front();
+    Check(
+        Recipes::IsScrollKey(row.spell) && Recipes::CastSpell(row.spell) == MINOR_HEALTH && row.vellum == ARMOR_VELLUM,
+        "scroll cast: the row casts the enchant spell on its vellum");
+    RecipeView const scroll = ViewOfRecipe(row);
+    RecipeView const plain = ViewOfRecipe(gear);
+    Check(!row.reagents.empty() && row.reagents.front().item == STRANGE_DUST,
+          "scroll cast: the first reagent (the visit's source count) is the dust, not the vellum target");
+
+    BagState bags;
+    bags.capacity = BAG_SLOTS;
+    bags.maxStack[STRANGE_DUST] = STACK;
+    bags.maxStack[ARMOR_VELLUM] = STACK;
+    bags.maxStack[SCROLL] = STACK;
+    bags.items[STRANGE_DUST] = 3;
+    bags.categoriesHeld = {ROD_CATEGORY};
+    Check(Check(scroll, bags) == Verdict::NoMaterials, "scroll cast: no vellum, no cast");
+    Check(Check(plain, bags) == Verdict::Castable,
+          "scroll cast control: the gear row of the spell is castable without a vellum");
+
+    bags.items[ARMOR_VELLUM] = 2;
+    Check(Check(scroll, bags) == Verdict::Castable, "scroll cast: dust, a vellum and the rod");
+    Check(CastsAllowed(scroll, bags) == 2 && CastsAllowed(plain, bags) == 3,
+          "scroll cast: the vellum bounds the casts (control: the gear row counts the dust alone)");
+
+    BagState full = bags;
+    full.items[ARMOR_VELLUM] = 1;
+    full.capacity = full.SlotsUsed();
+    Check(Check(scroll, full) == Verdict::Castable, "scroll cast: the last vellum frees its slot for the scroll");
+    full.items[ARMOR_VELLUM] = 2;
+    full.capacity = full.SlotsUsed();
+    Check(Check(scroll, full) == Verdict::BagsFull, "scroll cast: no slot for the scroll while vellum and dust stay");
+    bags.categoriesHeld.clear();
+    Check(Check(scroll, bags) == Verdict::NoTool, "scroll cast: the rod is needed as for the gear row");
+}
 }  // namespace
 
 int main(int argc, char** argv)
@@ -341,6 +610,9 @@ int main(int argc, char** argv)
     CheckCauses();
     CheckCounts();
     CheckOrder();
+    CheckFailedRecord();
+    CheckEnchantTarget();
+    CheckScrollCast();
     Search(argc > 1 ? argv[1] : ".");
     std::cout << "CRAFT rules selftest: " << passed + failed << " checks, " << failed << " failed ("
               << (failed ? "FAIL" : "PASS") << ")\n";

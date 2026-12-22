@@ -14,9 +14,16 @@ namespace
 {
 using Row = ConfigRow<QuestingConfig>;
 
-constexpr std::array<Row, 1> QuestingRows = {{
+constexpr std::array<Row, 2> QuestingRows = {{
     {"GiveUpMinutes", &QuestingConfig::GiveUpMinutes, 1, 120},
+    {"DrawControlPercent", &QuestingConfig::DrawControlPercent, 0, 100},
 }};
 }  // namespace
 
 ConfigFamily<QuestingConfig> const QuestingFamily{"Playerbots.Questing.", QuestingRows};
+
+QuestingConfig& QuestingConfigStorage()
+{
+    static QuestingConfig values;
+    return values;
+}

@@ -5,12 +5,13 @@
  */
 
 #include "ReleaseSpiritAction.h"
-#include "CensusMgr.h"
 #include "CheckMountStateAction.h"
 #include "Corpse.h"
 #include "Event.h"
+#include "EventLog.h"
 #include "GameGraveyard.h"
 #include "GridTerrainData.h"
+#include "GroupPurposeMgr.h"
 #include "Log.h"
 #include "Map.h"
 #include "NearestNpcsValue.h"
@@ -20,22 +21,25 @@
 #include "Playerbots.h"
 #include "RandomPlayerbotMgr.h"
 #include "ServerFacade.h"
+#include "TestConstraints.h"
 #include "TravelLegRules.h"
 #include "Upkeep.h"
 #include "WorldLog.h"
-#include "WorldTravelRules.h"
+#include "Awareness.h"
 
 namespace
 {
-// The death decision row of a persistent bot (upkeep §3.14): the corpse run while runs are left. Once they are used up
+// The death decision row of a persistent bot (upkeep §3.14): the corpse run, its value the deaths in a row (awareness
+// INTERFACE.md §3.5). From the row's third death the rule takes the healer's way (a real player's bot runs on), and
 // SpiritHealerAction writes the row as the spirit healer revives the bot
-void LogCorpseRun(PlayerbotAI* botAI, Player* bot, uint32 deathCount)
+void LogCorpseRun(PlayerbotAI* botAI, Player* bot)
 {
-    if (bot->InBattleground() || !botAI->KeepsPossessions() ||
-        WorldTravel::CorpseRunsExhausted(deathCount, sPlayerbotAIConfig.WorldTravel.CorpseRunFailures))
+    if (bot->InBattleground() || !botAI->KeepsPossessions())
         return;
 
-    uint32 const deaths = deathCount / WorldTravel::DEATH_COUNT_PER_DEATH;
+    uint32 const deaths = Awareness::DeathsInRow(botAI);
+    if (deaths >= AwarenessRules::ROW_HEALER_AT && !botAI->HasGameClientMaster())
+        return;
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Death, "corpse_run", deaths <= 1 ? "first_run" : "retry",
                        static_cast<float>(deaths));
 }
@@ -92,7 +96,7 @@ bool ReleaseSpiritAction::Execute(Event event)
     botAI->TellMasterNoFacing(message);
 
     IncrementDeathCount();
-    LogCorpseRun(botAI, bot, AI_VALUE(uint32, "death count"));
+    LogCorpseRun(botAI, bot);
     if (Upkeep::Granted(bot, UpkeepKind::Repair))
     {
         bot->DurabilityRepairAll(false, 1.0f, false);
@@ -138,8 +142,14 @@ void ReleaseSpiritAction::LogRelease(std::string const& releaseMsg) const
 // AutoReleaseSpiritAction implementation
 bool AutoReleaseSpiritAction::Execute(Event /*event*/)
 {
+    // AW33b: a body that gives up its self-resurrection (the self-rise rule's Release: its place did not clear)
+    std::uint32_t bodySeconds = 0;
+    if (bot->GetUInt32Value(PLAYER_SELF_RES_SPELL) && !bot->InBattleground() &&
+        Awareness::SelfRise(botAI, &bodySeconds) == AwarenessRules::SelfRiseAct::Release)
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Death, "self_release", "no_clear_point",
+                           static_cast<float>(bodySeconds), {{"body_seconds", static_cast<float>(bodySeconds)}});
     IncrementDeathCount();
-    LogCorpseRun(botAI, bot, AI_VALUE(uint32, "death count"));
+    LogCorpseRun(botAI, bot);
     if (Upkeep::Granted(bot, UpkeepKind::Repair))
     {
         bot->DurabilityRepairAll(false, 1.0f, false);
@@ -172,6 +182,10 @@ bool AutoReleaseSpiritAction::isUseful()
         return ShouldDelayBattlegroundRelease();
 
     if (bot->HasPlayerFlag(PLAYER_FLAGS_GHOST))
+        return false;
+
+    // AW33b: a body that holds a self-resurrection waits while the self-rise rule says so (for its place to clear)
+    if (bot->GetUInt32Value(PLAYER_SELF_RES_SPELL) && Awareness::SelfRise(botAI) == AwarenessRules::SelfRiseAct::Wait)
         return false;
 
     return ShouldAutoRelease();
@@ -231,23 +245,22 @@ bool AutoReleaseSpiritAction::ShouldAutoRelease() const
         return true;
 
     Player* groupLeader = botAI->GetGroupLeader();
-    if (!groupLeader || groupLeader == bot)
+    if (!groupLeader || (groupLeader == bot && !IsSelfBot(bot)))
         return true;
 
-    if (!IsRealPlayer(botAI->GetMaster()))
+    // Groups-2 U1: a random bot has no master, so in a person's group (a company) it waits as a person's bot does
+    if (!CompanyRules::WaitsForRaise(GroupPurposeMgr::WhoIs(bot), botAI->HasGameClientMaster(),
+                                     GroupPurposeMgr::RosterOf(bot->GetGroup())))
         return true;
 
-    if (IsRealPlayer(botAI->GetMaster()) &&
-        groupLeader->GetMapId() == bot->GetMapId() &&
-        bot->GetMap() &&
+    if (groupLeader->GetMapId() == bot->GetMapId() && bot->GetMap() &&
         (bot->GetMap()->IsRaid() || bot->GetMap()->IsDungeon()))
     {
         return false;
     }
 
     return ServerFacade::instance().IsDistanceGreaterThan(
-        AI_VALUE2(float, "distance", "group leader"),
-        sPlayerbotAIConfig.SightDistance);
+        AI_VALUE2(float, "distance", "group leader"), sPlayerbotAIConfig.SightDistance);
 }
 
 bool AutoReleaseSpiritAction::ShouldDelayBattlegroundRelease() const
@@ -303,7 +316,7 @@ bool RepopAction::isUseful()
 int64 RepopAction::CalculateDeadTime() const
 {
     if (Corpse* corpse = bot->GetCorpse())
-        return time(nullptr) - corpse->GetGhostTime();
+        return TestConstraints::DeathAgeSeconds(time(nullptr) - corpse->GetGhostTime(), botAI->testConstraints);
 
     return bot->isDead() ? 0 : 60 * MINUTE;
 }
@@ -312,16 +325,18 @@ void RepopAction::PerformGraveyardTeleport(GraveyardStruct const* graveyard) con
 {
     bot->RemoveAurasWithInterruptFlags(AURA_INTERRUPT_FLAG_TELEPORTED | AURA_INTERRUPT_FLAG_CHANGE_MAP);
     bot->TeleportTo(graveyard->Map, graveyard->x, graveyard->y, graveyard->z, 0.f);
-    EventLog::Honesty(bot, "Teleport", "repop_graveyard", graveyard->Map);
+    EventLog::Honesty(bot, EventLog::HonestyKind::Teleport, "repop_graveyard", graveyard->Map);
     RESET_AI_VALUE(bool, "combat::self target");
     RESET_AI_VALUE(WorldPosition, "current position");
 }
 
-// SelfResurrectAction implementation for Warlock's Soulstone Resurrection/Shaman's Reincarnation
+// SelfResurrectAction implementation for Warlock's Soulstone Resurrection/Shaman's Reincarnation. AW33b: when the
+// self-rise rule says Rise (Awareness::SelfRise); a ghost keeps the field but gave its self-resurrection up
 bool SelfResurrectAction::Execute(Event /*event*/)
 {
-    if (!bot->IsAlive() && bot->GetUInt32Value(PLAYER_SELF_RES_SPELL))
+    if (isUseful() && Awareness::SelfRise(botAI) == AwarenessRules::SelfRiseAct::Rise)
     {
+        Awareness::OrderSelfRise(botAI);
         WorldPacket packet(CMSG_SELF_RES);
         bot->GetSession()->HandleSelfResOpcode(packet);
         return true;
@@ -330,5 +345,5 @@ bool SelfResurrectAction::Execute(Event /*event*/)
 }
 bool SelfResurrectAction::isUseful()
 {
-    return !bot->IsAlive() && bot->GetUInt32Value(PLAYER_SELF_RES_SPELL);
+    return !bot->IsAlive() && !bot->HasPlayerFlag(PLAYER_FLAGS_GHOST) && bot->GetUInt32Value(PLAYER_SELF_RES_SPELL);
 }

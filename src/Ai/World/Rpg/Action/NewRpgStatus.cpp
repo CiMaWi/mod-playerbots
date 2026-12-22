@@ -8,22 +8,31 @@
 #include <variant>
 #include <vector>
 
+#include "Awareness.h"
+#include "BotTravel.h"
 #include "Creature.h"
 #include "DBCStores.h"
 #include "GatherNodeMgr.h"
+#include "GatherRules.h"
+#include "GroundRules.h"
+#include "GroupPurposeMgr.h"
 #include "ItemWorthRules.h"
 #include "Log.h"
 #include "Map.h"
 #include "NewRpgAction.h"
 #include "NewRpgBaseAction.h"
+#include "NewRpgDoFish.h"
+#include "NewRpgDoJoin.h"
 #include "NewRpgHelpers.h"
 #include "NewRpgInfo.h"
 #include "NewRpgInternal.h"
 #include "NewRpgStatusEnd.h"
+#include "NewRpgTriggers.h"
 #include "ObjectAccessor.h"
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
 #include "OutdoorPvPMgr.h"
+#include "PlannerBotState.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -35,7 +44,9 @@
 #include "QuestFailRecord.h"
 #include "Random.h"
 #include "RpgNavMeshSnap.h"
+#include "Steering.h"
 #include "TestConstraints.h"
+#include "TestProbe.h"
 #include "Timer.h"
 #include "TravelMgr.h"
 #include "Upkeep.h"
@@ -62,6 +73,47 @@ bool SnapToNavMesh(Player* bot, WorldPosition& spot)
         spot.Relocate(x, y, z);
     return result != NavMeshSnap::Result::None;
 }
+
+WorldTravel::SightPoint SightOf(WorldLocation const& pos)
+{
+    return {pos.GetMapId(), pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ()};
+}
+
+std::optional<WorldTravel::SightPoint> PlaceOf(WorldLocation const& loc) { return SightOf(loc); }
+
+// The pickers read the record of failed attempts (PA32): a place it refuses (a route none, a refused approach) is not
+// drawn, and where it refuses the bot's start (off_mesh, takeoff) nothing is, so a bot told "no route" picks another
+// place at its next pick instead of asking again
+template <typename T, typename Place>
+void KeepOffered(Player* bot, std::vector<T>& candidates, Place const& placeOf)
+{
+    if (PlayerbotAI* const ai = GET_PLAYERBOT_AI(bot))
+        FailedAttempts::KeepOffered(ai->GetTravel().Failures(), candidates, SightOf(*bot), getMSTime(), placeOf);
+}
+
+// The same for objects named by guid, one no longer in the world dropped (QS31)
+void KeepPresentOffered(Player* bot, FailedAttempts::Record const& record, GuidVector& guids)
+{
+    auto const placeOf = [bot](ObjectGuid const& guid) -> std::optional<WorldTravel::SightPoint>
+    {
+        WorldObject const* const object = ObjectAccessor::GetWorldObject(*bot, guid);
+        if (object && object->IsInWorld())
+            return SightOf(*object);
+        return std::nullopt;
+    };
+    FailedAttempts::KeepPresentOffered(record, guids, SightOf(*bot), getMSTime(), placeOf);
+}
+
+// Planner PN54 (diagnosis, a released bot that picks no status): a test bot's idle pass, where it ended (exit), what
+// the plan answered (held, started, wait, fallback, or scope: the bot is outside the planner's scope), the answer's
+// reason, and whether a job is out or due (TestProbe::Idle writes it on a change or every 30 s)
+void ProbeIdle(PlayerbotAI* botAI, char const* exit, char const* answer, char const* reason)
+{
+    Planner::BotState const& state = botAI->planner;
+    TestProbe::Idle(botAI,
+                    Acore::StringFormat("{} plan {} reason {} job {} due {}", exit, answer, reason ? reason : "-",
+                                        state.pending ? 1 : 0, state.snapshotDue ? 1 : 0));
+}
 }  // namespace
 
 bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
@@ -74,19 +126,50 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
             givenUp = NewRpgInternal::GivenUpQuests(bot);
         return !QuestFail::IsGivenUp(*givenUp, questId) && HasQuestPlace(questId);
     };
-    Planner::PlannerHook(botAI, bot, workable);
+    // One read of the sickness for the planner hook and the status below: nothing in between casts, applies or removes
+    // an aura (logic cost LG9)
+    bool const sick = bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS);
+    Planner::PlannerHook(botAI, bot, sick, workable);
+    // Planner PN54: an idle test bot's pass is traced to its exit (ProbeIdle); one compare for any other bot
+    bool const probeIdle = TestProbe::On(botAI->testConstraints) && info.GetStatus() == RPG_IDLE;
     // GM orders were taken before the engine ran (TravelOrders::TakeAndApply in PlayerbotAI::UpdateAI)
     if (NewRpgTravelAction::ConsumeScheduledWork(botAI))
+    {
+        if (probeIdle)
+            ProbeIdle(botAI, "scheduled", "-", nullptr);
         return true;
+    }
     NewRpgStatus status = info.GetStatus();
     // Resurrection sickness (upkeep §3.5): a sick bot rests until the sickness ends. Any other status ends, an errand
     // and a trip as given up (errand_sick, abort:sick); a flight in the air lands first. The status pick, the errand
-    // start and the travel orders keep it resting
-    bool const sick = bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS);
-    if (Upkeep::SickEndsStatus(status, sick, bot->IsInFlight()))
+    // start and the travel orders keep it resting. A goal that started after the last rise goes on (NR3: once recover
+    // has handed the bot over, Upkeep::SickErrandOpen, the goal model's sick gate starts its errand, its bind walk or a
+    // route of safe hand-ins and takes, WorldTravel::SickGoalRuns); one from before the death ends
+    Awareness::Store const* aware = botAI->awareness.get();
+    bool const goalSinceRise = sick && WorldTravel::SickGoalRuns(botAI) && aware && aware->rose &&
+                               GetMSTimeDiffToNow(info.startT) <= GetMSTimeDiffToNow(aware->roseMs);
+    if (Upkeep::SickEndsStatus(status, sick, bot->IsInFlight(), goalSinceRise))
     {
         RpgStatus::Start(botAI, NewRpgInfo::Rest{}, "sick", StatusEnd::Outcome::Sick);  // one Status row
         bot->SetStandState(UNIT_STAND_STATE_SIT);
+        return true;
+    }
+    // A bot aboard a vessel with no trip gets off at its next stop (PA39b): the status waits while it does
+    if (NewRpgInternal::VesselLeaveStep(botAI, bot))
+    {
+        if (probeIdle)
+            ProbeIdle(botAI, "vessel", "-", nullptr);
+        return true;
+    }
+    // Awareness AS18c (AS.33, INTERFACE.md §19.7): the walk found no way round a creature (Steering::TakeBlocked) and
+    // no walk of its own takes it: a trip takes it in its leg, a quest status and the gather walk in their actions.
+    // Every other status's walk (an errand's or a visit's walk, a grind's approach, a camp, a wander) ends the status
+    // with the danger outcome; this action runs ahead of the statuses' own each tick
+    if (status != RPG_IDLE && status != RPG_DO_QUEST && status != RPG_DO_GATHER && !bot->IsInCombat() &&
+        !botAI->GetTravel().Trip() && Steering::TakeBlocked(botAI))
+    {
+        Awareness::RaiseWalkDanger(botAI);
+        RpgStatus::End(botAI, StatusEnd::Outcome::Danger, {.word = "way_blocked"});
         return true;
     }
     switch (status)
@@ -96,17 +179,49 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
             // A test's hold (TestConstraints): a held choice is not made; an order was taken all the same
             TestConstraints::IdleGate const gate = TestConstraints::GateOf(botAI->testConstraints);
             if (!gate.planner && !gate.status)
+            {
+                if (probeIdle)
+                    ProbeIdle(botAI, "held", "held", nullptr);
                 return false;
-            // A planner bot's goal (WT16); the weighted pick for the A/B group and as the counted fallback. A sick
-            // bot's plan ranks Rest first (upkeep §3.5, WU16); the weighted pick lets it only rest
+            }
+            // A bot in the air or off its floor gets to ground before it picks (pathing PA31)
+            if (GetToGround(Ground::Origin::Pick))
+            {
+                if (probeIdle)
+                    ProbeIdle(botAI, "ground", "-", nullptr);
+                return true;
+            }
+            // A planner bot's goal (WT16) or its counted fallback; the weighted pick for a bot whose planner a test
+            // holds or that keeps no possessions. A sick bot's plan ranks Rest first (upkeep §3.5, WU16); the weighted
+            // pick lets it only rest
             Planner::IdleStep step;
             if (gate.planner)
                 step = Planner::OnIdle(botAI, bot, workable);
+            char const* const answer = !gate.planner   ? "held"
+                                       : step.started  ? "started"
+                                       : step.wait     ? "wait"
+                                       : step.fallback ? "fallback"
+                                                       : "scope";
             if (step.started)
+            {
+                if (probeIdle)
+                    ProbeIdle(botAI, "started", answer, step.reason);
                 return true;
+            }
             if (step.wait || !gate.status)
+            {
+                if (probeIdle)
+                    ProbeIdle(botAI, step.wait ? "wait" : "status_held", answer, step.reason);
                 return false;
-            return RandomChangeStatus(Planner::IdleStatuses(step), step.reason, step.note);
+            }
+            // A bot with a live group purpose (groups and guilds WS12d) only rests while it waits for its party; a
+            // questing group's member plays as a bot alone (WS13a)
+            std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot);
+            step.purpose = purpose && !GroupPurposeRules::MembersPlayFree(purpose->kind);
+            bool const picked = RandomChangeStatus(Planner::IdleStatuses(step), step.reason, step.note);
+            if (probeIdle)
+                ProbeIdle(botAI, picked ? "picked" : "pick_none", answer, step.reason);
+            return picked;
         }
 
         case RPG_GO_GRIND:
@@ -153,8 +268,8 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
         case RPG_DO_QUEST:
         {
             // DO_QUEST -> IDLE: a backstop beside the order's give-up clock (PursuitRules.h), a give-up like it
-            // (questing WT35c: its failure row and record)
-            if (info.HasStatusPersisted(statusDoQuestDuration))
+            // (questing WT35c: its failure row and record). An order is bounded by its own minutes (questing WQ19a)
+            if (!std::get<NewRpgInfo::DoQuest>(info.data).order && info.HasStatusPersisted(statusDoQuestDuration))
             {
                 RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned, {.word = Pursuit::TIMEOUT});
                 return true;
@@ -178,7 +293,7 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
         }
         case RPG_REST:
         {
-            // REST -> IDLE: a planned rest once rested; a sick bot's rest lasts until the sickness ends
+            // REST -> IDLE: after its length; a sick bot's wait lasts until the sickness ends
             if (Planner::StatusOver(botAI, status, Upkeep::RestEnds(info.HasStatusPersisted(statusRestDuration), sick),
                                     sick))
                 return true;
@@ -200,10 +315,31 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
                 return true;
             break;
         }
+        case RPG_DO_FISH:
+        {
+            // DO_FISH -> IDLE: a trip its own rules have not ended by twice its minutes is given up
+            // (Fish::PastDeadline, professions WR27; its FishTrip row says "deadline")
+            if (Planner::StatusOver(botAI, status, NewRpgDoFishAction::PastDeadline(botAI)))
+                return true;
+            break;
+        }
+        case RPG_DO_JOIN:
+        {
+            // DO_JOIN -> IDLE: a wait that neither the join, the step nor the purpose ended by its deadline
+            // (NewRpgDoJoinAction: the step's end and a grace, then the purpose's deadline)
+            if (Planner::StatusOver(botAI, status, NewRpgDoJoinAction::PastDeadline(botAI)))
+                return true;
+            break;
+        }
         case RPG_ERRANDS:
         {
-            // ERRANDS -> IDLE: a trip that has not ended in time is given up
-            if (info.HasStatusPersisted(WorldTravel::ERRAND_DEADLINE_MS))
+            // ERRANDS -> IDLE: errands that have not ended in time are given up; their clock leaves out the time
+            // the status's trips ran (WT64c: a trip held for the status counts nothing)
+            auto const* errands = std::get_if<NewRpgInfo::Errands>(&info.data);
+            BotTravel const& travel = botAI->GetTravel();
+            HeldTrip const* trip = travel.TripHolder() == StatusEnd::STATUS_ERRANDS ? travel.Trip() : nullptr;
+            if (StatusEnd::NoTripMs(GetMSTimeDiffToNow(info.startT), errands ? errands->tripMs : 0,
+                                    trip ? GetMSTimeDiffToNow(trip->tripStartMs) : 0) > WorldTravel::ERRAND_DEADLINE_MS)
             {
                 RpgStatus::End(botAI, StatusEnd::Outcome::TimedOut);
                 return true;
@@ -220,15 +356,9 @@ bool NewRpgGoGrindAction::Execute(Event /*event*/)
 {
     if (SearchQuestGiverAndAcceptOrReward())
         return true;
+    // There: the status update starts the grind's wander
     if (auto* data = std::get_if<NewRpgInfo::GoGrind>(&botAI->rpgInfo.data))
-    {
-        if (MoveFarTo(data->pos))
-            return true;
-        // Small nudge so the next tick's MoveFarTo starts from a
-        // slightly different position. Kept small so it doesn't look
-        // like the bot is abandoning its destination.
-        return MoveRandomNear(10.0f);
-    }
+        return Away(data->pos, PLACE_REACH_YARDS).value_or(false);
 
     return false;
 }
@@ -238,12 +368,9 @@ bool NewRpgGoCampAction::Execute(Event /*event*/)
     if (SearchQuestGiverAndAcceptOrReward())
         return true;
 
+    // There: the status update starts the camp's wander
     if (auto* data = std::get_if<NewRpgInfo::GoCamp>(&botAI->rpgInfo.data))
-    {
-        if (MoveFarTo(data->pos))
-            return true;
-        return MoveRandomNear(10.0f);
-    }
+        return Away(data->pos, PLACE_REACH_YARDS).value_or(false);
 
     return false;
 }
@@ -268,18 +395,15 @@ bool NewRpgWanderNpcAction::Execute(Event /*event*/)
     auto& data = *dataPtr;
     if (!data.npcOrGo)
     {
-        // Prefer a giver with something to accept or reward, else any nearby npc; none -> IDLE
-        ObjectGuid npcOrGo = NewRpgHelpers::FindQuestGiver(botAI);
+        // Prefer a giver with something to accept or reward, else any nearby npc; none -> IDLE. One whose place the
+        // record of failed attempts refuses (its approach failed a moment ago) is not picked again
+        GuidVector const giver = OfferedNpcGiver();
+        ObjectGuid npcOrGo = giver.empty() ? ObjectGuid() : giver.front();
         if (npcOrGo.IsEmpty())
         {
-            GuidVector possibleTargets = AI_VALUE(GuidVector, "possible new rpg targets");
-            if (!possibleTargets.empty())
-            {
-                uint32 idx = urand(0, possibleTargets.size() - 1);
-                WorldObject* object = ObjectAccessor::GetWorldObject(*bot, possibleTargets[idx]);
-                if (object && object->IsInWorld())
-                    npcOrGo = object->GetGUID();
-            }
+            GuidVector const targets = OfferedNpcTargets();
+            if (!targets.empty())
+                npcOrGo = targets[urand(0, targets.size() - 1)];
         }
         if (npcOrGo.IsEmpty())
         {
@@ -291,6 +415,19 @@ bool NewRpgWanderNpcAction::Execute(Event /*event*/)
         return true;
     }
 
+    // The one rule of a use (pathing PA148, PA.40): the npc is used once its approach answered There, on the walk's
+    // own end of the region round it, never the tick the walk crosses its reach; the stay after it asks none. The npc
+    // is the status's goal: an approach that fails ends the status with its cause (no random step); an npc that is
+    // gone is passed
+    if (!data.lastReach)
+    {
+        ::GoTo::Answer const approach = Approach(data.npcOrGo, INTERACTION_DISTANCE, true);
+        if (approach == ::GoTo::Answer::Failed)
+            if (auto* const still = std::get_if<NewRpgInfo::WanderNpc>(&info.data))
+                still->npcOrGo = ObjectGuid();
+        if (approach != ::GoTo::Answer::There)
+            return true;
+    }
     WorldObject* object = ObjectAccessor::GetWorldObject(*bot, data.npcOrGo);
     if (object && IsWithinInteractionDist(object))
     {
@@ -301,12 +438,21 @@ bool NewRpgWanderNpcAction::Execute(Event /*event*/)
                 InteractWithNpcOrGameObjectForQuest(data.npcOrGo);
 
             Creature* creature = object->ToCreature();
-            if (creature && TestConstraints::VendorStops(botAI->testConstraints) && !Planner::Owns(botAI))
+            bool const stops = TestConstraints::VendorStops(botAI->testConstraints);
+            bool const trades = creature && stops && !botAI->KeepsPossessions();
+            // A test bot's trace (NE2): a vendor the visit met, whether the planner owns the bot (the gate before NE2
+            // traded for every bot it did not own) and whether this visit trades
+            if (creature && botAI->testConstraints && creature->HasNpcFlag(UNIT_NPC_FLAG_VENDOR))
+                LOG_INFO("playerbots", "[Route] {} wander vendor {} stops {} owned {} sells {} trades {}",
+                         bot->GetName(), creature->GetEntry(), stops, Planner::Owns(botAI), AI_VALUE(bool, "can sell"),
+                         trades);
+            if (trades)
             {
                 constexpr uint32 MIN_VENDOR_BALANCE = 1000;  // 10 silver
                 if (creature->HasNpcFlag(UNIT_NPC_FLAG_VENDOR) && AI_VALUE(bool, "can sell"))
                 {
-                    botAI->DoSpecificAction("sell", Event("sell", "vendor"), true);
+                    // At this vendor: the nearest npcs scan filters by line of sight (professions WR30)
+                    botAI->DoSpecificAction("sell", Event("sell", creature->GetGUID()), true);
 
                     // Buying sorts the vendor list through the weight calculator; skip it for
                     // bots without money for cheap consumables.
@@ -327,17 +473,12 @@ bool NewRpgWanderNpcAction::Execute(Event /*event*/)
         // has reached the npc for more than `npcStayTime`, select the next target
         data.npcOrGo = ObjectGuid();
         data.lastReach = 0;
-    }
-    else
-    {
-        if (MoveWorldObjectTo(data.npcOrGo))
-            return true;
-        // NPC pathing failed (random offset in a wall, mmap hiccup, etc).
-        // Take a small random step so the next tick retries from a
-        // different spot instead of staring at the NPC from afar.
-        return MoveRandomNear(15.0f);
+        return true;
     }
 
+    // Gone, or out of reach while it stays (it walked off): the next target
+    data.npcOrGo = ObjectGuid();
+    data.lastReach = 0;
     return true;
 }
 
@@ -382,6 +523,8 @@ WorldPosition NewRpgBaseAction::SelectRandomGrindPos(Player* bot)
             lo_prepared_locs.push_back(loc);
         }
     }
+    KeepOffered(bot, hi_prepared_locs, PlaceOf);
+    KeepOffered(bot, lo_prepared_locs, PlaceOf);
     // At most GRIND_PICK_TRIES draws: a spot off the nav mesh is dropped and another drawn, else no spot
     WorldPosition dest{};
     uint32 rejected = 0;
@@ -448,6 +591,7 @@ WorldPosition NewRpgBaseAction::SelectRandomCampPos(Player* bot)
 
         prepared_locs.push_back(loc);
     }
+    KeepOffered(bot, prepared_locs, PlaceOf);
     WorldPosition dest{};
     if (!prepared_locs.empty())
     {
@@ -466,6 +610,9 @@ bool NewRpgBaseAction::SelectRandomFlightTaxiNode(uint32& flightMasterEntry, Wor
     TravelMgr::FlightMasterInfo const* info = sTravelMgr.GetNearestFlightMasterInfo(bot);
     if (!info)
         return false;
+    // A flight master whose place the record of failed attempts refuses is not walked to again (PA32)
+    if (!FailedAttempts::Offered(botAI->GetTravel().Failures(), SightOf(info->pos), SightOf(*bot), getMSTime()))
+        return false;
 
     std::vector<std::vector<uint32>> availablePaths = sTravelMgr.GetOptimalFlightDestinations(bot);
     if (availablePaths.empty())
@@ -479,8 +626,8 @@ bool NewRpgBaseAction::SelectRandomFlightTaxiNode(uint32& flightMasterEntry, Wor
     return true;
 }
 
-static_assert(RPG_STATUS_END == WorldLog::RPG_STATUS_WORD_COUNT && RPG_ERRANDS == 11 && RPG_TRAVEL == 10 &&
-                  RPG_DO_GATHER == 9 && RPG_REST == 7,
+static_assert(RPG_STATUS_END == WorldLog::RPG_STATUS_WORD_COUNT && RPG_DO_JOIN == 13 && RPG_DO_FISH == 12 &&
+                  RPG_ERRANDS == 11 && RPG_TRAVEL == 10 && RPG_DO_GATHER == 9 && RPG_REST == 7,
               "WorldLog::RPG_STATUS_WORDS follows NewRpgStatus");
 static_assert(uint32(RPG_GO_GRIND) == Upkeep::RPG_STATUS_GO_GRIND &&
                   uint32(RPG_WANDER_RANDOM) == Upkeep::RPG_STATUS_WANDER_RANDOM &&
@@ -490,7 +637,8 @@ static_assert(uint32(RPG_GO_GRIND) == Upkeep::RPG_STATUS_GO_GRIND &&
               "UpkeepRules.h's fighting statuses follow NewRpgStatus");
 static_assert(uint32(RPG_IDLE) == Upkeep::RPG_STATUS_IDLE && uint32(RPG_GO_CAMP) == Upkeep::RPG_STATUS_GO_CAMP &&
                   uint32(RPG_WANDER_NPC) == Upkeep::RPG_STATUS_WANDER_NPC &&
-                  uint32(RPG_REST) == Upkeep::RPG_STATUS_REST && uint32(RPG_ERRANDS) == Upkeep::RPG_STATUS_ERRANDS,
+                  uint32(RPG_REST) == Upkeep::RPG_STATUS_REST && uint32(RPG_ERRANDS) == Upkeep::RPG_STATUS_ERRANDS &&
+                  uint32(RPG_TRAVEL) == Upkeep::RPG_STATUS_TRAVEL && uint32(RPG_DO_FISH) == Upkeep::RPG_STATUS_DO_FISH,
               "UpkeepRules.h's errand statuses follow NewRpgStatus");
 
 bool NewRpgBaseAction::RandomChangeStatus(std::vector<NewRpgStatus> candidateStatus, char const* reason, uint32 ref)
@@ -587,7 +735,7 @@ bool NewRpgBaseAction::RandomChangeStatus(std::vector<NewRpgStatus> candidateSta
             {
                 std::vector<uint32> availableQuests;
                 std::vector<uint32> const givenUp = NewRpgInternal::GivenUpQuests(bot);
-                for (uint8 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
+                for (uint16 slot = 0; slot < bot->GetQuestLogSize(); ++slot)
                 {
                     uint32 questId = bot->GetQuestSlotQuestId(slot);
                     if (QuestFail::IsGivenUp(givenUp, questId))
@@ -656,6 +804,22 @@ bool NewRpgBaseAction::RandomChangeStatus(std::vector<NewRpgStatus> candidateSta
     return started;
 }
 
+GuidVector NewRpgBaseAction::OfferedNpcGiver()
+{
+    GuidVector giver;
+    if (ObjectGuid const found = NewRpgHelpers::FindQuestGiver(botAI); !found.IsEmpty())
+        giver.push_back(found);
+    KeepPresentOffered(bot, botAI->GetTravel().Failures(), giver);
+    return giver;
+}
+
+GuidVector NewRpgBaseAction::OfferedNpcTargets()
+{
+    GuidVector targets = AI_VALUE(GuidVector, "possible new rpg targets");
+    KeepPresentOffered(bot, botAI->GetTravel().Failures(), targets);
+    return targets;
+}
+
 bool NewRpgBaseAction::CheckRpgStatusAvailable(NewRpgStatus status)
 {
     switch (status)
@@ -679,14 +843,14 @@ bool NewRpgBaseAction::CheckRpgStatusAvailable(NewRpgStatus status)
             return pos != WorldPosition();
         }
         case RPG_WANDER_NPC:
-        {
-            GuidVector possibleTargets = AI_VALUE(GuidVector, "possible new rpg targets");
-            return possibleTargets.size() >= 3;
-        }
+            // The start's own candidates (QS31): a status picked here does not end at once with no_target
+            return FailedAttempts::NpcWalkCanStart(
+                AI_VALUE(GuidVector, "possible new rpg targets").size(), [this] { return OfferedNpcTargets(); },
+                [this] { return OfferedNpcGiver(); });
         case RPG_DO_QUEST:
         {
             std::vector<uint32> const givenUp = NewRpgInternal::GivenUpQuests(bot);
-            for (uint8 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
+            for (uint16 slot = 0; slot < bot->GetQuestLogSize(); ++slot)
             {
                 uint32 questId = bot->GetQuestSlotQuestId(slot);
                 if (QuestFail::IsGivenUp(givenUp, questId))
@@ -704,9 +868,8 @@ bool NewRpgBaseAction::CheckRpgStatusAvailable(NewRpgStatus status)
             if (!botAI->HasSkill(SKILL_HERBALISM) && !botAI->HasSkill(SKILL_MINING))
                 return false;
 
-            // No point farming with (nearly) full bags - the loot pipeline
-            // can't store the harvest (see StoreLootAction).
-            if (AI_VALUE(uint8, "bag space") > 80)
+            // A lap needs room for its expected yield: none starts above the lap's bag limit (economy EC5)
+            if (Gather::BagsTooFull(AI_VALUE(uint8, "bag space")))
                 return false;
 
             return sGatherNodeMgr.HasUsableNodes(bot);

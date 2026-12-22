@@ -6,7 +6,7 @@
 
 #include "BroadcastHelper.h"
 #include "BridgeQuiet.h"
-#include "CensusMgr.h"
+#include "EventLog.h"
 #include "AiFactory.h"
 #include "Channel.h"
 #include "Playerbots.h"
@@ -66,7 +66,7 @@ bool BroadcastHelper::BroadcastTest(PlayerbotAI* botAI, Player* /* bot */)
 // LC28a: a CannedLine row for each broadcast said (the canned_lines night check)
 static bool NoteBroadcast(PlayerbotAI* botAI)
 {
-    EventLog::Emit(botAI->GetBot(), PlayerbotBridge::CannedLineEventType, "broadcast");
+    EventLog::Emit(botAI->GetBot(), EventLog::EventType::CannedLine, "broadcast");
     return true;
 }
 
@@ -903,7 +903,7 @@ bool BroadcastHelper::BroadcastSuggestToxicLinks(PlayerbotAI* botAI, Player* bot
     {
         //quests
         std::vector<uint32> incompleteQuests;
-        for (uint16 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
+        for (uint16 slot = 0; slot < bot->GetQuestLogSize(); ++slot)
         {
             uint32 questId = bot->GetQuestSlotQuestId(slot);
             if (!questId)

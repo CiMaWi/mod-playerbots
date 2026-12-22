@@ -10,6 +10,7 @@
 #include "Playerbots.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "ReachRule.h"
 
 namespace
 {
@@ -31,28 +32,10 @@ bool CastStrangulateOnEnemyHealerAction::isUseful()
     return StrangulateIsWorthIt(botAI, GetTarget()) && CastSpellOnEnemyHealerAction::isUseful();
 }
 
-std::vector<NextAction> CastDeathchillAction::getPrerequisites()
+// Unbreakable Armor taps a blood rune first (the old Frost list's prerequisite, INTERFACE 15.22)
+std::vector<NextAction> CastUnbreakableArmorAction::getPrerequisites()
 {
-    return NextAction::merge({ NextAction("frost presence") },
-                             CastSpellAction::getPrerequisites());
-}
-
-std::vector<NextAction> CastUnholyMeleeSpellAction::getPrerequisites()
-{
-    return NextAction::merge({ NextAction("unholy presence") },
-                             CastMeleeSpellAction::getPrerequisites());
-}
-
-std::vector<NextAction> CastFrostMeleeSpellAction::getPrerequisites()
-{
-    return NextAction::merge({ NextAction("frost presence") },
-                             CastMeleeSpellAction::getPrerequisites());
-}
-
-std::vector<NextAction> CastBloodMeleeSpellAction::getPrerequisites()
-{
-    return NextAction::merge({ NextAction("blood presence") },
-                             CastMeleeSpellAction::getPrerequisites());
+    return NextAction::merge({NextAction("blood tap")}, CastBuffSpellAction::getPrerequisites());
 }
 
 bool CastRaiseDeadAction::Execute(Event event)
@@ -64,7 +47,7 @@ bool CastRaiseDeadAction::Execute(Event event)
 
     const uint32_t spellId = AI_VALUE2(uint32_t, "spell id", spell);
 
-    bot->AddSpellCooldown(spellId, 0, 3 * MINUTE * IN_MILLISECONDS);
+    bot->GetSpellHistory()->AddCooldown(spellId, 0, Milliseconds(3 * MINUTE * IN_MILLISECONDS));
 
     return true;
 }
@@ -82,9 +65,8 @@ Unit* CastHysteriaAction::GetTarget()
     Unit* rangedDps = nullptr;
     Unit* tank = nullptr;
 
-    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+    for (Player* member : ReachRule::MembersInReach(bot))
     {
-        Player* member = ref->GetSource();
         if (!member || !member->IsAlive())
             continue;
 

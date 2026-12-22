@@ -7,22 +7,21 @@
 // Offline proof of where the quest executor walks (questing WT33b, QuestPlaceRules.h): the order of PLAN 3.1's places
 // (target spawns, item sources, area trigger, a POI only with a baked floor, else none), an absent and an invalid
 // floor (QuestPoiZStore: not baked, off the mesh, another map), a turn-in at the nearest ender spawn and the floored
-// turn-in POI only for a quest no spawn ends; and the invariant that the planner (CircuitBuilder's Locate, seen
-// through the plan's tasks and turn-ins) and the executor (QuestPlaces) get the same place for the same objective,
-// searched over a random fixture index. WT34 fix: an area's place is one of its members (the nearest the centroid),
-// never the centroid, which can lie inside the rock between a cave's floors or in the lake a camp stands around.
+// turn-in POI only for a quest no spawn ends (questing-3 QT6b: the invariant against the circuit's Locate went with
+// the circuit; the route walks to its field nodes, the executor picks its place there). WT34 fix: an area's place is
+// one of its members (the nearest the centroid), never the centroid, which can lie inside the rock between a cave's
+// floors or in the lake a camp stands around.
 // Build (Git Bash, module root): clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/World/Rpg /I src/Bot
 //   tests/quest-places-selftest.cpp
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <limits>
-#include <random>
 #include <string>
 #include <vector>
 
-#include "QuestCircuit.h"
 #include "QuestPlaceRules.h"
+#include "QuestPlanTypes.h"
 #include "QuestPoiZStore.h"
 
 using namespace Planner;
@@ -36,6 +35,9 @@ constexpr std::uint8_t HORDE = 1;
 constexpr std::uint16_t SKINNING = 393;
 constexpr std::uint32_t GIVER = 1001;
 constexpr std::uint32_t INNKEEPER = 1002;  // ends quest 9 on two floors' worth of places: map A twice, map B once
+constexpr std::uint32_t SENTRY = 1003;     // WT35h: ends quest 17, hostile to the Horde
+constexpr std::uint32_t PHANTOM = 1004;    // WT35h: ends quests 17 and 18 from another phase only
+constexpr std::uint32_t CRATE = 1005;      // WT35h: an object that ends quest 17
 constexpr std::uint32_t WOLF = 5000;
 constexpr std::uint32_t TRIGGER = 77;
 constexpr float INF_F = std::numeric_limits<float>::infinity();
@@ -283,6 +285,22 @@ QuestIndex Designed(QuestPoiZStore const& store)
         f.SourceSpawn(5160, 5000.0f + 60.0f * std::cos(angle), 1000.0f + 60.0f * std::sin(angle),
                       20.0f + static_cast<float>(i));
     }
+    // WT35h: 17 ends at a sentry hostile to the Horde, a crate (an object) and, nearest of all, a creature spawned in
+    // another phase only; 18 ends only at that creature, under a floored turn-in POI
+    for (std::uint32_t q = 17; q <= 18; ++q)
+    {
+        f.Add(Quest(q));
+        f.Relate(q, PHANTOM, true);
+    }
+    f.Relate(17, SENTRY, true);
+    f.in.relations.push_back({17, CRATE, true, true});
+    QuestPlace sentry{MAP_A, 6100.0f, 100.0f, 5.0f, SENTRY, false, 12, 87};
+    sentry.hostileTo = 1u << HORDE;
+    QuestPlace crate{MAP_A, 6400.0f, 100.0f, 6.0f, CRATE, true, 12, 87};
+    QuestPlace phantom{MAP_A, 6050.0f, 50.0f, 4.0f, PHANTOM, false, 12, 87};
+    phantom.otherPhase = true;
+    f.in.places.insert(f.in.places.end(), {sentry, crate, phantom});
+    f.Poi(18, POI_TURNIN, {{6050.0f, 50.0f}}, {12.0f});
     return QuestIndex::Build(f.in);
 }
 
@@ -354,20 +372,36 @@ void TurnIns(QuestIndex const& idx)
     QuestObjective const& turnin = inn.objectives.back();
     Check(turnin.kind == ObjectiveKind::Turnin && turnin.placeFrom == PlaceFrom::Target && turnin.areas.size() == 3,
           "a quest with ender spawns: its turn-in is at them, one area each");
-    AreaPoint const* nearInn = QuestPlaces::TurnInPlace(inn, MAP_A, 200.0f, 200.0f);
+    AreaPoint const* nearInn = QuestPlaces::TurnInPlace(inn, MAP_A, 200.0f, 200.0f, ALLIANCE);
     Check(nearInn && Near(nearInn->x, 150.0f) && Near(nearInn->z, 57.0f),
           "the turn-in at the nearest ender spawn, at its height (the inn's floor, not the roof POI)");
-    AreaPoint const* farInn = QuestPlaces::TurnInPlace(inn, MAP_A, 2900.0f, 2900.0f);
+    AreaPoint const* farInn = QuestPlaces::TurnInPlace(inn, MAP_A, 2900.0f, 2900.0f, ALLIANCE);
     Check(farInn && Near(farInn->x, 3000.0f) && Near(farInn->z, 10.0f), "from far out the other spawn is nearer");
-    AreaPoint const* otherMap = QuestPlaces::TurnInPlace(inn, MAP_B, 2900.0f, 2900.0f);
+    AreaPoint const* otherMap = QuestPlaces::TurnInPlace(inn, MAP_B, 2900.0f, 2900.0f, ALLIANCE);
     Check(otherMap && Near(otherMap->x, 50.0f) && Near(otherMap->z, 5.0f), "on another map, the spawn there");
-    AreaPoint const* poi = QuestPlaces::TurnInPlace(*idx.Find(10), MAP_A, 100.0f, 100.0f);
+    AreaPoint const* poi = QuestPlaces::TurnInPlace(*idx.Find(10), MAP_A, 100.0f, 100.0f, ALLIANCE);
     Check(poi && idx.Find(10)->objectives.back().placeFrom == PlaceFrom::Poi && Near(poi->z, 33.0f),
           "without an ender spawn, the floored turn-in POI");
-    Check(!QuestPlaces::TurnInPlace(*idx.Find(11), MAP_A, 100.0f, 100.0f) &&
+    Check(!QuestPlaces::TurnInPlace(*idx.Find(11), MAP_A, 100.0f, 100.0f, ALLIANCE) &&
               idx.Find(11)->objectives.back().kind != ObjectiveKind::Turnin,
           "without an ender spawn and a floor, no turn-in place (the executor ends no_place)");
-    Check(!QuestPlaces::TurnInPlace(*idx.Find(1), MAP_A, 100.0f, 100.0f), "a quest without enders and POI has none");
+    Check(!QuestPlaces::TurnInPlace(*idx.Find(1), MAP_A, 100.0f, 100.0f, ALLIANCE),
+          "a quest without enders and POI has none");
+
+    // WT35h: the ender facts of the gather
+    QuestRecord const& mixed = *idx.Find(17);
+    Check(mixed.objectives.back().kind == ObjectiveKind::Turnin && mixed.objectives.back().areas.size() == 2,
+          "a spawn outside the default phase is no ender: two areas of three spawns");
+    AreaPoint const* alliance = QuestPlaces::TurnInPlace(mixed, MAP_A, 6000.0f, 0.0f, ALLIANCE);
+    Check(alliance && alliance->ender == SENTRY && !alliance->enderObject && alliance->notTeams == (1u << HORDE),
+          "an area knows its ender and the side it is hostile to; the Alliance takes the nearest, the sentry");
+    AreaPoint const* horde = QuestPlaces::TurnInPlace(mixed, MAP_A, 6000.0f, 0.0f, HORDE);
+    Check(horde && horde->ender == CRATE && horde->enderObject && Near(horde->x, 6400.0f),
+          "the Horde passes over the sentry hostile to it to the crate, an object ender (mutant: team 0 for all)");
+    AreaPoint const* phased = QuestPlaces::TurnInPlace(*idx.Find(18), MAP_A, 6000.0f, 0.0f, HORDE);
+    Check(phased && idx.Find(18)->objectives.back().placeFrom == PlaceFrom::Poi && Near(phased->z, 12.0f) &&
+              !phased->ender,
+          "a quest ended only from another phase falls back to its floored turn-in POI");
 }
 
 void Open(QuestIndex const& idx)
@@ -441,163 +475,6 @@ void Members(QuestIndex const& idx)
           "the radius is the farthest member's distance from the place");
 }
 
-// The invariant over a random fixture index: for every objective of a plan task, the executor's place (PlaceOf from
-// the bot's position) is the planner's (Locate, the task's x, y, z), and the plan's ender is TurnInPlace's spawn
-void Invariant()
-{
-    std::mt19937 rng(20261119u);
-    auto const coord = [&rng](float lo, float hi) { return std::uniform_real_distribution<float>(lo, hi)(rng); };
-    auto const pick = [&rng](int n) { return std::uniform_int_distribution<int>(0, n - 1)(rng); };
-    constexpr std::uint32_t QUESTS = 400;
-    constexpr std::uint32_t FIRST = 10000;
-    Fixture f;
-    for (int camp = 0; camp < 6; ++camp)
-        f.Spawn(GIVER + 100 + static_cast<std::uint32_t>(camp), MAP_A, coord(0.0f, 3000.0f), coord(0.0f, 3000.0f),
-                coord(0.0f, 50.0f));
-    for (std::uint32_t q = FIRST; q < FIRST + QUESTS; ++q)
-    {
-        QuestRecord quest = Quest(q);
-        int const objectives = 1 + pick(3);
-        for (int o = 0; o < objectives; ++o)
-        {
-            std::uint32_t const entry = q * 10 + static_cast<std::uint32_t>(o);
-            switch (pick(4))
-            {
-                case 0:  // kill: one to three spawn groups, some on map B
-                    quest.objectives.push_back(Objective(ObjectiveKind::Kill, entry, o));
-                    for (int g = 0, groups = 1 + pick(3); g < groups; ++g)
-                        f.in.targets.push_back({entry, false, pick(5) ? MAP_A : MAP_B, coord(0.0f, 3000.0f),
-                                                coord(0.0f, 3000.0f), coord(-20.0f, 120.0f)});
-                    break;
-                case 1:  // item from sources, some needing skinning or friendly to a side
-                    quest.objectives.push_back(
-                        Objective(ObjectiveKind::Item, entry, POI_FIRST_ITEM + static_cast<std::int32_t>(o)));
-                    for (int s = 0, sources = 1 + pick(3); s < sources; ++s)
-                    {
-                        std::uint32_t const owner = entry * 10 + static_cast<std::uint32_t>(s);
-                        bool const skin = !pick(4);
-                        f.Source(owner, entry, skin ? SourceKind::Skin : SourceKind::Corpse);
-                        f.SourceSpawn(owner, coord(0.0f, 3000.0f), coord(0.0f, 3000.0f), coord(-20.0f, 120.0f),
-                                      skin ? SKINNING : 0, static_cast<std::uint8_t>(pick(4) ? 0 : 1 + pick(2)));
-                    }
-                    break;
-                default:  // item with only a POI: floors present, partial or absent
-                {
-                    std::int32_t const slot = POI_FIRST_ITEM + static_cast<std::int32_t>(o);
-                    quest.objectives.push_back(Objective(ObjectiveKind::Item, entry, slot));
-                    std::vector<std::pair<float, float>> points;
-                    std::vector<float> floors;
-                    float const cx = coord(0.0f, 3000.0f);
-                    float const cy = coord(0.0f, 3000.0f);
-                    for (int p = 0, n = 1 + pick(5); p < n; ++p)
-                    {
-                        points.emplace_back(cx + coord(-40.0f, 40.0f), cy + coord(-40.0f, 40.0f));
-                        floors.push_back(pick(4) ? coord(0.0f, 140.0f) : NO_FLOOR);
-                    }
-                    f.Poi(q, slot, std::move(points), std::move(floors));
-                    break;
-                }
-            }
-        }
-        f.Add(quest);
-        f.Relate(q, GIVER + 100 + static_cast<std::uint32_t>(pick(6)), false);
-        for (int e = 0, enders = pick(3); e < enders; ++e)
-        {
-            std::uint32_t const ender = 3000 + q * 4 + static_cast<std::uint32_t>(e);
-            f.Relate(q, ender, true);
-            f.Spawn(ender, pick(5) ? MAP_A : MAP_B, coord(0.0f, 3000.0f), coord(0.0f, 3000.0f), coord(0.0f, 90.0f));
-        }
-        if (pick(2))
-            f.Poi(q, POI_TURNIN, {{coord(0.0f, 3000.0f), coord(0.0f, 3000.0f)}},
-                  {pick(2) ? coord(0.0f, 90.0f) : NO_FLOOR});
-    }
-    QuestIndex const idx = QuestIndex::Build(f.in);
-    CircuitContext context;
-    context.quests = &idx;
-
-    int tasks = 0;
-    int turnIns = 0;
-    int mismatches = 0;
-    for (int b = 0; b < 300; ++b)
-    {
-        Snapshot bot;
-        bot.level = 10;
-        bot.race = 1;
-        bot.cls = 1;
-        bot.team = static_cast<std::uint8_t>(pick(2));
-        bot.position = {pick(6) ? MAP_A : MAP_B, coord(0.0f, 3000.0f), coord(0.0f, 3000.0f), coord(0.0f, 60.0f)};
-        bot.runSpeed = 7.0f;
-        bot.bagFree = 20;
-        if (pick(2))
-            bot.skills.push_back({SKINNING, 75, 150});
-        for (int s = 0, log = 3 + pick(8); s < log; ++s)
-        {
-            QuestSlot slot;
-            slot.quest = FIRST + static_cast<std::uint32_t>(pick(static_cast<int>(QUESTS)));
-            slot.counters[0] = static_cast<std::uint16_t>(pick(5));
-            if (!pick(6))
-                slot.state = Circuit::SLOT_COMPLETE;
-            if (std::none_of(bot.quests.begin(), bot.quests.end(),
-                             [&slot](QuestSlot const& q) { return q.quest == slot.quest; }))
-                bot.quests.push_back(slot);
-        }
-        auto const hasSkill = [&bot](std::uint16_t id)
-        {
-            return std::any_of(bot.skills.begin(), bot.skills.end(),
-                               [id](Skill const& s) { return s.id == id && s.value; });
-        };
-        CircuitPlan const plan = Circuit::CircuitBuilder(bot, context).Run();
-        for (CircuitStop const& stop : plan.stops)
-            for (CircuitTask const& task : stop.tasks)
-            {
-                QuestRecord const* quest = idx.Find(task.quest);
-                if (!quest || task.objective >= quest->objectives.size())
-                {
-                    ++mismatches;
-                    continue;
-                }
-                QuestObjective const& objective = quest->objectives[task.objective];
-                if (!QuestPlaces::Walked(objective.kind))
-                    continue;
-                ++tasks;
-                AreaPoint const* area = QuestPlaces::PlaceOf(objective, bot.position.map, bot.position.x,
-                                                             bot.position.y, bot.team, hasSkill);
-                if (!area || area->x != task.x || area->y != task.y || area->z != task.z)
-                {
-                    ++mismatches;
-                    if (mismatches <= 5)
-                        std::printf("     task quest %u objective %u: planner (%.1f %.1f %.1f) executor %s\n",
-                                    task.quest, static_cast<unsigned>(task.objective), task.x, task.y, task.z,
-                                    area ? (std::to_string(area->x) + " " + std::to_string(area->y) + " " +
-                                            std::to_string(area->z))
-                                               .c_str()
-                                         : "none");
-                }
-            }
-        for (CircuitTurnIn const& turnIn : plan.turnIns)
-        {
-            QuestRecord const* quest = idx.Find(turnIn.quest);
-            if (!quest || turnIn.ender == Circuit::NONE)
-                continue;
-            ++turnIns;
-            QuestPlace const& ender = idx.places[turnIn.ender];
-            AreaPoint const* area = QuestPlaces::TurnInPlace(*quest, bot.position.map, bot.position.x, bot.position.y);
-            if (!area || area->x != ender.x || area->y != ender.y || area->z != ender.z)
-            {
-                ++mismatches;
-                if (mismatches <= 5)
-                    std::printf("     turn-in quest %u: planner's ender (%.1f %.1f %.1f), executor's differs\n",
-                                turnIn.quest, ender.x, ender.y, ender.z);
-            }
-        }
-    }
-    std::printf("     invariant: %d objective tasks and %d turn-ins of 300 random bots' plans compared\n", tasks,
-                turnIns);
-    Check(tasks >= 100 && turnIns >= 30,
-          "the invariant is exercised (" + std::to_string(tasks) + " tasks, " + std::to_string(turnIns) + " turn-ins)");
-    Check(mismatches == 0, "planner and executor get the same place for every objective and turn-in (" +
-                               std::to_string(mismatches) + " differ)");
-}
 }  // namespace
 
 int main()
@@ -611,7 +488,6 @@ int main()
     Open(idx);
     Repick(idx);
     Members(idx);
-    Invariant();
     std::printf("QUEST places selftest: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

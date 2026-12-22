@@ -4,16 +4,15 @@
  * or (at your option) any later version.
  */
 
-// Standalone check of the bot-kind facts (src/Bot/BotKindRules.h): the truth table of IsPersistentBot and
-// KeepsPossessions over the instance's role, whether the bot is a random bot, and who its master is; and
+// Standalone check of the bot-kind facts (src/Bot/BotKindRules.h): the truth table of IsPersistentBot over the
+// instance's role and whether the bot is a random bot (a persistent bot keeps its possessions: no master leads a random
+// bot since groups-2 GR12b); and
 // FollowsTargets for every kind of instance we run; ArenaRole over the three ladder roles and every key setting, and
 // for the instances we run (config.md section 4: the values each had before CS25e).
 #include <iostream>
 #include <string>
 
 #include "BotKindRules.h"
-
-using BotKindRules::MasterKind;
 
 namespace
 {
@@ -73,20 +72,6 @@ Instance const INSTANCES[] = {
     {"the arena role with the key 0", true, false, false, false, false},
 };
 
-struct Master
-{
-    char const* name;
-    MasterKind kind;
-    bool keeps;  // the expected KeepsPossessions of a random bot of a living world
-};
-
-// The selfbot row is the one CS17d flipped: a person sits at a selfbot's client, so it counts as a master
-Master const MASTERS[] = {
-    {"no master", MasterKind::None, true},
-    {"a bot", MasterKind::Bot, true},
-    {"a real player", MasterKind::RealPlayer, false},
-    {"a selfbot", MasterKind::SelfBot, false},
-};
 // Playerbots.Ladder.Role: 0 = world and labs, 1 = main, 2 = the arena server
 struct ArenaInstance
 {
@@ -148,13 +133,6 @@ int main()
             std::string const cell = std::string(role.name) + (randomBot ? ", random bot" : ", not a random bot");
             // A and B: no master term
             Check(persistent == (role.living && randomBot), cell + ": IsPersistentBot");
-
-            for (Master const& master : MASTERS)
-            {
-                bool const keeps = BotKindRules::KeepsPossessions(persistent, master.kind);
-                bool const expected = role.living && randomBot && master.keeps;
-                Check(keeps == expected, cell + ", master " + master.name + ": KeepsPossessions");
-            }
         }
     }
 
@@ -166,10 +144,14 @@ int main()
               std::string(instance.name) + ": FollowsTargets");
     }
 
-    Check(!BotKindRules::MasterCounts(MasterKind::None), "no master does not count");
-    Check(!BotKindRules::MasterCounts(MasterKind::Bot), "a bot master does not count");
-    Check(BotKindRules::MasterCounts(MasterKind::RealPlayer), "a real player counts");
-    Check(BotKindRules::MasterCounts(MasterKind::SelfBot), "a selfbot master counts (CS17d)");
+    // The quest log without a limit (questing WQ40): only a random-bot account's character without a client in a
+    // living world
+    Check(BotKindRules::NoClientPlays(true, true, true), "a random bot of a living world has no quest log limit");
+    Check(!BotKindRules::NoClientPlays(true, true, false), "a client on a random-bot account keeps 25 slots");
+    Check(!BotKindRules::NoClientPlays(true, false, true), "an alt or addclass bot keeps 25 slots");
+    Check(!BotKindRules::NoClientPlays(false, true, true), "an arena instance's bot keeps 25 slots");
+    Check(!BotKindRules::NoClientPlays(true, false, false), "a player's character keeps 25 slots");
+
     CheckArenaRole();
 
     std::cout << "bot-kind selftest: " << passed << " passed, " << failed << " failed\n";

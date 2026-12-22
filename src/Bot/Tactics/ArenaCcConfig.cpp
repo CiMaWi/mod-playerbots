@@ -21,7 +21,6 @@ constexpr uint32 MaxPct = 100;
 constexpr uint32 MaxSkill = 100;  // 100: no bot below full ability
 constexpr uint32 MaxSwitch = 1;
 constexpr uint32 MaxEvents = 20;
-constexpr uint32 MaxEnsureTrinket = 2;
 constexpr uint32 MaxMarginYards = 20;
 constexpr uint32 MaxClassMask = UINT32_MAX;       // read whole, then Finish drops the bits of no class
 constexpr uint32 ClassMaskAll = (1u << 11) - 1u;  // the 11 classes, bit class - 1
@@ -51,7 +50,7 @@ constexpr std::array<Row, 15> CcRows = {{
     {"DispelMarginMs", &CcConfig::CcDispelMarginMs, 0, MaxMs},
 }};
 
-constexpr std::array<Row, 18> AvoidRows = {{
+constexpr std::array<Row, 17> AvoidRows = {{
     {"OwnBreakPctAtSkill1", &CcConfig::AvoidOwnBreakPctAtSkill1, 0, MaxPct},
     {"OwnBreakPctAtSkill99", &CcConfig::AvoidOwnBreakPctAtSkill99, 0, MaxPct},
     {"OwnBreakNeverFromSkill", &CcConfig::AvoidOwnBreakNeverFromSkill, 0, MaxSkill},
@@ -62,7 +61,6 @@ constexpr std::array<Row, 18> AvoidRows = {{
     {"LowHealthPct", &CcConfig::AvoidLowHealthPct, 0, MaxPct},
     {"WastedBreakNeverFromSkill", &CcConfig::AvoidWastedBreakNeverFromSkill, 0, MaxSkill},
     {"CautiousLowHealthPct", &CcConfig::AvoidCautiousLowHealthPct, 0, MaxPct},
-    {"EnsureTrinket", &CcConfig::AvoidEnsureTrinket, 0, MaxEnsureTrinket},
     {"AoeGuardEnable", &CcConfig::AvoidAoeGuardEnable, 0, MaxSwitch},
     {"AoeGuardMarginYards", &CcConfig::AvoidAoeGuardMarginYards, 0, MaxMarginYards},
     {"DotGuardEnable", &CcConfig::AvoidDotGuardEnable, 0, MaxSwitch},
@@ -75,3 +73,9 @@ constexpr std::array<Row, 18> AvoidRows = {{
 
 ConfigFamily<CcConfig> const CcFamily{"Playerbots.Tactics.Cc.", CcRows};
 ConfigFamily<CcConfig> const AvoidFamily{"Playerbots.Tactics.Avoid.", AvoidRows, &MaskExemptClasses};
+
+CcConfig& CcConfigStorage()
+{
+    static CcConfig values;
+    return values;
+}

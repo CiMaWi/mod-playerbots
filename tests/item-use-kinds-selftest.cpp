@@ -19,6 +19,7 @@
 #include <iostream>
 #include <optional>
 #include <random>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -105,7 +106,7 @@ struct HandCase
 // Real records of the dump, picked by entry and spell. A mount, a quest item, the trinkets, the glove tinker and
 // the repair bots were found by their facts (class, inventory type, shape, source), not by name
 constexpr Sub ANY = Sub::Count;
-std::array<HandCase, 44> const HAND_CASES = {{
+std::array<HandCase, 52> const HAND_CASES = {{
     {"healing potion (Major Healing Potion)", false, 13446, 17534, Kind::Heal, ANY},
     {"healing potion (Super Healing Potion)", false, 22829, 28495, Kind::Heal, ANY},
     {"mana potion (Major Mana Potion)", false, 13444, 17531, Kind::Mana, Sub::Mana},
@@ -147,10 +148,28 @@ std::array<HandCase, 44> const HAND_CASES = {{
     {"armor kit (Light Armor Kit)", false, 2304, 2831, Kind::Upgrade, ANY},
     {"key (Dull Iron Key)", false, 3467, 3366, Kind::Open, Sub::Lock},
     {"speed potion (Swiftness Potion)", false, 2459, 2379, Kind::Move, Sub::Speed},
+    {"drum (Drums of War)", false, 29528, 35475, Kind::Boost, ANY},
+    {"drum (Drums of Battle)", false, 29529, 35476, Kind::Boost, ANY},
+    {"drum (Drums of Speed)", false, 29530, 35477, Kind::Move, Sub::Speed},
+    {"drum (Drums of Restoration)", false, 29531, 35478, Kind::Heal, ANY},
+    {"drum script (Drums of Forgotten Kings)", false, 49633, 69378, Kind::LongBuff, ANY},
+    {"drum script (Drums of the Wild)", false, 49634, 69381, Kind::LongBuff, ANY},
     {"curing potion (Potion of Curing)", false, 3386, 26677, Kind::Dispel, ANY},
     {"absorb (Flame Deflector)", false, 4376, 4057, Kind::Protect, ANY},
     {"toy (Orb of Deception)", false, 1973, 16739, Kind::Toy, ANY},
+    {"water (Refreshing Spring Water)", false, 159, 430, Kind::FoodDrink, Sub::Drink},
+    {"water (Morning Glory Dew)", false, 8766, 1137, Kind::FoodDrink, Sub::Drink},
 }};
+
+// NE8a: wines of the drink category restore nothing: no food or water, in demand's classifier and upkeep's kinds
+struct Wine
+{
+    char const* label;
+    std::uint32_t entry;
+    std::uint32_t spellId;
+};
+std::array<Wine, 3> const WINES = {
+    {{"Bottle of Pinot Noir", 2723, 11007}, {"Flask of Port", 2593, 11008}, {"Flagon of Mead", 2594, 11009}}};
 
 // Records the hand cases name but the facts cannot class as asked; each is checked to be what the reason says
 struct KnownGap
@@ -234,6 +253,30 @@ int main(int argc, char** argv)
         Check(ok, std::string("hand case ") + hand.label + " is " + std::string(KindWord(hand.kind)) + ", got " +
                       Word(result) + (result.why.empty() ? "" : " (" + std::string(result.why) + ")"));
     }
+    // WI21a: the six drums are classified (none script_only) and reach the party; the area is read from the effects
+    // (PartyArea), not stored, so the dump's format is the same
+    constexpr std::array<std::pair<std::uint32_t, std::uint32_t>, 6> DRUMS = {
+        {{29528, 35475}, {29529, 35476}, {29530, 35477}, {29531, 35478}, {49633, 69378}, {49634, 69381}}};
+    int drumsClassified = 0;
+    int drumsParty = 0;
+    for (auto const& [entry, spellId] : DRUMS)
+    {
+        Record const* record = Find(rows, false, entry, spellId);
+        Check(record != nullptr, "drum in the dump: " + std::to_string(entry));
+        if (!record)
+            continue;
+        Classified const result = Classify(*record);
+        std::cout << "ITEM drum " << entry << ": " << Word(result) << " rank " << result.rank << " partyArea "
+                  << PartyArea(*record) << " why '" << result.why << "'\n";
+        drumsClassified += result.kind != Kind::Unclassified ? 1 : 0;
+        drumsParty += PartyArea(*record) ? 1 : 0;
+    }
+    Check(drumsClassified == 6, "WI21a: all six drums are classified, none script_only");
+    Check(drumsParty == 6, "WI21a: all six drums reach the party area");
+    int partyOthers = 0;
+    for (DumpRow const& row : rows)
+        partyOthers += PartyArea(row.record) ? 1 : 0;
+    std::cout << "ITEM census party area: " << partyOthers << " records\n";
     for (KnownGap const& gap : KNOWN_GAPS)
     {
         Record const* record = Find(rows, false, gap.entry, gap.spellId);
@@ -245,10 +288,31 @@ int main(int argc, char** argv)
                   << ")\n";
         Check(result.kind == gap.kind, std::string("known gap ") + gap.label);
     }
+    for (Wine const& wine : WINES)
+    {
+        Record const* record = Find(rows, false, wine.entry, wine.spellId);
+        Check(record != nullptr, std::string("wine in the dump: ") + wine.label);
+        if (!record)
+            continue;
+        Classified const result = Classify(*record);
+        bool const restores = Restores(std::span<Record const>(record, 1));
+        std::cout << "ITEM wine " << wine.label << ": " << Word(result) << ", restores " << restores << "\n";
+        Check(result.kind != Kind::FoodDrink && !restores,
+              std::string("NE8a: ") + wine.label + " is no food or water and restores nothing");
+    }
+    for (std::uint32_t const water : {159u, 8766u})
+    {
+        Record const* record = Find(rows, false, water, water == 159 ? 430 : 1137);
+        Check(record && Restores(std::span<Record const>(record, 1)),
+              "NE8a: " + std::to_string(water) + " restores mana");
+    }
     std::cout << "ITEM hand trinket unit: no on-use trinket in the dump is aimed at any unit (reported, not faked)\n";
     std::cout << "ITEM hand summon roles (WI18): by the summoned creature (KindDetail::SUMMON_ROLES): dragonlings "
                  "and the flame turret helper, target dummies and the explosive decoy decoy, repair bots and Jeeves "
                  "repair; any other creature none\n";
+    Check(KindDetail::SummonSub(29561) == Sub::Repair && KindDetail::SummonSub(35642) == Sub::Repair &&
+              KindDetail::SummonSub(29560) == Sub::None,
+          "WI21e: the Scrapbot is a repair vendor like Jeeves; the mailbox MOLL-E (29560) has no role");
 
     // Rank: within a kind, the stronger item ranks higher
     auto const rankOf = [&rows](std::uint32_t entry, std::uint32_t spellId)

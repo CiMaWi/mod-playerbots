@@ -5,14 +5,19 @@
  */
 
 #include "RepairAllAction.h"
-#include "CensusMgr.h"
+
 #include "ChatHelper.h"
 #include "Event.h"
+#include "EventLog.h"
 #include "Playerbots.h"
+#include "Steering.h"
 
-bool RepairAllAction::Execute(Event /*event*/)
+bool RepairAllAction::Execute(Event event)
 {
-    GuidVector npcs = AI_VALUE(GuidVector, "nearest npcs");
+    // An errand visit names the repairer it stands at (NR3c, as the sale since WR30): the nearest npcs filter by line
+    // of sight, which a bot beside its repairer can lack (NR1 group C; run 1 of ne-sick-repair: found none at 1668)
+    ObjectGuid const named = event.getObject();
+    GuidVector const npcs = named.IsEmpty() ? AI_VALUE(GuidVector, "nearest npcs") : GuidVector{named};
     for (ObjectGuid const guid : npcs)
     {
         Creature* unit = bot->GetNPCIfCanInteractWith(guid, UNIT_NPC_FLAG_REPAIR);
@@ -22,14 +27,16 @@ bool RepairAllAction::Execute(Event /*event*/)
         if (bot->HasUnitState(UNIT_STATE_DIED))
             bot->RemoveAurasByType(SPELL_AURA_FEIGN_DEATH);
 
-        bot->SetFacingToObject(unit);
+        if (!Steering::Refuses(botAI, Steering::Raw::Turn))
+            bot->SetFacingToObject(unit);
+        unit->PauseMovementForInteraction(bot);
         float discountMod = bot->GetReputationPriceDiscount(unit);
 
         uint32 botMoney = bot->GetMoney();
         if (botAI->HasCheat(BotCheatMask::gold))
         {
             bot->SetMoney(10000000);
-            EventLog::Honesty(bot, "Gold", "cheat_gold", 0, int64(10000000) - int64(botMoney));
+            EventLog::Honesty(bot, EventLog::HonestyKind::Gold, "cheat_gold", 0, int64(10000000) - int64(botMoney));
         }
 
         // Repair weapons first.

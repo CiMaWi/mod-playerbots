@@ -9,7 +9,9 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <random>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -17,12 +19,15 @@
 
 // The lifecycle harness of the mailbox, bank and craft visits (VisitLifecycle.h), run by
 // tests/visit-lifecycle-selftest.cpp. A model of one bot's three visit slots, wired as the live code wires the shared
-// rules: the watch in every AI update (PlayerbotAI::UpdateAI), the stepper in the out-of-combat engine (StepMailVisit,
-// StepBankVisit, StepCraftVisit), the ends before a far teleport's or a reset's AfterReset, at a near teleport and at a
-// logout. The craft visit casts: each cast is current until it ends by itself, fails, is cancelled by the core (death,
-// a teleport, a map change, a logout) or by the visit's end, or never ends (the step bound ends the visit). Every state
-// is crossed with every event, then seeded random sequences look for a counterexample to the invariant; the wirings
-// before WB7c, WBL2 and WR7 must yield one.
+// rules: the watch in every AI update (PlayerbotAI::UpdateAI), the stepper in the out-of-combat engine (StepVisit, run
+// by the one action "new rpg visit"), the ends before a far teleport's or a reset's AfterReset, at a near teleport and
+// at a logout. The craft visit casts: each cast is current until it ends by itself, fails, is cancelled by the core
+// (death, a teleport, a map change, a logout) or by the visit's end, or never ends (the step bound ends the visit).
+// Every state is crossed with every event, then seeded random sequences look for a counterexample to the invariant; the
+// wirings before WB7c, WBL2 and WR7 must yield one. The kinds the visit driver runs (Visit.h, consolidation CS28) share
+// its one state; the wiring of separate states ends every sequence as the one state does, and the one stepper (one
+// action and trigger, consolidation CS28f) as a stepper per kind does. The auction visit's renewed limit (auction
+// house AH4) has its own check, which drives the watch and the renewal through whole visits.
 namespace BankMail
 {
 namespace VisitLifecycleDetail
@@ -31,7 +36,7 @@ constexpr uint32_t UPDATE_MS = 1000;      // one AI update
 constexpr uint32_t MAIL_LIMIT_MS = 6000;  // the visits' deadlines in the model
 constexpr uint32_t BANK_LIMIT_MS = 4000;
 constexpr uint32_t CRAFT_LIMIT_MS = 8000;
-constexpr uint32_t CAST_BOUND_MS = 3000;  // a cast's step bound (StepCraftVisit: VisitStepSeconds or the cast time)
+constexpr uint32_t CAST_BOUND_MS = 3000;  // a cast's step bound (the craft kind: VisitStepSeconds or the cast time)
 constexpr uint32_t CRAFT_CASTS = 2;       // the craft visit's queue
 constexpr uint32_t SEARCH_SEED = 20261113;
 constexpr uint32_t SEARCH_SEQUENCES = 20000;
@@ -56,6 +61,7 @@ enum class Event : uint8_t
     Login,
     ReachSpot,  // the stepper finds nothing left to do at the mailbox or banker
     LoseSpot,   // the mailbox, banker or station is not there
+    WalkFails,  // the last walk to the box, banker or station failed (the object is there)
     CastEnds,   // the current craft cast ends by itself: the product is in the bags
     CastFails,  // the current craft cast ends without a product (its reagents went, the core refused it)
     Count
@@ -65,9 +71,9 @@ constexpr size_t EVENT_COUNT = static_cast<size_t>(Event::Count);
 inline char const* EventWord(Event event)
 {
     static char const* const words[EVENT_COUNT] = {
-        "start_mail", "start_bank", "start_craft",  "update",        "combat_enter", "combat_leave",
-        "die",        "revive",     "far_teleport", "near_teleport", "reset",        "map_change",
-        "logout",     "login",      "reach_spot",   "lose_spot",     "cast_ends",    "cast_fails"};
+        "start_mail", "start_bank",   "start_craft",   "update",    "combat_enter", "combat_leave", "die",
+        "revive",     "far_teleport", "near_teleport", "reset",     "map_change",   "logout",       "login",
+        "reach_spot", "lose_spot",    "walk_fails",    "cast_ends", "cast_fails"};
     return words[static_cast<size_t>(event)];
 }
 
@@ -76,7 +82,9 @@ inline char const* EventWord(Event event)
 // near teleport left the visit running: the walk went on from wherever the bot landed, up to the 15-minute deadline,
 // and held its one visit slot; WBL2 run 1, a trip visit under a test hold teleported to Orgrimmar), or the one before
 // WR7's craft branch (WatchVisits, EndVisits and the mail and bank starts not knowing the craft visit: AfterReset and
-// the AI's deletion drop it without a row, a near teleport leaves it running, its cast goes on after a reset)
+// the AI's deletion drop it without a row, a near teleport leaves it running, its cast goes on after a reset). The
+// kinds on the driver keep their visit in its one state (BotBankMail::visit), the others in a state of their own.
+// Today one stepper steps the one state's kind (one action and trigger); before CS28f each kind had its own.
 struct Wiring
 {
     bool watchEveryUpdate = true;
@@ -84,11 +92,18 @@ struct Wiring
     bool oneAtATime = true;
     bool endAtNearTeleport = true;
     bool craftWired = true;
+    uint8_t driverKinds = 0;  // bit per VisitKind
+    bool oneStepper = false;  // the driver's kinds are stepped once per update, by the one action
 };
-constexpr Wiring TODAY{true, true, true, true, true};
-constexpr Wiring BEFORE_WB7C{false, false, false, false, true};
-constexpr Wiring BEFORE_WBL2{true, true, true, false, true};
-constexpr Wiring BEFORE_WR7{true, true, true, true, false};
+constexpr uint8_t DRIVER_BANK_MAIL =
+    (1u << static_cast<uint8_t>(VisitKind::Bank)) | (1u << static_cast<uint8_t>(VisitKind::Mail));
+constexpr uint8_t DRIVER_ALL = DRIVER_BANK_MAIL | (1u << static_cast<uint8_t>(VisitKind::Craft));
+constexpr Wiring TODAY{true, true, true, true, true, DRIVER_ALL, true};
+constexpr Wiring STEPPER_PER_KIND{true, true, true, true, true, DRIVER_ALL, false};
+constexpr Wiring SEPARATE_STATES{true, true, true, true, true, 0};
+constexpr Wiring BEFORE_WB7C{false, false, false, false, true, DRIVER_ALL};
+constexpr Wiring BEFORE_WBL2{true, true, true, false, true, DRIVER_ALL};
+constexpr Wiring BEFORE_WR7{true, true, true, true, false, DRIVER_BANK_MAIL};
 
 constexpr VisitKind KINDS[] = {VisitKind::Mail, VisitKind::Bank, VisitKind::Craft};
 constexpr size_t KIND_COUNT = 3;
@@ -106,12 +121,14 @@ inline char const* KindWord(VisitKind kind)
 struct Slot
 {
     bool runs = false;
+    VisitKind kind = VisitKind::Mail;
     uint32_t id = 0;
     uint32_t startedMs = 0;
     uint32_t limitMs = 0;
     uint32_t mapId = 0;
     bool atSpot = false;
     bool spotLost = false;
+    bool approachFailed = false;
     bool displaced = false;    // a teleport took the bot off the walk the visit planned from its start
     bool castPending = false;  // the craft visit waits for its cast's result
     uint32_t castStartMs = 0;
@@ -192,10 +209,17 @@ public:
             case Event::ReachSpot:
                 for (Slot& slot : _slots)
                     slot.atSpot = slot.runs;
+                _driver.atSpot = _driver.runs;
                 break;
             case Event::LoseSpot:
                 for (Slot& slot : _slots)
                     slot.spotLost = slot.runs;
+                _driver.spotLost = _driver.runs;
+                break;
+            case Event::WalkFails:
+                for (Slot& slot : _slots)
+                    slot.approachFailed = slot.runs;
+                _driver.approachFailed = _driver.runs;
                 break;
             case Event::CastEnds:
             case Event::CastFails:
@@ -226,7 +250,7 @@ public:
                 Fault("visit " + std::to_string(id) + " wrote " + std::to_string(_rows[id]) + " rows");
     }
 
-    bool Runs() const { return _slots[0].runs || _slots[1].runs || _slots[2].runs; }
+    bool Runs() const { return _slots[0].runs || _slots[1].runs || _slots[2].runs || _driver.runs; }
     std::string const& FaultText() const { return _fault; }
     char const* LastRefusal() const { return _lastRefusal; }
     char const* LastWord() const { return _lastWord; }
@@ -236,12 +260,16 @@ public:
     }
 
 private:
-    Slot& SlotOf(VisitKind kind) { return _slots[static_cast<size_t>(kind)]; }
+    bool OnDriver(VisitKind kind) const { return _wiring.driverKinds & (1u << static_cast<uint8_t>(kind)); }
+    Slot& SlotOf(VisitKind kind) { return OnDriver(kind) ? _driver : _slots[static_cast<size_t>(kind)]; }
+    Slot const& SlotOf(VisitKind kind) const { return OnDriver(kind) ? _driver : _slots[static_cast<size_t>(kind)]; }
+    // A visit of the kind runs, in its own state or in the driver's (VisitRunsOf)
+    bool RunsOf(VisitKind kind) const { return SlotOf(kind).runs && SlotOf(kind).kind == kind; }
     // The live code's hooks know this kind's visit (before WR7 they knew mail and bank only)
     bool Wired(VisitKind kind) const { return kind != VisitKind::Craft || _wiring.craftWired; }
 
-    // The GM command and Begin*Visit (BankMailCommands.cpp, BankCommands.cpp, CraftCommands.cpp); before WB7c the
-    // mail side did not look at a bank visit, before WR7 neither looked at a craft visit
+    // The GM command and Begin*Visit (MailCommands.cpp, BankCommands.cpp, CraftCommands.cpp, BeginVisit); before
+    // WB7c the mail side did not look at a bank visit, before WR7 neither looked at a craft visit
     void Start(VisitKind kind)
     {
         _lastRefusal = nullptr;
@@ -249,12 +277,22 @@ private:
             return;
         bool const bankSeen = _wiring.oneAtATime || kind == VisitKind::Bank;
         bool const craftSeen = _wiring.craftWired || kind == VisitKind::Craft;
-        _lastRefusal = VisitStartRefusal(kind, _slots[0].runs, bankSeen && _slots[1].runs, craftSeen && _slots[2].runs);
+        // The running visit the start sees: its own kind first, then mail, bank and craft (with separate states
+        // several may run)
+        std::optional<VisitKind> running;
+        if (RunsOf(kind))
+            running = kind;
+        for (VisitKind other : KINDS)
+            if (!running && RunsOf(other) && (other != VisitKind::Bank || bankSeen) &&
+                (other != VisitKind::Craft || craftSeen))
+                running = other;
+        _lastRefusal = VisitStartRefusal(kind, running);
         if (_lastRefusal)
             return;
         Slot& slot = SlotOf(kind);
         slot = Slot{};
         slot.runs = true;
+        slot.kind = kind;
         slot.id = static_cast<uint32_t>(_rows.size());
         slot.startedMs = _nowMs;
         slot.limitMs = LimitOf(kind);
@@ -264,7 +302,9 @@ private:
     }
 
     // PlayerbotAI::UpdateAI: the watch (BankMail::WatchVisits) whatever engine runs, then the out-of-combat engine's
-    // stepper, which watches too (StepMailVisit, StepBankVisit, StepCraftVisit)
+    // stepper (StepVisit, run by the one action under the one trigger "visit active"), which relies on that watch.
+    // With one stepper the one state's running kind is stepped once after the watches; else each kind's own stepper
+    // runs after its watch
     void Update()
     {
         if (!_online)
@@ -273,20 +313,31 @@ private:
         for (VisitKind kind : KINDS)
         {
             Slot& slot = SlotOf(kind);
-            if (slot.runs && _wiring.watchEveryUpdate && Wired(kind))
+            if (RunsOf(kind) && _wiring.watchEveryUpdate && Wired(kind))
                 if (std::optional<VisitEnd> const end = WatchVisit(WatchIn(slot)))
                     End(kind, *end);
-            if (!slot.runs || !_alive || _combat)
-                continue;
-            if (std::optional<VisitEnd> const end = StepperWatch(kind, slot))
-                End(kind, *end);
-            else if (kind == VisitKind::Craft)
-                StepCraft(slot);
-            else if (slot.spotLost)
-                End(kind, VisitEnd::NoSpot);
-            else if (slot.atSpot)
-                End(kind, VisitEnd::Done);
+            if (!_wiring.oneStepper || !OnDriver(kind))
+                StepKind(kind, slot);
         }
+        if (_wiring.oneStepper && _driver.runs)
+            StepKind(_driver.kind, _driver);
+    }
+
+    // One step of a running visit of the kind, out of combat and alive
+    void StepKind(VisitKind kind, Slot& slot)
+    {
+        if (!RunsOf(kind) || !_alive || _combat)
+            return;
+        if (std::optional<VisitEnd> const end = StepperWatch(kind, slot))
+            End(kind, *end);
+        else if (slot.approachFailed)
+            End(kind, ApproachFailedEnd());
+        else if (kind == VisitKind::Craft)
+            StepCraft(slot);
+        else if (slot.spotLost)
+            End(kind, VisitEnd::NoSpot);
+        else if (slot.atSpot)
+            End(kind, VisitEnd::Done);
     }
 
     VisitWatchIn WatchIn(Slot const& slot) const
@@ -294,9 +345,9 @@ private:
         return VisitWatchIn{_alive, _combat, slot.mapId == _mapId, _nowMs - slot.startedMs, slot.limitMs};
     }
 
-    // StepCraftVisit (CraftVisit.cpp): within the station's range, each queued cast is started and waited for: still
-    // current, it waits up to the step bound (then the visit ends with timeout); ended, the bags tell made (the next
-    // cast) from failed (the visit ends with its cause)
+    // The craft kind's step (StepVisit with CraftVisit.cpp's row): within the station's range, each queued cast is
+    // started and waited for: still current, it waits up to the step bound (then the visit ends with timeout); ended,
+    // the bags tell made (the next cast) from failed (the visit ends with its cause)
     void StepCraft(Slot& slot)
     {
         if (slot.spotLost)
@@ -340,11 +391,13 @@ private:
         _castMade = false;
     }
 
-    // Before WB7c the stepper checked the deadline and then the map (a map change counted as no spot); the craft
-    // stepper came later and watches as today's
+    // Today the update's watch alone ends a visit. Before WB7c the stepper checked the deadline and then the map (a map
+    // change counted as no spot); the craft stepper came later and watched as the update does now
     std::optional<VisitEnd> StepperWatch(VisitKind kind, Slot const& slot) const
     {
-        if (_wiring.watchEveryUpdate || kind == VisitKind::Craft)
+        if (_wiring.watchEveryUpdate)
+            return std::nullopt;
+        if (kind == VisitKind::Craft)
             return WatchVisit(WatchIn(slot));
         if (_nowMs - slot.startedMs >= slot.limitMs)
             return VisitEnd::Timeout;
@@ -359,7 +412,7 @@ private:
     {
         for (VisitKind kind : KINDS)
         {
-            if (!SlotOf(kind).runs)
+            if (!RunsOf(kind))
                 continue;
             if (_wiring.endBeforeDrop && Wired(kind))
                 End(kind, end);
@@ -374,7 +427,7 @@ private:
     {
         for (VisitKind kind : KINDS)
         {
-            if (!SlotOf(kind).runs)
+            if (!RunsOf(kind))
                 continue;
             if (_wiring.endAtNearTeleport && Wired(kind))
                 End(kind, VisitEnd::Teleport);
@@ -383,7 +436,7 @@ private:
         }
     }
 
-    // EndVisit in MailVisit.cpp, BankVisit.cpp and CraftVisit.cpp: one row, one counter, the state cleared; the craft
+    // The driver's EndVisit (Visit.cpp) with the kind's end row: one row, one counter, the state cleared; the craft
     // visit cancels its cast if it is still current
     void End(VisitKind kind, VisitEnd end)
     {
@@ -398,28 +451,32 @@ private:
 
     void CheckNow()
     {
-        if ((_slots[0].runs ? 1 : 0) + (_slots[1].runs ? 1 : 0) + (_slots[2].runs ? 1 : 0) > 1)
+        uint32_t running = _driver.runs ? 1 : 0;
+        for (Slot const& slot : _slots)
+            running += slot.runs ? 1 : 0;
+        if (running > 1)
             Fault("two visits run at once");
-        if (_castCurrent && !(_slots[2].runs && _slots[2].castPending))
+        if (_castCurrent && !(RunsOf(VisitKind::Craft) && SlotOf(VisitKind::Craft).castPending))
             Fault("a craft cast goes on without its visit");
         for (VisitKind kind : KINDS)
         {
             size_t const k = static_cast<size_t>(kind);
-            Slot const& slot = _slots[k];
-            if (slot.runs && !_online)
+            Slot const& slot = SlotOf(kind);
+            bool const runs = RunsOf(kind);
+            if (runs && !_online)
                 Fault("a visit runs while its bot is offline");
             // A visit walks only from where it started, the spot in reach (WB.12): after a teleport it has no walk
-            if (slot.runs && slot.displaced)
+            if (runs && slot.displaced)
                 Fault("a visit runs on after a teleport took its bot off the walk");
             // Time moves only in an update, and every update watches: an open visit is within its deadline
-            if (slot.runs && _nowMs - slot.startedMs >= slot.limitMs)
+            if (runs && _nowMs - slot.startedMs >= slot.limitMs)
                 Fault(std::string(KindWord(kind)) + " visit past its deadline plus an update");
             uint32_t ended = 0;
             for (uint32_t count : _ended[k])
                 ended += count;
-            if (_started[k] != ended + (slot.runs ? 1 : 0))
+            if (_started[k] != ended + (runs ? 1 : 0))
                 Fault(std::string(KindWord(kind)) + " started " + std::to_string(_started[k]) + " != ended " +
-                      std::to_string(ended) + " + open " + std::to_string(slot.runs ? 1 : 0) +
+                      std::to_string(ended) + " + open " + std::to_string(runs ? 1 : 0) +
                       " (a visit ended without a row and a counter)");
         }
     }
@@ -432,6 +489,7 @@ private:
 
     Wiring _wiring;
     std::array<Slot, KIND_COUNT> _slots{};
+    Slot _driver{};  // BotBankMail::visit, for the kinds on the driver
     bool _online = true;
     bool _alive = true;
     bool _combat = false;
@@ -571,6 +629,100 @@ inline void CheckEveryStateAndEvent(Checker& checker)
                  std::to_string(EVENT_COUNT) + " events = " + std::to_string(cases) + " cases");
 }
 
+constexpr uint32_t AUCTION_LIMIT_MS = 6000;  // the auction visit's first limit, and one step's time
+constexpr uint32_t AUCTION_ANSWER_MS = 2000;
+constexpr uint32_t AUCTION_WALK_MS = 3000;
+constexpr uint32_t AUCTION_STEPS = 60;
+constexpr uint32_t AUCTION_NEVER = UINT32_MAX;
+
+struct AuctionRun
+{
+    std::optional<VisitEnd> end;
+    uint32_t endMs = 0;
+    uint32_t queuedMs = 0;  // when the step last queued went out
+};
+
+// One auction visit in AI updates: the watch first (PlayerbotAI::UpdateAI), then the step. The bot comes into reach at
+// reachMs (AUCTION_NEVER: never) and queues its first step there; the core answers `answered` steps, each
+// AUCTION_ANSWER_MS after it went out, and the next one never. A visit with AUCTION_STEPS answered is done. Without
+// renewal the one limit covers the whole visit, the rule before AH4
+inline AuctionRun DriveAuction(uint32_t reachMs, uint32_t answered, bool renews, bool combat = false)
+{
+    AuctionRun run;
+    uint32_t limitMs = AUCTION_LIMIT_MS;
+    uint32_t done = 0;
+    bool reached = false;
+    for (uint32_t now = UPDATE_MS; !run.end; now += UPDATE_MS)
+    {
+        run.endMs = now;
+        run.end = WatchVisit(VisitWatchIn{true, combat, true, now, limitMs, reached});
+        if (run.end || now < reachMs)
+            continue;
+        if (!reached)
+        {
+            reached = true;
+            run.queuedMs = now;
+        }
+        else if (done < answered && now - run.queuedMs >= AUCTION_ANSWER_MS)
+        {
+            if (renews)
+                limitMs = RenewedLimitMs(now, AUCTION_LIMIT_MS);
+            if (++done == AUCTION_STEPS)
+                run.end = VisitEnd::Done;
+            else
+                run.queuedMs = now;
+        }
+    }
+    return run;
+}
+
+// The auction visit's limit (AH.9): it covers the walk and every answered step renews it; a step never answered ends
+// the visit `timeout`; a visit that never came into reach ends `unreached`
+inline void CheckRenewal(Checker& checker)
+{
+    uint32_t started = 0;
+    std::array<uint32_t, VISIT_END_COUNT> ends{};
+    auto const drive = [&](uint32_t reachMs, uint32_t answered, bool renews, bool combat)
+    {
+        ++started;
+        AuctionRun const run = DriveAuction(reachMs, answered, renews, combat);
+        ++ends[static_cast<size_t>(*run.end)];
+        return run;
+    };
+    auto const word = [](AuctionRun const& run)
+    { return std::string(VisitEndWord(VisitKind::Auction, *run.end)) + " at " + std::to_string(run.endMs) + " ms"; };
+
+    AuctionRun const longVisit = drive(AUCTION_WALK_MS, AUCTION_STEPS, true, false);
+    checker.Check(*longVisit.end == VisitEnd::Done && longVisit.endMs > AUCTION_LIMIT_MS,
+                  "a visit of 60 answered steps ends done: " + word(longVisit));
+    AuctionRun const unrenewed = drive(AUCTION_WALK_MS, AUCTION_STEPS, false, false);
+    checker.Check(*unrenewed.end == VisitEnd::Timeout && unrenewed.endMs == AUCTION_LIMIT_MS,
+                  "negative control, no renewal: the 60-step visit times out: " + word(unrenewed));
+    for (uint32_t answered : {0u, 1u, AUCTION_STEPS / 2})
+    {
+        AuctionRun const silent = drive(AUCTION_WALK_MS, answered, true, false);
+        checker.Check(*silent.end == VisitEnd::Timeout && silent.endMs - silent.queuedMs <= AUCTION_LIMIT_MS,
+                      "step " + std::to_string(answered + 1) + " never answered, sent at " +
+                          std::to_string(silent.queuedMs) + " ms: timeout within one step's limit: " + word(silent));
+    }
+    AuctionRun const never = drive(AUCTION_NEVER, 0, true, false);
+    checker.Check(*never.end == VisitEnd::Unreached && never.endMs == AUCTION_LIMIT_MS,
+                  "never in reach: unreached at the first limit: " + word(never));
+    AuctionRun const fighting = drive(AUCTION_NEVER, 0, true, true);
+    checker.Check(*fighting.end == VisitEnd::Combat,
+                  "never in reach, in combat at the limit: combat: " + word(fighting));
+
+    uint32_t ended = 0;
+    for (uint32_t count : ends)
+        ended += count;
+    auto const count = [&ends](VisitEnd end) { return std::to_string(ends[static_cast<size_t>(end)]); };
+    std::string const sum = "auction visits: started " + std::to_string(started) + ", done " + count(VisitEnd::Done) +
+                            ", timeout " + count(VisitEnd::Timeout) + ", unreached " + count(VisitEnd::Unreached) +
+                            ", combat " + count(VisitEnd::Combat);
+    checker.Note(sum);
+    checker.Check(started == ended, "started = the sum of the ends: " + sum);
+}
+
 // The end each interruption writes, and one visit at a time
 inline void CheckWords(Checker& checker)
 {
@@ -607,7 +759,7 @@ inline void CheckWords(Checker& checker)
     checker.Note("a mail start during a bank visit: refused, " + mailRefusal + "; a second bank start: refused, " +
                  bankRefusal);
     checker.Check(mailRefusal == "a bank visit runs" && bankRefusal == "a visit runs already" &&
-                      VisitStartRefusal(VisitKind::Bank, true, false, false) == std::string("a mailbox visit runs"),
+                      VisitStartRefusal(VisitKind::Bank, VisitKind::Mail) == std::string("a mailbox visit runs"),
                   "one visit at a time, each refusal with its reason");
 
     // The craft visit's own ends (professions WR1): reached by the visit, so no interruption; each with its word
@@ -620,12 +772,59 @@ inline void CheckWords(Checker& checker)
                       VisitEndWord(VisitKind::Mail, VisitEnd::NoSpot) == std::string("no_mailbox") &&
                       VisitEndWord(VisitKind::Bank, VisitEnd::NoSpot) == std::string("no_banker"),
                   "the craft ends are the visit's own, each with its word; mail and bank keep theirs");
-    checker.Check(VisitStartRefusal(VisitKind::Craft, true, false, false) == std::string("a mailbox visit runs") &&
-                      VisitStartRefusal(VisitKind::Craft, false, true, false) == std::string("a bank visit runs") &&
-                      VisitStartRefusal(VisitKind::Craft, false, false, true) == std::string("a visit runs already") &&
-                      VisitStartRefusal(VisitKind::Mail, false, false, true) == std::string("a craft visit runs") &&
-                      VisitStartRefusal(VisitKind::Bank, false, false, true) == std::string("a craft visit runs") &&
-                      !VisitStartRefusal(VisitKind::Craft, false, false, false),
+    // NE5: a failed approach ends unreached, a spot without its NPC or box still ends no_banker / no_mailbox
+    bool unreachedOk = IsInterruption(VisitEnd::Unreached) == false && EquipsAfter(VisitEnd::Unreached) &&
+                       VisitEnd::Unreached < VisitEnd::Combat && ApproachFailedEnd() == VisitEnd::Unreached;
+    for (VisitKind kind : {VisitKind::Mail, VisitKind::Bank, VisitKind::Craft, VisitKind::Auction})
+    {
+        std::set<std::string> words;
+        for (size_t end = 0; end < static_cast<size_t>(VisitEnd::Count); ++end)
+            words.insert(VisitEndWord(kind, static_cast<VisitEnd>(end)));
+        unreachedOk = unreachedOk && words.size() == static_cast<size_t>(VisitEnd::Count) &&
+                      VisitEndWord(kind, VisitEnd::Unreached) == std::string("unreached");
+    }
+    checker.Check(unreachedOk, "unreached: its own word in every kind, no word for two causes, not an interruption");
+    checker.Check(endOf({Event::StartBank, Event::WalkFails, Event::Update}, VisitKind::Bank, VisitEnd::Unreached),
+                  "a failed approach to the banker: unreached");
+    checker.Check(endOf({Event::StartMail, Event::WalkFails, Event::Update}, VisitKind::Mail, VisitEnd::Unreached),
+                  "a failed approach to the mailbox: unreached");
+    checker.Check(endOf({Event::StartCraft, Event::WalkFails, Event::Update}, VisitKind::Craft, VisitEnd::Unreached),
+                  "a failed approach to the station: unreached");
+    // NR9 (I2): the step found the object out of reach and the approach answers there: with the bot and the object
+    // standing still nothing walks it closer, so the visit ends at once, unreached; while either moves it goes on
+    checker.Check(ApproachEndsVisit(false, true, false, false) && ApproachFailedEnd() == VisitEnd::Unreached,
+                  "there while out of reach, both standing: the visit ends at once, unreached (I2)");
+    checker.Check(!ApproachEndsVisit(false, true, true, false) && !ApproachEndsVisit(false, true, false, true) &&
+                      !ApproachEndsVisit(false, true, true, true),
+                  "there while the bot or the object still moves: the visit goes on (the last yards, a new stand)");
+    checker.Check(ApproachEndsVisit(true, false, false, false) && ApproachEndsVisit(true, false, true, true) &&
+                      !ApproachEndsVisit(false, false, false, false) && !ApproachEndsVisit(false, false, true, false),
+                  "a failed approach ends the visit, a going one does not");
+    // PA148 (PA.40): the walk to the spawn searches a region; a searched start never walks to the spawn's own place
+    checker.Check(SpotAimOf(true, true, false) == SpotAim::RegionEnd &&
+                      SpotAimOf(true, true, true) == SpotAim::RegionEnd &&
+                      SpotAimOf(true, false, false) == SpotAim::Unreached,
+                  "the spawn's region searched: taken walks to its end, not reachable ends the visit");
+    checker.Check(SpotAimOf(false, false, false) == SpotAim::Spawn && SpotAimOf(false, true, false) == SpotAim::Spawn &&
+                      SpotAimOf(true, false, true) == SpotAim::Spawn &&
+                      SpotAimOf(true, false, false, true) == SpotAim::Spawn &&
+                      SpotAimOf(true, true, false, true) == SpotAim::RegionEnd,
+                  "not searched, no mesh under the bot or a way beyond the bound: the walk to the spawn (its trip's "
+                  "goal searches the region)");
+    bool spotFits = true;
+    for (float const search : {20.0f, 30.0f})
+        for (float d = 0.0f; d <= SpotRegionYards(search) + 1.0f; d += 0.25f)
+            spotFits = spotFits && SpotReach(search, d) + d <= search + 0.001f && SpotReach(search, d) >= 2.0f;
+    checker.Check(spotFits && SpotRegionYards(20.0f) < 20.0f && SpotReach(20.0f, 21.0f) == 0.0f,
+                  "a There within the walk's reach of a region end puts the bot within the search reach, with room");
+    checker.Check(endOf({Event::StartBank, Event::LoseSpot, Event::Update}, VisitKind::Bank, VisitEnd::NoSpot),
+                  "a spot without its banker: no_banker");
+    checker.Check(VisitStartRefusal(VisitKind::Craft, VisitKind::Mail) == std::string("a mailbox visit runs") &&
+                      VisitStartRefusal(VisitKind::Craft, VisitKind::Bank) == std::string("a bank visit runs") &&
+                      VisitStartRefusal(VisitKind::Craft, VisitKind::Craft) == std::string("a visit runs already") &&
+                      VisitStartRefusal(VisitKind::Mail, VisitKind::Craft) == std::string("a craft visit runs") &&
+                      VisitStartRefusal(VisitKind::Bank, VisitKind::Craft) == std::string("a craft visit runs") &&
+                      !VisitStartRefusal(VisitKind::Craft, std::nullopt),
                   "a craft visit waits for a mailbox or bank visit, and they wait for it");
 
     BotModel crafting(TODAY);
@@ -675,24 +874,31 @@ inline void CheckWords(Checker& checker)
                  std::to_string(static_cast<int>(VISIT_COMMAND_REACH_YARDS + 1.0f)) + " yd refused, " + VISIT_TOO_FAR);
 }
 
+// The search's next sequence: 1..SEARCH_LENGTH events, updates at their share
+inline std::vector<Event> RandomEvents(std::mt19937& random)
+{
+    std::uniform_int_distribution<uint32_t> length(1, SEARCH_LENGTH);
+    std::uniform_int_distribution<uint32_t> percent(0, 99);
+    std::uniform_int_distribution<uint32_t> other(0, EVENT_COUNT - 2);
+    std::vector<Event> events;
+    for (uint32_t i = length(random); i > 0; --i)
+    {
+        uint32_t const pick = other(random);
+        Event const event = static_cast<Event>(pick >= static_cast<uint32_t>(Event::Update) ? pick + 1 : pick);
+        events.push_back(percent(random) < UPDATE_SHARE_PERCENT ? Event::Update : event);
+    }
+    return events;
+}
+
 // Seeded random sequences: the first counterexample of a wiring, printed in full, or empty; counts every one
 inline std::string Search(Wiring wiring, uint32_t& tried, uint32_t& counterexamples)
 {
     std::string first;
     counterexamples = 0;
     std::mt19937 random(SEARCH_SEED);
-    std::uniform_int_distribution<uint32_t> length(1, SEARCH_LENGTH);
-    std::uniform_int_distribution<uint32_t> percent(0, 99);
-    std::uniform_int_distribution<uint32_t> other(0, EVENT_COUNT - 2);
     for (tried = 1; tried <= SEARCH_SEQUENCES; ++tried)
     {
-        std::vector<Event> events;
-        for (uint32_t i = length(random); i > 0; --i)
-        {
-            uint32_t const pick = other(random);
-            Event const event = static_cast<Event>(pick >= static_cast<uint32_t>(Event::Update) ? pick + 1 : pick);
-            events.push_back(percent(random) < UPDATE_SHARE_PERCENT ? Event::Update : event);
-        }
+        std::vector<Event> const events = RandomEvents(random);
         std::string const fault = Run(wiring, events);
         if (fault.empty())
             continue;
@@ -729,6 +935,109 @@ inline void CheckSearch(Checker& checker)
                  " counterexamples" + (today.empty() ? "" : ", the first at " + today));
     checker.Check(found == 0, "no counterexample: " + today);
 }
+// Every end of a run, by kind, and its fault
+inline std::string EndsOf(Wiring wiring, std::vector<Event> const& events)
+{
+    BotModel bot(wiring);
+    for (Event event : events)
+        bot.Apply(event);
+    bot.Drain();
+    std::string ends = bot.FaultText();
+    for (VisitKind kind : KINDS)
+        for (size_t end = 0; end < VISIT_END_COUNT; ++end)
+            ends += "," + std::to_string(bot.Ended(kind, static_cast<VisitEnd>(end)));
+    return ends;
+}
+
+// The driver's one state changes no end (consolidation CS28): every search sequence ends alike, faults included, with
+// the kinds on the driver and with separate states
+inline void CheckOneState(Checker& checker)
+{
+    std::mt19937 random(SEARCH_SEED);
+    uint32_t differ = 0;
+    std::string first;
+    for (uint32_t tried = 1; tried <= SEARCH_SEQUENCES; ++tried)
+    {
+        std::vector<Event> const events = RandomEvents(random);
+        if (EndsOf(TODAY, events) == EndsOf(SEPARATE_STATES, events))
+            continue;
+        if (!differ++)
+            first = "sequence " + std::to_string(tried) + " [" + Describe(events) + "]";
+    }
+    checker.Note("one state against separate states (seed " + std::to_string(SEARCH_SEED) +
+                 "): " + std::to_string(SEARCH_SEQUENCES) + " sequences, " + std::to_string(differ) +
+                 " end differently" + (first.empty() ? "" : ", the first at " + first));
+    checker.Check(differ == 0, "the one state ends every sequence as separate states do: " + first);
+}
+
+// The one action and trigger change no end (consolidation CS28f): every search sequence ends alike, faults included,
+// with one stepper for the driver's kinds and with a stepper per kind
+inline void CheckOneStepper(Checker& checker)
+{
+    std::mt19937 random(SEARCH_SEED);
+    uint32_t differ = 0;
+    std::string first;
+    for (uint32_t tried = 1; tried <= SEARCH_SEQUENCES; ++tried)
+    {
+        std::vector<Event> const events = RandomEvents(random);
+        if (EndsOf(TODAY, events) == EndsOf(STEPPER_PER_KIND, events))
+            continue;
+        if (!differ++)
+            first = "sequence " + std::to_string(tried) + " [" + Describe(events) + "]";
+    }
+    checker.Note("one stepper against a stepper per kind (seed " + std::to_string(SEARCH_SEED) +
+                 "): " + std::to_string(SEARCH_SEQUENCES) + " sequences, " + std::to_string(differ) +
+                 " end differently" + (first.empty() ? "" : ", the first at " + first));
+    checker.Check(differ == 0, "the one stepper ends every sequence as a stepper per kind does: " + first);
+}
+
+// A visit's steps over `moves` planned items, the refused one (counted from 1; 0 none) leaving the plan: the moves each
+// step made until the step that ends the visit
+inline std::vector<uint32_t> BankSteps(uint32_t moves, uint32_t refusedAt)
+{
+    std::vector<uint32_t> steps;
+    uint32_t left = moves;
+    uint32_t tried = 0;
+    bool goesOn = true;
+    while (goesOn && steps.size() <= moves + 1)
+    {
+        uint32_t made = 0;
+        goesOn = RunBankStep(
+            [&]
+            {
+                if (!left)
+                    return BankMove::NoneLeft;
+                --left;
+                if (++tried == refusedAt)
+                    return BankMove::Stopped;
+                ++made;
+                return BankMove::Moved;
+            });
+        steps.push_back(made);
+    }
+    return steps;
+}
+
+// The bank visit's moves per step (NR.15)
+inline void CheckBankSteps(Checker& checker)
+{
+    auto const check = [&](uint32_t moves, uint32_t refusedAt, std::vector<uint32_t> const& expected)
+    {
+        std::vector<uint32_t> const steps = BankSteps(moves, refusedAt);
+        std::string made;
+        for (uint32_t step : steps)
+            made += (made.empty() ? "" : ",") + std::to_string(step);
+        checker.Check(steps == expected, "a visit of " + std::to_string(moves) + " moves, refusal at " +
+                                             std::to_string(refusedAt) + ": moves per step " + made);
+    };
+    check(0, 0, {0});
+    check(1, 0, {1});
+    check(8, 0, {8, 0});
+    check(30, 0, {8, 8, 8, 6});
+    check(30, 11, {8, 2, 8, 8, 3});  // the refusal ends the second step after two moves
+    check(8, 8, {7, 0});
+}
+
 }  // namespace VisitLifecycleDetail
 
 // Runs every scenario; returns the checks run and failed
@@ -738,8 +1047,12 @@ inline VisitLifecycleDetail::Result RunVisitLifecycleSelftest(std::vector<std::s
     Result result;
     Checker checker(lines, result);
     CheckWords(checker);
+    CheckRenewal(checker);
+    CheckBankSteps(checker);
     CheckEveryStateAndEvent(checker);
     CheckSearch(checker);
+    CheckOneState(checker);
+    CheckOneStepper(checker);
     lines.push_back("VISIT lifecycle selftest: " + std::to_string(result.checks) + " checks, " +
                     std::to_string(result.failed) + " failed" + (result.failed ? "" : " (PASS)"));
     return result;

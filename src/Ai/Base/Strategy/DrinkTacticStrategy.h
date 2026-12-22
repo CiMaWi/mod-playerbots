@@ -22,7 +22,7 @@ class PlayerbotAI;
 // The Drink tactic (G3b, PLAN 3.15; numbers DrinkConfig, policy ArenaDrink.h; code in DrinkTacticStrategy.cpp).
 
 // "tactic drink": "prep drink" and "safe to drink" -> the drinks, in the battleground non-combat engine and the
-// combat engine (the safe-window break), with the Drink tactic enabled or the harness on
+// combat engine (the safe-window break), for a bot whose mask holds the Drink tactic
 class TacticDrinkStrategy : public Strategy
 {
 public:

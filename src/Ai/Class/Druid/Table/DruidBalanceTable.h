@@ -1,0 +1,50 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef PLAYERBOTS_DRUIDBALANCETABLE_H
+#define PLAYERBOTS_DRUIDBALANCETABLE_H
+
+#include "DruidRows.h"
+#include "SpecTable.h"
+#include "Strategy.h"
+
+// The Balance druid's combat (combat-foundation CFK12), one table at every level: rows in band order, the rotation in
+// the old list's order; Moonkin Form heads the Move band and stands unknown below its talent. The role's flee answers
+// an enemy too close
+
+namespace druid
+{
+inline constexpr auto BalanceRows = spec::Rows(
+    // Survive, Dispel
+    BarkskinRow, CureRows,
+    // Move, at its head: Moonkin Form; Typhoon to make room from an enemy in melee (option "aoe")
+    spec::Form("moonkin form"),
+    spec::MoveTool("typhoon", spec::Purpose::Escape).Instead("enemy within melee").Option("aoe"),
+    // Flight (awareness AS12b): the move tools, the racials, the hinders
+    race::RaceRows,
+    // Rotation, at its head: Force of Nature's treants, their stance set and spells toggled (option "boost",
+    // INTERFACE 15.6)
+    spec::Pet("set pet stance").Instead("new pet").Option("boost"),
+    spec::Pet("toggle pet spell").Instead("new pet").Option("boost"),
+    // Rotation
+    CcRows, GraspRow, spec::Renewal("faerie fire", Subject::Target), RebirthRow,
+    spec::Recover("innervate", spec::ManaTier::Medium), race::RaceCooldownRows,
+    spec::Cooldown("force of nature", spec::CooldownUse::Damage).Option("boost"),
+    spec::Cooldown("starfall", spec::CooldownUse::Damage).When(spec::Trigger("starfall")).Option("aoe"), HurricaneRows,
+    // Eclipse: Wrath on the solar, Starfire on the lunar
+    spec::Proc("wrath", "eclipse (solar)", spec::Subject::Target),
+    spec::Proc("starfire", "eclipse (lunar)", spec::Subject::Target),
+    spec::Renewal("insect swarm", Subject::TargetMine), spec::Renewal("moonfire", Subject::TargetMine),
+    // the old defaults: Starfire, Wrath wherever Starfire's eclipse window refuses
+    spec::Spender("starfire"), spec::Spender("wrath"), SwarmOnAttackerRow, MoonfireOnAttackerRow,
+    // Filler
+    FillerRow);
+
+inline constexpr spec::Table BalanceTable{"balance", spec::Role::Ranged, STRATEGY_TYPE_DPS | STRATEGY_TYPE_RANGED,
+                                          BalanceRows};
+}  // namespace druid
+
+#endif

@@ -33,7 +33,7 @@ public:
     AiNamedObject(PlayerbotAI* botAI, std::string const name) : AiObject(botAI), name(name) {}
 
 public:
-    virtual std::string const getName() { return name; }
+    virtual std::string const& getName() { return name; }
 
 protected:
     std::string const name;
@@ -194,33 +194,11 @@ protected:
         bool IsActive() override;                                       \
     }
 
-#define PROTECT_TRIGGER(clazz, spell)                                   \
-    class clazz : public ProtectPartyMemberTrigger                      \
-    {                                                                   \
-    public:                                                             \
-        clazz(PlayerbotAI* botAI) : ProtectPartyMemberTrigger(botAI) {} \
-    }
-
 #define DEFLECT_TRIGGER(clazz, spell)                                    \
     class clazz : public DeflectSpellTrigger                             \
     {                                                                    \
     public:                                                              \
         clazz(PlayerbotAI* botAI) : DeflectSpellTrigger(botAI, spell) {} \
-    }
-
-#define BOOST_TRIGGER(clazz, spell)                               \
-    class clazz : public BoostTrigger                             \
-    {                                                             \
-    public:                                                       \
-        clazz(PlayerbotAI* botAI) : BoostTrigger(botAI, spell) {} \
-    }
-
-#define BOOST_TRIGGER_A(clazz, spell)                             \
-    class clazz : public BoostTrigger                             \
-    {                                                             \
-    public:                                                       \
-        clazz(PlayerbotAI* botAI) : BoostTrigger(botAI, spell) {} \
-        bool IsActive() override;                                 \
     }
 
 #define INTERRUPT_HEALER_TRIGGER(clazz, spell)                                   \
@@ -405,13 +383,6 @@ protected:
     {                                                                            \
     public:                                                                      \
         clazz(PlayerbotAI* botAI) : CastCrowdControlSpellAction(botAI, spell) {} \
-    }
-
-#define PROTECT_ACTION(clazz, spell)                                        \
-    class clazz : public CastProtectSpellAction                             \
-    {                                                                       \
-    public:                                                                 \
-        clazz(PlayerbotAI* botAI) : CastProtectSpellAction(botAI, spell) {} \
     }
 
 #define BEGIN_SPELL_ACTION(clazz, name)  \

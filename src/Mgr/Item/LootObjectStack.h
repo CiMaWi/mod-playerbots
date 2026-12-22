@@ -11,6 +11,7 @@
 #include <chrono>
 #include <string_view>
 
+#include "ChestRules.h"
 #include "LootInteraction.h"
 #include "ObjectGuid.h"
 
@@ -50,7 +51,11 @@ public:
     LootObject& operator=(LootObject const& other) = default;
 
     bool IsEmpty() { return !guid; }
-    bool IsLootPossible(Player* bot);
+    // refreshed: the caller built or refreshed this object just now and nothing ran since, so the refresh the test
+    // makes would read the same state; one whose refresh rolled the loot table (Rolled) is refreshed again (LG8)
+    bool IsLootPossible(Player* bot, bool refreshed = false);
+    // The last refresh rolled the loot table: its result may differ between two refreshes of the same state
+    bool Rolled() const { return _rolled; }
     // True when the bot is within the server's interaction range for this target: the core
     // creature range for corpses, or the gameobject's own type/display/spell based range.
     bool IsAtInteractDistance(Player* bot);
@@ -62,6 +67,9 @@ public:
     uint32 skillId;
     uint32 reqSkillValue;
     uint32 reqItem;
+    // A chest the chest rule took (QT41): fetched from afar, so the bot's height is no test (the walk and the open
+    // decide); set by the stack's pick, carried by the loot target
+    bool chest = false;
 
     static bool IsNeededForQuest(Player* bot, uint32 itemId);
     // An item the quest drops for its holder that no objective names (quest_template ItemDrop): wanted below its
@@ -70,11 +78,14 @@ public:
 
 private:
     void AddLockRequirement(LootLockRequirement const& requirement);
+    // GetWorldObject without its refresh
+    WorldObject* FindWorldObject(Player* bot);
 
     std::array<LootLockRequirement, MAX_LOOT_LOCK_REQUIREMENTS> _lockRequirements;
     uint8 _lockRequirementCount = 0;
     uint32 _lockType = 0;
     bool _hasUnsupportedLockRequirement = false;
+    bool _rolled = false;
 };
 
 class LootTarget
@@ -93,6 +104,8 @@ public:
 public:
     ObjectGuid guid;
     time_t asOfTime;
+    LootInteraction::LeftForRoom left;
+    float reach{0.0f};  // the yards the target may be fetched from beyond the loot distance (GatherPassBy), 0: none
 
 private:
     std::chrono::steady_clock::time_point _retryUntil;
@@ -110,7 +123,7 @@ class LootObjectStack
 public:
     LootObjectStack(Player* bot) : bot(bot) {}
 
-    bool Add(ObjectGuid guid);
+    bool Add(ObjectGuid guid, float reach = 0.0f);
     void Remove(ObjectGuid guid);
     void Clear();
     LootObject GetLoot(float maxDistance = 0);
@@ -124,20 +137,37 @@ public:
     void BeginLoot(ObjectGuid guid, uint32 now);
     bool OwnsCast(Spell const* spell) const;
     bool LootOpened(ObjectGuid guid);
-    void CompleteResponse(ObjectGuid guid, uint32 gold, uint32 stored);
+    // keepsEmpty: a corpse with nothing stored waits like a game object (a dungeon key left for a human, #3102)
+    void CompleteResponse(ObjectGuid guid, uint32 gold, uint32 stored, bool leftForRoom, bool keepsEmpty = false);
     bool AcceptUnsolicitedLoot(ObjectGuid guid);
     void Cancel(std::string_view reason);
     void Observe(uint32 now, bool canMove);
     bool ConsumeExpiry() { return LootInteraction::ConsumeExpiry(_interaction, *this); }
     void Trace(std::string_view event, std::string_view detail);
-    void DeferLoot(ObjectGuid guid);
+    // A failed attempt: the target waits before its next one. leftFor names the failure (walk: not reached, open: not
+    // opened; empty: a fight or a move away, no failure): a chest the chest rule took is then left for the stay
+    void DeferLoot(ObjectGuid guid, std::string_view leftFor = {});
     bool CanAttemptLoot(ObjectGuid guid) const;
+    // True when the bot already left an item of this target for lack of room (its worth was counted then)
+    bool WasLeft(ObjectGuid guid) const;
+    // The yards a target may be fetched from beyond the loot distance (the pass-by gate's, GatherPassBy), 0: none
+    float Reach(ObjectGuid guid) const;
+
+    // The chest rule (QT41, ChestRules.h): the stay it runs in, 0 while it is off (no work status, a trip held, a
+    // flight); a new stay forgets the last one's chests and takes their reach
+    uint32 ChestStay();
+    bool MetChest(ObjectGuid guid) const { return _chests.Met(guid.GetRawValue()); }
+    bool TakenChest(ObjectGuid guid) const { return _chests.Taken(guid.GetRawValue()); }
+    void TakeChest(ObjectGuid guid, float reach);
+    void RefuseChest(ObjectGuid guid);
 
 private:
     LootObject GetNearest(float maxDistance = 0);
     bool IsDeferred(ObjectGuid guid) const;
+    void LeaveLoot(ObjectGuid guid, uint32 stored);
     void Finish();
     void ClearSelection(ObjectGuid guid);
+    void Unreach(ObjectGuid guid);
 
     Player* bot;
     LootTargetList availableLoot;
@@ -147,6 +177,7 @@ private:
     uint32 _interactionInstance = 0;
     uint32 _castSpellId = 0;
     bool _encounterInteraction = false;
+    ChestRules::Ledger _chests;
 };
 
 #endif

@@ -7,13 +7,20 @@
 #ifndef _PLAYERBOT_PLANNERPOOLSELFTEST_H
 #define _PLAYERBOT_PLANNERPOOLSELFTEST_H
 
+#include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
+#include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "GoalModel.h"
 #include "PlannerPool.h"
+#include "PlannerRouteCost.h"
+#include "TravelGraph.h"
 
 // The planner pool's checks (PlannerPool.h), shared by tests/planner-pool-selftest.cpp and
 // `playerbots planner selftest` (PlannerService.cpp); only they include this header.
@@ -39,14 +46,14 @@ inline std::optional<Payload> PoolTestCompute(Snapshot const& snapshot)
     for (std::uint32_t const word : snapshot.taxiMask)
         mix(word);
     auto plan = std::make_shared<Goals::GoalPlan>();
-    plan->hub = static_cast<std::uint32_t>(hash ^ (hash >> 32));
-    return Payload{GoalsAnswer{std::move(plan)}};
+    plan->gatherRefusedItem = static_cast<std::uint32_t>(hash ^ (hash >> 32));
+    return Payload{GoalsAnswer{std::move(plan), nullptr, nullptr}};
 }
 
 // The pool's checks (tests/planner-pool-selftest.cpp, `playerbots planner selftest`): queue semantics with a gated
-// worker, expiry, failures, Stop, every Recheck verdict and its limits, the counter sums, then 4 submitter threads x
-// botsPerThread bots on 2 workers (every result equals the single-thread computation, none lost, none for the wrong
-// bot, an older job never overwrites a newer result), Post tasks run once, IsWorkerThread, the snapshot sizes.
+// worker, a queue without a cap, expiry, failures, Stop, every Recheck verdict, the counter sums, then 4 submitter
+// threads x botsPerThread bots on 2 workers (every result equals the single-thread computation, none lost, none for the
+// wrong bot, an older job never overwrites a newer result), Post tasks run once, IsWorkerThread, the snapshot sizes.
 // Returns the number of checks
 inline std::uint32_t PoolSelftest(std::vector<std::string>& failures, std::vector<std::string>& notes,
                                   std::uint32_t botsPerThread)
@@ -58,7 +65,7 @@ inline std::uint32_t PoolSelftest(std::vector<std::string>& failures, std::vecto
     constexpr std::uint32_t RACE_ROUNDS = 49;
     constexpr std::uint32_t TASKS = 100;
     constexpr std::uint32_t SHORT_KEEP_MS = 50;
-    constexpr std::size_t SMALL_QUEUE = 4;
+    constexpr std::size_t QUEUED_BOTS = 5;
     constexpr std::size_t WORST_BYTES = 16 * 1024;
     constexpr std::size_t TYPICAL_BYTES = 8 * 1024;
 
@@ -96,10 +103,10 @@ inline std::uint32_t PoolSelftest(std::vector<std::string>& failures, std::vecto
     auto const checksum = [](Result const& result) -> std::uint64_t
     {
         GoalsAnswer const* answer = std::get_if<GoalsAnswer>(&result.payload);
-        return answer && answer->plan ? answer->plan->hub : 0;
+        return answer && answer->plan ? answer->plan->gatherRefusedItem : 0;
     };
     auto const expected = [&makeSnapshot, &checksum](std::uint64_t bot, std::uint32_t version) -> std::uint64_t
-    { return checksum(Result{0, 0, 0, {}, JobKind::Goals, *PoolTestCompute(makeSnapshot(bot, version))}); };
+    { return checksum(Result{0, 0, 0, JobKind::Goals, *PoolTestCompute(makeSnapshot(bot, version))}); };
     auto const waitFor = [](auto const& condition)
     {
         auto const until = std::chrono::steady_clock::now() + DEADLINE;
@@ -126,9 +133,10 @@ inline std::uint32_t PoolSelftest(std::vector<std::string>& failures, std::vecto
         check(!PlannerPool::IsWorkerThread(), "IsWorkerThread is false on the test thread");
     }
 
-    // b) One gated worker: replace in place, the cap drops the oldest waiting job, the fast path, the sums
+    // b) One gated worker: replace in place (the bot keeps its place in the queue), a queue without a cap that drops
+    // nobody, Outstanding, the fast path, the sums
     {
-        PlannerPool pool(SMALL_QUEUE);
+        PlannerPool pool;
         pool.Start(1);
         std::atomic<bool> entered{false};
         std::atomic<bool> open{false};
@@ -148,8 +156,32 @@ inline std::uint32_t PoolSelftest(std::vector<std::string>& failures, std::vecto
             pool.Submit(bot, job(bot, 1));
         PoolStats const queued = pool.Stats();
         check(queued.replaced == 1, "a newer job replaces the bot's waiting one");
-        check(queued.dropped == 1 && queued.waiting == SMALL_QUEUE, "the cap drops the oldest waiting job");
-        check(queued.peakWaiting == SMALL_QUEUE, "the peak queue depth");
+        check(queued.dropped == 0 && queued.waiting == QUEUED_BOTS, "every waiting bot keeps its job: no cap");
+        check(queued.peakWaiting == QUEUED_BOTS, "the peak queue depth");
+        check(pool.Outstanding(1) && pool.Outstanding(2) && !pool.Outstanding(99),
+              "Outstanding: a running job and a waiting one, not a bot without a job");
+        // The replaced job runs in its old place, before the bots that came after it: the order the results are made
+        std::vector<std::uint64_t> made;
+        std::mutex madeMutex;
+        for (std::uint64_t bot = 3; bot <= 6; ++bot)
+            pool.Submit(bot, job(bot, 1,
+                                 [&made, &madeMutex](Snapshot const& snapshot) -> std::optional<Payload>
+                                 {
+                                     {
+                                         std::lock_guard<std::mutex> lock(madeMutex);
+                                         made.push_back(snapshot.bot);
+                                     }
+                                     return PoolTestCompute(snapshot);
+                                 }));
+        pool.Submit(2, job(2, 3,
+                           [&made, &madeMutex](Snapshot const& snapshot) -> std::optional<Payload>
+                           {
+                               {
+                                   std::lock_guard<std::mutex> lock(madeMutex);
+                                   made.push_back(snapshot.bot);
+                               }
+                               return PoolTestCompute(snapshot);
+                           }));
         open = true;
         std::vector<std::uint64_t> const kept = {1, 3, 4, 5, 6};
         std::size_t got = 0;
@@ -165,8 +197,16 @@ inline std::uint32_t PoolSelftest(std::vector<std::string>& failures, std::vecto
                           }
                       return got == kept.size();
                   }),
-              "every kept job's result arrives");
-        check(!pool.TryTake(2), "the dropped bot gets no result");
+              "every other job's result arrives");
+        std::optional<Result> replaced;
+        check(waitFor([&] { return (replaced = pool.TryTake(2)).has_value(); }) && replaced->stateVersion == 3,
+              "the replaced bot gets its newest job's result");
+        {
+            std::lock_guard<std::mutex> lock(madeMutex);
+            check(made == std::vector<std::uint64_t>{2, 3, 4, 5, 6},
+                  "a job replaced again and again keeps its place in the queue (mutant: it goes to the back)");
+        }
+        check(!pool.Outstanding(2), "Outstanding: nothing once the result is taken");
         sums(pool.Stats(), "gated queue");
     }
 
@@ -212,7 +252,7 @@ inline std::uint32_t PoolSelftest(std::vector<std::string>& failures, std::vecto
 
     // c) Expiry, failures and Stop dropping waiting jobs
     {
-        PlannerPool pool(QUEUE_MAX, SHORT_KEEP_MS);
+        PlannerPool pool(SHORT_KEEP_MS);
         pool.Start(1);
         pool.Submit(7, job(7, 1));
         pool.Submit(8, job(8, 1, [](Snapshot const&) -> std::optional<Payload> { return std::nullopt; }));
@@ -223,6 +263,7 @@ inline std::uint32_t PoolSelftest(std::vector<std::string>& failures, std::vecto
         PoolStats const stats = pool.Stats();
         check(stats.expired == 1, "the old result counts as expired");
         check(pool.ForgetExpired(7) && !pool.ForgetExpired(7), "the expiry is told to its bot once");
+        check(!pool.Outstanding(7) && !pool.Outstanding(8), "Outstanding: not an expired result, not a failed job");
         check(!pool.ForgetExpired(8), "a failed job's bot learns of no expired result");
         check(stats.failures == 2, "a job returning none and one throwing count as failures");
         sums(stats, "expiry and failures");
@@ -259,39 +300,23 @@ inline std::uint32_t PoolSelftest(std::vector<std::string>& failures, std::vecto
         sums(pool.Stats(), "stop");
     }
 
-    // d) Recheck: every verdict and the limits
+    // d) Recheck: every verdict. A result is refused for the bot's situation only: it has no age and no place
     {
         Result result;
         result.stateVersion = 3;
         result.takenMs = 1000;
-        result.position = {0, 0.0f, 0.0f, 0.0f};
-        Limits const limits{STALE_MS, RECHECK_YARDS};
-        CurrentState now{true, 3, {0, 0.0f, 0.0f, 0.0f}, 1000};
-        check(Recheck(result, now, limits) == Verdict::Use, "recheck: unchanged is used");
+        CurrentState now{true, 3};
+        check(Recheck(result, now) == Verdict::Use, "recheck: unchanged is used");
         CurrentState dead = now;
         dead.alive = false;
-        check(Recheck(result, dead, limits) == Verdict::Dead, "recheck: dead");
+        check(Recheck(result, dead) == Verdict::Dead, "recheck: dead");
         CurrentState version = now;
         version.stateVersion = 4;
-        check(Recheck(result, version, limits) == Verdict::Version, "recheck: state version changed");
-        CurrentState edge = now;
-        edge.position = {0, 60.0f, 80.0f, 0.0f};  // exactly RECHECK_YARDS
-        check(Recheck(result, edge, limits) == Verdict::Use, "recheck: exactly at the yards limit is used");
-        edge.position.y = 80.5f;
-        check(Recheck(result, edge, limits) == Verdict::Position, "recheck: beyond the yards limit");
-        CurrentState otherMap = now;
-        otherMap.position.map = 1;
-        check(Recheck(result, otherMap, limits) == Verdict::Position, "recheck: another map");
-        CurrentState age = now;
-        age.nowMs = 1000 + STALE_MS;
-        check(Recheck(result, age, limits) == Verdict::Use, "recheck: exactly at the age limit is used");
-        age.nowMs = 1001 + STALE_MS;
-        check(Recheck(result, age, limits) == Verdict::Age, "recheck: older than the age limit");
-        Result wrapped = result;
-        wrapped.takenMs = 0xFFFFFF00u;
-        CurrentState afterWrap = now;
-        afterWrap.nowMs = 0x100u;
-        check(Recheck(wrapped, afterWrap, limits) == Verdict::Use, "recheck: across the clock's wrap");
+        check(Recheck(result, version) == Verdict::Version, "recheck: state version changed");
+        // Mutants: an age limit or a distance limit would refuse this plan, as before the 5000-bot night
+        Result old = result;
+        old.takenMs = 0;
+        check(Recheck(old, now) == Verdict::Use, "recheck: a plan is used whatever its age and the bot's way since");
     }
 
     // e) Threads: SUBMITTERS threads x botsPerThread bots on WORKERS workers, then the older/newer race, Post tasks
@@ -422,6 +447,111 @@ inline std::uint32_t PoolSelftest(std::vector<std::string>& failures, std::vecto
         Snapshot const copied = known;
         check(copied.mailWaiting == 3 && copied.bankDueWorth == 4500 && copied.bankFreeSlots == 28,
               "a copied snapshot keeps the mail and bank fields");
+    }
+
+    // g) The route cost on a worker from the snapshot alone (planning WN1a): a job prices a way over a fixture road
+    //    from its snapshot's route view, and the price is the same search run on this thread
+    {
+        constexpr std::uint32_t ROAD_NODES = 6;
+        constexpr float ROAD_STEP = 100.0f;
+        constexpr float MILLIS = 1000.0f;
+        TravelGraph graph;
+        TravelGraphBuilder builder;
+        for (std::uint32_t node = 1; node <= ROAD_NODES; ++node)
+        {
+            builder.AddNode(node, "road", 0, ROAD_STEP * static_cast<float>(node), 0.0f, 0.0f);
+            for (std::uint32_t const other : {node - 1, node + 1})
+                if (other >= 1 && other <= ROAD_NODES)
+                {
+                    TravelGraphBuilder::LinkRow row;
+                    row.fromId = node;
+                    row.toId = other;
+                    row.type = 1;
+                    row.distance = ROAD_STEP;
+                    builder.AddLink(row);
+                }
+        }
+        std::string error;
+        bool built = builder.EndLinks(error);
+        builder.AddPoint(1, 2, 0, 0, ROAD_STEP, 0.0f, 0.0f);
+        built = built && builder.Finish(graph, error);
+        graph.Publish(0, 0);
+        check(built, "g: the fixture road builds " + error);
+        Place const goal{0, ROAD_STEP * ROAD_NODES, 0.0f, 0.0f};
+        std::atomic<bool> onWorker{false};
+        Compute const priced = [&graph, &goal, &onWorker](Snapshot const& snapshot) -> std::optional<Payload>
+        {
+            onWorker = PlannerPool::IsWorkerThread();
+            TravelCost const travel =
+                RouteCost::Hook(std::make_shared<RouteCost>(graph, snapshot.route, RouteCostInputs{}));
+            float const seconds = travel ? travel(snapshot.position, goal) : NO_ROUTE_SECONDS;
+            auto plan = std::make_shared<Goals::GoalPlan>();
+            plan->gatherRefusedItem = seconds < 0.0f ? 0 : static_cast<std::uint32_t>(std::lround(seconds * MILLIS));
+            return Payload{GoalsAnswer{std::move(plan), nullptr, nullptr}};
+        };
+        Snapshot snapshot = makeSnapshot(1, 1);
+        snapshot.position = {0, 0.0f, 0.0f, 0.0f};
+        snapshot.route.position = RoutePoint(snapshot.position);
+        TravelRoute::Result const here = TravelRoute::Search(
+            graph, TravelRoute::Request(snapshot.route, RoutePoint(goal)), TravelRoute::StuckEdges{}, {});
+        PlannerPool pool;
+        pool.Start(1);
+        pool.Submit(1, Job{JobKind::Goals, snapshot, priced});
+        std::optional<Result> answer;
+        check(waitFor([&] { return (answer = pool.TryTake(1)).has_value(); }), "g: the priced job's result arrives");
+        check(onWorker.load(), "g: the route cost runs on the worker");
+        check(here.ok && answer &&
+                  checksum(*answer) == static_cast<std::uint64_t>(std::lround(here.totalSeconds * MILLIS)),
+              "g: the worker's price from the snapshot is the route's seconds");
+        notes.push_back("route cost on a worker: " + std::to_string(answer ? checksum(*answer) : 0) + " ms, " +
+                        "the same search here " + std::to_string(here.totalSeconds) + " s");
+        pool.Stop();
+    }
+
+    // h) Logic cost LG17: a finished job leaves one mark for its own bot, read once and by no other bot; it goes with
+    // its result (taken, superseded, expired)
+    {
+        PlannerPool pool;
+        pool.Start(1);
+        check(!pool.TakeFinishedMark(1), "h: no result, no mark (the fast path)");
+        pool.Submit(1, job(1, 1));
+        check(waitFor([&pool] { return pool.Stats().results == 1; }), "h: the job's result is stored");
+        check(!pool.TakeFinishedMark(2), "h: another bot does not read the mark");
+        check(pool.TakeFinishedMark(1), "h: its own bot reads the mark");
+        check(!pool.TakeFinishedMark(1), "h: the mark is read once");
+        check(pool.TryTake(1).has_value(), "h: the result stays for its bot after the mark is read");
+        pool.Submit(3, job(3, 1));
+        check(waitFor([&pool] { return pool.Stats().results == 1; }), "h: the second bot's result is stored");
+        check(pool.TryTake(3).has_value() && !pool.TakeFinishedMark(3), "h: a taken result leaves no mark");
+        pool.Submit(4, job(4, 1));
+        check(waitFor([&pool] { return pool.Stats().results == 1; }), "h: the third bot's first result is stored");
+        std::atomic<bool> open{false};
+        Compute const gated = [&open](Snapshot const& snapshot) -> std::optional<Payload>
+        {
+            while (!open)
+                std::this_thread::yield();
+            return PoolTestCompute(snapshot);
+        };
+        pool.Submit(4, job(4, 2, gated));
+        check(!pool.TakeFinishedMark(4), "h: a superseded result's mark goes with it");
+        open = true;
+        check(waitFor([&pool] { return pool.Stats().results == 1; }), "h: the newer job's result is stored");
+        check(pool.TakeFinishedMark(4), "h: the newer job's result has its own mark");
+        std::optional<Result> const newer = pool.TryTake(4);
+        check(newer && newer->stateVersion == 2, "h: the mark was the newer job's");
+        sums(pool.Stats(), "h: marks");
+        pool.Stop();
+    }
+    {
+        PlannerPool pool(SHORT_KEEP_MS);
+        pool.Start(1);
+        pool.Submit(5, job(5, 1));
+        check(waitFor([&pool] { return pool.Stats().run == 1; }), "h: the job runs");
+        std::this_thread::sleep_for(std::chrono::milliseconds(SHORT_KEEP_MS * 3));
+        check(!pool.TakeFinishedMark(5), "h: an expired result leaves no mark");
+        check(!pool.TryTake(5), "h: the expired result is not taken");
+        sums(pool.Stats(), "h: an expired mark");
+        pool.Stop();
     }
     return checks;
 }

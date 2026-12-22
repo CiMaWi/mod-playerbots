@@ -19,9 +19,9 @@
 
 #include "BotTraitMgr.h"
 #include "CellImpl.h"
-#include "CensusMgr.h"
 #include "Chat.h"
 #include "Creature.h"
+#include "EventLog.h"
 #include "FleeRules.h"
 #include "GameGraveyard.h"
 #include "GhostWait.h"
@@ -42,6 +42,7 @@
 #include "StringFormat.h"
 #include "TestConstraints.h"
 #include "Timer.h"
+#include "World.h"
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
 #include "WorldPvp.h"
@@ -54,7 +55,6 @@ namespace
 // death's second row carries the victim's plain join threshold. The engaged row: id the value at the rising engaged
 // edge, amount 1 for a PvpTest forced fighter (pvptest), else 0. The disengaged row on the falling edge: id the value
 // there, amount the whole seconds engaged (rounded to the nearest); none for a forced fighter
-constexpr char const* EVENT_ENTHUSIASM = "PvpEnthusiasm";
 constexpr char const* SOURCE_DEATH_JOIN = "death_join";
 constexpr char const* SOURCE_ENGAGED = "engaged";
 constexpr char const* SOURCE_DISENGAGED = "disengaged";
@@ -304,7 +304,7 @@ void RecordEngaged(Player* bot, bool onSight, BotEnthusiasm const& state, uint32
 {
     if (!WorldLog::Active())
         return;
-    EventLog::Emit(bot, EVENT_ENTHUSIASM, SOURCE_ENGAGED,
+    EventLog::Emit(bot, EventLog::EventType::PvpEnthusiasm, SOURCE_ENGAGED,
                    static_cast<uint32>(std::lround(std::max(0.0, ValueAt(state, nowMs, values)))), onSight ? 1 : 0);
 }
 
@@ -318,7 +318,7 @@ void RecordDisengaged(Player* bot, bool onSight, BotEnthusiasm const& state, uin
 {
     if (!WorldLog::Active() || onSight)
         return;
-    EventLog::Emit(bot, EVENT_ENTHUSIASM, SOURCE_DISENGAGED,
+    EventLog::Emit(bot, EventLog::EventType::PvpEnthusiasm, SOURCE_DISENGAGED,
                    static_cast<uint32>(std::lround(std::max(0.0, ValueAt(state, nowMs, values)))),
                    static_cast<int64>(std::lround(static_cast<uint32>(nowMs - startMs) / 1000.0)));
 }
@@ -477,10 +477,10 @@ void EditOne(Player* player, EditCause cause, uint32 nowMs, EnthusiasmValues con
         return;
     double const before = EditBy(state, cause, nowMs, values);
     double const after = ValueAt(state, nowMs, values);
-    EventLog::Emit(player, EVENT_ENTHUSIASM, Word(cause), static_cast<uint32>(std::lround(before)),
+    EventLog::Emit(player, EventLog::EventType::PvpEnthusiasm, Word(cause), static_cast<uint32>(std::lround(before)),
                    static_cast<int64>(std::lround(after)));
     if (cause == EditCause::Death)
-        EventLog::Emit(player, EVENT_ENTHUSIASM, SOURCE_DEATH_JOIN, 0,
+        EventLog::Emit(player, EventLog::EventType::PvpEnthusiasm, SOURCE_DEATH_JOIN, 0,
                        static_cast<int64>(
                            std::lround(PlainJoin(state, false, false, state.nearGraveyard, Colour::Yellow, values))));
 }
@@ -544,6 +544,39 @@ public:
 
 bool StartsByRules(PlayerbotAI* botAI) { return StartsByRules(PlaceOf(botAI)); }
 
+bool MayTake(PlayerbotAI* botAI, Unit* unit)
+{
+    // A pet or charm is on its player's side
+    Player* const side = unit->GetCharmerOrOwnerPlayerOrPlayerItself();
+    if (!side)
+        return true;
+    Player* const bot = botAI->GetBot();
+    Map const* const map = bot->GetMap();
+    TakeFacts facts;
+    facts.pvpRealm = sWorld->IsPvPRealm();
+    facts.openWorld = map && !map->Instanceable();
+    facts.battleground = bot->InBattleground() || bot->InArena();
+    facts.duel = bot->duel && bot->duel->Opponent == side;
+    if (MayTakePlayer(facts))
+        return true;
+    // Only the enemy's combat references are read (it is on the bot's map): group members may be on another map's
+    // thread, so they are named by guid
+    auto const fights = [&](ObjectGuid guid)
+    {
+        return guid && (unit->GetCombatManager().IsInCombatWith(guid) ||
+                        (side != unit && side->FindMap() == map && side->GetCombatManager().IsInCombatWith(guid)));
+    };
+    facts.fightsBot = fights(bot->GetGUID()) || fights(bot->GetPetGUID());
+    if (MayTakePlayer(facts))
+        return true;
+    if (Player const* const master = botAI->GetMaster())
+        facts.fightsGroup = fights(master->GetGUID());
+    if (Group const* const group = bot->GetGroup())
+        for (Group::MemberSlot const& slot : group->GetMemberSlots())
+            facts.fightsGroup = facts.fightsGroup || fights(slot.guid);
+    return MayTakePlayer(facts);
+}
+
 bool Reaches(Unit const* bot, Unit const* enemy)
 {
     return InReach(bot->GetPositionZ() - enemy->GetPositionZ(),
@@ -587,7 +620,8 @@ bool NoteEntering(PlayerbotAI* botAI, Player* enemy)
         RecordEntering(bot, note.entering, values, enemy->GetGUID().GetCounter());
     // The start's cost (WP34), with its row: the value before and after
     if (note.charged)
-        EventLog::Emit(bot, EVENT_ENTHUSIASM, Word(EditCause::Start), static_cast<uint32>(std::lround(note.before)),
+        EventLog::Emit(bot, EventLog::EventType::PvpEnthusiasm, Word(EditCause::Start),
+                       static_cast<uint32>(std::lround(note.before)),
                        static_cast<int64>(std::lround(ValueAt(state, nowMs, values))));
     return note.enters;
 }

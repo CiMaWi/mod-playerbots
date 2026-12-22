@@ -5,10 +5,12 @@
  */
 
 #include "AreaTriggerAction.h"
+
 #include "Event.h"
 #include "LastMovementValue.h"
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
+#include "Steering.h"
 #include "Transport.h"
 
 bool ReachAreaTriggerAction::Execute(Event event)
@@ -42,6 +44,8 @@ bool ReachAreaTriggerAction::Execute(Event event)
         return true;
     }
 
+    if (Steering::Refuses(botAI))
+        return false;
     bot->GetMotionMaster()->MovePoint(
         /*id*/ at->map,
         /*coords*/ at->x, at->y, at->z,

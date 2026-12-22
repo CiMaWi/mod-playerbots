@@ -31,17 +31,46 @@ int strcmpi(char const* s1, char const* s2);
 #define GET_PLAYERBOT_AI(object) sPlayerbotsMgr.GetPlayerbotAI(object)
 #define GET_PLAYERBOT_MGR(object) sPlayerbotsMgr.GetPlayerbotMgr(object)
 
-#define AI_VALUE(type, name) context->GetValue<type>(name)->Get()
+// Logic cost LG15: a value read by a string literal looks the name up once per call site: the macro's lambda keeps
+// the site's handle (a function-local static, made at the site's first read) and the context answers by the handle's
+// slot (AiObjectContext::ById). Any other name (a string, a pointer, a char buffer) is read by name as before
+template <class T, std::size_t N, class Site>
+Value<T>* AiValueRead(AiObjectContext* context, char const (&name)[N], Site site)
+{
+    return context->ById<T>(site(name));
+}
+
+template <class T, std::size_t N, class Site>
+Value<T>* AiValueRead(AiObjectContext* context, char (&name)[N], Site /*site*/)
+{
+    return context->GetValue<T>(name);
+}
+
+template <class T, class Name, class Site>
+Value<T>* AiValueRead(AiObjectContext* context, Name const& name, Site /*site*/)
+{
+    return context->GetValue<T>(name);
+}
+
+#define AI_VALUE_SITE(type, name)                                   \
+    AiValueRead<type>(context, name,                                \
+                      [](char const* literal) -> ValueHandle const& \
+                      {                                             \
+                          static ValueHandle const handle(literal); \
+                          return handle;                            \
+                      })
+
+#define AI_VALUE(type, name) AI_VALUE_SITE(type, name)->Get()
 #define AI_VALUE2(type, name, param) context->GetValue<type>(name, param)->Get()
 
-#define AI_VALUE_LAZY(type, name) context->GetValue<type>(name)->LazyGet()
+#define AI_VALUE_LAZY(type, name) AI_VALUE_SITE(type, name)->LazyGet()
 #define AI_VALUE2_LAZY(type, name, param) context->GetValue<type>(name, param)->LazyGet()
 
-#define AI_VALUE_REF(type, name) context->GetValue<type>(name)->RefGet()
+#define AI_VALUE_REF(type, name) AI_VALUE_SITE(type, name)->RefGet()
 
-#define SET_AI_VALUE(type, name, value) context->GetValue<type>(name)->Set(value)
+#define SET_AI_VALUE(type, name, value) AI_VALUE_SITE(type, name)->Set(value)
 #define SET_AI_VALUE2(type, name, param, value) context->GetValue<type>(name, param)->Set(value)
-#define RESET_AI_VALUE(type, name) context->GetValue<type>(name)->Reset()
+#define RESET_AI_VALUE(type, name) AI_VALUE_SITE(type, name)->Reset()
 #define RESET_AI_VALUE2(type, name, param) context->GetValue<type>(name, param)->Reset()
 
 #define PAI_VALUE(type, name) sPlayerbotsMgr.GetPlayerbotAI(player)->GetAiObjectContext()->GetValue<type>(name)->Get()

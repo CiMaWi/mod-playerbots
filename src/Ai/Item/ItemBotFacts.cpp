@@ -13,7 +13,9 @@
 #include "BotKind.h"
 #include "DBCStores.h"
 #include "Item.h"
+#include "ItemOfferRules.h"
 #include "ItemUse.h"
+#include "ItemUseConfig.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -21,6 +23,7 @@
 #include "SpellMgr.h"
 #include "StatsWeightCalculator.h"
 #include "TestConstraints.h"
+#include "Timer.h"
 
 namespace ItemUse
 {
@@ -29,6 +32,32 @@ BotItems& ItemsOf(PlayerbotAI* botAI)
     if (!botAI->botItems)
         botAI->botItems = std::make_unique<BotItems>();
     return *botAI->botItems;
+}
+
+namespace
+{
+// A hold's mark ages out this soon after the groups' code last noted it. The holds note it when their action runs,
+// which is not every tick (lab8 WI21d run 3: at 2 s no place trigger fired at any hold, at 5 s in run 2 all did), so
+// a place may follow a set-out by a few seconds, still only for three gainers within GROUP_OBJECT_YARDS
+constexpr std::uint32_t GROUP_HOLD_FRESH_MS = 5000;
+// A mark this long after the last one begins a new hold
+constexpr std::uint32_t GROUP_HOLD_GAP_MS = 20000;
+}  // namespace
+
+void NoteGroupHold(PlayerbotAI* botAI)
+{
+    BotItems& items = ItemsOf(botAI);
+    std::uint32_t const now = getMSTime();
+    if (!items.holdMs || getMSTimeDiff(items.holdMs, now) > GROUP_HOLD_GAP_MS)
+        items.holdNoted.fill(HOLD_NONE);
+    items.holdMs = now ? now : 1;
+}
+
+bool AtGroupHold(PlayerbotAI* botAI, std::uint8_t kind)
+{
+    BotItems const& items = ItemsOf(botAI);
+    return items.holdMs && getMSTimeDiff(items.holdMs, getMSTime()) <= GROUP_HOLD_FRESH_MS &&
+           kind < items.holdNoted.size() && items.holdNoted[kind] != static_cast<std::uint8_t>(PlaceChoice::Placed);
 }
 
 Role RoleOf(Player* bot)
@@ -64,13 +93,7 @@ BuffWeights WeightsOf(Player* bot, Role role, std::uint32_t anyEntry)
     return weights;
 }
 
-bool InControl(PlayerbotAI* botAI, Player* bot)
-{
-    if (!TestConstraints::SpendsOnItsOwn(botAI->testConstraints))
-        return true;
-    return BotKind::IsPersistentBot(bot) &&
-           InControlCohort(bot->GetGUID().GetCounter(), sPlayerbotAIConfig.ItemUse.ControlShare);
-}
+bool InControl(PlayerbotAI* botAI, Player* bot) { return !TestConstraints::SpendsOnItsOwn(botAI->testConstraints); }
 
 namespace
 {

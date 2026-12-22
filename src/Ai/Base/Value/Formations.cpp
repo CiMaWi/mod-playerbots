@@ -6,9 +6,13 @@
 
 #include "Formations.h"
 #include "Arrow.h"
+#include "ChunkPass.h"
 #include "Event.h"
 #include "Map.h"
+#include "PlayerbotRepository.h"
 #include "Playerbots.h"
+#include "ReachCounter.h"
+#include "ReachRule.h"
 #include "ServerFacade.h"
 
 WorldLocation Formation::NullLocation = WorldLocation();
@@ -36,6 +40,11 @@ bool ValidateTargetContext(Unit* a, Unit* b, Map*& outMap)
     if (!map || map != b->GetMap())
         return false;
 
+    // Beyond the reach in a chunk task the other is absent (map chunks MC24, PlayerbotAI::InReach's rule): a far
+    // master is followed from the list of whereabouts (FollowAction, MC35)
+    if (ChunkPass::TaskOn(*map) && ReachCounter::Far(*a, *b))
+        return false;
+
     outMap = map;
 
     return true;
@@ -46,6 +55,10 @@ bool ValidateTargetContext(Unit* a, Unit* b)
     Map* unused = nullptr;
     return ValidateTargetContext(a, b, unused);
 }
+
+// The master as a formation may read its place and facing: within the reach (map chunks MC27); a far master is
+// followed from the list of whereabouts by FollowAction, never by these live reads
+static Player* MasterInReach(Player* bot, Player* master) { return ReachRule::InReach(bot, master) ? master : nullptr; }
 
 WorldLocation MoveAheadFormation::GetLocation()
 {
@@ -61,25 +74,6 @@ WorldLocation MoveAheadFormation::GetLocation()
     float y = loc.GetPositionY();
     float z = loc.GetPositionZ();
 
-    // if (master->isMoving())
-    // {
-    //     float ori = master->GetOrientation();
-    //     float x1 = x + sPlayerbotAIConfig.TooCloseDistance * cos(ori);
-    //     float y1 = y + sPlayerbotAIConfig.TooCloseDistance * sin(ori);
-    //     float ground = map->GetHeight(x1, y1, z);
-    //     if (ground > INVALID_HEIGHT)
-    //     {
-    //         x = x1;
-    //         y = y1;
-    //     }
-    // }
-
-    // float ground = map->GetHeight(x, y, z);
-    // if (ground <= INVALID_HEIGHT)
-    //     return Formation::NullLocation;
-
-    // z += CONTACT_DISTANCE;
-    // bot->UpdateAllowedPositionZ(x, y, z);
     return WorldLocation(master->GetMapId(), x, y, z);
 }
 
@@ -128,6 +122,17 @@ public:
     }
 
     float GetMaxDistance() override { return sPlayerbotAIConfig.FollowDistance; }
+
+    bool GetFollowOffset(float& distance, float& angle) override
+    {
+        Player* master = MasterInReach(bot, GetMaster());
+        if (!master)
+            return false;
+
+        distance = sPlayerbotAIConfig.FollowDistance;
+        angle = GetFollowAngle() - master->GetOrientation();
+        return true;
+    }
 };
 
 class ChaosFormation : public MoveAheadFormation
@@ -144,16 +149,7 @@ public:
 
         float range = sPlayerbotAIConfig.FollowDistance;
         float angle = GetFollowAngle();
-
-        time_t now = time(nullptr);
-        if (!lastChangeTime || now - lastChangeTime >= 3)
-        {
-            lastChangeTime = now;
-
-            dx = (urand(0, 10) / 10.0f - 0.5f) * sPlayerbotAIConfig.TooCloseDistance;
-            dy = (urand(0, 10) / 10.0f - 0.5f) * sPlayerbotAIConfig.TooCloseDistance;
-            dr = std::sqrt(dx * dx + dy * dy);
-        }
+        Renew();
 
         float x = master->GetPositionX() + std::cos(angle) * range + dx;
         float y = master->GetPositionY() + std::sin(angle) * range + dy;
@@ -175,7 +171,37 @@ public:
 
     float GetMaxDistance() override { return sPlayerbotAIConfig.FollowDistance + dr; }
 
+    // The jittered point as an offset from the master: the follow generator keeps it while it follows
+    bool GetFollowOffset(float& distance, float& angle) override
+    {
+        Player* master = MasterInReach(bot, GetMaster());
+        if (!master)
+            return false;
+
+        Renew();
+        float const range = sPlayerbotAIConfig.FollowDistance;
+        float const follow = GetFollowAngle();
+        float const ox = std::cos(follow) * range + dx;
+        float const oy = std::sin(follow) * range + dy;
+        distance = std::sqrt(ox * ox + oy * oy);
+        angle = std::atan2(oy, ox) - master->GetOrientation();
+        return true;
+    }
+
 private:
+    // A new jitter every 3 s
+    void Renew()
+    {
+        time_t now = time(nullptr);
+        if (lastChangeTime && now - lastChangeTime < 3)
+            return;
+
+        lastChangeTime = now;
+        dx = (urand(0, 10) / 10.0f - 0.5f) * sPlayerbotAIConfig.TooCloseDistance;
+        dy = (urand(0, 10) / 10.0f - 0.5f) * sPlayerbotAIConfig.TooCloseDistance;
+        dr = std::sqrt(dx * dx + dy * dy);
+    }
+
     time_t lastChangeTime;
     float dx = 0.f;
     float dy = 0.f;
@@ -250,7 +276,7 @@ public:
 
         float range = 2.0f;
 
-        Player* master = GetMaster();
+        Player* master = MasterInReach(bot, GetMaster());
         if (!master)
             return Formation::NullLocation;
 
@@ -265,7 +291,7 @@ public:
         for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
         {
             Player* member = gref->GetSource();
-            if (!member || member == master)
+            if (!member || member == master || !ReachRule::InReach(bot, member))
                 continue;
 
             players.push_back(member);
@@ -289,7 +315,7 @@ public:
 
         float range = sPlayerbotAIConfig.FollowDistance;
 
-        Player* master = GetMaster();
+        Player* master = MasterInReach(bot, GetMaster());
         if (!master)
             return Formation::NullLocation;
 
@@ -304,7 +330,7 @@ public:
         for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
         {
             Player* member = gref->GetSource();
-            if (!member || member == master)
+            if (!member || member == master || !ReachRule::InReach(bot, member))
                 continue;
 
             if (PlayerbotAI::IsTank(member))
@@ -418,7 +444,7 @@ public:
 
 float Formation::GetFollowAngle()
 {
-    Player* master = GetMaster();
+    Player* master = MasterInReach(bot, GetMaster());
     Group* group = bot->GetGroup();
 
     // If there's no master and no group
@@ -438,8 +464,8 @@ float Formation::GetFollowAngle()
         {
             Player* member = ref->GetSource();
 
-            // Skip invalid, dead, or out-of-map members
-            if (!member || !member->IsAlive() || bot->GetMapId() != member->GetMapId())
+            // Skip invalid, dead, out-of-map or far members (beyond the reach nothing of a member is read, MC27)
+            if (!ReachRule::InReach(bot, member) || !member->IsAlive())
                 continue;
 
             // Skip the master
@@ -621,6 +647,8 @@ bool SetFormationAction::Execute(Event event)
         return false;
     }
 
+    PlayerbotRepository::instance().Save(botAI);
+
     std::ostringstream str;
     str << "Formation set to: " << formation;
     botAI->TellMaster(str);
@@ -682,7 +710,8 @@ WorldLocation MoveFormation::MoveSingleLine(std::vector<Player*> line, float dif
 
             // if not fully in world ignore collision corrections.
             if (!master || !map || !bot || map != bot->GetMap() || !master->IsInWorld() ||
-                master->IsDuringRemoveFromWorld() || !bot->IsInWorld() || bot->IsDuringRemoveFromWorld())
+                master->IsDuringRemoveFromWorld() || !bot->IsInWorld() || bot->IsDuringRemoveFromWorld() ||
+                !ReachRule::InReach(bot, master))
             {
                 return WorldLocation(bot->GetMapId(), lx, ly, lz);
             }

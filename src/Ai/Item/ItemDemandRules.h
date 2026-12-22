@@ -42,10 +42,10 @@
 // rank: CheapCheck's tests), and per slot: a mana potion only for a mana user; a buff only when the buff picker picks
 // it for the bot's role; a coating only when the coating picker picks it for a worn weapon (no hunter, no shaman:
 // CoatsWeapons, WI8b's rule). The wanted stock of a slot is upkeep's formula, ceil(use per hour x STOCK_TARGET_HOURS x
-// (1 + THRIFT_STOCK_SCALE x thrift)), and 0 when the bot holds nothing usable of the slot. Use per hour: a measured
-// slot rate when given; food, drink and a rogue's poisons upkeep's (measured, else DefaultUsePerHour, so the stock
-// equals upkeep's StockTarget; a rogue's poison stock is split over the two hands, the main hand the larger half);
-// every other slot DEMAND_USE_PER_HOUR.
+// (1 + THRIFT_STOCK_SCALE x thrift)), and 0 when the bot holds nothing usable of the slot, no vendor sells it one and
+// it makes none (professions WR15: DemandMake). Use per hour: a measured slot rate when given; food, drink and a
+// rogue's poisons upkeep's (measured, else DefaultUsePerHour, so the stock equals upkeep's StockTarget; a rogue's
+// poison stock is split over the two hands, the main hand the larger half); every other slot DEMAND_USE_PER_HOUR.
 //
 // Keep and sell: per slot the usable entries strongest first (the picker's candidate, then the buff score or the
 // rank, then the lower item level, then the entry id); the kept units fill from the strongest up to the wanted stock.
@@ -165,10 +165,20 @@ struct DemandBuy
     std::uint32_t entry{0};
 };
 
+// A usable entry the bot makes (professions WR15, supply): a product of a cooking or first aid recipe it knows. The
+// skill path's claims make it up to its slot's wanted stock (SkillPathBridge::ConsumablesOf); nothing buys it
+struct DemandMake
+{
+    DemandSlot slot{DemandSlot::Heal};
+    std::uint32_t entry{0};
+    std::uint32_t worthCopperEach{0};  // at least 1
+};
+
 struct DemandAnswer
 {
     std::array<DemandLine, DEMAND_SLOT_COUNT> lines{};
-    std::vector<DemandBuy> buys;  // the slots with buy units, by slot
+    std::vector<DemandBuy> buys;    // the slots with buy units, by slot
+    std::vector<DemandMake> makes;  // by slot, the strongest first; also for a slot at its stock
     bool persistent{false};
     bool control{false};
     std::vector<DemandKeep> keeps;  // by entry, then slot
@@ -204,6 +214,7 @@ struct DemandInput
     std::span<Record const> records;
     std::span<std::uint8_t const> canUse;   // Player::CanUseItem == EQUIP_ERR_OK
     std::span<std::uint8_t const> offered;  // 1: a vendor sells it to the bot (WI9b); count 0: offered, not held
+    std::span<std::uint8_t const> made;     // 1: the bot makes it (WR15, DemandMake); count 0: made, not held
     std::span<std::uint32_t const> buyCopper;
     std::span<BuffWeights const> coatStats;
     std::span<PoisonKind const> poisonKinds;
@@ -317,6 +328,17 @@ constexpr bool IsBuffDemandSlot(DemandSlot slot)
 
 constexpr bool IsCoatDemandSlot(DemandSlot slot) { return slot == DemandSlot::CoatMain || slot == DemandSlot::CoatOff; }
 
+// The upkeep stock kind a slot's stock is (NE8a: the cap's stack, the use measure's kind): food, water, poison for
+// the hands, a use item for every other slot
+constexpr Planner::UpkeepStock StockKindOf(DemandSlot slot)
+{
+    if (slot == DemandSlot::Food)
+        return Planner::UpkeepStock::Food;
+    if (slot == DemandSlot::Drink)
+        return Planner::UpkeepStock::Water;
+    return IsCoatDemandSlot(slot) ? Planner::UpkeepStock::Poison : Planner::UpkeepStock::Use;
+}
+
 constexpr bool IsFightDemandSlot(DemandSlot slot) { return slot <= DemandSlot::Resurrect; }
 
 // The slot an entry fills before the hands are settled (a coating: CoatMain); false: not demand's item
@@ -385,6 +407,7 @@ struct Item  // one (entry, record) of the list, in the canonical order
     bool candidate{false};  // the picker's pick for the slot
     float strength{0.0f};
     bool offered{false};  // a vendor sells it (a count of 0: offered only, never kept or sold)
+    bool made{false};     // the bot makes it (a count of 0: made only, never kept or sold)
 };
 
 inline bool NeedsMet(DemandInput const& input, Needs const& needs)
@@ -418,19 +441,25 @@ inline BuffBot BuffBotOf(DemandInput const& input)
     return bot;
 }
 
+// The picker weighs held coatings only: an offered one (a count of 0) is asked as if held (upkeep WU37a)
+inline UsableEntry Pickable(UsableEntry entry)
+{
+    entry.count = std::max<std::uint32_t>(entry.count, 1);
+    return entry;
+}
+
 inline CoatPick CoatOf(BuffBot const& bot, Item const& item, TargetView const& weapon, bool offHand)
 {
-    return PickCoating(bot, std::span<UsableEntry const>(&item.entry, 1), std::span<Record const>(item.record, 1),
+    UsableEntry const entry = Pickable(item.entry);
+    return PickCoating(bot, std::span<UsableEntry const>(&entry, 1), std::span<Record const>(item.record, 1),
                        std::span<BuffWeights const>(&item.stats, 1), weapon, offHand,
                        std::span<PoisonKind const>(&item.poison, 1));
 }
 
-inline float Stock(float usePerHour, float thrift)
+// Upkeep's one stock formula (StockUnits), capped by capUnits
+inline float Stock(float usePerHour, float thrift, std::uint32_t capUnits)
 {
-    float const use = std::isfinite(usePerHour) && usePerHour > 0.0f ? usePerHour : 0.0f;
-    float const unit = std::isfinite(thrift) ? std::clamp(thrift, -1.0f, 1.0f) : 0.0f;
-    float const scale = 1.0f + UpkeepNeeds::THRIFT_STOCK_SCALE * unit;
-    return std::ceil(use * UpkeepNeeds::STOCK_TARGET_HOURS * scale);
+    return static_cast<float>(UpkeepNeeds::StockUnits(usePerHour, thrift, capUnits));
 }
 
 inline float UpkeepRate(DemandInput const& input, Planner::UpkeepStock kind)
@@ -506,8 +535,9 @@ inline DemandAnswer Demand(DemandInput const& input)
     std::vector<std::size_t> order;
     order.reserve(count);
     auto const offered = [&](std::size_t i) { return i < input.offered.size() && input.offered[i] != 0; };
+    auto const made = [&](std::size_t i) { return i < input.made.size() && input.made[i] != 0; };
     for (std::size_t i = 0; i < count; ++i)
-        if (input.list[i].count > 0 || offered(i))
+        if (input.list[i].count > 0 || offered(i) || made(i))
             order.push_back(i);
     auto const key = [&](std::size_t i)
     {
@@ -527,6 +557,7 @@ inline DemandAnswer Demand(DemandInput const& input)
             items.back().entry.record == entry.record)
         {
             items.back().offered = items.back().offered || offered(i);
+            items.back().made = items.back().made || made(i);
             continue;
         }
         std::size_t& capped = entry.count > 0 ? heldItems : offeredItems;
@@ -542,6 +573,7 @@ inline DemandAnswer Demand(DemandInput const& input)
         item.stats = i < input.coatStats.size() ? input.coatStats[i] : BuffWeights{};
         item.poison = i < input.poisonKinds.size() ? input.poisonKinds[i] : PoisonKind::None;
         item.offered = offered(i);
+        item.made = made(i);
         if (!DemandSlotOf(item.entry, *item.record, input.usesMana, item.slot))
             continue;
         ++capped;
@@ -609,7 +641,7 @@ inline DemandAnswer Demand(DemandInput const& input)
         for (std::size_t i = 0; i < items.size(); ++i)
             if (items[i].usable && IsCoatDemandSlot(items[i].slot))
             {
-                list.push_back(items[i].entry);
+                list.push_back(DemandDetail::Pickable(items[i].entry));
                 records.push_back(*items[i].record);
                 stats.push_back(items[i].stats);
                 kinds.push_back(items[i].poison);
@@ -647,6 +679,7 @@ inline DemandAnswer Demand(DemandInput const& input)
         std::uint16_t itemLevel{0};
         std::uint32_t worth{0};
         bool offered{false};
+        bool made{false};
     };
     std::vector<Pending> pending;
     for (Item const& item : items)
@@ -666,11 +699,13 @@ inline DemandAnswer Demand(DemandInput const& input)
             next.itemLevel = item.record->itemLevel;
             next.worth = worth;
             next.offered = item.offered;
+            next.made = item.made;
             pending.push_back(next);
             continue;
         }
         found->keep.held = std::max(found->keep.held, item.entry.count);
         found->offered = found->offered || item.offered;
+        found->made = found->made || item.made;
         found->usable = found->usable || item.usable;
         found->candidate = found->candidate || item.candidate;
         if (item.usable)
@@ -681,19 +716,22 @@ inline DemandAnswer Demand(DemandInput const& input)
     // The hands' share of a rogue's poison stock: settled once both hands' holdings are known
     bool const rogue = input.cls == UpkeepNeeds::CLASS_ROGUE;
     std::array<std::uint32_t, DEMAND_SLOT_COUNT> held{};
-    std::array<bool, DEMAND_SLOT_COUNT> offeredSlot{};  // a usable entry a vendor sells: a stock is wanted
+    // A usable entry a vendor sells or the bot makes: a stock is wanted
+    std::array<bool, DEMAND_SLOT_COUNT> offeredSlot{};
     for (Pending const& p : pending)
         if (p.usable)
         {
             held[static_cast<std::size_t>(p.keep.slot)] += p.keep.held;
             offeredSlot[static_cast<std::size_t>(p.keep.slot)] =
-                offeredSlot[static_cast<std::size_t>(p.keep.slot)] || p.offered;
+                offeredSlot[static_cast<std::size_t>(p.keep.slot)] || p.offered || p.made;
         }
 
     std::size_t const mainSlot = static_cast<std::size_t>(DemandSlot::CoatMain);
     std::size_t const offSlot = static_cast<std::size_t>(DemandSlot::CoatOff);
     float const poisonRate = DemandDetail::UpkeepRate(input, Planner::UpkeepStock::Poison);
-    float const poisonStock = DemandDetail::Stock(poisonRate, input.thrift);
+    // The poison cap holds for both hands together: a measured hand keeps within its share of it
+    std::uint32_t const poisonCap = UpkeepNeeds::StockCap(Planner::UpkeepStock::Poison);
+    float const poisonStock = DemandDetail::Stock(poisonRate, input.thrift, poisonCap);
     bool const bothHands = held[mainSlot] > 0 && held[offSlot] > 0;
 
     for (std::size_t s = 0; s < DEMAND_SLOT_COUNT; ++s)
@@ -727,7 +765,13 @@ inline DemandAnswer Demand(DemandInput const& input)
         else
             line.usePerHour = DEMAND_USE_PER_HOUR[s];
         if (!rogueHand || slotMeasured)
-            stock = DemandDetail::Stock(line.usePerHour, input.thrift);
+        {
+            std::uint32_t const mainCap = (poisonCap + 1) / 2;
+            std::uint32_t const handCap =
+                !bothHands ? poisonCap : (slot == DemandSlot::CoatMain ? mainCap : poisonCap - mainCap);
+            stock = DemandDetail::Stock(line.usePerHour, input.thrift,
+                                        rogueHand ? handCap : UpkeepNeeds::StockCap(StockKindOf(slot)));
+        }
         line.wantedStock =
             line.held > 0 || offeredSlot[s] ? static_cast<std::uint32_t>(std::min(stock, 1000000.0f)) : 0;
 
@@ -744,7 +788,11 @@ inline DemandAnswer Demand(DemandInput const& input)
                       return std::make_tuple(!x.candidate, -x.strength, x.itemLevel, x.keep.entry) <
                              std::make_tuple(!y.candidate, -y.strength, y.itemLevel, y.keep.entry);
                   });
+        // Food and water are kept up to the grouped amount, grouped or not (NQ27: what a group bought is not sold
+        // when it ends); what is bought stays the wanted stock
         std::uint32_t left = line.wantedStock;
+        if (slot == DemandSlot::Food || slot == DemandSlot::Drink)
+            left = std::max(left, UpkeepNeeds::ProvisionAmount(StockKindOf(slot), input.cls));
         for (std::size_t const i : members)
         {
             DemandKeep& keep = pending[i].keep;
@@ -766,6 +814,10 @@ inline DemandAnswer Demand(DemandInput const& input)
                 line.worthCopperEach = pending[i].keep.worthCopperEach;
                 break;
             }
+        // What the bot makes (WR15): every usable made entry, the strongest first, whatever the line holds
+        for (std::size_t const i : members)
+            if (pending[i].made)
+                answer.makes.push_back({slot, pending[i].keep.entry, std::max<std::uint32_t>(pending[i].worth, 1)});
 
         // The buy (WI9b): up to the wanted stock, the usable offered entries strongest first; none for the control
         // cohort (WI.10)
@@ -823,6 +875,69 @@ inline std::uint32_t WorthEachOf(DemandAnswer const& answer, std::uint32_t entry
         if (keep.entry == entry && keep.keepUnits > 0)
             worth = std::max(worth, keep.worthCopperEach);
     return worth;
+}
+
+// The slots whose buys upkeep's stock needs make (WU37a): food, drink and the coatings; the others are use items
+constexpr bool UpkeepStockSlot(DemandSlot slot)
+{
+    return slot == DemandSlot::Food || slot == DemandSlot::Drink || IsCoatDemandSlot(slot);
+}
+
+// Upkeep's food, water or poison from demand's lines (upkeep WU37a, WU.27): demand's buys of the slot, the strongest
+// first, and its held and wanted units. A rogue's hands are one poison stock: each hand's items buy up to its share
+// (the main hand the larger half, the whole stock when one hand coats), never past the stock as a whole, so what one
+// hand buys never makes the other's surplus. The control cohort and a bot that is not persistent are not answered:
+// they buy the kind's best offer by level, their gold seeking unchanged
+inline UpkeepNeeds::StockWant StockWantOf(DemandAnswer const& answer, Planner::UpkeepStock kind)
+{
+    UpkeepNeeds::StockWant want;
+    if (!answer.persistent || answer.control ||
+        (kind != Planner::UpkeepStock::Food && kind != Planner::UpkeepStock::Water &&
+         kind != Planner::UpkeepStock::Poison))
+        return want;
+    want.answered = true;
+    auto const addBuys = [&](DemandSlot slot, std::uint32_t units)
+    {
+        if (!units)
+            return;
+        for (DemandBuy const& buy : answer.buys)
+            if (buy.slot == slot && std::find(want.items.begin(), want.items.end(), buy.entry) == want.items.end())
+            {
+                want.items.push_back(buy.entry);
+                want.itemUnits.push_back(units);
+            }
+    };
+    auto const lineOf = [&](DemandSlot slot) -> DemandLine const&
+    { return answer.lines[static_cast<std::size_t>(slot)]; };
+
+    if (kind != Planner::UpkeepStock::Poison)
+    {
+        DemandSlot const slot = kind == Planner::UpkeepStock::Food ? DemandSlot::Food : DemandSlot::Drink;
+        DemandLine const& line = lineOf(slot);
+        want.slot = static_cast<std::uint8_t>(slot);
+        want.target = line.wantedStock;
+        want.held = line.held;
+        want.units = want.target > want.held ? want.target - want.held : 0;
+        addBuys(slot, want.units);
+        return want;
+    }
+
+    DemandLine const& main = lineOf(DemandSlot::CoatMain);
+    DemandLine const& off = lineOf(DemandSlot::CoatOff);
+    want.slot = static_cast<std::uint8_t>(DemandSlot::CoatMain);
+    want.held = main.held + off.held;
+    want.target = main.held > 0 && off.held > 0 ? main.wantedStock + off.wantedStock
+                                                : std::max(main.wantedStock, off.wantedStock);
+    std::uint32_t const mainShare = !main.wantedStock ? 0 : (off.wantedStock ? (want.target + 1) / 2 : want.target);
+    std::uint32_t const offShare = off.wantedStock ? want.target - mainShare : 0;
+    std::uint32_t left = want.target > want.held ? want.target - want.held : 0;
+    std::uint32_t const mainUnits = std::min(left, mainShare > main.held ? mainShare - main.held : 0);
+    left -= mainUnits;
+    std::uint32_t const offUnits = std::min(left, offShare > off.held ? offShare - off.held : 0);
+    want.units = mainUnits + offUnits;
+    addBuys(DemandSlot::CoatMain, mainUnits);
+    addBuys(DemandSlot::CoatOff, offUnits);
+    return want;
 }
 }  // namespace ItemUse
 

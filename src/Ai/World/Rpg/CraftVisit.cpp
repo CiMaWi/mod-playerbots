@@ -7,32 +7,43 @@
 #include "CraftVisit.h"
 
 #include <algorithm>
-#include <atomic>
 #include <memory>
 #include <vector>
 
 #include "Bag.h"
 #include "BankMailService.h"
 #include "BankMailState.h"
-#include "CensusMgr.h"
 #include "CheckMountStateAction.h"
+#include "CraftRecord.h"
 #include "CraftRules.h"
+#include "EnchantPieces.h"
+#include "EnchantRules.h"
+#include "EventLog.h"
 #include "GameObject.h"
+#include "GoalInterface.h"
 #include "InventorySlots.h"
 #include "Item.h"
+#include "ItemUsageValue.h"
 #include "Log.h"
 #include "Map.h"
+#include "MaterialRules.h"
 #include "MotionMaster.h"
 #include "MountRules.h"
 #include "MoveSpline.h"
+#include "NewRpgHelpers.h"
 #include "ObjectMgr.h"
+#include "PlannerBotState.h"
 #include "PlannerIndexes.h"
 #include "PlannerRecipes.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
+#include "Playerbots.h"
 #include "ProfessionConfig.h"
+#include "RandomPlayerbotMgr.h"
+#include "SkillPathLive.h"
+#include "SkillPathTypes.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "Timer.h"
@@ -43,11 +54,9 @@ namespace BankMail
 {
 namespace
 {
-// The bot looks for the station once it is this close to the spawn (the spawn is the station's own position)
-constexpr float STATION_SEARCH_YARDS = 20.0f;
-
-std::atomic<uint32> visitsStarted{0};
-VisitEndCounters visitsEnded{};
+// The walk stops this far inside the station's own range, so the cast's range test (IsWithinDistInMap) holds
+constexpr float RANGE_MARGIN_YARDS = 1.0f;
+constexpr float MIN_APPROACH_YARDS = 1.0f;
 
 struct ProcessSpell
 {
@@ -55,9 +64,10 @@ struct ProcessSpell
     uint32 spell;
     Recipes::ProcessKind kind;
 };
-constexpr ProcessSpell PROCESS_SPELLS[] = {{"disenchant", 13262, Recipes::ProcessKind::Disenchant},
-                                           {"prospect", 31252, Recipes::ProcessKind::Prospect},
-                                           {"mill", 51005, Recipes::ProcessKind::Mill}};
+constexpr ProcessSpell PROCESS_SPELLS[] = {
+    {"disenchant", Recipes::ProcessSpell(Recipes::ProcessKind::Disenchant), Recipes::ProcessKind::Disenchant},
+    {"prospect", Recipes::ProcessSpell(Recipes::ProcessKind::Prospect), Recipes::ProcessKind::Prospect},
+    {"mill", Recipes::ProcessSpell(Recipes::ProcessKind::Mill), Recipes::ProcessKind::Mill}};
 
 ProcessSpell const* ProcessOfSpell(uint32 spell)
 {
@@ -132,19 +142,31 @@ Item* StackOf(Player* bot, uint32 entry, uint32 minCount)
     return found;
 }
 
-Recipes::Recipe const* RecipeOf(Recipes::RecipeIndex const& index, uint32 spell)
+// WPC35b: the smallest stack of the entry, the vellum a scroll is cast on: the core takes the one vellum from it, so
+// a last vellum frees its slot for the scroll as the craft rules count it
+Item* SmallestStackOf(Player* bot, uint32 entry)
 {
-    for (Recipes::Recipe const& recipe : index.Recipes())
-        if (recipe.spell == spell)
-            return &recipe;
-    return nullptr;
+    Item* found = nullptr;
+    ForEachBagItem(bot,
+                   [&](Item* item)
+                   {
+                       if (item->GetEntry() == entry && (!found || item->GetCount() < found->GetCount()))
+                           found = item;
+                       return true;
+                   });
+    return found;
 }
+
+Recipes::Recipe const* RecipeOf(Recipes::RecipeIndex const& index, uint32 spell) { return index.RecipeOf(spell); }
+
+using EnchantPieces::PermanentEnchantOf;
+
+using EnchantPieces::EnchantTarget;
 
 CraftRules::RecipeView ViewOf(Recipes::Recipe const& recipe)
 {
     CraftRules::RecipeView view;
     view.spell = recipe.spell;
-    view.skillNeeded = recipe.minRank;
     view.product = recipe.product;
     view.productCount = recipe.productCount;
     view.focus = recipe.focus;
@@ -156,9 +178,8 @@ CraftRules::RecipeView ViewOf(Recipes::Recipe const& recipe)
 }
 
 // The bags as the craft rules see them for one recipe: the counts of its reagents, tools and product, the free
-// slots, the skill, the tool categories held and the station in reach
-CraftRules::BagState BagsOf(Player* bot, Recipes::Recipe const& recipe, CraftRules::RecipeView const& view,
-                            bool stationInReach)
+// slots, the tool categories held and the station in reach
+CraftRules::BagState BagsOf(Player* bot, CraftRules::RecipeView const& view, bool stationInReach)
 {
     CraftRules::BagState bags;
     auto const note = [&](uint32 item)
@@ -175,7 +196,6 @@ CraftRules::BagState BagsOf(Player* bot, Recipes::Recipe const& recipe, CraftRul
         note(tool);
     note(view.product);
     bags.capacity = WorldTravel::FreeGeneralSlots(bot) + bags.SlotsUsed();
-    bags.skill = bot->GetSkillValue(recipe.skill);
     for (uint32 category : view.toolCategories)
         if (bot->HasItemTotemCategory(category))
             bags.categoriesHeld.insert(category);
@@ -197,9 +217,8 @@ std::optional<VisitEnd> EndOfVerdict(CraftRules::Verdict verdict)
             return VisitEnd::BagsFull;
         case CraftRules::Verdict::NoStation:
             return VisitEnd::NoStation;
-        case CraftRules::Verdict::NoSkill:
         default:
-            return VisitEnd::Done;  // nothing more to make here; the log line names the cause
+            return VisitEnd::Done;
     }
 }
 
@@ -225,49 +244,126 @@ VisitEnd EndOfCastResult(int32 result)
     }
 }
 
-// The visit's profession decision row: made, or skipped with its cause
-void WriteCraftRow(Player* bot, CraftVisitState const& visit, VisitEnd end)
+// What a visit stopped for its materials lacked (WR19c; economy EC2): the first reagent the bot holds too few of for
+// one cast, else the first tool it holds none of (an item), else the first tool category it holds no item of (an
+// enchanter's rod: the craft rules' NoTool, a visit end NoMaterials); none of them: the core refused the cast for its
+// item target (SPELL_FAILED_ITEM_NOT_FOUND, ITEM_GONE)
+struct Lacked
+{
+    uint32 item{0};
+    uint32 category{0};
+};
+
+Lacked LackedOf(Player* bot, Recipes::Recipe const& recipe)
+{
+    for (Recipes::ItemCount const& reagent : recipe.reagents)
+        if (bot->GetItemCount(reagent.item, false) < reagent.count)
+            return {reagent.item, 0};
+    for (uint32 const tool : recipe.tools)
+        if (!bot->HasItemCount(tool, 1))
+            return {tool, 0};
+    for (uint32 const category : recipe.toolCategories)
+        if (!bot->HasItemTotemCategory(category))
+            return {0, category};
+    return {};
+}
+
+// The visit's profession row (WR19b's amounts, WR14b): value the products' worth in copper (what a vendor pays for the
+// recipe's products made; 0 for a processing cast, whose random yields are the ItemIn craft rows), reagents the copper
+// the casts used up (CopperEach per unit, the processed items for a processing cast), made the casts made. The units
+// used up are one ItemOut craft row per reagent (WR19c); a visit stopped for its materials names in place of the
+// source the item it lacked (missing: a reagent or a tool, LackedOf; a tool category it lacks as `category`). EC2:
+// a recipe with a product names it (`product`, a scroll's recipe its scroll)
+void WriteCraftRow(PlayerbotAI* botAI, Player* bot, CraftVisitData const& visit, VisitEnd end)
 {
     using Professions::Choice;
     using Professions::Reason;
-    Reason const reason = visit.made                                              ? Reason::UseSoon
-                          : end == VisitEnd::NoMaterials                          ? Reason::NoSource
-                          : end == VisitEnd::NoStation || end == VisitEnd::NoSpot ? Reason::NoStation
-                                                                                  : Reason::Locked;
+    Planner::GoalApply::BotGoals const* goals = botAI->planner.goals.get();
+    SkillPath::Path const* path = goals ? goals->path.get() : nullptr;
+    // PN9: a done end with nothing made names its cause, the core's refusal or a spell the index lacks; an interruption
+    // (and a full bag, wr-craft's row) stays locked
+    auto const indexLacks = [&visit]()
+    {
+        std::shared_ptr<Recipes::RecipeIndex const> const known = Planner::CurrentRecipeIndex();
+        return !ProcessOfSpell(visit.spell) && (!known || !RecipeOf(*known, visit.spell));
+    };
+    // WPC34: an enchant recipe's permanent enchant; a done end of one with nothing cast found no worn piece it was
+    // worth going on
+    uint32 const enchant = visit.source ? 0 : PermanentEnchantOf(visit.spell);
+    // a craft for sale (WA7b) is told by its spell in the queue
+    Reason const reason = visit.made ? (path && SkillPath::ForSale(*path, visit.spell) ? Reason::Sale : Reason::UseSoon)
+                          : end == VisitEnd::NoMaterials ? Reason::NoSource
+                          : end == VisitEnd::NoStation || end == VisitEnd::NoSpot || end == VisitEnd::Unreached
+                              ? Reason::NoStation
+                          : end != VisitEnd::Done     ? Reason::Locked
+                          : visit.lastResult >= 0     ? Reason::NotReady
+                          : enchant && !visit.refused ? Reason::NotWorthIt
+                          : indexLacks()              ? Reason::NoRecipe
+                                                      : Reason::Locked;
+    bool const lacked = !visit.made && end == VisitEnd::NoMaterials;
+    // item use WI22e (WI.16): an enchant the path queued for the bot's own gear outside the skill path, a perk
+    bool const perk = enchant && path && SkillPath::ForOwnUse(*path, visit.spell);
+    std::shared_ptr<Recipes::RecipeIndex const> const index = Planner::CurrentRecipeIndex();
+    // Economy EC15b: the town run's craft (TownRun) names its origin with the units it used beyond what the bot held
+    // at the plan: bought in the visit
+    TownRun const& run = botAI->bankMail.townRun;
+    bool const town = !visit.source && run.crafted && run.recipe == visit.spell;
+    uint64 bought = 0;
+    uint64 products = 0;
+    uint64 reagents = 0;
+    Lacked missing;
+    uint32 product = 0;
+    if (ProcessSpell const* process = index ? ProcessOfSpell(visit.spell) : nullptr)
+    {
+        uint64 const units =
+            uint64(visit.made) * ConsumedBy(bot, *index, process->kind, sObjectMgr->GetItemTemplate(visit.source));
+        reagents = units * Planner::MaterialCopperEach(path, visit.source);
+        if (units)
+            EventLog::Emit(bot, EventLog::EventType::ItemOut, "craft", visit.source, static_cast<int64>(units));
+        missing.item = visit.source;
+    }
+    else if (Recipes::Recipe const* recipe = index ? RecipeOf(*index, visit.spell) : nullptr)
+    {
+        product = recipe->product;
+        ItemTemplate const* made = product ? sObjectMgr->GetItemTemplate(product) : nullptr;
+        products = made ? uint64(visit.made) * std::max<uint32>(recipe->productCount, 1) * made->SellPrice : 0;
+        for (Recipes::ItemCount const& reagent : recipe->reagents)
+        {
+            uint64 const units = uint64(visit.made) * reagent.count;
+            reagents += units * Planner::MaterialCopperEach(path, reagent.item);
+            if (units)
+                EventLog::Emit(bot, EventLog::EventType::ItemOut, "craft", reagent.item, static_cast<int64>(units));
+            auto const held =
+                std::find_if(run.held.begin(), run.held.end(), [&reagent](std::pair<uint32, uint32> const& entry)
+                             { return entry.first == reagent.item; });
+            uint64 const before = held != run.held.end() ? held->second : 0;
+            if (town && units > before)
+                bought += units - before;
+        }
+        if (lacked)
+            missing = LackedOf(bot, *recipe);
+    }
+    bool const category = lacked && missing.category;
+    WorldLogFormat::Alternatives alternatives{{"reagents", static_cast<float>(reagents)},
+                                              {"made", static_cast<float>(visit.made)},
+                                              {category ? "category"
+                                               : lacked ? "missing"
+                                               : perk   ? "perk"
+                                                        : "source",
+                                               static_cast<float>(category ? missing.category
+                                                                  : lacked ? missing.item
+                                                                  : perk   ? 1u
+                                                                           : visit.source)}};
+    if (enchant)
+        alternatives.Add({"enchant", static_cast<float>(enchant)});
+    if (product)
+        alternatives.Add({"product", static_cast<float>(product)});
+    // The origin, last: a scroll's recipe (an enchant with a product) has no room left for it
+    alternatives.Add({town ? "town" : "queue", static_cast<float>(bought)});
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Profession,
                        Professions::ChoiceWord(visit.made ? Choice::Craft : Choice::Skip),
-                       Professions::ReasonWord(reason), static_cast<float>(visit.made),
-                       {{"wanted", static_cast<float>(visit.wanted)},
-                        {"refused", static_cast<float>(visit.refused)},
-                        {"source", static_cast<float>(visit.source)}},
-                       visit.spell);
-}
-
-void EndVisit(PlayerbotAI* botAI, Player* bot, VisitEnd end)
-{
-    CraftVisitState& visit = botAI->bankMail.craftVisit;
-    char const* how = VisitEndWord(VisitKind::Craft, end);
-    // The visit's own cast does not outlive it (death, a teleport and a logout cancel it in the core already)
-    if (visit.phase == CraftVisitPhase::Wait && bot->IsNonMeleeSpellCast(false))
-        bot->InterruptNonMeleeSpells(false);
-    // Bag read: the bot's own map thread inside its AI update, or the world thread between the map updates
-    uint32 const freeAfter = WorldTravel::FreeGeneralSlots(bot);
-    if (WorldLog::Active())
-        WriteCraftRow(bot, visit, end);
-    EventLog::Emit(bot, Professions::EVENT_CRAFT_VISIT, how, WorldLogFormat::PackVisitCounts(visit.made, visit.refused),
-                   freeAfter);
-    LOG_DEBUG("playerbots",
-              "[Professions] {} craft visit {}: spell {} source {}, {} of {} made, {} refused, cast result "
-              "{}, {} free, {} s",
-              bot->GetName(), how, visit.spell, visit.source, visit.made, visit.wanted, visit.refused, visit.lastResult,
-              freeAfter, getMSTimeDiff(visit.startedMs, getMSTime()) / IN_MILLISECONDS);
-
-    // A made upgrade is put on now (the one way to use an item); what it replaces stays for the vendor errand
-    bool const equip = visit.made > 0 && EquipsAfter(end);
-    visit = CraftVisitState{};
-    ++visitsEnded[static_cast<size_t>(end)];
-    if (equip)
-        botAI->DoSpecificAction("equip upgrades packet action");
+                       Professions::ReasonWord(reason), static_cast<float>(products), alternatives,
+                       Recipes::CastSpell(visit.spell));
 }
 
 uint32 StepBoundMs(uint32 spell)
@@ -281,7 +377,7 @@ uint32 StepBoundMs(uint32 spell)
 
 // The next cast checked with the craft rules: its end, or nothing with the item target (null for a recipe) and the
 // bag counts its result is read against
-std::optional<VisitEnd> CheckCast(Player* bot, CraftVisitState& visit, Item*& target)
+std::optional<VisitEnd> CheckCast(Player* bot, CraftVisitData& visit, Item*& target)
 {
     target = nullptr;
     std::shared_ptr<Recipes::RecipeIndex const> const index = Planner::CurrentRecipeIndex();
@@ -306,8 +402,29 @@ std::optional<VisitEnd> CheckCast(Player* bot, CraftVisitState& visit, Item*& ta
         if (!recipe)
             return VisitEnd::Done;
         CraftRules::RecipeView const view = ViewOf(*recipe);
-        if (std::optional<VisitEnd> const end = EndOfVerdict(CraftRules::Check(view, BagsOf(bot, *recipe, view, true))))
+        if (std::optional<VisitEnd> const end = EndOfVerdict(CraftRules::Check(view, BagsOf(bot, view, true))))
             return end;
+        // WPC34: an enchant goes on a worn piece of the bot's own; with none that takes it nothing is cast
+        if (recipe->effect == Recipes::Effect::Enchant)
+        {
+            target = EnchantTarget(bot, visit.spell);
+            if (!target)
+                return VisitEnd::Done;
+            LOG_DEBUG("playerbots",
+                      "[Professions] {} craft visit enchants its worn item {} (slot {}): enchant {} over {}",
+                      bot->GetName(), target->GetEntry(), static_cast<uint32>(target->GetSlot()),
+                      PermanentEnchantOf(visit.spell),
+                      target->GetEnchantmentId(EnchantmentSlot(EnchantPieces::EnchantSlotOf(visit.spell))));
+        }
+        // WPC35b: a scroll's recipe casts its enchant on a vellum stack of the bot's own (the core refuses another's
+        // and destroys one of the stack as it creates the scroll); the craft rules above counted the vellum as a
+        // reagent and the room for the scroll with it gone
+        else if (recipe->vellum)
+        {
+            target = SmallestStackOf(bot, recipe->vellum);
+            if (!target)
+                return VisitEnd::NoMaterials;
+        }
         visit.productBefore = recipe->product ? bot->GetItemCount(recipe->product, false) : 0;
         visit.sourceBefore = recipe->reagents.empty() ? 0 : bot->GetItemCount(recipe->reagents.front().item, false);
     }
@@ -320,7 +437,7 @@ std::optional<VisitEnd> CheckCast(Player* bot, CraftVisitState& visit, Item*& ta
 // mount action remounted it after each dismount), so one update settles it. False while the bot still settles
 bool SettledForCast(PlayerbotAI* botAI, Player* bot)
 {
-    if (bot->GetShapeshiftForm() != FORM_NONE)
+    if (NewRpgHelpers::RealShapeshift(bot))
         botAI->RemoveShapeshift();
     if (!bot->IsMounted() && !bot->isMoving())
         return true;
@@ -329,12 +446,12 @@ bool SettledForCast(PlayerbotAI* botAI, Player* bot)
     return false;
 }
 
-// In reach: the next cast checked and started; an end, or nothing while the cast runs or the bot settles
-std::optional<VisitEnd> StartCast(PlayerbotAI* botAI, Player* bot, CraftVisitState& visit)
+// In reach: the next cast checked and started (its result awaited), or the bot still settles; or an end
+VisitTurn StartCast(PlayerbotAI* botAI, Player* bot, CraftVisitData& visit)
 {
     Item* target = nullptr;
     if (std::optional<VisitEnd> const end = CheckCast(bot, visit, target))
-        return end;
+        return VisitTurn{VisitNext::End, *end};
     if (!SettledForCast(botAI, bot))
     {
         // The settle runs on the cast's clock (castBoundMs 0: none runs) for one step at most; then the cast goes
@@ -346,29 +463,71 @@ std::optional<VisitEnd> StartCast(PlayerbotAI* botAI, Player* bot, CraftVisitSta
             visit.castBoundMs = sPlayerbotAIConfig.Professions.VisitStepSeconds * IN_MILLISECONDS;
         }
         if (getMSTimeDiff(visit.castMs, nowMs) < visit.castBoundMs)
-            return std::nullopt;
+            return VisitTurn{VisitNext::Pending};
         LOG_INFO("playerbots",
                  "[Professions] {} craft visit settle bound: mounted {}, moving {}, spline done {}, motion {}",
                  bot->GetName(), bot->IsMounted(), bot->isMoving(), bot->movespline->Finalized(),
                  static_cast<uint32>(bot->GetMotionMaster()->GetCurrentMovementGeneratorType()));
     }
 
-    // The real spell, as a player casts it; a nocast test bot starts none (TestConstraints::CastsOnItsOwn)
-    if (!botAI->CastSpell(visit.spell, bot, target))
+    // The real spell, as a player casts it; a nocast test bot starts none (TestConstraints::CastsOnItsOwn). An own
+    // fire is lit first (WR15), once the recipe's own checks pass; a scroll's recipe casts its enchant spell (WPC35b)
+    uint32 const spell = visit.fire ? visit.fire : Recipes::CastSpell(visit.spell);
+    if (!botAI->CastSpell(spell, bot, visit.fire ? nullptr : target))
     {
         ++visit.refused;
         visit.lastResult = botAI->LastPrepareResult();
-        return EndOfCastResult(visit.lastResult);
+        return VisitTurn{VisitNext::End, visit.fire ? VisitEnd::NoStation : EndOfCastResult(visit.lastResult)};
     }
-    visit.phase = CraftVisitPhase::Wait;
     visit.castMs = getMSTime();
-    visit.castBoundMs = StepBoundMs(visit.spell);
-    return std::nullopt;
+    visit.castBoundMs = StepBoundMs(spell);
+    return VisitTurn{VisitNext::Await};
+}
+
+// The fire the bot's own spell summoned: no owner list holds it. Basic Campfire's effect is SPELL_EFFECT_TRANS_DOOR
+// (Spell.dbc, WR15 run 5), whose object Spell::EffectTransmitted puts at the effect's radius before the caster and adds
+// to no list (only fishing, ritual and duel objects); a wild summon joins none either. So it is the nearest object of
+// the spell's summon entry within that radius and a step
+GameObject const* OwnFire(Player* bot, uint32 spell)
+{
+    if (GameObject const* owned = bot->GetGameObject(spell))
+        return owned;
+    SpellInfo const* info = sSpellMgr->GetSpellInfo(spell);
+    if (!info)
+        return nullptr;
+    for (SpellEffectInfo const& effect : info->Effects)
+        if ((effect.Effect == SPELL_EFFECT_TRANS_DOOR || effect.Effect == SPELL_EFFECT_SUMMON_OBJECT_WILD) &&
+            effect.MiscValue > 0)
+            if (GameObject const* placed = bot->FindNearestGameObject(static_cast<uint32>(effect.MiscValue),
+                                                                      effect.CalcRadius(bot) + INTERACTION_DISTANCE))
+                return placed;
+    return nullptr;
+}
+
+// The own fire's cast (WR15): lit once the bot owns the fire it summons (a CraftVisit fire row: the spell, the
+// fire's gameobject entry), then the recipe's casts; none by the cast's bound ends the visit no_station
+VisitTurn AwaitFire(Player* bot, CraftVisitData& visit)
+{
+    if (GameObject const* lit = OwnFire(bot, visit.fire))
+    {
+        EventLog::Emit(bot, EventLog::EventType::CraftVisit, "fire", visit.fire, lit->GetEntry());
+        LOG_DEBUG("playerbots", "[Professions] {} craft visit lit its own fire: spell {}, object {}", bot->GetName(),
+                  visit.fire, lit->GetEntry());
+        visit.fire = 0;
+        visit.castBoundMs = 0;
+        return VisitTurn{VisitNext::Continue};
+    }
+    if (getMSTimeDiff(visit.castMs, getMSTime()) >= visit.castBoundMs)
+    {
+        ++visit.refused;
+        return VisitTurn{VisitNext::End, VisitEnd::NoStation};
+    }
+    return VisitTurn{VisitNext::Pending};
 }
 
 // The awaited cast's result from the bags: made (the product came, or the reagent or the processed item went) or
 // not; nullopt while it waits
-std::optional<bool> CastResult(Player* bot, CraftVisitState const& visit)
+std::optional<bool> CastResult(Player* bot, CraftVisitData const& visit)
 {
     if (bot->IsNonMeleeSpellCast(false))
         return std::nullopt;
@@ -382,7 +541,140 @@ std::optional<bool> CastResult(Player* bot, CraftVisitState const& visit)
         return bot->GetItemCount(recipe->product, false) > visit.productBefore;
     return !recipe->reagents.empty() && bot->GetItemCount(recipe->reagents.front().item, false) < visit.sourceBefore;
 }
+
+uint32 LimitSeconds() { return sPlayerbotAIConfig.Professions.CraftVisitDeadlineSeconds; }
+
+// Once per visit: a grid search for the indexed station's template near its spawn
+ObjectGuid FindStation(Player* bot, VisitState const& visit)
+{
+    GameObject const* found = bot->FindNearestGameObject(visit.entry, STATION_SEARCH_YARDS, true);
+    return found ? found->GetGUID() : ObjectGuid::Empty;
+}
+
+// The core's own test (Spell::CheckSpellFocus): spawned, and the caster within the object's own range
+WorldObject const* ResolveStation(Player* bot, ObjectGuid station)
+{
+    GameObject const* found = bot->GetMap()->GetGameObject(station);
+    return found && found->isSpawned() ? found : nullptr;
+}
+
+bool StationInReach(Player* bot, WorldObject const& station, float& range)
+{
+    range = static_cast<float>(static_cast<GameObject const&>(station).GetGOInfo()->spellFocus.dist);
+    return station.IsWithinDistInMap(bot, range);
+}
+
+// The last yards into the station's range (WT68): a little inside it, at least MIN_APPROACH_YARDS (a station of range
+// 0 is approached to that)
+float StationApproach(float range) { return std::max(range - RANGE_MARGIN_YARDS, MIN_APPROACH_YARDS); }
+
+// The awaited cast's result: a made one leads to the next cast; one ended without its product ends the visit with
+// the cause the rules name now, or done (never cast again blind); one still current past its bound times it out
+VisitTurn AwaitCast(PlayerbotAI* botAI, Player* bot)
+{
+    CraftVisitData& visit = botAI->bankMail.craftData;
+    if (visit.fire)
+        return AwaitFire(bot, visit);
+    std::optional<bool> const made = CastResult(bot, visit);
+    if (!made)
+    {
+        if (getMSTimeDiff(visit.castMs, getMSTime()) >= visit.castBoundMs)
+            return VisitTurn{VisitNext::End, VisitEnd::Timeout};
+        return VisitTurn{VisitNext::Pending};
+    }
+    visit.castBoundMs = 0;
+    if (!*made)
+    {
+        ++visit.refused;
+        Item* target = nullptr;
+        return VisitTurn{VisitNext::End, CheckCast(bot, visit, target).value_or(VisitEnd::Done)};
+    }
+    ++visit.made;
+    return VisitTurn{VisitNext::Continue};
+}
+
+VisitTurn CastNext(PlayerbotAI* botAI, Player* bot)
+{
+    CraftVisitData& visit = botAI->bankMail.craftData;
+    if (visit.made >= visit.wanted)
+        return VisitTurn{VisitNext::End, VisitEnd::Done};
+    return StartCast(botAI, bot, visit);
+}
+
+bool WriteCraftEnd(PlayerbotAI* botAI, Player* bot, VisitState const& state, VisitEnd end)
+{
+    CraftVisitData& visit = botAI->bankMail.craftData;
+    char const* how = VisitEndWord(VisitKind::Craft, end);
+    // The visit's own cast does not outlive it (death, a teleport and a logout cancel it in the core already)
+    if (state.phase == VisitPhase::Await && bot->IsNonMeleeSpellCast(false))
+        bot->InterruptNonMeleeSpells(false);
+    // Bag read: the bot's own map thread inside its AI update, or the world thread between the map updates
+    uint32 const freeAfter = WorldTravel::FreeGeneralSlots(bot);
+    if (WorldLog::Active())
+        WriteCraftRow(botAI, bot, visit, end);
+    if (visit.made > 0 && !ProcessOfSpell(visit.spell))
+        Planner::RememberMade(botAI, bot, visit.spell);
+    // Planner PN9: nothing made for the station's or the core's own answer: the queue skips the craft until the bot's
+    // state differs from this one (an interruption leaves no record: its craft is offered again)
+    if (visit.spell && CraftRules::LeavesRecord(end, visit.made))
+    {
+        std::shared_ptr<Recipes::RecipeIndex const> const index = Planner::CurrentRecipeIndex();
+        Recipes::Recipe const* recipe = index && !visit.source ? RecipeOf(*index, visit.spell) : nullptr;
+        CraftRules::FailedCraft attempt = CraftStateOf(bot, visit.spell, visit.source, recipe);
+        attempt.bagsFull = end == VisitEnd::BagsFull;
+        CraftRules::Remember(botAI->bankMail.failedCrafts, std::move(attempt));
+    }
+    EventLog::Emit(bot, EventLog::EventType::CraftVisit, how,
+                   WorldLogFormat::PackVisitCounts(visit.made, visit.refused), freeAfter);
+    LOG_DEBUG("playerbots",
+              "[Professions] {} craft visit {}: spell {}{} source {}, {} of {} made, {} refused, cast result "
+              "{}, {} free, {} s",
+              bot->GetName(), how, Recipes::CastSpell(visit.spell),
+              Recipes::IsScrollKey(visit.spell) ? " (scroll)" : "", visit.source, visit.made, visit.wanted,
+              visit.refused, visit.lastResult, freeAfter,
+              getMSTimeDiff(state.startedMs, getMSTime()) / IN_MILLISECONDS);
+
+    // A made upgrade is put on now (the one way to use an item); what it replaces stays for the vendor errand
+    bool const made = visit.made > 0;
+    visit = CraftVisitData{};
+    return made;
+}
+
+constexpr VisitKindRow CRAFT_VISIT{.startWord = "craft",
+                                   .searchYards = STATION_SEARCH_YARDS,
+                                   .missing = VisitEnd::NoStation,
+                                   .limitSeconds = &LimitSeconds,
+                                   .find = &FindStation,
+                                   .resolve = &ResolveStation,
+                                   .reach = &StationInReach,
+                                   .approach = &StationApproach,
+                                   .awaited = &AwaitCast,
+                                   .act = &CastNext,
+                                   .end = &WriteCraftEnd};
 }  // namespace
+
+bool CanLightOwnStation(Player* bot, uint32 spell)
+{
+    if (!spell || !bot->HasSpell(spell))
+        return false;
+    SpellInfo const* info = sSpellMgr->GetSpellInfo(spell);
+    if (!info)
+        return false;
+    // The cast's own item tests (Spell::CheckItems): the reagents unless the bot casts without them, then the tools
+    // (Basic Campfire: Simple Wood and Flint and Tinder, WR15 run 4: no tool, LastPrepareResult -1)
+    if (!bot->CanNoReagentCast(info))
+        for (uint32 i = 0; i < MAX_SPELL_REAGENTS; ++i)
+            if (info->Reagent[i] > 0 &&
+                !bot->HasItemCount(static_cast<uint32>(info->Reagent[i]), info->ReagentCount[i]))
+                return false;
+    for (uint32 const tool : info->Totem)
+        if (tool && !bot->HasItemCount(tool))
+            return false;
+    for (uint32 const category : info->TotemCategory)
+        if (category && !bot->HasItemTotemCategory(category))
+            return false;
+    return true;
+}
 
 std::optional<StationSpot> FindStationSpot(Player* bot, uint32 focus, char const*& refusal)
 {
@@ -405,138 +697,23 @@ std::optional<StationSpot> FindStationSpot(Player* bot, uint32 focus, char const
     return StationSpot{service.mapId, service.x, service.y, service.z, service.entry, nearest.front().distance};
 }
 
+VisitKindRow const& CraftVisitRow() { return CRAFT_VISIT; }
+
 bool BeginCraftVisit(PlayerbotAI* botAI, CraftOrder const& order, StationSpot const* spot)
 {
-    Player* bot = botAI ? botAI->GetBot() : nullptr;
-    if (!bot || !order.spell || (order.focus && !spot) || VisitStartRefusal(botAI->bankMail, VisitKind::Craft))
+    if (!order.spell || (order.focus && !spot && !order.fire) || !BeginVisit(botAI, VisitKind::Craft, spot))
         return false;
 
-    CraftVisitState& visit = botAI->bankMail.craftVisit;
-    visit = CraftVisitState{};
-    visit.phase = spot ? CraftVisitPhase::Walk : CraftVisitPhase::Cast;
-    botAI->AddWork(BotWork::Visit);
-    visit.mapId = spot ? spot->mapId : bot->GetMapId();
-    visit.x = spot ? spot->x : bot->GetPositionX();
-    visit.y = spot ? spot->y : bot->GetPositionY();
-    visit.z = spot ? spot->z : bot->GetPositionZ();
-    visit.focus = order.focus;
-    visit.stationEntry = spot ? spot->entry : 0;
+    CraftVisitData& visit = botAI->bankMail.craftData;
+    visit = CraftVisitData{};
     visit.spell = order.spell;
     visit.source = order.source;
     visit.wanted = std::max<uint32>(order.casts, 1);
-    visit.startedMs = getMSTime();
-    visit.limitMs = sPlayerbotAIConfig.Professions.CraftVisitDeadlineSeconds * IN_MILLISECONDS;
-    ++visitsStarted;
-    EventLog::Emit(bot, WorldLogFormat::EVENT_VISIT_START, "craft", visit.mapId,
-                   static_cast<int64>(spot ? spot->distance : 0.0f));
+    visit.fire = spot ? 0 : order.fire;
     return true;
 }
 
-CraftVisitStep StepCraftVisit(PlayerbotAI* botAI)
-{
-    CraftVisitStep step;
-    Player* bot = botAI ? botAI->GetBot() : nullptr;
-    if (!bot || botAI->bankMail.craftVisit.phase == CraftVisitPhase::None)
-        return step;
-
-    CraftVisitState& visit = botAI->bankMail.craftVisit;
-    step.result = CraftVisitResult::Ended;
-    if (std::optional<VisitEnd> const end = WatchVisit(WatchInOf(bot, visit.mapId, visit.startedMs, visit.limitMs)))
-    {
-        EndVisit(botAI, bot, *end);
-        return step;
-    }
-
-    if (visit.phase == CraftVisitPhase::Wait)
-    {
-        std::optional<bool> const made = CastResult(bot, visit);
-        if (!made)
-        {
-            if (getMSTimeDiff(visit.castMs, getMSTime()) >= visit.castBoundMs)
-            {
-                EndVisit(botAI, bot, VisitEnd::Timeout);
-                return step;
-            }
-            step.result = CraftVisitResult::Pending;
-            return step;
-        }
-        visit.phase = CraftVisitPhase::Cast;
-        visit.castBoundMs = 0;
-        if (!*made)
-        {
-            // Ended without its product: the rules name the cause now, or the visit is done (never cast again blind)
-            ++visit.refused;
-            Item* target = nullptr;
-            EndVisit(botAI, bot, CheckCast(bot, visit, target).value_or(VisitEnd::Done));
-            return step;
-        }
-        ++visit.made;
-    }
-
-    if (visit.focus)
-    {
-        if (visit.station.IsEmpty())
-        {
-            if (bot->GetExactDist(visit.x, visit.y, visit.z) > STATION_SEARCH_YARDS)
-            {
-                visit.phase = CraftVisitPhase::Walk;
-                step.result = CraftVisitResult::Walk;
-                step.mapId = visit.mapId;
-                step.x = visit.x;
-                step.y = visit.y;
-                step.z = visit.z;
-                return step;
-            }
-            // Once per visit: a grid search for the indexed station's template near its spawn
-            GameObject const* found = bot->FindNearestGameObject(visit.stationEntry, STATION_SEARCH_YARDS, true);
-            if (!found)
-            {
-                EndVisit(botAI, bot, VisitEnd::NoStation);
-                return step;
-            }
-            visit.station = found->GetGUID();
-        }
-        // The core's own test (Spell::CheckSpellFocus): spawned, and the caster within the object's own range
-        GameObject const* station = bot->GetMap()->GetGameObject(visit.station);
-        if (!station || !station->isSpawned())
-        {
-            EndVisit(botAI, bot, VisitEnd::NoStation);
-            return step;
-        }
-        float const range = static_cast<float>(station->GetGOInfo()->spellFocus.dist);
-        if (!station->IsWithinDistInMap(bot, range))
-        {
-            visit.phase = CraftVisitPhase::Walk;
-            step.result = CraftVisitResult::Walk;
-            step.station = visit.station;
-            step.range = range;
-            return step;
-        }
-    }
-
-    visit.phase = CraftVisitPhase::Cast;
-    if (visit.made >= visit.wanted)
-    {
-        EndVisit(botAI, bot, VisitEnd::Done);
-        return step;
-    }
-    if (std::optional<VisitEnd> const end = StartCast(botAI, bot, visit))
-    {
-        EndVisit(botAI, bot, *end);
-        return step;
-    }
-    step.result = CraftVisitResult::Pending;
-    return step;
-}
-
-void EndCraftVisit(PlayerbotAI* botAI, VisitEnd end)
-{
-    Player* bot = botAI ? botAI->GetBot() : nullptr;
-    if (bot && botAI->bankMail.craftVisit.phase != CraftVisitPhase::None)
-        EndVisit(botAI, bot, end);
-}
-
-std::string CraftVisitCounters() { return DescribeVisitCounters(VisitKind::Craft, visitsStarted.load(), visitsEnded); }
+std::string CraftVisitCounters() { return VisitCounters(VisitKind::Craft); }
 
 std::optional<CraftOrder> RecipeOrder(Player* bot, uint32 spell, uint32 casts, char const*& refusal)
 {
@@ -553,7 +730,7 @@ std::optional<CraftOrder> RecipeOrder(Player* bot, uint32 spell, uint32 casts, c
         refusal = "the spell is no recipe of the recipe index";
         return std::nullopt;
     }
-    if (!bot->HasSpell(spell))
+    if (!bot->HasSpell(Recipes::CastSpell(spell)))
     {
         refusal = "no recipe known (the bot has not learned the spell)";
         return std::nullopt;
@@ -561,7 +738,7 @@ std::optional<CraftOrder> RecipeOrder(Player* bot, uint32 spell, uint32 casts, c
     if (!casts)
     {
         CraftRules::RecipeView const view = ViewOf(*recipe);
-        casts = CraftRules::CastsAllowed(view, BagsOf(bot, *recipe, view, true));
+        casts = CraftRules::CastsAllowed(view, BagsOf(bot, view, true));
     }
     return CraftOrder{spell, 0, recipe->focus, std::max<uint32>(casts, 1)};
 }

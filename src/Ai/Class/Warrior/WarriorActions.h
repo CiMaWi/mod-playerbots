@@ -57,7 +57,12 @@ public:
 
 MELEE_ACTION(CastThunderClapAction, "thunder clap");
 SNARE_ACTION(CastThunderClapSnareAction, "thunder clap");
-SNARE_ACTION(CastHamstringAction, "hamstring");
+// Relieve tools (CF14d, CF.151 (4)): at `relieve target`'s pick
+class CastHamstringAction : public CastRelieveSpellAction
+{
+public:
+    CastHamstringAction(PlayerbotAI* botAI) : CastRelieveSpellAction(botAI, "hamstring") {}
+};
 MELEE_ACTION(CastOverpowerAction, "overpower");
 MELEE_ACTION(CastMockingBlowAction, "mocking blow");
 // BUFF_ACTION(CastRetaliationAction, "retaliation");
@@ -85,7 +90,6 @@ public:
     CastBerserkerRageAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "berserker rage") {}
 
     std::string const GetTargetName() override { return "self target"; }
-    bool isPossible() override;
     bool isUseful() override;
 };
 MELEE_ACTION(CastWhirlwindAction, "whirlwind");
@@ -101,7 +105,11 @@ class CastPummelSwapAction : public CastPummelAction
 public:
     CastPummelSwapAction(PlayerbotAI* botAI) : CastPummelAction(botAI) {}
 
-    std::string const getName() override { return "pummel swap"; }
+    std::string const& getName() override
+    {
+        static std::string const value("pummel swap");
+        return value;
+    }
     bool isPossible() override;
     bool Execute(Event event) override;
 };
@@ -111,7 +119,11 @@ class CastPummelSwapOnEnemyHealerAction : public CastPummelOnEnemyHealerAction
 public:
     CastPummelSwapOnEnemyHealerAction(PlayerbotAI* botAI) : CastPummelOnEnemyHealerAction(botAI) {}
 
-    std::string const getName() override { return "pummel swap on enemy healer"; }
+    std::string const& getName() override
+    {
+        static std::string const value("pummel swap on enemy healer");
+        return value;
+    }
     bool isUseful() override;
     bool isPossible() override;
     bool Execute(Event event) override;
@@ -144,18 +156,36 @@ DEBUFF_ACTION_U(CastDisarmAction, "disarm",
 DEBUFF_ENEMY_ACTION(CastDisarmOnAttackerAction, "disarm");
 BUFF_ACTION(CastShieldWallAction, "shield wall");
 // protection 2.4.3
-PROTECT_ACTION(CastInterveneAction, "intervene");
 BUFF_ACTION(CastSpellReflectionAction, "spell reflection");
 
 // protection talents
 BUFF_ACTION(CastLastStandAction, "last stand");
 MELEE_ACTION(CastShieldSlamAction, "shield slam");
-MELEE_ACTION(CastConcussionBlowAction, "concussion blow");
+// A relieve tool at its pick (CF.151 (4)), no longer the current target; its name and melee reach stay
+class CastConcussionBlowAction : public CastRelieveSpellAction
+{
+public:
+    CastConcussionBlowAction(PlayerbotAI* botAI) : CastRelieveSpellAction(botAI, "concussion blow")
+    {
+        range = ATTACK_DISTANCE;
+    }
+
+    std::string const& getName() override
+    {
+        static std::string const value("concussion blow");
+        return value;
+    }
+    ActionThreatType getThreatType() override { return ActionThreatType::Single; }
+};
 // protection talents 2.4.3
 MELEE_ACTION(CastDevastateAction, "devastate");
 // protection talents 3.3.5
 DEBUFF_ACTION_R(CastShockwaveAction, "shockwave", 8.0f);
-SNARE_ACTION(CastShockwaveSnareAction, "shockwave");
+class CastShockwaveSnareAction : public CastRelieveSpellAction
+{
+public:
+    CastShockwaveSnareAction(PlayerbotAI* botAI) : CastRelieveSpellAction(botAI, "shockwave") {}
+};
 
 class CastSunderArmorAction : public CastDebuffSpellAction
 {

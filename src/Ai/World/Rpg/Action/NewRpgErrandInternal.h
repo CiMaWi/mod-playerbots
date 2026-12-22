@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "Define.h"
@@ -18,10 +19,17 @@ class Creature;
 class Player;
 class PlayerbotAI;
 
+namespace BankMail
+{
+struct CraftOrder;
+}  // namespace BankMail
+
 namespace WorldTravel
 {
 struct ErrandPlace;
+struct ErrandSnapshot;
 struct ServiceStop;
+struct TripPlan;
 struct TripStop;
 }  // namespace WorldTravel
 
@@ -46,42 +54,62 @@ namespace NewRpgInternal
 // bridge. An order is never refused by worth (3.19 (7)): its vendor, when it names one, is on the trip (OrderedStop)
 struct ErrandOrder
 {
-    bool order{false};            // skips the worth rules
-    uint32 vendor{0};             // the vendor the trip is built around (creature entry); 0 = none
-    uint32 item{0};               // for a bag: the item at that vendor
-    char const* reason{nullptr};  // why the planner orders it: the errand row's reason when nothing on the trip is due
-    char const* word{"errand"};   // the start's Status row word (a running status ends as interrupted)
+    bool order{false};             // skips the worth rules
+    uint32 vendor{0};              // the vendor the trip is built around (creature entry); 0 = none
+    uint32 item{0};                // for a bag: the item at that vendor
+    uint32 trainer{0};             // NQ25: the class trainer the planner chose (creature entry): the trip's first stop
+    WorldPosition trainerPlace{};  // its spawn, on any map
+    char const* reason{nullptr};   // why the planner orders it: the errand row's reason when nothing on the trip is due
+    char const* word{"errand"};    // the start's Status row word (a running status ends as interrupted)
+    bool strengthGear{false};      // strength SG7: the buy trip, one stop at the nearest auctioneer of the bot's side
 };
+// NQ5: why an errand or bind order cannot start this second (visit, combat, dead, sick: not handed over by recover,
+// indexes: not built yet), null when it may be tried. The planner asks it first, and a start it names is no failure
+char const* ErrandBlocked(PlayerbotAI* botAI);
 // The errand entry, on the bot's map thread over the immutable indexes: builds the trip's stops and the needs list
-// once and starts the trip. False when it cannot be done (a test's hold, no stop in reach; for an order also a
-// visit, a fight, death, sickness, a group, an instance) and, for the trigger's start only, by its worth rules
+// once and starts the trip. False when it cannot be done (a test's hold, no stop in reach; for an order also
+// ErrandBlocked, a group, an instance) and, for the trigger's start only, by its worth rules
 bool StartErrand(PlayerbotAI* botAI, ErrandOrder const& order);
-// What the bind entry is asked (planning 3.19 (3.3)): the inn trigger's start (order false) or an order of the planner
-// (its innkeeper named) or the bridge (none named: the entry picks)
+// NR3 (NR.4): the planner's sick_hearth errand (GoalModel AddSickHearthErrand), on the bot's map thread: a sick bot
+// handed over by recover with no errand in reach casts its hearthstone, in a rest the planner ends at the bind; its
+// errand at the inn is the next plan's. False when the stone cannot be cast (not ready, a fight, the air, a group, an
+// instance) or the bot is not handed over. `bound` (planner-4 PW1): the bound_hearth errand of a bot at the no-option
+// bound, which needs no sickness and passes the group gate
+bool StartSickHearth(PlayerbotAI* botAI, char const* word, bool bound = false);
+// What the bind entry is asked (planning 3.19 (3.3)): an order of the planner (its innkeeper named) or the bridge
+// (none named: the entry picks)
 struct BindOrder
 {
-    bool order{false};        // skips the trigger's errand row and status refusals, not what cannot be done
     uint32 innkeeper{0};      // the inn the planner chose (the innkeeper's creature entry); 0 = the entry's pick
     char const* word{"inn"};  // the start's Status row word (a running status ends as interrupted)
+    // NQ1: the planner's home ratings of its inn and of the present home (Goals::AddHearth), for the inn row
+    uint16 innRating{0};
+    uint16 homeRating{0};
 };
 // The bind entry, on the bot's map thread over the immutable indexes: a trip to the inn's bind spot, bound on arrival
-// (the trip's arrive arm). False when it cannot be done (for the trigger: ErrandMayStart; for an order: a visit, a
-// fight, death, sickness, a group, an instance) or no inn fits within the inn walk
+// (the trip's arrive arm). False when it cannot be done (ErrandBlocked, a group, an instance) or no inn fits within
+// the inn walk
 bool StartBind(PlayerbotAI* botAI, BindOrder const& order);
 // The bind on arrival (NewRpgErrandVisit.cpp; the trip's arrive arm): an innkeeper in reach casts the bind on the bot.
 // True when the bind point now lies at the bot (WorldTravel::BindTook); else `why` says what failed, and a cast that
 // did not take is logged with its result, the bind before and after and the innkeeper (WT63d-b); one out of the
 // innkeeper's sight names him in `outOfSight`, whom the bot then walks up to (WT63e-b)
 bool BindAtInn(PlayerbotAI* botAI, char const*& why, ObjectGuid& outOfSight);
-// The order's anchor (NewRpgErrandVisit.cpp): its vendor is the trip's first stop, at the spawn nearest the bot on its
-// map when no stop has it yet. True when it was added
-bool OrderedStop(PlayerbotAI* botAI, Planner::PlannerIndexes const& indexes, ErrandOrder const& order,
+// The order's anchor (NewRpgErrandVisit.cpp): the stop of its trainer, or of its vendor at the spawn nearest the bot on
+// its map; none for an unordered trip or a spawn that is refused (NQ20)
+std::optional<NewRpgInfo::ErrandStop> OrderedSpot(PlayerbotAI* botAI, Planner::PlannerIndexes const& indexes,
+                                                  ErrandOrder const& order);
+// Makes the order's stop the trip's first behind the `lead` hand-in stops (PN5): the trip's own stop of that entry,
+// else `spot`. True when it is that stop (the trainer), or was added (the vendor)
+bool OrderedStop(ErrandOrder const& order, std::optional<NewRpgInfo::ErrandStop> const& spot, std::size_t lead,
                  std::vector<NewRpgInfo::ErrandStop>& stops);
-// The bag vendor nearest the bot on its map that trades with it and sells the bag (the index, the vendor lists in
-// memory); 0 = none
-uint32 BagVendorOf(Player* bot, Planner::PlannerIndexes const& indexes, uint32 item);
-// The stacks the sell action would take from the general slots (as the destroy rule counts them); gear kept for a
-// later level is not among them. The errand start's count and the planner's live Situation (WT63c)
+// The bag vendor nearest the bot on its map that trades with it, is not refused and sells the bag (the index, the
+// vendor lists in memory); 0 = none
+uint32 BagVendorOf(PlayerbotAI* botAI, Planner::PlannerIndexes const& indexes, uint32 item);
+// NQ20: the record of failed attempts refuses the spawn's place (in memory; the bot's map thread)
+bool SpawnRefused(PlayerbotAI* botAI, Planner::Service const& spawn);
+// The general slots a vendor visit's sale would free (SellAction::ReadSale, which the destroy rule reads too); gear
+// kept for a later level is not among them. The errand start's count and the planner's live Situation (WT63c)
 uint32 SellableSlots(PlayerbotAI* botAI);
 // Errands and trainers: the errand trip's helpers, called by the errand start, the errand visit and the trainer visits
 bool BuysAtVendors(PlayerbotAI* botAI);
@@ -89,6 +117,8 @@ bool BuysAtVendors(PlayerbotAI* botAI);
 // else one computed now (counted, kept with the trip); map thread only
 std::shared_ptr<UpkeepNeeds::VisitNeeds const> ErrandNeeds(PlayerbotAI* botAI,
                                                            std::shared_ptr<Planner::UpkeepIndex const> const& index);
+// What a stop paid for a need leaves the trip's plan (PN32): later stops spend only what is left of the need's share
+void SpendFunded(PlayerbotAI* botAI, UpkeepNeeds::Need const& need, uint64 paid);
 WorldTravel::ErrandPlace ErrandPlaceOf(Planner::Service const& spawn);
 // The trainer part of an errand stop (trainerEntry and its kind) from the trip stop's errands; false = none
 bool TrainerPart(WorldTravel::TripStop const& tripStop, NewRpgInfo::ErrandStop& stop);
@@ -108,6 +138,28 @@ UpkeepNeeds::Need const* ProfessionErrand(UpkeepNeeds::NeedList const& needs, bo
 void AddProfessionTeachers(Player* bot, Planner::PlannerIndexes const& indexes, Planner::UpkeepIndex const& index,
                            uint32 spellId, float reachYards, std::vector<WorldTravel::ServiceStop>& stops);
 void LearnAtProfessionTrainer(PlayerbotAI* botAI, Creature* creature);
+// The craft errand (WR14): the skill path's queued craft for the trip and the stations of its focus within reach
+void AddCraft(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const& indexes, float reachYards,
+              WorldTravel::ErrandSnapshot& snapshot);
+// EC18: the queued craft's product finds room in the bags (WorldTravel::CraftFindsRoom): the free slots first, the
+// trip's sale (a bag scan) only when they do not suffice
+bool QueuedCraftFindsRoom(PlayerbotAI* botAI, BankMail::CraftOrder const& order);
+// Economy EC15b: the lagging line of the skill path's chosen stretch and its next craft, with what the bags, the bank,
+// the mail, the house within the buy line's ceiling and the nearest supply vendors give for it (CraftLine, the town
+// run's inputs); the supply vendors and, for a station craft, the stations within reach join the stops. Before
+// AddBankMail and AddCraft
+void AddCraftLine(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const& indexes, float reachYards,
+                  WorldTravel::ErrandSnapshot& snapshot);
+// Economy EC42 (EC.12): the town run's part of the trip planner's view as the errand start builds it (AddCraftLine,
+// then the bank and mail part with the run's town), for the planner's errand option at a plan's fill (map thread).
+// The caller sets the rates and the slots. False, and nothing else added, while no line lags
+bool TownRunSnapshot(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const& indexes, float reachYards,
+                     WorldTravel::ErrandSnapshot& snapshot);
+// The town run the trip planned (BankMail::TownRun), or none; its row once per change of word or recipe
+void NoteTownRun(PlayerbotAI* botAI, Player* bot, WorldTravel::ErrandSnapshot const& snapshot,
+                 WorldTravel::TripPlan const& plan);
+// At a vendor of the trip: the town run's reagents this vendor sells that the bags, the bank and the mail lack
+void BuyCraftSupply(PlayerbotAI* botAI, Player* bot, Creature* vendor);
 
 // Stable, called by the errand visit: the tame and the stable parts of an errand stop
 enum class TameStep : uint8
@@ -129,8 +181,16 @@ enum class StableStep : uint8
 
 StableStep StableAtMaster(PlayerbotAI* botAI, Creature* master, NewRpgInfo::ErrandStop& stop, uint32& stored);
 
+// Lots of one vendor row through the core's purchase, judged by the item count; returns the lots bought
+// (NewRpgVendor.cpp; also the group's provisions, NQ27)
+uint32 BuyLots(Player* bot, Creature* vendor, uint32 slot, uint32 item, uint32 lots);
+
 // The shopping list at the errand's vendor, called by the errand visit (NewRpgVendor.cpp defines it)
-void ShopAtVendor(PlayerbotAI* botAI, Creature* vendor, bool repaired);
+void ShopAtVendor(PlayerbotAI* botAI, Creature* vendor, bool repaired, uint32 mountRank);
+
+// Loadouts WLO6b: the due PvP gear needs (PvpErrandDue) this vendor sells, each queued as a world-thread purchase into
+// the PvP set (Loadout::QueuePurchase writes the rows); called by the errand visit after the shopping
+void PvpAtVendor(PlayerbotAI* botAI, Creature* vendor);
 }  // namespace NewRpgInternal
 
 #endif

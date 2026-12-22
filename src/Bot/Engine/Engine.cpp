@@ -7,31 +7,112 @@
 #include "Engine.h"
 
 #include <algorithm>
+#include <atomic>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
 #include "Action.h"
-#include "CensusMgr.h"
+#include "AttackAction.h"
+#include "Awareness.h"
+#include "BotStepRows.h"
+#include "BotTravel.h"
+#include "CombatNames.h"
+#include "CombatRecord.h"
+#include "CombatTally.h"
+#include "CombatTrace.h"
 #include "Event.h"
+#include "EventLog.h"
+#include "GenericSpellActions.h"
+#include "MoveSpline.h"
+#include "MovementActions.h"
 #include "PerfMonitor.h"
 #include "Playerbots.h"
 #include "Queue.h"
+#include "SpecRowTrigger.h"
+#include "SpecTable.h"
+#include "StallLog.h"
+#include "Steering.h"
+#include "StepStamp.h"
 #include "Strategy.h"
+#include "TestConstraints.h"
 #include "TestProbe.h"
 #include "Timer.h"
 #include "WorldLogBotState.h"
 
+// A spec table's bands sit on the engine's constants (SpecTable.h cannot include Strategy.h)
+static_assert(spec::BandInfo(spec::Band::Survive).floor == static_cast<uint32>(ACTION_EMERGENCY * 100));
+static_assert(spec::BandInfo(spec::Band::Dispel).floor == static_cast<uint32>(ACTION_DISPEL * 100));
+static_assert(spec::BandInfo(spec::Band::Interrupt).floor == static_cast<uint32>(ACTION_INTERRUPT * 100));
+static_assert(spec::BandInfo(spec::Band::Move).floor == static_cast<uint32>((ACTION_MOVE + 5) * 100));
+static_assert(spec::BandInfo(spec::Band::Heal).floor == static_cast<uint32>(ACTION_CRITICAL_HEAL * 100));
+static_assert(spec::BandInfo(spec::Band::Rotation).floor == static_cast<uint32>((ACTION_DEFAULT + 1) * 100));
+static_assert(spec::BandInfo(spec::Band::Filler).floor == static_cast<uint32>(ACTION_DEFAULT * 100));
+
 namespace
 {
+// The bot's current value of a power gate's resource in the gate's points (CombatTally::PowerGate): mana and health
+// in percent, rage and runic power in points; runes 0, their note's evidence is recency alone
+uint32 GatePoints(Player* bot, CombatTally::Resource resource)
+{
+    if (resource == CombatTally::Resource::Health)
+        return CombatTally::Percent(bot->GetHealth(), bot->GetMaxHealth());
+    if (resource == CombatTally::Resource::Runes)
+        return 0;
+    Powers const power = static_cast<Powers>(resource);
+    return CombatTally::PowerPoints(static_cast<CombatTally::PowerKind>(resource), bot->GetPower(power),
+                                    bot->GetMaxPower(power));
+}
+
+// A power gate of any resource unmet within its window and that resource still below its amount
+bool GateUnmet(Player* bot, CombatTally::PowerGate const& gate, uint32 now)
+{
+    uint32 recent = gate.Recent(now);
+    for (uint8 i = 0; recent; ++i, recent >>= 1)
+    {
+        auto const resource = static_cast<CombatTally::Resource>(i);
+        if ((recent & 1) && gate.Unmet(resource, now, GatePoints(bot, resource)))
+            return true;
+    }
+    return false;
+}
+
+// The candidate's cast test starts with no refusal (the fight tally and combat_offengine read it after isPossible);
+// always true
+bool ClearRefusal(PlayerbotAI* botAI, bool watched)
+{
+    if (watched)
+        botAI->castRefusal = CombatTally::CastRefusal::None;
+    return true;
+}
+
 // Event::GetSource() returns a copy; the world log's recorder reads the trigger name without one
 struct EventSourceAccess : Event
 {
     static std::string const& Of(Event const& event) { return event.*(&EventSourceAccess::source); }
 };
+
+// PA58a trace (debug log, G183): a held trip on a walk leg whose follower has not acted for 20 s, at most once per
+// 10 s; the tick's line names the action it ran instead and the follower's own fate in it
+HeldTrip* FollowerIdleTrip(PlayerbotAI* botAI)
+{
+    HeldTrip* const held = botAI->GetTravel().Trip();
+    if (!held || !sLog->ShouldLog("playerbots", LOG_LEVEL_DEBUG))
+        return nullptr;
+    TravelLegs::Trip& trip = held->trip;
+    uint32 const now = getMSTime();
+    if (!trip.lastActMs || trip.legIdx >= trip.legs.size() ||
+        trip.legs[trip.legIdx].type != TravelRoute::LegType::Walk || getMSTimeDiff(trip.lastActMs, now) < 20000 ||
+        (trip.idleTraceMs && getMSTimeDiff(trip.idleTraceMs, now) < 10000))
+        return nullptr;
+    trip.idleTraceMs = now;
+    return held;
+}
 }  // namespace
 
-Engine::Engine(PlayerbotAI* botAI, AiObjectContext* factory) : PlayerbotAIAware(botAI), aiObjectContext(factory)
+Engine::Engine(PlayerbotAI* botAI, AiObjectContext* factory, BotState state)
+    : PlayerbotAIAware(botAI), aiObjectContext(factory), state(state)
 {
     lastRelevance = 0.0f;
     testMode = false;
@@ -112,8 +193,17 @@ void Engine::Reset()
 
     while ((action = queue.Pop()) != nullptr)
     {
-        delete action;
+        queue.FreeNode(action);
     }
+
+    for (auto const& [id, node] : nodeTemplates)
+        delete node;
+
+    nodeTemplates.clear();
+    triggerHandlers.clear();
+    defaultLists.clear();
+    defaultsKept = false;
+    triggerLists.Clear();
 
     for (TriggerNode* trigger : triggers)
     {
@@ -135,6 +225,7 @@ void Engine::Reset()
 void Engine::Init()
 {
     Reset();
+    ++buildCount;
 
     hasTargetExclusions = false;
     for (std::map<std::string, Strategy*>::iterator i = strategies.begin(); i != strategies.end(); i++)
@@ -142,6 +233,7 @@ void Engine::Init()
         Strategy* strategy = i->second;
         strategyTypeMask |= strategy->GetType();
         hasTargetExclusions |= strategy->HasTargetExclusions();
+        strategy->builtFor = state;
         strategy->InitMultipliers(multipliers);
         strategy->InitTriggers(triggers);
         for (auto &iter : strategy->actionNodeFactories.creators)
@@ -152,14 +244,85 @@ void Engine::Init()
 
     if (testMode)
     {
-        FILE* file = fopen("test.log", "w");
-        fprintf(file, "\n");
-        fclose(file);
+        if (FILE* file = fopen("test.log", "w"))
+        {
+            fprintf(file, "\n");
+            fclose(file);
+        }
     }
 }
 
+namespace
+{
+// Logic cost LG3: what one engine step paid for plumbing, as count rows (the count is the row's time field): the
+// value lookups, the actions pushed and the triggers checked. Deltas of the thread's tally, so a step run inside a
+// step (ExecuteAction) leaves the outer count whole; nothing is recorded with the monitor off
+class StepCountRows
+{
+public:
+    StepCountRows()
+        : _reads(BotStepRows::tally.valueReads),
+          _handleHits(BotStepRows::tally.valueHandleHits),
+          _pushes(BotStepRows::tally.pushes),
+          _triggers(BotStepRows::tally.triggers)
+    {
+    }
+
+    ~StepCountRows()
+    {
+        if (!PerfMonitor::IsEnabled())
+            return;
+        Note(0, "Engine value reads", BotStepRows::tally.valueReads - _reads);
+        Note(1, "Engine pushes", BotStepRows::tally.pushes - _pushes);
+        Note(2, "Engine triggers checked", BotStepRows::tally.triggers - _triggers);
+        Note(3, "Engine value reads by handle", BotStepRows::tally.valueHandleHits - _handleHits);
+    }
+
+    StepCountRows(StepCountRows const&) = delete;
+    StepCountRows& operator=(StepCountRows const&) = delete;
+
+private:
+    static void Note(uint32 index, char const* name, uint32 count)
+    {
+        static std::atomic<PerformanceData*> rows[4] = {};
+        PerformanceData* data = rows[index].load(std::memory_order_relaxed);
+        if (!data)
+        {
+            data = sPerfMonitor.acquire(PERF_MON_TOTAL, name);
+            rows[index].store(data, std::memory_order_relaxed);
+        }
+        if (data)
+            data->Record(count);
+    }
+
+    uint32 _reads;
+    uint32 _handleHits;
+    uint32 _pushes;
+    uint32 _triggers;
+};
+
+// The two halves of the engine's push (LG3's timed rows), kept after the first use
+PerformanceData* PushPartRow(bool triggers)
+{
+    static std::atomic<PerformanceData*> rows[2] = {};
+    std::atomic<PerformanceData*>& slot = rows[triggers ? 0 : 1];
+    PerformanceData* data = slot.load(std::memory_order_relaxed);
+    if (!data)
+    {
+        data = sPerfMonitor.acquire(PERF_MON_TOTAL, triggers ? "Engine push: triggers" : "Engine push: defaults");
+        slot.store(data, std::memory_order_relaxed);
+    }
+    return data;
+}
+}  // namespace
+
 bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
 {
+    // A stall scope keeps the row: a slow tick names its longest action, trigger or value (StallLog.h)
+    StallScope const tickScope("Engine tick",
+                               PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "Engine tick") : nullptr,
+                               botAI->GetBot());
+    StepCountRows const stepCounts;
     LogAction("--- AI Tick ---");
 
     if (TestProbe::On(botAI->testConstraints))
@@ -175,12 +338,96 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
     if (!minimal)
         botAI->forceRebuff.RollBuffPendingCycle();
 
+    // The triggers' unmet power gates are this tick's (the fight tally's waiting evidence)
+    botAI->powerGate.NewTick();
+
+    // Logic cost LG6: the step stamp is open from here to the step's end (StepStamp.h); a step-kept value read by the
+    // triggers, the actions' tests and the multipliers computes once between two actions
+    StepStamp::Step const stepStamp(botAI);
+
     // Update triggers and push default actions
-    ProcessTriggers(minimal);
-    PushDefaultActions();
+    {
+        PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "Engine push")
+                                                        : nullptr);
+        {
+            PerfMonitorScope const triggersScope(PerfMonitor::IsEnabled() ? PushPartRow(true) : nullptr);
+            ProcessTriggers(minimal);
+        }
+        {
+            PerfMonitorScope const defaultsScope(PerfMonitor::IsEnabled() ? PushPartRow(false) : nullptr);
+            PushDefaultActions();
+        }
+    }
 
     uint32 iterations = 0;
     uint32 iterationsPerTick = queue.Size() * (minimal ? 2 : sPlayerbotAIConfig.IterationsPerTick);
+
+    // The fight tally (an open fight) and the casttrace detail watch only the combat engine's ticks
+    bool const casttrace = TestConstraints::CombatTraced(botAI->testConstraints);
+    bool const watched = (botAI->fightTally.IsOpen() || casttrace) && botAI->GetState() == BOT_STATE_COMBAT &&
+                         this == botAI->GetCurrentEngine();
+    bool const tallied = watched && botAI->fightTally.IsOpen();
+    bool const traced = watched && casttrace;
+    // casttrace: combat_offengine, the current engine's tick of an open fight outside the combat engine (CF.31); read
+    // before the actions run, so the action that starts the combat engine keeps its ran row
+    bool const offTraced = casttrace && botAI->fightTally.IsOpen() && botAI->GetState() != BOT_STATE_COMBAT &&
+                           this == botAI->GetCurrentEngine();
+    // the cast test's refusal and the prepare result, read by either
+    bool const castRead = watched || offTraced;
+    bool noPower = false;
+    bool otherFailed = false;
+    bool sightFailed = false;
+    bool executedCast = false;
+    bool executedMove = false;
+    std::optional<CombatTrace::Rejects> rejects;
+    if (traced)
+    {
+        rejects.emplace();
+        CombatTrace::AddPowerGate(botAI, *rejects);
+    }
+    HeldTrip* const idleTrip = FollowerIdleTrip(botAI);
+    std::string idleAction = "none";
+    float idleRelevance = 0.0f;
+    char const* followerFate = "not reached";
+
+    // FP2 (CF13c, CF13g): a row a permission switched on (reach, place, back) stays on while that action's multipliers
+    // allow it; a veto (an encounter's, the skill layer's delay) switches it off at this check, as it would refuse the
+    // action itself
+    if (botAI->GetState() == BOT_STATE_COMBAT && this == botAI->GetCurrentEngine())
+    {
+        static constexpr std::array<char const*, 4> rowNames{"danger", "reach", "place", "back"};
+        for (std::size_t row = 0; row < permitted.size(); ++row)
+        {
+            Steering::FightRow const fightRow = static_cast<Steering::FightRow>(row);
+            if (!permitted[row] || !Steering::FightRowOn(botAI, fightRow))
+            {
+                permittedBy[row] = nullptr;
+                continue;
+            }
+            bool vetoed = false;
+            for (Multiplier* multiplier : multipliers)
+                if (multiplier->GetValue(permitted[row]) <= 0.0f)
+                {
+                    LogAction("Multiplier %s switched the %s row of %s off", multiplier->getName().c_str(),
+                              rowNames[row], permitted[row]->getName().c_str());
+                    Steering::FightAllow(botAI, fightRow, false);
+                    Steering::FightRowVetoed(botAI, fightRow, multiplier);
+                    permittedBy[row] = nullptr;
+                    vetoed = true;
+                    break;
+                }
+            // CF.120: a reach an extra role's node granted lasts while that node is due; then reach and anchor
+            // return to the role's (the row stays on)
+            if (!vetoed && fightRow == Steering::FightRow::Reach && permittedBy[row] && !permittedBy[row]->IsActive())
+            {
+                SpecRoleTrigger const* const node = dynamic_cast<SpecRoleTrigger const*>(permittedBy[row]);
+                Steering::FightRoleReach(botAI, node ? static_cast<std::uint32_t>(node->Index()) : 0u);
+                permittedBy[row] = nullptr;
+            }
+        }
+    }
+    // FP2: a permission ran this pass; later movement actions are skipped (casts and attacks still run)
+    bool permissionRan = false;
 
     while (++iterations <= iterationsPerTick)
     {
@@ -201,9 +448,25 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
         if (!action)
         {
             LogAction("A:%s - UNKNOWN", actionNode->getName().c_str());
+            if (rejects)
+                rejects->Add(botAI, nullptr, actionNode->getName(), CombatTrace::RejectReason::Unknown, relevance);
+            if (offTraced)
+                CombatTrace::OffEngineRejected(botAI, nullptr, actionNode->getName(),
+                                               CombatTrace::RejectReason::Unknown, relevance);
         }
-        else if (action->isUseful())
+        else if (permissionRan && CombatTally::IsMove(action) && !dynamic_cast<AttackAction*>(action))
         {
+            // FP2: the layer moves the bot after a permission; a follow or formation step lower in the list cannot win
+            LogAction("A:%s - SKIPPED (a permission ran)", action->getName().c_str());
+            if (rejects)
+                rejects->Add(botAI, action, action->getName(), CombatTrace::RejectReason::Vetoed, relevance,
+                             "fight permission", 0.0f);
+        }
+        else if (bool const follower = idleTrip && action->getName() == "new rpg travel";
+                 ClearRefusal(botAI, castRead) && action->isUseful())
+        {
+            Multiplier* vetoing = nullptr;
+            float vetoValue = 0.0f;
             // Apply multipliers early to avoid unnecessary iterations
             for (Multiplier* multiplier : multipliers)
             {
@@ -221,12 +484,23 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                     if (value <= 0)
                         multiplier->NoteBlock();
 
+                    vetoing = multiplier;
+                    vetoValue = value;
+
                     LogAction("Multiplier %s made action %s useless", multiplier->getName().c_str(), action->getName().c_str());
                     break;
                 }
             }
 
-            if (action->isPossible() && relevance > 0)
+            // The "Veto test" row (CF.198, N7): what isPossible costs when a multiplier has taken the relevance to 0;
+            // it is still called first and every time
+            PerfMonitorOperation* const vetoPmo = relevance <= 0 && PerfMonitor::IsEnabled()
+                                                      ? sPerfMonitor.start(PERF_MON_TOTAL, "Veto test", nullptr)
+                                                      : nullptr;
+            bool const possible = action->isPossible();
+            if (vetoPmo)
+                vetoPmo->finish();
+            if (possible && relevance > 0)
             {
                 if (!skipPrerequisites)
                 {
@@ -241,8 +515,13 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
 
                 PerfMonitorOperation* pmo =
                     PerfMonitor::IsEnabled()
-                        ? sPerfMonitor.start(PERF_MON_ACTION, action->getName(), &aiObjectContext->performanceStack)
+                        ? sPerfMonitor.start(PERF_MON_ACTION, action->getName(), &aiObjectContext->performanceStack,
+                                             action->perfRow, action->perfRowParent)
                         : nullptr;
+                // An action that casts nothing leaves no stale prepare result for the no-power test below
+                if (castRead)
+                    botAI->ClearPrepareResult();
+                lastTried = action->getName();
                 actionExecuted = ListenAndExecute(action, event);
                 if (pmo)
                     pmo->finish();
@@ -250,31 +529,109 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                 if (actionExecuted)
                 {
                     LogAction("A:%s - OK", action->getName().c_str());
+                    botAI->NoteExecuted(action);
+                    if (idleTrip)
+                    {
+                        idleAction = action->getName();
+                        idleRelevance = relevance;
+                        if (follower)
+                            followerFate = "executed";
+                    }
+                    // PA39b trace (debug log only): what runs instead of the status while a trip-less get-off is
+                    // under way
+                    if (botAI->GetTravel().VesselOff().trip.offFirst.sinceMs &&
+                        sLog->ShouldLog("playerbots", LOG_LEVEL_DEBUG) && action->getName() != "new rpg status update")
+                        LOG_DEBUG("playerbots", "[Route] pa39b_act bot={} action={} relevance={:.1f}",
+                                  botAI->GetBot()->GetName(), action->getName(), relevance);
+                    if (watched)
+                    {
+                        executedCast = CombatTally::IsCast(action);
+                        executedMove = !executedCast && CombatTally::IsMove(action);
+                    }
+                    if (traced)
+                        CombatTrace::Executed(botAI, action, relevance);
+                    if (offTraced)
+                        CombatTrace::OffEngineRan(botAI, action, relevance);
                     MultiplyAndPush(actionNode->getContinuers(), relevance, false, event, "cont");
                     lastRelevance = relevance;
-                    delete actionNode;  // Safe memory management
+                    queue.FreeNode(actionNode);  // Safe memory management
+                    // FP2 (CF13c, CF13g): a permission only switched its row on; the pass goes on, so a cast or an
+                    // attack can run this tick (the tally keeps the move unless one does)
+                    if (MovementAction const* move = dynamic_cast<MovementAction const*>(action);
+                        move && move->Granted())
+                    {
+                        permissionRan = true;
+                        std::size_t const grantedRow = static_cast<std::size_t>(move->GrantedRow());
+                        permitted[grantedRow] = action;
+                        // CF.120: an extra role's node ("spec role") granted it: the engine ends its reach with
+                        // the node
+                        std::string const source = event.GetSource();
+                        permittedBy[grantedRow] =
+                            source.starts_with(spec::ROLE_TRIGGER) ? aiObjectContext->GetTrigger(source) : nullptr;
+                        continue;
+                    }
                     break;
                 }
                 else
                 {
                     LogAction("A:%s - FAILED", action->getName().c_str());
+                    if (follower)
+                        followerFate = "failed";
+                    // The cast gate (CanCastSpell, CF.77) refuses a cast the bot cannot pay; a no_power here is a
+                    // breach of its invariant I-C1, kept as the witness
+                    bool const failedNoPower = castRead && CombatTally::IsCast(action) &&
+                                               botAI->LastPrepareResult() == static_cast<int32>(SPELL_FAILED_NO_POWER);
+                    noPower |= failedNoPower;
+                    // The probe passes a spell the bot's form forbids, for a prerequisite to shift out (INTERFACE
+                    // 15.4); refused at the cast, it is impossible in the form and says nothing about power (CF.54)
+                    bool const failedForm =
+                        castRead && botAI->LastPrepareResult() == static_cast<int32>(SPELL_FAILED_NOT_SHAPESHIFT);
+                    // Only a failed cast voids the power evidence: moves and loot rolls fail routinely (CF.26)
+                    otherFailed |= watched && !failedNoPower && !failedForm && CombatTally::IsCast(action);
+                    CombatTrace::RejectReason const failed =
+                        failedNoPower ? CombatTrace::RejectReason::NoPower : CombatTrace::RejectReason::Failed;
+                    if (rejects)
+                        rejects->Add(botAI, action, action->getName(), failed, relevance);
+                    if (offTraced)
+                        CombatTrace::OffEngineRejected(botAI, action, action->getName(), failed, relevance);
                     MultiplyAndPush(actionNode->getAlternatives(), relevance + 0.003f, false, event, "alt");
                 }
             }
             else
             {
                 LogAction("A:%s - IMPOSSIBLE", action->getName().c_str());
+                if (follower)
+                    followerFate = vetoing ? "vetoed" : "impossible";
+                // The candidate's cast test (CanCastSpell) says why it was impossible
+                CombatTally::CastRefusal const refusal = castRead ? botAI->castRefusal : CombatTally::CastRefusal::None;
+                sightFailed |= watched && refusal == CombatTally::CastRefusal::Sight;
+                CombatTrace::RejectReason const impossible =
+                    vetoing ? CombatTrace::RejectReason::Vetoed : CombatTrace::ReasonOf(refusal);
+                if (rejects)
+                    rejects->Add(botAI, action, action->getName(), impossible, relevance,
+                                 vetoing ? vetoing->getName() : std::string(), vetoValue);
+                if (offTraced)
+                    CombatTrace::OffEngineRejected(botAI, action, action->getName(), impossible, relevance,
+                                                   vetoing ? vetoing->getName() : std::string(), vetoValue);
                 MultiplyAndPush(actionNode->getAlternatives(), relevance + 0.003f, false, event, "alt");
             }
         }
         else
         {
             LogAction("A:%s - USELESS", action->getName().c_str());
+            if (follower)
+                followerFate = "useless";
             lastRelevance = relevance;
+            if (rejects)
+                rejects->Add(botAI, action, action->getName(), CombatTrace::RejectReason::Useless, relevance);
+            if (offTraced)
+                CombatTrace::OffEngineRejected(botAI, action, action->getName(), CombatTrace::RejectReason::Useless,
+                                               relevance);
         }
 
-        delete actionNode;  // Always delete after processing the action node
+        queue.FreeNode(actionNode);  // Always free after processing the action node
     }
+    actionExecuted |= permissionRan;
 
     if (time(nullptr) - currentTime > 1)
     {
@@ -284,12 +641,118 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
     if (!actionExecuted)
         LogAction("no actions executed");
 
+    if (idleTrip)
+    {
+        Player* const bot = botAI->GetBot();
+        TravelLegs::Trip const& trip = idleTrip->trip;
+        LOG_DEBUG(
+            "playerbots",
+            "[Route] {} follower idle {} s on walk leg {}/{}: the tick ran {} ({:.2f}), the follower {}; can move "
+            "{}, combat {}, loot {}, overdue {}, route waiting {}, descending {}, off first {}, in flight {}, "
+            "flying {}, mounted {}, transport {}, generator {}, moving {}, spline finalized {}",
+            bot->GetName(), getMSTimeDiff(trip.lastActMs, getMSTime()) / IN_MILLISECONDS, trip.legIdx + 1,
+            trip.legs.size(), idleAction, idleRelevance, followerFate, botAI->CanMove(), bot->IsInCombat(),
+            botAI->GetTravel().HasLootInteraction(), static_cast<int>(idleTrip->progress.Reason()),
+            idleTrip->route.waiting, trip.descending, trip.offFirst.sinceMs != 0, bot->IsInFlight(), bot->IsFlying(),
+            bot->IsMounted(), bot->GetTransport() != nullptr,
+            static_cast<int>(bot->GetMotionMaster()->GetCurrentMovementGeneratorType()), bot->isMoving(),
+            bot->movespline->Finalized());
+    }
+
+    if (watched)
+    {
+        Player* const bot = botAI->GetBot();
+        uint32 const now = getMSTime();
+        CombatTally::Share share;
+        bool swinging = false;
+        {
+            PerfMonitorScope scope(
+                PerfMonitor::IsEnabled() && tallied ? sPerfMonitor.acquire(PERF_MON_TOTAL, "Combat tally") : nullptr);
+            // The sort of MEASURES §2.2 from the tick's flags; the one distance only where the rule needs it
+            CombatTally::TickFacts facts;
+            facts.dead = !bot->IsAlive();
+            facts.lostControl = bot->HasUnitState(UNIT_STATE_LOST_CONTROL);
+            facts.silenced = bot->HasUnitFlag(UNIT_FLAG_SILENCED) || bot->HasUnitFlag(UNIT_FLAG_PACIFIED);
+            facts.executed = actionExecuted;
+            facts.executedMove = executedMove;
+            facts.layerMoves =
+                (Awareness::Fleeing(botAI) && !bot->movespline->Finalized()) || Steering::FightMoves(botAI);
+            facts.casting = bot->IsNonMeleeSpellCast(false, false, true);
+            facts.globalCooldown = botAI->forceRebuff.IsOnGlobalCooldown();
+            facts.sightFailed = sightFailed;
+            facts.noPowerFailed = noPower;
+            facts.otherFailed = otherFailed;
+            Powers const powerType = bot->getPowerType();
+            CombatTally::PowerKind const powerKind = static_cast<CombatTally::PowerKind>(powerType);
+            uint32 const power = bot->GetPower(powerType);
+            uint32 const maxPower = bot->GetMaxPower(powerType);
+            Unit* target = nullptr;
+            if (CombatTally::NeedsReach(facts))
+            {
+                facts.gateUnmet = GateUnmet(bot, botAI->powerGate, now);
+                target = bot->GetVictim();
+                if (!target)
+                    target = bot->GetSelectedUnit();
+                facts.hasTarget = target && target != bot && target->IsAlive();
+                facts.targetInReach =
+                    facts.hasTarget &&
+                    (botAI->fightTally.Ranged() ? bot->GetDistance(target) <= sPlayerbotAIConfig.SpellDistance
+                                                : bot->IsWithinMeleeRange(target));
+            }
+            share = CombatTally::Classify(facts);
+            // MEASURES §2.2, 5 (CF.80): an idle tick is "idle, swinging" while the automatic attack runs at the target
+            // (the swing with the target its victim, or the auto-repeat spell at it); the Fight row keeps their sum
+            if (share == CombatTally::Share::Idle && facts.hasTarget)
+                swinging = (bot->GetVictim() == target && bot->HasUnitState(UNIT_STATE_MELEE_ATTACKING)) ||
+                           CastSpellAction::AutoRepeatsAt(bot, target);
+            if (tallied)
+            {
+                CombatManager const& combat = bot->GetCombatManager();
+                uint32 const enemies =
+                    static_cast<uint32>(combat.GetPvECombatRefs().size() + combat.GetPvPCombatRefs().size());
+                CombatTally::TickReading reading;
+                reading.healthPct = static_cast<uint32>(bot->GetHealthPct());
+                reading.powerPct = CombatTally::Percent(power, maxPower);
+                reading.atCap = CombatTally::AtCap(powerKind, power, maxPower);
+                // FightActs (CFD1): the idle time swinging, the highest rank of the victims
+                reading.swinging = swinging;
+                reading.rank = CombatRecord::RankOf(bot->GetVictim());
+                // the 50-minute split is the bot's update's (CombatTally::OnUpdate, CF.32)
+                botAI->fightTally.Tick(now, share, enemies, executedCast, reading);
+            }
+        }
+
+        if (traced)
+        {
+            PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "Combat trace")
+                                                            : nullptr);
+            CombatTrace::Table(botAI, !botAI->combatKnownTraced);
+            if (!botAI->combatKnownTraced)
+                CombatTrace::Known(botAI);
+            if (share == CombatTally::Share::Idle || share == CombatTally::Share::Waiting ||
+                share == CombatTally::Share::Reach)
+                CombatTrace::Rejected(botAI, *rejects, CombatTrace::REJECTS_PER_TICK, now, swinging);
+            else if (share == CombatTally::Share::Controlled)
+                // CF.199: a held bot's refusals are written as an idle tick's, except `impossible` (the core's
+                // refusal under control)
+                CombatTrace::Rejected(
+                    botAI, *rejects,
+                    actionExecuted ? CombatTrace::REJECTS_BEFORE_ACTION : CombatTrace::REJECTS_PER_TICK, now, false,
+                    true);
+            else if (actionExecuted)
+                CombatTrace::Rejected(botAI, *rejects, CombatTrace::REJECTS_BEFORE_ACTION, now);
+        }
+        // casttrace: the tick's share for the sample rows (PlayerbotAI::UpdateAI writes them)
+        if (traced)
+            CombatRecord::OnTick(botAI, share, swinging);
+    }
+
     queue.RemoveExpired();
 
     return actionExecuted;
 }
 
-ActionNode* Engine::CreateActionNode(std::string const name)
+ActionNode* Engine::CreateActionNode(std::string const& name)
 {
     ActionNode* node = actionNodeFactories.GetContextObject(name, botAI);
     if (node)
@@ -301,20 +764,47 @@ ActionNode* Engine::CreateActionNode(std::string const name)
                           /*C*/ {});
 }
 
+ActionNode const& Engine::NodeTemplate(NextAction& next)
+{
+    uint32 const id = next.getId();
+    auto const found = nodeTemplates.find(id);
+    if (found != nodeTemplates.end())
+        return *found->second;
+
+    // The factory's node, which the push made anew at every push before LG12b: the creators read no bot state, so the
+    // node of a name stays the same until the creators change (Init, which clears the templates). The ids of the node
+    // and of its own lists are looked up once here; its copies and their merged lists carry them
+    ActionNode* node = CreateActionNode(next.getName());
+    node->getId();
+    for (NextAction const& listed : node->ownPrerequisites())
+        listed.getId();
+    for (NextAction const& listed : node->ownAlternatives())
+        listed.getId();
+    for (NextAction const& listed : node->ownContinuers())
+        listed.getId();
+    nodeTemplates.emplace(id, node);
+    return *node;
+}
+
 bool Engine::MultiplyAndPush(
-    std::vector<NextAction> actions,
+    std::vector<NextAction> const& actions,
     float forceRelevance,
     bool skipPrerequisites,
-    Event event,
+    Event const& event,
     char const* pushType
 )
 {
     bool pushed = false;
 
-    for (NextAction nextAction : actions)
+    for (NextAction const& listed : actions)
     {
-        ActionNode* action = this->CreateActionNode(nextAction.getName());
+        // NextAction's getters are not const (Action.h keeps them); they only read
+        NextAction& nextAction = const_cast<NextAction&>(listed);
+        // Logic cost LG12b: a pooled copy of the name's node template; the event is copied only into a basket that
+        // is added (Queue::Push)
+        ActionNode* action = queue.NewNode(NodeTemplate(nextAction));
 
+        // Every push initializes the action, a merged one too (SetReaction and ResetDuration on the shared action)
         this->InitializeAction(action);
 
         float k = nextAction.getRelevance();
@@ -327,14 +817,16 @@ bool Engine::MultiplyAndPush(
         if (k > 0)
         {
             this->LogAction("PUSH:%s - %f (%s)", action->getName().c_str(), k, pushType);
-            queue.Push(new ActionBasket(action, k, skipPrerequisites, event));
+            // Only a push at the node's own relevance can be fresh; prerequisite, alternative, continuer and
+            // "again" pushes stay persistent
+            queue.Push(action, k, skipPrerequisites, event, forceRelevance <= 0.0f && nextAction.isFresh());
             pushed = true;
+            ++BotStepRows::tally.pushes;
 
             continue;
         }
 
-        delete action;
-
+        queue.FreeNode(action);
     }
 
     return pushed;
@@ -395,7 +887,11 @@ void Engine::addStrategy(std::string const name, bool init)
 
         LogAction("S:+%s", strategy->getName().c_str());
         strategies[strategy->getName()] = strategy;
+        defaultsKept = false;
     }
+    else if (CombatNames::FirstUnknownStrategy(name))
+        LOG_ERROR("playerbots", "Unknown strategy '{}': no such name is registered for this class (reported once)",
+                  name);
     if (init)
         Init();
 }
@@ -446,6 +942,7 @@ bool Engine::removeStrategy(std::string const name, bool init)
 
     LogAction("S:-%s", name.c_str());
     strategies.erase(i);
+    defaultsKept = false;
     if (init)
         Init();
 
@@ -455,6 +952,7 @@ bool Engine::removeStrategy(std::string const name, bool init)
 void Engine::removeAllStrategies()
 {
     strategies.clear();
+    defaultsKept = false;
     Init();
 }
 
@@ -472,89 +970,115 @@ Strategy* Engine::GetStrategy(std::string const name)
     return i != strategies.end() ? i->second : nullptr;
 }
 
-void Engine::ProcessTriggers(bool minimal)
+void Engine::ProcessTriggers(std::vector<TriggerNode*>& nodes, TriggerPass::Lists& lists, bool minimal)
 {
-    std::unordered_map<Trigger*, Event> fires;
-    uint32 now = getMSTime();
-    // With no chat command pending every chat command trigger is unset: checking or resetting it is a no-op.
-    bool const skipChatCommands = !aiObjectContext->HasPendingChatCommands();
-    for (std::vector<TriggerNode*>::iterator i = triggers.begin(); i != triggers.end(); i++)
+    // Logic cost LG14: the pass is TriggerPass::Run (node order for checks, pushes and resets); these are its calls
+    struct Ops
     {
-        TriggerNode* node = *i;
-        if (!node)
-            continue;
+        using TriggerType = Trigger*;
+        using EventType = Event;
 
-        Trigger* trigger = node->getTrigger();
-        if (!trigger)
+        Engine& engine;
+        std::vector<TriggerNode*>& nodes;
+        bool const minimal;
+        uint32 const now;
+
+        std::size_t Count() const { return nodes.size(); }
+        bool HasNode(std::size_t index) const { return nodes[index] != nullptr; }
+        Trigger* TriggerOf(std::size_t index) const { return nodes[index]->getTrigger(); }
+        bool IsChat(std::size_t index) const { return nodes[index]->IsChatCommand(); }
+        static bool OverridesReset(Trigger* trigger) { return trigger->OverridesReset(); }
+        static void Reset(Trigger* trigger) { trigger->Reset(); }
+
+        Trigger* Resolve(std::size_t index) const
         {
-            trigger = aiObjectContext->GetTrigger(node->getName());
+            TriggerNode* node = nodes[index];
+            Trigger* trigger = engine.aiObjectContext->GetTrigger(node->getName());
             node->setTrigger(trigger);
+            return trigger;
         }
 
-        if (!trigger)
-            continue;
-
-        if (skipChatCommands && node->IsChatCommand())
-            continue;
-
-        if (fires.find(trigger) != fires.end())
-            continue;
-
-        if (testMode || trigger->needCheck(now))
+        bool Check(std::size_t index, Trigger* trigger, Event& event) const
         {
-            if (minimal && node->getFirstRelevance() < 100)
-                continue;
+            if (!engine.testMode && !trigger->needCheck(now))
+                return false;
 
-            PerfMonitorOperation* pmo =
-                PerfMonitor::IsEnabled()
-                    ? sPerfMonitor.start(PERF_MON_TRIGGER, trigger->getName(), &aiObjectContext->performanceStack)
-                    : nullptr;
-            Event event = trigger->Check();
+            if (minimal && nodes[index]->getFirstRelevance() < 100)
+                return false;
+
+            PerfMonitorOperation* pmo = PerfMonitor::IsEnabled()
+                                            ? sPerfMonitor.start(PERF_MON_TRIGGER, trigger->getName(),
+                                                                 &engine.aiObjectContext->performanceStack,
+                                                                 trigger->perfRow, trigger->perfRowParent)
+                                            : nullptr;
+            ++BotStepRows::tally.triggers;
+            event = trigger->Check();
             if (pmo)
                 pmo->finish();
 
             if (!event)
-                continue;
+                return false;
 
             if (trigger->IsBuffTrigger() && !trigger->IsDebuffTrigger())
-                botAI->forceRebuff.NoteBuffProposed();
+                engine.botAI->forceRebuff.NoteBuffProposed();
 
-            fires[trigger] = event;
-            LogAction("T:%s", trigger->getName().c_str());
+            engine.LogAction("T:%s", trigger->getName().c_str());
+            return true;
         }
-    }
 
-    if (!fires.empty())
-    {
-        for (std::vector<TriggerNode*>::iterator i = triggers.begin(); i != triggers.end(); i++)
+        void Push(std::size_t index, Event const& event) const
         {
-            TriggerNode* node = *i;
-            Trigger* trigger = node->getTrigger();
-            if (fires.find(trigger) == fires.end())
-                continue;
-
-            Event event = fires[trigger];
-            MultiplyAndPush(node->getHandlers(), 0.0f, false, event, "trigger");
+            // Logic cost LG12b: the engine's own nodes push their kept handler lists; other lists (the reaction
+            // engine's cast reactions) ask the node
+            if (&nodes == &engine.triggers)
+                engine.MultiplyAndPush(engine.TriggerHandlers(index), 0.0f, false, event, "trigger");
+            else
+                engine.MultiplyAndPush(nodes[index]->getHandlers(), 0.0f, false, event, "trigger");
         }
-    }
+    };
 
-    for (std::vector<TriggerNode*>::iterator i = triggers.begin(); i != triggers.end(); i++)
+    Ops ops{*this, nodes, minimal, getMSTime()};
+    // With no chat command pending every chat command trigger is unset: checking or resetting it is a no-op.
+    TriggerPass::Run(ops, lists, firedTriggers, !aiObjectContext->HasPendingChatCommands());
+}
+
+// A trigger node's handlers (TriggerNode::getHandlers: its own list, then its trigger's) are fixed: the node's list is
+// set when it is made and no Trigger class overrides getHandlers (the base returns none). `triggers` changes only in
+// Init, after Reset cleared the kept lists, so they are made again at the first pass after a build
+std::vector<NextAction> const& Engine::TriggerHandlers(std::size_t index)
+{
+    if (triggerHandlers.size() != triggers.size())
     {
-        if (skipChatCommands && (*i)->IsChatCommand())
-            continue;
-
-        if (Trigger* trigger = (*i)->getTrigger())
-            trigger->Reset();
+        triggerHandlers.clear();
+        triggerHandlers.reserve(triggers.size());
+        for (TriggerNode* node : triggers)
+            triggerHandlers.push_back(node ? node->getHandlers() : std::vector<NextAction>());
     }
+
+    return triggerHandlers[index];
 }
 
 void Engine::PushDefaultActions()
 {
-    for (std::map<std::string, Strategy*>::iterator i = strategies.begin(); i != strategies.end(); i++)
+    // Logic cost LG12b: every getDefaultActions() returns a fixed list (each override returns literal actions), so the
+    // lists are kept, in the order of `strategies`, from the first push after the strategies changed
+    if (!defaultsKept)
+    {
+        defaultLists.clear();
+        defaultLists.reserve(strategies.size());
+        for (std::map<std::string, Strategy*>::iterator i = strategies.begin(); i != strategies.end(); i++)
+            defaultLists.push_back(i->second->getDefaultActions());
+        defaultsKept = true;
+    }
+
+    Event const emptyEvent;
+    std::size_t index = 0;
+    for (std::map<std::string, Strategy*>::iterator i = strategies.begin(); i != strategies.end(); i++, index++)
     {
         Strategy* strategy = i->second;
-        Event emptyEvent;
-        MultiplyAndPush(strategy->getDefaultActions(), 0.0f, false, emptyEvent, "default");
+        // An empty list pushes nothing
+        if (!defaultLists[index].empty())
+            MultiplyAndPush(defaultLists[index], 0.0f, false, emptyEvent, "default");
     }
 }
 
@@ -591,7 +1115,7 @@ void Engine::PushAgain(ActionNode* actionNode, float relevance, Event event)
 
     MultiplyAndPush(nextAction, relevance, true, event, "again");
 
-    delete actionNode;
+    queue.FreeNode(actionNode);
 }
 
 bool Engine::ContainsStrategy(StrategyType type)
@@ -634,6 +1158,10 @@ bool Engine::ListenAndExecute(Action* action, Event event)
         return actionExecuted;
     }
 
+    // Logic cost LG6: the action and its listeners run with the step stamp closed, so they read every step-kept value
+    // fresh; an open stamp reopens with a new serial when this returns
+    StepStamp::Acting const stampClosed;
+
     // Only bots in a PvP test match count executed casts of the skill categories (the match record)
     ObjectGuid countTarget;
     bool const counting = botAI->IsPvpTestCounting();
@@ -666,6 +1194,10 @@ bool Engine::ListenAndExecute(Action* action, Event event)
 
         botAI->TellMasterNoFacing(out);
     }
+
+    // LG16: the action that took the check's step = the first executed one (counter only, PerfMonitor on)
+    if (actionExecuted && BotStepRows::tally.action.empty() && PerfMonitor::IsEnabled())
+        BotStepRows::tally.action = action->getName();
 
     actionExecuted = actionExecutionListeners.OverrideResult(action, actionExecuted, event);
     actionExecutionListeners.After(action, actionExecuted, event);
@@ -713,10 +1245,12 @@ void Engine::LogAction(char const* format, ...)
 
     if (testMode)
     {
-        FILE* file = fopen("test.log", "a");
-        fprintf(file, "'%s'", buf);
-        fprintf(file, "\n");
-        fclose(file);
+        if (FILE* file = fopen("test.log", "a"))
+        {
+            fprintf(file, "'%s'", buf);
+            fprintf(file, "\n");
+            fclose(file);
+        }
     }
     else
     {
@@ -786,6 +1320,9 @@ struct ProbeBot
     uint32 internals = 0;
     uint32 passes = 0;
     std::unordered_map<std::string, ProbeActs> acts;
+    // Planner PN54: the last idle line's word and time (kept across the 30 s window's reset)
+    std::string idleWord;
+    uint32 idleMs = 0;
 };
 
 constexpr uint32 PROBE_LINE_MS = 30 * IN_MILLISECONDS;
@@ -823,8 +1360,12 @@ void TestProbe::Update(PlayerbotAI* botAI, uint32 delayMs)
         counts.updates = probe.updates;
         counts.internals = probe.internals;
         counts.passes = probe.passes;
+        std::string idleWord = std::move(probe.idleWord);
+        uint32 const idleMs = probe.idleMs;
         probe = ProbeBot();
         probe.lineMs = nowMs;
+        probe.idleWord = std::move(idleWord);
+        probe.idleMs = idleMs;
     }
     LOG_INFO("playerbots",
              "[Probe] {} upd {} int {} pass {} state {} combat {} rpg {} delay {} newrpg {} alive {} rows {} acts{}",
@@ -851,4 +1392,22 @@ void TestProbe::Act(PlayerbotAI* botAI, std::string const& action, bool executed
     std::lock_guard<std::mutex> lock(probeLock);
     ProbeActs& acts = ProbeOf(botAI).acts[action];
     ++(executed ? acts.ok : acts.fail);
+}
+
+void TestProbe::Idle(PlayerbotAI* botAI, std::string const& word)
+{
+    Player* bot = botAI->GetBot();
+    if (!bot)
+        return;
+
+    uint32 const nowMs = getMSTime();
+    {
+        std::lock_guard<std::mutex> lock(probeLock);
+        ProbeBot& probe = ProbeOf(botAI);
+        if (probe.idleMs && word == probe.idleWord && getMSTimeDiff(probe.idleMs, nowMs) < PROBE_LINE_MS)
+            return;
+        probe.idleWord = word;
+        probe.idleMs = std::max<uint32>(nowMs, 1);
+    }
+    LOG_INFO("playerbots", "[Probe] {} idle {}", bot->GetName(), word);
 }

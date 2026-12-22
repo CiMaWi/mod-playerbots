@@ -7,23 +7,35 @@
 #ifndef PLAYERBOTS_NEWRPGINTERNAL_H
 #define PLAYERBOTS_NEWRPGINTERNAL_H
 
+#include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <vector>
 
 #include "Define.h"
+#include "FollowRules.h"
+#include "HeldTrip.h"
 #include "NewRpgInfo.h"
+#include "PathGenerator.h"
+#include "StandRules.h"
 #include "TravelCrossingTypes.h"
 #include "TravelLegRules.h"
 #include "TravelLifecycle.h"
 #include "TravelTransportGeometry.h"
+#include "TravelWalkRules.h"
 
 class Map;
 class Player;
 class PlayerbotAI;
 class Transport;
 struct Position;
+
+namespace Planner::QuestFields
+{
+struct Need;  // QuestFields.h
+}
 
 // The RPG action layer's shared helpers: each is defined in one file of the layer and called from another (design
 // rpg-action-layer §5.2). Private to src/Ai/World/Rpg/: a file that calls one has `using namespace NewRpgInternal;`
@@ -36,8 +48,8 @@ using TravelLifecycle::PassengerMotion;
 using TravelLifecycle::Point;
 namespace TransportGeometry = TravelTransportGeometry;
 
-// Transport legs, called by the test orders (`route aboard`)
-void PlaceAboard(PlayerbotAI* botAI, Player* bot, uint32 entry);
+// Transport legs, called by the test orders (`route aboard`; at: the named offset on the deck, null: by the first row)
+void PlaceAboard(PlayerbotAI* botAI, Player* bot, uint32 entry, TravelCrossing::Spot const* at = nullptr);
 
 // Transport legs, called by the route follower (NewRpgTransport.cpp defines them)
 bool AtTransportLeg(TravelLegs::Trip const& trip);
@@ -58,25 +70,41 @@ struct CrossingPlan
 };
 CrossingPlan IssueCrossing(Player& bot, std::optional<PassengerMotion>& slot, Transport const& transport,
                            TravelCrossing::Row const& row, TravelCrossing::Direction direction);
-std::optional<Outcome> TakePassengerOutcome(Player& bot, NewRpgInfo::Travel& data);
+std::optional<Outcome> TakePassengerOutcome(Player& bot, HeldTrip& data);
 void FillCrossings(Player const& bot, TravelLegs::Trip const& trip, TravelLegs::Observation& seen);
+void FillFollowers(Player* bot, TravelLegs::Trip const& trip, TravelLegs::Observation& seen);
 void KeepOnFootAtTransport(Player* bot, TravelLegs::Trip const& trip);
-bool DockPointGivenUp(Player* bot, NewRpgInfo::Travel& data);
-void CrossByRow(Player* bot, NewRpgInfo::Travel& data, Transport& transport, TravelLegs::Observation const& seen);
-void WalkDeckToRow(PlayerbotAI* botAI, Player* bot, NewRpgInfo::Travel& data, TravelLegs::Observation const& seen);
-void TakePlace(PlayerbotAI* botAI, Player* bot, NewRpgInfo::Travel& data, TravelLegs::Observation const& seen);
-void WatchDeckMove(Player* bot, NewRpgInfo::Travel& data);
+bool DockPointGivenUp(Player* bot, HeldTrip& data);
+void CrossByRow(Player* bot, HeldTrip& data, Transport& transport, TravelLegs::Observation const& seen);
+void WalkDeckToRow(PlayerbotAI* botAI, Player* bot, HeldTrip& data, TravelLegs::Observation const& seen);
+void TakePlace(PlayerbotAI* botAI, Player* bot, HeldTrip& data, TravelLegs::Observation const& seen);
+void WatchDeckMove(Player* bot, HeldTrip& data);
+// The vessel readings and the deck walk the route follower and the follower's step share (NewRpgTransport.cpp)
+Point OffsetOf(Player const& bot);
+TravelCrossing::Stop const* StopStoodAt(Transport const& transport);
+Transport* CarBySpawn(Map& map, uint32 spawnId, uint32 entry);
+void ReadProgress(Transport* transport, uint32& periodMs, uint32& progressMs);
+bool DeckMove(PlayerbotAI* botAI, Player& bot, HeldTrip* data, Transport const& ridden, TravelCrossing::Spot const& to,
+              char const* what);
 void LogAboardScan(Player* bot, TravelLegs::Trip const& trip, TravelLegs::Observation const& seen, TravelLegs::Act act);
+// PA36 trace (debug log only): a transport leg's leave start and ride on past its stop, and an approach that has not
+// reached its dock after 30 s. sightBefore: the trip's last scan before this tick's step
+void TraceTransportStep(Player* bot, TravelLegs::Trip const& trip, TravelLegs::Observation const& seen,
+                        TravelLegs::Act act, uint32 sightBefore);
 void LogMisses(Player* bot, TravelLegs::Trip const& trip);
 void SeeTransport(Player* bot, Transport* transport, TravelLegs::TransportSight& sight);
 void SendTransportNotes(Player* bot, TravelLegs::Trip& trip);
-bool OffFirstBegins(Player* bot, NewRpgInfo::Travel& data, TravelLegs::OffFirstEnd end = TravelLegs::OffFirstEnd::None,
+bool OffFirstBegins(Player* bot, HeldTrip& data, TravelLegs::OffFirstEnd end = TravelLegs::OffFirstEnd::None,
                     char const* why = nullptr, char const* source = nullptr,
                     StatusEnd::Outcome outcome = StatusEnd::Outcome::Abandoned);
-TravelLegs::OffStep GetOffFirst(PlayerbotAI* botAI, Player* bot, NewRpgInfo::Travel& data);
-bool PassengerOwnsTravel(Player const& bot, NewRpgInfo::Travel const& data);
+TravelLegs::OffStep GetOffFirst(PlayerbotAI* botAI, Player* bot, HeldTrip& data);
+// The get-off of a bot aboard a vessel with no trip (PA39b, TravelLegs::DecideVesselLeave): true while it waits or
+// moves, the status waits
+bool VesselLeaveStep(PlayerbotAI* botAI, Player* bot);
+bool PassengerOwnsTravel(Player const& bot, HeldTrip const& data);
 
-// A follower at its master's vessel (BotTravel::FollowAboard, WT70d)
+// A follower at its master's vessel (BotTravel::FollowAboard, WT70d) and the far rule: NewRpgFollow.cpp defines
+// these but TransportLegPaceMs, TravelScanPaceMs, TracePassengerEnd and WakeFollowers (NewRpgTransport.cpp)
 TravelLegs::FollowAct FollowAboardStep(PlayerbotAI* botAI, Player* bot, TravelLegs::FollowCrossing& follow,
                                        std::optional<PassengerMotion>& motion, Position& walkTo);
 bool FollowAboardDue(PlayerbotAI* botAI, Player* bot, TravelLegs::FollowCrossing const& follow);
@@ -89,18 +117,142 @@ void TracePassengerEnd(PlayerbotAI* botAI, Player* bot, TravelLifecycle::Passeng
 bool FollowWalkEnded(Player* bot, TravelLegs::FollowCrossing& follow, float yards, bool refused);
 // A bot whose transport leg starts wakes its followers once (TravelLegs::WakeFollowers, WT70d-b)
 void WakeFollowers(Player* bot, TravelLegs::Trip& trip);
-bool HasStopRecords(Transport const& transport);
+// The far rule of a follower (pathing PA170, FollowRules.h): true while the follow code's trip to its master's spot
+// moves the bot or it stands, false: the follow generator moves it (any trip of the follow code has ended).
+// formationYards: the formation's distance to the master. walkTo: set when the bot walks to a hold's point (rule (a):
+// the floor round a master off the floor, or a wait's point), which the caller's MoveTo issues
+// master: what is known of it (GroupPlaces::PlaceOf, map chunks MC35); unknown ends a follow trip held
+bool FollowFarStep(PlayerbotAI* botAI, Player* bot, FollowFar::Seen const& master, float formationYards,
+                   std::optional<Position>& walkTo);
 
 // The quest executor, called by the test orders (`route quest`): DoQuest for a quest in the bot's log, else false
 bool StartOrderedQuest(PlayerbotAI* botAI, Player* bot, uint32 questId);
+// The executor on a field order (questing WQ19a, `route field`): DoQuest in order mode at the node nearest x, y of the
+// bot's map that holds an open need (none: at x, y, z) for `minutes`, expecting the needs worked there, taking on the
+// walk what the log needs within `allowance` yards of the way (planner PN48; 0: the place only); false while the
+// indexes build
+bool StartFieldOrder(PlayerbotAI* botAI, Player* bot, float x, float y, float z, float minutes, float allowance);
+// The quest's progress in the bot's log, its objectives' counts summed (questing WT35c: the give-up clock restarts when
+// it rises; questing-4 QU36: a credit starts a set-aside round anew)
+uint32 QuestProgress(Player* bot, uint32 questId);
+// The executor on a way (questing WQ20, `route way`): DoQuest in order mode to x, y, z of the bot's map, ended by the
+// arrival, taking what the log needs within `allowance` yards of the way (QuestFieldExec::OnOrder)
+bool StartWayOrder(PlayerbotAI* botAI, Player* bot, float x, float y, float z, float allowance);
+// The quest route's orders (questing WQ18b, PlannerService's StartRoute). OrderNeedOpen: the test of whether a need
+// an order expects is open for the bot now (GoalApply::AdvanceRoute's `open`), over one count of the bot's log.
+// StartRouteOrder: DoQuest in order mode on the route's order, its Status row's word `word`; false while the quest
+// index builds or for an order of another map. MarkOrderReplaced: the executor's running order, when it is this one,
+// ends as replaced at its next tick (true) or goes on (false). OrderWorking (questing-3 QT29): whether the executor
+// runs this order as a working field order (QuestFieldExec::Working). OrderArrived (QT37): none when the executor does
+// not run this order, else whether it has arrived at its present aim. MarkOrderWaits (QT30): the newest route begins
+// with this order and prices its stay at `pricedMinutes`; when the executor runs it and had reported its node as seen
+// empty, the order waits there for that time (QuestFieldExec::BeginPaidWait), with one `paid_wait` decision row.
+// MarkOrderKept (questing-3 QT13): the newest plan keeps this order, as its route's first stop or (`working`) as an
+// order its first stop waits behind (questing-4 QU34); when the executor runs it, one `kept_first` or `kept_working`
+// decision row per order and way, and the way goes into the order's QuestOrder row (ORDER_KEPT_*). MarkOrderNeeds
+// (questing-3 QT46): the executor's running order, when it is this one, takes this one's needs, with their takes
+// open; its start and progress stay. A new take aims the order again at once (the arrival is taken anew only where
+// the aim moves); any other new need is aimed at by the next count of the log
+std::function<bool(Planner::QuestOrderNeed const&)> OrderNeedOpen(PlayerbotAI* botAI, Player* bot);
+bool StartRouteOrder(PlayerbotAI* botAI, Player* bot, Planner::QuestOrder const& order, char const* word);
+void MarkOrderReplaced(PlayerbotAI* botAI, Planner::QuestOrder const& order, bool replaced);
+bool OrderWorking(PlayerbotAI* botAI, Planner::QuestOrder const& order);
+std::optional<bool> OrderArrived(PlayerbotAI* botAI, Planner::QuestOrder const& order);
+void MarkOrderWaits(PlayerbotAI* botAI, Planner::QuestOrder const& order, float pricedMinutes);
+void MarkOrderKept(PlayerbotAI* botAI, Planner::QuestOrder const& order, bool working);
+void MarkOrderNeeds(PlayerbotAI* botAI, Planner::QuestOrder const& order);
+// questing WQ18b part 4: whether a ready quest's ender stands elsewhere in the order's field than where the bot stands
+// (QuestFieldExec::EnderElsewhere over the quest index's enders): the test a no_ender end is named by
+std::function<bool(uint32)> OrderEnderElsewhere(Player* bot, Planner::QuestOrder const& order);
+// Planner PT5: the bot's look at `questId`'s ender ended without a hand-in. True when no living ender of the quest
+// stands at its spawn near the bot (dead or despawned, a respawn pending) and this is not the third away in a row
+// (QuestAway::Judge): the quest is then held out of the route and the picks until the respawn time (GivenUpQuests),
+// and the end is `ender_away`, no failure row. False: no_ender, written as one `quest_exec no_ender` decision row whose
+// reason is the cause (QuestAway::NoEnderCause: refused, third_away, not_near, out_of_reach)
+bool NoteEnderAway(PlayerbotAI* botAI, uint32 questId);
+// The quiet wait at an arrived order's place (NewRpgQuestSit.cpp): sit it out, once per quiet (questing-2 QS7a), and
+// draw the next place to wait at (planner PN44), at the arrival and after each sit
+void SitOut(Player* bot, Planner::QuestOrderRun& run, uint32 questId, float yards);
+void DrawWaitPlace(Player* bot, NewRpgInfo::DoQuest& data, bool move);
 // Right after a DoQuest start (an order, a pick): ends it at once when the step function refuses the quest or finds
 // no place (QuestExec::EndWord), before any walk or fight; true when it ended
 bool EndQuestAtStart(PlayerbotAI* botAI, Player* bot);
-// The quests the bot gave up ClassQuests::GIVE_UP_LIMIT times (QuestFailRecord): the picker and the planner skip them
+// Planner PN48 (PN.56): whether the follower of a held trip yields its tick to the quest order's executor
+// (QuestFieldExec::YieldOf, NewRpgTravelAction::Execute); aside: the executor holds a target its engage reaches
+// without the trip (DoQuest::tripCarried), the trip's clocks pause
+bool YieldToOrder(PlayerbotAI* botAI, bool onFoot, bool walking, bool& aside);
+// The quests the bot has given up (QuestLog::Record::givenUp, a failed hand-in too) and those held for an ender that is
+// away (QuestAway::Held, PT5), sorted: the picker and planner skip them
 std::vector<uint32> GivenUpQuests(Player* bot);
+// Questing-2 QS25b (QS.25): the bot's kill values (PlayerbotAI::planner.killValues) built anew from its open needs
+// (LogNeeds' needs, the wide ones included); the order's count calls it at the start and at every recount; bot's thread
+void KeepKillValues(PlayerbotAI* botAI, std::vector<Planner::QuestFields::Need> const& needs);
 
 // The route follower, called by the transport legs (a trip's onward waypoints)
 TravelRoute::Point GraphNodeAt(std::uint32_t index);
+// A fly leg's landing check near its end (NewRpgFlyLanding.cpp; pathing PA56, PA73): TravelLegs::ChooseLanding on the
+// engine's ground, open sky and navmesh walk, before the descent; one fly_landing trip row; bot's map thread
+TravelLegs::LandingCheck CheckLanding(Player* bot, TravelLegs::Trip& trip, uint32 tripId);
+// A walk off the graph as the bot starts it (NewRpgTravelWalk.cpp; WT56, WT64i, pathing PA115b): TravelWalk::StartPiece
+// on the judge's reader, GoTo::ProbeCarried; one search (AskTravelPath), done within arriveYards (the waypoint's
+// reach), on the bot's map thread
+TravelWalk::PieceWalk ProbeWalkPiece(Player* bot, TravelRoute::Point const& from, TravelRoute::Point const& to,
+                                     float arriveYards, bool fragment, bool tilesLoaded);
+// The navmesh tile under a point is loaded (NewRpgRoute.cpp): a region search asks only loaded tiles (the trip's goal
+// walk, the visit's walk to its spawn)
+bool NavTileLoaded(Player* bot, TravelRoute::Point const& at);
+// The occupants a target's region must leave free (NewRpgGoTo.cpp; pathing PA47, PA.40): the other players and the
+// ends claimed in the last minute within StandRules::OccupantYards of its place, whatever they were asked for. Every
+// region search for a bot (AskRegion) asks these and claims the end it walks to (ClaimStand); bot's map thread
+std::vector<std::array<float, 3>> StandOccupants(Player* bot, StandRules::Target const& target, uint32 now);
+void ClaimStand(Player* bot, float x, float y, float z, uint32 now);
+// A walk's region search (NewRpgGoTo.cpp; pathing PA.40): PathGenerator::CalculateRegionPath from `from` to the
+// region round the target (NavMeshSnap::RegionOf, the ring by `draw`), read by StandRules::AfterRegion's ladder: the
+// whole region with the occupants (wide; also for a ring's end off the target's floor, the cheaper end kept), then
+// without them (alone): StandRules::AskLadder. `points`: the region's only ends (an approach's sighted floor, pathing
+// PA207; StandRules::AfterRegion's listed ends: the region's nearest point is never taken); empty, every floor point.
+// `bound`: the search's cost bound, 0 GoTo::ApproachBound of the straight distance. way: the search's answer as the
+// walk's judge reads it (its end the last point); end: the way's end on Take; bot's map thread
+struct RegionEnd
+{
+    StandRules::RegionStep step{StandRules::RegionStep::Unreachable};
+    bool shortOf{false};    // the end is the region's nearest reachable point, not one of it
+    bool wide{false};       // asked the whole region
+    bool alone{false};      // asked again without the occupants
+    bool usable{false};     // the target can be used from the end (StandRules::Usable)
+    bool tooLong{false};    // no way within the approach's bound (GoTo::ApproachBound)
+    float bound{0.0f};      // the bound the search was given
+    float cost{0.0f};       // the search's cost (the way and the end's prices; 0 without a corner search)
+    StandRules::Ring ring;  // the last ring asked
+    std::array<float, 3> end{};
+    TravelWalk::StepAnswer way;
+};
+RegionEnd AskRegion(Player* bot, std::array<float, 3> const& from, StandRules::Target const& target,
+                    std::vector<std::array<float, 3>> const& occupants, float draw,
+                    std::vector<PathRegion::Point> const& points = {}, float bound = 0.0f);
+// One engine path call as the probe and an approach's judge read it (NewRpgTravelWalk.cpp; pathing PA4, PA5, PA115b):
+// the result, the path's type, its points (forceDest off) and why it fell short; for a bot one corner search
+// costLimit: the search's cost bound (PathGenerator::SetPathCostLimit), 0 none
+TravelWalk::StepAnswer AskTravelPath(Player* bot, TravelWalk::ProbePoint const& start,
+                                     TravelWalk::ProbePoint const& end, float costLimit = 0.0f);
+// A walk the mesh measures within a bound (pathing PA.26 item 2: a route's direct walk, a trip's leave and join): one
+// corner search bounded at boundYards (AskTravelPath's cost limit), its walked yards where it reaches `to`
+// (GoTo::WalkWithin), none without such a way. Bot's map thread
+std::optional<float> BoundedWalk(Player* bot, TravelWalk::ProbePoint const& from, TravelWalk::ProbePoint const& to,
+                                 float boundYards);
+// The trip's decision rows and debug traces (NewRpgTripLog.cpp), written by the route follower (NewRpgRoute.cpp): a
+// walk leg's end (WT.23), a graph link's walk (WT58), a fly leg's end (WU10), a refused walk start at the bot's spot
+// (PA17a) and a walk leg's piece trace (WT70g-c, debug log only; also at a new route's start, NewRpgRouteRequest.cpp)
+void LogWalkLeg(Player* bot, HeldTrip const& data, uint32 index, TravelLegs::LegRecord const& record, uint32 nowMs,
+                uint32 elapsedMs, char const* how, bool done);
+void LogWalkLink(Player* bot, HeldTrip const& data, TravelWalk::LinkWalk const& walk, bool done);
+void LogFlyLeg(Player* bot, HeldTrip const& data, uint32 index, TravelLegs::LegRecord const& record, uint32 nowMs,
+               uint32 elapsedMs, uint16 climbs, float peakZ, char const* how, bool done, char const* why = nullptr);
+void LogWalkStart(Player* bot, uint32 tripId);
+void LogWalkPiece(Player* bot, TravelLegs::Trip const& trip, char const* when);
+// A walk leg's leave or join (NewRpgRoute.cpp; pathing PA117c): at each waypoint and at a new route's start
+// (NewRpgRouteRequest.cpp); whether the leg in hand changed
+bool TakeShortcut(PlayerbotAI* botAI, Player* bot, HeldTrip& data);
 }  // namespace NewRpgInternal
 
 #endif

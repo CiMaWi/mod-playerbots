@@ -1047,6 +1047,47 @@ std::vector<uint32> const& RandomItemMgr::GetEnchantmentPool(uint32 entry) const
 
 bool RandomItemMgr::CanEquipArmor(ItemTemplate const* proto, uint8 clazz, uint32 level) const
 {
+    if (!CanEquipArmorKind(proto, clazz, level))
+        return false;
+
+    // tabards, and the shields and relics the kind check left in, skip the stat table
+    if (proto->InventoryType == INVTYPE_TABARD)
+        return true;
+
+    switch (proto->SubClass)
+    {
+        case ITEM_SUBCLASS_ARMOR_SHIELD:
+        case ITEM_SUBCLASS_ARMOR_LIBRAM:
+        case ITEM_SUBCLASS_ARMOR_IDOL:
+        case ITEM_SUBCLASS_ARMOR_TOTEM:
+        case ITEM_SUBCLASS_ARMOR_SIGIL:
+            return true;
+        default:
+            break;
+    }
+
+    // skip stats calculation for poor/normal quality items (grey/white)
+    if (proto->Quality < ITEM_QUALITY_UNCOMMON)
+        return true;
+
+    uint8 sp = 0;
+    uint8 ap = 0;
+    uint8 tank = 0;
+
+    for (uint8 j = 0; j < MAX_ITEM_PROTO_STATS; ++j)
+    {
+        // skip items with no stats value
+        if (!proto->ItemStat[j].ItemStatValue)
+            continue;
+
+        AddItemStats(proto->ItemStat[j].ItemStatType, sp, ap, tank);
+    }
+
+    return CanUseItemStats(clazz, sp, ap, tank);
+}
+
+bool RandomItemMgr::CanEquipArmorKind(ItemTemplate const* proto, uint8 clazz, uint32 level) const
+{
     // skip null proto or invalid class
     if (!proto || clazz >= MAX_CLASSES)
         return false;
@@ -1069,6 +1110,8 @@ bool RandomItemMgr::CanEquipArmor(ItemTemplate const* proto, uint8 clazz, uint32
 
     uint32 const requiredSubClass = [&]() -> uint32
     {
+        if (clazz == CLASS_DEATH_KNIGHT)
+            return ITEM_SUBCLASS_ARMOR_PLATE;  // plate from their start at 55
         if (clazz == CLASS_WARRIOR || clazz == CLASS_PALADIN)
             return level >= 40 ? ITEM_SUBCLASS_ARMOR_PLATE : ITEM_SUBCLASS_ARMOR_MAIL;
         if (clazz == CLASS_HUNTER || clazz == CLASS_SHAMAN)
@@ -1078,28 +1121,25 @@ bool RandomItemMgr::CanEquipArmor(ItemTemplate const* proto, uint8 clazz, uint32
         return ITEM_SUBCLASS_ARMOR_CLOTH; // mage/warlock/priest
     }();
 
-    // skip armor of wrong subclass (cloaks are exempt)
-    if (proto->InventoryType != INVTYPE_CLOAK && proto->SubClass != requiredSubClass)
-        return false;
-
-    // skip stats calculation for poor/normal quality items (grey/white)
-    if (proto->Quality < ITEM_QUALITY_UNCOMMON)
-        return true;
-
-    uint8 sp = 0;
-    uint8 ap = 0;
-    uint8 tank = 0;
-
-    for (uint8 j = 0; j < MAX_ITEM_PROTO_STATS; ++j)
+    // a relic fits only the class it is made for; its effect is a spell, which the stat table cannot read
+    switch (proto->SubClass)
     {
-        // skip items with no stats value
-        if (!proto->ItemStat[j].ItemStatValue)
-            continue;
-
-        AddItemStats(proto->ItemStat[j].ItemStatType, sp, ap, tank);
+        case ITEM_SUBCLASS_ARMOR_LIBRAM:
+            return clazz == CLASS_PALADIN;
+        case ITEM_SUBCLASS_ARMOR_IDOL:
+            return clazz == CLASS_DRUID;
+        case ITEM_SUBCLASS_ARMOR_TOTEM:
+            return clazz == CLASS_SHAMAN;
+        case ITEM_SUBCLASS_ARMOR_SIGIL:
+            return clazz == CLASS_DEATH_KNIGHT;
+        default:
+            break;
     }
 
-    return CanUseItemStats(clazz, sp, ap, tank);
+    // the bot's armor subclass only (exempt: cloaks, and the misc subclass of rings, necks, trinkets, shirts and held
+    // off-hands, which is no armor kind and needs no armor skill)
+    return proto->InventoryType == INVTYPE_CLOAK || proto->SubClass == ITEM_SUBCLASS_ARMOR_MISC ||
+           proto->SubClass == requiredSubClass;
 }
 
 bool RandomItemMgr::CanEquipWeapon(ItemTemplate const* proto, uint8 clazz) const
@@ -1373,6 +1413,22 @@ bool RandomItemMgr::IsInternalItem(ItemTemplate const* proto)
     if (proto->HasFlag(ITEM_FLAG_DEPRECATED))
         return true;
 
+    // Templates no loot, vendor or quest hands out, most without armour (world DB, 2026-11-27): copies of tier pieces
+    // whose names end in a space, second copies of tier pieces, and an unused copy of a raid's loot
+    constexpr uint32 SPACE_NAMED_COPIES_FIRST = 48725;
+    constexpr uint32 SPACE_NAMED_COPIES_LAST = 48931;
+    constexpr uint32 SECOND_TIER_COPIES_FIRST = 51682;
+    constexpr uint32 SECOND_TIER_COPIES_LAST = 51776;
+    constexpr uint32 RAID_LOOT_COPIES_FIRST = 53491;
+    constexpr uint32 RAID_LOOT_COPIES_LAST = 53509;
+    uint32 const id = proto->ItemId;
+    if (id >= SPACE_NAMED_COPIES_FIRST && id <= SPACE_NAMED_COPIES_LAST && !proto->Name1.empty() &&
+        proto->Name1.back() == ' ')
+        return true;
+    if ((id >= SECOND_TIER_COPIES_FIRST && id <= SECOND_TIER_COPIES_LAST) ||
+        (id >= RAID_LOOT_COPIES_FIRST && id <= RAID_LOOT_COPIES_LAST))
+        return true;
+
     char const* name = proto->Name1.c_str();
     return strstr(name, "NPC ")        ||  // 4859
            strstr(name, "Monster ")    ||  // 574
@@ -1580,22 +1636,23 @@ void RandomItemMgr::InitWeaponProficiency()
 {
     m_weaponProficiency.fill(0);
 
-    for (uint32 subClass = 0; subClass < MAX_ITEM_SUBCLASS_WEAPON; ++subClass)
+    // Weapon proficiencies are class-based, but SkillRaceClassInfo splits some rows by race: a hunter's daggers, guns
+    // and one-handed axes and a druid's daggers and maces name only races that can be that class, never humans. So a
+    // class holds a weapon skill when a race it is played with holds it; the start outfits list those race and class
+    // pairs (a DBC, loaded with SkillRaceClassInfo)
+    for (CharStartOutfitEntry const* outfit : sCharStartOutfitStore)
     {
-        uint32 const skillId = GetWeaponSkillId(subClass);
-        if (!skillId)
-            continue; // ITEM_SUBCLASS_WEAPON_SPEAR, FISHING_POLE, OBSOLETE, etc.
+        uint8 const cls = outfit->Class;
+        if (!outfit->Race || !cls || cls >= MAX_CLASSES || !((1u << (cls - 1)) & CLASSMASK_ALL_PLAYABLE))
+            continue;
 
-        for (uint8 cls = CLASS_WARRIOR; cls < MAX_CLASSES; ++cls)
+        for (uint32 subClass = 0; subClass < MAX_ITEM_SUBCLASS_WEAPON; ++subClass)
         {
-            if (!((1u << (cls - 1)) & CLASSMASK_ALL_PLAYABLE))
-                continue;
+            uint32 const skillId = GetWeaponSkillId(subClass);
+            if (!skillId)
+                continue;  // ITEM_SUBCLASS_WEAPON_SPEAR, FISHING_POLE, OBSOLETE, etc.
 
-            // Weapon proficiencies in WotLK are class-based, not race-based, so
-            // using RACE_HUMAN here is acceptable as a placeholder. Otherwise,
-            // method GetSkillRaceClassInfo should be splitted into two separate
-            // methods for race and class.
-            if (GetSkillRaceClassInfo(skillId, RACE_HUMAN, cls))
+            if (GetSkillRaceClassInfo(skillId, outfit->Race, cls))
                 m_weaponProficiency[cls] |= (1u << subClass);
         }
     }
@@ -2111,7 +2168,7 @@ void RandomItemMgr::BuildCacheItemInfo()
             Field* fields = result->Fetch();
             uint32 id = fields[0].Get<uint32>();
             std::string field = fields[1].Get<std::string>();
-            uint32 weight = fields[2].Get<uint32>();
+            uint32 weight = fields[2].Get<uint16>();
 
             WeightScaleStat stat;
             stat.stat = field;

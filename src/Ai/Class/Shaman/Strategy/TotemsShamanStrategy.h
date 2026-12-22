@@ -7,11 +7,10 @@
 #ifndef PLAYERBOTS_TOTEMSSHAMANSTRATEGY_H
 #define PLAYERBOTS_TOTEMSSHAMANSTRATEGY_H
 
-#include "GenericShamanStrategy.h"
-#include <string>
-#include <vector>
+#include "Define.h"
+#include <cstddef>
 
-// This is the header with all of the totem-related constants and arrays used in the Shaman strategies.
+// The totem-related constants and arrays of the shaman's actions and triggers, and of the raid code that reads totems
 
 // Totem Bar Slot Constants
 #define TOTEM_BAR_SLOT_FIRE 132
@@ -218,147 +217,5 @@ static const uint32 GROUNDING_TOTEM[] = {
     8177  // Rank 1
 };
 static const size_t GROUNDING_TOTEM_COUNT = sizeof(GROUNDING_TOTEM) / sizeof(uint32);
-
-class PlayerbotAI;
-
-// Earth Totem Strategies
-class StrengthOfEarthTotemStrategy : public GenericShamanStrategy
-{
-public:
-    StrengthOfEarthTotemStrategy(PlayerbotAI* botAI);
-    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
-    std::string const getName() override { return "strength of earth"; }
-};
-
-class StoneskinTotemStrategy : public GenericShamanStrategy
-{
-public:
-    StoneskinTotemStrategy(PlayerbotAI* botAI);
-    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
-    std::string const getName() override { return "stoneskin"; }
-};
-
-class EarthTotemStrategy : public GenericShamanStrategy
-{
-public:
-    EarthTotemStrategy(PlayerbotAI* botAI);
-    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
-    std::string const getName() override { return "tremor"; }
-};
-
-class EarthbindTotemStrategy : public GenericShamanStrategy
-{
-public:
-    EarthbindTotemStrategy(PlayerbotAI* botAI);
-    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
-    std::string const getName() override { return "earthbind"; }
-};
-
-// Fire Totem Strategies
-class SearingTotemStrategy : public GenericShamanStrategy
-{
-public:
-    SearingTotemStrategy(PlayerbotAI* botAI);
-    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
-    std::string const getName() override { return "searing"; }
-};
-
-class MagmaTotemStrategy : public GenericShamanStrategy
-{
-public:
-    MagmaTotemStrategy(PlayerbotAI* botAI);
-    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
-    std::string const getName() override { return "magma"; }
-};
-
-class FlametongueTotemStrategy : public GenericShamanStrategy
-{
-public:
-    FlametongueTotemStrategy(PlayerbotAI* botAI);
-    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
-    std::string const getName() override { return "flametongue"; }
-};
-
-class TotemOfWrathStrategy : public GenericShamanStrategy
-{
-public:
-    TotemOfWrathStrategy(PlayerbotAI* botAI);
-    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
-    std::string const getName() override { return "wrath"; }
-};
-
-class FrostResistanceTotemStrategy : public GenericShamanStrategy
-{
-public:
-    FrostResistanceTotemStrategy(PlayerbotAI* botAI);
-    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
-    std::string const getName() override { return "frost resistance"; }
-};
-
-// Water Totem Strategies
-class HealingStreamTotemStrategy : public GenericShamanStrategy
-{
-public:
-    HealingStreamTotemStrategy(PlayerbotAI* botAI);
-    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
-    std::string const getName() override { return "healing stream"; }
-};
-
-class ManaSpringTotemStrategy : public GenericShamanStrategy
-{
-public:
-    ManaSpringTotemStrategy(PlayerbotAI* botAI);
-    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
-    std::string const getName() override { return "mana spring"; }
-};
-
-class CleansingTotemStrategy : public GenericShamanStrategy
-{
-public:
-    CleansingTotemStrategy(PlayerbotAI* botAI);
-    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
-    std::string const getName() override { return "cleansing"; }
-};
-
-class FireResistanceTotemStrategy : public GenericShamanStrategy
-{
-public:
-    FireResistanceTotemStrategy(PlayerbotAI* botAI);
-    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
-    std::string const getName() override { return "fire resistance"; }
-};
-
-// Air Totem Strategies
-class WrathOfAirTotemStrategy : public GenericShamanStrategy
-{
-public:
-    WrathOfAirTotemStrategy(PlayerbotAI* botAI);
-    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
-    std::string const getName() override { return "wrath of air"; }
-};
-
-class WindfuryTotemStrategy : public GenericShamanStrategy
-{
-public:
-    WindfuryTotemStrategy(PlayerbotAI* botAI);
-    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
-    std::string const getName() override { return "windfury"; }
-};
-
-class NatureResistanceTotemStrategy : public GenericShamanStrategy
-{
-public:
-    NatureResistanceTotemStrategy(PlayerbotAI* botAI);
-    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
-    std::string const getName() override { return "nature resistance"; }
-};
-
-class GroundingTotemStrategy : public GenericShamanStrategy
-{
-public:
-    GroundingTotemStrategy(PlayerbotAI* botAI);
-    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
-    std::string const getName() override { return "grounding"; }
-};
 
 #endif

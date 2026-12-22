@@ -7,6 +7,7 @@
 #include "NewRpgOutdoorPvP.h"
 
 #include "NewRpgStatusEnd.h"
+#include "ObjectMgr.h"
 #include "OutdoorPvP.h"
 #include "OutdoorPvPMgr.h"
 
@@ -42,13 +43,15 @@ bool NewRpgOutdoorPvpAction::Execute(Event)
         auto it = capturePointMap.find(data.capturePointSpawnId);
         if (it != capturePointMap.end())
         {
+            // Only the point's values, never its game object: the script sets and clears that pointer on the
+            // object's own map update (map chunks MC24)
             OPvPCapturePoint* capturePoint = it->second;
-            if (capturePoint && capturePoint->_capturePoint)
+            if (capturePoint)
             {
                 float threshold = capturePoint->GetMinValue();
                 float slider = capturePoint->GetSlider();
                 uint8 faction = bot->GetTeamId();
-                LOG_DEBUG("playerbots", "[NEW RPG] Bot {} with faction {} is evaluating existing RPG objective {} with threshold {} and slider value {}", bot->GetName(), faction, capturePoint->_capturePoint->GetName(), threshold, slider);
+                LOG_DEBUG("playerbots", "[NEW RPG] Bot {} with faction {} is evaluating existing RPG objective {} with threshold {} and slider value {}", bot->GetName(), faction, data.capturePointSpawnId, threshold, slider);
                 if ((faction == TEAM_HORDE && slider >= -threshold) ||
                     (faction == TEAM_ALLIANCE && slider <= threshold))
                     objective = capturePoint;
@@ -70,18 +73,17 @@ bool NewRpgOutdoorPvpAction::Execute(Event)
         LOG_DEBUG("playerbots","[NEW RPG] Bot {} selected OutDoorPvP target capturePointSpawnId {}", bot->GetName(), data.capturePointSpawnId);
     }
 
-    GameObject* objectiveGO = objective->_capturePoint;
-    if (!objectiveGO)
+    // The point's spawn (static data), not its game object
+    GameObjectData const* const spawn = sObjectMgr->GetGameObjectData(objective->m_capturePointSpawnId);
+    GameObjectTemplate const* const goInfo = spawn ? sObjectMgr->GetGameObjectTemplate(spawn->id) : nullptr;
+    if (!goInfo || goInfo->type != GAMEOBJECT_TYPE_CAPTURE_POINT || spawn->mapid != bot->GetMapId())
         return false;
 
-    if (objectiveGO->GetGoType() != GAMEOBJECT_TYPE_CAPTURE_POINT)
-        return false;
+    float radius = goInfo->capturePoint.radius / 2.0f;
+    if (!bot->IsWithinDist3d(spawn->posX, spawn->posY, spawn->posZ, radius))
+        return Away(WorldPosition(spawn->mapid, spawn->posX, spawn->posY, spawn->posZ), radius).value_or(true);
 
-    float radius = objectiveGO->GetGOInfo()->capturePoint.radius / 2.0f;
-    if (!objectiveGO->IsWithinDistInMap(bot, radius))
-        return MoveFarTo(WorldPosition(objectiveGO));
-
-    return PatrolCapturePoint(objectiveGO, radius);
+    return PatrolCapturePoint(radius);
 }
 
 OPvPCapturePoint* NewRpgOutdoorPvpAction::SelectNewObjective(OutdoorPvP::OPvPCapturePointMap const& capturePointMap)
@@ -96,8 +98,7 @@ OPvPCapturePoint* NewRpgOutdoorPvpAction::SelectNewObjective(OutdoorPvP::OPvPCap
     }
     for (auto const& [guid, point] : capturePointMap)
     {
-        GameObject* capturePointObject = point->_capturePoint;
-        if (!capturePointObject)
+        if (!point || !sObjectMgr->GetGameObjectData(point->m_capturePointSpawnId))
             continue;
 
         float threshold = point->GetMinValue();
@@ -117,7 +118,7 @@ OPvPCapturePoint* NewRpgOutdoorPvpAction::SelectNewObjective(OutdoorPvP::OPvPCap
     return objective;
 }
 
-bool NewRpgOutdoorPvpAction::PatrolCapturePoint(GameObject* objectiveGO, float radius)
+bool NewRpgOutdoorPvpAction::PatrolCapturePoint(float radius)
 {
     if (IsWaitingForLastMove(MovementPriority::MOVEMENT_NORMAL))
         return false;
@@ -127,7 +128,7 @@ bool NewRpgOutdoorPvpAction::PatrolCapturePoint(GameObject* objectiveGO, float r
         return ForceToWait(urand(3000, 6000));
 
     float patrolRadius = radius * 0.8f;
-    if (MoveRandomNear(patrolRadius, MovementPriority::MOVEMENT_NORMAL, objectiveGO))
+    if (MoveRandomNear(patrolRadius, MovementPriority::MOVEMENT_NORMAL))
         return true;
 
     return ForceToWait(urand(3000, 6000));

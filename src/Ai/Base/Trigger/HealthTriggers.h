@@ -10,7 +10,10 @@
 #include "PlayerbotAIConfig.h"
 #include "Trigger.h"
 #include <stdexcept>
+#include <string>
+#include <vector>
 
+class PartyMemberToHeal;
 class PlayerbotAI;
 
 class ValueInRangeTrigger : public Trigger
@@ -56,6 +59,33 @@ public:
     std::string const GetTargetName() override { return "self target"; }
 };
 
+// NQ31: true while a hurt bot rests to full (Upkeep::RestGoesOn); the trigger keeps its one bot's rest. The
+// non-combat engine checks it, so a rest a fight broke goes on to full after the fight
+class RestToFullTrigger : public Trigger
+{
+public:
+    RestToFullTrigger(PlayerbotAI* botAI) : Trigger(botAI, "rest to full") {}
+
+    bool IsActive() override;
+
+    // PW21 (planner-4): the rest_hold trace's state of this bot's rest (RestToFullAction::NoteHold): the causes
+    // written, its first note, its last note and every note. The trigger is the bot's own and one bot's AI runs on one
+    // thread at a time, so it needs no lock; the rest's end clears it and the bot's logout takes it along
+    struct HoldTrace
+    {
+        std::vector<std::string> causes;
+        uint32 restMs = 0;
+        uint32 lastMs = 0;
+        uint32 notes = 0;
+    };
+
+    HoldTrace& Trace() { return _trace; }
+
+private:
+    bool _resting{false};
+    HoldTrace _trace;
+};
+
 class CriticalHealthTrigger : public LowHealthTrigger
 {
 public:
@@ -95,6 +125,12 @@ public:
     }
 
     std::string const GetTargetName() override { return "party member to heal"; }
+    // CF.270: the pick's urgency (its predicted health held in its effective tier's band), one Get of the value
+    bool IsActive() override;
+    float GetValue() override;
+
+private:
+    PartyMemberToHeal* _heal = nullptr;
 };
 
 class PartyMemberCriticalHealthTrigger : public PartyMemberLowHealthTrigger

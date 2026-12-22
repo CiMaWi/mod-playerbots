@@ -27,8 +27,12 @@
 #include "Config.h"
 #include "DatabaseEnv.h"
 #include "GameTime.h"
+#include "Group.h"
+#include "GroupPurposeMgr.h"
 #include "LFGMgr.h"
 #include "LadderMgr.h"
+#include "LifecycleRules.h"
+#include "LoadoutGrantRules.h"
 #include "Log.h"
 #include "Map.h"
 #include "ObjectAccessor.h"
@@ -39,7 +43,9 @@
 #include "Playerbots.h"
 #include "PlayerbotsDatabase.h"
 #include "PopulationPolicy.h"
+#include "PopulationStream.h"
 #include "QueryCallback.h"
+#include "RaceMgr.h"
 #include "Random.h"
 #include "RandomPlayerbotFactory.h"
 #include "RandomPlayerbotMgr.h"
@@ -48,6 +54,7 @@
 #include "ThreadCheck.h"
 #include "Timer.h"
 #include "World.h"
+#include "WorldLog.h"
 #include "WorldSession.h"
 
 namespace
@@ -141,7 +148,7 @@ bool InArenaTeam(Player* bot)
     if (!bot)
         return false;
 
-    for (uint8 slot = 0; slot < MAX_ARENA_SLOT; ++slot)
+    for (uint8 slot = 0; slot < LoadoutGrantRules::ARENA_TEAM_SLOTS; ++slot)
         if (bot->GetArenaTeamId(slot))
             return true;
 
@@ -304,6 +311,9 @@ Retire& GetRetire()
     return retire;
 }
 
+// Whether the character cache has the character in an arena team
+bool InArenaTeam(CharacterCacheEntry const& entry) { return LoadoutGrantRules::InArenaTeam(entry.ArenaTeamId); }
+
 // The protections the world thread knows without a query: online, away, a clone account, and the character cache's
 // arena teams and group (the pass's query checks those again in the DB)
 uint32 MemoryProtect(Retire const& retire, uint32 guid)
@@ -321,9 +331,8 @@ uint32 MemoryProtect(Retire const& retire, uint32 guid)
     if (!entry || !entry->AccountId || retire.cloneAccounts.contains(entry->AccountId))
         return protect | PopulationPolicy::RetireClone;
 
-    for (uint32 const teamId : entry->ArenaTeamId)
-        if (teamId)
-            protect |= PopulationPolicy::RetireArenaTeam;
+    if (InArenaTeam(*entry))
+        protect |= PopulationPolicy::RetireArenaTeam;
 
     if (!entry->GroupGuid.IsEmpty())
         protect |= PopulationPolicy::RetireGrouped;
@@ -709,8 +718,8 @@ struct MadeBot
 
 // The startup factory's new character of `classId` on `account`, saved and in the character cache (world thread; the
 // factory's name pick runs up to two synchronous queries). A `level` above the class's start level is set before the
-// save.
-bool MakeBot(uint32 account, uint32 classId, uint32 level, MadeBot& made)
+// save. `race` 0 lets the factory draw the race (a faction at random); else it is that race (the level-1 stream's).
+bool MakeBot(uint32 account, uint32 classId, uint32 level, MadeBot& made, uint32 race = 0)
 {
     std::unique_ptr<WorldSession> const session(new WorldSession(account, "", 0x0, nullptr, SEC_PLAYER,
                                                                  EXPANSION_WRATH_OF_THE_LICH_KING, time_t(0),
@@ -718,7 +727,7 @@ bool MakeBot(uint32 account, uint32 classId, uint32 level, MadeBot& made)
     // Empty: the factory picks the one name it needs
     std::unordered_map<RandomPlayerbotFactory::NameRaceAndGender, std::vector<std::string>> names;
     RandomPlayerbotFactory factory;
-    Player* bot = factory.CreateRandomBot(session.get(), static_cast<uint8>(classId), names);
+    Player* bot = factory.CreateRandomBot(session.get(), static_cast<uint8>(classId), names, static_cast<uint8>(race));
     if (!bot)
         return false;
 
@@ -735,6 +744,23 @@ bool MakeBot(uint32 account, uint32 classId, uint32 level, MadeBot& made)
     bot->CleanupsBeforeDelete();
     delete bot;
     return true;
+}
+
+// GP20: a replacement's class: the retired bot's, except a Death Knight while they may not be made, which becomes the
+// roster's least held other allowed class (PopulationPolicy::ResizeClass); 0 when none is allowed
+uint32 ReplacementClass(uint32 classId)
+{
+    if (classId != CLASS_DEATH_KNIGHT || RandomPlayerbotFactory::DeathKnightMayBeMade())
+        return classId;
+
+    std::vector<uint32> counts(MAX_CLASSES, 0);
+    for (PopulationRoster::Entry const& bot : GetRotation().roster.Entries())
+        if (bot.classId < MAX_CLASSES)
+            ++counts[bot.classId];
+
+    uint32 const mask = CLASSMASK_ALL_PLAYABLE & ~sWorld->getIntConfig(CONFIG_CHARACTER_CREATING_DISABLED_CLASSMASK) &
+                        ~(1u << (CLASS_DEATH_KNIGHT - 1));
+    return PopulationPolicy::ResizeClass(counts, mask);
 }
 
 // The owed replacements (world thread): the startup factory's creation and save on the retired bot's account, then a
@@ -755,8 +781,9 @@ void CreateOwedBots(Retire& retire, uint32 now)
         }
 
         uint32 const start = getMSTime();
+        uint32 const classId = ReplacementClass(entry.classId);
         MadeBot made;
-        if (!MakeBot(entry.account, entry.classId, 0, made))
+        if (!classId || !MakeBot(entry.account, classId, 0, made))
         {
             PopulationPolicy::CreateDecision const decision =
                 PopulationPolicy::CreateApply(retire.creates, retiredGuid, PopulationPolicy::CreateOutcome::Failed, now,
@@ -766,6 +793,8 @@ void CreateOwedBots(Retire& retire, uint32 now)
             continue;
         }
 
+        // GP14: the replacement starts as a player's character (its mark at once: a stop before its confirm keeps it)
+        sRandomPlayerbotMgr.MarkOrigin(made.guid, LifecycleRules::Origin::Replacement);
         uint32 const ms = GetMSTimeDiffToNow(start);
         ++retire.made;
         retire.createMsTotal += ms;
@@ -776,17 +805,80 @@ void CreateOwedBots(Retire& retire, uint32 now)
 
         LOG_INFO("playerbots",
                  "[Population] create: {} (#{}, level {}, class {}, race {}, account {}) replaces {} (#{}), took {} ms",
-                 made.name, made.guid, made.level, entry.classId, made.race, entry.account, entry.retiredName,
+                 made.name, made.guid, made.level, classId, made.race, entry.account, entry.retiredName,
                  entry.retiredGuid, ms);
         StartCreateConfirm(retire, retiredGuid, made.guid, entry.account, now);
     }
+}
+
+// GP13: the level-1 stream (Playerbots.Population.Stream.*, rules PopulationPolicy.h Stream*). It has its own world
+// thread tick (PopulationWorldScript::OnUpdate, every StreamTickMs; the login fill's tick is too slow for the opening's
+// pace); one creation in flight at a time; it and a resize wait for each other.
+constexpr uint32 StreamTickMs = 1000;
+constexpr uint32 StreamCensusSeconds = 10;  // the start areas' young bots are counted again at least this often
+constexpr uint32 StreamRetrySeconds = 60;   // a failed slot query, no free slot or a failed clone account query
+// GP52: a bot the replacement's queries found protected (guild or friend of a real player, ladder roster, ...) is
+// left out of its searches for this long, so the picker never stalls on a bot the world thread cannot see is known
+constexpr uint32 StreamRefusedSeconds = 3600;
+
+// World thread only
+struct Stream
+{
+    PopulationPolicy::StreamSettings settings;        // the options and the ceiling at the last tick
+    std::vector<PopulationPolicy::StreamCell> cells;  // the legal race and class pairs with their shares (LoadConfig)
+    std::vector<PopulationPolicy::StreamCell> deathKnightCells;  // GP20: the legal Death Knight races (LoadConfig)
+    PopulationPolicy::StreamWave wave;  // GP20: the creations while Death Knights may be made, since the start
+    PopulationPolicy::StreamPace pace;
+    PopulationPolicy::StreamCensus census;  // the roster's counts at the last census
+    uint32 nextCensus = 0;
+    PopulationPolicy::StreamWait wait = PopulationPolicy::StreamWait::Off;  // the wait in force: rows when it changes
+    uint32 waitSince = 0;
+    uint32 rate = 0;         // bots per hour at the last tick
+    bool owed = false;       // the pace gave a bot that is not made yet (at most one)
+    bool querying = false;   // the free slot query is in flight
+    uint32 account = 0;      // the free slot's account for the owed bot, from the query
+    uint32 retryAt = 0;      // no slot query before this
+    uint32 prepareAt = 0;    // no clone account query of the stream's before this
+    uint32 confirmGuid = 0;  // the made bot not yet found in characters (in flight or looked for again)
+    uint32 confirmAccount = 0;
+    uint32 confirmTries = 0;
+    uint32 confirmAt = 0;
+    bool confirmQuerying = false;
+    uint32 timer = 0;  // ms since the last tick
+    uint64 created = 0;
+    uint64 deathKnights = 0;  // GP20: the Death Knights among the creations
+    uint64 failed = 0;
+    uint64 createMsTotal = 0;
+    uint32 createMsMax = 0;
+    std::vector<uint32> recent;  // game times of this hour's creations
+    std::deque<RetireRecord> lastCreated;
+    QueryCallbackProcessor queries;
+    // GP52: the replacement at the ceiling (StreamReplacePick): a never-met bot at the level cap deleted for the owed
+    // bot, its protections queried first (QueryProtections on the retire's queries; the callback runs in RetireTick)
+    bool replaceQuerying = false;  // the batch's protection queries are in flight
+    bool replaceOwed = false;      // a bot is deleted and the owed bot is its creation: counted in the roster
+    uint32 replaceRetryAt = 0;     // a search found no deletable bot: the ceiling's wait, no search before this
+    std::vector<PopulationPolicy::StreamReplaceBot> replaceBatch;  // the picked race and class's bots being queried
+    std::unordered_map<uint32, uint32> refused;  // bots the queries found protected: left out until this time
+    uint64 replaced = 0;
+    uint64 replaceRefused = 0;
+    uint64 replaceMsTotal = 0;
+    uint32 replaceMsMax = 0;
+    std::vector<uint32> replacedRecent;  // game times of this hour's deletions
+    std::deque<RetireRecord> lastReplaced;
+};
+
+Stream& GetStream()
+{
+    static Stream stream;
+    return stream;
 }
 
 // World-log WL19: ".playerbots population resize <count>" (console) moves the roster toward `count` characters by
 // WL.14's shares. Deletes are complete (BotStores::Delete) and take offline unprotected bots of the ranges most over
 // their share; additions are the factory's new characters at a level of the ranges most under it, on free character
 // slots of the bot accounts, and their first randomize is a full one at that level
-// (RandomPlayerbotMgr::MarkMadeAtLevel), which gives the starting history. Existing bots keep their levels.
+// (RandomPlayerbotMgr::MarkOrigin), which gives the starting history. Existing bots keep their levels.
 constexpr uint32 ResizeDeletesPerTick = 5;         // the core's delete runs a few synchronous mail queries
 constexpr uint32 ResizeCreatesPerTick = 2;         // the factory's name pick runs up to two synchronous queries
 constexpr uint32 ResizeCharactersPerAccount = 10;  // the startup factory's limit per account
@@ -945,6 +1037,48 @@ void FinishResizeProtect(RetirePass const& pass)
     resize.stage = ResizeStage::Delete;
 }
 
+// The character count per roster account (the resize's and the stream's free slots)
+std::string SlotQuery(std::vector<uint32> const& accounts)
+{
+    return Acore::StringFormat(
+        "SELECT account, COUNT(*) FROM characters WHERE account IN ({}) GROUP BY account UNION ALL SELECT 0, 0",
+        JoinIds(accounts));
+}
+
+// The free character slots of the roster accounts from SlotQuery's answer, in the accounts' order: full accounts,
+// accounts owing a retire's replacement (they keep their slot for it) and lab clone accounts are left out; `free`
+// gets their sum
+std::vector<ResizeSlot> FreeSlots(QueryResult const& result, uint32& free)
+{
+    std::unordered_map<uint32, uint32> characters;
+    do
+    {
+        Field* fields = result->Fetch();
+        characters[fields[0].Get<uint32>()] = fields[1].Get<uint32>();
+    } while (result->NextRow());
+
+    Retire const& retire = GetRetire();
+    std::unordered_set<uint32> owedAccounts;
+    for (PopulationPolicy::CreateEntry const& entry : retire.creates.owed)
+        owedAccounts.insert(entry.account);
+
+    std::vector<ResizeSlot> slots;
+    free = 0;
+    for (uint32 const account : GetRotation().accounts)
+    {
+        auto const it = characters.find(account);
+        uint32 const held = it == characters.end() ? 0 : it->second;
+        if (held >= ResizeCharactersPerAccount || owedAccounts.contains(account) ||
+            retire.cloneAccounts.contains(account))
+            continue;
+
+        slots.push_back({account, ResizeCharactersPerAccount - held});
+        free += ResizeCharactersPerAccount - held;
+    }
+
+    return slots;
+}
+
 // The addition's plan (world thread, from the character count query): the free character slots of the bot accounts
 void FinishResizeSlots(QueryResult result)
 {
@@ -958,31 +1092,8 @@ void FinishResizeSlots(QueryResult result)
         return;
     }
 
-    std::unordered_map<uint32, uint32> characters;
-    do
-    {
-        Field* fields = result->Fetch();
-        characters[fields[0].Get<uint32>()] = fields[1].Get<uint32>();
-    } while (result->NextRow());
-
-    Retire const& retire = GetRetire();
-    std::unordered_set<uint32> owedAccounts;
-    for (PopulationPolicy::CreateEntry const& entry : retire.creates.owed)
-        owedAccounts.insert(entry.account);
-
     uint32 free = 0;
-    for (uint32 const account : GetRotation().accounts)
-    {
-        auto const it = characters.find(account);
-        uint32 const held = it == characters.end() ? 0 : it->second;
-        // An account owing a retire's replacement keeps its slot for it
-        if (held >= ResizeCharactersPerAccount || owedAccounts.contains(account) ||
-            retire.cloneAccounts.contains(account))
-            continue;
-
-        resize.slots.push_back({account, ResizeCharactersPerAccount - held});
-        free += ResizeCharactersPerAccount - held;
-    }
+    resize.slots = FreeSlots(result, free);
 
     uint32 const reachable = std::min(resize.target, resize.from + free);
     int32 const planned = PopulationPolicy::ResizePlan(resize.ranges, reachable);
@@ -1019,6 +1130,11 @@ void StartResize(Resize& resize, Retire& retire)
     if (resize.confirming)
         return;
 
+    // So does the level-1 stream's creation in flight (GP13): both count the roster and take free slots
+    Stream const& stream = GetStream();
+    if (stream.querying || stream.account || stream.confirmGuid)
+        return;
+
     Rotation& rotation = GetRotation();
     resize.before = static_cast<uint32>(rotation.roster.Size());
     resize.ranges = PopulationPolicy::ResizeLayout(ResizeMaxLevel());
@@ -1047,11 +1163,7 @@ void StartResize(Resize& resize, Retire& retire)
     {
         resize.stage = ResizeStage::Querying;
         retire.queries.AddCallback(
-            CharacterDatabase
-                .AsyncQuery(Acore::StringFormat("SELECT account, COUNT(*) FROM characters WHERE account IN ({}) GROUP "
-                                                "BY account UNION ALL SELECT 0, 0",
-                                                JoinIds(rotation.accounts)))
-                .WithCallback(FinishResizeSlots));
+            CharacterDatabase.AsyncQuery(SlotQuery(rotation.accounts)).WithCallback(FinishResizeSlots));
         return;
     }
 
@@ -1120,7 +1232,7 @@ void ResizeDeleteTick(Resize& resize, Retire& retire)
 uint32 ResizeClassMask(PopulationPolicy::ResizeRange const& range)
 {
     uint32 mask = CLASSMASK_ALL_PLAYABLE & ~sWorld->getIntConfig(CONFIG_CHARACTER_CREATING_DISABLED_CLASSMASK);
-    if (sPlayerbotAIConfig.DisableDeathKnightLogin ||
+    if (!RandomPlayerbotFactory::DeathKnightMayBeMade() ||
         range.lastLevel < sWorld->getIntConfig(CONFIG_START_HEROIC_PLAYER_LEVEL))
         mask &= ~(1u << (CLASS_DEATH_KNIGHT - 1));
 
@@ -1178,7 +1290,7 @@ void ResizeCreateTick(Resize& resize)
             continue;
         }
 
-        sRandomPlayerbotMgr.MarkMadeAtLevel(made.guid);
+        sRandomPlayerbotMgr.MarkOrigin(made.guid, LifecycleRules::Origin::Resize);
         StartResizeConfirm(resize, made.guid, slot.account);
         --slot.free;
         ++resize.classCounts[classId];
@@ -1330,6 +1442,640 @@ void PrintRetire(ChatHandler* handler, uint32 now)
         handler->PSendSysMessage("  created {} (#{}), level {}, {} s ago", record.name, record.guid, record.level,
                                  now - record.at);
 }
+
+// The roster as the stream counts it: race, class and the character cache's level (0, unknown, counts as young)
+PopulationPolicy::StreamCensus StreamCensusOf(Rotation const& rotation)
+{
+    std::vector<PopulationPolicy::StreamBot> bots;
+    bots.reserve(rotation.roster.Size());
+    for (PopulationRoster::Entry const& entry : rotation.roster.Entries())
+        bots.push_back({entry.race, entry.classId, CachedLevel(entry.guid)});
+
+    return PopulationPolicy::StreamCount(bots, sWorld->getIntConfig(CONFIG_START_HEROIC_PLAYER_LEVEL));
+}
+
+// Whether the stream has room (a start area with room or a due Death Knight), from a census at most
+// StreamCensusSeconds old; with no limit and a legal pair, room at once
+bool StreamRoom(Stream& stream, Rotation const& rotation, uint32 now)
+{
+    if (!stream.settings.startAreaLimit && !stream.cells.empty())
+        return true;
+
+    if (now >= stream.nextCensus)
+    {
+        stream.census = StreamCensusOf(rotation);
+        stream.nextCensus = now + StreamCensusSeconds;
+    }
+
+    return PopulationPolicy::StreamHasRoom(stream.cells, stream.deathKnightCells, stream.census, stream.settings,
+                                           stream.wave);
+}
+
+// A wait's rows: one when it begins, one when it ends (off and none write none), never one per tick
+void StreamNoteWait(Stream& stream, PopulationPolicy::StreamWait wait, uint32 roster, uint32 now)
+{
+    if (wait == stream.wait)
+        return;
+
+    if (PopulationPolicy::StreamWaitLogged(stream.wait))
+    {
+        uint32 const waited = now - stream.waitSince;
+        LOG_INFO("playerbots", "[Population] stream: the wait for {} ends after {} s, roster {}",
+                 PopulationPolicy::StreamWaitName(stream.wait), waited, roster);
+        WorldLog::ServerDecision(WorldLogFormat::DecisionKind::Population, "wait_end",
+                                 PopulationPolicy::StreamWaitName(stream.wait), static_cast<float>(roster),
+                                 {{"waited_s", static_cast<float>(waited)}});
+    }
+
+    if (PopulationPolicy::StreamWaitLogged(wait))
+    {
+        LOG_INFO("playerbots", "[Population] stream: waits for {}, roster {}, ceiling {}",
+                 PopulationPolicy::StreamWaitName(wait), roster, stream.settings.ceiling);
+        WorldLog::ServerDecision(WorldLogFormat::DecisionKind::Population, "wait",
+                                 PopulationPolicy::StreamWaitName(wait), static_cast<float>(roster));
+    }
+
+    stream.wait = wait;
+    stream.waitSince = now;
+}
+
+// The made bot joins the roster once its row is found; a missing row is looked for again (several async DB workers)
+void StartStreamConfirm(Stream& stream)
+{
+    uint32 const guid = stream.confirmGuid;
+    stream.confirmQuerying = true;
+    stream.queries.AddCallback(
+        CharacterDatabase.AsyncQuery(ConfirmQuery(guid, stream.confirmAccount))
+            .WithCallback(
+                [guid](QueryResult result)
+                {
+                    Stream& stream = GetStream();
+                    stream.confirmQuerying = false;
+                    if (stream.confirmGuid != guid)
+                        return;
+
+                    if (result)
+                    {
+                        RosterInsertConfirmed(result);
+                        stream.confirmGuid = 0;
+                        stream.nextCensus = 0;
+                        return;
+                    }
+
+                    if (++stream.confirmTries < RetireCreateAttempts)
+                    {
+                        stream.confirmAt = Now() + CreateConfirmRetrySeconds;
+                        return;
+                    }
+
+                    LOG_ERROR("playerbots",
+                              "[Population] stream create: #{} not in characters after {} looks; not in the roster "
+                              "until the next start",
+                              guid, RetireCreateAttempts);
+                    stream.confirmGuid = 0;
+                }));
+}
+
+// The owed bot's free slot: the first roster account with one
+void StartStreamSlots(Stream& stream)
+{
+    stream.querying = true;
+    stream.queries.AddCallback(
+        CharacterDatabase.AsyncQuery(SlotQuery(GetRotation().accounts))
+            .WithCallback(
+                [](QueryResult result)
+                {
+                    Stream& stream = GetStream();
+                    stream.querying = false;
+                    if (!result)
+                    {
+                        stream.retryAt = Now() + StreamRetrySeconds;
+                        LOG_ERROR("playerbots", "[Population] stream: the character count query failed; again in {} s",
+                                  StreamRetrySeconds);
+                        return;
+                    }
+
+                    uint32 free = 0;
+                    std::vector<ResizeSlot> const slots = FreeSlots(result, free);
+                    if (slots.empty())
+                    {
+                        stream.retryAt = Now() + StreamRetrySeconds;
+                        LOG_WARN("playerbots",
+                                 "[Population] stream: no free character slot on the {} roster accounts (at most {} "
+                                 "per account); again in {} s",
+                                 GetRotation().accounts.size(), ResizeCharactersPerAccount, StreamRetrySeconds);
+                        return;
+                    }
+
+                    stream.account = slots.front().account;
+                }));
+}
+
+// The owed bot: the pair furthest below its share whose start area has room, made by the startup factory at its
+// class's start level on the slot's account (marked as_player: it starts as a player's character, GP14), timed;
+// then its confirm
+void StreamCreate(Stream& stream, Rotation const& rotation, uint32 roster, uint32 now)
+{
+    uint32 const account = stream.account;
+    stream.account = 0;
+    // A replaced bot's creation is spent here, made or not: from now on the confirm counts the made bot
+    stream.replaceOwed = false;
+    stream.census = StreamCensusOf(rotation);
+    stream.nextCensus = now + StreamCensusSeconds;
+    PopulationPolicy::StreamChoice const choice = PopulationPolicy::StreamChoose(
+        stream.cells, stream.deathKnightCells, stream.census, stream.settings, stream.wave);
+    // The areas filled since the last census: the next tick waits for area_full
+    if (choice.index < 0)
+        return;
+
+    PopulationPolicy::StreamCell const cell =
+        choice.deathKnight ? stream.deathKnightCells[choice.index] : stream.cells[choice.index];
+    uint32 const start = getMSTime();
+    MadeBot made;
+    if (!MakeBot(account, cell.cls, 0, made, cell.race))
+    {
+        ++stream.failed;
+        stream.owed = false;
+        LOG_WARN("playerbots",
+                 "[Population] stream create failed: account {} race {} class {}: the factory made no character; the "
+                 "next bot comes at the pace",
+                 account, cell.race, cell.cls);
+        return;
+    }
+
+    // GP14: the stream's bot starts as a player's character (its mark at once: a stop before its confirm keeps it)
+    sRandomPlayerbotMgr.MarkOrigin(made.guid, LifecycleRules::Origin::Stream);
+    uint32 const ms = GetMSTimeDiffToNow(start);
+    stream.owed = false;
+    ++stream.created;
+    stream.deathKnights += choice.deathKnight;
+    // GP20: the wave counts the creations while Death Knights may be made
+    if (stream.settings.deathKnightPercent)
+    {
+        ++stream.wave.made;
+        stream.wave.deathKnights += choice.deathKnight;
+    }
+
+    stream.createMsTotal += ms;
+    stream.createMsMax = std::max(stream.createMsMax, ms);
+    stream.recent.push_back(now);
+    stream.lastCreated.push_front({made.name, made.guid, made.level, now});
+    if (stream.lastCreated.size() > RetireRecordsKept)
+        stream.lastCreated.pop_back();
+
+    LOG_INFO(
+        "playerbots",
+        "[Population] stream create: {} (#{}, level {}, class {}, race {}, account {}), roster {} of {}, took {} ms",
+        made.name, made.guid, made.level, cell.cls, made.race, account, roster + 1, stream.settings.ceiling, ms);
+    WorldLog::Decision(made.guid, WorldLogFormat::DecisionKind::Population, "create",
+                       choice.deathKnight ? "death_knight" : "stream", static_cast<float>(roster + 1),
+                       {{"race", static_cast<float>(made.race)}, {"class", static_cast<float>(cell.cls)}});
+    stream.confirmGuid = made.guid;
+    stream.confirmAccount = account;
+    stream.confirmTries = 0;
+    StartStreamConfirm(stream);
+}
+
+// The roster as the stream counts it: a made bot from its creation, before its confirm puts it into the roster; a
+// retired bot's owed replacement (the retired bot left the roster at its delete, the replacement joins at its confirm);
+// GP52: a replaced bot's creation from the delete on
+uint32 StreamRosterCount(Stream const& stream, Rotation const& rotation, Retire const& retire)
+{
+    return static_cast<uint32>(rotation.roster.Size() + retire.creates.owed.size()) + (stream.confirmGuid ? 1 : 0) +
+           (stream.replaceOwed ? 1 : 0);
+}
+
+bool StreamResizing()
+{
+    Resize const& resize = GetResize();
+    return resize.stage != ResizeStage::Idle || resize.confirming;
+}
+
+// GP52: the replacement's pick as the world thread knows it, one pass over the roster: the bots at the level cap that
+// are never met, unprotected in memory and not refused by the queries within StreamRefusedSeconds. With `batch` also
+// the picked race and class's such bots in RetireOrderKey order, at most RetireCandidates: the bots the queries check.
+PopulationPolicy::StreamReplacement StreamReplaceSearch(Stream& stream, Retire const& retire, Rotation const& rotation,
+                                                        uint32 now,
+                                                        std::vector<PopulationPolicy::StreamReplaceBot>* batch)
+{
+    uint32 const capLevel = sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL);
+    std::vector<PopulationPolicy::StreamReplaceBot> bots;
+    for (PopulationRoster::Entry const& entry : rotation.roster.Entries())
+    {
+        uint32 const level = CachedLevel(entry.guid);
+        if (level < capLevel)
+            continue;
+
+        auto const refused = stream.refused.find(entry.guid);
+        if (refused != stream.refused.end())
+        {
+            if (now < refused->second)
+                continue;
+
+            stream.refused.erase(refused);
+        }
+
+        PopulationPolicy::RetireCandidate const candidate = RetireCandidateOf(retire, entry.guid);
+        if (candidate.score > RetireMaxScore || candidate.protect)
+            continue;
+
+        bots.push_back({entry.guid, entry.race, entry.classId, level, 0, 0});
+    }
+
+    stream.census = StreamCensusOf(rotation);
+    stream.nextCensus = now + StreamCensusSeconds;
+    PopulationPolicy::StreamReplacement const pick =
+        PopulationPolicy::StreamReplacePick(stream.cells, stream.deathKnightCells, stream.census, stream.settings,
+                                            stream.wave, bots, capLevel, retire.seed);
+    if (!pick.guid || !batch)
+        return pick;
+
+    batch->clear();
+    for (PopulationPolicy::StreamReplaceBot const& bot : bots)
+        if (bot.race == pick.race && bot.cls == pick.cls)
+            batch->push_back(bot);
+
+    uint32 const seed = retire.seed;
+    std::sort(batch->begin(), batch->end(),
+              [seed](PopulationPolicy::StreamReplaceBot const& a, PopulationPolicy::StreamReplaceBot const& b)
+              {
+                  uint32 const keyA = PopulationPolicy::RetireOrderKey(a.guid, seed);
+                  uint32 const keyB = PopulationPolicy::RetireOrderKey(b.guid, seed);
+                  return keyA != keyB ? keyA < keyB : a.guid < b.guid;
+              });
+    if (batch->size() > RetireCandidates)
+        batch->resize(RetireCandidates);
+
+    return pick;
+}
+
+// GP52: whether the stream goes on at the ceiling: a replacement may run (StreamMayReplace; a retire pass's queries are
+// no reason to wait) and a bot may be deleted, assumed until a search finds none. While the stream waits at the
+// ceiling, the roster is searched again every StreamRetrySeconds, never every tick.
+bool StreamReplaceable(Stream& stream, Retire const& retire, Rotation const& rotation, uint32 roster, bool resizing,
+                       uint32 now)
+{
+    if (!PopulationPolicy::StreamMayReplace(stream.settings, roster, resizing, false, false) ||
+        now < stream.replaceRetryAt)
+        return false;
+
+    if (stream.wait != PopulationPolicy::StreamWait::Ceiling ||
+        StreamReplaceSearch(stream, retire, rotation, now, nullptr).guid)
+        return true;
+
+    stream.replaceRetryAt = now + StreamRetrySeconds;
+    return false;
+}
+
+// GP52: deletes the picked bot (its decision row first, while the bot still has its rows) and owes its creation
+void StreamReplaceDelete(Stream& stream, PopulationPolicy::StreamReplacement const& pick, uint32 roster, uint32 now)
+{
+    CharacterCacheEntry const* entry =
+        sCharacterCache->GetCharacterCacheByGuid(ObjectGuid::Create<HighGuid::Player>(pick.guid));
+    if (!entry)
+    {
+        stream.owed = false;
+        return;
+    }
+
+    std::string const name = entry->Name;
+    uint32 const account = entry->AccountId;
+    uint32 const level = entry->Level;
+    WorldLog::Decision(pick.guid, WorldLogFormat::DecisionKind::Population, "delete", "ceiling",
+                       static_cast<float>(roster),
+                       {{"race", static_cast<float>(pick.race)},
+                        {"class", static_cast<float>(pick.cls)},
+                        {"held", static_cast<float>(pick.held)},
+                        {"target", static_cast<float>(pick.target)},
+                        {"deletable", static_cast<float>(pick.deletable)}});
+    uint32 const start = getMSTime();
+    BotStores::Delete(pick.guid, account);
+    uint32 const ms = GetMSTimeDiffToNow(start);
+    stream.replaceOwed = true;
+    ++stream.replaced;
+    stream.replaceMsTotal += ms;
+    stream.replaceMsMax = std::max(stream.replaceMsMax, ms);
+    stream.replacedRecent.push_back(now);
+    stream.lastReplaced.push_front({name, pick.guid, level, now});
+    if (stream.lastReplaced.size() > RetireRecordsKept)
+        stream.lastReplaced.pop_back();
+
+    LOG_INFO("playerbots",
+             "[Population] stream replace: {} (#{}, level {}, class {}, race {}, account {}) deleted at the ceiling "
+             "{}; its race and class held {} for a share of {:.1f}, {} bots deletable; took {} ms",
+             name, pick.guid, level, pick.cls, pick.race, account, stream.settings.ceiling, pick.held, pick.target,
+             pick.deletable, ms);
+}
+
+// GP52: the replacement's second half (world thread, from the query callbacks in RetireTick, where the manager's
+// online set is known): the batch checked again with the queries' protections, fresh levels and scores and the gate
+// (the world moved on while the queries ran), then the delete. A bot the queries found protected is remembered.
+void FinishStreamReplace(RetirePass const& pass)
+{
+    Retire& retire = GetRetire();
+    Stream& stream = GetStream();
+    retire.busy = false;
+    stream.replaceQuerying = false;
+    std::vector<PopulationPolicy::StreamReplaceBot> batch = std::move(stream.replaceBatch);
+    stream.replaceBatch.clear();
+    uint32 const now = Now();
+    if (pass.failed)
+    {
+        stream.owed = false;
+        stream.replaceRetryAt = now + StreamRetrySeconds;
+        LOG_ERROR("playerbots", "[Population] stream replace: a protection query failed; again in {} s",
+                  StreamRetrySeconds);
+        return;
+    }
+
+    Rotation const& rotation = GetRotation();
+    uint32 const roster = StreamRosterCount(stream, rotation, retire);
+    if (!Population::StreamOn() || !stream.owed ||
+        !PopulationPolicy::StreamMayReplace(stream.settings, roster, StreamResizing(), false, stream.replaceOwed))
+        return;
+
+    bool refused = false;
+    for (PopulationPolicy::StreamReplaceBot& bot : batch)
+    {
+        PopulationPolicy::RetireCandidate candidate = RetireCandidateOf(retire, bot.guid);
+        auto const it = pass.protect.find(bot.guid);
+        if (it != pass.protect.end() && it->second)
+        {
+            candidate.protect |= it->second;
+            stream.refused[bot.guid] = now + StreamRefusedSeconds;
+            ++stream.replaceRefused;
+            refused = true;
+            // Bots the user knows through a guild or a friend list (DH.2): logged once each
+            if (candidate.protect & (PopulationPolicy::RetireGuildWithReal | PopulationPolicy::RetireFriendOfReal))
+                LogRetireRefusal(retire, candidate);
+        }
+
+        bot.level = candidate.level;
+        bot.score = candidate.score;
+        bot.protect = candidate.protect;
+    }
+
+    stream.census = StreamCensusOf(rotation);
+    stream.nextCensus = now + StreamCensusSeconds;
+    PopulationPolicy::StreamReplacement const pick = PopulationPolicy::StreamReplacePick(
+        stream.cells, stream.deathKnightCells, stream.census, stream.settings, stream.wave, batch,
+        sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL), retire.seed);
+    if (!pick.guid)
+    {
+        // A batch with refused bots: the next search leaves them out, at the pace; else the ceiling's wait
+        stream.owed = false;
+        if (!refused)
+            stream.replaceRetryAt = now + StreamRetrySeconds;
+
+        LOG_DEBUG("playerbots", "[Population] stream replace: none of the {} bots checked may be deleted",
+                  batch.size());
+        return;
+    }
+
+    StreamReplaceDelete(stream, pick, roster, now);
+}
+
+// GP52: at the ceiling the owed bot first needs a place: the search, then the picked race and class's protection
+// queries; with nothing to delete the bot is not owed and the stream waits at the ceiling
+void StartStreamReplace(Stream& stream, Retire& retire, Rotation const& rotation, uint32 now)
+{
+    std::vector<PopulationPolicy::StreamReplaceBot> batch;
+    PopulationPolicy::StreamReplacement const pick = StreamReplaceSearch(stream, retire, rotation, now, &batch);
+    if (!pick.guid)
+    {
+        stream.owed = false;
+        stream.replaceRetryAt = now + StreamRetrySeconds;
+        LOG_DEBUG("playerbots", "[Population] stream replace: nothing to delete ({} bots deletable)", pick.deletable);
+        return;
+    }
+
+    auto pass = std::make_shared<RetirePass>();
+    for (PopulationPolicy::StreamReplaceBot const& bot : batch)
+        pass->batch.push_back(bot.guid);
+
+    pass->seed = retire.seed;
+    stream.replaceBatch = std::move(batch);
+    stream.replaceQuerying = true;
+    QueryProtections(retire, pass, FinishStreamReplace);
+}
+
+// The stream's tick (world thread, every StreamTickMs): its query callbacks, the wait and its rows, the pace, then at
+// most one step of the owed bot: the clone accounts, at the ceiling the replacement's delete (GP52), the free slot, the
+// creation. Nothing while it is off with nothing in flight and no wait to end.
+void StreamTick(Stream& stream, uint32 now)
+{
+    bool const on = Population::StreamOn();
+    if (!on && !stream.querying && !stream.account && !stream.confirmGuid && !stream.replaceOwed &&
+        !PopulationPolicy::StreamWaitLogged(stream.wait))
+        return;
+
+    PLAYERBOT_CHECK_WORLD_THREAD("Population::StreamTick");
+    stream.queries.ProcessReadyCallbacks();
+    Rotation const& rotation = GetRotation();
+    // The roster's first load comes from the login fill; a ladder server that only hosts makes no bots
+    if (on && (!rotation.rosterLoaded || rotation.accounts.empty() || LadderMgr::Instance().IsHostedOnly()))
+        return;
+
+    if (stream.confirmGuid && !stream.confirmQuerying && now >= stream.confirmAt)
+        StartStreamConfirm(stream);
+
+    PopulationOptions const& options = Population::Options();
+    stream.settings.perHour = on ? options.StreamPerHour : 0;
+    stream.settings.opening = options.StreamOpening;
+    stream.settings.startAreaLimit = options.StreamStartAreaLimit;
+    stream.settings.deathKnightPercent =
+        RandomPlayerbotFactory::DeathKnightMayBeMade() ? options.StreamDeathKnightPercent : 0;
+    stream.settings.ceiling = Population::RosterBotCount(sPlayerbotAIConfig.MaxRandomBots);
+    Retire& retire = GetRetire();
+    uint32 const roster = StreamRosterCount(stream, rotation, retire);
+    bool const resizing = StreamResizing();
+    // GP52: at the ceiling the stream goes on while a replacement runs or may run
+    bool const replaceable = stream.replaceQuerying || stream.replaceOwed ||
+                             StreamReplaceable(stream, retire, rotation, roster, resizing, now);
+    PopulationPolicy::StreamWait const wait = PopulationPolicy::StreamWaitFor(
+        stream.settings, roster, resizing, StreamRoom(stream, rotation, now), replaceable);
+    StreamNoteWait(stream, wait, roster, now);
+    stream.rate = PopulationPolicy::StreamRate(stream.settings, roster);
+    if (PopulationPolicy::StreamDue(stream.pace, stream.rate, wait, static_cast<uint32>(GameTime::GetUptime().count())))
+        stream.owed = true;
+
+    // A wait owes nothing, a replaced bot's creation included (the roster is one short then, never more)
+    if (wait != PopulationPolicy::StreamWait::None)
+    {
+        stream.owed = false;
+        stream.replaceOwed = false;
+        stream.account = 0;
+        return;
+    }
+
+    if (!stream.owed || stream.querying || stream.confirmGuid || stream.replaceQuerying)
+        return;
+
+    // A slot on a lab clone account is never taken: the retire's preparation loads them (its callback runs in
+    // RetireTick)
+    if (!retire.prepared)
+    {
+        if (!retire.busy && now >= stream.prepareAt)
+        {
+            StartRetirePrepare(retire);
+            stream.prepareAt = now + StreamRetrySeconds;
+        }
+
+        return;
+    }
+
+    // GP52: at the ceiling a bot is deleted first (a retire pass's queries in flight: the next tick)
+    if (!stream.replaceOwed && roster >= stream.settings.ceiling)
+    {
+        if (PopulationPolicy::StreamMayReplace(stream.settings, roster, resizing, retire.busy, false))
+            StartStreamReplace(stream, retire, rotation, now);
+
+        return;
+    }
+
+    // The replaced bot's creation is counted in `roster` already
+    if (stream.account)
+        StreamCreate(stream, rotation, roster - (stream.replaceOwed ? 1 : 0), now);
+    else if (now >= stream.retryAt)
+        StartStreamSlots(stream);
+}
+
+// The legal race and class pairs (the creation masks, the expansion, the core's player info) and their shares; once
+// per config load
+void LoadStreamConfig(bool reload)
+{
+    Stream& stream = GetStream();
+    uint32 const raceMask = sWorld->getIntConfig(CONFIG_CHARACTER_CREATING_DISABLED_RACEMASK);
+    uint32 const classMask = sWorld->getIntConfig(CONFIG_CHARACTER_CREATING_DISABLED_CLASSMASK);
+    uint32 const expansion = sWorld->getIntConfig(CONFIG_EXPANSION);
+    std::vector<PopulationPolicy::StreamPair> legal;
+    for (uint8 race = RACE_HUMAN; race < sRaceMgr->GetMaxRaces(); ++race)
+        for (uint8 cls = CLASS_WARRIOR; cls < MAX_CLASSES; ++cls)
+            if (!(raceMask & (1u << (race - 1))) && !(classMask & (1u << (cls - 1))) &&
+                RandomPlayerbotFactory::IsValidRaceClassCombination(race, cls, expansion))
+                legal.push_back({race, cls, static_cast<uint8>(IsAlliance(race) ? 0 : 1)});
+
+    stream.cells = PopulationPolicy::StreamShares(legal);
+    stream.deathKnightCells = PopulationPolicy::StreamDeathKnightShares(legal);
+    stream.nextCensus = 0;
+    if (!Population::StreamOn())
+        return;
+
+    PopulationOptions const& options = Population::Options();
+    bool const deathKnights = RandomPlayerbotFactory::DeathKnightMayBeMade() && !stream.deathKnightCells.empty();
+    LOG_INFO("playerbots",
+             "[Population] {}level-1 stream: {} per hour, opening below {} roster bots, start area limit {}, ceiling "
+             "{}; {} race and class pairs; Death Knights {}",
+             reload ? "reload: " : "", options.StreamPerHour, options.StreamOpening, options.StreamStartAreaLimit,
+             Population::RosterBotCount(sPlayerbotAIConfig.MaxRandomBots), stream.cells.size(),
+             deathKnights ? Acore::StringFormat("up to {} % of the creations, {} races",
+                                                options.StreamDeathKnightPercent, stream.deathKnightCells.size())
+                          : std::string("none (they may not be made)"));
+}
+
+// A start area's name: the race id it is named by
+char const* StreamAreaName(uint8 area)
+{
+    switch (area)
+    {
+        case RACE_HUMAN:
+            return "Human";
+        case RACE_ORC:
+            return "Orc and Troll";
+        case RACE_DWARF:
+            return "Dwarf and Gnome";
+        case RACE_NIGHTELF:
+            return "Night elf";
+        case RACE_UNDEAD_PLAYER:
+            return "Undead";
+        case RACE_TAUREN:
+            return "Tauren";
+        case RACE_BLOODELF:
+            return "Blood elf";
+        case RACE_DRAENEI:
+            return "Draenei";
+        default:
+            return "?";
+    }
+}
+
+void PrintStream(ChatHandler* handler, uint32 now)
+{
+    Stream& stream = GetStream();
+    if (!Population::StreamOn())
+    {
+        handler->PSendSysMessage("Stream: off ({}); {} made since the start",
+                                 BotKind::FollowsTargets() ? "Playerbots.Population.Stream.PerHour = 0"
+                                                           : "needs Playerbots.Population.FollowTargets = 1",
+                                 stream.created);
+        return;
+    }
+
+    PopulationOptions const& options = Population::Options();
+    Rotation const& rotation = GetRotation();
+    stream.recent.erase(
+        std::remove_if(stream.recent.begin(), stream.recent.end(), [now](uint32 t) { return now >= t + 3600; }),
+        stream.recent.end());
+    handler->PSendSysMessage(
+        "Stream: on; {} per hour, opening below {} roster bots (a bot every {} s), start area limit {}; ceiling {}, "
+        "roster {}; pace now {} per hour",
+        options.StreamPerHour, options.StreamOpening, PopulationPolicy::StreamOpeningSeconds,
+        options.StreamStartAreaLimit, Population::RosterBotCount(sPlayerbotAIConfig.MaxRandomBots),
+        rotation.roster.Size(), stream.rate);
+    std::string const waits =
+        PopulationPolicy::StreamWaitLogged(stream.wait)
+            ? Acore::StringFormat("{} for {} s", PopulationPolicy::StreamWaitName(stream.wait), now - stream.waitSince)
+            : std::string(stream.wait == PopulationPolicy::StreamWait::None ? "nothing" : "the roster's first load");
+    handler->PSendSysMessage(
+        "Stream totals: created {} this hour, {} in all, {} failed; {} ms per creation on average, {} at most; waits "
+        "for {}{}",
+        stream.recent.size(), stream.created, stream.failed, stream.created ? stream.createMsTotal / stream.created : 0,
+        stream.createMsMax, waits, stream.confirmGuid ? "; a creation is being confirmed" : "");
+    PopulationPolicy::StreamCensus const census = StreamCensusOf(rotation);
+    std::string areas;
+    for (uint8 const area : PopulationPolicy::StreamStartAreas)
+    {
+        auto const it = census.young.find(area);
+        areas += Acore::StringFormat("{}{} {}", areas.empty() ? "" : ", ", StreamAreaName(area),
+                                     it == census.young.end() ? 0 : it->second);
+    }
+
+    handler->PSendSysMessage("Start areas (roster bots of level {} or lower): {}", PopulationPolicy::StreamYoungLevel,
+                             areas);
+    uint32 const heroicLevel = sWorld->getIntConfig(CONFIG_START_HEROIC_PLAYER_LEVEL);
+    if (stream.settings.deathKnightPercent && !stream.deathKnightCells.empty())
+        handler->PSendSysMessage(
+            "Death Knights: {} of {} roster bots of level {} and up (their share is one in {}); {} of the {} creations "
+            "since they may be made (at most {} %); {} made since the start",
+            census.highDeathKnights, census.high, heroicLevel, PopulationPolicy::StreamDeathKnightParts,
+            stream.wave.deathKnights, stream.wave.made, stream.settings.deathKnightPercent, stream.deathKnights);
+    else
+        handler->PSendSysMessage("Death Knights: none made ({}); {} of {} roster bots of level {} and up",
+                                 RandomPlayerbotFactory::DeathKnightMayBeMade()
+                                     ? "Playerbots.Population.Stream.DeathKnightPercent = 0"
+                                     : "they may not be made: Playerbots.DisableDeathKnightLogin, "
+                                       "the expansion or the level cap",
+                                 census.highDeathKnights, census.high, heroicLevel);
+    // GP52: the replacements at the ceiling
+    stream.replacedRecent.erase(std::remove_if(stream.replacedRecent.begin(), stream.replacedRecent.end(),
+                                               [now](uint32 t) { return now >= t + 3600; }),
+                                stream.replacedRecent.end());
+    handler->PSendSysMessage(
+        "Replaced at the ceiling (never-met bots at level {} deleted for new ones): {} this hour, {} in all; {} bots "
+        "refused by the protection queries, {} remembered; {} ms per delete on average, {} at most{}",
+        sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL), stream.replacedRecent.size(), stream.replaced,
+        stream.replaceRefused, stream.refused.size(), stream.replaced ? stream.replaceMsTotal / stream.replaced : 0,
+        stream.replaceMsMax,
+        stream.replaceQuerying ? "; a replacement's queries are in flight"
+                               : (stream.replaceOwed ? "; a replaced bot's creation is owed" : ""));
+    for (RetireRecord const& record : stream.lastCreated)
+        handler->PSendSysMessage("  stream created {} (#{}), level {}, {} s ago", record.name, record.guid,
+                                 record.level, now - record.at);
+
+    for (RetireRecord const& record : stream.lastReplaced)
+        handler->PSendSysMessage("  stream replaced {} (#{}), level {}, {} s ago", record.name, record.guid,
+                                 record.level, now - record.at);
+}
 }  // namespace
 
 PopulationPolicy::LogoutFacts Population::LogoutFactsOf(Player* bot)
@@ -1344,7 +2090,7 @@ PopulationPolicy::LogoutFacts Population::LogoutFactsOf(Player* bot)
     facts.inBattlefield = bot->InBattlefield();
     facts.lfgActive = sLFGMgr->GetState(bot->GetGUID()) != lfg::LFG_STATE_NONE;
     // Logged in over the cap by a ladder move (PvP gear comes off before a depart), or its team arrives or departs
-    for (uint8 slot = 0; slot < MAX_ARENA_SLOT && !facts.ladderMoving; ++slot)
+    for (uint8 slot = 0; slot < LoadoutGrantRules::ARENA_TEAM_SLOTS && !facts.ladderMoving; ++slot)
     {
         uint32 const teamId = bot->GetArenaTeamId(slot);
         facts.ladderMoving = teamId && LadderMgr::Instance().IsMoving(teamId);
@@ -1354,6 +2100,11 @@ PopulationPolicy::LogoutFacts Population::LogoutFactsOf(Player* bot)
     facts.onInstanceableMap = map && map->Instanceable();
     PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
     facts.gameClientMaster = botAI && botAI->HasGameClientMaster();
+    facts.dead = !bot->IsAlive();
+    // The asker alone too, before its group exists (groups and guilds WS1a); the world thread reads the book itself
+    Group const* group = bot->GetGroup();
+    facts.purpose = GroupPurposeMgr::Instance().ByAsker(bot->GetGUID().GetCounter()) ||
+                    (group && GroupPurposeMgr::Instance().ByGroup(group->GetGUID().GetCounter()));
     return facts;
 }
 
@@ -1416,6 +2167,7 @@ void Population::LoadConfig(bool reload)
                                         : "Playerbots.Population.FollowTargets is off outside a living world");
 
     LoadRetireConfig(reload, wasOn, on);
+    LoadStreamConfig(reload);
 }
 
 uint32 Population::GuardLevel(Player* bot, uint32 requestedLevel, char const* site)
@@ -1450,6 +2202,8 @@ uint32 Population::RosterAccountBotCount(uint32 upstreamCount)
     return BotKind::FollowsTargets() ? PopulationPolicy::RosterAccountBots(roster, RosterCharactersFound()) : roster;
 }
 
+bool Population::StreamOn() { return BotKind::FollowsTargets() && Options().StreamPerHour > 0; }
+
 std::vector<PopulationPolicy::RotationSwap> Population::RotationTick(std::vector<uint32> const& accounts,
                                                                      std::unordered_set<uint32> const& online,
                                                                      uint32 cap)
@@ -1472,6 +2226,10 @@ std::vector<PopulationPolicy::RotationSwap> Population::RotationTick(std::vector
 
     bool const noDeathKnights = sPlayerbotAIConfig.DisableDeathKnightLogin;
     LadderMgr const& ladder = LadderMgr::Instance();
+    // GP13d: while the stream is on, the unacquainted bots at the level cap (in no arena team: rated play keeps its
+    // share) go offline first; with it off the shares are the plain ones
+    rotation.settings.capOfflineFirst = StreamOn();
+    uint32 const capLevel = sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL);
     rotation.entries.clear();
     rotation.entries.reserve(rotation.roster.Size());
     for (PopulationRoster::Entry const& bot : rotation.roster.Entries())
@@ -1483,6 +2241,13 @@ std::vector<PopulationPolicy::RotationSwap> Population::RotationTick(std::vector
         entry.blocked = ladder.IsAway(bot.guid) || (noDeathKnights && bot.classId == CLASS_DEATH_KNIGHT);
         entry.online = online.contains(bot.guid);
         entry.pinned = entry.online && IsPinned(sRandomPlayerbotMgr.GetPlayerBot(bot.guid));
+        if (rotation.settings.capOfflineFirst && CachedLevel(bot.guid) >= capLevel)
+        {
+            CharacterCacheEntry const* cached =
+                sCharacterCache->GetCharacterCacheByGuid(ObjectGuid::Create<HighGuid::Player>(bot.guid));
+            entry.atCap = cached && !InArenaTeam(*cached);
+        }
+
         rotation.entries.push_back(entry);
     }
 
@@ -1654,6 +2419,7 @@ bool Population::HandleStatusCommand(ChatHandler* handler, char const* /*args*/)
     handler->PSendSysMessage("[Population] {}", EnumerationLine());
     PrintRetire(handler, now);
     PrintResize(handler, now);
+    PrintStream(handler, now);
     if (!rotation.ticks)
     {
         handler->PSendSysMessage("No rotation tick yet");
@@ -1792,13 +2558,25 @@ bool Population::HandleRetireCommand(ChatHandler* handler, char const* args)
 class PopulationWorldScript : public WorldScript
 {
 public:
-    PopulationWorldScript() : WorldScript("PopulationWorldScript", {WORLDHOOK_ON_STARTUP}) {}
+    PopulationWorldScript() : WorldScript("PopulationWorldScript", {WORLDHOOK_ON_STARTUP, WORLDHOOK_ON_UPDATE}) {}
 
     // A reload comes from the config tables' hook (ConfigTablesWorldScript), after its walk
     void OnStartup() override
     {
         BotStores::RegisterForget("roster", Population::RemoveFromRoster);  // the last forget, after the stores'
         Population::LoadConfig(false);
+    }
+
+    // GP13: the level-1 stream's tick; nothing while it is off and idle
+    void OnUpdate(uint32 diff) override
+    {
+        Stream& stream = GetStream();
+        stream.timer += diff;
+        if (stream.timer < StreamTickMs)
+            return;
+
+        stream.timer = 0;
+        StreamTick(stream, Now());
     }
 };
 

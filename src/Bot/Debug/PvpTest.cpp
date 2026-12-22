@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cmath>
 #include <ctime>
 #include <limits>
 #include <mutex>
@@ -24,6 +25,7 @@
 #include "Battleground.h"
 #include "BattlegroundMgr.h"
 #include "BattlegroundQueue.h"
+#include "BattlegroundRV.h"
 #include "BotProfileMgr.h"
 #include "BotTactics.h"
 #include "CcTacticStrategy.h"
@@ -31,6 +33,7 @@
 #include "Chat.h"
 #include "DBCStores.h"
 #include "DatabaseEnv.h"
+#include "EventLog.h"
 #include "Group.h"
 #include "GroupMgr.h"
 #include "LabCopies.h"
@@ -38,6 +41,7 @@
 #include "Log.h"
 #include "MatchLog.h"
 #include "NaturalTrace.h"
+#include "NaturalTraceConfig.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Opcodes.h"
@@ -45,6 +49,7 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "PvpTestConfig.h"
 #include "Random.h"
 #include "RandomPlayerbotMgr.h"
 #include "SpellInfo.h"
@@ -52,6 +57,9 @@
 #include "StringConvert.h"
 #include "StringFormat.h"
 #include "Tactics.h"
+#include "TestConstraints.h"
+#include "TestOrders.h"
+#include "Transport.h"
 #include "World.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
@@ -81,16 +89,21 @@ std::array<ArenaMap, 5> const ArenaMaps = {{
     {"rv", BATTLEGROUND_RV},
 }};
 
+// loadouts WLO3b: the one battleground the harness forces (map=ws, test only; never drawn by map=random). The match
+// goes by the arena's recipe, with the battleground's own template and queue and no arena type.
+constexpr BattlegroundTypeId HarnessBattleground = BATTLEGROUND_WS;
+
 constexpr char const* PlanUsage =
     "Usage: .playerbots pvptest plan start total=<n> [concurrency=<n>] [seed=<base>] [map=na|be|rl|ds|rv|random] "
     "[pool=random|teams:<teamA>;<teamB>;...|bots:<name>,<name>,...|comps:<class>/<spec>+<class>/<spec>[;...]] "
     "[skill=<hi>:<lo>] [tacticsA=<+name,-name>] [tacticsB=<+name,-name>] [trace=0|1] (quote a token that "
-    "contains spaces; tactics edits start from the config mask, an empty value means no tactic)";
+    "contains spaces; tactics edits start from the empty mask, an empty value means no tactic)";
 
 constexpr char const* Usage =
-    "Usage: .playerbots pvptest arena <teamA|name,name> <teamB|name,name> [map=na|be|rl|ds|rv|random] [rated=0|1] "
+    "Usage: .playerbots pvptest arena <teamA|name,name[,..]> <teamB|name,name[,..]> (a roster of 2, 3 or 5 names sets "
+    "the size, a team plays 2v2) [map=na|be|rl|ds|rv|ws|random] (ws: a Warsong Gulch battleground) [rated=0|1] "
     "[seed=<n>] [skillA=<1-99>] [skillB=<1-99>] [tacticsA=<+name,-name>] [tacticsB=<+name,-name>] [trace=0|1] "
-    "[copyA=<template>] [copyB=<template>] (quote team names with spaces; tactics edits start from the config mask, "
+    "[copyA=<template>] [copyB=<template>] (quote team names with spaces; tactics edits start from the empty mask, "
     "an empty value means no tactic; copyX: the side plays as lab copies of the template, which gives the skill)";
 
 std::string DescribeSide(PvpTestSide const& side)
@@ -183,13 +196,25 @@ bool ResolveSide(std::string const& spec, uint8 arenaType, PvpTestSide& side, st
 // Fills in the map: a named arena, or one drawn from the seed among the arenas this server has
 bool ChooseMap(std::string const& key, PvpTestArenaParams& params, std::string& error)
 {
+    if (key == "ws")
+    {
+        if (!sBattlegroundMgr->GetBattlegroundTemplate(HarnessBattleground))
+        {
+            error = "Warsong Gulch is not available on this server";
+            return false;
+        }
+
+        params.Map = HarnessBattleground;
+        return true;
+    }
+
     if (key != "random")
     {
         auto const itr =
             std::find_if(ArenaMaps.begin(), ArenaMaps.end(), [&key](ArenaMap const& map) { return key == map.Key; });
         if (itr == ArenaMaps.end())
         {
-            error = Acore::StringFormat("Unknown map '{}' (na, be, rl, ds, rv, random)", key);
+            error = Acore::StringFormat("Unknown map '{}' (na, be, rl, ds, rv, ws, random)", key);
             return false;
         }
 
@@ -277,8 +302,7 @@ PvpTestArenaJob::PvpTestArenaJob(PvpTestArenaParams const& params, PvpTestSide s
         std::optional<std::string> const& forcedTactics = index == 0 ? _params.TacticsA : _params.TacticsB;
         uint32 forcedMask = 0;
         std::string tacticsError;
-        if (forcedTactics &&
-            ApplyTacticMaskEdit(sPlayerbotAIConfig.Tactics.ConfigMask, *forcedTactics, forcedMask, tacticsError))
+        if (forcedTactics && ApplyTacticMaskEdit(0, *forcedTactics, forcedMask, tacticsError))
         {
             sideRecord.ForcedTactics = *forcedTactics;
             sideRecord.ForcedTacticMask = forcedMask;
@@ -439,12 +463,11 @@ bool PvpTestArenaJob::GatherMember(PvpTestSide& side, size_t index)
     if (!player->IsInWorld() || player->IsBeingTeleported())
         return false;
 
+    // A bot in the world before its AI is made (a cold login) is not ready yet: the gather's deadline names it if the AI
+    // never comes (CF20b: whole pairs failed at once here)
     PlayerbotAI* botAI = GET_PLAYERBOT_AI(player);
     if (!botAI)
-    {
-        Fail(Acore::StringFormat("{} is online without bot AI", side.Names[index]));
         return false;
-    }
 
     if (botAI->HasGameClientMaster())
     {
@@ -575,7 +598,11 @@ bool PvpTestArenaJob::FormGroup(PvpTestSide& side)
 // WorldSession::HandleBattlemasterJoinArena, without the queue wait
 bool PvpTestArenaJob::StartArena(std::string& error)
 {
-    Battleground* bgTemplate = sBattlegroundMgr->GetBattlegroundTemplate(BATTLEGROUND_AA);
+    // WLO3b: map=ws queues and invites the groups for the battleground itself, with no arena type
+    bool const battleground = _params.Map == HarnessBattleground;
+    BattlegroundTypeId const queueBgTypeId = battleground ? HarnessBattleground : BATTLEGROUND_AA;
+    uint8 const arenaType = battleground ? 0 : _params.ArenaType;
+    Battleground* bgTemplate = sBattlegroundMgr->GetBattlegroundTemplate(queueBgTypeId);
     Group* groupA = sGroupMgr->GetGroupByGUID(_sideA.GroupId);
     Group* groupB = sGroupMgr->GetGroupByGUID(_sideB.GroupId);
     Player* leaderA = ObjectAccessor::FindConnectedPlayer(_sideA.Members.front());
@@ -593,7 +620,7 @@ bool PvpTestArenaJob::StartArena(std::string& error)
         return false;
     }
 
-    _queueTypeId = BattlegroundMgr::BGQueueTypeId(BATTLEGROUND_AA, _params.ArenaType);
+    _queueTypeId = BattlegroundMgr::BGQueueTypeId(queueBgTypeId, arenaType);
     BattlegroundQueue& queue = sBattlegroundMgr->GetBattlegroundQueue(_queueTypeId);
     for (ObjectGuid const& guid : AllMembers())
     {
@@ -640,12 +667,10 @@ bool PvpTestArenaJob::StartArena(std::string& error)
         matchmakerRatingB = teamB->GetAverageMMR(groupB);
     }
 
-    GroupQueueInfo* infoA =
-        queue.AddGroup(leaderA, groupA, BATTLEGROUND_AA, bracketEntry, _params.ArenaType, _params.Rated, false, ratingA,
-                       matchmakerRatingA, _params.Rated ? _sideA.ArenaTeamId : 0);
-    GroupQueueInfo* infoB =
-        queue.AddGroup(leaderB, groupB, BATTLEGROUND_AA, bracketEntry, _params.ArenaType, _params.Rated, false, ratingB,
-                       matchmakerRatingB, _params.Rated ? _sideB.ArenaTeamId : 0);
+    GroupQueueInfo* infoA = queue.AddGroup(leaderA, groupA, queueBgTypeId, bracketEntry, arenaType, _params.Rated,
+                                           false, ratingA, matchmakerRatingA, _params.Rated ? _sideA.ArenaTeamId : 0);
+    GroupQueueInfo* infoB = queue.AddGroup(leaderB, groupB, queueBgTypeId, bracketEntry, arenaType, _params.Rated,
+                                           false, ratingB, matchmakerRatingB, _params.Rated ? _sideB.ArenaTeamId : 0);
     infoA->OpponentsTeamRating = ratingB;
     infoA->OpponentsMatchmakerRating = matchmakerRatingB;
     infoB->OpponentsTeamRating = ratingA;
@@ -657,8 +682,7 @@ bool PvpTestArenaJob::StartArena(std::string& error)
     }
 
     // The tear-down takes the queued players out again when this fails
-    Battleground* arena =
-        sBattlegroundMgr->CreateNewBattleground(_params.Map, bracketEntry, _params.ArenaType, _params.Rated);
+    Battleground* arena = sBattlegroundMgr->CreateNewBattleground(_params.Map, bracketEntry, arenaType, _params.Rated);
     if (!arena)
     {
         error = "could not create the arena";
@@ -685,6 +709,21 @@ bool PvpTestArenaJob::StartArena(std::string& error)
     return true;
 }
 
+namespace
+{
+// CF.335: a side's tactic set as the test constraint row tactics (on with a set, off with 0), taken on the bot's map
+// thread at its next update
+void PostTacticsRow(PlayerbotAI* botAI, uint32 tactics)
+{
+    TravelOrder order;
+    order.on = tactics ? TestConstraints::TACTICS : 0;
+    order.off = tactics ? 0 : TestConstraints::TACTICS;
+    order.tactics = tactics;
+    order.postedMs = getMSTime();
+    TravelOrders::Post(botAI, std::move(order));
+}
+}  // namespace
+
 // Class, race, level, spec and gear score of the bots while all of them are online
 void PvpTestArenaJob::CaptureRoster()
 {
@@ -695,7 +734,7 @@ void PvpTestArenaJob::CaptureRoster()
     {
         // G0a: the skill forced on this side, set once here before it is read into the record and counting starts
         uint8 const forcedSkill = index == 0 ? _params.SkillA : _params.SkillB;
-        // G0c: the side's tactic mask, until counting is turned off (PlayerbotAI::SetPvpTestCounting)
+        // G0c, CF.335: the side's tactic set, posted as the test constraint row tactics until the tear-down
         std::optional<uint32> const forcedMask = _record.Sides[index].ForcedTacticMask;
         for (PvpTestBotRecord& bot : _record.Sides[index].Bots)
         {
@@ -715,8 +754,8 @@ void PvpTestArenaJob::CaptureRoster()
                     _skillsApplied = true;
                 }
 
-                if (forcedMask)
-                    botAI->SetTacticMask(*forcedMask, true);
+                if (forcedMask && *forcedMask)
+                    PostTacticsRow(botAI, *forcedMask);
 
                 bot.GearScore = botAI->GetEquipGearScore(player);
                 if (botAI->GetPvpSkill())
@@ -737,29 +776,6 @@ void PvpTestArenaJob::CaptureRoster()
 }
 
 // Counting on zeroes the executed casts, so the count starts with the fight; off when the match is torn down
-// G5a Avoid.EnsureTrinket at the fight start: after PvP gear's wear at the arena entry (G5a review), so the two do not
-// fight over a trinket slot; a given trinket's gear score change goes into the record (two gear scores per bot given
-// one). Undone when counting stops (PlayerbotAI::SetPvpTestCounting), at the leave or before a logout's save
-void PvpTestArenaJob::EnsureTrinkets()
-{
-    uint32 const mode = sPlayerbotAIConfig.TacticCc.AvoidEnsureTrinket;
-    for (PvpTestSideRecord& side : _record.Sides)
-    {
-        for (PvpTestBotRecord& bot : side.Bots)
-        {
-            Player* const player = ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(bot.Guid));
-            PlayerbotAI* const botAI = player ? GET_PLAYERBOT_AI(player) : nullptr;
-            if (!botAI)
-                continue;
-
-            uint32 const before = mode == 1 ? botAI->GetEquipGearScore(player) : 0;
-            if (CcEnsureTrinket(botAI, mode))
-                bot.GearScore = static_cast<uint32>(
-                    std::max<int64>(0, int64(bot.GearScore) + int64(botAI->GetEquipGearScore(player)) - int64(before)));
-        }
-    }
-}
-
 void PvpTestArenaJob::SetCounting(bool on)
 {
     for (ObjectGuid const& guid : AllMembers())
@@ -849,9 +865,11 @@ void PvpTestArenaJob::UpdateMonitor(bool slowTick)
     {
         _fightStarted = true;
         _fightStartMs = _totalMs;
-        EnsureTrinkets();
         SetCounting(true);
     }
+
+    if (status == STATUS_IN_PROGRESS)
+        WatchPillars(arena);
 
     if (status == STATUS_WAIT_LEAVE)
     {
@@ -899,6 +917,98 @@ void PvpTestArenaJob::UpdateMonitor(bool slowTick)
     }
 }
 
+namespace
+{
+constexpr float PILLAR_TOP_Z = 30.5f;    // above it a unit in a pillar's place stands on the raised top
+constexpr float PILLAR_FLOOR_Z = 29.5f;  // below it a unit stands at the arena floor's height (28.3)
+}  // namespace
+
+// The Ring of Valor's pillars, read on the world thread between the map updates (pathing PA157, test rows of the
+// harness's own matches): a Mark row `pillars` to every member when the pairs away change (id = the away mask, 0x20 the
+// gear pair, 0x40 the pulley pair; amount = the pair raised, 1 gear, 2 pulley), and when a member comes into the place
+// of a fully raised pillar a Mark row `pillar:top` (on its top) or `pillar:under` (at floor height under it), id = the
+// pillar's entry, amount = the member's height x 10
+void PvpTestArenaJob::WatchPillars(Battleground* arena)
+{
+    BattlegroundRV* valor = dynamic_cast<BattlegroundRV*>(arena);
+    if (!valor)
+        return;
+
+    uint16 const away = arena->GetMovingFloorsAway();
+    bool const changed = away != _pillarsAway;
+    _pillarsAway = away;
+    if (changed)
+    {
+        Position gearPlace(763.6f, -306.2f, 28.3f);
+        Position pulleyPlace(723.6f, -284.5f, 28.3f);
+        GameObject const* gear = valor->GetPillarAtPosition(&gearPlace);
+        GameObject const* pulley = valor->GetPillarAtPosition(&pulleyPlace);
+        uint32 raised = 0;
+        if (gear && gear->GetGoState() == GO_STATE_ACTIVE)
+            raised = 1;
+        else if (pulley && pulley->GetGoState() == GO_STATE_ACTIVE)
+            raised = 2;
+
+        LOG_INFO("playerbots", "PVPTEST pillars: arena {} away {:#04x} raised {}", _instanceId, away,
+                 raised == 1 ? "gear" : (raised == 2 ? "pulley" : "none"));
+        for (ObjectGuid const& guid : AllMembers())
+            if (Player* bot = ObjectAccessor::FindPlayer(guid); bot && bot->GetBattleground() == arena)
+                EventLog::Emit(bot, EventLog::EventType::Mark, "pillars", away, raised);
+    }
+
+    for (ObjectGuid const& guid : AllMembers())
+    {
+        Player* bot = ObjectAccessor::FindPlayer(guid);
+        if (!bot || bot->GetBattleground() != arena || !bot->IsAlive())
+            continue;
+
+        GameObject* pillar = valor->GetPillarAtPosition(bot);
+        StaticTransport const* moving = pillar ? pillar->ToStaticTransport() : nullptr;
+        bool const raised = moving && pillar->GetGoState() == GO_STATE_ACTIVE &&
+                            moving->GetPathProgress() >= moving->GetPauseTime();
+        float const z = bot->GetPositionZ();
+        uint32 place = 0;
+        if (raised && z > PILLAR_TOP_Z)
+            place = pillar->GetEntry() * 2 + 1;
+        else if (raised && z < PILLAR_FLOOR_Z)
+            place = pillar->GetEntry() * 2;
+
+        uint32& last = _pillarPlaces[guid.GetRawValue()];
+        if (place == last)
+            continue;
+
+        last = place;
+        if (!place)
+            continue;
+
+        char const* word = place % 2 ? "pillar:top" : "pillar:under";
+        LOG_INFO("playerbots", "PVPTEST {}: {} on {} at ({:.1f}, {:.1f}, {:.1f})", word, bot->GetName(),
+                 pillar->GetEntry(), bot->GetPositionX(), bot->GetPositionY(), z);
+        EventLog::Emit(bot, EventLog::EventType::Mark, word, pillar->GetEntry(), std::lround(z * 10.0f));
+    }
+}
+
+bool PvpTestMgr::HandlePillarsCommand(ChatHandler* handler, char const* args)
+{
+    if (!CheckEnabled(handler))
+        return false;
+
+    std::vector<std::string> const tokens = Tokenize(args ? args : "");
+    if (tokens.size() != 2 || (tokens[1] != "a" && tokens[1] != "b"))
+        return CommandFail(handler, "Usage: .playerbots pvptest pillars <bot> a|b (a: the gear pillars, b: the "
+                                    "pulley pillars raised now)");
+
+    Player* bot = ObjectAccessor::FindPlayerByName(tokens[0]);
+    BattlegroundRV* valor = bot ? dynamic_cast<BattlegroundRV*>(bot->GetBattleground()) : nullptr;
+    if (!valor || valor->GetStatus() != STATUS_IN_PROGRESS)
+        return CommandFail(handler, Acore::StringFormat("{} is in no running Ring of Valor match", tokens[0]));
+
+    bool const switched = valor->RaisePillars(tokens[1] == "a");
+    handler->PSendSysMessage("PVPTEST pillars: {} arena {} pair {} raised ({})", bot->GetName(),
+                             valor->GetInstanceID(), tokens[1], switched ? "switched" : "already");
+    return true;
+}
+
 // Bots accept through BGStatusAction when the invite packet reaches them; this sends the same accept for any bot
 // whose AI has not done so in time
 void PvpTestArenaJob::SendAcceptFallback()
@@ -911,7 +1021,8 @@ void PvpTestArenaJob::SendAcceptFallback()
             continue;
 
         WorldPacket packet(CMSG_BATTLEFIELD_PORT, 20);
-        packet << _params.ArenaType << uint8(0) << uint32(_bgTypeId) << BattlefieldPortUnknown << BattlefieldPortAccept;
+        uint8 const arenaType = _bgTypeId == HarnessBattleground ? 0 : _params.ArenaType;  // WLO3b: a battleground
+        packet << arenaType << uint8(0) << uint32(_bgTypeId) << BattlefieldPortUnknown << BattlefieldPortAccept;
         player->GetSession()->QueuePacket(new WorldPacket(packet));
         LOG_INFO("playerbots", "PVPTEST arena {} vs {}: {} had not entered after {} s, accept sent", _sideA.Label,
                  _sideB.Label, player->GetName(), AcceptFallbackMs / MsPerSecond);
@@ -1100,6 +1211,20 @@ void PvpTestArenaJob::FinishTearDown(bool timedOut)
     }
 
     SetCounting(false);
+    // CF.335: the sides' tactics rows end with the match
+    for (PvpTestSideRecord const& side : _record.Sides)
+    {
+        if (!side.ForcedTacticMask.value_or(0))
+            continue;
+
+        for (PvpTestBotRecord const& bot : side.Bots)
+        {
+            Player* player = ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(bot.Guid));
+            if (PlayerbotAI* botAI = player ? GET_PLAYERBOT_AI(player) : nullptr)
+                PostTacticsRow(botAI, 0);
+        }
+    }
+
     RestoreSkills();
     RestoreCopies();
     if (NaturalTrace::Any())
@@ -1671,18 +1796,24 @@ bool DrawCompRoster(PvpTestPlan& plan, std::set<ObjectGuid> const& inUse, PvpTes
     return shortage.empty();
 }
 
-// G0c: a side's tactic mask edit, checked against the names here so the match starts with a valid one
+// G0c, CF.335: a side's tactic set, an edit of the empty mask checked against the names here so the match starts
+// with a valid one. An edit that takes out a tactic of a base scope is refused: it is every bot's rule there (CF.342)
 bool ParseTactics(std::string const& value, std::optional<std::string>& tactics, std::string& error)
 {
-    if (!sPlayerbotAIConfig.Tactics.Enable)
+    uint32 mask = 0;
+    if (!ApplyTacticMaskEdit(0, value, mask, error))
+        return false;
+
+    uint32 kept = 0;
+    if (value.find('-') != std::string::npos && ApplyTacticMaskEdit(TACTIC_ALL_MASK, value, kept, error) &&
+        (TacticsWithBaseScope() & ~kept) != 0)
     {
-        error = "Forced tactics need Playerbots.Tactics.Enable = 1";
+        error = Acore::StringFormat(
+            "tactics '{}': {} cannot be switched off, their base scope makes them every "
+            "bot's rule there",
+            value, FormatTacticMask(TacticsWithBaseScope() & ~kept));
         return false;
     }
-
-    uint32 mask = 0;
-    if (!ApplyTacticMaskEdit(sPlayerbotAIConfig.Tactics.ConfigMask, value, mask, error))
-        return false;
 
     tactics = value;
     return true;
@@ -1956,6 +2087,14 @@ bool PvpTestMgr::HandleArenaCommand(ChatHandler* handler, char const* args)
 
     if (sides.size() != 2)
         return CommandFail(handler, Usage);
+    // loadouts WLO3: a name roster gives the match size (2v2, 3v3 or 5v5); a team name keeps 2v2
+    if (sides[0].find(',') != std::string::npos)
+    {
+        size_t const size = 1 + std::count(sides[0].begin(), sides[0].end(), ',');
+        if (size != 2 && size != 3 && size != 5)
+            return CommandFail(handler, Acore::StringFormat("A roster of {} names: a match is 2v2, 3v3 or 5v5", size));
+        params.ArenaType = static_cast<uint8>(size);
+    }
 
     if ((params.CopyA && params.SkillA) || (params.CopyB && params.SkillB))
         return CommandFail(handler, "copyA / copyB give the template's skill: leave skillA / skillB out");
@@ -1973,6 +2112,9 @@ bool PvpTestMgr::HandleArenaCommand(ChatHandler* handler, char const* args)
     PvpTestSide sideB;
     if (!ChooseMap(mapKey, params, error) || !PvpTestArenaJob::Resolve(params, sideA, sideB, error))
         return CommandFail(handler, error);
+
+    if (params.Rated && params.Map == HarnessBattleground)
+        return CommandFail(handler, "map=ws plays unrated");
 
     std::set<ObjectGuid> const inUse = manager.MembersInUse();
     for (PvpTestSide const* side : {&sideA, &sideB})
@@ -2129,6 +2271,9 @@ bool PvpTestMgr::HandlePlanStartCommand(ChatHandler* handler, char const* args)
     scratch.Seed = plan->SeedBase;
     if (!ChooseMap(plan->MapKey, scratch, error))
         return CommandFail(handler, error);
+
+    if (scratch.Map == HarnessBattleground)
+        return CommandFail(handler, "map=ws is for single matches (.playerbots pvptest arena)");
 
     // The pool: "random", "teams:<team>;<team>;..." or "bots:<name>,<name>,..."
     size_t const colon = poolSpec.find(':');

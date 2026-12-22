@@ -124,9 +124,45 @@ inline std::uint32_t Selftest(TravelGraph const& graph, std::vector<std::string>
         return reference;
     };
 
+    // a) and c) stay on their own continent: the portals between maps are closed for them. Their subjects are the walk
+    //    and the hearthstone against the flight. By time alone the cheapest way of a) is through the Dark Portal: the
+    //    offline graph of tests/route-rules-selftest.cpp has no portal gates, the core lets every level through that
+    //    portal, and the capitals' portals to the Blasted Lands are gated at 58 (PA38c). In a server the danger term
+    //    (awareness AW37a) keeps bots off it, and the graph is ready only with the term folded; this selftest does not
+    //    test the term
+    StuckEdges homeMap;
+    // A route's seconds less the danger term of its walk links (the term only adds): for each consecutive node pair of
+    // a walk leg the shortest walk link between them, as DangerFold.h's WalkLinksOf picks it
+    auto const withoutTerm = [&graph](Result const& route, Snapshot const& bot)
+    {
+        float seconds = route.totalSeconds;
+        for (Leg const& leg : route.legs)
+        {
+            if (leg.type != LegType::Walk)
+                continue;
+            for (std::size_t i = 1; i < leg.nodes.size(); ++i)
+            {
+                TravelGraphLink const* best = nullptr;
+                if (leg.nodes[i - 1] < graph.NodeCount())
+                    for (TravelGraphLink const& link : graph.LinksOf(leg.nodes[i - 1]))
+                        if (link.to == leg.nodes[i] && link.type == TravelLinkType::Walk &&
+                            (!best || link.distance < best->distance))
+                            best = &link;
+                if (best)
+                    seconds -= DangerRules::LinkTerm(graph.LinkCount(), graph.IndexOfLink(*best), bot.team, bot.level);
+            }
+        }
+        return seconds;
+    };
+    for (std::uint32_t index = 0; index < graph.NodeCount(); ++index)
+        for (TravelGraphLink const& link : graph.LinksOf(index))
+            if ((link.type == TravelLinkType::Portal || link.type == TravelLinkType::StaticPortal) &&
+                graph.GetNode(link.from).mapId != graph.GetNode(link.to).mapId)
+                homeMap.flags[EdgeKey(link.from, link.to)] = STUCK_SKIP_FLAGS;
+
     // a) A level 20 human at the Goldshire inn, no flight points, bound in Stormwind (ready), to Ironforge. With no
     //    flights and no transports (the Deeprun Tram is one) the way is on foot through Redridge, the Burning Steppes,
-    //    the Searing Gorge, the Badlands and Loch Modan or Dun Morogh, past mobs far above level 20: slow
+    //    the Searing Gorge, the Badlands and Loch Modan or Dun Morogh: slow
     Snapshot human;
     human.position = goldshire;
     human.team = 0;
@@ -135,18 +171,21 @@ inline std::uint32_t Selftest(TravelGraph const& graph, std::vector<std::string>
     human.hasHearthstone = true;
     human.hearth = stormwindInn;
     Request toIronforge{human, ironforgeFlight};
-    Result const walked = Search(graph, toIronforge, StuckEdges{}, aStar);
-    if (sound(walked, toIronforge, "a) Goldshire -> Ironforge, no flight points"))
+    Result const walked = Search(graph, toIronforge, StuckEdges{}, aStar);  // d) flags an edge of it
+    Result const onFoot = Search(graph, toIronforge, homeMap, aStar);
+    if (sound(onFoot, toIronforge, "a) Goldshire -> Ironforge, no flight points"))
     {
-        Result const reference = optimal(walked, toIronforge, StuckEdges{}, "a)");
-        check(legCount(walked, LegType::Flight) == 0, "a) a flight leg without known flight points");
-        check(legCount(walked, LegType::Transport) == 0, "a) a transport leg without allowTransport");
-        check(legCount(walked, LegType::Hearth) == legCount(reference, LegType::Hearth),
+        Result const reference = optimal(onFoot, toIronforge, homeMap, "a)");
+        check(legCount(onFoot, LegType::Flight) == 0, "a) a flight leg without known flight points");
+        check(legCount(onFoot, LegType::Transport) == 0, "a) a transport leg without allowTransport");
+        check(legCount(onFoot, LegType::Hearth) == legCount(reference, LegType::Hearth),
               "a) A* and Dijkstra disagree on the hearth");
-        check(walked.totalSeconds >= 1500.0f && walked.totalSeconds <= 20000.0f,
-              "a) " + num(walked.totalSeconds) + " s outside 1500..20000 s");
-        check(walked.expandedNodes <= reference.expandedNodes,
-              "a) A* expanded " + std::to_string(walked.expandedNodes) + " nodes, Dijkstra " +
+        float const onFootPlain = withoutTerm(onFoot, human);
+        check(onFootPlain >= 1500.0f && onFootPlain <= 20000.0f,
+              "a) " + num(onFootPlain) + " s without the danger term (" + num(onFoot.totalSeconds) +
+                  " s with it) outside 1500..20000 s");
+        check(onFoot.expandedNodes <= reference.expandedNodes,
+              "a) A* expanded " + std::to_string(onFoot.expandedNodes) + " nodes, Dijkstra " +
                   std::to_string(reference.expandedNodes));
     }
 
@@ -205,34 +244,45 @@ inline std::uint32_t Selftest(TravelGraph const& graph, std::vector<std::string>
     check(legCount(Search(graph, horde, StuckEdges{}, aStar), LegType::Flight) == 0,
           "b) a Horde bot flies from an Alliance flight master");
 
-    // c) At the Ironforge flight master, home in Stormwind: a ready hearth (10 s) beats the flight; with 20 minutes
-    //    of cooldown the flight wins
+    // c) At the Ironforge flight master, home in Stormwind. The stone is priced at what it could save later
+    //    (HEARTH_WORTH_SECONDS): with the flight known (200 s) the stone is kept; a bot without flight points, whose
+    //    walk home is far longer than the worth, uses it; with 20 minutes of cooldown nobody does
     Request home{flyer, stormwindInn};
     home.snapshot.position = ironforgeFlight;
-    Result const hearthed = Search(graph, home, StuckEdges{}, aStar);
-    if (sound(hearthed, home, "c) Ironforge -> Stormwind inn, hearth ready"))
+    Result const kept = Search(graph, home, homeMap, aStar);
+    if (sound(kept, home, "c) Ironforge -> Stormwind inn, hearth ready, the flight known"))
     {
-        optimal(hearthed, home, StuckEdges{}, "c) ready");
+        optimal(kept, home, homeMap, "c) kept");
+        check(legCount(kept, LegType::Hearth) == 0, "c) the stone is used where a flight takes 200 s");
+        check(legCount(kept, LegType::Flight) == 1, "c) no flight home");
+    }
+    Request walkHome{human, stormwindInn};
+    walkHome.snapshot.position = ironforgeFlight;
+    Result const hearthed = Search(graph, walkHome, homeMap, aStar);
+    if (sound(hearthed, walkHome, "c) Ironforge -> Stormwind inn, hearth ready, no flight points"))
+    {
+        optimal(hearthed, walkHome, homeMap, "c) ready");
         check(!hearthed.legs.empty() && hearthed.legs.front().type == LegType::Hearth,
               "c) the ready hearth is not the first leg");
-        check(hearthed.totalSeconds < 60.0f, "c) " + num(hearthed.totalSeconds) + " s with a ready hearth");
+        check(hearthed.totalSeconds < HEARTH_WORTH_SECONDS + 60.0f,
+              "c) " + num(hearthed.totalSeconds) + " s with a ready hearth");
     }
     Request cooling = home;
     cooling.snapshot.hearthCooldownMs = 20 * 60 * 1000;
-    Result const flownHome = Search(graph, cooling, StuckEdges{}, aStar);
+    Result const flownHome = Search(graph, cooling, homeMap, aStar);
     if (sound(flownHome, cooling, "c) Ironforge -> Stormwind inn, hearth in 20 min"))
     {
-        optimal(flownHome, cooling, StuckEdges{}, "c) cooling");
+        optimal(flownHome, cooling, homeMap, "c) cooling");
         check(legCount(flownHome, LegType::Hearth) == 0, "c) the cooling hearth is used");
         check(legCount(flownHome, LegType::Flight) == 1, "c) no flight home");
-        check(flownHome.totalSeconds > hearthed.totalSeconds, "c) the cooling hearth's route is not dearer");
     }
-    // A short cooldown is waited for (60 s + 10 s beats the 200 s flight); one past the cap is no edge at all
-    Request shortWait = home;
+    // A short cooldown is waited for by the bot on foot (60 s + 10 s + the worth beats its walk); one past the cap is
+    // no edge at all
+    Request shortWait = walkHome;
     shortWait.snapshot.hearthCooldownMs = 60 * 1000;
-    Result const waited = Search(graph, shortWait, StuckEdges{}, aStar);
+    Result const waited = Search(graph, shortWait, homeMap, aStar);
     if (sound(waited, shortWait, "c) Ironforge -> Stormwind inn, hearth in 60 s"))
-        check(legCount(waited, LegType::Hearth) == 1 && waited.totalSeconds < 120.0f,
+        check(legCount(waited, LegType::Hearth) == 1 && waited.totalSeconds < HEARTH_WORTH_SECONDS + 120.0f,
               "c) a 60 s cooldown is not waited for (" + num(waited.totalSeconds) + " s)");
     Request pastCap = home;
     pastCap.snapshot.hearthCooldownMs = HEARTH_WAIT_CAP_MS + 1000;
@@ -242,6 +292,57 @@ inline std::uint32_t Selftest(TravelGraph const& graph, std::vector<std::string>
     noStone.snapshot.hasHearthstone = false;
     check(legCount(Search(graph, noStone, StuckEdges{}, aStar), LegType::Hearth) == 0,
           "c) a hearth leg without a hearthstone");
+
+    // c2) A class teleport (PA117g): a level 20 druid at the Auberdine flight master, no flight points, no hearthstone,
+    //     to a goal in Moonglade 28 yd from where the druid's teleport lands (spell 18960; the place as lab8's
+    //     spell_target_position holds it; the server reads it from the core). With the spell the route is the
+    //     teleport, then the walk; without it, refused or cooling past the cap no teleport leg; a goal near the start
+    //     still walks; and the search without a goal prices the landing's nodes from the teleport
+    Snapshot druid;
+    druid.position = {1, 6343.2f, 561.651f, 16.1047f};
+    druid.team = 0;
+    druid.level = 20;
+    druid.money = 10000;
+    Snapshot teleporter = druid;
+    teleporter.teleports.push_back({18960, {1, 7991.88f, -2679.84f, 512.1f}, 10.0f, 0});
+    Point const moonGoal{1, 8020.0f, -2678.74f, 524.53f};
+    Request moon{teleporter, moonGoal};
+    Result const teleported = Search(graph, moon, StuckEdges{}, aStar);
+    if (sound(teleported, moon, "c2) Auberdine -> Moonglade, the druid's teleport known"))
+    {
+        optimal(teleported, moon, StuckEdges{}, "c2) teleport");
+        check(teleported.legs.size() == 2 && teleported.legs.front().type == LegType::Teleport &&
+                  teleported.legs.front().object == 18960 && teleported.legs.back().type == LegType::Walk,
+              "c2) the route is not the teleport, then a walk");
+        check(std::fabs(teleported.legs.front().seconds - 10.0f) < 0.01f && teleported.totalSeconds < 20.0f,
+              "c2) the teleport leg " + num(teleported.legs.front().seconds) + " s, the route " +
+                  num(teleported.totalSeconds) + " s (the cast, then 28 yd)");
+    }
+    Request unknownSpell{druid, moonGoal};
+    Result const withoutSpell = Search(graph, unknownSpell, StuckEdges{}, aStar);
+    check(legCount(withoutSpell, LegType::Teleport) == 0, "c2) a teleport leg without the spell");
+    notes.push_back(std::string("c2) Auberdine -> Moonglade without the teleport: ") +
+                    (withoutSpell.ok ? describe(withoutSpell) : FailureWord(withoutSpell.failure)));
+    Request refusedSpell = moon;
+    RefuseWay(refusedSpell, FailedAttempts::Way::ClassTeleport);
+    Result const refusedRoute = Search(graph, refusedSpell, StuckEdges{}, aStar);
+    check(legCount(refusedRoute, LegType::Teleport) == 0 && refusedRoute.counts.teleportRefused,
+          "c2) a refused teleport is taken");
+    Request coolingSpell = moon;
+    coolingSpell.snapshot.teleports.front().cooldownMs = HEARTH_WAIT_CAP_MS + 1000;
+    check(legCount(Search(graph, coolingSpell, StuckEdges{}, aStar), LegType::Teleport) == 0,
+          "c2) a teleport cooling past the wait cap is taken");
+    Request nearGoal{teleporter, {1, 6438.62f, 471.896f, 8.12515f}};
+    Result const walkedNear = Search(graph, nearGoal, StuckEdges{}, aStar);
+    if (sound(walkedNear, nearGoal, "c2) Auberdine flight master -> Auberdine, the teleport known"))
+        check(legCount(walkedNear, LegType::Teleport) == 0, "c2) a goal near the start is reached by the teleport");
+    {
+        Request priced{teleporter, {}};
+        NodeCosts const costs = CostsFrom(graph, priced, StuckEdges{}, aStar, 60.0f);
+        std::vector<std::uint32_t> const landing = graph.NearestNodes(1, 7991.88f, -2679.84f, 512.1f, 1);
+        check(!landing.empty() && landing.front() < costs.seconds.size() && costs.seconds[landing.front()] < 60.0f,
+              "c2) the search without a goal does not price the landing's node from the teleport");
+    }
 
     // d) Stuck edges: flag the first graph edge of the walk in a); one flag makes it dearer or avoided, three skip it,
     //    and the book's flags expire after the avoid window
@@ -504,14 +605,15 @@ inline std::uint32_t Selftest(TravelGraph const& graph, std::vector<std::string>
     {
         Request avoiding = veteranTrip;
         for (Leg const& leg : unbounded.legs)
-            if (leg.type == LegType::Walk && leg.nodes.size() >= 2 && avoiding.avoidEdges.empty())
-                avoiding.avoidEdges.push_back({leg.nodes[1], leg.nodes[0]});  // given the other way round
+            if (leg.type == LegType::Walk && leg.nodes.size() >= 2 && avoiding.refused.empty())
+                RefuseLink(avoiding, leg.nodes[1], leg.nodes[0]);  // given the other way round
         Result const around = Search(graph, avoiding, StuckEdges{}, aStar);
+        Refusals const refusals = RefusalsOf(avoiding);
         bool used = false;
         for (Leg const& leg : around.legs)
             for (std::size_t i = 1; leg.type == LegType::Walk && i < leg.nodes.size(); ++i)
-                used = used || avoiding.AvoidsEdge(leg.nodes[i - 1], leg.nodes[i]);
-        check(!avoiding.avoidEdges.empty() && !used, "j) an avoided edge is used");
+                used = used || refusals.AvoidsEdge(leg.nodes[i - 1], leg.nodes[i]);
+        check(!avoiding.refused.empty() && !used, "j) an avoided edge is used");
         notes.push_back("j) avoided edge: " +
                         (around.ok ? describe(around) : std::string(FailureWord(around.failure))));
     }
@@ -574,7 +676,7 @@ inline std::uint32_t Selftest(TravelGraph const& graph, std::vector<std::string>
     Params flying;
     flying.flightMaps = mapSet({flatMap(honorHold, thrallmar, open)});
     Request groundOnly = hellfire;  // the reference: the same bot with flying closed
-    groundOnly.noFly = true;
+    RefuseFlying(groundOnly);
     Result const ground = Search(graph, groundOnly, StuckEdges{}, aStar);
     Result const flownOver = Search(graph, hellfire, StuckEdges{}, flying);
     bool const routed = sound(ground, groundOnly, "k) Honor Hold -> Thrallmar on the ground");
@@ -629,7 +731,7 @@ inline std::uint32_t Selftest(TravelGraph const& graph, std::vector<std::string>
     swift.position = outdoorStart;
     Request const overTaxi{swift, telhamat};
     Request closedTaxi = overTaxi;
-    closedTaxi.noFly = true;
+    RefuseFlying(closedTaxi);
     Snapshot walkerBot = swift;
     walkerBot.flyOutland = false;
     walkerBot.flySpeed = 0.0f;
@@ -780,7 +882,7 @@ inline std::uint32_t Selftest(TravelGraph const& graph, std::vector<std::string>
     townRider.position = westOfHold;
     Request const fromWest{townRider, thrallmar};
     Request westOnGround = fromWest;
-    westOnGround.noFly = true;
+    RefuseFlying(westOnGround);
     Result const groundWest = Search(graph, westOnGround, StuckEdges{}, aStar);
     Result const fromTown = Search(graph, fromWest, StuckEdges{}, towns);
     if (sound(groundWest, westOnGround, "k) west of Honor Hold -> Thrallmar on the ground") &&
@@ -800,6 +902,10 @@ inline std::uint32_t Selftest(TravelGraph const& graph, std::vector<std::string>
     // 90 yd out in the merged graph, stays on the plain since l)'s priced climb), so its nodes there float: the
     // flight ends before them and the bot walks the rest
     float const platformYards = 60.0f;
+    // Whether a point lies on the platform is read back from the map (a sunk cell), not from the radius: the cells
+    // are 67 yd wide, so wherever the graph's nodes lie a fly end is never on the platform (FlyEnd is false there)
+    auto const sunkAt = [](FlightRules::HeightMap const& map, float x, float y)
+    { return map.IsOpen(x, y) && map.Ground(map.CellX(x), map.CellY(y)) < 0; };
     FlightRules::HeightMap const plain = flatMap(honorHold, thrallmar, open);
     check(FlyEnd(plain, {FLY_MAP_OUTLAND, honorHold.x, honorHold.y, 120.0f}) &&
               !FlyEnd(plain, {FLY_MAP_OUTLAND, honorHold.x, honorHold.y, 100.0f + FLY_PLATFORM_YARDS + 1.0f}),
@@ -814,7 +920,8 @@ inline std::uint32_t Selftest(TravelGraph const& graph, std::vector<std::string>
         Leg const* high = flyLeg(toPlatform);
         FlightRules::HeightMap const& sunk = platform.flightMaps->maps.front();
         check(high && toPlatform.legs.back().type == LegType::Walk && FlyEnd(sunk, high->from) &&
-                  FlyEnd(sunk, high->to) && awayFrom(thrallmar, high->to.x, high->to.y) > platformYards,
+                  FlyEnd(sunk, high->to) && !sunkAt(sunk, high->to.x, high->to.y) &&
+                  sunkAt(sunk, thrallmar.x, thrallmar.y),
               "k) platform: the fly leg does not end below the platform before a walk up");
         if (high)
             notes.push_back("k) platform at Thrallmar: the flight ends " +
@@ -824,14 +931,19 @@ inline std::uint32_t Selftest(TravelGraph const& graph, std::vector<std::string>
 
     // Takeoff spots on that platform (WU11b fix 7, Krasus' Landing): a bot on the platform walks straight to the spot
     // 40 yd off Thrallmar and flies from it; a flight to the platform lands there and walks in. Without a spot, or with
-    // the bot standing at the spot unable to take off, the flight starts beyond the platform
-    Point const spotAt{FLY_MAP_OUTLAND, thrallmar.x + 40.0f, thrallmar.y, thrallmar.z};
+    // the bot standing at the spot unable to take off, the flight starts beyond the platform. The spot lies on the
+    // way to Honor Hold, so that no graph node just beyond the platform is a nearer way to the flight than the spot
+    float const toSpot = 40.0f / awayFrom(thrallmar, honorHold.x, honorHold.y);
+    Point const spotAt{FLY_MAP_OUTLAND, thrallmar.x + (honorHold.x - thrallmar.x) * toSpot,
+                       thrallmar.y + (honorHold.y - thrallmar.y) * toSpot, thrallmar.z};
     Params spotted;
     {
         FlightRules::HeightMap withSpot = platform.flightMaps->maps.front();
         withSpot.takeoffs.push_back({spotAt.x, spotAt.y, spotAt.z});
         spotted.flightMaps = mapSet({withSpot});
     }
+    check(sunkAt(platform.flightMaps->maps.front(), spotAt.x, spotAt.y),
+          "k) takeoff spot: the fixture's spot lies on the platform");
     Snapshot onPlatform = rider;
     onPlatform.position = thrallmar;
     onPlatform.takeoffHere = false;
@@ -861,7 +973,7 @@ inline std::uint32_t Selftest(TravelGraph const& graph, std::vector<std::string>
             return;
         Leg const* off = flyLeg(walked);
         check(off && walked.legs.front().type == LegType::Walk && !walked.legs.front().nodes.empty() &&
-                  awayFrom(thrallmar, off->from.x, off->from.y) > platformYards,
+                  !sunkAt(platform.flightMaps->maps.front(), off->from.x, off->from.y),
               "k) " + label + ": the flight does not start beyond the platform");
     };
     Request mayTakeOff = fromPlatform;
@@ -873,8 +985,7 @@ inline std::uint32_t Selftest(TravelGraph const& graph, std::vector<std::string>
 
     // Dalaran on the shipped graph (WU11b fix 7): the walk from Runeweaver Square to Wintergarde Keep steps down from
     // the city to Crystalsong Forest, which no bot can walk. Over a flat map (ground 150 yd) with the takeoff spot of
-    // Krasus' Landing (taxi node 310) the bot walks there straight and flies from it; without the spot no fly leg
-    // starts on the city's platform
+    // Krasus' Landing (taxi node 310) the bot walks there straight and flies from it
     Point const runeweaver{FLY_MAP_NORTHREND, 5818.7f, 642.9f, 647.9f};
     Point const wintergarde{FLY_MAP_NORTHREND, 3712.4f, -694.9f, 215.4f};
     Point const krasus{FLY_MAP_NORTHREND, 5813.9f, 449.1f, 658.8f};
@@ -893,12 +1004,11 @@ inline std::uint32_t Selftest(TravelGraph const& graph, std::vector<std::string>
     landing.flightMaps = mapSet({crystalsongMap});
     Result const dalaranBare = Search(graph, fromDalaran, StuckEdges{}, crystalsong);
     Result const dalaranFlown = Search(graph, fromDalaran, StuckEdges{}, landing);
-    // The merged graph has no walk off Dalaran's platform to Crystalsong (WT61b); since round 6 (navigation NV32, G88)
-    // an air link leaves Krasus' Landing, where the engine allows flight, so without the spot a fly leg may start there
-    // and nowhere else on the platform
+    // Without the spot, a fly leg on the platform is an air link from a node the build marked outdoors
     Leg const* bare = flyLeg(dalaranBare);
-    check(!bare || FlyEnd(crystalsongMap, bare->from) || awayFrom(krasus, bare->from.x, bare->from.y) <= 10.0f,
-          "k) Dalaran without a takeoff spot: a fly leg starts on the city's platform");
+    check(!bare || FlyEnd(crystalsongMap, bare->from) ||
+              (bare->air && !bare->nodes.empty() && graph.GetNode(bare->nodes.front()).outdoor == 1),
+          "k) Dalaran without a takeoff spot: a platform fly leg is no air link from an outdoor node");
     notes.push_back(std::string("k) Runeweaver Square -> Wintergarde without a takeoff spot: ") +
                     (dalaranBare.ok ? describe(dalaranBare) : FailureWord(dalaranBare.failure)));
     if (sound(dalaranFlown, fromDalaran, "k) Runeweaver Square -> Wintergarde via Krasus' Landing"))
@@ -920,8 +1030,9 @@ inline std::uint32_t Selftest(TravelGraph const& graph, std::vector<std::string>
               "k) a hop of " + num(yards) + " yd is flown or searched");
     }
 
-    // The fallbacks keep the ground route: noFly, no flying speed, no height map of the bot's map, a closed map, and a
-    // goal on a void-ringed island (open within 150 yd, closed from 150 to 450 yd: the flight search finds no path)
+    // The fallbacks keep the ground route: flying refused, no flying speed, no height map of the bot's map, a closed
+    // map, and a goal on a void-ringed island (open within 150 yd, closed from 150 to 450 yd: the flight search finds
+    // no path)
     //    (each failed flight closes its fly edge's ends, FLY_TRIES searches, then the last one walks)
     auto const walksAsGround = [&](Request const& request, Params const& params, std::string const& label, bool failing)
     {
@@ -933,8 +1044,8 @@ inline std::uint32_t Selftest(TravelGraph const& graph, std::vector<std::string>
               "k) " + label + ": not the ground route (" + std::to_string(kept.flightSearches) + " searches)");
     };
     Request grounded = hellfire;
-    grounded.noFly = true;
-    walksAsGround(grounded, flying, "noFly", false);
+    RefuseFlying(grounded);
+    walksAsGround(grounded, flying, "flying refused", false);
     Request slow = hellfire;
     slow.snapshot.flySpeed = 0.0f;
     walksAsGround(slow, flying, "no flying speed", false);
@@ -970,11 +1081,11 @@ inline std::uint32_t Selftest(TravelGraph const& graph, std::vector<std::string>
         check(legCount(flownNorth, LegType::Fly) == 1 && flownNorth.totalSeconds < noColdWeather.totalSeconds,
               "k) Northrend with Cold Weather Flying: no quicker fly leg");
 
-    // l) Walks off the graph are proposed by distance alone (WT56): from Thunder Bluff's foot to its mesa (53 yd
-    //    across, 68 yd up) and back, and from the elevator scenario's start (74 yd across, 66 yd up), the route is
-    //    one direct walk priced as a run over its distance. The bot's map thread probes it on the navmesh and a
-    //    refusal replans without it (route-rules-selftest n). Without the direct walk the route runs through nodes
-    //    or there is none; a goal beyond DIRECT_YARDS is no direct walk
+    // l) Without the mesh's word (an estimate's request) walks off the graph are proposed by distance alone (WT56):
+    //    from Thunder Bluff's foot to its mesa (53 yd across, 68 yd up) and back, the route is one direct walk priced
+    //    as a run over its distance. From the elevator scenario's start (74 yd across, 66 yd up) both ends are at
+    //    nodes: the route is graph links. Without the direct walk the route runs through nodes or there is none; a
+    //    goal beyond DIRECT_YARDS is no direct walk
     Point const bluffFoot{1, -1290.7f, 172.0f, 67.4f};
     Point const liftStart{1, -1279.9f, 195.38f, 69.44f};
     Point const bluffTop{1, -1274.74f, 121.51f, 134.98f};
@@ -998,20 +1109,41 @@ inline std::uint32_t Selftest(TravelGraph const& graph, std::vector<std::string>
     check(directWalk(Search(graph, Request{onTop, bluffFoot}, StuckEdges{}, aStar)),
           "l) Thunder Bluff mesa -> foot is not one direct walk");
     climber.position = liftStart;
-    check(directWalk(Search(graph, Request{climber, bluffTop}, StuckEdges{}, aStar)),
-          "l) the elevator scenario's start -> mesa is not one direct walk");
+    Result const lifted = Search(graph, Request{climber, bluffTop}, StuckEdges{}, aStar);
+    check(lifted.ok && !directWalk(lifted), "l) the elevator scenario's start -> mesa, both at nodes: a direct walk");
     check(std::fabs(WalkSeconds(liftStart, bluffTop, 7.0f) - Distance(liftStart, bluffTop) / 7.0f) < 0.01f,
           "l) a walk off the graph is priced by more than its distance");
     climber.position = bluffFoot;
-    Request noDirect{climber, bluffTop};
-    noDirect.noDirect = true;
-    Result const around = Search(graph, noDirect, StuckEdges{}, aStar);
+    Request refusedDirect{climber, bluffTop};
+    RefuseWalk(refusedDirect, bluffFoot, bluffTop);  // the record's walk entry of the direct walk
+    Result const around = Search(graph, refusedDirect, StuckEdges{}, aStar);
     check(!directWalk(around), "l) without the direct walk the route still walks directly");
     notes.push_back("l) Thunder Bluff foot -> mesa without the direct walk: " +
                     (around.ok ? describe(around) : std::string(FailureWord(around.failure))));
     check(!directWalk(Search(graph, Request{climber, {1, bluffFoot.x + 150.0f, bluffFoot.y, bluffFoot.z}}, StuckEdges{},
                              aStar)),
           "l) a goal 150 yd off is one direct walk");
+    // l) With the mesh's word (DirectChoice, PA.26 item 2: a search bounded at GoTo::ApproachBound on the bot's map
+    //    thread) the walk is direct only where that search found the way, priced by its walked yards; without one the
+    //    graph decides
+    climber.position = bluffFoot;
+    Request measured{climber, bluffTop};
+    measured.direct = {true, 90.0f};
+    Result const measuredWalk = Search(graph, measured, StuckEdges{}, aStar);
+    check(directWalk(measuredWalk), "l) a direct walk the mesh measured at 90 yd is not one direct walk");
+    Request dearer{climber, bluffTop};
+    dearer.direct = {true, 300.0f};
+    Result const dear = Search(graph, dearer, StuckEdges{}, aStar);
+    check(dear.ok && (!directWalk(dear) || dear.totalSeconds > measuredWalk.totalSeconds + 20.0f),
+          "l) a direct walk is not priced by the mesh's walked yards");
+    notes.push_back("l) Thunder Bluff foot -> mesa, the direct walk measured 300 yd: " +
+                    (dear.ok ? describe(dear) : std::string(FailureWord(dear.failure))));
+    Request farRound{climber, bluffTop};
+    farRound.direct = {true, std::nullopt};
+    Result const round = Search(graph, farRound, StuckEdges{}, aStar);
+    check(!directWalk(round), "l) a direct walk the mesh found no way for within its bound is still walked directly");
+    notes.push_back("l) Thunder Bluff foot -> mesa, no direct walk within the bound: " +
+                    (round.ok ? describe(round) : std::string(FailureWord(round.failure))));
     return checks;
 }
 }  // namespace TravelRoute

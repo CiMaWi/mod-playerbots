@@ -13,6 +13,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "Common.h"
@@ -46,7 +47,7 @@ struct PvpTestArenaParams
     uint8 SkillB = 0;
     std::vector<std::string> CompA;
     std::vector<std::string> CompB;
-    // G0c: the tactic mask edit of each side ("+x,-y" on the config mask, "" = no tactic), unset = the config mask
+    // G0c: the tactic mask edit of each side ("+x,-y" on the empty mask, "" = no tactic), unset = no tactics row
     std::optional<std::string> TacticsA;
     std::optional<std::string> TacticsB;
     // G0e: trace=1: the bots leave a natural trace (when Playerbots.Natural.Trace.SampleEvery chooses the match)
@@ -108,13 +109,13 @@ private:
     bool StartArena(std::string& error);
     void CaptureRoster();
     void CaptureScores(Battleground const* arena);
-    void EnsureTrinkets();
     void SetCounting(bool on);
     void RestoreSkills();
     bool GatherTemplates(std::vector<std::string>& waiting);
     bool ApplyCopies(std::string& error);
     void RestoreCopies();
     void UpdateMonitor(bool slowTick);
+    void WatchPillars(Battleground* arena);
     void SendAcceptFallback();
     void UpdateTearDown();
     void FinishTearDown(bool timedOut);
@@ -142,6 +143,10 @@ private:
     BattlegroundQueueTypeId _queueTypeId = BATTLEGROUND_QUEUE_NONE;
     PvpTestResult _result;
     PvpTestMatchRecord _record;
+    // The Ring of Valor's pillars (pathing PA157): the pairs away at the last tick (0xFFFF: none seen yet), and per bot
+    // the pillar place it stood in at the last tick (the pillar's entry x 2, + 1 on its raised top; 0 none)
+    uint16 _pillarsAway = 0xFFFF;
+    std::unordered_map<uint64, uint32> _pillarPlaces;
 };
 
 // Where a plan takes its bots from
@@ -228,6 +233,8 @@ public:
     // Forced open-world fights (PvpTestFight.cpp): duel <a> <b> and brawl <a,b,...> vs <c,...>
     static bool HandleDuelCommand(ChatHandler* handler, char const* args);
     static bool HandleBrawlCommand(ChatHandler* handler, char const* args);
+    // `pillars <bot> a|b` (pathing PA157): in the bot's Ring of Valor match pair a (the gear pillars) or b raised now
+    static bool HandlePillarsCommand(ChatHandler* handler, char const* args);
     static bool HandleStatusCommand(ChatHandler* handler, char const* args);
     static bool HandleStopCommand(ChatHandler* handler, char const* args);
     static bool HandlePlanStartCommand(ChatHandler* handler, char const* args);

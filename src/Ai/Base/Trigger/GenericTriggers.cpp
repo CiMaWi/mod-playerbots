@@ -9,23 +9,34 @@
 #include <string>
 
 #include "ArenaInterrupt.h"
+#include "Awareness.h"
 #include "BotTactics.h"
+#include "CharmInfo.h"
+#include "CombatTallyState.h"
+#include "CombatTarget.h"
 #include "Corpse.h"
 #include "CreatureAI.h"
 #include "DefensiveTacticStrategy.h"
 #include "GenericBuffUtils.h"
+#include "GroupClaimsBot.h"
 #include "ItemUsable.h"
 #include "ItemVisitors.h"
 #include "LastSpellCastValue.h"
+#include "NewRpgTriggers.h"
 #include "ObjectGuid.h"
+#include "PartyMemberWithoutItemValue.h"
+#include "PetRules.h"
+#include "PetsAction.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "PositionValue.h"
+#include "QuestGroupBoard.h"
 #include "SharedDefines.h"
 #include "TargetValue.h"
 #include "TemporarySummon.h"
+#include "TestConstraints.h"
 #include "ThreatManager.h"
 #include "Timer.h"
 #include "Upkeep.h"
@@ -53,28 +64,43 @@ bool NoPetTrigger::IsActive()
            !bot->GetFirstControlled() && !AI_VALUE2(bool, "mounted", "self target");
 }
 
+// Covers controllable guardians as well as real pets, unlike the "pet target" value.
 bool HasPetTrigger::IsActive()
 {
-    return AI_VALUE(Unit*, "pet target") && !AI_VALUE2(bool, "mounted", "self target");
+    return bot->GetGuardianPet() && !AI_VALUE2(bool, "mounted", "self target");
 }
 
 bool PetAttackTrigger::IsActive()
 {
     Guardian* pet = bot->GetGuardianPet();
-    if (!pet)
+    CharmInfo* charmInfo = pet ? pet->GetCharmInfo() : nullptr;
+    if (!charmInfo || !pet->IsAlive())
         return false;
 
     Unit* target = AI_VALUE(Unit*, "current target");
     if (!target)
         return false;
 
-    if (pet->GetVictim() == target && pet->GetCharmInfo()->IsCommandAttack())
+    PetRules::OrderFacts facts;
+    facts.botAttacksTarget = bot->GetVictim() == target && target->IsAlive();
+    facts.petOnTarget = pet->GetVictim() == target;
+    facts.passive = pet->GetReactState() == REACT_PASSIVE;
+    facts.stay = charmInfo->HasCommandState(COMMAND_STAY);
+    facts.returning = charmInfo->IsReturning();
+    facts.commandFollow = charmInfo->IsCommandFollow();
+    facts.channelling = pet->GetCurrentSpell(CURRENT_CHANNELED_SPELL) != nullptr;
+    facts.dungeonOutOfCombat = bot->GetMap()->IsDungeon() && bot->GetGroup() && !target->IsInCombat();
+    // The unit's own state first: the control reading (an aura, then the group's claims) only when it decides
+    if (!PetRules::Orders(facts))
         return false;
 
-    if (bot->GetMap()->IsDungeon() && bot->GetGroup() && !target->IsInCombat())
-        return false;
+    facts.targetHeld = CombatTarget::BreakableControl(botAI, target);
+    return PetRules::Orders(facts);
+}
 
-    return true;
+bool PetAutocastTrigger::IsActive()
+{
+    return bot->GetGuardianPet() && PetAutocastInputs(botAI) != AI_VALUE(uint8, "pet autocast inputs");
 }
 
 bool HighManaTrigger::IsActive()
@@ -95,9 +121,25 @@ bool EnoughManaTrigger::IsActive()
            AI_VALUE2(uint8, "mana", "self target") > sPlayerbotAIConfig.HighMana;
 }
 
-bool RageAvailable::IsActive() { return AI_VALUE2(uint8, "rage", "self target") >= amount; }
+// An unmet gate is the fight tally's waiting evidence (CombatTally::PowerGate, in the gate's points); the answer is
+// unchanged
+bool RageAvailable::IsActive()
+{
+    if (AI_VALUE2(uint8, "rage", "self target") >= amount)
+        return true;
+    if (bot->getPowerType() == POWER_RAGE)
+        botAI->powerGate.Note(CombatTally::Resource::Rage, static_cast<uint32>(amount), getMSTime());
+    return false;
+}
 
-bool EnergyAvailable::IsActive() { return AI_VALUE2(uint8, "energy", "self target") >= amount; }
+bool EnergyAvailable::IsActive()
+{
+    if (AI_VALUE2(uint8, "energy", "self target") >= amount)
+        return true;
+    if (bot->getPowerType() == POWER_ENERGY)
+        botAI->powerGate.Note(CombatTally::Resource::Energy, static_cast<uint32>(amount), getMSTime());
+    return false;
+}
 
 bool ComboPointsAvailableTrigger::IsActive() { return AI_VALUE2(uint8, "combo", "current target") >= amount; }
 
@@ -174,30 +216,6 @@ bool MyAttackerCountTrigger::IsActive()
     return AI_VALUE2(bool, "combat", "self target") && AI_VALUE(uint8, "my attacker count") >= amount;
 }
 
-bool MediumThreatTrigger::IsActive()
-{
-    if (!AI_VALUE(Unit*, "main tank"))
-        return false;
-
-    return MyAttackerCountTrigger::IsActive();
-}
-
-bool LowTankThreatTrigger::IsActive()
-{
-    Unit* current_target = AI_VALUE(Unit*, "current target");
-    if (!current_target || current_target->IsPlayer())
-        return false;  // players have no threat: Tricks of the Trade / Misdirection would be wasted
-
-    Unit* mainTank = AI_VALUE(Unit*, "main tank");
-    if (!mainTank)
-        return false;
-
-    ThreatManager& mgr = current_target->GetThreatMgr();
-    float threat = mgr.GetThreat(bot);
-    float tankThreat = mgr.GetThreat(mainTank);
-    return tankThreat == 0.0f || threat > tankThreat * 0.5f;
-}
-
 bool AoeTrigger::IsActive()
 {
     Unit* current_target = AI_VALUE(Unit*, "current target");
@@ -207,32 +225,22 @@ bool AoeTrigger::IsActive()
     return HasEnoughAoeTargets(botAI, current_target->GetPosition(), range, static_cast<uint32>(amount));
 }
 
-// The mage's conjure triggers. A bot with the food cheat eats and drinks without items and keeps not conjuring; an
-// honest one conjures what it lacks. With no free bag slot the conjured item has no room, so the trigger stays quiet
-// instead of a futile cast every interval.
-bool NoFoodTrigger::IsActive()
+// The mage's conjure triggers (UpkeepNeeds::ConjureWanted): its own stock first (a bot with the food cheat eats and
+// drinks without items), then a stack for a bot member that is short (NQ28). With no free bag slot the conjured item
+// has no room, so the trigger stays quiet instead of a futile cast every interval.
+static bool ConjureActive(PlayerbotAI* botAI, Planner::UpkeepStock kind)
 {
-    if (Upkeep::FoodCheat(botAI))
-        return false;
-
-    return AI_VALUE2(std::vector<Item*>, "inventory items", "conjured food").empty() &&
-           bot->GetFreeInventorySpace() > 0;
+    uint32 const stacks = static_cast<uint32>(Handout::Stacks(botAI, kind).size());
+    bool const freeSlot = botAI->GetBot()->GetFreeInventorySpace() > 0;
+    bool const cheat = Upkeep::FoodCheat(botAI);
+    // The group is asked only where the answer hangs on it
+    bool const own = UpkeepNeeds::ConjureWanted(stacks, freeSlot, cheat, false);
+    return own || (UpkeepNeeds::ConjureWanted(stacks, freeSlot, cheat, true) && Handout::Next(botAI, kind));
 }
 
-bool NoDrinkTrigger::IsActive()
-{
-    if (Upkeep::FoodCheat(botAI))
-        return false;
+bool NoFoodTrigger::IsActive() { return ConjureActive(botAI, Planner::UpkeepStock::Food); }
 
-    // "conjured water" falls back to any food when the bot holds no drink: only a drink (category 59) counts
-    for (Item* item : AI_VALUE2(std::vector<Item*>, "inventory items", "conjured water"))
-    {
-        if (item->GetTemplate()->Spells[0].SpellCategory == 59)
-            return false;
-    }
-
-    return bot->GetFreeInventorySpace() > 0;
-}
+bool NoDrinkTrigger::IsActive() { return ConjureActive(botAI, Planner::UpkeepStock::Water); }
 
 bool TargetInSightTrigger::IsActive() { return AI_VALUE(Unit*, "grind target"); }
 
@@ -269,7 +277,7 @@ bool SpellNoCooldownTrigger::IsActive()
     if (!spellId)
         return false;
 
-    return !bot->HasSpellCooldown(spellId);
+    return !bot->GetSpellHistory()->HasCooldown(spellId);
 }
 
 bool SpellCooldownTrigger::IsActive()
@@ -278,7 +286,7 @@ bool SpellCooldownTrigger::IsActive()
     if (!spellId)
         return false;
 
-    return bot->HasSpellCooldown(spellId);
+    return bot->GetSpellHistory()->HasCooldown(spellId);
 }
 
 RandomTrigger::RandomTrigger(PlayerbotAI* botAI, std::string const name, int32 probability)
@@ -297,14 +305,19 @@ bool RandomTrigger::IsActive()
     return (rand() % k) == 0;
 }
 
+bool OftenTrigger::IsActive()
+{
+    return TestConstraints::OftenFires(botAI->testConstraints) || RandomTrigger::IsActive();
+}
+
 bool AndTrigger::IsActive() { return ls && rs && ls->IsActive() && rs->IsActive(); }
 
-std::string const AndTrigger::getName()
+std::string const& AndTrigger::getName()
 {
-    std::string name(ls->getName());
-    name = name + " and ";
-    name = name + rs->getName();
-    return name;
+    nameCache = ls->getName();
+    nameCache = nameCache + " and ";
+    nameCache = nameCache + rs->getName();
+    return nameCache;
 }
 
 bool TwoTriggers::IsActive()
@@ -321,11 +334,10 @@ bool TwoTriggers::IsActive()
     return trigger1->IsActive() && trigger2->IsActive();
 }
 
-std::string const TwoTriggers::getName()
+std::string const& TwoTriggers::getName()
 {
-    std::string name;
-    name = name1 + " and " + name2;
-    return name;
+    nameCache = name1 + " and " + name2;
+    return nameCache;
 }
 
 bool BoostTrigger::IsActive()
@@ -333,15 +345,12 @@ bool BoostTrigger::IsActive()
     if (!BuffTrigger::IsActive())
         return false;
 
-    // G5d: against a player, the burst waits while the Defensive tactic's opponent memory says so (one rule with the
-    // generic boost and the item offer: ItemUse::BurstsNow)
-    return ItemUse::BurstsNow(botAI, AI_VALUE(Unit*, "current target"), balance);
-}
-
-bool GenericBoostTrigger::IsActive()
-{
-    // one rule with the item offer's boost (ItemUse::BurstsNow): against a player the Defensive tactic's hold decides
-    return ItemUse::BurstsNow(botAI, AI_VALUE(Unit*, "current target"), balance);
+    // Rapid Fire's and Killing Machine's trigger (the other boost triggers went with CF17e, CF.219); the same rule as
+    // the big Damage rows and the item offer (ItemUse::BurstsNow, CF.203): against a player the Defensive tactic's
+    // hold, else a big spell asks the big cooldown rule and a short one is used freely
+    if (!spellId)
+        spellId = AI_VALUE2(uint32, "spell id", spell);
+    return ItemUse::BurstsNow(botAI, AI_VALUE(Unit*, "current target"), spellId);
 }
 
 bool HealerShouldAttackTrigger::IsActive()
@@ -390,7 +399,7 @@ bool InterruptEndedBarInterrupted(Unit* target, InterruptCastSlot const& slot)
         return true;
 
     Player const* const player = target->ToPlayer();
-    return player && player->HasSpellCooldown(slot.SpellId);
+    return player && player->GetSpellHistory()->HasCooldown(slot.SpellId);
 }
 
 // IsInterruptableSpellCasting's check of the bot's own spell (known, the target not immune to its interrupt) without
@@ -455,11 +464,19 @@ bool InterruptSpellTrigger::IsActive()
         return false;
 
     Unit* const target = GetTarget();
-    if (!botAI->IsInterruptableSpellCasting(target, getName()))
-        return botAI->TacticEnabledHere(TacticId::Interrupt) && InterruptSeesEndedBar(botAI, target, getName());
+    // CF.129: with the Interrupt tactic on here, its own path (G5b): due at the target's cast the tool stops and no
+    // other bot of the group has claimed (CF.125 (1), I-FP9), once the bot's decision on the cast says so
+    // (ArenaInterrupt.h)
+    if (botAI->TacticEnabledHere(TacticId::Interrupt))
+    {
+        uint32 const toolId = context->GetValue<uint32>("spell id", getName())->Get();
+        if (!target || !GroupClaims::StopsUnclaimed(botAI, toolId, target))
+            return InterruptSeesEndedBar(botAI, target, getName());
+        return botAI->GetTactics().DecideInterrupt(target);
+    }
 
-    // G5b: with the Interrupt tactic on here, the kick waits for the bot's decision on the cast (ArenaInterrupt.h)
-    return !botAI->TacticEnabledHere(TacticId::Interrupt) || botAI->GetTactics().DecideInterrupt(target);
+    // CF.125 (4): due when the tool's one pick is the bot's target (the EnemyHealer row takes another unit)
+    return target && context->GetValue<Unit*>("interrupt pick", getName())->Get() == target;
 }
 
 bool DeflectSpellTrigger::IsActive()
@@ -504,23 +521,6 @@ bool AttackerCountTrigger::IsActive() { return AI_VALUE(uint8, "attacker count")
 
 bool HasAuraTrigger::IsActive() { return botAI->HasAura(getName(), GetTarget(), false, false, -1, true); }
 
-bool LossOfControlTrigger::IsActive()
-{
-    return bot->HasAuraType(SPELL_AURA_MOD_STUN) ||
-           bot->HasAuraType(SPELL_AURA_MOD_FEAR) ||
-           bot->HasAuraType(SPELL_AURA_MOD_ROOT) ||
-           bot->HasAuraType(SPELL_AURA_MOD_CONFUSE) ||
-           bot->HasAuraType(SPELL_AURA_MOD_CHARM);
-}
-
-bool FearCharmSleepTrigger::IsActive()
-{
-    return bot->HasAuraType(SPELL_AURA_MOD_FEAR) ||
-           bot->HasAuraType(SPELL_AURA_MOD_CHARM) ||
-           bot->HasAuraType(SPELL_AURA_AOE_CHARM) ||
-           bot->HasAuraWithMechanic(1 << MECHANIC_SLEEP);
-}
-
 bool FearSleepSapTrigger::IsActive()
 {
     return bot->HasAuraType(SPELL_AURA_MOD_FEAR) ||
@@ -533,12 +533,6 @@ bool PoisonDiseaseBleedTrigger::IsActive()
     return botAI->HasAuraToDispel(bot, DISPEL_POISON) ||
            botAI->HasAuraToDispel(bot, DISPEL_DISEASE) ||
            bot->HasAuraWithMechanic(1 << MECHANIC_BLEED);
-}
-
-bool MovementImpairedTrigger::IsActive()
-{
-    return botAI->IsMovementImpaired(bot) &&
-           !botAI->HasAnyAuraOf(bot, "stealth", "prowl", nullptr);
 }
 
 bool HasAuraStackTrigger::IsActive()
@@ -576,7 +570,8 @@ bool HasNoAuraTrigger::IsActive() { return !botAI->HasAura(getName(), GetTarget(
 
 bool TankAssistTrigger::IsActive()
 {
-    if (!AI_VALUE(uint8, "attacker count"))
+    // Groups and guilds WS18e: a mate's fight is the quest look's here (QuestGroupAssist::LookOwns)
+    if (QuestGroupAssist::LookOwns(botAI) || !AI_VALUE(uint8, "attacker count"))
         return false;
 
     Unit* currentTarget = AI_VALUE(Unit*, "current target");
@@ -615,23 +610,12 @@ bool IsNotFacingTargetTrigger::IsActive()
 
 bool HasCcTargetTrigger::IsActive()
 {
-    Unit* rtiCcTarget = nullptr;
-    if (botAI->IsInNonRaidDungeon())
-    {
-        rtiCcTarget = AI_VALUE(Unit*, "rti cc target");
-        if (!rtiCcTarget)
-            return false;
-    }
-
-    return IsCcTargetFree(AI_VALUE2(Unit*, "cc target", getName()), rtiCcTarget);
-}
-
-bool HasCcTargetTrigger::IsCcTargetFree(Unit* ccTarget, Unit* rtiCcTarget)
-{
-    if (!ccTarget || (rtiCcTarget && ccTarget != rtiCcTarget))
+    // CF.139 (6): while the bot holds a unit with the tool, no pick runs; else due when the hold's pick (the mark
+    // first, ControlRules in `cc target`) has a unit
+    if (AI_VALUE2(Unit*, "current cc target", getName()))
         return false;
 
-    return !AI_VALUE2(Unit*, "current cc target", getName());
+    return AI_VALUE2(Unit*, "cc target", getName()) != nullptr;
 }
 
 bool NoMovementTrigger::IsActive() { return !AI_VALUE2(bool, "moving", "self target"); }
@@ -649,6 +633,9 @@ bool PossibleAddsTrigger::IsActive()
 
 bool NotDpsTargetActiveTrigger::IsActive()
 {
+    // Groups and guilds WS18e: a mate's fight is the quest look's here (QuestGroupAssist::LookOwns)
+    if (QuestGroupAssist::LookOwns(botAI))
+        return false;
     Unit* target = AI_VALUE(Unit*, "current target");
     if (target && target->IsAlive())
     {
@@ -725,22 +712,13 @@ bool ReturnToStayPositionTrigger::IsActive()
     return false;
 }
 
-bool GiveItemTrigger::IsActive()
-{
-    return AI_VALUE2(Unit*, "party member without item", item) && AI_VALUE2(uint32, "item count", item);
-}
-
-bool GiveFoodTrigger::IsActive()
-{
-    return AI_VALUE(Unit*, "party member without food") && AI_VALUE2(uint32, "item count", item);
-}
-
-bool GiveWaterTrigger::IsActive()
-{
-    return AI_VALUE(Unit*, "party member without water") && AI_VALUE2(uint32, "item count", item);
-}
+bool GiveItemTrigger::IsActive() { return AI_VALUE(Unit*, value) != nullptr; }
 
 Value<Unit*>* SnareTargetTrigger::GetTargetValue() { return context->GetValue<Unit*>("snare target", spell); }
+
+Value<Unit*>* RelieveTargetTrigger::GetTargetValue() { return context->GetValue<Unit*>("relieve target", spell); }
+
+bool RelieveTargetTrigger::IsActive() { return GetTargetValue()->Get() != nullptr; }
 
 bool StayTimeTrigger::IsActive()
 {
@@ -755,6 +733,19 @@ bool CorpseNearTrigger::IsActive()
 {
     return bot->GetCorpse() && bot->GetCorpse()->IsWithinDistInMap(bot, CORPSE_RECLAIM_RADIUS, true);
 }
+
+bool RecoveringTrigger::IsActive()
+{
+    // NR3: a sick bot on the goal recover handed it over to on a clear point (Upkeep::SickErrandOpen; its errand,
+    // its bind walk or its safe quest route, WorldTravel::SickGoalRuns) walks it; recover moves it no more
+    AwarenessRules::RecoverFacts facts;
+    return Awareness::RecoverFactsOf(botAI, facts) && AwarenessRules::Recovering(facts) &&
+           !(facts.sick && WorldTravel::SickGoalRuns(botAI));
+}
+
+bool WayDangerTrigger::IsActive() { return Awareness::WayJudgeDue(botAI); }
+
+bool LeavingTrigger::IsActive() { return Awareness::LeaveDue(botAI); }
 
 bool IsFallingTrigger::IsActive() { return bot->HasUnitMovementFlag(MOVEMENTFLAG_FALLING); }
 

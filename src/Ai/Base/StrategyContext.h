@@ -9,8 +9,8 @@
 
 #include "AggressiveStrategy.h"
 #include "AttackEnemyPlayersStrategy.h"
+#include "AwarenessRetreat.h"
 #include "BattlegroundStrategy.h"
-#include "CastTimeStrategy.h"
 #include "CcTacticStrategy.h"
 #include "ChatCommandHandlerStrategy.h"
 #include "CombatStrategy.h"
@@ -32,7 +32,6 @@
 #include "GuardStrategy.h"
 #include "GuildStrategy.h"
 #include "ItemFightStrategy.h"
-#include "KiteStrategy.h"
 #include "KiteTacticStrategy.h"
 #include "LfgStrategy.h"
 #include "LootNonCombatStrategy.h"
@@ -53,7 +52,6 @@
 #include "ReactionStrategy.h"
 #include "ReturnStrategy.h"
 #include "RpgStrategy.h"
-#include "RunawayStrategy.h"
 #include "SkillStrategy.h"
 #include "StayStrategy.h"
 #include "TankAssistStrategy.h"
@@ -88,9 +86,7 @@ public:
         creators["dead"] = &StrategyContext::dead;
         creators["duel"] = &StrategyContext::duel;
         creators["start duel"] = &StrategyContext::start_duel;
-        creators["kite"] = &StrategyContext::kite;
         creators["react"] = &StrategyContext::react;
-        creators["cast time"] = &StrategyContext::cast_time;
         creators["skill"] = &StrategyContext::skill;
         creators["pvp hold"] = &StrategyContext::pvp_hold;
         creators["arena focus"] = &StrategyContext::arena_focus;
@@ -104,6 +100,7 @@ public:
         creators["tactic kite"] = &StrategyContext::tactic_kite;
         creators["tactic drink"] = &StrategyContext::tactic_drink;
         creators["world pvp"] = &StrategyContext::world_pvp;
+        creators["retreat"] = &StrategyContext::retreat;
         creators["pvp trinket"] = &StrategyContext::pvp_trinket;
         creators["tactic dispel"] = &StrategyContext::tactic_dispel;
         creators["threat"] = &StrategyContext::threat;
@@ -148,7 +145,6 @@ public:
         creators["group"] = &StrategyContext::group;
         creators["guild"] = &StrategyContext::guild;
         creators["grind"] = &StrategyContext::grind;
-        creators["avoid aoe"] = &StrategyContext::avoid_aoe;
         creators["tank face"] = &StrategyContext::tank_face;
         creators["move random"] = &StrategyContext::move_random;
         creators["formation"] = &StrategyContext::combat_formation;
@@ -168,7 +164,6 @@ private:
     static Strategy* tell_target(PlayerbotAI* botAI) { return new TellTargetStrategy(botAI); }
     static Strategy* threat(PlayerbotAI* botAI) { return new ThreatStrategy(botAI); }
     static Strategy* focus(PlayerbotAI* botAI) { return new FocusStrategy(botAI); }
-    static Strategy* cast_time(PlayerbotAI* botAI) { return new CastTimeStrategy(botAI); }
     static Strategy* skill(PlayerbotAI* botAI) { return new SkillStrategy(botAI); }
     static Strategy* pvp_hold(PlayerbotAI* botAI) { return new PvpHoldStrategy(botAI); }
     static Strategy* arena_focus(PlayerbotAI* botAI) { return new ArenaFocusStrategy(botAI); }
@@ -182,10 +177,10 @@ private:
     static Strategy* tactic_kite(PlayerbotAI* botAI) { return new TacticKiteStrategy(botAI); }
     static Strategy* tactic_drink(PlayerbotAI* botAI) { return new TacticDrinkStrategy(botAI); }
     static Strategy* world_pvp(PlayerbotAI* botAI) { return new WorldPvpStrategy(botAI); }
+    static Strategy* retreat(PlayerbotAI* botAI) { return new AwarenessRetreatStrategy(botAI); }
     static Strategy* pvp_trinket(PlayerbotAI* botAI) { return new PvpTrinketStrategy(botAI); }
     static Strategy* tactic_dispel(PlayerbotAI* botAI) { return new TacticDispelStrategy(botAI); }
     static Strategy* react(PlayerbotAI* botAI) { return new ReactionStrategy(botAI); }
-    static Strategy* kite(PlayerbotAI* botAI) { return new KiteStrategy(botAI); }
     static Strategy* duel(PlayerbotAI* botAI) { return new DuelStrategy(botAI); }
     static Strategy* start_duel(PlayerbotAI* botAI) { return new StartDuelStrategy(botAI); }
     static Strategy* dead(PlayerbotAI* botAI) { return new DeadStrategy(botAI); }
@@ -239,7 +234,6 @@ private:
     static Strategy* group(PlayerbotAI* botAI) { return new GroupStrategy(botAI); }
     static Strategy* guild (PlayerbotAI* botAI) { return new GuildStrategy(botAI); }
     static Strategy* grind(PlayerbotAI* botAI) { return new GrindingStrategy(botAI); }
-    static Strategy* avoid_aoe(PlayerbotAI* botAI) { return new AvoidAoeStrategy(botAI); }
     static Strategy* tank_face(PlayerbotAI* botAI) { return new TankFaceStrategy(botAI); }
     static Strategy* move_random(PlayerbotAI* botAI) { return new MoveRandomStrategy(botAI); }
     static Strategy* combat_formation(PlayerbotAI* botAI) { return new CombatFormationStrategy(botAI); }
@@ -258,7 +252,6 @@ public:
     {
         creators["follow"] = &MovementStrategyContext::follow_master;
         creators["stay"] = &MovementStrategyContext::stay;
-        creators["runaway"] = &MovementStrategyContext::runaway;
         creators["guard"] = &MovementStrategyContext::guard;
     }
 
@@ -266,7 +259,6 @@ private:
     static Strategy* guard(PlayerbotAI* botAI) { return new GuardStrategy(botAI); }
     static Strategy* follow_master(PlayerbotAI* botAI) { return new FollowMasterStrategy(botAI); }
     static Strategy* stay(PlayerbotAI* botAI) { return new StayStrategy(botAI); }
-    static Strategy* runaway(PlayerbotAI* botAI) { return new RunawayStrategy(botAI); }
 };
 
 class AssistStrategyContext : public NamedObjectContext<Strategy>

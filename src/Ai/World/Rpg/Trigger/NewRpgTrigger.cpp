@@ -4,10 +4,19 @@
  * or (at your option) any later version.
  */
 
+#include "Awareness.h"
+#include "AwarenessRules.h"
 #include "BankMailService.h"
 #include "BankMailState.h"
+#include "BotTraitMgr.h"
 #include "BotTravel.h"
+#include "CraftVisit.h"
+#include "GoalModel.h"
+#include "GroupPurposeMgr.h"
+#include "InventorySlots.h"
 #include "ItemWorthRules.h"
+#include "NewRpgErrandInternal.h"
+#include "NewRpgInternal.h"
 #include "NewRpgTriggers.h"
 #include "PlannerService.h"
 #include "PlayerbotAI.h"
@@ -18,22 +27,30 @@
 #include "Timer.h"
 #include "UpkeepNeedRules.h"
 #include "UpkeepRules.h"
+#include "WorldLog.h"
 #include "WorldTravelRules.h"
 
 bool NewRpgStatusTrigger::IsActive() { return status == botAI->rpgInfo.GetStatus(); }
 
-bool FollowAboardTrigger::IsActive() { return botAI->GetTravel().FollowAboardDue(); }
+bool TripHeldTrigger::IsActive()
+{
+    BotTravel const& travel = botAI->GetTravel();
+    return StatusEnd::WhoActsFirst(travel.Trip() != nullptr, travel.TripHolder(), botAI->rpgInfo.GetStatus()) ==
+           StatusEnd::FirstActor::Follower;
+}
 
-bool MailVisitActiveTrigger::IsActive() { return botAI->bankMail.mailVisit.phase != BankMail::MailVisitPhase::None; }
+bool FollowAboardTrigger::IsActive()
+{
+    return NewRpgInternal::FollowAboardDue(botAI, bot, botAI->GetTravel().FollowState());
+}
 
-bool BankVisitActiveTrigger::IsActive() { return botAI->bankMail.bankVisit.phase != BankMail::BankVisitPhase::None; }
-
-bool CraftVisitActiveTrigger::IsActive() { return botAI->bankMail.craftVisit.phase != BankMail::CraftVisitPhase::None; }
+bool VisitActiveTrigger::IsActive() { return BankMail::VisitRuns(botAI->bankMail); }
 
 namespace
 {
-// The first reason an errand may not start (its word for the test probe), nullptr when it may
-char const* ErrandRefusal(PlayerbotAI* botAI)
+// The first reason an errand may not start (its word for the test probe), nullptr when it may. A sick bot's errand
+// starts only once recover has handed it over (`sickErrandOpen`: the errand check's look, NR3)
+char const* ErrandRefusal(PlayerbotAI* botAI, bool sickErrandOpen)
 {
     // A bot in a mailbox or banker visit finishes it first (the visit's action holds it)
     if (!TestConstraints::ErrandAllowed(botAI->testConstraints))
@@ -42,15 +59,16 @@ char const* ErrandRefusal(PlayerbotAI* botAI)
         return "visit";
     Player* bot = botAI->GetBot();
     bool const sick = bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS);
-    if (!Upkeep::ErrandMayStart(botAI->rpgInfo.GetStatus(), sick))
-        return sick && Upkeep::ErrandMayStart(botAI->rpgInfo.GetStatus(), false) ? "sick" : "status";
+    if (!Upkeep::ErrandMayStart(botAI->rpgInfo.GetStatus(), sick, sickErrandOpen))
+        return sick && Upkeep::ErrandMayStart(botAI->rpgInfo.GetStatus(), false, false) ? "sick" : "status";
     if (!botAI->KeepsPossessions())
         return "keeps";
     if (bot->IsInCombat())
         return "combat";
     if (!bot->IsAlive())
         return "dead";
-    if (bot->GetGroup())
+    // Groups-guilds WS13b (WS.33): a Questing group's member runs its errands; every other group holds them (NQ.15)
+    if (GroupPurposeMgr::Instance().HoldsErrands(bot))
         return "group";
     if (bot->GetMap()->Instanceable())
         return "instance";
@@ -65,21 +83,57 @@ void ProbeCheck(PlayerbotAI* botAI, std::string const& word)
 }
 }  // namespace
 
-bool WorldTravel::ErrandMayStart(PlayerbotAI* botAI) { return !ErrandRefusal(botAI); }
+bool WorldTravel::ErrandMayStart(PlayerbotAI* botAI) { return !ErrandRefusal(botAI, false); }
 
-bool WorldTravel::RepairErrandWanted(Player* bot)
+bool WorldTravel::SickErrandOpen(PlayerbotAI* botAI)
 {
-    // The wear first: the price pass runs only for gear that is due
-    Planner::GearWear const wear = Planner::ReadGearWear(bot);
-    if (!UpkeepNeeds::RepairDue(wear.broken, wear.lowestPercent))
-        return false;
+    // The cheap facts first: recover's in constant time, the point's judgement last (NR3's clear point). Which goal
+    // the bot then takes is the goal model's sick gate (NR3)
+    Player* bot = botAI->GetBot();
+    bool const sick = bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS);
+    AwarenessRules::RecoverFacts facts;
+    // AW41, AS15 (AS.57): needs and errands' `restored` is the recovery's end (rested, the net, a fight)
+    bool const over = sick && Awareness::RecoverFactsOf(botAI, facts) && AwarenessRules::RecoveryOver(facts);
+    bool const clear =
+        over && AwarenessRules::JudgePoint(Awareness::Look(botAI), bot->GetPositionX(), bot->GetPositionY()).clear;
+    return Upkeep::SickErrandOpen(sick, over, clear);
+}
 
-    return UpkeepNeeds::RepairErrandDue(wear.broken, wear.lowestPercent, Planner::PriceRepair(bot).cheapest,
-                                        bot->GetMoney());
+bool WorldTravel::SickGoalRuns(PlayerbotAI* botAI)
+{
+    NewRpgStatus const status = botAI->rpgInfo.GetStatus();
+    auto const* trip = status == RPG_TRAVEL ? botAI->GetTravel().Trip() : nullptr;
+    return Upkeep::SickGoal(status, trip && trip->bindInn, status == RPG_DO_QUEST && Planner::SafeRouteRuns(botAI),
+                            (status == RPG_DO_GATHER || status == RPG_DO_FISH) && Planner::SafeGatherRuns(botAI));
+}
+
+void WorldTravel::LogLevelRose(Player* bot, char const* need, NeedLevel level)
+{
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "level_rose", need, 0.0f, {},
+                       static_cast<uint32>(level));
+}
+
+WorldTravel::NeedLevel WorldTravel::RepairLevelOf(Player* bot)
+{
+    // The wear first: the price pass runs only for gear worn enough to want a repair
+    Planner::GearWear const wear = Planner::ReadGearWear(bot);
+    if (UpkeepNeeds::RepairWear(wear.broken, wear.lowestPercent) == NeedLevel::None)
+        return NeedLevel::None;
+
+    return UpkeepNeeds::RepairLevel(wear.broken, wear.lowestPercent, Planner::PriceRepair(bot).cheapest,
+                                    bot->GetMoney());
 }
 
 bool WorldTravel::NeedErrandWanted(PlayerbotAI* botAI)
 {
+    // The skill path's queued craft at a station (professions WR14b): the trip's craft provider weighs the walk against
+    // the queue's worth; a craft without a station only joins a trip made anyway, so it asks for none
+    // (EC18: not when its product finds no room in the bags)
+    float queueWorth = 0.0f;
+    std::optional<BankMail::CraftOrder> const queued = BankMail::QueuedStationCraft(botAI, queueWorth);
+    if (queued && queueWorth > 0.0f && NewRpgInternal::QueuedCraftFindsRoom(botAI, *queued))
+        return true;
+
     std::shared_ptr<Planner::UpkeepIndex const> const index =
         Planner::UpkeepIndexReady() ? Planner::CurrentUpkeepIndex() : nullptr;
     if (!index)
@@ -95,102 +149,90 @@ bool InventoryPressureTrigger::IsActive()
     if (!sRandomPlayerbotMgr.IsRandomBot(bot))
         return false;
 
-    // Full bags, or the needs (upkeep §3.3, the errand check's providers) after the retry time: the repair first,
-    // then a due stock, training or riding rank (one snapshot)
+    // NQ29 (NQ.17, plan 3.7 rule 2): a need speaks when its level rises, once (WorldTravel::LevelRose); a level that
+    // falls is taken silently, so the next rise speaks again, and no clock repeats an ask. The bags are read every
+    // check (the cached bag space), the gear and the needs list at each look (WorldTravel::LOOK_MS)
     WorldTravel::SlotMeasure& measure = context->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet();
     uint32 const nowMs = getMSTime();
-    bool const bagsDue = WorldTravel::ErrandDue(measure, AI_VALUE(uint8, "bag space"), nowMs);
-    // A planner bot's errands are the planner's (planning 3.19): full bags or gear due for repair only tell it that
-    // the situation changed, once per retry time each, in any status; no needs list here. The gear is looked at every
-    // PLANNER_WEAR_LOOK_MS while no repair is due (wear comes in fights; a death is the state key's edge), so a due
-    // repair reaches the planner then, not at its next snapshot; a changed bag capacity reaches it at once
-    // (NoteBagSlots, looked at for every bot with planner goals, so a change while a test held the planner counts at
-    // its release). Money is no edge: it grows slowly, and the planner's snapshot weighs the offers' prices
+    uint8 const bagSpace = AI_VALUE(uint8, "bag space");
+    // NR3: a sick bot looks at recover's hand-over at each check (WorldTravel::SickErrandOpen; its point judgement
+    // only for a bot whose recovery is over). A planner bot's plan follows the hand-over in any status: the planner is
+    // told once (Planner::NoteSickOpen acts on the change only; the goals job's snapshot keeps the same edge, NR3c).
+    // Any other bot looks in a status an errand may end only, and the errand check then starts the errand
+    bool const sick = bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS);
+    // A planner bot's errands are the planner's (planning 3.19): a rise of the bags' or the repair's level only tells
+    // it that the situation changed, in any status; no needs list here (its plan's snapshot holds them). A changed bag
+    // capacity reaches it at once (NoteBagSlots, looked at for every bot with planner goals, so a change while a test
+    // held the planner counts at its release). Money is no edge: it grows slowly, and the plan weighs the offers'
+    // prices
     Planner::NoteBagSlots(botAI);
     if (Planner::Owns(botAI))
     {
-        constexpr uint32 PLANNER_WEAR_LOOK_MS = 30 * IN_MILLISECONDS;
-        bool repairDue = false;
-        if (WorldTravel::NeedsCheckOver(measure, nowMs))
+        bool asks = false;
+        if (WorldTravel::LookDue(measure, nowMs))
         {
-            repairDue = WorldTravel::RepairErrandWanted(bot);
-            measure.NeedsChecked = true;
-            measure.NeedsCheckMs = repairDue ? nowMs : nowMs - (WorldTravel::ERRAND_RETRY_MS - PLANNER_WEAR_LOOK_MS);
+            Planner::Snapshot traits;
+            traits.traits = BotTraitMgr::instance().Find(bot->GetGUID().GetCounter());
+            measure.BagsWantedPercent =
+                static_cast<uint8>(Planner::Goals::ErrandPressurePercent(Planner::Goals::FromTraits(traits)));
+            // The repair's rise row is the plan's (Planner TakeGoals): it reads the level at every plan
+            asks = WorldTravel::LevelRose(measure.RepairSpoken, WorldTravel::RepairLevelOf(bot));
         }
-        if (bagsDue)
-            WorldTravel::StampErrandCheck(measure, nowMs);
-        if (bagsDue || repairDue)
+        if (WorldTravel::NeedLevel const bags = WorldTravel::BagsLevel(bagSpace, measure.BagsWantedPercent);
+            WorldTravel::LevelRose(measure.BagsSpoken, bags))
+        {
+            asks = true;
+            WorldTravel::LogLevelRose(bot, "bags", bags);
+        }
+        if (asks)
             Planner::SituationChanged(botAI);
+        Planner::NoteSickOpen(botAI, sick && WorldTravel::SickErrandOpen(botAI));
         return false;
     }
 
+    // Any other bot (a test's held planner): its errand check starts at a rise to the levels that made a trip before
+    // (bags wanted, the repair or another need pressing, mail or bank waiting); a refusal takes no level, so the rise
+    // speaks once the refusal ends
+    bool const sickErrandOpen =
+        sick && Upkeep::ErrandMayStart(botAI->rpgInfo.GetStatus(), false, false) && WorldTravel::SickErrandOpen(botAI);
     bool const probe = TestProbe::On(botAI->testConstraints);
-    if (char const* const refusal = ErrandRefusal(botAI))
+    if (char const* const refusal = ErrandRefusal(botAI, sickErrandOpen))
     {
         if (probe)
             ProbeCheck(botAI, std::string("may_start:") + refusal);
         return false;
     }
-    if (bagsDue)
+    bool const bagsRose = WorldTravel::LevelRose(
+        measure.BagsSpoken, WorldTravel::BagsLevel(bagSpace, WorldTravel::ERRAND_PRESSURE_PERCENT));
+    if (bagsRose || sickErrandOpen)
     {
         if (probe)
-            ProbeCheck(botAI, "fired bags");
+            ProbeCheck(botAI, sickErrandOpen ? "fired sick_repair" : "fired bags");
         return true;
-    }
-
-    if (!WorldTravel::ErrandRetryOver(measure, nowMs))
-    {
-        if (probe)
-            ProbeCheck(botAI, "retry " + std::to_string((nowMs - measure.ErrandCheckMs) / IN_MILLISECONDS));
-        return false;
     }
 
     // Mail or a bank errand worth a trip of its own (WB8b: the same check, no trigger of its own; as full bags, it
     // does not end questing)
-    if (BankMail::ErrandWaits(botAI->bankMail, bot->GetLevel()) && WorldTravel::ErrandMayStart(botAI))
+    bool const mailWaits = BankMail::ErrandWaits(botAI->bankMail, bot->GetLevel(),
+                                                 [this] { return WorldTravel::FreeGeneralSlots(bot); }) &&
+                           WorldTravel::ErrandMayStart(botAI);
+    if (WorldTravel::LevelRose(measure.BankMailSpoken, UpkeepNeeds::WantedOnlyLevel(mailWaits)))
     {
         if (probe)
             ProbeCheck(botAI, "fired bankmail");
         return true;
     }
 
-    // The needs once per retry time while nothing is due (WU27: a full snapshot and the needs per check otherwise)
-    bool const needsOver = WorldTravel::NeedsCheckOver(measure, nowMs);
-    char const* dueWord = "none";
-    bool const due = WorldTravel::NeedsCheckDue(measure, nowMs,
-                                                [this, &dueWord]
-                                                {
-                                                    if (WorldTravel::RepairErrandWanted(bot))
-                                                        dueWord = "repair";
-                                                    else if (WorldTravel::NeedErrandWanted(botAI))
-                                                        dueWord = "need";
-                                                    else
-                                                        return false;
-                                                    return true;
-                                                });
+    // The gear and the needs list at each look only (WU27: a full snapshot and the needs per check otherwise)
+    if (!WorldTravel::LookDue(measure, nowMs))
+        return false;
+    WorldTravel::NeedLevel const repair = WorldTravel::RepairLevelOf(bot);
+    using WorldTravel::NeedLevel;
+    bool const repairRose = WorldTravel::LevelRose(measure.RepairSpoken, repair) && repair >= NeedLevel::Pressing;
+    bool const needed = WorldTravel::NeedErrandWanted(botAI);
+    bool const needsRose = WorldTravel::LevelRose(measure.NeedsSpoken, needed ? NeedLevel::Pressing : NeedLevel::None);
     if (probe)
-        ProbeCheck(botAI, needsOver
-                              ? Acore::StringFormat("due {} index {}", dueWord, Planner::UpkeepIndexReady() ? 1 : 0)
-                              : "needs_checked " + std::to_string((nowMs - measure.NeedsCheckMs) / IN_MILLISECONDS));
-    return due;
-}
-
-bool InnBindTrigger::IsActive()
-{
-    if (!sRandomPlayerbotMgr.IsRandomBot(bot))
-        return false;
-
-    bool const sameMap = bot->m_homebindMapId == bot->GetMapId();
-    float const yards = sameMap ? bot->GetExactDist(bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ) : 0.0f;
-    bool const bindFar = WorldTravel::BindIsFar(sameMap, yards);
-    // A planner bot's bind is the planner's (planning 3.19): a bind seen near that turned far only tells it that the
-    // situation changed, in any status; the planner weighs the inn and starts the bind (its own retry time after a
-    // failure). Looked at for every bot with planner goals, so a change while a test held the planner counts at its
-    // release
-    Planner::NoteBindFar(botAI, bindFar);
-    if (Planner::Owns(botAI))
-        return false;
-
-    return bindFar && WorldTravel::ErrandMayStart(botAI) &&
-           WorldTravel::InnCheckDue(botAI->rpgMemos.lastInnMs, getMSTime());
+        ProbeCheck(botAI, Acore::StringFormat("look repair {} need {} index {}", WorldTravel::NeedLevelWord(repair),
+                                              needed ? 1 : 0, Planner::UpkeepIndexReady() ? 1 : 0));
+    return repairRose || needsRose;
 }

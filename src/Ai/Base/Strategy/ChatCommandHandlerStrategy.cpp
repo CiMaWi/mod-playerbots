@@ -62,8 +62,6 @@ void ChatCommandHandlerStrategy::InitTriggers(std::vector<TriggerNode*>& trigger
     triggers.push_back(new TriggerNode("cast", { NextAction("cast custom spell", relevance) }));
     triggers.push_back(new TriggerNode("castnc", { NextAction("cast custom nc spell", relevance) }));
     triggers.push_back(new TriggerNode("revive", { NextAction("spirit healer", relevance) }));
-    triggers.push_back(new TriggerNode("runaway", { NextAction("runaway chat shortcut", relevance) }));
-    triggers.push_back(new TriggerNode("warning", { NextAction("runaway chat shortcut", relevance) }));
     triggers.push_back(new TriggerNode("max dps", { NextAction("max dps chat shortcut", relevance) }));
     triggers.push_back(new TriggerNode("attackers", { NextAction("tell attackers", relevance) }));
     triggers.push_back(new TriggerNode("target", { NextAction("tell target", relevance) }));
@@ -73,8 +71,6 @@ void ChatCommandHandlerStrategy::InitTriggers(std::vector<TriggerNode*>& trigger
     triggers.push_back(new TriggerNode("pull rti", { NextAction("pull rti target", relevance) }));
     triggers.push_back(new TriggerNode("ready", { NextAction("ready check", relevance) }));
     triggers.push_back(new TriggerNode("rebuff", { NextAction("force rebuff", relevance) }));
-    triggers.push_back(new TriggerNode("naxx", {NextAction("naxx chat shortcut", relevance) }));
-    triggers.push_back(new TriggerNode("bwl", { NextAction("bwl chat shortcut", relevance) }));
     triggers.push_back(new TriggerNode("dps", { NextAction("tell estimated dps", relevance) }));
     triggers.push_back(new TriggerNode("disperse", { NextAction("disperse set", relevance) }));
     triggers.push_back(new TriggerNode("qi", { NextAction("query item usage", relevance) }));
@@ -95,7 +91,6 @@ ChatCommandHandlerStrategy::ChatCommandHandlerStrategy(PlayerbotAI* botAI) : Pas
     supported.push_back("stats");
     supported.push_back("leave");
     supported.push_back("reputation");
-    supported.push_back("tell pvp stats");
     supported.push_back("log");
     supported.push_back("los");
     supported.push_back("rpg status");
@@ -137,9 +132,7 @@ ChatCommandHandlerStrategy::ChatCommandHandlerStrategy(PlayerbotAI* botAI) : Pas
     supported.push_back("position");
     supported.push_back("summon");
     supported.push_back("who");
-    supported.push_back("save mana");
     supported.push_back("formation");
-    supported.push_back("stance");
     supported.push_back("cancel tree form");
     supported.push_back("cancel travel form");
     supported.push_back("cancel bear form");
@@ -155,7 +148,6 @@ ChatCommandHandlerStrategy::ChatCommandHandlerStrategy(PlayerbotAI* botAI) : Pas
     supported.push_back("cdebug");
     supported.push_back("cs");
     supported.push_back("wts");
-    supported.push_back("hire");
     supported.push_back("craft");
     supported.push_back("flag");
     supported.push_back("range");

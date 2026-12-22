@@ -7,6 +7,7 @@
 #ifndef PLAYERBOTS_STATSWEIGHTCALCULATOR_H
 #define PLAYERBOTS_STATSWEIGHTCALCULATOR_H
 
+#include "Item.h"
 #include "Player.h"
 #include "StatsCollector.h"
 
@@ -24,12 +25,33 @@ enum StatsOverflowThreshold
     ARMOR_PENETRATION_OVERFLOW = 100
 };
 
+// What is on an owned piece beyond its template (item-use WI22a, WI.17): the permanent enchant, the gems in its sockets
+// and whether every socket holds a gem of a fitting colour. Empty for a piece nobody owns yet (a vendor's, a loot
+// table's, a reward): its template is all it is
+struct PieceEnchants
+{
+    uint32 permanent = 0;
+    std::array<uint32, MAX_GEM_SOCKETS> gems{};
+    // WI22d: the share of each gem the score counts, a meta gem's by its condition (GemReader::SharesOf, the gem
+    // rule's GemRules::Activation), 1 for every other
+    std::array<float, MAX_GEM_SOCKETS> shares{1.0f, 1.0f, 1.0f};
+    bool gemsFit = false;
+
+    static PieceEnchants Of(Item const* item);
+    bool Any() const;
+};
+
 class StatsWeightCalculator
 {
 public:
     StatsWeightCalculator(Player* player);
     void Reset();
+    // The template's score: for an item nobody owns yet, or a compare that sees no piece
     float CalculateItem(uint32 itemId, int32 randomPropertyId = 0, int32 slot = -1);
+    // The piece as it is (PieceWorthRules.h): the template, its permanent enchant, the gems in its sockets and the
+    // socket bonus when they activate it; a piece with nothing on it scores as CalculateItem
+    float CalculatePiece(Item const* item, int32 slot = -1);
+    float CalculatePiece(uint32 itemId, int32 randomPropertyId, PieceEnchants const& on, int32 slot = -1);
     float CalculateEnchant(uint32 enchantId, uint32 weaponDelay = 0, bool isRanged = false);
     int32 PickBestRandomPropertyId(uint32 itemId);
 
@@ -37,6 +59,13 @@ public:
     void SetItemSetBonus(bool apply) { enable_item_set_bonus_ = apply; }
     void SetPvpSpec(bool isPvp) { pvpSpec_ = isPvp; }
     void SetExcludeResilience(bool exclude) { exclude_resilience_ = exclude; }
+    // The setup for comparing an item with the worn one (the item usage and the bank's prediction): no set bonus, no
+    // overflow penalty, PvP weights for a bot specced for PvP
+    void SetUpForEquipCompare();
+
+    // After CalculateItem: some stat of the item serves the spec, or none carries a weight (a plain white piece).
+    // The upgrade rule wears an item scoring 0 or below into an empty slot only then.
+    bool HasUsefulStat() const { return usefulStat_; }
 
     // Read access for diagnostics (e.g. the `calc` chat command)
     StatsCollector const* GetCollector() const { return collector_.get(); }
@@ -51,7 +80,8 @@ public:
     void CalculateItemSetMod(Player* player, ItemTemplate const* proto);
     void CollectItemSetBonus(Player* player, ItemTemplate const* proto, int32 slot,
                              std::array<float, STATS_TYPE_MAX>& setBonusStats);
-    void CalculateSocketBonus(Player* player, ItemTemplate const* proto);
+    float Calculate(uint32 itemId, int32 randomPropertyId, int32 slot, PieceEnchants const* on);
+    void CalculateSocketBonus(uint32 flatSockets);
 
     void CalculateItemTypePenalty(ItemTemplate const* proto);
     float ApplyPreferredSpecWeapons(ItemTemplate const* proto, int32 slot);
@@ -60,6 +90,7 @@ public:
 
     void ApplyOverflowPenalty(Player* player);
     void ApplyWeightFinetune(Player* player);
+    void ApplyRacialWeaponBonus(ItemTemplate const* proto);
 
 private:
     Player* player_;
@@ -69,12 +100,14 @@ private:
     uint8 cls;
     uint8 lvl;
     int tab;
+    uint8 spec_ = 0;  // the row of the weight table GenerateBasicWeights picked
     bool healSpec_;
     bool casterSpec_;
     bool enable_overflow_penalty_;
     bool enable_item_set_bonus_;
 
     float weight_;
+    bool usefulStat_ = false;
     float stats_weights_[STATS_TYPE_MAX];
     bool pvpSpec_ = false;
     bool exclude_resilience_ = false;

@@ -5,10 +5,12 @@
  */
 
 // Offline proof of a test's constraints on a bot (travel plan WT39, WT50; TestConstraints.h): every table row has its
-// gate (choice) or its apply/undo pair (state), `hold` is the five choice rows, an unknown name is refused; a held
+// gate (hold rows), or a reader of its bit that the row's line checks plus an apply/undo pair where it has one
+// (APPLIED); `hold` is the five hold rows, an unknown name is refused; a held
 // bot's idle update picks no goal, status or errand; an order is taken while held and the bot holds again after the
-// trip ends; a release clears only choice rows; a state row never ends the bot's status; orders merge later-wins per
-// bit; a constraint change is taken also in combat, a trip or an aboard order once out of it.
+// trip ends; a release clears only hold rows; any other row never ends the bot's status; orders merge later-wins per
+// bit; a constraint change is taken also in combat, a trip or an aboard order once out of it; the set is 64 bits and
+// a bit past 31 survives every step that carries a set (shared-tools ST27b), the free bits printed.
 // The model bot below follows PlayerbotAI::UpdateAI's order intake (TravelOrders::TakeAndApply), then
 // NewRpgStatusUpdateAction::Execute's idle gate; its state rows run through TestConstraints::ChangeStates and
 // KeepStates as the server's do (the engine's side, aggro and damage refusal, is a live test).
@@ -18,6 +20,7 @@
 #include <cstdio>
 #include <optional>
 #include <string>
+#include <type_traits>
 
 #include "TestConstraints.h"
 
@@ -40,10 +43,22 @@ struct Order
     std::string place;
     bool stop{false};
     std::uint32_t postedMs{0};
-    std::uint32_t on{0};
-    std::uint32_t off{0};
+    Set on{0};
+    Set off{0};
     std::uint32_t aboard{0};
+    std::optional<int> aboardAt;  // the order's deck offset (TravelCrossing::Spot): its identity is enough here
     std::uint32_t quest{0};
+    std::uint32_t tactics{0};
+    bool field{false};
+    float minutes{0.0f};
+    float detour{0.0f};
+    std::string status;
+    std::uint32_t entry{0};
+    bool flush{false};
+    std::uint32_t sight{0};
+    bool sightObject{false};
+    std::uint32_t rememberNode{0};
+    std::string remember;
 };
 
 enum class Status
@@ -69,6 +84,11 @@ struct ModelUnits
     bool petImmune{false};
     bool hasPet{true};
     bool god{false};
+    bool traced{false};     // casttrace: the bot is in the combat record's registry (CombatRecord::Track)
+    bool clientLog{false};  // the quest log keeps a client's 25 slots
+    bool slowed{false};     // slow: the snare on the bot (renewed only while no flight is under way)
+    bool fleeing{false};
+    bool tacticStrategies{false};  // tactics: the set's strategies in the engines
     int applies{0};
 };
 
@@ -91,44 +111,28 @@ void ApplyNoDamage(ModelUnits& units)
     ++units.applies;
 }
 void UndoNoDamage(ModelUnits& units) { units.god = false; }
-void ReadByFollower(ModelUnits&) {}    // flyfail, flyabort: the follower reads the bit (FlyLegFails)
-void ReadByDestroy(ModelUnits&) {}     // nodestroy: the smart destroy action reads the bit (DestroysForSpace)
-void ReadByRoute(ModelUnits&) {}       // notaxi, nofly: the route request reads them (TaxiAllowed, OwnFlyingAllowed)
-void ReadByMount(ModelUnits&) {}       // nomount: the check mount state action reads the bit (MountsOnItsOwn)
-void ReadByFlee(ModelUnits&) {}        // flee: the world PvP retreat trigger reads the bit (Flees)
-void ReadByUse(ModelUnits&) {}         // nouse: the item use gates read the bit (UsesItemsOnItsOwn)
-void ReadBySpend(ModelUnits&) {}       // nospend: the spend rule and buff picker read the bit (SpendsOnItsOwn)
-void ReadByRealMaster(ModelUnits&) {}  // realmaster: world PvP's real master reads the bit (HasRealMaster)
-void ReadByOnSight(ModelUnits&) {}     // onsight: world PvP's place of a bot reads the bit (OnSight)
-void ReadByCast(ModelUnits&) {}        // nocast: PlayerbotAI::CastSpell reads the bit (CastsOnItsOwn)
-void ReadByWander(ModelUnits&) {}      // novendor: the wander NPC status's stop reads the bit (VendorStops)
-void ReadByPlanner(ModelUnits&) {}     // noplan: the planner's job answer reads the bit (PlansTaken)
-void ReadByFreeRide(ModelUnits&) {}    // freeride: the route request reads the bit (RidesFree)
-void ReadByPursuit(ModelUnits&) {}     // shortgiveup: the quest executor's give-up clock reads it (GiveUpShortened)
+void ApplyTrace(ModelUnits& units) { units.traced = true; }
+void UndoTrace(ModelUnits& units) { units.traced = false; }
+void ApplyLog(ModelUnits& units) { units.clientLog = true; }
+void UndoLog(ModelUnits& units) { units.clientLog = false; }
+void ApplySlow(ModelUnits& units)
+{
+    if (!units.fleeing)
+        units.slowed = true;
+}
+void UndoSlow(ModelUnits& units) { units.slowed = false; }
+void ApplyTactics(ModelUnits& units) { units.tacticStrategies = true; }
+void UndoTactics(ModelUnits& units) { units.tacticStrategies = false; }
 
-constexpr StateOps<ModelUnits> MODEL_OPS[] = {{NOFIGHT, ApplyNoFight, UndoNoFight},
-                                              {NODAMAGE, ApplyNoDamage, UndoNoDamage},
-                                              {FLYFAIL, ReadByFollower, ReadByFollower},
-                                              {FLYABORT, ReadByFollower, ReadByFollower},
-                                              {NODESTROY, ReadByDestroy, ReadByDestroy},
-                                              {NOTAXI, ReadByRoute, ReadByRoute},
-                                              {NOMOUNT, ReadByMount, ReadByMount},
-                                              {FLEE, ReadByFlee, ReadByFlee},
-                                              {NOUSE, ReadByUse, ReadByUse},
-                                              {NOSPEND, ReadBySpend, ReadBySpend},
-                                              {REALMASTER, ReadByRealMaster, ReadByRealMaster},
-                                              {ONSIGHT, ReadByOnSight, ReadByOnSight},
-                                              {NOFLY, ReadByRoute, ReadByRoute},
-                                              {NOCAST, ReadByCast, ReadByCast},
-                                              {NOVENDOR, ReadByWander, ReadByWander},
-                                              {NOPLAN, ReadByPlanner, ReadByPlanner},
-                                              {FREERIDE, ReadByFreeRide, ReadByFreeRide},
-                                              {SHORTGIVEUP, ReadByPursuit, ReadByPursuit}};
-static_assert(Covered(MODEL_OPS) == STATES, "the model covers every state row");
+constexpr StateOps<ModelUnits> MODEL_OPS[] = {
+    {NOFIGHT, ApplyNoFight, UndoNoFight}, {NODAMAGE, ApplyNoDamage, UndoNoDamage},
+    {CASTTRACE, ApplyTrace, UndoTrace},   {CLIENTLOG, ApplyLog, UndoLog},
+    {SLOW, ApplySlow, UndoSlow},          {TACTICS, ApplyTactics, UndoTactics}};
+static_assert(Covered(MODEL_OPS) == APPLIED, "the model covers every applied row");
 
 struct ModelBot
 {
-    std::uint32_t set{0};
+    Set set{0};
     Status status{Status::Idle};
     std::optional<Order> pending;
     bool inCombat{false};
@@ -153,7 +157,7 @@ struct ModelBot
             pending.reset();
             if (order.on || order.off)
             {
-                std::uint32_t const before = set;
+                Set const before = set;
                 set = Next(before, order.on, order.off);
                 ChangeStates(MODEL_OPS, units, before, set);
                 ++constraintRows;
@@ -182,14 +186,14 @@ struct ModelBot
     }
 };
 
-Order On(std::uint32_t bits)
+Order On(Set bits)
 {
     Order order;
     order.on = bits;
     return order;
 }
 
-Order Off(std::uint32_t bits)
+Order Off(Set bits)
 {
     Order order;
     order.off = bits;
@@ -197,11 +201,11 @@ Order Off(std::uint32_t bits)
 }
 
 // `route release <bot> <kept>`
-Order Release(std::uint32_t kept)
+Order Release(Set kept)
 {
     Order order;
     order.on = kept;
-    order.off = static_cast<std::uint32_t>(HOLD & ~kept);
+    order.off = HOLD & ~kept;
     return order;
 }
 
@@ -228,12 +232,12 @@ Order Aboard(std::uint32_t entry)
     return order;
 }
 
-// One line per table row: its gate reads the bit, or its apply/undo pair sets and clears its state. A row without a
-// line here fails, so a new row needs its harness line
+// One line per table row: its gate reads the bit, or its reader and, where it has one, its apply/undo pair. A row
+// without a line here fails, so a new row needs its harness line
 bool RowWorks(Row const& row)
 {
     std::string const name = row.name;
-    if (row.kind == Kind::Choice)
+    if (row.kind == Kind::Hold)
     {
         if (name == "planner")
             return GateOf(0).planner && !GateOf(PLANNER).planner && GateOf(PLANNER).status;
@@ -256,6 +260,21 @@ bool RowWorks(Row const& row)
                !StartsFights(NOFIGHT) && StartsFights(HOLD | NODAMAGE);
     if (name == "nodamage")
         return applied.god && !applied.botImmune && !units.god;
+    if (name == "clientlog")
+        return applied.clientLog && !applied.god && !applied.botImmune && !units.clientLog;
+    if (name == "slow")
+    {
+        // a flight's slow runs out or a get-free tool ends it: no renewal while the bot flees
+        ModelUnits freed;
+        freed.fleeing = true;
+        KeepStates(MODEL_OPS, freed, SLOW);
+        return applied.slowed && !applied.god && !applied.botImmune && !units.slowed && !freed.slowed;
+    }
+    // tactics (CF.335): its apply puts the set's strategies in, its undo takes them out; the hold never sets it and
+    // it ends no status
+    if (name == "tactics")
+        return applied.tacticStrategies && !applied.god && !applied.botImmune && !units.tacticStrategies &&
+               (TACTICS & HOLD) == 0 && !EndsStatus(0, TACTICS);
     // Fails only in the air and past the leg's middle; no other row fails a fly leg; nothing on the bot changes
     bool const untouched = !applied.god && !applied.botImmune && !applied.petImmune && applied.applies == 0;
     bool const failsRight = FlyLegFails(row.bit, 50.0f, 100.0f, true) && FlyLegFails(row.bit, 90.0f, 100.0f, true) &&
@@ -322,41 +341,290 @@ bool RowWorks(Row const& row)
         return untouched && GiveUpShortened(SHORTGIVEUP) && GiveUpShortened(HOLD | SHORTGIVEUP) &&
                !GiveUpShortened(0) && !GiveUpShortened(STATES & ~SHORTGIVEUP) && !GiveUpShortened(HOLD) &&
                (SHORTGIVEUP & HOLD) == 0 && !EndsStatus(0, SHORTGIVEUP);
+    // Only anypath makes the skill path take the fastest climb; nothing on the bot changes, the hold never sets it, it
+    // ends no status
+    if (name == "anypath")
+        return untouched && TakesAnyPath(ANYPATH) && TakesAnyPath(HOLD | ANYPATH) && !TakesAnyPath(0) &&
+               !TakesAnyPath(STATES & ~ANYPATH) && !TakesAnyPath(HOLD) && (ANYPATH & HOLD) == 0 &&
+               !EndsStatus(0, ANYPATH);
+    // Only passive stops the bot's own actions; nothing on the bot changes, the hold never sets it, it ends no status
+    if (name == "passive")
+        return untouched && !ActsOnItsOwn(PASSIVE) && !ActsOnItsOwn(HOLD | PASSIVE) && ActsOnItsOwn(0) &&
+               ActsOnItsOwn(STATES & ~PASSIVE) && ActsOnItsOwn(HOLD) && (PASSIVE & HOLD) == 0 &&
+               !EndsStatus(0, PASSIVE);
+    // Only nofactory keeps the random-bot manager off the bot; nothing on the bot changes, the hold never sets it, it
+    // ends no status
+    if (name == "nofactory")
+        return untouched && !FactoryMayRun(NOFACTORY) && !FactoryMayRun(HOLD | NOFACTORY) && FactoryMayRun(0) &&
+               FactoryMayRun(STATES & ~NOFACTORY) && FactoryMayRun(HOLD) && (NOFACTORY & HOLD) == 0 &&
+               !EndsStatus(0, NOFACTORY);
     // Only nofly takes the bot's own flying out of a route request (taxis stay); nothing on the bot changes, the hold
     // never sets it, it ends no status
     if (name == "nofly")
         return untouched && !OwnFlyingAllowed(NOFLY) && !OwnFlyingAllowed(HOLD | NOFLY) && OwnFlyingAllowed(0) &&
                OwnFlyingAllowed(STATES & ~NOFLY) && OwnFlyingAllowed(HOLD) && TaxiAllowed(NOFLY) &&
                (NOFLY & HOLD) == 0 && !EndsStatus(0, NOFLY);
+    // Only shortavoid shortens the record of failed attempts' expiry base; nothing on the bot changes, the hold never
+    // sets it, it ends no status
+    if (name == "shortavoid")
+        return untouched && ShortAvoid(SHORTAVOID) && ShortAvoid(HOLD | SHORTAVOID) && !ShortAvoid(0) &&
+               !ShortAvoid(STATES & ~SHORTAVOID) && !ShortAvoid(HOLD) && (SHORTAVOID & HOLD) == 0 &&
+               !EndsStatus(0, SHORTAVOID) && SHORT_AVOID_MS == 20000;
+    // Only walkflush writes a walk's MeshMiss rows where it is ordered and where it ends; nothing on the bot changes,
+    // the hold never sets it, it ends no status
+    if (name == "walkflush")
+        return untouched && FlushesWalks(WALKFLUSH) && FlushesWalks(HOLD | WALKFLUSH) && !FlushesWalks(0) &&
+               !FlushesWalks(STATES & ~WALKFLUSH) && !FlushesWalks(HOLD) && (WALKFLUSH & HOLD) == 0 &&
+               !EndsStatus(0, WALKFLUSH) && StartsFights(WALKFLUSH) && RidesFree(WALKFLUSH) == false;
     // Only freeride prices the rides of a route request at no time; nothing on the bot changes, the hold never sets
     // it, it ends no status, the other route rows stay as they are
     if (name == "freeride")
         return untouched && RidesFree(FREERIDE) && RidesFree(HOLD | FREERIDE) && !RidesFree(0) &&
                !RidesFree(STATES & ~FREERIDE) && !RidesFree(HOLD) && TaxiAllowed(FREERIDE) &&
                OwnFlyingAllowed(FREERIDE) && (FREERIDE & HOLD) == 0 && !EndsStatus(0, FREERIDE);
+    // Only freewalk ends a walk leg by a teleport; nothing on the bot changes, the hold never sets it, it ends no
+    // status, the rides keep their price
+    if (name == "freewalk")
+        return untouched && WalksFree(FREEWALK) && WalksFree(HOLD | FREEWALK) && !WalksFree(0) &&
+               !WalksFree(STATES & ~FREEWALK) && !WalksFree(HOLD) && !RidesFree(FREEWALK) && (FREEWALK & HOLD) == 0 &&
+               !EndsStatus(0, FREEWALK);
+    // Only often makes the `often` trigger fire at every check; nothing on the bot changes, the hold never sets it, it
+    // ends no status
+    if (name == "often")
+        return untouched && OftenFires(OFTEN) && OftenFires(HOLD | OFTEN) && !OftenFires(0) &&
+               !OftenFires(STATES & ~OFTEN) && !OftenFires(HOLD) && (OFTEN & HOLD) == 0 && !EndsStatus(0, OFTEN);
+    // Only noprofession drops the profession and tool offers; nothing on the bot changes, the hold never sets it, it
+    // ends no status
+    if (name == "noprofession")
+        return untouched && !ProfessionErrandsOffered(NOPROFESSION) && !ProfessionErrandsOffered(HOLD | NOPROFESSION) &&
+               ProfessionErrandsOffered(0) && ProfessionErrandsOffered(STATES & ~NOPROFESSION) &&
+               ProfessionErrandsOffered(HOLD) && (NOPROFESSION & HOLD) == 0 && !EndsStatus(0, NOPROFESSION);
+    // Only leavehold holds the leaving's judgement of a rise (awareness AW55); nothing on the bot changes, the hold
+    // never sets it, it ends no status
+    if (name == "leavehold")
+        return untouched && !LeaveJudged(LEAVEHOLD) && !LeaveJudged(HOLD | LEAVEHOLD) && LeaveJudged(0) &&
+               LeaveJudged(STATES & ~LEAVEHOLD) && LeaveJudged(HOLD) && (LEAVEHOLD & HOLD) == 0 &&
+               !EndsStatus(0, LEAVEHOLD);
+    // Only noretreat keeps the bot from its retreat (awareness AW17); nothing on the bot changes, the hold never sets
+    // it, it ends no status
+    if (name == "noretreat")
+        return untouched && !Retreats(NORETREAT) && !Retreats(HOLD | NORETREAT) && Retreats(0) &&
+               Retreats(STATES & ~NORETREAT) && Retreats(HOLD) && (NORETREAT & HOLD) == 0 && !EndsStatus(0, NORETREAT);
+    // Only asplayer has the bot followed as a player (pathing PA170); nothing on the bot changes, the hold never sets
+    // it, it ends no status
+    if (name == "asplayer")
+        return untouched && FollowedAsPlayer(ASPLAYER) && FollowedAsPlayer(HOLD | ASPLAYER) && !FollowedAsPlayer(0) &&
+               !FollowedAsPlayer(STATES & ~ASPLAYER) && !FollowedAsPlayer(HOLD) && (ASPLAYER & HOLD) == 0 &&
+               !EndsStatus(0, ASPLAYER);
+    // Only redirect lets the scripted mover run (awareness-2 AS1); nothing on the bot changes, the hold never sets it,
+    // it ends no status
+    if (name == "redirect")
+        return untouched && Redirects(REDIRECT) && Redirects(HOLD | REDIRECT) && !Redirects(0) &&
+               !Redirects(STATES & ~REDIRECT) && !Redirects(HOLD) && (REDIRECT & HOLD) == 0 && !EndsStatus(0, REDIRECT);
+    // Only steer lets the steering layer's test source add entries (awareness-2 AS5b); nothing on the bot changes, the
+    // hold never sets it, it ends no status
+    if (name == "steer")
+        return untouched && Steers(STEER) && Steers(HOLD | STEER) && !Steers(0) && !Steers(STATES & ~STEER) &&
+               !Steers(HOLD) && (STEER & HOLD) == 0 && !EndsStatus(0, STEER);
+    // Only noauction drops the auctioneer stops; nothing on the bot changes, the hold never sets it, it ends no status
+    if (name == "noauction")
+        return untouched && !AuctionStopsOffered(NOAUCTION) && !AuctionStopsOffered(HOLD | NOAUCTION) &&
+               AuctionStopsOffered(0) && AuctionStopsOffered(STATES & ~NOAUCTION) && AuctionStopsOffered(HOLD) &&
+               (NOAUCTION & HOLD) == 0 && !EndsStatus(0, NOAUCTION);
+    // Only holder makes the bot a holder of auction stock; nothing on the bot changes, the hold never sets it, it ends
+    // no status
+    if (name == "holder")
+        return untouched && HolderForced(HOLDER) && HolderForced(HOLD | HOLDER) && !HolderForced(0) &&
+               !HolderForced(STATES & ~HOLDER) && !HolderForced(HOLD) && (HOLDER & HOLD) == 0 && !EndsStatus(0, HOLDER);
+    // Only bidleast, bidworth and bidend force a kind of bidder, each its own; nothing on the bot changes, the hold
+    // never sets them, they end no status
+    Set const bidders = BIDLEAST | BIDWORTH | BIDEND;
+    if (name == "bidleast" || name == "bidworth" || name == "bidend")
+    {
+        int const kind = row.bit == BIDLEAST ? 0 : row.bit == BIDWORTH ? 1 : 2;
+        return untouched && BidderForced(row.bit) == kind && BidderForced(HOLD | row.bit) == kind &&
+               BidderForced(0) == BIDDER_NONE && BidderForced(STATES & ~bidders) == BIDDER_NONE &&
+               BidderForced(HOLD) == BIDDER_NONE && (row.bit & HOLD) == 0 && !FlipperForced(row.bit) &&
+               !EndsStatus(0, row.bit);
+    }
+    // Only flipper makes the bot a flipper; nothing on the bot changes, the hold never sets it, it ends no status
+    if (name == "flipper")
+        return untouched && FlipperForced(FLIPPER) && FlipperForced(HOLD | FLIPPER) && !FlipperForced(0) &&
+               !FlipperForced(STATES & ~FLIPPER) && !FlipperForced(HOLD) && (FLIPPER & HOLD) == 0 &&
+               BidderForced(FLIPPER) == BIDDER_NONE && !EndsStatus(0, FLIPPER);
+    // Only ghoststall stands a ghost's walks of the dead (awareness AW33b); nothing on the bot changes, the hold never
+    // sets it, it ends no status
+    if (name == "ghoststall")
+        return untouched && GhostWalksStand(GHOSTSTALL) && GhostWalksStand(HOLD | GHOSTSTALL) && !GhostWalksStand(0) &&
+               !GhostWalksStand(STATES & ~GHOSTSTALL) && !GhostWalksStand(HOLD) && (GHOSTSTALL & HOLD) == 0 &&
+               !EndsStatus(0, GHOSTSTALL);
+    // Only nodraw puts the bot in the questing draw's control group (questing-4 QU49): nothing on the bot changes, the
+    // hold never sets it, it ends no status
+    if (name == "nodraw")
+        return untouched && DrawHeld(NODRAW) && DrawHeld(HOLD | NODRAW) && !DrawHeld(0) &&
+               !DrawHeld(STATES & ~NODRAW) && !DrawHeld(HOLD) && (NODRAW & HOLD) == 0 && !EndsStatus(0, NODRAW);
+    // A bot with no rows forms questing groups while free forming is on, one with other rows only under qgroups
+    // (groups and guilds WS13c, WS.31, WS.45): nothing on the bot changes, the hold never sets it, it ends no status
+    if (name == "qgroups")
+        return untouched && FormsQuestGroups(0, true) && !FormsQuestGroups(0, false) &&
+               FormsQuestGroups(QGROUPS, true) && FormsQuestGroups(QGROUPS, false) &&
+               FormsQuestGroups(NOFIGHT | QGROUPS, false) && !FormsQuestGroups(NOFIGHT | NODAMAGE, true) &&
+               !FormsQuestGroups(HOLD, true) && !FormsQuestGroups(STATES & ~QGROUPS, true) && (QGROUPS & HOLD) == 0 &&
+               !EndsStatus(0, QGROUPS);
+    // Only noleave keeps a questing member from the one rule's review (groups and guilds WS17c): nothing on the bot
+    // changes, the hold never sets it, it ends no status
+    if (name == "noleave")
+        return untouched && KeepsQuestGroup(NOLEAVE) && KeepsQuestGroup(HOLD | NOLEAVE) && !KeepsQuestGroup(0) &&
+               !KeepsQuestGroup(STATES & ~NOLEAVE) && !KeepsQuestGroup(HOLD) && (NOLEAVE & HOLD) == 0 &&
+               !EndsStatus(0, NOLEAVE);
+    // Only nearspent reads a member's group's near route as spent (groups and guilds WS18h-c): nothing on the bot
+    // changes, the hold never sets it, it ends no status
+    if (name == "nearspent")
+        return untouched && NearSpent(NEARSPENT) && NearSpent(HOLD | NEARSPENT) && !NearSpent(0) &&
+               !NearSpent(STATES & ~NEARSPENT) && !NearSpent(HOLD) && (NEARSPENT & HOLD) == 0 &&
+               !EndsStatus(0, NEARSPENT);
+    // Only firstfight prices the bot's fight at the first fight's default (awareness-3 AT61b) and leaves item use's
+    // big cooldown rule no hard fight remembered (combat-foundation CF.209): nothing on the bot changes, the hold
+    // never sets it, it ends no status
+    if (name == "firstfight")
+        return untouched && FirstFight(FIRSTFIGHT) && FirstFight(HOLD | FIRSTFIGHT) && !FirstFight(0) &&
+               !FirstFight(STATES & ~FIRSTFIGHT) && !FirstFight(HOLD) && (FIRSTFIGHT & HOLD) == 0 &&
+               !EndsStatus(0, FIRSTFIGHT);
+    // Only pullwait holds the pull's wait (combat-foundation CF19a): nothing on the bot changes, the hold never sets
+    // it, it ends no status
+    if (name == "pullwait")
+        return untouched && PullWaitForced(PULLWAIT) && PullWaitForced(HOLD | PULLWAIT) && !PullWaitForced(0) &&
+               !PullWaitForced(STATES & ~PULLWAIT) && !PullWaitForced(HOLD) && (PULLWAIT & HOLD) == 0 &&
+               !EndsStatus(0, PULLWAIT);
+    // Only notaunt keeps the bot's Taunt rows off (combat-foundation CF.259): nothing on the bot changes, the hold
+    // never sets it, it ends no status
+    if (name == "notaunt")
+        return untouched && !Taunts(NOTAUNT) && !Taunts(HOLD | NOTAUNT) && Taunts(0) && Taunts(STATES & ~NOTAUNT) &&
+               Taunts(HOLD) && (NOTAUNT & HOLD) == 0 && !EndsStatus(0, NOTAUNT);
+    // A bot without rows asks for dungeon parties, one with other rows only under asks (test-tools-4 TV.8): nothing on
+    // the bot changes, the hold never sets it, it ends no status
+    if (name == "asks")
+        return untouched && MayAskDungeon(ASKS) && MayAskDungeon(0) && MayAskDungeon(HOLD | ASKS) &&
+               !MayAskDungeon(HOLD) && !MayAskDungeon(STATES & ~ASKS) && (ASKS & HOLD) == 0 && !EndsStatus(0, ASKS);
+    // Only earnhour closes the income hour at each money change (economy EC4b): nothing on the bot changes, the hold
+    // never sets it, it ends no status
+    if (name == "earnhour")
+        return untouched && ClosesEarnHour(EARNHOUR) && ClosesEarnHour(HOLD | EARNHOUR) && !ClosesEarnHour(0) &&
+               !ClosesEarnHour(STATES & ~EARNHOUR) && !ClosesEarnHour(HOLD) && (EARNHOUR & HOLD) == 0 &&
+               !EndsStatus(0, EARNHOUR);
+    // Only shortbound shortens the no-option bound and its fallback's clocks (planner-4 PW1b): nothing on the bot
+    // changes, the hold never sets it, it ends no status
+    if (name == "shortbound")
+        return untouched && BoundShortened(SHORTBOUND) && BoundShortened(HOLD | SHORTBOUND) && !BoundShortened(0) &&
+               !BoundShortened(STATES & ~SHORTBOUND) && !BoundShortened(HOLD) && (SHORTBOUND & HOLD) == 0 &&
+               !EndsStatus(0, SHORTBOUND) && SHORT_BOUND_ANSWERS < 5 && SHORT_BOUND_ASK_MS < SHORT_BOUND_FALLBACK_MS;
+    // Only quickorder quickens the bot's field orders (questing-4 QU55): nothing on the bot changes, the hold never
+    // sets it, it ends no status
+    if (name == "quickorder")
+        return untouched && OrdersQuickened(QUICKORDER) && OrdersQuickened(HOLD | QUICKORDER) && !OrdersQuickened(0) &&
+               !OrdersQuickened(STATES & ~QUICKORDER) && !OrdersQuickened(HOLD) && (QUICKORDER & HOLD) == 0 &&
+               !EndsStatus(0, QUICKORDER);
+    // Only joins makes every offer the bot may take a forced Join; nothing on the bot changes, the hold never sets it,
+    // it ends no status
+    if (name == "joins")
+        return untouched && JoinsForced(JOINS) && JoinsForced(HOLD | JOINS) && !JoinsForced(0) &&
+               !JoinsForced(STATES & ~JOINS) && !JoinsForced(HOLD) && (JOINS & HOLD) == 0 && !EndsStatus(0, JOINS);
+    // Only nogrind (and nofight) hold the grind pick (questing-3 QT48, QT.47): nogrind starts no other gate's fight
+    // refusal, nothing on the bot changes, the hold never sets it, it ends no status
+    if (name == "nogrind")
+        return untouched && !GrindPicks(NOGRIND) && !GrindPicks(HOLD | NOGRIND) && !GrindPicks(NOFIGHT) &&
+               GrindPicks(0) && GrindPicks(HOLD) && GrindPicks(STATES & ~(NOGRIND | NOFIGHT)) &&
+               StartsFights(NOGRIND) && (NOGRIND & HOLD) == 0 && !EndsStatus(0, NOGRIND);
+    // Only nomeet refuses the way to the party's meeting place (groups and guilds WS12d); nothing on the bot changes,
+    // the hold never sets it, it ends no status
+    if (name == "nomeet")
+        return untouched && MeetRefused(NOMEET) && MeetRefused(HOLD | NOMEET) && !MeetRefused(0) &&
+               !MeetRefused(STATES & ~NOMEET) && !MeetRefused(HOLD) && (NOMEET & HOLD) == 0 && !EndsStatus(0, NOMEET);
+    // Only slowplan makes the bot's planner jobs late (planner-pool); nothing on the bot changes, the hold never sets
+    // it, and it ends no status
+    if (name == "slowplan")
+        return untouched && PlansSlowed(SLOWPLAN) && PlansSlowed(HOLD | SLOWPLAN) && !PlansSlowed(0) &&
+               !PlansSlowed(STATES & ~SLOWPLAN) && !PlansSlowed(HOLD) && (SLOWPLAN & HOLD) == 0 &&
+               GateOf(SLOWPLAN).planner && !EndsStatus(0, SLOWPLAN);
+    // Only casttrace traces the combat engine; nothing on the bot changes, the hold never sets it, it ends no status
+    if (name == "casttrace")
+        return !applied.god && !applied.botImmune && !applied.petImmune && applied.traced && !units.traced &&
+               CombatTraced(CASTTRACE) && CombatTraced(HOLD | CASTTRACE) && !CombatTraced(0) &&
+               !CombatTraced(STATES & ~CASTTRACE) && !CombatTraced(HOLD) && CastsOnItsOwn(CASTTRACE) &&
+               (CASTTRACE & HOLD) == 0 && !EndsStatus(0, CASTTRACE);
+    // Only agedeath ages a death (by 65 minutes, also a day-old one); nothing on the bot changes, the hold never sets
+    // it, it ends no status
+    if (name == "agedeath")
+        return untouched && DeathAgeSeconds(30, AGEDEATH) == 30 + 65 * 60 &&
+               DeathAgeSeconds(86400, HOLD | AGEDEATH) == 86400 + AGED_DEATH_SECONDS && DeathAgeSeconds(30, 0) == 30 &&
+               DeathAgeSeconds(30, STATES & ~AGEDEATH) == 30 && DeathAgeSeconds(30, HOLD) == 30 &&
+               (AGEDEATH & HOLD) == 0 && !EndsStatus(0, AGEDEATH);
     // Only nomount keeps the bot on foot; nothing on the bot changes, the hold never sets it, it ends no status
     if (name == "nomount")
         return !applied.god && !applied.botImmune && !applied.petImmune && applied.applies == 0 &&
                !MountsOnItsOwn(NOMOUNT) && !MountsOnItsOwn(HOLD | NOMOUNT) && MountsOnItsOwn(0) &&
                MountsOnItsOwn(HOLD | NOFIGHT | NODAMAGE | NODESTROY) && (NOMOUNT & HOLD) == 0 &&
                !EndsStatus(0, NOMOUNT);
+    // Only takequest lets the dungeon take list pass noquest (dungeons WD27-ii): nothing on the bot changes, the hold
+    // never sets it, it ends no status, every other quest choice stays held
+    if (name == "takequest")
+        return untouched && DungeonTakeAllowed(HOLD | TAKEQUEST) && !DungeonTakeAllowed(HOLD) &&
+               !QuestChoicesAllowed(HOLD | TAKEQUEST) && (TAKEQUEST & HOLD) == 0 && !EndsStatus(0, TAKEQUEST);
     return false;
 }
 
 void TestTable()
 {
     for (Row const& row : ROWS)
-        Check(RowWorks(row), std::string("row ") + row.name + " (" + KindName(row.kind) +
-                                 "): " + (row.kind == Kind::Choice ? "its gate reads it" : "apply then undo"));
-    Check(HOLD == (PLANNER | STATUS | ERRAND | HEARTH | NOQUEST) && HOLD == CHOICES, "hold: the five choice rows");
+        Check(RowWorks(row), std::string("row ") + row.name + " (" + KindName(row.kind) + "): " +
+                                 (row.kind == Kind::Hold ? "its gate reads it" : "its reader and apply then undo"));
+    Check(HOLD == (PLANNER | STATUS | ERRAND | HEARTH | NOQUEST) && HOLD == CHOICES, "hold: the five hold rows");
     Check(Parse("planner,status,errand,hearth,noquest").set == HOLD &&
               Format(HOLD) == "planner,status,errand,hearth,noquest",
-          "hold: parses and formats as the five choices");
+          "hold: parses and formats as the five hold rows");
     {
         Order questOrder;
         questOrder.quest = 7;
         Check(HasTrip(questOrder) && TakeNow(questOrder, false) && !TakeNow(questOrder, true),
               "quest order: counts as a trip (waits out of combat)");
+        Order statusOrder;
+        statusOrder.status = "grind";
+        statusOrder.entry = 3;
+        Order flushOrder;
+        flushOrder.flush = true;
+        Check(HasTrip(statusOrder) && !TakeNow(statusOrder, true) && !HasTrip(flushOrder) && TakeNow(flushOrder, true),
+              "status order: counts as a trip; a flush does not and is taken in combat");
+        Order passiveOrder;
+        passiveOrder.on = PASSIVE;
+        Order aboardOrder;
+        aboardOrder.on = PASSIVE;
+        aboardOrder.aboard = 9;
+        Check(!NeedsNewRpg(passiveOrder) && NeedsNewRpg(questOrder) && NeedsNewRpg(statusOrder) &&
+                  NeedsNewRpg(flushOrder) && NeedsNewRpg(aboardOrder),
+              "new rpg: only a pure constraint change applies without it (a party member's passive, CFM5)");
+        Merge(flushOrder, std::move(statusOrder));
+        Check(flushOrder.flush && flushOrder.status == "grind" && flushOrder.entry == 3,
+              "status order merged onto a flush: both stay");
+        Order sightOrder;
+        sightOrder.sight = 8670;
+        sightOrder.sightObject = true;
+        Check(!HasTrip(sightOrder) && TakeNow(sightOrder, true) && !NeedsNewRpg(sightOrder),
+              "sight probe (PA206): no trip, taken in a fight, needs no new rpg strategy");
+        Merge(flushOrder, std::move(sightOrder));
+        Check(flushOrder.sight == 8670 && flushOrder.sightObject && flushOrder.status == "grind",
+              "sight probe merged onto a trip: both stay");
+        Order placedAt = aboardOrder;
+        placedAt.aboardAt = 1;
+        Order plain;
+        plain.aboard = 7;
+        Merge(placedAt, std::move(plain));
+        Order named;
+        named.aboard = 8;
+        named.aboardAt = 2;
+        Order later = aboardOrder;
+        Merge(later, std::move(named));
+        Check(placedAt.aboard == 7 && !placedAt.aboardAt && later.aboard == 8 && later.aboardAt == 2,
+              "aboard merged: the later placement replaces the earlier with its offset or without one (PA76)");
     }
     Parsed const unknown = Parse("nofight,ghost");
     Check(unknown.set == 0 && unknown.bad == "ghost", "parse: an unknown name is refused with the word");
@@ -366,12 +634,39 @@ void TestTable()
               Parse(" nofight, nodamage ").set == (NOFIGHT | NODAMAGE),
           "parse: commas or spaces between names");
     Check(Parse("").set == 0 && Parse("").bad.empty(), "parse: an empty list is no names, not an unknown one");
+    {
+        Order first;
+        first.on = TACTICS;
+        first.tactics = 5;
+        Order other;
+        other.on = NOFIGHT;
+        Merge(first, std::move(other));
+        Order later;
+        later.on = TACTICS;
+        later.tactics = 9;
+        Order swapped = first;
+        Merge(swapped, std::move(later));
+        Check(first.tactics == 5 && (first.on & TACTICS) && swapped.tactics == 9,
+              "tactics: a pending order keeps its set through another row's order, a later set wins (CF.335)");
+    }
     Check(Format(0) == "none" && Format(NOFIGHT | HEARTH) == "hearth,nofight", "format: none and table order");
     Check(Names() ==
               "planner, status, errand, hearth, noquest, nofight, nodamage, flyfail, flyabort, nodestroy, notaxi, "
               "nomount, flee, nouse, nospend, realmaster, onsight, nofly, nocast, novendor, noplan, freeride, "
-              "shortgiveup",
+              "shortgiveup, walkflush, casttrace, anypath, shortavoid, agedeath, passive, nofactory, "
+              "freewalk, often, noprofession, ghoststall, slowplan, noauction, joins, nomeet, leavehold, nogrind, "
+              "holder, bidleast, bidworth, bidend, flipper, noretreat, asplayer, redirect, nodraw, quickorder, "
+              "clientlog, steer, slow, qgroups, takequest, noleave, nearspent, firstfight, pullwait, notaunt, "
+              "asks, earnhour, tactics, shortbound",
           "names: every row for refusals");
+    // The offer rule (test-tools-4 TV.8): a free bot reads the offers with no crew, a bot under constraints its crew's
+    Check(ReadsOffer(0, 0, 0), "offers: a free bot reads an offer with no crew");
+    Check(!ReadsOffer(0, 0, 3), "offers: a free bot does not read a crew's offer");
+    Check(ReadsOffer(HOLD, 3, 3), "offers: a constrained bot reads its own crew's offer");
+    Check(!ReadsOffer(HOLD, 3, 4), "offers: a constrained bot does not read another crew's offer");
+    Check(!ReadsOffer(HOLD, 3, 0), "offers: a constrained bot with a crew does not read an offer with no crew");
+    Check(!ReadsOffer(HOLD, 0, 0), "offers: a constrained bot without a crew reads no offer");
+    Check(!ReadsOffer(ASKS, 0, 0) && ReadsOffer(ASKS, 3, 3), "offers: asks is a constraint like the others");
     Check(
         Parse("flyfail").set == FLYFAIL && Format(FLYFAIL | NOFIGHT) == "nofight,flyfail" && (FLY_FAILS & CHOICES) == 0,
         "fly rows: state rows (hold never sets them), parsed and formatted");
@@ -388,6 +683,9 @@ void TestTable()
     Check(Parse("freeride,nofight").set == (FREERIDE | NOFIGHT) && Format(FREERIDE | NOFLY) == "nofly,freeride" &&
               (FREERIDE & (CHOICES | NOTAXI | NOFLY | FLY_FAILS)) == 0,
           "freeride: a state row of its own beside the route rows, parsed and formatted");
+    Check(Parse("walkflush,nofight").set == (WALKFLUSH | NOFIGHT) &&
+              Format(WALKFLUSH | FREERIDE) == "freeride,walkflush" && (WALKFLUSH & (CHOICES | FREERIDE)) == 0,
+          "walkflush: a state row of its own, parsed and formatted");
     Check(Parse("nouse,nospend").set == (NOUSE | NOSPEND) &&
               Format(NOUSE | NOSPEND | NOFIGHT) == "nofight,nouse,nospend" &&
               ((NOUSE | NOSPEND) & (CHOICES | FLY_FAILS | NODESTROY | FLEE)) == 0,
@@ -396,6 +694,16 @@ void TestTable()
               GiverSought(true, true, NOQUEST) && !GiverSought(false, true, NOQUEST) && !GiverSought(false, false, 0) &&
               GiverSought(false, true, HOLD & ~NOQUEST),
           "noquest: the giver search seeks a giver for a turn-in, never for an accept the bot may not make");
+    Check(StartItemQuestTaken(true, 0) && !StartItemQuestTaken(false, 0) && !StartItemQuestTaken(true, NOQUEST) &&
+              !StartItemQuestTaken(true, HOLD) && StartItemQuestTaken(true, HOLD & ~NOQUEST),
+          "noquest: a quest a bag item starts (the accept's source other) is not taken while the bot may accept none");
+    Check(DungeonTakeAllowed(0) && !DungeonTakeAllowed(NOQUEST) && !DungeonTakeAllowed(HOLD) &&
+              DungeonTakeAllowed(HOLD | TAKEQUEST) && DungeonTakeAllowed(NOQUEST | TAKEQUEST) &&
+              !QuestChoicesAllowed(HOLD | TAKEQUEST) && !StartItemQuestTaken(true, HOLD | TAKEQUEST) &&
+              !GiverSought(false, true, HOLD | TAKEQUEST) && (TAKEQUEST & HOLD) == 0 &&
+              Format(TAKEQUEST) == "takequest" && Parse("noquest,takequest").set == (NOQUEST | TAKEQUEST) &&
+              !EndsStatus(0, TAKEQUEST),
+          "takequest: only the dungeon take list passes noquest; every other quest choice stays held");
 }
 
 void TestHeldIdle()
@@ -475,6 +783,28 @@ void TestRelease()
     Check(!FreesErrands(HOLD, HOLD) && !FreesErrands(0, 0) && !FreesErrands(HOLD & ~ERRAND, 0) &&
               !FreesErrands(0, ERRAND),
           "release: the errand checks stay as they are unless the errand row turns off");
+    // ApplyTravelOrder's own errand-check forget (the order's before and after sets) is the same predicate
+    int errandCases = 0;
+    bool errandSame = true;
+    constexpr Set SUBSETS[] = {0,       ERRAND,           PLANNER,           ERRAND | PLANNER,
+                               NOFIGHT, ERRAND | NOFIGHT, PLANNER | NOFIGHT, ERRAND | PLANNER | NOFIGHT};
+    for (Set const before : SUBSETS)
+        for (Set const on : SUBSETS)
+            for (Set const off : SUBSETS)
+            {
+                Set const after = Next(before, on, off);
+                errandSame =
+                    errandSame && FreesErrands(before, after) == (!ErrandAllowed(before) && ErrandAllowed(after));
+                errandSame = errandSame && !FreesErrands(before, Next(before, 0, 0)) && Next(before, 0, 0) == before;
+                ++errandCases;
+            }
+    Check(errandSame && errandCases == 512, "release: FreesErrands equals the errand row turning from held to free");
+    // A release (professions WR30): some hold row turns off. The planner goals end there (goal-apply selftest)
+    Check(Releases(HOLD, Next(HOLD, 0, HOLD)) && Releases(HOLD, NOQUEST) && Releases(PLANNER | NOFIGHT, NOFIGHT),
+          "release: a hold row turning off is a release, also with rows kept");
+    Check(!Releases(0, Next(0, 0, HOLD)) && !Releases(HOLD, HOLD) && !Releases(NOFIGHT | NODAMAGE, 0) &&
+              !Releases(0, HOLD),
+          "release: no hold row turning off (a free bot, a hold, a state row) is none");
 }
 
 void TestStates()
@@ -526,6 +856,27 @@ void TestMerge()
     bits.Post(Aboard(20808));
     bits.Update();
     Check(bits.set == (HEARTH | NOFIGHT) && bits.aboard == 20808, "merge: constraints and aboard in one take");
+    // Questing-3 QT25b: `route remember` after a release in one take; the order applies it after the release
+    ModelBot remembering;
+    remembering.Post(Off(HOLD));
+    Order memory;
+    memory.rememberNode = 11990;
+    memory.remember = "dry";
+    remembering.Post(std::move(memory));
+    remembering.Post(On(NOFIGHT));
+    Check(remembering.pending->off == HOLD && remembering.pending->rememberNode == 11990 &&
+              remembering.pending->remember == "dry" && remembering.pending->on == NOFIGHT,
+          "merge: a release, a memory and a later constraint stay one order");
+    // Planner PN48: a field order posted after a constraint in one take keeps its allowance
+    ModelBot field;
+    field.Post(Off(HOLD));
+    Order ordered = Go("field");
+    ordered.field = true;
+    ordered.minutes = 10.0f;
+    ordered.detour = 184.0f;
+    field.Post(std::move(ordered));
+    Check(field.pending->field && field.pending->minutes == 10.0f && field.pending->detour == 184.0f,
+          "merge: a field order after a constraint keeps its stay and its allowance");
 }
 
 void TestTakeAtNextUpdate()
@@ -556,6 +907,63 @@ void TestTakeAtNextUpdate()
     Check(boarding.Update() != Step::Order && boarding.pending && !boarding.aboard,
           "aboard: waits while the bot fights");
 }
+
+// The set is 64 bits (ST27b): a bit no row takes yet, past the 32 of the old set, goes through every step that carries
+// a set as a low one does. Each step's type is checked too, since a 32-bit parameter would truncate without a warning
+void TestWidth()
+{
+    static_assert(std::is_same_v<Set, std::uint64_t> && std::is_same_v<decltype(Row::bit), Set> &&
+                      std::is_same_v<decltype(Parsed::set), Set> && std::is_same_v<decltype(CHOICES), Set const> &&
+                      std::is_same_v<decltype(STATES), Set const> && std::is_same_v<decltype(HOLD), Set const> &&
+                      std::is_same_v<decltype(FREEWALK), Set const>,
+                  "the table, a parse and the row groups hold 64 bits");
+    static_assert(std::is_same_v<decltype(&Next), Set (*)(Set, Set, Set)> &&
+                      std::is_same_v<decltype(&Format), std::string (*)(Set)> &&
+                      std::is_same_v<decltype(&EndsStatus), bool (*)(Set, Set)> &&
+                      std::is_same_v<decltype(&Releases), bool (*)(Set, Set)> &&
+                      std::is_same_v<decltype(&FreesErrands), bool (*)(Set, Set)> &&
+                      std::is_same_v<decltype(&GateOf), IdleGate (*)(Set)> &&
+                      std::is_same_v<decltype(StateOps<ModelUnits>::bit), Set>,
+                  "every step that carries a set takes 64 bits");
+    constexpr Set HIGH = Set{1} << 62;  // the state row tactics (CF21c): no hold row
+    constexpr Set TOP = Set{1} << 63;   // the state row shortbound (planner-4 PW1b): no hold row
+    static_assert(HIGH == TACTICS && !(HIGH & CHOICES) && TOP == SHORTBOUND && (TOP & STATES) && !(TOP & CHOICES),
+                  "bit 62 is the state row tactics, bit 63 the state row shortbound");
+    Check(Next(0, HIGH | TOP, 0) == (HIGH | TOP) && Next(HIGH | TOP | NOFIGHT, 0, HIGH) == (TOP | NOFIGHT) &&
+              Next(FREEWALK, HIGH, FREEWALK) == HIGH,
+          "width: Next sets and clears bits 62 and 63 beside bit 31 and a low one");
+    Check(!EndsStatus(0, HIGH | TOP) && EndsStatus(HIGH, HIGH | HEARTH) && !Releases(HIGH | TOP, 0) &&
+              Releases(HIGH | ERRAND, HIGH) && FreesErrands(TOP | ERRAND, TOP) && GateOf(HIGH | TOP).planner,
+          "width: a high bit is no hold row (no status end, no release); hold rows beside it read as before");
+    Check(
+        Format(HIGH | TOP | NOFIGHT | FREEWALK) == "nofight,freewalk,tactics,shortbound" && Format(TOP) == "shortbound",
+        "width: Format names the rows up to bit 63");
+    Order merged = On(HIGH | NOFIGHT);
+    Merge(merged, Off(NOFIGHT));
+    Check(merged.on == HIGH && merged.off == NOFIGHT, "width: Merge keeps an earlier high on bit");
+    Merge(merged, Off(HIGH));
+    Merge(merged, On(TOP));
+    Check(merged.on == TOP && merged.off == (HIGH | NOFIGHT), "width: Merge's later off and on win for high bits");
+    ModelBot bot;
+    bot.Post(On(HOLD | HIGH | TOP));
+    bot.Update();
+    Check(bot.set == (HOLD | HIGH | TOP) && bot.status == Status::Idle, "width: the model bot keeps bits 62 and 63");
+    bot.Post(Release(0));
+    bot.Update();
+    Check(bot.set == (HIGH | TOP), "width: a release clears the hold rows and keeps the high bits");
+    bot.Post(Off(TOP));
+    bot.Update();
+    Check(bot.set == HIGH, "width: an off order clears bit 63 alone");
+    std::string free;
+    for (int b = 0; b < 64; ++b)
+        if (!((CHOICES | STATES) & (Set{1} << b)))
+            free += (free.empty() ? "" : " ") + std::to_string(b);
+    std::printf("free bits: %d of 64 (%s)\n", FREE_BITS, free.c_str());
+    // every bit is a row's since shortbound took bit 63 (planner-4 PWL1, freed by removing logic cost's value_shadow):
+    // a new row needs a wider set or a freed bit
+    Check(FREE_BITS == 64 - static_cast<int>(std::size(ROWS)) && FREE_BITS >= 0,
+          "width: the free bits are the rows' rest");
+}
 }  // namespace
 
 int main()
@@ -567,6 +975,7 @@ int main()
     TestStates();
     TestMerge();
     TestTakeAtNextUpdate();
+    TestWidth();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

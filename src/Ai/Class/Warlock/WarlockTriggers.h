@@ -98,7 +98,7 @@ public:
 
         for (uint32 spellId : soulstoneSpellIds)
         {
-            if (!bot->HasSpellCooldown(spellId))
+            if (!bot->GetSpellHistory()->HasCooldown(spellId))
                 return true;  // Ready to use
         }
 
@@ -140,47 +140,7 @@ public:
 
 // CC and Pet Triggers
 
-class BanishTrigger : public RtiCcTrigger
-{
-public:
-    BanishTrigger(PlayerbotAI* botAI) : RtiCcTrigger(botAI, "banish") {}
-};
-
-class FearTrigger : public RtiCcTrigger
-{
-public:
-    FearTrigger(PlayerbotAI* botAI) : RtiCcTrigger(botAI, "fear") {}
-};
-
-class SpellLockInterruptSpellTrigger : public InterruptSpellTrigger
-{
-public:
-    SpellLockInterruptSpellTrigger(PlayerbotAI* botAI) : InterruptSpellTrigger(botAI, "spell lock") {}
-};
-
-class DevourMagicPurgeTrigger : public TargetAuraDispelTrigger
-{
-public:
-    DevourMagicPurgeTrigger(PlayerbotAI* botAI) : TargetAuraDispelTrigger(botAI, "devour magic", DISPEL_MAGIC) {}
-};
-
-class DevourMagicCleanseTrigger : public PartyMemberNeedCureTrigger
-{
-public:
-    DevourMagicCleanseTrigger(PlayerbotAI* botAI) : PartyMemberNeedCureTrigger(botAI, "devour magic", DISPEL_MAGIC) {}
-};
-
 // DoT/Curse Triggers
-
-class CorruptionTrigger : public DebuffTrigger
-{
-public:
-    CorruptionTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "corruption", 1, true, 0.5f) {}
-    bool IsActive() override
-    {
-        return BuffTrigger::IsActive() && !botAI->HasAura("seed of corruption", GetTarget(), false, true);
-    }
-};
 
 class CorruptionOnAttackerTrigger : public DebuffOnAttackerTrigger
 {
@@ -190,34 +150,6 @@ public:
     {
         return BuffTrigger::IsActive() && !botAI->HasAura("seed of corruption", GetTarget(), false, true);
     }
-};
-
-class ImmolateTrigger : public DebuffTrigger
-{
-public:
-    ImmolateTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "immolate", 1, true, 0.5f) {}
-    bool IsActive() override { return BuffTrigger::IsActive(); }
-};
-
-class ImmolateOnAttackerTrigger : public DebuffOnAttackerTrigger
-{
-public:
-    ImmolateOnAttackerTrigger(PlayerbotAI* botAI) : DebuffOnAttackerTrigger(botAI, "immolate", true) {}
-    bool IsActive() override { return BuffTrigger::IsActive(); }
-};
-
-class UnstableAfflictionTrigger : public DebuffTrigger
-{
-public:
-    UnstableAfflictionTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "unstable affliction", 1, true, 0.5f) {}
-    bool IsActive() override { return BuffTrigger::IsActive(); }
-};
-
-class UnstableAfflictionOnAttackerTrigger : public DebuffOnAttackerTrigger
-{
-public:
-    UnstableAfflictionOnAttackerTrigger(PlayerbotAI* botAI) : DebuffOnAttackerTrigger(botAI, "unstable affliction", true) {}
-    bool IsActive() override { return BuffTrigger::IsActive(); }
 };
 
 class HauntTrigger : public DebuffTrigger
@@ -230,13 +162,6 @@ class CurseOfAgonyTrigger : public DebuffTrigger
 {
 public:
     CurseOfAgonyTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "curse of agony", 1, true, 0.5f) {}
-    bool IsActive() override { return BuffTrigger::IsActive(); }
-};
-
-class CurseOfAgonyOnAttackerTrigger : public DebuffOnAttackerTrigger
-{
-public:
-    CurseOfAgonyOnAttackerTrigger(PlayerbotAI* botAI) : DebuffOnAttackerTrigger(botAI, "curse of agony", true) {}
     bool IsActive() override { return BuffTrigger::IsActive(); }
 };
 
@@ -284,19 +209,6 @@ public:
     bool IsActive() override;
 };
 
-class LifeTapGlyphBuffTrigger : public BuffTrigger
-{
-public:
-    LifeTapGlyphBuffTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "life tap") {}
-    bool IsActive() override;
-};
-
-class MetamorphosisTrigger : public BoostTrigger
-{
-public:
-    MetamorphosisTrigger(PlayerbotAI* botAI) : BoostTrigger(botAI, "metamorphosis") {}
-};
-
 class DemonicEmpowermentTrigger : public BuffTrigger
 {
 public:
@@ -310,29 +222,11 @@ public:
     ImmolationAuraActiveTrigger(PlayerbotAI* botAI) : HasAuraTrigger(botAI, "immolation aura") {}
 };
 
-class ShadowTranceTrigger : public HasAuraTrigger
-{
-public:
-    ShadowTranceTrigger(PlayerbotAI* botAI) : HasAuraTrigger(botAI, "shadow trance") {}
-};
-
-class BacklashTrigger : public HasAuraTrigger
-{
-public:
-    BacklashTrigger(PlayerbotAI* botAI) : HasAuraTrigger(botAI, "backlash") {}
-};
-
 class DecimationTrigger : public HasAuraTrigger
 {
 public:
     DecimationTrigger(PlayerbotAI* botAI) : HasAuraTrigger(botAI, "decimation") {}
     bool IsActive() override;
-};
-
-class MoltenCoreTrigger : public HasAuraTrigger
-{
-public:
-    MoltenCoreTrigger(PlayerbotAI* botAI) : HasAuraTrigger(botAI, "molten core") {}
 };
 
 class MetamorphosisNotActiveTrigger : public HasNoAuraTrigger
@@ -346,21 +240,6 @@ class MetaMeleeEnemyTooCloseForSpellTrigger : public TwoTriggers
 public:
     MetaMeleeEnemyTooCloseForSpellTrigger(PlayerbotAI* botAI)
         : TwoTriggers(botAI, "enemy too close for spell", "metamorphosis not active") {}
-};
-
-class RainOfFireChannelCheckTrigger : public Trigger
-{
-public:
-    RainOfFireChannelCheckTrigger(PlayerbotAI* botAI, uint32 minEnemies = 2)
-        : Trigger(botAI, "rain of fire channel check"), minEnemies(minEnemies)
-    {
-    }
-
-    bool IsActive() override;
-
-protected:
-    uint32 minEnemies;
-    static const std::set<uint32> RAIN_OF_FIRE_SPELL_IDS;
 };
 
 #endif

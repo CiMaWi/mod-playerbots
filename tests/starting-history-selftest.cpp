@@ -220,6 +220,11 @@ void CheckProfessions()
     Check(Holds(ProfessionAt(20, Ladder({1, 2, 3, 4, 5, 6}, {5, 30, 30, 30, 30, 30})), 1, 75, 75),
           "professions: a rank whose level is not met holds the skill at the cap below");
     Check(Holds(ProfessionAt(80, {}), 0, 0, 0), "professions: an empty ladder gives nothing");
+    // GP41: below tier 4 the recipe index leaves out the locked Master and Grand Master ranks: a bot made at 58 ends
+    // at Artisan
+    std::vector<StartingHistory::HistoryRung> const locked(alchemy.begin(), alchemy.begin() + 4);
+    Check(Holds(ProfessionAt(58, locked), 4, 290, 300) && Holds(ProfessionAt(58, alchemy), 5, 290, 375),
+          "professions: at 58 the cap is 300 with the ranks above locked (375 without)");
 
     std::set<uint32_t> known = {7421, 7795};
     auto const knows = [&known](uint32_t recipe) { return known.count(recipe) > 0; };

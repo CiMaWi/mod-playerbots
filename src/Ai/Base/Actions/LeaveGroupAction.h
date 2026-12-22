@@ -19,7 +19,8 @@ public:
 
     bool Execute(Event event) override;
 
-    virtual bool Leave();
+    // cause: the GroupLeave row's word (PlayerbotAI::LeaveOrDisbandGroup)
+    virtual bool Leave(char const* cause);
 };
 
 class PartyCommandAction : public LeaveGroupAction

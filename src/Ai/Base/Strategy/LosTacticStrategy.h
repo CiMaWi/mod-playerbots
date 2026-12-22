@@ -24,8 +24,8 @@ class PlayerbotAI;
 // The Los and Pillar tactics (G2e, G2f, PLAN 3.15; policy in ArenaCover.h, numbers LosConfig and PillarConfig; code
 // in LosTacticStrategy.cpp).
 
-// "tactic los": "target out of los" and "partner out of los" -> "regain los", in every context with the Los tactic
-// enabled (its own switch only, not the harness; AiFactory); the triggers test the tactic (mask, scope, gate) at run
+// "tactic los": "target out of los" and "partner out of los" -> "regain los", in every context for a bot whose
+// mask holds the Los tactic (AiFactory, TacticStrategies.h); the triggers test the tactic (mask, scope, gate) at run
 // time
 class TacticLosStrategy : public Strategy
 {

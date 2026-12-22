@@ -9,8 +9,10 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <limits>
+#include <span>
 #include <vector>
 
 #include "ItemWorthTypes.h"
@@ -71,16 +73,47 @@ inline SpaceClass ClassifyForSpace(ItemFacts const& facts)
     return facts.Used ? SpaceClass::Use : SpaceClass::Sell;
 }
 
+// The kept stock (planner PN49, PN.53): what a full bag gives up last. The hearthstone stays whole; usable ammunition
+// up to what upkeep's stock rule keeps of it (UpkeepNeeds::KeepOf), food and water up to what item use's demand keeps
+// (its wanted stock, at least the grouped amount: DemandKeep's keepUnits). Every destroy for space passes kept units
+// over; the units beyond them, and ammunition the bot does not shoot, are ordinary items
+struct KeptStockFacts
+{
+    bool Hearthstone = false;
+    bool UsableAmmo = false;  // ammunition the stock rule decides (it keeps none the ranged weapon does not shoot)
+    bool Provision = false;   // food or water demand keeps
+};
+
+inline uint32_t KeptUnits(KeptStockFacts const& facts, uint32_t stockKeep, uint32_t held)
+{
+    if (facts.Hearthstone)
+        return held;
+
+    return facts.UsableAmmo || facts.Provision ? std::min(stockKeep, held) : 0;
+}
+
+// One item's stacks in the bags' order: a stack the kept units not yet met reach into stays whole (true), the later
+// stacks may go; keptLeft falls by the stack
+inline bool TakeKeptStack(uint32_t& keptLeft, uint32_t stack)
+{
+    bool const kept = keptLeft > 0;
+    keptLeft -= std::min(keptLeft, stack);
+    return kept;
+}
+
 // sellMultiplier: what a vendor pays this bot per copper of the item's sell price; laterWorthEach: one Kept item's
 // later worth; useWorthEach: one Use item's worth to this bot (item use WI9a, demand's worth per unit), 0: the buy
-// price or the sell price times BUY_PER_SELL_PRICE
+// price or the sell price times BUY_PER_SELL_PRICE; outletWorthEach: what one Sell item's outlet other than the vendor
+// brings (an enchanter's disenchant, DisenchantWorth), counted when it beats the vendor
 inline uint32_t ItemWorth(SpaceClass spaceClass, uint32_t sellPrice, uint32_t buyPrice, uint32_t count,
-                          float sellMultiplier, uint32_t laterWorthEach = 0, uint32_t useWorthEach = 0)
+                          float sellMultiplier, uint32_t laterWorthEach = 0, uint32_t useWorthEach = 0,
+                          uint32_t outletWorthEach = 0)
 {
     if (spaceClass == SpaceClass::Priceless)
         return WORTH_PRICELESS;
 
-    double each = sellPrice * static_cast<double>(std::max(sellMultiplier, 0.0f));
+    double each = std::max(sellPrice * static_cast<double>(std::max(sellMultiplier, 0.0f)),
+                           static_cast<double>(spaceClass == SpaceClass::Sell ? outletWorthEach : 0));
     if (spaceClass == SpaceClass::Use)
         each = useWorthEach ? static_cast<double>(useWorthEach)
                             : std::max<double>(buyPrice, static_cast<double>(sellPrice) * BUY_PER_SELL_PRICE);
@@ -91,10 +124,37 @@ inline uint32_t ItemWorth(SpaceClass spaceClass, uint32_t sellPrice, uint32_t bu
     return static_cast<uint32_t>(std::min(total, static_cast<double>(WORTH_PRICELESS - 1)));
 }
 
+// The disenchant outlet (professions WR12): one expected yield of a disenchant and one unit's worth to the bot
+struct OutletYield
+{
+    double expected = 0.0;  // units one cast is expected to give
+    uint32_t worthEach = 0;
+};
+
+// One yield unit's worth to the bot: what its own use of it saves (the skill path's material cost), what a vendor
+// pays, or what a listing at the auction is expected to bring (Market::View::ProceedsOf, auction house WA7a: 0
+// without a typical price, so a bot without a market values as before)
+inline uint32_t YieldWorthEach(uint32_t useCopper, uint32_t vendorCopper, uint32_t otherBuyerCopper)
+{
+    return std::max({useCopper, vendorCopper, otherBuyerCopper});
+}
+
+// What disenchanting one item is worth: its expected yields at their worth to the bot
+inline uint32_t DisenchantWorth(std::span<OutletYield const> yields)
+{
+    double worth = 0.0;
+    for (OutletYield const& yield : yields)
+        worth += std::max(yield.expected, 0.0) * yield.worthEach;
+    return static_cast<uint32_t>(std::min(worth, static_cast<double>(WORTH_PRICELESS - 1)));
+}
+
+// An enchanter disenchants an item only when its materials are worth more than the item sells for now
+inline bool DisenchantPays(uint32_t disenchantWorth, uint32_t sellNow) { return disenchantWorth > sellNow; }
+
 struct SpaceCandidate
 {
     uint32_t Worth = 0;
-    bool Protected = false;  // priceless, a worn PvP item or a slot that cannot take the loot
+    bool Protected = false;  // priceless or a slot that cannot take the loot
 };
 
 constexpr int32_t NO_VICTIM = -1;
@@ -194,12 +254,15 @@ struct SlotMeasure
     float LostCopperPerHour = 0.0f;  // d: destroyed or left behind for lack of space
     bool HasTrip = false;
     float TripMinutes = 0.0f;  // t: from the start of an errand to the end of its vendor visit
-    // The last errand check (a start, an end or a refusal) and the vendor it found, for TripWorthIt while looting
-    bool ErrandChecked = false;
-    uint32_t ErrandCheckMs = 0;
-    // The last needs check that found nothing due (the trigger's own stamp, not the errand check's)
-    bool NeedsChecked = false;
-    uint32_t NeedsCheckMs = 0;
+    // The needs' levels the trigger last spoke (NeedLevel, LevelRose) and its last look at the gear and the needs
+    uint8_t BagsSpoken = 0;
+    uint8_t RepairSpoken = 0;
+    uint8_t NeedsSpoken = 0;
+    uint8_t BankMailSpoken = 0;
+    bool Looked = false;
+    uint32_t LookMs = 0;
+    uint8_t BagsWantedPercent = 0;  // the bot's own pressure share, set at each look (Goals::ErrandPressurePercent)
+    // The vendor of the last errand check, for TripWorthIt while looting
     bool HasVendor = false;
     uint32_t VendorMapId = 0;
     float VendorX = 0.0f;
@@ -221,6 +284,19 @@ struct SlotMeasure
     std::array<float, TRAVEL_SHARES> TravelWindowMs{};
     bool HasTravel = false;
     std::array<float, TRAVEL_SHARES> TravelMinutesPerHour{};
+    // The income record (AddIncome): the open window's copper, and the copper and online minutes of the closed windows,
+    // each window weighed down by its age; until the first window closes e is the band's
+    bool IncomeStarted = false;
+    uint32_t IncomeStartMs = 0;
+    float IncomeWindowCopper = 0.0f;
+    bool HasIncome = false;
+    float IncomeCopper = 0.0f;
+    float IncomeMinutes = 0.0f;
+    // The auction sales whose money a queued mail take will pay (NoteSale, TakeSale): the money hook sees no mail, so
+    // the take notes a sale's copper and the hook counts the next mail money of that amount as income
+    static constexpr std::size_t SALE_NOTES = 4;
+    std::array<uint32_t, SALE_NOTES> SaleCopper{};
+    uint8_t SaleNext = 0;
 };
 
 // Closes a window that is at least MEASURE_WINDOW_MS old; the new rates are the average of the old ones and the
@@ -275,6 +351,14 @@ inline void AddLostWorth(SlotMeasure& measure, uint32_t nowMs, uint32_t copper)
         measure.WindowLostCopper += static_cast<float>(copper);
 }
 
+// The worth an open leaves for lack of room (upkeep WU36): counted at the open that first leaves its target, not at the
+// later ones (the target stays in the bot's loot list as left, LootInteraction::LeftForRoom)
+inline void AddLeftWorth(SlotMeasure& measure, uint32_t nowMs, uint32_t copper, bool alreadyLeft)
+{
+    if (!alreadyLeft)
+        AddLostWorth(measure, nowMs, copper);
+}
+
 // A done or failed leg's time (shares: LegShares' bits). The first window starts where the first leg started, so
 // that leg lies inside it; a leg ending at least MEASURE_WINDOW_MS after the window's start closes it, and the new
 // shares are the average of the old ones and the window's (at most the whole hour; nowMs from a wrapping clock)
@@ -320,15 +404,88 @@ inline void AddTripMinutes(SlotMeasure& measure, float minutes)
     measure.HasTrip = true;
 }
 
-// The bot's own r and d once measured and its own t after its first errand, else the band's; e stays the band's
-// until the earning rate is measured (WT15)
+// The minutes a stop takes at its place (NQ8): the planner's visit too (Planner::Goals::VISIT_MINUTES)
+constexpr float STOP_VISIT_MINUTES = 1.0f;
+
+// Every copper the bot receives (economy EC.7: loot, vendor, quest, the auction after its cut; money that only comes
+// back, a returned bid or a refunded deposit, is none) over its online minutes, rest and travel included. A window
+// closes at the first call at least MEASURE_WINDOW_MS after its start; the closed windows weigh half per
+// EarnHalfLifeHours of age, so recent hours weigh more. A call with no copper starts or closes the clock (nowMs from a
+// wrapping millisecond clock). True when the call closed a window (the record changed)
+inline bool AddIncome(SlotMeasure& measure, SlotBand const& band, uint32_t nowMs, uint32_t copper)
+{
+    bool closed = false;
+    if (!measure.IncomeStarted)
+    {
+        measure.IncomeStarted = true;
+        measure.IncomeStartMs = nowMs;
+    }
+    else if (uint32_t const elapsed = nowMs - measure.IncomeStartMs; elapsed >= MEASURE_WINDOW_MS)
+    {
+        float const hours = static_cast<float>(elapsed) / MS_PER_HOUR;
+        float const halfLife = static_cast<float>(band.EarnHalfLifeHours);
+        float const keep = halfLife > 0.0f ? std::exp2(-hours / halfLife) : 0.0f;
+        measure.IncomeCopper = measure.IncomeCopper * keep + measure.IncomeWindowCopper;
+        measure.IncomeMinutes = measure.IncomeMinutes * keep + hours * MINUTES_PER_HOUR;
+        measure.HasIncome = true;
+        measure.IncomeStartMs = nowMs;
+        measure.IncomeWindowCopper = 0.0f;
+        closed = true;
+    }
+    measure.IncomeWindowCopper += static_cast<float>(copper);
+    return closed;
+}
+
+// A queued take of an auction sale's mail money: the next mail money of that amount is income (TakeSale); the oldest
+// note gives way when more sales wait than SALE_NOTES
+inline void NoteSale(SlotMeasure& measure, uint32_t copper)
+{
+    if (!copper)
+        return;
+    measure.SaleCopper[measure.SaleNext] = copper;
+    measure.SaleNext = static_cast<uint8_t>((measure.SaleNext + 1) % SlotMeasure::SALE_NOTES);
+}
+
+// Money that arrived outside the income sources: a noted sale of that amount, taken once
+inline bool TakeSale(SlotMeasure& measure, uint32_t copper)
+{
+    for (uint32_t& noted : measure.SaleCopper)
+        if (copper && noted == copper)
+        {
+            noted = 0;
+            return true;
+        }
+    return false;
+}
+
+// The lowest e any reader gets: a floor or band value configured 0 must not make a minute worth nothing (the goal
+// model divides by e)
+constexpr float MIN_EARN_COPPER_PER_MINUTE = 1.0f;
+
+// The bot's own r and d once measured and its own t after its first errand, else the band's. A trip holds at least one
+// visit, so t is read as at least a visit: a shorter measured t would price a freed slot below the visit its sale costs
+// (NQ8). e is the one earning rate every reader takes (EC.2): the bot's own income per online minute once its record
+// holds a window, within the band's floor and ceiling percents of the band's e; the band's e without a record; never
+// below MIN_EARN_COPPER_PER_MINUTE
 inline SlotRates CurrentRates(SlotMeasure const& measure, SlotBand const& band)
 {
     SlotRates rates;
     rates.LootSlotsPerHour = measure.HasOwn ? measure.LootSlotsPerHour : static_cast<float>(band.LootSlotsPerHour);
-    rates.TripMinutes = measure.HasTrip ? measure.TripMinutes : static_cast<float>(band.TripMinutes);
+    rates.TripMinutes =
+        std::max(measure.HasTrip ? measure.TripMinutes : static_cast<float>(band.TripMinutes), STOP_VISIT_MINUTES);
     rates.LostCopperPerHour = measure.HasOwn ? measure.LostCopperPerHour : 0.0f;
-    rates.EarnCopperPerMinute = static_cast<float>(band.EarnCopperPerMinute);
+    float const bandEarn = static_cast<float>(band.EarnCopperPerMinute);
+    if (!measure.HasIncome || !(measure.IncomeMinutes > 0.0f))
+    {
+        rates.EarnCopperPerMinute = std::max(bandEarn, MIN_EARN_COPPER_PER_MINUTE);
+        return rates;
+    }
+    float const own = measure.IncomeCopper / measure.IncomeMinutes;
+    float const lowest = bandEarn * static_cast<float>(band.EarnFloorPercent) / static_cast<float>(PERCENT);
+    float const highest =
+        std::max(bandEarn * static_cast<float>(band.EarnCeilingPercent) / static_cast<float>(PERCENT), lowest);
+    float const bounded = own >= lowest ? std::min(own, highest) : lowest;  // a broken record reads the floor
+    rates.EarnCopperPerMinute = std::max(bounded, MIN_EARN_COPPER_PER_MINUTE);
     return rates;
 }
 
@@ -394,62 +551,70 @@ inline bool ShouldBuyBag(BagBuyInput const& in)
 }
 
 // Inventory errands: a trip to a vendor to sell, repair and maybe buy a bag. A bot whose general bags are this full
-// checks whether a trip is worth it
+// wants a sale (BagsLevel; a bot's orderliness shifts it, Goals::ErrandPressurePercent)
 constexpr uint32_t ERRAND_PRESSURE_PERCENT = 80;
-// After an errand check (a start, an end or a refusal) the next waits this long, so that bags full of things no vendor
-// takes do not send the bot on trip after trip
-constexpr uint32_t ERRAND_RETRY_MS = 5 * 60 * 1000;
 // A vendor farther than this walk is never chosen; the deadline leaves room for the walk, fights and the visit
 constexpr float ERRAND_MAX_WALK_MINUTES = 10.0f;
 constexpr uint32_t ERRAND_DEADLINE_MS = 20 * 60 * 1000;
 constexpr float SECONDS_PER_MINUTE = 60.0f;
 
-inline void StampErrandCheck(SlotMeasure& measure, uint32_t nowMs)
+// Needs-and-errands-4 NQ29 (NQ.17, plan 3.7 rule 1): how much a need asks for. Wanted rides on a stop the bot makes
+// anyway; pressing is taken at the next checkpoint and ends an order under way unless little of its quest is left;
+// blocking ends the order now. One function per need gives it (BagsLevel, UpkeepNeeds::RepairLevel, StockLevel ...)
+enum class NeedLevel : uint8_t
 {
-    measure.ErrandChecked = true;
-    measure.ErrandCheckMs = nowMs;
+    None,
+    Wanted,
+    Pressing,
+    Blocking
+};
+
+inline char const* NeedLevelWord(NeedLevel level)
+{
+    constexpr char const* WORDS[] = {"none", "wanted", "pressing", "blocking"};
+    return WORDS[static_cast<uint8_t>(level) <= static_cast<uint8_t>(NeedLevel::Blocking) ? static_cast<uint8_t>(level)
+                                                                                          : 0];
 }
 
-// No errand check (a start, an end or a refusal) within the retry time; the repair errand shares it
-inline bool ErrandRetryOver(SlotMeasure const& measure, uint32_t nowMs)
+// The bags: wanted from `wantedPercent` used, pressing when full; never blocking, since a full bag makes room by the
+// items' worth (MakeRoomForLoot)
+constexpr NeedLevel BagsLevel(uint32_t usedPercent, uint32_t wantedPercent)
 {
-    return !measure.ErrandChecked || nowMs - measure.ErrandCheckMs >= ERRAND_RETRY_MS;
+    if (usedPercent >= PERCENT)
+        return NeedLevel::Pressing;
+    return usedPercent >= wantedPercent ? NeedLevel::Wanted : NeedLevel::None;
 }
 
-// The trigger's needs check (repair, stock, training, riding) found nothing due within the retry time
-inline bool NeedsCheckOver(SlotMeasure const& measure, uint32_t nowMs)
+// NQ29 (plan 3.7 rule 2): a need speaks when its level rises, once. `spoken` is the level it last spoke; a level that
+// falls is taken silently, so the next rise speaks again. No clock: a level that did not rise never asks
+inline bool LevelRose(uint8_t& spoken, NeedLevel now)
 {
-    return !measure.NeedsChecked || nowMs - measure.NeedsCheckMs >= ERRAND_RETRY_MS;
+    uint8_t const level = static_cast<uint8_t>(now);
+    bool const rose = level > spoken;
+    spoken = level;
+    return rose;
 }
 
-// The trigger's needs check after the errand check's retry time: due() computes the needs only when no check found
-// nothing due within the retry time, and a "nothing due" answer is stamped; a due one is not (the start stamps)
-template <class Due>
-bool NeedsCheckDue(SlotMeasure& measure, uint32_t nowMs, Due&& due)
+// The trigger's look at the gear and the needs that cost more than a cached value (the repair's price pass, a needs
+// list): every LOOK_MS (wear comes in fights; a death is the planner's state-key edge)
+constexpr uint32_t LOOK_MS = 30 * 1000;
+inline bool LookDue(SlotMeasure& measure, uint32_t nowMs)
 {
-    if (!NeedsCheckOver(measure, nowMs))
+    if (measure.Looked && nowMs - measure.LookMs < LOOK_MS)
         return false;
-    if (due())
-        return true;
-    measure.NeedsChecked = true;
-    measure.NeedsCheckMs = nowMs;
-    return false;
+    measure.Looked = true;
+    measure.LookMs = nowMs;
+    return true;
 }
 
-// A released hold forgets both stamps: the bot's next check decides at once (352e6467)
-inline void ForgetErrandChecks(SlotMeasure& measure)
+// A released hold forgets the spoken levels and the last look: the bot's next look speaks at once (352e6467)
+inline void ForgetSpokenLevels(SlotMeasure& measure)
 {
-    measure.ErrandChecked = false;
-    measure.NeedsChecked = false;
-}
-
-// The cheap part of the errand rule, for the trigger: bags this full and no errand check within the retry time
-inline bool ErrandDue(SlotMeasure const& measure, uint32_t usedPercent, uint32_t nowMs)
-{
-    if (usedPercent < ERRAND_PRESSURE_PERCENT)
-        return false;
-
-    return ErrandRetryOver(measure, nowMs);
+    measure.BagsSpoken = 0;
+    measure.RepairSpoken = 0;
+    measure.NeedsSpoken = 0;
+    measure.BankMailSpoken = 0;
+    measure.Looked = false;
 }
 
 // Straight-line minutes at the bot's run speed
@@ -464,6 +629,74 @@ inline float WalkMinutes(float yards, float yardsPerSecond)
 // Whether a stack counts as stock a selling trip would sell: a vendor or auction-house usage, and no grey (greys are
 // no stock: the module sells them at the loot)
 inline bool CountsAsSellable(bool grey, bool vendorOrAuction) { return vendorOrAuction && !grey; }
+
+// Why a vendor visit keeps units of a stack marked for sale. SaleOf is the one answer to what is sold (NQ23): the sale
+// sells by it and every count of sellable stacks counts by it
+enum class SaleKeep : uint8_t
+{
+    None,
+    Quest,
+    Reagent,
+    Stock
+};
+
+// What the bot keeps of an item: the most of the units its quests ask for, its spells' reagents and its stock, held
+// over all bag stacks of the item
+struct SaleKeeps
+{
+    uint32_t Quest = 0;
+    uint32_t Reagent = 0;
+    uint32_t Stock = 0;
+
+    uint32_t Most() const { return std::max({Quest, Reagent, Stock}); }
+};
+
+struct SaleAnswer
+{
+    uint32_t Sell = 0;              // units of the stack the visit sells
+    SaleKeep Why = SaleKeep::None;  // set when units of the stack stay
+};
+
+// A stack of `stack` units while the bags carry `carried` of the item: only the excess over the keep is sold
+inline SaleAnswer SaleOf(SaleKeeps const& keeps, uint32_t stack, uint32_t carried)
+{
+    uint32_t const keep = keeps.Most();
+    uint32_t const sell = std::min(stack, carried > keep ? carried - keep : 0);
+    if (sell == stack)
+        return {sell, SaleKeep::None};
+
+    return {sell, keep == keeps.Quest ? SaleKeep::Quest : keep == keeps.Reagent ? SaleKeep::Reagent : SaleKeep::Stock};
+}
+
+// A count's walk over an item's stacks in the sale's order: what is carried falls by each sale before, as the bags do
+struct SaleWalk
+{
+    SaleKeeps Keeps;
+    uint32_t Carried = 0;
+
+    SaleAnswer Take(uint32_t stack)
+    {
+        SaleAnswer const answer = SaleOf(Keeps, stack, Carried);
+        Carried -= std::min(answer.Sell, Carried);
+        return answer;
+    }
+};
+
+// The world log's reason word of a stack kept though marked for sale
+inline char const* SaleKeepWord(SaleKeep keep)
+{
+    switch (keep)
+    {
+        case SaleKeep::Quest:
+            return "kept_quest";
+        case SaleKeep::Reagent:
+            return "kept_reagent";
+        case SaleKeep::Stock:
+            return "kept_stock";
+        default:
+            return "";
+    }
+}
 
 struct TripInput
 {
@@ -501,12 +734,11 @@ inline bool TripWorthIt(TripInput const& in)
 }
 
 // While looting, a full bot leaves loot for a trip only when the errand can start now: it may leave its RPG status (a
-// questing or travelling bot may not) and is due for an errand check. Otherwise the destroy rule without a trip holds,
-// so a questing bot still makes room for a quest drop.
-inline bool LootWaitsForTrip(bool mayLeaveStatus, SlotMeasure const& measure, uint32_t usedPercent, uint32_t nowMs,
-                             TripInput const& in)
+// questing or travelling bot may not) and its bags want a sale (BagsLevel). Otherwise the destroy rule without a trip
+// holds, so a questing bot still makes room for a quest drop.
+inline bool LootWaitsForTrip(bool mayLeaveStatus, uint32_t usedPercent, TripInput const& in)
 {
-    return mayLeaveStatus && ErrandDue(measure, usedPercent, nowMs) && TripWorthIt(in);
+    return mayLeaveStatus && BagsLevel(usedPercent, ERRAND_PRESSURE_PERCENT) >= NeedLevel::Wanted && TripWorthIt(in);
 }
 }  // namespace WorldTravel
 

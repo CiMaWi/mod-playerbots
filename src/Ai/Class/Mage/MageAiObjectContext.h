@@ -9,7 +9,15 @@
 
 #include "AiObjectContext.h"
 
+class Player;
 class PlayerbotAI;
+
+namespace mage
+{
+// The Fire tab's choice of table (INTERFACE 15.1): frostfire once Frostfire Bolt is learned and Ice Shards taken,
+// else fire
+bool PlaysFrostfire(Player* bot);
+}  // namespace mage
 
 class MageAiObjectContext : public AiObjectContext
 {

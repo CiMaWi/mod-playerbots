@@ -13,13 +13,15 @@
 
 #include "BankMailState.h"
 #include "BankVisit.h"
-#include "CensusMgr.h"
 #include "Creature.h"
 #include "ErrandRules.h"
+#include "EventLog.h"
+#include "EventLogFormat.h"
 #include "InventorySlots.h"
 #include "ItemDemandShop.h"
 #include "ItemUsageValue.h"
 #include "ItemWorthRules.h"
+#include "LoadoutBuy.h"
 #include "MailVisit.h"
 #include "NewRpgAction.h"
 #include "NewRpgErrandInternal.h"
@@ -35,6 +37,7 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "ProfessionConfig.h"
+#include "PvpGearMgr.h"
 #include "RandomPlayerbotMgr.h"
 #include "Upkeep.h"
 #include "UpkeepIndex.h"
@@ -45,7 +48,7 @@
 
 using namespace NewRpgInternal;
 
-namespace
+namespace NewRpgInternal
 {
 // Lots of one vendor row through the core's purchase (Player::BuyItemFromVendorSlot: count is lots, the price the
 // game's with the reputation discount; it rechecks every cost and the bag room), judged by the item count because its
@@ -68,13 +71,18 @@ uint32 BuyLots(Player* bot, Creature* vendor, uint32 slot, uint32 item, uint32 l
     }
     return bought;
 }
+}  // namespace NewRpgInternal
 
+namespace
+{
 // The riding need's mount at the vendor that sells it (upkeep §3.8, WU14): the trip's needs (new if shopping spent
 // gold), the rank bought by worth whose mount this vendor sells, bought through the core's purchase at its gold-only
 // row within the need's funded share and learned as the item's own use learns it (the learning spell in its second
 // spell; the item is used up). A rank not known yet waits, as the core's item test wants the riding skill: the next
-// errand check sends the bot for the mount alone. A mount item the bot carries already is learned, not bought again
-void MountAtVendor(PlayerbotAI* botAI, Creature* vendor, std::shared_ptr<Planner::UpkeepIndex const> const& shared)
+// errand check sends the bot for the mount alone. A mount item the bot carries already is learned, not bought again.
+// planned: the rank whose mount the trip planned at this stop (0 none): that purchase always ends with a word
+void MountAtVendor(PlayerbotAI* botAI, Creature* vendor, std::shared_ptr<Planner::UpkeepIndex const> const& shared,
+                   uint32 planned)
 {
     Player* bot = botAI->GetBot();
     Planner::UpkeepIndex const& index = *shared;
@@ -98,7 +106,20 @@ void MountAtVendor(PlayerbotAI* botAI, Creature* vendor, std::shared_ptr<Planner
         }
     }
     if (!need || !value || !item)
+    {
+        // Nothing to buy here: only the stop planned for a mount says why (MountStopEnd)
+        UpkeepNeeds::RankValue const* const rank = UpkeepNeeds::RankOf(needs, planned);
+        if (!rank)
+            return;
+        uint32 const sold = UpkeepNeeds::MountSoldBy(index, snapshot.race, snapshot.cls, *rank, entry);
+        uint64 const price =
+            static_cast<uint64>(std::floor(static_cast<float>(rank->mount) * bot->GetReputationPriceDiscount(vendor)));
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "skip",
+                           UpkeepNeeds::MountStopEnd(*rank, sold != 0, price, bot->GetMoney()),
+                           static_cast<float>(price), {{"gold", static_cast<float>(bot->GetMoney())}},
+                           sold ? sold : rank->mountItem);
         return;
+    }
 
     auto const skip = [bot, need, item](char const* reason)
     {
@@ -159,7 +180,12 @@ void MountAtVendor(PlayerbotAI* botAI, Creature* vendor, std::shared_ptr<Planner
     }
 
     uint32 const paid = moneyBefore > bot->GetMoney() ? moneyBefore - bot->GetMoney() : 0;
-    bot->learnSpell(learn);
+    SpendFunded(botAI, *need, paid);
+    {
+        // The mount's price goes to its SpellLearn row as a lesson's (none when the item was bought before)
+        EventLog::LessonScope const lesson(bot, paid);
+        bot->learnSpell(learn);
+    }
     if (!bot->HasSpell(learn))
     {
         // The item stays in the bags: the next visit learns it without paying again
@@ -168,7 +194,8 @@ void MountAtVendor(PlayerbotAI* botAI, Creature* vendor, std::shared_ptr<Planner
     }
 
     bot->DestroyItemCount(item, 1, true);
-    EventLog::Emit(bot, Upkeep::EVENT_RIDING_BOUGHT, "mount", item, int64(paid));
+    Planner::NoteOwnStopDone(botAI);
+    EventLog::Emit(bot, EventLog::EventType::RidingBought, "mount", item, int64(paid));
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "buy",
                        static_cast<float>(value->Price()) <= value->worth ? "worth" : "want", static_cast<float>(paid),
                        {{"mount", static_cast<float>(value->rank.skill)}, {"funded", static_cast<float>(need->funded)}},
@@ -187,7 +214,7 @@ namespace NewRpgInternal
 // profession tool's rows are the profession's (WR5b): `tool` when bought, else `skip` with gold_short, no_source (this
 // vendor does not sell it) or access (the core refused). A failed purchase skips the item; the bot goes on. At most
 // one row per stock kind
-void ShopAtVendor(PlayerbotAI* botAI, Creature* vendor, bool repaired)
+void ShopAtVendor(PlayerbotAI* botAI, Creature* vendor, bool repaired, uint32 mountRank)
 {
     std::shared_ptr<Planner::UpkeepIndex const> const index =
         Planner::UpkeepIndexReady() ? Planner::CurrentUpkeepIndex() : nullptr;
@@ -214,6 +241,11 @@ void ShopAtVendor(PlayerbotAI* botAI, Creature* vendor, bool repaired)
     {
         auto const [word, fundWord, fund] = ItemUse::ViewShopLine(line);
         bool const tool = line.kind == Planner::UpkeepStock::Tool;
+        // A tool line of a recipe item is the skill path's recipe (WR14b): its rows say recipe
+        ItemTemplate const* const lineProto = tool ? sObjectMgr->GetItemTemplate(line.item) : nullptr;
+        Professions::Choice const toolChoice = lineProto && lineProto->Class == ITEM_CLASS_RECIPE
+                                                   ? Professions::Choice::Recipe
+                                                   : Professions::Choice::Tool;
         auto const toolRow = [bot, &line](Professions::Choice choice, Professions::Reason reason, uint64 copper)
         {
             WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Profession, Professions::ChoiceWord(choice),
@@ -269,6 +301,8 @@ void ShopAtVendor(PlayerbotAI* botAI, Creature* vendor, bool repaired)
         uint32 const moneyBefore = bot->GetMoney();
         uint32 const bought = BuyLots(bot, vendor, slot, line.item, lots);
         uint32 const paid = moneyBefore > bot->GetMoney() ? moneyBefore - bot->GetMoney() : 0;
+        if (line.need < needs.needs.size())
+            SpendFunded(botAI, needs.needs[line.need], paid);
         if (!bought && tool)
         {
             toolRow(Professions::Choice::Skip, Professions::Reason::Access, line.copper);
@@ -287,7 +321,7 @@ void ShopAtVendor(PlayerbotAI* botAI, Creature* vendor, bool repaired)
 
         if (tool)
         {
-            toolRow(Professions::Choice::Tool, Professions::Reason::Access, paid);
+            toolRow(toolChoice, Professions::Reason::Access, paid);
             continue;
         }
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "buy", line.due ? "stock_low" : "top_up",
@@ -300,8 +334,49 @@ void ShopAtVendor(PlayerbotAI* botAI, Creature* vendor, bool repaired)
 
     // The riding need's mount, when this vendor sells it (WU14), with the gold the stock left: MountAtVendor takes
     // this vendor's own mount for the bought rank, so any vendor of the errand may be the one
-    if (std::any_of(needs.needs.begin(), needs.needs.end(),
-                    [](UpkeepNeeds::Need const& need) { return need.kind == UpkeepKind::Riding; }))
-        MountAtVendor(botAI, vendor, index);
+    // A planned stop runs it without a need too: the money may be spent since the trip was planned
+    if (mountRank || std::any_of(needs.needs.begin(), needs.needs.end(),
+                                 [](UpkeepNeeds::Need const& need) { return need.kind == UpkeepKind::Riding; }))
+        MountAtVendor(botAI, vendor, index, mountRank);
+}
+
+// Loadouts WLO6b (PLAN 3.5): the PvP vendor's part of the visit. Each due PvP gear need (the pick's item, its vendor
+// known, the funded gold) that this vendor or one beside it sells at the pick's price (PvpGearMgr::VendorsOf) is queued
+// as one world-thread purchase into the PvP set; the operation rechecks every cost and writes the rows. Nothing here
+// buys or moves an item (the store is the world thread's)
+void PvpAtVendor(PlayerbotAI* botAI, Creature* vendor)
+{
+    PvpGearMgr const& mgr = PvpGearMgr::Instance();
+    std::shared_ptr<Planner::UpkeepIndex const> const index =
+        Planner::UpkeepIndexReady() ? Planner::CurrentUpkeepIndex() : nullptr;
+    if (!index || !mgr.IsPvpVendor(vendor->GetEntry()))
+        return;
+
+    std::shared_ptr<UpkeepNeeds::VisitNeeds const> const visit = ErrandNeeds(botAI, index);
+    for (UpkeepNeeds::Need const& need : visit->needs.needs)
+    {
+        if (!UpkeepNeeds::PvpErrandDue(need))
+            continue;
+
+        // This vendor, or a PvP vendor beside it within reach (the next one at the same counter: Orgrimmar's and
+        // Stormwind's PvP vendors stand a few yards apart), so one visit buys every due pick sold there
+        std::vector<uint32> const& sellers = mgr.VendorsOf(need.item);
+        Creature* seller =
+            std::find(sellers.begin(), sellers.end(), vendor->GetEntry()) != sellers.end() ? vendor : nullptr;
+        for (std::size_t i = 0; !seller && i < sellers.size(); ++i)
+            seller = botAI->GetBot()->FindNearestCreature(sellers[i], INTERACTION_DISTANCE);
+        if (!seller)
+            continue;
+
+        LoadoutRules::BuyChoice choice;
+        choice.entry = need.item;
+        choice.slot = need.gearSlot;
+        choice.gain = need.gain;
+        choice.cost.honor = need.honor;
+        choice.cost.arenaPoints = need.arenaPoints;
+        choice.cost.gold = static_cast<uint32>(need.copper);
+        choice.vendor = seller->GetEntry();
+        Loadout::QueuePurchase(botAI->GetBot(), seller->GetGUID(), choice);
+    }
 }
 }  // namespace NewRpgInternal

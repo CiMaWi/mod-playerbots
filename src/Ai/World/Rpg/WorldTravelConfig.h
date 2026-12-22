@@ -19,8 +19,6 @@ struct WorldTravelConfig
 {
     // A remaining teleport is skipped while a real player is within this many yards of the bot or the destination
     uint32 SightYards = 300;
-    // Corpse runs that may fail (the bot dies again first) before a dead bot uses the spirit healer
-    uint32 CorpseRunFailures = 2;
     // Seconds a destination given up after a Stuck event is not walked to again
     uint32 StuckAvoidSeconds = 600;
     // Route search (RouteRules.h): worker threads and the cost factor of an edge flagged by a Stuck event
@@ -32,7 +30,12 @@ struct WorldTravelConfig
     WorldTravel::SlotBandTable SlotBands = WorldTravel::DEFAULT_SLOT_BANDS;
     std::string SlotsLootPerHour = "15,20,25,25,30";
     std::string SlotsTripMinutes = "10,10,8,8,6";
-    std::string SlotsEarnCopperPerMinute = "30,100,250,500,1000";
+    std::string SlotsEarnCopperPerMinute = "80,260,250,500,1000";
+    // A bot's own earning rate within these percents of its band's, and the half-life of its income record (economy
+    // EC3; ItemWorthRules.h AddIncome, CurrentRates): one value for every band (EC4)
+    std::string SlotsEarnFloorPercent = "50";
+    std::string SlotsEarnCeilingPercent = "200";
+    std::string SlotsEarnHalfLifeHours = "4";
     std::string BagsHorizonHours = "20,30,40,40,100";
     // Percent of the money reserve (repairs, training, travel, ammo, guild) kept before buying a bag
     uint32 BagThriftPercent = 100;
@@ -44,12 +47,11 @@ struct WorldTravelConfig
     uint32 ErrandNextStopMinutes = 30;
     // WT11a: the test switch for `.playerbots traits <bot> set|reroll` (labs only)
     bool TraitsAllowEdit = false;
-    // WT12a: the planner's workers (read at startup), how often a bot's snapshot is renewed at the latest, and when a
-    // result is stale (older, or the bot moved further from where the snapshot was taken)
-    uint32 PlannerThreads = 2;
-    uint32 PlannerSnapshotMinutes = 5;
-    uint32 PlannerStaleSeconds = 30;
-    uint32 PlannerRecheckYards = 100;
+    // WT12a: the planner's workers (read at startup; idle ones cost nothing, and 2 could not serve 5000 bots)
+    uint32 PlannerThreads = 16;
+    // Questing WQ6b: how long a planner goal's key stays blocked after its goal ended without progress or its start
+    // was refused (a changed quest log lifts the block sooner)
+    uint32 PlannerBlockMinutes = 10;
     // WT12b: how often the live crowding data for the planner is rebuilt
     uint32 CrowdingRefreshSeconds = 5;
 };
@@ -59,5 +61,9 @@ struct ConfigFamily;
 
 // The config table family (WorldTravelConfig.cpp)
 extern ConfigFamily<WorldTravelConfig> const WorldTravelFamily;
+
+// The one instance (WorldTravelConfig.cpp), filled by the config walk. Only PlayerbotAIConfig's constructor calls this:
+// readers use sPlayerbotAIConfig.WorldTravel.
+WorldTravelConfig& WorldTravelConfigStorage();
 
 #endif

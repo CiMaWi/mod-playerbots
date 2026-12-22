@@ -8,26 +8,101 @@
 #define PLAYERBOTS_PLANNERBOTSTATE_H
 
 #include <memory>
+#include <utility>
+#include <vector>
 
 #include "Define.h"
+#include "StallNet.h"
 
 namespace Planner::GoalApply
 {
 struct BotGoals;  // GoalInterface.h
 }
 
+namespace Planner::QuestFields
+{
+class KillValues;  // KillValues.h
+}
+
 namespace Planner
 {
 // The planner's view of the bot (PlayerbotAI::planner; Planner::PlannerHook, PlannerService.cpp); a reset
 // starts it fresh, which only costs a new snapshot (StatusEnd::ResetOf)
+// Why a job is asked for (BotState::AskPlan). The planner counts its jobs by it (`planner status`, the PerfMonitor
+// rows `planner ask <word>`), so a night shows which asks could be saved
+enum Ask : uint8
+{
+    ASK_SITUATION = 1 << 0,   // level, zone, life or group changed, or a place the plan rests on (SituationChanged)
+    ASK_STATUS_END = 1 << 1,  // a status ended and left the bot idle
+    ASK_OTHER = 1 << 2,       // a due stop the snapshot left out, a test's order, the bridge's resume, a quest ready
+    ASK_STALL = 1 << 3,       // questing-4 QU35: the stall net (StallNet.h), no progress for STALL_MINUTES
+};
+
+// A job's class, one a job: the bot's first, else the strongest reason it was asked for (questing-4 QU35: every job is
+// asked for at a moment; no clock asks one)
+enum class AskClass : uint8
+{
+    First,
+    Situation,
+    Other,
+    StatusEnd,  // nothing but a status's end asked for it
+    Stall,      // questing-4 QU35: the stall net asked for it (ASK_STALL)
+    Count
+};
+
+inline AskClass AskClassOf(bool first, uint8 why)
+{
+    if (first)
+        return AskClass::First;
+    if (why & ASK_SITUATION)
+        return AskClass::Situation;
+    if (why & ASK_STALL)
+        return AskClass::Stall;
+    if (why & ASK_OTHER)
+        return AskClass::Other;
+    return why & ASK_STATUS_END ? AskClass::StatusEnd : AskClass::Other;
+}
+
 struct BotState
 {
-    uint32 stateVersion{0};    // counts the bot's situation changes; a result of an older version is not used
-    uint32 stateKey{0};        // level, zone, life and group as last seen
+    uint32 stateVersion{0};  // counts the bot's situation changes; a result of an older version is not used
+    uint32 stateKey{0};      // level, zone, life and group as last seen
+    // The group purpose's part of the state key (groups and guilds WS1a), read again only when the purpose view's
+    // generation or the bot's group changed
+    uint32 purposeGeneration{0};
+    uint32 purposeGroup{0};
+    uint32 purposeBits{0};
+    // Assembly's offers (groups and guilds WS12c): the inbox generation last looked at, the signature of the bot's
+    // offers then (a change plans again), and the offers it answered, (asker, serial): each is answered once and left
+    // out of its next situations; the ones gone from its inbox are dropped
+    uint32 offerGeneration{0};
+    uint64 offerSignature{0};
+    std::vector<std::pair<uint32, uint32>> offersAnswered;
     uint32 lastSnapshotMs{0};  // 0 = none yet
+    uint32 jobVersion{0};      // the state version the job that is out was asked at
     bool snapshotDue{true};    // the situation changed or a goal ended since the last snapshot
-    bool pending{false};       // a job is out; its result is taken before the next one is submitted
+    // A job is out. Its result is taken before the next one is submitted, unless the situation changed since: that
+    // result would be refused, so the next job goes out at once and takes its place in the queue (PlannerHook)
+    bool pending{false};
+    bool spareNoted{false};              // the job out or due is counted as asked for while the goal went on (OnIdle)
+    uint8 dueWhy{0};                     // Ask bits since the last job
+    AskClass jobClass{AskClass::First};  // of the job that is out
+    // Questing-4 QU34: breaking moments since the last plan taken (GoalApply::OrderAtPlan): the order reported its node
+    // as seen empty (questing-3 QT30, NodeSeenEmpty), the bot died (PlannerHook)
+    bool emptied{false};
+    bool died{false};
+    bool stalled{false};  // questing-4 QU35: the stall net asked (StepStallNet), a breaking moment too
+    StallNet stallNet;    // its window
     std::shared_ptr<Planner::GoalApply::BotGoals> goals;  // the goal and plan of a planner bot (WT16)
+    // Questing-2 QS25b: what a kill or use of each kind is worth to the bot's open needs, built from them on its thread
+    // (NewRpgInternal::KeepKillValues); null: none built yet
+    std::shared_ptr<Planner::QuestFields::KillValues const> killValues;
+
+    void AskPlan(uint8 why)
+    {
+        snapshotDue = true;
+        dueWhy |= why;
+    }
 };
 }  // namespace Planner
 

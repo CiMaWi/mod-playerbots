@@ -13,9 +13,9 @@
 #include <variant>
 
 #include "CellImpl.h"
-#include "CensusMgr.h"
 #include "Creature.h"
 #include "DBCStores.h"
+#include "EventLog.h"
 #include "GameTime.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
@@ -34,6 +34,7 @@
 #include "SharedDefines.h"
 #include "Spell.h"
 #include "SpellInfo.h"
+#include "Steering.h"
 #include "UpkeepIndex.h"
 #include "UpkeepNeedRules.h"
 #include "UpkeepRules.h"
@@ -89,7 +90,8 @@ SpellCastResult CastTame(Player* bot, NewRpgInfo::ErrandStop& stop, Creature* be
     if (bot->GetVictim())
         bot->AttackStop();
     bot->SetSelection(beast->GetGUID());
-    bot->SetFacingToObject(beast);
+    if (!Steering::Refuses(bot, Steering::Raw::Turn))
+        bot->SetFacingToObject(beast);
     SpellCastResult const result = bot->CastSpell(beast, UpkeepNeeds::SPELL_TAME_BEAST, false);
     if (result != SPELL_CAST_OK)
         return result;
@@ -164,7 +166,7 @@ bool RecastTameInFight(Player* bot, NewRpgInfo::ErrandStop& stop)
     }
     if (bot->IsFalling() || bot->HasUnitState(UNIT_STATE_CONTROLLED))
         return true;
-    if (bot->isMoving())
+    if (bot->isMoving() && !Steering::Refuses(bot))
         bot->StopMoving();
     // Out of range or still moving after a knockback: tried again on the next update, until TAME_RECAST_MS
     CastTame(bot, stop, beast);
@@ -270,6 +272,25 @@ Creature* NearestTameable(Player* bot, uint32 entry, bool familyRule = false)
 // spawn-group respawn mode keeps no creature for it). A wait that fits the budget is armed on the stop and writes the
 // row tame/wait (value its seconds; alternatives the respawn's seconds, the seconds waited before, wanted 1 for the
 // long budget). True while it waits
+// The spawn ids of each tameable template, from the static creature data and built once on first use: the respawn
+// times are asked per spawn under the map's lock (Map::GetCreatureRespawnTime), since a chunk task may write the
+// map's respawn table meanwhile
+std::vector<ObjectGuid::LowType> const& TameSpawnIds(uint32 entry)
+{
+    static std::unordered_map<uint32, std::vector<ObjectGuid::LowType>> const index = []
+    {
+        std::unordered_map<uint32, std::vector<ObjectGuid::LowType>> built;
+        for (auto const& [spawnId, data] : sObjectMgr->GetAllCreatureData())
+            if (CreatureTemplate const* beast = sObjectMgr->GetCreatureTemplate(data.id);
+                beast && beast->IsTameable(true))
+                built[data.id].push_back(spawnId);
+        return built;
+    }();
+    static std::vector<ObjectGuid::LowType> const none;
+    auto const found = index.find(entry);
+    return found == index.end() ? none : found->second;
+}
+
 bool ArmTameWait(Player* bot, NewRpgInfo::ErrandStop& stop, uint32 now)
 {
     std::list<Creature*> beasts;
@@ -285,12 +306,13 @@ bool ArmTameWait(Player* bot, NewRpgInfo::ErrandStop& stop, uint32 now)
             UpkeepNeeds::TameSpawnStands(static_cast<uint8>(each->GetDefaultMovementType())))
             respawnS = UpkeepNeeds::TameFreeInS(respawnS, othersFight, each->GetRespawnTime(), gameNow);
     }
-    for (auto const& [spawnId, respawnAt] : bot->GetMap()->GetCreatureRespawnTimes())
+    for (ObjectGuid::LowType const spawnId : TameSpawnIds(stop.tameEntry))
     {
         CreatureData const* data = sObjectMgr->GetCreatureData(spawnId);
-        if (data && data->id == stop.tameEntry && data->mapid == bot->GetMapId() &&
-            UpkeepNeeds::TameSpawnStands(data->movementType) &&
-            bot->GetExactDist2d(data->posX, data->posY) <= UpkeepNeeds::TAME_SEARCH_YARDS)
+        if (!data || data->mapid != bot->GetMapId() || !UpkeepNeeds::TameSpawnStands(data->movementType) ||
+            bot->GetExactDist2d(data->posX, data->posY) > UpkeepNeeds::TAME_SEARCH_YARDS)
+            continue;
+        if (time_t const respawnAt = bot->GetMap()->GetCreatureRespawnTime(spawnId))
             respawnS = UpkeepNeeds::TameFreeInS(respawnS, false, respawnAt, gameNow);
     }
     if (respawnS == UpkeepNeeds::TAME_FREE_NONE)
@@ -376,8 +398,9 @@ TameStep TameAtBeast(PlayerbotAI* botAI, NewRpgInfo::ErrandStop& stop)
             uint32 const family = info ? info->family : 0;
             std::string const word = FamilyWord(family);
             // After a stable swap (WU21c) the source says so; the old pet's entry is the row's alternative stabled
-            EventLog::Emit(bot, Upkeep::EVENT_PET_TAMED, stop.tameStabled ? "stabled" : word.c_str(), pet->GetEntry(),
-                           int64(pet->GetLevel()));
+            EventLog::Emit(bot, EventLog::EventType::PetTamed, stop.tameStabled ? "stabled" : word.c_str(),
+                           pet->GetEntry(), int64(pet->GetLevel()));
+            Planner::NoteOwnStopDone(botAI);
             WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "tame", "tamed",
                                static_cast<float>(pet->GetLevel()),
                                {{"tries", static_cast<float>(stop.tameTries)},
@@ -430,7 +453,7 @@ TameStep TameAtBeast(PlayerbotAI* botAI, NewRpgInfo::ErrandStop& stop)
         bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
         return TameStep::Busy;
     }
-    if (bot->isMoving())
+    if (bot->isMoving() && !Steering::Refuses(botAI))
     {
         bot->StopMoving();
         return TameStep::Busy;
@@ -513,7 +536,8 @@ StableStep StableAtMaster(PlayerbotAI* botAI, Creature* master, NewRpgInfo::Erra
     };
     if (!swap)
         return skip("stable_none", 0.0f);
-    if (!swap->due)
+    // The swap spends the share the trip's plan gave it (PN32)
+    if (!swap->due || swap->funded < swap->copper)
         return skip("stable_gold", static_cast<float>(swap->copper));
     if (!live)
         return skip("stable_pet", 0.0f);
@@ -544,6 +568,7 @@ StableStep StableAtMaster(PlayerbotAI* botAI, Creature* master, NewRpgInfo::Erra
                                       [oldNumber](Optional<PetStable::PetInfo> const& slot)
                                       { return slot && slot->PetNumber == oldNumber; });
     uint32 const paid = moneyBefore > bot->GetMoney() ? moneyBefore - bot->GetMoney() : 0;
+    SpendFunded(botAI, *swap, paid);
     if (!oldNumber || !inStable || after.CurrentPet || bot->GetPet())
         return skip("stable_failed", static_cast<float>(paid));
 

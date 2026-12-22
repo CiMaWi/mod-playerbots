@@ -13,7 +13,7 @@
 #include <vector>
 
 #include "RouteTypes.h"
-#include "StatusEndRules.h"
+#include "StatusEndTypes.h"
 #include "TravelCrossingTypes.h"
 #include "TravelLifecycleTypes.h"
 #include "TravelWalkTypes.h"
@@ -35,6 +35,7 @@ enum class Act : std::uint8_t
     UseObject,         // use the static portal leg's object at its node, as a player clicks it
     TalkFlightMaster,  // at the flight master of the leg's start: learn the node, pay, take off
     UseHearth,         // the hearthstone leg: cast it (wait for the cooldown and the cast)
+    CastTeleport,      // the class teleport leg: cast its spell (wait for the cooldown and the cast)
     Ride,              // in flight (a cross-map flight continues)
     Mount,             // a fly leg: mount a mount that flies here, where the bot stands
     Fly,               // a fly leg: MoveTo(target) with its z on the flying mount (no path generation in the air)
@@ -56,7 +57,7 @@ enum class FailReason : std::uint8_t
     Timeout,      // the leg took longer than its timeout
     WrongMap,     // the bot is on a map the leg does not run on
     Stuck,        // MoveFarTo gave the waypoint up
-    Portal,       // the area trigger or the portal object did not take the bot through
+    Portal,       // the area trigger or the portal object is not where the leg needs it (UsePortal, UseStaticPortal)
     Fare,         // the purse does not pay the flight
     Landing,      // the flight ended away from the leg's end
     Unsupported,  // a leg type the follower does not run (none since WT19)
@@ -73,37 +74,47 @@ enum class FailReason : std::uint8_t
     NoWalk,   // a walk off the graph: the navmesh probe found no real path when the bot started it (WT56): refused
     // WT70c (WT.53): the stop has no stored crossing row, or the vessel seen has no mesh: no ride (before any walk)
     NoCrossing,
-    CrossingFailed  // WT70c: every stored boarding row of the stop failed while the vessel stood
+    CrossingFailed,  // WT70c: every stored boarding row of the stop failed while the vessel stood
+    Teleport,        // a class teleport leg (PA117g): its cast was refused, or the leg ran out of time where it began
+    Moved,      // a near teleport landed beyond a direct walk from the walk's last order (pathing PA115e): a replan
+    NoArrival,  // a portal leg's time ran out before the bot stood at its arrival (PortalArrived, pathing PA164)
+    // awareness AS18c (AS.33, AS.55): the walk found no way round a creature on it (Steering::TakeBlocked): the
+    // stretch is given up, its graph link or the piece from the bot's spot (BlockedFrom)
+    WayBlocked
 };
 
-// Transport event sources (EventLog::Emit(bot, TRANSPORT_EVENT_TYPE, TransportSource(event), entry, amount)), id = the
+// Transport event sources (EventLog::Emit(bot, EventType::Transport, TransportSource(event), entry, amount)), id = the
 // transport's gameobject entry. Amounts: attempt = seconds of the walk to the dock point, boarded = seconds waited
 // there, arrived, leave and back = seconds aboard, missed = the leg's misses so far, stuck_aboard = seconds since
 // the leave (or the off_first), no_exit = 0, off_first = the bound's seconds (the transport's period).
 // The sources that name a stored crossing row (cross, crossed, cross_failed, cross_cut, no_crossing) carry
 // TravelCrossing::EventAmount: stop * 100 + direction * 10 + seq; place = 1 taken, 0 stayed; off_deck = tenths of a
-// yard; fight = seconds fought aboard
+// yard; fight = seconds fought aboard; left = seconds since its off_first; stranded_hearth = 1 the hearthstone's cast
+// began, 0 it did not (no stone, or the core refused the cast)
 enum class TransportEvent : std::uint8_t
 {
     Attempt,  // the bot reached its first row's dock point
     Boarded,
-    Arrived,       // off the transport at the leg's end
-    Missed,        // the transport left the dock without the bot
-    Leave,         // aboard, the transport stands at the leg's end: the bot walks off
-    StuckAboard,   // the transport left the leg's end with the bot still aboard after a leave
-    NoExit,        // the far stop's leaving rows are all spent: the leg rides back
-    OffFirst,      // a pending trip operation waits until the bot is ashore
-    Lost,          // verified membership loss without a safe exit
-    Back,          // after a no_exit, off the transport where it boarded, by that stop's leaving rows
-    Cross,         // a crossing by a stored row was issued
-    Crossed,       // boarded or exited by it
-    CrossFailed,   // cancelled while the vessel stood: the row is spent
-    CrossCut,      // the vessel left during it
-    NoCrossing,    // no usable row, or a vessel without a mesh
-    Place,         // aboard: the place on the deck
-    OffDeck,       // a deck move ended off the vessel's mesh (the corner-cut watch)
-    Fight,         // the leg ended after a fight aboard
-    FollowTimeout  // a follower's owed ride ran out of the wait clock (WT70e)
+    Arrived,         // off the transport at the leg's end
+    Missed,          // the transport left the dock without the bot
+    Leave,           // aboard, the transport stands at the leg's end: the bot walks off
+    StuckAboard,     // the transport left the leg's end with the bot still aboard after a leave
+    NoExit,          // the far stop's leaving rows are all spent: the leg rides back
+    OffFirst,        // a pending trip operation waits until the bot is ashore
+    Lost,            // verified membership loss without a safe exit
+    Back,            // after a no_exit, off the transport where it boarded, by that stop's leaving rows
+    Cross,           // a crossing by a stored row was issued
+    Crossed,         // boarded or exited by it
+    CrossFailed,     // cancelled while the vessel stood: the row is spent
+    CrossCut,        // the vessel left during it
+    NoCrossing,      // no usable row, or a vessel without a mesh
+    Place,           // aboard: the place on the deck
+    OffDeck,         // a deck move ended off the vessel's mesh (the corner-cut watch)
+    Fight,           // the leg ended after a fight aboard
+    FollowTimeout,   // a follower's owed ride ran out of the wait clock (WT70e)
+    Left,            // ashore after a get-off without a trip (PA39b, DecideVesselLeave)
+    StrandedHearth,  // PA76 (G414): a rider that cannot get off takes its hearthstone (StrandedStep)
+    LetGo            // PA170: a bot leader let a car go for followers not at the dock yet (StepTransport)
 };
 
 // A Transport event for the follower to send (Trip::transportNotes)
@@ -118,6 +129,15 @@ struct Waypoint
 {
     Point at;
     std::uint32_t node{NO_NODE};  // the graph node at this point; NO_NODE for the bot's start or the goal
+};
+
+// PA117c: a walk leg's change in hand (TravelLegs::TakeLeave, TakeJoin): its route left for the goal, or joined at a
+// node ahead of its start
+enum class Shortcut : std::uint8_t
+{
+    None,
+    Leave,
+    Join
 };
 
 // A transport leg's transport as the follower's scan saw it (every TRANSPORT_SCAN_MS, on the bot's map only): the one
@@ -185,7 +205,7 @@ struct FollowCrossing
 };
 
 // What the current leg saw of the bot: follower ticks mounted, time in combat and deaths. The follower counts the
-// ticks; NoteLife counts combat (PlayerbotAI's engine changes) and deaths (CensusMgr's death hooks), because the
+// ticks; NoteLife counts combat (PlayerbotAI's engine changes) and deaths (WorldLogWriter's death hooks), because the
 // follower runs in neither the combat nor the dead engine
 struct LegRecord
 {
@@ -233,6 +253,36 @@ struct OffFirst
     // WT70c: the stop (its number) the vessel stood at last, and that stop's leaving rows spent (another stop: 0 again)
     std::uint32_t stop{TravelCrossing::NO_STOP};
     std::uint8_t spent{0};
+    // PA76 (G414): that stop's rows spent by a refused deck path, the stops whose rows were all refused so, and whether
+    // a crossing was issued on this get-off (StrandedStep)
+    std::uint8_t refused{0};
+    std::uint8_t boxed{0};
+    bool crossed{false};
+};
+
+// PA76 (G414): a rider that cannot get off. The get-offs given up in a row with every leaving row of a stop refused
+// by the deck path and no crossing issued, from one place aboard (StrandedStep); memory only, across trips
+struct Stranded
+{
+    std::uint64_t guid{0};
+    TravelCrossing::Spot offset{};
+    std::uint8_t giveUps{0};
+    bool told{false};  // the exit's row for a cast that did not begin was written
+};
+
+// The hearthstone as the bound sees it: ready, cooling (or a cast under way), missing (or a test's nohearth)
+enum class Stone : std::uint8_t
+{
+    Ready,
+    Cooling,
+    Missing
+};
+
+enum class StrandedExit : std::uint8_t
+{
+    None,
+    Hearth,  // cast the hearthstone now
+    Missing  // the exit is due but there is no stone: nothing is done (its row once, NoteStrandedExit)
 };
 
 // A route's legs and the follower's place on them
@@ -248,6 +298,9 @@ struct Trip
     // walk: the walk off the graph between waypoints[next - 1] and waypoints[next] as probed on the navmesh (WT56;
     // StartLeg resets it)
     TravelWalk::PieceWalk piece;
+    // walk: the yards the probed walks off the graph of the waypoints passed on this leg ran beyond their straight
+    // lines (ProbedDetourYards, kept as StepLeg passes their waypoint; WalkTimeoutMs; StartLeg resets it)
+    float detourYards{0.0f};
     bool approached{false};     // portal: the bot reached the trigger's (object's) node; then it heads for that
     bool triggered{false};      // portal: the area trigger was sent (static portal: the object was used)
     bool taxiActivated{false};  // flight: the taxi was taken (fare paid)
@@ -265,22 +318,30 @@ struct Trip
     char const* mountWhy{""};
     // fly: the landing spot was checked for the open sky (NeedsLandingCheck, MoveLanding)
     bool landingChecked{false};
-    bool noFly{false};  // after a failed fly leg: later routes of the trip fly no more (Request::noFly)
     std::uint8_t replans{0};
-    std::uint8_t spotFails{0};         // takeoffs refused where the bot stood that replanned flying (AfterFailure)
-    std::vector<Point> noTakeoffs;     // where the bot could not take off when a route was asked (NextRequest)
-    std::uint8_t resubmits{0};         // route requests asked again after a late or lost answer (Resubmit)
-    std::vector<std::uint32_t> avoid;  // after stuck walks: nodes later routes neither start nor end at (NoteStuck)
-    bool noDirect{false};              // after a stuck walk towards the goal: no straight walk from the bot to it
-    // after walks off the graph the navmesh refused (NoteWalkRefused): their ends, which later routes do not walk
-    std::vector<std::pair<Point, Point>> avoidWalks;
+    std::uint8_t spotFails{0};  // takeoffs refused where the bot stood that replanned flying (AfterFailure)
+    std::uint8_t resubmits{0};  // route requests asked again after a late or lost answer (Resubmit)
     bool stuckSeen{false};
-    Point stuckAt;           // the waypoint of the trip's last stuck walk
-    LegRecord record;        // the current leg's (StartLeg starts it anew)
-    std::uint8_t deaths{0};  // on the whole trip
-    // After deaths on a walk (NoteDeath) or a timed-out transport leg (NoteTransportTimeout): graph edges later
-    // routes do not use (this bot's trip only)
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> avoidEdges;
+    Point stuckAt;           // the waypoint of the trip's last stuck walk (StuckAgain)
+    bool endRefused{false};  // a walk to the trip's own end was refused on this trip (EndRefused), at endRefusedAt
+    Point endRefusedAt;
+    // PA117c (TravelLegs::AskLeave, AskJoin): the waypoint (index in waypoints; 0: none) the leave and the join were
+    // last asked at on the leg in hand; the change taken on it, at waypoint shortcutAt, with the last graph node a
+    // leave did not walk onto or the node a join reached, and the graph nodes it skipped (StartLeg resets these);
+    // whether a leave's or a join's walk failed on this trip (ShortcutFailed: then none is taken again, the replan's
+    // routes included)
+    std::uint32_t leaveAsked{0};
+    std::uint32_t joinAsked{0};
+    Shortcut shortcut{Shortcut::None};
+    std::uint32_t shortcutAt{0};
+    std::uint32_t shortcutNode{NO_NODE};
+    std::uint32_t shortcutSkipped{0};
+    bool leaveFailed{false};
+    bool joinFailed{false};
+    LegRecord record;         // the current leg's (StartLeg starts it anew)
+    std::uint8_t deaths{0};   // on the whole trip
+    bool goalWritten{false};  // the trip decision with the goal was written (TakeStartRows)
+    bool started{false};      // the Travel start event was written (TakeStartRows)
     // Transport legs (StartLeg resets them; the notes stay until the follower sends and clears them)
     Boarding boarding{Boarding::Approach};
     TransportSight sight;          // the last scan
@@ -303,6 +364,10 @@ struct Trip
     std::uint32_t posedMs{0};
     // WT70d-b: the bot's followers were woken as this transport leg started (once per leg; StartLeg resets it)
     bool followersWoken{false};
+    // PA170 (design case 3 rule 2): the bot lets the car at the dock go for its followers (carHeld), or let one go and
+    // boards the next whatever happens (carLetGo). StartLeg resets both
+    bool carHeld{false};
+    bool carLetGo{false};
     // WT70c round 2: when the last scan was taken; the tracked crossing (issued at crossMs, 0: none; its event amount)
     // and its end without success, whose verdict waits for the next scan (cancelled: the vessel still at the pose
     // spends the row, gone it was cut); the from-stop's leaving rows spent on the way back (Boarding::Back); whether
@@ -328,6 +393,8 @@ struct Trip
     Act lastAct{Act::Wait};
     Point lastTarget;
     std::uint32_t lastActMs{0};
+    // The idle follower's trace (Engine::DoNextAction, pathing PA58a, G183): when it last wrote its line
+    std::uint32_t idleTraceMs{0};
 };
 
 // The route request the follower waits for (the bot's latest; RouteService answers older ones too)

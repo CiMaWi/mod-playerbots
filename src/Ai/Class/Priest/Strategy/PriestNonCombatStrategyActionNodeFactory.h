@@ -64,9 +64,10 @@ private:
     }
     static ActionNode* renew_on_party([[maybe_unused]] PlayerbotAI* botAI)
     {
+        // I-CC4 (CF.161): a priest below Renew's level heals out of combat with Lesser Heal
         return new ActionNode("renew on party",
                               /*P*/ { NextAction("remove shadowform") },
-                              /*A*/ {},
+                              /*A*/ { NextAction("lesser heal on party") },
                               /*C*/ {});
     }
     static ActionNode* greater_heal([[maybe_unused]] PlayerbotAI* botAI)
@@ -131,6 +132,33 @@ private:
                               /*P*/ { NextAction("remove shadowform") },
                               // /*A*/ { NextAction("flash heal on party") },
                               /*A*/ {},
+                              /*C*/ {});
+    }
+};
+
+class CurePriestStrategyActionNodeFactory : public NamedObjectFactory<ActionNode>
+{
+public:
+    CurePriestStrategyActionNodeFactory()
+    {
+        creators["abolish disease"] = &abolish_disease;
+        creators["abolish disease on party"] = &abolish_disease_on_party;
+    }
+
+private:
+    static ActionNode* abolish_disease([[maybe_unused]] PlayerbotAI* botAI)
+    {
+        return new ActionNode("abolish disease",
+                              /*P*/ {},
+                              /*A*/ {NextAction("cure disease")},
+                              /*C*/ {});
+    }
+
+    static ActionNode* abolish_disease_on_party([[maybe_unused]] PlayerbotAI* botAI)
+    {
+        return new ActionNode("abolish disease on party",
+                              /*P*/ {},
+                              /*A*/ {NextAction("cure disease on party")},
                               /*C*/ {});
     }
 };

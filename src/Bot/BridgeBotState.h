@@ -87,7 +87,8 @@ struct BotStateFacts
     std::string mountName;
     // LC7: the bot's recent deeds from its record, newest first, one in-world sentence each (RecordWords.h Deeds)
     std::vector<std::string> deeds;
-    // LCB4: further state keys, one row each (StateKey); the bridge module forwards them with no edit. None yet.
+    // LCB4: further state keys, one row each (StateKey); the bridge module forwards them with no edit. Groups-2 GR20:
+    // purpose, aim, wish and wish_state, text each, only while it has a value (BridgeGroupTopic.h GroupKeys).
     std::vector<StateKey> open;
 };
 
@@ -119,7 +120,12 @@ enum class BotStateTopic : uint8_t
     What,   // (BridgeLookupRules.h builds the lines; the one parameter of each is a name)
     Zone,
     Mounts,  // LC18c: the bot's riding and mounts; the crafts it has and what they make (BridgeOwnRules.h)
-    Recipes
+    Recipes,
+    Professions,  // WR18: the professions the bot has, how far it is, what it works towards and lacks
+                  // (BridgeProfessionsTopic.h)
+    Auction,      // WA9: what the bot has listed and at what price, what it looks for, its open bids
+                  // (BridgeAuctionTopic.h)
+    Group  // groups-2 GR20: the bot's group, the purpose it serves, a company's aim, its wish (BridgeGroupTopic.h)
 };
 
 // One raw entry of a topic; the bridge module filters, cuts and names the fields. Times are seconds.
@@ -132,15 +138,15 @@ enum class BotStateTopic : uint8_t
 //               spellbook, no higher rank known), highest spell level first
 //   Plan (8):   code 0 goal: name = kind word (none without a goal), value = seconds in, extra = seconds planned;
 //               code 1 source: planner, bridge or group; code 2 reason: words (without a goal: not_planner,
-//               paused, planning, idle or the last fallback word); code 3 a next circuit stop: name = its first open
+//               paused, planning, idle or the last fallback word); code 3 a next route order: name = its first open
 //               quest's title, value = open tasks there, extra = yards
 //   Options (5): name = kind, reason and trait words, value = value per minute, extra = seconds, code 1 = the goal
 //               pursued now; empty out of the planner's scope or before a plan
 //   Route (12): to the argument (a place name or "x,y,z,map"): code 0 total: name = place word, value = seconds,
 //               extra = fare copper; code 1 legs in order: name = walk, portal, flight, transport or hearth, value =
 //               seconds, extra = fare; code 2 failed: name = unknown_place, graph_not_ready, no_route, ...
-//   QuestPlan (12): one row per circuit quest in walking order: name = title, value = quest id, code 0 take at a
-//               giver, 1 task (extra = task points), 2 turn in, 3 carried to another hub, 4 deferred
+//   QuestPlan (12): one row per quest route quest in walking order: name = title, value = quest id, code 0 take at
+//               a giver, 1 task (extra = task points), 2 turn in (codes 3 carried, 4 deferred went with the circuit)
 //   Bags (12):  code 0 free: value = free slots, extra = all slots; code 1 the next sell stop and code 2 a bag
 //               purchase from the plan: name = reason word, value = seconds, extra = vendor or item; code 3 mail
 //               waiting: value = unopened mails; code 4 mail seen: value = copper worth left there; code 5 mail
@@ -167,6 +173,19 @@ enum class BotStateTopic : uint8_t
 //               newest first (at most three): name = item, value = seconds ago; code 3 lacks for its role (at most
 //               two): name = demand slot word, value = units short; code 4 provided (a bot that keeps no stock of
 //               its own: the only lacks entry). Item names come without digits.
+//   Professions (8): text = one sentence; code 0 provided (a bot the rules do not govern: the only entry), 1 none (no
+//               profession), 2 a profession: name = its name, text = rank word and what it works towards; code 3
+//               lacks, only when the chosen stretch lacks something: text = the kinds. No number, no copper.
+//   Auction (8): text = one sentence; code 0 provided (a bot the rules do not govern: the only entry), 1 none (no
+//               listing, no want, no bid); code 2 listed (at most four): name = item, value = count, extra = its price
+//               in copper (the buyout, else the start bid); code 3 wants (at most three): name = item, value = units,
+//               extra = the most it pays per unit in copper; code 4 bids, only when one is open: value = open, extra
+//               = the most it holds. Its own prices only, never a house's current offer; money in the text is worded.
+//   Group (8):  text = one sentence; code 0 none (no group); code 1 a member, in group order (at most five): name,
+//               value = level, extra = class id, the text its class and role words, a player, the leader; code 2
+//               the purpose it serves: name = kind word; code 3 a company's aim: name = questing or the elite
+//               quest's title, value = its quest id; code 4 the bot's wish, code 5 its suggestion (a wish that is the
+//               group's choice): name = kind word, the text its reason and state words.
 // No topic carries a trait value or the hidden PvP skill: traits appear only as words. No text holds a number.
 struct BotStateItem
 {

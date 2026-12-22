@@ -5,6 +5,9 @@
  */
 
 #include "RandomPlayerbotFactory.h"
+#include "ArenaTeamConfig.h"
+#include "LadderConfig.h"
+#include "LoneKeys.h"
 #include "PlayerbotsDatabase.h"
 #include "AccountMgr.h"
 #include "ArenaSeasonMgr.h"
@@ -13,6 +16,7 @@
 #include "BotKind.h"
 #include "BotProfileMgr.h"
 #include "BotStores.h"
+#include "ContentLocks.h"
 #include "CharacterCache.h"
 #include "DBCStores.h"
 #include "ObjectAccessor.h"
@@ -28,6 +32,7 @@
 #include "Playerbots.h"
 #include "Population.h"
 #include "PopulationPolicy.h"
+#include "PopulationStream.h"
 #include "RaceMgr.h"
 #include "Random.h"
 #include "RandomPlayerbotMgr.h"
@@ -101,8 +106,9 @@ std::vector<uint32> RefillLimits(std::vector<std::pair<uint32, uint32>> const& a
     // CalculateTotalAccountCount has it
     uint32 const ladderPool =
         sPlayerbotAIConfig.Ladder.Role == LADDER_ROLE_MAIN ? 2 * sPlayerbotAIConfig.Ladder.PoolTeams : 0;
-    uint32 const target =
-        PopulationPolicy::RefillTarget(Population::RosterBotCount(sPlayerbotAIConfig.MaxRandomBots), held, ladderPool);
+    // While the level-1 stream is on it fills the roster: a start makes none of it (GP13)
+    uint32 const target = PopulationPolicy::RefillTarget(Population::RosterBotCount(sPlayerbotAIConfig.MaxRandomBots),
+                                                         held, ladderPool, Population::StreamOn());
 
     std::vector<uint32> const plan = PopulationPolicy::RefillPlan(list, true, target, FactoryCharactersPerAccount);
     uint32 making = 0;
@@ -113,8 +119,9 @@ std::vector<uint32> RefillLimits(std::vector<std::pair<uint32, uint32>> const& a
     uint32 const slots = rosterAccounts * FactoryCharactersPerAccount;
     LOG_INFO("playerbots",
              "[Population] startup refill capped at the roster (Rotation on): {} characters on {} "
-             "roster accounts, target {}, making {}, {} slots spare for a resize",
-             held, rosterAccounts, target, making, slots > held + making ? slots - held - making : 0);
+             "roster accounts, target {}, making {}, {} slots spare for a resize{}",
+             held, rosterAccounts, target, making, slots > held + making ? slots - held - making : 0,
+             Population::StreamOn() ? "; the level-1 stream fills the roster" : "");
     return plan;
 }
 }  // namespace
@@ -198,31 +205,54 @@ bool RandomPlayerbotFactory::IsValidRaceClassCombination(uint8 race, uint8 cls, 
     return info != nullptr;
 }
 
-Player* RandomPlayerbotFactory::CreateRandomBot(WorldSession* session, uint8 cls, std::unordered_map<NameRaceAndGender, std::vector<std::string>>& nameCache)
+Player* RandomPlayerbotFactory::CreateRandomBot(
+    WorldSession* session, uint8 cls, std::unordered_map<NameRaceAndGender, std::vector<std::string>>& nameCache,
+    uint8 wantedRace)
 {
     LOG_DEBUG("playerbots", "Creating a new random bot for class: {}", cls);
-
-    const bool alliance = static_cast<bool>(urand(0, 1));
+    // GP20: no creation path makes a Death Knight while they may not be made
+    if (cls == CLASS_DEATH_KNIGHT && !DeathKnightMayBeMade())
+    {
+        LOG_ERROR("playerbots",
+                  "No Death Knight is made: Playerbots.DisableDeathKnightLogin, the expansion or the "
+                  "level cap forbids them");
+        return nullptr;
+    }
 
     std::vector<uint8> raceOptions;
-    for (uint8 race = RACE_HUMAN; race < sRaceMgr->GetMaxRaces(); ++race)
+    if (wantedRace)
     {
-        // skip disabled with config races
-        if ((1 << (race - 1)) & sWorld->getIntConfig(CONFIG_CHARACTER_CREATING_DISABLED_RACEMASK))
-            continue;
+        // The level-1 stream's pick (GP13): the race is given, its faction and name list follow
+        if (!((1 << (wantedRace - 1)) & sWorld->getIntConfig(CONFIG_CHARACTER_CREATING_DISABLED_RACEMASK)) &&
+            IsValidRaceClassCombination(wantedRace, cls, sWorld->getIntConfig(CONFIG_EXPANSION)))
+            raceOptions.push_back(wantedRace);
+    }
+    else
+    {
+        const bool alliance = static_cast<bool>(urand(0, 1));
 
-        // Try to get 50/50 faction distribution for random bot population balance.
-        // Without this check, races from the faction with more class options would dominate.
-        if (alliance == IsAlliance(race))
+        for (uint8 race = RACE_HUMAN; race < sRaceMgr->GetMaxRaces(); ++race)
         {
-            if (IsValidRaceClassCombination(race, cls, sWorld->getIntConfig(CONFIG_EXPANSION)))
-                raceOptions.push_back(race);
+            // skip disabled with config races
+            if ((1 << (race - 1)) & sWorld->getIntConfig(CONFIG_CHARACTER_CREATING_DISABLED_RACEMASK))
+                continue;
+
+            // Try to get 50/50 faction distribution for random bot population balance.
+            // Without this check, races from the faction with more class options would dominate.
+            if (alliance == IsAlliance(race))
+            {
+                if (IsValidRaceClassCombination(race, cls, sWorld->getIntConfig(CONFIG_EXPANSION)))
+                    raceOptions.push_back(race);
+            }
         }
     }
 
     if (raceOptions.empty())
     {
-        LOG_ERROR("playerbots", "No races are available for class: {}", cls);
+        if (wantedRace)
+            LOG_ERROR("playerbots", "Race {} is disabled or not available for class: {}", wantedRace, cls);
+        else
+            LOG_ERROR("playerbots", "No races are available for class: {}", cls);
         return nullptr;
     }
 
@@ -604,10 +634,17 @@ uint32 RandomPlayerbotFactory::CalculateTotalAccountCount()
     return calculatedTotal;
 }
 
+bool RandomPlayerbotFactory::DeathKnightMayBeMade()
+{
+    return PopulationPolicy::DeathKnightMayBeMade(
+        sPlayerbotAIConfig.DisableDeathKnightLogin, sWorld->getIntConfig(CONFIG_EXPANSION),
+        sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL), sWorld->getIntConfig(CONFIG_START_HEROIC_PLAYER_LEVEL));
+}
+
 uint32 RandomPlayerbotFactory::CalculateAvailableCharsPerAccount()
 {
-    // Death Knight availability according to their login eligibility, and if WotLK is enabled at all.
-    bool noDK = sPlayerbotAIConfig.DisableDeathKnightLogin || sWorld->getIntConfig(CONFIG_EXPANSION) != EXPANSION_WRATH_OF_THE_LICH_KING;
+    // Death Knight availability (GP20: the one rule of every creation path)
+    bool noDK = !DeathKnightMayBeMade();
 
     uint32 availableChars = noDK ? 9 : 10;
 
@@ -911,6 +948,10 @@ void RandomPlayerbotFactory::CreateRandomBots()
             if ((1 << (cls - 1)) & sWorld->getIntConfig(CONFIG_CHARACTER_CREATING_DISABLED_CLASSMASK))
                 continue;
 
+            // GP20: no Death Knight while they may not be made
+            if (cls == CLASS_DEATH_KNIGHT && !DeathKnightMayBeMade())
+                continue;
+
             Player* playerBot = factory.CreateRandomBot(session, cls, nameCache);
             if (!playerBot)
             {
@@ -1086,7 +1127,8 @@ bool RandomPlayerbotFactory::IsEligibleForBotArenaTeam(Player* bot)
             return false;
     }
 
-    return true;
+    return ContentLocks::ArenaTeamAllowed(ContentLocks::Current(), bot->GetLevel(), bot->getClass(),
+                                          sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL));
 }
 
 bool RandomPlayerbotFactory::SameArenaBracket(uint8 level, uint8 otherLevel)
@@ -1102,9 +1144,6 @@ void RandomPlayerbotFactory::AssignBotToArenaTeam(Player* bot)
         return;
 
     if (sPlayerbotAIConfig.DeleteRandomBotArenaTeams)
-        return;
-
-    if (bot->GetLevel() < 70)
         return;
 
     for (uint8 arenaSlot = ARENA_SLOT_2v2; arenaSlot <= ARENA_SLOT_5v5; ++arenaSlot)
