@@ -84,6 +84,13 @@
             "success": "BANK selftest: \\d+ checks, 0 failed \\(PASS\\)"
         },
         {
+            "file": "bot-circle-selftest.cpp",
+            "includes": [
+                "src/Bot"
+            ],
+            "success": "bot-circle selftest: \\d+ passed, 0 failed"
+        },
+        {
             "file": "bot-events-selftest.cpp",
             "includes": [
                 "src/Bot/Engine"
