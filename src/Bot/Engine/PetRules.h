@@ -61,23 +61,39 @@ struct AutocastFacts
     bool ableTank = false;    // a group member able to tank (ThreatAbleTank, CF.231)
     bool areaDamage = false;  // IsAreaDamage
     bool held = false;        // the bot's fight holds a unit under a breakable control (the attackers' held bit)
+    bool costsFocus = false;  // paid in focus, not a taunt
+    bool focusShort = false;  // FocusShort, asked only while the pet's taunt is on (KC.85)
 };
 
-// On, unless disabled; a taunt while an able tank fights; an area damage while the fight holds a unit
+// On, unless disabled; a taunt while an able tank fights; an area damage while the fight holds a unit; another focus
+// spell while the pet's taunt needs the focus
 inline bool Autocast(AutocastFacts const& facts)
 {
     if (facts.disabled)
         return false;
     if (facts.taunt && facts.ableTank)
         return false;
+    if (facts.costsFocus && facts.focusShort)
+        return false;
     return !(facts.areaDamage && facts.held);
 }
 
-// The rule's two inputs as one key, never 0 (0: nothing applied yet), so a trigger compares the last applied pair
-inline std::uint8_t Inputs(bool ableTank, bool held)
+inline constexpr std::uint32_t GROWL_FOCUS = 15;   // Growl at every rank
+inline constexpr std::uint32_t STRIKE_FOCUS = 25;  // Claw, Bite and Smack at every rank, which have no cooldown
+
+// A strike now would leave the pet's next Growl unpaid (KC.85)
+inline bool FocusShort(std::uint32_t focus) { return focus < GROWL_FOCUS + STRIKE_FOCUS; }
+
+inline constexpr std::uint8_t FOCUS_INPUT = 8;
+
+// The rule's three inputs as one key, never 0 (0: nothing applied yet), so a trigger compares the last applied ones
+inline std::uint8_t Inputs(bool ableTank, bool held, bool focusShort)
 {
-    return static_cast<std::uint8_t>(1 | (ableTank ? 2 : 0) | (held ? 4 : 0));
+    return static_cast<std::uint8_t>(1 | (ableTank ? 2 : 0) | (held ? 4 : 0) | (focusShort ? FOCUS_INPUT : 0));
 }
+
+// The focus input flips every few seconds: a change of it alone does not resend the pet bar
+inline bool ResendsBar(std::uint8_t applied, std::uint8_t now) { return (applied ^ now) != FOCUS_INPUT; }
 }  // namespace PetRules
 
 #endif

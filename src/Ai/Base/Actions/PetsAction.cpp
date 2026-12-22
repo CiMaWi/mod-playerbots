@@ -101,8 +101,9 @@ bool IsAreaDamage(SpellInfo const* spellInfo)
 }
 
 // The pet's autocast rule (CF.307 (1)): off for the disabled list; a taunt while an able tank fights (it pulls the
-// enemy off the tank); an area damage while the bot's fight holds a unit under a breakable control (it breaks it)
-bool ShouldAutocast(SpellInfo const* spellInfo, bool ableTank, bool held)
+// enemy off the tank); an area damage while the bot's fight holds a unit under a breakable control (it breaks it);
+// another focus spell while the pet's taunt needs the focus (KC.85)
+bool ShouldAutocast(SpellInfo const* spellInfo, bool ableTank, bool held, bool focusShort)
 {
     PetRules::AutocastFacts facts;
     facts.disabled =
@@ -111,7 +112,30 @@ bool ShouldAutocast(SpellInfo const* spellInfo, bool ableTank, bool held)
     facts.ableTank = ableTank;
     facts.areaDamage = IsAreaDamage(spellInfo);
     facts.held = held;
+    facts.costsFocus = spellInfo->PowerType == POWER_FOCUS && spellInfo->ManaCost > 0 && !facts.taunt;
+    facts.focusShort = focusShort;
     return PetRules::Autocast(facts);
+}
+
+// The pet's taunt is on and its focus short (KC.85); the focus first, so the pet's few spells are read only below it
+bool TauntNeedsFocus(Player* bot, bool ableTank)
+{
+    Pet* pet = bot->GetPet();
+    if (ableTank || !pet || !pet->IsAlive() || pet->getPowerType() != POWER_FOCUS ||
+        !PetRules::FocusShort(pet->GetPower(POWER_FOCUS)))
+        return false;
+
+    for (auto const& [spellId, petSpell] : pet->m_spells)
+    {
+        if (petSpell.state == PETSPELL_REMOVED)
+            continue;
+
+        SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
+        if (spellInfo && spellInfo->IsAutocastable() && IsTaunt(spellInfo))
+            return true;
+    }
+
+    return false;
 }
 
 // The fight's held bit (CF.307 (1)): the attackers value asked as every reader asks it (its scan at most once a
@@ -128,7 +152,7 @@ bool HeldInFight(PlayerbotAI* botAI)
     return held;
 }
 
-bool ToggleGuardianAutocast(Unit* guardian, bool ableTank, bool held)
+bool ToggleGuardianAutocast(Unit* guardian, bool ableTank, bool held, bool focusShort)
 {
     CharmInfo* charmInfo = guardian->GetCharmInfo();
     if (!charmInfo)
@@ -146,7 +170,7 @@ bool ToggleGuardianAutocast(Unit* guardian, bool ableTank, bool held)
         if (!spellInfo || !spellInfo->IsAutocastable())
             continue;
 
-        bool const shouldApply = ShouldAutocast(spellInfo, ableTank, held);
+        bool const shouldApply = ShouldAutocast(spellInfo, ableTank, held, focusShort);
         if (shouldApply == (state == ACT_ENABLED))
             continue;
 
@@ -159,7 +183,7 @@ bool ToggleGuardianAutocast(Unit* guardian, bool ableTank, bool held)
     return toggled;
 }
 
-bool TogglePetAutocast(Pet* pet, bool ableTank, bool held)
+bool TogglePetAutocast(Pet* pet, bool ableTank, bool held, bool focusShort)
 {
     // Drop autocast entries for spells the pet no longer knows, such as ranks left from setup at a lower level.
     std::erase_if(pet->m_autospells, [pet](uint32 autospellId) { return !pet->HasSpell(autospellId); });
@@ -175,7 +199,7 @@ bool TogglePetAutocast(Pet* pet, bool ableTank, bool held)
         if (!spellInfo || !spellInfo->IsAutocastable())
             continue;
 
-        bool shouldApply = ShouldAutocast(spellInfo, ableTank, held);
+        bool shouldApply = ShouldAutocast(spellInfo, ableTank, held, focusShort);
         bool isAutoCast =
             std::find(pet->m_autospells.begin(), pet->m_autospells.end(), spellId) != pet->m_autospells.end();
         if (shouldApply != isAutoCast)
@@ -195,7 +219,7 @@ bool TogglePetAutocast(Pet* pet, bool ableTank, bool held)
 uint8 PetAutocastInputs(PlayerbotAI* botAI)
 {
     bool const ableTank = botAI->GetAiObjectContext()->GetValue<bool>("able tank")->Get();
-    return PetRules::Inputs(ableTank, HeldInFight(botAI));
+    return PetRules::Inputs(ableTank, HeldInFight(botAI), TauntNeedsFocus(botAI->GetBot(), ableTank));
 }
 
 bool ApplyPetAutocast(PlayerbotAI* botAI)
@@ -203,17 +227,20 @@ bool ApplyPetAutocast(PlayerbotAI* botAI)
     Player* bot = botAI->GetBot();
     bool const ableTank = botAI->GetAiObjectContext()->GetValue<bool>("able tank")->Get();
     bool const held = HeldInFight(botAI);
+    bool const focusShort = TauntNeedsFocus(bot, ableTank);
     bool toggled = false;
     for (Unit* unit : bot->m_Controlled)
     {
         if (Pet* pet = unit->ToPet())
-            toggled |= TogglePetAutocast(pet, ableTank, held);
+            toggled |= TogglePetAutocast(pet, ableTank, held, focusShort);
         else if (unit->HasUnitTypeMask(UNIT_MASK_CONTROLLABLE_GUARDIAN))
-            toggled |= ToggleGuardianAutocast(unit, ableTank, held);
+            toggled |= ToggleGuardianAutocast(unit, ableTank, held, focusShort);
     }
 
+    Value<uint8>* const applied = botAI->GetAiObjectContext()->GetValue<uint8>("pet autocast inputs");
+    uint8 const inputs = PetRules::Inputs(ableTank, held, focusShort);
     // The client only redraws the pet bar from SMSG_PET_SPELLS; a charm bar takes precedence, as in Unit::SetMinion.
-    if (toggled && !bot->GetCharmGUID())
+    if (toggled && PetRules::ResendsBar(applied->Get(), inputs) && !bot->GetCharmGUID())
     {
         if (bot->GetPet())
             bot->PetSpellInitialize();
@@ -221,7 +248,7 @@ bool ApplyPetAutocast(PlayerbotAI* botAI)
             bot->CharmSpellInitialize();
     }
 
-    botAI->GetAiObjectContext()->GetValue<uint8>("pet autocast inputs")->Set(PetRules::Inputs(ableTank, held));
+    applied->Set(inputs);
     return toggled;
 }
 

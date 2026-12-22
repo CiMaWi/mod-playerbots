@@ -293,11 +293,25 @@ public:
 
 // DoT/Debuff Spells
 
-// Its attack power pays for the global cooldown only on a target that lives this long (KC.80)
-class CastHuntersMarkAction : public CastDebuffSpellAction
+// The life gate holds against creatures only (KC.85): the expected damage says little about a player's life, who heals
+// and gets out of reach; a mark also keeps a stealthy one visible
+template <class DebuffAction>
+class CreatureLifeGate : public DebuffAction
 {
 public:
-    CastHuntersMarkAction(PlayerbotAI* botAI) : CastDebuffSpellAction(botAI, "hunter's mark", false, 20.0f) {}
+    using DebuffAction::DebuffAction;
+    bool isUseful() override
+    {
+        Unit* target = this->GetTarget();
+        return target && target->IsPlayer() ? this->CastAuraSpellAction::isUseful() : DebuffAction::isUseful();
+    }
+};
+
+// Its attack power pays for the global cooldown only on a target that lives this long (KC.80)
+class CastHuntersMarkAction : public CreatureLifeGate<CastDebuffSpellAction>
+{
+public:
+    CastHuntersMarkAction(PlayerbotAI* botAI) : CreatureLifeGate(botAI, "hunter's mark", false, 20.0f) {}
 };
 
 class CastTranquilizingShotAction : public CastSpellAction
@@ -315,25 +329,22 @@ public:
     bool isUseful() override;
 };
 
-class CastSerpentStingAction : public CastDebuffSpellAction
+class CastSerpentStingAction : public CreatureLifeGate<CastDebuffSpellAction>
 {
 public:
-    CastSerpentStingAction(PlayerbotAI* botAI) :
-        CastDebuffSpellAction(botAI, "serpent sting", true) {}
+    CastSerpentStingAction(PlayerbotAI* botAI) : CreatureLifeGate(botAI, "serpent sting", true) {}
 };
 
-class CastScorpidStingAction : public CastDebuffSpellAction
+class CastScorpidStingAction : public CreatureLifeGate<CastDebuffSpellAction>
 {
 public:
-    CastScorpidStingAction(PlayerbotAI* botAI) :
-        CastDebuffSpellAction(botAI, "scorpid sting", true) {}
+    CastScorpidStingAction(PlayerbotAI* botAI) : CreatureLifeGate(botAI, "scorpid sting", true) {}
 };
 
-class CastSerpentStingOnAttackerAction : public CastDebuffSpellOnAttackerAction
+class CastSerpentStingOnAttackerAction : public CreatureLifeGate<CastDebuffSpellOnAttackerAction>
 {
 public:
-    CastSerpentStingOnAttackerAction(PlayerbotAI* botAI)
-        : CastDebuffSpellOnAttackerAction(botAI, "serpent sting", true) {}
+    CastSerpentStingOnAttackerAction(PlayerbotAI* botAI) : CreatureLifeGate(botAI, "serpent sting", true) {}
 };
 
 class CastImmolationTrapAction : public CastSpellAction
@@ -350,16 +361,15 @@ public:
         CastSpellAction(botAI, "explosive trap") {}
 };
 
-class CastBlackArrowAction : public CastDebuffSpellAction
+class CastBlackArrowAction : public CreatureLifeGate<CastDebuffSpellAction>
 {
 public:
-    CastBlackArrowAction(PlayerbotAI* botAI) :
-        CastDebuffSpellAction(botAI, "black arrow", true) {}
+    CastBlackArrowAction(PlayerbotAI* botAI) : CreatureLifeGate(botAI, "black arrow", true) {}
     bool isUseful() override
     {
         if (botAI->HasStrategy("trap weave", BOT_STATE_COMBAT))
             return false;
-        return CastDebuffSpellAction::isUseful();
+        return CreatureLifeGate::isUseful();
     }
 };
 
