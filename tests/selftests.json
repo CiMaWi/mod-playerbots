@@ -1508,6 +1508,19 @@
             "success": "counterexamples: 0[\\s\\S]*fight-shift: \\d+ passed, 0 failed"
         },
         {
+            "file": "hidden-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Awareness"
+            ],
+            "args": [
+                "{repo}"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "hidden-blind: 1000 pairs[\\s\\S]*hidden-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "strength-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg"
