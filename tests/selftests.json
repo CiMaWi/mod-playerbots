@@ -1507,6 +1507,17 @@
             "success": "counterexamples: 0[\\s\\S]*fight-place: \\d+ passed, 0 failed"
         },
         {
+            "file": "fight-stand-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering",
+                "tests/stubs/cover"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "counterexamples: 0[\\s\\S]*fight-stand: \\d+ passed, 0 failed"
+        },
+        {
             "file": "fight-shift-selftest.cpp",
             "includes": [
                 "src/Ai/Steering",
