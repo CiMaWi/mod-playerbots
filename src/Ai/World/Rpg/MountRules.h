@@ -58,8 +58,8 @@ struct Verdict
 
 // The rules in order: loot first (a running interaction, an open window or a corpse in reach: a mounted bot cannot
 // open a corpse and rides out of reach before it looks for one, so it loots before it rides on: WT44), then the test
-// constraint, then a carried load, then the trip's on-foot rule. A fly leg asks with Kind::Flying: nomount stops it too (one rule,
-// judgment call WT.40; a test that needs a flight sets no nomount)
+// constraint, then a carried load, then the trip's on-foot rule. A fly leg asks with Kind::Flying: nomount
+// stops it too (one rule, judgment call WT.40; a test that needs a flight sets no nomount)
 inline Verdict Policy(Facts const& facts, Kind wanted)
 {
     if (wanted == Kind::None)
