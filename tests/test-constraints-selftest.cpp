@@ -546,12 +546,15 @@ bool RowWorks(Row const& row)
         return untouched && PlansSlowed(SLOWPLAN) && PlansSlowed(HOLD | SLOWPLAN) && !PlansSlowed(0) &&
                !PlansSlowed(STATES & ~SLOWPLAN) && !PlansSlowed(HOLD) && (SLOWPLAN & HOLD) == 0 &&
                GateOf(SLOWPLAN).planner && !EndsStatus(0, SLOWPLAN);
-    // Only casttrace traces the combat engine; nothing on the bot changes, the hold never sets it, it ends no status
+    // Only casttrace traces the combat engine and the recovery's branches (AU25); nothing on the bot changes, the hold
+    // never sets it, it ends no status
     if (name == "casttrace")
         return !applied.god && !applied.botImmune && !applied.petImmune && applied.traced && !units.traced &&
                CombatTraced(CASTTRACE) && CombatTraced(HOLD | CASTTRACE) && !CombatTraced(0) &&
                !CombatTraced(STATES & ~CASTTRACE) && !CombatTraced(HOLD) && CastsOnItsOwn(CASTTRACE) &&
-               (CASTTRACE & HOLD) == 0 && !EndsStatus(0, CASTTRACE);
+               RecoverTraced(CASTTRACE) && RecoverTraced(HOLD | CASTTRACE) && !RecoverTraced(0) &&
+               !RecoverTraced(STATES & ~CASTTRACE) && !RecoverTraced(HOLD) && (CASTTRACE & HOLD) == 0 &&
+               !EndsStatus(0, CASTTRACE);
     // Only agedeath ages a death (by 65 minutes, also a day-old one); nothing on the bot changes, the hold never sets
     // it, it ends no status
     if (name == "agedeath")

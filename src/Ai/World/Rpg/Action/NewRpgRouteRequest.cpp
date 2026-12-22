@@ -220,7 +220,10 @@ bool NewRpgTravelAction::RequestRoute(HeldTrip& data)
     // discovered nodes (the snapshot's taxi mask), their fares within the purse (the search's fare budget). The
     // hearthstone is a leg while its stone is in the bags and it is ready or cooling for at most the wait cap (the
     // search); not while the record refuses it (a hearth leg failed). A class teleport the bot knows likewise
-    if (!TestConstraints::HearthAllowed(botAI->testConstraints))
+    // GR26a (GR.27): a walk to the group's spot on the bot's own map uses no stone and no class teleport
+    auto const* const quest = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
+    bool const toGroup = quest && data.dest.GetMapId() == bot->GetMapId() && data.dest == quest->spotWalk;
+    if (toGroup || !TestConstraints::HearthAllowed(botAI->testConstraints))
     {
         snapshot.hasHearthstone = false;
         snapshot.teleports.clear();

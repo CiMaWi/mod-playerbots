@@ -29,6 +29,7 @@ namespace QuestLog
 {
 struct Held;
 struct Record;
+enum class Refusal : std::uint8_t;
 }  // namespace QuestLog
 }  // namespace Planner
 
@@ -92,6 +93,8 @@ public:
     LogAccept(LogAccept const&) = delete;
     LogAccept& operator=(LogAccept const&) = delete;
 
+    // Why the bot takes the quest not, the first reason that holds; None: it takes it
+    Planner::QuestLog::Refusal Refuses(Quest const* quest);
     bool Allows(Quest const* quest);
 
 private:

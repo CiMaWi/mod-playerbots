@@ -752,13 +752,13 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
     if (Planner::QuestFieldExec::PlaceNow(run, yards))
         run.placeAt = Planner::QuestFieldExec::Stamp(now);
     // Questing WQ43 (L4): a bot still closing on its aim, between its fights, restarts the walk's bound
-    // AU3d (AU.12): the walk's bound counts only the time the bot could walk: not a fight, nor the rest after it
+    // AU3d, AU.26: the walk's bound counts only the time the bot could walk: not a fight, a recovery or a rest to full
     // Pathing-2 PB16b: nor the time under the order's own trip, which ends by its own clocks
     BotTravel& travel = botAI->GetTravel();
     HeldTrip const* const trip = travel.Trip();
     bool const tripHeld = trip && travel.TripHolder() == static_cast<uint32>(botAI->rpgInfo.GetStatus());
-    Planner::QuestFieldExec::NoteActing(run, now, Awareness::FightedMs(botAI, run.tickAt, now), !bot->IsStandState(),
-                                        tripHeld);
+    Planner::QuestFieldExec::NoteActing(run, now, Awareness::FightedMs(botAI, run.tickAt, now),
+                                        Awareness::RestedMs(botAI, now), tripHeld);
     Planner::QuestFieldExec::NoteCloser(run, yards, now);
     partRow("quest exec end", BotStepRows::PartEnd);
     // The order's own end (QuestFieldExec::End); of its ends only no_ender writes failure rows, and a hand-in the

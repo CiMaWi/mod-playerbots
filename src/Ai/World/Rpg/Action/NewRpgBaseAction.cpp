@@ -374,7 +374,7 @@ bool NewRpgBaseAction::OrderRoamSample(float x, float y, float z, MovementPriori
     float const endYards = std::sqrt((end.x - x) * (end.x - x) + (end.y - y) * (end.y - y) + (end.z - z) * (end.z - z));
     if (!::GoTo::RoamCarried(type, lastStep, endYards))
         return false;
-    return MoveCounted(bot->GetMapId(), x, y, z, MeshMove::Kind::Other, type, lastStep, false, priority);
+    return MoveCounted(bot->GetMapId(), x, y, z, MeshMove::Kind::Other, path, false, priority);
 }
 
 bool NewRpgBaseAction::ForceToWait(uint32 duration, MovementPriority priority)
