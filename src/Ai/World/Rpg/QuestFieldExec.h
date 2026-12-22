@@ -1718,13 +1718,27 @@ inline SpotChoice SpotAnswer(std::vector<Candidate>& candidates, Spot const& spo
     return {SpotWord::Next, next->x, next->y, next->z, next->node};
 }
 
-// WS17f round 9: a spot answer that holds the member (Stay at the spot, or Walk to it) ends the order's own trip
-// (`tripHeld`: the member's status holds one) unless it is a Walk whose trip already ends within `reach` of the spot
-// (`tripToSpotYards`). The trip's follower steps it between looks, so a trip left running carries the member past the
-// spot (run 8: a lead's party wait at the spot while its order's trip walked it on to the elite)
-inline bool SpotEndsTrip(SpotWord word, bool tripHeld, float tripToSpotYards, float reach)
+// Groups GR26a (GR.27): whether a walk towards the group's spot still serves. Its end lies `endToSpot` yards from the
+// spot, the member `memberToSpot` from the spot and `memberToEnd` from the end (all 2D). At its end (within `reach` of
+// it) but not yet at the spot, it serves only when the end is the spot itself: the member walks on to where the spot is
+// by then. Before that it serves while the end lies within `reach` of the spot or nearer to it than the member stands.
+// `memberToSpot` 0 asks about a walk that was never one to the spot: only an end within `reach` of the spot serves
+inline bool SpotWalkServes(float endToSpot, float memberToSpot, float memberToEnd, float reach)
 {
-    return tripHeld && (word == SpotWord::Stay || (word == SpotWord::Walk && tripToSpotYards > reach));
+    if (memberToEnd <= reach && memberToSpot > reach)
+        return endToSpot <= 1.0f;
+    return endToSpot <= reach || endToSpot < memberToSpot;
+}
+
+// WS17f round 9: a spot answer that holds the member (Stay at the spot, or Walk to it) ends the order's own trip
+// (`tripHeld`: the member's status holds one) unless it is a Walk the trip still serves (SpotWalkServes). The trip's
+// follower steps it between looks, so a trip left running carries the member past the spot (run 8: a lead's party
+// wait at the spot while its order's trip walked it on to the elite)
+inline bool SpotEndsTrip(SpotWord word, bool tripHeld, float endToSpot, float memberToSpot, float memberToEnd,
+                         float reach)
+{
+    return tripHeld && (word == SpotWord::Stay ||
+                        (word == SpotWord::Walk && !SpotWalkServes(endToSpot, memberToSpot, memberToEnd, reach)));
 }
 }  // namespace QuestFieldExec
 }  // namespace Planner

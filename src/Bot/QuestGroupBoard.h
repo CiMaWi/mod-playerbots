@@ -319,6 +319,8 @@ public:
     static bool HandleFormCommand(ChatHandler* handler, char const* args);
     static bool HandleListCommand(ChatHandler* handler, char const* args);
     static bool HandleCheckCommand(ChatHandler* handler, char const* args);
+    // Groups GR26a, a test seam (GM): playerbots qgroup spot <bot> <dx> <dy> moves the spot of the bot's held stop
+    static bool HandleSpotCommand(ChatHandler* handler, char const* args);
     // WS18i (WS.67): playerbots group show [bot] [members=N]; read only
     static bool HandleShowCommand(ChatHandler* handler, char const* args);
 

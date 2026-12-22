@@ -475,6 +475,7 @@ public:
             {"form", QuestGroupBoard::HandleFormCommand, SEC_GAMEMASTER, Console::Yes},
             {"list", QuestGroupBoard::HandleListCommand, SEC_PLAYER, Console::Yes},
             {"check", QuestGroupBoard::HandleCheckCommand, SEC_PLAYER, Console::Yes},
+            {"spot", QuestGroupBoard::HandleSpotCommand, SEC_GAMEMASTER, Console::Yes},
         };
 
         static ChatCommandTable playerbotsGroupCommandTable = {

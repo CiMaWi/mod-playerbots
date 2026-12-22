@@ -60,6 +60,7 @@
 #include "QuestGroupRules.h"
 #include "QuestPackets.h"
 #include "RandomPlayerbotMgr.h"
+#include "StringConvert.h"
 #include "StringFormat.h"
 #include "TestConstraints.h"
 #include "ThreadCheck.h"
@@ -2575,6 +2576,41 @@ bool QuestGroupBoard::HandleListCommand(ChatHandler* handler, char const* /*args
                                  board._state->dropped, board._state->pairs.Stamped(), board._state->pairs.InFlight());
     }
     handler->PSendSysMessage("QGROUP list: {} groups", count);
+    return true;
+}
+
+bool QuestGroupBoard::HandleSpotCommand(ChatHandler* handler, char const* args)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("QuestGroupBoard::HandleSpotCommand");
+    std::vector<std::string_view> const words = GroupPurposeRules::Words(args ? args : "");
+    Optional<float> const dx = words.size() == 3 ? Acore::StringTo<float>(words[1]) : std::nullopt;
+    Optional<float> const dy = words.size() == 3 ? Acore::StringTo<float>(words[2]) : std::nullopt;
+    if (!dx || !dy)
+    {
+        handler->SendErrorMessage("QGROUP spot: usage spot <bot> <dx> <dy>");
+        return false;
+    }
+    std::string const name(words.front());
+    Player* bot = ObjectAccessor::FindPlayerByName(name);
+    if (!bot)
+    {
+        handler->SendErrorMessage("QGROUP spot: {} is not online", name);
+        return false;
+    }
+
+    QuestGroupBoard& board = Instance();
+    std::lock_guard<std::mutex> lock(board._state->mutex);
+    State::Member* own = nullptr;
+    State::Entry* const entry = board._state->EntryOf(bot->GetGUID().GetRawValue(), &own);
+    if (!entry || !entry->spot.set || entry->spot.node != entry->hold.Held().node)
+    {
+        handler->SendErrorMessage("QGROUP spot: {} has no spot at a held stop", name);
+        return false;
+    }
+    Planner::QuestFieldExec::Spot& spot = entry->spot;
+    spot.MoveTo(spot.x + *dx, spot.y + *dy, spot.z);
+    board._state->MarkWork(*entry, bot->GetGUID().GetRawValue());
+    handler->PSendSysMessage("QGROUP spot: moved to {:.1f} {:.1f}", spot.x, spot.y);
     return true;
 }
 
