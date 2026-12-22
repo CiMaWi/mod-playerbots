@@ -49,7 +49,7 @@ enum class UnitKind : std::uint8_t
 // What the engine says of one candidate now
 struct Facts
 {
-    // On the bot's map, alive, attackable and seen by the bot: an enemy that hides leaves the list at once
+    // On the bot's map, alive, attackable, near enough and seen by the bot: an enemy that hides leaves the list at once
     bool present = false;
     bool reference = false;
     std::uint64_t fightsWhom = 0;  // Awareness::FightsWhom: only where a hostile act shows it; 0 nobody

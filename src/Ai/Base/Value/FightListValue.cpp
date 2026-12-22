@@ -90,7 +90,9 @@ List FightListValue::Calculate()
 
     for (Unit* const unit : candidates)
     {
-        if (!unit || unit == bot || !unit->IsInWorld())
+        // A member's enemy may stand farther off than the bot sees
+        if (!unit || unit == bot || !ReachRule::InReach(bot, unit) ||
+            (openWorld && !bot->IsWithinDistInMap(unit, AwarenessRules::PICTURE_YARDS)))
             continue;
         Facts facts;
         facts.present = unit->GetMap() == bot->GetMap() && unit->IsAlive() && bot->IsValidAttackTarget(unit) &&

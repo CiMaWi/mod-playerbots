@@ -10,39 +10,34 @@
 #include <cstdint>
 
 // Whom a unit fights, as a player at the bot's place can tell (open-world fights VW1). A caster that never swings has
-// no victim: its selected target, which a client shows, tells. A selection outlives a fight and may rest on somebody
-// the unit does not mean, so alone it says nothing: it needs a hostile act behind it. Game-free for the selftest
-// (tests/awareness-rules-selftest.cpp); 0 is nobody
+// no victim: whom it casts at tells, and between its casts the target it has selected, which a client shows. A
+// selection outlives a fight and may rest on somebody the unit does not mean, so alone it says nothing: it needs a
+// hostile act behind it. Game-free for the selftest (tests/awareness-rules-selftest.cpp); 0 is nobody
 namespace FightLinkRules
 {
-// What shows that a unit is hostile to another one
-struct HostileActs
-{
-    bool reference = false;  // the two are in PvP combat with each other, where the bot can know it
-    bool victim = false;     // the other one is its victim
-    bool cast = false;       // a harmful spell on its cast bar while the other one is its selected target
-};
-
-constexpr bool Hostile(HostileActs const& acts) { return acts.reference || acts.victim || acts.cast; }
-
 struct LinkFacts
 {
     bool player = false;  // a player; a pet and a creature go by their victim alone
     bool inCombat = false;
     std::uint64_t victim = 0;
+    // The unit target of the harmful spell on its cast bar, where that is a foe (a player or a player's unit that lives
+    // and may be attacked). The engine puts a caster in combat only when the spell goes off
+    std::uint64_t castsAt = 0;
     std::uint64_t selected = 0;
-    // The selected unit is a player or a player's unit, lives, and the two may attack each other
     bool selectedIsFoe = false;
-    HostileActs acts;  // towards the selected unit
+    // It is in PvP combat with the selected unit, where the bot can know it
+    bool reference = false;
 };
 
-// The selection goes before the victim: a caster's victim may be left from an earlier swing. A selected creature does
-// not count, a player who fights creatures goes by the victim
+// The cast goes first, then the selection, then the victim: a caster's victim may be left from an earlier swing. A
+// selected creature does not count, a player who fights creatures goes by the victim
 constexpr std::uint64_t FightsWhom(LinkFacts const& facts)
 {
-    bool const bySelection =
-        facts.player && facts.inCombat && facts.selected != 0 && facts.selectedIsFoe && Hostile(facts.acts);
-    return bySelection ? facts.selected : facts.victim;
+    if (facts.player && facts.castsAt)
+        return facts.castsAt;
+    if (facts.player && facts.inCombat && facts.selected && facts.selectedIsFoe && facts.reference)
+        return facts.selected;
+    return facts.victim;
 }
 
 // Whether a unit already in PvP combat with the bot attacks it: it strikes the bot's side or has the bot or its pet

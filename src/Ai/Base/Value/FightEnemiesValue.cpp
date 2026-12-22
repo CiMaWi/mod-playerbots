@@ -29,7 +29,7 @@ bool IsFightEnemy(Player* bot, Unit* unit)
 GuidVector FightEnemiesValue::Calculate()
 {
     TacticContext const tacticContext = PlayerbotAI::ProbeTacticContext(bot);
-    if (tacticContext == TacticContext::OpenWorldPvp)
+    if (tacticContext == TacticContext::OpenWorldPvp && !bot->GetMap()->Instanceable())
         return OpenWorldView();
 
     std::vector<Unit*> candidates;

@@ -84,7 +84,9 @@ private:
 void NearestEnemyPlayersValue::FindUnits(std::list<Unit*>& targets)
 {
     // The picture's players in range (VW3); AcceptUnit and the sight check ask each unit as it is now
-    if (AwarenessRules::Picture const* const picture = Awareness::OpenWorldPicture(botAI))
+    AwarenessRules::Picture const* const picture =
+        range <= AwarenessRules::PICTURE_YARDS ? Awareness::OpenWorldPicture(botAI) : nullptr;
+    if (picture)
     {
         AwarenessRules::CandidateList const list = AwarenessRules::Candidates(*picture);
         if (list.askGrid == AwarenessRules::GridReason::None)

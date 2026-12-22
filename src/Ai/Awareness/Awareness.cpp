@@ -64,6 +64,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "RouteService.h"
 #include "RpgMemos.h"
 #include "SkillPathBridge.h"
@@ -369,14 +370,42 @@ bool OfBotsSide(Player* bot, Unit const* unit)
     return owner && (owner == bot || (group && group->IsMember(owner->GetGUID())));
 }
 
-// A harmful spell with a cast bar under way
-bool CastsHarm(Unit const* unit)
+// A player or a player's unit within the bot's reach that lives and that the unit may attack
+bool IsFoeOf(Player* bot, Unit* unit, Unit* other)
 {
+    return other && ReachRule::InReach(bot, other) && other->IsControlledByPlayer() && other->IsAlive() &&
+           unit->IsValidAttackTarget(other);
+}
+
+// The foe a player's harmful cast is aimed at, nullptr for none. The spell's own target, not the selection: the two
+// differ when the caster selects somebody else during the cast
+Unit* CastsAt(Player* bot, Unit* unit)
+{
+    if (!unit->IsPlayer())
+        return nullptr;
     for (CurrentSpellTypes const type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
-        if (Spell const* const spell = unit->GetCurrentSpell(type))
-            if (!spell->IsTriggered() && spell->GetSpellInfo() && !spell->GetSpellInfo()->IsPositive())
-                return true;
-    return false;
+    {
+        Spell const* const spell = unit->GetCurrentSpell(type);
+        if (!spell || spell->IsTriggered() || !spell->GetSpellInfo() || spell->GetSpellInfo()->IsPositive())
+            continue;
+        ObjectGuid const guid = spell->m_targets.GetUnitTargetGUID();
+        Unit* const target = guid ? ObjectAccessor::GetUnit(*unit, guid) : nullptr;
+        if (IsFoeOf(bot, unit, target))
+            return target;
+    }
+    return nullptr;
+}
+
+// Whether the bot can know that the two are in PvP combat: one of them is of its side. A fight with the bot's pet is
+// one with the bot, and the other way round
+bool KnownReference(Player* bot, Unit* unit, Unit* other)
+{
+    if (!OfBotsSide(bot, unit) && !OfBotsSide(bot, other))
+        return false;
+    if (unit->IsInCombatWith(other))
+        return true;
+    return other->GetCharmerOrOwnerPlayerOrPlayerItself() == bot &&
+           (unit->IsInCombatWith(bot) || (bot->GetPet() && unit->IsInCombatWith(bot->GetPet())));
 }
 
 // Whom the unit fights (FightLinkRules::FightsWhom), 0 for nobody
@@ -386,21 +415,19 @@ std::uint64_t FightsGuidOf(Player* bot, Unit* unit)
     FightLinkRules::LinkFacts facts;
     facts.victim = victim ? victim->GetGUID().GetRawValue() : 0;
     facts.player = unit->IsPlayer();
+    if (!facts.player)
+        return FightLinkRules::FightsWhom(facts);
     facts.inCombat = unit->IsInCombat();
+    if (Unit const* const target = CastsAt(bot, unit))
+        facts.castsAt = target->GetGUID().GetRawValue();
     ObjectGuid const selected = unit->GetTarget();
-    if (!facts.player || !facts.inCombat || !selected || selected.GetRawValue() == facts.victim)
-        return facts.victim;
-    Unit* const other = ObjectAccessor::GetUnit(*unit, selected);
-    if (!other || !other->IsControlledByPlayer())
-        return facts.victim;
-    facts.selected = selected.GetRawValue();
-    facts.selectedIsFoe = other->IsAlive() && unit->IsValidAttackTarget(other);
-    facts.acts.reference = (OfBotsSide(bot, unit) || OfBotsSide(bot, other)) && unit->IsInCombatWith(other);
-    // A fight with the bot's pet is one with the bot, and the other way round
-    if (other->GetCharmerOrOwnerPlayerOrPlayerItself() == bot)
-        facts.acts.reference =
-            facts.acts.reference || unit->IsInCombatWith(bot) || (bot->GetPet() && unit->IsInCombatWith(bot->GetPet()));
-    facts.acts.cast = CastsHarm(unit);
+    if (!facts.castsAt && facts.inCombat && selected && selected.GetRawValue() != facts.victim)
+    {
+        Unit* const other = ObjectAccessor::GetUnit(*unit, selected);
+        facts.selected = selected.GetRawValue();
+        facts.selectedIsFoe = IsFoeOf(bot, unit, other);
+        facts.reference = facts.selectedIsFoe && KnownReference(bot, unit, other);
+    }
     return FightLinkRules::FightsWhom(facts);
 }
 
@@ -563,7 +590,7 @@ struct Worker
         seen.motion = MotionOf(unit, creature && !pet, generator);
         if (creature && creature->IsInEvadeMode())
             seen.busy = Busy::Evading;
-        else if (unit->IsInCombat())
+        else if (unit->IsInCombat() || CastsAt(bot, unit))
             seen.busy = Busy::Fighting;
         else if (creature && generator == WAYPOINT_MOTION_TYPE)
         {
