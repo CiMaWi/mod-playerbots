@@ -241,7 +241,7 @@ void TestNames()
     Check(SceneFormat::SafeName("lab one/../x") == "labonex", "name: no path parts",
           SceneFormat::SafeName("lab one/../x"));
     Check(SceneFormat::SafeName("a b-c_d!") == "ab-c_d", "name: only [A-Za-z0-9_-]", SceneFormat::SafeName("a b-c_d!"));
-    Check(SceneFormat::SafeName(std::string(60, 'x')).size() == SceneFormat::NAME_MAX, "name: at most 40");
+    Check(SceneFormat::SafeName(std::string(60, 'x')).size() == SceneFormat::FILE_NAME_MAX, "name: at most 40");
     // 2026-12-15 10:15:00.250 UTC
     Check(SceneFormat::UtcStamp(1797329700250ull) == "20261215-101500", "stamp: UTC",
           SceneFormat::UtcStamp(1797329700250ull));
