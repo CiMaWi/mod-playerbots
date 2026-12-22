@@ -7,6 +7,8 @@
 #ifndef _PLAYERBOT_AWARENESS_H
 #define _PLAYERBOT_AWARENESS_H
 
+#include <G3D/Vector3.h>
+
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -84,9 +86,13 @@ struct DeadMemo
     std::uint32_t holdRecheckMs = 0;  // world PvP's recheck while it holds the ghost (playerHold Wait)
     AwarenessRules::DeadFacts facts;
     AwarenessRules::WalkWatch walk;  // AW33b: the walk under way and its window (WalkStalled)
-    bool healerSearched = false;     // a search ran within GRAVE_SEARCH_YARDS of the grave's point
-    std::int8_t healerFound = -1;    // what the last search at the grave found: -1 none yet, 0 no healer, 1 a healer
-    std::uint32_t groundGrave = 0;   // AW38a: the grave whose ground graveGround holds (0: none judged yet)
+    // PB15a: the way of the walk's last order and the target it was ordered to (NoteWalkWay; empty: none)
+    std::vector<AwarenessRules::WayPoint> way;
+    float wayX = 0.0f;
+    float wayY = 0.0f;
+    bool healerSearched = false;    // a search ran within GRAVE_SEARCH_YARDS of the grave's point
+    std::int8_t healerFound = -1;   // what the last search at the grave found: -1 none yet, 0 no healer, 1 a healer
+    std::uint32_t groundGrave = 0;  // AW38a: the grave whose ground graveGround holds (0: none judged yet)
     AwarenessRules::Ground graveGround = AwarenessRules::Ground::Quiet;
     bool boundGraveChosen = false;  // AW38a: the bound's grave was chosen (boundGrave; 0: the game's)
     std::uint32_t boundGrave = 0;
@@ -450,6 +456,9 @@ void NoteWalkRefused(PlayerbotAI* botAI, AwarenessRules::WalkGate gate, float x,
 // or to the grave): true when the ghost came less than WALK_PROGRESS_YARDS nearer over the last WALK_PROGRESS_SECONDS
 // (AwarenessRules::WatchWalk, WalkStalled), which the caller reports as the walk's failure
 bool WalkStalled(PlayerbotAI* botAI, AwarenessRules::WalkKind kind, float x, float y);
+// PB15a: the way a walk of the dead was just ordered along, to the target (x, y): WalkStalled judges the walk by the
+// yards left on it. An empty way (an order that searched none) leaves the last one standing
+void NoteWalkWay(PlayerbotAI* botAI, std::span<G3D::Vector3 const> way, float x, float y);
 // AW33b: the self-rise rule (AwarenessRules::SelfRiseStep) for a body that holds a self-resurrection: its place on its
 // own picture, the battleground, a player's bot and the seconds since the death; asked once per tick (`self resurrect`
 // and `auto release` both read it), the body's seconds into bodySeconds when given. Map thread
