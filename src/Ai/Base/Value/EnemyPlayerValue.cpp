@@ -14,6 +14,7 @@
 #include "Playerbots.h"
 #include "PvpValues.h"
 #include "ServerFacade.h"
+#include "SideTaskValue.h"
 #include "Strategy.h"
 #include "TargetValue.h"
 #include "TestConstraints.h"
@@ -83,6 +84,16 @@ void NearestEnemyPlayersValue::FindUnits(std::list<Unit*>& targets)
     PlayersOnlyCheck u_check(bot, range);
     Acore::UnitListSearcher<PlayersOnlyCheck> searcher(bot, targets, u_check);
     Cell::VisitObjects(bot, searcher, range);
+}
+
+GuidVector NearestEnemyPlayersValue::Calculate()
+{
+    GuidVector enemies = PossibleTargetsValue::Calculate();
+    // In a battleground the bot's side hears of them
+    if (bot->InBattleground() && !bot->InArena())
+        if (auto* task = dynamic_cast<SideTaskValue*>(context->GetUntypedValue("side task")))
+            task->See(enemies);
+    return enemies;
 }
 
 bool NearestEnemyPlayersValue::AcceptUnit(Unit* unit)

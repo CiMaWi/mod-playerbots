@@ -1,0 +1,52 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef PLAYERBOTS_MAPSIDE_H
+#define PLAYERBOTS_MAPSIDE_H
+
+#include <array>
+#include <memory>
+
+#include "SharedDefines.h"
+#include "SideTasks.h"
+
+class Battleground;
+
+// What the side plan needs of one map: its numbers, and its flags and places as every player is shown them
+class MapSide
+{
+public:
+    explicit MapSide(BgSide::MapRules const& rules) : _rules(rules) {}
+    virtual ~MapSide() = default;
+
+    // Once a second; true when a flag, a place or the score changed
+    virtual bool Watch(Battleground const& bg, uint32 nowMs) = 0;
+    // Fills Places, Flags, Home and Extra for this team, and says what the score asks of it
+    virtual BgSide::Aim Read(Battleground& bg, TeamId team, BgSide::SideState& state) const = 0;
+    // The numbers for this pass, and what the state's flags still need; after Read
+    virtual BgSide::MapRules Decide(TeamId /*team*/, BgSide::Aim const& /*aim*/, BgSide::SideState& /*state*/)
+    {
+        return _rules;
+    }
+
+    // Null for a map that has not moved onto the side plan, and for arenas
+    static std::unique_ptr<MapSide> For(Battleground const& bg);
+
+protected:
+    static BgSide::Side SideOf(uint8 team, TeamId ours)
+    {
+        if (team >= PVP_TEAMS_COUNT)
+            return BgSide::Side::Nobody;
+        return team == ours ? BgSide::Side::Us : BgSide::Side::Them;
+    }
+
+    BgSide::MapRules const _rules;
+};
+
+std::unique_ptr<MapSide> MakeWarsongSide();
+std::unique_ptr<MapSide> MakeArathiSide();
+
+#endif

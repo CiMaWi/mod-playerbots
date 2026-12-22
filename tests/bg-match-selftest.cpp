@@ -20,6 +20,7 @@
 #include "SideGroups.h"
 #include "SideTasks.h"
 #include "SightingBoard.h"
+#include "WarsongRules.h"
 
 namespace
 {
@@ -778,6 +779,11 @@ private:
             player.GoalX = player.Defends ? StandOf(player.Team) : theirs.X;
     }
 
+    std::optional<uint32_t> BothOutMs() const
+    {
+        return _bothOutSince ? std::optional<uint32_t>((_now - _bothOutSince) * SECOND) : std::nullopt;
+    }
+
     void PassFor(int team)
     {
         SideState state;
@@ -816,7 +822,8 @@ private:
         Side const last = _last == NO_TASK ? Side::Nobody : _last == team ? Side::Us : Side::Them;
         Aim const aim = AimForCaptures(static_cast<uint8_t>(_score[team]), static_cast<uint8_t>(_score[1 - team]), last,
                                        (LIMIT - _now) * SECOND, LATE * SECOND);
-        std::vector<Task> const tasks = ListTasks(state, _rules, aim);
+        _rooms[team] = RoomPurpose(BothOutMs(), aim);
+        std::vector<Task> const tasks = ListTasks(state, WarsongRulesFor(_rules, BothOutMs(), aim), aim);
         std::vector<int> const given = AssignTasks(state, tasks);
         for (size_t m = 0; m < given.size(); ++m)
         {
@@ -896,7 +903,7 @@ private:
         // Behind a door nobody can count: expect who defends there
         float const expected = room ? std::max<float>(foes.Number, _rules.HomeGuards) : foes.Number;
         Answer const answer =
-            Decide(player.Mind, ours, {expected}, room ? Purpose::Room : Purpose::Fight, _now * SECOND);
+            Decide(player.Mind, ours, {expected}, room ? _rooms[player.Team] : Purpose::Fight, _now * SECOND);
         return answer == Answer::Leave || answer == Answer::Gather;
     }
 
@@ -939,6 +946,15 @@ private:
         _news = {true, true};
     }
 
+    // The growing danger for a carrier while both flags are out; how much is a guess
+    float CarrierHurts() const
+    {
+        constexpr int first = 10 * 60;
+        constexpr int second = 15 * 60;
+        int const out = _bothOutSince ? _now - _bothOutSince : 0;
+        return out >= second ? 2.0f : out >= first ? 1.5f : 1.0f;
+    }
+
     void Fight()
     {
         std::vector<float> hits(_players.size(), 0.0f);
@@ -953,7 +969,7 @@ private:
                      (Carries(other) == Carries(*target) && other.Health < target->Health)))
                     target = &other;
             if (target)
-                hits[IndexOf(*target)] += _dice.Between(0.6f, 1.4f) / KILL;
+                hits[IndexOf(*target)] += _dice.Between(0.6f, 1.4f) / KILL * (Carries(*target) ? CarrierHurts() : 1.0f);
         }
         for (size_t i = 0; i < _players.size(); ++i)
         {
@@ -1053,6 +1069,11 @@ private:
         }
         Fight();
         Touch();
+        if (std::any_of(_flags.begin(), _flags.end(), [](Flag const& flag)
+                        { return flag.State == FlagState::Home || flag.State == FlagState::Away; }))
+            _bothOutSince = 0;
+        else if (!_bothOutSince)
+            _bothOutSince = _now;
         for (Player& player : _players)
         {
             if (player.Health <= 0.0f)
@@ -1079,6 +1100,8 @@ private:
     std::array<int, 2> _score{};
     std::array<bool, 2> _news{};
     std::array<Totals, 2> _totals;
+    std::array<Purpose, 2> _rooms = {Purpose::Room, Purpose::Room};
+    int _bothOutSince = 0;
     int _last = NO_TASK;
     int _now = 0;
 };

@@ -316,7 +316,8 @@ private:
             {
                 if (flag.CarriedBy == Side::Us)
                 {
-                    MarkFlag(Add(TaskKind::Carry, flag.At, 1, 1, WORTH_CARRY, TaskEnd::FlagHome), flag);
+                    MarkFlag(Add(TaskKind::Carry, flag.CarryTo.value_or(flag.At), 1, 1, WORTH_CARRY, TaskEnd::FlagHome),
+                             flag);
                     int const foes = _state.Enemies(flag.At).Number;
                     MarkFlag(Add(TaskKind::Escort, flag.At, std::max<int>(_rules.Escorts, foes), 1, WORTH_ESCORT,
                                  TaskEnd::FlagHome),

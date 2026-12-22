@@ -69,8 +69,9 @@ struct Flag
     FlagState State = FlagState::Home;
     Point At;  // its stand, the carrier's point on the map, or where it lies
     Side CarriedBy = Side::Nobody;
-    MemberId Carrier = NO_MEMBER;  // known for our own side only
-    uint32_t ReturnsAtMs = 0;      // a dropped flag
+    MemberId Carrier = NO_MEMBER;       // known for our own side only
+    uint32_t ReturnsAtMs = 0;           // a dropped flag
+    std::optional<Point> CarryTo = {};  // for our carrier, as the map says
 };
 
 enum Ability : uint16_t

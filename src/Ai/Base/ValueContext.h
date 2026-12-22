@@ -94,6 +94,7 @@
 #include "RtiTargetValue.h"
 #include "RtiValue.h"
 #include "SelfTargetValue.h"
+#include "SideTaskValue.h"
 #include "SkipSpellsListValue.h"
 #include "SnareTargetValue.h"
 #include "SpellCastUsefulValue.h"
@@ -299,6 +300,7 @@ public:
         creators["wsg follow carrier"] = &ValueContext::wsg_follow_carrier;
         creators["wsg route"] = &ValueContext::wsg_route;
         creators["place hold"] = &ValueContext::place_hold;
+        creators["side task"] = &ValueContext::side_task;
         creators["bg master"] = &ValueContext::bg_master;
         creators["enemy flag carrier"] = &ValueContext::enemy_fc;
         creators["team flag carrier"] = &ValueContext::team_fc;
@@ -573,6 +575,7 @@ private:
     static UntypedValue* bg_role(PlayerbotAI* botAI) { return new BgRoleValue(botAI); }
     static UntypedValue* wsg_route(PlayerbotAI* botAI) { return new WsgRouteStateValue(botAI); }
     static UntypedValue* place_hold(PlayerbotAI* botAI) { return new PlaceHoldValue(botAI); }
+    static UntypedValue* side_task(PlayerbotAI* botAI) { return new SideTaskValue(botAI); }
     static UntypedValue* wsg_team_assignment(PlayerbotAI* botAI) { return new WsgTeamAssignmentValue(botAI); }
     static UntypedValue* wsg_support_target(PlayerbotAI* botAI) { return new WsgSupportTargetValue(botAI); }
     static UntypedValue* wsg_follow_carrier(PlayerbotAI* botAI)
