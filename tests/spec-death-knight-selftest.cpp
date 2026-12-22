@@ -27,6 +27,7 @@
 #include "DeathKnightFrostTable.h"
 #include "DeathKnightRuneRules.h"
 #include "DeathKnightUnholyTable.h"
+#include "HysteriaRules.h"
 #include "PestilenceRules.h"
 
 namespace
@@ -269,6 +270,9 @@ size_t Plays(spec::TableView const& table, Moment const& moment)
         // the action refuses while a ghoul is out (CastRaiseDeadAction::isUseful)
         if (action == "raise dead" && moment.pet)
             continue;
+        // the action refuses without a ghoul (CastDeathPactAction::isUseful)
+        if (action == "death pact" && !moment.pet)
+            continue;
         bool stands = row.option.empty() || moment.options.count(std::string(row.option));
         for (size_t n = 0; n < row.needCount; ++n)
         {
@@ -355,7 +359,7 @@ void TestSurvival()
     Expect(frost, critical, "death pact", "the ghoul is there");
     critical.pet = false;
     critical.cooling.insert("raise dead");
-    Expect(frost, critical, "death pact", "Raise Dead cools");
+    Expect(frost, critical, "death strike", "no ghoul and Raise Dead cools: no Death Pact");
     critical.cooling.erase("raise dead");
     critical.runic = 30;
     Expect(frost, critical, "death strike", "no ghoul for a Death Pact it cannot pay");
@@ -595,6 +599,10 @@ void TestCooldowns()
     hard.pet = false;
     hard.hard = false;
     Expect(frost, hard, "obliterate", "an easy fight");
+
+    using namespace deathknight::HysteriaRules;
+    Check(SelfTakes(80.0f) && !SelfTakes(79.9f), "Hysteria: the bot itself from 80 % health");
+    Check(MemberTakes(70.0f) && !MemberTakes(69.9f), "Hysteria: a member from 70 % health");
 
     Moment dry = WithReady(Moment{}, {});
     dry.triggers = {"no decay soon"};

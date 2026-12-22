@@ -9,17 +9,20 @@
 #include <algorithm>
 
 #include "GenericSpellActions.h"
+#include "HysteriaRules.h"
 #include "Playerbots.h"
 #include "ReachRule.h"
 #include "SpecTableStrategy.h"
 
+namespace HysteriaRules = deathknight::HysteriaRules;
+
 namespace
 {
 constexpr uint32 SPELL_HYSTERIA = 49016;
-constexpr float HYSTERIA_MEMBER_PCT = 70.0f;
-constexpr float HYSTERIA_SELF_PCT = 80.0f;
 // the action answers with the unit it cast on for this long; the spell's own cooldown is minutes
 constexpr uint32 HYSTERIA_NAMED_MS = 100;
+// the reach spell_dk_death_pact asks for
+constexpr float DEATH_PACT_YARDS = 100.0f;
 
 // Strangulate as an interrupt (G5c): the target is out of mind freeze's melee range, or mind freeze cannot be cast now
 bool StrangulateIsWorthIt(PlayerbotAI* botAI, Unit* target)
@@ -67,6 +70,21 @@ bool CastRaiseDeadAction::Execute(Event event)
     return true;
 }
 
+// The spell's own script refuses it without a living undead of the bot's own in reach (spell_dk_death_pact). The cast
+// gate's test cast loads no script, so the row would fail on every tick at critical health
+bool CastDeathPactAction::isUseful()
+{
+    if (!CastBuffSpellAction::isUseful())
+        return false;
+    return std::any_of(bot->m_Controlled.begin(), bot->m_Controlled.end(),
+                       [this](Unit* unit)
+                       {
+                           return unit->IsCreature() && unit->IsAlive() && unit->GetOwnerGUID() == bot->GetGUID() &&
+                                  unit->GetCreatureType() == CREATURE_TYPE_UNDEAD &&
+                                  unit->IsWithinDist(bot, DEATH_PACT_YARDS, false);
+                       });
+}
+
 char const* CastPresenceAtRestAction::PresenceOf(PlayerbotAI* botAI)
 {
     SpecTableStrategy* const table = SpecTableStrategy::Of(botAI);
@@ -93,13 +111,13 @@ Unit* CastHysteriaAction::GetTarget()
         return ObjectAccessor::GetUnit(*bot, castOn);
 
     if (!bot->GetGroup())
-        return bot->GetHealthPct() >= HYSTERIA_SELF_PCT && !bot->HasAura(SPELL_HYSTERIA) ? bot : nullptr;
+        return HysteriaRules::SelfTakes(bot->GetHealthPct()) && !bot->HasAura(SPELL_HYSTERIA) ? bot : nullptr;
 
     Unit* const target = AI_VALUE(Unit*, "current target");
     GuidVector const attackers = AI_VALUE(GuidVector, "attackers");
     for (Player* const member : ReachRule::MembersInReach(bot))
     {
-        if (!member || member == bot || !member->IsAlive() || member->GetHealthPct() < HYSTERIA_MEMBER_PCT ||
+        if (!member || member == bot || !member->IsAlive() || !HysteriaRules::MemberTakes(member->GetHealthPct()) ||
             member->HasAura(SPELL_HYSTERIA) || !PlayerbotAI::IsMelee(member) || !PlayerbotAI::IsDps(member))
             continue;
         Unit* const victim = member->GetVictim();

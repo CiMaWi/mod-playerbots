@@ -223,6 +223,7 @@ class CastDeathPactAction : public CastBuffSpellAction
 {
 public:
     CastDeathPactAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "death pact") {}
+    bool isUseful() override;
 };
 
 class CastDancingRuneWeaponAction : public CastSpellAction
