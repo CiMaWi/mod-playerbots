@@ -126,8 +126,9 @@ enum class DecisionKind : uint8_t
                       // founder, value its wish) and lapse (its charter given up, reason the cause, value the
                       // signatures). WGU1d: invite (the inviter's, reason where the invited was found, value its worth
                       // to the guild, ref its guid); join (the invited's answer, value the guild's worth to it) and
-                      // census (hourly per bot, reason open or reserved, value its level): ref the guild id. change,
-                      // attend (no writer yet): ref the guild id
+                      // census (hourly per bot, reason open or reserved, value its level): ref the guild id. WGU1e:
+                      // change (reason stay, friends, raiding or what stopped it, value the other guild's worth to the
+                      // bot): ref that guild. attend (no writer yet): ref the guild id
 };
 
 constexpr size_t DECISION_KIND_COUNT = 61;

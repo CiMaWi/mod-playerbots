@@ -59,10 +59,13 @@ constexpr size_t SWEEP_BOTS = 50;            // per world tick
 constexpr uint32 SWEEP_EVERY_SECONDS = 5;    // between two sweeps: one place per faction each
 constexpr uint32 FIRST_CENSUS_SECONDS = 60;  // after the start
 constexpr uint32 CENSUS_EVERY_SECONDS = GuildRules::HOUR;
+constexpr uint32 SIGN_IN_SECONDS = GuildRules::HOUR;  // after a start the bots are still coming online
+constexpr uint32 MAX_FIXTURE_DAYS = 3650;
 constexpr char const* SHOW_USAGE = "GUILDS show: wants <member or guild name>";
 constexpr char const* CHECK_USAGE =
     "GUILDS check: wants <member, bot or guild name>, then any of entry=yes, entry=none, aim=, members=, target=, "
-    "founder=, open=yes, open=no, wish=yes, wish=no, charter=none, charter=<stage>, free=yes, free=no";
+    "founder=, open=yes, open=no, wish=yes, wish=no, charter=none, charter=<stage>, free=yes, free=no, "
+    "rank=<leader, officer, veteran, member, initiate or none>";
 constexpr char const* FOUND_USAGE = "GUILDS found: wants <bot> <guild name>";
 constexpr char const* JOIN_USAGE = "GUILDS join: wants <bot> <member>";
 constexpr char const* LEAVE_USAGE = "GUILDS leave: wants <bot>";
@@ -70,6 +73,10 @@ constexpr char const* AIM_USAGE = "GUILDS aim: wants <member or guild name> <que
 constexpr char const* RESERVE_USAGE = "GUILDS reserve: wants <bot>";
 constexpr char const* RECRUIT_USAGE = "GUILDS recruit: wants <member or guild name> and maybe expect=<bot or none>";
 constexpr char const* TARGET_USAGE = "GUILDS target: wants <member or guild name> <size>";
+constexpr char const* AGE_USAGE = "GUILDS age: wants <member> <days> and maybe <played hours>";
+constexpr char const* AWAY_USAGE = "GUILDS away: wants <member> <days>";
+constexpr char const* REVIEW_USAGE = "GUILDS review: wants <member>";
+constexpr char const* CHARTER_USAGE = "GUILDS charter: wants <bot> <guild name>";
 
 Planner::SharedSlot<Guilds::GuildView> guildViewSlot;
 Planner::SharedSlot<Guilds::MasterTasks> masterTaskSlot;
@@ -77,6 +84,10 @@ Planner::SharedSlot<Guilds::MasterTasks> masterTaskSlot;
 uint32 Now() { return static_cast<uint32>(GameTime::GetGameTime().count()); }
 
 uint32 Since(uint32 then, uint32 now) { return now > then ? now - then : 0; }
+
+uint32 SincePlayed(int32 then, int32 now) { return now > then ? static_cast<uint32>(int64(now) - then) : 0; }
+
+int32 PlayedBy(Player* bot) { return static_cast<int32>(bot->GetTotalPlayedTime()); }
 
 ObjectGuid PlayerGuid(uint32 guid) { return ObjectGuid::Create<HighGuid::Player>(guid); }
 
@@ -159,15 +170,16 @@ std::string NameOf(uint32 guid)
     return name;
 }
 
-// By the leader's account: IsRandomBot is false for a bot that is not streamed now. Without any bot account (the
-// module is off or has none yet) nobody can be judged a person
+// By the account: IsRandomBot is false for a bot that is not streamed now
+bool OnBotAccount(ObjectGuid guid)
+{
+    return sPlayerbotAIConfig.IsInRandomAccountList(sCharacterCache->GetCharacterAccountIdByGuid(guid));
+}
+
+// Without any bot account (the module is off or has none yet) nobody can be judged a person
 bool LedByPerson(Guild const& guild)
 {
-    if (sPlayerbotAIConfig.RandomBotAccounts.empty())
-        return false;
-
-    uint32 const account = sCharacterCache->GetCharacterAccountIdByGuid(guild.GetLeaderGUID());
-    return !sPlayerbotAIConfig.IsInRandomAccountList(account);
+    return !sPlayerbotAIConfig.RandomBotAccounts.empty() && !OnBotAccount(guild.GetLeaderGUID());
 }
 
 uint32 TargetOf(Guild const& guild, GuildRules::Aim aim)
@@ -193,6 +205,17 @@ uint32 CountNear(std::vector<uint32> const& levels, uint32 level)
 {
     return static_cast<uint32>(std::count_if(levels.begin(), levels.end(),
                                              [level](uint32 other) { return GuildRules::LevelsNear(level, other); }));
+}
+
+GuildRules::GuildFacts FactsFor(Guild const& guild, GuildBook::Entry const& entry, std::vector<uint32> const& levels,
+                                uint32 level)
+{
+    GuildRules::GuildFacts facts;
+    facts.aim = entry.aim;
+    facts.members = guild.GetMemberCount();
+    facts.membersNear = CountNear(levels, level);
+    facts.target = entry.target;
+    return facts;
 }
 
 uint32 FriendsInside(Guild const& guild, uint32 bot)
@@ -332,6 +355,45 @@ void Emit(Player* bot, char const* word, uint32 guildId, uint32 members)
     EventLog::Emit(bot, EventLog::EventType::Guild, word, guildId, members);
 }
 
+// Of a member that may be offline: its row has no place then
+void Emit(uint32 bot, char const* word, uint32 guildId, uint32 amount)
+{
+    if (Player* player = ObjectAccessor::FindPlayer(PlayerGuid(bot)))
+        Emit(player, word, guildId, amount);
+    else
+        EventLog::EmitAt(bot, WorldLogFormat::Place{}, EventLog::EventType::Guild, word, guildId, amount);
+}
+
+// The word of a member's rank; one beyond the core's five defaults reads as its number
+std::string RankIn(Guild const* guild, uint32 bot)
+{
+    if (!guild)
+        return "none";
+
+    auto const member = guild->GetUnorderedMembers().find(bot);
+    if (member == guild->GetUnorderedMembers().end())
+        return "none";
+
+    uint8 const rank = member->second.GetRankId();
+    return rank < GuildRules::RANK_WORDS.size() ? std::string(GuildRules::RANK_WORDS[rank]) : std::to_string(rank);
+}
+
+// The heir leads. A leader that is there hands over by its own command, one that is gone is replaced
+bool HandOver(Guild& guild, uint32 heir, Player* leader)
+{
+    ObjectGuid const old = guild.GetLeaderGUID();
+    if (leader)
+        guild.HandleSetLeader(leader->GetSession(), NameOf(heir));
+    else if (guild.ChangeMemberRank(PlayerGuid(heir), GR_GUILDMASTER))
+        guild.ChangeMemberRank(old, static_cast<uint8>(GuildRules::Rank::Member));
+
+    if (guild.GetLeaderGUID() != PlayerGuid(heir))
+        return false;
+
+    Emit(heir, "leader", guild.GetId(), guild.GetMemberCount());
+    return true;
+}
+
 struct CheckWants
 {
     std::string entry;
@@ -343,8 +405,9 @@ struct CheckWants
     std::string wish;
     std::string charter;
     std::string free;
+    std::string rank;
 
-    bool OfBot() const { return !open.empty() || !wish.empty() || !charter.empty() || !free.empty(); }
+    bool OfBot() const { return !open.empty() || !wish.empty() || !charter.empty() || !free.empty() || !rank.empty(); }
 };
 
 bool IsYesNo(std::string_view value) { return value == "yes" || value == "no"; }
@@ -353,6 +416,12 @@ bool IsStageOrNone(std::string_view value)
 {
     return value == "none" || std::find(GuildRules::CHARTER_STAGE_WORDS.begin(), GuildRules::CHARTER_STAGE_WORDS.end(),
                                         value) != GuildRules::CHARTER_STAGE_WORDS.end();
+}
+
+bool IsRankOrNone(std::string_view value)
+{
+    return value == "none" || std::find(GuildRules::RANK_WORDS.begin(), GuildRules::RANK_WORDS.end(), value) !=
+                                  GuildRules::RANK_WORDS.end();
 }
 
 bool ParseWant(std::string_view word, CheckWants& wants)
@@ -380,6 +449,8 @@ bool ParseWant(std::string_view word, CheckWants& wants)
         wants.charter = value;
     else if (key == "free" && IsYesNo(value))
         wants.free = value;
+    else if (key == "rank" && IsRankOrNone(value))
+        wants.rank = value;
     else
         return false;
 
@@ -434,9 +505,32 @@ void GuildBook::Load()
             entry.founded = fields[3].Get<uint32>();
             entry.target = fields[4].Get<uint32>();
             entry.nextEvent = fields[5].Get<uint32>();
-            Judge(id);
+            entry.aloneSince = fields[6].Get<uint32>();
         } while (result->NextRow());
     }
+
+    stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_SEL_GUILD_MEMBER_ALL);
+    if (PreparedQueryResult result = PlayerbotsDatabase.Query(stmt))
+    {
+        do
+        {
+            Field* fields = result->Fetch();
+            uint32 const bot = fields[0].Get<uint32>();
+            uint32 const id = fields[1].Get<uint32>();
+            auto const entry = _entries.find(id);
+            if (entry == _entries.end())
+                _deletedMembers.insert({id, bot});
+            else
+                entry->second.members[bot] = {fields[2].Get<uint32>(), fields[3].Get<int32>(), fields[4].Get<int32>()};
+        } while (result->NextRow());
+    }
+
+    std::vector<uint32> loaded;
+    loaded.reserve(_entries.size());
+    for (auto const& [id, entry] : _entries)
+        loaded.push_back(id);
+    for (uint32 const id : loaded)
+        Judge(id);
 
     stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_SEL_GUILD_CHARTER_ALL);
     if (PreparedQueryResult result = PlayerbotsDatabase.Query(stmt))
@@ -482,6 +576,7 @@ void GuildBook::Update()
             next = _entries.begin();
         _cursor = next->first;
         Judge(_cursor);
+        Govern(_cursor, now);
         Recruit(_cursor, now);
     }
 
@@ -512,6 +607,8 @@ void GuildBook::ForgetBot(uint32 bot)
     for (auto& [id, entry] : _entries)
     {
         entry.refusals.erase(bot);
+        entry.members.erase(bot);
+        _dirtyMembers.erase({id, bot});
         if (entry.invited == bot)
             entry.invited = 0;
         if (entry.founder == bot)
@@ -521,10 +618,11 @@ void GuildBook::ForgetBot(uint32 bot)
         }
     }
 
-    // The delete clears the row itself (BotRows)
+    // The delete clears the rows itself (BotRows)
     _viewStale = _charters.erase(bot) || _viewStale;
     _dirtyCharters.erase(bot);
     _reserved.erase(bot);
+    _away.erase(bot);
 }
 
 bool GuildBook::IsOpen(uint32 bot) const
@@ -623,6 +721,7 @@ void GuildBook::Sweep(uint32 now)
     }
 
     uint32 const life = GuildsConfigStorage().CharterSeconds;
+    bool changeJudged = false;  // one a tick: the next sweep finds the others still due
     std::vector<Planner::WhoEntry> const& bots = _sweep->entries;
     for (size_t const end = std::min(_sweepNext + SWEEP_BOTS, bots.size()); _sweepNext < end; ++_sweepNext)
     {
@@ -632,6 +731,9 @@ void GuildBook::Sweep(uint32 now)
 
         if (_inCensus)
             WriteCensus(bot.guid, bot.team);
+        if (!changeJudged && _entries.contains(sCharacterCache->GetCharacterGuildIdByGuid(PlayerGuid(bot.guid))))
+            if (Player* member = ObjectAccessor::FindPlayer(PlayerGuid(bot.guid)))
+                changeJudged = ReviewChange(member, now).judged;
         GuildRules::FounderFacts const facts = FactsOf(bot.guid);
         std::optional<GuildRules::FounderFacts>& strongest = _strongest[bot.team];
         if (GuildRules::MayFound(facts, life) && (!strongest || GuildRules::AsksSooner(facts, *strongest)))
@@ -691,12 +793,26 @@ void GuildBook::Grant(GuildRules::FounderFacts const& founder, uint32 free, uint
         return;
     }
 
-    _charters[founder.guid] = {GuildRules::CharterStage::Granted, 0, now, name};
-    _deletedCharters.erase(founder.guid);
-    _dirtyCharters.insert(founder.guid);
+    Promise(founder.guid, name, now);
     WorldLog::Decision(
         founder.guid, WorldLogFormat::DecisionKind::Guild, "found", "granted", founder.wish,
         {{"free", static_cast<float>(free)}, {"friends", static_cast<float>(founder.openGuildlessFriends)}});
+}
+
+void GuildBook::Promise(uint32 founder, std::string const& name, uint32 now)
+{
+    _charters[founder] = {GuildRules::CharterStage::Granted, 0, now, name};
+    _deletedCharters.erase(founder);
+    _dirtyCharters.insert(founder);
+}
+
+bool GuildBook::IsFreeName(std::string const& name) const
+{
+    // The core keeps a petition's name as escaped for its query: a quote would be read back with a backslash
+    return name.find_first_of("'\"\\") == std::string::npos && ObjectMgr::IsValidCharterName(name) &&
+           !sGuildMgr->GetGuildByName(name) &&
+           std::none_of(_charters.begin(), _charters.end(), [&name](auto const& charter)
+                        { return GuildRules::TakesPlace(charter.second.stage) && charter.second.name == name; });
 }
 
 std::string GuildBook::PickName() const
@@ -706,13 +822,7 @@ std::string GuildBook::PickName() const
     for (size_t i = 0; i < names.size(); ++i)
     {
         std::string const& name = names[(first + i) % names.size()];
-        // The core keeps a petition's name as escaped for its query: a quote would be read back with a backslash
-        if (name.find_first_of("'\"\\") != std::string::npos || !ObjectMgr::IsValidCharterName(name) ||
-            sGuildMgr->GetGuildByName(name))
-            continue;
-
-        if (std::none_of(_charters.begin(), _charters.end(), [&name](auto const& charter)
-                         { return GuildRules::TakesPlace(charter.second.stage) && charter.second.name == name; }))
+        if (IsFreeName(name))
             return name;
     }
 
@@ -727,6 +837,11 @@ void GuildBook::JudgeCharter(uint32 owner, uint32 now)
     // Its own guild or another's: the core ends its petition with either
     if (sCharacterCache->GetCharacterGuildIdByGuid(guid))
     {
+        // The core deletes the petition before its signatures, whose delete then finds none: a later petition with the
+        // same id would get them at a restart
+        CharacterDatabase.Execute(
+            "DELETE FROM petition_sign WHERE ownerguid = {} AND petition_id NOT IN (SELECT petition_id FROM petition)",
+            owner);
         RemoveCharter(owner);
         return;
     }
@@ -1010,11 +1125,8 @@ GuildBook::Search GuildBook::Invite(uint32 id, uint32 now)
         if (!IsItsOwn(bot) || bot->GetGuildIdInvited() || bot->GetSocial()->HasIgnore(inviter->GetGUID()))
             return;
 
-        GuildRules::GuildFacts facts;
-        facts.aim = entry.aim;
-        facts.members = guild->GetMemberCount();
-        facts.membersNear = CountNear(levels, sCharacterCache->GetCharacterLevelByGuid(PlayerGuid(guid)));
-        facts.target = entry.target;
+        GuildRules::GuildFacts const facts =
+            FactsFor(*guild, entry, levels, sCharacterCache->GetCharacterLevelByGuid(PlayerGuid(guid)));
         GuildRules::CandidateFacts candidate;
         candidate.friendsInside = FriendsInside(*guild, guid);
         if (std::optional<TraitRules::BotTraits> const traits = BotTraitMgr::instance().Find(guid))
@@ -1084,11 +1196,7 @@ void GuildBook::AnswerInvite(Player* bot)
 
     Entry& entry = found->second;
     uint32 const guid = bot->GetGUID().GetCounter();
-    GuildRules::GuildFacts facts;
-    facts.aim = entry.aim;
-    facts.members = guild->GetMemberCount();
-    facts.membersNear = CountNear(LevelsOf(*guild), bot->GetLevel());
-    facts.target = entry.target;
+    GuildRules::GuildFacts const facts = FactsFor(*guild, entry, LevelsOf(*guild), bot->GetLevel());
     GuildRules::CandidateFacts candidate;
     candidate.friendsInside = FriendsInside(*guild, guid);
     if (std::optional<TraitRules::BotTraits> const traits = BotTraitMgr::instance().Find(guid))
@@ -1250,6 +1358,297 @@ void GuildBook::Judge(uint32 id)
         entry.target = target;
         _dirty.insert(id);
     }
+
+    uint32 const now = Now();
+    bool const alone = guild->GetMemberCount() == 1;
+    if (alone != (entry.aloneSince != 0))
+    {
+        entry.aloneSince = alone ? now : 0;
+        _dirty.insert(id);
+    }
+    KnowMembers(id, entry, *guild, now);
+}
+
+void GuildBook::KnowMembers(uint32 id, Entry& entry, Guild const& guild, uint32 now)
+{
+    auto const& members = guild.GetUnorderedMembers();
+    for (auto member = entry.members.begin(); member != entry.members.end();)
+    {
+        if (members.contains(member->first))
+        {
+            ++member;
+            continue;
+        }
+        _dirtyMembers.erase({id, member->first});
+        _deletedMembers.insert({id, member->first});
+        member = entry.members.erase(member);
+    }
+
+    for (auto const& [guid, member] : members)
+    {
+        if (entry.members.contains(guid) || !OnBotAccount(PlayerGuid(guid)))
+            continue;
+
+        // An offline bot's played time is not known: it counts as new until it is back
+        if (Player* bot = ObjectAccessor::FindConnectedPlayer(PlayerGuid(guid)))
+        {
+            entry.members[guid] = {now, PlayedBy(bot), PlayedBy(bot)};
+            _dirtyMembers.insert({id, guid});
+        }
+    }
+}
+
+uint32 GuildBook::OfflineFor(uint32 bot, uint32 logout, uint32 now) const
+{
+    auto const away = _away.find(bot);
+    if (away != _away.end())
+        return away->second;
+    if (ObjectAccessor::FindConnectedPlayer(PlayerGuid(bot)))
+        return 0;
+
+    // A server that was down for weeks must not find its leaders gone because others are online first
+    uint32 const uptime = static_cast<uint32>(GameTime::GetUptime().count());
+    uint32 const offline = Since(logout, now);
+    return uptime < SIGN_IN_SECONDS ? std::min(offline, uptime) : offline;
+}
+
+std::vector<GuildRules::MemberFacts> GuildBook::MembersOf(Entry const& entry, Guild const& guild, uint32 now) const
+{
+    std::vector<GuildRules::MemberFacts> facts;
+    facts.reserve(guild.GetMemberCount());
+    for (auto const& [guid, member] : guild.GetUnorderedMembers())
+    {
+        auto const known = entry.members.find(guid);
+        if (known == entry.members.end() && !OnBotAccount(PlayerGuid(guid)))
+            continue;
+
+        facts.push_back({guid, known == entry.members.end() ? 0 : Since(known->second.joined, now),
+                         OfflineFor(guid, static_cast<uint32>(member.GetLogoutTime()), now),
+                         static_cast<GuildRules::Rank>(member.GetRankId())});
+    }
+    return facts;
+}
+
+void GuildBook::Govern(uint32 id, uint32 now)
+{
+    auto const found = _entries.find(id);
+    Guild* guild = found == _entries.end() ? nullptr : sGuildMgr->GetGuildById(id);
+    if (!guild)
+        return;
+
+    Entry const& entry = found->second;
+    uint32 leader = guild->GetLeaderGUID().GetCounter();
+    if (GuildRules::GuildEnds(guild->GetMemberCount(), entry.aloneSince ? Since(entry.aloneSince, now) : 0))
+    {
+        Remove(leader, id);
+        return;
+    }
+
+    std::vector<GuildRules::MemberFacts> const members = MembersOf(entry, *guild, now);
+    if (std::any_of(members.begin(), members.end(), [leader](GuildRules::MemberFacts const& member)
+                    { return member.guid == leader && GuildRules::LeaderGone(member.offlineFor); }))
+        if (std::optional<uint32> const heir = GuildRules::PickSuccessor(members, leader))
+            if (HandOver(*guild, *heir, nullptr))
+                leader = *heir;
+
+    std::vector<GuildRules::Rank> const ranks = GuildRules::AssignRanks(members, leader);
+    for (size_t i = 0; i < members.size(); ++i)
+    {
+        uint32 const guid = members[i].guid;
+        uint8 const rank = static_cast<uint8>(ranks[i]);
+        if (guid != leader && guild->GetUnorderedMembers().at(guid).GetRankId() != rank &&
+            guild->ChangeMemberRank(PlayerGuid(guid), rank))
+            Emit(guid, "rank", id, rank);
+    }
+}
+
+void GuildBook::Remove(uint32 bot, uint32 id)
+{
+    // The core disbands and frees the guild with its last member: resolved anew
+    sGuildMgr->GetGuildById(id)->DeleteMember(PlayerGuid(bot), false, false, true);
+    Guild const* guild = sGuildMgr->GetGuildById(id);
+    Emit(bot, "leave", id, guild ? guild->GetMemberCount() : 0);
+    if (!guild)
+        Emit(bot, "dissolve", id, 0);
+    Judge(id);
+}
+
+GuildBook::Review GuildBook::ReviewChange(Player* bot, uint32 now)
+{
+    Review review;
+    uint32 const guid = bot->GetGUID().GetCounter();
+    uint32 const id = bot->GetGuildId();
+    auto const found = _entries.find(id);
+    Guild const* guild = found == _entries.end() ? nullptr : sGuildMgr->GetGuildById(id);
+    std::shared_ptr<Planner::WhoSnapshot const> const who = Planner::Who();
+    if (!guild || !who)
+    {
+        review.why = "no bot guild";
+        return review;
+    }
+
+    Entry& here = found->second;
+    auto const member = here.members.find(guid);
+    if (member == here.members.end() || !IsOpen(guid) || !IsItsOwn(bot))
+    {
+        review.why = "not its own to judge";
+        return review;
+    }
+
+    GuildRules::ChangeFacts facts;
+    int32 const played = PlayedBy(bot);
+    facts.sinceJudged = SincePlayed(member->second.judgedPlayed, played);
+    facts.sinceJoined = SincePlayed(member->second.joinedPlayed, played);
+    if (!GuildRules::ChangeIsDue(facts.sinceJudged, facts.sinceJoined))
+    {
+        review.why = "too early";
+        return review;
+    }
+
+    member->second.judgedPlayed = played;
+    _dirtyMembers.insert({id, guid});
+    review.judged = true;
+
+    // Its friends' guilds, and some raiding guild of its faction it heard of
+    std::map<uint32, uint32> friendsIn;
+    for (auto const& [mate, score] : Friends::View()->Of(guid))
+        if (score >= sPlayerbotAIConfig.Friends.FriendScore)
+            ++friendsIn[sCharacterCache->GetCharacterGuildIdByGuid(PlayerGuid(mate))];
+    facts.friendsHere = friendsIn[id];
+
+    std::vector<std::pair<uint32, uint32>> offers;  // the guild, the friends in it
+    uint32 raiding = 0;
+    uint32 raidingSeen = 0;
+    for (auto const& [other, entry] : _entries)
+    {
+        Guild const* there = other == id ? nullptr : sGuildMgr->GetGuildById(other);
+        if (!there || sCharacterCache->GetCharacterTeamByGuid(there->GetLeaderGUID()) != bot->GetTeamId())
+            continue;
+
+        if (auto const friends = friendsIn.find(other); friends != friendsIn.end())
+            offers.push_back(*friends);
+        else if (entry.aim == GuildRules::Aim::Raiding && !urand(0, raidingSeen++))
+            raiding = other;
+    }
+    std::stable_sort(offers.begin(), offers.end(), [](auto const& a, auto const& b) { return a.second > b.second; });
+    if (raiding)
+        offers.push_back({raiding, 0});
+
+    std::optional<TraitRules::BotTraits> const traits = BotTraitMgr::instance().Find(guid);
+    if (traits)
+    {
+        facts.loyalty = TraitRules::Unit(*traits, TraitRules::Trait::Loyalty);
+        facts.drive = TraitRules::Unit(*traits, TraitRules::Trait::Drive);
+    }
+    facts.nearCap = GuildRules::NearCap(bot->GetLevel(), sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL));
+    facts.aimHere = here.aim;
+
+    // The row tells of the guild it goes to or failed to reach, else of the one with the most friends
+    GuildRules::ChangeFacts told = facts;
+    uint32 toldId = 0;
+    std::string_view reason = GuildRules::ChangeWord(GuildRules::Change::Stay);
+    Planner::WhoEntry const* listed = who->Find(guid);
+    for (auto const& [other, friends] : offers)
+    {
+        Entry const& entry = _entries.at(other);
+        Guild const& there = *sGuildMgr->GetGuildById(other);
+        GuildRules::GuildFacts const guildFacts = FactsFor(there, entry, LevelsOf(there), bot->GetLevel());
+        Supply const supply(there, entry.aim, *who);
+        GuildRules::CandidateFacts candidate;
+        candidate.friendsInside = friends;
+        candidate.drive = facts.drive;
+        candidate.aimFit = traits ? GuildRules::AimFit(*traits, entry.aim) : 0.0f;
+        candidate.fillsRole = listed && supply.LacksRoleOf(*listed);
+        candidate.bringsCraft = supply.LacksCraftOf(guid);
+        facts.friendsThere = friends;
+        facts.aimThere = entry.aim;
+        facts.worthThereToGuild = GuildRules::WorthToGuild(guildFacts, candidate);
+        facts.worthThereToBot = GuildRules::WorthToBot(guildFacts, candidate);
+        GuildRules::Change const change = GuildRules::JudgeChange(facts);
+        if (!toldId || change != GuildRules::Change::Stay)
+        {
+            told = facts;
+            toldId = other;
+        }
+        if (change == GuildRules::Change::Stay)
+            continue;
+
+        // `here` may be gone after it
+        std::string_view const failed = MoveTo(bot, id, other, *who, now);
+        reason = failed.empty() ? GuildRules::ChangeWord(change) : failed;
+        if (failed.empty())
+        {
+            review.change = change;
+            break;
+        }
+        if (bot->GetGuildId() != id)
+            break;
+    }
+
+    if (review.change == GuildRules::Change::Stay)
+        review.why = toldId ? reason : "no other guild";
+    WorldLog::Decision(guid, WorldLogFormat::DecisionKind::Guild, "change", reason, told.worthThereToBot,
+                       {{"friends_here", static_cast<float>(told.friendsHere)},
+                        {"friends_there", static_cast<float>(told.friendsThere)},
+                        {"loyalty", told.loyalty},
+                        {"drive", told.drive}},
+                       toldId);
+    return review;
+}
+
+std::string_view GuildBook::MoveTo(Player* bot, uint32 from, uint32 to, Planner::WhoSnapshot const& who, uint32 now)
+{
+    Guild* here = sGuildMgr->GetGuildById(from);
+    Guild* there = sGuildMgr->GetGuildById(to);
+    Player* inviter = PickInviter(*there, who);
+    if (!inviter)
+        return "no_inviter";
+
+    // All that the core would refuse, before the leave
+    uint32 const limit = sWorld->getIntConfig(CONFIG_GUILD_MEMBER_LIMIT);
+    if (inviter->GetGuildId() != to || !there->HasRankRight(inviter, GR_RIGHT_INVITE) || bot->GetGuildIdInvited() ||
+        bot->GetSocial()->HasIgnore(inviter->GetGUID()) || (limit && there->GetMemberCount() >= limit) ||
+        inviter->GetTeamId(true) != bot->GetTeamId(true))
+        return "refused";
+
+    uint32 const guid = bot->GetGUID().GetCounter();
+    if (here->GetLeaderGUID() == bot->GetGUID() &&
+        GuildRules::MustHandOver(GuildRules::Rank::Leader, here->GetMemberCount()))
+    {
+        std::optional<uint32> const heir = GuildRules::PickSuccessor(MembersOf(_entries.at(from), *here, now), guid);
+        if (!heir || !HandOver(*here, *heir, bot))
+            return "no_heir";
+    }
+
+    // The core disbands and frees a guild that its last member leaves: resolved anew
+    WorldPackets::Guild::GuildLeave leave{WorldPacket(CMSG_GUILD_LEAVE)};
+    bot->GetSession()->HandleGuildLeaveOpcode(leave);
+    if (bot->GetGuildId())
+        return "refused";
+
+    here = sGuildMgr->GetGuildById(from);
+    Emit(bot, "leave", from, here ? here->GetMemberCount() : 0);
+    if (!here)
+        Emit(bot, "dissolve", from, 0);
+
+    WorldPackets::Guild::GuildInviteByName invite{WorldPacket(CMSG_GUILD_INVITE)};
+    static_cast<std::string&>(invite.Name) = bot->GetName();
+    inviter->GetSession()->HandleGuildInviteOpcode(invite);
+    WorldPackets::Guild::AcceptGuildInvite accept{WorldPacket(CMSG_GUILD_ACCEPT)};
+    bot->GetSession()->HandleGuildAcceptOpcode(accept);
+    bool const joined = bot->GetGuildId() == to;
+    if (joined)
+        Emit(bot, "join", to, there->GetMemberCount());
+    else
+    {
+        LOG_ERROR("playerbots", "Guilds: {} left guild {} and the core did not let it join guild {}", bot->GetName(),
+                  from, to);
+        SendGuildDecline(bot);
+    }
+
+    Judge(from);
+    Judge(to);
+    return joined ? "" : "join_failed";
 }
 
 void GuildBook::Drop(uint32 id, char const* why)
@@ -1260,12 +1659,16 @@ void GuildBook::Drop(uint32 id, char const* why)
     if (found != _entries.end())
         _entries.erase(found);
     _dirty.erase(id);
+    // The rows of its members go with it
+    std::erase_if(_dirtyMembers, [id](auto const& member) { return member.first == id; });
+    std::erase_if(_deletedMembers, [id](auto const& member) { return member.first == id; });
     _deletes.insert(id);
 }
 
 void GuildBook::Flush()
 {
-    if (_dirty.empty() && _deletes.empty() && _dirtyCharters.empty() && _deletedCharters.empty())
+    if (_dirty.empty() && _deletes.empty() && _dirtyCharters.empty() && _deletedCharters.empty() &&
+        _dirtyMembers.empty() && _deletedMembers.empty())
     {
         if (_viewStale)
             PublishView();
@@ -1277,6 +1680,33 @@ void GuildBook::Flush()
     {
         PlayerbotsDatabasePreparedStatement* stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_DEL_GUILD_BOOK);
         stmt->SetData(0, id);
+        transaction->Append(stmt);
+
+        stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_DEL_GUILD_MEMBERS);
+        stmt->SetData(0, id);
+        transaction->Append(stmt);
+    }
+
+    // A row names its guild, so a leave written after the join of another guild does not take the new row
+    for (auto const& [id, bot] : _deletedMembers)
+    {
+        PlayerbotsDatabasePreparedStatement* stmt =
+            PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_DEL_GUILD_MEMBER);
+        stmt->SetData(0, bot);
+        stmt->SetData(1, id);
+        transaction->Append(stmt);
+    }
+
+    for (auto const& [id, bot] : _dirtyMembers)
+    {
+        Member const& member = _entries.at(id).members.at(bot);
+        PlayerbotsDatabasePreparedStatement* stmt =
+            PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_REP_GUILD_MEMBER);
+        stmt->SetData(0, bot);
+        stmt->SetData(1, id);
+        stmt->SetData(2, member.joined);
+        stmt->SetData(3, member.joinedPlayed);
+        stmt->SetData(4, member.judgedPlayed);
         transaction->Append(stmt);
     }
 
@@ -1290,6 +1720,7 @@ void GuildBook::Flush()
         stmt->SetData(3, entry.founded);
         stmt->SetData(4, entry.target);
         stmt->SetData(5, entry.nextEvent);
+        stmt->SetData(6, entry.aloneSince);
         transaction->Append(stmt);
     }
 
@@ -1314,8 +1745,10 @@ void GuildBook::Flush()
         transaction->Append(stmt);
     }
 
-    _rowsDeleted += _deletes.size() + _deletedCharters.size();
-    _rowsWritten += _dirty.size() + _dirtyCharters.size();
+    _rowsDeleted += _deletes.size() + _deletedCharters.size() + _deletedMembers.size();
+    _rowsWritten += _dirty.size() + _dirtyCharters.size() + _dirtyMembers.size();
+    _deletedMembers.clear();
+    _dirtyMembers.clear();
     _deletes.clear();
     _dirty.clear();
     _deletedCharters.clear();
@@ -1404,6 +1837,10 @@ std::string GuildBook::Describe(Subject const& subject) const
                                     : Acore::StringFormat("{} {}", GuildRules::CharterStageWord(charter->second.stage),
                                                           charter->second.name),
                                 FreePlaces(sCharacterCache->GetCharacterTeamByGuid(PlayerGuid(subject.bot))));
+        text += Acore::StringFormat(", rank {}", RankIn(subject.guild, subject.bot));
+        if (subject.entry)
+            if (auto const member = subject.entry->members.find(subject.bot); member != subject.entry->members.end())
+                text += Acore::StringFormat(", in it for {} h", Since(member->second.joined, Now()) / GuildRules::HOUR);
     }
     return text;
 }
@@ -1503,6 +1940,7 @@ bool GuildBook::HandleCheckCommand(ChatHandler* handler, char const* args)
             charter == book._charters.end() ? "none"
                                             : std::string(GuildRules::CharterStageWord(charter->second.stage)));
         Gap(gaps, "free", wants.free, YesNo(book.FreePlaces(team) != 0));
+        Gap(gaps, "rank", wants.rank, RankIn(subject.guild, subject.bot));
     }
 
     std::string const facts = book.Describe(subject);
@@ -1619,24 +2057,16 @@ bool GuildBook::HandleLeaveCommand(ChatHandler* handler, char const* args)
         return false;
 
     uint32 const id = bot->GetGuildId();
-    Guild* guild = id ? sGuildMgr->GetGuildById(id) : nullptr;
-    if (!guild)
+    if (!id || !sGuildMgr->GetGuildById(id))
     {
         handler->SendErrorMessage("GUILDS leave {}: refused, it has no guild", bot->GetName());
         return false;
     }
 
-    // The core disbands and frees the guild with its last member: resolved anew
-    guild->DeleteMember(bot->GetGUID(), false, false, true);
-    guild = sGuildMgr->GetGuildById(id);
-
     GuildBook& book = Instance();
-    book.Judge(id);
+    book.Remove(bot->GetGUID().GetCounter(), id);
     book.Flush();
-    Emit(bot, "leave", id, guild ? guild->GetMemberCount() : 0);
-    if (!guild)
-        Emit(bot, "dissolve", id, 0);
-
+    Guild* guild = sGuildMgr->GetGuildById(id);
     auto const entry = book._entries.find(id);
     handler->PSendSysMessage("GUILDS leave {}: ok, {}", bot->GetName(),
                              book.Describe({id, guild, entry == book._entries.end() ? nullptr : &entry->second}));
@@ -1759,5 +2189,155 @@ bool GuildBook::HandleTargetCommand(ChatHandler* handler, char const* args)
     book.Judge(subject.id);
     book.Flush();
     handler->PSendSysMessage("GUILDS target {}: ok, {}", name, book.Describe(book.Find(name)));
+    return true;
+}
+
+bool GuildBook::HandleAgeCommand(ChatHandler* handler, char const* args)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GuildBook::HandleAgeCommand");
+    std::vector<std::string_view> const words = Words(args);
+    uint32 days = 0;
+    uint32 hours = 0;
+    if (words.size() < 2 || words.size() > 3 || !GroupPurposeRules::ParseUint(words[1], days) ||
+        (words.size() == 3 && !GroupPurposeRules::ParseUint(words[2], hours)) || days > MAX_FIXTURE_DAYS ||
+        hours > MAX_FIXTURE_DAYS * 24)
+    {
+        handler->SendErrorMessage(AGE_USAGE);
+        return false;
+    }
+
+    GuildBook& book = Instance();
+    Subject const subject = book.Find(words[0]);
+    if (subject.entry)
+        book.Judge(subject.id);
+    auto const found = book._entries.find(subject.id);
+    if (found == book._entries.end() || !found->second.members.contains(subject.bot))
+    {
+        handler->SendErrorMessage("GUILDS age {}: refused, not a bot the book knows in a bot guild", words[0]);
+        return false;
+    }
+
+    Entry& entry = found->second;
+    Member& member = entry.members.at(subject.bot);
+    uint32 const back = days * GuildRules::DAY;
+    int32 const played = static_cast<int32>(hours * GuildRules::HOUR);
+    member.joined -= std::min(member.joined, back);
+    member.joinedPlayed -= played;
+    member.judgedPlayed -= played;
+    book._dirtyMembers.insert({subject.id, subject.bot});
+    if (entry.aloneSince)
+    {
+        // 0 means that it is not alone
+        entry.aloneSince -= std::min(entry.aloneSince - 1, back);
+        book._dirty.insert(subject.id);
+    }
+    book.Flush();
+    handler->PSendSysMessage("GUILDS age {}: ok, {}", words[0], book.Describe(book.Find(words[0])));
+    return true;
+}
+
+bool GuildBook::HandleAwayCommand(ChatHandler* handler, char const* args)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GuildBook::HandleAwayCommand");
+    std::vector<std::string_view> const words = Words(args);
+    uint32 days = 0;
+    if (words.size() != 2 || !GroupPurposeRules::ParseUint(words[1], days) || days > MAX_FIXTURE_DAYS)
+    {
+        handler->SendErrorMessage(AWAY_USAGE);
+        return false;
+    }
+
+    GuildBook& book = Instance();
+    Subject const subject = book.Find(words[0]);
+    if (!subject.entry || !subject.bot)
+    {
+        handler->SendErrorMessage("GUILDS away {}: refused, not a bot in a bot guild", words[0]);
+        return false;
+    }
+
+    if (days)
+        book._away[subject.bot] = days * GuildRules::DAY;
+    else
+        book._away.erase(subject.bot);
+    handler->PSendSysMessage("GUILDS away {}: ok, {} days", words[0], days);
+    return true;
+}
+
+bool GuildBook::HandleReviewCommand(ChatHandler* handler, char const* args)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GuildBook::HandleReviewCommand");
+    std::vector<std::string_view> const words = Words(args);
+    if (words.size() != 1)
+    {
+        handler->SendErrorMessage(REVIEW_USAGE);
+        return false;
+    }
+
+    Player* bot = OnlineBot(handler, "review", words[0]);
+    if (!bot)
+        return false;
+
+    GuildBook& book = Instance();
+    uint32 const id = bot->GetGuildId();
+    if (!book._entries.contains(id) || !GuildsConfigStorage().Enable)
+    {
+        handler->SendErrorMessage("GUILDS review {}: refused, {}", bot->GetName(),
+                                  book._entries.contains(id) ? "Playerbots.Guilds.Enable is 0" : "no bot guild");
+        return false;
+    }
+
+    uint32 const now = Now();
+    book.Judge(id);
+    book.Govern(id, now);
+    Review review;
+    if (bot->GetGuildId())
+        review = book.ReviewChange(bot, now);
+    else
+        review.why = "its guild ended";
+    book.Flush();
+
+    std::string const reply = Acore::StringFormat("FIXTURE review {}: change {}{}{}; {}", bot->GetName(),
+                                                  GuildRules::ChangeWord(review.change), review.why.empty() ? "" : ", ",
+                                                  review.why, book.Describe(book.Find(bot->GetName())));
+    LOG_INFO("playerbots", "{}", reply);
+    handler->SendSysMessage(reply);
+    return true;
+}
+
+bool GuildBook::HandleCharterCommand(ChatHandler* handler, char const* args)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GuildBook::HandleCharterCommand");
+    std::vector<std::string_view> const words = Words(args);
+    if (words.size() < 2)
+    {
+        handler->SendErrorMessage(CHARTER_USAGE);
+        return false;
+    }
+
+    Player* bot = OnlineBot(handler, "charter", words[0]);
+    if (!bot)
+        return false;
+
+    GuildBook& book = Instance();
+    uint32 const guid = bot->GetGUID().GetCounter();
+    std::string const name(Span(words[1], words.back()));
+    char const* refusal = nullptr;
+    if (!GuildsConfigStorage().Enable)
+        refusal = "Playerbots.Guilds.Enable is 0";
+    else if (bot->GetGuildId())
+        refusal = "it has a guild";
+    else if (book.IsPromised(guid))
+        refusal = "it holds or signed a charter";
+    else if (!book.IsFreeName(name))
+        refusal = "not a valid guild name, or taken";
+    if (refusal)
+    {
+        handler->SendErrorMessage("GUILDS charter {}: refused, {}", bot->GetName(), refusal);
+        return false;
+    }
+
+    book.Promise(guid, name, Now());
+    book.Flush();
+    handler->PSendSysMessage("GUILDS charter {}: ok, {}", bot->GetName(), book.Describe(book.Find(bot->GetName())));
     return true;
 }

@@ -11,10 +11,13 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
+#include <vector>
 
 #include "Define.h"
 #include "GuildRules.h"
@@ -61,17 +64,31 @@ GuildRules::MasterTask MasterTaskOf(uint32 bot);
 // founder. That a charter was bought is read from the core's petitions, and a bought one is offered from here.
 // Each guild looks for a new member every GuildRules::INVITE_EVERY and invites one bot at a time; the invited bot's
 // answer is given here too. Searches, pending invitations and refusals are memory only: a restart forgets them.
+// `playerbots_guild_member` holds what the core does not know of a member: when it joined. From it come the ranks, the
+// heir of a leader that is gone and the moment a member may weigh another guild (after played time, once at a time). A
+// change is one call on the world thread: everything the core could refuse is asked before the leave, so no bot is
+// without a guild between its leave and its join. A leader left alone for a charter's life ends its guild.
 class GuildBook
 {
 public:
+    // A member that is a bot. A person's membership is not the book's: its rank stays as it is, it is no heir
+    struct Member
+    {
+        uint32 joined = 0;       // game time
+        int32 joinedPlayed = 0;  // seconds of its played time
+        int32 judgedPlayed = 0;  // when it last weighed another guild
+    };
+
     struct Entry
     {
         GuildRules::Aim aim = GuildRules::Aim::Questing;
         uint32 founder = 0;  // guid counter, 0 once the founder is deleted
         uint32 founded = 0;  // the core's creation date: a guild id can be used again after a restart
         uint32 target = 0;
-        uint32 nextEvent = 0;  // game time, 0 = none
-        std::string name;      // memory only: names a guild that is gone
+        uint32 nextEvent = 0;                          // game time, 0 = none
+        uint32 aloneSince = 0;                         // game time, 0 = it has more than one member
+        std::unordered_map<uint32, Member> members{};  // by guid counter; the table playerbots_guild_member
+        std::string name;                              // memory only: names a guild that is gone
         uint32 emblemFor = 0;  // memory only: the leader that has an emblem to buy, 0 once the guild has one
         // Memory only
         uint32 fixedTarget = 0;                         // the fixture's, 0 = none
@@ -99,11 +116,11 @@ public:
         return instance;
     }
 
-    // World thread, startup, after the core's guilds: two synchronous queries; entries of guilds that are gone or that
-    // a person leads now are dropped, the charters are judged by the first updates
+    // World thread, startup, after the core's guilds: three synchronous queries; entries of guilds that are gone or
+    // that a person leads now are dropped, the charters are judged by the first updates
     void Load();
-    // World thread, once per world tick: judges one guild (and lets it look for a member when that is due), one
-    // charter and a slice of the bots' wishes, writes what changed
+    // World thread, once per world tick: judges one guild (its end, leader and ranks, and lets it look for a member
+    // when that is due), one charter and a slice of the bots' wishes to found or change, writes what changed
     void Update();
     // World thread, server shutdown: queues the last write behind the earlier ones
     void Shutdown();
@@ -126,7 +143,8 @@ public:
     static bool HandleShowCommand(ChatHandler* handler, char const* args);
     // .playerbots guild check <member | bot | guild name> [entry=yes|none] [aim=A] [members=N] [target=N]
     // [founder=<name>] and, of a bot, [open=yes|no] [wish=yes|no] [charter=none|granted|bought|lapsed] [free=yes|no]:
-    // a FIXTURE check. wish: it would be granted a place; free: its faction has one, by the last sweep's bots
+    // [rank=<rank>|none]: a FIXTURE check. wish: it would be granted a place; free: its faction has one, by the last
+    // sweep's bots
     static bool HandleCheckCommand(ChatHandler* handler, char const* args);
     // The fixtures (GM): they change a guild through the core at once, without a charter or an invitation
     // .playerbots guild found <bot> <guild name>
@@ -144,6 +162,15 @@ public:
     static bool HandleRecruitCommand(ChatHandler* handler, char const* args);
     // .playerbots guild target <member | guild name> <size>: its target size until the restart, 0 = its own again
     static bool HandleTargetCommand(ChatHandler* handler, char const* args);
+    // .playerbots guild age <member> <days> [<played hours>]: it joined, and its guild has been alone, so much longer
+    // ago; it joined and last weighed another guild so many played hours earlier
+    static bool HandleAgeCommand(ChatHandler* handler, char const* args);
+    // .playerbots guild away <member> <days>: it counts as offline for so long until the restart, 0 = as it is
+    static bool HandleAwayCommand(ChatHandler* handler, char const* args);
+    // .playerbots guild review <member>: its guild's end, leader and ranks are judged now, then whether it changes
+    static bool HandleReviewCommand(ChatHandler* handler, char const* args);
+    // .playerbots guild charter <bot> <guild name>: it is granted a place under that name, whatever its wish
+    static bool HandleCharterCommand(ChatHandler* handler, char const* args);
 
 private:
     // What a command's words name: a guild, or an entry whose guild is gone
@@ -165,12 +192,31 @@ private:
         char const* why = "";  // nobody was invited
     };
 
+    // What a member's look at other guilds came to
+    struct Review
+    {
+        bool judged = false;
+        GuildRules::Change change = GuildRules::Change::Stay;
+        std::string_view why = "";  // it stays
+    };
+
     GuildBook() = default;
 
     Subject Find(std::string_view text) const;
     std::string Describe(Subject const& subject) const;
-    // Drops the entry of a guild that is gone or that a person leads, else renews its name and target
+    // Drops the entry of a guild that is gone or that a person leads, else renews its name, target and members
     void Judge(uint32 id);
+    void KnowMembers(uint32 id, Entry& entry, Guild const& guild, uint32 now);
+    // After Judge, never at the load: the end of a guild left alone, the heir of a leader that is gone, the ranks
+    void Govern(uint32 id, uint32 now);
+    std::vector<GuildRules::MemberFacts> MembersOf(Entry const& entry, Guild const& guild, uint32 now) const;
+    uint32 OfflineFor(uint32 bot, uint32 logout, uint32 now) const;
+    // The member leaves by the core; the last one's leave ends the guild and its entry
+    void Remove(uint32 bot, uint32 id);
+    // An open member whose span is over weighs its friends' guilds and a raiding one, and goes to the first worth it
+    Review ReviewChange(Player* bot, uint32 now);
+    // Leave, invitation and join in one go; empty when done, else the reason and the bot is where it was
+    std::string_view MoveTo(Player* bot, uint32 from, uint32 to, Planner::WhoSnapshot const& who, uint32 now);
     void Drop(uint32 id, char const* why);
     // A guild the bot just made: its entry, and the veterans' right to invite
     void AddEntry(Player* founder, Guild& guild);
@@ -187,7 +233,11 @@ private:
     // The next bots of the sweep; at its end each faction's strongest wish gets a free place
     void Sweep(uint32 now);
     void Grant(GuildRules::FounderFacts const& founder, uint32 free, uint32 now);
-    // A name no guild and no charter has, empty when the list is used up
+    // The place and the name are the founder's until its charter ends
+    void Promise(uint32 founder, std::string const& name, uint32 now);
+    // The core takes it for a charter, and no guild and no charter has it
+    bool IsFreeName(std::string const& name) const;
+    // A free name of the list, empty when the list is used up
     std::string PickName() const;
     void JudgeCharter(uint32 owner, uint32 now);
     // One offer of the charter to a guildless bot in sight, by the game's own packet: the bot answers when it reads it
@@ -206,12 +256,16 @@ private:
     std::map<uint32, Entry> _entries;  // by guild id; ordered, so the pass can go on after the last one judged
     std::unordered_set<uint32> _dirty;
     std::unordered_set<uint32> _deletes;
+    // A member's rows to write and to delete: the guild and the bot
+    std::set<std::pair<uint32, uint32>> _dirtyMembers;
+    std::set<std::pair<uint32, uint32>> _deletedMembers;
     uint32 _cursor = 0;
     std::map<uint32, Charter> _charters;  // by the founder's guid counter; ordered as _entries
     std::unordered_set<uint32> _dirtyCharters;
     std::unordered_set<uint32> _deletedCharters;
     uint32 _charterCursor = 0;
-    std::unordered_set<uint32> _reserved;  // the fixture's, memory only
+    std::unordered_set<uint32> _reserved;      // the fixture's, memory only
+    std::unordered_map<uint32, uint32> _away;  // the fixture's, memory only: by guid counter, seconds offline
     // The sweep under way
     std::shared_ptr<Planner::WhoSnapshot const> _sweep;  // null between sweeps
     size_t _sweepNext = 0;

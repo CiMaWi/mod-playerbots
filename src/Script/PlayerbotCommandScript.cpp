@@ -480,6 +480,10 @@ public:
             {"reserve", GuildBook::HandleReserveCommand, SEC_GAMEMASTER, Console::Yes},
             {"recruit", GuildBook::HandleRecruitCommand, SEC_GAMEMASTER, Console::Yes},
             {"target", GuildBook::HandleTargetCommand, SEC_GAMEMASTER, Console::Yes},
+            {"age", GuildBook::HandleAgeCommand, SEC_GAMEMASTER, Console::Yes},
+            {"away", GuildBook::HandleAwayCommand, SEC_GAMEMASTER, Console::Yes},
+            {"review", GuildBook::HandleReviewCommand, SEC_GAMEMASTER, Console::Yes},
+            {"charter", GuildBook::HandleCharterCommand, SEC_GAMEMASTER, Console::Yes},
         };
 
         // Groups and guilds WS12b: a bot's request for members; want changes the world, list reads

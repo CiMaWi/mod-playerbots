@@ -411,6 +411,9 @@ enum class Rank : uint8_t
     Member,
     Initiate
 };
+constexpr std::array<std::string_view, 5> RANK_WORDS = {"leader", "officer", "veteran", "member", "initiate"};
+
+constexpr std::string_view RankWord(Rank rank) { return RANK_WORDS[static_cast<std::size_t>(rank)]; }
 
 constexpr uint32_t MEMBERS_PER_OFFICER = 8;
 constexpr uint32_t MEMBER_AFTER = DAY;
@@ -637,6 +640,9 @@ enum class Change : uint8_t
     ForFriends,
     ForRaiding
 };
+constexpr std::array<std::string_view, 3> CHANGE_WORDS = {"stay", "friends", "raiding"};
+
+constexpr std::string_view ChangeWord(Change change) { return CHANGE_WORDS[static_cast<std::size_t>(change)]; }
 
 struct ChangeFacts
 {
