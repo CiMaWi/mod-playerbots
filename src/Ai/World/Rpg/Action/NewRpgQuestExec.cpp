@@ -716,7 +716,9 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
     // A held target is work found: the dry clock waits while the bot works one
     if (!data.targetGuid.IsEmpty())
         run.lastFound = Planner::QuestFieldExec::Stamp(now);
-    float yards = bot->GetDistance(data.pos);
+    // Pathing-2 PB16a: on another map than the order's the bot is far from all its places
+    bool const onMap = run.order.mapId == bot->GetMapId();
+    float yards = Planner::QuestFieldExec::OrderYards(onMap, bot->GetDistance(data.pos));
     // Questing-2 QS25a (QS.23): a field order at a node arrives within the node's reach plus 50 yd of its point, every
     // other aim at the aim (QuestFieldExec::ArrivesNow); the stay counts from there, a node order's dry clock from its
     // point or a find (QuietMs)
@@ -739,7 +741,7 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
     if (Planner::QuestFieldExec::DrawsPlace(run))
         NewRpgInternal::DrawWaitPlace(bot, data, false);
     if (run.waitSpot)
-        yards = bot->GetExactDist2d(run.waitX, run.waitY);
+        yards = Planner::QuestFieldExec::OrderYards(onMap, bot->GetExactDist2d(run.waitX, run.waitY));
     if (Planner::QuestFieldExec::PointNow(run, yards))
     {
         run.pointAt = Planner::QuestFieldExec::Stamp(now);
@@ -856,7 +858,7 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
     if (Planner::QuestFieldExec::StepOf(false, yards, atYards) == OrderStep::ToAim)
     {
         WorldPosition const aim =
-            run.waitSpot ? WorldPosition(bot->GetMapId(), run.waitX, run.waitY, run.waitZ) : data.pos;
+            run.waitSpot ? WorldPosition(run.order.mapId, run.waitX, run.waitY, run.waitZ) : data.pos;
         partRow("quest exec walk", BotStepRows::PartWalk);
         return WalkOn(data, aim, yards, false, 0, atYards);
     }

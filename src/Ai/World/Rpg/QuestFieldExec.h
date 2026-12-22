@@ -179,6 +179,12 @@ inline bool HasPoint(QuestOrderRun const& run)
     return run.order.word == QuestOrderWord::Field && run.order.node && !run.aimNpc;
 }
 
+// Pathing-2 PB16a: the bot's yards to a place of its order; on another map than the order's (`onMap` false) the bot is
+// far from every place of it, whatever the two maps' coordinates say
+constexpr float OTHER_MAP_YARDS = 100000.0f;
+
+constexpr float OrderYards(bool onMap, float yards) { return onMap ? yards : OTHER_MAP_YARDS; }
+
 // Whether this tick arrives (yards: the bot's distance to its aim, in 3D)
 inline bool ArrivesNow(QuestOrderRun const& run, float yards)
 {

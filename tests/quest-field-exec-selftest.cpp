@@ -4989,6 +4989,12 @@ void SpotTrips()
 {
     using X::SpotWord;
     constexpr float REACH = 15.0f;
+    {
+        // Pathing-2 PB16a: on another map the coordinates say nothing: no arrival, however near they lie
+        QuestOrderRun run;
+        Check(X::ArrivesNow(run, X::OrderYards(true, 0.0f)) && !X::ArrivesNow(run, X::OrderYards(false, 0.0f)),
+              "order yards (PB16a): no arrival on another map than the order's (mutant: the maps ignored)");
+    }
     Check(X::SpotEndsTrip(SpotWord::Stay, true, 0.0f, REACH) && X::SpotEndsTrip(SpotWord::Stay, true, 80.0f, REACH),
           "spot trip: a Stay ends the held trip wherever it goes (mutant: the Stay left to the trip, run 8)");
     Check(
