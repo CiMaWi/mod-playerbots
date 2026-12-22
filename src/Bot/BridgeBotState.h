@@ -74,9 +74,8 @@ struct BotStateFacts
     bool grind = false;
     bool passive = false;
     // LCB7b (LC.36): the lasting settings in force, each only while it differs from playerbots' default: a formation
-    // other than chaos, a mana save level above 1, any focus heal target.
+    // other than chaos, any focus heal target.
     bool formation = false;
-    bool saveMana = false;
     bool focusHeal = false;
     uint32_t freeBagSlots = 0;
     uint32_t money = 0;

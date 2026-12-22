@@ -499,16 +499,6 @@ inline constexpr char const* FOCUS_HEALING_STATE = "healing {target} first";
 // The catalogue's sentence of the target parameter of focus heal.
 inline constexpr char const* FOCUS_HEAL_TARGET = "The group member to heal first, by name.";
 
-// The catalogue's sentence of the act save_mana.
-inline constexpr char const* SAVE_MANA_SENTENCE =
-    "Save mana in fights, or spend it freely, in the group you share with the speaker.";
-
-// How the act save_mana reads in the bot's state.
-inline constexpr char const* SAVE_MANA_STATE = "minding my mana";
-
-// The catalogue's sentence of the enabled parameter of save mana.
-inline constexpr char const* SAVE_MANA_ENABLED = "Yes to save mana, no to spend it freely.";
-
 // The catalogue's sentence of the act formation.
 inline constexpr char const* FORMATION_SENTENCE = "Change how you keep to the group you share with the speaker.";
 

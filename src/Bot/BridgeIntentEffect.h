@@ -60,7 +60,6 @@ enum class Intent : uint8_t
     Mark,
     FocusHealing,
     AssignRole,
-    SaveMana,
     Formation,
     DungeonClear,
     GoTo,
@@ -106,7 +105,7 @@ enum class Refusal : uint8_t
     Travelling,        // The bot is on a flight path.
     NotWithYou,        // Follow: the partner is not in the bot's group.
     TooFar,            // Follow: the partner is on another map or in another instance.
-    NotInGroup,        // Mark, focus healing: the bot has no group; formation, save mana: the partner is not in it.
+    NotInGroup,        // Mark, focus healing: the bot has no group; formation: the partner is not in it.
     Unreachable,       // No complete short path (kept as a refusal word; no act gives it since LC17e).
     TargetNotVisible,  // Attack, mark, focus healing: the bot does not see the target.
     NoTarget,          // Attack: the target is not the bot's own.
@@ -162,8 +161,6 @@ struct Order
     uint8_t Icon = 0;
     // Formation only: the shape; None on every other verb.
     FormationShape Shape = FormationShape::None;
-    // SaveMana only: true saves mana at the class level the "save mana *" command picks, false spends freely (1.0).
-    bool Enabled = false;
     // GoTo and MeetAt only: a known place's name or "x,y,z,map", at most MaxPlaceName characters; empty otherwise.
     std::string PlaceName = {};
     // Quest only: the quest id; 0 otherwise.

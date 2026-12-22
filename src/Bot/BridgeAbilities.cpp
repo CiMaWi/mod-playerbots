@@ -61,7 +61,6 @@
 #include "QuestPackets.h"
 #include "RandomPlayerbotMgr.h"
 #include "ReadyCheckAction.h"
-#include "SaveManaAction.h"
 #include "SetFocusHealTargetsAction.h"
 #include "ShareQuestAction.h"
 #include "SpellInfo.h"
@@ -219,13 +218,6 @@ Result FormationOnce(PlayerbotAI* ai, Player* partner, Order const& order)
 
     SetFormationAction formation(ai);
     return RunCommand(formation, "formation", name, partner);
-}
-
-// The "save mana *" command (enabled: the class's level) or "save mana" (disabled) (SaveManaAction).
-Result SaveManaOnce(PlayerbotAI* ai, Player* partner, bool enabled)
-{
-    SaveManaAction save(ai);
-    return RunCommand(save, "save mana", enabled ? "*" : "", partner);
 }
 
 // The "focus heal +<name>" command (SetFocusHealTargetsAction) for a player of the bot's group, by a healer or
@@ -830,8 +822,6 @@ constexpr ParamRow MarkParams[] = {
     {"icon", ParamKind::Choice, OrderField::Icon, BridgeTexts::Acts::MARK_ICON, BridgeTexts::Acts::RAID_ICONS}};
 constexpr ParamRow FocusHealParams[] = {
     {"target", ParamKind::Unit, OrderField::Target, BridgeTexts::Acts::FOCUS_HEAL_TARGET, {}, UnitFilter::GroupMember}};
-constexpr ParamRow SaveManaParams[] = {
-    {"enabled", ParamKind::Flag, OrderField::Enabled, BridgeTexts::Acts::SAVE_MANA_ENABLED, {}}};
 constexpr ParamRow FormationParams[] = {{"shape", ParamKind::Choice, OrderField::Shape,
                                          BridgeTexts::Acts::FORMATION_SHAPE, BridgeTexts::Acts::FORMATION_SHAPES}};
 constexpr ParamRow TripParams[] = {
@@ -1032,17 +1022,6 @@ constexpr AbilityRow Rows[] = {
      .Effect = FocusHealOnce,
      .Done = Completion::Holds,
      .StatePhrase = BridgeTexts::Acts::FOCUS_HEALING_STATE},
-    {.Operation = Intent::SaveMana,
-     .Name = "save_mana",
-     .Sentence = BridgeTexts::Acts::SAVE_MANA_SENTENCE,
-     .Params = SaveManaParams,
-     .Group = GroupRule::PartnerInGroup,
-     .GroupRefusal = Refusal::NotInGroup,
-     .Check = nullptr,
-     .Refusals = GroupSettingRefusals,
-     .Effect = [](ActFacts const& act, Refusal&) { return SaveManaOnce(act.Ai, act.Partner, act.Request.Enabled); },
-     .Done = Completion::Holds,
-     .StatePhrase = BridgeTexts::Acts::SAVE_MANA_STATE},
     {.Operation = Intent::Formation,
      .Name = "formation",
      .Sentence = BridgeTexts::Acts::FORMATION_SENTENCE,
@@ -1530,7 +1509,7 @@ constexpr uint64_t FnvOffset = 14695981039346656037ull;
 constexpr uint64_t FnvPrime = 1099511628211ull;
 
 constexpr char const* const AbilityKindWords[] = {"act", "topic"};
-constexpr char const* const ParamKindWords[] = {"unit", "place", "item", "spell", "quest", "choice", "flag", "count"};
+constexpr char const* const ParamKindWords[] = {"unit", "place", "item", "spell", "quest", "choice", "count"};
 constexpr char const* const CompletionWords[] = {"at_once", "holds", "arrived", "target_gone", "goal_ends"};
 static_assert(std::size(AbilityKindWords) == static_cast<std::size_t>(AbilityKind::Topic) + 1);
 static_assert(std::size(ParamKindWords) == static_cast<std::size_t>(ParamKind::Count) + 1);
@@ -1905,7 +1884,6 @@ bool Malformed(AbilityRow const* row, Order const& order)
            Forms(order.QuestId != 0, order.QuestName) != (Takes(*row, OrderField::QuestId) ? 1 : 0) ||
            order.QuestName.size() > MaxName ||
            Takes(*row, OrderField::Shape) != (FormationName(order.Shape) != nullptr) ||
-           (order.Enabled && !Takes(*row, OrderField::Enabled)) ||
            (Takes(*row, OrderField::Icon) &&
             static_cast<std::size_t>(order.Icon) >= std::size(BridgeTexts::Acts::RAID_ICONS));
 }

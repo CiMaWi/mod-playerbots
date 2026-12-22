@@ -1255,11 +1255,9 @@ bool ReadBotState(ObjectGuid const& botGuid, ObjectGuid const& partnerGuid, BotS
     facts.passive = ai->HasStrategy("passive", BOT_STATE_NON_COMBAT);
     // Groups-2 GR20: the group's open keys (purpose, aim, wish, wish_state)
     facts.open = Topics::GroupKeys(GroupInputOf(bot));
-    // The defaults are FormationValue's chaos formation and ManaSaveLevelValue's 1.0; nothing is stored here.
+    // The defaults are FormationValue's chaos formation; nothing is stored here.
     if (UntypedValue* formation = context->GetUntypedValue("formation"))
         facts.formation = formation->Save() != "chaos";
-    if (Value<double>* level = context->GetValue<double>("mana save level"))
-        facts.saveMana = level->Get() > 1.0;
     if (Value<std::list<ObjectGuid>>* targets = context->GetValue<std::list<ObjectGuid>>("focus heal targets"))
         facts.focusHeal = !targets->Get().empty();
     facts.freeBagSlots = bot->GetFreeInventorySpace();
