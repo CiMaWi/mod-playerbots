@@ -76,7 +76,8 @@ WorldTravel::RoomCandidates WorldTravel::CarriedCandidates(PlayerbotAI* botAI)
         if (!candidate.Protected)
         {
             ItemUsage const usage = AI_VALUE2(ItemUsage, "item usage", item->GetEntry());
-            candidate.ForLater = usage == ITEM_USAGE_BANK;
+            candidate.ForLater =
+                usage == ITEM_USAGE_BANK && (proto->Class == ITEM_CLASS_WEAPON || proto->Class == ITEM_CLASS_ARMOR);
             candidate.Worth = ItemUsageValue::ItemWorth(
                 proto, usage, item->GetCount(), sellMultiplier, BankMail::CarriedWorthEach(botAI, item->GetEntry()),
                 ItemUse::DemandWorthEach(botAI, item->GetEntry()),
