@@ -222,6 +222,9 @@ struct Snapshot
     std::vector<std::uint32_t> toolsHeld;
     // The skill path's held materials (WR11): bags and bank, by item; the upkeep stock keeps only its own kinds
     std::vector<MaterialHeld> materials;
+    // The items a held stack takes another of, the bags of their own kind included: what a lap may still take without
+    // a free general slot (economy EC56)
+    std::vector<std::uint32_t> partStacks;
 
     // The professions the needs read (WR4a, FillUpkeep): the bot's person, the rank ladder of each of its professions
     // (the rungs a trainer teaches, by skill then cap); the tools' vendors are the upkeep index's Tool offers (WR5b)

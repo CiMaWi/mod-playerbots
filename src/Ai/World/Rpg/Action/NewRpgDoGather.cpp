@@ -19,6 +19,7 @@
 #include "GameObject.h"
 #include "GatherLive.h"
 #include "GatherNodeMgr.h"
+#include "GatherPassBy.h"
 #include "GatherRules.h"
 #include "LootObjectStack.h"
 #include "Map.h"
@@ -246,11 +247,16 @@ bool NewRpgDoGatherAction::Execute(Event /*event*/)
         return true;
     }
 
-    // Full bags: no general slot free (economy EC5: the bag fill limit is the lap's planning, a single take asks for
-    // room of its own, Gather::TakeRoom). Stop farming and let the maintenance logic (sell/destroy) catch up.
+    // Full bags: no general slot free and no held stack takes the stop's main yield (economy EC56: the take would be
+    // refused for room). Stop farming and let the maintenance logic (sell/destroy) catch up.
     // Strength SG8: full bags are the needs' matter and do not end an earning; it waits while the needs' trip (an
     // interlude, after which it goes on) or the bag upkeep makes room
-    bool const bagsFull = Gather::NoSlotFree(AI_VALUE(uint8, "bag space"));
+    std::uint32_t const stop = data.nodeSpawnId       ? data.nodeSpawnId
+                               : data.circuit.empty() ? 0
+                                                      : data.circuit[data.next % data.circuit.size()];
+    // without a stop yet (a bridge order's first tick) the next tick judges the one targeted
+    bool const bagsFull =
+        Gather::NoSlotFree(AI_VALUE(uint8, "bag space")) && stop && !GatherPassBy::StacksStop(bot, stop);
     bool const earns = Planner::EarnRuns(botAI);
     if (earns && Strength::AskAtFullBags(data.bagsAsked, bagsFull))
         Planner::SituationChanged(botAI);

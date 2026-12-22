@@ -171,6 +171,23 @@ struct Node
 
 inline std::uint32_t Key(Node const& node) { return StopKey(node.kind == StopKind::Creature, node.id); }
 
+// A lap's room (economy EC56, DECISIONS EC.11): with a free general slot every stop stays. Without one, only the
+// nodes whose main yield (the most units) is in `partStacks`, the items a held stack takes another of; a creature
+// stop's loot is many items, so none stays. A lap with no stop left is refused for its bags
+inline void KeepRoomy(std::vector<Node>& nodes, std::uint32_t freeSlots, std::vector<std::uint32_t> const& partStacks)
+{
+    if (freeSlots)
+        return;
+    auto const refused = [&partStacks](Node const& node)
+    {
+        auto const main = std::max_element(node.yields.begin(), node.yields.end(),
+                                           [](Yield const& a, Yield const& b) { return a.perNode < b.perNode; });
+        return node.kind != StopKind::Object || main == node.yields.end() ||
+               std::find(partStacks.begin(), partStacks.end(), main->item) == partStacks.end();
+    };
+    nodes.erase(std::remove_if(nodes.begin(), nodes.end(), refused), nodes.end());
+}
+
 // A node in sight and the yards its detour adds to the bot's way
 struct Seen
 {
@@ -321,8 +338,7 @@ enum class RoomFor : std::uint8_t
 };
 
 // Room for a single take worth `worth` (its material and the skill point it can give, EC.11): its yield stacks, a slot
-// is free, or full bags push out an item it beats by the margin. A bag fill limit is the lap's (BAG_LIMIT_PERCENT),
-// never a single take's
+// is free, or full bags push out an item it beats by the margin. No bag fill limit holds a take or a lap
 inline RoomFor TakeRoom(Room const& room, double worth)
 {
     if (room.stacks)
@@ -795,11 +811,6 @@ inline void ApplySight(std::vector<Node>& nodes, std::vector<std::uint32_t> cons
             node.share = 0.0f;
 }
 
-// The bag fill above which no lap is planned (professions WPC9, DECISIONS WPC.12): a lap needs room for its expected
-// yield. Since economy EC5 (DECISIONS EC.11) it is the lap's alone: a single take asks TakeRoom, a running gather
-// status ends at NoSlotFree
-constexpr std::uint32_t BAG_LIMIT_PERCENT = 80;
-
 // No general slot is free: the "bag space" value (BagUsedPercent, truncated) reads 100 only then. A running gather
 // status ends and an earning waits here (EC5); a single take may still stack or push out (TakeRoom)
 constexpr bool NoSlotFree(std::uint32_t usedPercent) { return usedPercent >= 100; }
@@ -822,8 +833,6 @@ inline std::uint32_t BagUsedPercent(std::uint32_t slots, std::uint32_t free)
         return 0;
     return static_cast<std::uint32_t>(static_cast<float>(slots - std::min(free, slots)) / slots * 100);
 }
-
-constexpr bool BagsTooFull(std::uint32_t usedPercent) { return usedPercent > BAG_LIMIT_PERCENT; }
 
 // The places of the record's live place entries: a plain copy for the planner's snapshot (professions WPC9)
 inline std::vector<WorldTravel::SightPoint> RefusedPlaces(FailedAttempts::Record const& record, std::uint32_t nowMs)

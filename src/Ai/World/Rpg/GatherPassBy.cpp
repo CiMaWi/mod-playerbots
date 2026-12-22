@@ -252,10 +252,20 @@ double TakeWorth(PlayerbotAI* botAI, Player* bot, BotGoals const& goals, ObjectG
 }
 }  // namespace
 
+bool StacksStop(Player* bot, uint32 stop)
+{
+    if (Gather::IsCreatureStop(stop))
+        return false;
+    GameObjectData const* spawn = sObjectMgr->GetGameObjectData(stop);
+    GatherYield const* main = spawn ? MainYield(sGatherNodeMgr.NodeYields(spawn->id)) : nullptr;
+    ItemPosCountVec dest;
+    return main && bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, main->item, 1) == EQUIP_ERR_OK;
+}
+
 bool HasRoom(PlayerbotAI* botAI, ObjectGuid guid)
 {
     if (!botAI->KeepsPossessions())
-        return !Gather::BagsTooFull(botAI->GetAiObjectContext()->GetValue<uint8>("bag space")->Get());
+        return !Gather::NoSlotFree(botAI->GetAiObjectContext()->GetValue<uint8>("bag space")->Get());
     BotGoals* goals = RatedGoals(botAI);
     std::vector<GatherYield> const* yields = nullptr;
     if (guid.IsGameObject())

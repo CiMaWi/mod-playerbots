@@ -603,6 +603,7 @@ std::vector<Gather::Node> LineNodes(Snapshot const& snapshot, SkillPath::Path co
     }
     Gather::DropRefused(nodes, snapshot.position.map, snapshot.gatherRefused);
     Gather::ApplySight(nodes, snapshot.gatherUp, snapshot.gatherDown);
+    Gather::KeepRoomy(nodes, snapshot.bagFree, snapshot.partStacks);
     return nodes;
 }
 
@@ -756,13 +757,14 @@ void FillGatherCircuit(Snapshot const& snapshot, SkillPath::Path const* path, Ma
         unoffered(SessionRules::Cause::Stalled);
         return;
     }
-    // Above the lap's bag limit (room for its expected yield, economy EC5) none is planned and the refusal is named
-    // (WPC9); a trip is no exception (cause Bags)
-    if (std::uint32_t const used = Gather::BagUsedPercent(snapshot.bagSlots, snapshot.bagFree);
-        Gather::BagsTooFull(used))
+    // Without room for a take (no free slot, no held stack for a node's main yield; economy EC56) none is planned and
+    // the refusal is named (WPC9); a trip is no exception (cause Bags)
+    bool const hadStops = !nodes.empty();
+    Gather::KeepRoomy(nodes, snapshot.bagFree, snapshot.partStacks);
+    if (!snapshot.bagFree && nodes.empty())
     {
-        if (!nodes.empty())
-            situation.gatherBagsFull = used;
+        if (hadStops)
+            situation.gatherBagsFull = Gather::BagUsedPercent(snapshot.bagSlots, snapshot.bagFree);
         unoffered(SessionRules::Cause::Bags);
         return;
     }

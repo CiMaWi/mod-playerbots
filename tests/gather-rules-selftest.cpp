@@ -1585,13 +1585,11 @@ void SightCases()
           "sight: the yield counts what is left");
 }
 
-// WPC9: the bag limit, and the stops the record of failed attempts refuses. Written first: 81 % is over, 80 % is not;
+// WPC9: the bags, and the stops the record of failed attempts refuses. Written first:
 // a live place entry within 10 yd on the stop's map drops it whatever its cause, the next nearest is taken, and after
 // the entry's expiry the stop returns
 void RefusalCases()
 {
-    Check(!Gather::BagsTooFull(Gather::BagUsedPercent(100, 20)) && Gather::BagsTooFull(Gather::BagUsedPercent(100, 19)),
-          "bags: 80 % passes, 81 % ends gathering");
     Check(Gather::BagUsedPercent(16, 3) == 81 && Gather::BagUsedPercent(48, 10) == 79 &&
               Gather::BagUsedPercent(0, 0) == 0 && Gather::BagUsedPercent(16, 20) == 0,
           "bags: the percent is truncated as the bag space value's");
@@ -2690,11 +2688,32 @@ void RoomCases()
     Check(RefusesLesserTake(&Gather::TakeRoom), "room: a take worth less than every item held is refused");
     Check(!RefusesLesserTake(&PushesAnything), "room: control: a rule that pushes out anything takes the lesser take");
 
-    // One free slot is room at any bag fill: the fill limit is the lap's alone
+    // One free slot is room at any bag fill
     Check(Gather::TakeRoom(Slots(1), 0.0) == RoomFor::Slot, "room: one free slot takes even a worthless take");
+
+    // Economy EC56: the lap's room. Written first: with a free slot every stop stays at any bag fill; without one only
+    // a node whose main yield a held stack takes. The control is the old 80 % limit
+    auto const stopsLeft = [](auto const& keep, std::uint32_t free, std::vector<std::uint32_t> const& stacks)
+    {
+        Node node = NodeAt(20, MINING, 1, 30.0f, 0.0f, 300, 1.0f, 200);
+        node.yields = {{2770, 2.0, 0, 5, 0}, {2835, 0.2, 0, 1, 0}};
+        std::vector<Node> offered{node};
+        keep(offered, free, stacks);
+        return offered.size();
+    };
+    auto const lapRoom = [&stopsLeft](auto const& keep)
+    {
+        return stopsLeft(keep, 2, {}) == 1 && stopsLeft(keep, 0, {}) == 0 && stopsLeft(keep, 0, {2835}) == 0 &&
+               stopsLeft(keep, 0, {2770}) == 1;
+    };
+    Check(lapRoom(Gather::KeepRoomy), "room: a lap with a free slot or a held stack of the main yield keeps its stop");
+    auto const oldLimit = [](std::vector<Node>& nodes, std::uint32_t free, std::vector<std::uint32_t> const&)
+    {
+        if (Gather::BagUsedPercent(20, free) > 80)
+            nodes.clear();
+    };
+    Check(!lapRoom(oldLimit), "room: control: the old 80 % limit refuses a lap at 90 % with two free slots");
     Check(Gather::TakeRoom(Slots(0), 1.0e6) == RoomFor::None, "room: full bags that may push out nothing refuse");
-    Check(Gather::BagsTooFull(Gather::BagUsedPercent(16, 3)) && !Gather::NoSlotFree(Gather::BagUsedPercent(16, 3)),
-          "room: 81 % is above the lap's limit, yet a slot is free");
     Check(Gather::NoSlotFree(Gather::BagUsedPercent(96, 0)) && !Gather::NoSlotFree(Gather::BagUsedPercent(150, 1)),
           "room: no slot free reads 100 %, one free slot of 150 does not");
     Check(Gather::TakeRoom(FullBags(100, 50), 151.0) == RoomFor::PushOut &&

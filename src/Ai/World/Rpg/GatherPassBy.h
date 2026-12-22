@@ -53,6 +53,9 @@ void NoteStatusEnd(PlayerbotAI* botAI, std::uint32_t oldStatus);
 // player master: room for its single take (economy EC5, DECISIONS EC.11, Gather::TakeRoom), no bag fill limit. A bot
 // that keeps no possessions keeps the bag fill limit its loot is stored by (StoreLootAction)
 bool HasRoom(PlayerbotAI* botAI, ObjectGuid guid);
+// Whether a held stack takes the main yield of a gather status's stop (its spawn key); false for a creature stop
+// (economy EC56)
+bool StacksStop(Player* bot, uint32 stop);
 
 // Kills on the way (economy EC9b, WayKillRules.h), on the bot's map thread
 // AddAllLootAction's look, at most every WAY_LOOK_MS: the best creature in sight that gives a material the skill path
