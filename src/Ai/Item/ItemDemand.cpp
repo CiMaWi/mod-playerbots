@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <tuple>
@@ -15,10 +16,12 @@
 #include "AiObjectContext.h"
 #include "AuctionReference.h"
 #include "Bag.h"
+#include "BankMailState.h"
 #include "BotTraitMgr.h"
 #include "CraftedUses.h"
 #include "Item.h"
 #include "ItemBotFacts.h"
+#include "ItemMarketRules.h"
 #include "ItemUse.h"
 #include "ItemUseIndex.h"
 #include "ItemUseKinds.h"
@@ -186,20 +189,55 @@ void AddOffers(Player* bot, DemandList& out)
     }
 }
 
-// The recipes that make a use item (CraftedUses.h), by skill: once per recipe index, reference table and map thread
-// (not per build)
-std::vector<CraftedUses::Row> const& CraftedRows(std::shared_ptr<Recipes::RecipeIndex const> const& recipes,
-                                                 std::shared_ptr<AuctionRules::Table const> const& reference)
+// The recipes that make a use item (CraftedUses.h), by skill, and the goods of them a player can trade: once per recipe
+// index, reference table and map thread (not per build)
+struct Crafted
+{
+    std::vector<CraftedUses::Row> rows;
+    std::vector<CraftedUses::Good> goods;
+};
+
+Crafted const& CraftedOf(std::shared_ptr<Recipes::RecipeIndex const> const& recipes,
+                         std::shared_ptr<AuctionRules::Table const> const& reference)
 {
     thread_local std::weak_ptr<Recipes::RecipeIndex const> source;
     thread_local std::weak_ptr<AuctionRules::Table const> priced;
-    thread_local std::vector<CraftedUses::Row> rows;
+    thread_local Crafted crafted;
     if (source.lock() == recipes && priced.lock() == reference)
-        return rows;
-    rows = CraftedUses::Rows(*recipes, reference.get());
+        return crafted;
+    crafted.rows = CraftedUses::Rows(*recipes, reference.get());
+    crafted.goods = CraftedUses::Goods(crafted.rows);
     source = recipes;
     priced = reference;
-    return rows;
+    return crafted;
+}
+
+// The use items any player can make and trade, as candidates of a market beside the vendors' offers (economy EC59b): a
+// held one is flagged offered, the others join the list with a count of 0. Hundreds of entries: a buy list's read only
+void AddGoods(Player* bot, DemandList& out)
+{
+    std::shared_ptr<Recipes::RecipeIndex const> const recipes =
+        Planner::RecipeIndexReady() ? Planner::CurrentRecipeIndex() : nullptr;
+    if (!recipes)
+        return;
+    ItemUseIndex const& index = ItemUseIndex::Get();
+    std::uint32_t const level = bot->GetLevel();
+    std::size_t const known = out.list.size();  // a good comes once, so only the entries before the goods can be its
+    for (CraftedUses::Good const& good : CraftedOf(recipes, AuctionReference::Current()).goods)
+    {
+        if (good.requiredLevel > level)
+            break;
+        bool held = false;
+        for (std::size_t i = 0; i < known; ++i)
+            if (out.list[i].item.entry == good.item)
+            {
+                out.offered[i] = 1;
+                held = true;
+            }
+        ItemTemplate const* proto = held ? nullptr : sObjectMgr->GetItemTemplate(good.item);
+        if (proto)
+            AddRecords(bot, proto, 0, 0, index, out, true);
+    }
 }
 
 // The use items the bot makes (WR15; economy EC59a: by every profession's recipes, so a crafter supplies itself before
@@ -211,7 +249,7 @@ void AddMade(Player* bot, DemandList& out)
         Planner::RecipeIndexReady() ? Planner::CurrentRecipeIndex() : nullptr;
     if (!recipes)
         return;
-    std::vector<CraftedUses::Row> const& rows = CraftedRows(recipes, AuctionReference::Current());
+    std::vector<CraftedUses::Row> const& rows = CraftedOf(recipes, AuctionReference::Current()).rows;
     if (std::none_of(CraftedUses::SKILLS.begin(), CraftedUses::SKILLS.end(),
                      [bot](std::uint16_t skill) { return bot->HasSkill(skill); }))
         return;
@@ -278,6 +316,69 @@ TargetView WornView(Player* bot, std::uint8_t slot)
     return view;
 }
 
+// What demand's input names beside the list, kept while the input is read
+struct DemandFacts
+{
+    std::vector<BuffWeights> coatStats;
+    std::vector<PoisonKind> poisonKinds;
+    std::vector<DemandSkill> skills;
+};
+
+// Demand's input over the list: it points into bags, weights and facts
+DemandInput InputOf(PlayerbotAI* botAI, Player* bot, Role role, DemandList const& bags, BuffWeights const& weights,
+                    DemandFacts& facts)
+{
+    std::optional<TraitRules::BotTraits> const traits = BotTraitMgr::instance().Find(bot->GetGUID().GetCounter());
+    WorldTravel::SlotMeasure const& measure =
+        botAI->GetAiObjectContext()->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet();
+    WorldTravel::SlotRates const rates = WorldTravel::CurrentRates(
+        measure, sPlayerbotAIConfig.WorldTravel.SlotBands[WorldTravel::LevelBand(bot->GetLevel())]);
+
+    facts.coatStats.reserve(bags.records.size());
+    facts.poisonKinds.reserve(bags.records.size());
+    for (Record const& record : bags.records)
+    {
+        bool const coating = record.exclude == Exclude::Coating;
+        facts.coatStats.push_back(coating ? CoatingStats(record) : BuffWeights{});
+        facts.poisonKinds.push_back(coating && record.needs.classMask ? PoisonKindOf(record) : PoisonKind::None);
+        if (record.needs.skill && std::none_of(facts.skills.begin(), facts.skills.end(), [&](DemandSkill const& skill)
+                                               { return skill.skill == record.needs.skill; }))
+            facts.skills.push_back(
+                {record.needs.skill, static_cast<std::uint16_t>(bot->GetSkillValue(record.needs.skill))});
+    }
+
+    DemandInput input;
+    input.cls = static_cast<std::uint8_t>(bot->getClass());
+    input.race = static_cast<std::uint8_t>(bot->getRace(true));
+    input.level = static_cast<std::uint8_t>(std::min<std::uint32_t>(bot->GetLevel(), 255));
+    input.role = role;
+    input.classBit = 1u << (bot->getClass() - 1);
+    input.raceBit = bot->getRaceMask();
+    input.usesMana = bot->GetMaxPower(POWER_MANA) > 0;
+    input.skills = facts.skills;
+    input.thrift = traits ? SpendThrift(*traits) : 0.0f;
+    input.daring = traits ? SpendDaring(*traits) : 0.0f;
+    input.earnCopperPerMinute = static_cast<std::uint32_t>(std::clamp(rates.EarnCopperPerMinute, 0.0f, 4294967295.0f));
+    input.deathCopper = DeathCopper(input.earnCopperPerMinute, 0);
+    input.persistent = botAI->KeepsPossessions();
+    input.control = InControl(botAI, bot);
+    for (std::size_t i = 0; i < input.upkeepUsePerHour.size() && i < measure.UsePerHour.size(); ++i)
+        input.upkeepUsePerHour[i] = measure.UsePerHour[i];
+    input.list = bags.list;
+    input.records = bags.records;
+    input.canUse = bags.canUse;
+    input.offered = bags.offered;
+    input.made = bags.made;
+    input.makeCopper = bags.makeCopper;
+    input.buyCopper = bags.buy;
+    input.coatStats = facts.coatStats;
+    input.poisonKinds = facts.poisonKinds;
+    input.statWeights = weights;
+    input.mainHand = WornView(bot, EQUIPMENT_SLOT_MAINHAND);
+    input.offHand = WornView(bot, EQUIPMENT_SLOT_OFFHAND);
+    return input;
+}
+
 DemandAnswer const& NoDemand()
 {
     static DemandAnswer const none;
@@ -307,60 +408,12 @@ DemandBuilt BuildDemand(PlayerbotAI* botAI, Player* bot, bool withBank)
     built.held = bags.held;
     built.role = RoleOf(bot);
 
-    std::optional<TraitRules::BotTraits> const traits = BotTraitMgr::instance().Find(bot->GetGUID().GetCounter());
-    WorldTravel::SlotMeasure const& measure =
-        botAI->GetAiObjectContext()->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet();
-    WorldTravel::SlotRates const rates = WorldTravel::CurrentRates(
-        measure, sPlayerbotAIConfig.WorldTravel.SlotBands[WorldTravel::LevelBand(bot->GetLevel())]);
-    built.earnCopperPerMinute = static_cast<std::uint32_t>(std::clamp(rates.EarnCopperPerMinute, 0.0f, 4294967295.0f));
-
     BuffWeights const weights = WeightsOf(bot, built.role, bags.list.empty() ? 0 : bags.list.front().item.entry);
     AddOffers(bot, bags);
     AddMade(bot, bags);
-    std::vector<BuffWeights> coatStats;
-    std::vector<PoisonKind> poisonKinds;
-    std::vector<DemandSkill> skills;
-    coatStats.reserve(bags.records.size());
-    poisonKinds.reserve(bags.records.size());
-    for (Record const& record : bags.records)
-    {
-        bool const coating = record.exclude == Exclude::Coating;
-        coatStats.push_back(coating ? CoatingStats(record) : BuffWeights{});
-        poisonKinds.push_back(coating && record.needs.classMask ? PoisonKindOf(record) : PoisonKind::None);
-        if (record.needs.skill && std::none_of(skills.begin(), skills.end(), [&](DemandSkill const& skill)
-                                               { return skill.skill == record.needs.skill; }))
-            skills.push_back({record.needs.skill, static_cast<std::uint16_t>(bot->GetSkillValue(record.needs.skill))});
-    }
-
-    DemandInput input;
-    input.cls = static_cast<std::uint8_t>(bot->getClass());
-    input.race = static_cast<std::uint8_t>(bot->getRace(true));
-    input.level = static_cast<std::uint8_t>(std::min<std::uint32_t>(bot->GetLevel(), 255));
-    input.role = built.role;
-    input.classBit = 1u << (bot->getClass() - 1);
-    input.raceBit = bot->getRaceMask();
-    input.usesMana = bot->GetMaxPower(POWER_MANA) > 0;
-    input.skills = skills;
-    input.thrift = traits ? SpendThrift(*traits) : 0.0f;
-    input.daring = traits ? SpendDaring(*traits) : 0.0f;
-    input.earnCopperPerMinute = built.earnCopperPerMinute;
-    input.deathCopper = DeathCopper(built.earnCopperPerMinute, 0);
-    input.persistent = botAI->KeepsPossessions();
-    input.control = InControl(botAI, bot);
-    for (std::size_t i = 0; i < input.upkeepUsePerHour.size() && i < measure.UsePerHour.size(); ++i)
-        input.upkeepUsePerHour[i] = measure.UsePerHour[i];
-    input.list = bags.list;
-    input.records = bags.records;
-    input.canUse = bags.canUse;
-    input.offered = bags.offered;
-    input.made = bags.made;
-    input.makeCopper = bags.makeCopper;
-    input.buyCopper = bags.buy;
-    input.coatStats = coatStats;
-    input.poisonKinds = poisonKinds;
-    input.statWeights = weights;
-    input.mainHand = WornView(bot, EQUIPMENT_SLOT_MAINHAND);
-    input.offHand = WornView(bot, EQUIPMENT_SLOT_OFFHAND);
+    DemandFacts facts;
+    DemandInput const input = InputOf(botAI, bot, built.role, bags, weights, facts);
+    built.earnCopperPerMinute = input.earnCopperPerMinute;
     built.answer = Demand(input);
 
     // Its own PerfMonitor row (microseconds on the thread that builds: the bot's map thread, or the world thread
@@ -370,6 +423,58 @@ DemandBuilt BuildDemand(PlayerbotAI* botAI, Player* bot, bool withBank)
     if (PerformanceData* row = sPerfMonitor.acquire(PERF_MON_TOTAL, "item demand"))
         row->Record(static_cast<uint64>(std::max<long long>(us, 0)));
     return built;
+}
+
+std::vector<MarketWant> MarketWantsOf(PlayerbotAI* botAI, float share,
+                                      std::function<std::uint32_t(std::uint32_t)> const& houseCopper,
+                                      std::function<std::uint32_t(std::uint32_t, std::uint32_t)> const& vendorCopper)
+{
+    if (!DemandAnswers(botAI))
+        return {};
+    auto const started = std::chrono::steady_clock::now();
+    Player* bot = botAI->GetBot();
+    DemandList bags;
+    ReadBags(bot, bags, true);
+    ItemUseIndex const& index = ItemUseIndex::Get();
+    for (BankMail::WaitingUnits const& waiting : botAI->bankMail.mail.units)
+        if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(waiting.entry);
+            proto && proto->Class == ITEM_CLASS_CONSUMABLE)
+            AddRecords(bot, proto, waiting.units, 0, index, bags, false);
+
+    Role const role = RoleOf(bot);
+    BuffWeights const weights = WeightsOf(bot, role, bags.list.empty() ? 0 : bags.list.front().item.entry);
+    AddOffers(bot, bags);
+    AddGoods(bot, bags);
+    std::shared_ptr<AuctionRules::Table const> const reference = AuctionReference::Current();
+    std::vector<MarketFact> prices(bags.list.size());
+    for (std::size_t i = 0; i < prices.size(); ++i)
+    {
+        std::uint32_t const entry = bags.list[i].item.entry;
+        ItemTemplate const* proto = bags.offered[i] ? sObjectMgr->GetItemTemplate(entry) : nullptr;
+        // One bound on pickup (a battleground supply officer's bandage) never stands in a house
+        if (!proto || proto->Bonding == BIND_WHEN_PICKED_UP || proto->Bonding == BIND_QUEST_ITEM)
+        {
+            bags.offered[i] = 0;
+            continue;
+        }
+        AuctionRules::ItemReference const* value = reference ? reference->Find(entry) : nullptr;
+        prices[i].houseCopper = houseCopper(entry);
+        prices[i].referenceCopper = value ? static_cast<std::uint32_t>(std::min<std::uint64_t>(
+                                                value->copper, std::numeric_limits<std::uint32_t>::max()))
+                                          : 0;
+        prices[i].vendorCopper = vendorCopper(entry, bags.buy[i] / std::max<std::uint32_t>(proto->BuyCount, 1));
+    }
+
+    DemandFacts facts;
+    std::vector<MarketWant> wants = MarketWants(InputOf(botAI, bot, role, bags, weights, facts), prices, share);
+    if (!wants.empty())
+        DropOwnMakes(wants, DemandOf(botAI).makes);
+
+    auto const us =
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started).count();
+    if (PerformanceData* row = sPerfMonitor.acquire(PERF_MON_TOTAL, "auction use wants"))
+        row->Record(static_cast<uint64>(std::max<long long>(us, 0)));
+    return wants;
 }
 
 DemandAnswer const& DemandOf(PlayerbotAI* botAI, std::uint32_t entry)

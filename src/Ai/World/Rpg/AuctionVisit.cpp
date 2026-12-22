@@ -851,21 +851,23 @@ constexpr uint8 BUY_LINE_UPGRADE = static_cast<uint8>(AuctionRules::LineOwner::U
 
 // The `auction` decision row of a buy-list line (WA4b): value = the price (a skip: its nearest offer's, 0 with none);
 // the ceiling for the units the lot covers, the line cost, the gold the market could spend and the line that bought
-// beside it (the `factor` row's owner number, BUY_LINE_UPGRADE for a scroll or gem upgrade line); ref = the item
+// beside it (the `factor` row's owner number, BUY_LINE_UPGRADE for a scroll or gem upgrade line), and a use or buff
+// line's slot (ItemUse::DemandSlot's number, economy EC59b); ref = the item
 void WriteBuyRow(Player* bot, AuctionWords::Choice choice, AuctionWords::Reason reason, uint64 price, uint64 ceiling,
-                 uint64 cost, uint64 spendable, uint8 owner, uint32 entry)
+                 uint64 cost, uint64 spendable, uint8 owner, uint8 useSlot, uint32 entry)
 {
     if (!WorldLog::Active())
         return;
     bool const upgrade = owner == static_cast<uint8>(AuctionRules::LineOwner::Gear) && EnchantPieces::IsUpgrade(entry);
     uint8 const line = upgrade ? BUY_LINE_UPGRADE : owner;
+    WorldLogFormat::Alternatives alternatives{{"ceiling", static_cast<float>(ceiling)},
+                                              {"cost", static_cast<float>(cost)},
+                                              {"spendable", static_cast<float>(spendable)},
+                                              {"line", static_cast<float>(line)}};
+    if (useSlot != AuctionRules::NO_USE_SLOT)
+        alternatives.Add({"slot", static_cast<float>(useSlot)});
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Auction, AuctionWords::ChoiceWord(choice),
-                       AuctionWords::ReasonWord(reason), static_cast<float>(price),
-                       {{"ceiling", static_cast<float>(ceiling)},
-                        {"cost", static_cast<float>(cost)},
-                        {"spendable", static_cast<float>(spendable)},
-                        {"line", static_cast<float>(line)}},
-                       entry);
+                       AuctionWords::ReasonWord(reason), static_cast<float>(price), alternatives, entry);
 }
 
 // Economy EC2: the skill line a path line buys for, the factor row's `skill`: the profession of the path's first step
@@ -1019,7 +1021,8 @@ VisitTurn AwaitPurchase(PlayerbotAI* botAI, Player* bot)
         AuctionWords::Reason const reason =
             buyout ? AuctionWords::Reason::UnderCeiling : static_cast<AuctionWords::Reason>(visit.awaitReason);
         WriteBuyRow(bot, buyout ? AuctionWords::Choice::Buy : AuctionWords::Choice::Bid, reason, visit.awaitPrice,
-                    visit.awaitCeiling, visit.awaitCost, visit.awaitSpendable, visit.awaitOwner, visit.awaitingEntry);
+                    visit.awaitCeiling, visit.awaitCost, visit.awaitSpendable, visit.awaitOwner, visit.awaitSlot,
+                    visit.awaitingEntry);
         WriteFactorRow(botAI, bot, reason, visit.awaitFactor, visit.awaitOwner, visit.awaitWorth, visit.awaitUnits,
                        visit.awaitingEntry);
     }
@@ -1245,7 +1248,8 @@ bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uin
                 {line.item,
                  AuctionRules::UnmetLimitEach(AuctionRules::CeilingOf(drawn), limit, config.Imperfect.Demand),
                  led.units, buyer.now, bot->GetGUID().GetCounter()});
-        WriteBuyRow(bot, AuctionWords::Choice::Skip, choice.reason, price, ceiling, cost, spendable, owner, line.item);
+        WriteBuyRow(bot, AuctionWords::Choice::Skip, choice.reason, price, ceiling, cost, spendable, owner,
+                    line.useSlot, line.item);
         WriteFactorRow(botAI, bot, choice.reason, FactorPercent(line), owner, worth, units, line.item);
         return false;
     }
@@ -1268,6 +1272,7 @@ bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uin
     visit.awaitOwner = owner;
     visit.awaitWorth = Clamped(worth);
     visit.awaitUnits = units;
+    visit.awaitSlot = line.useSlot;
     visit.awaitBag = bag;
     visit.awaitGear = gear;
     visit.awaitResale = resale;
@@ -1472,6 +1477,16 @@ uint32 CheapestUnitHere(AuctionIndex::ItemEntry const* entry, uint8 houseId, Auc
     return Clamped(cheapest);
 }
 
+// The buy list at the auctioneer: item use's wants see what stands in this house now (WA.4)
+std::vector<AuctionRules::BuyLine> BuyListHere(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot const& index,
+                                               uint8 houseId)
+{
+    AuctionMemory::SellerMemory const memory = AuctionMemory::MemoryOf(bot->GetGUID().GetCounter());
+    int64 const now = static_cast<int64>(GameTime::GetGameTime().count());
+    return Planner::BuyListOf(botAI, [&index, &memory, houseId, now](uint32 item)
+                              { return CheapestUnitHere(index.Find(item), houseId, memory, now); });
+}
+
 // Economy EC40b (EC.13): the products buyers asked for and did not get that the bot can make here, and the inputs it
 // buys for them (SaleInputs::PlanOrder), after every other line, so they take of the gold those left. Built once before
 // the visit lists its stock too (`forecast`, no rows), so it does not list the held inputs of what it then buys for.
@@ -1587,10 +1602,10 @@ void BuildSaleOrders(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot con
 }
 
 // The buy step after the stock (WA4b, PLAN 3.6): each line of the buy list once per visit, then the gear lines, a
-// flipper's resale lines and the inputs of products to make for sale (BuildSaleOrders), at the house's current offers
-// (WA.4: read only here, at the auctioneer), each by DecideLine. One auction per line. The bot's own auctions are not
-// left out by id (the index has no owner): the core refuses a bid on them (`own`), and the line goes on to the next
-// offer as after any refusal; each refusal leaves one more auction out, so the retries end
+// flipper's resale lines, the buffs and the inputs of products to make for sale (BuildSaleOrders), at the house's
+// current offers (WA.4: read only here, at the auctioneer), each by DecideLine. One auction per line. The bot's own
+// auctions are not left out by id (the index has no owner): the core refuses a bid on them (`own`), and the line goes
+// on to the next offer as after any refusal; each refusal leaves one more auction out, so the retries end
 VisitTurn BuyNext(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uint8 houseId)
 {
     AuctionVisitData& visit = botAI->bankMail.auctionData;
@@ -1605,16 +1620,23 @@ VisitTurn BuyNext(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, u
     }
 
     auto const started = std::chrono::steady_clock::now();
-    std::vector<AuctionRules::BuyLine> const lines = Planner::BuyListOf(botAI);
+    std::vector<AuctionRules::BuyLine> const lines = BuyListHere(botAI, bot, *index, houseId);
     RecordStep("auction buy list", started);
     BuyerAtVisit const at = BuyerAt(botAI, houseId);
-    for (AuctionRules::BuyLine const& line : lines)
+    auto const buysOf = [&](bool buffs)
     {
-        if (!visit.only.empty() && std::find(visit.only.begin(), visit.only.end(), line.item) == visit.only.end())
-            continue;
-        if (DecideLine(botAI, bot, auctioneer, houseId, *index, at, line))
-            return VisitTurn{VisitNext::Await};
-    }
+        for (AuctionRules::BuyLine const& line : lines)
+        {
+            if ((line.owner == AuctionRules::LineOwner::Buff) != buffs ||
+                (!visit.only.empty() && std::find(visit.only.begin(), visit.only.end(), line.item) == visit.only.end()))
+                continue;
+            if (DecideLine(botAI, bot, auctioneer, houseId, *index, at, line))
+                return true;
+        }
+        return false;
+    };
+    if (buysOf(false))
+        return VisitTurn{VisitNext::Await};
 
     if (!visit.gearBuilt)
     {
@@ -1631,6 +1653,10 @@ VisitTurn BuyNext(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, u
     for (AuctionRules::BuyLine const& line : visit.resaleLines)
         if (DecideLine(botAI, bot, auctioneer, houseId, *index, at, line))
             return VisitTurn{VisitNext::Await};
+
+    // Economy EC59b (EC.26): the buffs and coatings with the gold the lines before left
+    if (buysOf(true))
+        return VisitTurn{VisitNext::Await};
 
     if (!visit.saleBuilt)
         BuildSaleOrders(botAI, bot, *index, houseId, lines, false);
@@ -1664,7 +1690,8 @@ VisitTurn ListNext(PlayerbotAI* botAI, Player* bot)
     {
         RefreshCarriedKeeps(botAI);
         if (std::shared_ptr<AuctionIndex::Snapshot const> const index = AuctionIndex::Current())
-            BuildSaleOrders(botAI, bot, *index, static_cast<uint8>(house->houseId), Planner::BuyListOf(botAI), true);
+            BuildSaleOrders(botAI, bot, *index, static_cast<uint8>(house->houseId),
+                            BuyListHere(botAI, bot, *index, static_cast<uint8>(house->houseId)), true);
     }
 
     while (Item* item = NextStock(botAI, bot, visit.tried))

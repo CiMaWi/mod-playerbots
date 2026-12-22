@@ -293,6 +293,17 @@ inline std::vector<MarketWant> MarketWants(DemandInput const& input, std::span<M
     }
     return wants;
 }
+
+// A crafter makes its own first (EC.26): no market want of an item demand has it make (DemandAnswer::makes)
+inline void DropOwnMakes(std::vector<MarketWant>& wants, std::span<DemandMake const> makes)
+{
+    std::erase_if(wants,
+                  [makes](MarketWant const& want)
+                  {
+                      return std::any_of(makes.begin(), makes.end(),
+                                         [&want](DemandMake const& make) { return make.entry == want.entry; });
+                  });
+}
 }  // namespace ItemUse
 
 #endif

@@ -1133,6 +1133,7 @@ void CheckUnmetAsks()
           "unmet control: a flipper's resale line leaves no mark");
     Check(!IsUnmetAsk(skip(Reason::NoOffer), LineOwner::SaleInput, false),
           "unmet control: an input to make for sale leaves no mark");
+    Check(IsUnmetAsk(skip(Reason::NoOffer), LineOwner::Buff, false), "unmet: a buff nobody offers is an ask");
     Check(!IsUnmetAsk(skip(Reason::NoOffer), LineOwner::Use, true), "unmet control: a lost race leaves no mark");
 
     // The verdicts as ChooseBuy gives them: an empty house, an offer over the ceiling, one within it (bought), one

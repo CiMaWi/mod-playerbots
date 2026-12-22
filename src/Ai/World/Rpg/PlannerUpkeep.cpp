@@ -11,6 +11,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -37,6 +38,7 @@
 #include "GoalInterface.h"
 #include "InventorySlots.h"
 #include "ItemDemand.h"
+#include "ItemMarketRules.h"
 #include "ItemUsageValue.h"
 #include "ItemUseIndex.h"
 #include "ItemWorthRules.h"
@@ -1019,7 +1021,7 @@ AuctionRules::CopperWeight CopperWeightOf(PlayerbotAI* botAI)
     return {need.exchange, need.factor};
 }
 
-std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI)
+std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI, std::function<uint32(uint32)> const& houseCopper)
 {
     std::vector<AuctionRules::BuyLine> lines;
     Player* bot = botAI ? botAI->GetBot() : nullptr;
@@ -1044,28 +1046,35 @@ std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI)
         return input && input->vendorStocked ? copper : 0u;
     };
 
-    // Item use's lines (WA.6: no gear): demand's strongest offered entry up to the wanted stock; food, drink and
-    // coatings stay upkeep's vendor stock (FillUseWants). An entry bound on pickup (a battleground supply officer's
-    // bandage) never stands in a house: no line. A copy: a worth asked of demand may answer anew
-    if (ItemUse::DemandAnswers(botAI) && !Upkeep::Granted(bot, UpkeepKind::Consumable))
+    // Item use's lines (WA.6: no gear; economy EC59b, EC.26): per slot under its stock the use item, a vendor's or a
+    // player's make, that saves the bot most over its price; food, drink, buff food and poisons stay upkeep's
+    // (FillUseWants, FillStockWants). The buffs and coatings are the Buff owner's, last in the list and paid after the
+    // gear. The price is the house's at the auctioneer, the index's typical one anywhere else
+    std::shared_ptr<AuctionIndex::Snapshot const> const index = AuctionIndex::Current();
+    if (!Upkeep::Granted(bot, UpkeepKind::Consumable))
     {
-        auto const demand = ItemUse::DemandOf(botAI).lines;
-        for (ItemUse::DemandLine const& line : demand)
+        auto const typical = [&index](uint32 item)
         {
-            if (!line.buyUnits || !line.buyEntry || ItemUse::UpkeepStockSlot(line.slot))
-                continue;
-            ItemTemplate const* proto = sObjectMgr->GetItemTemplate(line.buyEntry);
-            if (!proto || proto->Bonding == BIND_WHEN_PICKED_UP || proto->Bonding == BIND_QUEST_ITEM)
-                continue;
+            AuctionIndex::ItemEntry const* entry = index ? index->Find(item) : nullptr;
+            return entry ? entry->typical.unitPrice : 0u;
+        };
+        std::function<uint32(uint32)> const house = houseCopper ? houseCopper : typical;
+        for (ItemUse::MarketWant const& want :
+             ItemUse::MarketWantsOf(botAI, AuctionRules::WorthShare(weight), house, stockedCopper))
+        {
+            ItemTemplate const* proto = sObjectMgr->GetItemTemplate(want.entry);
             uint32 const vendorEach = proto->BuyPrice / std::max<uint32>(proto->BuyCount, 1);
-            uint32 const units = BankMail::UnitsLacking(line.buyUnits, BankMail::UnitsOf(mail.units, line.buyEntry));
-            lines.push_back(AuctionRules::UseLine(line.buyEntry, units, ItemUse::DemandWorthEach(botAI, line.buyEntry),
-                                                  stockedCopper(line.buyEntry, vendorEach), proto->SellPrice, weight));
+            AuctionRules::BuyLine line =
+                AuctionRules::UseLine(want.entry, want.units, want.worthCopperEach,
+                                      stockedCopper(want.entry, vendorEach), proto->SellPrice, weight);
+            if (ItemUse::PaidLate(want.slot))
+                line.owner = AuctionRules::LineOwner::Buff;
+            line.useSlot = static_cast<uint8>(want.slot);
+            lines.push_back(line);
         }
     }
 
     // The bags the index knows that add slots: each by its worth, its ceiling at most a stocking vendor's price
-    std::shared_ptr<AuctionIndex::Snapshot const> const index = AuctionIndex::Current();
     if (index)
     {
         WorldTravelConfig const& config = sPlayerbotAIConfig.WorldTravel;

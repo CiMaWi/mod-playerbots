@@ -1498,6 +1498,11 @@ void MarketCases()
     DemandInput const melee = Bot(1, 80, Role::Melee, shop.holding);
     std::vector<MarketWant> wants = WantsOf(melee, shop);
     ShowWants("warrior 80, an elixir only a player makes", wants);
+    std::vector<MarketWant> crafter = wants;
+    DropOwnMakes(crafter, std::vector<DemandMake>{{DemandSlot::BattleElixir, LIONS_STRENGTH, 1}});
+    Check(crafter.size() == wants.size(), "a crafter still wants from the market what it cannot make");
+    DropOwnMakes(crafter, std::vector<DemandMake>{{DemandSlot::BattleElixir, ELIXIR_MIGHTY_STRENGTH, 1}});
+    Check(wants.size() == 1 && crafter.empty(), "a crafter makes its own first: no want of what demand has it make");
     MarketWant want = WantOf(wants, DemandSlot::BattleElixir);
     Check(
         wants.size() == 1 && want.entry == ELIXIR_MIGHTY_STRENGTH && want.ask && want.limitCopperEach == 6000 &&

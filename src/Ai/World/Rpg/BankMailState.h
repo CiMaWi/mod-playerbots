@@ -197,6 +197,7 @@ struct AuctionVisitData
     uint8 awaitOwner{0};                  // AuctionRules::LineOwner (the factor row, AH11e)
     uint32 awaitWorth{0};  // the drawn worth for the units the lot covers, copper at the neutral exchange
     uint32 awaitUnits{0};  // the lot's units
+    uint8 awaitSlot{AuctionRules::NO_USE_SLOT};  // the line's use slot (the buy row)
     bool awaitBag{false};
     bool awaitGear{false};
     bool awaitResale{false};

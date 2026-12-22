@@ -3623,6 +3623,20 @@ void CheckSaleInputRule()
                   !AuctionRules::LinePatienceSeconds(LineOwner::SaleInput, {}, {}) &&
                   AuctionRules::OwnerWord(LineOwner::SaleInput) == "sale_input",
               "sale order: its line keeps its limit undrawn, waits for no bid and is decided apart from a use line");
+        // Economy EC59b: a buff's line is a use line in all but its place, after every other line of the list
+        AuctionRules::BuyLine buff = use;
+        buff.item = 2;
+        buff.owner = LineOwner::Buff;
+        std::vector<AuctionRules::BuyLine> const list =
+            AuctionRules::BuyList({buff, AuctionRules::LineOf(LineOwner::Gear, 3, 1, 100.0, -1.0, 1.0f, 0),
+                                   AuctionRules::LineOf(LineOwner::Path, 4, 1, 100.0, -1.0, 1.0f, 0), use});
+        Check(list.size() == 4 && list.front().owner == LineOwner::Use && list.back().owner == LineOwner::Buff &&
+                  AuctionRules::CeilingOf(AuctionRules::DrawnLine(buff, 1.5)) == 150 &&
+                  AuctionRules::AnswersPrice(buff, 1, 1.0) &&
+                  AuctionRules::LinePatienceSeconds(LineOwner::Buff, {}, {}) ==
+                      AuctionRules::LinePatienceSeconds(LineOwner::Use, {}, {}) &&
+                  AuctionRules::OwnerWord(LineOwner::Buff) == "buff",
+              "buff line: last in the list, its worth drawn and its price answered as a use line's");
     }
     // the crafter's own answer (EC19's overcount): 16 asks of a unit at 5000 each
     AuctionIndex::ItemEntry entry;

@@ -8,6 +8,7 @@
 #define _PLAYERBOT_ITEMDEMAND_H
 
 #include <cstdint>
+#include <functional>
 #include <unordered_map>
 #include <vector>
 
@@ -24,6 +25,8 @@ class PlayerbotAI;
 // Persistent bots only (WI.9): for every other bot the answer is empty and every item "not mine".
 namespace ItemUse
 {
+struct MarketWant;
+
 constexpr std::uint32_t DEMAND_REFRESH_MS = 10000;  // [E] a sale of many items costs one build
 
 struct DemandHeld
@@ -50,6 +53,14 @@ struct DemandCache
 // A fresh answer from the bot's bags (no cache); withBank: the bank's item slots join the list (the bank's use stock,
 // item use WI9b)
 DemandBuilt BuildDemand(PlayerbotAI* botAI, Player* bot, bool withBank = false);
+// What the bot wants from a market (economy EC59b, ItemMarketRules.h MarketWants): any use item it can use that a
+// vendor sells or a player can make, beside what it holds in its bags, bank and mail (the caller read the mail's
+// units), less what it makes itself. houseCopper: an item's unit price in the house, 0 none; vendorCopper: the item's
+// vendor price given, that price where a spawned vendor stocks it, else 0. Never cached, for a buy list alone: every
+// pass has its PerfMonitor row "auction use wants". The caller includes ItemMarketRules.h
+std::vector<MarketWant> MarketWantsOf(PlayerbotAI* botAI, float share,
+                                      std::function<std::uint32_t(std::uint32_t)> const& houseCopper,
+                                      std::function<std::uint32_t(std::uint32_t, std::uint32_t)> const& vendorCopper);
 // The cached answer; entry: the item asked about (its count is checked against the answer's), 0: none
 DemandAnswer const& DemandOf(PlayerbotAI* botAI, std::uint32_t entry = 0);
 // Demand's verdict on one item; DemandVerdict::None: not demand's item (not a consumable, not persistent, no index)

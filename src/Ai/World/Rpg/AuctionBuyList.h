@@ -23,8 +23,8 @@
 namespace AuctionRules
 {
 // The line owners (LineOwner) and the line (BuyLine) are in AuctionLineTypes.h, which a visit's state holds
-constexpr std::array<std::string_view, 7> LINE_OWNER_WORDS = {"use",    "bag",     "path",      "gear",
-                                                              "resale", "upgrade", "sale_input"};
+constexpr std::array<std::string_view, 8> LINE_OWNER_WORDS = {"use",    "bag",     "path",       "gear",
+                                                              "resale", "upgrade", "sale_input", "buff"};
 
 inline std::string_view OwnerWord(LineOwner owner) { return LINE_OWNER_WORDS[static_cast<std::size_t>(owner)]; }
 
