@@ -80,6 +80,8 @@ protected:
                 bool normal_only = false, bool exact_waypoint = false,
                 MovementPriority priority = MovementPriority::MOVEMENT_NORMAL, bool lessDelay = false,
                 bool backwards = false);
+    // PB15a: MoveTo that hands back the path it searched for the order (left empty where it searched none)
+    bool MoveKeepingPath(uint32 mapId, float x, float y, float z, Movement::PointsArray& path);
     // MoveTo of a point the caller's own path found (exact_waypoint, no search of its own), the move counted on that
     // path's answer when it is ordered (WT71, BotTravel::NoteMeshMove; counted: its class is counted elsewhere)
     bool MoveCounted(uint32 mapId, float x, float y, float z, MeshMove::Kind kind, uint32 pathType, float lastStep,
@@ -142,6 +144,8 @@ private:
     // move walks it to its end and nothing searches again. MoveTo's own search has a height probe that finds the lake
     // floor under a target on water (FP8)
     PathGenerator const* ownWay = nullptr;
+    // PB15a: where set, MoveTo writes the path it searched for the order it gives (MoveKeepingPath)
+    Movement::PointsArray* keptPath = nullptr;
     bool wasMovementRestricted = false;
     // way: a search the caller has at hand; walked as it is where it leads the bot from its place to the point
     void DoMovePoint(Unit* unit, float x, float y, float z, bool generatePath, bool backwards,
