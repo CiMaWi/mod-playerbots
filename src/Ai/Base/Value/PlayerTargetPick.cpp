@@ -590,7 +590,7 @@ TargetPick::Press TargetPick::PressOn(PlayerbotAI* botAI, Unit* unit)
     state.pressMs = nowMs;
     state.press.passes = facts.passes;
     state.press.reachS = facts.reachS;
-    state.press.reaches = TargetRules::Seen(facts) && facts.reachS <= TargetRules::NEAR_S &&
+    state.press.reaches = TargetRules::Seen(facts) && facts.reachS <= TargetTrial::Press(botAI) &&
                           (TargetRules::InReach(facts) || !facts.stuck);
     return state.press;
 }

@@ -62,6 +62,12 @@ Table Load()
                                                     {"onMe", &v.onMe},
                                                     {"onHealer", &v.onHealer},
                                                     {"hold", &v.hold},
+                                                    {"ehp", &v.ehp},
+                                                    {"teamEhp", &v.teamEhp},
+                                                    {"teamReach", &v.teamReach},
+                                                    {"held", &v.held},
+                                                    {"press", &v.press},
+                                                    {"lust", &v.lust},
                                                     {"quiet", &v.quiet}};
         std::string word;
         while (words >> word)
@@ -95,6 +101,20 @@ float ArmorShare(Unit const* unit)
         default:
             return 1.0f;
     }
+}
+
+// Health through armour for a physical attacker of level 80, plain health for a caster, in 10000
+float Effective(Player* attacker, Player* enemy)
+{
+    float const health = static_cast<float>(enemy->GetHealth()) / 10000.0f;
+    if (PlayerbotAI::IsCaster(attacker))
+        return health;
+    return health * (1.0f + static_cast<float>(enemy->GetArmor()) / 15232.5f);
+}
+
+float Way(Player* attacker, Player* enemy)
+{
+    return std::clamp((attacker->GetDistance(enemy) - (PlayerbotAI::IsRanged(attacker) ? 30.0f : 3.0f)) / 7.0f, 0.0f, 10.0f);
 }
 }  // namespace
 
@@ -132,8 +152,32 @@ float TargetTrial::Extra(PlayerbotAI* botAI, Variant const& v, Unit* unit)
         for (Player* member : ReachRule::MembersInReach(bot))
             if (member != bot && (victim == member || selected == member->GetGUID()) && PlayerbotAI::IsHeal(member))
                 extra += v.onHealer;
+    if (v.ehp != 0.0f)
+        extra += v.ehp * Effective(bot, enemy);
+    if (v.held != 0.0f && enemy->HasUnitState(UNIT_STATE_STUNNED) && !enemy->HasBreakableByDamageCrowdControlAura())
+        extra += v.held;
+    if (v.teamEhp != 0.0f || v.teamReach != 0.0f)
+    {
+        float health = 0.0f;
+        float way = 0.0f;
+        uint32 dealers = 0;
+        for (Player* member : ReachRule::MembersInReach(bot))
+        {
+            if (!member->IsAlive() || !PlayerbotAI::IsDps(member))
+                continue;
+            ++dealers;
+            health += Effective(member, enemy);
+            way += Way(member, enemy);
+        }
+        if (dealers)
+            extra += (v.teamEhp * health + v.teamReach * way) / static_cast<float>(dealers);
+    }
     return extra;
 }
+
+float TargetTrial::Press(PlayerbotAI* botAI) { return Of(botAI).press; }
+
+float TargetTrial::Lust(PlayerbotAI* botAI) { return Of(botAI).lust; }
 
 uint32 TargetTrial::Held(PlayerbotAI* botAI, uint32 changedMs)
 {

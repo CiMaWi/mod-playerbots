@@ -37,12 +37,20 @@ struct Variant
     float onMe = 0.0f;      // it attacks the bot
     float onHealer = 0.0f;  // it attacks a healer of the bot's group
     float hold = 3.0f;      // seconds between two switches (TargetRules::HOLD_MS)
+    float ehp = 0.0f;        // for each 10000 health and armour the bot's damage must get through
+    float teamEhp = 0.0f;    // the same as the mean over the group's damage dealers
+    float teamReach = 0.0f;  // for each second of way, the mean over the group's damage dealers
+    float held = 0.0f;       // it is stunned or otherwise without control, and stays so under damage
+    float press = 3.0f;      // seconds of way at which a big cooldown is pressed (TargetRules::NEAR_S)
+    float lust = 0.5f;       // the share of damage dealers that must profit from the team's haste
     float quiet = 0.0f;     // 1: no dispel of the lowest worth, no new mark on the same enemy for 20 s
 };
 
 Variant const& Of(PlayerbotAI* botAI);
 float Extra(PlayerbotAI* botAI, Variant const& variant, Unit* unit);
 uint32 Held(PlayerbotAI* botAI, uint32 changedMs);  // on the scale of HOLD_MS
+float Press(PlayerbotAI* botAI);
+float Lust(PlayerbotAI* botAI);
 bool Quiet(PlayerbotAI* botAI);
 bool MayMark(PlayerbotAI* botAI, Unit* target);
 }  // namespace TargetTrial
