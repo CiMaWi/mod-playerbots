@@ -430,6 +430,12 @@ bool FightRows(World& w)
             f.targetInSight = SeesFrom(w, SR::Point{w.x, w.y}, SR::Point{w.units[u].x, w.units[u].y});
             inReach = Dist(w.units[u].x, w.units[u].y, w.x, w.y) <= w.reach && f.targetInSight;
         }
+        // AU60c: how the Back row's enemy moves; what holds one here has no end
+        if (w.units[u].id == w.attackId)
+        {
+            f.enemyMoves = w.more[u].canMove && w.units[u].allowedSpeed > 0.0f;
+            f.enemySpeed = f.enemyMoves ? w.units[u].allowedSpeed : FP::RUN_SPEED;
+        }
     }
     f.fightsUs = ours.data();
     f.casting = w.facts.casting;

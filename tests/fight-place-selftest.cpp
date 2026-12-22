@@ -12,15 +12,17 @@
 // breaks, I-FP4 Fight's entries end with the target, the fight, death, a flight or "stay", I-FP5 in reach with nothing
 // broken the bot stands, I-FP6 a step out of an area ends outside it and in no other known one, I-FP7 a reach reported
 // granted is served by the layer's next step or taken by a later grant of its own kind, I-FP8 FightBack is on exactly
-// while it gains (a slower enemy, one after another unit, one that casts, a row that needs distance) for a ranged bot
-// or a healer whose row is allowed (AU60a), I-FP9 a cast refused for a step between two casts (the default keep-out,
-// the shift, the Back row) leaves no hold, for at most STEP_FIRST_MS from the first refused after the bot's last cast,
-// and every other refusal holds as FP5 says (AU12b, awareness-4 INTERFACE.md §1, its invariant 13). Invariant 0 is a
-// case's own expectation. Then generated fights (part b): seeded fights of every role, played forward in 0.2 s steps
-// with the target moving and turning, casts, harmful areas, free creatures, creatures fighting the group, foreign moves
-// and stops, target changes, flight, stay and walls, every invariant checked at each step it applies to, and a calm
-// tail that shows whether the bot reaches its target. Then one wrong rule per invariant (the design's table), each
-// caught by its invariant, and the time per call at the largest picture.
+// while it gains (one after another unit, one that casts, a row that needs distance, a step of I-FP10) for a ranged bot
+// or a healer whose row is allowed (AU60a), I-FP10 a step from an enemy that cannot keep up begins, goes and ends as
+// awareness-4 INTERFACE.md §8 says: its next cast ends before the enemy is back (AU60c), I-FP9 a cast refused for a
+// step between two casts (the default keep-out, the shift, the Back row) leaves no hold, for at most STEP_FIRST_MS from
+// the first refused after the bot's last cast, and every other refusal holds as FP5 says (AU12b, awareness-4
+// INTERFACE.md §1, its invariant 13). Invariant 0 is a case's own expectation. Then generated fights (part b): seeded
+// fights of every role, played forward in 0.2 s steps with the target moving and turning, casts, harmful areas, free
+// creatures, creatures fighting the group, foreign moves and stops, target changes, flight, stay and walls, every
+// invariant checked at each step it applies to, and a calm tail that shows whether the bot reaches its target. Then one
+// wrong rule per invariant (the design's table), each caught by its invariant, and the time per call at the largest
+// picture.
 
 #define FIGHT_PLACE_RULES_MUTANTS
 
@@ -45,7 +47,7 @@ namespace SR = SteeringRules;
 using Steering::Rank;
 using Steering::RankValue;
 
-constexpr int INVARIANTS = 9;
+constexpr int INVARIANTS = 10;
 
 struct Tally
 {
@@ -557,9 +559,11 @@ void InReachStands()
     SR::Unit enemy = Creature(2, 21.0f, 0.0f, 10.0f);
     enemy.state = SR::UnitState::FightsBot;
     enemy.targetsBot = true;
-    enemy.allowedSpeed = 3.5f;
+    enemy.allowedSpeed = 0.0f;
     Put(w, enemy, true);
     w.f.enemyId = 2;
+    w.f.enemyMoves = false;
+    w.f.enemyHoldEnds = true;
     w.f.enemyReach = 5.0f;
     bool inReach = true;
     bool backs = false;
@@ -569,7 +573,7 @@ void InReachStands()
         backs = backs || (Find(s, Rank::FightBack, SR::Kind::FartherThan) >= 0 && s.out.decision.move == SR::Move::Go);
         inReach = inReach && ToUnit(w, 1) <= w.f.reach + 0.05f;
     }
-    Check(5, backs && inReach, "a healer backs from a slow enemy only inside its reach of the patient");
+    Check(5, backs && inReach, "a healer backs from a held enemy only inside its reach of the patient");
 }
 
 // I-FP6: a bot in an area steps out to a place outside it and outside the area beside it; the whole reach region
@@ -791,22 +795,27 @@ void PlaceYields()
     Check(1, !s.r.placeYields, "a row that is off has nothing to yield");
 }
 
-// FightBack gains only while the enemy is slower than the bot or after another unit
+// FightBack gains only from an enemy a step pays from (AU60c) or one after another unit
 void BackGains()
 {
     currentCase = "back-gains";
     StepOut s;
-    for (int kind = 0; kind < 4; ++kind)
+    for (int kind = 0; kind < 5; ++kind)
     {
         Fight w = Base(FP::Role::Ranged, 30.0f, 4.0f, 0.0f);
         w.f.enemyId = 1;
         w.f.enemyReach = 5.0f;
         SR::Unit& enemy = UnitOf(w, 1);
         enemy.targetsBot = kind != 3;
-        enemy.allowedSpeed = kind == 0 ? 7.0f : kind == 1 ? 4.0f : kind == 2 ? 0.0f : 7.0f;
+        enemy.allowedSpeed = kind == 1 || kind == 4 ? 4.0f : kind == 2 ? 0.0f : 7.0f;
+        w.f.enemyMoves = kind != 2;
+        w.f.enemySpeed = kind == 1 || kind == 4 ? 4.0f : 7.0f;
+        w.f.hardFight = kind == 1;
         Step(w, s, false);
         bool const on = Find(s, Rank::FightBack, SR::Kind::FartherThan) >= 0;
-        Check(0, on == (kind != 0), "no back from an equal chaser; back from a slowed, held or busy enemy");
+        Check(0, on == (kind != 0 && kind != 4),
+              "no back from an equal chaser or a slowed one that does not pay; back from a held, busy or, in a hard "
+              "fight, slowed one");
     }
 }
 
@@ -1309,6 +1318,8 @@ bool Runs(int& left)
     return true;
 }
 
+void CheckKite(Fight const& before, FP::Memory const& after, StepOut const& s);
+
 // The invariants at one step: `before` is the fight the rule saw, `after` the fight once the bot and the units moved
 void CheckStep(Fight const& before, Fight const& after, StepOut const& s, std::array<int, FP::AREAS_MAX>& inside)
 {
@@ -1355,8 +1366,9 @@ void CheckStep(Fight const& before, Fight const& after, StepOut const& s, std::a
     {
         SR::Unit const* const enemy = f.enemyId ? UnitIn(before, f.enemyId) : nullptr;
         bool const placeRole = f.role == FP::Role::Melee || f.role == FP::Role::Tank;
+        // I-FP10 (CheckKite) says whether that step is right
         bool const gains =
-            enemy && (enemy->allowedSpeed < f.speed || !enemy->targetsBot || f.enemyCasts || f.needsDistance);
+            enemy && (!enemy->targetsBot || f.enemyCasts || f.needsDistance || after.memory.back.yards > 0.0f);
         bool const due = target && enemy && !placeRole && f.allowBack && gains;
         bool on = false;
         for (std::size_t i = 0; i < s.r.count; ++i)
@@ -1364,6 +1376,7 @@ void CheckStep(Fight const& before, Fight const& after, StepOut const& s, std::a
                         s.entries[i].unitId == f.enemyId);
         if (on || s.r.lost == 0)
             Check(8, on == due, "FightBack is on exactly while it gains");
+        CheckKite(before, after.memory, s);
     }
 
     bool const reachOn = target && f.allowReach;
@@ -1423,6 +1436,18 @@ void CheckStep(Fight const& before, Fight const& after, StepOut const& s, std::a
     }
 }
 
+// How FightBack's enemy moves from here on (AU60c)
+void Pace(Generator& g, FP::Facts& f)
+{
+    f.enemyMoves = g.Chance(0.6f);
+    f.enemyHoldEnds = !f.enemyMoves && g.Chance(0.8f);
+    f.enemyFreeSpeed = g.Range(6.0f, 9.0f);
+    f.enemySpeed = g.Chance(0.3f) ? f.enemyFreeSpeed : f.enemyFreeSpeed * g.Range(0.1f, 0.7f);
+    f.slowLeftSeconds = g.Range(0.0f, 10.0f);
+    f.nextCastSeconds = 0.25f * static_cast<float>(g.Int(4, 14));
+    f.hardFight = g.Chance(0.5f);
+}
+
 // The episodes of one step before the calm tail
 // `back`: FightBack's engine facts (AU60a) drawn from their own stream, so the other episodes of a seed stay as before
 void Events(Generator& g, Generator& back, Fight& w, Episodes& e, bool change, int fighters)
@@ -1435,6 +1460,8 @@ void Events(Generator& g, Generator& back, Fight& w, Episodes& e, bool change, i
         f.enemyCasts = !f.enemyCasts;
     if (back.Chance(0.03f))
         f.needsDistance = !f.needsDistance;
+    if (back.Chance(0.05f))
+        Pace(back, f);
     if (!f.foreignMoves && g.Chance(0.03f))
     {
         f.foreignMoves = true;
@@ -1550,6 +1577,7 @@ void RunFight(std::uint32_t seed, Calm& calm)
     f.placeWanted = melee && g.Chance(0.7f);
     f.groupAngle = g.Range(0.0f, SR::TWO_PI);
     f.enemyReach = 5.0f;
+    Pace(back, f);
     Episodes e;
     {
         SR::Unit& target = w.units[0];
@@ -1841,6 +1869,371 @@ void StepFirstPlayed()
     currentSeed = 0;
 }
 
+// AU60c, INTERFACE.md section 8 read a second time, with the times themselves, not the rule's products: whether a step
+// begins at this state and how far it goes. A shortened step's distance is found by trying them. `slack` widens every
+// limit (or narrows it, negative); a state the slack decides is left out
+struct Kite
+{
+    bool begins = false;
+    double yards = 0.0;
+    bool whole = false;  // the full distance: it covers the bot's next cast
+};
+
+Kite KiteOf(Fight const& w, SR::Unit const& target, SR::Unit const& enemy, double slack)
+{
+    FP::Facts const& f = w.f;
+    Kite kite;
+    double const least = f.enemyReach + FP::BACK_MARGIN_YARDS;
+    double const bot = f.speed;
+    double const follows = f.enemyMoves ? f.enemySpeed : 0.0;
+    double const returns = follows > 0.0 ? follows : f.enemyHoldEnds ? f.enemyFreeSpeed : 0.0;
+    double const cast = f.nextCastSeconds;
+    double const dx = f.x - enemy.x;
+    double const dy = f.y - enemy.y;
+    double const apart = std::hypot(dx, dy);
+    if (follows >= bot || !enemy.targetsBot || f.casting || apart >= least + slack)
+        return kite;
+    double const ux = dx / apart;
+    double const uy = dy / apart;
+    auto const seconds = [&](double yards) { return (yards - apart) / (bot - follows); };
+    auto const fits = [&](double yards)
+    {
+        double const walk = seconds(yards);
+        double const drawn = target.id == enemy.id ? follows * walk : 0.0;
+        double const reach =
+            std::hypot(f.x + ux * bot * walk - target.x - ux * drawn, f.y + uy * bot * walk - target.y - uy * drawn);
+        double const way = follows * walk + returns * cast;
+        double const home = std::hypot(enemy.x + ux * way - enemy.homeX, enemy.y + uy * way - enemy.homeY);
+        double const homeNow = std::hypot(enemy.x - enemy.homeX, enemy.y - enemy.homeY);
+        return yards - apart <= 15.0 + slack && walk <= 3.0 + slack && reach <= f.reach + slack &&
+               home <= std::max(25.0, homeNow) + slack;
+    };
+    double const full = least + returns * cast;
+    if (follows > 0.0)
+    {
+        double const walk = seconds(full);
+        bool const lasts = f.slowLeftSeconds >= walk + cast - slack;
+        bool const pays = (full - f.enemyReach) / follows >= walk - slack;
+        kite.whole = kite.begins = fits(full) && lasts && (pays || f.hardFight);
+        kite.yards = kite.begins ? full : 0.0;
+        return kite;
+    }
+    kite.begins = true;
+    kite.whole = fits(full);
+    kite.yards = kite.whole ? full : least;
+    for (double yards = least; !kite.whole && yards <= full; yards += 0.05)
+        if (fits(yards))
+            kite.yards = yards;
+    return kite;
+}
+
+struct KiteTally
+{
+    long whole = 0;
+    long shortened = 0;
+    long refused = 0;
+    long unsure = 0;
+};
+KiteTally kites;
+
+// I-FP10 at one step whose facts gave entries: the step under way, kept or ended as section 8 says; a new one exactly
+// where it says, as far as it says; and the row's distance
+void CheckKite(Fight const& before, FP::Memory const& after, StepOut const& s)
+{
+    constexpr double SLACK = 0.02;
+    FP::Facts const& f = before.f;
+    SR::Unit const* const target = UnitIn(before, f.targetId);
+    SR::Unit const* const enemy = UnitIn(before, f.enemyId);
+    bool const placeRole = f.role == FP::Role::Melee || f.role == FP::Role::Tank;
+    bool const allowed = target && enemy && !placeRole && f.allowBack;
+    FP::BackStep const& was = before.memory.back;
+    FP::BackStep const& is = after.back;
+    if (was.yards > 0.0f)
+    {
+        bool const ends = !allowed || before.memory.targetId != f.targetId || was.enemyId != f.enemyId ||
+                          !enemy->targetsBot || f.casting || (f.enemyMoves && f.enemySpeed >= f.speed) ||
+                          f.speed <= 0.0f || f.nowMs - was.beganMs >= FP::STEP_FIRST_MS;
+        double const apart = enemy ? std::hypot(f.x - enemy->x, f.y - enemy->y) : 0.0;
+        if (ends || apart >= was.yards)
+            Check(10, is.yards == 0.0f && is.ended && is.endedMs == f.nowMs,
+                  "a step ends where it arrives, with its gain, its target, a cast or its time");
+        else if (apart < was.yards - SLACK)
+            Check(10, is.yards == was.yards && is.beganMs == was.beganMs, "a step under way keeps its distance");
+    }
+    else
+    {
+        bool const rested = !was.ended || static_cast<double>(f.nowMs - was.endedMs) >= f.nextCastSeconds * 1000.0;
+        bool const began = is.yards > 0.0f;
+        if (!allowed || !rested)
+            Check(10, !began, "no step without its row, nor before a cast's time has passed since the last");
+        else if (std::hypot(f.x - enemy->x, f.y - enemy->y) > 0.05)
+        {
+            Kite const wide = KiteOf(before, *target, *enemy, SLACK);
+            Kite const narrow = KiteOf(before, *target, *enemy, -SLACK);
+            if (wide.begins != narrow.begins)
+                ++kites.unsure;
+            else
+            {
+                Check(10, began == wide.begins, "a step begins exactly where it fits and pays");
+                if (began && wide.begins)
+                    Check(10, is.yards >= narrow.yards - 0.1 && is.yards <= wide.yards + 0.1,
+                          "a step goes to the distance the next cast needs, or as far as it fits");
+                kites.whole += narrow.whole ? 1 : 0;
+                kites.shortened += wide.begins && !wide.whole ? 1 : 0;
+                kites.refused += wide.begins ? 0 : 1;
+            }
+        }
+    }
+    float const least = f.enemyReach + FP::BACK_MARGIN_YARDS;
+    if (int const row = Find(s, Rank::FightBack, SR::Kind::FartherThan); row >= 0)
+        Check(10, std::fabs(s.entries[row].range - std::max(is.yards, least)) < 0.001f,
+              "the row keeps the step's distance, else the enemy's reach and the margin");
+}
+
+// Section 8's examples: R 5, M 1, the bot at 7 yd/s, begun at 3.5 yd, C 1.5
+void KiteExamples()
+{
+    currentCase = "kite-examples";
+    struct Row
+    {
+        float run;
+        float slow;  // 1: rooted
+        bool hard;
+        float yards;  // 0: no step
+        char const* what;
+    };
+    constexpr std::array<Row, 9> ROWS{{
+        {8.0f, 1.0f, false, 18.0f, "from a rooted enemy to where the next cast ends in time"},
+        {8.0f, 0.5f, false, 0.0f, "none from an enemy slowed by half: it costs more than it wins"},
+        {8.0f, 0.5f, true, 12.0f, "... but in a hard fight"},
+        {8.0f, 0.7f, false, 9.6f, "from an enemy slowed by 70 %"},
+        {8.0f, 0.7f, true, 9.6f, "... in a hard fight as far"},
+        {8.0f, 0.4f, false, 0.0f, "none from an enemy slowed by 40 %"},
+        {8.0f, 0.4f, true, 0.0f, "... nor in a hard fight: it takes too long"},
+        {7.0f, 0.5f, false, 0.0f, "none from a slower runner slowed by half"},
+        {7.0f, 0.5f, true, 11.25f, "... but in a hard fight"},
+    }};
+    StepOut s;
+    for (Row const& row : ROWS)
+    {
+        Fight w = Base(FP::Role::Ranged, 30.0f, 3.5f, 0.0f);
+        w.f.enemyId = 1;
+        w.f.enemyReach = 5.0f;
+        w.f.enemyMoves = row.slow < 1.0f;
+        w.f.enemyHoldEnds = !w.f.enemyMoves;
+        w.f.enemySpeed = w.f.enemyMoves ? row.run * (1.0f - row.slow) : row.run;
+        w.f.enemyFreeSpeed = row.run;
+        w.f.hardFight = row.hard;
+        UnitOf(w, 1).targetsBot = true;
+        Step(w, s, false);
+        int const at = Find(s, Rank::FightBack, SR::Kind::FartherThan);
+        float const yards = at >= 0 ? s.entries[at].range : 0.0f;
+        Check(10, std::fabs(yards - row.yards) < 0.01f, row.what);
+    }
+    Fight w = Base(FP::Role::Ranged, 30.0f, 3.5f, 0.0f);
+    w.f.enemyId = 1;
+    w.f.enemyReach = 5.0f;
+    w.f.enemyMoves = false;
+    UnitOf(w, 1).targetsBot = true;
+    Step(w, s, false);
+    int const at = Find(s, Rank::FightBack, SR::Kind::FartherThan);
+    Check(10, at >= 0 && std::fabs(s.entries[at].range - 6.0f) < 0.001f,
+          "from a hold nothing ends, out of the enemy's reach and no farther");
+    // AU.18: the layer goes round a creature that is not in the fight, or stops before it
+    w.f.enemyHoldEnds = true;
+    w.memory = FP::Memory{};
+    Put(w, Creature(9, 16.0f, 0.0f, 6.0f), false);
+    bool clear = true;
+    for (int step = 0; step < 20; ++step)
+    {
+        Step(w, s);
+        clear = clear && Yards(w, 16.0f, 0.0f) >= 6.0f;
+    }
+    Check(10, clear, "a step never enters the reach of a creature that is not in the fight");
+}
+
+// I-FP10, the counterexample search: single steps at random speeds, holds, slows, casts, homes, reaches and memories
+void KiteStates()
+{
+    currentCase = "kite states";
+    StepOut s;
+    for (std::uint32_t seed = 1; seed <= 6000; ++seed)
+    {
+        currentSeed = seed;
+        Generator g(seed * 2654435761u);
+        bool const healer = g.Chance(0.3f);
+        float const apart = g.Range(0.0f, 7.5f);
+        float const angle = g.Range(0.0f, SR::TWO_PI);
+        Fight w = Base(healer ? FP::Role::Healer : FP::Role::Ranged, g.Range(8.0f, 40.0f), std::cos(angle) * apart,
+                       std::sin(angle) * apart);
+        FP::Facts& f = w.f;
+        f.nowMs = 100000;
+        f.enemyId = 1;
+        if (healer)
+        {
+            Put(w, Creature(2, g.Range(-25.0f, 25.0f), g.Range(-25.0f, 25.0f), 0.0f), true);
+            f.targetId = 2;
+        }
+        SR::Unit& enemy = UnitOf(w, 1);
+        enemy.targetsBot = g.Chance(0.9f);
+        float const home = g.Range(0.0f, 32.0f);
+        float const homeAngle = g.Range(0.0f, SR::TWO_PI);
+        enemy.homeX = std::cos(homeAngle) * home;
+        enemy.homeY = std::sin(homeAngle) * home;
+        f.speed = g.Chance(0.2f) ? g.Range(0.0f, 9.0f) : 7.0f;
+        f.enemyReach = g.Range(3.0f, 7.0f);
+        f.enemyFreeSpeed = g.Range(5.0f, 10.0f);
+        f.enemySpeed = f.enemyFreeSpeed * (g.Chance(0.1f) ? 1.0f : g.Range(0.1f, 0.8f));
+        f.enemyMoves = g.Chance(0.6f);
+        f.enemyHoldEnds = !f.enemyMoves && g.Chance(0.8f);
+        f.slowLeftSeconds = g.Chance(0.3f) ? FP::NO_END_SECONDS : g.Range(0.0f, 10.0f);
+        f.nextCastSeconds = 0.25f * static_cast<float>(g.Int(4, 14));
+        f.hardFight = g.Chance(0.5f);
+        f.casting = g.Chance(0.05f);
+        f.enemyCasts = g.Chance(0.1f);
+        FP::Memory& m = w.memory;
+        m.targetId = g.Chance(0.95f) ? f.targetId : 7;
+        int const kind = g.Int(0, 3);
+        if (kind == 1)
+        {
+            m.back.ended = true;
+            m.back.endedMs = f.nowMs - static_cast<std::uint32_t>(g.Int(0, 5000));
+        }
+        else if (kind == 2)
+        {
+            m.back.enemyId = g.Chance(0.95f) ? 1 : 3;
+            m.back.yards = g.Range(4.0f, 20.0f);
+            m.back.beganMs = f.nowMs - static_cast<std::uint32_t>(g.Int(0, 3500));
+        }
+        Fight const before = w;
+        Step(w, s, false);
+        if (s.r.why == FP::Why::Entries)
+            CheckKite(before, w.memory, s);
+    }
+    currentSeed = 0;
+}
+
+struct Played
+{
+    long steps = 0;
+    long arrived = 0;
+    long covered = 0;
+};
+Played played;
+
+// I-FP10, played: an enemy held or slowed for a while, creatures beside the way, the bot casting whenever no step runs.
+// The test keeps its own clocks
+void KitePlayed()
+{
+    currentCase = "kite, played";
+    StepOut s;
+    for (std::uint32_t seed = 1; seed <= 400; ++seed)
+    {
+        currentSeed = seed;
+        Generator g(seed * 40503u + 7u);
+        float const from = g.Range(0.0f, SR::TWO_PI);
+        float const apart = g.Range(1.0f, 5.5f);
+        float const reach = g.Range(18.0f, 35.0f);
+        Fight w = Base(FP::Role::Ranged, reach, std::cos(from) * apart, std::sin(from) * apart);
+        FP::Facts& f = w.f;
+        f.enemyId = 1;
+        f.enemyReach = 5.0f;
+        SR::Unit& enemy = w.units[0];
+        enemy.targetsBot = true;
+        enemy.closesTo = 4.0f;
+        float const run = g.Range(6.0f, 9.0f);
+        float const slowed = run * g.Range(0.1f, 0.7f);
+        bool const roots = g.Chance(0.5f);
+        float rootLeft = roots ? g.Range(0.5f, 8.0f) : 0.0f;
+        float slowLeft = !roots || g.Chance(0.3f) ? g.Range(1.0f, 12.0f) : 0.0f;
+        f.nextCastSeconds = 0.25f * static_cast<float>(g.Int(4, 14));
+        f.hardFight = g.Chance(0.5f);
+        std::array<SR::Point, 4> free{};
+        std::array<float, 4> keep{};
+        int const creatures = g.Int(0, 4);
+        int beside = 0;
+        for (int k = 0; k < creatures; ++k)
+        {
+            float const angle = g.Range(0.0f, SR::TWO_PI);
+            float const yards = g.Range(10.0f, 24.0f);
+            SR::Unit const unit =
+                Creature(10 + k, std::cos(angle) * yards, std::sin(angle) * yards, g.Range(3.0f, 8.0f));
+            SR::Point centre;
+            float radius = 0.0f;
+            if (!SR::KeepOutOf(unit, 0.0f, centre, radius) || Yards(w, centre.x, centre.y) < radius)
+                continue;
+            Put(w, unit, false);
+            free[beside] = centre;
+            keep[beside++] = radius;
+        }
+        bool on = false;
+        bool rooted = false;
+        bool whole = false;
+        std::uint32_t onMs = 0;
+        std::uint32_t offMs = 0;  // 0: no step yet
+        float walk = 0.0f;
+        std::uint32_t castEndMs = 0;
+        bool covers = false;
+        for (int step = 0; step < 60; ++step)
+        {
+            currentStep = step;
+            f.enemyMoves = rootLeft <= 0.0f;
+            f.enemyHoldEnds = rootLeft > 0.0f;
+            f.enemyFreeSpeed = run;
+            f.enemySpeed = slowLeft > 0.0f ? slowed : run;
+            f.slowLeftSeconds = slowLeft > 0.0f ? slowLeft : FP::NO_END_SECONDS;
+            enemy.allowedSpeed = f.enemyMoves ? f.enemySpeed : 0.0f;
+            f.casting = castEndMs > f.nowMs;
+            float const yards = ToUnit(w, 1);
+            if (covers)
+                Check(10, yards > f.enemyReach, "the cast begun where a step ended is over before the enemy is back");
+            covers = covers && f.casting;
+            std::uint32_t const now = f.nowMs;
+            Fight const before = w;
+            Step(w, s);
+            CheckKite(before, w.memory, s);
+            bool const runs = w.memory.back.yards > 0.0f;
+            if (runs && !on)
+            {
+                Check(10, !offMs || static_cast<float>(now - offMs) >= f.nextCastSeconds * 1000.0f,
+                      "a cast fits between two steps");
+                rooted = !f.enemyMoves;
+                float const back = rooted ? run : f.enemySpeed;
+                float const full = f.enemyReach + FP::BACK_MARGIN_YARDS + back * f.nextCastSeconds;
+                whole = w.memory.back.yards >= full - 0.01f;
+                Check(10, rooted || whole, "a step from an enemy that follows is never shortened");
+                walk = (full - yards) / (f.speed - (rooted ? 0.0f : f.enemySpeed));
+                onMs = now;
+                ++played.steps;
+            }
+            if (runs)
+                Check(10, now - onMs < FP::STEP_FIRST_MS, "a step ends within STEP_FIRST_MS");
+            if (!runs && on)
+            {
+                offMs = now;
+                if (yards + 0.01f >= before.memory.back.yards)
+                {
+                    ++played.arrived;
+                    // A slow must outlast the walk the judgement reckoned; creatures in the way make it longer
+                    covers = whole && (rooted || static_cast<float>(now - onMs) <= walk * 1000.0f + 200.0f);
+                    played.covered += covers ? 1 : 0;
+                }
+            }
+            on = runs;
+            if (!runs && !f.casting)
+                castEndMs = now + static_cast<std::uint32_t>(f.nextCastSeconds * 1000.0f);
+            for (int k = 0; k < beside; ++k)
+                Check(10, Yards(w, free[k].x, free[k].y) >= keep[k] - 0.05f,
+                      "a step never enters the reach of a creature that is not in the fight");
+            Check(10, ToUnit(w, 1) <= reach + SLACK_YARDS, "a step never leaves the bot's reach of its target");
+            rootLeft -= SR::STEP_SECONDS;
+            slowLeft -= SR::STEP_SECONDS;
+        }
+    }
+    currentSeed = 0;
+    currentStep = -1;
+}
+
 void HandMade()
 {
     ForeignMoves();
@@ -1859,6 +2252,9 @@ void HandMade()
     WalkFirst();
     StepFirst();
     StepFirstPlayed();
+    KiteExamples();
+    KiteStates();
+    KitePlayed();
     Full();
 }
 
@@ -1870,7 +2266,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 26> MUTANTS{{
+constexpr std::array<MutantRow, 40> MUTANTS{{
     {FP::Mutant::RefusesForeign, "refuses a movement that is not the layer's", 1},
     {FP::Mutant::KeepOutsAlone, "tests each keep-out alone", 2},
     {FP::Mutant::HoldBelowReach, "holds the cast below the reach", 3},
@@ -1897,6 +2293,20 @@ constexpr std::array<MutantRow, 26> MUTANTS{{
     {FP::Mutant::StepFirstForever, "lets a step keep the casts back without end", 9},
     {FP::Mutant::StepFirstAnyRow, "lets a step for any row go before a cast", 9},
     {FP::Mutant::StepEndRestarts, "restarts the casts' clock at a step's end", 9},
+    {FP::Mutant::BackTrustsRoot, "counts on a root to hold through the cast", 10},
+    {FP::Mutant::BackWalksAlone, "reckons a step as if the enemy did not follow", 10},
+    {FP::Mutant::BackIgnoresPays, "steps from a slowed enemy though it does not pay", 10},
+    {FP::Mutant::BackIgnoresHard, "never steps for a hard fight's sake", 10},
+    {FP::Mutant::BackHardSkipsLimits, "lets a hard fight skip the limits", 10},
+    {FP::Mutant::BackIgnoresStep, "does not bound the yards of a step", 10},
+    {FP::Mutant::BackIgnoresReach, "steps out of its own reach", 10},
+    {FP::Mutant::BackIgnoresWait, "walks longer than the casts wait", 10},
+    {FP::Mutant::BackIgnoresHome, "draws the enemy too far from its home", 10},
+    {FP::Mutant::BackIgnoresSlowEnd, "does not ask when the slow ends", 10},
+    {FP::Mutant::BackShortensMoving, "shortens a step from an enemy that follows", 10},
+    {FP::Mutant::BackOutlivesArrival, "leaves the row on once the step arrived", 10},
+    {FP::Mutant::BackJudgesAgain, "judges a step under way anew", 10},
+    {FP::Mutant::BackNoPause, "leaves no cast between two steps", 10},
 }};
 
 void Mutants()
@@ -1970,6 +2380,11 @@ int main(int argc, char** argv)
     Ranks();
     HandMade();
     Tally const hand = tally;
+    std::printf(
+        "kite: %ld whole steps, %ld shortened, %ld refused, %ld unsure; played: %ld steps, %ld arrived, %ld "
+        "covering a cast\n",
+        kites.whole, kites.shortened, kites.refused, kites.unsure, played.steps, played.arrived, played.covered);
+    Check(0, kites.whole > 100 && kites.shortened > 100 && played.covered > 100, "the kite cases reach every branch");
     Search(FIGHTS, true);
     Mutants();
     for (int i = 1; i <= INVARIANTS; ++i)

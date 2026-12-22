@@ -16,11 +16,12 @@
 
 // The victim condition of a ranged bot's step out of its target's reach (the flee action, FightBack): the target is
 // after another unit or held, as before, or (AU60a) it casts (a caster that casts stands, F7) or an interrupt of the
-// bot's needs distance; FightPlaceRules' FightBack then keeps the step only while it gains
+// bot's needs distance, or (AU60c) it is slower than the bot; FightPlaceRules' FightBack then decides whether a step
+// gains and how far it goes
 static bool StepMayGain(PlayerbotAI* botAI, Player* bot, Unit* target)
 {
     return target->GetVictim() != bot || target->isFrozen() || target->HasRootAura() || Steering::EnemyCasts(target) ||
-           Steering::NeedsDistance(botAI, getMSTime());
+           Steering::NeedsDistance(botAI, getMSTime()) || target->GetSpeed(MOVE_RUN) < bot->GetSpeed(MOVE_RUN);
 }
 
 bool EnemyTooCloseForSpellTrigger::IsActive()

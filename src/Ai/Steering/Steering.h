@@ -190,6 +190,8 @@ struct Store
     std::uint32_t fightRefusedMs = 0;
     bool fightSawCast = false;
     bool fightCastEnded = false;
+    // AU60c: the length of the bot's last cast that a move breaks, in this fight; 0 for none yet
+    std::uint32_t fightCastMs = 0;
     FightPlaceRules::CastWait fightCastWait;
     bool fightForeign = false;
     std::uint32_t fightForeignMs = 0;

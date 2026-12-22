@@ -57,6 +57,8 @@
 #include "PointMovementGenerator.h"
 #include "ReachRule.h"
 #include "Spell.h"
+#include "SpellAuraEffects.h"
+#include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "StringFormat.h"
 #include "TestConstraints.h"
@@ -1063,6 +1065,7 @@ void ForgetFight(Player* bot, Store& store)
     store.fightRefused = false;
     store.fightSawCast = false;
     store.fightCastEnded = false;
+    store.fightCastMs = 0;
     store.fightCastWait = FightPlaceRules::CastWait{};
     store.fightForeign = false;
     store.fightRaw = false;
@@ -1895,6 +1898,55 @@ bool CastingNow(Player* bot)
     return channel && channel->getState() == SPELL_STATE_CASTING && MoveBreaks(channel->GetSpellInfo(), 0);
 }
 
+// AU60c: how long the cast CastingNow sees takes: a channel's duration, else the cast time
+std::uint32_t CastLength(Player* bot)
+{
+    Spell const* channel = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+    if (channel && channel->getState() == SPELL_STATE_CASTING)
+        return static_cast<std::uint32_t>(std::max(0, channel->GetSpellInfo()->GetDuration()));
+    Spell const* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+    return cast ? static_cast<std::uint32_t>(std::max(0, cast->GetCastTime())) : 0;
+}
+
+// AU60c: whether the unit is held by a root or stun and every one on it ends by itself
+bool HoldEnds(Unit const* unit)
+{
+    bool held = false;
+    for (AuraType const type : {SPELL_AURA_MOD_ROOT, SPELL_AURA_MOD_STUN})
+        for (AuraEffect const* effect : unit->GetAuraEffectsByType(type))
+        {
+            if (effect->GetBase()->IsPermanent())
+                return false;
+            held = true;
+        }
+    return held;
+}
+
+// AU60c: how the enemy moves, for FightBack's step. Of its slows only the strongest counts (Unit::UpdateSpeed)
+void FillEnemyPace(FightPlaceRules::Facts& f, Unit const* enemy)
+{
+    f.enemyMoves = CanMove(enemy);
+    f.enemySpeed = enemy->GetSpeed(MOVE_RUN);
+    f.enemyFreeSpeed = f.enemySpeed;
+    f.enemyHoldEnds = !f.enemyMoves && HoldEnds(enemy);
+    std::int32_t slow = 0;
+    std::int32_t leftMs = 0;  // -1: for good
+    for (AuraEffect const* effect : enemy->GetAuraEffectsByType(SPELL_AURA_MOD_DECREASE_SPEED))
+    {
+        std::int32_t const amount = effect->GetAmount();
+        std::int32_t const ms = effect->GetBase()->IsPermanent() ? -1 : effect->GetBase()->GetDuration();
+        if (amount < slow)
+            leftMs = ms;
+        else if (amount == slow && slow && leftMs >= 0)
+            leftMs = ms < 0 ? -1 : std::max(leftMs, ms);
+        slow = std::min(slow, amount);
+    }
+    if (slow > -100)
+        f.enemyFreeSpeed = f.enemySpeed / (1.0f + static_cast<float>(slow) / 100.0f);
+    if (slow && leftMs >= 0)
+        f.slowLeftSeconds = static_cast<float>(leftMs) / 1000.0f;
+}
+
 // FP4's sight of the anchor, asked of the engine at most every SIGHT_RECHECK_MS (the near fill's pace): CF.330's sight
 // of a point (SeesFromPoint) where the bot stands, eye to eye, with the arrival check's flags (a friend's the cast's).
 // IsWithinLOS(x, y, z + height) adds a second height and saw a heal draw's patient the pick could not. An anchor not
@@ -1990,7 +2042,10 @@ FightPlaceRules::Why KeepFight(PlayerbotAI* botAI, Player* bot, Store& store, st
     store.fightCastEnded = FightPlaceRules::CastEnded(store.fightSawCast, casting);
     store.fightSawCast = casting;
     if (casting)
+    {
         store.fightCastWait = FightPlaceRules::CastWait{};
+        store.fightCastMs = CastLength(bot);
+    }
     bool const refused =
         store.fightRefused && getMSTimeDiff(store.fightRefusedMs, now) < FightPlaceRules::REFUSED_HOLD_MS;
     // FP6 (CF.116): whether the bot's health fell since the step before (sticky until the next search) and its own
@@ -2098,6 +2153,13 @@ FightPlaceRules::Why KeepFight(PlayerbotAI* botAI, Player* bot, Store& store, st
             f.enemyId = enemyId;
             f.enemyReach = enemy->GetMeleeRange(bot);
             f.enemyCasts = EnemyCasts(enemy);
+            FillEnemyPace(f, enemy);
+            if (store.fightCastMs)
+                f.nextCastSeconds = static_cast<float>(store.fightCastMs) / 1000.0f;
+            // Only a judged fight's forecast says how it ends
+            AwarenessRules::FightAnswer const* const judged = Awareness::FightJudgement(botAI);
+            f.hardFight = judged && judged->scope == AwarenessRules::FightScope::Judged &&
+                          judged->stayEnd < FightPlaceRules::HARD_FIGHT_SHARE;
         }
     f.needsDistance = f.allowBack && store.fightTooClose &&
                       getMSTimeDiff(store.fightTooCloseMs, now) <= FightPlaceRules::TOO_CLOSE_MS;
