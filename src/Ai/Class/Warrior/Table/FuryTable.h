@@ -61,7 +61,8 @@ inline constexpr auto FuryRows = spec::Rows(
     // before Whirlwind, the Arms list's snare of an enemy that runs or goes for a group member, answered with
     // Hamstring alone (WARRIOR-08, CF.20)
     spec::Control("hamstring", spec::ControlUse::Relieve).Requires(NotKnows("whirlwind")),
-    spec::Spender("sunder armor"),
+    // only for a long fight (KC.246)
+    spec::Spender("sunder armor").When(spec::Trigger("long target life")),
     // rage is held only for a button the warrior knows (KC.240)
     spec::Spender("heroic strike").When(spec::PowerAtLeast(30)).Requires(NotKnows("whirlwind")),
     spec::Spender("heroic strike").When(spec::PowerAtLeast(40)).Requires(Knows("whirlwind")),

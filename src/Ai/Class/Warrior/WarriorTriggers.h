@@ -54,6 +54,15 @@ public:
     bool IsActive() override;
 };
 
+// The current target will live long enough for a debuff to stack or a long cooldown to pay (KC.246)
+class LongTargetLifeTrigger : public Trigger
+{
+public:
+    LongTargetLifeTrigger(PlayerbotAI* botAI) : Trigger(botAI, "long target life") {}
+
+    bool IsActive() override;
+};
+
 class ShatteringThrowTrigger : public Trigger
 {
 public:

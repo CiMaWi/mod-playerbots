@@ -559,6 +559,42 @@ void TestTaunts()
     pack.grouped = false;
     Check(PlaysName(prot, pack) != "challenging shout", "prot: no Challenging Shout alone");
 }
+
+// KC19e-1 (KC.246): Sunder Armor and Bladestorm on one enemy only for a long fight, Shattering Throw a plain row, and
+// no row of a talent no Arms build has
+void TestLongFights()
+{
+    spec::TableView const arms = warrior::ArmsTable.View();
+    spec::TableView const fury = warrior::FuryTable.View();
+    Moment moment = Fight(60, 30);
+    moment.grouped = true;
+    moment.cooling.insert({"mortal strike", "slam"});
+    Expect(arms, moment, "melee", "an enemy that dies soon");
+    moment.triggers.insert("long target life");
+    Expect(arms, moment, "bladestorm", "a long fight");
+    moment.cooling.insert("bladestorm");
+    Expect(arms, moment, "sunder armor", "a long fight, Bladestorm cooling");
+    moment.triggers.clear();
+    moment.cooling.erase("bladestorm");
+    moment.cooling.insert({"sweeping strikes", "thunder clap"});
+    moment.enemies = 2;
+    Expect(arms, moment, "bladestorm", "two enemies, however long they live");
+
+    Moment berserker = Fight(60, 30);
+    berserker.grouped = true;
+    berserker.cooling.insert({"bloodthirst", "whirlwind"});
+    Expect(fury, berserker, "melee", "an enemy that dies soon");
+    berserker.triggers.insert("long target life");
+    Expect(fury, berserker, "sunder armor", "a long fight");
+
+    Moment immune = Fight(80, 100);
+    immune.triggers = {"shattering throw trigger", "victory rush"};
+    Expect(arms, immune, "shattering throw", "an immune enemy");
+    for (size_t i = 0; i < arms.count; ++i)
+        Check(arms.rows[i].kind != spec::Kind::Dispel, "arms: Shattering Throw is no dispel");
+    Check(!RowsOf(arms, "death wish") && !RowsOf(arms, "shockwave") && !RowsOf(arms, "shockwave on snare target"),
+          "arms: no row of another build's talent");
+}
 }  // namespace
 
 int main()
@@ -568,6 +604,7 @@ int main()
     TestProtectionRage();
     TestChargeFromRest();
     TestTaunts();
+    TestLongFights();
     std::cout << "spec-warrior: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

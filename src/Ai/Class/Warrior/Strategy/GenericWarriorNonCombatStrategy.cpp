@@ -5,37 +5,17 @@
  */
 
 #include "GenericWarriorNonCombatStrategy.h"
+
 #include "Playerbots.h"
 
-class GenericWarriorNonCombatStrategyActionNodeFactory : public NamedObjectFactory<ActionNode>
-{
-public:
-    GenericWarriorNonCombatStrategyActionNodeFactory() { creators["berserker rage"] = &berserker_rage; }
-
-private:
-    static ActionNode* berserker_rage([[maybe_unused]] PlayerbotAI* botAI)
-    {
-        return new ActionNode(
-            "berserker rage",
-            /*P*/ { NextAction("berserker stance") },
-            /*A*/ {},
-            /*C*/ {}
-        );
-    }
-};
-
-GenericWarriorNonCombatStrategy::GenericWarriorNonCombatStrategy(PlayerbotAI* botAI) : NonCombatStrategy(botAI)
-{
-    actionNodeFactories.Add(new GenericWarriorNonCombatStrategyActionNodeFactory());
-}
+GenericWarriorNonCombatStrategy::GenericWarriorNonCombatStrategy(PlayerbotAI* botAI) : NonCombatStrategy(botAI) {}
 
 void GenericWarriorNonCombatStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
     NonCombatStrategy::InitTriggers(triggers);
 
-    triggers.push_back(new TriggerNode("vigilance", { NextAction("vigilance", 10.0f) }));
+    triggers.push_back(new TriggerNode("vigilance", {NextAction("vigilance", 10.0f)}));
     // above the target pick ("dps assist", 50): the stance stands before the approach starts (KC.247)
     triggers.push_back(new TriggerNode("charge stance", {NextAction("battle stance", 60.0f)}));
-    triggers.push_back(new TriggerNode(
-        "fear sleep sap", { NextAction("berserker rage", ACTION_EMERGENCY + 1) }));
+    triggers.push_back(new TriggerNode("fear sleep sap", {NextAction("berserker rage", ACTION_EMERGENCY + 1)}));
 }

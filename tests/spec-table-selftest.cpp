@@ -942,8 +942,7 @@ void TestRowChecks()
         return active.count(key) ? spec::SpellName::Active
                                  : (passive.count(key) ? spec::SpellName::Passive : spec::SpellName::Unknown);
     };
-    resolve.actionSpell = [](std::string_view action)
-    {
+    resolve.actionSpell = [](std::string_view action) {
         return action == "melee" ? std::string() : (action == "lightning bolt" ? "lightnin bolt" : std::string(action));
     };
     resolve.inSiblingGroup = [](std::string_view) { return true; };
@@ -2340,10 +2339,11 @@ void TestRelieveUse()
     Check(bad.empty(), "relieve: no row keeps an absorbed relieve trigger, every relieve row is a relieve tool");
     auto const has = [&](spec::TableView const& table, std::string const& action)
     { return relieveIn[table.rows].count(action) > 0; };
-    Check(has(warrior::ArmsTable.View(), "hamstring") && has(warrior::ArmsTable.View(), "shockwave on snare target") &&
+    Check(has(warrior::ArmsTable.View(), "hamstring") && !has(warrior::ArmsTable.View(), "shockwave on snare target") &&
               has(warrior::FuryTable.View(), "hamstring") && has(warrior::ProtectionTable.View(), "concussion blow") &&
               has(warrior::ProtectionTable.View(), "shockwave on snare target"),
-          "relieve: arms hamstring and shockwave, fury hamstring, prot concussion blow and shockwave");
+          "relieve: arms hamstring (no shockwave, Protection's talent), fury hamstring, prot concussion blow and "
+          "shockwave");
     Check(has(paladin::RetributionTable.View(), "hammer of justice on snare target") &&
               has(paladin::ProtectionTable.View(), "hammer of justice on snare target") &&
               has(paladin::HolyTable.View(), "hammer of justice on snare target"),

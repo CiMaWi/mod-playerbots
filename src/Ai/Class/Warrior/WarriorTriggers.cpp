@@ -20,6 +20,8 @@ constexpr uint32 SPELL_DIVINE_SHIELD = 642;
 constexpr uint32 SPELL_ICE_BLOCK = 45438;
 constexpr uint32 SPELL_BLESSING_OF_PROTECTION = 41450;
 
+constexpr float LONG_LIFE_SECONDS = 30.0f;
+
 // charge: the bot's rank, 0 while it knows none
 warrior::ChargeStanceRules::Facts ChargeFacts(Player* bot, uint32 charge)
 {
@@ -79,6 +81,11 @@ bool VigilanceTrigger::IsActive()
     }
 
     return true;
+}
+
+bool LongTargetLifeTrigger::IsActive()
+{
+    return AI_VALUE2(float, "estimated lifetime", "current target") >= LONG_LIFE_SECONDS;
 }
 
 bool ShatteringThrowTrigger::IsActive()
