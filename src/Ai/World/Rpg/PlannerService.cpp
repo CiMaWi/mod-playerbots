@@ -78,6 +78,11 @@
 #include "NodeOffers.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
+#include "ObjectiveBoard.h"
+#include "ObjectiveCatalog.h"
+#include "ObjectiveCrowd.h"
+#include "ObjectiveMemory.h"
+#include "ObjectiveWishRules.h"
 #include "PerfMonitor.h"
 #include "PersonInvites.h"
 #include "PlannerBotState.h"
@@ -121,6 +126,7 @@
 #include "World.h"
 #include "WorldLog.h"
 #include "WorldLogStatus.h"
+#include "WorldPvpConfig.h"
 #include "WorldTravelConfig.h"
 
 namespace Planner
@@ -1310,6 +1316,20 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
                                Professions::ChoiceWord(Professions::Choice::Fish), Professions::ReasonWord(reason),
                                goal.minutes, {}, goal.target);
             NoteEstimate(bot, Professions::Reason::Trip, goal);
+            return true;
+        }
+        case GoalApply::Executor::Objective:
+        {
+            Objectives::AreaRow const* const row = Objectives::RowOfZone(goal.target);
+            if (!row || !sPlayerbotAIConfig.WorldPvp.Enable || !ObjectiveCatalog::Usable(row->area))
+                return false;
+            std::optional<TraitRules::BotTraits> const traits =
+                BotTraitMgr::instance().Find(bot->GetGUID().GetCounter());
+            float const drive = traits ? TraitRules::Unit(*traits, TraitRules::Trait::Drive) : 0.0f;
+            NewRpgInfo::OutdoorPvP visit;
+            visit.area = row->area;
+            visit.stayMs = static_cast<uint32>(Objectives::StayMinutes(drive) * MINUTE * IN_MILLISECONDS);
+            RpgStatus::Start(botAI, std::move(visit), word);
             return true;
         }
         case GoalApply::Executor::Dungeon:
@@ -2921,6 +2941,60 @@ std::vector<uint32> SeenZones(Player* bot)
     return seen;
 }
 
+// Outdoor-pvp-objectives WOP14: the outdoor PvP areas of the bot's map with what the bot knows of them; none while
+// world PvP is off, and none for a bot that raises no flag. Another map is no pastime's trip (a quest's way there is
+// the quest route's). O(areas), and O(group) once
+std::vector<Goals::ObjectiveCandidate> ObjectivesOf(PlayerbotAI* botAI, Player* bot)
+{
+    std::vector<Goals::ObjectiveCandidate> candidates;
+    if (!sPlayerbotAIConfig.WorldPvp.Enable || !botAI->IsPersistentBot())
+        return candidates;
+    uint8 const side = bot->GetTeamId() == TEAM_HORDE ? Objectives::SIDE_HORDE : Objectives::SIDE_ALLIANCE;
+    uint32 const now = getMSTime();
+    auto const minutesAgo = [now](uint32 since) -> std::optional<float>
+    {
+        if (!since)
+            return std::nullopt;
+        return static_cast<float>(getMSTimeDiff(since, now)) / (MINUTE * IN_MILLISECONDS);
+    };
+    // A person without the flag would be drawn into a fight they did not choose
+    bool grouped = false;
+    if (Group* const group = bot->GetGroup())
+        for (GroupReference* ref = group->GetFirstMember(); ref && !grouped; ref = ref->next())
+            if (Player* const member = ref->GetSource())
+                grouped = IsPersonPlayer(member) && !member->IsPvP();
+    auto const* const visit = std::get_if<NewRpgInfo::OutdoorPvP>(&botAI->rpgInfo.data);
+    for (Objectives::AreaRow const& row : Objectives::AREAS)
+    {
+        if (row.map != bot->GetMapId())
+            continue;
+        Goals::ObjectiveCandidate candidate;
+        candidate.area = row.area;
+        candidate.place = {row.map, row.depots[side].x, row.depots[side].y, row.depots[side].z};
+        float nearest = std::numeric_limits<float>::max();
+        for (Objectives::Point const& point : row.points)
+            if (float const yards = bot->GetExactDist2d(point.x, point.y); yards < nearest)
+            {
+                nearest = yards;
+                candidate.place = {row.map, point.x, point.y, point.z};
+            }
+        candidate.walkMinutes = std::numeric_limits<float>::quiet_NaN();
+        candidate.crowding = Objectives::Crowding(row, side, visit && visit->area == row.area);
+        Objectives::WishFacts& facts = candidate.facts;
+        facts.usable = ObjectiveCatalog::Usable(row.area);
+        facts.open = ContentLocks::Open(row.map, row.zone);
+        facts.fit = bot->IsAlive() && !bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS);
+        facts.grouped = grouped;
+        facts.known = ObjectiveBoard::See(botAI, row.area);
+        Objectives::AreaMemory const& memory = botAI->objectiveMemory.Of(row.area);
+        facts.knownMinutesAgo = static_cast<uint32>(minutesAgo(memory.seenMs).value_or(0.0f));
+        facts.leftMinutesAgo = minutesAgo(memory.leftMs);
+        facts.failedMinutesAgo = minutesAgo(memory.failedMs);
+        candidates.push_back(std::move(candidate));
+    }
+    return candidates;
+}
+
 // `questing`: the bot's snapshot is a questing group's member's (Situation::servicePlaces is filled, WS18g)
 Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = false)
 {
@@ -2939,6 +3013,7 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
     situation.offers =
         OffersOf(botAI->planner, bot, botAI->testConstraints, botAI->testCrew.load(std::memory_order_relaxed));
     situation.dungeons = DungeonsOf(bot, botAI->testConstraints);  // dungeons WD5e: the asker's candidates
+    situation.objectives = ObjectivesOf(botAI, bot);
     situation.dead = !bot->IsAlive();
     situation.joinsForced = TestConstraints::JoinsForced(botAI->testConstraints);
     situation.noDraw = TestConstraints::DrawHeld(botAI->testConstraints);

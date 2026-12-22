@@ -19,6 +19,7 @@
 #include "GatherRateTypes.h"
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
+#include "ObjectiveCrowd.h"
 #include "ObjectiveTable.h"
 #include "QuestDef.h"
 #include "QuestOrderTypes.h"
@@ -198,6 +199,7 @@ struct NewRpgInfo
         uint32 actedMs{0};        // it last clicked a load or handed one in
         uint8 source{NO_SOURCE};  // the source it walks to
         bool carrying{false};     // at the last tick
+        Objectives::CrowdSeat seat;  // counts the bot among the area's visitors (WOP14)
     };
     // RPG_DO_GATHER
     struct DoGather

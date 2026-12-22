@@ -87,6 +87,11 @@ struct WishFacts
     WishTraits traits;
 };
 
+inline constexpr char const* REASON_QUEST = "quest";
+inline constexpr char const* REASON_REWARD = "reward";
+inline constexpr char const* REASON_DEFEND = "defend";
+inline constexpr char const* REASON_PLEASURE = "pleasure";
+
 struct Wish
 {
     Refusal refusal{Refusal::None};
@@ -128,6 +133,12 @@ inline bool UnderAttack(AreaRow const& row, AreaState const& state, std::uint8_t
     return false;
 }
 }  // namespace Detail
+
+// How long a visit runs at most, from its first arrival
+inline float StayMinutes(float drive, WishTuning const& tuning = {})
+{
+    return tuning.stayMinutes * Detail::Span(drive, tuning.driveSpan);
+}
 
 // The first rule that refuses the area to the bot
 inline Refusal WhyNot(AreaRow const& row, WishFacts const& bot, WishTuning const& tuning = {})
@@ -176,12 +187,12 @@ inline Wish WishFor(AreaRow const& row, WishFacts const& bot, WishTuning const& 
     float const reward = std::max(bot.currencyMinutes, 0.0f);
     wish.quests = std::max(bot.questWorth, 0.0f);
     wish.minutes = pleasure + defend + reward;
-    wish.stayMinutes = tuning.stayMinutes * Detail::Span(bot.traits.drive, tuning.driveSpan);
+    wish.stayMinutes = StayMinutes(bot.traits.drive, tuning);
     // A quest is a reason a bot sets out for, whatever else it enjoys there
-    wish.reason = wish.quests > 0.0f                                      ? "quest"
-                  : reward > 0.0f && reward >= std::max(defend, pleasure) ? "reward"
-                  : defend > pleasure                                     ? "defend"
-                                                                          : "pleasure";
+    wish.reason = wish.quests > 0.0f                                      ? REASON_QUEST
+                  : reward > 0.0f && reward >= std::max(defend, pleasure) ? REASON_REWARD
+                  : defend > pleasure                                     ? REASON_DEFEND
+                                                                          : REASON_PLEASURE;
     return wish;
 }
 }  // namespace Objectives

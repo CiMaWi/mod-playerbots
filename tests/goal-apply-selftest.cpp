@@ -467,7 +467,7 @@ void RouteRules()
                 }
         std::sort(orderKeys.begin(), orderKeys.end());
         meet += std::adjacent_find(orderKeys.begin(), orderKeys.end()) != orderKeys.end();
-        for (std::uint32_t executor = 0; executor <= static_cast<std::uint32_t>(Executor::Dungeon); ++executor)
+        for (std::uint32_t executor = 0; executor <= static_cast<std::uint32_t>(Executor::Objective); ++executor)
             for (std::uint32_t kind = 0; kind < static_cast<std::uint32_t>(Goals::GoalKind::Count); ++kind)
                 for (std::uint32_t type = 0; type < static_cast<std::uint32_t>(Goals::TargetType::Count); ++type)
                     for (std::uint32_t const target : {0u, 1u, 0xFFFFFFFFu})
@@ -2473,7 +2473,7 @@ void GrindRules()
     for (Goals::GoalKind const kind :
          {Goals::GoalKind::MoveZone, Goals::GoalKind::Errand, Goals::GoalKind::BuyBag, Goals::GoalKind::SickWait,
           Goals::GoalKind::Gather, Goals::GoalKind::Hearth, Goals::GoalKind::TravelElsewhere, Goals::GoalKind::Fish,
-          Goals::GoalKind::Join, Goals::GoalKind::Dungeon})
+          Goals::GoalKind::Join, Goals::GoalKind::Dungeon, Goals::GoalKind::Objective})
         others.push_back(GoalOf(kind, 7, Source::Planner));
 
     bool chosen = GrindChosen(grind) && GrindChosen(bridgeGrind) && GrindChosen(moneySpot);
@@ -3216,6 +3216,7 @@ void KindEnds()
         {GoalKind::Join, STATUS_DO_JOIN, false, true},            // the join's deadline
         {GoalKind::EliteQuest, STATUS_DO_JOIN, false, true},      // the asker's wait: the join's deadline (WS3b)
         {GoalKind::Dungeon, STATUS_DO_JOIN, false, true},         // the asker's join deadline (WD5e-ii)
+        {GoalKind::Objective, STATUS_OUTDOOR_PVP, false, true},   // the visit's stay (Objectives::Judge)
     }};
     std::string wrong;
     for (std::size_t index = 0; index < rows.size(); ++index)
@@ -3304,7 +3305,8 @@ void JoinEndsTrip()
                 {
                     Goals::Ranked const& ranked = led ? leads : behind;
                     StatusYield const yield = YieldAtPlan({status, Goals::OfferJoinLeads(ranked), aboard, inHand});
-                    bool const trip = status == STATUS_TRAVEL || status == STATUS_ERRANDS;
+                    bool const trip =
+                        status == STATUS_TRAVEL || status == STATUS_ERRANDS || status == STATUS_OUTDOOR_PVP;
                     StatusYield expected = StatusYield::Keeps;
                     if (before(status))
                         expected = StatusYield::Breaks;
@@ -3319,8 +3321,8 @@ void JoinEndsTrip()
                                  ":" + std::to_string(static_cast<int>(yield)) + word + " ";
                 }
     Check(cells == 2 * 2 * 2 * (STATUS_COUNT + 1) && wrong.empty(),
-          "WS20a: every status keeps or breaks as before for a plan without a leading Join; a trip and an errand's "
-          "walk break for one, but aboard or with the target in hand wait and decline target; not leading, outranked "
+          "WS20a: every status keeps or breaks as before for a plan without a leading Join; a trip, an errand's "
+          "walk and an objective's visit break for one, but aboard or with the target in hand wait and decline target; not leading, outranked "
           "(mutant: a trip never breaks)");
     if (!wrong.empty())
         std::printf("  yield wrong: %s\n", wrong.c_str());

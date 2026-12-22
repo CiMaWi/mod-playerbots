@@ -32,6 +32,7 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "PvpFlag.h"
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -41,6 +42,7 @@
 #include "WorldLog.h"
 #include "WorldLogTypes.h"
 #include "WorldPacket.h"
+#include "WorldPvpConfig.h"
 #include "WorldSession.h"
 
 namespace
@@ -68,6 +70,17 @@ Visit* VisitOf(PlayerbotAI* botAI) { return std::get_if<Visit>(&botAI->rpgInfo.d
 
 uint32 Now() { return std::max<uint32>(getMSTime(), 1); }
 
+// The area can be worked on this server now
+bool IsOn(Objectives::Area area) { return sPlayerbotAIConfig.WorldPvp.Enable && ObjectiveCatalog::Usable(area); }
+
+// What a visit holds from its start to its end (EndVisit): the wish for the PvP flag, without which the core counts no
+// one at a point, and a seat among the area's visitors. Free to repeat
+void Attend(PlayerbotAI* botAI, Visit& data)
+{
+    WorldPvp::Raise(botAI, WorldPvp::FlagReason::Objective);
+    data.seat.Take(data.area, static_cast<uint8>(botAI->GetBot()->GetTeamId()));
+}
+
 uint32 Since(uint32 since, uint32 now) { return since ? getMSTimeDiff(since, now) : 0; }
 
 Objectives::RunFacts FactsOf(Player* bot, Visit const& data, uint32 now)
@@ -77,7 +90,7 @@ Objectives::RunFacts FactsOf(Player* bot, Visit const& data, uint32 now)
     facts.inside = data.inside;
     facts.owner = data.owner;
     facts.locked = data.locked;
-    facts.switchedOff = !ObjectiveCatalog::Usable(data.area);
+    facts.switchedOff = !IsOn(data.area);
     facts.deaths = data.deaths;
     facts.walkMs = Since(data.setOutMs, now);
     facts.stillMs = Since(data.progressMs, now);
@@ -135,7 +148,7 @@ Objectives::CarryFacts CarryFactsOf(Player* bot, Visit const& data, Objectives::
         Objectives::ChooseSource(ObjectiveCatalog::SourcesOf(row.area), data.looked, 0.0f, 0.0f).has_value();
     // The quests that want a delivery come with outdoor-pvp-objectives WOP15
     facts.goesOn = !data.single && Objectives::GoesOn(data.taken, false);
-    facts.switchedOff = !ObjectiveCatalog::Usable(row.area);
+    facts.switchedOff = !IsOn(row.area);
     facts.delivered = data.taken;
     facts.deaths = data.deaths;
     facts.stepMs = Since(data.setOutMs, now);
@@ -180,6 +193,7 @@ bool NewRpgOutdoorPvpAction::Execute(Event /*event*/)
         }
         data.area = here->area;
     }
+    Attend(botAI, data);
     Objectives::AreaRow const& row = Objectives::RowOf(data.area);
     if (row.work == Objectives::Work::Carry)
         return Carry(data, row, now);
@@ -533,6 +547,7 @@ bool NewRpgOutdoorPvpAction::EndOverdue(PlayerbotAI* botAI)
     Visit* const data = VisitOf(botAI);
     if (!data || data->area >= Objectives::Area::Count)
         return false;
+    Attend(botAI, *data);
     if (Objectives::AreaRow const& row = Objectives::RowOf(data->area); row.work == Objectives::Work::Carry)
     {
         WatchCarry(botAI, *data, row, Now());
@@ -560,6 +575,7 @@ bool NewRpgOutdoorPvpAction::EndOverdue(PlayerbotAI* botAI)
 void NewRpgOutdoorPvpAction::EndVisit(PlayerbotAI* botAI, Visit const& data, StatusEnd::Outcome outcome,
                                       char const* word)
 {
+    WorldPvp::Drop(botAI, WorldPvp::FlagReason::Objective);
     if (data.area >= Objectives::Area::Count)
         return;
     std::string_view const end = word ? word : StatusEnd::Word(outcome);

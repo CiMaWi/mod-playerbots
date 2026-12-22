@@ -24,7 +24,8 @@ public:
     // The status update: ends a visit whose walk or time is over, also while a trip or a fight holds the bot's ticks.
     // True: it ended
     static bool EndOverdue(PlayerbotAI* botAI);
-    // The status core at every end of the visit, before it is replaced: the bot's memory of the area
+    // The status core at every end of the visit, before it is replaced, and a reset that drops it: the bot's memory
+    // of the area, its wish for the PvP flag
     static void EndVisit(PlayerbotAI* botAI, NewRpgInfo::OutdoorPvP const& data, StatusEnd::Outcome outcome,
                          char const* word);
     // The death's edge (WorldLogHooks.cpp), on the player's map thread: a death at the objective counts

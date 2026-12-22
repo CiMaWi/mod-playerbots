@@ -9,7 +9,9 @@
 #include <cstdint>
 #include <iostream>
 #include <string>
+#include <vector>
 
+#include "ObjectiveCrowd.h"
 #include "ObjectiveWishRules.h"
 
 namespace
@@ -55,6 +57,31 @@ int main()
     AreaRow const& desert = RowOf(Area::Silithus);
     AreaRow const& forest = RowOf(Area::TerokkarForest);
     AreaRow const& marsh = RowOf(Area::Zangarmarsh);
+
+    // Four towers with a company of five each: the twenty-first visitor is one too many
+    {
+        std::vector<CrowdSeat> visitors(20);
+        for (CrowdSeat& seat : visitors)
+        {
+            seat.Take(Area::EasternPlaguelands, SIDE_ALLIANCE);
+            seat.Take(Area::EasternPlaguelands, SIDE_ALLIANCE);
+        }
+        Check(Crowding(towers, SIDE_ALLIANCE, false) == 0, "a full company is no crowd, and a repeated seat is one");
+        CrowdSeat const copy = visitors.front();
+        Check(Crowding(towers, SIDE_ALLIANCE, false) == 1, "one more than the company is");
+        Check(Crowding(towers, SIDE_ALLIANCE, true) == 0, "a visitor does not count itself");
+        Check(Crowding(towers, SIDE_HORDE, false) == 0, "the other side is no company");
+        visitors.front().Take(Area::Silithus, SIDE_ALLIANCE);
+        Check(Crowding(towers, SIDE_ALLIANCE, false) == 0, "a visitor that went elsewhere is gone");
+        visitors.front() = copy;
+        Check(Crowding(towers, SIDE_ALLIANCE, false) == 1, "a visit that replaces another takes its seat over");
+    }
+    {
+        CrowdSeat late;
+        late.Take(Area::EasternPlaguelands, SIDE_ALLIANCE);
+        Check(Crowding(towers, SIDE_ALLIANCE, true) == 0 && Detail::Seats(Area::EasternPlaguelands, SIDE_ALLIANCE) == 1,
+              "every seat is given back with its visit");
+    }
 
     auto const refused = [&towers](auto change)
     {
