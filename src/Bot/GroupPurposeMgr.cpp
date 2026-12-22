@@ -212,7 +212,7 @@ public:
             GroupPurposeMgr::Instance().QueueLeave(group->GetGUID().GetCounter(), guid.GetCounter());
     }
 
-    // A disbanded group's id is handed out again (GroupMgr): its purpose ends at once (cancelled)
+    // A disbanded group's id is handed out again after a restart (GroupMgr): its purpose ends at once (cancelled)
     void OnDisband(Group* group) override
     {
         if (group)
