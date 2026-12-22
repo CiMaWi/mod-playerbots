@@ -26,8 +26,10 @@
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <fstream>
 #include <map>
 #include <set>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -2544,6 +2546,78 @@ void TestShamanOrderAndLust()
     Check(!ShamanLustHolds(mutant), "resto: mutant: Bloodlust without its Lacks term fails the rule");
 }
 
+// KC14d-1 (KC.67, KC.68): every shaman table drops Magma Totem for three enemies round the bot, above the rows that
+// drop the option's fire totem
+bool ShamanMagmaHolds(std::vector<spec::Row> const& rows)
+{
+    for (spec::Row const& row : rows)
+    {
+        if (row.kind == spec::Kind::Aoe && row.action == "magma totem")
+            return row.centre == spec::Centre::Self && row.count == 3 && row.instead.empty() && row.option == "aoe" &&
+                   spec::CheckRow(row) == spec::Fault::None;
+        if (row.instead == "no fire totem")
+            return false;
+    }
+    return false;
+}
+
+// Enhancement's Fire Nova on one enemy in melee reach asks for half the mana; the area row does not
+bool ShamanFireNovaHolds(std::vector<spec::Row> const& rows)
+{
+    bool single = false;
+    for (spec::Row const& row : rows)
+    {
+        if (row.action != "fire nova")
+            continue;
+        bool half = false;
+        for (uint8_t t = 0; t < row.whenCount; ++t)
+            half = half || (row.when[t].atom == spec::Atom::PowerAtLeast && row.when[t].number == 50);
+        if (half != (row.kind == spec::Kind::Spender))
+            return false;
+        single = single || (half && HasNamedTerm(row, spec::Atom::Trigger, "enemy within melee"));
+    }
+    return single;
+}
+
+// The factory's Enhancement strategies hold the fire option Searing Totem and not Magma Totem
+bool ShamanFireOptionHolds(std::string const& factory)
+{
+    std::size_t const from = factory.find("addStrategiesNoInit(\"enh\"");
+    if (from == std::string::npos)
+        return false;
+    std::string const set = factory.substr(from, factory.find(';', from) - from);
+    return set.find("\"searing\"") != std::string::npos && set.find("\"magma\"") == std::string::npos;
+}
+
+void TestShamanFireTotem()
+{
+    std::vector<spec::Row> const ele = RowsOf(shaman::ElementalTable.View());
+    std::vector<spec::Row> const enh = RowsOf(shaman::EnhancementTable.View());
+    std::vector<spec::Row> const resto = RowsOf(shaman::RestoTable.View());
+    Check(ShamanMagmaHolds(ele) && ShamanMagmaHolds(enh) && ShamanMagmaHolds(resto),
+          "shaman: Magma Totem's area row above the fire drop rows in all three tables");
+    Check(ShamanFireNovaHolds(enh), "enh: Fire Nova on one enemy from half the mana, for a pack at any");
+    std::ifstream in("src/Bot/Factory/AiFactory.cpp", std::ios::binary);
+    std::stringstream text;
+    text << in.rdbuf();
+    std::string factory = text.str();
+    Check(ShamanFireOptionHolds(factory), "enh: the factory's fire option is Searing Totem");
+
+    std::vector<spec::Row> mutant = ele;
+    std::stable_partition(mutant.begin(), mutant.end(), [](spec::Row const& row)
+                          { return row.kind != spec::Kind::Aoe || row.action != "magma totem"; });
+    Check(!ShamanMagmaHolds(mutant), "ele: mutant: the Magma Totem area row below the drop rows fails the rule");
+    mutant = enh;
+    for (spec::Row& row : mutant)
+        if (row.action == "fire nova" && row.kind == spec::Kind::Spender)
+            row = WithoutTerm(row, spec::Atom::PowerAtLeast);
+    Check(!ShamanFireNovaHolds(mutant), "enh: mutant: Fire Nova without its mana floor fails the rule");
+    std::size_t const option = factory.find("\"searing\"", factory.find("addStrategiesNoInit(\"enh\""));
+    if (option != std::string::npos)
+        factory.replace(option, 9, "\"magma\"");
+    Check(!ShamanFireOptionHolds(factory), "enh: mutant: the fire option Magma Totem fails the rule");
+}
+
 int main()
 {
     TestInvariant();
@@ -2586,6 +2660,7 @@ int main()
     TestShamanSelfHeal();
     TestShamanHex();
     TestShamanOrderAndLust();
+    TestShamanFireTotem();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

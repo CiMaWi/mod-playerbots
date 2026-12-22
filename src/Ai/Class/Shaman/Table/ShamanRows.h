@@ -93,11 +93,12 @@ inline constexpr auto CasterTotemRows = spec::Rows(
     Totem("stoneskin totem", "no earth totem", "strength of earth"),
     Totem("stoneskin totem", "no earth totem", "stoneskin"), Totem("tremor totem", "no earth totem", "tremor"),
     Totem("earthbind totem", "no earth totem", "earthbind"),
-    // drop: fire
-    Totem("searing totem", "no fire totem", "searing"), Totem("magma totem", "no fire totem", "magma"),
-    Totem("searing totem", "no fire totem", "magma"), Totem("flametongue totem", "no fire totem", "flametongue"),
-    Totem("searing totem", "no fire totem", "flametongue"), Totem("totem of wrath", "no fire totem", "wrath"),
-    Totem("flametongue totem", "no fire totem", "wrath"), Totem("searing totem", "no fire totem", "wrath"),
+    // drop: fire; Magma Totem for three enemies in its pulse at the bot (KC.67), above the option's totem
+    spec::Aoe("magma totem", spec::Centre::Self, 3).Option("aoe"), Totem("searing totem", "no fire totem", "searing"),
+    Totem("magma totem", "no fire totem", "magma"), Totem("searing totem", "no fire totem", "magma"),
+    Totem("flametongue totem", "no fire totem", "flametongue"), Totem("searing totem", "no fire totem", "flametongue"),
+    Totem("totem of wrath", "no fire totem", "wrath"), Totem("flametongue totem", "no fire totem", "wrath"),
+    Totem("searing totem", "no fire totem", "wrath"),
     Totem("frost resistance totem", "no fire totem", "frost resistance"),
     // drop: water
     Totem("healing stream totem", "no water totem", "healing stream"),

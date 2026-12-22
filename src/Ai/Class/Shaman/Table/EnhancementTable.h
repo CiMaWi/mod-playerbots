@@ -45,10 +45,10 @@ inline constexpr auto EnhancementRows = spec::Rows(
     spec::Proc("lightning bolt", "maelstrom weapon", spec::Subject::Target, 4),
     spec::Renewal("flame shock", Subject::TargetMine), spec::Renewal("lightning shield", Subject::Self),
     // the old default actions; Feral Spirit is a short summon used as an attack cooldown, Fire Nova on a foe in melee
-    // reach asks for no count
+    // reach asks for no count but for half the mana (KC.68)
     spec::Spender("stormstrike"), spec::Cooldown("feral spirit", spec::CooldownUse::Damage),
     spec::Spender("earth shock"), spec::Spender("lava lash"),
-    spec::Spender("fire nova").When(spec::Trigger("enemy within melee")).Option("aoe"),
+    spec::Spender("fire nova").When(spec::Trigger("enemy within melee"), spec::PowerAtLeast(50)).Option("aoe"),
     // Filler
     spec::Filler("melee"));
 

@@ -6,6 +6,7 @@
 
 #include "ShamanActions.h"
 #include "Action.h"
+#include "AreaRules.h"
 #include "AttackersValue.h"
 #include "CellImpl.h"
 #include "GridNotifiers.h"
@@ -22,27 +23,19 @@ bool CastTotemAction::isUseful()
         && !botAI->HasAura(buff, bot);
 }
 
-bool CastMagmaTotemAction::isUseful() {
-    Unit* target = AI_VALUE(Unit*, "current target");
-    if (!target || !bot->IsWithinMeleeRange(target))
+// The burst comes from the fire totem: it needs a live one with an enemy of the fight beside it (KC.67)
+bool CastFireNovaAction::isUseful()
+{
+    Creature* const fireTotem = bot->GetMap()->GetCreature(bot->m_SummonSlot[SUMMON_SLOT_TOTEM_FIRE]);
+    if (!fireTotem || !fireTotem->IsAlive() || !CastSpellAction::isUseful())
         return false;
 
-    return CastTotemAction::isUseful() && !AI_VALUE2(bool, "has totem", name);
-}
+    for (ObjectGuid const guid : AI_VALUE(GuidVector, "attackers"))
+        if (Unit* const enemy = botAI->GetUnit(guid);
+            enemy && enemy->IsAlive() && enemy->GetDistance(fireTotem) <= AreaRules::DEFAULT_RADIUS)
+            return true;
 
-bool CastFireNovaAction::isUseful() {
-    Unit* target = AI_VALUE(Unit*, "current target");
-    if (!target)
-        return false;
-
-    Creature* fireTotem = bot->GetMap()->GetCreature(bot->m_SummonSlot[1]);
-    if (!fireTotem)
-        return false;
-
-    if (target->GetDistance(fireTotem) > 8.0f)
-        return false;
-
-    return CastMeleeSpellAction::isUseful();
+    return false;
 }
 
 bool CastCleansingTotemAction::isUseful()

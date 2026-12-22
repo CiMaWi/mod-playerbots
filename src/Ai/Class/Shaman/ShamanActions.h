@@ -260,11 +260,11 @@ public:
 
 // Damage and Debuff Actions
 
-class CastFireNovaAction : public CastMeleeSpellAction
+class CastFireNovaAction : public CastSpellAction
 {
 public:
     CastFireNovaAction(PlayerbotAI* botAI) :
-        CastMeleeSpellAction(botAI, "fire nova") {}
+        CastSpellAction(botAI, "fire nova") {}
 
     bool isUseful() override;
 };
@@ -495,7 +495,6 @@ public:
         CastTotemAction(botAI, "magma totem", "") {}
 
     std::string const GetTargetName() override { return "self target"; }
-    bool isUseful() override;
 };
 
 class CastFlametongueTotemAction : public CastTotemAction
