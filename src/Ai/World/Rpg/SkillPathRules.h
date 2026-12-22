@@ -559,8 +559,12 @@ public:
             std::sort(_consumables.begin(), _consumables.end(),
                       [](ConsumableWant const& a, ConsumableWant const& b)
                       {
-                          return std::tie(a.group, a.item, a.wantedStock, a.held, a.worthCopperEach, a.food) <
-                                 std::tie(b.group, b.item, b.wantedStock, b.held, b.worthCopperEach, b.food);
+                          // a slot's stock is made of what is worth most to the bot first (economy EC59a: an
+                          // alchemist's best potion, not its first), then the lowest item
+                          float const worthA = a.group ? -a.worthCopperEach : 0.0f;
+                          float const worthB = b.group ? -b.worthCopperEach : 0.0f;
+                          return std::tie(a.group, worthA, a.item, a.wantedStock, a.held, a.worthCopperEach, a.food) <
+                                 std::tie(b.group, worthB, b.item, b.wantedStock, b.held, b.worthCopperEach, b.food);
                       });
         _uses = bot.uses;
         if (ordered)
@@ -1395,7 +1399,7 @@ public:
                 return 0;
             return std::min(missing, claims.queue.back().casts * perCast);
         };
-        // The wants of one group share its stock (WR15: the slot's entries the bot makes, the lowest item first)
+        // The wants of one group share its stock (WR15: the slot's entries the bot makes, the dearest to it first)
         auto const uses = [&]()
         {
             // the held units the wants keep first; a group's wants are listed only while the slot holds less than its

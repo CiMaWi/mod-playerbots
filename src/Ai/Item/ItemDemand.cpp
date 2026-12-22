@@ -13,8 +13,10 @@
 #include <tuple>
 
 #include "AiObjectContext.h"
+#include "AuctionReference.h"
 #include "Bag.h"
 #include "BotTraitMgr.h"
+#include "CraftedUses.h"
 #include "Item.h"
 #include "ItemBotFacts.h"
 #include "ItemUse.h"
@@ -28,7 +30,6 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
-#include "ProfessionRules.h"
 #include "RecipeIndex.h"
 #include "StartingHistoryRules.h"
 #include "Timer.h"
@@ -46,8 +47,9 @@ struct DemandList
     std::vector<Record> records;
     std::vector<std::uint8_t> canUse;
     std::vector<std::uint32_t> buy;
-    std::vector<std::uint8_t> offered;  // WI9b: a vendor sells it to the bot; offered only: count 0
-    std::vector<std::uint8_t> made;     // WR15: the bot makes it; made only: count 0
+    std::vector<std::uint8_t> offered;      // WI9b: a vendor sells it to the bot; offered only: count 0
+    std::vector<std::uint8_t> made;         // WR15: the bot makes it; made only: count 0
+    std::vector<std::uint32_t> makeCopper;  // EC59a: its reference value; 0: supply, made whatever it costs
     std::vector<DemandHeld> held;
 };
 
@@ -62,7 +64,8 @@ void AddHeld(std::vector<DemandHeld>& held, std::uint32_t entry, std::uint32_t c
 }
 
 void AddRecords(Player* bot, ItemTemplate const* proto, std::uint32_t count, std::uint64_t guid,
-                ItemUseIndex const& index, DemandList& out, bool offered, bool made = false)
+                ItemUseIndex const& index, DemandList& out, bool offered, bool made = false,
+                std::uint32_t makeCopper = 0)
 {
     std::uint8_t canUse = 2;  // asked once per item: 2 not yet asked
     for (Record const& record : index.OfItem(proto->ItemId))
@@ -101,6 +104,7 @@ void AddRecords(Player* bot, ItemTemplate const* proto, std::uint32_t count, std
         out.buy.push_back(static_cast<std::uint32_t>(std::max<std::int32_t>(proto->BuyPrice, 0)));
         out.offered.push_back(offered ? 1 : 0);
         out.made.push_back(made ? 1 : 0);
+        out.makeCopper.push_back(makeCopper);
     }
 }
 
@@ -182,61 +186,61 @@ void AddOffers(Player* bot, DemandList& out)
     }
 }
 
-// One recipe of a supply profession (professions WR15, PLAN 3.11: cooking and first aid feed the bot itself)
-struct SupplyRecipe
-{
-    std::uint16_t skill{0};
-    std::uint32_t spell{0};
-    std::uint32_t product{0};
-};
-
-// The supply professions' recipes with a product: once per recipe index and map thread (not per build)
-std::vector<SupplyRecipe> const& SupplyRecipes(std::shared_ptr<Recipes::RecipeIndex const> const& recipes)
+// The recipes that make a use item (CraftedUses.h), by skill: once per recipe index, reference table and map thread
+// (not per build)
+std::vector<CraftedUses::Row> const& CraftedRows(std::shared_ptr<Recipes::RecipeIndex const> const& recipes,
+                                                 std::shared_ptr<AuctionRules::Table const> const& reference)
 {
     thread_local std::weak_ptr<Recipes::RecipeIndex const> source;
-    thread_local std::vector<SupplyRecipe> rows;
-    if (source.lock() == recipes)
+    thread_local std::weak_ptr<AuctionRules::Table const> priced;
+    thread_local std::vector<CraftedUses::Row> rows;
+    if (source.lock() == recipes && priced.lock() == reference)
         return rows;
-    rows.clear();
-    for (Recipes::Recipe const& recipe : recipes->Recipes())
-        if (recipe.product && (recipe.skill == static_cast<std::uint16_t>(ProfessionRules::Skill::Cooking) ||
-                               recipe.skill == static_cast<std::uint16_t>(ProfessionRules::Skill::FirstAid)))
-            rows.push_back({recipe.skill, recipe.spell, recipe.product});
+    rows = CraftedUses::Rows(*recipes, reference.get());
     source = recipes;
+    priced = reference;
     return rows;
 }
 
-// The use items the bot makes (WR15): the products of the cooking and first aid recipes it knows. A held one is
-// flagged made, the others join the list with a count of 0, as an offer does; demand's usable test still applies
+// The use items the bot makes (WR15; economy EC59a: by every profession's recipes, so a crafter supplies itself before
+// it sells). A held one is flagged made, the others join the list with a count of 0, as an offer does; demand's usable
+// test still applies, and a trade's product counts only while it saves the bot more than its reference value
 void AddMade(Player* bot, DemandList& out)
 {
     std::shared_ptr<Recipes::RecipeIndex const> const recipes =
         Planner::RecipeIndexReady() ? Planner::CurrentRecipeIndex() : nullptr;
     if (!recipes)
         return;
-    ItemUseIndex const& index = ItemUseIndex::Get();
-    bool const cooks = bot->HasSkill(static_cast<std::uint32_t>(ProfessionRules::Skill::Cooking));
-    bool const firstAid = bot->HasSkill(static_cast<std::uint32_t>(ProfessionRules::Skill::FirstAid));
-    if (!cooks && !firstAid)
+    std::vector<CraftedUses::Row> const& rows = CraftedRows(recipes, AuctionReference::Current());
+    if (std::none_of(CraftedUses::SKILLS.begin(), CraftedUses::SKILLS.end(),
+                     [bot](std::uint16_t skill) { return bot->HasSkill(skill); }))
         return;
-    // Its own PerfMonitor row, a bot with a supply skill only (WR15: the pass's cost per demand build)
+    ItemUseIndex const& index = ItemUseIndex::Get();
+    // Its own PerfMonitor row, a bot with a crafting skill only (WR15: the pass's cost per demand build)
     auto const started = std::chrono::steady_clock::now();
-    for (SupplyRecipe const& recipe : SupplyRecipes(recipes))
+    std::uint16_t skill = 0;  // the rows come by skill: each is asked once
+    bool skilled = false;
+    for (CraftedUses::Row const& row : rows)
     {
-        bool const skilled =
-            recipe.skill == static_cast<std::uint16_t>(ProfessionRules::Skill::Cooking) ? cooks : firstAid;
-        if (!skilled || !bot->HasSpell(recipe.spell))
+        if (row.skill != skill)
+        {
+            skill = row.skill;
+            skilled = bot->HasSkill(skill);
+        }
+        if (!skilled || !(row.supply || row.copper) || !bot->HasSpell(row.spell))
             continue;
+        std::uint32_t const copper = row.supply ? 0 : row.copper;
         bool held = false;
         for (std::size_t i = 0; i < out.list.size(); ++i)
-            if (out.list[i].item.entry == recipe.product)
+            if (out.list[i].item.entry == row.product)
             {
                 out.made[i] = 1;
+                out.makeCopper[i] = copper;
                 held = true;
             }
-        ItemTemplate const* proto = held ? nullptr : sObjectMgr->GetItemTemplate(recipe.product);
+        ItemTemplate const* proto = held ? nullptr : sObjectMgr->GetItemTemplate(row.product);
         if (proto && proto->Class == ITEM_CLASS_CONSUMABLE)
-            AddRecords(bot, proto, 0, 0, index, out, false, true);
+            AddRecords(bot, proto, 0, 0, index, out, false, true, copper);
     }
     // Rounded to the microsecond, not cut: the pass may take less than one
     auto const ns =
@@ -350,6 +354,7 @@ DemandBuilt BuildDemand(PlayerbotAI* botAI, Player* bot, bool withBank)
     input.canUse = bags.canUse;
     input.offered = bags.offered;
     input.made = bags.made;
+    input.makeCopper = bags.makeCopper;
     input.buyCopper = bags.buy;
     input.coatStats = coatStats;
     input.poisonKinds = poisonKinds;

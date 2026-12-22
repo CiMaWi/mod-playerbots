@@ -841,6 +841,14 @@ void CheckSupply()
               shared.foodUnits == 12,
           "supply: two foods share one gap of twelve (" + Describe(shared) + ")");
 
+    // Economy EC59a: what is worth more to the bot is made first, whatever its id; the claim of the other fills up
+    both.consumables[0].worthCopperEach = 40.0f;
+    Path const dearest = Weighed(both, paths);
+    Check(QueuedCasts(dearest, R_ROAST, false) == 10 && QueuedCasts(dearest, R_CHARRED, false) == 2,
+          "supply: the product worth more to the bot is made first (" + Describe(dearest) +
+              "); control: at equal worth "
+              "the lower item, above");
+
     // Supply before skill: the chosen stretch's casts take only the meat the food leaves
     PathBot skilled = cook;
     skilled.consumables = {{ROAST, 6, 0, 25.0f, FOOD_GROUP, true}};
