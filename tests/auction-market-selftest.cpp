@@ -3581,6 +3581,19 @@ void CheckSaleInputRule()
                   planOf({{1, 3, 0, 100, 0}, {2, 3, 12, 0, 10}}, 340.0).choice.reason == Reason::Margin &&
                   planOf({{1, 3, 0, 100, 0}, {2, 3, 12, 0, 10}}, 340.0, Fault::NoMargin).choice.casts == 4,
               "sale order: the held inputs count against the margin; control no_margin buys (caught)");
+        // one herb wanted, a lot of 19 at 2739 (EC59b's Horde alchemist, run scenario-1797958355860): the whole lot is
+        // its price; control: by the lot's unit price it chooses a product whose input it can then not buy
+        asked.askedUnits = asked.openUnits = 1;
+        std::vector<Reagent> herb = {{1, 1, 0, 145, 0}, {2, 1, 20, 0, 0}, {3, 1, 0, 15, 0}};
+        std::uint32_t const wanted =
+            SaleInputs::UnitsToBuy(herb[0], HeldCasts(herb), SaleInputs::WantedCasts(herb, asked.openUnits, 1));
+        Plan const byUnit = planOf(herb, 477.0);
+        herb[0].price = static_cast<std::uint32_t>(SaleInputs::LotPriceEach(2739, 19, wanted));
+        Check(wanted == 1 && herb[0].price == 2739 && planOf(herb, 477.0).choice.reason == Reason::Margin &&
+                  byUnit.choice.casts == 1 && byUnit.order.inputs[0].limitEach < 2739 &&
+                  SaleInputs::LotPriceEach(2739, 19, 0) == 145 && SaleInputs::LotPriceEach(300, 3, 12) == 100,
+              "sale order: a lot bigger than the need is weighed whole; control by its unit price buys (caught)");
+        asked.askedUnits = asked.openUnits = 4;
         double const limits = 3.0 * held.order.inputs[0].limitEach + 3.0 * 10.0;
         Check(held.order.inputs[0].limitEach > 100 && limits * (1.0 + SaleInputs::MARGIN) <= 1000.0,
               "sale order: at the bought input's limit the cast keeps the margin over both");

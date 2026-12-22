@@ -1455,10 +1455,10 @@ void BuildResaleLines(PlayerbotAI* botAI, AuctionIndex::Snapshot const& index, u
     RecordStep("auction resale lines", started);
 }
 
-// The cheapest unit buyout of an item in this house, rounded up to the copper: no lot of the bot's own, none gone since
-// the snapshot; 0 none
+// The cheapest unit buyout of an item in this house for a buyer of `wanted` units (0: any), rounded up to the copper
+// (SaleInputs::LotPriceEach): no lot of the bot's own, none gone since the snapshot; 0 none
 uint32 CheapestUnitHere(AuctionIndex::ItemEntry const* entry, uint8 houseId, AuctionMemory::SellerMemory const& memory,
-                        int64 now)
+                        int64 now, uint32 wanted = 0)
 {
     uint64 cheapest = 0;
     if (!entry)
@@ -1470,8 +1470,7 @@ uint32 CheapestUnitHere(AuctionIndex::ItemEntry const* entry, uint8 houseId, Auc
                         [&lot](AuctionMemory::Listing const& listing) { return listing.auctionId == lot.id; });
         if (lot.houseId != houseId || !lot.buyout || lot.endTime < now || own || AuctionIndex::Gone(lot.id))
             continue;
-        uint64 const units = AuctionRules::LotUnits(lot);
-        uint64 const each = std::max<uint64>((uint64(lot.buyout) + units - 1) / units, 1);
+        uint64 const each = SaleInputs::LotPriceEach(lot.buyout, AuctionRules::LotUnits(lot), wanted);
         cheapest = cheapest ? std::min(cheapest, each) : each;
     }
     return Clamped(cheapest);
@@ -1569,6 +1568,13 @@ void BuildSaleOrders(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot con
         SaleInputs::Input in;
         in.askedUnits = entry->unmet.units;
         in.openUnits = SaleInputs::OpenUnits(*entry, own);
+        // An input to buy is weighed by the lots as this order would pay them: one herb wanted of a lot of 19 costs the
+        // lot
+        uint32 const ownCasts = SaleInputs::HeldCasts(reagents);
+        uint32 const casts = SaleInputs::WantedCasts(reagents, in.openUnits, each);
+        for (SaleInputs::Reagent& reagent : reagents)
+            if (uint32 const wanted = SaleInputs::UnitsToBuy(reagent, ownCasts, casts); wanted && reagent.price)
+                reagent.price = CheapestUnitHere(index.Find(reagent.item), houseId, memory, now, wanted);
         in.productsPerCast = each;
         in.spendable = spendable;
         in.committed = committed;

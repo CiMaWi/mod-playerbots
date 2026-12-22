@@ -111,8 +111,7 @@ struct Input
     std::uint64_t committed{0};        // copper of the share the visit's earlier products' inputs took
     // The crafter would list the product: its unsold steps on it (AuctionRules::StepsOf, all of them) within the relist
     // limit. Past it the seller holds or vendors every lot of it but for one last listing at cost (EC52;
-    // WithinRelistLimit, StockWorthWithin), so what its
-    // inputs make would go to a vendor (EC47)
+    // WithinRelistLimit, StockWorthWithin), so what its inputs make would go to a vendor (EC47)
     bool lists{true};
 };
 
@@ -189,7 +188,7 @@ struct Reagent
     std::uint32_t item{0};
     std::uint32_t perCast{0};
     std::uint32_t spare{0};           // units held that nothing else claims
-    std::uint32_t price{0};           // copper a unit at the cheapest buyout; 0 none stands
+    std::uint32_t price{0};           // copper a unit at the cheapest buyout (LotPriceEach); 0 none stands
     std::uint32_t heldCopperEach{0};  // copper: what a held unit counts
 };
 
@@ -201,6 +200,36 @@ inline std::uint32_t HeldCasts(std::vector<Reagent> const& reagents)
         if (reagent.perCast)
             casts = std::min(casts, reagent.spare / reagent.perCast);
     return casts == std::numeric_limits<std::uint32_t>::max() ? 0 : casts;
+}
+
+// The casts the asks still want on top of those: at most a lot of products, and what the units left of an input the
+// house lacks allow
+inline std::uint32_t WantedCasts(std::vector<Reagent> const& reagents, std::uint32_t openUnits,
+                                 std::uint32_t productsPerCast)
+{
+    std::uint32_t const each = std::max<std::uint32_t>(productsPerCast, 1);
+    std::uint32_t const own = HeldCasts(reagents);
+    std::uint32_t casts = (std::min(openUnits, Market::MAX_LOT) + each - 1) / each;
+    for (Reagent const& reagent : reagents)
+        if (reagent.perCast && !reagent.price)
+            casts = std::min(casts, (reagent.spare - own * reagent.perCast) / reagent.perCast);
+    return casts;
+}
+
+// The units of an input to buy for the casts, beside the units the crafter's own casts leave
+inline std::uint32_t UnitsToBuy(Reagent const& reagent, std::uint32_t ownCasts, std::uint32_t casts)
+{
+    std::uint32_t const left = reagent.spare - ownCasts * reagent.perCast;
+    std::uint32_t const need = casts * reagent.perCast;
+    return need > left ? need - left : 0;
+}
+
+// Copper a unit of a lot costs a buyer who wants `wanted` units (0: every unit counts), rounded up: a lot is bought
+// whole and its units beyond the need are worth nothing to the line, so they are no discount
+inline std::uint64_t LotPriceEach(std::uint64_t buyout, std::uint32_t lotUnits, std::uint32_t wanted)
+{
+    std::uint64_t const units = std::max<std::uint32_t>(wanted ? std::min(lotUnits, wanted) : lotUnits, 1);
+    return std::max<std::uint64_t>((buyout + units - 1) / units, 1);
 }
 
 struct Plan
@@ -222,17 +251,14 @@ Plan PlanOrder(std::vector<Reagent> const& reagents, Input in, ProceedsOf&& proc
     Plan plan;
     std::uint32_t const each = std::max<std::uint32_t>(in.productsPerCast, 1);
     std::uint32_t const own = HeldCasts(reagents);
-    std::uint32_t const units = fault == Fault::AsksIgnored ? Market::MAX_LOT : std::min(in.openUnits, Market::MAX_LOT);
-    std::uint32_t casts = (units + each - 1) / each;
+    std::uint32_t const casts =
+        WantedCasts(reagents, fault == Fault::AsksIgnored ? Market::MAX_LOT : in.openUnits, each);
     auto const left = [own](Reagent const& reagent) { return reagent.spare - own * reagent.perCast; };
-    for (Reagent const& reagent : reagents)
-        if (reagent.perCast && !reagent.price)
-            casts = std::min(casts, left(reagent) / reagent.perCast);
 
     double bought = 0.0;
     double held = 0.0;
     for (Reagent const& reagent : reagents)
-        if (reagent.price && left(reagent) < casts * reagent.perCast)
+        if (reagent.price && UnitsToBuy(reagent, own, casts))
             bought += static_cast<double>(reagent.price) * reagent.perCast;
         else
             held += static_cast<double>(std::max(reagent.price, reagent.heldCopperEach)) * reagent.perCast;
