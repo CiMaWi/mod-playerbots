@@ -94,7 +94,7 @@ bool NewRpgTravelAction::UseHearth(HeldTrip& data)
 {
     // The cast takes 10 s and a cooling stone is waited for (the route's seconds hold both; the leg's timeout bounds
     // them). The teleport is the stone's own spell: no bot teleport, no sight check
-    if (bot->IsNonMeleeSpellCast(false) || bot->HasSpellCooldown(HEARTHSTONE_SPELL))
+    if (bot->IsNonMeleeSpellCast(false) || bot->GetSpellHistory()->HasCooldown(HEARTHSTONE_SPELL))
         return true;
     char const* refusal = nullptr;
     float castResult = 0.0f;
@@ -119,8 +119,8 @@ bool NewRpgTravelAction::CastTeleport(HeldTrip& data)
     SpellInfo const* info = sSpellMgr->GetSpellInfo(spell);
     // A cast under way, the spell's cooldown (the route priced it) and the global cooldown of a cast just before are
     // waited for
-    if (bot->IsNonMeleeSpellCast(false) || bot->HasSpellCooldown(spell) ||
-        (info && bot->GetGlobalCooldownMgr().HasGlobalCooldown(info)))
+    if (bot->IsNonMeleeSpellCast(false) || bot->GetSpellHistory()->HasCooldown(spell) ||
+        (info && bot->GetSpellHistory()->HasGlobalCooldown(info)))
         return true;
     // On the ground and out of combat, as a player's client does before a cast: off the mount, out of any form
     // (bear, cat, travel, flight), standing still (a cast on the move is the core's refusal, cast_failed). In the air

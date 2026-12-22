@@ -32,6 +32,7 @@
 #include "QuestDef.h"
 #include "QuestStatTypes.h"
 #include "SpellAuras.h"
+#include "SpellHistory.h"
 #include "Strategy.h"
 #include "TacticIds.h"
 #include "Timer.h"
@@ -448,6 +449,8 @@ public:
     void HandleCommand(uint32 type, std::string const text, Player* fromPlayer);
     void QueueChatResponse(const ChatQueuedReply reply);
     void HandleBotOutgoingPacket(WorldPacket const& packet);
+    // A knockback's vertical speed, lowered to end under the first ceiling above the bot (PlayerbotAIKnockback.cpp)
+    float SpeedUnderCeiling(float verticalSpeed) const;
     void HandleMasterIncomingPacket(WorldPacket const& packet);
     void HandleMasterOutgoingPacket(WorldPacket const& packet);
     void HandleTeleportAck();

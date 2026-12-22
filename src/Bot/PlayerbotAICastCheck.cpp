@@ -358,7 +358,7 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
         return false;
     }
 
-    if (bot->HasSpellCooldown(spellid))
+    if (bot->GetSpellHistory()->HasCooldown(spellid))
     {
         if (!sPlayerbotAIConfig.LogInGroupOnly || (bot->GetGroup() && HasGameClientMaster()))
             LOG_DEBUG("playerbots", "Can cast spell failed. Spell not has cooldown. - target name: {}, spellid: {}, bot name: {}",
@@ -524,7 +524,7 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, GameObject* goTarget, bool checkH
     if (checkHasSpell && !bot->HasSpell(spellid))
         return false;
 
-    if (bot->HasSpellCooldown(spellid))
+    if (bot->GetSpellHistory()->HasCooldown(spellid))
         return false;
 
     SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellid);
@@ -586,7 +586,7 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, float x, float y, float z, bool c
     if (checkHasSpell && !bot->HasSpell(spellid))
         return false;
 
-    if (bot->HasSpellCooldown(spellid))
+    if (bot->GetSpellHistory()->HasCooldown(spellid))
         return false;
 
     SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellid);

@@ -817,7 +817,7 @@ bool HearthCastBlocked(Player* bot)
     if (bot->IsNonMeleeSpellCast(false))
         return true;
     SpellInfo const* const stone = sSpellMgr->GetSpellInfo(LEAVE_HEARTH_SPELL);
-    return stone && stone->StartRecoveryCategory && bot->GetGlobalCooldownMgr().HasGlobalCooldown(stone);
+    return stone && stone->StartRecoveryCategory && bot->GetSpellHistory()->HasGlobalCooldown(stone);
 }
 
 // AW55 (AW46's cause B, unknown why the step ran twice in one millisecond): one line per try or hold of the stone, with
@@ -830,7 +830,7 @@ void LogHearthTry(PlayerbotAI* botAI, Player* bot, Action const* self, char cons
     bool const chain = last == self && botAI->LastRanMs() == nowMs;
     SpellInfo const* const stone = sSpellMgr->GetSpellInfo(LEAVE_HEARTH_SPELL);
     uint32 const gcdMs =
-        stone && stone->StartRecoveryCategory ? bot->GetGlobalCooldownMgr().GetGlobalCooldown(stone) : 0;
+        stone && stone->StartRecoveryCategory ? bot->GetSpellHistory()->GetRemainingGlobalCooldown(stone) : 0;
     LOG_INFO("playerbots",
              "AW leave stone {}: {} at {} ms, {} (last ran {} at {} ms), check by {}{}, gcd {} ms left {}, casting {}, "
              "tries {}",
@@ -838,7 +838,7 @@ void LogHearthTry(PlayerbotAI* botAI, Player* bot, Action const* self, char cons
              botAI->LastRanMs(), BotEvents::CauseName(botAI->LastCause()),
              botAI->LastCause() == BotEvents::Cause::Event ? " (" + BotEvents::Names(botAI->LastWokenBy()) + ")"
                                                            : std::string(),
-             gcdMs, stone && bot->GetGlobalCooldownMgr().HasGlobalCooldown(stone) ? "on" : "off",
+             gcdMs, stone && bot->GetSpellHistory()->HasGlobalCooldown(stone) ? "on" : "off",
              bot->IsNonMeleeSpellCast(false) ? "yes" : "no", tries);
 }
 }  // namespace
@@ -862,7 +862,7 @@ bool LeaveDangerAction::Step()
         AwarenessRules::PlanarDistance(store->roseX, store->roseY, bot->GetPositionX(), bot->GetPositionY());
     facts.hearthReady = TestConstraints::HearthAllowed(botAI->testConstraints) &&
                         bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1, false) &&
-                        !bot->HasSpellCooldown(LEAVE_HEARTH_SPELL) && !bot->IsInCombat() &&
+                        !bot->GetSpellHistory()->HasCooldown(LEAVE_HEARTH_SPELL) && !bot->IsInCombat() &&
                         Awareness::GroundAt(bot->m_homebindMapId, bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ,
                                             level, side) != DangerRules::Ground::Deadly;
     facts.castBlocked = HearthCastBlocked(bot);

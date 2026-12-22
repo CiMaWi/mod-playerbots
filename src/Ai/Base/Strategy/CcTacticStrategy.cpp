@@ -175,7 +175,7 @@ CcRowMask CcReadyRows(Player* bot, CcBotState& state, uint32 nowMs, CcRowMask& c
     for (uint8 index = 0; index < CC_OPTION_COUNT; ++index)
     {
         CcRowMask const bit = CcOptionBit(index);
-        if (!(state.KnownMask & bit) || (state.FailedMask & bit) || bot->HasSpellCooldown(state.KnownSpell[index]))
+        if (!(state.KnownMask & bit) || (state.FailedMask & bit) || bot->GetSpellHistory()->HasCooldown(state.KnownSpell[index]))
             continue;
 
         SpellInfo const* const info = sSpellMgr->GetSpellInfo(state.KnownSpell[index]);
@@ -1772,14 +1772,14 @@ Item* CcWornPvpTrinket(Player* bot)
 
 bool CcTrinketReady(Player* bot, CcBotState const& /*state*/)
 {
-    if (bot->HasSpellCooldown(SPELL_PVP_TRINKET))
+    if (bot->GetSpellHistory()->HasCooldown(SPELL_PVP_TRINKET))
         return false;
 
     Item* const item = CcWornPvpTrinket(bot);
     return item && bot->CanUseItem(item) == EQUIP_ERR_OK;
 }
 
-bool CcRacialReady(Player* bot, uint32 spellId) { return bot->HasSpell(spellId) && !bot->HasSpellCooldown(spellId); }
+bool CcRacialReady(Player* bot, uint32 spellId) { return bot->HasSpell(spellId) && !bot->GetSpellHistory()->HasCooldown(spellId); }
 
 // A partner (another group member on the bot's map, alive, within CcPartnerRangeYards) at or below the line
 bool CcPartnerLow(Player* bot, uint8 lowHealthPct)
@@ -2173,7 +2173,7 @@ bool PvpTrinketAction::Execute(Event /*event*/)
     ItemUse::Use(bot, request);
     // A failed use keeps the cached answer (G5a review: no refresh every tick while it fails; it lives
     // CC_BREAK_REFRESH_MS)
-    if (!bot->HasSpellCooldown(SPELL_PVP_TRINKET) && !bot->HasAura(SPELL_PVP_TRINKET))
+    if (!bot->GetSpellHistory()->HasCooldown(SPELL_PVP_TRINKET) && !bot->HasAura(SPELL_PVP_TRINKET))
         return false;
 
     botAI->GetTactics().NoteTacticUse(TacticId::Trinket);
@@ -2340,7 +2340,7 @@ bool SelfDefensiveReady(PlayerbotAI* botAI, Player* bot, DefensiveReason reason)
     for (char const* name : SelfDefensiveSpells(bot))
     {
         uint32 const spellId = DefensiveSpellId(botAI, name);
-        if (!spellId || bot->HasSpellCooldown(spellId) || SelfDefensiveHeldForPartner(botAI, bot, spellId, reason))
+        if (!spellId || bot->GetSpellHistory()->HasCooldown(spellId) || SelfDefensiveHeldForPartner(botAI, bot, spellId, reason))
             continue;
 
         if ((spellId == SpellIceBlock && bot->HasAura(SpellHypothermia)) ||

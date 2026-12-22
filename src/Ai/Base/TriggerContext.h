@@ -300,6 +300,7 @@ public:
         creators["inventory pressure"] = &TriggerContext::inventory_pressure;
         creators["visit active"] = &TriggerContext::visit_active;
         creators["can self resurrect"] = &TriggerContext::can_self_resurrect;
+        creators["resurrect request pending"] = &TriggerContext::resurrect_request_pending;
         creators["can fish"] = &TriggerContext::can_fish;
         creators["can use fishing bobber"] = &TriggerContext::can_use_fishing_bobber;
         creators["new pet"] = &TriggerContext::new_pet;
@@ -546,6 +547,7 @@ private:
     static Trigger* inventory_pressure(PlayerbotAI* botAI) { return new InventoryPressureTrigger(botAI); }
     static Trigger* visit_active(PlayerbotAI* botAI) { return new VisitActiveTrigger(botAI); }
     static Trigger* can_self_resurrect(PlayerbotAI* botAI) { return new SelfResurrectTrigger(botAI); }
+    static Trigger* resurrect_request_pending(PlayerbotAI* botAI) { return new ResurrectPendingTrigger(botAI); }
     static Trigger* can_fish(PlayerbotAI* botAI) { return new CanFishTrigger(botAI); }
     static Trigger* can_use_fishing_bobber(PlayerbotAI* botAI) { return new CanUseFishingBobberTrigger(botAI); }
     static Trigger* new_pet(PlayerbotAI* botAI) { return new NewPetTrigger(botAI); }

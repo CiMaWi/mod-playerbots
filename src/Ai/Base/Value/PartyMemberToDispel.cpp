@@ -54,7 +54,7 @@ uint64 PartyMemberToDispel::ReadyFrees() const
     for (FreeTool const& tool : freeTools)
     {
         uint32 const id = tool.spellId ? tool.spellId->Get() : 0;
-        if (id && bot->HasSpell(id) && !bot->HasSpellCooldown(id))
+        if (id && bot->HasSpell(id) && !bot->GetSpellHistory()->HasCooldown(id))
             frees |= tool.frees;
     }
     return frees;

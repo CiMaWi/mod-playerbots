@@ -1050,7 +1050,7 @@ bool NewRpgInternal::StartSickHearth(PlayerbotAI* botAI, char const* word, bool 
     bool const sick = bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS);
     bool const handedOver = sick ? WorldTravel::SickErrandOpen(botAI) : bound;
     if (!handedOver || !TestConstraints::HearthAllowed(botAI->testConstraints) ||
-        !bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1, false) || bot->HasSpellCooldown(HEARTHSTONE_SPELL) ||
+        !bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1, false) || bot->GetSpellHistory()->HasCooldown(HEARTHSTONE_SPELL) ||
         bot->IsInCombat() || bot->IsFlying() || bot->IsInFlight() || bot->IsNonMeleeSpellCast(false) ||
         (!bound && GroupPurposeMgr::Instance().HoldsErrands(bot)) || bot->GetMap()->Instanceable())
         return false;

@@ -117,6 +117,7 @@ protected:
     Position BestPositionForMeleeToFlee(Position pos, float radius);
     Position BestPositionForRangedToFlee(Position pos, float radius);
     bool FleePosition(Position pos, float radius, uint32 minInterval = 1000);
+    void RecordFlee(Position const& pos, float radius, float angle);
     bool CheckLastFlee(float curAngle, std::list<FleeInfo>& infoList);
 
 protected:

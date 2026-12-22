@@ -245,24 +245,22 @@ bool AutoReleaseSpiritAction::ShouldAutoRelease() const
         return true;
 
     Player* groupLeader = botAI->GetGroupLeader();
-    if (!groupLeader || groupLeader == bot)
+    if (!groupLeader || (groupLeader == bot && !IsSelfBot(bot)))
         return true;
 
     // Groups-2 U1: a random bot has no master, so in a person's group (a company) it waits as a person's bot does
-    if (!CompanyRules::WaitsForRaise(GroupPurposeMgr::WhoIs(bot), IsRealPlayer(botAI->GetMaster()),
+    if (!CompanyRules::WaitsForRaise(GroupPurposeMgr::WhoIs(bot), botAI->HasGameClientMaster(),
                                      GroupPurposeMgr::RosterOf(bot->GetGroup())))
         return true;
 
-    if (groupLeader->GetMapId() == bot->GetMapId() &&
-        bot->GetMap() &&
+    if (groupLeader->GetMapId() == bot->GetMapId() && bot->GetMap() &&
         (bot->GetMap()->IsRaid() || bot->GetMap()->IsDungeon()))
     {
         return false;
     }
 
     return ServerFacade::instance().IsDistanceGreaterThan(
-        AI_VALUE2(float, "distance", "group leader"),
-        sPlayerbotAIConfig.SightDistance);
+        AI_VALUE2(float, "distance", "group leader"), sPlayerbotAIConfig.SightDistance);
 }
 
 bool AutoReleaseSpiritAction::ShouldDelayBattlegroundRelease() const

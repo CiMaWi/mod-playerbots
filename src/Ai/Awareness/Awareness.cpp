@@ -3252,7 +3252,7 @@ void ReadFlightTools(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_
         CastSpellAction* const cast = dynamic_cast<CastSpellAction*>(context->GetAction(std::string(row.action)));
         uint32 const id = cast ? context->GetValue<uint32>("spell id", cast->getSpell())->Get() : 0;
         SpellInfo const* const info = id ? sSpellMgr->GetSpellInfo(id) : nullptr;
-        if (!info || info->CalcCastTime(bot) > 0 || info->IsChanneled() || bot->HasSpellCooldown(id) ||
+        if (!info || info->CalcCastTime(bot) > 0 || info->IsChanneled() || bot->GetSpellHistory()->HasCooldown(id) ||
             (bot->IsMounted() && !info->HasAttribute(SPELL_ATTR0_ALLOW_WHILE_MOUNTED)))
             continue;
         if (getFree)

@@ -42,6 +42,7 @@
 #include "PerfMonitor.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
+#include "PlayerbotRepository.h"
 #include "Playerbots.h"
 #include "Position.h"
 #include "PositionValue.h"
@@ -52,7 +53,6 @@
 #include "SharedDefines.h"
 #include "SpellAuraEffects.h"
 #include "SpellInfo.h"
-#include "Stances.h"
 #include "Steering.h"
 #include "Timer.h"
 #include "Unit.h"
@@ -1921,6 +1921,16 @@ bool FleeAction::isUseful()
     return true;
 }
 
+namespace
+{
+void PruneFleeInfo(std::list<FleeInfo>& infoList)
+{
+    uint32 const curTS = getMSTime();
+    while (!infoList.empty() && (infoList.size() > 10 || infoList.front().timestamp + 5000 < curTS))
+        infoList.pop_front();
+}
+}  // namespace
+
 Position MovementAction::BestPositionForMeleeToFlee(Position pos, float radius)
 {
     Unit* currentTarget = AI_VALUE(Unit*, "current target");
@@ -2077,40 +2087,25 @@ bool MovementAction::FleePosition(Position pos, float radius, uint32 minInterval
         if (MoveTo(bot->GetMapId(), bestPos.GetPositionX(), bestPos.GetPositionY(), bestPos.GetPositionZ(), false,
                    false, true, false, MovementPriority::MOVEMENT_COMBAT))
         {
-            uint32 curTS = getMSTime();
-            while (!infoList.empty())
-            {
-                if (infoList.size() > 10 || infoList.front().timestamp + 5000 < curTS)
-                {
-                    infoList.pop_front();
-                }
-                else
-                {
-                    break;
-                }
-            }
-            infoList.push_back({pos, radius, bot->GetAngle(&bestPos), curTS});
+            RecordFlee(pos, radius, bot->GetAngle(&bestPos));
             return true;
         }
     }
     return false;
 }
 
+void MovementAction::RecordFlee(Position const& pos, float radius, float angle)
+{
+    std::list<FleeInfo>& infoList = AI_VALUE(std::list<FleeInfo>&, "recently flee info");
+    PruneFleeInfo(infoList);
+    infoList.push_back({pos, radius, angle, getMSTime()});
+}
+
 bool MovementAction::CheckLastFlee(float curAngle, std::list<FleeInfo>& infoList)
 {
     uint32 curTS = getMSTime();
     curAngle = Position::NormalizeOrientation(curAngle);
-    while (!infoList.empty())
-    {
-        if (infoList.size() > 10 || infoList.front().timestamp + 5000 < curTS)
-        {
-            infoList.pop_front();
-        }
-        else
-        {
-            break;
-        }
-    }
+    PruneFleeInfo(infoList);
     for (FleeInfo& info : infoList)
     {
         // more than 5 sec
@@ -2389,6 +2384,7 @@ bool DisperseSetAction::Execute(Event event)
     if (text == "disable")
     {
         RESET_AI_VALUE(float, "disperse distance");
+        PlayerbotRepository::instance().Save(botAI);
         botAI->TellMasterNoFacing("Disable disperse");
         return true;
     }
@@ -2402,6 +2398,7 @@ bool DisperseSetAction::Execute(Event event)
         {
             SET_AI_VALUE(float, "disperse distance", DEFAULT_DISPERSE_DISTANCE_RANGED);
         }
+        PlayerbotRepository::instance().Save(botAI);
         float dis = AI_VALUE(float, "disperse distance");
         std::ostringstream out;
         out << "Enable disperse distance " << std::setprecision(2) << dis;
@@ -2420,6 +2417,7 @@ bool DisperseSetAction::Execute(Event event)
         }
         dis += 1.0f;
         SET_AI_VALUE(float, "disperse distance", dis);
+        PlayerbotRepository::instance().Save(botAI);
         out << "Increase disperse distance to " << std::setprecision(2) << dis;
         botAI->TellMasterNoFacing(out.str());
         return true;
@@ -2433,6 +2431,7 @@ bool DisperseSetAction::Execute(Event event)
             dis += 1.0f;
         }
         SET_AI_VALUE(float, "disperse distance", dis);
+        PlayerbotRepository::instance().Save(botAI);
         std::ostringstream out;
         out << "Increase disperse distance to " << std::setprecision(2) << dis;
         botAI->TellMasterNoFacing(out.str());
@@ -2451,6 +2450,7 @@ bool DisperseSetAction::Execute(Event event)
         else
         {
             SET_AI_VALUE(float, "disperse distance", dis);
+            PlayerbotRepository::instance().Save(botAI);
             out << "Set disperse distance to " << std::setprecision(2) << dis;
         }
         botAI->TellMasterNoFacing(out.str());
