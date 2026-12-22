@@ -37,6 +37,7 @@
 #include "ServerFacade.h"
 #include "Steering.h"
 #include "TargetedMovementGenerator.h"
+#include "TestConstraints.h"
 #include "Timer.h"
 #include "Vehicle.h"
 #include <algorithm>
@@ -2577,7 +2578,7 @@ bool BGTactics::selectObjective(bool reset)
                 else
                     target.Relocate(WS_ROAM_POS);
             };
-            bool enemyObserved = enemyCarrier && bot->CanSeeOrDetect(enemyCarrier);
+            bool enemyObserved = enemyCarrier && bot->CanSeeOrDetect(enemyCarrier, false, true);
             bool pursueEnemyCarrier = returnerRole;
 
             if (carryingEnemyFlag)
@@ -2999,7 +3000,7 @@ bool BGTactics::selectObjective(bool reset)
                 // 1. Chase enemy flag carrier
                 if (Unit* enemyFC = AI_VALUE(Unit*, "enemy flag carrier"))
                 {
-                    if (bot->CanSeeOrDetect(enemyFC, false, false, true) && enemyFC->IsAlive())
+                    if (bot->CanSeeOrDetect(enemyFC, false, true) && enemyFC->IsAlive())
                     {
                         pos.Set(enemyFC->GetPositionX(), enemyFC->GetPositionY(), enemyFC->GetPositionZ(), bot->GetMapId());
                         foundObjective = true;
@@ -3075,8 +3076,9 @@ bool BGTactics::selectObjective(bool reset)
                         // The map shows every player where a carrier is, but not how high
                         float const x = fc->GetPositionX();
                         float const y = fc->GetPositionY();
-                        float const z =
-                            bot->CanSeeOrDetect(fc) ? fc->GetPositionZ() : bot->GetMap()->GetHeight(x, y, MAX_HEIGHT);
+                        float const z = bot->CanSeeOrDetect(fc, false, true)
+                                            ? fc->GetPositionZ()
+                                            : bot->GetMap()->GetHeight(x, y, MAX_HEIGHT);
                         constexpr float lowestGround = 1000.0f;  // under it is only the void
                         if (z > lowestGround)
                         {
@@ -4884,7 +4886,7 @@ bool BGTactics::atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<ui
 
 bool BGTactics::StopCapture()
 {
-    if (PlayerHasFlag::IsCapturingFlag(bot))
+    if (PlayerHasFlag::IsCapturingFlag(bot) || !TestConstraints::StartsFights(botAI->testConstraints))
         return false;
 
     Unit* enemy = PlaceHold::EnemyAtFlag(botAI, nullptr, 0.0f);
@@ -4892,6 +4894,11 @@ bool BGTactics::StopCapture()
         return false;
 
     context->GetValue<Unit*>("current target")->Set(enemy);
+    // Nobody hits from the saddle
+    if (bot->IsMounted())
+        bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
+    if (bot->IsInDisallowedMountForm())
+        bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
     if (PlaceHold::HitNow(botAI, enemy))
         return true;
     // In a fight the class's own rows go on with the new target

@@ -29,6 +29,7 @@ struct MapRules
     float KillSeconds = 22.0f;     // one player needs for one other
     float CastSeconds = 8.0f;      // of the capture
     float AssaultSeconds = 60.0f;  // until a place turns; 0 where heads are counted instead
+    float HeadSeconds = 60.0f;     // there: until a place turns with one enemy more than ours
     float GoalStick = 200.0f;      // yards another goal must be nearer by to replace the one under way
     Point Middle;                  // where a reserve waits on a map without places
 };
@@ -48,6 +49,7 @@ constexpr float WORTH_RESERVE = 10.0f;
 constexpr uint32_t RESERVE_MS = 30000;
 constexpr uint8_t DROPPED_HANDS = 2;
 constexpr uint8_t HOLD_LEAST = 2;
+constexpr int MOST_HEADS = 5;  // more enemies than this turn a place no faster
 
 inline std::vector<Fit> FitsFor(TaskKey const& key)
 {
@@ -76,8 +78,10 @@ class Lister
 public:
     Lister(SideState const& state, MapRules const& rules, Aim const& aim) : _state(state), _rules(rules), _aim(aim)
     {
+        // Who carries is busy with that, led or not
         for (Member const& member : state.Members)
-            _hands += !member.Led;
+            _hands += !member.Led || std::any_of(state.Flags.begin(), state.Flags.end(), [&](Flag const& flag)
+                                                 { return flag.CarriedBy == Side::Us && flag.Carrier == member.Id; });
         _small = _hands < rules.SmallSide;
         for (Place const& place : state.Places)
             _held += place.Owner == Side::Us && place.Assault != Side::Them;
@@ -86,6 +90,8 @@ public:
     std::vector<Task> Run()
     {
         _tasks = _state.Extra;
+        for (Task& task : _tasks)
+            task.Least = std::max<uint8_t>(task.Least, 1);
         for (Place const& place : _state.Places)
             AddPlace(place);
         for (Flag const& flag : _state.Flags)
@@ -184,12 +190,19 @@ private:
         float const guardsLive = friends * _rules.KillSeconds / static_cast<float>(enemies);
         int const alone = std::min<int>(friends, _rules.QuietGuards) + enemies + 1;
         bool const inTime = InTime(help, missing, std::min(seconds, guardsLive + _rules.CastSeconds));
-        if (!inTime && (alone > Spare(point) || !InTime(help, enemies + 1, seconds)))
-            return 0;
-        // A relief under way keeps its number while the enemies stay
-        if (int const sent = SentTo(relief))
-            return std::clamp(sent, enemies + 1, enemies + 1 + _rules.QuietGuards);
-        return inTime ? enemies + 1 : alone;
+        bool const canStill = alone <= Spare(point) && InTime(help, enemies + 1, seconds);
+        int const fresh = inTime ? enemies + 1 : canStill ? alone : 0;
+        // A relief under way goes on, and keeps its number, while the enemies stay
+        if (int const sent = SentTo(relief); sent >= enemies)
+            return std::clamp(std::max(sent, fresh), enemies + 1, enemies + 1 + _rules.QuietGuards);
+        return fresh;
+    }
+
+    // Seconds a place of ours lasts from the first enemy there
+    float HoldsOut(int more) const
+    {
+        return _rules.AssaultSeconds > 0.0f ? _rules.CastSeconds + _rules.AssaultSeconds
+                                            : _rules.HeadSeconds / static_cast<float>(std::clamp(more, 1, MOST_HEADS));
     }
 
     void AddPlace(Place const& place)
@@ -204,7 +217,10 @@ private:
 
         if (place.Assault == Side::Us)
         {
-            Task& task = Add(TaskKind::HoldAssault, place.At, std::max({+HOLD_LEAST, WorkersAt(place), enemies + 1}),
+            int const workers = std::max<int>(HOLD_LEAST, WorkersAt(place));
+            bool const canMatch =
+                enemies + 1 <= Spare(place.At) && InTime(HelpTo(place.At), enemies + 1 - friends, turnsIn);
+            Task& task = Add(TaskKind::HoldAssault, place.At, canMatch ? std::max(workers, enemies + 1) : workers,
                              QuietGuards(), WORTH_HOLD * place.Worth, TaskEnd::Turned);
             task.Key.Place = place.Id;
             task.EndsAtMs = place.TurnsAtMs;
@@ -228,7 +244,7 @@ private:
         }
 
         int const quiet = _held == 1 && !_small ? _rules.OnlyPlaceGuards : QuietGuards();
-        int const wanted = enemies ? Relief(place.At, relief, enemies, _rules.CastSeconds + _rules.AssaultSeconds) : 0;
+        int const wanted = enemies ? Relief(place.At, relief, enemies, HoldsOut(enemies - friends)) : 0;
         if (wanted > quiet)
         {
             Task& task =
@@ -290,8 +306,9 @@ private:
                 TaskKey const relief = {TaskKind::Relieve, NO_PLACE, Side::Us, true};
                 int const wanted = enemies ? Relief(flag.At, relief, enemies, _rules.AssaultSeconds) : 0;
                 bool const relieve = wanted > quiet;
-                MarkFlag(Add(relieve ? TaskKind::Relieve : TaskKind::Guard, flag.At, relieve ? wanted : quiet, 1,
-                             relieve ? WORTH_RELIEVE : WORTH_GUARD, relieve ? TaskEnd::Relieved : TaskEnd::FlagTaken),
+                MarkFlag(Add(relieve ? TaskKind::Relieve : TaskKind::Guard, flag.At, relieve ? wanted : quiet,
+                             relieve ? enemies : 1, relieve ? WORTH_RELIEVE : WORTH_GUARD,
+                             relieve ? TaskEnd::Relieved : TaskEnd::FlagTaken),
                          flag);
                 return;
             }
@@ -320,6 +337,11 @@ private:
                          flag, flag.ReturnsAtMs);
                 return;
             case FlagState::Away:
+                // It comes back to its stand: the guards wait there
+                if (ours)
+                    MarkFlag(Add(TaskKind::Guard, flag.At, _small ? 1 : _rules.HomeGuards, 1, WORTH_GUARD,
+                                 TaskEnd::FlagTaken),
+                             flag);
                 return;
         }
     }

@@ -101,13 +101,6 @@ FlagRules::Hold& HoldOf(PlayerbotAI* botAI)
     return botAI->GetAiObjectContext()->GetValue<FlagRules::Hold>("place hold")->RefGet();
 }
 
-bool Holds(PlayerbotAI* botAI)
-{
-    Battleground const* bg = botAI->GetBot()->GetBattleground();
-    FlagRules::Hold const& hold = HoldOf(botAI);
-    return bg && hold.Active && hold.Match == bg->GetInstanceID() && hold.Deaths == DeathsOf(bg, botAI->GetBot());
-}
-
 std::vector<char const*> const& InstantHits(uint8 playerClass)
 {
     static std::vector<char const*> const none;
@@ -199,7 +192,7 @@ Unit* PlaceHold::EnemyAtFlag(PlayerbotAI* botAI, GameObject const* flag, float a
 
 bool PlaceHold::MayFollow(PlayerbotAI* botAI, Unit const* enemy)
 {
-    if (!enemy || !Holds(botAI))
+    if (!enemy || !Keeps(botAI))
         return true;
     FlagRules::Hold const& hold = HoldOf(botAI);
     return FlagRules::MayFollow(enemy->GetExactDist2d(hold.X, hold.Y));
@@ -208,7 +201,7 @@ bool PlaceHold::MayFollow(PlayerbotAI* botAI, Unit const* enemy)
 std::optional<Position> PlaceHold::WayBack(PlayerbotAI* botAI)
 {
     FlagRules::Hold const& hold = HoldOf(botAI);
-    if (!Holds(botAI) || FlagRules::MayFollow(botAI->GetBot()->GetExactDist2d(hold.X, hold.Y)))
+    if (!Keeps(botAI) || FlagRules::MayFollow(botAI->GetBot()->GetExactDist2d(hold.X, hold.Y)))
         return {};
     return Position(hold.X, hold.Y, hold.Z);
 }

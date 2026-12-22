@@ -471,7 +471,7 @@ private:
                         if (_players[e].Health > 0.0f)
                             seen.push_back({e + 1, PointOf(_players[e])});
                         else
-                            _boards[team].Fell(static_cast<MemberId>(i + 1), e + 1);
+                            _boards[team].Fell(static_cast<MemberId>(i + 1), e + 1, _now * SECOND);
                     }
                 _boards[team].See(static_cast<MemberId>(i + 1), seen, _now * SECOND);
             }
@@ -759,7 +759,7 @@ private:
                     if (other.Health > 0.0f)
                         seen.push_back({enemy, PointOf(other.X, other.Lane)});
                     else
-                        _boards[player.Team].Fell(static_cast<MemberId>(IndexOf(player) + 1), enemy);
+                        _boards[player.Team].Fell(static_cast<MemberId>(IndexOf(player) + 1), enemy, _now * SECOND);
                 }
             _boards[player.Team].See(static_cast<MemberId>(IndexOf(player) + 1), seen, _now * SECOND);
         }

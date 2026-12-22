@@ -84,10 +84,39 @@ void TestBoard()
     Crowd const riding = rider.Known(29000, 5 * AT_PLACE)({400.0f + 14.0f * 29, 100.0f});
     Check(riding.Number == 1, "one who rides on in sight is told again and again");
 
-    rider.Fell(1, enemy);
+    rider.Fell(1, enemy, 29000);
     Check(rider.Known(29000, 5 * AT_PLACE)({806.0f, 100.0f}).Number == 0, "a dead enemy is gone");
     rider.See(9, {{enemy, here}}, 30000);
     Check(rider.Known(60000)(here).Number == 0, "who has not joined writes nothing");
+
+    SightingBoard pair;
+    pair.Join(1, delay);
+    pair.Join(2, delay);
+    for (MemberId const member : {1u, 2u})
+        for (uint32_t const at : {0u, 5000u})
+            pair.See(member, {{enemy, here}}, at);
+    pair.Fell(1, enemy, 5500);
+    Check(pair.Known(6000)(here).Number == 0, "one who saw it die is enough");
+    pair.See(2, {{enemy, here}}, 60000);
+    Check(pair.Known(63000)(here).Number == 1, "back from the graveyard it counts again");
+
+    SightingBoard moved;
+    moved.Join(1, delay);
+    moved.Join(2, delay);
+    for (uint32_t second = 0; second < 5; ++second)
+        moved.See(1, {{enemy, here}}, second * 1000);
+    moved.See(2, {{enemy, there}}, 5000);
+    moved.See(2, {{enemy, there}}, 8000);
+    moved.See(1, {{enemy, there}}, 8500);
+    Check(moved.Known(8500)(there).Number == 1 && moved.Known(8500)(here).Number == 0,
+          "a new sight by another does not bring the old point back");
+    Check(moved.Known(8499)(there).Number == 1, "a clock a little behind loses nothing");
+
+    // Only what the caller reports as seen gets in: one who hides among others does not
+    SightingBoard stealth;
+    stealth.Join(1, delay);
+    stealth.See(1, {{enemy, here}}, 0);
+    Check(stealth.Known(delay)(here).Number == 1, "of two at a place the one in stealth is not counted");
 
     bool inRange = true;
     for (MemberId member = 1; member < 500; ++member)
@@ -303,6 +332,37 @@ void TestPlaces()
     }
 }
 
+void TestLosses()
+{
+    {
+        Board board;
+        board.Own({ST}).Put(3, AT[ST]).Put(3, AT[BS]).Put(9, AT[ST]).Assault(BS, Side::Us, 50).Foe(14, AT[BS]);
+        for (size_t m = 3; m < 6; ++m)
+            board.State.Members[m].Holds = TaskKey{TaskKind::Take, BS};
+        CheckState(board, "Guard ST 3, Hold BS 3, Take LM 5, Take GM 4", "an assault that is lost draws nobody else");
+    }
+    {
+        Board board;
+        board.Put(15, BASE);
+        Task boss;
+        boss.Key.Kind = TaskKind::BossGroup;
+        boss.At = MIDDLE;
+        boss.Wanted = 10;
+        boss.Worth = 90.0f;
+        boss.End = TaskEnd::Turned;
+        board.State.Extra.push_back(boss);
+        CheckState(board, "BossGroup 10, Take ST 5", "a map's own task comes first by its worth");
+    }
+    {
+        Board board(false);
+        board.Put(8, MIDDLE);
+        board.State.Members[0].Led = true;
+        board.State.Flags[1] = {Side::Them, FlagState::Carried, MIDDLE, Side::Us, 1};
+        CheckState(board, "Carry flag 1, Escort flag 2, Guard ours 3, Reserve 2",
+                   "a carrier whom a player leads still makes the side eight");
+    }
+}
+
 void TestFlags()
 {
     {
@@ -359,6 +419,12 @@ void TestFlags()
         board.Goal = {AimKind::KeepLead, 0};
         CheckState(board, "Guard ours 4, Take flag 3, Reserve 3", "it must not lose the flag: four at home");
     }
+    {
+        Board board(false);
+        board.Put(3, OUR_FLAG).Put(7, MIDDLE);
+        board.State.Flags[0].State = board.State.Flags[1].State = FlagState::Away;
+        CheckState(board, "Guard ours 3, Reserve 7", "after a capture the guards stay at the stand");
+    }
     // Eye: heads count, no assault; a flag without a side in the middle
     auto const eye = [](Board& board)
     {
@@ -378,6 +444,12 @@ void TestFlags()
         eye(board);
         board.Own({ST, BS, LM}).Put(2, AT[ST]).Put(11, AT[BS]).Put(2, AT[LM]);
         CheckState(board, "Guard ST 2, Guard BS 2, Guard LM 2, Take flag 3, Take FA 6", "three towers: the flag too");
+    }
+    {
+        Board board;
+        eye(board);
+        board.Own({ST, BS, LM}).Put(2, AT[ST]).Put(11, AT[BS]).Put(2, AT[LM]).Foe(3, AT[LM]);
+        CheckState(board, "Relieve LM 4, Guard ST 2, Guard BS 2, Take flag 3, Take FA 4", "a tower is relieved too");
     }
     {
         Board board;
@@ -531,6 +603,27 @@ void TestSequence()
     Check(without == 0, "nobody is without a task: " + std::to_string(without));
 }
 
+// Nothing happens but the way to the goals: a relief that was sent is not called back and sent again
+void TestStill()
+{
+    Board board(false);
+    board.Goal = {AimKind::MustScore, 0};
+    board.Put(1, OUR_FLAG).Put(1, {1486.0f, 1487.0f}).Put(4, {1396.0f, 1477.0f}).Put(4, {1236.0f, 1480.0f});
+    board.Foe(4, OUR_FLAG);
+    std::vector<Task> tasks;
+    Pass(board, tasks);
+    int changes = 0;
+    for (int pass = 0; pass < 24; ++pass)
+    {
+        Walk(board, tasks, AssignTasks(board.State, tasks), 5.0f);
+        std::vector<Member> const before = board.State.Members;
+        Pass(board, tasks);
+        for (size_t m = 0; m < before.size(); ++m)
+            changes += before[m].Holds != board.State.Members[m].Holds;
+    }
+    Check(changes == 0, "a relief goes through: " + std::to_string(changes) + " changes");
+}
+
 void TestPeople()
 {
     std::vector<Task> tasks;
@@ -641,8 +734,9 @@ void TestTogether()
     Check(!WaitsForGroup(20.0f, lineUp(1.0f), 0.0f, {}), "close behind each other: go");
     Check(WaitsForGroup(20.0f, lineUp(3.0f), 0.0f, {}), "twelve seconds from first to last: the front waits");
     Check(!WaitsForGroup(32.0f, lineUp(3.0f), 0.0f, {}), "the last does not");
-    Check(WaitsForGroup(20.0f, lineUp(5.0f), 0.0f, {}) && WaitsForGroup(20.0f, lineUp(7.0f), 0.0f, {}),
-          "gaps of five and more seconds: wait");
+    Check(WaitsForGroup(20.0f, lineUp(5.0f), 0.0f, {}) && WaitsForGroup(20.0f, lineUp(8.0f), 0.0f, {}) &&
+              WaitsForGroup(28.0f, lineUp(8.0f), 0.0f, {}),
+          "gaps of five and eight seconds: wait");
     Check(!WaitsForGroup(20.0f, {20.0f, 60.0f}, 0.0f, {}), "who comes with the next wave is not waited for");
     Check(!WaitsForGroup(20.0f, lineUp(5.0f), WAVE_SECONDS, {}), "never longer than a wave");
     Check(!WaitsForGroup(20.0f, lineUp(5.0f), 0.0f, 35.0f), "never when the place turns before");
@@ -736,8 +830,10 @@ int main()
 {
     TestBoard();
     TestPlaces();
+    TestLosses();
     TestFlags();
     TestSequence();
+    TestStill();
     TestPeople();
     TestAbilities();
     TestCost();
