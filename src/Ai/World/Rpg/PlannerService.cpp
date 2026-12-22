@@ -2943,6 +2943,7 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
     situation.dead = !bot->IsAlive();
     situation.joinsForced = TestConstraints::JoinsForced(botAI->testConstraints);
     situation.noDraw = TestConstraints::DrawHeld(botAI->testConstraints);
+    situation.noZoneDraw = TestConstraints::ZoneDrawHeld(botAI->testConstraints);
     situation.nearSpent = TestConstraints::NearSpent(botAI->testConstraints);
     if (!situation.offers.empty() || !situation.dungeons.empty())
         situation.specRoles = SpecRoles(bot);

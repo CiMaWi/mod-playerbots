@@ -35,6 +35,7 @@
 #include "SpellHistory.h"
 #include "Strategy.h"
 #include "TacticIds.h"
+#include "TestConstraintTypes.h"
 #include "Timer.h"
 #include "TravelMgr.h"
 #include "Util.h"
@@ -84,14 +85,14 @@ namespace EngineRules
 // EngineRules.h
 class DropMarks;
 struct Memory;
-}
+}  // namespace EngineRules
 namespace CombatTally
 {
 // CombatTallyState.h
 enum class CastRefusal : std::uint8_t;
 struct Fight;
 struct PowerGate;
-}
+}  // namespace CombatTally
 namespace Planner
 {
 struct BotState;  // PlannerBotState.h
@@ -113,13 +114,13 @@ namespace WorldPvp
 {
 struct PvpMemory;
 struct BotEnthusiasm;
-}
+}  // namespace WorldPvp
 
 namespace ItemUse
 {
 struct BotItems;
 struct BotUsable;
-}
+}  // namespace ItemUse
 
 namespace Awareness
 {
@@ -574,8 +575,7 @@ public:
     bool CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell = true, Item* itemTarget = nullptr,
                       Item* castItem = nullptr);
     bool CanCastSpell(uint32 spellid, GameObject* goTarget, bool checkHasSpell = true, Item* castItem = nullptr);
-    bool CanCastSpell(uint32 spellid, float x, float y, float z, bool checkHasSpell = true,
-                      Item* itemTarget = nullptr);
+    bool CanCastSpell(uint32 spellid, float x, float y, float z, bool checkHasSpell = true, Item* itemTarget = nullptr);
 
     Aura* GetAura(std::string const spellName, Unit* unit, bool checkIsOwner = false, bool checkDuration = false,
                   int checkStack = -1);
@@ -595,7 +595,7 @@ public:
                      bool fixed = false);
 
     uint32 GetEquipGearScore(Player* player);
-    //uint32 GetEquipGearScore(Player* player, bool withBags, bool withBank);
+    // uint32 GetEquipGearScore(Player* player, bool withBags, bool withBank);
     static uint32 GetMixedGearScore(Player* player, bool withBags, bool withBank, uint32 topN = 0);
     bool HasSkill(SkillType skill);
     bool IsAllowedCommand(std::string const text);
@@ -641,8 +641,7 @@ public:
 
     bool HasCheat(BotCheatMask mask)
     {
-        return ((uint32)mask & (uint32)cheatMask) != 0 ||
-               ((uint32)mask & (uint32)sPlayerbotAIConfig.BotCheatMask) != 0;
+        return ((uint32)mask & (uint32)cheatMask) != 0 || ((uint32)mask & (uint32)sPlayerbotAIConfig.BotCheatMask) != 0;
     }
     BotCheatMask GetCheat() { return cheatMask; }
     void SetCheat(BotCheatMask mask) { cheatMask = mask; }
@@ -828,7 +827,7 @@ public:
     // teleport or PlayerbotAI::Reset(true) keeps the knowledge and ends the visit (BankMail::AfterReset)
     BankMail::BotBankMail& bankMail;
     // A test's constraints (a TestConstraints::Set, `playerbots route constraint`); a reset keeps them; not saved
-    uint64 testConstraints{0};
+    TestConstraints::Set testConstraints{0};
     // A test's crew (`playerbots route crew`, TestConstraints::ReadsOffer): the console writes it on the world thread,
     // the bot's map thread and assembly read it; 0 outside a case; a reset keeps it; not saved
     std::atomic<uint32> testCrew{0};
@@ -909,6 +908,7 @@ private:
         return player && player->GetSession() && player->IsInWorld() && !player->IsDuringRemoveFromWorld() &&
                !player->IsBeingTeleported();
     }
+
 protected:
     Player* bot;
     Player* master;

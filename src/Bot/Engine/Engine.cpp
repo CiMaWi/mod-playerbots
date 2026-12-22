@@ -236,7 +236,7 @@ void Engine::Init()
         strategy->builtFor = state;
         strategy->InitMultipliers(multipliers);
         strategy->InitTriggers(triggers);
-        for (auto &iter : strategy->actionNodeFactories.creators)
+        for (auto& iter : strategy->actionNodeFactories.creators)
         {
             actionNodeFactories.creators[iter.first] = iter.second;
         }
@@ -487,7 +487,8 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                     vetoing = multiplier;
                     vetoValue = value;
 
-                    LogAction("Multiplier %s made action %s useless", multiplier->getName().c_str(), action->getName().c_str());
+                    LogAction("Multiplier %s made action %s useless", multiplier->getName().c_str(),
+                              action->getName().c_str());
                     break;
                 }
             }
@@ -786,13 +787,8 @@ ActionNode const& Engine::NodeTemplate(NextAction& next)
     return *node;
 }
 
-bool Engine::MultiplyAndPush(
-    std::vector<NextAction> const& actions,
-    float forceRelevance,
-    bool skipPrerequisites,
-    Event const& event,
-    char const* pushType
-)
+bool Engine::MultiplyAndPush(std::vector<NextAction> const& actions, float forceRelevance, bool skipPrerequisites,
+                             Event const& event, char const* pushType)
 {
     bool pushed = false;
 
@@ -1111,7 +1107,7 @@ std::vector<std::string> Engine::GetStrategies()
 
 void Engine::PushAgain(ActionNode* actionNode, float relevance, Event event)
 {
-    std::vector<NextAction> nextAction = { NextAction(actionNode->getName(), relevance) };
+    std::vector<NextAction> nextAction = {NextAction(actionNode->getName(), relevance)};
 
     MultiplyAndPush(nextAction, relevance, true, event, "again");
 
@@ -1379,7 +1375,7 @@ void TestProbe::Update(PlayerbotAI* botAI, uint32 delayMs)
              bot->GetName(), counts.updates, counts.internals, counts.passes, static_cast<uint32>(botAI->GetState()),
              bot->IsInCombat() ? 1 : 0, static_cast<uint32>(botAI->rpgInfo.GetStatus()), delayMs,
              botAI->HasStrategy("new rpg", BOT_STATE_NON_COMBAT) ? 1 : 0, bot->IsAlive() ? 1 : 0,
-             botAI->testConstraints, acts.empty() ? " none" : acts);
+             TestConstraints::Format(botAI->testConstraints), acts.empty() ? " none" : acts);
 }
 
 void TestProbe::Internal(PlayerbotAI* botAI)
