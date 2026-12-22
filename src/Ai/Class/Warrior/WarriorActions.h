@@ -96,10 +96,10 @@ MELEE_ACTION(CastWhirlwindAction, "whirlwind");
 MELEE_ACTION(CastPummelAction, "pummel");
 ENEMY_HEALER_ACTION(CastPummelOnEnemyHealerAction, "pummel");
 
-// Pummel for an Arms warrior (G5c, Playerbots.Tactics.Interrupt.ArmsPummel): it works in Berserker stance only, so
-// outside it the action swaps into the stance first (no kick that tick, the next tick's trigger finds the stance and
-// pummels; the battle stance trigger swaps back once nothing is left to kick). Possible only while the kick can follow:
-// the stance spell castable, pummel known and off cooldown, rage for it after the swap.
+// Pummel for an Arms warrior, its table's interrupt row (KC.239; first G5c's tactic): it works in Berserker stance
+// only, so outside it the action swaps into the stance first (no kick that tick, the next tick's trigger finds the
+// stance and pummels; the table's Form row swaps back once nothing is left to kick). Possible only while the kick can
+// follow: the stance spell castable, pummel known and off cooldown, rage for it after the swap.
 class CastPummelSwapAction : public CastPummelAction
 {
 public:

@@ -1573,6 +1573,80 @@ void TestWarriorSurvival()
                              (wrong.empty() ? std::string() : " (not: " + wrong.front() + ")"));
 }
 
+// KC.239: the warrior's interrupts. Arms bashes with a shield on, else swaps into Berserker Stance for Pummel, at its
+// target first, then at another caster; Fury has Shield Bash before Whirlwind beside its Pummel rows. A Form row of the
+// table takes the stance back below them
+std::vector<std::string> WarriorInterruptFaults(spec::TableView const& table)
+{
+    bool const arms = table.name == "arms";
+    std::vector<std::string_view> const wanted =
+        arms ? std::vector<std::string_view>{"shield bash", "pummel swap", "pummel swap on enemy healer"}
+             : std::vector<std::string_view>{"shield bash", "pummel", "pummel on enemy healer"};
+    std::string const name(table.name);
+    std::vector<std::string> wrong;
+    std::vector<std::string_view> found;
+    size_t last = 0;
+    size_t form = table.count;
+    for (size_t i = 0; i < table.count; ++i)
+    {
+        spec::Row const& row = table.rows[i];
+        if (row.kind == spec::Kind::Form && row.action == "battle stance")
+            form = i;
+        if (row.kind != spec::Kind::Interrupt)
+            continue;
+        found.push_back(row.action);
+        last = i;
+        spec::Who const who = row.action.ends_with(" on enemy healer") ? spec::Who::EnemyHealer : spec::Who::Target;
+        if (row.who != who || !row.instead.empty())
+            wrong.push_back(name + ": whose cast " + std::string(row.action) + " stops");
+        if (row.action != "shield bash")
+        {
+            if (row.needCount)
+                wrong.push_back(name + ": " + std::string(row.action) + " asks more than its action");
+            continue;
+        }
+        bool const shield =
+            row.needCount && row.needs[0].need == spec::Need::Wields && row.needs[0].gear == spec::Gear::Shield;
+        bool const stance =
+            arms ? row.needCount == 1
+                 : row.needCount == 2 && row.needs[1].need == spec::Need::NotKnows && row.needs[1].spell == "whirlwind";
+        if (!shield || !stance)
+            wrong.push_back(name + ": shield bash without its shield or outside its stance");
+    }
+    if (found != wanted)
+        wrong.push_back(name + ": the interrupt rows and their order");
+    if (form >= table.count || form < last)
+        wrong.push_back(name + ": no Form row below the interrupts takes the stance back");
+    return wrong;
+}
+
+void TestWarriorInterrupts()
+{
+    std::vector<std::string> wrong;
+    for (spec::TableView const& table : {warrior::ArmsTable.View(), warrior::FuryTable.View()})
+    {
+        for (std::string const& fault : WarriorInterruptFaults(table))
+            wrong.push_back(fault);
+        // the mutants: the swap or Pummel before Shield Bash, and a bash that asks for no shield
+        std::vector<spec::Row> rows(table.rows, table.rows + table.count);
+        size_t bash = 0;
+        while (bash < rows.size() && (rows[bash].kind != spec::Kind::Interrupt || rows[bash].action != "shield bash"))
+            ++bash;
+        if (bash + 1 >= rows.size())
+            continue;
+        spec::TableView mutant = table;
+        mutant.rows = rows.data();
+        std::swap(rows[bash], rows[bash + 1]);
+        bool const order = !WarriorInterruptFaults(mutant).empty();
+        std::swap(rows[bash], rows[bash + 1]);
+        rows[bash].needCount = 0;
+        Check(order && !WarriorInterruptFaults(mutant).empty(),
+              "warrior interrupts: both mutants are caught in " + std::string(table.name));
+    }
+    Check(wrong.empty(), "warrior interrupts: Shield Bash with a shield, then Pummel, by the swap for Arms" +
+                             (wrong.empty() ? std::string() : " (not: " + wrong.front() + ")"));
+}
+
 // KC.228: the paladin's survival. Retribution, Holy and offheal take Divine Shield first at critical health, Divine
 // Protection only while the shield is unknown, then Lay on Hands; Protection takes Divine Protection at low health,
 // Lay on Hands at critical and the shield only solo, its self-heals only solo. The heals under the shield are Spender
@@ -2495,6 +2569,7 @@ int main()
     TestHealYieldGate();
     TestSelfHealRows();
     TestWarriorSurvival();
+    TestWarriorInterrupts();
     TestPaladinSurvival();
     TestPaladinHold();
     TestPaladinIdle();

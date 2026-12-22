@@ -23,6 +23,11 @@ inline constexpr auto ArmsRows = spec::Rows(
     // Dispel: an enemy's magic shield broken before the approach (INTERFACE 15.13)
     spec::Dispel("shattering throw", spec::DispelOn::Enemy, spec::DispelType::Magic)
         .Instead("shattering throw trigger"),
+    // Interrupt (KC.239): Shield Bash works in Battle Stance, so with a shield on no swap is paid for; else Pummel
+    // after a swap into Berserker Stance (its action asks whether the rage survives), and the Form row takes the stance
+    // back
+    spec::Interrupt("shield bash").Requires(spec::Wields(spec::Gear::Shield)), spec::Interrupt("pummel swap"),
+    spec::Interrupt("pummel swap on enemy healer", spec::Who::EnemyHealer),
     // Move: the stance heads it, then Charge; walking is the role's node
     spec::Form("battle stance"), spec::MoveTool("charge", spec::Purpose::Close),
     // Flight (awareness AS12b): the move tools, the class's and the race's freeing tools, the hinders

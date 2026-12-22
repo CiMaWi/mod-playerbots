@@ -26,7 +26,8 @@ inline constexpr auto FuryRows = spec::Rows(
     // WARRIOR-03); at every level the shout against a pack (KC.243) and the Enrage for Enraged Regeneration (KC.242)
     spec::Defensive("retaliation", spec::HealthTier::Medium).Requires(NotKnows("whirlwind")), ShoutRows,
     BerserkerRageEnrage,
-    // Interrupt
+    // Interrupt: before Whirlwind the stance is Battle Stance, where Shield Bash works with a shield on (KC.239)
+    spec::Interrupt("shield bash").Requires(spec::Wields(spec::Gear::Shield), NotKnows("whirlwind")),
     spec::Interrupt("pummel"), spec::Interrupt("pummel on enemy healer", spec::Who::EnemyHealer),
     // Move: the stance heads it (a form comes before the approach, CF.41), then Charge from Battle Stance and
     // Intercept from Berserker Stance; walking is the role's node

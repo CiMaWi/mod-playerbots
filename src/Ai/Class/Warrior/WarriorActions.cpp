@@ -5,11 +5,12 @@
  */
 
 #include "WarriorActions.h"
+
 #include "AiFactory.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
-#include "ReachRule.h"
 
 namespace
 {
@@ -19,7 +20,8 @@ constexpr uint32 SPELL_ICE_BLOCK = 45438;
 constexpr uint32 SPELL_BLESSING_OF_PROTECTION = 41450;
 constexpr uint32 SPELL_VIGILANCE = 50720;
 constexpr uint32 SPELL_SHATTERING_THROW = 64382;
-}
+constexpr uint32 SPELL_STANCE_MASTERY = 12678;
+}  // namespace
 
 // The hold is the caller's: the table's Free row (CF.191) or the non-combat "fear sleep sap" line
 bool CastBerserkerRageAction::isUseful()
@@ -44,8 +46,7 @@ bool CastSunderArmorAction::isUseful()
                 continue;
             }
 
-            if (member->getClass() == CLASS_WARRIOR &&
-                PlayerbotAI::IsTank(member, false))
+            if (member->getClass() == CLASS_WARRIOR && PlayerbotAI::IsTank(member, false))
                 return false;
         }
     }
@@ -115,9 +116,8 @@ bool CastRetaliationAction::isUseful()
         if (attacker->IsCreature())
         {
             Creature* creature = attacker->ToCreature();
-            if (creature && (creature->IsClass(CLASS_WARRIOR)
-                || creature->IsClass(CLASS_ROGUE)
-                || creature->IsClass(CLASS_PALADIN)))
+            if (creature && (creature->IsClass(CLASS_WARRIOR) || creature->IsClass(CLASS_ROGUE) ||
+                             creature->IsClass(CLASS_PALADIN)))
             {
                 ++meleeAttackers;
             }
@@ -125,7 +125,7 @@ bool CastRetaliationAction::isUseful()
         else if (attacker->IsPlayer())
         {
             Player* playerAttacker = attacker->ToPlayer();
-            if (playerAttacker && PlayerbotAI::IsMelee(playerAttacker)) // Reuse existing Player melee check
+            if (playerAttacker && PlayerbotAI::IsMelee(playerAttacker))  // Reuse existing Player melee check
             {
                 ++meleeAttackers;
             }
@@ -151,8 +151,7 @@ Unit* CastShatteringThrowAction::GetTarget()
             continue;
 
         if (bot->IsWithinDistInMap(enemy, 25.0f) &&
-            (enemy->HasAura(SPELL_DIVINE_SHIELD) ||
-             enemy->HasAura(SPELL_ICE_BLOCK) ||
+            (enemy->HasAura(SPELL_DIVINE_SHIELD) || enemy->HasAura(SPELL_ICE_BLOCK) ||
              enemy->HasAura(SPELL_BLESSING_OF_PROTECTION)))
         {
             return enemy;
@@ -185,8 +184,7 @@ bool CastShatteringThrowAction::isUseful()
             continue;
 
         if (bot->IsWithinDistInMap(enemy, 25.0f) &&
-            (enemy->HasAura(SPELL_DIVINE_SHIELD) ||
-             enemy->HasAura(SPELL_ICE_BLOCK) ||
+            (enemy->HasAura(SPELL_DIVINE_SHIELD) || enemy->HasAura(SPELL_ICE_BLOCK) ||
              enemy->HasAura(SPELL_BLESSING_OF_PROTECTION)))
         {
             return true;
@@ -217,16 +215,20 @@ bool CastShatteringThrowAction::isPossible()
 
 namespace
 {
-// No swap into Berserker stance within this many seconds after the battle stance trigger swapped back: every swap
-// sheds the rage above Tactical Mastery's share, so a kick target that keeps starting casts must not flip the stance
+// No swap into Berserker stance within this many seconds after the battle stance row swapped back: every swap
+// sheds the rage above the share a change keeps, so a kick target that keeps starting casts must not flip the stance
 constexpr time_t PUMMEL_RESWAP_GUARD_SECONDS = 5;
 
-// Rage a stance change keeps, as the core's shapeshift handler computes it: Tactical Mastery's share (talent spells of
-// the warrior family with icon 139), 0 without the talent. The talent map is small and this runs only while a kick
-// trigger fires outside Berserker stance.
+// Rage a stance change keeps, as the core's shapeshift handler computes it: Stance Mastery's share (a trainer spell,
+// 10) and Tactical Mastery's (talent spells of the warrior family with icon 139, 15 at most). The talent map is small
+// and this runs only while an interrupt is due outside Berserker stance.
 uint32 RageKeptThroughStanceChange(Player* bot)
 {
     uint32 kept = 0;
+    if (bot->HasSpell(SPELL_STANCE_MASTERY))
+        if (SpellInfo const* const info = sSpellMgr->GetSpellInfo(SPELL_STANCE_MASTERY))
+            kept += bot->CalculateSpellDamage(bot, info, 0) * 10;
+
     for (auto const& [spellId, talent] : bot->GetTalentMap())
     {
         if (talent->State == PLAYERSPELL_REMOVED || !talent->IsInSpec(bot->GetActiveSpec()))
@@ -241,7 +243,7 @@ uint32 RageKeptThroughStanceChange(Player* bot)
 }
 
 // The kick can follow the swap: pummel known and ready, the rage it costs still there after the stance change
-// (min(rage, Tactical Mastery's share)), and no swap-back within the re-swap guard
+// (min(rage, the share the change keeps)), and no swap-back within the re-swap guard
 bool PummelSwapPossible(PlayerbotAI* botAI)
 {
     Player* const bot = botAI->GetBot();
