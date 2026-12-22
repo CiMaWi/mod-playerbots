@@ -340,6 +340,10 @@ private:
     bool Ask(Player* asker, Player* candidate, Trigger trigger, Planner::GoalsInputs const* askerInputs,
              FormAnswer const* again = nullptr, std::string_view* gate = nullptr);
     void Apply(FormAnswer const& answer);
+    // Groups-2 GR26b (GR.19): the lone `newcomer`, or the lone `other` it would form a group with (`group` null), is on
+    // a trip of its own to another continent than the group's stop, so they do not join. O(1): the board's mutex is
+    // taken only for a group and a newcomer on such a trip. The map thread of both bots, or the world thread
+    bool JoinsApart(Player* newcomer, Player* other, Group* group) const;
 
     QuestGroupBoard();
     ~QuestGroupBoard();

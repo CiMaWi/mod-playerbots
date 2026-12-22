@@ -204,13 +204,27 @@ inline bool IsClassQuest(Goals::Goal const& goal)
     return goal.kind == Goals::GoalKind::Quest && reason == ClassQuests::REASON_WORD;
 }
 
-// The map a member's trip of its own ends on, for Apart: the class quest's giver, the stone's bind. None for any other
-// goal: the group's share is the way to its stop, an errand's place may be unset
+// Whether a goal is the bot's own far route (its reasons begin route_far; once arrived the goal is the near route's)
+inline bool IsOwnFarRoute(Goals::Goal const& goal)
+{
+    return goal.kind == Goals::GoalKind::Quest && std::string_view(goal.reason).starts_with(Goals::ROUTE_FAR_REASON);
+}
+
+// The map a bot's trip of its own ends on, for Apart: the class quest's giver, its far route's first stop, the stone's
+// bind. None for any other goal: the group's share is the way to its stop, an errand's place may be unset
 inline std::optional<std::uint32_t> OwnTripMap(Goals::Goal const& goal)
 {
-    if (IsClassQuest(goal) || (goal.kind == Goals::GoalKind::Errand && Goals::HearthErrandReason(goal.reason)))
+    if (IsClassQuest(goal) || IsOwnFarRoute(goal) ||
+        (goal.kind == Goals::GoalKind::Errand && Goals::HearthErrandReason(goal.reason)))
         return goal.place.map;
     return std::nullopt;
+}
+
+// Whether a bot on a trip of its own (`own`) joins no group whose stop lies on `stop`; unknown (two lone bots, a group
+// without a plan yet): the group will plan where they stand (`here`, PlanMap)
+constexpr bool JoinsApart(std::optional<std::uint32_t> own, std::optional<std::uint32_t> stop, std::uint32_t here)
+{
+    return Apart(own, stop.value_or(here));
 }
 
 // The verdict on a member's own goal: a trip apart leaves whenever it was chosen (the group's stop may move away from

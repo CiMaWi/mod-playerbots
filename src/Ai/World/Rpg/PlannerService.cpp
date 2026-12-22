@@ -3386,6 +3386,10 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
                         inputs.snapshot.purpose && (inputs.snapshot.purposeKind == Goals::PURPOSE_KIND_QUESTING ||
                                                     inputs.snapshot.purposeKind == Goals::PURPOSE_KIND_COMPANY));
     }
+    // Groups-2 GR26b (GR.19): a bot on a trip of its own to another continent takes no request of a questing group here
+    for (Goals::JoinOffer& offer : inputs.situation.offers)
+        offer.apart = offer.kind == Goals::PURPOSE_KIND_ELITE &&
+                      QuestGroupRules::Apart(QuestGroupRules::OwnTripMap(current), offer.place.map);
     // Groups-2 GR16 (GR.9): a company member's own need whose wish is going passes the company gate (LeftToCompany)
     if (Group const* group = bot->GetGroup();
         group && inputs.snapshot.purpose && inputs.snapshot.purposeKind == Goals::PURPOSE_KIND_COMPANY)

@@ -1344,6 +1344,30 @@ char const* QuestGroupBoard::LeavesApart(uint64 member, uint32 map)
     return Planner::QuestGroupRules::Word(Planner::QuestGroupRules::Verdict::Apart);
 }
 
+bool QuestGroupBoard::JoinsApart(Player* newcomer, Player* other, Group* group) const
+{
+    auto const ownTrip = [](Player* bot) -> std::optional<uint32>
+    {
+        PlayerbotAI* const ai = GET_PLAYERBOT_AI(bot);
+        Planner::GoalApply::BotGoals const* const goals = ai ? ai->planner.goals.get() : nullptr;
+        return goals ? Planner::QuestGroupRules::OwnTripMap(goals->slot.Query()) : std::nullopt;
+    };
+    uint32 const here = newcomer->GetMapId();
+    std::optional<uint32> const own = ownTrip(newcomer);
+    if (!group)
+        return Planner::QuestGroupRules::JoinsApart(own, std::nullopt, here) ||
+               Planner::QuestGroupRules::JoinsApart(ownTrip(other), std::nullopt, here);
+    if (!own)
+        return false;
+    std::optional<uint32> stop;
+    {
+        std::lock_guard<std::mutex> lock(_state->mutex);
+        if (auto const found = _state->groups.find(group->GetGUID().GetCounter()); found != _state->groups.end())
+            stop = found->second.StopMap();
+    }
+    return Planner::QuestGroupRules::JoinsApart(own, stop, here);
+}
+
 bool QuestGroupBoard::FollowReach(uint32 group, float yards)
 {
     // A company's member asked before its first plan (a person's "follow me" at the join) makes the entry: its first
@@ -1933,6 +1957,9 @@ bool QuestGroupBoard::AskBotsSeen(Player* bot, Trigger cause, Planner::GoalsInpu
             return failed(2, "level");
         if (!FreeToQuest(other, group))
             return failed(3, "free");
+        // Before the seats: neither side may be on a trip of its own to another continent (groups-2 GR26b)
+        if (JoinsApart(bot, other, group))
+            return failed(4, "apart");
         int fit = 0;
         if (group)
         {
@@ -2071,6 +2098,9 @@ bool QuestGroupBoard::Ask(Player* asker, Player* candidate, Trigger trigger, Pla
     // An ask again is about a group (a lone side's inputs are read on its map thread only)
     if (again && (!group || newcomer != asker))
         return refuse("again");
+    // Groups-2 GR26b (GR.19): a refusal that writes nothing and takes no ask, as an interlude's
+    if (JoinsApart(newcomer, other, group))
+        return refuse("apart");
     uint64 const self = newcomer->GetGUID().GetRawValue();
     uint64 const side = group ? group->GetGUID().GetRawValue() : other->GetGUID().GetRawValue();
     uint32 const ref = group ? group->GetGUID().GetCounter() : other->GetGUID().GetCounter();
@@ -2490,6 +2520,8 @@ void QuestGroupBoard::Apply(FormAnswer const& answer)
             return count(&State::dropped);
         if (otherGroup)
             return askAgain(other);
+        if (JoinsApart(newcomer, other, nullptr))  // a trip begun while the job ran
+            return count(&State::dropped);
         // The asker forms the group and holds the game's leader flag, which decides nothing (WS.23)
         std::vector<Player*> const bots = answer.asker == answer.newcomer ? std::vector<Player*>{newcomer, other}
                                                                           : std::vector<Player*>{other, newcomer};
@@ -2522,7 +2554,7 @@ void QuestGroupBoard::Apply(FormAnswer const& answer)
         bool close = false;
         for (GroupReference* ref = group->GetFirstMember(); ref && !close; ref = ref->next())
             close = ref->GetSource() && ref->GetSource()->GetMap() == newcomer->GetMap();
-        if (!close || !group->AddMember(newcomer))
+        if (!close || JoinsApart(newcomer, nullptr, group) || !group->AddMember(newcomer))
             return count(&State::dropped);
         joined = group;
         uint32 const members = group->GetMembersCount();

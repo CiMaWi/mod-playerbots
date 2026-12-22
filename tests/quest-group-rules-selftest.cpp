@@ -1606,9 +1606,18 @@ void ApartTable()
               !IsClassQuest(goal(GoalKind::Quest, "route_far_other_map", 1)) &&
               !IsClassQuest(goal(GoalKind::Errand, "class_quest", 1)),
           "apart: the class quest is one also with the other map's suffix (w7's bots 201 and 580)");
-    Check(OwnTripMap(classFar) == 530u && OwnTripMap(stone) == 1u && OwnTripMap(sick) == 1u &&
-              !OwnTripMap(goal(GoalKind::Quest, "route", 1)) && !OwnTripMap(goal(GoalKind::Errand, "bags_full", 0)),
-          "apart: a trip of its own is the class quest's and the stone's, no share and no other errand");
+    Check(
+        OwnTripMap(classFar) == 530u && OwnTripMap(stone) == 1u && OwnTripMap(sick) == 1u &&
+            OwnTripMap(goal(GoalKind::Quest, "route_far_other_map", 0)) == 0u &&
+            OwnTripMap(goal(GoalKind::Quest, "route_far", 1)) == 1u && !OwnTripMap(goal(GoalKind::Quest, "route", 1)) &&
+            !OwnTripMap(goal(GoalKind::Quest, "route_other_map", 1)) &&
+            !OwnTripMap(goal(GoalKind::Errand, "bags_full", 0)),
+        "apart: a trip of its own is the class quest's, the far route's and the stone's, no share and no other errand");
+    Check(JoinsApart(0u, 1u, 0) && !JoinsApart(0u, 0u, 1) && JoinsApart(0u, std::nullopt, 1) &&
+              !JoinsApart(1u, std::nullopt, 1) && !JoinsApart(std::nullopt, 1u, 0) &&
+              !JoinsApart(0u, std::nullopt, 369),
+          "apart: a join is measured at the group's stop, without one where both stand; a bot whose trip goes to the "
+          "group's continent joins");
     Check(Apart(0u, 1u) && Apart(1u, 0u) && Apart(530u, 571u) && !Apart(1u, 1u) && !Apart(std::nullopt, 1u) &&
               !Apart(1u, std::nullopt) && !Apart(369u, 0u) && !Apart(0u, 36u),
           "apart: two continents; not one, not an unknown one, not an instance's");
@@ -1650,6 +1659,7 @@ void ApartTable()
     std::size_t moved = 0;
     std::size_t kept = 0;
     std::size_t refused = 0;
+    std::size_t joinedApart = 0;
     std::string first;
     for (int run = 0; run < 2000; ++run)
     {
@@ -1668,7 +1678,9 @@ void ApartTable()
             }
             else if (what == 1)
             {
-                bot.goal = goal(GoalKind::Quest, pick(0, 1) ? "class_quest" : "class_quest_other_map", to);
+                constexpr std::array<char const*, 4> TRIPS = {"class_quest", "class_quest_other_map", "route_far",
+                                                              "route_far_other_map"};
+                bot.goal = goal(GoalKind::Quest, TRIPS[static_cast<std::size_t>(pick(0, 3))], to);
                 bot.asMember = bot.member;
                 said = "class";
             }
@@ -1689,11 +1701,14 @@ void ApartTable()
             }
             else if (what == 3 && !bot.member)
             {
-                // A join while on a trip of its own (GR26b-2 asks the same test on both sides)
-                if (Apart(OwnTripMap(bot.goal), stop))
+                // A join while on a trip of its own, refused where its next tick would leave again. Without a stop the
+                // group plans where they stand (`to`)
+                if (JoinsApart(OwnTripMap(bot.goal), stop, to))
                     ++refused;
                 else
                 {
+                    stop = stop.value_or(to);
+                    joinedApart += Apart(OwnTripMap(bot.goal), stop) ? 1 : 0;
                     bot.member = true;
                     bot.asMember = false;
                 }
@@ -1729,6 +1744,7 @@ void ApartTable()
           "apart (invariant): no member holds a trip of its own on another continent than its group's "
           "stop; else the old verdict: " +
               first);
+    Check(joinedApart == 0, "apart (invariant): no bot joins a group it would leave apart at its next tick");
     Check(apart > 1000 && moved > 100 && kept > 1000 && refused > 100,
           "apart: the generator reached leaves, stops moved away, trips kept and joins refused");
 }
