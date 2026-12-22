@@ -620,7 +620,7 @@ inline bool ReadsOffer(Set set, std::uint32_t botCrew, std::uint32_t offerCrew)
 }
 // earnhour, read where the money hook feeds the income record (EarnFeed::OnMoney; nothing to apply or undo)
 inline bool ClosesEarnHour(Set set) { return (set & EARNHOUR) != 0; }
-// shortbound, read where the planner counts the no-option bound and times a fallback status (PlannerService.cpp;
+// shortbound, read where the planner counts the no-option bound and times a fallback status (PlannerRows.cpp;
 // nothing to apply or undo)
 inline bool BoundShortened(Set set) { return (set & SHORTBOUND) != 0; }
 // asplayer, read by the follow rules (LegReadableAI, FillFollowers): the bot is followed as a player (nothing to

@@ -913,8 +913,8 @@ void TestTakeAtNextUpdate()
           "aboard: waits while the bot fights");
 }
 
-// The set is 64 bits (ST27b): a bit no row takes yet, past the 32 of the old set, goes through every step that carries
-// a set as a low one does. Each step's type is checked too, since a 32-bit parameter would truncate without a warning
+// The set is two 64-bit words: a high bit of either goes through every step that carries a set as a low one does. Each
+// step's type is checked too, and that a Set does not convert to an integer
 void TestWidth()
 {
     static_assert(!std::is_convertible_v<Set, std::uint64_t> && !std::is_convertible_v<Set, std::uint32_t> &&
