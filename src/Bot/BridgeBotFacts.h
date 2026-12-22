@@ -57,7 +57,7 @@ struct BotFacts
     std::string guild;                                          // Empty: none
     std::vector<std::string> relatives;                         // None before the family plan (LC20)
     std::vector<std::string> before;  // LC20a: the background statements, in ordinal order (BotPastMgr)
-    std::vector<BotVisit> visits;                               // Where it has been, newest first (LC18e)
+    std::vector<BotVisit> visits;     // Where it has been, newest first (LC18e)
 };
 
 // False (facts reset) off the world thread, or for a guid that is not an online bot in the world.

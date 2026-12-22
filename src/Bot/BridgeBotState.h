@@ -193,11 +193,11 @@ struct BotStateItem
     uint32_t value = 0;
     uint32_t extra = 0;
     uint8_t code = 0;
-    std::string text;       // The record topics' sentence; empty for the others
-    std::string word;       // The row's word of [a-z_] beside its code (BridgeTexts::Lookups::ROW_*); empty for the
-                            // topics that keep a code only (inventory, quests, cooldowns, strategies, spells)
-    std::string side = {};  // LC18g: a place row's side word (BridgeTexts::Lookups::PLACE_SIDE_WORDS); empty for none
-    uint32_t event = 0;     // LC20a: a history row of a major event: its record event id; 0 for every other row
+    std::string text;         // The record topics' sentence; empty for the others
+    std::string word;         // The row's word of [a-z_] beside its code (BridgeTexts::Lookups::ROW_*); empty for the
+                              // topics that keep a code only (inventory, quests, cooldowns, strategies, spells)
+    std::string side = {};    // LC18g: a place row's side word (BridgeTexts::Lookups::PLACE_SIDE_WORDS); empty for none
+    uint32_t event = 0;       // LC20a: a history row of a major event: its record event id; 0 for every other row
     std::string colour = {};  // LC20a: that row's colour line (BotPastMgr); empty with an event: `coloured: false`
 };
 
