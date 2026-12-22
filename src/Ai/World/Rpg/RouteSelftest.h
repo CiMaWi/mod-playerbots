@@ -442,8 +442,13 @@ inline std::uint32_t Selftest(TravelGraph const& graph, std::vector<std::string>
 
     // f) Determinism and A* = Dijkstra on 50 random pairs (fixed seed), every flight node known, transports allowed,
     //    both teams, the hearth ready or cooling
+    //    Pairs are drawn from the nodes the tier keeps open: a closed one has no link
+    std::vector<std::uint32_t> openNodes;
+    for (std::uint32_t index = 0; index < graph.NodeCount(); ++index)
+        if (!graph.IsClosed(index))
+            openNodes.push_back(index);
     std::mt19937 random(20261109u);
-    std::uniform_int_distribution<std::uint32_t> anyNode(0, static_cast<std::uint32_t>(graph.NodeCount() - 1));
+    std::uniform_int_distribution<std::uint32_t> anyNode(0, static_cast<std::uint32_t>(openNodes.size() - 1));
     std::uint32_t pairs = 0;
     std::uint32_t mismatches = 0;
     std::uint32_t unstable = 0;
@@ -456,8 +461,8 @@ inline std::uint32_t Selftest(TravelGraph const& graph, std::vector<std::string>
     { return std::chrono::duration<double, std::micro>(Clock::now() - since).count(); };
     for (std::uint32_t i = 0; i < 50; ++i)
     {
-        TravelGraphNode const& a = graph.GetNode(anyNode(random));
-        TravelGraphNode const& b = graph.GetNode(anyNode(random));
+        TravelGraphNode const& a = graph.GetNode(openNodes[anyNode(random)]);
+        TravelGraphNode const& b = graph.GetNode(openNodes[anyNode(random)]);
         Snapshot traveller = human;
         traveller.position = {a.mapId, a.x, a.y, a.z};
         traveller.team = static_cast<std::uint8_t>(i % 2);
@@ -524,8 +529,8 @@ inline std::uint32_t Selftest(TravelGraph const& graph, std::vector<std::string>
     bool twoLegs = false;
     for (std::uint32_t i = 0; i < 600 && !(chained && twoLegs); ++i)
     {
-        TravelGraphNode const& a = graph.GetNode(anyNode(fareRandom));
-        TravelGraphNode const& b = graph.GetNode(anyNode(fareRandom));
+        TravelGraphNode const& a = graph.GetNode(openNodes[anyNode(fareRandom)]);
+        TravelGraphNode const& b = graph.GetNode(openNodes[anyNode(fareRandom)]);
         Request request{spender, {b.mapId, b.x, b.y, b.z}};
         request.snapshot.position = {a.mapId, a.x, a.y, a.z};
         request.snapshot.team = static_cast<std::uint8_t>(i % 2);
@@ -618,6 +623,70 @@ inline std::uint32_t Selftest(TravelGraph const& graph, std::vector<std::string>
                         (around.ok ? describe(around) : std::string(FailureWord(around.failure))));
     }
 
+    // l) Without the mesh's word (an estimate's request) walks off the graph are proposed by distance alone (WT56):
+    //    from Thunder Bluff's foot to its mesa (53 yd across, 68 yd up) and back, the route is one direct walk priced
+    //    as a run over its distance. From the elevator scenario's start (74 yd across, 66 yd up) both ends are at
+    //    nodes: the route is graph links. Without the direct walk the route runs through nodes or there is none; a
+    //    goal beyond DIRECT_YARDS is no direct walk
+    Point const bluffFoot{1, -1290.7f, 172.0f, 67.4f};
+    Point const liftStart{1, -1279.9f, 195.38f, 69.44f};
+    Point const bluffTop{1, -1274.74f, 121.51f, 134.98f};
+    Snapshot climber;
+    climber.position = bluffFoot;
+    climber.team = 1;
+    climber.level = 10;
+    climber.money = 10000;
+    climber.allowTransport = true;
+    auto const directWalk = [](Result const& route)
+    {
+        return route.ok && route.legs.size() == 1 && route.legs.front().type == LegType::Walk &&
+               route.legs.front().nodes.empty();
+    };
+    Result const climbed = Search(graph, Request{climber, bluffTop}, StuckEdges{}, aStar);
+    check(directWalk(climbed), "l) Thunder Bluff foot -> mesa is not one direct walk");
+    notes.push_back("l) Thunder Bluff foot -> mesa: " +
+                    (climbed.ok ? describe(climbed) : std::string(FailureWord(climbed.failure))));
+    Snapshot onTop = climber;
+    onTop.position = bluffTop;
+    check(directWalk(Search(graph, Request{onTop, bluffFoot}, StuckEdges{}, aStar)),
+          "l) Thunder Bluff mesa -> foot is not one direct walk");
+    climber.position = liftStart;
+    Result const lifted = Search(graph, Request{climber, bluffTop}, StuckEdges{}, aStar);
+    check(lifted.ok && !directWalk(lifted), "l) the elevator scenario's start -> mesa, both at nodes: a direct walk");
+    check(std::fabs(WalkSeconds(liftStart, bluffTop, 7.0f) - Distance(liftStart, bluffTop) / 7.0f) < 0.01f,
+          "l) a walk off the graph is priced by more than its distance");
+    climber.position = bluffFoot;
+    Request refusedDirect{climber, bluffTop};
+    RefuseWalk(refusedDirect, bluffFoot, bluffTop);  // the record's walk entry of the direct walk
+    Result const around = Search(graph, refusedDirect, StuckEdges{}, aStar);
+    check(!directWalk(around), "l) without the direct walk the route still walks directly");
+    notes.push_back("l) Thunder Bluff foot -> mesa without the direct walk: " +
+                    (around.ok ? describe(around) : std::string(FailureWord(around.failure))));
+    check(!directWalk(Search(graph, Request{climber, {1, bluffFoot.x + 150.0f, bluffFoot.y, bluffFoot.z}}, StuckEdges{},
+                             aStar)),
+          "l) a goal 150 yd off is one direct walk");
+    // l) With the mesh's word (DirectChoice, PA.26 item 2: a search bounded at GoTo::ApproachBound on the bot's map
+    //    thread) the walk is direct only where that search found the way, priced by its walked yards; without one the
+    //    graph decides
+    climber.position = bluffFoot;
+    Request measured{climber, bluffTop};
+    measured.direct = {true, 90.0f};
+    Result const measuredWalk = Search(graph, measured, StuckEdges{}, aStar);
+    check(directWalk(measuredWalk), "l) a direct walk the mesh measured at 90 yd is not one direct walk");
+    Request dearer{climber, bluffTop};
+    dearer.direct = {true, 300.0f};
+    Result const dear = Search(graph, dearer, StuckEdges{}, aStar);
+    check(dear.ok && (!directWalk(dear) || dear.totalSeconds > measuredWalk.totalSeconds + 20.0f),
+          "l) a direct walk is not priced by the mesh's walked yards");
+    notes.push_back("l) Thunder Bluff foot -> mesa, the direct walk measured 300 yd: " +
+                    (dear.ok ? describe(dear) : std::string(FailureWord(dear.failure))));
+    Request farRound{climber, bluffTop};
+    farRound.direct = {true, std::nullopt};
+    Result const round = Search(graph, farRound, StuckEdges{}, aStar);
+    check(!directWalk(round), "l) a direct walk the mesh found no way for within its bound is still walked directly");
+    notes.push_back("l) Thunder Bluff foot -> mesa, no direct walk within the bound: " +
+                    (round.ok ? describe(round) : std::string(FailureWord(round.failure))));
+
     // k) Fly legs (WU10) over made-up flat height maps (ground 100 yd, open but where named) around Hellfire Peninsula
     //    (Honor Hold -> Thrallmar) and the Borean Tundra (Valiance Keep -> Fizzcrank Airstrip); the same request's
     //    ground route is the reference
@@ -637,6 +706,19 @@ inline std::uint32_t Selftest(TravelGraph const& graph, std::vector<std::string>
                    valianceKeep.mapId == FLY_MAP_NORTHREND && fizzcrank.mapId == FLY_MAP_NORTHREND,
                "k) fixture nodes on Outland and Northrend"))
         return checks;
+    auto const closedAt = [&graph](Point const& at)
+    {
+        std::vector<std::uint32_t> const nearest = graph.NearestNodes(at.mapId, at.x, at.y, at.z, 1);
+        return !nearest.empty() && graph.IsClosed(nearest.front());
+    };
+    if (closedAt(honorHold) || closedAt(thrallmar))
+    {
+        notes.push_back("k) closed at this tier");
+        return checks;
+    }
+    bool const northrendClosed = closedAt(valianceKeep) || closedAt(fizzcrank);
+    if (northrendClosed)
+        notes.push_back("k) Northrend closed at this tier");
     auto const groundMap = [](Point const& a, Point const& b, std::function<bool(float, float)> const& openAt,
                               std::function<float(float, float)> const& groundAt)
     {
@@ -763,7 +845,8 @@ inline std::uint32_t Selftest(TravelGraph const& graph, std::vector<std::string>
     // walkers' seconds and legs summed, to compare builds)
     std::vector<std::uint32_t> flyNodes;
     for (std::uint32_t index = 0; index < graph.NodeCount(); ++index)
-        if (graph.GetNode(index).mapId == FLY_MAP_OUTLAND || graph.GetNode(index).mapId == FLY_MAP_NORTHREND)
+        if (!graph.IsClosed(index) &&
+            (graph.GetNode(index).mapId == FLY_MAP_OUTLAND || graph.GetNode(index).mapId == FLY_MAP_NORTHREND))
             flyNodes.push_back(index);
     if (check(!flyNodes.empty(), "k) no nodes on Outland and Northrend"))
     {
@@ -983,42 +1066,46 @@ inline std::uint32_t Selftest(TravelGraph const& graph, std::vector<std::string>
     atSpot.snapshot.position = {FLY_MAP_OUTLAND, spotAt.x + 3.0f, spotAt.y, spotAt.z};
     offBeyond(atSpot, spotted, "the bot at the spot, unable to take off");
 
-    // Dalaran on the shipped graph (WU11b fix 7): the walk from Runeweaver Square to Wintergarde Keep steps down from
-    // the city to Crystalsong Forest, which no bot can walk. Over a flat map (ground 150 yd) with the takeoff spot of
-    // Krasus' Landing (taxi node 310) the bot walks there straight and flies from it
-    Point const runeweaver{FLY_MAP_NORTHREND, 5818.7f, 642.9f, 647.9f};
-    Point const wintergarde{FLY_MAP_NORTHREND, 3712.4f, -694.9f, 215.4f};
-    Point const krasus{FLY_MAP_NORTHREND, 5813.9f, 449.1f, 658.8f};
-    Snapshot dalaran = rider;
-    dalaran.position = runeweaver;
-    dalaran.level = 77;
-    dalaran.flyNorthrend = true;
-    dalaran.takeoffHere = false;
-    Request const fromDalaran{dalaran, wintergarde};
-    FlightRules::HeightMap crystalsongMap =
-        groundMap(runeweaver, wintergarde, open, [](float, float) { return 150.0f; });
-    Params crystalsong;
-    crystalsong.flightMaps = mapSet({crystalsongMap});
-    crystalsongMap.takeoffs.push_back({krasus.x, krasus.y, krasus.z});
-    Params landing;
-    landing.flightMaps = mapSet({crystalsongMap});
-    Result const dalaranBare = Search(graph, fromDalaran, StuckEdges{}, crystalsong);
-    Result const dalaranFlown = Search(graph, fromDalaran, StuckEdges{}, landing);
-    // Without the spot, a fly leg on the platform is an air link from a node the build marked outdoors
-    Leg const* bare = flyLeg(dalaranBare);
-    check(!bare || FlyEnd(crystalsongMap, bare->from) ||
-              (bare->air && !bare->nodes.empty() && graph.GetNode(bare->nodes.front()).outdoor == 1),
-          "k) Dalaran without a takeoff spot: a platform fly leg is no air link from an outdoor node");
-    notes.push_back(std::string("k) Runeweaver Square -> Wintergarde without a takeoff spot: ") +
-                    (dalaranBare.ok ? describe(dalaranBare) : FailureWord(dalaranBare.failure)));
-    if (sound(dalaranFlown, fromDalaran, "k) Runeweaver Square -> Wintergarde via Krasus' Landing"))
+    if (!northrendClosed)
     {
-        check(viaSpot(dalaranFlown, 0, 1) && same(dalaranFlown.legs[0].from, runeweaver) &&
-                  same(dalaranFlown.legs[0].to, krasus) && same(dalaranFlown.legs[1].from, krasus),
-              "k) Dalaran: the bot does not walk to Krasus' Landing and fly from there");
-        if (viaSpot(dalaranFlown, 0, 1))
-            notes.push_back("k) Dalaran: walk " + num(dalaranFlown.legs[0].seconds) + " s to Krasus' Landing, fly " +
-                            num(dalaranFlown.legs[1].seconds) + " s, " + num(dalaranFlown.totalSeconds) + " s in all");
+        // Dalaran on the shipped graph (WU11b fix 7): the walk from Runeweaver Square to Wintergarde Keep steps down
+        // from the city to Crystalsong Forest, which no bot can walk. Over a flat map (ground 150 yd) with the takeoff
+        // spot of Krasus' Landing (taxi node 310) the bot walks there straight and flies from it
+        Point const runeweaver{FLY_MAP_NORTHREND, 5818.7f, 642.9f, 647.9f};
+        Point const wintergarde{FLY_MAP_NORTHREND, 3712.4f, -694.9f, 215.4f};
+        Point const krasus{FLY_MAP_NORTHREND, 5813.9f, 449.1f, 658.8f};
+        Snapshot dalaran = rider;
+        dalaran.position = runeweaver;
+        dalaran.level = 77;
+        dalaran.flyNorthrend = true;
+        dalaran.takeoffHere = false;
+        Request const fromDalaran{dalaran, wintergarde};
+        FlightRules::HeightMap crystalsongMap =
+            groundMap(runeweaver, wintergarde, open, [](float, float) { return 150.0f; });
+        Params crystalsong;
+        crystalsong.flightMaps = mapSet({crystalsongMap});
+        crystalsongMap.takeoffs.push_back({krasus.x, krasus.y, krasus.z});
+        Params landing;
+        landing.flightMaps = mapSet({crystalsongMap});
+        Result const dalaranBare = Search(graph, fromDalaran, StuckEdges{}, crystalsong);
+        Result const dalaranFlown = Search(graph, fromDalaran, StuckEdges{}, landing);
+        // Without the spot, a fly leg on the platform is an air link from a node the build marked outdoors
+        Leg const* bare = flyLeg(dalaranBare);
+        check(!bare || FlyEnd(crystalsongMap, bare->from) ||
+                  (bare->air && !bare->nodes.empty() && graph.GetNode(bare->nodes.front()).outdoor == 1),
+              "k) Dalaran without a takeoff spot: a platform fly leg is no air link from an outdoor node");
+        notes.push_back(std::string("k) Runeweaver Square -> Wintergarde without a takeoff spot: ") +
+                        (dalaranBare.ok ? describe(dalaranBare) : FailureWord(dalaranBare.failure)));
+        if (sound(dalaranFlown, fromDalaran, "k) Runeweaver Square -> Wintergarde via Krasus' Landing"))
+        {
+            check(viaSpot(dalaranFlown, 0, 1) && same(dalaranFlown.legs[0].from, runeweaver) &&
+                      same(dalaranFlown.legs[0].to, krasus) && same(dalaranFlown.legs[1].from, krasus),
+                  "k) Dalaran: the bot does not walk to Krasus' Landing and fly from there");
+            if (viaSpot(dalaranFlown, 0, 1))
+                notes.push_back("k) Dalaran: walk " + num(dalaranFlown.legs[0].seconds) +
+                                " s to Krasus' Landing, fly " + num(dalaranFlown.legs[1].seconds) + " s, " +
+                                num(dalaranFlown.totalSeconds) + " s in all");
+        }
     }
 
     // A hop under 150 yd stays on the ground, straight (90 yd) or through nodes (140 yd), without a flight search
@@ -1064,86 +1151,26 @@ inline std::uint32_t Selftest(TravelGraph const& graph, std::vector<std::string>
                                         })});
     walksAsGround(hellfire, ringed, "a void-ringed goal", true);
 
-    // Northrend: without Cold Weather Flying the snapshot allows no flying there; with it the tundra is flown
-    Params both;
-    both.flightMaps = mapSet({flatMap(honorHold, thrallmar, open), flatMap(valianceKeep, fizzcrank, open)});
-    Snapshot northerner = rider;
-    northerner.position = valianceKeep;
-    Request const borean{northerner, fizzcrank};
-    Result const noColdWeather = Search(graph, borean, StuckEdges{}, both);
-    if (sound(noColdWeather, borean, "k) Valiance Keep -> Fizzcrank without Cold Weather Flying"))
-        check(legCount(noColdWeather, LegType::Fly) == 0 && noColdWeather.flightSearches == 0,
-              "k) Northrend without Cold Weather Flying: a fly leg");
-    Request coldWeather = borean;
-    coldWeather.snapshot.flyNorthrend = true;
-    Result const flownNorth = Search(graph, coldWeather, StuckEdges{}, both);
-    if (sound(flownNorth, coldWeather, "k) Valiance Keep -> Fizzcrank with Cold Weather Flying") && noColdWeather.ok)
-        check(legCount(flownNorth, LegType::Fly) == 1 && flownNorth.totalSeconds < noColdWeather.totalSeconds,
-              "k) Northrend with Cold Weather Flying: no quicker fly leg");
-
-    // l) Without the mesh's word (an estimate's request) walks off the graph are proposed by distance alone (WT56):
-    //    from Thunder Bluff's foot to its mesa (53 yd across, 68 yd up) and back, the route is one direct walk priced
-    //    as a run over its distance. From the elevator scenario's start (74 yd across, 66 yd up) both ends are at
-    //    nodes: the route is graph links. Without the direct walk the route runs through nodes or there is none; a
-    //    goal beyond DIRECT_YARDS is no direct walk
-    Point const bluffFoot{1, -1290.7f, 172.0f, 67.4f};
-    Point const liftStart{1, -1279.9f, 195.38f, 69.44f};
-    Point const bluffTop{1, -1274.74f, 121.51f, 134.98f};
-    Snapshot climber;
-    climber.position = bluffFoot;
-    climber.team = 1;
-    climber.level = 10;
-    climber.money = 10000;
-    climber.allowTransport = true;
-    auto const directWalk = [](Result const& route)
+    if (!northrendClosed)
     {
-        return route.ok && route.legs.size() == 1 && route.legs.front().type == LegType::Walk &&
-               route.legs.front().nodes.empty();
-    };
-    Result const climbed = Search(graph, Request{climber, bluffTop}, StuckEdges{}, aStar);
-    check(directWalk(climbed), "l) Thunder Bluff foot -> mesa is not one direct walk");
-    notes.push_back("l) Thunder Bluff foot -> mesa: " +
-                    (climbed.ok ? describe(climbed) : std::string(FailureWord(climbed.failure))));
-    Snapshot onTop = climber;
-    onTop.position = bluffTop;
-    check(directWalk(Search(graph, Request{onTop, bluffFoot}, StuckEdges{}, aStar)),
-          "l) Thunder Bluff mesa -> foot is not one direct walk");
-    climber.position = liftStart;
-    Result const lifted = Search(graph, Request{climber, bluffTop}, StuckEdges{}, aStar);
-    check(lifted.ok && !directWalk(lifted), "l) the elevator scenario's start -> mesa, both at nodes: a direct walk");
-    check(std::fabs(WalkSeconds(liftStart, bluffTop, 7.0f) - Distance(liftStart, bluffTop) / 7.0f) < 0.01f,
-          "l) a walk off the graph is priced by more than its distance");
-    climber.position = bluffFoot;
-    Request refusedDirect{climber, bluffTop};
-    RefuseWalk(refusedDirect, bluffFoot, bluffTop);  // the record's walk entry of the direct walk
-    Result const around = Search(graph, refusedDirect, StuckEdges{}, aStar);
-    check(!directWalk(around), "l) without the direct walk the route still walks directly");
-    notes.push_back("l) Thunder Bluff foot -> mesa without the direct walk: " +
-                    (around.ok ? describe(around) : std::string(FailureWord(around.failure))));
-    check(!directWalk(Search(graph, Request{climber, {1, bluffFoot.x + 150.0f, bluffFoot.y, bluffFoot.z}}, StuckEdges{},
-                             aStar)),
-          "l) a goal 150 yd off is one direct walk");
-    // l) With the mesh's word (DirectChoice, PA.26 item 2: a search bounded at GoTo::ApproachBound on the bot's map
-    //    thread) the walk is direct only where that search found the way, priced by its walked yards; without one the
-    //    graph decides
-    climber.position = bluffFoot;
-    Request measured{climber, bluffTop};
-    measured.direct = {true, 90.0f};
-    Result const measuredWalk = Search(graph, measured, StuckEdges{}, aStar);
-    check(directWalk(measuredWalk), "l) a direct walk the mesh measured at 90 yd is not one direct walk");
-    Request dearer{climber, bluffTop};
-    dearer.direct = {true, 300.0f};
-    Result const dear = Search(graph, dearer, StuckEdges{}, aStar);
-    check(dear.ok && (!directWalk(dear) || dear.totalSeconds > measuredWalk.totalSeconds + 20.0f),
-          "l) a direct walk is not priced by the mesh's walked yards");
-    notes.push_back("l) Thunder Bluff foot -> mesa, the direct walk measured 300 yd: " +
-                    (dear.ok ? describe(dear) : std::string(FailureWord(dear.failure))));
-    Request farRound{climber, bluffTop};
-    farRound.direct = {true, std::nullopt};
-    Result const round = Search(graph, farRound, StuckEdges{}, aStar);
-    check(!directWalk(round), "l) a direct walk the mesh found no way for within its bound is still walked directly");
-    notes.push_back("l) Thunder Bluff foot -> mesa, no direct walk within the bound: " +
-                    (round.ok ? describe(round) : std::string(FailureWord(round.failure))));
+        // Northrend: without Cold Weather Flying the snapshot allows no flying there; with it the tundra is flown
+        Params both;
+        both.flightMaps = mapSet({flatMap(honorHold, thrallmar, open), flatMap(valianceKeep, fizzcrank, open)});
+        Snapshot northerner = rider;
+        northerner.position = valianceKeep;
+        Request const borean{northerner, fizzcrank};
+        Result const noColdWeather = Search(graph, borean, StuckEdges{}, both);
+        if (sound(noColdWeather, borean, "k) Valiance Keep -> Fizzcrank without Cold Weather Flying"))
+            check(legCount(noColdWeather, LegType::Fly) == 0 && noColdWeather.flightSearches == 0,
+                  "k) Northrend without Cold Weather Flying: a fly leg");
+        Request coldWeather = borean;
+        coldWeather.snapshot.flyNorthrend = true;
+        Result const flownNorth = Search(graph, coldWeather, StuckEdges{}, both);
+        if (sound(flownNorth, coldWeather, "k) Valiance Keep -> Fizzcrank with Cold Weather Flying") &&
+            noColdWeather.ok)
+            check(legCount(flownNorth, LegType::Fly) == 1 && flownNorth.totalSeconds < noColdWeather.totalSeconds,
+                  "k) Northrend with Cold Weather Flying: no quicker fly leg");
+    }
     return checks;
 }
 }  // namespace TravelRoute

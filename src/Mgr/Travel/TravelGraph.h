@@ -405,6 +405,8 @@ public:
     // it. The rides the loader left out for having no crossing (commands and the load lines only)
     TravelCrossing::Index const& Crossings() const { return _crossings; }
     std::span<TravelRideLeftOut const> RidesLeftOut() const { return _ridesLeftOut; }
+    // A node in a place the tier keeps closed: it keeps its name and place and has no link
+    bool IsClosed(std::uint32_t index) const { return index < _closed.size() && _closed[index]; }
 
     std::span<TravelGraphLink const> LinksOf(std::uint32_t index) const
     {
@@ -709,6 +711,7 @@ private:
     std::vector<TravelGraphArrival> _arrivals;
     TravelCrossing::Index _crossings;
     std::vector<TravelRideLeftOut> _ridesLeftOut;
+    std::vector<bool> _closed;  // by node index; empty while nothing is closed
     TravelGraphStats _stats;
     std::string _round;  // playerbots_travelnode_round.name
 
@@ -842,16 +845,16 @@ public:
         for (std::uint32_t index = 0; index < _nodes.size(); ++index)
             _indexOfId[_nodes[index].id] = index;
 
-        std::vector<bool> closed;
+        _closed.clear();
         if (!_locks.Empty())
         {
-            closed.resize(_nodes.size());
+            _closed.resize(_nodes.size());
             for (std::uint32_t index = 0; index < _nodes.size(); ++index)
             {
                 TravelGraphNode const& node = _nodes[index];
                 std::uint32_t const zone = _zoneOf && _locks.HasClosedZones(node.mapId) ? _zoneOf(node) : 0;
-                closed[index] = !_locks.PlaceOpen(node.mapId, zone, node.x, node.y);
-                _stats.lockedNodes += closed[index] ? 1 : 0;
+                _closed[index] = !_locks.PlaceOpen(node.mapId, zone, node.x, node.y);
+                _stats.lockedNodes += _closed[index] ? 1 : 0;
             }
         }
 
@@ -865,7 +868,7 @@ public:
                 ++_stats.skippedLinks;
                 continue;
             }
-            if (!closed.empty() && (closed[from] || closed[to] || !LinkObjectOpen(row)))
+            if (!_closed.empty() && (_closed[from] || _closed[to] || !LinkObjectOpen(row)))
             {
                 _leftOutLinks.push_back(LinkKey(row.fromId, row.toId));
                 ++_stats.lockedLinks;
@@ -1060,6 +1063,7 @@ public:
         graph._taxiPaths = std::move(_taxiPaths);
         graph._crossings = std::move(_crossings);
         graph._ridesLeftOut = std::move(_ridesLeftOut);
+        graph._closed = std::move(_closed);
         graph._stats = _stats;
         graph.BuildGrid();
         graph.BuildWaitStops();
@@ -1262,6 +1266,7 @@ private:
     std::vector<CrossingRow> _crossingRows;
     TravelCrossing::Index _crossings;
     std::vector<TravelRideLeftOut> _ridesLeftOut;
+    std::vector<bool> _closed;
     ContentLocks::LockSet _locks;
     ZoneOf _zoneOf;
     // LinkKey of each link the tier closed or the loader left out (LeaveOut), sorted: their points go too

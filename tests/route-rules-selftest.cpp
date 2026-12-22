@@ -3154,6 +3154,29 @@ int main(int argc, char** argv)
     checks += timed("costs", CostsSelftest(graph, everyNode, failures, notes));
     auto const selftestMs =
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+    // The route checks again on the graph with tier 1's closed places (PB49): `playerbots route selftest` runs on the
+    // server's own locks, so it has to pass at every tier. Its count stands apart from the first run's
+    TravelGraph locked;
+    std::vector<std::string> lockedFailures;
+    std::vector<std::string> lockedNotes;
+    std::uint32_t lockedChecks = 0;
+    if (!TravelGraphSql::Load(root, dbcDir, locked, info, error, graphDir, TravelGraphSql::TierOne(),
+                              TravelGraphSql::TestZone))
+    {
+        std::cout << "route-rules-selftest: build with tier 1 failed: " << error << "\n";
+        return 2;
+    }
+    lockedChecks += TravelRoute::Selftest(locked, lockedFailures, lockedNotes);
+    lockedChecks += TravelRoute::ServiceSelftest(locked, lockedFailures, lockedNotes);
+    lockedChecks += TravelPlaces::Selftest(locked, lockedFailures, lockedNotes);
+    timed("tier1", 0);
+    for (std::string const& note : lockedNotes)
+        if (note.find("closed at this tier") != std::string::npos)
+            std::cout << "  tier 1: " << note << "\n";
+    for (std::string const& failure : lockedFailures)
+        std::cout << "FAIL: tier 1: " << failure << "\n";
+    std::cout << "tier 1: " << (lockedChecks - lockedFailures.size()) << "/" << lockedChecks << " passed\n";
+
     std::cout << "parts: " << parts << "\n";
     for (std::string const& note : notes)
         std::cout << "  " << note << "\n";
@@ -3161,5 +3184,5 @@ int main(int argc, char** argv)
         std::cout << "FAIL: " << failure << "\n";
     std::cout << "route-rules-selftest: " << (checks - failures.size()) << "/" << checks << " passed (checks in "
               << selftestMs << " ms)\n";
-    return failures.empty() ? 0 : 1;
+    return failures.empty() && lockedFailures.empty() ? 0 : 1;
 }
