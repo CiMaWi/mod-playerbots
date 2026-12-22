@@ -832,19 +832,26 @@ AwarenessRules::AssistClauses ClausesOf(Creature const* callee, Creature const* 
     return clauses;
 }
 
-// The engine's part of one call (Creature::CallAssistance, AnyAssistCreatureInRangeCheck): whether `callee` would
-// assist `caller` against the bot, and whether the one that calls sees it (`sight`: the caller, or the bot when the
-// target calls from the bot's place). AU5b: the one engine test of the call, asked per pair by the chain
+// The engine's part of one call (Creature::CallAssistance, AnyAssistCreatureInRangeCheck) without its sight: whether
+// `callee` would assist `caller` against the bot
 // AU5c (AU.15): asked as if the bot were seen. The engine answers first; only a refusal of a `hidden` bot (stealth or
 // invisibility, which its attack breaks before the call) is asked again by the clauses with the sight clause unhidden.
 // A core change to CanAssistTo can make that second answer drift only for a hidden bot, never for a seen one
+bool AnswersUnsighted(Creature const* caller, Creature const* callee, Player const* bot, bool hidden)
+{
+    return callee->CanAssistTo(caller, bot) ||
+           (hidden && AwarenessRules::AnswersAsSeen(ClausesOf(callee, caller, bot), true));
+}
+
+// AU5b: the one engine test of the call, asked per pair by the chain: that, and whether the one that calls sees it
+// (`sight`: the caller, or the bot when the target calls from the bot's place)
 bool AnswersCall(Creature const* caller, Creature const* callee, WorldObject const* sight, Player const* bot,
                  bool hidden)
 {
-    bool const answers = callee->CanAssistTo(caller, bot) ||
-                         (hidden && AwarenessRules::AnswersAsSeen(ClausesOf(callee, caller, bot), true));
-    return answers && sight->IsWithinLOSInMap(callee);
+    return AnswersUnsighted(caller, callee, bot, hidden) && sight->IsWithinLOSInMap(callee);
 }
+
+bool Hidden(Player const* bot) { return bot->HasStealthAura() || bot->HasInvisibilityAura(); }
 
 // The engine's questions on the place test's answers (AwarenessRules::CallChain): the target's call at its place, and
 // with `reach` Chain (AU5b, AU.15, the take) every creature the calls reach from there and from the bot's place when
@@ -873,7 +880,7 @@ AwarenessRules::UnitList JoinersIn(Player* bot, Picture const& picture, std::int
         }
         return creatures[at];
     };
-    bool const hidden = bot->HasStealthAura() || bot->HasInvisibilityAura();
+    bool const hidden = Hidden(bot);
     auto asks = [&](std::int16_t callerRef, std::int16_t calleeRef, bool atBot)
     {
         Creature const* caller = creatureAt(callerRef);
@@ -1337,6 +1344,17 @@ constexpr float SAFE_RADIUS_MAX = 6.0f * AwarenessRules::RING_STEP_YARDS;
 }  // namespace
 
 Picture const& Look(PlayerbotAI* botAI) { return Read(botAI, false); }
+
+bool OnPath(Creature const* creature)
+{
+    return MotionOf(creature, true, creature->GetMotionMaster()->GetCurrentMovementGeneratorType()) == Motion::Path;
+}
+
+bool Answers(Player const* bot, Creature const* caller, Creature const* callee)
+{
+    return caller && callee && !caller->IsPet() && !caller->IsCharmed() &&
+           AnswersUnsighted(caller, callee, bot, Hidden(bot));
+}
 
 void Snapshot(PlayerbotAI* botAI, Player* subject, Store& into)
 {

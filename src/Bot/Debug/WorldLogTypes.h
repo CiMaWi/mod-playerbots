@@ -119,9 +119,13 @@ enum class DecisionKind : uint8_t
     ItemGroup,        // item use (WI21b): a group item held for a wanted need and not used (skip:alone, skip:covered;
                       // reason the need), and a use's reach a second on (reached; reason full or short, value the
                       // members under its aura, asked); ref the item's entry
+    Shift,            // awareness (AU12a): the bot leads its melee enemies away from a creature that is not in the
+                      // fight (lead, reason clear or back, value the yards; reach or call: the creature's yards,
+                      // enemies, shift, guid), and the lead's end (end, reason why, value its seconds; left, guid);
+                      // ref the creature's entry
 };
 
-constexpr size_t DECISION_KIND_COUNT = 59;
+constexpr size_t DECISION_KIND_COUNT = 60;
 // clang-format off: a grid of five words per line
 constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS = {
     "rpg_status",      "route",           "trip",            "errand",          "inn",
@@ -135,10 +139,9 @@ constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS 
     "fight",           "engine",          "plan_moment",     "strength",        "qgroup",
     "share",           "follow",          "dungeon",         "walk",            "recover",
     "take",            "earn",            "combat_hold",     "combat_relieve",  "big_cooldown",
-    "threat_hold",     "threat_shift",    "heal_draw",       "item_group"};
+    "threat_hold",     "threat_shift",    "heal_draw",       "item_group",      "shift"};
 // clang-format on
-static_assert(static_cast<size_t>(DecisionKind::ItemGroup) + 1 == DECISION_KIND_COUNT,
-              "a word for every decision kind");
+static_assert(static_cast<size_t>(DecisionKind::Shift) + 1 == DECISION_KIND_COUNT, "a word for every decision kind");
 
 // The alternatives a row holds (the last two came with awareness AT2a, their columns after `ref`); Offer keeps the
 // best OFFERED_ALTERNATIVES

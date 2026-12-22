@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "AwarenessRules.h"
+#include "FightShiftRules.h"
 #include "QuestOrderTypes.h"
 #include "SteeringRules.h"
 #include "TravelLegRules.h"
@@ -111,6 +112,12 @@ void EveryWordHasASentence()
     for (char const* why : {"clear", "dry", "fight", "net", "taken", "attack", "again"})
         Worded(Kind::Walk, "back", why);
 
+    // shift: a lead's two kinds of ground, its ends
+    for (FightShiftRules::Pass const pass : {FightShiftRules::Pass::Clear, FightShiftRules::Pass::Back})
+        Worded(Kind::Shift, "lead", FightShiftRules::Word(pass));
+    for (int end = 1; end < static_cast<int>(FightShiftRules::End::Count); ++end)
+        Worded(Kind::Shift, "end", FightShiftRules::Word(static_cast<FightShiftRules::End>(end)));
+
     // fight: the verdicts with their moments and scopes, the flight's ends, its refusal and its danger
     for (AR::FightVerdict const verdict : {AR::FightVerdict::Stay, AR::FightVerdict::Leave})
         for (int why = 0; why < static_cast<int>(AR::FightWhy::Count); ++why)
@@ -178,6 +185,10 @@ void Numbers()
     // The grind's row has no `ours`: it names no creature and no numbers
     Reads(Numbered(Kind::Target, "left", "many", 2.4f, {{"careful", 1.0f}}), {},
           "Left a creature: with others it is too strong for me");
+    Reads(Numbered(Kind::Shift, "lead", "clear", 12.0f, {{"call", 9.4f}, {"enemies", 1.0f}}), bear,
+          "Leading the fight 12 yd away from Young Forest Bear: it must not join (it is 9 yd away)");
+    Reads(Numbered(Kind::Shift, "lead", "back", 6.0f, {{"reach", 14.0f}}), bear,
+          "Leading the fight 6 yd back the way I came: Young Forest Bear must not join");
     Reads(Numbered(Kind::Walk, "wait", "moves", 22.4f, {{"guid", 7.0f}}), bear,
           "Waiting for Young Forest Bear, 22 yd away");
     Reads(Numbered(Kind::Walk, "wait", "moves", 22.0f, {{"waited", 6.0f}, {"nosight", 4.0f}}), bear,

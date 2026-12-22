@@ -274,6 +274,12 @@ struct WorldAsks
         Sim const* const sim = SimOf(w, enemy);
         return !sim || sim->more.dead;
     }
+    AR::Picture const* Look() const { return &w.picture; }
+    bool SeesTarget() const
+    {
+        Sim const* const sim = SimOf(w, w.targetId);
+        return sim && SeesFrom(w, SR::Point{w.x, w.y}, SR::Point{sim->unit.x, sim->unit.y});
+    }
 };
 
 bool OnBot(Sim const& sim)
@@ -389,7 +395,6 @@ FS::Facts const& BuildFacts(World& w)
     f.units = w.units.data();
     f.more = w.more.data();
     f.unitCount = w.units.size();
-    f.picture = &w.picture;
     f.trail = &w.trail;
     return f;
 }
@@ -774,9 +779,10 @@ struct Record
     long clear = 0;
     long back = 0;
     long holds = 0;
-    std::array<long, 11> ends{};
+    std::array<long, static_cast<std::size_t>(FS::End::Count)> ends{};
     long boundUncast = 0;  // leads the bound ended although no cast and no other move had the bot
     bool kept = false;
+    long resumed = 0;
 };
 
 bool HasRow(World const& w, SR::Kind kind, std::uint64_t id)
@@ -886,6 +892,18 @@ void CheckStep(World const& w, FS::State const& before, Record& rec)
         ++rec.ends[static_cast<std::size_t>(w.shift.ended)];
     rec.holds += w.shift.holds ? 1 : 0;
     rec.runs = runs;
+    if (ran && runs && before.lead.waits && !w.facts.foreignHas)
+    {
+        SR::Point const at = w.shift.lead.at;
+        ++rec.resumed;
+        Check(3, !WayEnters(w, at, w.shift.lead.pass == FS::Pass::Clear) && !SpoilsCall(w, at),
+              "a lead goes on after another move although its way or point fails now");
+        Check(5, Walkable(w, SR::Point{w.x, w.y}, at), "a lead goes on over ground that cannot be walked");
+    }
+    if (FS::Idle(w.facts, before))
+        Check(2, !w.shift.count && !w.shift.began && w.shift.ended == FS::End::None, "an idle step does something");
+    if (w.shift.holds)
+        Check(5, WorldAsks{w}.SeesTarget(), "the hold stands without sight of the target");
     Check(6, !runs || w.now <= rec.boundMs, "a lead runs past its bound");
     Check(6, ran == (runs || w.shift.ended != FS::End::None) || w.shift.began, "a lead ends with a reason");
     if (!w.inFight || w.flees || w.facts.foreignHas)
@@ -1130,6 +1148,9 @@ void Conditions()
     held.sims[1].unit.y = 40.0f;
     Check(2, Settle(held, false).count == 0, "no creature near: no hold");
     held = w;
+    held.walls.push_back({{-10.0f, -5.0f}, {-10.0f, 5.0f}, false, true});
+    Check(5, !Settle(held, false).holds, "no hold out of the target's sight");
+    held = w;
     held.role = FP::Role::Melee;
     held.reach = 5.0f;
     held.x = -3.0f;
@@ -1149,6 +1170,26 @@ void Conditions()
     Check(10, !Settle(w).began, "the target on somebody else: no lead");
     w.attackId = 0;
     Check(10, Settle(w).began, "a healer's own attacker is led");
+    // Six enemies and twelve creatures in call behind a wall: their rays come once a rest, not at every step
+    currentCase = "hidden camp";
+    w = Base();
+    for (std::uint64_t id = 10; id < 15; ++id)
+    {
+        w.sims.push_back(Creature(id, 0.5f, 0.6f * static_cast<float>(id) - 7.2f, 5.0f));
+        Join(w.sims.back());
+    }
+    for (std::uint64_t id = 20; id < 32; ++id)
+        w.sims.push_back(Creature(id, 9.0f, 0.5f * static_cast<float>(id) - 13.0f, 1.0f));
+    w.walls.push_back({{5.0f, -20.0f}, {5.0f, 20.0f}, false, true});
+    std::uint32_t asked = 0;
+    std::uint32_t most = 0;
+    for (int i = 0; i < 50; ++i, w.now += STEP_MS)
+    {
+        Decided(w, true, nullptr);
+        asked += w.shift.tests;
+        most = std::max(most, w.shift.tests);
+    }
+    Check(0, most == 72 && asked == 10 * most, "a camp no enemy sees is asked once a second");
 }
 
 // Leads through Decide, and every end
@@ -1228,6 +1269,10 @@ void Leads()
     World resumed = w;
     resumed.now += STEP_MS;
     Check(6, next(resumed) == FS::End::None && resumed.shift.count > 0, "... and goes on after it");
+    resumed = w;
+    resumed.now += STEP_MS;
+    resumed.walls.push_back({{-6.0f, -20.0f}, {-6.0f, 20.0f}, true, false});
+    Check(5, next(resumed) == FS::End::Closed && !resumed.shift.count, "... not over ground that is closed now");
     w.now += STEP_MS;
     w.x = -13.0f;
     Check(6, next(w) == FS::End::Passed, "a point the bot has passed is not resumed");
@@ -1358,7 +1403,8 @@ struct Sum
     long boundUncast = 0;
     long joinedWith = 0;
     long joinedWithout = 0;
-    std::array<long, 11> ends{};
+    std::array<long, static_cast<std::size_t>(FS::End::Count)> ends{};
+    long resumed = 0;
 };
 
 World Generate(Generator& g)
@@ -1556,6 +1602,7 @@ long RunFight(std::uint32_t seed, bool shifts, Sum* sum)
         sum->leads += rec.clear + rec.back;
         sum->holds += rec.holds;
         sum->boundUncast += rec.boundUncast;
+        sum->resumed += rec.resumed;
         sum->second += rec.begun > 1 ? 1 : 0;
         for (std::size_t i = 0; i < rec.ends.size(); ++i)
             sum->ends[i] += rec.ends[i];
@@ -1587,9 +1634,9 @@ long Search(int fights, bool report)
         std::printf(
             "ends: arrived %ld, passed %ld, cause gone %ld, cause joined %ld, enemy left %ld, enemies dead "
             "%ld, fight over %ld, flight %ld, stopped %ld, bound %ld (%ld of them "
-            "with no cast and no other move)\n",
+            "with no cast and no other move), closed %ld; %ld went on after another move\n",
             sum.ends[1], sum.ends[2], sum.ends[3], sum.ends[4], sum.ends[5], sum.ends[6], sum.ends[7], sum.ends[8],
-            sum.ends[9], sum.ends[10], sum.boundUncast);
+            sum.ends[9], sum.ends[10], sum.boundUncast, sum.ends[11], sum.resumed);
         std::printf("joiners in this toy world: %ld with the rule, %ld without\n", sum.joinedWith, sum.joinedWithout);
         Check(0, sum.clear > 100 && sum.back > 100 && sum.second > 20 && sum.holds > 1000,
               "the search exercises both passes, second leads and the hold");
@@ -1604,7 +1651,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 22> MUTANTS{{
+constexpr std::array<MutantRow, 24> MUTANTS{{
     {FS::Mutant::SightNotAsked, "does not ask whether the bot sees the ground", 5},
     {FS::Mutant::ViewNotAsked, "does not ask whether the picture vouches for the ground", 5},
     {FS::Mutant::BackPreferred, "prefers the way back", 5},
@@ -1627,6 +1674,8 @@ constexpr std::array<MutantRow, 22> MUTANTS{{
     {FS::Mutant::WayNotTested, "tests the point and not the way", 3},
     {FS::Mutant::CauseStaysLifted, "leaves the cause's keep-out lifted", 3},
     {FS::Mutant::ResumesPassed, "resumes a point the bot has passed", 6},
+    {FS::Mutant::ResumesUntested, "resumes a point without its tests", 5},
+    {FS::Mutant::HoldsUnseen, "holds the region without sight of the target", 5},
 }};
 
 void Mutants()

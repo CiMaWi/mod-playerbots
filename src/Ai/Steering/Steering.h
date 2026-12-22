@@ -10,6 +10,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 
@@ -48,10 +49,16 @@ struct WalkSeen
     SteeringRules::WalkAnswer last = SteeringRules::WalkAnswer::Nothing;
 };
 
+// The shift source's side of a store (AU12a, Steering.cpp): behind a pointer, so its rule's header stays out of here
+struct ShiftStore;
+
 // One bot's layer: the list, the rule's memory, the clock, the order under way, the last step's output and the test
 // source's entries. Created at the first Set; everything in it is fixed size
 struct Store
 {
+    Store();
+    ~Store();
+
     SteeringRules::List list;
     SteeringRules::Memory memory;
     std::array<SteeringRules::Unit, SteeringRules::UNITS_MAX> units{};
@@ -227,6 +234,11 @@ struct Store
     std::uint32_t dangerFromMs = 0;
     std::uint32_t dangerWaitFromMs = 0;
     bool dangerWaitWritten = false;
+    // Movement in a fight because of a creature that is not in it (AU12a, FightShiftRules.h): made at the first fight's
+    // begin, so it stands while one is armed; its counters: leads begun, steps with an entry
+    std::unique_ptr<ShiftStore> shift;
+    std::uint32_t shiftLeads = 0;
+    std::uint32_t shiftSteps = 0;
 };
 
 // Replaces the source's entries; each ends lapseMs from now (capped at LAPSE_CAP_MS); the next step comes at the next
@@ -343,6 +355,8 @@ bool Sees(PlayerbotAI* botAI, Unit* unit);
 // the target's eye, all checks. `castSight`: as a cast's check (M2 doodads ignored: a friend's, the line-of-sight
 // tactic's); else as Sees (the full sight, an enemy's)
 bool SeesFromPoint(Player* bot, float x, float y, float z, WorldObject const* target, bool castSight);
+// AU12a: the bot sees a place from where it stands: from its eye to its eye height over the ground there, all checks
+bool SeesPoint(Player* bot, float x, float y, float z);
 // AU60a: FightBack's two facts of the engine. The unit casts now (a cast or a channel; a caster that casts stands, F7);
 // the cast check refused an interrupt of the bot's for the spell's least range (NoteTooClose, from the cast check),
 // and that is no older than FightPlaceRules::TOO_CLOSE_MS
@@ -364,7 +378,7 @@ bool FightWalkFirst(PlayerbotAI* botAI);
 // FP5's hold predicate for a spell (FightHold, CastingNow and the cast gate share it): a cast of `castMs` that a move
 // breaks, or a channel that a move breaks
 bool MoveBreaks(SpellInfo const* info, std::int32_t castMs);
-// CF.103: Fight's own order moves the bot now. O(list)
+// CF.103: the fight's own order moves the bot now, for its place or for a lead (AU12a). O(list)
 bool FightMoves(PlayerbotAI* botAI);
 // The step, from the early block while BotWork::Steer is set; it never takes the update
 void Update(PlayerbotAI* botAI, Player* bot);

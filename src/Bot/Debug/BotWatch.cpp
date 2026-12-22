@@ -700,6 +700,7 @@ WatchWords::Names NamesOf(WatchWords::Row const& row, Player* bot)
                 names.who = CreatureName(row.ref);
             break;
         case Kind::Walk:
+        case Kind::Shift:
             if (row.ref)
                 names.who = CreatureName(row.ref);
             break;

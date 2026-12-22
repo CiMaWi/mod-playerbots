@@ -32,6 +32,9 @@
 //   bool Answers(std::uint64_t enemy, std::uint64_t creature)         CanAssistTo for the pair, without sight
 //   bool Sees(Point place, float z, std::uint64_t creature)           sight between a place and a creature
 //   bool Died(std::uint64_t enemy)                                    of an enemy that is not among the units
+//   AwarenessRules::Picture const* Look()                             the bot's picture, asked once a cause is found;
+//                                                                     none: no clear ground
+//   bool SeesTarget()                                                 the reach region's anchor, for the hold
 //
 // Choices the interface leaves open:
 // - A creature's keep-out "covers the reach region or the way to it" where the bot uses the region: the place it stands
@@ -40,7 +43,9 @@
 //   from there shields nothing. The height band is measured along the way, at the ground's height.
 // - A bot inside a keep-out may walk out of it: its way enters one only where it comes nearer to the centre.
 // - A search that asked TESTS_MAX times goes on at the next step with what it refused; the way back waits until every
-//   clear candidate is refused. A search that found nothing rests SEARCH_REST_MS.
+//   clear candidate is refused. A search that found nothing rests SEARCH_REST_MS, and so does the look for a cause
+//   that asked more than TESTS_MAX times for creatures no enemy sees.
+// - After another move of the bot's a lead goes on only when its point passes its tests from where the bot stands now.
 // - A lead may end ArriveYards short of its point (the layer's steps are no finer), so the tests of a place hold there
 //   too, and the cause is left at either.
 // - A creature in call of an enemy still on its way to the bot starts no lead when none is in call of where that enemy
@@ -101,7 +106,9 @@ enum class Mutant : std::uint8_t
     WayNotTested,
     CauseStaysLifted,
     TargetElsewhere,
-    ResumesPassed
+    ResumesPassed,
+    ResumesUntested,
+    HoldsUnseen
 };
 
 #ifdef FIGHT_SHIFT_RULES_MUTANTS
@@ -145,8 +152,7 @@ struct Facts
     Unit const* units = nullptr;
     UnitFacts const* more = nullptr;
     std::size_t unitCount = 0;
-    AwarenessRules::Picture const* picture = nullptr;  // none: no clear ground
-    AwarenessRules::Trail const* trail = nullptr;      // none: no way back
+    AwarenessRules::Trail const* trail = nullptr;  // none: no way back
     std::uint32_t mapId = 0;
 };
 
@@ -176,13 +182,50 @@ enum class End : std::uint8_t
     FightOver,
     Flight,
     Stopped,  // the bot may not be ordered any more
-    Bound
+    Bound,
+    Closed,  // after another move of the bot's the point no longer passes its tests
+    Count
 };
+
+// The words of the decision rows (literals)
+constexpr char const* Word(Cause cause) { return cause == Cause::Reach ? "reach" : "call"; }
+constexpr char const* Word(Pass pass) { return pass == Pass::Clear ? "clear" : "back"; }
+constexpr char const* Word(End end)
+{
+    switch (end)
+    {
+        case End::Arrived:
+            return "arrived";
+        case End::Passed:
+            return "passed";
+        case End::CauseGone:
+            return "cause_gone";
+        case End::CauseJoined:
+            return "cause_joined";
+        case End::EnemyLeft:
+            return "enemy_left";
+        case End::EnemiesDead:
+            return "enemies_dead";
+        case End::FightOver:
+            return "fight_over";
+        case End::Flight:
+            return "flight";
+        case End::Stopped:
+            return "stopped";
+        case End::Bound:
+            return "bound";
+        case End::Closed:
+            return "closed";
+        default:
+            return "?";
+    }
+}
 
 struct Lead
 {
     bool runs = false;
     bool yielded = false;  // a foreign move had the bot since it began
+    bool waits = false;    // ... and has it since the last step
     Cause cause = Cause::None;
     Pass pass = Pass::None;
     std::uint64_t causeId = 0;
@@ -476,9 +519,29 @@ inline bool NearEarlierCause(Facts const& f, State const& state, Enemies const& 
     return false;
 }
 
+// The picture the clear ground is judged on, with the bot's own enemies in it
+struct Judged
+{
+    AwarenessRules::Picture const* picture = nullptr;
+    AwarenessRules::UnitMask own{};
+};
+
+template <typename Asks>
+Judged LookAround(Facts const& f, Asks const& asks)
+{
+    Judged judged;
+    judged.picture = asks.Look();
+    for (std::size_t i = 0; judged.picture && i < judged.picture->count; ++i)
+    {
+        std::size_t const u = Find(f, judged.picture->units[i].guid);
+        judged.own[i] = u < f.unitCount && IsEnemy(f, u);
+    }
+    return judged;
+}
+
 // The part of a point's tests that asks nothing
-inline bool PlacePasses(Facts const& f, State const& state, Enemies const& enemies, Pass pass,
-                        AwarenessRules::UnitMask const& own, Point to)
+inline bool PlacePasses(Facts const& f, State const& state, Enemies const& enemies, Pass pass, Judged const& around,
+                        Point to)
 {
     Point const stop = StopShort(f, to);
     if (EntersKeepOut(f, to, nullptr) || NearEarlierCause(f, state, enemies, to) ||
@@ -494,9 +557,9 @@ inline bool PlacePasses(Facts const& f, State const& state, Enemies const& enemi
     }
     if (pass == Pass::Back)
         return true;
-    if (!f.picture)
+    if (!around.picture)
         return false;
-    AwarenessRules::PointAnswer const judged = AwarenessRules::JudgePoint(*f.picture, to.x, to.y, &own);
+    AwarenessRules::PointAnswer const judged = AwarenessRules::JudgePoint(*around.picture, to.x, to.y, &around.own);
     return judged.clear && (judged.inView || Wrong(Mutant::ViewNotAsked));
 }
 
@@ -585,12 +648,7 @@ bool SearchPoint(Facts const& f, Asks const& asks, State& state, Enemies const& 
                  std::uint32_t& tests)
 {
     Search& search = state.search;
-    AwarenessRules::UnitMask own{};
-    for (std::size_t i = 0; f.picture && i < f.picture->count; ++i)
-    {
-        std::size_t const u = Find(f, f.picture->units[i].guid);
-        own[i] = u < f.unitCount && IsEnemy(f, u);
-    }
+    Judged const around = LookAround(f, asks);
     std::array<Point, TRAIL_SPOTS> back;
     std::size_t const backs = TrailSpots(f, search, back);
     std::array<Pass, 2> passes{Pass::Clear, Pass::Back};
@@ -603,7 +661,7 @@ bool SearchPoint(Facts const& f, Asks const& asks, State& state, Enemies const& 
         {
             std::size_t const bit = pass == Pass::Clear ? i : RING_SPOTS + i;
             Point const to = pass == Pass::Clear ? RingSpot(search, i) : back[i];
-            if (search.refused[bit] || !PlacePasses(f, state, enemies, pass, own, to))
+            if (search.refused[bit] || !PlacePasses(f, state, enemies, pass, around, to))
                 continue;
             if (tests >= TESTS_MAX)
                 return false;
@@ -619,6 +677,40 @@ bool SearchPoint(Facts const& f, Asks const& asks, State& state, Enemies const& 
     search.spent = true;
     search.restMs = f.nowMs + SEARCH_REST_MS;
     return false;
+}
+
+// Whether a lead's point still passes its tests from where another move of the bot's left it. Its own cause is none of
+// the earlier ones
+template <typename Asks>
+bool StillPasses(Facts const& f, Asks const& asks, State const& state, std::uint32_t& tests)
+{
+    Lead const& lead = state.lead;
+    Enemies enemies;
+    for (std::uint8_t e = 0; e < lead.enemyCount; ++e)
+        if (std::size_t const u = Find(f, lead.enemies[e]); u < f.unitCount)
+            enemies.at[enemies.count++] = static_cast<std::uint8_t>(u);
+    State earlier = state;
+    if (earlier.shifts)
+        --earlier.shifts;
+    Judged const around = lead.pass == Pass::Clear ? LookAround(f, asks) : Judged{};
+    return PlacePasses(f, earlier, enemies, lead.pass, around, lead.at) &&
+           AsksPass(f, asks, enemies, lead.pass, lead.at, tests);
+}
+
+// Whether no unit could give this step anything to do: nothing to end, to begin or to hold. The caller spares the look
+inline bool Idle(Facts const& f, State const& state)
+{
+    if (state.lead.runs || !f.inFight)
+        return false;
+    if (f.flees || !f.canOrder || f.foreignHas)
+        return true;
+    if (f.casting)
+        return true;
+    Search const& search = state.search;
+    bool const rests = search.spent && !SteeringRules::Ended(search.restMs, f.nowMs) &&
+                       Apart(Point{f.x, f.y}, search.from) <= SEARCH_MOVED_YARDS;
+    bool const begins = state.shifts < SHIFTS_PER_FIGHT && f.speed > 0.0f && !rests;
+    return !begins && (!f.ranged || f.hasFightRow);
 }
 
 // Begins a lead when everything holds
@@ -642,6 +734,12 @@ void Begin(Facts const& f, Asks const& asks, Result& r)
     {
         r.tests = causeTests;
         search = Search{};
+        if (causeTests > TESTS_MAX)
+        {
+            search.open = search.spent = true;
+            search.from = bot;
+            search.restMs = f.nowMs + SEARCH_REST_MS;
+        }
         return;
     }
     if (!search.open)
@@ -716,18 +814,19 @@ End EndOf(Facts const& f, Asks const& asks, Lead& lead)
     return End::None;
 }
 
-// The ranged hold (iv): between casts, in range, with no row of the fight's and a creature's keep-out near, while a
-// part of the reach region is free to step to
-inline bool HoldsRegion(Facts const& f)
+// The ranged hold (iv): between casts, in range and sight, with no row of the fight's and a creature's keep-out near,
+// while a part of the reach region is free to step to
+template <typename Asks>
+bool HoldsRegion(Facts const& f, Asks const& asks)
 {
     std::size_t const t = Find(f, f.targetId);
     if (!f.ranged || f.hasFightRow || f.casting || t == f.unitCount || f.reach <= 0.0f ||
         Apart(At(f.units[t]), Point{f.x, f.y}) > f.reach)
         return false;
-    bool near = Wrong(Mutant::HoldsAlways);
-    for (std::size_t u = 0; !near && u < f.unitCount; ++u)
-        near = ReachGap(f, u, Point{f.x, f.y}) < HOLD_NEAR_YARDS;
-    if (!near)
+    bool causeNear = Wrong(Mutant::HoldsAlways);
+    for (std::size_t u = 0; !causeNear && u < f.unitCount; ++u)
+        causeNear = ReachGap(f, u, Point{f.x, f.y}) < HOLD_NEAR_YARDS;
+    if (!causeNear)
         return false;
     std::array<Point, FightPlaceRules::REACH_SAMPLES> samples;
     FightPlaceRules::ReachSamples(At(f.units[t]), f.reach, samples);
@@ -740,7 +839,8 @@ inline bool HoldsRegion(Facts const& f)
             for (std::size_t s = 0; s < samples.size(); ++s)
                 closed[s] = closed[s] || Apart(samples[s], centre) < radius;
     }
-    return std::find(closed.begin(), closed.end(), false) != closed.end();
+    return std::find(closed.begin(), closed.end(), false) != closed.end() &&
+           (asks.SeesTarget() || Wrong(Mutant::HoldsUnseen));
 }
 
 inline void Put(Result& r, Entry const& entry, Entry* out, std::size_t outMax)
@@ -823,8 +923,18 @@ Result Step(Facts const& f, State const& kept, Asks const& asks, Entry* out, std
         return r;
     if (f.foreignHas)
     {
-        lead.yielded = lead.runs;
+        lead.yielded = lead.waits = lead.runs;
         return r;
+    }
+    if (lead.waits)
+    {
+        lead.waits = false;
+        if (!Wrong(Mutant::ResumesUntested) && !StillPasses(f, asks, r.state, r.tests))
+        {
+            r.ended = End::Closed;
+            r.lead = lead;
+            lead = Lead{};
+        }
     }
     if (!lead.runs && r.ended == End::None)
     {
@@ -832,7 +942,7 @@ Result Step(Facts const& f, State const& kept, Asks const& asks, Entry* out, std
         if (r.began)
             r.lead = lead;
     }
-    r.holds = !lead.runs && HoldsRegion(f);
+    r.holds = !lead.runs && HoldsRegion(f, asks);
     // A cast the fight source does not hold still for is broken by any row that keeps the layer active
     if ((lead.runs && (!f.casting || f.hasFightRow)) || r.holds)
         Rows(f, r, out, outMax);

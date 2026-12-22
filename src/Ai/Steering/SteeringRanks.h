@@ -67,6 +67,13 @@ constexpr Rank WAKE_RANK = Rank::DefaultKeepOut;
 
 constexpr std::uint8_t RankValue(Rank rank) { return static_cast<std::uint8_t>(rank); }
 constexpr std::uint8_t SourceValue(Source source) { return static_cast<std::uint8_t>(source); }
+
+// Whether only the fight's own sources hold entries, Fight and Shift, or none does (FP3): then the bot's own move, turn
+// or stop goes through and both sources wait for it; beside any other source it is refused
+inline bool OnlyFightSources(SteeringRules::List const& list)
+{
+    return SteeringRules::OnlySources(list, SourceValue(Source::Fight), SourceValue(Source::Shift));
+}
 }  // namespace Steering
 
 #endif

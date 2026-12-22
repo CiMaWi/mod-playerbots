@@ -48,6 +48,13 @@ struct Casting
 void LoadCasting();
 Casting CastingOf(Creature const* creature);
 
+// The creature moves on a path (Motion::Path: a waypoint path, an escort, a formation), a pause on it included. O(1)
+bool OnPath(Creature const* creature);
+
+// The engine's part of one creature's call without its sight (AnswersCall): whether `callee` would assist `caller`
+// against the bot, a hidden bot asked as seen. A pet and a charmed creature call nobody. The bot's map thread
+bool Answers(Player const* bot, Creature const* caller, Creature const* callee);
+
 // The enemies of one fight that get a FightEnemy row (AW5); more are not written
 constexpr std::size_t FIGHT_ENEMIES_KEPT = 32;
 // The joiners a taken pick keeps for its target (AW54, the FightEnemy row's "named at the pull"); more go unmarked
