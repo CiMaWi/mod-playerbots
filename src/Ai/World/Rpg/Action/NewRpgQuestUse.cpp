@@ -19,7 +19,6 @@
 #include "NewRpgAction.h"
 #include "NewRpgHelpers.h"
 #include "NewRpgInfo.h"
-#include "NewRpgStatusEnd.h"
 #include "ObjectGuid.h"
 #include "PlannerIndexViews.h"
 #include "Player.h"
@@ -98,8 +97,8 @@ Planner::UseBrings BringsOf(NewRpgInfo::DoQuest const& data)
                : Planner::UseBrings::Credit;
 }
 
-// WT35g: a chain whose use spent its item waits a while for what the use brings forth instead of ending no_item
-// (QuestExecRules.h AwaitsBroughtForth); without the index it ends
+// WT35g: a chain whose use spent its item waits a while for what the use brings forth instead of closing no_item
+// (QuestExecRules.h AwaitsBroughtForth); without the index it closes
 bool AwaitsBroughtForth(NewRpgInfo::DoQuest const& data, char const* word)
 {
     if (!word || std::string_view(word) != Planner::QuestExec::NO_ITEM)
@@ -109,7 +108,7 @@ bool AwaitsBroughtForth(NewRpgInfo::DoQuest const& data, char const* word)
     uint32 const objective = Planner::QuestExec::ObjectiveOf(data.place);
     if (!record || objective >= Planner::QuestExec::ObjectiveCount(*record))
         return false;
-    uint32 const since = data.lastEngage ? GetMSTimeDiffToNow(data.lastEngage) : UINT32_MAX;
+    uint32 const since = data.chainUse.Of(data.questId, objective) ? GetMSTimeDiffToNow(data.chainUse.at) : UINT32_MAX;
     return Planner::QuestExec::AwaitsBroughtForth(Planner::QuestExec::ObjectiveAt(*record, objective), since);
 }
 
@@ -197,6 +196,12 @@ std::string LastUseResult(PlayerbotAI* botAI)
     return items.lastUses[(items.lastHead + ItemUse::LAST_USES - 1) % ItemUse::LAST_USES].result;
 }
 
+// The use that may have spent its item: AwaitsBroughtForth counts from it
+void NoteUse(NewRpgInfo::DoQuest& data)
+{
+    data.chainUse = {data.questId, Planner::QuestExec::ObjectiveOf(data.place), getMSTime()};
+}
+
 // Questing-2 QS29: the held object goes into the status's left set (its pass-over follows)
 void LeaveObject(NewRpgInfo::DoQuest& data)
 {
@@ -214,10 +219,8 @@ bool NewRpgDoQuestAction::SeekUse(NewRpgInfo::DoQuest& data, float maxYards, uin
         // A chain's spent item: the place is kept while what the use brought forth comes (the scan finds it)
         if (!word || AwaitsBroughtForth(data, word))
             return false;
-        // Nothing to use it with: the order ends before any walk (no item is handed out, PLAN 4 WT35b)
-        LOG_DEBUG("playerbots", "[New RPG] {} quest {}: {}", bot->GetName(), data.questId, word);
-        RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned, {.word = word});
-        return true;
+        // Nothing to use it with: the need closes before any walk (no item is handed out, PLAN 4 WT35b)
+        return CloseWorked(data, word);
     }
 
     // The nearest target the verdict does not skip, of the picked kind when the rule lists it (questing-2 QS25b); a
@@ -288,6 +291,7 @@ bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
     uint32 const sinceLast = data.lastEngage ? GetMSTimeDiffToNow(data.lastEngage) : 0;
     Planner::QuestExec::Pursue(data.engagedMs, data.ticking, false, sinceLast);
     data.lastEngage = getMSTime();
+    data.chainUse.Engaged(data.questId, Planner::QuestExec::ObjectiveOf(data.place), data.lastEngage);
     uint32 const entry = data.targetGuid.GetEntry();
 
     // The pending and held uses need no rule: a use may spend its item (a vessel), the hold still waits for the credit
@@ -331,7 +335,7 @@ bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
     if (!rule)
     {
         if (word && !AwaitsBroughtForth(data, word))
-            RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned, {.word = word});
+            CloseWorked(data, word);
         else
             ClearTarget(data);
         return true;
@@ -434,7 +438,7 @@ bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
     Item* item = bot->GetItemByEntry(rule->itemId);
     if (!item)
     {
-        RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned, {.word = Planner::QuestExec::NO_ITEM});
+        CloseWorked(data, Planner::QuestExec::NO_ITEM);
         return true;
     }
     ItemUse::UseResult const result = ItemUse::Use(bot, RequestFor(item, creature, go, *rule));
@@ -444,10 +448,12 @@ bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
     switch (result.outcome)
     {
         case ItemUse::Outcome::Used:
+            NoteUse(data);
             data.lastingPasses = 0;
             data.actedAt = getMSTime();
             return true;
         case ItemUse::Outcome::Pending:
+            NoteUse(data);
             data.lastingPasses = 0;
             data.usePending = true;
             Trace(bot, "use_pending", "use", yards, data.questId, {{"entry", static_cast<float>(entry)}});
@@ -458,15 +464,13 @@ bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
     switch (Planner::QuestExec::AfterUseRefusal(result.cause, data.useTries, go != nullptr, data.sightPoints))
     {
         case Planner::QuestExec::Refusal::GiveUp:
-            RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned,
-                           {.word = Planner::QuestExec::GiveUpWord(result.cause)});
+            CloseWorked(data, Planner::QuestExec::GiveUpWord(result.cause));
             return true;
         case Planner::QuestExec::Refusal::PassOver:
             if (go && result.cause == ItemUse::Cause::Sight)
                 LeaveObject(data);  // its last stand point refused too
             if (Planner::QuestExec::LastingEnds(result.cause, data.lastingPasses))
-                RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned,
-                               {.word = Planner::QuestExec::GiveUpWord(result.cause)});
+                CloseWorked(data, Planner::QuestExec::GiveUpWord(result.cause));
             else
                 PassOver(data, Planner::QuestExec::GiveUpWord(result.cause));
             return true;
