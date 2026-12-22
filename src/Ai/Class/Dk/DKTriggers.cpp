@@ -9,8 +9,10 @@
 #include <algorithm>
 #include <string>
 
+#include "DKActions.h"
 #include "GenericTriggers.h"
 #include "PestilenceRules.h"
+#include "PetRowRules.h"
 #include "Playerbots.h"
 #include "SharedDefines.h"
 #include "SpellInfo.h"
@@ -38,7 +40,8 @@ enum DeathKnightSpells : uint32
 {
     SPELL_BLOOD_PLAGUE = 55078,
     SPELL_FROST_FEVER = 55095,
-    SPELL_GLYPH_OF_DISEASE = 63334
+    SPELL_GLYPH_OF_DISEASE = 63334,
+    SPELL_MASTER_OF_GHOULS = 52143
 };
 
 constexpr int32 GLYPH_WINDOW_MS = 5000;
@@ -163,4 +166,23 @@ bool TargetGetsAwayTrigger::IsActive()
     // a feared enemy is held already
     bool const leaves = target->IsPlayer() || (RunsAway(target) && !target->HasAuraType(SPELL_AURA_MOD_FEAR));
     return leaves && !target->HasAuraType(SPELL_AURA_MOD_ROOT) && !target->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED);
+}
+
+bool GhoulMissingTrigger::IsActive()
+{
+    if (!bot->HasAura(SPELL_MASTER_OF_GHOULS))
+        return false;
+    PetRowRules::SummonFacts facts;
+    facts.anyPet =
+        !bot->GetMinionGUID().IsEmpty() || bot->GetPet() || bot->GetGuardianPet() || bot->GetFirstControlled();
+    facts.mounted = AI_VALUE2(bool, "mounted", "self target");
+    return PetRowRules::SummonDue(facts);
+}
+
+bool PresenceAtRestTrigger::IsActive()
+{
+    if (bot->IsInCombat() || AI_VALUE2(bool, "mounted", "self target"))
+        return false;
+    char const* const presence = CastPresenceAtRestAction::PresenceOf(botAI);
+    return presence && AI_VALUE2(uint32, "spell id", presence) && !botAI->HasAura(presence, bot);
 }

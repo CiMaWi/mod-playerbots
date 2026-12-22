@@ -5,12 +5,11 @@
  */
 
 #include "DKActions.h"
-#include "Duration.h"
+
 #include "GenericSpellActions.h"
 #include "Playerbots.h"
-#include "SpellInfo.h"
-#include "SpellMgr.h"
 #include "ReachRule.h"
+#include "SpecTableStrategy.h"
 
 namespace
 {
@@ -38,18 +37,24 @@ std::vector<NextAction> CastUnbreakableArmorAction::getPrerequisites()
     return NextAction::merge({NextAction("blood tap")}, CastBuffSpellAction::getPrerequisites());
 }
 
-bool CastRaiseDeadAction::Execute(Event event)
+char const* CastPresenceAtRestAction::PresenceOf(PlayerbotAI* botAI)
 {
-    const bool result = CastBuffSpellAction::Execute(event);
+    SpecTableStrategy* const table = SpecTableStrategy::Of(botAI);
+    if (!table)
+        return nullptr;
+    bool const tank = table->Table().role == spec::Role::Tank;
+    return tank && botAI->GetAiObjectContext()->GetValue<uint32>("spell id", "frost presence")->Get()
+               ? "frost presence"
+               : "blood presence";
+}
 
-    if (!result)
+bool CastPresenceAtRestAction::isUseful()
+{
+    char const* const presence = PresenceOf(botAI);
+    if (!presence)
         return false;
-
-    const uint32_t spellId = AI_VALUE2(uint32_t, "spell id", spell);
-
-    bot->AddSpellCooldown(spellId, 0, 3 * MINUTE * IN_MILLISECONDS);
-
-    return true;
+    spell = presence;
+    return CastBuffSpellAction::isUseful();
 }
 
 Unit* CastHysteriaAction::GetTarget()

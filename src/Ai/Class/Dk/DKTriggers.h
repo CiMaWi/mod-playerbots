@@ -123,4 +123,21 @@ public:
     bool IsActive() override;
 };
 
+// Between fights: the lasting ghoul of Master of Ghouls is gone. Without the talent a ghoul lives a minute and is no
+// companion to keep up
+class GhoulMissingTrigger : public Trigger
+{
+public:
+    GhoulMissingTrigger(PlayerbotAI* botAI) : Trigger(botAI, "ghoul missing", 5 * IN_MILLISECONDS) {}
+    bool IsActive() override;
+};
+
+// Between fights: the presence the bot fights in is not on
+class PresenceAtRestTrigger : public Trigger
+{
+public:
+    PresenceAtRestTrigger(PlayerbotAI* botAI) : Trigger(botAI, "presence at rest", 5 * IN_MILLISECONDS) {}
+    bool IsActive() override;
+};
+
 #endif

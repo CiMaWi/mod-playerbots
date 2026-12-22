@@ -73,6 +73,8 @@ public:
         creators["frost pair ready"] = &DeathKnightTriggerFactoryInternal::frost_pair_ready;
         creators["unholy pair ready"] = &DeathKnightTriggerFactoryInternal::unholy_pair_ready;
         creators["no rune"] = &DeathKnightTriggerFactoryInternal::no_rune;
+        creators["ghoul missing"] = &DeathKnightTriggerFactoryInternal::ghoul_missing;
+        creators["presence at rest"] = &DeathKnightTriggerFactoryInternal::presence_at_rest;
         creators["no decay soon"] = &DeathKnightTriggerFactoryInternal::no_decay_soon;
         creators["chaser of a member"] = &DeathKnightTriggerFactoryInternal::chaser_of_a_member;
         creators["grip wanted"] = &DeathKnightTriggerFactoryInternal::grip_wanted;
@@ -97,6 +99,8 @@ private:
     static Trigger* frost_pair_ready(PlayerbotAI* botAI) { return new FrostPairReadyTrigger(botAI); }
     static Trigger* unholy_pair_ready(PlayerbotAI* botAI) { return new UnholyPairReadyTrigger(botAI); }
     static Trigger* no_rune(PlayerbotAI* botAI) { return new NoRuneTrigger(botAI); }
+    static Trigger* ghoul_missing(PlayerbotAI* botAI) { return new GhoulMissingTrigger(botAI); }
+    static Trigger* presence_at_rest(PlayerbotAI* botAI) { return new PresenceAtRestTrigger(botAI); }
     static Trigger* no_decay_soon(PlayerbotAI* botAI) { return new NoDecaySoonTrigger(botAI); }
     static Trigger* chaser_of_a_member(PlayerbotAI* botAI) { return new ChaserOfAMemberTrigger(botAI); }
     static Trigger* grip_wanted(PlayerbotAI* botAI) { return new GripWantedTrigger(botAI); }
@@ -118,6 +122,7 @@ public:
         creators["scourge strike"] = &DeathKnightAiObjectContextInternal::scourge_strike;
         creators["death and decay"] = &DeathKnightAiObjectContextInternal::death_and_decay;
         creators["unholy presence"] = &DeathKnightAiObjectContextInternal::unholy_presence;
+        creators["presence at rest"] = &DeathKnightAiObjectContextInternal::presence_at_rest;
         creators["raise dead"] = &DeathKnightAiObjectContextInternal::raise_dead;
         creators["army of the dead"] = &DeathKnightAiObjectContextInternal::army_of_the_dead;
         creators["summon gargoyle"] = &DeathKnightAiObjectContextInternal::summon_gargoyle;
@@ -175,6 +180,7 @@ private:
     static Action* scourge_strike(PlayerbotAI* botAI) { return new CastScourgeStrikeAction(botAI); }
     static Action* death_and_decay(PlayerbotAI* botAI) { return new CastDeathAndDecayAction(botAI); }
     static Action* unholy_presence(PlayerbotAI* botAI) { return new CastUnholyPresenceAction(botAI); }
+    static Action* presence_at_rest(PlayerbotAI* botAI) { return new CastPresenceAtRestAction(botAI); }
     static Action* raise_dead(PlayerbotAI* botAI) { return new CastRaiseDeadAction(botAI); }
     static Action* army_of_the_dead(PlayerbotAI* botAI) { return new CastArmyOfTheDeadAction(botAI); }
     static Action* summon_gargoyle(PlayerbotAI* botAI) { return new CastSummonGargoyleAction(botAI); }

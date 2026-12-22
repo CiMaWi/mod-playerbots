@@ -30,6 +30,25 @@ public:
     CastUnholyPresenceAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "unholy presence") {}
 };
 
+// The presence the bot's table fights in, taken between fights (KC20d-2): in a fight it costs the first global cooldown
+// and a rune
+class CastPresenceAtRestAction : public CastBuffSpellAction
+{
+public:
+    CastPresenceAtRestAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "blood presence") {}
+
+    // The table's presence as its Form rows have it: Frost for the Blood tank once it knows it, else Blood; nullptr
+    // without a table
+    static char const* PresenceOf(PlayerbotAI* botAI);
+
+    std::string const& getName() override
+    {
+        static std::string const value("presence at rest");
+        return value;
+    }
+    bool isUseful() override;
+};
+
 class CastDeathchillAction : public CastBuffSpellAction
 {
 public:
@@ -246,7 +265,6 @@ class CastRaiseDeadAction : public CastBuffSpellAction
 {
 public:
     CastRaiseDeadAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "raise dead") {}
-    virtual bool Execute(Event event) override;
 };
 
 class CastKillingMachineAction : public CastBuffSpellAction
