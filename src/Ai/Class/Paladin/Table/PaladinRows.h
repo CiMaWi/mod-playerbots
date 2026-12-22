@@ -124,6 +124,12 @@ inline constexpr auto AuraRows =
                spec::Renewal("frost resistance aura", Subject::Self).Option("rfrost"),
                spec::Renewal("shadow resistance aura", Subject::Self).Option("rshadow"));
 
+// The mana line of the optional damage spells (KC.227): Exorcism and the single-target Consecration play while mana is
+// at least 40 %; below it the pool stays for the Judgement, the seal and the bot's own heal. Retribution's Consecration
+// emptied the pool (the heal refused for mana); Protection's, behind the 65 % line, did not play while its mana hung
+// at 50-60 % in a long fight
+inline constexpr spec::Term DamageManaLine = spec::PowerAtLeast(40);
+
 // Option "healer dps", which the factory gives a paladin whose talents heal: damage while nobody needs a heal, six
 // rows the tables place one by one (INTERFACE 15.27, CF.59 Q3)
 inline constexpr spec::Row HealerDpsHammerOfWrath =
@@ -135,9 +141,9 @@ inline constexpr spec::Row HealerDpsShieldOfRighteousness =
 inline constexpr spec::Row HealerDpsJudgementOfLight =
     spec::Spender("judgement of light").When(spec::Trigger("healer should attack")).Option("healer dps");
 inline constexpr spec::Row HealerDpsConsecration =
-    spec::Spender("consecration").When(spec::Trigger("healer should attack")).Option("healer dps");
+    spec::Spender("consecration").When(spec::Trigger("healer should attack"), DamageManaLine).Option("healer dps");
 inline constexpr spec::Row HealerDpsExorcism =
-    spec::Spender("exorcism").When(spec::Trigger("healer should attack")).Option("healer dps");
+    spec::Spender("exorcism").When(spec::Trigger("healer should attack"), DamageManaLine).Option("healer dps");
 
 // Flight (awareness AS12b, AS.28): Hand of Freedom frees the bot itself from a root or slow (CF.192); Hammer of Justice
 // on a chaser

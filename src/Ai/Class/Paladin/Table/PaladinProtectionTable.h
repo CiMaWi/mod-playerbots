@@ -37,12 +37,12 @@ inline constexpr auto ProtectionRows = spec::Rows(
     spec::Aoe("consecration", spec::Centre::Self, 3), spec::Aoe("avenger's shield", spec::Centre::Target, 3),
     spec::Aoe("judgement of wisdom", spec::Centre::Target, 3), spec::Aoe("judgement of light", spec::Centre::Target, 3),
     spec::Aoe("avenger's shield", spec::Centre::Target, 2), spec::Aoe("judgement of wisdom", spec::Centre::Target, 2),
-    spec::Aoe("judgement of light", spec::Centre::Target, 2),
-    spec::Spender("consecration").When(spec::Trigger("enough mana")), race::RaceCooldownRows,
-    spec::Cooldown("avenging wrath", spec::CooldownUse::Damage), UtilityRows, AuraRows,
-    // the old defaults; Judgement of Light stands in for Judgement of Wisdom
+    spec::Aoe("judgement of light", spec::Centre::Target, 2), spec::Spender("consecration").When(DamageManaLine),
+    race::RaceCooldownRows, spec::Cooldown("avenging wrath", spec::CooldownUse::Damage), UtilityRows, AuraRows,
+    // the old defaults; Judgement of Light stands in for Judgement of Wisdom; then Exorcism on the mana line (KC.227)
     spec::Spender("shield of righteousness"), spec::Spender("hammer of the righteous"),
     spec::Spender("judgement of wisdom"), spec::Spender("judgement of light"),
+    spec::Spender("exorcism").When(DamageManaLine),
     // Filler
     spec::Filler("melee"));
 

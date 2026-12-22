@@ -1565,6 +1565,57 @@ void TestPaladinHold()
                              (wrong.empty() ? std::string() : " (not: " + wrong.front() + ")"));
 }
 
+// KC.227: the paladin's idle share. Retribution plays a plain Exorcism right below Divine Storm's spender and its tail
+// Consecration, both on the mana line (40 %); Protection plays Exorcism on the line right below its Judgement spenders
+// and its single-target Consecration on the same line; the two "healer dps" rows of these spells keep the line too;
+// Retribution keeps Exorcism on The Art of War
+void TestPaladinIdle()
+{
+    auto const onLine = [](spec::Row const& row)
+    {
+        for (size_t t = 0; t < row.whenCount; ++t)
+            if (row.when[t].atom == spec::Atom::PowerAtLeast && row.when[t].number == 40)
+                return true;
+        return false;
+    };
+    // the action's one Spender row without an option (the "healer dps" rows carry theirs)
+    auto const plain = [](spec::TableView const& table, std::string_view action) -> size_t
+    {
+        for (size_t i = 0; i < table.count; ++i)
+            if (table.rows[i].kind == spec::Kind::Spender && table.rows[i].action == action &&
+                table.rows[i].option.empty())
+                return i;
+        return table.count;
+    };
+    std::vector<std::string> wrong;
+    spec::TableView const ret = paladin::RetributionTable.View();
+    size_t const retExorcism = plain(ret, "exorcism");
+    if (retExorcism == ret.count || retExorcism != plain(ret, "divine storm") + 1 || !onLine(ret.rows[retExorcism]))
+        wrong.push_back("ret: Exorcism on the line right below Divine Storm");
+    size_t const retConsecration = plain(ret, "consecration");
+    if (retConsecration == ret.count || retConsecration < retExorcism || !onLine(ret.rows[retConsecration]))
+        wrong.push_back("ret: the tail Consecration on the line");
+    bool proc = false;
+    for (size_t i = 0; i < ret.count; ++i)
+        proc = proc || (ret.rows[i].kind == spec::Kind::Proc && ret.rows[i].action == "exorcism" &&
+                        ret.rows[i].effect == "the art of war");
+    if (!proc)
+        wrong.push_back("ret: Exorcism on The Art of War");
+    spec::TableView const prot = paladin::ProtectionTable.View();
+    size_t const protExorcism = plain(prot, "exorcism");
+    if (protExorcism == prot.count || protExorcism != plain(prot, "judgement of light") + 1 ||
+        !onLine(prot.rows[protExorcism]))
+        wrong.push_back("prot: Exorcism on the line right below the Judgements");
+    size_t const protConsecration = plain(prot, "consecration");
+    if (protConsecration == prot.count || !onLine(prot.rows[protConsecration]))
+        wrong.push_back("prot: Consecration on the line");
+    for (spec::Row const& row : {paladin::HealerDpsConsecration, paladin::HealerDpsExorcism})
+        if (!onLine(row))
+            wrong.push_back("healer dps " + std::string(row.action) + " on the line");
+    std::string const what = "the paladin's Exorcism from 20 and single-target Consecration on the 40 % mana line";
+    Check(wrong.empty(), what + (wrong.empty() ? std::string() : " (not: " + wrong.front() + ")"));
+}
+
 // KC.218: the bear's rage. Mangle (Bear) is a spender above the area rows; Maul is two rows (at its cost until Mangle
 // (Bear) is known, then from 45 rage); Enrage only below 20 rage; no Instead on any of them
 void TestBearRage()
@@ -2184,6 +2235,7 @@ int main()
     TestSelfHealRows();
     TestPaladinSurvival();
     TestPaladinHold();
+    TestPaladinIdle();
     TestBearRage();
     TestBalanceEclipse();
     TestRestoLadder();

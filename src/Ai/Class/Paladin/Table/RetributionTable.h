@@ -31,11 +31,13 @@ inline constexpr auto RetributionRows = spec::Rows(
     spec::Aoe("consecration", spec::Centre::Self, 3), race::RaceCooldownRows,
     spec::Cooldown("avenging wrath", spec::CooldownUse::Damage), UtilityRows, AuraRows,
     // the old defaults, each "healer dps" row right above the default of its old number; Judgement of Light stands
-    // in for Judgement of Wisdom
+    // in for Judgement of Wisdom. Exorcism damages any enemy as a cast from 20 (KC.227), not only on The Art of War;
+    // it and the tail's Consecration keep the mana line
     HealerDpsHammerOfWrath, spec::Spender("hammer of wrath"), HealerDpsHolyShock, spec::Spender("judgement of wisdom"),
     spec::Spender("judgement of light"), HealerDpsShieldOfRighteousness, spec::Spender("crusader strike"),
-    HealerDpsJudgementOfLight, spec::Spender("divine storm"), HealerDpsConsecration,
-    spec::Proc("exorcism", "the art of war", spec::Subject::Target), HealerDpsExorcism, spec::Spender("consecration"),
+    HealerDpsJudgementOfLight, spec::Spender("divine storm"), spec::Spender("exorcism").When(DamageManaLine),
+    HealerDpsConsecration, spec::Proc("exorcism", "the art of war", spec::Subject::Target), HealerDpsExorcism,
+    spec::Spender("consecration").When(DamageManaLine),
     // Filler
     spec::Filler("melee"));
 
