@@ -16,6 +16,7 @@
 #include "BotEvents.h"
 #include "BotKind.h"
 #include "BotLinkCensus.h"
+#include "BotPastMgr.h"
 #include "BotProfessionMgr.h"
 #include "BotProfileMgr.h"
 #include "BotRecordMgr.h"
@@ -966,6 +967,8 @@ public:
         BotTraitMgr::instance().Load();    // One query for all rows, before any bot logs in; registers its forget
         BotRecordMgr::Instance().Load();   // The bots' record: one query for all rows, before any bot logs in
         BotStores::RegisterForget("record", [](uint32 guid) { BotRecordMgr::Instance().Forget(guid); });
+        BotPastMgr::Instance().Load();  // The bots' past (LC20a): one query per table, before any bot logs in
+        BotStores::RegisterForget("past", [](uint32 guid) { BotPastMgr::Instance().Forget(guid); });
         QuestFailRecord::Load();  // The quests the bots gave up: one query before any bot logs in; registers a forget
         DungeonVisits::Load();    // The dungeons the bots finished (WD5d): the same
         AcquaintanceMgr::Instance().Load();  // One query for all rows, before any map runs
