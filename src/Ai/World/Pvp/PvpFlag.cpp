@@ -30,6 +30,7 @@
 #include "Timer.h"
 #include "World.h"
 #include "WorldPacket.h"
+#include "WorldPvp.h"
 #include "WorldPvpConfig.h"
 #include "WorldSession.h"
 
@@ -40,11 +41,16 @@ namespace
 // The core's timer from the last hostile act to the end of the flag (Player::UpdatePvPFlag)
 constexpr int64 CORE_TIMER_SECONDS = 300 + 5;
 
-bool SwitchOn() { return sPlayerbotAIConfig.WorldPvp.Enable; }
-
-// The reasons a bot has at its first update after login, when the core has applied its saved wish. None yet, so that
-// wish is lowered as one nobody asked for. WP59 and WP60 give Willing here from the saved value
-uint8_t LoginReasons(PlayerbotAI* /*botAI*/) { return 0; }
+// The reasons a bot has at its first update after login, when the core has applied its saved wish: that wish is the
+// bot's own choice while its restored enthusiasm would still fight (KeepsWish), else one nobody asked for
+uint8_t LoginReasons(PlayerbotAI* botAI)
+{
+    Player const* const bot = botAI->GetBot();
+    if (!Enabled() || !bot || !bot->HasPlayerFlag(PLAYER_FLAGS_IN_PVP))
+        return 0;
+    ChoiceNumbers const choice = ReadChoice(botAI);
+    return KeepsWish(true, choice.restored, choice.value, choice.line) ? FlagBit(FlagReason::Willing) : 0;
+}
 
 FlagState& StateOf(PlayerbotAI* botAI)
 {
@@ -52,7 +58,7 @@ FlagState& StateOf(PlayerbotAI* botAI)
     if (!own)
     {
         own = std::make_unique<FlagState>();
-        own->reasons = LoginReasons(botAI);
+        own->reasons |= LoginReasons(botAI);
     }
     return *own;
 }
@@ -68,7 +74,17 @@ FlagFacts FactsOf(Player* bot)
     return facts;
 }
 
-// An alive enemy player the bot sees within the picture's yards, flagged or not
+// The client's own request. One byte sets the wish; any other size would toggle it
+void Request(Player* bot, bool up)
+{
+    WorldPacket packet(CMSG_TOGGLE_PVP, 1);
+    packet << uint8(up ? 1 : 0);
+    bot->GetSession()->HandleTogglePvP(packet);
+}
+}  // namespace
+
+bool Enabled() { return sPlayerbotAIConfig.WorldPvp.Enable; }
+
 bool EnemyPlayerNear(PlayerbotAI* botAI, Player* bot)
 {
     PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "WorldPvp flag") : nullptr);
@@ -97,18 +113,9 @@ bool EnemyPlayerNear(PlayerbotAI* botAI, Player* bot)
     return false;
 }
 
-// The client's own request. One byte sets the wish; any other size would toggle it
-void Request(Player* bot, bool up)
-{
-    WorldPacket packet(CMSG_TOGGLE_PVP, 1);
-    packet << uint8(up ? 1 : 0);
-    bot->GetSession()->HandleTogglePvP(packet);
-}
-}  // namespace
-
 bool Raise(PlayerbotAI* botAI, FlagReason reason)
 {
-    return botAI && botAI->IsPersistentBot() && RaiseReason(StateOf(botAI), reason, SwitchOn());
+    return botAI && botAI->IsPersistentBot() && RaiseReason(StateOf(botAI), reason, Enabled());
 }
 
 void Drop(PlayerbotAI* botAI, FlagReason reason)
@@ -121,9 +128,10 @@ uint8_t Reasons(PlayerbotAI const* botAI) { return botAI && botAI->pvpFlag ? bot
 
 void UpdateFlag(PlayerbotAI* botAI, Player* bot, uint32_t nowMs)
 {
-    if (!SwitchOn() || !botAI->IsPersistentBot())
+    if (!Enabled() || !botAI->IsPersistentBot())
         return;
     FlagState& state = StateOf(botAI);
+    NoteChoice(botAI, bot, nowMs);
     uint32 const zone = bot->GetZoneId();
     if (FlagRests(state, zone, nowMs))
         return;
@@ -132,15 +140,22 @@ void UpdateFlag(PlayerbotAI* botAI, Player* bot, uint32_t nowMs)
                  [&]() { return !bot->GetCombatManager().GetPvPCombatRefs().empty() || EnemyPlayerNear(botAI, bot); });
     if (turn.request != FlagRequest::None)
         Request(bot, turn.request == FlagRequest::Up);
-    if (turn.row)
-        EventLog::Emit(bot, EventLog::EventType::PvpFlag, turn.row, turn.reasons, turn.seconds);
+    if (!turn.row)
+        return;
+    int64 amount = turn.seconds;
+    if (turn.request != FlagRequest::Down)
+    {
+        ChoiceNumbers const choice = ReadChoice(botAI);
+        amount = FlagNumbers(choice.value, choice.line);
+    }
+    EventLog::Emit(bot, EventLog::EventType::PvpFlag, turn.row, turn.reasons, amount);
 }
 
 void SetRealmFlag(Player* bot)
 {
     // Asked by the character: at its login a bot may have no AI yet
     bool const persistent = BotKindRules::IsPersistentBot(BotKind::LivingWorld(), sRandomPlayerbotMgr.IsRandomBot(bot));
-    if (RealmSetsFlag(SwitchOn(), persistent))
+    if (RealmSetsFlag(Enabled(), persistent))
         bot->SetPvP(sWorld->IsPvPRealm());
 }
 
@@ -149,21 +164,23 @@ bool HandleFlagCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_vie
     while (!rest.empty() && rest.back() == ' ')
         rest.remove_suffix(1);
     Player* const bot = botAI->GetBot();
-    if (rest == "test on")
+    if (rest == "test on" || rest == "willing on")
     {
-        if (!Raise(botAI, FlagReason::Test))
+        if (!Raise(botAI, rest == "test on" ? FlagReason::Test : FlagReason::Willing))
         {
             handler->SendErrorMessage(
                 "FIGHT flag: {} refused: {}", bot->GetName(),
-                SwitchOn() ? "not a persistent bot" : "world PvP is off (Playerbots.WorldPvp.Enable = 0)");
+                Enabled() ? "not a persistent bot" : "world PvP is off (Playerbots.WorldPvp.Enable = 0)");
             return false;
         }
     }
     else if (rest == "test off")
         Drop(botAI, FlagReason::Test);
+    else if (rest == "willing off")
+        Drop(botAI, FlagReason::Willing);
     else if (!rest.empty())
     {
-        handler->SendErrorMessage("Usage: .playerbots fight flag <bot> [test on|off]");
+        handler->SendErrorMessage("Usage: .playerbots fight flag <bot> [test|willing on|off]");
         return false;
     }
 
@@ -174,7 +191,7 @@ bool HandleFlagCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_vie
     handler->PSendSysMessage("FIGHT flag: {} reasons {} state {} wish {} flag {} timer {} s forced {} switch {}",
                              bot->GetName(), FlagReasonsText(state.reasons), FlagPhaseWord(state.phase),
                              facts.wish ? 1 : 0, facts.flagged ? 1 : 0, timerSeconds, facts.forcedGround ? 1 : 0,
-                             SwitchOn() ? 1 : 0);
+                             Enabled() ? 1 : 0);
     return true;
 }
 }  // namespace WorldPvp

@@ -107,6 +107,8 @@ struct EnthusiasmValues
     float depletionFactorBehind = 1.0f;
     float balanceLead = 1.0f;
     float balanceBehind = 0.0f;
+    // How far above its fight line a bot's value must be before it raises its PvP flag (WP59)
+    float flagMargin = 0.0f;
 };
 
 inline EnthusiasmValues FromConfig(WorldPvpConfig const& config)
@@ -143,6 +145,7 @@ inline EnthusiasmValues FromConfig(WorldPvpConfig const& config)
     // The ends lie on either side of even, so the lean between them is defined
     values.balanceLead = std::clamp(zeal.BalanceLead, 0.51f, 1.0f);
     values.balanceBehind = std::clamp(zeal.BalanceBehind, 0.0f, 0.49f);
+    values.flagMargin = std::max(config.FlagMargin, 0.0f);
     return values;
 }
 
@@ -404,6 +407,15 @@ inline double EnterFloor(float fleeThreshold, EnthusiasmValues const& values)
     return fleeThreshold > 0.0f ? fleeThreshold + EnterMargin(values) : 0.0;
 }
 
+// The bot's fight line (WP59, PLAN 3.9): the value above which it would fight at all, from its traits alone. The higher
+// of the base threshold of a start and the entering floor of its plain flee threshold (no group member engaged). At
+// the scale's top or above no value passes it, so that bot never raises its flag
+inline float FightLine(float aggression, float fleeThreshold, EnthusiasmValues const& values)
+{
+    return std::max(JoinBaseThreshold(aggression, false, values),
+                    static_cast<float>(EnterFloor(fleeThreshold, values)));
+}
+
 // Starting costs enthusiasm (WP34): a pick that begins a fight (not a join) while the bot is not engaged costs
 // startCost at once (EditCause::Start). Joining, being attacked and a new pick while engaged cost nothing
 constexpr bool PaysStart(bool starting, bool engaged) { return starting && !engaged; }
@@ -430,10 +442,12 @@ enum class BanReason : uint8_t
     Transport,       // the bot is on a transport
     Instance,        // a dungeon, battleground or arena
     RealMaster,      // the bot has a real master and the target is not in its master's fight
+    Company,         // a start by a bot in a person's group (WP59)
+    Unwilling,       // a start by a bot whose flag is not up by its own choice (WP59)
 };
 
-constexpr std::array<char const*, 7> BAN_WORDS = {"none",      "red",      "grey",       "prohibited_zone",
-                                                  "transport", "instance", "real_master"};
+constexpr std::array<char const*, 9> BAN_WORDS = {"none",     "red",         "grey",    "prohibited_zone", "transport",
+                                                  "instance", "real_master", "company", "unwilling"};
 
 constexpr char const* Word(BanReason value) { return BAN_WORDS[static_cast<size_t>(value)]; }
 
@@ -446,6 +460,10 @@ struct BanFacts
     bool inInstance = false;
     bool realMaster = false;
     bool mastersFight = false;  // the target fights the bot's real master
+    // The bot's choice (WP59); company and unwilling stay false while the switch is off
+    bool starts = false;     // no join (FightOngoing): attacking the target begins a fight
+    bool company = false;    // a person is in the bot's group
+    bool unwilling = false;  // the bot's own flag is not up by its choice
 };
 
 // The first ban on choosing this target, or None
@@ -463,6 +481,10 @@ inline BanReason Banned(BanFacts const& facts)
         return BanReason::Instance;
     if (facts.realMaster && !facts.mastersFight)
         return BanReason::RealMaster;
+    if (facts.starts && facts.company)
+        return BanReason::Company;
+    if (facts.starts && facts.unwilling)
+        return BanReason::Unwilling;
     return BanReason::None;
 }
 
@@ -475,26 +497,29 @@ enum class ModifierCategory : uint8_t
     JoinThreshold,
     FleeThreshold,
     OneOffEdit,
-    Never
+    Never,
+    Start
 };
 
-constexpr std::array<char const*, 6> MODIFIER_CATEGORY_WORDS = {"recovery",       "depletion", "join_threshold",
-                                                                "flee_threshold", "edit",      "never"};
+constexpr std::array<char const*, 7> MODIFIER_CATEGORY_WORDS = {
+    "recovery", "depletion", "join_threshold", "flee_threshold", "edit", "never", "start"};
 
 constexpr char const* Word(ModifierCategory value) { return MODIFIER_CATEGORY_WORDS[static_cast<size_t>(value)]; }
 
 // Rate: points per hour (recovery) or per minute (depletion); Shift: points added to a threshold; Factor: multiplies
-// the depletion; Edit: points added to the value once; Ban: the target is never chosen
+// the depletion; Edit: points added to the value once; Ban: the target is never chosen; Need: a start without it is
+// refused
 enum class ModifierForm : uint8_t
 {
     Rate,
     Shift,
     Factor,
     Edit,
-    Ban
+    Ban,
+    Need
 };
 
-constexpr std::array<char const*, 5> MODIFIER_FORM_WORDS = {"rate", "shift", "factor", "edit", "ban"};
+constexpr std::array<char const*, 6> MODIFIER_FORM_WORDS = {"rate", "shift", "factor", "edit", "ban", "need"};
 
 constexpr char const* Word(ModifierForm value) { return MODIFIER_FORM_WORDS[static_cast<size_t>(value)]; }
 
@@ -529,6 +554,8 @@ enum class Modifier : uint8_t
     BanTransport,
     BanInstance,
     BanRealMaster,
+    BanCompany,
+    StartWilling,
     Count
 };
 
@@ -579,6 +606,8 @@ inline std::array<ModifierRow, MODIFIER_COUNT> ModifierTable(EnthusiasmValues co
         {"on a transport", C::Never, F::Ban, 0.0f},
         {"in a dungeon, battleground or arena", C::Never, F::Ban, 0.0f},
         {"with a real master, outside its fight", C::Never, F::Ban, 0.0f},
+        {"a start in a person's group", C::Never, F::Ban, 0.0f},
+        {"the own flag raised by choice", C::Start, F::Need, 0.0f},
     }};
 }
 }  // namespace WorldPvp

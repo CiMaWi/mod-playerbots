@@ -6,9 +6,11 @@
 
 // Standalone check of the enthusiasm rules (src/Ai/World/Pvp/Enthusiasm.h): every row of the modifier table against
 // the functions, the scale's bounds under random edits, reading against stepping, the trait extremes, the engaged
-// bound, the local balance and the start's cost (a simulated starter with and without it, the entering
-// floor after a start at every trait corner). Build (Git Bash, module root; MSYS_NO_PATHCONV=1 keeps /I):
-//   clang-cl /nologo /std:c++20 /EHsc /W4 /WX /Od /I src/Ai/World/Pvp tests/enthusiasm-selftest.cpp
+// bound, the local balance, the start's cost (a simulated starter with and without it, the entering
+// floor after a start at every trait corner) and the fight line (WP59) with the share of bots above it by each margin,
+// over the traits as bots roll them. Build (Git Bash, module root; MSYS_NO_PATHCONV=1 keeps /I):
+//   clang-cl /nologo /std:c++20 /EHsc /W4 /WX /Od /I src/Ai/World/Pvp /I src/Ai/World/Rpg /I src/Bot
+//       tests/enthusiasm-selftest.cpp
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -20,6 +22,7 @@
 #include <vector>
 
 #include "Enthusiasm.h"
+#include "TraitRules.h"
 
 using namespace WorldPvp;
 
@@ -224,6 +227,18 @@ RowCase CaseFor(Modifier row)
             c.with.ban.realMaster = true;
             c.ban = BanReason::RealMaster;
             break;
+        case Modifier::BanCompany:
+            c.without.ban.starts = true;
+            c.with.ban.starts = true;
+            c.with.ban.company = true;
+            c.ban = BanReason::Company;
+            break;
+        case Modifier::StartWilling:
+            c.without.ban.starts = true;
+            c.with.ban.starts = true;
+            c.with.ban.unwilling = true;
+            c.ban = BanReason::Unwilling;
+            break;
         default:
             break;
     }
@@ -265,15 +280,17 @@ void TestRowsIsolated()
                 problem += " " + word + " " + Number(before) + " -> " + Number(after) + ", not by its " +
                            Word(row.form) + " " + Number(row.value) + ";";
         }
-        if (row.category == ModifierCategory::Never)
+        bool const refuses = row.category == ModifierCategory::Never || row.category == ModifierCategory::Start;
+        if (refuses)
         {
             if (without.ban != BanReason::None || with.ban != c.ban || c.ban == BanReason::None)
                 problem += std::string(" ban ") + Word(without.ban) + " -> " + Word(with.ban) + ";";
         }
         else if (with.ban != without.ban)
             problem += std::string(" changes the ban to ") + Word(with.ban) + ";";
-        if (row.form == ModifierForm::Ban && row.category != ModifierCategory::Never)
-            problem += " a ban outside never;";
+        if ((row.form == ModifierForm::Ban) != (row.category == ModifierCategory::Never) ||
+            (row.form == ModifierForm::Need) != (row.category == ModifierCategory::Start))
+            problem += " a form of another category;";
         Check(problem.empty(),
               "row '" + std::string(row.name) + "' (" + Word(row.category) + ", " + Word(row.form) + "):" + problem);
     }
@@ -294,6 +311,23 @@ void TestRowsIsolated()
           std::string("ban exceptions: a grey target that attacks the bot's faction (") + Word(Banned(greyAttacker)) +
               ") and a real master's fight (" + Word(Banned(mastersFoe)) + ") are allowed, a red one never (" +
               Word(Banned(redAttacker)) + ")");
+
+    // WP59: the bot's choice and a person's company bind a start only, after every other ban
+    for (int bits = 0; bits < 8; ++bits)
+    {
+        BanFacts choice;
+        choice.starts = bits & 1;
+        choice.company = bits & 2;
+        choice.unwilling = bits & 4;
+        BanReason const expected = !choice.starts     ? BanReason::None
+                                   : choice.company   ? BanReason::Company
+                                   : choice.unwilling ? BanReason::Unwilling
+                                                      : BanReason::None;
+        BanFacts red = choice;
+        red.colour = Colour::Red;
+        Check(Banned(choice) == expected && Banned(red) == BanReason::Red,
+              "choice bans: facts " + std::to_string(bits) + " give " + Word(Banned(choice)));
+    }
 
     // The join side: the master is in the bot's group, so its fight takes the group term off the faction's threshold
     EnthusiasmValues const v = Defaults();
@@ -736,6 +770,85 @@ void TestBalance()
 constexpr uint32_t WON_FIGHT_MS = 21 * SECOND;
 constexpr std::array<float, 3> TRAIT_CORNERS = {-1.0f, 0.0f, 1.0f};
 
+// WP59: the fight line from the traits alone, at every step of both, and what it means for a start on an even yellow
+// target: a bot above it may start, one below it never does
+void TestFightLine()
+{
+    EnthusiasmValues const v = Defaults();
+    std::string problem;
+    int never = 0;
+    int byFlight = 0;
+    for (int a = -20; a <= 20; ++a)
+        for (int c = -20; c <= 20; ++c)
+        {
+            float const aggression = 0.05f * static_cast<float>(a);
+            float const caution = 0.05f * static_cast<float>(c);
+            float const flee = FleeThreshold({caution, false}, v);
+            float const line = FightLine(aggression, flee, v);
+            JoinFacts start;
+            start.aggression = aggression;
+            float const join = JoinThreshold(start, v);
+            std::string const where =
+                " (aggression " + Number(aggression) + " caution " + Number(caution) + " line " + Number(line) + ");";
+            if (!Near(line, std::max<double>(60.0 - 40.0 * aggression, 15.0 + 20.0 * caution + 20.0 / 3.0), 1e-3))
+                problem += " not the higher of the two" + where;
+            byFlight += line > join + 1e-3f;
+            if (line >= v.max)
+                ++never;
+            for (double const value : {line - 0.01, line + 0.01})
+                if (value <= v.max && Enters(value, join, flee, v) != (value > line))
+                    problem += " a start at " + Number(value) + where;
+        }
+    Check(problem.empty() && never == 41,
+          "the fight line parts the bots that may start from the others; at the "
+          "scale's top only the least aggressive (" +
+              std::to_string(never) + " of 1681, by the flight " + std::to_string(byFlight) + ")" + problem);
+}
+
+// WP59: the share of bots above their fight line by the margin, over the traits as bots roll them (every race and
+// class alike): rested (the scale's top), and with a value anywhere on the scale
+void TestWillingShare()
+{
+    constexpr std::array<uint8_t, 10> RACES = {1, 2, 3, 4, 5, 6, 7, 8, 10, 11};
+    constexpr std::array<uint8_t, 10> CLASSES = {1, 2, 3, 4, 5, 6, 7, 8, 9, 11};
+    constexpr uint32_t BOTS = 100000;
+    EnthusiasmValues const v = Defaults();
+    std::vector<double> lines;
+    for (uint32_t guid = 1; guid <= BOTS; ++guid)
+    {
+        TraitRules::BotTraits const traits =
+            TraitRules::Roll(guid, 1, RACES[guid % RACES.size()], CLASSES[guid / RACES.size() % CLASSES.size()]);
+        float const flee = FleeThreshold({TraitRules::Unit(traits, TraitRules::Trait::Caution), false}, v);
+        lines.push_back(FightLine(TraitRules::Unit(traits, TraitRules::Trait::Aggression), flee, v));
+    }
+    std::printf("Bots above their fight line by the margin (%u bots' traits): rested, and at a random value\n", BOTS);
+    double lastRested = 101.0;
+    double lastAny = 101.0;
+    bool falls = true;
+    double first = 0.0;
+    for (int margin = 0; margin <= 100; margin += 10)
+    {
+        double rested = 0.0;
+        double any = 0.0;
+        for (double const line : lines)
+        {
+            double const room = std::max(v.max - line - margin, 0.0);
+            rested += room > 0.0;
+            any += room / v.max;
+        }
+        rested *= 100.0 / BOTS;
+        any *= 100.0 / BOTS;
+        std::printf("  margin %3d: %5.1f %%  %5.1f %%\n", margin, rested, any);
+        falls = falls && rested <= lastRested && any <= lastAny;
+        lastRested = rested;
+        lastAny = any;
+        if (!margin)
+            first = rested;
+    }
+    Check(falls && first > 50.0 && lastRested == 0.0,
+          "a higher margin flags fewer bots, from most of the rested ones at 0 to none at the scale's size");
+}
+
 // What a simulated starter did: its starts by hour and their times, and the lowest value a start left beside the
 // entering floor
 struct StartRun
@@ -956,6 +1069,10 @@ int main()
     report("TestStartRate");
     TestStartFloor();
     report("TestStartFloor");
+    TestFightLine();
+    report("TestFightLine");
+    TestWillingShare();
+    report("TestWillingShare");
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

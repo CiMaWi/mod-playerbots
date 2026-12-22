@@ -32,9 +32,10 @@ namespace WorldPvp
 // open-world map outside battlegrounds and arenas that PvpTest does not force. Such a bot attacks another player only
 // in PvP combat it is in or as the enemy it entered on by enthusiasm
 bool StartsByRules(PlayerbotAI* botAI);
-// The bot's map thread: whether the bot may take `unit` as its target by the realm's rule (MayTakePlayer). A unit of
-// no player's side (a creature) always passes. Asked where a bot takes a player: NearestEnemyPlayersValue (a rule
-// bot's scan), PossibleTargetsValue (the target lists) and AttackEnemyPlayerAction::NoteStart (the pick)
+// The bot's map thread: whether the bot may take `unit` as its target by the realm's rule and its own choice
+// (MayTakePlayer, Chosen). A unit of no player's side (a creature) always passes. Asked where a bot takes a player:
+// NearestEnemyPlayersValue (a rule bot's scan), PossibleTargetsValue (the target lists) and
+// AttackEnemyPlayerAction::NoteStart (the pick)
 bool MayTake(PlayerbotAI* botAI, Unit* unit);
 // EnemyPlayerValue: whether `bot` can attack `enemy` from where it is (InReach: the height between them, then its
 // line of sight)
@@ -65,8 +66,9 @@ void NoteEngaged(PlayerbotAI* botAI, Player* bot, uint32_t nowMs);
 // PlayerbotAI::UpdateAI, every bot tick: NoteEngaged while in PvP combat or engaged, then the fight episode's end
 // (WP38b): the flight's stand is over
 void NoteEpisode(PlayerbotAI* botAI, Player* bot, uint32_t nowMs);
-// `playerbots fight enthusiasm <bot> [set <0..max>]` (world thread, between map updates): the value, the thresholds
-// and the cached terms, one line each; `set` writes the value
+// `playerbots fight enthusiasm <bot> [set|rise <0..max>]` (world thread, between map updates): the value, the
+// thresholds and the cached terms, one line each; `set` writes the value as if it had been so before any enemy came in
+// view, `rise` only the value now, as recovery would
 bool HandleEnthusiasmCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_view rest);
 // Where a player target comes from, PossibleTargetsValue::AcceptUnit (the target list) and EnemyPlayerValue (the PvP
 // combat references), and where it is kept, InvalidTargetValue ("current target"): whether this bot, starting by the
@@ -77,6 +79,25 @@ bool LeftAlone(PlayerbotAI* botAI, Unit* unit);
 // The "world pvp retreat" trigger (O(1), cached): the bot left its fight by its enthusiasm and an enemy player attacks
 // it, so it flees (FleeAttackersAction runs from its attackers)
 bool LeavesFlee(PlayerbotAI* botAI);
+
+// --- The bot's choice (WP59; rules in PvpFlagRules.h, RaisesWilling and DropsWilling) ---
+
+// RpgStatus::Start, on the bot's map thread: a rule bot that sets out on work or a trip (`setsOut`) while its
+// enthusiasm lies above its fight line by the margin raises its flag, with no enemy player in view and not after a
+// status given up for danger (`afterDanger`). One look around it at most, when all else holds
+void NoteSetOut(PlayerbotAI* botAI, bool setsOut, bool afterDanger);
+// UpdateFlag, every tick of a persistent bot with the switch on: a new awareness picture says whether an enemy player
+// is in view (what a start counts with, StartValueAt), and once a second a grouped bot mirrors the flag of the person
+// it plays with. A few compares otherwise
+void NoteChoice(PlayerbotAI* botAI, Player* bot, uint32_t nowMs);
+// The bot's enthusiasm and fight line, made and seeded on first use; `restored`: the value came back at login (WP60)
+struct ChoiceNumbers
+{
+    double value = 0.0;
+    double line = 0.0;
+    bool restored = false;
+};
+ChoiceNumbers ReadChoice(PlayerbotAI* botAI);
 
 // The enthusiasm and ghost values, built once from the config at each config load (LoadConfigTables:
 // startup and `.reload config`, the world thread) and swapped in whole; a map thread reads the

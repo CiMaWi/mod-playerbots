@@ -69,8 +69,12 @@ struct WorldPvpEnthusiasmConfig
 
 struct WorldPvpConfig
 {
-    // Off: no reason raises a persistent bot's PvP flag, and the realm type sets it as before (WP58, PvpFlag.h)
+    // Off: no reason raises a persistent bot's PvP flag, the realm type sets it as before (WP58, PvpFlag.h), and a
+    // fight needs no choice of the bot (WP59)
     bool Enable = true;
+    // A bot raises its flag when its enthusiasm is this many points above its fight line (FightLine, WP59): the one
+    // dial of how many bots are flagged
+    float FlagMargin = 0.0f;
 
     // An enemy player within ScanYards is one the bot may enter a fight on; within GraveyardYards of a graveyard the
     // join threshold's graveyard term applies
