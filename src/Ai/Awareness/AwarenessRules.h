@@ -2402,6 +2402,20 @@ inline PricedUnit PricedOf(FightUnit const& unit)
     return PricedOf(base, unit.levelDiff, unit.healthPct, unit.acting == Acting::Acts);
 }
 
+constexpr std::size_t FIGHT_COOLDOWNS_MAX = 4;   // AU22a: a spec has 1 to 4 big Damage rows
+constexpr std::uint8_t COOLDOWN_USE_DAMAGE = 0;  // the table row's CooldownUse::Damage (SpecTable.h, not included here)
+
+// AU22a (§3.9): one of the bot's big cooldowns as the caller reads it. `presses`: CooldownRules::Decide answers use
+// now; its hold (Short at a fight's open too) counts nothing, as it is not pressed
+struct FightCooldown
+{
+    std::uint8_t use = COOLDOWN_USE_DAMAGE;  // the row's CooldownUse
+    bool ready = false;                      // off its cooldown
+    bool castable = false;
+    bool running = false;  // its effect is on the bot already
+    bool presses = false;
+};
+
 struct FightInput
 {
     FightWhy why = FightWhy::Open;
@@ -2428,6 +2442,9 @@ struct FightInput
     // AT5a: the finishing wait this fight has had (KeptWait): the unit it began on (0: none) and the time since then
     std::uint64_t waitTarget = 0;
     std::uint32_t waitedMs = 0;
+    // AU22a: the bot's big cooldowns, the first cooldownCount (no game code fills them yet: AU22b)
+    std::array<FightCooldown, FIGHT_COOLDOWNS_MAX> cooldowns{};
+    std::uint8_t cooldownCount = 0;
 };
 
 static_assert(FIGHT_UNITS_MAX <= 32, "FightAnswer::still holds one bit per chaser");
@@ -3219,11 +3236,44 @@ inline std::uint32_t PriceOf(FightInput const& fight)
     return Price(units.data(), count);
 }
 
+// AU22a (§3.9): the worth gained per big damage cooldown counted, a tuning value read on the nights. Source: such a
+// cooldown adds about 20 % damage (Avenging Wrath, Death Wish, Arcane Power, Icy Veins) over most of a fight; the stay
+// costs (T / W)^2, so W^2 is damage over health lost, and W grows by sqrt(1.2), about 1.1
+constexpr double COOLDOWN_DAMAGE_GAIN = 0.1;
+
+inline double CooldownGain(std::uint8_t use) { return use == COOLDOWN_USE_DAMAGE ? COOLDOWN_DAMAGE_GAIN : 0.0; }
+
+// AU22a: an entry counts when it is ready, castable, not running, pressed now and of a kind with a gain (Damage only)
+inline bool CooldownCounts(FightCooldown const& cooldown)
+{
+    return cooldown.ready && cooldown.castable && !cooldown.running && cooldown.presses &&
+           CooldownGain(cooldown.use) > 0.0;
+}
+
+inline std::uint8_t CountedCooldowns(FightInput const& fight)
+{
+    std::size_t const count = std::min<std::size_t>(fight.cooldownCount, FIGHT_COOLDOWNS_MAX);
+    return static_cast<std::uint8_t>(
+        std::count_if(fight.cooldowns.begin(), fight.cooldowns.begin() + count, CooldownCounts));
+}
+
+// AU22a: the worth the fight is fought with: the learned worth held, times (1 + g) per counted cooldown (their damage
+// multiplies, so do their gains), held at WORTH_TOP. With none counted it is the learned worth held, as before
+inline double FoughtWorth(FightInput const& fight)
+{
+    double worth = std::clamp(fight.worth, WORTH_FLOOR, WORTH_TOP);
+    std::size_t const count = std::min<std::size_t>(fight.cooldownCount, FIGHT_COOLDOWNS_MAX);
+    for (std::size_t i = 0; i < count; ++i)
+        if (CooldownCounts(fight.cooldowns[i]))
+            worth *= 1.0 + CooldownGain(fight.cooldowns[i].use);
+    return std::min(worth, WORTH_TOP);
+}
+
 inline FightAnswer JudgeFight(FightInput const& fight)
 {
     FightAnswer answer;
     answer.why = fight.why;
-    double const worth = std::clamp(fight.worth, WORTH_FLOOR, WORTH_TOP);
+    double const worth = FoughtWorth(fight);
     float const sidePct = SidePct(fight.healthPct, fight.petShare, fight.petPct);
     double const health = static_cast<double>(sidePct) / 100.0;
     double const petShare = std::clamp(static_cast<double>(fight.petShare), 0.0, 1.0);

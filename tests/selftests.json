@@ -67,6 +67,7 @@
             "file": "awareness-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Awareness",
+                "src/Ai/Base/Table",
                 "src/Ai/World/Rpg",
                 "src/Bot",
                 "src/Bot/Engine/Table",

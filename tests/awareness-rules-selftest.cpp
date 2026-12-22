@@ -36,12 +36,14 @@
 // The flight's wrong rules (PLAN AS11a), switched on by TestAs11aMutants
 #define AWARENESS_FLIGHT_MUTANTS
 #include "AwarenessRules.h"
+#include "CooldownRules.h"
 #include "DangerFold.h"
 #include "DangerRules.h"
 #include "DeathEdgeRules.h"
 #include "DeathRowRules.h"
 #include "FlightGateRules.h"
 #include "RouteRules.h"
+#include "SpecTable.h"
 #include "UpkeepRules.h"
 
 namespace
@@ -12180,6 +12182,340 @@ void TestAw56Fight()
                INVARIANT_CASES, bad, seed);
 }
 
+// AU22a: JudgeFight as it was before the cooldowns' term (0be23bbe2), written out again: the lone bot's reference
+FightAnswer JudgeFightToday(FightInput const& fight)
+{
+    FightAnswer answer;
+    answer.why = fight.why;
+    double const worth = std::clamp(fight.worth, WORTH_FLOOR, WORTH_TOP);
+    float const sidePct = SidePct(fight.healthPct, fight.petShare, fight.petPct);
+    double const health = static_cast<double>(sidePct) / 100.0;
+    double const petShare = std::clamp(static_cast<double>(fight.petShare), 0.0, 1.0);
+    answer.ownShare = 1.0 - petShare;
+    answer.petPart = petShare * std::clamp(static_cast<double>(fight.petPct), 0.0, 100.0) / 100.0;
+    answer.theirs = PriceOf(fight);
+    answer.timerSeconds = FlightTimerSeconds(fight);
+    answer.chaserCount = ChasersOf(fight, answer.chasers);
+    double const stay = (answer.theirs / 1000.0 / worth) * (answer.theirs / 1000.0 / worth);
+    FlightForecast const forecast = ForecastFlight(JudgedChasers(fight), JudgedSelf(fight), FlightTools{}, 0);
+    answer.cost = forecast.lost;
+    answer.stayEnd = health - stay;
+    answer.leaveEnd = SideLeaveEnd(answer, forecast);
+    answer.ours = StrengthKept(worth, 0, sidePct, RESERVE);
+    if (fight.player)
+        answer.scope = FightScope::Player;
+    else if (fight.helped)
+        answer.scope = FightScope::Helped;
+    else if (fight.instanced)
+        answer.scope = FightScope::Instance;
+    else if (fight.fled)
+        answer.scope = FightScope::Fled;
+    answer.still = StillOf(fight, answer);
+    if (TakesFlight(answer, forecast))
+    {
+        answer.finishing = Finishing(fight);
+        answer.verdict = answer.finishing ? FightVerdict::Stay : FightVerdict::Leave;
+    }
+    return answer;
+}
+
+static_assert(static_cast<std::uint8_t>(spec::CooldownUse::Damage) == COOLDOWN_USE_DAMAGE,
+              "AU22a: the fight's cooldown kind is the table row's CooldownUse");
+
+// AU22a: an entry that counts nothing, the n-th of a cycle through the ways not to count: not ready, not castable,
+// running, held by the rule, a kind other than Damage
+FightCooldown HeldCooldown(std::uint32_t n)
+{
+    FightCooldown cooldown{COOLDOWN_USE_DAMAGE, true, true, false, true};
+    switch (n % 5)
+    {
+        case 0:
+            cooldown.ready = false;
+            break;
+        case 1:
+            cooldown.castable = false;
+            break;
+        case 2:
+            cooldown.running = true;
+            break;
+        case 3:
+            cooldown.presses = false;
+            break;
+        default:
+            cooldown.use = static_cast<std::uint8_t>(spec::CooldownUse::Guard);
+            break;
+    }
+    return cooldown;
+}
+
+// `most`: the entries filled at most, so that counted ones still fit after them
+FightInput WithHeld(FightInput fight, std::uint32_t seed, std::size_t most = FIGHT_COOLDOWNS_MAX)
+{
+    fight.cooldownCount = static_cast<std::uint8_t>(1 + seed % most);
+    for (std::uint8_t i = 0; i < fight.cooldownCount; ++i)
+        fight.cooldowns[i] = HeldCooldown(seed + i);
+    return fight;
+}
+
+FightCooldown const COUNTED_COOLDOWN{COOLDOWN_USE_DAMAGE, true, true, false, true};
+
+FightInput WithCooldown(FightInput fight, FightCooldown const& cooldown)
+{
+    if (fight.cooldownCount < FIGHT_COOLDOWNS_MAX)
+        fight.cooldowns[fight.cooldownCount++] = cooldown;
+    return fight;
+}
+
+// AU22a: the judgements the replays make, each also judged by today's rule and with held entries filled in
+struct Au22aTwin
+{
+    int judged = 0;
+    int differ = 0;
+};
+Au22aTwin au22aTwin;
+
+FightAnswer JudgeTwinned(FightInput const& fight)
+{
+    FightAnswer const answer = JudgeFight(fight);
+    ++au22aTwin.judged;
+    au22aTwin.differ += !(answer == JudgeFightToday(fight)) ||
+                        !(answer == JudgeFight(WithHeld(fight, static_cast<std::uint32_t>(au22aTwin.judged))));
+    return answer;
+}
+
+// AU22a: the stay's worth written out again: the learned worth held, times (1 + g) per counted entry, held at the top
+double Au22aWorth(FightInput const& fight, bool capped = true)
+{
+    double worth = std::clamp(fight.worth, WORTH_FLOOR, WORTH_TOP);
+    for (std::uint8_t i = 0; i < fight.cooldownCount; ++i)
+    {
+        FightCooldown const& cooldown = fight.cooldowns[i];
+        if (cooldown.use == COOLDOWN_USE_DAMAGE && cooldown.ready && cooldown.castable && !cooldown.running &&
+            cooldown.presses)
+            worth *= 1.0 + COOLDOWN_DAMAGE_GAIN;
+    }
+    return capped ? std::min(worth, WORTH_TOP) : worth;
+}
+
+// AU22a: an entry as the caller would read it, `presses` from the cooldown rule itself on drawn facts
+FightCooldown RandomCooldown(Generator& generator)
+{
+    CooldownRules::Facts facts;
+    facts.danger = generator.Range(0.0f, 1.0f);
+    facts.fightS = generator.Range(0.0f, 40.0f);
+    facts.effectMs = (generator.Next() % 4) * 10000;
+    facts.skill = generator.Next() % 100;
+    facts.guid = generator.Next();
+    facts.serial = generator.Next();
+    facts.caution = generator.Range(-1.0f, 1.0f);
+    facts.instance = generator.Next() % 4 == 0;
+    facts.recentHard = generator.Next() % 4 == 0;
+    bool const deadly = generator.Next() % 4 == 0;
+    bool const guarded = generator.Next() % 4 == 0;
+    FightCooldown cooldown;
+    cooldown.use =
+        generator.Next() % 4 == 0 ? static_cast<std::uint8_t>(1 + generator.Next() % 6) : COOLDOWN_USE_DAMAGE;
+    cooldown.ready = generator.Next() % 4 != 0;
+    cooldown.castable = generator.Next() % 4 != 0;
+    cooldown.running = generator.Next() % 4 == 0;
+    cooldown.presses = CooldownRules::Decide(facts, [deadly]() { return deadly; }, [guarded]() { return guarded; }).use;
+    return cooldown;
+}
+
+void ReportAu22a(char const* name, int cases, int counterexamples, std::uint32_t seed)
+{
+    std::printf("au22a invariant %s: %d cases, %d counterexamples (seed %u)\n", name, cases, counterexamples, seed);
+    Check(cases >= INVARIANT_CASES && counterexamples == 0, name);
+}
+
+// AU22a I4 against a judge: an entry that does not count changes nothing; the counterexamples over the draws, and how
+// many of the draws the cooldown rule itself held (else castable, ready and not running)
+int Au22aHeldBreaks(std::function<FightAnswer(FightInput const&)> const& judge, std::uint32_t seed, int& ruleHeld)
+{
+    Generator generator;
+    generator.state = seed;
+    std::uint64_t guid = 22100000;
+    int bad = 0;
+    ruleHeld = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        FightInput const fight = RandomFightInput(generator, guid, 1);
+        FightCooldown const cooldown = RandomCooldown(generator);
+        bool const counts = cooldown.use == COOLDOWN_USE_DAMAGE && cooldown.ready && cooldown.castable &&
+                            !cooldown.running && cooldown.presses;
+        ruleHeld += cooldown.use == COOLDOWN_USE_DAMAGE && cooldown.ready && cooldown.castable && !cooldown.running &&
+                    !cooldown.presses;
+        bad += CooldownCounts(cooldown) != counts;
+        if (!counts)
+            bad += !(judge(WithCooldown(fight, cooldown)) == judge(fight));
+    }
+    return bad;
+}
+
+void TestAu22aCooldowns()
+{
+    constexpr std::uint32_t seed = SEED + 2201;
+    Generator generator;
+    generator.state = seed;
+    std::uint64_t guid = 22000000;
+
+    // I1: no entry, or only held ones, judges as today's rule
+    int bad = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        FightInput const fight = RandomFightInput(generator, guid);
+        FightAnswer const today = JudgeFightToday(fight);
+        FightInput const held = WithHeld(fight, generator.Next());
+        bad += !(JudgeFight(fight) == today) || !(JudgeFight(held) == today) || CountedCooldowns(fight) != 0 ||
+               CountedCooldowns(held) != 0;
+    }
+    ReportAu22a("none: with no cooldown ready (no entry, or entries that count nothing) the judgement equals today's",
+                INVARIANT_CASES, bad, seed);
+
+    // I3: a counted entry never lowers the stay end, raises it below the top, two at least as one; nothing else moves
+    bad = 0;
+    int turned = 0;
+    int raised = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        FightInput const fight = RandomFightInput(generator, guid, 1);
+        FightInput const one =
+            WithCooldown(WithHeld(fight, generator.Next(), FIGHT_COOLDOWNS_MAX - 2), COUNTED_COOLDOWN);
+        FightInput const two = WithCooldown(one, COUNTED_COOLDOWN);
+        FightAnswer const none = JudgeFight(fight);
+        FightAnswer const once = JudgeFight(one);
+        FightAnswer const twice = JudgeFight(two);
+        bool const below = std::clamp(fight.worth, WORTH_FLOOR, WORTH_TOP) < WORTH_TOP;
+        bad += once.stayEnd < none.stayEnd || twice.stayEnd < once.stayEnd;
+        bad += none.theirs > 0 && below && !(once.stayEnd > none.stayEnd);
+        bad += CountedCooldowns(one) != 1 || CountedCooldowns(two) != 2 || CountedCooldowns(fight) != 0;
+        for (FightAnswer const& with : {once, twice})
+        {
+            bad += with.leaveEnd != none.leaveEnd || with.cost != none.cost || with.theirs != none.theirs ||
+                   with.scope != none.scope || with.chasers != none.chasers || with.chaserCount != none.chaserCount ||
+                   with.timerSeconds != none.timerSeconds || with.why != none.why || with.still != none.still;
+            bad += with.verdict == FightVerdict::Leave && none.verdict != FightVerdict::Leave;
+            bad += with.ours < none.ours;
+        }
+        turned += none.verdict == FightVerdict::Leave && once.verdict == FightVerdict::Stay;
+        raised += once.stayEnd > none.stayEnd;
+    }
+    std::printf(
+        "au22a reading: one counted cooldown raised the stay end in %d of %d fights, turned %d leaves to stay\n",
+        raised, INVARIANT_CASES, turned);
+    Check(turned > 0 && raised > 0, "au22a: the draws see a counted cooldown raise the stay end and turn a leave");
+    ReportAu22a(
+        "ready: a counted cooldown never lowers the stay end, raises it below the top, two at least as one; the "
+        "leave end, price, scope and chasers stay; never stay to leave",
+        INVARIANT_CASES, bad, seed);
+
+    // I4: the one predicate; an entry not ready, not castable, running, held by the rule or not Damage counts nothing
+    int ruleHeld = 0;
+    bad = Au22aHeldBreaks([](FightInput const& fight) { return JudgeFight(fight); }, seed + 1, ruleHeld);
+    std::printf("au22a reading: the cooldown rule held %d of %d drawn entries that were otherwise counted\n", ruleHeld,
+                INVARIANT_CASES);
+    Check(ruleHeld > 0, "au22a: the draws reach entries the cooldown rule holds");
+    ReportAu22a(
+        "held: an entry not ready, not castable, running, held by CooldownRules::Decide or not Damage counts "
+        "nothing; one predicate",
+        INVARIANT_CASES, bad, seed + 1);
+
+    // I5: the stay's worth is min(WORTH_TOP, clamp(W) x (1 + g)^n), written out again; never above the top
+    bad = 0;
+    int capped = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        FightInput fight = RandomFightInput(generator, guid);
+        std::uint32_t const entries = generator.Next() % (FIGHT_COOLDOWNS_MAX + 1);
+        for (std::uint32_t k = 0; k < entries; ++k)
+            fight = WithCooldown(fight, generator.Next() % 2 ? COUNTED_COOLDOWN : RandomCooldown(generator));
+        double const worth = Au22aWorth(fight);
+        double const health = static_cast<double>(SidePct(fight.healthPct, fight.petShare, fight.petPct)) / 100.0;
+        FightAnswer const answer = JudgeFight(fight);
+        double const stay = (answer.theirs / 1000.0 / worth) * (answer.theirs / 1000.0 / worth);
+        bad += std::fabs(FoughtWorth(fight) - worth) > 1e-12 || FoughtWorth(fight) > WORTH_TOP ||
+               std::fabs(answer.stayEnd - (health - stay)) > 1e-12 ||
+               answer.ours != StrengthKept(worth, 0, SidePct(fight.healthPct, fight.petShare, fight.petPct), RESERVE);
+        capped += Au22aWorth(fight, false) > WORTH_TOP;
+    }
+    std::printf("au22a reading: %d of %d fights reached the top with their cooldowns\n", capped, INVARIANT_CASES);
+    Check(capped > 0, "au22a: the draws reach the top");
+    ReportAu22a("cap: the stay is fought with min(WORTH_TOP, clamp(W) x (1 + g)^n), and so is `ours`", INVARIANT_CASES,
+                bad, seed);
+
+    // Mutants: each wrong rule is caught by the invariant it breaks
+    auto pressed = [](FightInput fight)
+    {
+        for (FightCooldown& cooldown : fight.cooldowns)
+            cooldown.presses = true;
+        return JudgeFight(fight);
+    };
+    auto unrun = [](FightInput fight)
+    {
+        for (FightCooldown& cooldown : fight.cooldowns)
+            cooldown.running = false;
+        return JudgeFight(fight);
+    };
+    int mutantHeld = 0;
+    int const pressedBreaks = Au22aHeldBreaks(pressed, seed + 1, mutantHeld);
+    int const runningBreaks = Au22aHeldBreaks(unrun, seed + 1, mutantHeld);
+    int uncapped = 0;
+    generator.state = seed + 2;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        FightInput fight = RandomFightInput(generator, guid);
+        for (std::size_t k = 0; k < FIGHT_COOLDOWNS_MAX; ++k)
+            fight = WithCooldown(fight, COUNTED_COOLDOWN);
+        uncapped += Au22aWorth(fight, false) > WORTH_TOP;
+    }
+    std::printf("au22a mutants: counts a held cooldown %d, counts a running one %d, no cap %d counterexamples\n",
+                pressedBreaks, runningBreaks, uncapped);
+    Check(pressedBreaks > 0 && runningBreaks > 0 && uncapped > 0, "au22a: every mutant is caught");
+}
+
+// AU22a: the fled fights (AU3c's file) judged at each row's opening and, where known, at the take, at the floor, the
+// start and the top worth, through JudgeTwinned
+void TestAu22aFled(char const* file)
+{
+    std::vector<WorthRow> rows;
+    if (!ReadWorthRows(file, rows))
+    {
+        Check(false, "au22a replay: tests/data/aw-fights-fled.tsv is read");
+        return;
+    }
+    for (WorthRow const& row : rows)
+        for (double const worth : {WORTH_FLOOR, WORTH_START, WORTH_TOP})
+            for (float const health : {row.hp, row.takePct})
+            {
+                if (health < 0.0f)
+                    continue;
+                FightInput fight;
+                fight.worth = worth;
+                fight.healthPct = health;
+                for (ReplayEnemy const& enemy : row.enemies)
+                {
+                    if (fight.count >= FIGHT_UNITS_MAX)
+                        break;
+                    FightUnit& unit = fight.units[fight.count];
+                    unit.guid = ++fight.count;
+                    unit.levelDiff = static_cast<std::int16_t>(enemy.diff);
+                    unit.rank = enemy.rank;
+                }
+                JudgeTwinned(fight);
+            }
+}
+
+void ReportAu22aTwin(int fights, int multi)
+{
+    int const fled = au22aTwin.judged - fights - multi;
+    std::printf(
+        "au22a replay: %d judgements (aw-fights %d, aw-fights-multi %d, aw-fights-fled %d), %d differ from "
+        "today's rule or with held cooldowns\n",
+        au22aTwin.judged, fights, multi, fled, au22aTwin.differ);
+    Check(fights > 0 && multi > 0 && fled > 0 && au22aTwin.differ == 0,
+          "au22a replay: with no cooldown ready the recorded fights judge exactly as before");
+}
+
 // The judgement with the price before AT4a, each unit's strength summed whatever its state, and otherwise as
 // JudgeFight: the replay compares the two prices (AT4b). `before`: also the leave before AT5a (rule (a): the units not
 // taken at the reserve, no margin), as retreat.py judged
@@ -12501,7 +12837,7 @@ FightAnswer RetreatDecide(RetreatRow const& row, double k, float casterPace = 0.
                 fight.x = 5.0f;
             }
         }
-        FightAnswer const answer = summed ? JudgeFightSummed(fight, true) : JudgeFight(fight);
+        FightAnswer const answer = summed ? JudgeFightSummed(fight, true) : JudgeTwinned(fight);
         if (answer.verdict == FightVerdict::Leave)
             return answer;
     }
@@ -15388,7 +15724,7 @@ void TestAt4bReplay(char const* file)
         float const takeHealth = static_cast<float>(std::atof(cells[col[7]].c_str()));
         bool const fled = takeSecs >= 0.0f;
         FightInput const widest = At4Input(enemies, worth, health, 1.0e9f);
-        std::array<double, 2> const stay{JudgeFightSummed(widest).stayEnd, JudgeFight(widest).stayEnd};
+        std::array<double, 2> const stay{JudgeFightSummed(widest).stayEnd, JudgeTwinned(widest).stayEnd};
         dearer += stay[1] < stay[0] - 0.005;
         std::array<bool, 5> const in_set{true, !helped, helped != 0, !helped && cells[col[2]] == "intentional",
                                          !helped && !fled};
@@ -15421,7 +15757,7 @@ void TestAt4bReplay(char const* file)
                                 : how == "reset"  ? 5
                                                   : 6;
         FightInput const at = At4Input(enemies, worth, takeHealth, takeSecs + 0.05f);
-        std::array<double, 2> const atStay{JudgeFightSummed(at).stayEnd, JudgeFight(at).stayEnd};
+        std::array<double, 2> const atStay{JudgeFightSummed(at).stayEnd, JudgeTwinned(at).stayEnd};
         ++flights[helped][end];
         for (std::size_t r = 0; r < rules.size(); ++r)
             refused[helped][r][end] += atStay[isNew[r]] > margins[r];
@@ -15792,7 +16128,7 @@ void TestAt5aReplay(char const* file)
                 if (fight.units[k].healthPct < fight.units[lowest].healthPct)
                     lowest = k;
             fight.target = fight.units[lowest].guid;
-            FightAnswer const answer = JudgeFight(fight);
+            FightAnswer const answer = JudgeTwinned(fight);
             At5Tally& t = tally[m][std::min<std::size_t>(fight.count, 3) - 1];
             std::array<int, 2>& bin = answer.verdict == FightVerdict::Leave ? t.leave
                                       : answer.finishing                    ? t.waits
@@ -16154,11 +16490,16 @@ int main(int argc, char** argv)
     TestAt4aPrice();
     TestLt1bTrail();
     TestAt61FightTime();
+    TestAu22aCooldowns();
     TestAw56Replay(argc > 2 ? argv[2] : "tests/data/aw-fights.tsv");
+    int const au22aFights = au22aTwin.judged;
     TestAt4bReplay(argc > 4 ? argv[4] : "tests/data/aw-fights-multi.tsv");
     TestAt5aNamed();
     TestAt5aLeave();
     TestAt5aReplay(argc > 4 ? argv[4] : "tests/data/aw-fights-multi.tsv");
+    int const au22aMulti = au22aTwin.judged - au22aFights;
+    TestAu22aFled(fledFixture.c_str());
+    ReportAu22aTwin(au22aFights, au22aMulti);
     TestAt6aNamed();
     TestAt6aGenerated();
     TestAt6bGenerated();
