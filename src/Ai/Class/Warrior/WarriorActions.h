@@ -20,7 +20,6 @@ BUFF_ACTION(CastBerserkerStanceAction, "berserker stance");
 
 // shouts
 BUFF_ACTION(CastBattleShoutAction, "battle shout");
-MELEE_ACTION_U(CastBattleShoutTauntAction, "battle shout", CastSpellAction::isUseful());  // useful to rebuff
 // DEBUFF_ACTION_R(CastDemoralizingShoutAction, "demoralizing shout", 8.0f);                 // low range debuff
 
 class CastDemoralizingShoutAction : public CastMeleeDebuffSpellAction
@@ -56,7 +55,6 @@ public:
 };
 
 MELEE_ACTION(CastThunderClapAction, "thunder clap");
-SNARE_ACTION(CastThunderClapSnareAction, "thunder clap");
 // Relieve tools (CF14d, CF.151 (4)): at `relieve target`'s pick
 class CastHamstringAction : public CastRelieveSpellAction
 {
@@ -68,7 +66,6 @@ MELEE_ACTION(CastMockingBlowAction, "mocking blow");
 // BUFF_ACTION(CastRetaliationAction, "retaliation");
 // arms 3.3.5
 SPELL_ACTION(CastHeroicThrowAction, "heroic throw");
-SNARE_ACTION(CastHeroicThrowSnareAction, "heroic throw");
 // DEBUFF_ACTION(CastShatteringThrowAction, "shattering throw");
 
 // arms talents
@@ -81,8 +78,6 @@ MELEE_ACTION(CastBladestormAction, "bladestorm");
 MELEE_ACTION(CastCleaveAction, "cleave");
 MELEE_ACTION(CastExecuteAction, "execute");
 REACH_ACTION(CastInterceptAction, "intercept", 8.0f);
-ENEMY_HEALER_ACTION(CastInterceptOnEnemyHealerAction, "intercept");
-SNARE_ACTION(CastInterceptOnSnareTargetAction, "intercept");
 MELEE_ACTION(CastSlamAction, "slam");
 class CastBerserkerRageAction : public CastSpellAction
 {
@@ -139,12 +134,9 @@ BUFF_ACTION(CastDeathWishAction, "death wish");
 BUFF_ACTION(CastRecklessnessAction, "recklessness");
 MELEE_ACTION(CastBloodthirstAction, "bloodthirst");
 DEBUFF_ACTION_R(CastPiercingHowlAction, "piercing howl", 8.0f);
-// fury talents 2.4.3
-BUFF_ACTION(CastRampageAction, "rampage");
 
 // protection
 MELEE_ACTION_U(CastTauntAction, "taunt", GetTarget() && GetTarget()->GetTarget() != bot->GetGUID());
-SNARE_ACTION(CastTauntOnSnareTargetAction, "taunt");
 BUFF_ACTION(CastBloodrageAction, "bloodrage");
 MELEE_ACTION(CastShieldBashAction, "shield bash");
 ENEMY_HEALER_ACTION(CastShieldBashOnEnemyHealerAction, "shield bash");
@@ -153,7 +145,6 @@ BUFF_ACTION(CastShieldBlockAction, "shield block");
 DEBUFF_ACTION_U(CastDisarmAction, "disarm",
                 GetTarget() && GetTarget()->IsPlayer() ? !PlayerbotAI::IsRanged((Player*)GetTarget())
                                                        : CastDebuffSpellAction::isUseful());
-DEBUFF_ENEMY_ACTION(CastDisarmOnAttackerAction, "disarm");
 BUFF_ACTION(CastShieldWallAction, "shield wall");
 // protection 2.4.3
 BUFF_ACTION(CastSpellReflectionAction, "spell reflection");
