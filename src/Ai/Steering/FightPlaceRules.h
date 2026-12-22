@@ -106,6 +106,8 @@ constexpr float BACK_MARGIN_YARDS = 1.0f;         // FightBack: this much beyond
 constexpr float BACK_STEP_YARDS = 15.0f;          // AU60c: a step from a slower enemy opens at most this much ...
 constexpr float BACK_HOME_YARDS = 25.0f;          // ... and draws it no farther from its home (the leash less 5 yd)
 constexpr std::uint32_t BACK_BLIND_MS = 10000;    // VP14a: ... and once it cost the target's sight, rests this long
+// ... for the sight is up to SIGHT_RECHECK_MS old, so the loss shows a few steps after the one that led out of it
+constexpr std::uint32_t BACK_SIGHT_MS = SteeringRules::SIGHT_RECHECK_MS + 300;
 constexpr float CHASER_YARDS = 25.0f;         // VP4: an attacker farther than this is not named: beyond any step's end
 constexpr double HARD_FIGHT_SHARE = 0.5;      // AU.22: a fight the bot expects to end below this health is hard
 constexpr float CAST_SECONDS = 1.5f;          // AU60c: the bot's next cast until one was seen (the global cooldown)
@@ -339,9 +341,10 @@ struct Memory
     std::uint32_t restEndsMs = 0;
     Walk walk;
     BackStep back;
-    // VP14a: the bot went back from this enemy at the last step; the enemy a step from which cost the target's sight,
-    // and when
+    // VP14a: the enemy the bot last went back from, and when; the enemy a step from which cost the target's sight, and
+    // when
     std::uint64_t backsFrom = 0;
+    std::uint32_t backsMs = 0;
     std::uint64_t blindFrom = 0;
     std::uint32_t blindMs = 0;
     Edge edge;
@@ -1117,8 +1120,6 @@ inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_
     // CF.122: the walk goes on only at a step that walks it (WalkStep); every other step ends it
     Walk const walked = m.walk;
     m.walk = Walk{};
-    std::uint64_t const backed = m.backsFrom;
-    m.backsFrom = 0;
     // FP3: with Fight the only source, a movement that is not the layer's own has the bot until it ended; FP4's path
     // is Fight's own order, so it waits too (CF13f)
     bool refuses = false;
@@ -1171,10 +1172,14 @@ inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_
 
     // VP14a: FightBack knows no sight. Where the only place that sees the target lies in that enemy's reach, the bot
     // would step out of it and take the path back in for good: after one such step it stays and fights there
-    if (path && !f.targetInSight && backed)
+    if (path && !f.targetInSight && m.backsFrom)
     {
-        m.blindFrom = backed;
-        m.blindMs = f.nowMs;
+        if (f.nowMs - m.backsMs <= BACK_SIGHT_MS)
+        {
+            m.blindFrom = m.backsFrom;
+            m.blindMs = f.nowMs;
+        }
+        m.backsFrom = 0;
     }
     bool blind = m.blindFrom && m.blindFrom == f.enemyId && f.nowMs - m.blindMs < BACK_BLIND_MS;
 #ifdef FIGHT_PLACE_RULES_MUTANTS
@@ -1457,7 +1462,10 @@ inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_
         entry.unitId = f.enemyId;
         Put(r, entry, out, outMax);
         if (Length(Sub(Point{enemy->x, enemy->y}, bot)) + SteeringRules::KEPT_YARDS < entry.range)
+        {
             m.backsFrom = f.enemyId;
+            m.backsMs = f.nowMs;
+        }
     }
     for (std::size_t k = 0; k < keepOuts; ++k)
     {

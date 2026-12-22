@@ -878,33 +878,37 @@ void BackCounts()
 void BackBlind()
 {
     currentCase = "back-blind";
-    for (FP::Role const role : {FP::Role::Healer, FP::Role::Ranged})
-    {
-        Fight w = Base(role, 30.0f, 20.0f, 0.0f);
-        Put(w, Creature(2, 20.0f, 3.0f, 0.0f), true);
-        w.f.enemyId = 2;
-        w.f.enemyReach = 5.0f;
-        int left = 0;  // how often it left the sight
-        StepOut s;
-        for (int step = 0; step < 55; ++step, w.f.nowMs += 200)
+    // The sight is asked at every step, or as seldom as the layer asks it: then the row is kept before the loss shows
+    for (int const every : {1, 3})
+        for (FP::Role const role : {FP::Role::Healer, FP::Role::Ranged})
         {
-            w.f.targetInSight = w.f.y > -1.0f;
-            Step(w, s, false);
-            if (s.r.why == FP::Why::Path)
-                w.f.y = 0.0f;
-            else if (Find(s, Rank::FightBack, SR::Kind::FartherThan) >= 0)
+            Fight w = Base(role, 30.0f, 20.0f, 0.0f);
+            Put(w, Creature(2, 20.0f, 3.0f, 0.0f), true);
+            w.f.enemyId = 2;
+            w.f.enemyReach = 5.0f;
+            int left = 0;  // how often it left the sight
+            StepOut s;
+            for (int step = 0; step < 58; ++step, w.f.nowMs += 200)
             {
-                ++left;
-                w.f.y = -1.4f;
+                if (step % every == 0)
+                    w.f.targetInSight = w.f.y > -1.0f;
+                Step(w, s, false);
+                int const row = Find(s, Rank::FightBack, SR::Kind::FartherThan);
+                if (s.r.why == FP::Why::Path)
+                    w.f.y = 0.0f;
+                else if (row >= 0 && 3.0f - w.f.y < s.entries[row].range)
+                {
+                    left += w.f.y > -1.0f;
+                    w.f.y = -3.5f;  // out of the reach within one order
+                }
             }
+            Check(8, left == 2, "a step back out of sight is taken again once the row has rested, and not before");
+            w.f.y = 0.0f;
+            w.f.targetInSight = true;
+            w.f.enemyId = 1;
+            Step(w, s, false);
+            Check(8, Find(s, Rank::FightBack, SR::Kind::FartherThan) >= 0, "another enemy is stepped back from");
         }
-        Check(8, left == 2, "a step back out of sight is taken again once the row has rested, and not before");
-        w.f.y = 0.0f;
-        w.f.targetInSight = true;
-        w.f.enemyId = 1;
-        Step(w, s, false);
-        Check(8, Find(s, Rank::FightBack, SR::Kind::FartherThan) >= 0, "another enemy is stepped back from");
-    }
 }
 
 template <std::size_t N>
