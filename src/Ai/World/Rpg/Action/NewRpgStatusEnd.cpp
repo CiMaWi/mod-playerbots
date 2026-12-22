@@ -98,8 +98,8 @@ using StatusEnd::Outcome;
 constexpr std::string_view TRAVEL_ABORT_PREFIX = "abort:";
 
 // The errand trip's clean-up: the errand check is stamped; a trip with a visited stop records errand_run and, when it
-// opened a trip, adds its minutes to the slot measure; a sick end records errand_sick, any other errand_abort
-// (WorldTravel::ErrandEnd)
+// opened a trip, adds its minutes to the slot measure; a sick end records errand_sick, one cut from outside errand_cut,
+// any other errand_abort (WorldTravel::ErrandEnd)
 void EndErrands(PlayerbotAI* botAI, NewRpgInfo::Errands const& data, Outcome outcome)
 {
     Player* bot = botAI->GetBot();
@@ -107,8 +107,8 @@ void EndErrands(PlayerbotAI* botAI, NewRpgInfo::Errands const& data, Outcome out
         botAI->GetAiObjectContext()->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet();
     uint32 const now = getMSTime();
     float const minutes = static_cast<float>(getMSTimeDiff(botAI->rpgInfo.startT, now)) / (MINUTE * IN_MILLISECONDS);
-    WorldTravel::ErrandEndRow const row =
-        WorldTravel::ErrandEnd(measure, minutes, data.visited, data.opened, outcome == Outcome::Sick);
+    WorldTravel::ErrandEndRow const row = WorldTravel::ErrandEnd(measure, minutes, data.visited, data.opened,
+                                                                 outcome == Outcome::Sick, StatusEnd::Cut(outcome));
     if (row == WorldTravel::ErrandEndRow::Run)
         EventLog::Emit(bot, EventLog::EventType::Inventory, WorldTravel::ErrandEndWord(row), data.vendorEntry,
                        int64(bot->GetMoney()) - int64(data.moneyAtStart));
