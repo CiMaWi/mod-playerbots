@@ -160,6 +160,8 @@ public:
     {
         Sample sample{!_observed, combat != _combat, _observed && lootCompleted != _lootCompleted};
         bool const acting = owner == Owner::Walk || owner == Owner::Leg;
+        if (!acting)
+            ++_breaks;
         if (_observed && _timeValid && owner == _owner && acting)
         {
             std::uint32_t const elapsed = now - _lastMs;
@@ -324,6 +326,8 @@ public:
 
     char const* TakeResume() { return ResumeWord(std::exchange(_resume, Owner::Exempt)); }
 
+    // Samples that found the bot's time owned by neither the walk nor the leg (the still rule, PB13i)
+    std::uint32_t Breaks() const { return _breaks; }
     std::uint32_t RouteMs() const { return _routeMs; }
     std::uint32_t LegMs() const { return _legMs; }
     std::uint32_t WalkMs() const { return _walkMs; }
@@ -364,6 +368,7 @@ private:
     bool _sampled{false};
     bool _rebase{true};
     bool _interruptedWalk{false};
+    std::uint32_t _breaks{0};
     bool _fought{false};
     std::uint32_t _fightMs{0};
     bool _ownsMotion{false};
