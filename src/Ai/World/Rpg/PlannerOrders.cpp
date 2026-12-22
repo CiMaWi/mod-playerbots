@@ -1,0 +1,836 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "Awareness.h"
+#include "ClassQuestRules.h"
+#include "CompanyWishes.h"
+#include "DungeonVisits.h"
+#include "DungeonWishRules.h"
+#include "FriendMgr.h"
+#include "GatherRules.h"
+#include "GoalInterface.h"
+#include "Group.h"
+#include "InterludeInputs.h"
+#include "Log.h"
+#include "NewRpgInternal.h"
+#include "NewRpgQuestCamp.h"
+#include "NewRpgStatusEnd.h"
+#include "NewRpgTriggers.h"
+#include "NodeOffers.h"
+#include "ObjectMgr.h"
+#include "PlannerBotState.h"
+#include "PlannerIndexes.h"
+#include "PlannerInternal.h"
+#include "PlannerPool.h"
+#include "PlannerService.h"
+#include "Player.h"
+#include "PlayerbotAI.h"
+#include "PlayerbotAIConfig.h"
+#include "Playerbots.h"
+#include "QuestFieldExec.h"
+#include "QuestFields.h"
+#include "QuestGroupBoard.h"
+#include "RouteService.h"
+#include "StarterMgr.h"
+#include "TestConstraints.h"
+#include "TestProbe.h"
+#include "Timer.h"
+#include "TravelGraph.h"
+#include "UpkeepNeedRules.h"
+#include "WorldLog.h"
+
+namespace Planner
+{
+void OnStatusEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool toIdle, char const* note)
+{
+    Planner::BotState& state = botAI->planner;
+    // Planner PN24 (PN.32): a goal ended; an order's own end while the route holds orders asks none
+    // (GoalApply::AsksAtStatusEnd), and the idle step asks it if the route gives no order (OwesAsk)
+    bool const asks = state.goals ? GoalApply::StatusEndAsks(*state.goals, outcome, toIdle) : toIdle;
+    if (asks)
+        state.AskPlan(ASK_STATUS_END);
+    else if (toIdle)
+    {
+        asksHeld.fetch_add(1, std::memory_order_relaxed);
+        CountRow("planner status end held");
+    }
+    if (state.goals)
+    {
+        GoalApply::NoteStatusEnd(*state.goals, outcome, toIdle, note);
+        // The interlude that holds the slot ended: a failure stamps its kind's retry time (3.19 (6)); an errand that
+        // finished reads whether its repair is still due (the gear once, only at that end)
+        Goals::GoalKind const kind = state.goals->slot.Query().kind;
+        // NQL4a: a trip's end changed what the plans before it priced; the held plan and a job still out are not used
+        if (toIdle && GoalApply::EndChangesPlans(kind))
+            ++state.stateVersion;
+        bool const repairDue = kind == Goals::GoalKind::Errand && outcome == StatusEnd::Outcome::Finished &&
+                               WorldTravel::RepairLevelOf(botAI->GetBot()) >= WorldTravel::NeedLevel::Pressing;
+        GoalApply::NoteInterludeEnd(*state.goals, kind, outcome, getMSTime(), repairDue, botAI->GetBot()->GetLevel(),
+                                    note);
+        LogStrengthEnd(botAI, *state.goals);       // strength SG7: a buy trip's end row
+        GoalApply::NoteStrengthEnd(*state.goals);  // strength SG6: a strength goal's end, however it ends
+        // WPC29: the session's goal ended by its executor; the next plan, without its mark, goes on with the quests
+        if (std::optional<GoalApply::SessionRun> const ended = GoalApply::NoteSessionEnd(*state.goals, toIdle))
+        {
+            LogSessionEnd(botAI, *ended, GoalApply::SessionEnd::LastStop);
+            SituationChanged(botAI);
+        }
+    }
+}
+
+namespace
+{
+// Questing-4 QU36: the quests the order expects a field objective of, each once
+std::vector<uint32> FieldQuests(QuestOrder const& order)
+{
+    std::vector<uint32> quests;
+    for (QuestOrderNeed const& need : order.expected)
+        if (need.objective != ORDER_HAND_IN && need.objective != ORDER_TAKE)
+            quests.push_back(need.quest);
+    std::sort(quests.begin(), quests.end());
+    quests.erase(std::unique(quests.begin(), quests.end()), quests.end());
+    return quests;
+}
+
+// The nodes of the quest's open objectives as the route lists them (QuestFields::Needs over its one slot,
+// NodeRoute::NodesOfNeed); none while the indexes build. Read at a report, once per set-aside round
+std::vector<uint32> ListedNodes(Player* bot, uint32 questId)
+{
+    std::shared_ptr<QuestIndex const> const index = Quests();
+    std::shared_ptr<NodeTargets const> const targets = Nodes();
+    if (!index || !targets)
+        return {};
+    std::vector<QuestSlot> slots;
+    FillSlots(bot, slots);
+    std::erase_if(slots, [questId](QuestSlot const& slot) { return slot.quest != questId; });
+    Group const* const group = bot->GetGroup();
+    uint32 const groupSize = group ? group->GetMembersCount() : 1;
+    uint8 const team = bot->GetTeamId() == TEAM_HORDE ? 1 : 0;
+    std::vector<uint32> listed;
+    for (QuestFields::Need const& need : QuestFields::Needs(*index, slots, team, QuestFields::Pricing{}, groupSize))
+    {
+        if (need.objective == QuestFields::HAND_IN || need.objective == QuestFields::TAKE)
+            continue;
+        std::vector<uint32> const nodes = NodeRoute::NodesOfNeed(*targets, need).nodes;
+        listed.insert(listed.end(), nodes.begin(), nodes.end());
+    }
+    return listed;
+}
+
+// Planner-3 PVL1: whether the spawn's creature (object) stands alive (spawned) on the map
+// (map-chunks MC16: the map's spawn-id lookups, copied under its lock; in the bot's chunk task they leave out the ones
+// beyond its reach)
+bool LiveCreature(Map* map, uint32 spawn)
+{
+    std::vector<Creature*> creatures;
+    map->GetCreaturesBySpawnId(spawn, creatures);
+    return std::any_of(creatures.begin(), creatures.end(),
+                       [](Creature const* creature) { return creature->IsAlive(); });
+}
+
+bool SpawnedObject(Map* map, uint32 spawn)
+{
+    std::vector<GameObject*> objects;
+    map->GetGameObjectsBySpawnId(spawn, objects);
+    return std::any_of(objects.begin(), objects.end(), [](GameObject const* object) { return object->isSpawned(); });
+}
+
+// Planner-3 PV6 (PV.2): the soonest return of the spawns that give the open objectives of the quest at its listed
+// nodes; none when no such spawn has a respawn time. Read once a look saw every listed node empty
+std::optional<QuestAside::Respawn> ListedRespawn(Player* bot, uint32 questId, std::vector<uint32> const& listed)
+{
+    std::shared_ptr<QuestIndex const> const index = Quests();
+    std::shared_ptr<NodeTargets const> const targets = Nodes();
+    if (!index || !targets)
+        return std::nullopt;
+    std::vector<QuestSlot> slots;
+    FillSlots(bot, slots);
+    std::erase_if(slots, [questId](QuestSlot const& slot) { return slot.quest != questId; });
+    Group const* const group = bot->GetGroup();
+    uint32 const groupSize = group ? group->GetMembersCount() : 1;
+    uint8 const team = bot->GetTeamId() == TEAM_HORDE ? 1 : 0;
+    std::vector<QuestFields::NeedSource> sources;
+    for (QuestFields::Need const& need : QuestFields::Needs(*index, slots, team, QuestFields::Pricing{}, groupSize))
+        if (need.objective != QuestFields::HAND_IN && need.objective != QuestFields::TAKE)
+            sources.insert(sources.end(), need.sources.begin(), need.sources.end());
+    time_t const now = GameTime::GetGameTime().count();
+    std::optional<QuestAside::Respawn> best;
+    for (uint32 const node : listed)
+        for (NodeMember const& member : targets->MembersOf(node))
+        {
+            if (std::none_of(sources.begin(), sources.end(), [&member](QuestFields::NeedSource const& source)
+                             { return NodeKindOf(source.kind) == member.kind && source.entry == member.entry; }))
+                continue;
+            uint32 const spawn = static_cast<uint32>(member.key);
+            bool const isObject = member.kind == NodeTargetKind::Object;
+            uint32 full = 0;
+            uint32 mapId = 0;
+            if (isObject)
+            {
+                GameObjectData const* const data = sObjectMgr->GetGameObjectData(spawn);
+                if (!data || data->spawntimesecs <= 0)
+                    continue;
+                full = static_cast<uint32>(data->spawntimesecs);
+                mapId = data->mapid;
+            }
+            else
+            {
+                CreatureData const* const data = sObjectMgr->GetCreatureData(spawn);
+                if (!data || !data->spawntimesecs)
+                    continue;
+                full = data->spawntimesecs;
+                mapId = data->mapid;
+            }
+            time_t at = 0;
+            bool alive = false;
+            if (mapId == bot->GetMapId())
+            {
+                Map* const map = bot->GetMap();
+                at = isObject ? map->GetGORespawnTime(spawn) : map->GetCreatureRespawnTime(spawn);
+                alive = isObject ? SpawnedObject(map, spawn) : LiveCreature(map, spawn);
+            }
+            std::optional<QuestAside::Respawn> const one = QuestAside::SpawnReturn(alive, at, now, full);
+            if (one && (!best || one->pendingMs < best->pendingMs))
+                best = one;
+        }
+    return best;
+}
+
+// Planner PN34 (PN.50): the nodes of the order's field needs a look from where the bot stands covers, nearest first;
+// none while the indexes or the graph build. Read at a report, once per emptiness
+std::vector<uint32> NodesSeenByLook(Player* bot, QuestOrder const& order)
+{
+    std::shared_ptr<QuestIndex const> const index = Quests();
+    std::shared_ptr<NodeTargets const> const targets = Nodes();
+    TravelGraph const& graph = TravelGraph::Instance();
+    if (!index || !targets || !graph.IsReady())
+        return {};
+    std::vector<uint32> const quests = FieldQuests(order);
+    std::vector<QuestSlot> slots;
+    FillSlots(bot, slots);
+    std::erase_if(slots, [&quests](QuestSlot const& slot)
+                  { return !std::binary_search(quests.begin(), quests.end(), slot.quest); });
+    Group const* const group = bot->GetGroup();
+    uint32 const groupSize = group ? group->GetMembersCount() : 1;
+    uint8 const team = bot->GetTeamId() == TEAM_HORDE ? 1 : 0;
+    std::vector<QuestFields::Need> needs = QuestFields::Needs(*index, slots, team, QuestFields::Pricing{}, groupSize);
+    std::erase_if(needs,
+                  [&order](QuestFields::Need const& need)
+                  {
+                      return need.objective == QuestFields::HAND_IN || need.objective == QuestFields::TAKE ||
+                             std::none_of(order.expected.begin(), order.expected.end(),
+                                          [&need](QuestOrderNeed const& one)
+                                          { return one.quest == need.quest && one.objective == need.objective; });
+                  });
+    return NodeRoute::NeedNodesInSight(*targets, graph, needs, bot->GetMapId(), bot->GetPositionX(),
+                                       bot->GetPositionY(), QuestFieldExec::REACH_YARDS,
+                                       [bot](float x, float y, float z) { return bot->IsWithinLOS(x, y, z); });
+}
+
+// The set-aside's row: quest_field set_aside, its cause, the listed nodes or the stall ends, the quest
+void NoteAside(Player* bot, std::optional<QuestAside::Aside> const& aside)
+{
+    if (!aside || !WorldLog::Active())
+        return;
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "set_aside", QuestAside::CauseName(aside->cause),
+                       static_cast<float>(aside->count), {}, aside->quest);
+}
+
+// Planner-3 PV3 (PV.1): how the route's running order's end at the bot's spot is answered (GoalApply::SpotEnd), read
+// before its node's memory: a refused start and a same danger leave the node alone, and the same danger sets each
+// quest the order expects anything of aside (its node is remembered only when none was new: the bound of the answer)
+struct SpotAnswer
+{
+    GoalApply::SpotEnd end{GoalApply::SpotEnd::Counted};
+    bool remember{true};
+};
+
+SpotAnswer AnswerSpot(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, QuestOrder const& order,
+                      GoalApply::OrderFail cause, uint64 log, bool judged)
+{
+    bool const refused = cause == GoalApply::OrderFail::Unreached && StartRefusedHere(botAI, bot);
+    std::uint64_t const nowMs = GameTime::GetGameTime().count() * 1000ULL;  // Planner-4 PW2: the lapse's clock
+    GoalApply::SpotEnd const end = GoalApply::SpotEndOf(goals, cause, refused, SpotOf(bot), log, nowMs);
+    bool newAside = false;
+    if (end == GoalApply::SpotEnd::SameDanger)
+        for (QuestOrderNeed const& need : order.expected)
+        {
+            std::optional<QuestAside::Aside> const aside = QuestAside::NoteDangerEnd(
+                goals.aside, need.quest, bot->GetLevel(), NewRpgInternal::QuestProgress(bot, need.quest), nowMs);
+            NoteAside(bot, aside);
+            newAside = newAside || aside.has_value();
+        }
+    return {end, GoalApply::RemembersNode(end, newAside, judged)};
+}
+
+// Planner-3 PV3: after the node's memory: an end that counts goes to the count of ends in place, a refused start and
+// a same danger end the route's run with its key free, and the same danger asks the plan without the quests it set
+// aside
+void EndAtSpot(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, GoalApply::SpotEnd end, uint64 log,
+               uint32 now)
+{
+    if (GoalApply::CountsInPlace(end))
+    {
+        if (GoalApply::EndInPlace(goals, SpotOf(bot), log, now, BlockMs()))
+            NoteStalled(bot, goals);  // the route goal's row
+        return;
+    }
+    if (!GoalApply::EndsRunHere(end))
+        return;
+    GoalApply::EndRunHere(goals);
+    if (end == GoalApply::SpotEnd::SameDanger)
+        botAI->planner.AskPlan(ASK_SITUATION);
+}
+}  // namespace
+
+uint32 StopPlace(Player* bot, QuestOrderRun const& run, uint32 left, std::vector<QuestFieldExec::PlaceNode>& place)
+{
+    // A node of the place is one the group could reach within the stop; a farther one is the planner's to choose
+    constexpr float PLACE_YARDS = 200.0f;
+    constexpr std::uint64_t MAX_NOTE_MS = 60 * 60 * 1000;  // a note outlives no stop (getMSTime's clock wraps)
+    place.clear();
+    std::optional<std::uint64_t> backMs;
+    TravelGraph const& graph = TravelGraph::Instance();
+    if (graph.IsReady())
+        for (uint32 const quest : FieldQuests(run.order))
+        {
+            std::vector<uint32> const listed = ListedNodes(bot, quest);
+            for (uint32 const id : listed)
+            {
+                auto const known = [id](QuestFieldExec::PlaceNode const& one) { return one.node == id; };
+                uint32 const index = graph.IndexOfId(id);
+                if (index == TravelGraph::NO_NODE || std::any_of(place.begin(), place.end(), known))
+                    continue;
+                TravelGraphNode const& at = graph.GetNode(index);
+                if (at.mapId == bot->GetMapId() && std::hypot(at.x - run.order.x, at.y - run.order.y) <= PLACE_YARDS)
+                    place.push_back({id, at.x, at.y, at.z, true});
+            }
+            if (!left || std::find(listed.begin(), listed.end(), left) == listed.end())
+                continue;
+            if (std::optional<QuestAside::Respawn> const back = ListedRespawn(bot, quest, {left});
+                back && (!backMs || back->pendingMs < *backMs))
+                backMs = back->pendingMs;
+        }
+    std::uint64_t const noteMs =
+        backMs ? *backMs + QuestAside::RESPAWN_MARGIN_MS : QuestFieldExec::QuickMs(run, QuestFieldExec::LOOK_MS);
+    return getMSTime() + static_cast<uint32>(std::min(noteMs, MAX_NOTE_MS));
+}
+
+void OnOrderEnd(PlayerbotAI* botAI, QuestOrder const& order, QuestOrderEnd end, bool reached, bool judged)
+{
+    Planner::BotState& state = botAI->planner;
+    Player* const bot = botAI->GetBot();
+    if (!state.goals || !bot)
+        return;
+    GoalApply::BotGoals& goals = *state.goals;
+    // Groups and guilds WS17f (WS.49): a member whose order ended left its stop: its busy mark on the spot lapses
+    if (bot->GetGroup())
+        QuestGroupBoard::Instance().NoteSpotRelease(bot->GetGUID().GetRawValue());
+    bool const route = GoalApply::IsRouteOrder(goals, order);
+    uint64 const log = LogNow(bot);
+    uint32 const now = getMSTime();
+    SpotAnswer const spot =
+        route ? AnswerSpot(botAI, bot, goals, order, GoalApply::FailOfEnd(end, reached), log, judged) : SpotAnswer{};
+    if (GoalApply::EndRouteOrder(goals, order, end, log, now, BlockMs(), reached, spot.remember))
+        NoteStalled(bot, goals);  // the remembered node's row
+    // Groups and guilds WS17c (WS.48): a questing member's route order that ended without success (dry, time, danger,
+    // unreached, a stall) at its group's held stop ends that stop (`failed`). A help order (no own need of the bot's
+    // there) ends by its stay or its quiet, never done: its end is no failure of the stop, whose work is the members'
+    // own (`done` once none is left)
+    if (route && (state.purposeBits & STATE_PURPOSE_KIND_BIT) && !QuestFieldExec::HelpOnly(order) &&
+        (end == QuestOrderEnd::Time || end == QuestOrderEnd::Dry || end == QuestOrderEnd::Danger ||
+         end == QuestOrderEnd::Stall))
+        QuestGroupBoard::Instance().NoteOrderFailed(bot->GetGUID().GetRawValue(), order.node);
+    if (route)
+        EndAtSpot(botAI, bot, goals, spot.end, log, now);
+    // Questing-4 QU36: a field quest the stall net ended ASIDE_STALLS orders of in one round is set aside
+    if (route && end == QuestOrderEnd::Stall)
+        for (uint32 const quest : FieldQuests(order))
+            NoteAside(bot, QuestAside::NoteStallEnd(goals.aside, quest, bot->GetLevel(),
+                                                    NewRpgInternal::QuestProgress(bot, quest)));
+}
+
+void OnServiceEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool visited)
+{
+    Planner::BotState& state = botAI->planner;
+    Player* const bot = botAI->GetBot();
+    if (!state.goals || !bot)
+        return;
+    GoalApply::BotGoals& goals = *state.goals;
+    std::optional<QuestOrder> const& running = goals.route.running;
+    if (!running || running->stop != QuestStopKind::Service || !running->services)
+        return;
+    QuestOrder const order = *running;
+    if (outcome == StatusEnd::Outcome::Finished)
+        EndService(botAI, bot, goals, order, visited);
+    else if (GoalApply::FailsOrder(outcome))
+        EndService(botAI, bot, goals, order, false);
+    else
+        GoalApply::NoteOrderLeft(goals, order, outcome, SpotOf(bot));  // a take-over: the trip is given again
+}
+
+void OnOrderFailed(PlayerbotAI* botAI, QuestOrder const& order, StatusEnd::Outcome outcome, char const* note,
+                   bool judged)
+{
+    Planner::BotState& state = botAI->planner;
+    Player* const bot = botAI->GetBot();
+    if (!state.goals || !bot)
+        return;
+    GoalApply::BotGoals& goals = *state.goals;
+    GoalApply::NoteOrderLeft(goals, order, outcome, SpotOf(bot));  // a take-over: where the bot left its order
+    if (bot->GetGroup())
+        QuestGroupBoard::Instance().NoteSpotRelease(bot->GetGUID().GetRawValue());  // WS17f: as OnOrderEnd
+    if (!GoalApply::FailsOrder(outcome))
+        return;
+    bool const route = GoalApply::IsRouteOrder(goals, order);
+    uint64 const log = LogNow(bot);
+    uint32 const now = getMSTime();
+    SpotAnswer const spot =
+        route ? AnswerSpot(botAI, bot, goals, order, GoalApply::FailOfOutcome(outcome), log, judged) : SpotAnswer{};
+    if (GoalApply::FailRouteOrder(goals, order, outcome, note, log, now, BlockMs(), spot.remember))
+        NoteStalled(bot, goals);  // the remembered node's row
+    // WS17c: as an order's own failed end; a help order's fails no stop (OnOrderEnd)
+    if (route && (state.purposeBits & STATE_PURPOSE_KIND_BIT) && !QuestFieldExec::HelpOnly(order))
+        QuestGroupBoard::Instance().NoteOrderFailed(bot->GetGUID().GetRawValue(), order.node);
+    if (route)
+        EndAtSpot(botAI, bot, goals, spot.end, log, now);
+}
+
+namespace
+{
+// A test's memory (RememberNode): the order's own end that remembers each cause (GoalApply::FailOfEnd)
+struct RememberEnd
+{
+    std::string_view cause;
+    QuestOrderEnd end;
+    bool reached;
+};
+constexpr std::array<RememberEnd, 3> REMEMBER_ENDS{{{"dry", QuestOrderEnd::Dry, true},
+                                                    {"danger", QuestOrderEnd::Danger, true},
+                                                    {"unreached", QuestOrderEnd::Time, false}}};
+
+constexpr std::string_view REMEMBER_EMPTY = "empty";  // questing-3 QT30: seen empty now, which no order's end says
+
+RememberEnd const* RememberEndOf(std::string_view cause)
+{
+    auto const found = std::find_if(REMEMBER_ENDS.begin(), REMEMBER_ENDS.end(),
+                                    [&](RememberEnd const& row) { return row.cause == cause; });
+    return found == REMEMBER_ENDS.end() ? nullptr : &*found;
+}
+}  // namespace
+
+void NoteDangerJudged(PlayerbotAI* botAI, QuestOrder const& order, DangerNode const& left, std::uint32_t own)
+{
+    Planner::BotState& state = botAI->planner;
+    Player* const bot = botAI->GetBot();
+    if (!state.goals || !bot || left.node != order.node)
+        return;
+    GoalApply::DangerWritten const written = GoalApply::NoteDanger(*state.goals, left, getMSTime());
+    if (!written)
+        return;
+    if (written.evicted)  // groups-guilds WS20e (WS.83): the oldest entry pushed out of the MAX_DANGER
+        LogDanger(bot, "danger_clear", "evicted", *written.evicted);
+    // WS20e2: LogDanger's row with the unhurt side's strength beside the fight's (`own`, ordinary creatures)
+    constexpr float PER_CREATURE = 1000.0f;
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "danger_mark", QuestOrderWordName(order.word),
+                       static_cast<float>(left.node),
+                       {{"strength", static_cast<float>(left.strength) / PER_CREATURE},
+                        {"level", static_cast<float>(left.level)},
+                        {"own", static_cast<float>(own) / PER_CREATURE}});
+    ++state.stateVersion;  // a job out from before the entry would list the node for the bot alone
+}
+
+bool NoteDangerHeld(PlayerbotAI* botAI, DangerNode const& taken)
+{
+    Planner::BotState& state = botAI->planner;
+    Player* const bot = botAI->GetBot();
+    if (!state.goals || !bot || state.goals->danger.empty())
+        return false;
+    std::optional<DangerNode> const cleared = GoalApply::ClearHeld(*state.goals, taken);
+    if (!cleared)
+        return false;
+    LogDanger(bot, "danger_clear", "held", *cleared);
+    ++state.stateVersion;  // a plan out from before it would leave the node out
+    return true;
+}
+
+bool IsRememberCause(std::string_view cause) { return cause == REMEMBER_EMPTY || RememberEndOf(cause) != nullptr; }
+
+bool RememberNode(PlayerbotAI* botAI, std::uint32_t node, std::string_view cause)
+{
+    RememberEnd const* const row = RememberEndOf(cause);
+    Player* const bot = botAI->GetBot();
+    if (!IsRememberCause(cause) || !node || !bot)
+        return false;
+    GoalApply::BotGoals& goals = GoalsOf(botAI, bot);
+    QuestOrder order;
+    order.node = node;
+    if (!row)
+        GoalApply::NoteEmpty(goals, node, getMSTime());
+    else if (GoalApply::RememberOrder(goals, order, GoalApply::FailOfEnd(row->end, row->reached),
+                                      StatusEnd::Outcome::TimedOut, QuestOrderEndName(row->end), LogNow(bot),
+                                      getMSTime(), BlockMs()))
+        NoteStalled(bot, goals);
+    ++botAI->planner.stateVersion;
+    botAI->planner.AskPlan(ASK_OTHER);
+    return true;
+}
+
+bool Owns(PlayerbotAI* botAI)
+{
+    return GoalApply::Owns(botAI->KeepsPossessions(), TestConstraints::GateOf(botAI->testConstraints).planner);
+}
+
+void QuestTurnedReady(PlayerbotAI* botAI)
+{
+    Planner::BotState& state = botAI->planner;
+    ++state.stateVersion;  // a job out from before the completion would answer the log without it
+    state.AskPlan(ASK_OTHER);
+}
+
+bool NodeSeenEmpty(PlayerbotAI* botAI, QuestOrderRun& run)
+{
+    QuestOrder const& order = run.order;
+    Planner::BotState& state = botAI->planner;
+    if (!state.goals || !GoalApply::IsRouteOrder(*state.goals, order))
+        return false;
+    // PN34: the order's other need nodes in sight are empty as of now too (NoteSeenEmpty)
+    Player* const looking = botAI->GetBot();
+    std::vector<uint32> const inSight = looking ? NodesSeenByLook(looking, order) : std::vector<uint32>{};
+    GoalApply::NoteSeenEmpty(*state.goals, order.node, inSight, getMSTime());
+    // Questing-4 QU36, planner-3 PV6: a field quest whose every listed node the bot saw empty in one round waits for
+    // its target's respawn, is held to a farther one, or after two respawn times is set aside
+    if (Player* const bot = botAI->GetBot())
+        for (uint32 const quest : FieldQuests(order))
+        {
+            QuestAside::EmptyAnswer answer;
+            NoteAside(bot,
+                      QuestAside::NoteEmptyNode(
+                          state.goals->aside, quest, order.node, [bot, quest]() { return ListedNodes(bot, quest); },
+                          [bot, quest](std::vector<uint32> const& listed) { return ListedRespawn(bot, quest, listed); },
+                          QuestFieldExec::QuickMs(run, QuestFieldExec::MinutesMs(Route::STAY_MINUTES)),
+                          GameTime::GetGameTime().count() * 1000ULL, bot->GetLevel(),
+                          NewRpgInternal::QuestProgress(bot, quest), answer));
+            if (answer.waitMs)
+            {
+                uint32 const wait = static_cast<uint32>(answer.waitMs);
+                run.respawnMs = run.respawnMs ? std::min(run.respawnMs, wait) : wait;
+            }
+            if (WorldLog::Active() && (answer.waitMs || answer.holdMs))
+                WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField,
+                                   answer.waitMs ? "spawn_wait" : "spawn_hold", "field",
+                                   static_cast<float>(answer.waitMs + answer.holdMs) / IN_MILLISECONDS, {}, quest);
+        }
+    ++state.stateVersion;  // a job out from before the look would price the node as full
+    state.AskPlan(ASK_OTHER);
+    state.emptied = true;
+    return true;
+}
+
+void NoteProgress(PlayerbotAI* botAI) { RestartStall(botAI->planner.stallNet); }
+
+void SituationChanged(PlayerbotAI* botAI)
+{
+    Planner::BotState& state = botAI->planner;
+    ++state.stateVersion;  // a job out from before the change would answer the old situation and spend the flag
+    state.AskPlan(ASK_SITUATION);
+    if (state.goals)
+        state.goals->situationChanged = true;
+}
+
+void StrengthCheckpoint(PlayerbotAI* botAI)
+{
+    GoalsOf(botAI, botAI->GetBot()).strengthDue = true;
+    SituationChanged(botAI);
+}
+
+bool EarnRuns(PlayerbotAI* botAI) { return RunningEarn(botAI) != nullptr; }
+
+void SessionCheckpoint(PlayerbotAI* botAI)
+{
+    GoalsOf(botAI, botAI->GetBot()).sessionDue = true;
+    SituationChanged(botAI);
+}
+
+char const* SessionEnded(PlayerbotAI* botAI)
+{
+    GoalApply::BotGoals* goals = botAI->planner.goals.get();
+    if (!goals || !goals->sessionRun)
+        return nullptr;
+    GoalApply::SessionRun const& run = *goals->sessionRun;
+    GoalApply::Active const& current = goals->slot.Query();
+    if (!current.Is() || current.kind != run.goal.kind || current.target != run.goal.target)
+        return nullptr;
+    GoalApply::SessionEnd const end =
+        GoalApply::SessionEndOf(run, SessionMinutes(run), botAI->GetBot()->GetSkillValue(run.skill));
+    if (end == GoalApply::SessionEnd::Running)
+        return nullptr;
+    std::optional<GoalApply::SessionRun> const ended = GoalApply::EndSession(*goals);
+    LogSessionEnd(botAI, *ended, end);
+    SituationChanged(botAI);
+    return end == GoalApply::SessionEnd::Closed ? "session_closed" : "session_time";
+}
+
+char const* EarnEnded(PlayerbotAI* botAI, bool lap)
+{
+    GoalApply::StrengthRun* run = RunningEarn(botAI);
+    if (!run)
+        return nullptr;
+    GoalApply::EarnRun& earn = *run->earn;
+    double const minutes = EarnMinutes(*run);
+    if (!lap && !Strength::BoundPassed(earn.scope, minutes))
+        return nullptr;
+    earn.end = Strength::EndOf(earn.scope, EarnProgress(botAI, earn), true, minutes);
+    return Strength::EarnStatusWord(earn.end);
+}
+
+bool StrengthAge(PlayerbotAI* botAI, float minutes)
+{
+    GoalApply::StrengthRun* run = RunningEarn(botAI);
+    if (!run)
+        return false;
+    run->earn->scope.startMinutes -= minutes;
+    return true;
+}
+
+Upkeep::SafeAreas SafeAreasHere(Player* bot, PlannerIndexes const& indexes)
+{
+    uint32 const mapId = bot->GetMapId();
+    float const x = bot->GetPositionX();
+    float const y = bot->GetPositionY();
+    Upkeep::SafeAreas areas = SafeAreasAt(bot, indexes, mapId, x, y, bot->GetZoneId(), bot->GetAreaId(), nullptr);
+    PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
+    if (!botAI)
+        return areas;
+    // Awareness AW38c: the roads. The hubs Upkeep::RoadAsked passes, nearest first (by their circle's edge), at most
+    // SICK_ROAD_HUBS of them asked, by one search each (Awareness::QuietWalk, to the member nearest the bot); a hub's
+    // safety, which reads reputations, only for the hubs the other facts pass
+    float const reach = WorldTravel::ERRAND_MAX_WALK_MINUTES * MINUTE * bot->GetSpeed(MOVE_RUN);
+    std::vector<std::pair<float, uint32_t>> nearest;
+    for (std::size_t i = 0; i < indexes.hubs.size(); ++i)
+    {
+        Hub const& hub = indexes.hubs[i];
+        if (hub.mapId != mapId)
+            continue;
+        float const edge = std::hypot(hub.x - x, hub.y - y) - hub.radius;
+        bool const inOwnArea = areas.city && (hub.zoneId == areas.city || hub.areaId == areas.city);
+        if (Upkeep::RoadAsked(true, edge <= 0.0f, inOwnArea, edge <= reach))
+            nearest.emplace_back(edge, static_cast<uint32_t>(i));
+    }
+    std::sort(nearest.begin(), nearest.end());
+    uint32_t asked = 0;
+    for (std::pair<float, uint32_t> const& entry : nearest)
+    {
+        if (asked >= Upkeep::SICK_ROAD_HUBS)
+            break;
+        uint32_t const index = entry.second;
+        Hub const& hub = indexes.hubs[index];
+        if (!Upkeep::RoadAsked(HubSafeFor(bot, indexes, hub), false, false, true))
+            continue;
+        Service const* goal = nullptr;
+        float goalYards = 0.0f;
+        for (uint32_t const member : hub.members)
+        {
+            Service const& service = indexes.services[member];
+            float const yards = std::hypot(service.x - x, service.y - y);
+            if (service.mapId == mapId && (!goal || yards < goalYards))
+            {
+                goal = &service;
+                goalYards = yards;
+            }
+        }
+        if (!goal)
+            continue;
+        ++asked;
+        if (Awareness::QuietWalk(botAI, {mapId, goal->x, goal->y, goal->z}))
+            areas.roads.push_back(index);
+    }
+    return areas;
+}
+
+bool SafeWalkTo(Player* bot, PlannerIndexes const& indexes, Upkeep::SafeAreas const& here, std::uint32_t mapId, float x,
+                float y, float z)
+{
+    if (mapId != bot->GetMapId())
+        return false;
+    uint32 zoneId = 0;
+    uint32 areaId = 0;
+    bot->GetMap()->GetZoneAndAreaId(bot->GetPhaseMask(), zoneId, areaId, x, y, z);
+    return SafeWalk(bot, indexes, here, mapId, x, y, zoneId, areaId);
+}
+
+void NoteSickOpen(PlayerbotAI* botAI, bool open)
+{
+    Planner::BotState& state = botAI->planner;
+    if (!state.goals || !GoalApply::SickOpenChanged(*state.goals, open))
+        return;
+    SituationChanged(botAI);
+    if (!WorldLog::Active())
+        return;
+    Snapshot snapshot = FillSnapshot(botAI->GetBot(), state.stateVersion);
+    // As the job's inputs (GoalsInputsOf): a test keeping the hearth off holds no stone
+    if (!TestConstraints::HearthAllowed(botAI->testConstraints))
+        snapshot.hasHearthstone = false;
+    WriteSickArea(botAI, snapshot);
+}
+
+bool SafeRouteRuns(PlayerbotAI* botAI)
+{
+    GoalApply::BotGoals const* const goals = botAI->planner.goals.get();
+    return goals && goals->plan && goals->plan->route.safeVisits && GoalApply::RunsRoute(goals->slot.Query()) &&
+           !GoalApply::IsFarRoute(goals->slot.Query());
+}
+
+bool SafeGatherRuns(PlayerbotAI* botAI)
+{
+    GoalApply::BotGoals const* const goals = botAI->planner.goals.get();
+    if (!goals || !goals->plan || !goals->plan->ranked.sickGoal)
+        return false;
+    Goals::GoalKind const kind = goals->slot.Query().kind;
+    return kind == Goals::GoalKind::Gather || kind == Goals::GoalKind::Fish;
+}
+
+QuestFailRows::Sums& QuestStallsOf(PlayerbotAI* botAI, Player* bot) { return GoalsOf(botAI, bot).questStalls; }
+
+void ResetPlanner(PlayerbotAI* botAI, StatusEnd::ResetList const& list)
+{
+    // The path is the bot's profession plan, neither its place nor its AI state: dropped with the goals, it took the
+    // keep of every material with it, and a due material withdrawn from the bank was sold at the next vendor (NR15a)
+    GoalApply::BotGoals const* const goals = botAI->planner.goals.get();
+    std::shared_ptr<SkillPath::Path const> path =
+        goals && list.skillPath == StatusEnd::ResetEffect::Kept ? goals->path : nullptr;
+    uint32 const pathMs = goals ? goals->pathMs : 0;
+    StatusEnd::ApplyReset(list.planner, botAI->planner);
+    Player* const bot = botAI->GetBot();
+    if (!path || !bot)
+        return;
+    GoalApply::BotGoals& fresh = GoalsOf(botAI, bot);
+    fresh.path = std::move(path);
+    fresh.pathMs = pathMs;
+}
+
+void NotePickup(PlayerbotAI* botAI, bool accepted, bool giverStillOffers)
+{
+    Planner::BotState& state = botAI->planner;
+    if (!state.goals || !Owns(botAI))
+        return;
+    QuestLog::Round& round = state.goals->pickups;
+    uint32 const now = getMSTime();
+    if (accepted)
+        QuestLog::NoteAccept(round, now);
+    if (!QuestLog::PlanDue(round, now, giverStillOffers))
+        return;
+    round = {};
+    SituationChanged(botAI);
+}
+
+void NoteBagSlots(PlayerbotAI* botAI)
+{
+    Planner::BotState& state = botAI->planner;
+    if (!state.goals)
+        return;
+    uint16 const seen = state.goals->bagSlotsSeen;
+    uint16 const slots = static_cast<uint16>(BagSlots(botAI->GetBot()));
+    bool const changed = GoalApply::BagSlotsChanged(*state.goals, slots);
+    if (TestProbe::On(botAI->testConstraints) && seen != slots)  // a test bot's trace (WT63c)
+        LOG_INFO("playerbots", "[Probe] {} bag slots {} -> {} edge {}", botAI->GetBot()->GetName(), seen, slots,
+                 changed);
+    if (changed)
+        SituationChanged(botAI);
+}
+
+uint32 OrderedBag(PlayerbotAI* botAI)
+{
+    // A bot whose planner a test holds keeps its goals from before the hold: its errands are the trigger's
+    GoalApply::BotGoals const* goals = botAI->planner.goals.get();
+    return goals && Owns(botAI) ? GoalApply::OrderedBagOf(*goals) : 0;
+}
+
+void NoteBagBought(PlayerbotAI* botAI)
+{
+    if (GoalApply::BotGoals* goals = botAI->planner.goals.get())
+        goals->bagBought = true;
+}
+
+void NoteOwnStopDone(PlayerbotAI* botAI)
+{
+    if (GoalApply::BotGoals* goals = botAI->planner.goals.get())
+        goals->ownStopDone = true;
+}
+
+void NoteSold(PlayerbotAI* botAI)
+{
+    if (GoalApply::BotGoals* goals = botAI->planner.goals.get())
+        goals->sold = true;
+}
+
+void NoteBusiness(PlayerbotAI* botAI)
+{
+    GoalApply::BotGoals* const goals = botAI->planner.goals.get();
+    std::shared_ptr<PlannerIndexes const> const indexes = goals && IndexesReady() ? Indexes() : nullptr;
+    if (!indexes || !Owns(botAI))
+        return;
+    Player* bot = botAI->GetBot();
+    uint32 const hub = HubAt(*indexes, PlaceOf(bot));
+    if (!Goals::BusinessBegins(goals->businessHub, hub) || !indexes->hubs[hub].Has(ServiceKind::Innkeeper))
+        return;
+    bool const sameMap = bot->m_homebindMapId == bot->GetMapId();
+    float const yards = sameMap ? bot->GetExactDist(bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ) : 0.0f;
+    if (!WorldTravel::BindIsFar(sameMap, yards))
+        return;
+    if (TestProbe::On(botAI->testConstraints))  // a test bot's trace (NQ1)
+        LOG_INFO("playerbots", "[Probe] {} business in town {}", bot->GetName(), hub);
+    SituationChanged(botAI);
+}
+
+bool StatusOver(PlayerbotAI* botAI, uint32 status, bool timerOver, bool sick)
+{
+    Player* bot = botAI->GetBot();
+    GoalApply::BotGoals const* goals = botAI->planner.goals.get();
+    GoalApply::PlannedAnswer answer;
+    if (goals &&
+        (goals->inFallback || (goals->slot.Query().source == GoalApply::Source::Planner && goals->slot.Query().Is())))
+    {
+        GoalApply::PlannedFacts facts;
+        facts.status = status;
+        facts.nowMs = getMSTime();
+        facts.owns = Owns(botAI);
+        facts.inFallback = goals->inFallback;
+        facts.sick = sick;
+        facts.statusMs = GetMSTimeDiffToNow(botAI->rpgInfo.startT);
+        facts.fallbackMs = FallbackStatusMsOf(botAI->testConstraints);
+        constexpr float AT_BIND_YARDS = 10.0f;  // the stone sets the bot down at its bind
+        facts.atBind = bot->GetMapId() == bot->m_homebindMapId &&
+                       bot->GetExactDist(bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ) <= AT_BIND_YARDS;
+        answer = GoalApply::PlannedEnd(goals->slot.Query(), facts);
+    }
+    if (answer.planned ? !answer.ends : !timerOver)
+        return false;
+    if (TestProbe::On(botAI->testConstraints))  // a test bot's trace (WT63e): what ended the status
+        LOG_INFO("playerbots", "[Probe] {} status {} end {} after {} ms", bot->GetName(), status,
+                 answer.planned ? answer.word : "timer", GetMSTimeDiffToNow(botAI->rpgInfo.startT));
+    if (answer.planned)
+    {
+        RpgStatus::End(botAI, answer.outcome, {answer.word});
+        // The stone moved the bot (NR3: a sick bot's hearth_bind): the next plan is made from its new place
+        if (answer.outcome == StatusEnd::Outcome::Arrived)
+            SituationChanged(botAI);
+    }
+    else
+        RpgStatus::End(botAI, StatusEnd::Outcome::TimedOut);
+    return true;
+}
+}  // namespace Planner
