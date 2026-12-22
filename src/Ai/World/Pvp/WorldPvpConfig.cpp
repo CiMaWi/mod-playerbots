@@ -30,7 +30,7 @@ constexpr std::array<WorldPvpRow, 6> WorldPvpRows = {{
 }};
 
 // A float value out of range keeps the default (KeepDefault, as the hand-written read did); a whole number clamps
-constexpr std::array<EnthusiasmRow, 34> EnthusiasmRows = {{
+constexpr std::array<EnthusiasmRow, 32> EnthusiasmRows = {{
     {"Max", &WorldPvpEnthusiasmConfig::Max, 1.0f, MaxPoints, ConfigKind::Tuning, ConfigOutOfRange::KeepDefault},
     {"RecoveryPerHour", &WorldPvpEnthusiasmConfig::RecoveryPerHour, 0.0f, MaxPoints, ConfigKind::TuningListed,
      ConfigOutOfRange::KeepDefault},
@@ -42,14 +42,11 @@ constexpr std::array<EnthusiasmRow, 34> EnthusiasmRows = {{
      ConfigOutOfRange::KeepDefault},
     {"DeathEditUnconfident", &WorldPvpEnthusiasmConfig::DeathEditUnconfident, 0.0f, MaxPoints, ConfigKind::Tuning,
      ConfigOutOfRange::KeepDefault},
-    {"KillEdit", &WorldPvpEnthusiasmConfig::KillEdit, 0.0f, MaxPoints, ConfigKind::Tuning,
-     ConfigOutOfRange::KeepDefault},
     {"GroupDeathYards", &WorldPvpEnthusiasmConfig::GroupDeathYards, 0, MaxRadiusYards},
     {"GroupDeathShare", &WorldPvpEnthusiasmConfig::GroupDeathShare, 0.0f, 1.0f, ConfigKind::Tuning,
      ConfigOutOfRange::KeepDefault},
     {"StartCost", &WorldPvpEnthusiasmConfig::StartCost, 0.0f, MaxPoints, ConfigKind::Tuning,
      ConfigOutOfRange::KeepDefault},
-    {"StartCostShare", &WorldPvpEnthusiasmConfig::StartCostShare, 0, 100, ConfigKind::TuningListed},
     {"JoinBase", &WorldPvpEnthusiasmConfig::JoinBase, 0.0f, MaxPoints, ConfigKind::Tuning,
      ConfigOutOfRange::KeepDefault},
     {"JoinAggression", &WorldPvpEnthusiasmConfig::JoinAggression, 0.0f, MaxPoints, ConfigKind::Tuning,

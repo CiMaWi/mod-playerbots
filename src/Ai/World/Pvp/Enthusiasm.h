@@ -83,9 +83,7 @@ struct EnthusiasmValues
     float deathEdit = 0.0f;
     float deathEditConfident = 0.0f;
     float deathEditUnconfident = 0.0f;
-    float killEdit = 0.0f;
     float startCost = 0.0f;
-    uint32_t startCostShare = 0;  // percent of the persistent bots (ShareSlot.h)
     float groupDeathShare = 0.0f;
     float groupDeathYards = 0.0f;
     float joinBase = 0.0f;
@@ -121,9 +119,7 @@ inline EnthusiasmValues FromConfig(WorldPvpConfig const& config)
     values.deathEdit = zeal.DeathEdit;
     values.deathEditConfident = zeal.DeathEditConfident;
     values.deathEditUnconfident = zeal.DeathEditUnconfident;
-    values.killEdit = zeal.KillEdit;
     values.startCost = std::max(zeal.StartCost, 0.0f);
-    values.startCostShare = std::min(zeal.StartCostShare, 100u);
     values.groupDeathShare = std::clamp(zeal.GroupDeathShare, 0.0f, 1.0f);
     values.groupDeathYards = static_cast<float>(zeal.GroupDeathYards);
     values.joinBase = zeal.JoinBase;
@@ -195,7 +191,7 @@ inline Enthusiasm Settle(Enthusiasm const& state, uint32_t nowMs, bool engaged, 
     return {Read(state, nowMs, engaged, balanceFactor, values), nowMs};
 }
 
-// The longest an engaged bot without kills takes from the scale's top to 0: at the slowest depletion, its side
+// The longest an engaged bot takes from the scale's top to 0: at the slowest depletion, its side
 // clearly leading
 inline uint32_t EngagedBoundMs(EnthusiasmValues const& values)
 {
@@ -212,12 +208,11 @@ enum class EditCause : uint8_t
 {
     None,
     Death,       // the bot's own PvP death
-    Kill,        // the bot killed an enemy player
     GroupDeath,  // a group member's PvP death within groupDeathYards (the caller measures)
-    Start,       // the bot began a fight it pays for (PaysStart)
+    Start,       // the bot began a fight (PaysStart)
 };
 
-constexpr std::array<char const*, 5> EDIT_CAUSE_WORDS = {"none", "death", "kill", "group_death", "start"};
+constexpr std::array<char const*, 4> EDIT_CAUSE_WORDS = {"none", "death", "group_death", "start"};
 
 constexpr char const* Word(EditCause value) { return EDIT_CAUSE_WORDS[static_cast<size_t>(value)]; }
 
@@ -236,8 +231,6 @@ inline float Edit(EditCause cause, float confidence, EnthusiasmValues const& val
     {
         case EditCause::Death:
             return -DeathEditSize(confidence, values);
-        case EditCause::Kill:
-            return values.killEdit;
         case EditCause::GroupDeath:
             return -values.groupDeathShare * DeathEditSize(confidence, values);
         case EditCause::Start:
@@ -411,10 +404,9 @@ inline double EnterFloor(float fleeThreshold, EnthusiasmValues const& values)
     return fleeThreshold > 0.0f ? fleeThreshold + EnterMargin(values) : 0.0;
 }
 
-// Starting costs enthusiasm (WP34): a pick that begins a fight (not a join) while the bot is not engaged costs a bot
-// in the start-cost share startCost at once (EditCause::Start). Joining, being attacked and a new pick while engaged
-// cost nothing
-constexpr bool PaysStart(bool starting, bool engaged, bool inShare) { return starting && !engaged && inShare; }
+// Starting costs enthusiasm (WP34): a pick that begins a fight (not a join) while the bot is not engaged costs
+// startCost at once (EditCause::Start). Joining, being attacked and a new pick while engaged cost nothing
+constexpr bool PaysStart(bool starting, bool engaged) { return starting && !engaged; }
 
 // A bot enters a fight only above its join threshold and at or above its flee threshold's floor (EnterFloor). A start
 // it pays for needs the floor after the cost, so it does not start and leave at once; the join threshold is compared
@@ -529,7 +521,6 @@ enum class Modifier : uint8_t
     Death,
     DeathConfident,
     DeathUnconfident,
-    Kill,
     GroupDeath,
     Start,
     BanRed,
@@ -580,9 +571,8 @@ inline std::array<ModifierRow, MODIFIER_COUNT> ModifierTable(EnthusiasmValues co
         {"PvP death", C::OneOffEdit, F::Edit, -v.deathEdit},
         {"PvP death, most confident bot", C::OneOffEdit, F::Edit, -v.deathEditConfident},
         {"PvP death, least confident bot", C::OneOffEdit, F::Edit, -v.deathEditUnconfident},
-        {"kill of an enemy player", C::OneOffEdit, F::Edit, v.killEdit},
         {"group member's PvP death", C::OneOffEdit, F::Edit, -v.groupDeathShare * v.deathEdit},
-        {"starting a fight while not engaged, bot in the start-cost share", C::OneOffEdit, F::Edit, -v.startCost},
+        {"starting a fight while not engaged", C::OneOffEdit, F::Edit, -v.startCost},
         {"red as chosen target", C::Never, F::Ban, 0.0f},
         {"grey unless it attacks a player of the bot's faction", C::Never, F::Ban, 0.0f},
         {"prohibited zone", C::Never, F::Ban, 0.0f},
