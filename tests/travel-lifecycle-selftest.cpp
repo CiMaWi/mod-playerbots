@@ -912,11 +912,25 @@ void CheckMountPolicy()
         Check(!test.allowed && !test.waits && std::string_view(test.why) == "nomount",
               name + ": test constraint nomount: refused, ahead of the on-foot rule");
 
+        // KC31: a healer's hurt member holds the mount until the heal, uncounted for a fly leg
+        Facts patient;
+        patient.patient = true;
+        patient.onFoot = true;
+        MountRules::Verdict const heal = Policy(patient, path);
+        Check(!heal.allowed && heal.waits && heal.kind == Kind::None && std::string_view(heal.why) == "patient",
+              name + ": a hurt member of a grouped healer: waits, ahead of the on-foot rule");
+
         Facts all = noMount;
         all.lootNear = true;
         Check(std::string_view(Policy(all, path).why) == "loot", name + ": loot first: the bot loots, then rides");
     }
     Check(!Policy(Facts{}, Kind::None).allowed, "no kind asked: nothing to mount");
+    using MountRules::PatientWaits;
+    Check(PatientWaits(true, true, 50.0f, 65.0f, 5.0f, 38.0f), "a grouped healer with a member at 50 %: heals first");
+    Check(!PatientWaits(false, true, 50.0f, 65.0f, 5.0f, 38.0f), "no grouped healer: mounts");
+    Check(!PatientWaits(true, false, 50.0f, 65.0f, 5.0f, 38.0f), "no patient found: mounts");
+    Check(!PatientWaits(true, true, 65.0f, 65.0f, 5.0f, 38.0f), "a member at the Medium bar: mounts");
+    Check(!PatientWaits(true, true, 50.0f, 65.0f, 38.5f, 38.0f), "a hurt member out of heal range: mounts");
     Check(std::string_view(MountRules::HowWord(MountRules::How::Plain)) == "plain" &&
               std::string_view(MountRules::HowWord(MountRules::How::Transport)) == "transport" &&
               std::string_view(MountRules::HowWord(MountRules::How::Loot)) == "loot" &&
