@@ -319,15 +319,16 @@ bool ReachOpen(Fight const& w, StepOut const& s)
 void Ranks()
 {
     currentCase = "ranks";
-    constexpr std::array<Rank, 16> order{
-        Rank::TestKeepOut,    Rank::TestHoldStill, Rank::FightDanger,  Rank::FightHold,
-        Rank::DefaultKeepOut, Rank::FlightHome,    Rank::FlightReach,  Rank::FlightTrail,
-        Rank::Recover,        Rank::FightReach,    Rank::FightKeepLow, Rank::FightPlace,
-        Rank::FightBack,      Rank::TestBand,      Rank::TestPlace,    Rank::Walk};
+    constexpr std::array<Rank, 17> order{
+        Rank::TestKeepOut, Rank::TestHoldStill, Rank::FightDanger, Rank::FightHold, Rank::DefaultKeepOut,
+        Rank::FlightHome,  Rank::FlightReach,   Rank::FlightTrail, Rank::Recover,   Rank::FightShift,
+        Rank::FightReach,  Rank::FightKeepLow,  Rank::FightPlace,  Rank::FightBack, Rank::TestBand,
+        Rank::TestPlace,   Rank::Walk};
     bool inOrder = true;
     for (std::size_t i = 0; i < order.size(); ++i)
         inOrder = inOrder && RankValue(order[i]) == i;
-    Check(0, inOrder && RankValue(Rank::Count) == order.size(), "the ranks are FP5's, in its order");
+    Check(0, inOrder && RankValue(Rank::Count) == order.size(),
+          "the ranks are FP5's with FightShift (AU11), in its order");
     Check(0, RankValue(Rank::Count) <= SR::RANKS_MAX && SR::RANKS_MAX == 24, "RANKS_MAX is 24 and holds them");
     Check(0,
           Steering::WAKE_RANK == Rank::DefaultKeepOut && RankValue(Rank::FightHold) < RankValue(Steering::WAKE_RANK) &&

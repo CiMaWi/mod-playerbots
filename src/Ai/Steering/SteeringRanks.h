@@ -24,6 +24,7 @@ enum class Source : std::uint8_t
     Walk,     // the walk's way round a creature (AS18, INTERFACE.md §19.7)
     Recover,  // the recovery's stay while a creature is near (AS15, AS.56, INTERFACE.md §19.5)
     Fight,    // a fight's place, computed at each of the layer's steps (CF13c, PHASES-D-E.md FP1; FightPlaceRules.h)
+    Shift,    // movement in a fight because of a creature not in it (AU11, awareness-4 INTERFACE.md §1)
     Count
 };
 
@@ -43,6 +44,10 @@ enum class Rank : std::uint8_t
     // Source::Recover (AS15, AS.30): stay within about 2 yd of where the bot rested; below the default keep-out and
     // the flight's rows, so a creature that comes near moves the bot out of its reach and nothing pulls it back in
     Recover,
+    // Source::Shift (AU11; FightShiftRules.h): a lead's point, or the reach region a ranged bot keeps between casts.
+    // Below the default keep-out, the flight and recovery: it walks into no creature's reach to leave another's;
+    // above the fight's reach, which would buy a lead's step back
+    FightShift,
     // The fight's goals, below the default, the flight's rows and recovery, so a fight wakes no fresh creature:
     FightReach,    // within the role's reach of the target (a healer's: the patient), also while in it (I-FP5)
     FightKeepLow,  // keep-outs that together cover the reach region, re-ranked under it: the target stays reachable

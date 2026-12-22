@@ -1455,6 +1455,17 @@
             "success": "counterexamples: 0[\\s\\S]*fight-place: \\d+ passed, 0 failed"
         },
         {
+            "file": "fight-shift-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering",
+                "src/Ai/Awareness"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "counterexamples: 0[\\s\\S]*fight-shift: \\d+ passed, 0 failed"
+        },
+        {
             "file": "strength-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg"

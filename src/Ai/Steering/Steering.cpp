@@ -232,6 +232,8 @@ char const* SourceWord(std::uint8_t source)
             return "recover";
         case Source::Fight:
             return "fight";
+        case Source::Shift:
+            return "shift";
         default:
             return "other";
     }
@@ -2366,6 +2368,8 @@ char const* RankName(std::uint8_t rank)
             return "FightHold";
         case Rank::DefaultKeepOut:
             return "DefaultKeepOut";
+        case Rank::FightShift:
+            return "FightShift";
         case Rank::FightReach:
             return "FightReach";
         case Rank::FightKeepLow:
