@@ -103,7 +103,8 @@ public:
     // "READYANSWER <character>: <n> x ready|not ready" (n answers, the last one's state) or "none": the character's
     // answers to ready checks opened here
     static bool HandleReadyAnswerCommand(ChatHandler* handler, char const* args);
-    // Any thread: a ready check answer sent to a player; kept when that player opened a check here
+    // Any thread: a packet sent to a player: a ready check answer, kept when that player opened a check here, or a
+    // chat line, a `Heard` row when it is a bot's line to a test player
     void OnPacketSent(ObjectGuid receiver, WorldPacket const& packet);
     // Any thread: a quest progress notice (kill, item or complete) sent to a player that is no bot
     void CountQuestPacket(uint16 opcode);
@@ -182,6 +183,7 @@ private:
     Character* Pick(ChatHandler* handler, std::string& args);
     Character* Find(std::string const& name) const;
     void ClearReadyChecks();
+    void OnChatSent(ObjectGuid receiver, WorldPacket const& packet);
 
     static std::vector<TestPlayerWaypoint> const* FindRoute(std::string const& name);
     static std::string RouteNames();
@@ -197,6 +199,9 @@ private:
     };
     std::map<ObjectGuid, ReadyAnswer> _readyAnswers;
     std::set<ObjectGuid> _readyOpeners;
+    // The test players online, asked from whichever thread sends one of them a chat line (the Heard row)
+    std::mutex _hearLock;
+    std::set<ObjectGuid> _hearers;
     // Quest progress notices to players that are no bots since the test player's last reset, shown by its status
     std::atomic<uint32> _questKills{0};
     std::atomic<uint32> _questItems{0};

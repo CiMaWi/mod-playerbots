@@ -782,8 +782,9 @@ public:
         if (botAI != nullptr)
             botAI->HandleBotOutgoingPacket(packet);
 
-        // A ready check answer, to whichever leader the test seam opened a check for
-        if (packet.GetOpcode() == MSG_RAID_READY_CHECK_CONFIRM)
+        // A ready check answer, to whichever leader the test seam opened a check for; a chat line that reached a player
+        // without a bot AI, of which the test seam keeps the test player's
+        if (packet.GetOpcode() == MSG_RAID_READY_CHECK_CONFIRM || (!botAI && packet.GetOpcode() == SMSG_MESSAGECHAT))
             TestPlayerMgr::Instance().OnPacketSent(player->GetGUID(), packet);
 
         // The quest progress notices a real player gets, counted for the test seam (the watch's check)
