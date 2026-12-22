@@ -83,11 +83,12 @@ inline constexpr auto SnareRows =
 // Option "bthreat": Righteous Fury
 inline constexpr auto ThreatRows = spec::Rows(spec::Renewal("righteous fury", Subject::Self).Option("bthreat"));
 
-// The hold: Turn Evil on the hold's target; then Divine Plea while mana is not high. Holy places its own
-// mana row between the two, the others take them together
-inline constexpr auto CcRows = spec::Rows(spec::Control("turn undead"));
+// The hold (KC.229): Repentance, then Turn Evil, on the hold's target (`cc target`); Repentance first, it holds
+// without a flight, and a paladin without the talent plays Turn Evil. Then Divine Plea while mana is not high. Holy
+// places its own mana row between the two, the others take them together
+inline constexpr auto HoldRows = spec::Rows(spec::Control("repentance"), spec::Control("turn undead"));
 inline constexpr auto PleaRows = spec::Rows(spec::Recover("divine plea", spec::ManaTier::High));
-inline constexpr auto UtilityRows = spec::Rows(CcRows, PleaRows);
+inline constexpr auto UtilityRows = spec::Rows(HoldRows, PleaRows);
 
 // The seal, one family (KC.21): Seal of Wisdom under the low-mana line, held under 70 % mana once up, then the damage
 // seals in the generic order: Corruption, Vengeance, Command, Righteousness (INTERFACE 15.7, 15.27). The first that

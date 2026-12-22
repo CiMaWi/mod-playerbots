@@ -42,7 +42,7 @@ inline constexpr auto HolyRows = spec::Rows(
     BubbleHealRows, SnareRows, spec::Renewal("beacon of light on main tank", Subject::Tank),
     spec::Renewal("sacred shield on main tank", Subject::Tank), ThreatRows, race::RaceCooldownRows,
     spec::Cooldown("avenging wrath", spec::CooldownUse::Damage).When(spec::Trigger("medium group heal setting")),
-    spec::Recover("divine illumination", spec::ManaTier::Medium), CcRows,
+    spec::Recover("divine illumination", spec::ManaTier::Medium), HoldRows,
     spec::Recover("divine favor", spec::ManaTier::Low), PleaRows, HolySealRows, AuraRows,
     // option "healer dps", then the old default
     HealerDpsHammerOfWrath, HealerDpsHolyShock, HealerDpsShieldOfRighteousness, HealerDpsJudgementOfLight,

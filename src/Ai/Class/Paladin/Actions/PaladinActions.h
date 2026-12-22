@@ -42,7 +42,14 @@ MELEE_ACTION(CastConsecrationAction, "consecration");
 
 // repentance
 SNARE_ACTION(CastRepentanceSnareAction, "repentance");
-DEBUFF_ACTION(CastRepentanceAction, "repentance");
+
+// The hold row's Repentance (KC.229): at the hold's target, `cc target`, as Turn Evil's
+class CastRepentanceAction : public CastCrowdControlSpellAction
+{
+public:
+    CastRepentanceAction(PlayerbotAI* botAI) : CastCrowdControlSpellAction(botAI, "repentance") {}
+};
+
 ENEMY_HEALER_ACTION(CastRepentanceOnHealerAction, "repentance");
 
 // hamme of wrath

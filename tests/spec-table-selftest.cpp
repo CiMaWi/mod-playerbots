@@ -1538,6 +1538,33 @@ void TestPaladinSurvival()
               (wrong.empty() ? std::string() : " (not: " + wrong.front() + ")"));
 }
 
+// KC.229: the paladin's hold. Every paladin table holds with Repentance, then Turn Evil, both hold (Cc) rows at the
+// hold's target, Repentance right above Turn Evil (a paladin without the talent plays the next row)
+void TestPaladinHold()
+{
+    std::vector<std::string> wrong;
+    for (spec::TableView const& table : {paladin::RetributionTable.View(), paladin::HolyTable.View(),
+                                         paladin::OffhealTable.View(), paladin::ProtectionTable.View()})
+    {
+        size_t repentance = table.count;
+        size_t turnEvil = table.count;
+        for (size_t i = 0; i < table.count; ++i)
+        {
+            spec::Row const& row = table.rows[i];
+            if (row.kind != spec::Kind::Control || row.controlUse != spec::ControlUse::Cc || !row.instead.empty())
+                continue;
+            if (row.action == "repentance")
+                repentance = i;
+            else if (row.action == "turn undead")
+                turnEvil = i;
+        }
+        if (repentance == table.count || turnEvil != repentance + 1)
+            wrong.push_back(std::string(table.name) + ": Repentance right above Turn Evil");
+    }
+    Check(wrong.empty(), "the paladin's hold rows: Repentance, then Turn Evil, in the four paladin tables" +
+                             (wrong.empty() ? std::string() : " (not: " + wrong.front() + ")"));
+}
+
 // KC.218: the bear's rage. Mangle (Bear) is a spender above the area rows; Maul is two rows (at its cost until Mangle
 // (Bear) is known, then from 45 rage); Enrage only below 20 rage; no Instead on any of them
 void TestBearRage()
@@ -2156,6 +2183,7 @@ int main()
     TestHealYieldGate();
     TestSelfHealRows();
     TestPaladinSurvival();
+    TestPaladinHold();
     TestBearRage();
     TestBalanceEclipse();
     TestRestoLadder();
