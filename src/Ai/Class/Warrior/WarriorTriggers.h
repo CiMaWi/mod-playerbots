@@ -29,6 +29,24 @@ public:
     bool IsActive() override;
 };
 
+// At rest: Battle Stance for the Charge that opens the next fight (KC.247)
+class ChargeStanceTrigger : public Trigger
+{
+public:
+    ChargeStanceTrigger(PlayerbotAI* botAI) : Trigger(botAI, "charge stance") {}
+
+    bool IsActive() override;
+};
+
+// Charge is used, cooling, barred by the fight or needs no stance: the spec's stance is due (KC.247)
+class ChargeOverTrigger : public Trigger
+{
+public:
+    ChargeOverTrigger(PlayerbotAI* botAI) : Trigger(botAI, "charge over") {}
+
+    bool IsActive() override;
+};
+
 class VigilanceTrigger : public BuffTrigger
 {
 public:

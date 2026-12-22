@@ -13,6 +13,8 @@
 //   clang++ -std=c++20 -I src/Bot/Engine/Table -I src/Ai/Base/Table -I tests/stubs/table
 //   -I src/Ai/Class/Warrior/Table tests/spec-warrior-selftest.cpp
 
+#define CHARGE_STANCE_MUTANTS
+
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
@@ -23,6 +25,7 @@
 #include <vector>
 
 #include "ArmsTable.h"
+#include "ChargeStanceRules.h"
 #include "FuryTable.h"
 #include "ProtectionTable.h"
 
@@ -110,7 +113,9 @@ struct Moment
     uint32_t rage = 0;
     float health = 100.0f;
     float targetHealth = 100.0f;
-    std::string stance;                            // empty: the one the table's Form row wants
+    std::string stance;    // empty: the one the table's Form row wants
+    bool inCombat = true;  // the core's combat
+    bool warbringer = false;
     std::set<std::string> auras;                   // on the bot
     std::set<std::string> targetAuras = {"rend"};  // on the target, the bot's own among them
     std::set<std::string> cooling = {"shield block", "vigilance"};
@@ -133,8 +138,16 @@ bool Knows(spec::TableView const& table, Moment const& moment, std::string const
            (found->second.spec.empty() || found->second.spec == table.name);
 }
 
+warrior::ChargeStanceRules::Facts ChargeFacts(Moment const& moment)
+{
+    return {moment.level >= SPELLS.at("charge").level, moment.warbringer, moment.cooling.count("charge") > 0,
+            moment.inCombat};
+}
+
 bool TriggerHolds(Moment const& moment, std::string const& name)
 {
+    if (name == "charge over")
+        return warrior::ChargeStanceRules::ChargeOver(ChargeFacts(moment));
     if (name == "sunder armor")
         return !moment.targetAuras.count("sunder armor");
     if (name == "bloodrage")
@@ -221,6 +234,11 @@ bool ActionPossible(spec::TableView const& table, Moment const& moment, spec::Ro
         return false;
     // CastSunderArmorAction::isUseful: in a group only
     if (action == "sunder armor" && !moment.grouped)
+        return false;
+    // the core's stance and combat checks of the two approach tools
+    if (action == "charge" && !moment.warbringer && (moment.inCombat || moment.stance != "battle stance"))
+        return false;
+    if (action == "intercept" && moment.stance != "berserker stance")
         return false;
     // CastMeleeSpellAction::isUseful, as far as a moment out of reach asks it
     if (moment.outOfReach && (row.kind == spec::Kind::Spender || row.kind == spec::Kind::Aoe ||
@@ -456,6 +474,58 @@ void TestProtectionRage()
               RowsOf(prot, "revenge") == 1 && RowsOf(prot, "demoralizing shout") == 1,
           "prot: no row it can never press, one Revenge and one Demoralizing Shout row");
 }
+
+// KC19d-1 (KC.247): Battle Stance at rest, Charge, then the spec's stance
+void TestChargeFromRest()
+{
+    using namespace warrior::ChargeStanceRules;
+    Facts const rest{true, false, false, false};
+    Check(StanceDue(rest, false, false, 0) && StanceDue(rest, false, false, 10), "charge stance: due at rest");
+    Check(!StanceDue(rest, false, false, 11), "charge stance: not with more rage than a swap keeps");
+    Check(!StanceDue(rest, true, false, 0), "charge stance: not in Battle Stance already");
+    Check(!StanceDue(rest, false, true, 0), "charge stance: not on a mount");
+    Check(StanceDue({true, false, true, false}, false, false, 0), "charge stance: a cooling Charge comes back at rest");
+    Check(!StanceDue({true, false, false, true}, false, false, 0), "charge stance: not in a fight");
+    Check(!StanceDue({true, true, false, false}, false, false, 0), "charge stance: Warbringer needs none");
+    Check(!StanceDue({false, false, false, false}, false, false, 0), "charge stance: not before Charge is known");
+
+    spec::TableView const fury = warrior::FuryTable.View();
+    spec::TableView const prot = warrior::ProtectionTable.View();
+    Moment pull = Fight(60, 0);
+    pull.inCombat = false;
+    pull.outOfReach = true;
+    pull.stance = "battle stance";
+    Expect(fury, pull, "charge", "a pull from rest");
+    pull.cooling.insert("charge");
+    Expect(fury, pull, "berserker stance", "Charge is used");
+    pull.cooling.erase("charge");
+    pull.inCombat = true;
+    Expect(fury, pull, "berserker stance", "attacked at rest");
+    mutant = Mutant::NeverOver;
+    Check(PlaysName(fury, pull) != "berserker stance", "fury: mutant NeverOver (it stays in Battle Stance) is caught");
+    mutant = Mutant::None;
+    pull.stance = "berserker stance";
+    pull.inCombat = false;
+    pull.rage = 20;
+    Expect(fury, pull, "intercept", "rage in hand kept its stance at rest: Intercept opens");
+    mutant = Mutant::AnyRage;
+    Check(StanceDue(rest, false, false, 20), "charge stance: mutant AnyRage (20 rage are shed) is caught");
+    mutant = Mutant::None;
+
+    Moment tank = Fight(30, 0);
+    tank.inCombat = false;
+    tank.outOfReach = true;
+    tank.stance = "battle stance";
+    Expect(prot, tank, "charge", "a pull from rest");
+    tank.inCombat = true;
+    Expect(prot, tank, "defensive stance", "the fight began");
+    tank.inCombat = false;
+    tank.level = 60;
+    tank.warbringer = true;
+    Expect(prot, tank, "defensive stance", "Warbringer: no reason to stay in Battle Stance");
+    tank.stance = "defensive stance";
+    Expect(prot, tank, "charge", "Warbringer charges from Defensive Stance");
+}
 }  // namespace
 
 int main()
@@ -463,6 +533,7 @@ int main()
     TestArmsRage();
     TestFuryRage();
     TestProtectionRage();
+    TestChargeFromRest();
     std::cout << "spec-warrior: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

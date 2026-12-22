@@ -28,9 +28,10 @@ inline constexpr auto ProtectionRows = spec::Rows(
     spec::Taunt("heroic throw on snare target").Instead("taunt on snare target"),
     spec::Taunt("taunt on snare target").Instead("taunt on snare target"), spec::Interrupt("shield bash"),
     spec::Interrupt("shield bash on enemy healer", spec::Who::EnemyHealer),
-    // Move: the stance heads it, then Heroic Throw and Charge; walking is the role's node
-    spec::Form("defensive stance"), spec::MoveTool("heroic throw", spec::Purpose::Close),
-    spec::MoveTool("charge", spec::Purpose::Close),
+    // Move: the stance heads it, but for a Charge from the Battle Stance taken at rest (KC.247), then Heroic Throw and
+    // Charge; walking is the role's node
+    spec::Form("defensive stance").When(spec::Trigger("charge over")),
+    spec::MoveTool("heroic throw", spec::Purpose::Close), spec::MoveTool("charge", spec::Purpose::Close),
     // Flight (awareness AS12b): the move tools, the class's and the race's freeing tools, the hinders
     BerserkerRage, race::RaceRows, EnragedRegeneration,
     // Rotation, at its head: Spell Reflection against a magic spell the target casts at the bot (KC.25)

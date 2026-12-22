@@ -14,7 +14,8 @@
 // The Fury warrior's combat (combat-foundation CF7), one table at every level: rows in band order, the rotation in
 // the old list's order at level 80. Whirlwind decides the stance: before it a Fury warrior has no Berserker kit and
 // fights from Battle Stance with the Arms rows it played until now (WARRIOR-13). A row whose spell wants a stance
-// stands only on its side of Whirlwind, so no cast fails on the stance (WARRIOR-05)
+// stands only on its side of Whirlwind, so no cast fails on the stance (WARRIOR-05), but for Charge: its Battle Stance
+// is taken at rest at every level (KC.247)
 
 namespace warrior
 {
@@ -29,11 +30,11 @@ inline constexpr auto FuryRows = spec::Rows(
     // Interrupt: before Whirlwind the stance is Battle Stance, where Shield Bash works with a shield on (KC.239)
     spec::Interrupt("shield bash").Requires(spec::Wields(spec::Gear::Shield), NotKnows("whirlwind")),
     spec::Interrupt("pummel"), spec::Interrupt("pummel on enemy healer", spec::Who::EnemyHealer),
-    // Move: the stance heads it (a form comes before the approach, CF.41), then Charge from Battle Stance and
-    // Intercept from Berserker Stance; walking is the role's node
+    // Move: the stance heads it (a form comes before the approach, CF.41), then Charge from Battle Stance, taken at
+    // rest (KC.247), and Intercept from Berserker Stance; walking is the role's node
     spec::Form("battle stance").Requires(NotKnows("whirlwind")),
-    spec::Form("berserker stance").Requires(Knows("whirlwind")),
-    spec::MoveTool("charge", spec::Purpose::Close).Requires(NotKnows("whirlwind")),
+    spec::Form("berserker stance").When(spec::Trigger("charge over")).Requires(Knows("whirlwind")),
+    spec::MoveTool("charge", spec::Purpose::Close),
     spec::MoveTool("intercept", spec::Purpose::Close).Requires(Knows("whirlwind")),
     // Flight (awareness AS12b): the move tools, the class's freeing tools (Heroic Fury a root, CF.192) and the race's,
     // the hinders

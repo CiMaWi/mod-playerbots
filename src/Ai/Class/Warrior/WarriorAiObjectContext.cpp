@@ -69,6 +69,8 @@ public:
         // creators["slam"] = &WarriorTriggerFactoryInternal::slam;
         creators["vigilance"] = &WarriorTriggerFactoryInternal::vigilance;
         creators["enrage wanted"] = &WarriorTriggerFactoryInternal::enrage_wanted;
+        creators["charge stance"] = &WarriorTriggerFactoryInternal::charge_stance;
+        creators["charge over"] = &WarriorTriggerFactoryInternal::charge_over;
         creators["shattering throw trigger"] = &WarriorTriggerFactoryInternal::shattering_throw_trigger;
     }
 
@@ -91,6 +93,8 @@ private:
     // static Trigger* slam(PlayerbotAI* botAI) { return new SlamTrigger(botAI); }
     static Trigger* vigilance(PlayerbotAI* botAI) { return new VigilanceTrigger(botAI); }
     static Trigger* enrage_wanted(PlayerbotAI* botAI) { return new EnrageWantedTrigger(botAI); }
+    static Trigger* charge_stance(PlayerbotAI* botAI) { return new ChargeStanceTrigger(botAI); }
+    static Trigger* charge_over(PlayerbotAI* botAI) { return new ChargeOverTrigger(botAI); }
     static Trigger* shattering_throw_trigger(PlayerbotAI* botAI) { return new ShatteringThrowTrigger(botAI); }
 };
 
