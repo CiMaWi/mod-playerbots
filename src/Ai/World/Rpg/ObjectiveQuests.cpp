@@ -22,6 +22,7 @@
 #include "QuestDef.h"
 #include "QuestLogRules.h"
 #include "QuestTakeRules.h"
+#include "TestConstraints.h"
 
 namespace
 {
@@ -51,7 +52,8 @@ Errand Of(PlayerbotAI* botAI, Objectives::AreaRow const& row, std::optional<Obje
     Errand errand;
     Player* const bot = botAI->GetBot();
     std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
-    if (!index || bot->GetLevel() < row.minLevel || !ObjectiveCatalog::Usable(row.area))
+    if (!index || bot->GetLevel() < row.minLevel || !TestConstraints::QuestChoicesAllowed(botAI->testConstraints) ||
+        !ObjectiveCatalog::Usable(row.area))
         return errand;
     uint8 const side = static_cast<uint8>(bot->GetTeamId());
     Objectives::AreaState const state = known.value_or(Objectives::AreaState());
@@ -60,7 +62,8 @@ Errand Of(PlayerbotAI* botAI, Objectives::AreaRow const& row, std::optional<Obje
     float nearest = std::numeric_limits<float>::max();
     for (Objectives::ObjectiveQuest const& entry : row.quests)
     {
-        Quest const* const quest = entry.side == side ? sObjectMgr->GetQuestTemplate(entry.id) : nullptr;
+        Quest const* const quest =
+            entry.side == side && entry.earned ? sObjectMgr->GetQuestTemplate(entry.id) : nullptr;
         Planner::QuestRecord const* const facts = quest ? index->Find(entry.id) : nullptr;
         if (!facts)
             continue;
@@ -115,7 +118,7 @@ std::uint8_t Wanted(Player* bot, Objectives::AreaRow const& row)
 {
     uint8 wanted = 0;
     for (Objectives::ObjectiveQuest const& entry : row.quests)
-        if (bot->GetQuestStatus(entry.id) == QUEST_STATUS_INCOMPLETE)
+        if (entry.earned && bot->GetQuestStatus(entry.id) == QUEST_STATUS_INCOMPLETE)
             if (Quest const* const quest = sObjectMgr->GetQuestTemplate(entry.id))
                 wanted |= Lacks(bot, quest, row);
     return wanted;

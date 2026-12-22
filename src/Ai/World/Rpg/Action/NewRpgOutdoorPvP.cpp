@@ -65,8 +65,9 @@ constexpr float GIVER_SIGHT_YARDS = 15.0f;   // the walk to a quest's giver ends
 constexpr float GIVER_SEARCH_YARDS = 40.0f;  // it may have walked off its place
 constexpr float GIVER_REACH_YARDS = 3.0f;
 constexpr uint32 GIVER_WAIT_MS = 2 * MINUTE * IN_MILLISECONDS;
-constexpr float DEPOT_REACH_YARDS = 2.0f;    // the depots' triggers have a radius of 4
-constexpr uint32 ACT_AGAIN_MS = 3 * IN_MILLISECONDS;  // after a click or a hand-in the server has answered by then
+constexpr uint32 GIVER_GAP_MS = 10 * IN_MILLISECONDS;  // longer between two ticks, and the bot was busy elsewhere
+constexpr float DEPOT_REACH_YARDS = 2.0f;              // the depots' triggers have a radius of 4
+constexpr uint32 ACT_AGAIN_MS = 3 * IN_MILLISECONDS;   // after a click or a hand-in the server has answered by then
 constexpr uint8 TAKE_TRIES = 3;
 constexpr uint32 SPOT_MIN_MS = 15 * IN_MILLISECONDS;
 constexpr uint32 SPOT_MAX_MS = 45 * IN_MILLISECONDS;
@@ -292,12 +293,18 @@ std::optional<bool> NewRpgOutdoorPvpAction::FetchQuests(Visit& data, Objectives:
         data.setOutMs = now;
         Note(bot, data, "go", "giver", bot->GetExactDist(data.giver));
     }
+    // A fight or a corpse run is no waiting; one that led away from the giver's place makes it walk there again
+    data.giverMs = data.giverMs ? Objectives::Paused(data.giverMs, data.tickMs, now, GIVER_GAP_MS) : 0;
+    data.tickMs = now;
+    if (data.giverMs &&
+        (bot->GetMapId() != data.giver.GetMapId() || bot->GetExactDist(data.giver) > GIVER_SEARCH_YARDS))
+        data.giverMs = 0;
     // A failed walk ends the status, and `data` with it: nothing is read after this
     if (!data.giverMs)
     {
         if (std::optional<bool> const walk = Away(data.giver, GIVER_SIGHT_YARDS))
             return *walk;
-        data.giverMs = now;
+        data.giverMs = data.setOutMs = now;
     }
     WorldObject* giver = nullptr;
     if (data.giverIsObject)

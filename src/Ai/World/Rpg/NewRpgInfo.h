@@ -181,17 +181,17 @@ struct NewRpgInfo
         WorldPosition giver{};  // invalid until chosen
         uint32 giverEntry{0};
         bool giverIsObject{false};
-        uint32 giverMs{0};                               // it came to the giver's place
-        uint32 stayMs{0};                                // the visit's length from its first arrival; 0: its work's
-        uint32 wayMs{0};                                 // the time its way may take; 0: the rules' default
-        uint8 tried{0};                                  // a bit per point done or given up in this visit
-        uint8 taken{0};                                  // points that became the side's while the bot worked there
-        uint8 deaths{0};                                 // since its first arrival
-        bool inside{false};                              // within the point's radius at the last tick
-        uint32 setOutMs{0};                              // the walk to the point began, or the bot was last inside
-        uint32 arrivedMs{0};                             // first inside a radius
-        uint32 workedMs{0};                              // first inside this point's radius
-        uint32 progressMs{0};                            // the bar last moved the bot's way, or the bot came in
+        uint32 giverMs{0};     // it came to the giver's place
+        uint32 stayMs{0};      // the visit's length from its first arrival; 0: its work's
+        uint32 wayMs{0};       // the time its way may take; 0: the rules' default
+        uint8 tried{0};        // a bit per point done or given up in this visit
+        uint8 taken{0};        // points that became the side's while the bot worked there
+        uint8 deaths{0};       // since its first arrival
+        bool inside{false};    // within the point's radius at the last tick
+        uint32 setOutMs{0};    // the walk to the point began, or the bot was last inside
+        uint32 arrivedMs{0};   // first inside a radius
+        uint32 workedMs{0};    // first inside this point's radius
+        uint32 progressMs{0};  // the bar last moved the bot's way, or the bot came in
         uint32 tickMs{0};
         uint32 readMs{0};  // the last look at the zone and the bar
         uint32 spotMs{0};  // when it takes its next spot
@@ -200,14 +200,14 @@ struct NewRpgInfo
         bool locked{false};
         // Carry (WOP17); `point` stays NO_POINT, `setOutMs` is when it began to look for a load or to carry one
         static constexpr uint8 NO_SOURCE = 0xFF;
-        ObjectGuid load;                      // the load in sight it goes to
-        std::array<ObjectGuid, 4> passed{};   // the last loads it could not reach or take since the last delivery
+        ObjectGuid load;                     // the load in sight it goes to
+        std::array<ObjectGuid, 4> passed{};  // the last loads it could not reach or take since the last delivery
         uint8 passedNext{0};
-        uint8 tries{0};           // clicks on `load` that brought nothing
-        uint32 looked{0};         // a bit per source looked at since the last delivery
-        uint32 actedMs{0};        // it last clicked a load or handed one in
-        uint8 source{NO_SOURCE};  // the source it walks to
-        bool carrying{false};     // at the last tick
+        uint8 tries{0};              // clicks on `load` that brought nothing
+        uint32 looked{0};            // a bit per source looked at since the last delivery
+        uint32 actedMs{0};           // it last clicked a load or handed one in
+        uint8 source{NO_SOURCE};     // the source it walks to
+        bool carrying{false};        // at the last tick
         Objectives::CrowdSeat seat;  // counts the bot among the area's visitors (WOP14)
     };
     // RPG_DO_GATHER

@@ -103,8 +103,8 @@ int main()
             Check(AREAS[other].zone != row.zone && AREAS[other].scriptType != row.scriptType,
                   name + ": its zone and script are its own");
     }
-    Check(std::is_sorted(QuestIds().begin(), QuestIds().end()) && QuestIds().size() == 16,
-          "every area's quests, sorted");
+    Check(std::is_sorted(QuestIds().begin(), QuestIds().end()) && QuestIds().size() == 12,
+          "the quests a visit earns, sorted");
     for (AreaRow const& row : AREAS)
         for (Point const& point : row.points)
             for (Point const& twin : row.points)

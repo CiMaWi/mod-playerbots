@@ -91,6 +91,7 @@ struct ObjectiveQuest
     std::uint32_t id;
     std::uint8_t side;
     bool repeats;       // a daily
+    bool earned{true};  // a visit's work gives its credit. False: kills of players there do, which no visit seeks yet
 };
 
 struct AreaRow
@@ -149,10 +150,11 @@ inline constexpr ObjectiveQuest HELLFIRE_QUESTS[] = {
     {13409, SIDE_HORDE, false},    {13411, SIDE_HORDE, false},    {10110, SIDE_HORDE, true},
 };
 inline constexpr ObjectiveQuest TEROKKAR_QUESTS[] = {{11505, SIDE_ALLIANCE, true}, {11506, SIDE_HORDE, true}};
-inline constexpr ObjectiveQuest HALAA_QUESTS[] = {{11502, SIDE_ALLIANCE, true}, {11503, SIDE_HORDE, true}};
+inline constexpr ObjectiveQuest HALAA_QUESTS[] = {{11502, SIDE_ALLIANCE, true, false},
+                                                  {11503, SIDE_HORDE, true, false}};
 inline constexpr ObjectiveQuest VENTURE_BAY_QUESTS[] = {
-    {12316, SIDE_ALLIANCE, true},
-    {12317, SIDE_HORDE, true},
+    {12316, SIDE_ALLIANCE, true, false},
+    {12317, SIDE_HORDE, true, false},
 };
 
 // In Area's order
@@ -190,7 +192,7 @@ constexpr AreaRow const* RowOfZone(std::uint32_t zone)
             return &row;
     return nullptr;
 }
-// The quests of every area, sorted: what the take rules let through for a bot that visits for them
+// The quests a visit earns, of every area, sorted: what the take rules let through for a bot that visits for them
 inline std::vector<std::uint32_t> const& QuestIds()
 {
     static std::vector<std::uint32_t> const ids = []
@@ -198,7 +200,8 @@ inline std::vector<std::uint32_t> const& QuestIds()
         std::vector<std::uint32_t> all;
         for (AreaRow const& row : AREAS)
             for (ObjectiveQuest const& quest : row.quests)
-                all.push_back(quest.id);
+                if (quest.earned)
+                    all.push_back(quest.id);
         std::sort(all.begin(), all.end());
         return all;
     }();

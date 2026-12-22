@@ -171,6 +171,14 @@ int main()
     wild.traits = {-50.0f, 50.0f, -50.0f, -50.0f};
     Check(WishFor(towers, wild).minutes > 0.0f && WishFor(towers, wild).stayMinutes > 0.0f, "traits are bounded");
 
+    WishFacts fresh;
+    Check(!Fresh(fresh), "an area never seen is not known");
+    fresh.known = AreaState();
+    fresh.knownMinutesAgo = 10;
+    Check(Fresh(fresh), "one just seen is");
+    fresh.knownMinutesAgo = 45;
+    Check(!Fresh(fresh), "after a long absence it may have changed");
+
     std::cout << "objective-wish: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

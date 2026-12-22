@@ -2996,12 +2996,8 @@ std::vector<Goals::ObjectiveCandidate> ObjectivesOf(PlayerbotAI* botAI, Player* 
         facts.knownMinutesAgo = static_cast<uint32>(minutesAgo(memory.seenMs).value_or(0.0f));
         facts.leftMinutesAgo = minutesAgo(memory.leftMs);
         facts.failedMinutesAgo = minutesAgo(memory.failedMs);
-        if (!TestConstraints::QuestChoicesAllowed(botAI->testConstraints))
-        {
-            candidates.push_back(std::move(candidate));
-            continue;
-        }
-        ObjectiveQuests::Errand const errand = ObjectiveQuests::Of(botAI, row, facts.known);
+        ObjectiveQuests::Errand const errand =
+            ObjectiveQuests::Of(botAI, row, Objectives::Fresh(facts) ? facts.known : std::nullopt);
         facts.questWorth = errand.worth;
         if (errand.giver)  // a quest not taken yet: the visit's first way
             candidate.place = {errand.giver->mapId, errand.giver->x, errand.giver->y, errand.giver->z};

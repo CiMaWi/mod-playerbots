@@ -27,8 +27,9 @@ struct Errand
     std::optional<Planner::QuestPlace> giver;  // the nearest giver of one it can take, on the area's map
 };
 
-// `known`: what the bot knows of the area; an open quest whose points have no work for the side is worth nothing.
-// Asks the core once per quest of the row (at most three a side)
+// `known`: what the bot freshly knows of the area (empty: nothing); an open quest whose points have no work for the
+// side is worth nothing. None for a test's bot without quest choices. Asks the core once per quest of the row (at most
+// three a side)
 Errand Of(PlayerbotAI* botAI, Objectives::AreaRow const& row, std::optional<Objectives::AreaState> const& known);
 
 // A bit per point an open quest of the bot lacks; all bits when it lacks something no single point gives

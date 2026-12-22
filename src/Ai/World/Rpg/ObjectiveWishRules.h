@@ -93,6 +93,12 @@ struct WishFacts
     WishTraits traits;
 };
 
+// What it saw before a long absence may have changed: only fresh knowledge says that an area has no work
+inline bool Fresh(WishFacts const& bot, WishTuning const& tuning = {})
+{
+    return bot.known && static_cast<float>(bot.knownMinutesAgo) < tuning.returnMinutes;
+}
+
 inline constexpr char const* REASON_QUEST = "quest";
 inline constexpr char const* REASON_REWARD = "reward";
 inline constexpr char const* REASON_DEFEND = "defend";
@@ -167,9 +173,7 @@ inline Refusal WhyNot(AreaRow const& row, WishFacts const& bot, WishTuning const
     {
         if (Detail::LockedNow(*bot.known, bot.knownMinutesAgo))
             return Refusal::Locked;
-        // What it saw before its last absence may have changed: only fresh knowledge refuses
-        if (static_cast<float>(bot.knownMinutesAgo) < tuning.returnMinutes &&
-            !Detail::AreaHasWork(row, *bot.known, bot.side))
+        if (Fresh(bot, tuning) && !Detail::AreaHasWork(row, *bot.known, bot.side))
             return Refusal::NothingToDo;
     }
     return Refusal::None;
