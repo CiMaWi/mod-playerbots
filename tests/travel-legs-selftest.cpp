@@ -5111,6 +5111,32 @@ void CheckShortcuts()
           "a failure past the joined node is the route's: a counted replan");
 }
 
+// pathing-2 PB13f: a portal's own use forgets the walk's order, so its landing moves nothing; a foreign teleport
+// before the use, or on a walk, is measured from the order and still moves the trip
+void CheckPortalLanding()
+{
+    struct Order
+    {
+        float x{0.0f};
+        bool given{false};
+        float To(float landing) const { return given ? std::fabs(landing - x) : -1.0f; }
+    };
+    constexpr float LANDING = 5000.0f;  // the portal's exit, far beyond a direct walk from the order
+    Order const given{10.0f, true};
+    for (LegType const type : {LegType::Portal, LegType::StaticPortal})
+    {
+        Trip trip = StartedTrip({MakeLeg(type, NODES[2], NODES[3], {2, 3}, 3.0f)});
+        Order order = given;
+        Check(TravelLegs::TeleportMoves(order.To(LANDING)), "portal landing: a teleport before the use moves the trip");
+        TravelLegs::UsePortalNote(trip, order);
+        Check(trip.triggered && !TravelLegs::TeleportMoves(order.To(LANDING)),
+              "portal landing: the portal's own teleport moves nothing");
+    }
+    Order const walking = given;
+    Check(TravelLegs::TeleportMoves(walking.To(LANDING)) && !TravelLegs::TeleportMoves(walking.To(50.0f)),
+          "portal landing: a foreign teleport on a walk moves the trip, a short hop does not");
+}
+
 int main()
 {
     CheckFullRoute();
@@ -5127,6 +5153,7 @@ int main()
     CheckFlightFailureAndDeadline();
     CheckEventSources();
     CheckStaticPortal();
+    CheckPortalLanding();
     CheckDeathsAndRecord();
     CheckTripDeaths();
     CheckSickEnd();

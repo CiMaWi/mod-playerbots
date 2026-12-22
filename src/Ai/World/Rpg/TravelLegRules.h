@@ -2761,6 +2761,19 @@ inline bool PortalArrived(Leg const& leg, Point const& bot, bool used)
            Distance(bot, leg.to) <= std::min(PORTAL_EXIT_YARDS, Distance(leg.from, leg.to) * PORTAL_ARRIVAL_SHARE);
 }
 
+// A portal's use: the leg waits for its teleport and the walk's last order is forgotten, so the landing is no
+// displacement (pathing-2 PB13f). Position is the order's point; a default one is no order
+template <class Position>
+inline void UsePortalNote(Trip& trip, Position& walkOrderAt)
+{
+    trip.triggered = true;
+    walkOrderAt = Position();
+}
+
+// A near teleport moves a trip's bot off its walk when it lands beyond a direct walk from the walk's last order; -1
+// yards: the walk has no order, nothing is moved
+inline bool TeleportMoves(float orderYards) { return orderYards > TravelRoute::DIRECT_YARDS; }
+
 // The current leg's next step. Done, Fail and the others; never Arrived
 inline Decision StepLeg(Trip& trip, Observation const& seen)
 {
