@@ -839,6 +839,18 @@ bool NewRpgOutdoorPvpAction::EndOverdue(PlayerbotAI* botAI)
         if (standard.step != Objectives::StandardStep::None)
             return false;
     }
+    // Under way the walk's ticks run, not the visit's: a point a friend took meanwhile, or whose radius the bot stands
+    // in already (its foot may be held by the owner's guards), needs no walk to its foot
+    if (!Fetches(*data) && data->point != Visit::NO_POINT && botAI->GetTravel().Trip())
+    {
+        Player* const bot = botAI->GetBot();
+        Objectives::AreaRow const& row = Objectives::RowOf(data->area);
+        std::optional<uint8> const owner = Seen(botAI, row).points[data->point].owner;
+        if (owner && *owner == static_cast<uint8>(bot->GetTeamId()))
+            DropTrip(botAI, "the point is its side's already");
+        else if (Inside(bot, row, data->point, INSIDE_SHARE))
+            DropTrip(botAI, "it stands in the point's radius");
+    }
     // The point's result and the bar's rest are the visit's own ticks'
     Objectives::RunFacts facts = FactsOf(botAI->GetBot(), *data, Now());
     facts.owner.reset();
