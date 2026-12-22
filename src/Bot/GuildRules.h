@@ -484,6 +484,8 @@ inline std::optional<uint32_t> PickSuccessor(std::vector<MemberFacts> const& mem
 
 // ---- Inviting
 
+constexpr uint32_t INVITE_EVERY = HOUR / 3;      // between two searches of a guild
+constexpr uint32_t INVITE_ANSWERED_WITHIN = 60;  // seconds; then the invitation is taken back
 constexpr uint32_t REFUSAL_REMEMBERED = 7 * DAY;
 
 // In the order of asking
@@ -493,6 +495,12 @@ enum class InviteSource : uint8_t
     GroupedWith,
     Zone
 };
+constexpr std::array<std::string_view, 3> INVITE_SOURCE_WORDS = {"friend", "grouped_with", "zone"};
+
+constexpr std::string_view InviteSourceWord(InviteSource source)
+{
+    return INVITE_SOURCE_WORDS[static_cast<std::size_t>(source)];
+}
 
 enum class AskVerdict : uint8_t
 {

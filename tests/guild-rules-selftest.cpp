@@ -491,7 +491,8 @@ constexpr uint32_t FADE_HOURS = 14 * 24;
 constexpr std::size_t KNOWN = 16;    // the last bots it grouped with, one an hour
 constexpr uint32_t MONEY_LEVEL = 8;  // from here a bot has the charter's money over its reserve
 // Guild life
-constexpr uint32_t INVITES_AN_HOUR = 3;  // per guild, one after another
+constexpr uint32_t INVITES_AN_HOUR = HOUR / INVITE_EVERY;
+
 constexpr uint32_t ZONE_BOTS = 8;        // a recruiter sees in its zone
 constexpr uint32_t TOWN_BOTS = 4;        // a founder meets in an hour
 constexpr double FRIEND_IN_REACH = 0.3;  // of a founder, in an hour

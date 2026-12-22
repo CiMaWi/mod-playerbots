@@ -124,7 +124,10 @@ enum class DecisionKind : uint8_t
                       // its kind); ref the group
     Guild,            // guilds: a bot's or a guild's choice in guild life. WGU1c, ref 0: found (a place granted to a
                       // founder, value its wish) and lapse (its charter given up, reason the cause, value the
-                      // signatures); join, change, attend (no writer yet): ref the guild id
+                      // signatures). WGU1d: invite (the inviter's, reason where the invited was found, value its worth
+                      // to the guild, ref its guid); join (the invited's answer, value the guild's worth to it) and
+                      // census (hourly per bot, reason open or reserved, value its level): ref the guild id. change,
+                      // attend (no writer yet): ref the guild id
 };
 
 constexpr size_t DECISION_KIND_COUNT = 61;
