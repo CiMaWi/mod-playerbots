@@ -462,17 +462,35 @@ struct Value
     std::vector<Value> Items;
     std::vector<std::pair<std::string, Value>> Fields;
 
-    Value const* Get(std::string const& key) const
-    {
-        for (auto const& [name, value] : Fields)
-        {
-            if (name == key)
-                return &value;
-        }
+    // Fields holds Value while it is incomplete: the members that need it complete are defined below the struct
+    Value();
+    Value(Value const& other);
+    Value(Value&& other) noexcept;
+    ~Value();
 
-        return nullptr;
-    }
+    Value& operator=(Value const& other);
+    Value& operator=(Value&& other) noexcept;
+
+    Value const* Get(std::string const& key) const;
 };
+
+inline Value::Value() = default;
+inline Value::Value(Value const& other) = default;
+inline Value::Value(Value&& other) noexcept = default;
+inline Value::~Value() = default;
+inline Value& Value::operator=(Value const& other) = default;
+inline Value& Value::operator=(Value&& other) noexcept = default;
+
+inline Value const* Value::Get(std::string const& key) const
+{
+    for (auto const& [name, value] : Fields)
+    {
+        if (name == key)
+            return &value;
+    }
+
+    return nullptr;
+}
 
 class Parser
 {
