@@ -449,6 +449,32 @@ void CheckRefusedEnd()
         atOnce = atOnce && TravelLegs::AfterFailure(hopeless, FailReason::NoWalk) == Recovery::Abort;
     }
     Check(atOnce, "refused end: a goal on a fragment or without a polygon ends the trip at once");
+    // pathing-2 PB13c: a goal out of every walk's reach is the goal's fault: its place is refused and the bot's spot
+    // stays open for another goal; a start's own fault (no_start, no_join on the first piece) closes the spot
+    auto const goalPoint = TravelLegs::FailurePoint(end);
+    auto const spotPoint = TravelLegs::FailurePoint(START);
+    auto const otherPoint = TravelLegs::FailurePoint({0, 500.0f, 500.0f, 0.0f});
+    auto const offered = [&](TravelWalk::Probe probe, TravelWalk::ProbeWhy why)
+    {
+        Trip first = StartedTrip({MakeLeg(LegType::Walk, START, end, {}, 10.0f)});
+        first.next = static_cast<std::uint32_t>(first.waypoints.size() - 1);
+        first.piece.probe = probe;
+        first.piece.why = why;
+        first.piece.leg = 0;
+        first.piece.next = first.next;
+        FailedAttempts::Record written;
+        FailedAttempts::NoteFailure(written, "no_walk", TravelLegs::FailureOf(first, end, START), 0, RECORD_BASE_MS);
+        return std::pair{FailedAttempts::Offered(written, goalPoint, spotPoint, 1000),
+                         FailedAttempts::Offered(written, otherPoint, spotPoint, 1000)};
+    };
+    for (auto const& [probe, why] :
+         {std::pair{Probe::Fragment, ProbeWhy::None}, std::pair{Probe::PathType, ProbeWhy::NoEnd}})
+        Check(offered(probe, why) == std::pair{false, true},
+              "refused end: an unreachable goal is not offered again, another goal from the same spot is");
+    for (auto const& [probe, why] :
+         {std::pair{Probe::PathType, ProbeWhy::NoStart}, std::pair{Probe::PathType, ProbeWhy::NoJoin}})
+        Check(!offered(probe, why).second, "refused end: a start's own fault closes the spot");
+
     Trip outOfNodes = lastPiece(1, Probe::PathType, ProbeWhy::Nodes);
     Check(TravelLegs::AfterFailure(outOfNodes, FailReason::NoWalk) == Recovery::Replan,
           "refused end: a search out of nodes replans");

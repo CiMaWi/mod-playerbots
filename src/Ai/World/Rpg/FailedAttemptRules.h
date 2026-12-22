@@ -105,6 +105,9 @@ struct Failure
     // A walk off the graph that began where the bot stood (its leg's first piece, TravelLegs::FailureOf; an order's
     // walk from the bot, TravelLegs::RefusedOrderWalk)
     bool startSide{false};
+    // The walk was refused because the goal itself is out of every walk's reach (TravelLegs::GoalUnreachable): a
+    // refused walk's entry is the goal's place, not the walk or the spot (pathing-2 PB13c)
+    bool goalFault{false};
 };
 
 // Which entry a cause writes. On a fly leg every leg target writes the way flying (a fly leg that fails otherwise)
@@ -119,7 +122,7 @@ enum class Target : std::uint8_t
     Spot,     // the place where the bot stood
     Start,    // the bot's spot as a route's start (no_start, pathing PA160): no place, no goal
     Takeoff,  // the air link of a fly leg along one, else the spot
-    Refusal   // as Leg; a walk off the graph refused where it began at the bot's spot also refuses starts there (PA56)
+    Refusal   // as Leg; a walk off the graph refused at the bot's spot also refuses starts (PA56); goalFault: as Goal
 };
 
 struct CauseRow
@@ -324,6 +327,11 @@ struct Rules
             case Target::Ride:
             case Target::Refusal:
                 break;
+        }
+        if (target == Target::Refusal && failure.goalFault)
+        {
+            key.from = failure.goal;
+            return key;
         }
         if (failure.leg == Leg::Fly)
         {
