@@ -24,7 +24,10 @@ public:
 class FindCorpseAction : public MovementAction
 {
 public:
-    FindCorpseAction(PlayerbotAI* botAI) : MovementAction(botAI, "find corpse") {}
+    FindCorpseAction(PlayerbotAI* botAI) : MovementAction(botAI, "find corpse")
+    {
+        pathCaller = Acore::CornerPath::Caller::Corpse;
+    }
 
     bool Execute(Event event) override;
     bool isUseful() override;
@@ -33,7 +36,10 @@ public:
 class SpiritHealerAction : public MovementAction
 {
 public:
-    SpiritHealerAction(PlayerbotAI* botAI, std::string const name = "spirit healer") : MovementAction(botAI, name) {}
+    SpiritHealerAction(PlayerbotAI* botAI, std::string const name = "spirit healer") : MovementAction(botAI, name)
+    {
+        pathCaller = Acore::CornerPath::Caller::Corpse;
+    }
 
     GraveyardStruct const* GetGrave(bool startZone);
     bool Execute(Event event) override;
