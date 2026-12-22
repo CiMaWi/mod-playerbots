@@ -15,10 +15,14 @@
 #include "GameObject.h"
 #include "Log.h"
 #include "Map.h"
+#include "MapCollisionData.h"
+#include "MapTree.h"
 #include "PerfMonitor.h"
 #include "Player.h"
 #include "RpgNavMeshSnap.h"
 #include "StringFormat.h"
+#include "VMapMgr2.h"
+#include "WorldModel.h"
 
 namespace
 {
@@ -28,6 +32,26 @@ constexpr float PROBE_YARDS = 100.0f;
 constexpr std::size_t PROBE_POINTS_PER_LINE = 20;
 
 std::array<float, 3> PlaceOf(PathRegion::Point const& point) { return {point.at.x, point.at.y, point.at.z}; }
+
+// The room over a floor point is asked this high, so a point on the floor lies inside its group
+constexpr float ROOM_PROBE_YARDS = 0.5f;
+constexpr uint32 MOGP_OUTDOOR = 0x8;  // Map::GetFullTerrainStatusForPosition
+
+struct RoomId
+{
+    VMAP::ModelInstance const* building{nullptr};
+    uint32 group{0};
+};
+
+// The interior room at a place; no building (outside, or an outdoor part of one) when there is none
+RoomId RoomAt(VMAP::StaticMapTree const& tree, float x, float y, float z)
+{
+    VMAP::LocationInfo info;
+    G3D::Vector3 const at = VMAP::VMapMgr2::convertPositionToInternalRep(x, y, z + ROOM_PROBE_YARDS);
+    if (!tree.GetLocationInfo(at, info) || !info.hitModel || (info.hitModel->GetMogpFlags() & MOGP_OUTDOOR))
+        return {};
+    return {info.hitInstance, info.hitModel->GetWmoID()};
+}
 
 void LogPoints(std::string const& name, char const* kind, std::vector<PathRegion::Point> const& points)
 {
@@ -136,7 +160,28 @@ Floor Build(Map* map, uint32 phaseMask, StandRules::Target const& target, Body c
         ownPoint.at = G3D::Vector3((*own)[0], (*own)[1], (*own)[2]);
     floor.seen = StandRules::SightedFloor(grid, own ? &ownPoint : nullptr, target, ring, PlaceOf, sees, floor.asked,
                                           &floor.blind);
+    if (body.fire && floor.seen.empty())
+        HasRoom(map, target, floor);
     return floor;
+}
+
+bool HasRoom(Map* map, StandRules::Target const& target, Floor& floor)
+{
+    if (!floor.room.empty())
+        return true;
+    std::shared_ptr<VMAP::StaticMapTree> const tree = map->GetMapCollisionData().GetStaticTreeSharedPtr();
+    if (!tree)
+        return false;
+    RoomId const fire = RoomAt(*tree, target.x, target.y, target.z);
+    if (!fire.building)
+        return false;
+    for (PathRegion::Point const& point : floor.blind)
+    {
+        RoomId const at = RoomAt(*tree, point.at.x, point.at.y, point.at.z);
+        if (at.building == fire.building && at.group == fire.group)
+            floor.room.push_back(point);
+    }
+    return !floor.room.empty();
 }
 
 void Probe(Player* bot, uint32 entry, bool object)
@@ -163,21 +208,25 @@ void Probe(Player* bot, uint32 entry, bool object)
     double const us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - started).count();
     LogPoints(name, "seen", floor.seen);
     LogPoints(name, "blind", floor.blind);
+    LogPoints(name, "room", floor.room);
     auto const isOwn = [](PathRegion::Point const& point) { return !point.ref; };
     char const* const ownWord = std::any_of(floor.seen.begin(), floor.seen.end(), isOwn)     ? "seen"
                                 : std::any_of(floor.blind.begin(), floor.blind.end(), isOwn) ? "blind"
                                                                                              : "outside";
     char const* const body = live.body.creature ? "creature" : StandRules::UsableBox(live.body.box) ? "box" : "sphere";
-    char const* const verdict =
-        !floor.seen.empty() ? "" : (live.body.fire ? ", a fire: not used" : ", used without sight");
+    char const* const verdict = !floor.seen.empty()   ? ""
+                                : !live.body.fire     ? ", used without sight"
+                                : !floor.room.empty() ? ", a fire: used from its room"
+                                                      : ", a fire: not used";
     uint32 const spawn = go ? go->GetSpawnId() : found->ToCreature()->GetSpawnId();
     LOG_INFO("playerbots",
              "[Route] {} sight done: {} {} spawn {} at ({:.2f}, {:.2f}, {:.2f}) floor {:.2f}, body {}, ring "
-             "{:.2f}-{:.2f}, band {:.2f}, bot size {:.2f}; asked {}, seen {}, own {}, eye {:.2f}, collision {:.2f}, "
+             "{:.2f}-{:.2f}, band {:.2f}, bot size {:.2f}; asked {}, seen {}, room {}, own {}, eye {:.2f}, collision "
+             "{:.2f}, "
              "mounted {}, {:.1f} us{}",
              name, object ? "go" : "npc", entry, spawn, live.target.x, live.target.y, live.target.z,
              StandRules::FloorZ(live.target), body, ring.least, ring.greatest, StandRules::BandYards(live.target),
-             bot->GetObjectSize(), floor.asked, floor.seen.size(), ownWord, eye, bot->GetCollisionHeight(),
-             bot->IsMounted() ? 1 : 0, us, verdict);
+             bot->GetObjectSize(), floor.asked, floor.seen.size(), floor.room.size(), ownWord, eye,
+             bot->GetCollisionHeight(), bot->IsMounted() ? 1 : 0, us, verdict);
 }
 }  // namespace SightFloor

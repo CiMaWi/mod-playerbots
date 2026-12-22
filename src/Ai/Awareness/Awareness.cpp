@@ -4352,8 +4352,30 @@ bool WalkStalled(PlayerbotAI* botAI, AwarenessRules::WalkKind kind, float x, flo
     DeadMemo& memo = OwnStore(botAI).dead;
     Player const* bot = botAI->GetBot();
     std::uint32_t const nowMs = std::max<std::uint32_t>(getMSTime(), 1);
-    memo.walk = AwarenessRules::WatchWalk(memo.walk, kind, x, y, bot->GetExactDist2d(x, y), nowMs);
+    // PB15a: a walk begun anew has no way yet, and a way to another target says nothing of this one
+    if (memo.walk.kind != kind ||
+        AwarenessRules::PlanarDistance(memo.wayX, memo.wayY, x, y) > AwarenessRules::WALK_PROGRESS_YARDS)
+        memo.way.clear();
+    bool const byWay = !memo.way.empty();
+    float const yards =
+        byWay ? AwarenessRules::WayLeft(memo.way, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()) +
+                    AwarenessRules::PlanarDistance(memo.way.back().x, memo.way.back().y, memo.wayX, memo.wayY)
+              : bot->GetExactDist2d(x, y);
+    memo.walk = AwarenessRules::WatchWalk(memo.walk, kind, x, y, yards, nowMs, byWay);
     return AwarenessRules::WalkStalled(memo.walk, nowMs);
+}
+
+void NoteWalkWay(PlayerbotAI* botAI, std::span<G3D::Vector3 const> way, float x, float y)
+{
+    if (way.size() < 2)
+        return;
+    DeadMemo& memo = OwnStore(botAI).dead;
+    memo.way.clear();
+    memo.way.reserve(way.size());
+    for (G3D::Vector3 const& point : way)
+        memo.way.push_back({point.x, point.y, point.z});
+    memo.wayX = x;
+    memo.wayY = y;
 }
 
 DeadMemo const& NextOfDeadAtGrave(PlayerbotAI* botAI, GraveFacts const& grave)

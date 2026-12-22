@@ -2703,6 +2703,43 @@ void TestDeadFixed()
         Check(WatchPause(watch, 30000).kind == WalkKind::None && WatchPause(watch, 61000).kind == WalkKind::Corpse,
               "walk watch: a step that does not walk ends the window, not a stalled one");
         Check(!WalkStalled(WalkWatch{}, 1000000), "walk watch: no walk, no stall");
+
+        // PB15a: a corpse 78 yd off in a straight line, 800 yd round (out, across, back). Ghost steps of 40 yd, 4 s
+        // each
+        std::array<WayPoint, 4> const round{WayPoint{78.0f, 0.0f, 0.0f}, WayPoint{78.0f, 361.0f, 0.0f},
+                                            WayPoint{0.0f, 361.0f, 0.0f}, WayPoint{0.0f, 0.0f, 0.0f}};
+        auto const at = [](float yards) -> WayPoint
+        {
+            if (yards <= 361.0f)
+                return {78.0f, yards, 0.0f};
+            if (yards <= 439.0f)
+                return {78.0f - (yards - 361.0f), 361.0f, 0.0f};
+            return {0.0f, 361.0f - (yards - 439.0f), 0.0f};
+        };
+        Check(std::fabs(WayLeft(round, 78.0f, 0.0f, 0.0f) - 800.0f) < 0.1f &&
+                  std::fabs(WayLeft(round, 80.0f, 100.0f, 0.0f) - 700.0f) < 0.1f &&
+                  WayLeft(round, 0.0f, 0.0f, 0.0f) < 0.1f && WayLeft({}, 1.0f, 1.0f, 1.0f) == 0.0f,
+              "walk way: the yards ahead from the nearest place on the way");
+        // As the game runs it: the straight distance until the first order, then the way's
+        WalkWatch walked = WatchWalk({}, WalkKind::Corpse, 0.0f, 0.0f, 78.0f, 1000);
+        bool stalled = false;
+        for (std::uint32_t tick = 0; tick <= 20; ++tick)
+        {
+            WayPoint const ghost = at(40.0f * static_cast<float>(tick));
+            std::uint32_t const nowMs = 2000 + 4000 * tick;
+            walked =
+                WatchWalk(walked, WalkKind::Corpse, 0.0f, 0.0f, WayLeft(round, ghost.x, ghost.y, ghost.z), nowMs, true);
+            stalled = stalled || WalkStalled(walked, nowMs);
+        }
+        Check(!stalled, "walk watch: a way that leads 800 yd round from 78 yd off does not stall");
+        WalkWatch paces = WatchWalk({}, WalkKind::Corpse, 0.0f, 0.0f, 800.0f, 1000, true);
+        for (std::uint32_t tick = 1; tick <= 20; ++tick)
+        {
+            WayPoint const ghost = at(tick % 2 ? 50.0f : 0.0f);
+            paces = WatchWalk(paces, WalkKind::Corpse, 0.0f, 0.0f, WayLeft(round, ghost.x, ghost.y, ghost.z),
+                              1000 + 4000 * tick, true);
+        }
+        Check(WalkStalled(paces, 81000), "walk watch: a ghost that paces between two points of its way stalls");
     }
 
     // Line 3: the healer's way

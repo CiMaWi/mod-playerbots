@@ -115,6 +115,7 @@
 #include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
 #include "PositionValue.h"
+#include "PvpFlag.h"
 #include "PvpTestCounters.h"
 #include "QuestStatEvents.h"
 #include "RBAC.h"
@@ -664,6 +665,8 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     // World PvP (WP23, WP24, WP38b): the engaged edge and leave check while in PvP combat or engaged, then the fight
     // episode's end (one empty() check and two flags while neither)
     WorldPvp::NoteEpisode(this, bot, getMSTime());
+    // The bot's PvP flag (WP58): a few compares for a bot with nothing to do
+    WorldPvp::UpdateFlag(this, bot, getMSTime());
 
     lastUpdateDiff = elapsed;
     // The work mask's second load: zero skips the timing row and the tactics' pre-gate hook, and travel's registered
@@ -1592,7 +1595,7 @@ void PlayerbotAI::HandleTeleportAck()
         // follower (it yields at once, NewRpgTravelAction::Execute); a trip row for it would name the walk for a
         // jump it did not make, and the trip ends at the revive (`abort:death`)
         if (HeldTrip* trip = bot->IsAlive() ? botTravel->Trip() : nullptr)
-            if (LogNearTeleport(bot, *trip) > TravelRoute::DIRECT_YARDS)
+            if (TravelLegs::TeleportMoves(LogNearTeleport(bot, *trip)))
                 trip->walkRefused = TravelLegs::FailReason::Moved;
 
         WorldPacket p(MSG_MOVE_TELEPORT_ACK, 20);

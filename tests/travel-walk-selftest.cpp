@@ -23,6 +23,7 @@
 #include "GoToRules.h"
 #include "MeshMoveRules.h"
 #include "TravelLegRules.h"
+#include "TravelStillRules.h"
 #include "TravelWalkRules.h"
 
 using namespace TravelWalk;
@@ -302,6 +303,31 @@ int main()
         bool const stickyRefuses = static_cast<std::uint8_t>(sticky + 1) >= NO_MOTION_STRIKES;
         check(stickyRefuses != StillOrder(sticky, true, 10.0f, farOff),
               "mutant killed: an advance that keeps the strikes");
+    }
+
+    // PB13i: a strike needs the chance to walk since the order before
+    {
+        float const farOff = 40.0f;
+        auto const second = [&](SinceOrder const& since)
+        {
+            std::uint8_t strikes = NO_MOTION_STRIKES - 1;
+            return StillSince(strikes, true, 0.0f, farOff, since);
+        };
+        std::uint32_t const later = 5000;
+        check(!second({later, false, true, false}), "still: a fight from where the bot stands is no strike");
+        check(!second({100, false, false, false}), "still: a second order within a tick is the same order");
+        check(!second({later, false, false, true}), "still: a step aside for a quest target is no strike");
+        check(!second({later, false, true, true}), "still: looting alone is no strike");
+        std::uint8_t refused = 0;
+        check(!StillSince(refused, true, 1.0e9f, farOff, {}) && refused == 0,
+              "still: the first order after a refusal (memory cleared) is free");
+        std::uint8_t tick = 1;
+        check(!StillSince(tick, true, 0.0f, farOff, {SAME_ORDER_MS - 1}) && tick == 1,
+              "still: the same order keeps the count");
+        std::uint8_t never = 0;
+        bool const first = StillSince(never, true, 0.0f, farOff, {later});
+        check(!first && StillSince(never, true, 0.0f, farOff, {SAME_ORDER_MS}),
+              "still: a walk that truly never starts is refused at the second strike");
     }
 
     // planner-3 PV2 (PV.1): a steering step since the last accepted order (a hold, a way round) voids the comparison

@@ -113,6 +113,7 @@ namespace WorldPvp
 {
 struct PvpMemory;
 struct BotEnthusiasm;
+struct FlagState;
 }
 
 namespace ItemUse
@@ -860,6 +861,8 @@ public:
     std::unique_ptr<WorldPvp::PvpMemory> pvpMemory;
     // World PvP's enthusiasm (FightEnthusiasm.h), lazily; not saved
     std::unique_ptr<WorldPvp::BotEnthusiasm> enthusiasm;
+    // Why the bot wants its PvP flag up and how far the way down is (PvpFlag.h), lazily; not saved
+    std::unique_ptr<WorldPvp::FlagState> pvpFlag;
     // The fight episode (in PvP combat or engaged) at the last update: its falling edge ends the flight's stand
     // (FleeRules::EpisodeFell, WorldPvp::NoteEpisode)
     bool pvpEpisode{false};

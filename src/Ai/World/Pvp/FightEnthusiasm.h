@@ -133,6 +133,8 @@ struct BotEnthusiasm
     bool seeded = false;
     double seed = 0.0;
     bool seedShown = false;
+    // The value came from the saved table, not from the random seed (WP60)
+    bool restored = false;
     // The traits (-1..+1) and what follows from them alone, read at ENTHUSIASM_CONTEXT_MS
     bool contextKnown = false;
     uint32_t contextMs = 0;
@@ -146,8 +148,6 @@ struct BotEnthusiasm
     float fleeNow = 0.0f;     // FleeThreshold as it holds now (groupEngaged)
     bool realMaster = false;
     bool prohibitedZone = false;
-    // In the start-cost share (StartCostShare by ShareSlot.h's guid mix): its starts cost, its kills give nothing
-    bool inShare = false;
     // The local balance (LocalBalance) with its factor and shift, and the graveyard row, read at BALANCE_REFRESH_MS
     bool balanceKnown = false;
     uint32_t balanceMs = 0;
@@ -409,11 +409,10 @@ inline JoinFacts FactsFor(BotEnthusiasm const& bot, Colour colour, bool targetAt
     return facts;
 }
 
-// Whether a pick on a target of these facts is a start the bot pays for (PaysStart): not a join, the bot not engaged,
-// in the start-cost share
+// Whether a pick on a target of these facts is a start the bot pays for (PaysStart): not a join, the bot not engaged
 inline bool PaysStart(BotEnthusiasm const& bot, JoinFacts const& facts)
 {
-    return PaysStart(!FightOngoing(facts), bot.engaged, bot.inShare);
+    return PaysStart(!FightOngoing(facts), bot.engaged);
 }
 
 // The entering check of one enemy (the glue's Evaluate): the bans, the join threshold and whether the bot enters
