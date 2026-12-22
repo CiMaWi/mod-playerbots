@@ -2035,15 +2035,16 @@ inline SpotEnd SpotEndOf(BotGoals& goals, OrderFail cause, bool refusedHere, Bot
 
 constexpr bool CountsInPlace(SpotEnd end) { return end == SpotEnd::Counted; }
 
-// Whether the end remembers its order's node (EndRouteOrder, FailRouteOrder); `newAside`: the same danger set one
-// of the order's quests aside now. Groups-guilds WS20e (WS.83): `judged`, awareness left a fight at the order's place
+// Whether the end remembers its order's node (EndRouteOrder, FailRouteOrder): a counted end and a danger end, the
+// first at its spot or the same danger again (planner-5 PY17b), so no other quest there is the best next stop.
+// Groups-guilds WS20e (WS.83): `judged`, awareness left a fight at the order's place
 // (QuestOrderRun::judged): a danger end leaves the node to the danger memory, whose entry keeps a side too weak away;
 // a fight the bot holds unhurt wrote none and shuts nothing. Only a danger end with no judgement shuts the node
-constexpr bool RemembersNode(SpotEnd end, bool newAside, bool judged)
+constexpr bool RemembersNode(SpotEnd end, bool judged)
 {
     if (judged && (end == SpotEnd::Danger || end == SpotEnd::SameDanger))
         return false;
-    return end == SpotEnd::Counted || end == SpotEnd::Danger || (end == SpotEnd::SameDanger && !newAside);
+    return end == SpotEnd::Counted || end == SpotEnd::Danger || end == SpotEnd::SameDanger;
 }
 
 constexpr bool EndsRunHere(SpotEnd end) { return end == SpotEnd::Refused || end == SpotEnd::SameDanger; }

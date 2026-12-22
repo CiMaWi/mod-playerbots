@@ -1124,7 +1124,7 @@ void DangerPredicate()
         BotGoals goals;
         TakePlan(goals, RouteOf({a}), 1000);
         NextOrder(goals, [](QuestOrderNeed const&) { return true; }, NodeMemory{});
-        EndRouteOrder(goals, a, QuestOrderEnd::Danger, LOG, AT, BLOCK_MS, true, RemembersNode(end, false, judged));
+        EndRouteOrder(goals, a, QuestOrderEnd::Danger, LOG, AT, BLOCK_MS, true, RemembersNode(end, judged));
         return RememberedNodes(goals, LOG, AT + 1, BLOCK_MS).shut;
     };
     std::vector<std::uint32_t> const shutA = {a.node};
@@ -6597,9 +6597,9 @@ int main()
 
         // Planner-3 PV3 (PV.1, replacing landing K's count of danger ends, WQ42): a danger end is no end in place.
         // The first at a spot remembers its node; one within IN_PLACE_YD of the last at this log is the same danger,
-        // which sets each quest of its order aside (QuestAside::NoteDangerEnd), remembers no node while a quest was
-        // new, and ends the route's run with its key free (EndRunHere), so the next plan (without the quests set
-        // aside) takes the next quest. Invariant: N danger ends in a row at one spot give one node block, N - 1
+        // which sets each quest of its order aside (QuestAside::NoteDangerEnd), remembers its node too (planner-5
+        // PY17b) and ends the route's run with its key free (EndRunHere), so the next plan (without the quests set
+        // aside) takes the next quest. Invariant: N danger ends in a row at one spot give N node blocks, N - 1
         // quests set aside, never the row abandoned/in_place, and leave the route startable. The calls in the order
         // of Planner::OnOrderFailed: AnswerSpot (SpotEndOf, the set-aside), the node, then EndAtSpot
         constexpr std::uint32_t NOW = 2000;
@@ -6631,12 +6631,13 @@ int main()
         // One route order begun at `begun`, failed by `outcome` at `ended`; `refused`: a live entry refuses a start
         // there. A run ended here is started again from the next plan, as the idle step would
         std::uint64_t clockMs = 5'000'000;  // Planner-4 PW2: game time of the next end (the lapse's clock)
-        auto const leaves = [&plan, &clockMs](BotGoals& goals, BotSpot const& begun, BotSpot const& ended,
-                                              Outcome outcome, bool refused, std::vector<StallRow>& rows)
+        std::uint32_t nodeNowMs = NOW;      // the node memory's clock
+        auto const leaves = [&plan, &clockMs, &nodeNowMs](BotGoals& goals, BotSpot const& begun, BotSpot const& ended,
+                                                          Outcome outcome, bool refused, std::vector<StallRow>& rows)
         {
             if (!goals.run.running)
                 plan(goals);
-            NodeMemory const memory = RememberedNodes(goals, LOG, NOW, BLOCK);
+            NodeMemory const memory = RememberedNodes(goals, LOG, nodeNowMs, BLOCK);
             RouteNext const next = NextOrder(goals, [](QuestOrderNeed const&) { return true; }, memory);
             if (next.step != RouteStep::Order)
                 return;
@@ -6644,15 +6645,13 @@ int main()
             NoteRouteStart(goals, begun, LOG);
             bool const route = IsRouteOrder(goals, order);
             SpotEnd const end = SpotEndOf(goals, FailOfOutcome(outcome), refused, ended, LOG, clockMs);
-            bool newAside = false;
             if (end == SpotEnd::SameDanger)
                 for (QuestOrderNeed const& need : order.expected)
-                    newAside =
-                        QuestAside::NoteDangerEnd(goals.aside, need.quest, 5, 0, clockMs).has_value() || newAside;
-            if (FailRouteOrder(goals, order, outcome, StatusEnd::Word(outcome), LOG, NOW, BLOCK,
-                               RemembersNode(end, newAside, false)))
+                    QuestAside::NoteDangerEnd(goals.aside, need.quest, 5, 0, clockMs);
+            if (FailRouteOrder(goals, order, outcome, StatusEnd::Word(outcome), LOG, nodeNowMs, BLOCK,
+                               RemembersNode(end, false)))
                 rows.push_back(*std::exchange(goals.stallRow, std::nullopt));
-            if (route && CountsInPlace(end) && EndInPlace(goals, ended, LOG, NOW, BLOCK))
+            if (route && CountsInPlace(end) && EndInPlace(goals, ended, LOG, nodeNowMs, BLOCK))
                 rows.push_back(*std::exchange(goals.stallRow, std::nullopt));
             if (EndsRunHere(end))
                 EndRunHere(goals);
@@ -6667,7 +6666,7 @@ int main()
         std::vector<StallRow> rows;
         for (int end = 0; end < 5; ++end)
             leaves(looped, rise, rise, Outcome::Danger, false, rows);
-        bool const sameDanger = rows.size() == 1 && rows[0].outcome == Outcome::Danger &&
+        bool const sameDanger = rows.size() == 5 && rows[0].outcome == Outcome::Danger &&
                                 looped.aside.aside.size() == 4 && !inPlaceRow(rows) &&
                                 GoalApply::MayStart(looped, hubRoute, LOG, NOW, BLOCK) &&
                                 looped.aside.aside.back().cause == QuestAside::Cause::Danger;
@@ -6677,9 +6676,36 @@ int main()
         leaves(moved, elsewhere, elsewhere, Outcome::Danger, false, movedRows);
         bool const anew = moved.run.running && movedRows.size() == 2 && moved.aside.aside.empty();
         Check(sameDanger && anew,
-              "PV3: five danger ends at one spot give one node block (the first) and set the next four orders' "
-              "quests aside (cause danger), with no abandoned/in_place row and the route still startable; a danger "
-              "end 30 yd away is a first one again (mutants: SpotEndOf without SameDanger, RemembersNode always)");
+              "PV3: five danger ends at one spot give five node blocks and set the last four orders' quests aside "
+              "(cause danger), with no abandoned/in_place row and the route still startable; a danger end 30 yd "
+              "away is a first one again (mutants: SpotEndOf without SameDanger, RemembersNode without SameDanger)");
+
+        // Planner-5 PY17b: the second danger end at a spot shuts its node too. A second quest there, held in the log
+        // (a field order) or not yet taken (a hand-in or take order, which no set-aside can cover), is no next
+        // stop for the block time; after it, it is one again
+        bool shutBoth = true;
+        for (QuestOrderWord const word : {QuestOrderWord::Field, QuestOrderWord::HandIn})
+        {
+            QuestOrder const second = OrderAt(0, 0, word, {{20, 0, 3}});
+            BotGoals twice = onRoute();
+            TakePlan(twice, RouteOf({orders[1], orders[0], second}), 1000);
+            std::vector<StallRow> twiceRows;
+            leaves(twice, rise, rise, Outcome::Danger, false, twiceRows);
+            leaves(twice, rise, rise, Outcome::Danger, false, twiceRows);
+            TakePlan(twice, RouteOf({second, orders[2]}), 2000);
+            auto const nextNode = [&twice](std::uint32_t at)
+            {
+                BotGoals probe = twice;
+                NodeMemory const memory = RememberedNodes(probe, LOG, at, BLOCK);
+                RouteNext const next = NextOrder(probe, [](QuestOrderNeed const&) { return true; }, memory);
+                return next.step == RouteStep::Order ? next.order->node : 0u;
+            };
+            shutBoth = shutBoth && twice.aside.aside.size() == 1 && nextNode(NOW + BLOCK - 1) == orders[2].node &&
+                       nextNode(NOW + BLOCK) == second.node;
+        }
+        Check(shutBoth,
+              "PY17b: after two danger ends at a spot no plan of the block time starts at the second end's node, "
+              "with a second quest there taken or not (mutant: RemembersNode without SameDanger)");
 
         // Planner-4 PW2, bot 694's shape: the same danger ended every order of the log within a minute, so the
         // whole log was set aside, the plan had no option, and nothing brought a quest back while the bot rested.
@@ -6695,9 +6721,9 @@ int main()
         }
         std::uint64_t const lastAt = lost.aside.aside.back().sinceMs;  // the last set-aside
         auto const held0 = [](std::uint32_t) -> std::optional<std::uint32_t> { return 0u; };
-        auto const noOption = [&lost]()
+        auto const noOption = [&lost, &nodeNowMs]()
         {
-            NodeMemory const memory = RememberedNodes(lost, LOG, NOW, BLOCK);
+            NodeMemory const memory = RememberedNodes(lost, LOG, nodeNowMs, BLOCK);
             return NextOrder(lost, [](QuestOrderNeed const&) { return true; }, memory).step != RouteStep::Order;
         };
         bool const allAside = lost.aside.aside.size() == orders.size() - 1 && noOption();
@@ -6706,6 +6732,7 @@ int main()
         bool const beforeLapse =
             !QuestAside::Returns(lost.aside, 5, held0, lastAt + QuestAside::DANGER_LAPSE_MS - 1).empty();
         bool const empty = QuestAside::Returns(lost.aside, 5, held0, lastAt + QuestAside::DANGER_LAPSE_MS).empty();
+        nodeNowMs = NOW + BLOCK;  // the node blocks ran out with the lapse's minutes
         plan(lost);
         bool const quest = !noOption();
         clockMs = lastAt + QuestAside::DANGER_LAPSE_MS;

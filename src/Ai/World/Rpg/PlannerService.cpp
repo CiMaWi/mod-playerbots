@@ -4149,8 +4149,8 @@ void NoteAside(Player* bot, std::optional<QuestAside::Aside> const& aside)
 }
 
 // Planner-3 PV3 (PV.1): how the route's running order's end at the bot's spot is answered (GoalApply::SpotEnd), read
-// before its node's memory: a refused start and a same danger leave the node alone, and the same danger sets each
-// quest the order expects anything of aside (its node is remembered only when none was new: the bound of the answer)
+// before its node's memory: a refused start leaves the node alone, and the same danger also sets each quest of the log
+// that the order expects anything of aside (a quest outside it cannot be: the shut node covers it)
 struct SpotAnswer
 {
     GoalApply::SpotEnd end{GoalApply::SpotEnd::Counted};
@@ -4163,16 +4163,15 @@ SpotAnswer AnswerSpot(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goal
     bool const refused = cause == GoalApply::OrderFail::Unreached && StartRefusedHere(botAI, bot);
     std::uint64_t const nowMs = GameTime::GetGameTime().count() * 1000ULL;  // Planner-4 PW2: the lapse's clock
     GoalApply::SpotEnd const end = GoalApply::SpotEndOf(goals, cause, refused, SpotOf(bot), log, nowMs);
-    bool newAside = false;
     if (end == GoalApply::SpotEnd::SameDanger)
         for (QuestOrderNeed const& need : order.expected)
         {
-            std::optional<QuestAside::Aside> const aside = QuestAside::NoteDangerEnd(
-                goals.aside, need.quest, bot->GetLevel(), NewRpgInternal::QuestProgress(bot, need.quest), nowMs);
-            NoteAside(bot, aside);
-            newAside = newAside || aside.has_value();
+            if (bot->FindQuestSlot(need.quest) >= MAX_QUEST_LOG_SIZE)
+                continue;
+            NoteAside(bot, QuestAside::NoteDangerEnd(goals.aside, need.quest, bot->GetLevel(),
+                                                     NewRpgInternal::QuestProgress(bot, need.quest), nowMs));
         }
-    return {end, GoalApply::RemembersNode(end, newAside, judged)};
+    return {end, GoalApply::RemembersNode(end, judged)};
 }
 
 // Planner-3 PV3: after the node's memory: an end that counts goes to the count of ends in place, a refused start and
