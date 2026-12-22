@@ -182,6 +182,30 @@ constexpr bool FinishesCreature(float leftS, std::uint32_t waitedMs)
     return leftS <= FINISH_CREATURE_S && waitedMs < FINISH_WAIT_MS;
 }
 
+// A player out of the bot's reach for a while (kited, or no way leads there) is left aside for the creatures on the bot;
+// after ASIDE_MS, or once he is in reach, he counts again
+struct Chase
+{
+    std::uint32_t outMs = 0;    // since when the bot, on him, has him out of reach, 0: it has not
+    std::uint32_t asideMs = 0;  // when it left him aside, 0: not
+};
+constexpr std::uint32_t CHASE_MS = 8000;   // [E]
+constexpr std::uint32_t ASIDE_MS = 10000;  // [E]
+constexpr bool OutOfReach(Chase& chase, float reachS, bool current, std::uint32_t nowMs)
+{
+    if (reachS <= 0.0f)
+        chase = {};
+    else if (!current)
+        chase.outMs = 0;
+    else if (!chase.outMs)
+        chase.outMs = nowMs;
+    else if (nowMs - chase.outMs >= CHASE_MS)
+        chase = {0, nowMs};
+    if (chase.asideMs && nowMs - chase.asideMs >= ASIDE_MS)
+        chase.asideMs = 0;
+    return chase.asideMs != 0;
+}
+
 constexpr int NONE = -1;
 
 struct Choice

@@ -42,6 +42,7 @@ struct Sight
     uint32 humanMs = 0;      // a person fights it since
     uint32 humanReadMs = 0;  // and still did then
     float healed = 0.0f;
+    TargetRules::Chase chase;
 };
 
 // What a big damage cooldown asks of an enemy player (CooldownRules::DecideForPlayer)

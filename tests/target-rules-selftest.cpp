@@ -415,6 +415,15 @@ void Creatures()
     Check(FinishesCreature(3.0f, 0) && FinishesCreature(0.0f, 4999), "a creature with 3 s to live is finished first");
     Check(!FinishesCreature(3.1f, 0), "one that lives longer is not");
     Check(!FinishesCreature(1.0f, 5000), "a player waits no longer than that for it");
+
+    Chase chase;
+    Check(!OutOfReach(chase, 1.0f, true, 1000) && !OutOfReach(chase, 1.0f, true, 8999), "a chase goes on for 8 s");
+    Check(OutOfReach(chase, 1.0f, true, 9000), "then the player is left aside");
+    Check(OutOfReach(chase, 1.0f, false, 18999) && !OutOfReach(chase, 1.0f, false, 19000), "for 10 s");
+    chase = {0, 9000};
+    Check(!OutOfReach(chase, 0.0f, false, 9500) && !OutOfReach(chase, 1.0f, false, 9600), "or until he is in reach");
+    chase = {1000, 0};
+    Check(!OutOfReach(chase, 0.0f, true, 5000) && !OutOfReach(chase, 1.0f, true, 9500), "a hit begins the 8 s anew");
 }
 
 // Two bots, two equal enemies 2 s away, and a healer who heals whom the first bot hits: how often a bot switches
