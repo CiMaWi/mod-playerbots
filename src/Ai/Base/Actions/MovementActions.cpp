@@ -76,6 +76,26 @@ void AskBoundedPath(PathGenerator& path, BotTravel& travel, ObjectGuid target, A
     if (told)
         toldTarget = target;
 }
+
+// SearchForBestPath's second and third searches (its probes above and below the point), by caller
+void CountSearchProbe(Acore::CornerPath::Caller caller)
+{
+    if (!PerfMonitor::IsEnabled())
+        return;
+
+    static std::atomic<PerformanceData*> rows[Acore::CornerPath::CALLER_COUNT]{};
+    std::atomic<PerformanceData*>& kept = rows[std::size_t(caller)];
+    PerformanceData* data = kept.load(std::memory_order_acquire);
+    if (!data)
+    {
+        data = PerfMonitor::instance().acquire(
+            PERF_MON_TOTAL, std::string("SearchForBestPath probe by ") + Acore::CornerPath::CallerWord(caller));
+        kept.store(data, std::memory_order_release);
+    }
+
+    if (data)
+        data->Record(0);
+}
 }  // namespace
 
 MovementAction::MovementAction(PlayerbotAI* botAI, std::string const name) : Action(botAI, name)
@@ -1775,6 +1795,7 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y, 
     modified_z = INVALID_HEIGHT;
     float tempZ = bot->GetMapHeight(x, y, z);
     PathGenerator gen(bot);
+    gen.SetCaller(pathCaller);
     gen.CalculatePath(x, y, tempZ);
     Movement::PointsArray result = gen.GetPath();
     float min_length = gen.getPathLength();
@@ -1801,7 +1822,9 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y, 
             continue;
         }
         PathGenerator gen(bot);
+        gen.SetCaller(pathCaller);
         gen.CalculatePath(x, y, tempZ);
+        CountSearchProbe(pathCaller);
         if ((gen.GetPathType() & typeOk) && gen.getPathLength() < min_length)
         {
             found = true;
@@ -1820,7 +1843,9 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y, 
             continue;
         }
         PathGenerator gen(bot);
+        gen.SetCaller(pathCaller);
         gen.CalculatePath(x, y, tempZ);
+        CountSearchProbe(pathCaller);
         if ((gen.GetPathType() & typeOk) && gen.getPathLength() < min_length)
         {
             found = true;

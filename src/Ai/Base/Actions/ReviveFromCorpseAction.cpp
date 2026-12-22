@@ -92,6 +92,7 @@ float GateValue(Player* bot, AwarenessRules::WalkGate gate, Awareness::DeadMemo 
     if (gate == AwarenessRules::WalkGate::NoPath)
     {
         PathGenerator path(bot);
+        path.SetCaller(Acore::CornerPath::Caller::Corpse);
         path.CalculatePath(dead.gateX, dead.gateY, dead.gateZ, false);
         pathType = path.GetPathType();
     }
@@ -116,6 +117,7 @@ std::optional<G3D::Vector3> CorpseNearWay(Player* bot, float x, float y, float z
                 atZ = ground;
         }
         PathGenerator path(bot);
+        path.SetCaller(Acore::CornerPath::Caller::Corpse);
         path.CalculatePath(at.x, at.y, atZ, false);
         G3D::Vector3 const& end = path.GetActualEndPosition();
         uint32 const type = path.GetPathType();

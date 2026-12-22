@@ -16,6 +16,7 @@
 #include "MeshMoveRules.h"
 #include "MoveToLootRules.h"
 #include "PlayerbotAIConfig.h"
+#include "SearchBound.h"
 
 class PathGenerator;
 class Player;
@@ -142,6 +143,10 @@ private:
     Movement::PointsArray const* ownPath = nullptr;
     bool wasMovementRestricted = false;
     void DoMovePoint(Unit* unit, float x, float y, float z, bool generatePath, bool backwards);
+
+protected:
+    // Who SearchForBestPath's searches count for (SearchBound.h): an action of its own walk sets its word
+    Acore::CornerPath::Caller pathCaller = Acore::CornerPath::Caller::MoveTo;
 };
 
 class FleeAction : public MovementAction
@@ -253,7 +258,10 @@ public:
 class MoveToLootAction : public MovementAction
 {
 public:
-    MoveToLootAction(PlayerbotAI* botAI) : MovementAction(botAI, "move to loot") {}
+    MoveToLootAction(PlayerbotAI* botAI) : MovementAction(botAI, "move to loot")
+    {
+        pathCaller = Acore::CornerPath::Caller::Loot;
+    }
 
     bool Execute(Event event) override;
 
