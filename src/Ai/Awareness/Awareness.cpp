@@ -3994,14 +3994,12 @@ WalkStart NoteWalkOrder(PlayerbotAI* botAI, bool stepChanged, float x, float y, 
     return {true, memo.walked};
 }
 
-void NoteWalkRefused(PlayerbotAI* botAI, AwarenessRules::WalkGate gate, float x, float y, float z)
+void NoteWalkRefused(PlayerbotAI* botAI, AwarenessRules::WalkGate gate, std::uint32_t pathType)
 {
     DeadMemo& memo = OwnStore(botAI).dead;
     memo.gate = gate;
     memo.lastGate = gate;
-    memo.gateX = x;
-    memo.gateY = y;
-    memo.gateZ = z;
+    memo.gatePathType = pathType;
 }
 
 bool WalkStalled(PlayerbotAI* botAI, AwarenessRules::WalkKind kind, float x, float y)
