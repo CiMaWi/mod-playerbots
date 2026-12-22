@@ -40,6 +40,14 @@ struct Sight
     float healed = 0.0f;
 };
 
+// What a big damage cooldown asks of an enemy player (CooldownRules::DecideForPlayer)
+struct Press
+{
+    float passes = 1.0f;  // the share of the bot's damage its shown auras let through
+    float reachS = 0.0f;
+    bool reaches = true;  // it sees the enemy and is in its own reach within NEAR_S
+};
+
 struct State
 {
     std::array<Sight, SIGHTS> sights;
@@ -66,6 +74,11 @@ struct State
     std::array<ObjectGuid, ENEMIES_MAX> ordered;
     uint32 orderedMs = 0;
 
+    // The last PressOn, kept KEEP_MS: every ready cooldown asks it each tick
+    ObjectGuid pressFor;
+    uint32 pressMs = 0;
+    Press press;
+
     // How the bot's spec splits its damage
     uint32 sharesMs = 0;
     float physical = 1.0f;
@@ -88,13 +101,6 @@ void Order(PlayerbotAI* botAI, std::vector<Unit*>& enemies);
 // It can hurt the unit, sees it and gets to it
 bool ActsOn(PlayerbotAI* botAI, Unit* unit);
 
-// What a big damage cooldown asks of an enemy player (CooldownRules::DecideForPlayer)
-struct Press
-{
-    float passes = 1.0f;  // the share of the bot's damage its shown auras let through
-    float reachS = 0.0f;
-    bool reaches = true;  // it sees the enemy and is in its own reach within NEAR_S
-};
 Press PressOn(PlayerbotAI* botAI, Unit* unit);
 
 // The same of a mate, a human too, as anyone beside it sees: free, near enough, the enemy not immune to its kind

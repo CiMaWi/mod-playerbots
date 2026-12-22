@@ -72,6 +72,7 @@ constexpr std::uint32_t OFFER_MS = 1000;       // the fight's offer is made agai
 constexpr std::uint32_t BLOCK_MS = 10000;      // an entry Check refused is not offered again for this long
 constexpr float FRIEND_YARDS = 40.0f;          // a group member this near is a unit of the situation
 constexpr float VENDOR_YARDS = 60.0f;          // WI18 [E]: a repair vendor this near is "on the way": no repair gadget
+constexpr std::uint32_t TEAM_MS = 500;         // [E] the team's part in a fight against players is read this often
 constexpr std::uint32_t EXHAUSTION = 57723;    // the lock-out after Heroism, Bloodlust's is SATED
 constexpr std::uint32_t SATED = 57724;
 constexpr std::uint32_t RECENTLY_BANDAGED = 11196;  // the engine's aura after a bandage: no bandage while it lasts
@@ -695,20 +696,31 @@ bool TeamHaste(SpellInfo const* info, Player* bot, float& radius)
     return false;
 }
 
-// Whom the player fights, when it is an enemy player
+// Whom the player fights, when it is an enemy player; one of its own group (a duel, a mate under control) is none
 Unit* EnemyPlayerOf(Player* player)
 {
     if (!player->IsInCombat())
         return nullptr;
     Unit* const selected = player->GetSelectedUnit();
     Unit* const unit = selected && player->IsValidAttackTarget(selected) ? selected : player->GetVictim();
-    return unit && unit->IsPlayer() && unit->IsAlive() && player->IsValidAttackTarget(unit) ? unit : nullptr;
+    return unit && unit->IsPlayer() && unit->IsAlive() && !player->IsInSameRaidWith(unit->ToPlayer()) &&
+                   player->IsValidAttackTarget(unit)
+               ? unit
+               : nullptr;
 }
 
-// PvP targets VG11 (3.7): who of the team near gains from the haste. False when nobody of it fights a player
-bool TeamAgainstPlayers(Player* bot, float radius, CooldownRules::TeamFacts& team)
+// PvP targets VG11 (3.7): who of the team near gains from the haste, read again after TEAM_MS. False when nobody of it
+// fights a player
+bool TeamAgainstPlayers(Player* bot, BotUsable& usable, float radius)
 {
-    bool fights = false;
+    std::uint32_t const nowMs = getMSTime();
+    if (usable.teamMs && getMSTimeDiff(usable.teamMs, nowMs) < TEAM_MS)
+        return usable.teamFights;
+    usable.teamMs = nowMs;
+    CooldownRules::TeamFacts& team = usable.team;
+    team = {};
+    bool& fights = usable.teamFights;
+    fights = false;
     for (Player* member : ReachRule::MembersInReach(bot))
     {
         if (!member->IsAlive() || (radius > 0.0f && !bot->IsWithinDist(member, radius)))
@@ -758,16 +770,20 @@ bool BurstsWith(PlayerbotAI* botAI, BotUsable& usable, Unit* target, std::uint32
 
     Player* bot = botAI->GetBot();
     // PvP targets VG11: the team's haste is the team's question, whatever the caster's own target
+    bool const onPlayer = target && target->ToPlayer();
+    bool const cooling = info && bot->GetSpellHistory()->HasCooldown(spellId);
+    if (onPlayer && cooling)
+        return false;  // nothing to press: no reading, no row
     float radius = 0.0f;
-    CooldownRules::TeamFacts team;
-    if (info && TeamHaste(info, bot, radius) && TeamAgainstPlayers(bot, radius, team))
+    if (info && !cooling && TeamHaste(info, bot, radius) && (TeamAgainstPlayers(bot, usable, radius) || onPlayer))
     {
+        CooldownRules::TeamFacts const& team = usable.team;
         CooldownRules::Result const result = CooldownRules::DecideForTeam(team);
         float const share = team.dealers ? static_cast<float>(team.able) / static_cast<float>(team.dealers) : 0.0f;
         NoteBigAgainstPlayers(bot, usable, spellId, result, share * 100.0f, 0.0f, 0.0f);
         return result.use;
     }
-    if (target && target->ToPlayer())
+    if (onPlayer)
     {
         TargetPick::Press const press = TargetPick::PressOn(botAI, target);
         CooldownRules::Result const result = CooldownRules::DecideForPlayer(press.passes, press.reaches);
@@ -1258,7 +1274,7 @@ FightDanger FightDangerKnown(PlayerbotAI* botAI)
 bool PressesForLeave(PlayerbotAI* botAI, Unit* target, std::uint32_t spellId)
 {
     if (target && target->ToPlayer())
-        return false;  // the leave's Player scope answers such a fight; the press asks the Defensive tactic
+        return false;  // the leave's Player scope answers such a fight
     SpellInfo const* const info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
     if (spellId && !CombatRecord::BigCooldown(info))
         return true;
@@ -1266,6 +1282,10 @@ bool PressesForLeave(PlayerbotAI* botAI, Unit* target, std::uint32_t spellId)
     if (!usable)
         return false;
     Player* bot = botAI->GetBot();
+    // The press asks the team when a mate fights a player (BurstsWith)
+    float radius = 0.0f;
+    if (info && TeamHaste(info, bot, radius) && TeamAgainstPlayers(bot, *usable, radius))
+        return CooldownRules::DecideForTeam(usable->team).use;
     return CooldownRules::DecideForLeave(
                FactsOf(botAI, *usable, info, FightDangerKnown(botAI)),
                [bot, usable]() { return DeadlyGround(bot, *usable); }, [target]() { return Guarded(target); })

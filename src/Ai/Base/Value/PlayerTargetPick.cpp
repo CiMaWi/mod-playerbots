@@ -521,10 +521,19 @@ bool TargetPick::ActsOn(PlayerbotAI* botAI, Unit* unit)
 
 TargetPick::Press TargetPick::PressOn(PlayerbotAI* botAI, Unit* unit)
 {
-    Facts const facts = ActFactsOf(botAI, StateOf(botAI), unit, false, getMSTime());
-    return {facts.passes, facts.reachS,
-            TargetRules::Seen(facts) && facts.reachS <= TargetRules::NEAR_S &&
-                (TargetRules::InReach(facts) || !facts.stuck)};
+    State& state = StateOf(botAI);
+    uint32 const nowMs = getMSTime();
+    if (state.pressFor == unit->GetGUID() && getMSTimeDiff(state.pressMs, nowMs) < KEEP_MS)
+        return state.press;
+
+    Facts const facts = ActFactsOf(botAI, state, unit, false, nowMs);
+    state.pressFor = unit->GetGUID();
+    state.pressMs = nowMs;
+    state.press.passes = facts.passes;
+    state.press.reachS = facts.reachS;
+    state.press.reaches = TargetRules::Seen(facts) && facts.reachS <= TargetRules::NEAR_S &&
+                          (TargetRules::InReach(facts) || !facts.stuck);
+    return state.press;
 }
 
 bool TargetPick::MateActsOn(Player* mate, Unit* unit)
