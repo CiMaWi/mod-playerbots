@@ -268,6 +268,27 @@ inline bool HoldsNoTrip(Kind kind, State state, uint8_t step, uint32_t dungeonMa
     return kind == Kind::Dungeon && state == State::Ready && step >= SET_OUT_STEP && dungeonMap && botMap == dungeonMap;
 }
 
+// Dungeons-3 WF13 (WF.6): one status inside a run. A member HoldsNoTrip speaks for has the status join for its
+// purpose and no trip of a status, whichever way it came in and whatever it did before
+enum class InsideMove : uint8_t
+{
+    Outside,  // not inside its run: the rule says nothing
+    Keep,     // joins its run already and no status holds a trip
+    EndTrip,  // joins its run already, but a status's trip is still held: the trip ends
+    Join      // any other status: a status's trip ends, then join starts
+};
+
+// inside: HoldsNoTrip's answer. joinsRun: the status is join, in the party of this purpose. statusTrip: a trip is held
+// and a status holds it (the follow code's trip is not the member's own and does not count)
+inline InsideMove InsideMoveOf(bool inside, bool joinsRun, bool statusTrip)
+{
+    if (!inside)
+        return InsideMove::Outside;
+    if (!joinsRun)
+        return InsideMove::Join;
+    return statusTrip ? InsideMove::EndTrip : InsideMove::Keep;
+}
+
 // Dungeons-2 WE5: a set-out party (SET_OUT_STEP) whose members are not all inside boundSeconds after its set-out
 // fails (EndReason::NeverIn), whatever kept a member out; the set-out time is the manager's memory, so a restart starts
 // the clock again. Other steps never pass it

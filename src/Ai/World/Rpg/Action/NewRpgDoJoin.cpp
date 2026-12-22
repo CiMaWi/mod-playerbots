@@ -8,6 +8,7 @@
 
 #include <memory>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "AssemblyConfig.h"
@@ -128,7 +129,6 @@ bool NewRpgDoJoinAction::Execute(Event /*event*/)
                     case GroupPurposeRules::WayIn::Finder:
                         return Stand(purpose->map, purpose->x, purpose->y, purpose->z);
                     case GroupPurposeRules::WayIn::None:
-                        EndTripInside(botAI);
                         break;
                 }
                 return true;
@@ -334,33 +334,44 @@ bool NewRpgDoJoinAction::GoIn(uint32 map, float x, float y, float z)
     return true;
 }
 
-bool NewRpgDoJoinAction::EndTripInside(PlayerbotAI* botAI)
+GroupPurposeRules::InsideMove NewRpgDoJoinAction::HoldInside(PlayerbotAI* botAI)
 {
-    auto const* const data = std::get_if<NewRpgInfo::DoJoin>(&botAI->rpgInfo.data);
-    BotTravel& travel = botAI->GetTravel();
-    if (!data || !travel.Trip() || travel.TripHolder() != static_cast<uint32>(botAI->rpgInfo.GetStatus()))
-        return false;
-    // Outside an instance a join trip costs nothing more here
-    Map const* const map = botAI->GetBot()->GetMap();
+    using GroupPurposeRules::InsideMove;
+    Player* const bot = botAI->GetBot();
+    // Outside an instance the rule costs one read
+    Map const* const map = bot->GetMap();
     if (!map || !map->IsDungeon())
-        return false;
-    std::shared_ptr<GroupPurposeMgr::View const> const view = GroupPurposeMgr::Instance().CurrentView();
-    auto const found = view->byAsker.find(data->asker);
-    if (found == view->byAsker.end() || found->second.kind != GroupPurposeRules::Kind::Dungeon || !found->second.target)
-        return false;
-    std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = DungeonCatalog::Current();
-    DungeonCatalog::Entry const* const entry = catalogue ? catalogue->Find(found->second.target) : nullptr;
-    if (!entry || !GroupPurposeRules::HoldsNoTrip(found->second.kind, found->second.state, found->second.step,
-                                                  entry->mapId, botAI->GetBot()->GetMapId()))
-        return false;
-    // A walked entry's trip went to the run's own map: it arrived. Another trip (to the meeting place) was overtaken by
-    // the finder's teleport
-    if (travel.Trip()->dest.GetMapId() == entry->mapId)
+        return InsideMove::Outside;
+    std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot);
+    if (!purpose)
+        return InsideMove::Outside;
+
+    uint32 const dungeonMap = GroupPurposeMgr::DungeonMapOf(*purpose);
+    auto const* const data = std::get_if<NewRpgInfo::DoJoin>(&botAI->rpgInfo.data);
+    BotTravel const& travel = botAI->GetTravel();
+    bool const statusTrip = travel.Trip() && travel.TripHolder() != RpgStatus::FOLLOW_HOLDER;
+    InsideMove const move = GroupPurposeRules::InsideMoveOf(
+        GroupPurposeRules::HoldsNoTrip(purpose->kind, purpose->state, purpose->step, dungeonMap, bot->GetMapId()),
+        data && data->joined && data->asker == purpose->asker, statusTrip);
+    if (move == InsideMove::Outside || move == InsideMove::Keep)
+        return move;
+
+    // A walked entry's trip went to the run's own map: it arrived. Another trip (to the meeting place, a quest, an
+    // errand) was overtaken by the finder's teleport
+    if (statusTrip && travel.Trip()->dest.GetMapId() == dungeonMap)
         RpgStatus::TripEnded(botAI, StatusEnd::Outcome::Arrived);
-    else
+    else if (statusTrip)
         RpgStatus::TripEnded(botAI, StatusEnd::Outcome::Interrupted,
                              {.word = "abort", .source = "abort:status", .text = "a member inside its run"});
-    return true;
+    if (move == InsideMove::Join)
+    {
+        NewRpgInfo::DoJoin join;
+        join.asker = purpose->asker;
+        join.deadline = purpose->deadline + JOIN_GRACE_SECONDS;
+        join.joined = true;
+        RpgStatus::Start(botAI, std::move(join), "inside");
+    }
+    return move;
 }
 
 bool NewRpgDoJoinAction::PastDeadline(PlayerbotAI* botAI)
