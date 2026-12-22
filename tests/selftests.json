@@ -1791,6 +1791,16 @@
                 "src/Bot/Debug"
             ],
             "success": "stage-file: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "way-round-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "way-round: \\d+ passed, 0 failed"
         }
     ]
 }
