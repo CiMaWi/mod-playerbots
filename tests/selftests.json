@@ -1509,8 +1509,7 @@
         {
             "file": "fight-stand-selftest.cpp",
             "includes": [
-                "src/Ai/Steering",
-                "tests/stubs/cover"
+                "src/Ai/Steering"
             ],
             "flags": [
                 "/O2"
