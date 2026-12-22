@@ -79,10 +79,11 @@ public:
     bool isUseful() override;
 };
 
-class CastCasterFormAction : public CastBuffSpellAction
+// No spell of its own: leaves whatever form the bot is in (the combat-names check lists a spell action with no spell)
+class CastCasterFormAction : public Action
 {
 public:
-    CastCasterFormAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "caster form") {}
+    CastCasterFormAction(PlayerbotAI* botAI) : Action(botAI, "caster form") {}
 
     bool Execute(Event event) override;
     bool isUseful() override;
@@ -133,11 +134,12 @@ public:
     CastReshiftMoonkinFormAction(PlayerbotAI* botAI) : CastReshiftAction(botAI, "moonkin form", 24858) {}
 };
 
-class CastCancelDruidAction : public CastBuffSpellAction
+// Cancels one form's aura; no spell of its own
+class CastCancelDruidAction : public Action
 {
 public:
     CastCancelDruidAction(PlayerbotAI* botAI, std::string const& actionName, std::string const& auraName, uint32 auraId)
-        : CastBuffSpellAction(botAI, actionName), auraName(auraName), auraId(auraId)
+        : Action(botAI, actionName), auraName(auraName), auraId(auraId)
     {
     }
 
