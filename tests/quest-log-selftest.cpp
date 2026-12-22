@@ -284,7 +284,9 @@ void Table()
     {
         Ids const answer = AnswerOf(bot, index);
         QuestRecord const& quest = *index.Find(id);
-        return QuestLog::Word(QuestLog::Refuses(QuestLog::OfferOf(quest, Has(answer, id), holidayEnded), FactsOf(bot)));
+        // The modelled answer refuses grey itself; the game's CanTakeQuest does not, and the accept's own word is asked
+        bool const gameAllows = id == GREY || Has(answer, id);
+        return QuestLog::Word(QuestLog::Refuses(QuestLog::OfferOf(quest, gameAllows, holidayEnded), FactsOf(bot)));
     };
     auto const is = [](char const* got, char const* want) { return std::string(got) == want; };
     Check(is(refusal(GREY), "grey"), "accept: grey by the game's line (13 for a level-20 bot)");
