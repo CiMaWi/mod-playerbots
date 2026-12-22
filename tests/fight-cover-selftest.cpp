@@ -10,12 +10,13 @@
 // from eye to eye. Part a: hand cases. Part b: seeded pairs of a bot and an enemy on each kind, checked against a scan
 // with one ray a cell. The invariants, by the design's numbers (section 1.15):
 //   1   no answered place or way lies in shut ground, the start excepted
-//   13  an answered place is out of the enemy's sight, a stand sees its anchor and its exit is out of that sight
+//   13  an answered place is out of the enemy's sight, a stand and the corners of its way see its anchor, its exit is
+//       out of that sight
 //   14  where the scan finds an exit, the search's is at most 2 yd longer in 9 of 10 (SHARES)
 //   16  at most RAYS_STEP rays a step
 //   19  the enemy's shut ground (EnemyGround)
-//   20  a bot walks a drawn way to its end by Aim: 98 of 100 of those with corners, and 96 with the layer as it is
-//       (SteeringRules::Decide), which stops up to 1.9 yd short of any point
+//   20  the layer (SteeringRules::Decide, a close within of Aim's point) walks the bot to the end of a drawn way with
+//       corners in 998 of 1000, and at an exit's end it stands out of the enemy's sight in 95 of 100
 // 0 is a case's own expectation. Then one wrong rule per invariant, caught by it, and the rays and the time.
 
 #define FIGHT_COVER_RULES_MUTANTS
@@ -93,7 +94,8 @@ struct World
             if (SR::SegmentMin(SR::Sub(block.a, at), SR::Sub(block.b, at)) < block.half + CLEAR_YARDS)
                 return false;
         for (std::size_t k = 0; ledge && k < 8; ++k)
-            if (std::fabs(Height(SR::Add(at, SR::Scale(SR::Direction(k * 3), CLEAR_YARDS))) - Height(at)) > 1.0f)
+            if (std::fabs(Height(SR::Add(at, SR::Scale(SR::Direction(k * 3), CLEAR_YARDS))) - Height(at)) >
+                CLIMB_YARDS + 0.05f)
                 return false;
         return true;
     }
@@ -322,12 +324,9 @@ bool KeepsOut(FC::Place const& place, std::vector<FC::Circle> const& shut)
     return true;
 }
 
-// The layer orders a stretch of 3.5 yd or none, so it stops up to this far from a point, whatever the radius
-constexpr float LAYER_STOP_YARDS = 2.25f;
-
-// A bot walks a way by Aim, 1.4 yd a step. `layer`: SteeringRules::Decide orders it, as it is today. Else a walk that
-// goes straight to each aim and stops at the very edge of its radius: what the design counts on. Whether it arrives
-bool Walk(World const& world, FC::Place const& place, float radius, bool layer)
+// A bot walks a way by Aim and SteeringRules::Decide, to within `radius` of its end. `close` false: as the layer walks
+// to every other point. Where it comes to rest
+Point Walk(World const& world, FC::Place const& place, float radius, bool close)
 {
     Point bot = place.from;
     SR::Memory memory;
@@ -335,27 +334,14 @@ bool Walk(World const& world, FC::Place const& place, float radius, bool layer)
     int const steps = 20 + static_cast<int>(place.walk / 1.4f * 2.0f);
     for (int step = 0; step < steps; ++step, now += 200)
     {
-        FC::Aimed const aimed = FC::Aim(place, world.At(bot), GroundOnly{world});
-        bool const last = aimed.last;
-        Point const aim = aimed.at;
-        if (!layer)
-        {
-            Point const way = SR::Sub(aim, bot);
-            float const yards = SR::Length(way);
-            float const go = yards - (last ? radius : FC::CORNER_RADIUS) - SR::RANK_TOLERANCE_YARDS;
-            if (go > 0.0f)
-            {
-                Point const unit = SR::Scale(way, 1.0f / yards);
-                bot = SR::Add(bot, SR::Scale(unit, world.Reached(bot, unit, std::min(go, 1.4f))));
-            }
-            continue;
-        }
+        FC::Aimed const aimed = FC::Aim(place, world.At(bot), radius, GroundOnly{world});
         SR::Entry entry;
-        entry.x = aim.x;
-        entry.y = aim.y;
-        entry.range = last ? radius : FC::CORNER_RADIUS;
+        entry.x = aimed.at.x;
+        entry.y = aimed.at.y;
+        entry.range = aimed.range;
         entry.rank = Steering::RankValue(Steering::Rank::FightPlace);
         entry.endsAtMs = now + 1000;
+        entry.close = close;
         SR::Input in;
         in.bot.x = bot.x;
         in.bot.y = bot.y;
@@ -380,11 +366,11 @@ bool Walk(World const& world, FC::Place const& place, float radius, bool layer)
         if (out.decision.move == SR::Move::Go)
         {
             Point const way{std::cos(out.decision.angle), std::sin(out.decision.angle)};
-            bot = SR::Add(bot, SR::Scale(way, world.Reached(bot, way, FP::RUN_SPEED * SR::STEP_SECONDS)));
+            float const yards = std::min(out.decision.yards, FP::RUN_SPEED * SR::STEP_SECONDS);
+            bot = SR::Add(bot, SR::Scale(way, world.Reached(bot, way, yards)));
         }
     }
-    float const most = layer ? LAYER_STOP_YARDS : radius + SR::RANK_TOLERANCE_YARDS + 0.01f;
-    return FC::Apart(bot, place.at) <= most && world.Straight(bot, place.at);
+    return bot;
 }
 
 // ---- Part b ----
@@ -405,10 +391,12 @@ struct Count
     long groundMost = 0;
     long cells = 0;
     long cornered = 0;  // ways with a corner ...
-    long blind = 0;     // ... whose next point a bot does not see from CORNER_RADIUS before it
-    long walked = 0;    // ... walked by the layer
-    long stuck = 0;
-    long layerStuck = 0;
+    // By how the layer walks, as to every other point and close: ways it leaves before their end, exits at whose end
+    // the bot stands in the enemy's sight, stands at whose end it does not see its anchor
+    std::array<long, 2> stuck{};
+    std::array<long, 2> seen{};
+    std::array<long, 2> blind{};
+    long exits = 0;
     double floorUs = 0.0;
     double sweepUs = 0.0;
     double exitUs = 0.0;
@@ -554,18 +542,24 @@ void Play(Kind kind, std::uint32_t seed, Count& count, Tally& tally, bool clocks
         }
     }
 
+    constexpr float RADIUS = 1.0f;  // the stances' (VP13): 1.0 hidden, 0.5 near cover
     for (FC::Place const* place : {&exit, &stand.place})
     {
-        if (!place->found || place->cornerCount < 2)
+        if (!place->found)
             continue;
-        ++count.cornered;
-        Point back = SR::Sub(place->from, place->corners[0]);
-        float const length = SR::Length(back);
-        back = SR::Scale(back, std::min(FC::CORNER_RADIUS, length) / std::max(length, 0.01f));
-        count.blind += !world.Straight(SR::Add(place->corners[0], back), place->corners[1]);
-        ++count.walked;
-        count.stuck += !Walk(world, *place, 1.0f, false);
-        count.layerStuck += !Walk(world, *place, 1.0f, true);
+        bool const hides = place == &exit;
+        count.exits += hides;
+        count.cornered += place->cornerCount > 1;
+        for (std::size_t close = 0; close < 2; ++close)
+        {
+            Point const rests = Walk(world, *place, hides ? RADIUS : 0.5f * RADIUS, close == 1);
+            count.stuck[close] +=
+                place->cornerCount > 1 && FC::Apart(rests, place->at) > (close ? RADIUS + 0.01f : 2.25f);
+            count.seen[close] += hides && world.Sees(rests, enemy);
+            count.blind[close] += !hides && !world.Sees(rests, anchor);
+        }
+        for (std::size_t i = 0; !hides && i + 1 < place->cornerCount; ++i)
+            tally.Check(13, world.Sees(place->corners[i], anchor), "a stand's way leaves its anchor's sight");
     }
 }
 
@@ -583,13 +577,13 @@ void Judge(std::array<Count, 6> const& counts, Tally& tally)
             continue;
         float const share = static_cast<float>(one.near) / static_cast<float>(one.scanned);
         tally.Check(14, share >= SHARES[k], (std::string("exits within 2 yd of the scan's: ") + KIND_WORDS[k]).c_str());
-        all.walked += one.walked;
-        all.stuck += one.stuck;
-        all.layerStuck += one.layerStuck;
+        all.cornered += one.cornered;
+        all.exits += one.exits;
+        all.stuck[1] += one.stuck[1];
+        all.seen[1] += one.seen[1];
     }
-    // Not all: where the ground past a corner ends at once, the bot may stand before it for good
-    tally.Check(20, all.stuck * 50 <= all.walked, "a way with corners is not walked to its end");
-    tally.Check(20, all.layerStuck * 25 <= all.walked, "the layer stops on a way with corners");
+    tally.Check(20, all.stuck[1] * 500 <= all.cornered, "a way with corners is not walked to its end");
+    tally.Check(20, all.seen[1] * 20 <= all.exits, "the bot rests in the enemy's sight at an exit's end");
 }
 
 // ---- Part a ----
@@ -743,22 +737,32 @@ int main(int argc, char** argv)
             Play(static_cast<Kind>(k), static_cast<std::uint32_t>(seed), counts[k], tally, true);
     Judge(counts, tally);
 
-    std::printf("%-8s %6s %6s %6s %6s %6s %6s | %5s %4s %5s %6s %4s | %6s %6s %6s %6s | %5s %6s %6s %6s\n", "floor",
-                "pairs", "exits", "found", "near%", "extra", "stands", "rays", "most", "solve", "ground", "most",
-                "corner", "blind%", "stuck", "layer", "build", "sweep", "exit", "stand");
+    std::printf("%-8s %6s %6s %6s %6s %6s %6s | %5s %4s %5s %6s %4s | %6s | %5s %6s %6s %6s\n", "floor", "pairs",
+                "exits", "found", "near%", "extra", "stands", "rays", "most", "solve", "ground", "most", "corner",
+                "build", "sweep", "exit", "stand");
     for (std::size_t k = 0; k < counts.size(); ++k)
     {
         Count const& c = counts[k];
         double const pairs = static_cast<double>(std::max(1L, c.pairs));
         std::printf(
-            "%-8s %6ld %6ld %6ld %6.1f %6ld %6ld | %5.1f %4ld %5.2f %6.2f %4ld | %6ld %6.1f %6ld %6ld | %5.1f %6.1f "
+            "%-8s %6ld %6ld %6ld %6.1f %6ld %6ld | %5.1f %4ld %5.2f %6.2f %4ld | %6ld | %5.1f %6.1f "
             "%6.1f %6.1f\n",
             KIND_WORDS[k], c.pairs, c.scanned, c.found,
             100.0 * static_cast<double>(c.near) / static_cast<double>(std::max(1L, c.scanned)), c.spurious, c.stands,
             static_cast<double>(c.sweepRays) / pairs, c.sweepRaysMost, static_cast<double>(c.solveRays) / pairs,
-            static_cast<double>(c.ground) / pairs, c.groundMost, c.cornered,
-            100.0 * static_cast<double>(c.blind) / static_cast<double>(std::max(1L, c.cornered)), c.stuck, c.layerStuck,
-            c.floorUs / pairs, c.sweepUs / pairs, c.exitUs / pairs, c.standUs / pairs);
+            static_cast<double>(c.ground) / pairs, c.groundMost, c.cornered, c.floorUs / pairs, c.sweepUs / pairs,
+            c.exitUs / pairs, c.standUs / pairs);
+    }
+    for (std::size_t k = 0; k < counts.size(); ++k)
+    {
+        Count const& c = counts[k];
+        auto const share = [](long part, long whole)
+        { return 100.0 * static_cast<double>(part) / static_cast<double>(std::max(1L, whole)); };
+        std::printf(
+            "%-8s as to any point and close: ways with corners left %.2f, %.2f %%; exits whose end is in sight %.1f, "
+            "%.1f %%; stands whose end is blind %.1f, %.1f %%\n",
+            KIND_WORDS[k], share(c.stuck[0], c.cornered), share(c.stuck[1], c.cornered), share(c.seen[0], c.exits),
+            share(c.seen[1], c.exits), share(c.blind[0], c.stands), share(c.blind[1], c.stands));
     }
     std::printf("times in microseconds a call; exit and stand include the drawn floor's own rays and ground\n");
 
@@ -766,6 +770,7 @@ int main(int argc, char** argv)
     int const few = std::max(100, seeds / 5);
     missed += !Caught(FC::Mutant::ThroughShut, 1, "ThroughShut", few);
     missed += !Caught(FC::Mutant::TrustsSweep, 13, "TrustsSweep", few);
+    missed += !Caught(FC::Mutant::WayUnseen, 13, "WayUnseen", few);
     missed += !Caught(FC::Mutant::SweepsNearFirst, 14, "SweepsNearFirst", few);
     missed += !Caught(FC::Mutant::RaysUnbounded, 16, "RaysUnbounded", few);
     missed += !Caught(FC::Mutant::ShutByChaser, 19, "ShutByChaser", 0);

@@ -37,8 +37,9 @@
 // - Shut ground is closed to cells so near a circle that a step between two free ones never cuts it (ShutYards).
 // - `walk` and `edge` are measured on the drawn way, not on the lattice, which is up to 8 % longer.
 // - Place::corners holds the way's points, the place itself the last of them.
-// - Aim points past a corner, not at it. The layer orders a stretch of 3.5 yd or none, so it stops up to 1.9 yd before
-//   a point, and from there a wall's corner often hides the next one.
+// - Aim points a yard past a corner, so that the bot runs through it and sees the next point before it is there.
+// - A stand's way keeps the anchor in sight where it is asked (SeesOnWay): else the fight's path to sight takes the bot
+//   back on it, and the two take turns.
 namespace FightCoverRules
 {
 using SteeringRules::Point;
@@ -54,8 +55,8 @@ constexpr float STAND_WALK_YARDS = 8.0f;
 constexpr float SECTOR_YARDS = 1.5f;  // at the bot
 constexpr std::size_t EDGE_RAYS = 12;
 constexpr float DEPTH_YARDS = 2.0f;
-constexpr float CORNER_RADIUS = 0.5f;
-constexpr std::array<float, 4> AIM_PAST{2.0f, 1.5f, 1.0f, 0.75f};  // the layer stops up to 1.9 yd short of a point
+constexpr float CORNER_RADIUS = 0.25f;
+constexpr std::array<float, 2> AIM_PAST{1.0f, 0.5f};  // yards past a corner, the first the ground allows
 constexpr float LEFT_YARDS = 2.0f;
 constexpr float EXIT_FAR_YARDS = 14.0f;
 constexpr std::uint32_t SWEEP_MS = 1600;
@@ -65,6 +66,7 @@ constexpr std::size_t RAYS_STEP = 12;
 constexpr std::size_t TRIES_MAX = 4;
 constexpr std::size_t GROUND_MAX = 12;
 constexpr std::size_t WAY_CORNERS = 4;
+constexpr float WAY_SIGHT_YARDS = 3.0f;  // a stand's way is asked for its anchor's sight this far apart
 constexpr float WALK_WEIGHT = 0.35f;
 constexpr float EXIT_WEIGHT = 1.5f;
 constexpr float DEPTH_WEIGHT = 2.0f;
@@ -85,7 +87,8 @@ enum class Mutant : std::uint8_t
     RaysUnbounded,     // 16: a step asks every sector
     ShutByChaser,      // 19: an enemy as fast as the bot shuts the ground round it
     ForgetsPace,       // 19: a slower one counts its reach only
-    CornerRadiusWide,  // 20: the layer is sent to a corner itself
+    WayUnseen,         // 13: a stand's way may leave its anchor's sight
+    CornerRadiusWide,  // 20: a corner is a point like the last one
     CutsCorners        // a diagonal join needs no side cell: ways through thin walls
 };
 inline Mutant mutant = Mutant::None;
@@ -865,7 +868,7 @@ inline Stand Judge(Floor const& floor, Sweep const* sweep, Cell at, bool healerS
     stand.place.at = stand.place.from = Flat(at);
     stand.place.z = at.z;
     stand.healerSees = healerSees && HealerReaches(Flat(at), wish);
-    if (sweep && sweep->halved && InReach(Flat(at), wish))
+    if (sweep && sweep->halved && InReach(Flat(at), wish) && !Shut(Flat(at), shut))
     {
         Walks around;
         WalkFrom(floor, at, shut, around);
@@ -878,9 +881,45 @@ inline Stand Judge(Floor const& floor, Sweep const* sweep, Cell at, bool healerS
     return stand;
 }
 
+// Whether the anchor is in sight all along a drawn way: a ray at each corner and every WAY_SIGHT_YARDS between, the end
+// left out, for it was asked. A narrower shadow slips through; the stance's own bound on turns holds then (VP13).
+// `rays` counts to RAYS_STEP; with none left the answer is no
+template <class Asks>
+bool SeesOnWay(Floor const& floor, Place const& place, float z, Asks const& asks, std::size_t& rays)
+{
+#ifndef FIGHT_COVER_RIGHT
+    if (Wrong(Mutant::WayUnseen))
+        return true;
+#endif
+    Point from = place.from;
+    for (std::size_t i = 0; i < place.cornerCount; ++i)
+    {
+        Point const leg = SteeringRules::Sub(place.corners[i], from);
+        int const parts = std::max(1, static_cast<int>(std::ceil(SteeringRules::Length(leg) / WAY_SIGHT_YARDS)));
+        for (int k = 1; k <= parts; ++k)
+        {
+            if (k == parts && i + 1 == place.cornerCount)
+                return true;
+            Point const at =
+                SteeringRules::Add(from, SteeringRules::Scale(leg, static_cast<float>(k) / static_cast<float>(parts)));
+            std::uint16_t const cell = CellNear(floor, {at.x, at.y, k == parts ? place.heights[i] : z});
+            if (cell == NO_CELL)
+                continue;
+            if (rays == RAYS_STEP)
+                return false;
+            ++rays;
+            if (!asks.SeesAnchor(cell))
+                return false;
+            z = floor.cells[cell].z;
+        }
+        from = place.corners[i];
+    }
+    return true;
+}
+
 // The cheapest place near the bot that serves the wish. `sweep`: the main enemy's, halved at least, or nullptr. `asks`
 // as Exit's, and bool SeesAnchor(std::uint16_t cell), bool SeesHealer(std::uint16_t cell): a ray each. At most
-// TRIES_MAX rays of each of the three and GROUND_MAX ground questions
+// TRIES_MAX candidates, RAYS_STEP rays and GROUND_MAX ground questions
 template <class Asks>
 Stand Best(Floor& floor, Walks const& walks, Sweep* sweep, std::span<Circle const> shut, Wish const& wish,
            Asks const& asks)
@@ -909,6 +948,7 @@ Stand Best(Floor& floor, Walks const& walks, Sweep* sweep, std::span<Circle cons
     Stand kept;
     kept.cost = NO_WAY;
     std::size_t ground = 0;
+    std::size_t rays = 0;
     std::uint16_t asked = NO_CELL;  // the last cell that passed its rays
     bool healerSees = true;
     std::uint16_t cover = NO_CELL;  // the last covered cell a ray answered for
@@ -938,7 +978,11 @@ Stand Best(Floor& floor, Walks const& walks, Sweep* sweep, std::span<Circle cons
         };
         if (best != asked)
         {
+            // A candidate takes up to three
+            if (rays + 3 > RAYS_STEP)
+                break;
             ++tries;
+            ++rays;
             bool sees = true;
 #ifndef FIGHT_COVER_RIGHT
             if (!Wrong(Mutant::TrustsSweep))
@@ -959,6 +1003,7 @@ Stand Best(Floor& floor, Walks const& walks, Sweep* sweep, std::span<Circle cons
                 if (!Wrong(Mutant::TrustsSweep))
 #endif
                     hidden = asks.Hidden(exit, 0);
+                ++rays;
                 sweep->asked[exit] = 1;
                 if (!hidden)
                 {
@@ -969,8 +1014,12 @@ Stand Best(Floor& floor, Walks const& walks, Sweep* sweep, std::span<Circle cons
                 cover = exit;
             }
             Point const at = Flat(floor.cells[best]);
-            healerSees =
-                HealerReaches(at, wish) && (!wish.hasHealer || wish.healerCost <= 0.0f || asks.SeesHealer(best));
+            healerSees = HealerReaches(at, wish);
+            if (healerSees && wish.hasHealer && wish.healerCost > 0.0f)
+            {
+                ++rays;
+                healerSees = asks.SeesHealer(best);
+            }
             asked = best;
         }
 
@@ -990,6 +1039,11 @@ Stand Best(Floor& floor, Walks const& walks, Sweep* sweep, std::span<Circle cons
             leave(LEFT_YARDS);
             continue;
         }
+        if (!SeesOnWay(floor, stand.place, walks.bot.z, asks, rays))
+        {
+            leave(0.0f);
+            continue;
+        }
         stand.exitYards = std::min(exits[best], EXIT_FAR_YARDS);
         stand.healerSees = healerSees;
         stand.cost = Cost(stand.place.walk, stand.exitYards, healerSees, wish);
@@ -1004,34 +1058,42 @@ Stand Best(Floor& floor, Walks const& walks, Sweep* sweep, std::span<Circle cons
     return kept;
 }
 
-// Where the layer is sent on a way: to the farthest of its points that is straight from where the bot stands now. Not
-// the last one yet: as far past it as the ground allows, for the bot must not stop where it does not see the next one.
-// `asks.Straight` as Exit's; at most WAY_CORNERS questions and those of AIM_PAST. `straight` false: none of them is,
-// and the caller draws the way anew. `last`: the place itself, with the radius of its row; else CORNER_RADIUS
+// Where the layer is sent on a way: to the farthest of its points that is straight from where the bot stands now, and
+// at a corner as far past it as the ground allows, so that the bot runs through and sees the next point. `radius`: the
+// row's, for the last point; `range` is the entry's. `asks.Straight` as Exit's; at most WAY_CORNERS questions and those
+// of AIM_PAST. `straight` false: none of them is, and the caller draws the way anew
 struct Aimed
 {
     Point at;
+    float range = 0.0f;
     bool straight = false;
-    bool last = false;
+    bool last = false;  // the place itself
 };
 
 template <class Asks>
-Aimed Aim(Place const& place, Cell bot, Asks const& asks)
+Aimed Aim(Place const& place, Cell bot, float radius, Asks const& asks)
 {
+    // Judge's place has no way: the bot stood on it
+    if (!place.cornerCount)
+        return {place.at, radius, asks.Straight(bot, {place.at.x, place.at.y, place.z}), true};
     for (std::size_t to = place.cornerCount; to-- > 0;)
     {
         Point const corner = place.corners[to];
         float const z = place.heights[to];
         if (!asks.Straight(bot, {corner.x, corner.y, z}))
             continue;
-        Aimed aimed{corner, true, to + 1 == place.cornerCount};
+        bool const last = to + 1 == place.cornerCount;
+        Aimed aimed{corner, last ? radius : CORNER_RADIUS, true, last};
+#ifndef FIGHT_COVER_RIGHT
+        if (Wrong(Mutant::CornerRadiusWide))
+        {
+            aimed.range = radius;
+            return aimed;
+        }
+#endif
         Point const leg = SteeringRules::Sub(corner, Flat(bot));
         float const length = SteeringRules::Length(leg);
-        bool past = !aimed.last && length > 0.0f;
-#ifndef FIGHT_COVER_RIGHT
-        past = past && !Wrong(Mutant::CornerRadiusWide);
-#endif
-        for (std::size_t i = 0; past && i < AIM_PAST.size(); ++i)
+        for (std::size_t i = 0; !last && length > 0.0f && i < AIM_PAST.size(); ++i)
         {
             Point const beyond = SteeringRules::Add(corner, SteeringRules::Scale(leg, AIM_PAST[i] / length));
             if (!asks.Straight(bot, {beyond.x, beyond.y, z}))
@@ -1041,7 +1103,7 @@ Aimed Aim(Place const& place, Cell bot, Asks const& asks)
         }
         return aimed;
     }
-    return {place.cornerCount ? place.corners[0] : place.at, false, false};
+    return {place.corners[0], CORNER_RADIUS, false, false};
 }
 }  // namespace FightCoverRules
 

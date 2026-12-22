@@ -76,7 +76,7 @@ std::size_t Step(Player* bot, Store& store, Wants const& wants, FightCoverRules:
                  std::span<FightCoverRules::Circle const> shut, bool anchorSeen, std::size_t rays, std::uint32_t nowMs);
 
 // Where the layer is sent on a way now (FightCoverRules::Aim); ground questions, no ray
-FightCoverRules::Aimed AimOn(Player* bot, FightCoverRules::Place const& place);
+FightCoverRules::Aimed AimOn(Player* bot, FightCoverRules::Place const& place, float radius);
 }  // namespace FightCover
 
 #endif

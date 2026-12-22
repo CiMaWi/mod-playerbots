@@ -105,6 +105,7 @@ constexpr float PLACE_RADIUS_SHARE = 0.25f;       // ... and its radius this sha
 constexpr float BACK_MARGIN_YARDS = 1.0f;         // FightBack: this much beyond the enemy's reach
 constexpr float BACK_STEP_YARDS = 15.0f;          // AU60c: a step from a slower enemy opens at most this much ...
 constexpr float BACK_HOME_YARDS = 25.0f;          // ... and draws it no farther from its home (the leash less 5 yd)
+constexpr std::uint32_t BACK_BLIND_MS = 10000;    // VP14a: ... and once it cost the target's sight, rests this long
 constexpr float CHASER_YARDS = 25.0f;         // VP4: an attacker farther than this is not named: beyond any step's end
 constexpr double HARD_FIGHT_SHARE = 0.5;      // AU.22: a fight the bot expects to end below this health is hard
 constexpr float CAST_SECONDS = 1.5f;          // AU60c: the bot's next cast until one was seen (the global cooldown)
@@ -176,6 +177,7 @@ enum class Mutant : std::uint8_t
     BackOutlivesArrival,     // I-FP10: the row stays on once the step arrived
     BackJudgesAgain,         // I-FP10: a step under way is judged anew
     BackNoPause,             // I-FP10: the next step does not wait for a cast
+    BackTurnsWithPath,       // I-FP8 (VP14a): the row and the path to the target's sight take turns
     PathBeforeDanger,        // I-FP11 (VP2): a path is the answer before the danger rows are asked
     PathNeverWaits,          // I-FP11: a path goes into an area without a wait
     PathWaitsForever,        // I-FP11: ... or waits as long as the area lasts
@@ -337,6 +339,11 @@ struct Memory
     std::uint32_t restEndsMs = 0;
     Walk walk;
     BackStep back;
+    // VP14a: the bot went back from this enemy at the last step; the enemy a step from which cost the target's sight,
+    // and when
+    std::uint64_t backsFrom = 0;
+    std::uint64_t blindFrom = 0;
+    std::uint32_t blindMs = 0;
     Edge edge;
 };
 
@@ -1109,6 +1116,8 @@ inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_
     // CF.122: the walk goes on only at a step that walks it (WalkStep); every other step ends it
     Walk const walked = m.walk;
     m.walk = Walk{};
+    std::uint64_t const backed = m.backsFrom;
+    m.backsFrom = 0;
     // FP3: with Fight the only source, a movement that is not the layer's own has the bot until it ended; FP4's path
     // is Fight's own order, so it waits too (CF13f)
     bool refuses = false;
@@ -1157,6 +1166,18 @@ inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_
         r.why = Why::Path;
         return r;
     }
+#endif
+
+    // VP14a: FightBack knows no sight. Where the only place that sees the target lies in that enemy's reach, the bot
+    // would step out of it and take the path back in for good: after one such step it stays and fights there
+    if (path && !f.targetInSight && backed)
+    {
+        m.blindFrom = backed;
+        m.blindMs = f.nowMs;
+    }
+    bool blind = m.blindFrom && m.blindFrom == f.enemyId && f.nowMs - m.blindMs < BACK_BLIND_MS;
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+    blind = blind && mutant != Mutant::BackTurnsWithPath;
 #endif
 
     // FightDanger: the DANGER_ROWS_MAX areas whose keep-out the bot stands in or could walk into over the horizon
@@ -1421,7 +1442,7 @@ inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_
     backGains = backGains || (enemy && mutant == Mutant::BackWithoutGain);
 #endif
     float stepYards = 0.0f;
-    if (target && enemy && !placeRole && f.allowBack && !path)
+    if (target && enemy && !placeRole && f.allowBack && !blind && !path)
         stepYards = KeepBack(f, *target, *enemy, m.back);
     else
     {
@@ -1434,6 +1455,8 @@ inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_
         entry.anchor = Anchor::Unit;
         entry.unitId = f.enemyId;
         Put(r, entry, out, outMax);
+        if (Length(Sub(Point{enemy->x, enemy->y}, bot)) + SteeringRules::KEPT_YARDS < entry.range)
+            m.backsFrom = f.enemyId;
     }
     for (std::size_t k = 0; k < keepOuts; ++k)
     {

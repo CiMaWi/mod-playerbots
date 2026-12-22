@@ -872,6 +872,41 @@ void BackCounts()
     }
 }
 
+// VP14a: the only place that sees the target lies in the reach of an enemy that is not after the bot. The bot at (20,
+// 0) sees it, no longer 1 yd lower; the enemy stands 3 yd above. One step back leaves the sight and the path leads in
+// again; then the bot stays for BACK_BLIND_MS
+void BackBlind()
+{
+    currentCase = "back-blind";
+    for (FP::Role const role : {FP::Role::Healer, FP::Role::Ranged})
+    {
+        Fight w = Base(role, 30.0f, 20.0f, 0.0f);
+        Put(w, Creature(2, 20.0f, 3.0f, 0.0f), true);
+        w.f.enemyId = 2;
+        w.f.enemyReach = 5.0f;
+        int left = 0;  // how often it left the sight
+        StepOut s;
+        for (int step = 0; step < 55; ++step, w.f.nowMs += 200)
+        {
+            w.f.targetInSight = w.f.y > -1.0f;
+            Step(w, s, false);
+            if (s.r.why == FP::Why::Path)
+                w.f.y = 0.0f;
+            else if (Find(s, Rank::FightBack, SR::Kind::FartherThan) >= 0)
+            {
+                ++left;
+                w.f.y = -1.4f;
+            }
+        }
+        Check(8, left == 2, "a step back out of sight is taken again once the row has rested, and not before");
+        w.f.y = 0.0f;
+        w.f.targetInSight = true;
+        w.f.enemyId = 1;
+        Step(w, s, false);
+        Check(8, Find(s, Rank::FightBack, SR::Kind::FartherThan) >= 0, "another enemy is stepped back from");
+    }
+}
+
 template <std::size_t N>
 std::uint64_t EnemyOf(FP::Role role, std::array<FP::Attacker, N> const& near, std::uint64_t last = 0,
                       std::uint64_t stepFrom = 0)
@@ -1496,7 +1531,10 @@ void CheckStep(Fight const& before, Fight const& after, StepOut const& s, std::a
         // I-FP10 (CheckKite) says whether that step is right
         bool const gains =
             enemy && (!enemy->targetsBot || f.enemyCasts || f.needsDistance || after.memory.back.yards > 0.0f);
-        bool const due = target && enemy && !placeRole && f.allowBack && gains;
+        // VP14a: it rests after a step from this enemy that led out of the target's sight
+        FP::Memory const& m = after.memory;
+        bool const blind = m.blindFrom == f.enemyId && f.nowMs - m.blindMs < FP::BACK_BLIND_MS;
+        bool const due = target && enemy && !placeRole && f.allowBack && !blind && gains;
         bool on = false;
         for (std::size_t i = 0; i < s.r.count; ++i)
             on = on || (s.entries[i].rank == RankValue(Rank::FightBack) && s.entries[i].kind == SR::Kind::FartherThan &&
@@ -2072,7 +2110,8 @@ void CheckKite(Fight const& before, FP::Memory const& after, StepOut const& s)
     SR::Unit const* const target = UnitIn(before, f.targetId);
     SR::Unit const* const enemy = UnitIn(before, f.enemyId);
     bool const placeRole = f.role == FP::Role::Melee || f.role == FP::Role::Tank;
-    bool const allowed = target && enemy && !placeRole && f.allowBack;
+    bool const blind = after.blindFrom == f.enemyId && f.nowMs - after.blindMs < FP::BACK_BLIND_MS;
+    bool const allowed = target && enemy && !placeRole && f.allowBack && !blind;
     FP::BackStep const& was = before.memory.back;
     FP::BackStep const& is = after.back;
     if (was.yards > 0.0f)
@@ -2666,6 +2705,7 @@ void HandMade()
     PlaceYields();
     BackGains();
     BackCounts();
+    BackBlind();
     PlaceBackFacts();
     BackPicks();
     Leaps();
@@ -2690,7 +2730,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 50> MUTANTS{{
+constexpr std::array<MutantRow, 51> MUTANTS{{
     {FP::Mutant::RefusesForeign, "refuses a movement that is not the layer's", 1},
     {FP::Mutant::KeepOutsAlone, "tests each keep-out alone", 2},
     {FP::Mutant::HoldBelowReach, "holds the cast below the reach", 3},
@@ -2731,6 +2771,7 @@ constexpr std::array<MutantRow, 50> MUTANTS{{
     {FP::Mutant::BackOutlivesArrival, "leaves the row on once the step arrived", 10},
     {FP::Mutant::BackJudgesAgain, "judges a step under way anew", 10},
     {FP::Mutant::BackNoPause, "leaves no cast between two steps", 10},
+    {FP::Mutant::BackTurnsWithPath, "takes turns with the path to its target's sight", 8},
     {FP::Mutant::PathBeforeDanger, "answers a path before it asks for harmful areas", 11},
     {FP::Mutant::PathNeverWaits, "lets a path go into an area without a wait", 11},
     {FP::Mutant::PathWaitsForever, "waits at an area's edge without end", 11},

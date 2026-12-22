@@ -285,8 +285,8 @@ std::size_t Step(Player* bot, Store& store, Wants const& wants, FightCoverRules:
     return rays;
 }
 
-FightCoverRules::Aimed AimOn(Player* bot, FightCoverRules::Place const& place)
+FightCoverRules::Aimed AimOn(Player* bot, FightCoverRules::Place const& place, float radius)
 {
-    return FightCoverRules::Aim(place, CellOf(bot), Ground{bot});
+    return FightCoverRules::Aim(place, CellOf(bot), radius, Ground{bot});
 }
 }  // namespace FightCover

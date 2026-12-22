@@ -1075,7 +1075,7 @@ void Order(Player* bot, Store& store, SteeringRules::Decision const& decision)
     }
     if (decision.move != SteeringRules::Move::Go)
         return;
-    if (OwnOrderRuns(bot, store) && decision.candidate == store.orderedCandidate &&
+    if (OwnOrderRuns(bot, store) && decision.candidate == store.orderedCandidate && !decision.last &&
         bot->movespline->Duration() - bot->movespline->timePassed() > static_cast<std::int32_t>(RENEW_MS))
         return;
 

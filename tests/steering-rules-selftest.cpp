@@ -63,7 +63,7 @@ constexpr std::uint32_t RENEW_LAPSE_MS = 1500;
 constexpr std::uint8_t SOURCE_WALK = 0;
 constexpr std::uint8_t SOURCE_CAST = 1;
 constexpr float CLEARANCE_YARDS = 0.5f;
-constexpr int INVARIANTS = 57;
+constexpr int INVARIANTS = 58;
 constexpr int LIVE_INVARIANT = 12;  // §12's one movement: checked live (AS5d), not here
 constexpr float EPS = 1e-3f;
 // A fleeing bot (AS27a)
@@ -185,7 +185,8 @@ constexpr std::array<char const*, INVARIANTS + 1> OWN_CASE{"",
                                                            "past-wide",
                                                            "order-end",
                                                            "past-closed",
-                                                           "walk-goal"};
+                                                           "walk-goal",
+                                                           "close-way"};
 
 struct Tally
 {
@@ -267,7 +268,9 @@ void Fold(std::uint64_t value)
 // The near fill's sight (AT1b): 38 a unit whose sight matters (SightMatters) and that it does not ask of the engine
 // (SightDecides) gains or loses no attention and no nearness by its sight, and one it asks has either in sight; an
 // unknown sight counts the unit, a sight lost lapses SIGHT_LAPSE_SECONDS after the last one seen, one never seen at
-// once, and no older answer replaces a newer
+// once, and no older answer replaces a newer. A close within (VP14a):
+// 58 the bot comes to rest inside its range wherever the ground leads straight there, and its own way leaves no rank
+// above it worse off
 void Check(int invariant, bool pass, char const* what)
 {
     if (pass)
@@ -1878,6 +1881,58 @@ void CaseBreaksIn()
 }
 
 // Invariant 3: standing keeps everything, so the bot stands even though it went somewhere last
+// VP14a: a close within of a point. Drawn starts, a wall close behind the point; then a cast's hold and a keep-out of
+// a higher rank
+void CaseCloseWay()
+{
+    currentCase = "close-way";
+    Generator gen(SEED);
+    for (int i = 0; i < 400; ++i)
+    {
+        int const kind = i % 4;  // 0, 1 open or a wall behind, 2 the bot's cast holds it, 3 a keep-out beside the way
+        World world = OpenWorld({0.0f, 0.0f});
+        float const turn = gen.Range(0.0f, TWO_PI);
+        float const yards = gen.Range(0.6f, 14.0f);
+        Point const to{std::cos(turn), std::sin(turn)};
+        Point const point = Scale(to, yards);
+        Point const side{-to.y, to.x};
+        if (kind == 1)
+            world.walls.push_back({Add(Add(point, Scale(to, CLEARANCE_YARDS + 0.1f)), Scale(side, 6.0f)),
+                                   Add(Add(point, Scale(to, CLEARANCE_YARDS + 0.1f)), Scale(side, -6.0f))});
+        std::vector<Entry> entries{PointEntry(point, Kind::Within, 0.5f, Rank::TestPlace)};
+        entries[0].close = true;
+        Point const centre = Add(point, Scale(side, 4.0f));
+        if (kind == 2)
+            entries.push_back(PointEntry({0.0f, 0.0f}, Kind::Within, 0.0f, Rank::FightHold));
+        if (kind == 3)
+            entries.push_back(PointEntry(centre, Kind::FartherThan, 4.2f, Rank::TestKeepOut));
+        Input in;
+        in.bot = world.bot;
+        in.entries = entries.data();
+        in.entryCount = entries.size();
+        in.defaultRank = RankOf(Rank::DefaultKeepOut);
+        for (int step = 0; step < 40; ++step)
+        {
+            in.nowMs = 1000 + STEP_MS * static_cast<std::uint32_t>(step);
+            Output const out = Decide(
+                in, [&](float angle, float length) { return GroundOf(world, {in.bot.x, in.bot.y}, angle, length); });
+            in.memory = out.memory;
+            if (out.decision.move != Move::Go)
+                continue;
+            float const go = std::min(out.decision.yards, in.bot.speed * STEP_SECONDS);
+            in.bot.x += std::cos(out.decision.angle) * go;
+            in.bot.y += std::sin(out.decision.angle) * go;
+            Check(58, kind != 3 || Length(Sub(Point{in.bot.x, in.bot.y}, centre)) > 4.2f - RANK_TOLERANCE_YARDS,
+                  "close-way: into a keep-out of a higher rank");
+        }
+        float const apart = Length(Sub(Point{in.bot.x, in.bot.y}, point));
+        if (kind < 2)
+            Check(58, apart <= 0.5f + EPS, "close-way: the bot rests short of the point");
+        if (kind == 2)
+            Check(58, in.bot.x == 0.0f && in.bot.y == 0.0f, "close-way: the bot leaves its cast");
+    }
+}
+
 void CaseStandWhenHeld()
 {
     currentCase = "stand-when-held";
@@ -2088,8 +2143,7 @@ void CaseFleeStates()
         script.stunTo = 3;
         bool none = true;
         Play(world, script, 3,
-             [&](int, Output const& out, Run const&)
-             {
+             [&](int, Output const& out, Run const&) {
                  none = none && out.decision.move == Move::None && out.report.state == State::CannotMove &&
                         out.groundTests == 0;
              });
@@ -4882,6 +4936,7 @@ void HandMade()
     CaseBlink();
     CaseAllowedSpeed();
     CaseBreaksIn();
+    CaseCloseWay();
     CaseStandWhenHeld();
     CaseBetweenDirections();
     CaseCounts();
@@ -5815,7 +5870,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 64> MUTANTS{{
+constexpr std::array<MutantRow, 66> MUTANTS{{
     {Mutant::NoGround, "takes the best candidate without asking the ground", 1},
     {Mutant::RanksReversed, "compares the ranks in reverse", 2},
     {Mutant::RanksSummed, "sums the ranks", 2},
@@ -5882,6 +5937,8 @@ constexpr std::array<MutantRow, 64> MUTANTS{{
     {Mutant::WalkGoalOpens, "opens the fight on the walk's named goal", 57},
     {Mutant::WalkGoalNoLapse, "keeps the walk's named goal past its bound", 57},
     {Mutant::FightRefuses, "refuses raw orders while only the fight holds entries", 20},
+    {Mutant::NoCloseWay, "rests short of a close point", 58},
+    {Mutant::CloseWayFirst, "walks to a close point whatever a higher rank wants", 58},
 }};
 
 void Mutants()

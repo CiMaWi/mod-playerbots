@@ -38,10 +38,10 @@
 // - Where the bot stands is taken only when `best` is no gain: else the hold's end would move it a second time.
 // - Near begun beside a movement or a heal that goes first would give no entry: it does not begin then.
 // - Two walks that break in on Near's within PLACE_HOLD_MS end its place as `Failed`: the place is in sight of the
-// anchor,
-//   but the way to it, or the spot the layer lets the bot rest at, is not, so Fight's path and Near would take turns.
+//   anchor, but the way to it was not after all, so Fight's path and Near would take turns.
 // - `Moved` allows the walk the place was chosen with and a cell: the walk is counted from the bot's cell, not from its
-//   feet. A named place knows no `Moved`: the fight's reach leads away from it, and it brings the bot back.
+//   feet; for a place held also what the bot may have moved since the search, for a way round leads away at first. A
+//   named place knows no `Moved`: the fight's reach leads away from it, and it brings the bot back.
 namespace FightStandRules
 {
 using FightCoverRules::Place;
@@ -58,13 +58,14 @@ constexpr std::uint32_t HIDE_MAX_MS = 4000;
 constexpr std::uint32_t PLACE_HOLD_MS = 4000;
 constexpr std::uint32_t ORDER_REST_MS = 2000;
 constexpr float HIDE_RADIUS = 1.0f;
-constexpr float NEAR_RADIUS = 1.5f;
+constexpr float NEAR_RADIUS = 0.5f;
 constexpr float MOVED_YARDS = 8.0f;
 constexpr float SAME_PLACE_YARDS = 0.5f;  // half a cell: nearer than that it is the same place
 constexpr float MAIN_NEARER_YARDS = 5.0f;
 constexpr float MAIN_YARDS = 45.0f;
 constexpr float PATIENT_YARDS = 40.0f;
-constexpr float PATIENT_LINE_PCT = 80.0f;
+constexpr float PATIENT_LINE_PCT = 80.0f;  // a member under it keeps the healer from hiding (`needed`)
+constexpr float HEAL_FIRST_PCT = 50.0f;    // ... and one under this from a walk to near cover (`healsFirst`)
 constexpr std::uint32_t CIRCLE_MS = 3000;
 constexpr std::uint32_t CIRCLE_GAP_MS = 1000;  // a watch not fed for this long begins anew
 constexpr float CIRCLE_SHRINK_YARDS = 2.0f;
@@ -92,6 +93,7 @@ enum class Mutant : std::uint8_t
     HidesFromAll,      // 9: every cast is worth hiding from
     HidesForever,      // 10: no HIDE_MAX_MS
     NearPulls,         // 11: Near has its entry whatever goes first
+    NearShy,           // 11: every patient under the line keeps the bot from near cover
     NearStopsReach,    // 12: Near stops the reach
     FirstFoe           // 15: the main enemy is the first of the list
 };
@@ -220,8 +222,12 @@ struct Facts
     // Near
     Watched watched = Watched::None;
     std::uint64_t anchorId = 0;
-    bool needed = false;  // a healer's: a member within its heal reach, the anchor or another, is under the line, and
-                          // it has the mana
+    // A healer's: a member within its heal reach, the anchor or another, is under PATIENT_LINE_PCT, and it has the
+    // mana: it does not hide. In a fight that is most of the time, and near cover it heals as well, for the place sees
+    // the patient. So only a member under HEAL_FIRST_PCT makes Near wait: there the walk would cost the heal that
+    // counts
+    bool needed = false;
+    bool healsFirst = false;
     std::uint64_t mainEnemy = 0;
     bool searched = false;  // `here` and `best` are of the present anchor and main enemy
     FightCoverRules::Stand here;
@@ -557,6 +563,7 @@ struct Stepper
         r.entry.x = s.place.at.x;
         r.entry.y = s.place.at.y;
         r.entry.range = radius;
+        r.entry.close = true;
         r.entry.rank = Steering::RankValue(Steering::Rank::Walk);
         r.hasEntry = true;
     }
@@ -681,11 +688,15 @@ struct Stepper
     }
 
     // Near goes first for nobody: a walk of the fight's, a back step, a heal. A named place knows no patient
-    bool Quiet() const { return f.walksElse || f.backSteps || (f.needed && !named); }
-
-    bool TooFar(Place const& place) const
+    bool Quiet() const
     {
-        return Yards(f.at, place.at) > std::max(MOVED_YARDS, place.walk + FightCoverRules::CELL_YARDS);
+        bool const heals = f.healsFirst || (f.needed && Wrong(Mutant::NearShy));
+        return f.walksElse || f.backSteps || (heals && !named);
+    }
+
+    bool TooFar(Place const& place, float more = 0.0f) const
+    {
+        return Yards(f.at, place.at) > std::max(MOVED_YARDS, place.walk + FightCoverRules::CELL_YARDS) + more;
     }
 
     // Why the held place of Near is over but for a better one; what ends it for good is not taken again soon
@@ -698,7 +709,7 @@ struct Stepper
         End end = End::None;
         if (f.heldShut && !Wrong(Mutant::StaysInDanger))
             end = End::Shut;
-        else if (!named && TooFar(s.place))
+        else if (!named && TooFar(s.place, FightCoverRules::SWEEP_MOVED_YARDS))
             end = End::Moved;
         else if ((f.heldAsked && f.heldFails) || (again && !Wrong(Mutant::TakesTurns)))
             end = End::Failed;
