@@ -362,9 +362,10 @@ Unit* CcTargetValue::Calculate()
 }
 
 // Relieve (CF14d, CF.151, CF.152): every attacker whose victim is a candidate is judged by ControlRules::ReliefDue in
-// its order, the inputs read only as far as the order reaches; a candidate passed over leaves its word in
-// combat_relieve (traced bots), the units due go to ControlRules::ReliefPick. A cast refused for its cooldown ends the
-// pick with no row (CF.149). A tool kept for casts (CF.318) relieves nobody while an attacker in its reach can cast
+// its order, the inputs read only as far as the order reaches (the tool's range beside the cast test, which passes a
+// unit out of it, KC32); a candidate passed over leaves its word in combat_relieve (traced bots), the units due go to
+// ControlRules::ReliefPick. A cast refused for its cooldown ends the pick with no row (CF.149). A tool kept for casts
+// (CF.318) relieves nobody while an attacker in its reach can cast
 class FindTargetForRelieveStrategy : public FindTargetStrategy
 {
 public:
@@ -465,6 +466,13 @@ private:
         if (!in.castOk)
             return ControlRules::ReliefDue(in);
 
+        in.inRange = InToolRange(unit);
+        if (!in.inRange)
+        {
+            refusal = CombatTally::CastRefusal::Range;
+            return ControlRules::ReliefDue(in);
+        }
+
         bool const snare = kind == ControlRules::ReliefKind::Snare;
         if (snare)
         {
@@ -488,6 +496,29 @@ private:
             return word;
         in.kept = ControlRules::KeptForCasts(true, CasterInReach());
         return ControlRules::ReliefDue(in);
+    }
+
+    // KC32: the unit stands within the tool's range as the core's cast tests it (Spell::CheckRange, strict); a tool
+    // cast at the bot itself (a cone or a circle round it) reaches as far as its widest effect, as the core's area
+    // search measures it. The minimum range is the cast test's
+    bool InToolRange(Unit* unit) const
+    {
+        float const range = tool->GetMaxRange(false, bot);
+        if (range <= 0.0f)
+        {
+            float radius = 0.0f;
+            for (SpellEffectInfo const& effect : tool->Effects)
+                if (effect.IsEffect() && effect.HasRadius())
+                    radius = std::max(radius, effect.CalcRadius(bot));
+            if (radius <= 0.0f)
+                return true;
+            radius += bot->GetLeewayBonusRadius() + (unit->IsControlledByPlayer() ? 0.0f : unit->GetCombatReach());
+            return bot->GetExactDist(unit) <= radius;
+        }
+        if (tool->RangeEntry->Flags != SPELL_RANGE_MELEE)
+            return bot->IsWithinCombatRange(unit, range);
+        float const bonus = bot->GetLeewayBonusRange(unit) > 0.0f ? MIN_MELEE_REACH : 2.0f * MIN_MELEE_REACH;
+        return bot->IsWithinMeleeRange(unit, std::max(range - bonus, 0.0f));
     }
 
     // An attacker alive, in the tool's reach as the interrupt pick reads it, with mana (CF.318); read once a pick

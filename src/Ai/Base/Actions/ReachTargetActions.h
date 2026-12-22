@@ -77,7 +77,14 @@ class ReachPartyMemberToHealAction : public ReachTargetAction
 public:
     ReachPartyMemberToHealAction(PlayerbotAI* botAI);
 
+    bool Execute(Event event) override;
     std::string const GetTargetName() override;
+    // KC32: the last Execute was refused only because the walk this action ordered still runs (HealRules::ReachWalks);
+    // the trace writes no failed reach then
+    bool Walks() const;
+
+private:
+    uint32 _orderedMs = 0;  // the time of the last move this action ordered (LastMovement::msTime)
 };
 
 class ReachPartyMemberToResurrectAction : public ReachTargetAction
