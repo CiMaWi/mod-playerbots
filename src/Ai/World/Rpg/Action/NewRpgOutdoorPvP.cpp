@@ -58,6 +58,7 @@ constexpr float SPOT_MAX_SHARE = 0.6f;
 constexpr float DEATH_SHARE = 1.5f;  // a death this near the point is one at the objective
 constexpr int SPOT_TRIES = 4;
 constexpr uint32 LOOK_MS = 1000;
+constexpr uint32 SETTLE_MS = 2500;           // after a change the board shows it for sure (it is read once a second)
 constexpr float LOAD_REACH_YARDS = 4.0f;     // it clicks a load from this near (the core allows INTERACTION_DISTANCE)
 constexpr float SOURCE_REACH_YARDS = 20.0f;  // from this near it sees whether a load lies at a source
 constexpr float GIVER_SIGHT_YARDS = 15.0f;   // the walk to a quest's giver ends this near its place
@@ -259,6 +260,15 @@ bool NewRpgOutdoorPvpAction::Execute(Event /*event*/)
             RpgStatus::End(botAI, verdict.outcome, {.word = verdict.word});
             return true;
         case Objectives::Step::Next:
+            // The bar is read live, whether both points are held only from the board: a visit that went on by the old
+            // board would leave without the standard
+            if (row.work == Objectives::Work::Plant)
+            {
+                data.settleMs = data.settleMs ? data.settleMs : now;
+                if (getMSTimeDiff(data.settleMs, now) < SETTLE_MS)
+                    return ForceToWait(LOOK_MS);
+                data.settleMs = data.standardMs = 0;
+            }
             // A point that was the side's before the bot worked there is no result of its own
             if (data.workedMs)
             {
@@ -651,6 +661,13 @@ Objectives::StandardVerdict NewRpgOutdoorPvpAction::WatchStandard(PlayerbotAI* b
     Player* const bot = botAI->GetBot();
     uint8 const side = static_cast<uint8>(bot->GetTeamId());
     bool const carrying = bot->HasAura(row.standards[side].aura);
+    // Planted or lost: the board says which, a moment later
+    if (data.carrying && !carrying && Seen(botAI, row).graveyard != side)
+    {
+        data.settleMs = data.settleMs ? data.settleMs : now;
+        if (getMSTimeDiff(data.settleMs, now) < SETTLE_MS)
+            return {Objectives::StandardStep::Plant, StatusEnd::Outcome::Finished, "plant"};
+    }
     bool const changed = carrying != data.carrying;
     if (changed || !data.standardMs || getMSTimeDiff(data.standardMs, now) >= LOOK_MS)
     {
@@ -661,7 +678,7 @@ Objectives::StandardVerdict NewRpgOutdoorPvpAction::WatchStandard(PlayerbotAI* b
     {
         data.carrying = carrying;
         data.load.Clear();
-        data.actedMs = 0;
+        data.actedMs = data.settleMs = 0;
         data.tries = 0;
         if (carrying)
         {
@@ -717,6 +734,8 @@ std::optional<bool> NewRpgOutdoorPvpAction::PlantStandard(Visit& data, Objective
         case Objectives::StandardStep::Plant:
             break;
     }
+    if (!bot->HasAura(row.standards[bot->GetTeamId()].aura))
+        return ForceToWait(LOOK_MS);
     // A failed walk ends the status, and `data` with it
     if (std::optional<bool> const walk =
             Away(WorldPosition(row.map, row.graveyard.x, row.graveyard.y, row.graveyard.z), GIVER_SIGHT_YARDS))

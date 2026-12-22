@@ -34,6 +34,7 @@ struct Memory
     std::uint32_t results{0};  // points it helped to take and loads it delivered: its visits' progress
     std::vector<TokenWant> wants;  // ObjectiveTokens: the pieces honor and tokens would buy it
     std::uint32_t wantsMs{0};      // when it last looked
+    std::uint32_t wantsMap{0};     // and on which map: their vendors stand there
 
     AreaMemory& Of(Area area) { return areas[static_cast<std::size_t>(area)]; }
     AreaMemory const& Of(Area area) const { return areas[static_cast<std::size_t>(area)]; }

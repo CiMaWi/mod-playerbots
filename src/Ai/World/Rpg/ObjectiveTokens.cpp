@@ -18,8 +18,10 @@
 #include "Formulas.h"
 #include "GearWorthInput.h"
 #include "GearWorthRules.h"
+#include "LoadoutBuy.h"
 #include "Log.h"
 #include "ObjectMgr.h"
+#include "ObjectiveBoard.h"
 #include "ObjectiveMemory.h"
 #include "PlannerIndexes.h"
 #include "PlannerService.h"
@@ -36,6 +38,7 @@ using namespace Objectives;
 namespace
 {
 constexpr uint32 WANTS_MS = 10 * MINUTE * IN_MILLISECONDS;  // what it wears and the vendors near it change slowly
+constexpr uint32 WEAR_MS = 2 * MINUTE * IN_MILLISECONDS;    // after a purchase: until the new piece is worn
 constexpr uint32 LEVELS_BELOW = 10;  // a piece for a bot this far below is no goal any more
 
 struct Offer
@@ -89,12 +92,18 @@ bool Same(TokenPrice const& a, TokenPrice const& b)
                                             { return one.item == other.item && one.count == other.count; });
 }
 
-// The nearest of the vendors on the bot's map that trades with it
-uint32 VendorNear(Player* bot, std::vector<uint32> const& vendors)
+bool IsTown(uint32 zone)
+{
+    AreaRow const* const row = RowOfZone(zone);
+    return row && row->work == Work::Town;
+}
+
+// The nearest of the vendors on the bot's map that trades with it, and its zone
+std::pair<uint32, uint32> VendorNear(Player* bot, std::vector<uint32> const& vendors)
 {
     std::shared_ptr<Planner::PlannerIndexes const> const indexes =
         Planner::IndexesReady() ? Planner::Indexes() : nullptr;
-    uint32 best = 0;
+    std::pair<uint32, uint32> best;
     float nearest = std::numeric_limits<float>::max();
     if (!indexes)
         return best;
@@ -107,7 +116,7 @@ uint32 VendorNear(Player* bot, std::vector<uint32> const& vendors)
         if (float const yards = bot->GetExactDist2d(service.x, service.y); yards < nearest)
         {
             nearest = yards;
-            best = service.entry;
+            best = {service.entry, service.zoneId};
         }
     }
     return best;
@@ -129,28 +138,45 @@ std::vector<TokenWant> const& WantsOf(PlayerbotAI* botAI)
 {
     Memory& memory = botAI->objectiveMemory;
     uint32 const now = std::max<uint32>(getMSTime(), 1);
-    if (memory.wantsMs && getMSTimeDiff(memory.wantsMs, now) < WANTS_MS)
+    Player* const bot = botAI->GetBot();
+    if (memory.wantsMs && memory.wantsMap == bot->GetMapId() && getMSTimeDiff(memory.wantsMs, now) < WANTS_MS)
         return memory.wants;
     memory.wantsMs = now;
+    memory.wantsMap = bot->GetMapId();
     memory.wants.clear();
-    Player* const bot = botAI->GetBot();
     GearWorth::InputReader const reader(botAI);
     for (Offer const& offer : _offers)
     {
         ItemTemplate const* const proto = sObjectMgr->GetItemTemplate(offer.item);
-        if (float const worth = WorthMinutes(bot, reader, proto); worth > 0.0f)
-            memory.wants.push_back({offer.item, offer.price, worth, VendorNear(bot, offer.vendors),
-                                    BuyPriceRules::GoldCharged(proto->BuyPrice, 1.0f, true,
-                                                               proto->HasFlag2(ITEM_FLAG2_DONT_IGNORE_BUY_PRICE))});
+        float const worth = WorthMinutes(bot, reader, proto);
+        if (worth <= 0.0f)
+            continue;
+        auto const [vendor, zone] = VendorNear(bot, offer.vendors);
+        memory.wants.push_back(
+            {offer.item, offer.price, worth, vendor,
+             BuyPriceRules::GoldCharged(proto->BuyPrice, 1.0f, true, proto->HasFlag2(ITEM_FLAG2_DONT_IGNORE_BUY_PRICE)),
+             IsTown(zone)});
     }
-    // Honor's goods are the loadouts' catalogue, whose tiers follow the server's progress
+    // Honor's goods are the loadouts' catalogue, whose tiers follow the server's progress; only for a bot that buys
+    // there, and not what its PvP set holds as good already
+    std::optional<std::vector<Loadout::SetPiece>> const set = Loadout::HonorSetOf(bot->GetGUID().GetCounter());
+    if (!set)
+        return memory.wants;
+    auto const covered = [&set](ItemTemplate const* proto)
+    {
+        return std::any_of(set->begin(), set->end(), [proto](Loadout::SetPiece const& piece)
+                           { return piece.invType == proto->InventoryType && piece.itemLevel >= proto->ItemLevel; });
+    };
     PvpGearMgr& gear = PvpGearMgr::Instance();
     for (std::size_t tier = 0; gear.IsLoaded() && tier < gear.TierCount(); ++tier)
         for (PvpGearMgr::CatalogueItem const& item : gear.TierItems(tier))
         {
             if (!item.Honor || item.ArenaPoints || item.TokenCost || item.Rating || !gear.CanWear(bot, item))
                 continue;
-            if (float const worth = WorthMinutes(bot, reader, sObjectMgr->GetItemTemplate(item.Entry)); worth > 0.0f)
+            ItemTemplate const* const proto = sObjectMgr->GetItemTemplate(item.Entry);
+            if (!proto || covered(proto))
+                continue;
+            if (float const worth = WorthMinutes(bot, reader, proto); worth > 0.0f)
                 memory.wants.push_back({item.Entry, {.honor = item.Honor}, worth});
         }
     return memory.wants;
@@ -220,8 +246,17 @@ std::optional<TokenWant> ObjectiveTokens::ToBuy(PlayerbotAI* botAI)
     if (std::none_of(_tokens.begin(), _tokens.end(), [bot](uint32 token) { return bot->HasItemCount(token); }))
         return std::nullopt;
     std::vector<TokenWant> const& wants = WantsOf(botAI);
-    std::optional<std::size_t> const best = Objectives::ToBuy(wants, HeldBy(bot), bot->GetHonorPoints());
-    return best && wants[*best].vendor ? std::optional<TokenWant>(wants[*best]) : std::nullopt;
+    bool const townHeld =
+        std::any_of(AREAS.begin(), AREAS.end(),
+                    [botAI, bot](AreaRow const& row)
+                    {
+                        if (row.work != Work::Town)
+                            return false;
+                        std::optional<AreaState> const known = ObjectiveBoard::See(botAI, row.area);
+                        return known && known->points[0].owner == static_cast<uint8>(bot->GetTeamId());
+                    });
+    std::optional<std::size_t> const best = Objectives::ToBuy(wants, HeldBy(bot), bot->GetHonorPoints(), townHeld);
+    return best ? std::optional<TokenWant>(wants[*best]) : std::nullopt;
 }
 
 void ObjectiveTokens::BuyAt(PlayerbotAI* botAI, Creature* vendor)
@@ -242,9 +277,11 @@ void ObjectiveTokens::BuyAt(PlayerbotAI* botAI, Creature* vendor)
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, bought ? "buy" : "skip",
                            bought ? "objective_token" : "token_refused", want->worthMinutes,
                            {{"tokens", static_cast<float>(want->price.parts[0].count)}}, want->item);
-        // What it lacks now is another piece; a refused one waits for the next look at its wants
+        // What it lacks now is another piece, known once it wears this one; a refusal is not asked for again until then
+        Memory& memory = botAI->objectiveMemory;
+        memory.wants.clear();
         if (bought)
-            botAI->objectiveMemory.wantsMs = 0;
+            memory.wantsMs = std::max<uint32>(getMSTime() - WANTS_MS + WEAR_MS, 1);
         return;
     }
 }

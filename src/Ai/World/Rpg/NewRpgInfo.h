@@ -211,6 +211,7 @@ struct NewRpgInfo
         // Plant (WOP21); `carrying`, `load`, `passed`, `actedMs` and `tries` serve the standard and its banner too
         uint8 standard{0};     // the StandardStep of the last tick
         uint32 standardMs{0};  // the last look at whether the standard is due
+        uint32 settleMs{0};    // since it waits for the board to show what just changed; 0: it does not
         bool standardDue{false};
         bool noStandard{false};      // the scout had none for the bot
         Objectives::CrowdSeat seat;  // counts the bot among the area's visitors (WOP14)

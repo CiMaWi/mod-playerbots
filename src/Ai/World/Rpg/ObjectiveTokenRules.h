@@ -45,6 +45,7 @@ struct TokenWant
     float worthMinutes{0.0f};  // the upgrade in minutes of play
     std::uint32_t vendor{0};   // the nearest one on the bot's map that trades with it; 0: none
     std::uint32_t copper{0};
+    bool inTown{false};  // the vendor stands in a town that changes hands and serves its holders only
 };
 // What one visit brings in
 struct TokenGain
@@ -129,14 +130,16 @@ bool Affords(TokenPrice const& price, Held const& held, std::uint32_t honorHeld)
                                                    { return !part.item || held(part.item) >= part.count; });
 }
 
-// The piece the bot buys next with its tokens: the best it can pay. A price in honor alone is the loadouts' business
+// The piece the bot buys next with its tokens: the best it can pay and has a vendor for. A price in honor alone is the
+// loadouts' business. `townHeld`: the bot's side holds the town, as far as the bot knows
 template <class Held>
-std::optional<std::size_t> ToBuy(std::span<TokenWant const> wants, Held const& held, std::uint32_t honorHeld)
+std::optional<std::size_t> ToBuy(std::span<TokenWant const> wants, Held const& held, std::uint32_t honorHeld,
+                                 bool townHeld)
 {
     std::optional<std::size_t> best;
     for (std::size_t at = 0; at < wants.size(); ++at)
-        if (wants[at].worthMinutes > 0.0f && wants[at].price.AsksTokens() &&
-            Affords(wants[at].price, held, honorHeld) &&
+        if (wants[at].worthMinutes > 0.0f && wants[at].vendor && (townHeld || !wants[at].inTown) &&
+            wants[at].price.AsksTokens() && Affords(wants[at].price, held, honorHeld) &&
             (!best || wants[at].worthMinutes > wants[*best].worthMinutes))
             best = at;
     return best;

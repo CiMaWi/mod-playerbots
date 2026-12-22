@@ -64,7 +64,7 @@ int main()
     Check(CurrencyMinutes(wants, gain, held, 0) == 0.0f, "a piece it can pay is bought, not earned");
 
     // Honor goes through the same function
-    std::vector<TokenWant> const honor = {{2, {.honor = 1000}, 50.0f}};
+    std::vector<TokenWant> const honor = {{2, {.honor = 1000}, 50.0f, 5}};
     TokenGain battle;
     battle.honor = 100;
     Check(near(CurrencyMinutes(honor, battle, held, 0), 5.0f) && near(CurrencyMinutes(honor, battle, held, 900), 50.0f),
@@ -83,20 +83,27 @@ int main()
 
     // The choice at the vendor
     bags = {{MARK, 14}};
-    Check(!ToBuy(wants, held, 0), "one short buys nothing");
+    Check(!ToBuy(wants, held, 0, true), "one short buys nothing");
     bags[MARK] = 30;
     TokenWant trinket{4, {}, 90.0f, 5, 0};
     trinket.price.parts[0] = {MARK, 30};
     wants.push_back(trinket);
-    Check(ToBuy(wants, held, 0) == std::optional<std::size_t>(1), "the better of two it can pay");
+    Check(ToBuy(wants, held, 0, true) == std::optional<std::size_t>(1), "the better of two it can pay");
     bags[MARK] = 29;
-    Check(ToBuy(wants, held, 0) == std::optional<std::size_t>(0), "the one it can pay");
-    Check(!ToBuy(honor, held, 5000), "honor's goods are the loadouts' business");
+    Check(ToBuy(wants, held, 0, true) == std::optional<std::size_t>(0), "the one it can pay");
+    Check(!ToBuy(honor, held, 5000, true), "honor's goods are the loadouts' business");
     wants[1].price.honor = 10;
     bags[MARK] = 30;
-    Check(ToBuy(wants, held, 0) == std::optional<std::size_t>(0) && ToBuy(wants, held, 10) == std::optional<std::size_t>(1),
+    Check(ToBuy(wants, held, 0, true) == std::optional<std::size_t>(0) &&
+              ToBuy(wants, held, 10, true) == std::optional<std::size_t>(1),
           "a price in both needs both");
 
+    wants[0].inTown = true;
+    Check(!ToBuy(wants, held, 0, false) && ToBuy(wants, held, 0, true), "a town's vendor serves its holders only");
+    wants[0].inTown = false;
+    wants[1].price.honor = 0;
+    wants[1].vendor = 0;
+    Check(ToBuy(wants, held, 0, true) == std::optional<std::size_t>(0), "a piece without a vendor blocks no other");
     Check(Saves(wants, MARK) && !Saves(wants, OTHER) && !Saves(std::vector<TokenWant>{}, MARK),
           "it saves the tokens of the pieces it wants");
     wants[0].worthMinutes = wants[1].worthMinutes = 0.0f;
