@@ -139,6 +139,24 @@ void CheckItemWorth()
     Check(WorldTravel::ItemWorth(SpaceClass::Priceless, 0, 0, 1, 1.0f, 0, 300) == WorldTravel::WORTH_PRICELESS,
           "use worth: Priceless unchanged");
 
+    // Dungeons WF12a: a listing is a buyer. Cloth with a market price outlasts a soulbound green (no listing) worth
+    // less; without a market the vendor price decides
+    uint32_t const green = WorldTravel::ItemWorth(SpaceClass::Sell, 300, 1500, 1, 1.0f);
+    uint32_t const cloth = WorldTravel::ItemWorth(SpaceClass::Sell, 10, 40, 5, 1.0f, 0, 0, 200);
+    uint32_t const clothNoMarket = WorldTravel::ItemWorth(SpaceClass::Sell, 10, 40, 5, 1.0f);
+    Check(WorldTravel::LowestWorthVictim({{cloth, false}, {green, false}}) == 1, "listed cloth outlasts the green");
+    Check(clothNoMarket == 50 && WorldTravel::LowestWorthVictim({{clothNoMarket, false}, {green, false}}) == 0,
+          "no market: the vendor price decides");
+    Check(WorldTravel::ItemWorth(SpaceClass::Sell, 250, 500, 1, 1.0f, 0, 0, 200) == 250,
+          "the vendor where it pays more than the listing");
+
+    // The kept stock never goes; a stack above it may
+    uint32_t keptLeft = WorldTravel::KeptUnits({false, false, true}, 20, 40);
+    bool const firstKept = WorldTravel::TakeKeptStack(keptLeft, 20);
+    bool const secondKept = WorldTravel::TakeKeptStack(keptLeft, 20);
+    Check(firstKept && !secondKept && WorldTravel::LowestWorthVictim({{1, firstKept}, {100, secondKept}}) == 1,
+          "consumables up to the kept stock stay, the stack above may go");
+
     // Gear the bank rule keeps for a later level (WB9): worth its later worth, finite, so it competes for space
     ItemFacts later;
     later.LaterWorthEach = 400;

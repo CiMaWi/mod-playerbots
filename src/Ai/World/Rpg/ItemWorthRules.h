@@ -103,8 +103,9 @@ inline bool TakeKeptStack(uint32_t& keptLeft, uint32_t stack)
 
 // sellMultiplier: what a vendor pays this bot per copper of the item's sell price; laterWorthEach: one Kept item's
 // later worth; useWorthEach: one Use item's worth to this bot (item use WI9a, demand's worth per unit), 0: the buy
-// price or the sell price times BUY_PER_SELL_PRICE; outletWorthEach: what one Sell item's outlet other than the vendor
-// brings (an enchanter's disenchant, DisenchantWorth), counted when it beats the vendor
+// price or the sell price times BUY_PER_SELL_PRICE; outletWorthEach: what one Sell item's best buyer other than the
+// vendor brings (an enchanter's disenchant, DisenchantWorth, or a listing's expected proceeds, dungeons WF12a), counted
+// when it beats the vendor
 inline uint32_t ItemWorth(SpaceClass spaceClass, uint32_t sellPrice, uint32_t buyPrice, uint32_t count,
                           float sellMultiplier, uint32_t laterWorthEach = 0, uint32_t useWorthEach = 0,
                           uint32_t outletWorthEach = 0)
