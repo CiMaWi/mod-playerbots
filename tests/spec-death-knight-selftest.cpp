@@ -12,6 +12,8 @@
 //   clang++ -std=c++20 -I src/Bot/Engine -I src/Bot/Engine/Table -I tests/stubs/table -I src/Ai/Class/Dk/Table ...
 //   tests/spec-death-knight-selftest.cpp
 
+#define PESTILENCE_MUTANTS
+
 #include <array>
 #include <cstdint>
 #include <iostream>
@@ -25,6 +27,7 @@
 #include "DeathKnightFrostTable.h"
 #include "DeathKnightRuneRules.h"
 #include "DeathKnightUnholyTable.h"
+#include "PestilenceRules.h"
 
 namespace
 {
@@ -497,6 +500,50 @@ void TestBlood()
     Expect(blood, known, "heart strike", "Frost Presence is on: no Blood Presence");
 }
 
+// KC20d-1: Pestilence spreads what an enemy lacks, from the second enemy on, and renews with the glyph
+void TestPestilence()
+{
+    using namespace deathknight::PestilenceRules;
+    Check(Carries({3000, 3000}) && !Carries({2999, 9000}) && !Carries({9000, 0}),
+          "pestilence: the target carries both diseases for 3 s or more");
+    Other other;
+    other.inRadius = true;
+    Check(Wants(other), "pestilence: an enemy without a disease");
+    other.diseases = {9000, 0};
+    Check(Wants(other), "pestilence: an enemy that lacks one");
+    other.takesBloodPlague = false;
+    Check(!Wants(other), "pestilence: it lacks only what it is immune to");
+    other.takesBloodPlague = true;
+    other.diseases = {9000, 1000};
+    Check(!Wants(other), "pestilence: an enemy with both");
+    mutant = Mutant::OthersIgnored;
+    Check(Wants(other), "mutant OthersIgnored (the spell repeated for nothing) is caught");
+    mutant = Mutant::None;
+    other.diseases = {};
+    other.healthPct = 30.0f;
+    Check(!Wants(other), "pestilence: an enemy nearly dead");
+    other.healthPct = 100.0f;
+    other.inRadius = false;
+    Check(!Wants(other), "pestilence: an enemy out of its radius");
+
+    for (spec::TableView const& table :
+         {deathknight::BloodTable.View(), deathknight::FrostTable.View(), deathknight::UnholyTable.View()})
+    {
+        std::string const name(table.name);
+        Moment two;
+        two.triggers = {"no decay soon"};
+        two.enemies = 2;
+        Check(PlaysName(table, two) != "pestilence", name + ": two enemies with nothing to spread");
+        two.triggers.insert("diseases to spread");
+        Expect(table, two, "pestilence", "two enemies, one lacks a disease");
+        two.enemies = 1;
+        Check(PlaysName(table, two) != "pestilence", name + ": nothing to spread to");
+        two.triggers = {"no decay soon", "pestilence glyph"};
+        two.frostFeverMs = two.bloodPlagueMs = 1200;
+        Expect(table, two, "pestilence", "the glyph renews both diseases before the disease rows do");
+    }
+}
+
 // KC20b-2: the answers to a cast, to a member's chaser and to a target out of reach
 void TestAnswers()
 {
@@ -552,6 +599,7 @@ int main()
     TestDecayHold();
     TestUnholy();
     TestBlood();
+    TestPestilence();
     std::cout << "spec-death-knight: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

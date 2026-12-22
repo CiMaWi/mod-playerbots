@@ -46,9 +46,8 @@ inline constexpr auto ChainsReliefRow =
 
 // Rotation, at its head: Death and Decay on a pack; Pestilence while the glyph is up and a disease of the bot's is
 // about to end
-inline constexpr auto AoeHeadRows =
-    spec::Rows(spec::Aoe("death and decay", spec::Centre::Ground, 3),
-               spec::Renewal("pestilence", Subject::TargetMine).Instead("pestilence glyph"));
+inline constexpr auto AoeHeadRows = spec::Rows(spec::Aoe("death and decay", spec::Centre::Ground, 3),
+                                               spec::Builder("pestilence").When(spec::Trigger("pestilence glyph")));
 
 // Empower Rune Weapon on a cast refused for runes while all six runes are cooling
 inline constexpr auto EmpowerRow =
@@ -58,8 +57,9 @@ inline constexpr auto EmpowerRow =
 inline constexpr auto BloodTapRow =
     spec::Rows(spec::Recover("blood tap", spec::Resource::Runes).When(spec::Trigger("blood rune cooling")));
 
-// Pestilence and Blood Boil on a pack, each at its own old number
-inline constexpr auto PestilenceAoeRow = spec::Rows(spec::Aoe("pestilence", spec::Centre::Target, 3));
+// Pestilence from the second enemy on, while one of them lacks a disease (KC.x2); Blood Boil on a pack
+inline constexpr auto PestilenceAoeRow =
+    spec::Rows(spec::Aoe("pestilence", spec::Centre::Target, 2).When(spec::Trigger("diseases to spread")));
 inline constexpr auto BloodBoilAoeRow = spec::Rows(spec::Aoe("blood boil", spec::Centre::Self, 3));
 
 // Horn of Winter while it is not up

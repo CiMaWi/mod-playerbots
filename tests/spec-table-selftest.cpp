@@ -1152,6 +1152,7 @@ std::map<std::string, Built> const BUILDS = {{"blood strike", Built::RunicPower}
                                              {"horn of winter", Built::RunicPower},
                                              {"icy touch", Built::RunicPower},
                                              {"obliterate", Built::RunicPower},
+                                             {"pestilence", Built::RunicPower},
                                              {"plague strike", Built::RunicPower},
                                              {"scourge strike", Built::RunicPower},
                                              {"ambush", Built::Combo},

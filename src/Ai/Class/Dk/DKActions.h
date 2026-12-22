@@ -70,30 +70,12 @@ public:
     CastIcyTouchAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "icy touch") {}
 };
 
-class CastIcyTouchOnAttackerAction : public CastDebuffSpellOnAttackerAction
-{
-public:
-    CastIcyTouchOnAttackerAction(PlayerbotAI* botAI)
-        : CastDebuffSpellOnAttackerAction(botAI, "icy touch", true, .0f)
-    {
-    }
-};
-
 // debuff ps
 
 class CastPlagueStrikeAction : public CastSpellAction
 {
 public:
     CastPlagueStrikeAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "plague strike") {}
-};
-
-class CastPlagueStrikeOnAttackerAction : public CastDebuffSpellOnMeleeAttackerAction
-{
-public:
-    CastPlagueStrikeOnAttackerAction(PlayerbotAI* botAI)
-        : CastDebuffSpellOnMeleeAttackerAction(botAI, "plague strike", true, .0f)
-    {
-    }
 };
 
 // debuff

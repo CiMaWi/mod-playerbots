@@ -21,6 +21,18 @@ public:
     virtual bool IsActive() override;
 };
 
+// Pestilence has something to spread (PestilenceRules.h); it walks the bot's attackers, so twice a second at most
+class DiseasesToSpreadTrigger : public Trigger
+{
+public:
+    DiseasesToSpreadTrigger(PlayerbotAI* botAI) : Trigger(botAI, "diseases to spread", 500) {}
+    bool IsActive() override;
+
+private:
+    uint32 radiusId = 0;  // the Pestilence rank `radius` was read for
+    float radius = 0.0f;
+};
+
 class StrangulateInterruptSpellTrigger : public InterruptSpellTrigger
 {
 public:

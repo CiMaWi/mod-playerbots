@@ -63,6 +63,7 @@ public:
     {
         creators["bone shield"] = &DeathKnightTriggerFactoryInternal::bone_shield;
         creators["pestilence glyph"] = &DeathKnightTriggerFactoryInternal::pestilence_glyph;
+        creators["diseases to spread"] = &DeathKnightTriggerFactoryInternal::diseases_to_spread;
         creators["horn of winter"] = &DeathKnightTriggerFactoryInternal::horn_of_winter;
         creators["tactic interrupt strangulate"] = &DeathKnightTriggerFactoryInternal::tactic_interrupt_strangulate;
         creators["tactic interrupt strangulate on enemy healer"] =
@@ -81,6 +82,7 @@ public:
 private:
     static Trigger* bone_shield(PlayerbotAI* botAI) { return new BoneShieldTrigger(botAI); }
     static Trigger* pestilence_glyph(PlayerbotAI* botAI) { return new PestilenceGlyphTrigger(botAI); }
+    static Trigger* diseases_to_spread(PlayerbotAI* botAI) { return new DiseasesToSpreadTrigger(botAI); }
     static Trigger* horn_of_winter(PlayerbotAI* botAI) { return new HornOfWinterTrigger(botAI); }
     static Trigger* tactic_interrupt_strangulate(PlayerbotAI* botAI)
     {
@@ -109,7 +111,6 @@ public:
         // Unholy
         creators["bone shield"] = &DeathKnightAiObjectContextInternal::bone_shield;
         creators["plague strike"] = &DeathKnightAiObjectContextInternal::plague_strike;
-        creators["plague strike on attacker"] = &DeathKnightAiObjectContextInternal::plague_strike_on_attacker;
         creators["death grip"] = &DeathKnightAiObjectContextInternal::death_grip;
         creators["death coil"] = &DeathKnightAiObjectContextInternal::death_coil;
         creators["death strike"] = &DeathKnightAiObjectContextInternal::death_strike;
@@ -126,7 +127,6 @@ public:
         creators["ghoul frenzy"] = &DeathKnightAiObjectContextInternal::ghoul_frenzy;
         // Frost
         creators["icy touch"] = &DeathKnightAiObjectContextInternal::icy_touch;
-        creators["icy touch on attacker"] = &DeathKnightAiObjectContextInternal::icy_touch_on_attacker;
         creators["obliterate"] = &DeathKnightAiObjectContextInternal::obliterate;
         creators["howling blast"] = &DeathKnightAiObjectContextInternal::howling_blast;
         creators["frost strike"] = &DeathKnightAiObjectContextInternal::frost_strike;
@@ -168,7 +168,6 @@ private:
     // Unholy
     static Action* bone_shield(PlayerbotAI* botAI) { return new CastBoneShieldAction(botAI); }
     static Action* plague_strike(PlayerbotAI* botAI) { return new CastPlagueStrikeAction(botAI); }
-    static Action* plague_strike_on_attacker(PlayerbotAI* botAI) { return new CastPlagueStrikeOnAttackerAction(botAI); }
     static Action* death_grip(PlayerbotAI* botAI) { return new CastDeathGripAction(botAI); }
     static Action* death_coil(PlayerbotAI* botAI) { return new CastDeathCoilAction(botAI); }
     static Action* death_strike(PlayerbotAI* botAI) { return new CastDeathStrikeAction(botAI); }
@@ -185,7 +184,6 @@ private:
     static Action* ghoul_frenzy(PlayerbotAI* botAI) { return new CastGhoulFrenzyAction(botAI); }
     // Frost
     static Action* icy_touch(PlayerbotAI* botAI) { return new CastIcyTouchAction(botAI); }
-    static Action* icy_touch_on_attacker(PlayerbotAI* botAI) { return new CastIcyTouchOnAttackerAction(botAI); }
     static Action* obliterate(PlayerbotAI* botAI) { return new CastObliterateAction(botAI); }
     static Action* howling_blast(PlayerbotAI* botAI) { return new CastHowlingBlastAction(botAI); }
     static Action* frost_strike(PlayerbotAI* botAI) { return new CastFrostStrikeAction(botAI); }

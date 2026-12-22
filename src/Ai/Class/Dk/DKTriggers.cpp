@@ -6,13 +6,18 @@
 
 #include "DKTriggers.h"
 
+#include <algorithm>
 #include <string>
 
 #include "GenericTriggers.h"
+#include "PestilenceRules.h"
 #include "Playerbots.h"
 #include "SharedDefines.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
 #include "ThreatValues.h"
 
+namespace PestilenceRules = deathknight::PestilenceRules;
 namespace RuneRules = deathknight::RuneRules;
 
 static_assert(RuneRules::SLOTS == MAX_RUNES);
@@ -29,6 +34,26 @@ RuneRules::Slots SlotsOf(Player* bot)
     return slots;
 }
 
+enum DeathKnightSpells : uint32
+{
+    SPELL_BLOOD_PLAGUE = 55078,
+    SPELL_FROST_FEVER = 55095,
+    SPELL_GLYPH_OF_DISEASE = 63334
+};
+
+constexpr int32 GLYPH_WINDOW_MS = 5000;
+
+int32 LeftOn(Unit* unit, uint32 spellId, Player* bot)
+{
+    Aura* const aura = unit->GetAura(spellId, bot->GetGUID());
+    return aura ? aura->GetDuration() : 0;
+}
+
+PestilenceRules::Diseases DiseasesOn(Unit* unit, Player* bot)
+{
+    return {LeftOn(unit, SPELL_FROST_FEVER, bot), LeftOn(unit, SPELL_BLOOD_PLAGUE, bot)};
+}
+
 // spell_dk_death_grip refuses a player nearer than this (its CheckCast, which the cast gate does not run)
 constexpr float GRIP_PLAYER_MIN_YARDS = 8.0f;
 
@@ -40,21 +65,50 @@ bool RunsAway(Unit* unit)
 }
 }  // namespace
 
+// The glyph renews both diseases for one blood rune; the window is wide enough that one of two blood runes on their 10
+// s is likely to come ready in it, and lies above the disease rows' own lead
 bool PestilenceGlyphTrigger::IsActive()
 {
-    if (!SpellTrigger::IsActive())
-    {
+    Unit* const target = GetTarget();
+    if (!target || !bot->HasAura(SPELL_GLYPH_OF_DISEASE))
         return false;
-    }
-    if (!bot->HasAura(63334))
-    {
+
+    PestilenceRules::Diseases const left = DiseasesOn(target, bot);
+    return (left.frostFeverMs > 0 && left.frostFeverMs <= GLYPH_WINDOW_MS) ||
+           (left.bloodPlagueMs > 0 && left.bloodPlagueMs <= GLYPH_WINDOW_MS);
+}
+
+bool DiseasesToSpreadTrigger::IsActive()
+{
+    Unit* const target = AI_VALUE(Unit*, "current target");
+    uint32 const spellId = target ? AI_VALUE2(uint32, "spell id", "pestilence") : 0;
+    if (!spellId || !PestilenceRules::Carries(DiseasesOn(target, bot)))
         return false;
-    }
-    Aura* blood_plague = botAI->GetAura("blood plague", GetTarget(), true, true);
-    Aura* frost_fever = botAI->GetAura("frost fever", GetTarget(), true, true);
-    if ((blood_plague && blood_plague->GetDuration() <= 3000) || (frost_fever && frost_fever->GetDuration() <= 3000))
+
+    if (spellId != radiusId)
     {
-        return true;
+        radiusId = spellId;
+        radius = 0.0f;
+        for (SpellEffectInfo const& effect : sSpellMgr->AssertSpellInfo(spellId)->GetEffects())
+            if (effect.IsEffect() && effect.HasRadius())
+                radius = std::max(radius, effect.CalcRadius(bot));
+    }
+
+    SpellInfo const* const frostFever = sSpellMgr->GetSpellInfo(SPELL_FROST_FEVER);
+    SpellInfo const* const bloodPlague = sSpellMgr->GetSpellInfo(SPELL_BLOOD_PLAGUE);
+    for (ObjectGuid const guid : AI_VALUE(GuidVector, "attackers"))
+    {
+        Unit* const unit = botAI->GetUnit(guid);
+        if (!unit || unit == target || !unit->IsAlive())
+            continue;
+        PestilenceRules::Other other;
+        other.inRadius = target->IsWithinDistInMap(unit, radius);
+        other.healthPct = unit->GetHealthPct();
+        other.diseases = DiseasesOn(unit, bot);
+        other.takesFrostFever = !unit->IsImmunedToSpell(frostFever, bot);
+        other.takesBloodPlague = !unit->IsImmunedToSpell(bloodPlague, bot);
+        if (PestilenceRules::Wants(other))
+            return true;
     }
     return false;
 }
