@@ -236,6 +236,16 @@ inline bool Ends(std::size_t membersLeft, bool lastHoldsShared)
 {
     return !membersLeft || (membersLeft == 1 && !lastHoldsShared);
 }
+
+// The retirement's protection of a bot of a circle: RetireCircle while another member holds a statement the circle
+// shares, since that past tells of this bot. holdsShared(guid) answers for one member
+template <typename HoldsShared>
+uint32_t RetireProtectOf(uint32_t guid, std::vector<uint32_t> const& members, HoldsShared&& holdsShared)
+{
+    bool const kept = std::any_of(members.begin(), members.end(),
+                                  [&](uint32_t member) { return member != guid && holdsShared(member); });
+    return kept ? PopulationPolicy::RetireCircle : 0;
+}
 }  // namespace CircleRules
 
 #endif

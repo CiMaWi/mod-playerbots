@@ -7,7 +7,10 @@
 #ifndef PLAYERBOTS_BOTCIRCLEMGR_H
 #define PLAYERBOTS_BOTCIRCLEMGR_H
 
+#include <map>
 #include <optional>
+#include <set>
+#include <shared_mutex>
 #include <vector>
 
 #include "BotCircleRules.h"
@@ -40,6 +43,10 @@ public:
     std::optional<Row> Find(uint32 guid) const;
     // Any thread: the circle's bots, by guid
     std::vector<uint32> Members(uint32 circleId) const;
+    // Any thread: whether no bot is in a circle
+    bool Empty() const;
+    // World thread: PopulationPolicy::RetireCircle while another bot of its circle holds a shared statement, else 0
+    uint32 RetireProtect(uint32 guid) const;
 
     // World thread, the draw's input: a character's facts (none when it does not exist) and every circle
     std::optional<CircleRules::Bot> Facts(uint32 guid) const;
@@ -56,14 +63,24 @@ public:
     static bool HandleCircleCommand(ChatHandler* handler, char const* args);
 
 private:
+    using ByCircle = std::map<uint32, std::set<uint32>>;
+
     BotCircleMgr() = default;
 
+    // The two ways a row changes after the load: memory, the index and the table
+    void StoreRow(uint32 guid, Row const& row);
+    void DeleteRow(uint32 guid, uint32 circleId);
+    ByCircle AllCircles() const;
+    void ShowCounts(ChatHandler* handler) const;
     // Ends the circle when CircleRules::Ends says so: a bot left alone loses its row
     void EndIfAlone(uint32 circleId);
     // An id above every one in use or used since the start; 0 when none is left
     uint32 NewId();
 
     uint32 _lastId = 0;  // world thread
+    // Every circle's bots by circle id: the rows' index, so a question about one circle does not walk all rows
+    mutable std::shared_mutex _circlesLock;
+    ByCircle _circles;
 };
 
 #endif

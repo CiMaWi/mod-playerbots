@@ -49,20 +49,6 @@ using CircleStore = BotRowStore<BotCircleMgr::Row, CircleRowPolicy>;
 
 CircleStore& Rows() { return CircleStore::Instance(); }
 
-void DeleteRow(uint32 guid)
-{
-    Rows().Erase(guid);
-    PlayerbotsDatabase.Execute(Acore::StringFormat("DELETE FROM playerbots_bot_circle WHERE guid = {}", guid));
-}
-
-// Every circle's bots, by circle id and guid
-std::map<uint32, std::set<uint32>> ByCircle()
-{
-    std::map<uint32, std::set<uint32>> circles;
-    Rows().ForEach([&circles](uint32 guid, BotCircleMgr::Row const& row) { circles[row.CircleId].insert(guid); });
-    return circles;
-}
-
 bool HoldsShared(uint32 guid, uint32 circleId)
 {
     std::vector<PastRules::Statement> const statements = BotPastMgr::Instance().Statements(guid);
@@ -109,17 +95,45 @@ void Show(ChatHandler* handler, uint32 guid)
     handler->PSendSysMessage("CIRCLE {} {} {} members{}", NameOf(guid), CircleRules::KindWord(row->Of), row->CircleId,
                              members);
 }
+}  // namespace
 
-void ShowCounts(ChatHandler* handler)
+void BotCircleMgr::StoreRow(uint32 guid, Row const& row)
+{
+    Rows().Replace(guid, [&row](Row const*) { return row; });
+    std::unique_lock<std::shared_mutex> guard(_circlesLock);
+    _circles[row.CircleId].insert(guid);
+}
+
+void BotCircleMgr::DeleteRow(uint32 guid, uint32 circleId)
+{
+    Rows().Erase(guid);
+    PlayerbotsDatabase.Execute(Acore::StringFormat("DELETE FROM playerbots_bot_circle WHERE guid = {}", guid));
+    std::unique_lock<std::shared_mutex> guard(_circlesLock);
+    auto const it = _circles.find(circleId);
+    if (it == _circles.end())
+        return;
+
+    it->second.erase(guid);
+    if (it->second.empty())
+        _circles.erase(it);
+}
+
+BotCircleMgr::ByCircle BotCircleMgr::AllCircles() const
+{
+    std::shared_lock<std::shared_mutex> guard(_circlesLock);
+    return _circles;
+}
+
+void BotCircleMgr::ShowCounts(ChatHandler* handler) const
 {
     // Per kind the circles of one (a bot whose shared past outlived the others), two and three bots
     std::array<std::array<uint32, CircleRules::MAX_MEMBERS>, CircleRules::KINDS.size()> counts = {};
-    std::map<uint32, std::set<uint32>> const circles = ByCircle();
+    ByCircle const circles = AllCircles();
     std::size_t bots = 0;
     for (auto const& [circleId, members] : circles)
     {
         bots += members.size();
-        if (std::optional<BotCircleMgr::Row> const row = BotCircleMgr::Instance().Find(*members.begin()))
+        if (std::optional<Row> const row = Find(*members.begin()))
             ++counts[static_cast<std::size_t>(row->Of)][std::min(members.size(), CircleRules::MAX_MEMBERS) - 1];
     }
 
@@ -130,7 +144,6 @@ void ShowCounts(ChatHandler* handler)
         handler->PSendSysMessage("CIRCLES {} one {} two {} three {}", kind.Word, sizes[0], sizes[1], sizes[2]);
     }
 }
-}  // namespace
 
 void BotCircleMgr::Load()
 {
@@ -153,11 +166,13 @@ void BotCircleMgr::Load()
             }
 
             Rows().LoadRow(guid, {circleId, *kind});
+            std::unique_lock<std::shared_mutex> guard(_circlesLock);
+            _circles[circleId].insert(guid);
         } while (result->NextRow());
     }
 
     // The startup sweep deletes rows without a forget (BotStores::SweepPlayerbotsRows), so a bot may be alone now
-    std::map<uint32, std::set<uint32>> const circles = ByCircle();
+    ByCircle const circles = AllCircles();
     for (auto const& [circleId, members] : circles)
         if (members.size() == 1)
             EndIfAlone(circleId);
@@ -170,15 +185,22 @@ std::optional<BotCircleMgr::Row> BotCircleMgr::Find(uint32 guid) const { return 
 
 std::vector<uint32> BotCircleMgr::Members(uint32 circleId) const
 {
-    std::vector<uint32> members;
-    Rows().ForEach(
-        [&members, circleId](uint32 guid, Row const& row)
-        {
-            if (row.CircleId == circleId)
-                members.push_back(guid);
-        });
-    std::sort(members.begin(), members.end());
-    return members;
+    std::shared_lock<std::shared_mutex> guard(_circlesLock);
+    auto const it = _circles.find(circleId);
+    return it == _circles.end() ? std::vector<uint32>() : std::vector<uint32>(it->second.begin(), it->second.end());
+}
+
+bool BotCircleMgr::Empty() const { return !Rows().Size(); }
+
+uint32 BotCircleMgr::RetireProtect(uint32 guid) const
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("BotCircleMgr::RetireProtect");
+    std::optional<Row> const row = Find(guid);
+    if (!row)
+        return 0;
+
+    return CircleRules::RetireProtectOf(guid, Members(row->CircleId),
+                                        [&row](uint32 member) { return HoldsShared(member, row->CircleId); });
 }
 
 std::optional<CircleRules::Bot> BotCircleMgr::Facts(uint32 guid) const
@@ -202,7 +224,7 @@ std::optional<CircleRules::Bot> BotCircleMgr::Facts(uint32 guid) const
 std::vector<CircleRules::Circle> BotCircleMgr::Circles() const
 {
     std::vector<CircleRules::Circle> circles;
-    for (auto const& [circleId, members] : ByCircle())
+    for (auto const& [circleId, members] : AllCircles())
     {
         CircleRules::Circle circle;
         circle.Id = circleId;
@@ -230,7 +252,7 @@ uint32 BotCircleMgr::Apply(uint32 newcomer, CircleRules::Answer const& answer)
     if (Members(answer.CircleId).size() != CircleRules::MAX_MEMBERS - 1)
         return 0;
 
-    Rows().Replace(newcomer, [&answer](Row const*) { return Row{answer.CircleId, answer.Of}; });
+    StoreRow(newcomer, {answer.CircleId, answer.Of});
     return answer.CircleId;
 }
 
@@ -244,7 +266,7 @@ uint32 BotCircleMgr::Tie(Kind kind, std::vector<uint32> const& guids)
     for (uint32 const guid : guids)
         Leave(guid);
     for (uint32 const guid : guids)
-        Rows().Replace(guid, [circleId, kind](Row const*) { return Row{circleId, kind}; });
+        StoreRow(guid, {circleId, kind});
     return circleId;
 }
 
@@ -255,7 +277,7 @@ void BotCircleMgr::Leave(uint32 guid)
     if (!row)
         return;
 
-    DeleteRow(guid);
+    DeleteRow(guid, row->CircleId);
     EndIfAlone(row->CircleId);
 }
 
@@ -263,7 +285,7 @@ void BotCircleMgr::EndIfAlone(uint32 circleId)
 {
     std::vector<uint32> const members = Members(circleId);
     if (members.size() == 1 && CircleRules::Ends(members.size(), HoldsShared(members.front(), circleId)))
-        DeleteRow(members.front());
+        DeleteRow(members.front(), circleId);
 }
 
 uint32 BotCircleMgr::NewId()
@@ -288,7 +310,7 @@ bool BotCircleMgr::HandleCircleCommand(ChatHandler* handler, char const* args)
 
     if (words.empty())
     {
-        ShowCounts(handler);
+        Instance().ShowCounts(handler);
         return true;
     }
 

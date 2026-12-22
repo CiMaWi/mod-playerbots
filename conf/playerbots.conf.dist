@@ -929,8 +929,9 @@ Playerbots.Population.Rotation.MinSessionMinutes = 30
 # Retire.TestTarget (0: nothing is retired). A bot is kept
 # when a real player has met it (any acquaintance score), it is in a guild with a real player's
 # character, on a real player's friend list, in any arena team or group, leads a guild, is named in
-# a ladder roster, is away on an arena server, is online, or sits on a lab-bots clone account. A
-# range never falls below its target. Only
+# a ladder roster, is away on an arena server, is online, sits on a lab-bots clone account, or
+# another bot's written past tells of it (their circle: ".playerbots circle"). A range never falls
+# below its target. Only
 # random bot characters are deleted (completely: also their playerbots and mod-ollama-chat rows),
 # never another character; the account stays, and a new bot of the same class (level 1; a death
 # knight at its start level) is created on it right after, so the character count stays constant.
