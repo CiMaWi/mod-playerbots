@@ -29,6 +29,7 @@
 #include "GoalInterface.h"
 #include "Group.h"
 #include "HeldTrip.h"
+#include "ItemBotFacts.h"
 #include "NewRpgAction.h"
 #include "NewRpgInfo.h"
 #include "NewRpgSoughtTarget.h"
@@ -404,6 +405,9 @@ std::optional<Planner::QuestFieldExec::SpotChoice> AskSpot(Player* bot, Planner:
                   {{"node", static_cast<float>(run.order.node)}});
         if (rest.hold)
         {
+            // Item use WI21d: the hold is where a member places a feast or a ritual for the group (ItemUse::PlaceFor)
+            if (PlayerbotAI* const holdAI = GET_PLAYERBOT_AI(bot))
+                ItemUse::NoteGroupHold(holdAI);
             choice.word = SpotWord::Stay;
             choice.x = view.x;
             choice.y = view.y;

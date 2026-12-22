@@ -18,6 +18,7 @@
 #include "Creature.h"
 #include "DBCStores.h"
 #include "EventLog.h"
+#include "InventorySlots.h"
 #include "Item.h"
 #include "Log.h"
 #include "Map.h"
@@ -354,6 +355,13 @@ bool WriteBankEnd(PlayerbotAI* botAI, Player* bot, VisitState const& state, Visi
 
     // A withdrawn upgrade is put on; the item it replaces stays in the bags for the sell action
     bool const withdrew = visit.withdrawn > 0;
+    // EC43: a visit that ran to its end and moved nothing is not offered again until the bags have more room or more
+    // is due; a visit that moved anything, or ended otherwise, stores no record (memory only)
+    botAI->bankMail.unspent.bank =
+        BankLeft(end == VisitEnd::Done && visit.deposited == 0 && visit.withdrawn == 0,
+                 WorldTravel::FreeGeneralSlots(bot), DueAt(botAI->bankMail.bank.kept, bot->GetLevel()).count,
+                 std::min<uint32>(DepositStacks(botAI->bankMail.bank.carried.items, bot->GetLevel()),
+                                  botAI->bankMail.bank.freeSlots));
     visit = BankVisitData{};
     return withdrew;
 }

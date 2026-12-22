@@ -661,9 +661,19 @@ inline bool KeepsInBank(Seller const& seller, std::size_t banked)
     return KeepDraw(seller) < KeepChance(PriceToMemory(seller), banked);
 }
 
+// A holder waits only for a price it knows: without both memories of the item there is none to wait for, and
+// PriceToMemory's neutral 1 would keep a banked lot for good on an empty bank (EC29b)
+inline bool KnowsPrice(Seller const& seller) { return seller.longPrice && seller.shortPrice; }
+
+// The chance a holder takes this banked lot out to list: BankSellChance, every lot without a known price
+inline double SellChance(Seller const& seller, std::size_t banked)
+{
+    return KnowsPrice(seller) ? BankSellChance(PriceToMemory(seller), banked) : 1.0;
+}
+
 inline bool SellsFromBank(Seller const& seller, std::size_t banked)
 {
-    return SellDraw(seller) < BankSellChance(PriceToMemory(seller), banked);
+    return SellDraw(seller) < SellChance(seller, banked);
 }
 
 // The glue the server and the market simulation share (AH11f, R4); `holds` is Holder's answer (a test may force it)
@@ -735,10 +745,15 @@ inline std::uint64_t MadeKeepWorth(std::uint64_t materials, std::uint32_t units)
 }
 
 // A made lot's ask (AH.17, AH.32), one shape for the server's listing, the simulation's and a path's first lot (R4):
-// `materials` per unit (0: not made). Made for sale, the mark-up raises it to the least price and the lot is worth its
-// materials to the crafter; made for skill or use, the cost is a belief only and steps down past it
+// `materials` per unit (0: not made): what the crafter paid where it bought them, as the simulation passes it. The
+// server's made lot still carries the path's valued cost (SkillPathLive RememberMade, below what was paid for a bought
+// input); EC40b feeds it the paid copper. Made for sale, the mark-up raises it to the least price and the lot is worth
+// its materials to the crafter; made for skill or use, the cost is a belief only and steps down past it. `askedEach`
+// (EC47): where the asks buyers left unbought price the product (Market::AsksPriceEach, their median limit per unit;
+// 0 none), a lot made for sale first asks that, never under its marked-up materials, and never lists under the
+// materials
 inline void AsMade(AskInput& in, std::uint64_t materials, bool forSale, std::uint64_t bot, std::uint32_t item,
-                   AuctionImperfection const& on)
+                   AuctionImperfection const& on, std::uint64_t askedEach = 0)
 {
     if (!materials)
         return;
@@ -749,6 +764,8 @@ inline void AsMade(AskInput& in, std::uint64_t materials, bool forSale, std::uin
         in.costToMake = MarkedUpCost(materials, bot, item);
         in.keepWorth = MadeKeepWorth(materials, in.count);
     }
+    if (forSale)
+        in.costToMake = std::max(in.costToMake, std::min(askedEach, MAX_LOT_PRICE));
 }
 
 // ---- the buyer and the bidders (AH29, AH29b, AH.32, AH.34) ----

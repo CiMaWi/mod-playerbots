@@ -844,8 +844,8 @@ bool TestPlayerMgr::Character::Walk(ChatHandler* handler, std::string const& whe
     if (!player)
         return Fail(handler, "No test player is online");
 
-    if (_route)
-        return Fail(handler, Acore::StringFormat("Test player {} walks route {}; it takes no walk", _name, _routeName));
+    if (player->IsBeingTeleported())
+        return Fail(handler, "The test player is being teleported; try again");
 
     float x = 0.0f;
     float y = 0.0f;
@@ -872,6 +872,10 @@ bool TestPlayerMgr::Character::Walk(ChatHandler* handler, std::string const& whe
     if (!player->IsAlive())
         return Fail(handler, Acore::StringFormat("Test player {} is dead", _name));
 
+    // A walk leaves the route (AU42: the stage's check walks a test player that a route had parked)
+    _route = nullptr;
+    _routeName.clear();
+    player->GetMotionMaster()->Clear(true);
     player->GetMotionMaster()->MovePoint(0, x, y, z, FORCED_MOVEMENT_NONE, 0.0f, 0.0f, true);
     handler->PSendSysMessage("Test player {} walks to {} ({:.1f} {:.1f} {:.1f})", _name, label, x, y, z);
     return true;

@@ -355,7 +355,9 @@ void Search(std::uint64_t seed)
         ++perNeed[static_cast<std::size_t>(o.need)];
         UsableEntry const& e = free[o.usable];
         Drawn const& d = freeDrawn[o.usable];
-        if (CheapCheck(d.record, RequestOf(d.record, o.target), d.view, TargetViewOf(s, o.target)) != Cause::None)
+        // WI21f: a resurrection's body may lie up to CABLES_WALK_YARDS away: the cables' action walks into reach first
+        Cause const cheap = CheapCheck(d.record, RequestOf(d.record, o.target), d.view, TargetViewOf(s, o.target));
+        if (cheap != Cause::None && !(o.need == Need::Resurrect && cheap == Cause::Range))
         {
             ++u1;
             if (u1 <= 5)

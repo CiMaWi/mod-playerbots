@@ -99,6 +99,14 @@ inline std::uint32_t OpenAskedUnits(AuctionIndex::ItemEntry const& entry)
     return entry.unmet.units > offered ? entry.unmet.units - offered : 0;
 }
 
+// What a product the asks price fetches a unit as a made lot's first ask (EC47, AuctionRules::AsMade): the asks'
+// median limit (AskedEach, as SaleProceeds reads them) where open asks stand and no sale in the window priced it
+// (View::PricedByAsks without the vendor's items, which are never made for sale); 0 otherwise
+inline std::uint32_t AsksPriceEach(AuctionIndex::ItemEntry const* entry)
+{
+    return entry && OpenAskedUnits(*entry) && !entry->typical.sample ? AskedEach(entry->unmet) : 0;
+}
+
 struct View
 {
     std::shared_ptr<AuctionIndex::Snapshot const> snapshot;  // null: no market

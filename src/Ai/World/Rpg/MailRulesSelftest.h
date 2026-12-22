@@ -358,6 +358,13 @@ inline UnspentNow NowAt(uint32_t freeSlots, uint32_t waiting = 0, uint32_t expec
 
 inline void CheckUnspentMail(Checker& checker)
 {
+    // EC43: the bank record stores a visit that moved nothing, and holds at no more room and no more due
+    UnspentBank const idle = BankLeft(true, 2, 3, 1);
+    checker.Check(idle.on && idle.freeSlots == 2 && idle.due == 3 && idle.deposit == 1 && !BankLeft(false, 2, 3, 1).on,
+                  "a bank visit that moved nothing stores room and due count; one that moved something stores none");
+    checker.Check(BankStands(idle, 2, 3, 1) && BankStands(idle, 1, 2, 0) && !BankStands(idle, 3, 3, 1) &&
+                      !BankStands(idle, 2, 4, 1) && !BankStands(idle, 2, 3, 2),
+                  "the bank record holds at the same or less room, due and deposit slots, and ends at more of any");
     std::vector<MailIn> const mails = {MakeMail(1, 0, {MakeItem(11, 5000)})};
     VisitPlan const full = PlanMailVisit(mails, Space(0), MailOptions{});
     UnspentRecord record;

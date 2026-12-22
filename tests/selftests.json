@@ -289,6 +289,27 @@
             "success": "loadout-grant: \\d+ passed, 0 failed"
         },
         {
+            "file": "piece-worth-selftest.cpp",
+            "includes": [
+                "src/Mgr/Item"
+            ],
+            "success": "piece-worth: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "gem-rules-selftest.cpp",
+            "includes": [
+                "src/Mgr/Item"
+            ],
+            "success": "gem-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "loadout-fill-selftest.cpp",
+            "includes": [
+                "src/Bot/Factory"
+            ],
+            "success": "loadout-fill: \\d+ passed, 0 failed"
+        },
+        {
             "file": "spell-id-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Value"
@@ -822,6 +843,23 @@
         },
         {
             "file": "item-offer-selftest.cpp",
+            "includes": [
+                "src/Ai/Item",
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
+            ],
+            "args": [
+                "{repo}"
+            ],
+            "needs": [
+                "{repo}/tests/fixtures/item-use-dump.txt"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "group-item-selftest.cpp",
             "includes": [
                 "src/Ai/Item",
                 "src/Ai/World/Rpg",
@@ -1713,6 +1751,13 @@
                 "src/Bot/Debug"
             ],
             "success": "spec-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "stage-file-selftest.cpp",
+            "includes": [
+                "src/Bot/Debug"
+            ],
+            "success": "stage-file: \\d+ passed, 0 failed"
         }
     ]
 }

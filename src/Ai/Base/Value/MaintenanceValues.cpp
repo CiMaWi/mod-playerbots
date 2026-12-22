@@ -5,6 +5,7 @@
  */
 
 #include "MaintenanceValues.h"
+#include "AuctionPricing.h"
 #include "BudgetValues.h"
 #include "ItemUsageValue.h"
 #include "Playerbots.h"
@@ -40,8 +41,14 @@ bool ShouldSellValue::Calculate() { return AI_VALUE(uint8, "bag space") > 80; }
 
 bool CanSellValue::Calculate()
 {
-    return (AI_VALUE2(uint32, "item count", "usage " + std::to_string(ITEM_USAGE_VENDOR)) +
-            AI_VALUE2(uint32, "item count", "usage " + std::to_string(ITEM_USAGE_AH))) > 1;
+    // only what a vendor pays for counts (EC27): the bags are walked behind this value's 4 s cache
+    uint32 count = 0;
+    for (ItemUsage usage : {ITEM_USAGE_VENDOR, ITEM_USAGE_AH})
+        for (Item* item : AI_VALUE2(std::vector<Item*>, "inventory items", "usage " + std::to_string(usage)))
+            if (AuctionRules::VendorBuys(true, item->GetTemplate()->SellPrice))
+                count += item->GetCount();
+
+    return AuctionRules::SellTripWorthIt(count);
 }
 
 bool CanTrainValue::Calculate()

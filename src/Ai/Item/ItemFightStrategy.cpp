@@ -20,6 +20,8 @@ namespace
 // spell" ACTION_HIGH) and the rotation, below the class's own interrupts (ACTION_INTERRUPT and up): at
 // ACTION_NORMAL + 3 a warrior chasing a runner and a caster between its casts never reached it (lab12 r2)
 constexpr float FLIGHT_RELEVANCE = ACTION_EMERGENCY + 2;
+// WI21c: a click on a group object, above the idle out-of-fight actions
+constexpr float OBJECT_RELEVANCE = ACTION_NORMAL + 2;
 
 float RelevanceOf(ItemUse::Need need)
 {
@@ -46,8 +48,16 @@ float RelevanceOf(ItemUse::Need need)
 
 void ItemFightStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    // WI21f: the cables walk to the body first (UseCablesAction); the other needs are used where the bot stands
     for (ItemUse::Need const need : ItemUse::FIGHT_NEEDS)
-        triggers.push_back(
-            new TriggerNode(ItemUse::FightTriggerName(need), {NextAction("use item fight", RelevanceOf(need))}));
+        triggers.push_back(new TriggerNode(
+            ItemUse::FightTriggerName(need),
+            {NextAction(need == ItemUse::Need::Resurrect ? "use cables" : "use item fight", RelevanceOf(need))}));
     triggers.push_back(new TriggerNode("item flight", {NextAction("use item fight", FLIGHT_RELEVANCE)}));
+    // WI21c: out of a fight (the trigger's gate), a group object another member placed; in both engines like the rest
+    triggers.push_back(new TriggerNode("item object", {NextAction("use group object", OBJECT_RELEVANCE)}));
+    // WI21d: at the group's rest hold or set-out wait, a feast placed for the group, before the clicks
+    triggers.push_back(new TriggerNode("item place", {NextAction("place feast", OBJECT_RELEVANCE + 1)}));
+    // WI21e: out of a fight (the trigger's gate), worn gear beside a repair bot (its own or a mate's)
+    triggers.push_back(new TriggerNode("repair at summoned", {NextAction("repair at summoned", OBJECT_RELEVANCE)}));
 }

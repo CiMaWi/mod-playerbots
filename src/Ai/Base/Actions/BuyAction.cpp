@@ -14,6 +14,7 @@
 #include "BudgetValues.h"
 #include "BuyPriceRules.h"
 #include "DBCStores.h"
+#include "EnchantPieces.h"
 #include "Event.h"
 #include "EventLog.h"
 #include "GearWorthInput.h"
@@ -27,6 +28,7 @@
 #include "PlannerService.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "ScrollWorthRules.h"
 #include "StatsWeightCalculator.h"
 #include "Upkeep.h"
 #include "UpkeepNeedRules.h"
@@ -39,6 +41,7 @@ struct BuyAction::GearVisit
     uint32 refused{0};           // one bit per replaced slot whose refusal is written
     std::vector<uint32> failed;  // items a vendor did not hand over
     std::optional<uint64> kept;  // the copper the needs keep in the purse, read at the first candidate
+    bool upgraded{false};        // WI22b: the visit's one enchanting item is bought
 };
 
 namespace
@@ -148,7 +151,10 @@ bool BuyAction::Execute(Event event)
                 continue;
 
             if (honestBags)
+            {
                 BuyGearByWorth(pCreature, vendorguid, tItems, gearVisit);
+                BuyUpgradesByWorth(pCreature, vendorguid, tItems, gearVisit);
+            }
 
             VendorItemList m_items_sorted = tItems->m_items;
 
@@ -250,13 +256,8 @@ bool BuyAction::Execute(Event event)
                     uint8 dstSlot = botAI->FindEquipSlot(proto, NULL_SLOT, true);
                     Item* oldItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, dstSlot);
 
-                    float oldScore = 0.0f;
-                    if (oldItem)
-                    {
-                        ItemTemplate const* oldItemProto = oldItem->GetTemplate();
-                        if (oldItemProto)
-                            oldScore = calculator.CalculateItem(oldItemProto->ItemId);
-                    }
+                    // The worn piece as it is (item-use WI.17): its enchant and gems count
+                    float const oldScore = oldItem ? calculator.CalculatePiece(oldItem) : 0.0f;
 
                     // Skip if the bot already has a better or equal item equipped
                     if (oldScore > newScore)
@@ -442,6 +443,66 @@ void BuyAction::BuyGearByWorth(Creature* vendor, ObjectGuid vendorguid, VendorIt
         if (WorldLog::Active())
             LogGearOffer(bot, "buy", "under_worth", offer, spendable);
         botAI->DoSpecificAction("equip upgrades packet action");
+    }
+}
+
+void BuyAction::BuyUpgradesByWorth(Creature* vendor, ObjectGuid vendorguid, VendorItemData const* tItems,
+                                   GearVisit& visit)
+{
+    // The piece reads free until the buff tick puts the item on: one purchase a visit
+    if (visit.upgraded || Loadout::GearUpkeepHeld(bot))
+        return;
+
+    std::optional<EnchantPieces::ScrollReader> reader;
+    std::vector<GearWorth::Offer> offers;
+    std::vector<ItemTemplate const*> protos;
+    std::vector<VendorItem const*> chosenItems;
+    while (true)
+    {
+        offers.clear();
+        protos.clear();
+        chosenItems.clear();
+        for (VendorItem const* vendorItem : tItems->m_items)
+        {
+            ItemTemplate const* proto = sObjectMgr->GetItemTemplate(vendorItem->item);
+            // gold only (a token or points offer is another purchase); CanUseItem reads level and reputation
+            if (!EnchantPieces::IsUpgrade(proto) || vendorItem->ExtendedCost || bot->HasItemCount(proto->ItemId) ||
+                std::find(visit.failed.begin(), visit.failed.end(), proto->ItemId) != visit.failed.end() ||
+                bot->CanUseItem(proto) != EQUIP_ERR_OK || !CanAfford(vendorItem, proto, vendor, true))
+                continue;
+
+            if (!reader)
+                reader.emplace(botAI);
+            EnchantPieces::ScrollReader::Target const target = reader->UpgradeOf(proto);
+            if (!target.worth)
+                continue;
+            offers.push_back(ScrollWorth::OfferOf(proto->ItemId, target.slot, target.worth,
+                                                  GoldCharged(vendorItem, proto, vendor), reader->Weight()));
+            protos.push_back(proto);
+            chosenItems.push_back(vendorItem);
+        }
+        if (offers.empty())
+            return;
+
+        if (!visit.kept)
+            visit.kept = KeptForNeeds(botAI);
+
+        uint64 const spendable = AuctionRules::Spendable(bot->GetMoney(), *visit.kept, 0);
+        std::size_t const best = GearWorth::BestBuy(offers, 0, spendable);
+        if (best == GearWorth::NO_OFFER)
+            return;
+
+        GearWorth::Offer const& offer = offers[best];
+        if (!BuyItem(tItems, vendorguid, protos[best], chosenItems[best]))
+        {
+            visit.failed.push_back(offer.item);
+            continue;
+        }
+
+        visit.upgraded = true;
+        if (WorldLog::Active())
+            LogGearOffer(bot, "buy", "under_worth", offer, spendable);
+        return;
     }
 }
 

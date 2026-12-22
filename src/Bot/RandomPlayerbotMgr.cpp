@@ -35,6 +35,7 @@
 #include "LFGMgr.h"
 #include "LadderMgr.h"
 #include "LifecycleRules.h"
+#include "LoadoutGrantRules.h"
 #include "LoadoutRules.h"
 #include "LoadoutStore.h"
 #include "LoadoutSwap.h"
@@ -3331,10 +3332,12 @@ void RandomPlayerbotMgr::CopyEventLocked(BotEventCache& cache, std::string const
 
     CachedEvent const& e = it->second;
 
-    // remove expired events; a bot's talent build and its loadouts stamps never expire (loadouts WLO2)
+    // remove expired events; a bot's talent build, its loadouts stamps (loadouts WLO2) and a test server's PvP spent
+    // totals (WLO.15) never expire
     if (e.validIn && (NowSeconds() - e.lastChangeTime) >= e.validIn && event != "specNo" && event != "specLink" &&
         event != "pvpSpecNo" && event != LoadoutRules::SecondGroupEvent && event != LoadoutRules::StampEvent[0] &&
-        event != LoadoutRules::StampEvent[1])
+        event != LoadoutRules::StampEvent[1] && event != LoadoutGrantRules::SpentEvent[0] &&
+        event != LoadoutGrantRules::SpentEvent[1])
     {
         cache.events.erase(it);
         return;

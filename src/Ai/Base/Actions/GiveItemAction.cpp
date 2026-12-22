@@ -7,9 +7,28 @@
 #include "GiveItemAction.h"
 
 #include "EventLogFormat.h"
+#include "ItemOfferRules.h"
 #include "PartyMemberWithoutItemValue.h"
 #include "Playerbots.h"
 #include "WorldLog.h"
+
+namespace
+{
+// NQ28 and WI21f2: a conjured item moved to a member as a trade would move it, and the receiver's upkeep row
+void HandOver(Player* bot, Player* receiver, Item* give, ItemPosCountVec const& dest, std::string_view word)
+{
+    // Read before the move: the item may merge into the receiver's own stack and be gone
+    uint32 const entry = give->GetEntry();
+    float const count = static_cast<float>(give->GetCount());
+
+    bot->MoveItemFromInventory(give->GetBagSlot(), give->GetSlot(), true);
+    give->SetOwnerGUID(receiver->GetGUID());
+    receiver->MoveItemToInventory(dest, give, true);
+
+    WorldLog::Decision(receiver, WorldLogFormat::DecisionKind::Upkeep, "given", "conjured", count, {{word, count}},
+                       entry);
+}
+}  // namespace
 
 bool GiveItemAction::Execute(Event /*event*/)
 {
@@ -35,16 +54,7 @@ bool GiveItemAction::Execute(Event /*event*/)
     if (!give)
         return false;
 
-    // Read before the move: the item may merge into the receiver's own stack and be gone
-    uint32 const entry = give->GetEntry();
-    float const count = static_cast<float>(give->GetCount());
-
-    bot->MoveItemFromInventory(give->GetBagSlot(), give->GetSlot(), true);
-    give->SetOwnerGUID(receiver->GetGUID());
-    receiver->MoveItemToInventory(dest, give, true);
-
-    WorldLog::Decision(receiver, WorldLogFormat::DecisionKind::Upkeep, "given", "conjured", count,
-                       {{kind == Planner::UpkeepStock::Food ? "food" : "water", count}}, entry);
+    HandOver(bot, receiver, give, dest, kind == Planner::UpkeepStock::Food ? "food" : "water");
     return true;
 }
 
@@ -53,3 +63,25 @@ bool GiveItemAction::isUseful() { return GetTarget() != nullptr; }
 Unit* GiveFoodAction::GetTarget() { return AI_VALUE(Unit*, "party member without food"); }
 
 Unit* GiveWaterAction::GetTarget() { return AI_VALUE(Unit*, "party member without water"); }
+
+bool GiveHealthstoneAction::Execute(Event /*event*/)
+{
+    Unit* target = GetTarget();
+    Player* receiver = target ? target->ToPlayer() : nullptr;
+    Item* give = Handout::Stone(botAI);
+    if (!receiver || !give)
+        return false;
+
+    ItemPosCountVec dest;
+    if (receiver->GetItemCountWithLimitCategory(ItemUse::HEALTHSTONE_LIMIT_CATEGORY) ||
+        receiver->CanUseItem(give->GetTemplate()) != EQUIP_ERR_OK ||
+        receiver->CanStoreItem(NULL_BAG, NULL_SLOT, dest, give, false) != EQUIP_ERR_OK)
+        return false;
+
+    HandOver(bot, receiver, give, dest, "healthstone");
+    return true;
+}
+
+bool GiveHealthstoneAction::isUseful() { return GetTarget() != nullptr; }
+
+Unit* GiveHealthstoneAction::GetTarget() { return AI_VALUE(Unit*, "party member without healthstone"); }

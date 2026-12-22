@@ -147,9 +147,6 @@ void AddBankMail(PlayerbotAI* botAI, Player* bot, float reachYards, WorldTravel:
     snapshot.MailWaiting = known.mail.waiting;
     snapshot.MailDefaultWorth = sPlayerbotAIConfig.BankMail.MailDefaultWorthCopper;
     snapshot.MailExpectedCopper = known.mail.expectedCopper;
-    snapshot.BankDueCount = due.count;
-    snapshot.BankDueWorth = due.worth;
-    snapshot.BankDepositSlots = std::min<uint32>(carried, known.bank.freeSlots);
     // The bag stock's gain over a vendor, as SellableSlots' refresh just decided it at this level (WA3b)
     bool const gainKnown = known.bank.carried.level == bot->GetLevel();
     WantedRead const wanted = WantedWorthOf(botAI, bot);
@@ -158,12 +155,18 @@ void AddBankMail(PlayerbotAI* botAI, Player* bot, float reachYards, WorldTravel:
     BankMail::UnspentNow const now{bot->GetLevel(),    WorldTravel::FreeGeneralSlots(bot),
                                    known.mail.waiting, known.mail.expectedCopper,
                                    gainKnown,          gainKnown ? known.bank.carried.auctionGain : 0,
-                                   wanted.worth,       wanted.spendable};
+                                   wanted.worth,       wanted.spendable,
+                                   due.count,          std::min<uint32>(carried, known.bank.freeSlots)};
     BankMail::UnspentOffer const counts = BankMail::CountedOffer(
         known.unspent, now, {known.mail.seenCopper, gainKnown ? known.bank.carried.auctionGain : 0, wanted.worth});
     snapshot.MailSeenCopper = counts.seenCopper;
     snapshot.AuctionStockWorth = counts.stockGain;
     snapshot.AuctionWantedWorth = counts.wantedWorth;
+    // EC43: a bank visit that moved nothing leaves the due items and the deposit slots out until room or the due list
+    // grows
+    snapshot.BankDueCount = counts.bankHeld ? 0 : due.count;
+    snapshot.BankDueWorth = counts.bankHeld ? 0 : due.worth;
+    snapshot.BankDepositSlots = counts.bankHeld ? 0 : std::min<uint32>(carried, known.bank.freeSlots);
     // Strength SG7: the buy trip claims the auctioneer at a typical upgrade's price for the bot's level, read from the
     // market now; at least a copper, so the ordered stop joins while the market knows no price for the band
     if (strengthGear)
@@ -189,7 +192,7 @@ void AddBankMail(PlayerbotAI* botAI, Player* bot, float reachYards, WorldTravel:
     // (SERVICE_TOWN), and the banker when its reagents lie in the bank. noauction (AH20): no auctioneer joins for the
     // run either (a craft without a station then has no town, no_town); a station run still takes its bank units
     WorldTravel::CraftLine const& line = snapshot.Craft.Line;
-    bool const run = line.LagPoints && line.Recipe && line.Known;
+    bool const run = line.LagPoints && line.Recipe && WorldTravel::KnownOnTrip(snapshot);
     bool const town = run && TestConstraints::AuctionStopsOffered(botAI->testConstraints);
     bool const townBank = run && std::any_of(line.Reagents.begin(), line.Reagents.end(),
                                              [](WorldTravel::CraftReagent const& unit) { return unit.Bank > 0; });

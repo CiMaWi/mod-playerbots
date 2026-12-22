@@ -164,6 +164,10 @@ void NoteSickOpen(PlayerbotAI* botAI, bool open);
 // Questing-3 QT8: the bot's goal is the quest route and its newest plan built that route for a sick bot, of hand-ins
 // and takes in its safe area only (Goals::RoutePlan::safeVisits): a DO_QUEST then runs one of those orders. O(1)
 bool SafeRouteRuns(PlayerbotAI* botAI);
+// Economy EC11 (NR.4): the bot's goal is a gathering lap or a fishing trip and its newest plan is a sick bot's whose
+// best option passed the sick gate (Goals::Ranked::sickGoal, Goals::GatherNode::safe): a DO_GATHER or DO_FISH then
+// runs that goal. O(1)
+bool SafeGatherRuns(PlayerbotAI* botAI);
 // NR3 (NR.4), map thread: the safe areas a sick bot stands in, and whether its walk to a place stays in one of them
 // (Upkeep::SafeLeg on foot; the place's zone and area from the map). For a sick bot's trip, a few stops per start.
 // The bot's own areas carry its roads (awareness AW38c): at most Upkeep::SICK_ROAD_HUBS route searches a call
