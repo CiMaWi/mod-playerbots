@@ -374,7 +374,8 @@ bool CheckMountStateAction::Mount()
 
 void CheckMountStateAction::StopForCast() const
 {
-    if (Steering::Refuses(botAI))
+    // No mount cast starts in water, so a swimming bot swims on
+    if (Steering::Refuses(botAI) || bot->IsInWater())
         return;
     // A follow would set the bot off again under the cast
     if (bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE)
@@ -387,9 +388,12 @@ void CheckMountStateAction::HoldForCast(uint32 spellId) const
 {
     SpellInfo const* const spellInfo = sSpellMgr->GetSpellInfo(spellId);
     uint32 const holdMs = MountRules::HoldMs(spellInfo ? spellInfo->CalcCastTime(bot) : 0);
-    if (holdMs)
-        AI_VALUE(LastMovement&, "last movement")
-            .Set(bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), bot->GetOrientation(),
+    LastMovement& last = AI_VALUE(LastMovement&, "last movement");
+    // A stronger move's hold stays
+    bool const held =
+        last.priority > MovementPriority::MOVEMENT_NORMAL && last.lastdelayTime + last.msTime > getMSTime();
+    if (holdMs && !held)
+        last.Set(bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), bot->GetOrientation(),
                  holdMs, MovementPriority::MOVEMENT_NORMAL);
 }
 

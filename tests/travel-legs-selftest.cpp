@@ -1222,8 +1222,6 @@ void CheckFlyLegMountOwner()
           "fly owner: a moving or sitting bot settles first (uncounted), then a free bot casts (a real try)");
 }
 
-// An indoor landing (WU11b, Golyn at Garadar's inn): checked once near the end, the landing moves to the outdoor
-// point nearest to it back along the flight, the descent point before it, and a walk leg in to the planned end follows
 // A mount cast that fails is noticed (consolidation 3 CN8e): the next mount is asked, and after a try without a cast
 // the next one waits
 void CheckMountTries()
@@ -1266,6 +1264,8 @@ void CheckMountTries()
           "mount: the bot's moves wait for the cast and a margin, never long, not for an instant form");
 }
 
+// An indoor landing (WU11b, Golyn at Garadar's inn): checked once near the end, the landing moves to the outdoor
+// point nearest to it back along the flight, the descent point before it, and a walk leg in to the planned end follows
 void CheckLanding()
 {
     Trip trip = StartedTrip({FlyLeg()}, 0);
