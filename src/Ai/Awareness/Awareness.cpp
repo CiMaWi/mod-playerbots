@@ -1316,19 +1316,6 @@ Picture const& Read(PlayerbotAI* botAI, bool strict)
     return store.picture;
 }
 
-std::uint64_t FightsWhom(Player* bot, Unit* unit) { return FightsGuidOf(bot, unit); }
-
-Picture const* OpenWorldPicture(PlayerbotAI* botAI)
-{
-    Store const* const store = botAI->awareness.get();
-    Player const* const bot = botAI->GetBot();
-    if (!store || !store->built || !bot || !bot->IsInWorld() || bot->GetMap()->Instanceable() ||
-        !AwarenessRules::IsFresh(getMSTimeDiff(store->picture.builtMs, getMSTime()),
-                                 bot->IsInCombat() || !bot->IsAlive()))
-        return nullptr;
-    return &store->picture;
-}
-
 // The search's walkable test of one candidate from the centre; `ground` gets the map's height there
 bool WalkableFrom(Player* bot, Position const& centre, AwarenessRules::Spot const& spot, float& ground)
 {
@@ -1444,6 +1431,19 @@ constexpr char const* SAFE_USAGE =
 // The search's largest radius: the centre and 6 rings fill CANDIDATES_MAX
 constexpr float SAFE_RADIUS_MAX = 6.0f * AwarenessRules::RING_STEP_YARDS;
 }  // namespace
+
+std::uint64_t FightsWhom(Player* bot, Unit* unit) { return FightsGuidOf(bot, unit); }
+
+Picture const* OpenWorldPicture(PlayerbotAI* botAI)
+{
+    Store const* const store = botAI->awareness.get();
+    Player const* const bot = botAI->GetBot();
+    if (!store || !store->built || !bot || !bot->IsInWorld() || bot->GetMap()->Instanceable() ||
+        !AwarenessRules::IsFresh(getMSTimeDiff(store->picture.builtMs, getMSTime()),
+                                 bot->IsInCombat() || !bot->IsAlive()))
+        return nullptr;
+    return &store->picture;
+}
 
 Picture const& Look(PlayerbotAI* botAI) { return Read(botAI, false); }
 
