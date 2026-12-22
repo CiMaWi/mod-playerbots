@@ -238,7 +238,7 @@ bool MakeRoomForLoot(Player* bot, AiObjectContext* context, ItemTemplate const* 
 }
 }  // namespace
 
-bool LootRoom::MakeRoomFor(PlayerbotAI* botAI, uint32 itemId, uint32 count)
+bool LootRoom::MakeRoomFor(PlayerbotAI* botAI, uint32 itemId, uint32 count, uint32* destroyed)
 {
     Player* bot = botAI->GetBot();
     ItemPosCountVec dest;
@@ -252,6 +252,8 @@ bool LootRoom::MakeRoomFor(PlayerbotAI* botAI, uint32 itemId, uint32 count)
     int32 const victim = FindVictim(botAI, context, items, input);
     if (victim == WorldTravel::NO_VICTIM)
         return false;
+    if (destroyed)
+        *destroyed = items[victim]->GetEntry();
     DestroyVictim(botAI, context, items[victim], input.VictimWorth);
     dest.clear();
     return bot->CanStoreNewItem(INVENTORY_SLOT_BAG_0, NULL_SLOT, dest, itemId, count) == EQUIP_ERR_OK;

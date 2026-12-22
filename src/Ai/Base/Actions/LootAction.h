@@ -30,8 +30,8 @@ namespace LootRoom
 uint32 WorthOf(PlayerbotAI* botAI, Market::View const& market, ItemTemplate const* proto, uint32 count, bool soulbound);
 
 // Makes room for one item that must fit: the item worth least goes (a destroyed_for_space row); quest items, upgrades
-// and the kept stock stay. True when count of itemId can be stored now
-bool MakeRoomFor(PlayerbotAI* botAI, uint32 itemId, uint32 count = 1);
+// and the kept stock stay. True when count of itemId can be stored now; destroyed gets the entry given up, if any
+bool MakeRoomFor(PlayerbotAI* botAI, uint32 itemId, uint32 count = 1, uint32* destroyed = nullptr);
 }  // namespace LootRoom
 
 class LootAction : public MovementAction
