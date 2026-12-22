@@ -77,6 +77,7 @@ enum class Mutant : std::uint8_t
     TiesByOrder,
     VelocityFromPlaces,
     ChaserStraight,
+    WaitsForAnyChaser,
     NoLapse,
     NoClock,
     LastWorld,
@@ -724,13 +725,32 @@ inline bool Chases(Unit const& unit)
     return chases;
 }
 
+constexpr float CLOSING_COS = 0.5f;  // a move within 60 degrees of the way to the bot closes on it
+
+// Whether an entry's track lets its unit close on the bot. Where the bot wants to be near the unit only one that comes
+// now does: an enemy that targets the bot may stand and cast, run from it, or wait for it as it waits for the enemy
+inline bool AnchorChases(Entry const& entry, Unit const& unit, Point bot)
+{
+    if (!Chases(unit))
+        return false;
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::WaitsForAnyChaser)
+        return true;
+#endif
+    if (entry.kind != Kind::Within || entry.anchor != Anchor::Unit)
+        return true;
+    Point const way = Sub(bot, Point{unit.x, unit.y});
+    Point const velocity = Velocity(unit);
+    return unit.moving && Dot(way, velocity) > CLOSING_COS * Length(way) * Length(velocity);
+}
+
 // A unit's predicted places (§6.2): along its velocity, or, when it targets the bot, closing on the bot's predicted
 // place at its allowed speed and stopping where its chase ends (invariant 6). Not at its strike reach: the engine's
 // chaser comes on to its hitboxes, so a keep-out of the strike reach would never look broken (AS5d's hold-range)
-inline void UnitTrack(Unit const& unit, Point const* bot, Point* track)
+inline void UnitTrack(Unit const& unit, Point const* bot, Point* track, bool chases)
 {
     track[0] = {unit.x, unit.y};
-    if (Chases(unit))
+    if (chases)
     {
         float const stride = unit.allowedSpeed * INTERVAL_SECONDS;
         for (std::size_t k = 1; k <= INTERVALS; ++k)
@@ -747,6 +767,11 @@ inline void UnitTrack(Unit const& unit, Point const* bot, Point* track)
         track[k] = Add(track[0], Scale(velocity, static_cast<float>(k) * INTERVAL_SECONDS));
 }
 
+inline void UnitTrack(Unit const& unit, Point const* bot, Point* track)
+{
+    UnitTrack(unit, bot, track, Chases(unit));
+}
+
 inline void AnchorTrack(Prepared const& p, std::size_t e, Point const* bot, Point* track)
 {
     Entry const& entry = p.entries[e];
@@ -756,7 +781,8 @@ inline void AnchorTrack(Prepared const& p, std::size_t e, Point const* bot, Poin
             track[k] = {entry.x, entry.y};
         return;
     }
-    UnitTrack(p.units[p.unitOf[e]], bot, track);
+    Unit const& unit = p.units[p.unitOf[e]];
+    UnitTrack(unit, bot, track, AnchorChases(entry, unit, bot[0]));
     if (entry.anchor == Anchor::Offset)
         for (std::size_t k = 0; k <= INTERVALS; ++k)
             track[k] = Add(track[k], p.offsets[e]);
@@ -859,7 +885,7 @@ inline void StopBreaks(Prepared const& p, std::size_t candidate, std::size_t ran
                 out[s] += value;
             continue;
         }
-        if (entry.anchor != Anchor::Point && Chases(p.units[p.unitOf[e]]))
+        if (entry.anchor != Anchor::Point && AnchorChases(entry, p.units[p.unitOf[e]], bot[0]))
         {
             std::array<Point, INTERVALS + 1> stopped;
             for (std::size_t s = 1; s <= STOPS; ++s)
@@ -1601,7 +1627,7 @@ inline WobbleCut WobbleText(char* out, std::size_t cap, std::uint8_t a, std::uin
             if (entry.anchor == Anchor::Offset)
                 place = Add(place, p.offsets[e]);
             velocity = Velocity(unit);
-            chases = Chases(unit);
+            chases = AnchorChases(entry, unit, Point{p.bot.x, p.bot.y});
         }
         int size = std::snprintf(part.data(), part.size(), "; %u%c %.1f/%.1f r%.1f", static_cast<unsigned>(entry.rank),
                                  entry.kind == Kind::FartherThan ? 'o' : 'i', place.x - p.bot.x, place.y - p.bot.y,
