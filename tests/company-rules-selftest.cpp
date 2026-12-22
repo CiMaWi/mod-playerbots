@@ -1579,6 +1579,10 @@ void AimRules()
     Check(!PersonInviteOpen(2, true, false), "invite: a battleground queue declines");
     Check(PersonInviteOpen(2, true, true), "invite: a guild mate's invitation passes the queue");
     Check(!PersonInviteOpen(0, true, true), "invite: permission 0 declines a guild mate too");
+    // F-U4: the answer to a person is said when it is a decline, or a take that joined (an expired or cancelled
+    // invitation joins nothing: the bot does not tell the person it joined)
+    Check(AnswerSaid(true, true) && !AnswerSaid(true, false), "answer: a take is said only once the bot joined");
+    Check(AnswerSaid(false, false) && AnswerSaid(false, true), "answer: a decline is said as it is");
 
     Book book;
     Check(book.Set(MakeCompany(7, 9, {Kind::Questing, 0}), 100) == Book::Result::Ok, "aim: a company is set");

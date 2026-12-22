@@ -634,6 +634,17 @@
             "success": "group-purpose: \\d+ passed, 0 failed"
         },
         {
+            "file": "person-invites-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness",
+                "tests/stubs/guid"
+            ],
+            "success": "person-invites: \\d+ passed, 0 failed"
+        },
+        {
             "file": "company-rules-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",

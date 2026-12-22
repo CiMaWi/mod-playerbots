@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <mutex>
 #include <optional>
 #include <unordered_map>
@@ -24,7 +25,9 @@
 // an invitee already in a group of bots) with what the bot's map thread may not read of the person: its level, its
 // group's seats, the quests in its log and how well the bot knows it (FriendMgr::Knows). The bot's next plan takes it
 // and prices it (CompanyRules::Price, PlannerService's AnswerPersonInvite); one left unanswered past BOUND_MS is
-// declined `busy`. One invitation per bot: a newer one replaces it. Thread-safe; one atomic load while none is held
+// declined `busy`. One invitation per bot: a newer one replaces it. A bot that logs out leaves its note: the next
+// late-check of another bot that finds none for itself drops the notes older than twice the bound (at most one sweep
+// per bound), so the table does not stay non-empty. Thread-safe; one atomic load while none is held
 class PersonInvites
 {
 public:
@@ -74,12 +77,28 @@ public:
             return std::nullopt;
         std::lock_guard<std::mutex> guard(_lock);
         auto const found = _notes.find(bot);
-        if (found == _notes.end() || nowMs - found->second.atMs < BOUND_MS)
+        if (found == _notes.end())
+        {
+            Prune(nowMs);
+            return std::nullopt;
+        }
+        if (nowMs - found->second.atMs < BOUND_MS)
             return std::nullopt;
         return TakeLocked(bot);
     }
 
 private:
+    // The notes nobody answered for twice the bound (their bot is gone); the lock is held
+    void Prune(uint32_t nowMs)
+    {
+        if (nowMs - _prunedMs < BOUND_MS)
+            return;
+        _prunedMs = nowMs;
+        for (auto it = _notes.begin(); it != _notes.end();)
+            it = nowMs - it->second.atMs >= 2 * BOUND_MS ? _notes.erase(it) : std::next(it);
+        _count.store(static_cast<uint32_t>(_notes.size()), std::memory_order_release);
+    }
+
     std::optional<Note> TakeLocked(uint32_t bot)
     {
         auto const found = _notes.find(bot);
@@ -93,6 +112,7 @@ private:
 
     std::atomic<uint32_t> _count{0};
     std::mutex _lock;
+    uint32_t _prunedMs = 0;  // when the last sweep ran
     std::unordered_map<uint32_t, Note> _notes;
 };
 

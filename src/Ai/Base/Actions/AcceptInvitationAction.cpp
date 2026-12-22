@@ -147,7 +147,8 @@ bool AcceptInvitationAction::AnswerPerson(PlayerbotAI* botAI, ObjectGuid inviter
         inviter->SendDirectMessage(&data);
         bot->UninviteFromGroup();
     }
-    StarterMgr::Instance().OnAnswer(bot, inviter, reply);
+    if (CompanyRules::AnswerSaid(take, joined))
+        StarterMgr::Instance().OnAnswer(bot, inviter, reply);
     return joined;
 }
 

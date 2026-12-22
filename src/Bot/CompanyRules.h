@@ -204,6 +204,10 @@ inline bool PersonInviteOpen(int32_t permission, bool bgQueued, bool sameGuild)
     return permission > 0 && (!bgQueued || sameGuild);
 }
 
+// Whether the bot tells the person its answer (StarterMgr::OnAnswer): a decline always, a take only once the bot
+// joined. A take of an invitation that expired or was cancelled joins nothing and says nothing
+inline bool AnswerSaid(bool take, bool joined) { return !take || joined; }
+
 // PurposeEnded: the group's own purpose ended or returned (a dungeon's run end)
 enum class Event : uint8_t
 {
