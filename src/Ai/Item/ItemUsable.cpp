@@ -664,7 +664,7 @@ CooldownRules::Facts FactsOf(PlayerbotAI* botAI, BotUsable const& usable, SpellI
     facts.danger = std::max(fight.danger, fight.groupDanger);
     facts.fightS = fight.fightS;
     facts.effectMs = info ? static_cast<std::uint32_t>(std::max(info->GetMaxDuration(), 0)) : 0;
-    facts.skill = botAI->GetTactics().HasFullSkillAbility() ? 0 : botAI->GetPvpSkill();
+    facts.skill = botAI->GetBotSkill().Full() ? 0 : botAI->GetPvpSkill();
     facts.guid = bot->GetGUID().GetRawValue();
     facts.serial = usable.fightSerial;
     facts.caution = -usable.daring;

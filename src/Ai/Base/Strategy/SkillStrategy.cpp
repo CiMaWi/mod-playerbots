@@ -298,10 +298,7 @@ float SkillMultiplier::GetValue(Action* action)
     if (movement && positioning && !sPlayerbotAIConfig.NaturalReaction.PositioningEnable)
         return 1.0f;
 
-    if (botAI->IsSkillExempt())
-        return 1.0f;
-
-    if (sPlayerbotAIConfig.Skill.FullAbilityInPvE && !botAI->IsPvpFight())
+    if (botAI->GetBotSkill().Full())
         return 1.0f;
 
     // Delay switching, never engaging: without a live target the assist actions are how a bot starts to fight

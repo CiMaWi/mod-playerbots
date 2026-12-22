@@ -262,7 +262,7 @@ void ProfileRowPolicy::Save(uint32 guid, BotProfile const& profile)
     PlayerbotsDatabase.Execute(stmt);
 }
 
-bool BotSkill(uint32 guid, float& skill)
+bool LookupBotSkill(uint32 guid, float& skill)
 {
     std::optional<BotProfile> const profile = BotProfileMgr::instance().Find(guid);
     if (!profile || !profile->Skill)

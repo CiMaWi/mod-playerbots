@@ -11,7 +11,7 @@
 #include <atomic>
 #include <memory>
 
-#include "BotAttributes.h"
+#include "BotSkill.h"
 #include "Define.h"
 #include "NaturalReaction.h"
 #include "ObjectGuid.h"
@@ -37,27 +37,24 @@ struct PathBotState;
 struct TrackBotState;
 struct TurnBotState;
 
-// The bot's tactics (CS5 design 4.1): its skill profile, natural timing, opponent memory and the tactic states.
+// The bot's tactics (CS5 design 4.1): natural timing, opponent memory and the tactic states (the skill: BotSkill).
 // PlayerbotAI makes it in its constructor and keeps it until logout, so the pointer is never null and the world
 // thread's writers (SetPvpSkill, the GM commands) need no lock. The tactic gate itself (mask, context, counting flag)
 // stays on PlayerbotAI. Reached through PlayerbotAI::GetTactics().
 class BotTactics
 {
 public:
-    BotTactics(PlayerbotAI* botAI, Player* bot);
+    BotTactics(PlayerbotAI* botAI, Player* bot, BotSkill& botSkill);
     ~BotTactics();
     BotTactics(BotTactics const&) = delete;
     BotTactics& operator=(BotTactics const&) = delete;
 
-    // The skill profile from the bot's (new) skill: PlayerbotAI::SetPvpSkill, after it stored the skill and the first
-    // roll
-    void SetSkill(uint8 skill, uint8 firstRoll);
+    // The tactic states' numbers from the bot's (new) skill: PlayerbotAI::SetPvpSkill, after BotSkill::SetSkill
+    void SetSkill(uint8 skill);
     // The busy bot and the queue-like follow-up (G0h3-b) apply: UpdateAI's cast wait and the reaction engine (CF11)
     bool BusyModel(uint8 pvpSkill) const { return stretchOff && cadenceCombat && pvpSkill != 0; }
-    // Reaction-delay factor from the hidden skill (Playerbots.Skill.React*), cached by SetPvpSkill. 1.0 when the
-    // skill system or the factor range is off, and in PvE fights when Playerbots.Skill.FullAbilityInPvE is on.
-    // Also 1.0 where the natural cadence and the natural reaction both run (the model replaces the stretch).
-    float GetEffectiveSkillReactFactor() const;
+    // The skill's numbers live in BotSkill; these forwards keep the old names
+    float GetEffectiveSkillReactFactor() const { return botSkill.GetEffectiveSkillReactFactor(stretchOff); }  // VS15
     // Natural timing (Playerbots.Natural.Cadence.*), refreshed at each AI check: the bot is in the cadence's contexts
     // (also tracked while the cadence is off and PerfMon on, for its rows), in combat in a started match there, and
     // the cadence's faster check applies
@@ -65,44 +62,30 @@ public:
     bool IsInNaturalTimingCombat() const { return timingCombat; }
     bool IsNaturalCadenceActive() const { return cadenceCombat; }
     bool IsSkillStretchOff() const { return stretchOff; }
-    // The stagger the engine adds to the bot's next AI check (YieldThread's CheckStaggerMs at the stagger set now)
-    uint32 GetCheckStaggerMs() const;
+    uint32 GetCheckStaggerMs() const { return botSkill.GetCheckStaggerMs(); }  // VS15
     // At each AI check, by the bot's own update, with the check's one context probe (kept for UpdateAIInternal's
     // store of the tactic context, GetCheckProbe); O(1): the match status
     void RefreshNaturalTiming(TacticContext context);
     TacticContext GetCheckProbe() const { return checkProbe; }
-    // Skill knob 2, noticing (Playerbots.Skill.Notice*, SkillStrategy): chance to miss a window and longest notice
-    // delay from the hidden skill, cached by SetPvpSkill; both 0 when the knob is off.
-    uint32 GetSkillNoticeMissPercent() const { return skillNoticeMissPercent; }
-    uint32 GetSkillNoticeDelayMs() const { return skillNoticeDelayMs; }
-    // Natural reaction (Playerbots.Natural.Reaction.*, NaturalReaction.h): ln(median) and spread of the bot's reaction
-    // time, cached by SetPvpSkill for every skilled bot (read only while the option is on)
-    ReactionState const& GetReactionState() const { return reactionState; }
-    // G0h3's reaction types: the choice, load, ease, think, anticipation and queue prices from the bot's attributes,
-    // cached by SetPvpSkill (all 0 at skill 0)
-    ReactionTypeState const& GetReactionTypes() const { return reactionTypes; }
+    uint32 GetSkillNoticeMissPercent() const { return botSkill.GetSkillNoticeMissPercent(); }  // VS15
+    uint32 GetSkillNoticeDelayMs() const { return botSkill.GetSkillNoticeDelayMs(); }          // VS15
+    ReactionState const& GetReactionState() const { return botSkill.GetReactionState(); }      // VS15
+    ReactionTypeState const& GetReactionTypes() const { return botSkill.GetReactionTypes(); }  // VS15
     // What the bot saw its enemies cast and cancel in the current match (DT.12; bounded), and its own cast and GCD
     // ends for the queue-like follow-up and the busy-bot rules (G0h3-b). The bot's own update only.
     OpponentMemory& GetOpponentMemory() { return opponentMemory; }
     ReactionBusyState& GetReactionBusy() { return reactionBusy; }
-    // Full ability for the tactic gate: skill 0, PvE with Playerbots.Skill.FullAbilityInPvE, or exempt
-    bool HasFullSkillAbility();
-    // The tactic gate (TacticGate.h), cached by SetPvpSkill: enabled here (mask and scope), known at the bot's skill
-    // and used in the current window. Later tactics call this, then NoteTacticUse when they act.
+    bool HasFullSkillAbility() { return botSkill.Full(); }  // VS15
+    // The tactic gate (TacticGate.h, BotSkill): enabled here (mask and scope), known at the bot's skill and used in the
+    // current window. Later tactics call this, then NoteTacticUse when they act.
     bool TacticActive(TacticId id);
-    TacticGateState const& GetTacticGate() const { return tacticGate; }
-    // Effort 0-100 (100 = tries everything) and style traits 0-100 (50 = neutral), hidden like the skill
-    uint8 GetSkillEffort() { return HasFullSkillAbility() ? SKILL_GATE_FULL : tacticGate.Effort; }
-    uint8 GetSkillStyle(SkillStyleTrait trait) const { return tacticGate.Style[static_cast<uint32>(trait)]; }
-    // Attributes (Playerbots.Skill.Attributes.*, BotAttributes.h): eight abilities on the skill's 1-99 scale and four
-    // traits (0-100, 50 neutral) drawn from the skill and the guid hash, cached by SetPvpSkill (abilities 0 and traits
-    // 50 at skill 0). With the defaults every ability is the skill. Hidden like the skill: GM commands, records only.
-    BotAttributeValues const& GetAttributes() const { return attributes; }
-    uint8 GetAttribute(BotAttribute attribute) const { return attributes.Get(attribute); }
-    // Lab copies (G0j-b): the guid whose hashes draw the attributes and the tactic gate (0 = the bot's own). Set on the
-    // world thread, then SetPvpSkill with the template's skill.
-    uint32 GetAttributeTemplate() const { return attributeTemplate; }
-    void SetAttributeTemplate(uint32 templateGuid) { attributeTemplate = templateGuid; }
+    TacticGateState const& GetTacticGate() const { return botSkill.GetTacticGate(); }                // VS15
+    uint8 GetSkillEffort() { return botSkill.GetSkillEffort(); }                                     // VS15
+    uint8 GetSkillStyle(SkillStyleTrait trait) const { return botSkill.GetSkillStyle(trait); }       // VS15
+    BotAttributeValues const& GetAttributes() const { return botSkill.GetAttributes(); }             // VS15
+    uint8 GetAttribute(BotAttribute attribute) const { return botSkill.GetAttribute(attribute); }    // VS15
+    uint32 GetAttributeTemplate() const { return botSkill.GetAttributeTemplate(); }                  // VS15
+    void SetAttributeTemplate(uint32 templateGuid) { botSkill.SetAttributeTemplate(templateGuid); }  // VS15
     // A tactic fired: counted per tactic and context for .playerbots tactics stats
     void NoteTacticUse(TacticId id) const;
     // The tactic states below are made at first use, their numbers from the bot's skill (SetSkill recomputes the
@@ -163,7 +146,7 @@ public:
 
 private:
     // PlayerbotAI reads and writes the state in place where its own control flow decides (CS16e kept these):
-    // UpdateAI's timing flags, queued check (reactionTypes, reactionBusy) and an own cast's end, CanCastSpell's
+    // UpdateAI's timing flags, queued check (reactionBusy) and an own cast's end, CanCastSpell's
     // cyclone chain (ccState), CastSpell's focus selection (focusState) and GetReactDelay (cadenceCombat)
     friend class PlayerbotAI;
 
@@ -173,19 +156,14 @@ private:
 
     PlayerbotAI* const botAI;
     Player* const bot;
+    BotSkill& botSkill;
     TacticContext checkProbe = TacticContext::Pve;  // the context probe of the bot's last AI check
-    float skillReactFactor = 1.0f;
-    uint32 skillNoticeMissPercent = 0;
-    uint32 skillNoticeDelayMs = 0;
-    ReactionState reactionState;
-    ReactionTypeState reactionTypes;
     OpponentMemory opponentMemory;
     ReactionBusyState reactionBusy;
     bool timingScope = false;
     bool timingCombat = false;
     bool cadenceCombat = false;
     bool stretchOff = false;
-    TacticGateState tacticGate = ComputeTacticGate(TacticGateParams(), {}, 0, 0);
     std::unique_ptr<FocusBotState> focusState;          // made at first use (GetFocusState); complete in BotTactics.cpp
     std::unique_ptr<CcBotState> ccState;                // made at first use (GetCcState); complete in BotTactics.cpp
     std::unique_ptr<InterruptBotState> interruptState;  // made at first use (GetInterruptState); the same
@@ -198,8 +176,6 @@ private:
     std::unique_ptr<KiteBotState> kiteState;            // the same (GetKiteState)
     std::unique_ptr<DrinkBotState> drinkState;          // the same (GetDrinkState)
     std::unique_ptr<JumpBotState> jumpState;            // the same (GetJumpState)
-    BotAttributeValues attributes = ComputeBotAttributes(BotAttributeParams(), SkillDistributionParams(), 0, 0, 0);
-    uint32 attributeTemplate = 0;
     std::atomic<uint32> fightEnemyCount{0};
     std::array<std::atomic<uint64>, TACTIC_FIGHT_ENEMIES_MAX> fightEnemies{};
 };

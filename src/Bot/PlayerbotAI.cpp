@@ -34,6 +34,7 @@
 #include "BotStepRows.h"
 #include "EquipPushRecord.h"
 #include "BotRpgState.h"
+#include "BotSkill.h"
 #include "BotTactics.h"
 #include "BotTacticsInternal.h"
 #include "BotTravel.h"
@@ -393,7 +394,8 @@ PlayerbotAI::PlayerbotAI()
       security(nullptr),
       engineMemory(rpgState->engineMemory),
       engineDropMarks(rpgState->engineDropMarks),
-      tactics(std::make_unique<BotTactics>(this, nullptr)),
+      botSkill(std::make_unique<BotSkill>(this, nullptr)),
+      tactics(std::make_unique<BotTactics>(this, nullptr, *botSkill)),
       botTravel(std::make_unique<BotTravel>(this, nullptr))
 {
     for (uint8 i = 0; i < BOT_STATE_MAX; i++)
@@ -419,7 +421,8 @@ PlayerbotAI::PlayerbotAI(Player* bot)
       security(bot),  // reorder args - whipowill
       engineMemory(rpgState->engineMemory),
       engineDropMarks(rpgState->engineDropMarks),
-      tactics(std::make_unique<BotTactics>(this, bot)),
+      botSkill(std::make_unique<BotSkill>(this, bot)),
+      tactics(std::make_unique<BotTactics>(this, bot, *botSkill)),
       botTravel(std::make_unique<BotTravel>(this, bot))
 {
     if (!bot->isTaxiCheater() && HasCheat((BotCheatMask::taxi)))
@@ -812,7 +815,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         uint32 const checkMs = GetReactDelay();
         uint64 const guid = bot->GetGUID().GetCounter();
         uint32 const regular = checkMs + CheckStaggerMs(guid, checkStaggerMs);
-        uint32 const draw = QueueDrawMs(tactics->reactionTypes, SplitMix64((guid << 32) ^ (nowMs + remainingMs)));
+        uint32 const draw = QueueDrawMs(botSkill->GetReactionTypes(), SplitMix64((guid << 32) ^ (nowMs + remainingMs)));
         uint32 const delay = QueueCheckDelayMs(remainingMs, regular, draw);
         if (delay >= regular)
         {

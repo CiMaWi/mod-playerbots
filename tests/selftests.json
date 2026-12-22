@@ -231,10 +231,22 @@
             "success": "attack-door selftest: \\d+ passed, 0 failed"
         },
         {
+            "file": "bot-skill-selftest.cpp",
+            "includes": [
+                "src/Bot",
+                "src/Bot/Skill",
+                "src/Bot/Tactics",
+                "src/Util",
+                "{core}/src/common"
+            ],
+            "success": "bot-skill selftest: \\d+ passed, 0 failed"
+        },
+        {
             "file": "cast-break-selftest.cpp",
             "includes": [
                 "src/Bot",
                 "src/Bot/Engine",
+                "src/Bot/Skill",
                 "src/Bot/Tactics",
                 "src/Util",
                 "{core}/src/common"
@@ -364,6 +376,7 @@
                 "src/Ai/World/Pvp",
                 "src/Ai/World/Rpg",
                 "src/Bot/Debug",
+                "src/Bot/Skill",
                 "src/Bot/Tactics",
                 "{core}/src/common"
             ],
@@ -397,9 +410,9 @@
                 "src/Bot/Tactics/NaturalCastConfig.cpp",
                 "src/Bot/Tactics/NaturalMoveConfig.cpp",
                 "src/Bot/Tactics/NaturalPathConfig.cpp",
-                "src/Bot/Tactics/NaturalReactionConfig.cpp",
+                "src/Bot/Skill/NaturalReactionConfig.cpp",
                 "src/Bot/Tactics/NaturalTurnConfig.cpp",
-                "src/Bot/Tactics/SkillConfig.cpp",
+                "src/Bot/Skill/SkillConfig.cpp",
                 "src/Bot/Tactics/TacticScope.cpp",
                 "src/Bot/Tactics/TacticsConfig.cpp"
             ],
@@ -1518,6 +1531,7 @@
             "file": "tactics-selftest.cpp",
             "includes": [
                 "src/Bot",
+                "src/Bot/Skill",
                 "src/Bot/Tactics",
                 "src/Util",
                 "{core}/src/common"
