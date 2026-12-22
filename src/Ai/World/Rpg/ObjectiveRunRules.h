@@ -54,11 +54,13 @@ struct RunFacts
     std::optional<std::uint8_t> owner;  // by the bar inside the radius, else by what the zone shows
     bool locked{false};
     bool switchedOff{false};  // world PvP or the area went off
+    bool grouped{false};      // in the group of a person without the flag
     std::uint32_t deaths{0};
     std::uint32_t walkMs{0};   // since it set out to this point
     std::uint32_t stillMs{0};  // inside, since the bar last moved the bot's way
     std::uint32_t visitMs{0};
     std::uint32_t stayMs{0};  // the visit's length; 0: none (an ordered visit ends by its work)
+    std::uint32_t wayMs{0};   // the time its way may take; 0: RunTuning::setOutMs
 };
 
 // The rules in order: what makes the visit senseless, the point's result, its limits, then the way
@@ -67,6 +69,8 @@ inline Verdict Judge(RunFacts const& run, RunTuning const& tuning = {})
     using StatusEnd::Outcome;
     if (run.switchedOff)
         return {Step::End, Outcome::Abandoned, "off"};
+    if (run.grouped)
+        return {Step::End, Outcome::Abandoned, "grouped"};
     if (run.deaths >= tuning.maxDeaths)
         return {Step::End, Outcome::Abandoned, "deaths"};
     if (run.owner && *run.owner == run.side)
@@ -76,11 +80,17 @@ inline Verdict Judge(RunFacts const& run, RunTuning const& tuning = {})
     if (run.stayMs && run.visitMs >= run.stayMs)
         return {Step::End, Outcome::TimedOut, "stay_over"};
     if (!run.inside)
-        return run.walkMs >= tuning.setOutMs ? Verdict{Step::End, Outcome::Stuck, "never_arrived"}
-                                             : Verdict{Step::Go, Outcome::Finished, "go"};
+        return run.walkMs >= std::max(run.wayMs, tuning.setOutMs) ? Verdict{Step::End, Outcome::Stuck, "never_arrived"}
+                                                                  : Verdict{Step::Go, Outcome::Finished, "go"};
     if (run.stillMs >= tuning.noProgressMs)
         return {Step::End, Outcome::Abandoned, "no_progress"};
     return {Step::Hold, Outcome::Finished, "hold"};
+}
+
+// How long a planned way may take: twice the plan's figure, for fights and detours. Judge gives every way setOutMs
+inline std::uint32_t WayMs(float walkMinutes)
+{
+    return static_cast<std::uint32_t>(std::max(walkMinutes, 0.0f) * 2.0f * 60.0f * 1000.0f);
 }
 
 // Whether the bar moved the bot's way since `before` (0 all horde, 100 all alliance)
@@ -146,11 +156,13 @@ struct CarryFacts
     bool placeLeft{false};  // a place not looked at since the last delivery
     bool goesOn{false};     // GoesOn after the last delivery
     bool switchedOff{false};
+    bool grouped{false};  // as RunFacts'
     std::uint32_t delivered{0};
     std::uint32_t deaths{0};
     std::uint32_t stepMs{0};   // since it began to look for a load, or to carry one
     std::uint32_t visitMs{0};  // since it came to the first load or place
     std::uint32_t stayMs{0};   // as RunFacts'
+    std::uint32_t wayMs{0};
 };
 
 // The rules in order: what makes the visit senseless; a load in hand is brought home whatever the time; then the
@@ -160,9 +172,11 @@ inline CarryVerdict JudgeCarry(CarryFacts const& carry, RunTuning const& tuning 
     using StatusEnd::Outcome;
     if (carry.switchedOff)
         return {CarryStep::End, Outcome::Abandoned, "off"};
+    if (carry.grouped)
+        return {CarryStep::End, Outcome::Abandoned, "grouped"};
     if (carry.deaths >= tuning.maxDeaths)
         return {CarryStep::End, Outcome::Abandoned, "deaths"};
-    if (carry.stepMs >= tuning.setOutMs)
+    if (carry.stepMs >= std::max(carry.wayMs, tuning.setOutMs))
         return {CarryStep::End, Outcome::Stuck, "never_arrived"};
     if (carry.carrying && carry.atDepot)
         return {CarryStep::HandIn, Outcome::Finished, "hand_in"};

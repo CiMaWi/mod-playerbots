@@ -29,6 +29,7 @@ struct AreaMemory
 struct Memory
 {
     std::array<AreaMemory, AREA_COUNT> areas{};
+    std::uint32_t results{0};  // points it helped to take and loads it delivered: its visits' progress
 
     AreaMemory& Of(Area area) { return areas[static_cast<std::size_t>(area)]; }
     AreaMemory const& Of(Area area) const { return areas[static_cast<std::size_t>(area)]; }

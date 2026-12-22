@@ -1444,13 +1444,13 @@ inline bool RankBefore(Option const& a, Option const& b)
     return a.targetType < b.targetType;
 }
 
-// Questing-4 QU37c (3.6 rule 4, QU.21): a trip for the bot's gathering or fishing profession is variation between two
-// quest orders, not a rival by rate. At a checkpoint (a route order done) a bot on its quest goal draws once whether it
-// takes the best such trip of the fresh plan (Ranked::variation), at most once between two quest orders done
-// (GoalApply::BotGoals::variationTaken). The chance is VARIATION_CHANCE times the bot's taste, a share 0..1 drawn once
-// from its guid (normal around VARIATION_TASTE_MEAN, as FarTaste::Taste draws), raised for a fishing trip by the
-// Fishing interest. The draw's seed is the bot's guid and its count of quest orders done folded to 32 bits: the goal
-// row's ref, so the draw replays from the row (VariationDrawn)
+// Questing-4 QU37c (3.6 rule 4, QU.21): a trip for the bot's gathering or fishing profession, or to an objective
+// it has a reason of its own for (WOP14), is variation between two quest orders, not a rival by rate. At a checkpoint
+// (a route order done) a bot on its quest goal draws once whether it takes the best such trip of the fresh plan
+// (Ranked::variation), at most once between two quest orders done (GoalApply::BotGoals::variationTaken). The chance is
+// VARIATION_CHANCE times the bot's taste, a share 0..1 drawn once from its guid (normal around VARIATION_TASTE_MEAN, as
+// FarTaste::Taste draws), raised for a fishing trip by the Fishing interest. The draw's seed is the bot's guid and its
+// count of quest orders done folded to 32 bits: the goal row's ref, so the draw replays from the row (VariationDrawn)
 constexpr char const* VARIATION_REASON = "variation";
 // Profession coverage WPC29 (WPC.22): the switch to a session at a checkpoint (ReplanDecision)
 constexpr char const* SESSION_REASON = "session";
@@ -2378,10 +2378,12 @@ private:
             option.kind = GoalKind::Objective;
             option.target = row.zone;
             option.place = candidate.place;
-            Objectives::Wish const wish = Objectives::WishFor(row, ObjectiveFacts(_bot, candidate));
+            Objectives::WishFacts const facts = ObjectiveFacts(_bot, candidate);
+            Objectives::Wish const wish = Objectives::WishFor(row, facts);
+            Objectives::Refusal const way = Objectives::WayRefusal(wish, candidate.walkMinutes);
             char const* const refused = wish.refusal != Objectives::Refusal::None ? Objectives::Word(wish.refusal)
                                         : _situation.fightsHeld                   ? NOFIGHT_REASON
-                                        : !(candidate.walkMinutes >= 0.0f)        ? "no_way"
+                                        : way != Objectives::Refusal::None        ? Objectives::Word(way)
                                                                                   : nullptr;
             if (refused)
             {
@@ -2391,12 +2393,8 @@ private:
             }
             option.reason = wish.reason;
             option.minutes = candidate.walkMinutes + wish.stayMinutes;
-            bool const quest = option.reason == Objectives::REASON_QUEST;
-            option.expected = quest ? wish.quests : BandRate() * wish.minutes;
-            option.ownInterest =
-                !quest &&
-                (option.reason != Objectives::REASON_PLEASURE ||
-                 (_bot.traits && TraitRules::Unit(*_bot.traits, TraitRules::Trait::Aggression) >= NOTICEABLE_UNIT));
+            option.expected = wish.quests > 0.0f ? wish.quests : BandRate() * wish.minutes;
+            option.ownInterest = Objectives::OwnReason(wish, facts.traits, candidate.crowding > 0);
             option.crowd = CompetingCrowd(candidate.crowding);
             Add(std::move(option), {});
         }

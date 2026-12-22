@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string_view>
 
 #include "ObjectiveStateRules.h"
 #include "ObjectiveTable.h"
@@ -39,6 +40,8 @@ struct WishTuning
     float returnMinutes{45.0f};   // an area just left is not wished for again before
     float failedMinutes{120.0f};  // an area a visit failed at
     float partyPleasure{1.5f};    // the pleasure of an area that takes a group
+    float pastimeWalk{15.0f};     // minutes: nobody walks farther for the fun of it
+    float questWalk{60.0f};       // or for one of its quests
 };
 
 enum class Refusal : std::uint8_t
@@ -53,10 +56,13 @@ enum class Refusal : std::uint8_t
     NothingToDo,  // the bot's side holds all it can, as far as the bot knows
     LeftLately,
     FailedLately,
+    NoWay,
+    TooFar,
     Count
 };
-inline constexpr char const* REFUSAL_WORDS[] = {"none",    "off",    "closed",        "too_low",     "unfit",
-                                                "grouped", "locked", "nothing_to_do", "left_lately", "failed_lately"};
+inline constexpr char const* REFUSAL_WORDS[] = {"none",        "off",           "closed", "too_low",
+                                                "unfit",       "grouped",       "locked", "nothing_to_do",
+                                                "left_lately", "failed_lately", "no_way", "too_far"};
 static_assert(sizeof(REFUSAL_WORDS) / sizeof(REFUSAL_WORDS[0]) == static_cast<std::size_t>(Refusal::Count));
 inline char const* Word(Refusal refusal) { return REFUSAL_WORDS[static_cast<std::size_t>(refusal)]; }
 
@@ -167,6 +173,28 @@ inline Refusal WhyNot(AreaRow const& row, WishFacts const& bot, WishTuning const
             return Refusal::NothingToDo;
     }
     return Refusal::None;
+}
+
+// The way's own refusal, once it is measured (minutes; negative or NaN: none was found)
+inline Refusal WayRefusal(Wish const& wish, float walkMinutes, WishTuning const& tuning = {})
+{
+    if (!(walkMinutes >= 0.0f))
+        return Refusal::NoWay;
+    return walkMinutes > (wish.quests > 0.0f ? tuning.questWalk : tuning.pastimeWalk) ? Refusal::TooFar : Refusal::None;
+}
+
+// Whether the wish is a reason of the bot's own, which puts the area before its other pastimes. `crowded`: the side has
+// all the company there that is welcome
+inline bool OwnReason(Wish const& wish, WishTraits const& traits, bool crowded)
+{
+    constexpr float NOTICEABLE = 0.3f;  // as TraitRules' and the goal model's
+    if (!wish.Is() || crowded)
+        return false;
+    if (wish.reason == std::string_view(REASON_REWARD))
+        return true;
+    if (wish.reason == std::string_view(REASON_DEFEND))
+        return traits.aggression > -NOTICEABLE;
+    return wish.reason == std::string_view(REASON_PLEASURE) && traits.aggression >= NOTICEABLE;
 }
 
 inline Wish WishFor(AreaRow const& row, WishFacts const& bot, WishTuning const& tuning = {})

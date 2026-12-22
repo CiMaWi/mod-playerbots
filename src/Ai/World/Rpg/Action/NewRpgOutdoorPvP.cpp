@@ -20,6 +20,8 @@
 #include "DBCStores.h"
 #include "GameObject.h"
 #include "GroundRules.h"
+#include "Group.h"
+#include "GroupReference.h"
 #include "MountRules.h"
 #include "NewRpgHelpers.h"
 #include "NewRpgStatusEnd.h"
@@ -91,11 +93,13 @@ Objectives::RunFacts FactsOf(Player* bot, Visit const& data, uint32 now)
     facts.owner = data.owner;
     facts.locked = data.locked;
     facts.switchedOff = !IsOn(data.area);
+    facts.grouped = NewRpgOutdoorPvpAction::WithUnflaggedPerson(bot);
     facts.deaths = data.deaths;
     facts.walkMs = Since(data.setOutMs, now);
     facts.stillMs = Since(data.progressMs, now);
     facts.visitMs = Since(data.arrivedMs, now);
     facts.stayMs = data.stayMs;
+    facts.wayMs = data.wayMs;
     return facts;
 }
 
@@ -149,11 +153,13 @@ Objectives::CarryFacts CarryFactsOf(Player* bot, Visit const& data, Objectives::
     // The quests that want a delivery come with outdoor-pvp-objectives WOP15
     facts.goesOn = !data.single && Objectives::GoesOn(data.taken, false);
     facts.switchedOff = !IsOn(row.area);
+    facts.grouped = NewRpgOutdoorPvpAction::WithUnflaggedPerson(bot);
     facts.delivered = data.taken;
     facts.deaths = data.deaths;
     facts.stepMs = Since(data.setOutMs, now);
     facts.visitMs = Since(data.arrivedMs, now);
     facts.stayMs = data.stayMs;
+    facts.wayMs = data.wayMs;
     return facts;
 }
 
@@ -222,6 +228,7 @@ bool NewRpgOutdoorPvpAction::Execute(Event /*event*/)
             if (data.workedMs)
             {
                 ++data.taken;
+                ++botAI->objectiveMemory.results;
                 Note(bot, data, "taken", row.points[data.point].word, data.taken);
             }
             // The quests that want a point come with outdoor-pvp-objectives WOP15
@@ -335,6 +342,15 @@ bool NewRpgOutdoorPvpAction::Hold(Visit& data, Objectives::AreaRow const& row, u
         }
     }
     return ForceToWait(urand(STAND_MIN_MS, STAND_MAX_MS));
+}
+
+bool NewRpgOutdoorPvpAction::WithUnflaggedPerson(Player* bot)
+{
+    Group* const group = bot->GetGroup();
+    for (GroupReference* ref = group ? group->GetFirstMember() : nullptr; ref; ref = ref->next())
+        if (Player* const member = ref->GetSource(); member && IsPersonPlayer(member) && !member->IsPvP())
+            return true;
+    return false;
 }
 
 bool NewRpgOutdoorPvpAction::Carries(Player const* bot)
@@ -534,6 +550,7 @@ bool NewRpgOutdoorPvpAction::HandIn(Visit& data, Objectives::AreaRow const& row,
     data.carrying = false;
     data.setOutMs = now;
     ++data.taken;
+    ++botAI->objectiveMemory.results;
     // The sources fill again on their own: every one is worth a look
     data.looked = 0;
     data.source = Visit::NO_SOURCE;

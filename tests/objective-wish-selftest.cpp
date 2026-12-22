@@ -154,6 +154,9 @@ int main()
     WishFacts quester = Bot();
     quester.questWorth = 1.0f;
     Wish const quest = WishFor(desert, quester);
+    Check(WayRefusal(quest, 30.0f) == Refusal::None && WayRefusal(calm, 30.0f) == Refusal::TooFar &&
+              WayRefusal(quest, 61.0f) == Refusal::TooFar && WayRefusal(quest, -1.0f) == Refusal::NoWay,
+          "a quest is worth a longer way than a pastime");
     Check(quest.quests == 1.0f && std::string(quest.reason) == "quest", "a quest is the reason");
     Check(WishFor(desert, Bot()).quests == 0.0f, "no quest, no quest worth");
     WishFacts buyer = Bot();

@@ -322,7 +322,7 @@ void RpgStatus::Reset(PlayerbotAI* botAI, bool farTeleport)
     if (fishing && !std::holds_alternative<NewRpgInfo::DoFish>(info.data) && botAI->GetBot())
         NewRpgDoFishAction::EndTrip(botAI, *fishing, StatusEnd::Outcome::Interrupted,
                                     farTeleport ? "teleport" : "reset");
-    if (objective && !std::holds_alternative<NewRpgInfo::OutdoorPvP>(info.data) && botAI->GetBot())
+    if (objective && StatusEnd::ResetCleansUp(oldStatus, list) && botAI->GetBot())
         NewRpgOutdoorPvpAction::EndVisit(botAI, *objective, StatusEnd::Outcome::Interrupted,
                                          farTeleport ? "teleport" : "reset");
     if (gathering && !std::holds_alternative<NewRpgInfo::DoGather>(info.data))

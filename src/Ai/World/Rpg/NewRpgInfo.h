@@ -175,6 +175,7 @@ struct NewRpgInfo
         uint8 point{NO_POINT};                           // the place in the area's points it goes to or holds
         bool single{false};                              // an order for this point alone
         uint32 stayMs{0};                                // the visit's length from its first arrival; 0: its work's
+        uint32 wayMs{0};                                 // the time its way may take; 0: the rules' default
         uint8 tried{0};                                  // a bit per point done or given up in this visit
         uint8 taken{0};                                  // points that became the side's while the bot worked there
         uint8 deaths{0};                                 // since its first arrival

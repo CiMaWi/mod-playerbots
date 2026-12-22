@@ -129,8 +129,10 @@ inline std::vector<Check> ObjectiveChecks()
     Snapshot attacker = plain;
     attacker.team = 1;
     Ranked const attacks = Rank(attacker, attacked);
-    Add(checks, "objectives: an attacked point calls its own side, not the attackers'",
-        leads(defends, GoalKind::Objective) && Top(defends)->reason == "defend" && leads(attacks, GoalKind::Grind),
+    Ranked const shuns = Rank(peaceable, attacked);
+    Add(checks, "objectives: an attacked point calls its own side, not the attackers' and no peaceable bot",
+        leads(defends, GoalKind::Objective) && Top(defends)->reason == "defend" && leads(attacks, GoalKind::Grind) &&
+            leads(shuns, GoalKind::Grind),
         Summary(defends) + " / " + Summary(attacks));
 
     Ranked const herbs = Rank(
@@ -174,6 +176,7 @@ inline std::vector<Check> ObjectiveChecks()
                 facts(situation).known = own;
             });
     dropped("no_way", [](Snapshot&, Situation& situation) { situation.objectives.front().walkMinutes = -1.0f; });
+    dropped("too_far", [](Snapshot&, Situation& situation) { situation.objectives.front().walkMinutes = 16.0f; });
     dropped(NOFIGHT_REASON, [](Snapshot&, Situation& situation) { situation.fightsHeld = true; });
     dropped(QUESTING_ONLY_REASON, [](Snapshot&, Situation& situation) { situation.questingOnly = true; });
     dropped(QUESTING_GROUP_REASON,
@@ -187,8 +190,10 @@ inline std::vector<Check> ObjectiveChecks()
     Situation crowded = ObjectiveSituation(Towers());
     crowded.objectives.front().crowding = 10;
     Ranked const full = Rank(eager, crowded);
-    Add(checks, "objectives: bots beyond the welcome company lower its worth",
-        chosen && ObjectiveOf(full) && ObjectiveOf(full)->valuePerMinute < chosen->valuePerMinute, Summary(full));
+    Add(checks, "objectives: bots beyond the welcome company lower its worth and leave it the last pastime",
+        chosen && ObjectiveOf(full) && ObjectiveOf(full)->valuePerMinute < chosen->valuePerMinute &&
+            leads(full, GoalKind::Grind),
+        Summary(full));
 
     // The job measures the way of a wanted area only
     std::uint32_t asked = 0;

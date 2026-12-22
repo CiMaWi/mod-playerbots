@@ -72,6 +72,7 @@
 #include "NewRpgErrandInternal.h"
 #include "NewRpgInfo.h"
 #include "NewRpgInternal.h"
+#include "NewRpgOutdoorPvP.h"
 #include "NewRpgQuestCamp.h"
 #include "NewRpgStatusEnd.h"
 #include "NewRpgTriggers.h"
@@ -926,9 +927,15 @@ bool StartRefusedHere(PlayerbotAI* botAI, Player* bot)
 uint64 XpNow(Player* bot) { return (static_cast<uint64>(bot->GetLevel()) << 32) | bot->GetUInt32Value(PLAYER_XP); }
 
 // What a gather or money goal takes (professions WR20c, GoalApply::GainIsProgress): the bot's copper plus the count of
-// the items in its bags. Read at a goal's start and end only
-uint64 GainNow(Player* bot)
+// the items in its bags; an objective's: the bot's count of its visits' results (WOP14). Read at a goal's start and
+// end only
+uint64 GainNow(Player* bot, Goals::GoalKind kind)
 {
+    if (kind == Goals::GoalKind::Objective)
+    {
+        PlayerbotAI const* const botAI = GET_PLAYERBOT_AI(bot);
+        return botAI ? botAI->objectiveMemory.results : 0;
+    }
     uint64 items = 0;
     for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
         if (Item const* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
@@ -1328,7 +1335,9 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
             float const drive = traits ? TraitRules::Unit(*traits, TraitRules::Trait::Drive) : 0.0f;
             NewRpgInfo::OutdoorPvP visit;
             visit.area = row->area;
-            visit.stayMs = static_cast<uint32>(Objectives::StayMinutes(drive) * MINUTE * IN_MILLISECONDS);
+            float const stay = Objectives::StayMinutes(drive);
+            visit.stayMs = static_cast<uint32>(stay * MINUTE * IN_MILLISECONDS);
+            visit.wayMs = Objectives::WayMs(goal.minutes - stay);
             RpgStatus::Start(botAI, std::move(visit), word);
             return true;
         }
@@ -1935,7 +1944,7 @@ GoalApply::StartResult StartOption(PlayerbotAI* botAI, Player* bot, GoalApply::B
     std::optional<GoalApply::StrengthRun> aside = GoalApply::SetStrengthAside(goals, goal.kind);
     GoalApply::StartResult const result = GoalApply::StartActive(
         goals, goal.kind, executor,
-        {key, log, XpNow(bot), true, now, BlockMs(), GainNow(bot), blocked != nullptr || startRefused},
+        {key, log, XpNow(bot), true, now, BlockMs(), GainNow(bot, goal.kind), blocked != nullptr || startRefused},
         [&] { return StartGoal(botAI, bot, goals, goal, executor, tests, word); });
     if (result != GoalApply::StartResult::Started && aside)
         goals.strengthRun = std::move(aside);
@@ -2957,12 +2966,7 @@ std::vector<Goals::ObjectiveCandidate> ObjectivesOf(PlayerbotAI* botAI, Player* 
             return std::nullopt;
         return static_cast<float>(getMSTimeDiff(since, now)) / (MINUTE * IN_MILLISECONDS);
     };
-    // A person without the flag would be drawn into a fight they did not choose
-    bool grouped = false;
-    if (Group* const group = bot->GetGroup())
-        for (GroupReference* ref = group->GetFirstMember(); ref && !grouped; ref = ref->next())
-            if (Player* const member = ref->GetSource())
-                grouped = IsPersonPlayer(member) && !member->IsPvP();
+    bool const grouped = NewRpgOutdoorPvpAction::WithUnflaggedPerson(bot);
     auto const* const visit = std::get_if<NewRpgInfo::OutdoorPvP>(&botAI->rpgInfo.data);
     for (Objectives::AreaRow const& row : Objectives::AREAS)
     {
@@ -4829,7 +4833,7 @@ void StepStallNet(PlayerbotAI* botAI, Player* bot, Planner::BotState& state, uin
     StallStep const step = StepStall(state.stallNet, watched, held, bot->IsInCombat(), now);
     if (step == StallStep::None)
         return;
-    ProgressMark const mark{LogNow(bot), XpNow(bot), goals.run.gainCounts ? GainNow(bot) : 0};
+    ProgressMark const mark{LogNow(bot), XpNow(bot), goals.run.gainCounts ? GainNow(bot, goals.run.kind) : 0};
     if (step == StallStep::Begin)
     {
         state.stallNet.mark = mark;
@@ -5056,7 +5060,7 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
             (state.pending || state.snapshotDue))
             return {false, true, "awaits_plan"};
         if (goals.run.running && !Goals::IsInterlude(current.kind))
-            GoalApply::EndRun(goals, LogNow(bot), XpNow(bot), now, BlockMs(), GainNow(bot));
+            GoalApply::EndRun(goals, LogNow(bot), XpNow(bot), now, BlockMs(), GainNow(bot, goals.run.kind));
         NoteStalled(bot, goals);
         std::uint32_t const behindMs = goals.slot.PreviousStartedMs();
         if (goals.slot.End(now))
@@ -5085,7 +5089,7 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
                 SituationChanged(botAI);
             }
             if (goals.run.running)
-                GoalApply::EndRun(goals, LogNow(bot), XpNow(bot), now, BlockMs(), GainNow(bot));
+                GoalApply::EndRun(goals, LogNow(bot), XpNow(bot), now, BlockMs(), GainNow(bot, goals.run.kind));
             NoteStalled(bot, goals);
             goals.slot.End(now);
         }

@@ -73,6 +73,15 @@ int main()
     Check(Judge(run).step == Step::Hold, "a visit without a length ends by its work");
     run.switchedOff = true;
     Check(Judge(run).step == Step::End, "switched off: it ends");
+    run.switchedOff = false;
+    run.grouped = true;
+    Check(std::string(Judge(run).word) == "grouped", "a person without the flag invited it: it ends");
+    RunFacts far;
+    far.walkMs = 30 * 60 * 1000;
+    far.wayMs = WayMs(20.0f);
+    Check(Judge(far).step == Step::Go, "a planned long way has twice its figure");
+    far.wayMs = WayMs(1.0f);
+    Check(Judge(far).step == Step::End, "a short one the rule's limit");
 
     Check(Progressed(50, 51, SIDE_ALLIANCE) && !Progressed(50, 50, SIDE_ALLIANCE) && Progressed(50, 49, SIDE_HORDE) &&
               !Progressed(50, 51, SIDE_HORDE),
@@ -108,6 +117,9 @@ int main()
 
     CarryFacts carry;
     carry.placeLeft = true;
+    carry.grouped = true;
+    Check(std::string(JudgeCarry(carry).word) == "grouped", "a carrier's visit ends for the same person");
+    carry.grouped = false;
     Check(JudgeCarry(carry).step == CarryStep::Seek, "carry: no load in sight, it seeks");
     carry.loadInSight = true;
     Check(JudgeCarry(carry).step == CarryStep::Take, "carry: a load in sight is taken");

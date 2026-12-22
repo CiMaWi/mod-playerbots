@@ -34,6 +34,8 @@ public:
     static bool KeepsOnFoot(PlayerbotAI* botAI);
     // The bot carries an objective's load (its aura), whatever status it is in: no mount, flight or teleport. O(1)
     static bool Carries(Player const* bot);
+    // In the group of a person without the PvP flag, who would be drawn into a fight they did not choose. O(group)
+    static bool WithUnflaggedPerson(Player* bot);
 
 private:
     // The area's state and, inside the radius, the bar: once a second

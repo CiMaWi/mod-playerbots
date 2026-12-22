@@ -738,10 +738,10 @@ inline bool XpIsProgress(Goals::GoalKind kind)
 }
 
 // The goals judged by what they took (professions WR20c): a gather or a money goal that gained items or copper made
-// progress, whether or not its kills gave XP
+// progress, whether or not its kills gave XP; an objective by the points taken and the loads delivered (WOP14)
 inline bool GainIsProgress(Goals::GoalKind kind)
 {
-    return kind == Goals::GoalKind::Gather || kind == Goals::GoalKind::Money;
+    return kind == Goals::GoalKind::Gather || kind == Goals::GoalKind::Money || kind == Goals::GoalKind::Objective;
 }
 
 // Questing-4 QU35: the stall net watches the kinds without a hard end of their own while the status that carries the
@@ -2827,10 +2827,10 @@ inline FreshPlan OnFreshPlan(BotGoals const& goals, bool preemptible, bool sickR
 
 // Groups-guilds WS20a (WS.78, WS.72): what a fresh plan may do to the running status (OnFreshPlan's `preemptible`). A
 // quest order, a walk to a grind or a camp, a gather circuit, a rest, a wander and a fishing trip break for any switch;
-// a trip and an errand's walk only for an offer's Join that leads the plan (Goals::OfferJoinLeads), and not while the
-// bot is aboard a ship, zeppelin or tram or holds the errand's vendor or trainer: the Join waits, declined `target`
-// (Goals::UntakenWord). Idle (the idle step applies the plan), a flight master's trip, outdoor PvP and a join under
-// way keep their status. A quest order's target in hand is ReplanDecision's (WS19b)
+// a trip, an objective's visit and an errand's walk only for an offer's Join that leads the plan
+// (Goals::OfferJoinLeads), and not while the bot is aboard a ship, zeppelin or tram or holds the errand's vendor or
+// trainer: the Join waits, declined `target` (Goals::UntakenWord). Idle (the idle step applies the plan), a flight
+// master's trip and a join under way keep their status. A quest order's target in hand is ReplanDecision's (WS19b)
 enum class StatusYield : std::uint8_t
 {
     Breaks,

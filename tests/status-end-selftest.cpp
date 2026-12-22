@@ -225,6 +225,18 @@ int main()
     std::snprintf(detail, sizeof(detail), "%d false cells", falseCells);
     counts.Check(falseCells == 2, "clean-up table gaps", detail);
 
+    // Outdoor-pvp-objectives WOP14: a visit's clean-up gives up its wish for the PvP flag, so no end goes without it
+    bool everyEnd = true;
+    for (std::uint32_t end = 0; end < StatusEnd::OUTCOME_COUNT; ++end)
+        everyEnd = everyEnd && StatusEnd::CleansUp(StatusEnd::STATUS_OUTDOOR_PVP, static_cast<Outcome>(end));
+    bool everyReset = true;
+    for (bool const far : {false, true})
+        for (bool const trip : {false, true})
+            everyReset = everyReset && StatusEnd::ResetCleansUp(StatusEnd::STATUS_OUTDOOR_PVP,
+                                                                StatusEnd::ResetOf(far, trip)) != (far && trip);
+    counts.Check(everyEnd && everyReset, "outdoor PvP: every end gives up the flag's wish",
+                 "every outcome and every reset that does not keep the status");
+
     // WT64c: the errand status's deadline clock leaves out the time its trips ran, ended and held
     counts.Check(StatusEnd::NoTripMs(1200000, 0, 0) == 1200000, "errand clock: no trip, the status's age", "");
     counts.Check(StatusEnd::NoTripMs(1500000, 600000, 0) == 900000, "errand clock: an ended trip's time left out", "");

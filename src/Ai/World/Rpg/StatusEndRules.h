@@ -165,6 +165,12 @@ constexpr ResetList ResetOf(bool farTeleport, bool holdsTrip)
             ResetEffect::Fresh, ResetEffect::Kept, ResetEffect::Kept};
 }
 
+// Whether a reset that ends `status` runs the status's own clean-up, as every other end that interrupts it does
+constexpr bool ResetCleansUp(std::uint32_t status, ResetList const& list)
+{
+    return list.status == ResetEffect::Fresh && CleansUp(status, Outcome::Interrupted);
+}
+
 // The errand status's deadline clock (WT64c): its age without the time its trips ran, the ended ones' (endedMs) and
 // the one it holds now (heldMs): a trip held for the status counts nothing
 constexpr std::uint32_t NoTripMs(std::uint32_t statusMs, std::uint32_t endedMs, std::uint32_t heldMs)
