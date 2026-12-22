@@ -435,6 +435,8 @@ int main()
 
     // Every goal reason of the model has words
     std::set<std::string> reasons = GoalReasons("src/Ai/World/Rpg/GoalModel.h");
+    std::set<std::string> const types = GoalReasons("src/Ai/World/Rpg/GoalTypes.h");
+    reasons.insert(types.begin(), types.end());
     std::set<std::string> const classQuest = GoalReasons("src/Ai/World/Rpg/ClassQuestRules.h");
     reasons.insert(classQuest.begin(), classQuest.end());
     Check(reasons.size() >= 25, "the goal reasons are read: " + std::to_string(reasons.size()));
