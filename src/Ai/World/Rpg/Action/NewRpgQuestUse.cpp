@@ -263,6 +263,7 @@ bool NewRpgDoQuestAction::SeekUse(NewRpgInfo::DoQuest& data, float maxYards, uin
         return false;
 
     data.targetGuid = nearest->GetGUID();
+    ResetWalk(data);
     data.targetPos =
         WorldPosition(bot->GetMapId(), nearest->GetPositionX(), nearest->GetPositionY(), nearest->GetPositionZ());
     data.engagedMs = 0;
@@ -282,17 +283,18 @@ bool NewRpgDoQuestAction::SeekUse(NewRpgInfo::DoQuest& data, float maxYards, uin
 
 bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
 {
-    // A fight holds the engagement; the combat actions fight. The pursuit clock bounds the walk and the waits
+    // A fight holds the engagement; the combat actions fight. The pursuit clock bounds the waits in reach, the walk
+    // has its stall bound (WalkOn)
     if (bot->IsInCombat())
         return false;
     uint32 const sinceLast = data.lastEngage ? GetMSTimeDiffToNow(data.lastEngage) : 0;
-    Planner::QuestExec::Pursue(data.engagedMs, data.ticking, false, sinceLast);
     data.lastEngage = getMSTime();
     uint32 const entry = data.targetGuid.GetEntry();
 
     // The pending and held uses need no rule: a use may spend its item (a vessel), the hold still waits for the credit
     if (data.usePending)
     {
+        Planner::QuestExec::Pursue(data.engagedMs, data.ticking, false, true, sinceLast);
         // A timed use: no second request while it runs; its end is the framework's ItemUse row
         if (ItemUse::Pending(bot))
             return true;
@@ -344,6 +346,7 @@ bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
 
     UseSeen const seen = go ? SeeObject(bot, data, *rule, go) : See(bot, data, *rule, creature);
     UseAct const act = Planner::QuestExec::UseVerdict(seen);
+    Planner::QuestExec::Pursue(data.engagedMs, data.ticking, false, act != UseAct::Walk, sinceLast);
     if (act == UseAct::Wait)
         return true;
     if (act == UseAct::Skip)

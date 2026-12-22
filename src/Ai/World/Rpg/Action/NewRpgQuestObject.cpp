@@ -132,6 +132,7 @@ bool NewRpgDoQuestAction::SeekObject(NewRpgInfo::DoQuest& data, float maxYards, 
     data.engagedMs = 0;
     data.ticking = false;
     data.actedAt = 0;
+    ResetWalk(data);
     LOG_DEBUG("playerbots", "[New RPG] {} holds quest object {} ({} yd) for quest {} objective {}", bot->GetName(),
               data.targetGuid.ToString(), nearestYards, data.questId, data.objectiveIdx);
     Trace(bot, "hold", "object", nearestYards, data.questId,
@@ -142,11 +143,11 @@ bool NewRpgDoQuestAction::SeekObject(NewRpgInfo::DoQuest& data, float maxYards, 
 bool NewRpgDoQuestAction::EngageObject(NewRpgInfo::DoQuest& data)
 {
     using Planner::QuestExec::ObjectAct;
-    // A fight holds the engagement; the combat actions fight. The pursuit clock bounds the walk to the object
+    // A fight holds the engagement; the combat actions fight. The walk to the object is bounded by its stall (WalkOn),
+    // the pursuit clock counts in reach only
     if (bot->IsInCombat())
         return false;
     uint32 const sinceLast = data.lastEngage ? GetMSTimeDiffToNow(data.lastEngage) : 0;
-    Planner::QuestExec::Pursue(data.engagedMs, data.ticking, false, sinceLast);
     data.lastEngage = getMSTime();
 
     GameObject* go = botAI->GetGameObject(data.targetGuid);
@@ -168,6 +169,10 @@ bool NewRpgDoQuestAction::EngageObject(NewRpgInfo::DoQuest& data)
 
     Planner::QuestExec::ObjectSeen seen = See(bot, data, go);
     ObjectAct act = Planner::QuestExec::ObjectVerdict(seen);
+    // Questing-2 QS.28: out of the core's own reach (a container's spell also asks sight) the walk
+    bool const walks = act == ObjectAct::Walk &&
+                       (bot->GetDistance(go) > INTERACTION_DISTANCE || (seen.chest && !bot->IsWithinLOSInMap(go)));
+    Planner::QuestExec::Pursue(data.engagedMs, data.ticking, false, !walks, sinceLast);
     if (act == ObjectAct::Skip || act == ObjectAct::Wait)
     {
         // Gone or in use: not remembered, so the seek takes it again once it is back or ready
@@ -188,9 +193,8 @@ bool NewRpgDoQuestAction::EngageObject(NewRpgInfo::DoQuest& data)
         return true;
     }
     float const yards = bot->GetDistance(go);
-    // Questing-2 QS.28: out of the core's own reach (a container's spell also asks sight) the walk; a failed approach
-    // there passes the object over (WalkOn)
-    if (act == ObjectAct::Walk && (yards > INTERACTION_DISTANCE || (seen.chest && !bot->IsWithinLOSInMap(go))))
+    // A failed approach out of reach passes the object over (WalkOn)
+    if (walks)
         return WalkOn(data, data.targetPos, yards, true, go->GetEntry(), QUEST_OBJECT_REACH_YARDS);
     // In reach: the use or the loot waits for the approach's There on its stand point (pathing G352, as the visits
     // do); an approach that cannot end there (Failed) leaves the act to the reach, which the core's own check allows,

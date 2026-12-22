@@ -664,15 +664,18 @@ void Invariant(Maker const& make)
 }
 
 // The executor's clocks and its passed set, with rules a mutant may replace
-using PursueFn = std::function<Pause(std::uint32_t&, bool&, bool, std::uint32_t)>;
+using PursueFn = std::function<Pause(std::uint32_t&, bool&, bool, bool, std::uint32_t)>;
 using StalledFn = std::function<bool(float&, float&, std::uint32_t&, bool, std::uint32_t, float)>;
 using Ring = std::array<std::uint64_t, PASSED_TARGETS>;
 using RememberFn = std::function<void(Ring&, std::uint8_t&, std::uint64_t)>;
 
 struct ClockRules
 {
-    PursueFn pursue = [](std::uint32_t& engaged, bool& ticking, bool combat, std::uint32_t since)
-    { return Pursue(engaged, ticking, combat, since); };
+    PursueFn pursue = [](std::uint32_t& engaged, bool& ticking, bool combat, bool reach, std::uint32_t since)
+    { return Pursue(engaged, ticking, combat, reach, since); };
+    std::function<bool(bool, bool, bool, bool)> restarts =
+        [](bool watching, bool toTarget, bool wasToTarget, bool samePoint)
+    { return WalkRestarts(watching, toTarget, wasToTarget, samePoint); };
     StalledFn stalled = [](float& nearest, float& best, std::uint32_t& stalledMs, bool first, std::uint32_t since,
                            float yards) { return WalkStalled(nearest, best, stalledMs, first, since, yards); };
     RememberFn remember = [](Ring& ring, std::uint8_t& next, std::uint64_t id) { Remember(ring, next, id); };
@@ -889,7 +892,7 @@ void Clocks(ClockRules const& rules)
     int ticks = 0;
     while (!PursuitOver(engaged) && ticks < 1000)
     {
-        rules.pursue(engaged, ticking, false, ticks ? 1000 : 0);
+        rules.pursue(engaged, ticking, false, true, ticks ? 1000 : 0);
         ++ticks;
     }
     Check(ticks == 46, "1 s engage ticks pass a target over after 45 s (" + std::to_string(ticks) + " ticks)");
@@ -898,18 +901,18 @@ void Clocks(ClockRules const& rules)
     engaged = 0;
     ticking = false;
     for (int i = 0; i < 21; ++i)
-        rules.pursue(engaged, ticking, false, i ? 1000 : 0);
+        rules.pursue(engaged, ticking, false, true, i ? 1000 : 0);
     std::uint32_t const before = engaged;
     int combats = 0;
     for (int i = 0; i < 30; ++i)
-        if (rules.pursue(engaged, ticking, true, 1000) == Pause::Combat)
+        if (rules.pursue(engaged, ticking, true, true, 1000) == Pause::Combat)
             ++combats;
-    rules.pursue(engaged, ticking, false, 30000);
+    rules.pursue(engaged, ticking, false, true, 30000);
     Check(before == 20000 && engaged == before && combats == 1,
           "a fight holds the pursuit, never restarts it (" + std::to_string(engaged) + " ms)");
 
     // A gap holds it too: a pause counts as CLOCK_GAP_MS
-    Pause const gap = rules.pursue(engaged, ticking, false, 60000);
+    Pause const gap = rules.pursue(engaged, ticking, false, true, 60000);
     Check(gap == Pause::Gap && engaged == before + CLOCK_GAP_MS,
           "a 60 s gap counts 5 s and is seen (" + std::to_string(engaged) + " ms)");
 
@@ -919,7 +922,7 @@ void Clocks(ClockRules const& rules)
     ticks = 0;
     while (!PursuitOver(engaged) && ticks < 1000)
     {
-        rules.pursue(engaged, ticking, false, ticks ? 20000 : 0);
+        rules.pursue(engaged, ticking, false, true, ticks ? 20000 : 0);
         ++ticks;
     }
     Check(ticks <= 10, "ticks 20 s apart pass a target over within 10 ticks (" + std::to_string(ticks) + ")");
@@ -938,6 +941,46 @@ void Clocks(ClockRules const& rules)
     for (stall = false; !stall && ticks < 1000; ++ticks)
         stall = rules.stalled(nearest, best, stalledMs, ticks == 0, ticks ? 1000 : 0, 120.0f);
     Check(ticks == 31, "a walk without gain is given up after 30 s (" + std::to_string(ticks) + " ticks), not 90 s");
+
+    // PY13a: the pursuit counts in reach only. A 90 s walk that gains arrives with the clock at 0, then 45 s in reach
+    engaged = 0;
+    ticking = false;
+    nearest = -1.0f;
+    stalledMs = 0;
+    stall = false;
+    for (int i = 0; i <= 90; ++i)
+    {
+        rules.pursue(engaged, ticking, false, false, i ? 1000 : 0);
+        stall = rules.stalled(nearest, best, stalledMs, i == 0, i ? 1000 : 0, 700.0f - 6.5f * static_cast<float>(i)) ||
+                stall;
+    }
+    Check(!stall && engaged == 0,
+          "a 90 s walk that gains arrives with the pursuit at 0 (" + std::to_string(engaged) + " ms)");
+    ticks = 0;
+    while (!PursuitOver(engaged) && ticks < 1000)
+    {
+        rules.pursue(engaged, ticking, false, true, 1000);
+        ++ticks;
+    }
+    Check(ticks == 45,
+          "in reach and never confirmed, the target is passed over after 45 s (" + std::to_string(ticks) + " ticks)");
+    // Out of reach without gain the walk's stall ends it, not the pursuit
+    engaged = 0;
+    ticking = false;
+    nearest = -1.0f;
+    stalledMs = 0;
+    for (stall = false, ticks = 0; !stall && ticks < 1000; ++ticks)
+    {
+        rules.pursue(engaged, ticking, false, false, ticks ? 1000 : 0);
+        stall = rules.stalled(nearest, best, stalledMs, ticks == 0, ticks ? 1000 : 0, 120.0f);
+    }
+    Check(ticks == 31 && engaged == 0, "out of reach without gain the walk's stall ends it");
+    // A held target that moves keeps the walk's watch; a place walk to another point, another kind or none starts one
+    Check(!rules.restarts(true, true, true, false), "a moving target does not restart the walk's watch");
+    Check(rules.restarts(true, false, false, false) && !rules.restarts(true, false, false, true),
+          "a walk to another place starts a new watch");
+    Check(rules.restarts(false, true, true, true) && rules.restarts(true, true, false, true),
+          "no watch or another kind starts a new one");
 
     // After a pause the walk is measured from where the bot stands, its time held
     nearest = -1.0f;
@@ -1695,21 +1738,29 @@ int main()
     Mutant("keeps hidden state", STICKY);
     Clocks(ClockRules{});
     ClockRules restartsAfterFight;
-    restartsAfterFight.pursue = [](std::uint32_t& engaged, bool& ticking, bool combat, std::uint32_t since)
+    restartsAfterFight.pursue = [](std::uint32_t& engaged, bool& ticking, bool combat, bool reach, std::uint32_t since)
     {
         if (combat)
             engaged = 0;
-        return Pursue(engaged, ticking, combat, since);
+        return Pursue(engaged, ticking, combat, reach, since);
     };
     ClockMutant("restarts the pursuit after a fight", restartsAfterFight);
     ClockRules restartsAfterGap;
-    restartsAfterGap.pursue = [](std::uint32_t& engaged, bool& ticking, bool combat, std::uint32_t since)
+    restartsAfterGap.pursue = [](std::uint32_t& engaged, bool& ticking, bool combat, bool reach, std::uint32_t since)
     {
         if (since > CLOCK_GAP_MS)
             engaged = 0;
-        return Pursue(engaged, ticking, combat, since);
+        return Pursue(engaged, ticking, combat, reach, since);
     };
     ClockMutant("restarts the pursuit after a gap", restartsAfterGap);
+    ClockRules countsWalk;
+    countsWalk.pursue = [](std::uint32_t& engaged, bool& ticking, bool combat, bool, std::uint32_t since)
+    { return Pursue(engaged, ticking, combat, true, since); };
+    ClockMutant("counts the walk toward the pursuit", countsWalk);
+    ClockRules restartsOnMove;
+    restartsOnMove.restarts = [](bool watching, bool toTarget, bool wasToTarget, bool samePoint)
+    { return !watching || toTarget != wasToTarget || !samePoint; };
+    ClockMutant("restarts the walk when its target moves", restartsOnMove);
     ClockRules walkRestarts;
     walkRestarts.stalled =
         [](float& nearest, float& best, std::uint32_t& stalledMs, bool first, std::uint32_t since, float yards)

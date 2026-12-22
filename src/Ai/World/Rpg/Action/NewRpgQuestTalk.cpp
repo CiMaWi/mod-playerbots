@@ -182,6 +182,7 @@ bool NewRpgDoQuestAction::SeekTalk(NewRpgInfo::DoQuest& data, float maxYards)
         return false;
 
     data.targetGuid = nearest->GetGUID();
+    ResetWalk(data);
     data.targetPos =
         WorldPosition(bot->GetMapId(), nearest->GetPositionX(), nearest->GetPositionY(), nearest->GetPositionZ());
     data.engagedMs = 0;
@@ -200,11 +201,11 @@ bool NewRpgDoQuestAction::SeekTalk(NewRpgInfo::DoQuest& data, float maxYards)
 bool NewRpgDoQuestAction::EngageTalk(NewRpgInfo::DoQuest& data)
 {
     using Planner::QuestExec::TalkAct;
-    // A fight holds the engagement; the combat actions fight. The pursuit clock bounds the walk to the creature
+    // A fight holds the engagement; the combat actions fight. The walk to the creature is bounded by its stall
+    // (WalkOn), the pursuit clock counts in reach only
     if (bot->IsInCombat())
         return false;
     uint32 const sinceLast = data.lastEngage ? GetMSTimeDiffToNow(data.lastEngage) : 0;
-    Planner::QuestExec::Pursue(data.engagedMs, data.ticking, false, sinceLast);
     data.lastEngage = getMSTime();
 
     Unit* unit = botAI->GetUnit(data.targetGuid);
@@ -212,6 +213,8 @@ bool NewRpgDoQuestAction::EngageTalk(NewRpgInfo::DoQuest& data)
     Planner::TalkCredit const talk = TalkOfPlace(data);
     Planner::QuestExec::TalkSeen seen = See(bot, data, creature, talk);
     TalkAct const act = Planner::QuestExec::TalkVerdict(seen);
+    bool const walks = act == TalkAct::Walk && bot->GetDistance(creature) > INTERACTION_DISTANCE;
+    Planner::QuestExec::Pursue(data.engagedMs, data.ticking, false, !walks, sinceLast);
     float const entry = static_cast<float>(data.targetGuid.GetEntry());
     switch (act)
     {
@@ -326,6 +329,7 @@ bool NewRpgDoQuestAction::SeekBeat(NewRpgInfo::DoQuest& data, float maxYards)
         return false;
 
     data.targetGuid = nearest->GetGUID();
+    ResetWalk(data);
     data.targetPos =
         WorldPosition(bot->GetMapId(), nearest->GetPositionX(), nearest->GetPositionY(), nearest->GetPositionZ());
     data.engagedMs = 0;
@@ -345,12 +349,12 @@ bool NewRpgDoQuestAction::EngageBeat(NewRpgInfo::DoQuest& data)
     if (bot->IsInCombat())
         return false;
     uint32 const sinceLast = data.lastEngage ? GetMSTimeDiffToNow(data.lastEngage) : 0;
-    Planner::QuestExec::Pursue(data.engagedMs, data.ticking, false, sinceLast);
     data.lastEngage = getMSTime();
 
     Unit* unit = botAI->GetUnit(data.targetGuid);
     Creature* creature = unit ? unit->ToCreature() : nullptr;
     BeatAct const act = Planner::QuestExec::BeatVerdict(SeeBeat(bot, data, creature));
+    Planner::QuestExec::Pursue(data.engagedMs, data.ticking, false, act != BeatAct::Walk, sinceLast);
     float const entry = static_cast<float>(data.targetGuid.GetEntry());
     if (act == BeatAct::Skip)
     {

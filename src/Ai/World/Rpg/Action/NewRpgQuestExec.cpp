@@ -1076,13 +1076,14 @@ bool NewRpgDoQuestAction::WalkOn(NewRpgInfo::DoQuest& data, WorldPosition const 
     char const* const kind = toTarget ? "target" : (ender ? "ender" : "place");
     WorldLogFormat::Alternatives const where{
         {"x", dest.GetPositionX()}, {"y", dest.GetPositionY()}, {toTarget ? "entry" : "place", static_cast<float>(id)}};
-    if (dest != data.walkDest || toTarget != data.walkToTarget)
-    {
+    bool const anew = Planner::QuestExec::WalkRestarts(data.walkDest != WorldPosition(), toTarget, data.walkToTarget,
+                                                       dest == data.walkDest);
+    if (anew)
         ResetWalk(data);
-        data.walkDest = dest;
-        data.walkToTarget = toTarget;
+    data.walkDest = dest;
+    data.walkToTarget = toTarget;
+    if (anew)
         Trace(bot, "walk", kind, yards, questId, where);
-    }
     bool const first = !data.lastWalk;
     uint32 const sinceLast = first ? 0 : GetMSTimeDiffToNow(data.lastWalk);
     data.lastWalk = getMSTime();
