@@ -905,6 +905,8 @@ public:
         BotStores::RegisterForget("preferred mounts", CheckMountStateAction::ForgetBot);
         Awareness::LoadCasting();  // AS28: the creature kinds that keep a spell's range, from the scripts just loaded
 
+        // pathing PA199e: one query, an immutable table before any bot runs; the gather index asks it (PB13g)
+        UnreachedSpawns::Load();
         LOG_INFO("server.loading", "Loading gather node index...");
         GatherNodeMgr::instance().Load();
         BotProfileMgr::instance().Load();  // One query for all rows, before any bot logs in; registers its forget
@@ -937,7 +939,6 @@ public:
             Planner::StartPlanner();
             Planner::StartPlannerIndexes();  // gathers on this thread, builds on a planner worker
             Planner::LoadNodeTargets();      // QS23: one query per table; built from the quest gather, below
-            UnreachedSpawns::Load();         // pathing PA199e: one query, an immutable table before any bot runs
             Planner::StartQuestIndex();      // the same for the quest index
             // On this thread, from the loaded stores; immutable afterwards. Before the upkeep index, whose gather reads
             // which food and water restore something (NE8a)
