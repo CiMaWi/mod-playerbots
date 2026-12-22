@@ -99,10 +99,10 @@ float DamageTakenPerSecond(PlayerbotAI const* botAI);
 Rank RankOfUnit(Unit* unit);
 // The next UsableOf rebuilds and the next FightOffer is made again (after a use that changes a count or a cooldown)
 void MarkUsableDirty(PlayerbotAI* botAI);
-// The burst rule, its one definition (CF.203; the boost triggers, the big Damage rows and the sampler call it): against
-// a player the Defensive tactic's hold decides (holds: the hold is on); against any other unit a spell that is no big
-// cooldown (CombatRecord::BigCooldown) is used freely, while a big one and spell id 0 (an item's or a racial's burst)
-// ask the big cooldown rule (CooldownRules.h). A big spell's verdict is a big_cooldown decision row
+// The burst rule, its one definition (CF.203; the boost triggers, the big Damage rows and the sampler call it): a spell
+// that is no big cooldown (CombatRecord::BigCooldown) is used freely, while a big one and spell id 0 (an item's or a
+// racial's burst) ask CooldownRules.h: the big cooldown rule, against a player whether it is guarded or out of reach
+// (holds: it is), for the team's haste in a fight with players the team. A big spell's verdict is a big_cooldown decision row
 bool BurstsNow(PlayerbotAI* botAI, Unit* target, std::uint32_t spellId, bool* holds = nullptr);
 // CF.208: a fight opens (CombatTally::OnEnter, beside awareness's open): the bot's fight serial advances, so the
 // ground, the hard-fight memory, the error's seed and the item_spend and big_cooldown marks are the fight's own. Never

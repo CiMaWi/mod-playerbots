@@ -88,6 +88,18 @@ void Order(PlayerbotAI* botAI, std::vector<Unit*>& enemies);
 // It can hurt the unit, sees it and gets to it
 bool ActsOn(PlayerbotAI* botAI, Unit* unit);
 
+// What a big damage cooldown asks of an enemy player (CooldownRules::DecideForPlayer)
+struct Press
+{
+    float passes = 1.0f;  // the share of the bot's damage its shown auras let through
+    float reachS = 0.0f;
+    bool reaches = true;  // it sees the enemy and is in its own reach within NEAR_S
+};
+Press PressOn(PlayerbotAI* botAI, Unit* unit);
+
+// The same of a mate, a human too, as anyone beside it sees: free, near enough, the enemy not immune to its kind
+bool MateActsOn(Player* mate, Unit* unit);
+
 // The bot turned to `target`: the commitment, its row in the world log and the count of returns
 void NoteTarget(PlayerbotAI* botAI, Unit* target);
 

@@ -216,9 +216,9 @@ Sight& SightOf(State& state, ObjectGuid unit, uint32 nowMs)
     return *slot;
 }
 
-float ReachSeconds(PlayerbotAI* botAI, Unit* unit)
+// Seconds until the player has the unit in its reach
+float ReachSeconds(Player* bot, Unit* unit)
 {
-    Player* const bot = botAI->GetBot();
     float gap = 0.0f;
     if (PlayerbotAI::IsMelee(bot))
     {
@@ -250,14 +250,13 @@ bool Wished(PlayerbotAI* botAI, ObjectGuid unit)
     return std::find(first.begin(), first.end(), unit) != first.end();
 }
 
-// seen: the caller's list asked sight already
-Facts FactsOf(PlayerbotAI* botAI, State& state, Unit* unit, std::span<Unit* const> enemies, bool seen, uint32 nowMs)
+// What CanAct asks, and no more. seen: the caller's list asked sight already
+Facts ActFactsOf(PlayerbotAI* botAI, State& state, Unit* unit, bool seen, uint32 nowMs)
 {
     Player* const bot = botAI->GetBot();
     Facts facts;
     facts.unit = unit->GetGUID().GetRawValue();
-    facts.health = unit->GetHealthPct() / 100.0f;
-    facts.reachS = ReachSeconds(botAI, unit);
+    facts.reachS = ReachSeconds(bot, unit);
     facts.stuck = bot->HasUnitState(UNIT_STATE_ROOT) || botAI->HasStrategy("stay", botAI->GetState());
 
     Sight& sight = SightOf(state, unit->GetGUID(), nowMs);
@@ -267,6 +266,16 @@ Facts FactsOf(PlayerbotAI* botAI, State& state, Unit* unit, std::span<Unit* cons
     facts.unseenMs = sight.seenMs ? getMSTimeDiff(sight.seenMs, nowMs) : TargetRules::SIGHT_GRACE_MS + 1;
 
     facts.passes = PassesOf(botAI, state, unit, nowMs);
+    return facts;
+}
+
+Facts FactsOf(PlayerbotAI* botAI, State& state, Unit* unit, std::span<Unit* const> enemies, bool seen, uint32 nowMs)
+{
+    Player* const bot = botAI->GetBot();
+    Facts facts = ActFactsOf(botAI, state, unit, seen, nowMs);
+    facts.health = unit->GetHealthPct() / 100.0f;
+
+    Sight& sight = SightOf(state, unit->GetGUID(), nowMs);
     if (sight.healReadMs != nowMs)
     {
         uint32 const since = sight.healReadMs ? getMSTimeDiff(sight.healReadMs, nowMs) : TargetPick::KEEP_MS;
@@ -507,8 +516,26 @@ void TargetPick::Order(PlayerbotAI* botAI, std::vector<Unit*>& enemies)
 
 bool TargetPick::ActsOn(PlayerbotAI* botAI, Unit* unit)
 {
-    std::array<Unit*, 1> const alone{unit};
-    return TargetRules::CanAct(FactsOf(botAI, StateOf(botAI), unit, alone, false, getMSTime()));
+    return TargetRules::CanAct(ActFactsOf(botAI, StateOf(botAI), unit, false, getMSTime()));
+}
+
+TargetPick::Press TargetPick::PressOn(PlayerbotAI* botAI, Unit* unit)
+{
+    Facts const facts = ActFactsOf(botAI, StateOf(botAI), unit, false, getMSTime());
+    return {facts.passes, facts.reachS,
+            TargetRules::Seen(facts) && facts.reachS <= TargetRules::NEAR_S &&
+                (TargetRules::InReach(facts) || !facts.stuck)};
+}
+
+bool TargetPick::MateActsOn(Player* mate, Unit* unit)
+{
+    float const reachS = ReachSeconds(mate, unit);
+    if (reachS > TargetRules::NEAR_S || mate->HasUnitState(UNIT_STATE_LOST_CONTROL) ||
+        (reachS > 0.0f && mate->HasUnitState(UNIT_STATE_ROOT)))
+        return false;
+    uint32 const schools = PlayerbotAI::IsCaster(mate) ? SPELL_SCHOOL_MASK_MAGIC : SPELL_SCHOOL_MASK_NORMAL;
+    return mate->CanSeeOrDetect(unit) && mate->IsWithinLOSInMap(unit) &&
+           PassesSchools(unit, schools) >= TargetRules::PASSES_NONE;
 }
 
 void TargetPick::NoteTarget(PlayerbotAI* botAI, Unit* target)
