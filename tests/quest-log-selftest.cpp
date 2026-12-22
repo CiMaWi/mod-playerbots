@@ -995,6 +995,28 @@ void GreenBesideYellowCases()
     Check(agree, "green: whatever the drop reads, the accept refuses");
 }
 
+// Planner-5 PY9: the scenario cases log-full and log-grey. The log's size is no rule: a full log offered one more quest
+// keeps all of it and takes the offer; a grey quest leaves as grey and the quest beside it stays
+void FullAndGreyLogCases()
+{
+    constexpr std::uint8_t LEVEL = 12;
+    constexpr std::uint32_t HELD = 25;
+    std::uint32_t kept = 0;
+    for (std::uint32_t id = 1; id <= HELD; ++id)
+    {
+        QuestRecord const record = Plain(id, 9 + static_cast<std::int32_t>(id % 8));
+        if (QuestLog::Abandon(HeldOf(record, false), GrayLevel(LEVEL)) == Drop::Keep)
+            ++kept;
+    }
+    std::vector<std::uint32_t> const none;
+    QuestLog::Facts const facts{.grayLevel = GrayLevel(LEVEL), .givenUp = none};
+    Check(kept == HELD && QuestLog::Accepts(QuestLog::OfferOf(Plain(HELD + 1, 10), true, false), facts),
+          "log: a full log offered a quest drops nothing and takes it");
+    Check(QuestLog::Abandon(HeldOf(Plain(47, 7), false), GrayLevel(20)) == Drop::Grey &&
+              QuestLog::Abandon(HeldOf(Plain(2118, 14), false), GrayLevel(20)) == Drop::Keep,
+          "log: a grey quest leaves as grey, the quest beside it stays");
+}
+
 int main(int argc, char** argv)
 {
     std::uint32_t seed = DEFAULT_SEED;
@@ -1005,6 +1027,7 @@ int main(int argc, char** argv)
     GeneratedCases(seed);
     Wq34::Run(seed);
     GreenBesideYellowCases();
+    FullAndGreyLogCases();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }
