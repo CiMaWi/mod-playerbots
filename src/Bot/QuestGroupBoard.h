@@ -9,6 +9,7 @@
 
 #include <atomic>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -16,6 +17,7 @@
 #include "Define.h"
 
 class ChatHandler;
+class Group;
 class Player;
 class PlayerbotAI;
 class Quest;

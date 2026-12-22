@@ -28,6 +28,8 @@
 #include "ErrandRules.h"
 #include "FarTaste.h"
 #include "GatherMemoryState.h"
+#include "GoalOptions.h"
+#include "GoalSituation.h"
 #include "GoalTypes.h"
 #include "ItemWorthRules.h"
 #include "MoneyNeedRules.h"
