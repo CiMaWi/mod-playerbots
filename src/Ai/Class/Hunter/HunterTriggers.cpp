@@ -47,7 +47,8 @@ bool IntimidationTrigger::IsActive() { return BuffTrigger::IsActive() && !AI_VAL
 
 bool HuntersPetDeadTrigger::IsActive()
 {
-    return AI_VALUE(bool, "pet dead") && !AI_VALUE2(bool, "mounted", "self target");
+    // Revive Pet casts for ten seconds: under attack it is broken and would begin again until the hunter dies
+    return bot->getAttackers().empty() && AI_VALUE(bool, "pet dead") && !AI_VALUE2(bool, "mounted", "self target");
 }
 
 bool HuntersPetMediumHealthTrigger::IsActive()

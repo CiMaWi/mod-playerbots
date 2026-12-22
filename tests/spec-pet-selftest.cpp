@@ -205,7 +205,7 @@ void Tables()
     size_t summons = 0;
     for (spec::TableView const& table : tables)
         summons += Count(table, IsSummon);
-    Check(summons == 8, "the ghoul's, the elemental's and the warlocks' are the only Summon rows");
+    Check(summons == 11, "the ghoul's, the elemental's, the warlocks' and the hunters' are the only Summon rows");
     for (spec::TableView const& table :
          {hunter::BeastMasteryTable.View(), hunter::MarksmanshipTable.View(), hunter::SurvivalTable.View()})
         Check(Count(table, IsMendPet) == 1 && Count(table, IsOldMendPet) == 0,

@@ -13,7 +13,11 @@
 #include "Pet.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "StatsValues.h"
 #include "Upkeep.h"
+
+// Only a living pet comes when called
+bool CastCallPetAction::isUseful() { return PetLifeOf(bot) == PetLife::Alive && CastBuffSpellAction::isUseful(); }
 
 bool CastViperStingAction::isUseful()
 {

@@ -203,6 +203,7 @@ class CastCallPetAction : public CastBuffSpellAction
 {
 public:
     CastCallPetAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "call pet") {}
+    bool isUseful() override;
 };
 
 class CastMendPetAction : public CastAuraSpellAction

@@ -26,7 +26,7 @@ inline constexpr auto MarksmanshipRows = spec::Rows(
     // Flight (awareness AS12b): the move tools, the racials, the hinders; between them the Heal band's Mend Pet (KC.19)
     race::RaceRows, PetRows, FleeHinderRows,
     // Rotation
-    race::RaceCooldownRows, UpkeepRows, UtilityRows,
+    CallPetRows, race::RaceCooldownRows, UpkeepRows, UtilityRows,
     spec::Cooldown("kill command", spec::CooldownUse::Damage).When(spec::Lacks("kill command")),
     spec::Spender("kill shot").When(spec::Trigger("target critical health")),
     spec::Recover("viper sting", spec::ManaTier::Low),

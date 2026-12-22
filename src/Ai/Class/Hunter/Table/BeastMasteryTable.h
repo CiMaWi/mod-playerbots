@@ -22,8 +22,8 @@ inline constexpr auto BeastMasteryRows = spec::Rows(
     // Flight (awareness AS12b): the move tools, the racials, the hinders; between them the Heal band's Mend Pet (KC.19)
     race::RaceRows, PetRows, FleeHinderRows,
     // Rotation
-    spec::Cooldown("intimidation", spec::CooldownUse::Threat).Instead("intimidation"), race::RaceCooldownRows,
-    UpkeepRows, UtilityRows, spec::Cooldown("bestial wrath", spec::CooldownUse::Damage),
+    CallPetRows, spec::Cooldown("intimidation", spec::CooldownUse::Threat).Instead("intimidation"),
+    race::RaceCooldownRows, UpkeepRows, UtilityRows, spec::Cooldown("bestial wrath", spec::CooldownUse::Damage),
     spec::Cooldown("kill command", spec::CooldownUse::Damage).When(spec::Lacks("kill command")),
     spec::Spender("kill shot").When(spec::Trigger("target critical health")),
     spec::Recover("viper sting", spec::ManaTier::Low),

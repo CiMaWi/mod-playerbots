@@ -22,7 +22,7 @@ inline constexpr auto SurvivalRows = spec::Rows(
     // Flight (awareness AS12b): the move tools, the racials, the hinders; between them the Heal band's Mend Pet (KC.19)
     race::RaceRows, PetRows, FleeHinderRows,
     // Rotation
-    race::RaceCooldownRows, UpkeepRows,
+    CallPetRows, race::RaceCooldownRows, UpkeepRows,
     // Explosive Shot while Lock and Load is known (the talent's aura), the shots' cooldown gating it; a lower rank
     // only while none of the bot's own Explosive Shots is on the target (INTERFACE 15.25)
     spec::Spender("explosive shot rank 4").When(spec::Has("lock and load")),

@@ -2706,6 +2706,49 @@ void TestShamanEmergency()
           "resto: mutant: the Nature's Swiftness heal at the critical tier fails the rule");
 }
 
+// The hunter's pet (KC.76): each table calls it in the fight by one Summon row, the first of its Rotation
+// under the two flight rows, with no term or option
+bool HunterPetHolds(std::vector<spec::Row> const& rows)
+{
+    auto const summon = [](spec::Row const& row) { return row.petUse == spec::PetUse::Summon; };
+    auto const first =
+        std::find_if(rows.begin(), rows.end(), [](spec::Row const& row)
+                     { return spec::BandOf(row.kind) == spec::Band::Rotation && row.instead != "fleeing in reach"; });
+    return std::count_if(rows.begin(), rows.end(), summon) == 1 && first != rows.end() && summon(*first) &&
+           first->kind == spec::Kind::Pet && first->action == "call pet" && !first->whenCount && !first->needCount &&
+           first->instead.empty() && first->option.empty();
+}
+
+void TestHunterPet()
+{
+    for (spec::TableView const& table :
+         {hunter::BeastMasteryTable.View(), hunter::MarksmanshipTable.View(), hunter::SurvivalTable.View()})
+    {
+        std::string const name(table.name);
+        std::vector<spec::Row> const rows = RowsOf(table);
+        Check(HunterPetHolds(rows), name + ": Call Pet is the one Summon row and heads the Rotation");
+
+        auto const at = [](std::vector<spec::Row>& list)
+        {
+            return std::find_if(list.begin(), list.end(),
+                                [](spec::Row const& row) { return row.action == "call pet"; });
+        };
+        std::vector<spec::Row> mutant = rows;
+        auto row = at(mutant);
+        if (row == mutant.end())
+            continue;
+        mutant.erase(row);
+        Check(!HunterPetHolds(mutant), name + ": mutant: the row dropped fails the rule");
+        mutant = rows;
+        row = at(mutant);
+        std::iter_swap(row, row + 1);
+        Check(!HunterPetHolds(mutant), name + ": mutant: another row above it fails the rule");
+        mutant = rows;
+        *at(mutant) = at(mutant)->When(spec::PowerAtLeast(50));
+        Check(!HunterPetHolds(mutant), name + ": mutant: a term on the row fails the rule");
+    }
+}
+
 int main()
 {
     TestInvariant();
@@ -2751,6 +2794,7 @@ int main()
     TestShamanFireTotem();
     TestShamanTotemRecall();
     TestShamanEmergency();
+    TestHunterPet();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }
