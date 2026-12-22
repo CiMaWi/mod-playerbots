@@ -1382,6 +1382,31 @@ void WriterSteps()
     std::array<HR::Mate, 3> const allies{{{0.0f, 0.0f}, {20.0f, 0.0f}, {0.0f, 30.0f}}};
     Check(0, HR::AllyNear(allies, {17.0f, 4.0f}) == 1 && HR::AllyNear(allies, {1.0f, 1.0f}) == 0,
           "writer: a call names the ally nearest");
+
+    // The mate is asked for exactly when the next Advance moves a place
+    World world;
+    Enemy enemy;
+    enemy.guid = 79;
+    enemy.playerClass = HR::ROGUE;
+    enemy.x = 12.0f;
+    HR::Memory moved;
+    HR::Look look = LookAt(world, enemy, 1000);
+    HR::See(moved, look, BOT, 1000);
+    look = {};
+    look.key = HR::EnemyKey::Of(enemy.guid);
+    HR::See(moved, look, BOT, 1100);
+    if (!Check(0, moved.records.size() == 1, "writer: a record that moves"))
+        return;
+    for (std::uint32_t ms = 1100; ms <= 1100 + HR::PLACED_MS + 1000; ms += 50)
+    {
+        bool const due = HR::MovesDue(moved, ms);
+        std::uint32_t const stood = moved.records[0].movedMs;
+        std::array<HR::Change, HR::CHANGES_MAX> out{};
+        HR::Advance(moved, {}, ms, out);
+        // At the lapse itself it is due, and the places go instead
+        Check(0, due == (moved.records[0].movedMs != stood) || out[0].what == HR::What::Lapsed,
+              "writer: the mate is asked for when a place moves");
+    }
 }
 
 void HandMade()
@@ -1685,7 +1710,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 19> MUTANTS{{
+constexpr std::array<MutantRow, 25> MUTANTS{{
     {HR::Mutant::SamplesHidden, "SamplesHidden", 1},
     {HR::Mutant::PlaceFromKnown, "PlaceFromKnown", 2},
     {HR::Mutant::RecordsNeverSeen, "RecordsNeverSeen", 3},
@@ -1705,6 +1730,12 @@ constexpr std::array<MutantRow, 19> MUTANTS{{
     {HR::Mutant::FirstLookWins, "FirstLookWins", 14},
     {HR::Mutant::GuidInPicture, "GuidInPicture", 15},
     {HR::Mutant::MomentLeaks, "MomentLeaks", 16},
+    {HR::Mutant::StealthTakesRays, "StealthTakesRays", 0},
+    {HR::Mutant::StealthWaits, "StealthWaits", 0},
+    {HR::Mutant::LossNeedsSight, "LossNeedsSight", 0},
+    {HR::Mutant::LossEachStep, "LossEachStep", 0},
+    {HR::Mutant::CallNamesFirst, "CallNamesFirst", 0},
+    {HR::Mutant::MovesLate, "MovesLate", 0},
 }};
 
 void Mutants()
