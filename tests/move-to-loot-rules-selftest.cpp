@@ -159,6 +159,16 @@ int main()
               "a reach below the loot distance changes nothing");
     }
 
+    // planner-5 PY15b (PY.11): the reach of the bot's own kill
+    {
+        constexpr float LOOT = 15.0f;
+        Check(KillReach(true, false) == 40.0f, "a bot that runs its own life reaches its kill at 40 yd");
+        Check(KillReach(false, false) == 0.0f, "a bot that serves a master keeps the loot distance");
+        Check(KillReach(true, true) == 0.0f, "in an instance the loot distance holds");
+        Check(!Beyond(25.0f, LOOT, KillReach(true, false)), "a kill 25 yd off is in reach");
+        Check(Beyond(45.0f, LOOT, KillReach(true, false)), "a kill 45 yd off is beyond");
+    }
+
     // The millisecond clock wraps (getMSTime): the difference is unsigned
     {
         Watch watch;

@@ -18,6 +18,9 @@ constexpr std::uint32_t NO_PROGRESS_MS = 5000;  // give up on a target after 5 s
 constexpr float PROGRESS_YARDS = 0.5f;          // a smaller gain is distance jitter
 constexpr float REACHED_MARGIN_YARDS = 2.0f;    // this near the contact distance the target is reached
 
+// The yards the bot's own kill is fetched from (planner-5 PY15b, PY.11): a caster's range and some drift
+constexpr float KILL_REACH_YARDS = 40.0f;
+
 // The target watched (its raw guid, 0: none), the nearest distance reached, when it was reached and the last call
 struct Watch
 {
@@ -55,6 +58,10 @@ inline bool GiveUp(Watch& watch, std::uint64_t target, float distance, std::uint
 // path search to it can hold the map update for most of a second (planner PN41). The pickup's own bound
 // (LootObjectStack::GetNearest) uses the same distance and limit, so a target is never beyond it when picked.
 inline bool Beyond(float distance, float lootYards, float reach) { return distance > std::max(lootYards, reach); }
+
+// The `reach` of a kill of the bot's (LootObjectStack::AddKill): a bot that runs its own life goes back for the corpse
+// it dropped from where it fought, outside an instance; elsewhere 0, the loot distance alone
+inline float KillReach(bool ownLife, bool instance) { return ownLife && !instance ? KILL_REACH_YARDS : 0.0f; }
 }  // namespace MoveToLootRules
 
 #endif

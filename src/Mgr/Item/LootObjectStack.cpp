@@ -9,12 +9,15 @@
 #include <algorithm>
 #include <optional>
 
+#include "BotKind.h"
 #include "BotTravel.h"
 #include "EventLog.h"
 #include "GatherPassBy.h"
 #include "GatherRules.h"
 #include "InventorySlots.h"
 #include "LootMgr.h"
+#include "Map.h"
+#include "MoveToLootRules.h"
 #include "NewRpgInfo.h"
 #include "Object.h"
 #include "ObjectAccessor.h"
@@ -484,6 +487,15 @@ bool LootObject::IsLootPossible(Player* bot, bool refreshed)
     }
 
     return !_hasUnsupportedLockRequirement && canUseRequirement({skillId, reqSkillValue, reqItem, 0});
+}
+
+bool LootObjectStack::AddKill(ObjectGuid guid)
+{
+    bool const instance = bot->GetMap()->Instanceable();
+    bool const added = Add(guid, MoveToLootRules::KillReach(BotKind::KeepsPossessions(bot), instance));
+    if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot))
+        botAI->GetAiObjectContext()->GetValue<LootObject>("nearest loot")->Reset();
+    return added;
 }
 
 bool LootObjectStack::Add(ObjectGuid guid, float reach)
