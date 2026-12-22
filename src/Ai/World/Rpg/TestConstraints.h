@@ -249,7 +249,8 @@ constexpr Row ROWS[] = {
     {"walkflush", Kind::Other, WALKFLUSH,
      "route start, a held trip's end, GoTo's local piece: the MeshMiss rows written where a walk starts and ends"},
     {"casttrace", Kind::Other, CASTTRACE,
-     "combat engine and combat record: the bot's actions, rejects, known abilities, effects, casts, heals and damage"},
+     "combat engine and combat record: the bot's actions, rejects, known abilities, effects, casts, heals and damage; "
+     "recover: the branch each tick of a recovery ends in (rest_hold recover:<word>)"},
     {"anypath", Kind::Other, ANYPATH,
      "skill path inputs: every learnable recipe weighed, the fastest climb taken whatever its worth"},
     {"shortavoid", Kind::Other, SHORTAVOID,
@@ -550,6 +551,9 @@ inline bool CastsOnItsOwn(Set set) { return !(set & NOCAST); }
 // casttrace, read by Engine::DoNextAction (undo clears the known-abilities mark, so a later set writes them again) and
 // the combat record's hooks (apply and undo put the bot in and out of its registry): the detail trace (CombatTrace.h)
 inline bool CombatTraced(Set set) { return (set & CASTTRACE) != 0; }
+// casttrace, read by the recover action (RecoverAction::Trace, awareness-4 AU25; nothing to apply or undo): the branch
+// each recovery tick ends in is written once per change. Under casttrace because the 64 bits are all taken
+inline bool RecoverTraced(Set set) { return (set & CASTTRACE) != 0; }
 // novendor, read by the wander NPC status's stop (NewRpgStatus.cpp; nothing to apply or undo): a met vendor sells,
 // buys and repairs nothing, so a test's errand is the bot's only trade
 inline bool VendorStops(Set set) { return !(set & NOVENDOR); }

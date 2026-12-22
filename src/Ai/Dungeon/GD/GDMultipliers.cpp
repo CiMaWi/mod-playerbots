@@ -30,9 +30,7 @@ float SladranMultiplier::GetValue(Action* action)
         }
     }
 
-    if (dynamic_cast<FleeAction*>(action) ||
-        dynamic_cast<RunAwayAction*>(action) ||
-        dynamic_cast<MoveRandomAction*>(action) ||
+    if (dynamic_cast<FleeAction*>(action) || dynamic_cast<MoveRandomAction*>(action) ||
         dynamic_cast<MoveFromGroupAction*>(action))
     {
         return 0.0f;

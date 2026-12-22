@@ -43,6 +43,14 @@ bool GiverSkipped(Skips& skips, Id const& giver, std::uint32_t nowMs)
     return false;
 }
 
+// The bot is on its way to a giver, or talks to it, until this long after its last try: a bot of a full server acts
+// every 5 to 8 s. A longer pause (combat, eating) starts anew
+constexpr std::uint32_t GIVER_HELD_MS = 15 * 1000;
+
+// Whether the giver last tried is still the bot's giver, however far its way leads (pathing-2 PB13d): the way round a
+// ramp led the bot out of the search's distance, so its trip took it back, and the giver was in reach again
+inline bool GiverHeld(std::uint32_t lastTryMs, std::uint32_t nowMs) { return nowMs - lastTryMs <= GIVER_HELD_MS; }
+
 // Takes into best (giver, yards) the nearest of the list's givers that offers something, over what best already holds
 // (questing-3 QT11). yardsTo answers none for a giver out of the question; offers, the dear check, is asked right after
 // it and only for a giver nearer than the best so far

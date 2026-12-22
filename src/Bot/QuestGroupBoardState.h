@@ -144,6 +144,8 @@ struct QuestGroupBoard::Published
     // no member on its map has an order (GroupRoute::NoPlan), the group ends
     uint8 offMap = 0;
     bool noPlan = false;
+    // Groups-2 GR26b: the map its first stop lies on (FirstStop), the plan's own map without one
+    std::optional<uint32> stopMap;
 };
 
 struct QuestGroupBoard::State
@@ -259,6 +261,9 @@ struct QuestGroupBoard::State
         // was no plan: the group's end is asked once (Update ends its purpose)
         uint32 asker = 0;
         bool ending = false;
+
+        // Groups-2 GR26b: the map of the group's stop; none before its first plan
+        std::optional<uint32> StopMap() const { return hold.StopMap(published ? published->stopMap : std::nullopt); }
     };
 
     // WS17c: the hold's answer. A stop over is written as `stop_over` by every present member at its next take (a

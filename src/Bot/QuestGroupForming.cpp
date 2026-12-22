@@ -309,6 +309,9 @@ bool QuestGroupBoard::AskBotsSeen(Player* bot, Trigger cause, Planner::GoalsInpu
             return failed(2, "level");
         if (!FreeToQuest(other, group))
             return failed(3, "free");
+        // Before the seats: neither side may be on a trip of its own to another continent (groups-2 GR26b)
+        if (JoinsApart(bot, other, group))
+            return failed(4, "apart");
         int fit = 0;
         if (group)
         {
@@ -447,6 +450,9 @@ bool QuestGroupBoard::Ask(Player* asker, Player* candidate, Trigger trigger, Pla
     // An ask again is about a group (a lone side's inputs are read on its map thread only)
     if (again && (!group || newcomer != asker))
         return refuse("again");
+    // Groups-2 GR26b (GR.19): a refusal that writes nothing and takes no ask, as an interlude's
+    if (JoinsApart(newcomer, other, group))
+        return refuse("apart");
     uint64 const self = newcomer->GetGUID().GetRawValue();
     uint64 const side = group ? group->GetGUID().GetRawValue() : other->GetGUID().GetRawValue();
     uint32 const ref = group ? group->GetGUID().GetCounter() : other->GetGUID().GetCounter();
@@ -687,6 +693,8 @@ void QuestGroupBoard::Apply(FormAnswer const& answer)
             return count(&State::dropped);
         if (otherGroup)
             return askAgain(other);
+        if (JoinsApart(newcomer, other, nullptr))  // a trip begun while the job ran
+            return count(&State::dropped);
         // The asker forms the group and holds the game's leader flag, which decides nothing (WS.23)
         std::vector<Player*> const bots = answer.asker == answer.newcomer ? std::vector<Player*>{newcomer, other}
                                                                           : std::vector<Player*>{other, newcomer};
@@ -719,7 +727,7 @@ void QuestGroupBoard::Apply(FormAnswer const& answer)
         bool close = false;
         for (GroupReference* ref = group->GetFirstMember(); ref && !close; ref = ref->next())
             close = ref->GetSource() && ref->GetSource()->GetMap() == newcomer->GetMap();
-        if (!close || !group->AddMember(newcomer))
+        if (!close || JoinsApart(newcomer, nullptr, group) || !group->AddMember(newcomer))
             return count(&State::dropped);
         joined = group;
         uint32 const members = group->GetMembersCount();

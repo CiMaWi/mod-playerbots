@@ -2086,12 +2086,16 @@ constexpr bool OwesAsk(bool askHeld, bool jobComing) { return askHeld && !jobCom
 // The order NextOrder gave could not start (its executor refused): the route gives it again at its next start
 inline void OrderNotStarted(BotGoals& goals) { ResumeRoute(goals.route); }
 
-// The near route's next order on the bot's map (StartRoute): an order of another map (a plan from before the bot
-// changed maps) is passed over, never given; each order is given at most once, so the walk ends. Groups and guilds
-// WS18h: a group's far stop is given wherever it lies (its trip crosses on ships and zeppelins: NextFarStop)
+// The near route's next order (StartRoute): one on the bot's map first, so an order of another map is passed over while
+// a later one lies here. Pathing-2 PB16a: with none here the first open order is given wherever it lies, and its own
+// walk is a trip there (a bot on the tram's map was given nothing and stayed); not where the bot may not leave its map
+// by itself (`leaves` false: an instance). Each order is given at most once, so the walk ends. Groups and guilds WS18h:
+// a group's far stop is given wherever it lies (its trip crosses on ships and zeppelins: NextFarStop)
 inline RouteNext NextOrderOnMap(BotGoals& goals, std::function<bool(QuestOrderNeed const&)> const& open,
-                                NodeMemory const& memory, std::uint32_t mapId)
+                                NodeMemory const& memory, std::uint32_t mapId, bool leaves)
 {
+    bool const planUsed = goals.planUsed;
+    std::optional<RouteGoal> elsewhere;  // the route as its first order on another map left it
     RouteNext next = NextOrder(goals, open, memory);
     while (next.step == RouteStep::Order && next.order->mapId != mapId && next.order->stop != QuestStopKind::Far)
     {
@@ -2101,9 +2105,15 @@ inline RouteNext NextOrderOnMap(BotGoals& goals, std::function<bool(QuestOrderNe
             goals.planUsed = true;
             return {};
         }
+        if (leaves && !elsewhere)
+            elsewhere = goals.route;
         next = AdvanceRoute(goals, open, memory);
     }
-    return next;
+    if (next.step == RouteStep::Order || !elsewhere)
+        return next;
+    goals.route = std::move(*elsewhere);
+    goals.planUsed = planUsed;
+    return {RouteStep::Order, &*goals.route.running};
 }
 
 // Questing-3 QT5a (QT.31 point 5): a far route's goal that arrived (RouteGoal::awaits) is the near route's goal from

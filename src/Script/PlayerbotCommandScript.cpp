@@ -17,6 +17,7 @@
 #include "Awareness.h"
 #include "BankCommands.h"
 #include "BattleGroundTactics.h"
+#include "BotPastMgr.h"
 #include "BotProfessionMgr.h"
 #include "BotProfileMgr.h"
 #include "BotRecordMgr.h"
@@ -62,6 +63,7 @@
 #include "ScriptMgr.h"
 #include "SpecTableStrategy.h"
 #include "Stage.h"
+#include "StepTrace.h"
 #include "Tactics.h"
 #include "TestPlayer.h"
 #include "ThreadCheck.h"
@@ -152,6 +154,7 @@ public:
         static ChatCommandTable playerbotsPopulationCommandTable = {
             {"status", Population::HandleStatusCommand, SEC_GAMEMASTER, Console::Yes},
             {"resize", Population::HandleResizeCommand, SEC_CONSOLE, Console::Yes},
+            {"retire", Population::HandleRetireCommand, SEC_CONSOLE, Console::Yes},
         };
 
         static ChatCommandTable playerbotsPlannerCommandTable = {
@@ -245,6 +248,8 @@ public:
         // "next" is the player's own (the login watch, GP38); the rest names the command's bot for every player
         static ChatCommandTable playerbotsWatchCommandTable = {
             {"next", BotWatch::HandleNextCommand, SEC_PLAYER, Console::Yes},
+            // Pathing-2 PB31: a bot's place at each update and the moves a client is sent for it, to a file
+            {"steps", StepTrace::HandleCommand, SEC_GAMEMASTER, Console::Yes},
             {"", BotWatch::HandleCommand, SEC_GAMEMASTER, Console::Yes},
         };
 
@@ -306,6 +311,7 @@ public:
             // Shows are read-only; set and reroll check for a game master themselves
             {"professions", BotProfessionMgr::HandleProfessionsCommand, SEC_PLAYER, Console::Yes},
             {"record", BotRecordMgr::HandleRecordCommand, SEC_GAMEMASTER, Console::Yes},
+            {"past", BotPastMgr::HandlePastCommand, SEC_GAMEMASTER, Console::Yes},
             {"acquaintances", AcquaintanceMgr::HandleCommand, SEC_GAMEMASTER, Console::Yes},
             {"friends", playerbotsFriendsCommandTable},
             {"debug", playerbotsDebugCommandTable},

@@ -56,13 +56,21 @@
 //   whole reach region, the bot stays in reach while it would live LIVE_SECONDS there (its health over the least area
 //   damage per second of any part of the region); the areas' rows then go to FightKeepLow, below the reach, so it
 //   stands in the least of them. Else they stay at FightDanger and it steps out.
-// - FightBack "gains" when the enemy is slower than the bot (held, slowed, or simply slower) or is after another unit:
-//   both read from the enemy's own unit in the near picture (its allowed speed and whether it targets the bot).
+// - FightBack "gains" while the enemy is after another unit; (AU60a) while it casts, since a caster that casts stands
+//   (F7; it may close in again between casts, F8), or while a row of the bot's table needs a distance it does not have
+//   (the executor refused it for the spell's least range just now): then the row keeps the enemy's reach and
+//   BACK_MARGIN_YARDS. From an enemy after the bot that is held or slower than it, the bot steps so far that its next
+//   cast ends before the enemy is back, when that pays (AU60c, BackYards); between two such steps being slower is no
+//   gain. An enemy after the bot as fast as it, not casting, no row needing distance: no gain, no row.
 // - FP2's permissions are this step's facts: a row is on while its permission is; the engine pass that keeps a
 //   permission on until the target changes or the fight ends is the caller's (CF13c).
 // - The entries are the rows first, then one per unit (a drop for a creature in the fight, a re-rank for a lifted
 //   keep-out), nearest first. What finds no room is counted in `lost`, the farthest first; I-FP2 holds only when
 //   nothing is lost (a near picture of UNITS_MAX creatures, all in the fight, can overflow LIST_MAX).
+//
+// Between casts (AU12b, awareness-4 INTERFACE.md §1): a step the layer wants between two casts goes before the next
+// cast. The end of the bot's own cast makes the step due (CastEnded), and a cast refused for a step only such a gap can
+// serve leaves no hold (StepGoesFirst), for STEP_FIRST_MS from the first cast refused.
 namespace FightPlaceRules
 {
 using Steering::Rank;
@@ -78,6 +86,7 @@ constexpr std::size_t DANGER_ROWS_MAX = 3;       // FP5: the nearest harmful are
 constexpr float DANGER_MARGIN_YARDS = 1.5f;      // FP5: farther than an area's radius plus this from its centre
 constexpr float LIVE_SECONDS = 10.0f;            // FP5, CF.107: inside a region the areas cover, stay while living this
 constexpr std::uint32_t REFUSED_HOLD_MS = 500;   // FP5: the hold after a row refused only because the bot moved
+constexpr std::uint32_t STEP_FIRST_MS = 3000;    // AU12b: this long casts wait for a step between two of them
 constexpr std::uint32_t ENDLESS_MOVE_MS = 5000;  // FP3: a foreign follow or chase that never ends has the bot this long
 constexpr std::uint32_t FOREIGN_STOP_MS = 1000;  // FP3: a foreign stop has it this long
 constexpr float FAR_YARDS = 40.0f;               // FP4: beyond this the approach is a path
@@ -88,10 +97,18 @@ constexpr float PLACE_SLACK_YARDS = 0.25f;        // a bot this near its place's
 constexpr float PLACE_CENTRE_SHARE = 0.75f;       // the place's disc: its centre this share of the reach out ...
 constexpr float PLACE_RADIUS_SHARE = 0.25f;       // ... and its radius this share
 constexpr float BACK_MARGIN_YARDS = 1.0f;         // FightBack: this much beyond the enemy's reach
+constexpr float BACK_STEP_YARDS = 15.0f;          // AU60c: a step from a slower enemy opens at most this much ...
+constexpr float BACK_HOME_YARDS = 25.0f;          // ... and draws it no farther from its home (the leash less 5 yd)
+constexpr double HARD_FIGHT_SHARE = 0.5;          // AU.22: a fight the bot expects to end below this health is hard
+constexpr float CAST_SECONDS = 1.5f;              // AU60c: the bot's next cast until one was seen (the global cooldown)
+constexpr std::uint32_t TOO_CLOSE_MS = 1000;      // AU60a: an interrupt refused for its least range needs distance
 constexpr float OUTER_RING = 0.95f;               // the outer samples of the reach region, inside its edge
 constexpr std::array<std::size_t, 3> RING_SAMPLES{6, 12, 18};
 constexpr std::size_t REACH_SAMPLES = 1 + 6 + 12 + 18;
+constexpr std::uint32_t KITE_WATCH_MS = 10000;  // AU60d: a step's outcome is watched this long after it began
 constexpr std::uint32_t NEVER_MS = std::numeric_limits<std::uint32_t>::max();  // a "since" of what never happened
+constexpr float NO_END_SECONDS = 1.0e6f;  // AU60c: what remains of a slow without end
+constexpr float RUN_SPEED = 7.0f;         // yd/s
 constexpr float PI = 3.14159265f;
 
 #ifdef FIGHT_PLACE_RULES_MUTANTS
@@ -119,7 +136,30 @@ enum class Mutant : std::uint8_t
     WalkFirstOff,            // CF.122: a walk to a melee reach never refuses the casts a move breaks
     WalkFirstAnyReach,       // CF.122: ... a walk to any reach does, a spell's or a heal's too
     WalkFirstForever,        // CF.122: ... and the walk that gains nothing never gives them back
-    WalkClockUnderHold       // CF.122: the walk's clock runs while a cast holds the bot
+    WalkClockUnderHold,      // CF.122: the walk's clock runs while a cast holds the bot
+    ReachTakesOtherKind,     // I-FP7 (AU13): a reach grant takes the latch from another kind's reach and anchor
+    BackIgnoresCast,         // I-FP8 (AU60a): FightBack does not count an enemy that casts
+    BackIgnoresDistance,     // I-FP8 (AU60a): ... nor a row that needs distance
+    BackWithoutGain,         // I-FP8 (AU60a): FightBack from an enemy it gains nothing on
+    RefusalAlwaysHolds,      // I-FP9 (AU12b): a refused cast holds the bot whatever the step was for
+    StepFirstForever,        // I-FP9 (AU12b): ... or never does, however long the casts wait
+    StepFirstAnyRow,         // I-FP9 (AU12b): a step for any row leaves no hold
+    StepEndRestarts,         // I-FP9 (AU12b): the casts' clock starts anew with each step
+    CastEndNotDue,           // AU12b: the step after a cast waits for the 200 ms clock
+    BackTrustsRoot,          // I-FP10 (AU60c): a root that can break counts as holding during the cast
+    BackWalksAlone,          // I-FP10: the walk's time as if the slowed enemy did not follow
+    BackIgnoresPays,         // I-FP10: a step from a moving enemy that costs more time than it wins
+    BackIgnoresHard,         // I-FP10: ... and none in a hard fight
+    BackHardSkipsLimits,     // I-FP10: a hard fight skips the limits too
+    BackIgnoresStep,         // I-FP10: no limit to the yards a step opens
+    BackIgnoresReach,        // I-FP10: ... to the bot's own reach
+    BackIgnoresWait,         // I-FP10: ... to the time the casts wait
+    BackIgnoresHome,         // I-FP10: ... to the enemy's way from its home
+    BackIgnoresSlowEnd,      // I-FP10: a slow that ends before the cast does
+    BackShortensMoving,      // I-FP10: a shorter step from an enemy that follows
+    BackOutlivesArrival,     // I-FP10: the row stays on once the step arrived
+    BackJudgesAgain,         // I-FP10: a step under way is judged anew
+    BackNoPause              // I-FP10: the next step does not wait for a cast
 };
 
 inline Mutant mutant = Mutant::None;
@@ -187,6 +227,20 @@ struct Facts
     // and its strike reach against the bot
     std::uint64_t enemyId = 0;
     float enemyReach = 0.0f;
+    // ... whether that enemy casts now (a caster that casts stands, F7), and whether the table executor refused a row
+    // of the bot's own just now because the bot stands closer than the spell's least range (AU60a)
+    bool enemyCasts = false;
+    bool needsDistance = false;
+    // ... AU60c: whether it can move now; its run speed now and without a slow; whether what holds it is a root or stun
+    // that can end; what remains of the slow in force (NO_END_SECONDS: slow by nature or for good)
+    bool enemyMoves = true;
+    float enemySpeed = RUN_SPEED;
+    float enemyFreeSpeed = RUN_SPEED;
+    bool enemyHoldEnds = false;
+    float slowLeftSeconds = NO_END_SECONDS;
+    // ... the bot's next cast, and whether the bot expects to end this fight below half its health
+    float nextCastSeconds = CAST_SECONDS;
+    bool hardFight = false;
     // FP2: the rows' permissions (a veto switches one off)
     bool allowDanger = true;
     bool allowReach = true;
@@ -214,7 +268,18 @@ struct Walk
     bool gaveUp = false;
 };
 
-// What the rule keeps between steps: FightPlace's tries on the target; the walk to a melee reach
+// AU60c: FightBack's step from an enemy that cannot keep up: the enemy, the distance it goes to (0: none under way),
+// when it began; and when the last one ended
+struct BackStep
+{
+    std::uint64_t enemyId = 0;
+    float yards = 0.0f;
+    std::uint32_t beganMs = 0;
+    bool ended = false;
+    std::uint32_t endedMs = 0;
+};
+
+// What the rule keeps between steps: FightPlace's tries on the target; the walk to a melee reach; FightBack's step
 struct Memory
 {
     std::uint64_t targetId = 0;
@@ -224,6 +289,7 @@ struct Memory
     bool resting = false;
     std::uint32_t restEndsMs = 0;
     Walk walk;
+    BackStep back;
 };
 
 enum class Why : std::uint8_t
@@ -252,6 +318,59 @@ struct Result
     bool walkGaveUp = false;   // ... and the bound ended that at this step
     Memory memory;
 };
+
+// The casts that wait for a step between two of them: since the first one refused after the bot's last cast
+struct CastWait
+{
+    bool waits = false;
+    std::uint32_t fromMs = 0;
+};
+
+// Whether the bot's own cast ended since the last step saw it (`castsNow` counts only when that step saw one): the step
+// is due at once, before the next cast can begin
+inline bool CastEnded(bool sawCast, bool castsNow)
+{
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+    if (mutant == Mutant::CastEndNotDue)
+        return false;
+#endif
+    return sawCast && !castsNow;
+}
+
+// Whether the layer's last decision goes for a row that only a gap between two casts can serve. `broken` and
+// `worstRank`: the highest broken row at that decision (SteeringRules::Memory)
+inline bool StepsBetweenCasts(SteeringRules::Move move, bool broken, std::uint8_t worstRank)
+{
+    return move == SteeringRules::Move::Go && broken &&
+           (worstRank == Steering::RankValue(Rank::DefaultKeepOut) ||
+            worstRank == Steering::RankValue(Rank::FightShift) || worstRank == Steering::RankValue(Rank::FightBack));
+}
+
+// A cast was refused because the bot moves: whether the step goes first, so the refusal leaves no hold (FP5): it is one
+// between two casts, and the casts have not waited STEP_FIRST_MS yet. The clock starts at the first cast refused so;
+// the caller clears it when a cast of the bot's runs and at a fight's begin
+inline bool StepGoesFirst(CastWait& wait, SteeringRules::Move move, bool broken, std::uint8_t worstRank,
+                          std::uint32_t nowMs)
+{
+    bool first = StepsBetweenCasts(move, broken, worstRank);
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+    if (mutant == Mutant::RefusalAlwaysHolds)
+        return false;
+    if (mutant == Mutant::StepFirstAnyRow)
+        first = move == SteeringRules::Move::Go && broken;
+    if (mutant == Mutant::StepEndRestarts && !first)
+        wait = CastWait{};
+#endif
+    if (!first)
+        return false;
+    if (!wait.waits)
+        wait = CastWait{true, nowMs};
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+    if (mutant == Mutant::StepFirstForever)
+        return true;
+#endif
+    return nowMs - wait.fromMs < STEP_FIRST_MS;
+}
 
 inline float AngleApart(float a, float b) { return std::fabs(std::remainder(a - b, SteeringRules::TWO_PI)); }
 
@@ -381,6 +500,189 @@ inline std::uint64_t BackEnemy(Facts const& f, std::uint64_t selected)
     return enemy;
 }
 
+// FightBack's step from an enemy that is after the bot and cannot keep up with it, held or slower (AU60c, "kiting";
+// awareness-4 INTERFACE.md §8): the bot walks far enough for its next cast to end before the enemy is back. A step is
+// judged once, where it begins, keeps its distance and ends there; the next begins a cast later. Terms: yards are
+// centre distances, `apart` the one now, `least` the enemy's reach and BACK_MARGIN_YARDS
+
+// The speed the enemy follows at now
+inline float FollowSpeed(Facts const& f) { return f.enemyMoves ? f.enemySpeed : 0.0f; }
+
+// The speed it comes back at during the bot's cast. Damage breaks a root, so a hold that can end counts as over
+inline float ReturnSpeed(Facts const& f)
+{
+    if (FollowSpeed(f) > 0.0f)
+        return FollowSpeed(f);
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+    if (mutant == Mutant::BackTrustsRoot)
+        return 0.0f;
+#endif
+    return f.enemyHoldEnds ? f.enemyFreeSpeed : 0.0f;
+}
+
+// Whether the enemy, drawn `yards` along `away`, stays near its home (AU.20's bound). Whether kiting keeps it at all is
+// AU.28: without it, this returns true
+inline bool StaysNearHome(Unit const& enemy, Point away, float yards)
+{
+    Point const at{enemy.x, enemy.y};
+    Point const home{enemy.homeX, enemy.homeY};
+    float const now = SteeringRules::Length(SteeringRules::Sub(at, home));
+    float const then =
+        SteeringRules::Length(SteeringRules::Sub(SteeringRules::Add(at, SteeringRules::Scale(away, yards)), home));
+    return then <= std::max(BACK_HOME_YARDS, now);
+}
+
+// The distance at which a step begun now ends; 0 for no step
+inline float BackYards(Facts const& f, Unit const& target, Unit const& enemy, float apart)
+{
+    using SteeringRules::Add;
+    using SteeringRules::Dot;
+    using SteeringRules::Length;
+    using SteeringRules::Scale;
+    using SteeringRules::Sub;
+    float const least = f.enemyReach + BACK_MARGIN_YARDS;
+    float const follows = FollowSpeed(f);
+    float const gain = f.speed - follows;  // the yards the walk opens in a second
+    if (gain <= 0.0f)
+        return 0.0f;
+    float const back = ReturnSpeed(f) * f.nextCastSeconds;
+    float const full = least + back;
+    Point const bot{f.x, f.y};
+    Point const at{target.x, target.y};
+    // Away from the enemy; on top of it, away from its home, where the home's bound is tightest
+    Point away = Sub(bot, Point{enemy.x, enemy.y});
+    if (apart <= SteeringRules::REACH_SLACK_YARDS)
+        away = Sub(bot, Point{enemy.homeX, enemy.homeY});
+    float const length = Length(away);
+    away = length > SteeringRules::REACH_SLACK_YARDS ? Scale(away, 1.0f / length) : Point{1.0f, 0.0f};
+
+    // What fits: the yards a step opens, the time the casts wait for it, the bot's own reach, the enemy's home
+    float opens = BACK_STEP_YARDS;
+    float seconds = static_cast<float>(STEP_FIRST_MS) / 1000.0f;
+    float reach = f.reach;
+    float walkSpeed = gain;
+    bool home = true;
+    bool all = false;
+    bool pays = false;
+    bool hard = f.hardFight;
+    bool shortens = follows <= 0.0f;
+    float slowLeft = f.slowLeftSeconds;
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+    constexpr float NO_LIMIT = 1.0e6f;
+    opens = mutant == Mutant::BackIgnoresStep ? NO_LIMIT : opens;
+    seconds = mutant == Mutant::BackIgnoresWait ? NO_LIMIT : seconds;
+    reach = mutant == Mutant::BackIgnoresReach ? NO_LIMIT : reach;
+    walkSpeed = mutant == Mutant::BackWalksAlone ? f.speed : walkSpeed;
+    home = mutant != Mutant::BackIgnoresHome;
+    all = mutant == Mutant::BackHardSkipsLimits && hard;
+    pays = mutant == Mutant::BackIgnoresPays;
+    hard = hard && mutant != Mutant::BackIgnoresHard;
+    shortens = shortens || mutant == Mutant::BackShortensMoving;
+    slowLeft = mutant == Mutant::BackIgnoresSlowEnd ? NO_LIMIT : slowLeft;
+#endif
+    float const most = apart + std::min(opens, seconds * walkSpeed);
+    auto const fits = [&](float yards)
+    {
+        float const walk = (yards - apart) / walkSpeed;
+        // A target that is the enemy follows with it
+        Point const then = target.id == enemy.id ? Add(at, Scale(away, follows * walk)) : at;
+        return all || (yards <= most && Length(Sub(Add(bot, Scale(away, f.speed * walk)), then)) <= reach &&
+                       (!home || StaysNearHome(enemy, away, follows * walk + back)));
+    };
+    if (shortens)
+    {
+        if (fits(full))
+            return full;
+        // As far as the straight way stays in the bot's reach
+        Point const from = Sub(bot, at);
+        float const along = Dot(from, away);
+        float const root = along * along - Dot(from, from) + reach * reach;
+        float const leaves = root > 0.0f ? std::sqrt(root) - along - SteeringRules::REACH_SLACK_YARDS : 0.0f;
+        float const yards = std::min({full, most, apart + leaves});
+        return yards > least && fits(yards) ? yards : least;
+    }
+    float const walk = (full - apart) / walkSpeed;
+    if (!fits(full) || slowLeft < walk + f.nextCastSeconds)
+        return 0.0f;
+    // The time the enemy then needs to be back is at least the walk; a hard fight skips this test only
+    pays = pays || full - f.enemyReach >= follows * walk;
+    return pays || hard ? full : 0.0f;
+}
+
+// The step under way ends here
+inline void EndBack(BackStep& step, std::uint32_t nowMs)
+{
+    if (step.yards <= 0.0f)
+        return;
+    step = BackStep{};
+    step.ended = true;
+    step.endedMs = nowMs;
+}
+
+// The step's distance while one is under way, 0 for none, the memory moved on
+inline float KeepBack(Facts const& f, Unit const& target, Unit const& enemy, BackStep& step)
+{
+    float const apart = SteeringRules::Length(SteeringRules::Sub(Point{f.x, f.y}, Point{enemy.x, enemy.y}));
+    bool const can = enemy.targetsBot && !f.casting && FollowSpeed(f) < f.speed;
+    auto const within = [apart](float yards) { return apart + SteeringRules::KEPT_YARDS < yards; };
+    if (step.yards > 0.0f)
+    {
+        bool arrived = !within(step.yards);
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+        arrived = arrived && mutant != Mutant::BackOutlivesArrival;
+        if (mutant == Mutant::BackJudgesAgain)
+            step.yards = BackYards(f, target, enemy, apart);
+#endif
+        if (step.enemyId != f.enemyId || !can || arrived || f.nowMs - step.beganMs >= STEP_FIRST_MS)
+            EndBack(step, f.nowMs);
+        return step.yards;
+    }
+    bool rested = !step.ended || static_cast<float>(f.nowMs - step.endedMs) >= f.nextCastSeconds * 1000.0f;
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+    rested = rested || mutant == Mutant::BackNoPause;
+#endif
+    if (!can || !rested || !within(f.enemyReach + BACK_MARGIN_YARDS))
+        return 0.0f;
+    float const yards = BackYards(f, target, enemy, apart);
+    if (yards > 0.0f)
+    {
+        step = BackStep{};
+        step.enemyId = f.enemyId;
+        step.yards = yards;
+        step.beganMs = f.nowMs;
+    }
+    return yards;
+}
+
+// AU60d: what came of a step of BackYards', for its `Steer` row. Left: the enemy or the fight went
+enum class KiteEnd : std::uint8_t
+{
+    None,
+    Cast,     // the bot's next cast went off with the enemy out of its reach
+    Reached,  // the enemy was in reach first
+    Left,
+    Late  // neither came within KITE_WATCH_MS
+};
+
+// `here`: the step's enemy is still the one the bot keeps out of; `cast`: a cast (or a channel) of the bot's is over
+constexpr KiteEnd KiteEnds(bool walks, bool here, bool inReach, bool cast, std::uint32_t sinceMs)
+{
+    if (!here)
+        return KiteEnd::Left;
+    if (walks)
+        return KiteEnd::None;
+    if (inReach)
+        return KiteEnd::Reached;
+    if (cast)
+        return KiteEnd::Cast;
+    return sinceMs >= KITE_WATCH_MS ? KiteEnd::Late : KiteEnd::None;
+}
+static_assert(KiteEnds(true, false, true, true, 0) == KiteEnd::Left);
+static_assert(KiteEnds(true, true, true, false, KITE_WATCH_MS) == KiteEnd::None);
+static_assert(KiteEnds(false, true, true, true, 0) == KiteEnd::Reached);
+static_assert(KiteEnds(false, true, false, true, 0) == KiteEnd::Cast);
+static_assert(KiteEnds(false, true, false, false, KITE_WATCH_MS) == KiteEnd::Late);
+
 // FP2's latch (I-FP4): the rows an action switched on (reach, place, back) with the anchor and the reach it named,
 // all of the target selected when they went on
 struct Latch
@@ -409,11 +711,20 @@ inline void Select(Latch& latch, std::uint64_t selected)
 }
 
 // An action switches a latched row on for the selected target, with its anchor and reach (0 keeps the last), the reach
-// a melee one or not
-inline void Allow(Latch& latch, std::uint8_t row, std::uint64_t selected, std::uint64_t anchor, float reach,
+// a melee one or not. I-FP7 (AU13): a reach of the other kind than the latched one, on another anchor, is refused
+// (false, the latch kept), so its action orders its own path instead of being served on the other reach's anchor
+inline bool Allow(Latch& latch, std::uint8_t row, std::uint64_t selected, std::uint64_t anchor, float reach,
                   bool melee = false)
 {
     Select(latch, selected);
+    bool otherKind = reach > 0.0f && latch.rows && latch.reach > 0.0f && latch.melee != melee && latch.anchor &&
+                     anchor != latch.anchor;
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+    if (mutant == Mutant::ReachTakesOtherKind)
+        otherKind = false;
+#endif
+    if (otherKind)
+        return false;
     latch.rows = static_cast<std::uint8_t>(latch.rows | row);
     if (anchor)
         latch.anchor = anchor;
@@ -422,6 +733,7 @@ inline void Allow(Latch& latch, std::uint8_t row, std::uint64_t selected, std::u
         latch.reach = reach;
         latch.melee = melee;
     }
+    return true;
 }
 
 // CF.120: the extra role's node that named the reach is no longer due: anchor and reach return to the role's, the
@@ -514,8 +826,12 @@ inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_
 #ifdef FIGHT_PLACE_RULES_MUTANTS
         std::uint64_t const first = m.targetId;
 #endif
+        // The next step still waits for a cast (AU60c)
+        BackStep back = m.back;
+        EndBack(back, f.nowMs);
         m = Memory{};
         m.targetId = f.targetId;
+        m.back = back;
 #ifdef FIGHT_PLACE_RULES_MUTANTS
         if (mutant == Mutant::RowOutlivesTarget && first)
             m.targetId = first;
@@ -793,9 +1109,27 @@ inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_
         Put(r, entry, out, outMax);
     }
     Unit const* const enemy = Find(f, f.enemyId);
-    if (target && enemy && !placeRole && f.allowBack && (enemy->allowedSpeed < f.speed || !enemy->targetsBot))
+    bool castGain = f.enemyCasts;
+    bool distanceGain = f.needsDistance;
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+    castGain = castGain && mutant != Mutant::BackIgnoresCast;
+    distanceGain = distanceGain && mutant != Mutant::BackIgnoresDistance;
+#endif
+    bool backGains = enemy && (!enemy->targetsBot || castGain || distanceGain);
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+    backGains = backGains || (enemy && mutant == Mutant::BackWithoutGain);
+#endif
+    float stepYards = 0.0f;
+    if (target && enemy && !placeRole && f.allowBack)
+        stepYards = KeepBack(f, *target, *enemy, m.back);
+    else
     {
-        Entry entry = Row(Kind::FartherThan, Rank::FightBack, f.enemyReach + BACK_MARGIN_YARDS);
+        EndBack(m.back, f.nowMs);
+        backGains = false;
+    }
+    if (backGains || stepYards > 0.0f)
+    {
+        Entry entry = Row(Kind::FartherThan, Rank::FightBack, std::max(stepYards, f.enemyReach + BACK_MARGIN_YARDS));
         entry.anchor = Anchor::Unit;
         entry.unitId = f.enemyId;
         Put(r, entry, out, outMax);
