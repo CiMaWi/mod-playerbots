@@ -21,13 +21,14 @@ inline bool BotTactics::AnyOn() const { return AnyTacticOnHere(botAI->GetTacticM
 
 // The places where the parked PvP tactics act inside the base AI: one function per place. Each names its tactic and
 // the plan that owns it (.claude/plans/living-azeroth in the hub); the owner deletes the hook when it rebuilds the
-// tactic. A hook starts with one test, and a bot without the tactic pays only that. The test is AnyOn(), or the state's
-// pointer where the state can outlast the tactic (a cleared mask, a left arena) and the hook must still act on it.
+// tactic. The hooks of cc are live in every arena with an empty mask: they go only with their replacement. A hook
+// starts with one test, and a bot without the tactic pays only that. The test is AnyOn(), or the state's pointer
+// where the state can outlast the tactic (a cleared mask, a left arena) and the hook must still act on it.
 // What runs with no tactic on (the harness counts, the opponent memory, the traces) is no hook.
 struct TacticHooks
 {
-    // May cast. Tactic cc, owner pvp/control (VC): the team's control goes onto a target that is still immune, timed
-    // to land after the immunity. Test: the state.
+    // May cast. Tactic cc (every arena's base), owner pvp/control (VC): the team's control goes onto a
+    // target that is still immune, timed to land after the immunity. Test: the state.
     static bool CastsThroughImmunity(BotTactics const& tactics, Unit const* target, SpellInfo const* spellInfo,
                                      uint32 spellId)
     {
@@ -77,7 +78,8 @@ struct TacticHooks
     }
 
     // After a cast. Tactic interrupt, owner pvp/control (VC): the kick's note and the stamp of the pressed interrupt.
-    // Tests: what FollowsKick said before the cast, and the state.
+    // Tests: what FollowsKick said before the cast, and the state. The stamp serves the ended bar: it goes with
+    // pvp/skill-reaction (VS9).
     static void NoteKick(PlayerbotAI* botAI, Player* bot, Unit* target, SpellInfo const* spellInfo,
                          CastNote const& note);
 
@@ -96,7 +98,8 @@ struct TacticHooks
         return botAI->GetTactics().AnyOn() && botAI->TacticEnabledHere(TacticId::Interrupt);
     }
 
-    // Interrupt trigger, only after OwnsInterrupt said yes: the kick on the target is due (also on an ended bar)
+    // Interrupt trigger, only after OwnsInterrupt said yes: the kick on the target is due. Its answer on an
+    // ended bar (InterruptSeesEndedBar) goes with pvp/skill-reaction (VS9).
     static bool InterruptDue(PlayerbotAI* botAI, Unit* target, std::string const& spell);
 
     // Interrupt target. Tactic interrupt, owner pvp/control (VC): the tactic picks the enemy to kick.
