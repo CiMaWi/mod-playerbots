@@ -42,8 +42,7 @@ inline BotSkillProfile ComputeBotSkillProfile(SkillConfig const& skillConfig, Bo
     // The tactic gate from the knowledge, discipline, grit and style attributes (skill 0: full ability)
     profile.tacticGate =
         ComputeTacticGate(gateParams, tactics, AttributeGateInputs(attributeParams, profile.attributes, skill), guid);
-    // Speed carries the reaction draw, D3's stretch and D4's notice delay; Focus D4's miss share. Cached whether
-    // the natural reaction is active or not, so a .reload config can turn it on for logged-in bots.
+    // Speed carries the reaction draw, D3's stretch and D4's notice delay; Focus D4's miss share
     uint8 const speed = profile.attributes.Get(BotAttribute::Speed);
     profile.reactionState = ComputeReactionState(reactionParams, speed, gateParams.CurveExponent);
     if (skill == 0)

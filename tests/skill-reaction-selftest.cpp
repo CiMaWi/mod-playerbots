@@ -526,7 +526,61 @@ void RunEndedBar()
     Check(SR::Passes(running, Look(running, bot, Cast(base), due + 50), due + 50), "a second button on a running cast");
 }
 
-// The price of the answer: the parts of NaturalReaction.h, once
+// The price of the answer at the default prices, worked out by hand once
+void RunPrices()
+{
+    struct Row
+    {
+        uint8 skill;
+        uint32 options;
+        uint32 load;
+        bool top;
+        int ease;
+        bool thinks;
+        int depth;
+        bool predicted;
+        uint32 cost;
+        uint32 think;
+        int type;
+    };
+
+    for (Row const& row : {
+             Row{0, 8, 3, false, 3, true, 1, false, 1810, 400, 1},
+             Row{1, 1, 0, false, 0, false, 0, false, 0, 0, 0},
+             Row{1, 2, 1, true, 1, true, 0, false, 610, 40, 1},
+             Row{1, 11, 4, false, 3, true, 1, false, 1810, 400, 1},
+             Row{1, 4, 2, true, 2, true, 0, true, 890, 40, 2},
+             Row{50, 1, 1, false, 1, true, 0, false, 335, 30, 0},
+             Row{50, 3, 2, true, 3, true, 1, false, 893, 275, 1},
+             Row{50, 8, 5, false, 2, false, 0, false, 910, 0, 1},
+             Row{50, 5, 1, true, 0, true, 1, true, 359, 275, 2},
+             Row{99, 2, 0, false, 0, true, 0, false, 70, 20, 1},
+             Row{99, 4, 3, true, 1, true, 1, false, 378, 150, 1},
+             Row{99, 12, 3, false, 3, true, 1, false, 720, 150, 1},
+             Row{99, 6, 1, true, 2, false, 0, true, 136, 0, 2},
+         })
+    {
+        SR::Bot const bot = MakeBot(row.skill);
+        SR::Ring ring;
+        for (uint64 unit = 1; unit <= row.load; ++unit)
+            Look(ring, bot, Cast(base, SHEEP, unit), base);
+
+        SR::Additions additions;
+        additions.Options = row.options;
+        additions.LoadTop = row.top;
+        additions.Ease = static_cast<ReactionEase>(row.ease);
+        additions.Thinks = row.thinks;
+        additions.Depth = static_cast<ReactionThinkDepth>(row.depth);
+        additions.Predicted = row.predicted;
+        SR::Event& event = Look(ring, bot, Cast(base), base);
+        SR::Add(ring, event, bot, PARAMS, additions, base);
+        Check(event.CostMs == row.cost && event.ThinkMs == row.think && static_cast<int>(event.Type) == row.type,
+              "price at skill " + std::to_string(row.skill) + " with " + std::to_string(row.options) +
+                  " options: " + std::to_string(event.CostMs) + ", not " + std::to_string(row.cost));
+    }
+}
+
+// The additions move the due time by their price and their penalties, once
 void RunAdditions()
 {
     unsigned wrong = 0;
@@ -550,7 +604,7 @@ void RunAdditions()
                 Look(ring, bot, Cast(base, SHEEP, unit), base);
 
             if (n % 13 < 6)
-                ring.Focus = {1, base - 500, 0.0f, false};
+                ring.Focus = {1, base - 500};
 
             SR::Event& event = Look(ring, bot, Cast(base), base);
             uint32 const bare = event.DueMs;
@@ -559,20 +613,8 @@ void RunAdditions()
             SR::Add(ring, event, bot, PARAMS, additions, base + 10);
             wrong += event.DueMs != due;
 
-            ReactionEventInputs inputs;
-            inputs.Options = additions.Options;
-            inputs.Load = others;
-            inputs.LoadTop = additions.LoadTop;
-            inputs.Ease = additions.Ease;
-            inputs.Thinks = additions.Thinks;
-            inputs.Depth = additions.Depth;
-            inputs.Predicted = additions.Predicted;
-            ReactionEvent old;
-            StartReactionEvent(old, ring.Focus, bot.State, PARAMS, bot.Guid, 2, 0, additions.Behind, base, bot.Types,
-                               inputs);
-            wrong += event.CostMs != old.CostMs || event.ThinkMs != old.ThinkMs || event.Load != old.Load ||
-                     static_cast<uint8>(event.Type) != old.Type || event.Behind != old.Behind ||
-                     event.Switched != old.Switched || event.Switched != (n % 13 < 6);
+            wrong += event.Load != std::min(others, PARAMS.Load.MaxEvents) || event.Behind != additions.Behind ||
+                     event.Switched != (n % 13 < 6);
 
             uint32 const saved =
                 event.Type == ReactionType::Anticipated
@@ -651,6 +693,122 @@ void RunFirstLook()
     uint32 const draw = first.DrawMs;
     Check(first.AtMs == hitAt, "no known moment: the look");
     Check(Look(ring, bot, unknown, hitAt + 9000).DrawMs != draw, "no known moment: each event its own draw");
+}
+
+// The identity tells two casts of a spell apart that the start cannot, and keeps a refreshed aura one event
+void RunIdentity()
+{
+    SR::Bot const bot = MakeBot(50);
+    auto const with = [](SR::Key key, uint32 identity)
+    {
+        key.Identity = identity;
+        return key;
+    };
+
+    // Begun again 100 ms (as good as the same start) and 800 ms (as a pushback) after the first
+    for (uint32 later : {100u, 800u})
+    {
+        SR::Ring ring;
+        SR::Event& first = Look(ring, bot, with(Cast(base), 7), base + 20);
+        uint32 const due = first.DueMs;
+        uint32 const now = base + later + 20;
+        SR::Event& second = Look(ring, bot, with(Cast(base + later), 8), now);
+        Check(second.AtMs == base + later && SR::OpenEvents(ring, now) == 1 && !second.Answered,
+              "another identity: not a new event");
+        Check(second.DueMs == base + later + TRANSIT + second.DrawMs && second.DueMs != due,
+              "another identity: not its own draw");
+
+        for (uint32 identity : {0u, 7u})
+        {
+            SR::Ring known;
+            SR::Event& before = Look(known, bot, with(Cast(base), 7), base + 20);
+            SR::Event& after = Look(known, bot, with(Cast(base + later), identity), now);
+            SR::Ring plain;
+            Look(plain, bot, Cast(base), base + 20);
+            SR::Event& dated = Look(plain, bot, Cast(base + later), now);
+            Check(&before == &after && after.DueMs == dated.DueMs && after.FloorMs == dated.FloorMs &&
+                      after.What.Identity == 7,
+                  "the same or no identity: not the rules of the dates");
+        }
+    }
+
+    SR::Ring named;
+    SR::Ring plain;
+    SR::Event& event = Look(named, bot, with(Cast(base), 7), base);
+    Check(event.DueMs == Look(plain, bot, Cast(base), base).DueMs && event.What.Identity == 7,
+          "the identity is part of the draw");
+    SR::Event& late = Look(plain, bot, with(Cast(base), 9), base + 50);
+    Check(late.What.Identity == 9 && SR::OpenEvents(plain, base + 50) == 1, "an identity learnt later is not kept");
+    Check(Look(plain, bot, with(Cast(base + 60), 10), base + 100).AtMs == base + 60, "one learnt later tells nothing");
+
+    // Refreshed every 300 ms, faster than any answer: one event, and the answer goes out. Dispelled and put on again:
+    // a new one
+    for (SR::Kind kind : {SR::Kind::Aura, SR::Kind::Ground})
+    {
+        SR::Ring ring;
+        uint32 now = base;
+        uint32 const due = Look(ring, bot, {kind, FRIEND, SHEEP, base, 5}, now).DueMs;
+        bool passed = false;
+        while (!passed && now - base < 20000)
+        {
+            now += 100;
+            uint32 const refreshed = now - (now - base) % 300;
+            passed = SR::Passes(ring, Look(ring, bot, {kind, FRIEND, SHEEP, refreshed, 5}, now), now);
+        }
+
+        Check(passed && now - due < 100, "a refreshed aura puts its answer off");
+        SR::Event& again = Look(ring, bot, {kind, FRIEND, SHEEP, now + 400, 6}, now + 500);
+        Check(again.AtMs == now + 400 && !again.Answered, "another aura of the spell: the old answer");
+    }
+}
+
+// The bot's own cast is no quiet gap; one trouble seen in two ways is one event
+void RunLooks()
+{
+    SR::Bot const bot = MakeBot(1);
+    SR::Key const danger{SR::Kind::Danger, 0, 7, base};
+    SR::Ring ring;
+    SR::Event& event = Look(ring, bot, danger, base);
+    uint32 const due = event.DueMs;
+    SR::Event& cast = Look(ring, bot, Cast(base), base);
+    uint32 const back = base + 6000;
+    SR::Away(ring, base + 10, back);
+    Check(event.LastLookMs == back && cast.LastLookMs == base, "the own cast: the wrong events are kept");
+    SR::Event& after = Look(ring, bot, {SR::Kind::Danger, 0, 7, back + 50}, back + 50);
+    Check(&after == &event && after.DueMs == due && SR::Passes(ring, after, SR::Later(due, back + 50)),
+          "the own cast ends an event");
+    SR::Ring idle;
+    SR::Event& gone = Look(idle, bot, danger, base);
+    SR::Away(idle, base + SR::QuietGapMs + 1, base + 9000);
+    Check(gone.LastLookMs == base, "an event over before the cast is kept");
+
+    // The slowest regular check outside matches, 1,000 ms at skill 1's stretch of 3 and the stagger: still one event
+    SR::Ring slow;
+    SR::Event& first = Look(slow, bot, danger, base);
+    uint32 const slowDue = first.DueMs;
+    uint32 look = base;
+    while (SR::Before(look, slowDue))
+        look += 3200;
+    for (uint32 now = base + 3200; !SR::Before(look, now); now += 3200)
+        Look(slow, bot, {SR::Kind::Danger, 0, 7, now}, now);
+    Check(first.DueMs == slowDue && SR::Passes(slow, first, look), "a slow check: the answer is put off for good");
+
+    SR::Ring trouble;
+    Check(!SR::Underway(trouble, SR::Kind::Danger, 0, base), "an empty ring names an event");
+    SR::Event& seen = Look(trouble, bot, danger, base);
+    Check(SR::Underway(trouble, SR::Kind::Danger, 7, base + 100) == &seen &&
+              !SR::Underway(trouble, SR::Kind::Danger, 8, base + 100) &&
+              !SR::Underway(trouble, SR::Kind::Danger, 7, base + SR::QuietGapMs + 1),
+          "underway: the id or the quiet gap");
+    SR::Event& ground = Look(trouble, bot, {SR::Kind::Ground, CASTER, SHEEP, base}, base + 100);
+    Check(SR::Underway(trouble, SR::Kind::Ground, 0, base + 200) == &ground &&
+              !SR::Underway(trouble, SR::Kind::Ground, 0, base + 101 + SR::QuietGapMs),
+          "underway: an effect without a caster or an id");
+    SR::Look(ground, base + 3000);
+    Check(SR::Underway(trouble, SR::Kind::Ground, 0, base + 5000) == &ground, "looked at again: over");
+    Check(SR::HealthBand(100.0f) == 10 && SR::HealthBand(99.9f) == 9 && SR::HealthBand(0.5f) == 0 &&
+              SR::HealthBand(120.0f) == 10,
+          "health bands");
 }
 
 // An aura put on again is a new event; one that was there at the last look is none
@@ -861,7 +1019,10 @@ int main()
         RunMinimum();
         RunMiss();
         RunEndedBar();
+        RunPrices();
         RunAdditions();
+        RunIdentity();
+        RunLooks();
         RunFirstLook();
         RunAuras();
         RunFriendHealth();

@@ -454,15 +454,20 @@ void BotTactics::AfterCast(uint32 spellId, SpellInfo const* spellInfo, Spell* sp
         NaturalTrace::OnBotCastStart(bot, spell, target);
 }
 
+void BotTactics::NoteOwnCast(Spell* spell, uint32 nowMs)
+{
+    int32 const leftMs = std::max(0, spell->GetCastTimeRemaining());
+    reactionBusy.CastStartMs = nowMs - static_cast<uint32>(std::max(0, spell->GetCastTime() - leftMs));
+    reactionBusy.CastEndMs = nowMs + static_cast<uint32>(leftMs);
+}
+
 // The own cast at a check (UpdateAI, a spell still preparing): its window as the bot sees it, and the busy stop
 // for a kick; true when the bot stops the cast
 bool BotTactics::OnOwnCast(Spell* currentSpell, uint32 ownLeft, bool busyModel, uint32 nowMs)
 {
     ReactionParams const& reaction = sPlayerbotAIConfig.NaturalReaction;
     bool stoppedForKick = false;
-    reactionBusy.CastStartMs =
-        nowMs - static_cast<uint32>(std::max(0, currentSpell->GetCastTime() - static_cast<int32>(ownLeft)));
-    reactionBusy.CastEndMs = nowMs + ownLeft;
+    NoteOwnCast(currentSpell, nowMs);
     if (busyModel && reaction.Reeval.Enable)
     {
         if (PerfMonitor::IsEnabled())
@@ -538,7 +543,7 @@ void BotTactics::RefreshNaturalTiming(TacticContext context)
         botAI->SetWork(BotWork::TimingRow, timingCombat);
 
     cadenceCombat = timingCombat;
-    stretchOff = timingScope && ScopeAllows(config.NaturalReaction.Contexts, context);
+    stretchOff = timingScope;
     botAI->checkStaggerMs = cadenceCombat ? config.NaturalCadence.StaggerMs : UPSTREAM_CHECK_STAGGER_MS;
     if (!measured || !timingScope)
         return;

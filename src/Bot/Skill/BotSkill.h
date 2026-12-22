@@ -7,6 +7,7 @@
 #ifndef _PLAYERBOT_BOTSKILL_H
 #define _PLAYERBOT_BOTSKILL_H
 
+#include "BotReactions.h"
 #include "BotSkillProfile.h"
 #include "Define.h"
 #include "SkillChoice.h"
@@ -35,8 +36,8 @@ public:
     // The part of Full that is true in a creature fight with the option on
     bool PveFullAbility() const;
     // Reaction-delay factor from the hidden skill (Playerbots.Skill.React*). 1.0 when the skill system or the factor
-    // range is off, in PvE fights with Playerbots.Skill.FullAbilityInPvE, and where the natural cadence and reaction
-    // both run (stretchOff; the model replaces the stretch). Exempt bots: the caller asks.
+    // range is off, in PvE fights with Playerbots.Skill.FullAbilityInPvE, and in the natural cadence's contexts
+    // (stretchOff; the reaction carries the skill there). Exempt bots: the caller asks.
     float GetEffectiveSkillReactFactor(bool stretchOff) const;
     // The stagger the engine adds to the bot's next AI check (YieldThread's CheckStaggerMs at the stagger set now)
     uint32 GetCheckStaggerMs() const;
@@ -44,8 +45,10 @@ public:
     // delay; both 0 when the knob is off
     uint32 GetSkillNoticeMissPercent() const { return profile.noticeMissPercent; }
     uint32 GetSkillNoticeDelayMs() const { return profile.noticeDelayMs; }
+    // What the bot has seen and when its answer is due (Reaction.h). Its own map thread only
+    BotReactions& Reactions() { return reactions; }
     // Natural reaction (Playerbots.Natural.Reaction.*, NaturalReaction.h): ln(median) and spread of the bot's reaction
-    // time, set for every bot (read only while the option is on)
+    // time
     ReactionState const& GetReactionState() const { return profile.reactionState; }
     // G0h3's reaction types: the choice, load, ease, think, anticipation and queue prices from the bot's attributes
     // (all 0 at skill 0)
@@ -69,6 +72,7 @@ private:
     PlayerbotAI* const botAI;
     Player* const bot;
     BotSkillProfile profile;
+    BotReactions reactions;
     uint32 attributeTemplate = 0;
 };
 

@@ -30,13 +30,6 @@ using CadenceRow = ConfigRow<CadenceParams>;
 constexpr uint32 MaxMs = 10000;
 constexpr uint32 MaxPercent = 100;
 
-// "Arena,Battleground,World,Pve", All or None into the mask; the text stays in ContextsText
-bool ParseReactionContexts(std::string const& text, ReactionParams& out)
-{
-    std::string error;
-    return ParseTacticScope(text, out.Contexts, error);
-}
-
 // Behind and switch costs: Max at least Min (the old reads raised Max silently)
 void FinishReaction(ReactionParams& out)
 {
@@ -44,7 +37,7 @@ void FinishReaction(ReactionParams& out)
     out.SwitchMaxMs = std::max(out.SwitchMinMs, out.SwitchMaxMs);
 }
 
-constexpr std::array<ReactionRow, 16> ReactionRows = {{
+constexpr std::array<ReactionRow, 15> ReactionRows = {{
     {"MedianMsAtSkill1", &ReactionParams::MedianMsAtSkill1, 50.0f, 10000.0f, ConfigKind::TuningListed},
     {"MedianMsAtSkill99", &ReactionParams::MedianMsAtSkill99, 50.0f, 10000.0f, ConfigKind::TuningListed},
     {"SigmaAtSkill1", &ReactionParams::SigmaAtSkill1, 0.0f, 2.0f, ConfigKind::TuningListed},
@@ -60,8 +53,6 @@ constexpr std::array<ReactionRow, 16> ReactionRows = {{
     {"DisplayMs", &ReactionParams::DisplayMs, 0, MaxMs, ConfigKind::TuningListed},
     {"ServerTickMs", &ReactionParams::ServerTickMs, -1, 1000, ConfigKind::TuningListed},
     {"Positioning.Enable", &ReactionParams::PositioningEnable, 0, 0, ConfigKind::TuningListed},
-    {"Contexts", &ReactionParams::ContextsText, 0, 0, ConfigKind::TuningListed, ConfigOutOfRange::Clamp,
-     &ParseReactionContexts},
 }};
 
 constexpr std::array<ChoiceRow, 3> ChoiceRows = {{
@@ -150,6 +141,7 @@ constexpr std::array<MemoryRow, 2> MemoryRows = {{
     {"EndToleranceMs", &ReactionMemoryParams::EndToleranceMs, 0, MaxMs},
 }};
 
+// "Arena,Battleground,World,Pve", All or None into the mask; the text stays in ContextsText
 bool ParseCadenceContexts(std::string const& text, CadenceParams& out)
 {
     std::string error;

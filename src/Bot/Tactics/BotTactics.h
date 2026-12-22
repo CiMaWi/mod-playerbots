@@ -51,8 +51,9 @@ public:
 
     // The tactic states' numbers from the bot's (new) skill: PlayerbotAI::SetPvpSkill, after BotSkill::SetSkill
     void SetSkill(uint8 skill);
-    // The busy bot and the queue-like follow-up (G0h3-b) apply: UpdateAI's cast wait and the reaction engine (CF11)
-    bool BusyModel(uint8 pvpSkill) const { return stretchOff && cadenceCombat && pvpSkill != 0; }
+    // The busy bot and the queue-like follow-up (G0h3-b) apply: UpdateAI's cast wait and the reaction engine (CF11).
+    // A bot with a skill where the cadence runs, in combat in a match whose gates are open
+    bool BusyModel(uint8 pvpSkill) const { return cadenceCombat && pvpSkill != 0; }
     // The skill's numbers live in BotSkill; these forwards keep the old names
     float GetEffectiveSkillReactFactor() const { return botSkill.GetEffectiveSkillReactFactor(stretchOff); }  // VS15
     // Natural timing (Playerbots.Natural.Cadence.*), refreshed at each AI check: the bot is in the cadence's contexts
@@ -127,6 +128,9 @@ public:
     // hooks (TacticHooks.h) in their order. note: what CastSpell read before prepare() changed the target
     // (BotTacticsInternal.h)
     void AfterCast(uint32 spellId, SpellInfo const* spellInfo, Spell* spell, Unit* target, CastNote const& note);
+    // The own cast's window as the bot sees it: at the end of the check that began it (outside the cadence the bot
+    // sleeps to the cast's end, so no check may see it run) and at each check while it runs
+    void NoteOwnCast(Spell* spell, uint32 nowMs);
     // The own cast, in UpdateAI while a spell prepares: OnOwnCast stamps its window and decides the busy stop for a
     // kick (true: the bot stops it); NoteUnfollowedStop, after the engines ran for a bot OnOwnCast stopped, notes a
     // stop the kick did not follow

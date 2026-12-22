@@ -26,9 +26,7 @@
 //
 // Times are getMSTime() stamps and wrap: they are compared by their signed difference and no value means "none".
 //
-// It takes the curves and prices of NaturalReaction.h and stands in for that file's ReactionEvent with its functions,
-// REACTION_NOTICED_GAP_MS and REACTION_PENDING_GAP_MS, the learnt check latency (these go with VS7, as do HasNoticed
-// and its clock window), ReactionCheckIntervalMs, StretchedReactDelayMs and SkillStretchApplies (VS12b).
+// The curves and prices are those of NaturalReaction.h; BotReactions.h keeps a bot's ring.
 namespace SkillReaction
 {
 // What was seen. The first three have a start a player can see; the others begin at the first look and go on while the
@@ -53,6 +51,9 @@ struct Key
     uint64 Unit = 0;     // the raw guid: a creature and a player can share a counter
     uint32 Id = 0;       // by kind, else 0
     uint32 StartMs = 0;  // the visible start; for the other kinds the moment it happened if the bot knows it, else now
+    // What tells this cast or aura from the next of the same spell (GroupClaims::CastIdentity, ReactionKeys.h), 0
+    // unknown. No part of the draw
+    uint32 Identity = 0;
 };
 
 // What weighs on the bot, one reading per check. A reaction prices the open events only, which it counts itself; the
@@ -132,8 +133,10 @@ constexpr size_t RingSize = 16;
 constexpr uint32 SameStartMs = 200;
 // Damage moves a cast's start later by up to 500 ms and does so twice at most (core Spell::Delayed)
 constexpr uint32 PushbackReachMs = 1000;
-// What has no visible start is over once the bot has not looked for so long: more than two regular checks in combat
-constexpr uint32 QuietGapMs = 2500;
+// What has no visible start is over once the bot has not looked for so long. More than the longest regular check in
+// combat (BotEvents::FALLBACK_COMBAT_MS at skill 1's stretch of 3, the stagger and a tick), or a slow bot's event would
+// begin anew at each look and its answer never be due
+constexpr uint32 QuietGapMs = 3500;
 // The second look at a missed event comes a second draw later, this many times as long: attention has to come back
 // to it (about 3 s at skill 1, under 1 s at 99)
 constexpr uint32 MissStretch = 3;
@@ -193,6 +196,9 @@ inline bool Lasts(Event const& event, uint32 nowMs)
 {
     return event.Used && !event.Closed && (HasVisibleStart(event.What.Type) || nowMs - event.LastLookMs <= QuietGapMs);
 }
+
+// The band of a friend's health: tenths, 0 the worst
+inline uint32 HealthBand(float healthPct) { return static_cast<uint32>(std::clamp(healthPct, 0.0f, 100.0f)) / 10; }
 
 // It passes now or will, if nothing changes. A bar that is gone lets out only what was due before the bot could stop
 // itself, once, and nothing after its foreseeable end.
@@ -254,6 +260,18 @@ inline Match MatchOf(Event const& event, Key const& key, uint32 nowMs)
 
     if (!HasVisibleStart(key.Type))
         return Match::Same;
+
+    // Another cast than the one known is a new bar, however short the pause between them. The same identity proves
+    // nothing for a cast (the memory of one that is over is used again); for an aura it carries the moment it was
+    // applied, so one that is refreshed goes on: it would put the answer off with every refresh.
+    if (key.Identity && event.What.Identity)
+    {
+        if (key.Type == Kind::Cast && key.Identity != event.What.Identity)
+            return Match::Other;
+
+        if (key.Type != Kind::Cast && key.Identity == event.What.Identity)
+            return Match::Same;
+    }
 
     // What began well before the bot's last look was there then: the same bar, its start moved by damage (a cast's
     // later, a channel's earlier), or the same spell of another caster. A start just before the look says nothing: a
@@ -317,6 +335,9 @@ inline Event& Open(Ring& ring, Bot const& bot, ReactionParams const& params, Key
         // The worst band until the answer: health that wavers over a band's edge would put the answer off for good
         event.SeenId = event.Answered ? key.Id : std::min(event.SeenId, key.Id);
         event.LastLookMs = nowMs;
+        if (!event.What.Identity)
+            event.What.Identity = key.Identity;
+
         return event;
     }
 
@@ -419,6 +440,19 @@ inline void Ended(Event& event, Bot const& bot, ReactionParams const& params, ui
     event.LagMs = TransitMs(params) + ReactionMs(stop, 0, SplitMix64(KeyHash(bot, event.What) ^ Salt::Stop));
 }
 
+// The bot still has it in view, whatever it would be keyed by now
+inline void Look(Event& event, uint32 nowMs) { event.LastLookMs = nowMs; }
+
+// The bot's own cast from fromMs to toMs kept it from looking: that is no quiet gap for what it looked at until then.
+// Only for what has no visible start, which nothing else keeps
+inline void Away(Ring& ring, uint32 fromMs, uint32 toMs)
+{
+    for (Event& event : ring.Events)
+        if (event.Used && !HasVisibleStart(event.What.Type) && Before(event.LastLookMs, toMs) &&
+            !Before(event.LastLookMs + QuietGapMs, fromMs))
+            event.LastLookMs = toMs;
+}
+
 // The answer is out: after the bar's end there is no second one. While it runs, another button needs no new reaction.
 inline void Press(Event& event) { event.Pressed = true; }
 
@@ -470,6 +504,19 @@ inline Event* Latest(Ring& ring, Kind kind, uint64 unit)
         if (event.Used && !event.Closed && event.What.Type == kind && event.What.Unit == unit &&
             (!latest || (latest->BarGone && !event.BarGone) ||
              (latest->BarGone == event.BarGone && Before(latest->AtMs, event.AtMs))))
+            latest = &event;
+
+    return latest;
+}
+
+// The event of the kind the bot looked at last and within the quiet gap, whoever it comes from; id only for a kind
+// without a visible start. For an answer to one trouble that shows in two ways. nullptr for none
+inline Event* Underway(Ring& ring, Kind kind, uint32 id, uint32 nowMs)
+{
+    Event* latest = nullptr;
+    for (Event& event : ring.Events)
+        if (event.What.Type == kind && Lasts(event, nowMs) && nowMs - event.LastLookMs <= QuietGapMs &&
+            (HasVisibleStart(kind) || event.What.Id == id) && (!latest || Before(latest->LastLookMs, event.LastLookMs)))
             latest = &event;
 
     return latest;

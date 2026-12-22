@@ -22,6 +22,8 @@ void BotSkill::SetSkill(uint8 skill, uint8 firstRoll)
     uint64 const guid = attributeTemplate ? attributeTemplate : (bot ? bot->GetGUID().GetCounter() : 0);
     profile = ComputeBotSkillProfile(config.Skill, config.SkillAttributes, config.SkillGate, config.Tactics.Settings,
                                      config.NaturalReaction, skill, firstRoll, guid);
+    // Its answers are the bot's own draws: copies of one template must not press in the same tick
+    reactions.SetSkill(profile, bot ? bot->GetGUID().GetCounter() : 0);
 }
 
 bool BotSkill::Full() const
@@ -57,8 +59,8 @@ bool BotSkill::PveFullAbility() const { return sPlayerbotAIConfig.Skill.FullAbil
 
 float BotSkill::GetEffectiveSkillReactFactor(bool stretchOff) const
 {
-    // Where the natural cadence and reaction both run, the reaction model carries the skill, unless
-    // Natural.Cadence.SkillStretch keeps the stretch (G6d-a)
+    // In the natural cadence's contexts the reaction carries the skill, unless Natural.Cadence.SkillStretch keeps the
+    // stretch (G6d-a)
     if (profile.reactFactor == 1.0f || !sPlayerbotAIConfig.Skill.ReactActive ||
         !SkillStretchApplies(stretchOff, sPlayerbotAIConfig.NaturalCadence.SkillStretch))
         return 1.0f;

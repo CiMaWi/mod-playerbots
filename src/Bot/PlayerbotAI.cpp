@@ -959,7 +959,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
 
     // An own cast gone before its predicted end (interrupted by the enemy, or for a full-health target) ended by this
     // check at the latest, so its overlap with a later event is not overstated
-    if (busyModel && static_cast<int32>(tactics->reactionBusy.CastEndMs - nowMs) > 0 &&
+    if (static_cast<int32>(tactics->reactionBusy.CastEndMs - nowMs) > 0 &&
         (!currentSpell || currentSpell->getState() != SPELL_STATE_PREPARING))
         tactics->reactionBusy.CastEndMs = nowMs;
 
@@ -1031,6 +1031,11 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
             for (std::uint32_t const bit : BotStepRows::EmptyEventKinds(lastWokenBy))
                 PerfMonitor::CountCall(EmptyEventRow(bit, status));
     }
+
+    // A cast begun in this check: what the bot had in view when it began is still its event after it (Reaction.h, Away)
+    if (Spell* const begun = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        begun && begun->getState() == SPELL_STATE_PREPARING)
+        tactics->NoteOwnCast(begun, nowMs);
 
     // A stop the engine's kick did not follow (its trigger or target picked another action): no stop for a while
     if (stoppedForKick)

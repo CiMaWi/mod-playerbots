@@ -44,15 +44,14 @@ enum class ReactionThinkDepth : uint8
     Deep
 };
 
-// Reaction types (G0h3, in Playerbots.Natural.Reaction.Contexts): each part has prices at attribute 1
+// Reaction types (G0h3): each part has prices at attribute 1
 // and 99 (Playerbots.Skill.Attributes.*; with their defaults every ability is the skill), lerped along
-// Playerbots.Skill.CurveExponent. Every cost lies inside the reaction (the trace's ready), so the end-to-end
-//   target
-// keeps its sum. The playerbots.reaction trace lines add type (0 simple, 1 choice, 2 anticipated), options,
-//   load
-// (other events pending), ease (0 common, 1 rare, 2 focus target, 3 new target), think (ms), cost (choice +
-//   load +
-// ease + think, ms), busy and own (see Reeval).
+// Playerbots.Skill.CurveExponent. Every cost is added once to the event's due time (Reaction.h). The
+// playerbots.reaction trace has one line when an event gets its answer's price ("open": category, kind, unit and id of
+// its key, at (dated from), due, draw, missed, type (0 simple, 1 choice, 2 anticipated), options, load (other open
+// events), ease (0 common, 1 rare, 2 focus target, 3 new target), think and cost (choice + load + ease + think) in ms,
+// behind, switch, busy and own (see Reeval), now (the first look)) and one when the answer may go ("pass", the same
+// fields, now the moment it passed).
 // Choice (Wisdom): Hick's law, MsPerDoubling per doubling of the real options (one option: none; at most
 //   MaxOptions, 1-64). Counted from what the bot has already built: a target switch and crowd control from its
 //   attackers list; an interrupt and a dispel are one option (no count without a new scan). 0-2000 ms.
@@ -185,8 +184,9 @@ struct ReactionParams
     uint32 SwitchMaxMs = 300;
     float ConeDegrees = 200.0f;
     uint32 FocusTimeoutMs = 2000;
-    // End to end: PingMs is the modelled round trip (half to see the event, half for the answer to reach the server),
-    // DisplayMs the client's frame and display delay, ServerTickMs the server ticks (-1: half the bot's map update)
+    // On top of every reaction: PingMs is the modelled round trip (half to see the event, half for the answer to reach
+    // the server), DisplayMs the client's frame and display delay. ServerTickMs, for the busy stop (Reeval) only: the
+    // server ticks (-1: half the bot's map update)
     uint32 PingMs = 60;
     uint32 DisplayMs = 30;
     int32 ServerTickMs = -1;
@@ -200,13 +200,8 @@ struct ReactionParams
     ReactionReevalParams Reeval;
     ReactionMemoryParams Memory;
     // The Positioning category (G2e, G2f): regain los, break los and pillar step as reactions (a reaction only, like
-    // Movement: no notice counter, no D4 delay)
+    // Movement: no notice counter)
     bool PositioningEnable = false;
-    // The contexts the model acts in (Arena,Battleground,World,Pve, All, None); ContextsText is the key's text,
-    // Contexts its mask (arena and battleground only by default: the model's arm cost measurably more per tick, G0h2-b)
-    std::string ContextsText = "Arena,Battleground";
-    uint8 Contexts =
-        static_cast<uint8>(TacticContextBit(TacticContext::Arena) | TacticContextBit(TacticContext::Battleground));
 };
 
 template <typename Struct>
@@ -237,8 +232,8 @@ struct CadenceParams
     std::string ContextsText = "Arena,Battleground";
     uint8 Contexts =
         static_cast<uint8>(TacticContextBit(TacticContext::Arena) | TacticContextBit(TacticContext::Battleground));
-    // G6d-a: the skill's stretch (Skill.React*) stays where the cadence and the reaction model both run, so it scales
-    // the cadence's check interval (0: factor 1 there, the reaction model carries the skill)
+    // G6d-a: the skill's stretch (Skill.React*) stays in the cadence's contexts, so it scales the cadence's check
+    // interval (0: factor 1 there, the reaction carries the skill)
     bool SkillStretch = false;
 };
 
