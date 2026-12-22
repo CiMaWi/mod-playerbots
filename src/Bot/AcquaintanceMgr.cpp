@@ -285,17 +285,19 @@ void AcquaintanceMgr::Load()
     uint32 const start = getMSTime();
     PlayerbotsDatabasePreparedStatement* stmt =
         PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_SEL_ACQUAINTANCE_ALL);
-    std::unordered_set<uint32> deleted;
+    std::unordered_set<uint32> dropped;
     if (PreparedQueryResult result = PlayerbotsDatabase.Query(stmt))
     {
         do
         {
             Field* fields = result->Fetch();
             uint32 const player = fields[0].Get<uint32>();
-            // A person deleted while nothing listened
-            if (!sCharacterCache->HasCharacterCacheEntry(ObjectGuid::Create<HighGuid::Player>(player)))
+            // A person deleted while nothing listened, or a random bot sampled as a person while it logged in
+            uint32 const account =
+                sCharacterCache->GetCharacterAccountIdByGuid(ObjectGuid::Create<HighGuid::Player>(player));
+            if (!account || sPlayerbotAIConfig.IsInRandomAccountList(account))
             {
-                deleted.insert(player);
+                dropped.insert(player);
                 continue;
             }
 
@@ -322,11 +324,11 @@ void AcquaintanceMgr::Load()
         } while (result->NextRow());
     }
 
-    for (uint32 const player : deleted)
+    for (uint32 const player : dropped)
         DeleteRows(player);
 
-    LOG_INFO("server.loading", ">> Loaded {} acquaintances of {} players in {} ms ({} deleted players dropped)",
-             _pairs.size(), _byPlayer.size(), GetMSTimeDiffToNow(start), deleted.size());
+    LOG_INFO("server.loading", ">> Loaded {} acquaintances of {} players in {} ms ({} deleted players and bots dropped)",
+             _pairs.size(), _byPlayer.size(), GetMSTimeDiffToNow(start), dropped.size());
 }
 
 void AcquaintanceMgr::Update(uint32 diff)
@@ -619,7 +621,9 @@ void AcquaintanceMgr::Sample(uint32 diff)
         for (auto const& pair : ObjectAccessor::GetPlayers())
         {
             Player* player = pair.second;
-            if (player && player->IsInWorld() && IsRealPlayer(player))
+            // A bot has no AI yet between its load and OnBotLoginOperation, so it would pass for a real player
+            if (player && player->IsInWorld() && IsRealPlayer(player) &&
+                !sPlayerbotAIConfig.IsInRandomAccountList(player->GetSession()->GetAccountId()))
                 _realPlayers.push_back(player);
         }
     }
