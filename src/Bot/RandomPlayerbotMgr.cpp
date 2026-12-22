@@ -426,12 +426,7 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 /*elapsed*/, bool /*minimal*/)
         for (PopulationPolicy::RotationSwap const& swap :
              Population::RotationTick(rndBotTypeAccounts, currentBots, maxAllowedBotCount))
         {
-            SetEventValue(swap.out, "add", 0, 0);
-            currentBots.erase(swap.out);
-            ObjectGuid const outGuid = ObjectGuid::Create<HighGuid::Player>(swap.out);
-            if (GetPlayerBot(outGuid))
-                LogoutRandomBot(outGuid, "rotation");
-
+            TakeOutBot(swap.out, "rotation");
             if (!swap.in)
                 continue;
 
@@ -591,7 +586,7 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 /*elapsed*/, bool /*minimal*/)
             }
         }
 
-        if (loginBots && botLoading.empty())
+        if (loginBots && !AnyLoginInFlight())
         {
             PerfMonitorScope const loginScope(sPerfMonitor.acquire(PERF_MON_TOTAL, "RandomPlayerbotMgr login bots"));
             loginBots += updateBots;
@@ -1016,6 +1011,22 @@ void RandomPlayerbotMgr::LogoutRandomBot(ObjectGuid guid, char const* source)
     LogoutPlayerBot(guid);
 }
 
+void RandomPlayerbotMgr::TakeOutBot(uint32 bot, char const* source)
+{
+    SetEventValue(bot, "add", 0, 0);
+    currentBots.erase(bot);
+
+    ObjectGuid const guid = ObjectGuid::Create<HighGuid::Player>(bot);
+    AbandonPendingLogin(guid);
+    if (!GetPlayerBot(guid))
+        return;
+
+    if (source)
+        LogoutRandomBot(guid, source);
+    else
+        LogoutPlayerBot(guid);
+}
+
 // Logs out randombots when the online population is above the target count for this cycle.
 uint32 RandomPlayerbotMgr::RemoveRandomBots()
 {
@@ -1086,12 +1097,7 @@ uint32 RandomPlayerbotMgr::RemoveRandomBots()
 
     // Reuse the same teardown as the 'add' event expiry path from ProcessBot.
     for (ObjectGuid guid : toLogout)
-    {
-        uint32 bot = guid.GetCounter();
-        SetEventValue(bot, "add", 0, 0);
-        currentBots.erase(bot);
-        LogoutRandomBot(guid, "trim");
-    }
+        TakeOutBot(guid.GetCounter(), "trim");
 
     if (!toLogout.empty())
         LOG_DEBUG("playerbots", "Logged-out {} randombots to match target count of {}", toLogout.size(),
@@ -1718,11 +1724,7 @@ bool RandomPlayerbotMgr::ProcessBot(uint32 bot)
             else
                 LOG_DEBUG("playerbots", "Bot #{}: log out", bot);
 
-            SetEventValue(bot, "add", 0, 0);
-            currentBots.erase(bot);
-
-            if (player)
-                LogoutRandomBot(botGUID, "expiry");
+            TakeOutBot(bot, "expiry");
         }
 
         return false;
@@ -3128,11 +3130,7 @@ bool RandomPlayerbotMgr::IsAddclassBot(ObjectGuid::LowType bot)
 void RandomPlayerbotMgr::LadderLogout(uint32 bot)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("RandomPlayerbotMgr::LadderLogout");
-    SetEventValue(bot, "add", 0, 0);
-    currentBots.erase(bot);
-    ObjectGuid const guid = ObjectGuid::Create<HighGuid::Player>(bot);
-    if (GetPlayerBot(guid))
-        LogoutPlayerBot(guid);
+    TakeOutBot(bot, nullptr);
 }
 
 void RandomPlayerbotMgr::LadderLogin(uint32 bot, bool overCap)
