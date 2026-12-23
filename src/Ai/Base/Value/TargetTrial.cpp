@@ -80,6 +80,7 @@ Table Load()
                                                     {"tough", &v.weights.tough},
                                                     {"seen", &v.seen},
                                                     {"redot", &v.redot},
+                                                    {"life", &v.life},
                                                     {"quiet", &v.quiet}};
         std::string word;
         while (words >> word)
@@ -215,6 +216,12 @@ uint32 TargetTrial::Held(PlayerbotAI* botAI, uint32 changedMs)
 }
 
 bool TargetTrial::Worth(PlayerbotAI* botAI) { return Of(botAI).worth > 0.0f; }
+
+float TargetTrial::LifeShare(PlayerbotAI* botAI, float rule)
+{
+    float const life = Of(botAI).life;
+    return life > 0.0f ? life : rule;
+}
 
 bool TargetTrial::Quiet(PlayerbotAI* botAI) { return Of(botAI).quiet > 0.0f; }
 

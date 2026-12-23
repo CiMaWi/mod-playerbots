@@ -12,6 +12,18 @@
 #include "ReachRule.h"
 #include "Playerbots.h"
 #include "SharedDefines.h"
+#include "TargetTrial.h"
+
+namespace
+{
+constexpr float PLAYER_DAMAGE_SHARE = 0.25f;  // [E] of the estimate, in a fight with players
+}
+
+float EstimatedLifeSeconds(PlayerbotAI* botAI, Unit* target)
+{
+    float const dps = botAI->GetAiObjectContext()->GetValue<float>("estimated group dps")->Get();
+    return target->GetHealth() / (target->IsCharmedOwnedByPlayerOrPlayer() ? dps * TargetTrial::LifeShare(botAI, PLAYER_DAMAGE_SHARE) : dps);
+}
 
 float EstimatedLifetimeValue::Calculate()
 {
@@ -20,11 +32,10 @@ float EstimatedLifetimeValue::Calculate()
     {
         return 0.0f;
     }
-    float dps = AI_VALUE(float, "estimated group dps");
+    float res = EstimatedLifeSeconds(botAI, target);
     bool aoePenalty = AI_VALUE(uint8, "attacker count") >= 3;
     if (aoePenalty)
-        dps *= 0.75;
-    float res = target->GetHealth() / dps;
+        res /= 0.75f;
     // bot->Say(target->GetName() + " lifetime: " + std::to_string(res), LANG_UNIVERSAL);
     return res;
 }

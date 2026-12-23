@@ -48,6 +48,7 @@ struct Variant
     float redot = 0.0f;      // seconds before removed damage over time is put back
     float seen = 0.0f;      // 1: a healer by what the bot saw
     float worth = 0.0f;      // 1: the rule of VG15 for dispels and marks
+    float life = 0.0f;      // the share of the estimated team damage that players take, 0 = the rule's own
     float quiet = 0.0f;     // 1: no dispel of the lowest worth, no new mark on the same enemy for 20 s
 };
 
@@ -61,6 +62,7 @@ bool MayDispel(PlayerbotAI* botAI, SpellInfo const* info, Unit* target);
 void NoteCast(PlayerbotAI* botAI, SpellInfo const* info);
 bool Worth(PlayerbotAI* botAI);
 bool Quiet(PlayerbotAI* botAI);
+float LifeShare(PlayerbotAI* botAI, float rule);
 bool MayMark(PlayerbotAI* botAI, Unit* target);
 }  // namespace TargetTrial
 
