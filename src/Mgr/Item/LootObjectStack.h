@@ -158,6 +158,9 @@ public:
     // True while the target keeps its mark: an item left for lack of room (its worth was counted then) or nothing in
     // it for the bot
     bool WasLeft(ObjectGuid guid) const;
+    // Put off: after a failed attempt, or left for room the bags do not have yet
+    bool IsDeferred(ObjectGuid guid) const;
+    bool Holds(ObjectGuid guid) const { return availableLoot.contains(LootTarget(guid)); }
     // The yards a target may be fetched from beyond the loot distance (the pass-by gate's, GatherPassBy), 0: none
     float Reach(ObjectGuid guid) const;
 
@@ -171,7 +174,6 @@ public:
 
 private:
     LootObject GetNearest(float maxDistance = 0);
-    bool IsDeferred(ObjectGuid guid) const;
     // The status an empty target's mark is tied to
     uint32 StatusStay() const;
     void LeaveLoot(ObjectGuid guid, uint32 stored);

@@ -17,6 +17,8 @@
         {
             "file": "auction-market-selftest.cpp",
             "includes": [
+                "src/Ai/Base/Survival",
+                "src/Ai/Item",
                 "src/Ai/World/Rpg",
                 "src/Bot",
                 "src/Mgr/Travel",
@@ -31,7 +33,10 @@
             "needs": [
                 "{repo}/tests/fixtures/auction-market-night.txt",
                 "{repo}/tests/fixtures/recipe-index-dump.txt",
-                "{repo}/tests/fixtures/auction-reference-inputs.txt"
+                "{repo}/tests/fixtures/auction-reference-inputs.txt",
+                "{repo}/tests/fixtures/item-use-dump.txt",
+                "{repo}/tests/fixtures/glyph-dump.tsv",
+                "{repo}/conf/playerbots.conf.dist"
             ],
             "success": "auction-market: \\d+ passed, 0 failed"
         },
@@ -456,6 +461,14 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "class-reagents-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Ai/Base/Value"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
             "file": "config-table-selftest.cpp",
             "includes": [
                 "src/Bot",
@@ -787,6 +800,30 @@
             "success": "GATHER rules selftest: \\d+ checks, 0 failed \\(PASS\\)"
         },
         {
+            "file": "glyph-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Survival",
+                "src/Ai/Item",
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "args": [
+                "{repo}"
+            ],
+            "needs": [
+                "{repo}/conf/playerbots.conf.dist",
+                "{repo}/tests/fixtures/glyph-dump.tsv",
+                "{repo}/tests/fixtures/recipe-index-dump.txt",
+                "{repo}/tests/fixtures/auction-reference-inputs.txt"
+            ],
+            "success": "glyph-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "equip-pass-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg"
@@ -1013,7 +1050,9 @@
                 "{repo}"
             ],
             "needs": [
-                "{repo}/tests/fixtures/item-use-dump.txt"
+                "{repo}/tests/fixtures/item-use-dump.txt",
+                "{repo}/tests/fixtures/recipe-index-dump.txt",
+                "{repo}/tests/fixtures/auction-reference-inputs.txt"
             ],
             "success": "\\d+ passed, 0 failed"
         },

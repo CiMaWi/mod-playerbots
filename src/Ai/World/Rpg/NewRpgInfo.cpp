@@ -9,6 +9,7 @@
 #include <cmath>
 
 #include "HeldTrip.h"
+#include "ObjectiveTable.h"
 
 bool NewRpgInfo::CanChangeTo(NewRpgStatus)
 {

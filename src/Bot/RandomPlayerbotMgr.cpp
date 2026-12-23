@@ -40,6 +40,7 @@
 #include "Define.h"
 #include "EventLog.h"
 #include "EventWanted.h"
+#include "GlyphReader.h"
 #include "GroupPurposeMgr.h"
 #include "JsonUtils.h"
 #include "LFGMgr.h"
@@ -3807,6 +3808,7 @@ void RandomPlayerbotMgr::OnBotLoginInternal(Player* const bot)
         Loadout::Converge(bot, -1, 0, false);
         PlayerbotFactory factory(bot, bot->GetLevel());
         factory.CheckTalentGroups();
+        GlyphReader::RefreshSoon(bot);  // economy EC62b: which glyphs the groups lack, before a bag is sorted
     }
 }
 

@@ -302,9 +302,9 @@ void Tell(Player* bot, Player* enemy, EnemyKey key, Sample const& told, HiddenRu
     std::vector<Player*> const allies = Allies(bot);
     if (!watch || allies.size() < 2)
         return;
-    Player const* const near = allies[HiddenRules::AllyNear(MatesOf(allies, false), {told.x, told.y})];
+    Player const* const ally = allies[HiddenRules::AllyNear(MatesOf(allies, false), {told.x, told.y})];
     HiddenRules::Call const call{
-        key,    watch->playerClass, watch->level, near->GetPositionX(), near->GetPositionY(), near->GetPositionZ(),
+        key,    watch->playerClass, watch->level, ally->GetPositionX(), ally->GetPositionY(), ally->GetPositionZ(),
         told.ms};
     for (Player* const mate : allies)
     {
