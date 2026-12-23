@@ -152,8 +152,6 @@ bool TriggerHolds(Moment const& moment, std::string const& name)
         return !moment.targetAuras.count("sunder armor");
     if (name == "bloodrage")
         return moment.health >= MEDIUM_PCT && moment.rage < 20;
-    if (name == "not beset")
-        return !moment.triggers.count("beset");
     return moment.triggers.count(name) > 0;
 }
 
