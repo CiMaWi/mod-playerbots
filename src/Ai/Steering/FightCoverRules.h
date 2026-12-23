@@ -115,7 +115,8 @@ enum class Mutant : std::uint8_t
     HoldsHalfSeen,     // HIDDEN: ... and when only the nearest enemy does not see it
     ForgetsSides,      // WIDE: a stand that loses its anchor within a few yards costs no more
     ForgetsAnswers,    // WIDE: a solve begins anew in each of its steps
-    SolvesAtOnce       // WIDE: a solve asks all its rays in one step
+    SolvesAtOnce,      // WIDE: a solve asks all its rays in one step
+    TrustsOldRays      // WIDE: a covered place the sweep asked is not asked again, though its enemy may have moved
 };
 inline Mutant mutant = Mutant::None;
 inline bool Wrong(Mutant which) { return mutant == which; }
@@ -1364,7 +1365,7 @@ struct Solve
         bool out = false;  // it does not serve, and what lies beside it is not asked either
         bool healerSees = true;
         std::uint8_t unseen = 0;
-        bool way = false;  // its way sees the anchor
+        std::uint16_t exit = NO_CELL;  // the covered cell a ray of this solve answered for
     };
     std::array<Tried, TRIES_MAX * SOLVE_STEPS> tried{};
     std::size_t count = 0;
@@ -1375,7 +1376,8 @@ struct Solve
 // anchor (SidesOf) not seen from there, SIDES rays. A cell's cost is whole only when it was asked; until then it has
 // that of the nearest asked one within SIDE_YARDS, or none for what is not known. So the cheapest is asked, the order
 // made anew, and the one that is still the cheapest gets its way drawn. At most RAYS_STEP rays and GROUND_MAX ground
-// questions a call, and SOLVE_STEPS calls. False: call again in the next step
+// questions a call, and SOLVE_STEPS calls. False: call again in the next step. The exit is asked in the solve itself:
+// the sweep waited for it, and its enemy may have moved
 template <class Asks>
 bool BestOver(Floor& floor, Walks const& walks, Sweep* sweep, std::span<Circle const> shut, Wish const& wish,
               Asks const& asks, Solve& solve, Stand& answer)
@@ -1454,6 +1456,26 @@ bool BestOver(Floor& floor, Walks const& walks, Sweep* sweep, std::span<Circle c
         if (best == NO_CELL)
             break;
 
+        std::uint16_t exit = exits[best] < NO_WAY ? best : NO_CELL;
+        while (exit != NO_CELL && toward[exit] != NO_CELL)
+            exit = toward[exit];
+        bool hidden = exit == NO_CELL;
+        for (std::size_t i = 0; i < solve.count; ++i)
+            hidden = hidden || solve.tried[i].exit == exit;
+#ifndef FIGHT_COVER_RIGHT
+        if (Wrong(Mutant::TrustsOldRays))
+            hidden = hidden || sweep->asked[exit];
+#endif
+        auto const hides = [&]
+        {
+            ++rays;
+            sweep->asked[exit] = 1;
+            if (asks.Hidden(exit, 0))
+                return true;
+            sweep->sight[exit] = Sight::Seen;
+            flood();
+            return false;
+        };
         if (!known)
         {
             if (rays + 3 + SIDES > most || solve.count == solve.tried.size())
@@ -1465,20 +1487,10 @@ bool BestOver(Floor& floor, Walks const& walks, Sweep* sweep, std::span<Circle c
             tried.cell = best;
             ++rays;
             tried.out = !asks.SeesAnchor(best);
-            std::uint16_t exit = best;
-            while (exits[best] < NO_WAY && toward[exit] != NO_CELL)
-                exit = toward[exit];
-            if (!tried.out && exits[best] < NO_WAY && !sweep->asked[exit])
-            {
-                ++rays;
-                sweep->asked[exit] = 1;
-                if (!asks.Hidden(exit, 0))
-                {
-                    sweep->sight[exit] = Sight::Seen;
-                    flood();
-                    continue;
-                }
-            }
+            if (!tried.out && !hidden && !hides())
+                continue;
+            if (!tried.out)
+                tried.exit = exit;
             if (!tried.out && wish.hasHealer && wish.healerCost > 0.0f && HealerReaches(Flat(floor.cells[best]), wish))
             {
                 ++rays;
@@ -1496,6 +1508,18 @@ bool BestOver(Floor& floor, Walks const& walks, Sweep* sweep, std::span<Circle c
 
         std::uint8_t const entry = as[best];
         Solve::Tried& tried = solve.tried[entry];
+        if (!hidden)
+        {
+            // Another covered place than the one it was asked with: that one is seen, or the way to it closed
+            if (rays >= most)
+            {
+                whole = false;
+                break;
+            }
+            if (!hides())
+                continue;
+            tried.exit = exit;
+        }
         Stand stand;
         Drawn const drawn = Draw(floor, *from, best, shut, asks, ground, stand.place);
         if (drawn == Drawn::Closed)
@@ -1511,10 +1535,10 @@ bool BestOver(Floor& floor, Walks const& walks, Sweep* sweep, std::span<Circle c
             break;
         }
         bool serves = drawn == Drawn::Yes && (!Far(wish.walk) || WayInReach(stand.place, wish));
-        if (serves && !tried.way)
+        if (serves)
         {
             std::size_t const before = rays;
-            serves = tried.way = SeesOnWay(floor, stand.place, walks.bot.z, asks, rays);
+            serves = SeesOnWay(floor, stand.place, walks.bot.z, asks, rays);
             if (!serves && before && rays >= RAYS_STEP)
             {
                 // The rays ran out, not the sight: the next step asks the whole way

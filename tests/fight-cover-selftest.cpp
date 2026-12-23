@@ -1057,6 +1057,7 @@ void PlayWide(std::uint32_t seed, float walk, WideCount& count, Tally& tally)
     wish.budget = 6.0f;
     wish.walk = walk;
     FC::Sweep plain = sweep;
+    FC::Sweep old = sweep;
     std::array<FC::Stand, 2> stands;
     stands[0] = FC::Best(floor, walks, &plain, shut, wish, Asks{world, floor, {enemy}, anchor, {}});
     wish.sideCost = 4.0f;
@@ -1077,6 +1078,16 @@ void PlayWide(std::uint32_t seed, float walk, WideCount& count, Tally& tally)
     tally.Check(13, world.Sees(stand.place.at, anchor), "a wide stand without its anchor in sight");
     tally.Check(13, !stand.exitKnown || !world.Sees(FC::Flat(stand.exit), enemy), "a wide stand's exit is in sight");
     tally.Check(1, KeepsOut(stand.place, shut), "a wide stand or its way in shut ground");
+    // The sweep waits for its solve, and its enemy walks on meanwhile
+    Point moved;
+    if (PointOf(world, random, enemy, 3.0f, 10.0f, moved))
+    {
+        long more = 0;
+        FC::Stand const late =
+            Over(floor, walks, old, shut, wish, Asks{world, floor, {moved}, anchor, {}}, tally, more);
+        tally.Check(WIDE, !late.exitKnown || !world.Sees(FC::Flat(late.exit), moved),
+                    "a wide stand's exit is in the sight of an enemy that moved");
+    }
     // The held place is judged as it was chosen, but for its walk: else the two would take turns
     FC::Stand const held = FC::Judge(floor, &sweep, world.At(stand.place.at), true, wish, shut, stand.unseen);
     tally.Check(WIDE, held.cost <= stand.cost - FC::WALK_WEIGHT * stand.place.walk + FC::EXIT_WEIGHT * 1.5f,
@@ -1436,6 +1447,7 @@ int main(int argc, char** argv)
     missed += !Caught(FC::Mutant::ForgetsSides, WIDE, "ForgetsSides", 0);
     missed += !Caught(FC::Mutant::ForgetsAnswers, WIDE, "ForgetsAnswers", 0);
     missed += !Caught(FC::Mutant::SolvesAtOnce, 16, "SolvesAtOnce", 0);
+    missed += !Caught(FC::Mutant::TrustsOldRays, WIDE, "TrustsOldRays", 0);
     tally.Check(0, missed == 0, "every mutant is caught");
     std::printf("fight-cover: %ld passed, %ld failed\n", tally.passed, tally.failed);
     return tally.failed ? 1 : 0;
