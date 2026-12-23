@@ -85,6 +85,7 @@
 #include "RpgNavMeshSnap.h"
 #include "ServerFacade.h"
 #include "SharedDefines.h"
+#include "SidePlan.h"
 #include "StallLog.h"
 #include "StarterMgr.h"
 #include "StringConvert.h"
