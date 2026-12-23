@@ -953,15 +953,7 @@ private:
         ++_result.lotsCome;
         _result.unitsCome += lot.units;
         Trace(bot, lot, now, "come");
-        if (_market.config.Imperfect.LotSizes)
-        {
-            Sized(bot, lot, now);
-            return;
-        }
-        if (Stock(bot, lot, now))
-            bot.stock.push_back(lot);
-        else
-            Vendor(bot, lot, now);
+        Sized(bot, lot, now);
     }
 
     // Lots in the bot's sizes (AH28b): a lot that comes by is split into lots of the bot's units for the good
@@ -1137,10 +1129,8 @@ private:
 
     double Draw(Bot const& bot, std::int64_t now, std::uint32_t item, AuctionRules::DrawSide side) const
     {
-        AuctionIndex::Record const record = _market.config.Imperfect.Estimate
-                                                ? _snapshot.EvidenceOf(item, LevelKindOf(item)).item
-                                                : AuctionIndex::Record{};
-        return AuctionRules::BeliefDraw(bot.drawId, bot.greed, now, item, record, side);
+        return AuctionRules::BeliefDraw(bot.drawId, bot.greed, now, item,
+                                        _snapshot.EvidenceOf(item, LevelKindOf(item)).item, side);
     }
 
     AuctionIndex::TypicalPrice ExpectedOf(Bot const& bot, AuctionIndex::Evidence const& evidence) const
@@ -1179,10 +1169,9 @@ private:
     // ReadAuction away, without the offers): the lot, the template's sell price, the vendor's payout, the reference
     // value, the published evidence (typical price and the item's record), the seller's memory, the
     // house's fees; for the queue rule (AH10) the shelf at the auctioneer (none away), the house, the item's class, a
-    // made lot's cost to make and the seller's belief draw. With the memories (AH26) the typical price is the bot's
-    // blend of the long and the short memory; with the unsold reaction (AH28b) the price reads the steps it did not
-    // choose to list the same after; with the mark-up (AH28b) a made lot's cost is the crafter's marked-up cost and
-    // the lot is worth its materials to it
+    // made lot's cost to make and the seller's belief draw. The typical price is the bot's blend of the long and the
+    // short memory (AH26); the price reads the steps it did not choose to list the same after (AH28b); a made lot's
+    // cost is the crafter's marked-up cost and the lot is worth its materials to it
     AuctionRules::AskInput AskOf(Bot const& bot, Lot const& lot, bool atAuctioneer, std::int64_t now) const
     {
         Goods const& goods = GoodsOf(lot.item);
@@ -1442,7 +1431,7 @@ private:
     // the lots it carried and are not banked again in the visit
     void Unbank(Bot& bot, std::int64_t now)
     {
-        if (!_market.config.Imperfect.Holders || bot.bank.empty())
+        if (bot.bank.empty())
             return;
         std::size_t const banked = BankedOf(bot);
         std::vector<Lot> kept;
@@ -1463,8 +1452,6 @@ private:
     // A holder keeps a lot it carried in the bank instead of listing it (AuctionRules::KeepsInBank)
     bool Bank(Bot& bot, Lot const& lot, std::size_t at, std::int64_t now)
     {
-        if (!_market.config.Imperfect.Holders)
-            return false;
         AuctionRules::Seller const seller = LotSeller(bot, lot.item, at, now);
         return AuctionRules::BanksCarried(AuctionRules::Holder(seller), seller, BankedOf(bot)) && ToBank(bot, lot);
     }
@@ -1488,12 +1475,9 @@ private:
     // the lot left the stock
     bool Unsold(Bot& bot, Lot const& lot, std::uint32_t id, std::int64_t now)
     {
-        if (!_market.config.Imperfect.Unsold)
-            return false;
         AuctionRules::Seller seller = SellerOf(bot, lot.item, now);
         seller.listing = id;
-        bool const holds = _market.config.Imperfect.Holders && AuctionRules::Holder(seller);
-        double const room = AuctionRules::UnsoldRoom(holds, BankedOf(bot), false);
+        double const room = AuctionRules::UnsoldRoom(AuctionRules::Holder(seller), BankedOf(bot), false);
         AuctionRules::UnsoldChoice const choice = AuctionRules::ChooseUnsold(seller, room);
         ++_result.unsold[Slot(choice)];
         if (choice == AuctionRules::UnsoldChoice::Same)
@@ -1555,12 +1539,10 @@ private:
         for (Made const& lot : made)
             if (lot.units)
             {
-                // in lots of the item's stack where the source names one (a bag stacks one), else as one lot; with
-                // the bots' lot sizes a stack goes in lots of the crafter's habit (AuctionVisit.cpp, AH.32 idea 9)
+                // in lots of the item's stack where the source names one (a bag stacks one), else as one lot; a
+                // stack goes in lots of the crafter's habit (AuctionVisit.cpp, AH.32 idea 9)
                 std::uint32_t const stack = std::min(lot.lot ? lot.lot : lot.units, lot.units);
-                std::uint32_t const size = _market.config.Imperfect.LotSizes
-                                               ? std::min(AuctionRules::LotUnits(bot.drawId, lot.item, stack), stack)
-                                               : stack;
+                std::uint32_t const size = std::min(AuctionRules::LotUnits(bot.drawId, lot.item, stack), stack);
                 for (std::uint32_t left = lot.units; left;)
                 {
                     std::uint32_t const units = std::min(size, left);
@@ -1948,7 +1930,7 @@ private:
                     _result.useOverWorth +=
                         OverLimit(line, choice, static_cast<std::uint64_t>(std::llround(line.ceiling.worthValue)));
                 }
-                if (_market.config.Imperfect.Bidders && choice.kind == AuctionRules::BuyKind::Bid)
+                if (choice.kind == AuctionRules::BuyKind::Bid)
                     ++_result.bidsByKind[Slot(kind)];
             }
             if (line.owner == AuctionRules::LineOwner::Path)

@@ -3071,7 +3071,7 @@ constexpr std::int64_t MADE_UP_NOW = 1796840915;
 std::uint32_t MadeUpStockOf(ItemReference const& row, ItemInput const& item)
 {
     Fees const clock = ServerClockFees();
-    AuctionConfig const live = AtClock(LiveAuctionConfig(), clock);
+    AuctionConfig const live = AtClock({}, clock);
     AskInput in = Lot(FIRST_LOT_UNITS, item.sellPrice, clock);
     in.reference = row.copper;
     std::uint32_t stock = 0;
@@ -3086,7 +3086,7 @@ std::uint32_t MadeUpStockOf(ItemReference const& row, ItemInput const& item)
 FirstLot FirstLotOf(ItemReference const& row, ItemInput const& item)
 {
     Fees const clock = ServerClockFees();
-    AuctionConfig const live = AtClock(LiveAuctionConfig(), clock);
+    AuctionConfig const live = AtClock({}, clock);
     AskInput in = Lot(FIRST_LOT_UNITS, item.sellPrice, clock);
     in.reference = row.copper;
     FirstLot lot;
@@ -4032,7 +4032,7 @@ void CheckMadeUp()
     constexpr double STEP_BASE = 100000.0;
     std::int64_t const start = 10 * ESTIMATE_PERIOD_SECONDS;
     Fees const clock = ServerClockFees();
-    AuctionConfig const live = AtClock(LiveAuctionConfig(), clock);
+    AuctionConfig const live = AtClock({}, clock);
     AskInput in = Lot(UNITS, SELL_PRICE, clock);
     in.reference = REFERENCE;
     std::uint64_t const floorAtOne = Ask(in, live).floor;
@@ -4215,7 +4215,7 @@ double ShareOfBots(Chosen const& chosen)
 
 std::string Percent(double share) { return std::to_string(std::lround(share * 100.0)) + " %"; }
 
-// Each chance by its direction, each with a control: the switch off lists as the rule does
+// Each chance by its direction
 void CheckSellerChances()
 {
     auto const under = [](double stock, bool sells, SellerTraits const& traits)
@@ -4809,7 +4809,7 @@ void CheckUnsoldSteps()
 
     Fees clock = FACTION_FEES;
     clock.rates.time = 1.0f / 6.0f;
-    AuctionConfig const live = AtClock(LiveAuctionConfig(), clock);
+    AuctionConfig const live = AtClock({}, clock);
     AskInput lot = Lot(1, 100, clock);
     lot.typical.unitPrice = 2000;
     lot.typical.sample = 3;
@@ -4865,7 +4865,7 @@ void CheckDisenchantFloor()
     constexpr std::uint64_t BOTS = MADE_UP_BOTS;
     std::int64_t const start = 10 * ESTIMATE_PERIOD_SECONDS;
     Fees const clock = ServerClockFees();
-    AuctionConfig const live = AtClock(LiveAuctionConfig(), clock);
+    AuctionConfig const live = AtClock({}, clock);
     AskInput green = Lot(1, SELL_PRICE, clock);
     green.typical.unitPrice = OWN_PRICE;
     green.typical.sample = 3;
@@ -5262,7 +5262,7 @@ void ProbeUnsoldStock()
 {
     Fees clock = FACTION_FEES;
     clock.rates.time = 1.0f / 6.0f;
-    AuctionConfig const live = AtClock(LiveAuctionConfig(), clock);
+    AuctionConfig const live = AtClock({}, clock);
     constexpr std::uint32_t ITEM = 11982;  // Viridian Band, uncommon, no template stats, sells to a vendor for 1062
     constexpr std::uint32_t SELL_PRICE = 1062;
     constexpr std::int64_t NOW = 1796840915;
@@ -5346,7 +5346,7 @@ void ProbeLinenStock()
     Fees clock = FACTION_FEES;
     clock.rates.time = 1.0f / 6.0f;
     clock.rates.deposit = 1.0f / 6.0f;
-    AuctionConfig const live = AtClock(LiveAuctionConfig(), clock);
+    AuctionConfig const live = AtClock({}, clock);
     constexpr std::uint32_t ITEM = 2589;  // Linen Cloth
     constexpr std::uint32_t SELL_PRICE = 13;
     constexpr std::int64_t NOW = 1796840915;
@@ -5652,7 +5652,7 @@ void CheckMadeLot()
 }
 
 // EC53 (EC.21): the asks left unbought raise any seller's ask, never over their price, and lower none. Random lots,
-// shelves, sellers and switches, each with and without asks; a raised ask over the asks' price is only its own floor.
+// shelves and sellers, each with and without asks; a raised ask over the asks' price is only its own floor.
 // Controls: the same lots with the asks' price raised by a tenth pass the unraised one, and a lot without asks asks
 // what it asked before the rule. A few copper rise: a unit sold at 6 is asked at 9 where buyers offered 9
 void CheckAskedPrice()
@@ -5671,7 +5671,7 @@ void CheckAskedPrice()
         for (int trial = 0; trial < 4000; ++trial)
         {
             AskInput blind = RandomAsk(dice);
-            AuctionConfig config = LiveAuctionConfig();
+            AuctionConfig config;
             blind.beliefFactor = dice.Real(0.5, 1.5);
             std::uint64_t const own = std::max<std::uint64_t>(OwnBelief(blind, config) / Units(blind.count), 1);
             AuctionIndex::CurrentOffers shelf;
@@ -5754,13 +5754,13 @@ void BuyerShown(bool ok, std::string const& what)
 }
 
 // ---- AH29b, AH29: demand and the bidders (AuctionImperfect.h) ----
-// Demand on planted offers over the visits of many bots, each with its control (ChooseLine, the switch off): at or
-// under the reference value every visit buys; above it the share of visits that buy falls as the lot's price rises to
-// the ceiling, where off every visit buys; none above the ceiling; both bounds carry the worth's factor; the purse
-// decides as off; the bag for full bags and an item without a reference value keep the ceiling; a worth bidder bids
-// the visit's limit less the margin; a draw per bot, visit and item. The bidders by their direction: impatience bids
-// the worth at once, money sense the least raise, the rest near the end; each kind's bid and patience; with the
-// bidders a led lot is on its way
+// Demand on planted offers over the visits of many bots, each with its control (ChooseLine, the line's ceiling alone):
+// at or under the reference value every visit buys; above it the share of visits that buy falls as the lot's price
+// rises to the ceiling, where by the ceiling alone every visit buys; none above the ceiling; both bounds carry the
+// worth's factor; the purse decides as by the ceiling; the bag for full bags and an item without a reference value keep
+// the ceiling; a worth bidder bids the visit's limit less the margin; a draw per bot, visit and item. The bidders by
+// their direction: impatience bids the worth at once, money sense the least raise, the rest near the end; each kind's
+// bid and patience; with the bidders a led lot is on its way
 void CheckBuyer()
 {
     AuctionConfig config;
@@ -6134,21 +6134,13 @@ void CheckFlipperRules()
                    std::to_string(useDrawn));
 }
 
-// AH11c: the server's rule and the seller's builder. The live config is the queue rule with AH11c's switches; the
-// builder maps the plain facts the server and the simulation fill; every listing names its price's choice with a price
-// that fits it (the rule's where no drawn terms list); the starting chance in nominal hours; a stack in lots
+// AH11c: the server's rule and the seller's builder. The builder maps the plain facts the server and the simulation
+// fill; every listing names its price's choice with a price that fits it (the rule's where no drawn terms list); the
+// starting chance in nominal hours; a stack in lots
 void CheckLiveSeller()
 {
     using AuctionWords::Reason;
-    AuctionConfig const live = LiveAuctionConfig();
-    AuctionImperfection const& on = live.Imperfect;
-    Check(on.Estimate && on.Memories && on.Undercut && on.Habits && on.NonReaders && on.Speculation && on.Reserve &&
-              on.Margin && on.Length && on.LotSizes && on.NominalStart && on.WayBack && on.Unsold && on.Holders &&
-              on.MarkUp && on.Demand && on.Bidders && !live.BidByWorth && !AuctionConfig{}.Imperfect.Demand,
-          "live config: the queue rule with AH11c's eleven switches, AH11d's way back and unsold reaction, AH11e's "
-          "demand, AH11f's holders, AH11g's mark-up and AH22's bidders, the others off; control: the struct's "
-          "defaults have the switches off");
-
+    AuctionConfig const live;
     AuctionRules::SellerFacts const facts{77, 0.4, -0.3, 0.5, 0.2, {1.0f, 2.0f}};
     AuctionIndex::Evidence evidence;
     evidence.typical.unitPrice = 120;

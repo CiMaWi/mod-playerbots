@@ -671,7 +671,7 @@ inline std::uint32_t UnmetLimitEach(std::uint64_t ceilingEach, std::uint64_t lim
     return static_cast<std::uint32_t>(std::min<std::uint64_t>(each, std::numeric_limits<std::uint32_t>::max()));
 }
 
-// ---- the queue rule (AH10, PLAN 3.12; the simulation's alternative, the server keeps Ask's) ----
+// ---- the queue rule (AH10, PLAN 3.12) ----
 // One rule for every item (AH.24): ask the highest price at which the lots ahead of the lot sell before the listing
 // ends, at most the belief raised by a step; the start bid is the belief, never above the buyout nor below the floor.
 // Buyers take the cheapest first and the oldest among equals, so a new lot stands behind every lot at or under its

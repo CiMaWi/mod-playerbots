@@ -2012,7 +2012,7 @@ void CheckScrollFirstLot()
     auto const run = [&](bool listed)
     {
         PathWorld paths = WorldOf(index, world);
-        paths.market = Market::View{snapshot, {}, LiveAuctionConfig(), {}};
+        paths.market = Market::View{snapshot, {}, {}, {}};
         paths.own.drawId = 1;  // the crafter's mark-up draw
         if (!listed)
             paths.market.vendorOnly = [](std::uint32_t item) { return item == SCROLL; };
@@ -2058,7 +2058,7 @@ void CheckScrollFirstLot()
     PathBot flush = bot;
     flush.rates.factor = 0.1f;
     PathWorld paths = WorldOf(index, world);
-    paths.market = Market::View{snapshot, {}, LiveAuctionConfig(), {}};
+    paths.market = Market::View{snapshot, {}, {}, {}};
     paths.own.drawId = 1;
     Path const flushPath = Weighed(flush, paths);
     Material const* const kept = MaterialOf(flushPath, DUST);
@@ -2199,7 +2199,6 @@ void CheckSaleAsks()
             snapshot->items[POUCH].record = sells ? AuctionIndex::Record{10.0, 24.0} : AuctionIndex::Record{0.0, 1.0};
         }
         Market::View view{snapshot, {}, {}, [](std::uint32_t) { return 5u; }};
-        view.config.Imperfect.MarkUp = true;
         return view;
     };
     auto const queueOf = [&](Market::View const& market)
@@ -2438,8 +2437,6 @@ void CheckFirstLot()
         if (!kindRecord.Empty())
             snapshot->kinds[kind.code] = kindRecord;
         Market::View view{snapshot, {}, {}, [](std::uint32_t) { return 5u; }};
-        view.config.Imperfect.MarkUp = true;
-        view.config.Imperfect.WayBack = true;
         return view;
     };
     auto const queueOf =

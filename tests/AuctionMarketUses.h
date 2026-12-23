@@ -298,7 +298,6 @@ inline MarketSim::Market CraftedUseMarket(std::vector<UseGood> const& uses, std:
     MarketSim::Market market;
     market.seed = seed;
     market.hours = RUN_HOURS;
-    market.config = LiveAuctionConfig();  // the bots' habits as on the server
     market.fees.rates.time = static_cast<float>(clockRate);
     market.fees.rates.deposit = static_cast<float>(clockRate);
     market.goods = goods;

@@ -80,50 +80,15 @@ constexpr std::uint32_t BUYER_RESALE = 4;
 constexpr std::array<std::pair<std::string_view, std::uint32_t>, 3> BUYER_BITS = {
     {{"sponsor", BUYER_SPONSOR}, {"bought-profession", BUYER_PROFESSION}, {"resale", BUYER_RESALE}}};
 
-constexpr std::uint32_t PROPOSAL_DRAW = 10;  // [E] the proposal's belief draw, percent; its size is asked at the gate
-
-// The queue rule's alternatives a market runs under (AH10), set in the market's AuctionConfig fields the simulation
-// alone sets (no server option); the defaults are the proposal's
+// The terms a market runs under besides the rules, which are the server's
 struct Arm
 {
-    bool bidByWorth{true};
-    std::uint32_t drawPercent{PROPOSAL_DRAW};
     std::array<std::uint32_t, 3> runningSeconds{};  // 0: nominal x the clock rate
-    AuctionImperfection imperfect{};                // the imperfect actors' switches (AH26 to AH30)
-    double demandAnchor{1.0};   // the reference value demand reads, a share of the goods' (AH29b's arms: 0.8, 1, 1.2)
-    double depositRate{1.0};    // Rate.Auction.Deposit (AH30's arms: 1, 1/2, 1/6)
-    bool nominalChance{false};  // the starting sale chance in nominal hours: its even odds scaled by the clock rate
+    double demandAnchor{1.0};  // the reference value demand reads, a share of the goods' (AH29b's arms: 0.8, 1, 1.2)
+    double depositRate{1.0};   // Rate.Auction.Deposit (AH30's arms: 1, 1/2, 1/6)
     // The material's reference value its sellers read, a share of the goods' (AH14b's cold starts: 4, 1/4)
     double sellerReference{1.0};
 };
-
-// The imperfect actors' switches by their command-line names (--estimate); each step adds the rows of its own
-constexpr std::array<std::pair<std::string_view, bool AuctionImperfection::*>, 16> IMPERFECTIONS{{
-    {"estimate", &AuctionImperfection::Estimate},
-    {"memories", &AuctionImperfection::Memories},
-    {"undercut", &AuctionImperfection::Undercut},
-    {"habits", &AuctionImperfection::Habits},
-    {"non-readers", &AuctionImperfection::NonReaders},
-    {"speculation", &AuctionImperfection::Speculation},
-    {"reserve", &AuctionImperfection::Reserve},
-    {"margin", &AuctionImperfection::Margin},
-    {"length", &AuctionImperfection::Length},
-    {"way-back", &AuctionImperfection::WayBack},
-    {"unsold", &AuctionImperfection::Unsold},
-    {"holders", &AuctionImperfection::Holders},
-    {"lot-sizes", &AuctionImperfection::LotSizes},
-    {"mark-up", &AuctionImperfection::MarkUp},
-    {"demand", &AuctionImperfection::Demand},
-    {"bidders", &AuctionImperfection::Bidders},
-}};
-
-inline bool AnyOn(AuctionImperfection const& imperfect)
-{
-    return std::any_of(IMPERFECTIONS.begin(), IMPERFECTIONS.end(),
-                       [&imperfect](auto const& row) { return imperfect.*row.second; });
-}
-
-constexpr Arm PROPOSAL{};
 
 struct Params
 {
@@ -145,20 +110,16 @@ struct Overrides
     std::optional<double> clockRate;
     std::optional<double> visitsPerHour;
     std::optional<std::uint32_t> buyers;
-    std::optional<bool> bidByWorth;
-    std::optional<std::uint32_t> drawPercent;
     std::optional<std::array<std::uint32_t, 3>> runningSeconds;
     std::optional<std::uint32_t> flippers;  // resale buyers in every market; 0 none
-    AuctionImperfection imperfect{};        // the switches turned on
     std::optional<double> demandAnchor;     // demand's anchor, a share of the reference value
     std::optional<double> depositRate;
-    bool nominalChance{false};
     std::optional<double> sellerReference;  // the material's sellers' reference value, a share of the goods'
 
     bool Any() const
     {
-        return clockRate || visitsPerHour || buyers || bidByWorth || drawPercent || runningSeconds || flippers ||
-               demandAnchor || depositRate || nominalChance || sellerReference || AnyOn(imperfect);
+        return clockRate || visitsPerHour || buyers || runningSeconds || flippers || demandAnchor || depositRate ||
+               sellerReference;
     }
 };
 
@@ -273,16 +234,10 @@ inline Params Applied(Params params, Overrides const& overrides)
     params.clockRate = overrides.clockRate.value_or(params.clockRate);
     params.visitsPerHour = overrides.visitsPerHour.value_or(params.visitsPerHour);
     params.buyers = overrides.buyers.value_or(params.buyers);
-    params.arm.bidByWorth = overrides.bidByWorth.value_or(params.arm.bidByWorth);
-    params.arm.drawPercent = overrides.drawPercent.value_or(params.arm.drawPercent);
     params.arm.runningSeconds = overrides.runningSeconds.value_or(params.arm.runningSeconds);
     params.arm.demandAnchor = overrides.demandAnchor.value_or(params.arm.demandAnchor);
     params.arm.depositRate = overrides.depositRate.value_or(params.arm.depositRate);
-    params.arm.nominalChance = params.arm.nominalChance || overrides.nominalChance;
     params.arm.sellerReference = overrides.sellerReference.value_or(params.arm.sellerReference);
-    for (auto const& [name, on] : IMPERFECTIONS)
-        if (overrides.imperfect.*on)
-            params.arm.imperfect.*on = true;
     if (overrides.flippers)
     {
         params.flippers = overrides.flippers;
@@ -291,13 +246,12 @@ inline Params Applied(Params params, Overrides const& overrides)
     return params;
 }
 
-// The arm's fee and chance terms at a clock rate: the deposit's rate and, with the starting sale chance in nominal
-// hours, its even odds at the hours a listing runs (StartRate reads running hours: 24 nominal hours run 4 at 1/6)
+// The arm's fee and chance terms at a clock rate: the deposit's rate, and the starting sale chance's even odds
+// at the hours a listing runs (StartRate reads running hours: 24 nominal hours run 4 at 1/6)
 inline void ApplyTerms(MarketSim::Market& market, Arm const& arm, double clockRate)
 {
     market.fees.rates.deposit = static_cast<float>(arm.depositRate);
-    if (arm.nominalChance)
-        market.config.ChanceEvenHours = AuctionRules::NominalEvenHours(AuctionConfig{}.ChanceEvenHours, clockRate);
+    market.config.ChanceEvenHours = AuctionRules::NominalEvenHours(AuctionConfig{}.ChanceEvenHours, clockRate);
 }
 
 inline MarketSim::Market StateMarket(Params const& params, std::uint32_t seed)
@@ -306,10 +260,7 @@ inline MarketSim::Market StateMarket(Params const& params, std::uint32_t seed)
     market.seed = seed;
     market.hours = params.hours;
     market.fees.rates.time = static_cast<float>(params.clockRate);
-    market.config.BidByWorth = params.arm.bidByWorth;
-    market.config.DrawPercent = params.arm.drawPercent;
     market.config.RunningSeconds = params.arm.runningSeconds;
-    market.config.Imperfect = params.arm.imperfect;
     market.demandAnchor = params.arm.demandAnchor;
     market.sellerReference[MATERIAL] = params.arm.sellerReference;
     ApplyTerms(market, params.arm, params.clockRate);
@@ -454,33 +405,21 @@ inline MarketSim::Market StateMarket(Params const& params, std::uint32_t seed)
 }
 
 // The arm in words, for the prints
-inline std::string ImperfectWords(Arm const& arm)
+inline std::string ArmWords(Arm const& arm)
 {
-    std::string words;
-    for (auto const& [name, on] : IMPERFECTIONS)
-        if (arm.imperfect.*on)
-            words += (words.empty() ? ", imperfect: " : " ") + std::string(name);
-    if (arm.imperfect.Demand && arm.demandAnchor != 1.0)
-        words += " at " + std::to_string(std::lround(arm.demandAnchor * 100.0)) + " % of the reference value";
-    if (arm.nominalChance)
-        words += ", the starting sale chance in nominal hours";
+    std::string words = "the server's";
+    if (arm.runningSeconds != std::array<std::uint32_t, 3>{})
+        words += ", a 12/24/48 h listing runs " + std::to_string(arm.runningSeconds[0]) + "/" +
+                 std::to_string(arm.runningSeconds[1]) + "/" + std::to_string(arm.runningSeconds[2]) + " s";
+    if (arm.demandAnchor != 1.0)
+        words +=
+            ", demand reads " + std::to_string(std::lround(arm.demandAnchor * 100.0)) + " % of the reference value";
     if (arm.depositRate != 1.0)
         words += ", deposit rate " + std::to_string(arm.depositRate).substr(0, 6);
     if (arm.sellerReference != 1.0)
         words += ", the material's sellers read " + std::to_string(std::lround(arm.sellerReference * 100.0)) +
                  " % of its reference value";
     return words;
-}
-
-inline std::string ArmWords(Arm const& arm)
-{
-    std::string words = std::string("the queue rule, state by the queue, bids ") +
-                        (arm.bidByWorth ? "by worth" : "today's least raise") + ", belief draw " +
-                        std::to_string(arm.drawPercent) + " %";
-    if (arm.runningSeconds != std::array<std::uint32_t, 3>{})
-        words += ", a 12/24/48 h listing runs " + std::to_string(arm.runningSeconds[0]) + "/" +
-                 std::to_string(arm.runningSeconds[1]) + "/" + std::to_string(arm.runningSeconds[2]) + " s";
-    return words + ImperfectWords(arm);
 }
 
 // The preset's inputs and assumptions, and each buyer type's purchases
@@ -1303,9 +1242,8 @@ inline MarketSim::Market SaleInputMarket(Params const& params, std::shared_ptr<R
 
 // ---- AH.17: a product nobody listed, its maker's first lots (PLAN 3.12) ----
 // A product with no reference value and no sale: a maker holds lots it made from materials of a known cost, buyers
-// want it (flush ones at a worth above that cost; `worth` sets it). Under the queue rule the first listing's belief is
-// that cost, with the mark-up (AH28b) the maker's marked-up cost; under today's rule the evidence has no price. With
-// `cheapUnit` another seller's lots of it stand at that unit buyout (every number [E])
+// want it (flush ones at a worth above that cost; `worth` sets it). The first listing's belief is the maker's
+// marked-up cost (AH28b). With `cheapUnit` another seller's lots of it stand at that unit buyout (every number [E])
 constexpr std::uint32_t PRODUCT = 3004;
 // [E] per unit: its materials at their prices, no cast term (AH.32; at 120 a lot is held: a 48 h deposit of 100 at even
 // odds asks a buyout of 137 or more)
@@ -1324,10 +1262,7 @@ inline MarketSim::Market FirstProductMarket(Arm const& arm, std::uint32_t seed, 
     market.seed = seed;
     market.hours = PRODUCT_HOURS;
     market.fees.rates.time = 0.5f;
-    market.config.BidByWorth = arm.bidByWorth;
-    market.config.DrawPercent = arm.drawPercent;
     market.config.RunningSeconds = arm.runningSeconds;
-    market.config.Imperfect = arm.imperfect;
     market.demandAnchor = arm.demandAnchor;
     ApplyTerms(market, arm, market.fees.rates.time);
     market.goods = {{PRODUCT, 7, 1, 30, 0, 0, 15}};
