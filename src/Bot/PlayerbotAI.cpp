@@ -685,7 +685,7 @@ bool PlayerbotAI::TestWork(UpdateFrame const& frame)
         if (((early & BotWork::Order) && TravelOrders::TakeAndApply(this, bot)) || (GetWork() & BotWork::Aboard))
             ResetActionDuration();
 
-        // A test's casts and hits (playerbots testcast, testhurt)
+        // A test's casts and hits (playerbots testcast, testhurt, testkill)
         if (GetWork() & BotWork::TestCast)
             TestCaster::Update(this, bot);
 

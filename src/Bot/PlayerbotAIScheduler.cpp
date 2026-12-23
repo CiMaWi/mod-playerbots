@@ -309,13 +309,16 @@ void PlayerbotAI::WakeForDue()
 {
     uint32 const nowMs = getMSTime();
     uint32 dueMs = botSkill->Reactions().NextDue(nowMs);
-    // The pace's look: the end of the gap or of a hold
     if (bot->IsInCombat() && PaceRuns())
     {
+        // The pace's look: the end of the gap or of a hold
         Pace::State& pace = botSkill->GetPace();
         Pace::NoteBusy(pace, BusyMs(), nowMs);
         dueMs = std::min(dueMs, Pace::NextLook(pace, nowMs));
     }
+    else if (uint32 left = 0; tactics->BusyModel(pvpSkill) && GcdRunning(&left))
+        // A skilled bot the pace leaves alone (an exempt master's): the cadence's check names no global cooldown
+        dueMs = std::min(dueMs, left);
 
     if (dueMs == std::numeric_limits<uint32>::max())
         return;
