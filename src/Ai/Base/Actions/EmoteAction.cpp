@@ -9,6 +9,7 @@
 #include <mutex>
 
 #include "Event.h"
+#include "NaturalTurn.h"
 #include "Playerbots.h"
 #include "ServerFacade.h"
 #include "Steering.h"
@@ -629,7 +630,7 @@ bool EmoteActionBase::ReceiveEmote(Player* source, uint32 emote, bool verbal)
     }
 
     if (source && !bot->isMoving() && !bot->HasInArc(static_cast<float>(M_PI), source, sPlayerbotAIConfig.FarDistance))
-        ServerFacade::instance().SetFacingTo(bot, source);
+        botAI->Face(TurnGoal::At(source), TurnSnapSite::Emote);
 
     if (verbal)
     {

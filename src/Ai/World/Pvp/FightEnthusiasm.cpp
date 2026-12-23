@@ -50,7 +50,9 @@
 #include "PvpPlace.h"
 #include "Random.h"
 #include "ScriptMgr.h"
+#include "SidePlan.h"
 #include "Spell.h"
+#include "Steering.h"
 #include "StringConvert.h"
 #include "StringFormat.h"
 #include "TestConstraints.h"
@@ -97,7 +99,7 @@ BotPlace PlaceOf(PlayerbotAI* botAI)
     if (!map)
         return place;
     place.openWorld = !map->Instanceable();
-    place.battleground = bot->InBattleground() || bot->InArena();
+    place.battleground = SidePlans::InMatch(bot);  // Wintergrasp's war, too: its sides are there to fight
     if (!place.openWorld || place.battleground)
         return place;
     place.persistent = botAI->IsPersistentBot();
@@ -932,7 +934,7 @@ bool MayTake(PlayerbotAI* botAI, Unit* unit)
     TakeFacts facts;
     facts.pvpRealm = sWorld->IsPvPRealm();
     facts.openWorld = map && !map->Instanceable();
-    facts.battleground = bot->InBattleground() || bot->InArena();
+    facts.battleground = SidePlans::InMatch(bot);
     facts.duel = bot->duel && bot->duel->Opponent == side;
     if (MayTakePlayer(facts))
         return true;
@@ -958,10 +960,10 @@ bool MayTake(PlayerbotAI* botAI, Unit* unit)
     return MayTakePlayer(facts);
 }
 
-bool Reaches(Unit const* bot, Unit const* enemy)
+bool Reaches(Player* bot, Unit const* enemy)
 {
     return InReach(bot->GetPositionZ() - enemy->GetPositionZ(),
-                   [bot, enemy]() { return bot->IsWithinLOSInMap(enemy, VMAP::ModelIgnoreFlags::M2); });
+                   [bot, enemy]() { return Steering::SeesToAct(bot, enemy); });
 }
 
 bool ScanSkipped(PlayerbotAI* botAI)

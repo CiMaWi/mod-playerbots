@@ -7,6 +7,8 @@
 #include "NearestUnitsValue.h"
 #include "Playerbots.h"
 
+bool NearestUnitsValue::SeesUnit(Unit* unit) { return bot->IsWithinLOSInMap(unit); }
+
 GuidVector NearestUnitsValue::Calculate()
 {
     std::list<Unit*> targets;
@@ -15,7 +17,7 @@ GuidVector NearestUnitsValue::Calculate()
     GuidVector results;
     for (Unit* unit : targets)
     {
-        if (AcceptUnit(unit) && (ignoreLos || bot->IsWithinLOSInMap(unit)))
+        if (AcceptUnit(unit) && (ignoreLos || SeesUnit(unit)))
             results.push_back(unit->GetGUID());
     }
 

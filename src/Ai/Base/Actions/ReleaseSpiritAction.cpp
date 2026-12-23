@@ -5,6 +5,10 @@
  */
 
 #include "ReleaseSpiritAction.h"
+
+#include "Awareness.h"
+#include "Battlefield.h"
+#include "BattlefieldMgr.h"
 #include "CheckMountStateAction.h"
 #include "Corpse.h"
 #include "Event.h"
@@ -19,14 +23,17 @@
 #include "ObjectGuid.h"
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
+#include "QuestGroupConfig.h"
 #include "RandomPlayerbotMgr.h"
 #include "ServerFacade.h"
+#include "SidePlan.h"
 #include "TestConstraints.h"
+#include "Timer.h"
 #include "TravelLegRules.h"
 #include "Upkeep.h"
 #include "WorldLog.h"
-#include "Awareness.h"
-#include "Timer.h"
+
+#include <limits>
 
 namespace
 {
@@ -35,7 +42,7 @@ namespace
 // SpiritHealerAction writes the row as the spirit healer revives the bot
 void LogCorpseRun(PlayerbotAI* botAI, Player* bot)
 {
-    if (bot->InBattleground() || !botAI->KeepsPossessions())
+    if (SidePlans::InMatch(bot) || !botAI->KeepsPossessions())
         return;
 
     uint32 const deaths = Awareness::DeathsInRow(botAI);
@@ -116,7 +123,7 @@ bool ReleaseSpiritAction::Execute(Event event)
 void ReleaseSpiritAction::IncrementDeathCount() const
 {
     // BG deaths don't count, matching PlayerbotAI::DoNextAction.
-    if (bot->InBattleground())
+    if (SidePlans::InMatch(bot))
         return;
 
     // Death Count to prevent skeleton piles
@@ -165,7 +172,7 @@ bool AutoReleaseSpiritAction::Execute(Event /*event*/)
 
     LogRelease("releases spirit");
 
-    if (bot->InBattleground())
+    if (SidePlans::InMatch(bot))
     {
         return HandleBattlegroundSpiritHealer();
     }
@@ -179,7 +186,7 @@ bool AutoReleaseSpiritAction::isUseful()
     if (!bot->isDead() || bot->InArena())
         return false;
 
-    if (bot->InBattleground())
+    if (SidePlans::InMatch(bot))
         return ShouldDelayBattlegroundRelease();
 
     if (bot->HasPlayerFlag(PLAYER_FLAGS_GHOST))
@@ -207,10 +214,18 @@ bool AutoReleaseSpiritAction::HandleBattlegroundSpiritHealer()
     GuidVector npcs = NearestNpcsValue(botAI, bgRange);
     Unit* spiritHealer = nullptr;
 
+    // Only a spirit guide raises in waves: in Wintergrasp the world's spirit healer stands beside it. A war's spirit
+    // guides of both sides stand at every graveyard, but raise nobody at one that the enemy holds
+    Battlefield* const war =
+        bot->InBattleground() ? nullptr : sBattlefieldMgr->GetBattlefieldToZoneId(bot->GetZoneId());
+    GraveyardStruct const* const own = war ? war->GetClosestGraveyard(bot) : nullptr;
+    constexpr float atGraveyard = 60.0f;
+
     for (auto const& guid : npcs)
     {
         Unit* unit = botAI->GetUnit(guid);
-        if (unit && unit->IsFriendlyTo(bot) && unit->IsSpiritService() &&
+        if (unit && unit->IsFriendlyTo(bot) && unit->IsSpiritGuide() &&
+            (!own || unit->GetDistance2d(own->x, own->y) < atGraveyard) &&
             (!spiritHealer || bot->GetDistance(unit) < bot->GetDistance(spiritHealer)))
             spiritHealer = unit;  // nearest: the list is not sorted
     }
@@ -240,7 +255,28 @@ bool AutoReleaseSpiritAction::HandleBattlegroundSpiritHealer()
     return true;
 }
 
-bool AutoReleaseSpiritAction::ShouldAutoRelease() const
+// GC6 (GR.24): the seconds since the group's last fight ended, as the dead bot saw it: 0 while a member on its map
+// fights, the maximum where it saw none. Only members of the bot's own map are read (their thread is this one)
+std::uint32_t AutoReleaseSpiritAction::SecondsSinceGroupFight()
+{
+    time_t const now = GetEpochTime().count();
+    for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+    {
+        Player* member = ref->GetSource();
+        if (member && member != bot && member->FindMap() == bot->FindMap() && member->IsInCombat())
+        {
+            m_groupFightTime = now;
+            return 0;
+        }
+    }
+
+    if (!m_groupFightTime)
+        return std::numeric_limits<std::uint32_t>::max();
+
+    return static_cast<std::uint32_t>(std::max<time_t>(0, now - m_groupFightTime));
+}
+
+bool AutoReleaseSpiritAction::ShouldAutoRelease()
 {
     if (!bot->GetGroup())
         return true;
@@ -249,9 +285,12 @@ bool AutoReleaseSpiritAction::ShouldAutoRelease() const
     if (!groupLeader || (groupLeader == bot && !IsSelfBot(bot)))
         return true;
 
-    // Groups-2 U1: a random bot has no master, so in a person's group (a company) it waits as a person's bot does
+    // Groups-2 U1: a random bot has no master, so in a person's group (a company) it waits as a person's bot does;
+    // GC6: only for the company's raise bound, in a dungeon too
+    std::uint32_t const sinceFight = SecondsSinceGroupFight();
     if (!CompanyRules::WaitsForRaise(GroupPurposeMgr::WhoIs(bot), botAI->HasGameClientMaster(),
-                                     GroupPurposeMgr::RosterOf(bot->GetGroup())))
+                                     GroupPurposeMgr::RosterOf(bot->GetGroup()), Awareness::SecondsSinceDeath(botAI),
+                                     sinceFight, CompanyConfigStorage().raiseSeconds))
         return true;
 
     if (groupLeader->GetMapId() == bot->GetMapId() && bot->GetMap() &&
@@ -309,10 +348,7 @@ bool RepopAction::Execute(Event /*event*/)
     return true;
 }
 
-bool RepopAction::isUseful()
-{
-    return !bot->InBattleground();
-}
+bool RepopAction::isUseful() { return !SidePlans::InMatch(bot); }
 
 int64 RepopAction::CalculateDeadTime() const
 {

@@ -547,7 +547,7 @@ PlayerbotAI::~PlayerbotAI()
 }
 
 // The miss switch (Playerbots.Test.MissLog; CS5 design 6.3): a registered pre-gate step whose old guard passes while
-// its bit is clear would be skipped. The owners log their own bits; Order, JumpTest and Dismount keep no other state
+// its bit is clear would be skipped. The owners log their own bits; Order and Dismount keep no other state
 void PlayerbotAI::LogPreGateMisses() const
 {
     uint32 const word = WorkTally::Note(GetWork());
@@ -792,13 +792,9 @@ bool PlayerbotAI::Gates(uint32 elapsed, bool minimal, UpdateFrame& frame)
     LightweightPerf::AiScope& perf = frame.perf;
     uint32 const late = frame.late;
 
-    // G5e, G2a and G2g: the tactics' pre-gate hook (the natural stepper, the jump test) while either has work
-    if ((late & (BotWork::PreGateStep | BotWork::JumpTest)) && tactics->PreGate(late))
-    {
-        botTravel->RequestRecheck();
-        NoteReturn(this, "pregate");
-        return true;
-    }
+    // G5e and G2a: the natural pre-gate stepper (a fake cast's cancel instant, a turn's steps) while it has work
+    if (late & BotWork::PreGateStep)
+        tactics->StepNaturalPreGate(getMSTime());
 
     uint32 const maintenanceMs = getMSTime();
     auto* const travel = botTravel->Trip();
@@ -978,7 +974,7 @@ bool PlayerbotAI::CastWait(UpdateFrame& frame)
                 // Ensure bot is facing target if necessary (G2a: the natural turn where it applies, else the snap)
                 if (spellTarget && !bot->HasInArc(CAST_ANGLE_IN_FRONT, spellTarget) &&
                     (spellInfo->FacingCasterFlags & SPELL_FACING_FLAG_INFRONT) && bot->CanSeeOrDetect(spellTarget))
-                    FaceTarget(spellTarget, TurnSnapSite::CastUpdate);
+                    Face(TurnGoal::At(spellTarget), TurnSnapSite::CastUpdate);
 
                 // The own cast as the bot sees it; stopped for a kick (user note 1) the engine runs in this check
                 uint32 const ownLeft = static_cast<uint32>(std::max(0, currentSpell->GetCastTimeRemaining()));
@@ -1035,11 +1031,11 @@ bool PlayerbotAI::CastWait(UpdateFrame& frame)
                 currentSpell = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
         }
     }
-    else if (NewRpgErrandsAction::HoldTameChannel(this))
+    else if (bool tame = NewRpgErrandsAction::HoldTameChannel(this); tame || NewRpgDoQuestAction::UseInFight(this))
     {
-        // Tame Beast cast again in the fight of the beast that broke its channel (its stun or knockback, WU21b-2)
+        // Tame Beast cast again after the beast broke its channel (WU21b-2), or a quest item on the foe made weak
         YieldThread(bot, GetReactDelay());
-        NoteReturn(this, "tame_recast");
+        NoteReturn(this, tame ? "tame_recast" : "quest_use_in_fight");
         return true;
     }
 
@@ -1675,8 +1671,7 @@ void PlayerbotAI::HandleTeleportAck()
         {
             bot->GetMotionMaster()->Clear(true);
             bot->StopMoving();
-            // A bot taken off its flyer in the air: the teleport drops the dismount's own end (UpdateAI), and the
-            // mount's check does not run in a fight, indoors or below the riding level
+            // The teleport drops the end of a dismount in the air, and the mount's check does not run everywhere
             CheckMountStateAction::ClearStaleFlightFlags(bot);
         }
 
@@ -4413,9 +4408,8 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     }
 
     ObjectGuid oldSel = bot->GetSelectedUnit() ? bot->GetSelectedUnit()->GetGUID() : ObjectGuid();
-    // G4e: the own target before the cast (the focus act line, while the harness counts or the tactic is on here),
-    // and an action on the focus target (never the own target), which gives the selection back after the cast, a
-    // failed one too (FocusSelectionAfterCast)
+    // G4e: the own target before the cast (the focus act line, while the harness counts or the tactic is on here), and
+    // an action on the focus target, which gives the selection back after the cast, a failed one too
     bool const notesFocus = target != bot && (pvpTestCounting || TacticHooks::NotesFocus(this));
     bool const onFocus = TacticHooks::OnFocus(*tactics, target);
     ObjectGuid ownBefore;
@@ -4443,13 +4437,29 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     if (!bot->HasInArc(cone ? AREA_CONE_FACE_ARC : CAST_ANGLE_IN_FRONT, faceTo) &&
         (cone || (spellInfo->FacingCasterFlags & SPELL_FACING_FLAG_INFRONT)))
     {
-        // G2a: under the natural facing the bot turns, and the cast waits while the target is outside the core's
-        // 180-degree arc (the engine tries again after CastRetryMs); else the snap, as before
-        if (!FaceTarget(faceTo, TurnSnapSite::CastSpell))
+        // A bot turns only for a cast that goes (VP6: a druid in tree form turned to an attacker and back at every
+        // check, for a spell the form refuses). The form is the one refusal the cast gate lets through (INTERFACE
+        // 15.4), so it is asked here; prepare() gives the same answer
+        SpellCastResult const inForm = bot->HasAuraType(SPELL_AURA_MOD_IGNORE_SHAPESHIFT)
+                                           ? SPELL_CAST_OK
+                                           : spellInfo->CheckShapeshift(bot->GetShapeshiftForm());
+        if (inForm != SPELL_CAST_OK)
         {
-            TacticHooks::NoteTurnWait(*tactics, target);
+            lastPrepareResult = static_cast<int32>(inForm);
+            return refuse();
+        }
 
-            SetNextCheckDelay(sPlayerbotAIConfig.NaturalFacing.CastRetryMs);
+        // G2a: under the natural facing the bot turns, and the cast waits while the target is outside the core's
+        // 180-degree arc (the engine tries again after CastRetryMs); else the snap. A bot that may not turn (stunned,
+        // an enemy it cannot see) casts nothing that needs it
+        if (!Face(TurnGoal::At(faceTo), TurnSnapSite::CastSpell))
+        {
+            if (tactics->turnState && tactics->turnState->Active())
+            {
+                TacticHooks::NoteTurnWait(*tactics, target);
+                SetNextCheckDelay(sPlayerbotAIConfig.NaturalFacing.CastRetryMs);
+            }
+
             return refuse();
         }
         // failWithDelay = true;
@@ -4528,7 +4538,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
 
             targets.SetGOTarget(go);
             faceTo = go;
-            ServerFacade::instance().SetFacingTo(bot, go);
+            Face(TurnGoal::At(go), TurnSnapSite::UseObject);
             if (itemTarget && spellInfo->HasEffect(SPELL_EFFECT_OPEN_LOCK) && itemTarget->GetEntry() == loot.reqItem)
                 spell->m_CastItem = itemTarget;
         }
@@ -4817,7 +4827,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, float x, float y, float z, Item* ite
     // G2a: a ground-targeted cast needs no facing (the core checks the arc for a unit target only); where the bot
     // turns naturally it does not snap to the point (a player drops the circle without turning), else as before
     if (!bot->isMoving() && !NaturalFacingHere(this, getMSTime()))
-        bot->SetFacingTo(bot->GetAngle(x, y));
+        Face(TurnGoal::ToPoint(x, y), TurnSnapSite::GroundCast);
 
     if (failWithDelay)
     {
@@ -7225,8 +7235,6 @@ std::set<uint32> PlayerbotAI::GetCurrentIncompleteQuestIds()
     return result;
 }
 
-// G2g: BotTactics::StepJumpTest (the jump test's step) is in ArenaJump.cpp, beside the commands that arm it
-
 void PlayerbotAI::SetTacticMask(uint32 mask)
 {
     tacticsSeen.fetch_or(mask & TACTIC_ALL_MASK, std::memory_order_relaxed);
@@ -7359,7 +7367,7 @@ uint32 PlayerbotAI::GetReactDelay()
     // way, which the end of its move wakes, and for one without work. Work is a quest, an errand trip, or a plan
     // asked for by a bot without a status. A wait an action asked for is longer and stays (YieldThread only raises)
     NewRpgStatus const status = rpgInfo.GetStatus();
-    if (bot->IsAlive() && !bot->IsInCombat() && !bot->isMoving() && !bot->IsNonMeleeSpellCast(false) &&
+    if (bot->IsAlive() && !bot->IsInCombat() && !bot->isMoving() && !bot->IsNonMeleeSpellCast(false, false, true) &&
         (status == RPG_DO_QUEST || status == RPG_ERRANDS || status == RPG_OUTDOOR_PVP ||
          (planner.pending && status == RPG_IDLE)))
         return BotEvents::STEP_CHECK_MS;

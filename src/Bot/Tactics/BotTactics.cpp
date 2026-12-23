@@ -8,10 +8,7 @@
 
 #include <algorithm>
 
-#include "ArenaCover.h"
 #include "ArenaInterrupt.h"
-#include "ArenaJump.h"
-#include "ArenaKite.h"
 #include "Battleground.h"
 #include "BotTacticsInternal.h"
 #include "CcState.h"
@@ -181,30 +178,6 @@ PathBotState& BotTactics::GetPathState()
     return *pathState;
 }
 
-CoverBotState& BotTactics::GetCoverState()
-{
-    if (!coverState)
-        coverState = std::make_unique<CoverBotState>();
-
-    return *coverState;
-}
-
-KiteBotState& BotTactics::GetKiteState()
-{
-    if (!kiteState)
-        kiteState = std::make_unique<KiteBotState>();
-
-    return *kiteState;
-}
-
-JumpBotState& BotTactics::GetJumpState()
-{
-    if (!jumpState)
-        jumpState = std::make_unique<JumpBotState>();
-
-    return *jumpState;
-}
-
 // The pre-gate stepper (G5e's fake cast, G2a's turn): UpdateAI calls it on every Player::Update while its work bit,
 // before the AI check delay and CanUpdateAI, so a fake's cancel lands within half a map tick of its instant whatever
 // nextAICheckDelay is, and a turn moves every update. The bit stays on while anything is pending.
@@ -233,26 +206,6 @@ void BotTactics::StepNaturalPreGate(uint32 nowMs)
     if (!pending)
         botAI->EndWork(BotWork::PreGateStep);
 }
-
-// The pre-gate hook (CS5 design 4.1): UpdateAI calls it on a Player::Update before the AI check delay while work
-// (its load of the work mask) has either bit. G5e and G2a: the natural pre-gate stepper (a fake cast's cancel instant,
-// a turn's steps); G2g: the jump test drives a frozen test bot (no engine runs). True when the jump test took the
-// update.
-bool BotTactics::PreGate(uint32 work)
-{
-    if (work & BotWork::PreGateStep)
-        StepNaturalPreGate(getMSTime());
-
-    if (work & BotWork::JumpTest)
-    {
-        StepJumpTest(getMSTime());
-        return true;
-    }
-
-    return false;
-}
-
-void BotTactics::SetJumpTest(bool on) { botAI->SetWork(BotWork::JumpTest, on); }
 
 void BotTactics::SetNaturalPreGate(bool on) { botAI->SetWork(BotWork::PreGateStep, on); }
 

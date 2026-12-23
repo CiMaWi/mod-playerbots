@@ -41,8 +41,7 @@ void CheckLogin()
         return login.randomize == randomize && login.teleport == teleport;
     };
     Check(schedules(Kind::Persistent, false, false), "login: a persistent bot gets no event");
-    Check(schedules(Kind::ArenaServer, false, true), "login: arena server, teleport only");
-    Check(schedules(Kind::ArenaLab, true, true), "login: arena lab, both");
+    Check(schedules(Kind::ArenaOnly, true, true), "login: arena only, both");
     Check(schedules(Kind::Upstream, true, true), "login: upstream, both");
 }
 
@@ -64,8 +63,7 @@ void CheckConsole()
         Kind kind;
     };
     static KindName const KINDS[] = {{"persistent", Kind::Persistent},
-                                     {"arena server", Kind::ArenaServer},
-                                     {"arena lab", Kind::ArenaLab},
+                                     {"arena only", Kind::ArenaOnly},
                                      {"upstream", Kind::Upstream}};
 
     for (Name const& entry : NAMES)
@@ -223,12 +221,10 @@ void CheckRandomizeAllowed()
 
 void CheckKind()
 {
-    Check(LifecycleRules::KindOf(true, false, false) == Kind::Persistent, "kind: persistent");
-    Check(LifecycleRules::KindOf(true, true, true) == Kind::Persistent, "kind: persistent first");
-    Check(LifecycleRules::KindOf(false, false, true) == Kind::ArenaServer, "kind: arena server");
-    Check(LifecycleRules::KindOf(false, true, false) == Kind::ArenaLab, "kind: arena lab");
-    Check(LifecycleRules::KindOf(false, true, true) == Kind::ArenaLab, "kind: arena lab before arena server");
-    Check(LifecycleRules::KindOf(false, false, false) == Kind::Upstream, "kind: upstream");
+    Check(LifecycleRules::KindOf(true, false) == Kind::Persistent, "kind: persistent");
+    Check(LifecycleRules::KindOf(true, true) == Kind::Persistent, "kind: persistent first");
+    Check(LifecycleRules::KindOf(false, true) == Kind::ArenaOnly, "kind: arena only");
+    Check(LifecycleRules::KindOf(false, false) == Kind::Upstream, "kind: upstream");
 }
 
 // NQ4: the factory sets a bot's gold from level 2 on; a level-1 character keeps its start money. The amount from

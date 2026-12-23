@@ -56,13 +56,17 @@ inline constexpr auto RestoRows = spec::Rows(
     spec::Renewal("wild growth blanket", Subject::Party).When(spec::Grouped()).Option("blanketing"),
     spec::Renewal("rejuvenation blanket", Subject::Party).When(spec::Grouped()).Option("blanketing"),
     // option "healer dps" (INTERFACE 15.27 Q3), between the "aoe" rows by the old numbers; none for a grouped druid
-    // that knows Tree of Life (the trigger)
+    // that knows Tree of Life (the trigger); the form refuses the "aoe" rows' spells too
     spec::Renewal("moonfire", Subject::TargetMine)
         .When(spec::Trigger("healer should attack and not blanketing"))
         .Option("healer dps"),
-    SwarmOnAttackerRow,
+    spec::Renewal("insect swarm on attacker", Subject::Attacker)
+        .When(spec::Trigger("healer should attack and not blanketing"))
+        .Option("aoe"),
     spec::Spender("wrath").When(spec::Trigger("healer should attack and not blanketing")).Option("healer dps"),
-    MoonfireOnAttackerRow,
+    spec::Renewal("moonfire on attacker", Subject::Attacker)
+        .When(spec::Trigger("healer should attack and not blanketing"))
+        .Option("aoe"),
     spec::Spender("starfire").When(spec::Trigger("healer should attack and not blanketing")).Option("healer dps"),
     // Filler
     FillerRow);

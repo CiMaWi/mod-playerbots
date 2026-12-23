@@ -20,11 +20,10 @@
 #include "HoldOffAction.h"
 #include "ItemFightTriggers.h"
 #include "KeepAtHandAction.h"
-#include "KiteTacticStrategy.h"
 #include "LfgTriggers.h"
 #include "LootTriggers.h"
-#include "LosTacticStrategy.h"
 #include "NamedObjectContext.h"
+#include "NewRpgQuestGuard.h"
 #include "NewRpgStrategy.h"
 #include "NewRpgTriggers.h"
 #include "PullTriggers.h"
@@ -32,6 +31,7 @@
 #include "RangeTriggers.h"
 #include "RpgTriggers.h"
 #include "RtiTriggers.h"
+#include "SearchTacticStrategy.h"
 #include "SpecRowTrigger.h"
 #include "StrikeTotemAction.h"
 #include "StuckTriggers.h"
@@ -120,11 +120,7 @@ public:
         creators["cc ready"] = &TriggerContext::cc_ready;
         creators["own cc target"] = &TriggerContext::own_cc_target;
         creators["dispel cc on party"] = &TriggerContext::dispel_cc_on_party;
-        creators["target out of los"] = &TriggerContext::target_out_of_los;
-        creators["partner out of los"] = &TriggerContext::partner_out_of_los;
-        creators["cast at me"] = &TriggerContext::cast_at_me;
-        creators["pillar step"] = &TriggerContext::pillar_step;
-        creators["melee on me"] = &TriggerContext::melee_on_me;
+        creators["search hidden"] = &TriggerContext::search_hidden;
         creators["world pvp retreat"] = &TriggerContext::world_pvp_retreat;
         creators["enemy keeps away"] = [](PlayerbotAI* botAI) { return new EnemyKeepsAwayTrigger(botAI); };
         creators["attacker at hand"] = [](PlayerbotAI* botAI) { return new AttackerAtHandTrigger(botAI); };
@@ -225,6 +221,7 @@ public:
 
         creators["bg waiting"] = &TriggerContext::bg_waiting;
         creators["bg active"] = &TriggerContext::bg_active;
+        creators["war active"] = &TriggerContext::war_active;
         creators["opening stun"] = &TriggerContext::opening_stun;
         creators["gates open soon"] = &TriggerContext::gates_open_soon;
         creators["bg invite active"] = &TriggerContext::bg_invite_active;
@@ -291,6 +288,7 @@ public:
         creators["do fish status"] = &TriggerContext::do_fish_status;
         creators["do join status"] = &TriggerContext::do_join_status;
         creators["errands status"] = &TriggerContext::errands_status;
+        creators["quest scene"] = &TriggerContext::quest_scene;
         creators["trip held"] = &TriggerContext::trip_held;
         creators["ghost trip held"] = &TriggerContext::ghost_trip_held;
         creators["kill on the way"] = &TriggerContext::kill_on_the_way;
@@ -404,11 +402,7 @@ private:
     static Trigger* cc_ready(PlayerbotAI* botAI) { return new CcReadyTrigger(botAI); }
     static Trigger* own_cc_target(PlayerbotAI* botAI) { return new OwnCcTargetTrigger(botAI); }
     static Trigger* dispel_cc_on_party(PlayerbotAI* botAI) { return new DispelCcOnPartyTrigger(botAI); }
-    static Trigger* target_out_of_los(PlayerbotAI* botAI) { return new TargetOutOfLosTrigger(botAI); }
-    static Trigger* partner_out_of_los(PlayerbotAI* botAI) { return new PartnerOutOfLosTrigger(botAI); }
-    static Trigger* cast_at_me(PlayerbotAI* botAI) { return new CastAtMeTrigger(botAI); }
-    static Trigger* pillar_step(PlayerbotAI* botAI) { return new PillarStepTrigger(botAI); }
-    static Trigger* melee_on_me(PlayerbotAI* botAI) { return new MeleeOnMeTrigger(botAI); }
+    static Trigger* search_hidden(PlayerbotAI* botAI) { return new SearchHiddenTrigger(botAI); }
     static Trigger* world_pvp_retreat(PlayerbotAI* botAI) { return new WorldPvpRetreatTrigger(botAI); }
     static Trigger* fight_lost(PlayerbotAI* botAI) { return new FightLostTrigger(botAI); }
     static Trigger* not_dps_aoe_target_active(PlayerbotAI* botAI) { return new NotDpsAoeTargetActiveTrigger(botAI); }
@@ -473,6 +467,7 @@ private:
     static Trigger* new_player_nearby(PlayerbotAI* botAI) { return new NewPlayerNearbyTrigger(botAI); }
     static Trigger* bg_waiting(PlayerbotAI* botAI) { return new BgWaitingTrigger(botAI); }
     static Trigger* bg_active(PlayerbotAI* botAI) { return new BgActiveTrigger(botAI); }
+    static Trigger* war_active(PlayerbotAI* botAI) { return new WarActiveTrigger(botAI); }
     static Trigger* opening_stun(PlayerbotAI* botAI) { return new OpeningStunTrigger(botAI); }
     static Trigger* gates_open_soon(PlayerbotAI* botAI) { return new GatesOpenSoonTrigger(botAI); }
     static Trigger* bg_invite_active(PlayerbotAI* botAI) { return new BgInviteActiveTrigger(botAI); }
@@ -530,6 +525,7 @@ private:
     static Trigger* do_fish_status(PlayerbotAI* botAI) { return new NewRpgStatusTrigger(botAI, RPG_DO_FISH); }
     static Trigger* do_join_status(PlayerbotAI* botAI) { return new NewRpgStatusTrigger(botAI, RPG_DO_JOIN); }
     static Trigger* errands_status(PlayerbotAI* botAI) { return new NewRpgStatusTrigger(botAI, RPG_ERRANDS); }
+    static Trigger* quest_scene(PlayerbotAI* botAI) { return new QuestSceneTrigger(botAI); }
     static Trigger* trip_held(PlayerbotAI* botAI) { return new TripHeldTrigger(botAI); }
     static Trigger* ghost_trip_held(PlayerbotAI* botAI) { return new GhostTripHeldTrigger(botAI); }
     static Trigger* kill_on_the_way(PlayerbotAI* botAI) { return new KillOnTheWayTrigger(botAI); }

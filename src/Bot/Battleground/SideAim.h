@@ -29,23 +29,25 @@ struct Aim
 };
 
 // `income[k]` is the points a second from k places; its size is the number of places plus one. The least number that
-// wins the race if nothing changes again; all of them when no number does.
-inline uint8_t PlacesNeeded(float ours, float theirs, float goal, std::span<float const> income)
+// wins the race if nothing changes again; all of them when no number does. With `ahead` above 1 the enemy may score
+// that much faster, from what the places do not count.
+inline uint8_t PlacesNeeded(float ours, float theirs, float goal, std::span<float const> income, float ahead = 1.0f)
 {
     size_t const places = income.size() - 1;
     auto const secondsLeft = [&](float score, size_t held)
     { return income[held] > 0.0f ? (goal - score) / income[held] : std::numeric_limits<float>::infinity(); };
 
     for (size_t held = 0; held <= places; ++held)
-        if (secondsLeft(ours, held) < secondsLeft(theirs, places - held))
+        if (secondsLeft(ours, held) * ahead < secondsLeft(theirs, places - held))
             return static_cast<uint8_t>(held);
     return static_cast<uint8_t>(places);
 }
 
-inline Aim AimForPlaces(float ours, float theirs, float goal, std::span<float const> income, size_t held)
+inline Aim AimForPlaces(float ours, float theirs, float goal, std::span<float const> income, size_t held,
+                        float ahead = 1.0f)
 {
     Aim aim;
-    aim.Places = PlacesNeeded(ours, theirs, goal, income);
+    aim.Places = PlacesNeeded(ours, theirs, goal, income, ahead);
     aim.Kind = held >= aim.Places ? AimKind::KeepLead : AimKind::Even;
     return aim;
 }

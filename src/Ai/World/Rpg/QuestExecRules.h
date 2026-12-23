@@ -80,6 +80,7 @@ enum class Work : std::uint8_t
     Use,    // a quest item used at the objective's use rule target, through the item-use framework (WT35b)
     Cast,   // a class spell cast on the objective's use rule target (WT35b)
     Beat,   // questing-4 QU25: an event's giver that turns on the bot taking the quest, fought until it credits it
+    Bring,  // an item whose source comes only after an act (QuestBringRules.h): the act, then the loot of what came
     Count
 };
 constexpr std::size_t WORKS = static_cast<std::size_t>(Work::Count);
@@ -98,18 +99,29 @@ constexpr std::array<Capability, WORKS> CAPABILITIES = {{
     {"object", "unsupported:object", true},     // uses the objective's object once through its handler (WT35e)
     {"chest", "unsupported:chest", true},       // walks to a container of the item and hands it to the loot path
     {"explore", "unsupported:explore", true},   // walks into the area trigger, its message through its handler
-    {"escort", "unsupported:escort", false},    // unsupported by name (PLAN 3.2)
+    {"escort", "unsupported:escort", true},     // takes the quest again at the giver and guards its scene (WQC1)
     {"event", "unsupported:event", false},      // unsupported by name (PLAN 3.2: script events)
     {"item", "unsupported:item", false},        // unsupported by name (PLAN 3.2); made and used items WT35g/WT35b
     {"talk", "unsupported:talk_option", true},  // opens the gossip and picks the option the gather ties to the credit
     {"use", "unsupported:use", true},           // seeks the rule's target, walks into its range, uses the item
     {"cast", "unsupported:cast", true},         // casts its own class spell on the rule's target (WT35b)
     {"beat", "unsupported:beat", true},         // takes the quest at the giver again and fights it (BeatVerdict)
+    {"bring", "unsupported:bring", true},       // brings the source out, then loots it (NewRpgQuestBring.cpp)
 }};
+
+// Whether the work begins with the quest taken again at its giver (BeatVerdict)
+inline bool RetakesAtGiver(Work work) { return work == Work::Beat || work == Work::Escort; }
 
 inline Capability const& CapabilityOf(Work work) { return CAPABILITIES[static_cast<std::size_t>(work)]; }
 
 constexpr std::uint8_t ANY_TEAM = 2;  // WorkOf without a side: a creature friendly to either is talked to
+
+// WQC1: whether an event's talker gives it without a use before (QuestRecord::eventUse)
+inline bool TalksForEvent(QuestObjective const& objective)
+{
+    return objective.kind == ObjectiveKind::Turnin && objective.use == UseHow::None && objective.talk.creature != 0 &&
+           (objective.talk.how == TalkHow::Hello || objective.talk.how == TalkHow::Select);
+}
 
 // The work of an objective of the index; Count for one the executor does not work toward (the turn-in). An item is
 // loot when a creature drops it (its corpse or its skin), a chest's when only objects hold it; a kill objective's
@@ -117,6 +129,8 @@ constexpr std::uint8_t ANY_TEAM = 2;  // WorkOf without a side: a creature frien
 inline Work WorkOf(QuestObjective const& objective, std::uint8_t team = ANY_TEAM)
 {
     std::uint8_t const sides = team < ANY_TEAM ? static_cast<std::uint8_t>(1u << team) : std::uint8_t{3};
+    if (objective.bring.how != BringHow::None)
+        return Work::Bring;
     // WT35b: a use rule wins over the objective's kind (QuestUseRules.h is the one source); the object itself used
     // (a rule without a spell) is WT35g's
     if (objective.use == UseHow::Item)
@@ -126,6 +140,8 @@ inline Work WorkOf(QuestObjective const& objective, std::uint8_t team = ANY_TEAM
     switch (objective.kind)
     {
         case ObjectiveKind::Kill:
+            if (objective.talk.how == TalkHow::Guard && objective.talk.creature)
+                return Work::Escort;  // WQC1: the giver brings the creature out at the accept
             return objective.talk.how != TalkHow::None && (objective.talk.friendlyTo & sides) ? Work::Talk : Work::Kill;
         case ObjectiveKind::Item:
             if (objective.sourceKinds & (SourceBit(SourceKind::Corpse) | SourceBit(SourceKind::Skin)))
@@ -136,7 +152,12 @@ inline Work WorkOf(QuestObjective const& objective, std::uint8_t team = ANY_TEAM
         case ObjectiveKind::Explore:
             return Work::Explore;
         case ObjectiveKind::Turnin:  // questing-4 QU25: an event's giver beaten down for it (QuestRecord::eventUse)
-            return objective.talk.how == TalkHow::Beat ? Work::Beat : Work::Count;
+            if (objective.talk.how == TalkHow::Beat)
+                return Work::Beat;
+            if (objective.talk.how == TalkHow::Guard && objective.talk.creature)
+                return Work::Escort;
+            // WQC1: an event a talk gives, with a creature that is no foe of the side
+            return TalksForEvent(objective) && (objective.talk.friendlyTo & sides) ? Work::Talk : Work::Count;
         default:
             return Work::Count;
     }
@@ -172,6 +193,23 @@ inline std::vector<std::uint32_t> KillEntries(QuestObjective const& objective)
     return entries;
 }
 
+// The creatures a look of this work may hold. A bring's look asks twice: for the sources that came (`acting` false),
+// then for the creatures whose death brings one
+inline std::vector<std::uint32_t> SeekCreatures(QuestObjective const& objective, Work work, bool acting)
+{
+    if (work == Work::Bring && acting)
+        return objective.bring.how == BringHow::Kill ? objective.bring.entries : std::vector<std::uint32_t>{};
+    return work == Work::Loot || work == Work::Bring ? objective.seek : KillEntries(objective);
+}
+
+// The gameobjects, in the same way: the containers of the item, then the objects whose click brings a source
+inline std::vector<std::uint32_t> SeekContainers(QuestObjective const& objective, Work work, bool acting)
+{
+    if (work == Work::Bring && acting)
+        return objective.bring.how == BringHow::Object ? objective.bring.entries : std::vector<std::uint32_t>{};
+    return objective.seekObjects;
+}
+
 // WT35g: the chain's last link "talk" of an event's use: the creature whose gossip gives the quest's event (q6001's
 // spirit, which Lunaclaw's death brings forth; TalkCredit::creature) is talked to whenever it is in sight, before the
 // kill and the use
@@ -193,10 +231,11 @@ inline bool AwaitsBroughtForth(QuestObjective const& objective, std::uint32_t si
 }
 
 // WT35b: the quest's objectives, then its event when a use rule completes it (QuestRecord::eventUse, POI_NONE);
-// questing-4 QU25: or when its giver is beaten down for it (TalkHow::Beat)
+// questing-4 QU25: or when its giver is beaten down for it (TalkHow::Beat); WQC1: or when a talk gives it
 inline std::uint32_t ObjectiveCount(QuestRecord const& quest)
 {
-    bool const worked = quest.eventUse.use != UseHow::None || quest.eventUse.talk.how == TalkHow::Beat;
+    bool const worked =
+        quest.eventUse.use != UseHow::None || AtGiver(quest.eventUse.talk.how) || TalksForEvent(quest.eventUse);
     return static_cast<std::uint32_t>(quest.objectives.size()) + (worked ? 1 : 0);
 }
 
@@ -339,6 +378,9 @@ Step Next(QuestRecord const& quest, LogState log, Open open, std::uint32_t mapId
     {
         QuestObjective const& objective = ObjectiveAt(quest, i);
         if (WorkOf(objective, team) == Work::Count || !open(objective.poiIndex))
+            continue;
+        // Questing-coverage: a use waits for the item its own objective fetches (QuestFetchRules.h)
+        if (objective.needs != POI_NONE && open(objective.needs))
             continue;
         std::size_t const first = candidates.size();
         std::size_t left = SIZE_MAX;
@@ -558,7 +600,14 @@ struct TalkSeen
     // Questing-2 QS.28: out of the bot's reach but within the core's own (the hello asks no sight), and the approach
     // cannot end nearer (a floor the mesh does not join): the hello from here
     bool shortReach{false};
+    // WQC1: the open menu shows an option that leads on toward the credit's page; the last page is read; the pages
+    // turned in this talk
+    bool wayShown{false};
+    bool pageRead{false};
+    std::uint32_t pages{0};
 };
+
+constexpr std::uint32_t TALK_PAGES = 12;  // a talk of more pages goes round in circles: passed over
 
 enum class TalkAct : std::uint8_t
 {
@@ -566,6 +615,7 @@ enum class TalkAct : std::uint8_t
     NoInteract,  // no talk now (no npc flag, hostile, a script's phase): not held, the place's look clock runs
     Walk,        // into reach
     Hello,       // the gossip opened through its handler
+    Page,        // WQC1: an option of the way picked, the next page opens
     Select,      // the option picked through its handler
     NoOption,    // the open menu lacks the option (a condition hides it): passed over
     Hold,        // the handler's credit: the log decides
@@ -577,7 +627,15 @@ inline TalkAct TalkVerdict(TalkSeen const& seen)
     if (seen.helloSent)
     {
         if (seen.select && !seen.selected)
-            return seen.optionShown ? TalkAct::Select : TalkAct::NoOption;
+        {
+            bool const leadsOn = seen.wayShown && seen.pages < TALK_PAGES;
+            if (!seen.optionShown && !leadsOn)
+                return TalkAct::NoOption;
+            // A talk of several pages is read page by page
+            if (!seen.pageRead && (leadsOn || seen.pages))
+                return TalkAct::Hold;
+            return seen.optionShown ? TalkAct::Select : TalkAct::Page;
+        }
         return seen.holdOver ? TalkAct::Done : TalkAct::Hold;
     }
     if (!seen.present || seen.passed)

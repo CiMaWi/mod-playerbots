@@ -16,6 +16,7 @@
 #include "Battleground.h"
 #include "BotSkill.h"
 #include "CellImpl.h"
+#include "DispelRules.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "ItemTemplate.h"
@@ -80,6 +81,7 @@ struct Clock : public DataMap::Base
     uint8 lockedSchools = 0;
     uint32 lockMs = 0;
     uint32 lockForMs = 0;
+    Rules::Locks locks;  // the same by school, for the locked one itself (OwnLockMs)
 };
 
 Rules::Enemy EnemyOf(Player const* enemy)
@@ -289,6 +291,7 @@ void NoteLock(Unit* caster, Unit* target, SpellInfo const* info, uint32 nowMs)
     clock.lockedSchools = schools;
     clock.lockMs = nowMs;
     clock.lockForMs = forMs;
+    clock.locks.Note(schools, forMs, nowMs);
     PerfMonitorScope scope(PerfRow());
     // The one it stopped knows who did not let its cast through (NoteLetThrough)
     Player* const actor = ActorOf(caster);
@@ -839,6 +842,18 @@ uint8 LockedSchools(PlayerbotAI* botAI, Unit* enemy)
     return record ? Rules::LockedSchools(*record, nowMs) : 0;
 }
 
+uint32 OwnLockMs(Player const* bot, uint8 schools)
+{
+    Clock const* const clock = schools ? bot->CustomData.Get<Clock>(CLOCK_KEY) : nullptr;
+    if (!clock)
+        return 0;
+    // The core's answer goes first: a lock a talent shortened, or one that was taken off, is over before its clock
+    for (uint32 i = SPELL_SCHOOL_NORMAL; i < MAX_SPELL_SCHOOL; ++i)
+        if ((schools & (1 << i)) && !bot->GetSpellHistory()->IsSchoolLocked(static_cast<SpellSchoolMask>(1 << i)))
+            return 0;
+    return clock->locks.LeftOfAll(schools, getMSTime());
+}
+
 Heals HealsSeen(PlayerbotAI* botAI, Unit* enemy)
 {
     Player const* const player = PlayerOf(enemy);
@@ -937,13 +952,15 @@ Crowd Around(PlayerbotAI* botAI)
 
     Player* const bot = botAI->GetBot();
     Crowd crowd;
-    for (Player* const enemy : ShownEnemies(botAI))
+    std::vector<Player*> const shown = ShownEnemies(botAI);
+    for (Player* const enemy : shown)
     {
         Rules::Record const* const record = RecordOf(botAI, enemy, nowMs);
         Rules::Kinds const kinds = Rules::KindsOf(EnemyOf(enemy), record, nowMs);
         Rules::Style const style = Rules::StyleOf(EnemyOf(enemy), LookOf(bot, enemy), record);
         crowd.may |= kinds.may;
         crowd.ready |= kinds.ready;
+        crowd.healers = crowd.healers || style == Rules::Style::Healer;
         crowd.casters = crowd.casters || style == Rules::Style::Healer || style == Rules::Style::Ranged;
         // an area around the caster adds no combat reach for a player
         if (enemy->GetTarget() == bot->GetGUID() && bot->GetExactDist(enemy) <= ON_ME_YARDS && !StopsFear(enemy))
@@ -955,6 +972,11 @@ Crowd Around(PlayerbotAI* botAI)
             Rules::Kinds const kinds = Rules::KindsOf(record.enemy, &record, nowMs);
             crowd.may |= kinds.may;
             crowd.ready |= kinds.ready;
+            // a shown one was judged by its look above
+            bool const judged = std::any_of(shown.begin(), shown.end(), [&record](Player const* enemy)
+                                            { return enemy->GetGUID().GetRawValue() == record.enemy.guid; });
+            crowd.healers = crowd.healers ||
+                            (!judged && Rules::StyleOf(record.enemy, Rules::Look{}, &record) == Rules::Style::Healer);
         }
     store.aroundKnown = true;
     store.aroundMs = nowMs;
@@ -972,6 +994,13 @@ bool ToDrain(PlayerbotAI* botAI, Unit* target)
     return player && Shown(botAI->GetBot(), player) &&
            Rules::ToDrain(StyleOf(botAI, player), player->GetHealthPct(), player->GetPowerPct(POWER_MANA)) &&
            !MateBurstsOn(botAI->GetBot(), player);
+}
+
+bool ToWeaken(PlayerbotAI* botAI, Unit* target)
+{
+    Player* const player = PlayerOf(target);
+    return player && Shown(botAI->GetBot(), player) &&
+           Rules::ToWeaken(Around(botAI).healers, player->GetMaxNegativeAuraModifier(SPELL_AURA_MOD_HEALING_PCT));
 }
 
 bool LivesByCasts(PlayerbotAI* botAI, Unit* target)
@@ -1013,6 +1042,12 @@ bool CastToGround(PlayerbotAI* botAI)
         if (!cast.info || cast.info->IsChanneled() || cast.info->IsPositive() || cast.info->IsAffectingArea() ||
             cast.info->DmgClass != SPELL_DAMAGE_CLASS_MAGIC || cast.info->HasAttribute(SPELL_ATTR1_NO_REDIRECTION) ||
             cast.castMs < cast.elapsedMs + STANDS_AFTER_MS)
+            continue;
+        if (std::ranges::none_of(cast.info->Effects,
+                                 [](SpellEffectInfo const& effect) {
+                                     return DispelRules::IsControl(effect.ApplyAuraName) ||
+                                            effect.ApplyAuraName == SPELL_AURA_MOD_PACIFY_SILENCE;
+                                 }))
             continue;
         Player* const victim = ObjectAccessor::GetPlayer(*bot, cast.target);
         if (victim && (victim == bot || bot->IsInSameGroupWith(victim)) && bot->IsWithinDistInMap(victim, TOTEM_YARDS))

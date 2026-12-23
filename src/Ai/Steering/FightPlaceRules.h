@@ -202,7 +202,8 @@ enum class Mutant : std::uint8_t
     PlaceNeedsHealer,        // VP16: ... and left also when the healer does not see the bot anyway
     PlaceAsksEachStep,       // VP16: the healer's sight of it is asked in each step
     ReachWhileHidden,        // VP17: behind cover the reach, the place or the path calls the bot out
-    HoldsWhileHidden         // VP17: ... and a cast refused on the way there stops it in the caster's sight
+    HoldsWhileHidden,        // VP17: ... and a cast refused on the way there stops it in the caster's sight
+    StepOutStaysStruck       // VP18b: a bot that steps out for a control begins no step back
 };
 
 inline Mutant mutant = Mutant::None;
@@ -298,6 +299,8 @@ struct Facts
     // VP17: the bot hides from a cast (FightStandRules' stopsReach of the last step): out of sight is where it wants to
     // be, so no path, reach or place, and no hold for a refused cast. Danger, its own cast, the drops and the back stay
     bool standHolds = false;
+    // VP18b: ... but it only steps out for a control: a step back from an enemy begins all the same, and ends that
+    bool standYields = false;
     // FP3: another source of the layer holds entries (then everything is as today); a movement that is not the
     // layer's own runs (OwnOrderRuns false), whether it ends by itself (a point; a follow or chase does not), how long
     // it has run; how long ago a foreign stop came
@@ -1251,8 +1254,10 @@ inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_
     m.walk = Walk{};
     bool hides = f.standHolds;
     bool refusedHolds = !f.standHolds;
+    bool stepsBack = !f.standHolds || f.standYields;
 #ifdef FIGHT_PLACE_RULES_MUTANTS
     hides = hides && mutant != Mutant::ReachWhileHidden;
+    stepsBack = !hides || (f.standYields && mutant != Mutant::StepOutStaysStruck);
     refusedHolds = refusedHolds || mutant == Mutant::HoldsWhileHidden;
 #endif
     if (hides)
@@ -1592,7 +1597,7 @@ inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_
     float stepYards = 0.0f;
     bool const backs = target && enemy && !placeRole && f.allowBack && !blind && !path;
     // VP17: a hide ends a step under way, the plain keep-out of the reach stays
-    if (backs && !hides)
+    if (backs && stepsBack)
         stepYards = KeepBack(f, *target, *enemy, m.back);
     else
     {
@@ -1605,7 +1610,7 @@ inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_
         entry.anchor = Anchor::Unit;
         entry.unitId = f.enemyId;
         Put(r, entry, out, outMax);
-        if (!hides && Length(Sub(Point{enemy->x, enemy->y}, bot)) + SteeringRules::KEPT_YARDS < entry.range)
+        if (stepsBack && Length(Sub(Point{enemy->x, enemy->y}, bot)) + SteeringRules::KEPT_YARDS < entry.range)
         {
             m.backsFrom = f.enemyId;
             m.backsMs = f.nowMs;

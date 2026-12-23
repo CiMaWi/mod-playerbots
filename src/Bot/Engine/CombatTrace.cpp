@@ -36,6 +36,7 @@
 #include "SpecTableStrategy.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "Steering.h"
 #include "TestConstraints.h"
 #include "Timer.h"
 #include "WorldLog.h"
@@ -176,7 +177,7 @@ CombatRecordRules::UnitFacts FactsOf(PlayerbotAI* botAI, Player* bot, Unit* unit
         facts.evading = creature->IsInEvadeMode();
         facts.claimable = Claimable(botAI, bot, creature);
     }
-    facts.inSight = bot->IsWithinLOSInMap(unit);
+    facts.inSight = Steering::SeesToAct(bot, unit);
     return facts;
 }
 

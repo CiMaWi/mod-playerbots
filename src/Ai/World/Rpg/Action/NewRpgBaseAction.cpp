@@ -10,6 +10,7 @@
 #include <optional>
 #include <vector>
 
+#include "BotKind.h"
 #include "BotTravel.h"
 #include "BroadcastHelper.h"
 #include "ChatHelper.h"
@@ -191,16 +192,13 @@ bool NewRpgBaseAction::StandsOnSolidGround()
     return std::fabs(floorZ - z) <= Ground::STEP_YARDS;
 }
 
-// The nearest floor round the bot from which a walk reaches one of the graph nodes a route's start is asked for
-// (EndsByWalk), judged where the short move sets the bot down
-static std::optional<WorldTravel::FloorPlace> JoinedFloorNear(Player* bot)
+// The nearest floor round a point of the bot's map from which a walk reaches one of the graph nodes a route's start is
+// asked for (EndsByWalk), judged where the short move sets the bot down
+static std::optional<WorldTravel::FloorPlace> JoinedFloorNear(Player* bot, float x, float y, float z)
 {
     TravelGraph const& graph = TravelGraph::Instance();
     if (!graph.IsReady())
         return std::nullopt;
-    float const x = bot->GetPositionX();
-    float const y = bot->GetPositionY();
-    float const z = bot->GetPositionZ();
     std::vector<G3D::Vector3> nodes;
     for (std::uint32_t const node : graph.NearestNodes(bot->GetMapId(), x, y, z, TravelRoute::JOIN_SCAN))
     {
@@ -222,6 +220,15 @@ static std::optional<WorldTravel::FloorPlace> JoinedFloorNear(Player* bot)
     return joined ? std::optional<WorldTravel::FloorPlace>(floors[*joined]) : std::nullopt;
 }
 
+WorldPosition NewRpgBaseAction::OnJoinedFloor(WorldPosition const& place)
+{
+    if (place.GetMapId() != bot->GetMapId())
+        return place;
+    std::optional<WorldTravel::FloorPlace> const floor =
+        JoinedFloorNear(bot, place.GetPositionX(), place.GetPositionY(), place.GetPositionZ());
+    return floor ? WorldPosition(place.GetMapId(), floor->x, floor->y, floor->z) : place;
+}
+
 WorldTravel::OffMeshRecovery NewRpgBaseAction::RecoverOffMesh(bool snapOnly)
 {
     auto const* travel = botAI->GetTravel().Trip();
@@ -229,10 +236,11 @@ WorldTravel::OffMeshRecovery NewRpgBaseAction::RecoverOffMesh(bool snapOnly)
     // The hearthstone when it is ready: the stone's own spell, no bot teleport and no sight check
     char const* refusal = nullptr;
     float castResult = 0.0f;
-    // A follower casts no hearthstone of its own: it would carry it away from its master (pathing PA.53). A ghost
-    // casts nothing
+    // A follower casts no hearthstone of its own: it would carry it away from its master (pathing PA.53), nor does a
+    // bot that stands with a person (groups-3 GC5). A ghost casts nothing
     bool const follower = botAI->GetTravel().TripHolder() == RpgStatus::FOLLOW_HOLDER ||
-                          (botAI->GetMaster() && botAI->HasStrategy("follow", BOT_STATE_NON_COMBAT));
+                          (botAI->GetMaster() && botAI->HasStrategy("follow", BOT_STATE_NON_COMBAT)) ||
+                          BotKind::StandsWithPerson(botAI);
     bool const hearthReady = !snapOnly && !follower && bot->IsAlive() &&
                              TestConstraints::HearthAllowed(botAI->testConstraints) &&
                              bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1, false) &&
@@ -248,7 +256,7 @@ WorldTravel::OffMeshRecovery NewRpgBaseAction::RecoverOffMesh(bool snapOnly)
     bool seen = false;
     if (!hearthCast)
     {
-        if (std::optional<WorldTravel::FloorPlace> const floor = JoinedFloorNear(bot))
+        if (std::optional<WorldTravel::FloorPlace> const floor = JoinedFloorNear(bot, x, y, z))
         {
             polyFound = joined = true;
             x = floor->x;
