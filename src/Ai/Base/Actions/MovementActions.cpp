@@ -606,14 +606,13 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
     }
     if (IsDuplicateMove(x, y, z))
     {
-        // A place asked for again that the bot was taken from: the fight's step leaves the bot to it as to a move given
-        if (bot->GetExactDist2d(x, y) > CONTACT_DISTANCE)
-            Steering::NoteMade(botAI, WalkKind());
+        NoteHeldPlace(x, y);
         refusal = Refusal::Duplicate;
         return false;
     }
     if (IsWaitingForLastMove(priority))
     {
+        NoteHeldPlace(x, y);
         refusal = Refusal::Waiting;
         return false;
     }
@@ -1032,6 +1031,14 @@ bool MovementAction::IsMovingAllowed(WorldObject* target)
     //     return false;
 
     return IsMovingAllowed();
+}
+
+void MovementAction::NoteHeldPlace(float x, float y)
+{
+    LastMovement const& lastMove = AI_VALUE(LastMovement&, "last movement");
+    if (lastMove.lastMoveShort.GetExactDist2d(x, y) <= CONTACT_DISTANCE &&
+        bot->GetExactDist2d(x, y) > CONTACT_DISTANCE)
+        Steering::NoteMade(botAI, WalkKind());
 }
 
 bool MovementAction::IsDuplicateMove(float x, float y, float z)
