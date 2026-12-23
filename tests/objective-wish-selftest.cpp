@@ -83,7 +83,7 @@ int main()
               "every seat is given back with its visit");
     }
 
-    auto const refused = [&towers](auto change)
+    auto const refused = [](auto change)
     {
         WishFacts bot = Bot();
         change(bot);
