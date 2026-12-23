@@ -83,7 +83,7 @@
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
-#include "PvpThreat.h"
+#include "PvpPlace.h"
 #include "QuestFailRecord.h"
 #include "QuestGroupConfig.h"
 #include "QuestGroupRules.h"
@@ -464,36 +464,6 @@ void FillBankMail(Player* bot, Snapshot& snapshot)
 
 void AnswerTakes(Player* bot, Snapshot& snapshot, GoalApply::BotGoals& goals);
 void AnswerUpgrades(Player* bot, Snapshot& snapshot, GoalApply::BotGoals& goals);
-
-// World PvP WP68: the grounds the bot gave up because of a player, but for one a person takes along
-void FillLeftAreas(Player* bot, Snapshot& snapshot)
-{
-    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
-    if (!botAI)
-        return;
-    snapshot.leftAreas = FailedAttempts::LiveAreas(botAI->GetTravel().Failures(), getMSTime());
-    if (!snapshot.leftAreas.empty() && !WorldPvp::PicksItsPlaces(botAI))
-        snapshot.leftAreas.clear();
-}
-
-// The quest route's nodes within them give nothing (GoalBuilder::InLeftArea for every other option)
-void ShutLeftAreas(std::vector<WorldTravel::SightPoint> const& areas, NodeMemory& memory)
-{
-    constexpr std::size_t AREA_NODES = 256;  // more than the densest town has within AREA_YARDS
-    TravelGraph const& graph = TravelGraph::Instance();
-    if (areas.empty() || !graph.IsReady())
-        return;
-    for (WorldTravel::SightPoint const& area : areas)
-        for (uint32 const index : graph.NearestNodes(area.MapId, area.X, area.Y, area.Z, AREA_NODES))
-        {
-            TravelGraphNode const& node = graph.GetNode(index);
-            if (!FailedAttempts::InAnyArea({area}, {node.mapId, node.x, node.y, node.z}))
-                break;  // nearest first
-            memory.shut.push_back(node.id);
-        }
-    std::sort(memory.shut.begin(), memory.shut.end());
-    memory.shut.erase(std::unique(memory.shut.begin(), memory.shut.end()), memory.shut.end());
-}
 
 // FillSnapshot and the game's answer about takes with its PerfMonitor row (map-thread microseconds per snapshot; rows
 // `planner take key` and `planner take set` are the answer's share, `planner upgrades` the reward items' scoring)
@@ -1215,7 +1185,8 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
     // its danger entries (groups-guilds WS16d-1), those a level-up or the block time cleared gone first
     LapseDanger(bot, goals, now);
     inputs.situation.remembered = GoalApply::RememberedNodes(goals, LogNow(bot), now, BlockMs());
-    ShutLeftAreas(inputs.snapshot.leftAreas, inputs.situation.remembered);
+    // World PvP WP68: the quest route's nodes there give nothing (GoalBuilder::InLeftArea for every other option)
+    WorldPvp::ShutAreaNodes(inputs.snapshot.leftAreas, inputs.situation.remembered.shut);
     // Questing-4 QU36: the quests set aside, less those a level, a credit or the log's change brought back
     inputs.situation.setAsideQuests = QuestAside::Returns(
         goals.aside, bot->GetLevel(),
@@ -1565,7 +1536,8 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion)
             snapshot.skills.push_back(
                 {static_cast<uint16>(skill), value, static_cast<uint16>(bot->GetPureMaxSkillValue(skill))});
     FillGatherSight(bot, snapshot);
-    FillLeftAreas(bot, snapshot);
+    if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot))
+        snapshot.leftAreas = WorldPvp::LeftAreas(botAI);
     FillQuests(bot, snapshot);
     snapshot.hasHearthstone = bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1);
     snapshot.hearth = {bot->m_homebindMapId, bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ};

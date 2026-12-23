@@ -432,53 +432,6 @@ bool NewRpgDoQuestAction::EngageOnWay(PlayerbotAI* botAI)
     return executor && executor->EngageTarget(*data);
 }
 
-bool NewRpgDoQuestAction::LeavesCovered(WorldObject const* target, bool service)
-{
-    if (!leavesCovered || !cover.count || (service && !bot->IsPvP()) || !WorldPvp::Covers(cover, bot, target))
-        return false;
-    coveredSeen = true;
-    return true;
-}
-
-bool NewRpgDoQuestAction::AtWork(NewRpgInfo::DoQuest const& data)
-{
-    return data.order ? data.order->arrivedAt != 0 : data.lastReachPOI != 0;
-}
-
-bool NewRpgDoQuestAction::LetGoCovered(NewRpgInfo::DoQuest& data)
-{
-    // What the bot acted on already it brings to its end
-    if (bot->IsInCombat() || data.actedAt || data.usePending || data.selected ||
-        (HeldWorkOf(data) == HeldWork::Talk && !bot->IsPvP()))
-        return false;
-    WorldObject const* const target = ObjectAccessor::GetWorldObject(*bot, data.targetGuid);
-    if (!target || !WorldPvp::LetsGoCovered(botAI, target))
-        return false;
-    // Not remembered as passed over: once nobody covers it any more it is a target as before
-    Trace(bot, "pass_over", "covered", data.engagedMs / 1000.0f, data.questId,
-          {{"entry", static_cast<float>(data.targetGuid.GetEntry())}});
-    ClearTarget(data);
-    return true;
-}
-
-bool NewRpgDoQuestAction::SeekHeld(NewRpgInfo::DoQuest& data, uint32 only)
-{
-    cover = WorldPvp::LookForCover(botAI);
-    leavesCovered = true;
-    coveredSeen = false;
-    if (SeekWork(data, only))
-    {
-        // The seek may have ended the status, and data with it
-        WorldPvp::PickUnderCover(botAI, WorldPvp::CoverWork::Quest, true, coveredSeen, false);
-        return true;
-    }
-    if (!coveredSeen || WorldPvp::PickUnderCover(botAI, WorldPvp::CoverWork::Quest, false, true, AtWork(data)) !=
-                            WorldPvp::CoverAct::All)
-        return false;
-    leavesCovered = false;
-    return SeekWork(data, only);
-}
-
 bool NewRpgDoQuestAction::SeekWork(NewRpgInfo::DoQuest& data, uint32 only)
 {
     using Planner::QuestExec::Work;

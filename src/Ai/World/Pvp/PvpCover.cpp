@@ -107,6 +107,7 @@ std::optional<CoverPoint> ServicePlace(PlayerbotAI* botAI)
     }
     return std::nullopt;
 }
+
 // The place the bot set out for: a service, or that of its status. None for one that wanders or rests, and none for a
 // service of a bot whose flag is down: it goes there beside a threat (OpenService)
 std::optional<CoverPoint> PlaceCameFor(PlayerbotAI* botAI)

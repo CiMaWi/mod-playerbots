@@ -7,10 +7,17 @@
 #ifndef _PLAYERBOT_PVPPLACE_H
 #define _PLAYERBOT_PVPPLACE_H
 
+#include <cstdint>
 #include <string_view>
+#include <vector>
 
 class ChatHandler;
 class PlayerbotAI;
+
+namespace WorldTravel
+{
+struct SightPoint;
+}
 
 // A persistent bot gives its place up because of an enemy player (world PvP WP68, rules in PvpThreatRules.h): it left a
 // fight, a threat stays near while its flag is up, or a threat covers its work. Its status ends as `danger`, the record
@@ -39,6 +46,11 @@ void LeaveRise(PlayerbotAI* botAI);
 // Whether a bot under way because of a player may let go: with its flag up it is clear as the flag's own rule has it
 // (ClearLongEnough), else no threat is in its picture
 bool LeavingClear(PlayerbotAI* botAI);
+
+// The grounds the bot gave up, which its planner keeps every pick out of: none for one a person takes along
+std::vector<WorldTravel::SightPoint> LeftAreas(PlayerbotAI* botAI);
+// The travel graph's nodes within `areas` go into `shut`, sorted and each once. O(nodes near them)
+void ShutAreaNodes(std::vector<WorldTravel::SightPoint> const& areas, std::vector<std::uint32_t>& shut);
 
 // `playerbots fight place <bot> [expect=elsewhere]` (console, scenario wp-avoid): the grounds the bot gave up and the
 // places of the plan it holds; elsewhere: it holds such a ground and a plan, and nothing of the plan lies within one

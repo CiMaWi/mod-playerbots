@@ -115,7 +115,7 @@ bool CheckMountStateAction::Execute(Event event)
     if (!botAI->HasPendingDismount())
         ClearStaleFlightFlags(bot);
     // In the air by the real height over the floor (the higher of ground and water), not the flag: a bot on its flyer
-    // on the ground keeps the flag, one in the air may lack it (TravelLegs::FightStepOf)
+    // on the ground may keep the flag, one in the air may lack it (TravelLegs::FightStepOf)
     bool const flyer = bot->HasIncreaseMountedFlightSpeedAura() || bot->HasFlyAura();
     float floorZ = TravelLegs::FLY_NO_GROUND;
     if (flyer)

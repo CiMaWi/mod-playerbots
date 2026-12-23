@@ -6,6 +6,8 @@
 
 #include "PvpPlace.h"
 
+#include <algorithm>
+#include <cstddef>
 #include <memory>
 #include <string>
 #include <vector>
@@ -35,6 +37,7 @@
 #include "TestConstraints.h"
 #include "ThreatWalkRules.h"
 #include "Timer.h"
+#include "TravelGraph.h"
 #include "Upkeep.h"
 #include "WorldLog.h"
 #include "WorldPvp.h"
@@ -232,6 +235,32 @@ bool LeavingClear(PlayerbotAI* botAI)
             [&]() { return !bot->GetCombatManager().GetPvPCombatRefs().empty() || EnemyPlayerNear(botAI, bot); });
     LookForThreats(botAI);
     return !botAI->pvpThreats || !ThreatInPicture(*botAI->pvpThreats, nowMs);
+}
+
+std::vector<WorldTravel::SightPoint> LeftAreas(PlayerbotAI* botAI)
+{
+    std::vector<WorldTravel::SightPoint> areas = FailedAttempts::LiveAreas(botAI->GetTravel().Failures(), getMSTime());
+    if (!areas.empty() && !PicksItsPlaces(botAI))
+        areas.clear();
+    return areas;
+}
+
+void ShutAreaNodes(std::vector<WorldTravel::SightPoint> const& areas, std::vector<uint32>& shut)
+{
+    constexpr std::size_t AREA_NODES = 256;  // more than the densest town has within AREA_YARDS
+    TravelGraph const& graph = TravelGraph::Instance();
+    if (areas.empty() || !graph.IsReady())
+        return;
+    for (WorldTravel::SightPoint const& area : areas)
+        for (uint32 const index : graph.NearestNodes(area.MapId, area.X, area.Y, area.Z, AREA_NODES))
+        {
+            TravelGraphNode const& node = graph.GetNode(index);
+            if (!FailedAttempts::InAnyArea({area}, {node.mapId, node.x, node.y, node.z}))
+                break;  // nearest first
+            shut.push_back(node.id);
+        }
+    std::sort(shut.begin(), shut.end());
+    shut.erase(std::unique(shut.begin(), shut.end()), shut.end());
 }
 
 bool HandlePlaceCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_view rest)
