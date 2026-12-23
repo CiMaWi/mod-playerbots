@@ -246,6 +246,10 @@ bool ReviveFromCorpseAction::Execute(Event event)
     if (!corpse)
         return false;
 
+    // A ghost's trip decides where it goes: `find corpse` did not judge this tick, so its false is no Rise
+    if (botAI->GetTravel().HoldsGhostTrip())
+        return false;
+
     // if (corpse->GetGhostTime() + bot->GetCorpseReclaimDelay(corpse->GetType() == CORPSE_RESURRECTABLE_PVP) >
     // time(nullptr))
     //     return false;
@@ -277,6 +281,10 @@ bool ReviveFromCorpseAction::Execute(Event event)
 bool FindCorpseAction::Execute(Event /*event*/)
 {
     if (bot->InBattleground())
+        return false;
+
+    // A ghost's trip has the bot ("ghost trip held" steps it); the rule of the dead goes on when it has ended
+    if (botAI->GetTravel().HoldsGhostTrip())
         return false;
 
     Corpse* corpse = bot->GetCorpse();

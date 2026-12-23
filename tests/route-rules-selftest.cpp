@@ -886,6 +886,122 @@ std::uint32_t FreeRideSelftest(std::vector<std::string>& failures)
     return checks;
 }
 
+// Pathing-instances PI8: a ghost's route (Snapshot::AsGhost). Per way beside a walk of 1000 s, one graph with the
+// quicker way: a living bot takes each; its ghost takes the lift and the area trigger and walks where the way is a
+// ship, a taxi, its own flight, a portal object, the hearthstone or a class teleport
+std::uint32_t GhostRouteSelftest(std::vector<std::string>& failures)
+{
+    using TravelRoute::LegType;
+    enum : std::uint32_t
+    {
+        NEAR_END,
+        FAR_END
+    };
+    constexpr float WALK_YARDS = 7000.0f;
+    constexpr std::uint32_t MAP = TravelRoute::FLY_MAP_OUTLAND;
+    constexpr std::uint32_t OBJECT = 7;
+    struct Way
+    {
+        char const* name;
+        std::uint32_t link;  // playerbots_travelnode_link.type, 0: no link but a spell
+        LegType leg;
+        bool ghostTakes;
+        float extraCost;
+        std::uint32_t periodMs;
+    };
+    Way const ways[] = {{"lift", 3, LegType::Transport, true, 60.0f, 0},
+                        {"area trigger", 2, LegType::Portal, true, 5.0f, 0},
+                        {"ship", 3, LegType::Transport, false, 0.0f, 60000},
+                        {"taxi", 4, LegType::Flight, false, 0.0f, 0},
+                        {"own flight", 7, LegType::Fly, false, 0.0f, 0},
+                        {"portal object", 6, LegType::StaticPortal, false, 5.0f, 0},
+                        {"hearthstone", 0, LegType::Hearth, false, 0.0f, 0},
+                        {"class teleport", 0, LegType::Teleport, false, 0.0f, 0}};
+    std::uint32_t checks = 0;
+    for (Way const& way : ways)
+    {
+        TravelGraph graph;
+        TravelGraphBuilder builder;
+        builder.AddNode(NEAR_END, "near", MAP, 0.0f, 0.0f, 0.0f);
+        builder.AddNode(FAR_END, "far", MAP, WALK_YARDS, 0.0f, 0.0f);
+        for (std::uint32_t stop = 0; way.link == 3 && stop < 2; ++stop)
+            for (std::uint32_t direction = 0; direction < 2; ++direction)
+            {
+                TravelGraphBuilder::CrossingRow row;
+                row.entry = OBJECT;
+                row.stop = stop;
+                row.mapId = MAP;
+                row.x = stop ? WALK_YARDS : 0.0f;
+                row.direction = direction;
+                builder.AddCrossing(row);
+            }
+        builder.AddTaxiNode(1, true, true);
+        builder.AddTaxiNode(2, true, true);
+        builder.AddTaxiPath(OBJECT, 1, 2, 1);
+        TravelGraphBuilder::LinkRow walk;
+        walk.fromId = NEAR_END;
+        walk.toId = FAR_END;
+        walk.type = 1;
+        walk.distance = WALK_YARDS;
+        builder.AddLink(walk);
+        if (way.link)
+        {
+            TravelGraphBuilder::LinkRow quick = walk;
+            quick.type = way.link;
+            quick.object = way.link == 7 ? 0 : OBJECT;
+            quick.extraCost = way.extraCost;
+            quick.periodMs = way.periodMs;
+            builder.AddLink(quick);
+        }
+        std::string error;
+        builder.EndLinks(error);
+        builder.AddPoint(NEAR_END, FAR_END, 0, MAP, 0.0f, 0.0f, 0.0f);
+        builder.Finish(graph, error);
+        graph.Publish(0, 0);
+
+        TravelRoute::Request living;
+        TravelRoute::Snapshot& bot = living.snapshot;
+        bot.position = {MAP, -1.0f, 0.0f, 0.0f};
+        bot.level = 80;
+        bot.money = 100000;
+        bot.allowTransport = true;
+        bot.knownTaxi.fill(0xFFFFFFFFu);
+        living.goal = {MAP, WALK_YARDS + 1.0f, 0.0f, 0.0f};
+        if (way.leg == LegType::Hearth)
+        {
+            bot.hasHearthstone = true;
+            bot.hearth = living.goal;
+        }
+        if (way.leg == LegType::Teleport)
+            bot.teleports.push_back({18960, living.goal, 10.0f, 0});
+        if (way.leg == LegType::Fly)
+        {
+            bot.flyOutland = true;
+            bot.flySpeed = 20.0f;
+        }
+        TravelRoute::Request dead = living;
+        dead.snapshot.AsGhost();
+        auto const takes = [&](TravelRoute::Request const& request)
+        {
+            TravelRoute::Result const route = TravelRoute::Search(graph, request, TravelRoute::StuckEdges{}, {});
+            return route.ok ? static_cast<int>(std::count_if(route.legs.begin(), route.legs.end(),
+                                                             [&](TravelRoute::Leg const& leg)
+                                                             { return leg.type == way.leg; }))
+                            : -1;
+        };
+        int const alive = takes(living);
+        int const ghost = takes(dead);
+        checks += 2;
+        if (!error.empty() || alive != 1)
+            failures.push_back(std::string("PI8: a living bot takes the ") + way.name + ": " + std::to_string(alive) +
+                               " legs " + error);
+        if (ghost != (way.ghostTakes ? 1 : 0))
+            failures.push_back(std::string("PI8: a ghost ") + (way.ghostTakes ? "takes the " : "never takes the ") +
+                               way.name + ": " + std::to_string(ghost) + " legs");
+    }
+    return checks;
+}
+
 // x) The two ends of every ride on one map in the shipped graph (WT70g, WT.56): a bot at a stop's wait point (the stop
 //    itself where it has none) bound for the far stop's wait point. With freeRides the route rides, also where the
 //    direct walk is shorter (the crossing's wait-point links are part of the free ride). Without it no pair is a
@@ -3144,6 +3260,7 @@ int main(int argc, char** argv)
     checks += timed("waitpoint", WaitPointSelftest(failures));
     checks += timed("air", AirSelftest(failures));
     checks += timed("freeride", FreeRideSelftest(failures));
+    checks += timed("ghost", GhostRouteSelftest(failures));
     checks += timed("rideends", RideEndsSelftest(graph, failures, notes));
     checks += timed("waitlink", WaitLinkWalkSelftest(graph, failures));
     checks += timed("nodeend", NodeEndSelftest(failures));

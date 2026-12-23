@@ -10612,7 +10612,7 @@ RefWay Reference(TravelGraph const& graph, std::uint32_t from, std::uint32_t to,
 }
 
 TravelRoute::Result SearchWay(TravelGraph const& graph, std::uint32_t from, std::uint32_t to, std::uint8_t side,
-                              std::uint8_t level)
+                              std::uint8_t level, bool ghost = false)
 {
     TravelGraphNode const& a = graph.GetNode(from);
     TravelGraphNode const& b = graph.GetNode(to);
@@ -10620,6 +10620,8 @@ TravelRoute::Result SearchWay(TravelGraph const& graph, std::uint32_t from, std:
     request.snapshot.position = {a.mapId, a.x, a.y, a.z};
     request.snapshot.team = side;
     request.snapshot.level = level;
+    if (ghost)
+        request.snapshot.AsGhost();
     request.goal = {b.mapId, b.x, b.y, b.z};
     return TravelRoute::Search(graph, request, TravelRoute::StuckEdges{}, {});
 }
@@ -10683,6 +10685,9 @@ void TestWayTerm()
               "L4: no store, a store without links (aw term off), another graph's count, index or side: term 0");
         bool const searchPrices = plain.ok && priced.ok && priced.totalSeconds > plain.totalSeconds + 1000.0f;
         Check(searchPrices, "seam: the search prices the term (RouteRules.h LinkSeconds)");
+        TravelRoute::Result const dead = done ? SearchWay(graph, 0, 1, 0, 20, true) : TravelRoute::Result{};
+        Check(dead.ok && plain.ok && Near(dead.totalSeconds, plain.totalSeconds),
+              "seam: a ghost's search prices no danger (pathing-instances PI9)");
 
         // L6: under Unpriced every term this thread asks is 0, another thread asking meanwhile gets the term, a nested
         // scope restores the outer one, and the term is back when the scope ends
