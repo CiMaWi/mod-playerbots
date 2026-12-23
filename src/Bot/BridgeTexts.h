@@ -1049,9 +1049,10 @@ inline constexpr char const* DETAIL_LEADS[] = {
 // ---------------------------------------------------------------------------------------------
 namespace Places
 {
-// One observation of a turn that answers a player's line in guild chat or a channel; the bridge itself words such a
-// line as said to the bot.
+// One observation of a turn that answers a player's line in guild or battleground chat or a channel; the bridge itself
+// words such a line as said to the bot.
 inline constexpr char const* GUILD = "It was said in guild chat.";
+inline constexpr char const* BATTLEGROUND = "It was said in battleground chat.";
 inline constexpr char const* GENERAL = "It was said in the General channel.";
 inline constexpr char const* TRADE = "It was said in the Trade channel.";
 inline constexpr char const* LOCAL_DEFENSE = "It was said in the LocalDefense channel.";
