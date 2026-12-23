@@ -92,7 +92,8 @@ void TestOpening()
     Check(!Find(tasks, TaskKind::Take, Alterac::MINE), "nobody goes into a mine by default");
     Alterac::Rules miners;
     miners.MineHands = 2;
-    Check(Find(Alterac::Tasks(Army(40, {0, 0}), Opening(), miners), TaskKind::Take, Alterac::MINE), "with hands, some do");
+    Check(Find(Alterac::Tasks(Army(40, {0, 0}), Opening(), miners), TaskKind::Take, Alterac::MINE),
+          "with hands, some do");
     Task const* const captain = Find(tasks, TaskKind::BossGroup, Alterac::CAPTAIN);
     Check(captain && captain->Wanted == 13 && captain->Fits.size() == 4, "a third goes for the captain, with healers");
     Check(Find(tasks, TaskKind::Take, FIRST_TOWER) && Find(tasks, TaskKind::Take, FIRST_TOWER + 1) &&
@@ -219,6 +220,22 @@ void TestCaptain()
     captain = Find(tasks, TaskKind::BossGroup, Alterac::CAPTAIN);
     Check(captain && Straight(captain->At, *field.Captain) < 1.0f, "captain: once inside, four fight on");
 }
+
+void TestOurCaptain()
+{
+    Alterac::Field field = Opening();
+    field.OurCaptain = {150, 0};
+    Alterac::Rules rules;
+    rules.CaptainGuards = 10;
+    auto const saves = [&](Point const& from)
+    { return Find(Alterac::Tasks(Army(40, from), field, rules), TaskKind::Relieve, Alterac::OUR_CAPTAIN) != nullptr; };
+    Check(!saves({200, 0}), "our captain: while he is left alone nobody goes to him");
+    field.CaptainCalls = true;
+    Check(saves({200, 0}), "our captain: some ride back when he calls");
+    Check(!saves({3000, 0}), "our captain: too far away to come in time");
+    rules.CaptainGuards = 0;
+    Check(!saves({200, 0}), "our captain: without the rule nobody goes");
+}
 }  // namespace
 
 int main()
@@ -226,6 +243,7 @@ int main()
     TestOpening();
     TestFirm();
     TestCaptain();
+    TestOurCaptain();
     TestTowers();
     TestBoss();
     std::printf("bg-alterac selftest: %d passed, %d failed\n", passed, failed);

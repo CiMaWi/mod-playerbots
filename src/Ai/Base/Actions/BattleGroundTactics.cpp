@@ -2301,6 +2301,8 @@ bool BGTactics::TakeAlteracTask(BattlegroundAV* av, WorldObject*& objective)
         if (chief && chief->GetHomePosition().GetExactDist2d(task->At.X, task->At.Y) < BgSide::CLOSE)
             objective = chief;
     }
+    else if (place == Alterac::OUR_CAPTAIN)
+        objective = av->GetBGCreature(team == TEAM_HORDE ? AV_CPLACE_H_CAPTAIN : AV_CPLACE_A_CAPTAIN);
     else if (place == Alterac::MINE)
         objective = av->GetBGCreature(team == TEAM_HORDE ? AV_CPLACE_MINE_S_3 : AV_CPLACE_MINE_N_3);
 

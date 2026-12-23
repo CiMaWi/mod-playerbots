@@ -92,6 +92,14 @@ public:
         if (match.IsCaptainAlive(other))
             field.Captain = PointOf(bg, CAPTAINS[other]);
 
+        if (match.IsCaptainAlive(team))
+        {
+            field.OurCaptain = PointOf(bg, CAPTAINS[team]);
+            Creature const* const captain =
+                bg.GetBGCreature(team == TEAM_ALLIANCE ? AV_CPLACE_A_CAPTAIN : AV_CPLACE_H_CAPTAIN);
+            field.CaptainCalls = captain && captain->IsInCombat();
+        }
+
         field.Boss = PointOf(bg, BOSSES[other]);
         field.Rally = RALLIES[team];
         field.CaptainRally = CAPTAIN_RALLIES[team];
@@ -160,11 +168,15 @@ private:
         }
 
         // And no farther than the next place until the last one has turned
-        if (variant == 2)
+        if (variant == 2 || variant == 4)
             rules.FirmYards = 240.0f;
         // All stay at the last one until it has turned
-        else if (variant == 3)
+        else if (variant == 3 || variant == 5)
             rules.FirmYards = 1.0f;
+
+        // And some ride back for our captain
+        if (variant >= 4)
+            rules.CaptainGuards = 10;
 
         return rules;
     }
