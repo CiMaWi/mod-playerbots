@@ -319,7 +319,7 @@ void BotTravel::PreGate(uint32 maintenanceMs, HeldTrip* travel, std::optional<Tr
         (bot->InBattleground() || !botAI->HasStrategy("new rpg", BOT_STATE_NON_COMBAT) ||
          (!bot->GetTransport() && bot->GetMap()->IsDungeon())))
     {
-        TransportGeometry::DiscardMotion(*bot, vesselOff.passengerMotion);
+        TravelTransportGeometry::DiscardMotion(*bot, vesselOff.passengerMotion);
         vesselOff = HeldTrip{};
     }
     // Economy EC9b: the pet held at a kill on the way, and given back however the pick ended
