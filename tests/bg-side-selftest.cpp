@@ -375,6 +375,7 @@ void TestFlags()
         board.Put(2, OUR_FLAG).Put(8, MIDDLE);
         board.State.Flags[1] = {Side::Them, FlagState::Carried, MIDDLE, Side::Us, 3};
         CheckState(board, "Carry flag 1, Escort flag 2, Guard ours 3, Reserve 4", "we carry, ours is home");
+        Check(board.Tasks().front().Tools && !board.Tasks().back().Tools, "only the carrier uses its means");
         board.Rules.RestEscorts = true;
         CheckState(board, "Carry flag 1, Escort flag 6, Guard ours 3", "by the other rule the rest goes with it");
     }

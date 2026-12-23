@@ -15,6 +15,7 @@
 #include "BattleGroundTactics.h"
 #include "BotStateActions.h"
 #include "BuyAction.h"
+#include "CarrierToolAction.h"
 #include "CastCustomSpellAction.h"
 #include "CcTacticStrategy.h"
 #include "ChangeStrategyAction.h"
@@ -256,6 +257,7 @@ public:
         creators["bg wsg corridor"] = &ActionContext::bg_wsg_corridor;
         creators["bg wsg direct"] = &ActionContext::bg_wsg_direct;
         creators["attack wsg support"] = &ActionContext::attack_wsg_support;
+        creators["carrier tool"] = &ActionContext::carrier_tool;
         creators["wsg regroup"] = &ActionContext::wsg_regroup;
         creators["bg attack fc"] = &ActionContext::bg_attack_fc;
         creators["bg protect fc"] = &ActionContext::bg_protect_fc;
@@ -505,6 +507,7 @@ private:
     static Action* bg_wsg_corridor(PlayerbotAI* botAI) { return new WsgObjectiveCorridorAction(botAI); }
     static Action* bg_wsg_direct(PlayerbotAI* botAI) { return new WsgObjectiveDirectAction(botAI); }
     static Action* attack_wsg_support(PlayerbotAI* botAI) { return new WsgSupportAttackAction(botAI); }
+    static Action* carrier_tool(PlayerbotAI* botAI) { return new CarrierToolAction(botAI); }
     static Action* wsg_regroup(PlayerbotAI* botAI) { return new WsgRegroupAction(botAI); }
     static Action* attack_enemy_fc(PlayerbotAI* botAI) { return new AttackEnemyFlagCarrierAction(botAI); }
     static Action* bg_use_buff(PlayerbotAI* botAI) { return new BGTactics(botAI, "use buff"); }

@@ -27,6 +27,7 @@ struct MapRules
     uint8_t Escorts = 2;
     uint8_t TakeSpare = 0;      // Task::Spare of their flag
     bool FittestTakes = false;  // Task::FittestTakes of their flag at its stand
+    bool CarrierTools = true;   // Task::Tools
     uint8_t Hunters = 4;        // after the carrier of our flag
     uint8_t FallenHands = 2;    // at a flag that lies on the ground
     bool RestEscorts = false;   // on a map without places: who is left goes with our carrier, else to the middle
@@ -275,6 +276,7 @@ private:
     void MarkFlag(Task& task, Flag const& flag, uint32_t endsAtMs = 0)
     {
         task.Key.AboutFlag = true;
+        task.Tools = _rules.CarrierTools && task.Key.Kind == TaskKind::Carry;
         task.FittestTakes = _rules.FittestTakes && task.Key.Kind == TaskKind::Take;
         task.Key.FlagOf = flag.Owner;
         task.EndsAtMs = endsAtMs;
