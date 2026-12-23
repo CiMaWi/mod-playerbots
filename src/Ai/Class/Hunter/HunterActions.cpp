@@ -5,7 +5,6 @@
  */
 
 #include "HunterActions.h"
-
 #include "Bag.h"
 #include "Event.h"
 #include "GenericSpellActions.h"

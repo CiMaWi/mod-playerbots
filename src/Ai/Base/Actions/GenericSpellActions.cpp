@@ -26,7 +26,6 @@
 #include "ServerFacade.h"
 #include "SpellMgr.h"
 #include "TacticHooks.h"
-#include "TargetTrial.h"
 #include "WorldPacket.h"
 
 using ai::buff::BuffBelowRefreshTarget;
@@ -400,9 +399,6 @@ bool CastDebuffSpellAction::isUseful()
         return false;
 
     if (!CastAuraSpellAction::isUseful())
-        return false;
-
-    if (spell == "hunter's mark" && TargetTrial::Quiet(botAI) && !TargetTrial::MayMark(botAI, target))
         return false;
 
     if (TacticHooks::ControlIgnoresLifeTime(botAI, target, spell))

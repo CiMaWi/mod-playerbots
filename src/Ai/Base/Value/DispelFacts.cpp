@@ -12,7 +12,6 @@
 #include "SpellAuraEffects.h"
 #include "SpellAuras.h"
 #include "SpellInfo.h"
-#include "TargetTrial.h"
 
 static_assert(CombatKinds::EFFECTS == MAX_SPELL_EFFECTS);
 
@@ -46,7 +45,7 @@ DispelRules::Tier Walk(PlayerbotAI* botAI, Unit* unit, uint32 dispelMask, uint64
         return DispelRules::Tier::None;
 
     DispelRules::UnitFacts const unitFacts = UnitOf(bot, unit);
-    bool const restAllowed = RestAllowed(bot) && !TargetTrial::Quiet(botAI);
+    bool const restAllowed = RestAllowed(bot);
     DispelRules::Tier worst = DispelRules::Tier::None;
     for (auto const& [slot, application] : *visible)
     {

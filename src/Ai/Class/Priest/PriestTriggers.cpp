@@ -5,7 +5,6 @@
  */
 
 #include "PriestTriggers.h"
-
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
