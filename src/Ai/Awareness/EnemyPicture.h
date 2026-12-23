@@ -8,9 +8,12 @@
 #define PLAYERBOTS_ENEMYPICTURE_H
 
 #include "Define.h"
+#include "EnemyForesightRules.h"
+#include "EnemyHabitRules.h"
 #include "EnemyPictureRules.h"
 #include "ObjectGuid.h"
 
+class Aura;
 class Player;
 class PlayerbotAI;
 class Spell;
@@ -46,6 +49,7 @@ struct Store
 {
     Place place;
     EnemyPictureRules::Memory memory;
+    uint32 forgotMs = 0;  // when what the bot's skill cannot keep was last dropped from it
     // The answers the tables ask every tick, kept for a moment: of the last enemy asked about, and of all of them
     ObjectGuid kindsOf;
     uint32 kindsMs = 0;
@@ -53,12 +57,18 @@ struct Store
     bool aroundKnown = false;
     uint32 aroundMs = 0;
     Crowd around;
+    uint32 chaseMs = 0;            // when the bot last watched who comes after it
+    EnemyHabitRules::Book habits;  // how its enemies play: of no place, kept while the bot is logged in
 };
 
 // A cast went off. Before its effects (OnPlayerSpellCast): a spell that hides its caster, seen while it still is.
 // After them (AllSpellScript::OnSpellCast): every other cast of a player or its pet, and the lock of an interrupt
 void OnSpellGo(Player* caster, Spell const* spell);
 void OnSpellCast(Spell const* spell, Unit* caster);
+// A stun landed on a player
+void OnStun(Player* victim, Aura const* aura);
+// A player died: what its enemies saw it leave unused
+void OnDeath(Player* dead);
 
 // Whether the server shows the enemy to the bot now
 bool Shown(Player* bot, Unit* enemy);
@@ -68,11 +78,26 @@ bool Shown(Player* bot, Unit* enemy);
 EnemyPictureRules::Kinds KindsOf(PlayerbotAI* botAI, Unit* enemy);
 // When a tool of the kind seen used is back
 EnemyPictureRules::Back BackOf(PlayerbotAI* botAI, Unit* enemy, uint32 kind);
+// Whether the enemy can answer with a tool of the kinds now, by what the bot saw, still remembers and expects of its
+// class and talents: all of it by the bot's skill (EnemyForesightRules.h). For a choice with a purpose: is its way out
+// spent, for how long, can it press it under this control, can it protect another one
+EnemyPictureRules::Foresight Foresee(PlayerbotAI* botAI, Unit* enemy, EnemyPictureRules::Ask const& ask);
+// Per tool, the controls under which its owner can still press it
+EnemyPictureRules::UnderMasks const& UnderMasks();
+// The kinds of control that what the enemy shows now keeps off; it says nothing of diminishing returns
+uint32 ImmuneTo(PlayerbotAI* botAI, Unit* enemy);
+// How many clocks the bot can watch, for how long and how exactly
+EnemyPictureRules::Mind MindOf(PlayerbotAI* botAI);
 EnemyPictureRules::Style StyleOf(PlayerbotAI* botAI, Unit* enemy);
 // EnemyPictureRules::PHYSICAL, MAGIC or both; 0 for a creature
 uint8 HurtsOf(PlayerbotAI* botAI, Unit* enemy);
 // The schools locked by an interrupt the bot saw, a mask
 uint8 LockedSchools(PlayerbotAI* botAI, Unit* enemy);
+
+// How the enemy tends to play, by what the bot itself was shown in this and earlier fights (EnemyHabitRules.h); as
+// anybody for a creature, for one hardly met and for one who plays like most
+EnemyHabitRules::Tendency TendencyOf(PlayerbotAI* botAI, Unit* enemy, EnemyHabitRules::Habit habit);
+EnemyHabitRules::Moments MomentsOf(PlayerbotAI* botAI, Unit* enemy, EnemyHabitRules::Habit habit);
 
 struct Heals
 {

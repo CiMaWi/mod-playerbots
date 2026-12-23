@@ -65,6 +65,9 @@ void PlayerbotAI::TakeEvents(bool isCasting)
         seen |= BotEvents::Work;
     if (bot->GetGroup() && QuestGroupBoard::Instance().TakeWork(self))
         seen |= BotEvents::Work;
+    // planner-5 PY15c: a kill of the group holds the member's leave for a while (the mates' loot)
+    if ((seen & BotEvents::Kill) && bot->GetGroup())
+        QuestGroupBoard::Instance().NoteKill(self);
 
     if (bot->IsInCombat() != inCombat)
     {

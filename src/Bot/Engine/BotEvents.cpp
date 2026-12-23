@@ -18,6 +18,7 @@
 #include "Live.h"
 #include "LoadoutSwap.h"
 #include "Log.h"
+#include "NewRpgAction.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -192,6 +193,7 @@ public:
         {
             NotifyDispellers(unit->ToPlayer(), aura);
             NotifyHeld(unit->ToPlayer(), aura);
+            EnemyPicture::OnStun(unit->ToPlayer(), aura);
         }
     }
 
@@ -226,6 +228,7 @@ public:
 
         if (Player const* const player = unit->ToPlayer())
         {
+            EnemyPicture::OnDeath(unit->ToPlayer());
             if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(const_cast<Player*>(player)))
             {
                 botAI->Notify(BotEvents::Died);
@@ -287,10 +290,12 @@ public:
             botAI->Notify(BotEvents::EnemyCast);
     }
 
-    // Item use, awareness, the enemy picture and the cast watch hear every cast; a channel's bar begins with its cast
+    // Item use, awareness, the enemy picture and the cast watch hear every cast, item use and the cast watch every cancel,
+    // a quest object's use its opening spell (planner-5 PY23); a channel's bar begins with its cast
     void OnSpellCast(Spell* spell, Unit* caster, SpellInfo const* /*spellInfo*/, bool /*skipCheck*/) override
     {
         ItemUse::OnSpellCast(spell, caster);
+        NewRpgDoQuestAction::NoteOpened(spell, caster);
         Awareness::OnSpellCast(spell, caster);
         if (spell && caster && spell->getState() == SPELL_STATE_CASTING && spell->GetSpellInfo()->IsChanneled())
             CastWatch::Began(spell, caster);

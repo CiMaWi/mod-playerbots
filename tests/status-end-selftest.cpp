@@ -43,7 +43,7 @@ constexpr bool EXPECTED_CLEAN_UP[StatusEnd::STATUS_COUNT][StatusEnd::OUTCOME_COU
     {true, true, true, true, true, true, true, true, true},           // outdoor PvP (WOP13b)
     {false, false, false, false, false, false, false, false, false},  // do gather
     {true, true, true, true, true, true, true, true, true},           // travel: every end (PA101)
-    {true, true, true, true, true, false, false, true, true},         // errands: gaps E1, E2 (Stuck cleans up: CS14d)
+    {true, true, true, true, true, true, true, true, true},           // errands
     {true, true, true, true, true, true, true, true, true},           // do fish: the weapon back at every end (WR16b)
     {false, false, false, false, false, false, false, false, false},  // do join (WS12c)
 };
@@ -198,26 +198,27 @@ int main()
 
     // Change 3 (design 4.3): an ordered end of a trip (`rpg idle`, a bridge pause, a GM hold or stop) runs the trip's
     // abort arm: the Travel event abort:order (or the order's own source), the trip's abort decision and the INFO
-    // line; an ordered end of errands still runs no clean-up (gap E2)
+    // line
     counts.Check(StatusEnd::CleansUp(StatusEnd::STATUS_TRAVEL, Outcome::Ordered) &&
                      std::strcmp(StatusEnd::TripAbortSource(Outcome::Ordered), "abort:order") == 0 &&
                      StatusEnd::TripAbortLogsInfo(false, Outcome::Ordered),
                  "ordered trip end", "travel x order: abort:order, the abort decision, an INFO line");
-    counts.Check(!StatusEnd::CleansUp(StatusEnd::STATUS_ERRANDS, Outcome::Ordered), "ordered errand end",
-                 "errands x order: no clean-up");
+    counts.Check(StatusEnd::CleansUp(StatusEnd::STATUS_ERRANDS, Outcome::Ordered) && StatusEnd::Cut(Outcome::Ordered),
+                 "ordered errand end", "errands x order: the clean-up runs, the trip cut");
     // Change 3 for starts (CS14f): a chat order's start or a GM trip order over a running trip ends it as Ordered
     // (the abort arm runs), and so does an Interrupted one (PA101: a trip never goes without its end row)
     counts.Check(StatusEnd::CleansUp(StatusEnd::STATUS_TRAVEL, Outcome::Ordered) &&
                      StatusEnd::CleansUp(StatusEnd::STATUS_TRAVEL, Outcome::Interrupted),
                  "ordered start over a trip", "Start(order) and Start(interrupted) over travel: the abort arm");
 
-    // Change 2 for starts (CS14f): an errand or inn start ends a running status as Interrupted (no clean-up of
-    // errands: gap E1; a trip ends with its row, PA101), a sick start as Sick (both clean up: one row errand_sick /
-    // abort:sick); the planner judges neither
-    counts.Check(!StatusEnd::CleansUp(StatusEnd::STATUS_ERRANDS, Outcome::Interrupted) &&
+    // Change 2 for starts (CS14f): an errand or inn start ends a running status as Interrupted (errands end cut, a
+    // trip with its row, PA101), a sick start as Sick (both clean up: one row errand_sick / abort:sick); the planner
+    // judges neither
+    counts.Check(StatusEnd::CleansUp(StatusEnd::STATUS_ERRANDS, Outcome::Interrupted) &&
+                     StatusEnd::Cut(Outcome::Interrupted) &&
                      StatusEnd::CleansUp(StatusEnd::STATUS_TRAVEL, Outcome::Interrupted) &&
                      !StatusEnd::Judged(Outcome::Interrupted),
-                 "interrupting start", "errand or inn start: no errand clean-up, a trip's end row, not judged");
+                 "interrupting start", "errand or inn start: the errands' and the trip's end row, not judged");
     counts.Check(StatusEnd::CleansUp(StatusEnd::STATUS_ERRANDS, Outcome::Sick) &&
                      StatusEnd::CleansUp(StatusEnd::STATUS_TRAVEL, Outcome::Sick) && !StatusEnd::Judged(Outcome::Sick),
                  "sick start", "sick rest over errands or a trip: their clean-up, not judged");
@@ -225,13 +226,17 @@ int main()
     // Change 1 (CS14d): a stuck errand walk runs the errand's clean-up; it was the one judged outcome that did not
     counts.Check(StatusEnd::CleansUp(StatusEnd::STATUS_ERRANDS, Outcome::Stuck), "stuck errand end",
                  "errands x stuck: the clean-up runs");
+    int cuts = 0;
+    for (std::uint32_t o = 0; o < StatusEnd::OUTCOME_COUNT; ++o)
+        cuts += StatusEnd::Cut(static_cast<Outcome>(o)) ? 1 : 0;
+    counts.Check(cuts == 2, "cut", "only an interruption and an order cut a status from outside");
     int falseCells = 0;
     for (std::uint32_t st = StatusEnd::STATUS_TRAVEL; st <= StatusEnd::STATUS_ERRANDS; ++st)  // the two with one
         for (std::uint32_t o = 0; o < StatusEnd::OUTCOME_COUNT; ++o)
             if (!StatusEnd::CleansUp(st, static_cast<Outcome>(o)))
                 ++falseCells;
     std::snprintf(detail, sizeof(detail), "%d false cells", falseCells);
-    counts.Check(falseCells == 2, "clean-up table gaps", detail);
+    counts.Check(falseCells == 0, "clean-up table: every end", detail);
 
     // Outdoor-pvp-objectives WOP14: a visit's clean-up gives up its wish for the PvP flag, so no end goes without it
     bool everyEnd = true;
@@ -275,6 +280,19 @@ int main()
                  detail);
     counts.Check(!StatusEnd::FollowerTakesGivers(StatusEnd::STATUS_COUNT, true, true), "trip givers: group follow",
                  "a follow trip (FOLLOW_HOLDER, past the last status) keeps cohesion, no errands");
+    // Pathing-instances PI8: the follower steps every living bot's trip and a dead bot's only when it is its ghost's
+    // own
+    for (std::uint32_t holder = 0; holder <= StatusEnd::GHOST_HOLDER; ++holder)
+    {
+        bool const ghost = holder == StatusEnd::STATUS_COUNT + 1;
+        counts.Check(StatusEnd::FollowerSteps(holder, true) == !ghost, "ghost trip: alive",
+                     "a revived bot steps no ghost's trip, every other trip goes on");
+        counts.Check(StatusEnd::FollowerSteps(holder, false) == ghost, "ghost trip: dead",
+                     "a dead bot steps its ghost's trip and no other");
+    }
+    counts.Check(!StatusEnd::FollowerTakesGivers(StatusEnd::GHOST_HOLDER, true, true) &&
+                     !StatusEnd::TripEndsHolder(StatusEnd::GHOST_HOLDER),
+                 "ghost trip: its holder", "it takes no givers, and its end waits for its caller");
     // QT38 review: a giver whose stand is reached only by a trip of its own is skipped and the held trip steps on the
     // same tick; only an approach or a take that holds the bot turns the trip aside (its clocks pause)
     counts.Check(StatusEnd::FollowerGiver(false, false) == StatusEnd::TripGiver::Step, "trip givers: none in reach",

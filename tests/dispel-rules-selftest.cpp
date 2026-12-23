@@ -194,15 +194,21 @@ void CandidateChecks()
           "the duration floor: an ending aura under it; one without an end, or no floor, never");
 }
 
-// CF.283 (2): the lowest tier only with no mana or above 60 %
+// KC.265 (was CF.283 (2)): the lowest tier only with no mana or above the line, 40 % here; KC.266: it waits while the
+// patient is critical
 void ManaChecks()
 {
-    Check(RestAllowed(true, 61.0f) && !RestAllowed(true, 60.0f) && RestAllowed(false, 0.0f),
-          "Rest counts at 61 % mana, not at 60 %, always without mana");
+    constexpr float LINE = 40.0f;
+    Check(RestAllowed(true, 41.0f, LINE) && !RestAllowed(true, 40.0f, LINE) && RestAllowed(false, 0.0f, LINE),
+          "Rest counts at 41 % mana, not at 40 %, always without mana");
+    Check(Due(Tier::Rest, false) && !Due(Tier::Rest, true), "Rest is due but for a critical patient");
+    Check(Due(Tier::Control, true) && Due(Tier::Heavy, true) && Due(Tier::Hinder, true),
+          "a critical patient holds back no other tier");
+    Check(!Due(Tier::None, false) && !Due(Tier::None, true), "no pick is never due");
     AuraFacts const weakness = Aura(AURA_MOD_DAMAGE_DONE);
-    Check(AuraTier(weakness, Friend(), CURSE, 0, RestAllowed(true, 61.0f)) == Tier::Rest &&
-              AuraTier(weakness, Friend(), CURSE, 0, RestAllowed(true, 60.0f)) == Tier::None,
-          "curse 702 counted at 61 %, not at 60 %");
+    Check(AuraTier(weakness, Friend(), CURSE, 0, RestAllowed(true, 41.0f, LINE)) == Tier::Rest &&
+              AuraTier(weakness, Friend(), CURSE, 0, RestAllowed(true, 40.0f, LINE)) == Tier::None,
+          "curse 702 counted at 41 %, not at 40 %");
     Check(AuraTier(Aura(AURA_MOD_STUN), Friend(), MAGIC, 0, false) == Tier::Control &&
               AuraTier(Dot(AURA_PERIODIC_DAMAGE, 250, 8), Friend(), MAGIC, 0, false) == Tier::Heavy &&
               AuraTier(Aura(AURA_MOD_SILENCE), Friend(), MAGIC, 0, false) == Tier::Hinder,

@@ -10,8 +10,8 @@
 // one line and no name for an unknown thing), and the name index's exact key. LC18g (LC.54): the places' own sides
 // (from the game's reactions, a town's by vote), the service list of a contested zone with an inn of each side, and a
 // mutant that offers a hostile innkeeper.
-// Build (Git Bash, module root, inside vcvars64): clang-cl /std:c++20 /EHsc /W4 /WX /I src/Bot /I src/Ai/World/Rpg
-// tests/bridge-lookup-selftest.cpp
+// Build (Git Bash, module root, inside vcvars64): clang-cl /std:c++20 /EHsc /W4 /WX /I src/Bot
+// /I src/Ai/World/Rpg /I src/Mgr/Travel /I src/Ai/Awareness tests/bridge-lookup-selftest.cpp
 
 #include <cstdio>
 #include <string>

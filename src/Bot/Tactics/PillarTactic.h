@@ -381,7 +381,7 @@ inline void PillarResetMatch(PillarBotState& state)
     state.StepGuarding = false;
 }
 
-// The selftest (tactics selftest pillar; the offline harness runs the same checks)
+// The selftest (tests/tactics-selftest, suite pillar)
 template <typename Check>
 void RunPillarChecks(Check&& check)
 {

@@ -1001,7 +1001,7 @@ bool RunArenaJumpTest(ChatHandler* handler, char const* args);
 
 // --- the selftest ---------------------------------------------------------------------------------------------
 
-// The selftest (tactics selftest jump; the offline harness runs the same checks): the arc's maths (ends, apex, air
+// The selftest (tests/tactics-selftest, suite jump): the arc's maths (ends, apex, air
 // time), the arc's rays (clear, wall, ceiling, under a floor), the landing rules, the static verdict, the hand rows,
 // the scan on a synthetic arena (a raised platform's edge found, a low step not, clustering) and the test machine
 // with a fake bot and clock (a pass, every failure mode)

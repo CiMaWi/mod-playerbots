@@ -139,6 +139,24 @@ void CheckItemWorth()
     Check(WorldTravel::ItemWorth(SpaceClass::Priceless, 0, 0, 1, 1.0f, 0, 300) == WorldTravel::WORTH_PRICELESS,
           "use worth: Priceless unchanged");
 
+    // Dungeons WF12a: a listing is a buyer. Cloth with a market price outlasts a soulbound green (no listing) worth
+    // less; without a market the vendor price decides
+    uint32_t const green = WorldTravel::ItemWorth(SpaceClass::Sell, 300, 1500, 1, 1.0f);
+    uint32_t const cloth = WorldTravel::ItemWorth(SpaceClass::Sell, 10, 40, 5, 1.0f, 0, 0, 200);
+    uint32_t const clothNoMarket = WorldTravel::ItemWorth(SpaceClass::Sell, 10, 40, 5, 1.0f);
+    Check(WorldTravel::LowestWorthVictim({{cloth, false}, {green, false}}) == 1, "listed cloth outlasts the green");
+    Check(clothNoMarket == 50 && WorldTravel::LowestWorthVictim({{clothNoMarket, false}, {green, false}}) == 0,
+          "no market: the vendor price decides");
+    Check(WorldTravel::ItemWorth(SpaceClass::Sell, 250, 500, 1, 1.0f, 0, 0, 200) == 250,
+          "the vendor where it pays more than the listing");
+
+    // The kept stock never goes; a stack above it may
+    uint32_t keptLeft = WorldTravel::KeptUnits({false, false, true}, 20, 40);
+    bool const firstKept = WorldTravel::TakeKeptStack(keptLeft, 20);
+    bool const secondKept = WorldTravel::TakeKeptStack(keptLeft, 20);
+    Check(firstKept && !secondKept && WorldTravel::LowestWorthVictim({{1, firstKept}, {100, secondKept}}) == 1,
+          "consumables up to the kept stock stay, the stack above may go");
+
     // Gear the bank rule keeps for a later level (WB9): worth its later worth, finite, so it competes for space
     ItemFacts later;
     later.LaterWorthEach = 400;
@@ -224,6 +242,16 @@ void CheckDestroy()
         WorldTravel::LowestWorthVictim({{100, true}, {WorldTravel::WORTH_PRICELESS, false}}) == WorldTravel::NO_VICTIM,
         "no victim when everything is protected");
     Check(WorldTravel::LowestWorthVictim({}) == WorldTravel::NO_VICTIM, "no victim in empty bags");
+
+    // A key outside the keyring sells for nothing and would go first; a quest item no quest wants stays ordinary (QU14)
+    constexpr uint32_t questClass = 12;
+    constexpr uint32_t keyClass = WorldTravel::KEY_ITEM_CLASS;
+    Check(WorldTravel::KeptFromRoom(keyClass), "destroy: a key is kept");
+    Check(!WorldTravel::KeptFromRoom(questClass), "destroy: an unowned quest item is ordinary");
+    Check(WorldTravel::LowestWorthVictim({{0, WorldTravel::KeptFromRoom(keyClass)}, {5, false}}) == 1,
+          "destroy: a sellable grey goes before a key without a price");
+    Check(WorldTravel::LowestWorthVictim({{5, false}, {0, WorldTravel::KeptFromRoom(questClass)}}) == 1,
+          "destroy: an unowned quest item without a price goes first");
 
     DestroyForSpaceInput world;
     world.VictimWorth = 100;

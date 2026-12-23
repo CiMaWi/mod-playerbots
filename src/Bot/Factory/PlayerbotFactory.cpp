@@ -13,6 +13,7 @@
 
 #include "AccountMgr.h"
 #include "AiFactory.h"
+#include "DruidAiObjectContext.h"
 #include "AiObjectContext.h"
 #include "ArenaTeam.h"
 #include "ArenaTeamMgr.h"
@@ -88,7 +89,8 @@ enum RoguePoisonId
     DEADLY_POISON_VI = 22053,
     DEADLY_POISON_VII = 22054,
     DEADLY_POISON_VIII = 43232,
-    DEADLY_POISON_IX = 43233
+    DEADLY_POISON_IX = 43233,
+    CRIPPLING_POISON = 3775
 };
 
 enum SharpeningStoneId
@@ -1209,6 +1211,10 @@ void PlayerbotFactory::InitConsumables()
                 items.push_back({itemId, 20});
                 break;
             }
+            // against players (UseBuffsStrategy.cpp, BuffBot::slows)
+            if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(CRIPPLING_POISON))
+                if (proto->RequiredLevel <= level)
+                    items.push_back({CRIPPLING_POISON, 20});
             break;
         }
         default:
@@ -1934,7 +1940,7 @@ void PlayerbotFactory::LearnCapLinkInto(Player* bot, uint8 group, uint32 specNo)
     }
 }
 
-bool PlayerbotFactory::InitSecondTalentGroup(bool setup)
+bool PlayerbotFactory::InitSecondTalentGroup(bool setup, bool fixture)
 {
     if (!sRandomPlayerbotMgr.IsRandomBot(bot))
         return false;
@@ -1958,7 +1964,7 @@ bool PlayerbotFactory::InitSecondTalentGroup(bool setup)
     bot->ActivateSpec(1);
     bot->resetTalents(true);
     LearnCapLink(bot, specNo);
-    InitGlyphs(false);
+    InitGlyphs(false, fixture);
     bot->ActivateSpec(0);
     LearnTalentSpellRanks();
     bot->SendTalentsInfoData(false);
@@ -1973,7 +1979,7 @@ uint32 PlayerbotFactory::SpecNoOfTree(Player* bot)
     /// @todo: fix cat druid hardcode
     if (cls == CLASS_DRUID && slot == DRUID_TAB_FERAL && bot->GetLevel() >= 20)
     {
-        bool isCat = !bot->HasAura(SPELL_DRUID_THICK_HIDE);
+        bool isCat = druid::PlaysCat(bot);
         if (!isCat && bot->GetLevel() == 20)
         {
             uint32 bearP = sPlayerbotAIConfig.RandomClassSpecProb[cls][1];
@@ -4910,18 +4916,47 @@ void PlayerbotFactory::CleanupConsumables() // remove old consumables as part of
             itemsToDelete.push_back(item);
     }
 
-    std::set<uint32> idsToDelete = {
-        BRILLIANT_MANA_OIL, SUPERIOR_MANA_OIL, LESSER_MANA_OIL, MINOR_MANA_OIL,
-        BRILLIANT_WIZARD_OIL, SUPERIOR_WIZARD_OIL, WIZARD_OIL, LESSER_WIZARD_OIL, MINOR_WIZARD_OIL,
-        ADAMANTITE_SHARPENING_STONE, FEL_SHARPENING_STONE, DENSE_SHARPENING_STONE, SOLID_SHARPENING_STONE,
-        HEAVY_SHARPENING_STONE, COARSE_SHARPENING_STONE, ROUGH_SHARPENING_STONE,
-        ADAMANTITE_WEIGHTSTONE, FEL_WEIGHTSTONE, DENSE_WEIGHTSTONE, SOLID_WEIGHTSTONE,
-        HEAVY_WEIGHTSTONE, COARSE_WEIGHTSTONE, ROUGH_WEIGHTSTONE,
-        INSTANT_POISON_IX, INSTANT_POISON_VIII, INSTANT_POISON_VII, INSTANT_POISON_VI, INSTANT_POISON_V,
-        INSTANT_POISON_IV, INSTANT_POISON_III, INSTANT_POISON_II, INSTANT_POISON,
-        DEADLY_POISON_IX, DEADLY_POISON_VIII, DEADLY_POISON_VII, DEADLY_POISON_VI, DEADLY_POISON_V,
-        DEADLY_POISON_IV, DEADLY_POISON_III, DEADLY_POISON_II, DEADLY_POISON
-    };
+    std::set<uint32> idsToDelete = {BRILLIANT_MANA_OIL,
+                                    SUPERIOR_MANA_OIL,
+                                    LESSER_MANA_OIL,
+                                    MINOR_MANA_OIL,
+                                    BRILLIANT_WIZARD_OIL,
+                                    SUPERIOR_WIZARD_OIL,
+                                    WIZARD_OIL,
+                                    LESSER_WIZARD_OIL,
+                                    MINOR_WIZARD_OIL,
+                                    ADAMANTITE_SHARPENING_STONE,
+                                    FEL_SHARPENING_STONE,
+                                    DENSE_SHARPENING_STONE,
+                                    SOLID_SHARPENING_STONE,
+                                    HEAVY_SHARPENING_STONE,
+                                    COARSE_SHARPENING_STONE,
+                                    ROUGH_SHARPENING_STONE,
+                                    ADAMANTITE_WEIGHTSTONE,
+                                    FEL_WEIGHTSTONE,
+                                    DENSE_WEIGHTSTONE,
+                                    SOLID_WEIGHTSTONE,
+                                    HEAVY_WEIGHTSTONE,
+                                    COARSE_WEIGHTSTONE,
+                                    ROUGH_WEIGHTSTONE,
+                                    INSTANT_POISON_IX,
+                                    INSTANT_POISON_VIII,
+                                    INSTANT_POISON_VII,
+                                    INSTANT_POISON_VI,
+                                    INSTANT_POISON_V,
+                                    INSTANT_POISON_IV,
+                                    INSTANT_POISON_III,
+                                    INSTANT_POISON_II,
+                                    INSTANT_POISON,
+                                    DEADLY_POISON_IX,
+                                    DEADLY_POISON_VIII,
+                                    DEADLY_POISON_VII,
+                                    DEADLY_POISON_VI,
+                                    DEADLY_POISON_V,
+                                    DEADLY_POISON_IV,
+                                    DEADLY_POISON_III,
+                                    DEADLY_POISON_II,
+                                    DEADLY_POISON};
 
     for (Item* item : items)
     {
@@ -4936,9 +4971,12 @@ void PlayerbotFactory::CleanupConsumables() // remove old consumables as part of
         bot->DestroyItem(item->GetBagSlot(), item->GetSlot(), true);
 }
 
-void PlayerbotFactory::InitGlyphs(bool increment)
+void PlayerbotFactory::InitGlyphs(bool increment, bool fixture)
 {
     bot->InitGlyphsForLevel();
+    if (!fixture && !Upkeep::Granted(bot, UpkeepKind::Glyph))
+        return;
+
     if (!increment && botAI &&
         botAI->GetAiObjectContext()->GetValue<bool>("custom_glyphs")->Get())
         return;   // // Added for custom Glyphs - custom glyphs flag test
@@ -5138,7 +5176,7 @@ void PlayerbotFactory::InitGlyphs(bool increment)
     if (bot->getClass() == CLASS_DRUID)
     {
         // Cat PvE (spec index 3): If the bot is Feral spec, level 20 or higher, and does NOT have the Thick Hide talent
-        if (tab == DRUID_TAB_FERAL && bot->GetLevel() >= 20 && !bot->HasAura(SPELL_DRUID_THICK_HIDE))
+        if (tab == DRUID_TAB_FERAL && druid::PlaysCat(bot))
             tab = 3;
         // Balance PvP (spec index 4): If the bot has the Owlkin Frenzy talent
         else if (bot->HasAura(SPELL_OWLKIN_FRENZY))

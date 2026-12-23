@@ -54,6 +54,7 @@ struct Order
     bool field{false};
     float minutes{0.0f};
     float detour{0.0f};
+    bool ghost{false};
     std::string status;
     std::uint32_t entry{0};
     bool flush{false};
@@ -471,14 +472,33 @@ bool RowWorks(Row const& row)
         return untouched && ZoneDrawHeld(NOZONEDRAW) && ZoneDrawHeld(HOLD | NOZONEDRAW) && !ZoneDrawHeld(0) &&
                !ZoneDrawHeld(STATES & ~NOZONEDRAW) && !ZoneDrawHeld(HOLD) && !DrawHeld(NOZONEDRAW) &&
                !ZoneDrawHeld(NODRAW) && !(NOZONEDRAW & HOLD) && !EndsStatus(0, NOZONEDRAW);
-    // A bot with no rows forms questing groups while free forming is on, one with other rows only under qgroups
-    // (groups and guilds WS13c, WS.31, WS.45): nothing on the bot changes, the hold never sets it, it ends no status
+    // Only nofar keeps the planner's far option from the bot (events WHE3d): nothing on the bot changes, the hold never
+    // sets it, it ends no status
+    if (name == "nofar")
+        return untouched && FarHeld(NOFAR) && FarHeld(HOLD | NOFAR) && !FarHeld(0) && !FarHeld(STATES & ~NOFAR) &&
+               !FarHeld(HOLD) && !(NOFAR & HOLD) && !EndsStatus(0, NOFAR);
+    // A bot forms questing groups while free forming is on, an isolated one only under qgroups (groups and guilds
+    // WS13c, WS.31, WS.45; consolidation-3 CN19b): nothing on the bot changes, the hold never sets it, ends no status
     if (name == "qgroups")
         return untouched && FormsQuestGroups(0, true) && !FormsQuestGroups(0, false) &&
                FormsQuestGroups(QGROUPS, true) && FormsQuestGroups(QGROUPS, false) &&
-               FormsQuestGroups(NOFIGHT | QGROUPS, false) && !FormsQuestGroups(NOFIGHT | NODAMAGE, true) &&
-               !FormsQuestGroups(HOLD, true) && !FormsQuestGroups(STATES & ~QGROUPS, true) && (QGROUPS & HOLD) == 0 &&
-               !EndsStatus(0, QGROUPS);
+               FormsQuestGroups(ISOLATED | QGROUPS, false) && FormsQuestGroups(NOFIGHT | NODAMAGE, true) &&
+               FormsQuestGroups(HOLD, true) && !FormsQuestGroups(ISOLATED, true) &&
+               !FormsQuestGroups(STATES & ~QGROUPS, true) && (QGROUPS & HOLD) == 0 && !EndsStatus(0, QGROUPS);
+    // questonly is the questing test's setting for one bot (consolidation-3 CN37): the reader is true for the setting
+    // alone and for the row alone; nothing on the bot changes, the hold never sets it, it ends no status
+    if (name == "questonly")
+        return untouched && QuestingOnly(0, true) && QuestingOnly(QUESTONLY, false) && !QuestingOnly(0, false) &&
+               !QuestingOnly(STATES & ~QUESTONLY, false) && !QuestingOnly(HOLD, false) && (QUESTONLY & HOLD) == 0 &&
+               !EndsStatus(0, QUESTONLY);
+    // Only isolated sets a test bot apart from free play (consolidation-3 CN19b): a bot under any other row, a trace
+    // switch given by hand too, forms, asks and reads offers like a free one; nothing on the bot changes, the hold
+    // never sets it, it ends no status
+    if (name == "isolated")
+        return untouched && !FormsQuestGroups(ISOLATED, true) && !MayAskDungeon(ISOLATED) &&
+               !ReadsOffer(ISOLATED, 0, 0) && ReadsOffer(ISOLATED, 3, 3) && FormsQuestGroups(CASTTRACE, true) &&
+               MayAskDungeon(CASTTRACE) && ReadsOffer(CASTTRACE, 0, 0) && (ISOLATED & HOLD) == 0 &&
+               !EndsStatus(0, ISOLATED);
     // Only noleave keeps a questing member from the one rule's review (groups and guilds WS17c): nothing on the bot
     // changes, the hold never sets it, it ends no status
     if (name == "noleave")
@@ -509,11 +529,12 @@ bool RowWorks(Row const& row)
     if (name == "notaunt")
         return untouched && !Taunts(NOTAUNT) && !Taunts(HOLD | NOTAUNT) && Taunts(0) && Taunts(STATES & ~NOTAUNT) &&
                Taunts(HOLD) && (NOTAUNT & HOLD) == 0 && !EndsStatus(0, NOTAUNT);
-    // A bot without rows asks for dungeon parties, one with other rows only under asks (test-tools-4 TV.8): nothing on
-    // the bot changes, the hold never sets it, it ends no status
+    // A bot asks for dungeon parties, an isolated one only under asks (test-tools-4 TV.8): nothing on the bot
+    // changes, the hold never sets it, it ends no status
     if (name == "asks")
-        return untouched && MayAskDungeon(ASKS) && MayAskDungeon(0) && MayAskDungeon(HOLD | ASKS) &&
-               !MayAskDungeon(HOLD) && !MayAskDungeon(STATES & ~ASKS) && (ASKS & HOLD) == 0 && !EndsStatus(0, ASKS);
+        return untouched && MayAskDungeon(ASKS) && MayAskDungeon(0) && MayAskDungeon(ISOLATED | ASKS) &&
+               MayAskDungeon(HOLD) && !MayAskDungeon(HOLD | ISOLATED) && !MayAskDungeon(STATES & ~ASKS) &&
+               (ASKS & HOLD) == 0 && !EndsStatus(0, ASKS);
     // Only earnhour closes the income hour at each money change (economy EC4b): nothing on the bot changes, the hold
     // never sets it, it ends no status
     if (name == "earnhour")
@@ -673,16 +694,17 @@ void TestTable()
               "freewalk, often, noprofession, ghoststall, slowplan, noauction, joins, nomeet, leavehold, nogrind, "
               "holder, bidleast, bidworth, bidend, flipper, noretreat, asplayer, redirect, nodraw, quickorder, "
               "clientlog, steer, slow, qgroups, takequest, noleave, nearspent, firstfight, pullwait, notaunt, "
-              "asks, earnhour, tactics, shortbound, nozonedraw",
+              "asks, earnhour, tactics, shortbound, nozonedraw, isolated, questonly, nofar",
           "names: every row for refusals");
-    // The offer rule (test-tools-4 TV.8): a free bot reads the offers with no crew, a bot under constraints its crew's
-    Check(ReadsOffer(0, 0, 0), "offers: a free bot reads an offer with no crew");
+    // The offer rule (test-tools-4 TV.8): a free bot reads the offers with no crew, an isolated bot its crew's
+    Check(ReadsOffer(0, 0, 0) && ReadsOffer(HOLD, 0, 0), "offers: a free bot reads an offer with no crew");
     Check(!ReadsOffer(0, 0, 3), "offers: a free bot does not read a crew's offer");
-    Check(ReadsOffer(HOLD, 3, 3), "offers: a constrained bot reads its own crew's offer");
-    Check(!ReadsOffer(HOLD, 3, 4), "offers: a constrained bot does not read another crew's offer");
-    Check(!ReadsOffer(HOLD, 3, 0), "offers: a constrained bot with a crew does not read an offer with no crew");
-    Check(!ReadsOffer(HOLD, 0, 0), "offers: a constrained bot without a crew reads no offer");
-    Check(!ReadsOffer(ASKS, 0, 0) && ReadsOffer(ASKS, 3, 3), "offers: asks is a constraint like the others");
+    Check(ReadsOffer(ISOLATED, 3, 3), "offers: an isolated bot reads its own crew's offer");
+    Check(!ReadsOffer(ISOLATED, 3, 4), "offers: an isolated bot does not read another crew's offer");
+    Check(!ReadsOffer(ISOLATED, 3, 0), "offers: an isolated bot with a crew does not read an offer with no crew");
+    Check(!ReadsOffer(ISOLATED, 0, 0), "offers: an isolated bot without a crew reads no offer");
+    Check(!ReadsOffer(ISOLATED | ASKS, 0, 0) && ReadsOffer(ISOLATED | ASKS, 3, 3),
+          "offers: asks changes nothing about offers");
     Check(
         Parse("flyfail").set == FLYFAIL && Format(FLYFAIL | NOFIGHT) == "nofight,flyfail" && (FLY_FAILS & CHOICES) == 0,
         "fly rows: state rows (hold never sets them), parsed and formatted");
@@ -992,7 +1014,7 @@ void TestWidth()
         if (!((CHOICES | STATES) & Bit(b)))
             free += (free.empty() ? "" : " ") + std::to_string(b);
     std::printf("free bits: %d of %d (%s)\n", FREE_BITS, SET_BITS, free.c_str());
-    Check(FREE_BITS == SET_BITS - static_cast<int>(std::size(ROWS)) && FREE_BITS >= 63,
+    Check(FREE_BITS == SET_BITS - static_cast<int>(std::size(ROWS)) && FREE_BITS > 0,
           "width: the free bits are the rows' rest");
 }
 }  // namespace

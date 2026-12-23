@@ -23,7 +23,6 @@
 #include "ArenaDrink.h"
 #include "ArenaFocus.h"
 #include "ArenaInterrupt.h"
-#include "ArenaInterruptSim.h"
 #include "ArenaInterruptSpells.h"
 #include "ArenaJump.h"
 #include "ArenaKite.h"
@@ -56,7 +55,6 @@
 #include "SkillGrowth.h"
 #include "SpellAuras.h"
 #include "StringConvert.h"
-#include "TacticChecks.h"
 #include "TacticGate.h"
 #include "ThreadCheck.h"
 #include "Timer.h"
@@ -606,10 +604,6 @@ void RunInterruptSelftest(ChatHandler* handler)
     state.Take(400).Guid = 7;
     state.Slots[3].SeenMs = 400;
     check(&state.Take(5000) == &state.Slots[0], "a full table gives up the slot asked longest ago");
-
-    // G5c-c: the hold policy and its fight model (ArenaInterruptSim.h)
-    ArenaInterruptSim::RunHoldSelftest(check, [handler](std::string const& line)
-                                       { handler->PSendSysMessage("TACTICS selftest interrupt: {}", line); });
 
     handler->PSendSysMessage("TACTICS selftest interrupt: {} ({} checks, {} failed)", failures ? "FAIL" : "PASS",
                              checks, failures);
@@ -1969,7 +1963,8 @@ void RunCcSelftest(ChatHandler* handler)
     {
         bool const spells = CcOldActionName("polymorph", true) && CcOldActionName("cyclone", true) &&
                             CcOldActionName("hibernate", true) && CcOldActionName("entangling roots", true) &&
-                            CcOldActionName("fear", true) && CcOldActionName("banish", true);
+                            CcOldActionName("fear", true) && CcOldActionName("banish", true) &&
+                            CcOldActionName("repentance", true);
         check(spells, "a crowd control spell action of the old cc strategies is not muted");
         check(CcOldActionName("scare beast", false) && CcOldActionName("freezing trap", false),
               "the hunter's scare beast or freezing trap action is not muted");
@@ -1978,9 +1973,8 @@ void RunCcSelftest(ChatHandler* handler)
               "a spell-named action that is no crowd control class is muted");
         check(!CcOldActionName("cyclone on cc", true) && !CcOldActionName("fear on cc", true) &&
                   !CcOldActionName("scare beast on cc", true) && !CcOldActionName("scare beast on cc", false) &&
-                  !CcOldActionName("sap", true) && !CcOldActionName("repentance", true) &&
-                  !CcOldActionName("shackle undead", true),
-              "a creator name or a rotation CC (sap, repentance, shackle) is muted");
+                  !CcOldActionName("sap", true) && !CcOldActionName("shackle undead", true),
+              "a creator name or a rotation CC (sap, shackle) is muted");
     }
 
     handler->PSendSysMessage("TACTICS selftest cc: {} ({} checks, {} failed)", failures ? "FAIL" : "PASS", checks,
@@ -1995,11 +1989,6 @@ struct ServerTacticSuite
 
 constexpr std::array<ServerTacticSuite, 3> SERVER_TACTIC_SUITES = {
     {{"scope", RunScopeSelftest}, {"cc", RunCcSelftest}, {"interrupt", RunInterruptSelftest}}};
-
-// The gate suite reads BotProfileMgr's percentile math (BotProfileMgr.cpp), which the offline test does not link
-constexpr std::array<TacticSuite, 1> SERVER_PURE_TACTIC_SUITES = {
-    {{"gate",
-      [](TacticCheck const& check, TacticSay const& say, TacticSuiteInputs const&) { RunGateChecks(check, say); }}}};
 
 }  // namespace
 
@@ -2641,18 +2630,6 @@ bool TacticCommands::HandleSelftestCommand(ChatHandler* handler, char const* arg
         known += std::string(", ") + suite.Name;
     }
 
-    for (TacticSuite const& suite : SERVER_PURE_TACTIC_SUITES)
-    {
-        found = found || name == suite.Name;
-        known += std::string(", ") + suite.Name;
-    }
-
-    for (TacticSuite const& suite : TACTIC_SUITES)
-    {
-        found = found || name == suite.Name;
-        known += std::string(", ") + suite.Name;
-    }
-
     if (!found)
     {
         handler->PSendSysMessage("No tactics selftest '{}'. Known: {}", name, known);
@@ -2663,22 +2640,6 @@ bool TacticCommands::HandleSelftestCommand(ChatHandler* handler, char const* arg
     {
         if (all || name == suite.Name)
             suite.Run(handler);
-    }
-
-    TacticSuiteInputs inputs;
-    inputs.Reaction = sPlayerbotAIConfig.NaturalReaction;
-    inputs.CurveExponent = sPlayerbotAIConfig.SkillGate.CurveExponent;
-    auto const print = [handler](std::string const& line) { handler->PSendSysMessage("{}", line); };
-    for (TacticSuite const& suite : SERVER_PURE_TACTIC_SUITES)
-    {
-        if (all || name == suite.Name)
-            RunTacticSuite(suite, inputs, print);
-    }
-
-    for (TacticSuite const& suite : TACTIC_SUITES)
-    {
-        if (all || name == suite.Name)
-            RunTacticSuite(suite, inputs, print);
     }
 
     return true;

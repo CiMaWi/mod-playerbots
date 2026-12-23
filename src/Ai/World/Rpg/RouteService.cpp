@@ -6,6 +6,8 @@
 
 #include "RouteService.h"
 
+#include <chrono>
+
 #include "BattlefieldMgr.h"
 #include "BotTraitMgr.h"
 #include "CheckMountStateAction.h"
@@ -149,6 +151,20 @@ Params ConfiguredParams()
     // Null until the flight maps are built: no fly legs meanwhile
     params.flightMaps = Planner::FlightMapsReady() ? Planner::FlightMaps() : nullptr;
     return params;
+}
+
+Result SearchNow(Player const* bot, Point const& goal, char const* perfRow)
+{
+    auto const started = std::chrono::steady_clock::now();
+    Request const request(FillSnapshot(bot, 0), goal);
+    std::shared_ptr<StuckEdges const> const stuck = StuckBook::Instance().Current();
+    Params params = ConfiguredParams();
+    params.flightMaps = nullptr;
+    Result result = Search(TravelGraph::Instance(), request, *stuck, params);
+    auto const us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started);
+    if (PerformanceData* row = sPerfMonitor.acquire(PERF_MON_TOTAL, perfRow))
+        row->Record(static_cast<uint64>(std::max<long long>(us.count(), 0)));
+    return result;
 }
 
 void StartRouteService()

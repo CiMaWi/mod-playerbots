@@ -17,6 +17,7 @@
 #include "Awareness.h"
 #include "BankCommands.h"
 #include "BattleGroundTactics.h"
+#include "BotCircleMgr.h"
 #include "BotPastMgr.h"
 #include "BotProfessionMgr.h"
 #include "BotProfileMgr.h"
@@ -53,6 +54,7 @@
 #include "NaturalTrace.h"
 #include "ObjectiveBoard.h"
 #include "PerfMonitor.h"
+#include "PictureCommand.h"
 #include "PlannerCommands.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -107,6 +109,8 @@ public:
             {"status", TestPlayerMgr::HandleStatusCommand, SEC_GAMEMASTER, Console::Yes},
             {"whisper", TestPlayerMgr::HandleWhisperCommand, SEC_GAMEMASTER, Console::Yes},
             {"party", TestPlayerMgr::HandlePartyCommand, SEC_GAMEMASTER, Console::Yes},
+            {"guild", TestPlayerMgr::HandleGuildChatCommand, SEC_GAMEMASTER, Console::Yes},
+            {"channel", TestPlayerMgr::HandleChannelCommand, SEC_GAMEMASTER, Console::Yes},
             {"group", TestPlayerMgr::HandleGroupCommand, SEC_GAMEMASTER, Console::Yes},
             {"invite", TestPlayerMgr::HandleInviteCommand, SEC_GAMEMASTER, Console::Yes},
             {"leave", TestPlayerMgr::HandleLeaveCommand, SEC_GAMEMASTER, Console::Yes},
@@ -323,6 +327,8 @@ public:
             {"professions", BotProfessionMgr::HandleProfessionsCommand, SEC_PLAYER, Console::Yes},
             {"record", BotRecordMgr::HandleRecordCommand, SEC_GAMEMASTER, Console::Yes},
             {"past", BotPastMgr::HandlePastCommand, SEC_GAMEMASTER, Console::Yes},
+            // Shows are read-only; set and clear check for a game master themselves
+            {"circle", BotCircleMgr::HandleCircleCommand, SEC_PLAYER, Console::Yes},
             {"acquaintances", AcquaintanceMgr::HandleCommand, SEC_GAMEMASTER, Console::Yes},
             {"friends", playerbotsFriendsCommandTable},
             {"debug", playerbotsDebugCommandTable},
@@ -353,6 +359,8 @@ public:
             {"testcast", TestCaster::HandleCastCommand, SEC_GAMEMASTER, Console::Yes},
             {"testhurt", TestCaster::HandleHurtCommand, SEC_GAMEMASTER, Console::Yes},
             {"testkill", TestCaster::HandleKillCommand, SEC_GAMEMASTER, Console::Yes},
+            // Class matchups VM4: what a bot saw of an enemy player (read only)
+            {"picture", PictureCommand::HandleCommand, SEC_PLAYER, Console::Yes},
             {"item", playerbotsItemCommandTable},
             {"auction", playerbotsAuctionCommandTable},
             {"group", playerbotsGroupCommandTable},

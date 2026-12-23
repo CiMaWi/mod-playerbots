@@ -113,24 +113,19 @@ struct QuestGroupBoard::Published
     std::vector<std::vector<SharedFrom>> sharedFrom;
     // WS13b: the members away when its job was asked (bit i: roster[i]); a wait: the away members with work at the
     // first stop while no present member has any there (0: no wait), and that stop; moved: the job left the members
-    // waited for out. Set at the publish: the entry's counts of waits and moves so far and its last wait's stop and
-    // members waited for, so a member that took no plan of a wait or of its move still writes each once
+    // waited for out
     uint8 away = 0;
     uint32 wait = 0;
     uint32 waitNode = 0;
     bool moved = false;
-    uint32 waits = 0;
-    uint32 moves = 0;
-    uint32 lastWaitNode = 0;
-    uint32 lastWaitCount = 0;
+    // Set at the publish: the newest of the group's events (Entry::events), so a member that took no plan of a wait, of
+    // its move or of a stop's end still writes each once
+    uint32 events = 0;
     // WS17c: whether a present member, and an away one, has own work at its first stop (the hold's facts), the clocks
-    // its job read; set at the publish: the group's count of held stops over, the last one's node and its StopEnd code
+    // its job read
     bool presentWork = false;
     bool awayWork = false;
     Planner::QuestGroupRules::Tuning tuning;
-    uint32 stopEnds = 0;
-    uint32 lastEndNode = 0;
-    uint8 lastEndCode = 0;
     // WS17c (a test fact, `qgroup check gaveway`): the stop held when its job was asked, when the plan's first stop is
     // another while a member's own orders still lead there later (GroupRoute::Build keeps a listed held stop first)
     uint32 gaveWay = 0;
@@ -162,40 +157,18 @@ struct QuestGroupBoard::State
         bool shareAsked = false;  // ShareWaiting asked its plan for a newer share; the next Write clears it
         // WS13b: `away` by the board's view, `awaySince` (getMSTime, 0: present; WS13c's leave reads it) and whether
         // a wait for it ended (`waitedOut`: the plan moved on, left out of the jobs until it is back): AwayMarks
-        // WS17f (WS.50): its party wait at the held stop began then (getMSTime, never 0; 0: none), and whether such a
-        // wait marked it away (missing at the spot): left out of the side until its look reaches the spot or the stop
-        // ends (Member::away in the jobs; the members' views of who is away do not clear it)
-        uint32 partyWaitMs = 0;
-        bool partyAway = false;
-        // WS18h: its rest wait at the stop `restNode` (QuestGroupRules::RestStepOf; a new stop starts clean)
-        Planner::QuestGroupRules::RestWait restWait;
-        uint32 restNode = 0;
-        // WS19a (WS.71): its place of the held stop at `placeNode` as its last empty look at the spot read it
-        // (MoveSpotOn); cleared with the stop and a new roster
-        std::vector<Planner::QuestFieldExec::PlaceNode> place;
-        uint32 placeNode = 0;
-        // The plan its newest job read: whether it held a share of it, the group's counts of waits and moves then,
-        // the last wait's stop and members waited for, and whether the member was away in it; the counts it wrote
-        // its rows for (a member away in a wait, or waited for at a move, writes none for them)
+        // The plan its newest job read: whether it held a share of it, whether the member was away in it and the
+        // group's events then (Published::events); the event it wrote its rows up to
         bool shared = false;
-        uint32 askedWaits = 0;
-        uint32 askedMoves = 0;
-        uint32 askedWaitNode = 0;
-        uint32 askedWaitCount = 0;
         bool askedAway = false;
-        uint32 heldWaits = 0;
-        uint32 heldMoves = 0;
-        // WS17c: the stop ends as its newest job read them (count, the last one's node and code) and the count it wrote
-        // its `stop_over` rows for (a member away at an end writes none for it)
-        uint32 askedEnds = 0;
-        uint32 askedEndNode = 0;
-        uint8 askedEndCode = 0;
-        uint32 heldEnds = 0;
+        uint32 askedEvents = 0;
+        uint32 heldEvents = 0;
         // WS13c: its first write (getMSTime, never 0): a goal started since was chosen as a member; the review its
         // break asked (the entry's inputSeq then, 0: none), whether its last write was at a break (a break asks one
         // review, however many writes it takes to plan it), and a leave said (it says nothing more)
         uint32 since = 0;
         uint64 reviewSeq = 0;
+        uint32 killedMs = 0;  // PY15c: the group's last kill that began a leave wait (QuestGroupRules::KillStamp)
         bool atBreak = false;
         bool leaving = false;
         bool companyNo = false;  // groups-2 GR16d: a company member's last review found it the leaver (CompanyReview)
@@ -209,6 +182,55 @@ struct QuestGroupBoard::State
         uint64 writtenKey = 0;
         uint64 noOptionsKey = 0;
         bool noOptionsAsked = false;
+    };
+    // A member's part of the group's held stop. Over (the stop's end, a new roster) drops or keeps each field:
+    struct MemberAtStop
+    {
+        // Dropped, WS17f (WS.50): its party wait began then (getMSTime, never 0; 0: none)
+        uint32 partyWaitMs = 0;
+        // Dropped: such a wait marked it away (missing at the spot): left out of the side until its look reaches the
+        // spot or the stop ends (Member::away in the jobs; the members' views of who is away do not clear it)
+        bool partyAway = false;
+        // Kept, WS18h: its rest wait at the stop `restNode` (QuestGroupRules::RestStepOf; another node starts it clean)
+        Planner::QuestGroupRules::RestWait restWait;
+        // Kept: the key of `restWait`
+        uint32 restNode = 0;
+        // Dropped, WS19a (WS.71): its place of the stop at `placeNode` as its last empty look at the spot read it
+        // (MoveSpotOn)
+        std::vector<Planner::QuestFieldExec::PlaceNode> place;
+        // Dropped: the key of `place`
+        uint32 placeNode = 0;
+
+        void Over()
+        {
+            partyWaitMs = 0;
+            partyAway = false;
+            place.clear();
+            placeNode = 0;
+        }
+    };
+    // Groups and guilds WS17c (WS.48): what the group knows of its held stop. The counts that outlive a stop are the
+    // entry's
+    struct HeldStop
+    {
+        // Kept, it ends its stop itself: the stop, its wait's clock and the stop it left (shut in every member's memory
+        // until the next stop is over); a new roster resets it
+        Planner::QuestGroupRules::Hold hold;
+        // Dropped, WS17f (WS.49): the point the group works the stop around, set by the first member to arrive, moved
+        // only while idle
+        Planner::QuestFieldExec::Spot spot;
+        // Kept until the next stop is taken (Publish), WS18h (WS.66): the stop's order when the hold took it as a far
+        // stop (the group's trip); the jobs lead there while it is held and a present member is short of it
+        std::optional<Planner::QuestOrder> heldFar;
+        // Kept, each with its own Over; one goes with its member of the entry
+        std::unordered_map<uint64, MemberAtStop> members;
+
+        void Over()
+        {
+            spot.Clear();
+            for (auto& [guid, mate] : members)
+                mate.Over();
+        }
     };
     // WS13d: a share the group's published plan names, waiting for holder and recipient to stand together
     struct PendingShare
@@ -231,39 +253,33 @@ struct QuestGroupBoard::State
         uint32 failed = 0;         // builds that gave no plan (members on two maps, data not ready)
         float followReach = 0.0f;  // groups-2 GR20: the person's pin reach since it asked to be followed; 0: tuning
         std::shared_ptr<Published const> published;
-        // WS13b: who is away (bit i: roster[i]); the count of waits and the last one's stop; `moving`: the wait lasted
-        // WaitSeconds (the hold's `waited`), the next plan leaves the members waited for out
+        // WS13b: who is away (bit i: roster[i]); the count of waits; `moving`: the wait lasted WaitSeconds (the hold's
+        // `waited`), the next plan leaves the members waited for out
         uint8 away = 0;
         uint32 waits = 0;
-        uint32 moves = 0;
-        uint32 waitCount = 0;  // the last wait's members waited for
-        uint32 waitNode = 0;
         bool moving = false;
-        // Groups and guilds WS17c (WS.48): the group's held stop, its wait's clock and the stop it left (shut in every
-        // member's memory until the next stop is over); the count of stops over, the last one's node and StopEnd code
-        Planner::QuestGroupRules::Hold hold;
+        // Groups and guilds WS17c (WS.48): the group's held stop; the count of stops over and the last one's node
+        HeldStop stop;
         uint32 stopEnds = 0;
         uint32 endNode = 0;
-        uint8 endCode = 0;
         uint32 gaveWay = 0;  // the plans that moved the held stop off the front with own work there (never reset)
         uint32 endMs = 0;    // when the last stop ended (getMSTime, never 0)
         // WS18g: the service place a member's trip failed at (creature entry) and the stopEnds count then: left out
         // of the plans until the next held stop is over
         uint32 serviceLeft = 0;
         uint32 serviceLeftEnds = 0;
-        // WS18h (WS.66): the order of the held stop when the hold took it as a far stop (the group's trip); the jobs
-        // lead there while it is held and a present member is short of it
-        std::optional<Planner::QuestOrder> heldFar;
-        // WS17f (WS.49): the point the group works its held stop around, set by the first member to arrive, moved
-        // only while idle; cleared with the stop (EndStop) and a new roster
-        Planner::QuestFieldExec::Spot spot;
+        // The stops over, waits and moves its members write rows for, each at its next take (Taken)
+        Planner::QuestGroupRules::GroupEvents events;
         // WS20f2 (WS.84): the group's purpose asker (characters.guid, the members' writes name it) and whether a plan
         // was no plan: the group's end is asked once (Update ends its purpose)
         uint32 asker = 0;
         bool ending = false;
 
         // Groups-2 GR26b: the map of the group's stop; none before its first plan
-        std::optional<uint32> StopMap() const { return hold.StopMap(published ? published->stopMap : std::nullopt); }
+        std::optional<uint32> StopMap() const
+        {
+            return stop.hold.StopMap(published ? published->stopMap : std::nullopt);
+        }
     };
 
     // WS17c: the hold's answer. A stop over is written as `stop_over` by every present member at its next take (a
@@ -274,34 +290,24 @@ struct QuestGroupBoard::State
     {
         if (change.ended == Planner::QuestGroupRules::StopEnd::None)
             return;
-        entry.spot.Clear();
-        for (auto& [guid, mate] : entry.members)
-        {
-            mate.partyWaitMs = 0;
-            mate.partyAway = false;
-            mate.place.clear();
-            mate.placeNode = 0;
-        }
+        entry.stop.Over();
         ++entry.stopEnds;
         entry.endMs = std::max<uint32>(getMSTime(), 1);
         entry.endNode = change.endedNode;
-        entry.endCode = static_cast<uint8>(change.ended);
         if (replan)
             ++entry.inputSeq;
         bool const waited = change.ended == Planner::QuestGroupRules::StopEnd::Waited;
         if (waited)
             entry.moving = true;
+        std::vector<uint64> away;
         for (auto& [guid, mate] : entry.members)
             if (mate.away)
             {
-                mate.heldEnds = entry.stopEnds;
+                away.push_back(guid);
                 if (waited)
-                {
                     mate.waitedOut = true;
-                    mate.heldWaits = entry.waits;
-                    mate.heldMoves = entry.moves + 1;
-                }
             }
+        entry.events.StopOver(change.endedNode, change.ended, away);
     }
 
     // WS17f: the member's entry and own state (`own`), under `mutex`; null: none
@@ -320,9 +326,9 @@ struct QuestGroupBoard::State
     void ReleaseSpot(Entry& entry, uint64 member, uint64 causer)
     {
         uint32 const now = getMSTime();
-        bool const busy = !entry.spot.Idle(now);
-        entry.spot.Release(member);
-        if (busy && entry.spot.Idle(now))
+        bool const busy = !entry.stop.spot.Idle(now);
+        entry.stop.spot.Release(member);
+        if (busy && entry.stop.spot.Idle(now))
             MarkWork(entry, causer);
     }
     // A member that leaves the entry takes its mark with it

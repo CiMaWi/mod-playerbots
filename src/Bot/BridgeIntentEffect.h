@@ -38,30 +38,26 @@ namespace PlayerbotBridge
 // answer to the group's open ready check, LeaveGroup (leave_group) the bot leaves its group. With a counterpart
 // (LC16e): JoinGroup (join_group) the bot joins the partner's group, ShareQuest (share_quest) shares a quest of its
 // log with its group, AcceptQuest (accept_quest) takes the quest a group member shared with it, by the quest log's own
-// accept rule (LC33). The fight verbs (LC17a): Attack (attack) an enemy creature by name, any the bot sees
-// (AttackOwnTarget is the old form's own-target attack, out of the catalogue); Pull (pull) one creature near the bot's
-// group, by its tank or a ranged attacker. Cast (cast, LC17b) a helpful spell of the bot's own on a friend by name, or
-// on itself. UseItem (use_item, WI10a) an item the bot wears or carries, on itself or on a unit by name, through the
-// item-use framework (ItemUse::Use, caller ability); a refusal is the framework's cause, collapsed onto these values.
-// The wish verbs (groups-2 GR16, GR.9): WishHold (wish_hold) the person asks a company member to wait with the wish it
-// said, WishGo (wish_go) the person agrees to it (CompanyWishes::Board::Answer); NoWish when it has said none now.
-// TakeSeat (take_seat, groups-2 GR19b) the person takes the seat the bot's assembly offered it (AssemblyMgr::TakeSeat):
-// GroupFull when no open slot takes it, Over when the request ended, NoOffer when it offered the person none.
-// GroupAim (group_aim, groups-2 GR20) the person names what its company is for, questing or an elite quest of the
-// bot's log (GroupPurposeMgr::SetAim): NoCompany when the bot's group holds none, NotWithYou when another owns it.
+// accept rule (LC33). The fight verbs (LC17a): Attack (attack) an enemy creature by name, any the bot sees;
+// Pull (pull) one creature near the bot's group, by its tank or a ranged attacker. Cast (cast, LC17b) a helpful spell
+// of the bot's own on a friend by name, or on itself. UseItem (use_item, WI10a) an item the bot wears or carries, on
+// itself or on a unit by name, through the item-use framework (ItemUse::Use, caller ability); a refusal is the
+// framework's cause, collapsed onto these values. The wish verbs (groups-2 GR16, GR.9): WishHold (wish_hold) the person
+// asks a company member to wait with the wish it said, WishGo (wish_go) the person agrees to it
+// (CompanyWishes::Board::Answer); NoWish when it has said none now. TakeSeat (take_seat, groups-2 GR19b) the person
+// takes the seat the bot's assembly offered it (AssemblyMgr::TakeSeat): GroupFull when no open slot takes it, Over when
+// the request ended, NoOffer when it offered the person none. GroupAim (group_aim, groups-2 GR20) the person names what
+// its company is for, questing or an elite quest of the bot's log (GroupPurposeMgr::SetAim): NoCompany when the bot's
+// group holds none, NotWithYou when another owns it.
 enum class Intent : uint8_t
 {
     Follow,
     Stay,
     Flee,
-    Regroup,
-    AttackOwnTarget,
     Pull,
     Mark,
     FocusHealing,
-    AssignRole,
     Formation,
-    DungeonClear,
     GoTo,
     Quest,
     Errands,
@@ -137,7 +133,10 @@ enum class Refusal : uint8_t
     QuestGivenUp,      // the bot gave it up before.
     QuestImpossible,   // listed as one no bot can finish.
     QuestOutranked,    // green while enough yellow quests wait.
-    QuestAbroad        // of another race's start zone.
+    QuestAbroad,       // of another race's start zone.
+    // LC29a: the partner is a bot and the act is no speech (PartnerRefusal). The catalogue lists it for every
+    // such act; no row names it.
+    OnlyTalk
 };
 
 // Formation only: the wire shapes, mapped to playerbots formations (close -> near, spread -> far, line -> line).
@@ -199,6 +198,15 @@ constexpr uint64_t StepScope(Intent operation, Result result, uint64_t scope, ui
     return operation == Intent::JoinGroup && result == Result::Applied ? botGroup : scope;
 }
 
+// LC.3: the acts that are speech. A new verb is none until it is named here.
+constexpr bool IsSpeech(Intent operation) { return operation == Intent::Emote; }
+
+// LC29a: whether the partner may ask for the act: a person (IsPersonPlayer) for any, a bot for speech only.
+constexpr Refusal PartnerRefusal(Intent operation, bool person)
+{
+    return person || IsSpeech(operation) ? Refusal::None : Refusal::OnlyTalk;
+}
+
 // Construct only on the stack in OllamaBotRandomChatter::OnUpdate, after MapMgr::Update joins its workers.
 // Friendship restricts ingress; that exact construction site remains a source-audited integration requirement.
 class PostMapJoin final
@@ -218,13 +226,10 @@ private:
 // check here. No order, game pointer, callback or phase scope is retained. Failed attempts must never be replayed.
 // DS.14: the bot acts as itself in a conversation with the partner (Order::Controller). Execute checks plausibility and
 // safety, never who leads the bot: the bot in the world, a bot, not in a battleground, not in flight, alive; the
-// partner online, allowed (PartnerAllowed) and of the bot's team; the captured group still the bot's; then each verb's
-// own rule (the goal verbs': Intent's list). why, when given, receives the reason of a Rejected result and None for
-// every other result. A unit, quest or place given by name is looked up only after the common and group rules and
-// then passes the same checks as an id. One step of the order below.
-Result Execute(PostMapJoin const& phase, Order const& order, std::function<bool()> const& authorize,
-               Refusal* why = nullptr);
-
+// partner online and of the bot's team; the captured group still the bot's; then PartnerRefusal and each verb's
+// own rule (the goal verbs': Intent's list). A unit, quest or place given by name is looked up only after the common
+// and group rules and then passes the same checks as an id.
+//
 // One order of 1 to MaxSteps steps for one bot and partner, run in order as one command: every step's shape and the
 // shared bot, partner, group and visibility distance are checked first, then authorize is called once; each step then
 // re-reads the facts, passes its own checks and writes its event. A step that is not Applied ends the order. The result

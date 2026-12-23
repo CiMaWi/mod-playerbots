@@ -627,6 +627,38 @@ void AreaLocks(GatherInput const& input)
     Check(outside && idx.FindZone(SILITHUS), "tier 2: no service behind the gate; the zone stays");
     Check(SameIndexes(idx, PlannerIndexes::Build(open)), "tier 2: the rest equals the build without the land behind");
 }
+// Planner-5 PY19: a neutral service that wanders far is no errand stop
+void FarWalkers()
+{
+    constexpr std::uint32_t TRADER = NpcFlag::VENDOR | NpcFlag::REPAIR;
+    auto walker = [](std::uint32_t entry, std::uint32_t flags, bool hostileToAlliance, float far)
+    {
+        SpawnRecord spawn = Spawn(MAP_A, 100.0f, 100.0f, entry, flags, ZONE_TOWN, AREA_TOWN);
+        spawn.answered = true;
+        spawn.hostileToAlliance = hostileToAlliance;
+        spawn.bagSlots = BAG_SLOTS;
+        spawn.pathFarYards = far;
+        return spawn;
+    };
+    GatherInput in;
+    in.spawns = {walker(1, TRADER, false, 380.0f), walker(2, TRADER, false, 86.0f), walker(3, TRADER, true, 699.0f),
+                 walker(4, TRADER | NpcFlag::QUESTGIVER, false, 380.0f)};
+    std::size_t const count = LeaveOutFarWalkers(in);
+    auto find = [&in](std::uint32_t entry) -> SpawnRecord const*
+    {
+        for (SpawnRecord const& spawn : in.spawns)
+            if (spawn.entry == entry)
+                return &spawn;
+        return nullptr;
+    };
+    Check(count == 2, "far walkers: the log counts 2");
+    Check(!find(1), "far walkers: neutral at 380 yd is out");
+    Check(find(2) && find(2)->npcFlags == TRADER, "far walkers: neutral at 86 yd stays");
+    Check(find(3) && find(3)->npcFlags == TRADER, "far walkers: one side's own at 699 yd stays");
+    SpawnRecord const* const giver = find(4);
+    Check(giver && giver->npcFlags == NpcFlag::QUESTGIVER && !giver->bagSlots,
+          "far walkers: a neutral quest giver stays as quest giver only");
+}
 }  // namespace
 
 int main()
@@ -645,6 +677,7 @@ int main()
     Locks(input);
     AreaLocks(input);
     GiverSides();
+    FarWalkers();
     std::vector<Nearby> const near = idx.Nearest(ServiceKind::Vendor, MAP_A, 100.0f, 100.0f, 10.0f, 3, NEAR_YARDS);
     std::printf("PLANNER indexes selftest: %zu services, %zu hubs, about %llu bytes; nearest vendor %.1f yd\n",
                 idx.services.size(), idx.hubs.size(), static_cast<unsigned long long>(idx.stats.estimatedBytes),

@@ -204,7 +204,7 @@ bool DeckMove(PlayerbotAI* botAI, Player& bot, HeldTrip* data, Transport const& 
     bool const found = path.CalculatePath(end.X, end.Y, end.Z, false);
     uint32 const type = path.GetPathType();
     Movement::PointsArray const& points = path.GetPath();
-    botAI->GetTravel().NoteMeshMove(MeshMove::Kind::Deck, type, MeshMove::LastStep(points));
+    botAI->GetTravel().NoteMeshMove(MeshMove::Kind::Deck, type);
     bool const normal = found && type == PATHFIND_NORMAL && points.size() > 1;
     // Where the path ends against the point asked for (both world points of this call's pose): a normal answer may lie
     // short of it, and then it is refused as no path is (WT.55)
@@ -498,6 +498,8 @@ void FillFollowers(Player* bot, TravelLegs::Trip const& trip, TravelLegs::Observ
     // A leader under the test row asplayer waits for no follower, as a player does not (PA170 design §8)
     PlayerbotAI* const leaderAI = GET_PLAYERBOT_AI(bot);
     if (leaderAI && TestConstraints::FollowedAsPlayer(leaderAI->testConstraints))
+        return;
+    if (!bot->IsAlive())  // nor does a ghost: its followers live and stay
         return;
     if (!seen.boardAt || trip.carLetGo || trip.passengerGuid ||
         (trip.boarding != TravelLegs::Boarding::Approach && trip.boarding != TravelLegs::Boarding::Wait))

@@ -102,6 +102,7 @@ public:
         creators["blast wave off cd"] = &MageTriggerFactoryInternal::blast_wave_off_cd;
         creators["blast wave off cd and medium aoe"] = &MageTriggerFactoryInternal::blast_wave_off_cd_and_medium_aoe;
         creators["no firestarter strategy"] = &MageTriggerFactoryInternal::no_firestarter_strategy;
+        creators["improved scorch talent"] = &MageTriggerFactoryInternal::improved_scorch_talent;
     }
 
 private:
@@ -124,6 +125,7 @@ private:
     static Trigger* blast_wave_off_cd(PlayerbotAI* botAI) { return new BlastWaveOffCdTrigger(botAI); }
     static Trigger* blast_wave_off_cd_and_medium_aoe(PlayerbotAI* botAI) { return new BlastWaveOffCdTriggerAndMediumAoeTrigger(botAI); }
     static Trigger* no_firestarter_strategy(PlayerbotAI* botAI) { return new NoFirestarterStrategyTrigger(botAI); }
+    static Trigger* improved_scorch_talent(PlayerbotAI* botAI) { return new ImprovedScorchTalentTrigger(botAI); }
 };
 
 class MageAiObjectContextInternal : public NamedObjectContext<Action>

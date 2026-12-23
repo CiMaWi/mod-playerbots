@@ -85,7 +85,7 @@ void StartInterruptMatch(PlayerbotAI* botAI, Player* bot, InterruptBotState& sta
     InterruptKickFacts facts;
     facts.Warrior = InterruptWarriorSpecOf(bot);
     facts.ArmsSwap = facts.Warrior == InterruptWarriorSpec::Arms &&
-                     sPlayerbotAIConfig.TacticInterrupt.ArmsPummel != 0 &&
+                     botAI->GetAiObjectContext()->GetValue<uint32>("spell id", "pummel")->Get() != 0 &&
                      botAI->GetAiObjectContext()->GetValue<uint32>("spell id", "berserker stance")->Get() != 0;
     for (auto const& [spellId, spell] : bot->GetSpellMap())
     {

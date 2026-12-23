@@ -23,11 +23,38 @@ public:
     RiposteAvailableTrigger(PlayerbotAI* botAI) : SpellCanBeCastTrigger(botAI, "riposte") {}
 };
 
-class ExposeArmorTrigger : public DebuffTrigger
+// PvP class matchups VM11 (RogueOpeningRules.h). The opening stun on an enemy player it still holds
+class OpeningStunTrigger : public Trigger
 {
 public:
-    ExposeArmorTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "expose armor") {}
-    virtual bool IsActive() override;
+    OpeningStunTrigger(PlayerbotAI* botAI) : Trigger(botAI, "opening stun") {}
+    bool IsActive() override;
+};
+
+// A hurt rogue under a player's attack: a Vanish gives it a second opening
+class SecondOpeningTrigger : public Trigger
+{
+public:
+    SecondOpeningTrigger(PlayerbotAI* botAI) : Trigger(botAI, "second opening") {}
+    bool IsActive() override;
+};
+
+// An arena's gates open in a moment and the bot is not stealthed yet
+class GatesOpenSoonTrigger : public Trigger
+{
+public:
+    GatesOpenSoonTrigger(PlayerbotAI* botAI) : Trigger(botAI, "gates open soon") {}
+    bool IsActive() override;
+};
+
+// A Rupture at low points supplies Hunger for Blood's bleed (KC.205; the port of upstream #3082, a5c2f40e8): Hunger
+// for Blood known, its self aura missing or in its last 5 s, the target not bleeding, a point held
+class RuptureForHungerTrigger : public Trigger
+{
+public:
+    RuptureForHungerTrigger(PlayerbotAI* botAI) : Trigger(botAI, "rupture for hunger") {}
+
+    bool IsActive() override;
 };
 
 class KickInterruptEnemyHealerSpellTrigger : public InterruptEnemyHealerTrigger
@@ -41,23 +68,6 @@ class UnstealthTrigger : public BuffTrigger
 public:
     UnstealthTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "stealth", 3) {}
 
-    bool IsActive() override;
-};
-
-class StealthTrigger : public Trigger
-{
-public:
-    StealthTrigger(PlayerbotAI* botAI) : Trigger(botAI, "stealth") {}
-
-    bool IsActive() override;
-};
-
-class SprintTrigger : public BuffTrigger
-{
-public:
-    SprintTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "sprint", 3) {}
-
-    bool IsPossible();
     bool IsActive() override;
 };
 

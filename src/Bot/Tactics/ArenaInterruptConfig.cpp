@@ -23,7 +23,7 @@ constexpr uint32 MaxHoldMs = 60000;
 constexpr uint32 MaxHoldCastMs = 10000;
 constexpr uint32 MaxHoldMarginMs = 2000;
 
-constexpr std::array<Row, 37> InterruptRows = {{
+constexpr std::array<Row, 36> InterruptRows = {{
     {"HealSharePctAtSkill1", &InterruptConfig::HealSharePctAtSkill1, 0, MaxPct},
     {"HealSharePctAtSkill99", &InterruptConfig::HealSharePctAtSkill99, 0, MaxPct},
     {"DamageSharePct", &InterruptConfig::DamageSharePct, 0, MaxPct},
@@ -37,7 +37,6 @@ constexpr std::array<Row, 37> InterruptRows = {{
     {"PatienceSharePct", &InterruptConfig::PatienceSharePct, 0, MaxPct},
     {"HoldForHealer", &InterruptConfig::HoldForHealer, 0, MaxSwitch},
     {"HealerCacheMs", &InterruptConfig::HealerCacheMs, 0, MaxCacheMs},
-    {"ArmsPummel", &InterruptConfig::ArmsPummel, 0, MaxSwitch},
     {"UsePctAtSkill1", &InterruptConfig::UsePctAtSkill1, 0, MaxPct},
     {"UsePctAtSkill99", &InterruptConfig::UsePctAtSkill99, 0, MaxPct},
     {"AttentionMsAtSkill1", &InterruptConfig::AttentionMsAtSkill1, 0, MaxHoldMs},

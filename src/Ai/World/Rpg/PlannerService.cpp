@@ -65,6 +65,7 @@
 #include "QuestFieldExec.h"
 #include "QuestGroupBoard.h"
 #include "QuestGroupRules.h"
+#include "QuestLogWalk.h"
 #include "RandomPlayerbotMgr.h"
 #include "RouteService.h"
 #include "SessionRules.h"
@@ -458,7 +459,18 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
                QuestGroupBoard::Instance().ReadShare(bot->GetGUID().GetRawValue());
     if (at.share)
         at.targetInHand = TargetInHand(botAI, goals);
-    GoalApply::TakePlan(goals, answer->plan, result.takenMs, at);
+    // Planner-5 PY17a: the new route's orders are tested as StartRoute tests them. The log is read once a take, and
+    // only for a running order or the row that names the first order (LogFirstStop)
+    at.mapId = bot->GetMapId();
+    at.leaves = !bot->GetMap()->Instanceable();
+    if ((goals.route.running && !goals.route.farOrder) || WorldLog::Active())
+    {
+        LapseDanger(bot, goals, now);
+        at.memory = GoalApply::RememberedNodes(goals, LogNow(bot), now, BlockMs());
+        at.open = NewRpgInternal::OrderNeedOpen(botAI, bot);
+        at.inLog = [bot](uint32 quest) { return InLog(bot, quest); };
+    }
+    GoalApply::TakePlan(goals, answer->plan, result.takenMs, std::move(at));
     goals.planVersion = result.stateVersion;
     // NQ32: the repair's level, the needs list's wanted stock and training rise at the plan that first finds them: the
     // rise row, as the pressure trigger writes it for the bags (WorldTravel::LogLevelRose). The repair's here too: a
@@ -727,7 +739,10 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick, std::function
         ++state.stateVersion;
         state.AskPlan(ASK_SITUATION);
         if (state.goals)
+        {
             state.goals->situationChanged = true;
+            GoalApply::EndSickStone(*state.goals, sick);
+        }
     }
     // Groups-2 GR18: a person's invitation no plan answered within its bound is declined `busy` (one atomic load while
     // none is held)
@@ -847,9 +862,11 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick, std::function
     uint32 const sinceSnapshot = getMSTimeDiff(state.lastSnapshotMs, now);
     bool const first = !state.lastSnapshotMs;
     // Questing-4 QU35: a plan is asked for at moments (AskPlan), with one clock since planner-3 PV3 (PV.1): a bot in a
-    // fallback status asks every FALLBACK_ASK_MS, so its idling ends at the first plan with an option that can start
+    // fallback status asks every FALLBACK_ASK_MS, so its idling ends at the first plan with an option that can start;
+    // the same clock asks for a refused stone's next try (planner-5 PY25)
     if (!first && state.goals &&
-        GoalApply::FallbackAskDue(state.goals->inFallback, sinceSnapshot, FallbackAskMsOf(botAI->testConstraints)))
+        GoalApply::FallbackAskDue(state.goals->inFallback || GoalApply::StoneWaits(*state.goals), sinceSnapshot,
+                                  FallbackAskMsOf(botAI->testConstraints)))
         state.AskPlan(ASK_OTHER);
     bool const due = first || state.snapshotDue;
     if (GoalsDataReady())
@@ -1034,11 +1051,12 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
     return {false, false, GoalApply::FallbackWord(reason), true, note, GoalApply::BoundMoves(reason, stoneCooling)};
 }
 
-std::vector<NewRpgStatus> IdleStatuses(IdleStep const& step)
+std::vector<NewRpgStatus> IdleStatuses(IdleStep const& step, PlayerbotAI const* botAI)
 {
+    bool const questingOnly =
+        TestConstraints::QuestingOnly(botAI->testConstraints, sPlayerbotAIConfig.Lone.TestQuestingOnly);
     std::vector<NewRpgStatus> statuses;
-    for (uint32 const status :
-         GoalApply::IdleList(step.fallback, step.moving, sPlayerbotAIConfig.Lone.TestQuestingOnly, step.purpose))
+    for (uint32 const status : GoalApply::IdleList(step.fallback, step.moving, questingOnly, step.purpose))
         statuses.push_back(static_cast<NewRpgStatus>(status));
     return statuses;
 }
@@ -1071,17 +1089,8 @@ GoalApply::BridgeAnswer BridgeGoal(PlayerbotAI* botAI, Player* bot, GoalApply::B
     facts.questInLog = status == QUEST_STATUS_INCOMPLETE || status == QUEST_STATUS_COMPLETE;
     facts.canGrind = !bot->HasPlayerFlag(PLAYER_FLAGS_RESTING);
     facts.canGather = botAI->HasSkill(SKILL_HERBALISM) || botAI->HasSkill(SKILL_MINING);
-    // One search on this thread, as the route topic runs it; its PerfMonitor row is "bridge route order"
-    facts.route = [bot, &at]
-    {
-        RowTimer const timer("bridge route order");
-        TravelRoute::Request const request(TravelRoute::FillSnapshot(bot, 0), *at);
-        std::shared_ptr<TravelRoute::StuckEdges const> const stuck = TravelRoute::StuckBook::Instance().Current();
-        // Without flight maps a flyer's fly legs are priced, not flown: no flight search on a map thread (contract C3)
-        TravelRoute::Params params = TravelRoute::ConfiguredParams();
-        params.flightMaps = nullptr;
-        return TravelRoute::Search(TravelGraph::Instance(), request, *stuck, params).ok;
-    };
+    // One search on this thread, as the route topic runs it
+    facts.route = [bot, &at] { return TravelRoute::SearchNow(bot, *at, "bridge route order").ok; };
     BridgeAnswer const answer = GoalApply::BridgeCheck(order, facts);
     if (answer != BridgeAnswer::Done)
         return answer;

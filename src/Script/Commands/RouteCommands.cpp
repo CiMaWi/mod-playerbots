@@ -89,7 +89,7 @@ public:
             {"hold", HandleRouteHoldCommand, SEC_GAMEMASTER, Console::Yes},
             {"relog", HandleRouteRelogCommand, SEC_GAMEMASTER, Console::Yes},
             {"probe", HandleRouteProbeCommand, SEC_GAMEMASTER, Console::Yes},
-            {"clearevent", HandleRouteClearEventCommand, SEC_GAMEMASTER, Console::Yes},
+            {"newborn", HandleRouteNewbornCommand, SEC_GAMEMASTER, Console::Yes},
             {"release", HandleRouteReleaseCommand, SEC_GAMEMASTER, Console::Yes},
             {"constraint", HandleRouteConstraintCommand, SEC_GAMEMASTER, Console::Yes},
             {"crew", HandleRouteCrewCommand, SEC_GAMEMASTER, Console::Yes},
@@ -122,7 +122,7 @@ public:
     }
 
     // Why `route go` and `route transport` refuse a bot (the same six checks, in this order), or null
-    static char const* RouteRefusal(PlayerbotAI* botAI, Player* bot)
+    static char const* RouteRefusal(PlayerbotAI* botAI, Player* bot, bool ghost = false)
     {
         if (!TravelGraph::Instance().IsReady())
             return "the travel graph is not ready";
@@ -130,7 +130,9 @@ public:
             return "not a persistent bot (honest travel, random bot, no real master)";
         if (!botAI->HasStrategy("new rpg", BOT_STATE_NON_COMBAT))
             return "the bot does not run the new rpg strategy";
-        if (!bot->IsAlive())
+        if (ghost && !bot->HasPlayerFlag(PLAYER_FLAGS_GHOST))
+            return "no ghost";
+        if (!ghost && !bot->IsAlive())
             return "dead";
         if (bot->IsInFlight())
             return "in flight";
@@ -148,16 +150,20 @@ public:
         if (!botAI)
             return false;
         Player* bot = botAI->GetBot();
-        std::string const text(place);
+        // `ghost` names a dead bot's trip: a plain order to a dead bot stays refused, so a test sees the death
+        std::string text(place);
+        bool const ghost = text.starts_with("ghost ");
+        if (ghost)
+            text.erase(0, text.find(' ') + 1);
         std::optional<TravelRoute::Point> const dest = TravelPlaces::Resolve(text);
         if (!dest)
         {
-            handler->SendErrorMessage("Usage: .playerbots route go <bot> <place>|<x,y,z,map>; places: {}",
+            handler->SendErrorMessage("Usage: .playerbots route go <bot> [ghost ]<place>|<x,y,z,map>; places: {}",
                                       TravelPlaces::Names());
             return false;
         }
 
-        char const* refusal = RouteRefusal(botAI, bot);
+        char const* refusal = RouteRefusal(botAI, bot, ghost);
         MapEntry const* destMap = sMapStore.LookupEntry(dest->mapId);
         if (!refusal && (!destMap || destMap->Instanceable()))
             refusal = "the destination is not on a continent";
@@ -171,6 +177,7 @@ public:
         TravelOrder order;
         order.dest = WorldPosition(dest->mapId, dest->x, dest->y, dest->z);
         order.place = named ? named->name : text;
+        order.ghost = ghost;
         order.postedMs = getMSTime();
         handler->PSendSysMessage("ROUTE go: {} -> {} ({}, {:.0f}, {:.0f}, {:.0f}) ordered; see [Route] {} travel to {}",
                                  target.GetName(), order.place, dest->mapId, dest->x, dest->y, dest->z,
@@ -766,22 +773,21 @@ public:
         return true;
     }
 
-    // `playerbots route clearevent <bot> <event>` (a test's fixture, upkeep WU35): deletes a random bot's manager
-    // event, e.g. its randomize event, so its timer has run out
-    static bool HandleRouteClearEventCommand(ChatHandler* handler, PlayerIdentifier target, std::string event)
+    // `playerbots route newborn <bot>` (a test's fixture): the persistent bot is marked as_player and not created, as
+    // the level-1 stream saves its characters, and goes on the manager's list as at its login
+    static bool HandleRouteNewbornCommand(ChatHandler* handler, PlayerIdentifier target)
     {
         PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
         if (!botAI)
             return false;
         Player* bot = botAI->GetBot();
-        if (sRandomPlayerbotMgr.GetPlayerBot(bot->GetGUID()) != bot)
+        if (sRandomPlayerbotMgr.GetPlayerBot(bot->GetGUID()) != bot || !botAI->IsPersistentBot())
         {
-            handler->SendErrorMessage("ROUTE clearevent: {} is not a random bot", bot->GetName());
+            handler->SendErrorMessage("ROUTE newborn: {} is not a persistent bot", bot->GetName());
             return false;
         }
-        PLAYERBOT_CHECK_WORLD_THREAD("HandleRouteClearEventCommand");
-        sRandomPlayerbotMgr.SetValue(bot->GetGUID().GetCounter(), event, 0);
-        handler->PSendSysMessage("ROUTE clearevent: {} {} cleared", bot->GetName(), event);
+        sRandomPlayerbotMgr.MarkNewborn(bot);
+        handler->PSendSysMessage("ROUTE newborn: {} waits for its creation", bot->GetName());
         return true;
     }
 

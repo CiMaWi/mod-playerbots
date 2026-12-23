@@ -42,7 +42,6 @@ namespace
 constexpr uint32 CheckIntervalMs = 1000;
 constexpr uint32 PoolCheckIntervalMs = 30 * IN_MILLISECONDS;
 constexpr uint32 PoolBuildPerCheck = 10;
-constexpr uint32 RelogoutIntervalMs = 10 * IN_MILLISECONDS;  // a member still online after the logouts
 constexpr size_t MaxContacts = 10000;
 constexpr uint32 DefaultGmPinMinutes = 60;
 constexpr uint32 MaxGmPinMinutes = 7 * 24 * 60;
@@ -536,36 +535,16 @@ void LadderMgr::UpdateDeparting(uint32 teamId, Move& move)
         _hostedTeams.erase(teamId);
         WriteRoster(teamId, move.Members, true);
         move.LoggedOut = true;
-        move.LogoutIssuedMs = move.WaitedMs;
         move.Note = "waits for the logouts";
         LOG_INFO("playerbots", "Ladder: arena team {} <{}> logs out {} members", teamId, team->GetName(),
                  team->GetMembersSize());
         return;
     }
 
-    // A login in flight when the logouts started can complete after them: such a member is logged out again
-    bool const reissue = move.WaitedMs - move.LogoutIssuedMs >= RelogoutIntervalMs;
-    bool online = false;
-    for (ObjectGuid const& guid : move.Members)
-    {
-        if (!ObjectAccessor::FindConnectedPlayer(guid))
-            continue;
-
-        online = true;
-        if (reissue)
-            sRandomPlayerbotMgr.LadderLogout(guid.GetCounter());
-    }
-
-    if (online)
-    {
-        if (reissue)
-        {
-            move.LogoutIssuedMs = move.WaitedMs;
-            move.Note = "waits for the logouts (issued again)";
-        }
-
+    // A member whose login was in flight leaves a moment later (AbandonPendingLogin)
+    if (std::any_of(move.Members.begin(), move.Members.end(),
+                    [](ObjectGuid const& guid) { return ObjectAccessor::FindConnectedPlayer(guid) != nullptr; }))
         return;
-    }
 
     // Every member is offline and saved (their logout saves are queued before the barrier below)
     team->SaveToDB(true);
@@ -746,7 +725,6 @@ bool LadderMgr::HandleDepartCommand(ChatHandler* handler, char const* args)
     mgr.ReleaseMembers(*teamId, move);
     mgr.NoteTeam(move, team);
     move.WaitedMs = 0;
-    move.LogoutIssuedMs = 0;
     move.Note = "waits until no member is invited to or in a battleground";
     mgr.SetState(move, State::Departing);
     mgr.SetBlocked(*teamId, true);

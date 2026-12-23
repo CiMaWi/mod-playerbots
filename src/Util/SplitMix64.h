@@ -11,7 +11,7 @@
 
 // splitmix64 as a stateless hash: a fixed integer mix, the same on every build and standard library. The skill
 // notice windows (SkillStrategy) and the tactic gate (TacticGate.h) hash a bot's guid, a salt and a window with it.
-// BotProfileMgr's skill rolls step their own state with the same mix (SplitMix64Next there).
+// SkillRollRules.h's skill rolls step their own state with the same mix (SplitMix64Next there).
 inline uint64 SplitMix64(uint64 state)
 {
     state += 0x9E3779B97F4A7C15ULL;
