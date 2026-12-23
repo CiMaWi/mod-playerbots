@@ -4,7 +4,7 @@
  * or (at your option) any later version.
  */
 
-// The search for a hidden enemy (positioning VP22a, src/Ai/Awareness/HiddenSearchRules.h):
+// The search for a hidden enemy and the guard after it (positioning VP22a, VP23, src/Ai/Awareness/HiddenSearchRules.h):
 //   g++ -std=c++20 -O2 -Isrc/Ai/Awareness tests/hidden-search-selftest.cpp && ./a.out <module root>
 // Each rule has a wrong twin (HiddenSearch::Mutant) that must fail the check named beside it
 
@@ -20,6 +20,7 @@
 #include <iterator>
 #include <numbers>
 #include <regex>
+#include <set>
 #include <span>
 #include <string>
 #include <vector>
@@ -34,7 +35,7 @@ namespace
 constexpr float PI = std::numbers::pi_v<float>;
 constexpr std::uint32_t BOT = 7;
 constexpr std::uint32_t LOST = 10000;
-constexpr int CHECKS = 13;
+constexpr int CHECKS = 18;
 
 struct Tally
 {
@@ -243,6 +244,69 @@ void Guesses()
           "no spell ready is no reason to end");
 }
 
+// A side of three: the bot, a healer and another, with their places
+struct Side
+{
+    std::vector<HR::Mate> mates{{0.0f, 0.0f, 100.0f, false}, {0.0f, 15.0f, 90.0f, true}, {12.0f, 0.0f, 60.0f, false}};
+    std::vector<HS::Ally> allies{{BOT, 0.0f}, {71, 1.0f}, {72, 2.0f}};
+
+    HS::GuardFacts Facts(float facing = 0.0f) const
+    {
+        HS::GuardFacts facts;
+        facts.bot = {mates[0].x, mates[0].y};
+        facts.facing = facing;
+        facts.still = facts.mayWalk = true;
+        facts.mates = mates;
+        facts.allies = allies;
+        return facts;
+    }
+};
+
+bool Nobody() { return false; }
+bool Somebody() { return true; }
+
+// VP22b: what the classes' spells do to a hiding, and to who stands by
+void Spells()
+{
+    std::set<std::string_view> names;
+    std::array<int, 12> rows{};
+    for (HS::Reveal const& reveal : HS::REVEALS)
+    {
+        bool const known = reveal.playerClass > 0 && reveal.playerClass < rows.size() && reveal.playerClass != 10;
+        Check(0, known && names.insert(reveal.spell).second, "a row without a class, or a spell twice");
+        rows[known ? reveal.playerClass : 0] += 1;
+    }
+    for (std::size_t each = 1; each < rows.size(); ++each)
+        Check(0, each == 10 || (rows[each] > 0 && rows[each] <= static_cast<int>(HS::AREAS_MAX)),
+              "a class without a row, or with more than the search takes");
+
+    HS::Skill const full = HS::SkillOf(0, 0);
+    std::array<HS::Area, 1> ticking{Storm()};
+    ticking[0].ticks = true;
+    HR::Memory vanished = Lost(5.0f, 0.0f);
+    HR::Memory prowls = Lost(5.0f, 0.0f, 0, HR::DRUID);
+    Check(14,
+          HS::Choose(*HR::Latest(vanished), full, With(ticking), LOST, Anywhere).answer == HS::Answer::Wait &&
+              HS::Choose(*HR::Latest(prowls), full, With(ticking), LOST, Anywhere).atOnce,
+          "ticks end a prowl, and no vanish in its 10 s");
+    Pass(vanished, {}, LOST + 9500);
+    Check(14, HS::Choose(*HR::Latest(vanished), full, With(ticking), LOST + 9500, Anywhere).answer != HS::Answer::Wait,
+          "10 s after the loss a tick ends a vanish too");
+    std::array<HS::Area, 2> const both{ticking[0], Burst()};
+    HR::Memory const near = Lost(5.0f, 0.0f);
+    Check(14, HS::Choose(*HR::Latest(near), full, With(both), LOST, Anywhere).area == 1,
+          "the spell whose own hit ends a vanish goes before the ticks");
+
+    // Beside the area by 5 yd: a cast that is over spares it, ground that stays does not
+    std::array<HS::Area, 1> ground{Burst()};
+    std::array const beside{HS::Clear{15.0f + 1.0f, 0.0f, 1.0f}};
+    Check(4, HS::Choose(*HR::Latest(prowls), full, With(ground, beside), LOST, Anywhere).atOnce,
+          "a single hit keeps off farther than it has to");
+    ground[0].lasts = true;
+    Check(4, HS::Choose(*HR::Latest(prowls), full, With(ground, beside), LOST, Anywhere).answer != HS::Answer::Cast,
+          "ground that stays lies where somebody uninvolved walks");
+}
+
 struct Run
 {
     std::vector<HS::Order> orders;
@@ -250,7 +314,9 @@ struct Run
     std::vector<std::uint32_t> notedMs;
     std::uint32_t endMs = 0;
     int ends = 0;
-    int foundBy = 0;  // the cast that found it, 0 = none
+    int foundBy = 0;              // the cast that found it, 0 = none
+    std::vector<HS::Post> posts;  // the guard's
+    int spent = 0;                // casts pressed on guard
 };
 
 struct Truth
@@ -280,6 +346,8 @@ Run Play(std::uint32_t seed, HS::Skill const& skill, std::span<HS::Area const> a
     HS::Step(search, memory, skill, LOST, true);
     bool hit = false;
     bool falling = false;
+    HS::Guard guard;
+    Side const side;
     for (std::uint32_t ms = LOST + 100; ms < LOST + 16000; ms += 100)
     {
         float yards = 0.49f;
@@ -318,6 +386,16 @@ Run Play(std::uint32_t seed, HS::Skill const& skill, std::span<HS::Area const> a
                 ++run.ends;
                 run.endMs = ms;
             }
+            HS::Cause const cause = HS::CauseOf(search, memory, true, Nobody);
+            if (cause != HS::Cause::None)
+            {
+                run.posts.push_back(HS::Watch(guard, cause, memory, true, side.Facts(guard.goal), ms));
+                if (run.posts.back().names)
+                    HS::Named(guard, run.posts.back(), side.mates[run.posts.back().anchor], ms);
+                guard.turning = false;
+            }
+            else
+                HS::StandDown(guard);
         }
         if (!HS::Due(search, ms))
             continue;
@@ -333,6 +411,7 @@ Run Play(std::uint32_t seed, HS::Skill const& skill, std::span<HS::Area const> a
         HS::Pressed(search, order, areas[order.area], false, {}, ms);
         search.nextMs = std::max(search.nextMs, ms + 1500);  // the global cooldown
         falling = true;
+        run.spent += guard.live;
         run.orders.push_back(order);
         run.pressedMs.push_back(ms);
     }
@@ -351,6 +430,8 @@ void Machine()
             Check(11, run.orders.size() <= skill.casts, "more casts than the skill has");
             Check(11, run.ends == 1 && run.endMs <= LOST + HS::SEARCH_MS + 1500,
                   "the search does not end, or not once");
+            Check(15, !run.posts.empty() && run.posts[0].begins && !run.spent,
+                  "no guard after the search, or it casts");
             Check(12, !run.pressedMs.empty() && run.pressedMs[0] >= LOST + notice, "a cast before the bot has noticed");
             for (std::size_t i = 0; i < run.notedMs.size(); ++i)
                 Check(12, run.notedMs[i] >= run.pressedMs[i] + areas[run.orders[i].area].hitMs + HS::NOTE_MS,
@@ -421,6 +502,124 @@ void Machine()
           "a bot that may open no fight searches for an enemy it has not fought, or for none");
 }
 
+float Apart(float a, float b) { return std::fabs(std::remainder(a - b, 2.0f * PI)); }
+
+void Guards()
+{
+    using HS::Cause;
+    HS::Search over;
+    HR::Memory memory = Lost(20.0f, 0.0f);
+    Check(15, HS::CauseOf(over, memory, false, Nobody) == Cause::Record, "no guard against a lost enemy");
+    Check(15, HS::CauseOf(over, memory, false, Somebody) == Cause::None, "a guard beside an enemy the bot sees");
+    HS::Search live;
+    live.live = true;
+    Check(15, HS::CauseOf(live, memory, false, Nobody) == Cause::None, "a guard while the search runs");
+    HR::Memory stranger;
+    HR::Look calm = Seen(5, HR::ROGUE, 4.0f, 0.0f, LOST);
+    calm.fights = false;
+    Take(stranger, calm, LOST);
+    Take(stranger, Unseen(5, 9.0f, 9.0f, LOST + 200), LOST + 200);
+    Check(15,
+          HS::CauseOf(over, stranger, false, Nobody) == Cause::None &&
+              HS::CauseOf(over, stranger, true, Nobody) == Cause::Record,
+          "a bot that opens no fight guards against a passer-by");
+    HR::Memory aged = Lost(20.0f, 0.0f);
+    Pass(aged, {}, LOST + HR::PLACED_MS + 500);
+    Check(15, !HR::Latest(aged) && HS::CauseOf(over, aged, false, Nobody) == Cause::Record,
+          "the guard ends with the last place");
+    Pass(aged, {}, LOST + HR::ABOUT_MS);
+    Check(15, HS::CauseOf(over, aged, false, Nobody) == Cause::None, "the guard goes on after 30 s");
+
+    // A sapped teammate, and nobody was seen
+    HR::Memory sapped;
+    HR::NoteEvidence(sapped, 72, LOST);
+    Side side;
+    HS::Guard guard;
+    Check(15, HS::CauseOf(over, sapped, false, Nobody) == Cause::Evidence, "a sapped teammate starts no guard");
+    HS::Post post = HS::Watch(guard, Cause::Evidence, sapped, false, side.Facts(), LOST);
+    Check(16, post.begins && post.names && post.anchor == 2 && !post.hasWatch, "the sapped teammate is the anchor");
+    Check(17, post.faces && Apart(post.facing, 2.0f + PI) < 0.01f && post.turns, "without a place: to its back");
+    Pass(sapped, {}, LOST + HR::EVIDENCE_MS);
+    Check(15, HS::CauseOf(over, sapped, false, Nobody) == Cause::None, "the evidence outlasts its 15 s");
+
+    // The most exposed is kept while its health and the others' change
+    guard = {};
+    post = HS::Watch(guard, Cause::Record, memory, false, side.Facts(), LOST);
+    Check(16, post.anchor == 1 && post.names && post.hasWatch && post.watch.x == HR::Latest(memory)->disc.x,
+          "a healer is the most exposed, and the disc the way in");
+    side.mates[1].healer = false;
+    side.mates[1].healthPct = 95.0f;
+    Check(16, HS::Watch(guard, Cause::Record, memory, false, side.Facts(), LOST + 200).anchor == 1,
+          "the bot runs from one to the other with their health");
+    Side alone;
+    alone.mates[0].healer = true;
+    alone.mates[1].healer = false;
+    HS::Guard own;
+    post = HS::Watch(own, Cause::Record, memory, false, alone.Facts(), LOST);
+    Check(16, post.anchor == 0 && !post.names && !post.leaves && post.faces, "itself the most exposed it stays");
+    HS::GuardFacts led = Side{}.Facts();
+    led.mayWalk = false;
+    HS::Guard follower;
+    post = HS::Watch(follower, Cause::Record, memory, false, led, LOST);
+    Check(16, !post.names && post.faces, "one that another leads is named no place, but looks");
+
+    // The likeliest side is where the places went, not where the enemy was seen last
+    HR::Memory drifted = Lost(8.0f, 0.0f);
+    Pass(drifted, {{0.0f, 0.0f}, true, {0.0f, 15.0f}}, LOST + 4000);
+    HR::TakePlaces(drifted.records[0], [](float, float y) { return y < 3.0f; });
+    HS::Guard looker;
+    Side watcher;
+    post = HS::Watch(looker, Cause::Record, drifted, false, watcher.Facts(), LOST + 4000);
+    Check(17,
+          post.faces && post.facing == HR::LikelyAngle(drifted.records[0], 0.0f, 0.0f) && post.turns &&
+              std::sin(post.facing) > 0.0f,
+          "the bot looks to the last seen place, though it has seen that place empty");
+    // The door has said yes: it stands, then the side drifts a little, then far
+    looker.turning = false;
+    float const at = post.facing;
+    Check(17, !HS::Watch(looker, Cause::Record, drifted, false, watcher.Facts(at + 0.3f), LOST + 9000).turns,
+          "a turn at each small change");
+    Check(17, HS::Watch(looker, Cause::Record, drifted, false, watcher.Facts(at + 1.5f), LOST + 9200).turns,
+          "a side far off is not turned to");
+    looker.turning = false;
+    Check(17, !HS::Watch(looker, Cause::Record, drifted, false, watcher.Facts(at + 1.5f), LOST + 9400).turns,
+          "two turns within a second");
+    HS::GuardFacts casts = watcher.Facts(at + 1.5f);
+    casts.still = false;
+    looker.turning = true;
+    Check(17, !HS::Watch(looker, Cause::Record, drifted, false, casts, LOST + 12000).turns && !looker.turning,
+          "a turn in a cast or a walk");
+
+    // The anchor walks: each new place is the old one moved, and it is never far behind
+    HS::Guard escort;
+    Side walks;
+    bool slides = true;
+    bool close = true;
+    for (std::uint32_t ms = LOST; ms < LOST + 1800; ms += 200)
+    {
+        post = HS::Watch(escort, Cause::Record, memory, false, walks.Facts(), ms);
+        HR::Mate const& mate = walks.mates[1];
+        if (post.names)
+        {
+            slides &= !escort.named || std::hypot(mate.x - escort.at.x, mate.y - escort.at.y) <= 3.0f;
+            HS::Named(escort, post, mate, ms);
+        }
+        close &= std::hypot(mate.x - escort.at.x, mate.y - escort.at.y) < HS::MOVED_YARDS;
+        walks.mates[1].x += 1.4f;
+    }
+    Check(18, slides && close && escort.named, "the place does not go with the anchor, or jumps");
+    walks.mates[1].x += 14.0f;
+    post = HS::Watch(escort, Cause::Record, memory, false, walks.Facts(), LOST + 2000);
+    Check(18, post.leaves && !escort.named, "the bot goes after one that has somewhere to go");
+    walks.mates[1].x -= 14.0f;
+    Check(18, !HS::Watch(escort, Cause::Record, memory, false, walks.Facts(), LOST + 2200).names,
+          "to and fro between the anchor and what took the bot away");
+    HS::Guard ends;
+    HS::Named(ends, {}, {}, LOST);
+    ends.live = true;
+    Check(18, HS::StandDown(ends) && !ends.live && !ends.named && !HS::StandDown(ends), "a place outlives its guard");
+}
+
 // The same looks, another true path, an enemy alive or dead: the same casts, bit for bit
 long Blind(int pairs)
 {
@@ -435,7 +634,12 @@ long Blind(int pairs)
         for (std::size_t i = 0; same && i < a.orders.size(); ++i)
             same = a.orders[i].x == b.orders[i].x && a.orders[i].y == b.orders[i].y &&
                    a.orders[i].share == b.orders[i].share && a.orders[i].area == b.orders[i].area;
-        Check(13, same && !a.orders.empty(), "two true paths behind the same looks give two searches");
+        same = same && a.posts.size() == b.posts.size() && !a.posts.empty();
+        for (std::size_t i = 0; same && i < a.posts.size(); ++i)
+            same = a.posts[i].anchor == b.posts[i].anchor && a.posts[i].facing == b.posts[i].facing &&
+                   a.posts[i].names == b.posts[i].names && a.posts[i].turns == b.posts[i].turns &&
+                   a.posts[i].watch.x == b.posts[i].watch.x && a.posts[i].watch.y == b.posts[i].watch.y;
+        Check(13, same && !a.orders.empty(), "two true paths behind the same looks give two searches or two guards");
         casts += static_cast<long>(a.orders.size());
     }
     return casts;
@@ -518,6 +722,24 @@ void Source(std::string const& root)
           !AsksFirst(held + " if (unit->IsAlive() && HiddenMemory::Perceives(bot, unit))", held) &&
               !AsksFirst(held + " if (unit->IsAlive())", held),
           "source: a read before the question passes");
+    // The guard takes each enemy it looks up straight to the question
+    std::string const memory = Read(src / "Awareness/HiddenMemory.cpp");
+    auto const asks = [](std::string const& code)
+    {
+        std::size_t const from = code.find("bool SeesEnemy(");
+        std::size_t const to = code.find("\n}\n", from);
+        if (from == std::string::npos || to == std::string::npos)
+            return false;
+        std::string const body = code.substr(from, to - from);
+        static std::regex const GETS("GetUnit\\(|target->");
+        static std::regex const ASKED("Shown\\(botAI, botAI->GetUnit\\(|Shown\\(botAI, target\\) && target->");
+        auto const count = [&body](std::regex const& what)
+        { return std::distance(std::sregex_iterator(body.begin(), body.end(), what), std::sregex_iterator()); };
+        return count(ASKED) == 2 && count(GETS) == count(ASKED);
+    };
+    Check(0, asks(memory), "source: the guard reads an enemy before it asks");
+    Check(0, !asks(std::regex_replace(memory, std::regex("Shown\\(botAI, target\\) && target->"), "target->")),
+          "source: a guard that reads its target unasked passes");
     // The one unit it takes from the engine
     std::regex const target("AI_VALUE\\(Unit\\*[^)]*\\)");
     std::regex const shown("HiddenMemory::Shown\\(botAI, AI_VALUE\\(Unit\\*, \"current target\"\\)\\)");
@@ -534,18 +756,41 @@ struct MutantRow
     int rule;
 };
 
-constexpr std::array<MutantRow, 22> MUTANTS{{
-    {HS::Mutant::LateIsAtOnce, "LateIsAtOnce", 1},      {HS::Mutant::GapForgotten, "GapForgotten", 2},
-    {HS::Mutant::ToldIsSeen, "ToldIsSeen", 3},          {HS::Mutant::ClearIgnored, "ClearIgnored", 4},
-    {HS::Mutant::ClearByCentre, "ClearByCentre", 4},    {HS::Mutant::RangeIgnored, "RangeIgnored", 5},
-    {HS::Mutant::ReachIgnored, "ReachIgnored", 6},      {HS::Mutant::BusyGuesses, "BusyGuesses", 7},
-    {HS::Mutant::ThinGoesOn, "ThinGoesOn", 8},          {HS::Mutant::AllIntents, "AllIntents", 9},
-    {HS::Mutant::LastAreaFirst, "LastAreaFirst", 10},   {HS::Mutant::NoTimeLimit, "NoTimeLimit", 11},
-    {HS::Mutant::NoCastLimit, "NoCastLimit", 11},       {HS::Mutant::SearchesAgain, "SearchesAgain", 11},
-    {HS::Mutant::CallsStartAnew, "CallsStartAnew", 11}, {HS::Mutant::CallsEndIt, "CallsEndIt", 11},
-    {HS::Mutant::OpensFights, "OpensFights", 11},       {HS::Mutant::LandsLater, "LandsLater", 11},
-    {HS::Mutant::KeepsGone, "KeepsGone", 11},           {HS::Mutant::NoNotice, "NoNotice", 12},
-    {HS::Mutant::NotesEarly, "NotesEarly", 12},         {HS::Mutant::BusyThin, "BusyThin", 13},
+constexpr std::array<MutantRow, 34> MUTANTS{{
+    {HS::Mutant::LateIsAtOnce, "LateIsAtOnce", 1},
+    {HS::Mutant::GapForgotten, "GapForgotten", 2},
+    {HS::Mutant::ToldIsSeen, "ToldIsSeen", 3},
+    {HS::Mutant::ClearIgnored, "ClearIgnored", 4},
+    {HS::Mutant::ClearByCentre, "ClearByCentre", 4},
+    {HS::Mutant::RangeIgnored, "RangeIgnored", 5},
+    {HS::Mutant::ReachIgnored, "ReachIgnored", 6},
+    {HS::Mutant::BusyGuesses, "BusyGuesses", 7},
+    {HS::Mutant::ThinGoesOn, "ThinGoesOn", 8},
+    {HS::Mutant::AllIntents, "AllIntents", 9},
+    {HS::Mutant::LastAreaFirst, "LastAreaFirst", 10},
+    {HS::Mutant::NoTimeLimit, "NoTimeLimit", 11},
+    {HS::Mutant::NoCastLimit, "NoCastLimit", 11},
+    {HS::Mutant::SearchesAgain, "SearchesAgain", 11},
+    {HS::Mutant::CallsStartAnew, "CallsStartAnew", 11},
+    {HS::Mutant::CallsEndIt, "CallsEndIt", 11},
+    {HS::Mutant::OpensFights, "OpensFights", 11},
+    {HS::Mutant::LandsLater, "LandsLater", 11},
+    {HS::Mutant::KeepsGone, "KeepsGone", 11},
+    {HS::Mutant::NoNotice, "NoNotice", 12},
+    {HS::Mutant::NotesEarly, "NotesEarly", 12},
+    {HS::Mutant::BusyThin, "BusyThin", 13},
+    {HS::Mutant::TicksOnVanish, "TicksOnVanish", 14},
+    {HS::Mutant::LastingAsShort, "LastingAsShort", 4},
+    {HS::Mutant::GuardsBusy, "GuardsBusy", 15},
+    {HS::Mutant::GuardsWhileSearching, "GuardsWhileSearching", 15},
+    {HS::Mutant::GuardsStrangers, "GuardsStrangers", 15},
+    {HS::Mutant::EvidenceIgnored, "EvidenceIgnored", 15},
+    {HS::Mutant::AnchorFlips, "AnchorFlips", 16},
+    {HS::Mutant::FacesLastSeen, "FacesLastSeen", 17},
+    {HS::Mutant::TurnsEachStep, "TurnsEachStep", 17},
+    {HS::Mutant::NeverStrays, "NeverStrays", 18},
+    {HS::Mutant::NamesOnce, "NamesOnce", 18},
+    {HS::Mutant::PlaceOutlives, "PlaceOutlives", 18},
 }};
 
 template <class Run>
@@ -571,7 +816,9 @@ void Mutants()
                {
                    AtOnce();
                    Guesses();
+                   Spells();
                    Machine();
+                   Guards();
                });
         HS::mutant = HS::Mutant::None;
     }
@@ -614,7 +861,9 @@ int main(int argc, char** argv)
 {
     AtOnce();
     Guesses();
+    Spells();
     Machine();
+    Guards();
     std::printf("blind: 500 pairs, %ld casts each world\n", Blind(500));
     Found();
     Source(argc > 1 ? argv[1] : ".");

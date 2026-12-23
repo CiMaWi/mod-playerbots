@@ -42,7 +42,8 @@ HiddenRules::Memory const* Read(PlayerbotAI const* botAI);  // nullptr without a
 HiddenRules::Judged Judge(PlayerbotAI* botAI, Unit* unit);
 bool Shown(PlayerbotAI* botAI, Unit* unit);  // Judge answers Live; false for nullptr
 
-// The search for the enemy lost last (HiddenSearchRules.h). It lives in the store and runs only with TacticId::Search
+// The search for the enemy lost last (HiddenSearchRules.h), and after it the guard, which is Update's alone and casts
+// nothing. Both live in the store and run only with TacticId::Search
 bool SearchDue(PlayerbotAI const* botAI);  // one pointer test for a bot that remembers nobody
 HiddenSearch::Skill SearchSkill(PlayerbotAI* botAI);
 void NoteSearch(PlayerbotAI* botAI, HiddenSearch::Order const& order, HiddenSearch::Area const& area, bool channel);

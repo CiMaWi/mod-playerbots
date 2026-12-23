@@ -5534,6 +5534,12 @@ bool ArenaTactics::Execute(Event /*event*/)
         }
     }
 
+    // Positioning VP23: beside the teammate it guards the bot is not sent off to the middle
+    using NamedPlaceRules::Holding;
+    Holding const guards = Steering::PlaceHeld(botAI, Steering::NamedBy::Guard);
+    if (guards == Holding::Coming || guards == Holding::There)
+        return false;
+
     if (!bot->IsInCombat())
         return moveToCenter(bg);
 

@@ -9,16 +9,21 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <numbers>
 #include <span>
 #include <string_view>
+#include <utility>
 
 #include "HiddenRules.h"
 
 // The search for a hidden enemy (positioning VP22a; the plan's INTERFACE.md section 2.11): a few area casts at a guess
-// made from the memory. No game type is named here: the rule gets the memory's values, the bot's own state and places
-// the bot sees. tests/hidden-search-selftest.cpp proves that the enemy's true place changes no answer
+// made from the memory; then the guard (VP23) beside the teammate it would go for. No game type is named here: the rule
+// gets the memory's values, the bot's own state and what the bot sees. tests/hidden-search-selftest.cpp proves that the
+// enemy's true place changes no answer
 namespace HiddenSearch
 {
 constexpr std::uint32_t SEARCH_MS = 8000;  // from the loss
@@ -29,9 +34,18 @@ constexpr float SHARE_LEAST = 0.10f;
 // Beside an enemy it sees the bot gives a cast at a guess only while the loss is fresh and the guess is good
 constexpr std::uint32_t BUSY_MS = 3000;
 constexpr float SHARE_BUSY = 0.25f;
-constexpr float CLEAR_YARDS = 3.0f;  // a unit beside the area may step into it
+constexpr float CLEAR_YARDS = 3.0f;           // a unit beside the area may step into it
+constexpr float CLEAR_LASTING_YARDS = 10.0f;  // ... and has 8 to 20 s for it where the area stays
 constexpr float MANA_LEFT_PCT = 40.0f;
 constexpr std::size_t AREAS_MAX = 4;
+
+constexpr float GUARD_YARDS = 6.0f;   // from the anchor: an instant area of 8 yd round the bot still reaches it
+constexpr float STRAY_YARDS = 15.0f;  // so much farther off than it has been: one of the two has somewhere to go
+constexpr float MOVED_YARDS = 1.0f;   // the anchor's place is named anew
+constexpr float WATCH_YARDS = 3.0f;   // ... or the way in, at most every WATCH_MS
+constexpr std::uint32_t WATCH_MS = 2000;
+constexpr float TURN_RAD = 0.6f;  // nearer to the likeliest side the bot stays as it stands
+constexpr std::uint32_t TURN_MS = 1000;
 
 // The selftest's wrong rules; outside its build Wrong is false at compile time
 enum class Mutant : std::uint8_t
@@ -58,7 +72,19 @@ enum class Mutant : std::uint8_t
     CallsEndIt,
     OpensFights,
     LandsLater,
-    KeepsGone
+    KeepsGone,
+    TicksOnVanish,
+    LastingAsShort,
+    GuardsBusy,
+    GuardsWhileSearching,
+    GuardsStrangers,
+    EvidenceIgnored,
+    AnchorFlips,
+    FacesLastSeen,
+    TurnsEachStep,
+    NeverStrays,
+    NamesOnce,
+    PlaceOutlives
 };
 
 #ifdef HIDDEN_SEARCH_MUTANTS
@@ -68,16 +94,49 @@ inline bool Wrong(Mutant which) { return mutant == which; }
 constexpr bool Wrong(Mutant) { return false; }
 #endif
 
-// A class's spells that reveal by their area, the cheapest first. Only spells without a cast time serve
+// How a spell ends a hiding
+enum class By : std::uint8_t
+{
+    Hit,   // the cast's own hit, with damage or without
+    Tick,  // damage by ticks, from the ground, a channel or a totem: a vanish outlasts it
+    Light  // it touches nobody and begins no fight
+};
+
+// A class's spells that reveal by their area, the cheapest first. Only spells without a cast time serve, and none that
+// is a control or a way out. A form or stance that cannot cast one is without it
 struct Reveal
 {
     std::uint8_t playerClass;
     std::string_view spell;  // a name the "spell id" value knows
+    By by = By::Hit;
+    std::uint16_t hitMs = 0;  // to the first look or pulse where the spell's own data does not hold it
 };
 
-constexpr std::array<Reveal, 2> REVEALS{{
+constexpr std::uint8_t WARRIOR = 1;
+constexpr std::uint8_t PALADIN = 2;
+constexpr std::uint8_t HUNTER = 3;
+constexpr std::uint8_t PRIEST = 5;
+constexpr std::uint8_t DEATH_KNIGHT = 6;
+constexpr std::uint8_t SHAMAN = 7;
+constexpr std::uint8_t WARLOCK = 9;
+
+constexpr std::array<Reveal, 16> REVEALS{{
+    {WARRIOR, "demoralizing shout"},
+    {PALADIN, "divine storm"},
+    {PALADIN, "consecration", By::Tick},
+    {HUNTER, "flare", By::Light, 500},
+    {HUNTER, "volley", By::Tick},
+    {HiddenRules::ROGUE, "fan of knives"},
+    {PRIEST, "holy nova"},
+    {DEATH_KNIGHT, "blood boil"},
+    {DEATH_KNIGHT, "death and decay", By::Tick},
+    {SHAMAN, "magma totem", By::Tick, 2000},
     {HiddenRules::MAGE, "arcane explosion"},
-    {HiddenRules::MAGE, "blizzard"},
+    {HiddenRules::MAGE, "blizzard", By::Tick},
+    {WARLOCK, "rain of fire", By::Tick},
+    {WARLOCK, "hellfire", By::Tick},
+    {HiddenRules::DRUID, "demoralizing roar"},
+    {HiddenRules::DRUID, "hurricane", By::Tick},
 }};
 
 struct Skill
@@ -104,9 +163,11 @@ struct Area
     float radius = 0.0f;
     float range = 0.0f;
     bool self = false;        // round the bot, else at a spot on the ground
-    bool harms = true;        // it damages: Facts::clear counts
+    bool harms = true;        // it begins a fight or breaks a control: Facts::clear counts
     std::uint32_t hitMs = 0;  // from the press to the first hit, without the flight
     float speed = 0.0f;       // of its flight in yards a second, 0 = none
+    bool ticks = false;       // By::Tick
+    bool lasts = false;       // it stays after the first hit, and the bot cannot end it
 };
 
 // A unit the bot sees that no harmful area may touch
@@ -179,6 +240,18 @@ inline float LandSeconds(Area const& area, float yards)
     return static_cast<float>(area.hitMs) / 1000.0f + (area.speed > 0.0f ? yards / area.speed : 0.0f);
 }
 
+// A vanish has 10 s in which no tick ends it, only a cast's own hit (Spell::PreprocessSpellHit)
+inline bool Works(HiddenRules::Record const& record, bool ticks, std::uint32_t landsMs)
+{
+    return !ticks || record.hide != HiddenRules::Hide::Vanish ||
+           Reached(record.lostMs + HiddenRules::VANISH_MS, landsMs) || Wrong(Mutant::TicksOnVanish);
+}
+
+constexpr float ClearOf(Area const& area)
+{
+    return area.lasts && !Wrong(Mutant::LastingAsShort) ? CLEAR_LASTING_YARDS : CLEAR_YARDS;
+}
+
 // In range, and no unit to spare in it or beside it
 inline bool Lawful(Facts const& facts, Area const& area, float x, float y)
 {
@@ -190,7 +263,7 @@ inline bool Lawful(Facts const& facts, Area const& area, float x, float y)
     return std::none_of(facts.clear.begin(), facts.clear.end(),
                         [&](Clear const& unit)
                         {
-                            float const margin = Wrong(Mutant::ClearByCentre) ? 0.0f : unit.reach + CLEAR_YARDS;
+                            float const margin = Wrong(Mutant::ClearByCentre) ? 0.0f : unit.reach + ClearOf(area);
                             return HiddenRules::YardsBetween(unit.x, unit.y, x, y) < area.radius + margin;
                         });
 }
@@ -229,7 +302,10 @@ Order Choose(HiddenRules::Record const& record, Skill const& skill, Facts const&
              Reach const& reach)
 {
     auto const fits = [&](Area const& area, float x, float y)
-    { return Lawful(facts, area, x, y) && (area.self || Wrong(Mutant::ReachIgnored) || reach(area, x, y)); };
+    {
+        return Works(record, area.ticks, nowMs + area.hitMs) && Lawful(facts, area, x, y) &&
+               (area.self || Wrong(Mutant::ReachIgnored) || reach(area, x, y));
+    };
     std::uint8_t const intents = Wrong(Mutant::AllIntents) ? 4 : skill.intents;
 
     for (std::size_t i = 0; i < facts.areas.size(); ++i)
@@ -345,6 +421,202 @@ inline bool Landed(Search& search, std::uint32_t nowMs)
     search.flying = false;
     return true;
 }
+
+// --- The guard: the search is over, or a teammate carries what only a hidden enemy does. It casts nothing
+
+enum class Cause : std::uint8_t
+{
+    None,
+    Record,   // an enemy remembered, with a place or without one
+    Evidence  // a sapped teammate and no place
+};
+
+// The noticed record the bot guards against: one with a place first, else the one lost last
+inline HiddenRules::Record const* Guarded(HiddenRules::Memory const& memory, bool mayOpen)
+{
+    HiddenRules::Record const* found = nullptr;
+    for (std::size_t i = memory.records.size(); i-- > 0;)
+    {
+        HiddenRules::Record const& record = memory.records[i];
+        if (!record.noticed || (!record.fought && !mayOpen && !Wrong(Mutant::GuardsStrangers)))
+            continue;
+        if (record.placed)
+            return &record;
+        if (!found)
+            found = &record;
+    }
+    return found;
+}
+
+// mayOpen: as Step's. busy(): the bot sees an enemy of its fight; asked last, and only where there is a cause
+template <class Busy>
+Cause CauseOf(Search const& search, HiddenRules::Memory const& memory, bool mayOpen, Busy const& busy)
+{
+    if (search.live && !Wrong(Mutant::GuardsWhileSearching))
+        return Cause::None;
+    HiddenRules::Record const* const record = Guarded(memory, mayOpen);
+    bool const evidence = memory.evidence.mate && !(record && record->placed) && !Wrong(Mutant::EvidenceIgnored);
+    if ((!record && !evidence) || (busy() && !Wrong(Mutant::GuardsBusy)))
+        return Cause::None;
+    return evidence ? Cause::Evidence : Cause::Record;
+}
+
+// One of the bot's side, beside its HiddenRules::Mate
+struct Ally
+{
+    std::uint64_t id = 0;
+    float facing = 0.0f;
+};
+
+struct GuardFacts
+{
+    HiddenRules::Point bot;
+    float facing = 0.0f;
+    bool still = false;                        // it stands and casts nothing
+    bool mayWalk = false;                      // nobody else leads it
+    bool away = false;                         // the layer finds no way to the place
+    std::span<HiddenRules::Mate const> mates;  // the bot itself first, all alive
+    std::span<Ally const> allies;              // the same, in the same order
+};
+
+struct Guard
+{
+    bool live = false;
+    Cause cause = Cause::None;
+    std::uint64_t anchor = 0;
+    bool strayed = false;
+    float nearest = 0.0f;  // the bot has been to the anchor
+    bool named = false;    // its place is in force
+    HiddenRules::Point at;
+    bool hasWatch = false;
+    HiddenRules::Point watch;
+    std::uint32_t namedMs = 0;
+    bool turning = false;  // the door has not said yes yet
+    bool turned = false;
+    float goal = 0.0f;
+    std::uint32_t turnedMs = 0;
+    std::uint32_t sinceMs = 0;
+};
+
+// What the caller does after a step
+struct Post
+{
+    bool begins = false;
+    bool leaves = false;     // the named place goes
+    bool names = false;      // ... or is named: `anchor`'s, with the way in. Named() tells the guard it holds
+    std::size_t anchor = 0;  // in GuardFacts::mates; 0: the bot itself, or nobody
+    bool hasWatch = false;
+    HiddenRules::Point watch;
+    bool faces = false;  // `facing` is known
+    float facing = 0.0f;
+    bool turns = false;  // to Guard::goal, until the door says yes
+};
+
+// To the likeliest side: the places near, else the disc; without a place to where the anchor's back is
+inline bool FacingOf(HiddenRules::Record const* record, GuardFacts const& facts, std::size_t anchor, float& facing)
+{
+    if (record && record->placed)
+    {
+        facing = Wrong(Mutant::FacesLastSeen) ? std::atan2(record->last.y - facts.bot.y, record->last.x - facts.bot.x)
+                                              : HiddenRules::LikelyAngle(*record, facts.bot.x, facts.bot.y);
+        return true;
+    }
+    if (!anchor)
+        return false;
+    facing = facts.allies[anchor].facing + std::numbers::pi_v<float>;
+    return true;
+}
+
+// The teammate a hidden enemy would go for, the bot itself among them: then it stays where it is. Kept while it lives,
+// or the bot would run after each change of health
+inline std::size_t AnchorOf(Guard const& guard, HiddenRules::Memory const& memory, HiddenRules::Record const* record,
+                            GuardFacts const& facts)
+{
+    std::uint64_t const kept = guard.cause == Cause::Evidence              ? memory.evidence.mate
+                               : guard.live && !Wrong(Mutant::AnchorFlips) ? guard.anchor
+                                                                           : 0;
+    for (std::size_t i = 0; kept && i < facts.allies.size(); ++i)
+        if (facts.allies[i].id == kept)
+            return i;
+    HiddenRules::Point const from =
+        record && record->placed ? HiddenRules::Point{record->disc.x, record->disc.y} : facts.bot;
+    std::size_t const exposed = HiddenRules::MostExposed(facts.mates, from);
+    return exposed < facts.mates.size() ? exposed : 0;
+}
+
+// While CauseOf names a cause
+inline Post Watch(Guard& guard, Cause cause, HiddenRules::Memory const& memory, bool mayOpen, GuardFacts const& facts,
+                  std::uint32_t nowMs)
+{
+    Post post;
+    post.begins = !guard.live;
+    if (post.begins)
+        guard.sinceMs = nowMs;
+    guard.cause = cause;
+    HiddenRules::Record const* const record = cause == Cause::Record ? Guarded(memory, mayOpen) : nullptr;
+    post.anchor = AnchorOf(guard, memory, record, facts);
+    std::uint64_t const id = facts.allies.empty() ? 0 : facts.allies[post.anchor].id;
+    if (post.begins || guard.anchor != id)
+    {
+        guard.strayed = false;
+        guard.nearest = std::numeric_limits<float>::max();
+    }
+    guard.live = true;
+    guard.anchor = id;
+
+    if (post.anchor)
+    {
+        HiddenRules::Mate const& mate = facts.mates[post.anchor];
+        float const yards = HiddenRules::YardsBetween(facts.bot.x, facts.bot.y, mate.x, mate.y);
+        guard.nearest = std::min(guard.nearest, yards);
+        guard.strayed |=
+            (yards > guard.nearest + STRAY_YARDS && !Wrong(Mutant::NeverStrays)) || (guard.named && facts.away);
+    }
+    if (post.anchor && facts.mayWalk && !guard.strayed)
+    {
+        HiddenRules::Mate const& mate = facts.mates[post.anchor];
+        post.hasWatch = record && record->placed;
+        if (post.hasWatch)
+            post.watch = {record->disc.x, record->disc.y};
+        bool const moved = HiddenRules::YardsBetween(guard.at.x, guard.at.y, mate.x, mate.y) >= MOVED_YARDS;
+        bool const turnsIn =
+            guard.hasWatch != post.hasWatch ||
+            (post.hasWatch && nowMs - guard.namedMs >= WATCH_MS &&
+             HiddenRules::YardsBetween(guard.watch.x, guard.watch.y, post.watch.x, post.watch.y) >= WATCH_YARDS);
+        post.names = !guard.named || ((moved || turnsIn) && !Wrong(Mutant::NamesOnce));
+    }
+    else
+        post.leaves = std::exchange(guard.named, false);
+
+    post.faces = FacingOf(record, facts, post.anchor, post.facing);
+    guard.turning &= facts.still;
+    if (guard.turning || !post.faces || !facts.still)
+    {
+        post.turns = guard.turning;
+        return post;
+    }
+    float const off = std::fabs(std::remainder(post.facing - facts.facing, 2.0f * std::numbers::pi_v<float>));
+    if (Wrong(Mutant::TurnsEachStep) || (off > TURN_RAD && (!guard.turned || nowMs - guard.turnedMs >= TURN_MS)))
+    {
+        guard.turning = guard.turned = post.turns = true;
+        guard.turnedMs = nowMs;
+        guard.goal = post.facing;
+    }
+    return post;
+}
+
+// The layer has taken the place Watch named
+inline void Named(Guard& guard, Post const& post, HiddenRules::Mate const& mate, std::uint32_t nowMs)
+{
+    guard.named = true;
+    guard.at = {mate.x, mate.y};
+    guard.hasWatch = post.hasWatch;
+    guard.watch = post.watch;
+    guard.namedMs = nowMs;
+}
+
+// CauseOf names none any more. True when a named place has to go
+inline bool StandDown(Guard& guard) { return std::exchange(guard, {}).named && !Wrong(Mutant::PlaceOutlives); }
 }  // namespace HiddenSearch
 
 #endif

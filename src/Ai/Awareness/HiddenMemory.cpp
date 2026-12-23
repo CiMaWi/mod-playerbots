@@ -23,7 +23,9 @@
 #include "EventWanted.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
+#include "GroupPurposeMgr.h"
 #include "Log.h"
+#include "NaturalTurn.h"
 #include "ObjectAccessor.h"
 #include "PerfMonitor.h"
 #include "Player.h"
@@ -34,6 +36,7 @@
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "Steering.h"
 #include "Timer.h"
 #include "WorldPvp.h"
 
@@ -52,6 +55,7 @@ struct Store
     HiddenRules::EnemyKey target;  // the bot's selection at the last step
     HiddenRules::EnemyKey duel;    // its opponent at the last step
     HiddenSearch::Search search;
+    HiddenSearch::Guard guard;
 };
 
 void Free::operator()(Store* store) const { delete store; }
@@ -382,6 +386,13 @@ void EndDuel(Player* bot, Store& store, std::uint32_t nowMs)
     store.duel = now;
 }
 
+// A bot that starts fights by its enthusiasm begins none by a cast at a guess, and guards against none it has not
+// fought
+bool MayOpen(PlayerbotAI* botAI, Store const& store, HiddenRules::Record const* record)
+{
+    return !WorldPvp::StartsByRules(botAI) || (record && record->key == store.duel);
+}
+
 // The own search: its landed cast takes places, its channel ends, its next cast wakes the engine
 void StepSearch(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowMs)
 {
@@ -389,8 +400,7 @@ void StepSearch(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now
     HiddenRules::Record const* const record = HiddenRules::Latest(store.memory);
     if (!search.live && (!record || !botAI->TacticEnabledHere(TacticId::Search)))
         return;
-    // A bot that starts fights by its enthusiasm begins none by a cast at a guess
-    bool const mayOpen = !WorldPvp::StartsByRules(botAI) || (record && record->key == store.duel);
+    bool const mayOpen = MayOpen(botAI, store, record);
     bool const channels = search.flying && search.channel;
     Spell const* const channel = channels ? bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL) : nullptr;
     bool const runs = channel && channel->GetSpellInfo()->Id == search.spell;
@@ -405,6 +415,104 @@ void StepSearch(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now
         EventLog::Emit(bot, EventLog::EventType::Hidden, "search over", bot->getClass(), search.made);
     if (HiddenSearch::Due(search, nowMs))
         botAI->Wake();
+}
+
+// An enemy the bot sees is in its fight: that one is fought
+bool SeesEnemy(PlayerbotAI* botAI)
+{
+    AiObjectContext* const context = botAI->GetAiObjectContext();
+    Unit* const target = context->GetValue<Unit*>("current target")->Get();
+    if (Shown(botAI, target) && target->IsAlive())
+        return true;
+    GuidVector const enemies = context->GetValue<GuidVector>("fight enemies")->Get();
+    return std::any_of(enemies.begin(), enemies.end(),
+                       [botAI](ObjectGuid guid) { return Shown(botAI, botAI->GetUnit(guid)); });
+}
+
+// Whether the guard may move the bot: a leader or the task of a battleground has it elsewhere
+bool MayWalkGuard(PlayerbotAI* botAI, Player* bot)
+{
+    if (bot->InBattleground())
+        return bot->InArena();
+    Player const* const master = botAI->GetMaster();
+    Group const* const group = bot->GetGroup();
+    return (!master || master == bot) && !botAI->HasStrategy("stay", BOT_STATE_NON_COMBAT) &&
+           (!group || group->GetLeaderGUID() == bot->GetGUID() || GroupPurposeMgr::Instance().ServesPurpose(group));
+}
+
+void EndGuard(PlayerbotAI* botAI, Player* bot, HiddenSearch::Guard& guard, std::uint32_t nowMs)
+{
+    if (EventLog::Wanted(EventLog::EventType::Hidden))
+        EventLog::Emit(bot, EventLog::EventType::Hidden, "guard over", 0, (nowMs - guard.sinceMs) / 100);
+    // The enemy may be back: nothing holds the bot off a turn to it
+    if (guard.turning)
+        TurnDirectionEnd(botAI->GetTactics().GetTurnState());
+    if (HiddenSearch::StandDown(guard))
+        Steering::LeavePlace(botAI, Steering::NamedBy::Guard);
+}
+
+// After the search: the bot stands by the teammate the enemy would go for and looks where it may come from
+void StepGuard(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowMs)
+{
+    using HiddenSearch::Cause;
+    HiddenSearch::Guard& guard = store.guard;
+    if (!guard.live && store.memory.records.empty() && !store.memory.evidence.mate)
+        return;
+    bool const able = botAI->TacticEnabledHere(TacticId::Search) && !botAI->IsInVehicle() && !bot->IsMounted() &&
+                      !bot->HasStealthAura() && !bot->HasInvisibilityAura();
+    bool const mayOpen = MayOpen(botAI, store, HiddenRules::Latest(store.memory));
+    Cause const cause =
+        able ? HiddenSearch::CauseOf(store.search, store.memory, mayOpen, [botAI] { return SeesEnemy(botAI); })
+             : Cause::None;
+    if (cause == Cause::None)
+    {
+        if (guard.live)
+            EndGuard(botAI, bot, guard, nowMs);
+        return;
+    }
+
+    std::vector<Player*> const allies = Allies(bot);
+    std::vector<HiddenRules::Mate> const mates = MatesOf(allies, true);
+    std::vector<HiddenSearch::Ally> who;
+    who.reserve(allies.size());
+    for (Player* const ally : allies)
+        who.push_back({ally->GetGUID().GetRawValue(), ally->GetOrientation()});
+    HiddenSearch::GuardFacts facts;
+    facts.bot = {bot->GetPositionX(), bot->GetPositionY()};
+    facts.facing = bot->GetOrientation();
+    facts.still = !bot->isMoving() && !bot->IsSitState() && !bot->IsNonMeleeSpellCast(false) &&
+                  !bot->HasUnitState(UNIT_STATE_CONTROLLED);
+    facts.mayWalk = MayWalkGuard(botAI, bot);
+    facts.away = guard.named && Steering::PlaceHeld(botAI, Steering::NamedBy::Guard) == NamedPlaceRules::Holding::Away;
+    facts.mates = mates;
+    facts.allies = who;
+    bool const turning = guard.turning;
+    HiddenSearch::Post const post = HiddenSearch::Watch(guard, cause, store.memory, mayOpen, facts, nowMs);
+    if (post.leaves)
+        Steering::LeavePlace(botAI, Steering::NamedBy::Guard);
+    if (post.names)
+    {
+        Steering::NamedPlace place;
+        place.spot = allies[post.anchor]->GetPosition();
+        place.radius = HiddenSearch::GUARD_YARDS;
+        place.hasWatch = post.hasWatch;
+        if (HiddenRules::Record const* const record = HiddenSearch::Guarded(store.memory, mayOpen))
+            place.watch.Relocate(post.watch.x, post.watch.y, record->disc.z);
+        if (Steering::HoldPlace(botAI, Steering::NamedBy::Guard, place))
+            HiddenSearch::Named(guard, post, mates[post.anchor], nowMs);
+    }
+    if (post.turns)
+        guard.turning = !botAI->Face(TurnGoal::To(guard.goal), TurnSnapSite::Guard);
+    else if (turning)
+        TurnDirectionEnd(botAI->GetTactics().GetTurnState());
+    if (post.begins && EventLog::Wanted(EventLog::EventType::Hidden))
+    {
+        // 360: no side is likelier
+        std::uint32_t const degrees =
+            post.faces ? static_cast<std::uint32_t>(TurnWrap(post.facing) / TURN_RAD_PER_DEG) : 360;
+        EventLog::Emit(bot, EventLog::EventType::Hidden, "guard",
+                       post.anchor ? allies[post.anchor]->GetGUID().GetCounter() : 0, degrees);
+    }
 }
 
 void TakeStep(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowMs)
@@ -489,6 +597,7 @@ void TakeStep(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowMs
 
     if (lost)
         ResetLists(botAI);
+    StepGuard(botAI, bot, store, nowMs);
     if (changed)
         StalePicture(botAI, nowMs);
     store.target = KeyOf(bot->GetTarget());

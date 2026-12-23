@@ -81,7 +81,8 @@ enum class TurnSnapSite : uint8
     Leap,         // a leap that goes the way the bot faces, or the other way (NaturalTurnForCast)
     UseObject,    // a chest, door or flag it opens
     UseItem,      // an item used on a unit
-    Emote         // an emote answered
+    Emote,        // an emote answered
+    Guard         // the side a hidden enemy may come from
 };
 
 inline char const* TurnSnapSiteName(TurnSnapSite site)
@@ -108,6 +109,8 @@ inline char const* TurnSnapSiteName(TurnSnapSite site)
             return "use item";
         case TurnSnapSite::Emote:
             return "emote";
+        case TurnSnapSite::Guard:
+            return "guard";
         default:
             return "other";
     }

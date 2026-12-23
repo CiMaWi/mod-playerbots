@@ -61,7 +61,7 @@ SpellInfo const* CheapestRank(Player* bot, std::uint32_t highest)
 }
 
 // The spell as the rule reads it; false when the bot cannot press it now
-bool AreaOf(Player* bot, SpellInfo const* info, HiddenSearch::Area& area)
+bool AreaOf(Player* bot, SpellInfo const* info, HiddenSearch::Reveal const& reveal, HiddenSearch::Area& area)
 {
     SpellHistory const* const history = bot->GetSpellHistory();
     if (info->CalcCastTime(bot) || history->HasCooldown(info->Id) || history->HasGlobalCooldown(info) ||
@@ -81,14 +81,19 @@ bool AreaOf(Player* bot, SpellInfo const* info, HiddenSearch::Area& area)
     area.radius = shape.radius;
     area.self = !(info->Targets & TARGET_FLAG_DEST_LOCATION);
     area.range = area.self ? 0.0f : info->GetMaxRange(false, bot) - RANGE_SPARE_YARDS;
-    area.speed = info->Speed;
-    AreaRules::Point const here = AreaPointOf(bot);
-    AreaRules::Area harm;
-    area.harms = CastAreaOf(bot, info, nullptr, &here, true, harm);
-    if (info->IsChanneled())
+    area.harms = reveal.by != HiddenSearch::By::Light;
+    area.ticks = reveal.by == HiddenSearch::By::Tick;
+    area.lasts = area.ticks && !info->IsChanneled();
+    area.hitMs = reveal.hitMs;
+    if (area.ticks)
         for (SpellEffectInfo const& effect : info->GetEffects())
             if (effect.Amplitude > 0 && (!area.hitMs || effect.Amplitude < static_cast<std::int32_t>(area.hitMs)))
                 area.hitMs = static_cast<std::uint32_t>(effect.Amplitude);
+    // Round the bot a missile flies to each it hits; at a spot the rule counts the way
+    if (!area.self)
+        area.speed = area.ticks ? 0.0f : info->Speed;
+    else if (info->Speed > 0.0f)
+        area.hitMs += static_cast<std::uint32_t>(area.radius / info->Speed * 1000.0f);
     return true;
 }
 
@@ -117,7 +122,7 @@ std::vector<HiddenSearch::Clear> ClearsNear(PlayerbotAI* botAI, Player* bot, std
     float yards = 0.0f;
     for (HiddenSearch::Area const& area : areas)
         if (area.harms)
-            yards = std::max(yards, area.range + area.radius + HiddenSearch::CLEAR_YARDS);
+            yards = std::max(yards, area.range + area.radius + HiddenSearch::ClearOf(area));
     if (yards <= 0.0f)
         return clears;
     std::vector<Unit*> units;
@@ -171,12 +176,16 @@ bool SearchHiddenAction::Execute(Event /*event*/)
                                      ? AI_VALUE2(uint32, "spell id", std::string(reveal.spell))
                                      : 0;
         SpellInfo const* const info = id ? CheapestRank(bot, id) : nullptr;
-        knows |= info != nullptr;
+        // One that its form or the enemy's hiding rules out is none
+        if (!info || info->CheckShapeshift(bot->GetShapeshiftForm()) != SPELL_CAST_OK ||
+            !HiddenSearch::Works(*record, reveal.by == HiddenSearch::By::Tick, getMSTime()))
+            continue;
+        knows = true;
         HiddenSearch::Area area;
-        if (info && AreaOf(bot, info, area))
+        if (AreaOf(bot, info, reveal, area))
             areas[count++] = area;
     }
-    std::span<HiddenSearch::Area const> const ready{areas.data(), count};
+    std::span<HiddenSearch::Area const> ready{areas.data(), count};
     HiddenSearch::Facts facts;
     facts.bot = {bot->GetPositionX(), bot->GetPositionY()};
     facts.busy = HiddenMemory::Shown(botAI, AI_VALUE(Unit*, "current target"));
@@ -195,9 +204,10 @@ bool SearchHiddenAction::Execute(Event /*event*/)
         HiddenSearch::Choose(*record, HiddenMemory::SearchSkill(botAI), facts, getMSTime(), reach);
     if (!knows)
         order.answer = HiddenSearch::Answer::Over;
-    if (order.answer == HiddenSearch::Answer::Cast)
+    // One the bot cannot pay for, or the game refuses, leaves the choice to the others
+    while (order.answer == HiddenSearch::Answer::Cast)
     {
-        HiddenSearch::Area const& area = areas[order.area];
+        HiddenSearch::Area const area = areas[order.area];
         float z = 0.0f;
         bool const pressed = area.self ? botAI->CanCastSpell(area.spell, bot) && botAI->CastSpell(area.spell, bot)
                                        : GroundAt(bot, order.x, order.y, nearZ, z) &&
@@ -209,7 +219,11 @@ bool SearchHiddenAction::Execute(Event /*event*/)
             botAI->GetTactics().NoteTacticUse(TacticId::Search);
             return true;
         }
-        order.answer = HiddenSearch::Answer::Wait;
+        std::copy(areas.begin() + order.area + 1, areas.begin() + count, areas.begin() + order.area);
+        facts.areas = ready = {areas.data(), --count};
+        order = HiddenSearch::Choose(*record, HiddenMemory::SearchSkill(botAI), facts, getMSTime(), reach);
+        if (order.answer == HiddenSearch::Answer::Over)
+            order.answer = HiddenSearch::Answer::Wait;
     }
     HiddenMemory::NoteNoSearch(botAI, order.answer);
     return false;
