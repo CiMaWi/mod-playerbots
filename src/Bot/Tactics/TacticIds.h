@@ -67,6 +67,11 @@ enum class TacticId : uint8
     // when a comparison has judged them
     Circle,
     CircleAll,
+    // TEMPORARY (positioning VP14a, VP15): a healer (KeepOff), a ranged damage dealer (KeepOffRanged) stands out of the
+    // range of the enemies' spells, near cover or not, a ranged one not of its target's. They go when a comparison has
+    // judged them
+    KeepOff,
+    KeepOffRanged,
     Count
 };
 
@@ -144,6 +149,8 @@ constexpr std::array<TacticDefinition, TACTIC_COUNT> TACTIC_DEFINITIONS = {{
     {"wide", "Wide", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
     {"circle", "Circle", TACTIC_SCOPE_ARENA, 0},
     {"circleall", "CircleAll", TACTIC_SCOPE_ARENA, 0},
+    {"keepoff", "KeepOff", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
+    {"keepoffranged", "KeepOffRanged", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
 }};
 
 // Playerbots.Tactics.<ConfigName>.*: one config table family per tactic (TacticsConfig.cpp, prefix from

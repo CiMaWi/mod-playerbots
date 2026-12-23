@@ -49,6 +49,7 @@ constexpr float CLIMB_YARDS = 0.4f;  // over 0.1 yd of way: more is an edge
 
 constexpr int HEALER = 24;  // the own healer's sight (positioning VP16), beside the invariants' numbers
 constexpr int FAR = 25;     // stands farther away than STAND_WALK_YARDS
+constexpr int OFF = 28;     // stands that keep off enemies
 constexpr int WIDE = 27;    // stands that also see where their anchor may go
 constexpr int HIDDEN = 26;  // a place out of the sight of all: how far, from whom, whether it still serves
 
@@ -1356,6 +1357,64 @@ void Hidden(Tally& tally, int seeds, bool prints)
                     exist, 100.0 * static_cast<double>(found) / static_cast<double>(std::max(1L, exist)));
 }
 
+// What the enemies near a place cost, and that the search takes a place in the open for them
+void KeepsOff(Tally& tally)
+{
+    auto const cost = [](float yards, bool melee)
+    {
+        std::array<FC::Threat, 1> const threat{{{{yards, 0.0f}, melee}}};
+        return FC::KeepOffCost({}, threat);
+    };
+    tally.Check(OFF, cost(31.0f, false) == 0.0f && cost(60.0f, false) == 0.0f, "nothing is gained beyond the range");
+    tally.Check(OFF, cost(30.0f, false) > 0.0f && cost(25.0f, false) > cost(28.0f, false), "nearer costs more");
+    tally.Check(
+        OFF,
+        cost(20.9f, false) >= cost(21.1f, false) + FC::KEEP_OFF_NEAR_COST && cost(5.0f, false) == cost(20.0f, false),
+        "a step where the short spells reach, and no more below it");
+    tally.Check(OFF, cost(12.0f, true) == 0.0f && cost(3.0f, true) > 0.0f && cost(0.0f, true) < cost(20.0f, false),
+                "a melee enemy costs less, and only near by");
+
+    World const world;  // nothing stands on it
+    Point const caster{12.0f, 0.0f};
+    Point const anchor{-14.0f, 0.0f};
+    std::array<FC::Threat, 1> const threats{{{caster, false}}};
+    FC::Floor floor;
+    FC::Walks walks;
+    BuildFloor(world, {}, floor, FC::FloorYards(20.0f));
+    FC::WalkFrom(floor, {}, {}, walks, FC::SearchYards(20.0f));
+    FC::Wish wish;
+    wish.anchor = anchor;
+    wish.most = 33.0f;
+    wish.budget = FC::EXIT_FAR_YARDS;
+    wish.walk = wish.longest = 20.0f;
+    Asks const asks{world, floor, {caster}, anchor, {}};
+    FC::Stand const near = FC::Best(floor, walks, nullptr, {}, wish, asks);
+    tally.Check(OFF, near.place.found && near.place.walk < 1.0f && near.cost < 0.5f,
+                "without an enemy to keep off the bot has no reason to walk");
+    wish.threats = threats;
+    FC::Stand const here = FC::Judge(floor, nullptr, {}, true, wish);
+    FC::Stand const best = FC::Best(floor, walks, nullptr, {}, wish, asks);
+    tally.Check(OFF, here.off == 14.0f && here.cost == here.off,
+                "where the bot stands costs what the enemy's range does");
+    tally.Check(
+        OFF,
+        best.place.found && FC::Apart(best.place.at, caster) >= 30.0f && best.off < 1.01f && best.place.walk < 20.1f,
+        "the search does not leave the enemy's range");
+    FC::Solve solve;
+    FC::Stand wide;
+    bool const done = FC::BestOver(floor, walks, nullptr, {}, wish, asks, solve, wide);
+    tally.Check(OFF, done && wide.place.found && std::fabs(wide.cost - best.cost) < 0.01f,
+                "the solve over several steps finds another place");
+    wish.walk = 8.0f;
+    tally.Check(OFF, FC::Best(floor, walks, nullptr, {}, wish, asks).farther < here.cost - 3.0f,
+                "a place beyond the walk that allows now is not told");
+    // The enemy went away since
+    FC::Stand anew = here;
+    std::array<FC::Threat, 1> const gone{{{{40.0f, 0.0f}, false}}};
+    FC::KeepOffAnew(anew, gone);
+    tally.Check(OFF, anew.off == 0.0f && anew.cost == 0.0f, "an old answer keeps the cost of an enemy that left");
+}
+
 bool Caught(FC::Mutant mutant, int invariant, char const* name, int seeds)
 {
     FC::mutant = mutant;
@@ -1371,6 +1430,8 @@ bool Caught(FC::Mutant mutant, int invariant, char const* name, int seeds)
     Judge(counts, tally);
     if (invariant == FAR)
         FarWalks(tally, 300, false);
+    if (invariant == OFF)
+        KeepsOff(tally);
     if (invariant == HIDDEN)
         Hidden(tally, 0, false);
     if (invariant == WIDE || mutant == FC::Mutant::SolvesAtOnce)
@@ -1397,6 +1458,7 @@ int main(int argc, char** argv)
     FarWalks(tally, seeds, true);
     Wide(tally, seeds, true);
     Hidden(tally, seeds, true);
+    KeepsOff(tally);
 
     std::printf("%-8s %6s %6s %6s %6s %6s %6s | %5s %4s %5s %6s %4s | %6s | %5s %6s %6s %6s\n", "floor", "pairs",
                 "exits", "found", "near%", "extra", "stands", "rays", "most", "solve", "ground", "most", "corner",
@@ -1455,6 +1517,8 @@ int main(int argc, char** argv)
     missed += !Caught(FC::Mutant::ForgetsAnswers, WIDE, "ForgetsAnswers", 0);
     missed += !Caught(FC::Mutant::SolvesAtOnce, 16, "SolvesAtOnce", 0);
     missed += !Caught(FC::Mutant::TrustsOldRays, WIDE, "TrustsOldRays", 0);
+    missed += !Caught(FC::Mutant::ForgetsThreats, OFF, "ForgetsThreats", 0);
+    missed += !Caught(FC::Mutant::FearsMelee, OFF, "FearsMelee", 0);
     tally.Check(0, missed == 0, "every mutant is caught");
     std::printf("fight-cover: %ld passed, %ld failed\n", tally.passed, tally.failed);
     return tally.failed ? 1 : 0;

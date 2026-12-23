@@ -244,6 +244,13 @@ void SolveExit(Player* bot, Store& store, Look& look, Unit const* enemy, std::sp
     store.exitWhole = look.sweep.done;
     store.exitAt = PointOf(bot);
 }
+
+// An enemy the stands keep off has moved since they were solved, or it is another set of them
+bool ThreatsMoved(Store const& store, FightCoverRules::Wish const& wish)
+{
+    return !std::equal(wish.threats.begin(), wish.threats.end(), store.solvedThreats.begin(), store.solvedThreats.end(),
+                       [](FightCoverRules::Threat const& threat, Point was) { return !Moved(was, threat.at); });
+}
 }  // namespace
 
 std::size_t Unseen(Player* bot, Cell const& at, Unit const* anchor, std::size_t& rays)
@@ -357,13 +364,16 @@ std::size_t Step(Player* bot, Store& store, Wants const& wants, FightCoverRules:
     std::uint64_t const healerId = wish.hasHealer && healer ? wants.healer : 0;
     bool const healerMoved = store.solvedHealer != healerId || (healerId && Moved(store.solvedHealerAt, wish.healer));
     if (wants.standAgain ||
-        (waited && (Moved(store.solvedAnchor, wish.anchor) || healerMoved || (!enemy && Moved(store.solvedAt, at)) ||
+        (waited && (Moved(store.solvedAnchor, wish.anchor) || healerMoved ||
+                    (!enemy && !wants.underway && (Moved(store.solvedAt, at) || ThreatsMoved(store, wish))) ||
                     std::fabs(store.solvedWalk - wish.walk) >= WALK_CHANGED_YARDS)))
         store.hereDue = store.bestDue = true;
     if (enemy && (!store.main.live || !store.main.sweep.done))
         return rays;
-    if (!enemy)
+    if (!enemy && !far)
         KeepFloor(bot, store, nowMs);
+    else if (!enemy && (store.hereDue || store.bestDue) && !GrowFloor(bot, store, wants.walk, nowMs))
+        return rays;
     if (!store.hasFloor)
         return rays;
 
@@ -388,6 +398,9 @@ std::size_t Step(Player* bot, Store& store, Wants const& wants, FightCoverRules:
             store.solvedHealer = healerId;
             store.solvedHealerAt = wish.healer;
             store.solvedWalk = wish.walk;
+            store.solvedThreats.clear();
+            for (FightCoverRules::Threat const& threat : wish.threats)
+                store.solvedThreats.push_back(threat.at);
         }
     }
     if (store.hereDue && rays + (wide ? FightCoverRules::SIDES : 0) < left)
