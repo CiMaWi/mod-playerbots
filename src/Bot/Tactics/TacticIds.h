@@ -54,6 +54,9 @@ enum class TacticId : uint8
     // away instead of 8; the larger wins. They go when a value is chosen
     Far14,
     Far20,
+    // TEMPORARY (positioning VP19): a melee bot does not run after an enemy player that circles out of its healer's
+    // sight; goes when a value is chosen
+    NoChase,
     Count
 };
 
@@ -126,6 +129,7 @@ constexpr std::array<TacticDefinition, TACTIC_COUNT> TACTIC_DEFINITIONS = {{
     {"hide", "Hide", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
     {"far14", "Far14", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
     {"far20", "Far20", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
+    {"nochase", "NoChase", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
 }};
 
 // Playerbots.Tactics.<ConfigName>.*: one config table family per tactic (TacticsConfig.cpp, prefix from

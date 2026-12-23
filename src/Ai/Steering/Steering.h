@@ -361,9 +361,12 @@ bool Refuses(Player* bot, Raw raw = Raw::Move);
 // ends at the next step. Refuses notes each Raw::Order it lets through; an order that does not walk (attack, cast) is
 // noted by its action. Without a stance's store nothing is noted
 void NoteOrder(PlayerbotAI* botAI, std::string_view name);
-// Positioning VP17: the bot is behind cover from a cast, so nothing walks it back into sight: the reach actions and
-// ArenaTactics do not run. One bit, of the layer's last step
+// Positioning VP17: the bot is behind cover from a cast, so nothing walks it back into sight, or (VP19) it let go of a
+// target that circles: the reach actions and ArenaTactics do not run. One bit, of the layer's last step
 bool StandHolds(PlayerbotAI* botAI);
+// Positioning VP19: the bot let go of this target, which led it round something out of its healer's sight: the target
+// choice counts it as one it cannot act on, unless it is in reach
+bool CannotReach(PlayerbotAI* botAI, ObjectGuid target);
 // ... and the cast gate refuses a cast that a move breaks: while the bot walks out of sight, and one that would run
 // past the moment a hide is planned for. FightMoveRefused leaves no hold for either
 bool StandWaits(PlayerbotAI* botAI, SpellInfo const* info);

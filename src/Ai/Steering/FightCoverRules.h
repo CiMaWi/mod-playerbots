@@ -820,6 +820,24 @@ Drawn Draw(Floor& floor, Walks const& walks, std::uint16_t cell, std::span<Circl
     return Drawn::Yes;
 }
 
+// Ends a way on `end` itself instead of the cell nearest to it, where the ground leaves that: half a yard beside a
+// place at the edge of a sight is out of it
+template <class Asks>
+void EndAt(Place& place, Cell end, std::span<Circle const> shut, Asks const& asks)
+{
+    if (!place.found || !place.cornerCount || Apart(place.at, Flat(end)) <= 0.0f)
+        return;
+    std::size_t const last = place.cornerCount - 1u;
+    Point const from = last ? place.corners[last - 1] : place.from;
+    // The way's first point has no height of its own; the last corner's is within the floor's band of it
+    Cell const before{from.x, from.y, place.heights[last ? last - 1 : 0]};
+    if (!PieceFree(from, Flat(end), shut) || !asks.Straight(before, end))
+        return;
+    place.walk += Apart(from, Flat(end)) - Apart(from, place.at);
+    place.corners[last] = place.at = Flat(end);
+    place.heights[last] = place.z = end.z;
+}
+
 // Where along a drawn way the enemies' sight of it ends for good
 inline float EdgeOf(Floor const& floor, Place const& place, float z, std::span<Sweep* const> sweeps)
 {
