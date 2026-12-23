@@ -8,6 +8,7 @@
 #define PLAYERBOTS_WARRIORACTIONS_H
 
 #include "AiObject.h"
+#include "EnemyPicture.h"
 #include "GenericSpellActions.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -20,7 +21,6 @@ BUFF_ACTION(CastBerserkerStanceAction, "berserker stance");
 
 // shouts
 BUFF_ACTION(CastBattleShoutAction, "battle shout");
-MELEE_ACTION_U(CastBattleShoutTauntAction, "battle shout", CastSpellAction::isUseful());  // useful to rebuff
 // DEBUFF_ACTION_R(CastDemoralizingShoutAction, "demoralizing shout", 8.0f);                 // low range debuff
 
 class CastDemoralizingShoutAction : public CastMeleeDebuffSpellAction
@@ -56,7 +56,6 @@ public:
 };
 
 MELEE_ACTION(CastThunderClapAction, "thunder clap");
-SNARE_ACTION(CastThunderClapSnareAction, "thunder clap");
 // Relieve tools (CF14d, CF.151 (4)): at `relieve target`'s pick
 class CastHamstringAction : public CastRelieveSpellAction
 {
@@ -68,7 +67,6 @@ MELEE_ACTION(CastMockingBlowAction, "mocking blow");
 // BUFF_ACTION(CastRetaliationAction, "retaliation");
 // arms 3.3.5
 SPELL_ACTION(CastHeroicThrowAction, "heroic throw");
-SNARE_ACTION(CastHeroicThrowSnareAction, "heroic throw");
 // DEBUFF_ACTION(CastShatteringThrowAction, "shattering throw");
 
 // arms talents
@@ -81,8 +79,6 @@ MELEE_ACTION(CastBladestormAction, "bladestorm");
 MELEE_ACTION(CastCleaveAction, "cleave");
 MELEE_ACTION(CastExecuteAction, "execute");
 REACH_ACTION(CastInterceptAction, "intercept", 8.0f);
-ENEMY_HEALER_ACTION(CastInterceptOnEnemyHealerAction, "intercept");
-SNARE_ACTION(CastInterceptOnSnareTargetAction, "intercept");
 MELEE_ACTION(CastSlamAction, "slam");
 class CastBerserkerRageAction : public CastSpellAction
 {
@@ -96,10 +92,10 @@ MELEE_ACTION(CastWhirlwindAction, "whirlwind");
 MELEE_ACTION(CastPummelAction, "pummel");
 ENEMY_HEALER_ACTION(CastPummelOnEnemyHealerAction, "pummel");
 
-// Pummel for an Arms warrior (G5c, Playerbots.Tactics.Interrupt.ArmsPummel): it works in Berserker stance only, so
-// outside it the action swaps into the stance first (no kick that tick, the next tick's trigger finds the stance and
-// pummels; the battle stance trigger swaps back once nothing is left to kick). Possible only while the kick can follow:
-// the stance spell castable, pummel known and off cooldown, rage for it after the swap.
+// Pummel for an Arms warrior, its table's interrupt row (KC.239; first G5c's tactic): it works in Berserker stance
+// only, so outside it the action swaps into the stance first (no kick that tick, the next tick's trigger finds the
+// stance and pummels; the table's Form row swaps back once nothing is left to kick). Possible only while the kick can
+// follow: the stance spell castable, pummel known and off cooldown, rage for it after the swap.
 class CastPummelSwapAction : public CastPummelAction
 {
 public:
@@ -139,21 +135,19 @@ BUFF_ACTION(CastDeathWishAction, "death wish");
 BUFF_ACTION(CastRecklessnessAction, "recklessness");
 MELEE_ACTION(CastBloodthirstAction, "bloodthirst");
 DEBUFF_ACTION_R(CastPiercingHowlAction, "piercing howl", 8.0f);
-// fury talents 2.4.3
-BUFF_ACTION(CastRampageAction, "rampage");
 
 // protection
 MELEE_ACTION_U(CastTauntAction, "taunt", GetTarget() && GetTarget()->GetTarget() != bot->GetGUID());
-SNARE_ACTION(CastTauntOnSnareTargetAction, "taunt");
 BUFF_ACTION(CastBloodrageAction, "bloodrage");
 MELEE_ACTION(CastShieldBashAction, "shield bash");
 ENEMY_HEALER_ACTION(CastShieldBashOnEnemyHealerAction, "shield bash");
 MELEE_ACTION(CastRevengeAction, "revenge");
 BUFF_ACTION(CastShieldBlockAction, "shield block");
+// At a player only when he was seen to fight at hand
 DEBUFF_ACTION_U(CastDisarmAction, "disarm",
-                GetTarget() && GetTarget()->IsPlayer() ? !PlayerbotAI::IsRanged((Player*)GetTarget())
-                                                       : CastDebuffSpellAction::isUseful());
-DEBUFF_ENEMY_ACTION(CastDisarmOnAttackerAction, "disarm");
+                GetTarget() && GetTarget()->IsPlayer()
+                    ? EnemyPicture::StyleOf(botAI, GetTarget()) == EnemyPictureRules::Style::Melee
+                    : CastDebuffSpellAction::isUseful());
 BUFF_ACTION(CastShieldWallAction, "shield wall");
 // protection 2.4.3
 BUFF_ACTION(CastSpellReflectionAction, "spell reflection");
@@ -218,6 +212,9 @@ class CastShatteringThrowAction : public CastSpellAction
 {
 public:
     CastShatteringThrowAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "shattering throw") {}
+
+    // An enemy in the bot's fights, in reach, under an immunity the throw removes
+    static Unit* ImmuneEnemy(Player* bot);
 
     bool Execute(Event event) override;
     bool isUseful() override;

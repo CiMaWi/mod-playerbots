@@ -316,7 +316,7 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
     }
 
     // VT17: a test's side plays without this kind of spell; the engine then takes the action's alternatives
-    if (LeftOutSpell(spellid))
+    if (LeftOutSpell(spellid) || OpenerFirst(spellid))
     {
         castRefusal = CombatTally::CastRefusal::Impossible;
         return false;
@@ -454,7 +454,11 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
     if (!itemTarget)
     {
         // Exception for Deep Freeze (44572) - allow cast for damage on immune targets (e.g., bosses)
-        if (target->IsImmunedToSpell(spellInfo))
+        // G4c-d: and the team cc chain onto the team's own cyclone, timed to land after its end (CcLandsInImmunity),
+        // unless an immunity besides the cyclone's blocks it (the state is read only here, never made)
+        // KC29: a friend is asked again with the caster named, since a shield like Divine Shield stops no friend's heal
+        if (target->IsImmunedToSpell(spellInfo) &&
+            (!bot->IsFriendlyTo(target) || target->IsImmunedToSpell(spellInfo, bot)))
         {
             bool const chainThroughCyclone = TacticHooks::CastsThroughImmunity(*tactics, target, spellInfo, spellid);
             // Deep Freeze; Shattering Throw (64382), which removes the immunity
@@ -625,7 +629,7 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, GameObject* goTarget, bool checkH
 
 bool PlayerbotAI::CanCastSpell(uint32 spellid, float x, float y, float z, bool checkHasSpell, Item* itemTarget)
 {
-    if (!spellid || LeftOutSpell(spellid))
+    if (!spellid || LeftOutSpell(spellid) || OpenerFirst(spellid))
         return false;
 
     Pet* pet = bot->GetPet();

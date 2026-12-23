@@ -6,6 +6,7 @@
 
 #include "WorldBuffAction.h"
 #include "AiFactory.h"
+#include "DruidAiObjectContext.h"
 #include "Event.h"
 #include "Playerbots.h"
 
@@ -50,7 +51,7 @@ std::vector<uint32> WorldBuffAction::NeedWorldBuffs(Unit* unit)
     // If this is a druid in the Feral tab, decide Bear vs. Cat
     if (botClass == CLASS_DRUID && tab == 1)  // 1 = feral
     {
-        bool isBear = bot->HasTalent(16931, bot->GetActiveSpec()); // Thick Hide rank 3
+        bool isBear = !druid::PlaysCat(bot);
         if (!isBear)
         {
             // If not bear, then treat it as "cat" spec = 3

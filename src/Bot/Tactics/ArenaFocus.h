@@ -21,7 +21,7 @@
 // (RemarkDecision) and when a bot without marks takes its partner's target (FollowPartnerDecision). Pure functions of
 // plain values (ms timestamps, health percents, flags) that a human in the seat could see: no bots, no config
 // singleton, no allocation, at most FOCUS_MAX_ENEMIES enemies. Their rolls hash the caller's seed (a guid) per window,
-// so the same input gives the same answer. .playerbots tactics selftest focus drives them with synthetic cases.
+// so the same input gives the same answer. tests/tactics-selftest (suite focus) drives them with synthetic cases.
 
 constexpr uint8 FOCUS_MAX_ENEMIES = 3;
 constexpr uint8 FOCUS_MAX_TEAM = 5;

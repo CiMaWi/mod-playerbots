@@ -129,6 +129,29 @@ std::unordered_set<ObjectGuid::LowType> EventSpawns(Guids const& guids)
     return spawns;
 }
 
+// The event spawns that do not stand in the world this session. The event calendar changes at a server start only,
+// before the indexes are built, so a holiday that runs then runs until the next start (GameEventMgr::GetCalendarState).
+// Its spawns stand there, and the ones it hides do not. Two events can share a spawn: one of them running is enough
+template <typename Guids>
+std::unordered_set<ObjectGuid::LowType> AbsentEventSpawns(Guids const& guids)
+{
+    std::unordered_set<ObjectGuid::LowType> spawns = EventSpawns(guids);
+    std::size_t const events = sGameEventMgr->GetEventMap().size();
+    std::vector<std::size_t> running;
+    for (std::uint16_t const event : sGameEventMgr->GetActiveEventList())
+        if (Acore::EventCalendar::IsGoverned(event))
+            running.push_back(event);
+    // the core's order: events - 1 + id, a negative id for what the event hides
+    for (std::size_t const event : running)
+        if (std::size_t const at = events - 1 + event; at < guids.size())
+            for (ObjectGuid::LowType const guid : guids[at])
+                spawns.erase(guid);
+    for (std::size_t const event : running)
+        if (std::size_t const at = events - 1 - event; at < guids.size())
+            spawns.insert(guids[at].begin(), guids[at].end());
+    return spawns;
+}
+
 // The largest bag (container class, bag subclass) on the vendor's list, 0 = none
 uint8 BagSlotsSold(uint32 entry)
 {
@@ -573,6 +596,16 @@ void LogPlaceSides(PlannerIndexes const& indexes)
 std::unordered_set<uint32> EventCreatureSpawns() { return EventSpawns(sGameEventMgr->GameEventCreatureGuids); }
 
 std::unordered_set<uint32> EventObjectSpawns() { return EventSpawns(sGameEventMgr->GameEventGameobjectGuids); }
+
+std::unordered_set<uint32> AbsentEventCreatureSpawns()
+{
+    return AbsentEventSpawns(sGameEventMgr->GameEventCreatureGuids);
+}
+
+std::unordered_set<uint32> AbsentEventObjectSpawns()
+{
+    return AbsentEventSpawns(sGameEventMgr->GameEventGameobjectGuids);
+}
 
 // World thread only: the point's area on its loaded map; false when the map or the area is unknown
 bool ResolveArea(uint32 mapId, float x, float y, float z, uint32& zoneId, uint32& areaId)

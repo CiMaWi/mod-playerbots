@@ -236,6 +236,7 @@ struct World
     std::set<std::string_view> known;
     std::set<std::string_view> options;
     std::vector<Effect> effects;
+    std::set<std::string_view> triggers;  // the class triggers that hold
 };
 
 // The rows as SpecRowTrigger reads them: standing, the Renewal rule with (b), the family's turn, then the terms
@@ -278,6 +279,8 @@ public:
                 holds = Has(term.name, Place::Self, false) == (term.atom == spec::Atom::Has);
             else if (term.atom == spec::Atom::Grouped)
                 holds = world.grouped;
+            else if (term.atom == spec::Atom::Trigger)
+                holds = world.triggers.count(term.name) != 0;
             else if (term.atom == spec::Atom::TargetHas || term.atom == spec::Atom::TargetLacks)
                 holds = Has(term.name, Place::Target, term.owner == spec::Owner::Mine) ==
                         (term.atom == spec::Atom::TargetHas);
@@ -611,6 +614,9 @@ void Debuffs()
     spec::TableView const fire = mage::FireTable.View();
     World mage;
     mage.known = {"scorch"};
+    Check(Model(fire, mage).DueWith("scorch").empty(), "scorch: never due without the talent that leaves the debuff");
+    mage.triggers = {"improved scorch talent"};
+    Check(Model(fire, mage).DueWith("scorch") == Due{"scorch"}, "scorch: due on a clean target with the talent");
     mage.effects = {{"winter's chill", Place::Target, false, 15000, One(MOD_ATTACKER_SPELL_CRIT, 5)}};
     Check(Model(fire, mage).DueWith("scorch").empty(), "scorch: not due beside a full winter's chill");
     mage.effects = {{"winter's chill", Place::Target, false, 15000, One(MOD_ATTACKER_SPELL_CRIT, 1)}};
@@ -736,8 +742,8 @@ void Tables()
               size(paladin::ProtectionTable.View(), "seal of vengeance") == 5 &&
               size(paladin::HolyTable.View(), "seal of righteousness") == 5,
           "families: the seal families hold 6, 6, 5 and 5 rows (ret, offheal, prot, holy)");
-    Check(size(paladin::RetributionTable.View(), "devotion aura") == 7,
-          "families: the aura family holds its seven rows without Instead");
+    Check(size(paladin::RetributionTable.View(), "devotion aura") == 8,
+          "families: the aura family holds its eight rows without Instead");
     Check(size(hunter::BeastMasteryTable.View(), "aspect of the viper") == 8 &&
               size(hunter::MarksmanshipTable.View(), "aspect of the hawk") == 8 &&
               size(hunter::SurvivalTable.View(), "aspect of the pack") == 8,

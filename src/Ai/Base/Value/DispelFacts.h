@@ -24,8 +24,11 @@ namespace DispelFacts
 // itself, the disease block (CF.277 (3))
 DispelRules::UnitFacts UnitOf(Player* bot, Unit* unit);
 
-// Whether the lowest tier counts for the bot now (CF.283 (2))
+// Whether the lowest tier counts for the bot now: above the medium mana line (KC.265)
 bool RestAllowed(Player* bot);
+
+// Whether a pick of the tier is due now (KC.266); asks the healer's patient only for a Rest pick
+bool Due(PlayerbotAI* botAI, DispelRules::Tier tier);
 
 // The worst counted tier of the unit's auras of the type; None for none. What is dispellable at all is
 // HasAuraToDispel's: not passive or removed, the duration floor, canDispel's type and names. readyFrees: the mechanics

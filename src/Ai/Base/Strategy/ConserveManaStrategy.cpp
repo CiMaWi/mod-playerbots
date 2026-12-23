@@ -5,51 +5,11 @@
  */
 
 #include "ConserveManaStrategy.h"
+
 #include "GenericSpellActions.h"
+#include "PartyMemberToHeal.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
-
-// float ConserveManaMultiplier::GetValue(Action* action)
-// {
-//     if (!action)
-//         return 1.0f;
-
-//     uint8 health = AI_VALUE2(uint8, "health", "self target");
-//     uint8 targetHealth = AI_VALUE2(uint8, "health", "current target");
-//     uint8 mana = AI_VALUE2(uint8, "mana", "self target");
-//     bool hasMana = AI_VALUE2(bool, "has mana", "self target");
-//     bool mediumMana = hasMana && mana < sPlayerbotAIConfig.MediumMana;
-
-//     if (health < sPlayerbotAIConfig.LowHealth)
-//         return 1.0f;
-
-//     Unit* target = AI_VALUE(Unit*, "current target");
-//     if (action->GetTarget() != target)
-//         return 1.0f;
-
-//     CastSpellAction* spellAction = dynamic_cast<CastSpellAction*>(action);
-//     if (!spellAction)
-//         return 1.0f;
-
-//     std::string const spell = spellAction->getName();
-//     uint32 spellId = AI_VALUE2(uint32, "spell id", spell);
-//     SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
-//     if (!spellInfo || spellInfo->PowerType != POWER_MANA)
-//         return 1.0f;
-
-//     if (mediumMana && dynamic_cast<CastBuffSpellAction*>(action))
-//         return 0.0f;
-
-//     if (target && ((int)target->GetLevel() - (int)bot->GetLevel()) >= 0)
-//         return 1.0f;
-
-//     return 1.0f;
-// }
-
-// void ConserveManaStrategy::InitMultipliers(std::vector<Multiplier*>& multipliers)
-// {
-//     multipliers.push_back(new ConserveManaMultiplier(botAI));
-// }
 
 float HealerAutoSaveManaMultiplier::GetValue(Action* action)
 {
@@ -65,29 +25,17 @@ float HealerAutoSaveManaMultiplier::GetValue(Action* action)
     if (!target)
         return 1.0f;
     bool isTank = target->ToPlayer() ? PlayerbotAI::IsTank(target->ToPlayer()) : false;
-    uint8 health = target->GetHealthPct();
-    HealingManaEfficiency manaEfficiency = healingAction->manaEfficiency;
-    uint8 estAmount = healingAction->estAmount;
-    uint8 lossAmount = 100 - health;
-    if (isTank)
-    {
-        estAmount /= 1.5;  // tanks have more health
-        if (health >= sPlayerbotAIConfig.MediumHealth &&
-            (lossAmount < estAmount || manaEfficiency <= HealingManaEfficiency::MEDIUM))
-            return 0.0f;
-        if (health >= sPlayerbotAIConfig.LowHealth &&
-            (lossAmount < estAmount || manaEfficiency <= HealingManaEfficiency::LOW))
-            return 0.0f;
-    }
-    else
-    {
-        if (health >= sPlayerbotAIConfig.MediumHealth &&
-            (lossAmount < estAmount || manaEfficiency <= HealingManaEfficiency::MEDIUM))
-            return 0.0f;
-        if (lossAmount < estAmount || manaEfficiency <= HealingManaEfficiency::LOW)
-            return 0.0f;
-    }
-    return 1.0f;
+    // The health the heal rows read: the pick's urgency (a member in danger counts one tier worse, CF.270). In danger
+    // no heal is refused for mana (KC.263)
+    PartyMemberToHeal* const pick = dynamic_cast<PartyMemberToHeal*>(healingAction->GetTargetValue());
+    float const health = pick ? pick->Facts().urgency : target->GetHealthPct();
+    if (health < sPlayerbotAIConfig.LowHealth)
+        return 1.0f;
+    // a tank has more health, so the same heal fills less of it
+    float const estimate = isTank ? healingAction->estAmount / 1.5f : healingAction->estAmount;
+    HealingManaEfficiency const refused =
+        health >= sPlayerbotAIConfig.MediumHealth ? HealingManaEfficiency::MEDIUM : HealingManaEfficiency::LOW;
+    return 100.0f - target->GetHealthPct() < estimate || healingAction->manaEfficiency <= refused ? 0.0f : 1.0f;
 }
 
 void HealerAutoSaveManaStrategy::InitMultipliers(std::vector<Multiplier*>& multipliers)

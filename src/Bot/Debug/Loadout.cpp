@@ -34,6 +34,7 @@
 #include "PlayerbotFactory.h"
 #include "Playerbots.h"
 #include "RandomPlayerbotMgr.h"
+#include "Upkeep.h"
 #include "WorldPacket.h"
 
 namespace Loadout
@@ -138,7 +139,9 @@ void Show(ChatHandler* handler, Player* bot)
                              GroupText(cls, groups.group[0]), GroupText(cls, groups.group[1]), groups.pvpSpecNo);
 }
 
-void Check(ChatHandler* handler, Player* bot, uint32 wantLevel)
+// check <bot> [<level>] [noglyphs]: noglyphs: no group holds a glyph (a bot that keeps its possessions and has bought
+// none, after its setup or a swap)
+void Check(ChatHandler* handler, Player* bot, uint32 wantLevel, bool noGlyphs)
 {
     uint32 const cls = bot->getClass();
     uint32 const level = bot->GetLevel();
@@ -178,11 +181,23 @@ void Check(ChatHandler* handler, Player* bot, uint32 wantLevel)
                 faults.push_back(why);
         }
     }
-    // WLO3: both groups without glyphs at the level is the glyph pick's gap (no glyph of the class and spec at it)
-    if (level >= GLYPH_LEVEL && groups.count == GROUPS && !groups.group[1].glyphs && groups.group[0].glyphs)
-        faults.push_back("group 2 has no glyphs");
-    else if (level >= GLYPH_LEVEL && groups.count == GROUPS && !groups.group[1].glyphs)
-        gaps.push_back("no group has glyphs");
+    if (noGlyphs)
+    {
+        for (uint8 g = 0; g < GROUPS; ++g)
+            if (groups.group[g].glyphs)
+                faults.push_back("group " + std::to_string(g + 1) + " has " + std::to_string(groups.group[g].glyphs) +
+                                 " glyphs");
+    }
+    // WLO3: a bot that is granted glyphs has them in both groups; none in either at the level is the glyph pick's gap
+    // (no glyph of the class and spec at it). A bot that keeps its possessions has the ones it bought
+    else if (level >= GLYPH_LEVEL && groups.count == GROUPS && !groups.group[1].glyphs &&
+             Upkeep::Granted(bot, UpkeepKind::Glyph))
+    {
+        if (groups.group[0].glyphs)
+            faults.push_back("group 2 has no glyphs");
+        else
+            gaps.push_back("no group has glyphs");
+    }
     std::ostringstream out;
     out << "LOADOUT check " << bot->GetName() << ": " << (!faults.empty() ? "error" : (gaps.empty() ? "ok" : "gap"))
         << ", level " << level << " count " << uint32(groups.count) << " points " << groups.budget << " g1 "
@@ -870,7 +885,8 @@ bool DeleteOffline(ChatHandler* handler, std::string const& name)
 void Usage(ChatHandler* handler)
 {
     handler->SendErrorMessage(
-        "Usage: playerbots loadout show <bot> | check <bot> [<level>] | rank <bot> | reset <bot> [<g1> <g2>] | stamp "
+        "Usage: playerbots loadout show <bot> | check <bot> [<level>] [noglyphs] | rank <bot> | reset <bot> [<g1> "
+        "<g2>] | stamp "
         "<bot> <1|2> cap <n> | pvpspec <bot> <n>|other | swap <bot> pvp|pve | display <bot> on|off | context <bot> "
         "[prep] | login <bot> | "
         "items <bot> [<slot>] | plan <bot> | trip <bot> home [pve]|entered [some]|back|again|granted | store|restore "
@@ -916,7 +932,7 @@ bool HandleCommand(ChatHandler* handler, char const* args)
     if (verb == "show")
         Show(handler, bot);
     else if (verb == "check")
-        Check(handler, bot, wantLevel);
+        Check(handler, bot, wantLevel, std::find(rest.begin(), rest.end(), "noglyphs") != rest.end());
     else if (verb == "rank")
         Rank(handler, bot);
     else if (verb == "reset")

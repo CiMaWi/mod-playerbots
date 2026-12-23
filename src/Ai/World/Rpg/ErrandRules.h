@@ -2148,6 +2148,7 @@ enum class ErrandEndRow : uint8_t
 {
     Run,    // errand_run: a stop was visited; the minutes of a trip that opened one count for t (ErrandEnd)
     Abort,  // errand_abort: no stop was visited
+    Cut,    // errand_cut: no stop was visited when something outside the trip ended it (StatusEnd::Cut)
     Sick    // errand_sick: resurrection sickness ended the trip; its minutes do not count
 };
 
@@ -2163,12 +2164,12 @@ inline bool TripOpened(TripPlan const& plan)
 // Only a healthy trip with a visited stop that opened a trip (TripOpened) adds its
 // minutes to t, the usual trip's minutes. A trip of stops at hand opened none: its seconds as t would pull t down to a
 // visit (the floor CurrentRates reads it at), and the bot would price a trip of its own as one stop (NQ8 review)
-inline ErrandEndRow ErrandEnd(SlotMeasure& measure, float minutes, bool visited, bool opened, bool sick)
+inline ErrandEndRow ErrandEnd(SlotMeasure& measure, float minutes, bool visited, bool opened, bool sick, bool cut)
 {
     if (sick)
         return ErrandEndRow::Sick;
     if (!visited)
-        return ErrandEndRow::Abort;
+        return cut ? ErrandEndRow::Cut : ErrandEndRow::Abort;
     if (opened)
         AddTripMinutes(measure, minutes);
     return ErrandEndRow::Run;
@@ -2182,6 +2183,8 @@ constexpr char const* ErrandEndWord(ErrandEndRow row)
             return "errand_run";
         case ErrandEndRow::Abort:
             return "errand_abort";
+        case ErrandEndRow::Cut:
+            return "errand_cut";
         case ErrandEndRow::Sick:
             return "errand_sick";
     }

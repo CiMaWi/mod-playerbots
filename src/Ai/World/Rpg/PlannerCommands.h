@@ -75,8 +75,8 @@ bool HandleNeedsCommand(ChatHandler* handler, char const* args);
 // <entry>]
 bool HandlePetCommand(ChatHandler* handler, char const* args);
 
-// `playerbots planner goals selftest | <player name>`: the harness, or the ranked goals of an online player (read
-// only; writes a `goal` decision row when the world log is on)
+// `playerbots planner goals <player name> [route]`: the ranked goals of an online player (read only; writes a `goal`
+// decision row when the world log is on)
 bool HandleGoalsCommand(ChatHandler* handler, char const* args);
 }  // namespace Planner
 

@@ -124,6 +124,13 @@
             "success": "bg-watch selftest: \\d+ passed, 0 failed"
         },
         {
+            "file": "bot-circle-selftest.cpp",
+            "includes": [
+                "src/Bot"
+            ],
+            "success": "bot-circle selftest: \\d+ passed, 0 failed"
+        },
+        {
             "file": "bot-events-selftest.cpp",
             "includes": [
                 "src/Bot/Engine"
@@ -200,7 +207,9 @@
             "file": "bridge-knowledge-selftest.cpp",
             "includes": [
                 "src/Bot",
-                "src/Ai/World/Rpg"
+                "src/Ai/World/Rpg",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "success": "counterexamples: 0\\b[\\s\\S]*\\d+ passed, 0 failed"
         },
@@ -208,7 +217,9 @@
             "file": "bridge-own-selftest.cpp",
             "includes": [
                 "src/Bot",
-                "src/Ai/World/Rpg"
+                "src/Ai/World/Rpg",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "success": "\\d+ passed, 0 failed"
         },
@@ -216,7 +227,9 @@
             "file": "bridge-lookup-selftest.cpp",
             "includes": [
                 "src/Bot",
-                "src/Ai/World/Rpg"
+                "src/Ai/World/Rpg",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "success": "\\d+ passed, 0 failed"
         },
@@ -624,7 +637,9 @@
         },
         {
             "file": "fight-list-rules-selftest.cpp",
-            "includes": ["src/Ai/Base/Value"],
+            "includes": [
+                "src/Ai/Base/Value"
+            ],
             "success": "\\d+ passed, 0 failed"
         },
         {
@@ -930,6 +945,13 @@
                 "src/Bot/Engine"
             ],
             "success": "dispel-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "expected-damage-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Value"
+            ],
+            "success": "expected-damage: \\d+ passed, 0 failed"
         },
         {
             "file": "assembly-rules-selftest.cpp",
@@ -1776,6 +1798,16 @@
             "success": "counterexamples: 0[\\s\\S]*fight-stand: \\d+ passed, 0 failed"
         },
         {
+            "file": "fight-circle-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "mutants missed: 0[\\s\\S]*fight-circle: \\d+ passed, 0 failed"
+        },
+        {
             "file": "fight-shift-selftest.cpp",
             "includes": [
                 "src/Ai/Steering",
@@ -1813,10 +1845,14 @@
                 "src/Bot/Skill",
                 "src/Bot/Tactics",
                 "src/Util",
-                "{core}/src/common"
+                "{core}/src/common",
+                "{core}/src/common/Utilities",
+                "{core}/deps/fmt/include"
             ],
             "flags": [
-                "/O2"
+                "/O2",
+                "/utf-8",
+                "/DFMT_HEADER_ONLY"
             ],
             "success": "TACTICS standalone: \\d+ suites, 0 failed \\(PASS\\)"
         },
@@ -1918,6 +1954,16 @@
                 "src/Bot/Engine"
             ],
             "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "spec-warrior-selftest.cpp",
+            "includes": [
+                "src/Bot/Engine/Table",
+                "src/Ai/Base/Table",
+                "tests/stubs/table",
+                "src/Ai/Class/Warrior/Table"
+            ],
+            "success": "spec-warrior: \\d+ passed, 0 failed"
         },
         {
             "file": "spec-table-selftest.cpp",
@@ -2197,6 +2243,24 @@
             "success": "spec-cast-at-me: \\d+ passed, 0 failed"
         },
         {
+            "file": "spec-death-knight-selftest.cpp",
+            "includes": [
+                "src/Bot/Engine",
+                "src/Bot/Engine/Table",
+                "src/Ai/Base/Table",
+                "tests/stubs/table",
+                "src/Ai/Class/Dk/Table"
+            ],
+            "success": "spec-death-knight: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "rogue-finish-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Trigger"
+            ],
+            "success": "rogue-finish: \\d+ passed, 0 failed"
+        },
+        {
             "file": "warlock-tap-selftest.cpp",
             "includes": [
                 "src/Ai/Class/Warlock"
@@ -2297,6 +2361,28 @@
                 "{dbc}/Spell.dbc"
             ],
             "success": "enemy-picture: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "enemy-foresight-selftest.cpp",
+            "includes": [
+                "src/Ai/Awareness",
+                "src/Bot/Engine/Table"
+            ],
+            "success": "enemy-foresight: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "enemy-habit-selftest.cpp",
+            "includes": [
+                "src/Ai/Awareness"
+            ],
+            "success": "enemy-habit: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "rogue-opening-selftest.cpp",
+            "includes": [
+                "src/Ai/Class/Rogue"
+            ],
+            "success": "rogue-opening: \\d+ passed, 0 failed"
         }
     ]
 }

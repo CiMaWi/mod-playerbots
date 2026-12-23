@@ -163,6 +163,18 @@ public:
         Raise(*pair, tuning.pointsPerGoal, wasFriend, now, tuning, changes);
     }
 
+    // Two bots that were friends before they set out (BotCircleRules.h): met now, with twice the friend score at least;
+    // the tallies stay, they count what the two did together
+    void Befriend(uint32_t x, uint32_t y, uint32_t now, Tuning const& tuning, Changes& changes)
+    {
+        Pair* pair = Touch(x, y, now, tuning, changes);
+        if (!pair)
+            return;
+        bool const wasFriend = pair->score >= tuning.friendScore;
+        uint64_t const start = static_cast<uint64_t>(tuning.friendScore) * 2;
+        Raise(*pair, start > pair->score ? start - pair->score : 0, wasFriend, now, tuning, changes);
+    }
+
     // The console: the pair's grouped minutes replaced, met now, its score from the rules; 0 minutes erases the pair
     void Set(uint32_t x, uint32_t y, uint32_t now, uint32_t minutes, Tuning const& tuning, Changes& changes)
     {
