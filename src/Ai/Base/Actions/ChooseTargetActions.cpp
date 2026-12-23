@@ -15,6 +15,7 @@
 #include "LootObjectStack.h"
 #include "NewRpgStrategy.h"
 #include "PlannerBotState.h"
+#include "PlayerTargetPick.h"
 #include "Playerbots.h"
 #include "PossibleRpgTargetsValue.h"
 #include "PvpTriggers.h"
@@ -69,8 +70,9 @@ bool AttackEnemyFlagCarrierAction::isUseful()
     {
         if (botAI->GetState() == BOT_STATE_COMBAT && AI_VALUE(Unit*, "current target") == target)
             return false;
-        // A queued action can outlive the trigger that selected the carrier.
-        return CanRespondToWsgCarrier(botAI, target);
+        // A queued action can outlive the trigger that selected the carrier. One the bot cannot act on is left to the
+        // target pick, or the two would pull in turn (PlayerTargetPick.cpp, CarrierFirst)
+        return CanRespondToWsgCarrier(botAI, target) && TargetPick::ActsOn(botAI, target);
     }
 
     if (!target || !ServerFacade::instance().IsDistanceLessOrEqualThan(

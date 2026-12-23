@@ -29,7 +29,6 @@
 #include "CombatTarget.h"
 #include "Creature.h"
 #include "DBCStores.h"
-#include "DefensiveTacticStrategy.h"
 #include "Engine.h"
 #include "FleeRules.h"
 #include "GameTime.h"
@@ -49,6 +48,7 @@
 #include "ObjectMgr.h"
 #include "PlannerService.h"
 #include "Player.h"
+#include "PlayerTargetPick.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
@@ -634,13 +634,9 @@ bool Guarded(Unit* target)
             target->GetTotalAuraMultiplier(SPELL_AURA_MOD_DAMAGE_PERCENT_TAKEN) <= CooldownRules::GUARD_TAKEN);
 }
 
-// The big_cooldown row (CF.205, world-log.md): per fight and spell at the first verdict, again when the choice or its
-// reason changes; none before the sample holds an enemy of the fight, nothing formatted while the world log is off
-void NoteBigCooldown(Player* bot, BotUsable& usable, std::uint32_t spellId, CooldownRules::Facts const& facts,
-                     CooldownRules::Result const& result)
+// Whether this verdict on the spell is the fight's first or another than the last
+bool NewVerdict(BotUsable& usable, std::uint32_t spellId, CooldownRules::Result const& result)
 {
-    if (facts.fightS <= 0.0f)
-        return;
     if (usable.bigFight != usable.fightSerial)
     {
         usable.bigFight = usable.fightSerial;
@@ -651,14 +647,22 @@ void NoteBigCooldown(Player* bot, BotUsable& usable, std::uint32_t spellId, Cool
     while (slot < BIG_NOTED && usable.bigSpells[slot] && usable.bigSpells[slot] != spellId)
         ++slot;
     if (slot == BIG_NOTED)
-        return;
+        return false;
     std::uint8_t const mark =
         static_cast<std::uint8_t>((result.use ? 0x80 : 0) | (static_cast<std::uint8_t>(result.reason) + 1));
     if (usable.bigSpells[slot] == spellId && usable.bigNoted[slot] == mark)
-        return;
+        return false;
     usable.bigSpells[slot] = spellId;
     usable.bigNoted[slot] = mark;
-    if (!WorldLog::Active())
+    return true;
+}
+
+// The big_cooldown row (CF.205, world-log.md): per fight and spell at the first verdict, again when the choice or its
+// reason changes; none before the sample holds an enemy of the fight, nothing formatted while the world log is off
+void NoteBigCooldown(Player* bot, BotUsable& usable, std::uint32_t spellId, CooldownRules::Facts const& facts,
+                     CooldownRules::Result const& result)
+{
+    if (facts.fightS <= 0.0f || !NewVerdict(usable, spellId, result) || !WorldLog::Active())
         return;
     float const place =
         static_cast<float>((facts.instance ? 1 : 0) | (DeadlyGround(bot, usable) ? 2 : 0) | (facts.recentHard ? 4 : 0));
@@ -668,6 +672,22 @@ void NoteBigCooldown(Player* bot, BotUsable& usable, std::uint32_t spellId, Cool
                         {"skill", static_cast<float>(facts.skill)},
                         {"fight", std::floor(facts.fightS)},
                         {"place", place},
+                        {"ready", bot->GetSpellHistory()->HasCooldown(spellId) ? 0.0f : 1.0f}},
+                       spellId);
+}
+
+// The same row in a fight against players (PvP targets VG9): `place` has bit 8, by which the readers keep the two apart
+void NoteBigAgainstPlayers(Player* bot, BotUsable& usable, std::uint32_t spellId, CooldownRules::Result const& result,
+                           float value, float passes, float reachS)
+{
+    if (!NewVerdict(usable, spellId, result) || !WorldLog::Active())
+        return;
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::BigCooldown, result.use ? "use" : "hold",
+                       CooldownRules::ReasonName(result.reason), value,
+                       {{"passes", passes * 100.0f},
+                        {"reach", reachS},
+                        {"health", bot->GetHealthPct()},
+                        {"place", 8.0f + (bot->GetMap()->Instanceable() ? 1.0f : 0.0f)},
                         {"ready", bot->GetSpellHistory()->HasCooldown(spellId) ? 0.0f : 1.0f}},
                        spellId);
 }
@@ -697,14 +717,6 @@ CooldownRules::Facts FactsOf(PlayerbotAI* botAI, BotUsable const& usable, SpellI
 bool BurstsWith(PlayerbotAI* botAI, BotUsable& usable, Unit* target, std::uint32_t spellId, FightDanger const& fight,
                 bool* holds)
 {
-    if (target && target->ToPlayer())
-    {
-        // against a player the Defensive tactic's hold decides, unchanged until DE §4 (CF.97)
-        bool const hold = DefensiveHoldsBurst(botAI, target);
-        if (holds)
-            *holds = hold;
-        return !hold;
-    }
     if (holds)
         *holds = false;
     SpellInfo const* const info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
@@ -712,6 +724,20 @@ bool BurstsWith(PlayerbotAI* botAI, BotUsable& usable, Unit* target, std::uint32
         return true;  // a short spell is used when ready
 
     Player* bot = botAI->GetBot();
+    bool const onPlayer = target && target->ToPlayer();
+    if (onPlayer && info && bot->GetSpellHistory()->HasCooldown(spellId))
+        return false;  // nothing to press: no reading, no row
+    if (onPlayer)
+    {
+        TargetPick::Press const press = TargetPick::PressOn(botAI, target);
+        CooldownRules::Result const result = CooldownRules::DecideForPlayer(press.passes, press.reaches);
+        if (spellId)
+            NoteBigAgainstPlayers(bot, usable, spellId, result, target->GetHealthPct(), press.passes, press.reachS);
+        if (holds)
+            *holds = !result.use;
+        return result.use;
+    }
+
     CooldownRules::Facts const facts = FactsOf(botAI, usable, info, fight);
     CooldownRules::Result const result = CooldownRules::Decide(
         facts, [bot, &usable]() { return DeadlyGround(bot, usable); }, [target]() { return Guarded(target); });
@@ -916,6 +942,18 @@ void MarkUsableDirty(PlayerbotAI* botAI)
         botAI->botUsable->dirty = true;
         botAI->botUsable->offerMs = 0;
     }
+}
+
+bool BurstOnPlayer(PlayerbotAI* botAI, std::uint32_t spellId)
+{
+    BotUsable const* const usable = botAI->botUsable.get();
+    if (!usable || usable->bigFight != usable->fightSerial)
+        return false;
+    std::uint8_t const mark = static_cast<std::uint8_t>(0x80 | (static_cast<int>(CooldownRules::Reason::Player) + 1));
+    for (std::size_t i = 0; i < BIG_NOTED; ++i)
+        if (usable->bigSpells[i] == spellId)
+            return usable->bigNoted[i] == mark;
+    return false;
 }
 
 bool BurstsNow(PlayerbotAI* botAI, Unit* target, std::uint32_t spellId, bool* holds)
@@ -1200,7 +1238,7 @@ FightDanger FightDangerKnown(PlayerbotAI* botAI)
 bool PressesForLeave(PlayerbotAI* botAI, Unit* target, std::uint32_t spellId)
 {
     if (target && target->ToPlayer())
-        return false;  // the leave's Player scope answers such a fight; the press asks the Defensive tactic
+        return false;  // the leave's Player scope answers such a fight
     SpellInfo const* const info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
     if (spellId && !CombatRecord::BigCooldown(info))
         return true;

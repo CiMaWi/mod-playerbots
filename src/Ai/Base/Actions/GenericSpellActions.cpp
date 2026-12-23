@@ -150,7 +150,11 @@ bool CastAuraSpellAction::isUseful()
         return false;
 
     // A Renewal row asks within its lead (CF.79): the action does not refuse what the rule made due
-    Aura* aura = botAI->GetAura(spell, GetTarget(), isOwner, checkDuration);
+    Unit* const target = GetTarget();
+    Aura* aura = botAI->GetAura(spell, target, isOwner, checkDuration);
+    // PvP targets VG23: a mark or damage over time that would not stay on an enemy player
+    if (!aura && target && DispelFacts::SetWaits(botAI, AI_VALUE2(uint32, "spell id", spell), target))
+        return false;
     return BuffBelowRefreshTarget(botAI, aura, beforeDuration) ||
            ai::buff::WithinRenewalLead(bot, aura, AI_VALUE2(uint32, "spell id", spell));
 }

@@ -12,6 +12,7 @@
 
 class Player;
 class PlayerbotAI;
+class SpellInfo;
 class Unit;
 
 // DispelRules' facts read from the game (combat-foundation CF18b, CF.282 (2)): one walk of a unit's visible auras for
@@ -29,6 +30,22 @@ bool RestAllowed(Player* bot);
 // HasAuraToDispel's: not passive or removed, the duration floor, canDispel's type and names. readyFrees: the mechanics
 // the bot's ready Free rows free (CF.280 (2), read only for the bot itself)
 DispelRules::Tier WorstTier(PlayerbotAI* botAI, Unit* unit, uint32 dispelType, uint64 readyFrees = 0);
+
+// The bot casts a spell on the unit: a dispel's effects there are noted before the cast (See) and kept once it has gone
+// out (Remember)
+struct Seen
+{
+    std::array<uint32, 8> spells{};
+    uint8 count = 0;
+    bool dispels = false;
+    uint32 set = 0;  // the spell, when it sets a mark or damage over time on an enemy player
+    DispelRules::Set kind = DispelRules::Set::Other;
+};
+Seen See(PlayerbotAI* botAI, SpellInfo const* spell, Unit* unit);
+void Remember(PlayerbotAI* botAI, Seen const& seen, Unit* unit);
+
+// The bot set this on an enemy player too short a while ago to set it again. Asked when it is not on the player
+bool SetWaits(PlayerbotAI* botAI, uint32 spellId, Unit* unit);
 }  // namespace DispelFacts
 
 #endif

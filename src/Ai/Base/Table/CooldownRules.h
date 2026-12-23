@@ -16,6 +16,7 @@
 // The order: (1) the fight is too short: hold; (2) the target is guarded: hold; (3) the fight looks hard (the danger
 // the bot judges, misread by its skill, at the line that caution moves): use; (4) the place is easy (no instance, no
 // hard fight remembered, no deadly ground): use, else hold with the first fact that failed.
+// Against a player (PvP targets VG9; VG.8) nothing waits for a harder fight: DecideForPlayer, the team's haste too.
 namespace CooldownRules
 {
 constexpr float HARD_DANGER = 0.4f;          // DE 3.2: a fight at this danger or more is hard
@@ -35,7 +36,9 @@ enum class Reason : uint8_t
     Guarded,     // hold: the target takes no damage from it
     Instance,    // hold: in an instance
     RecentHard,  // hold: a hard fight not long ago
-    Deadly       // hold: deadly ground
+    Deadly,      // hold: deadly ground
+    Reach,       // hold: the enemy player is out of sight or reach
+    Player       // use: an enemy player the bot can hurt now
 };
 
 constexpr char const* ReasonName(Reason reason)
@@ -56,6 +59,10 @@ constexpr char const* ReasonName(Reason reason)
             return "recent_hard";
         case Reason::Deadly:
             return "deadly";
+        case Reason::Reach:
+            return "reach";
+        case Reason::Player:
+            return "player";
     }
     return "hard";
 }
@@ -138,6 +145,16 @@ constexpr Result Decide(Facts const& facts, Deadly&& deadly, Guarded&& guarded)
 
 // A danger of 1 stays above every line after the largest misreading, so a fight asked at it is Hard unless guarded
 static_assert(1.0f - MAX_SKILL_ERROR > HARD_DANGER + CAUTION_SHIFT);
+
+// passes: the share of this bot's damage that the enemy's shown auras let through
+constexpr Result DecideForPlayer(float passes, bool reaches)
+{
+    if (passes <= GUARD_TAKEN)
+        return {false, Reason::Guarded};
+    if (!reaches)
+        return {false, Reason::Reach};
+    return {true, Reason::Player};
+}
 
 // AU22b (awareness §3.9): Decide as the fight's leave asks it. A fight item use has not sampled yet (fightS 0: no
 // sample holds an enemy of it, so its danger is an absence too) is asked as the shortest hard fight the rule presses

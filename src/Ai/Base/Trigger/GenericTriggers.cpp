@@ -348,8 +348,8 @@ bool BoostTrigger::IsActive()
         return false;
 
     // Rapid Fire's and Killing Machine's trigger (the other boost triggers went with CF17e, CF.219); the same rule as
-    // the big Damage rows and the item offer (ItemUse::BurstsNow, CF.203): against a player the Defensive tactic's
-    // hold, else a big spell asks the big cooldown rule and a short one is used freely
+    // the big Damage rows and the item offer (ItemUse::BurstsNow, CF.203): a big spell asks the big cooldown rule, a
+    // short one is used freely
     if (!spellId)
         spellId = AI_VALUE2(uint32, "spell id", spell);
     return ItemUse::BurstsNow(botAI, AI_VALUE(Unit*, "current target"), spellId);
@@ -587,6 +587,10 @@ bool TankAssistTrigger::IsActive()
     if (!tankTarget || currentTarget == tankTarget)
         return false;
 
+    // Among enemy players the pick has weighed the change already (PvP targets VG3): the aggro below is for creatures
+    if (tankTarget->IsPlayer())
+        return true;
+
     return AI_VALUE2(bool, "has aggro", "current target");
 }
 
@@ -641,14 +645,8 @@ bool NotDpsTargetActiveTrigger::IsActive()
     // Groups and guilds WS18e: a mate's fight is the quest look's here (QuestGroupAssist::LookOwns)
     if (QuestGroupAssist::LookOwns(botAI))
         return false;
+    // The player the bot fights, a flag's carrier too, is a candidate of "dps target" itself (PvP targets VG3)
     Unit* target = AI_VALUE(Unit*, "current target");
-    if (target && target->IsAlive())
-    {
-        Unit* enemy = AI_VALUE(Unit*, "enemy player target");
-        if (target == enemy)
-            return false;
-    }
-
     Unit* dps = AI_VALUE(Unit*, "dps target");
     return dps && target != dps;
 }
