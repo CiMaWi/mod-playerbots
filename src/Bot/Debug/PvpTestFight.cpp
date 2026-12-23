@@ -56,9 +56,10 @@ constexpr uint32 DuelTypeShift = 16;
 constexpr uint32 DuelSlotShift = 8;
 constexpr uint32 ByteMask = 0xFF;
 
-constexpr char const* DuelUsage = "Usage: .playerbots pvptest duel <botA> <botB>";
+constexpr char const* DuelUsage = "Usage: .playerbots pvptest duel <botA> <botB> [level=<n>|<lo>-<hi>]";
 constexpr char const* BrawlUsage =
-    "Usage: .playerbots pvptest brawl <bot,bot,...> vs <bot,bot,...> (opposite factions)";
+    "Usage: .playerbots pvptest brawl <bot,bot,...> vs <bot,bot,...> [level=<n>|<lo>-<hi>] (opposite "
+    "factions)";
 
 std::string SideFaction(PvpTestSide const& side)
 {
@@ -71,8 +72,8 @@ std::string SideFaction(PvpTestSide const& side)
     return "alliance";
 }
 
-// Reads a roster of bot names into a side; the bots are max-level random bots
-bool ResolveRoster(std::string const& spec, PvpTestSide& side, std::string& error)
+// Reads a roster of bot names into a side; the bots are random bots of the fight's levels
+bool ResolveRoster(std::string const& spec, PvpTestLevels const& levels, PvpTestSide& side, std::string& error)
 {
     side = PvpTestSide();
     for (std::string name : Split(spec, ','))
@@ -85,7 +86,7 @@ bool ResolveRoster(std::string const& spec, PvpTestSide& side, std::string& erro
             return false;
         }
 
-        if (!CheckBot(guid, error))
+        if (!CheckBot(guid, levels, error))
             return false;
 
         side.Members.push_back(guid);
@@ -95,6 +96,12 @@ bool ResolveRoster(std::string const& spec, PvpTestSide& side, std::string& erro
 
     side.LoginRequested.assign(side.Members.size(), false);
     return !side.Members.empty();
+}
+
+// "level=<n>|<lo>-<hi>" into levels; false for another token or a bad value (it then reads as a bot name)
+bool TakeLevel(std::string const& token, PvpTestLevels& levels)
+{
+    return ToLower(token).rfind("level=", 0) == 0 && ParseLevels(token.substr(6), levels);
 }
 
 constexpr uint32 SPELL_SPIRIT_OF_REDEMPTION = 27827;
@@ -482,7 +489,8 @@ bool PvpTestFightJob::Resolve(PvpTestFightParams const& params, PvpTestSide& sid
                               std::string& error)
 {
     bool const duel = params.Kind == "duel";
-    if (!ResolveRoster(params.SideA, sideA, error) || !ResolveRoster(params.SideB, sideB, error))
+    if (!ResolveRoster(params.SideA, params.Levels, sideA, error) ||
+        !ResolveRoster(params.SideB, params.Levels, sideB, error))
     {
         if (error.empty())
             error = "A side has no bot";
@@ -1304,12 +1312,15 @@ bool PvpTestMgr::HandleDuelCommand(ChatHandler* handler, char const* args)
     if (!CheckEnabled(handler))
         return false;
 
-    std::vector<std::string> const tokens = Tokenize(args ? args : "");
+    std::vector<std::string> tokens = Tokenize(args ? args : "");
+    PvpTestFightParams params;
+    params.Kind = "duel";
+    if (tokens.size() == 3 && TakeLevel(tokens.back(), params.Levels))
+        tokens.pop_back();
+
     if (tokens.size() != 2)
         return CommandFail(handler, DuelUsage);
 
-    PvpTestFightParams params;
-    params.Kind = "duel";
     params.SideA = tokens[0];
     params.SideB = tokens[1];
     return HandleFightCommand(handler, params);
@@ -1330,6 +1341,9 @@ bool PvpTestMgr::HandleBrawlCommand(ChatHandler* handler, char const* args)
             versus = true;
             continue;
         }
+
+        if (TakeLevel(token, params.Levels))
+            continue;
 
         std::string& side = versus ? params.SideB : params.SideA;
         side += side.empty() ? token : "," + token;

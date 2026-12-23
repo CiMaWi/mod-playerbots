@@ -9,11 +9,13 @@
 #include <set>
 
 #include "Battleground.h"
+#include "BattlegroundMgr.h"
 #include "BattlegroundRV.h"
 #include "BotProfileMgr.h"
 #include "BotTactics.h"
 #include "CharacterCache.h"
 #include "Chat.h"
+#include "DBCStores.h"
 #include "DatabaseEnv.h"
 #include "LabCopies.h"
 #include "NaturalTraceConfig.h"
@@ -39,15 +41,16 @@ constexpr uint32 MaxPlanTotal = 10000;
 constexpr char const* PlanUsage =
     "Usage: .playerbots pvptest plan start total=<n> [concurrency=<n>] [seed=<base>] [map=na|be|rl|ds|rv|random] "
     "[pool=random|teams:<teamA>;<teamB>;...|bots:<name>,<name>,...|comps:<class>/<spec>+<class>/<spec>[;...]] "
-    "[skill=<hi>:<lo>] [tacticsA=<+name,-name>] [tacticsB=<+name,-name>] [trace=0|1] (quote a token that "
-    "contains spaces; tactics edits start from the empty mask, an empty value means no tactic)";
+    "[level=<n>|<lo>-<hi>] [skill=<hi>:<lo>] [tacticsA=<+name,-name>] [tacticsB=<+name,-name>] [trace=0|1] "
+    "(quote a token that contains spaces; tactics edits start from the empty mask, an empty value means no tactic)";
 
 constexpr char const* Usage =
     "Usage: .playerbots pvptest arena <teamA|name,name[,..]> <teamB|name,name[,..]> (a roster of 2, 3 or 5 names sets "
     "the size, a team plays 2v2) [map=na|be|rl|ds|rv|ws|random] (ws: a Warsong Gulch battleground) [rated=0|1] "
-    "[seed=<n>] [skillA=<1-99>] [skillB=<1-99>] [tacticsA=<+name,-name>] [tacticsB=<+name,-name>] [trace=0|1] "
-    "[copyA=<template>] [copyB=<template>] (quote team names with spaces; tactics edits start from the empty mask, "
-    "an empty value means no tactic; copyX: the side plays as lab copies of the template, which gives the skill)";
+    "[level=<n>|<lo>-<hi>] [seed=<n>] [skillA=<1-99>] [skillB=<1-99>] [tacticsA=<+name,-name>] "
+    "[tacticsB=<+name,-name>] [trace=0|1] [copyA=<template>] [copyB=<template>] (quote team names with spaces; "
+    "tactics edits start from the empty mask, an empty value means no tactic; copyX: the side plays as lab copies of "
+    "the template, which gives the skill)";
 
 // G0c, CF.335: a side's tactic set, an edit of the empty mask checked against the names here so the match starts
 // with a valid one. An edit that takes out a tactic of a base scope is refused: it is every bot's rule there (CF.342)
@@ -95,6 +98,7 @@ struct MatchOptions
     std::optional<std::string> TacticsA;
     std::optional<std::string> TacticsB;
     bool Trace = false;
+    PvpTestLevels Levels;
 };
 
 enum class OptionResult
@@ -109,6 +113,15 @@ OptionResult ParseMatchOption(std::string const& token, std::string const& key, 
 {
     if (key == "map")
         options.MapKey = ToLower(value);
+    else if (key == "level")
+    {
+        if (!ParseLevels(value, options.Levels) || options.Levels.Max > sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL))
+        {
+            error = Acore::StringFormat("Bad option '{}': a level up to {}, or lo-hi", token,
+                                        sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL));
+            return OptionResult::Bad;
+        }
+    }
     else if (key == "seed" && Acore::StringTo<uint32>(value))
         options.Seed = *Acore::StringTo<uint32>(value);
     else if (key == "tacticsa" || key == "tacticsb")
@@ -134,6 +147,29 @@ OptionResult ParseMatchOption(std::string const& token, std::string const& key, 
         return OptionResult::Unknown;
 
     return OptionResult::Taken;
+}
+
+// The levels of a match lie in one of the map's brackets (the queue's template, as StartArena takes it)
+bool CheckBracket(BattlegroundTypeId map, PvpTestLevels const& levels, std::string& error)
+{
+    PvpTestLevels const wanted = LevelsOrCap(levels);
+    Battleground* bgTemplate =
+        sBattlegroundMgr->GetBattlegroundTemplate(map == HarnessBattleground ? map : BATTLEGROUND_AA);
+    if (!bgTemplate)
+    {
+        error = "the battleground template is missing";
+        return false;
+    }
+
+    PvPDifficultyEntry const* low = GetBattlegroundBracketByLevel(bgTemplate->GetMapId(), wanted.Min);
+    PvPDifficultyEntry const* high = GetBattlegroundBracketByLevel(bgTemplate->GetMapId(), wanted.Max);
+    if (!low || !high || low->GetBracketId() != high->GetBracketId())
+    {
+        error = Acore::StringFormat("level={}: not within one level bracket of the map", LevelsText(wanted));
+        return false;
+    }
+
+    return true;
 }
 }  // namespace
 
@@ -236,11 +272,17 @@ bool PvpTestMgr::HandleArenaCommand(ChatHandler* handler, char const* args)
     params.TacticsA = options.TacticsA;
     params.TacticsB = options.TacticsB;
     params.Trace = options.Trace;
+    params.Levels = options.Levels;
+
+    // Arena teams exist at the level cap only, so is rating
+    if (params.Rated && LevelsOrCap(params.Levels).Min != sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL))
+        return CommandFail(handler, "A match below the level cap is unrated");
 
     std::string error;
     PvpTestSide sideA;
     PvpTestSide sideB;
-    if (!ChooseMap(options.MapKey, params, error) || !PvpTestArenaJob::Resolve(params, sideA, sideB, error))
+    if (!ChooseMap(options.MapKey, params, error) || !CheckBracket(params.Map, params.Levels, error) ||
+        !PvpTestArenaJob::Resolve(params, sideA, sideB, error))
         return CommandFail(handler, error);
 
     if (params.Rated && params.Map == HarnessBattleground)
@@ -386,11 +428,12 @@ bool PvpTestMgr::HandlePlanStartCommand(ChatHandler* handler, char const* args)
     plan->TacticsA = options.TacticsA;
     plan->TacticsB = options.TacticsB;
     plan->Trace = options.Trace;
+    plan->Levels = options.Levels;
 
     std::string error;
     PvpTestArenaParams scratch;
     scratch.Seed = plan->SeedBase;
-    if (!ChooseMap(plan->MapKey, scratch, error))
+    if (!ChooseMap(plan->MapKey, scratch, error) || !CheckBracket(scratch.Map, plan->Levels, error))
         return CommandFail(handler, error);
 
     if (scratch.Map == HarnessBattleground)
@@ -405,15 +448,16 @@ bool PvpTestMgr::HandlePlanStartCommand(ChatHandler* handler, char const* args)
     {
         // One query when the plan starts, none while it runs
         plan->Pool = PvpTestPool::Random;
-        QueryResult result = CharacterDatabase.Query("SELECT guid FROM characters WHERE level = {}",
-                                                     sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL));
+        PvpTestLevels const levels = LevelsOrCap(plan->Levels);
+        QueryResult result = CharacterDatabase.Query("SELECT guid FROM characters WHERE level BETWEEN {} AND {}",
+                                                     levels.Min, levels.Max);
         if (result)
         {
             do
             {
                 ObjectGuid const guid = ObjectGuid::Create<HighGuid::Player>((*result)[0].Get<uint32>());
                 std::string ignored;
-                if (CheckBot(guid, ignored))
+                if (CheckBot(guid, plan->Levels, ignored))
                     plan->Candidates.push_back(guid);
             } while (result->NextRow());
         }
@@ -428,7 +472,7 @@ bool PvpTestMgr::HandlePlanStartCommand(ChatHandler* handler, char const* args)
             if (guid.IsEmpty())
                 return CommandFail(handler, Acore::StringFormat("No character named '{}'", name));
 
-            if (!CheckBot(guid, error))
+            if (!CheckBot(guid, plan->Levels, error))
                 return CommandFail(handler, error);
 
             if (std::find(plan->Candidates.begin(), plan->Candidates.end(), guid) == plan->Candidates.end())
@@ -441,7 +485,7 @@ bool PvpTestMgr::HandlePlanStartCommand(ChatHandler* handler, char const* args)
         for (std::string const& spec : Split(poolList, ';'))
         {
             PvpTestSide team;
-            if (spec.find(',') != std::string::npos || !ResolveSide(spec, scratch.ArenaType, team, error))
+            if (spec.find(',') != std::string::npos || !ResolveSide(spec, scratch.ArenaType, plan->Levels, team, error))
                 return CommandFail(handler, error.empty() ? "A teams pool lists arena team names" : error);
 
             if (std::any_of(plan->Teams.begin(), plan->Teams.end(),
@@ -459,8 +503,8 @@ bool PvpTestMgr::HandlePlanStartCommand(ChatHandler* handler, char const* args)
 
         // Two queries when the plan starts, none while it runs
         LoadCompCandidates(*plan);
-        handler->PSendSysMessage("Comps pool: {} maximum-level random bots with a class and spec to draw from",
-                                 plan->CompCandidates.size());
+        handler->PSendSysMessage("Comps pool: {} random bots of level {} with a class and spec to draw from",
+                                 plan->CompCandidates.size(), LevelsText(LevelsOrCap(plan->Levels)));
     }
     else
         return CommandFail(handler, Acore::StringFormat("Bad pool '{}'. {}", poolSpec, PlanUsage));

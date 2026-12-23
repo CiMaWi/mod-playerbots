@@ -22,19 +22,20 @@ constexpr size_t RecentOutcomeCount = 3;  // outcomes shown by "plan status"
 // Where a plan takes its bots from
 enum class PvpTestPool
 {
-    Random,  // random disjoint pairs of maximum-level random bots
+    Random,  // random disjoint pairs of random bots of the plan's levels
     Teams,   // the listed arena teams, two of them per match
     Bots,    // the listed bots, drawn into disjoint sides
     Comps    // mirrored comps by class and spec: side A drawn from the candidates, side B the same at the nearest gear
 };
 
-// A level-80 random bot of a comps pool, read from the database when the plan starts (the bot may be offline)
+// A random bot of a comps pool, read from the database when the plan starts (the bot may be offline)
 struct PvpTestCandidate
 {
     ObjectGuid Guid;
     std::string Name;
     uint8 ClassId = 0;
-    std::string Spec;
+    std::string Spec;  // empty: no talent point spent below the level cap, the bot goes by class
+    uint8 Level = 0;
     // The item levels of the equipped items (characters.equipmentCache), the measure the sides are paired by
     uint32 ItemLevel = 0;
 };
@@ -49,6 +50,7 @@ struct PvpTestPlan
     uint32 SeedBase = 0;
     PvpTestPool Pool = PvpTestPool::Random;
     std::string MapKey = "random";
+    PvpTestLevels Levels;  // level=; not given: the level cap
     // Random and Bots: the candidates in guid order; Teams: the resolved sides
     std::vector<ObjectGuid> Candidates;
     std::vector<PvpTestSide> Teams;
