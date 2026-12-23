@@ -77,11 +77,12 @@ Unit* PartyMemberToDispel::Calculate()
     uint32 const dispelType = atoi(qualifier.c_str());
 
     std::optional<Range> range;
+    SpellInfo const* spellInfo = nullptr;
     std::size_t const spellStart = qualifier.find(' ');
     if (spellStart != std::string::npos)
     {
-        uint32 const spellId = AI_VALUE2(uint32, "spell id", qualifier.substr(spellStart + 1));
-        if (SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId))
+        spellInfo = sSpellMgr->GetSpellInfo(AI_VALUE2(uint32, "spell id", qualifier.substr(spellStart + 1)));
+        if (spellInfo)
             range = Range{spellInfo->GetMaxRange(true, bot), spellInfo->GetMaxRange(false, bot)};
     }
 
@@ -109,9 +110,9 @@ Unit* PartyMemberToDispel::Calculate()
         if (range && !bot->IsWithinCombatRange(unit, bot->IsHostileTo(unit) ? range->hostile : range->friendly))
             return;
 
-        DispelRules::Rank const rank{DispelFacts::WorstTier(botAI, unit, dispelType, unit == bot ? readyFrees : 0),
-                                     role, isMaster, walk,
-                                     anyDue && ReactionKeys::DueDispel(botAI, unit, dispelMask, now)};
+        DispelRules::Rank const rank{
+            DispelFacts::WorstTier(botAI, unit, dispelType, spellInfo, unit == bot ? readyFrees : 0), role, isMaster,
+            walk, anyDue && ReactionKeys::DueDispel(botAI, unit, dispelMask, now)};
         if (!DispelRules::Before(rank, pickRank) || GroupClaims::SeenDispel(botAI, unit, dispelType) ||
             !CastSees(bot, unit))
             return;

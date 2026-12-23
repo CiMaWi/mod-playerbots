@@ -63,6 +63,24 @@ inline constexpr Weights WEIGHTS{};
 // Another enemy at or below this health % is about to die: its healers matter most now
 constexpr std::uint8_t KILL_PCT = 60;
 
+// From where an enemy of the class stops a cast (Classes of SharedDefines.h): these five from afar, the others in
+// melee. A death knight's one strangle in two minutes holds nobody back
+constexpr float InterruptYards(std::uint8_t playerClass)
+{
+    constexpr std::uint8_t HUNTER = 3, PRIEST = 5, SHAMAN = 7, MAGE = 8, WARLOCK = 9;
+    switch (playerClass)
+    {
+        case HUNTER:
+        case PRIEST:
+        case SHAMAN:
+        case MAGE:
+        case WARLOCK:
+            return 30.0f;
+        default:
+            return 6.0f;
+    }
+}
+
 constexpr Use UseOf(Enemy const& enemy)
 {
     if (enemy.held || enemy.claimed || enemy.leftAlone)
