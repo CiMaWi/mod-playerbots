@@ -33,6 +33,7 @@
 #include "QuestStats.h"
 #include "StringFormat.h"
 #include "ThreadCheck.h"
+#include "Timer.h"
 
 namespace Planner
 {
@@ -55,8 +56,7 @@ std::optional<std::chrono::steady_clock::time_point> statsLastFlush;
 uint64 StatsNowMs()
 {
     return static_cast<uint64>(
-        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
-            .count());
+        std::chrono::duration_cast<std::chrono::milliseconds>(Acore::Time::SteadyNow().time_since_epoch()).count());
 }
 
 // Map threads: the event with its scope check (persistent random bots, as the planner hook), timed as PerfMonitor
