@@ -223,7 +223,7 @@ bool DrinkAction::Execute(Event event)
         return true;
     }
 
-    caller = MealCaller(event, _ownCaller);
+    caller = MealCaller(event, ItemUse::Caller::Upkeep);
     return UseItemAction::Execute(event);
 }
 

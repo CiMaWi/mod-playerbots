@@ -27,7 +27,6 @@
 #include "DispelledValue.h"
 #include "DistanceValue.h"
 #include "DpsTargetValue.h"
-#include "DrinkTacticStrategy.h"
 #include "DuelTargetValue.h"
 #include "EnemyHealerTargetValue.h"
 #include "EnemyPlayerValue.h"
@@ -383,7 +382,6 @@ public:
         creators["los state"] = &ValueContext::los_state;
         creators["pillar state"] = &ValueContext::pillar_state;
         creators["kite state"] = &ValueContext::kite_state;
-        creators["drink state"] = &ValueContext::drink_state;
         creators["equip pushed"] = &ValueContext::equip_pushed;
     }
 
@@ -680,7 +678,6 @@ private:
     static UntypedValue* los_state(PlayerbotAI* botAI) { return new LosStateValue(botAI); }
     static UntypedValue* pillar_state(PlayerbotAI* botAI) { return new PillarStateValue(botAI); }
     static UntypedValue* kite_state(PlayerbotAI* botAI) { return new KiteStateValue(botAI); }
-    static UntypedValue* drink_state(PlayerbotAI* botAI) { return new DrinkStateValue(botAI); }
     static UntypedValue* equip_pushed(PlayerbotAI* botAI) { return new EquipPushedValue(botAI); }
 };
 

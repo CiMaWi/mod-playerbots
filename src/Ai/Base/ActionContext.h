@@ -22,11 +22,9 @@
 #include "ChooseRpgTargetAction.h"
 #include "ChooseTargetActions.h"
 #include "ControlStrategy.h"
-#include "DefensiveTacticStrategy.h"
 #include "DelayAction.h"
 #include "DestroyItemAction.h"
 #include "DispelStrategy.h"
-#include "DrinkTacticStrategy.h"
 #include "DropQuestAction.h"
 #include "EmoteAction.h"
 #include "FishingAction.h"
@@ -141,13 +139,10 @@ public:
         creators["cc retarget"] = &ActionContext::cc_retarget;
         creators["pvp trinket"] = &ActionContext::pvp_trinket;
         creators["dispel cc on party"] = &ActionContext::dispel_cc_on_party;
-        creators["self defensive"] = &ActionContext::self_defensive;
         creators["regain los"] = &ActionContext::regain_los;
         creators["break los"] = &ActionContext::break_los;
         creators["pillar step"] = &ActionContext::pillar_step;
         creators["kite step"] = &ActionContext::kite_step;
-        creators["prep drink"] = &ActionContext::prep_drink;
-        creators["safe drink"] = &ActionContext::safe_drink;
         creators["flee attackers"] = &ActionContext::flee_attackers;
         creators["keep at hand"] = [](PlayerbotAI* botAI) { return new KeepAtHandAction(botAI); };
         creators["hold off"] = [](PlayerbotAI* botAI) { return new HoldOffAction(botAI); };
@@ -396,13 +391,10 @@ private:
     static Action* cc_retarget(PlayerbotAI* botAI) { return new CcRetargetAction(botAI); }
     static Action* pvp_trinket(PlayerbotAI* botAI) { return new PvpTrinketAction(botAI); }
     static Action* dispel_cc_on_party(PlayerbotAI* botAI) { return new DispelCcOnPartyAction(botAI); }
-    static Action* self_defensive(PlayerbotAI* botAI) { return new SelfDefensiveAction(botAI); }
     static Action* regain_los(PlayerbotAI* botAI) { return new RegainLosAction(botAI); }
     static Action* break_los(PlayerbotAI* botAI) { return new BreakLosAction(botAI); }
     static Action* pillar_step(PlayerbotAI* botAI) { return new PillarStepAction(botAI); }
     static Action* kite_step(PlayerbotAI* botAI) { return new KiteStepAction(botAI); }
-    static Action* prep_drink(PlayerbotAI* botAI) { return new PrepDrinkAction(botAI); }
-    static Action* safe_drink(PlayerbotAI* botAI) { return new SafeDrinkAction(botAI); }
     static Action* flee_attackers(PlayerbotAI* botAI) { return new FleeAttackersAction(botAI); }
     static Action* retreat(PlayerbotAI* botAI) { return new AwarenessRetreatAction(botAI); }
     static Action* dps_aoe(PlayerbotAI* botAI) { return new DpsAoeAction(botAI); }

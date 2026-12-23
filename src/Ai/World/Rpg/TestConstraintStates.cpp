@@ -89,8 +89,8 @@ void ApplySlow(Player& bot)
         bot.AddAura(TestConstraints::SLOW_SPELL, &bot);
 }
 void UndoSlow(Player& bot) { bot.RemoveAurasDueToSpell(TestConstraints::SLOW_SPELL); }
-// tactics (CF.335): the strategies of the mask `after` go into the engines, those only `before` wanted leave; a row
-// of a base scope stays in an engine of that context (TacticStrategies.h, the same rows AiFactory adds)
+// tactics (CF.335): the strategies of the mask `after` go into the combat engine, those only `before` wanted leave; a
+// row of a base scope stays in an engine of that context (TacticStrategies.h, the same rows AiFactory adds)
 void SyncTacticStrategies(Player& bot, uint32 before, uint32 after)
 {
     PlayerbotAI* botAI = GET_PLAYERBOT_AI(&bot);
@@ -100,15 +100,12 @@ void SyncTacticStrategies(Player& bot, uint32 before, uint32 after)
     bool const cleanser = TacticCleanser(bot.getClass());
     for (TacticStrategyRow const& row : TACTIC_STRATEGY_ROWS)
     {
-        if (row.Engine == TacticEngine::BattlegroundNonCombat && !bot.InBattleground())
-            continue;
-        BotState const state = row.Engine == TacticEngine::Combat ? BOT_STATE_COMBAT : BOT_STATE_NON_COMBAT;
         bool const was = TacticRowWanted(row, before, built, cleanser);
         bool const is = TacticRowWanted(row, after, built, cleanser);
-        if (is && !botAI->HasStrategy(row.Strategy, state))
-            botAI->ChangeStrategy(std::string("+") + row.Strategy, state);
-        else if (was && !is && botAI->HasStrategy(row.Strategy, state))
-            botAI->ChangeStrategy(std::string("-") + row.Strategy, state);
+        if (is && !botAI->HasStrategy(row.Strategy, BOT_STATE_COMBAT))
+            botAI->ChangeStrategy(std::string("+") + row.Strategy, BOT_STATE_COMBAT);
+        else if (was && !is && botAI->HasStrategy(row.Strategy, BOT_STATE_COMBAT))
+            botAI->ChangeStrategy(std::string("-") + row.Strategy, BOT_STATE_COMBAT);
     }
 }
 // Kept at every update too: a strategy missing (an engine built again) is added, nothing else changes

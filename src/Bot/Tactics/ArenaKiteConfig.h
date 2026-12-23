@@ -12,11 +12,10 @@
 template <typename Struct>
 struct ConfigFamily;
 
-// The numbers of the Kite tactic (Playerbots.Tactics.Kite.*, G3a), the Drink tactic (Playerbots.Tactics.Drink.*, G3b)
-// and the Jump tactic (Playerbots.Tactics.Jump.*, G2g), read once at config load (PlayerbotAIConfig::TacticKite,
-// TacticDrink, TacticJump); the initial values are the conf.dist defaults (proposals). Kept apart from the pure
-// policy headers (ArenaKite.h, ArenaDrink.h, ArenaJump.h) so that the policy can change without rebuilding every
-// PlayerbotAIConfig.h user.
+// The numbers of the Kite tactic (Playerbots.Tactics.Kite.*, G3a) and the Jump tactic (Playerbots.Tactics.Jump.*, G2g),
+// read once at config load (PlayerbotAIConfig::TacticKite, TacticJump); the initial values are the conf.dist defaults
+// (proposals). Kept apart from the pure policy headers (ArenaKite.h, ArenaJump.h) so that the policy can change without
+// rebuilding every PlayerbotAIConfig.h user.
 // Kite: a healer or caster with an enemy melee on it (within MeleeYards, targeting it) kites: the class snare first
 // (SnareFirst), then a pillar step (PillarMaxYards), a tested jump spot (JumpMinSavedYards) or a StepYards step towards
 // a partner at least PartnerMinYards away, at most every StepIntervalMs. A bot below EffortMin gives up after
@@ -42,29 +41,6 @@ struct KiteConfig
     uint32 PanicBelowSkill = 40;  // below it the bot panics (flee) instead of kiting
 };
 
-// Drink: before the gates open (more than PrepMinLeftMs left, mana below PrepBelowPct, effort at least PrepEffortMin),
-// and in a safe window (out of combat, mana below SafeBelowPct, healers SafeBelowPctHealer, no enemy within
-// EnemyYards or in sight, none seen for QuietMs, the partner above PartnerMinHpPct, effort at least EffortMin); an
-// enemy within BreakEnemyYards stands the bot up. A bot without drinks logs at most every NoDrinkLogMs. With the tactic
-// on, a bot that knows it (KnownFromSkill) in an arena or battleground drinks only by these rules: the old food rule's
-// drink (mana below HighMana, no look at enemies) is off for it there; below KnownFromSkill the old rule runs
-// unchanged.
-struct DrinkConfig
-{
-    uint32 KnownFromSkill = 45;
-    uint32 EffortMin = 30;         // safe-window drinks need this effort
-    uint32 PrepEffortMin = 10;     // preparation drinks need this effort
-    uint32 PrepBelowPct = 95;      // preparation: mana below this
-    uint32 PrepMinLeftMs = 12000;  // preparation: more than this left until the gates open
-    uint32 SafeBelowPct = 60;      // safe window: mana below this
-    uint32 SafeBelowPctHealer = 70;
-    uint32 EnemyYards = 30;       // no enemy within this
-    uint32 QuietMs = 2000;        // no enemy seen for this long
-    uint32 PartnerMinHpPct = 50;  // the partner above this
-    uint32 BreakEnemyYards = 20;  // an enemy within this stands the bot up
-    uint32 NoDrinkLogMs = 60000;  // the "no drink" log line at most this often per bot
-};
-
 // Jump: only measured spots; aggression at least ChaseFromAggression jumps down to chase, caution at least
 // EscapeFromCaution to escape; MinSavedYards the way a jump must save; LandingTolX10 the landing tolerance in tenths
 // of a yard; Test*: the numbers of `.playerbots tactics jump test`.
@@ -83,16 +59,11 @@ struct JumpConfig
 };
 
 extern ConfigFamily<KiteConfig> const KiteFamily;
-extern ConfigFamily<DrinkConfig> const DrinkFamily;
 extern ConfigFamily<JumpConfig> const JumpFamily;
 
 // The one instance (ArenaKiteConfig.cpp), filled by the config walk. Only PlayerbotAIConfig's constructor calls this:
 // readers use sPlayerbotAIConfig.TacticKite.
 KiteConfig& KiteConfigStorage();
-
-// The one instance (ArenaKiteConfig.cpp), filled by the config walk. Only PlayerbotAIConfig's constructor calls this:
-// readers use sPlayerbotAIConfig.TacticDrink.
-DrinkConfig& DrinkConfigStorage();
 
 // The one instance (ArenaKiteConfig.cpp), filled by the config walk. Only PlayerbotAIConfig's constructor calls this:
 // readers use sPlayerbotAIConfig.TacticJump.

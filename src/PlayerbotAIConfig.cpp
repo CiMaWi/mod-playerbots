@@ -8,7 +8,6 @@
 #include "AcquaintanceConfig.h"
 #include "ArenaCcConfig.h"
 #include "ArenaCoverConfig.h"
-#include "ArenaDefensiveConfig.h"
 #include "ArenaFocusConfig.h"
 #include "ArenaInterruptConfig.h"
 #include "ArenaKiteConfig.h"
@@ -146,7 +145,6 @@ PlayerbotAIConfig::PlayerbotAIConfig()
       TacticFocus(FocusConfigStorage()),
       TacticCc(CcConfigStorage()),
       TacticInterrupt(InterruptConfigStorage()),
-      TacticDefensive(DefensiveConfigStorage()),
       TacticFake(FakeConfigStorage()),
       NaturalFacing(TurnConfigStorage()),
       NaturalTrack(TrackConfigStorage()),
@@ -163,7 +161,6 @@ PlayerbotAIConfig::PlayerbotAIConfig()
       TacticLos(LosConfigStorage()),
       TacticPillar(PillarConfigStorage()),
       TacticKite(KiteConfigStorage()),
-      TacticDrink(DrinkConfigStorage()),
       TacticJump(JumpConfigStorage()),
       ArenaTeamOptions(ArenaTeamConfigStorage()),
       ArenaRecruitOptions(ArenaRecruitConfigStorage())
