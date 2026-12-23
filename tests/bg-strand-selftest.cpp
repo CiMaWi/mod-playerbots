@@ -98,6 +98,10 @@ void TestAttack()
     Check(!Find(tasks, TaskKind::CarryBomb, 0), "with engines nobody carries bombs");
     Check(Hands(tasks) == 15, "everybody has something to do");
 
+    tasks = Plan(Army(9, {1200, 0}), field);
+    Check(Find(tasks, TaskKind::Guard, 1)->Wanted == 2 && Find(tasks, TaskKind::Escort, 0)->Wanted == 3,
+          "of nine only two keep it busy");
+
     Strand::Rules oneLane;
     oneLane.SecondLaneHands = 0;
     tasks = Plan(state, field, oneLane);

@@ -19,6 +19,7 @@
 #include "Player.h"
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
+#include "RandomPlayerbotMgr.h"
 #include "SideGroups.h"
 #include "Timer.h"
 #include "World.h"
@@ -113,12 +114,17 @@ float SpeedOf(Player const* player)
     return riding >= RIDES_FAST ? FAST_RIDE_SPEED : riding >= RIDES ? RIDE_SPEED : RUN_SPEED;
 }
 
-// The person whose own bot this is, while both are in the match; nullptr for everyone else
+// The person whose own bot this is, while both are in the match; nullptr for everyone else. Whoever leads the raid
+// becomes the master of every bot in it: a random bot is that person's only when they came as one group
 Player* ItsPlayer(SideMatch const& match, Player* player)
 {
     PlayerbotAI* const botAI = GET_PLAYERBOT_AI(player);
     Player* const master = botAI ? botAI->GetMaster() : nullptr;
     if (!master || master == player || !IsPersonPlayer(master) || master->GetBgTeamId() != player->GetBgTeamId())
+        return nullptr;
+
+    if (sRandomPlayerbotMgr.IsRandomBot(player) &&
+        (!player->GetOriginalGroup() || player->GetOriginalGroup() != master->GetOriginalGroup()))
         return nullptr;
 
     if (match.Bg())
@@ -239,7 +245,7 @@ void SidePlan::Update(SideMatch const& match)
             continue;
         if (passes)
             Pass(match, team, nowMs);
-        if (_sides[team].TurnsBackTo)
+        if (_sides[team].TurnsBackTo || _sides[team].ShunsOnTheWay)
             TurnBack(match, team, nowMs);
     }
 }
@@ -338,6 +344,7 @@ void SidePlan::Pass(SideMatch const& match, TeamId team, uint32 nowMs)
     MapRules const rules = _map->Decide(team, aim, state);
     side.Shuns = rules.Shuns;
     side.TurnsBackTo = rules.Shuns && aim.Kind != AimKind::MustScore ? rules.MusterAt : std::nullopt;
+    side.ShunsOnTheWay = rules.Shuns && !rules.MusterAt && !state.Places.empty();
     side.Tasks = ListTasks(state, rules, aim);
     side.Orders.Write(state, side.Tasks);
     std::vector<int> const given = AssignTasks(state, side.Tasks);
@@ -345,7 +352,8 @@ void SidePlan::Pass(SideMatch const& match, TeamId team, uint32 nowMs)
     {
         Member const& member = state.Members[i];
         std::optional<Task> own;
-        if (given[i] == NO_TASK && member.Led)
+        // In Wintergrasp they keep the seat their player gave them
+        if (given[i] == NO_TASK && member.Led && match.Bg())
             if (auto const player = std::ranges::find(state.Members, member.Leader, &Member::Id);
                 player != state.Members.end())
                 own = WithItsPlayer(*player);
@@ -535,11 +543,19 @@ void SidePlan::TurnBack(SideMatch const& match, TeamId team, uint32 nowMs)
             members.push_back(MemberOf(match, player, nowMs));
 
     auto const known = side.Sightings.Known(nowMs, MEETING_THEIRS);
+    std::vector<Point> people;
+    for (Member const& member : members)
+        if (member.Alive && !side.Holders[member.Id].GivesWaySinceMs)
+            people.push_back(member.At);
     for (Member const& member : members)
     {
         Holder& holder = side.Holders[member.Id];
-        bool const isGoer = holder.Task && holder.Task->Key.AboutFlag &&
-                            (holder.Task->Key.Kind == TaskKind::Take || holder.Task->Key.Kind == TaskKind::Recover);
+        bool const forFlag = holder.Task && holder.Task->Key.AboutFlag &&
+                             (holder.Task->Key.Kind == TaskKind::Take || holder.Task->Key.Kind == TaskKind::Recover);
+        bool const forPlace = holder.Task && holder.Task->Key.Place != NO_PLACE &&
+                              holder.Task->Key.OrderedBy == NO_MEMBER &&
+                              Straight(member.At, holder.Task->At) > MEETING_THEIRS;
+        bool const isGoer = side.ShunsOnTheWay ? forPlace : forFlag;
         if (!isGoer || !member.Alive || member.Human || member.Led)
         {
             holder.GivesWaySinceMs = 0;
@@ -554,7 +570,11 @@ void SidePlan::TurnBack(SideMatch const& match, TeamId team, uint32 nowMs)
         meeting.Fights = member.Fights;
         bool const before = holder.GivesWaySinceMs != 0;
         bool const stands = before && !member.Fights && nowMs - holder.GivesWaySinceMs < VERDICT_MS;
-        if (stands || GivesWay(meeting, side.Shuns, before))
+        std::optional<Point> back = side.TurnsBackTo;
+        bool const turns = stands || GivesWay(meeting, side.Shuns, before);
+        if (turns && side.ShunsOnTheWay)
+            back = BackTo(member.At, std::max(meeting.Theirs, 1), people, known);
+        if (turns && back)
         {
             if (!before)
             {
@@ -564,7 +584,7 @@ void SidePlan::TurnBack(SideMatch const& match, TeamId team, uint32 nowMs)
                                    {{"ours", static_cast<float>(meeting.Ours)}}, _match);
             }
             holder.Task->GivesWay = true;
-            holder.Task->WaitsAt = side.TurnsBackTo;
+            holder.Task->WaitsAt = back;
             continue;
         }
 

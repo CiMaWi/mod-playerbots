@@ -42,6 +42,7 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "PvpTestArenaJob.h"
 #include "RandomPlayerbotMgr.h"
 #include "StringFormat.h"
 #include "TestPlayerConfig.h"
@@ -1869,4 +1870,42 @@ void TestPlayerMgr::Character::Status(ChatHandler* handler)
     handler->PSendSysMessage("  sight range: player {:.0f}, bot {}", player->GetSightRange(), botSight);
     handler->PSendSysMessage("  quest notices: kill {}, item {}, complete {}", Instance()._questKills.load(),
                              Instance()._questItems.load(), Instance()._questCompletes.load());
+}
+
+bool TestPlayerMgr::HandleBattlegroundQueueCommand(ChatHandler* handler, char const* args)
+{
+    if (!CheckEnabled(handler))
+        return false;
+
+    std::string rest(args ? args : "");
+    Character* character = Instance().Pick(handler, rest);
+    if (!character)
+        return false;
+
+    std::istringstream in(rest);
+    std::string map;
+    in >> map;
+    ForcedGround const* const ground = FindForcedGround(map);
+    if (!ground)
+        return Fail(handler, "Usage: .playerbots testplayer battlegroundqueue [as=<test player>] ws|ab|av|ey|sa|ic");
+
+    return character->BattlegroundQueue(handler, ground->Type);
+}
+
+// As the client's battleground window asks for the first match that has room
+bool TestPlayerMgr::Character::BattlegroundQueue(ChatHandler* handler, uint32 type)
+{
+    Player* player = OnlinePlayer();
+    if (!player)
+        return Fail(handler, "No test player is online");
+
+    WorldPacket packet(CMSG_BATTLEMASTER_JOIN, 8 + 4 + 4 + 1);
+    packet << player->GetGUID() << type << uint32(0) << uint8(0);
+    _session->HandleBattlemasterJoinOpcode(packet);
+    if (!player->InBattlegroundQueue())
+        return Fail(handler, "The queue refused the test player");
+
+    handler->PSendSysMessage("Test player {} queued for battleground {}", _name, type);
+    LOG_INFO("playerbots", "TestPlayer: {} queued for battleground {}", _name, type);
+    return true;
 }
