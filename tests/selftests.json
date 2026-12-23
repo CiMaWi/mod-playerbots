@@ -1793,6 +1793,16 @@
             "success": "stage-file: \\d+ passed, 0 failed"
         },
         {
+            "file": "walk-choice-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "walk-choice: \\d+ passed, 0 failed"
+        },
+        {
             "file": "way-round-selftest.cpp",
             "includes": [
                 "src/Ai/Steering"
