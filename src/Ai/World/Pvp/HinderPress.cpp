@@ -9,12 +9,15 @@
 #include <cmath>
 
 #include "AiObjectContext.h"
+#include "Pet.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
 
 namespace Hinder
 {
-Press PressAt(PlayerbotAI* botAI, Player* foe, bool press, HinderRules::Hold& hold)
+Press PressAt(PlayerbotAI* botAI, Player* foe, bool press, bool waitsForTurn, HinderRules::Hold& hold)
 {
     Player* const bot = botAI->GetBot();
     HinderRules::Foe const seen{
@@ -32,6 +35,12 @@ Press PressAt(PlayerbotAI* botAI, Player* foe, bool press, HinderRules::Hold& ho
         if (!spell || !bot->HasSpell(spell))
             continue;
         result = Press::NotReady;
+        // Some are instant by a talent only
+        SpellInfo const* const info = sSpellMgr->GetSpellInfo(spell);
+        if (!info || info->CalcCastTime(bot))
+            continue;
+        if (tool.byPet && (!bot->GetPet() || bot->GetPet()->GetVictim() != foe))
+            continue;
         Unit* const target = tool.around ? static_cast<Unit*>(bot) : foe;
         if (!press || !botAI->CanCastSpell(spell, target))
             continue;
@@ -40,7 +49,7 @@ Press PressAt(PlayerbotAI* botAI, Player* foe, bool press, HinderRules::Hold& ho
             hold = tool.hold;
             return Press::Pressed;
         }
-        if (!tool.around && !bot->HasInArc(static_cast<float>(M_PI), foe))
+        if (waitsForTurn && !tool.around && !bot->HasInArc(static_cast<float>(M_PI), foe))
             return Press::Turns;
     }
     return result;

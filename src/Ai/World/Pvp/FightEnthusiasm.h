@@ -224,8 +224,6 @@ struct BotEnthusiasm
     uint8_t petReact = NO_PET_REACT;
     // The moment the bot is opened on (open-world fights VW12)
     OpenedOnRules::State opened;
-    // When the bot last held off an attacker at hand (VW13), 0: never
-    uint32_t heldOffMs = 0;
 };
 
 // Engaged (PLAN 3.2): on an open-world map, in PvP combat or holding an enemy player (or its pet) as its victim; a

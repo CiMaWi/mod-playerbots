@@ -979,15 +979,13 @@ void NoteAnswered(PlayerbotAI* botAI)
 
 uint32_t SinceHeldOff(PlayerbotAI* botAI, uint32_t nowMs)
 {
-    return botAI && botAI->enthusiasm && botAI->enthusiasm->heldOffMs
-               ? nowMs - botAI->enthusiasm->heldOffMs
-               : std::numeric_limits<uint32_t>::max();
+    return botAI && botAI->heldOffMs ? nowMs - botAI->heldOffMs : std::numeric_limits<uint32_t>::max();
 }
 
 void NoteHeldOff(PlayerbotAI* botAI, uint32_t nowMs)
 {
-    if (botAI && botAI->enthusiasm)
-        botAI->enthusiasm->heldOffMs = nowMs;
+    if (botAI)
+        botAI->heldOffMs = nowMs;
 }
 
 bool HandleEnthusiasmCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_view rest)

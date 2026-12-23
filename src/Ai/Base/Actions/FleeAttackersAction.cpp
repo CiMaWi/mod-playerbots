@@ -191,7 +191,8 @@ bool FleeAttackersAction::HinderPursuer(FleeRules::Flight& flight, float nearest
     for (Player* const foe : foes)
     {
         HinderRules::Hold hold;
-        switch (Hinder::PressAt(botAI, foe, asks, hold))
+        // In the first moment it waits for a turn towards the pursuer; later on it takes another tool or runs on
+        switch (Hinder::PressAt(botAI, foe, asks, sinceMs < HinderRules::PRESS_MS, hold))
         {
             case Hinder::Press::Pressed:
                 ++flight.hinders;
@@ -201,11 +202,7 @@ bool FleeAttackersAction::HinderPursuer(FleeRules::Flight& flight, float nearest
                 WorldPvp::NoteHeldOff(botAI, nowMs);
                 return true;
             case Hinder::Press::Turns:
-                // It turns towards the pursuer first; later on it runs on instead
-                if (sinceMs < HinderRules::PRESS_MS)
-                    return true;
-                flight.hinderKnown = true;
-                break;
+                return true;
             case Hinder::Press::NotReady:
                 flight.hinderKnown = true;
                 break;

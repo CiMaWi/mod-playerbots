@@ -24,8 +24,9 @@ enum class Press : std::uint8_t
     Pressed
 };
 
-// The best ready tool at `foe`; `hold`: what was pressed. `press` false only looks whether there is one
-Press PressAt(PlayerbotAI* botAI, Player* foe, bool press, HinderRules::Hold& hold);
+// The best ready tool at `foe`; `hold`: what was pressed. `press` false only looks whether there is one.
+// `waitsForTurn`: stop at a tool that needs a turn (Turns); else try the tools behind it
+Press PressAt(PlayerbotAI* botAI, Player* foe, bool press, bool waitsForTurn, HinderRules::Hold& hold);
 }  // namespace Hinder
 
 #endif

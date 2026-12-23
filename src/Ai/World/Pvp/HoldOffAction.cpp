@@ -46,14 +46,15 @@ Player* AtHand(Player* bot)
 bool AttackerAtHandTrigger::IsActive()
 {
     return bot->GetCombatManager().HasPvPCombat() &&
-           WorldPvp::SinceHeldOff(botAI, getMSTime()) >= HinderRules::AGAIN_MS && !FightsAtHand(bot) && AtHand(bot);
+           WorldPvp::SinceHeldOff(botAI, getMSTime()) >= HinderRules::AGAIN_MS && AtHand(bot) &&
+           PlayerbotAI::IsRanged(bot, true);
 }
 
 bool HoldOffAction::Execute(Event /*event*/)
 {
     Player* const foe = AtHand(bot);
     HinderRules::Hold hold;
-    if (!foe || Hinder::PressAt(botAI, foe, true, hold) != Hinder::Press::Pressed)
+    if (!foe || Hinder::PressAt(botAI, foe, true, true, hold) != Hinder::Press::Pressed)
         return false;
     bool const first = WorldPvp::OpenedOn(botAI) == OpenedOnRules::Phase::Opened;
     uint32 const nowMs = getMSTime();
