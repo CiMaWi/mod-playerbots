@@ -272,7 +272,8 @@ struct QuestObjective
     std::vector<std::uint32_t> seek{};         // WT35a: an item objective's, SeekEntries; WT35g: an unspawned kill
                                                // objective's crediting creatures, an event use's summoned ones
     std::vector<std::uint32_t> seekObjects{};  // WT35e: an item objective's, SeekObjects
-    TalkCredit talk{};                         // WT35f: a kill objective's, set by the gather (TalkOf)
+    TalkCredit talk{};                         // WT35f: a kill objective's, set by the gather (TalkOf); an item's
+                                               // that a creature hands out in its talk
     UseHow use{UseHow::None};                  // WT35b: how its first use rule is done, and that rule's kind
     UseKind useKind{UseKind::UnitAlive};
     UseBrings brings{UseBrings::Credit};  // WT35g: a kill objective's creature its use rule brings forth (BringsFor)
@@ -1409,13 +1410,17 @@ private:
             }
             addFetches(quest, std::move(parts));
             // WQC1: a credit another creature's talk gives is worked at that creature's spawns; without a spawn (a
-            // scene's creature) there is no talk to go to, and an event stays refused
+            // scene's creature) there is no talk to go to, and an event stays refused. An item with another source is
+            // not asked for
             auto const placeTalk = [&](QuestObjective& objective)
             {
                 if (objective.use != UseHow::None || !objective.talk.creature || AtGiver(objective.talk.how))
                     return;
                 std::vector<AreaPoint> const& areas = areasOfTarget(objective.talk.creature, false);
-                if (areas.empty())
+                bool const otherSource = objective.kind == ObjectiveKind::Item &&
+                                         (objective.given || objective.sourceKinds || objective.trade ||
+                                          objective.partner || objective.bring.how != BringHow::None);
+                if (areas.empty() || otherSource)
                     objective.talk = {};
                 else
                     std::tie(objective.areas, objective.placeFrom) = std::make_pair(areas, PlaceFrom::Target);
@@ -1549,7 +1554,8 @@ private:
                 for (QuestObjective& objective : quest->objectives)
                     if (objective.kind == ObjectiveKind::Item && objective.target == partner.partnerItem &&
                         !objective.given && !objective.sourceKinds && !objective.trade &&
-                        objective.use == UseHow::None && objective.bring.how == BringHow::None)
+                        objective.use == UseHow::None && objective.bring.how == BringHow::None &&
+                        objective.talk.how == TalkHow::None)
                     {
                         objective.partner = partner.id;
                         wanted = true;

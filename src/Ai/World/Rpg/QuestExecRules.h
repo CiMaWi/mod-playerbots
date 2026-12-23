@@ -154,6 +154,8 @@ inline Work WorkOf(QuestObjective const& objective, std::uint8_t team = ANY_TEAM
                 return Work::Partner;
             if (objective.sourceKinds & (SourceBit(SourceKind::Corpse) | SourceBit(SourceKind::Skin)))
                 return Work::Loot;
+            if (objective.talk.how != TalkHow::None && (objective.talk.friendlyTo & sides))
+                return Work::Talk;
             return (objective.sourceKinds & SourceBit(SourceKind::Object)) ? Work::Chest : Work::Item;
         case ObjectiveKind::Object:
             return Work::Object;

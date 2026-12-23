@@ -297,6 +297,16 @@ void Dispatch(Maker const& make)
     talk.quest.objectives[0].talk.friendlyTo = horde;
     talk.have[0] = 0;
     Check(IsWork(step(talk), Work::Kill, 0, 0), "an unknown credit of a foe's creature stays a kill");
+    // An item a creature hands out in its talk; one with a dropper too is looted
+    Situation handed = OneQuest({Objective(ObjectiveKind::Item, 0, 1, {Area(MAP_A, 50, 0)})});
+    handed.quest.objectives[0].sourceKinds = 0;
+    handed.quest.objectives[0].talk = {TalkHow::Select, 9155, 0, alliance, 25342};
+    Check(IsWork(step(handed), Work::Talk, 0, 0), "an item handed out in a talk is asked for");
+    handed.quest.objectives[0].talk.friendlyTo = horde;
+    Check(step(handed).act == Act::Refused, "not from a foe");
+    handed.quest.objectives[0].sourceKinds = SourceBit(SourceKind::Corpse);
+    handed.quest.objectives[0].talk.friendlyTo = alliance;
+    Check(IsWork(step(handed), Work::Loot, 0, 0), "nor one a creature drops");
 
     // An escort or a script's event (the exploration flag without a trigger) is refused before any walk
     Situation escort = OneQuest({Objective(ObjectiveKind::Kill, 0, 10, {Area(MAP_A, 5, 0)})});

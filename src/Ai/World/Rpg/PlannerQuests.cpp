@@ -729,6 +729,30 @@ void CreditsOf(SmartScriptHolder const& row, Credit credit)
     }
 }
 
+// The items a SmartAI row puts into the player's bags, by its own action or by a spell it casts; `gives(item)` for each
+template <typename Gives>
+void ItemsGivenBy(SmartScriptHolder const& row, Gives gives)
+{
+    switch (row.action.type)
+    {
+        case SMART_ACTION_ADD_ITEM:
+            gives(row.action.item.entry);
+            break;
+        case SMART_ACTION_CAST:
+        case SMART_ACTION_CROSS_CAST:
+        case SMART_ACTION_INVOKER_CAST:
+            if (SpellInfo const* spell = sSpellMgr->GetSpellInfo(row.action.cast.spell))
+            {
+                for (SpellEffectInfo const& effect : spell->GetEffects())
+                    if (effect.Effect == SPELL_EFFECT_CREATE_ITEM)
+                        gives(effect.ItemType);
+            }
+            break;
+        default:
+            break;
+    }
+}
+
 // World thread, in GatherQuests (questing-coverage WQC1): whether taking the quest at the creature gives its event with
 // nothing for the bot to do: an accept row leads to the event's credit and summons no one to fight or guard. The event
 // is then no work: the quest turns complete by itself and is handed in
@@ -767,6 +791,7 @@ struct TalkCredits
     std::unordered_map<uint32, TalkCredit>
         kills;  // credited entry -> the creature that gives it (a spawned one, the lowest)
     std::unordered_map<uint32, TalkCredit> events;            // quest -> the creature that gives its event
+    std::unordered_map<uint32, TalkCredit> items;             // item -> the creature that hands it out
     std::unordered_map<uint32, std::vector<uint32>> spawned;  // every creature the world spawns -> its spawns
 };
 
@@ -809,9 +834,16 @@ TalkCredits GatherTalkCredits()
             if ((!hello && row.event.type != SMART_EVENT_GOSSIP_SELECT) || row.event.event_phase_mask)
                 continue;
             std::vector<std::pair<uint32, bool>> credits;  // the entry, whether it is a quest
+            std::vector<uint32> items;
             LeadsTo(script, row,
-                    [&credits](SmartScriptHolder const& step)
+                    [&credits, &items](SmartScriptHolder const& step)
                     {
+                        ItemsGivenBy(step,
+                                     [&items](uint32 item)
+                                     {
+                                         if (item)
+                                             items.push_back(item);
+                                     });
                         CreditsOf(step,
                                   [&credits](uint32 entry, bool isQuest)
                                   {
@@ -820,7 +852,7 @@ TalkCredits GatherTalkCredits()
                                   });
                         return false;
                     });
-            if (credits.empty())
+            if (credits.empty() && items.empty())
                 continue;
             TalkCredit talk;
             talk.creature = creature;
@@ -840,6 +872,9 @@ TalkCredits GatherTalkCredits()
                 if (!added && better(talk, held->second))
                     held->second = talk;
             };
+            for (uint32 const item : items)
+                if (talk.how != TalkHow::Unknown)
+                    keep(found.items, item);
             for (auto const& [entry, isQuest] : credits)
             {
                 if (isQuest)
@@ -1064,6 +1099,17 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
                         targets.insert(Detail::EntryKey(talk.creature, false));
                 }
                 objective.talk = cached->second;
+            }
+    // Questing-coverage: an item a creature hands out in its talk; the index drops the talk where the item has another
+    // source (placeTalk)
+    for (QuestRecord& record : input.quests)
+        for (QuestObjective& objective : record.objectives)
+            if (auto const it = talkCredits.items.find(objective.target);
+                objective.kind == ObjectiveKind::Item && it != talkCredits.items.end())
+            {
+                objective.talk = it->second;
+                objective.talk.friendlyTo = talkerSides(it->second.creature);
+                targets.insert(Detail::EntryKey(it->second.creature, false));
             }
     // WQC1: a creature to kill that no spawn holds and the giver brings out at the accept: the giver's scene
     std::unordered_map<uint32, QuestRecord*> summoned;

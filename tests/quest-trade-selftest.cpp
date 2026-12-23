@@ -149,6 +149,33 @@ void Partners()
           "the log takes the partner alone");
 }
 
+// Quest 20 asks for two items that creature 700 hands out in its talk; 801 drops the second too
+void HandedOut()
+{
+    QuestGather in;
+    QuestRecord quest;
+    quest.id = 20;
+    quest.objectives.push_back({ObjectiveKind::Item, 120, 2, POI_FIRST_ITEM, {}});
+    quest.objectives.push_back({ObjectiveKind::Item, 121, 2, POI_FIRST_ITEM + 1, {}});
+    for (QuestObjective& objective : quest.objectives)
+        objective.talk = {TalkHow::Hello, 0, 0, 3, 700};
+    in.quests.push_back(quest);
+    LootRow row;
+    row.lootId = row.item = 121;
+    row.chance = 50.0f;
+    in.sources.tables[static_cast<std::size_t>(SourceKind::Corpse)].push_back(row);
+    in.sources.owners.push_back({SourceKind::Corpse, 121, 801});
+    in.sources.spawns.push_back({801, false, 0, 10.0f, 10.0f, 10.0f});
+    in.targets.push_back({700, false, 0, 40.0f, 10.0f, 10.0f});
+    QuestIndex const index = QuestIndex::Build(std::move(in));
+    std::vector<QuestObjective> const& items = index.Find(20)->objectives;
+    Check(QuestExec::WorkOf(items[0], ALLIANCE) == QuestExec::Work::Talk && items[0].areas.size() == 1 &&
+              items[0].areas[0].x == 40.0f,
+          "an item handed out in a talk is asked for at the creature's spawns");
+    Check(items[1].talk.how == TalkHow::None && QuestExec::WorkOf(items[1], ALLIANCE) == QuestExec::Work::Loot,
+          "one with another source is not");
+}
+
 void Prices()
 {
     Check(Budget(100.0f, 500) == 2000 && Budget(100.0f, -2000) == 0, "the quest's worth: its time and its reward");
@@ -182,6 +209,7 @@ int main()
 {
     Index();
     Partners();
+    HandedOut();
     Prices();
     Taking();
     std::printf("quest-trade: %d passed, %d failed\n", passed, failed);
