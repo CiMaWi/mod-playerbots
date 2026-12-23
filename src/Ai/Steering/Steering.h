@@ -362,6 +362,8 @@ bool GoneRound(PlayerbotAI* botAI, float x, float y);
 // caller takes or which it passes by its own choice. It stays named until it is dead or gone (up to
 // SteeringRules::WALK_BESIDE_MAX at once, the oldest goes)
 void NoteWalkBeside(PlayerbotAI* botAI, ObjectGuid unit);
+// For a caller whose goal has changed while the creatures it named still live
+void ForgetWalkBeside(PlayerbotAI* botAI);
 
 // The refusal (§7): every low-level movement order of the bot's AI asks this first and is not given when it says true.
 // True while the layer is active; counted. A refused move returns as a move that failed, a refused stop or turn is

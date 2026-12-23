@@ -27,8 +27,14 @@ bool Load(std::string const& name, State& state, std::string& error);
 
 void SendBots(State const& state, Rosters const& rosters);
 bool HaveLanded(State const& state, Rosters const& rosters);
+// Isle of Conquest closes its gates a while after the start, and breaks none before that
+bool CanBeSet(State const& state, Battleground* bg);
 // Clock, score, nodes and flags
 void SetMatch(State const& state, Rosters const& rosters, Battleground* bg);
+// Whether nothing of the state is still on its way: a taken place turns with the match's own next update
+bool HasSettled(State const& state, Battleground* bg);
+// Reinforcements, once it has settled: a tower that burns takes its share of them
+void Finish(State const& state, Battleground* bg);
 // What the match shows, as a JSON object: left (ms, null without a clock), score, nodes, carriers
 std::string Describe(Battleground* bg);
 }  // namespace BgStart

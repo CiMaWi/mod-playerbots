@@ -72,6 +72,7 @@
 #include "SayAction.h"
 #include "ShareQuestAction.h"
 #include "StayActions.h"
+#include "StrandActions.h"
 #include "StrikeTotemAction.h"
 #include "SuggestWhatToDoAction.h"
 #include "TrinketStrategy.h"
@@ -79,6 +80,7 @@
 #include "UseItemAction.h"
 #include "VehicleActions.h"
 #include "WaitForAttackAction.h"
+#include "WintergraspActions.h"
 #include "WorldBuffAction.h"
 #include "XpGainAction.h"
 
@@ -261,6 +263,8 @@ public:
         // Vehicles
         creators["enter vehicle"] = &ActionContext::enter_vehicle;
         creators["leave vehicle"] = &ActionContext::leave_vehicle;
+        creators["strand task"] = &ActionContext::strand_task;
+        creators["war task"] = &ActionContext::war_task;
         creators["hurl boulder"] = &ActionContext::hurl_boulder;
         creators["ram"] = &ActionContext::ram;
         creators["steam rush"] = &ActionContext::steam_rush;
@@ -502,6 +506,8 @@ private:
 
     // Vehicles
     static Action* enter_vehicle(PlayerbotAI* botAI) { return new EnterVehicleAction(botAI); }
+    static Action* strand_task(PlayerbotAI* botAI) { return new StrandTaskAction(botAI); }
+    static Action* war_task(PlayerbotAI* botAI) { return new WarTaskAction(botAI); }
     static Action* leave_vehicle(PlayerbotAI* botAI) { return new LeaveVehicleAction(botAI); }
     static Action* hurl_boulder(PlayerbotAI* botAI) { return new CastHurlBoulderAction(botAI); }
     static Action* ram(PlayerbotAI* botAI) { return new CastRamAction(botAI); }

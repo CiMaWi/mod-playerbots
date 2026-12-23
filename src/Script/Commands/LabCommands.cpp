@@ -31,6 +31,7 @@
 #include "StrengthBuy.h"
 #include "StrengthRead.h"
 #include "Tactics.h"
+#include "WarTest.h"
 #include "WorldLog.h"
 #include "WorldLogBotState.h"
 #include "WorldSession.h"
@@ -50,12 +51,20 @@ public:
             {"stop", PvpTestMgr::HandlePlanStopCommand, SEC_GAMEMASTER, Console::Yes},
         };
 
+        static ChatCommandTable playerbotsWarCommandTable = {
+            {"start", WarTest::HandleStartCommand, SEC_GAMEMASTER, Console::Yes},
+            {"break", WarTest::HandleBreakCommand, SEC_GAMEMASTER, Console::Yes},
+            {"status", WarTest::HandleStatusCommand, SEC_PLAYER, Console::Yes},
+            {"stop", WarTest::HandleStopCommand, SEC_GAMEMASTER, Console::Yes},
+        };
+
         static ChatCommandTable playerbotsPvpTestCommandTable = {
             {"arena", PvpTestMgr::HandleArenaCommand, SEC_GAMEMASTER, Console::Yes},
             {"duel", PvpTestMgr::HandleDuelCommand, SEC_GAMEMASTER, Console::Yes},
             {"brawl", PvpTestMgr::HandleBrawlCommand, SEC_GAMEMASTER, Console::Yes},
             {"pillars", PvpTestMgr::HandlePillarsCommand, SEC_GAMEMASTER, Console::Yes},
             {"plan", playerbotsPvpTestPlanCommandTable},
+            {"war", playerbotsWarCommandTable},
             {"status", PvpTestMgr::HandleStatusCommand, SEC_GAMEMASTER, Console::Yes},
             {"stop", PvpTestMgr::HandleStopCommand, SEC_GAMEMASTER, Console::Yes},
         };

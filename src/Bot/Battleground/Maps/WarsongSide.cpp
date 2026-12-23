@@ -28,6 +28,8 @@ constexpr std::array<std::array<Point, 2>, PVP_TEAMS_COUNT> HIDING = {
     std::array{Point{926.142f, 1460.641f}, Point{924.922f, 1423.672f}}};
 // On open ground before the own lanes
 constexpr std::array<Point, PVP_TEAMS_COUNT> MUSTER = {Point{1329.33f, 1411.13f}, Point{1129.30f, 1461.03f}};
+// As far from the own room as from the own graveyard, above the field
+constexpr std::array<Point, PVP_TEAMS_COUNT> TERRACE = {Point{1405.0f, 1435.0f}, Point{1041.7f, 1440.0f}};
 // Where the three ways across the field pass the middle, as BGTactics::UpdateWsgRouteLane numbers them
 constexpr std::array<Point, 3> LANES = {Point{1245.06f, 1346.12f}, Point{1267.06f, 1463.40f},
                                         Point{1246.25f, 1533.86f}};
@@ -54,10 +56,10 @@ MapRules WarsongRules()
     return rules;
 }
 
-class WarsongSide : public MapSide
+class WarsongSide : public BattlegroundSide
 {
 public:
-    WarsongSide() : MapSide(WarsongRules()) {}
+    WarsongSide() : BattlegroundSide(WarsongRules()) {}
 
     bool Watch(Battleground const& bg, uint32 nowMs) override
     {
@@ -109,13 +111,20 @@ public:
         else
             _spots[team] = {};
         MapRules rules = _rules[team];
-        rules.MusterAt = MUSTER[team];
+        rules.MusterAt = rules.MusterHome ? TERRACE[team] : MUSTER[team];
         if (rules.OneLane)
             rules.Lane = LaneFor(team, state);
         if (rules.QuietLane)
             rules.CarryLane = QuietLane(state);
         return WarsongRulesFor(rules, _bothOutSinceMs ? std::optional(state.NowMs - *_bothOutSinceMs) : std::nullopt,
                                aim, state.Members.size());
+    }
+
+    std::vector<Landmark> Landmarks(TeamId team) const override
+    {
+        return {{"bg_place_our_base", "our base", STANDS[team]},
+                {"bg_place_their_base", "their base", STANDS[Battleground::GetOtherTeamId(team)]},
+                {"bg_place_middle", "middle", MIDDLE}};
     }
 
 private:

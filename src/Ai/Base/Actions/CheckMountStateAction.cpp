@@ -788,17 +788,22 @@ static bool BotCanUseFlyingMount(Player const* bot)
     if (area->flags & AREA_FLAG_NO_FLY_ZONE)
         return false;
 
+    // During Wintergrasp's war nobody flies there, so a ground mount has to do
+    Battlefield const* const battlefield = sBattlefieldMgr->GetBattlefieldToZoneId(bot->GetZoneId());
+    if (battlefield && !battlefield->CanFlyIn())
+        return false;
+
     uint32 const virtualMapId = GetVirtualMapForMapAndZone(bot->GetMapId(), bot->GetZoneId());
     return CheckMountStateAction::RidingAllowsFlying(bot, virtualMapId);
 }
 
 char const* CheckMountStateAction::NoTakeoffHere(Player const* bot)
 {
-    if (bot->InBattleground() || !BotCanUseFlyingMount(bot))
-        return "no_fly_area";
     if (Battlefield const* battlefield = sBattlefieldMgr->GetBattlefieldToZoneId(bot->GetZoneId()))
         if (!battlefield->CanFlyIn())
             return "battle";
+    if (bot->InBattleground() || !BotCanUseFlyingMount(bot))
+        return "no_fly_area";
     if (!bot->IsOutdoors())
         return "indoors";
     if (bot->IsInWater())

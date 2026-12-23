@@ -286,6 +286,22 @@ bool TestPlayerMgr::HandleGuildChatCommand(ChatHandler* handler, char const* arg
     return character->GuildChat(handler, text);
 }
 
+bool TestPlayerMgr::HandleBattlegroundChatCommand(ChatHandler* handler, char const* args)
+{
+    if (!CheckEnabled(handler))
+        return false;
+
+    std::string text(args ? args : "");
+    Character* character = Instance().Pick(handler, text);
+    if (!character)
+        return false;
+
+    if (text.find_first_not_of(" \t\n\r\f\v") == std::string::npos)
+        return Fail(handler, "Usage: .playerbots testplayer battleground [as=<test player>] <text>");
+
+    return character->BattlegroundChat(handler, text);
+}
+
 bool TestPlayerMgr::HandleChannelCommand(ChatHandler* handler, char const* args)
 {
     if (!CheckEnabled(handler))
@@ -634,6 +650,28 @@ bool TestPlayerMgr::Character::GuildChat(ChatHandler* handler, std::string const
     packet << text;
     _session->HandleMessagechatOpcode(packet);
     handler->PSendSysMessage("Test player {} sent guild chat: {}", _name, text);
+    return true;
+}
+
+bool TestPlayerMgr::Character::BattlegroundChat(ChatHandler* handler, std::string const& text)
+{
+    Player* player = OnlinePlayer();
+    if (!player)
+        return Fail(handler, "No test player is online");
+
+    Group* group = player->GetGroup();
+    if (!group || !group->isBGGroup())
+        return Fail(handler, "The test player is on no side of a battleground");
+
+    // The client sends the leader's line as its own type
+    bool const leads = group->IsLeader(player->GetGUID());
+    uint32 const lang = player->GetTeamId() == TEAM_ALLIANCE ? LANG_COMMON : LANG_ORCISH;
+    WorldPacket packet(CMSG_MESSAGECHAT, 4 + 4 + text.size() + 1);
+    packet << uint32(leads ? CHAT_MSG_BATTLEGROUND_LEADER : CHAT_MSG_BATTLEGROUND);
+    packet << lang;
+    packet << text;
+    _session->HandleMessagechatOpcode(packet);
+    handler->PSendSysMessage("Test player {} sent battleground chat{}: {}", _name, leads ? " as leader" : "", text);
     return true;
 }
 
@@ -1120,6 +1158,7 @@ void TestPlayerMgr::OnChatSent(ObjectGuid receiver, WorldPacket const& packet)
                           : type == CHAT_MSG_YELL                                   ? "yell"
                           : type == CHAT_MSG_GUILD                                  ? "guild"
                           : type == CHAT_MSG_CHANNEL                                ? "channel"
+                          : type == CHAT_MSG_BATTLEGROUND                           ? "battleground"
                                                                                     : nullptr;
     if (!channel)
         return;

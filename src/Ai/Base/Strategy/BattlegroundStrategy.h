@@ -80,6 +80,28 @@ public:
     std::string const getName() override { return "isle"; }
 };
 
+// Strand moves by its side's plan alone, without the general battleground tactics and their paths
+class StrandStrategy : public Strategy
+{
+public:
+    StrandStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
+
+    uint32 GetType() const override { return STRATEGY_TYPE_GENERIC; }
+    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
+    std::string const getName() override { return "strand"; }
+};
+
+// Wintergrasp's war; WarWatch gives and takes it
+class WarStrategy : public Strategy
+{
+public:
+    WarStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
+
+    uint32 GetType() const override { return STRATEGY_TYPE_GENERIC; }
+    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
+    std::string const getName() override { return "war"; }
+};
+
 class ArenaStrategy : public Strategy
 {
 public:

@@ -5,6 +5,7 @@
  */
 
 #include "EnemyPlayerValue.h"
+
 #include "AttackersValue.h"
 #include "Awareness.h"
 #include "AwarenessRules.h"
@@ -18,6 +19,7 @@
 #include "Playerbots.h"
 #include "PvpValues.h"
 #include "ServerFacade.h"
+#include "SidePlan.h"
 #include "SideTaskValue.h"
 #include "Strategy.h"
 #include "TargetValue.h"
@@ -112,8 +114,8 @@ void NearestEnemyPlayersValue::FindUnits(std::list<Unit*>& targets)
 GuidVector NearestEnemyPlayersValue::Calculate()
 {
     GuidVector enemies = PossibleTargetsValue::Calculate();
-    // In a battleground the bot's side hears of them
-    if (bot->InBattleground() && !bot->InArena())
+    // In a battleground and in a war the bot's side hears of them
+    if (SidePlans::InMatch(bot) && !bot->InArena())
         if (auto* task = dynamic_cast<SideTaskValue*>(context->GetUntypedValue("side task")))
             task->See(enemies);
     return enemies;
