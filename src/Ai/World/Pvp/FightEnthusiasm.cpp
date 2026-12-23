@@ -140,7 +140,11 @@ std::atomic<ConfigValues const*> publishedValues{&defaultValues};
 
 EnthusiasmValues const& Values() { return publishedValues.load(std::memory_order_acquire)->enthusiasm; }
 
-bool Duels(Player const* player, Player const* other) { return player->duel && player->duel->Opponent == other; }
+// Whether the two fight a duel now: a challenge alone ends no fight they already have
+bool Duels(Player const* player, Player const* other)
+{
+    return player->duel && player->duel->Opponent == other && player->duel->State == DUEL_STATE_IN_PROGRESS;
+}
 
 // In PvP combat with somebody it fights (IsFoe), by himself or by his pet
 bool InPvpFight(Player* player)
