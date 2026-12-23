@@ -297,13 +297,12 @@ void ReadPlaces(Player* bot, std::vector<BotStateItem>& items)
 void ReadRoute(Player* bot, PlayerbotAI* ai, std::string const& argument, std::vector<BotStateItem>& items)
 {
     Topics::RouteInput in;
-    std::optional<TravelRoute::Point> const goal = TravelPlaces::Resolve(argument);
-    in.known = goal.has_value();
-    TravelPlaces::Place const* named = TravelPlaces::Find(argument);
-    in.place = named ? named->name : BridgeTexts::Lookups::ROUTE_LITERAL_PLACE;
-    if (goal)
+    std::optional<NamedPlace> const place = ResolvePlace(bot, argument);
+    in.known = place.has_value();
+    if (place)
     {
-        in.goal = *goal;
+        in.place = place->name;
+        in.goal = {place->mapId, place->x, place->y, place->z};
         if (HeldTrip const* held = ai->GetTravel().Trip())
         {
             in.tripEnd = {held->dest.GetMapId(), held->dest.GetPositionX(), held->dest.GetPositionY(),
@@ -314,7 +313,7 @@ void ReadRoute(Player* bot, PlayerbotAI* ai, std::string const& argument, std::v
             in.farePaid = held->trip.taxiActivated;
         }
         if (!Topics::OnTheWay(in))
-            in.route = TravelRoute::SearchNow(bot, *goal, "bridge route topic");
+            in.route = TravelRoute::SearchNow(bot, in.goal, "bridge route topic");
     }
     Topics::RouteItems(in, items);
 }
@@ -874,6 +873,10 @@ Topics::GroupInput GroupInputOf(Player* bot)
     namespace L = BridgeTexts::Lookups;
     Topics::GroupInput in;
     Group* group = bot->GetGroup();
+    // An invitation join_group can take. A bot inviting from no group holds one of its own making: not told
+    if (Group const* invite = bot->GetGroupInvite(); invite && invite->GetLeaderGUID() != bot->GetGUID())
+        if (Player const* leader = ObjectAccessor::FindPlayer(invite->GetLeaderGUID()))
+            in.invitedTo = leader->GetName();
     if (group)
     {
         in.grouped = true;
@@ -1357,13 +1360,40 @@ bool ReadBotStateTopic(ObjectGuid const& botGuid, BotStateTopic topic, std::stri
     return true;
 }
 
-std::optional<std::string> KnownTownSpot(Player* bot, std::string const& text)
+std::optional<NamedPlace> ResolvePlace(Player* bot, std::string const& text)
 {
+    if (std::optional<TravelRoute::Point> const literal = TravelPlaces::ParseLiteral(text))
+        return NamedPlace{
+            literal->mapId, literal->x, literal->y, literal->z, BridgeTexts::Lookups::ROUTE_LITERAL_PLACE, text};
+
+    Knowledge::MapPoint const from = PointOf(bot);
+    std::vector<NameCandidate> candidates;
+    for (TravelPlaces::Place const& place : TravelPlaces::All())
+    {
+        float const yards = place.at.mapId == from.mapId
+                                ? Knowledge::Yards(from, {place.at.mapId, place.at.x, place.at.y, place.at.z})
+                                : 1.0e9f;
+        candidates.push_back({place.name, candidates.size(), yards});
+    }
+    if (NameResult const match = ResolveName(text, candidates); match.Kind != NameMatch::None)
+    {
+        TravelPlaces::Place const& place = TravelPlaces::All()[match.Index];
+        return NamedPlace{place.at.mapId, place.at.x, place.at.y, place.at.z, place.name, place.name};
+    }
+
     std::shared_ptr<Planner::PlannerIndexes const> const index = Planner::Indexes();
     if (!index)
         return std::nullopt;
-    Knowledge::MapPoint const from = PointOf(bot);
-    return Knowledge::TownSpot(KnowledgeOf(bot), Knowledge::TownCandidates(*index, from, &AreaName), from, text);
+    std::optional<Knowledge::MapPoint> tripEnd;
+    if (PlayerbotAI* ai = GET_PLAYERBOT_AI(bot))
+        if (HeldTrip const* held = ai->GetTravel().Trip())
+            tripEnd = {held->dest.GetMapId(), held->dest.GetPositionX(), held->dest.GetPositionY(),
+                       held->dest.GetPositionZ()};
+    std::optional<Knowledge::TownMatch> const town = Knowledge::TownSpot(
+        KnowledgeOf(bot), Knowledge::TownCandidates(*index, from, &AreaName, tripEnd), from, text, tripEnd);
+    if (!town)
+        return std::nullopt;
+    return NamedPlace{town->at.mapId, town->at.x, town->at.y, town->at.z, town->name, town->literal};
 }
 
 std::vector<NameCandidate> CarriedItemNames(Player* bot)

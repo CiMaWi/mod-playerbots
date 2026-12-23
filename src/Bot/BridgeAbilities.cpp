@@ -1656,8 +1656,8 @@ std::string PartnerSpot(Player* partner)
     return buffer;
 }
 
-// A literal "x,y,z,map" as given; else the known place the name means (one on another map as elsewhere), under the
-// name the planner's place lookup takes. No match: the text as given, so the planner refuses it after its own rules.
+// The place the name means, as what the planner's place lookup takes (ResolvePlace). No match: the text as given, so
+// the planner refuses it after its own rules.
 std::string PlaceNamed(Player* bot, Player* partner, std::string const& text)
 {
     // The one the bot is talking with, as a place: resolved now, from the partner's position at this act (never a
@@ -1665,23 +1665,8 @@ std::string PlaceNamed(Player* bot, Player* partner, std::string const& text)
     if (IsPartnerPlace(text, partner->GetName()))
         return PartnerSpot(partner);
 
-    if (TravelPlaces::ParseLiteral(text))
-        return text;
-
-    std::vector<NameCandidate> candidates;
-    for (TravelPlaces::Place const& place : TravelPlaces::All())
-    {
-        float const distance =
-            place.at.mapId == bot->GetMapId() ? DistanceTo(bot, place.at.x, place.at.y, place.at.z) : Elsewhere;
-        candidates.push_back({place.name, candidates.size(), distance});
-    }
-
-    NameResult const match = ResolveName(text, candidates);
-    if (match.Kind != NameMatch::None)
-        return candidates[match.Index].Name;
-    // LC18a: a town the bot knows by the where topic's rule, as its centre's literal; else the text as given
-    std::optional<std::string> const town = KnownTownSpot(bot, text);
-    return town ? *town : text;
+    std::optional<NamedPlace> const place = ResolvePlace(bot, text);
+    return place ? place->order : text;
 }
 
 // The common rule, then the row's: its group rule, the names it takes looked up, a unit seen by the bot, its check,

@@ -11,8 +11,8 @@
 // side, each town's side from its NPCs' reactions, on four maps), runs the answer for every town and every sample
 // bot (side x level x flight points x stays) and checks each named town against an oracle that is a hand-written
 // table, not the rule. Brackets are set for the boundaries the grid of levels hits, not the game's.
-// Build (Git Bash, module root, inside vcvars64): clang-cl /std:c++20 /EHsc /W4 /WX /I src/Bot /I src/Ai/World/Rpg
-// tests/bridge-knowledge-selftest.cpp
+// Build (Git Bash, module root, inside vcvars64): clang-cl /std:c++20 /EHsc /W4 /WX /I src/Bot
+// /I src/Ai/World/Rpg /I src/Mgr/Travel /I src/Ai/Awareness tests/bridge-knowledge-selftest.cpp
 
 #include <algorithm>
 #include <cmath>
@@ -614,10 +614,38 @@ void TownChecks()
     char expected[96];
     std::snprintf(expected, sizeof(expected), "%.2f,%.2f,%.2f,%u", stormwind.x, stormwind.y, stormwind.z,
                   stormwind.mapId);
-    Check(TownSpot(ally, towns, from, "Stormwind") == std::string(expected),
-          "a known town by its area name: its literal");
-    Check(TownSpot(ally, towns, from, "stormwind city") == std::string(expected), "a known town by its zone name");
-    Check(TownSpot(ally, towns, from, "Stormw") == std::string(expected), "a part of the name, from three letters");
+    auto const literal = [](std::optional<TownMatch> const& town) { return town ? town->literal : std::string(); };
+    auto const named = [](std::optional<TownMatch> const& town) { return town ? town->name : std::string(); };
+    Check(literal(TownSpot(ally, towns, from, "Stormwind")) == expected &&
+              named(TownSpot(ally, towns, from, "stormwind")) == "Stormwind",
+          "a known town by its area name: its literal and name");
+    Check(literal(TownSpot(ally, towns, from, "stormwind city")) == expected &&
+              named(TownSpot(ally, towns, from, "stormwind city")) == "Stormwind City",
+          "a known town by its zone name");
+    Check(literal(TownSpot(ally, towns, from, "Stormw")) == expected, "a part of the name, from three letters");
+    // LC40: a zone with two towns, from beside one of them, on a trip to the other
+    BotKnowledge const grown = Bot(Side::Alliance, 30);
+    auto const hubAt = [&world](char const* name)
+    {
+        Planner::Hub const& hub = world.index.hubs[world.hubOf[NamedTown(name)]];
+        return MapPoint{hub.mapId, hub.x, hub.y, hub.z};
+    };
+    MapPoint const astranaar = hubAt("Astranaar");
+    MapPoint const splintertree = hubAt("Splintertree Post");
+    auto const ashenvale = [&](std::optional<MapPoint> const& tripEnd)
+    {
+        std::vector<WhereCandidate> const seen = TownCandidates(world.index, astranaar, nameOf, tripEnd);
+        std::optional<TownMatch> const town = TownSpot(grown, seen, astranaar, "Ashenvale", tripEnd);
+        return town ? town->at : MapPoint{};
+    };
+    Check(ashenvale(std::nullopt).x == astranaar.x, "a zone's name without a trip: its town nearest the bot");
+    Check(ashenvale(splintertree).x == splintertree.x,
+          "a zone's name on the way to its farther town: that one, not the nearer");
+    Check(ashenvale(hubAt("Goldshire")).x == astranaar.x, "a trip elsewhere: the nearer");
+    MapPoint const ironforge = hubAt("Ironforge");
+    Check(named(TownSpot(ally, towns, from, "City")) == "Stormwind City" &&
+              named(TownSpot(ally, towns, from, "City", ironforge)) == "Ironforge City",
+          "a part of several names: the trip's end decides against the nearer");
     Check(TownSpot(ally, towns, from, "Orgrimmar").has_value(), "LC.54: the other side's capital: its literal");
     Check(TownSpot(Bot(Side::Alliance, 18), towns, from, "Splintertree Post").has_value() &&
               !TownSpot(Bot(Side::Alliance, 17), towns, from, "Splintertree Post"),

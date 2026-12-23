@@ -241,9 +241,21 @@ bool ReadPastEvent(ObjectGuid const& botGuid, uint32_t eventId, PastEvent& event
 std::vector<NameCandidate> CarriedItemNames(Player* bot);
 std::vector<NameCandidate> KnownSpellNames(Player* bot);
 
-// LC18a: a town the bot knows (the where topic's rule), named by text, as the literal "x,y,z,map" the planner takes;
-// nothing for an unknown or unmatched name, or while the planner's indexes are not built. World thread, an online bot.
-std::optional<std::string> KnownTownSpot(Player* bot, std::string const& text);
+// LC40: what a place name of an order's `place` or of the topic `route` means: a literal "x,y,z,map", a listed place
+// (ResolveName's rule, one on another map as elsewhere) or a town the bot knows (the where topic's rule).
+struct NamedPlace
+{
+    uint32_t mapId{0};
+    float x{0.0f};
+    float y{0.0f};
+    float z{0.0f};
+    std::string name;   // the place's own name; "position" for a literal
+    std::string order;  // what the planner takes: the literal as given, the listed name, a town's centre as a literal
+};
+
+// Nothing for an unknown or unmatched name, or for a town while the planner's indexes are not built. World thread, an
+// online bot.
+std::optional<NamedPlace> ResolvePlace(Player* bot, std::string const& text);
 }  // namespace PlayerbotBridge
 
 #endif
