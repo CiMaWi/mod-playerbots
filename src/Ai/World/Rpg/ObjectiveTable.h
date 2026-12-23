@@ -45,7 +45,7 @@ enum class Work : std::uint8_t
     Hold,   // be inside a point's radius
     Carry,  // fetch a load and bring it to the own depot
     Plant,  // Hold both points, then carry the standard to the graveyard
-    Town    // a group: clear the guards, then Hold
+    Town    // a group: bomb the guards from the air (ObjectiveTownRules.h), then Hold
 };
 
 // The world-state ids that show a point's state to a client; 0: the area shows no such state
@@ -118,6 +118,26 @@ struct Camp
     float z{0.0f};
 };
 
+// Where a flight over a Town area's town starts. Its three objects are indexed by the side that may fly from it, the
+// one that does not hold the town
+struct RoostSite
+{
+    float x;
+    float y;
+    float z;
+    std::array<std::uint32_t, SIDES> roost;      // a click starts the flight and hands out bombs
+    std::array<std::uint32_t, SIDES> wagon;      // stands beside a roost: the holders burn it, and the roost with it
+    std::array<std::uint32_t, SIDES> destroyed;  // the attackers build the roost anew from it
+};
+
+// A Town area's guards by the side they serve, and the bomb the flights hand out
+struct Garrison
+{
+    std::array<std::uint32_t, SIDES> guards{};
+    std::uint32_t bomb{0};
+    std::span<RoostSite const> sites{};
+};
+
 struct ObjectiveQuest
 {
     std::uint32_t id;
@@ -144,6 +164,7 @@ struct AreaRow
     std::array<Standard, SIDES> standards{};
     Graveyard graveyard{};
     std::array<Camp, SIDES> camps{};  // of an area that takes a party
+    Garrison garrison{};
 };
 
 inline constexpr Point PLAGUELANDS_POINTS[] = {
@@ -172,6 +193,13 @@ inline constexpr Point ZANGARMARSH_POINTS[] = {
 };
 inline constexpr Point HALAA_POINTS[] = {
     {182210, -1572.57f, 7945.3f, -22.475f, "halaa", {2671, 2673, 2672, 2676, 2677}},
+};
+// In the order of the zone's signs (AreaState::roosts): north, south, west, east
+inline constexpr RoostSite HALAA_SITES[] = {
+    {-1384.5f, 7779.3f, -11.2f, {182281, 182303}, {182273, 182307}, {182276, 182299}},
+    {-1815.8f, 8036.5f, -26.2f, {182267, 182301}, {182222, 182305}, {182266, 182297}},
+    {-1507.9f, 8132.1f, -19.6f, {182280, 182302}, {182272, 182306}, {182275, 182298}},
+    {-1650.1f, 7732.6f, -15.5f, {182282, 182304}, {182274, 182308}, {182277, 182300}},
 };
 // Nothing of its state is shown: two game events tell who took it last (ObjectiveBoard)
 inline constexpr Point VENTURE_BAY_POINTS[] = {
@@ -242,7 +270,8 @@ inline constexpr std::array<AreaRow, AREA_COUNT> AREAS = {{
      {},
      {},
      {},
-     {{{-2761.4f, 7300.4f, 43.6f}, {-1256.6f, 7136.2f, 57.3f}}}},
+     {{{-2761.4f, 7300.4f, 43.6f}, {-1256.6f, 7136.2f, 57.3f}}},
+     {{18256, 18192}, 24538, HALAA_SITES}},
     {Area::VentureBay, "venture_bay", 571, 394, 7, Work::Hold, 73, 5, 1, VENTURE_BAY_POINTS, VENTURE_BAY_QUESTS},
 }};
 

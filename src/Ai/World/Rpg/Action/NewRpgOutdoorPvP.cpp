@@ -23,6 +23,7 @@
 #include "Group.h"
 #include "GroupPurposeMgr.h"
 #include "GroupReference.h"
+#include "ItemUsePacket.h"
 #include "MountRules.h"
 #include "NewRpgHelpers.h"
 #include "NewRpgStatusEnd.h"
@@ -33,6 +34,7 @@
 #include "ObjectiveMemory.h"
 #include "ObjectiveQuests.h"
 #include "ObjectiveRunRules.h"
+#include "ObjectiveTownRules.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -71,6 +73,10 @@ constexpr uint32 GIVER_GAP_MS = 10 * IN_MILLISECONDS;  // longer between two tic
 constexpr float DEPOT_REACH_YARDS = 2.0f;              // the depots' triggers have a radius of 4
 constexpr uint32 ACT_AGAIN_MS = 3 * IN_MILLISECONDS;   // after a click or a hand-in the server has answered by then
 constexpr uint8 TAKE_TRIES = 3;
+constexpr float SITE_REACH_YARDS = 12.0f;             // the walk to a roost ends this near its place
+constexpr float SITE_SEARCH_YARDS = 40.0f;            // its wagon and its ruin stand beside it
+constexpr uint32 BOMB_MS = 1000;                      // between two bombs
+constexpr uint32 BURN_MS = 6 * IN_MILLISECONDS;       // a bomb's fall and its burn
 constexpr char const* PARTY_BROKEN = "party_broken";  // too few members are left, or the asker is gone
 constexpr uint32 SPOT_MIN_MS = 15 * IN_MILLISECONDS;
 constexpr uint32 SPOT_MAX_MS = 45 * IN_MILLISECONDS;
@@ -244,6 +250,8 @@ bool NewRpgOutdoorPvpAction::Execute(Event /*event*/)
         return Carry(data, row, now);
     if (std::optional<bool> const planting = PlantStandard(data, row, now))
         return *planting;
+    if (std::optional<bool> const town = WorkTown(data, row, now))
+        return *town;
     if (data.point == Visit::NO_POINT && !Choose(data, row, now))
     {
         if (data.taken)
@@ -650,6 +658,12 @@ bool NewRpgOutdoorPvpAction::Take(Visit& data, uint32 now)
     if (!opening)
         return passOver();
     data.actedMs = now;
+    // A click opens an object without a lock at once
+    if (!load->GetGOInfo()->GetLockId())
+    {
+        load->Use(bot);
+        return true;
+    }
     // The spell deletes itself. The object has a lock, so the core takes no plain use of it (CanBeUsedDirectlyBy)
     Spell* const spell = new Spell(bot, opening, TRIGGERED_NONE);
     spell->m_targets.SetGOTarget(load);
@@ -829,6 +843,179 @@ bool NewRpgOutdoorPvpAction::AskForStandard(Visit& data, Objectives::AreaRow con
     return without("standard");
 }
 
+Objectives::TownVerdict NewRpgOutdoorPvpAction::WatchTown(PlayerbotAI* botAI, Visit& data,
+                                                          Objectives::AreaRow const& row, uint32 now)
+{
+    using Objectives::TownStep;
+    if (row.work != Objectives::Work::Town)
+        return {};
+    Player* const bot = botAI->GetBot();
+    Objectives::TownFacts facts;
+    facts.side = static_cast<uint8>(bot->GetTeamId());
+    facts.state = Seen(botAI, row);
+    // What the last click did, by the zone's signs
+    if (data.site < facts.state.roosts.size() && data.actedMs)
+    {
+        Objectives::Roost const sign = facts.state.roosts[data.site];
+        TownStep const step = static_cast<TownStep>(data.town);
+        if (step == TownStep::Build && sign == Objectives::ReadyRoost(facts.side))
+            Note(bot, data, "built", "roost", data.site);
+        else if (step == TownStep::Burn && sign != Objectives::ReadyRoost(1 - facts.side))
+        {
+            ++data.taken;
+            ++botAI->objectiveMemory.results;
+            Note(bot, data, "taken", "roost", data.taken);
+        }
+    }
+    uint32 const guards = facts.state.guardsLeft.value_or(0);
+    if (data.guardMs && guards < data.guards)
+    {
+        data.guardMs = now;
+        Note(bot, data, "fell", "guard", guards);
+    }
+    data.guards = guards;
+    facts.x = bot->GetPositionX();
+    facts.y = bot->GetPositionY();
+    if (data.site != Visit::NO_POINT)
+        facts.site = data.site;
+    facts.tried = data.sitesTried;
+    facts.inFlight = bot->IsInFlight();
+    facts.switchedOff = !IsOn(row.area);
+    facts.grouped = WithUnflaggedPerson(bot);
+    facts.deaths = data.deaths;
+    facts.stepMs = data.town ? Since(data.setOutMs, now) : 0;
+    facts.stillMs = Since(data.guardMs, now);
+    facts.visitMs = Since(data.arrivedMs, now);
+    facts.stayMs = data.stayMs;
+    facts.wayMs = data.wayMs;
+    Objectives::TownVerdict const verdict = Objectives::JudgeTown(row, facts);
+    bool const goes = verdict.step == TownStep::Near || verdict.step == TownStep::Fly ||
+                      verdict.step == TownStep::Build || verdict.step == TownStep::Burn;
+    uint8 const site = goes ? static_cast<uint8>(verdict.site) : Visit::NO_POINT;
+    if (static_cast<uint8>(verdict.step) != data.town || site != data.site)
+    {
+        bool const moved = site != data.site;
+        data.town = static_cast<uint8>(verdict.step);
+        data.site = site;
+        data.setOutMs = now;
+        data.load.Clear();
+        data.passed = {};
+        data.actedMs = data.settleMs = 0;
+        data.tries = 0;
+        data.point = Visit::NO_POINT;
+        data.inside = false;
+        if (verdict.step != TownStep::None && verdict.step != TownStep::End)
+            Note(bot, data, "go", verdict.word, site);
+        if (moved)
+            DropTrip(botAI, "the town changed where the visit goes");
+    }
+    return verdict;
+}
+
+std::optional<bool> NewRpgOutdoorPvpAction::WorkTown(Visit& data, Objectives::AreaRow const& row, uint32 now)
+{
+    using Objectives::TownStep;
+    Objectives::TownVerdict const verdict = WatchTown(botAI, data, row, now);
+    if (verdict.step == TownStep::None)
+        return std::nullopt;
+    if (verdict.step == TownStep::End)
+    {
+        RpgStatus::End(botAI, verdict.outcome, {.word = verdict.word});
+        return true;
+    }
+    if (verdict.step == TownStep::Ride)
+        return ThrowBomb(data, row, now);
+    Objectives::RoostSite const& site = row.garrison.sites[verdict.site];
+    // A failed walk ends the status, and `data` with it
+    if (std::optional<bool> const walk = Away(WorldPosition(row.map, site.x, site.y, site.z), SITE_REACH_YARDS))
+        return *walk;
+    if (!data.arrivedMs)
+        data.arrivedMs = now;
+    if (!data.guardMs)
+        data.guardMs = now;
+    data.setOutMs = now;
+    if (verdict.step == TownStep::Near)
+        return ForceToWait(LOOK_MS);
+    if (data.load.IsEmpty())
+    {
+        uint8 const side = static_cast<uint8>(bot->GetTeamId());
+        std::list<GameObject*> objects;
+        bot->GetGameObjectListWithEntryInGrid(objects,
+                                              verdict.step == TownStep::Fly     ? site.roost[side]
+                                              : verdict.step == TownStep::Build ? site.destroyed[side]
+                                                                                : site.wagon[1 - side],
+                                              SITE_SEARCH_YARDS);
+        auto const usable = [&data](GameObject* found)
+        {
+            return found->isSpawned() &&
+                   std::find(data.passed.begin(), data.passed.end(), found->GetGUID()) == data.passed.end();
+        };
+        auto const object = std::find_if(objects.begin(), objects.end(), usable);
+        if (object == objects.end())
+        {
+            // The signs may be a moment behind the objects
+            data.settleMs = data.settleMs ? data.settleMs : now;
+            if (getMSTimeDiff(data.settleMs, now) < SETTLE_MS)
+                return ForceToWait(LOOK_MS);
+            data.sitesTried |= static_cast<uint8>(1u << verdict.site);
+            Note(bot, data, "refused", "roost", static_cast<float>(verdict.site));
+            return true;
+        }
+        data.load = (*object)->GetGUID();
+        data.settleMs = 0;
+    }
+    return Take(data, now);
+}
+
+bool NewRpgOutdoorPvpAction::ThrowBomb(Visit& data, Objectives::AreaRow const& row, uint32 now)
+{
+    Item* const bomb = bot->GetItemByEntry(row.garrison.bomb);
+    if (!bomb || bot->GetZoneId() != row.zone)
+        return ForceToWait(LOOK_MS);
+    std::list<Creature*> guards;
+    bot->GetCreatureListWithEntryInGrid(guards, row.garrison.guards[1 - bot->GetTeamId()],
+                                        Objectives::TownTuning().reachYards);
+    std::vector<Creature*> alive;
+    std::vector<Objectives::GuardFacts> facts;
+    for (Creature* const guard : guards)
+    {
+        if (!guard->IsAlive())
+            continue;
+        auto const burns = [&](auto const& thrown)
+        { return thrown.first == guard->GetGUID() && getMSTimeDiff(thrown.second, now) < BURN_MS; };
+        alive.push_back(guard);
+        facts.push_back({guard->GetPositionX(), guard->GetPositionY(), bot->GetExactDist(guard),
+                         guard->GetHealthPct() / 100.0f, std::ranges::any_of(data.bombed, burns)});
+    }
+    std::optional<std::size_t> const best = Objectives::ChooseGuard(facts);
+    if (!best)
+        return ForceToWait(BOMB_MS);
+    Creature* const target = alive[*best];
+    ItemUse::PacketFields fields;
+    fields.bag = bomb->GetBagSlot();
+    fields.slot = bomb->GetSlot();
+    fields.spellId = static_cast<uint32>(bomb->GetTemplate()->Spells[0].SpellId);
+    fields.itemGuid = bomb->GetGUID().GetRawValue();
+    fields.targetMask = TARGET_FLAG_DEST_LOCATION;
+    fields.x = target->GetPositionX();
+    fields.y = target->GetPositionY();
+    fields.z = target->GetPositionZ();
+    std::vector<std::uint8_t> const bytes = ItemUse::UsePacketBytes(fields);
+    WorldPacket packet(CMSG_USE_ITEM, bytes.size());
+    packet.append(bytes.data(), bytes.size());
+    uint32 const before = bot->GetItemCount(row.garrison.bomb);
+    // The use may take the last bomb with it: `bomb` is not read after it
+    bot->GetSession()->HandleUseItemOpcode(packet);
+    bool const thrown = bot->GetItemCount(row.garrison.bomb) < before;
+    if (thrown)
+    {
+        data.bombed[data.bombedNext] = {target->GetGUID(), now};
+        data.bombedNext = static_cast<uint8>((data.bombedNext + 1) % data.bombed.size());
+    }
+    Note(bot, data, thrown ? "bomb" : "refused", "guard", facts[*best].health);
+    return ForceToWait(BOMB_MS);
+}
+
 bool NewRpgOutdoorPvpAction::HandIn(Visit& data, Objectives::AreaRow const& row, uint32 now)
 {
     if (data.actedMs && getMSTimeDiff(data.actedMs, now) < ACT_AGAIN_MS)
@@ -880,6 +1067,14 @@ bool NewRpgOutdoorPvpAction::EndOverdue(PlayerbotAI* botAI)
             return true;
         }
         if (standard.step != Objectives::StandardStep::None)
+            return false;
+        Objectives::TownVerdict const town = WatchTown(botAI, *data, Objectives::RowOf(data->area), Now());
+        if (town.step == Objectives::TownStep::End)
+        {
+            RpgStatus::End(botAI, town.outcome, {.word = town.word});
+            return true;
+        }
+        if (town.step != Objectives::TownStep::None)
             return false;
     }
     // Under way the walk's ticks run, not the visit's: a point a friend took meanwhile, or whose radius the bot stands
@@ -942,8 +1137,9 @@ void NewRpgOutdoorPvpAction::OnDeath(Player* player)
         return;
     // A carrier's place is its whole zone: it can be met anywhere on its way
     Objectives::AreaRow const& row = Objectives::RowOf(data->area);
-    if (row.work == Objectives::Work::Carry || data->standard ? player->GetZoneId() == row.zone
-                                                              : Inside(player, row, data->point, DEATH_SHARE))
+    if (row.work == Objectives::Work::Carry || data->standard || data->town
+            ? player->GetZoneId() == row.zone
+            : Inside(player, row, data->point, DEATH_SHARE))
         ++data->deaths;
 }
 

@@ -78,6 +78,14 @@ std::optional<Flaw> FlawOf(AreaRow const& row, World const& world)
             return Flaw{"load", entry};
     if (row.load.aura && !world.HasSpell(row.load.aura))
         return Flaw{"load_aura", row.load.aura};
+    for (std::uint32_t const guard : row.garrison.guards)
+        if (guard && !world.HasCreature(guard))
+            return Flaw{"guard", guard};
+    for (RoostSite const& site : row.garrison.sites)
+        for (auto const* const entries : {&site.roost, &site.wagon, &site.destroyed})
+            for (std::uint32_t const entry : *entries)
+                if (!world.HasObject(entry))
+                    return Flaw{"roost", entry};
     if (row.work != Work::Plant)
         return std::nullopt;
     for (Standard const& standard : row.standards)

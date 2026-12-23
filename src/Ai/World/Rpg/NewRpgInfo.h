@@ -217,6 +217,14 @@ struct NewRpgInfo
         uint32 settleMs{0};    // since it waits for the board to show what just changed; 0: it does not
         bool standardDue{false};
         bool noStandard{false};      // the scout had none for the bot
+        // Town (WOP23, WOP24); `load`, `passed`, `actedMs`, `tries` and `settleMs` serve what it clicks at a roost
+        uint8 town{0};         // the TownStep of the last tick
+        uint8 site{NO_POINT};  // the roost it goes to
+        uint8 sitesTried{0};   // a bit per roost it could not use
+        uint32 guards{0};      // left, at the last tick
+        uint32 guardMs{0};     // since a guard last fell, or it came to its first roost
+        std::array<std::pair<ObjectGuid, uint32>, 6> bombed{};  // the last guards it threw a bomb at, and when
+        uint8 bombedNext{0};
         Objectives::CrowdSeat seat;  // counts the bot among the area's visitors (WOP14)
     };
     // RPG_DO_GATHER

@@ -71,6 +71,19 @@ struct AreaState
     bool operator==(AreaState const&) const = default;
 };
 
+// The sign of a roost `side` can fly from, and of one it can build
+constexpr Roost ReadyRoost(std::uint8_t side) { return side == SIDE_ALLIANCE ? Roost::Alliance : Roost::Horde; }
+constexpr Roost RuinedRoost(std::uint8_t side)
+{
+    return side == SIDE_ALLIANCE ? Roost::NeutralAlliance : Roost::NeutralHorde;
+}
+
+// `side` holds the town and the other side can fly against it
+inline bool RoostThreatens(AreaState const& state, std::uint8_t side)
+{
+    return state.points[0].owner == side && std::ranges::count(state.roosts, ReadyRoost(1 - side)) != 0;
+}
+
 // A Plant area's side may fetch its standard: it holds both points and not the graveyard
 inline bool StandardDue(AreaState const& state, std::uint8_t side)
 {

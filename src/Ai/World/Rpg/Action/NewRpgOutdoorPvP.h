@@ -10,6 +10,7 @@
 #include "NewRpgInfo.h"
 #include "ObjectiveRunRules.h"
 #include "ObjectiveStateRules.h"
+#include "ObjectiveTownRules.h"
 #include "StatusEndTypes.h"
 
 // A visit to an outdoor PvP area (outdoor-pvp-objectives WOP13b, plan section 3.4; the rules are ObjectiveRunRules.h):
@@ -71,6 +72,14 @@ private:
     static Objectives::StandardVerdict WatchStandard(PlayerbotAI* botAI, NewRpgInfo::OutdoorPvP& data,
                                                      Objectives::AreaRow const& row, uint32 now);
     bool AskForStandard(NewRpgInfo::OutdoorPvP& data, Objectives::AreaRow const& row, uint32 now);
+    // A Town area while the town has guards, or roosts that threaten the bot's side (WOP23, WOP24): empty as
+    // PlantStandard's
+    std::optional<bool> WorkTown(NewRpgInfo::OutdoorPvP& data, Objectives::AreaRow const& row, uint32 now);
+    // As WatchStandard
+    static Objectives::TownVerdict WatchTown(PlayerbotAI* botAI, NewRpgInfo::OutdoorPvP& data,
+                                             Objectives::AreaRow const& row, uint32 now);
+    // One bomb at the guards below the flight
+    bool ThrowBomb(NewRpgInfo::OutdoorPvP& data, Objectives::AreaRow const& row, uint32 now);
     bool HandIn(NewRpgInfo::OutdoorPvP& data, Objectives::AreaRow const& row, uint32 now);
 };
 

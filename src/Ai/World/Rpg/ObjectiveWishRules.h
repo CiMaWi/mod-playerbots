@@ -138,7 +138,8 @@ inline bool AreaHasWork(AreaRow const& row, AreaState const& state, std::uint8_t
     for (std::size_t at = 0; at < row.points.size() && at < MAX_POINTS; ++at)
         if (HasWork(state.points[at], side))
             return true;
-    return row.work == Work::Plant && StandardDue(state, side);
+    return (row.work == Work::Plant && StandardDue(state, side)) ||
+           (row.work == Work::Town && RoostThreatens(state, side));
 }
 
 // The other side is taking ground there. An own point and one that was never owned look alike to the client then; both
@@ -148,7 +149,7 @@ inline bool UnderAttack(AreaRow const& row, AreaState const& state, std::uint8_t
     for (std::size_t at = 0; at < row.points.size() && at < MAX_POINTS; ++at)
         if (state.points[at].takenBy && *state.points[at].takenBy != side)
             return true;
-    return false;
+    return row.work == Work::Town && RoostThreatens(state, side);
 }
 }  // namespace Detail
 

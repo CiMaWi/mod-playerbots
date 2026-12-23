@@ -1438,6 +1438,13 @@
             "success": "objective-token: \\d+ passed, 0 failed"
         },
         {
+            "file": "objective-town-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg"
+            ],
+            "success": "objective-town: \\d+ passed, 0 failed"
+        },
+        {
             "file": "objective-wish-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg"
