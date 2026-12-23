@@ -103,6 +103,10 @@ struct Reader
     std::size_t ownCount = 0;
     std::array<Player*, Rules::MEMBERS_MAX> enemy{};  // null: not shown now
     std::size_t enemyCount = 0;
+    std::array<bool, Rules::MEMBERS_MAX> ownHeals{};  // read once: a role costs a walk over talents or habits
+    std::array<bool, Rules::MEMBERS_MAX> enemyHeals{};
+    Rules::Form form = Rules::Form::Race;
+    std::uint64_t about = 0;  // the unit the last phase was about
 
     bool Heals(Player* player, bool mate) const
     {
@@ -128,8 +132,20 @@ struct Reader
         return attacker->IsWithinDistInMap(victim, ranged ? CAST_YARDS : STRIKE_YARDS);
     }
 
-    Rules::Member Read(Player* player, bool mate) const
+    void ReadRoles()
     {
+        for (std::size_t i = 0; i < ownCount; ++i)
+            ownHeals[i] = Heals(own[i], true);
+        for (std::size_t i = 0; i < enemyCount; ++i)
+            enemyHeals[i] = enemy[i] && Heals(enemy[i], false);
+    }
+
+    Rules::Member Read(std::size_t index, bool mate) const
+    {
+        auto const& side = mate ? own : enemy;
+        auto const& heals = mate ? ownHeals : enemyHeals;
+        std::size_t const sideCount = mate ? ownCount : enemyCount;
+        Player* const player = side[index];
         Rules::Member member;
         member.unit = player->GetGUID().GetRawValue();
         member.alive = player->IsAlive();
@@ -140,30 +156,25 @@ struct Reader
         member.known = live.known;
         member.liveS = live.liveS;
         member.health = player->GetHealthPct() / 100.0f;
-        member.healer = Heals(player, mate);
-        member.heldS = HeldS(player, member.healer);
-        member.defended = Defended(player);
-        member.bursting = EnemyPicture::ShownBurst(botAI, player);
-        if (!mate)
-            member.spent = EnemyPicture::KindsOf(botAI, player).spent &
-                           (EnemyPictureRules::BreakControl | EnemyPictureRules::Defence | EnemyPictureRules::Immunity);
-
-        auto const& side = mate ? own : enemy;
-        std::size_t const sideCount = mate ? ownCount : enemyCount;
-        auto const& others = mate ? enemy : own;
-        std::size_t const otherCount = mate ? enemyCount : ownCount;
-        for (std::size_t i = 0; i < otherCount; ++i)
-            if (others[i] && Reaches(others[i], player, !mate))
-                ++member.reachedBy;
+        member.healer = heals[index];
+        if (member.healer)  // only a healer's control moves a death
+            member.heldS = HeldS(player, true);
+        bool const signs = form == Rules::Form::Signs;
+        bool const danger = member.known && member.liveS < Rules::Numbers{}.horizonS;
+        // The race asks for the defence of a unit in danger and of the one the phase is about
+        if (signs || danger || member.unit == about)
+            member.defended = Defended(player);
+        if (signs)
+            ReadSigns(player, mate, member);
         // Only a unit in danger is worth the look for its healer
-        if (member.known && member.liveS < Rules::Numbers{}.horizonS)
+        if (danger)
         {
             bool any = false;
             bool reached = false;
             for (std::size_t i = 0; i < sideCount && !reached; ++i)
             {
                 Player* const healer = side[i];
-                if (!healer || !healer->IsAlive() || !Heals(healer, mate))
+                if (!healer || !heals[i] || !healer->IsAlive())
                     continue;
                 any = true;
                 reached = healer == player ||
@@ -172,6 +183,20 @@ struct Reader
             member.cutOff = any && !reached;
         }
         return member;
+    }
+
+    // What only the counted signs ask for
+    void ReadSigns(Player* player, bool mate, Rules::Member& member) const
+    {
+        member.bursting = EnemyPicture::ShownBurst(botAI, player);
+        if (!mate)
+            member.spent = EnemyPicture::KindsOf(botAI, player).spent &
+                           (EnemyPictureRules::BreakControl | EnemyPictureRules::Defence | EnemyPictureRules::Immunity);
+        auto const& others = mate ? enemy : own;
+        std::size_t const otherCount = mate ? enemyCount : ownCount;
+        for (std::size_t i = 0; i < otherCount; ++i)
+            if (others[i] && Reaches(others[i], player, !mate))
+                ++member.reachedBy;
     }
 };
 
@@ -210,19 +235,21 @@ void Read(PlayerbotAI* botAI, Battleground* match, Store& store, uint32 nowMs)
         if (member != reader.bot && reader.ownCount < reader.own.size())
             reader.own[reader.ownCount++] = member;
     NoteFoes(botAI, match, store, reader);
+    reader.about = store.state.unit;
+    reader.ReadRoles();
 
     Rules::Facts facts;
     bool blows = false;
     for (std::size_t i = 0; i < reader.ownCount; ++i)
     {
-        facts.own.Add(reader.Read(reader.own[i], true));
+        facts.own.Add(reader.Read(i, true));
         blows = blows || (reader.own[i]->IsAlive() && Live::Of(botAI, reader.own[i]).loss.measured);
     }
     for (std::size_t i = 0; i < reader.enemyCount; ++i)
     {
         Rules::Member member;
         if (reader.enemy[i])
-            member = reader.Read(reader.enemy[i], false);
+            member = reader.Read(i, false);
         member.unit = store.foes[i].guid.GetRawValue();
         member.alive = store.foes[i].alive;
         facts.enemy.Add(member);
