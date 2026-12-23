@@ -57,6 +57,7 @@
 #include "ObjectMgr.h"
 #include "PerfMonitor.h"
 #include "Pet.h"
+#include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
 #include "PlannerService.h"
 #include "PlayerbotAI.h"
@@ -65,6 +66,7 @@
 #include "PursuitRules.h"
 #include "QuestDef.h"
 #include "QuestFailRecord.h"
+#include "QuestLogWalk.h"
 #include "RecordWords.h"
 #include "RouteService.h"
 #include "SkillPathLive.h"
@@ -138,7 +140,7 @@ void ReadGivenUpQuests(Player* bot, std::vector<BotStateItem>& items)
         if (shown >= GIVEN_UP_SHOWN)
             break;
         Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
-        if (!quest || bot->FindQuestSlot(questId) < MAX_QUEST_LOG_SIZE || bot->GetQuestRewardStatus(questId))
+        if (!quest || InLog(bot, questId) || bot->GetQuestRewardStatus(questId))
             continue;
         BotStateItem item{quest->GetTitle()};
         item.code = 3;

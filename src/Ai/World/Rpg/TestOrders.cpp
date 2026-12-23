@@ -105,7 +105,9 @@ bool ApplyTravelOrder(PlayerbotAI* botAI, Player* bot, TravelOrder const& order)
     }
 
     char const* refusal = nullptr;
-    if (!bot->IsAlive())
+    if (order.ghost && !bot->HasPlayerFlag(PLAYER_FLAGS_GHOST))
+        refusal = "no ghost";
+    else if (!order.ghost && !bot->IsAlive())
         refusal = "dead";
     else if (bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS))
         refusal = "sick";  // a sick bot rests (upkeep §3.5)
@@ -133,6 +135,14 @@ bool ApplyTravelOrder(PlayerbotAI* botAI, Player* bot, TravelOrder const& order)
         return TravelOrders::StartStatus(botAI, bot, order) || applied;
     LOG_INFO("playerbots", "[Route] {} travel to {} ({}, {:.0f}, {:.0f}, {:.0f}) ordered", bot->GetName(), order.place,
              order.dest.GetMapId(), order.dest.GetPositionX(), order.dest.GetPositionY(), order.dest.GetPositionZ());
+    if (order.ghost)
+    {
+        // Its end stays unread (TakeGhostTripEnd): the order has no caller, and the next ghost trip replaces it
+        bool const begun = RpgStatus::BeginGhostTrip(botAI, order.dest);
+        LOG_INFO("playerbots", "[Route] {} ghost trip to {} {}", bot->GetName(), order.place,
+                 begun ? "begun" : "refused: one is held, or a failed attempt forbids it");
+        return begun || applied;
+    }
     botAI->GetTravel().CancelLootInteraction("order");
     RpgStatus::Start(botAI, RpgStatus::TripTo(order.dest, order.place), "order", StatusEnd::Outcome::Ordered);
     if (endsAtArrival)

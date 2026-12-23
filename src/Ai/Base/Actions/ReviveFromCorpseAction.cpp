@@ -34,6 +34,7 @@
 #include "StartingHistoryRules.h"
 #include "Steering.h"
 #include "TestConstraints.h"
+#include "Timer.h"
 #include "Upkeep.h"
 #include "World.h"
 #include "WorldLog.h"
@@ -44,7 +45,7 @@ namespace
 // The seconds since the bot's death (the corpse's ghost time; a test's agedeath constraint ages it)
 int64 DeadSeconds(PlayerbotAI* botAI, Corpse const* corpse)
 {
-    return TestConstraints::DeathAgeSeconds(time(nullptr) - corpse->GetGhostTime(), botAI->testConstraints);
+    return TestConstraints::DeathAgeSeconds(GetEpochTime().count() - corpse->GetGhostTime(), botAI->testConstraints);
 }
 
 // The event that hands a step of the healer's way or of the bound to the spirit healer action (its other caller is a
@@ -245,6 +246,10 @@ bool ReviveFromCorpseAction::Execute(Event event)
     if (!corpse)
         return false;
 
+    // A ghost's trip decides where it goes: `find corpse` did not judge this tick, so its false is no Rise
+    if (botAI->GetTravel().HoldsGhostTrip())
+        return false;
+
     // if (corpse->GetGhostTime() + bot->GetCorpseReclaimDelay(corpse->GetType() == CORPSE_RESURRECTABLE_PVP) >
     // time(nullptr))
     //     return false;
@@ -276,6 +281,10 @@ bool ReviveFromCorpseAction::Execute(Event event)
 bool FindCorpseAction::Execute(Event /*event*/)
 {
     if (bot->InBattleground())
+        return false;
+
+    // A ghost's trip has the bot ("ghost trip held" steps it); the rule of the dead goes on when it has ended
+    if (botAI->GetTravel().HoldsGhostTrip())
         return false;
 
     Corpse* corpse = bot->GetCorpse();

@@ -40,7 +40,7 @@
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "PlannerBotState.h"
-#include "PlannerService.h"
+#include "PlannerIndexViews.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -48,6 +48,7 @@
 #include "QuestDef.h"
 #include "QuestFields.h"
 #include "QuestIndex.h"
+#include "QuestLogWalk.h"
 #include "Scene.h"
 #include "ScriptMgr.h"
 #include "SharedDefines.h"
@@ -329,15 +330,15 @@ void MirrorQuests(Player* watcher, Player* bot, bool whole)
         held.push_back({slot, quest, record ? Planner::QuestFields::QuestWorth(*record, pricing, *index) : 0.0f});
     }
 
-    if (held.size() > MAX_QUEST_LOG_SIZE)
+    if (held.size() > watcher->GetQuestLogSize())
     {
         std::stable_sort(held.begin(), held.end(), [](Held const& a, Held const& b) { return a.worth > b.worth; });
-        held.resize(MAX_QUEST_LOG_SIZE);
+        held.resize(watcher->GetQuestLogSize());
         std::sort(held.begin(), held.end(), [](Held const& a, Held const& b) { return a.slot < b.slot; });
     }
 
     bool changed = false;
-    for (uint16 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
+    for (uint16 slot = 0; slot < watcher->GetQuestLogSize(); ++slot)
     {
         bool const filled = slot < held.size();
         uint16 const from = filled ? held[slot].slot : 0;
@@ -856,7 +857,7 @@ std::string StateOf(Player* watcher, Player* bot)
     // The kill and object counters of the shown quests, the watcher's and the bot's for the same quests
     uint32 credit = 0;
     uint32 botCredit = 0;
-    for (uint16 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
+    for (uint16 slot = 0; slot < watcher->GetQuestLogSize(); ++slot)
     {
         uint32 const quest = watcher->GetQuestSlotQuestId(slot);
         if (!quest)
@@ -988,7 +989,7 @@ void SendRises(Player* watcher, std::vector<QuestRise> const& rises)
     for (QuestRise const& rise : rises)
     {
         Quest const* const quest = sObjectMgr->GetQuestTemplate(rise.quest);
-        if (!quest || watcher->FindQuestSlot(rise.quest) >= MAX_QUEST_LOG_SIZE)
+        if (!quest || !InLog(watcher, rise.quest))
             continue;
 
         switch (rise.kind)

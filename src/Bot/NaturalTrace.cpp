@@ -1006,8 +1006,7 @@ PlacePtr MakePlace(std::string const& matchId, uint64 guid)
     }
 
     uint64 const nowMs = static_cast<uint64>(
-        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
-            .count());
+        std::chrono::duration_cast<std::chrono::milliseconds>(Acore::Time::SystemNow().time_since_epoch()).count());
     place->Instance = MatchLog::ServerId();
     place->StartUnixMs = nowMs;
     place->Directory += SafeName(place->Instance) + "/" + PvpTestRecordWriter::IsoTimeNow().substr(0, DateLength) + "/";
@@ -1122,7 +1121,7 @@ void NaturalTrace::OnSpellPrepare(Spell* spell, Unit* caster, SpellInfo const* s
     Row row;
     row.Kind = RowKind::CastStart;
     row.Spell = spellInfo ? spellInfo->Id : 0;
-    row.Target = UnitCounter(spell->m_targets.GetUnitTarget());
+    row.Target = UnitCounter(ObjectAccessor::GetUnit(*caster, spell->m_targets.GetUnitTargetGUID()));
     row.Extra = spell->GetCastTime();
     PushEvent(guid, row);
 }
@@ -1136,7 +1135,7 @@ void NaturalTrace::OnSpellCast(Spell* spell, Unit* caster, SpellInfo const* spel
     Row row;
     row.Kind = RowKind::CastFinish;
     row.Spell = spellInfo ? spellInfo->Id : 0;
-    row.Target = UnitCounter(spell->m_targets.GetUnitTarget());
+    row.Target = UnitCounter(ObjectAccessor::GetUnit(*caster, spell->m_targets.GetUnitTargetGUID()));
     PushEvent(guid, row);
 }
 

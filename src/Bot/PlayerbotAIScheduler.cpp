@@ -61,6 +61,9 @@ void PlayerbotAI::TakeEvents(bool isCasting)
         seen |= BotEvents::Work;
     if (bot->GetGroup() && QuestGroupBoard::Instance().TakeWork(self))
         seen |= BotEvents::Work;
+    // planner-5 PY15c: a kill of the group holds the member's leave for a while (the mates' loot)
+    if ((seen & BotEvents::Kill) && bot->GetGroup())
+        QuestGroupBoard::Instance().NoteKill(self);
 
     if (bot->IsInCombat() != inCombat)
     {
@@ -246,6 +249,10 @@ bool PlayerbotAI::TookTime()
 {
     if (nextAICheckDelay || !bot->IsInWorld() || !bot->IsAlive() || bot->IsBeingTeleported() || bot->IsInFlight() ||
         bot->IsNonMeleeSpellCast(false))
+        return true;
+    // A Feign Death ends the turn (KC.84; only its aura sets this state on a player): enemies act after the bot, and
+    // one struck in the same update would hold the bot in the fight it has just left
+    if (bot->HasUnitState(UNIT_STATE_DIED))
         return true;
     // The tactics' own timing: one decision a check
     if (bot->InBattleground() || tactics->cadenceCombat)

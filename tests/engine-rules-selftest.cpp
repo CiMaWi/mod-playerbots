@@ -424,6 +424,21 @@ void Cases()
               "mark: a drop prunes the expired marks");
     }
 
+    // A mark for a while (CombatTarget::LeaveAlone): it ends by its own length, and never shortens a longer one
+    {
+        DropMarks marks;
+        marks.Add(1, 10 * SEC, 3 * SEC);
+        Check(marks.Holds(1, 13 * SEC - 1) && !marks.Holds(1, 13 * SEC), "mark: held for its own length");
+        marks.Add(1, 12 * SEC, 3 * SEC);
+        Check(marks.Size() == 1 && marks.Holds(1, 15 * SEC - 1), "mark: renewed");
+        marks.Add(1, 12 * SEC);
+        marks.Add(1, 20 * SEC, 3 * SEC);
+        Check(marks.Holds(1, 12 * SEC + DROP_MARK_MS - 1), "mark: a short one keeps the later end");
+        marks.Add(2, 20 * SEC, 3 * SEC);
+        marks.End(1);
+        Check(!marks.Holds(1, 20 * SEC) && marks.Holds(2, 20 * SEC), "mark: ended for its unit alone");
+    }
+
     // The drop's chain (I3, I5): a still victim that also attacks the bot is dropped at 30 s and marked; the predicate
     // then refuses it (Dropped), so while it attacks again it is never entered and the bot leaves at T + 5 s; once
     // the mark ends it is a fightable attacker again

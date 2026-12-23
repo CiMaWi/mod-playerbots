@@ -18,16 +18,17 @@
 namespace mage
 {
 inline constexpr auto FrostRows = spec::Rows(
-    // Survive: Ice Barrier at medium health and while attacked
+    // Survive: Ice Barrier at medium health
     SurviveRows, spec::Defensive("ice barrier", HealthTier::Medium),
-    spec::Defensive("ice barrier", HealthTier::Medium).Instead("being attacked"),
     // Dispel, Interrupt, Move
-    CureRows, StealRow, InterruptRow, NovaRow, BlinkRow,
+    CureRows, StealRow, InterruptRows, NovaRow, BlinkRow,
     // Flight (awareness AS12b): the move tools, the racials, the hinders
     FleeMoveRows, race::RaceRows,
-    // Rotation, at its head: the Water Elemental's spells and stance set, it summoned when missing (INTERFACE 15.6)
-    spec::Pet("toggle pet spell").Instead("has pet"), spec::Pet("set pet stance").Instead("new pet"),
-    spec::Pet("toggle pet spell").Instead("new pet"), spec::Pet("summon water elemental").Instead("no pet"),
+    // Rotation, at its head: Ice Barrier standing while attacked (KC.45), the wards (KC.25); the Water Elemental's
+    // stance and spells set once per new elemental, it summoned when missing (KC.19)
+    spec::Renewal("ice barrier", Subject::Self).When(spec::Attackers(1)), WardRows,
+    spec::Pet("set pet stance", spec::PetUse::Order), spec::Pet("toggle pet spell", spec::PetUse::Order),
+    spec::Pet("summon water elemental", spec::PetUse::Summon),
     // Rotation
     ManaRows, CcRow,
     // option "boost": Cold Snap while Icy Veins and Deep Freeze are cooling, then Icy Veins
@@ -40,13 +41,13 @@ inline constexpr auto FrostRows = spec::Rows(
     // Brain Freeze: Frostfire Bolt, Fireball where it is not learned
     spec::Proc("frostfire bolt", "fireball!", spec::Subject::Target),
     spec::Proc("fireball", "fireball!", spec::Subject::Target), ArmorRows,
-    // Deep Freeze and Frostbolt on Fingers of Frost or a frozen target
+    // Deep Freeze and Ice Lance on Fingers of Frost or a frozen target (Shatter, KC.51)
     spec::Proc("deep freeze", "fingers of frost", spec::Subject::Target),
     spec::Cooldown("deep freeze", spec::CooldownUse::Damage).When(spec::TargetHas("frostbite", spec::Owner::Any)),
     spec::Cooldown("deep freeze", spec::CooldownUse::Damage).When(spec::TargetHas("frost nova", spec::Owner::Any)),
-    spec::Proc("frostbolt", "fingers of frost", spec::Subject::Target),
-    spec::Spender("frostbolt").When(spec::TargetHas("frostbite", spec::Owner::Any)),
-    spec::Spender("frostbolt").When(spec::TargetHas("frost nova", spec::Owner::Any)),
+    spec::Proc("ice lance", "fingers of frost", spec::Subject::Target),
+    spec::Spender("ice lance").When(spec::TargetHas("frostbite", spec::Owner::Any)),
+    spec::Spender("ice lance").When(spec::TargetHas("frost nova", spec::Owner::Any)),
     // the old defaults; Ice Lance while moving
     spec::Spender("frostbolt"), spec::Spender("ice lance"), spec::Spender("fire blast"), spec::Spender("fireball"),
     // Filler

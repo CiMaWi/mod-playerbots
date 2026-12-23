@@ -17,6 +17,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 namespace spec
@@ -117,7 +118,9 @@ enum class HealScope : uint8_t
     One,
     Group,
     GroupHard,
-    Self  // the bot itself, by the defensive rule (CF.189)
+    Self,    // the bot itself, by the defensive rule (CF.189)
+    Pet,     // the bot's pet, below the tier line while it lives (KC.19)
+    Protect  // the unit `party member to protect` names (KC.24)
 };
 
 // Party: the group's members, the bot itself among them (CF.278 (1))
@@ -133,12 +136,28 @@ enum class DispelType : uint8_t
     Magic = 1,
     Curse = 2,
     Disease = 3,
-    Poison = 4
+    Poison = 4,
+    Enrage = 9  // DISPEL_ENRAGE (KC.18)
 };
 
-// A Renewal or Proc row's subject, whom its action acts on (a Renewal counts its effect there; CF.250); Totem and Pet
-// are reserved for Renewal (Instead only). Attacker: an attacker of the bot without the
-// bot's effect (the pick of the old "... on attacker" triggers)
+// What a Pet row does (KC.19): summon the pet, or order it once per new pet
+enum class PetUse : uint8_t
+{
+    None,
+    Summon,
+    Order
+};
+
+// What a Control row does (KC.23): crowd-control a target (the `cc target` rule), or relieve a held one
+enum class ControlUse : uint8_t
+{
+    Cc,
+    Relieve
+};
+
+// A Renewal or Proc row's subject, whom its action acts on (a Renewal counts its effect there; CF.250); Totem is
+// reserved for Renewal (Instead only). Tank: the unit of the `main tank` value (KC.22). Attacker: an attacker of the
+// bot without the bot's effect (the pick of the old "... on attacker" triggers)
 enum class Subject : uint8_t
 {
     Self,
@@ -147,7 +166,8 @@ enum class Subject : uint8_t
     TargetMine,
     Totem,
     Pet,
-    Attacker
+    Attacker,
+    Tank
 };
 
 // Whose effect a Renewal row counts: the bot's own on a mine subject, anyone's otherwise
@@ -232,7 +252,10 @@ enum class Atom : uint8_t
     Attackers,
     Solo,
     Grouped,
-    Trigger
+    Trigger,
+    CastAtMe,      // the current target casts at the bot in a school the row's spell stops (KC.25)
+    TargetUnheld,  // the current target is neither frozen nor rooted (KC.43)
+    Unattacked     // no unit attacks the bot (KC.45: the bot's attacker count is 0)
 };
 
 struct Term
@@ -267,6 +290,18 @@ constexpr Term Attackers(uint32_t count) { return MakeTerm(Atom::Attackers, coun
 constexpr Term Solo() { return MakeTerm(Atom::Solo, 0); }
 constexpr Term Grouped() { return MakeTerm(Atom::Grouped, 0); }
 constexpr Term Trigger(std::string_view name) { return MakeTerm(Atom::Trigger, 0, name); }
+constexpr Term CastAtMe() { return MakeTerm(Atom::CastAtMe, 0); }
+constexpr Term TargetUnheld() { return MakeTerm(Atom::TargetUnheld, 0); }
+constexpr Term Unattacked() { return MakeTerm(Atom::Unattacked, 0); }
+
+// The attacker atoms on the bot's attacker count: Attackers(n) at n or more, Unattacked at none (KC12b-1)
+constexpr bool AttackerTermHolds(Term const& term, uint32_t attackers)
+{
+    return term.atom == Atom::Unattacked ? attackers == 0 : attackers >= term.number;
+}
+
+// TargetUnheld on the current target's state: a target that is there and neither frozen nor rooted (KC.43)
+constexpr bool UnheldTermHolds(bool hasTarget, bool frozen, bool rooted) { return hasTarget && !frozen && !rooted; }
 
 constexpr bool TermNeedsName(Atom atom)
 {
@@ -330,6 +365,8 @@ struct Row
     DispelOn dispelOn = DispelOn::Party;
     DispelType dispelType = DispelType::Magic;
     Subject subject = Subject::Self;
+    PetUse petUse = PetUse::None;            // a Pet row's use
+    ControlUse controlUse = ControlUse::Cc;  // a Control row's use
     Who who = Who::Target;
     Purpose purpose = Purpose::Close;
     Centre centre = Centre::Target;
@@ -512,8 +549,19 @@ constexpr Row Aoe(std::string_view action, Centre centre, uint32_t count)
     return row;
 }
 
-constexpr Row Control(std::string_view action) { return MakeRow(Kind::Control, action); }
-constexpr Row Pet(std::string_view action) { return MakeRow(Kind::Pet, action); }
+constexpr Row Control(std::string_view action, ControlUse use = ControlUse::Cc)
+{
+    Row row = MakeRow(Kind::Control, action);
+    row.controlUse = use;
+    return row;
+}
+
+constexpr Row Pet(std::string_view action, PetUse use = PetUse::None)
+{
+    Row row = MakeRow(Kind::Pet, action);
+    row.petUse = use;
+    return row;
+}
 constexpr Row Builder(std::string_view action) { return MakeRow(Kind::Builder, action); }
 constexpr Row Spender(std::string_view action) { return MakeRow(Kind::Spender, action); }
 constexpr Row Filler(std::string_view action) { return MakeRow(Kind::Filler, action); }
@@ -714,11 +762,29 @@ constexpr bool RenewalDue(EffectState const& effect, uint32_t stackTarget, uint3
     return effect.leftMs >= 0 && static_cast<uint32_t>(effect.leftMs) <= leadMs;
 }
 
-// A reserved kind or subject has no rule yet: its row carries Instead (a Control row without it holds, CF.162)
+#ifdef SPEC_TABLE_MUTANTS
+// The selftest's wrong rules, switched at run time; none of it exists outside the test's build
+enum class Mutant : uint8_t
+{
+    None,
+    ExtraNodeDirect,     // a state's node is not marked extra (its reach would outlive the state)
+    PetStillReserved,    // the Pet kind is reserved again (a row without Instead is refused)
+    PetFaultDropped,     // a Pet row with neither a use nor Instead passes
+    DamageClauseDropped  // the row-life check passes only an action that asks the target's life
+};
+
+inline Mutant mutant = Mutant::None;
+#endif
+
+// A reserved kind or subject has no rule yet: its row carries Instead (a Control row without it holds, CF.162).
+// Pet is no longer reserved (KC.19); a Pet row without a use or Instead is Fault::PetWithoutUse
 constexpr bool IsReserved(Row const& row)
 {
-    return row.kind == Kind::Pet ||
-           (row.kind == Kind::Renewal && (row.subject == Subject::Totem || row.subject == Subject::Pet));
+#ifdef SPEC_TABLE_MUTANTS
+    if (!std::is_constant_evaluated() && mutant == Mutant::PetStillReserved && row.kind == Kind::Pet)
+        return true;
+#endif
+    return row.kind == Kind::Renewal && row.subject == Subject::Totem;
 }
 
 constexpr uint32_t AOE_MIN = 2;
@@ -743,7 +809,8 @@ enum class Fault : uint8_t
     ExtraRoleWithoutNode,
     FleeTriggerWithoutFlee,
     StateWithoutTrigger,
-    FreeWithoutMask
+    FreeWithoutMask,
+    PetWithoutUse
 };
 
 constexpr Fault CheckRow(Row const& row)
@@ -761,6 +828,13 @@ constexpr Fault CheckRow(Row const& row)
             return Fault::EmptyName;
     if (IsReserved(row) && row.instead.empty())
         return Fault::ReservedWithoutInstead;
+    if (row.kind == Kind::Pet && row.petUse == PetUse::None && row.instead.empty())
+    {
+#ifdef SPEC_TABLE_MUTANTS
+        if (std::is_constant_evaluated() || mutant != Mutant::PetFaultDropped)
+#endif
+            return Fault::PetWithoutUse;
+    }
     if (row.kind == Kind::Proc && (row.effect.empty() || row.stacks == 0))
         return Fault::ProcWithoutEffect;
     if (row.kind == Kind::Aoe && (row.count < AOE_MIN || row.count > AOE_MAX))
@@ -932,17 +1006,6 @@ struct RoleNodeEntry
     std::string_view trigger;  // an extra role's own trigger; empty = the role's
     bool extra = false;
 };
-
-#ifdef SPEC_TABLE_MUTANTS
-// The selftest's wrong rules, switched at run time; none of it exists outside the test's build
-enum class Mutant : uint8_t
-{
-    None,
-    ExtraNodeDirect  // a state's node is not marked extra (its reach would outlive the state)
-};
-
-inline Mutant mutant = Mutant::None;
-#endif
 
 // The table's role nodes in emit order: its own role's (melee, tank: reach; healer: reach, flee; ranged: flee),
 // then each extra role's reach node that a node due by the role's trigger does not already give
@@ -1125,6 +1188,35 @@ enum class SpellName : uint8_t
     Active
 };
 
+// The core's spell effects that deal damage on the cast (SharedDefines.h; no core header here): school damage 2,
+// weapon damage without school 17, weapon percent damage 31, weapon damage 58, normalized weapon damage 121 (KC.30)
+constexpr bool IsDamageEffect(uint32_t effect)
+{
+    return effect == 2 || effect == 17 || effect == 31 || effect == 58 || effect == 121;
+}
+
+// A spell whose effects (its three effect numbers) include one that pays at once; a pure over-time effect does not
+constexpr bool DealsDamageOnCast(std::array<uint32_t, 3> const& effects)
+{
+    return IsDamageEffect(effects[0]) || IsDamageEffect(effects[1]) || IsDamageEffect(effects[2]);
+}
+
+// The row-life answer for an action: it asks the target's life (a debuff action) or any rank of its spell deals
+// damage on the cast; `ranks` are the effect numbers of the spells the resolver gathered (KC.30)
+inline bool LifeKeptBy(bool asksLife, std::vector<std::array<uint32_t, 3>> const& ranks)
+{
+    if (asksLife)
+        return true;
+#ifdef SPEC_TABLE_MUTANTS
+    if (mutant == Mutant::DamageClauseDropped)
+        return false;
+#endif
+    for (std::array<uint32_t, 3> const& effects : ranks)
+        if (DealsDamageOnCast(effects))
+            return true;
+    return false;
+}
+
 struct RowResolvers
 {
     std::function<bool(std::string_view)> hasTrigger;
@@ -1132,7 +1224,7 @@ struct RowResolvers
     std::function<SpellName(std::string_view)> spell;
     std::function<std::string(std::string_view)> actionSpell;  // a CastSpellAction's spell, "" for another action
     std::function<bool(std::string_view)> inSiblingGroup;      // the table's strategy name
-    std::function<bool(std::string_view)> keepsLifeTime;       // a CastDebuffSpellAction
+    std::function<bool(std::string_view)> lifeKept;            // a CastDebuffSpellAction, or a cast that deals damage
     std::set<uint32_t> handWritten;                            // the class's hand-written relevances, in hundredths
 };
 
@@ -1191,7 +1283,7 @@ inline std::vector<RowFinding> RowChecks(TableView const& table, RowResolvers co
         if (row.kind == Kind::Renewal && row.instead.empty() &&
             (row.subject == Subject::Target || row.subject == Subject::TargetMine ||
              row.subject == Subject::Attacker) &&
-            !resolve.keepsLifeTime(row.action))
+            !resolve.lifeKept(row.action))
             findings.push_back({"row-life", RowQualifier(table.name, i)});
         if (resolve.handWritten.count(nodes[i].hundredths))
             findings.push_back({"row-clash", RowQualifier(table.name, i)});

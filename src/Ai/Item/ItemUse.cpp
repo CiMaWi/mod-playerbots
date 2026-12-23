@@ -142,42 +142,6 @@ Powers PowerOf(Record const& record)
     return MAX_POWERS;
 }
 
-// The own cooldown (OwnCooldown) left of the spell, 0 when none is kept or it ended
-std::uint32_t OwnCooldownLeft(Player* bot, std::uint32_t spellId)
-{
-    PlayerbotAI* botAI = PlayerbotsMgr::instance().GetPlayerbotAI(bot);
-    if (!botAI || !botAI->botItems)
-        return 0;
-    std::uint32_t const now = getMSTime();
-    for (OwnCooldown const& own : botAI->botItems->ownCooldowns)
-        if (own.spellId == spellId && static_cast<std::int32_t>(own.endMs - now) > 0)
-            return own.endMs - now;
-    return 0;
-}
-
-// After a use: the spell's own cooldown when the engine may shorten it (a category with a shorter cooldown)
-void NoteOwnCooldown(PlayerbotAI* botAI, Record const& record)
-{
-    if (!botAI || !record.category || record.cooldownMs <= record.categoryCooldownMs)
-        return;
-    if (!botAI->botItems)
-        botAI->botItems = std::make_unique<BotItems>();
-    std::uint32_t const now = getMSTime();
-    std::array<OwnCooldown, OWN_COOLDOWNS>& owns = botAI->botItems->ownCooldowns;
-    OwnCooldown* slot = &owns[0];
-    for (OwnCooldown& own : owns)
-    {
-        if (own.spellId == record.spellId)
-        {
-            slot = &own;
-            break;
-        }
-        if (static_cast<std::int32_t>(own.endMs - now) < static_cast<std::int32_t>(slot->endMs - now))
-            slot = &own;
-    }
-    *slot = {record.spellId, now + record.cooldownMs};
-}
-
 BotView ViewOfBot(Player* bot, Record const& record, SpellInfo const* spellInfo, Item* item, bool pending)
 {
     Needs const& needs = record.needs;
@@ -764,7 +728,6 @@ UseResult Use(Player* bot, Request const& request)
     }
 
     result.outcome = Outcome::Used;
-    NoteOwnCooldown(botAI, record);
     WriteRow(bot, request.caller, "used", request.item.entry, spellId, kind);
     return result;
 }
@@ -902,6 +865,13 @@ bool Pending(Player* bot)
 {
     BotItems const* items = bot ? ItemsOf(PlayerbotsMgr::instance().GetPlayerbotAI(bot)) : nullptr;
     return items && items->active;
+}
+
+bool LastInterrupted(Player* bot)
+{
+    BotItems const* items = bot ? ItemsOf(PlayerbotsMgr::instance().GetPlayerbotAI(bot)) : nullptr;
+    return items && items->lastCount &&
+           items->lastUses[(items->lastHead + LAST_USES - 1) % LAST_USES].result.starts_with("interrupted");
 }
 
 void Update(PlayerbotAI* botAI, Player* bot, std::uint32_t nowMs)
@@ -1075,8 +1045,7 @@ std::uint32_t CooldownLeftMs(Player* bot, std::uint32_t spellId, std::uint32_t i
 {
     // The item's entry finds a cooldown its category shares with other items (SpellHistory keeps those of items apart)
     SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellId);
-    std::uint32_t const left = info ? bot->GetSpellHistory()->GetRemainingCooldown(info, itemEntry) : 0;
-    return std::max(left, OwnCooldownLeft(bot, spellId));
+    return info ? bot->GetSpellHistory()->GetRemainingCooldown(info, itemEntry) : 0;
 }
 
 bool ReadyNow(Player* bot, Record const& record, Item* item)

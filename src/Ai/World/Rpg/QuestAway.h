@@ -22,7 +22,6 @@
 namespace Planner::QuestAway
 {
 constexpr std::uint32_t AWAY_LIMIT = 3;                // the third away in a row is no_ender
-constexpr std::size_t MAX_QUESTS = 25;                 // the quest log's slots
 constexpr std::uint64_t MAX_HOLD_MS = 10 * 60 * 1000;  // a respawn read longer than this holds this long
 
 enum class Verdict : std::uint8_t
@@ -78,7 +77,7 @@ struct Entry
 
 struct Book
 {
-    std::vector<Entry> entries;  // at most MAX_QUESTS
+    std::vector<Entry> entries;
 };
 
 namespace Detail
@@ -89,8 +88,6 @@ inline Entry& EntryOf(Book& book, std::uint32_t quest)
                                     [quest](Entry const& entry) { return entry.quest == quest; });
     if (found != book.entries.end())
         return *found;
-    if (book.entries.size() >= MAX_QUESTS)
-        book.entries.erase(book.entries.begin());
     book.entries.push_back(Entry{quest, 0, 0});
     return book.entries.back();
 }

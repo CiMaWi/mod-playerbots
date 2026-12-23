@@ -18,15 +18,14 @@
 
 #include "AllMapScript.h"
 #include "AllSpellScript.h"
-#include "Awareness.h"
 #include "Battleground.h"
 #include "Chat.h"
-#include "ItemUse.h"
 #include "Log.h"
 #include "Map.h"
 #include "MatchLog.h"
 #include "MatchLogConfig.h"
 #include "NaturalTrace.h"
+#include "ObjectAccessor.h"
 #include "PerfMonitor.h"
 #include "Player.h"
 #include "PlayerbotAIConfig.h"
@@ -872,8 +871,6 @@ public:
 
     void OnSpellCast(Spell* spell, Unit* caster, SpellInfo const* spellInfo, bool /*skipCheck*/) override
     {
-        ItemUse::OnSpellCast(spell, caster);
-        Awareness::OnSpellCast(spell, caster);
         if (NaturalTrace::Any())
             NaturalTrace::OnSpellCast(spell, caster, spellInfo);
 
@@ -886,7 +883,6 @@ public:
 
     void OnSpellCastCancel(Spell* spell, Unit* caster, SpellInfo const* spellInfo, bool bySelf) override
     {
-        ItemUse::OnSpellCastCancel(spell, caster);
         if (NaturalTrace::Any())
             NaturalTrace::OnSpellCastCancel(spell, caster, spellInfo, bySelf);
 
@@ -909,7 +905,7 @@ private:
         row.Kind = kind;
         row.Guid = caster->GetGUID().GetCounter();
         row.Spell = spellInfo ? spellInfo->Id : 0;
-        row.Other = PlayerCounter(spell->m_targets.GetUnitTarget());
+        row.Other = PlayerCounter(ObjectAccessor::GetUnit(*caster, spell->m_targets.GetUnitTargetGUID()));
         PushRow(key, row);
     }
 };

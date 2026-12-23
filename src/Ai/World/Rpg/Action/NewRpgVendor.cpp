@@ -32,6 +32,7 @@
 #include "ObjectAccessor.h"
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
+#include "PlannerIndexViews.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"

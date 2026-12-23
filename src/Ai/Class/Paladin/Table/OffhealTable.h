@@ -34,11 +34,11 @@ inline constexpr auto OffhealRows = spec::Rows(
     // Flight (awareness AS12b): the hinders
     FleeHinderRows,
     // Rotation: Beacon of Light on the main tank, the low-mana seal swap and Divine Plea, the cooldowns
-    SnareRows, spec::Renewal("beacon of light on main tank", Subject::Party).Instead("beacon of light on main tank"),
-    ThreatRows, WisdomSwapRows, spec::Recover("divine plea", spec::ManaTier::Low),
-    spec::Aoe("divine storm", spec::Centre::Self, 3), spec::Aoe("consecration", spec::Centre::Self, 3),
-    race::RaceCooldownRows, spec::Cooldown("avenging wrath", spec::CooldownUse::Damage), CcRows,
-    spec::Proc("exorcism", "the art of war", spec::Subject::Target), PleaRows, SealRows, AuraRows,
+    SnareRows, spec::Renewal("beacon of light on main tank", Subject::Tank), ThreatRows, SealRows,
+    spec::Recover("divine plea", spec::ManaTier::Low), spec::Aoe("divine storm", spec::Centre::Self, 3),
+    spec::Aoe("consecration", spec::Centre::Self, 3), race::RaceCooldownRows,
+    spec::Cooldown("avenging wrath", spec::CooldownUse::Damage), CcRows,
+    spec::Proc("exorcism", "the art of war", spec::Subject::Target), PleaRows, AuraRows,
     // its own Retribution Aura (no option), Devotion standing in while that is not learned
     spec::Renewal("retribution aura", Subject::Self),
     spec::Renewal("devotion aura", Subject::Self).When(spec::Lacks("retribution aura")),

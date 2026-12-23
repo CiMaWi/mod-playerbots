@@ -548,15 +548,15 @@ public:
         StoreLootAction::HandOffKeyClaim(killed);
         // The bot's own kill (its pet's, its totem's, a tapped one: the hook fires for the loot recipient) enters its
         // loot list at once (WT44): found only by the "often" scan, the corpse lay out of reach when a trip or the
-        // mount carried the bot on first. Add records the guid; whether it can be looted is checked when picked. The
-        // nearest-loot cache (500 ms) is dropped, so the next loot trigger and mount request see the corpse
+        // mount carried the bot on first. AddKill records the guid with the kill's reach and drops the nearest-loot
+        // cache (500 ms), so the next loot trigger and mount request see the corpse; whether it can be looted is
+        // checked when picked
         PlayerbotAI* const botAI = GET_PLAYERBOT_AI(player);
         if (!botAI)
             return;
         botAI->Notify(BotEvents::Kill);
         AiObjectContext* const context = botAI->GetAiObjectContext();
-        bool const added = context->GetValue<LootObjectStack*>("available loot")->Get()->Add(killed->GetGUID());
-        context->GetValue<LootObject>("nearest loot")->Reset();
+        bool const added = context->GetValue<LootObjectStack*>("available loot")->Get()->AddKill(killed->GetGUID());
         char const* word = "known";
         if (added)
             word = killed->HasDynamicFlag(UNIT_DYNFLAG_LOOTABLE) ? "lootable" : "empty";

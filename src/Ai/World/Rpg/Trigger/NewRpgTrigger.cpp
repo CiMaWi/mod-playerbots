@@ -18,6 +18,7 @@
 #include "NewRpgErrandInternal.h"
 #include "NewRpgInternal.h"
 #include "NewRpgTriggers.h"
+#include "PlannerIndexViews.h"
 #include "PlannerService.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
@@ -38,6 +39,8 @@ bool TripHeldTrigger::IsActive()
     return StatusEnd::WhoActsFirst(travel.Trip() != nullptr, travel.TripHolder(), botAI->rpgInfo.GetStatus()) ==
            StatusEnd::FirstActor::Follower;
 }
+
+bool GhostTripHeldTrigger::IsActive() { return botAI->GetTravel().HoldsGhostTrip(); }
 
 bool FollowAboardTrigger::IsActive()
 {

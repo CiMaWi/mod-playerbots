@@ -14,7 +14,7 @@
 
 #include "NewRpgInfo.h"
 #include "NewRpgInternal.h"
-#include "PlannerService.h"
+#include "PlannerIndexViews.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"

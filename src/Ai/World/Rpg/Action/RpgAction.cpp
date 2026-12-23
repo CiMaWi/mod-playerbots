@@ -13,6 +13,7 @@
 #include "ReachRule.h"
 #include "RpgSubActions.h"
 #include "ServerFacade.h"
+#include "Timer.h"
 #include <random>
 
 bool RpgAction::Execute(Event /*event*/)
@@ -127,7 +128,7 @@ bool RpgAction::SetNextRpgAction()
         }
     }
 
-    std::mt19937 gen(time(0));
+    std::mt19937 gen(GetEpochTime().count());
 
     TravelMgr::instance().weighted_shuffle(actions.begin(), actions.end(), relevances.begin(), relevances.end(), gen);
 

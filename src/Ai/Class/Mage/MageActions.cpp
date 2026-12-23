@@ -12,6 +12,7 @@
 #include "ServerFacade.h"
 #include "SharedDefines.h"
 #include "SpellMgr.h"
+#include "Timer.h"
 #include "UseItemAction.h"
 #include <cmath>
 
@@ -88,6 +89,21 @@ bool CastConeOfColdAction::isUseful()
         AI_VALUE2(float, "distance", GetTargetName()), 10.f);
 
     return facingTarget && targetClose;
+}
+
+// KC.49: the radius is the first effect's, read from the rank the bot knows (the area row counts the pack)
+bool CastArcaneExplosionAction::isUseful()
+{
+    if (!CastSpellAction::isUseful())
+        return false;
+
+    Unit* target = GetTarget();
+    uint32 const spellId = AI_VALUE2(uint32, "spell id", getSpell());
+    SpellInfo const* info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+    if (!target || !info || !info->Effects[EFFECT_0].HasRadius())
+        return false;
+
+    return bot->IsWithinDistInMap(target, info->Effects[EFFECT_0].CalcRadius(bot));
 }
 
 bool CastDragonsBreathAction::isUseful()
@@ -198,7 +214,7 @@ bool CastConjureConsumableAction::Execute(Event /*event*/)
     if (!spellId || !botAI->CastSpell(spellId, bot))
         return false;
 
-    context->GetValue<time_t>("last spell cast time", spell)->Set(time(nullptr));
+    context->GetValue<time_t>("last spell cast time", spell)->Set(GetEpochTime().count());
     return true;
 }
 

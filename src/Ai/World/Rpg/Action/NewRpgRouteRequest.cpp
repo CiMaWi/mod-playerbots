@@ -114,9 +114,9 @@ WorldLogFormat::Alternatives StartStop(PlayerbotAI* botAI, WorldPosition const& 
         if (entry)
             fields.Add({"entry", static_cast<float>(entry)});
     }
-    if (Map* const map = sMapMgr->FindMap(at.GetMapId(), 0))
-        if (uint32 const area =
-                map->GetAreaId(PHASEMASK_NORMAL, at.GetPositionX(), at.GetPositionY(), at.GetPositionZ()))
+    // By map id: the stop can lie on another map, whose own threads may be running
+    if (sMapMgr->FindMap(at.GetMapId(), 0))
+        if (uint32 const area = sMapMgr->GetAreaId(PHASEMASK_NORMAL, at.GetMapId(), at))
             fields.Add({"area", static_cast<float>(area)});
     return fields;
 }
@@ -233,6 +233,8 @@ bool NewRpgTravelAction::RequestRoute(HeldTrip& data)
         snapshot.knownTaxi.fill(0);
     if (!TestConstraints::OwnFlyingAllowed(botAI->testConstraints))  // nofly: a taxi is the bot's only flying
         snapshot.flyOutland = snapshot.flyNorthrend = false;
+    if (botAI->GetTravel().HoldsGhostTrip())
+        snapshot.AsGhost();
     // With the plain copy of what the record of failed attempts refuses now (TravelLegs::NextRequest, CONTRACT C3)
     TravelRoute::Request request = TravelLegs::NextRequest(
         snapshot, {data.dest.GetMapId(), data.dest.GetPositionX(), data.dest.GetPositionY(), data.dest.GetPositionZ()},

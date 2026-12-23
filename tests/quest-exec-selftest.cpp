@@ -404,6 +404,38 @@ void SeekSources()
     Check(capped.size() == SEEK_ENTRIES && capped.front() == 119, "at most SEEK_ENTRIES, the likeliest kept");
 }
 
+// Planner-5 PY23: how a client opens an object by its lock (OpeningOf); the core drops the plain use of the others
+void ObjectOpenings()
+{
+    using Kind = LockCase::Kind;
+    using Lock = std::array<LockCase, 8>;
+    auto const way = [](Lock const& lock) { return OpeningOf(lock).way; };
+    LockCase const skill{.kind = Kind::Skill, .hasSpell = true};
+    LockCase const picked{.kind = Kind::Skill, .needsSkill = true, .hasSpell = true};
+    LockCase const plainKey{.kind = Kind::Key, .held = true};
+    LockCase const openingKey{.kind = Kind::Key, .held = true, .opensLocks = true};
+    LockCase const noKey{.kind = Kind::Key};
+    LockCase const noOpeningKey{.kind = Kind::Key, .opensLocks = true};
+
+    Check(way(Lock{}) == ObjectWay::Use, "no lock case: the plain use");
+    // Quest 953's objects (lock 43), quest 1884's heaps (lock 99) and the raid's objects (lock 1635: its case names a
+    // skill value of 1, but no skill line stands behind its type)
+    Check(way(Lock{skill}) == ObjectWay::Spell, "a skill case without a skill line: its opening spell at the object");
+    Check(OpeningOf(Lock{noKey, skill}).slot == 1 && way(Lock{noKey, skill}) == ObjectWay::Spell,
+          "a key case not held beside such a skill case: the spell of the skill's case");
+    Check(way(Lock{LockCase{.kind = Kind::Skill}}) == ObjectWay::Locked, "a skill case no spell opens is locked");
+    Check(OpeningOf(Lock{LockCase{.kind = Kind::Skill}, skill}).slot == 1, "either skill case serves (lock 57)");
+    Check(way(Lock{picked}) == ObjectWay::Locked, "a skill case that asks a skill's value is locked");
+    Check(way(Lock{noKey}) == ObjectWay::Locked, "a key not held is locked");
+    Check(way(Lock{noOpeningKey}) == ObjectWay::Locked, "an opening key not held is locked");
+    Check(way(Lock{plainKey}) == ObjectWay::Use, "a key held whose use opens no lock: the plain use");
+    Check(way(Lock{openingKey}) == ObjectWay::Key && OpeningOf(Lock{picked, openingKey}).slot == 1,
+          "a key held whose use opens locks: the key used on the object");
+    Check(way(Lock{skill, plainKey}) == ObjectWay::Use, "a plain key held decides before the skill case, as the core");
+    Check(way(Lock{openingKey, plainKey}) == ObjectWay::Key, "the first key held decides, as the core");
+    Check(way(Lock{LockCase{.kind = Kind::Other}}) == ObjectWay::Locked, "a lock's own spell is locked");
+}
+
 // WT35e: what the executor does with an object it sees, and the locked end. The seek of a chest objective takes its
 // item's object sources, the likeliest first
 void ObjectVerdicts()
@@ -413,6 +445,8 @@ void ObjectVerdicts()
     goober.ready = true;
     Check(ObjectVerdict(goober) == ObjectAct::Walk, "an object out of reach is walked to");
     goober.inReach = true;
+    Check(ObjectVerdict(goober) == ObjectAct::Locked, "an object whose lock the bot cannot open is locked");
+    goober.opens = true;
     Check(ObjectVerdict(goober) == ObjectAct::Use, "an object in reach is used once through its handler");
     // G352: Syrise used the Shrine 2.6 yd short of her stand point, in reach while her approach still walked
     ObjectSeen early = goober;
@@ -664,15 +698,18 @@ void Invariant(Maker const& make)
 }
 
 // The executor's clocks and its passed set, with rules a mutant may replace
-using PursueFn = std::function<Pause(std::uint32_t&, bool&, bool, std::uint32_t)>;
+using PursueFn = std::function<Pause(std::uint32_t&, bool&, bool, bool, std::uint32_t)>;
 using StalledFn = std::function<bool(float&, float&, std::uint32_t&, bool, std::uint32_t, float)>;
 using Ring = std::array<std::uint64_t, PASSED_TARGETS>;
 using RememberFn = std::function<void(Ring&, std::uint8_t&, std::uint64_t)>;
 
 struct ClockRules
 {
-    PursueFn pursue = [](std::uint32_t& engaged, bool& ticking, bool combat, std::uint32_t since)
-    { return Pursue(engaged, ticking, combat, since); };
+    PursueFn pursue = [](std::uint32_t& engaged, bool& ticking, bool combat, bool reach, std::uint32_t since)
+    { return Pursue(engaged, ticking, combat, reach, since); };
+    std::function<bool(bool, bool, bool, bool)> restarts =
+        [](bool watching, bool toTarget, bool wasToTarget, bool samePoint)
+    { return WalkRestarts(watching, toTarget, wasToTarget, samePoint); };
     StalledFn stalled = [](float& nearest, float& best, std::uint32_t& stalledMs, bool first, std::uint32_t since,
                            float yards) { return WalkStalled(nearest, best, stalledMs, first, since, yards); };
     RememberFn remember = [](Ring& ring, std::uint8_t& next, std::uint64_t id) { Remember(ring, next, id); };
@@ -889,7 +926,7 @@ void Clocks(ClockRules const& rules)
     int ticks = 0;
     while (!PursuitOver(engaged) && ticks < 1000)
     {
-        rules.pursue(engaged, ticking, false, ticks ? 1000 : 0);
+        rules.pursue(engaged, ticking, false, true, ticks ? 1000 : 0);
         ++ticks;
     }
     Check(ticks == 46, "1 s engage ticks pass a target over after 45 s (" + std::to_string(ticks) + " ticks)");
@@ -898,18 +935,18 @@ void Clocks(ClockRules const& rules)
     engaged = 0;
     ticking = false;
     for (int i = 0; i < 21; ++i)
-        rules.pursue(engaged, ticking, false, i ? 1000 : 0);
+        rules.pursue(engaged, ticking, false, true, i ? 1000 : 0);
     std::uint32_t const before = engaged;
     int combats = 0;
     for (int i = 0; i < 30; ++i)
-        if (rules.pursue(engaged, ticking, true, 1000) == Pause::Combat)
+        if (rules.pursue(engaged, ticking, true, true, 1000) == Pause::Combat)
             ++combats;
-    rules.pursue(engaged, ticking, false, 30000);
+    rules.pursue(engaged, ticking, false, true, 30000);
     Check(before == 20000 && engaged == before && combats == 1,
           "a fight holds the pursuit, never restarts it (" + std::to_string(engaged) + " ms)");
 
     // A gap holds it too: a pause counts as CLOCK_GAP_MS
-    Pause const gap = rules.pursue(engaged, ticking, false, 60000);
+    Pause const gap = rules.pursue(engaged, ticking, false, true, 60000);
     Check(gap == Pause::Gap && engaged == before + CLOCK_GAP_MS,
           "a 60 s gap counts 5 s and is seen (" + std::to_string(engaged) + " ms)");
 
@@ -919,7 +956,7 @@ void Clocks(ClockRules const& rules)
     ticks = 0;
     while (!PursuitOver(engaged) && ticks < 1000)
     {
-        rules.pursue(engaged, ticking, false, ticks ? 20000 : 0);
+        rules.pursue(engaged, ticking, false, true, ticks ? 20000 : 0);
         ++ticks;
     }
     Check(ticks <= 10, "ticks 20 s apart pass a target over within 10 ticks (" + std::to_string(ticks) + ")");
@@ -938,6 +975,46 @@ void Clocks(ClockRules const& rules)
     for (stall = false; !stall && ticks < 1000; ++ticks)
         stall = rules.stalled(nearest, best, stalledMs, ticks == 0, ticks ? 1000 : 0, 120.0f);
     Check(ticks == 31, "a walk without gain is given up after 30 s (" + std::to_string(ticks) + " ticks), not 90 s");
+
+    // PY13a: the pursuit counts in reach only. A 90 s walk that gains arrives with the clock at 0, then 45 s in reach
+    engaged = 0;
+    ticking = false;
+    nearest = -1.0f;
+    stalledMs = 0;
+    stall = false;
+    for (int i = 0; i <= 90; ++i)
+    {
+        rules.pursue(engaged, ticking, false, false, i ? 1000 : 0);
+        stall = rules.stalled(nearest, best, stalledMs, i == 0, i ? 1000 : 0, 700.0f - 6.5f * static_cast<float>(i)) ||
+                stall;
+    }
+    Check(!stall && engaged == 0,
+          "a 90 s walk that gains arrives with the pursuit at 0 (" + std::to_string(engaged) + " ms)");
+    ticks = 0;
+    while (!PursuitOver(engaged) && ticks < 1000)
+    {
+        rules.pursue(engaged, ticking, false, true, 1000);
+        ++ticks;
+    }
+    Check(ticks == 45,
+          "in reach and never confirmed, the target is passed over after 45 s (" + std::to_string(ticks) + " ticks)");
+    // Out of reach without gain the walk's stall ends it, not the pursuit
+    engaged = 0;
+    ticking = false;
+    nearest = -1.0f;
+    stalledMs = 0;
+    for (stall = false, ticks = 0; !stall && ticks < 1000; ++ticks)
+    {
+        rules.pursue(engaged, ticking, false, false, ticks ? 1000 : 0);
+        stall = rules.stalled(nearest, best, stalledMs, ticks == 0, ticks ? 1000 : 0, 120.0f);
+    }
+    Check(ticks == 31 && engaged == 0, "out of reach without gain the walk's stall ends it");
+    // A held target that moves keeps the walk's watch; a place walk to another point, another kind or none starts one
+    Check(!rules.restarts(true, true, true, false), "a moving target does not restart the walk's watch");
+    Check(rules.restarts(true, false, false, false) && !rules.restarts(true, false, false, true),
+          "a walk to another place starts a new watch");
+    Check(rules.restarts(false, true, true, true) && rules.restarts(true, true, false, true),
+          "no watch or another kind starts a new one");
 
     // After a pause the walk is measured from where the bot stands, its time held
     nearest = -1.0f;
@@ -1093,6 +1170,15 @@ void TalkVerdicts()
     giver.present = true;
     giver.inReach = true;
     Check(BeatVerdict(giver) == BeatAct::Restart, "a friendly idle giver in reach: the quest dropped and taken again");
+    BeatSeen settling = giver;
+    settling.settling = true;
+    BeatSeen settlingSpent = settling;
+    settlingSpent.restarts = BEAT_RESTARTS;
+    BeatSeen settlingGone = settling;
+    settlingGone.present = false;
+    Check(BeatVerdict(settling) == BeatAct::Hold && BeatVerdict(settlingSpent) == BeatAct::Hold &&
+              BeatVerdict(settlingGone) == BeatAct::Skip,
+          "PY26: just after the hold's start or a restart the giver is not taken again, and not yet passed over");
     BeatSeen far = giver;
     far.inReach = false;
     Check(BeatVerdict(far) == BeatAct::Walk, "out of reach: walked to");
@@ -1134,7 +1220,6 @@ void TalkVerdicts()
     Check(!CreditsTrigger(false, false, true, false), "another map: none");
     Check(!CreditsTrigger(false, true, false, false), "outside the trigger: none");
     Check(!CreditsTrigger(true, true, true, false), "in combat: none");
-    Check(CREDIT_QUESTS_MAX == 25, "at most 25 quests of the log are looked at");
     // Mutants: each one drops a rule, and a row above must then fail
     auto const dropsCombat = [](bool, bool sameMap, bool inside, bool explored)
     { return sameMap && inside && !explored; };
@@ -1266,6 +1351,7 @@ void All(Maker const& make)
     Dispatch(make);
     RefusalAtStart(make);
     SeekSources();
+    ObjectOpenings();
     ObjectVerdicts();
     TalkVerdicts();
     MetNeverWorked(make);
@@ -1569,6 +1655,12 @@ void EnderAway(AwayRules const& rules)
     auto const inLog = [](std::uint32_t) { return true; };
     {
         QuestAway::Book book;
+        for (std::uint32_t quest = 1; quest <= 40; ++quest)
+            rules.judge(book, quest, 1000, HOLD);
+        Check(rules.held(book, 1000, inLog).size() == 40, "away: a log of 40 quests holds all 40, none dropped");
+    }
+    {
+        QuestAway::Book book;
         Check(rules.judge(book, QUEST, 1000, HOLD) == Verdict::Away, "away: no living ender is Away");
         Check(rules.held(book, 1000, inLog) == std::vector<std::uint32_t>{QUEST}, "away: the quest is held");
         Check(rules.held(book, 50999, inLog) == std::vector<std::uint32_t>{QUEST}, "away: held until the respawn");
@@ -1700,21 +1792,29 @@ int main()
     Mutant("keeps hidden state", STICKY);
     Clocks(ClockRules{});
     ClockRules restartsAfterFight;
-    restartsAfterFight.pursue = [](std::uint32_t& engaged, bool& ticking, bool combat, std::uint32_t since)
+    restartsAfterFight.pursue = [](std::uint32_t& engaged, bool& ticking, bool combat, bool reach, std::uint32_t since)
     {
         if (combat)
             engaged = 0;
-        return Pursue(engaged, ticking, combat, since);
+        return Pursue(engaged, ticking, combat, reach, since);
     };
     ClockMutant("restarts the pursuit after a fight", restartsAfterFight);
     ClockRules restartsAfterGap;
-    restartsAfterGap.pursue = [](std::uint32_t& engaged, bool& ticking, bool combat, std::uint32_t since)
+    restartsAfterGap.pursue = [](std::uint32_t& engaged, bool& ticking, bool combat, bool reach, std::uint32_t since)
     {
         if (since > CLOCK_GAP_MS)
             engaged = 0;
-        return Pursue(engaged, ticking, combat, since);
+        return Pursue(engaged, ticking, combat, reach, since);
     };
     ClockMutant("restarts the pursuit after a gap", restartsAfterGap);
+    ClockRules countsWalk;
+    countsWalk.pursue = [](std::uint32_t& engaged, bool& ticking, bool combat, bool, std::uint32_t since)
+    { return Pursue(engaged, ticking, combat, true, since); };
+    ClockMutant("counts the walk toward the pursuit", countsWalk);
+    ClockRules restartsOnMove;
+    restartsOnMove.restarts = [](bool watching, bool toTarget, bool wasToTarget, bool samePoint)
+    { return !watching || toTarget != wasToTarget || !samePoint; };
+    ClockMutant("restarts the walk when its target moves", restartsOnMove);
     ClockRules walkRestarts;
     walkRestarts.stalled =
         [](float& nearest, float& best, std::uint32_t& stalledMs, bool first, std::uint32_t since, float yards)

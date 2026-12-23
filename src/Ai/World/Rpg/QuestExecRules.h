@@ -438,8 +438,9 @@ inline bool StallTries(QuestRecord const& quest, std::uint32_t mapId, float x, f
 }
 
 // What a seek or an engagement sees of an object (WT35e): spawned and ready (not in use, selectable, active for the
-// bot's quests), passed over in this run, a container and whether it holds an item the bot needs, in reach, and for
-// a container in reach whether the loot path can open it (its key or skill, LootObject::IsLootPossible)
+// bot's quests), passed over in this run, a container and whether it holds an item the bot needs, in reach, and
+// whether the bot in reach can open it: a container by the loot path (its key or skill, LootObject::IsLootPossible),
+// any other object by its lock (OpeningOf)
 struct ObjectSeen
 {
     bool present{false};
@@ -462,10 +463,68 @@ enum class ObjectAct : std::uint8_t
     Skip,    // gone, passed over, or a container with nothing the bot needs: the next object
     Wait,    // in use (another's use, a goober's close time): not held, but the place is not tried while it lasts
     Walk,    // into reach
-    Locked,  // a container the bot cannot open: passed over, and the run remembers it
+    Locked,  // one the bot cannot open: passed over, and the run remembers it
     Loot,    // a container: the loot path opens and loots it
-    Use      // any other object: one use through its handler
+    Use      // any other object: one use as a client makes it (OpeningOf)
 };
+
+// Planner-5 PY23: one case of an object's lock, as the bot meets it (ObjectUse.cpp reads it from the lock and the bags)
+struct LockCase
+{
+    enum class Kind : std::uint8_t
+    {
+        None,  // no case (a lock of only these is free)
+        Key,
+        Skill,
+        Other  // a lock's spell or an unknown kind: never opened here
+    };
+    Kind kind{Kind::None};
+    bool held{false};        // a key: in the bags
+    bool opensLocks{false};  // a key: its own use casts at the lock
+    bool needsSkill{false};  // a skill case with a skill line behind it (picking, herbs, ore): its value counts
+    bool hasSpell{false};    // a skill case: an opening spell for its lock type exists
+};
+
+// How a client opens an object: the plain use, the lock's opening spell cast at it, or the key used on it
+enum class ObjectWay : std::uint8_t
+{
+    Use,
+    Spell,
+    Key,
+    Locked
+};
+
+struct ObjectOpening
+{
+    ObjectWay way{ObjectWay::Locked};
+    std::size_t slot{0};  // the lock case that opens it (Spell, Key)
+};
+
+// Planner-5 PY23: the core takes the plain use only of an object without a lock case, or when the first key held opens
+// no lock by its use (GameObject::CanBeUsedDirectlyBy); it drops every other one without a word
+template <std::size_t N>
+constexpr ObjectOpening OpeningOf(std::array<LockCase, N> const& lock)
+{
+    bool any = false;
+    std::size_t key = N;
+    std::size_t spell = N;
+    for (std::size_t i = 0; i < N; ++i)
+    {
+        LockCase const& entry = lock[i];
+        any = any || entry.kind != LockCase::Kind::None;
+        if (key == N && entry.kind == LockCase::Kind::Key && entry.held)
+            key = i;
+        if (spell == N && entry.kind == LockCase::Kind::Skill && !entry.needsSkill && entry.hasSpell)
+            spell = i;
+    }
+    if (!any || (key < N && !lock[key].opensLocks))
+        return {ObjectWay::Use, 0};
+    if (spell < N)
+        return {ObjectWay::Spell, spell};
+    if (key < N)
+        return {ObjectWay::Key, key};
+    return {};
+}
 
 inline ObjectAct ObjectVerdict(ObjectSeen const& seen)
 {
@@ -479,7 +538,7 @@ inline ObjectAct ObjectVerdict(ObjectSeen const& seen)
         return ObjectAct::Walk;
     if (seen.chest)
         return seen.opens ? ObjectAct::Loot : ObjectAct::Locked;
-    return ObjectAct::Use;
+    return seen.opens ? ObjectAct::Use : ObjectAct::Locked;
 }
 
 // What a seek or an engagement sees of a talk creature (WT35f): alive and in the world, passed over in this run, one
@@ -532,7 +591,8 @@ inline TalkAct TalkVerdict(TalkSeen const& seen)
 // bot, the fight runs until it credits the event and makes peace; a bot holding the quest unfinished (a death, a
 // flight, an evade, a restart) starts it again by taking it again at the giver, as a player does. What an engagement
 // sees: alive and in the world, passed over in this run, hostile to the bot (the fight's), in a fight or its evade, in
-// the take's reach and in sight, the bot in a fight, and the restarts at this hold
+// the take's reach and in sight, the bot in a fight, the restarts at this hold, and whether the hold's start or the
+// last restart is so recent that the giver's script has yet to turn it hostile (planner-5 PY26)
 struct BeatSeen
 {
     bool present{false};
@@ -542,6 +602,7 @@ struct BeatSeen
     bool inReach{false};
     bool inCombat{false};
     std::uint8_t restarts{0};
+    bool settling{false};
 };
 
 enum class BeatAct : std::uint8_t
@@ -554,12 +615,13 @@ enum class BeatAct : std::uint8_t
 };
 
 constexpr std::uint8_t BEAT_RESTARTS = 3;
+constexpr std::uint32_t BEAT_SETTLE_MS = 5000;  // longer than the 3 s a giver's script takes to turn hostile
 
 inline BeatAct BeatVerdict(BeatSeen const& seen)
 {
     if (!seen.present || seen.passed)
         return BeatAct::Skip;
-    if (seen.inCombat || seen.hostile || seen.busy)
+    if (seen.inCombat || seen.hostile || seen.busy || seen.settling)
         return BeatAct::Hold;
     if (!seen.inReach)
         return BeatAct::Walk;
@@ -585,10 +647,7 @@ inline ExploreAct ExploreVerdict(bool inside, bool sent, bool holdOver)
 }
 
 // Planner-4 PW3: a trigger the bot stands in credits its quest whatever order the bot is on (a player's client sends
-// the message on any entry): out of combat, on the trigger's map, inside it, the exploration still unset. At most
-// this many quests of the log are looked at in a tick
-constexpr std::uint32_t CREDIT_QUESTS_MAX = 25;
-
+// the message on any entry): out of combat, on the trigger's map, inside it, the exploration still unset.
 inline bool CreditsTrigger(bool inCombat, bool sameMap, bool inside, bool explored)
 {
     return !inCombat && sameMap && inside && !explored;
@@ -620,7 +679,7 @@ inline float TriggerReach(float size, float gap)
 // pause longer than CLOCK_GAP_MS (a fight, the loot, another action) as CLOCK_GAP_MS: a pause holds a clock, never
 // restarts it, and every clock still runs out
 constexpr std::uint32_t CLOCK_GAP_MS = 5000;
-constexpr std::uint32_t PURSUIT_MS = 45000;     // the engage time a held target gets to confirm, then it is passed over
+constexpr std::uint32_t PURSUIT_MS = 45000;     // the time in reach a held target has to confirm, then passed over
 constexpr std::uint32_t WALK_STALL_MS = 30000;  // a walk that gains nothing this long is given up (travel's own: 90 s)
 constexpr float WALK_GAIN_YARDS = 5.0f;         // a gain: this much closer than the walk's nearest so far
 constexpr std::size_t PASSED_TARGETS = 4;       // the targets passed over last, which a seek skips
@@ -638,8 +697,10 @@ inline std::uint32_t Counted(bool first, std::uint32_t sinceLastMs)
     return first ? 0 : std::min(sinceLastMs, CLOCK_GAP_MS);
 }
 
-// One tick of the pursuit of a held target. `ticking`: the tick before counted (false before the first and in a fight)
-inline Pause Pursue(std::uint32_t& engagedMs, bool& ticking, bool inCombat, std::uint32_t sinceLastMs)
+// One tick of the pursuit of a held target. `ticking`: the tick before counted (false before the first and in a fight).
+// Only a tick within reach of the target (`inReach`: the caller does not walk to it) adds to `engagedMs`; the walk has
+// its own bound (WalkStalled)
+inline Pause Pursue(std::uint32_t& engagedMs, bool& ticking, bool inCombat, bool inReach, std::uint32_t sinceLastMs)
 {
     if (inCombat)
     {
@@ -648,7 +709,8 @@ inline Pause Pursue(std::uint32_t& engagedMs, bool& ticking, bool inCombat, std:
         return was ? Pause::Combat : Pause::None;
     }
     Pause const pause = ticking && sinceLastMs > CLOCK_GAP_MS ? Pause::Gap : Pause::None;
-    engagedMs += Counted(!ticking, sinceLastMs);
+    if (inReach)
+        engagedMs += Counted(!ticking, sinceLastMs);
     ticking = true;
     return pause;
 }
@@ -676,6 +738,13 @@ void OrderCandidates(std::vector<T>& items, std::size_t cap, TierOf&& tierOf)
 // A held kill or loot target the bot has come within `reachYards` of and cannot see is passed over at once: the walk
 // has nothing left to gain and would stand until its stall clock
 inline bool BlindReached(float yards, float reachYards, bool inSight) { return yards <= reachYards && !inSight; }
+
+// The walk's watch (WalkStalled) starts anew: none runs, the kind changed, or a walk to a place has another point. A
+// held target that moves keeps the watch, else a chase would never stall (a new hold resets the watch itself)
+inline bool WalkRestarts(bool watching, bool toTarget, bool wasToTarget, bool samePoint)
+{
+    return !watching || toTarget != wasToTarget || (!toTarget && !samePoint);
+}
 
 // One tick of a walk toward a held target or a place, `yards` from its end; `nearest` < 0 before its first tick.
 // A gain restarts its watch. A tick after a pause (travel carries the walk, or a fight moved the bot) first counts a

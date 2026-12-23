@@ -208,6 +208,13 @@ constexpr bool FollowerTakesGivers(std::uint32_t holder, bool onFoot, bool walki
     return onFoot && walking && HolderTakesGivers(holder);
 }
 
+// A ghost's trip (pathing-instances PI8): the second holder past the last status, after FOLLOW_HOLDER (STATUS_COUNT).
+// The follower steps a living bot's trip while it lives, and a ghost's while it is dead: the revive ends it
+// (RpgStatus::GhostRevived)
+constexpr std::uint32_t GHOST_HOLDER = STATUS_COUNT + 1;
+
+constexpr bool FollowerSteps(std::uint32_t holder, bool alive) { return alive != (holder == GHOST_HOLDER); }
+
 // What the follower does after that search (QT38 review). A search that holds the bot turns the trip aside, and its
 // clocks pause, but an approach that waits on a trip (its own for a stand reached only far round, GoTo::ApproachBound,
 // or the status's to the giver) cannot be walked off the held trip: the giver is skipped as a failed approach's is,

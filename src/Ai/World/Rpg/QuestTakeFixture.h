@@ -14,12 +14,15 @@
 
 #include "PlannerSnapshot.h"
 #include "QuestIndex.h"
+#include "QuestTakeRules.h"
 
 // A stand-in for the game's answer about takes (Snapshot::takeable, questing WQ41b) in fixtures: the harnesses and the
 // goals test commands, whose bots are no players the core could ask. The plan never reads it: the planner reads the
-// core's CanTakeQuest (PlannerService.cpp FillTakeable). It models what those fixtures need of the core's rules
+// core's CanTakeQuest (PlannerFill.cpp FillTakeable). It models what those fixtures need of the core's rules
 // (Player::CanTakeQuest): the quest's status, the minimum and maximum level, the race and class masks, the previous
-// quests, the exclusive groups and the breadcrumbs; no skill, standing or holiday
+// quests, the exclusive groups and the breadcrumbs; and the two refusals FillTakeable makes before it asks the core:
+// grey and world-state (event) quests. Left out, as the record has no field for them: standing (reputation above 0)
+// and disabled quests. No holiday rule. Required skill is the harness's (quest-mix-selftest, tests/fixtures)
 namespace Planner
 {
 namespace TakeFixture
@@ -49,8 +52,9 @@ inline bool Allows(QuestRecord const& quest, std::uint8_t race, std::uint8_t cls
 {
     auto const allows = [](std::uint32_t mask, std::uint8_t id)
     { return !mask || (id >= 1 && id <= 32 && (mask & (1u << (id - 1)))); };
-    if (Has(rewarded, quest.id) || Has(inLog, quest.id) || level < quest.minLevel ||
-        (quest.maxLevel && level > quest.maxLevel) || !allows(quest.raceMask, race) || !allows(quest.classMask, cls))
+    if (quest.worldState || Take::IsGrey(quest, level) || Has(rewarded, quest.id) || Has(inLog, quest.id) ||
+        level < quest.minLevel || (quest.maxLevel && level > quest.maxLevel) || !allows(quest.raceMask, race) ||
+        !allows(quest.classMask, cls))
         return false;
     auto const met = [&](std::int32_t prev)
     {

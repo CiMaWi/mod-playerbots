@@ -9,8 +9,8 @@
 
 // Route search for one bot over the travel graph (TravelGraph.h), costed in seconds. Player-free on purpose: the bot is
 // a plain-data Snapshot filled on its map thread, the graph is immutable once ready and the stuck edges are an
-// immutable StuckEdges snapshot, so Search() is a pure function any thread may run. tests/route-rules-selftest.cpp and
-// `playerbots route selftest` run the same Selftest().
+// immutable StuckEdges snapshot, so Search() is a pure function any thread may run. tests/route-rules-selftest.cpp
+// runs its Selftest().
 //
 // Costs (seconds):
 // - the ends: an end within NODE_REACH_YARDS of its nearest node that it may use joins the graph through that node
@@ -187,6 +187,7 @@ struct Snapshot
     bool mounted{false};
     std::uint32_t thrift{50};    // 0-100: how much a coin weighs against time
     bool allowTransport{false};  // ships, zeppelins and elevators (WT19)
+    bool ghost{false};  // a dead bot's trip (AsGhost): of the transports only a lift or the tram, no portal object
     // Own flying (WU10): may the bot fly on Outland, on Northrend now (riding, a flying mount, Cold Weather Flying, no
     // battle in Wintergrasp), its speed in the air (0: no flying) and its style (FlightRules::BotFlightStyle)
     bool flyOutland{false};
@@ -202,6 +203,18 @@ struct Snapshot
     {
         return flySpeed > 0.0f &&
                ((mapId == FLY_MAP_OUTLAND && flyOutland) || (mapId == FLY_MAP_NORTHREND && flyNorthrend));
+    }
+
+    // A ghost's trip (pathing-instances PI8): walks, lifts and area triggers only. A dead bot uses no object, casts no
+    // spell and takes no taxi or mount, and a ship's schedule is not worth its wait
+    void AsGhost()
+    {
+        ghost = true;
+        allowTransport = true;
+        hasHearthstone = false;
+        teleports.clear();
+        knownTaxi.fill(0);
+        flyOutland = flyNorthrend = false;
     }
 
     bool KnowsTaxiNode(std::uint32_t node) const
@@ -576,11 +589,16 @@ inline float LinkSeconds(TravelGraph const& graph, TravelGraphLink const& link, 
     switch (link.type)
     {
         case TravelLinkType::Walk:
+            // Nothing attacks a ghost: deadly ground costs it nothing (pathing-instances PI9)
+            if (bot.ghost)
+                return WalkSeconds(link, runSpeed, swimSpeed);
             return WalkSeconds(link, runSpeed, swimSpeed) +
                    DangerRules::LinkTerm(graph.LinkCount(), graph.IndexOfLink(link), bot.team, bot.level);
         case TravelLinkType::Portal:
         case TravelLinkType::StaticPortal:
         {
+            if (bot.ghost && link.type == TravelLinkType::StaticPortal)
+                return -1.0f;
             // The link's gate (PA38c, G148): the core refuses a bot of another side or below the level
             std::uint8_t const team = bot.team == 0 ? TravelGraph::TAXI_ALLIANCE : TravelGraph::TAXI_HORDE;
             if (!(link.useTeams & team) || bot.level < link.useLevel)
@@ -592,6 +610,9 @@ inline float LinkSeconds(TravelGraph const& graph, TravelGraphLink const& link, 
                 return -1.0f;
             if (TravelGraph::IsWaitPointLink(link))
                 return link.distance / runSpeed;
+            // A ship or zeppelin has a period from the core, a lift and the tram their stored seconds alone
+            if (bot.ghost && link.periodMs)
+                return -1.0f;
             return link.extraCost >= 1.0f ? link.extraCost : link.VesselSeconds();
         case TravelLinkType::Flight:
         {

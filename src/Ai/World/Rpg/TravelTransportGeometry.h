@@ -34,7 +34,9 @@ struct SplineControl
     TravelLifecycle::SplineObservation ReadSpline() const
     {
         Movement::MoveSpline const& spline = *Bot.movespline;
-        bool const eligible = !Bot.IsInCombat() && Bot.IsAlive() && !Bot.HasUnitState(UNIT_STATE_LOST_CONTROL);
+        // A body crosses no gap; a ghost walks on and off a lift as a living bot does (pathing-instances PI8)
+        bool const walks = Bot.IsAlive() || Bot.HasPlayerFlag(PLAYER_FLAGS_GHOST);
+        bool const eligible = !Bot.IsInCombat() && walks && !Bot.HasUnitState(UNIT_STATE_LOST_CONTROL);
         return {Bot.GetMapId(), spline.GetId(), spline.onTransport, spline.Finalized(), eligible, PositionOf(Bot)};
     }
 

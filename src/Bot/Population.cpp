@@ -1481,7 +1481,7 @@ void LoadRetireConfig(bool reload, bool wasOn, bool on)
     retire.nextSummary = retire.lastSummary + RetireSummarySeconds;
     retire.summaryBase = TotalsOf(retire);
     if (!reload)
-        retire.seed = static_cast<uint32>(time(nullptr));
+        retire.seed = static_cast<uint32>(GetEpochTime().count());
 
     if (on)
         LOG_INFO("playerbots",
@@ -2237,7 +2237,7 @@ void Population::LoadConfig(bool reload)
     rotation.acquaintedMinScore = options.AcquaintedMinScore;
     rotation.nextTick = 0;
     if (!reload)
-        rotation.schedule.SetSeed(static_cast<uint32>(time(nullptr)));
+        rotation.schedule.SetSeed(static_cast<uint32>(GetEpochTime().count()));
 
     bool const wasOn = s_followsTargets.load(std::memory_order_relaxed);
     bool const on = BotKind::FollowsTargets();

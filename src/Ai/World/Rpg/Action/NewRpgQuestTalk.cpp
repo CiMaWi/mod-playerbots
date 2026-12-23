@@ -20,7 +20,7 @@
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
 #include "Opcodes.h"
-#include "PlannerService.h"
+#include "PlannerIndexViews.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -132,6 +132,7 @@ Planner::QuestExec::BeatSeen SeeBeat(Player* bot, NewRpgInfo::DoQuest const& dat
     Planner::QuestExec::BeatSeen seen;
     seen.inCombat = bot->IsInCombat();
     seen.restarts = data.useTries;
+    seen.settling = data.actedAt && GetMSTimeDiffToNow(data.actedAt) < Planner::QuestExec::BEAT_SETTLE_MS;
     if (!creature || !creature->IsInWorld() || !creature->IsAlive())
         return seen;
     seen.present = true;
@@ -182,6 +183,7 @@ bool NewRpgDoQuestAction::SeekTalk(NewRpgInfo::DoQuest& data, float maxYards)
         return false;
 
     data.targetGuid = nearest->GetGUID();
+    ResetWalk(data);
     data.targetPos =
         WorldPosition(bot->GetMapId(), nearest->GetPositionX(), nearest->GetPositionY(), nearest->GetPositionZ());
     data.engagedMs = 0;
@@ -200,11 +202,11 @@ bool NewRpgDoQuestAction::SeekTalk(NewRpgInfo::DoQuest& data, float maxYards)
 bool NewRpgDoQuestAction::EngageTalk(NewRpgInfo::DoQuest& data)
 {
     using Planner::QuestExec::TalkAct;
-    // A fight holds the engagement; the combat actions fight. The pursuit clock bounds the walk to the creature
+    // A fight holds the engagement; the combat actions fight. The walk to the creature is bounded by its stall
+    // (WalkOn), the pursuit clock counts in reach only
     if (bot->IsInCombat())
         return false;
     uint32 const sinceLast = data.lastEngage ? GetMSTimeDiffToNow(data.lastEngage) : 0;
-    Planner::QuestExec::Pursue(data.engagedMs, data.ticking, false, sinceLast);
     data.lastEngage = getMSTime();
 
     Unit* unit = botAI->GetUnit(data.targetGuid);
@@ -212,6 +214,8 @@ bool NewRpgDoQuestAction::EngageTalk(NewRpgInfo::DoQuest& data)
     Planner::TalkCredit const talk = TalkOfPlace(data);
     Planner::QuestExec::TalkSeen seen = See(bot, data, creature, talk);
     TalkAct const act = Planner::QuestExec::TalkVerdict(seen);
+    bool const walks = act == TalkAct::Walk && bot->GetDistance(creature) > INTERACTION_DISTANCE;
+    Planner::QuestExec::Pursue(data.engagedMs, data.ticking, false, !walks, sinceLast);
     float const entry = static_cast<float>(data.targetGuid.GetEntry());
     switch (act)
     {
@@ -326,11 +330,13 @@ bool NewRpgDoQuestAction::SeekBeat(NewRpgInfo::DoQuest& data, float maxYards)
         return false;
 
     data.targetGuid = nearest->GetGUID();
+    ResetWalk(data);
     data.targetPos =
         WorldPosition(bot->GetMapId(), nearest->GetPositionX(), nearest->GetPositionY(), nearest->GetPositionZ());
     data.engagedMs = 0;
     data.ticking = false;
     data.useTries = 0;
+    data.actedAt = getMSTime();
     Trace(bot, "hold", "beat", nearestYards, data.questId,
           {{"entry", static_cast<float>(nearest->GetEntry())},
            {"guid", static_cast<float>(data.targetGuid.GetCounter())}});
@@ -345,12 +351,12 @@ bool NewRpgDoQuestAction::EngageBeat(NewRpgInfo::DoQuest& data)
     if (bot->IsInCombat())
         return false;
     uint32 const sinceLast = data.lastEngage ? GetMSTimeDiffToNow(data.lastEngage) : 0;
-    Planner::QuestExec::Pursue(data.engagedMs, data.ticking, false, sinceLast);
     data.lastEngage = getMSTime();
 
     Unit* unit = botAI->GetUnit(data.targetGuid);
     Creature* creature = unit ? unit->ToCreature() : nullptr;
     BeatAct const act = Planner::QuestExec::BeatVerdict(SeeBeat(bot, data, creature));
+    Planner::QuestExec::Pursue(data.engagedMs, data.ticking, false, act != BeatAct::Walk, sinceLast);
     float const entry = static_cast<float>(data.targetGuid.GetEntry());
     if (act == BeatAct::Skip)
     {
@@ -387,6 +393,7 @@ bool NewRpgDoQuestAction::EngageBeat(NewRpgInfo::DoQuest& data)
     Quest const* quest = sObjectMgr->GetQuestTemplate(data.questId);
     bool const taken = quest && RestartQuest(quest, data.targetGuid);
     ++data.useTries;
+    data.actedAt = getMSTime();
     bool const held = bot->GetQuestStatus(data.questId) != QUEST_STATUS_NONE;
     Trace(bot, "beat", taken ? "restart" : (held ? "refused" : "lost"), yards, data.questId,
           {{"entry", entry}, {"restarts", static_cast<float>(data.useTries)}});

@@ -31,11 +31,12 @@
 // Northrend zones are printed by kind (map 571), never by name. QT45c (QT.40): the arms above run without the race
 // bias; more arms add it at its first values (also with every taste at 1), its tiers' shares and its fade at half and
 // double. Printed per arm: how often the bots of each start zone go to a zone tied to their race (any tier, tier 1);
-// once: each tied zone's level band beside its quests' levels in the fixture. Planner-2 PT3: --skills, a world export
-// of each quest's required skill (quest_template_addon: ID, RequiredSkillID, RequiredSkillPoints). The take model
-// (QuestTakeFixture.h) has no skill rule and the mix's bots have no profession, so the server's rule
-// (Player::SatisfyQuestSkill: the skill's base value at least the points) leaves out every quest that asks for points;
-// without it a profession's talk quest on another continent, open at every level, drew far moves there
+// once: each tied zone's level band beside its quests' levels in the fixture. Planner-2 PT3: a world export of each
+// quest's required skill (quest_template_addon: ID, RequiredSkillID, RequiredSkillPoints), tests/fixtures/
+// quest-skills.tsv unless --skills names another. The take model (QuestTakeFixture.h) has no skill rule and the mix's
+// bots have no profession, so the server's rule (Player::SatisfyQuestSkill: the skill's base value at least the
+// points) leaves out every quest that asks for points; without it a profession's talk quest on another continent, open
+// at every level, drew far moves there
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -576,6 +577,18 @@ void MadeWorld()
     for (std::uint32_t zone = 1; zone < 500; ++zone)
         flat = flat && FarTaste::Taste(anyBot, zone, arms[1].numbers) == 1.0f;
     Check(flat, "arms: with every taste at 1 no zone's taste differs from 1");
+
+    // PY20: the take model refuses what FillTakeable refuses before it asks the game (level 20: grey up to 13)
+    QuestIndex takes;
+    takes.quests.resize(3);
+    for (std::uint32_t i = 0; i < 3; ++i)
+        takes.quests[i].id = i + 1;
+    takes.quests[0].level = 13;
+    takes.quests[1].level = 20;
+    takes.quests[1].worldState = true;
+    takes.quests[2].level = 14;
+    Check(TakeFixture::Answer(takes, 1, 1, 20, {}, {}) == std::vector<std::uint32_t>{3},
+          "takes: no grey quest and no event quest, the one above the grey line");
     auto const named = [&arms](std::string const& name) -> FarTaste::Numbers const&
     {
         for (Arm const& arm : arms)
@@ -1398,23 +1411,18 @@ int FixtureRun(int argc, char** argv)
         std::printf(
             "mix: giver sides as the fixture holds them (--givers): a faction with reputation is hostile to "
             "nobody\n");
+    if (skillsPath.empty())
+        skillsPath = root / "tests/fixtures/quest-skills.tsv";
     std::vector<std::uint32_t> skillQuests;
-    if (!skillsPath.empty())
+    if (!SkillQuests(skillsPath, skillQuests))
     {
-        if (!SkillQuests(skillsPath, skillQuests))
-        {
-            std::printf("quest-mix-selftest: --skills %s cannot be read\n", skillsPath.string().c_str());
-            return 2;
-        }
-        std::printf(
-            "mix: required skills from %s: %zu quests that ask for skill points are no bot's to take (the "
-            "bots have no profession)\n",
-            skillsPath.string().c_str(), skillQuests.size());
+        std::printf("quest-mix-selftest: the required skills %s cannot be read\n", skillsPath.string().c_str());
+        return 2;
     }
-    else
-        std::printf(
-            "mix: no required skills (--skills): the take model has no skill rule, so a profession's quest "
-            "is takeable at every level\n");
+    std::printf(
+        "mix: required skills from %s: %zu quests that ask for skill points are no bot's to take (the bots have no "
+        "profession)\n",
+        skillsPath.string().c_str(), skillQuests.size());
     World const world = Built(std::move(fixture));
     std::string const refusal = world.nodes.Refusal(graph.NodeCount(), graph.RoundName(), [&graph](std::uint32_t id)
                                                     { return graph.IndexOfId(id) != TravelGraph::NO_NODE; });
@@ -1485,6 +1493,17 @@ int FixtureRun(int argc, char** argv)
             rows.push_back({std::move(bot), s});
         }
     }
+    Check(std::all_of(rows.begin(), rows.end(),
+                      [&world](BotRow const& row)
+                      {
+                          return std::none_of(row.bot.takeable.begin(), row.bot.takeable.end(),
+                                              [&](std::uint32_t id)
+                                              {
+                                                  QuestRecord const& quest = *world.index.Find(id);
+                                                  return quest.worldState || Take::IsGrey(quest, row.bot.level);
+                                              });
+                      }),
+          "takes: no bot has a grey or an event quest to take");
 
     // QT45c: each race-tied zone's level band (FarTaste::ZONE_TIES) beside the levels of the quests given there
     for (FarTaste::ZoneTie const& tie : FarTaste::ZONE_TIES)

@@ -136,7 +136,8 @@ constexpr Refusal Judge(Refusal predicate, bool reachesVictim, bool validAttack,
     return Refusal::None;
 }
 
-// The units a bot dropped (step 6), each refused from its drop until DROP_MARK_MS after it (CF.76): only time ends a
+// The units a bot dropped (step 6), each refused from its drop until DROP_MARK_MS after it (CF.76), and those another
+// module has it leave alone for a while (CombatTarget::LeaveAlone): time ends a
 // mark, not the fight's end, a death or a reset. Raw GUIDs with their end, no pointers, on the game-time clock Next
 // uses. A drop prunes the expired marks; the predicate asks Empty first, as it runs per candidate unit
 class DropMarks
@@ -145,13 +146,25 @@ public:
     bool Empty() const { return marks.empty(); }
     std::size_t Size() const { return marks.size(); }
 
-    // guid dropped at nowMs: its mark from now (a unit dropped again starts anew); the expired ones go
-    void Add(std::uint64_t guid, std::uint64_t nowMs)
+    // guid dropped at nowMs: its mark from now for lastMs (a unit dropped again starts anew, one with a later end keeps
+    // it); the expired ones go
+    void Add(std::uint64_t guid, std::uint64_t nowMs, std::uint64_t lastMs = DROP_MARK_MS)
     {
+        std::uint64_t endMs = nowMs + lastMs;
+        for (Mark const& mark : marks)
+            if (mark.guid == guid)
+                endMs = std::max(endMs, mark.endMs);
         marks.erase(std::remove_if(marks.begin(), marks.end(), [guid, nowMs](Mark const& mark)
                                    { return mark.guid == guid || mark.endMs <= nowMs; }),
                     marks.end());
-        marks.push_back({guid, nowMs + DROP_MARK_MS});
+        marks.push_back({guid, endMs});
+    }
+
+    // The unit's mark ends now
+    void End(std::uint64_t guid)
+    {
+        marks.erase(std::remove_if(marks.begin(), marks.end(), [guid](Mark const& mark) { return mark.guid == guid; }),
+                    marks.end());
     }
 
     bool Holds(std::uint64_t guid, std::uint64_t nowMs) const
@@ -172,8 +185,9 @@ private:
 };
 
 // A unit under a control (CF.88): breakable, the core's damage test (Unit::HasBreakableByDamageCrowdControlAura: the
-// take-damage interrupt flag on a confuse, fear, stun, root or transform aura; one under a damage cap fails it);
-// banished, UNIT_STATE_ISOLATED. A unit free of both is free: the attackers scan folds one bit over its units
+// take-damage interrupt flag on a confuse, fear, stun, root or transform aura; one under a damage cap fails it;
+// Hex is read apart, CombatTarget::BreakableAura); banished, UNIT_STATE_ISOLATED. A unit free of both is free: the
+// attackers scan folds one bit over its units
 constexpr bool FreeOfControl(bool breakable, bool banished) { return !breakable && !banished; }
 
 // The control clause of the predicate (CF.88, I-C8): banish always, as it cannot be damaged; a control damage breaks

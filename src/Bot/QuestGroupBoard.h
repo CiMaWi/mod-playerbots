@@ -9,6 +9,7 @@
 
 #include <atomic>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -16,6 +17,7 @@
 #include "Define.h"
 
 class ChatHandler;
+class Group;
 class Player;
 class PlayerbotAI;
 class Quest;
@@ -228,6 +230,9 @@ public:
     // own order reads the changed spot at its next look, so its scheduler looks at once). One atomic load while no
     // member has such a mark; the board holds guids only, never a bot
     bool TakeWork(uint64 member);
+    // planner-5 PY15c (PY.12): the member's map thread, a kill of its group (BotEvents::Kill): Leaving says nothing for
+    // QuestGroupRules::KILL_LEAVE_WAIT_MS, so the mates can loot. O(1) under the mutex
+    void NoteKill(uint64 member);
     // Groups-guilds WS17f (WS.50): the member's map thread, a look at a party stop whose members at the spot do not
     // hold together (QuestGroupRules::PartyReady false; O(1) under the mutex). The first such look starts the member's
     // wait clock (`begun`); a look after it lasted WaitSeconds (QuestGroupRules::PartyWaitOver) marks the members
@@ -366,19 +371,6 @@ private:
     std::atomic<uint32> _sharesDue{0};  // shares waiting for holder and recipient (WS13d): Update's fast path
     std::atomic<uint32> _endsDue{0};    // WS20f2: groups whose plan was no plan, to end (Update's fast path)
 };
-
-// The game's quest share between group members (groups and guilds WS13d; dungeons WD27 shares a party's dungeon
-// quests before its set-out). World thread only
-namespace QuestShare
-{
-// Why a member of the sharer's group on its map does not take the quest (the core's push checks in their order, the
-// game's take check split by the part that fails); null when the push offers it to the member
-char const* ShareRefusal(Player* member, Quest const* quest);
-// The holder shares the quest with its group as a player does; each bot offered it accepts by its own check. Rows
-// `decision:share given|taken|refused`; named: the member whose plan named the share (0: none). Answers the members on
-// the holder's map (guids)
-std::vector<uint64> GiveShare(Player* holder, uint32 questId, uint64 named);
-}  // namespace QuestShare
 
 // Who joins a mate's fight (groups and guilds WS18e, WS.64): one owner per state of the bot
 namespace QuestGroupAssist

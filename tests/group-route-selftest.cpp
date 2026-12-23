@@ -675,6 +675,47 @@ void HelpOrder()
           "help order: a member held from quests lists none and helps");
 }
 
+// Planner-5 PY18a: a sick member's share is safe only by its own visits (mutants: any sick member marks every share,
+// the help test dropped). The sick member's hand-in is at node 3, the mate's wolves are at node 2
+void SickShare()
+{
+    World world;
+    for (std::uint32_t id = 1; id <= 3; ++id)
+    {
+        world.Node(id, 300.0f * static_cast<float>(id - 1));
+        if (id > 1)
+            world.Link(id - 1, id);
+    }
+    world.Spawn(2, FIRST_CREATURE, 8);
+    world.Npc(3, FIRST_NPC);
+    world.Quest(FIRST_QUEST, 2, {{FIRST_CREATURE, 6}}, FIRST_NPC, FIRST_NPC);
+    world.Quest(FIRST_QUEST + 1, 2, {{FIRST_CREATURE, 6}}, FIRST_NPC, FIRST_NPC);
+    Check(world.Plant(), "sick share: the graph plants");
+    QuestSlot done = Slot(FIRST_QUEST + 1, 6);
+    done.state = QuestPlan::SLOT_COMPLETE;
+    auto const plan = [&world, &done](std::vector<QuestSlot> mate)
+    {
+        std::vector<Bot> bots = {MakeBot(world, 11, 14, 1, {done}), MakeBot(world, 12, 14, 1, std::move(mate))};
+        for (Bot& bot : bots)
+            bot.snapshot.takeable.clear();
+        bots[0].situation.sickSafePlace = [](std::uint32_t, float, float, std::uint32_t, std::uint32_t)
+        { return true; };
+        std::vector<GroupRoute::Member> const members = MembersOf(world, bots);
+        return GroupRoute::Build(world.graph, *world.targets, members);
+    };
+    GroupRoute::Plan const beside = plan({Slot(FIRST_QUEST)});
+    Check(beside.members.size() == 2 && !beside.members[0].safeVisits && !beside.members[1].safeVisits &&
+              !beside.route.safeVisits &&
+              std::find(beside.members[0].route.help.begin(), beside.members[0].route.help.end(), true) !=
+                  beside.members[0].route.help.end(),
+          "sick share (PY18a): a sick member beside a mate's field helps there, so its share is unsafe: " +
+              OrdersText(beside.route));
+    GroupRoute::Plan const alone = plan({});
+    Check(alone.members.size() == 2 && !alone.members[0].route.orders.empty() && alone.members[0].safeVisits &&
+              !alone.members[1].safeVisits,
+          "sick share (PY18a): only its own safe hand-in is a safe share: " + OrdersText(alone.route));
+}
+
 // Groups and guilds WS20f3 (WS.84): a help order at a stop with no kill for the helper seeks nothing. A share that
 // seeks nothing at any stop is no order (the member answers no option, which asks the plan anew) and the group goes on
 // with the member that has work; a share with one stop to help keeps every stop. The holder's complete quest is handed
@@ -2523,8 +2564,9 @@ void GeneratedWorlds(std::uint32_t seed)
 constexpr std::uint32_t UNCHANGED_SEED = 20261221;
 constexpr std::size_t UNCHANGED_WORLDS = 80;
 // The hash of UnchangedPlans' builds at a9c5c356f (groups-2 U1 fix 1), before the person: the lone and bot groups'
-// plans after it hash the same
-constexpr std::uint64_t UNCHANGED_HASH = 0x6f11286f90711a12ull;
+// plans after it hash the same. Planner-5 PY18a added MemberShare::safeVisits to the digest (the value without that
+// byte was unchanged)
+constexpr std::uint64_t UNCHANGED_HASH = 0xbf75955ce2fb57c5ull;
 constexpr std::uint32_t PERSON_SEED = 20261222;
 constexpr std::size_t PERSON_WORLDS = 80;
 constexpr float PERSON_REACH = 200.0f;  // yards: the planted pin's reach, the neighbour node within it
@@ -2623,6 +2665,7 @@ struct Digest
             Word(share.yellowTakes);
             Byte(share.offMap);
             Byte(share.person);
+            Byte(share.safeVisits);
         }
         Word(plan.level);
         Real(plan.runSpeed);
@@ -3427,12 +3470,12 @@ void EliteReach()
               " | whole:" + text(wholeBoth.route.eliteOffers) + ")");
 }
 
-// Groups-2 GR24e: the constraint nodraw holds the zone balance's draws too: a far taste under it reads none (every
+// Groups-2 GR24e: the constraint nozonedraw holds the zone balance's draws too: a far taste under it reads none (every
 // zone draws 1), one without it the crowding pass's, and no crowding pass reads none
 void ZoneDrawsHeld()
 {
     std::vector<Planner::FarTaste::ZoneDraw> const crowding{{12, 0.5f, 0.4f}, {40, 2.0f, 3.0f}};
-    Check(Planner::GoalRoute::DrawsFor(true, &crowding).empty(), "nodraw: the far taste reads no zone draws");
+    Check(Planner::GoalRoute::DrawsFor(true, &crowding).empty(), "nozonedraw: the far taste reads no zone draws");
     std::vector<Planner::FarTaste::ZoneDraw> const free = Planner::GoalRoute::DrawsFor(false, &crowding);
     Check(
         free.size() == 2 && Planner::FarTaste::DrawOf(free, 12) == 0.5f && Planner::FarTaste::DrawOf(free, 40) == 2.0f,
@@ -3449,6 +3492,7 @@ int main(int argc, char** argv)
     SharedKill();
     SpawnsForAll();
     HelpOrder();
+    SickShare();
     HelpNothing();
     HeldStops();
     ServiceStops();
