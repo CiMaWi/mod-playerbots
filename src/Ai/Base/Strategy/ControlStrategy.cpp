@@ -352,6 +352,20 @@ void CcReadPurposes(PlayerbotAI* botAI, Player* bot, Unit* unit, std::vector<Pla
     else if (window.Open() && window.Victim != unit->GetGUID())
         enemy.saves = has({Defence | Immunity, 0, Whom::Mate}) >= Chance::Expected;
     enemy.bursts = EnemyPicture::ShownBurst(botAI, unit);
+    switch (has({BreakControl, 0, Whom::Itself}))
+    {
+        case Chance::Ready:
+            enemy.wayOut = 1.0f;
+            break;
+        case Chance::Expected:
+            enemy.wayOut = 0.8f;
+            break;
+        case Chance::MayBe:
+            enemy.wayOut = 0.4f;
+            break;
+        default:
+            break;
+    }
 
     if (EnemyPicture::Cast const cast = EnemyPicture::RunningCast(botAI, unit); cast.info && cast.castMs)
     {
@@ -530,6 +544,11 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
         for (Player* const mate : mates)
             enemy.mateOn = enemy.mateOn || (sparesDamaged && mate != bot && mate->GetTarget() == guid);
         enemy.teamDot = sparesDamaged && CcTeamDotOn(unit, bot);
+        // Trial x8: who strikes it now counts, whatever he looks at: a pet, a mate about to turn
+        if (sparesDamaged && Tune::Value(botAI, Tune::Key::Try8, 0.0f) > 0.0f)
+            for (Unit* const striker : unit->getAttackers())
+                enemy.mateOn = enemy.mateOn || (striker != bot && striker->GetVictim() == unit &&
+                                                striker->IsWithinMeleeRange(unit) && bot->IsInRaidWith(striker));
         enemy.held = CcUnitControlled(unit);
         enemy.claimed = GroupClaims::SeenControl(botAI, unit).claimed || CcTeamCastingCcAt(bot, guid);
         enemy.leftAlone = enemy.ownTarget ? !stunsOwn : guid == skull;
@@ -592,6 +611,7 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
                         bot->GetDistance(units[i]) <= (enemies[i].ranged || enemies[i].healer ? 25.0f : 6.0f) &&
                         EnemyPicture::Foresee(botAI, units[i], {EnemyPictureRules::Interrupt, 0}).chance >=
                             EnemyPictureRules::Chance::Expected);
+    float const baited = Tune::Value(botAI, Tune::Key::Try7, 0.0f);
     auto const savedOn = [&](std::size_t index) -> CcRowMask
     {
         CcRowMask saved = 0;
@@ -599,6 +619,10 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
             for (uint8 row = 0; row < CC_OPTION_COUNT; ++row)
                 if ((state.ReadyMask & CcOptionBit(row)) && CcCastMsNow(bot, state, static_cast<int8>(row)))
                     saved |= CcOptionBit(row);
+        // Trial x7: the dear controls wait until the enemy has used its way out, but not for a pressing purpose
+        if (byPurpose && baited > 0.0f && enemies[index].wayOut >= 0.8f && !enemies[index].victim &&
+            enemies[index].urgency < 0.5f)
+            saved |= CcSavedRows(state, baited, false);
         if (byPurpose ? spends : window.Open() && enemies[index].ownTarget)
             return saved;
         return saved | CcSavedRows(state, reserve, enemies[index].healer);
@@ -632,6 +656,7 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
         worths.pressure = Tune::Value(botAI, Tune::Key::PpPressure, 1.0f);
         worths.cast = Tune::Value(botAI, Tune::Key::PpCast, 1.0f);
         worths.damage = Tune::Value(botAI, Tune::Key::PpDamage, 1.0f);
+        worths.wayOut = Tune::Value(botAI, Tune::Key::Try6, 0.0f);
         choice = ControlChoice::ChooseByPurpose(
             enemies, kept, window.Open(),
             [&](std::size_t index, ControlChoice::Use use, ControlChoice::Reason const& reason)

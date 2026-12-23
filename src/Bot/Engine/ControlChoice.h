@@ -39,6 +39,7 @@ struct Enemy
     bool heavy = false;         // that cast is a heal on a hurt unit or a control on one of ours
     bool bursts = false;        // it shows a big damage buff
     float urgency = 0.0f;       // 0..1: how much the one it attacks needs relief
+    float wayOut = 0.0f;        // 0..1: how sure it is to end a control at once (its medallion or racial)
 };
 
 // The controls an enemy may get
@@ -90,6 +91,7 @@ struct PurposeWeights
     float pressure = 1.0f;
     float cast = 1.0f;
     float damage = 1.0f;
+    float wayOut = 0.0f;  // how much less a control is worth that the enemy ends at once
 };
 
 // Another enemy at or below this health % is about to die: its healers matter most now
@@ -225,7 +227,8 @@ Choice ChooseByPurpose(std::span<Enemy const> enemies, std::size_t kept, bool wi
             killOpen = killOpen || (other != i && enemies[other].healthPct <= KILL_PCT);
         Reason const reason = ReasonFor(enemy, window, killOpen, weights);
         // no flips between equals
-        float const worth = reason.worth + (i == kept && reason.worth > 0.0f ? 0.5f : 0.0f);
+        float const holds = 1.0f - weights.wayOut * enemy.wayOut;
+        float const worth = reason.worth * holds + (i == kept && reason.worth > 0.0f ? 0.5f : 0.0f);
         if (worth > bestWorth && lands(i, UseOf(enemy), reason))
         {
             best = Choice{i, JobOf(enemy), reason.purpose};
