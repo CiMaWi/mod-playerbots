@@ -8,6 +8,7 @@
 #define PLAYERBOTS_ENEMYPICTURE_H
 
 #include "Define.h"
+#include "EnemyHabitRules.h"
 #include "EnemyPictureRules.h"
 #include "ObjectGuid.h"
 
@@ -53,12 +54,15 @@ struct Store
     bool aroundKnown = false;
     uint32 aroundMs = 0;
     Crowd around;
+    EnemyHabitRules::Book habits;  // how its enemies play: of no place, kept while the bot is logged in
 };
 
 // A cast went off. Before its effects (OnPlayerSpellCast): a spell that hides its caster, seen while it still is.
 // After them (AllSpellScript::OnSpellCast): every other cast of a player or its pet, and the lock of an interrupt
 void OnSpellGo(Player* caster, Spell const* spell);
 void OnSpellCast(Spell const* spell, Unit* caster);
+// A player died: what its enemies saw it leave unused
+void OnDeath(Player* dead);
 
 // Whether the server shows the enemy to the bot now
 bool Shown(Player* bot, Unit* enemy);
@@ -73,6 +77,11 @@ EnemyPictureRules::Style StyleOf(PlayerbotAI* botAI, Unit* enemy);
 uint8 HurtsOf(PlayerbotAI* botAI, Unit* enemy);
 // The schools locked by an interrupt the bot saw, a mask
 uint8 LockedSchools(PlayerbotAI* botAI, Unit* enemy);
+
+// How the enemy tends to play, by what the bot itself was shown in this and earlier fights (EnemyHabitRules.h); as
+// anybody for a creature, for one hardly met and for one who plays like most
+EnemyHabitRules::Tendency TendencyOf(PlayerbotAI* botAI, Unit* enemy, EnemyHabitRules::Habit habit);
+EnemyHabitRules::Moments MomentsOf(PlayerbotAI* botAI, Unit* enemy, EnemyHabitRules::Habit habit);
 
 struct Heals
 {

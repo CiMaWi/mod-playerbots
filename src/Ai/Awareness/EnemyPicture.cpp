@@ -36,6 +36,8 @@
 namespace EnemyPicture
 {
 namespace Rules = EnemyPictureRules;
+namespace Habits = EnemyHabitRules;
+using Habits::Habit;
 
 namespace
 {
@@ -47,6 +49,11 @@ constexpr uint32 AROUND_SEEN_MS = 10000;
 constexpr float ON_ME_YARDS = 8.0f;      // the reach of the shorter of the fears around the caster
 constexpr float TOTEM_YARDS = 30.0f;     // a totem's own reach
 constexpr uint32 STANDS_AFTER_MS = 300;  // [E] the totem's press until it stands
+constexpr float STRIKE_YARDS = 8.0f;     // a melee interrupt's reach, with the two players' own size
+constexpr float KICK_YARDS = 25.0f;      // the shorter of the interrupts cast from afar
+constexpr float CHASE_ARC = static_cast<float>(M_PI) / 2.0f;
+constexpr uint32 LAY_ON_HANDS = 633;
+constexpr uint32 LAST_STAND = 12975;
 constexpr char const* CLOCK_KEY = "EnemyPicture";
 
 // On the enemy itself, for all who watch it: when a cast that only teaches how it fights was last noted, and the lock
@@ -82,8 +89,10 @@ Store& StoreOf(PlayerbotAI* botAI)
     Place const place = PlaceOf(botAI->GetBot());
     if (store->place != place)
     {
+        Habits::Book const habits = store->habits;
         *store = Store{};
         store->place = place;
+        store->habits = habits;
     }
     return *store;
 }
@@ -125,10 +134,10 @@ bool InPvpFight(Player* actor, Unit* target)
     return victim && victim != actor && actor->IsHostileTo(victim);
 }
 
-// Calls note(record) for every hostile bot near `seen` that the server shows it to. Only bots found by the visit are
+// Calls each(bot) for every hostile bot near `seen` that the server shows it to. Only bots found by the visit are
 // written, all of them on this map thread
-template <class NoteFn>
-void ForSeers(Unit* seen, Player* enemy, uint32 nowMs, uint32 spellId, NoteFn const& note)
+template <class SeerFn>
+void ForSeerBots(Unit* seen, Player* enemy, SeerFn const& each)
 {
     std::vector<Player*> players;
     Acore::AnyPlayerInObjectRangeCheck check(seen, SEEN_YARDS, false);
@@ -139,12 +148,33 @@ void ForSeers(Unit* seen, Player* enemy, uint32 nowMs, uint32 spellId, NoteFn co
         if (seer == enemy || !seer->IsHostileTo(enemy))
             continue;
         PlayerbotAI* const botAI = GET_PLAYERBOT_AI(seer);
-        if (!botAI || !Shown(seer, seen))
-            continue;
-        note(Note(botAI, enemy, nowMs));
-        LOG_DEBUG("playerbots.picture", "Picture: {} saw {} of {} ({}) at {} ms", seer->GetName(), spellId,
-                  enemy->GetName(), seen->IsPlayer() ? "itself" : "its pet", nowMs);
+        if (botAI && Shown(seer, seen))
+            each(botAI);
     }
+}
+
+// Calls note(record) for each of them
+template <class NoteFn>
+void ForSeers(Unit* seen, Player* enemy, uint32 nowMs, uint32 spellId, NoteFn const& note)
+{
+    ForSeerBots(seen, enemy,
+                [&](PlayerbotAI* botAI)
+                {
+                    note(Note(botAI, enemy, nowMs));
+                    LOG_DEBUG("playerbots.picture", "Picture: {} saw {} of {} ({}) at {} ms",
+                              botAI->GetBot()->GetName(), spellId, enemy->GetName(),
+                              seen->IsPlayer() ? "itself" : "its pet", nowMs);
+                });
+}
+
+Habits::Player& HabitsOf(PlayerbotAI* botAI, Player const* enemy, uint32 nowMs)
+{
+    return Habits::Touch(StoreOf(botAI).habits, enemy->GetGUID().GetRawValue(), nowMs);
+}
+
+bool Helpless(Player const* player)
+{
+    return player->HasUnitState(UNIT_STATE_LOST_CONTROL) || player->HasUnitState(UNIT_STATE_STUNNED);
 }
 
 // One perf row for the notes; the filters before them are too cheap to time
@@ -315,6 +345,79 @@ Rules::Mover MoverOf(PlayerbotAI* botAI, Unit* target)
     mover.yards = bot->GetExactDist(player);
     return mover;
 }
+
+// A stun that holds the player now: how long it lasts from here, 0 for none
+uint32 StunLeftMs(Player const* player)
+{
+    int32 left = 0;
+    for (AuraEffect const* effect : player->GetAuraEffectsByType(SPELL_AURA_MOD_STUN))
+        left = std::max(left, effect->GetBase()->GetDuration());
+    return static_cast<uint32>(left);
+}
+
+// What a cast that just went off tells of how its caster, or the player it stunned, plays
+void NoteHabits(Unit* caster, Player* actor, Unit* target, uint8 tool, uint32 nowMs)
+{
+    uint32 const kinds = Rules::TOOLS[tool].kinds;
+    Player* const victim = PlayerOf(target);
+    if ((kinds & Rules::Stun) && victim && victim != actor && victim->IsInMap(caster) && victim->IsHostileTo(actor))
+        if (uint32 const leftMs = StunLeftMs(victim))
+            ForSeerBots(victim, victim,
+                        [&](PlayerbotAI* botAI)
+                        {
+                            if (!(KindsOf(botAI, victim).spent & Rules::BreakControl))
+                                Habits::NoteStun(HabitsOf(botAI, victim, nowMs), leftMs, nowMs);
+                        });
+
+    if (caster != actor)
+        return;
+    bool const breaks = kinds & Rules::BreakControl;
+    // One that heals leaves no sight of the health it was pressed at; one on a mate says nothing of the caster's own
+    uint32 const spell = Rules::TOOLS[tool].spell;
+    bool const defends = (kinds & (Rules::Defence | Rules::Immunity)) && (!victim || victim == actor) &&
+                         spell != LAY_ON_HANDS && spell != LAST_STAND;
+    if (!breaks && !defends)
+        return;
+    ForSeerBots(actor, actor,
+                [&](PlayerbotAI* botAI)
+                {
+                    Habits::Player& player = HabitsOf(botAI, actor, nowMs);
+                    if (breaks)
+                        Habits::NoteBreak(player, nowMs);
+                    if (defends)
+                        Habits::Note(player, Habit::DefendsEarly, actor->GetHealthPct() >= Habits::EARLY_HEALTH);
+                });
+}
+
+// A bot's own cast ended: the enemies who had it as target, could reach it and may have had an interrupt let it through
+void NoteLetThrough(PlayerbotAI* botAI, uint32 nowMs)
+{
+    Player* const bot = botAI->GetBot();
+    for (Player* const enemy : ShownEnemies(botAI))
+    {
+        if (enemy->GetTarget() != bot->GetGUID() || Helpless(enemy) || enemy->HasUnitState(UNIT_STATE_CASTING) ||
+            !(KindsOf(botAI, enemy).ready & Rules::Interrupt))
+            continue;
+        float const reach = StyleOf(botAI, enemy) == Rules::Style::Melee ? STRIKE_YARDS : KICK_YARDS;
+        if (bot->GetExactDist(enemy) <= reach && enemy->HasInArc(static_cast<float>(M_PI), bot) &&
+            bot->IsWithinLOSInMap(enemy))
+            Habits::Note(HabitsOf(botAI, enemy, nowMs), Habit::Interrupts, false);
+    }
+}
+
+// Once a second: a melee enemy that has the bot as its target and cannot strike it comes after it, or does not
+void WatchChase(PlayerbotAI* botAI, Player* enemy, Rules::Style style, uint32 nowMs)
+{
+    Player* const bot = botAI->GetBot();
+    if (style != Rules::Style::Melee || enemy->GetTarget() != bot->GetGUID() ||
+        bot->GetExactDist(enemy) <= STRIKE_YARDS || Helpless(enemy) || enemy->HasRootAura())
+        return;
+    Habits::Player& player = HabitsOf(botAI, enemy, nowMs);
+    if (getMSTimeDiff(player.chaseMs, nowMs) < Habits::WATCH_EVERY_MS)
+        return;
+    player.chaseMs = nowMs;
+    Habits::Note(player, Habit::Chases, enemy->isMoving() && enemy->HasInArc(CHASE_ARC, bot));
+}
 }  // namespace
 
 bool Shown(Player* bot, Unit* enemy)
@@ -328,10 +431,15 @@ void OnSpellGo(Player* caster, Spell const* spell)
     if (!caster || !spell || spell->IsTriggered() || !InPvpFight(caster, nullptr))
         return;
     uint8 const tool = ToolOf(spell->GetSpellInfo());
+    uint32 const nowMs = getMSTime();
+    // An interrupt that meets a cast bar
+    InterruptBar bar;
+    if (spell->GetSpellInfo()->HasEffect(SPELL_EFFECT_INTERRUPT_CAST) && ReadInterruptBar(TargetOf(caster, spell), bar))
+        ForSeerBots(caster, caster,
+                    [&](PlayerbotAI* botAI) { Habits::Note(HabitsOf(botAI, caster, nowMs), Habit::Interrupts, true); });
     if (!Hides(tool))
         return;
 
-    uint32 const nowMs = getMSTime();
     PerfMonitorScope scope(PerfRow());
     ForSeers(caster, caster, nowMs, spell->GetSpellInfo()->Id,
              [&](Rules::Record& record) { Rules::NoteTool(record, tool, nowMs); });
@@ -359,7 +467,13 @@ void OnSpellCast(Spell const* spell, Unit* caster)
     if (spell->IsTriggered())
         return;
 
+    if (caster == actor && spell->GetCastTime() > 0)
+        if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(actor))
+            NoteLetThrough(botAI, nowMs);
+
     uint8 const tool = ToolOf(info);
+    if (tool != Rules::NO_TOOL)
+        NoteHabits(caster, actor, target, tool, nowMs);
     if (Hides(tool))
         return;  // noted before it hid its caster
 
@@ -395,6 +509,42 @@ void OnSpellCast(Spell const* spell, Unit* caster)
                  if (damages)
                      Rules::NoteDamage(record, info->GetSchoolMask());
              });
+}
+
+void OnDeath(Player* dead)
+{
+    if (!dead || !dead->IsInWorld() || (!dead->InBattleground() && !dead->HasPlayerFlag(PLAYER_FLAGS_IN_PVP)))
+        return;
+    uint32 const nowMs = getMSTime();
+    ForSeerBots(dead, dead,
+                [&](PlayerbotAI* botAI)
+                {
+                    Rules::Kinds const kinds = KindsOf(botAI, dead);
+                    if (kinds.may & (Rules::Defence | Rules::Immunity))
+                        Habits::Note(HabitsOf(botAI, dead, nowMs), Habit::HoldsDefence,
+                                     kinds.ready & (Rules::Defence | Rules::Immunity));
+                });
+}
+
+Habits::Moments MomentsOf(PlayerbotAI* botAI, Unit* enemy, Habit habit)
+{
+    Player const* const player = PlayerOf(enemy);
+    if (!player)
+        return {};
+    Store& store = StoreOf(botAI);
+    // A stun nobody has asked about since it ran out
+    for (Habits::Player& page : store.habits.players)
+        if (page.guid == player->GetGUID().GetRawValue())
+        {
+            Habits::Settle(page, getMSTime());
+            return page.habits[static_cast<std::size_t>(habit)];
+        }
+    return {};
+}
+
+Habits::Tendency TendencyOf(PlayerbotAI* botAI, Unit* enemy, Habit habit)
+{
+    return Habits::TendencyOf(MomentsOf(botAI, enemy, habit), Habits::USUAL_PCT[static_cast<std::size_t>(habit)]);
 }
 
 Rules::Kinds KindsOf(PlayerbotAI* botAI, Unit* enemy)
@@ -492,6 +642,7 @@ Crowd Around(PlayerbotAI* botAI)
         Rules::Record const* const record = RecordOf(botAI, enemy, nowMs);
         Rules::Kinds const kinds = Rules::KindsOf(EnemyOf(enemy), record, nowMs);
         Rules::Style const style = Rules::StyleOf(EnemyOf(enemy), LookOf(bot, enemy), record);
+        WatchChase(botAI, enemy, style, nowMs);
         crowd.may |= kinds.may;
         crowd.ready |= kinds.ready;
         crowd.casters = crowd.casters || style == Rules::Style::Healer || style == Rules::Style::Ranged;

@@ -24,6 +24,9 @@ using namespace EnemyPictureRules;
 constexpr std::array<char const*, TOOL_KINDS> KIND_NAMES = {
     "interrupt", "silence", "stun",    "fear",  "disorient", "root",      "snare",      "closer", "escape", "stealth",
     "immunity",  "defence", "breakcc", "burst", "disarm",    "stopspell", "manaattack", "reset",  "horror", "charm"};
+constexpr std::array<char const*, EnemyHabitRules::HABITS> HABIT_NAMES = {"defends_early", "holds_defence",
+                                                                          "breaks_stun", "interrupts", "chases"};
+constexpr std::array<char const*, 3> TENDENCY_NAMES = {"usual", "seldom", "often"};
 constexpr std::array<char const*, 4> STYLE_NAMES = {"unknown", "melee", "ranged", "healer"};
 
 std::string NamesOf(uint32 kinds)
@@ -62,12 +65,21 @@ bool HandleCommand(ChatHandler* handler, char const* args)
     for (std::size_t i = 0; i < TOOL_KINDS; ++i)
         if (Back const seen = EnemyPicture::BackOf(botAI, enemy, 1u << i); seen.known)
             back += Acore::StringFormat(" {}={}..{}", KIND_NAMES[i], seen.earliestMs, seen.latestMs);
+    std::string habits;
+    for (std::size_t i = 0; i < EnemyHabitRules::HABITS; ++i)
+    {
+        EnemyHabitRules::Habit const habit = static_cast<EnemyHabitRules::Habit>(i);
+        EnemyHabitRules::Moments const seen = EnemyPicture::MomentsOf(botAI, enemy, habit);
+        habits += Acore::StringFormat(
+            " {}={}/{}:{}", HABIT_NAMES[i], seen.did, seen.seen,
+            TENDENCY_NAMES[static_cast<std::size_t>(EnemyPicture::TendencyOf(botAI, enemy, habit))]);
+    }
     handler->PSendSysMessage(
-        "PICTURE {} of {}: style {} hurts {} locked {} may {} ready {} spent {} back{}", bot->GetName(),
+        "PICTURE {} of {}: style {} hurts {} locked {} may {} ready {} spent {} back{} habits{}", bot->GetName(),
         enemy->GetName(), STYLE_NAMES[static_cast<std::size_t>(EnemyPicture::StyleOf(botAI, enemy))],
         hurts ? std::string(hurts & PHYSICAL ? "p" : "") + (hurts & MAGIC ? "m" : "") : std::string("-"),
         EnemyPicture::LockedSchools(botAI, enemy), NamesOf(kinds.may), NamesOf(kinds.ready), NamesOf(kinds.spent),
-        back.empty() ? " -" : back);
+        back.empty() ? " -" : back, habits);
     return true;
 }
 }  // namespace PictureCommand

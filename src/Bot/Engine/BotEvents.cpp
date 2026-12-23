@@ -185,6 +185,7 @@ public:
 
         if (Player const* const player = unit->ToPlayer())
         {
+            EnemyPicture::OnDeath(unit->ToPlayer());
             if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(const_cast<Player*>(player)))
             {
                 botAI->Notify(BotEvents::Died);
