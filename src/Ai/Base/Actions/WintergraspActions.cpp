@@ -107,7 +107,7 @@ bool WarTaskAction::Execute(Event /*event*/)
     if (bot->GetVehicle())
         return Drive(task ? &*task : nullptr);
 
-    if (!task || bot->IsNonMeleeSpellCast(false))
+    if (!task || bot->IsNonMeleeSpellCast(false, false, true))
         return false;
 
     // One click ends the war
