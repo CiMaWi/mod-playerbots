@@ -48,7 +48,6 @@ enum class ParamKind : uint8_t
     Spell,
     Quest,
     Choice,  // One of the parameter's Choices
-    Flag,    // Yes or no
     Count
 };
 
@@ -60,7 +59,6 @@ enum class OrderField : uint8_t
     PlaceName,  // A known place's name or "x,y,z,map"
     QuestId,
     Shape,      // FormationShape: the index of the choice plus one
-    Enabled,    // SaveMana's yes or no
     ItemName,   // An item the bot carries, by name
     SpellName,  // A spell the bot knows, by name
     Choice,     // The index of the choice, for a row other than Mark and Formation

@@ -18,6 +18,8 @@
 #include "DefensiveTacticStrategy.h"
 #include "GroupClaimsBot.h"
 #include "ItemUsable.h"
+#include "MemberRowRules.h"
+#include "ObjectAccessor.h"
 #include "Playerbots.h"
 #include "ReachRule.h"
 #include "ServerFacade.h"
@@ -215,6 +217,7 @@ constexpr std::string_view DRAW_GONE = "gone";        // dead, off the map, no p
 constexpr std::string_view DRAW_OTHER = "other";      // a patient or another unseen member came first
 constexpr std::string_view DRAW_CONTACT = "contact";  // unseen while the healer touches him
 constexpr std::string_view DRAW_SEEN = "seen";
+constexpr std::string_view DRAW_OVER = "over";  // the bot's fight ended first, whatever became of him (KC32)
 }  // namespace
 
 Unit* PartyMemberToHeal::Calculate()
@@ -240,11 +243,13 @@ Unit* PartyMemberToHeal::Calculate()
     };
 
     uint32 const nowMs = getMSTime();
+    // KC32: a draw is the fight's, for the heal reach is a row of the combat tables; the first pick out of it ends one
+    bool const fighting = botAI->GetState() == BOT_STATE_COMBAT;
     Group* group = bot->GetGroup();
     if (!group)
     {
         _facts = HealRules::Classify(memberOf(bot, heals.At(bot->GetGUID()), false), bars);
-        NoteDraw(ObjectGuid::Empty, DRAW_GONE, nowMs);
+        NoteDraw(ObjectGuid::Empty, fighting ? DRAW_GONE : DRAW_OVER, nowMs);
         return bot;
     }
 
@@ -256,8 +261,8 @@ Unit* PartyMemberToHeal::Calculate()
     // at most one pick a second
     bool const traceSkips = CombatRecord::Any() && botAI->combatRecord && nowMs >= _skipTraceMs;
     bool skipped = false;
-    // CF.324: the most urgent member skipped by sight alone. Every unseen member who comes before the final patient is
-    // tested, so no ray is added
+    // CF.324: the most urgent member skipped by sight alone who may draw. Every unseen member who comes before the
+    // final patient is tested, so no ray is added
     HealRules::Patient unseen;
     ObjectGuid unseenGuid;
     ObjectGuid const formerDraw = _draw;
@@ -284,7 +289,7 @@ Unit* PartyMemberToHeal::Calculate()
         {
             if (inBounds && !immune)
             {
-                if (!unseen.found || HealRules::Before(patient, unseen))
+                if (HealRules::KeepsUnseen(patient, unseen, sPlayerbotAIConfig.ContactDistance))
                 {
                     unseen = patient;
                     unseenGuid = unit->GetGUID();
@@ -314,8 +319,8 @@ Unit* PartyMemberToHeal::Calculate()
             _skipTraceMs = nowMs + 1000;
         if (_facts.found && !formerDraw.IsEmpty() && _facts.guid == formerDraw.GetRawValue())
             formerEnd = DRAW_SEEN;
-        bool const draws = _reach && HealRules::Draws(unseen, _facts, sPlayerbotAIConfig.ContactDistance);
-        NoteDraw(draws ? unseenGuid : ObjectGuid::Empty, formerEnd, nowMs);
+        bool const draws = _reach && HealRules::Draws(fighting, unseen, _facts, sPlayerbotAIConfig.ContactDistance);
+        NoteDraw(draws ? unseenGuid : ObjectGuid::Empty, fighting ? formerEnd : DRAW_OVER, nowMs);
         return best;
     };
 
@@ -345,11 +350,14 @@ Unit* PartyMemberToHeal::Calculate()
 
 void PartyMemberToHeal::NoteDraw(ObjectGuid draw, std::string_view formerEnd, uint32 nowMs)
 {
+    // a draw the fight's end cut lasted to the fight's last pick: the next pick can come much later (a dead healer)
+    uint32 const endMs = formerEnd == DRAW_OVER ? _drawLastMs : nowMs;
+    _drawLastMs = nowMs;
     if (draw == _draw)
         return;
     if (!_draw.IsEmpty())
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::HealDraw, "end", formerEnd,
-                           static_cast<float>(getMSTimeDiff(_drawStartMs, nowMs)) / 1000.0f, {}, _draw.GetCounter());
+                           static_cast<float>(getMSTimeDiff(_drawStartMs, endMs)) / 1000.0f, {}, _draw.GetCounter());
     _draw = draw;
     _drawStartMs = nowMs;
 }
@@ -404,7 +412,8 @@ Unit* PartyMemberToHeal::WatchedPatient(Spell const* cast)
         if (!oneA || (targetB && targetB != TARGET_UNIT_TARGET_ALLY))
             return nullptr;
     }
-    return cast->m_targets.GetUnitTarget();
+    WorldObject* const caster = cast->GetCaster();
+    return caster ? ObjectAccessor::GetUnit(*caster, cast->m_targets.GetUnitTargetGUID()) : nullptr;
 }
 
 bool PartyMemberToHeal::HealNotNeeded(PlayerbotAI* botAI, Spell const* cast, Unit* target)
@@ -471,8 +480,7 @@ Unit* PartyMemberToProtect::Calculate()
     if (!group)
         return nullptr;
 
-    constexpr float protectHealthPct = 30.0f;
-    MinValueCalculator calc(protectHealthPct);
+    MinValueCalculator calc(MemberRowRules::PROTECT_HEALTH_PCT);
 
     for (Player* player : ReachRule::MembersInReach(bot))
     {
@@ -480,13 +488,14 @@ Unit* PartyMemberToProtect::Calculate()
             continue;
         if (player->IsGameMaster() || !player->IsAlive())
             continue;
-        if (player->HasAura(BG_WS_SPELL_WARSONG_FLAG) || player->HasAura(BG_WS_SPELL_SILVERWING_FLAG) ||
-            player->HasAura(BG_EY_NETHERSTORM_FLAG_SPELL))
-            continue;
 
+        // KC.24: the save scope's unit (MemberRowRules::Protectable, decided by the selftest spec-member)
         float health = player->GetHealthPct();
-        if (health < calc.minValue && player->IsInMap(bot) && !player->getAttackers().empty() &&
-            !PlayerbotAI::IsTank(player) && Check(player))
+        MemberRowRules::Member const member{health, !player->getAttackers().empty(), PlayerbotAI::IsTank(player),
+                                            player->HasAura(BG_WS_SPELL_WARSONG_FLAG) ||
+                                                player->HasAura(BG_WS_SPELL_SILVERWING_FLAG) ||
+                                                player->HasAura(BG_EY_NETHERSTORM_FLAG_SPELL)};
+        if (health < calc.minValue && MemberRowRules::Protectable(member) && player->IsInMap(bot) && Check(player))
             calc.probe(health, player);
     }
 

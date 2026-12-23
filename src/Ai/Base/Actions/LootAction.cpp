@@ -35,6 +35,7 @@
 #include "PlayerbotSpellRepository.h"
 #include "Playerbots.h"
 #include "QuestItemUse.h"
+#include "RandomPlayerbotMgr.h"
 #include "SellAction.h"
 #include "ServerFacade.h"
 #include "SkillPathLive.h"

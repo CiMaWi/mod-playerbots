@@ -220,6 +220,10 @@ void Ring_(Counts& counts)
             everyOffset = everyOffset && usable;
         }
     counts.Check(everyOffset, "ring: a fire approached at 2 yd has floor to ask and use it from at every grid offset");
+    // the same fire approached at the core's reach less a yard (PB.13: range 3, bot 1.5, object 0.4): a wider ring
+    Target const wider = ForFocus(0.0f, 0.0f, 0.0f, 0.0f, 3.9f);
+    counts.Check(Near(wider.maxYards, 3.9f) && GreatestAcross(wider) > GreatestAcross(fire),
+                 "ring: a range-3 fire approached at the core's reach has a wider ring");
 }
 
 // PA155: the band is what the reach allows, the height price picks the floor; an end is usable on the floor the
@@ -783,6 +787,9 @@ void Sighted_(Counts& counts)
     counts.Check(
         JudgeSight(139, 0, true) == SightVerdict::Refused && JudgeSight(0, 0, true) == SightVerdict::Refused,
         "verdict: a fire no floor sees (campfire 3797: 139 points, none sees) or with no floor asked: refused");
+    counts.Check(
+        JudgeSight(139, 0, true, 30) == SightVerdict::Unsighted && JudgeSight(139, 3, true, 30) == SightVerdict::Seen,
+        "verdict: a fire no floor sees with floor in its own room is used from there, without sight (PB.13)");
     counts.Check(JudgeSight(139, 0, false) == SightVerdict::Unsighted,
                  "verdict: any other target no floor sees (a forge, a banker, a book) is used without sight");
     counts.Check(JudgeSight(0, 0, false) == SightVerdict::NoFloor,
@@ -793,6 +800,8 @@ void Sighted_(Counts& counts)
     counts.Check(FallsBack(true, false) && !FallsBack(true, true) && !FallsBack(false, false),
                  "fallback: seeing floor none of which can be walked to: every target but a fire without sight, and "
                  "only from an ask by sight");
+    counts.Check(FallsBack(true, true, true) && !FallsBack(true, true, false) && !FallsBack(false, true, true),
+                 "fallback: a fire whose seeing floor cannot be walked to falls back to its room's floor only (PB.13)");
     counts.Check(std::string(SightedWord(SightVerdict::Refused, false, false, false)) == "out_of_sight" &&
                      std::string(SightedWord(SightVerdict::Unsighted, true, true, true)) == "out_of_sight" &&
                      std::string(SightedWord(SightVerdict::Seen, false, true, true)) == "crowded" &&

@@ -29,6 +29,7 @@
 #include "NewRpgInternal.h"
 #include "NewRpgStatusEnd.h"
 #include "ObjectMgr.h"
+#include "PlannerIndexViews.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"

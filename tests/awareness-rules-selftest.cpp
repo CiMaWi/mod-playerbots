@@ -36,12 +36,15 @@
 // The flight's wrong rules (PLAN AS11a), switched on by TestAs11aMutants
 #define AWARENESS_FLIGHT_MUTANTS
 #include "AwarenessRules.h"
+#include "CooldownRules.h"
 #include "DangerFold.h"
 #include "DangerRules.h"
 #include "DeathEdgeRules.h"
 #include "DeathRowRules.h"
 #include "FlightGateRules.h"
+#include "GearLevelRules.h"
 #include "RouteRules.h"
+#include "SpecTable.h"
 #include "UpkeepRules.h"
 
 namespace
@@ -2629,6 +2632,43 @@ void TestDeadFixed()
         Check(WatchPause(watch, 30000).kind == WalkKind::None && WatchPause(watch, 61000).kind == WalkKind::Corpse,
               "walk watch: a step that does not walk ends the window, not a stalled one");
         Check(!WalkStalled(WalkWatch{}, 1000000), "walk watch: no walk, no stall");
+
+        // PB15a: a corpse 78 yd off in a straight line, 800 yd round (out, across, back). Ghost steps of 40 yd, 4 s
+        // each
+        std::array<WayPoint, 4> const round{WayPoint{78.0f, 0.0f, 0.0f}, WayPoint{78.0f, 361.0f, 0.0f},
+                                            WayPoint{0.0f, 361.0f, 0.0f}, WayPoint{0.0f, 0.0f, 0.0f}};
+        auto const at = [](float yards) -> WayPoint
+        {
+            if (yards <= 361.0f)
+                return {78.0f, yards, 0.0f};
+            if (yards <= 439.0f)
+                return {78.0f - (yards - 361.0f), 361.0f, 0.0f};
+            return {0.0f, 361.0f - (yards - 439.0f), 0.0f};
+        };
+        Check(std::fabs(WayLeft(round, 78.0f, 0.0f, 0.0f) - 800.0f) < 0.1f &&
+                  std::fabs(WayLeft(round, 80.0f, 100.0f, 0.0f) - 700.0f) < 0.1f &&
+                  WayLeft(round, 0.0f, 0.0f, 0.0f) < 0.1f && WayLeft({}, 1.0f, 1.0f, 1.0f) == 0.0f,
+              "walk way: the yards ahead from the nearest place on the way");
+        // As the game runs it: the straight distance until the first order, then the way's
+        WalkWatch walked = WatchWalk({}, WalkKind::Corpse, 0.0f, 0.0f, 78.0f, 1000);
+        bool stalled = false;
+        for (std::uint32_t tick = 0; tick <= 20; ++tick)
+        {
+            WayPoint const ghost = at(40.0f * static_cast<float>(tick));
+            std::uint32_t const nowMs = 2000 + 4000 * tick;
+            walked =
+                WatchWalk(walked, WalkKind::Corpse, 0.0f, 0.0f, WayLeft(round, ghost.x, ghost.y, ghost.z), nowMs, true);
+            stalled = stalled || WalkStalled(walked, nowMs);
+        }
+        Check(!stalled, "walk watch: a way that leads 800 yd round from 78 yd off does not stall");
+        WalkWatch paces = WatchWalk({}, WalkKind::Corpse, 0.0f, 0.0f, 800.0f, 1000, true);
+        for (std::uint32_t tick = 1; tick <= 20; ++tick)
+        {
+            WayPoint const ghost = at(tick % 2 ? 50.0f : 0.0f);
+            paces = WatchWalk(paces, WalkKind::Corpse, 0.0f, 0.0f, WayLeft(round, ghost.x, ghost.y, ghost.z),
+                              1000 + 4000 * tick, true);
+        }
+        Check(WalkStalled(paces, 81000), "walk watch: a ghost that paces between two points of its way stalls");
     }
 
     // Line 3: the healer's way
@@ -12180,6 +12220,1153 @@ void TestAw56Fight()
                INVARIANT_CASES, bad, seed);
 }
 
+// AU22a: JudgeFight as it was before the cooldowns' term (0be23bbe2), written out again: the lone bot's reference
+FightAnswer JudgeFightToday(FightInput const& fight)
+{
+    FightAnswer answer;
+    answer.why = fight.why;
+    double const worth = std::clamp(fight.worth, WORTH_FLOOR, WORTH_TOP);
+    float const sidePct = SidePct(fight.healthPct, fight.petShare, fight.petPct);
+    double const health = static_cast<double>(sidePct) / 100.0;
+    double const petShare = std::clamp(static_cast<double>(fight.petShare), 0.0, 1.0);
+    answer.ownShare = 1.0 - petShare;
+    answer.petPart = petShare * std::clamp(static_cast<double>(fight.petPct), 0.0, 100.0) / 100.0;
+    answer.theirs = PriceOf(fight);
+    answer.timerSeconds = FlightTimerSeconds(fight);
+    answer.chaserCount = ChasersOf(fight, answer.chasers);
+    double const stay = (answer.theirs / 1000.0 / worth) * (answer.theirs / 1000.0 / worth);
+    FlightForecast const forecast = ForecastFlight(JudgedChasers(fight), JudgedSelf(fight), FlightTools{}, 0);
+    answer.cost = forecast.lost;
+    answer.stayEnd = health - stay;
+    answer.leaveEnd = SideLeaveEnd(answer, forecast);
+    answer.ours = StrengthKept(worth, 0, sidePct, RESERVE);
+    if (fight.player)
+        answer.scope = FightScope::Player;
+    else if (fight.helped)
+        answer.scope = FightScope::Helped;
+    else if (fight.instanced)
+        answer.scope = FightScope::Instance;
+    else if (fight.fled)
+        answer.scope = FightScope::Fled;
+    answer.still = StillOf(fight, answer);
+    if (TakesFlight(answer, forecast))
+    {
+        answer.finishing = Finishing(fight);
+        answer.verdict = answer.finishing ? FightVerdict::Stay : FightVerdict::Leave;
+    }
+    return answer;
+}
+
+static_assert(static_cast<std::uint8_t>(spec::CooldownUse::Damage) == COOLDOWN_USE_DAMAGE,
+              "AU22a: the fight's cooldown kind is the table row's CooldownUse");
+
+// AU22a: an entry that counts nothing, the n-th of a cycle through the ways not to count: not ready, not castable,
+// running, held by the rule, a kind other than Damage
+FightCooldown HeldCooldown(std::uint32_t n)
+{
+    FightCooldown cooldown{COOLDOWN_USE_DAMAGE, true, true, false, true};
+    switch (n % 5)
+    {
+        case 0:
+            cooldown.ready = false;
+            break;
+        case 1:
+            cooldown.castable = false;
+            break;
+        case 2:
+            cooldown.running = true;
+            break;
+        case 3:
+            cooldown.presses = false;
+            break;
+        default:
+            cooldown.use = static_cast<std::uint8_t>(spec::CooldownUse::Guard);
+            break;
+    }
+    return cooldown;
+}
+
+// `most`: the entries filled at most, so that counted ones still fit after them
+FightInput WithHeld(FightInput fight, std::uint32_t seed, std::size_t most = FIGHT_COOLDOWNS_MAX)
+{
+    fight.cooldownCount = static_cast<std::uint8_t>(1 + seed % most);
+    for (std::uint8_t i = 0; i < fight.cooldownCount; ++i)
+        fight.cooldowns[i] = HeldCooldown(seed + i);
+    return fight;
+}
+
+FightCooldown const COUNTED_COOLDOWN{COOLDOWN_USE_DAMAGE, true, true, false, true};
+
+FightInput WithCooldown(FightInput fight, FightCooldown const& cooldown)
+{
+    if (fight.cooldownCount < FIGHT_COOLDOWNS_MAX)
+        fight.cooldowns[fight.cooldownCount++] = cooldown;
+    return fight;
+}
+
+// AU51a: a unit beside the bot, drawn: mostly a group member (a worth within the floor and the top, or 0: not
+// known), else another player; alive or dead; fighting, standing by (members only), both or neither
+std::uint32_t RandomHundredths(Generator& generator)
+{
+    return static_cast<std::uint32_t>(
+        std::lround(generator.Range(static_cast<float>(WORTH_FLOOR), static_cast<float>(WORTH_TOP)) * 100.0f));
+}
+
+FightMember RandomMember(Generator& generator)
+{
+    FightMember member;
+    member.inGroup = generator.Next() % 4 != 0;
+    member.worthHundredths = generator.Next() % 6 == 0 ? 0 : RandomHundredths(generator);
+    member.healthPct = generator.Next() % 8 == 0 ? 0.0f : generator.Range(1.0f, 100.0f);
+    member.fights = generator.Next() % 2 == 0;
+    member.standsBy = member.inGroup && generator.Next() % 2 == 0;
+    return member;
+}
+
+// One that counts in nothing: dead, or neither fighting nor standing by
+FightMember IdleMember(Generator& generator)
+{
+    FightMember member = RandomMember(generator);
+    if (generator.Next() % 2)
+        member.healthPct = 0.0f;
+    else
+        member.fights = member.standsBy = false;
+    return member;
+}
+
+template <typename Fight>
+Fight WithMember(Fight fight, FightMember const& member)
+{
+    if (fight.memberCount < FIGHT_MEMBERS_MAX)
+        fight.members[fight.memberCount++] = member;
+    return fight;
+}
+
+// 1 to FIGHT_MEMBERS_MAX idle units, drawn from `seed`
+template <typename Fight>
+Fight WithIdle(Fight fight, std::uint32_t seed)
+{
+    Generator generator;
+    generator.state = seed * 2654435761u | 1u;
+    std::uint32_t const count = 1 + generator.Next() % FIGHT_MEMBERS_MAX;
+    for (std::uint32_t i = 0; i < count; ++i)
+        fight = WithMember(fight, IdleMember(generator));
+    return fight;
+}
+
+// AU22a: the judgements the replays make, each also judged by today's rule, with held entries filled in and (AU51a)
+// with idle units beside the bot
+struct Au22aTwin
+{
+    int judged = 0;
+    int differ = 0;
+};
+Au22aTwin au22aTwin;
+
+// AU23b: the factor of a set with nothing broken, drawn from `seed`
+double WholeGear(std::uint32_t seed)
+{
+    Generator generator;
+    generator.state = seed * 2654435761u | 1u;
+    GearLevelRules::Worn worn;
+    for (GearLevelRules::Slot& slot : worn.slots)
+        slot = {generator.Next() % 5 != 0, generator.Next() % 280, false, false};
+    return GearLevelRules::GearFactor(
+        worn, GearLevelRules::WeaponSlotOf(generator.Next() % 2 == 0, static_cast<std::uint8_t>(seed % 12)));
+}
+
+FightAnswer JudgeTwinned(FightInput const& fight)
+{
+    FightAnswer const answer = JudgeFight(fight);
+    ++au22aTwin.judged;
+    std::uint32_t const seed = static_cast<std::uint32_t>(au22aTwin.judged);
+    FightInput whole = fight;
+    whole.gear = WholeGear(seed);
+    au22aTwin.differ += !(answer == JudgeFightToday(fight)) || !(answer == JudgeFight(whole)) ||
+                        !(answer == JudgeFight(WithHeld(fight, seed))) ||
+                        !(answer == JudgeFight(WithIdle(fight, seed)));
+    return answer;
+}
+
+// AU22a: the stay's worth written out again: the learned worth held, times (1 + g) per counted entry, held at the top
+double Au22aWorth(FightInput const& fight, bool capped = true)
+{
+    double worth = std::clamp(fight.worth, WORTH_FLOOR, WORTH_TOP);
+    for (std::uint8_t i = 0; i < fight.cooldownCount; ++i)
+    {
+        FightCooldown const& cooldown = fight.cooldowns[i];
+        if (cooldown.use == COOLDOWN_USE_DAMAGE && cooldown.ready && cooldown.castable && !cooldown.running &&
+            cooldown.presses)
+            worth *= 1.0 + COOLDOWN_DAMAGE_GAIN;
+    }
+    return capped ? std::min(worth, WORTH_TOP) : worth;
+}
+
+// AU22a: an entry as the caller would read it, `presses` from the cooldown rule itself on drawn facts
+FightCooldown RandomCooldown(Generator& generator)
+{
+    CooldownRules::Facts facts;
+    facts.danger = generator.Range(0.0f, 1.0f);
+    facts.fightS = generator.Range(0.0f, 40.0f);
+    facts.effectMs = (generator.Next() % 4) * 10000;
+    facts.skill = generator.Next() % 100;
+    facts.guid = generator.Next();
+    facts.serial = generator.Next();
+    facts.caution = generator.Range(-1.0f, 1.0f);
+    facts.instance = generator.Next() % 4 == 0;
+    facts.recentHard = generator.Next() % 4 == 0;
+    bool const deadly = generator.Next() % 4 == 0;
+    bool const guarded = generator.Next() % 4 == 0;
+    FightCooldown cooldown;
+    cooldown.use =
+        generator.Next() % 4 == 0 ? static_cast<std::uint8_t>(1 + generator.Next() % 6) : COOLDOWN_USE_DAMAGE;
+    cooldown.ready = generator.Next() % 4 != 0;
+    cooldown.castable = generator.Next() % 4 != 0;
+    cooldown.running = generator.Next() % 4 == 0;
+    cooldown.presses = CooldownRules::Decide(facts, [deadly]() { return deadly; }, [guarded]() { return guarded; }).use;
+    return cooldown;
+}
+
+void ReportAu22a(char const* name, int cases, int counterexamples, std::uint32_t seed)
+{
+    std::printf("au22a invariant %s: %d cases, %d counterexamples (seed %u)\n", name, cases, counterexamples, seed);
+    Check(cases >= INVARIANT_CASES && counterexamples == 0, name);
+}
+
+// AU22a I4 against a judge: an entry that does not count changes nothing; the counterexamples over the draws, and how
+// many of the draws the cooldown rule itself held (else castable, ready and not running)
+int Au22aHeldBreaks(std::function<FightAnswer(FightInput const&)> const& judge, std::uint32_t seed, int& ruleHeld)
+{
+    Generator generator;
+    generator.state = seed;
+    std::uint64_t guid = 22100000;
+    int bad = 0;
+    ruleHeld = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        FightInput const fight = RandomFightInput(generator, guid, 1);
+        FightCooldown const cooldown = RandomCooldown(generator);
+        bool const counts = cooldown.use == COOLDOWN_USE_DAMAGE && cooldown.ready && cooldown.castable &&
+                            !cooldown.running && cooldown.presses;
+        ruleHeld += cooldown.use == COOLDOWN_USE_DAMAGE && cooldown.ready && cooldown.castable && !cooldown.running &&
+                    !cooldown.presses;
+        bad += CooldownCounts(cooldown) != counts;
+        if (!counts)
+            bad += !(judge(WithCooldown(fight, cooldown)) == judge(fight));
+    }
+    return bad;
+}
+
+void TestAu22aCooldowns()
+{
+    constexpr std::uint32_t seed = SEED + 2201;
+    Generator generator;
+    generator.state = seed;
+    std::uint64_t guid = 22000000;
+
+    // I1: no entry, or only held ones, judges as today's rule
+    int bad = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        FightInput const fight = RandomFightInput(generator, guid);
+        FightAnswer const today = JudgeFightToday(fight);
+        FightInput const held = WithHeld(fight, generator.Next());
+        bad += !(JudgeFight(fight) == today) || !(JudgeFight(held) == today) || CountedCooldowns(fight) != 0 ||
+               CountedCooldowns(held) != 0;
+    }
+    ReportAu22a("none: with no cooldown ready (no entry, or entries that count nothing) the judgement equals today's",
+                INVARIANT_CASES, bad, seed);
+
+    // I3: a counted entry never lowers the stay end, raises it below the top, two at least as one; nothing else moves
+    bad = 0;
+    int turned = 0;
+    int raised = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        FightInput const fight = RandomFightInput(generator, guid, 1);
+        FightInput const one =
+            WithCooldown(WithHeld(fight, generator.Next(), FIGHT_COOLDOWNS_MAX - 2), COUNTED_COOLDOWN);
+        FightInput const two = WithCooldown(one, COUNTED_COOLDOWN);
+        FightAnswer const none = JudgeFight(fight);
+        FightAnswer const once = JudgeFight(one);
+        FightAnswer const twice = JudgeFight(two);
+        bool const below = std::clamp(fight.worth, WORTH_FLOOR, WORTH_TOP) < WORTH_TOP;
+        bad += once.stayEnd < none.stayEnd || twice.stayEnd < once.stayEnd;
+        bad += none.theirs > 0 && below && !(once.stayEnd > none.stayEnd);
+        bad += CountedCooldowns(one) != 1 || CountedCooldowns(two) != 2 || CountedCooldowns(fight) != 0;
+        for (FightAnswer const& with : {once, twice})
+        {
+            bad += with.leaveEnd != none.leaveEnd || with.cost != none.cost || with.theirs != none.theirs ||
+                   with.scope != none.scope || with.chasers != none.chasers || with.chaserCount != none.chaserCount ||
+                   with.timerSeconds != none.timerSeconds || with.why != none.why || with.still != none.still;
+            bad += with.verdict == FightVerdict::Leave && none.verdict != FightVerdict::Leave;
+            bad += with.ours < none.ours;
+        }
+        turned += none.verdict == FightVerdict::Leave && once.verdict == FightVerdict::Stay;
+        raised += once.stayEnd > none.stayEnd;
+    }
+    std::printf(
+        "au22a reading: one counted cooldown raised the stay end in %d of %d fights, turned %d leaves to stay\n",
+        raised, INVARIANT_CASES, turned);
+    Check(turned > 0 && raised > 0, "au22a: the draws see a counted cooldown raise the stay end and turn a leave");
+    ReportAu22a(
+        "ready: a counted cooldown never lowers the stay end, raises it below the top, two at least as one; the "
+        "leave end, price, scope and chasers stay; never stay to leave",
+        INVARIANT_CASES, bad, seed);
+
+    // I4: the one predicate; an entry not ready, not castable, running, held by the rule or not Damage counts nothing
+    int ruleHeld = 0;
+    bad = Au22aHeldBreaks([](FightInput const& fight) { return JudgeFight(fight); }, seed + 1, ruleHeld);
+    std::printf("au22a reading: the cooldown rule held %d of %d drawn entries that were otherwise counted\n", ruleHeld,
+                INVARIANT_CASES);
+    Check(ruleHeld > 0, "au22a: the draws reach entries the cooldown rule holds");
+    ReportAu22a(
+        "held: an entry not ready, not castable, running, held by CooldownRules::Decide or not Damage counts "
+        "nothing; one predicate",
+        INVARIANT_CASES, bad, seed + 1);
+
+    // I5: the stay's worth is min(WORTH_TOP, clamp(W) x (1 + g)^n), written out again; never above the top
+    bad = 0;
+    int capped = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        FightInput fight = RandomFightInput(generator, guid);
+        std::uint32_t const entries = generator.Next() % (FIGHT_COOLDOWNS_MAX + 1);
+        for (std::uint32_t k = 0; k < entries; ++k)
+            fight = WithCooldown(fight, generator.Next() % 2 ? COUNTED_COOLDOWN : RandomCooldown(generator));
+        double const worth = Au22aWorth(fight);
+        double const health = static_cast<double>(SidePct(fight.healthPct, fight.petShare, fight.petPct)) / 100.0;
+        FightAnswer const answer = JudgeFight(fight);
+        double const stay = (answer.theirs / 1000.0 / worth) * (answer.theirs / 1000.0 / worth);
+        bad += std::fabs(FoughtWorth(fight) - worth) > 1e-12 || FoughtWorth(fight) > WORTH_TOP ||
+               std::fabs(answer.stayEnd - (health - stay)) > 1e-12 ||
+               answer.ours != StrengthKept(worth, 0, SidePct(fight.healthPct, fight.petShare, fight.petPct), RESERVE);
+        capped += Au22aWorth(fight, false) > WORTH_TOP;
+    }
+    std::printf("au22a reading: %d of %d fights reached the top with their cooldowns\n", capped, INVARIANT_CASES);
+    Check(capped > 0, "au22a: the draws reach the top");
+    ReportAu22a("cap: the stay is fought with min(WORTH_TOP, clamp(W) x (1 + g)^n), and so is `ours`", INVARIANT_CASES,
+                bad, seed);
+
+    // Mutants: each wrong rule is caught by the invariant it breaks
+    auto pressed = [](FightInput fight)
+    {
+        for (FightCooldown& cooldown : fight.cooldowns)
+            cooldown.presses = true;
+        return JudgeFight(fight);
+    };
+    auto unrun = [](FightInput fight)
+    {
+        for (FightCooldown& cooldown : fight.cooldowns)
+            cooldown.running = false;
+        return JudgeFight(fight);
+    };
+    int mutantHeld = 0;
+    int const pressedBreaks = Au22aHeldBreaks(pressed, seed + 1, mutantHeld);
+    int const runningBreaks = Au22aHeldBreaks(unrun, seed + 1, mutantHeld);
+    int uncapped = 0;
+    generator.state = seed + 2;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        FightInput fight = RandomFightInput(generator, guid);
+        for (std::size_t k = 0; k < FIGHT_COOLDOWNS_MAX; ++k)
+            fight = WithCooldown(fight, COUNTED_COOLDOWN);
+        uncapped += Au22aWorth(fight, false) > WORTH_TOP;
+    }
+    std::printf("au22a mutants: counts a held cooldown %d, counts a running one %d, no cap %d counterexamples\n",
+                pressedBreaks, runningBreaks, uncapped);
+    Check(pressedBreaks > 0 && runningBreaks > 0 && uncapped > 0, "au22a: every mutant is caught");
+}
+
+// AU22a: the fled fights (AU3c's file) judged at each row's opening and, where known, at the take, at the floor, the
+// start and the top worth, through JudgeTwinned
+void TestAu22aFled(char const* file)
+{
+    std::vector<WorthRow> rows;
+    if (!ReadWorthRows(file, rows))
+    {
+        Check(false, "au22a replay: tests/data/aw-fights-fled.tsv is read");
+        return;
+    }
+    for (WorthRow const& row : rows)
+        for (double const worth : {WORTH_FLOOR, WORTH_START, WORTH_TOP})
+            for (float const health : {row.hp, row.takePct})
+            {
+                if (health < 0.0f)
+                    continue;
+                FightInput fight;
+                fight.worth = worth;
+                fight.healthPct = health;
+                for (ReplayEnemy const& enemy : row.enemies)
+                {
+                    if (fight.count >= FIGHT_UNITS_MAX)
+                        break;
+                    FightUnit& unit = fight.units[fight.count];
+                    unit.guid = ++fight.count;
+                    unit.levelDiff = static_cast<std::int16_t>(enemy.diff);
+                    unit.rank = enemy.rank;
+                }
+                JudgeTwinned(fight);
+            }
+}
+
+void ReportAu22aTwin(int fights, int multi)
+{
+    int const fled = au22aTwin.judged - fights - multi;
+    std::printf(
+        "au22a replay: %d judgements (aw-fights %d, aw-fights-multi %d, aw-fights-fled %d), %d differ from "
+        "today's rule, with held cooldowns or (au51a) with idle units beside\n",
+        au22aTwin.judged, fights, multi, fled, au22aTwin.differ);
+    Check(fights > 0 && multi > 0 && fled > 0 && au22aTwin.differ == 0,
+          "au22a replay: with no cooldown ready and nobody beside the recorded fights judge exactly as before");
+}
+
+// AU22b (design note 2026-12-22): the leave asks the cooldown rule on the press's facts, except that a fight item use
+// has not sampled yet is asked at the rule's floor length; `owed` names a stay the counted cooldowns make
+CooldownRules::Facts Au22bFacts(Generator& generator, bool sampled, bool& deadly, bool& guarded)
+{
+    CooldownRules::Facts facts;
+    facts.danger = generator.Range(0.0f, 1.0f);
+    facts.fightS =
+        sampled ? generator.Range(0.001f, 40.0f) : (generator.Next() % 2 ? 0.0f : -generator.Range(0.0f, 5.0f));
+    facts.effectMs = (generator.Next() % 5) * 10000;
+    facts.skill = generator.Next() % 100;
+    facts.guid = generator.Next();
+    facts.serial = generator.Next();
+    facts.caution = generator.Range(-1.0f, 1.0f);
+    facts.instance = generator.Next() % 4 == 0;
+    facts.recentHard = generator.Next() % 4 == 0;
+    deadly = generator.Next() % 4 == 0;
+    guarded = generator.Next() % 4 == 0;
+    return facts;
+}
+
+void ReportAu22b(char const* name, int cases, int counterexamples, std::uint32_t seed)
+{
+    std::printf("au22b invariant %s: %d cases, %d counterexamples (seed %u)\n", name, cases, counterexamples, seed);
+    Check(cases >= INVARIANT_CASES && counterexamples == 0, name);
+}
+
+void TestAu22bLeave()
+{
+    constexpr std::uint32_t seed = SEED + 2202;
+    Generator generator;
+    generator.state = seed;
+    using CooldownRules::Facts;
+    using CooldownRules::Result;
+    auto same = [](Result const& a, Result const& b) { return a.use == b.use && a.reason == b.reason; };
+    auto press = [](Facts const& facts, bool deadly, bool guarded)
+    { return CooldownRules::Decide(facts, [deadly]() { return deadly; }, [guarded]() { return guarded; }); };
+    auto leave = [](Facts const& facts, bool deadly, bool guarded)
+    { return CooldownRules::DecideForLeave(facts, [deadly]() { return deadly; }, [guarded]() { return guarded; }); };
+
+    // I1: a sampled fight: the leave's answer is the press's
+    int bad = 0;
+    int shortHeld = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        bool deadly = false;
+        bool guarded = false;
+        Facts const facts = Au22bFacts(generator, true, deadly, guarded);
+        Result const pressed = press(facts, deadly, guarded);
+        bad += !same(leave(facts, deadly, guarded), pressed);
+        shortHeld += pressed.reason == CooldownRules::Reason::Short;
+    }
+    Check(shortHeld > 0, "au22b: the draws reach sampled fights the rule holds as short");
+    ReportAu22b("sampled: for fightS > 0 the leave's answer is CooldownRules::Decide's on the same facts",
+                INVARIANT_CASES, bad, seed);
+
+    // I2 (rule 3'): an unsampled fight is asked as the shortest hard fight the rule presses in, Decide at
+    // FloorS(effectMs) and danger 1: Hard (use) exactly when the target is not guarded, else Guarded (hold), for every
+    // skill, caution, serial and place; with a search over the effect's length
+    bad = 0;
+    int cases = 0;
+    int todayShort = 0;
+    int halfShort = 0;
+    int round2Instance = 0;
+    int round2RecentHard = 0;
+    int round2Deadly = 0;
+    auto hardOrGuarded = [](Result const& asked, bool guarded)
+    {
+        return guarded ? !asked.use && asked.reason == CooldownRules::Reason::Guarded
+                       : asked.use && asked.reason == CooldownRules::Reason::Hard;
+    };
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        bool deadly = false;
+        bool guarded = false;
+        Facts const facts = Au22bFacts(generator, false, deadly, guarded);
+        Facts filled = facts;
+        filled.fightS = CooldownRules::FloorS(facts.effectMs);
+        filled.danger = 1.0f;
+        Result const asked = leave(facts, deadly, guarded);
+        bad += !same(asked, press(filled, deadly, guarded)) || !hardOrGuarded(asked, guarded);
+        todayShort += press(facts, deadly, guarded).reason == CooldownRules::Reason::Short;
+        Facts half = filled;
+        half.fightS = filled.fightS / 2.0f;
+        halfShort += press(half, deadly, guarded).reason == CooldownRules::Reason::Short;
+        // mutant: the round-2 rule, the length filled and the danger left as an unsampled fight has it (0)
+        Facts round2 = filled;
+        round2.danger = 0.0f;
+        Result const old = press(round2, deadly, guarded);
+        if (!hardOrGuarded(old, guarded))
+        {
+            round2Instance += old.reason == CooldownRules::Reason::Instance;
+            round2RecentHard += old.reason == CooldownRules::Reason::RecentHard;
+            round2Deadly += old.reason == CooldownRules::Reason::Deadly;
+        }
+        ++cases;
+    }
+    for (std::uint32_t effectMs = 0; effectMs <= 120000; effectMs += 250)
+        for (float const fightS : {0.0f, -0.5f, -30.0f})
+        {
+            Facts facts;
+            facts.effectMs = effectMs;
+            facts.fightS = fightS;
+            bad += !hardOrGuarded(leave(facts, false, false), false) || !hardOrGuarded(leave(facts, true, true), true);
+            ++cases;
+        }
+    ReportAu22b("unsampled: for fightS <= 0 the leave asks Decide at FloorS(effectMs), danger 1: Hard or Guarded",
+                cases, bad, seed);
+
+    // I3, I4: with nothing counted `owed` is false and the answer today's; `owed` implies stay and a leave without the
+    // cooldowns, and changes nothing else of the answer
+    std::uint64_t guid = 22200000;
+    int none = 0;
+    int owedSeen = 0;
+    int mutantOwed = 0;
+    bad = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        FightInput const fight = RandomFightInput(generator, guid, 1);
+        FightInput const held = WithHeld(fight, generator.Next(), FIGHT_COOLDOWNS_MAX - 2);
+        none += JudgeFight(held).owed || !(JudgeFight(held) == JudgeFightToday(fight));
+        FightInput counted = WithCooldown(held, COUNTED_COOLDOWN);
+        if (generator.Next() % 2)
+            counted = WithCooldown(counted, COUNTED_COOLDOWN);
+        FightInput bare = counted;
+        bare.cooldownCount = 0;
+        FightAnswer const answer = JudgeFight(counted);
+        FightAnswer const plain = JudgeFightPlain(counted);
+        FightAnswer unnamed = answer;
+        unnamed.owed = false;
+        bool const leaves = JudgeFight(bare).verdict == FightVerdict::Leave;
+        bool const expected = plain.verdict == FightVerdict::Stay && plain.scope == FightScope::Judged &&
+                              !plain.finishing && CountedCooldowns(counted) > 0 && leaves;
+        bad += !(unnamed == plain) || answer.owed != expected;
+        bad += answer.owed && (answer.verdict != FightVerdict::Stay || !leaves);
+        owedSeen += answer.owed;
+        // mutant: owed for any stay with a counted cooldown
+        mutantOwed += plain.verdict == FightVerdict::Stay && CountedCooldowns(counted) > 0 && !leaves;
+    }
+    std::printf("au22b reading: %d of %d fights with a counted cooldown stay owed to it\n", owedSeen, INVARIANT_CASES);
+    Check(owedSeen > 0, "au22b: the draws reach a stay owed to the cooldowns");
+    ReportAu22b("none: with no cooldown counted `owed` is false and the judgement equals today's", INVARIANT_CASES,
+                none, seed);
+    ReportAu22b("owed: `owed` implies stay and a leave without the cooldowns, and changes nothing else",
+                INVARIANT_CASES, bad, seed);
+
+    std::printf(
+        "au22b mutants: the press's Decide for an unsampled fight %d, half the floor %d, owed for any counted "
+        "stay %d, the round-2 rule (danger left 0) on instance %d, recent hard %d, deadly %d counterexamples\n",
+        todayShort, halfShort, mutantOwed, round2Instance, round2RecentHard, round2Deadly);
+    Check(todayShort > 0 && halfShort > 0 && mutantOwed > 0 && round2Instance > 0 && round2RecentHard > 0 &&
+              round2Deadly > 0,
+          "au22b: every mutant is caught");
+}
+
+// AU51a (§3.9; the formula note of 2026-12-22, which settled the brief's Unclear 1): the side's strength in the leave
+// and the credit of a grouped fight. A unit's strength squared at its health is e = W^2 h (StrengthOf's W h^0.5).
+// Judgement: A = the sum of e over the bot (FoughtWorth, the side's health), the units that fight and the members that
+// stand by; the stay is (T / W)^2 e_0 / A, so every unit of one side ends at h (1 - T^2 / A). Credit: the bot's share
+// sigma = e_0 / the sum of e over the bot (learned worth, start health) and the units that fought; won F^2 sigma, lost
+// min(max(0, (F^2 - T^2) sigma), W^2 cost). With nobody beside, both are the rules before, bit for bit
+
+// Learned and LearnsFrom before AU51a (9edc1d6e5), written out again: the lone lesson's reference
+Worth Au51aLearnedToday(Worth const& worth, FightLesson const& fight)
+{
+    bool learns = fight.closed && !fight.beside && fight.enemies > 0 && fight.creaturesOnly;
+    if (learns)
+        learns = Lost(fight) ? LossCost(fight) >= LOSS_COST_MIN
+                             : fight.startPct >= LEARN_FROM_PCT && fight.lowestPct >= 0.0f;
+    if (!learns)
+        return worth;
+    double const w = WorthOf(worth);
+    double const f = static_cast<double>(fight.strength) / 1000.0;
+    double cost = 0.0;
+    double beaten = f * f;
+    if (Lost(fight))
+    {
+        double const t = fight.fled ? static_cast<double>(fight.still) / 1000.0 : 0.0;
+        cost = LossCost(fight);
+        beaten = std::min(std::max(0.0, f * f - t * t), w * w * cost);
+    }
+    else
+    {
+        double const start = std::clamp(static_cast<double>(fight.startPct), 0.0, 100.0) / 100.0;
+        double const lowest = std::clamp(static_cast<double>(fight.lowestPct), 0.0, 100.0) / 100.0;
+        cost = std::max(0.0, start - lowest);
+    }
+    Worth next;
+    next.beaten = WORTH_DECAY * worth.beaten + beaten;
+    next.spent = WORTH_DECAY * worth.spent + cost;
+    return next;
+}
+
+void ReportAu51a(char const* name, int cases, int counterexamples, std::uint32_t seed)
+{
+    std::printf("au51a invariant %s: %d cases, %d counterexamples (seed %u)\n", name, cases, counterexamples, seed);
+    Check(cases >= INVARIANT_CASES && counterexamples == 0, name);
+}
+
+// A unit's worth as the bot: a member's (MemberWorth), another player's
+double Au51aWorthOf(FightMember const& unit)
+{
+    return unit.inGroup ? MemberWorth(unit.worthHundredths) : STRENGTH.otherPlayer;
+}
+
+// Sums holding the worth `w` exactly (beaten w^2 over spent 1)
+Worth WorthAt(double w)
+{
+    Worth worth;
+    worth.beaten = w * w;
+    worth.spent = 1.0;
+    return worth;
+}
+
+// A side of 2 to 5 units at 1 to 100 % health, the first fighting, each other one fighting or not
+std::vector<FightMember> RandomSide(Generator& generator)
+{
+    std::vector<FightMember> side(2 + generator.Next() % 4);
+    for (FightMember& unit : side)
+    {
+        unit = RandomMember(generator);
+        unit.healthPct = generator.Range(1.0f, 100.0f);
+        unit.worthHundredths = RandomHundredths(generator);
+    }
+    side[0].fights = true;
+    return side;
+}
+
+// The fight as unit k of `side` judges it: k is the bot, at its worth and health with no pet and no cooldown, the
+// others beside it
+FightInput Rotated(FightInput fight, std::vector<FightMember> const& side, std::size_t k)
+{
+    fight.worth = Au51aWorthOf(side[k]);
+    fight.healthPct = side[k].healthPct;
+    fight.petShare = 0.0f;
+    fight.petPct = 0.0f;
+    fight.cooldownCount = 0;
+    fight.memberCount = 0;
+    for (std::size_t j = 0; j < side.size(); ++j)
+        if (j != k)
+            fight = WithMember(fight, side[j]);
+    return fight;
+}
+
+// And its lesson: `lesson` at k's start health with the others beside it
+FightLesson RotatedLesson(FightLesson lesson, std::vector<FightMember> const& side, std::size_t k)
+{
+    lesson.startPct = side[k].healthPct;
+    lesson.memberCount = 0;
+    for (std::size_t j = 0; j < side.size(); ++j)
+        if (j != k)
+            lesson = WithMember(lesson, side[j]);
+    return lesson;
+}
+
+void TestAu51aSide()
+{
+    constexpr std::uint32_t seed = SEED + 5101;
+    Generator generator;
+    generator.state = seed;
+    std::uint64_t guid = 51000000;
+    auto health = [](FightInput const& fight)
+    { return static_cast<double>(SidePct(fight.healthPct, fight.petShare, fight.petPct)) / 100.0; };
+
+    // I1: nobody beside (no unit, or only idle ones): the judgement and the lesson are the rules before, bit for bit;
+    // the plan's literal "h - (T / W)^2 / h" would not be
+    int bad = 0;
+    int literal = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        FightInput const fight = RandomFightInput(generator, guid);
+        FightAnswer const today = JudgeFightToday(fight);
+        bad += !(JudgeFight(fight) == today) || !(JudgeFight(WithIdle(fight, generator.Next())) == today);
+        double const w = std::clamp(fight.worth, WORTH_FLOOR, WORTH_TOP);
+        double const h = health(fight);
+        literal +=
+            today.theirs > 0 && h < 1.0 &&
+            std::fabs((h - (today.theirs / 1000.0 / w) * (today.theirs / 1000.0 / w) / h) - today.stayEnd) > 1e-12;
+        Worth const state = RandomState(generator);
+        FightLesson lesson = generator.Next() % 2 ? RandomLesson(generator) : RandomLoss(generator);
+        FightMember stood = RandomMember(generator);
+        stood.fights = false;
+        Worth const before = Au51aLearnedToday(state, lesson);
+        bad += !SameWorth(Learned(state, lesson), before) ||
+               !SameWorth(Learned(state, WithIdle(lesson, generator.Next())), before) ||
+               !SameWorth(Learned(state, WithMember(lesson, stood)), before) || LessonShare(state, lesson) != 1.0;
+    }
+    ReportAu51a("lone: with nobody beside the judgement and the lesson equal the rules before, bit for bit",
+                INVARIANT_CASES, bad, seed);
+    Check(literal > 0, "au51a mutant: the plan's literal h - (T / W)^2 / h is caught by the lone invariant");
+
+    // I2: one side judged by each of its units in turn ends each at the same share of its health, 1 - T^2 / A; the
+    // brief's proposal (the bot's own term W^2, unweighted by its health) is caught
+    bad = 0;
+    int unweighted = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        FightInput const fight = RandomFightInput(generator, guid, 1);
+        std::vector<FightMember> side = RandomSide(generator);
+        for (FightMember& unit : side)
+            unit.fights = true;
+        double first = 0.0;
+        double firstMutant = 0.0;
+        for (std::size_t k = 0; k < side.size(); ++k)
+        {
+            FightInput const rotated = Rotated(fight, side, k);
+            FightAnswer const answer = JudgeFight(rotated);
+            double const h = health(rotated);
+            double const ratio = answer.stayEnd / h;
+            double const w = Au51aWorthOf(side[k]);
+            double others = 0.0;
+            for (std::uint8_t j = 0; j < rotated.memberCount; ++j)
+                others += MemberTerm(rotated.members[j]);
+            double const t = answer.theirs / 1000.0;
+            double const mutant = (h - (t / w) * (t / w) * (w * w / (w * w + others))) / h;
+            if (k == 0)
+            {
+                first = ratio;
+                firstMutant = mutant;
+            }
+            // relative: 1 - T^2 / A reaches thousands against a strong pull
+            bad += std::fabs(ratio - first) > 1e-12 * std::max(1.0, std::fabs(first)) || answer.stayEnd > h;
+            unweighted += std::fabs(mutant - firstMutant) > 1e-12 * std::max(1.0, std::fabs(firstMutant));
+        }
+    }
+    ReportAu51a("symmetry: each unit of one side, judging it, ends at the same share of its health", INVARIANT_CASES,
+                bad, seed);
+    Check(unweighted > 0, "au51a mutant: the bot's own term unweighted by its health is caught by the symmetry");
+
+    // I3, I4: a unit that fights (a member at its worth, another player at otherPlayer) never lowers the stay end and
+    // raises it when there is a price, a stronger one more; a dead or idle one adds exactly nothing; the end never
+    // passes the bot's own health; nothing but the stay end moves, and never stay to leave
+    bad = 0;
+    int turned = 0;
+    int leaves = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        FightInput fight = RandomFightInput(generator, guid, 1);
+        std::uint32_t const already = generator.Next() % 4;
+        for (std::uint32_t k = 0; k < already; ++k)
+            fight = WithMember(fight, RandomMember(generator));
+        fight.helped = false;
+        FightMember add = RandomMember(generator);
+        add.fights = !add.inGroup || generator.Next() % 3 != 0;
+        add.standsBy = add.inGroup && !add.fights;
+        add.healthPct = generator.Range(1.0f, 50.0f);
+        FightMember stronger = add;
+        stronger.healthPct = add.healthPct + generator.Range(1.0f, 50.0f);
+        FightMember dead = add;
+        dead.healthPct = 0.0f;
+        FightMember idle = add;
+        idle.fights = idle.standsBy = false;
+        FightAnswer const base = JudgeFight(fight);
+        FightAnswer const with = JudgeFight(WithMember(fight, add));
+        FightAnswer const more = JudgeFight(WithMember(fight, stronger));
+        double const h = health(fight);
+        bad += with.stayEnd < base.stayEnd || more.stayEnd < with.stayEnd;
+        bad += base.theirs > 0 && (!(with.stayEnd > base.stayEnd) || !(more.stayEnd > with.stayEnd));
+        bad += !(JudgeFight(WithMember(fight, dead)) == base) || !(JudgeFight(WithMember(fight, idle)) == base);
+        for (FightAnswer const& answer : {base, with, more})
+            bad += answer.stayEnd > h;
+        for (FightAnswer const& answer : {with, more})
+        {
+            bad += answer.leaveEnd != base.leaveEnd || answer.cost != base.cost || answer.theirs != base.theirs ||
+                   answer.scope != base.scope || answer.chasers != base.chasers || answer.ours != base.ours ||
+                   answer.timerSeconds != base.timerSeconds || answer.still != base.still;
+            bad += answer.verdict == FightVerdict::Leave && base.verdict != FightVerdict::Leave;
+        }
+        turned += base.verdict == FightVerdict::Leave && with.verdict == FightVerdict::Stay;
+        leaves += with.verdict == FightVerdict::Leave;
+    }
+    std::printf("au51a reading: a unit beside turned %d of %d leaves to stay; %d fights with one beside still left\n",
+                turned, INVARIANT_CASES, leaves);
+    Check(turned > 0 && leaves > 0,
+          "au51a: the draws see a unit beside turn a leave, and a bot with a known ally beside still leave");
+    ReportAu51a(
+        "help: a unit beside never lowers the stay end, raises it, a stronger more, a dead or idle one "
+        "nothing; the end stays at or below the bot's health; never stay to leave",
+        INVARIANT_CASES, bad, seed);
+
+    // I5: no credit is created: over one side, the shares of the units that fought sum to 1; the members' F_i^2 sum
+    // to F^2 at most, exactly with no other player among them. Mutants: credited whole to each, a member counted twice
+    bad = 0;
+    int whole = 0;
+    int twice = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        std::vector<FightMember> const side = RandomSide(generator);
+        FightLesson const lesson = Lesson(1 + generator.Next() % 8000, 100.0f, generator.Range(0.0f, 90.0f));
+        double const f = lesson.strength / 1000.0;
+        double sum = 0.0;
+        double members = 0.0;
+        double doubled = 0.0;
+        int credited = 0;
+        bool other = false;
+        for (std::size_t k = 0; k < side.size(); ++k)
+        {
+            if (!side[k].fights)
+                continue;
+            FightLesson const rotated = RotatedLesson(lesson, side, k);
+            Worth const state = WorthAt(Au51aWorthOf(side[k]));
+            double const share = LessonShare(state, rotated);
+            sum += share;
+            ++credited;
+            other = other || !side[k].inGroup;
+            if (side[k].inGroup)
+            {
+                members += f * f * share;
+                if (rotated.startPct >= LEARN_FROM_PCT)
+                    bad += std::fabs((Learned(state, rotated).beaten - WORTH_DECAY * state.beaten) - f * f * share) >
+                           1e-9 * std::max(1.0, f * f);
+            }
+            doubled += LessonShare(state, WithMember(rotated, side[(k + 1) % side.size()]));
+        }
+        bad += std::fabs(sum - 1.0) > 1e-12 || members > f * f * (1.0 + 1e-12) ||
+               (!other && std::fabs(members - f * f) > 1e-12 * std::max(1.0, f * f));
+        whole += credited > 1 && std::fabs(credited - 1.0) > 1e-12;
+        twice += std::fabs(doubled - 1.0) > 1e-12;
+    }
+    ReportAu51a("credit: the shares of the units that fought sum to 1, the members' F_i^2 to F^2 at most",
+                INVARIANT_CASES, bad, seed);
+    std::printf("au51a mutants: credited whole to each %d, a member counted twice %d counterexamples\n", whole, twice);
+    Check(whole > 0 && twice > 0, "au51a mutants: whole credit to each and a member counted twice are caught");
+
+    // I6: two equal bots at equal health each learn against F^2 / 2
+    bad = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        std::uint32_t const hundredths = RandomHundredths(generator);
+        float const pct = generator.Range(90.0f, 100.0f);
+        FightLesson const lesson = WithMember(Lesson(1 + generator.Next() % 8000, pct, generator.Range(0.0f, pct)),
+                                              FightMember{hundredths, pct, true, true, false});
+        Worth const state = WorthAt(MemberWorth(hundredths));
+        double const f = lesson.strength / 1000.0;
+        bad += std::fabs(LessonShare(state, lesson) - 0.5) > 1e-12 ||
+               std::fabs((Learned(state, lesson).beaten - WORTH_DECAY * state.beaten) - f * f / 2.0) >
+                   1e-9 * std::max(1.0, f * f);
+    }
+    ReportAu51a("pair: two equal bots at equal health each learn against F^2 / 2", INVARIANT_CASES, bad, seed);
+
+    // I7 (AU3c's I2 and I1, per member): a fight spent as the side's strength predicts, c_k = h_k F^2 / A won or
+    // h_k (F^2 - T^2) / A lost, leaves each member's worth where it was, at unequal healths (within 1e-6: the lesson
+    // holds its healths in float percent); a loss never raises a worth. The brief's credit over the unweighted W^2 is
+    // caught
+    bad = 0;
+    int checked = 0;
+    int plain = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        std::vector<FightMember> side = RandomSide(generator);
+        for (FightMember& unit : side)
+            unit.fights = true;
+        double sum = 0.0;
+        double squares = 0.0;
+        for (FightMember const& unit : side)
+        {
+            sum += MemberTerm(unit);
+            squares += Au51aWorthOf(unit) * Au51aWorthOf(unit);
+        }
+        std::uint32_t const strength = std::max<std::uint32_t>(
+            1, static_cast<std::uint32_t>(
+                   std::lround(1000.0 * std::sqrt(static_cast<double>(generator.Range(0.1f, 0.9f)) * sum))));
+        double const f = strength / 1000.0;
+        std::uint32_t const still = static_cast<std::uint32_t>(
+            std::lround(1000.0 * f * std::sqrt(static_cast<double>(generator.Range(0.0f, 0.9f)))));
+        double const t = still / 1000.0;
+        for (std::size_t k = 0; k < side.size(); ++k)
+        {
+            if (!side[k].inGroup)
+                continue;
+            double const w = Au51aWorthOf(side[k]);
+            double const h = side[k].healthPct / 100.0;
+            Worth const state = WorthAt(w);
+            double const won = h * f * f / sum;
+            FightLesson wonLesson = Lesson(strength, side[k].healthPct, side[k].healthPct - 100.0f * won);
+            wonLesson = RotatedLesson(wonLesson, side, k);
+            if (LearnsFrom(wonLesson))
+            {
+                ++checked;
+                bad += std::fabs(WorthOf(Learned(state, wonLesson)) - w) > 1e-6 * w;
+                double const share = w * w / squares;
+                double const mutant = std::sqrt((WORTH_DECAY * w * w + f * f * share) / (WORTH_DECAY + won));
+                plain += std::fabs(mutant - w) > 1e-6 * w;
+            }
+            double const lost = h * (f * f - t * t) / sum;
+            FightLesson lostLesson = Lesson(strength, side[k].healthPct, 0.0f);
+            lostLesson.fled = true;
+            lostLesson.still = still;
+            lostLesson.takePct = side[k].healthPct - 100.0f * static_cast<float>(lost);
+            lostLesson = RotatedLesson(lostLesson, side, k);
+            if (LearnsFrom(lostLesson))
+            {
+                ++checked;
+                bad += std::fabs(WorthOf(Learned(state, lostLesson)) - w) > 1e-6 * w;
+            }
+        }
+        Worth const state = RandomState(generator);
+        FightLesson loss = RandomLoss(generator);
+        std::uint32_t const beside = 1 + generator.Next() % 4;
+        for (std::uint32_t k = 0; k < beside; ++k)
+            loss = WithMember(loss, RandomMember(generator));
+        bad += WorthOf(Learned(state, loss)) > WorthOf(state) + 1e-12;
+    }
+    std::printf("au51a reading: %d member lessons spent as predicted; the unweighted credit moved %d of them\n",
+                checked, plain);
+    Check(checked > INVARIANT_CASES && plain > 0,
+          "au51a: the draws reach member lessons, and the unweighted credit mutant is caught");
+    ReportAu51a("predicted: a fight spent as the side predicts leaves each member's worth; a loss never raises one",
+                INVARIANT_CASES, bad, seed);
+
+    // I8: a member that stands by counts in the judgement and not in the credit; an ally of unknown strength
+    // (`helped`) keeps the scope; a fight in an instance and one with a player among the enemies teach nothing
+    bad = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        FightInput fight = RandomFightInput(generator, guid, 1);
+        fight.helped = false;
+        FightMember stood = RandomMember(generator);
+        stood.inGroup = true;
+        stood.fights = false;
+        stood.standsBy = true;
+        stood.healthPct = generator.Range(1.0f, 100.0f);
+        FightAnswer const lone = JudgeFight(fight);
+        FightAnswer const beside = JudgeFight(WithMember(fight, stood));
+        bad += lone.theirs > 0 && !(beside.stayEnd > lone.stayEnd);
+        FightInput helped = WithMember(fight, stood);
+        helped.helped = true;
+        FightAnswer const unknown = JudgeFight(helped);
+        bad += !fight.player && (unknown.scope != FightScope::Helped || unknown.verdict == FightVerdict::Leave);
+        Worth const state = RandomState(generator);
+        FightLesson lesson = generator.Next() % 2 ? RandomLesson(generator) : RandomLoss(generator);
+        bad += !SameWorth(Learned(state, WithMember(lesson, stood)), Learned(state, lesson));
+        lesson.beside = false;
+        lesson.creaturesOnly = true;
+        FightMember fought = stood;
+        fought.fights = true;
+        FightLesson grouped = WithMember(lesson, fought);
+        grouped.beside = false;
+        FightLesson instanced = grouped;
+        instanced.instanced = true;
+        FightLesson player = grouped;
+        player.creaturesOnly = false;
+        bad += LearnsFrom(instanced) || LearnsFrom(player) || !SameWorth(Learned(state, instanced), state) ||
+               !SameWorth(Learned(state, player), state);
+        bad += LearnsFrom(grouped) != LearnsFrom(lesson);
+    }
+    FightLesson const won = WithMember(Lesson(2000, 100.0f, 60.0f), FightMember{300, 100.0f, true, true, false});
+    FightLesson instancedWon = won;
+    instancedWon.instanced = true;
+    bad += std::strcmp(LessonWord(won, false, false, false), "learned") != 0 ||
+           std::strcmp(LessonWord(instancedWon, false, false, false), "instance") != 0;
+    ReportAu51a(
+        "sets: standing by counts in the judgement, not the credit; unknown help keeps the scope; an instance "
+        "and a player teach nothing",
+        INVARIANT_CASES, bad, seed);
+}
+
+// AU51a over the recorded fights (aw-fights.tsv, aw-fights-fled.tsv), each bot's fights in time order: every lesson
+// as the rows record it (nobody beside: the members only as `beside`) learns as before, bit for bit. Grouped rows (a
+// member in the scene) are counted apart: judged with the members at the prior worth and full health, and taught
+// with them, against the rules before (helped: never left; beside: never learned)
+void TestAu51aReplay(char const* file, char const* fledFile)
+{
+    int lessons = 0;
+    int differ = 0;
+    int grouped = 0;
+    int leaveNow = 0;
+    int raised = 0;
+    int learnNow = 0;
+    for (char const* path : {file, fledFile})
+    {
+        std::vector<WorthRow> rows;
+        if (!ReadWorthRows(path, rows))
+        {
+            Check(false, "au51a replay: the recorded-fight files are read");
+            return;
+        }
+        std::stable_sort(rows.begin(), rows.end(), [](WorthRow const& a, WorthRow const& b)
+                         { return std::tie(a.segment, a.bot, a.t) < std::tie(b.segment, b.bot, b.t); });
+        Worth now;
+        std::pair<int, long long> who{-1, -1};
+        for (WorthRow const& row : rows)
+        {
+            if (std::make_pair(row.segment, row.bot) != who)
+            {
+                now = Worth{};
+                who = {row.segment, row.bot};
+            }
+            for (bool const sceneOnly : {true, false})
+            {
+                FightLesson lesson = ReplayLesson(row, sceneOnly);
+                lesson.gear = WholeGear(static_cast<std::uint32_t>(++lessons));
+                differ += !SameWorth(Learned(now, lesson), Au51aLearnedToday(now, lesson));
+            }
+            FightLesson const lesson = ReplayLesson(row, true);
+            if (row.members > 0)
+            {
+                ++grouped;
+                FightInput fight;
+                fight.worth = WorthOf(now);
+                fight.healthPct = row.hp;
+                for (ReplayEnemy const& enemy : row.enemies)
+                {
+                    if (fight.count >= FIGHT_UNITS_MAX)
+                        break;
+                    FightUnit& unit = fight.units[fight.count];
+                    unit.guid = ++fight.count;
+                    unit.levelDiff = static_cast<std::int16_t>(enemy.diff);
+                    unit.rank = enemy.rank;
+                }
+                fight.player = !lesson.creaturesOnly;
+                FightInput side = fight;
+                FightLesson taught = lesson;
+                taught.beside = false;
+                for (int k = 0; k < row.members; ++k)
+                {
+                    side = WithMember(side, FightMember{0, 100.0f, true, true, false});
+                    taught = WithMember(taught, FightMember{0, row.hp, true, true, false});
+                }
+                fight.helped = true;
+                FightAnswer const sided = JudgeFight(side);
+                leaveNow += sided.verdict == FightVerdict::Leave;
+                fight.helped = false;
+                raised += sided.stayEnd > JudgeFight(fight).stayEnd;
+                learnNow += LearnsFrom(taught) && !LearnsFrom(lesson);
+            }
+            now = Learned(now, lesson);
+        }
+    }
+    std::printf(
+        "au51a replay: %d lessons, %d differ from the rule before; grouped apart: %d rows with a member in the "
+        "scene, %d would leave now (helped: none did), %d judge a higher stay end, %d lessons learn now\n",
+        lessons, differ, grouped, leaveNow, raised, learnNow);
+    Check(lessons > 0 && differ == 0, "au51a replay: with nobody beside the recorded lessons learn exactly as before");
+}
+
+// AU23b (AU.25): the gear's factor on the worth the bot fights with, and its square out of the lesson. The recorded
+// fights carry it too: JudgeTwinned and TestAu51aReplay judge and teach each with a whole set's factor
+template <typename LearnFn>
+int Au23bPredictedBreaks(LearnFn learn, std::uint32_t seed)
+{
+    Generator generator;
+    generator.state = seed;
+    int bad = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        // A state held at an end is drawn again: its sums are not W's
+        Worth state = RandomState(generator);
+        while (std::fabs(std::sqrt(state.beaten / state.spent) - WorthOf(state)) > 1e-9)
+            state = RandomState(generator);
+        double const w = WorthOf(state);
+        double const gear = generator.Range(static_cast<float>(GearLevelRules::GEAR_FACTOR_FLOOR), 0.99f);
+        // Priced so that the fight costs 6 to 90 % at the worth fought with; every other one beside a member
+        double const cost = generator.Range(0.06f, 0.9f);
+        FightLesson fight = Lesson(0, 100.0f, static_cast<float>(100.0 * (1.0 - cost)));
+        if (i % 2)
+            fight = WithMember(fight, FightMember{RandomHundredths(generator), 100.0f, true, true, false});
+        double side = w * gear * w * gear;
+        for (std::uint8_t k = 0; k < fight.memberCount; ++k)
+            side += MemberTerm(fight.members[k]);
+        fight.strength = static_cast<std::uint32_t>(std::lround(1000.0 * std::sqrt(cost * side)));
+        fight.gear = gear;
+        FightLesson fled = fight;
+        fled.fled = true;
+        fled.takePct = fight.lowestPct;
+        // The strength is whole thousandths, so the worth may move by that rounding
+        double const slack = 2.0 * w / fight.strength;
+        bad +=
+            std::fabs(WorthOf(learn(state, fight)) - w) > slack || std::fabs(WorthOf(learn(state, fled)) - w) > slack;
+    }
+    return bad;
+}
+
+void ReportAu23b(char const* name, int cases, int counterexamples, std::uint32_t seed)
+{
+    std::printf("au23b invariant %s: %d cases, %d counterexamples (seed %u)\n", name, cases, counterexamples, seed);
+    Check(cases >= INVARIANT_CASES && counterexamples == 0, name);
+}
+
+void TestAu23bGear()
+{
+    constexpr std::uint32_t seed = SEED + 232;
+    Generator generator;
+    generator.state = seed;
+    std::uint64_t guid = 1;
+    int whole = 0;
+    int taught = 0;
+    int raises = 0;
+    int below = 0;
+    int clampedAway = 0;
+    int above = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        std::uint32_t const draw = generator.Next();
+        FightInput fight = RandomFightInput(generator, guid, 1);
+        whole += !(JudgeFightToday(fight) ==
+                   [&]
+                   {
+                       FightInput geared = fight;
+                       geared.gear = WholeGear(draw);
+                       return JudgeFight(geared);
+                   }());
+        std::uint32_t const entries = generator.Next() % (FIGHT_COOLDOWNS_MAX + 1);
+        for (std::uint32_t k = 0; k < entries; ++k)
+            fight = WithCooldown(fight, generator.Next() % 2 ? COUNTED_COOLDOWN : RandomCooldown(generator));
+        for (std::uint32_t k = generator.Next() % 3; k > 0; --k)
+            fight = WithMember(fight, RandomMember(generator));
+        fight.gear = WholeGear(draw);
+        whole += FoughtWorth(fight) != Au22aWorth(fight);
+
+        Worth const state = RandomState(generator);
+        FightLesson lesson = generator.Next() % 2 ? RandomLesson(generator) : RandomLoss(generator);
+        lesson.gear = WholeGear(draw);
+        taught += !SameWorth(Learned(state, lesson), Au51aLearnedToday(state, lesson));
+
+        FightInput higher = fight;
+        FightInput lower = fight;
+        higher.gear = generator.Range(static_cast<float>(GearLevelRules::GEAR_FACTOR_FLOOR), 1.0f);
+        lower.gear =
+            generator.Range(static_cast<float>(GearLevelRules::GEAR_FACTOR_FLOOR), static_cast<float>(higher.gear));
+        FightAnswer const high = JudgeFight(higher);
+        FightAnswer const low = JudgeFight(lower);
+        raises += low.stayEnd > high.stayEnd + 1e-12 || low.ours > high.ours;
+        below += std::fabs(FoughtWorth(lower) - Au22aWorth(lower) * lower.gear) > 1e-12;
+        clampedAway += FoughtWorth(lower) < WORTH_FLOOR;
+        lesson.gear = lower.gear;
+        above += Lost(lesson) && WorthOf(Learned(state, lesson)) > WorthOf(state) + 1e-12;
+    }
+    ReportAu23b("whole gear: every judgement and the worth fought with equal the rule before", INVARIANT_CASES, whole,
+                seed);
+    ReportAu23b("whole gear: every lesson equals the rule before", INVARIANT_CASES, taught, seed);
+    ReportAu23b("a lower factor never raises the stay end or `ours`", INVARIANT_CASES, raises, seed);
+    ReportAu23b("the factor applies after the worth's holds", INVARIANT_CASES, below, seed);
+    Check(clampedAway > 0, "au23b: the draws reach worths below the learned worth's floor");
+    ReportAu23b("a fight lost in broken gear never raises the learned worth", INVARIANT_CASES, above, seed);
+    ReportAu23b("a fight in broken gear that went as predicted leaves the learned worth", INVARIANT_CASES,
+                Au23bPredictedBreaks(Learned, seed + 1), seed + 1);
+    int const caught = Au23bPredictedBreaks(
+        [](Worth const& worth, FightLesson fight)
+        {
+            fight.gear = 1.0;
+            return Learned(worth, fight);
+        },
+        seed + 1);
+    Check(caught > 0, "au23b mutant: a lesson that ignores the gear is caught");
+}
+
 // The judgement with the price before AT4a, each unit's strength summed whatever its state, and otherwise as
 // JudgeFight: the replay compares the two prices (AT4b). `before`: also the leave before AT5a (rule (a): the units not
 // taken at the reserve, no margin), as retreat.py judged
@@ -12501,7 +13688,7 @@ FightAnswer RetreatDecide(RetreatRow const& row, double k, float casterPace = 0.
                 fight.x = 5.0f;
             }
         }
-        FightAnswer const answer = summed ? JudgeFightSummed(fight, true) : JudgeFight(fight);
+        FightAnswer const answer = summed ? JudgeFightSummed(fight, true) : JudgeTwinned(fight);
         if (answer.verdict == FightVerdict::Leave)
             return answer;
     }
@@ -15388,7 +16575,7 @@ void TestAt4bReplay(char const* file)
         float const takeHealth = static_cast<float>(std::atof(cells[col[7]].c_str()));
         bool const fled = takeSecs >= 0.0f;
         FightInput const widest = At4Input(enemies, worth, health, 1.0e9f);
-        std::array<double, 2> const stay{JudgeFightSummed(widest).stayEnd, JudgeFight(widest).stayEnd};
+        std::array<double, 2> const stay{JudgeFightSummed(widest).stayEnd, JudgeTwinned(widest).stayEnd};
         dearer += stay[1] < stay[0] - 0.005;
         std::array<bool, 5> const in_set{true, !helped, helped != 0, !helped && cells[col[2]] == "intentional",
                                          !helped && !fled};
@@ -15421,7 +16608,7 @@ void TestAt4bReplay(char const* file)
                                 : how == "reset"  ? 5
                                                   : 6;
         FightInput const at = At4Input(enemies, worth, takeHealth, takeSecs + 0.05f);
-        std::array<double, 2> const atStay{JudgeFightSummed(at).stayEnd, JudgeFight(at).stayEnd};
+        std::array<double, 2> const atStay{JudgeFightSummed(at).stayEnd, JudgeTwinned(at).stayEnd};
         ++flights[helped][end];
         for (std::size_t r = 0; r < rules.size(); ++r)
             refused[helped][r][end] += atStay[isNew[r]] > margins[r];
@@ -15792,7 +16979,7 @@ void TestAt5aReplay(char const* file)
                 if (fight.units[k].healthPct < fight.units[lowest].healthPct)
                     lowest = k;
             fight.target = fight.units[lowest].guid;
-            FightAnswer const answer = JudgeFight(fight);
+            FightAnswer const answer = JudgeTwinned(fight);
             At5Tally& t = tally[m][std::min<std::size_t>(fight.count, 3) - 1];
             std::array<int, 2>& bin = answer.verdict == FightVerdict::Leave ? t.leave
                                       : answer.finishing                    ? t.waits
@@ -16069,6 +17256,220 @@ void TestAt6bGenerated()
     Check(before.forecast > 0 && before.plain > 0, "AT6b mutant: the forecast's end after the take fails its cases");
 }
 
+// AU62a (§3.10): the picture's possible targets. The reference is written apart from the rule: a picture that left an
+// enemy or a neutral out, or holds a player of either of those sides, asks the grid; otherwise every unit of side
+// Enemy or Neither that is neither the bot nor a critter, in the picture's order. inSight and the unit's age are not
+// the rule's (the value checks sight; the stored picture's age is its caller's), so they are drawn and must not matter
+struct Au62aExpect
+{
+    GridReason reason = GridReason::None;
+    std::vector<std::uint64_t> guids;
+};
+
+Au62aExpect Au62aReference(Picture const& picture)
+{
+    Au62aExpect expect;
+    auto const begin = picture.units.begin();
+    auto const end = begin + picture.count;
+    bool const capped = picture.leftOut[static_cast<std::size_t>(Side::Enemy)] != 0 ||
+                        picture.leftOut[static_cast<std::size_t>(Side::Neither)] != 0;
+    bool const player = std::any_of(
+        begin, end, [](Seen const& unit)
+        { return unit.type == UnitType::Player && (unit.side == Side::Enemy || unit.side == Side::Neither); });
+    if (capped || player)
+    {
+        expect.reason = capped ? GridReason::Cap : GridReason::Player;
+        return expect;
+    }
+    for (auto it = begin; it != end; ++it)
+        if ((it->side == Side::Enemy || it->side == Side::Neither) && it->guid != picture.self.guid &&
+            it->creatureType != 8)
+            expect.guids.push_back(it->guid);
+    return expect;
+}
+
+// The rule with one fault each, for the mutants: 0 none, 1 no cap, 2 an ally's leftOut caps, 3 no player reason,
+// 4 an ally player asks too, 5 allies kept, 6 the bot kept, 7 critters kept, 8 the order reversed
+CandidateList Au62aMutant(Picture const& picture, int mutant)
+{
+    CandidateList list;
+    std::uint32_t outside = picture.leftOut[static_cast<std::size_t>(Side::Enemy)] +
+                            picture.leftOut[static_cast<std::size_t>(Side::Neither)];
+    if (mutant == 2)
+        outside += picture.leftOut[static_cast<std::size_t>(Side::Ally)];
+    if (mutant != 1 && outside > 0)
+    {
+        list.askGrid = GridReason::Cap;
+        return list;
+    }
+    for (std::size_t i = 0; i < picture.count && mutant != 3; ++i)
+        if (picture.units[i].type == UnitType::Player && (mutant == 4 || picture.units[i].side != Side::Ally))
+        {
+            list.askGrid = GridReason::Player;
+            return list;
+        }
+    for (std::size_t i = 0; i < picture.count; ++i)
+    {
+        Seen const& unit = picture.units[i];
+        if ((unit.side == Side::Ally && mutant != 5) || (unit.guid == picture.self.guid && mutant != 6) ||
+            (unit.creatureType == CRITTER_TYPE && mutant != 7))
+            continue;
+        list.slots[list.count++] = static_cast<std::uint8_t>(i);
+    }
+    if (mutant == 8)
+        std::reverse(list.slots.begin(), list.slots.begin() + list.count);
+    return list;
+}
+
+// The list's answer as the reference states it: the reason, and the slots' guids in their order
+bool Au62aMatches(Picture const& picture, CandidateList const& list, Au62aExpect const& expect)
+{
+    if (list.askGrid != expect.reason || list.count != expect.guids.size())
+        return false;
+    for (std::size_t i = 0; i < list.count; ++i)
+        if (list.slots[i] >= picture.count || picture.units[list.slots[i]].guid != expect.guids[i])
+            return false;
+    return true;
+}
+
+// A generated picture: counts around 0, 31, 32 and a full array that left units out (33 and more), mixed sides,
+// types, creature types, sight and age; now and then a unit with the bot's own guid
+Picture Au62aDraw(Generator& generator)
+{
+    Picture picture;
+    picture.self.guid = 0x9000;
+    std::uint32_t const shape = generator.Next() % 6;
+    std::size_t count = 0;
+    if (shape == 0)
+        count = 0;
+    else if (shape == 1)
+        count = 31;
+    else if (shape == 2 || shape == 3)
+        count = PICTURE_SIZE;
+    else
+        count = 1 + generator.Next() % 30;
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        Seen& unit = picture.units[i];
+        unit.guid = generator.Next() % 40 == 0 ? picture.self.guid : 0x100 + i;
+        unit.side = static_cast<Side>(generator.Next() % 3);
+        std::uint32_t const type = generator.Next() % 40;
+        unit.type = type == 0 ? UnitType::Player : (type < 4 ? UnitType::Pet : UnitType::Creature);
+        constexpr std::uint32_t TYPES[] = {0, 1, 2, 7, 8, 10, 12};
+        unit.creatureType = TYPES[generator.Next() % 7];
+        unit.inSight = generator.Next() % 2 == 0;
+        unit.ageSeconds = generator.Range(0.0f, 3.0f);
+    }
+    picture.count = static_cast<std::uint8_t>(count);
+    // A full array (shape 3 always, shape 2 never) left units out of one side, two sides or none
+    if (shape == 3)
+    {
+        std::uint32_t const out = generator.Next() % 5;
+        if (out < 3)
+            picture.leftOut[out] = static_cast<std::uint16_t>(1 + generator.Next() % 20);
+        else if (out == 3)
+        {
+            picture.leftOut[static_cast<std::size_t>(Side::Ally)] = 4;
+            picture.leftOut[static_cast<std::size_t>(Side::Neither)] = 1;
+        }
+    }
+    return picture;
+}
+
+void TestAu62aCandidates()
+{
+    // Named: an empty picture asks nothing and lists nothing; a full array that left only allies out is still whole
+    Picture empty;
+    CandidateList const none = Candidates(empty);
+    Check(none.askGrid == GridReason::None && none.count == 0, "AU62a: an empty picture lists nothing, asks no grid");
+    Picture full;
+    full.self.guid = 1;
+    for (std::size_t i = 0; i < PICTURE_SIZE; ++i)
+    {
+        full.units[i].guid = 0x100 + i;
+        full.units[i].side = i % 2 ? Side::Enemy : Side::Ally;
+    }
+    full.count = PICTURE_SIZE;
+    full.leftOut[static_cast<std::size_t>(Side::Ally)] = 7;
+    CandidateList const whole = Candidates(full);
+    Check(whole.askGrid == GridReason::None && whole.count == PICTURE_SIZE / 2 && whole.slots[0] == 1,
+          "AU62a: a full array that left only allies out lists its enemies, in order");
+    full.leftOut[static_cast<std::size_t>(Side::Neither)] = 1;
+    Check(Candidates(full).askGrid == GridReason::Cap && Candidates(full).count == 0,
+          "AU62a: a neutral left out asks the grid (cap), with no list");
+    full.leftOut[static_cast<std::size_t>(Side::Neither)] = 0;
+    full.leftOut[static_cast<std::size_t>(Side::Enemy)] = 1;
+    Check(Candidates(full).askGrid == GridReason::Cap, "AU62a: an enemy left out asks the grid (cap)");
+    // Players: an ally player changes nothing, a player of side Enemy or Neither asks the grid; a pet is listed
+    Picture players;
+    players.self.guid = 1;
+    players.count = 3;
+    players.units[0] = Seen{.guid = 2, .type = UnitType::Player, .side = Side::Ally};
+    players.units[1] = Seen{.guid = 3, .type = UnitType::Pet, .side = Side::Enemy};
+    players.units[2] = Seen{.guid = 4, .type = UnitType::Creature, .side = Side::Neither, .creatureType = 8};
+    CandidateList const pets = Candidates(players);
+    Check(pets.askGrid == GridReason::None && pets.count == 1 && pets.slots[0] == 1,
+          "AU62a: an ally player asks no grid; an enemy pet is listed, a neutral critter is not");
+    players.units[0].side = Side::Neither;
+    Check(Candidates(players).askGrid == GridReason::Player && Candidates(players).count == 0,
+          "AU62a: a neutral player asks the grid (player, AU.13), with no list");
+    players.units[0].side = Side::Enemy;
+    Check(Candidates(players).askGrid == GridReason::Player, "AU62a: an enemy player asks the grid (player)");
+    // Generated: the rule equals the reference; the shapes the plan names are all met
+    Generator generator;
+    generator.state = SEED ^ 0x62A;
+    int wrong = 0;
+    int unordered = 0;
+    std::array<int, static_cast<std::size_t>(GridReason::Count)> reasons{};
+    int empties = 0;
+    int thirtyOnes = 0;
+    int fulls = 0;
+    int listed = 0;
+    for (int i = 0; i < 4000; ++i)
+    {
+        Picture const picture = Au62aDraw(generator);
+        CandidateList const list = Candidates(picture);
+        wrong += Au62aMatches(picture, list, Au62aReference(picture)) ? 0 : 1;
+        for (std::size_t j = 1; j < list.count; ++j)
+            unordered += list.slots[j - 1] < list.slots[j] ? 0 : 1;
+        ++reasons[static_cast<std::size_t>(list.askGrid)];
+        empties += picture.count == 0 ? 1 : 0;
+        thirtyOnes += picture.count == 31 ? 1 : 0;
+        fulls += picture.count == PICTURE_SIZE ? 1 : 0;
+        listed += list.count;
+    }
+    std::printf(
+        "AU62a candidates: 4000 generated pictures (%d empty, %d of 31, %d full), %d answered with %d units, "
+        "%d cap, %d player; %d differ from the reference, %d out of order\n",
+        empties, thirtyOnes, fulls, reasons[0], listed, reasons[1], reasons[2], wrong, unordered);
+    Check(!wrong && !unordered, "AU62a: generated, the list equals the reference filter, in the picture's order");
+    Check(empties > 100 && thirtyOnes > 100 && fulls > 500 && reasons[0] > 1000 && reasons[1] > 200 && reasons[2] > 200,
+          "AU62a: generated, empty, 31 and full pictures, answers, caps and players all reached");
+}
+
+void TestAu62aMutants()
+{
+    char const* const names[] = {
+        "none",        "no cap",       "an ally's leftOut caps", "no player reason", "an ally player asks",
+        "allies kept", "the bot kept", "critters kept",          "order reversed"};
+    std::array<int, 9> broken{};
+    Generator generator;
+    generator.state = SEED ^ 0x62B;
+    for (int i = 0; i < 4000; ++i)
+    {
+        Picture const picture = Au62aDraw(generator);
+        Au62aExpect const expect = Au62aReference(picture);
+        for (int mutant = 0; mutant < 9; ++mutant)
+            broken[mutant] += Au62aMatches(picture, Au62aMutant(picture, mutant), expect) ? 0 : 1;
+    }
+    std::printf("AU62a mutants (counterexamples of 4000):");
+    for (int mutant = 0; mutant < 9; ++mutant)
+        std::printf(" %s %d%s", names[mutant], broken[mutant], mutant < 8 ? "," : "\n");
+    Check(broken[0] == 0, "AU62a mutant harness: the unbroken copy equals the reference");
+    for (int mutant = 1; mutant < 9; ++mutant)
+        Check(broken[mutant] > 0, names[mutant]);
+}
+
 int main(int argc, char** argv)
 {
     TestValues();
@@ -16154,11 +17555,20 @@ int main(int argc, char** argv)
     TestAt4aPrice();
     TestLt1bTrail();
     TestAt61FightTime();
+    TestAu22aCooldowns();
+    TestAu22bLeave();
     TestAw56Replay(argc > 2 ? argv[2] : "tests/data/aw-fights.tsv");
+    int const au22aFights = au22aTwin.judged;
     TestAt4bReplay(argc > 4 ? argv[4] : "tests/data/aw-fights-multi.tsv");
     TestAt5aNamed();
     TestAt5aLeave();
     TestAt5aReplay(argc > 4 ? argv[4] : "tests/data/aw-fights-multi.tsv");
+    int const au22aMulti = au22aTwin.judged - au22aFights;
+    TestAu22aFled(fledFixture.c_str());
+    ReportAu22aTwin(au22aFights, au22aMulti);
+    TestAu51aSide();
+    TestAu51aReplay(fixture.c_str(), fledFixture.c_str());
+    TestAu23bGear();
     TestAt6aNamed();
     TestAt6aGenerated();
     TestAt6bGenerated();
@@ -16191,6 +17601,8 @@ int main(int argc, char** argv)
     TestAs29bGenerated();
     TestAs29bMutants();
     TestAs65();
+    TestAu62aCandidates();
+    TestAu62aMutants();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

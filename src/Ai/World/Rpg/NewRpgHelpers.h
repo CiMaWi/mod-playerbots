@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "ObjectGuid.h"
+#include "TestConstraintTypes.h"
 
 class Object;
 class Player;
@@ -29,6 +30,7 @@ namespace QuestLog
 {
 struct Held;
 struct Record;
+enum class Refusal : std::uint8_t;
 }  // namespace QuestLog
 }  // namespace Planner
 
@@ -92,6 +94,8 @@ public:
     LogAccept(LogAccept const&) = delete;
     LogAccept& operator=(LogAccept const&) = delete;
 
+    // Why the bot takes the quest not, the first reason that holds; None: it takes it
+    Planner::QuestLog::Refusal Refuses(Quest const* quest);
     bool Allows(Quest const* quest);
 
 private:
@@ -117,19 +121,21 @@ bool CanInteractWithQuestGiver(Player* bot, Object* questGiver);
 // covers asks LogAccept (take: the search's, else one of its own), which holds the game's take check (WQ41): a giver
 // offering only takes the one accept refuses is none to seek, and a planned take left open there is no give-up
 // (QuestFail cannot_take is a giver that does not offer it, WQ18c)
-bool HasQuestToAcceptOrReward(Player* bot, WorldObject* object, uint64 constraints = 0, LogAccept* take = nullptr);
+bool HasQuestToAcceptOrReward(Player* bot, WorldObject* object, TestConstraints::Set constraints = 0,
+                              LogAccept* take = nullptr);
 // questing WQ43: whether the reward's items (the choice and the fixed ones) fail only for room: the bags are full for
 // one and the game takes every other (a unique or limited item is no matter of room)
 bool RoomRefusesReward(Player* bot, Quest const* quest, uint32 choice);
 // questing WQ43: whether a ready quest's reward can be had: the game takes it now, or a bot of the living world (on an
 // order or planner-owned, KeepsLogRule) may make the room for it (HandInRoomRules.h; constraints: nodestroy). No bag
 // scan: the room is made at the hand-in itself (NewRpgBaseAction::MakeRoomForHandIn)
-bool HandInRewardable(Player* bot, Quest const* quest, uint32 choice, uint64 constraints);
+bool HandInRewardable(Player* bot, Quest const* quest, uint32 choice, TestConstraints::Set constraints);
 bool IsQuestWorthDoing(Player* bot, Quest const* quest);
 bool IsQuestCapableDoing(Player* bot, Quest const* quest);
 
 // Nearest giver in the new RPG target caches with something to accept or reward, leaving out givers
-// the bot skipped a short time ago (QuestExec::GiverSkipped). A distanceLimit of 0 searches the whole cache.
+// the bot skipped a short time ago (QuestExec::GiverSkipped). With a distanceLimit the giver the bot is on its way to
+// comes first, at any distance (QuestExec::GiverHeld). A distanceLimit of 0 searches the whole cache.
 ObjectGuid FindQuestGiver(PlayerbotAI* botAI, float distanceLimit = 0.0f);
 
 // A shapeshift a spell or an item use is refused in: any form but a stance (SpellInfo::CheckShapeshift; the same

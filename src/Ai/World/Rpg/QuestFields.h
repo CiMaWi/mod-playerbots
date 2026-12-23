@@ -253,8 +253,8 @@ inline std::uint32_t ObjectiveCredits(QuestRecord const& quest)
     return credits;
 }
 
-// Kills and objects from the slot's counters, items at their count less those the bot holds (QS.25); explores and uses
-// at their count
+// Kills and objects from the slot's counters, items at their count less those the bot holds (QS.25); an explored slot
+// has no explore left; other explores and uses at their count
 inline std::uint32_t LeftOf(QuestObjective const& objective, QuestSlot const& slot)
 {
     if ((objective.kind == ObjectiveKind::Kill || objective.kind == ObjectiveKind::Object) && objective.poiIndex >= 0 &&
@@ -263,6 +263,8 @@ inline std::uint32_t LeftOf(QuestObjective const& objective, QuestSlot const& sl
         std::uint32_t const done = slot.counters[static_cast<std::size_t>(objective.poiIndex)];
         return done >= objective.count ? 0 : objective.count - done;
     }
+    if (objective.kind == ObjectiveKind::Explore && slot.explored)
+        return 0;
     std::uint32_t const wanted = std::max<std::uint32_t>(objective.count, 1);
     std::int32_t const item = objective.poiIndex - POI_FIRST_ITEM;
     if (objective.kind != ObjectiveKind::Item || item < 0 || item >= static_cast<std::int32_t>(QUEST_ITEMS))

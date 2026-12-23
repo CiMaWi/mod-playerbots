@@ -185,8 +185,9 @@ private:
 };
 
 // A unit under a control (CF.88): breakable, the core's damage test (Unit::HasBreakableByDamageCrowdControlAura: the
-// take-damage interrupt flag on a confuse, fear, stun, root or transform aura; one under a damage cap fails it);
-// banished, UNIT_STATE_ISOLATED. A unit free of both is free: the attackers scan folds one bit over its units
+// take-damage interrupt flag on a confuse, fear, stun, root or transform aura; one under a damage cap fails it;
+// Hex is read apart, CombatTarget::BreakableAura); banished, UNIT_STATE_ISOLATED. A unit free of both is free: the
+// attackers scan folds one bit over its units
 constexpr bool FreeOfControl(bool breakable, bool banished) { return !breakable && !banished; }
 
 // The control clause of the predicate (CF.88, I-C8): banish always, as it cannot be damaged; a control damage breaks

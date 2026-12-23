@@ -44,6 +44,7 @@
 #include "ObjectMgr.h"
 #include "PerfMonitor.h"
 #include "PlannerBotState.h"
+#include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
 #include "PlannerService.h"
 #include "Player.h"
@@ -52,6 +53,7 @@
 #include "Playerbots.h"
 #include "PvpGearMgr.h"
 #include "QuestDef.h"
+#include "QuestGroupBoard.h"
 #include "QuestIndex.h"
 #include "RouteService.h"
 #include "RpgMemos.h"
@@ -1039,6 +1041,31 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
 
 bool NewRpgStartErrandsAction::Execute(Event /*event*/) { return StartErrand(botAI, {}); }
 
+namespace
+{
+// Groups-2 GR26b (GR.19): a questing member whose stone goes to another continent than its group's stop leaves the
+// group (GroupLeave apart), as a player going home does. A company's stone is its wish's
+void LeaveForStone(PlayerbotAI* botAI)
+{
+    Player* bot = botAI->GetBot();
+    Group const* const group = bot->GetGroup();
+    if (!group)
+        return;
+    std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot);
+    if (!purpose || purpose->kind != GroupPurposeRules::Kind::Questing)
+        return;
+    char const* const cause =
+        QuestGroupBoard::Instance().LeavesApart(bot->GetGUID().GetRawValue(), bot->m_homebindMapId);
+    if (!cause)
+        return;
+    uint32 const id = group->GetGUID().GetCounter();
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QGroup, "leave", cause, 0.0f,
+                       {{Planner::Goals::KindWord(Planner::Goals::GoalKind::Errand), 0.0f}}, id);
+    LOG_INFO("playerbots", "Quest group: {} leaves {} ({})", bot->GetName(), id, cause);
+    botAI->LeaveOrDisbandGroup(cause);
+}
+}  // namespace
+
 bool NewRpgInternal::StartSickHearth(PlayerbotAI* botAI, char const* word, bool bound)
 {
     constexpr uint32 HEARTHSTONE_SPELL = 8690;  // the stone's spell (NewRpgBaseAction.cpp's HEARTHSTONE_CAST_SPELL)
@@ -1050,8 +1077,9 @@ bool NewRpgInternal::StartSickHearth(PlayerbotAI* botAI, char const* word, bool 
     bool const sick = bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS);
     bool const handedOver = sick ? WorldTravel::SickErrandOpen(botAI) : bound;
     if (!handedOver || !TestConstraints::HearthAllowed(botAI->testConstraints) ||
-        !bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1, false) || bot->GetSpellHistory()->HasCooldown(HEARTHSTONE_SPELL) ||
-        bot->IsInCombat() || bot->IsFlying() || bot->IsInFlight() || bot->IsNonMeleeSpellCast(false) ||
+        !bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1, false) ||
+        bot->GetSpellHistory()->HasCooldown(HEARTHSTONE_SPELL) || bot->IsInCombat() || bot->IsFlying() ||
+        bot->IsInFlight() || bot->IsNonMeleeSpellCast(false) ||
         (!bound && GroupPurposeMgr::Instance().HoldsErrands(bot)) || bot->GetMap()->Instanceable())
         return false;
     Unit::AuraEffectList const& mounts = bot->GetAuraEffectsByType(SPELL_AURA_MOUNTED);
@@ -1070,6 +1098,9 @@ bool NewRpgInternal::StartSickHearth(PlayerbotAI* botAI, char const* word, bool 
                            static_cast<float>(Planner::Goals::GoalKind::Errand));
         return false;
     }
+    // Only once the stone is in use: a refused use leaves the bot where it is, in its group. The leave is the session's
+    // next packet, long before the cast ends
+    LeaveForStone(botAI);
     // The cast runs in a rest that ends at the bind (GoalApply::PlannedEnd, hearth_bind); the bot stands while it casts
     RpgStatus::Start(botAI, NewRpgInfo::Rest{}, word);
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, bound ? "bound_hearth" : "sick_hearth", "cast",

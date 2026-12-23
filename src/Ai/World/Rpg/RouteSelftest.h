@@ -13,12 +13,12 @@
 
 #include "RouteRules.h"
 
-// The route search's checks (RouteRules.h), shared by tests/route-rules-selftest.cpp and
-// `playerbots route selftest` (TravelGraph.cpp); only they include this header.
+// The route search's checks (RouteRules.h), for tests/route-rules-selftest.cpp; only it
+// includes this header.
 namespace TravelRoute
 {
-// The checks shared by tests/route-rules-selftest.cpp and `playerbots route selftest` on the shipped graph with its
-// TaxiPath data. Returns the number of checks; failures get one line each, notes the route summaries
+// The checks of tests/route-rules-selftest.cpp on the shipped graph with its TaxiPath data.
+// Returns the number of checks; failures get one line each, notes the route summaries
 inline std::uint32_t Selftest(TravelGraph const& graph, std::vector<std::string>& failures,
                               std::vector<std::string>& notes)
 {

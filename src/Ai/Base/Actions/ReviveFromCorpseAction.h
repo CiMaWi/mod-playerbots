@@ -24,7 +24,10 @@ public:
 class FindCorpseAction : public MovementAction
 {
 public:
-    FindCorpseAction(PlayerbotAI* botAI) : MovementAction(botAI, "find corpse") {}
+    FindCorpseAction(PlayerbotAI* botAI) : MovementAction(botAI, "find corpse")
+    {
+        pathCaller = Acore::CornerPath::Caller::Corpse;
+    }
 
     bool Execute(Event event) override;
     bool isUseful() override;
@@ -33,7 +36,10 @@ public:
 class SpiritHealerAction : public MovementAction
 {
 public:
-    SpiritHealerAction(PlayerbotAI* botAI, std::string const name = "spirit healer") : MovementAction(botAI, name) {}
+    SpiritHealerAction(PlayerbotAI* botAI, std::string const name = "spirit healer") : MovementAction(botAI, name)
+    {
+        pathCaller = Acore::CornerPath::Caller::Corpse;
+    }
 
     GraveyardStruct const* GetGrave(bool startZone);
     bool Execute(Event event) override;
@@ -50,6 +56,13 @@ public:
 
     bool Execute(Event event) override;
     bool isUseful() override;
+
+private:
+    // AU25 (casttrace): the branch the last traced tick ended in, so a word is written once per change; none outside a
+    // recovery
+    char const* _tracedWord{nullptr};
+
+    void Trace(char const* word);
 };
 
 // AW37b: judges the way of the route the bot's trip was given (awareness INTERFACE.md §4.8): a trip of its own with no

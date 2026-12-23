@@ -26,9 +26,9 @@ inline constexpr auto UnholyRows = spec::Rows(
     spec::Form("blood presence"),
     // Flight (awareness AS12b): the move tools, the class's and the race's freeing tools, the hinders
     FreeRows, race::RaceRows, FleeHinderRows,
-    // Rotation, at its head: the ghoul raised when missing, its stance and spells set (INTERFACE 15.6)
-    spec::Pet("raise dead").Instead("no pet"), spec::Pet("toggle pet spell").Instead("has pet"),
-    spec::Pet("set pet stance").Instead("new pet"), spec::Pet("toggle pet spell").Instead("new pet"),
+    // Rotation, at its head: the ghoul raised when missing, its stance and spells set once per new ghoul (KC.19)
+    spec::Pet("raise dead", spec::PetUse::Summon), spec::Pet("set pet stance", spec::PetUse::Order),
+    spec::Pet("toggle pet spell", spec::PetUse::Order),
     // Rotation
     AoeHeadRows, race::RaceCooldownRows,
     // the runic power Arcane Torrent: the mana and energy forms share its name and keep the racials strategy
@@ -36,14 +36,7 @@ inline constexpr auto UnholyRows = spec::Rows(
     spec::Cooldown("arcane torrent", spec::CooldownUse::Damage),
     spec::Cooldown("army of the dead", spec::CooldownUse::Damage),
     spec::Cooldown("death and decay", spec::CooldownUse::Damage), spec::Renewal("bone shield", Subject::Self),
-    spec::Renewal("icy touch", Subject::TargetMine)
-        .Instead("icy touch 3s")
-        .When(spec::Trigger("death and decay cooldown")),
-    EmpowerRow,
-    spec::Renewal("plague strike", Subject::TargetMine)
-        .Instead("plague strike 3s")
-        .When(spec::Trigger("death and decay cooldown")),
-    PestilenceAoeRow, BloodBoilAoeRow, spec::Builder("icy touch").When(spec::Trigger("high frost rune")),
+    DiseaseRows, EmpowerRow, PestilenceAoeRow, BloodBoilAoeRow, spec::Builder("icy touch").When(spec::Trigger("high frost rune")),
     spec::Aoe("corpse explosion", spec::Centre::Target, 3).Option("unholy aoe"),
     spec::Builder("blood strike").When(spec::Trigger("high blood rune")), HornRows,
     spec::Builder("plague strike").When(spec::Trigger("high unholy rune")),

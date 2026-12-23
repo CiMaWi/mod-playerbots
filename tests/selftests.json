@@ -50,6 +50,13 @@
             "success": "auction-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "gear-level-selftest.cpp",
+            "includes": [
+                "src/Ai/Awareness"
+            ],
+            "success": "gear-level: \\d+ passed, 0 failed"
+        },
+        {
             "file": "awareness-redirect-selftest.cpp",
             "includes": [
                 "src/Ai/Awareness"
@@ -60,6 +67,7 @@
             "file": "awareness-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Awareness",
+                "src/Ai/Base/Table",
                 "src/Ai/World/Rpg",
                 "src/Bot",
                 "src/Bot/Engine/Table",
@@ -95,6 +103,13 @@
                 "src/Bot"
             ],
             "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "bot-past-selftest.cpp",
+            "includes": [
+                "src/Bot"
+            ],
+            "success": "bot-past selftest: \\d+ passed, 0 failed"
         },
         {
             "file": "bot-record-readers-selftest.cpp",
@@ -1483,6 +1498,17 @@
             "success": "counterexamples: 0[\\s\\S]*fight-place: \\d+ passed, 0 failed"
         },
         {
+            "file": "fight-shift-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering",
+                "src/Ai/Awareness"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "counterexamples: 0[\\s\\S]*fight-shift: \\d+ passed, 0 failed"
+        },
+        {
             "file": "strength-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg"
@@ -1588,6 +1614,7 @@
             "file": "spec-table-selftest.cpp",
             "includes": [
                 "src/Bot/Engine/Table",
+                "src/Ai/Base/Table",
                 "tests/stubs/table",
                 "src/Ai/Base/Value",
                 "src/Ai/Class/Dk/Table",
@@ -1759,6 +1786,127 @@
                 "src/Bot/Debug"
             ],
             "success": "spec-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "spec-pet-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Table",
+                "src/Bot/Engine/Table",
+                "tests/stubs/table",
+                "src/Ai/Base/Value",
+                "src/Ai/Class/Dk/Table",
+                "src/Ai/Class/Druid/Table",
+                "src/Ai/Class/Hunter/Table",
+                "src/Ai/Class/Mage/Table",
+                "src/Ai/Class/Paladin/Table",
+                "src/Ai/Class/Priest/Table",
+                "src/Ai/Class/Rogue/Table",
+                "src/Ai/Class/Shaman/Table",
+                "src/Ai/Class/Warlock/Table",
+                "src/Ai/Class/Warrior/Table"
+            ],
+            "success": "spec-pet: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "spec-attacker-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Table",
+                "src/Bot/Engine/Table",
+                "tests/stubs/table",
+                "src/Ai/Base/Value",
+                "src/Ai/Class/Dk/Table",
+                "src/Ai/Class/Druid/Table",
+                "src/Ai/Class/Hunter/Table",
+                "src/Ai/Class/Mage/Table",
+                "src/Ai/Class/Paladin/Table",
+                "src/Ai/Class/Priest/Table",
+                "src/Ai/Class/Rogue/Table",
+                "src/Ai/Class/Shaman/Table",
+                "src/Ai/Class/Warlock/Table",
+                "src/Ai/Class/Warrior/Table"
+            ],
+            "success": "spec-attacker: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "spec-exclusive-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Table",
+                "src/Bot/Engine/Table",
+                "tests/stubs/table",
+                "src/Ai/Base/Value",
+                "src/Ai/Class/Dk/Table",
+                "src/Ai/Class/Druid/Table",
+                "src/Ai/Class/Hunter/Table",
+                "src/Ai/Class/Mage/Table",
+                "src/Ai/Class/Paladin/Table",
+                "src/Ai/Class/Priest/Table",
+                "src/Ai/Class/Rogue/Table",
+                "src/Ai/Class/Shaman/Table",
+                "src/Ai/Class/Warlock/Table",
+                "src/Ai/Class/Warrior/Table"
+            ],
+            "success": "spec-exclusive: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "spec-member-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Table",
+                "src/Bot/Engine/Table",
+                "tests/stubs/table",
+                "src/Ai/Base/Value",
+                "src/Ai/Class/Dk/Table",
+                "src/Ai/Class/Druid/Table",
+                "src/Ai/Class/Hunter/Table",
+                "src/Ai/Class/Mage/Table",
+                "src/Ai/Class/Paladin/Table",
+                "src/Ai/Class/Priest/Table",
+                "src/Ai/Class/Rogue/Table",
+                "src/Ai/Class/Shaman/Table",
+                "src/Ai/Class/Warlock/Table",
+                "src/Ai/Class/Warrior/Table"
+            ],
+            "success": "spec-member: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "spec-cast-at-me-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Table",
+                "src/Bot/Engine/Table",
+                "tests/stubs/table",
+                "src/Ai/Base/Value",
+                "src/Ai/Class/Dk/Table",
+                "src/Ai/Class/Druid/Table",
+                "src/Ai/Class/Hunter/Table",
+                "src/Ai/Class/Mage/Table",
+                "src/Ai/Class/Paladin/Table",
+                "src/Ai/Class/Priest/Table",
+                "src/Ai/Class/Rogue/Table",
+                "src/Ai/Class/Shaman/Table",
+                "src/Ai/Class/Warlock/Table",
+                "src/Ai/Class/Warrior/Table"
+            ],
+            "success": "spec-cast-at-me: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "warlock-tap-selftest.cpp",
+            "includes": [
+                "src/Ai/Class/Warlock"
+            ],
+            "success": "warlock-tap: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "warlock-shards-selftest.cpp",
+            "includes": [
+                "src/Ai/Class/Warlock"
+            ],
+            "success": "warlock-shards: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "warlock-pet-rule-selftest.cpp",
+            "includes": [
+                "src/Ai/Class/Warlock"
+            ],
+            "success": "warlock-pet-rule: \\d+ passed, 0 failed"
         },
         {
             "file": "stage-file-selftest.cpp",

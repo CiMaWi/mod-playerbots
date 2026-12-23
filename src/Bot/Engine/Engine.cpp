@@ -333,7 +333,7 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
 
     bool actionExecuted = false;
     ActionBasket* basket = nullptr;
-    time_t currentTime = time(nullptr);
+    time_t currentTime = GetEpochTime().count();
 
     if (!minimal)
         botAI->forceRebuff.RollBuffPendingCycle();
@@ -372,6 +372,9 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
     // before the actions run, so the action that starts the combat engine keeps its ran row
     bool const offTraced = casttrace && botAI->fightTally.IsOpen() && botAI->GetState() != BOT_STATE_COMBAT &&
                            this == botAI->GetCurrentEngine();
+    // casttrace: a cast of the non-combat engine with no fight open (KC.69)
+    bool const restTraced = casttrace && !botAI->fightTally.IsOpen() && botAI->GetState() == BOT_STATE_NON_COMBAT &&
+                            this == botAI->GetCurrentEngine();
     // the cast test's refusal and the prepare result, read by either
     bool const castRead = watched || offTraced;
     bool noPower = false;
@@ -552,6 +555,8 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                         CombatTrace::Executed(botAI, action, relevance);
                     if (offTraced)
                         CombatTrace::OffEngineRan(botAI, action, relevance);
+                    if (restTraced && CombatTally::IsCast(action))
+                        CombatTrace::OffEngineRest(botAI, action, relevance);
                     MultiplyAndPush(actionNode->getContinuers(), relevance, false, event, "cont");
                     lastRelevance = relevance;
                     queue.FreeNode(actionNode);  // Safe memory management
@@ -633,7 +638,7 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
     }
     actionExecuted |= permissionRan;
 
-    if (time(nullptr) - currentTime > 1)
+    if (GetEpochTime().count() - currentTime > 1)
     {
         LogAction("Execution time exceeded 1 second");
     }
@@ -1231,16 +1236,23 @@ void Engine::LogAction(char const* format, ...)
 
     va_list ap;
     va_start(ap, format);
-    vsnprintf(buf, sizeof(buf), format, ap);
+    int const length = vsnprintf(buf, sizeof(buf), format, ap);
     va_end(ap);
 
-    lastAction += "|";
-    lastAction += buf;
-    if (lastAction.size() > 512)
+    constexpr int maxHistorySize = 512;
+    if (length >= 0 && length < maxHistorySize)
     {
-        lastAction = lastAction.substr(512);
-        size_t pos = lastAction.find("|");
-        lastAction = (pos == std::string::npos ? "" : lastAction.substr(pos));
+        // Each entry starts with '|'. Remove only whole entries to make space.
+        size_t const messageSize = static_cast<size_t>(length);
+        size_t const newSize = lastAction.size() + 1 + messageSize;
+        if (newSize > maxHistorySize)
+            lastAction.erase(0, lastAction.find('|', newSize - maxHistorySize));
+
+        lastAction += '|';
+        size_t const start = lastAction.size();
+        lastAction.append(buf, messageSize);
+        // A custom action may contain the history delimiter. Keep the original text in the server log.
+        std::replace(lastAction.data() + start, lastAction.data() + lastAction.size(), '|', '/');
     }
 
     if (testMode)
@@ -1372,7 +1384,7 @@ void TestProbe::Update(PlayerbotAI* botAI, uint32 delayMs)
              bot->GetName(), counts.updates, counts.internals, counts.passes, static_cast<uint32>(botAI->GetState()),
              bot->IsInCombat() ? 1 : 0, static_cast<uint32>(botAI->rpgInfo.GetStatus()), delayMs,
              botAI->HasStrategy("new rpg", BOT_STATE_NON_COMBAT) ? 1 : 0, bot->IsAlive() ? 1 : 0,
-             botAI->testConstraints, acts.empty() ? " none" : acts);
+             TestConstraints::Format(botAI->testConstraints), acts.empty() ? " none" : acts);
 }
 
 void TestProbe::Internal(PlayerbotAI* botAI)

@@ -20,6 +20,7 @@
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
 #include "Position.h"
+#include "RandomPlayerbotMgr.h"
 #include "Upkeep.h"
 
 uint32 const FISHING_SPELL = 7620;

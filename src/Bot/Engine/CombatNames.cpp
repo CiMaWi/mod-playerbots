@@ -7,10 +7,12 @@
 #include "CombatNames.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <memory>
 #include <mutex>
+#include <unordered_map>
 #include <unordered_set>
 
 #include "Action.h"
@@ -56,6 +58,11 @@ bool IsDataStrategy(std::string const& name) { return name == "custom"; }
 std::once_flag spellNamesOnce;
 std::unordered_set<std::string> spellNames;        // any spell
 std::unordered_set<std::string> activeSpellNames;  // at least one spell of the name is not passive
+// The effect numbers of the spells that deal damage on the cast (KC.30), by lowercased name: those in a rank chain
+// (SpellMgr::GetSpellRank above 0) and those outside one; chainSpellNames: every name that has a chain
+std::unordered_set<std::string> chainSpellNames;
+std::unordered_map<std::string, std::vector<std::array<uint32_t, 3>>> chainDamage;
+std::unordered_map<std::string, std::vector<std::array<uint32_t, 3>>> looseDamage;
 
 std::string LowerSpellName(std::string_view name)
 {
@@ -82,12 +89,31 @@ spec::SpellName SpellNamed(std::string_view name)
                            spellNames.insert(lower);
                            if (!info->IsPassive())
                                activeSpellNames.insert(lower);
+                           bool const inChain = sSpellMgr->GetSpellRank(id) > 0;
+                           if (inChain)
+                               chainSpellNames.insert(lower);
+                           std::array<uint32_t, 3> const effects = {info->Effects[0].Effect, info->Effects[1].Effect,
+                                                                    info->Effects[2].Effect};
+                           if (spec::DealsDamageOnCast(effects))
+                               (inChain ? chainDamage : looseDamage)[lower].push_back(effects);
                        }
                    });
     std::string const lower = LowerSpellName(name);
     if (activeSpellNames.count(lower))
         return spec::SpellName::Active;
     return spellNames.count(lower) ? spec::SpellName::Passive : spec::SpellName::Unknown;
+}
+
+// Every rank of the spell's chain that deals damage on the cast, or, where no chain holds the name, every spell of the
+// name that does (a same-named spell outside a chain, such as a dispel backlash, does not count where a chain exists)
+std::vector<std::array<uint32_t, 3>> const& DamageRanks(std::string_view name)
+{
+    static std::vector<std::array<uint32_t, 3>> const none;
+    SpellNamed(name);  // builds the tables once
+    std::string const lower = LowerSpellName(name);
+    auto const& map = chainSpellNames.count(lower) ? chainDamage : looseDamage;
+    auto const found = map.find(lower);
+    return found == map.end() ? none : found->second;
 }
 
 constexpr float HUNDREDTHS = 100.0f;
@@ -231,8 +257,14 @@ void Collect(Player* bot, PlayerbotAI* botAI, ClassResult& result)
     };
     resolve.inSiblingGroup = [&](std::string_view name)
     { return !context->GetSiblingStrategy(std::string(name)).empty(); };
-    resolve.keepsLifeTime = [&](std::string_view name)
-    { return dynamic_cast<CastDebuffSpellAction*>(context->GetAction(std::string(name))) != nullptr; };
+    resolve.lifeKept = [&](std::string_view name)
+    {
+        Action* const action = context->GetAction(std::string(name));
+        if (dynamic_cast<CastDebuffSpellAction*>(action) != nullptr)
+            return true;
+        CastSpellAction* const cast = dynamic_cast<CastSpellAction*>(action);
+        return cast && !cast->getSpell().empty() && spec::LifeKeptBy(false, DamageRanks(cast->getSpell()));
+    };
     resolve.handWritten = handWritten;
     for (SpecTableStrategy* const table : tables)
         for (spec::RowFinding const& finding : spec::RowChecks(table->Table(), resolve))
