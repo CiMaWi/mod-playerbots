@@ -1096,12 +1096,24 @@ void FillNear(PlayerbotAI* botAI, Player* bot, Store& store, RowOf row)
                                               ? KeptHeights(bot, store.keptHeights)
                                               : HeightsNow(bot);
     float const petYards = worker.keptCount ? PetYards(bot) : 0.0f;
+    // VP28: the enemy player a melee bot runs after is seen late
+    std::uint32_t const chaseLag =
+        store.fightArmed && store.fightRole == FightPlaceRules::Role::Melee
+            ? FightPlaceRules::ChaseLagMs(Tune::Value(botAI, Tune::Key::ChaseLag, 0.0f), botAI->GetPvpSkill())
+            : 0;
+    std::uint64_t const chased = chaseLag ? FightAnchor(bot, store) : 0;
     for (std::size_t i = 0; i < worker.keptCount; ++i)
     {
         bool const threat =
             std::any_of(threats.each.begin(), threats.each.begin() + threats.count,
                         [&](WorldPvp::NearThreat const& entry) { return entry.player == worker.kept[i]; });
         SteeringRules::Unit& unit = store.units[i] = Describe(bot, worker.kept[i], way, threat ? threatReach : 0.0f);
+        if (chased && unit.id == chased && unit.player && unit.side == SteeringRules::Side::Enemy)
+        {
+            SteeringRules::Unit const late = FightPlaceRules::SeenLate(store.chaseView, unit, now, chaseLag);
+            if (bot->GetExactDist2d(unit.x, unit.y) > unit.closesTo + FightPlaceRules::CHASE_NEAR_YARDS)
+                unit = late;
+        }
         if (store.fightArmed)
         {
             store.fightsUs[i] = FightsUs(bot, worker.kept[i]);

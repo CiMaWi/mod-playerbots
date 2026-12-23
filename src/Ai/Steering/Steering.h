@@ -201,6 +201,7 @@ struct Store
     // `units` whether it fights the bot or its group; counters: fights armed, steps that ran the rule
     bool fightArmed = false;
     FightPlaceRules::Memory fightMemory;
+    FightPlaceRules::ChaseView chaseView;  // VP28
     FightPlaceRules::Role fightRole = FightPlaceRules::Role::Melee;
     std::uint8_t fightAllow = 0;
     std::uint64_t fightLatchTarget = 0;

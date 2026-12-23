@@ -1102,6 +1102,46 @@ void Leaps()
 
 // I-FP13 (VP4): a fight with an enemy player that can hurt the bot is hard, whatever is judged; and both rules at once:
 // the slowed player that chases the bot while it fights another one
+// VP28: the runner turns a corner; the chaser sees it there `lag` later, and at once without a lag
+void ChaseLate()
+{
+    Check(0,
+          FP::ChaseLagMs(300.0f, 0.0f) == 450 && FP::ChaseLagMs(300.0f, 50.0f) == 300 &&
+              FP::ChaseLagMs(300.0f, 100.0f) == 150 && !FP::ChaseLagMs(0.0f, 1.0f),
+          "the lag by skill");
+    for (std::uint32_t const lag : {0u, 150u, 300u, 450u, 900u})
+    {
+        FP::ChaseView view;
+        auto const runner = [](std::uint32_t ms)
+        {
+            float const yards = 0.007f * static_cast<float>(ms);
+            SR::Unit unit;
+            unit.id = 7;
+            unit.moving = true;
+            unit.x = std::min(yards, 14.0f);
+            unit.y = std::max(0.0f, yards - 14.0f);
+            unit.moveAngle = yards < 14.0f ? 0.0f : 1.57f;
+            return unit;
+        };
+        bool late = true, begins = true, twice = true;
+        for (std::uint32_t ms = 0; ms <= 6000; ms += 200)
+        {
+            SR::Unit const seen = FP::SeenLate(view, runner(ms), 1000 + ms, lag);
+            SR::Unit const again = FP::SeenLate(view, runner(ms), 1000 + ms, lag);
+            SR::Unit const was = runner(ms > lag ? ms - lag : 0);
+            late = late && std::hypot(seen.x - was.x, seen.y - was.y) < 0.01f;
+            begins = begins && (ms || (seen.x == 0.0f && seen.y == 0.0f));
+            twice = twice && again.x == seen.x && again.y == seen.y;
+        }
+        Check(0, late && begins && twice, "an enemy is seen where it was a lag ago");
+        SR::Unit other = runner(0);
+        other.id = 8;
+        other.x = 50.0f;
+        Check(0, FP::SeenLate(view, other, 7100, lag).x == 50.0f, "another enemy is seen where it is at first");
+        Check(0, FP::SeenLate(view, runner(0), 90000, lag).x == 0.0f, "an old chase is forgotten");
+    }
+}
+
 void HardFights()
 {
     currentCase = "hard-fights";
@@ -2960,6 +3000,7 @@ void HandMade()
     PlaceBackFacts();
     BackPicks();
     Leaps();
+    ChaseLate();
     HardFights();
     ReachKinds();
     WalkFirst();

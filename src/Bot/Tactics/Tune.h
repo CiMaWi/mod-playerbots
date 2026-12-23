@@ -43,6 +43,8 @@
 //    tactics stats` counts both sides together
 //  pace: 0 and the bot's presses have no mash gap and no hesitation (Pace.h): the arm without them of a comparison;
 //    counter: the trace's `press` rows
+//  chase.lag: a melee bot runs after an enemy player where that was so long ago, at skill 50; a half more at the lowest
+//    skill, a half less at the highest (FightPlaceRules::ChaseLagMs). 0: where it is; read: natural-report.js, slope
 #define TUNE_KEYS(X)                                            \
     X(Flee, "flee", Tune::ON_OFF, 0.0f, 1.0f)                   \
     X(CcLead, "cc.lead", "ms", 0.0f, 1500.0f)                   \
@@ -54,7 +56,8 @@
     X(HoldOff, "hold.off", Tune::ON_OFF, 0.0f, 1.0f)            \
     X(KeepNear, "keep.near", Tune::ON_OFF, 0.0f, 1.0f)          \
     X(Cover, "cover", Tune::ON_OFF, 0.0f, 1.0f)                 \
-    X(Pace, "pace", Tune::ON_OFF, 0.0f, 1.0f)
+    X(Pace, "pace", Tune::ON_OFF, 0.0f, 1.0f)                   \
+    X(ChaseLag, "chase.lag", "ms", 0.0f, 1000.0f)
 
 namespace Tune
 {

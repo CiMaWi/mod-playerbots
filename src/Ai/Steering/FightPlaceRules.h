@@ -990,6 +990,68 @@ inline void Select(Latch& latch, std::uint64_t selected)
     latch.target = selected;
 }
 
+// ---- VP28: a chaser follows where the enemy was a moment ago ----
+
+constexpr float CHASE_NEAR_YARDS = 2.0f;  // nearer than this beyond the contact the enemy is seen where it is
+
+// The lag at a skill of 0 to 100, from the one at 50
+inline std::uint32_t ChaseLagMs(float atFifty, float skill)
+{
+    return static_cast<std::uint32_t>(std::max(0.0f, atFifty * (1.5f - std::clamp(skill, 0.0f, 100.0f) / 100.0f)));
+}
+
+// The last places of the one enemy a bot runs after
+struct ChaseView
+{
+    struct Sample
+    {
+        std::uint32_t atMs = 0;
+        Point at;
+        bool moving = false;
+        float moveAngle = 0.0f;
+    };
+    std::uint64_t id = 0;
+    std::uint8_t next = 0;
+    std::uint8_t count = 0;
+    std::array<Sample, 12> samples{};  // one a step, so 2.4 s
+};
+
+// Takes the enemy's place now and gives back how the bot sees it: its place and way `lagMs` ago, as old as there is
+inline Unit SeenLate(ChaseView& view, Unit unit, std::uint32_t nowMs, std::uint32_t lagMs)
+{
+    std::size_t const size = view.samples.size();
+    if (view.id != unit.id)
+        view = ChaseView{.id = unit.id};
+    auto const back = [&](std::size_t steps) -> ChaseView::Sample const&
+    { return view.samples[(view.next + size - 1 - steps) % size]; };
+    // A step may ask twice; a gap longer than the samples' span is a new chase
+    if (view.count && nowMs - back(0).atMs > size * 200)
+        view.count = 0;
+    if (!view.count || nowMs - back(0).atMs >= 100)
+    {
+        view.samples[view.next] = {nowMs, {unit.x, unit.y}, unit.moving, unit.moveAngle};
+        view.next = static_cast<std::uint8_t>((view.next + 1) % size);
+        view.count = static_cast<std::uint8_t>(std::min<std::size_t>(view.count + 1u, size));
+    }
+    std::size_t steps = 0;
+    while (steps + 1 < view.count && nowMs - back(steps).atMs < lagMs)
+        ++steps;
+    ChaseView::Sample const& old = back(steps);
+    std::uint32_t const age = nowMs - old.atMs;
+    Point at = old.at;
+    if (steps && age > lagMs)
+    {
+        ChaseView::Sample const& newer = back(steps - 1);
+        float const part = static_cast<float>(age - lagMs) / static_cast<float>(newer.atMs - old.atMs);
+        at = {old.at.x + (newer.at.x - old.at.x) * part, old.at.y + (newer.at.y - old.at.y) * part};
+    }
+    unit.x = at.x;
+    unit.y = at.y;
+    unit.moving = old.moving;
+    unit.moveAngle = old.moveAngle;
+    return unit;
+}
+
 // An action switches a latched row on for the selected target, with its anchor and reach (0 keeps the last), the reach
 // a melee one or not. I-FP7 (AU13): a reach of the other kind than the latched one, on another anchor, is refused
 // (false, the latch kept), so its action orders its own path instead of being served on the other reach's anchor
