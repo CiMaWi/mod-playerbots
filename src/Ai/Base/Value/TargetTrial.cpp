@@ -72,6 +72,7 @@ Table Load()
                                                     {"press", &v.press},
                                                     {"lust", &v.lust},
                                                     {"gap", &v.gap},
+                                                    {"worth", &v.worth},
                                                     {"quiet", &v.quiet}};
         std::string word;
         while (words >> word)
@@ -189,6 +190,8 @@ uint32 TargetTrial::Held(PlayerbotAI* botAI, uint32 changedMs)
     return hold <= 0.0f ? TargetRules::HOLD_MS
                         : static_cast<uint32>(std::min(static_cast<float>(changedMs) * 3.0f / hold, 1.0e9f));
 }
+
+bool TargetTrial::Worth(PlayerbotAI* botAI) { return Of(botAI).worth > 0.0f; }
 
 bool TargetTrial::Quiet(PlayerbotAI* botAI) { return Of(botAI).quiet > 0.0f; }
 

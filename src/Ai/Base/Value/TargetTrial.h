@@ -45,6 +45,7 @@ struct Variant
     float press = 3.0f;      // seconds of way at which a big cooldown is pressed (TargetRules::NEAR_S)
     float lust = 0.5f;       // the share of damage dealers that must profit from the team's haste
     float gap = 0.0f;        // seconds without a dispel or mark after one, but for a lost control or an immunity
+    float worth = 0.0f;      // 1: the rule of VG15 for dispels and marks
     float quiet = 0.0f;     // 1: no dispel of the lowest worth, no new mark on the same enemy for 20 s
 };
 
@@ -55,6 +56,7 @@ float Press(PlayerbotAI* botAI);
 float Lust(PlayerbotAI* botAI);
 bool MayDispel(PlayerbotAI* botAI, SpellInfo const* info, Unit* target);
 void NoteCast(PlayerbotAI* botAI, SpellInfo const* info);
+bool Worth(PlayerbotAI* botAI);
 bool Quiet(PlayerbotAI* botAI);
 bool MayMark(PlayerbotAI* botAI, Unit* target);
 }  // namespace TargetTrial

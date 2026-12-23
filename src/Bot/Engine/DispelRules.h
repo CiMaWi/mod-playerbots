@@ -22,6 +22,12 @@ namespace DispelRules
 constexpr std::uint64_t HEAVY_DOT_PCT = 20;
 // The lowest tier counts while the dispeller has more mana than this share, or none (CF.283 (2))
 constexpr float REST_MANA_PCT = 60.0f;
+// Against players (PvP targets VG15), where whoever put an effect there puts it back:
+constexpr std::uint64_t WORTH_PCT = 10;        // [E] an enemy's heal or shield below this share of its health stays
+constexpr std::int32_t WORTH_BOOST_PCT = 15;   // [E] and a haste or a damage bonus below this
+constexpr std::uint32_t RETURN_MS = 10000;     // [E] an effect put back after a dispel stays for so long
+constexpr std::uint32_t PAUSE_MS = 3000;       // [E] so long after a dispel the next one is for a lost control only
+constexpr std::uint32_t MARK_WAIT_MS = 20000;  // [E] a mark the enemy had removed is not renewed for so long
 // The core dispels no disease off a unit with this aura (Unit::GetDispellableAuraList)
 constexpr std::uint32_t SPELL_DISEASE_BLOCK = 50536;
 
@@ -57,6 +63,8 @@ struct AuraFacts
     std::int32_t leftMs = 0;          // negative: no end
     std::uint32_t spellMechanic = 0;  // the spell's own mechanic
     std::uint64_t mechanics = 0;      // the effects' mechanic bits (1 << the core's Mechanics), the spell's included
+    bool byPlayer = false;            // a player's: a debuff an enemy player cast, a buff on one
+    bool cameBack = false;            // put back since the bot dispelled it (Removed::CameBack)
     bool positive = false;            // the aura application's
     bool owned = true;                // the unit owns it: no area application of another unit, no totem or ground area
 };
@@ -67,6 +75,7 @@ struct UnitFacts
     bool friendly = true;         // a friend of the dispeller; a charmed unit as the friend it was
     bool self = false;            // the dispeller itself
     bool diseaseBlocked = false;  // SPELL_DISEASE_BLOCK is on it
+    bool pause = false;           // the bot has just dispelled (Removed::Pauses)
 };
 
 constexpr bool IsControl(std::uint32_t aura)
@@ -160,6 +169,103 @@ constexpr Tier EnemyTierOf(AuraFacts const& aura)
     return tier;
 }
 
+// Whether removing a player's effect of this tier is worth the cast (VG15). A lost control and an immunity always are.
+// Else not in the pause, not what was just put back, and not the lowest tier; of an enemy's buffs only a heal or shield
+// with enough left, less damage taken, or a real boost: more speed alone is not
+constexpr bool WorthIt(Tier tier, AuraFacts const& aura, UnitFacts const& unit)
+{
+    using namespace CombatKinds::Data;
+    if (tier == Tier::Control || tier == Tier::None)
+        return true;
+    if (tier == Tier::Rest || unit.pause || aura.cameBack)
+        return false;
+    if (unit.friendly)
+        return true;
+    for (EffectFacts const& effect : aura.effects)
+    {
+        std::uint64_t const amount = effect.amount > 0 ? static_cast<std::uint64_t>(effect.amount) : 0;
+        if (effect.aura == AURA_MOD_DAMAGE_PERCENT_TAKEN && effect.amount < 0)
+            return true;
+        if ((effect.aura == AURA_PERIODIC_HEAL && amount * effect.ticksLeft * 100 >= WORTH_PCT * unit.maxHealth) ||
+            (effect.aura == AURA_SCHOOL_ABSORB && amount * 100 >= WORTH_PCT * unit.maxHealth))
+            return true;
+        bool const speed = effect.aura == AURA_MOD_INCREASE_SPEED || effect.aura == AURA_MOD_SPEED_ALWAYS ||
+                           effect.aura == AURA_MOD_SPEED_NOT_STACK;
+        if (IsSpeedUp(effect.aura) && !speed && effect.amount >= WORTH_BOOST_PCT)
+            return true;
+    }
+    return false;
+}
+
+// What the bot has dispelled of late: the effects of the type that were on the unit at each cast. Which of them the
+// cast took is not known, but one that is younger than the cast has been put back since
+struct Removed
+{
+    struct Entry
+    {
+        std::uint64_t unit = 0;
+        std::uint32_t spell = 0;
+        std::uint32_t castMs = 0;
+    };
+
+    std::array<Entry, 16> entries{};
+    std::size_t next = 0;
+    std::uint32_t lastMs = 0;
+    bool any = false;
+
+    constexpr void Note(std::uint64_t unit, std::uint32_t spell, std::uint32_t nowMs)
+    {
+        for (Entry& entry : entries)
+            if (entry.unit == unit && entry.spell == spell)
+            {
+                entry.castMs = nowMs;
+                return;
+            }
+        entries[next] = Entry{unit, spell, nowMs};
+        next = (next + 1) % entries.size();
+    }
+
+    constexpr void Cast(std::uint32_t nowMs)
+    {
+        any = true;
+        lastMs = nowMs;
+    }
+
+    constexpr bool Pauses(std::uint32_t nowMs) const { return any && nowMs - lastMs < PAUSE_MS; }
+
+    // ageMs: how long the effect has been on the unit
+    constexpr bool CameBack(std::uint64_t unit, std::uint32_t spell, std::uint32_t ageMs, std::uint32_t nowMs) const
+    {
+        for (Entry const& entry : entries)
+            if (entry.spell && entry.unit == unit && entry.spell == spell)
+                return nowMs - entry.castMs < RETURN_MS && ageMs < nowMs - entry.castMs;
+        return false;
+    }
+};
+
+// A mark: an effect on an enemy that neither harms nor hinders it by itself. Missing before its time on the player it
+// was last seen on, it was removed, and would be again
+struct Mark
+{
+    std::uint64_t unit = 0;
+    std::uint32_t seenMs = 0;
+    std::int32_t leftMs = 0;
+
+    constexpr void See(std::uint64_t on, std::int32_t left, std::uint32_t nowMs)
+    {
+        unit = on;
+        leftMs = left;
+        seenMs = nowMs;
+    }
+
+    constexpr bool Waits(std::uint64_t on, std::uint32_t nowMs) const
+    {
+        std::uint32_t const since = nowMs - seenMs;
+        return unit && unit == on && since < MARK_WAIT_MS &&
+               (leftMs < 0 || static_cast<std::uint32_t>(leftMs) > since);
+    }
+};
+
 // Playerbots.DispelAuraDuration: an aura ending sooner is gone before a press helps; one without an end never is
 constexpr bool BelowFloor(std::int32_t leftMs, std::uint32_t floorMs)
 {
@@ -180,7 +286,8 @@ constexpr bool FreedByTool(Tier tier, AuraFacts const& aura, UnitFacts const& un
 
 // The tier an aura of the dispel type counts at; None when it is no candidate: an aura the unit does not own (its
 // owner puts it back), banish, a disease under the block, a friend's positive or an enemy's negative aura, the own slow
-// a ready tool frees, the lowest tier without the mana for it (CF.277 (3), CF.280, CF.283). readyFrees: the mechanics
+// a ready tool frees, the lowest tier without the mana for it, a player's effect not worth the cast (CF.277 (3),
+// CF.280, CF.283, VG15). readyFrees: the mechanics
 // the bot's ready Free rows free
 constexpr Tier AuraTier(AuraFacts const& aura, UnitFacts const& unit, std::uint32_t dispelType,
                         std::uint64_t readyFrees, bool restAllowed)
@@ -191,7 +298,8 @@ constexpr Tier AuraTier(AuraFacts const& aura, UnitFacts const& unit, std::uint3
     if (dispelType == static_cast<std::uint32_t>(DISPEL_TYPE_DISEASE) && unit.diseaseBlocked)
         return Tier::None;
     Tier const tier = unit.friendly ? TierOf(aura, unit.maxHealth) : EnemyTierOf(aura);
-    if (FreedByTool(tier, aura, unit, readyFrees) || (tier == Tier::Rest && !restAllowed))
+    if (FreedByTool(tier, aura, unit, readyFrees) || (tier == Tier::Rest && !restAllowed) ||
+        (aura.byPlayer && !WorthIt(tier, aura, unit)))
         return Tier::None;
     return tier;
 }

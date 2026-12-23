@@ -54,6 +54,7 @@
 #include "Common.h"
 #include "CreatureData.h"
 #include "DBCStores.h"
+#include "DispelFacts.h"
 #include "EmoteAction.h"
 #include "Engine.h"
 #include "EventLog.h"
@@ -4496,6 +4497,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
             ? CombatRecord::PressBefore(this, spellInfo, targets.GetUnitTarget(), targets.HasDst() ? dst : nullptr)
             : CombatRecord::Press{};
 
+    DispelFacts::Seen const dispels = DispelFacts::See(this, spellInfo, target);
     SpellCastResult result = spell->prepare(&targets);
 
     if (result != SPELL_CAST_OK)
@@ -4579,6 +4581,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     // WaitForSpellCast(spell);
     CombatRecord::PressDone(this, press);
     TargetTrial::NoteCast(this, spellInfo);
+    DispelFacts::Remember(this, dispels, target);
 
     aiObjectContext->GetValue<LastSpellCast&>("last spell cast")
         ->Get()
