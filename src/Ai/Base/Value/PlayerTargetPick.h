@@ -15,6 +15,7 @@
 #include "ObjectGuid.h"
 #include "TargetRules.h"
 
+class Player;
 class PlayerbotAI;
 class Unit;
 
