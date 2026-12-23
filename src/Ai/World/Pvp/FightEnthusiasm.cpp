@@ -28,6 +28,7 @@
 #include "FightLinkRules.h"
 #include "FleeConfig.h"
 #include "FleeRules.h"
+#include "FlightTools.h"
 #include "GameGraveyard.h"
 #include "GameTime.h"
 #include "GridNotifiers.h"
@@ -174,9 +175,16 @@ bool ShootsAt(Unit const* unit, Player const* bot)
 }
 
 // The enemy players (alive, of the other team, on the bot's map) in PvP combat with the bot that attack it, by
-// themselves or by a pet (a totem does not count); distinct players, up to ATTACKERS_COUNTED
-uint32 AttackersOf(Player* bot)
+// themselves or by a pet (a totem does not count); distinct players, up to ATTACKERS_COUNTED, and the nearest
+struct Attackers
 {
+    uint32 count = 0;
+    Player const* nearest = nullptr;
+};
+
+Attackers AttackersOf(Player* bot)
+{
+    Attackers attackers;
     std::array<Player const*, ATTACKERS_COUNTED> seen{};
     size_t count = 0;
     for (auto const& [guid, reference] : bot->GetCombatManager().GetPvPCombatRefs())
@@ -190,10 +198,13 @@ uint32 AttackersOf(Player* bot)
         if (std::find(seen.begin(), seen.begin() + count, enemy) != seen.begin() + count)
             continue;
         seen[count++] = enemy;
+        if (!attackers.nearest || bot->GetExactDistSq(enemy) < bot->GetExactDistSq(attackers.nearest))
+            attackers.nearest = enemy;
         if (count == seen.size())
             break;
     }
-    return static_cast<uint32>(count);
+    attackers.count = static_cast<uint32>(count);
+    return attackers;
 }
 
 // The group row: a member other than the bot, in the world on the bot's map (this thread's), alive, within
@@ -324,9 +335,16 @@ bool ForGroupGoal(PlayerbotAI* botAI, Player* bot)
     return asked != view->byAsker.end() && asksGroup(asked->second.kind);
 }
 
-// LocalBalance over the living players within balanceYards: the bot, its side and the enemies it sees. The lists are
-// the thread's, kept between calls
-float BalanceAround(PlayerbotAI* botAI, Player* bot, EnthusiasmValues const& values)
+// The living players within balanceYards: LocalBalance over the bot, its side and the enemies it sees, and its allies
+// (StandsWith)
+struct Around
+{
+    float balance = EVEN_BALANCE;
+    uint32 allies = 0;
+};
+
+// The lists are the thread's, kept between calls
+Around LookAround(PlayerbotAI* botAI, Player* bot, EnthusiasmValues const& values)
 {
     PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "WorldPvp balance")
                                                     : nullptr);
@@ -354,6 +372,7 @@ float BalanceAround(PlayerbotAI* botAI, Player* bot, EnthusiasmValues const& val
         Acore::PlayerListSearcher<Acore::AnyPlayerInObjectRangeCheck> searcher(bot, players, check);
         Cell::VisitObjects(bot, searcher, values.balanceYards);
     }
+    Around around;
     uint32 const level = bot->GetLevel();
     entries.push_back({true, Colour::Yellow, bot->GetHealthPct() / 100.0f});
     for (Player* const player : players)
@@ -363,9 +382,14 @@ float BalanceAround(PlayerbotAI* botAI, Player* bot, EnthusiasmValues const& val
         bool const ownSide = player->GetTeamId() == bot->GetTeamId();
         if (!ownSide && !bot->CanSeeOrDetect(player))
             continue;
-        entries.push_back({ownSide, ColourOf(level, player->GetLevel()), player->GetHealthPct() / 100.0f});
+        Colour const colour = ColourOf(level, player->GetLevel());
+        entries.push_back({ownSide, colour, player->GetHealthPct() / 100.0f});
+        if (ownSide &&
+            StandsWith(colour, bot->GetExactDist(player), player->IsPvP(), bot->IsInSameGroupWith(player), values))
+            ++around.allies;
     }
-    return LocalBalance(entries, values);
+    around.balance = LocalBalance(entries, values);
+    return around;
 }
 
 // The pet's react state, as the pet command sets it (SetPetStanceAction): the creature's and the one its bar shows
@@ -464,9 +488,10 @@ void Refresh(PlayerbotAI* botAI, Player* bot, BotEnthusiasm& state, uint32 nowMs
         ReadGroup(botAI, bot, state, nowMs, values);
     if (force || (BalanceDue(state, nowMs) && (state.engaged || !SkipsScan(state, nowMs, values))))
     {
-        NewBalance(state, BalanceAround(botAI, bot, values), GraveyardYards(bot) <= values.graveyardYards, nowMs,
-                   values);
-        state.attacked = state.engaged && AttackersOf(bot) != 0;
+        Around const around = LookAround(botAI, bot, values);
+        NewBalance(state, around.balance, GraveyardYards(bot) <= values.graveyardYards, nowMs, values);
+        state.allies = around.allies;
+        state.attacked = state.engaged && AttackersOf(bot).count != 0;
     }
     CheckWilling(botAI, state, nowMs, values);
 }
@@ -571,16 +596,21 @@ void RecordEntering(Player* bot, Entering const& entering, EnthusiasmValues cons
 }
 
 // The leaving row: fight_leave, reason fled or resumed, the value, the flee threshold used, its terms (1: the group
-// hold applied) and the enemy players attacking the bot
-void RecordLeave(Player* bot, BotEnthusiasm const& state, double value, uint32 attackers)
+// hold applied, 2: it was losing, 4: with a way out ready), the enemy players attacking the bot, and its own health and
+// the nearest one's
+void RecordLeave(Player* bot, BotEnthusiasm const& state, double value, float threshold, FightCourse const& course)
 {
     if (!WorldLog::Active())
         return;
-    WorldLogFormat::Alternatives alternatives{WorldLogFormat::Alternative{"flee", state.fleeNow}};
-    alternatives.Add({"terms", state.groupEngaged ? 1.0f : 0.0f});
-    alternatives.Add({"attackers", static_cast<float>(attackers)});
+    WorldLogFormat::Alternatives alternatives{WorldLogFormat::Alternative{"flee", threshold}};
+    bool const losing = threshold > state.fleeNow;
+    alternatives.Add({"terms", (state.groupEngaged ? 1.0f : 0.0f) + (losing ? 2.0f : 0.0f) +
+                                   (course.wayOut ? 4.0f : 0.0f) + (course.allies ? 8.0f : 0.0f)});
+    alternatives.Add({"attackers", static_cast<float>(course.attackers)});
+    alternatives.Add({"own", 100.0f * course.ownHealth});
+    alternatives.Add({"foe", course.attackers ? 100.0f * course.foeHealth : 0.0f});
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::FightLeave, CHOICE_LEAVE,
-                       attackers ? REASON_FLED : REASON_RESUMED, static_cast<float>(value), alternatives, 0);
+                       course.attackers ? REASON_FLED : REASON_RESUMED, static_cast<float>(value), alternatives, 0);
 }
 
 // Whether `unit` of the player `side` attacks the bot from where it can harm it. One that is as far away as a flight
@@ -608,6 +638,17 @@ void LeaveNoWay(Player* bot, BotEnthusiasm& state, Player* enemy, uint32 stoodMs
                        bot->GetExactDist2d(enemy), alternatives, enemy->GetGUID().GetCounter());
 }
 
+FightCourse CourseOf(Player* bot, BotEnthusiasm const& state)
+{
+    Attackers const attackers = AttackersOf(bot);
+    FightCourse course;
+    course.ownHealth = bot->GetHealthPct() / 100.0f;
+    course.foeHealth = attackers.nearest ? attackers.nearest->GetHealthPct() / 100.0f : 0.0f;
+    course.attackers = attackers.count;
+    course.allies = state.allies;
+    return course;
+}
+
 // The leave check (PLAN 3.5, 3.11), after the refresh: once per engaged episode an engaged bot below its flee threshold
 // leaves in one act (it stops its attack, clears its selection and current target, ends its pick, sets its pet
 // passive until the disengaged edge and dismisses its guardians) and writes its row; the flight follows by the
@@ -618,16 +659,32 @@ void CheckLeave(PlayerbotAI* botAI, Player* bot, BotEnthusiasm& state, uint32 no
     if (!state.engaged || state.left || state.realMaster || state.personEngaged)
         return;
     double const value = ValueAt(state, nowMs, values);
-    if (!Leaves(state, value, bot->IsAlive(), StartsByRules(botAI)))
+    bool const alive = bot->IsAlive();
+    // The course is read only where the losing term could decide
+    bool const drained = MustLeave(value, state.fleeNow);
+    if (!drained && !MustLeave(value, LeaveThreshold(state, 1.0f, values)))
+        return;
+    FightCourse course = CourseOf(bot, state);
+    float threshold = state.fleeNow;
+    if (!drained)
+    {
+        // A way out is looked for once it would matter
+        course.wayOut = true;
+        if (!Leaves(state, value, alive, true, LeaveThreshold(state, LosingShare(course, values), values)))
+            return;
+        course.wayOut = FlightTools::Ready(botAI);
+        threshold = LeaveThreshold(state, LosingShare(course, values), values);
+    }
+    if (!Leaves(state, value, alive, StartsByRules(botAI), threshold))
         return;
     CheckWilling(botAI, state, nowMs, values, {.leavesFight = true});
-    uint32 const attackers = AttackersOf(bot);
-    MarkLeft(state, attackers != 0, nowMs);
+    SettleLeave(state, value, nowMs);
+    MarkLeft(state, course.attackers != 0, nowMs);
     NoteLeavesFight(botAI);
     DropFightTarget(botAI, bot);
     SetPetPassive(botAI, bot, state);
     DismissGuardians(bot);
-    RecordLeave(bot, state, value, attackers);
+    RecordLeave(bot, state, value, threshold, course);
 }
 
 // The enemy player attacking the bot now, the nearest of them; guid 0 for none
@@ -1182,7 +1239,7 @@ bool HandleEnthusiasmCommand(ChatHandler* handler, PlayerbotAI* botAI, std::stri
     handler->PSendSysMessage("{} pick {} left {} s", prefix, picked ? ObjectGuid(state.pickGuid).GetCounter() : 0,
                              picked ? (PICK_MS - (nowMs - state.pickMs)) / IN_MILLISECONDS : 0);
     handler->PSendSysMessage("{} left {} attacked {} attackers {}", prefix, state.left ? 1 : 0, state.attacked ? 1 : 0,
-                             AttackersOf(bot));
+                             AttackersOf(bot).count);
     // Open-world fights VW15: the moment it is opened on (0 none, 1 looks, 2 open, 3 past) and the health lost since
     handler->PSendSysMessage("{} opened {} lost {:.0f}", prefix, static_cast<uint32>(OpenedOn(botAI)),
                              LostSinceOpened(botAI));

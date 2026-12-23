@@ -2154,6 +2154,14 @@ Playerbots.WorldPvp.Enthusiasm.RecoveryPerHour = 15
 # fades as members flee or die). Leaving, it drops its target and calls its pet off; it flees (Flee.*, above) when an
 # enemy player attacks it, else it resumes what it was doing; it and its pet leave alone every enemy player that does
 # not attack it until its PvP combat ends. A bot with a real master never leaves.
+# A fight the bot is losing raises its flee threshold by up to FleeLosing points for the leave alone (none of it at
+# caution -1, all of it from 0 on). How far behind it is: the nearest attacker's health share less its own, plus
+# LosingPerFoe for every attacker beyond its side's number (itself, and each player of its group or with a PvP flag up
+# within GroupHoldYards). The term sets in at LosingFrom and is whole at LosingFull.
+# While its side is as many as the attackers it is only for a bot alone, with an instant spell ready that would carry
+# it away; below LosingLeastHealth (a share of its own health) every bot fights on. A bot that leaves so keeps no more
+# enthusiasm than its plain flee threshold.
+# (Ranges: FleeLosing 0-1000; LosingLeastHealth 0-1; the other three 0-2.) Defaults: 90, 0.25, 0.35, 0.5, 0.15
 # (Ranges: all points 0-1000; AggressionJoinFactor 0-1; GroupHoldYards 0-2000.) Defaults: 60, 40, 0.25, 20, 30, 15,
 # 50, 40, 20, 30, 15, 20, 15, 40
 

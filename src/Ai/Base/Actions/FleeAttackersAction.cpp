@@ -17,6 +17,7 @@
 #include "FleeConfig.h"
 #include "FleeEntries.h"
 #include "FleeWay.h"
+#include "FlightTools.h"
 #include "HinderPress.h"
 #include "HinderRules.h"
 #include "ItemUsable.h"
@@ -102,6 +103,7 @@ bool FleeAttackersAction::Execute(Event /*event*/)
         End(flight, outcome, foes, nearestYards, nowMs);
         return false;
     }
+    PressFlightTool(flight, pursuers, nowMs);
     // The tool first: a bot that stands turns to its pursuer for it, and the entries would send it off meanwhile
     if (HinderPursuer(flight, pursuers, nearestYards, nowMs))
         return true;
@@ -130,6 +132,22 @@ std::vector<Unit*> FleeAttackersAction::Pursuers() const
     std::sort(pursuers.begin(), pursuers.end(),
               [this](Unit const* a, Unit const* b) { return bot->GetExactDist2dSq(a) < bot->GetExactDist2dSq(b); });
     return pursuers;
+}
+
+void FleeAttackersAction::PressFlightTool(FleeRules::Flight const& flight, std::vector<Unit*> const& pursuers,
+                                          uint32 nowMs)
+{
+    auto const note = [&](FlightTools::Pressed const& pressed)
+    {
+        if (!pressed.spellId || !WorldLog::Active())
+            return;
+        WorldLogFormat::Alternatives alternatives{WorldLogFormat::Alternative{"health", bot->GetHealthPct()}};
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::FightAnswer, pressed.choice, pressed.reason,
+                           static_cast<float>(nowMs - flight.startMs), alternatives, pressed.spellId);
+    };
+    Unit* const nearest = pursuers.empty() ? nullptr : pursuers.front();
+    note(FlightTools::Guard(botAI));
+    note(FlightTools::Away(botAI, nearest));
 }
 
 bool FleeAttackersAction::HinderPursuer(FleeRules::Flight& flight, std::vector<Unit*> const& pursuers,

@@ -440,6 +440,18 @@ void TestLeave()
     Check(!Leaves(bot, 10.0, false, true), "leave: not dead");
     Check(!Leaves(bot, 10.0, true, false), "leave: not a bot that does not start by the rules");
     Check(!Leaves(bot, 15.0, true, true), "leave: at the threshold it stays (MustLeave is strict)");
+    // Losing: the leave's threshold rises, the entering one stays, and the bot has had enough of it
+    BotEnthusiasm loser = Engaged(80.0, 0.0f, 0, v);
+    Check(!Leaves(loser, 80.0, true, true, LeaveThreshold(loser, 0.5f, v)) &&
+              Leaves(loser, 80.0, true, true, LeaveThreshold(loser, 1.0f, v)) && Near(loser.fleeNow, 15.0f),
+          "leave: a fight as good as lost is left at an enthusiasm that would go on in an open one");
+    SettleLeave(loser, 80.0, 0);
+    MarkLeft(loser, true, 0);
+    Check(Near(ValueAt(loser, 0, v), 15.0) && !Enters(ValueAt(loser, 0, v), -10.0f, loser.fleeNow, v),
+          "leave: after it the bot enters no fight");
+    BotEnthusiasm drained = Engaged(10.0, 0.0f, 0, v);
+    SettleLeave(drained, 10.0, 0);
+    Check(Near(ValueAt(drained, 0, v), 10.0), "leave: a drained bot keeps what it has");
     // The real master's guard, every way: only a bot with no real master, engaged and below its flee threshold leaves
     for (int flags = 0; flags < 8; ++flags)
     {

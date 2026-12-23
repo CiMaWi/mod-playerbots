@@ -102,6 +102,11 @@ struct EnthusiasmValues
     float fleeCaution = 0.0f;
     float fleeGroupHold = 0.0f;
     float groupHoldYards = 0.0f;
+    float fleeLosing = 0.0f;
+    float losingFrom = 0.0f;
+    float losingFull = 1.0f;
+    float losingPerFoe = 0.0f;
+    float losingLeastHealth = 0.0f;
     float balanceYards = 0.0f;
     // A player's weight in the local balance by its level colour to the bot (index: Colour)
     std::array<float, 5> weights = {};
@@ -142,6 +147,11 @@ inline EnthusiasmValues FromConfig(WorldPvpConfig const& config)
     values.fleeCaution = zeal.FleeCaution;
     values.fleeGroupHold = zeal.FleeGroupHold;
     values.groupHoldYards = static_cast<float>(zeal.GroupHoldYards);
+    values.fleeLosing = std::max(zeal.FleeLosing, 0.0f);
+    values.losingFrom = zeal.LosingFrom;
+    values.losingFull = std::max(zeal.LosingFull, zeal.LosingFrom + 0.01f);
+    values.losingPerFoe = zeal.LosingPerFoe;
+    values.losingLeastHealth = zeal.LosingLeastHealth;
     values.balanceYards = static_cast<float>(zeal.BalanceYards);
     values.weights = {zeal.WeightGrey, zeal.WeightGreen, zeal.WeightYellow, zeal.WeightOrange, zeal.WeightRed};
     values.depletionFactorLead = std::clamp(zeal.DepletionFactorLead, 0.01f, 1.0f);
@@ -387,13 +397,56 @@ struct FleeFacts
 {
     float caution = 0.0f;
     bool groupMemberEngaged = false;  // a living member of the bot's group within groupHoldYards is engaged
+    float losing = 0.0f;              // LosingShare
 };
 
-// fleeBase + fleeCaution x caution, fleeGroupHold lower while a group member is engaged; below 0 the bot never flees
+// How a fight goes, as the bot sees it
+struct FightCourse
+{
+    float ownHealth = 1.0f;  // shares 0..1
+    float foeHealth = 1.0f;  // the nearest attacker's
+    uint32_t attackers = 0;  // the enemy players attacking the bot
+    uint32_t allies = 0;     // the players near that stand with it (StandsWith)
+    bool wayOut = false;     // it has a spell ready that would carry it away (FlightToolRules.h)
+};
+
+// Whether a living player of the bot's side makes up for an attacker: one of its group, or any with its PvP flag up,
+// within groupHoldYards and no grey one. Whoever stands there counts, not only who struck a blow: at a skirmish's first
+// hit nobody has
+inline bool StandsWith(Colour colour, float yards, bool flagged, bool grouped, EnthusiasmValues const& values)
+{
+    return (flagged || grouped) && colour != Colour::Grey && yards <= values.groupHoldYards;
+}
+
+// How surely the bot is losing a fight that it had better leave: 0 while it goes on, 1 when it is as good as lost. From
+// staged fights (PLAN 3.5): behind by losingFull one on one a bot wins one of six. Running then saves two of three that
+// would have died when a way out is ready, and no more than it costs in wins when none is. Alone against two nobody
+// wins, so anybody runs. Beside an ally that matches the attackers it fights on: running cost as many kills as it saved
+// deaths, and left a living ally alone
+inline float LosingShare(FightCourse const& course, EnthusiasmValues const& values)
+{
+    uint32_t const sides = 1 + course.allies;
+    if (course.attackers < 1 || course.ownHealth < values.losingLeastHealth ||
+        (course.attackers <= sides && (course.allies != 0 || !course.wayOut)))
+        return 0.0f;
+    float const more = course.attackers > sides ? static_cast<float>(course.attackers - sides) : 0.0f;
+    float const behind = course.foeHealth - course.ownHealth + values.losingPerFoe * more;
+    return std::clamp((behind - values.losingFrom) / (values.losingFull - values.losingFrom), 0.0f, 1.0f);
+}
+
+// The losing term at a share of 1: whole for a bot of middling Caution or more, none for the most daring
+inline float LosingShift(float caution, EnthusiasmValues const& values)
+{
+    return values.fleeLosing * std::clamp(1.0f + caution, 0.0f, 1.0f);
+}
+
+// fleeBase + fleeCaution x caution, fleeGroupHold lower while a group member is engaged, up to LosingShift higher while
+// the bot is losing; below 0 the bot never flees
 inline float FleeThreshold(FleeFacts const& facts, EnthusiasmValues const& values)
 {
     float const hold = facts.groupMemberEngaged ? values.fleeGroupHold : 0.0f;
-    return values.fleeBase + values.fleeCaution * std::clamp(facts.caution, -1.0f, 1.0f) - hold;
+    return values.fleeBase + values.fleeCaution * std::clamp(facts.caution, -1.0f, 1.0f) - hold +
+           LosingShift(facts.caution, values) * std::clamp(facts.losing, 0.0f, 1.0f);
 }
 
 inline bool MustLeave(double value, float fleeThreshold) { return value < fleeThreshold; }
@@ -558,6 +611,7 @@ enum class Modifier : uint8_t
     FleeBase,
     FleeCaution,
     FleeGroupEngaged,
+    FleeLosing,
     Death,
     DeathConfident,
     DeathUnconfident,
@@ -612,6 +666,7 @@ inline std::array<ModifierRow, MODIFIER_COUNT> ModifierTable(EnthusiasmValues co
         {"base", C::FleeThreshold, F::Shift, v.fleeBase},
         {"Caution, per +1", C::FleeThreshold, F::Shift, v.fleeCaution},
         {"a group member still engaged", C::FleeThreshold, F::Shift, -v.fleeGroupHold},
+        {"the fight as good as lost", C::FleeThreshold, F::Shift, v.fleeLosing},
         {"PvP death", C::OneOffEdit, F::Edit, -v.deathEdit},
         {"PvP death, most confident bot", C::OneOffEdit, F::Edit, -v.deathEditConfident},
         {"PvP death, least confident bot", C::OneOffEdit, F::Edit, -v.deathEditUnconfident},

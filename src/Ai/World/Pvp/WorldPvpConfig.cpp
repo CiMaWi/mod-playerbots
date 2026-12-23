@@ -18,6 +18,8 @@ using EnthusiasmRow = ConfigRow<WorldPvpEnthusiasmConfig>;
 constexpr uint32_t MaxRadiusYards = 2000;
 constexpr float MaxPoints = 1000.0f;
 constexpr float MaxWeight = 100.0f;
+// Health shares: a full one ahead, and as much again for the attackers
+constexpr float MaxBehind = 2.0f;
 
 constexpr std::array<WorldPvpRow, 4> WorldPvpRows = {{
     {"Enable", &WorldPvpConfig::Enable, 0, 0, ConfigKind::NotYet},
@@ -28,7 +30,7 @@ constexpr std::array<WorldPvpRow, 4> WorldPvpRows = {{
 }};
 
 // A float value out of range keeps the default (KeepDefault, as the hand-written read did); a whole number clamps
-constexpr std::array<EnthusiasmRow, 34> EnthusiasmRows = {{
+constexpr std::array<EnthusiasmRow, 39> EnthusiasmRows = {{
     {"Max", &WorldPvpEnthusiasmConfig::Max, 1.0f, MaxPoints, ConfigKind::Tuning, ConfigOutOfRange::KeepDefault},
     {"RecoveryPerHour", &WorldPvpEnthusiasmConfig::RecoveryPerHour, 0.0f, MaxPoints, ConfigKind::TuningListed,
      ConfigOutOfRange::KeepDefault},
@@ -74,6 +76,16 @@ constexpr std::array<EnthusiasmRow, 34> EnthusiasmRows = {{
     {"FleeGroupHold", &WorldPvpEnthusiasmConfig::FleeGroupHold, 0.0f, MaxPoints, ConfigKind::Tuning,
      ConfigOutOfRange::KeepDefault},
     {"GroupHoldYards", &WorldPvpEnthusiasmConfig::GroupHoldYards, 0, MaxRadiusYards},
+    {"FleeLosing", &WorldPvpEnthusiasmConfig::FleeLosing, 0.0f, MaxPoints, ConfigKind::Tuning,
+     ConfigOutOfRange::KeepDefault},
+    {"LosingFrom", &WorldPvpEnthusiasmConfig::LosingFrom, 0.0f, MaxBehind, ConfigKind::Tuning,
+     ConfigOutOfRange::KeepDefault},
+    {"LosingFull", &WorldPvpEnthusiasmConfig::LosingFull, 0.0f, MaxBehind, ConfigKind::Tuning,
+     ConfigOutOfRange::KeepDefault},
+    {"LosingPerFoe", &WorldPvpEnthusiasmConfig::LosingPerFoe, 0.0f, MaxBehind, ConfigKind::Tuning,
+     ConfigOutOfRange::KeepDefault},
+    {"LosingLeastHealth", &WorldPvpEnthusiasmConfig::LosingLeastHealth, 0.0f, 1.0f, ConfigKind::Tuning,
+     ConfigOutOfRange::KeepDefault},
     {"BalanceYards", &WorldPvpEnthusiasmConfig::BalanceYards, 1, MaxRadiusYards},
     {"Weight.Grey", &WorldPvpEnthusiasmConfig::WeightGrey, 0.0f, MaxWeight, ConfigKind::Tuning,
      ConfigOutOfRange::KeepDefault},

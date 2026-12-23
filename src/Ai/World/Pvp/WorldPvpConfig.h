@@ -56,6 +56,16 @@ struct WorldPvpEnthusiasmConfig
     float FleeCaution = 20.0f;
     float FleeGroupHold = 15.0f;
     uint32_t GroupHoldYards = 40;
+    // A fight that is being lost raises the flee threshold by up to FleeLosing (none of it for the most daring bot).
+    // How far behind the bot is: the nearest attacker's health share less its own, plus LosingPerFoe for each attacker
+    // beyond its side's number. The term sets in at LosingFrom and is whole at LosingFull. One on one it is for a bot
+    // alone, with a spell ready that would carry it away; the others fight on, as does one below LosingLeastHealth of
+    // its own health: running would help it no more
+    float FleeLosing = 90.0f;
+    float LosingFrom = 0.25f;
+    float LosingFull = 0.35f;
+    float LosingPerFoe = 0.5f;
+    float LosingLeastHealth = 0.15f;
     // The local balance: living players within BalanceYards, weighted by level colour to the bot times health share;
     // the bot's side clearly leads at a share of BalanceLead or more and is clearly behind at BalanceBehind or less,
     // where the depletion factor reaches DepletionFactorLead and DepletionFactorBehind (1 when even)
