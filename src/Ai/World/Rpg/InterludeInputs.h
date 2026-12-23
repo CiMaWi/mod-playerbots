@@ -83,16 +83,17 @@ inline bool UsualInn(Place const& bind, Place const& spot)
 }
 
 // The live entry of the record of failed attempts that refuses an inn's spot: any place entry within PLACE_YARDS (an
-// inn trip's not_bound, no_route, unreachable_poi, trip_deaths, inn_no_walk end, or another goal's place there).
-// nullptr: none
+// inn trip's not_bound, no_route, unreachable_poi, trip_deaths, inn_no_walk end, or another goal's place there), or
+// the ground the bot gave up around it (world PvP WP68). nullptr: none
 inline FailedAttempts::Entry const* InnRefusal(std::vector<FailedAttempts::Entry> const& live, Place const& spot)
 {
     WorldTravel::SightPoint const point{spot.map, spot.x, spot.y, spot.z};
     auto const it = std::find_if(live.begin(), live.end(),
                                  [&point](FailedAttempts::Entry const& entry)
                                  {
-                                     return entry.key.kind == FailedAttempts::Kind::Place &&
-                                            FailedAttempts::Rules::Near(entry.key.from, point);
+                                     return FailedAttempts::Rules::InArea(entry.key, point) ||
+                                            (entry.key.kind == FailedAttempts::Kind::Place &&
+                                             FailedAttempts::Rules::Near(entry.key.from, point));
                                  });
     return it == live.end() ? nullptr : &*it;
 }

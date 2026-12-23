@@ -370,6 +370,9 @@ inline Refusals RefusalsOf(Request const& request)
             case FailedAttempts::Kind::Start:
                 // No route starts at the bot's spot (no_start): the start search's own answer, nothing to refuse
                 break;
+            case FailedAttempts::Kind::Area:
+                // World PvP WP68: a pick's matter; a route may cross the ground, and the way out of it begins there
+                break;
             case FailedAttempts::Kind::Way:
                 switch (key.way)
                 {

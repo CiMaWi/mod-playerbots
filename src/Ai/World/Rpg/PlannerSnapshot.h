@@ -238,6 +238,9 @@ struct Snapshot
     // The places the record of failed attempts refuses as the bot plans (Gather::RefusedPlaces): no stop of a gather
     // circuit is within them (Gather::DropRefused, professions WPC9)
     std::vector<WorldTravel::SightPoint> gatherRefused;
+    // The middles of the grounds the bot gave up because of a player (world PvP WP68, FailedAttempts::Kind::Area): no
+    // option, order or circuit stop lies in one. Empty for a bot in a person's company: that person picks the places
+    std::vector<WorldTravel::SightPoint> leftAreas;
     // A gather status here ended for danger within the planner's block time: no circuit (Gather::DangerStall, WPC27c)
     bool gatherStalled{false};
 
@@ -264,7 +267,7 @@ struct Snapshot
                (knownReagents.capacity() + knownRecipes.capacity() + toolsHeld.capacity() + gatherUp.capacity() +
                 gatherDown.capacity()) *
                    sizeof(std::uint32_t) +
-               gatherRefused.capacity() * sizeof(WorldTravel::SightPoint) +
+               (gatherRefused.capacity() + leftAreas.capacity()) * sizeof(WorldTravel::SightPoint) +
                ladders.capacity() * sizeof(ProfessionRung) + materials.capacity() * sizeof(MaterialHeld) +
                (knownClassSpells.capacity() + knownRidingSpells.capacity() + canLearnClassSpells.capacity() +
                 canLearnRidingSpells.capacity() + offListMetClassSpells.capacity()) *

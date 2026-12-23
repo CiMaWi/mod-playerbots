@@ -123,13 +123,21 @@ inline bool NoteCovered(CoverMemo& memo, CoverWork work, uint32_t nowMs)
 // This work found one that no threat covers
 inline void NoteOpen(CoverMemo& memo, CoverWork work) { memo.clocks[static_cast<std::size_t>(work)] = {}; }
 
-// How long threats have covered what the bot came for, without a break: the longest over its works; 0: they do not
-inline uint32_t CoveredForMs(CoverMemo const& memo, uint32_t nowMs)
+// How long threats have covered what a pick came for, without a break; 0: they do not
+inline uint32_t CoveredForMs(CoverMemo const& memo, CoverWork work, uint32_t nowMs)
+{
+    CoverMemo::Clock const& clock = memo.clocks[static_cast<std::size_t>(work)];
+    return Runs(clock, nowMs) ? nowMs - clock.sinceMs : 0;
+}
+
+// ... the longest over its works. Without `place` the walk's own end is left out: any walk runs that clock, also one
+// to a corpse's loot or one that wanders
+inline uint32_t CoveredForMs(CoverMemo const& memo, uint32_t nowMs, bool place = true)
 {
     uint32_t longest = 0;
-    for (CoverMemo::Clock const& clock : memo.clocks)
-        if (Runs(clock, nowMs))
-            longest = std::max(longest, nowMs - clock.sinceMs);
+    for (std::size_t i = 0; i < memo.clocks.size(); ++i)
+        if (place || static_cast<CoverWork>(i) != CoverWork::Place)
+            longest = std::max(longest, CoveredForMs(memo, static_cast<CoverWork>(i), nowMs));
     return longest;
 }
 

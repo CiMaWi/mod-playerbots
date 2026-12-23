@@ -58,8 +58,9 @@
 #include "PlayerbotMgr.h"
 #include "Population.h"
 #include "PvpFlag.h"
-#include "PvpThreat.h"
 #include "PvpGearMgr.h"
+#include "PvpPlace.h"
+#include "PvpThreat.h"
 #include "QuestGroupBoard.h"
 #include "RandomPlayerbotMgr.h"
 #include "Scene.h"
@@ -216,6 +217,7 @@ public:
             {"list", HandleFightListCommand, SEC_GAMEMASTER, Console::Yes},
             {"flag", HandleFightFlagCommand, SEC_GAMEMASTER, Console::Yes},
             {"threats", HandleFightThreatsCommand, SEC_GAMEMASTER, Console::Yes},
+            {"place", HandleFightPlaceCommand, SEC_PLAYER, Console::Yes},
         };
 
         // Combat foundation CF4: the names no strategy, trigger or action resolves, per class (read-only)
@@ -453,6 +455,13 @@ public:
     {
         PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
         return botAI && WorldPvp::HandleThreatsCommand(handler, botAI, std::string_view(rest));
+    }
+
+    // `playerbots fight place <bot> [expect=elsewhere]` (WP68): the grounds the bot gave up (PvpPlace.h)
+    static bool HandleFightPlaceCommand(ChatHandler* handler, PlayerIdentifier target, Tail rest)
+    {
+        PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
+        return botAI && WorldPvp::HandlePlaceCommand(handler, botAI, std::string_view(rest));
     }
 
     // `playerbots combat mark <bot> <word> <id> <amount>`: a test's mark (combat-foundation CFM3b, MEASURES §1 and §4),

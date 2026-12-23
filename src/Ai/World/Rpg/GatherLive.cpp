@@ -603,6 +603,7 @@ std::vector<Gather::Node> LineNodes(Snapshot const& snapshot, SkillPath::Path co
             nodes.end());
     }
     Gather::DropRefused(nodes, snapshot.position.map, snapshot.gatherRefused);
+    Gather::DropLeft(nodes, snapshot.position.map, snapshot.leftAreas);
     Gather::ApplySight(nodes, snapshot.gatherUp, snapshot.gatherDown);
     return nodes;
 }
@@ -771,6 +772,7 @@ void FillGatherCircuit(Snapshot const& snapshot, SkillPath::Path const* path, Ma
     if (!nodes.empty())
     {
         Gather::DropRefused(nodes, snapshot.position.map, snapshot.gatherRefused);
+        Gather::DropLeft(nodes, snapshot.position.map, snapshot.leftAreas);
         Gather::ApplySight(nodes, snapshot.gatherUp, snapshot.gatherDown);
         Gather::Circuit const circuit = Gather::BuildCircuit(HereOf(snapshot), nodes, gatherer);
         Goals::GatherNode option = Gather::CircuitOption(circuit, nodes, gatherer, snapshot.position.map);
@@ -816,6 +818,7 @@ void FillEarnCircuit(Snapshot const& snapshot, SkillPath::Path const* path, Mate
     if (nodes.empty())
         return;
     Gather::DropRefused(nodes, snapshot.position.map, snapshot.gatherRefused);
+    Gather::DropLeft(nodes, snapshot.position.map, snapshot.leftAreas);
     Gather::ApplySight(nodes, snapshot.gatherUp, snapshot.gatherDown);
     Planner::QuestPlan::Point const here{snapshot.position.x, snapshot.position.y, snapshot.position.z};
     std::optional<Gather::Circuit> const circuit = Strength::EarnCircuit(here, nodes, gatherer);

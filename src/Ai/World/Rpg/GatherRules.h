@@ -850,6 +850,19 @@ inline void DropRefused(std::vector<Node>& nodes, std::uint32_t map,
                   });
 }
 
+// Nor one within the ground the bot gave up because of a player (world PvP WP68)
+inline void DropLeft(std::vector<Node>& nodes, std::uint32_t map, std::vector<WorldTravel::SightPoint> const& areas)
+{
+    if (areas.empty())
+        return;
+    std::erase_if(nodes,
+                  [map, &areas](Node const& node)
+                  {
+                      WorldTravel::SightPoint const at{map, node.at.x, node.at.y, node.at.z};
+                      return FailedAttempts::InAnyArea(areas, at);
+                  });
+}
+
 // The gathering lines a status's targets are counted by (economy EC2b): a node's herbalism or mining, a hide's
 // skinning; PASS_LINES for a target of no line (not counted by line, only in the totals)
 constexpr std::size_t PASS_LINES = 3;

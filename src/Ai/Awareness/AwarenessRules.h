@@ -4865,7 +4865,8 @@ enum class LeaveCause : std::uint8_t
 {
     Stay,
     Ground,
-    Row
+    Row,
+    Player  // no rise: the bot gave its place up because of a player (world PvP WP68, WorldPvp::GiveUpPlace)
 };
 
 // V1: Leave exactly for a bot that is no player's and in no battleground, in deadly ground or at its LEAVE_ROW_AT-th
@@ -4887,6 +4888,8 @@ constexpr char const* LeaveWord(LeaveCause cause)
             return "ground";
         case LeaveCause::Row:
             return "row";
+        case LeaveCause::Player:
+            return "player";
         default:
             return "stay";
     }
@@ -4932,6 +4935,11 @@ constexpr float LEAVE_SEARCH_YARDS = 1000.0f;
 constexpr std::uint32_t LEAVE_HEARTH_TRIES = 2;
 constexpr std::uint32_t LEAVE_WAIT_SECONDS = 300;
 constexpr std::uint32_t LEAVE_BOUND_SECONDS = 600;
+// World PvP WP68, of a leaving because of a player: its bound, from its start (a test's shortgiveup shortens it), and
+// the walks that may fail before the bot waits instead
+constexpr std::uint32_t LEAVE_PLAYER_BOUND_SECONDS = 300;
+constexpr std::uint32_t LEAVE_PLAYER_SHORT = 12;
+constexpr std::uint32_t LEAVE_PLAYER_WALKS_FAILED = 3;
 
 // The held trip is the leaving's walk out (spared by the way's judgement, its goal word `leave`): a walk was begun and
 // the trip goes to the walk's place. Any other trip while a leaving lasts (one the planner starts while `recover` holds
@@ -4977,6 +4985,11 @@ struct LeaveStepFacts
     bool walkArrived = false;
     std::uint32_t waitSeconds = 0;
     bool taken = false;  // a player's bot now, or in a battleground
+    // World PvP WP68: with Player the start and the origin above are those of the leaving, not of a rise. `clear`: the
+    // players it leaves because of are away (WorldPvp::LeavingClear)
+    LeaveCause cause = LeaveCause::Ground;
+    bool clear = false;
+    bool shortened = false;
 };
 
 // Hold (AW55, AW46's cause B): the stone is due but a try now would only be refused; the tick is held and no try is
@@ -5000,7 +5013,8 @@ enum class LeaveEnd : std::uint8_t
     Away,
     Bound,
     WaitEnded,
-    Taken
+    Taken,
+    Clear  // of the players it leaves because of
 };
 
 struct LeaveAnswer
@@ -5023,6 +5037,8 @@ constexpr char const* LeaveEndWord(LeaveEnd end)
             return "wait_ended";
         case LeaveEnd::Taken:
             return "taken";
+        case LeaveEnd::Clear:
+            return "clear";
         default:
             return "none";
     }
@@ -5047,6 +5063,22 @@ constexpr char const* LeaveActWord(LeaveAct act)
     }
 }
 
+// A leaving because of a player (world PvP WP68) asks nothing of the ground: it lets go once the bot is clear, else at
+// its bound, wherever the bot is. Its walk goes on from place to place (LeaveDangerAction::NextWalk); the wait is for
+// a bot with no place to walk to
+constexpr LeaveAnswer LeavePlayerStep(LeaveStepFacts const& facts)
+{
+    if (facts.taken)
+        return {LeaveAct::Done, LeaveEnd::Taken};
+    if (facts.clear)
+        return {LeaveAct::Done, LeaveEnd::Clear};
+    if (facts.sinceRiseSeconds >= LEAVE_PLAYER_BOUND_SECONDS / (facts.shortened ? LEAVE_PLAYER_SHORT : 1))
+        return {LeaveAct::Done, LeaveEnd::Bound};
+    if (facts.recovering && !facts.cannotHold)
+        return {LeaveAct::Yield, LeaveEnd::None};
+    return {facts.placeKnown && !facts.walkFailed ? LeaveAct::Walk : LeaveAct::Wait, LeaveEnd::None};
+}
+
 // The first line that matches (INTERFACE.md §3.6): let go where the ground is quiet, or away from the rise (or at the
 // walk's place, AW55) in ground the bot survives; the bound; the hearthstone out of deadly ground, held while a try
 // would only be refused; the recovery first (recover moves the bot to a clear point); the walk to the known place (a
@@ -5054,6 +5086,8 @@ constexpr char const* LeaveActWord(LeaveAct act)
 // wait at a clear point
 constexpr LeaveAnswer LeaveStep(LeaveStepFacts const& facts)
 {
+    if (facts.cause == LeaveCause::Player)
+        return LeavePlayerStep(facts);
     if (facts.taken)
         return {LeaveAct::Done, LeaveEnd::Taken};
     if (facts.ground == Ground::Quiet)

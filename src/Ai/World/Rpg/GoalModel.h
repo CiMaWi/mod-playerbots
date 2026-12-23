@@ -26,6 +26,7 @@
 #include "CompanyRules.h"
 #include "DungeonWishRules.h"
 #include "ErrandRules.h"
+#include "FailedAttemptRules.h"
 #include "FarTaste.h"
 #include "GatherMemoryState.h"
 #include "GoalOptions.h"
@@ -681,6 +682,12 @@ private:
         }
     }
 
+    bool InLeftArea(Place const& place) const
+    {
+        bool const known = place.map || place.x != 0.0f || place.y != 0.0f;
+        return known && FailedAttempts::InAnyArea(_bot.leftAreas, {place.map, place.x, place.y, place.z});
+    }
+
     // Values the option and keeps it, or drops it for bad input or too much risk
     void Add(Option option, RiskInput const& risk)
     {
@@ -714,6 +721,13 @@ private:
         if (_situation.questingOnly && !ServesLevelling(option))
         {
             Drop(option, QUESTING_ONLY_REASON);
+            return;
+        }
+        // World PvP WP68: nothing within the ground the bot gave up because of a player, whatever its kind. What is
+        // forced (a sick bot's rest, a join it is held to) stays, and so does an option without a place of its own
+        if (!option.forced && InLeftArea(option.place))
+        {
+            Drop(option, LEFT_AREA_REASON);
             return;
         }
         // The sick gate (NR3, NR.4): once recover has handed the bot over, an option passes when it starts no fight and

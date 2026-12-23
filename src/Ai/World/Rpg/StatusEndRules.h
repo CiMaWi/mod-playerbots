@@ -43,6 +43,7 @@ struct Note
     char const* word{nullptr};    // the Status row's reason; null: the outcome's default word
     char const* source{nullptr};  // the status's own event source: a trip's "abort:<reason>"
     char const* text{nullptr};    // the server log's phrase for it ("stuck aboard")
+    bool here{false};             // a danger of the place alone (world PvP WP68): its zone stays open to the bot
 };
 
 // The Status row's default word of an outcome.

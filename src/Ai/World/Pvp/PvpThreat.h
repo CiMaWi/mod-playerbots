@@ -55,6 +55,10 @@ struct NearThreats
 // pointers are for this tick
 NearThreats LookForThreats(PlayerbotAI* botAI);
 
+// Whether a player can be a threat to this bot at all (ThreatsApply): the switch, the open world, no person's company,
+// no neutral town
+bool KeepsAway(PlayerbotAI* botAI);
+
 // The picture's fill, per player: one of the other faction whose PvP flag is up, neither of the two on a flight path or
 // in a sanctuary, and the player in no zone where bots start no fight (a neutral town)
 bool ShowsEnemyFlag(Player const* bot, Player* player);

@@ -45,6 +45,7 @@
 #include "Playerbots.h"
 #include "PvpFlag.h"
 #include "PvpKeep.h"
+#include "PvpPlace.h"
 #include "Random.h"
 #include "ScriptMgr.h"
 #include "Spell.h"
@@ -438,6 +439,7 @@ void Refresh(PlayerbotAI* botAI, Player* bot, BotEnthusiasm& state, uint32 nowMs
 {
     // Observe resets engagedMs on every edge: keep the rising time for the falling edge's row
     uint32 const startMs = state.engagedMs;
+    bool const left = state.left;
     bool const onSight = TestConstraints::OnSight(botAI->testConstraints);
     if (Observe(state, EngagedNow(botAI, bot), nowMs, values))
     {
@@ -448,6 +450,7 @@ void Refresh(PlayerbotAI* botAI, Player* bot, BotEnthusiasm& state, uint32 nowMs
             RecordDisengaged(bot, onSight, state, startMs, nowMs, values);
             RestorePet(bot, RestoredPetReact(state));
             SaveKept(botAI);
+            NoteFightOver(botAI, left);
         }
     }
     if (force || ContextDue(state, nowMs))
@@ -586,6 +589,7 @@ void CheckLeave(PlayerbotAI* botAI, Player* bot, BotEnthusiasm& state, uint32 no
     CheckWilling(botAI, state, nowMs, values, {.leavesFight = true});
     uint32 const attackers = AttackersOf(bot);
     MarkLeft(state, attackers != 0, nowMs);
+    NoteLeavesFight(botAI);
     DropFightTarget(botAI, bot);
     SetPetPassive(botAI, bot, state);
     DismissGuardians(bot);

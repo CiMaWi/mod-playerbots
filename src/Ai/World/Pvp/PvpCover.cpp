@@ -103,6 +103,31 @@ std::optional<CoverPoint> ServicePlace(PlayerbotAI* botAI)
     }
     return std::nullopt;
 }
+// The place the bot set out for: a service, or that of its status. None for one that wanders or rests, and none for a
+// service of a bot whose flag is down: it goes there beside a threat (OpenService)
+std::optional<CoverPoint> PlaceCameFor(PlayerbotAI* botAI)
+{
+    Player* const bot = botAI->GetBot();
+    if (std::optional<CoverPoint> const service = ServicePlace(botAI))
+        return bot->IsPvP() ? service : std::nullopt;
+    NewRpgInfo::RpgData const& data = botAI->rpgInfo.data;
+    WorldPosition const* place = nullptr;
+    if (auto const* quest = std::get_if<NewRpgInfo::DoQuest>(&data))
+        place = &quest->pos;
+    else if (auto const* gather = std::get_if<NewRpgInfo::DoGather>(&data))
+        place = &gather->nodePos;
+    else if (auto const* fish = std::get_if<NewRpgInfo::DoFish>(&data))
+        place = &fish->shore;
+    else if (auto const* grind = std::get_if<NewRpgInfo::GoGrind>(&data))
+        place = &grind->pos;
+    else if (auto const* camp = std::get_if<NewRpgInfo::GoCamp>(&data))
+        place = &camp->pos;
+    else if (auto const* travel = std::get_if<NewRpgInfo::Travel>(&data))
+        place = &travel->dest;
+    if (!place || !*place || place->GetMapId() != bot->GetMapId())
+        return std::nullopt;
+    return PointOf(*place);
+}
 }  // namespace
 
 Cover LookForCover(PlayerbotAI* botAI) { return CoverOf(botAI->GetBot(), LookForThreats(botAI)); }
@@ -182,9 +207,20 @@ bool ClosedByThreat(PlayerbotAI* botAI, Cover const& cover, WorldObject const* g
     return !service || giver->GetExactDist2d(service->x, service->y) > SERVICE_NEAR_YARDS;
 }
 
-uint32 CoveredForMs(PlayerbotAI* botAI)
+CoveredWork WorkUnderCover(PlayerbotAI* botAI)
 {
+    CoveredWork work;
     CoverMemo const* const memo = MemoOf(botAI);
-    return memo ? CoveredForMs(*memo, getMSTime()) : 0;
+    if (!memo)
+        return work;
+    uint32 const now = getMSTime();
+    work.ms = CoveredForMs(*memo, now, false);
+    uint32 const endMs = CoveredForMs(*memo, CoverWork::Place, now);
+    if (endMs <= work.ms)
+        return work;
+    std::optional<CoverPoint> const place = PlaceCameFor(botAI);
+    if (place && Covers(LookForCover(botAI), *place, true))
+        work = {endMs, place};
+    return work;
 }
 }  // namespace WorldPvp

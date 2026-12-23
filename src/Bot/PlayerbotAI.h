@@ -120,6 +120,7 @@ namespace WorldPvp
 struct PvpMemory;
 struct BotEnthusiasm;
 struct FlagState;
+struct PlaceMemo;
 struct ThreatMemo;
 }
 
@@ -894,6 +895,8 @@ public:
     std::unique_ptr<WorldPvp::FlagState> pvpFlag;
     // The flagged enemy players the bot keeps away from (PvpThreat.h), at the first one; not saved
     std::unique_ptr<WorldPvp::ThreatMemo> pvpThreats;
+    // The place it may give up because of one (PvpPlace.h), at the first threat or fight it left; not saved
+    std::unique_ptr<WorldPvp::PlaceMemo> pvpPlace;
     // The last search for one near the bot (WorldPvp::LookForThreats)
     std::uint32_t pvpLookMs{0};
     // The fight episode (in PvP combat or engaged) at the last update: its falling edge ends the flight's stand

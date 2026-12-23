@@ -246,7 +246,8 @@ constexpr Row ROWS[] = {
     {"freeride", Kind::Other, FREERIDE, "route request: every ride of a transport link costs no time"},
     {"shortgiveup", Kind::Other, SHORTGIVEUP,
      "quest executor: the give-up limit and the stall row's limit are two minutes without progress; a walk or a rest "
-     "held up by a player it keeps away from: goes past after a twelfth of its wait"},
+     "held up by a player it keeps away from: goes past after a twelfth of its wait; its place given up for a "
+     "player and the way off: a twelfth of their times"},
     {"walkflush", Kind::Other, WALKFLUSH,
      "route start, a held trip's end, GoTo's local piece: the MeshMiss rows written where a walk starts and ends"},
     {"casttrace", Kind::Other, CASTTRACE,
@@ -565,8 +566,9 @@ inline bool PlansTaken(Set set) { return !(set & NOPLAN); }
 // shortgiveup, read by the quest executor's give-up clock (PursuitRules.h LimitMs; nothing to apply or undo): a test
 // sees a give-up for want of progress in minutes, without a server-wide limit that would cut its other cases; and by
 // the stall sum (QuestFailRows.h LimitMs, questing WQ38): an order's QuestStall row after two minutes, not ten; by the
-// recovery's net (Awareness.cpp RecoveryTick); and by the wait for a player the bot keeps away from (world PvP WP67a,
-// SteeringRules::HoldsUp)
+// recovery's net (Awareness.cpp RecoveryTick); by the wait for a player the bot keeps away from (world PvP WP67a,
+// SteeringRules::HoldsUp); and by a place given up for a player and the way off (WP68, PvpThreatRules.h PlaceFacts,
+// AwarenessRules.h LeavePlayerStep)
 inline bool GiveUpShortened(Set set) { return (set & SHORTGIVEUP) != 0; }
 // anypath, read where the skill path's inputs are copied (SkillPathLive.cpp PathInputsOf; nothing to apply or undo): a
 // test's craft from skill 1 has a chosen stretch and a queue whatever the bot's gold, traits and uses make of its worth

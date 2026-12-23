@@ -8,6 +8,7 @@
 #define _PLAYERBOT_PVPCOVER_H
 
 #include <cstdint>
+#include <optional>
 
 #include "PvpCoverRules.h"
 
@@ -49,8 +50,14 @@ void OpenService(PlayerbotAI* botAI, NearThreats& near);
 // service the bot came for
 bool ClosedByThreat(PlayerbotAI* botAI, Cover const& cover, WorldObject const* giver);
 
-// For how long threats have covered all the bot came for (WP68); 0: they do not
-std::uint32_t CoveredForMs(PlayerbotAI* botAI);
+// For how long threats have covered all the bot came for (WP68); 0: they do not. `place`: it is the place the bot goes
+// to, not what a pick looks for around it
+struct CoveredWork
+{
+    std::uint32_t ms = 0;
+    std::optional<CoverPoint> place;
+};
+CoveredWork WorkUnderCover(PlayerbotAI* botAI);
 }  // namespace WorldPvp
 
 #endif

@@ -1741,6 +1741,12 @@ inline void RestAndHearth(std::vector<Check>& checks)
         "hearth (live inputs): an inn with a live no_route, unreachable_poi, trip_deaths or inn_no_walk entry is "
         "dropped, the next inn ranks",
         kept.empty(), kept);
+    std::string_view const area = FailedAttempts::AREA_CAUSE;
+    Ranked const ground = inTown(seen, failedAt(area.data(), {EASTERN, -9461.0f, 21.0f, 0.0f}), farBound);
+    Ranked const farGround = inTown(seen, failedAt(area.data(), {EASTERN, -9861.0f, 21.0f, 0.0f}), farBound);
+    Add(checks, "hearth (live inputs): the ground given up because of a player takes its inns along (WP68)",
+        !Has(ground, GoalKind::Hearth) && Has(farGround, GoalKind::Hearth),
+        Summary(ground) + " | " + Summary(farGround));
     Ranked const beside = inTown(seen, failedAt("abort:no_route", {EASTERN, -9452.0f, 20.0f, 0.0f}), farBound);
     Ranked const apart = inTown(seen, failedAt("abort:no_route", {EASTERN, -9448.0f, 20.0f, 0.0f}), farBound);
     Add(checks, "hearth (live inputs): a failed place 8 yd from an inn's spot drops the inn, one 12 yd off does not",

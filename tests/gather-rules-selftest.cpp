@@ -1617,6 +1617,16 @@ void RefusalCases()
     };
     auto const has = [](auto const& stops, std::uint32_t id)
     { return std::find(stops.begin(), stops.end(), id) != stops.end(); };
+    {
+        // World PvP WP68: the ground the bot gave up takes its stops along, and no more
+        std::vector<Node> offered = nodes;
+        Gather::DropLeft(offered, MAP, {{MAP, -90.0f, 0.0f, 0.0f}});
+        Check(offered.size() == 1 && offered[0].id == 21,
+              "left: the stop within 150 yd is dropped, not the one beyond");
+        Gather::DropLeft(offered, MAP, {{MAP + 1, 70.0f, 0.0f, 0.0f}});
+        Gather::DropLeft(offered, MAP, {});
+        Check(offered.size() == 1, "left: another map's ground, or none, drops nothing");
+    }
     for (char const* word : {"gather_no_walk", "no_walk"})
     {
         auto const stops = planned(noted(word, MAP, 38.0f), 2000);

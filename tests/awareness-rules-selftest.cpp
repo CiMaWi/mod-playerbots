@@ -11452,6 +11452,74 @@ void TestLeave()
 // and steps one second at a time with every other fact drawn anew; the caller's counts follow the answers as the
 // action keeps them (a Hearth is a begun cast, a Wait a second of waiting, a Walk that ends without letting go a
 // failed walk)
+// World PvP WP68: a leaving because of a player lets go when it is clear of the player and at its bound, whatever the
+// ground; the facts it brings change nothing for a rise's
+void TestLeavePlayerStep()
+{
+    auto const check = [](bool ok, std::string const& what) { Check(ok, what.c_str()); };
+    LeaveStepFacts away;
+    away.cause = LeaveCause::Player;
+    away.placeKnown = true;
+    away.riseYards = 400.0f;
+    away.sinceRiseSeconds = LEAVE_PLAYER_BOUND_SECONDS - 1;
+    for (Ground const ground : {Ground::Quiet, Ground::Passable, Ground::Deadly})
+        for (bool const shortened : {false, true})
+        {
+            std::string const at =
+                std::string(shortened ? " shortened" : "") + " on ground " + std::to_string(static_cast<int>(ground));
+            LeaveStepFacts facts = away;
+            facts.ground = ground;
+            facts.shortened = shortened;
+            facts.hearthReady = true;
+            facts.sinceRiseSeconds = LEAVE_PLAYER_BOUND_SECONDS / (shortened ? LEAVE_PLAYER_SHORT : 1) - 1;
+            check(LeaveStep(facts).act == LeaveAct::Walk, "player: it walks on until it is clear, no stone" + at);
+            facts.recovering = true;
+            check(LeaveStep(facts).act == LeaveAct::Yield, "player: a recovery comes first" + at);
+            facts.cannotHold = true;
+            check(LeaveStep(facts).act == LeaveAct::Walk, "player: ... while it can hold its place" + at);
+            facts.placeKnown = false;
+            facts.waitSeconds = LEAVE_WAIT_SECONDS;
+            check(LeaveStep(facts).act == LeaveAct::Wait, "player: nowhere to walk to: the wait, to the bound" + at);
+            facts.clear = true;
+            LeaveAnswer const clear = LeaveStep(facts);
+            check(clear.act == LeaveAct::Done && clear.end == LeaveEnd::Clear, "player: clear lets go" + at);
+            facts.clear = false;
+            ++facts.sinceRiseSeconds;
+            LeaveAnswer const bound = LeaveStep(facts);
+            check(bound.act == LeaveAct::Done && bound.end == LeaveEnd::Bound, "player: the bound" + at);
+            facts.taken = true;
+            LeaveAnswer const taken = LeaveStep(facts);
+            check(taken.act == LeaveAct::Done && taken.end == LeaveEnd::Taken, "player: taken ends it first" + at);
+        }
+
+    Generator g;
+    g.state = SEED ^ 0x68;
+    int changed = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        LeaveStepFacts f;
+        f.cause = g.Next() % 2 ? LeaveCause::Ground : LeaveCause::Row;
+        f.ground = static_cast<Ground>(g.Next() % 3);
+        f.riseYards = static_cast<float>(g.Next() % 300);
+        f.sinceRiseSeconds = g.Next() % (LEAVE_BOUND_SECONDS + 50);
+        f.hearthReady = g.Next() % 2 != 0;
+        f.hearthCasts = g.Next() % 4;
+        f.recovering = g.Next() % 2 != 0;
+        f.placeKnown = g.Next() % 2 != 0;
+        f.walkFailed = g.Next() % 2 != 0;
+        f.waitSeconds = g.Next() % (LEAVE_WAIT_SECONDS + 50);
+        LeaveAnswer const before = LeaveStep(f);
+        f.clear = true;
+        f.shortened = true;
+        LeaveAnswer const after = LeaveStep(f);
+        changed += before.act != after.act || before.end != after.end || after.end == LeaveEnd::Clear;
+    }
+    Check(!changed, "player: a rise's leaving reads none of it");
+    Check(
+        std::string(LeaveWord(LeaveCause::Player)) == "player" && std::string(LeaveEndWord(LeaveEnd::Clear)) == "clear",
+        "player: the rows' words");
+}
+
 void TestLeaveStep()
 {
     struct Named
@@ -17619,6 +17687,7 @@ int main(int argc, char** argv)
     TestWayTrigger();
     TestLeave();
     TestLeaveStep();
+    TestLeavePlayerStep();
     TestLeaveWalk();
     TestCorpseNear();
     TestAw55RiseLine();

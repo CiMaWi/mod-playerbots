@@ -96,6 +96,14 @@ void TestClock()
         Check(CoveredForMs(memo, now) == ran, "another work's find says nothing about this one" + at);
         NoteCovered(memo, CoverWork::Place, now);
         Check(CoveredForMs(memo, now) == ran, "the longest of two" + at);
+        CoverMemo walk;
+        NoteCovered(walk, CoverWork::Place, start);
+        NoteCovered(walk, CoverWork::Place, start + 5 * SECOND);
+        Check(CoveredForMs(walk, start + 5 * SECOND) && !CoveredForMs(walk, start + 5 * SECOND, false),
+              "a walk's own end counts only where the caller says so" + at);
+        Check(CoveredForMs(walk, CoverWork::Place, start + 5 * SECOND) >= 5 * SECOND - 1 &&
+                  !CoveredForMs(walk, CoverWork::Quest, start + 5 * SECOND),
+              "one work's clock" + at);
         NoteOpen(memo, CoverWork::Quest);
         Check(!CoveredForMs(memo, now), "a find ends it" + at);
         Check(NoteCovered(memo, CoverWork::Quest, now), "begins anew after a find" + at);

@@ -33,7 +33,8 @@ bool RestToFullTrigger::IsActive()
         if (Engine const* const engine = botAI->GetCurrentEngine();
             engine && !engine->GetLastTried().empty() && engine->GetLastTried() != "rest to full")
             RestToFullAction::NoteHold(botAI, bot, "other:", engine->GetLastTried());
-    return _resting;
+    // World PvP WP68: away from the player first
+    return _resting && !Awareness::WalksFromPlayer(botAI);
 }
 
 bool HealthInRangeTrigger::IsActive()

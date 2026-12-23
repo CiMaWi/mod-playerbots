@@ -572,6 +572,96 @@ inline void GroupChecks(std::vector<Check>& checks, Snapshot const& bot, Dungeon
         Summary(byMembers.ranked) + " | " + Summary(byNone.ranked));
 }
 
+// World PvP WP68: a ground the bot gave up because of a player. For a bot with an option of every kind whose place is
+// known: around each option's place in turn, no option within the ground stands but a forced one, each is named
+// dropped, and what lies outside stays. The kinds are listed, so a new one without a row here is seen
+inline void LeftGround(std::vector<Check>& checks)
+{
+    std::array<bool, static_cast<std::size_t>(GoalKind::Count)> met{};
+    std::string fault;
+    auto const within = [](Place const& place, Place const& middle)
+    {
+        return FailedAttempts::InAnyArea({{middle.map, middle.x, middle.y, middle.z}},
+                                         {place.map, place.x, place.y, place.z});
+    };
+    auto const placed = [](Option const& option) { return option.place.map || option.place.x || option.place.y; };
+    auto const judge = [&](Snapshot bot, Situation const& situation)
+    {
+        bot.leftAreas.clear();
+        Ranked const free = Rank(bot, situation);
+        for (Option const& around : free.options)
+        {
+            if (!placed(around))
+                continue;
+            if (!around.forced)
+                met[static_cast<std::size_t>(around.kind)] = true;
+            bot.leftAreas = {{around.place.map, around.place.x, around.place.y, around.place.z}};
+            Ranked const left = Rank(bot, situation);
+            for (Option const& option : left.options)
+                if (placed(option) && !option.forced && within(option.place, around.place))
+                    fault += " stands: " + ChoiceWord(option);
+            for (Option const& option : free.options)
+            {
+                auto const same = [&option](auto const& other)
+                { return other.kind == option.kind && other.target == option.target; };
+                bool const inside = placed(option) && !option.forced && within(option.place, around.place);
+                if (inside && std::none_of(left.dropped.begin(), left.dropped.end(), [&](Dropped const& entry)
+                                           { return same(entry) && entry.reason == LEFT_AREA_REASON; }))
+                    fault += " not named: " + ChoiceWord(option);
+                if (!inside && std::none_of(left.options.begin(), left.options.end(), same))
+                    fault += " lost: " + ChoiceWord(option);
+            }
+        }
+    };
+
+    // The route and what it takes the place of, each beside the work that needs others; then one ground for all of it
+    Snapshot bot = Bot(10, FLUSH);
+    bot.hearth = {1, 9950.0f, 2280.0f, 0.0f};
+    bot.skills = {{HERBALISM, 40, 75}};
+    RoutePlan const route = SampleRoute(bot);
+    GatherNode herb;
+    herb.id = 81;
+    herb.skill = HERBALISM;
+    herb.required = 25;
+    herb.walkMinutes = 0.5f;
+    herb.copperWorth = 60.0f;
+    herb.place = {EASTERN, -9900.0f, 700.0f, 0.0f};
+    GatherNode water = herb;
+    water.id = 40;
+    water.skill = FISHING_SKILL;
+    water.place = {EASTERN, -9800.0f, 1820.0f, 0.0f};
+    Situation others = DungeonSituation({CandidateOf(OneDungeonQuest())});
+    others.nodes = {herb};
+    others.waters = {water};
+    others.eliteOffers = {{4031, 100.0f, 4.0f, 2, 10, {EASTERN, -9065.0f, 40.0f, 0.0f}, 3.0f}};
+    others.eliteFillMinutes = 5.0f;
+    judge(bot, others);
+    Situation questing = Base();
+    questing.route = &route;
+    judge(bot, questing);
+    Situation grinding = Base();
+    grinding.spots = {Spot(11, 150.0f, 10.0f)};
+    judge(bot, grinding);
+    Situation asked = Base();
+    asked.offers = {OfferOf(1.0f)};
+    asked.specRoles = OFFER_DAMAGE;
+    asked.offers.front().place = {EASTERN, -9100.0f, 300.0f, 0.0f};
+    OfferWorth& provider = OfferWorths()[0];
+    OfferWorth const before = provider;
+    provider = [](JoinOffer const&, Snapshot const&, OfferReasons&) { return 5000.0f; };
+    judge(bot, asked);
+    provider = before;
+
+    std::string missing;
+    for (GoalKind const kind : {GoalKind::Quest, GoalKind::Grind, GoalKind::Gather, GoalKind::Fish,
+                                GoalKind::EliteQuest, GoalKind::Dungeon, GoalKind::Join})
+        if (!met[static_cast<std::size_t>(kind)])
+            missing += std::string(" ") + KindWord(kind);
+    Add(checks, "left ground: no option within it stands, each is named left_area, those outside stay", fault.empty(),
+        fault);
+    Add(checks, "left ground: every kind with a place of its own was met", missing.empty(), missing);
+}
+
 inline std::vector<Check> DungeonChecks()
 {
     std::vector<Check> checks;
@@ -829,6 +919,7 @@ inline std::vector<Check> DungeonChecks()
             !Has(empty.ranked, GoalKind::Dungeon) && !Has(unreachable.ranked, GoalKind::Dungeon),
         Summary(filled.ranked) + " | " + Summary(empty.ranked) + " | " + Summary(unreachable.ranked));
 
+    LeftGround(checks);
     GearWishChecks(checks);
     GroupChecks(checks, bot, candidate);
     return checks;
