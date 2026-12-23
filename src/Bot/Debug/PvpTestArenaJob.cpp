@@ -134,7 +134,7 @@ bool ResolveSide(std::string const& spec, uint8 arenaType, PvpTestLevels const& 
 
     for (ObjectGuid const& guid : side.Members)
     {
-        if (!CheckBot(guid, levels, error))
+        if (!CheckMember(guid, levels, error))
             return false;
 
         side.Names.push_back(sCharacterCache->GetCharacterCacheByGuid(guid)->Name);
@@ -400,7 +400,9 @@ bool PvpTestArenaJob::GatherMember(PvpTestSide& side, size_t index)
     Player* player = ObjectAccessor::FindConnectedPlayer(guid);
     if (!player)
     {
-        if (!side.LoginRequested[index])
+        // Only a random bot is logged in here: a test player that logged out meanwhile runs into the deadline
+        CharacterCacheEntry const* entry = sCharacterCache->GetCharacterCacheByGuid(guid);
+        if (!side.LoginRequested[index] && entry && sPlayerbotAIConfig.IsInRandomAccountList(entry->AccountId))
         {
             // Asynchronous: the bot appears on a later tick
             side.LoginRequested[index] = true;
@@ -416,10 +418,14 @@ bool PvpTestArenaJob::GatherMember(PvpTestSide& side, size_t index)
     // A bot in the world before its AI is made (a cold login) is not ready yet: the gather's deadline names it if the
     // AI never comes (CF20b: whole pairs failed at once here)
     PlayerbotAI* botAI = GET_PLAYERBOT_AI(player);
-    if (!botAI)
+    // A test player has no AI: the gather only readies its character (test bench VT16)
+    if (!botAI && !FindTestPlayer(guid))
         return false;
 
-    if (botAI->HasGameClientMaster())
+    // A master who is a member of this match (a test player leading its group) takes the bot from nobody
+    std::vector<ObjectGuid> const members = AllMembers();
+    if (botAI && botAI->HasGameClientMaster() &&
+        std::find(members.begin(), members.end(), botAI->GetMaster()->GetGUID()) == members.end())
     {
         Fail(Acore::StringFormat("{} is with a real player", side.Names[index]));
         return false;
@@ -689,6 +695,9 @@ void PvpTestArenaJob::CaptureRoster()
             bot.RaceId = player->getRace();
             bot.Level = player->GetLevel();
             bot.Spec = AiFactory::GetPlayerSpecName(player);
+            // VT16: a person in the match, as the match log marks one
+            bot.Real = IsRealPlayer(player);
+            _record.Real = _record.Real || bot.Real;
             if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(player))
             {
                 forced.Post(botAI);
@@ -967,7 +976,9 @@ void PvpTestArenaJob::SendAcceptFallback()
     for (ObjectGuid const& guid : AllMembers())
     {
         Player* player = ObjectAccessor::FindConnectedPlayer(guid);
-        if (!player || player->InBattleground() || !player->IsInvitedForBattlegroundQueueType(_queueTypeId))
+        // A test player accepts by itself (TestPlayer.cpp); nothing reads packets queued to its session
+        if (!player || !GET_PLAYERBOT_AI(player) || player->InBattleground() ||
+            !player->IsInvitedForBattlegroundQueueType(_queueTypeId))
             continue;
 
         WorldPacket packet(CMSG_BATTLEFIELD_PORT, 20);
@@ -1065,6 +1076,10 @@ bool PvpTestArenaJob::ApplyCopies(std::string& error)
 
         for (size_t index = 0; index < side->Members.size(); ++index)
         {
+            // A test player plays as itself
+            if (FindTestPlayer(side->Members[index]))
+                continue;
+
             uint32 const guid = side->Members[index].GetCounter();
             Player* player = ObjectAccessor::FindConnectedPlayer(side->Members[index]);
             PlayerbotAI* botAI = player ? GET_PLAYERBOT_AI(player) : nullptr;

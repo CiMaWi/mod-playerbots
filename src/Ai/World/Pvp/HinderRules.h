@@ -11,9 +11,9 @@
 #include <cstddef>
 #include <cstdint>
 
-// Hinder, then flee (open-world fights VW16): which instant tool a bot that runs from an enemy player presses at him
-// before its next step. The flight asks (FleeAttackersAction), the bot's own spells say what is ready. Player-free for
-// the selftest (tests/hinder-rules-selftest.cpp)
+// Hinder, then flee (open-world fights VW16): which instant tool a bot presses at an enemy player. The flight asks
+// before its next step (FleeAttackersAction), and so does a bot that holds off an attacker at hand (HoldOffAction,
+// VW13). The bot's own spells say what is ready. Player-free for the selftest (tests/hinder-rules-selftest.cpp)
 namespace HinderRules
 {
 // How the pursuer hurts the bot
@@ -39,12 +39,14 @@ struct Tool
     std::uint8_t playerClass;  // the engine's class id
     char const* spell;
     Hold hold;
-    float yards;      // its reach
-    float fromYards;  // nearer than this it cannot be used
-    bool around;      // around the bot: it needs no target and no facing
+    float yards;         // its reach
+    float fromYards;     // nearer than this it cannot be used
+    bool around;         // around the bot: it needs no target and no facing
+    bool byPet = false;  // the pet delivers it to whom it attacks: only while that is the enemy
 };
 
-// Instant tools only. Their reach is that of the spell, talents left out
+// Instant tools only (Hinder::PressAt leaves out who lacks the talent for it). Their reach is that of the
+// spell, talents left out
 constexpr std::array TOOLS{
     Tool{1, "concussion blow", Hold::Stun, 5.0f, 0.0f, false},
     Tool{1, "intimidating shout", Hold::Fear, 8.0f, 0.0f, false},
@@ -55,6 +57,9 @@ constexpr std::array TOOLS{
     Tool{3, "scatter shot", Hold::Daze, 15.0f, 0.0f, false},
     Tool{3, "concussive shot", Hold::Snare, 35.0f, 5.0f, false},
     Tool{3, "wing clip", Hold::Snare, 5.0f, 0.0f, false},
+    Tool{3, "freezing trap", Hold::Daze, 5.0f, 0.0f, true},
+    Tool{3, "intimidation", Hold::Stun, 30.0f, 0.0f, false, true},
+    Tool{3, "frost trap", Hold::Snare, 5.0f, 0.0f, true},
     Tool{4, "blind", Hold::Daze, 10.0f, 0.0f, false},
     Tool{4, "gouge", Hold::Daze, 5.0f, 0.0f, false},
     Tool{5, "psychic scream", Hold::Fear, 8.0f, 0.0f, true},
@@ -66,11 +71,15 @@ constexpr std::array TOOLS{
     Tool{8, "frost nova", Hold::Root, 10.0f, 0.0f, true},
     Tool{8, "cone of cold", Hold::Snare, 8.0f, 0.0f, false},
     Tool{8, "slow", Hold::Snare, 30.0f, 0.0f, false},
+    Tool{8, "dragon's breath", Hold::Daze, 8.0f, 0.0f, false},
+    Tool{8, "blast wave", Hold::Snare, 8.0f, 0.0f, true},
     Tool{9, "death coil", Hold::Fear, 30.0f, 0.0f, false},
     Tool{9, "shadowfury", Hold::Stun, 30.0f, 0.0f, false},
     Tool{9, "curse of exhaustion", Hold::Snare, 30.0f, 0.0f, false},
+    Tool{9, "howl of terror", Hold::Fear, 8.0f, 0.0f, true},
     Tool{11, "bash", Hold::Stun, 5.0f, 0.0f, false},
     Tool{11, "typhoon", Hold::Snare, 20.0f, 0.0f, false},
+    Tool{11, "nature's grasp", Hold::Root, 5.0f, 0.0f, true},
 };
 static_assert(TOOLS.size() <= 32);  // the bits of `tried`
 
@@ -158,6 +167,9 @@ constexpr std::uint32_t PRESS_MS = 1500;
 constexpr float ON_BOT_YARDS = 10.0f;
 constexpr std::uint32_t AGAIN_MS = 4000;
 constexpr std::uint32_t PRESSES = 3;
+// A bot that fights from a distance holds off who fights at hand and is this near, every AGAIN_MS: 7 s lost fights, 2 s
+// won none (2026-12-23)
+constexpr float AT_HAND_YARDS = 8.0f;
 
 constexpr bool Asks(std::uint32_t sinceStartMs, std::uint32_t presses, std::uint32_t sincePressMs, float yards)
 {

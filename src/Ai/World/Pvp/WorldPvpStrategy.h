@@ -19,7 +19,8 @@ class PlayerbotAI;
 // World PvP (WP6): "world pvp" holds "world pvp retreat" -> "flee attackers" above the rotation (ACTION_EMERGENCY + 1;
 // the defensive cooldowns above it still fire), in the combat and non-combat engines of every bot outside
 // battlegrounds. Only a persistent bot that left an open-world fight by its enthusiasm while an enemy player attacks
-// it has the trigger on (WP24, FightEnthusiasm.cpp)
+// it has the trigger on (WP24, FightEnthusiasm.cpp). "attacker at hand" -> "hold off" (HoldOffAction.h) keeps
+// who fights at hand off a bot that fights from a distance
 class WorldPvpStrategy : public Strategy
 {
 public:

@@ -24,10 +24,7 @@
 #include "SpellMgr.h"
 #include "TacticIds.h"
 
-namespace
-{
-// G4e: an enemy the bot has seen heal (a heal bar now, or a heal among its last casts in the opponent memory; DT.12)
-bool FocusSeenHealing(PlayerbotAI* botAI, Unit* unit)
+bool SeenHealing(PlayerbotAI* botAI, Unit* unit)
 {
     InterruptBar bar;
     if (ReadInterruptBar(unit, bar) &&
@@ -43,6 +40,8 @@ bool FocusSeenHealing(PlayerbotAI* botAI, Unit* unit)
     return slot && (healSpell(slot->SpellId) || healSpell(slot->PrevSpellId));
 }
 
+namespace
+{
 // A focus candidate (G4e is PvP: players only, no creature): in the bot's map, alive, attackable and not its own target
 bool FocusCandidate(Player* bot, Unit* unit, ObjectGuid own)
 {
@@ -109,7 +108,7 @@ void FollowFocusTarget(PlayerbotAI* botAI, Player* bot, uint32 nowMs)
 
         if (!focus.Pick.Healers.Has(guid.GetRawValue()))
         {
-            if (!FocusSeenHealing(botAI, unit))
+            if (!SeenHealing(botAI, unit))
                 continue;
 
             focus.Pick.Healers.Add(guid.GetRawValue());

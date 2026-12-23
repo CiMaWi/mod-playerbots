@@ -71,6 +71,10 @@ void Restock(Player* player);
 PvpTestLevels LevelsOrCap(PvpTestLevels const& levels);
 // The harness takes random bots of the levels asked for (none asked: at the level cap)
 bool CheckBot(ObjectGuid const& guid, PvpTestLevels const& levels, std::string& error);
+// A logged-in test player, which stands in for a person (test bench VT16); nullptr for anyone else
+Player* FindTestPlayer(ObjectGuid const& guid);
+// A named member of an arena or battleground side: a random bot or a logged-in test player, of those levels
+bool CheckMember(ObjectGuid const& guid, PvpTestLevels const& levels, std::string& error);
 }  // namespace PvpTestUtil
 
 #endif

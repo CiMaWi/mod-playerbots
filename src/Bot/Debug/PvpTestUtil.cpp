@@ -19,6 +19,7 @@
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotFactory.h"
 #include "StringFormat.h"
+#include "TestPlayer.h"
 #include "World.h"
 
 namespace
@@ -142,6 +143,19 @@ PvpTestLevels LevelsOrCap(PvpTestLevels const& levels)
     return {cap, cap};
 }
 
+namespace
+{
+bool CheckLevel(std::string const& name, uint8 level, PvpTestLevels const& levels, std::string& error)
+{
+    PvpTestLevels const wanted = LevelsOrCap(levels);
+    if (level >= wanted.Min && level <= wanted.Max)
+        return true;
+
+    error = Acore::StringFormat("{} is level {}, a match needs level {}", name, level, LevelsText(wanted));
+    return false;
+}
+}  // namespace
+
 bool CheckBot(ObjectGuid const& guid, PvpTestLevels const& levels, std::string& error)
 {
     CharacterCacheEntry const* entry = sCharacterCache->GetCharacterCacheByGuid(guid);
@@ -157,14 +171,20 @@ bool CheckBot(ObjectGuid const& guid, PvpTestLevels const& levels, std::string& 
         return false;
     }
 
-    PvpTestLevels const wanted = LevelsOrCap(levels);
-    if (entry->Level < wanted.Min || entry->Level > wanted.Max)
-    {
-        error = Acore::StringFormat("{} is level {}, a match needs level {}", entry->Name, entry->Level,
-                                    LevelsText(wanted));
-        return false;
-    }
+    return CheckLevel(entry->Name, entry->Level, levels, error);
+}
 
-    return true;
+Player* FindTestPlayer(ObjectGuid const& guid)
+{
+    Player* player = ObjectAccessor::FindConnectedPlayer(guid);
+    return player && TestPlayerMgr::Instance().IsTestPlayer(player) ? player : nullptr;
+}
+
+bool CheckMember(ObjectGuid const& guid, PvpTestLevels const& levels, std::string& error)
+{
+    if (Player const* person = FindTestPlayer(guid))
+        return CheckLevel(person->GetName(), person->GetLevel(), levels, error);
+
+    return CheckBot(guid, levels, error);
 }
 }  // namespace PvpTestUtil
