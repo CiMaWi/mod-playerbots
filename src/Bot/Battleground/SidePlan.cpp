@@ -19,6 +19,7 @@
 #include "Player.h"
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
+#include "RandomPlayerbotMgr.h"
 #include "SideGroups.h"
 #include "Timer.h"
 #include "World.h"
@@ -113,12 +114,17 @@ float SpeedOf(Player const* player)
     return riding >= RIDES_FAST ? FAST_RIDE_SPEED : riding >= RIDES ? RIDE_SPEED : RUN_SPEED;
 }
 
-// The person whose own bot this is, while both are in the match; nullptr for everyone else
+// The person whose own bot this is, while both are in the match; nullptr for everyone else. Whoever leads the raid
+// becomes the master of every bot in it: a random bot is that person's only when they came as one group
 Player* ItsPlayer(SideMatch const& match, Player* player)
 {
     PlayerbotAI* const botAI = GET_PLAYERBOT_AI(player);
     Player* const master = botAI ? botAI->GetMaster() : nullptr;
     if (!master || master == player || !IsPersonPlayer(master) || master->GetBgTeamId() != player->GetBgTeamId())
+        return nullptr;
+
+    if (sRandomPlayerbotMgr.IsRandomBot(player) &&
+        (!player->GetOriginalGroup() || player->GetOriginalGroup() != master->GetOriginalGroup()))
         return nullptr;
 
     if (match.Bg())
@@ -345,7 +351,8 @@ void SidePlan::Pass(SideMatch const& match, TeamId team, uint32 nowMs)
     {
         Member const& member = state.Members[i];
         std::optional<Task> own;
-        if (given[i] == NO_TASK && member.Led)
+        // In Wintergrasp they keep the seat their player gave them
+        if (given[i] == NO_TASK && member.Led && match.Bg())
             if (auto const player = std::ranges::find(state.Members, member.Leader, &Member::Id);
                 player != state.Members.end())
                 own = WithItsPlayer(*player);

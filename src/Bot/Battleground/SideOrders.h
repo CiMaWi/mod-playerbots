@@ -70,7 +70,7 @@ public:
         {
             Order const& order = standing.What;
             // Their own bots besides: those are nobody else's
-            int const most = free + OwnBots(state, order.From);
+            int const most = free + (order.Kind == OrderKind::WithMe ? 0 : OwnBots(state, order.From));
             int const number = std::min({order.Number, most, order.Kind == OrderKind::WithMe ? MOST_WITH_ONE : most});
             if (number < 1)
                 continue;

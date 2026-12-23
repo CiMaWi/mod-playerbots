@@ -223,7 +223,14 @@ private:
         if (_rules.SecondLaneHands && first != second && _hands > SMALL_SIDE)
         {
             int const other = gate == first ? second : first;
-            Add(TaskKind::Guard, other, _field.Gates[other].Before, _rules.SecondLaneHands, WORTH_LANE);
+            // Of a side with few bots only its share: the engines need company more
+            constexpr int fullSide = 15;
+            int const bots =
+                static_cast<int>(std::count_if(_state.Members.begin(), _state.Members.end(),
+                                               [](Member const& member) { return !member.Human && !member.Led; }));
+            int const hands = std::min(_rules.SecondLaneHands, bots * _rules.SecondLaneHands / fullSide);
+            if (hands)
+                Add(TaskKind::Guard, other, _field.Gates[other].Before, hands, WORTH_LANE);
         }
 
         Task& company = Add(TaskKind::Escort, gate, goal.Before, Free(), WORTH_GATE);

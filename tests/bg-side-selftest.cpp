@@ -1056,6 +1056,8 @@ void TestPersonWatch()
     Check(!person.WorksAt(AT[ST]), "nor is running through on foot");
     walk(AT[BS], {0, 0}, 0, NOW + 300 * SECOND, true);
     Check(person.WorksAt(AT[BS]), "so is fighting there");
+    walk({AT[BS].X - 35, AT[BS].Y}, {7, 0}, 5, NOW + 320 * SECOND, true);
+    Check(!person.WorksAt(AT[BS]), "nor is running through in one");
     walk({AT[BS].X - 70, AT[BS].Y}, {14, 0}, 5, NOW + 330 * SECOND, true);
     Check(!person.WorksAt(AT[BS]), "riding past in a fight is not");
     person.See(AT[BS], false, false, NOW + 336 * SECOND);
@@ -1212,6 +1214,22 @@ void TestOrderHands()
         for (size_t i = 0; i < result.size(); ++i)
             sent += result[i] != NO_TASK && !board.State.Members[i].Human && tasks[result[i]].Key.Place == ST;
         Check(!sent, "their own bots count where they stand");
+
+        auto const wanted = [&]
+        {
+            std::vector<int> const passing = AssignTasks(board.State, tasks);
+            return std::ranges::count_if(passing,
+                                         [&](int task) { return task != NO_TASK && tasks[task].Key.Place == ST; });
+        };
+        person.Passing = true;
+        for (Task const& task : tasks)
+            if (task.Key.Place == ST)
+                Check(wanted() == task.Wanted, "riding past with own bots sends no guard away");
+        person.Passing = false;
+        OrderBook book;
+        book.Give({person.Id, OrderKind::WithMe, false, NO_PLACE, person.At, 3}, board.State.NowMs);
+        Hands const hands = given(board, book);
+        Check(hands.All == 3 && !hands.Own, "those asked to come along come besides the own bots");
     }
     {
         Board board;
