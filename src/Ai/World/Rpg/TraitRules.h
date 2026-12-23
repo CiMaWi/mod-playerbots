@@ -526,6 +526,14 @@ inline float Unit(BotTraits const& traits, Trait trait)
     return static_cast<float>(traits.Values[Index(trait)]) / static_cast<float>(MAX_VALUE);
 }
 
+// Whether it would join an arena team of its own accord: it duels for fun, or is more bold than tame
+inline bool LikesArena(BotTraits const& traits)
+{
+    uint8_t const duelling = static_cast<uint8_t>(Interest::Duelling) + 1;
+    return std::find(traits.Interests.begin(), traits.Interests.end(), duelling) != traits.Interests.end() ||
+           Unit(traits, Trait::Aggression) + Unit(traits, Trait::Confidence) > 0.0f;
+}
+
 inline bool IsNoticeable(int value) { return std::abs(value) >= NOTICEABLE; }
 
 // The word for one trait value: the table's word of its grade on the pole the sign names; empty when the trait is not

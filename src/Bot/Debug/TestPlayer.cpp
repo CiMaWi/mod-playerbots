@@ -14,6 +14,7 @@
 #include <sstream>
 
 #include "AccountMgr.h"
+#include "ArenaJoins.h"
 #include "ArenaTeam.h"
 #include "ArenaTeamMgr.h"
 #include "AssemblyMgr.h"
@@ -31,9 +32,7 @@
 #include "Group.h"
 #include "GroupMgr.h"
 #include "GroupPurposeMgr.h"
-#include "LadderMgr.h"
 #include "Log.h"
-#include "Matchmaker.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
@@ -43,9 +42,13 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "PvpTestArenaJob.h"
+#include "QuestPackets.h"
 #include "RandomPlayerbotMgr.h"
+#include "ScriptMgr.h"
 #include "StringFormat.h"
+#include "TeamActivity.h"
 #include "TestPlayerConfig.h"
+#include "TradeData.h"
 #include "World.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
@@ -1075,6 +1078,112 @@ bool TestPlayerMgr::Character::Attack(ChatHandler* handler, std::string const& t
     return true;
 }
 
+bool TestPlayerMgr::HandleShareCommand(ChatHandler* handler, char const* args)
+{
+    if (!CheckEnabled(handler))
+        return false;
+
+    std::string rest(args ? args : "");
+    Character* character = Instance().Pick(handler, rest);
+    if (!character)
+        return false;
+
+    std::istringstream in(rest);
+    uint32 questId = 0;
+    if (!(in >> questId) || !questId)
+        return Fail(handler, "Usage: .playerbots testplayer share [as=<test player>] <quest id>");
+
+    return character->Share(handler, questId);
+}
+
+bool TestPlayerMgr::HandleTradeCommand(ChatHandler* handler, char const* args)
+{
+    if (!CheckEnabled(handler))
+        return false;
+
+    std::string rest(args ? args : "");
+    Character* character = Instance().Pick(handler, rest);
+    if (!character)
+        return false;
+
+    std::istringstream in(rest);
+    std::string word;
+    uint32 copper = 0;
+    in >> word;
+    if (word == "offer" && in >> copper && copper)
+        return character->TradeOffer(handler, copper);
+    if (word.empty() || word == "offer")
+        return Fail(handler, "Usage: .playerbots testplayer trade [as=<test player>] <bot>|offer <copper>");
+
+    return character->Trade(handler, word);
+}
+
+bool TestPlayerMgr::Character::Share(ChatHandler* handler, uint32 questId)
+{
+    Player* player = OnlinePlayer();
+    if (!player)
+        return Fail(handler, "No test player is online");
+
+    // The core drops a share it does not allow without a word
+    if (!player->GetGroup() || !player->CanShareQuest(questId))
+        return Fail(handler, Acore::StringFormat("Test player {} cannot share quest {}", _name, questId));
+
+    WorldPacket raw(CMSG_PUSHQUESTTOPARTY, 4);
+    raw << questId;
+    // As WorldSession::Update does: the hooks (the bots' copy of the packet) see it before the handler
+    if (!sScriptMgr->CanPacketReceive(_session, raw))
+        return Fail(handler, "A script refused the share");
+
+    WorldPackets::Quest::PushQuestToParty share(std::move(raw));
+    share.Read();
+    _session->HandlePushQuestToParty(share);
+    handler->PSendSysMessage("Test player {} shared quest {}", _name, questId);
+    return true;
+}
+
+bool TestPlayerMgr::Character::Trade(ChatHandler* handler, std::string const& botName)
+{
+    Player* player = OnlinePlayer();
+    if (!player)
+        return Fail(handler, "No test player is online");
+
+    Player* other = ObjectAccessor::FindPlayerByName(botName);
+    if (!other || other == player)
+        return Fail(handler, Acore::StringFormat("{} is not online", botName));
+
+    WorldPacket packet(CMSG_INITIATE_TRADE, 8);
+    packet << other->GetGUID();
+    _session->HandleInitiateTradeOpcode(packet);
+    if (!player->GetTradeData())
+        return Fail(handler, Acore::StringFormat("Test player {} could not ask {} to trade", _name, other->GetName()));
+
+    handler->PSendSysMessage("Test player {} asked {} to trade", _name, other->GetName());
+    return true;
+}
+
+bool TestPlayerMgr::Character::TradeOffer(ChatHandler* handler, uint32 copper)
+{
+    Player* player = OnlinePlayer();
+    if (!player)
+        return Fail(handler, "No test player is online");
+
+    TradeData* mine = player->GetTradeData();
+    if (!mine || !mine->IsWindowOpen())
+        return Fail(handler, "The trade window is not open");
+
+    WorldPacket gold(CMSG_SET_TRADE_GOLD, 4);
+    gold << copper;
+    _session->HandleSetTradeGoldOpcode(gold);
+
+    // The accept echoes the partner's offer version, as a client does
+    Player* other = mine->GetTrader();
+    WorldPacket accept(CMSG_ACCEPT_TRADE, 4);
+    accept << uint32(other->GetTradeData() ? other->GetTradeData()->GetServerStateIndex() : 0);
+    _session->HandleAcceptTradeOpcode(accept);
+    handler->PSendSysMessage("Test player {} offered {} copper to {}", _name, copper, other->GetName());
+    return true;
+}
+
 bool TestPlayerMgr::HandleReadyCheckCommand(ChatHandler* handler, char const* args)
 {
     if (!CheckEnabled(handler))
@@ -1190,13 +1299,31 @@ void TestPlayerMgr::OnPacketSent(ObjectGuid receiver, WorldPacket const& packet)
     if (packet.GetOpcode() != MSG_RAID_READY_CHECK_CONFIRM || packet.size() < ConfirmSize)
         return;
 
+    ObjectGuid const member(packet.read<uint64>(0));
+    uint8 const state = packet.read<uint8>(sizeof(uint64));
+    OnReadyAnswer(receiver, member, state);
+
     std::lock_guard<std::mutex> lock(_readyLock);
     if (_readyOpeners.count(receiver))
     {
-        ReadyAnswer& answer = _readyAnswers[ObjectGuid(packet.read<uint64>(0))];
-        answer.State = packet.read<uint8>(sizeof(uint64));
+        ReadyAnswer& answer = _readyAnswers[member];
+        answer.State = state;
         ++answer.Count;
     }
+}
+
+void TestPlayerMgr::OnReadyAnswer(ObjectGuid receiver, ObjectGuid member, uint8 state)
+{
+    {
+        std::lock_guard<std::mutex> lock(_hearLock);
+        if (!_hearers.count(receiver))
+            return;
+    }
+
+    // A bot's answer only, as for its chat lines
+    Player* speaker = ObjectAccessor::FindConnectedPlayer(member);
+    if (speaker && GET_PLAYERBOT_AI(speaker))
+        EventLog::Emit(speaker, EventLog::EventType::Heard, "ready", receiver.GetCounter(), state);
 }
 
 void TestPlayerMgr::CountQuestPacket(uint16 opcode)
@@ -1223,19 +1350,34 @@ bool TestPlayerMgr::HandleArenaQueueCommand(ChatHandler* handler, char const* ar
     in >> partner >> mode;
     if (partner.empty() || (!mode.empty() && mode != "rated" && mode != "skirmish"))
         return Fail(handler,
-                    "Usage: .playerbots testplayer arenaqueue [as=<test player>] <character> [rated|skirmish] | leave");
+                    "Usage: .playerbots testplayer arenaqueue [as=<test player>] <character>[,<character> ...] "
+                    "[rated|skirmish] | leave (one, two or four characters: 2v2, 3v3, 5v5)");
 
     return character->ArenaQueue(handler, partner, mode != "skirmish");
 }
 
-bool TestPlayerMgr::Character::ArenaQueue(ChatHandler* handler, std::string const& partnerName, bool rated)
+bool TestPlayerMgr::Character::ArenaQueue(ChatHandler* handler, std::string const& partnerNames, bool rated)
 {
     Player* player = OnlinePlayer();
     if (!player)
         return Fail(handler, "No test player is online");
 
-    if (partnerName == "leave")
+    if (partnerNames == "leave")
     {
+        if (player->InBattleground())
+        {
+            // As a client leaving by hand; the core ignores it in combat
+            WorldPacket packet(CMSG_LEAVE_BATTLEFIELD, 8);
+            packet << uint8(0) << uint8(0) << uint32(0) << uint16(0);
+            _session->HandleBattlefieldLeaveOpcode(packet);
+            if (player->InBattleground() && !player->IsBeingTeleportedFar())
+                return Fail(handler, "The test player is in combat and cannot leave the match");
+
+            handler->PSendSysMessage("Test player {} left its match", _name);
+            LOG_INFO("playerbots", "TestPlayer: {} left its match", _name);
+            return true;
+        }
+
         if (!player->InBattlegroundQueue())
             return Fail(handler, "The test player is in no queue");
 
@@ -1246,57 +1388,72 @@ bool TestPlayerMgr::Character::ArenaQueue(ChatHandler* handler, std::string cons
                     members.push_back(member);
 
         for (Player* member : members)
-            LadderMgr::LeaveBattlegroundQueues(member, "the test player left the queue");
+            TeamActivity::LeaveBattlegroundQueues(member, "the test player left the queue");
 
         handler->PSendSysMessage("Test player {} left its queues", _name);
         LOG_INFO("playerbots", "TestPlayer: {} left its queues", _name);
         return true;
     }
 
-    Player* partner = ObjectAccessor::FindPlayerByName(partnerName);
-    if (!partner || partner == player)
-        return Fail(handler, Acore::StringFormat("{} is not online", partnerName));
+    std::vector<Player*> partners;
+    std::istringstream names(partnerNames);
+    for (std::string name; std::getline(names, name, ',');)
+    {
+        Player* partner = ObjectAccessor::FindPlayerByName(name);
+        if (!partner || partner == player)
+            return Fail(handler, Acore::StringFormat("{} is not online", name));
+
+        partners.push_back(partner);
+    }
+
+    uint32 const size = partners.size() + 1;
+    if (size != ARENA_TEAM_2v2 && size != ARENA_TEAM_3v3 && size != ARENA_TEAM_5v5)
+        return Fail(handler, "An arena group has 2, 3 or 5 members");
 
     if (rated)
     {
-        uint8 const slot = ArenaTeam::GetSlotByType(ARENA_TEAM_2v2);
+        uint8 const slot = ArenaTeam::GetSlotByType(size);
         ArenaTeam* team = sArenaTeamMgr->GetArenaTeamById(player->GetArenaTeamId(slot));
         if (!team)
         {
-            std::string const name = "Test " + _name;
+            std::string const name =
+                size == ARENA_TEAM_2v2 ? "Test " + _name : Acore::StringFormat("Test{} {}", size, _name);
             if (sArenaTeamMgr->GetArenaTeamByName(name))
                 return Fail(handler, Acore::StringFormat("An arena team named {} exists", name));
 
             team = new ArenaTeam();
             // The colours .arena create uses
-            if (!team->Create(player->GetGUID(), ARENA_TEAM_2v2, name, 4293102085, 101, 4293253939, 4, 4284049911))
+            if (!team->Create(player->GetGUID(), size, name, 4293102085, 101, 4293253939, 4, 4284049911))
             {
                 delete team;
                 return Fail(handler, "The arena team could not be created");
             }
 
             sArenaTeamMgr->AddArenaTeam(team);
-            handler->PSendSysMessage("Test player {} founded the 2v2 team #{} <{}>", _name, team->GetId(), name);
+            handler->PSendSysMessage("Test player {} founded the {}v{} team #{} <{}>", _name, size, size, team->GetId(),
+                                     name);
         }
 
-        if (!team->IsMember(partner->GetGUID()) &&
-            (partner->GetArenaTeamId(slot) || !team->AddMember(partner->GetGUID())))
-            return Fail(handler, Acore::StringFormat("{} could not join <{}> (in another 2v2 team?)",
-                                                     partner->GetName(), team->GetName()));
+        for (Player* partner : partners)
+            if (!team->IsMember(partner->GetGUID()) &&
+                (partner->GetArenaTeamId(slot) || !team->AddMember(partner->GetGUID())))
+                return Fail(handler, Acore::StringFormat("{} could not join <{}> (in another {}v{} team?)",
+                                                         partner->GetName(), team->GetName(), size, size));
     }
 
-    Group* group = player->GetGroup();
-    if ((!group || !group->IsMember(partner->GetGUID())) && !GroupWith(handler, partner->GetName()))
-        return false;
+    for (Player* partner : partners)
+        if (Group* group = player->GetGroup();
+            (!group || !group->IsMember(partner->GetGUID())) && !GroupWith(handler, partner->GetName()))
+            return false;
 
-    std::string const error = Matchmaker::JoinArenaQueue(player, ARENA_TYPE_2v2, rated);
+    std::string const error = ArenaJoins::Instance().Join(player, size, rated);
     if (!error.empty())
         return Fail(handler, "The queue refused the group: " + error);
 
-    handler->PSendSysMessage("Test player {} queued {} 2v2 with {}", _name, rated ? "rated" : "skirmish",
-                             partner->GetName());
-    LOG_INFO("playerbots", "TestPlayer: {} queued {} 2v2 with {}", _name, rated ? "rated" : "skirmish",
-             partner->GetName());
+    handler->PSendSysMessage("Test player {} queued {} {}v{} with {}", _name, rated ? "rated" : "skirmish", size, size,
+                             partnerNames);
+    LOG_INFO("playerbots", "TestPlayer: {} queued {} {}v{} with {}", _name, rated ? "rated" : "skirmish", size, size,
+             partnerNames);
     return true;
 }
 
@@ -1902,7 +2059,8 @@ bool TestPlayerMgr::Character::BattlegroundQueue(ChatHandler* handler, uint32 ty
     WorldPacket packet(CMSG_BATTLEMASTER_JOIN, 8 + 4 + 4 + 1);
     packet << player->GetGUID() << type << uint32(0) << uint8(0);
     _session->HandleBattlemasterJoinOpcode(packet);
-    if (!player->InBattlegroundQueue())
+    if (!player->InBattlegroundQueueForBattlegroundQueueType(
+            BattlegroundMgr::BGQueueTypeId(static_cast<BattlegroundTypeId>(type), 0)))
         return Fail(handler, "The queue refused the test player");
 
     handler->PSendSysMessage("Test player {} queued for battleground {}", _name, type);

@@ -61,7 +61,7 @@
 #include "PlayerbotMgr.h"
 #include "Population.h"
 #include "PvpFlag.h"
-#include "PvpGearMgr.h"
+#include "PvpTestShop.h"
 #include "PvpThreat.h"
 #include "QuestGroupBoard.h"
 #include "RandomPlayerbotMgr.h"
@@ -126,18 +126,20 @@ public:
             {"attack", TestPlayerMgr::HandleAttackCommand, SEC_GAMEMASTER, Console::Yes},
             {"battlegroundqueue", TestPlayerMgr::HandleBattlegroundQueueCommand, SEC_GAMEMASTER, Console::Yes},
             {"arenaqueue", TestPlayerMgr::HandleArenaQueueCommand, SEC_GAMEMASTER, Console::Yes},
+            {"share", TestPlayerMgr::HandleShareCommand, SEC_GAMEMASTER, Console::Yes},
+            {"trade", TestPlayerMgr::HandleTradeCommand, SEC_GAMEMASTER, Console::Yes},
             {"readycheck", TestPlayerMgr::HandleReadyCheckCommand, SEC_GAMEMASTER, Console::Yes},
             {"readyanswer", TestPlayerMgr::HandleReadyAnswerCommand, SEC_GAMEMASTER, Console::Yes},
         };
 
         static ChatCommandTable playerbotsPvpGearCommandTable = {
-            {"reset", PvpGearMgr::HandleResetCommand, SEC_GAMEMASTER, Console::Yes},
-            {"show", PvpGearMgr::HandleShowCommand, SEC_GAMEMASTER, Console::Yes},
-            {"check", PvpGearMgr::HandleCheckCommand, SEC_GAMEMASTER, Console::Yes},
-            {"selftest", PvpGearMgr::HandleSelftestCommand, SEC_GAMEMASTER, Console::Yes},
-            {"status", PvpGearMgr::HandleStatusCommand, SEC_GAMEMASTER, Console::Yes},
-            {"stats", PvpGearMgr::HandleStatsCommand, SEC_GAMEMASTER, Console::Yes},
-            {"grant", PvpGearMgr::HandleGrantCommand, SEC_GAMEMASTER, Console::Yes},
+            {"reset", PvpTestShop::HandleResetCommand, SEC_GAMEMASTER, Console::Yes},
+            {"show", PvpTestShop::HandleShowCommand, SEC_GAMEMASTER, Console::Yes},
+            {"check", PvpTestShop::HandleCheckCommand, SEC_GAMEMASTER, Console::Yes},
+            {"selftest", PvpTestShop::HandleSelftestCommand, SEC_GAMEMASTER, Console::Yes},
+            {"status", PvpTestShop::HandleStatusCommand, SEC_GAMEMASTER, Console::Yes},
+            {"stats", PvpTestShop::HandleStatsCommand, SEC_GAMEMASTER, Console::Yes},
+            {"grant", PvpTestShop::HandleGrantCommand, SEC_GAMEMASTER, Console::Yes},
         };
 
         static ChatCommandTable playerbotsMatchLogCommandTable = {

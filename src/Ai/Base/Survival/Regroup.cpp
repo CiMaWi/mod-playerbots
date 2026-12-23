@@ -90,8 +90,9 @@ RegroupRules::Facts Read(PlayerbotAI* botAI, Player* healer)
     }
     facts.flees = Flees(botAI);
     Unit* const target = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
-    facts.killInReach = target && target->IsPlayer() && target->IsAlive() && target->GetHealthPct() < KILL_PCT &&
-                        (PlayerbotAI::IsRanged(bot) ? bot->IsWithinLOSInMap(target) : bot->IsWithinMeleeRange(target));
+    facts.killInReach =
+        target && target->IsPlayer() && target->IsAlive() && target->GetHealthPct() < KILL_PCT &&
+        (PlayerbotAI::IsRanged(bot) ? PartyMemberValue::CastSees(bot, target) : bot->IsWithinMeleeRange(target));
     return facts;
 }
 }  // namespace

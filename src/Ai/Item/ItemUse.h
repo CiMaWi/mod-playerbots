@@ -183,8 +183,8 @@ struct UsableItem
 std::vector<UsableItem> ListUsable(Player* bot);
 
 bool Pending(Player* bot);
-// The bot's last use, by its row, was interrupted
-bool LastInterrupted(Player* bot);
+// The bot's last use (of the item, 0: any), by its row, was interrupted
+bool LastInterrupted(Player* bot, std::uint32_t entry = 0);
 // The bot's map thread, from its AI update while BotWork::ItemTimed is set: ends a pending use with its row when
 // the engine cast it, cancelled it, ended it or the bound passed
 void Update(PlayerbotAI* botAI, Player* bot, std::uint32_t nowMs);

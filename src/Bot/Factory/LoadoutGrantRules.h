@@ -14,11 +14,11 @@
 #include "LoadoutStoreRules.h"
 
 // Loadouts WLO7 (R4, game-free): the ladder's PvP set on a test server. On an arena server (Playerbots.Ladder.Role 2)
-// and on a lab (its Ladder.ServerId starts with "lab"), never on main, a ladder bot's loadout (PvpGearMgr's memory:
+// and on a lab (its Ladder.ServerId starts with "lab"), never on main, a ladder bot's loadout (PvpTestShop's memory:
 // DecideBuys' choice, or the base tier built at a first login) is put into the loadout store's set 1 by the test-only
 // grant, which the context swap wears at the arrival and takes off at the leave like any bot's PvP set. The grant runs
 // at the login (the hosting), at each match entry and after a purchase or a season reset; while the bot wears its PvP
-// set it waits for the next of them. PvpGearMgr's grant and tests/loadout-grant-selftest.cpp run the same code.
+// set it waits for the next of them. PvpTestShop's grant and tests/loadout-grant-selftest.cpp run the same code.
 namespace LoadoutGrantRules
 {
 enum class Gate : uint8_t
@@ -124,7 +124,7 @@ inline Spent Paid(Spent const& spent, uint32_t honor, uint32_t arenaPoints)
 // the off hand (a two-hander's empty off hand)
 constexpr std::array<std::array<uint8_t, 2>, 3> PAIRED_SLOTS = {{{10, 11}, {12, 13}, {15, 16}}};
 
-// Loadouts WLO8c: the loadout memory builds for a ladder bot (PvpGearMgr::EnsureLoadout), from the base tier with its
+// Loadouts WLO8c: the loadout memory builds for a ladder bot (PvpTestShop::EnsureLoadout), from the base tier with its
 // stored PvP set (store set 1) laid over it. stored: the keys whose stored item is a catalogue item. A slot takes the
 // stored item where there is one, else the base tier's; a pair takes both slots from the store when the store holds
 // either, so a set from main with single bought pieces gets the base tier for the rest without a ring or trinket twice

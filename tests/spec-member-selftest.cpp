@@ -230,7 +230,7 @@ void Clause()
     Check(PartyPick(party, "vigilance", many) != NONE, "clause: an effect on many units per caster is not held");
 }
 
-// The protect pick (PartyMemberToProtect outside the Protect tactic): the lowest Protectable member; the heal pick of
+// The protect pick (PartyMemberToProtect's upstream picker): the lowest Protectable member; the heal pick of
 // the One scope at the critical tier: the lowest member under the tier line, tanks included
 struct Grouped
 {

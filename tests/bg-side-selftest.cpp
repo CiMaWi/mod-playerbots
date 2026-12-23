@@ -513,6 +513,38 @@ void TestFlags()
         CheckState(board, "Carry flag 1, Escort flag 2, Guard ST 2, Guard BS 2, Take flag 8",
                    "ours is on its way: they wait for the next");
     }
+    {
+        Board board;
+        eye(board);
+        board.Rules.PlacesForFlag = 4;
+        board.Rules.Groups = 2;
+        board.Own({ST, BS, LM}).Put(15, AT[BS]);
+        std::string const asReserve = Text(board.Tasks());
+        board.Rules.RestForFlag = true;
+        std::string const forFlag = Text(board.Tasks());
+        Check(asReserve.find("Reserve") != std::string::npos, "three towers: some have nothing to do: " + asReserve);
+        Check(forFlag.find("Take flag") != std::string::npos && forFlag.find("Reserve") == std::string::npos,
+              "with the rule they go for the flag: " + forFlag);
+        board.State.Flags[0] = {Side::Nobody, FlagState::Carried, AT[FA], Side::Them};
+        Check(Text(board.Tasks()).find("Recover flag") != std::string::npos, "or after its carrier");
+        board.State.Flags[0] = {Side::Nobody, FlagState::Carried, AT[ST], Side::Us, 1};
+        Check(Text(board.Tasks()).find("Reserve") == std::string::npos, "or beside ours");
+    }
+    {
+        auto const guardOf = [&](bool headsCount)
+        {
+            Board board;
+            if (headsCount)
+                eye(board);
+            board.Own({ST}).Put(3, AT[ST]).Put(12, AT[BS]);
+            std::vector<Task> const tasks = board.Tasks();
+            auto const guard =
+                std::ranges::find(tasks, TaskKind::Guard, [](Task const& task) { return task.Key.Kind; });
+            return guard == tasks.end() || guard->Fits.empty() ? Fit() : guard->Fits.front();
+        };
+        Check(guardOf(true).Wanted == ABILITY_STURDY, "Eye: who hides does not count at a tower");
+        Check(guardOf(false).Wanted & ABILITY_STEALTH, "where a place is captured a hidden guard is good");
+    }
 }
 
 // ---------------------------------------------------------------- assignment

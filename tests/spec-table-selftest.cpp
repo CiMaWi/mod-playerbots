@@ -2505,6 +2505,65 @@ void TestRogueUtility()
           "mutant: the dps Tricks without the grouped term is caught");
 }
 
+// Survival VR11: what answers danger stands in the tables of every class: a Defensive row on the bot itself, and for a
+// class that can save a member that row too. A tool of one tree is asked in that tree's table only
+void TestSurvivalTools()
+{
+    struct Tool
+    {
+        spec::TableView view;
+        std::string_view action;
+        spec::Kind kind;
+    };
+    auto const has = [](spec::TableView const& view, std::string_view action, spec::Kind kind)
+    {
+        return std::any_of(view.rows, view.rows + view.count,
+                           [&](spec::Row const& row) { return row.action == action && row.kind == kind; });
+    };
+    constexpr spec::Kind self = spec::Kind::Defensive;
+    constexpr spec::Kind mate = spec::Kind::Heal;
+    std::vector<Tool> tools;
+    auto const all = [&tools](std::initializer_list<spec::TableView> views,
+                              std::initializer_list<std::pair<std::string_view, spec::Kind>> actions)
+    {
+        for (spec::TableView const& view : views)
+            for (auto const& [action, kind] : actions)
+                tools.push_back({view, action, kind});
+    };
+    all({deathknight::BloodTable.View(), deathknight::FrostTable.View(), deathknight::UnholyTable.View()},
+        {{"icebound fortitude", self}, {"death pact", self}});
+    all({deathknight::BloodTable.View()}, {{"vampiric blood", self}, {"rune tap", self}});
+    all({deathknight::UnholyTable.View()}, {{"anti-magic zone", self}});
+    all({druid::BalanceTable.View(), druid::BearTable.View(), druid::CatTable.View(), druid::RestoTable.View()},
+        {{"barkskin", self}});
+    all({hunter::BeastMasteryTable.View(), hunter::MarksmanshipTable.View(), hunter::SurvivalTable.View()},
+        {{"deterrence", self}, {"feign death", self}});
+    all({mage::ArcaneTable.View(), mage::FireTable.View(), mage::FrostTable.View()},
+        {{"ice block", self}, {"mana shield", self}});
+    all({paladin::HolyTable.View(), paladin::ProtectionTable.View(), paladin::RetributionTable.View()},
+        {{"divine shield", self},
+         {"divine protection", self},
+         {"hand of protection on party", mate},
+         {"hand of sacrifice on party", mate}});
+    all({priest::DiscTable.View(), priest::HolyHealTable.View(), priest::ShadowTable.View()},
+        {{"desperate prayer", self}, {"psychic scream", self}});
+    all({priest::DiscTable.View()}, {{"pain suppression", self}, {"pain suppression on party", mate}});
+    all({priest::HolyHealTable.View()}, {{"guardian spirit on party", mate}});
+    all({priest::ShadowTable.View()}, {{"dispersion", self}});
+    all({rogue::AssassinationTable.View(), rogue::CombatTable.View(), rogue::SubtletyTable.View()},
+        {{"evasion", self}, {"cloak of shadows", self}, {"vanish", self}});
+    all({shaman::ElementalTable.View(), shaman::EnhancementTable.View(), shaman::RestoTable.View()},
+        {{"stoneclaw totem", self}});
+    all({shaman::EnhancementTable.View()}, {{"shamanistic rage", self}});
+    all({warlock::AfflictionTable.View(), warlock::DemonologyTable.View(), warlock::DestructionTable.View()},
+        {{"death coil", self}, {"howl of terror", self}});
+    all({warrior::ArmsTable.View(), warrior::FuryTable.View()}, {{"retaliation", self}});
+    all({warrior::ProtectionTable.View()}, {{"shield wall", self}, {"last stand", self}});
+    for (Tool const& tool : tools)
+        Check(has(tool.view, tool.action, tool.kind),
+              std::string(tool.view.name) + ": " + std::string(tool.action) + " answers danger");
+}
+
 // KC16e-3 (KC.209): the Sap opener heads every rogue table's openers (the stealth set's interrupting Cheap Shot, a
 // reaction to a cast, stays above it); its pick is a creature the bot may attack out of combat, of a sappable type, not
 // held, not the target, within the assistance radius of the target; the row is due only while the target does not fight
@@ -4101,6 +4160,7 @@ int main()
     TestRogueSubtlety();
     TestRogueSap();
     TestRogueUtility();
+    TestSurvivalTools();
     TestHeldAndUnattacked();
     TestArcaneBlastPhase();
     TestMageEscapeAttackers();

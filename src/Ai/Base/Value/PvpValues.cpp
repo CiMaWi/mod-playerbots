@@ -20,6 +20,7 @@
 #include "ReachRule.h"
 #include "ServerFacade.h"
 #include "SidePlan.h"
+#include "Steering.h"
 
 bool IsUnavailableCombatTarget(Player const* player, Unit const* target)
 {
@@ -133,7 +134,7 @@ bool IsWsgSupportTarget(PlayerbotAI* botAI, Unit const* target)
         nearObjective = base && target->IsWithinDistInMap(base, baseThreatRadius);
     }
     return nearObjective && bot->CanSeeOrDetect(target) && bot->IsValidAttackTarget(target) &&
-           bot->IsWithinLOSInMap(target);
+           Steering::SeesToAct(bot, target);
 }
 
 // The side's task in the words of the old assignment, for its readers outside selectObjective (they go with VB11b)

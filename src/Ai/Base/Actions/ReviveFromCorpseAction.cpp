@@ -10,6 +10,7 @@
 
 #include "Awareness.h"
 #include "BotEvents.h"
+#include "BotKind.h"
 #include "BotTravel.h"
 #include "CellImpl.h"
 #include "Corpse.h"
@@ -900,7 +901,7 @@ bool LeaveDangerAction::Step()
                         AwarenessRules::PlanarDistance(leaving.placeX, leaving.placeY, bot->GetPositionX(),
                                                        bot->GetPositionY()) <= AwarenessRules::LEAVE_ARRIVED_YARDS;
     facts.waitSeconds = leaving.waitStartMs ? GetMSTimeDiffToNow(leaving.waitStartMs) / IN_MILLISECONDS : 0;
-    facts.taken = botAI->HasGameClientMaster() || bot->InBattleground();
+    facts.taken = BotKind::StandsWithPerson(botAI) || bot->InBattleground();
     AwarenessRules::LeaveAnswer const answer = AwarenessRules::LeaveStep(facts);
 
     // One row per change of step and one at the end; the value is the rise's age, the alternatives the ground where

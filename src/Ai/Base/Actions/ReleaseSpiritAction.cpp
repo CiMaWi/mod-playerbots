@@ -6,9 +6,13 @@
 
 #include "ReleaseSpiritAction.h"
 
+#include <limits>
+#include <optional>
+
 #include "Awareness.h"
 #include "Battlefield.h"
 #include "BattlefieldMgr.h"
+#include "Battleground.h"
 #include "CheckMountStateAction.h"
 #include "Corpse.h"
 #include "Event.h"
@@ -23,6 +27,7 @@
 #include "ObjectGuid.h"
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
+#include "QuestGroupConfig.h"
 #include "RandomPlayerbotMgr.h"
 #include "ServerFacade.h"
 #include "SidePlan.h"
@@ -30,6 +35,8 @@
 #include "Timer.h"
 #include "TravelLegRules.h"
 #include "Upkeep.h"
+#include "WaveRules.h"
+#include "World.h"
 #include "WorldLog.h"
 
 namespace
@@ -252,7 +259,28 @@ bool AutoReleaseSpiritAction::HandleBattlegroundSpiritHealer()
     return true;
 }
 
-bool AutoReleaseSpiritAction::ShouldAutoRelease() const
+// GC6 (GR.24): the seconds since the group's last fight ended, as the dead bot saw it: 0 while a member on its map
+// fights, the maximum where it saw none. Only members of the bot's own map are read (their thread is this one)
+std::uint32_t AutoReleaseSpiritAction::SecondsSinceGroupFight()
+{
+    time_t const now = GetEpochTime().count();
+    for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+    {
+        Player* member = ref->GetSource();
+        if (member && member != bot && member->FindMap() == bot->FindMap() && member->IsInCombat())
+        {
+            m_groupFightTime = now;
+            return 0;
+        }
+    }
+
+    if (!m_groupFightTime)
+        return std::numeric_limits<std::uint32_t>::max();
+
+    return static_cast<std::uint32_t>(std::max<time_t>(0, now - m_groupFightTime));
+}
+
+bool AutoReleaseSpiritAction::ShouldAutoRelease()
 {
     if (!bot->GetGroup())
         return true;
@@ -261,9 +289,12 @@ bool AutoReleaseSpiritAction::ShouldAutoRelease() const
     if (!groupLeader || (groupLeader == bot && !IsSelfBot(bot)))
         return true;
 
-    // Groups-2 U1: a random bot has no master, so in a person's group (a company) it waits as a person's bot does
+    // Groups-2 U1: a random bot has no master, so in a person's group (a company) it waits as a person's bot does;
+    // GC6: only for the company's raise bound, in a dungeon too
+    std::uint32_t const sinceFight = SecondsSinceGroupFight();
     if (!CompanyRules::WaitsForRaise(GroupPurposeMgr::WhoIs(bot), botAI->HasGameClientMaster(),
-                                     GroupPurposeMgr::RosterOf(bot->GetGroup())))
+                                     GroupPurposeMgr::RosterOf(bot->GetGroup()), Awareness::SecondsSinceDeath(botAI),
+                                     sinceFight, CompanyConfigStorage().raiseSeconds))
         return true;
 
     if (groupLeader->GetMapId() == bot->GetMapId() && bot->GetMap() &&
@@ -278,9 +309,6 @@ bool AutoReleaseSpiritAction::ShouldAutoRelease() const
 
 bool AutoReleaseSpiritAction::ShouldDelayBattlegroundRelease() const
 {
-    // The below delays release to spirit with 6 seconds.
-    // This prevents currently casted (ranged) spells to be re-directed to the died bot's ghost.
-
     // If the bot already is a spirit, reset release time and return true
     if (bot->HasPlayerFlag(PLAYER_FLAGS_GHOST))
     {
@@ -288,14 +316,15 @@ bool AutoReleaseSpiritAction::ShouldDelayBattlegroundRelease() const
         return true;
     }
 
-    // Delay release to spirit.
-    const time_t now = GetEpochTime().count();
-    constexpr time_t RELEASE_DELAY = 6;
-
+    time_t const now = GetEpochTime().count();
     if (botAI->bgReleaseAttemptTime == 0)
         botAI->bgReleaseAttemptTime = now;
 
-    if (now - botAI->bgReleaseAttemptTime < RELEASE_DELAY)
+    std::optional<Milliseconds> untilWave;
+    if (Battleground const* const bg = bot->GetBattleground())
+        untilWave = Milliseconds(static_cast<int64>(RESURRECTION_INTERVAL) - bg->GetLastResurrectTime());
+
+    if (!BgSide::ReleasesNow(Seconds(now - botAI->bgReleaseAttemptTime), untilWave))
         return false;
 
     botAI->bgReleaseAttemptTime = 0;

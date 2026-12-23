@@ -108,6 +108,14 @@ void TestOpening()
     Check(!Find(tasks, TaskKind::BossGroup, Alterac::BOSS), "their boss is for later");
     Check(Hands(Tasks(Army(10, {0, 0}), Opening())) == 10, "a small side splits the same way");
     Check(Tasks(Army(0, {0, 0}), Opening()).empty(), "nobody, nothing");
+
+    Alterac::Field graveyardFirst = Opening();
+    graveyardFirst.Theirs[0].Tower = false;
+    Alterac::Rules towers;
+    Check(Find(Tasks(Army(40, {0, 0}), graveyardFirst, towers), TaskKind::Take, FIRST_TOWER),
+          "in the order of the way");
+    towers.TowersFirst = true;
+    Check(Find(Tasks(Army(40, {0, 0}), graveyardFirst, towers), TaskKind::Take, FIRST_TOWER + 1), "or a tower first");
 }
 
 void TestTowers()
@@ -151,6 +159,40 @@ void TestTowers()
     field.Middle.Owner = Side::Us;
     field.Middle.TurnsAtMs = 200000;
     Check(Find(Tasks(Army(40, {600, 0}), field), TaskKind::Relieve, MIDDLE), "and won back");
+
+    field = Opening();
+    field.Ours[0].Assault = field.Ours[1].Assault = Side::Them;
+    field.Ours[0].TurnsAtMs = 200000;
+    field.Ours[1].TurnsAtMs = 100000;
+    Alterac::Rules rules;
+    rules.RecallHands = 12;
+    rules.RecallMost = 0.6f;
+    tasks = Tasks(Army(40, {500, 0}), field, rules);
+    Check(Find(tasks, TaskKind::Relieve, OUR_TOWER) && Find(tasks, TaskKind::Relieve, OUR_GRAVEYARD),
+          "two places, two groups");
+    rules.RecallsAsOne = true;
+    tasks = Tasks(Army(40, {500, 0}), field, rules);
+    Task const* const together = Find(tasks, TaskKind::Relieve, OUR_TOWER);
+    Check(together && together->Wanted == 12 && !Find(tasks, TaskKind::Relieve, OUR_GRAVEYARD),
+          "as one: all of them for the tower first");
+    state = Army(40, {500, 0});
+    state.Enemies = [](Point const& at) { return Crowd{static_cast<uint8_t>(at.X < 50 ? 20 : 0), 0, 0, 0}; };
+    tasks = Tasks(state, field, rules);
+    Check(Find(tasks, TaskKind::Relieve, OUR_TOWER) && Find(tasks, TaskKind::Relieve, OUR_TOWER)->Wanted == 21,
+          "as one: also against half their side");
+    field.Ours[0].Owner = Side::Them;
+    field.Ours[0].Assault = Side::Us;
+    tasks = Tasks(Army(40, {500, 0}), field, rules);
+    Check(Find(tasks, TaskKind::HoldAssault, OUR_TOWER) && Find(tasks, TaskKind::Relieve, OUR_GRAVEYARD),
+          "as one: who holds a place on its way back to us stays");
+    field.Ours[0] = field.Ours[1];
+    field.Ours[0].Id = OUR_TOWER;
+    field.Ours[0].Assault = Side::Nobody;
+    field.Ours[0].Owner = Side::Them;
+    field.Ours[0].TurnsAtMs = 0;
+    tasks = Tasks(Army(40, {500, 0}), field, rules);
+    Check(Find(tasks, TaskKind::Relieve, OUR_GRAVEYARD) && !Find(tasks, TaskKind::Relieve, OUR_TOWER),
+          "as one: before one that is lost already comes one that can still be reached");
 }
 
 void TestBoss()
@@ -256,11 +298,22 @@ void TestCaptain()
     };
     Check(Straight(*at(1000), field.CaptainRally) < 1.0f, "captain: four wait");
     Check(Straight(*at(92000), *field.Captain) < 1.0f, "captain: half of them go in after three waves");
+    stuck.Members[0].At = *field.Captain;
+    at(93000);
+    stuck.Members[0].At = field.CaptainRally;
+    Check(Straight(*at(94000), *field.Captain) < 1.0f, "captain: and are not called back");
     stuck.Members[0].At = stuck.Members[1].At = {0, 0};
     gathering = {};
     at(100000);
     Check(!at(191000) && !at(300000), "captain: with two the task goes for a while");
     Check(at(400000).has_value(), "captain: later they try again");
+
+    SideState riding = Army(40, {0, 0});
+    riding.Members[39].Human = true;
+    riding.Members[39].At = field.CaptainRally;
+    Alterac::Gathering alone;
+    Alterac::Tasks(riding, field, {}, alone);
+    Check(!alone.FirstMs, "captain: a person there does not start their wait");
 
     SideState persons = Army(40, {0, 0});
     for (int i = 0; i < 27; ++i)
@@ -269,6 +322,11 @@ void TestCaptain()
     Check(goal(persons).has_value(), "captain: thirteen beside the persons are a group");
     persons.Members[27].Human = true;
     Check(!goal(persons), "captain: with fewer nobody waits for persons");
+
+    Alterac::Gathering left;
+    left.WentIn = true;
+    Alterac::Tasks(Army(0, {0, 0}), field, {}, left);
+    Check(!left.WentIn, "captain: with nobody left the next group gathers again");
 }
 
 void TestOurCaptain()

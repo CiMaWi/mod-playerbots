@@ -82,7 +82,12 @@ bool TradeStatusExtendedAction::Execute(Event event)
             }
             else
             {
-                botAI->TellMaster("I can't unlock this item.");
+                // GC7: to the person trading, who need not be the master
+                Player* trader = bot->GetTrader();
+                if (trader && IsPersonPlayer(trader))
+                    bot->Whisper("I can't unlock this item.", LANG_UNIVERSAL, trader);
+                else
+                    botAI->TellMaster("I can't unlock this item.");
             }
         }
     }

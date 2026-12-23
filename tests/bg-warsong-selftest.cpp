@@ -237,6 +237,7 @@ void TestMeeting()
     auto const crowds = [](Point const& at) { return Crowd{static_cast<uint8_t>(at.X > 100 ? 4 : 1)}; };
     Check(BackTo({0, 0}, 3, {{30, 0}, {-90, 0}, {-60, 0}}, crowds)->X == -60, "back to the nearest out of the meeting");
     Check(!BackTo({60, 0}, 3, {{120, 0}, {70, 0}}, crowds), "not to people who stand among more");
+    Check(MayTurn(1, false) && MayTurn(2, true) && !MayTurn(2, false), "twice, and the second time to its end");
     Check(!BackTo({0, 0}, 3, {{-300, 0}}, crowds), "nor across the whole map");
     Check(turns(1, 2, 1) && turns(3, 5, 2), "it turns back before more than it can take on");
     Check(!turns(2, 2, 1) && !turns(3, 4, 2), "even, or fewer than the margin, it goes on");
@@ -275,6 +276,16 @@ void TestMusterKeeps()
     goers[0].At = goers[1].At = {500.0f, 0.0f};
     Check(waiting(few, 3, 66000).size() == 5, "and go on");
 }
+
+void TestHangs()
+{
+    constexpr Spot ledge = {{1057.1f, 1393.1f}, 339.5f};
+    constexpr Spot landing = {{1075.2f, 1398.6f}, 323.7f};
+    Check(HangsBetween(ledge, landing, {{1070.95f, 1397.33f}, 331.07f}), "a jump broken off half way hangs");
+    Check(!HangsBetween(ledge, landing, ledge) && !HangsBetween(ledge, landing, landing), "at its ends nobody does");
+    Check(!HangsBetween(ledge, landing, {{1066.0f, 1410.0f}, 331.0f}), "nor beside its way");
+    Check(!HangsBetween(ledge, landing, {{1066.0f, 1396.0f}, 317.0f}), "nor on the ground below");
+}
 }  // namespace
 
 int main()
@@ -287,6 +298,7 @@ int main()
     TestCompany();
     TestMeeting();
     TestMusterKeeps();
+    TestHangs();
     std::printf("bg-warsong selftest: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }
