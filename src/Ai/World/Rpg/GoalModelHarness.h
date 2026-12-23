@@ -441,6 +441,12 @@ inline void FirstZone(std::vector<Check>& checks)
         "Stormwind it gets the one home to Elwynn",
         !farOf(stays) && farOf(returns) && farOf(returns)->target == 9204, Summary(stays) + " | " + Summary(returns));
 
+    // Events WHE3d: the constraint nofar keeps the near option alone, where the same bot had a far one
+    away.noFar = true;
+    Ranked const held = Rank(displaced, away);
+    Add(checks, "nofar: the bot that had a far option keeps its near route alone", !farOf(held) && Top(held),
+        Summary(held));
+
     // Planner-4 PW5: the ranking that keeps no far option says why in its option rows: three candidates with worth,
     // each to a zone a human at 3 may not move to
     RoutePlan refused = homeRoute;
