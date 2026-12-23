@@ -13,6 +13,7 @@
 #include "ArenaFocusTarget.h"
 #include "ArenaInterrupt.h"
 #include "BotTactics.h"
+#include "DispelFacts.h"
 #include "GenericSpellActions.h"
 #include "PerfMonitor.h"
 #include "Playerbots.h"
@@ -254,20 +255,44 @@ ReactionAnswer LookupAnswer(std::string const& name, SkillNoticeCategory categor
     }
 }
 
-// The types of aura a spell removes; every type the bot can remove for one that does not say (a totem, a tactic's own
-// action)
-uint32 DispelMaskOf(uint32 spellId)
+// The types of aura a spell removes, 0 for one that does not say (a totem, a tactic's own action)
+uint32 RemovedTypes(SpellInfo const* info)
 {
-    constexpr uint32 AnyType = (1u << DISPEL_MAGIC) | (1u << DISPEL_CURSE) | (1u << DISPEL_DISEASE) |
-                               (1u << DISPEL_POISON) | (1u << DISPEL_ENRAGE);
-    SpellInfo const* const info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
     uint32 mask = 0;
     if (info)
         for (SpellEffectInfo const& effect : info->GetEffects())
             if (effect.Effect == SPELL_EFFECT_DISPEL)
                 mask |= SpellInfo::GetDispelMask(DispelType(effect.MiscValue));
 
+    return mask;
+}
+
+// The same; every type the bot can remove for one that does not say
+uint32 DispelMaskOf(uint32 spellId)
+{
+    constexpr uint32 AnyType = (1u << DISPEL_MAGIC) | (1u << DISPEL_CURSE) | (1u << DISPEL_DISEASE) |
+                               (1u << DISPEL_POISON) | (1u << DISPEL_ENRAGE);
+    uint32 const mask = RemovedTypes(spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr);
     return mask ? mask : AnyType;
+}
+
+// The unit has no aura the spell removes: the bot's own dispel, or another's, has just taken it and the action is asked
+// once more. Not for a spell that reaches others too, or one that does not say what it removes
+bool NothingToDispel(Player* bot, uint32 spellId, Unit* target)
+{
+    SpellInfo const* const info = target && spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+    uint32 const mask = RemovedTypes(info);
+    if (!mask || info->IsTargetingArea())
+        return false;
+
+    // A friend's harmful auras, an enemy's helpful ones, as the core's dispel takes them
+    bool const friendly = DispelFacts::UnitOf(bot, target).friendly;
+    for (auto const& [id, application] : target->GetAppliedAuras())
+        if (uint32 const type = application->GetBase()->GetSpellInfo()->Dispel;
+            application->IsPositive() != friendly && type < 32 && (mask & (1u << type)))
+            return false;
+
+    return true;
 }
 
 // What matters most when events pile up (the load's top event): interrupt, defensive, out of a ground effect,
@@ -589,6 +614,11 @@ bool SkillMultiplier::HasReacted(ActionClass const& actionClass, Action* action,
         if (SkillReaction::Event* const late = reactions.LatePick(now);
             late && late->What.Unit == target->GetGUID().GetRawValue())
             return reactions.Passes(*late, now);
+
+    // Nothing seen, so no event: one would occupy the bot (its load) and wake it for nothing
+    if (actionClass.Answer == ReactionAnswer::Dispel && actionClass.SpellId &&
+        NothingToDispel(bot, actionClass.SpellId->Get(), target))
+        return false;
 
     SkillReaction::Event* const event = OpenEvent(actionClass, target, now);
     if (!event)

@@ -450,7 +450,8 @@ inline void Look(Event& event, uint32 nowMs) { event.LastLookMs = nowMs; }
 // Between two of its checks, at fromMs and toMs, the bot could not look (its own cast or channel, a wait an action
 // asked for, a slow regular check): no quiet gap for what it looked at in the first one. What it did not look at then
 // was perhaps only outranked by the action that made it wait, so it lasts through one such wait and not through a
-// second. Only for what has no visible start, which nothing else keeps
+// second; once answered not even through one, or the old answer would pass for the next trouble at once. Only for what
+// has no visible start, which nothing else keeps
 inline void Away(Ring& ring, uint32 fromMs, uint32 toMs)
 {
     if (toMs - fromMs > AwayMaxMs)
@@ -461,7 +462,11 @@ inline void Away(Ring& ring, uint32 fromMs, uint32 toMs)
         if (!event.Used || HasVisibleStart(event.What.Type) || Before(event.LastLookMs + QuietGapMs, fromMs))
             continue;
 
-        uint32 const idleMs = Before(event.LastLookMs, fromMs) ? fromMs - event.LastLookMs + AwayUnseenMs : 1;
+        bool const unseen = Before(event.LastLookMs, fromMs);
+        if (unseen && event.Answered)
+            continue;
+
+        uint32 const idleMs = unseen ? fromMs - event.LastLookMs + AwayUnseenMs : 1;
         event.LastLookMs = Later(event.LastLookMs, toMs - idleMs);
     }
 }
@@ -510,13 +515,19 @@ inline uint32 NextDue(Ring const& ring, uint32 nowMs)
     return next;
 }
 
-// The event of the kind whose answer became due within the last QuietGapMs: a question asked at intervals is asked now,
-// however long ago the bot last looked, and goes on being asked while the answer that may go waits for the global
-// cooldown. nullptr for none; Ended takes one out whose cause is gone
+// Its answer became due within the last QuietGapMs, however long ago the bot last looked, and may wait for the global
+// cooldown
+inline bool IsDue(Event const& event, Kind kind, uint32 nowMs)
+{
+    return event.What.Type == kind && Ready(event, nowMs) && nowMs - event.DueMs <= QuietGapMs;
+}
+
+// The event of the kind that is due (IsDue): a question asked at intervals is asked now. nullptr for none; Ended takes
+// one out whose cause is gone
 inline Event* DueEvent(Ring& ring, Kind kind, uint32 nowMs)
 {
     for (Event& event : ring.Events)
-        if (event.What.Type == kind && Ready(event, nowMs) && nowMs - event.DueMs <= QuietGapMs)
+        if (IsDue(event, kind, nowMs))
             return &event;
 
     return nullptr;

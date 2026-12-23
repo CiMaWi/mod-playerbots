@@ -233,6 +233,11 @@ void RankChecks()
     Check(Before(Rank{Tier::Hinder, Role::Other, false, 1}, Rank{Tier::Hinder, Role::Other, false, 2}) &&
               !Before(Rank{Tier::Hinder, Role::Other, false, 2}, Rank{Tier::Hinder, Role::Other, false, 1}),
           "then the walk");
+    Rank const due{Tier::Rest, Role::Pet, false, 9, true};
+    Rank const dueHealer{Tier::Hinder, Role::Healer, false, 3, true};
+    Check(Before(due, stunned) && !Before(stunned, due) && Before(dueHealer, due),
+          "an answer that is due before a worse effect that is not, else as before");
+    Check(!Before(Rank{Tier::None, Role::Healer, true, 0, true}, pet), "nothing to dispel is no pick, due or not");
     Check(!Before(tank, tank), "a rank is not before itself");
     Check(Before(pet, none) && !Before(none, pet) && !Before(none, none), "no pick ranks last");
     Check(Unbeatable(Rank{Tier::Control, Role::Healer, true, 4}) &&

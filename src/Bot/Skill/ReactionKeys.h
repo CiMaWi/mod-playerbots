@@ -22,8 +22,12 @@ namespace ReactionKeys
 {
 // The unit's cast bar, else its channel (its start from the base duration: a hasted channel looks a little older)
 std::optional<SkillReaction::Key> OnCast(Unit const* caster, uint32 nowMs);
-// The aura a dispel of these types (bits of DispelType) is for: of the worst tier (DispelRules), the oldest
+// The aura a dispel of these types (bits of DispelType) is for: one whose answer is due (DueDispel), else of the worst
+// tier (DispelRules) the oldest
 std::optional<SkillReaction::Key> OnDispel(PlayerbotAI* botAI, Unit* unit, uint32 dispelMask, uint32 nowMs);
+// The aura of these types on the unit whose answer is due: the hand is on its way, and a worse one that lands now has
+// its own reaction before it. Its identity is asked too: the same spell put on again is another aura
+std::optional<SkillReaction::Key> DueDispel(PlayerbotAI* botAI, Unit const* unit, uint32 dispelMask, uint32 nowMs);
 // What another unit put on this one to hold it: a loss of control before a root, a root before a silence, that before a
 // slow, the oldest of its kind. movementOnly: roots and slows alone
 std::optional<SkillReaction::Key> OnHold(Unit const* unit, bool movementOnly, uint32 nowMs);

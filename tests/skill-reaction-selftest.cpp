@@ -804,6 +804,18 @@ void RunLooks()
             Check(SR::Lasts(kept, at) == looks, "cast after cast: " + std::to_string(castMs));
         }
 
+    // Answered and not looked at in the check before the wait: the next danger has its own reaction
+    SR::Ring answered;
+    SR::Event& old = Look(answered, bot, danger, base);
+    Check(SR::Passes(answered, old, old.DueMs), "the first danger's answer");
+    uint32 const seenAt = old.DueMs;
+    Look(answered, bot, {SR::Kind::Danger, 0, 7, seenAt}, seenAt);
+    SR::Away(answered, seenAt, seenAt + 5000);
+    Check(SR::Lasts(old, seenAt + 5000), "answered, looked at before the wait: over too soon");
+    SR::Away(answered, seenAt + 5000, seenAt + 10000);
+    SR::Event& next = Look(answered, bot, {SR::Kind::Danger, 0, 7, seenAt + 10000}, seenAt + 10000);
+    Check(!SR::Passes(answered, next, seenAt + 10000), "an old answer passes for a new danger at once");
+
     // The slowest regular check outside matches, 1,000 ms at skill 1's stretch of 3 and the stagger: still one event
     SR::Ring slow;
     SR::Event& first = Look(slow, bot, danger, base);

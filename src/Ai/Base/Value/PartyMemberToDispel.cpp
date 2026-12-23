@@ -85,6 +85,9 @@ Unit* PartyMemberToDispel::Calculate()
             range = Range{spellInfo->GetMaxRange(true, bot), spellInfo->GetMaxRange(false, bot)};
     }
 
+    uint32 const now = getMSTime();
+    uint32 const dispelMask = dispelType < 32 ? 1u << dispelType : 0;
+    bool const anyDue = ReactionKeys::AuraDue(botAI, now);
     uint64 const readyFrees = ReadyFrees();
     Player* const master = GetMaster();
     float const reach = sPlayerbotAIConfig.SpellDistance * 2;
@@ -103,7 +106,8 @@ Unit* PartyMemberToDispel::Calculate()
             return;
 
         DispelRules::Rank const rank{DispelFacts::WorstTier(botAI, unit, dispelType, unit == bot ? readyFrees : 0),
-                                     role, isMaster, walk};
+                                     role, isMaster, walk,
+                                     anyDue && ReactionKeys::DueDispel(botAI, unit, dispelMask, now)};
         if (!DispelRules::Before(rank, pickRank) || GroupClaims::SeenDispel(botAI, unit, dispelType) ||
             !CastSees(bot, unit))
             return;
@@ -133,7 +137,7 @@ Unit* PartyMemberToDispel::Calculate()
                 !ReachRule::InReach(bot, player))
                 continue;
             member(player, walk++);
-            if (DispelRules::Unbeatable(pickRank))
+            if (DispelRules::Unbeatable(pickRank) && (!anyDue || pickRank.due))
                 return best;
         }
     return best;
