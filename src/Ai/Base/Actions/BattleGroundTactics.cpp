@@ -5233,6 +5233,9 @@ bool BGTactics::IsLockedInsideKeep()
 
 bool ArenaTactics::Execute(Event /*event*/)
 {
+    if (Steering::StandHolds(botAI))  // positioning VP17: behind cover, no walk to a target out of sight
+        return false;
+
     if (!bot->InBattleground())
     {
         bool IsRandomBot = sRandomPlayerbotMgr.IsRandomBot(bot->GetGUID().GetCounter());

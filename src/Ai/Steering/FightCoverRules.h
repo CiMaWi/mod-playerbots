@@ -92,7 +92,8 @@ enum class Mutant : std::uint8_t
     CornerRadiusWide,  // 20: a corner is a point like the last one
     CutsCorners,       // a diagonal join needs no side cell: ways through thin walls
     ForgetsHealer,     // VP16: a stand out of the own healer's sight costs no more
-    AsksBeside         // VP16: a stand the healer does not see is taken up before others are asked
+    AsksBeside,        // VP16: a stand the healer does not see is taken up before others are asked
+    ForgetsDiscs       // VP17: a hidden place may lie where a hidden enemy is suspected
 };
 inline Mutant mutant = Mutant::None;
 inline bool Wrong(Mutant which) { return mutant == which; }
@@ -631,6 +632,25 @@ inline bool Covered(Floor const& floor, Sweep const& sweep, std::uint16_t cell)
                         [&sweep](std::uint16_t next) { return next != NO_CELL && sweep.sight[next] == Sight::Seen; });
 }
 
+// Cells no answer may lie on or beside, whoever sees them; near(cell) says which. Of a sweep that is halved
+template <class Near>
+void Spoil(Sweep& sweep, Floor const& floor, Near const& near)
+{
+#ifndef FIGHT_COVER_RIGHT
+    if (Wrong(Mutant::ForgetsDiscs))
+        return;
+#endif
+    for (std::size_t c = 0; c < floor.cells.size(); ++c)
+        if (near(floor.cells[c]))
+            sweep.sight[c] = Sight::Seen;
+}
+
+// How many tries of Exit a step's rays allow with so many sweeps
+inline std::size_t TriesFor(std::size_t sweeps)
+{
+    return std::clamp<std::size_t>(RAYS_STEP / std::max<std::size_t>(sweeps, 1), 1, TRIES_MAX);
+}
+
 // ---- The way ----
 
 // Whether the lattice's own steps lead straight from a to b: no question, so it may miss a straight way by a wall
@@ -765,10 +785,10 @@ inline float EdgeOf(Floor const& floor, Place const& place, float z, std::span<S
 // The nearest place out of the sight of every sweep's enemy. Every sweep is halved at least, and of this floor. `asks`:
 //   bool Hidden(std::uint16_t cell, std::size_t sweep)  a ray: that sweep's enemy does not see the cell
 //   bool Straight(Cell from, Cell to)                   a ground question: a straight walk leads there
-// At most TRIES_MAX rays a sweep and GROUND_MAX ground questions
+// At most `triesMax` rays a sweep and GROUND_MAX ground questions
 template <class Asks>
 Place Exit(Floor& floor, Walks const& walks, std::span<Sweep* const> sweeps, std::span<Circle const> shut,
-           Asks const& asks)
+           Asks const& asks, std::size_t triesMax = TRIES_MAX)
 {
     std::size_t const n = floor.cells.size();
     Walks redrawn;
@@ -778,7 +798,7 @@ Place Exit(Floor& floor, Walks const& walks, std::span<Sweep* const> sweeps, std
     std::vector<std::uint16_t> chain(n);
     std::uint16_t asked = NO_CELL;  // the last cell that passed its rays
     std::size_t ground = 0;
-    for (std::size_t tries = 0; tries < TRIES_MAX;)
+    for (std::size_t tries = 0; tries < triesMax;)
     {
         for (std::size_t c = 0; c < n; ++c)
             depth[c] = std::any_of(sweeps.begin(), sweeps.end(),

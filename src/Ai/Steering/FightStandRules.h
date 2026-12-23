@@ -55,9 +55,14 @@ constexpr std::uint32_t OVER_SLACK_MS = 100;  // a cast seen to end is the same 
 constexpr std::uint32_t EDGE_MARGIN_MS = 400;
 constexpr std::uint32_t ARRIVE_SLACK_MS = 150;
 constexpr std::uint32_t HIDE_MAX_MS = 4000;
+constexpr std::uint32_t NOTICE_MIN_MS = 250;  // a person's quickest answer to a bar
+constexpr std::uint32_t BAR_LOOK_MS = 200;    // a caster not in sight yet is looked for again after this ...
+constexpr std::size_t BAR_LOOKS = 2;          // ... and at most so many in a step, a ray each
+constexpr std::size_t BARS_MAX = 16;
+constexpr std::uint32_t AWAY_MAX_MS = 4000;  // a patient unseen this long after a hide is unseen for another reason
 constexpr std::uint32_t PLACE_HOLD_MS = 4000;
 constexpr std::uint32_t ORDER_REST_MS = 2000;
-constexpr float HIDE_RADIUS = 1.0f;
+constexpr float HIDE_RADIUS = 0.5f;  // half a cell: a bot that began a yard beside its place would rest there in sight
 constexpr float NEAR_RADIUS = 0.5f;
 constexpr float NEAR_BUDGET_YARDS = 6.0f;  // the exit budget: an exit within this walk is near enough
 constexpr float HEAL_MANA_PCT = 30.0f;     // with less mana no member needs this healer
@@ -106,7 +111,13 @@ enum class Mutant : std::uint8_t
     FirstFoe,          // 15: the main enemy is the first of the list
     ForgetsLeast,      // VP15: a hunter's place may lie within its least range
     OneBudget,         // VP15: the healers' key turns on the ranged bots too
-    NearestHealer      // VP16: the own healer changes with every step of two healers
+    NearestHealer,     // VP16: the own healer changes with every step of two healers
+    RestsInSight,      // VP17: a hide rests a yard from its place, short of the edge too
+    HidesUnseen,       // VP17: a bar counts whether the bot saw its caster or not
+    HidesAtOthers,     // VP17: ... and whoever its caster has selected
+    NoticesAtOnce,     // VP17: a bar is noticed in the step it is first seen
+    RecastIsSame,      // VP17: a bar begun anew after a stop is the old one
+    HidesMelee         // VP17: the key makes every role hide
 };
 
 #ifdef FIGHT_STAND_RULES_MUTANTS
@@ -367,6 +378,120 @@ inline Looked& Look(State& state, Cast const& cast, std::uint32_t nowMs)
     return *slot;
 }
 
+// ---- What the bot reads of its enemies' bars (§1.5) ----
+
+// A cast or a channel of an enemy player the bot perceives, up in this step
+struct Bar
+{
+    Cast cast;           // dueMs is the reader's
+    bool atBot = false;  // its caster has the bot selected
+};
+
+// A bar worth a look, from the step on in which it came up
+struct Watch
+{
+    Looked bar;                 // as of the last step
+    std::uint32_t askedMs = 0;  // when the bot last looked for its caster; 0: never
+    std::uint32_t seenMs = 0;   // when it first saw it casting, with the bot selected; 0: not yet
+};
+using Watches = std::array<Watch, BARS_MAX>;
+
+inline bool Up(std::span<Bar const> bars, Looked const& looked, std::uint32_t nowMs)
+{
+    return std::any_of(bars.begin(), bars.end(), [&](Bar const& bar) { return SameBar(looked, bar.cast, nowMs); });
+}
+
+// One step's look at the bars. A bar counts from the moment the bot saw its caster in sight and with the bot selected,
+// and then until it ends: the bar goes on in view behind a wall, and its aim does not change. `noticeMs`: how long this
+// bot takes. sees(caster): a ray, at most BAR_LOOKS a step, the bars that end first before the others. What is gone is
+// noted in the state's casts too, so a bar begun anew after a stop is another one. Returns the rays
+template <class Sees>
+std::size_t Read(Watches& watches, State& state, std::span<Bar const> bars, std::uint32_t noticeMs, std::uint32_t nowMs,
+                 Sees const& sees)
+{
+    for (Watch& watch : watches)
+        if (watch.bar.cast.caster && !Up(bars, watch.bar, nowMs))
+            watch = Watch{};
+    for (Looked& looked : state.casts)
+    {
+        if (!looked.cast.caster || looked.over)
+            continue;
+        auto const bar =
+            std::find_if(bars.begin(), bars.end(), [&](Bar const& one) { return SameBar(looked, one.cast, nowMs); });
+        if (bar != bars.end())
+        {
+            looked.cast.totalMs = bar->cast.totalMs;
+            looked.cast.leftMs = bar->cast.leftMs;
+            looked.atMs = nowMs;
+        }
+        else if (!Wrong(Mutant::RecastIsSame))
+            looked.over = true;
+    }
+    for (Bar const& bar : bars)
+    {
+        if (!bar.cast.caster || (!bar.cast.channel && !WorthHiding(bar.cast)))
+            continue;
+        Watch* slot = nullptr;
+        for (Watch& watch : watches)
+            if (watch.bar.cast.caster == bar.cast.caster)
+                slot = &watch;
+        for (Watch& watch : watches)
+            if (!slot && !watch.bar.cast.caster)
+                slot = &watch;
+        if (!slot)
+            continue;
+        slot->bar = Looked{bar.cast, nowMs};
+        if (!bar.atBot && !slot->seenMs && !Wrong(Mutant::HidesAtOthers))
+            slot->askedMs = Stamp(nowMs);  // not looked for in this step
+    }
+    std::size_t rays = 0;
+    while (rays < BAR_LOOKS)
+    {
+        Watch* next = nullptr;
+        for (Watch& watch : watches)
+            if (watch.bar.cast.caster && !watch.seenMs && (!watch.askedMs || nowMs - watch.askedMs >= BAR_LOOK_MS) &&
+                (!next || watch.bar.cast.leftMs < next->bar.cast.leftMs))
+                next = &watch;
+        if (!next)
+            break;
+        ++rays;
+        next->askedMs = Stamp(nowMs);
+        if (sees(next->bar.cast.caster) || Wrong(Mutant::HidesUnseen))
+            next->seenMs = Stamp(nowMs);
+    }
+    for (Watch& watch : watches)
+        watch.bar.cast.dueMs = watch.seenMs + (Wrong(Mutant::NoticesAtOnce) ? 0 : std::max(NOTICE_MIN_MS, noticeMs));
+    return rays;
+}
+
+// Whether the bar the bot hides from is over, after Read
+inline bool HiddenOver(State const& state)
+{
+    return std::none_of(
+        state.casts.begin(), state.casts.end(), [&state](Looked const& looked)
+        { return !looked.over && looked.cast.caster == state.cast.caster && looked.cast.spell == state.cast.spell; });
+}
+
+// The cast of this step's facts, after Read: behind cover the one hidden from while it runs, else of the seen and
+// undecided ones the first to end. Caster 0: none
+inline Cast CastNow(Watches const& watches, State const& state, std::uint32_t nowMs)
+{
+    bool const hides = state.stance == Stance::Behind && !HiddenOver(state);
+    Cast const* best = nullptr;
+    for (Watch const& watch : watches)
+    {
+        Cast const& cast = watch.bar.cast;
+        if (!cast.caster || !watch.seenMs)
+            continue;
+        if (hides && cast.caster == state.cast.caster)
+            return cast;
+        if (!hides && !Answered(state, cast, nowMs) &&
+            (!best || cast.leftMs < best->leftMs || (cast.leftMs == best->leftMs && cast.caster < best->caster)))
+            best = &cast;
+    }
+    return best ? *best : Cast{};
+}
+
 struct Foe
 {
     std::uint64_t id = 0;
@@ -411,18 +536,27 @@ struct Mate
 
 // Whether a step asks anything: a stance is held already, or an enemy player is in the fight and the budget lets the
 // bot stand near cover. A fight with creatures ends here
-inline bool Runs(bool holds, bool pvpFight, float budget)
+inline bool Runs(bool holds, bool pvpFight, float budget, bool hides = false)
 {
-    return holds || ((pvpFight || Wrong(Mutant::StandsAlone)) && budget > 0.0f);
+    return holds || ((pvpFight || Wrong(Mutant::StandsAlone)) && (budget > 0.0f || hides));
 }
 
-// What is switched on for the bot (§1.13): near cover for healers and for ranged damage dealers, the own healer's sight
+// What is switched on for the bot (§1.13): near cover for healers and for ranged damage dealers, the own healer's
+// sight, a hide from a cast
 struct Keys
 {
     bool nearHeal = false;
     bool nearRanged = false;
     bool healer = false;
+    bool hide = false;
 };
+
+// Whether a role hides from casts: a melee bot answers one with its interrupt or goes on
+inline bool HidesHere(FightPlaceRules::Role role, Keys keys)
+{
+    return keys.hide && (role == FightPlaceRules::Role::Healer || role == FightPlaceRules::Role::Ranged ||
+                         Wrong(Mutant::HidesMelee));
+}
 
 // The exit budget of a role; 0: it takes no place
 inline float BudgetOf(FightPlaceRules::Role role, Keys keys)
@@ -596,6 +730,13 @@ inline char const* WordOf(End end)
     return WORDS[static_cast<std::size_t>(end)];
 }
 
+inline char const* WordOf(Stay stay)
+{
+    static constexpr std::array<char const*, static_cast<std::size_t>(Stay::Count)> WORDS{
+        "none", "channel", "nocover", "far", "late", "owncast", "needed", "held", "off"};
+    return WORDS[static_cast<std::size_t>(stay)];
+}
+
 inline char const* WordOf(Stance stance)
 {
     static constexpr std::array<char const*, static_cast<std::size_t>(Stance::Count)> WORDS{"open", "near", "behind"};
@@ -762,7 +903,7 @@ struct Stepper
             {
                 r.stopsReach = true;
                 if (!shut || r.changed)
-                    Give(HIDE_RADIUS);
+                    Give(Wrong(Mutant::RestsInSight) ? 2.0f * HIDE_RADIUS : HIDE_RADIUS);
                 return true;
             }
         }
@@ -824,7 +965,7 @@ struct Stepper
         s.cast = f.cast;
         r.stopOwnCast = f.casting;
         r.stopsReach = true;
-        Give(HIDE_RADIUS);
+        Give(Wrong(Mutant::RestsInSight) ? 2.0f * HIDE_RADIUS : HIDE_RADIUS);
         return true;
     }
 
@@ -988,6 +1129,39 @@ inline Result Step(Facts const& facts, State const& kept)
     Stepper step(facts, kept);
     step.Run();
     return step.r;
+}
+
+// ---- What a fight's stances came to (§1.14) ----
+
+struct Tally
+{
+    std::array<std::uint32_t, static_cast<std::size_t>(Stance::Count)> ms{};
+    std::uint32_t exitMs = 0;  // with an exit within the budget where the bot stood
+    std::uint32_t hides = 0;
+    std::uint32_t broken = 0;
+    std::uint32_t landed = 0;
+    std::array<std::uint32_t, static_cast<std::size_t>(Stay::Count)> stays{};
+    std::uint32_t awayMs = 0;  // a member under the line out of the bot's sight because of a hide
+    std::uint32_t hidMs = 0;   // the last step behind cover; 0: none
+};
+
+// One step, `ms` after the one before. `anchorSeen`: the bot sees whom it watches
+inline void Count(Tally& tally, State const& was, Facts const& f, Result const& r, bool anchorSeen, std::uint32_t ms)
+{
+    tally.ms[static_cast<std::size_t>(was.stance)] += ms;
+    if (f.searched && f.budget > 0.0f && f.here.exitYards <= f.budget)
+        tally.exitMs += ms;
+    if (was.stance == Stance::Behind)
+        tally.hidMs = Stamp(f.nowMs);
+    if (tally.hidMs && f.nowMs - tally.hidMs < AWAY_MAX_MS && f.needed && !anchorSeen)
+        tally.awayMs += ms;
+    else if (was.stance != Stance::Behind)
+        tally.hidMs = 0;  // seen again, or nobody needs the bot: the hide has cost what it did
+    tally.hides += was.stance != Stance::Behind && r.state.stance == Stance::Behind;
+    tally.broken += r.ended == End::Broken;
+    tally.landed += r.ended == End::Landed;
+    if (r.stays != Stay::None)
+        ++tally.stays[static_cast<std::size_t>(r.stays)];
 }
 }  // namespace FightStandRules
 

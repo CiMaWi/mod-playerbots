@@ -11,6 +11,7 @@
 #include <cmath>
 #include <vector>
 
+#include "HiddenRules.h"
 #include "Map.h"
 #include "ObjectAccessor.h"
 #include "PathGenerator.h"
@@ -168,10 +169,13 @@ void Ask(Player* bot, Store& store, Look& look, Unit const* enemy, std::size_t l
 }
 
 void SolveExit(Player* bot, Store& store, Look& look, Unit const* enemy, std::span<FightCoverRules::Circle const> shut,
-               std::size_t left, std::size_t& rays)
+               bool held, std::size_t left, std::size_t& rays)
 {
     std::uint64_t const id = enemy->GetGUID().GetRawValue();
-    bool const known = store.exitKnown && store.exitFrom == id && store.exitSweepMs == look.beganMs;
+    // The enemy that casts stands, so its sweep holds while the bot walks: only the way is drawn anew
+    bool const moved =
+        !held && store.exitKnown && FightCoverRules::Apart(store.exitAt, PointOf(bot)) >= FightCoverRules::CELL_YARDS;
+    bool const known = store.exitKnown && store.exitFrom == id && store.exitSweepMs == look.beganMs && !moved;
     if (!look.live || !look.sweep.halved || (known && (store.exitWhole || !look.sweep.done)) ||
         left - rays < FightCoverRules::TRIES_MAX)
         return;
@@ -183,6 +187,7 @@ void SolveExit(Player* bot, Store& store, Look& look, Unit const* enemy, std::sp
     store.exitFrom = id;
     store.exitSweepMs = look.beganMs;
     store.exitWhole = look.sweep.done;
+    store.exitAt = PointOf(bot);
 }
 }  // namespace
 
@@ -236,7 +241,7 @@ std::size_t Step(Player* bot, Store& store, Wants const& wants, FightCoverRules:
         Look& look = caster == enemy ? store.main : store.caster;
         if (look.live)
             Ask(bot, store, look, caster, left, nowMs, rays);
-        SolveExit(bot, store, look, caster, shut, left, rays);
+        SolveExit(bot, store, look, caster, shut, wants.exitHeld, left, rays);
     }
     if (store.main.live)
         Ask(bot, store, store.main, enemy, left, nowMs, rays);
@@ -316,5 +321,115 @@ bool DrawAgain(Player* bot, Store& store, FightCoverRules::Place& way, std::span
             return drawn == Drawn::Yes;
     }
     return false;
+}
+
+bool Over(Player* bot, Query const& query, std::uint32_t nowMs)
+{
+    constexpr std::uint32_t forgottenMs = 1000;
+    return !query.live || getMSTimeDiff(query.askedMs, nowMs) > forgottenMs ||
+           FightCoverRules::Apart(query.from, PointOf(bot)) >= FightCoverRules::FLOOR_MOVED_YARDS;
+}
+
+void Begin(Player* bot, Query& query, std::span<std::uint64_t const> enemies, std::uint32_t nowMs)
+{
+    PerfMonitorScope const scope(RowOf("steering cover"));
+    query.count = std::min(enemies.size(), HIDDEN_ENEMIES);
+    std::copy_n(enemies.begin(), query.count, query.enemies.begin());
+    query.begun = query.rounds = 0;
+    query.spoilt = false;
+    query.live = true;
+    query.from = PointOf(bot);
+    query.askedMs = nowMs;
+    AskFloor(bot, query.search, nowMs);
+}
+
+Answer Ask(Player* bot, Query& query, HiddenRules::Memory const* memory, std::span<FightCoverRules::Circle const> shut,
+           FightCoverRules::Place& place, std::size_t& rays, std::uint32_t nowMs)
+{
+    PerfMonitorScope const scope(RowOf("steering cover"));
+    query.askedMs = nowMs;
+    FightCoverRules::Floor& floor = query.search.floor;
+    if (!query.search.hasFloor)
+    {
+        query.live = false;
+        return Answer::None;
+    }
+    std::array<Unit const*, HIDDEN_ENEMIES> units{};
+    std::array<FightCoverRules::Sweep*, HIDDEN_ENEMIES> sweeps{};
+    std::size_t count = 0;
+    for (std::size_t i = 0; i < query.count; ++i)
+    {
+        Unit const* const enemy = UnitOf(bot, query.enemies[i]);
+        if (!enemy)
+        {
+            // The memory has it from now on: its discs are laid out anew
+            query.spoilt = query.spoilt && !query.enemies[i];
+            query.enemies[i] = 0;
+            query.begun = std::max(query.begun, i + 1);
+            continue;
+        }
+        FightCoverRules::Sweep& sweep = query.sweeps[i];
+        if (i >= query.begun)
+        {
+            FightCoverRules::WalkFrom(floor, CellOf(bot), shut, query.search.walks);
+            FightCoverRules::Begin(sweep, floor, query.search.walks, query.enemies[i], PointOf(enemy),
+                                   enemy->GetPositionZ());
+            query.begun = i + 1;
+        }
+        Asks const asks{{bot}, floor, enemy, nullptr, nullptr, {}, rays};
+        FightCoverRules::Advance(sweep, floor, query.search.walks, FightCoverRules::RAYS_STEP - rays, nowMs,
+                                 [&asks](std::uint16_t cell) { return !asks.Hidden(cell, 0); });
+        if (!sweep.done)
+            return Answer::Pending;
+        units[count] = enemy;
+        sweeps[count++] = &sweep;
+    }
+    FightCoverRules::WalkFrom(floor, CellOf(bot), shut, query.search.walks);
+    if (!count)
+    {
+        // Nobody to hide from: an empty sweep, for the memory's discs
+        FightCoverRules::Sweep& sweep = query.sweeps[0];
+        if (!query.spoilt || sweep.enemy)
+        {
+            FightCoverRules::Begin(sweep, floor, query.search.walks, 0, PointOf(bot), bot->GetPositionZ());
+            sweep.sight.assign(floor.cells.size(), FightCoverRules::Sight::Hidden);
+            sweep.halved = sweep.done = true;
+            query.spoilt = false;
+        }
+        sweeps[count++] = &sweep;
+    }
+    std::size_t const tries = FightCoverRules::TriesFor(count);
+    if (FightCoverRules::RAYS_STEP - rays < tries * count)
+        return Answer::Pending;
+    if (memory && !query.spoilt)
+        for (FightCoverRules::Sweep* const sweep : std::span(sweeps).first(count))
+            FightCoverRules::Spoil(
+                *sweep, floor, [memory](Cell const& cell) { return HiddenRules::HoldsRest(*memory, cell.x, cell.y); });
+    query.spoilt = true;
+
+    // Each enemy's ray to the place itself, from where it stands now
+    struct AllAsks : Ground
+    {
+        FightCoverRules::Floor const& floor;
+        std::array<Unit const*, HIDDEN_ENEMIES> const& units;
+        std::size_t& rays;
+
+        bool Hidden(std::uint16_t cell, std::size_t sweep) const
+        {
+            if (!units[sweep])
+                return true;
+            ++rays;
+            Cell const& at = floor.cells[cell];
+            return !Steering::SeesFromPoint(bot, at.x, at.y, at.z, units[sweep], true);
+        }
+    };
+    std::size_t const before = rays;
+    place = FightCoverRules::Exit(floor, query.search.walks, std::span(sweeps).first(count), shut,
+                                  AllAsks{{bot}, floor, units, rays}, tries);
+    // A false candidate is marked as seen: with the tries spent the next call goes on from there
+    if (!place.found && rays > before && ++query.rounds < FightCoverRules::TRIES_MAX)
+        return Answer::Pending;
+    query.live = false;
+    return place.found ? Answer::Found : Answer::None;
 }
 }  // namespace FightCover
