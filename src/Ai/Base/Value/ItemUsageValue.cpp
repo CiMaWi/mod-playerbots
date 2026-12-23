@@ -752,8 +752,7 @@ uint32 ItemUsageValue::ItemWorth(ItemTemplate const* proto, ItemUsage usage, uin
     facts.Hearthstone = proto->ItemId == ITEM_HEARTHSTONE;
     return WorldTravel::ItemWorth(WorldTravel::ClassifyForSpace(facts), proto->SellPrice,
                                   static_cast<uint32>(std::max<int32>(proto->BuyPrice, 0)), count, sellMultiplier,
-                                  facts.LaterWorthEach, useWorthEach,
-                                  usage == ITEM_USAGE_DISENCHANT ? outletWorthEach : 0);
+                                  facts.LaterWorthEach, useWorthEach, outletWorthEach);
 }
 
 bool ItemUsageValue::IsItemUsefulForQuest(Player* player, ItemTemplate const* proto)

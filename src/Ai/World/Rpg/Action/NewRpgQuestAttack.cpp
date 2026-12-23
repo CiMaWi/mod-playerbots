@@ -27,7 +27,7 @@
 #include "NewRpgInternal.h"
 #include "NewRpgQuestCamp.h"
 #include "NewRpgSoughtTarget.h"
-#include "PlannerService.h"
+#include "PlannerIndexViews.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"

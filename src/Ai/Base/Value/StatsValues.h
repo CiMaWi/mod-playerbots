@@ -10,6 +10,7 @@
 #include "NamedObjectContext.h"
 #include "Value.h"
 
+class Player;
 class PlayerbotAI;
 class Unit;
 
@@ -30,6 +31,17 @@ public:
     Unit* GetTarget();
     bool Calculate() override;
 };
+
+enum class PetLife : uint8
+{
+    None,
+    Alive,
+    Dead
+};
+
+// The bot's pet out, else the hunter pet that Call Pet would bring: read from the core's pet stable in memory, which
+// the login fills and every despawn updates
+PetLife PetLifeOf(Player* bot);
 
 class PetIsDeadValue : public BoolCalculatedValue
 {

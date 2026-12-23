@@ -1609,6 +1609,173 @@ void KillLeaveWait()
     Check(LeaveWaits(0xFFFFF000u, 0x00000100u), "a wrapped clock still waits");
 }
 
+// Groups-2 GR26b (GR.19): a member is not on one continent while its group works on another. The invariant over
+// generated plans, stops and trips: after any step no questing member holds a trip of its own to another continent than
+// its group's stop (its share is the way to that stop). Counter-cases: on the group's own continent, with an unknown
+// stop, to or from an instance nothing leaves for it
+void ApartTable()
+{
+    using Planner::Goals::Goal;
+    using Planner::Goals::GoalKind;
+    auto const goal = [](GoalKind kind, std::string reason, std::uint32_t map)
+    {
+        Goal made;
+        made.kind = kind;
+        made.reason = std::move(reason);
+        made.place.map = map;
+        return made;
+    };
+    Goal const classFar = goal(GoalKind::Quest, "class_quest_other_map", 530);
+    Goal const classNear = goal(GoalKind::Quest, "class_quest", 0);
+    Goal const stone = goal(GoalKind::Errand, Planner::Goals::BOUND_HEARTH_REASON, 1);
+    Goal const sick = goal(GoalKind::Errand, Planner::Goals::SICK_HEARTH_REASON, 1);
+    Check(IsClassQuest(classFar) && IsClassQuest(classNear) && !IsClassQuest(goal(GoalKind::Quest, "route", 0)) &&
+              !IsClassQuest(goal(GoalKind::Quest, "route_far_other_map", 1)) &&
+              !IsClassQuest(goal(GoalKind::Errand, "class_quest", 1)),
+          "apart: the class quest is one also with the other map's suffix (w7's bots 201 and 580)");
+    Check(
+        OwnTripMap(classFar) == 530u && OwnTripMap(stone) == 1u && OwnTripMap(sick) == 1u &&
+            OwnTripMap(goal(GoalKind::Quest, "route_far_other_map", 0)) == 0u &&
+            OwnTripMap(goal(GoalKind::Quest, "route_far", 1)) == 1u && !OwnTripMap(goal(GoalKind::Quest, "route", 1)) &&
+            !OwnTripMap(goal(GoalKind::Quest, "route_other_map", 1)) &&
+            !OwnTripMap(goal(GoalKind::Errand, "bags_full", 0)),
+        "apart: a trip of its own is the class quest's, the far route's and the stone's, no share and no other errand");
+    Check(JoinsApart(0u, 1u, 0) && !JoinsApart(0u, 0u, 1) && JoinsApart(0u, std::nullopt, 1) &&
+              !JoinsApart(1u, std::nullopt, 1) && !JoinsApart(std::nullopt, 1u, 0) &&
+              !JoinsApart(0u, std::nullopt, 369),
+          "apart: a join is measured at the group's stop, without one where both stand; a bot whose trip goes to the "
+          "group's continent joins");
+    Check(Apart(0u, 1u) && Apart(1u, 0u) && Apart(530u, 571u) && !Apart(1u, 1u) && !Apart(std::nullopt, 1u) &&
+              !Apart(1u, std::nullopt) && !Apart(369u, 0u) && !Apart(0u, 36u),
+          "apart: two continents; not one, not an unknown one, not an instance's");
+    Check(OwnGoal(true, true, 530u, 0u) == Verdict::Apart && OwnGoal(true, false, 530u, 0u) == Verdict::Apart &&
+              OwnGoal(false, false, 1u, 0u) == Verdict::Apart,
+          "apart: a trip apart leaves also when it was chosen before the join, and is no activity's word");
+    Check(OwnGoal(true, true, 0u, 0u) == Verdict::Activity && OwnGoal(true, false, 0u, 0u) == Verdict::Stay &&
+              OwnGoal(false, true, 0u, 0u) == Verdict::Stay &&
+              OwnGoal(true, true, 530u, std::nullopt) == Verdict::Activity,
+          "apart: on the group's continent, or with an unknown stop, the verdict is the old one");
+    Check(std::string(Word(Verdict::Apart)) == "apart", "apart: GroupLeave's word");
+
+    // The stop's map: the held stop's while one is held, else the newest plan's
+    Tuning const tuning;
+    Hold hold;
+    Check(!hold.StopMap(std::nullopt) && hold.StopMap(571u) == 571u, "stop map: none held, the plan's");
+    Planner::QuestOrder order;
+    order.node = 11;
+    order.mapId = 1;
+    order.minutes = 5.0f;
+    hold.Plan(&order, true, false, 1000, tuning);
+    Check(hold.StopMap(0u) == 1u, "stop map: the held stop's, whatever a newer plan leads to");
+    hold.Failed(11, 2000, tuning);
+    Check(!hold.Held().Held() && hold.StopMap(0u) == 0u, "stop map: over, the plan's again");
+
+    // The generator: a group's stop moves between continents, instances and unknown; members choose class quests and
+    // stones anywhere, bots on such trips ask to join. Each step is followed by one tick of every member
+    constexpr std::array<std::uint32_t, 6> MAPS = {0, 1, 530, 571, 36, 369};
+    struct Bot
+    {
+        bool member{true};
+        bool asMember{true};
+        Goal goal;
+    };
+    std::mt19937 random(20261223);
+    auto const pick = [&random](int low, int high) { return std::uniform_int_distribution<int>(low, high)(random); };
+    auto const anyMap = [&pick, &MAPS] { return MAPS[static_cast<std::size_t>(pick(0, 5))]; };
+    std::size_t apart = 0;
+    std::size_t moved = 0;
+    std::size_t kept = 0;
+    std::size_t refused = 0;
+    std::size_t joinedApart = 0;
+    std::string first;
+    for (int run = 0; run < 2000; ++run)
+    {
+        std::vector<Bot> bots(static_cast<std::size_t>(pick(2, 4)));
+        std::optional<std::uint32_t> stop;
+        for (int step = 0; step < 40; ++step)
+        {
+            Bot& bot = bots[static_cast<std::size_t>(pick(0, static_cast<int>(bots.size()) - 1))];
+            int const what = pick(0, 4);
+            std::uint32_t const to = anyMap();
+            char const* said = "share";
+            if (what == 0)
+            {
+                stop = pick(0, 4) ? std::optional<std::uint32_t>(to) : std::nullopt;
+                said = "stop";
+            }
+            else if (what == 1)
+            {
+                constexpr std::array<char const*, 4> TRIPS = {"class_quest", "class_quest_other_map", "route_far",
+                                                              "route_far_other_map"};
+                bot.goal = goal(GoalKind::Quest, TRIPS[static_cast<std::size_t>(pick(0, 3))], to);
+                bot.asMember = bot.member;
+                said = "class";
+            }
+            else if (what == 2)
+            {
+                // The stone: asked before the cast, so the goal starts only after the leave
+                Goal const home =
+                    goal(GoalKind::Errand,
+                         pick(0, 1) ? Planner::Goals::BOUND_HEARTH_REASON : Planner::Goals::SICK_HEARTH_REASON, to);
+                if (bot.member && Apart(OwnTripMap(home), stop))
+                {
+                    bot.member = false;
+                    ++apart;
+                }
+                bot.goal = home;
+                bot.asMember = bot.member;
+                said = "stone";
+            }
+            else if (what == 3 && !bot.member)
+            {
+                // A join while on a trip of its own, refused where its next tick would leave again. Without a stop the
+                // group plans where they stand (`to`)
+                if (JoinsApart(OwnTripMap(bot.goal), stop, to))
+                    ++refused;
+                else
+                {
+                    stop = stop.value_or(to);
+                    joinedApart += Apart(OwnTripMap(bot.goal), stop) ? 1 : 0;
+                    bot.member = true;
+                    bot.asMember = false;
+                }
+                said = "join";
+            }
+            else
+                bot.goal = goal(GoalKind::Quest, "route", stop.value_or(0));
+            for (Bot& each : bots)
+            {
+                if (!each.member)
+                    continue;
+                std::optional<std::uint32_t> const own = OwnTripMap(each.goal);
+                bool const activity = Classify(each.goal.kind, IsClassQuest(each.goal), false) == Use::Activity;
+                Verdict const verdict = OwnGoal(activity, each.asMember, own, stop);
+                // Told apart without Apart: two different ones of the four continents
+                auto const land = [](std::optional<std::uint32_t> map)
+                { return map && *map != 36 && *map != 369 ? static_cast<int>(*map) : -1; };
+                bool const over = land(own) >= 0 && land(stop) >= 0 && land(own) != land(stop);
+                Verdict const old = activity && each.asMember ? Verdict::Activity : Verdict::Stay;
+                if (verdict != Verdict::Stay)
+                    each.member = false;
+                bool const ok = over ? !each.member : verdict == old;
+                apart += verdict == Verdict::Apart ? 1 : 0;
+                moved += verdict == Verdict::Apart && what == 0 ? 1 : 0;
+                kept += each.member && own ? 1 : 0;
+                if (!ok && first.empty())
+                    first = "run " + std::to_string(run) + " step " + std::to_string(step) + " " + said + " own " +
+                            std::to_string(land(own)) + " stop " + std::to_string(land(stop));
+            }
+        }
+    }
+    Check(first.empty(),
+          "apart (invariant): no member holds a trip of its own on another continent than its group's "
+          "stop; else the old verdict: " +
+              first);
+    Check(joinedApart == 0, "apart (invariant): no bot joins a group it would leave apart at its next tick");
+    Check(apart > 1000 && moved > 100 && kept > 1000 && refused > 100,
+          "apart: the generator reached leaves, stops moved away, trips kept and joins refused");
+}
+
 int main()
 {
     Table();
@@ -1627,6 +1794,7 @@ int main()
     AwayByMap();
     PlanBoundTable();
     KillLeaveWait();
+    ApartTable();
     std::printf("quest-group-rules: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

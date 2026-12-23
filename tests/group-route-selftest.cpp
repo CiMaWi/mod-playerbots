@@ -3470,12 +3470,12 @@ void EliteReach()
               " | whole:" + text(wholeBoth.route.eliteOffers) + ")");
 }
 
-// Groups-2 GR24e: the constraint nodraw holds the zone balance's draws too: a far taste under it reads none (every
+// Groups-2 GR24e: the constraint nozonedraw holds the zone balance's draws too: a far taste under it reads none (every
 // zone draws 1), one without it the crowding pass's, and no crowding pass reads none
 void ZoneDrawsHeld()
 {
     std::vector<Planner::FarTaste::ZoneDraw> const crowding{{12, 0.5f, 0.4f}, {40, 2.0f, 3.0f}};
-    Check(Planner::GoalRoute::DrawsFor(true, &crowding).empty(), "nodraw: the far taste reads no zone draws");
+    Check(Planner::GoalRoute::DrawsFor(true, &crowding).empty(), "nozonedraw: the far taste reads no zone draws");
     std::vector<Planner::FarTaste::ZoneDraw> const free = Planner::GoalRoute::DrawsFor(false, &crowding);
     Check(
         free.size() == 2 && Planner::FarTaste::DrawOf(free, 12) == 0.5f && Planner::FarTaste::DrawOf(free, 40) == 2.0f,

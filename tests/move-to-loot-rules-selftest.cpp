@@ -8,7 +8,8 @@
 // bot gets no nearer to is given up 5 s after its first call, also when the calls come 10 s or more apart (the old
 // rule restarted the clock at such a gap and never gave up); a gain restarts the clock, jitter does not; a reached
 // target is never given up; a new target starts its own clock; a chest the chest rule took (QT41) restarts its clock
-// after a pause between calls; a target farther than max(loot distance, its reach) is beyond reach (planner PN41).
+// after a pause between calls; a target farther than max(loot distance, its reach) is beyond reach (planner PN41);
+// a target without a way within the approach's bound is dropped at once, one whose order is held is not (PC5).
 // Where the bot stands is a live test (nr-loot-mounted); the far target was shown live once (planner PN41's runs) and
 // the night check move_to_loot_stalls_per_1000_bot_hours (stalls.sql) counts what it leaves.
 // Build (Git Bash, module root):
@@ -167,6 +168,21 @@ int main()
         Check(KillReach(true, true) == 0.0f, "in an instance the loot distance holds");
         Check(!Beyond(25.0f, LOOT, KillReach(true, false)), "a kill 25 yd off is in reach");
         Check(Beyond(45.0f, LOOT, KillReach(true, false)), "a kill 45 yd off is beyond");
+    }
+
+    // No way within the bound (PC5): dropped at once; a held order (a wait, a repeated order, a passenger, no point in
+    // sight) keeps the target
+    {
+        constexpr float SIGHT = 100.0f;
+        Check(AfterNear(Order::NoWay, 0.0f) == Next::Drop, "no way to a target without a reach: dropped");
+        Check(AfterNear(Order::Held, 0.0f) == Next::Keep, "a held order keeps the target");
+        Check(AfterNear(Order::Moved, 0.0f) == Next::Walk, "a move made is walked");
+        Check(AfterNear(Order::Moved, SIGHT) == Next::Walk, "a move made to a target with a reach is walked");
+        Check(AfterNear(Order::NoWay, SIGHT) == Next::AskTarget, "a point round a passed target says nothing of it");
+        Check(AfterNear(Order::Held, SIGHT) == Next::AskTarget, "no point in sight: the passed target is asked");
+        Check(AfterTarget(Order::NoWay) == Next::Drop, "no way to the passed target itself: dropped");
+        Check(AfterTarget(Order::Held) == Next::Keep, "a held order to the target itself keeps it");
+        Check(AfterTarget(Order::Moved) == Next::Walk, "a move made to the target itself is walked");
     }
 
     // The millisecond clock wraps (getMSTime): the difference is unsigned

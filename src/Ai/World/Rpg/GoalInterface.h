@@ -1002,13 +1002,13 @@ struct BotGoals
     QuestAside::Book aside;            // questing-4 QU36: the quests set aside for the bot and their rounds
     QuestAway::Book away;              // planner PT5: the quests whose ender was away, held out for its respawn
     // The game's answer about takes as last asked (questing WQ41a, Snapshot::takeable), the key of what it depends
-    // on (PlannerService.cpp TakeKey) and when it was asked: the goals job's snapshot asks the game again when the key
+    // on (PlannerFill.cpp TakeKey) and when it was asked: the goals job's snapshot asks the game again when the key
     // changed or the answer is TAKE_ANSWER_MS old (WQ41b); key 0 asks at the next snapshot (AskTakesAgain)
     std::uint64_t takeKey{0};
     std::uint32_t takeMs{0};
     std::vector<std::uint32_t> takeable;
     // questing-2 QS5 (d): the reward upgrades as last read (Snapshot::upgrades), the key of what they depend on
-    // (PlannerService.cpp UpgradeKey) and when they were read: read again when the key changed or after TAKE_ANSWER_MS
+    // (PlannerFill.cpp UpgradeKey) and when they were read: read again when the key changed or after TAKE_ANSWER_MS
     std::uint64_t upgradeKey{0};
     std::uint32_t upgradeMs{0};
     std::vector<std::pair<std::uint32_t, std::uint32_t>> upgrades;
@@ -1091,8 +1091,8 @@ inline bool GivesOrder(QuestOrder const& order, std::function<bool(QuestOrderNee
                        [&open](QuestOrderNeed const& need) { return !open || open(need); });
 }
 
-// Whether the route starts this order for a bot on this map (NextOrderOnMap). Groups and guilds WS18h: a group's far
-// stop is given wherever it lies
+// Whether the route starts this order for a bot on this map before any other (NextOrderOnMap). Groups and guilds WS18h:
+// a group's far stop is given wherever it lies
 inline bool StartsOnMap(QuestOrder const& order, std::uint32_t mapId)
 {
     return order.mapId == mapId || order.stop == QuestStopKind::Far;
@@ -1116,11 +1116,13 @@ struct OrderAtPlan
     bool targetInHand{false};
     // Planner-5 PY17a: what the new route's orders are tested against, as at an order's start (GivesOrder,
     // StartsOnMap): the open needs, the memory (TakePlan adds the danger entries newer than the plan) and the bot's
-    // map; `inLog`: whether a quest is in the bot's log. Left out: all open, nothing shut, any map, every quest in the
-    // log
+    // map, and whether it may leave that by itself (pathing-2 PB16a: a route with no order here then gives its first
+    // one elsewhere); `inLog`: whether a quest is in the bot's log. Left out: all open, nothing shut, any map, every
+    // quest in the log
     std::function<bool(QuestOrderNeed const&)> open{};
     NodeMemory memory{};
     std::optional<std::uint32_t> mapId{};
+    bool leaves{false};
     std::function<bool(std::uint32_t)> inLog{};
 
     bool Breaks() const { return died || emptied || stalled; }
@@ -1198,6 +1200,7 @@ inline void RefreshRoute(RouteGoal& goal, Goals::RoutePlan const* fresh, OrderAt
     QuestOrder const* first = nullptr;
     // The first order past a service stop, on any map: a trip crosses to its stop's map (WS20f2)
     QuestOrder const* stop = nullptr;
+    std::size_t away = 0;  // the first order it gives on another map (its place + 1), given when none lies here
     for (std::size_t index = 0; fresh && index < fresh->orders.size() && !(first && stop); ++index)
     {
         QuestOrder const& order = fresh->orders[index];
@@ -1205,11 +1208,20 @@ inline void RefreshRoute(RouteGoal& goal, Goals::RoutePlan const* fresh, OrderAt
             continue;
         if (!stop && order.stop != QuestStopKind::Service)
             stop = &order;
-        if (!first && (!at.mapId || StartsOnMap(order, *at.mapId)))
+        if (first)
+            continue;
+        if (!at.mapId || StartsOnMap(order, *at.mapId))
         {
             first = &order;
             goal.given = index + 1;
         }
+        else if (!away)
+            away = index + 1;
+    }
+    if (!first && away && at.leaves)
+    {
+        first = &fresh->orders[away - 1];
+        goal.given = away;
     }
     bool const same = goal.running && first && GoesOnAs(*goal.running, *first, at.open);
     goal.goesOn = same;
@@ -2188,12 +2200,16 @@ constexpr bool OwesAsk(bool askHeld, bool jobComing) { return askHeld && !jobCom
 // The order NextOrder gave could not start (its executor refused): the route gives it again at its next start
 inline void OrderNotStarted(BotGoals& goals) { ResumeRoute(goals.route); }
 
-// The near route's next order on the bot's map (StartRoute): an order of another map (a plan from before the bot
-// changed maps) is passed over, never given; each order is given at most once, so the walk ends. A group's far stop is
-// given wherever it lies (its trip crosses on ships and zeppelins: NextFarStop)
+// The near route's next order (StartRoute): one on the bot's map first, so an order of another map is passed over while
+// a later one lies here. Pathing-2 PB16a: with none here the first open order is given wherever it lies, and its own
+// walk is a trip there (a bot on the tram's map was given nothing and stayed); not where the bot may not leave its map
+// by itself (`leaves` false: an instance). Each order is given at most once, so the walk ends. Groups and guilds WS18h:
+// a group's far stop is given wherever it lies (its trip crosses on ships and zeppelins: NextFarStop)
 inline RouteNext NextOrderOnMap(BotGoals& goals, std::function<bool(QuestOrderNeed const&)> const& open,
-                                NodeMemory const& memory, std::uint32_t mapId)
+                                NodeMemory const& memory, std::uint32_t mapId, bool leaves)
 {
+    bool const planUsed = goals.planUsed;
+    std::optional<RouteGoal> elsewhere;  // the route as its first order on another map left it
     RouteNext next = NextOrder(goals, open, memory);
     while (next.step == RouteStep::Order && !StartsOnMap(*next.order, mapId))
     {
@@ -2203,9 +2219,15 @@ inline RouteNext NextOrderOnMap(BotGoals& goals, std::function<bool(QuestOrderNe
             goals.planUsed = true;
             return {};
         }
+        if (leaves && !elsewhere)
+            elsewhere = goals.route;
         next = AdvanceRoute(goals, open, memory);
     }
-    return next;
+    if (next.step == RouteStep::Order || !elsewhere)
+        return next;
+    goals.route = std::move(*elsewhere);
+    goals.planUsed = planUsed;
+    return {RouteStep::Order, &*goals.route.running};
 }
 
 // Questing-3 QT5a (QT.31 point 5): a far route's goal that arrived (RouteGoal::awaits) is the near route's goal from

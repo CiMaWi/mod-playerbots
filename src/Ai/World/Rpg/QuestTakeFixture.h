@@ -18,7 +18,7 @@
 
 // A stand-in for the game's answer about takes (Snapshot::takeable, questing WQ41b) in fixtures: the harnesses and the
 // goals test commands, whose bots are no players the core could ask. The plan never reads it: the planner reads the
-// core's CanTakeQuest (PlannerService.cpp FillTakeable). It models what those fixtures need of the core's rules
+// core's CanTakeQuest (PlannerFill.cpp FillTakeable). It models what those fixtures need of the core's rules
 // (Player::CanTakeQuest): the quest's status, the minimum and maximum level, the race and class masks, the previous
 // quests, the exclusive groups and the breadcrumbs; and the two refusals FillTakeable makes before it asks the core:
 // grey and world-state (event) quests. Left out, as the record has no field for them: standing (reputation above 0)

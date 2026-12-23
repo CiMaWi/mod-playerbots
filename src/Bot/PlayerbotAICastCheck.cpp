@@ -14,8 +14,10 @@
 #include "AttackersValue.h"
 #include "BotTactics.h"
 #include "CastBreakRules.h"
+#include "CastPayNow.h"
 #include "CastPayRules.h"
 #include "CcState.h"
+#include "CharmInfo.h"
 #include "DBCStores.h"
 #include "Item.h"
 #include "Log.h"
@@ -31,6 +33,7 @@
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "Steering.h"
 #include "Timer.h"
 #include "Value.h"
 
@@ -106,6 +109,23 @@ static bool PetCastable(SpellCastResult result)
 bool PetPressable(Pet* pet, SpellInfo const* spellInfo, Unit* target)
 {
     return PetCastable(PetCastCheck(pet, spellInfo, target));
+}
+
+// The conditions under which the core's pending pet cast (Pet::CastPendingSpell) casts once the global cooldown ends:
+// the spell off its own cooldown, the target in the pet's range and sight
+bool PetWaitsForGlobalCooldown(Pet* pet, SpellInfo const* spellInfo, Unit* target)
+{
+    if (!pet || !spellInfo || !target || !spellInfo->StartRecoveryCategory || !pet->GetCharmInfo())
+        return false;
+
+    SpellHistory const* const history = pet->GetSpellHistory();
+    if (history->HasCooldown(spellInfo->Id) || !history->HasGlobalCooldown(spellInfo))
+        return false;
+
+    float maxRange = pet->GetSpellMaxRangeForTarget(target, spellInfo);
+    if (spellInfo->RangeEntry && spellInfo->RangeEntry->Flags == SPELL_RANGE_MELEE)
+        maxRange -= 2 * MIN_MELEE_REACH;
+    return pet->IsWithinLOSInMap(target) && pet->GetDistance(target) < maxRange;
 }
 
 static_assert(MAX_RUNES == CastPay::RUNE_SLOTS && RUNE_DEATH == CastPay::DEATH_RUNE);
@@ -249,6 +269,11 @@ static bool CanPayFor(Player* bot, SpellInfo const* spellInfo, Item* castItem, C
     return !lack;
 }
 
+bool CanPayNow(Player* bot, SpellInfo const* spellInfo)
+{
+    return bot && spellInfo && !CastPay::FirstLack(CastCostOf(bot, spellInfo, nullptr));
+}
+
 // The "Cast test" row (CF.194, N2; CF.198): a test cast of the bot's own spell, the spell object and CheckCast only
 // (the `item for spell` look-up is read before it), beside "Cast gate"
 static PerfMonitorOperation* StartCastTest()
@@ -319,6 +344,9 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
             return true;
         SpellCastResult const result = PetCastCheck(bot->GetPet(), petSpell, target);
         if (PetCastable(result))
+            return true;
+        // the pet's global cooldown alone: the press waits for it (KC.41, CastSpell's pending pet cast)
+        if (result == SPELL_FAILED_NOT_READY && PetWaitsForGlobalCooldown(bot->GetPet(), petSpell, target))
             return true;
         switch (result)
         {
@@ -505,6 +533,11 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
                     target->GetName(), spellid, bot->GetName(), result);
 
             castRefusal = CastRefusalOf(result);
+            // AU60a: an interrupt refused because the bot stands closer than its least range (a hunter's in the dead
+            // zone) is the fact that the bot needs distance (FightBack, the ranged triggers' victim condition)
+            if (result == SPELL_FAILED_TOO_CLOSE &&
+                (spellInfo->HasEffect(SPELL_EFFECT_INTERRUPT_CAST) || spellInfo->HasAura(SPELL_AURA_MOD_SILENCE)))
+                Steering::NoteTooClose(this);
             return false;
     }
 }

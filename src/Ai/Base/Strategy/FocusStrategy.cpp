@@ -17,6 +17,7 @@
 #include "BotTactics.h"
 #include "BotTacticsInternal.h"
 #include "CcTacticStrategy.h"
+#include "CombatTarget.h"
 #include "FocusState.h"
 #include "Group.h"
 #include "NaturalReaction.h"
@@ -651,7 +652,7 @@ bool ArenaPlanAction::Execute(Event /*event*/)
         info.Healer = FocusHealerClass(foe->getClass()) && memory.HealSeen;
         info.ImmuneAll = FocusImmuneAll(foe);
         info.ImmunePhys = foe->IsImmunedToDamage(SPELL_SCHOOL_MASK_NORMAL);
-        info.CcBreakable = foe->HasBreakableByDamageCrowdControlAura();
+        info.CcBreakable = CombatTarget::BreakableAura(foe);
         info.StunnedOrFeared = foe->HasAuraType(SPELL_AURA_MOD_STUN) || foe->HasAuraType(SPELL_AURA_MOD_FEAR);
         info.DefensiveUp = FocusDefensiveUp(foe);
         memory.DefensiveSeen = memory.DefensiveSeen || info.DefensiveUp;

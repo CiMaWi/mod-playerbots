@@ -10,6 +10,9 @@
 #include "Playerbots.h"
 #include "ServerFacade.h"
 #include "Steering.h"
+#include "Timer.h"
+
+#include <mutex>
 
 std::map<std::string, uint32> EmoteActionBase::emotes;
 std::map<std::string, uint32> EmoteActionBase::textEmotes;
@@ -17,8 +20,9 @@ char* strstri(char const* haystack, char const* needle);
 
 EmoteActionBase::EmoteActionBase(PlayerbotAI* botAI, std::string const name) : Action(botAI, name)
 {
-    if (emotes.empty())
-        InitEmotes();
+    // Bots on several map threads create this action at the same time
+    static std::once_flag emotesOnce;
+    std::call_once(emotesOnce, &EmoteActionBase::InitEmotes);
 }
 
 EmoteAction::EmoteAction(PlayerbotAI* botAI) : EmoteActionBase(botAI, "emote"), Qualified() {}
@@ -743,7 +747,7 @@ bool EmoteAction::Execute(Event event)
         // time_t lastEmote = AI_VALUE2(time_t, "last emote", qualifier); //not used, line marked for removal.
         botAI->GetAiObjectContext()
             ->GetValue<time_t>("last emote", qualifier)
-            ->Set(time(nullptr) + urand(1000, sPlayerbotAIConfig.RepeatDelay) / 1000);
+            ->Set(GetEpochTime().count() + urand(1000, sPlayerbotAIConfig.RepeatDelay) / 1000);
         param = qualifier;
     }
 
@@ -790,7 +794,7 @@ bool EmoteAction::isUseful()
         return false;
 
     time_t lastEmote = AI_VALUE2(time_t, "last emote", qualifier);
-    return time(nullptr) >= lastEmote;
+    return GetEpochTime().count() >= lastEmote;
 }
 
 bool TalkAction::Execute(Event /*event*/)

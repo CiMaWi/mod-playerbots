@@ -40,6 +40,8 @@
 #include "ObjectMgr.h"
 #include "PerfMonitor.h"
 #include "PlannerBotState.h"
+#include "PlannerCommands.h"
+#include "PlannerIndexViews.h"
 #include "PlannerPool.h"
 #include "PlannerRecipes.h"
 #include "PlannerService.h"

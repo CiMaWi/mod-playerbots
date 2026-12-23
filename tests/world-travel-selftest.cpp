@@ -10,8 +10,10 @@
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <optional>
 #include <random>
 #include <string>
+#include <vector>
 
 #include "WorldTravelRules.h"
 
@@ -187,6 +189,38 @@ void CheckOffMeshRecovery()
           "off mesh: recovery words");
     Check(WorldTravel::OFF_MESH_SNAP_YARDS == 30.0f && WorldTravel::OFF_MESH_CHECK_ATTEMPT < 5,
           "off mesh: 30 yd snap, checked before the stuck give-up");
+}
+
+// Where the short move ends (pathing-2 PB13b): each floor's yards from the bot and whether it joins the graph
+void CheckJoinedFloor()
+{
+    using WorldTravel::FloorPlace;
+    using WorldTravel::JoinedFloor;
+    auto const pick = [](std::vector<float> const& yards, std::vector<bool> const& joined, int* asked = nullptr)
+    {
+        std::vector<FloorPlace> floors;
+        for (std::size_t i = 0; i < yards.size(); ++i)
+            floors.push_back({static_cast<float>(i), 0.0f, 0.0f, yards[i]});
+        std::optional<std::size_t> const at = JoinedFloor(floors,
+                                                          [&](FloorPlace const& floor)
+                                                          {
+                                                              if (asked)
+                                                                  ++*asked;
+                                                              return joined[static_cast<std::size_t>(floor.x)];
+                                                          });
+        return at ? static_cast<int>(*at) : -1;
+    };
+    Check(pick({0.2f, 4.7f}, {false, true}) == 1, "joined floor: an unjoined piece under the bot, a joined one 4.7 yd");
+    Check(pick({0.2f, 1.5f, 13.1f}, {false, false, true}) == 2, "joined floor: past every nearer unjoined piece");
+    Check(pick({0.2f, 1.5f}, {false, true}) == 1, "joined floor: a joined piece beside the bot's own is a move");
+    Check(pick({6.0f, 9.0f}, {true, true}) == 0, "joined floor: no polygon under the bot: the nearest joined one");
+    Check(pick({0.2f, 5.0f}, {true, true}) == -1, "joined floor: a bot on joined floor is not moved");
+    Check(pick({0.2f, 5.0f}, {false, false}) == -1 && pick({}, {}) == -1, "joined floor: none joined, no move");
+    int asked = 0;
+    std::vector<float> const many(100, 5.0f);
+    Check(pick(many, std::vector<bool>(100, false), &asked) == -1 &&
+              asked == static_cast<int>(WorldTravel::OFF_MESH_FLOORS),
+          "joined floor: a bounded number of pieces is asked");
 }
 
 // The spot of a recovery that left the bot in place goes to the record of failed attempts (its rules and the
@@ -376,6 +410,7 @@ int main()
     CheckBusy();
     CheckStuck();
     CheckOffMeshRecovery();
+    CheckJoinedFloor();
     CheckOffMeshStays();
     CheckHearthRefusal();
     CheckInnFilter();

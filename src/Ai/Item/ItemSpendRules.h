@@ -16,9 +16,9 @@
 #include <string>
 #include <string_view>
 
-#include "GoalModel.h"
 #include "ItemSituation.h"
 #include "ItemUseKinds.h"
+#include "MoneyNeedRules.h"
 #include "TraitRules.h"
 
 // Item use plan WI13, PLAN 3.6 and INTERFACE 1.10: the spend rule. A consumed item is spent when what it saves is
@@ -34,7 +34,9 @@
 // WAITING_SHARE of each enemy of the fight that does not hit it now (held, fleeing, still coming, or on another
 // member of the group, shared by the group): such an enemy hits later, so a fight with a held enemy is not without
 // danger (WI16). The loss is held for the whole fight: it overstates a fight of several enemies a little, which errs
-// toward spending.
+// toward spending. A measured loss also counts as a burst (KC.28): the danger is at least that of a fight of
+// BURST_SECONDS at that loss, with no living enemy in the sample too (then not 0), so a loss that kills the bot within
+// a few seconds is dangerous against a weak or nearly dead enemy as well; the expected loss has no burst term.
 //
 // The verdict, in this order: control -> keep (Control); won -> keep (Won); a free ready item for the same need ->
 // keep (FreeReady); a potion after this fight's potion -> keep (PotionKept); no danger -> keep (NoDanger); then
@@ -182,6 +184,7 @@ inline float Strength(NearUnit const& unit, std::uint8_t botLevel)
 constexpr float BOSS_DANGER = 0.68f;         // [E] one elite alone, above every reader's 0.4
 constexpr float NO_LOSS_SECONDS = 3600.0f;   // the life seconds written when nothing takes health (and their cap)
 constexpr float DANGER_RATIO_CAP = 1000.0f;  // fight seconds over life seconds are held below this
+constexpr float BURST_SECONDS = 3.0f;        // KC.28: a measured loss weighed as a fight this long (the first tier's)
 
 struct FightDanger
 {
@@ -190,7 +193,6 @@ struct FightDanger
     float fightS{0.0f};                 // the seconds the fight lasts, shared by the group (one number for both)
     float groupDanger{0.0f};            // the group's, 0..1, at least BOSS_DANGER while a boss lives
     float groupLiveS{NO_LOSS_SECONDS};  // the seconds the group lives at its expected loss
-    float topEnemyLeft{0.0f};           // the highest health share (0..1) of the fight's living enemies (CF.189)
 };
 
 namespace SpendDetail
@@ -246,7 +248,6 @@ inline FightDanger FightDangerOf(Situation const& situation)
         if (left <= 0.0f)
             continue;
 
-        result.topEnemyLeft = std::max(result.topEnemyLeft, left);
         float const strength = SpendDetail::Strength(unit, situation.level);
         fightSeconds += KILL_SECONDS * left * strength;
         bool const hits = !unit.held && !unit.flees;
@@ -264,20 +265,29 @@ inline FightDanger FightDangerOf(Situation const& situation)
     fightSeconds /= group;
     result.fightS = std::max(fightSeconds, 0.0f);
 
-    // The own: the loss per second as a share of the bot's health, measured, else expected (the header comment)
+    // The own: the loss per second as a share of the bot's health, measured, else expected (the header comment); a
+    // measured loss is also weighed as a burst of BURST_SECONDS, with or without a living enemy (KC.28)
+    float const measured = situation.healthLossPerSecond;
+    bool const hasMeasured = situation.maxHealth > 0 && !std::isnan(measured) && measured > 0.0f;
     if (health <= 0.0f)
     {
         result.danger = 1.0f;
         result.liveS = 0.0f;
     }
+    else if (hasMeasured)
+    {
+        float const loss = std::min(measured / static_cast<float>(situation.maxHealth), 1.0f);
+        if (loss > 0.0f)
+        {
+            float const fight = SpendDetail::DangerOfRatio(fightSeconds * loss / health);  // fight over life seconds
+            float const burst = SpendDetail::DangerOfRatio(BURST_SECONDS * loss / health);
+            result.danger = std::max(fight, burst);
+            result.liveS = SpendDetail::LiveSeconds(health, loss);
+        }
+    }
     else if (fightSeconds > 0.0f)
     {
-        float loss = 0.0f;
-        float const measured = situation.healthLossPerSecond;
-        if (situation.maxHealth > 0 && !std::isnan(measured) && measured > 0.0f)
-            loss = std::min(measured / static_cast<float>(situation.maxHealth), 1.0f);
-        else
-            loss = (attack + WAITING_SHARE * waiting / group) / KILLED_SECONDS;
+        float const loss = (attack + WAITING_SHARE * waiting / group) / KILLED_SECONDS;
         if (loss > 0.0f)
         {
             result.danger = SpendDetail::DangerOfRatio(fightSeconds * loss / health);  // fight over life seconds

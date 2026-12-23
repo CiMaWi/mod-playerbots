@@ -2443,16 +2443,28 @@ void CaseWatchQuiet()
         }
     {
         constexpr std::uint8_t fight = static_cast<std::uint8_t>(Steering::Source::Fight);
+        constexpr std::uint8_t shift = static_cast<std::uint8_t>(Steering::Source::Shift);
         constexpr std::uint8_t walk = static_cast<std::uint8_t>(Steering::Source::Walk);
-        List list;
-        Check(20, OnlySource(list, fight), "an empty list held another source's entries");
+        constexpr std::uint8_t flight = static_cast<std::uint8_t>(Steering::Source::Flight);
+        Check(20, Steering::OnlyFightSources(List{}), "an empty list held another source's entries");
         Entry entry;
-        Replace(list, fight, &entry, 1, 0, 1000);
-        Check(20, OnlySource(list, fight) && !RefusesRaw(Active(list), false, OnlySource(list, fight)),
-              "a list of the fight's entries alone refused a raw order");
-        Replace(list, walk, &entry, 1, 0, 1000);
-        Check(20, !OnlySource(list, fight) && RefusesRaw(Active(list), false, OnlySource(list, fight)),
-              "a raw order went through beside another source's entries");
+        // The fight's rows alone, the shift's alone, both; each of them alone and beside a flight or a walk
+        for (int held = 1; held < 4; ++held)
+            for (std::uint8_t const other : {fight, flight, walk})
+            {
+                List list;
+                if (held & 1)
+                    Replace(list, fight, &entry, 1, 0, 1000);
+                if (held & 2)
+                    Replace(list, shift, &entry, 1, 0, 1000);
+                bool const alone = other == fight;
+                if (!alone)
+                    Replace(list, other, &entry, 1, 0, 1000);
+                bool const only = Steering::OnlyFightSources(list);
+                Check(20, only == alone, "the fight's own sources alone, or beside another, read wrong");
+                Check(20, RefusesRaw(Active(list), false, only) == !alone,
+                      "a raw order refused by the fight's own entries, or let through beside another source's");
+            }
     }
     for (int bits = 0; bits < 128; ++bits)
     {
@@ -4762,6 +4774,22 @@ void CaseWalkGoal()
     Check(57, !WalkGoalHolds(noted, 0xFFFFF000u + 10, true, true), "walk-goal: a stamp holds into a fight");
     Check(57, !WalkGoalHolds(noted, 0xFFFFF000u + 10, false, false), "walk-goal: a stamp holds past the death");
     Check(57, !WalkGoalHolds(WalkGoal{}, 10, false, true), "walk-goal: no stamp holds");
+
+    // PI1: the creatures named beside the goal: each once, until it is gone; past the bound the oldest goes
+    WalkBeside beside{};
+    for (std::uint64_t id = 1; id <= WALK_BESIDE_MAX; ++id)
+        NameBeside(beside, id);
+    auto const slots = [&beside](std::uint64_t id) { return std::count(beside.begin(), beside.end(), id); };
+    Check(57, slots(0) == 0 && beside.front() == 1 && beside.back() == WALK_BESIDE_MAX,
+          "walk-goal: the creatures beside do not fill the slots in order");
+    NameBeside(beside, 1);
+    NameBeside(beside, 0);
+    Check(57, slots(1) == 1 && slots(0) == 0, "walk-goal: a creature beside is not named once");
+    beside[3] = 0;  // gone
+    NameBeside(beside, 98);
+    Check(57, slots(1) == 1 && slots(98) == 1 && slots(0) == 0, "walk-goal: a gone one's slot is not taken first");
+    NameBeside(beside, 99);
+    Check(57, slots(1) == 0 && slots(2) == 1 && beside.back() == 99, "walk-goal: the oldest beside does not go");
 
     for (int bits = 0; bits < 8; ++bits)
         Check(57, OpenerOf(bits & 1, bits & 2, bits & 4, true) == Opener::Leave,

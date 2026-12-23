@@ -22,6 +22,7 @@
 #include "FailedAttemptRules.h"
 #include "GatherMemoryState.h"
 #include "GatherRateRules.h"
+#include "GoalTypes.h"
 #include "ItemWorthRules.h"
 #include "SkillPathRules.h"
 

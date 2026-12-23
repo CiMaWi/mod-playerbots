@@ -18,7 +18,8 @@
 #include "Player.h"
 #include "ScriptMgr.h"
 #include "StallLog.h"
-#include "WorldLogSelftest.h"
+#include "Timer.h"
+#include "WorldLogRecorder.h"
 #include "WorldLogWriter.h"
 
 namespace
@@ -129,9 +130,9 @@ uint32 WorldLog::RealmId() { return s_realmId.load(std::memory_order_relaxed); }
 uint64 WorldLog::NowMs()
 {
     // the wall clock read once, at the first row; any thread
-    static auto const wallAnchor = std::chrono::system_clock::now();
-    static auto const steadyAnchor = std::chrono::steady_clock::now();
-    return WorldLogFormat::RowClockMs(wallAnchor, steadyAnchor, std::chrono::steady_clock::now());
+    static auto const wallAnchor = Acore::Time::SystemNow();
+    static auto const steadyAnchor = Acore::Time::SteadyNow();
+    return WorldLogFormat::RowClockMs(wallAnchor, steadyAnchor, Acore::Time::SteadyNow());
 }
 
 WorldLogFormat::FocusPoint WorldLog::FocusPointOf(Player* player)
@@ -142,18 +143,6 @@ WorldLogFormat::FocusPoint WorldLog::FocusPointOf(Player* player)
     point.x = player->GetPositionX();
     point.y = player->GetPositionY();
     return point;
-}
-
-bool WorldLog::HandleSelftestCommand(ChatHandler* handler, char const* /*args*/)
-{
-    std::vector<std::string> failures;
-    uint32 const checks = WorldLogFormat::Selftest(failures);
-    for (std::string const& failure : failures)
-        handler->PSendSysMessage("WORLDLOG selftest FAIL: {}", failure);
-
-    handler->PSendSysMessage("WORLDLOG selftest: {} checks, {} failures{}", checks, failures.size(),
-                             failures.empty() ? " (PASS)" : "");
-    return true;
 }
 
 bool WorldLog::HandleStatusCommand(ChatHandler* handler, char const* /*args*/)

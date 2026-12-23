@@ -112,7 +112,7 @@ inline UpkeepNeeds::NeedList NeedsOf(State const& state)
     return list;
 }
 
-// The situation as the map thread and the job fill it (PlannerService.cpp GoalsInputsOf, PlannerQuests.cpp): the
+// The situation as the map thread and the job fill it (PlannerFill.cpp GoalsInputsOf, PlannerQuests.cpp): the
 // needs through the bridge with the own stops' walks, at a checkpoint the parts completed from the needs list and the
 // prices from it
 inline Situation SituationOf(Snapshot const& bot, State const& state, bool checkpoint, RoutePlan const& route)
@@ -165,7 +165,7 @@ inline bool Marked(Ranked const& ranked)
 // Dungeons-2 WE9 (WE.6, plan 3.6): strength's gear remedy `dungeon` in the planner. The search: a gear option only at
 // strength's place (strength, its tier, the choice `dungeon`, a checkpoint with the parts read), never while a
 // purpose lives or in a group. The rows: buy, then the dungeon, then earn; a request that ended is not repeated inside
-// strength's memory, nor one assembly's memory blocks; a capped candidate leaves the choice to earn
+// strength's memory, nor one assembly's memory blocks
 inline void GearDungeonChecks(std::vector<Check>& checks, GatherNode const& circuit)
 {
     using Strength::Reason;
@@ -214,14 +214,12 @@ inline void GearDungeonChecks(std::vector<Check>& checks, GatherNode const& circ
 
     // The order (WE.6): a purse that pays and an auctioneer near buy; a short purse with an earn circuit and an
     // eligible dungeon asks for it (so does a full purse with the auctioneer beyond the bound); with the candidate
-    // blocked (assembly's memory) or capped (the party limit) the figure stays empty and the bot earns
+    // blocked (assembly's memory) the figure stays empty and the bot earns
     Snapshot const poor = GearBot(12, GEAR_POOR, GEAR_FAR);
     Snapshot const rich = GearBot(12, GEAR_RICH, GEAR_FAR);
     DungeonCandidate const near = CandidateOf({}, 2.0f);
     DungeonCandidate blocked = near;
     blocked.blocked = true;
-    DungeonCandidate capped = near;
-    capped.capped = true;
     auto const situationOf =
         [&circuit](Snapshot const& bot, DungeonCandidate const& candidate, float way, Strength::Memory const& memory)
     {
@@ -245,20 +243,16 @@ inline void GearDungeonChecks(std::vector<Check>& checks, GatherNode const& circ
     Ranked const asks = Rank(poor, askedSituation);
     Situation const blockedSituation = situationOf(poor, blocked, noAuctioneer, {});
     Ranked const earns = Rank(poor, blockedSituation);
-    Situation const cappedSituation = situationOf(poor, capped, noAuctioneer, {});
-    Ranked const cappedEarns = Rank(poor, cappedSituation);
     Add(checks,
         "strength WE9: gear far behind buys with the purse and an auctioneer near; asks for an eligible dungeon with a "
-        "short purse or the auctioneer far, first, no earning; blocked or capped no figure and it earns",
+        "short purse or the auctioneer far, first, no earning; blocked no figure and it earns",
         remedyOf(buys) == Remedy::Buy && buyErrand(buys) && !GearFor(buys) && remedyOf(farBuy) == Remedy::Dungeon &&
             GearFor(farBuy) && remedyOf(asks) == Remedy::Dungeon && askedSituation.strength.dungeonOk &&
             Top(asks) == GearFor(asks, DUNGEON_ID) && !Has(asks, GoalKind::Money) &&
             asks.strength->choice.reason == Reason::Holds && remedyOf(earns) == Remedy::Earn &&
-            !blockedSituation.strength.dungeonOk && Has(earns, GoalKind::Money) && !GearFor(earns) &&
-            remedyOf(cappedEarns) == Remedy::Earn && !cappedSituation.strength.dungeonOk &&
-            Has(cappedEarns, GoalKind::Money) && !GearFor(cappedEarns),
+            !blockedSituation.strength.dungeonOk && Has(earns, GoalKind::Money) && !GearFor(earns),
         TopWord(buys) + " / " + TopWord(farBuy) + " / " + ChoiceText(asks) + ": " + TopWord(asks) + " / " +
-            ChoiceText(earns) + ": " + TopWord(earns) + " / " + TopWord(cappedEarns));
+            ChoiceText(earns) + ": " + TopWord(earns));
 
     // Strength's memory (SG.5): the dungeon taken and ended, however (refused, the grace passed, the run done), the
     // same checkpoint is not_again, no gear option and no earning for the part; its lag grown by NOT_AGAIN_LAG asks

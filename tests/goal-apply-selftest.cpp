@@ -1361,11 +1361,15 @@ void SetAside()
         for (std::uint32_t node : {1u, 2u, 3u, 1u})
             given = given || note(book, 7, node, none, 5, 0).has_value();
         Book many;
-        for (std::uint32_t quest = 1; quest <= MAX_QUESTS + 5; ++quest)
+        for (std::uint32_t quest = 1; quest <= 40; ++quest)
+        {
             NoteStallEnd(many, quest, 5, 0);
-        Check(!given && Returns(book, 5, held(0)).empty() && many.rounds.size() == MAX_QUESTS,
+            NoteStallEnd(many, quest + 100, 5, 0);
+            NoteStallEnd(many, quest + 100, 5, 0);
+        }
+        Check(!given && Returns(book, 5, held(0)).empty() && many.rounds.size() == 40 && many.aside.size() == 40,
               "aside: a quest with no listed node (a wide need, places only) is never set aside (mutant: a vacuous "
-              "every); the rounds stay bounded by the log");
+              "every); a log of 40 quests keeps every round and set-aside");
     }
 }
 
@@ -2746,16 +2750,16 @@ void FarRoute()
         bool const rekeyed = held.target == 0 && held.reason == Goals::ROUTE_REASON && !IsFarRoute(held) &&
                              RunsRoute(held) && goals.run.key == GoalKey(nearGoal, Executor::Route) &&
                              !goals.route.farOrder && goals.route.awaits && !AwaitsPlan(goals);
-        bool const again = is(NextOrderOnMap(goals, anyOpen, none, 1), RouteStep::Order, f);
+        bool const again = is(NextOrderOnMap(goals, anyOpen, none, 1, true), RouteStep::Order, f);
         goals.slot.Set(GoalOf(Goals::GoalKind::Hearth, 6791, Source::Planner));  // the bind's interlude
         bool const resumed = goals.slot.End(NOW) && goals.slot.Query().target == 0 && RunsRoute(goals.slot.Query());
         OrderNotStarted(goals);  // its executor refused once: given again, still not the held route's
-        bool const resumedOrder = is(NextOrderOnMap(goals, anyOpen, none, 1), RouteStep::Order, f);
+        bool const resumedOrder = is(NextOrderOnMap(goals, anyOpen, none, 1, true), RouteStep::Order, f);
         EndRouteOrder(goals, f, QuestOrderEnd::Time, LOG0, NOW, BLOCK_MS);
-        bool const waits = AwaitsPlan(goals) && NextOrderOnMap(goals, anyOpen, none, 1).step == RouteStep::Done &&
+        bool const waits = AwaitsPlan(goals) && NextOrderOnMap(goals, anyOpen, none, 1, true).step == RouteStep::Done &&
                            goals.planUsed && !goals.route.running;
         TakePlan(goals, RouteOf({b, a}), 2000);  // the plan the arrival asked for, the new zone's route
-        bool const next = !goals.route.awaits && is(NextOrderOnMap(goals, anyOpen, none, 0), RouteStep::Order, b);
+        bool const next = !goals.route.awaits && is(NextOrderOnMap(goals, anyOpen, none, 0, true), RouteStep::Order, b);
         Check(rekeyed && again && resumed && resumedOrder && waits && next,
               "far (QT5a): on arrival the far goal is the near route's (slot and run keyed route_0) and runs the far "
               "order, given again after an interlude and a refusal; ended, it waits for the asked plan and never "
@@ -2925,13 +2929,40 @@ void FarRoute()
         QuestOrder const otherMap = OrderAt(2, 2, Word::Field, {{5, 0, 1}}, 1);
         BotGoals goals;
         TakePlan(goals, RouteOf({otherMap, a}), 1000);
-        RouteNext const next = NextOrderOnMap(goals, anyOpen, none, 0);
+        RouteNext const next = NextOrderOnMap(goals, anyOpen, none, 0, true);
         bool const passed = is(next, RouteStep::Order, a);
-        BotGoals only;
-        TakePlan(only, RouteOf({otherMap}), 1000);
-        bool const nothing = NextOrderOnMap(only, anyOpen, none, 0).step == RouteStep::Done && only.planUsed;
-        Check(passed && nothing,
-              "far (QT3b): the near route passes over an order of another map, which it never gives");
+        // Pathing-2 PB16a: with no order on the bot's map the first open one is given, on its own map, and given again
+        // after an interlude; the rest of the route follows it
+        QuestOrder const thirdMap = OrderAt(4, 4, Word::Field, {{6, 0, 1}}, 2);
+        QuestOrder const spent = OrderAt(3, 3, Word::Field, {}, 1);
+        BotGoals away;
+        TakePlan(away, RouteOf({spent, otherMap, thirdMap}), 1000);
+        bool const given = is(NextOrderOnMap(away, anyOpen, none, 0, true), RouteStep::Order, otherMap) &&
+                           !away.planUsed && away.route.running && SameOrder(*away.route.running, otherMap);
+        OrderNotStarted(away);
+        bool const again = is(NextOrderOnMap(away, anyOpen, none, 0, true), RouteStep::Order, otherMap);
+        EndRouteOrder(away, otherMap, QuestOrderEnd::Done, LOG0, NOW, BLOCK_MS);
+        bool const follows = is(NextOrderOnMap(away, anyOpen, none, 1, true), RouteStep::Order, thirdMap);
+        EndRouteOrder(away, thirdMap, QuestOrderEnd::Done, LOG0, NOW, BLOCK_MS);
+        bool const ends = NextOrderOnMap(away, anyOpen, none, 2, true).step == RouteStep::Done && away.planUsed;
+        // A running order on another map gives way to a later one here (mixed)
+        BotGoals mixed;
+        TakePlan(mixed, RouteOf({otherMap, thirdMap, a}), 1000);
+        mixed.route.running = otherMap;
+        mixed.route.next = 1;
+        bool const here = is(NextOrderOnMap(mixed, anyOpen, none, 0, true), RouteStep::Order, a);
+        // In an instance none is given: the bot does not leave its map by itself
+        BotGoals held;
+        TakePlan(held, RouteOf({otherMap}), 1000);
+        bool const kept = NextOrderOnMap(held, anyOpen, none, 0, false).step == RouteStep::Done && held.planUsed;
+        Check(
+            passed && here,
+            "route: an order of another map is passed over while a later one lies on the bot's map (mutant: the first "
+            "open one always)");
+        Check(given && again && follows && ends,
+              "route (PB16a): a route wholly on other maps gives its first open order, again after a refusal, then the "
+              "rest, and ends (mutants: Done with none on the map, the plan marked used, the order lost)");
+        Check(kept, "route (PB16a): in an instance no order of another map is given");
     }
 
     {
@@ -3005,7 +3036,7 @@ void MemberFarStop()
     {
         BotGoals goals;
         TakePlan(goals, RouteOf({far}), 1000);
-        RouteNext const next = NextOrderOnMap(goals, anyOpen, none, 0);
+        RouteNext const next = NextOrderOnMap(goals, anyOpen, none, 0, true);
         Check(next.step == RouteStep::Order && next.order && next.order->node == far.node,
               "far stop: the group's far stop on another map is given, not passed over (mutant: the map filter)");
     }
@@ -3016,7 +3047,7 @@ void MemberFarStop()
         QuestOrder spent = OrderAt(5, 5, Word::Field, {}, 0);  // a near order with no need is still passed over
         BotGoals goals;
         TakePlan(goals, RouteOf({spent, trip}), 1000);
-        RouteNext const next = NextOrderOnMap(goals, anyOpen, none, 0);
+        RouteNext const next = NextOrderOnMap(goals, anyOpen, none, 0, true);
         Check(next.step == RouteStep::Order && next.order && next.order->node == trip.node,
               "far stop: an off-map member's trip with no need is its order (mutant: passed over as done)");
     }
@@ -3547,9 +3578,14 @@ void PlanGivesNoOrderAgain()
     std::size_t gaveNothing = 0;
     std::size_t replacedCount = 0;
     std::size_t otherNode = 0;
+    std::vector<QuestOrder> const begun = routes;
+    std::size_t awayKept = 0;
     for (std::size_t n = 0; n < AGAIN_SEARCHES; ++n)
     {
-        QuestOrder const running = drawn(pool);
+        // The running order may lie on another map (pathing-2 PB16a), but expects something
+        QuestOrder running = drawn(begun);
+        while (running.expected.empty())
+            running = drawn(begun);
         std::vector<QuestOrder> fresh;
         for (int k = pick(0, 4); k > 0; --k)
         {
@@ -3572,6 +3608,7 @@ void PlanGivesNoOrderAgain()
         at.open = open;
         at.memory = memory;
         at.mapId = 0;
+        at.leaves = pick(0, 3) > 0;
         at.inLog = [=](std::uint32_t quest) { return quest != gone; };
         at.share = pick(0, 1) == 1;
         at.targetInHand = pick(0, 1) == 1;
@@ -3593,7 +3630,7 @@ void PlanGivesNoOrderAgain()
         NodeMemory const held = HeldPlanMemory(goals, memory);
         BotGoals fromStart = goals;
         fromStart.route = {};
-        RouteNext const first = NextOrderOnMap(fromStart, open, held, 0);
+        RouteNext const first = NextOrderOnMap(fromStart, open, held, 0, at.leaves);
         std::optional<QuestOrder> const gives =
             first.step == RouteStep::Order ? std::optional<QuestOrder>(*first.order) : std::nullopt;
         std::size_t const place = gives ? fromStart.route.next : 0;
@@ -3612,6 +3649,7 @@ void PlanGivesNoOrderAgain()
         };
         bool const same = gives && sameAs(*gives);
         otherNode += same && gives->node != running.node;
+        awayKept += same && running.mapId == OTHER_MAP;
         bool const elsewhere = at.share && gives && !same && gives->node != running.node;
         Goals::RoutePlan const& route = goals.plan->route;
         bool const replaced = OrderReplaced(goals);
@@ -3631,7 +3669,7 @@ void PlanGivesNoOrderAgain()
         if (!ends)
             continue;
         ++replacedCount;
-        RouteNext const next = NextOrderOnMap(goals, open, held, 0);
+        RouteNext const next = NextOrderOnMap(goals, open, held, 0, at.leaves);
         if (next.step == RouteStep::Order)
             again += sameAs(*next.order) ? 1 : 0;
         else
@@ -3655,15 +3693,18 @@ void PlanGivesNoOrderAgain()
           "is open (mutants: the node alone is the identity; a closed visit counts)");
     std::printf(
         "info: order-again search seed=%u: %zu takes, %zu orders ended, %zu fronts passed over, %zu routes that "
-        "give nothing, %zu hand-ins named at another node; %zu given again, %zu ended for nothing, %zu rule, %zu "
+        "give nothing, %zu hand-ins named at another node, %zu kept on another map; %zu given again, %zu ended for "
+        "nothing, %zu rule, %zu "
         "place, %zu stay faults\n",
-        AGAIN_SEED, AGAIN_SEARCHES, replacedCount, skippedFronts, gaveNothing, otherNode, again, forNothing, wrongRule,
-        wrongGiven, wrongMinutes);
+        AGAIN_SEED, AGAIN_SEARCHES, replacedCount, skippedFronts, gaveNothing, otherNode, awayKept, again, forNothing,
+        wrongRule, wrongGiven, wrongMinutes);
     Check(
-        skippedFronts > 1000 && gaveNothing > 1000 && replacedCount > 1000 && otherNode > 1000 && again == 0,
+        skippedFronts > 1000 && gaveNothing > 1000 && replacedCount > 1000 && otherNode > 1000 && awayKept > 100 &&
+            again == 0,
         "order again (PY17a): no plan ends an order and gives the same order next (mutants: the front instead of the "
         "first order given; the memory ignored; the open test ignored; the bot's map ignored; the memory read against "
-        "the plan before; a hand-in named at another node taken for a new order)");
+        "the plan before; a hand-in named at another node taken for a new order; an order on another map not found "
+        "though the route gives it)");
     Check(forNothing == 0,
           "order again (PY17a): a route that gives nothing now ends no order whose quest is in the log, except at a "
           "breaking moment (mutant: such a route replaces as one that begins elsewhere)");
