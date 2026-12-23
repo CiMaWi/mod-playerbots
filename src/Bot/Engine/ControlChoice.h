@@ -28,6 +28,7 @@ struct Enemy
     bool teamDot = false;    // periodic damage of the bot's team is on it
     bool held = false;       // it is under a control now
     bool claimed = false;    // a mate casts a control at it or has just pressed one
+    bool onHealer = false;   // it is no healer and attacks one of the bot's team
     bool leftAlone = false;  // no control for another reason; it still counts as the one about to die
     std::uint8_t healthPct = 100;
 };
@@ -57,6 +58,8 @@ struct Weights
     float healerInKill = 2.0f;  // more for a healer while another enemy is about to die
     float ranged = 1.0f;
     float casting = 1.0f;
+    float onHealer = 0.0f;  // trial
+    bool ownFirst = true;   // trial
 };
 inline constexpr Weights WEIGHTS{};
 
@@ -94,7 +97,7 @@ struct Choice
 // The worth of a control on an enemy that is not the bot's target. killOpen: another enemy is about to die
 constexpr float WorthOf(Enemy const& enemy, bool killOpen, Weights const& weights = WEIGHTS)
 {
-    float worth = enemy.casting ? weights.casting : 0.0f;
+    float worth = (enemy.casting ? weights.casting : 0.0f) + (enemy.onHealer ? weights.onHealer : 0.0f);
     if (enemy.healer)
         worth += weights.healer + (killOpen ? weights.healerInKill : 0.0f);
     else if (enemy.ranged)
@@ -109,9 +112,16 @@ template <typename Lands>
 Choice Choose(std::span<Enemy const> enemies, std::size_t kept, Lands&& lands, Weights const& weights = WEIGHTS)
 {
     auto const open = [&](std::size_t i) { return UseOf(enemies[i]) != Use::None && lands(i, UseOf(enemies[i])); };
-    for (std::size_t i = 0; i < enemies.size(); ++i)
-        if (enemies[i].ownTarget && open(i))
-            return Choice{i, Job::Kill};
+    auto const own = [&]
+    {
+        for (std::size_t i = 0; i < enemies.size(); ++i)
+            if (enemies[i].ownTarget && open(i))
+                return Choice{i, Job::Kill};
+        return Choice{};
+    };
+    if (weights.ownFirst)
+        if (Choice const choice = own(); choice.index != Choice::NONE)
+            return choice;
     if (kept < enemies.size() && open(kept))
         return Choice{kept, JobOf(enemies[kept])};
 
@@ -133,7 +143,7 @@ Choice Choose(std::span<Enemy const> enemies, std::size_t kept, Lands&& lands, W
             bestWorth = worth;
         }
     }
-    return best;
+    return best.index == Choice::NONE && !weights.ownFirst ? own() : best;
 }
 }  // namespace ControlChoice
 

@@ -31,6 +31,7 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "TestConstraints.h"
+#include "Tune.h"
 #include "WorldLog.h"
 
 namespace
@@ -209,6 +210,8 @@ private:
     // HoldDue after each group of inputs: a field not read yet passes, so the answer is the first failing test read
     Word Judge(Unit* unit)
     {
+        if (unit->IsPlayer() && !Tune::Value(botAI, Tune::Key::CcHold, true))
+            return Word::Target;
         ControlRules::HoldInput in;
         in.marked = unit == mark;
         in.isTarget = unit == target;
