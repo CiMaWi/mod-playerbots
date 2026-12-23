@@ -7,20 +7,25 @@
 #include "BotEvents.h"
 
 #include "Awareness.h"
+#include "BotSkill.h"
 #include "Creature.h"
 #include "FoodActions.h"
+#include "GameTime.h"
 #include "Group.h"
 #include "ItemUsable.h"
 #include "ItemUse.h"
 #include "LoadoutSwap.h"
+#include "Log.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "ScriptMgr.h"
 #include "Spell.h"
 #include "SpellAuras.h"
 #include "ThreatManager.h"
+#include "Timer.h"
 #include "Unit.h"
 
 // The server's hooks that note events on bots (BotEvents.h). Each runs on the map thread of the unit it is about and
@@ -65,6 +70,36 @@ void NotifyThreatened(Unit const* creature, uint32 events)
             botAI->Notify(events);
 }
 
+// Another unit's aura came onto a player: the bots of its group near it that can remove it. Bots of its own map only,
+// so what they have cast before is read on their own thread
+void NotifyDispellers(Player const* player, Aura const* aura)
+{
+    Group const* const group = player->GetGroup();
+    uint32 const type = aura->GetSpellInfo()->Dispel;
+    if (!group || type == DISPEL_NONE || type >= 32)
+        return;
+
+    // The hook runs at every refresh too, as at the ticks of a spell that puts its aura on again
+    if (GameTime::GetGameTime().count() - aura->GetApplyTime() > 1)
+        return;
+
+    AuraApplication const* const application = aura->GetApplicationOfTarget(player->GetGUID());
+    if (!application || application->IsPositive())
+        return;
+
+    for (GroupReference const* ref = group->GetFirstMember(); ref; ref = ref->next())
+    {
+        Player* const member = ref->GetSource();
+        if (!member || member == player || !member->IsInMap(player))
+            continue;
+
+        PlayerbotAI* const botAI = GET_PLAYERBOT_AI(member);
+        if (botAI && (botAI->GetBotSkill().Reactions().Dispels() & (1u << type)) &&
+            member->IsWithinDist(player, sPlayerbotAIConfig.SpellDistance * 2))
+            botAI->Notify(BotEvents::AllyAura);
+    }
+}
+
 class BotEventsUnitScript : public UnitScript
 {
 public:
@@ -88,12 +123,15 @@ public:
         Player const* const player = victim->ToPlayer();
         if (!player)
             return;
+        bool const crosses = BotEvents::CrossesHealthBand(victim->GetHealth(), damage, victim->GetMaxHealth());
         if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(const_cast<Player*>(player)))
         {
             botAI->Notify(BotEvents::Damage);
+            if (crosses)
+                botAI->GetBotSkill().Reactions().NoteFall(getMSTime());
             ItemUse::NoteDamageTaken(botAI, damage);  // CF.267: the time to live's measured loss
         }
-        if (player->GetGroup() && BotEvents::CrossesHealthBand(victim->GetHealth(), damage, victim->GetMaxHealth()))
+        if (player->GetGroup() && crosses)
             NotifyGroup(player, BotEvents::AllyHurt);
     }
 
@@ -103,6 +141,8 @@ public:
             return;
         if (PlayerbotAI* const botAI = BotOf(unit))
             botAI->Notify(aura->GetCasterGUID() == unit->GetGUID() ? BotEvents::AuraOwn : BotEvents::AuraOn);
+        if (aura->GetCasterGUID() != unit->GetGUID())
+            NotifyDispellers(unit->ToPlayer(), aura);
     }
 
     void OnAuraRemove(Unit* unit, AuraApplication* aurApp, AuraRemoveMode mode) override
@@ -163,6 +203,12 @@ public:
     {
         if (!spell || !caster || spell->IsTriggered())
             return;
+
+        // What the answers of the reaction trace led to (SkillStrategy.cpp), on the same clock
+        if (caster->IsPlayer())
+            LOG_TRACE("playerbots.reaction", "press bot {} spell {} unit {} cast {} now {}",
+                      caster->GetGUID().GetCounter(), spell->GetSpellInfo()->Id,
+                      spell->m_targets.GetUnitTargetGUID().GetRawValue(), spell->GetCastTime(), getMSTime());
 
         if (caster->IsCreature() && caster->IsInCombat() && !caster->GetCharmerOrOwnerPlayerOrPlayerItself())
         {

@@ -157,12 +157,32 @@ void ReadRedirect(ThreatHolds& holds, ThreatRules::Facts facts, uint8 percent, u
     holds.redirect = ThreatShift{shift, percent, entry};
 }
 
+// Whether the bot has reacted to the line (Reaction.h): one event per enemy and line, one for all enemies of a pull
+// that wait for the tank's first threat. noticeMs: what its reaction takes in all
+bool Reacted(BotReactions& reactions, ObjectGuid enemy, ThreatRules::Mode line, uint32 sinceMs, uint32 now,
+             uint32& noticeMs)
+{
+    // Apart from the numbers of ReactionAnswer, the other Ids of a Danger event
+    constexpr uint32 FirstLineId = 100;
+    bool const pull = line == ThreatRules::Mode::Wait;
+    SkillReaction::Key const key{SkillReaction::Kind::Danger, pull ? 0 : enemy.GetRawValue(),
+                                 FirstLineId + static_cast<uint32>(line), sinceMs};
+    if (!pull)
+        reactions.Anew(key);
+
+    SkillReaction::Event& event = reactions.Open(key, now);
+    reactions.Add(event, SkillReaction::Additions(), now);
+    noticeMs = event.DueMs - event.AtMs;
+    return reactions.Passes(event, now);
+}
+
 // One enemy's facts and verdict, once per pass (CF.231). CF.244: a traced bot writes the look as combat_sample
 // `threat` when the share is at or over the enemy's release line or the enemy is held. CF.257: the same facts give the
 // Shed verdict (the first enemy's is kept) and, for the current target (isTarget), the Redirect verdict
-ThreatHolds::Enemy& Refresh(Player* bot, ThreatHolds& holds, Unit* unit, uint32 now, uint32 noticeMs, bool traced,
+ThreatHolds::Enemy& Refresh(PlayerbotAI* botAI, ThreatHolds& holds, Unit* unit, uint32 now, bool full, bool traced,
                             bool isTarget)
 {
+    Player* const bot = botAI->GetBot();
     ObjectGuid const guid = unit->GetGUID();
     auto found = std::find_if(holds.enemies.begin(), holds.enemies.end(),
                               [guid](ThreatHolds::Enemy const& enemy) { return enemy.guid == guid; });
@@ -181,7 +201,6 @@ ThreatHolds::Enemy& Refresh(Player* bot, ThreatHolds& holds, Unit* unit, uint32 
 
     ThreatRules::Facts facts = FactsOf(bot, holds, unit, enemy.percent);
     facts.nowMs = now;
-    facts.noticeMs = noticeMs;
     if (facts.tankAble)
     {
         if (holds.shed.shift == ThreatRules::Shift::None)
@@ -193,7 +212,10 @@ ThreatHolds::Enemy& Refresh(Player* bot, ThreatHolds& holds, Unit* unit, uint32 
         if (isTarget)
             ReadRedirect(holds, facts, enemy.percent, enemy.entry);
     }
-    ThreatRules::Verdict const verdict = ThreatRules::Hold(facts, enemy.state);
+    uint32 noticeMs = 0;
+    ThreatRules::Verdict const verdict = ThreatRules::Hold(
+        facts, enemy.state, [&](ThreatRules::Mode line, uint32 sinceMs)
+        { return full || Reacted(botAI->GetBotSkill().Reactions(), guid, line, sinceMs, now, noticeMs); });
     enemy.held = verdict.held;
     holds.Note(verdict, enemy.percent, noticeMs, enemy.entry);
     if (traced && (verdict.held || enemy.percent >= ThreatRules::ReleaseLine(facts.ranged)))
@@ -238,8 +260,7 @@ void Pass(PlayerbotAI* botAI, ThreatHolds& holds, uint32 now)
 
     FindTanks(bot, group, holds);
 
-    BotTactics& tactics = botAI->GetTactics();
-    uint32 const noticeMs = botAI->GetBotSkill().Full() ? 0 : tactics.GetSkillNoticeDelayMs();
+    bool const full = botAI->GetBotSkill().Full();
     // casttrace only (CF.244): one relaxed load while no bot is traced
     bool const traced = CombatRecord::Any() && botAI->combatRecord;
 
@@ -251,13 +272,13 @@ void Pass(PlayerbotAI* botAI, ThreatHolds& holds, uint32 now)
     holds.redirect = ThreatShift{};
 
     if (targetLive)
-        holds.targetHeld = Refresh(bot, holds, target, now, noticeMs, traced, true).held;
+        holds.targetHeld = Refresh(botAI, holds, target, now, full, traced, true).held;
     for (ObjectGuid const guid : context->GetValue<GuidVector>("attackers")->Get())
     {
         Unit* const unit = botAI->GetUnit(guid);
         if (!unit || !unit->IsAlive())
             continue;
-        if (Refresh(bot, holds, unit, now, noticeMs, traced, false).held)
+        if (Refresh(botAI, holds, unit, now, full, traced, false).held)
             holds.anyHeld = true;
     }
     holds.tanks.clear();

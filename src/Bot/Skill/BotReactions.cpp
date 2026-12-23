@@ -30,6 +30,11 @@ void BotReactions::Add(SkillReaction::Event& event, SkillReaction::Additions con
     SkillReaction::Add(ring, event, bot, sPlayerbotAIConfig.NaturalReaction, additions, nowMs);
 }
 
+uint32 BotReactions::DrawMs(SkillReaction::Key const& key) const
+{
+    return SkillReaction::DrawMs(bot, sPlayerbotAIConfig.NaturalReaction, key);
+}
+
 void BotReactions::Ended(SkillReaction::Event& event, uint32 goneMs, uint32 barEndMs)
 {
     SkillReaction::Ended(event, bot, sPlayerbotAIConfig.NaturalReaction, goneMs, barEndMs);

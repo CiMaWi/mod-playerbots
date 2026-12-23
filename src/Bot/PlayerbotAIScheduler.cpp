@@ -16,6 +16,7 @@
 #include "BotTactics.h"
 #include "CombatTallyState.h"
 #include "GameTime.h"
+#include "GroupClaimsBot.h"
 #include "LastSpellCastValue.h"
 #include "PartyMemberToHeal.h"
 #include "PerfMonitor.h"
@@ -47,7 +48,7 @@ bool EnemyOn(Player const& bot)
 
 // The scheduler's events of this update (BotEvents.h): the bits the server's hooks set, and the edges of the bot's
 // own state (combat, a move's end, a cast's end, a victim gone). They bring the next check: at once for what the bot
-// foresaw, one reaction time later for a surprise, and through a wait an action asked for only for a combat edge (the
+// foresaw, a shortest reaction later for a surprise, and through a wait an action asked for only for a combat edge (the
 // quest order's wait also for what changes its work: BotEvents::EndsWait)
 void PlayerbotAI::TakeEvents(bool isCasting)
 {
@@ -103,6 +104,15 @@ void PlayerbotAI::TakeEvents(bool isCasting)
         }
     }
 
+    // A friend's new aura: in a match the check comes and asks for one several times a second by itself
+    if (seen & BotEvents::AllyAura)
+    {
+        if (tactics->cadenceCombat)
+            seen &= ~BotEvents::AllyAura;
+        else
+            botSkill->Reactions().SetFriendAura(true);
+    }
+
     if (!seen)
         return;
 
@@ -112,7 +122,7 @@ void PlayerbotAI::TakeEvents(bool isCasting)
         Awareness::OnFightHurt(this);
 
     wokenBy |= seen;
-    // The engine rule's ask (CF9e): at a combat edge or a victim gone at once, at a hit one reaction time later and
+    // The engine rule's ask (CF9e): at a combat edge or a victim gone at once, at a hit a shortest reaction later and
     // only while the combat engine does not run
     if (seen & (BotEvents::CombatBegin | BotEvents::VictimGone))
         DueEngineAsk(0);
@@ -149,12 +159,14 @@ void PlayerbotAI::HoldAfterKill(ObjectGuid killed)
 
 uint32 PlayerbotAI::EventReactMs()
 {
-    // The natural cadence's contexts time each reaction themselves (NaturalReaction.h); a real player's bot keeps
-    // its player's pace
+    // Not the bot's reaction, only its look at what happened: the shortest a human's answer takes. Whoever then wants
+    // to answer it opens its event, dated from when it happened (Reaction.h), and the answer waits for its due time.
+    // In a match the check is as short as it gets, and a real player's bot looks at once
     if (tactics->cadenceCombat || HasGameClientMaster())
         return 0;
-    float const factor = IsSkillExempt() ? 1.0f : tactics->GetEffectiveSkillReactFactor();
-    return static_cast<uint32>(urand(BotEvents::REACT_MIN_MS, BotEvents::REACT_MAX_MS) * factor);
+
+    ReactionParams const& params = sPlayerbotAIConfig.NaturalReaction;
+    return params.MinMs + SkillReaction::TransitMs(params);
 }
 
 bool PlayerbotAI::GcdRunning(uint32* leftMs)
@@ -181,11 +193,17 @@ uint32 PlayerbotAI::NextTimerMs()
         spell && spell->getState() == SPELL_STATE_PREPARING)
     {
         uint32 const left = static_cast<uint32>(std::max(0, spell->GetCastTimeRemaining()));
-        if (!PartyMemberToHeal::WatchedPatient(spell))
+        Unit const* const patient = PartyMemberToHeal::WatchedPatient(spell);
+        if (!patient)
             return left;
-        // CF.292, CF.295: a watched heal is looked at every notice delay (at least the react delay) from its start
-        uint32 const noticeMs = botSkill->Full() ? 0 : tactics->GetSkillNoticeDelayMs();
-        return std::min(left, std::max<uint32>(noticeMs, sPlayerbotAIConfig.ReactDelay));
+        // CF.292, CF.295: a watched heal is looked at again and again from its start, each time after the bot's
+        // reaction to this patient and cast (at least the react delay)
+        uint32 const lookMs =
+            botSkill->Full()
+                ? 0
+                : botSkill->Reactions().DrawMs({SkillReaction::Kind::FriendHealth, patient->GetGUID().GetRawValue(), 0,
+                                                GroupClaims::CastIdentity(spell)});
+        return std::min(left, std::max<uint32>(lookMs, sPlayerbotAIConfig.ReactDelay));
     }
 
     if (!bot->IsInCombat())

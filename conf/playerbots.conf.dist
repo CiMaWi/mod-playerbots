@@ -2296,16 +2296,13 @@ Playerbots.Skill.ReactFactorAtSkill99 = 1.0
 Playerbots.Skill.FullAbilityInPvE = 0
 
 # Skill knob 2, noticing. NoticeMissPercent: the chance that a bot overlooks an event at first (see
-# Playerbots.Natural.Reaction.*). NoticeDelayMs: how late a bot notices its threat in a group and how often it looks at
-# the patient of a heal it is casting. NoticeWindowMs: how long a tactic's decision to be used or not lasts (the skill
-# gate). Miss chance and delay fall linearly from AtSkill1 (skill 1) to AtSkill99 (skill 99).
+# Playerbots.Natural.Reaction.*); it falls linearly from AtSkill1 (skill 1) to AtSkill99 (skill 99). NoticeWindowMs:
+# how long a tactic's decision to be used or not lasts (the skill gate).
 # Bots with a game-client master are not affected while Playerbots.Skill.ExemptRealMasterBots is 1. Miss chance 0-95,
-# delays 0-10000 ms, window 100-60000 ms.
-# Default 0 everywhere = nothing overlooked, no delay.
+# window 100-60000 ms.
+# Default 0 = nothing overlooked.
 Playerbots.Skill.NoticeMissPercentAtSkill1 = 0
 Playerbots.Skill.NoticeMissPercentAtSkill99 = 0
-Playerbots.Skill.NoticeDelayMsAtSkill1 = 0
-Playerbots.Skill.NoticeDelayMsAtSkill99 = 0
 Playerbots.Skill.NoticeWindowMs = 1500
 
 # Skill distribution. Every bot keeps a fixed percentile (from its guid, stored in playerbots_bot_profile.percentile);
@@ -2374,7 +2371,7 @@ Playerbots.Skill.StyleSpread = 0
 # Corr entries. An ability goes back onto the 1-99 scale through the same distribution; a trait is
 # 50 + 50 x clamp(z / 3, -1, 1), its Spread inside z once (Spread 1: three standard deviations reach 0 or 100).
 #   Abilities (1-99) and what reads them: Speed the natural reaction's draw (Playerbots.Natural.Reaction), the
-#     reaction factor (ReactFactorAtSkill*) and the notice delay (NoticeDelayMsAtSkill*); Focus the notice miss
+#     reaction factor (ReactFactorAtSkill*); Focus the notice miss
 #     chance (NoticeMissPercentAtSkill*); Knowledge the tactics' KnownFromSkill test (KnowledgeSpread's jitter stays
 #     on top); Discipline the tactics' use chance; Grit the effort (EffortAtSkill*; EffortSpread applies only while
 #     Grit's Loading is 1); Wisdom, Foresight and Dexterity are read by later tactics.

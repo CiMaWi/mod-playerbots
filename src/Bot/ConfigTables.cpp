@@ -140,6 +140,8 @@ struct RetiredSwitches
     bool PvpGearEnable = false;
     bool PvpWear = false;
     bool SkillEnable = false;
+    bool NoticeDelayAtSkill1 = false;
+    bool NoticeDelayAtSkill99 = false;
     bool ArenaGroupOnWorldThread = false;
     bool ArenaRatingMode = false;
     bool ArenaTeamMinRating = false;
@@ -298,6 +300,16 @@ constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredSkillEnableRows = {{
     {"", &RetiredSwitches::SkillEnable, 0, 0, ConfigKind::Retired},
 }};
 ConfigFamily<RetiredSwitches> const RetiredSkillEnableFamily{"Playerbots.Skill.Enable", RetiredSkillEnableRows};
+constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredNoticeDelayAtSkill1Rows = {{
+    {"", &RetiredSwitches::NoticeDelayAtSkill1, 0, 0, ConfigKind::Retired},
+}};
+ConfigFamily<RetiredSwitches> const RetiredNoticeDelayAtSkill1Family{"Playerbots.Skill.NoticeDelayMsAtSkill1",
+                                                                     RetiredNoticeDelayAtSkill1Rows};
+constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredNoticeDelayAtSkill99Rows = {{
+    {"", &RetiredSwitches::NoticeDelayAtSkill99, 0, 0, ConfigKind::Retired},
+}};
+ConfigFamily<RetiredSwitches> const RetiredNoticeDelayAtSkill99Family{"Playerbots.Skill.NoticeDelayMsAtSkill99",
+                                                                      RetiredNoticeDelayAtSkill99Rows};
 constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredArenaGroupOnWorldThreadRows = {{
     {"", &RetiredSwitches::ArenaGroupOnWorldThread, 0, 0, ConfigKind::Retired},
 }};
@@ -443,6 +455,8 @@ std::vector<ConfigTableEntry> BuildRegistry()
         MakeEntry(RetiredPvpGearEnableFamily, RetiredSwitchValues),
         MakeEntry(RetiredPvpWearFamily, RetiredSwitchValues),
         MakeEntry(RetiredSkillEnableFamily, RetiredSwitchValues),
+        MakeEntry(RetiredNoticeDelayAtSkill1Family, RetiredSwitchValues),
+        MakeEntry(RetiredNoticeDelayAtSkill99Family, RetiredSwitchValues),
         MakeEntry(RetiredArenaGroupOnWorldThreadFamily, RetiredSwitchValues),
         MakeEntry(RetiredArenaRatingModeFamily, RetiredSwitchValues),
         MakeEntry(RetiredArenaTeamMinRatingFamily, RetiredSwitchValues),

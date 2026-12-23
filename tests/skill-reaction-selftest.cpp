@@ -816,6 +816,31 @@ void RunLooks()
     SR::Event& next = Look(answered, bot, {SR::Kind::Danger, 0, 7, seenAt + 10000}, seenAt + 10000);
     Check(!SR::Passes(answered, next, seenAt + 10000), "an old answer passes for a new danger at once");
 
+    // The threat hold's question (ThreatStrategy.cpp): the line's event is dated from when it was crossed. One that
+    // stands on is the same event however often it is asked, one crossed again has its own reaction after any pause
+    SR::Bot const best = MakeBot(99);
+    SR::Ring threat;
+    SR::Key const line{SR::Kind::Danger, FRIEND, 102, base};
+    auto const crossed = [&](uint32 sinceMs, uint32 now) -> SR::Event&
+    {
+        SR::Key const key{SR::Kind::Danger, FRIEND, 102, sinceMs};
+        SR::Anew(threat, key);
+        return Look(threat, best, key, now);
+    };
+    SR::Event& standing = crossed(base, base + 300);
+    uint32 const standingDue = standing.DueMs;
+    Check(standing.AtMs == base && &crossed(base, base + 900) == &standing && standing.DueMs == standingDue,
+          "a line that stands on is asked again: another event");
+    Check(SR::Passes(threat, standing, SR::Later(standingDue, base + 900)), "the line's answer");
+    uint32 const again = base + 1300;
+    SR::Event& anew = crossed(again, again + 100);
+    Check(anew.AtMs == again && !SR::Passes(threat, anew, again + 100),
+          "a line crossed again passes with the old answer");
+    SR::Event& stood = crossed(again, again + REACTION_MAX_STAMP_AGE_MS + 100);
+    Check(&stood == &anew && anew.AtMs == again, "a line that stands long begins anew");
+    SR::Ring evicted;
+    Check(Look(evicted, best, line, base + 900).DueMs == standingDue, "the same line after an eviction: another draw");
+
     // The slowest regular check outside matches, 1,000 ms at skill 1's stretch of 3 and the stagger: still one event
     SR::Ring slow;
     SR::Event& first = Look(slow, bot, danger, base);

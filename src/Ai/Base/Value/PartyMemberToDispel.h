@@ -36,7 +36,7 @@ public:
     }
 
     // At the natural cadence's interval while its faster check runs (the dispel trigger's target), else once a second;
-    // anew in each check while the answer to an aura is due (ReactionKeys::AuraDue)
+    // anew in each check while the answer to an aura is due or a friend has a new one (ReactionKeys::LookAtAuras)
     Unit* Get() override;
     // The last pick's rank, its tier None without a pick (CF.278's yield reads it)
     DispelRules::Rank PickRank() const { return pickRank; }

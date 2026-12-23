@@ -13,7 +13,6 @@
 #include "ArenaFocusTarget.h"
 #include "ArenaInterrupt.h"
 #include "BotTactics.h"
-#include "DispelFacts.h"
 #include "GenericSpellActions.h"
 #include "PerfMonitor.h"
 #include "Playerbots.h"
@@ -258,8 +257,9 @@ ReactionAnswer LookupAnswer(std::string const& name, SkillNoticeCategory categor
 }
 
 // The types of aura a spell removes, 0 for one that does not say (a totem, a tactic's own action)
-uint32 RemovedTypes(SpellInfo const* info)
+uint32 RemovedTypes(uint32 spellId)
 {
+    SpellInfo const* const info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
     uint32 mask = 0;
     if (info)
         for (SpellEffectInfo const& effect : info->GetEffects())
@@ -269,35 +269,22 @@ uint32 RemovedTypes(SpellInfo const* info)
     return mask;
 }
 
-// The same; every type the bot can remove for one that does not say
+// One friend's or enemy's auras are what it is for
+bool RemovesFromOne(uint32 spellId)
+{
+    return RemovedTypes(spellId) && !sSpellMgr->GetSpellInfo(spellId)->IsTargetingArea();
+}
+
+// The types; every type the bot can remove for one that does not say
 uint32 DispelMaskOf(uint32 spellId)
 {
     constexpr uint32 AnyType = (1u << DISPEL_MAGIC) | (1u << DISPEL_CURSE) | (1u << DISPEL_DISEASE) |
                                (1u << DISPEL_POISON) | (1u << DISPEL_ENRAGE);
-    uint32 const mask = RemovedTypes(spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr);
+    uint32 const mask = RemovedTypes(spellId);
     return mask ? mask : AnyType;
 }
 
-// The unit has no aura the spell removes: the bot's own dispel, or another's, has just taken it and the action is asked
-// once more. Not for a spell that reaches others too, or one that does not say what it removes
-bool NothingToDispel(Player* bot, uint32 spellId, Unit* target)
-{
-    SpellInfo const* const info = target && spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
-    uint32 const mask = RemovedTypes(info);
-    if (!mask || info->IsTargetingArea())
-        return false;
-
-    // A friend's harmful auras, an enemy's helpful ones, as the core's dispel takes them
-    bool const friendly = DispelFacts::UnitOf(bot, target).friendly;
-    for (auto const& [id, application] : target->GetAppliedAuras())
-        if (uint32 const type = application->GetBase()->GetSpellInfo()->Dispel;
-            application->IsPositive() != friendly && type < 32 && (mask & (1u << type)))
-            return false;
-
-    return true;
-}
-
-// What matters most when events pile up (the load's top event): interrupt, defensive, out of a ground effect,
+// What matters most when events pile up (the load's top event): interrupt, defensive, out of a ground effect or heal,
 // crowd-control break, dispel, crowd control, target switch
 uint8 ReactionImportance(SkillNoticeCategory category)
 {
@@ -309,6 +296,7 @@ uint8 ReactionImportance(SkillNoticeCategory category)
             return 6;
         case SkillNoticeCategory::Movement:
         case SkillNoticeCategory::Positioning:
+        case SkillNoticeCategory::Heal:
             return 5;
         case SkillNoticeCategory::CrowdControlBreak:
             return 4;
@@ -344,6 +332,8 @@ char const* SkillNoticeCategoryName(SkillNoticeCategory category)
             return "movement";
         case SkillNoticeCategory::Positioning:
             return "positioning";
+        case SkillNoticeCategory::Heal:
+            return "heal";
         default:
             return "none";
     }
@@ -362,14 +352,18 @@ float SkillMultiplier::GetValue(Action* action)
     if (category == SkillNoticeCategory::None)
         return 1.0f;
 
-    // Reactions only, without a counter: avoid aoe (G0h3-b), and with their Positioning part regain los, break los and
-    // pillar step (G2e, G2f), else at once
+    // Reactions only, without a counter: the heals, avoid aoe (G0h3-b), and with their Positioning part regain los,
+    // break los and pillar step (G2e, G2f), else at once
     bool const positioning = category == SkillNoticeCategory::Positioning;
-    bool const movement = category == SkillNoticeCategory::Movement || positioning;
-    if (movement && positioning && !sPlayerbotAIConfig.NaturalReaction.PositioningEnable)
+    bool const uncounted =
+        positioning || category == SkillNoticeCategory::Movement || category == SkillNoticeCategory::Heal;
+    if (positioning && !sPlayerbotAIConfig.NaturalReaction.PositioningEnable)
         return 1.0f;
 
     if (botAI->GetBotSkill().Full())
+        return 1.0f;
+
+    if (!bot->IsInCombat() && !AnswersFight(actionClass, action))
         return 1.0f;
 
     // Delay switching, never engaging: without a live target the assist actions are how a bot starts to fight
@@ -377,7 +371,7 @@ float SkillMultiplier::GetValue(Action* action)
     if (category == SkillNoticeCategory::TargetSwitch && !IsTargetSwitch(action, switchTarget))
         return 1.0f;
 
-    if (movement)
+    if (uncounted)
         return HasReacted(actionClass, action, nullptr) ? 1.0f : 0.0f;
 
     SkillNoticeCounters& counters = botAI->GetSkillNoticeCounters();
@@ -404,12 +398,31 @@ SkillMultiplier::ActionClass const& SkillMultiplier::GetClass(Action* action)
     ActionClass actionClass;
     actionClass.Category = LookupCategory(name);
     actionClass.Answer = LookupAnswer(name, actionClass.Category);
+    if (actionClass.Category == SkillNoticeCategory::None && dynamic_cast<CastHealingSpellAction*>(action))
+    {
+        actionClass.Category = SkillNoticeCategory::Heal;
+        actionClass.Answer = ReactionAnswer::Heal;
+    }
+
     actionClass.Ease = LookupEase(name, actionClass.Category);
     if (actionClass.Category != SkillNoticeCategory::None)
         if (CastSpellAction* const spellAction = dynamic_cast<CastSpellAction*>(action))
             actionClass.SpellId = context->GetValue<uint32>("spell id", spellAction->getSpell());
 
     return categories.emplace(action, actionClass).first->second;
+}
+
+bool SkillMultiplier::AnswersFight(ActionClass const& actionClass, Action* action)
+{
+    if (botAI->GetState() == BOT_STATE_COMBAT)
+        return true;
+
+    if (actionClass.Answer != ReactionAnswer::Heal && actionClass.Answer != ReactionAnswer::Dispel &&
+        actionClass.Answer != ReactionAnswer::Defend)
+        return false;
+
+    Unit const* const target = action->GetTarget();
+    return target && target->IsInCombat();
 }
 
 bool SkillMultiplier::IsTargetSwitch(Action* action, Unit*& target)
@@ -453,11 +466,19 @@ SkillReaction::Event* SkillMultiplier::OpenEvent(ActionClass const& actionClass,
         case ReactionAnswer::Control:
             return open({Kind::Control, unit, 0, nowMs});
         case ReactionAnswer::Dispel:
-            if (std::optional<SkillReaction::Key> const aura = ReactionKeys::OnDispel(
-                    botAI, target, DispelMaskOf(actionClass.SpellId ? actionClass.SpellId->Get() : 0), nowMs))
+        {
+            uint32 const spellId = actionClass.SpellId ? actionClass.SpellId->Get() : 0;
+            if (std::optional<SkillReaction::Key> const aura =
+                    ReactionKeys::OnDispel(botAI, target, DispelMaskOf(spellId), nowMs))
                 return open(*aura);
 
+            // Nothing (more) that counts: the bot's own dispel, or another's, has just taken it and the action is asked
+            // once more
+            if (target && RemovesFromOne(spellId))
+                return nullptr;
+
             return open({Kind::Danger, unit, dangerId, nowMs});
+        }
         case ReactionAnswer::Break:
         case ReactionAnswer::BreakMovement:
         {
@@ -492,10 +513,13 @@ SkillReaction::Event* SkillMultiplier::OpenEvent(ActionClass const& actionClass,
             if (!target || target == bot || bot->IsHostileTo(target))
                 return open({Kind::Danger, target == bot ? 0 : unit, dangerId, nowMs});
 
-            if (target->IsFullHealth())
+            [[fallthrough]];
+        case ReactionAnswer::Heal:
+            // A spell put on a healthy friend in advance answers nothing
+            if (!target || target->IsFullHealth())
                 return nullptr;
 
-            return open({Kind::FriendHealth, unit, SkillReaction::HealthBand(target->GetHealthPct()), nowMs});
+            return open(ReactionKeys::OnHealth(target, nowMs));
         case ReactionAnswer::TakePosition:
             return open({Kind::Danger, 0, dangerId, nowMs});
         case ReactionAnswer::SwitchTarget:
@@ -511,7 +535,8 @@ SkillReaction::Additions SkillMultiplier::PriceOf(ActionClass const& actionClass
     ReactionParams const& params = sPlayerbotAIConfig.NaturalReaction;
     SkillNoticeCategory const category = actionClass.Category;
     SkillReaction::Additions price;
-    price.Category = static_cast<uint8>(category);
+    // A healer watches its friends' health all the time: healing turns its focus from nothing, nor other things from it
+    price.Category = category == SkillNoticeCategory::Heal ? 0 : static_cast<uint8>(category);
     // Choice: a switch and crowd control weigh the attackers the bot has already listed (no new scan); casts worth a
     // kick and party members to dispel have no count without one, so they are one option
     if (category == SkillNoticeCategory::TargetSwitch || category == SkillNoticeCategory::CrowdControl)
@@ -617,14 +642,11 @@ bool SkillMultiplier::HasReacted(ActionClass const& actionClass, Action* action,
             late && late->What.Unit == target->GetGUID().GetRawValue())
             return reactions.Passes(*late, now);
 
-    // Nothing seen, so no event: one would occupy the bot (its load) and wake it for nothing
-    if (actionClass.Answer == ReactionAnswer::Dispel && actionClass.SpellId &&
-        NothingToDispel(bot, actionClass.SpellId->Get(), target))
-        return false;
-
     SkillReaction::Event* const event = OpenEvent(actionClass, target, now);
+    // Nothing seen, so no event: one would occupy the bot (its load) and wake it for nothing. A dispel waits for
+    // something to remove; whatever else has no event goes at once
     if (!event)
-        return true;
+        return actionClass.Answer != ReactionAnswer::Dispel;
 
     ReactionBusyAnswer busyAnswer = ReactionBusyAnswer::None;
     uint32 ownMs = 0;
@@ -659,6 +681,12 @@ bool SkillMultiplier::HasReacted(ActionClass const& actionClass, Action* action,
 
     if (starting)
         TraceEvent("open", botAI, actionClass.Category, *event, busyAnswer, ownMs, now);
+
+    // No heal leaves during the global cooldown. The event stays unanswered until it ends, so a patient that falls
+    // further meanwhile is the same trouble and not a new one with a reaction of its own
+    if (actionClass.Answer == ReactionAnswer::Heal && !event->Answered && SkillReaction::Ready(*event, now) &&
+        OnGlobalCooldown(actionClass))
+        return true;
 
     bool const wasAnswered = event->Answered;
     if (tooLate || !reactions.Passes(*event, now))
@@ -701,6 +729,13 @@ bool SkillMultiplier::MeetOwnCast(SkillReaction::Event& event, Unit* target, uin
 
     SkillReaction::Skip(event);
     return true;
+}
+
+bool SkillMultiplier::OnGlobalCooldown(ActionClass const& actionClass) const
+{
+    uint32 const spellId = actionClass.SpellId ? actionClass.SpellId->Get() : 0;
+    SpellInfo const* const info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+    return info && info->StartRecoveryCategory != 0 && bot->GetSpellHistory()->HasGlobalCooldown(info);
 }
 
 // The same for the cooldown of this button and the GCD: another button may still come in time, so the event stays open

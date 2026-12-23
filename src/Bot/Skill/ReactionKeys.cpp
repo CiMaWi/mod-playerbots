@@ -17,6 +17,7 @@
 #include "PerfMonitor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "Playerbots.h"
 #include "Spell.h"
 #include "SpellAuraEffects.h"
 #include "SpellAuras.h"
@@ -149,6 +150,23 @@ std::optional<Key> OnHold(Unit const* unit, bool movementOnly, uint32 nowMs)
         return std::nullopt;
 
     return AuraKey(Kind::Aura, unit->GetGUID().GetRawValue(), aura, nowMs);
+}
+
+Key OnHealth(Unit const* patient, uint32 nowMs)
+{
+    uint32 startMs = nowMs;
+    if (Player const* const player = patient->ToPlayer())
+        if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(const_cast<Player*>(player)))
+            if (uint32 const fallMs = botAI->GetBotSkill().Reactions().FallMs())
+                startMs = fallMs;
+
+    return {Kind::FriendHealth, patient->GetGUID().GetRawValue(), SkillReaction::HealthBand(patient->GetHealthPct()),
+            startMs};
+}
+
+bool LookAtAuras(PlayerbotAI* botAI, uint32 nowMs)
+{
+    return botAI->GetBotSkill().Reactions().FriendAura() || AuraDue(botAI, nowMs);
 }
 
 bool AuraDue(PlayerbotAI* botAI, uint32 nowMs)

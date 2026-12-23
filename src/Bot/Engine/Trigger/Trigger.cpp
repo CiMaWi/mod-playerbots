@@ -47,9 +47,9 @@ uint32 Trigger::CheckIntervalMs()
     if (checkInterval < 2)
         return 0;
 
-    // The answer to an aura the bot saw is due: asked now
+    // The answer to an aura the bot saw is due, or a friend has a new one: asked now
     bool const reaction = IsReactionTrigger();
-    if (reaction && ReactionKeys::AuraDue(botAI, getMSTime()))
+    if (reaction && ReactionKeys::LookAtAuras(botAI, getMSTime()))
         return 0;
 
     // A reaction trigger checks at the natural cadence's faster interval while it runs (the bool first: O(1)); the

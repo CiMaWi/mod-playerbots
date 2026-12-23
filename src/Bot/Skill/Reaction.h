@@ -376,6 +376,16 @@ inline Event& Open(Ring& ring, Bot const& bot, ReactionParams const& params, Key
     return event;
 }
 
+// The trouble of the key, one without a visible start, had stopped and stands again since the key's start: the event
+// that began before it is over, however short the pause
+inline void Anew(Ring& ring, Key const& key)
+{
+    for (Event& event : ring.Events)
+        if (event.Used && !HasVisibleStart(key.Type) && event.What.Type == key.Type && event.What.Unit == key.Unit &&
+            event.What.Id == key.Id && Before(event.What.StartMs, key.StartMs))
+            event.Closed = true;
+}
+
 // The price of the answer, once per event and none once an answer has passed: the reaction is over
 inline void Add(Ring& ring, Event& event, Bot const& bot, ReactionParams const& params, Additions const& additions,
                 uint32 nowMs)
