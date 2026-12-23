@@ -390,9 +390,9 @@ struct Odds
 };
 
 // value: the odds' over all types that the cast takes. A lost control and an immunity are worth every try
-constexpr bool Pays(Tier worst, bool ofPlayers, float value)
+constexpr bool Pays(Tier worst, bool ofPlayers, float value, float least = LEAST_VALUE)
 {
-    return !ofPlayers || worst == Tier::Control || value >= LEAST_VALUE;
+    return !ofPlayers || worst == Tier::Control || value >= least;
 }
 
 // A unit's worst counted aura of the type (the wiring folds the same in its one walk)

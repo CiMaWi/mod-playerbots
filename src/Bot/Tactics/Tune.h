@@ -47,7 +47,19 @@
     X(TargetHealer, "target.healer", "points", -100.0f, 100.0f) \
     X(TargetKeep, "target.keep", "points", 0.0f, 300.0f)        \
     X(HoldOff, "hold.off", Tune::ON_OFF, 0.0f, 1.0f)            \
-    X(KeepNear, "keep.near", Tune::ON_OFF, 0.0f, 1.0f)
+    X(KeepNear, "keep.near", Tune::ON_OFF, 0.0f, 1.0f)          \
+    X(Try1, "x1", "any", -100000.0f, 100000.0f) \
+    X(Try2, "x2", "any", -100000.0f, 100000.0f) \
+    X(Try3, "x3", "any", -100000.0f, 100000.0f) \
+    X(Try4, "x4", "any", -100000.0f, 100000.0f) \
+    X(Try5, "x5", "any", -100000.0f, 100000.0f) \
+    X(Try6, "x6", "any", -100000.0f, 100000.0f) \
+    X(Try7, "x7", "any", -100000.0f, 100000.0f) \
+    X(Try8, "x8", "any", -100000.0f, 100000.0f) \
+    X(Try9, "x9", "any", -100000.0f, 100000.0f) \
+    X(Try10, "x10", "any", -100000.0f, 100000.0f) \
+    X(Try11, "x11", "any", -100000.0f, 100000.0f) \
+    X(Try12, "x12", "any", -100000.0f, 100000.0f)
 
 namespace Tune
 {

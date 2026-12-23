@@ -774,6 +774,12 @@ bool CcImmuneBesidesCyclone(Unit const* target, SpellInfo const* spellInfo)
 
 float TacticCcMultiplier::GetValue(Action* action)
 {
+    // Trial x8: no Blind or Gouge of a class row on a player whom the team's periodic damage would free at once
+    if (action && botAI->GetBot()->getClass() == CLASS_ROGUE && Tune::Value(botAI, Tune::Key::Try8, 0.0f) > 0.0f)
+        if (std::string const name = action->getName(); name == "blind" || name == "gouge")
+            if (Unit* const target = action->GetTarget();
+                target && target->IsPlayer() && CcTeamDotOn(target, botAI->GetBot()))
+                return 0.0f;
     // Most actions end at the cached lookup
     if (action == nullptr || !IsOldCcAction(action) || !botAI->TacticEnabledHere(TacticId::Cc) ||
         !CcKnownAtSkill(botAI))
@@ -968,8 +974,18 @@ bool CcReadyTrigger::IsActive()
     CcRowMask comboMask = 0;
     CcRowMask ready = CcReadyRows(bot, state, nowMs, comboMask);
     // Under an enemy's interrupt only what goes at once: a stopped cast locks the school out
-    if (ready && CcCastStopped(botAI, bot))
+    if (ready && Tune::Value(botAI, Tune::Key::Try1, 1.0f) > 0.0f && CcCastStopped(botAI, bot))
         ready = CcInstantRows(bot, state, ready);
+    // Trial: x2 no control with a cast time, x3 no instant one that damage ends, x7 below 0 none at all
+    if (Tune::Value(botAI, Tune::Key::Try2, 0.0f) > 0.0f)
+        ready = CcInstantRows(bot, state, ready);
+    if (Tune::Value(botAI, Tune::Key::Try3, 0.0f) > 0.0f)
+        for (uint8 row = 0; row < CC_OPTION_COUNT; ++row)
+            if ((ready & CcOptionBit(row)) && !CcCastMsNow(bot, state, static_cast<int8>(row)) &&
+                (CC_OPTIONS[row].BreaksOnDamage || state.Spells[row].DamageInterrupts))
+                ready &= ~CcOptionBit(row);
+    if (Tune::Value(botAI, Tune::Key::Try7, 0.0f) < 0.0f)
+        ready = 0;
     state.ReadyMask = ready;
     CcConfig const& config = sPlayerbotAIConfig.TacticCc;
     bool const chosen = Tune::Value(botAI, Tune::Key::CcChoice, true);
@@ -1175,7 +1191,7 @@ CcWished CcWish(PlayerbotAI* botAI, float farther, bool underway)
 
     CcRowMask comboMask = 0;
     CcRowMask ready = CcReadyRows(bot, state, nowMs, comboMask);
-    if (ready && CcCastStopped(botAI, bot))
+    if (ready && Tune::Value(botAI, Tune::Key::Try1, 1.0f) > 0.0f && CcCastStopped(botAI, bot))
         ready = CcInstantRows(bot, state, ready);
     // Nobody walks up to an enemy for a control round himself
     ready &= ~(comboMask | CC_SELF_AOE_ROWS);

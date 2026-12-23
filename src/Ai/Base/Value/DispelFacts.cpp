@@ -20,6 +20,7 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "Timer.h"
+#include "Tune.h"
 
 static_assert(CombatKinds::EFFECTS == MAX_SPELL_EFFECTS);
 
@@ -211,7 +212,8 @@ DispelRules::Tier Walk(PlayerbotAI* botAI, Unit* unit, uint32 dispelMask, uint64
             ofPlayers = ofPlayers || odds[type].ofPlayers;
             value += odds[type].Value(std::max<uint32>(Takes(spell, type), 1));
         }
-    return DispelRules::Pays(worst, ofPlayers, value) ? worst : DispelRules::Tier::None;
+    return DispelRules::Pays(worst, ofPlayers, value,
+                             Tune::Value(botAI, unitFacts.friendly ? Tune::Key::Try12 : Tune::Key::Try11, DispelRules::LEAST_VALUE)) ? worst : DispelRules::Tier::None;
 }
 }  // namespace
 
