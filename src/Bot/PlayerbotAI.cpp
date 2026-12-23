@@ -4103,6 +4103,10 @@ bool IsRealAura(Player* bot, AuraEffect const* aurEff, Unit const* unit)
     if (!spellInfo)
         return false;
 
+    // An enemy's own talent of the name is no effect on it (Improved Scorch on another fire mage)
+    if (spellInfo->IsPassive())
+        return false;
+
     uint32 stacks = aurEff->GetBase()->GetStackAmount();
     if (stacks >= spellInfo->StackAmount)
         return true;
