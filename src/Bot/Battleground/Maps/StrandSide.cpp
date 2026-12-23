@@ -173,8 +173,6 @@ private:
         // Bombs alone
         else if (attack == 6)
             rules.CrewHands = 0;
-        else if (attack == 7)
-            rules.EngineWaitsMs = 75000;
 
         return rules;
     }

@@ -302,30 +302,6 @@ void TestGathering()
     };
     Check(waits(1000) && waits(30000) && !waits(31000), "nobody waits for longer than a wave");
 
-    // With no engine under way the company waits longer when it is told to, and nobody goes for bombs
-    Strand::Rules patient;
-    patient.EngineWaitsMs = 75000;
-    state.Enemies = [](Point const&) { return Crowd(); };
-    for (Member& member : state.Members)
-        member.At = field.Gates[0].Outside;
-
-    gatherings = {};
-    std::vector<Task> tasks;
-    auto const waitsFor = [&](uint32_t nowMs)
-    {
-        state.NowMs = nowMs;
-        tasks = Strand::Tasks(state, field, patient, gatherings);
-        return Find(tasks, TaskKind::Escort, 0)->WaitsAt.has_value();
-    };
-    Check(waitsFor(1000) && !Find(tasks, TaskKind::CarryBomb, 0) && waitsFor(75000), "they wait for an engine");
-    Check(!waitsFor(76000) && Find(tasks, TaskKind::CarryBomb, 0), "but not for ever");
-    gatherings = {};
-    state.Members[1].Drives = true;
-    Check(!waitsFor(80000), "and go with the first one");
-    state.Members[1].Drives = false;
-    for (Member& member : state.Members)
-        member.At = {1300, 0};
-
     // An attack that ended long ago does not count for the next one
     Strand::Field held = Round(false);
     state.Members[0].At = held.Gates[0].Behind;

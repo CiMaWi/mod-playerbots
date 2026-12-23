@@ -81,7 +81,6 @@ struct Rules
     uint32_t CompanyWaitsMs =
         30000;  // from the first one's arrival on, a wave of the spirit guide; then who is there goes
     uint32_t SallyWaitsMs = 60000;
-    uint32_t EngineWaitsMs = 0;  // the company waits so long for an engine when none is driven, and carries no bombs
 };
 
 // The groups that gather before a gate or have set out from there, from one look at the match to the next
@@ -209,8 +208,7 @@ private:
         }
 
         std::optional<Point> const gathers =
-            GathersAt(gate, goal.Outside, goal.Before, IsLate() ? 0 : _rules.CompanyHands,
-                      WaitsForEngine() ? _rules.EngineWaitsMs : _rules.CompanyWaitsMs, WaitsForEngine());
+            GathersAt(gate, goal.Outside, goal.Before, IsLate() ? 0 : _rules.CompanyHands, _rules.CompanyWaitsMs);
         int const engines = AddCrews(gathers.value_or(goal.Before));
         if (_line > 0 && !IsLate() && _rules.GraveyardHands)
             for (int number = 0; number < GRAVEYARDS; ++number)
@@ -218,7 +216,7 @@ private:
                     Add(TaskKind::Take, GRAVEYARD + number, _field.Graveyards[number].At,
                         std::max(_rules.GraveyardHands, Foes(_field.Graveyards[number].At) + 1), WORTH_GRAVEYARD);
 
-        if ((!engines && !(gathers && WaitsForEngine())) || IsLate())
+        if (!engines || IsLate())
             Add(TaskKind::CarryBomb, gate, _field.Gates[gate].Before, IsLate() ? Free() : _rules.BombHands, WORTH_BOMB);
 
         auto const [first, second] = LINES[_line];
@@ -231,13 +229,6 @@ private:
         Task& company = Add(TaskKind::Escort, gate, goal.Before, Free(), WORTH_GATE);
         company.Together = true;
         company.WaitsAt = gathers;
-    }
-
-    // A new engine comes soon after one is lost, and without any a gate hardly falls
-    bool WaitsForEngine() const
-    {
-        return _rules.EngineWaitsMs && std::none_of(_state.Members.begin(), _state.Members.end(),
-                                                    [](Member const& member) { return member.Alive && member.Drives; });
     }
 
     // Engines that would not reach the gate in time are left
@@ -266,10 +257,8 @@ private:
     }
 
     // Who goes alone falls alone: they gather until they are one more than those seen before the gate, `most` at the
-    // most, or have waited long enough; `isShort`: something else is missing, too. Once they set out they go on, until
-    // only one or two are left of them
-    std::optional<Point> GathersAt(int gate, Point const& from, Point const& goal, int most, uint32_t longestMs,
-                                   bool isShort = false) const
+    // most, or have waited long enough. Once they set out they go on, until only one or two are left of them
+    std::optional<Point> GathersAt(int gate, Point const& from, Point const& goal, int most, uint32_t longestMs) const
     {
         constexpr int few = 3;
         constexpr float around = 40.0f;
@@ -302,8 +291,7 @@ private:
             gathering.FirstMs = _state.NowMs;
 
         int const foes = Foes(_field.Gates[gate].Before);
-        if ((isShort || here < std::min({most, hands, std::max(foes + 1, few)})) &&
-            _state.NowMs - *gathering.FirstMs < longestMs)
+        if (here < std::min({most, hands, std::max(foes + 1, few)}) && _state.NowMs - *gathering.FirstMs < longestMs)
             return from;
 
         gathering = {.FirstMs = std::nullopt, .LeftMs = _state.NowMs, .Fewest = std::min(few, here)};
