@@ -324,7 +324,7 @@ struct Seen
     float homeZ = 0.0f;
     float reachYards = 0.0f;  // a creature's aggro reach against this bot; 0 when it would not attack (a player)
     Busy busy = Busy::Idle;
-    std::uint64_t fightsGuid = 0;               // whom it fights, 0 for nobody
+    std::uint64_t fightsGuid = 0;               // whom it fights (FightLinkRules.h), 0 for nobody
     std::int16_t fightsIndex = NOT_IN_PICTURE;  // that unit's place in the array, or THE_BOT
     bool taggedByOther = false;
     bool inSight = true;  // line of sight; a unit behind a wall stays in the picture
@@ -575,8 +575,7 @@ inline void Admit(Picture& picture, Seen const& unit, std::size_t capacity = PIC
 enum class GridReason : std::uint8_t
 {
     None,
-    Cap,     // the full array left an enemy or a neutral out: the picture does not hold every unit near
-    Player,  // it holds a player of side Enemy or Neither: players stay the grid list's (AU.13, until AV10)
+    Cap,  // the full array left an enemy or a neutral out: the picture does not hold every unit near
     Count
 };
 
@@ -591,8 +590,8 @@ struct CandidateList
 };
 
 // The picture's possible targets before the value's own checks (attackable, the player rules, sight): every unit of
-// side Enemy or Neither that is neither the bot nor a critter, in the picture's order. A picture that left an enemy or
-// a neutral out, or holds such a player, lists nothing and asks the grid (Cap before Player)
+// side Enemy or Neither that is neither the bot nor a critter, in the picture's order, players among them (VW3). A
+// picture that left an enemy or a neutral out lists nothing and asks the grid
 inline CandidateList Candidates(Picture const& picture)
 {
     CandidateList list;
@@ -604,12 +603,6 @@ inline CandidateList Candidates(Picture const& picture)
         return list;
     }
     for (std::size_t i = 0; i < picture.count; ++i)
-        if (picture.units[i].type == UnitType::Player && picture.units[i].side != Side::Ally)
-        {
-            list.askGrid = GridReason::Player;
-            return list;
-        }
-    for (std::size_t i = 0; i < picture.count; ++i)
     {
         Seen const& unit = picture.units[i];
         if (unit.side == Side::Ally || unit.guid == picture.self.guid || unit.creatureType == CRITTER_TYPE)
@@ -617,6 +610,12 @@ inline CandidateList Candidates(Picture const& picture)
         list.slots[list.count++] = static_cast<std::uint8_t>(i);
     }
     return list;
+}
+
+// The full array left nobody out: every unit the bot sees within PICTURE_YARDS is in it
+inline bool HoldsEveryone(Picture const& picture)
+{
+    return std::all_of(picture.leftOut.begin(), picture.leftOut.end(), [](std::uint16_t count) { return count == 0; });
 }
 
 // Sets every link's slot from its guid, once after the last Admit: the bot is THE_BOT, a unit not kept NOT_IN_PICTURE
@@ -4308,7 +4307,8 @@ enum class WalkKind : std::uint8_t
 };
 
 // AW33b, the progress test of a walk of the dead (INTERFACE.md §3.4, walkStalled), kept in the return's memo: the
-// window's walk, its target and the ghost's distance to it when the window began
+// window's walk, its target and the yards the ghost had left to it when the window began (byWay: along the way
+// ordered, else the straight distance)
 struct WalkWatch
 {
     WalkKind kind = WalkKind::None;
@@ -4316,19 +4316,60 @@ struct WalkWatch
     float y = 0.0f;
     float yards = 0.0f;
     std::uint32_t startMs = 0;
+    bool byWay = false;
 };
 
-// The watch after a tick of a walk, `yards` the ghost's planar distance to the target now. A new window begins with
-// another kind of walk, a target more than WALK_PROGRESS_YARDS from the window's, the ghost that much nearer than at
-// the window's start, or the ghost at the target (within ARRIVE_YARDS: a point closer than the progress asks). AW38a:
-// that much nearer the window's own target too (the target's shift added: a point beside the corpse that the walk
-// turns to is no progress of a ghost that stands)
-inline WalkWatch WatchWalk(WalkWatch watch, WalkKind kind, float x, float y, float yards, std::uint32_t nowMs)
+// A point of the way a walk was ordered along (the search's path)
+struct WayPoint
+{
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+};
+
+// PB15a: the yards of a way still ahead of a ghost: from its nearest place on the way to the way's end (0 without a way
+// of two points). So a ghost that walks its way gains also where the way leads off from the target, and one that walks
+// to and fro gains nothing
+inline float WayLeft(std::span<WayPoint const> way, float x, float y, float z)
+{
+    float nearest = -1.0f;
+    float left = 0.0f;
+    float after = 0.0f;
+    for (std::size_t i = way.size(); i > 1; --i)
+    {
+        WayPoint const& a = way[i - 2];
+        WayPoint const& b = way[i - 1];
+        float const dx = b.x - a.x;
+        float const dy = b.y - a.y;
+        float const dz = b.z - a.z;
+        float const square = dx * dx + dy * dy + dz * dz;
+        float const along = (x - a.x) * dx + (y - a.y) * dy + (z - a.z) * dz;
+        float const t = square > 0.0f ? std::clamp(along / square, 0.0f, 1.0f) : 0.0f;
+        float const off = std::hypot(x - a.x - t * dx, y - a.y - t * dy, z - a.z - t * dz);
+        float const length = std::sqrt(square);
+        if (nearest < 0.0f || off < nearest)
+        {
+            nearest = off;
+            left = after + (1.0f - t) * length;
+        }
+        after += length;
+    }
+    return left;
+}
+
+// The watch after a tick of a walk, `yards` the ghost's yards left to the target now (byWay: WayLeft of the walk under
+// way, else the planar distance; the first measure by a way begins a new window, as the two do not compare). A new
+// window begins with another kind of walk, a target more than WALK_PROGRESS_YARDS from the window's, the ghost that
+// much nearer than at the window's start, or the ghost at the target (within ARRIVE_YARDS: a point closer than the
+// progress asks). AW38a: that much nearer the window's own target too (the target's shift added: a point beside the
+// corpse that the walk turns to is no progress of a ghost that stands)
+inline WalkWatch WatchWalk(WalkWatch watch, WalkKind kind, float x, float y, float yards, std::uint32_t nowMs,
+                           bool byWay = false)
 {
     float const shift = PlanarDistance(watch.x, watch.y, x, y);
-    bool const fresh = watch.kind != kind || shift > WALK_PROGRESS_YARDS;
+    bool const fresh = watch.kind != kind || shift > WALK_PROGRESS_YARDS || byWay != watch.byWay;
     if (fresh || yards <= ARRIVE_YARDS || yards + shift + WALK_PROGRESS_YARDS <= watch.yards)
-        return {kind, x, y, yards, nowMs};
+        return {kind, x, y, yards, nowMs, byWay};
     return watch;
 }
 

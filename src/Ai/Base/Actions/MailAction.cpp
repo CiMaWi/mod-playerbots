@@ -10,6 +10,9 @@
 #include "Mail.h"
 #include "MailVisit.h"
 #include "Playerbots.h"
+#include "Timer.h"
+
+#include <mutex>
 
 std::map<std::string, MailProcessor*> MailAction::processors;
 
@@ -26,7 +29,7 @@ public:
     bool Process(uint32 index, Mail* mail, PlayerbotAI* botAI) override
     {
         Player* bot = botAI->GetBot();
-        time_t cur_time = time(nullptr);
+        time_t cur_time = GetEpochTime().count();
         uint32 days = (cur_time - mail->deliver_time) / 3600 / 24;
 
         std::ostringstream out;
@@ -256,13 +259,16 @@ bool MailAction::Execute(Event event)
         return false;
     }
 
-    if (processors.empty())
-    {
-        processors["?"] = &TellMailProcessor::instance;
-        processors["take"] = &TakeMailProcessor::instance;
-        processors["delete"] = &DeleteMailProcessor::instance;
-        processors["read"] = &ReadMailProcessor::instance;
-    }
+    // Filled once and then only read: bots on several map threads can run this at the same time
+    static std::once_flag processorsOnce;
+    std::call_once(processorsOnce,
+                   []()
+                   {
+                       processors["?"] = &TellMailProcessor::instance;
+                       processors["take"] = &TakeMailProcessor::instance;
+                       processors["delete"] = &DeleteMailProcessor::instance;
+                       processors["read"] = &ReadMailProcessor::instance;
+                   });
 
     std::string const text = event.getParam();
     if (text.empty())
@@ -276,8 +282,8 @@ bool MailAction::Execute(Event event)
     std::string const action = ss[0];
     std::string const filter = ss.size() > 1 ? ss[1] : "";
 
-    MailProcessor* processor = processors[action];
-    if (!processor)
+    auto const found = processors.find(action);
+    if (found == processors.end())
     {
         std::ostringstream out;
         out << action << ": I don't know how to do that";
@@ -285,11 +291,12 @@ bool MailAction::Execute(Event event)
         return false;
     }
 
+    MailProcessor* const processor = found->second;
     if (!processor->Before(botAI))
         return false;
 
     std::vector<Mail*> mailList;
-    time_t cur_time = time(nullptr);
+    time_t cur_time = GetEpochTime().count();
     for (PlayerMails::const_iterator itr = bot->GetMails().begin(); itr != bot->GetMails().end(); ++itr)
     {
         if ((*itr)->state == MAIL_STATE_DELETED || cur_time < (*itr)->deliver_time)

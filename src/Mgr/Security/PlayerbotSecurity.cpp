@@ -9,6 +9,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "ReachRule.h"
+#include "Timer.h"
 
 PlayerbotSecurity::PlayerbotSecurity(Player* const bot) : bot(bot)
 {
@@ -283,9 +284,9 @@ bool PlayerbotSecurity::CheckLevelFor(PlayerbotSecurityLevel level, bool silent,
     ObjectGuid guid = from->GetGUID();
     time_t lastSaid = whispers[guid][text];
 
-    if (!lastSaid || (time(nullptr) - lastSaid) >= sPlayerbotAIConfig.RepeatDelay / 1000)
+    if (!lastSaid || (GetEpochTime().count() - lastSaid) >= sPlayerbotAIConfig.RepeatDelay / 1000)
     {
-        whispers[guid][text] = time(nullptr);
+        whispers[guid][text] = GetEpochTime().count();
 
         // Additional protection against crashes during logout
         if (bot->IsInWorld() && from->IsInWorld())

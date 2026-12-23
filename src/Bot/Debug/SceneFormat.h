@@ -32,7 +32,7 @@ constexpr std::size_t UNITS_MAX = 32;     // AwarenessRules::PICTURE_SIZE (Scene
 constexpr std::size_t ROUTE_POINTS = 3;   // AwarenessRules::PATH_AHEAD_POINTS
 constexpr std::size_t WAY_POINTS = 32;    // a longer way keeps its first points; the goal is always its end
 constexpr std::size_t DECISIONS_MAX = 5;  // BotWatch keeps five rows per bot
-constexpr std::size_t NAME_MAX = 40;
+constexpr std::size_t FILE_NAME_MAX = 40;
 constexpr float NO_BAND = 1.0e9f;  // AwarenessRules::NO_BAND_YARDS: no height band (a flyer), null in the file
 // Thirty minutes at INTERVAL_MS: a player's recording ends there (AT3b)
 constexpr std::size_t PLAYER_FRAMES = 3600;
@@ -502,13 +502,13 @@ bool WriteFile(std::ostream& out, Header const& header, Frames const& frames)
     return static_cast<bool>(out);
 }
 
-// A file name's part: [A-Za-z0-9_-] kept, everything else dropped, at most NAME_MAX characters
+// A file name's part: [A-Za-z0-9_-] kept, everything else dropped, at most FILE_NAME_MAX characters
 inline std::string SafeName(std::string_view text)
 {
     std::string out;
     for (char const c : text)
     {
-        if (out.size() >= NAME_MAX)
+        if (out.size() >= FILE_NAME_MAX)
             break;
         if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-')
             out.push_back(c);

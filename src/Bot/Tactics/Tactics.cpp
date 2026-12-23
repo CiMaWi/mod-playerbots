@@ -60,6 +60,7 @@
 #include "TacticGate.h"
 #include "ThreadCheck.h"
 #include "Timer.h"
+#include "Tune.h"
 #include "WorldSession.h"
 
 namespace
@@ -2145,6 +2146,7 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
     handler->PSendSysMessage("TACTICS {}: context {}, skill {}", name, TacticContextName(botAI->GetTacticContext()),
                              botAI->GetPvpSkill());
     handler->PSendSysMessage("  mask: {} (the test constraint row tactics)", FormatTacticMask(mask));
+    handler->PSendSysMessage("  tune: {} (the same row; Tune.h)", Tune::Describe(botAI));
 
     uint32 here = 0;
     for (uint32 index = 0; index < TACTIC_COUNT; ++index)
@@ -2183,12 +2185,12 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
         exempt ? 0u : botAI->GetTactics().GetSkillNoticeMissPercent(),
         exempt ? 0u : botAI->GetTactics().GetSkillNoticeDelayMs());
     ReactionState const& reaction = botAI->GetTactics().GetReactionState();
-    handler->PSendSysMessage("  natural reaction: contexts {}; median {:.0f} ms, sigma {:.3f}",
-                             FormatTacticScope(config.NaturalReaction.Contexts), std::exp(reaction.Mu), reaction.Sigma);
+    handler->PSendSysMessage("  natural reaction: median {:.0f} ms, sigma {:.3f}", std::exp(reaction.Mu),
+                             reaction.Sigma);
     ReactionParams const& timing = config.NaturalReaction;
     handler->PSendSysMessage(
         "  natural timing: cadence contexts {}, check {} ms, stagger {} ms; here: scope {}, combat {}, faster "
-        "check {}, stretch {}; end to end with the faster check (ping {} ms, display {} ms, ticks {})",
+        "check {}, stretch {}; on top of every reaction ping {} ms, display {} ms, for the busy stop ticks {}",
         FormatTacticScope(config.NaturalCadence.Contexts), config.NaturalCadence.CheckMs,
         config.NaturalCadence.StaggerMs, botAI->GetTactics().IsInNaturalTimingScope() ? "yes" : "no",
         botAI->GetTactics().IsInNaturalTimingCombat() ? "yes" : "no",

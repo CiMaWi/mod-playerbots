@@ -7,6 +7,7 @@
 #include "RandomPlayerbotMgr.h"
 #include "ArenaOnlyConfig.h"
 #include "LoneKeys.h"
+#include "PlannerIndexViews.h"
 #include "PlayerbotsDatabase.h"
 #include "AiFactory.h"
 #include "ArenaTeam.h"
@@ -58,6 +59,7 @@
 #include "ReachCounter.h"
 #include "Population.h"
 #include "PopulationPolicy.h"
+#include "PvpFlag.h"
 #include "Position.h"
 #include "RaceMgr.h"
 #include "Random.h"
@@ -84,6 +86,7 @@
 #include <algorithm>
 #include <array>
 #include <boost/thread/thread.hpp>
+#include <cctype>
 #include <cstdlib>
 #include <ctime>
 #include <iomanip>
@@ -482,12 +485,12 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 /*elapsed*/, bool /*minimal*/)
     {
         if (sWorldSessionMgr->GetActiveAndQueuedSessionCount() > 0)
         {
-            RealPlayerLastTimeSeen = time(nullptr);
+            RealPlayerLastTimeSeen = GetEpochTime().count();
             realPlayerIsLogged = true;
 
             if (DelayLoginBotsTimer == 0)
             {
-                DelayLoginBotsTimer = time(nullptr) + sPlayerbotAIConfig.DisabledWithoutRealPlayerLoginDelay;
+                DelayLoginBotsTimer = GetEpochTime().count() + sPlayerbotAIConfig.DisabledWithoutRealPlayerLoginDelay;
             }
         }
         else
@@ -498,7 +501,8 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 /*elapsed*/, bool /*minimal*/)
             }
 
             if (RealPlayerLastTimeSeen != 0 && onlineBotCount > 0 &&
-                time(nullptr) > RealPlayerLastTimeSeen + sPlayerbotAIConfig.DisabledWithoutRealPlayerLogoutDelay)
+                GetEpochTime().count() >
+                    RealPlayerLastTimeSeen + sPlayerbotAIConfig.DisabledWithoutRealPlayerLogoutDelay)
             {
                 LogoutAllBots();
                 LOG_INFO("playerbots", "Logout all bots due no real player session.");
@@ -507,7 +511,7 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 /*elapsed*/, bool /*minimal*/)
 
         if (availableBotCount < maxAllowedBotCount &&
             (sPlayerbotAIConfig.DisabledWithoutRealPlayer == false ||
-             (realPlayerIsLogged && DelayLoginBotsTimer != 0 && time(nullptr) >= DelayLoginBotsTimer)))
+             (realPlayerIsLogged && DelayLoginBotsTimer != 0 && GetEpochTime().count() >= DelayLoginBotsTimer)))
         {
             AddRandomBots();
         }
@@ -532,19 +536,19 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 /*elapsed*/, bool /*minimal*/)
     part = sPerfMonitor.start(PERF_MON_TOTAL, "RandomPlayerbotMgr checks");
     if (sPlayerbotAIConfig.SyncLevelWithPlayers && !players.empty())
     {
-        if (time(nullptr) > (PlayersCheckTimer + 60))
+        if (GetEpochTime().count() > (PlayersCheckTimer + 60))
             sRandomPlayerbotMgr.CheckPlayers();
     }
 
     if (sPlayerbotAIConfig.RandomBotJoinBG /* && !players.empty()*/)
     {
-        if (time(nullptr) > (BgCheckTimer + 35))
+        if (GetEpochTime().count() > (BgCheckTimer + 35))
             sRandomPlayerbotMgr.CheckBgQueue();
     }
 
     if (sPlayerbotAIConfig.RandomBotJoinLfg /* && !players.empty()*/)
     {
-        if (time(nullptr) > (LfgCheckTimer + 30))
+        if (GetEpochTime().count() > (LfgCheckTimer + 30))
             sRandomPlayerbotMgr.CheckLfgQueue();
     }
 
@@ -552,11 +556,11 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 /*elapsed*/, bool /*minimal*/)
         part->finish();
 
     if (sPlayerbotAIConfig.RandomBotAutologin && sPlayerbotAIConfig.RandomBotPrintStatsInterval &&
-        time(nullptr) > (printStatsTimer + sPlayerbotAIConfig.RandomBotPrintStatsInterval))
+        GetEpochTime().count() > (printStatsTimer + sPlayerbotAIConfig.RandomBotPrintStatsInterval))
     {
         if (!printStatsTimer)
         {
-            printStatsTimer = time(nullptr);
+            printStatsTimer = GetEpochTime().count();
         }
         else
         {
@@ -569,7 +573,7 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 /*elapsed*/, bool /*minimal*/)
     uint32 maxNewBots =
         onlineBotCount < maxAllowedBotCount &&
                 (sPlayerbotAIConfig.DisabledWithoutRealPlayer == false ||
-                 (realPlayerIsLogged && DelayLoginBotsTimer != 0 && time(nullptr) >= DelayLoginBotsTimer))
+                 (realPlayerIsLogged && DelayLoginBotsTimer != 0 && GetEpochTime().count() >= DelayLoginBotsTimer))
             ? maxAllowedBotCount - onlineBotCount
             : 0;
     uint32 loginBots = std::min(sPlayerbotAIConfig.RandomBotsPerInterval - updateBots, maxNewBots);
@@ -805,6 +809,7 @@ void RandomPlayerbotMgr::AssignAccountTypes()
              currentAssignments.size() - rndBotTypeAccounts.size() - addClassTypeAccounts.size());
 }
 
+// A synchronous query, kept for mod-ale's Lua binding only: the module's own code asks IsAddClassAccount
 bool RandomPlayerbotMgr::IsAccountType(uint32 accountId, uint8 accountType)
 {
     PlayerbotsDatabasePreparedStatement* stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_SEL_ACCOUNT_TYPE_BY_ACCOUNT_AND_TYPE);
@@ -966,9 +971,9 @@ uint32 RandomPlayerbotMgr::AddRandomBots()
         if (maxAllowedBotCount)
         {
             if (missingBotsTimer == 0)
-                missingBotsTimer = time(nullptr);
+                missingBotsTimer = GetEpochTime().count();
 
-            if (time(nullptr) - missingBotsTimer >= 10)
+            if (GetEpochTime().count() - missingBotsTimer >= 10)
             {
                 // GP13: silent while the level-1 stream still fills the roster up to the online count
                 bool const streamFilling = Population::StreamOn() && roster.size() < GetEventValue(0, "bot_count");
@@ -1220,17 +1225,17 @@ void RandomPlayerbotMgr::CheckBgQueue()
 {
     if (!BgCheckTimer)
     {
-        BgCheckTimer = time(nullptr);
+        BgCheckTimer = GetEpochTime().count();
         return;  // Exit immediately after initializing the timer
     }
 
-    if (time(nullptr) < BgCheckTimer)
+    if (GetEpochTime().count() < BgCheckTimer)
     {
         return;  // No need to proceed if the current time is less than the timer
     }
 
     // Update the timer to the current time
-    BgCheckTimer = time(nullptr);
+    BgCheckTimer = GetEpochTime().count();
 
     LOG_DEBUG("playerbots", "Checking BG Queue...");
 
@@ -1611,8 +1616,8 @@ void RandomPlayerbotMgr::CheckLfgQueue()
 {
     PLAYERBOT_CHECK_WORLD_THREAD("RandomPlayerbotMgr LFG queue check");  // Reads LFGMgr, which inserts on read
 
-    if (!LfgCheckTimer || time(nullptr) > (LfgCheckTimer + 30))
-        LfgCheckTimer = time(nullptr);
+    if (!LfgCheckTimer || GetEpochTime().count() > (LfgCheckTimer + 30))
+        LfgCheckTimer = GetEpochTime().count();
 
     LOG_DEBUG("playerbots", "Checking LFG Queue...");
 
@@ -1649,8 +1654,8 @@ void RandomPlayerbotMgr::CheckLfgQueue()
 
 void RandomPlayerbotMgr::CheckPlayers()
 {
-    if (!PlayersCheckTimer || time(nullptr) > (PlayersCheckTimer + 60))
-        PlayersCheckTimer = time(nullptr);
+    if (!PlayersCheckTimer || GetEpochTime().count() > (PlayersCheckTimer + 60))
+        PlayersCheckTimer = GetEpochTime().count();
 
     LOG_INFO("playerbots", "Checking Players...");
 
@@ -3100,7 +3105,7 @@ void RandomPlayerbotMgr::Refresh(Player* bot)
 
     bot->DurabilityRepairAll(false, 1.0f, false);
     bot->SetFullHealth();
-    bot->SetPvP(sWorld->IsPvPRealm());
+    WorldPvp::SetRealmFlag(bot);
     PlayerbotFactory factory(bot, bot->GetLevel());
     factory.Refresh();
 
@@ -3159,34 +3164,11 @@ bool RandomPlayerbotMgr::IsAddclassBot(Player* bot)
     return false;
 }
 
+// From memory only: map threads ask too. The account list changes only on the world thread (AssignAccountTypes)
 bool RandomPlayerbotMgr::IsAddclassBot(ObjectGuid::LowType bot)
 {
-    ObjectGuid guid = ObjectGuid::Create<HighGuid::Player>(bot);
-
-    // Check the cache with faction considerations
-    for (uint8 claz = CLASS_WARRIOR; claz <= CLASS_DRUID; claz++)
-    {
-        if (claz == 10)
-            continue;
-
-        for (uint8 isAlliance = 0; isAlliance <= 1; isAlliance++)
-        {
-            if (addclassCache[GetTeamClassIdx(isAlliance, claz)].find(guid) !=
-                addclassCache[GetTeamClassIdx(isAlliance, claz)].end())
-            {
-                return true;
-            }
-        }
-    }
-
-    // If not in cache, check the account type
-    uint32 accountId = sCharacterCache->GetCharacterAccountIdByGuid(guid);
-    if (accountId && IsAccountType(accountId, 2)) // Type 2 = AddClass
-    {
-        return true;
-    }
-
-    return false;
+    uint32 const accountId = sCharacterCache->GetCharacterAccountIdByGuid(ObjectGuid::Create<HighGuid::Player>(bot));
+    return accountId && IsAddClassAccount(accountId);
 }
 
 void RandomPlayerbotMgr::LadderLogout(uint32 bot)
@@ -3639,6 +3621,10 @@ bool RandomPlayerbotMgr::HandlePlayerbotConsoleCommand(ChatHandler* /*handler*/,
         if (cmd.find(prefix) != 0)
             continue;
 
+        // The whole word: "level" is not the command of a "levelup" line
+        if (cmd.size() > prefix.size() && std::isalpha(static_cast<unsigned char>(cmd[prefix.size()])))
+            continue;
+
         std::string const name = cmd.size() > prefix.size() + 1 ? cmd.substr(1 + prefix.size()) : "%";
 
         std::vector<uint32> botIds;
@@ -3686,7 +3672,7 @@ bool RandomPlayerbotMgr::HandlePlayerbotConsoleCommand(ChatHandler* /*handler*/,
                      bot->GetName().c_str());
 
             // A persistent bot is not given upstream's lifecycle (LifecycleRules::ConsoleAllowed): these commands
-            // refuse it. The table's key decides (a "levelup" line runs the "level" key)
+            // refuse it. The table's key decides
             LifecycleRules::ConsoleCommand command;
             PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
             if (botAI && botAI->IsPersistentBot() && LifecycleRules::ConsoleCommandOf(prefix, command) &&
@@ -3896,7 +3882,7 @@ void RandomPlayerbotMgr::OnPlayerLogin(Player* player)
     {
         // ObjectGuid::LowType guid = player->GetGUID().GetCounter(); //not used, conditional could be rewritten for
         // simplicity. line marked for removal.
-        player->SetPvP(sWorld->IsPvPRealm());
+        WorldPvp::SetRealmFlag(player);
     }
     else
     {
@@ -3924,7 +3910,7 @@ Player* RandomPlayerbotMgr::GetRandomPlayer()
 
 void RandomPlayerbotMgr::PrintStats()
 {
-    printStatsTimer = time(nullptr);
+    printStatsTimer = GetEpochTime().count();
     LOG_INFO("playerbots", "Random Bots Stats: {} online", playerBots.size());
     LOG_INFO("playerbots", "Event cache: {} loads off the world thread", _offThreadEventLoads.load());
     PlayerbotWorldThreadProcessor::Statistics const opStats = PlayerbotWorldThreadProcessor::instance().GetStatistics();
@@ -4370,7 +4356,7 @@ void RandomPlayerbotMgr::ExportQuestStatsToJson()
     }
 
     char stamp[32] = "";
-    std::time_t const now = std::time(nullptr);
+    std::time_t const now = GetEpochTime().count();
     if (std::tm const* utc = std::gmtime(&now))
         std::strftime(stamp, sizeof(stamp), "%Y-%m-%dT%H:%M:%SZ", utc);
 
@@ -4596,16 +4582,16 @@ ObjectGuid RandomPlayerbotMgr::GetBattleMasterGUID(Player* bot, BattlegroundType
     TeamId team = bot->GetTeamId();
     std::vector<uint32> Bms;
 
-    for (auto i = std::begin(BattleMastersCache[team][bgTypeId]); i != std::end(BattleMastersCache[team][bgTypeId]);
-         ++i)
+    // find, not operator[]: several map threads read the cache at once
+    for (TeamId const side : {team, TEAM_NEUTRAL})
     {
-        Bms.insert(Bms.end(), *i);
-    }
+        auto const byType = BattleMastersCache.find(side);
+        if (byType == BattleMastersCache.end())
+            continue;
 
-    for (auto i = std::begin(BattleMastersCache[TEAM_NEUTRAL][bgTypeId]);
-         i != std::end(BattleMastersCache[TEAM_NEUTRAL][bgTypeId]); ++i)
-    {
-        Bms.insert(Bms.end(), *i);
+        auto const entries = byType->second.find(bgTypeId);
+        if (entries != byType->second.end())
+            Bms.insert(Bms.end(), entries->second.begin(), entries->second.end());
     }
 
     if (Bms.empty())
@@ -4622,14 +4608,12 @@ ObjectGuid RandomPlayerbotMgr::GetBattleMasterGUID(Player* bot, BattlegroundType
         else if (spawnIt->second)
             data = sObjectMgr->GetCreatureData(spawnIt->second);
 
-        if (!data)
+        // Before GetUnit, which reads the spawn's map: another map can be updating on its own thread
+        if (!data || data->mapid != bot->GetMapId())
             continue;
 
         Unit* Bm = PlayerbotAI::GetUnit(data);
         if (!Bm)
-            continue;
-
-        if (bot->GetMapId() != Bm->GetMapId())
             continue;
 
         // return first available guid on map if queue from anywhere

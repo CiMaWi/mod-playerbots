@@ -7,6 +7,8 @@
 #ifndef _PLAYERBOT_AWARENESS_H
 #define _PLAYERBOT_AWARENESS_H
 
+#include <G3D/Vector3.h>
+
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -92,9 +94,13 @@ struct DeadMemo
     std::uint32_t holdRecheckMs = 0;  // world PvP's recheck while it holds the ghost (playerHold Wait)
     AwarenessRules::DeadFacts facts;
     AwarenessRules::WalkWatch walk;  // AW33b: the walk under way and its window (WalkStalled)
-    bool healerSearched = false;     // a search ran within GRAVE_SEARCH_YARDS of the grave's point
-    std::int8_t healerFound = -1;    // what the last search at the grave found: -1 none yet, 0 no healer, 1 a healer
-    std::uint32_t groundGrave = 0;   // AW38a: the grave whose ground graveGround holds (0: none judged yet)
+    // PB15a: the way of the walk's last order and the target it was ordered to (NoteWalkWay; empty: none)
+    std::vector<AwarenessRules::WayPoint> way;
+    float wayX = 0.0f;
+    float wayY = 0.0f;
+    bool healerSearched = false;    // a search ran within GRAVE_SEARCH_YARDS of the grave's point
+    std::int8_t healerFound = -1;   // what the last search at the grave found: -1 none yet, 0 no healer, 1 a healer
+    std::uint32_t groundGrave = 0;  // AW38a: the grave whose ground graveGround holds (0: none judged yet)
     AwarenessRules::Ground graveGround = AwarenessRules::Ground::Quiet;
     bool boundGraveChosen = false;  // AW38a: the bound's grave was chosen (boundGrave; 0: the game's)
     std::uint32_t boundGrave = 0;
@@ -326,6 +332,14 @@ struct Store
 // What is around the bot now, both sides; rebuilt first when it is older than its age (AwarenessRules::IsFresh)
 AwarenessRules::Picture const& Look(PlayerbotAI* botAI);
 
+// The bot's stored picture on an open-world map while it is fresh by its own age, for the target searches (AU62b, VW3):
+// nullptr when there is none, it is stale or the map is an instance, and the caller's own search answers. In a fight with
+// players it is rebuilt first when stale (at most once a second): several rules ask then, and nothing else fills it
+AwarenessRules::Picture const* OpenWorldPicture(PlayerbotAI* botAI);
+
+// Whom the unit fights as the bot can tell (FightLinkRules.h), asked of the unit now; 0 for nobody
+std::uint64_t FightsWhom(Player* bot, Unit* unit);
+
 // The scene's picture (awareness-3 AT3a, PLAN §3.6): a fresh fill of what is around `subject` into `into` (its
 // picture), through the same visit, reach, band and sight as Look, but never the subject's own store, its age or its
 // counters, so a watched bot knows nothing more than an unwatched one. botAI may be null (a player, AT3b): the self's
@@ -469,6 +483,9 @@ void NoteWalkRefused(PlayerbotAI* botAI, AwarenessRules::WalkGate gate, std::uin
 // or to the grave): true when the ghost came less than WALK_PROGRESS_YARDS nearer over the last WALK_PROGRESS_SECONDS
 // (AwarenessRules::WatchWalk, WalkStalled), which the caller reports as the walk's failure
 bool WalkStalled(PlayerbotAI* botAI, AwarenessRules::WalkKind kind, float x, float y);
+// PB15a: the way a walk of the dead was just ordered along, to the target (x, y): WalkStalled judges the walk by the
+// yards left on it. An empty way (an order that searched none) leaves the last one standing
+void NoteWalkWay(PlayerbotAI* botAI, std::span<G3D::Vector3 const> way, float x, float y);
 // AW33b: the self-rise rule (AwarenessRules::SelfRiseStep) for a body that holds a self-resurrection: its place on its
 // own picture, the battleground, a player's bot and the seconds since the death; asked once per tick (`self resurrect`
 // and `auto release` both read it), the body's seconds into bodySeconds when given. Map thread

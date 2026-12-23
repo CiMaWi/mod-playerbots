@@ -90,18 +90,17 @@ uint32 DispelTypes(SpellInfo const* spell)
     return types;
 }
 
-// An aura on the unit takes effects of the type off it already
-bool BeingCleaned(Unit* unit, uint32 dispelType)
+// The types that an aura on the unit takes off it already
+uint32 CleanedTypes(Unit* unit)
 {
-    uint32 const mask = SpellInfo::GetDispelMask(static_cast<DispelType>(dispelType));
+    uint32 types = 0;
     for (AuraEffect const* effect : unit->GetAuraEffectsByType(SPELL_AURA_PERIODIC_TRIGGER_SPELL))
-        if (DispelTypes(effect->GetSpellInfo()) & mask)
-            return true;
-    return false;
+        types |= DispelTypes(effect->GetSpellInfo());
+    return types;
 }
-}  // namespace
 
-DispelRules::Tier WorstTier(PlayerbotAI* botAI, Unit* unit, uint32 dispelType, uint64 readyFrees)
+// WorstTier's and WorstAura's one walk. With oldest it goes on after a control and names the aura
+DispelRules::Tier Walk(PlayerbotAI* botAI, Unit* unit, uint32 dispelMask, uint64 readyFrees, Aura const** oldest)
 {
     Player* const bot = botAI->GetBot();
     if (!bot || !unit || !unit->IsAlive())
@@ -114,7 +113,7 @@ DispelRules::Tier WorstTier(PlayerbotAI* botAI, Unit* unit, uint32 dispelType, u
     DispelRules::Removed const& removed = RemovedBy(botAI);
     uint32 const nowMs = getMSTime();
     unitFacts.pause = removed.Pauses(nowMs);
-    unitFacts.cleaned = unitFacts.friendly && BeingCleaned(unit, dispelType);
+    uint32 const cleaned = unitFacts.friendly ? CleanedTypes(unit) : 0;
     bool const restAllowed = RestAllowed(bot);
     DispelRules::Tier worst = DispelRules::Tier::None;
     for (auto const& [slot, application] : *visible)
@@ -124,9 +123,11 @@ DispelRules::Tier WorstTier(PlayerbotAI* botAI, Unit* unit, uint32 dispelType, u
             DispelRules::BelowFloor(aura->GetDuration(), sPlayerbotAIConfig.DispelAuraDuration))
             continue;
         SpellInfo const* const info = aura->GetSpellInfo();
-        if (!info || !botAI->canDispel(info, dispelType))
+        if (!info || info->Dispel >= 32 || !(dispelMask & (1u << info->Dispel)) ||
+            !botAI->canDispel(info, info->Dispel))
             continue;
 
+        unitFacts.cleaned = cleaned & info->GetDispelMask();
         DispelRules::AuraFacts facts;
         facts.leftMs = aura->GetDuration();
         facts.spellMechanic = info->Mechanic;
@@ -145,11 +146,29 @@ DispelRules::Tier WorstTier(PlayerbotAI* botAI, Unit* unit, uint32 dispelType, u
                                                         ticksLeft > 0 ? static_cast<uint32>(ticksLeft) : 0};
             facts.mechanics |= info->GetEffectMechanicMask(i);
         }
-        worst = DispelRules::Worse(worst, DispelRules::AuraTier(facts, unitFacts, dispelType, readyFrees, restAllowed));
-        if (worst == DispelRules::Tier::Control)
+        DispelRules::Tier const tier = DispelRules::AuraTier(facts, unitFacts, info->Dispel, readyFrees, restAllowed);
+        if (oldest && tier != DispelRules::Tier::None &&
+            (!*oldest || (tier != worst ? DispelRules::Worse(worst, tier) == tier
+                                        : aura->GetApplyTime() < (*oldest)->GetApplyTime())))
+            *oldest = aura;
+        worst = DispelRules::Worse(worst, tier);
+        if (worst == DispelRules::Tier::Control && !oldest)
             break;
     }
     return worst;
+}
+}  // namespace
+
+DispelRules::Tier WorstTier(PlayerbotAI* botAI, Unit* unit, uint32 dispelType, uint64 readyFrees)
+{
+    return dispelType < 32 ? Walk(botAI, unit, 1u << dispelType, readyFrees, nullptr) : DispelRules::Tier::None;
+}
+
+Aura const* WorstAura(PlayerbotAI* botAI, Unit* unit, uint32 dispelMask)
+{
+    Aura const* oldest = nullptr;
+    Walk(botAI, unit, dispelMask, 0, &oldest);
+    return oldest;
 }
 
 Seen See(PlayerbotAI* botAI, SpellInfo const* spell, Unit* unit)

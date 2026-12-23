@@ -46,7 +46,7 @@ LosParams BotLosParams(PlayerbotAI* botAI)
 {
     LosGateInputs in;
     in.Skill = botAI->GetPvpSkill();
-    in.FullAbility = in.Skill == 0 || botAI->GetTactics().HasFullSkillAbility();
+    in.FullAbility = in.Skill == 0 || botAI->GetBotSkill().Full();
     in.Knowledge = botAI->GetTactics().GetAttribute(BotAttribute::Knowledge);
     in.Speed = botAI->GetTactics().GetAttribute(BotAttribute::Speed);
     in.Wisdom = botAI->GetTactics().GetAttribute(BotAttribute::Wisdom);
@@ -447,7 +447,7 @@ PillarParams const& BotPillarParams(PlayerbotAI* botAI, PillarBotState& state, u
 
     PillarGateInputs in;
     in.Skill = botAI->GetPvpSkill();
-    in.FullAbility = in.Skill == 0 || botAI->GetTactics().HasFullSkillAbility();
+    in.FullAbility = in.Skill == 0 || botAI->GetBotSkill().Full();
     in.Knowledge = botAI->GetTactics().GetAttribute(BotAttribute::Knowledge);
     in.Caution = botAI->GetTactics().GetAttribute(BotAttribute::Caution);
     state.Params = ComputePillarParams(sPlayerbotAIConfig.TacticPillar, in);

@@ -251,12 +251,32 @@ inline Patient Pick(std::span<Member const> members, Bars const& bars)
     return best;
 }
 
-// CF.324's draw: the most urgent member the pick skipped by sight alone draws the heal reach when he comes before the
-// patient (or there is none), is no pet or charmed unit (its owner brings it back) and stands beyond contact (a member
-// the healer touches no step shows)
-inline bool Draws(Patient const& unseen, Patient const& patient, float contact)
+// CF.324's bounds of a draw: no pet or charmed unit (its owner brings it back), and beyond contact (a member the healer
+// touches no step shows)
+inline bool MayDraw(Patient const& unseen, float contact)
 {
-    return unseen.found && !unseen.pet && unseen.distance > contact && (!patient.found || Before(unseen, patient));
+    return unseen.found && !unseen.pet && unseen.distance > contact;
+}
+
+// Of the members the pick skipped by sight alone it keeps the most urgent that may draw (KC32): a pet, a charmed unit
+// or a member at contact hides no less urgent member
+inline bool KeepsUnseen(Patient const& unseen, Patient const& kept, float contact)
+{
+    return MayDraw(unseen, contact) && (!kept.found || Before(unseen, kept));
+}
+
+// CF.324's draw: the unseen member the pick kept draws the heal reach when he comes before the patient (or there is
+// none), in a fight only (KC32): the heal reach is a row of the combat tables, so out of a fight nobody walks to him
+inline bool Draws(bool fighting, Patient const& unseen, Patient const& patient, float contact)
+{
+    return fighting && MayDraw(unseen, contact) && (!patient.found || Before(unseen, patient));
+}
+
+// A heal reach whose order was refused as a repeat of the last move, or because that move still runs, walks as long as
+// that move is its own and the bot moves (KC32): no failed reach. ownMoveMs: when it ordered its last move, 0 for none
+inline bool ReachWalks(bool heldByLastMove, std::uint32_t ownMoveMs, std::uint32_t lastMoveMs, bool moving)
+{
+    return heldByLastMove && ownMoveMs && ownMoveMs == lastMoveMs && moving;
 }
 
 // CF14d's yield (CF.153 (3)): the patient can wait while its effective tier is Medium or milder

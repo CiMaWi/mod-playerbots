@@ -35,6 +35,7 @@
 #include "EquipPushRecord.h"
 #include "EstimatedLifetimeValue.h"
 #include "FightEnemiesValue.h"
+#include "FightListValue.h"
 #include "FishValues.h"
 #include "FleeAttackersAction.h"
 #include "Formations.h"
@@ -244,6 +245,7 @@ public:
         creators["balance"] = &ValueContext::balance;
         creators["attackers"] = &ValueContext::attackers;
         creators["fight enemies"] = &ValueContext::fight_enemies;
+        creators["fight list"] = &ValueContext::fight_list;
         creators["invalid target"] = &ValueContext::invalid_target;
         creators["combat"] = &ValueContext::combat;
         creators["lfg proposal"] = &ValueContext::lfg_proposal;
@@ -407,6 +409,7 @@ private:
     static UntypedValue* balance(PlayerbotAI* botAI) { return new BalancePercentValue(botAI); }
     static UntypedValue* attackers(PlayerbotAI* botAI) { return new AttackersValue(botAI); }
     static UntypedValue* fight_enemies(PlayerbotAI* botAI) { return new FightEnemiesValue(botAI); }
+    static UntypedValue* fight_list(PlayerbotAI* botAI) { return new FightListValue(botAI); }
 
     static UntypedValue* position(PlayerbotAI* botAI) { return new PositionValue(botAI); }
     static UntypedValue* pos(PlayerbotAI* botAI) { return new SinglePositionValue(botAI); }
@@ -535,7 +538,7 @@ private:
     // CF.307 (3): PetRules::Inputs as last applied to the pet's autocasts, 0 before the first
     static UntypedValue* pet_autocast_inputs(PlayerbotAI* botAI)
     {
-        return new ManualSetValue<uint8>(botAI, 0, "pet autocast inputs");
+        return new ManualSetValue<uint64>(botAI, 0, "pet autocast inputs");
     }
     static UntypedValue* combat(PlayerbotAI* botAI) { return new IsInCombatValue(botAI); }
     static UntypedValue* lfg_proposal(PlayerbotAI* botAI) { return new LfgProposalValue(botAI); }

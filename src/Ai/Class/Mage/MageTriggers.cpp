@@ -125,25 +125,3 @@ bool FlamestrikeNearbyTrigger::IsActive()
     }
     return false;
 }
-
-bool ImprovedScorchTrigger::IsActive()
-{
-    Unit* target = GetTarget();
-    if (!target || !target->IsAlive() || !target->IsInWorld())
-        return false;
-
-    static const uint32 ImprovedScorchExclusiveDebuffs[] = {// Shadow Mastery
-                                                            17794, 17797, 17798, 17799, 17800,
-                                                            // Winter's Chill
-                                                            12579,
-                                                            // Improved Scorch
-                                                            22959};
-
-    for (uint32 spellId : ImprovedScorchExclusiveDebuffs)
-    {
-        if (target->HasAura(spellId))
-            return false;
-    }
-
-    return DebuffTrigger::IsActive();
-}

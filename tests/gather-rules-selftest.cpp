@@ -2886,7 +2886,7 @@ void TripCases()
           "EC6b: a line's option takes its target and place from the line's stops only; none without one (herbs " +
               std::to_string(herbs.id) + ", mines " + std::to_string(mines.id) + ", none " +
               std::to_string(noMines.id) + ")");
-    // EC6b review: the executor runs a circuit only when its first stop is the goal's target (PlannerService.cpp
+    // EC6b review: the executor runs a circuit only when its first stop is the goal's target (PlannerStart.cpp
     // StartGoal), so a line's option walks its circuit from its own first stop; the circuit's stops all kept. Mutant:
     // the circuit's order unrotated (one of the two lines then starts at the other's stop)
     auto const startsAtTarget = [&circuit](Planner::Goals::GatherNode const& option)

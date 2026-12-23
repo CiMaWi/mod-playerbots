@@ -16,25 +16,18 @@
 #include "SplitMix64.h"
 #include "TacticGate.h"
 
-// Natural reaction times and attention (Playerbots.Natural.Reaction.*). A bot reacts to an event (an enemy cast to
-// kick, a debuff to dispel, a new target) after a human reaction time: log-normal with a median and a spread lerped
-// over skill, at least MinMs, drawn from a hash through the inverse normal CDF (no generator state). An event behind
-// the bot (outside its view cone) costs a penalty, and so does a change of focus from another category.
+// Natural reaction times and attention (Playerbots.Natural.Reaction.*): the curves and the prices. A reaction is
+// log-normal with a median and a spread lerped over skill, at least MinMs, drawn from a hash through the inverse normal
+// CDF (no generator state). An event behind the bot (outside its view cone) costs a penalty, and so does a change of
+// focus from another category. What an event is, when it is due and whether its answer may go: Reaction.h.
 // Pure functions: no bots, no config singleton, so .playerbots tactics selftest reaction drives them with synthetic
-// hashes, skills and times. PlayerbotAI::SetPvpSkill caches a ReactionState per bot; SkillMultiplier keeps one
-// ReactionEvent per notice category and the bot's ReactionFocus. Hidden like the skill: only GM commands show them.
-// End to end: the target counts from the event's server time (a cast bar's start, an aura's application)
-// and adds the modelled round trip, the display and the server ticks of a human's answer; the bot passes at its first
-// check at or after the target minus its own check latency, learnt from how far its passes miss their targets (at a
-// steady interval: its mean check overshoot), so its action lands on the target on average. No check is woken for
-// it: the check interval (Playerbots.Natural.Cadence.*) is the model's resolution.
-// Reaction types (G0h3, each part behind its own Enable): a choice costs a Hick's-law price per doubling of the real
-// options (Wisdom), a predicted event (the opponent memory's) a shorter draw (Foresight), other pending events a load
-// penalty and a miss share (Focus, which keeps them off the most important one), a hard button its ease price
-// (Dexterity) and a decision its thinking time (Wisdom: shortcut or deep check). All of it lies inside the event's
-// reaction (ReadyAfterMs), so the end-to-end target keeps its sum. SetPvpSkill caches the prices per bot in a
-// ReactionTypeState. Also here for G0h3-b: the queue-like follow-up after the bot's own cast or GCD, the busy bot's
-// interrupt rules (DT.11 addendum, 2026-10-30) and the per-match OpponentMemory.
+// hashes, skills and times. PlayerbotAI::SetPvpSkill caches a ReactionState per bot. Hidden like the skill: only GM
+// commands show them.
+// Reaction types: a choice costs a Hick's-law price per doubling of the real options (Wisdom), a predicted event (the
+// opponent memory's) a shorter draw (Foresight), other open events a load penalty and a miss share (Focus, which keeps
+// them off the most important one), a hard button its ease price (Dexterity) and a decision its thinking time (Wisdom:
+// shortcut or deep check). SetPvpSkill caches the prices per bot in a ReactionTypeState. Also here: the queue-like
+// follow-up after the bot's own cast or GCD, the busy bot's interrupt rules and the per-match OpponentMemory.
 
 // Per bot, cached by SetPvpSkill: ln(median) and sigma of the reaction time at the bot's skill
 struct ReactionState
@@ -44,8 +37,7 @@ struct ReactionState
 };
 
 // Per bot, cached by SetPvpSkill from its attributes: the prices of G0h3's parts (all 0 at skill 0: full ability).
-// The parts' Enable is read at each event, so .reload config and .playerbots rndbot reload switch them for logged-in
-// bots; changed prices reach a bot at its next skill load.
+// Changed prices reach a bot at its next skill load.
 struct ReactionTypeState
 {
     float HickMsPerDoubling = 0.0f;
@@ -73,54 +65,6 @@ struct ReactionTypeInputs
     uint8 Patience = 50;
 };
 
-// One event's inputs to the parts, from what the bot's logic has already built (the defaults: G0h2's event)
-struct ReactionEventInputs
-{
-    uint32 Options = 1;    // the real options the answer is chosen from
-    uint32 Load = 0;       // other events pending
-    bool LoadTop = false;  // this event outranks every pending one
-    ReactionEase Ease = ReactionEase::Common;
-    bool Thinks = false;  // the answer takes a decision
-    ReactionThinkDepth Depth = ReactionThinkDepth::Shortcut;
-    bool Predicted = false;  // the opponent memory predicts the event
-};
-
-// Where an event's server time came from
-enum class ReactionStampSource : uint8
-{
-    FirstQuery = 0,  // no visible start: the bot's first query
-    CastBar,         // an enemy cast: now minus the elapsed part of its cast bar
-    Aura,            // an aura: now minus the elapsed part of its duration
-    Stale            // a cast bar or aura older than REACTION_MAX_STAMP_AGE_MS: the bot's first query
-};
-
-// One per bot and notice category: the event the category's action answers. An event begins at the first query
-// after a quiet gap; the reaction time counts from there, or from the event's server time once stamped.
-struct ReactionEvent
-{
-    uint32 StartMs = 0;
-    uint32 LastQueryMs = 0;
-    uint32 ReadyAfterMs = 0;  // reaction time plus penalties, from StartMs
-    uint32 StampAgeMs = 0;    // the event's server time this long before StartMs (0 unstamped)
-    uint32 TargetMs = 0;      // end-to-end target from the server time (ReadyAfterMs unstamped)
-    uint32 DueAfterMs = 0;    // the pass from StartMs: target minus stamp age and the bot's latency, at least 0
-    uint8 StampSource = 0;    // ReactionStampSource
-    bool Active = false;
-    bool Noticed = false;
-    bool Missed = false;
-    bool Behind = false;     // the behind penalty applies
-    bool Switched = false;   // the switch cost applies
-    bool Corrected = false;  // the target lies after the first query: the pass's miss trains the bot's latency
-    uint32 CostMs = 0;       // G0h3's choice, load, ease and think costs, inside ReadyAfterMs
-    uint32 ThinkMs = 0;      // the think part of CostMs
-    uint8 Type = 0;          // ReactionType
-    uint8 Options = 1;
-    uint8 Load = 0;
-    uint8 Ease = 0;    // ReactionEase
-    uint8 Busy = 0;    // ReactionBusyAnswer (G0h3-b)
-    uint32 OwnMs = 0;  // the bot's own cast within the event's time before its first query (G0h3-b)
-};
-
 // How a busy bot met an event (G0h3-b, the trace's busy field)
 enum class ReactionBusyAnswer : uint8
 {
@@ -129,25 +73,16 @@ enum class ReactionBusyAnswer : uint8
     Skipped          // its kick could land only at the cast's end or after it (user note 2)
 };
 
-// One per bot: the category the bot attends to (0 = none) and when it last acted on it, and the bot's check latency
-// (stamped events only)
+// One per bot: the category the bot attends to (0 = none) and when it last acted on it
 struct ReactionFocus
 {
     uint8 Category = 0;
     uint32 AtMs = 0;
-    float LatencyMs = 0.0f;
-    bool LatencySeeded = false;
 };
 
-// A noticed event ends after this quiet gap (two AI updates of the slowest bot); a pending one only after the longer
-// gap, so a trigger checked once a second still reaches its reaction time instead of restarting every time
-constexpr uint32 REACTION_NOTICED_GAP_MS = 600;
-constexpr uint32 REACTION_PENDING_GAP_MS = 2500;
 constexpr uint32 REACTION_MAX_MS = 60000;
-// An event's server time older than this at the first query counts from the first query (the bot turns to it now)
+// An event whose start lies further back than this at the first look counts from that look (the bot turns to it now)
 constexpr uint32 REACTION_MAX_STAMP_AGE_MS = 3000;
-// The weight of one overshoot in the bot's running latency mean
-constexpr float REACTION_LATENCY_WEIGHT = 0.125f;
 
 namespace ReactionSalt
 {
@@ -209,7 +144,7 @@ inline ReactionState ComputeReactionState(ReactionParams const& params, uint8 sk
     return state;
 }
 
-// G0h3's prices at the bot's attributes (the parts' Enable aside: read at each event)
+// G0h3's prices at the bot's attributes
 inline ReactionTypeState ComputeReactionTypeState(ReactionParams const& params, ReactionTypeInputs const& inputs,
                                                   float curveExponent)
 {
@@ -278,20 +213,6 @@ inline bool ReactionFocusElsewhere(ReactionFocus const& focus, ReactionParams co
     return focus.Category != 0 && focus.Category != category && nowMs - focus.AtMs < params.FocusTimeoutMs;
 }
 
-// The reaction time of one event: the draw plus the behind penalty and the switch cost when they apply
-inline uint32 EventReactionMs(ReactionState const& state, ReactionParams const& params, uint64 hash, bool behind,
-                              bool switched)
-{
-    uint32 ready = ReactionMs(state, params.MinMs, hash);
-    if (behind)
-        ready += BehindPenaltyMs(params, hash);
-
-    if (switched)
-        ready += SwitchCostMs(params, hash);
-
-    return ready;
-}
-
 // Hick's law: the price per doubling of the real options (one option: none), at most maxOptions counted
 inline uint32 HickCostMs(ReactionTypeState const& state, uint32 options, uint32 maxOptions)
 {
@@ -345,114 +266,16 @@ inline uint32 AnticipatedMs(uint32 drawMs, float share, uint32 minMs)
     return std::min(drawMs, std::max(minMs, shortened));
 }
 
-// The hash of one event: guid, category and start time
+// The hash of an enemy cast for the Interrupt tactic's deep check: guid, category and start time
 inline uint64 ReactionEventHash(uint64 guid, uint8 category, uint32 startMs)
 {
     return SplitMix64((guid << 32) ^ (static_cast<uint64>(category) << 56) ^ startMs ^ ReactionSalt::Event);
 }
 
-// True when a query at nowMs begins a new event: none yet, a quiet gap after it, or a missed event's window is over
-inline bool ReactionEventStarts(ReactionEvent const& event, uint32 nowMs, uint32 missWindowMs)
-{
-    if (!event.Active)
-        return true;
-
-    if (nowMs - event.LastQueryMs > (event.Noticed ? REACTION_NOTICED_GAP_MS : REACTION_PENDING_GAP_MS))
-        return true;
-
-    return event.Missed && nowMs - event.StartMs >= missWindowMs;
-}
-
-// The event waits for its answer (begun, not noticed, not missed, still asked within the pending gap): it loads the
-// bot's other events
-inline bool ReactionEventPending(ReactionEvent const& event, uint32 nowMs)
-{
-    return event.Active && !event.Noticed && !event.Missed && nowMs - event.LastQueryMs <= REACTION_PENDING_GAP_MS;
-}
-
-// Begins an event: one draw, the penalties and the miss decision (missPercent: D4's per-window chance, per event).
-// With the bot's G0h3 prices (types) the parts add their costs and the load its miss share; a predicted event
-// (Anticipate) is no choice. The default inputs and prices give G0h2's event.
-inline void StartReactionEvent(ReactionEvent& event, ReactionFocus const& focus, ReactionState const& state,
-                               ReactionParams const& params, uint64 guid, uint8 category, uint32 missPercent,
-                               bool behind, uint32 nowMs, ReactionTypeState const& types = ReactionTypeState(),
-                               ReactionEventInputs const& inputs = ReactionEventInputs())
-{
-    uint64 const hash = ReactionEventHash(guid, category, nowMs);
-    bool const predicted = inputs.Predicted && types.AnticipateShare > 0.0f;
-    bool const choice = !predicted && inputs.Options >= 2;
-    uint32 const load = std::min(inputs.Load, params.Load.MaxEvents);
-    ReactionEase const ease = inputs.Ease;
-    event.ThinkMs = inputs.Thinks ? ThinkCostMs(types, inputs.Depth) : 0;
-    event.CostMs = (choice ? HickCostMs(types, inputs.Options, params.Choice.MaxOptions) : 0) +
-                   LoadPenaltyMs(types, load, inputs.LoadTop) + EaseCostMs(types, ease) + event.ThinkMs;
-    event.Type = static_cast<uint8>(predicted ? ReactionType::Anticipated
-                                              : (choice ? ReactionType::Choice : ReactionType::Simple));
-    event.Options = static_cast<uint8>(std::min<uint32>(inputs.Options, 255));
-    event.Load = static_cast<uint8>(load);
-    event.Ease = static_cast<uint8>(ease);
-    uint32 const missShare = std::min<uint32>(100, missPercent + LoadMissPercent(types, load, inputs.LoadTop));
-    event.StartMs = nowMs;
-    event.LastQueryMs = nowMs;
-    event.Active = true;
-    event.Noticed = false;
-    event.Missed = missShare != 0 && SplitMix64(hash ^ ReactionSalt::Miss) % 100 < missShare;
-    event.Behind = behind;
-    event.Switched = ReactionFocusElsewhere(focus, params, category, nowMs);
-    uint32 saved = 0;
-    if (predicted)
-    {
-        uint32 const draw = ReactionMs(state, params.MinMs, hash);
-        saved = draw - AnticipatedMs(draw, types.AnticipateShare, params.MinMs);
-    }
-
-    event.Busy = static_cast<uint8>(ReactionBusyAnswer::None);
-    event.OwnMs = 0;
-    event.ReadyAfterMs = EventReactionMs(state, params, hash, event.Behind, event.Switched) - saved + event.CostMs;
-    event.StampAgeMs = 0;
-    event.TargetMs = event.ReadyAfterMs;
-    event.DueAfterMs = event.ReadyAfterMs;
-    event.StampSource = static_cast<uint8>(ReactionStampSource::FirstQuery);
-    event.Corrected = false;
-}
-
-// The end-to-end target: the event's reaction plus the modelled round trip, the display and the server ticks
+// The busy stop's target: the reaction plus the modelled round trip, the display and the server ticks
 inline uint32 EndToEndTargetMs(ReactionParams const& params, uint32 readyMs, uint32 tickMs)
 {
     return readyMs + params.PingMs + params.DisplayMs + tickMs;
-}
-
-// Right after StartReactionEvent: the event happened stampAgeMs before its first query (too old: at
-// the first query, source Stale). The pass is due at the target minus the stamp age and the bot's latency, never
-// before the first query; a bot that first looks after that (busy, or a cast seen late) passes at once
-inline void StampReactionEvent(ReactionEvent& event, ReactionFocus const& focus, ReactionParams const& params,
-                               uint32 stampAgeMs, ReactionStampSource source, uint32 tickMs)
-{
-    if (stampAgeMs > REACTION_MAX_STAMP_AGE_MS)
-    {
-        stampAgeMs = 0;
-        source = ReactionStampSource::Stale;
-    }
-
-    event.StampAgeMs = stampAgeMs;
-    event.StampSource = static_cast<uint8>(source);
-    event.TargetMs = EndToEndTargetMs(params, event.ReadyAfterMs, tickMs);
-    uint32 const spent = stampAgeMs + static_cast<uint32>(focus.LatencyMs + 0.5f);
-    event.Corrected = event.TargetMs > stampAgeMs;
-    event.DueAfterMs = event.TargetMs > spent ? event.TargetMs - spent : 0;
-}
-
-// A pass missed its target by missMs (late > 0): the latency moves by a share of it (the first miss wholly), never
-// below 0, so at a steady check interval it settles on the mean overshoot. A miss above capMs (a pause such as the
-// bot's own cast, not its check interval) is left out (capMs 0: none).
-inline void NoteReactionLatency(ReactionFocus& focus, int32 missMs, uint32 capMs)
-{
-    if (capMs != 0 && missMs > static_cast<int32>(capMs))
-        return;
-
-    float const miss = static_cast<float>(missMs);
-    focus.LatencyMs = std::max(0.0f, focus.LatencyMs + (focus.LatencySeeded ? miss * REACTION_LATENCY_WEIGHT : miss));
-    focus.LatencySeeded = true;
 }
 
 // The check interval of a reaction trigger or value (cure, dispel): at most the natural cadence's while its faster
@@ -462,8 +285,8 @@ inline uint32 ReactionCheckIntervalMs(uint32 intervalMs, bool cadenceActive, uin
     return cadenceActive && cadenceCheckMs < intervalMs ? cadenceCheckMs : intervalMs;
 }
 
-// G6d-a: the skill's stretch (Skill.React*) applies unless the reaction model carries the skill under the cadence
-// (stretchOff); Playerbots.Natural.Cadence.SkillStretch keeps it there too
+// G6d-a: the skill's stretch (Skill.React*) applies unless the bot is in the cadence's contexts (stretchOff);
+// Playerbots.Natural.Cadence.SkillStretch keeps it there too
 inline bool SkillStretchApplies(bool stretchOff, bool cadenceSkillStretch)
 {
     return !stretchOff || cadenceSkillStretch;
@@ -486,47 +309,6 @@ inline uint32 StretchedReactDelayMs(uint32 delayMs, bool cadenceCombat, uint32 c
 inline uint32 CheckStaggerMs(uint64 guid, uint32 staggerMs)
 {
     return static_cast<uint32>(guid % (static_cast<uint64>(staggerMs) + 1));
-}
-
-// A query of the event's action: passes once the reaction time is over (never for a missed event). The notice (the
-// first pass) moves the focus to the category; later passes do not keep it there, because the engine asks the
-// multipliers for every queued action, executed or not, so a category whose trigger stays active would hold the
-// focus for good and make every other event pay the switch cost. A corrected event's notice trains the latency.
-inline bool ReactionEventPasses(ReactionEvent& event, ReactionFocus& focus, uint8 category, uint32 nowMs,
-                                uint32 latencyCapMs = 0)
-{
-    event.LastQueryMs = nowMs;
-    if (event.Missed)
-        return false;
-
-    if (!event.Noticed)
-    {
-        uint32 const waited = nowMs - event.StartMs;
-        if (waited < event.DueAfterMs)
-            return false;
-
-        event.Noticed = true;
-        focus.Category = category;
-        focus.AtMs = nowMs;
-        if (event.Corrected)
-            NoteReactionLatency(focus, static_cast<int32>(waited + event.StampAgeMs - event.TargetMs), latencyCapMs);
-    }
-
-    return true;
-}
-
-// A tactic that ran its deep check charges the time to the running event before its notice (G5b on): the reaction,
-// the target and the pass move by it (thinking starts when the bot looks)
-inline void AddReactionThinkMs(ReactionEvent& event, uint32 thinkMs)
-{
-    if (!event.Active || event.Noticed || thinkMs == 0)
-        return;
-
-    event.ThinkMs += thinkMs;
-    event.CostMs += thinkMs;
-    event.ReadyAfterMs += thinkMs;
-    event.TargetMs += thinkMs;
-    event.DueAfterMs += thinkMs;
 }
 
 // The queue-like follow-up (G0h3-b): the bot's own cast or GCD ends remainingMs from now; its next check comes drawMs
@@ -566,18 +348,9 @@ inline bool InterruptOutOfReach(ReactionReevalParams const& params, uint32 ready
     return static_cast<int64>(readyInMs) >= reach && static_cast<int64>(freeInMs) < reach;
 }
 
-// The kick's due time from now without the own cast that kept the bot from looking (event.OwnMs before now) or a
-// wait: stamped (end to end), the target stays at the event's server time, so the unclipped due, no earlier than
-// the own cast's start; unstamped, the draw counts from the first query, which would have come OwnMs earlier
-inline int32 BusyFreeDueMs(ReactionEvent const& event, uint32 latencyMs, bool stamped)
-{
-    int32 const own = static_cast<int32>(event.OwnMs);
-    if (!stamped)
-        return static_cast<int32>(event.DueAfterMs) - own;
-
-    int32 const due = static_cast<int32>(event.TargetMs) - static_cast<int32>(event.StampAgeMs + latencyMs);
-    return std::max(due, -own);
-}
+// The kick's due time from now (below 0: already over) without the own cast that kept the bot from looking for the last
+// ownMs: the due time stays at the bar's start, so it is the same one, but no earlier than the own cast's start
+inline int32 BusyFreeDueMs(int32 dueInMs, uint32 ownMs) { return std::max(dueInMs, -static_cast<int32>(ownMs)); }
 
 // After a stop for a kick the engine did not cast (it chose another action or target), no stop for this long
 constexpr uint32 REACTION_STOP_BACKOFF_MS = 30000;
@@ -598,7 +371,6 @@ struct ReactionBusyState
     uint32 KickStopMs = 0;
     uint32 KickTargetGuid = 0;
     uint32 KickSpellId = 0;
-    uint32 SkipEndMs = 0;
     uint32 QueuedChecks = 0;
     uint32 StoppedCasts = 0;
     uint32 UnfollowedStops = 0;

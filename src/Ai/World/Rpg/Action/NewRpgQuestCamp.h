@@ -54,7 +54,7 @@ void MoveSpot(Player* bot, Planner::QuestOrderRun const& run, float x, float y, 
 
 namespace Planner
 {
-// Groups-guilds WS19a (WS.71), defined in PlannerService.cpp beside ListedNodes (its own header is widely included):
+// Groups-guilds WS19a (WS.71), defined in PlannerOrders.cpp beside ListedNodes (its own header is widely included):
 // the member's place of its order's held stop, read on its map thread at an empty look at the group's idle spot (not
 // per tick): the nodes of its open needs of the order's field quests (ListedNodes) on its map within PLACE_YARDS of
 // the order's point, at their travel graph points. Returns when the node `left` (the spot's) is back: the soonest

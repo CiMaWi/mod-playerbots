@@ -220,15 +220,16 @@ void BotProfileMgr::Load()
                 profile.Percentile =
                     std::clamp(NormalCdf((profile.Skill - SkillMean) / SkillDeviation), 1e-6, 1.0 - 1e-6);
 
-            uint8 const skill = SkillFromPercentile(profile.Percentile);
             // G6b: while growth is on, a grown skill (above the first roll, at most the potential) stays
-            bool const grown = sPlayerbotAIConfig.SkillGrowthEnable && profile.Skill > skill &&
-                               profile.Skill <= SkillGrowthPotential(skill, guid, sPlayerbotAIConfig.SkillGrowth);
-            grownKept += grown ? 1 : 0;
-            bool const changed = !grown && skill != profile.Skill;
+            uint8 const firstRoll = SkillFromPercentile(profile.Percentile);
+            uint8 const potential = SkillGrowthPotential(firstRoll, guid, sPlayerbotAIConfig.SkillGrowth);
+            SkillAtLoad const loaded =
+                ChooseSkillAtLoad(profile.Skill, firstRoll, potential, sPlayerbotAIConfig.SkillGrowthEnable);
+            bool const changed = loaded.Skill != profile.Skill;
+            grownKept += loaded.Grown ? 1 : 0;
             migrated += known ? 0 : 1;
             remapped += changed ? 1 : 0;
-            profile.Skill = skill;
+            profile.Skill = loaded.Skill;
             Profiles().LoadRow(guid, profile);
             if (!known || changed)
                 ProfileRowPolicy::Save(guid, profile);
@@ -262,7 +263,7 @@ void ProfileRowPolicy::Save(uint32 guid, BotProfile const& profile)
     PlayerbotsDatabase.Execute(stmt);
 }
 
-bool BotSkill(uint32 guid, float& skill)
+bool LookupBotSkill(uint32 guid, float& skill)
 {
     std::optional<BotProfile> const profile = BotProfileMgr::instance().Find(guid);
     if (!profile || !profile->Skill)

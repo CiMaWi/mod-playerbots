@@ -48,6 +48,7 @@
 #include "PathGenerator.h"
 #include "PerfMonitor.h"
 #include "PlannerBotState.h"
+#include "PlannerIndexViews.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -217,19 +218,6 @@ void CountOrder(Player* bot, Planner::QuestOrderRun& run, std::vector<Planner::Q
 {
     std::vector<Planner::QuestOrderOpen> const before = std::move(run.open);
     run.open = Planner::QuestFieldExec::Open(needs);
-    // Questing-3 QT32: an explore need counts its credit as wanted (QuestFields::LeftOf: the log slot does not carry
-    // the flag), so one whose quest has explored, its other objectives still open, has none left
-    std::size_t opened = 0;
-    for (Planner::QuestFields::Need const& need : needs)
-    {
-        if (!need.left)
-            continue;
-        if (need.kind == Planner::QuestFields::NeedKind::Explore)
-            if (auto const it = bot->getQuestStatusMap().find(need.quest);
-                it != bot->getQuestStatusMap().end() && it->second.Explored)
-                run.open[opened].left = 0;
-        ++opened;
-    }
     // The takes the order expects (questing WQ18b), after the log's needs: the seeks index those
     std::shared_ptr<Planner::QuestLog::Record const> const record = NewRpgHelpers::OrderRecord(bot, run);
     Planner::QuestFieldExec::OpenTakes(run.open, run.order,
@@ -252,7 +240,7 @@ void CountOrder(Player* bot, Planner::QuestOrderRun& run, std::vector<Planner::Q
     Planner::QuestFieldExec::NoteCounted(run, getMSTime());
 }
 
-// questing WQ18b part 3: the spots of an order's expected hand-ins and takes on the bot's map: the enders and givers
+// questing WQ18b part 3: the spots of an order's expected hand-ins and takes on the order's map: the enders and givers
 // the quest index has for them that the bot can use (EnderUsable)
 std::vector<Planner::QuestFieldExec::NpcSpot> OrderSpots(Player* bot, Planner::QuestOrder const& order,
                                                          Planner::QuestIndex const& index)
@@ -270,7 +258,7 @@ std::vector<Planner::QuestFieldExec::NpcSpot> OrderSpots(Player* bot, Planner::Q
             if (at >= index.places.size())
                 continue;
             Planner::QuestPlace const& place = index.places[at];
-            if (place.mapId == bot->GetMapId() && Planner::EnderUsable(place, team))
+            if (place.mapId == order.mapId && Planner::EnderUsable(place, team))
                 spots.push_back({need.quest, need.objective, place.x, place.y, place.z, place.spawn, place.isObject});
         }
     }
@@ -280,17 +268,12 @@ std::vector<Planner::QuestFieldExec::NpcSpot> OrderSpots(Player* bot, Planner::Q
 constexpr float ORDER_FIELD_ROAM_YARDS = 40.0f;  // round the place as round an objective's widest area
 constexpr float ORDER_NPC_ROAM_YARDS = 5.0f;     // at its NPC the bot stays beside it
 
-// An order's place on the bot's map: its point with its height, a node's (questing-2 QS24c) or the test word's (QS25a)
-WorldPosition OrderPlace(Player* bot, Planner::QuestOrder const& order)
-{
-    return WorldPosition(bot->GetMapId(), order.x, order.y, order.z);
-}
-
 // questing WQ18b parts 3 and 4: an order walks to the NPC of an expected hand-in or take that is open
 // (QuestFieldExec::AimOf: hand-ins first, the nearest), whatever its word, and a field order with none to its place:
 // the giver search reaches less far than a field is wide. Asked at the order's start and after each count of the log,
 // so the bot goes from one NPC to the next and then to the field. A new aim is a new walk: the arrival is taken again
-// there, by the straight walk to it
+// there, by the straight walk to it. Pathing-2 PB16a: on another map than the order's the nearest is its point's, and
+// the walk's minutes stay the plan's
 void AimOrder(Player* bot, NewRpgInfo::DoQuest& data)
 {
     constexpr float SAME_SPOT_YARDS = 1.0f;  // the aim the order already walks to
@@ -301,19 +284,23 @@ void AimOrder(Player* bot, NewRpgInfo::DoQuest& data)
     std::vector<Planner::QuestFieldExec::NpcSpot> const spots = OrderSpots(bot, run.order, *index);
     std::shared_ptr<Planner::NodeTargets const> const nodes = Planner::Nodes();
     Planner::QuestFieldExec::NodeView const view = Planner::QuestFieldExec::ViewOf(nodes.get());
+    bool const onMap = run.order.mapId == bot->GetMapId();
     std::optional<Planner::QuestFieldExec::OrderAim> const aim =
-        Planner::QuestFieldExec::AimOf(run.order, view, run.open, spots, bot->GetPositionX(), bot->GetPositionY());
+        Planner::QuestFieldExec::AimOf(run.order, view, run.open, spots, onMap ? bot->GetPositionX() : run.order.x,
+                                       onMap ? bot->GetPositionY() : run.order.y);
     if (!aim)
         return;
     data.roam = aim->npc ? ORDER_NPC_ROAM_YARDS : ORDER_FIELD_ROAM_YARDS;
     // Questing-2 QS25a: a node's point is arrived at from its reach plus 50 yd, an NPC at the NPC
     run.aimNpc = aim->npc;
     run.arriveYards = Planner::QuestFieldExec::ArriveYards(run.order, view, aim->npc);
-    if (data.pos.GetMapId() == bot->GetMapId() && data.pos.GetExactDist2d(aim->x, aim->y) <= SAME_SPOT_YARDS)
+    if (data.pos.GetMapId() == run.order.mapId && data.pos.GetExactDist2d(aim->x, aim->y) <= SAME_SPOT_YARDS)
         return;
-    data.pos = aim->npc ? WorldPosition(bot->GetMapId(), aim->x, aim->y, aim->z) : OrderPlace(bot, run.order);
+    data.pos = aim->npc ? WorldPosition(run.order.mapId, aim->x, aim->y, aim->z)
+                        : WorldPosition(run.order.mapId, run.order.x, run.order.y, run.order.z);
     Planner::QuestFieldExec::NewAim(run);
-    run.order.walkMinutes = bot->GetExactDist2d(aim->x, aim->y) / std::max(bot->GetSpeed(MOVE_RUN), 1.0f) / 60.0f;
+    if (onMap)
+        run.order.walkMinutes = bot->GetExactDist2d(aim->x, aim->y) / std::max(bot->GetSpeed(MOVE_RUN), 1.0f) / 60.0f;
 }
 
 // Every quest of the log at its progress (QuestFieldExec::Note): the credits since the marks were last taken, and
@@ -993,7 +980,7 @@ bool NewRpgBaseAction::SearchQuestGiverAndAcceptOrReward()
         return false;
 
     RpgMemos& memo = botAI->rpgMemos;
-    if (memo.questGiver != npcOrGo || GetMSTimeDiffToNow(memo.questGiverLastTry) > questGiverRetryGap)
+    if (memo.questGiver != npcOrGo || !Planner::QuestExec::GiverHeld(memo.questGiverLastTry, getMSTime()))
     {
         memo.questGiver = npcOrGo;
         memo.questGiverSince = getMSTime();
@@ -1148,13 +1135,13 @@ struct OrderStart
 };
 
 // An order's start (questing WQ19a field, WQ20 way): the planned walk, the log's needs counted and marked, then
-// DoQuest in order mode at the order's point of the bot's map
+// DoQuest in order mode at the order's point
 bool StartOrder(PlayerbotAI* botAI, Player* bot, Planner::QuestOrder order,
                 std::vector<Planner::QuestFields::Need> const& needs, char const* word, OrderStart const& start = {})
 {
     float const x = order.x;
     float const y = order.y;
-    WorldPosition const place = OrderPlace(bot, order);
+    WorldPosition const place(order.mapId, x, y, order.z);  // on its own map, which may not be the bot's (PB16a)
     Planner::QuestOrderRun run;
     run.order = std::move(order);
     // The planned walk: the route's own (its search's seconds, questing-2 QS25a), else straight yards at the bot's run
@@ -1322,7 +1309,7 @@ bool NewRpgInternal::StartRouteOrder(PlayerbotAI* botAI, Player* bot, Planner::Q
                                      char const* word)
 {
     std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
-    if (!index || order.mapId != bot->GetMapId())
+    if (!index)
         return false;
     if (order.word == Planner::QuestOrderWord::Field)
         NoteFieldNode(bot, order);

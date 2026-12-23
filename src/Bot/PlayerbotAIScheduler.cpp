@@ -183,7 +183,7 @@ uint32 PlayerbotAI::NextTimerMs()
         if (!PartyMemberToHeal::WatchedPatient(spell))
             return left;
         // CF.292, CF.295: a watched heal is looked at every notice delay (at least the react delay) from its start
-        uint32 const noticeMs = tactics->HasFullSkillAbility() ? 0 : tactics->GetSkillNoticeDelayMs();
+        uint32 const noticeMs = botSkill->Full() ? 0 : tactics->GetSkillNoticeDelayMs();
         return std::min(left, std::max<uint32>(noticeMs, sPlayerbotAIConfig.ReactDelay));
     }
 
@@ -246,6 +246,10 @@ bool PlayerbotAI::TookTime()
 {
     if (nextAICheckDelay || !bot->IsInWorld() || !bot->IsAlive() || bot->IsBeingTeleported() || bot->IsInFlight() ||
         bot->IsNonMeleeSpellCast(false))
+        return true;
+    // A Feign Death ends the turn (KC.84; only its aura sets this state on a player): enemies act after the bot, and
+    // one struck in the same update would hold the bot in the fight it has just left
+    if (bot->HasUnitState(UNIT_STATE_DIED))
         return true;
     // The tactics' own timing: one decision a check
     if (bot->InBattleground() || tactics->cadenceCombat)

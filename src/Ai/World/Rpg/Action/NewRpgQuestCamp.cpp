@@ -37,6 +37,7 @@
 #include "ObjectAccessor.h"
 #include "PerfMonitor.h"
 #include "PlannerBotState.h"
+#include "PlannerIndexViews.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -99,7 +100,7 @@ void NoteLeftRow(Player* bot, std::unordered_map<uint64, std::time_t>& rows, Cre
                  AwarenessRules::TargetAnswer const& answer)
 {
     uint64 const guid = creature->GetGUID().GetRawValue();
-    std::time_t const now = std::time(nullptr);
+    std::time_t const now = GetEpochTime().count();
     auto const last = rows.find(guid);
     if (!AwarenessRules::RowDue(last == rows.end() ? 0 : static_cast<std::int64_t>(last->second), now))
         return;
@@ -313,7 +314,9 @@ std::optional<Planner::QuestFieldExec::SpotChoice> AskSpot(Player* bot, Planner:
     // on its way keeps its own aim and its own picks (WS19a run 3: the spot as a hand-in order's place held every
     // member at the idle spot, never arrived, until the order's walk bound; with the spot's answer only as its place's
     // gate, Walk still turned a member with a kill beyond helpYards back to the idle spot)
-    if (!run.order.node || !bot->GetGroup() || !Planner::QuestFieldExec::HasPoint(run))
+    // Pathing-2 PB16a: the spot lies on the order's map; elsewhere the order's own trip goes on
+    if (!run.order.node || run.order.mapId != bot->GetMapId() || !bot->GetGroup() ||
+        !Planner::QuestFieldExec::HasPoint(run))
         return std::nullopt;
     float const x = bot->GetPositionX();
     float const y = bot->GetPositionY();
@@ -426,7 +429,8 @@ void MoveSpot(Player* bot, Planner::QuestOrderRun const& run, float x, float y, 
 bool NewRpgDoQuestAction::StepToSpot(NewRpgInfo::DoQuest& data)
 {
     Planner::QuestOrderRun const& run = *data.order;
-    if (!spotWord || spotNode != run.order.node)
+    // Pathing-2 PB16a: on another map than the order's (the tram's) no spot answer holds the member or ends its trip
+    if (!spotWord || spotNode != run.order.node || run.order.mapId != bot->GetMapId())
         return false;
     using Planner::QuestFieldExec::SpotWord;
     auto const word = static_cast<SpotWord>(spotWord - 1);
@@ -488,7 +492,7 @@ bool NewRpgDoQuestAction::StepToSpot(NewRpgInfo::DoQuest& data)
         bool const placed = run.waitSpot == NewRpgInternal::GROUP_SPOT_PLACE &&
                             std::hypot(run.waitX - spotX, run.waitY - spotY) <= 1.0f;
         float const ground = placed ? run.waitZ : bot->GetMapHeight(spotX, spotY, bot->GetPositionZ());
-        dest = WorldPosition(bot->GetMapId(), spotX, spotY, ground > INVALID_HEIGHT ? ground : bot->GetPositionZ());
+        dest = WorldPosition(run.order.mapId, spotX, spotY, ground > INVALID_HEIGHT ? ground : bot->GetPositionZ());
         Trace(bot, "to_spot", run.order.party ? "party" : "group", bot->GetExactDist2d(spotX, spotY), data.questId,
               {{"x", spotX}, {"y", spotY}, {"node", static_cast<float>(run.order.node)}});
         data.spotWalk = dest;
