@@ -343,8 +343,7 @@ bool WarTaskAction::SwimTo(Wintergrasp::Stop const& stop)
     if (!(path.GetPathType() & (PATHFIND_NORMAL | PATHFIND_INCOMPLETE)))
         return false;
 
-    return MoveCounted(bot->GetMapId(), stop.At.X, stop.At.Y, stop.Z, MeshMove::Kind::Other, path, true,
-                       MovementPriority::MOVEMENT_NORMAL);
+    return MoveCounted(bot->GetMapId(), stop.At.X, stop.At.Y, stop.Z, MeshMove::Kind::Other, path);
 }
 
 // The walls stop no bot, so it is told: the owners' portals lead in, a jump from the wall leads out, and their engines
