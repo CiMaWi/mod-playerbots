@@ -68,8 +68,8 @@ public:
                 continue;
 
             free -= number;
-            Task& task = TaskFor(state, order, tasks);
-            task.Wanted = static_cast<uint8_t>(std::max<int>(task.Wanted, number));
+            Task& task = TaskFor(state, order, number, tasks);
+            task.Wanted = static_cast<uint8_t>(number + (StandsThere(state, order) ? 1 : 0));
             task.Least = 1;
             task.Worth = worth;
             worth -= 1.0f;
@@ -164,18 +164,34 @@ private:
         }
     }
 
-    // The plan's own task of that kind at that place, or a new one
-    static Task& TaskFor(SideState const& state, Order const& order, std::vector<Task>& tasks)
+    // The person fills a slot at the place themselves
+    static bool StandsThere(SideState const& state, Order const& order)
+    {
+        Member const* const person = PersonOf(state, order.From);
+        return person && person->Human && person->Alive && !person->Passing && order.Kind != OrderKind::WithMe &&
+               Straight(person->At, order.At) <= AT_PLACE;
+    }
+
+    // A task of the order's own: what the plan itself wanted there beyond it keeps its worth
+    static Task& TaskFor(SideState const& state, Order const& order, int number, std::vector<Task>& tasks)
     {
         TaskKey key;
         key.Kind = KindOf(order.Kind);
         key.Place = order.Place;
         key.OrderedBy = order.Kind == OrderKind::WithMe || order.Place == NO_PLACE ? order.From : NO_MEMBER;
-        auto const it = std::find_if(tasks.begin(), tasks.end(), [&](Task const& task) { return task.Key == key; });
-        if (it != tasks.end())
-            return *it;
-
         Task task;
+        auto const it = std::find_if(tasks.begin(), tasks.end(), [&](Task const& other) { return other.Key == key; });
+        if (it != tasks.end())
+        {
+            if (it->Wanted <= number)
+                return *it;
+
+            task = *it;
+            it->Wanted -= static_cast<uint8_t>(number);
+            it->Least = std::min(it->Least, it->Wanted);
+            key.OrderedBy = order.From;
+        }
+
         task.Key = key;
         Member const* const person = PersonOf(state, order.From);
         task.At = order.Kind == OrderKind::WithMe && person ? person->At : order.At;

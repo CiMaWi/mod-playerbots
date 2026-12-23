@@ -25,8 +25,8 @@ protected:
 private:
     // Isle of Conquest: a gun on the own keep's wall that has an enemy engine to shoot at
     bool WantsGun(Unit const* gun) const;
-    // The gun shoots at the siege position: that of the engine nearest to it
-    void AimGun();
+    // At the engine nearest to it
+    bool FireGun();
 };
 
 class LeaveVehicleAction : public MovementAction

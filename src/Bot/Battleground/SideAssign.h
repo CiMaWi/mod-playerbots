@@ -62,6 +62,7 @@ public:
     {
         PlaceCarriers();
         PlaceHumans();
+        PlaceDrivers();
         KeepHolders();
         FillOpen();
         SwapFresh();
@@ -105,6 +106,10 @@ private:
                 continue;
             for (size_t t = 0; t < _tasks.size(); ++t)
             {
+                // Who asks for company is not the company
+                if (_tasks[t].Key.OrderedBy == member.Id)
+                    continue;
+
                 bool const there = !member.Passing && Straight(member.At, _tasks[t].At) <= AT_PLACE;
                 bool const onTheWay = member.Heading != NO_PLACE && member.Heading == _tasks[t].Key.Place;
                 if (_filled[t] < _tasks[t].Wanted && (there || onTheWay))
@@ -114,6 +119,32 @@ private:
                 }
             }
         }
+    }
+
+    // Who drives an engine keeps it: walkers with the same task stand nearer to where the engines wait
+    void PlaceDrivers()
+    {
+        for (size_t m = 0; m < _state.Members.size(); ++m)
+        {
+            if (!IsFreeBot(m) || !_state.Members[m].Alive || !_state.Members[m].Drives || !_state.Members[m].Holds)
+                continue;
+
+            for (size_t t = 0; t < _tasks.size(); ++t)
+            {
+                if (_tasks[t].Key.Kind == TaskKind::Crew && _tasks[t].Key == *_state.Members[m].Holds &&
+                    _filled[t] < _tasks[t].Wanted)
+                {
+                    Give(m, t);
+                    break;
+                }
+            }
+        }
+    }
+
+    bool IsDriver(size_t member) const
+    {
+        return _given[member] != NO_TASK && _state.Members[member].Drives &&
+               _tasks[_given[member]].Key.Kind == TaskKind::Crew;
     }
 
     float Cost(size_t m, size_t t) const
@@ -208,7 +239,7 @@ private:
         for (size_t m = 0; m < _state.Members.size(); ++m)
         {
             Member const& member = _state.Members[m];
-            if (_given[m] != from || member.Human || member.Led)
+            if (_given[m] != from || member.Human || member.Led || IsDriver(m))
                 continue;
             float const cost = Cost(m, task) + Misfit(member, fit) +
                                (!fit.Wanted && (member.Abilities & asked) ? NEEDED_ELSEWHERE : 0.0f);
@@ -274,7 +305,8 @@ private:
             for (size_t other = 0; other < _state.Members.size(); ++other)
             {
                 Member const& holder = _state.Members[other];
-                if (_fresh[other] || holder.Human || holder.Led || _given[other] == NO_TASK || !holder.Alive)
+                if (_fresh[other] || holder.Human || holder.Led || _given[other] == NO_TASK || !holder.Alive ||
+                    IsDriver(other))
                     continue;
                 size_t const theirs = _given[other];
                 if (theirs == mine || _tasks[theirs].Key.Kind == TaskKind::Carry ||

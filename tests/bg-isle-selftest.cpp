@@ -10,6 +10,7 @@
 #include <cstdio>
 
 #include "IsleRules.h"
+#include "SideAssign.h"
 
 using namespace BgSide;
 
@@ -149,10 +150,43 @@ void TestCrews()
     field.TheirsIsOpen = true;
     Check(!Find(Isle::Tasks(state, field), TaskKind::Crew, WORKSHOP), "with their gate open nobody needs them");
 }
+
+// Who drives keeps the engine, whatever others with the same task do near where the engines wait
+void TestDriversKeep()
+{
+    for (int const walkers : {1, 3})
+    {
+        Isle::Field field = Opening();
+        field.Engines[0].Owner = Side::Us;
+        field.Engines[0].Park = {500, -50};
+        field.Engines[0].Waiting = walkers == 3 ? 1 : 0;
+        SideState state = Army(40, {500, -50});
+        TaskKey key;
+        key.Kind = TaskKind::Crew;
+        key.Place = WORKSHOP;
+        for (int i = 0; i < 3 + walkers; ++i)
+            state.Members[i].Holds = key;
+
+        for (int i = 0; i < 3; ++i)
+        {
+            state.Members[i].Drives = true;
+            state.Members[i].At = {820, 0};
+        }
+
+        std::vector<Task> const tasks = Isle::Tasks(state, field);
+        std::vector<int> const given = AssignTasks(state, tasks);
+        int kept = 0;
+        for (int i = 0; i < 3; ++i)
+            kept += given[i] != NO_TASK && tasks[given[i]].Key == key;
+
+        Check(kept == 3, "three drivers at the gate stay drivers");
+    }
+}
 }  // namespace
 
 int main()
 {
+    TestDriversKeep();
     TestCrews();
     TestOpening();
     TestEngines();

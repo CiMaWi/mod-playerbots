@@ -21,7 +21,8 @@ namespace
 {
 constexpr float NEAR_YARDS = 40.0f;
 constexpr float CREW_YARDS = 80.0f;  // the plan sent it to where the engines stand
-constexpr float GUN_YARDS = 115.0f;
+constexpr float GUN_YARDS = 95.0f;   // from the walls to where engines stand before the gate
+constexpr uint32 GUN_SHOT = 67452;
 constexpr uint32 MOST_GUNNERS = 4;  // of a side
 
 // The enemy's engine nearest to one of our guns, if one with a driver is in its reach
@@ -70,8 +71,7 @@ bool EnterVehicleAction::Execute(Event event)
     // do not switch vehicles yet
     if (bot->GetVehicle())
     {
-        AimGun();
-        return false;
+        return FireGun();
     }
 
     Player* master = botAI->GetMaster();
@@ -108,7 +108,7 @@ bool EnterVehicleAction::Execute(Event event)
             continue;
 
         bool const isGun = NPC_KEEP_CANNON == vehicleBase->GetEntry();
-        if (isGun ? !WantsGun(vehicleBase) : !drives)
+        if (isGun ? !task || drives || !WantsGun(vehicleBase) : !drives)
             continue;
 
         if (!vehicleBase->IsFriendlyTo(bot))
@@ -178,17 +178,14 @@ bool EnterVehicleAction::WantsGun(Unit const* gun) const
     return manned < MOST_GUNNERS;
 }
 
-void EnterVehicleAction::AimGun()
+bool EnterVehicleAction::FireGun()
 {
     Unit const* const gun = bot->GetVehicleBase();
     if (!gun || gun->GetEntry() != NPC_KEEP_CANNON)
-        return;
+        return false;
 
-    PositionInfo& aim = context->GetValue<PositionMap&>("position")->Get()["bg siege"];
-    if (Unit const* const engine = EngineBefore(bot, gun))
-        aim.Set(engine->GetPositionX(), engine->GetPositionY(), engine->GetPositionZ(), engine->GetMapId());
-    else
-        aim.Reset();
+    Unit* const engine = EngineBefore(bot, gun);
+    return engine && botAI->CastVehicleSpell(GUN_SHOT, engine);
 }
 
 bool LeaveVehicleAction::Execute(Event /*event*/)
@@ -200,7 +197,8 @@ bool LeaveVehicleAction::Execute(Event /*event*/)
     // A driver of the side's plan leaves an engine that burns, or when nobody needs engines any more
     constexpr float burns = 15.0f;
     std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
-    if (task && task->Key.Kind == BgSide::TaskKind::Crew && myVehicle->GetBase()->GetHealthPct() > burns)
+    if (task && task->Key.Kind == BgSide::TaskKind::Crew && myVehicle->GetBase()->GetEntry() != NPC_KEEP_CANNON &&
+        myVehicle->GetBase()->GetHealthPct() > burns)
         return false;
 
     // A gunner stays while there is something to shoot at

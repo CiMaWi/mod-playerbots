@@ -8,6 +8,7 @@
 #include <mutex>
 
 #include "Battleground.h"
+#include "BattlegroundIC.h"
 #include "Chat.h"
 #include "GameGraveyard.h"
 #include "ObjectAccessor.h"
@@ -127,7 +128,7 @@ Member MemberOf(Battleground& bg, Player* player, uint32 nowMs)
     member.Alive = player->IsAlive();
     member.Human = IsPersonPlayer(player);
     member.Led = FollowsItsPlayer(player);
-    member.Drives = player->GetVehicle() != nullptr;
+    member.Drives = player->GetVehicle() && player->GetVehicleBase()->GetEntry() != NPC_KEEP_CANNON;
     member.Speed = SpeedOf(player);
     if (member.Alive)
         return member;
