@@ -562,6 +562,28 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
         input.TeamDotOn = use == ControlChoice::Use::Solid;
         return PickCc(input, state.Spells, params) != CC_NO_ROW && Steering::SeesToAct(bot, unit);
     };
+    // Trial x4: a healer that the team holds: the next control of another group goes on it as this one ends. 1: the bot
+    // looks at it for the last second only; 2: it keeps what lands there for as long as the hold lasts, at most 4 s
+    if (float const extend = Tune::Value(botAI, Tune::Key::Try4, 0.0f); extend > 0.0f)
+        for (std::size_t i = 0; i < units.size(); ++i)
+        {
+            uint32 leftMs = 0;
+            uint32 elapsedMs = 0;
+            uint8 group = 0;
+            if (!enemies[i].healer || !enemies[i].held || enemies[i].claimed ||
+                !CcTeamControlAura(units[i], bot, leftMs, elapsedMs, group) || leftMs > (extend >= 2.0f ? 4000u : 1000u))
+                continue;
+            ControlChoice::Use const use = enemies[i].mateOn || enemies[i].teamDot || enemies[i].ownTarget
+                                               ? ControlChoice::Use::Solid
+                                               : ControlChoice::Use::Any;
+            CcRowMask const usable = CcComboRowsOn(bot, state, state.ReadyMask, comboMask, units[i]);
+            CcPickInput input = CcInputFor(bot, state, params, units[i], usable, nowMs);
+            input.TeamDotOn = use == ControlChoice::Use::Solid;
+            input.ControlOnly = true;
+            input.ActiveGroup = group;
+            if (PickCc(input, state.Spells, params) != CC_NO_ROW && Steering::SeesToAct(bot, units[i]))
+                return CcTargetPick{units[i], use, false};
+        }
     ControlChoice::Weights weights;
     weights.spent = Tune::Value(botAI, Tune::Key::Try3, 0.0f);
     weights.healerFirstPct = Tune::Value(botAI, Tune::Key::Try2, 0.0f);
@@ -1167,7 +1189,8 @@ bool CcReadyTrigger::IsActive()
     CcParams params = state.Params;
     if (chosen)
         params.MinExpectedMs = std::min(params.MinExpectedMs, Tune::Value(botAI, Tune::Key::Try9, CC_WORTH_MS));
-    bool const chains = params.Chains && config.CcChainEnable != 0;
+    bool const chains =
+        params.Chains && (config.CcChainEnable != 0 || Tune::Value(botAI, Tune::Key::Try4, 0.0f) > 0.0f);
     CcTargetPick pick;
     if ((ready || chosen) && !CcMoonTarget(botAI, bot, pick))
     {

@@ -45,7 +45,7 @@ Unit* EnemyHealerTargetValue::Calculate()
 
     // Trial x4: 0, without the rows of the hunter and the felhunter
     if (uint8 const cls = botAI->GetBot()->getClass();
-        (cls == CLASS_HUNTER || cls == CLASS_WARLOCK) && Tune::Value(botAI, Tune::Key::Try4, 1.0f) <= 0.0f)
+        (cls == CLASS_HUNTER || cls == CLASS_WARLOCK) && false)
         return nullptr;
     if (!TacticHooks::AllowsInterrupt(botAI, pick))
         return nullptr;
