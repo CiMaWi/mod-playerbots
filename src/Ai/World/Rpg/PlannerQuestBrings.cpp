@@ -51,7 +51,7 @@ struct ScriptBring
     BringHow how;
     uint32 source;
 };
-constexpr std::array<ScriptBring, 20> SCRIPT_BRINGS = {{
+constexpr std::array<ScriptBring, 21> SCRIPT_BRINGS = {{
     {"go_hive_pod", BringHow::Object, 13301},        {"go_resonite_cask", BringHow::Object, 11920},
     {"go_ethereum_prison", BringHow::Object, 20783}, {"go_ethereum_prison", BringHow::Object, 20784},
     {"go_ethereum_prison", BringHow::Object, 20785}, {"go_ethereum_prison", BringHow::Object, 20786},
@@ -61,7 +61,8 @@ constexpr std::array<ScriptBring, 20> SCRIPT_BRINGS = {{
     {"go_ethereum_prison", BringHow::Object, 22813}, {"go_ethereum_prison", BringHow::Object, 22814},
     {"go_ethereum_prison", BringHow::Object, 22815}, {"go_ethereum_stasis", BringHow::Object, 20888},
     {"go_ethereum_stasis", BringHow::Object, 22825}, {"go_ethereum_stasis", BringHow::Object, 22826},
-    {"go_ethereum_stasis", BringHow::Object, 22827}, {"at_scent_larkorwi", BringHow::Trigger, 9683},
+    {"go_ethereum_stasis", BringHow::Object, 22827}, {"go_sacred_fire_of_life", BringHow::Object, 10882},
+    {"at_scent_larkorwi", BringHow::Trigger, 9683},
 }};
 
 // npc_the_scourge_cauldron (zone_western_plaguelands.cpp): the one creature brings out another lord at each of its four
