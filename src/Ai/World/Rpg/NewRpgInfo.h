@@ -138,6 +138,7 @@ struct NewRpgInfo
         uint8 lastingPasses{0};  // questing-3 QT48 (LastingEnds): per order, so no ClearTarget resets it
         uint8 useStep{0};        // the uses done at the held target (HandUse::step)
         bool useInFight{false};  // the held target is fought down until the use takes it (QuestExec::UseAct::Fight)
+        bool useOthers{false};   // the use had other targets in sight when it took this one (PassOver)
         ObjectGuid useFoe{};     // while the attack is asked: the creature fought before the use at the held target
         uint32 useHoldMs{0};     // how long the last use is held for its credit (QuestExec::HoldMs)
         uint32 useWaitMs{0};     // questing-3 QT9: the cooldown left at a not_ready refusal, waited out from useAskedAt
