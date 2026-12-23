@@ -123,6 +123,14 @@ bool TalksToObject(Player* bot, NewRpgInfo::DoQuest const& data)
     return true;
 }
 
+// How long the foes of a script's click may take to come (QuestActs::HoldMs); 0: the click brings none
+uint32 FoesHoldMs(NewRpgInfo::DoQuest const& data)
+{
+    std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
+    Planner::QuestObjective const* objective = WorkedObjective(index.get(), data);
+    return objective && Planner::QuestExec::FightsAfterAct(*objective) ? Planner::QuestActs::HoldMs(objective->act) : 0;
+}
+
 char const* WordOf(Planner::QuestExec::ObjectWay way)
 {
     switch (way)
@@ -247,6 +255,20 @@ bool NewRpgDoQuestAction::EngageObject(NewRpgInfo::DoQuest& data)
         {
             data.selected = true;
             data.actedAt = getMSTime();
+            return true;
+        }
+        // What a script's click brings out is fought when it comes, and the object is not clicked again before that
+        if (!chest && since < FoesHoldMs(data))
+        {
+            if (GetMSTimeDiffToNow(data.lastScan) < IN_MILLISECONDS)
+                return true;
+            data.lastScan = getMSTime();
+            ObjectGuid const clicked = data.targetGuid;
+            if (SeekTarget(data, sPlayerbotAIConfig.SightDistance))
+            {
+                Planner::QuestExec::Remember(data.passed, data.passedNext, clicked);
+                data.actedAt = 0;
+            }
             return true;
         }
         uint32 const entry = data.targetGuid.GetEntry();

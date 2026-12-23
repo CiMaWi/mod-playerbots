@@ -1232,7 +1232,7 @@ private:
             objective->use = UseHow::None;
             objective->brings = UseBrings::Credit;
             objective->bring = {};
-            objective->needs = POI_NONE;
+            objective->needs = row.needs;
             objective->act = row.act;
             objective->talk = fact.talk;
             objective->areas = std::move(areas);

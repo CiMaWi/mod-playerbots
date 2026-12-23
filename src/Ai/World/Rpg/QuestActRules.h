@@ -58,6 +58,7 @@ struct ActRow
     std::uint32_t goal{0};  // the kill objective's creature; 0: the quest's event
     QuestAct act{};
     std::uint32_t creature{0};       // Near, Emote, Talk: at whom
+    std::int32_t needs{-2};          // the slot of the item that comes first (QuestObjective::needs); -2: none
     std::vector<ActPlace> places{};  // Trigger: its places; else where what no spawn holds is found
     bool byHand{false};              // wins over what the gather found otherwise
 };

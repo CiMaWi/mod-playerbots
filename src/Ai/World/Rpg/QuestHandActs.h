@@ -68,6 +68,24 @@ inline HandAct WithFoes(HandAct act, std::vector<std::uint32_t> foes)
     return act;
 }
 
+inline HandAct WithTalk(HandAct act, std::uint32_t menu, std::uint32_t option)
+{
+    act.menu = menu;
+    act.option = option;
+    return act;
+}
+
+// A manaforge's shutdown: the console's talk with its crystal, then two minutes of technicians who would stop it
+inline HandAct Manaforge(std::uint32_t quest, std::uint32_t console, std::uint32_t menu)
+{
+    constexpr std::int32_t FIRST_ITEM_SLOT = 4;  // POI_FIRST_ITEM: the crystal is the quest's own item
+    constexpr std::uint32_t NPC_TECHNICIAN = 20218;
+    HandAct act = WithFoes(WithTalk(Click(quest, 0, {console}), menu, 0), {NPC_TECHNICIAN});
+    act.row.act.holdMs = 150 * 1000;
+    act.row.needs = FIRST_ITEM_SLOT;
+    return act;
+}
+
 // Taking the quest turns its giver on the bot; settleMs: from the fight's end to the credit
 inline HandAct BeatGiver(std::uint32_t quest, std::uint32_t giver, std::uint32_t settleMs)
 {
@@ -95,6 +113,14 @@ inline std::vector<HandAct> Rows()
     rows.push_back(Fight(12253, 27359, {27370}));
     // The walk up to the grave brings two foes out, the second one's death counts
     rows.push_back(WithFoes(AtCreature(14016, 0, ActHow::Near, 34735), {35127, 35116}));
+    for (std::uint32_t const quest : {10299u, 10329u})
+        rows.push_back(Manaforge(quest, 183770, 8036));
+    for (std::uint32_t const quest : {10321u, 10330u})
+        rows.push_back(Manaforge(quest, 183956, 8113));
+    for (std::uint32_t const quest : {10322u, 10338u})
+        rows.push_back(Manaforge(quest, 184311, 8115));
+    for (std::uint32_t const quest : {10323u, 10365u})
+        rows.push_back(Manaforge(quest, 184312, 8116));
     return rows;
 }
 }  // namespace HandActs
