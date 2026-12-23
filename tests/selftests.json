@@ -346,6 +346,14 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "class-reagents-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Ai/Base/Value"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
             "file": "config-table-selftest.cpp",
             "includes": [
                 "src/Bot",

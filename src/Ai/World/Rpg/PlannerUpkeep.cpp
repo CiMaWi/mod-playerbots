@@ -33,6 +33,7 @@
 #include "BotProfessionMgr.h"
 #include "BotTraitMgr.h"
 #include "Chat.h"
+#include "ClassReagents.h"
 #include "ContentLocks.h"
 #include "DBCStores.h"
 #include "GlyphRules.h"
@@ -252,6 +253,8 @@ void GatherReagents(std::vector<ReagentUse>& reagents)
                     reagents.push_back({static_cast<uint32>(reagent), cls});
         }
     }
+    // Raise Dead names no reagent of its own, and its cost spell may have no skill line ability
+    reagents.push_back({ClassReagents::CORPSE_DUST, CLASS_DEATH_KNIGHT});
 }
 
 // The races that may learn the spell as this class: Player::IsSpellFitByClassAndRace (Player.cpp) for a player whose
