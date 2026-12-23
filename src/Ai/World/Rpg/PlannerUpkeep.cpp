@@ -35,6 +35,7 @@
 #include "Chat.h"
 #include "ContentLocks.h"
 #include "DBCStores.h"
+#include "GlyphRules.h"
 #include "GoalInterface.h"
 #include "InventorySlots.h"
 #include "ItemDemand.h"
@@ -1076,8 +1077,9 @@ std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI, std::function<u
             return entry ? entry->typical.unitPrice : 0u;
         };
         std::function<uint32(uint32)> const house = houseCopper ? houseCopper : typical;
+        std::vector<GlyphRules::Want> glyphs;
         for (ItemUse::MarketWant const& want :
-             ItemUse::MarketWantsOf(botAI, AuctionRules::WorthShare(weight), house, stockedCopper))
+             ItemUse::MarketWantsOf(botAI, AuctionRules::WorthShare(weight), house, stockedCopper, glyphs))
         {
             ItemTemplate const* proto = sObjectMgr->GetItemTemplate(want.entry);
             uint32 const vendorEach = proto->BuyPrice / std::max<uint32>(proto->BuyCount, 1);
@@ -1089,6 +1091,10 @@ std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI, std::function<u
             line.useSlot = static_cast<uint8>(want.slot);
             lines.push_back(line);
         }
+        // The glyphs a talent group lacks (economy EC62c, EC.27), one unit each, paid before the buffs
+        for (GlyphRules::Want const& want : glyphs)
+            if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(want.item))
+                lines.push_back(GlyphRules::LineOf(want, proto->SellPrice, weight));
     }
 
     // The bags the index knows that add slots: each by its worth, its ceiling at most a stocking vendor's price

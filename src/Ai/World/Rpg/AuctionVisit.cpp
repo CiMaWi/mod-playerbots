@@ -45,6 +45,7 @@
 #include "EventLog.h"
 #include "GameTime.h"
 #include "GearLines.h"
+#include "GlyphReader.h"
 #include "GreenBuyRules.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
@@ -1677,10 +1678,10 @@ void BuildSaleOrders(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot con
 }
 
 // The buy step after the stock (WA4b, PLAN 3.6): each line of the buy list once per visit, then the gear lines, a
-// flipper's resale lines, the buffs and the inputs of products to make for sale (BuildSaleOrders), at the house's
-// current offers (WA.4: read only here, at the auctioneer), each by DecideLine. One auction per line. The bot's own
-// auctions are not left out by id (the index has no owner): the core refuses a bid on them (`own`), and the line goes
-// on to the next offer as after any refusal; each refusal leaves one more auction out, so the retries end
+// flipper's resale lines, the glyphs, the buffs and the inputs of products to make for sale (BuildSaleOrders), at the
+// house's current offers (WA.4: read only here, at the auctioneer), each by DecideLine. One auction per line. The bot's
+// own auctions are not left out by id (the index has no owner): the core refuses a bid on them (`own`), and the line
+// goes on to the next offer as after any refusal; each refusal leaves one more auction out, so the retries end
 VisitTurn BuyNext(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uint8 houseId)
 {
     AuctionVisitData& visit = botAI->bankMail.auctionData;
@@ -1703,11 +1704,11 @@ VisitTurn BuyNext(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, u
                                      [&visit](AuctionRules::BuyLine const& line) { return line.item == visit.bagAsk; }))
         lines.push_back(AuctionRules::BagLine(visit.bagAsk, visit.bagAskWorth, 0, Planner::CopperWeightOf(botAI)));
     BuyerAtVisit const at = BuyerAt(botAI, houseId);
-    auto const buysOf = [&](bool buffs)
+    auto const buysOf = [&](int pass)
     {
         for (AuctionRules::BuyLine const& line : lines)
         {
-            if ((line.owner == AuctionRules::LineOwner::Buff) != buffs ||
+            if (AuctionRules::VisitPass(line.owner) != pass ||
                 (!visit.only.empty() && std::find(visit.only.begin(), visit.only.end(), line.item) == visit.only.end()))
                 continue;
             if (DecideLine(botAI, bot, auctioneer, houseId, *index, at, line))
@@ -1715,7 +1716,7 @@ VisitTurn BuyNext(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, u
         }
         return false;
     };
-    if (buysOf(false))
+    if (buysOf(0))
         return VisitTurn{VisitNext::Await};
 
     if (!visit.gearBuilt)
@@ -1734,8 +1735,8 @@ VisitTurn BuyNext(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, u
         if (DecideLine(botAI, bot, auctioneer, houseId, *index, at, line))
             return VisitTurn{VisitNext::Await};
 
-    // Economy EC59b (EC.26): the buffs and coatings with the gold the lines before left
-    if (buysOf(true))
+    // With the gold the lines before left: the glyphs (economy EC62c), then the buffs and coatings (EC59b, EC.26)
+    if (buysOf(1) || buysOf(2))
         return VisitTurn{VisitNext::Await};
 
     if (!visit.saleBuilt)
@@ -1797,7 +1798,9 @@ VisitTurn ListNext(PlayerbotAI* botAI, Player* bot)
                                  ? AuctionRules::LotUnits(AuctionSeller::DrawIdOf(bot), item->GetEntry(), listable)
                                  : listable;
         }
-        uint32 const units = std::min(visit.lotUnits, listable);
+        // A glyph goes one a lot, whatever the bot's lot size (economy EC62c)
+        uint32 const lot = item->GetTemplate()->Class == ITEM_CLASS_GLYPH ? GlyphRules::LOT_UNITS : visit.lotUnits;
+        uint32 const units = std::min(lot, listable);
         if (units >= listable)
             visit.tried.push_back(stack);
         bool relist = false;

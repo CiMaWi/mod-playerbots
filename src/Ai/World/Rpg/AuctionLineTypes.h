@@ -33,8 +33,9 @@ enum class LineOwner : std::uint8_t
     Resale,     // a flipper's lot to list again (AuctionImperfect.h ResaleLine)
     Upgrade,    // no line's owner: the buy row's `line` of a scroll or gem (a Gear line, EnchantPieces::IsUpgrade)
     SaleInput,  // economy EC40b: an input of a product to make for sale (SaleInputRules.h PlanOrder)
-    Buff        // economy EC59b: item use's buffs and coatings (ItemMarketRules.h PaidLate), decided after the resale
+    Buff,       // economy EC59b: item use's buffs and coatings (ItemMarketRules.h PaidLate), decided after the resale
                 // lines and before the inputs, not at its place here
+    Glyph       // economy EC62c: a glyph one of the bot's talent groups lacks (GlyphRules.h), paid before the buffs
 };
 
 constexpr std::uint8_t NO_USE_SLOT = 0xFF;

@@ -227,17 +227,34 @@ struct Want
     [[nodiscard]] bool operator==(Want const&) const = default;
 };
 
-// What the bot would buy now, one unit each. groups: the main group, then the PvP group if there is one; only the first
-// with something to buy wants. Not bought: a glyph the bot carries (held: units outside the slots; the main group takes
-// them first), and one worth less than its reference value or without one (referenceOf 0): it would wait in vain
+// A glyph is listed one unit a lot (economy EC62c): a slot takes one, and no buyer pays for a second
+constexpr std::uint32_t LOT_UNITS = 1;
+
+// A glyph line's use slot, which its buy rows name: the group and the type, past item use's slots (DemandSlot)
+constexpr std::uint8_t BUY_SLOTS = 32;
+constexpr std::uint8_t BuySlot(std::uint8_t group, bool minor)
+{
+    return static_cast<std::uint8_t>(BUY_SLOTS + 2 * group + (minor ? 1 : 0));
+}
+
+// Missing's places without the glyphs that are in a slot of the group now
+inline void DropFilled(std::vector<Place>& places, std::array<std::uint32_t, SLOT_COUNT> const& inSlots)
+{
+    std::erase_if(places, [&inSlots](Place const& place)
+                  { return std::find(inSlots.begin(), inSlots.end(), place.glyph.glyph) != inSlots.end(); });
+}
+
+// What the bot would buy now, one unit each. missing: per group what Missing found, the main group first; only the
+// first with something to buy wants. Not bought: a glyph the bot carries (held: units outside the slots; the main group
+// takes them first), and one worth less than its reference value or without one (referenceOf 0): it would wait in vain
 template <typename HeldOf, typename ReferenceOf>
-std::vector<Want> Wants(std::span<Group const> groups, Bot const& bot, float earnCopperPerMinute,
-                        std::uint32_t horizonHours, HeldOf const& heldOf, ReferenceOf const& referenceOf)
+std::vector<Want> WantsOf(std::span<std::vector<Place> const> missing, float earnCopperPerMinute,
+                          std::uint32_t horizonHours, HeldOf const& heldOf, ReferenceOf const& referenceOf)
 {
     std::unordered_map<std::uint32_t, std::uint32_t> taken;  // carried units, by item
     std::vector<Want> wants;
-    for (std::size_t group = 0; group < groups.size() && wants.empty(); ++group)
-        for (Place const& place : Missing(groups[group], bot))
+    for (std::size_t group = 0; group < missing.size() && wants.empty(); ++group)
+        for (Place const& place : missing[group])
         {
             Glyph const& glyph = place.glyph;
             std::uint32_t& used = taken[glyph.item];
@@ -255,10 +272,24 @@ std::vector<Want> Wants(std::span<Group const> groups, Bot const& bot, float ear
     return wants;
 }
 
+// WantsOf over the groups themselves: the main group, then the PvP group if there is one
+template <typename HeldOf, typename ReferenceOf>
+std::vector<Want> Wants(std::span<Group const> groups, Bot const& bot, float earnCopperPerMinute,
+                        std::uint32_t horizonHours, HeldOf const& heldOf, ReferenceOf const& referenceOf)
+{
+    std::vector<std::vector<Place>> missing;
+    for (Group const& group : groups)
+        missing.push_back(Missing(group, bot));
+    return WantsOf(missing, earnCopperPerMinute, horizonHours, heldOf, referenceOf);
+}
+
 // No vendor sells a glyph
 inline AuctionRules::BuyLine LineOf(Want const& want, std::uint32_t payoutCopper, AuctionRules::CopperWeight weight)
 {
-    return AuctionRules::UseLine(want.item, 1, want.worthCopper, 0, payoutCopper, weight);
+    AuctionRules::BuyLine line = AuctionRules::UseLine(want.item, 1, want.worthCopper, 0, payoutCopper, weight);
+    line.owner = AuctionRules::LineOwner::Glyph;
+    line.useSlot = BuySlot(want.group, want.minor);
+    return line;
 }
 }  // namespace GlyphRules
 

@@ -16,6 +16,7 @@
 #include "GlyphRules.h"
 
 class Player;
+class PlayerbotAI;
 
 // The glyphs a random bot's talent groups lack (economy EC62b, EC.27): GlyphRules.h over the game's data, worked out
 // on the world thread and kept per bot, so the buff strategy's read and the item usage (map threads) only look it up
@@ -38,6 +39,13 @@ void Forget(std::uint32_t guid);
 
 // Any thread: what the last Refresh kept, null before one
 std::shared_ptr<Missing const> MissingOf(std::uint32_t guid);
+
+// The bot's map thread, or the world thread while the map threads wait: what the bot would buy now (GlyphRules::WantsOf
+// over the kept answer), at its earning rate, without what its bags, bank and mail hold (the caller read the mail's
+// units). None for a bot that uses no item on its own, before the first Refresh and without the reference table
+std::vector<GlyphRules::Want> WantsOf(PlayerbotAI* botAI);
+// The same threads: whether the bot knows a recipe that makes the glyph; it makes its own and buys none (EC62c)
+bool Makes(Player* bot, std::uint32_t item);
 
 // The bot's map thread: what a glyph item in its bags is for, against the active group's slots now; none before the
 // first Refresh

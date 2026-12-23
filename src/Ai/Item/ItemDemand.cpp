@@ -19,6 +19,7 @@
 #include "BankMailState.h"
 #include "BotTraitMgr.h"
 #include "CraftedUses.h"
+#include "GlyphReader.h"
 #include "Item.h"
 #include "ItemBotFacts.h"
 #include "ItemMarketRules.h"
@@ -427,7 +428,8 @@ DemandBuilt BuildDemand(PlayerbotAI* botAI, Player* bot, bool withBank)
 
 std::vector<MarketWant> MarketWantsOf(PlayerbotAI* botAI, float share,
                                       std::function<std::uint32_t(std::uint32_t)> const& houseCopper,
-                                      std::function<std::uint32_t(std::uint32_t, std::uint32_t)> const& vendorCopper)
+                                      std::function<std::uint32_t(std::uint32_t, std::uint32_t)> const& vendorCopper,
+                                      std::vector<GlyphRules::Want>& glyphs)
 {
     if (!DemandAnswers(botAI))
         return {};
@@ -469,6 +471,8 @@ std::vector<MarketWant> MarketWantsOf(PlayerbotAI* botAI, float share,
     std::vector<MarketWant> wants = MarketWants(InputOf(botAI, bot, role, bags, weights, facts), prices, share);
     if (!wants.empty())
         DropOwnMakes(wants, DemandOf(botAI).makes);
+    glyphs = GlyphReader::WantsOf(botAI);
+    std::erase_if(glyphs, [bot](GlyphRules::Want const& want) { return GlyphReader::Makes(bot, want.item); });
 
     auto const us =
         std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started).count();

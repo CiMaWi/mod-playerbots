@@ -7,15 +7,24 @@
 #include "GlyphReader.h"
 
 #include <algorithm>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <unordered_map>
 #include <utility>
 
+#include "AiObjectContext.h"
+#include "AuctionReference.h"
+#include "BankMailService.h"
+#include "CraftedUses.h"
 #include "DBCStores.h"
+#include "ItemWorthRules.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
+#include "PlannerRecipes.h"
+#include "PlannerService.h"
 #include "Player.h"
+#include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotFactory.h"
 #include "PlayerbotOperation.h"
@@ -23,8 +32,10 @@
 #include "RandomPlayerbotMgr.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "TestConstraints.h"
 #include "ThreadCheck.h"
 #include "WorldPacket.h"
+#include "WorldTravelConfig.h"
 
 namespace GlyphReader
 {
@@ -256,6 +267,62 @@ std::shared_ptr<Missing const> MissingOf(std::uint32_t guid)
     std::lock_guard<std::mutex> const lock(answersLock);
     auto const found = answers.find(guid);
     return found == answers.end() ? nullptr : found->second;
+}
+
+std::vector<GlyphRules::Want> WantsOf(PlayerbotAI* botAI)
+{
+    Player* bot = botAI ? botAI->GetBot() : nullptr;
+    if (!bot || !TestConstraints::UsesItemsOnItsOwn(botAI->testConstraints))
+        return {};
+    std::shared_ptr<Missing const> const kept = MissingOf(bot->GetGUID().GetCounter());
+    std::shared_ptr<AuctionRules::Table const> const reference = AuctionReference::Current();
+    if (!kept || !reference || std::all_of(kept->begin(), kept->end(), [](auto const& group) { return group.empty(); }))
+        return {};
+
+    Missing missing = *kept;
+    std::array<std::uint32_t, GlyphRules::SLOT_COUNT> inSlots{};
+    for (std::uint8_t slot = 0; slot < inSlots.size(); ++slot)
+        inSlots[slot] = bot->GetGlyph(slot);
+    if (bot->GetActiveSpec() < missing.size())
+        GlyphRules::DropFilled(missing[bot->GetActiveSpec()], inSlots);
+
+    WorldTravel::SlotBand const& band =
+        sPlayerbotAIConfig.WorldTravel.SlotBands[WorldTravel::LevelBand(bot->GetLevel())];
+    WorldTravel::SlotRates const rates = WorldTravel::CurrentRates(
+        botAI->GetAiObjectContext()->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet(), band);
+    return GlyphRules::WantsOf(
+        missing, rates.EarnCopperPerMinute, band.BagHorizonHours, [botAI, bot](std::uint32_t item)
+        { return bot->GetItemCount(item, true) + BankMail::UnitsOf(botAI->bankMail.mail.units, item); },
+        [&reference](std::uint32_t item)
+        {
+            AuctionRules::ItemReference const* value = reference->Find(item);
+            return value ? static_cast<std::uint32_t>(
+                               std::min<std::uint64_t>(value->copper, std::numeric_limits<std::uint32_t>::max()))
+                         : 0u;
+        });
+}
+
+bool Makes(Player* bot, std::uint32_t item)
+{
+    std::shared_ptr<Recipes::RecipeIndex const> const recipes =
+        Planner::RecipeIndexReady() ? Planner::CurrentRecipeIndex() : nullptr;
+    std::shared_ptr<AuctionRules::Table const> const reference = AuctionReference::Current();
+    if (!recipes || !reference)
+        return false;
+    // Once per recipe index, reference table and map thread, as item use's list of what a recipe makes
+    thread_local std::weak_ptr<Recipes::RecipeIndex const> source;
+    thread_local std::weak_ptr<AuctionRules::Table const> priced;
+    thread_local std::vector<CraftedUses::GlyphMade> made;
+    if (source.lock() != recipes || priced.lock() != reference)
+    {
+        made = CraftedUses::Glyphs(*recipes, reference.get());
+        source = recipes;
+        priced = reference;
+    }
+    auto const found =
+        std::lower_bound(made.begin(), made.end(), item,
+                         [](CraftedUses::GlyphMade const& glyph, std::uint32_t wanted) { return glyph.item < wanted; });
+    return found != made.end() && found->item == item && bot->HasSpell(Recipes::CastSpell(found->spell));
 }
 
 std::optional<GlyphRules::HeldAnswer> AnswerOf(Player* bot, std::uint32_t item)

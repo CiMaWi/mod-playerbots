@@ -720,9 +720,23 @@ void CheckLine(World const& world)
               !GlyphRules::WorthCopper(false, std::numeric_limits<float>::quiet_NaN(), 20),
           "worth: none without a rate");
     AuctionRules::BuyLine const line = GlyphRules::LineOf(want, 100, {1.0f, 1.0f});
-    Check(line.owner == AuctionRules::LineOwner::Use && line.item == want.item && line.units == 1 &&
+    Check(line.owner == AuctionRules::LineOwner::Glyph && line.item == want.item && line.units == 1 &&
               CeilingOf(line) == want.worthCopper,
-          "line: one unit of a use line, at most its worth");
+          "line: one unit of a glyph line, at most its worth");
+    Check(line.useSlot == GlyphRules::BuySlot(want.group, want.minor) && GlyphRules::BuySlot(0, false) == 32 &&
+              GlyphRules::BuySlot(0, true) == 33 && GlyphRules::BuySlot(1, false) == 34 &&
+              GlyphRules::BuySlot(1, true) == 35,
+          "line: the row's slot names the group and the type, apart from item use's slots");
+    Check(GlyphRules::LOT_UNITS == 1, "lot: a buyer pays for the one glyph its slot takes");
+    // what the server keeps between two looks may name a glyph that went in since
+    std::vector<GlyphRules::Place> places = GlyphRules::Missing(GroupsOf(input).front(), input.bot);
+    std::array<std::uint32_t, GlyphRules::SLOT_COUNT> inSlots{};
+    inSlots[0] = want.glyph;
+    std::size_t const before = places.size();
+    GlyphRules::DropFilled(places, inSlots);
+    Check(places.size() + 1 == before && std::none_of(places.begin(), places.end(), [&want](auto const& place)
+                                                      { return place.glyph.glyph == want.glyph; }),
+          "line: a glyph in its slot since the last look is wanted no more");
     Check(CeilingOf(GlyphRules::LineOf(want, 100, {1.0f, 2.0f})) == want.worthCopper / 2,
           "line: a bot short of gold pays less");
 }

@@ -2346,6 +2346,19 @@ void CheckBuyListHand()
     Check(mixed.size() == 3 && mixed[0].owner == LineOwner::Use && mixed[1].owner == LineOwner::Bag &&
               mixed[2].owner == LineOwner::Path,
           "a path line sorts after the use and bag lines");
+    auto const owned = [](LineOwner owner, std::uint32_t item) { return LineOf(owner, item, 1, 100.0, -1.0, 1.0f, 0); };
+    std::vector<BuyLine> const paid = BuyList(
+        {owned(LineOwner::Buff, 1), owned(LineOwner::Glyph, 2), owned(LineOwner::Gear, 3), owned(LineOwner::Use, 4)});
+    Check(paid.size() == 4 && paid[0].item == 4 && paid[1].item == 3 && paid[2].item == 2 && paid[3].item == 1,
+          "a glyph is paid after the gear and before the buffs");
+    Check(VisitPass(LineOwner::Use) == 0 && VisitPass(LineOwner::Path) == 0 && VisitPass(LineOwner::Glyph) == 1 &&
+              VisitPass(LineOwner::Buff) == 2,
+          "a visit decides the glyph lines after its first pass and before the buffs");
+    BuyChoice unbought;
+    unbought.kind = BuyKind::Skip;
+    unbought.reason = AuctionWords::Reason::NoOffer;
+    Check(IsUnmetAsk(unbought, LineOwner::Glyph, false) && OwnerWord(LineOwner::Glyph) == "glyph",
+          "a glyph line without an offer is an unmet ask");
 
     BuyLine const use = lines.empty() ? BuyLine{} : lines[0];
     Check(TypicalCopper(use, 60) == 240 && WantedWorth(use, 60, 1000) == 160 && WantedWorth(use, 60, 130) == 80,

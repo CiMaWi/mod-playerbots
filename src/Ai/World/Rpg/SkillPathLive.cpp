@@ -27,6 +27,7 @@
 #include "GameTime.h"
 #include "GatherLive.h"
 #include "GearWorthInput.h"
+#include "GlyphReader.h"
 #include "GoalInterface.h"
 #include "ItemDemand.h"
 #include "ItemUsageValue.h"
@@ -402,6 +403,9 @@ SkillPath::PathInputs PathInputsOf(PlayerbotAI* botAI)
     inputs.anyStretch = TestConstraints::TakesAnyPath(botAI->testConstraints);
     if (ItemUse::DemandAnswers(botAI))
         inputs.consumables = SkillPathBridge::ConsumablesOf(ItemUse::DemandOf(botAI));
+    // Economy EC62c: a glyph the bot lacks is one unit of own use, so a scribe makes its own before any for sale
+    for (GlyphRules::Want const& want : GlyphReader::WantsOf(botAI))
+        inputs.consumables.push_back({want.item, 1, 0, static_cast<float>(want.worthCopper)});
     inputs.uses = UpgradeUsesOf(botAI);
     inputs.own = OwnSalesOf(botAI->GetBot());
     return inputs;

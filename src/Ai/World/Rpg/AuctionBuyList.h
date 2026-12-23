@@ -23,8 +23,8 @@
 namespace AuctionRules
 {
 // The line owners (LineOwner) and the line (BuyLine) are in AuctionLineTypes.h, which a visit's state holds
-constexpr std::array<std::string_view, 8> LINE_OWNER_WORDS = {"use",    "bag",     "path",       "gear",
-                                                              "resale", "upgrade", "sale_input", "buff"};
+constexpr std::array<std::string_view, 9> LINE_OWNER_WORDS = {"use",     "bag",        "path", "gear", "resale",
+                                                              "upgrade", "sale_input", "buff", "glyph"};
 
 inline std::string_view OwnerWord(LineOwner owner) { return LINE_OWNER_WORDS[static_cast<std::size_t>(owner)]; }
 
@@ -179,9 +179,17 @@ inline std::vector<BuyLine> BuyList(std::vector<BuyLine> lines)
     lines.erase(std::remove_if(lines.begin(), lines.end(),
                                [](BuyLine const& line) { return !line.item || !line.units || !CeilingOf(line); }),
                 lines.end());
-    std::stable_sort(lines.begin(), lines.end(), [](BuyLine const& a, BuyLine const& b) { return a.owner < b.owner; });
+    // by owner, the glyphs before the buffs (economy EC62c: a glyph stays, a buff is gone in an hour)
+    auto const rank = [](LineOwner owner)
+    { return owner == LineOwner::Glyph ? 2 * static_cast<int>(LineOwner::Buff) - 1 : 2 * static_cast<int>(owner); };
+    std::stable_sort(lines.begin(), lines.end(),
+                     [&rank](BuyLine const& a, BuyLine const& b) { return rank(a.owner) < rank(b.owner); });
     return lines;
 }
+
+// The pass of a visit that decides a buy list's line: with the list's first lines, or later, with the gold the gear
+// and resale lines left, the glyphs (economy EC62c) and then the buffs and coatings (EC59b)
+constexpr int VisitPass(LineOwner owner) { return owner == LineOwner::Glyph ? 1 : owner == LineOwner::Buff ? 2 : 0; }
 
 // The line's copper at its typical unit price (the index's TypicalPrice, known anywhere, WA.4) when that is under the
 // ceiling: the market's claim in upkeep's order (UpkeepNeeds::MarketWant); 0 not wanted at that price
