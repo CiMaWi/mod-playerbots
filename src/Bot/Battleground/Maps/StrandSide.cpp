@@ -68,6 +68,9 @@ public:
         bool const isNew = _attackers != match.GetAttackers() || _runs != match.IsRoundRunning();
         _attackers = match.GetAttackers();
         _runs = match.IsRoundRunning();
+        if (isNew)
+            _gatherings = {};
+
         return isNew;
     }
 
@@ -102,7 +105,7 @@ public:
         state.Named.push_back({Strand::RELIC, field.Relic, field.Attack ? Side::Them : Side::Us});
         // The defenders are let out before the attackers land
         if (field.Runs || !field.Attack)
-            state.Extra = Strand::Tasks(state, field, NumbersOf(_rules[team].Variant));
+            state.Extra = Strand::Tasks(state, field, NumbersOf(_rules[team].Variant), _gatherings[team]);
 
         return {};
     }
@@ -165,6 +168,7 @@ private:
 
     TeamId _attackers = TEAM_NEUTRAL;
     bool _runs = false;
+    mutable std::array<Strand::Gatherings, PVP_TEAMS_COUNT> _gatherings;
 };
 }  // namespace
 
