@@ -22,6 +22,7 @@
 #include "Log.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
+#include "Pace.h"
 #include "PerfMonitor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -65,6 +66,8 @@ constexpr char const* CLOCK_KEY = "EnemyPicture";
 // What a player of some skill notices and expects (class matchups VM19) [E]
 constexpr Choice NOTICES_OWN{"notices own enemy's cooldown", TACTIC_SCOPE_ALL, 0, 70, 100};
 constexpr Choice NOTICES_OTHERS{"notices another enemy's cooldown", TACTIC_SCOPE_ALL, 0, 30, 95};
+constexpr Choice NOTICES_LOADED{"notices a cooldown under load", TACTIC_SCOPE_ALL, 0, 70, 98};  // asked per burden
+constexpr uint32 MAX_BURDENS = 3;
 constexpr Choice EXPECTS_MEDALLION{"expects the medallion", TACTIC_SCOPE_ALL, 20, 100, 100};
 constexpr Choice EXPECTS_TALENTS{"expects the usual talents", TACTIC_SCOPE_ALL, 40, 100, 100};
 
@@ -182,19 +185,38 @@ void ForSeerBots(Unit* seen, Player* enemy, SeerFn const& each)
     }
 }
 
-// Whether the bot notices that an enemy spent a tool: mostly that of one it fights itself, less of the others
-bool Notices(PlayerbotAI* botAI, Player const* enemy, uint8 tool, uint32 nowMs)
+// What else asks for the bot's attention: further attackers, low health, a lost control
+uint32 BurdensOf(Player const* bot)
 {
-    if (!Rules::TOOLS[tool].longestS)
-        return true;  // nothing to watch: it only learns that the enemy has it
-    Player* const bot = botAI->GetBot();
-    bool const mine = bot->GetTarget() == enemy->GetGUID() || enemy->GetTarget() == bot->GetGUID();
-    return botAI->GetBotSkill().Uses(mine ? NOTICES_OWN : NOTICES_OTHERS, OccasionOf(enemy, tool, nowMs));
+    SkillReaction::Load load;
+    load.Enemies = static_cast<uint8>(std::min<std::size_t>(bot->getAttackers().size(), 255));
+    load.HealthPct = static_cast<uint8>(bot->GetHealthPct());
+    load.LostControl = bot->HasUnitState(UNIT_STATE_CONTROLLED);
+    return std::min(Pace::BurdensOf(load), MAX_BURDENS);
 }
 
-void NoteTool(PlayerbotAI* botAI, Rules::Record& record, Player const* enemy, uint8 tool, uint32 nowMs)
+// Whether the bot notices that an enemy spent a tool: always what hits itself, mostly that of one it fights, less of
+// the others, and less of all under load. One draw per use, so what it missed stays missed
+bool Notices(PlayerbotAI* botAI, Player const* enemy, uint8 tool, Unit const* aimedAt, uint32 nowMs)
 {
-    bool const notices = Notices(botAI, enemy, tool, nowMs);
+    Player* const bot = botAI->GetBot();
+    if (!Rules::TOOLS[tool].longestS || aimedAt == bot)
+        return true;  // without a clock there is nothing to watch: it only learns that the enemy has it
+    BotSkill const& skill = botAI->GetBotSkill();
+    uint64 const occasion = OccasionOf(enemy, tool, nowMs);
+    bool const mine = bot->GetTarget() == enemy->GetGUID() || enemy->GetTarget() == bot->GetGUID();
+    if (!skill.Uses(mine ? NOTICES_OWN : NOTICES_OTHERS, occasion))
+        return false;
+    for (uint32 burden = BurdensOf(bot); burden; --burden)
+        if (!skill.Uses(NOTICES_LOADED, SplitMix64(occasion + burden)))
+            return false;
+    return true;
+}
+
+void NoteTool(PlayerbotAI* botAI, Rules::Record& record, Player const* enemy, uint8 tool, Unit const* aimedAt,
+              uint32 nowMs)
+{
+    bool const notices = Notices(botAI, enemy, tool, aimedAt, nowMs);
     if (float const weight = Rules::WeightOf(Rules::TOOLS[tool]); weight >= Rules::WEIGHT_LOGGED)
     {
         bool const spent = Rules::OnCooldown(Rules::TOOLS[tool], Rules::UseOf(&record, tool), nowMs);
@@ -552,7 +574,7 @@ void OnSpellGo(Player* caster, Spell const* spell)
 
     PerfMonitorScope scope(PerfRow());
     ForSeers(caster, caster, nowMs, spell->GetSpellInfo()->Id,
-             [&](PlayerbotAI* botAI, Rules::Record& record) { NoteTool(botAI, record, caster, tool, nowMs); });
+             [&](PlayerbotAI* botAI, Rules::Record& record) { NoteTool(botAI, record, caster, tool, nullptr, nowMs); });
 }
 
 void OnSpellCast(Spell const* spell, Unit* caster)
@@ -624,7 +646,7 @@ void OnSpellCast(Spell const* spell, Unit* caster)
              [&](PlayerbotAI* botAI, Rules::Record& record)
              {
                  if (tool != Rules::NO_TOOL)
-                     NoteTool(botAI, record, actor, tool, nowMs);
+                     NoteTool(botAI, record, actor, tool, target, nowMs);
                  if (tree)
                      record.tree = tree;
                  if (heals)
