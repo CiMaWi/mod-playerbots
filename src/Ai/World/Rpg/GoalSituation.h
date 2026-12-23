@@ -368,6 +368,7 @@ struct Situation
     std::optional<GatherNode> earn;
     bool noDraw{false};      // questing-4 QU49: the constraint nodraw, the route draws nothing of its own
     bool noZoneDraw{false};  // the constraint nozonedraw: the far taste reads no zone balance draws
+    bool noFar{false};       // the constraint nofar: no option of a far route
     bool nearSpent{false};   // groups and guilds WS18h-c: the constraint nearspent, the group's near route reads spent
     // Groups and guilds WS3a: the route's elite offers (RoutePlan::eliteOffers) and the expected wait for the members
     // they lack (Playerbots.QuestGroup.EliteFillSeconds); the live planner job hands in none until WS3b's executor
