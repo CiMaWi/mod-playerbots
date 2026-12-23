@@ -13,6 +13,8 @@
 #include <memory>
 
 #include "FightPlaceRules.h"
+#include "FlightWayRules.h"
+#include "NamedPlaceRules.h"
 #include "Steering.h"
 #include "SteeringRules.h"
 #include "ThreatWalkRules.h"

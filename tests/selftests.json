@@ -1322,6 +1322,8 @@
         {
             "file": "item-use-rules-selftest.cpp",
             "includes": [
+                "src/Ai/Base/Table",
+                "src/Bot/Engine/Table",
                 "src/Ai/Item"
             ],
             "args": [

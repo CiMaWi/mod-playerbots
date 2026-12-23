@@ -78,14 +78,6 @@ constexpr std::uint8_t SourceValue(Source source) { return static_cast<std::uint
 
 constexpr std::uint32_t SourceBit(Source source) { return 1u << SourceValue(source); }
 constexpr std::uint32_t FIGHT_SOURCES = SourceBit(Source::Fight) | SourceBit(Source::Shift) | SourceBit(Source::Stand);
-
-// Whether the bot flees by the layer, from creatures or from enemy players: the fight's sources give way to both, and
-// neither looks for players to keep away from beside its own entries
-inline bool HoldsFlight(SteeringRules::List const& list)
-{
-    return SteeringRules::Holds(list, SourceValue(Source::Flight)) ||
-           SteeringRules::Holds(list, SourceValue(Source::PvpFlight));
-}
 }  // namespace Steering
 
 #endif

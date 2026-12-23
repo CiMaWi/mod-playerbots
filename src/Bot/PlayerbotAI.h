@@ -17,7 +17,7 @@
 #include <unordered_set>
 
 #include "BotEventTypes.h"
-#include "BotEvents.h"
+#include "BotEventTypes.h"
 #include "Chat.h"
 #include "ChatFilter.h"
 #include "ChatHelper.h"

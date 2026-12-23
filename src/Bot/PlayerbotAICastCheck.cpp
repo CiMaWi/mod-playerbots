@@ -14,6 +14,7 @@
 #include "AmmoFit.h"
 #include "AoeValues.h"
 #include "AttackersValue.h"
+#include "BotEvents.h"
 #include "BotTactics.h"
 #include "CastBreakRules.h"
 #include "CastPayNow.h"

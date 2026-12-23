@@ -14,8 +14,6 @@
 #include <vector>
 
 #include "FightCoverRules.h"
-#include "FlightWayRules.h"
-#include "NamedPlaceRules.h"
 #include "ObjectGuid.h"
 #include "Position.h"
 #include "SteeringRanks.h"
@@ -30,6 +28,11 @@ class SpellInfo;
 class Unit;
 class WorldObject;
 
+namespace NamedPlaceRules
+{
+enum class Holding : std::uint8_t;
+}
+
 // The steering layer's game side (awareness-2 AS5b; INTERFACE.md §3, §5, §7, §10, §13). Sources add ranked entries
 // with a lapse on the bot's map thread; while any source has entries, the layer steps on its own clock from the early
 // block of PlayerbotAI::UpdateAI (BotWork::Steer): its own near picture, the rule (SteeringRules::Decide), then a bare
@@ -40,6 +43,8 @@ class WorldObject;
 // attention. It issues no order and refuses none. The store itself is in SteeringStore.h.
 namespace Steering
 {
+struct FlightWay;
+
 constexpr float NEAR_YARDS = 50.0f;  // the near picture's radius (§3)
 
 // Replaces the source's entries; each ends lapseMs from now (capped at LAPSE_CAP_MS); the next step comes at the next

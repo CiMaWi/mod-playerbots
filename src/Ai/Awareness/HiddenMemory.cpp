@@ -26,6 +26,7 @@
 #include "GridNotifiersImpl.h"
 #include "GroupPurposeMgr.h"
 #include "Log.h"
+#include "NamedPlaceRules.h"
 #include "NaturalTurn.h"
 #include "ObjectAccessor.h"
 #include "PerfMonitor.h"
