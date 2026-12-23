@@ -42,6 +42,17 @@ inline bool IsInside(Point const& at)
     return (at.X > 5163.0f && at.Y > 2747.0f && at.Y < 2934.0f) || (at.X > 5279.0f && at.Y > 2631.0f && at.Y < 3047.0f);
 }
 
+// The way down for who stands outside beside the front court
+inline Position const* SlopeBeside(Point const& at)
+{
+    static Position const south(5144.0f, 2646.0f, 383.9f);
+    static Position const north(5144.0f, 3036.0f, 385.0f);
+    if (at.X < 5163.0f || at.X > 5279.0f || IsInside(at))
+        return nullptr;
+
+    return at.Y < FORTRESS.Y ? &south : &north;
+}
+
 // Most graveyards lie on hills whose only way down is too steep to walk: who rises there hops down from the edge
 struct Hill
 {

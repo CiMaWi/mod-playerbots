@@ -10,6 +10,7 @@
 
 #include "MapSide.h"
 #include "ObjectAccessor.h"
+#include "WintergraspWays.h"
 #include "WorldStatePackets.h"
 
 namespace
@@ -37,6 +38,8 @@ Point PointOf(WintergraspBuildingSpawnData const& building) { return {building.x
 // The values of the map's signs: three for nobody, three for the Horde, three for the Alliance, whole, damaged and
 // destroyed
 bool IsDestroyed(int32 value) { return value && value % 3 == 0; }
+
+bool IsDamaged(int32 value) { return value % 3 == 2; }
 
 TeamId OwnerOf(int32 value)
 {
@@ -87,7 +90,8 @@ public:
         for (int number = 0; number < Wintergrasp::TOWERS; ++number)
         {
             WintergraspBuildingSpawnData const& tower = Building(Wintergrasp::TOWER_OBJECTS[number]);
-            field.Towers[number] = {PointOf(tower), IsDestroyed(Sign(tower.WorldState))};
+            int32 const sign = Sign(tower.WorldState);
+            field.Towers[number] = {PointOf(tower), IsDestroyed(sign), IsDamaged(sign)};
         }
 
         field.EnginesLeft = Sign(MaxVehNumWorldState[team]) - Sign(VehNumWorldState[team]);
@@ -127,6 +131,8 @@ private:
         Wintergrasp::Line line;
         line.At = PointOf(building);
         line.Before = {line.At.X - enginesStand, line.At.Y};
+        // On the ridge before the fortress, which every way to its gate passes; later before the gate that is broken
+        line.Muster = number ? LineOf(0).Before : Wintergrasp::WAY_STOPS[Wintergrasp::RIDGE].At;
         line.Behind = {line.At.X + defendersWait, line.At.Y};
         line.Guns = guns[number];
         line.GunsLeft = number + 1 < Wintergrasp::LINES ? 2 : 0;

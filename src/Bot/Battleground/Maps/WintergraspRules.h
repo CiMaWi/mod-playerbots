@@ -36,6 +36,7 @@ struct Line
 {
     Point At;
     Point Before;  // where engines stand
+    Point Muster;  // where an attack on it gathers, out of its guns' reach
     Point Behind;  // where its defenders wait
     Point Guns;    // on its walls
     int GunsLeft = 0;
@@ -46,6 +47,7 @@ struct Tower
 {
     Point At;
     bool Broken = false;
+    bool Damaged = false;  // everyone's map shows it
 };
 
 struct Field
@@ -63,14 +65,18 @@ struct Field
 
 struct Rules
 {
-    int CrewHands = 6;    // sent to build at a time
-    int QuietGuards = 2;  // at a workshop of ours
-    int FarHands = 8;     // for a workshop that is not the nearest to take
+    int CrewHands = 6;        // sent to build at a time
+    int EnginesTogether = 3;  // of the attackers, that go on from the muster
+    int Company = 10;         // that goes on with them
+    int Busy = 18;            // enemies at the workshops that leave the gate open
+    int QuietGuards = 2;      // at a workshop of ours
+    int FarHands = 8;         // for a workshop that is not the nearest to take
     int Gunners = 4;
-    int KeepWatch = 4;    // behind the front gate while no enemy shows there
-    int RelicGuards = 3;  // once only the last door holds
-    int TowerCrews = 2;   // engines the defenders send against the southern towers
-    int Healers = 3;      // with the engines
+    int KeepWatch = 4;     // behind the front gate while no enemy shows there
+    int RelicGuards = 3;   // once only the last door holds
+    int TowerCrews = 2;    // engines the defenders send against the southern towers
+    int Healers = 3;       // with the engines
+    int TowerHunters = 4;  // for a southern tower that an engine shoots at
 };
 
 namespace Detail
@@ -84,6 +90,16 @@ constexpr float WORTH_GUARD = 55.0f;
 constexpr float WORTH_FAR = 50.0f;
 constexpr float WORTH_LINE = 40.0f;
 constexpr float NEAR_LINE = 150.0f;
+constexpr float NEAR_MUSTER = 60.0f;
+constexpr float NEAR_TOWER = 200.0f;
+
+// On the way from the muster to where engines stand. One that comes to the muster from the side passes nearer to the
+// goal than the muster is
+inline bool IsPast(Point const& at, Point const& muster, Point const& goal)
+{
+    constexpr float part = 0.6f;
+    return Straight(at, goal) < part * Straight(muster, goal);
+}
 
 class Planner
 {
@@ -195,6 +211,34 @@ private:
             { return member.Alive && !member.Led && !member.Drives && (member.Abilities & ABILITY_BUILDS); }));
     }
 
+    // Engines are faster than those on foot, and one that comes alone is lost at the gate: they and their company
+    // gather before it
+    bool Gathers(int drivers) const
+    {
+        Line const& line = _field.Lines[_line];
+        float const musterYards = Straight(line.Muster, line.Before);
+        int engines = 0;
+        int company = 0;
+        for (Member const& member : _state.Members)
+            if (member.Alive &&
+                (Straight(member.At, line.Muster) < NEAR_MUSTER || Straight(member.At, line.Before) < musterYards))
+                ++(member.Drives ? engines : company);
+
+        int const together =
+            _field.EnginesLeft && Builders() ? _rules.EnginesTogether : std::min(_rules.EnginesTogether, drivers);
+        if (engines < together)
+            return true;
+
+        // Many are strong enough alone, few hold the gate while most fight elsewhere, and none stands still to be
+        // broken
+        int elsewhere = 0;
+        for (Workshop const& workshop : _field.Workshops)
+            elsewhere += Foes(workshop.At);
+
+        return company < Share(_rules.Company) && engines < 2 * _rules.EnginesTogether &&
+               elsewhere < Share(_rules.Busy) && Foes(line.Muster) <= company;
+    }
+
     // Drivers keep theirs; the next engines are built at one place. The number of those that drive
     int AddCrews(int buildsAt, int most, Point const& goal)
     {
@@ -216,16 +260,50 @@ private:
             Task& crew = Add(TaskKind::Crew, place, builder, hands, WORTH_CREW);
             crew.Needs = ABILITY_BUILDS;
             crew.DriveTo = goal;
+            if (_field.Attack && Gathers(all))
+                crew.WaitsAt = _field.Lines[_line].Muster;
         }
 
         return all;
     }
 
+    // Without the southern towers the attackers lose a third of their time, and one lone engine breaks them all
+    void KeepTowers()
+    {
+        for (int number = 0; number < TOWERS; ++number)
+        {
+            Tower const& tower = _field.Towers[number];
+            if (tower.Broken)
+                continue;
+
+            auto const isNear = [&](Point const& at) { return Straight(at, tower.At) < NEAR_TOWER; };
+            if (auto const engine = std::ranges::find_if(_field.TheirEngines, isNear);
+                engine != _field.TheirEngines.end())
+                Add(TaskKind::HuntEngine, TOWER + number, *engine, Share(_rules.TowerHunters), WORTH_HUNT);
+            else if (tower.Damaged)
+            {
+                // Who is there and sees no engine stays as the watch
+                bool const isWatched = std::ranges::any_of(
+                    _state.Members, [&](Member const& member) { return member.Alive && isNear(member.At); });
+                Add(TaskKind::Guard, TOWER + number, tower.At, isWatched ? 1 : Share(_rules.TowerHunters), WORTH_HUNT);
+            }
+        }
+    }
+
     void RunAttack()
     {
+        KeepTowers();
         Line const& line = _field.Lines[_line];
         std::vector<int> const ours = WorkshopsOf(true, _field.Relic);
-        int const engines = AddCrews(ours.empty() ? NOWHERE : ours.front(), _hands, line.Before);
+        // Engines are built where the way of a crew and that of its engine are the shortest together
+        auto const wayOver = [&](int number)
+        {
+            Point const& at = _field.Workshops[number].At;
+            return Straight(_state.Home, at) + Straight(at, _field.Relic);
+        };
+        int const buildsAt = ours.empty() ? NOWHERE : *std::ranges::min_element(ours, {}, wayOver);
+        int const engines = AddCrews(buildsAt, _hands, line.Before);
+        bool const isSiege = engines || (_field.EnginesLeft && Builders() && buildsAt != NOWHERE);
         for (int const number : ours)
             Add(TaskKind::Guard, number, _field.Workshops[number].At,
                 std::max(Share(_rules.QuietGuards), Foes(_field.Workshops[number].At)), WORTH_GUARD);
@@ -235,21 +313,30 @@ private:
         for (size_t i = 0; i < theirs.size(); ++i)
         {
             Workshop const& workshop = _field.Workshops[theirs[i]];
-            int const hands = std::max(Share(_rules.FarHands), Foes(workshop.At) + 1);
-            if (i && !engines)
+            int const foes = Foes(workshop.At);
+            int const hands = std::max(Share(_rules.FarHands), foes + 1);
+            // Whom most of the enemy hold off there, they do not hold off at the gate
+            if (isSiege && foes > Free() / 2)
+                continue;
+
+            if (i && !isSiege)
                 Add(TaskKind::Take, theirs[i], workshop.At, hands, WORTH_FAR);
             else if (!i)
-                Add(TaskKind::Take, theirs[i], workshop.At, engines ? hands : Free() * 2 / 3, WORTH_TAKE).Together =
-                    true;
+                Add(TaskKind::Take, theirs[i], workshop.At, isSiege ? std::max(hands, Free() / 2) : Free() * 2 / 3,
+                    WORTH_TAKE)
+                    .Together = true;
         }
 
         // Without an engine a closed line is no goal: the rest waits for the next one, or goes to earn the rank
-        if (!engines && !theirs.empty())
+        if (!isSiege && !theirs.empty())
             return;
 
-        Point const& at = engines && _field.Lead   ? *_field.Lead
-                          : !engines && Builders() ? _field.Workshops[ours.front()].Builder
-                                                   : line.Before;
+        // Behind the engines: who stands before them stops their shots
+        constexpr float behind = 15.0f;
+        bool const isAtWork = _field.Lead && IsPast(*_field.Lead, line.Muster, line.Before);
+        Point const at = isSiege && !isAtWork && Gathers(engines) ? line.Muster
+                         : engines && _field.Lead                 ? Point{_field.Lead->X - behind, _field.Lead->Y}
+                                                                  : line.Before;
         Task& company = Add(TaskKind::Escort, LINE + static_cast<int>(_line), at, Free(), WORTH_LINE);
         company.Fits.assign(_rules.Healers, {ABILITY_HEALER, 0});
     }

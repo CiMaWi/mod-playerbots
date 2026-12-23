@@ -211,7 +211,8 @@ bool AutoReleaseSpiritAction::HandleBattlegroundSpiritHealer()
     GuidVector npcs = NearestNpcsValue(botAI, bgRange);
     Unit* spiritHealer = nullptr;
 
-    // A war's spirit guides of both sides stand at every graveyard, but raise nobody at one that the enemy holds
+    // Only a spirit guide raises in waves: in Wintergrasp the world's spirit healer stands beside it. A war's spirit
+    // guides of both sides stand at every graveyard, but raise nobody at one that the enemy holds
     Battlefield* const war =
         bot->InBattleground() ? nullptr : sBattlefieldMgr->GetBattlefieldToZoneId(bot->GetZoneId());
     GraveyardStruct const* const own = war ? war->GetClosestGraveyard(bot) : nullptr;
@@ -220,7 +221,7 @@ bool AutoReleaseSpiritAction::HandleBattlegroundSpiritHealer()
     for (auto const& guid : npcs)
     {
         Unit* unit = botAI->GetUnit(guid);
-        if (unit && unit->IsFriendlyTo(bot) && unit->IsSpiritService() &&
+        if (unit && unit->IsFriendlyTo(bot) && unit->IsSpiritGuide() &&
             (!own || unit->GetDistance2d(own->x, own->y) < atGraveyard) &&
             (!spiritHealer || bot->GetDistance(unit) < bot->GetDistance(spiritHealer)))
             spiritHealer = unit;  // nearest: the list is not sorted

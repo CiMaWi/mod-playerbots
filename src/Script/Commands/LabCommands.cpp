@@ -53,6 +53,7 @@ public:
 
         static ChatCommandTable playerbotsWarCommandTable = {
             {"start", WarTest::HandleStartCommand, SEC_GAMEMASTER, Console::Yes},
+            {"break", WarTest::HandleBreakCommand, SEC_GAMEMASTER, Console::Yes},
             {"status", WarTest::HandleStatusCommand, SEC_PLAYER, Console::Yes},
             {"stop", WarTest::HandleStopCommand, SEC_GAMEMASTER, Console::Yes},
         };
