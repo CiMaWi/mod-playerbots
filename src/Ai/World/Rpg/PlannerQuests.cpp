@@ -281,6 +281,19 @@ void AddNear(UseSpell& spell, Condition const* condition)
         spell.blockers.emplace_back(condition->ConditionValue1, yards);
 }
 
+// The state a spell's conditions want its target in: dead (a corpse the item is used on), or at most some health.
+// `target`: which of the condition's targets is the spell's (1 for source type 17, 0 for 13)
+void AddState(UseSpell& spell, Condition const* condition, uint8 target)
+{
+    if (!condition || condition->ConditionTarget != target)
+        return;
+    if (condition->ConditionType == CONDITION_ALIVE && condition->NegativeCondition)
+        spell.requiresDead = true;
+    else if (condition->ConditionType == CONDITION_HP_PCT && !condition->NegativeCondition &&
+             (condition->ConditionValue2 == COMP_TYPE_LOW || condition->ConditionValue2 == COMP_TYPE_LOW_EQ))
+        spell.weakOnly = true;
+}
+
 // World thread only (GatherQuests): every quest's source items with an on-use spell; each spell's targets, the
 // creatures and objects its conditions name (source types 17 and 13), its focus objects; the objects a key item
 // unlocks; the spell-hit reactions (event 8) of kill targets and the gameobjects whose scripts, directly or through
@@ -345,13 +358,17 @@ void GatherUses(QuestGather& input)
         {
             AddNamed(spell, condition);
             AddNear(spell, condition);
+            AddState(spell, condition, 1);
         }
         std::sort(spell.blockers.begin(), spell.blockers.end());
-        spell.weakOnly = info->TargetAuraState == AURA_STATE_HEALTHLESS_20_PERCENT;
+        spell.weakOnly = spell.weakOnly || info->TargetAuraState == AURA_STATE_HEALTHLESS_20_PERCENT;
         for (SpellEffectInfo const& effect : info->GetEffects())
             if (effect.ImplicitTargetConditions)
                 for (Condition const* condition : *effect.ImplicitTargetConditions)
+                {
                     AddNamed(spell, condition);
+                    AddState(spell, condition, 0);
+                }
         // Of a creature named twice the row that wants it dead is kept: the other only names it
         std::sort(spell.named.begin(), spell.named.end(), [](UseEntry const& a, UseEntry const& b)
                   { return std::tie(a.entry, a.isObject, b.dead) < std::tie(b.entry, b.isObject, a.dead); });
