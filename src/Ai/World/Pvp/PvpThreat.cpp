@@ -20,7 +20,9 @@
 #include "CellImpl.h"
 #include "Chat.h"
 #include "CombatManager.h"
+#include "Corpse.h"
 #include "EventLog.h"
+#include "GameTime.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "Log.h"
@@ -63,11 +65,11 @@ ThreatGate GateOf(PlayerbotAI* botAI, uint32_t nowMs)
 }
 
 // The bot entered on this player, or fights it and has not left that fight. A caster that chases holds it only as its
-// current target
+// current target. The dead fight nobody, though the pick outlives the bot
 bool Fought(PlayerbotAI* botAI, Player* bot, uint64_t guid, uint32_t nowMs)
 {
     BotEnthusiasm const* const state = botAI->enthusiasm.get();
-    if (!state || state->left)
+    if (!state || state->left || !bot->IsAlive())
         return false;
     if (IsPick(*state, guid, nowMs) || bot->GetCombatManager().IsInCombatWith(ObjectGuid(guid)))
         return true;
@@ -76,13 +78,20 @@ bool Fought(PlayerbotAI* botAI, Player* bot, uint64_t guid, uint32_t nowMs)
     return target && target->GetGUID().GetRawValue() == guid;
 }
 
+// The height a player's is measured from: a ghost rises at its corpse, whatever the height it looks from
+float JudgedZ(Player* bot, Picture const& picture)
+{
+    Corpse const* const corpse = bot->IsAlive() ? nullptr : bot->GetCorpse();
+    return corpse ? corpse->GetPositionZ() : picture.self.z;
+}
+
 ThreatFacts FactsOf(PlayerbotAI* botAI, Player* bot, Picture const& picture, Seen const& seen, uint32_t nowMs)
 {
     ThreatFacts facts;
     facts.flagged = seen.pvpFlagged;
     facts.fought = facts.flagged && Fought(botAI, bot, seen.guid, nowMs);
     facts.colour = ColourOf(picture.self.level, static_cast<uint32_t>(picture.self.level + seen.levelDiff));
-    facts.heightYards = seen.z - picture.self.z;
+    facts.heightYards = seen.z - JudgedZ(bot, picture);
     return facts;
 }
 
@@ -156,6 +165,16 @@ void Record(Player* bot, char const* row, HeldThreat const& threat, ThreatEnd en
 }
 }  // namespace
 
+bool KeepsAway(PlayerbotAI* botAI) { return ThreatsApply(GateOf(botAI, getMSTime())); }
+
+bool PicksItsPlaces(PlayerbotAI* botAI)
+{
+    if (!Enabled())
+        return false;
+    BotEnthusiasm const& state = ReadEnthusiasm(botAI, getMSTime());
+    return !InCompany(state) && !state.realMaster;
+}
+
 bool ShowsEnemyFlag(Player const* bot, Player* player)
 {
     // On a flight path and in a sanctuary nobody attacks a player nor is attacked by one, whichever side stands there
@@ -186,6 +205,8 @@ NearThreats LookForThreats(PlayerbotAI* botAI)
     if (!Enabled() || !bot || !bot->IsInWorld() || !bot->IsAlive() || bot->IsInFlight() || !StartsByRules(botAI))
         return threats;
     uint32_t const nowMs = getMSTime();
+    if (botAI->enthusiasm && InOwnFight(*botAI->enthusiasm, nowMs))
+        return threats;
     if (getMSTimeDiff(botAI->pvpLookMs, nowMs) >= THREAT_SEARCH_MS && !Awareness::OpenWorldPicture(botAI))
     {
         PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "WorldPvp look")
@@ -197,12 +218,12 @@ NearThreats LookForThreats(PlayerbotAI* botAI)
         if (search.found)
             Awareness::Look(botAI);
     }
-    ThreatMemo const* const memo = botAI->pvpThreats.get();
+    ThreatMemo* const memo = botAI->pvpThreats.get();
     for (std::size_t i = 0; memo && i < memo->count; ++i)
     {
         Player* const player = ObjectAccessor::GetPlayer(*bot, ObjectGuid(memo->held[i].guid));
-        float const yards = player ? player->GetExactDist2d(bot) : THREAT_LOOK_YARDS + 1.0f;
-        Threat const threat = yards <= THREAT_LOOK_YARDS ? ThreatOf(botAI, player) : Threat::None;
+        float const yards = player ? player->GetExactDist2d(bot) : THREAT_KEEP_LOOK_YARDS + 1.0f;
+        Threat const threat = NearBy(memo->held[i], yards) ? ThreatOf(botAI, player) : Threat::None;
         // One that hid is nowhere: the bot keeps away from no place it cannot know
         if (threat == Threat::None || !bot->CanSeeOrDetect(player))
             continue;
@@ -242,6 +263,13 @@ void MarkThreats(PlayerbotAI* botAI, Player* bot, Picture& picture, uint32_t now
     ThreatWish const wish = WishOf(*botAI->enthusiasm, nowMs, EnthusiasmConfigValues());
     float const reach = ThreatReachYards(bot->IsPvP() ? Threat::Attackable : Threat::Near);
     Sides sides(bot, picture);
+    // WP62: a start on a player the bot has a grudge against has the lower threshold, so it does not keep away from one
+    // it would begin that fight with
+    auto const grudge = [&](Seen const& seen)
+    {
+        return GrudgePoints(*botAI->enthusiasm, ObjectGuid(seen.guid).GetCounter(),
+                            static_cast<uint32_t>(GameTime::GetGameTime().count()), EnthusiasmConfigValues());
+    };
     for (std::size_t i = 0; i < picture.count; ++i)
     {
         Seen& seen = picture.units[i];
@@ -249,7 +277,7 @@ void MarkThreats(PlayerbotAI* botAI, Player* bot, Picture& picture, uint32_t now
             continue;
         ThreatFacts const facts = FactsOf(botAI, bot, picture, seen, nowMs);
         ThreatAnswer const answer = JudgeThreat(
-            facts, wish, memo->Find(seen.guid) != nullptr, [&]() { return sides.ShiftAgainst(i); },
+            facts, wish, memo->Find(seen.guid) != nullptr, [&]() { return sides.ShiftAgainst(i) - grudge(seen); },
             [&]()
             {
                 Player* const enemy = ObjectAccessor::GetPlayer(*bot, ObjectGuid(seen.guid));
@@ -261,10 +289,10 @@ void MarkThreats(PlayerbotAI* botAI, Player* bot, Picture& picture, uint32_t now
             Record(bot, THREAT_ROW_BEGIN, note.threat, ThreatEnd::None, nowMs);
         if (note.end != ThreatEnd::None)
             ended(note.threat, note.end);
-        if (note.holds && bot->IsAlive())
+        if (note.holds)
         {
             seen.reachYards = reach;
-            seen.bandYards = REACH_HEIGHT_YARDS;
+            seen.bandYards = bot->IsAlive() ? REACH_HEIGHT_YARDS : AwarenessRules::NO_BAND_YARDS;
         }
     }
     EndLook(*memo, AwarenessRules::HoldsEveryone(picture), nowMs, ended);

@@ -1879,6 +1879,24 @@ void CheckInTheAir()
     Check(TravelLegs::InTheAir(500.0f, -100000.0f), "in the air: no vmap floor (VMAP_INVALID_HEIGHT_VALUE)");
 }
 
+// A bot on its own flying mount rides on the ground without the flying flag and carries it from the takeoff on
+void CheckFlyFlag()
+{
+    using TravelLegs::FlyFlag;
+    using TravelLegs::FlyFlagOf;
+    Check(FlyFlagOf(false, false, false, 90.2f, 90.0f) == FlyFlag::Keep, "fly flag: none for a walk's first step");
+    Check(FlyFlagOf(false, false, true, 90.2f, 90.0f) == FlyFlag::Keep, "fly flag: none while it rides on");
+    Check(FlyFlagOf(false, true, false, 90.2f, 90.0f) == FlyFlag::Set, "fly flag: the order into the air sets it");
+    Check(FlyFlagOf(true, true, true, 90.2f, 90.0f) == FlyFlag::Keep, "fly flag: the order repeated changes nothing");
+    Check(FlyFlagOf(true, false, true, 90.5f, 90.0f) == FlyFlag::Keep,
+          "fly flag: another move in the takeoff's first yard leaves it");
+    Check(FlyFlagOf(true, false, false, 126.0f, 90.0f) == FlyFlag::Keep, "fly flag: stays in the air");
+    Check(FlyFlagOf(false, false, false, 126.0f, 90.0f) == FlyFlag::Set, "fly flag: an aura that came in the air");
+    Check(FlyFlagOf(false, false, false, 126.0f, -200000.0f) == FlyFlag::Set, "fly flag: no floor found is the air");
+    Check(FlyFlagOf(true, false, false, 90.2f, 90.0f) == FlyFlag::Clear, "fly flag: the first move after the landing");
+    Check(FlyFlagOf(true, false, false, 93.0f, 90.0f) == FlyFlag::Keep, "fly flag: not 3 yd over the floor");
+}
+
 // WUL11: a fighting flyer in the air flies down to the floor (Mongi hovered 277 s 12 yd up and died); on the ground the
 // target in reach takes it off; never a dismount in the air
 void CheckFightStep()
@@ -5239,6 +5257,7 @@ int main()
     CheckLanding();
     CheckPlaces();
     CheckInTheAir();
+    CheckFlyFlag();
     CheckFightStep();
     CheckCombatLanding();
     CheckBodyZ();

@@ -145,7 +145,7 @@ bool NewRpgDoQuestAction::SeekBring(NewRpgInfo::DoQuest& data, float maxYards, u
         float const yards = bot->GetDistance(creature);
         if (yards >= nearestYards || !creature->IsInWorld() || !creature->IsAlive() ||
             Planner::QuestExec::Remembered(data.passed, creature->GetGUID()) || SkipListed(data, creature) ||
-            !OnOrder(data, creature, nodes.get()))
+            !OnOrder(data, creature, nodes.get()) || LeavesCovered(creature))
             continue;
         nearest = creature;
         nearestYards = yards;

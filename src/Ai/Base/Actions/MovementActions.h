@@ -99,11 +99,16 @@ protected:
     bool MoveNear(WorldObject* target, float distance = sPlayerbotAIConfig.ContactDistance,
                   MovementPriority priority = MovementPriority::MOVEMENT_NORMAL,
                   uint32 tries = std::numeric_limits<uint32>::max());
+    // A flyer's straight line to a point (a fly leg, its descent): MoveTo's order without a search of the mesh
+    bool FlyTo(uint32 mapId, float x, float y, float z);
     float GetFollowAngle();
     bool Follow(Unit* target, float distance = sPlayerbotAIConfig.FollowDistance);
     bool Follow(Unit* target, float distance, float angle);
     bool ChaseTo(WorldObject* obj, float distance = 0.0f);
     bool ReachCombatTo(Unit* target, float distance = 0.0f);
+    // One path search, the one ReachCombatTo makes and with its test: whether the approach to the target finds a way.
+    // True also where the bot itself stands off the floor (NoWay::HasWay)
+    bool FindsFightWay(Unit* target);
     float MoveDelay(float distance, bool backwards = false);
     void WaitForReach(float distance);
     void SetNextMovementDelay(float delayMillis);
@@ -152,6 +157,7 @@ private:
     // move walks it to its end and nothing searches again. MoveTo's own search has a height probe that finds the lake
     // floor under a target on water (FP8)
     PathGenerator const* ownWay = nullptr;
+    bool airLine = false;  // set around FlyTo's MoveTo alone
     // PB15a: where set, MoveTo writes the path it searched for the order it gives (MoveKeepingPath)
     Movement::PointsArray* keptPath = nullptr;
     bool wasMovementRestricted = false;

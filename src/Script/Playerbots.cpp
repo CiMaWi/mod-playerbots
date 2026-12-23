@@ -1337,7 +1337,6 @@ public:
 void AddPlayerbotsSecureLoginScripts();
 void AddPlayerbotsSelfBotAfkScripts();
 void AddPvpTestFightScripts();
-void AddGhostWaitScripts();
 void AddWorldPvpScripts();
 void AddCcTacticScripts(bool harness);
 void AddItemUsableScripts();
@@ -1386,7 +1385,6 @@ void AddPlayerbotsScripts()
     if (pvpTestHooks)
         AddPvpTestFightScripts();
     AddWorldPvpScripts();
-    AddGhostWaitScripts();
     AddCcTacticScripts(pvpTestHooks);
     AddBotEventScripts();
     AddItemUsableScripts();

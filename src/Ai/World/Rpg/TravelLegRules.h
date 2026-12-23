@@ -83,11 +83,31 @@ constexpr float AIRBORNE_YARDS = 5.0f;                  // a bot on its flyer th
 constexpr std::uint32_t DESCENT_TIMEOUT_MS = 90 * 1000;
 
 // A bot on a flying mount at z over the floor floorZ (the map's height below it) is in the air (WU11b fix 8). A bot
-// sitting on its flyer on the ground keeps the flying flag (bots send no landing packet, and the stale-flag cleanup
-// waits for the mount's aura to go), and the core refuses a mounted player's attack: the flag alone kept such a bot
-// mounted in a fight until it died (Seyo at Agmar's Hammer). The height decides for every flyer, flag or not (WU11c: a
-// flight aura applied in the air sets CAN_FLY only, Meldel). No floor found: in the air (a fall kills).
+// that rode down on its flyer keeps the flying flag until its next move from a stand (FlyFlagOf; bots send no landing
+// packet), and the core refuses a mounted player's attack: the flag alone kept such a bot mounted in a fight until it
+// died (Seyo at Agmar's Hammer). The height decides for every flyer, flag or not (WU11c: a flight aura applied in the
+// air sets CAN_FLY only, Meldel). No floor found: in the air (a fall kills).
 inline bool InTheAir(float z, float floorZ) { return floorZ <= FLY_NO_GROUND || z - floorZ > AIRBORNE_YARDS; }
+
+// The flying flag of a bot on its own flying mount (no leader to fly with), read before each move. It goes on with an
+// order into the air and for a bot already in the air. On the ground the bot rides as a player does: the flag there
+// gave each walk the flight speed, and a straight line in place of a path. A move under way keeps the flag, for the
+// first yard of a takeoff is on the ground too
+enum class FlyFlag : std::uint8_t
+{
+    Keep,
+    Set,
+    Clear
+};
+
+constexpr float RIDES_YARDS = 1.0f;  // this near the floor the bot stands on it
+
+inline FlyFlag FlyFlagOf(bool flagged, bool airOrder, bool moving, float z, float floorZ)
+{
+    if (airOrder || InTheAir(z, floorZ))
+        return flagged ? FlyFlag::Keep : FlyFlag::Set;
+    return flagged && !moving && z < floorZ + RIDES_YARDS ? FlyFlag::Clear : FlyFlag::Keep;
+}
 
 // A fly leg down after its takeoff has landed at its end (pathing PA56, G357): within LANDING_YARDS of it across (2D)
 // and within AIRBORNE_YARDS of its height. A 3D sphere of LANDING_YARDS took a bot stopped 24 yd above an inn's floor,

@@ -119,8 +119,7 @@ bool NewRpgBaseAction::GetToGround(Ground::Origin origin, uint32 tripId)
     {
         case Ground::Act::Descend:
             // Straight down on the flying mount, as a failed fly leg's descent (FlyDown; no path in the air)
-            MoveTo(step.target.mapId, step.target.x, step.target.y, step.target.z, false, false, false, true,
-                   MovementPriority::MOVEMENT_NORMAL, true);
+            FlyTo(step.target.mapId, step.target.x, step.target.y, step.target.z);
             break;
         case Ground::Act::Fall:
             // The flight's leftovers go first (a dismount in the air can leave the flags); a ground mount is kept
