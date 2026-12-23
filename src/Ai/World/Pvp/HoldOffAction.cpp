@@ -61,8 +61,10 @@ bool HoldOffAction::Execute(Event /*event*/)
         return false;
     // Who shoots needs room for it whatever holds or slows him: from here on the fight may step back at once, not only
     // when he stands at arm's length again. Hunters opened on at level 80 won 23 % instead of 17 % (3,200 fights,
-    // 2026-12-23); a caster casts beside him as well, the step gained mages and warlocks nothing
-    if (HinderRules::PursuerOf(bot->getClass(), false, false) == HinderRules::Pursuer::Shooter)
+    // 2026-12-23); a caster casts beside him as well, the step gained mages and warlocks nothing. The
+    // Kite tactic, where a test gives it, moves the bot itself
+    if (HinderRules::PursuerOf(bot->getClass(), false, false) == HinderRules::Pursuer::Shooter &&
+        !botAI->TacticEnabledHere(TacticId::Kite))
         Steering::FightAllow(botAI, Steering::FightRow::Back, true);
     bool const first = WorldPvp::OpenedOn(botAI) == OpenedOnRules::Phase::Opened;
     uint32 const nowMs = getMSTime();
