@@ -19,6 +19,7 @@
 #include "CcState.h"
 #include "CharmInfo.h"
 #include "DBCStores.h"
+#include "EnemyPicture.h"
 #include "Item.h"
 #include "Log.h"
 #include "ObjectMgr.h"
@@ -472,6 +473,14 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
                 return false;
             }
             // Otherwise, allow Deep Freeze even if immune
+        }
+
+        // VM: a shield the bot has seen on an enemy player reflects, deflects or takes up this spell: for its few
+        // seconds the engine goes on to what works, another target among it
+        if (target != bot && EnemyPicture::TurnsAway(this, target, spellInfo))
+        {
+            castRefusal = CombatTally::CastRefusal::Target;
+            return false;
         }
 
         if (bot != target && ServerFacade::instance().GetDistance2d(bot, target) > sPlayerbotAIConfig.SightDistance)

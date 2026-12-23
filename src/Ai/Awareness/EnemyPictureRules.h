@@ -681,6 +681,33 @@ constexpr bool LivesByCasts(Style style, std::uint8_t hurts)
 {
     return style == Style::Healer || (style == Style::Ranged && (hurts & MAGIC));
 }
+
+// What a shield an enemy shows does to what is cast at it, a mask
+enum Shield : std::uint8_t
+{
+    Deflects = 1 << 0,  // from the front: spells and shots
+    Reflects = 1 << 1,  // spells at it alone go back to their caster
+    Repels = 1 << 2,    // spells miss it
+    Soaks = 1 << 3      // takes up most of a spell, lets no lasting effect through
+};
+
+// A spell or a shot of the bot
+struct Shot
+{
+    bool magic = false;     // else a shot; blows are another matter
+    bool straight = false;  // no reflection takes it: an area, an ability
+    bool behind = false;    // the enemy cannot see the bot, or it is stunned
+};
+
+constexpr std::int32_t SHIELD_SHARE_PCT = 60;  // [E] a weaker one is no reason to hold a spell
+
+// Whether the shot is wasted on the shields
+constexpr bool TurnsAway(std::uint8_t shields, Shot const& shot)
+{
+    std::uint8_t const stops =
+        (shot.behind ? 0 : Deflects) | (shot.magic ? Repels | Soaks | (shot.straight ? 0 : Reflects) : 0);
+    return (shields & stops) != 0;
+}
 }  // namespace EnemyPictureRules
 
 #endif

@@ -854,6 +854,59 @@ Cast RunningCast(PlayerbotAI* botAI, Unit* enemy)
     return Cast{bar.Info, bar.CastMs, bar.ElapsedMs, bar.Cast->m_targets.GetUnitTargetGUID()};
 }
 
+bool TurnsAway(PlayerbotAI* botAI, Unit* enemy, SpellInfo const* info)
+{
+    constexpr uint32 ANTI_MAGIC_SHELL = 48707;
+
+    Player* const bot = botAI->GetBot();
+    Player* const player = PlayerOf(enemy);
+    bool const magic = info && info->DmgClass == SPELL_DAMAGE_CLASS_MAGIC;
+    if (!player || (!magic && (!info || info->DmgClass != SPELL_DAMAGE_CLASS_RANGED)) || info->IsPositive() ||
+        info->HasAttribute(SPELL_ATTR0_NO_IMMUNITIES) || !Shown(bot, player))
+        return false;
+
+    uint32 const nowMs = getMSTime();
+    auto const seen = [&](Aura const* aura)
+    {
+        if (!aura || aura->IsPassive() || aura->GetMaxDuration() <= 0)
+            return false;
+        BotSkill& skill = botAI->GetBotSkill();
+        uint32 const ageMs = static_cast<uint32>(std::max(aura->GetMaxDuration() - aura->GetDuration(), 0));
+        return skill.Full() ||
+               ageMs >= skill.Reactions().DrawMs({SkillReaction::Kind::Aura, player->GetGUID().GetRawValue(),
+                                                  aura->GetSpellInfo()->Id, nowMs - ageMs, 0});
+    };
+    uint32 const schools = info->GetSchoolMask();
+    auto const shows = [&](AuraType type, bool bySchool, int32 sign)
+    {
+        for (AuraEffect const* effect : player->GetAuraEffectsByType(type))
+            if (sign * effect->GetAmount() >= Rules::SHIELD_SHARE_PCT &&
+                (!bySchool || (static_cast<uint32>(effect->GetMiscValue()) & schools)) && seen(effect->GetBase()))
+                return true;
+        return false;
+    };
+
+    uint8 shields = 0;
+    if (shows(SPELL_AURA_DEFLECT_SPELLS, false, 1))
+        shields |= Rules::Deflects;
+    if (magic)
+    {
+        if (shows(SPELL_AURA_REFLECT_SPELLS, false, 1) || shows(SPELL_AURA_REFLECT_SPELLS_SCHOOL, true, 1))
+            shields |= Rules::Reflects;
+        if (shows(SPELL_AURA_MOD_ATTACKER_SPELL_HIT_CHANCE, true, -1))
+            shields |= Rules::Repels;
+        if (seen(player->GetAura(ANTI_MAGIC_SHELL)))
+            shields |= Rules::Soaks;
+    }
+    if (!shields)
+        return false;
+    bool const behind = !player->HasInArc(static_cast<float>(M_PI), bot) || player->HasUnitState(UNIT_STATE_STUNNED);
+    // as Spell::m_canReflect
+    bool const straight = info->IsAffectingArea() || info->HasAttribute(SPELL_ATTR0_IS_ABILITY) ||
+                          info->HasAttribute(SPELL_ATTR1_NO_REFLECTION);
+    return Rules::TurnsAway(shields, {magic, straight, behind});
+}
+
 bool ShownBurst(PlayerbotAI* botAI, Unit* enemy) { return Shown(botAI->GetBot(), enemy) && ShowsBurst(enemy); }
 
 bool Sheds(PlayerbotAI* botAI, Unit* enemy)

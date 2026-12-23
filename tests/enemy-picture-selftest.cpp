@@ -390,6 +390,21 @@ void Styles()
     Check(many.damageCasts[2] == many.damageCasts[4] && many.damageCasts[2] < SCHOOL_COUNT_MAX,
           "schools: the counts stay in range");
 }
+
+void Shields()
+{
+    Shot const bolt{true, false, false};
+    Shot const nova{true, true, false};
+    Shot const arrow{false, false, false};
+    Check(!TurnsAway(0, bolt) && !TurnsAway(0, arrow), "shields: none stops nothing");
+    Check(TurnsAway(Reflects, bolt) && !TurnsAway(Reflects, nova) && !TurnsAway(Reflects, arrow),
+          "shields: a reflection takes a spell at one target");
+    Check(TurnsAway(Deflects, bolt) && TurnsAway(Deflects, arrow), "shields: a deflection takes shots too");
+    Check(!TurnsAway(Deflects, {true, false, true}) && !TurnsAway(Deflects, {false, false, true}),
+          "shields: a deflection only from the front");
+    Check(TurnsAway(Repels, {true, true, true}) && !TurnsAway(Repels, arrow), "shields: a cloak takes every spell");
+    Check(TurnsAway(Soaks, bolt) && !TurnsAway(Soaks, arrow), "shields: an absorbing shell takes spells");
+}
 }  // namespace
 
 int main(int argc, char** argv)
@@ -404,6 +419,7 @@ int main(int argc, char** argv)
     SamePicture();
     Examples();
     Styles();
+    Shields();
     std::cout << "enemy-picture: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }
