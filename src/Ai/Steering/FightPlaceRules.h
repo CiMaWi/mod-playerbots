@@ -112,6 +112,7 @@ constexpr float CHASER_YARDS = 25.0f;         // VP4: an attacker farther than t
 constexpr double HARD_FIGHT_SHARE = 0.5;      // AU.22: a fight the bot expects to end below this health is hard
 constexpr float CAST_SECONDS = 1.5f;          // AU60c: the bot's next cast until one was seen (the global cooldown)
 constexpr std::uint32_t TOO_CLOSE_MS = 1000;  // AU60a: an interrupt refused for its least range needs distance
+constexpr float HELD_YARDS = 12.0f;           // VW.22: a step from a held enemy player begins within this
 constexpr float OUTER_RING = 0.95f;           // the outer samples of the reach region, inside its edge
 constexpr std::array<std::size_t, 3> RING_SAMPLES{6, 12, 18};
 constexpr std::size_t REACH_SAMPLES = 1 + 6 + 12 + 18;
@@ -842,16 +843,20 @@ inline float KeepBack(Facts const& f, Unit const& target, Unit const& enemy, Bac
 #ifdef FIGHT_PLACE_RULES_MUTANTS
     rested = rested || mutant == Mutant::BackNoPause;
 #endif
-    if (!can || !rested || !within(f.enemyReach + BACK_MARGIN_YARDS))
+    // A held enemy player is worth the whole way, not only the way out of his reach: he comes back with a run or a jump
+    // (mages one against one, 2026-12-23: 34 % won against 31 %)
+    float least = f.enemyReach + BACK_MARGIN_YARDS;
+    if (enemy.player && f.hardFight && FollowSpeed(f) <= 0.0f)
+        least = std::max(least, HELD_YARDS);
+    if (!can || !rested || !within(least))
         return 0.0f;
     float const yards = BackYards(f, target, enemy, apart);
-    if (yards > 0.0f)
-    {
-        step = BackStep{};
-        step.enemyId = f.enemyId;
-        step.yards = yards;
-        step.beganMs = f.nowMs;
-    }
+    if (!within(yards))
+        return 0.0f;
+    step = BackStep{};
+    step.enemyId = f.enemyId;
+    step.yards = yards;
+    step.beganMs = f.nowMs;
     return yards;
 }
 
