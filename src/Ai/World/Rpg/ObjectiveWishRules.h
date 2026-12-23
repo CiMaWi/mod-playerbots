@@ -57,13 +57,15 @@ enum class Refusal : std::uint8_t
     NothingToDo,  // the bot's side holds all it can, as far as the bot knows
     LeftLately,
     FailedLately,
+    AskedLately,  // it asked for a party for it lately
     NoWay,
     TooFar,
+    Unwilling,  // no reason of its own to join another's party
     Count
 };
-inline constexpr char const* REFUSAL_WORDS[] = {"none",        "off",           "closed", "too_low",
-                                                "unfit",       "grouped",       "locked", "nothing_to_do",
-                                                "left_lately", "failed_lately", "no_way", "too_far"};
+inline constexpr char const* REFUSAL_WORDS[] = {
+    "none",          "off",         "closed",        "too_low",      "unfit",  "grouped", "locked",
+    "nothing_to_do", "left_lately", "failed_lately", "asked_lately", "no_way", "too_far", "unwilling"};
 static_assert(sizeof(REFUSAL_WORDS) / sizeof(REFUSAL_WORDS[0]) == static_cast<std::size_t>(Refusal::Count));
 inline char const* Word(Refusal refusal) { return REFUSAL_WORDS[static_cast<std::size_t>(refusal)]; }
 
@@ -84,11 +86,13 @@ struct WishFacts
     bool open{true};    // the tier has the zone open
     bool fit{true};     // alive, no resurrection sickness
     bool grouped{false};
+    bool partied{false};  // in a group or with a live purpose: it asks for no party of its own
     // What the bot knows of the area: what it sees there, or saw when it was last there; empty: nothing
     std::optional<AreaState> known;
     std::uint32_t knownMinutesAgo{0};
     std::optional<float> leftMinutesAgo;    // its last visit's end
     std::optional<float> failedMinutesAgo;  // its last failed visit's end
+    std::optional<float> askedMinutesAgo;   // its last request for a party
     float questWorth{0.0f};                 // the area's quests it holds open or could take now, in quests
     float currencyMinutes{0.0f};            // honor and tokens it has a use for (WOP26)
     WishTraits traits;
@@ -104,6 +108,7 @@ inline constexpr char const* REASON_QUEST = "quest";
 inline constexpr char const* REASON_REWARD = "reward";
 inline constexpr char const* REASON_DEFEND = "defend";
 inline constexpr char const* REASON_PLEASURE = "pleasure";
+inline constexpr char const* REASON_PARTY = "party";  // with the party it serves (WOP22b), no wish of its own
 
 struct Wish
 {
@@ -147,6 +152,18 @@ inline bool UnderAttack(AreaRow const& row, AreaState const& state, std::uint8_t
 }
 }  // namespace Detail
 
+// Whether the bot goes there only with a party: to an area that takes a group. Not while its side holds it or fights
+// for it now, as far as the bot knows: help is for whoever comes
+inline bool NeedsParty(AreaRow const& row, WishFacts const& bot, WishTuning const& tuning = {})
+{
+    if (row.party <= 1)
+        return false;
+    if (!Fresh(bot, tuning))
+        return true;
+    return bot.known->points[0].owner != bot.side &&
+           (bot.knownMinutesAgo || !Detail::UnderAttack(row, *bot.known, bot.side));
+}
+
 // How long a visit runs at most, from its first arrival
 inline float StayMinutes(float drive, WishTuning const& tuning = {})
 {
@@ -176,6 +193,13 @@ inline Refusal WhyNot(AreaRow const& row, WishFacts const& bot, WishTuning const
             return Refusal::Locked;
         if (Fresh(bot, tuning) && !Detail::AreaHasWork(row, *bot.known, bot.side))
             return Refusal::NothingToDo;
+    }
+    if (NeedsParty(row, bot, tuning))
+    {
+        if (bot.partied)
+            return Refusal::Grouped;
+        if (bot.askedMinutesAgo && *bot.askedMinutesAgo < tuning.returnMinutes)
+            return Refusal::AskedLately;
     }
     return Refusal::None;
 }

@@ -27,6 +27,7 @@ struct AreaMemory
     std::uint32_t seenMs{0};
     std::uint32_t leftMs{0};    // its last visit's end
     std::uint32_t failedMs{0};  // its last visit's end that gave nothing
+    std::uint32_t askedMs{0};   // it last asked for a party for it
 };
 struct Memory
 {

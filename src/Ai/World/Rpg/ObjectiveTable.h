@@ -110,6 +110,14 @@ struct Load
     std::uint32_t aura{0};
 };
 
+// Where a side's party for the area asks and meets, at its own camp nearby
+struct Camp
+{
+    float x{0.0f};
+    float y{0.0f};
+    float z{0.0f};
+};
+
 struct ObjectiveQuest
 {
     std::uint32_t id;
@@ -135,6 +143,7 @@ struct AreaRow
     Load load{};
     std::array<Standard, SIDES> standards{};
     Graveyard graveyard{};
+    std::array<Camp, SIDES> camps{};  // of an area that takes a party
 };
 
 inline constexpr Point PLAGUELANDS_POINTS[] = {
@@ -218,7 +227,22 @@ inline constexpr std::array<AreaRow, AREA_COUNT> AREAS = {{
      {},
      {{{18581, 374.395f, 6230.08f, 22.8351f, 32430}, {18564, 296.625f, 7818.4f, 42.6294f, 32431}}},
      {{182529, 182527, 182528}, 253.54f, 7083.81f, 36.7728f}},
-    {Area::Halaa, "halaa", 530, 3518, 2, Work::Town, 64, 10, 5, HALAA_POINTS, HALAA_QUESTS},
+    {Area::Halaa,
+     "halaa",
+     530,
+     3518,
+     2,
+     Work::Town,
+     64,
+     10,
+     5,
+     HALAA_POINTS,
+     HALAA_QUESTS,
+     {},
+     {},
+     {},
+     {},
+     {{{-2761.4f, 7300.4f, 43.6f}, {-1256.6f, 7136.2f, 57.3f}}}},
     {Area::VentureBay, "venture_bay", 571, 394, 7, Work::Hold, 73, 5, 1, VENTURE_BAY_POINTS, VENTURE_BAY_QUESTS},
 }};
 

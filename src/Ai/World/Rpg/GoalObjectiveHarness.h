@@ -195,6 +195,71 @@ inline std::vector<Check> ObjectiveChecks()
             leads(full, GoalKind::Grind),
         Summary(full));
 
+    // WOP22: an area that takes a party. The asker's option holds the open seats, a candidate joins by its own wish
+    auto const town = []
+    {
+        ObjectiveCandidate candidate = Towers();
+        candidate.area = Objectives::Area::Halaa;
+        Situation situation = ObjectiveSituation(std::move(candidate));
+        situation.spots = {Spot(30, 40.0f, 5.0f, 69, 71)};
+        situation.eliteFillMinutes = 4.0f;
+        return situation;
+    };
+    std::uint32_t const zone = Objectives::RowOf(Objectives::Area::Halaa).zone;
+    Snapshot const fighter = ObjectiveBot(80, 0, 70);
+    Snapshot const pacifist = ObjectiveBot(-80, 80, 70);
+    Ranked const asks = Rank(fighter, town());
+    Add(checks, "objectives: a town is asked a party for, four seats and the time to fill them",
+        ObjectiveOf(asks) && ObjectiveOf(asks)->slots == 4 && ObjectiveOf(asks)->workMinutes > 0.0f &&
+            ObjectiveOf(asks)->minutes > ObjectiveOf(asks)->workMinutes + 5.0f && chosen && !chosen->slots,
+        Summary(asks));
+    auto const offered = [&]
+    {
+        Situation situation = town();
+        JoinOffer offer;
+        offer.asker = 9;
+        offer.serial = 1;
+        offer.kind = PURPOSE_KIND_OBJECTIVE;
+        offer.target = zone;
+        offer.place = {EASTERN, 0.0f, 0.0f, 0.0f};
+        offer.walkMinutes = 3.0f;
+        offer.waitMinutes = 1.0f;
+        offer.workMinutes = 25.0f;
+        offer.slots = {{0, 64, 80}};
+        situation.offers = {offer};
+        situation.specRoles = 1u << 3;
+        situation.objectives.front().facts.askedMinutesAgo = 5.0f;
+        return situation;
+    };
+    Ranked const joins = Rank(fighter, offered());
+    Ranked const declines = Rank(pacifist, offered());
+    Add(checks, "objectives: an eager bot joins another's party, a peaceable one declines",
+        leads(joins, GoalKind::Join) && !joins.offerAnswers.empty() && joins.offerAnswers.front().worth > 0.0f &&
+            declines.offerAnswers.size() == 1 && declines.offerAnswers.front().reason == "unwilling",
+        Summary(joins) + " / " + Summary(declines));
+    Situation lately = offered();
+    lately.objectives.front().facts.leftMinutesAgo = 5.0f;
+    Ranked const tired = Rank(fighter, lately);
+    Add(checks, "objectives: a bot that left the area lately declines by that word",
+        tired.offerAnswers.size() == 1 && tired.offerAnswers.front().reason == "left_lately", Summary(tired));
+    Snapshot member = fighter;
+    member.purpose = true;
+    member.purposeKind = PURPOSE_KIND_OBJECTIVE;
+    member.purposeState = PURPOSE_READY;
+    member.purposeAsker = 9;
+    member.purposeTarget = zone;
+    member.groupSize = 5;
+    Ranked const runs = Rank(member, town());
+    Situation just = town();
+    just.objectives.front().facts.leftMinutesAgo = 1.0f;
+    Ranked const over = Rank(member, just);
+    Snapshot waiting = member;
+    waiting.purposeState = PURPOSE_ASSEMBLING;
+    Add(checks, "objectives: at Ready every member gets the visit and nothing else, not right after its end",
+        runs.options.size() == 1 && leads(runs, GoalKind::Objective) && Top(runs)->forced && !Top(runs)->slots &&
+            Top(runs)->reason == "party" && !ObjectiveOf(over) && !ObjectiveOf(Rank(waiting, town())),
+        Summary(runs) + " / " + Summary(over));
+
     // The job measures the way of a wanted area only
     std::uint32_t asked = 0;
     RouteContext context;

@@ -176,6 +176,9 @@ struct NewRpgInfo
         uint8 point{NO_POINT};                           // the place in the area's points it goes to or holds
         bool single{false};                              // an order for this point alone
         bool quests{false};                              // it takes the area's quests first and works them
+        // The asker of the party the bot is there with (WOP22b), 0: alone. The asker's visit is the party's
+        uint32 party{0};
+        uint32 partyMs{0};  // the last look at the party
         // The giver of a quest the bot came for (WOP15, ObjectiveQuests.h), before the area's own work
         bool gotQuests{false};  // the giver was seen to, or none was due
         WorldPosition giver{};  // invalid until chosen

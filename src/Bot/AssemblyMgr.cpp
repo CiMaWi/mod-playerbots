@@ -617,7 +617,8 @@ void AssemblyMgr::HandOver(uint32 asker)
     // elite party's none as a questing group (WS3b); no needs, so a restart loads no request for it
     bool const dungeon = handed->kind == Kind::Dungeon;
     GroupPurposeMgr& purposes = GroupPurposeMgr::Instance();
-    if (!purposes.HandOver(asker, dungeon ? sPlayerbotAIConfig.Assembly.DungeonRunSeconds : 0))
+    if (!purposes.HandOver(asker,
+                           GroupPurposeRules::RunSeconds(handed->kind, sPlayerbotAIConfig.Assembly.DungeonRunSeconds)))
         LOG_ERROR("playerbots", "Assembly: the purpose of {} refused the hand-over", NameOf(asker));
 
     // WD.11: a dungeon party's tank leads from Ready on (an asker that tanks has no tank slot and leads already). The

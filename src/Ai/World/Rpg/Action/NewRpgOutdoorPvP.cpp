@@ -21,10 +21,12 @@
 #include "GameObject.h"
 #include "GroundRules.h"
 #include "Group.h"
+#include "GroupPurposeMgr.h"
 #include "GroupReference.h"
 #include "MountRules.h"
 #include "NewRpgHelpers.h"
 #include "NewRpgStatusEnd.h"
+#include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "ObjectiveBoard.h"
 #include "ObjectiveCatalog.h"
@@ -69,6 +71,7 @@ constexpr uint32 GIVER_GAP_MS = 10 * IN_MILLISECONDS;  // longer between two tic
 constexpr float DEPOT_REACH_YARDS = 2.0f;              // the depots' triggers have a radius of 4
 constexpr uint32 ACT_AGAIN_MS = 3 * IN_MILLISECONDS;   // after a click or a hand-in the server has answered by then
 constexpr uint8 TAKE_TRIES = 3;
+constexpr char const* PARTY_BROKEN = "party_broken";  // too few members are left, or the asker is gone
 constexpr uint32 SPOT_MIN_MS = 15 * IN_MILLISECONDS;
 constexpr uint32 SPOT_MAX_MS = 45 * IN_MILLISECONDS;
 constexpr uint32 STAND_MIN_MS = 2 * IN_MILLISECONDS;
@@ -233,6 +236,8 @@ bool NewRpgOutdoorPvpAction::Execute(Event /*event*/)
     }
     Attend(botAI, data);
     Objectives::AreaRow const& row = Objectives::RowOf(data.area);
+    if (data.party && PartyOver(data, row, now))
+        return true;
     if (std::optional<bool> const fetching = FetchQuests(data, row, now))
         return *fetching;
     if (row.work == Objectives::Work::Carry)
@@ -354,6 +359,25 @@ std::optional<bool> NewRpgOutdoorPvpAction::FetchQuests(Visit& data, Objectives:
     if (ObjectiveQuests::Wanted(bot, row))
         return true;
     RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned, {.word = "no_quest"});
+    return true;
+}
+
+bool NewRpgOutdoorPvpAction::PartyOver(Visit& data, Objectives::AreaRow const& row, uint32 now)
+{
+    if (data.partyMs && getMSTimeDiff(data.partyMs, now) < LOOK_MS)
+        return false;
+    data.partyMs = now;
+    std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot);
+    if (!purpose || purpose->asker != data.party || !GroupPurposeRules::RunsObjective(purpose->kind, purpose->state))
+    {
+        RpgStatus::End(botAI, StatusEnd::Outcome::Finished, {.word = "party_over"});
+        return true;
+    }
+    Group const* const group = bot->GetGroup();
+    if (group && group->GetMembersCount() >= GroupPurposeRules::LeastMembers(row.party) &&
+        ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(data.party)))
+        return false;
+    RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned, {.word = PARTY_BROKEN});
     return true;
 }
 
@@ -898,6 +922,12 @@ void NewRpgOutdoorPvpAction::EndVisit(PlayerbotAI* botAI, Visit const& data, Sta
         botAI->GetBot()->RemoveAurasDueToSpell(row.standards[botAI->GetBot()->GetTeamId()].aura);
     if (!StatusEnd::Judged(outcome))
         return;
+    // The asker's end is the party's, and so is whoever sees first that it fell apart: the purpose ends, and with it
+    // the other members' visits
+    Player* const bot = botAI->GetBot();
+    if (Group const* const group = data.party ? bot->GetGroup() : nullptr;
+        group && (data.party == bot->GetGUID().GetCounter() || end == std::string_view(PARTY_BROKEN)))
+        GroupPurposeMgr::Instance().QueueRunEnd(group->GetGUID().GetCounter(), outcome == StatusEnd::Outcome::Finished);
     Objectives::AreaMemory& memory = botAI->objectiveMemory.Of(data.area);
     memory.leftMs = Now();
     if (Objectives::Failed(outcome, end))

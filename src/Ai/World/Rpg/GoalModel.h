@@ -144,6 +144,7 @@ constexpr char const* PURPOSE_REASON = "purpose";
 constexpr std::uint8_t PURPOSE_KIND_QUESTING = 1;
 // Groups-2 GR12a (GR.6): a company's members keep their planners as a questing group's do, with no group plan
 constexpr std::uint8_t PURPOSE_KIND_COMPANY = 4;
+constexpr std::uint8_t PURPOSE_KIND_OBJECTIVE = 5;
 // Groups-guilds WS18f (WS.65, WS.66): what a questing group's member's own plan leaves to the group's
 constexpr char const* QUESTING_GROUP_REASON = "qgroup";
 // Groups-2 GR14 (GR.7, plan 3.4): what a company member's own plan leaves outside the company set (LeftToCompany)
@@ -1668,6 +1669,7 @@ inline Objectives::WishFacts ObjectiveFacts(Snapshot const& bot, ObjectiveCandid
     Objectives::WishFacts facts = candidate.facts;
     facts.side = bot.team == 1 ? Objectives::SIDE_HORDE : Objectives::SIDE_ALLIANCE;
     facts.level = static_cast<std::uint8_t>(bot.level);
+    facts.partied = bot.purpose || bot.groupSize;
     if (bot.traits)
     {
         using TraitRules::Trait;
@@ -1716,6 +1718,7 @@ public:
         AddOffers();
         AddEliteQuests();
         AddOwnJoin();
+        AddPartyVisit();
         if (Sick())
             AddSickRest();
         return Finish();
@@ -2393,10 +2396,77 @@ private:
             }
             option.reason = wish.reason;
             option.minutes = candidate.walkMinutes + wish.stayMinutes;
-            option.expected = wish.quests > 0.0f ? wish.quests : BandRate() * wish.minutes;
+            option.expected = WorthOf(wish);
+            // WOP22: it asks for a party first, at its side's camp
+            if (Objectives::NeedsParty(row, facts))
+            {
+                option.slots = static_cast<std::uint8_t>(row.party - 1);
+                option.workMinutes = wish.stayMinutes;
+                option.minutes += _situation.eliteFillMinutes;
+            }
             option.ownInterest = Objectives::OwnReason(wish, facts.traits, candidate.crowding > 0);
             option.crowd = CompetingCrowd(candidate.crowding);
             Add(std::move(option), {});
+        }
+    }
+
+    float WorthOf(Objectives::Wish const& wish) const
+    {
+        return wish.quests > 0.0f ? wish.quests : BandRate() * wish.minutes;
+    }
+
+    // WOP22: what joining a party for an objective is worth: the bot's own wish for the area. Else its refusal's word
+    float ObjectiveJoinWorth(JoinOffer const& offer, char const*& refused) const
+    {
+        for (ObjectiveCandidate const& candidate : _situation.objectives)
+        {
+            Objectives::AreaRow const& row = Objectives::RowOf(candidate.area);
+            if (row.zone != offer.target)
+                continue;
+            Objectives::WishFacts facts = ObjectiveFacts(_bot, candidate);
+            facts.partied = false;          // OfferRefusal has judged that
+            facts.askedMinutesAgo.reset();  // it found no party of its own: all the better
+            Objectives::Wish const wish = Objectives::WishFor(row, facts);
+            if (wish.refusal != Objectives::Refusal::None)
+                refused = Objectives::Word(wish.refusal);
+            else if (_situation.fightsHeld)
+                refused = NOFIGHT_REASON;
+            else if (wish.quests <= 0.0f && !Objectives::OwnReason(wish, facts.traits, false))
+                refused = Objectives::Word(Objectives::Refusal::Unwilling);
+            return refused ? 0.0f : WorthOf(wish);
+        }
+        refused = Objectives::Word(Objectives::Refusal::Off);
+        return 0.0f;
+    }
+
+    // WOP22b: the visit of a party that has gathered: every member of an objective's purpose at Ready gets it, forced
+    // as AddOwnJoin's way to the meeting place is, and again after a death or a relog. Not right after an end of it
+    void AddPartyVisit()
+    {
+        constexpr float AGAIN_MINUTES = 2.0f;
+        if (!_bot.purpose || _bot.purposeKind != PURPOSE_KIND_OBJECTIVE || _bot.purposeState != PURPOSE_READY ||
+            Sick() || _situation.dead)
+            return;
+        for (ObjectiveCandidate const& candidate : _situation.objectives)
+        {
+            if (Objectives::RowOf(candidate.area).zone != _bot.purposeTarget)
+                continue;
+            if (candidate.facts.leftMinutesAgo && *candidate.facts.leftMinutesAgo < AGAIN_MINUTES)
+                return;
+            float const rate = BandRate();
+            Option option;
+            option.kind = GoalKind::Objective;
+            option.target = _bot.purposeTarget;
+            option.place = candidate.place;
+            option.minutes = MIN_OPTION_MINUTES;
+            option.reason = Objectives::REASON_PARTY;
+            option.forced = true;
+            option.expected = rate * option.minutes;
+            option.value = option.expected;
+            option.valuePerMinute = rate;
+            ++_ranked.considered;
+            _options.push_back(std::move(option));
+            return;
         }
     }
 
@@ -2860,7 +2930,17 @@ private:
             else
             {
                 OfferWorth const provider = offer.kind < OFFER_KINDS ? OfferWorths()[offer.kind] : nullptr;
-                answer.worth = provider ? provider(offer, _bot, answer.reasons) : 0.0f;
+                char const* refused = nullptr;
+                // An objective's reads the bot's own candidates, which no provider sees
+                answer.worth = offer.kind == PURPOSE_KIND_OBJECTIVE ? ObjectiveJoinWorth(offer, refused)
+                               : provider                           ? provider(offer, _bot, answer.reasons)
+                                                                    : 0.0f;
+                if (refused)
+                {
+                    answer.reason = refused;
+                    _ranked.offerAnswers.push_back(std::move(answer));
+                    continue;
+                }
                 option.expected = answer.worth;
                 std::size_t const before = _options.size();
                 Add(std::move(option), {});

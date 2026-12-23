@@ -183,6 +183,27 @@ int main()
     fresh.knownMinutesAgo = 45;
     Check(!Fresh(fresh), "after a long absence it may have changed");
 
+    AreaRow const& town = RowOf(Area::Halaa);
+    WishFacts member = Bot(70);
+    Check(!NeedsParty(towers, member) && NeedsParty(town, member), "a town of unknown owner takes a party");
+    member.known = AreaState();
+    member.known->points[0].owner = SIDE_HORDE;
+    Check(NeedsParty(town, member), "so does the enemy's");
+    member.askedMinutesAgo = 10.0f;
+    Check(WhyNot(town, member) == Refusal::AskedLately && std::string(Word(Refusal::AskedLately)) == "asked_lately",
+          "nobody asks twice in a short while");
+    member.askedMinutesAgo = 50.0f;
+    Check(WishFor(town, member).Is(), "later it asks again");
+    member.partied = true;
+    Check(WhyNot(town, member) == Refusal::Grouped, "a bot in a party asks for none of its own");
+    Check(WhyNot(towers, member) == Refusal::None, "a tower needs none");
+    member.known->points[0] = {SIDE_NEUTRAL, SIDE_HORDE};
+    Check(!NeedsParty(town, member) && WishFor(town, member).Is(),
+          "the own town under attack is defended by whoever comes");
+    member.knownMinutesAgo = 50;
+    member.partied = false;
+    Check(NeedsParty(town, member), "an old look at it says nothing");
+
     std::cout << "objective-wish: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

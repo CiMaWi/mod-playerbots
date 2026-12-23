@@ -165,6 +165,8 @@ static_assert(Goals::PURPOSE_KIND_QUESTING == static_cast<std::uint8_t>(GroupPur
               "the goal model's questing kind is GroupPurposeRules' (WS13a)");
 static_assert(Goals::PURPOSE_KIND_COMPANY == static_cast<std::uint8_t>(GroupPurposeRules::Kind::Company),
               "the goal model's company kind is GroupPurposeRules' (groups-2 GR12a)");
+static_assert(Goals::PURPOSE_KIND_OBJECTIVE == static_cast<std::uint8_t>(GroupPurposeRules::Kind::Objective),
+              "GoalModel.h names the objective purpose kind by its number");
 static_assert(Goals::PURPOSE_KIND_ELITE == static_cast<std::uint8_t>(GroupPurposeRules::Kind::EliteQuest) &&
                   Goals::PURPOSE_KIND_ELITE < Goals::OFFER_KINDS,
               "the goal model's elite kind is GroupPurposeRules' and has a provider slot (WS3b)");
@@ -1241,6 +1243,33 @@ void NoteEstimate(Player* bot, Professions::Reason way, GoalApply::Active const&
                        goal.target);
 }
 
+// Outdoor-pvp-objectives WOP22: the request for a party for an area, as an elite quest's (Executor::Ask): the bot walks
+// to its side's camp, asks there for members of any role from LEVELS_BELOW its own level up, and waits for them
+bool AskObjectiveParty(PlayerbotAI* botAI, Player* bot, Objectives::AreaRow const& row, GoalApply::Active const& goal,
+                       char const* word)
+{
+    constexpr uint8 LEVELS_BELOW = 5;
+    if (!bot->IsAlive() || bot->GetMap()->Instanceable() || !Placed(bot, goal.place, true) || bot->GetGroup() ||
+        GroupPurposeMgr::Instance().PurposeOf(bot))
+        return false;
+    uint8 const level = static_cast<uint8>(bot->GetLevel());
+    uint8 const low = std::max<uint8>(row.minLevel, level > LEVELS_BELOW ? level - LEVELS_BELOW : 1);
+    uint8 const top = static_cast<uint8>(std::min<uint32>(sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL), UINT8_MAX));
+    AssemblyRules::WantOrder order =
+        AssemblyRules::ObjectiveWant(row.zone, goal.slots, low, std::max(top, level), bot->GetMapId(),
+                                     bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+    order.worth = goal.valuePerMinute * goal.minutes;
+    order.workMinutes = goal.workMinutes;
+    NewRpgInfo::DoJoin join;
+    join.asker = bot->GetGUID().GetCounter();
+    join.walk = PositionOf(goal.place);
+    join.want = std::make_shared<AssemblyRules::WantOrder const>(std::move(order));
+    join.deadline = static_cast<uint32>(GameTime::GetGameTime().count()) + sPlayerbotAIConfig.Assembly.DeadlineSeconds +
+                    NewRpgDoJoinAction::JOIN_GRACE_SECONDS;
+    RpgStatus::Start(botAI, std::move(join), word);
+    return true;
+}
+
 // Today's statuses are the executors (GoalApply::ExecutorFor). False when the goal cannot start here, having ended
 // nothing. `word` is the Status row's word; a running status ends as interrupted
 bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, GoalApply::Active const& goal,
@@ -1332,6 +1361,8 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
             Objectives::AreaRow const* const row = Objectives::RowOfZone(goal.target);
             if (!row || !sPlayerbotAIConfig.WorldPvp.Enable || !ObjectiveCatalog::Usable(row->area))
                 return false;
+            if (goal.slots)
+                return AskObjectiveParty(botAI, bot, *row, goal, word);
             std::optional<TraitRules::BotTraits> const traits =
                 BotTraitMgr::instance().Find(bot->GetGUID().GetCounter());
             float const drive = traits ? TraitRules::Unit(*traits, TraitRules::Trait::Drive) : 0.0f;
@@ -1341,6 +1372,17 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
             float const stay = Objectives::StayMinutes(drive);
             visit.stayMs = static_cast<uint32>(stay * MINUTE * IN_MILLISECONDS);
             visit.wayMs = Objectives::WayMs(goal.minutes - stay);
+            if (goal.reason == Objectives::REASON_PARTY)
+            {
+                std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot);
+                if (!purpose || !GroupPurposeRules::RunsObjective(purpose->kind, purpose->state) ||
+                    purpose->target != goal.target)
+                    return false;
+                visit.party = purpose->asker;
+                // The asker's visit is the party's: the others stay as long
+                if (purpose->asker != bot->GetGUID().GetCounter())
+                    visit.stayMs = 0;
+            }
             RpgStatus::Start(botAI, std::move(visit), word);
             return true;
         }
@@ -2997,11 +3039,15 @@ std::vector<Goals::ObjectiveCandidate> ObjectivesOf(PlayerbotAI* botAI, Player* 
         facts.knownMinutesAgo = static_cast<uint32>(minutesAgo(memory.seenMs).value_or(0.0f));
         facts.leftMinutesAgo = minutesAgo(memory.leftMs);
         facts.failedMinutesAgo = minutesAgo(memory.failedMs);
+        facts.askedMinutesAgo = minutesAgo(memory.askedMs);
+        facts.side = side;
         ObjectiveQuests::Errand const errand =
             ObjectiveQuests::Of(botAI, row, Objectives::Fresh(facts) ? facts.known : std::nullopt);
         facts.questWorth = errand.worth;
         if (facts.usable && bot->GetLevel() >= row.minLevel)
             facts.currencyMinutes = ObjectiveTokens::MinutesOf(botAI, row, errand.quests);
+        if (Objectives::NeedsParty(row, facts))
+            candidate.place = {row.map, row.camps[side].x, row.camps[side].y, row.camps[side].z};
         if (errand.giver)  // a quest not taken yet: the visit's first way
             candidate.place = {errand.giver->mapId, errand.giver->x, errand.giver->y, errand.giver->z};
         candidates.push_back(std::move(candidate));
@@ -3905,6 +3951,7 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion)
                                     : static_cast<uint8>(purpose->state);
         snapshot.purposeAsked = purpose->asker == bot->GetGUID().GetCounter();
         snapshot.purposeAsker = purpose->asker;
+        snapshot.purposeTarget = purpose->target;
         snapshot.purposePlace = Place{purpose->map, purpose->x, purpose->y, purpose->z};
         std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = goesIn ? DungeonCatalog::Current() : nullptr;
         DungeonCatalog::Team const team =
