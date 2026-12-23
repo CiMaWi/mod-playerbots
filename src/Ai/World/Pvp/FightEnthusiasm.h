@@ -217,7 +217,7 @@ struct BotEnthusiasm
     // since engagedMs
     bool engaged = false;
     uint32_t engagedMs = 0;
-    // The bot left the fight it is engaged in (Leaves), at leftMs; it clears only on the disengaged edge
+    // The bot left the fight it is engaged in (LeavesNow), at leftMs; it clears only on the disengaged edge
     bool left = false;
     uint32_t leftMs = 0;
     // It wants to leave (Leaves) and has not yet got away, since wantsLeaveMs (LeavesNow)

@@ -577,6 +577,7 @@ void RecordLeave(Player* bot, BotEnthusiasm const& state, double value, uint32 a
 // nobody does. A walk over the bot's PvP combat references, asked only below the flee threshold
 bool GetsAway(Player* bot)
 {
+    constexpr auto CONTACT = HinderRules::Pursuer::Contact;
     FleeRules::Leaver const leaver{bot->HasUnitState(UNIT_STATE_CONTROLLED | UNIT_STATE_ROOT),
                                    bot->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED)};
     for (auto const& [guid, reference] : bot->GetCombatManager().GetPvPCombatRefs())
@@ -590,9 +591,11 @@ bool GetsAway(Player* bot)
             continue;
         FleeRules::Pursuer pursuer;
         pursuer.yards = bot->GetExactDist2d(unit);
+        // A shaman who does not swing shoots between two of his casts too
+        bool const casts = unit->HasUnitState(UNIT_STATE_CASTING) ||
+                           (enemy->getClass() == CLASS_SHAMAN && !unit->HasUnitState(UNIT_STATE_MELEE_ATTACKING));
         pursuer.atHand = !shoots && (unit != enemy || HinderRules::PursuerOf(enemy->getClass(), enemy->IsInFeralForm(),
-                                                                             unit->HasUnitState(UNIT_STATE_CASTING)) ==
-                                                          HinderRules::Pursuer::Contact);
+                                                                             casts) == CONTACT);
         pursuer.helpless = unit->HasUnitState(UNIT_STATE_STUNNED | UNIT_STATE_CONFUSED | UNIT_STATE_FLEEING);
         pursuer.rooted = unit->HasUnitState(UNIT_STATE_ROOT);
         pursuer.slowed = unit->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED);

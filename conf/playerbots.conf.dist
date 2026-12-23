@@ -2156,9 +2156,11 @@ Playerbots.WorldPvp.Enthusiasm.RecoveryPerHour = 15
 # where its join threshold lies lower. An engaged bot (in PvP combat, or holding an enemy player as its target) leaves
 # the fight when its enthusiasm falls below its flee threshold: FleeBase + FleeCaution x caution (below 0 it never
 # flees), FleeGroupHold lower while a living member of its group within GroupHoldYards yd is in PvP combat (the hold
-# fades as members flee or die). Leaving, it drops its target and calls its pet off; it flees (Flee.*, above) when an
-# enemy player attacks it, else it resumes what it was doing; it and its pet leave alone every enemy player that does
-# not attack it until its PvP combat ends. A bot with a real master never leaves.
+# fades as members flee or die). It leaves at once only when it gets away from every enemy player and pet that attacks
+# it (they cannot act, are out of reach, or are held or slowed, and the bot itself can move). Else it fights on until it
+# gets away, at most 30 s. Leaving, it drops its target and calls its pet off; it flees (Flee.*, above) when an enemy
+# player attacks it, else it resumes what it was doing; it and its pet leave alone every enemy player that does not
+# attack it until its PvP combat ends. A bot with a real master never leaves.
 # (Ranges: all points 0-1000; AggressionJoinFactor 0-1; GroupHoldYards 0-2000.) Defaults: 60, 40, 0.25, 20, 30, 15,
 # 50, 40, 20, 30, 15, 20, 15, 40
 

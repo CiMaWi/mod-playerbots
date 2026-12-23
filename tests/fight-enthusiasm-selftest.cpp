@@ -409,9 +409,8 @@ void TestLeavesNow()
     Check(!LeavesNow(bot, true, chased, 61 * SECOND), "leaves now: the wait does not outlast its fight");
 }
 
-// Flagged first: two bots that take no damage both drain; the first to leave (its wait
-// is over, LeavesNow) is still attacked and flees, the second
-// leaves too, and then neither attacks or takes up the other
+// Flagged first: two bots that take no damage both drain; the first to leave (its wait is over, LeavesNow) is still
+// attacked and flees, the second leaves too, and then neither attacks or takes up the other
 void TestStalemate()
 {
     EnthusiasmValues const v = Defaults();
