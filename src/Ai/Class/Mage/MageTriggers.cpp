@@ -35,6 +35,15 @@ bool NoFirestarterStrategyTrigger::IsActive()
     return !botAI->HasStrategy("firestarter", BOT_STATE_COMBAT) || !CanFirestarterUseBlastWave(botAI);
 }
 
+bool ImprovedScorchTalentTrigger::IsActive()
+{
+    constexpr uint32 SPELL_IMPROVED_SCORCH_R1 = 11095;
+    constexpr uint32 SPELL_IMPROVED_SCORCH_R2 = 12872;
+    constexpr uint32 SPELL_IMPROVED_SCORCH_R3 = 12873;
+    return bot->HasAura(SPELL_IMPROVED_SCORCH_R3) || bot->HasAura(SPELL_IMPROVED_SCORCH_R2) ||
+           bot->HasAura(SPELL_IMPROVED_SCORCH_R1);
+}
+
 bool NoManaGemTrigger::IsActive()
 {
     static const std::vector<uint32> gemIds = {

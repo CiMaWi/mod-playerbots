@@ -624,7 +624,9 @@
         },
         {
             "file": "fight-list-rules-selftest.cpp",
-            "includes": ["src/Ai/Base/Value"],
+            "includes": [
+                "src/Ai/Base/Value"
+            ],
             "success": "\\d+ passed, 0 failed"
         },
         {
@@ -2300,6 +2302,13 @@
                 "{dbc}/Spell.dbc"
             ],
             "success": "enemy-picture: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "enemy-habit-selftest.cpp",
+            "includes": [
+                "src/Ai/Awareness"
+            ],
+            "success": "enemy-habit: \\d+ passed, 0 failed"
         }
     ]
 }
