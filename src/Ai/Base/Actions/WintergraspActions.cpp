@@ -9,6 +9,7 @@
 #include "BattlefieldMgr.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
+#include "MoveSplineInit.h"
 #include "Player.h"
 #include "Playerbots.h"
 #include "ScriptedGossip.h"
@@ -239,8 +240,10 @@ bool WarTaskAction::LeavesPlatform(Unit& engine)
 
     Point const out = {engine.GetPositionX() + wayOut * std::cos(engine.GetOrientation()),
                        engine.GetPositionY() + wayOut * std::sin(engine.GetOrientation())};
-    engine.GetMotionMaster()->MovePoint(0, out.X, out.Y, Wintergrasp::FloorAt(map, out), FORCED_MOVEMENT_NONE, 0.0f,
-                                        0.0f, false, false);
+    // Up there every search for a way ends without one, and then nothing would move
+    Movement::MoveSplineInit roll(&engine);
+    roll.MoveTo(out.X, out.Y, Wintergrasp::FloorAt(map, out), false);
+    roll.Launch();
     return true;
 }
 
