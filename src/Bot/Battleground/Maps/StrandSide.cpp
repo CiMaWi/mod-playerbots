@@ -6,6 +6,8 @@
 
 #include "StrandSide.h"
 
+#include <limits>
+
 #include "MapSide.h"
 #include "Vehicle.h"
 
@@ -139,6 +141,8 @@ private:
             rules.Gunners = 5 - defence;
         else if (defence == 6 || defence == 7)
             rules.SallyHands = defence == 6 ? 6 : 12;
+        else if (defence == 8)
+            rules.SallyWaitsMs = std::numeric_limits<uint32_t>::max();
 
         if (attack == 1 || attack == 2)
             rules.GraveyardHands = (attack - 1) * 2;
