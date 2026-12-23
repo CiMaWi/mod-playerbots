@@ -11,17 +11,20 @@
 #include <algorithm>
 
 #include "Action.h"
+#include "ArenaCcSpells.h"
 #include "BotTactics.h"
 #include "CombatRecord.h"
 #include "CombatTrace.h"
 #include "Event.h"
 #include "GenericSpellActions.h"
+#include "Live.h"
 #include "OwnCastAnswer.h"
 #include "PerfMonitor.h"
 #include "PetCast.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "PvpTestCounters.h"
 #include "Queue.h"
 #include "SpecRowTrigger.h"
 #include "SpecTableStrategy.h"
@@ -30,6 +33,7 @@
 #include "SpellMgr.h"
 #include "Strategy.h"
 #include "TestConstraints.h"
+#include "Tune.h"
 #include "Value.h"
 #include "Without.h"
 
@@ -138,7 +142,19 @@ bool ReactionEngine::FindReaction(bool minimal, bool canControlSelf, OwnCastNow 
                             breakWhy = asker->asker == CastBreak::Asker::Defensive ? CastBreak::Reason::Defensive
                                                                                    : CastBreak::Reason::Interrupt;
                             byPet = asker->spellId && PetCasts(botAI->GetBot(), asker->spellId->Get());
-                            if (!byPet && asker->asker == CastBreak::Asker::Interrupt &&
+                            // Trial x2: a control about to land on an enemy player protects better than most defences:
+                            // it is cast to its end while the bot lives that long
+                            if (!byPet && asker->asker == CastBreak::Asker::Defensive && own->spell &&
+                                Tune::Value(botAI, Tune::Key::Try2, 0.0f) > 0.0f)
+                            {
+                                Unit* const at = own->spell->m_targets.GetUnitTarget();
+                                if (at && at->IsPlayer() &&
+                                    IsPvpTestCcGroup(static_cast<uint32>(GetDiminishingReturnsGroupForSpell(
+                                        GetCcAuraSpell(own->spell->GetSpellInfo()), false))) &&
+                                    Live::Of(botAI, botAI->GetBot()).liveS > own->leftMs / 1000.0f + 1.0f)
+                                    reaction = nullptr;
+                            }
+                            if (reaction && !byPet && asker->asker == CastBreak::Asker::Interrupt &&
                                 !InterruptBreaksNow(reaction, own->leftMs))
                                 reaction = nullptr;
                             // The cast in progress is the answer itself (a Howl of Terror cast with a cast time): a

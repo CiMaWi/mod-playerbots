@@ -168,7 +168,8 @@ CcRowMask CcReadyRows(Player* bot, CcBotState& state, uint32 nowMs, CcRowMask& c
             continue;
 
         SpellInfo const* const info = sSpellMgr->GetSpellInfo(state.KnownSpell[index]);
-        if (!info || (info->Stances && info->CheckShapeshift(bot->GetShapeshiftForm()) != SPELL_CAST_OK))
+        if (!info || (info->CheckShapeshift(bot->GetShapeshiftForm()) != SPELL_CAST_OK &&
+                      (info->Stances || !Tune::Value(GET_PLAYERBOT_AI(bot), Tune::Key::Try3, 0u))))
             continue;
 
         if (info->NeedsComboPoints())
@@ -183,6 +184,13 @@ CcRowMask CcReadyRows(Player* bot, CcBotState& state, uint32 nowMs, CcRowMask& c
     }
 
     return mask;
+}
+
+// The form keeps the bot from casting it
+bool CcFormBlocks(Player* bot, uint32 spellId)
+{
+    SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellId);
+    return info && info->CheckShapeshift(bot->GetShapeshiftForm()) != SPELL_CAST_OK;
 }
 
 // The finishers stay ready only with combo points on the target (they belong to one target, Unit::GetComboPoints);
@@ -560,10 +568,19 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
     // With a purpose that matters now the reserve is there to be spent
     bool spends = false;
     bool onlyInstant = false;
+    // Trial x1: no control with a cast time while an enemy near may have an interrupt ready
+    bool kickable = false;
+    if (Tune::Value(botAI, Tune::Key::Try1, 0.0f) > 0.0f)
+        for (std::size_t i = 0; i < units.size(); ++i)
+            kickable = kickable ||
+                       (!enemies[i].held &&
+                        bot->GetDistance(units[i]) <= (enemies[i].ranged || enemies[i].healer ? 25.0f : 6.0f) &&
+                        EnemyPicture::Foresee(botAI, units[i], {EnemyPictureRules::Interrupt, 0}).chance >=
+                            EnemyPictureRules::Chance::Expected);
     auto const savedOn = [&](std::size_t index) -> CcRowMask
     {
         CcRowMask saved = 0;
-        if (onlyInstant)
+        if (onlyInstant || kickable)
             for (uint8 row = 0; row < CC_OPTION_COUNT; ++row)
                 if ((state.ReadyMask & CcOptionBit(row)) && CcCastMsNow(bot, state, static_cast<int8>(row)))
                     saved |= CcOptionBit(row);
@@ -1489,6 +1506,9 @@ bool TeamCcAction::isPossible()
 
     Unit* const target = GetTarget();
     uint32 const spellId = state.KnownSpell[state.PickRow];
+    // Trial x3: a druid leaves its form for the control (Execute)
+    if (target && spellId && CcFormBlocks(bot, spellId))
+        return true;
     return target && spellId && botAI->CanCastSpell(spellId, target, true);
 }
 
@@ -1506,6 +1526,8 @@ bool TeamCcAction::Execute(Event /*event*/)
 
     // The trap row casts the trap spell (it goes down at the hunter's feet; the row's reach is 5 yd). G4d-c: the CC
     // immune line (PlayerbotAI::CastSpell) names a cast of this action as the tactic's
+    if (CcFormBlocks(bot, state.KnownSpell[row]))
+        botAI->RemoveShapeshift();
     state.TeamCcCasting = true;
     bool const cast = botAI->CastSpell(state.KnownSpell[row], target);
     state.TeamCcCasting = false;
