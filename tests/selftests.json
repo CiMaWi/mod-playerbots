@@ -1248,6 +1248,13 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "item-answer-selftest.cpp",
+            "includes": [
+                "src/Ai/Item"
+            ],
+            "success": "item-answer: \\d+ passed, 0 failed"
+        },
+        {
             "file": "hand-in-room-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg"
